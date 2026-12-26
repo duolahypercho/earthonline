@@ -296,6 +296,42 @@ pub struct OverlayGrid {
     pub island_faces: Vec<([[f64; 3]; 4], [f64; 2])>,
 }
 
+impl OverlayGrid {
+    // Use the same snapped vertices and triangle diagonal as ground_overlay.
+    fn cell_height(&self, a: i64, b: i64, x: f64, z: f64) -> Option<f64> {
+        let (i, j) = ((a - self.i0) as usize, (b - self.j0) as usize);
+        let n = self.side - 1;
+        if i >= n || j >= n {
+            return None;
+        }
+        let p = |u: usize, v: usize| self.pos[v * self.side + u];
+        let triangles = [
+            [p(i, j), p(i, j + 1), p(i + 1, j + 1)],
+            [p(i, j), p(i + 1, j + 1), p(i + 1, j)],
+        ];
+        for (drawn, triangle) in self.drawn[j * n + i].into_iter().zip(triangles) {
+            if drawn && let Some(y) = tri_height(&triangle, x, z) {
+                return Some(y);
+            }
+        }
+        None
+    }
+
+    fn local_height(&self, x: f64, z: f64) -> Option<f64> {
+        let ci = (x / FINE_STEP_M).floor() as i64;
+        let cj = (z / FINE_STEP_M).floor() as i64;
+        // A snapped vertex can move into an adjacent cell.
+        for dj in [0, -1, 1] {
+            for di in [0, -1, 1] {
+                if let Some(y) = self.cell_height(ci + di, cj + dj, x, z) {
+                    return Some(y);
+                }
+            }
+        }
+        self.island_tris.iter().find_map(|t| tri_height(t, x, z))
+    }
+}
+
 impl crate::tile_cache::HeapBytes for OverlayGrid {
     fn heap_bytes(&self) -> usize {
         use crate::tile_cache::vec_bytes;
@@ -2124,6 +2160,37 @@ impl StreetWorld {
         Some(poly)
     }
 
+    /// Resident footing on already streamed ground. A probe never builds a grid
+    /// or requests its neighbours. The normal paving/terrain query remains the
+    /// fallback while a tile is absent or has no drawn ground at this point.
+    pub fn walker_surface_at(&self, x: f64, z: f64) -> f64 {
+        if self.default_surface_parent.is_some() || !self.o.pavement_repairs || !street_ground_on() {
+            return self.surface_at(x, z, None);
+        }
+        let key = crate::tile_key(x, z);
+        let base = match self.surface_tile(key).top_hit(x, z) {
+            // Grade-separated streets retain their own paving height.
+            Some((layer, y)) if layer.is_hard_paving() => return y,
+            Some((_, y)) => y,
+            None => self.off_paving_at(x, z),
+        };
+        let Some(Some(grid)) = self.overlay_cache.get(key) else {
+            return base;
+        };
+        let Some(y) = grid.local_height(x, z).filter(|y| *y > base) else {
+            return base;
+        };
+        // These openings are cut from the overlay after the lattice was made.
+        let point = [x, y, z];
+        if self.ground_openings.get().is_some_and(|o| o.cuts_point(point))
+            || self.site_openings.read().unwrap_or_else(|e| e.into_inner())
+                .as_ref().is_some_and(|o| o.cuts_point(point))
+        {
+            return base;
+        }
+        y
+    }
+
     /// The street ground as `ground_overlay` draws it at (x, z) (`overlay_grid`),
     /// None where the terrain tiles draw the ground (or the street ground is off).
     pub fn overlay_height(&self, x: f64, z: f64) -> Option<f64> {
@@ -2151,27 +2218,8 @@ impl StreetWorld {
                     last = Some((key, self.overlay_grid(key)));
                 }
                 let Some(g) = last.as_ref().and_then(|(_, g)| g.as_ref()) else { continue };
-                let (i, j) = ((a - g.i0) as usize, (b - g.j0) as usize);
-                let ncell = g.side - 1;
-                if i >= ncell || j >= ncell {
-                    continue;
-                }
-                for t in 0..2 {
-                    if !g.drawn[j * ncell + i][t] {
-                        continue;
-                    }
-                    let tri = if t == 0 { [(i, j), (i, j + 1), (i + 1, j + 1)] } else { [(i, j), (i + 1, j + 1), (i + 1, j)] };
-                    let [p0, p1, p2] = tri.map(|(a, b)| g.pos[b * g.side + a]);
-                    let det = (p1[0] - p0[0]) * (p2[2] - p0[2]) - (p2[0] - p0[0]) * (p1[2] - p0[2]);
-                    if det.abs() < 1e-12 {
-                        continue;
-                    }
-                    let l1 = ((x - p0[0]) * (p2[2] - p0[2]) - (p2[0] - p0[0]) * (z - p0[2])) / det;
-                    let l2 = ((p1[0] - p0[0]) * (z - p0[2]) - (x - p0[0]) * (p1[2] - p0[2])) / det;
-                    let eps = -1e-9;
-                    if l1 >= eps && l2 >= eps && l1 + l2 <= 1.0 - eps {
-                        return Some(p0[1] + (p1[1] - p0[1]) * l1 + (p2[1] - p0[1]) * l2);
-                    }
+                if let Some(y) = g.cell_height(a, b, x, z) {
+                    return Some(y);
                 }
             }
         }

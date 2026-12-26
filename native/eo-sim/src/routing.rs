@@ -97,6 +97,17 @@ pub fn project_on_polyline(pts: &[P2], cum: &[f64], pos: P2) -> (f64, P2, f64) {
 /// Find the nearest alive footway point within `max_radius` metres of `pos`.
 /// Deterministic: ties break by ascending `FootwayId`.
 pub fn nearest_footway(net: &Network, pos: P2, max_radius: f64) -> Option<FootwayPoint> {
+    nearest_footway_impl(net, pos, max_radius, true)
+}
+
+/// A planner considers several offers per decision. Use the same local
+/// tile lookup as resident routes, without scanning the entire city when
+/// an entrance lies off the network. Small unindexed networks still work.
+pub(crate) fn offer_footway(net: &Network, pos: P2, radius: f64) -> Option<FootwayPoint> {
+    nearest_footway_impl(net, pos, radius, net.tiles.is_empty())
+}
+
+fn nearest_footway_impl(net: &Network, pos: P2, max_radius: f64, global_fallback: bool) -> Option<FootwayPoint> {
     let mut best: Option<FootwayPoint> = None;
     let consider = |best: &mut Option<FootwayPoint>, fid: FootwayId| {
         let fw = &net.footways[fid as usize];
@@ -130,7 +141,7 @@ pub fn nearest_footway(net: &Network, pos: P2, max_radius: f64) -> Option<Footwa
             }
         }
     }
-    if best.is_none() {
+    if best.is_none() && global_fallback {
         for fid in net.alive_footways() {
             consider(&mut best, fid);
         }
@@ -354,16 +365,42 @@ pub fn find_footway_route(
     goal_arc: f64,
     max_expansions: usize,
 ) -> Option<FootRoute> {
-    if !net.footways.get(start_fw as usize).is_some_and(|f| f.alive && f.pts.len() >= 2)
-        || !net.footways.get(goal_fw as usize).is_some_and(|f| f.alive && f.pts.len() >= 2)
-    {
-        return None;
-    }
+    search_footways(net, start_fw, start_arc, goal_fw, goal_arc, max_expansions, None)
+}
 
-    let sf = &net.footways[start_fw as usize];
-    let gf = &net.footways[goal_fw as usize];
+/// A resident can walk to a reachable boundary while the destination's
+/// tile is absent. Do not substitute an unrelated, disconnected sidewalk.
+pub(crate) fn resident_footway_route(
+    net: &Network,
+    from: P2,
+    goal: P2,
+    max_expansions: usize,
+) -> Option<FootRoute> {
+    let start = nearest_footway_impl(net, from, 6.0, false)?;
+    let (goal_fw, goal_arc) = nearest_footway_impl(net, goal, 48.0, false)
+        .map_or((NONE, 0.0), |p| (p.footway, p.arc));
+    search_footways(net, start.footway, start.arc, goal_fw, goal_arc, max_expansions, Some(goal))
+}
+
+fn search_footways(
+    net: &Network,
+    start_fw: FootwayId,
+    start_arc: f64,
+    goal_fw: FootwayId,
+    goal_arc: f64,
+    max_expansions: usize,
+    frontier_goal: Option<P2>,
+) -> Option<FootRoute> {
+    let sf = net.footways.get(start_fw as usize).filter(|f| f.alive && f.pts.len() >= 2)?;
     let s_arc = safe_clamp(start_arc, 0.0, sf.length.max(0.0));
-    let g_arc = safe_clamp(goal_arc, 0.0, gf.length.max(0.0));
+    let (g_arc, goal_pos) = if goal_fw == NONE {
+        (0.0, frontier_goal?)
+    } else {
+        let gf = net.footways.get(goal_fw as usize).filter(|f| f.alive && f.pts.len() >= 2)?;
+        let arc = safe_clamp(goal_arc, 0.0, gf.length.max(0.0));
+        let (x, z, _, _, _) = geom::at_arc(&gf.pts, &gf.cum, arc);
+        (arc, [x, z])
+    };
 
     // Same-footway trivial route.
     if start_fw == goal_fw {
@@ -383,9 +420,14 @@ pub fn find_footway_route(
         });
     }
 
-    let (gx, gz, _, _, _) = geom::at_arc(&gf.pts, &gf.cum, g_arc);
-    let goal_pos = [gx, gz];
     let heuristic = |p: P2| geom::hypot(p[0] - goal_pos[0], p[1] - goal_pos[1]);
+    // A partial route must make real progress. This also prevents a
+    // disconnected district from repeatedly routing to its current kerb.
+    let mut frontier = None;
+    let mut frontier_dist = frontier_goal.map_or(0.0, |goal| {
+        let (x, z, _, _, _) = geom::at_arc(&sf.pts, &sf.cum, s_arc);
+        geom::hypot(x - goal[0], z - goal[1]) - 1.0
+    });
 
     // Signal crossing preference penalty expressed in metres via standards walking speed + buffer.
     let signal_cross_penalty_m = net.timing.ped_buffer_s * net.timing.ped_speed_mps;
@@ -432,6 +474,13 @@ pub fn find_footway_route(
             continue;
         }
         let cur_pos = foot_kerb_pos(net, fw, end);
+        if let Some(goal) = frontier_goal {
+            let dist = geom::hypot(cur_pos[0] - goal[0], cur_pos[1] - goal[1]);
+            if dist < frontier_dist {
+                frontier_dist = dist;
+                frontier = Some((cur.g, cur.state));
+            }
+        }
 
         // 1. Corner continuations at `f.ends[end].node`.
         let node_id = f.ends[end as usize].node;
@@ -531,17 +580,21 @@ pub fn find_footway_route(
         }
     }
 
-    let (total_len, last_state, goal_enter_end, goal_enter_arc, goal_trans) = best_goal?;
     let mut rev_steps = Vec::new();
-    rev_steps.push(FootStep {
-        footway: goal_fw,
-        dir: if g_arc >= goal_enter_arc { 1 } else { -1 },
-        enter_arc: goal_enter_arc,
-        exit_arc: g_arc,
-        transition: goal_trans,
-        enter_end: goal_enter_end,
-        exit_end: 2,
-    });
+    let (total_len, last_state) = if let Some((cost, state, enter_end, enter_arc, transition)) = best_goal {
+        rev_steps.push(FootStep {
+            footway: goal_fw,
+            dir: if g_arc >= enter_arc { 1 } else { -1 },
+            enter_arc,
+            exit_arc: g_arc,
+            transition,
+            enter_end,
+            exit_end: 2,
+        });
+        (cost, state)
+    } else {
+        frontier?
+    };
 
     let mut cur = last_state;
     while cur != u64::MAX {

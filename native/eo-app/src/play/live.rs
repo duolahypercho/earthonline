@@ -11,6 +11,7 @@ mod paint;
 mod panel;
 mod record;
 mod region_clusters;
+mod residents;
 mod settings;
 mod vehicles;
 mod breakaway;
@@ -57,6 +58,9 @@ enum Command {
         mode: Option<record::Mode>,
         seconds: Option<u32>,
         generation: Option<u64>,
+        #[serde(default)]
+        speech: bool,
+        resident: Option<u32>,
     },
     Reload {
         actor: String,
@@ -173,6 +177,9 @@ pub(super) struct Session {
     inbox: mpsc::Receiver<Request>,
     enabled: bool,
     scene: Scene,
+    follow: Option<residents::Follow>,
+    resident_camera_state: &'static str,
+    observation: Option<residents::Observation>,
     launch_ns: u128,
     pending: Vec<Pending>,
     actors: BTreeMap<String, Instant>,
@@ -359,6 +366,9 @@ impl Session {
             inbox,
             enabled,
             scene: Scene::new(format!("{launch_ns:x}")),
+            follow: None,
+            resident_camera_state: "off",
+            observation: None,
             launch_ns,
             pending: vec![],
             actors: BTreeMap::new(),
@@ -407,6 +417,10 @@ impl Session {
         self.recording.prepare(d, dt, frozen || self.paused())
     }
 
+    pub(super) fn yield_long_take(&mut self, has_lab: bool) {
+        self.recording.yield_long_take(|| has_lab && record::comparison_waiting(&self.dir));
+    }
+
     /// A session records the game now: an A/B job would cut the film, so it waits.
     pub(super) fn recording_now(&self) -> bool {
         self.recording.busy() || self.walk_busy()
@@ -447,8 +461,12 @@ impl Session {
                 mode,
                 seconds,
                 generation,
+                speech,
+                resident,
             } => {
                 ensure!(self.enabled, "recording requires an edit-enabled host");
+                ensure!(resident.is_none() || (*resident == self.recorded_resident()
+                    && self.resident_camera_state == "engaged"), "start by following this resident");
                 self.touch(actor)?;
                 self.recording.command(
                     actor,
@@ -457,6 +475,8 @@ impl Session {
                     *mode,
                     *seconds,
                     *generation,
+                    *speech,
+                    *resident,
                     self.previews.as_ref(),
                 )?
             }
@@ -542,7 +562,7 @@ impl Session {
                 "player_look":"Offscreen hosts only. For a stationary on-foot turn, send only look_frame from your latest status, turn (nonzero, +/-180 degrees/s), and duration_ms (1-1000). Scheduling permits one automatic hour update. Daylight continues during the pulse. Wait for a fresh look_frame before the next pulse.",
                 "recording":{"enabled":self.enabled,"step_enabled":self.recording.allow_step,
                 "sources":if self.previews.is_some(){vec!["preview","window"]}else{vec!["window"]},
-                "fps":60,"max_seconds":30,"format":"H.264 MP4, no audio","flow":"earth_record_start then earth_record_status, earth_record_frame for review. Step mode affects shared play timing."},
+                "fps":60,"max_seconds":30,"format":"H.264 MP4, silent by default","flow":"earth_record_start then earth_record_status, earth_record_frame for review. Step mode affects shared play timing."},
                 "benchmark":{"enabled":self.previews.is_some(),"gpu_timestamps":renderer.gpu_device().features().contains(wgpu::Features::TIMESTAMP_QUERY),
                     "scope":"Private preview estimates. No full benchmark or game launch. GPU trials wait during recording.",
                     "flow":"earth_watch with optional benchmark asset, selection or shader. earth_preview_status returns model counts and latest result. earth_benchmark_asset, selection, stress, shader, pin, compare, status, cancel use the same session."},
@@ -559,6 +579,17 @@ impl Session {
                 // (apart: one more entry is past the macro's recursion limit)
                 features["planting.<id>"] = editor::planting_features();
                 features["slow_spots"] = json!("false off; true or a number of ms (0.1-1000, true is 10): write a record where 30 frames in a row take longer (slow_spots.py)");
+                features["residents"] = residents::features();
+                features["recording"]["observe"] = json!({
+                    "source":"window","mode":"observe","max_seconds":record::OBSERVE_SECONDS,"yield_seconds":30,
+                "resident":{"type":"active follow camera ID","max_seconds":record::FOLLOW_SECONDS,
+                    "description":"Long takes stop on leaving the subject and yield to waiting A/B jobs."},
+                    "max_bytes":8589934592u64,"audio_default":false,
+                    "speech":{"default":false,"type":"boolean","source":"Native resident dialogue only",
+                        "format":"AAC stereo at 48000 Hz","requires":"Active resident voices for audible speech",
+                        "coverage":"earth_record_status reports stereo sample frames with nonzero speech, split by neural, fallback and mixed sources."},
+                    "availability":"Only on a free recorder. Yields at the next 30 second boundary when another capture queues."
+                });
                 features
             }
             Command::Reload {
@@ -854,8 +885,35 @@ impl Session {
             let levels = ["master", "music"].map(|k| self.scene.values[k].as_f64().unwrap() as f32);
             audio.live_mix(Some(levels));
         }
+        audio.set_resident_voice(crate::agents::residents::voice());
+        self.recording.speech_frame(audio.record_residents(self.recording.speech_requested()));
+        for pending in &mut self.pending {
+            if matches!(pending.request.command, Command::Status { .. }) {
+                pending.data["residents"]["speech"] = audio.resident_voice_status();
+            }
+        }
         if !frozen && let Some(fov) = self.scene.values.get("fov").and_then(Value::as_f64) {
             cam.fov_y_deg = fov as f32;
+        }
+        let allowed = !frozen && !temporary_view && city_idle && self.resume.is_none()
+            && player.mode == eo_player::Mode::OnFoot && player.lift.is_none();
+        self.tick_follow(cam, cw, player, allowed);
+        self.recording.keep_subject(self.recorded_resident(), self.resident_camera_state);
+    }
+
+    /// A status request runs before the agents pump but reports the
+    /// presented frame. Only update replies for the same scene revision.
+    pub(super) fn advance_hour(&mut self, before: f64, after: f64, elapsed_s: f64) {
+        if !self.scene.advance_hour(before, after, elapsed_s) || self.pending.is_empty() {
+            return;
+        }
+        let revision = self.scene.revision();
+        for pending in &mut self.pending {
+            if matches!(pending.request.command, Command::Status { .. })
+                && pending.data["revision"] == revision
+            {
+                pending.data["values"]["hour"] = json!(after);
+            }
         }
     }
 
@@ -1175,6 +1233,20 @@ impl Session {
                     sample
                 },
             );
+            if matches!(p.request.command, Command::Status { .. }) {
+                let mut state = crate::agents::residents::status();
+                state["speech"] = p.data["residents"]["speech"].take();
+                for key in ["follow_camera","observe","yaw_deg"] {
+                    state["controls"][key] = p.data["values"]["residents"][key].clone();
+                }
+                let controls = &p.data["values"]["residents"];
+                state["controls"]["clean_view"] = json!(controls["clean_view"] == true);
+                state["controls"]["distance_m"] = json!(controls["distance_m"].as_f64().unwrap_or(residents::DISTANCE_M));
+                state["observation"] = Self::observation_status(self.observation.as_ref());
+                state["camera_engaged"] = json!(self.resident_camera_state == "engaged");
+                state["camera_state"] = json!(self.resident_camera_state);
+                p.data["residents"] = state;
+            }
             #[cfg(eo_resident_host)]
             if matches!(p.request.command, Command::Status { .. }) {
                 p.data["resident"] = super::resident::status();

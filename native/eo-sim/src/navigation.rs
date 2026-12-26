@@ -122,6 +122,8 @@ pub struct Visit {
 pub struct WalkMap {
     pub activities: crate::activities::Catalog,
     pub elevation: Option<Arc<dyn Fn(P2) -> f64 + Send + Sync>>,
+    /// Outdoor floor for social awareness, independent of streamed meshes.
+    pub social_level: Option<Arc<dyn Fn(P2) -> f64 + Send + Sync>>,
     pub terrain: Option<Arc<dyn Fn(P2) -> f64 + Send + Sync>>,
     /// Can the apron of a public entrance extend onto this surface?
     pub pavement: Option<Arc<dyn Fn(P2) -> bool + Send + Sync>>,
@@ -139,6 +141,10 @@ fn cell(p: P2) -> (i32, i32) {
 pub const WELL_APPROACH_CLEARANCE: f64 = 0.95;
 
 impl WalkMap {
+    pub(crate) fn social_height(&self, at: P2) -> f64 {
+        self.social_level.as_ref().or(self.elevation.as_ref()).map_or(0., |h| h(at))
+    }
+
     pub fn add_opening(&mut self, ring: &[P2]) {
         self.add_barrier(ring, WELL_APPROACH_CLEARANCE);
         // A stair has an open end. A closed four-corner shaft is an obstacle only.

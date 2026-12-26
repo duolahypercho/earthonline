@@ -60,7 +60,7 @@ use crate::{Args, World};
 use anyhow::Result;
 use eo_agents::GpuAgent;
 use eo_agents::catalog::AgentsJs;
-use eo_agents::feed::{FeedThread, Feeder, Ground, car_half_base};
+use eo_agents::feed::{BagSlot, FeedThread, Feeder, Ground, car_half_base};
 use eo_agents::library::Library;
 use eo_player::traffic::{TrafficBodies, TrafficChassis, TrafficPose};
 use eo_sim::consts::{PRESENTED_LENGTH, PRESENTED_WIDTH};
@@ -150,6 +150,12 @@ const NIGHT_USES: &[&str] = &["bar", "pub", "restaurant", "nightclub", "biergart
 /// file lists those apart, `sidewalkWays` and `crossingWays`: the streets'
 /// own footways stand for them): a plaza's, a promenade's, a park's paths.
 pub fn walk_paths(paths: &eo_data::DataPaths, city: &eo_data::City) -> Vec<eo_sim::native::PathWay> {
+    pedestrian_paths(paths, city, false).0
+}
+
+fn pedestrian_paths(
+    paths: &eo_data::DataPaths, city: &eo_data::City, include_sidewalks: bool,
+) -> (Vec<eo_sim::native::PathWay>, Vec<Vec<[f64; 2]>>) {
     #[derive(serde::Deserialize)]
     struct Id {
         id: eo_data::RecordId,
@@ -161,16 +167,32 @@ pub fn walk_paths(paths: &eo_data::DataPaths, city: &eo_data::City) -> Vec<eo_si
         #[serde(rename = "crossingWays", default)]
         crossings: Vec<Id>,
     }
-    let street_walks: std::collections::HashSet<String> = eo_data::read_maybe_gzip(&paths.sf("sf-city.json.gz"))
+    let lists = eo_data::read_maybe_gzip(&paths.sf("sf-city.json.gz"))
         .ok()
-        .and_then(|b| serde_json::from_slice::<Lists>(&b).ok())
-        .map(|l| l.sidewalks.iter().chain(&l.crossings).map(|i| i.id.key()).collect())
-        .unwrap_or_default();
-    city.roads
-        .iter()
-        .filter(|r| matches!(r.highway.as_str(), "pedestrian" | "footway" | "path") && !r.bridge && !r.tunnel && r.layer == 0 && r.points64.len() >= 2 && !street_walks.contains(&r.id))
-        .map(|r| eo_sim::native::PathWay::standard(r.id.clone(), r.highway.clone(), r.points64.clone()))
-        .collect()
+        .and_then(|b| serde_json::from_slice::<Lists>(&b).ok());
+    let mut sidewalks = std::collections::HashSet::new();
+    let mut crossings = std::collections::HashSet::new();
+    if let Some(lists) = lists {
+        sidewalks.extend(lists.sidewalks.iter().map(|i| i.id.key()));
+        crossings.extend(lists.crossings.iter().map(|i| i.id.key()));
+    }
+    let mut paths = Vec::new();
+    let mut mapped = Vec::new();
+    for r in &city.roads {
+        if !matches!(r.highway.as_str(), "pedestrian" | "footway" | "path")
+            || r.bridge || r.tunnel || r.layer != 0 || r.points64.len() < 2 || crossings.contains(&r.id)
+        {
+            continue;
+        }
+        if sidewalks.contains(&r.id) {
+            if include_sidewalks {
+                mapped.push(r.points64.clone());
+            }
+        } else {
+            paths.push(eo_sim::native::PathWay::standard(r.id.clone(), r.highway.clone(), r.points64.clone()));
+        }
+    }
+    (paths, mapped)
 }
 
 /// `--crowd`: the mapped crosswalks' middles (eo-sim
@@ -747,6 +769,10 @@ fn patch_hero_with_physical_walkers(hero: &eo_agents::HeroFrameOutput, list: &[G
     let mut patched = hero.clone();
     for inst in &mut patched.instances {
         if let Some(a) = list.get(inst.mesh_slice[3] as usize) {
+            let old = Vec3::from_slice(&inst.pos_scale[..3]);
+            let turn = glam::Quat::from_array(a.rot) * glam::Quat::from_array(inst.rot).inverse();
+            let eye = Vec3::from_slice(&inst.eye_target[..3]);
+            inst.eye_target[..3].copy_from_slice(&(Vec3::from(a.pos) + turn * (eye - old)).to_array());
             inst.pos_scale[0] = a.pos[0];
             inst.pos_scale[1] = a.pos[1];
             inst.pos_scale[2] = a.pos[2];
@@ -2279,6 +2305,8 @@ fn daily_walk_map(ground: &Ground, places: Option<Arc<eo_data::places::PlaceInde
     map.places = places;
     if let Ground::Street(street) = ground {
         let street = street.clone();
+        let level = street.clone();
+        map.social_level = Some(Arc::new(move |p| level.pedestrian_level(p[0], p[1])));
         let surface = street.clone();
         map.pavement = Some(Arc::new(move |p| !matches!(surface.paved_layer_at(p[0],p[1]),
             Some(eo_street::Layer::Carriageway | eo_street::Layer::CurbFace | eo_street::Layer::Marking))));
@@ -2419,6 +2447,7 @@ fn deflect_frame_around_subway_openings(
 fn clamp_fed_output_with_surfaces_layer(
     agents: &mut Arc<Vec<GpuAgent>>,
     walkers: &mut [eo_agents::feed::WalkerSlot],
+    bags: &[BagSlot],
     hero: &mut Option<Arc<eo_agents::HeroFrameOutput>>,
     lib: Option<&Library>,
     ground: &Ground,
@@ -2429,6 +2458,7 @@ fn clamp_fed_output_with_surfaces_layer(
     zones: &[SubwayOpeningZone],
     margin: f64,
     elevated_only: bool,
+    contacts: &[eo_agents::pose_pool::InteractionDiagnostics],
 ) {
     if zones.is_empty() || agents.is_empty() {
         return;
@@ -2463,7 +2493,11 @@ fn clamp_fed_output_with_surfaces_layer(
         let (wx, wz) = (f64::from(a.pos[0]), f64::from(a.pos[2]));
         let on_layer = || (f64::from(a.pos[1]) > ground.y(wx, wz) + 2.5) == elevated_only;
         if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked, on_layer) {
-            if walkers.iter().any(|s| s.index==idx && s.action.is_some()) {continue;}
+            if walkers.iter().any(|s| s.index==idx && s.action.is_some())
+                || contacts.iter().any(|r| r.fixed_contact && r.agent_index as usize == idx)
+            {
+                continue;
+            }
             let ny = resolve_y(nx, nz, wx, wz, f64::from(a.pos[1]));
             shifts.push((idx, a.pos, [nx as f32, ny, nz as f32]));
         }
@@ -2511,6 +2545,7 @@ fn clamp_fed_output_with_surfaces_layer(
         if let Some(&(_, old, _)) = shifts.iter().find(|&&(idx, _, _)| idx == slot.index) {
             slot.feet = list[slot.index].pos;
             translate_held(list, slot, old);
+            move_bag(list, bags, slot.index, old, glam::Quat::IDENTITY);
         }
     }
     if let Some(h) = hero.as_mut() {
@@ -2545,13 +2580,15 @@ fn clamp_fed_output_with_zones(
     zones: &[SubwayOpeningZone],
     margin: f64,
 ) {
-    clamp_fed_output_with_surfaces_layer(agents, walkers, hero, lib, ground, None, None, None, None, zones, margin, false);
+    clamp_fed_output_with_surfaces_layer(agents, walkers, &[], hero, lib, ground, None, None, None, None, zones, margin, false, &[]);
 }
 
 #[allow(clippy::too_many_arguments)]
 fn clamp_posed_walkers_around_subway_openings(
     agents: &mut [GpuAgent],
     walkers: &[eo_agents::feed::WalkerSlot],
+    bags: &[BagSlot],
+    anchored: &[u64],
     ground: &Ground,
     plazas: Option<&eo_agents::feed::Plazas>,
     open_arcades: Option<&eo_agents::feed::Plazas>,
@@ -2571,7 +2608,7 @@ fn clamp_posed_walkers_around_subway_openings(
         }
         let blocked: &dyn Fn(f64, f64) -> bool = if elevated_only { &no_blocked } else { &ground_blocked };
         for slot in walkers {
-            if slot.action.is_some(){continue;}
+            if slot.action.is_some() || anchored.contains(&slot.id) { continue; }
             let Some(a) = agents.get_mut(slot.index) else { continue };
             if a.flags & eo_agents::AGENT_PLAYER != 0 {
                 continue;
@@ -2591,6 +2628,7 @@ fn clamp_posed_walkers_around_subway_openings(
                 let old = a.pos;
                 a.pos = [nx as f32, ny, nz as f32];
                 translate_held(agents, slot, old);
+                move_bag(agents, bags, slot.index, old, glam::Quat::IDENTITY);
             }
         }
     }
@@ -2598,31 +2636,114 @@ fn clamp_posed_walkers_around_subway_openings(
 
 // The vehicle filter ran first. A held object must now pass or fail
 // the lens and visibility filters with its owner at the remapped index.
+fn surviving_index(index: usize, removed: &[usize]) -> Option<usize> {
+    let n = removed.partition_point(|&gone| gone < index);
+    (removed.get(n) != Some(&index)).then_some(index - n)
+}
+
+fn carrier_visibility(
+    base: &[GpuAgent],
+    slots: &[eo_agents::feed::WalkerSlot],
+    bags: &[BagSlot],
+    removed: &[usize],
+    keep: impl Fn(&GpuAgent) -> bool,
+) -> Vec<bool> {
+    let mut visible: Vec<_> = base.iter().map(keep).collect();
+    let mut attach = |owner, item| {
+        if let Some(i) = surviving_index(item, removed) {
+            visible[i] = surviving_index(owner, removed).is_some_and(|o| visible[o]);
+        }
+    };
+    for slot in slots {
+        if let Some(held) = slot.held {
+            attach(slot.index, held.index);
+        }
+    }
+    for bag in bags {
+        attach(bag.owner, bag.index);
+    }
+    visible
+}
+
 fn filter_carriers(
     cars: &mut dents::DentCars,
     base: &[GpuAgent],
     out: &mut Vec<GpuAgent>,
     slots: &[eo_agents::feed::WalkerSlot],
+    bags: &[BagSlot],
     removed: &[usize],
     keep: impl Fn(&GpuAgent) -> bool,
 ) {
-    let mut pairs = slots.iter().filter_map(|s| Some((s.index, s.held?.index))).peekable();
-    if pairs.peek().is_none() {
+    if bags.is_empty() && !slots.iter().any(|s| s.held.is_some()) {
         cars.filter(base, out, keep);
         return;
     }
-    let remap = |i| {
-        let n = removed.partition_point(|&gone| gone < i);
-        (removed.get(n) != Some(&i)).then_some(i - n)
-    };
-    let mut visible: Vec<_> = base.iter().map(keep).collect();
-    for (owner, prop) in pairs {
-        if let Some(i) = remap(prop) {
-            visible[i] = remap(owner).is_some_and(|o| visible[o]);
+    let mut mask = carrier_visibility(base, slots, bags, removed, keep).into_iter();
+    cars.filter(base, out, |_| mask.next().unwrap());
+}
+
+/// Compact only the selected heroes, using the same visibility decision
+/// as their owners and handheld objects. Morph rows and strand jobs are
+/// indexed by instance, while skin palettes are indexed by rig_info[0].
+fn visible_heroes(
+    source: &eo_agents::HeroFrameOutput,
+    removed: &[usize],
+    mask: &[bool],
+) -> eo_agents::HeroFrameOutput {
+    let mut output = eo_agents::HeroFrameOutput::default();
+    let mut indices = vec![None; source.instances.len()];
+    let mut next = 0u32;
+    let display: Vec<_> = mask.iter().map(|&show| {
+        let index = next;
+        next += u32::from(show);
+        show.then_some(index)
+    }).collect();
+    let rows = eo_agents::HERO_MAX_JOINTS * 3;
+    let weights = eo_agents::HERO_MORPH_WEIGHTS;
+    for (i, mut instance) in source.instances.iter().copied().enumerate() {
+        let Some(index) = surviving_index(instance.mesh_slice[3] as usize, removed) else { continue };
+        let Some(Some(display_index)) = display.get(index) else { continue };
+        let slot = output.instances.len() as u32;
+        let old = instance.rig_info[0] as usize;
+        let Some(palette) = source.live_bones.get(old * rows..(old + 1) * rows) else { continue };
+        let Some(morph) = source.morph_weights.get(i * weights..(i + 1) * weights) else { continue };
+        instance.mesh_slice[3] = *display_index;
+        instance.rig_info[0] = slot;
+        indices[i] = Some(slot);
+        output.crowd_dedup_indices.push(instance.mesh_slice[3]);
+        output.instances.push(instance);
+        output.live_bones.extend_from_slice(palette);
+        output.morph_weights.extend_from_slice(morph);
+    }
+    for mut strand in source.strand_instances.iter().copied() {
+        if let Some(Some(slot)) = indices.get(strand.hero_slot as usize) {
+            strand.hero_slot = *slot;
+            output.strand_instances.push(strand);
         }
     }
-    let mut mask = visible.into_iter();
-    cars.filter(base, out, |_| mask.next().unwrap());
+    output
+}
+
+/// Recover the hand's share of the offset from the blended prop position.
+/// Move that share about the corrected root, leaving the support in place.
+fn move_bag(agents: &mut [GpuAgent], bags: &[BagSlot], owner: usize, old: [f32; 3], turn: glam::Quat) {
+    // The feed emits bags in owner index order, with at most one per owner.
+    let Ok(i) = bags.binary_search_by_key(&owner, |b| b.owner) else { return };
+    let bag = bags[i];
+    let (floor, rest) = bag.support.unwrap_or((Vec3::ZERO, 0.));
+    if rest >= 1. { return; }
+    let root = Vec3::from(agents[owner].pos);
+    let prop = &mut agents[bag.index];
+    let arm = Vec3::from(prop.pos) - Vec3::from(old).lerp(floor, rest);
+    let mut position = root.lerp(floor, rest) + turn * arm;
+    if bag.support.is_some() {
+        position.y = position.y.max(floor.y);
+    }
+    prop.pos = position.to_array();
+    if turn != glam::Quat::IDENTITY {
+        let rotation = glam::Quat::IDENTITY.slerp(turn, 1. - rest);
+        prop.rot = (rotation * glam::Quat::from_array(prop.rot)).normalize().to_array();
+    }
 }
 
 fn translate_held(agents: &mut [GpuAgent], owner: &eo_agents::feed::WalkerSlot, old: [f32; 3]) {
@@ -2864,24 +2985,222 @@ fn scale_report_from_library(lib: &Library, catalog: &AgentsJs) -> Result<eo_sim
 }
 
 /// (`--npc-life`) What the render thread hands the simulation thread for the
-/// residents each frame: the rain (`f32` bits, 0..1) and the player's feet.
+/// residents each frame: the rain (`f32` bits, 0..1), the player's feet, and
+/// (`--npc-behavior`) full player kinematics `(pos, vel, look_yaw)`.
 struct LifeShared {
+    // A seeded A/B worker can read live settings but must not consume its
+    // commands or publish a second resident population to the live controls.
+    lab_replay: bool,
     parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>,
     rain_bits: std::sync::atomic::AtomicU32,
-    player_pos: std::sync::Mutex<Option<[f64; 3]>>,
+    // Only explicit changes are sent. A paused simulation retains the latest edit.
+    resident_hour: std::sync::atomic::AtomicU64,
+    // Publish the body and listening camera together. A detached observer
+    // should never act as a second physical player.
+    listener: std::sync::Mutex<(Option<[f64; 3]>, Option<[f64; 3]>)>,
+    player_kinematics: std::sync::Mutex<Option<([f64; 3], [f64; 3], f64)>>,
     /// (`--walk-in-shops`) every shop planned so far; a simulation built anew reads them again.
     shops: std::sync::Mutex<Vec<eo_sim::venues::VenueLayout>>,
+    handles: std::sync::Mutex<std::collections::HashMap<String, (Option<eo_sim::interaction::DoorLeaf>, Option<eo_sim::interaction::DoorRequest>)>> ,
 }
 
 impl Default for LifeShared {
     fn default() -> Self {
-        Self { parked_start: None, rain_bits: std::sync::atomic::AtomicU32::new(0.0f32.to_bits()), player_pos: std::sync::Mutex::new(None), shops: Default::default() }
+        Self {
+            lab_replay: false,
+            parked_start: None,
+            rain_bits: std::sync::atomic::AtomicU32::new(0.0f32.to_bits()),
+            resident_hour: std::sync::atomic::AtomicU64::new(f64::NAN.to_bits()),
+            listener: Default::default(),
+            player_kinematics: std::sync::Mutex::new(None),
+            shops: Default::default(),
+            handles: Default::default(),
+        }
     }
+}
+
+/// (`--npc-realism`) Cached physiological & wetness fields per walker key `((region << 32) | walker_id)`.
+#[derive(Clone, Copy, Debug, Default)]
+struct NpcRealismSnap {
+    flush: f32,
+    fear_terror: f32,
+    sweat_exertion: f32,
+    sheltered: bool,
+    rain_wetness: Option<f32>,
+    mouth_open_ao: f32,
+}
+
+/// (`--npc-live-motion`) Resolve fallback `(anger, valence, surprise)` overrides for
+/// `SpeechVisemeTimeline::from_text` from `DialogueEvent::emotion_tag`.
+fn fallback_speech_emotion(emotion_tag: &str, anger: f32, valence: f32) -> (f32, f32, f32) {
+    match emotion_tag {
+        "terrified_robbery" | "carjack_panic" => (anger, valence.min(-0.65), 0.85),
+        "startled" | "panicked" => (anger, valence, 0.70),
+        "shove_furious" | "brawl_aggressive" => (anger.max(0.85), valence.min(-0.60), 0.45),
+        "whispered_911" => (anger, valence.min(-0.45), 0.35),
+        "relaxed_corner_laugh" => (anger, valence.max(0.75), 0.15),
+        _ => (anger, valence, 0.0),
+    }
+}
+
+/// (`--npc-realism`) Pack extended bi-directional vascular response (`flush - fear_terror`)
+/// and dynamic mouth-cavity AO into crowd `GpuAgent` and hero `HeroFrameOutput`.
+fn apply_npc_realism_ext(
+    snap: NpcRealismSnap,
+    agent: Option<&mut GpuAgent>,
+    hero: Option<(&mut eo_agents::HeroInstanceData, &mut [f32])>,
+) {
+    let vascular = (snap.flush - snap.fear_terror).clamp(-1.0, 1.0);
+    if let Some(ag) = agent {
+        eo_render::agents::pack_crowd_person_realism_ext(
+            ag,
+            vascular,
+            snap.sweat_exertion,
+            snap.sheltered,
+            snap.rain_wetness,
+            snap.mouth_open_ao,
+        );
+    }
+    if let Some((inst, morph_weights)) = hero {
+        eo_render::people_hero::pack_hero_realism_ext(
+            inst,
+            vascular,
+            snap.sweat_exertion,
+            snap.sheltered,
+            snap.rain_wetness,
+        );
+        if snap.mouth_open_ao > 0.0 {
+            let hero_slot = inst.rig_info[0] as usize;
+            eo_render::people_hero::pack_hero_mouth_open(morph_weights, hero_slot, snap.mouth_open_ao);
+        }
+    }
+}
+
+/// Pure helper for `AgentRuntime::nearest_npc_within` (ignores corridor walkers and other-floor walkers).
+fn nearest_npc_in_slots(
+    walker_slots: &[eo_agents::feed::WalkerSlot],
+    physical_walkers: &std::collections::HashMap<u64, eo_player::people_contact::WalkerPose>,
+    drawn: &[GpuAgent],
+    pos: Vec3,
+    max_m: f32,
+) -> Option<(u32, Vec3, f32)> {
+    walker_slots
+        .iter()
+        .filter_map(|slot| {
+            if slot.id >> 63 != 0 {
+                return None;
+            }
+            let wpos = physical_walkers
+                .get(&slot.id)
+                .map(|p| Vec3::from_array(p.feet))
+                .or_else(|| drawn.get(slot.index).map(|a| Vec3::from_array(a.pos)))
+                .unwrap_or_else(|| Vec3::from_array(slot.feet));
+            if (wpos.y - pos.y).abs() > 2.5 {
+                return None;
+            }
+            let d = (wpos.x - pos.x).hypot(wpos.z - pos.z);
+            (d <= max_m).then_some((d, slot.id, (slot.id & 0xffff_ffff) as u32, wpos))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(d, _, id, wpos)| (id, wpos, d))
+}
+
+/// Pure helper for `AgentRuntime::nearest_occupied_traffic_car_within` (moving or stopped regional
+/// traffic car with an NPC driver; excludes parked cars, stolen cars, corridor cars, and bicycles).
+#[allow(clippy::too_many_arguments)]
+fn nearest_occupied_car_in_slots(
+    vehicle_slots: &[eo_agents::feed::VehicleSlot],
+    physical_traffic: &eo_agents::feed::TrafficPoses,
+    stolen_sim_vehicles: &std::collections::HashSet<u64>,
+    drivers: &std::collections::HashMap<u64, usize>,
+    drawn: &[GpuAgent],
+    bike_model: Option<u32>,
+    pos: Vec3,
+    max_m: f32,
+) -> Option<(u32, Vec3, f32)> {
+    vehicle_slots
+        .iter()
+        .filter_map(|slot| {
+            if slot.id >> 63 != 0 || stolen_sim_vehicles.contains(&slot.id) {
+                return None;
+            }
+            let a = drawn.get(slot.index)?;
+            if bike_model == Some(a.model) {
+                return None;
+            }
+            let occupied = (a.flags & eo_render::agents::FLAG_PARKED) == 0 || drivers.contains_key(&slot.id);
+            if !occupied {
+                return None;
+            }
+            let cpos = physical_traffic
+                .get(&slot.id)
+                .map(|&(p, _, _)| Vec3::from_array(p))
+                .unwrap_or_else(|| Vec3::from_array(a.pos));
+            if (cpos.y - pos.y).abs() > 2.5 {
+                return None;
+            }
+            let d = (cpos.x - pos.x).hypot(cpos.z - pos.z);
+            (d <= max_m).then_some((d, slot.id, (slot.id & 0xffff_ffff) as u32, cpos))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(d, _, id, cpos)| (id, cpos, d))
+}
+
+/// Pure helper for commercial storefront/shopfront proximity in `PlaceIndex`.
+fn nearest_commercial_place_within(
+    places: &eo_data::places::PlaceIndex,
+    pos: Vec3,
+    max_m: f32,
+    bay_market_registered: bool,
+) -> Option<(u32, Vec3, f32)> {
+    use eo_data::places::PlaceKind;
+    let ids = places.places_in_radius(f64::from(pos.x), f64::from(pos.z), f64::from(max_m));
+    ids.into_iter()
+        .filter_map(|id| {
+            let p = places.get(id)?;
+            if !matches!(
+                p.kind,
+                PlaceKind::Supermarket
+                    | PlaceKind::Convenience
+                    | PlaceKind::Cafe
+                    | PlaceKind::Restaurant
+                    | PlaceKind::Bar
+            ) {
+                return None;
+            }
+            let d = (p.door.pos[0] - f64::from(pos.x)).hypot(p.door.pos[1] - f64::from(pos.z)) as f32;
+            if d > max_m {
+                return None;
+            }
+            let clean_bid = p.building_id.trim_start_matches("sf-building-");
+            let resolved_id = if bay_market_registered && clean_bid == eo_sim::venues::BAY_MARKET_BUILDING_ID {
+                0
+            } else if bay_market_registered && p.id == 0 {
+                u32::MAX
+            } else {
+                p.id
+            };
+            Some((d, resolved_id, Vec3::new(p.door.pos[0] as f32, pos.y, p.door.pos[1] as f32)))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(d, id, wpos)| (id, wpos, d))
+}
+
+/// (`--shots` `"frame": {"npc": ...}`) Lightweight per-walker metadata for framing live hero/conversing NPCs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CaptureNpcMeta {
+    pub citizen_id: u32,
+    pub social_state: eo_sim::output::SocialState,
+    pub social_partner: u32,
+    pub is_speaking: bool,
+    pub partner_pos: [f64; 3],
+    pub interior: bool,
 }
 
 /// (`--npc-life`) What a simulation build needs for the residents.
 #[derive(Clone, Default)]
 struct LifeContext {
+    lab_replay: bool,
     parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>,
     walk_map: Option<Arc<eo_sim::navigation::WalkMap>>,
     npc: crate::quality::NpcLifeOptions,
@@ -2893,6 +3212,8 @@ struct LifeContext {
     supermarket_floor: Option<f64>,
     /// The drawn hour the residents' day starts at (their routines follow the clock).
     hour: f64,
+    /// Initial precipitation intensity `[0, 1]` used to warm up rain umbrellas, wetness & shelter detours.
+    rain_intensity: f32,
     /// (`--npc-life` dogs) where a dog may pee (hydrants, post boxes, bike posts, bus-stop
     /// poles; world metres) and the ground it reads for SlideDown.
     dog_spots: Option<Arc<Vec<[f64; 2]>>>,
@@ -2934,6 +3255,28 @@ impl RemoteVisits {
         }
         self.life.write_output(buf, buf.origin);
     }
+}
+
+/// Region, resident and live utterance. Each region numbers its own dialogue.
+pub(crate) type SpeechKey = (usize, u32, u64);
+
+fn latest_deliveries(
+    events: &[eo_sim::dialogue::DialogueEvent],
+    now: f64,
+) -> std::collections::HashMap<u32, &eo_sim::dialogue::DialogueEvent> {
+    let mut latest = std::collections::HashMap::new();
+    // Events are in emission order. A cut or a newer line supersedes the
+    // previous one, even if the newer event has already ended.
+    for event in events {
+        if !event.lookahead_prebuffer && event.started_at_s <= now {
+            latest.insert(event.speaker_id, event);
+        }
+    }
+    latest
+}
+
+fn active_line(event: &eo_sim::dialogue::DialogueEvent, now: f64) -> bool {
+    !event.text.is_empty() && now < event.started_at_s + f64::from(event.est_duration_s)
 }
 
 pub struct AgentRuntime {
@@ -2985,6 +3328,7 @@ pub struct AgentRuntime {
     traffic_observations: Option<Vec<eo_sim::vehicles::TrafficObservation>>,
     model_footprints: Arc<FootprintSlot>,
     walker_slots: Vec<eo_agents::feed::WalkerSlot>,
+    bag_slots: Vec<BagSlot>,
     dog_slots: Vec<eo_agents::feed::DogSlot>,
     /// (`--npc-life` dogs) the dogs the feed drew last, with their clips (audio.rs plays their sounds).
     pub dog_sounds: Vec<eo_agents::feed::DogSound>,
@@ -3000,6 +3344,14 @@ pub struct AgentRuntime {
     reset_gpu_history: bool,
     reset_walkers: bool,
     reset_dogs: bool,
+    /// The accepted feed included physical interaction poses. A camera
+    /// filter must preserve their skin palettes and attached props.
+    contact_poses: bool,
+    /// IDs with an IK constraint against a fixed world support. These
+    /// still get query colliders, but not a second dynamic root.
+    anchored_walkers: Vec<u64>,
+    chair_moves: Vec<(u64, f32)>,
+    pub(crate) chair_stops: eo_agents::pose_pool::ChairStops,
     last: Option<Arc<Vec<GpuAgent>>>,
     /// (`--no-agent-interp`: `last`, the newest whole step) the feed's builds drawn at the
     /// display time (eo-agents interp.rs), and the list drawn this frame.
@@ -3108,6 +3460,18 @@ pub struct AgentRuntime {
     pub npc_interact: bool,
     /// Full feed IDs until the simulation and asynchronous draw feed both retire the car.
     stolen_sim_vehicles: std::collections::HashSet<u64>,
+    /// (`--npc-behavior`) Previous player position & timestamp for computing player velocity.
+    last_player_kinematics: Option<([f64; 3], Instant)>,
+    /// (`--npc-voice`) Latest 60 Hz audio-synced visemes pushed by `AudioRuntime::frame`, keyed by the live utterance.
+    audio_visemes: std::collections::HashMap<SpeechKey, eo_agents::morphs::SpeechVisemeInput>,
+    /// An audible output or speech recording owns articulation between the first and last sample.
+    speech_from_audio: bool,
+    /// (`--npc-live-motion`) Cached text-to-viseme fallback timelines keyed by `utterance_id` (headless `--shots` & non-voice runs).
+    dialogue_timelines: std::collections::HashMap<SpeechKey, (f64, f64, eo_agents::morphs::SpeechVisemeTimeline)>,
+    /// (`--npc-realism`) Latest per-walker physiological & wetness snapshot keyed by `((region << 32) | walker_id)`.
+    npc_realism_cache: std::collections::HashMap<u64, NpcRealismSnap>,
+    /// (`--shots`) Latest per-walker resident social/speech metadata for `frame_npc`.
+    capture_npc_meta: std::collections::HashMap<u64, CaptureNpcMeta>,
 }
 
 /// One region around `focus` at `density` times the default population;
@@ -3166,11 +3530,14 @@ fn region_config(density: u32, crowd: Option<f64>, traffic: Option<f64>, npc: cr
     cfg.incidents.incidents = TRAFFIC_INCIDENTS.load(std::sync::atomic::Ordering::Relaxed);
     cfg.incidents.emergencies = TRAFFIC_EMERGENCIES.load(std::sync::atomic::Ordering::Relaxed);
     cfg.incidents.injury_fx = INJURY_FX.load(std::sync::atomic::Ordering::Relaxed);
-    // (`--npc-life`) the residents' parts; all off without it.
+    // (`--npc-life` / `--npc-behavior` / `--npc-stories`) the residents' parts; all off without them.
     cfg.npc_routines = npc.routines;
     cfg.npc_dogs = npc.dogs(); // (`--npc-life`, `--no-npc-dogs`) the dogs' actions
     cfg.npc_vehicles = npc.vehicles;
     cfg.npc_social = npc.social;
+    cfg.npc_behavior = npc.behavior;
+    cfg.npc_stories = npc.stories;
+    cfg.npc_raw_dialogue = npc.raw_dialogue;
     cfg.joggers = eo_agents::motion::realistic_gait() || eo_agents::npc_gait::enabled();
     cfg
 }
@@ -3420,7 +3787,7 @@ fn on_its_body(slot: &eo_agents::feed::WalkerSlot, model: u32, p: &eo_player::pe
     model == p.model && glam::Vec3::from_array(slot.feet).distance_squared(glam::Vec3::from_array(p.route_feet)) < 36.0
 }
 
-fn apply_walker_poses(agents: &mut [GpuAgent], slots: &[eo_agents::feed::WalkerSlot],
+fn apply_walker_poses(agents: &mut [GpuAgent], slots: &[eo_agents::feed::WalkerSlot], bags: &[BagSlot],
     poses: &std::collections::HashMap<u64, eo_player::people_contact::WalkerPose>, library: Option<&Library>) {
     for slot in slots {
         if let Some(p) = poses.get(&slot.id) {
@@ -3443,6 +3810,11 @@ fn apply_walker_poses(agents: &mut [GpuAgent], slots: &[eo_agents::feed::WalkerS
                     a.steer = eo_agents::locomotion::encode_blend(cur_w.min(phys_w));
                 }
             }
+            let turn = if old.1 == p.rotation {
+                glam::Quat::IDENTITY
+            } else {
+                glam::Quat::from_array(p.rotation) * glam::Quat::from_array(old.1).inverse()
+            };
             if let Some(held) = slot.held {
                 // A baked walker now uses a different stride phase. A live
                 // hero keeps its post-IK bones, with only the root replaced.
@@ -3454,13 +3826,13 @@ fn apply_walker_poses(agents: &mut [GpuAgent], slots: &[eo_agents::feed::WalkerS
                 } else if old.1 == p.rotation {
                     translate_held(agents, slot, old.0);
                 } else {
-                    let turn = glam::Quat::from_array(p.rotation) * glam::Quat::from_array(old.1).inverse();
                     let prop = &mut agents[held.index];
                     let arm = Vec3::from(prop.pos) - Vec3::from(old.0);
                     prop.pos = (Vec3::from(p.feet) + turn * arm).to_array();
                     prop.rot = (turn * glam::Quat::from_array(prop.rot)).normalize().to_array();
                 }
             }
+            move_bag(agents, bags, slot.index, old.0, turn);
         }
     }
 }
@@ -3608,6 +3980,22 @@ fn map_traffic_observations(
             }
         })
         .collect()
+}
+
+// The street footway map treats a building footprint as solid. Actual
+// interior occlusion comes from the streamed collision world instead.
+fn visible_greeting(slots: &[eo_agents::feed::WalkerSlot], feet: glam::DVec3, yaw: f64,
+    street:Option<u32>, inside:impl Fn(u64)->bool, visible:impl Fn(glam::DVec3,glam::DVec3)->bool) -> Option<u32> {
+    let eye=feet+glam::DVec3::Y*1.55;
+    slots.iter().filter_map(|s|{
+        let id=s.id as u32;
+        if Some(id)!=street && !inside(s.id){return None}
+        let other=glam::DVec3::from(s.feet.map(f64::from));
+        let d=other-feet;
+        let r=d.x.hypot(d.z);
+        if !(0.05..=6.).contains(&r) || d.y.abs()>1.4 || d.x*yaw.sin()+d.z*yaw.cos()<0.5*r{return None}
+        visible(eye,other+glam::DVec3::Y*1.22).then_some((id,r))
+    }).min_by(|a,b|a.1.total_cmp(&b.1)).map(|(id,_)|id)
 }
 
 fn greeting_target(slots: &[eo_agents::feed::WalkerSlot], feet: glam::DVec3, yaw: f64,
@@ -3856,7 +4244,7 @@ impl AgentRuntime {
                 let surface = ground.clone();
                 let terrain = world.elevation.clone();
                 map.terrain = Some(Arc::new(move |p| terrain.sample(p[0],p[1]).unwrap_or(0.)));
-                map.elevation = Some(Arc::new(move |p| surface.y(p[0],p[1])));
+                map.elevation = Some(Arc::new(move |p| surface.walker_ground_y(p[0], p[1])));
                 Arc::new(map)
             }),
             opts,
@@ -3893,6 +4281,7 @@ impl AgentRuntime {
             model_footprints: Arc::new(FootprintSlot::default()),
             remote_traffic: Default::default(),
             walker_slots: Vec::new(),
+            bag_slots: Vec::new(),
             dog_slots: Vec::new(),
             dog_sounds: Vec::new(),
             physical_walkers: Default::default(),
@@ -3906,6 +4295,10 @@ impl AgentRuntime {
             reset_gpu_history: false,
             reset_walkers: false,
             reset_dogs: false,
+            contact_poses: false,
+            anchored_walkers: Vec::new(),
+            chair_moves: Vec::new(),
+            chair_stops: Default::default(),
             last: None,
             interp: Default::default(),
             interp_drawn: Vec::new(),
@@ -3982,6 +4375,12 @@ impl AgentRuntime {
             fauna: None,
             npc_interact: false,
             stolen_sim_vehicles: std::collections::HashSet::new(),
+            last_player_kinematics: None,
+            audio_visemes: std::collections::HashMap::new(),
+            speech_from_audio: false,
+            dialogue_timelines: std::collections::HashMap::new(),
+            npc_realism_cache: std::collections::HashMap::new(),
+            capture_npc_meta: std::collections::HashMap::new(),
             recipe: None,
         };
         if let Some(map) = &rt.walk_map {
@@ -3999,6 +4398,8 @@ impl AgentRuntime {
 
     fn start_mode(world: &World, args: &Args, focus: [f64; 3], remote_mode: bool, coupe: Option<eo_agents::library::local_coupe::LocalCoupe>, parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>) -> Self {
         let opts = AgentOpts { on: args.agents, occupants: args.vehicle_occupants, density: args.agent_density, car_detail: args.car_detail, crowd: crowd_on(), npc: args.npc, pigeons: args.pigeons, crows: args.crows, hero_hyper: args.quality == crate::quality::Quality::Hyper };
+        residents::start(opts.on && opts.npc.live_motion);
+        eo_render::agents::set_npc_realism(opts.on && opts.npc.realism);
         let mut rt = Self::unloaded(world, args, opts, remote_mode, parked_start, None);
         if !opts.on {
             rt.model_footprints.set(None);
@@ -4087,6 +4488,31 @@ impl AgentRuntime {
         &mut self, world: &World, args: &Args, run: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<()> {
         self.check_shot_publication()?;
+        let job = self.seeded_agents(world, args);
+        self.lend_shot_state(job, run)
+    }
+
+    pub(crate) fn can_replay_live_residents(&self) -> bool {
+        self.opts.on && self.opts.npc.any_sim() && !self.remote_mode
+            && self.ready() && !self.startup_failed()
+    }
+
+    /// The normal A/B path already reseeds at its first view. Lend only
+    /// the installed models to that simulation, leaving all live workers,
+    /// pending publications, contacts and the play clock with their owner.
+    pub(crate) fn with_reseeded_agents<T>(
+        &mut self, world: &World, args: &Args, run: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let mut job = self.seeded_agents(world, args);
+        let inputs = Arc::get_mut(&mut job.life_shared).expect("new replay inputs");
+        inputs.lab_replay = true;
+        if let Ok(shops) = self.life_shared.shops.lock() {
+            *inputs.shops.get_mut().expect("new shop inputs") = shops.clone();
+        }
+        self.lend_shot_state(job, run)
+    }
+
+    fn seeded_agents(&self, world: &World, args: &Args) -> Box<Self> {
         // In particular the activity catalog takes rail and shore attachments
         // at each focus. Do not let the shot write the live walk map or life inputs.
         let mut job = Box::new(Self::unloaded(
@@ -4101,7 +4527,7 @@ impl AgentRuntime {
         job.lib_ready_ms = self.lib_ready_ms;
         job.model_footprints = self.model_footprints.clone();
         job.gg_ground = self.gg_ground.clone();
-        self.lend_shot_state(job, run)
+        job
     }
 
     pub(crate) fn check_shot_admission(&self) -> Result<()> {
@@ -4119,7 +4545,7 @@ impl AgentRuntime {
         Ok(())
     }
 
-    fn lend_shot_state(&mut self, mut job: Box<Self>, run: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+    fn lend_shot_state<T>(&mut self, mut job: Box<Self>, run: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         // Lend the model catalog to one side at a time, including during unwinding.
         struct Loan<'a> {
             live: &'a mut AgentRuntime,
@@ -4128,6 +4554,11 @@ impl AgentRuntime {
         impl Drop for Loan<'_> {
             fn drop(&mut self) {
                 self.live.traffic_models = self.job.traffic_models.take();
+                // A/B vehicle swaps exchange the CPU and GPU sets together.
+                // Hand back the active set before the normal side teardown.
+                if self.job.life_shared.lab_replay {
+                    self.live.lib = self.job.lib.take();
+                }
                 // One GPU was reused. The paused game's next pump must
                 // rewrite lists, poses and damage, without replacing physics.
                 self.live.hero_on_gpu = false;
@@ -4140,13 +4571,268 @@ impl AgentRuntime {
     }
 
     fn life_context(&self) -> LifeContext {
-        LifeContext { parked_start: self.life_shared.parked_start.clone(), walk_map: self.walk_map.clone(), npc: self.opts.npc, places: self.places.clone(), paths: self.paths.clone(), beaver_door: self.beaver_door, supermarket_floor: self.supermarket_floor, hour: self.life_hour, dog_spots: self.dog_spots.clone(), dog_ground: self.dog_ground.clone() }
+        let rain_intensity = f32::from_bits(self.life_shared.rain_bits.load(Ordering::Relaxed));
+        LifeContext { lab_replay: self.life_shared.lab_replay, parked_start: self.life_shared.parked_start.clone(), walk_map: self.walk_map.clone(), npc: self.opts.npc, places: self.places.clone(), paths: self.paths.clone(), beaver_door: self.beaver_door, supermarket_floor: self.supermarket_floor, hour: self.life_hour, rain_intensity, dog_spots: self.dog_spots.clone(), dog_ground: self.dog_ground.clone() }
     }
 
     /// (`--npc-life`) The drawn hour the next simulation build starts the residents' day at
     /// (a capture sets its shot's hour before it rebuilds the simulation).
     pub fn set_life_hour(&mut self, hour: f64) {
         self.life_hour = hour;
+    }
+
+    /// A manual clock edit is consumed once by the current simulation worker.
+    /// Smooth time and temporary camera looks do not enqueue changes.
+    pub(crate) fn edit_resident_hour(&mut self, hour: f64) {
+        if self.opts.npc.any_sim() && residents::enabled() && hour.is_finite() {
+            let hour = hour.rem_euclid(24.0);
+            self.life_hour = hour;
+            self.life_shared.resident_hour.store(hour.to_bits(), Ordering::Release);
+        }
+    }
+
+    /// (`--npc-life` / `--npc-behavior`) Seed rain intensity `[0, 1]` before a capture rebuilds
+    /// the simulation so umbrellas, wetness, and shelter detours warm up during `WARMUP_STEPS`.
+    pub fn set_life_rain(&mut self, rain: f32) {
+        self.life_shared.rain_bits.store(rain.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// (`--npc-voice`) Receive latest 60 Hz audio-synced speech visemes from `AudioRuntime::frame`.
+    pub fn set_audio_visemes(&mut self, visemes: std::collections::HashMap<SpeechKey, eo_agents::morphs::SpeechVisemeInput>, audible: bool) {
+        self.audio_visemes = visemes;
+        self.speech_from_audio = audible;
+    }
+
+    /// (`--shots`) Latest per-walker resident metadata for `frame_npc`.
+    pub(crate) fn capture_npc_meta(&self) -> &std::collections::HashMap<u64, CaptureNpcMeta> {
+        &self.capture_npc_meta
+    }
+
+    /// (`--shots`) Latest walker slots mapping walker keys to drawn `GpuAgent` indices.
+    pub(crate) fn capture_walker_slots(&self) -> &[eo_agents::feed::WalkerSlot] {
+        &self.walker_slots
+    }
+
+    /// (`--shots`) Force a single fresh feed evaluation at `cam` (after `frame_npc` moves the eye)
+    /// so newly framed near-field pedestrians are promoted to full HD Hero slots in frustum.
+    pub(crate) fn repost_feed_for_camera(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], cam: &eo_render::camera::Camera) {
+        let Some(sim) = &mut self.sim else { return };
+        let fr = sim.latest().clone();
+        self.refresh_npc_caches(&fr);
+        let live_speech = eo_agents::npc_live_motion::enabled().then(|| self.build_live_speech_cues(&fr));
+        let collection = self.lib.as_ref().and_then(|l| l.meta.metahuman_actor.as_ref()).is_some_and(|c| c.uses_collection());
+        let needs_context = self.opts.npc.any_hero() || collection;
+        let view = AgentView::City(Some(cam));
+        if let Some(hero) = renderer.agents.get().and_then(|g| g.hero()) {
+            hero.set_selection_camera(cam);
+        }
+        let feed_ctx = needs_context.then(|| hero_feed_context(renderer, focus, self.last_hour, self.player_hero_input.clone(), collection, view));
+        if let Some(feed) = &self.feed {
+            let mut post_fr = fr;
+            deflect_frame_around_subway_openings(&mut post_fr, &self.ground, self.open_arcades.as_deref());
+            self.feed_posted = feed.post_visible_interactions(
+                post_fr, self.physical_traffic.clone(), self.driver_eye.filter(|_| self.opts.occupants),
+                feed_ctx, live_speech, self.chair_stops,
+            );
+        }
+        let t = Instant::now();
+        while !self.feed_caught_up() && t.elapsed().as_secs_f64() < 5.0 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            self.pump_for_view(ctx, renderer, focus, 0.0, Some(cam));
+        }
+        self.pump_for_view(ctx, renderer, focus, 0.0, Some(cam));
+    }
+
+    fn refresh_npc_caches(&mut self, fr: &eo_sim::world::Frame) {
+        use eo_sim::output::{HeldPropKind, ID_NONE};
+        let want_realism = self.opts.on && eo_render::agents::npc_realism();
+        let want_meta = self.opts.npc.any_sim();
+        if !want_realism && !self.npc_realism_cache.is_empty() {
+            self.npc_realism_cache.clear();
+        }
+        if !want_realism && !want_meta {
+            return;
+        }
+        if want_realism {
+            self.npc_realism_cache.clear();
+        }
+        if want_meta {
+            self.capture_npc_meta.clear();
+        }
+        for (ri, b) in fr.regions.iter().enumerate() {
+            let deliveries = if want_realism && (!self.audio_visemes.is_empty() || self.speech_from_audio) {
+                latest_deliveries(&b.npc_dialogue, fr.time)
+            } else {
+                Default::default()
+            };
+            for nr in &b.npc_rich {
+                if nr.walker_id == ID_NONE {
+                    continue;
+                }
+                let key = ((ri as u64) << 32) | u64::from(nr.walker_id);
+                if want_realism {
+                    let sheltered = nr.held_prop == HeldPropKind::Umbrella || nr.interior_y.is_finite();
+                    let flush = nr.expression.flush.max(nr.anger * 0.45 + nr.behavior.exertion * 0.35).clamp(0.0, 1.0);
+                    let fear_terror = nr.behavior.fear_terror.clamp(0.0, 1.0);
+                    let sweat_exertion = nr.behavior.sweat_exertion.max(nr.behavior.exertion * 0.55).clamp(0.0, 1.0);
+                    let audio_jaw = deliveries.get(&nr.citizen_id)
+                        .filter(|event| active_line(event, fr.time))
+                        .and_then(|event| self.audio_visemes.get(&(ri, nr.citizen_id, event.utterance_id)))
+                        .map_or(0.0, |v| v.jaw_open);
+                    let speak_open = if nr.behavior.is_speaking {
+                        nr.expression.speaking.max(0.35)
+                    } else {
+                        nr.expression.speaking
+                    };
+                    let mouth_open_ao = if self.speech_from_audio && deliveries.contains_key(&nr.citizen_id) {
+                        audio_jaw.clamp(0.0, 1.0)
+                    } else {
+                        nr.behavior.mouth_open_ao.max(audio_jaw).max(speak_open * 0.65).clamp(0.0, 1.0)
+                    };
+                    let rain_wetness = if (self.opts.npc.behavior || self.opts.npc.stories)
+                        && (nr.behavior.rain_wetness > 0.0 || sheltered)
+                    {
+                        Some(if sheltered { nr.behavior.rain_wetness.min(0.15) } else { nr.behavior.rain_wetness })
+                    } else {
+                        None
+                    };
+                    self.npc_realism_cache.insert(
+                        key,
+                        NpcRealismSnap { flush, fear_terror, sweat_exertion, sheltered, rain_wetness, mouth_open_ao },
+                    );
+                }
+                if want_meta {
+                    self.capture_npc_meta.insert(
+                        key,
+                        CaptureNpcMeta {
+                            citizen_id: nr.citizen_id,
+                            social_state: nr.social_state,
+                            social_partner: nr.social_partner,
+                            is_speaking: nr.behavior.is_speaking || nr.expression.speaking > 0.05,
+                            partner_pos: nr.behavior.conversation_partner_pos,
+                            interior: nr.interior_y.is_finite(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// (`--npc-live-motion`) Build per-citizen live viseme, conversational gesture, listener, and
+    /// physiological cues for `FeedThread::post_visible_with_live_speech`.
+    /// Uses live 60 Hz audio visemes from `AudioRuntime` when `--npc-voice` is active, and falls
+    /// back seamlessly to `SpeechVisemeTimeline` from `AgentBuffer::npc_dialogue` (or speaking state)
+    /// so headless `--shots` and non-audio runs also animate authentic co-articulated lip-sync.
+    fn build_live_speech_cues(&mut self, fr: &eo_sim::world::Frame) -> std::collections::HashMap<u64, eo_agents::feed::LiveCitizenSpeechCue> {
+        use eo_agents::feed::LiveCitizenSpeechCue;
+        use eo_agents::morphs::SpeechVisemeTimeline;
+        use eo_sim::output::{HeldPropKind, ID_NONE, SocialState};
+
+        // Prune expired dialogue timelines (or reset if simulation clock went backward).
+        let now = fr.time;
+        self.dialogue_timelines.retain(|_, (started, end, _)| now >= *started - 0.1 && now < *end);
+
+        let mut out = std::collections::HashMap::new();
+        for (ri, b) in fr.regions.iter().enumerate() {
+            let deliveries = latest_deliveries(&b.npc_dialogue, now);
+            for nr in &b.npc_rich {
+                let latest = deliveries.get(&nr.citizen_id).copied();
+                let mut speech_viseme = None;
+                if let Some(event) = latest.filter(|event| active_line(event, now)) {
+                    let key = (ri, nr.citizen_id, event.utterance_id);
+                    speech_viseme = self.audio_visemes.get(&key).copied();
+                    if self.speech_from_audio {
+                        // Silence must release the jaw, including during synthesis and after
+                        // a short clip. A missing cue would start the procedural talk loop.
+                        speech_viseme.get_or_insert_with(Default::default);
+                    }
+                    if speech_viseme.is_none() {
+                        let (started, end, timeline) = self.dialogue_timelines.entry(key).or_insert_with(|| {
+                            let (anger, valence, surprise) = fallback_speech_emotion(
+                                event.emotion_tag, event.anger, event.valence,
+                            );
+                            let tl = SpeechVisemeTimeline::from_text(
+                                &event.text, event.voice_profile.speaking_rate, anger, valence, surprise,
+                            );
+                            let end = event.started_at_s + f64::from(event.est_duration_s);
+                            (event.started_at_s, end, tl)
+                        });
+                        // The simulator and text timeline estimate duration independently.
+                        // Fit the fallback to the live turn so a long line keeps moving.
+                        let progress = ((now - *started) / (*end - *started)).clamp(0.0, 1.0);
+                        speech_viseme = Some(timeline.sample(progress as f32 * timeline.duration_s()));
+                    }
+                }
+                let partner_pos = nr.behavior.conversation_partner_pos;
+                let conversation_partner_world = partner_pos
+                    .iter()
+                    .all(|v| v.is_finite())
+                    .then_some([partner_pos[0] as f32, partner_pos[1] as f32, partner_pos[2] as f32]);
+                if speech_viseme.is_none() && nr.interaction.is_none() && latest.is_none()
+                    && (nr.behavior.is_speaking || (conversation_partner_world.is_none() && nr.expression.speaking > 0.05)) {
+                    const FALLBACK_PHRASES: [&str; 6] = [
+                        "Hey, watch out on the crosswalk there!",
+                        "Did you see the fog rolling in off the bay?",
+                        "Grab a coffee before the rain picks up.",
+                        "Meet you down by the ferry plaza in five.",
+                        "Whoa, easy there, sidewalk is packed today!",
+                        "Yeah, that spot around the corner is great.",
+                    ];
+                    let idx = (nr.citizen_id as usize) % FALLBACK_PHRASES.len();
+                    let tl = SpeechVisemeTimeline::from_text(FALLBACK_PHRASES[idx], 1.0, nr.anger, nr.valence, nr.expression.surprise);
+                    let dur = tl.duration_s().max(0.5);
+                    let phase = ((now as f32 + (nr.citizen_id % 17) as f32 * 0.19) % dur).max(0.0);
+                    let mut v = tl.sample(phase);
+                    v.stress_beat = v.stress_beat.max(nr.behavior.speaking_emphasis);
+                    speech_viseme = Some(v);
+                }
+
+                let listening_engagement = if nr.behavior.is_speaking {
+                    0.0
+                } else {
+                    match nr.social_state {
+                        SocialState::ChatListen => 0.85,
+                        SocialState::ArgueListen => 0.90,
+                        SocialState::Greeting | SocialState::Laugh => 0.55,
+                        _ if nr.behavior.listening_nod > 0.05 => 0.65,
+                        _ => 0.0,
+                    }
+                };
+                let sheltered = nr.held_prop == HeldPropKind::Umbrella || nr.interior_y.is_finite();
+                let rain_wetness_override = if (self.opts.npc.behavior || self.opts.npc.stories)
+                    && (nr.behavior.rain_wetness > 0.0 || sheltered)
+                {
+                    Some(if sheltered { nr.behavior.rain_wetness.min(0.15) } else { nr.behavior.rain_wetness })
+                } else {
+                    None
+                };
+
+                let has_any = speech_viseme.is_some()
+                    || listening_engagement > 0.0
+                    || nr.behavior.listening_nod > 0.01
+                    || conversation_partner_world.is_some()
+                    || rain_wetness_override.is_some()
+                    || nr.behavior.sweat_exertion > 0.01;
+                if !has_any {
+                    continue;
+                }
+                let cue = LiveCitizenSpeechCue {
+                    speech_viseme,
+                    listening_engagement,
+                    listening_nod: nr.behavior.listening_nod,
+                    conversation_partner_world,
+                    rain_wetness_override,
+                    sweat_exertion: nr.behavior.sweat_exertion,
+                };
+                if nr.citizen_id != ID_NONE {
+                    out.insert(u64::from(nr.citizen_id), cue);
+                }
+                if nr.walker_id != ID_NONE {
+                    out.insert(((ri as u64) << 32) | u64::from(nr.walker_id), cue);
+                }
+            }
+        }
+        out
     }
 
     /// The drawn hour the next build starts at: the corridor and fauna layers, and with `--crowd`
@@ -4157,16 +4843,55 @@ impl AgentRuntime {
     }
 
     /// (`--walk-in-shops`) A shop the kit has just fitted, for the residents to run.
-    pub fn open_shop(&self, e: &eo_render::enterable::KitEntry) {
-        if let (Some(v), Ok(mut shops)) = (crate::shops::venue(e), self.life_shared.shops.lock())
+    pub fn open_shop(&self, e: &eo_render::enterable::KitEntry, items: Option<&crate::house_items::HouseItems>) {
+        if let (Some(mut v), Ok(mut shops)) = (crate::shops::venue(e), self.life_shared.shops.lock())
             && !shops.iter().any(|s| s.building_id == v.building_id)
         {
             println!("walk-in shop: {} in {} at {:.1?}", v.name, v.building_id, v.entrance_outside);
+            if let Some(items) = items {
+                items.seat_supports(e, &mut v);
+            }
             shops.push(v);
         }
     }
 
     /// (`--walk-in-shops`) The shops the residents have been told of.
+    pub(crate) fn update_handles(&self, doors: &mut crate::kit_doors::KitDoors) {
+        let Ok(mut map) = self.life_shared.handles.try_lock() else { return };
+        for (leaf, _) in map.values_mut() { *leaf = None; }
+        doors.exchange_shop_doors(|id, leaf| {
+            if let Some((pose, request)) = map.get_mut(id) {
+                *pose = Some(leaf);
+                *request
+            } else {
+                map.insert(id.to_owned(), (Some(leaf), None));
+                None
+            }
+        });
+        map.retain(|_, (leaf, _)| leaf.is_some());
+    }
+
+    fn accept_contacts(&mut self, contacts: &[eo_agents::pose_pool::InteractionDiagnostics]) {
+        self.contact_poses = !contacts.is_empty();
+        self.anchored_walkers.clear();
+        for row in contacts.iter().filter(|r| r.fixed_contact) {
+            if let Some(slot) = self.walker_slots.iter().find(|s| s.index == row.agent_index as usize) {
+                self.anchored_walkers.push(slot.id);
+                // A feed may arrive after the physics step on the same
+                // pump. Retire the preceding walk's root immediately.
+                self.physical_walkers.remove(&slot.id);
+            }
+        }
+        self.chair_moves.clear();
+        self.chair_moves.extend(contacts.iter().filter_map(|row| {
+            row.chair_key.map(|key| (key, row.chair_offset_m))
+        }));
+    }
+
+    pub(crate) fn chair_moves(&self) -> &[(u64, f32)] {
+        if self.hide_people { &[] } else { &self.chair_moves }
+    }
+
     pub fn shops_open(&self) -> usize {
         self.life_shared.shops.lock().map_or(0, |s| s.len())
     }
@@ -4211,8 +4936,12 @@ impl AgentRuntime {
         self.reset_gpu_history = true;
         self.interp.clear();
         self.last_hero = None;
+        self.contact_poses = false;
+        self.anchored_walkers.clear();
+        self.chair_moves.clear();
         self.hero_on_gpu = false;
         self.walker_slots.clear();
+        self.bag_slots.clear();
         self.dog_slots.clear();
         self.vehicle_slots.clear();
         self.physical_walkers.clear();
@@ -4337,7 +5066,13 @@ impl AgentRuntime {
                     if let Some(c) = &city {
                         // `--crowd`: the fronts, the walks of their own and the plazas', the
                         // drawn walks and kerbs, the mapped crosswalks.
-                        let mut walks = walk_paths(&paths, c);
+                        let mut walks = if crate::shops::on() {
+                            let (walks, mapped) = pedestrian_paths(&paths, c, true);
+                            source = source.with_mapped_sidewalks(mapped);
+                            walks
+                        } else {
+                            walk_paths(&paths, c)
+                        };
                         if let Some(lot) = gas_station_lot {
                             walks.retain(|w| {
                                 !w.points.iter().any(|p| eo_street::point_in_ring(p[0], p[1], &lot))
@@ -4590,6 +5325,7 @@ impl AgentRuntime {
             feeder.build(frame, &mut instances);
         }
         self.walker_slots.clone_from(&feeder.walker_slots);
+        self.bag_slots.clone_from(&feeder.bag_slots);
         self.vehicle_slots.clone_from(&feeder.vehicle_slots);
         self.drivers.clone_from(&feeder.drivers);
         // (`--npc-hero`) the held frame's heroes too.
@@ -4602,8 +5338,9 @@ impl AgentRuntime {
             (corridor_cafe_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M, false),
             (ferry_mezzanine_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M, true),
         ] {
-            clamp_fed_output_with_surfaces_layer(&mut last, &mut self.walker_slots, &mut last_hero, self.lib.as_deref(), &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref(), zones, margin, elevated_only);
+            clamp_fed_output_with_surfaces_layer(&mut last, &mut self.walker_slots, &self.bag_slots, &mut last_hero, self.lib.as_deref(), &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref(), zones, margin, elevated_only, feeder.interaction_diagnostics());
         }
+        self.accept_contacts(feeder.interaction_diagnostics());
         self.last_hero = last_hero;
         self.hero_on_gpu = false;
         self.last = Some(last);
@@ -4624,7 +5361,9 @@ impl AgentRuntime {
             let retained = self.physical_walkers.get(&slot.id).is_some_and(|p|
                 glam::Vec3::from_array(p.feet).distance_squared(near) <= 36.0 * 36.0);
             if slot.action.is_some_and(|p|p.pose.anchored() || p.moving.is_some() || p.entrance) { return None; }
-            if !visible || !impacts || !(nearby || retained) { return None; }
+            if !visible || !impacts || !(nearby || retained) || self.anchored_walkers.contains(&slot.id) {
+                return None;
+            }
             Some(walker_target(slot, a))
         });
         if world.walking_bodies.jointed_falls() {
@@ -4855,7 +5594,8 @@ impl AgentRuntime {
             self.traffic_observations = Some(observations);
         }
         self.physical_walkers.clear();
-        self.physical_walkers.extend(cw.walking_bodies.poses(&cw.physics));
+        self.physical_walkers.extend(cw.walking_bodies.poses(&cw.physics)
+            .filter(|(id, _)| !self.anchored_walkers.contains(id)));
         self.struck.poses.clear();
         self.struck.poses.extend(cw.walking_bodies.jointed(&cw.physics));
         self.physical_dogs.clear();
@@ -4889,15 +5629,39 @@ impl AgentRuntime {
     }
 
     pub fn set_traffic_obstacle(&mut self, player: &eo_player::Player, cw: &eo_player::CollisionWorld) {
+        self.set_traffic_obstacle_with_listener(player, cw, None);
+    }
+
+    pub(crate) fn set_traffic_obstacle_with_listener(&mut self, player: &eo_player::Player, cw: &eo_player::CollisionWorld,
+        listener: Option<[f64; 3]>) {
         let i = match player.mode {
             eo_player::Mode::Driving(i) => i,
             eo_player::Mode::OnFoot | eo_player::Mode::Boating(_) | eo_player::Mode::Cycling(_) => 0,
         };
         if self.opts.npc.any_sim() {
-            // (`--npc-life`) the player's feet, for the residents' gaze and the venues' doors.
+            // (`--npc-life` / `--npc-behavior`) the player's feet and kinematics, for gaze, venues & intent prediction.
             let feet = player.position(cw);
-            if let Ok(mut slot) = self.life_shared.player_pos.lock() {
-                *slot = Some([feet.x, feet.y, feet.z]);
+            let pos = [feet.x, feet.y, feet.z];
+            if let Ok(mut slot) = self.life_shared.listener.lock() {
+                *slot = (Some(pos), listener);
+            }
+            if self.opts.npc.behavior || self.opts.npc.stories || residents::planning() {
+                let now = Instant::now();
+                let vel = match self.last_player_kinematics {
+                    Some((prev, prev_t)) => {
+                        let dt = now.duration_since(prev_t).as_secs_f64();
+                        if dt > 1e-4 && dt < 0.5 {
+                            [(pos[0] - prev[0]) / dt, (pos[1] - prev[1]) / dt, (pos[2] - prev[2]) / dt]
+                        } else {
+                            [player.yaw.sin() * player.ground_speed, 0.0, player.yaw.cos() * player.ground_speed]
+                        }
+                    }
+                    None => [player.yaw.sin() * player.ground_speed, 0.0, player.yaw.cos() * player.ground_speed],
+                };
+                self.last_player_kinematics = Some((pos, now));
+                if let Ok(mut kslot) = self.life_shared.player_kinematics.lock() {
+                    *kslot = Some((pos, vel, player.yaw));
+                }
             }
         }
         if let Some(f) = &self.fauna {
@@ -5063,7 +5827,15 @@ impl AgentRuntime {
             }
         }
         if self.opts.crowd && !self.remote_mode {
-            self.cut_check(focus, renderer.look.time_of_day()); // `--crowd`
+            if self.opts.npc.any_sim() && residents::enabled() {
+                // A crowd cut replaces the entire simulation. Keep the residents,
+                // their ledgers and the running clock on spectator jumps and edits.
+                // The normal network stream still follows the posted focus.
+                self.cut_rx = None;
+                self.last_focus = Some((focus, renderer.look.time_of_day()));
+            } else {
+                self.cut_check(focus, renderer.look.time_of_day());
+            }
         }
         let gpu = renderer.agents.get();
         if let Some(g) = gpu {
@@ -5133,10 +5905,16 @@ impl AgentRuntime {
                         }
                     });
                 }
+                let post_fr_snap = fr.clone();
+                self.refresh_npc_caches(&post_fr_snap);
+                let live_speech = eo_agents::npc_live_motion::enabled().then(|| self.build_live_speech_cues(&post_fr_snap));
                 if let Some(feed) = &self.feed {
-                    let mut post_fr = fr.clone();
+                    let mut post_fr = post_fr_snap;
                     deflect_frame_around_subway_openings(&mut post_fr, &self.ground, self.open_arcades.as_deref());
-                    let seq = feed.post_visible_with_context(post_fr, self.physical_traffic.clone(), self.driver_eye.filter(|_| self.opts.occupants), feed_ctx());
+                    let seq = feed.post_visible_interactions(
+                        post_fr, self.physical_traffic.clone(), self.driver_eye.filter(|_| self.opts.occupants),
+                        feed_ctx(), live_speech, self.chair_stops,
+                    );
                     self.feed_posted = seq;
                     if self.cut_post == Some(0) {
                         self.cut_post = Some(seq); // `--crowd`: the cut's first frame
@@ -5152,7 +5930,10 @@ impl AgentRuntime {
                     visits.append(&mut fr, [focus[0], focus[1]], last_hour);
                 }
                 deflect_frame_around_subway_openings(&mut fr, &self.ground, self.open_arcades.as_deref());
-                self.feed_posted = feed.post_visible_with_context(fr, std::mem::take(&mut self.remote_traffic), self.driver_eye.filter(|_| self.opts.occupants), feed_ctx());
+                self.feed_posted = feed.post_visible_interactions(
+                    fr, std::mem::take(&mut self.remote_traffic), self.driver_eye.filter(|_| self.opts.occupants),
+                    feed_ctx(), None, self.chair_stops,
+                );
             }
         }
         if clock_read {
@@ -5164,6 +5945,12 @@ impl AgentRuntime {
             if let Some((mut o, seq)) = out {
                 portrait_feed = o.portrait.map(|p| (o.time, p));
                 self.feed_taken = seq;
+                let mut before = [[0.0_f32; 3]; 32];
+                if residents::capturing() {
+                    for (old, row) in before.iter_mut().zip(&o.interactions) {
+                        if let Some(agent) = o.agents.get(row.agent_index as usize) { *old = agent.pos; }
+                    }
+                }
                 let plazas = self.plazas.lock().unwrap().clone();
                 for (zones, margin, elevated_only) in [
                     (subway_opening_zones(), SUBWAY_WELL_CLEARANCE_M, false),
@@ -5171,9 +5958,34 @@ impl AgentRuntime {
                     (corridor_cafe_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M, false),
                     (ferry_mezzanine_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M, true),
                 ] {
-                    clamp_fed_output_with_surfaces_layer(&mut o.agents, &mut o.walkers, &mut o.hero, self.lib.as_deref(), &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref(), zones, margin, elevated_only);
+                    clamp_fed_output_with_surfaces_layer(&mut o.agents, &mut o.walkers, &o.bags, &mut o.hero, self.lib.as_deref(), &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref(), zones, margin, elevated_only, &o.interactions);
+                }
+                if self.opts.on && eo_render::agents::npc_realism() && !self.npc_realism_cache.is_empty() {
+                    let agents_mut = Arc::make_mut(&mut o.agents);
+                    let mut idx_to_key: std::collections::HashMap<usize, u64> = std::collections::HashMap::new();
+                    for slot in &o.walkers {
+                        if let Some(&snap) = self.npc_realism_cache.get(&slot.id) {
+                            apply_npc_realism_ext(snap, agents_mut.get_mut(slot.index), None);
+                            idx_to_key.insert(slot.index, slot.id);
+                        }
+                    }
+                    if let Some(hero_arc) = o.hero.as_mut() {
+                        let hero_mut = Arc::make_mut(hero_arc);
+                        for inst in &mut hero_mut.instances {
+                            let agent_idx = inst.mesh_slice[3] as usize;
+                            if let Some(&key) = idx_to_key.get(&agent_idx) {
+                                if let Some(&snap) = self.npc_realism_cache.get(&key) {
+                                    apply_npc_realism_ext(snap, None, Some((inst, &mut hero_mut.morph_weights)));
+                                }
+                            }
+                        }
+                    }
+                }
+                if !self.life_shared.lab_replay {
+                    residents::poses(o.time, &o.interactions, &before, |i| o.agents.get(i).map(|a| a.pos));
                 }
                 self.walker_slots = o.walkers;
+                self.bag_slots = o.bags;
                 self.dog_slots = o.dogs;
                 self.vehicle_slots = o.vehicles;
                 self.drivers = o.drivers;
@@ -5185,6 +5997,7 @@ impl AgentRuntime {
                     self.interp.push(o.agents.clone(), o.time);
                 }
                 self.last = Some(o.agents);
+                self.accept_contacts(&o.interactions);
                 self.last_hero = o.hero; // (`--npc-hero`)
                 self.hero_on_gpu = false;
                 if self.cut_post.is_some_and(|p| p > 0 && seq >= p) {
@@ -5253,7 +6066,9 @@ impl AgentRuntime {
                 let city = matches!(view, AgentView::City(_));
                 // A filtered list draws baked people. Resolve the same hand
                 // before the prop and owner indices are compacted.
-                let baked_props = city && !ordered && !self.hide_people && self.last_hero.is_some()
+                let retain_contacts = city && !ordered && !self.hide_people && self.contact_poses
+                    && self.remap_people.is_empty() && self.last_hero.is_some();
+                let baked_props = city && !ordered && !retain_contacts && !self.hide_people && self.last_hero.is_some()
                     && self.walker_slots.iter().any(|s| s.held.is_some_and(|h| h.live));
                 let riders = self.walk_map.is_some() && self.walker_slots.iter().any(|s|
                     s.action.is_some_and(|a|a.moving.is_some()));
@@ -5265,9 +6080,9 @@ impl AgentRuntime {
                     self.posed_agents.clear();
                     self.posed_agents.extend_from_slice(base);
                     if !self.physical_walkers.is_empty() {
-                        apply_walker_poses(&mut self.posed_agents, &self.walker_slots, &self.physical_walkers, self.lib.as_deref());
+                        apply_walker_poses(&mut self.posed_agents, &self.walker_slots, &self.bag_slots, &self.physical_walkers, self.lib.as_deref());
                         let plazas = self.plazas.lock().unwrap().clone();
-                        clamp_posed_walkers_around_subway_openings(&mut self.posed_agents, &self.walker_slots, &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref());
+                        clamp_posed_walkers_around_subway_openings(&mut self.posed_agents, &self.walker_slots, &self.bag_slots, &self.anchored_walkers, &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref());
                         if !self.struck.poses.is_empty() && let (Some(lib), Some(fed)) = (&self.lib, &self.last) {
                             let hero = self.last_hero.clone().unwrap_or_default();
                             struck_hero = Some(self.struck.pose(&hero, &mut self.posed_agents, fed, &self.walker_slots, &self.physical_walkers, lib));
@@ -5344,7 +6159,7 @@ impl AgentRuntime {
                 let mut filtered = Vec::new();
                 let base: &[GpuAgent] = if self.hide_people {
                     let lib = self.lib.as_deref();
-                    filter_carriers(&mut self.dent_cars, base, &mut filtered, &self.walker_slots, removed,
+                    filter_carriers(&mut self.dent_cars, base, &mut filtered, &self.walker_slots, &self.bag_slots, removed,
                         |a| lib.is_none_or(|l| l.models.get(a.model as usize).is_none_or(|m| m.class != eo_agents::CLASS_PERSON)));
                     &filtered
                 } else {
@@ -5352,6 +6167,7 @@ impl AgentRuntime {
                 };
                 // Hiding people above also retired all their handheld slots.
                 let carriers = if self.hide_people { &[][..] } else { self.walker_slots.as_slice() };
+                let bags = if self.hide_people { &[][..] } else { self.bag_slots.as_slice() };
                 let dolores_on = self.walk_map.is_none() && !self.hide_people && crate::dolores_visitors::active_near(focus);
                 if !self.hide_people && self.lib.as_ref().is_some_and(|l| !l.meta.people_models.is_empty()) {
                     if let Some(footing) = &mut self.footing {
@@ -5373,14 +6189,25 @@ impl AgentRuntime {
                 let night_headlight_cull_on = eo_landmarks::features::corridor_plaza_arch()
                     && (tod_now < 6.5 || tod_now > 17.5);
                 let mut driver_extras_start = None;
-                let list: &[GpuAgent] = if self.extras.is_empty() && self.driver_pose.is_none() && self.parked.is_empty() && self.hide_near.is_empty() && !lens_clear_on && !night_headlight_cull_on && self.remap_people.is_empty() && !dolores_on && !corridor_on && !water_visitors && !subway_extra_on && !subway_capture_on && self.trains.is_none() { // + parked; + hide_near; + lens_clear; + night_headlight_cull; + remap_people; + dolores_visitors; + corridor_life; + water_life; + subway_life; + trains
+                let mut visible_hero_frame = None;
+                let list: &[GpuAgent] = if !retain_contacts && self.extras.is_empty() && self.driver_pose.is_none() && self.parked.is_empty() && self.hide_near.is_empty() && !lens_clear_on && !night_headlight_cull_on && self.remap_people.is_empty() && !dolores_on && !corridor_on && !water_visitors && !subway_extra_on && !subway_capture_on && self.trains.is_none() { // + parked; + hide_near; + lens_clear; + night_headlight_cull; + remap_people; + dolores_visitors; + corridor_life; + water_life; + subway_life; + trains
                     base
                 } else {
                     self.scratch.clear();
-                    if self.hide_near.is_empty() && !lens_clear_on {
+                    if retain_contacts {
+                        let mask = if self.hide_near.is_empty() && !lens_clear_on {
+                            vec![true; base.len()]
+                        } else {
+                            carrier_visibility(base, carriers, bags, removed, visible)
+                        };
+                        let source = struck_hero.as_ref().or(self.last_hero.as_deref()).unwrap();
+                        visible_hero_frame = Some(visible_heroes(source, removed, &mask));
+                        let mut keep = mask.into_iter();
+                        self.dent_cars.filter(base, &mut self.scratch, |_| keep.next().unwrap());
+                    } else if self.hide_near.is_empty() && !lens_clear_on {
                         self.scratch.extend_from_slice(base);
                     } else {
-                        filter_carriers(&mut self.dent_cars, base, &mut self.scratch, carriers, removed, visible);
+                        filter_carriers(&mut self.dent_cars, base, &mut self.scratch, carriers, bags, removed, visible);
                     }
                     if !self.remap_people.is_empty() {
                         let lib = self.lib.as_deref();
@@ -5483,18 +6310,21 @@ impl AgentRuntime {
                 g.set_own_wear(marked.map_or(&[], |m| m.1));
                 let list = marked.map_or(list, |m| m.0);
                 // (`--npc-hero`) with the heroes when the list keeps the feed's order (no person hidden).
-                let hero = self.last_hero.as_deref().filter(|h| city && ordered && !h.instances.is_empty());
+                let hero = visible_hero_frame.as_ref()
+                    .or_else(|| self.last_hero.as_deref().filter(|_| city && ordered))
+                    .filter(|h| !h.instances.is_empty());
                 st.uploaded = match hero {
                     // no new hero frame: the list alone, as without the hero (a capture's people
                     // step on the pumps' timing).
-                    Some(h) if self.physical_walkers.is_empty() && self.hero_on_gpu && !g.hero_selection_changed(h) => g.upload_keeping_heroes(&ctx.queue, list),
+                    Some(h) if visible_hero_frame.is_none() && self.physical_walkers.is_empty() && self.hero_on_gpu && !g.hero_selection_changed(h) => g.upload_keeping_heroes(&ctx.queue, list),
                     Some(h) if self.physical_walkers.is_empty() => {
-                        self.hero_on_gpu = true;
+                        self.hero_on_gpu = visible_hero_frame.is_none();
                         g.upload_hero_output(&ctx.queue, list, h).0
                     }
                     Some(h) => {
                         self.hero_on_gpu = false; // moved onto this pump's walkers: written each pump
-                        g.upload_hero_output(&ctx.queue, list, &patch_hero_with_physical_walkers(struck_hero.as_ref().unwrap_or(h), list)).0
+                        let poses = if visible_hero_frame.is_some() { h } else { struck_hero.as_ref().unwrap_or(h) };
+                        g.upload_hero_output(&ctx.queue, list, &patch_hero_with_physical_walkers(poses, list)).0
                     }
                     None => {
                         self.hero_on_gpu = false;
@@ -5846,7 +6676,7 @@ impl AgentRuntime {
     /// The newest simulated instances (captures pick their subjects from them).
     pub fn snapshot(&self) -> Vec<GpuAgent> {
         let mut agents = self.last.as_deref().cloned().unwrap_or_default();
-        apply_walker_poses(&mut agents, &self.walker_slots, &self.physical_walkers, self.lib.as_deref());
+        apply_walker_poses(&mut agents, &self.walker_slots, &self.bag_slots, &self.physical_walkers, self.lib.as_deref());
         apply_vehicle_poses(&mut agents, &self.vehicle_slots, &self.physical_traffic);
         agents
     }
@@ -6000,13 +6830,286 @@ impl AgentRuntime {
         self.walk_map.as_ref().map(|_| self.walker_slots.as_slice())
     }
 
-    pub fn wave_at(&mut self, feet: glam::DVec3, yaw: f64) {
-        let Some(map) = &self.walk_map else { return };
+    /// Nearest visible/active regional NPC within `max_m` (horizontal metres) of `pos`.
+    /// Returns `(walker_id, world_pos, distance_m)`.
+    pub fn nearest_npc_within(&self, pos: Vec3, max_m: f32) -> Option<(u32, Vec3, f32)> {
+        if !self.opts.on || self.hide_people || !(max_m > 0.0 && max_m.is_finite()) {
+            return None;
+        }
+        let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
+        nearest_npc_in_slots(&self.walker_slots, &self.physical_walkers, drawn, pos, max_m)
+    }
+
+    /// Nearest moving or stopped regional traffic car with an active NPC driver within `max_m` of `pos`.
+    /// Returns `(vehicle_id, world_pos, distance_m)`.
+    pub fn nearest_occupied_traffic_car_within(&self, pos: Vec3, max_m: f32) -> Option<(u32, Vec3, f32)> {
+        if !self.opts.on || !(max_m > 0.0 && max_m.is_finite()) {
+            return None;
+        }
+        let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
+        let bike_model = self.lib.as_ref().and_then(|l| l.meta.bicycle.as_ref()).map(|b| b.index);
+        nearest_occupied_car_in_slots(
+            &self.vehicle_slots,
+            &self.physical_traffic,
+            &self.stolen_sim_vehicles,
+            &self.drivers,
+            drawn,
+            bike_model,
+            pos,
+            max_m,
+        )
+    }
+
+    /// Nearest commercial storefront / shopfront within `max_m` of `pos` (checking walkable
+    /// Bay Market first when active, then commercial retail/food/bar entries in `PlaceIndex`).
+    /// Returns `(venue_or_place_id, world_pos, distance_m)`.
+    pub fn nearest_storefront_within(
+        &self,
+        pos: Vec3,
+        max_m: f32,
+        supermarket: Option<&crate::supermarket::Supermarket>,
+    ) -> Option<(u32, Vec3, f32)> {
+        if !(max_m > 0.0 && max_m.is_finite()) {
+            return None;
+        }
+        let mut best: Option<(u32, Vec3, f32)> = None;
+        if let Some(sm) = supermarket {
+            if sm.contains_feet(pos.as_dvec3()) {
+                return Some((0, sm.layout.entrance.as_vec3(), 0.0));
+            }
+            let ent = sm.layout.entrance.as_vec3();
+            if (ent.y - pos.y).abs() <= 3.0 {
+                let d = (ent.x - pos.x).hypot(ent.z - pos.z);
+                if d <= max_m {
+                    best = Some((0, ent, d));
+                }
+            }
+        }
+        if let Some(places) = self.places.as_deref()
+            && let Some(cand) = nearest_commercial_place_within(places, pos, max_m, self.supermarket_floor.is_some())
+            && best.is_none_or(|b| cand.2 < b.2)
+        {
+            best = Some(cand);
+        }
+        best
+    }
+
+    /// (`--npc-behavior` / `--npc-stories`) Greet or talk to an active NPC by `npc_id`,
+    /// triggering `SimCommand::Greet` (`LifeSim::player_wave_at` -> warmth + spoken reply).
+    /// Strict no-op when both `--npc-behavior` and `--npc-stories` are OFF.
+    pub fn greet_npc(&mut self, npc_id: u32, player_pos: Vec3) -> bool {
+        if !(self.opts.npc.behavior || self.opts.npc.stories) || self.hide_people {
+            return false;
+        }
+        let Some(sim) = self.sim.as_mut() else {
+            return false;
+        };
+        sim.push_command(eo_sim::output::SimCommand::Greet {
+            walker_id: npc_id,
+            player_pos: [f64::from(player_pos.x), f64::from(player_pos.y), f64::from(player_pos.z)],
+        });
+        true
+    }
+
+    /// (`--npc-stories`) Deliberately shove a specific NPC by `npc_id` (used by `KeyG` and
+    /// automatic on-foot sprint-bump collisions). Strict no-op unless `--npc-stories` is active.
+    pub fn shove_npc_by_id(&mut self, npc_id: u32, player_pos: Vec3, yaw: f64) -> bool {
+        if !self.opts.npc.stories || self.hide_people {
+            return false;
+        }
+        let Some(sim) = self.sim.as_mut() else {
+            return false;
+        };
+        sim.push_command(eo_sim::output::SimCommand::ShoveNpc {
+            walker_id: npc_id,
+            player_pos: [f64::from(player_pos.x), f64::from(player_pos.y), f64::from(player_pos.z)],
+            player_yaw: yaw,
+        });
+        true
+    }
+
+    /// (`--npc-stories`) Deliberately strike a specific NPC by `npc_id` (`Shift+G`).
+    /// Strict no-op unless `--npc-stories` is active.
+    pub fn strike_npc_by_id(&mut self, npc_id: u32, player_pos: Vec3, yaw: f64) -> bool {
+        if !self.opts.npc.stories || self.hide_people {
+            return false;
+        }
+        let Some(sim) = self.sim.as_mut() else {
+            return false;
+        };
+        sim.push_command(eo_sim::output::SimCommand::StrikeNpc {
+            walker_id: npc_id,
+            player_pos: [f64::from(player_pos.x), f64::from(player_pos.y), f64::from(player_pos.z)],
+            player_yaw: yaw,
+        });
+        true
+    }
+
+    /// (`--npc-stories`) Attempt to carjack a specific occupied traffic car by `car_id` (`KeyF`).
+    /// Strict no-op unless `--npc-stories` is active.
+    pub fn attempt_carjack_by_id(&mut self, car_id: u32, player_pos: Vec3, yaw: f64, player_armed: bool) -> bool {
+        if !self.opts.npc.stories {
+            return false;
+        }
+        let Some(sim) = self.sim.as_mut() else {
+            return false;
+        };
+        sim.push_command(eo_sim::output::SimCommand::AttemptCarjack {
+            vehicle_id: car_id,
+            player_pos: [f64::from(player_pos.x), f64::from(player_pos.y), f64::from(player_pos.z)],
+            player_yaw: yaw,
+            player_armed,
+        });
+        true
+    }
+
+    fn nearest_forward_walker(&self, feet: glam::DVec3, yaw: f64, max_dist_m: f64, min_dot: f64) -> Option<u32> {
+        let (fwd_x, fwd_z) = yaw.sin_cos();
+        self.walker_slots
+            .iter()
+            .filter_map(|s| {
+                let dx = f64::from(s.feet[0]) - feet.x;
+                let dz = f64::from(s.feet[2]) - feet.z;
+                let d = dx.hypot(dz);
+                if d < 0.3 || d > max_dist_m {
+                    return None;
+                }
+                let dot = (dx * fwd_x + dz * fwd_z) / d;
+                (dot > min_dot).then_some((d, (s.id & 0xffff_ffff) as u32))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    }
+
+    #[allow(dead_code)]
+    fn nearest_regional_vehicle(&self, feet: glam::DVec3, max_dist_m: f64) -> Option<u32> {
+        let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
+        self.vehicle_slots
+            .iter()
+            .filter_map(|slot| {
+                if slot.id >> 63 != 0 || self.stolen_sim_vehicles.contains(&slot.id) {
+                    return None;
+                }
+                let pos = self
+                    .physical_traffic
+                    .get(&slot.id)
+                    .map(|&(p, _, _)| p)
+                    .or_else(|| drawn.get(slot.index).map(|a| a.pos))?;
+                let d = (f64::from(pos[0]) - feet.x).hypot(f64::from(pos[2]) - feet.z);
+                (d <= max_dist_m).then_some((d, (slot.id & 0xffff_ffff) as u32))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    }
+
+    pub fn wave_at(&mut self, feet: glam::DVec3, yaw: f64, world:Option<&eo_player::CollisionWorld>) {
         if self.hide_people { return; }
-        if let Some(walker_id) = greeting_target(&self.walker_slots, feet, yaw, map)
+        let target = if let Some(map) = &self.walk_map {
+            greeting_target(&self.walker_slots, feet, yaw, map)
+        } else if self.opts.npc.behavior || self.opts.npc.stories {
+            self.nearest_forward_walker(feet, yaw, 6.5, 0.35)
+        } else {
+            None
+        };
+        let target = if let Some(world)=world {
+            use eo_player::world::layer;
+            visible_greeting(&self.walker_slots, feet,yaw,target,
+                |key|self.capture_npc_meta.get(&key).is_some_and(|m|m.interior && m.citizen_id!=eo_sim::output::ID_NONE),
+                |eye,other|{
+                    let d=other-eye;
+                    world.sphere_cast(eye,d.normalize_or_zero(),(d.length()-0.12).max(0.),0.035,
+                        layer::WORLD|layer::STREET|layer::VEHICLE,None).is_none()
+                })
+        }else{target};
+        if let Some(walker_id) = target
             && let Some(sim) = &mut self.sim {
             sim.push_command(eo_sim::output::SimCommand::Greet {walker_id, player_pos: feet.to_array()});
         }
+    }
+
+    /// (`--npc-stories`) Deliberately shove the nearest forward walker within reach.
+    /// Strict no-op unless `--npc-stories` is active.
+    #[allow(dead_code)]
+    pub fn shove_npc(&mut self, feet: glam::DVec3, yaw: f64) -> Option<u32> {
+        if !self.opts.npc.stories || self.hide_people {
+            return None;
+        }
+        let walker_id = self.nearest_forward_walker(feet, yaw, 2.8, 0.20)?;
+        let sim = self.sim.as_mut()?;
+        sim.push_command(eo_sim::output::SimCommand::ShoveNpc {
+            walker_id,
+            player_pos: feet.to_array(),
+            player_yaw: yaw,
+        });
+        Some(walker_id)
+    }
+
+    /// (`--npc-stories`) Strike the nearest forward walker within melee reach.
+    /// Strict no-op unless `--npc-stories` is active.
+    #[allow(dead_code)]
+    pub fn strike_npc(&mut self, feet: glam::DVec3, yaw: f64) -> Option<u32> {
+        if !self.opts.npc.stories || self.hide_people {
+            return None;
+        }
+        let walker_id = self.nearest_forward_walker(feet, yaw, 2.6, 0.20)?;
+        let sim = self.sim.as_mut()?;
+        sim.push_command(eo_sim::output::SimCommand::StrikeNpc {
+            walker_id,
+            player_pos: feet.to_array(),
+            player_yaw: yaw,
+        });
+        Some(walker_id)
+    }
+
+    /// (`--npc-stories`) Attempt to carjack the nearest regional vehicle within door reach.
+    /// Strict no-op unless `--npc-stories` is active.
+    #[allow(dead_code)]
+    pub fn attempt_carjack(&mut self, feet: glam::DVec3, yaw: f64, player_armed: bool) -> Option<u32> {
+        if !self.opts.npc.stories {
+            return None;
+        }
+        let vehicle_id = self.nearest_regional_vehicle(feet, 4.5)?;
+        let sim = self.sim.as_mut()?;
+        sim.push_command(eo_sim::output::SimCommand::AttemptCarjack {
+            vehicle_id,
+            player_pos: feet.to_array(),
+            player_yaw: yaw,
+            player_armed,
+        });
+        Some(vehicle_id)
+    }
+
+    /// (`--npc-stories`) Initiate a store robbery inside `venue_id`.
+    /// Strict no-op unless `--npc-stories` is active.
+    pub fn rob_store(&mut self, venue_id: u32, feet: glam::DVec3, player_armed: bool) -> bool {
+        if !self.opts.npc.stories {
+            return false;
+        }
+        let Some(sim) = self.sim.as_mut() else {
+            return false;
+        };
+        sim.push_command(eo_sim::output::SimCommand::RobStore {
+            venue_id,
+            player_pos: feet.to_array(),
+            player_armed,
+        });
+        true
+    }
+
+    /// (`--npc-stories`) Brandish a weapon / intimidate nearby citizens (aborts in-progress 911 calls).
+    /// Strict no-op unless `--npc-stories` is active.
+    pub fn brandish_weapon(&mut self, feet: glam::DVec3, yaw: f64) -> bool {
+        if !self.opts.npc.stories {
+            return false;
+        }
+        let Some(sim) = self.sim.as_mut() else {
+            return false;
+        };
+        sim.push_command(eo_sim::output::SimCommand::BrandishWeapon {
+            player_pos: feet.to_array(),
+            player_yaw: yaw,
+        });
+        true
     }
 
     pub fn set_extra_people(&mut self, extra: Vec<GpuAgent>) {
@@ -6296,6 +7399,7 @@ fn build_sim_with(source: &eo_sim::native::NativeSource, focus: [f64; 3], densit
     }
     // (`--supermarket` with `--npc-life`) the residents shop in the walkable market (eo-sim `venues`).
     cfg.supermarket = life.npc.any_sim() && life.supermarket_floor.is_some();
+    cfg.rain_intensity = life.rain_intensity;
     let mut r = Region::new(&w.net, 0, cfg, f);
     if life.npc.any_sim() {
         let places = life.places.clone().unwrap_or_else(|| Arc::new(eo_data::places::PlaceIndex::default()));
@@ -6319,6 +7423,16 @@ fn build_sim_with(source: &eo_sim::native::NativeSource, focus: [f64; 3], densit
         }
         let resident_count = (48 * density.max(1) as usize).min(128);
         r.enable_life(&w.net, places, stalls, life_venues(life), resident_count);
+        if life.npc.llm_mind && let Some(sim) = r.life.as_mut() {
+            if life.lab_replay {
+                planning::start_replay(sim);
+            } else {
+                planning::start(sim);
+            }
+        }
+        if life.rain_intensity > 0.0 {
+            r.set_rain_intensity(life.rain_intensity);
+        }
         if let Some(l) = r.life.as_mut().filter(|_| life.npc.dogs()) {
             // (`--npc-life` dogs) the pee spots and the ground for SlideDown.
             if let Some(spots) = &life.dog_spots {
@@ -6359,45 +7473,107 @@ fn retire_sim(old: Option<AsyncSim>) {
 
 fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared: Arc<LifeShared>, ingest_props_stalls: bool) -> AsyncSim {
     let mut last = [f64::NAN; 2];
+    let replay = life_shared.lab_replay;
     let life_on = w.regions.first().is_some_and(|r| r.life.is_some());
     let mut last_stalls = w
         .regions
         .first()
         .filter(|r| r.life.as_ref().is_some_and(|l| l.stalls.has_ingested_stalls()))
         .map_or([f64::NAN; 2], |r| [r.focus.x, r.focus.z]);
+    let mut planner_revision = None;
+    let mut monitor = residents::Monitor::default();
+    let mut replay_configured = false;
     let mut shop_edits = 0; // the revision of the live settings the shops last read (0: none)
-    AsyncSim::start_with(w, move |w| {
+    let mut stream = None::<residents::StreamDiagnostics>;
+    AsyncSim::start_with_diagnostics(w, move || life_on && residents::capturing(), move |w, timing| {
         let f = w.regions.first().map(|r| [r.focus.x, r.focus.z]).unwrap_or([0.0; 2]);
+        if timing.is_some() {
+            stream.get_or_insert_with(Default::default).focus(f);
+        } else {
+            stream = None;
+        }
         if !((f[0] - last[0]).hypot(f[1] - last[1]) < RESTREAM_M) {
             last = f;
-            eo_sim::native::stream(w, &src, SIM_RADIUS_M);
+            let started = stream.as_ref().map(|_| Instant::now());
+            let tiles = eo_sim::native::stream(w, &src, SIM_RADIUS_M);
+            if let (Some(stats), Some(started)) = (&mut stream, started) {
+                stats.streamed(f, tiles, started.elapsed());
+            }
+            let started = stream.as_ref().map(|_| Instant::now());
             if let Err(e) = crate::subway_life::destinations::register(&w.net, f) {
                 eprintln!("station circulation unavailable: {e}");
+            }
+            if let (Some(stats), Some(started)) = (&mut stream, started) {
+                stats.stations(started.elapsed());
             }
         }
         if !life_on {
             return;
         }
         let rain = f32::from_bits(life_shared.rain_bits.load(Ordering::Relaxed));
-        let player_pos = life_shared.player_pos.lock().ok().and_then(|g| *g);
+        let (player_pos, listener) = life_shared.listener.lock().map(|g| *g).unwrap_or_default();
+        let player_kinematics = life_shared.player_kinematics.lock().ok().and_then(|g| *g);
         let SimWorld { net, regions, .. } = w;
         if let Some(r) = regions.first_mut() {
             r.set_rain_intensity(rain);
             r.set_player_pos(player_pos);
+            if r.cfg.npc_behavior || r.cfg.npc_stories || residents::planning() {
+                if let Some((pos, vel, yaw)) = player_kinematics {
+                    r.set_player_kinematics(pos, vel, yaw);
+                }
+            }
+            if let Some(life) = r.life.as_mut() && life.planner_stats().is_some() {
+                if replay {
+                    planning::apply_limits(life, &mut planner_revision);
+                } else {
+                    planning::follow(life, &mut planner_revision);
+                }
+            }
             if let (Some(life), Ok(shops)) = (r.life.as_mut(), life_shared.shops.lock()) {
                 for s in shops.iter().filter(|s| !life.venues.all().iter().any(|v| v.building_id == s.building_id)).cloned().collect::<Vec<_>>() {
                     life.venues.register(s);
                     shop_edits = 0;
                 }
                 crate::shops::follow_settings(&mut life.venues, &shops, &mut shop_edits);
-                crate::shops::report(&life.venues);
-                life.enable_cafe_life = crate::shops::life();
+                if !replay {
+                    crate::shops::report(&life.venues);
+                }
+                life.set_dialogue_listener(listener);
+                let clock = &life_shared.resident_hour;
+                let edit = f64::from_bits(clock.swap(f64::NAN.to_bits(), Ordering::AcqRel));
+                if edit.is_finite() {
+                    life.set_resident_hour(edit, w.time);
+                }
+                if replay {
+                    if !replay_configured {
+                        residents::configure_replay(life);
+                        replay_configured = true;
+                    }
+                } else {
+                    monitor.step(
+                        life, w.time, r.cfg.hour + w.time / 3600.0, crate::shops::life(), f,
+                        timing.zip(stream.as_ref()),
+                    );
+                }
+                if let Ok(mut handles) = life_shared.handles.try_lock() {
+                    for v in life.venues.all().iter().filter(|v| v.cafe.is_some()) {
+                        if let Some((pose, request)) = handles.get_mut(&v.building_id) {
+                            *request = life.enable_cafe_life.then(|| life.interactions.present_door(v.id, *pose));
+                        } else if life.enable_cafe_life {
+                            life.interactions.present_door(v.id, None);
+                        }
+                    }
+                }
             }
             if ingest_props_stalls && !((f[0] - last_stalls[0]).hypot(f[1] - last_stalls[1]) < PROPS_STALL_RESTREAM_M) {
                 if let (Some(life), Some(pw)) = (r.life.as_mut(), crate::props::global_props_world()) {
+                    let started = stream.as_ref().map(|_| Instant::now());
                     let inputs = props_stall_inputs(&pw, f, PROPS_STALL_RADIUS_M, life.stalls.dims.curb_width_m);
                     life.stalls.ingest_stalls(net, &inputs);
                     last_stalls = f;
+                    if let (Some(stats), Some(started)) = (&mut stream, started) {
+                        stats.stalls(started.elapsed());
+                    }
                 }
             }
         }
@@ -7250,6 +8426,244 @@ mod steer_follow_tests {
 mod tests {
     use super::*;
 
+    /// One real city cook, one set of nine local sidewalk graphs and one
+    /// ordinary visit window. No rendering, model files or player input.
+    #[test]
+    fn placed_cafes_use_their_real_street_entrances() {
+        use eo_data::places::{PlaceIndex, PlaceKind};
+        use eo_sim::venues::VenueRegistry;
+
+        let _world = crate::play::world_lock();
+        let _flags = crate::house_furnishings::house_plan_guard();
+        struct AskedPlan(Option<String>);
+        impl Drop for AskedPlan {
+            fn drop(&mut self) {
+                eo_kit::house_plans::set_asked_plan(self.0.as_deref());
+            }
+        }
+        let _asked = AskedPlan(eo_kit::house_plans::asked_plan());
+        eo_kit::house_plans::set_asked_plan(Some("cafe-01"));
+        eo_render::kit::set_enterable_houses(true);
+        eo_render::enterable::set_house_interior_detail(true);
+        eo_render::enterable::set_house_plans(true);
+
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let city = eo_data::City::load(&paths).unwrap();
+        let places = Arc::new(PlaceIndex::load(&paths, &city).unwrap());
+        let tenancy = eo_kit::tenancy::Tenancy::load(&paths.repo_root).unwrap();
+        let kit = eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions());
+        let elev = eo_data::ElevationGrid::load(&paths).unwrap();
+        let o = eo_street::StreetOptions::load().unwrap();
+        let sc = eo_street::StreetCity::load().unwrap();
+        let plan = eo_street::plan::build_plan(&sc, &o);
+        let rings = city.buildings.iter().map(|b| {
+            b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect()
+        }).collect();
+        let terrain = eo_street::Terrain { grid: Arc::new(elev), carpet_lift: o.open_ground_lift };
+        let street = Arc::new(eo_street::StreetWorld::from_plan(
+            o, sc, plan, terrain, eo_street::BuildingIndex::new(rings),
+        ));
+        let walk_map = Arc::new(daily_walk_map(&Ground::Street(street.clone()), Some(places.clone())));
+        let base = eo_sim::native::load(&paths).unwrap();
+        let inset = base.dims.frontage_zone_m + 0.5 * base.dims.throughway_m;
+        let (mut walks, mapped) = pedestrian_paths(&paths, &city, true);
+        walks.extend(plaza_paths(&plaza_rings(&paths.repo_root, &street), inset));
+        let source = base.with_mapped_sidewalks(mapped).with_frontage(frontage_edges(&city))
+            .with_paths(walks)
+            .with_sections(drawn_sections(&street))
+            .with_crossings(crossing_points(&paths))
+            .with_zebras(drawn_zebras(&street));
+        let plan = eo_kit::house_plans::all().iter().find(|p| p.id == "cafe-01").unwrap();
+        let ids = &plan.needs.as_ref().unwrap().records;
+        let mut failures = Vec::new();
+        for id in ids {
+            let Some(index) = kit.records.iter().position(|r| r.id == *id) else {
+                failures.push(format!("{id}: missing building"));
+                continue;
+            };
+            let Some(entry) = eo_render::enterable::kit_entry(&kit, &street, index as u32) else {
+                failures.push(format!("{id}: no kit entry"));
+                continue;
+            };
+            let Some(layout) = crate::shops::venue(&entry) else {
+                failures.push(format!("{id}: no fitted shop for {:?}", entry.interior.template));
+                continue;
+            };
+            let tenants: Vec<_> = places.by_building(id).iter()
+                .filter_map(|&id| places.get(id))
+                .filter(|p| p.kind == PlaceKind::Cafe)
+                .collect();
+            let [place] = tenants.as_slice() else {
+                failures.push(format!("{id}: {} cafe tenants", tenants.len()));
+                continue;
+            };
+            let mut venues = VenueRegistry::new();
+            let vid = venues.register(layout);
+            assert_eq!(venues.by_building(&place.building_id), Some(vid));
+            let v = venues.get(vid).unwrap();
+            let door = [v.door_center[0], v.door_center[2]];
+            let outside = [v.entrance_outside[0], v.entrance_outside[2]];
+            let inside = [v.entrance_inside[0], v.entrance_inside[2]];
+            let survey_gap = (door[0] - place.door.pos[0]).hypot(door[1] - place.door.pos[1]);
+            let mut net = source.new_network();
+            net.walk_map = Some(walk_map.clone());
+            net.add(source.build(&source.resident_tiles(outside[0], outside[1], SIM_RADIUS_M)));
+            let Some(walk) = eo_sim::routing::nearest_footway(&net, outside, 6.) else {
+                failures.push(format!("{id}: no sidewalk within 6 m of {outside:?}"));
+                continue;
+            };
+            let exterior = !street.buildings.contains(outside[0], outside[1]);
+            let clear = walk_map.clear(walk.pos, outside) && !net.occluded_2d(walk.pos, outside);
+            let paved = (0..=16).all(|step| {
+                let t = step as f64 / 16.;
+                let p = std::array::from_fn(|i| walk.pos[i] + t * (outside[i] - walk.pos[i]));
+                !walk_map.blocked.as_ref().unwrap()(p) && walk_map.pavement.as_ref().unwrap()(p)
+            });
+            let fit = crate::kit_doors::inside(&entry.ring, inside[0], inside[1]);
+            eprintln!(
+                "{id} survey gap {survey_gap:.2} m, outside {outside:?}, walk {:?} ({:.2} m), exterior {exterior} clear {clear} paved {paved} inside {fit}",
+                walk.pos, walk.dist
+            );
+            if !(exterior && clear && paved && fit) {
+                failures.push(format!("{id}: exterior {exterior}, clear {clear}, paved {paved}, inside {fit}"));
+            }
+            if id == &ids[0] {
+                observe_placed_cafe(&net, places.clone(), venues, &entry, vid, outside, &mut failures);
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// Supply the real door's moving contact to the fixed-step simulation.
+    /// The leaf has no player or manually applied force in this CPU fixture.
+    fn observe_placed_cafe(
+        net: &eo_sim::Network,
+        places: Arc<eo_data::places::PlaceIndex>,
+        venues: eo_sim::venues::VenueRegistry,
+        entry: &eo_render::enterable::KitEntry,
+        vid: u32,
+        focus: [f64; 2],
+        failures: &mut Vec<String>,
+    ) {
+        use eo_sim::interaction::{DoorLeaf, Use, belonging};
+        use eo_sim::life::{CitizenLeg, LifeSim};
+        use eo_sim::stalls::{ParkingDims, StallRegistry};
+        use eo_sim::vehicles::Fleet;
+        use glam::{DQuat, DVec3};
+
+        let stalls = StallRegistry::new(ParkingDims::bundled().unwrap());
+        let mut life = LifeSim::new(SEED_INT, places, stalls, venues);
+        life.enable_cafe_life = true;
+        life.enable_district_streaming = true;
+        life.enable_routines = true;
+        life.enable_behavior = true;
+        life.populate_near(net, focus, 400., 48, 9.);
+        let fleet = Fleet::default();
+        let dt = eo_sim::consts::FIXED_STEP_S;
+        let hinge = DVec3::from_array(entry.hinge);
+        let arm = DVec3::from_array(entry.leaf_centre) - hinge;
+        let latch = |angle: f64| {
+            let a = DQuat::from_rotation_y(angle * entry.swing) * arm;
+            let free = hinge + DVec3::new(a.x, 0., a.z) * 1.85;
+            [free.x, entry.sill + 1., free.z]
+        };
+        let rest = latch(0.);
+        let open = latch(std::f64::consts::FRAC_PI_2);
+        let out = entry.door.basis.n;
+        let pulls_out = (open[0] - rest[0]) * out[0] + (open[2] - rest[2]) * out[1] > 0.;
+        let mut fraction = 0.0_f64;
+        let mut nearest = f64::INFINITY;
+        let mut entered = None;
+        let mut paid = None;
+        let mut collected = None;
+        let mut exited = None;
+        let mut grips = std::collections::BTreeSet::new();
+        let mut shown = false;
+        let mut interrupted = None;
+        let mut resumed = None;
+        // Keep the six-minute service deadline. Allow the guest time to finish
+        // their drink, stand up and cross the actual threshold on the way out.
+        for frame in 0..(660. / dt) as usize {
+            let time = frame as f64 * dt;
+            let angle = fraction * fraction * (3. - 2. * fraction) * std::f64::consts::FRAC_PI_2;
+            let normal = DQuat::from_rotation_y(entry.leaf_yaw + angle * entry.swing) * DVec3::Z;
+            let leaf = DoorLeaf {
+                latch: latch(angle), closed_latch: rest, normal: normal.to_array(),
+                pulls_out, locked: false, blocked: false,
+                clearance: (2. * entry.leaf_half[0] * (1. - angle.cos()) - entry.leaf_half[2]).max(0.),
+            };
+            let request = life.interactions.present_door(vid, Some(leaf));
+            if request.open && let Some(id) = request.actor {
+                grips.insert(id);
+            }
+            let near = life.citizens.iter().any(|c| c.materialized
+                && (c.pos[0] - entry.leaf_mid[0]).hypot(c.pos[1] - entry.leaf_mid[1]) < 1.0
+                && (!c.y.is_finite() || (c.y - entry.sill).abs() < 0.9));
+            let direction = if request.open || (fraction > 0. && near) { 1. } else { -1. };
+            fraction = (fraction + direction * dt / 0.45).clamp(0., 1.);
+            life.step(net, &fleet, focus, 9. + time / 3600., time, dt, &[]);
+            for d in life.active_cafe_decisions().filter(|d| d.venue == vid && !d.staff) {
+                let c = &life.citizens[d.actor_index];
+                nearest = nearest.min((c.pos[0] - focus[0]).hypot(c.pos[1] - focus[1]));
+                if !matches!(c.leg, CitizenLeg::InVenue { venue_id, .. } if venue_id == vid) {
+                    continue;
+                }
+                if crate::kit_doors::inside(&entry.ring, c.pos[0], c.pos[1]) {
+                    entered.get_or_insert((d.cid, time));
+                    if !shown {
+                        let mut out = eo_sim::output::AgentBuffer::default();
+                        life.write_output(&mut out, focus);
+                        shown = out.npc_rich.iter().any(|r| r.citizen_id == d.cid)
+                            && out.walkers.iter().any(|w| w.id == c.walker_id
+                                && (f64::from(w.pos[1]) - entry.sill).abs() < 0.01);
+                    }
+                }
+                if d.intent == eo_sim::cafe::CafeIntent::Pay {
+                    paid.get_or_insert((d.cid, time));
+                }
+                if c.held_prop == eo_sim::output::HeldPropKind::CoffeeCup
+                    && life.interactions.get(belonging(d.cid, Use::Carry)).is_some_and(|o| o.owner == Some(d.cid))
+                {
+                    collected.get_or_insert((d.cid, time));
+                }
+            }
+            if let Some((id, _)) = paid {
+                if interrupted.is_none() && life.interrupt_resident(id) {
+                    assert!(life.resident_interrupted(id));
+                    interrupted = Some((id, time));
+                } else if interrupted.is_some() && !life.resident_interrupted(id) && life.cafe_active(id) {
+                    resumed.get_or_insert((id, time));
+                }
+            }
+            if let Some((id, _)) = collected && !life.cafe_active(id)
+                && let Some(c) = life.citizens.iter().find(|c| c.id == id)
+                && !crate::kit_doors::inside(&entry.ring, c.pos[0], c.pos[1])
+            {
+                exited = Some((id, time));
+                break;
+            }
+            if time >= 360. && collected.is_none() {
+                break;
+            }
+        }
+        let stats = life.cafe_diagnostics();
+        eprintln!(
+            "{} 09:00 nearest {nearest:.2} m grips {grips:?} entered {entered:?} visible {shown} paid {paid:?} interrupted {interrupted:?} resumed {resumed:?} collected {collected:?} exited {exited:?} {stats:?}",
+            entry.id
+        );
+        let complete = collected.is_some_and(|(guest, at)| {
+            at <= 360. && grips.contains(&guest) && [entered, paid, interrupted, resumed, exited]
+                .into_iter().all(|stage| stage.is_some_and(|(cid, _)| cid == guest))
+        });
+        if entered.is_none() || !shown || paid.is_none() || collected.is_none() || !complete {
+            failures.push(format!("{}: incomplete visit, {stats:?}", entry.id));
+            for d in life.active_cafe_decisions() {
+                let c = &life.citizens[d.actor_index];
+                eprintln!("{} {:?} {:?} at {:?}: {:?}", d.cid, d.intent, d.outcome, c.pos, c.leg);
+            }
+        }
+    }
+
     #[test]
     fn paused_hero_republishes_current_gaze_without_advancing_locomotion() {
         use eo_agents::cmu_retarget::{FEATURE_DIM, HERO_DB_VERSION, MotionDatabase, core_pose_from_bip};
@@ -7766,16 +9180,35 @@ mod tests {
         let poses = [(41, pose)].into_iter().collect();
         let original = GpuAgent { model: 5, ..Default::default() };
         let mut bodies = [original; 2];
-        apply_walker_poses(&mut bodies, &[slot(41, 0), slot(42, 1)], &poses, None);
+        apply_walker_poses(&mut bodies, &[slot(41, 0), slot(42, 1)], &[], &poses, None);
         let struck = bodies[0];
         assert_eq!((struck.pos, struck.rot, struck.speed, struck.anim), (pose.feet, pose.rotation, pose.walking_speed, pose.phase));
         bodies = [original; 2];
-        apply_walker_poses(&mut bodies, &[slot(42, 0), slot(41, 1)], &poses, None);
+        apply_walker_poses(&mut bodies, &[slot(42, 0), slot(41, 1)], &[], &poses, None);
         assert_eq!(bodies, [original, struck]);
         bodies = [original; 2];
         let distant = WalkerSlot { feet: [80., 0., 8.], ..slot(41, 0) };
-        apply_walker_poses(&mut bodies, &[distant], &poses, None);
+        apply_walker_poses(&mut bodies, &[distant], &[], &poses, None);
         assert_eq!(bodies, [original; 2]);
+    }
+
+    #[test]
+    fn bag_visibility_follows_its_owner_after_compaction_even_without_a_primary_prop() {
+        let shown = GpuAgent { pos: [1., 0., 0.], ..Default::default() };
+        let hidden = GpuAgent { pos: [-1., 0., 0.], ..shown };
+        let bags = [
+            BagSlot { owner: 1, index: 4, support: None },
+            BagSlot { owner: 3, index: 5, support: Some((Vec3::ZERO, 0.5)) },
+        ];
+        let base = [shown, hidden, hidden, shown];
+        let mut out = Vec::new();
+        filter_carriers(
+            &mut dents::DentCars::default(), &base, &mut out, &[], &bags, &[0, 2],
+            |a| a.pos[0] > 0.,
+        );
+        assert_eq!(out, [shown, hidden]);
+        let visible = carrier_visibility(&base[1..], &[], &bags, &[0, 1, 2], |_| true);
+        assert_eq!(visible, [true, false, true]);
     }
 
     #[test]
@@ -7792,8 +9225,51 @@ mod tests {
         let other = GpuAgent { model: 2, ..body };
         let mut out = vec![];
         filter_carriers(&mut dents::DentCars::default(), &[body, hidden, cup, other], &mut out,
-            &[slot(1, 4), slot(3, 5)], &[0, 2], |a| a.pos[0] > 0.);
+            &[slot(1, 4), slot(3, 5)], &[], &[0, 2], |a| a.pos[0] > 0.);
         assert_eq!(out, [body, cup]);
+    }
+
+    #[test]
+    fn visible_contact_survives_camera_cut_and_physical_turn() {
+        let mut frame = eo_agents::HeroFrameOutput::default();
+        for (slot, agent) in [1, 3].into_iter().enumerate() {
+            let mut actor = eo_agents::HeroInstanceData::default();
+            actor.mesh_slice[3] = agent;
+            actor.rig_info[0] = slot as u32;
+            actor.pos_scale = [1., 2., 3., 1.];
+            actor.rot = glam::Quat::IDENTITY.to_array();
+            actor.eye_target = [1., 3.6, 5., 0.4];
+            frame.instances.push(actor);
+            frame.live_bones.extend(vec![[slot as f32; 4]; eo_agents::HERO_MAX_JOINTS * 3]);
+            frame.morph_weights.extend(vec![slot as f32; eo_agents::HERO_MORPH_WEIGHTS]);
+            frame.strand_instances.push(eo_agents::HeroStrandInstance {
+                hero_slot: slot as u32,
+                groom_id: slot as u32 + 1,
+                ..Default::default()
+            });
+        }
+        // Remove car 0, then hide the first walker and its held item.
+        let kept = visible_heroes(&frame, &[0], &[false, true, true, false, true]);
+        assert_eq!(kept.instances.len(), 1);
+        assert_eq!(kept.instances[0].mesh_slice[3], 1);
+        assert_eq!(kept.instances[0].rig_info[0], 0);
+        assert_eq!(kept.crowd_dedup_indices, [1]);
+        assert_eq!(kept.strand_instances.len(), 1);
+        assert_eq!(kept.strand_instances[0].hero_slot, 0);
+        assert_eq!(kept.strand_instances[0].groom_id, 2);
+        assert!(kept.morph_weights.iter().all(|&v| v == 1.));
+        assert!(kept.live_bones.iter().all(|&v| v == [1.; 4]));
+
+        let body = GpuAgent {
+            pos: [2., 2., 4.],
+            rot: glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2).to_array(),
+            ..Default::default()
+        };
+        let posed = patch_hero_with_physical_walkers(&kept, &[GpuAgent::default(), body]);
+        let target = Vec3::from_slice(&posed.instances[0].eye_target[..3]);
+        assert!(target.distance(Vec3::new(4., 3.6, 4.)) < 0.0001);
+        assert_eq!(posed.instances[0].eye_target[3], 0.4);
+        assert_eq!(posed.live_bones, kept.live_bones);
     }
 
     #[test]
@@ -7882,7 +9358,7 @@ mod tests {
             rotation: Quat::from_rotation_y(-0.8).to_array(), walking_speed: 0.2, phase: 0.24,
         };
         let mut list = source.as_ref().clone();
-        apply_walker_poses(&mut list, &owners, &[(owner.id, pose)].into_iter().collect(), None);
+        apply_walker_poses(&mut list, &owners, &[], &[(owner.id, pose)].into_iter().collect(), None);
         let hero = patch_hero_with_physical_walkers(fed_hero, &list).instances[0];
         let check = |p, owner, list: &[GpuAgent], lib: &Library| {
             portrait_held(&p, &[owner], lib, &source, list, body.model, &hero, &bind, &hand_rows)
@@ -8021,6 +9497,56 @@ mod tests {
     }
 
     #[test]
+    fn carried_bags_follow_corrected_roots_only_by_their_unsupported_share() {
+        use eo_agents::feed::{HeldSlot, WalkerSlot};
+        use eo_player::people_contact::WalkerPose;
+        use glam::Quat;
+
+        let start = Quat::from_rotation_y(0.6);
+        let end = Quat::from_rotation_y(-0.8) * Quat::from_rotation_z(0.35);
+        let hand = Vec3::new(0.36, 0.79, 0.05);
+        let floor = Vec3::new(2.47, 0.35, 5.05);
+        let body = GpuAgent { pos: [2., 0., 5.], rot: start.to_array(), ..Default::default() };
+        let cup = GpuAgent { pos: [1.8, 1.06, 5.2], model: 2, ..body };
+        let owner = WalkerSlot {
+            id: 41, index: 0, action: None, feet: body.pos,
+            held: Some(HeldSlot { index: 2, kind: eo_sim::output::HeldPropKind::CoffeeCup, live: true }),
+            style: 0, phase: 0., stride_m: 1.,
+        };
+        let pose = WalkerPose {
+            model: body.model, route_feet: body.pos, feet: [3., 0.2, 7.],
+            rotation: end.to_array(), walking_speed: 0.1, phase: 0.5,
+        };
+        let poses = [(owner.id, pose)].into_iter().collect();
+        for rest in [0., 0.5, 1.] {
+            let slots = [BagSlot { owner: 0, index: 1, support: (rest > 0.).then_some((floor, rest)) }];
+            let bag = GpuAgent {
+                pos: (Vec3::from(body.pos) + start * hand).lerp(floor, rest).to_array(),
+                model: 1, ..body
+            };
+            let mut list = [body, bag, cup];
+            apply_walker_poses(&mut list, &[owner], &slots, &poses, None);
+            let old = list[0].pos;
+            list[0].pos[0] += 0.6;
+            translate_held(&mut list, &owner, old);
+            move_bag(&mut list, &slots, owner.index, old, Quat::IDENTITY);
+            let root = Vec3::from(list[0].pos);
+            let expected = (root + end * hand).lerp(floor, rest);
+            assert!(expected.distance(Vec3::from(list[1].pos)) < 1e-5);
+            let expected_rot = start.slerp(end, 1. - rest);
+            assert!(expected_rot.dot(Quat::from_array(list[1].rot)).abs() > 0.99999);
+            let cup_local = start.inverse() * (Vec3::from(cup.pos) - Vec3::from(body.pos));
+            assert!((root + end * cup_local).distance(Vec3::from(list[2].pos)) < 1e-5);
+            if rest > 0. {
+                let old = list[0].pos;
+                list[0].pos[1] -= 1.;
+                move_bag(&mut list, &slots, owner.index, old, Quat::IDENTITY);
+                assert_eq!(list[1].pos[1], floor.y);
+            }
+        }
+    }
+
+    #[test]
     fn held_props_follow_their_live_roots_through_contact_and_separation() {
         use eo_agents::feed::{HeldSlot, WalkerSlot};
         use eo_player::people_contact::WalkerPose;
@@ -8046,7 +9572,7 @@ mod tests {
             rotation: end.to_array(), walking_speed: 0.1, phase: 0.5,
         };
         let poses = [(slots[0].id, pose)].into_iter().collect();
-        apply_walker_poses(&mut list, &slots, &poses, None);
+        apply_walker_poses(&mut list, &slots, &[], &poses, None);
         let moved = list[0].pos;
         list[0].pos[0] += 0.6;
         translate_held(&mut list, &slots[0], moved);
@@ -8200,6 +9726,7 @@ mod tests {
             model_footprints: Arc::new(FootprintSlot::default()),
             remote_traffic: Default::default(),
             walker_slots: Vec::new(),
+            bag_slots: Vec::new(),
             dog_slots: Vec::new(),
             dog_sounds: Vec::new(),
             physical_walkers: Default::default(),
@@ -8213,6 +9740,10 @@ mod tests {
             reset_gpu_history: false,
             reset_walkers: false,
             reset_dogs: false,
+            contact_poses: false,
+            anchored_walkers: Vec::new(),
+            chair_moves: Vec::new(),
+            chair_stops: Default::default(),
             last: None,
             interp: Default::default(),
             interp_drawn: Vec::new(),
@@ -8275,8 +9806,90 @@ mod tests {
             fauna: None,
             npc_interact: false,
             stolen_sim_vehicles: std::collections::HashSet::new(),
+            last_player_kinematics: None,
+            audio_visemes: std::collections::HashMap::new(),
+            speech_from_audio: false,
+            dialogue_timelines: std::collections::HashMap::new(),
+            npc_realism_cache: std::collections::HashMap::new(),
+            capture_npc_meta: std::collections::HashMap::new(),
             recipe: None,
         }
+    }
+
+    #[test]
+    fn fixed_interactions_keep_their_solved_root_and_release_back_to_walking_physics() {
+        use eo_agents::feed::{HeldSlot, WalkerSlot};
+        use eo_agents::pose_pool::InteractionDiagnostics;
+        use eo_player::{BuildingSet, CollisionWorld, GroundProvider};
+        use eo_player::people_contact::{PeopleBodies, WalkerPose};
+        use glam::DVec3;
+
+        struct Flat;
+        impl GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0. }
+        }
+        let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, eo_player::world::STEP_RADIUS_M);
+        let mut rt = make_rt(true, false);
+        rt.npc_interact = true;
+        let a = GpuAgent { model: 5, pos: [0., 0., 1.], scale: 1., rot: glam::Quat::IDENTITY.to_array(), ..Default::default() };
+        let b = GpuAgent { pos: [2., 0., 1.], speed: 0.3, ..a };
+        let cup = GpuAgent { model: 6, pos: [0.15, 1.1, 1.25], ..a };
+        rt.last = Some(Arc::new(vec![a, b, cup]));
+        for (index, actor) in [a, b].into_iter().enumerate() {
+            rt.walker_slots.push(WalkerSlot {
+                index, id: 41 + index as u64, feet: actor.pos, action: None,
+                held: (index == 0).then_some(HeldSlot {
+                    index: 2, kind: eo_sim::output::HeldPropKind::CoffeeCup, live: true,
+                }),
+                style: 0, phase: 0., stride_m: 1.,
+            });
+            rt.physical_walkers.insert(41 + index as u64, WalkerPose {
+                model: actor.model, route_feet: actor.pos, feet: [actor.pos[0] + 0.2, 0., 1.],
+                rotation: glam::Quat::from_rotation_y(0.3).to_array(), walking_speed: 0.3, phase: 0.4,
+            });
+        }
+        let mut people = PeopleBodies::default();
+        let sync = |rt: &mut AgentRuntime, world: &mut CollisionWorld, people: &mut PeopleBodies| {
+            rt.sync_people_bodies(people, world, Vec3::ZERO, Some(DVec3::ZERO), true, true);
+        };
+        sync(&mut rt, &mut world, &mut people);
+        assert!(world.walking_bodies.contains(41) && world.walking_bodies.contains(42));
+        // Contacts arrive between the physics step and the draw. A different
+        // participant is still free to walk with a portable prop.
+        rt.accept_contacts(&[
+            InteractionDiagnostics { agent_index: 0, fixed_contact: true, seat_weight: 1., ..Default::default() },
+            InteractionDiagnostics { agent_index: 1, hand_weight: 1., ..Default::default() },
+        ]);
+        let shown = rt.snapshot();
+        assert_eq!(shown[0], a);
+        assert_eq!(shown[2], cup);
+        assert_ne!(shown[1].pos, b.pos);
+        sync(&mut rt, &mut world, &mut people);
+        assert!(!world.walking_bodies.contains(41) && world.walking_bodies.contains(42));
+        rt.accept_contacts(&[]);
+        sync(&mut rt, &mut world, &mut people);
+        assert!(world.walking_bodies.contains(41));
+
+        // A moving actor reaches the latch after the physics step. Its
+        // previous displacement and turn must not move the solved grip.
+        rt.accept_contacts(&[InteractionDiagnostics {
+            agent_index: 1,
+            object_id: Some(eo_sim::interaction::fixture(7, u32::MAX)),
+            hand_weight: 1.,
+            fixed_contact: true,
+            ..Default::default()
+        }]);
+        assert_eq!(rt.snapshot()[1], b);
+        sync(&mut rt, &mut world, &mut people);
+        assert!(world.walking_bodies.contains(41) && !world.walking_bodies.contains(42));
+        rt.accept_contacts(&[InteractionDiagnostics {
+            agent_index: 1,
+            hand_weight: 0.4,
+            ..Default::default()
+        }]);
+        sync(&mut rt, &mut world, &mut people);
+        assert!(world.walking_bodies.contains(42));
     }
 
     #[test]
@@ -8306,6 +9919,49 @@ mod tests {
         rt.walker_slots.pop();
         rt.retire_publication();
         assert_eq!(rt.published_walker_id(58, 1, placement, current), None);
+    }
+
+    #[test]
+    fn live_reseed_preserves_worker_clock_and_pending_edits_on_all_exits() {
+        use eo_sim::standards::{SignalTiming, Standards};
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let timing = SignalTiming::from_standards(&Standards::load(&paths).unwrap()).unwrap();
+        let mut world = SimWorld::new(eo_sim::Network::new(timing));
+        world.time = 766.;
+        let mut live = make_rt(true, false);
+        live.sim = Some(AsyncSim::start(world));
+        live.sim_time = 766.;
+        live.feed_posted = 42;
+        live.feed_taken = 41;
+        let inputs = live.life_shared.clone();
+        inputs.resident_hour.store(9.5_f64.to_bits(), Ordering::Release);
+        for exit in 0..3 {
+            let mut job = Box::new(make_rt(true, false));
+            Arc::get_mut(&mut job.life_shared).unwrap().lab_replay = true;
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                live.lend_shot_state(job, |replay| {
+                    replay.retire_publication();
+                    replay.set_life_hour(13.);
+                    replay.sim_time = 1.;
+                    match exit {
+                        0 => Ok(7),
+                        1 => anyhow::bail!("failed after placement"),
+                        _ => panic!("unwound after placement"),
+                    }
+                })
+            }));
+            match exit {
+                0 => assert_eq!(outcome.unwrap().unwrap(), 7),
+                1 => assert!(outcome.unwrap().is_err()),
+                _ => assert!(outcome.is_err()),
+            }
+            assert_eq!(live.sim_time, 766.);
+            assert_eq!(live.sim.as_mut().unwrap().latest().time, 766.);
+            assert_eq!((live.feed_posted, live.feed_taken), (42, 41));
+            assert!(Arc::ptr_eq(&live.life_shared, &inputs));
+            assert_eq!(inputs.resident_hour.load(Ordering::Acquire), 9.5_f64.to_bits());
+            assert!(live.reset_gpu_history);
+        }
     }
 
     #[test]
@@ -8917,7 +10573,7 @@ mod tests {
         let src = base_src.with_frontage(frontage_edges(&city)).with_paths(walks).with_sections(drawn_sections(&sw)).with_crossings(crossing_points(&paths)).with_zebras(drawn_zebras(&sw));
         let places = Arc::new(eo_data::places::PlaceIndex::load(&paths, &city).unwrap());
         let npc = crate::quality::NpcLifeOptions::life(true);
-        let life = LifeContext { parked_start: None, walk_map: None, npc, places: Some(places), paths: Some(paths.clone()), beaver_door: None, supermarket_floor: None, hour: 12.0, dog_spots: None, dog_ground: None };
+        let life = LifeContext { lab_replay: false, parked_start: None, walk_map: None, npc, places: Some(places), paths: Some(paths.clone()), beaver_door: None, supermarket_floor: None, hour: 12.0, rain_intensity: 0.0, dog_spots: None, dog_ground: None };
         // the play look's crowd (`--crowd`: groups, window stops, staggered lines, the evening's
         // footfall) and traffic by street class, set here without the process-wide statics.
         let mut cfg = region_config(1, Some(12.0), Some(12.0), npc);
@@ -9250,6 +10906,18 @@ mod tests {
         let next = draw(1.1);
         assert_eq!(first.0, next.0);
         assert!(next.1[0] > first.1[0] && next.1[0] - first.1[0] < 0.15);
+    }
+
+    #[test]
+    fn resident_waves_respect_indoor_occlusion_and_the_street() {
+        use eo_agents::feed::WalkerSlot;
+        let spot=|id,feet| WalkerSlot {id,feet,index:0,held:None,action:None,style:0,phase:0.,stride_m:1.};
+        let slots=[spot(1,[0.,3.,1.]),spot(2,[0.,0.,-1.]),spot(3,[0.,0.,2.]),spot(4,[2.,0.,3.]),spot(5,[0.,0.,1.])];
+        let choose=|street,blocked:bool| visible_greeting(&slots,glam::DVec3::ZERO,0.,street,|key|key<4,
+            |eye,p|eye.y>1.0 && (!blocked || p.x>1.));
+        assert_eq!(choose(Some(4),false),Some(3));
+        assert_eq!(choose(Some(4),true),Some(4));
+        assert_eq!(choose(None,true),None);
     }
 
     #[test]
@@ -10249,4 +11917,275 @@ mod tests {
         assert_eq!(stair_clipped, 0, "Sheet A-01: {stair_clipped} walkers clipped right-bay 1898 Grand Stone Staircase");
         assert_eq!(pedestal_clipped, 0, "Sheet A-01: {pedestal_clipped} walkers clipped 6 Corinthian column pedestals");
     }
+
+    #[test]
+    fn npc_living_region_config_wires_stories_and_raw_dialogue() {
+        let off = region_config(1, None, None, crate::quality::NpcLifeOptions::OFF);
+        assert!(!off.npc_stories && !off.npc_raw_dialogue && !off.rich_life_enabled());
+
+        let mut npc = crate::quality::NpcLifeOptions::OFF;
+        npc.stories = true;
+        let stories_only = region_config(1, None, None, npc);
+        assert!(stories_only.npc_stories && !stories_only.npc_raw_dialogue && stories_only.rich_life_enabled());
+
+        npc.raw_dialogue = true;
+        let both = region_config(1, None, None, npc);
+        assert!(both.npc_stories && both.npc_raw_dialogue);
+    }
+
+    #[test]
+    fn npc_living_recorded_greeting_uses_only_matching_live_visemes() {
+        use eo_sim::dialogue::{DialogueEvent, DialogueTopic};
+        use eo_sim::output::{AgentBuffer, NpcRichState};
+        let mut rt = make_rt(true, false);
+        let line = DialogueEvent {
+            utterance_id: 3, speaker_id: 17, listener_id: None,
+            world_pos: [0.; 3], speaker_yaw: 0., voice_profile: Default::default(),
+            text: "Morning!".into(), emotion_tag: "warm",
+            arousal: 0., anger: 0., valence: 0., exertion: 0., priority: 55,
+            lookahead_prebuffer: false, interrupt_speaker: false, started_at_s: 1.,
+            est_duration_s: 1., turn_index: 0, topic: DialogueTopic::FriendlyGreeting,
+            slm_context_json: String::new(), pre_authored_by_llm: false, exchange: false,
+        };
+        let mut frame = eo_sim::world::Frame {
+            time: 1.2,
+            regions: vec![AgentBuffer {
+                npc_rich: vec![NpcRichState { citizen_id: 17, walker_id: 2, ..Default::default() }],
+                npc_dialogue: vec![line],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // The normal silent game can still use the text timeline.
+        assert!(rt.build_live_speech_cues(&frame)[&17].speech_viseme.is_some());
+        let shape = eo_agents::morphs::SpeechVisemeInput { jaw_open: 0.63, ..Default::default() };
+        rt.set_audio_visemes(std::collections::HashMap::from([((0, 17, 2), shape)]), true);
+        let pending = rt.build_live_speech_cues(&frame)[&17].speech_viseme.unwrap();
+        assert_eq!(pending.jaw_open, 0.);
+        assert!(!pending.is_speaking);
+        rt.audio_visemes.insert((0, 17, 3), shape);
+        assert_eq!(rt.build_live_speech_cues(&frame)[&17].speech_viseme.unwrap().jaw_open, 0.63);
+        rt.audio_visemes.clear();
+        assert_eq!(rt.build_live_speech_cues(&frame)[&17].speech_viseme.unwrap().jaw_open, 0.);
+        rt.audio_visemes.insert((0, 17, 3), shape);
+        frame.time = 2.;
+        assert!(rt.build_live_speech_cues(&frame).get(&17).is_none_or(|cue| cue.speech_viseme.is_none()));
+    }
+
+    #[test]
+    fn npc_living_listener_does_not_mouth_a_synthetic_reply() {
+        use eo_sim::output::{AgentBuffer, NpcRichState, SocialState};
+        let mut rt = make_rt(true, false);
+        let mut listener = NpcRichState {
+            citizen_id: 32,
+            walker_id: 2,
+            social_state: SocialState::ChatTalk,
+            ..Default::default()
+        };
+        listener.expression.speaking = 0.8;
+        listener.behavior.conversation_partner_pos = [1., 1.62, 2.];
+        let mut frame = eo_sim::world::Frame {
+            time: 3.2,
+            regions: vec![AgentBuffer { npc_rich: vec![listener], ..Default::default() }],
+            ..Default::default()
+        };
+        let cue = rt.build_live_speech_cues(&frame)[&32];
+        assert!(cue.speech_viseme.is_none());
+        assert_eq!(cue.conversation_partner_world, Some([1., 1.62, 2.]));
+        let speaker = &mut frame.regions[0].npc_rich[0];
+        speaker.social_state = SocialState::ChatListen;
+        speaker.behavior.is_speaking = true;
+        let cue = rt.build_live_speech_cues(&frame)[&32];
+        assert!(cue.speech_viseme.is_some());
+        assert_eq!(cue.listening_engagement, 0.0);
+    }
+
+    #[test]
+    fn npc_living_visemes_follow_the_current_line_and_stop_on_cut() {
+        use eo_sim::dialogue::{DialogueEvent, DialogueTopic};
+        use eo_sim::output::{AgentBuffer, NpcRichState};
+        let mut rt = make_rt(true, false);
+        let live = DialogueEvent {
+            utterance_id: 7, speaker_id: 17, listener_id: Some(32),
+            world_pos: [0.; 3], speaker_yaw: 0., voice_profile: Default::default(),
+            text: "Good to see you!".into(), emotion_tag: "warm",
+            arousal: 0., anger: 0., valence: 0., exertion: 0., priority: 10,
+            lookahead_prebuffer: false, interrupt_speaker: false, started_at_s: 1.,
+            est_duration_s: 3., turn_index: 0, topic: DialogueTopic::SmallTalk,
+            slm_context_json: String::new(), pre_authored_by_llm: false, exchange: true,
+        };
+        let mut frame = eo_sim::world::Frame {
+            time: 3.2,
+            regions: vec![AgentBuffer {
+                npc_rich: vec![NpcRichState { citizen_id: 17, walker_id: 2, ..Default::default() }],
+                npc_dialogue: vec![live.clone(), DialogueEvent {
+                    utterance_id: 8, lookahead_prebuffer: true, ..live.clone()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let stale = eo_agents::morphs::SpeechVisemeInput { jaw_open: 0.99, ..Default::default() };
+        rt.audio_visemes.insert((0, 17, 6), stale);
+        rt.audio_visemes.insert((1, 17, 7), stale);
+        let sample = rt.build_live_speech_cues(&frame)[&17].speech_viseme.unwrap();
+        assert_ne!(sample.jaw_open, stale.jaw_open);
+        let silence = |rt: &mut AgentRuntime| {
+            let cue = rt.build_live_speech_cues(&frame)[&17].speech_viseme.unwrap();
+            assert_eq!(cue.jaw_open, 0.0);
+            assert!(!cue.is_speaking);
+            assert_eq!(cue.visemes[eo_agents::morphs::VI_SIL], 1.);
+        };
+        rt.set_audio_visemes(Default::default(), true);
+        silence(&mut rt);
+        rt.audio_visemes.insert((0, 17, 7), stale);
+        assert_eq!(rt.build_live_speech_cues(&frame)[&17].speech_viseme.unwrap().jaw_open, 0.99);
+        rt.audio_visemes.clear();
+        silence(&mut rt);
+        rt.audio_visemes.insert((0, 17, 7), stale);
+        frame.regions[0].npc_dialogue.push(DialogueEvent {
+            utterance_id: 9, interrupt_speaker: true, text: String::new(), est_duration_s: 0.,
+            started_at_s: frame.time, ..live
+        });
+        assert!(rt.build_live_speech_cues(&frame).get(&17).is_none_or(|cue| cue.speech_viseme.is_none()));
+    }
+
+    #[test]
+    fn npc_living_fallback_speech_emotion_covers_all_story_and_crime_tags() {
+        let (_, v_rob, s_rob) = fallback_speech_emotion("terrified_robbery", 0.1, 0.0);
+        assert!(s_rob >= 0.85 && v_rob <= -0.65);
+        let (_, v_car, s_car) = fallback_speech_emotion("carjack_panic", 0.1, 0.0);
+        assert!(s_car >= 0.85 && v_car <= -0.65);
+        let (a_shove, v_shove, s_shove) = fallback_speech_emotion("shove_furious", 0.2, 0.0);
+        assert!(a_shove >= 0.85 && v_shove <= -0.60 && (s_shove - 0.45).abs() < 1e-5);
+        let (a_brawl, v_brawl, s_brawl) = fallback_speech_emotion("brawl_aggressive", 0.3, 0.0);
+        assert!(a_brawl >= 0.85 && v_brawl <= -0.60 && (s_brawl - 0.45).abs() < 1e-5);
+        let (_, v_911, s_911) = fallback_speech_emotion("whispered_911", 0.0, 0.0);
+        assert!(v_911 <= -0.45 && (s_911 - 0.35).abs() < 1e-5);
+        let (_, v_laugh, s_laugh) = fallback_speech_emotion("relaxed_corner_laugh", 0.0, 0.1);
+        assert!(v_laugh >= 0.75 && (s_laugh - 0.15).abs() < 1e-5);
+        let (_, _, s_calm) = fallback_speech_emotion("calm", 0.0, 0.2);
+        assert_eq!(s_calm, 0.0);
+    }
+
+    #[test]
+    fn npc_living_extended_realism_packs_vascular_pallor_and_mouth_open_ao() {
+        let snap = NpcRealismSnap {
+            flush: 0.10,
+            fear_terror: 0.90,
+            sweat_exertion: 0.65,
+            sheltered: true,
+            rain_wetness: Some(0.15),
+            mouth_open_ao: 0.80,
+        };
+        let mut ag = GpuAgent::default();
+        let mut hero = eo_agents::HeroInstanceData {
+            rig_info: [2, 55, 0, 0],
+            ..Default::default()
+        };
+        let mut morph_weights = vec![0.0f32; 4 * eo_agents::HERO_MORPH_WEIGHTS];
+        apply_npc_realism_ext(snap, Some(&mut ag), Some((&mut hero, &mut morph_weights)));
+
+        // Crowd GpuAgent carries pallor bits (20..=21), mouth_open_ao bits (22..=23), shelter & sweat.
+        let pallor_q = (ag.flags >> eo_render::agents::AGENT_PERSON_PALLOR_SHIFT) & 3;
+        let mouth_q = (ag.flags >> eo_render::agents::AGENT_PERSON_MOUTH_AO_SHIFT) & 3;
+        assert!(pallor_q >= 2, "negative vascular (-0.8) packs adrenaline pallor bits: flags={:#x}", ag.flags);
+        assert!(mouth_q >= 2, "mouth_open_ao (0.8) packs mouth AO bits: flags={:#x}", ag.flags);
+        assert_ne!(ag.flags & eo_render::agents::AGENT_PERSON_SHELTERED, 0);
+
+        // Hero receives signed vascular physiology[0] == -0.8 and AK_JAW_OPEN boost in slot 2.
+        assert!((hero.physiology[0] - (-0.80)).abs() < 1e-4, "hero vascular={}", hero.physiology[0]);
+        let jaw_idx = 2 * eo_agents::HERO_MORPH_WEIGHTS + eo_agents::morphs::AK_JAW_OPEN;
+        assert!((morph_weights[jaw_idx] - 0.80).abs() < 1e-4, "hero jaw_open={}", morph_weights[jaw_idx]);
+    }
+
+    #[test]
+    fn npc_living_proximity_helpers_filter_npcs_occupied_cars_and_commercial_storefronts() {
+        use eo_agents::feed::{VehicleSlot, WalkerSlot};
+        use eo_data::places::{DoorAnchor, Place, PlaceIndex, PlaceKind};
+
+        // 1. Nearest regional NPC within range (ignores corridor walkers and other-floor walkers).
+        let walkers = vec![
+            WalkerSlot { held: None, action: None, id: (1u64 << 63) | 99, index: 0, feet: [0.5, 0.0, 0.0], style: 0, phase: 0.0, stride_m: 1.0 },
+            WalkerSlot { held: None, action: None, id: 10, index: 1, feet: [1.0, 6.0, 0.0], style: 0, phase: 0.0, stride_m: 1.0 },
+            WalkerSlot { held: None, action: None, id: 22, index: 2, feet: [2.4, 0.1, 0.0], style: 0, phase: 0.0, stride_m: 1.0 },
+            WalkerSlot { held: None, action: None, id: 33, index: 3, feet: [5.5, 0.0, 0.0], style: 0, phase: 0.0, stride_m: 1.0 },
+        ];
+        let drawn = vec![
+            GpuAgent { pos: [0.5, 0.0, 0.0], ..Default::default() },
+            GpuAgent { pos: [1.0, 6.0, 0.0], ..Default::default() },
+            GpuAgent { pos: [2.4, 0.1, 0.0], ..Default::default() },
+            GpuAgent { pos: [5.5, 0.0, 0.0], ..Default::default() },
+        ];
+        let hit = nearest_npc_in_slots(&walkers, &Default::default(), &drawn, Vec3::ZERO, 4.5)
+            .expect("must find nearest regional NPC within 4.5 m");
+        assert_eq!(hit.0, 22);
+        assert!((hit.2 - 2.4).abs() < 1e-4);
+        assert!(nearest_npc_in_slots(&walkers, &Default::default(), &drawn, Vec3::ZERO, 2.0).is_none());
+
+        // 2. Nearest occupied traffic car ignores parked cars, stolen cars, corridor cars, and bicycles.
+        let vslots = vec![
+            VehicleSlot { id: 1, index: 0 }, // parked -> skip
+            VehicleSlot { id: 2, index: 1 }, // stolen -> skip
+            VehicleSlot { id: 3, index: 2 }, // bicycle -> skip
+            VehicleSlot { id: (1u64 << 63) | 4, index: 3 }, // corridor -> skip
+            VehicleSlot { id: 5, index: 4 }, // occupied stopped traffic car -> match
+        ];
+        let vdrawn = vec![
+            GpuAgent { pos: [1.0, 0.0, 0.0], flags: eo_render::agents::FLAG_PARKED, model: 1, ..Default::default() },
+            GpuAgent { pos: [1.2, 0.0, 0.0], flags: 0, model: 1, ..Default::default() },
+            GpuAgent { pos: [1.4, 0.0, 0.0], flags: 0, model: 9, ..Default::default() },
+            GpuAgent { pos: [1.6, 0.0, 0.0], flags: 0, model: 1, ..Default::default() },
+            GpuAgent { pos: [3.1, 0.0, 0.0], flags: eo_sim::output::FLAG_STOPPED as u32, model: 1, ..Default::default() },
+        ];
+        let mut stolen = std::collections::HashSet::new();
+        stolen.insert(2);
+        let car = nearest_occupied_car_in_slots(
+            &vslots,
+            &Default::default(),
+            &stolen,
+            &Default::default(),
+            &vdrawn,
+            Some(9),
+            Vec3::ZERO,
+            3.8,
+        )
+        .expect("must find occupied regional traffic car within 3.8 m");
+        assert_eq!(car.0, 5);
+        assert!((car.2 - 3.1).abs() < 1e-4);
+
+        // 3. Nearest commercial storefront skips residential homes and resolves shops deterministically.
+        let places = PlaceIndex::from_places(vec![
+            Place {
+                id: 0,
+                building_id: "home-1".into(),
+                name: "House".into(),
+                kind: PlaceKind::Home,
+                door: DoorAnchor { pos: [1.0, 0.0], normal: [0.0, 1.0] },
+                centroid: [1.0, 0.0],
+                residential_units: 1,
+                storeys: 2,
+                open_hours: [0.0, 24.0],
+            },
+            Place {
+                id: 1,
+                building_id: "shop-1".into(),
+                name: "Corner Market".into(),
+                kind: PlaceKind::Convenience,
+                door: DoorAnchor { pos: [3.5, 0.0], normal: [0.0, 1.0] },
+                centroid: [3.5, 0.0],
+                residential_units: 0,
+                storeys: 1,
+                open_hours: [6.0, 23.0],
+            },
+        ]);
+        let shop = nearest_commercial_place_within(&places, Vec3::ZERO, 5.0, false)
+            .expect("must find Convenience storefront within 5.0 m");
+        assert_eq!(shop.0, 1);
+        assert!((shop.2 - 3.5).abs() < 1e-4);
+        assert!(nearest_commercial_place_within(&places, Vec3::ZERO, 3.0, false).is_none());
+    }
 }
+
+pub(crate) mod planning;
+pub(crate) mod residents;

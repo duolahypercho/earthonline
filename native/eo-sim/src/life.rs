@@ -18,6 +18,24 @@ use std::sync::Arc;
 
 use eo_data::places::{PlaceId, PlaceIndex, PlaceKind};
 
+use crate::behavior::{
+    BehaviorDirective, BehaviorEngine, BehaviorStats, CitizenBehaviorInput, CitizenDrives,
+    ExtendedPersonality, MemoryEntry, MemoryKind, PLAYER_ACTOR_ID, ReplanAction,
+};
+use crate::crime::{
+    CarjackOutcome, CrimeCitizenInput, CrimeDialogueKind, CrimeDialogueTrigger, CrimeDirective,
+    CrimeDirector, CrimeDispatchOrder, CrimeKind, CrimePoseHint, CrimeStats, CrimeVehicleDirective,
+    PlayerAction, ShoveEscalationStage,
+};
+use crate::dialogue::{
+    BargeInKind, CrimeDialogueRequest, DialogueActorInput, DialogueDirector, DialogueEvent,
+    DialogueRegister, DialogueStats, DialogueTopic, EMOTION_WHISPERED_911, NpcVoiceProfile,
+    StoryDialogueRequest, Witness911Request,
+};
+use crate::stories::{
+    AnchorKind, StoryAnchor, StoryCitizenInput, StoryDirective, StoryDirector, StoryEvent,
+    StoryKind, StoryPoseHint, StoryRole, StoryStats, StoryStepContext, StoryTopicHint,
+};
 use crate::consts::*;
 use crate::geom::{self, P2, js_clamp, normalize_angle};
 use crate::network::{ControlKind, FootwayId, JunctionId, LaneId, NONE, Network};
@@ -26,7 +44,7 @@ use crate::stalls::{ParkingDims, StallId, StallRegistry};
 use crate::rng::Key;
 use crate::routing::{
     DEFAULT_MAX_EXPANSIONS, FootRoute, FootTransition, LaneRoute, find_footway_route,
-    find_lane_route, nearest_footway, nearest_lane,
+    find_lane_route, nearest_footway, nearest_lane, resident_footway_route,
 };
 use crate::signals::{RED, YELLOW};
 use crate::social::{
@@ -37,6 +55,11 @@ use crate::venues::{
     BAY_MARKET_BUILDING_ID, SlotId, SmartSlotKind, VenueEvent, VenueId, VenueKind, VenueRegistry,
     bay_market_layout,
 };
+
+mod planner;
+mod residency;
+mod stations;
+pub use planner::PlannerStats;
 
 pub type CitizenId = u32;
 
@@ -62,8 +85,10 @@ pub const EXIT_SEAT_FRAC: f32 = 0.35;
 
 /// District grid cell edge for incremental neighborhood resident streaming, metres.
 const DISTRICT_CELL_M: f64 = 360.0;
-/// Hard citizen ledger ceiling for citywide streaming so CPU stays bounded.
-const MAX_STREAMED_CITIZENS: usize = 220;
+/// Maximum active resident cohort in the streaming budget.
+pub(crate) const MAX_STREAMED_CITIZENS: usize = 220;
+/// Baseline resident slots for opt-in café life. Further households can reuse idle slots.
+pub(crate) const MAX_RETAINED_CITIZENS: usize = 2 * MAX_STREAMED_CITIZENS;
 
 /// Socioeconomic tier governing housing match, car ownership/body class, and routine habits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -111,6 +136,9 @@ pub struct CitizenProfile {
     pub school_place: Option<PlaceId>,
     pub favorite_park: Option<PlaceId>,
     pub has_dog: bool,
+    /// (`--npc-stories`; false by default) True when this resident follows humane outdoor
+    /// unhoused street routines (plazas, storefronts, awning rain shelter, optional cart).
+    pub is_unhoused: bool,
 }
 
 /// Leashed companion dog accompanying its owner on neighborhood/park walks.
@@ -199,6 +227,8 @@ pub enum WalkPurpose {
     ToPlace(PlaceId),
     ToCar { stall_id: StallId, dest_place: PlaceId },
     Stroll,
+    /// Temporary avoidance detour waypoint that cleanly resumes walking to `PlaceId` upon arrival.
+    DetourPoint(PlaceId),
 }
 
 /// Signal / traffic wait state for a routed resident walker at a street crossing.
@@ -379,6 +409,27 @@ pub struct Citizen {
     pub car_audio_events: u32,
 }
 
+impl Citizen {
+    pub(crate) fn can_receive_wave(&self) -> bool {
+        self.materialized && self.pos.iter().all(|v| v.is_finite()) && matches!(
+            self.leg,
+            CitizenLeg::Walking { .. } | CitizenLeg::InVenue { .. } | CitizenLeg::Visit(_)
+                | CitizenLeg::EnterBuilding { .. } | CitizenLeg::UnlockCar { .. }
+                | CitizenLeg::LockCar { .. }
+        )
+    }
+
+    pub(crate) fn must_keep_moving(&self) -> bool {
+        matches!(self.leg,
+            CitizenLeg::Walking { crossing_leg: Some(_), .. }
+                | CitizenLeg::Walking { kerb_wait: Some(_), .. }
+                | CitizenLeg::InVenue {
+                    stage: VenueStage::ExitVenue | VenueStage::CafeStandUp, ..
+                }
+        )
+    }
+}
+
 /// Verification and diagnostic counters for `LifeSim`.
 #[derive(Clone, Debug, Default)]
 pub struct LifeStats {
@@ -398,8 +449,29 @@ pub struct LifeStats {
     pub dog_actions: [u64; 9],
 }
 
+/// A camera's own pin is independent of simulation pins and venue membership.
+struct Follow {
+    id: CitizenId,
+    index: usize,
+    ground_y: f64,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct FollowedActivity {
+    pub cid: CitizenId,
+    pub position: [f64; 3],
+    pub speed_m_s: f64,
+    pub active_block: usize,
+    pub purpose: &'static str,
+    pub destination: Option<PlaceId>,
+    pub indoors: bool,
+}
+
 /// Complete citywide NPC daily life, routing, parking, venue, and social simulation.
 pub struct LifeSim {
+    follow: Option<Follow>,
+    // Explicit live clock edits only. Elapsed seconds still come from the simulation.
+    resident_hour_offset: Option<f64>,
     registrations: crate::activities::Registrations,
     boarding: HashMap<u64, Option<CitizenId>>,
     former_drivers: HashMap<CitizenId,u64>,
@@ -420,11 +492,28 @@ pub struct LifeSim {
     /// (`set_dog_spots`), poop, bark, crouch, flip in parks, slide down steep park grass
     /// (`set_dog_ground`), and their owners wait for them. Off, they only heel, as before.
     pub enable_dogs: bool,
+    /// (`--npc-behavior`; false by default) Predictive episodic memory, persistent player
+    /// relationships, 1.5 s kinematic intent prediction, Boltzmann utility reactions,
+    /// continuous cues, and dynamic need-driven routine replanning.
+    pub enable_behavior: bool,
+    planner: Option<Box<planner::ResidentPlanner>>,
+    /// (`--npc-stories`; false by default) Autonomous street stories, corner hangouts,
+    /// humane unhoused routines, escalating shove-to-brawl, occupied carjacking,
+    /// store robbery, and witness 911 police dispatch.
+    pub enable_stories: bool,
+    /// (`--npc-raw-dialogue`; false by default) Opt-in gritty street register
+    /// (`DialogueRegister::RawStreet`) for heated confrontations.
+    pub raw_dialogue: bool,
     /// (`--cafe-life`; false by default) What guests do in a walk-in cafe besides queueing and
     /// drinking (`cafe_life.rs`).
     pub enable_cafe_life: bool,
+    pub interactions: crate::interaction::Interactions,
+    pub(crate) cafe_decisions: crate::cafe::decision::Decisions,
     pub rain_intensity: f32,
     pub player_pos: Option<[f64; 3]>,
+    /// Detached camera position for hearing only. Resident reactions and
+    /// physical interactions still use the actual player's position.
+    dialogue_listener: Option<[f64; 3]>,
     /// Camera / focus look yaw (radians; `NaN` when undirected) used to prevent runtime
     /// district-streaming and macro-to-micro materialization from popping inside the near view cone.
     pub focus_yaw: f64,
@@ -433,14 +522,45 @@ pub struct LifeSim {
     prev_encounters: usize,
     pending_sounds: Vec<SoundImpulse>,
     populated_cells: HashSet<(i32, i32)>,
+    // Keep the initial population setting across long focus moves.
+    district_population: usize,
+    roster: residency::Roster,
     dog_spots: DogSpots,
     dog_ground: Option<DogGroundFn>,
     dog_bark_calls: Vec<P2>,
     /// Per-citizen walking/venue stuck timer (seconds with minimal progress toward target),
     /// driving smooth squeeze-over avoidance and doorway arrival without orbiting.
     walk_stuck_s: HashMap<CitizenId, f64>,
+    walk_retry_at: HashMap<CitizenId, f64>,
+    walk_searches_left: usize,
     /// Per-resident-vehicle cross-traffic stall timer (seconds stopped for cross-corridor cars).
     drive_stall_s: HashMap<u32, f64>,
+    /// (`--npc-behavior`) Predictive behavior engine (inert while `enable_behavior == false`).
+    pub(crate) behavior: BehaviorEngine,
+    /// (`--npc-behavior` / `--npc-stories`) Spoken dialogue director & voice identity manager.
+    pub(crate) dialogue: DialogueDirector,
+    /// (`--npc-stories`) Autonomous street stories & unhoused resident director (inert while off).
+    stories: StoryDirector,
+    /// (`--npc-stories`) Player crime, shove escalation, carjacking, robbery & 911 director (inert while off).
+    crime: CrimeDirector,
+    /// (`--npc-stories`) Pending 911 / silent-alarm emergency dispatch orders drained by `Region`.
+    pending_crime_dispatches: Vec<CrimeDispatchOrder>,
+    /// Latest per-citizen `StoryDirective` emitted during the most recent step.
+    last_story_directives: HashMap<CitizenId, StoryDirective>,
+    /// Latest per-citizen `CrimeDirective` emitted during the most recent step.
+    last_crime_directives: HashMap<CitizenId, CrimeDirective>,
+    /// Active carjacking evasion boosts per `vehicle_id`: `(evade_speed_mps, remaining_s, evade_heading)`.
+    carjack_evade_boosts: HashMap<u32, (f32, f32, f64)>,
+    /// Registered passengers riding in occupied resident vehicles (`vehicle_id -> Vec<CitizenId>`).
+    vehicle_passengers: HashMap<u32, Vec<CitizenId>>,
+    /// Carjacking encounters whose vehicle capture/ejection has already been applied.
+    applied_carjack_captures: HashSet<u32>,
+    /// Per-citizen story dialogue turn counter for multi-turn story banter progression.
+    story_dialogue_turns: HashMap<CitizenId, u8>,
+    /// Next synthetic incident ID for `StoryEvent::Witness911` dispatches (disjoint from `CrimeDirector`).
+    next_story_911_incident_id: u32,
+    /// Most recent simulation clock seen by `LifeSim` (used to evaluate prosodic emphasis overlays).
+    pub(crate) last_time: f64,
 }
 
 impl LifeSim {
@@ -463,27 +583,494 @@ impl LifeSim {
             social: SocialEngine::new(seed),
             citizens: Vec::new(),
             pinned_citizens: HashSet::new(),
+            follow: None,
+            resident_hour_offset: None,
             enable_routines: true,
             enable_vehicles: true,
             enable_social: true,
             enable_supermarket: true,
             enable_district_streaming: false,
             enable_dogs: false,
+            enable_behavior: false,
+            planner: None,
+            enable_stories: false,
+            raw_dialogue: false,
             enable_cafe_life: false,
+            interactions: Default::default(),
+            cafe_decisions: Default::default(),
             rain_intensity: 0.0,
             player_pos: None,
+            dialogue_listener: None,
             focus_yaw: f64::NAN,
             stats: LifeStats::default(),
             prev_confrontations: 0,
             prev_encounters: 0,
             pending_sounds: Vec::new(),
             populated_cells: HashSet::new(),
+            district_population: 0,
+            roster: Default::default(),
             dog_spots: DogSpots::default(),
             dog_ground: None,
             dog_bark_calls: Vec::new(),
             walk_stuck_s: HashMap::new(),
+            walk_retry_at: HashMap::new(),
+            walk_searches_left: 2,
             drive_stall_s: HashMap::new(),
+            behavior: BehaviorEngine::new(seed),
+            dialogue: DialogueDirector::new(seed),
+            stories: StoryDirector::new(seed, false),
+            crime: CrimeDirector::new(seed, false),
+            pending_crime_dispatches: Vec::new(),
+            last_story_directives: HashMap::new(),
+            last_crime_directives: HashMap::new(),
+            carjack_evade_boosts: HashMap::new(),
+            vehicle_passengers: HashMap::new(),
+            applied_carjack_captures: HashSet::new(),
+            story_dialogue_turns: HashMap::new(),
+            next_story_911_incident_id: 0x0100_0001,
+            last_time: 0.0,
         }
+    }
+
+    #[inline]
+    fn sync_story_switches(&mut self) {
+        if self.stories.is_enabled() != self.enable_stories {
+            self.stories.set_enabled(self.enable_stories);
+            if !self.enable_stories {
+                self.last_story_directives.clear();
+            }
+        }
+        if self.crime.is_enabled() != self.enable_stories {
+            self.crime.set_enabled(self.enable_stories);
+            if !self.enable_stories {
+                self.last_crime_directives.clear();
+                self.pending_crime_dispatches.clear();
+                self.carjack_evade_boosts.clear();
+                self.applied_carjack_captures.clear();
+            }
+        }
+        let want_reg = if self.raw_dialogue {
+            DialogueRegister::RawStreet
+        } else {
+            DialogueRegister::Everyday
+        };
+        if self.dialogue.register() != want_reg {
+            self.dialogue.set_register(want_reg);
+        }
+    }
+
+    /// (`--npc-raw-dialogue`) Toggle gritty street register (`DialogueRegister::RawStreet`)
+    /// vs everyday street speech (`DialogueRegister::Everyday`).
+    pub fn set_raw_dialogue(&mut self, on: bool) {
+        self.raw_dialogue = on;
+        self.dialogue.set_register(if on {
+            DialogueRegister::RawStreet
+        } else {
+            DialogueRegister::Everyday
+        });
+    }
+
+    /// (`--npc-stories`) Drain queued 911 / silent-alarm police & EMS dispatch orders
+    /// for forwarding into `EmergencyDirector`.
+    pub fn drain_crime_dispatches(&mut self) -> Vec<CrimeDispatchOrder> {
+        std::mem::take(&mut self.pending_crime_dispatches)
+    }
+
+    /// (`--npc-stories`) Snapshot of autonomous street story diagnostics.
+    pub fn story_stats(&self) -> StoryStats {
+        self.stories.stats()
+    }
+
+    /// (`--npc-stories`) Snapshot of player crime, shove escalation, carjacking, robbery & 911 diagnostics.
+    pub fn crime_stats(&self) -> CrimeStats {
+        self.crime.stats
+    }
+
+    /// (`--npc-stories`) Read-only reference to the embedded `StoryDirector`.
+    pub fn story_director(&self) -> &StoryDirector {
+        &self.stories
+    }
+
+    /// (`--npc-stories`) Read-only reference to the embedded `CrimeDirector`.
+    pub fn crime_director(&self) -> &CrimeDirector {
+        &self.crime
+    }
+
+    /// (`--npc-stories`) Latest active `StoryDirective` for `cid`, if any.
+    pub fn active_story_directive(&self, cid: CitizenId) -> Option<StoryDirective> {
+        self.last_story_directives.get(&cid).copied()
+    }
+
+    /// (`--npc-stories`) Latest active `CrimeDirective` for `cid`, if any.
+    pub fn active_crime_directive(&self, cid: CitizenId) -> Option<CrimeDirective> {
+        self.last_crime_directives.get(&cid).copied()
+    }
+
+    /// (`--npc-stories`) Register passengers currently riding inside an occupied vehicle
+    /// so occupied carjacking triggers independent passenger bail/freeze/scream outcomes.
+    pub fn set_vehicle_passengers(&mut self, vehicle_id: u32, passengers: Vec<CitizenId>) {
+        if passengers.is_empty() {
+            self.vehicle_passengers.remove(&vehicle_id);
+        } else {
+            self.vehicle_passengers.insert(vehicle_id, passengers);
+        }
+    }
+
+    /// (`--npc-behavior`) Explicitly provide player world position, velocity `[vx, vy, vz]` (m/s),
+    /// and horizontal look yaw (`atan2(dx, dz)`, radians) to the 1.5 s kinematic intent predictor.
+    /// Also updates `self.player_pos = Some(pos)`. When not called explicitly, velocity is derived
+    /// smoothly from consecutive `self.player_pos` updates.
+    pub fn set_player_kinematics(&mut self, pos: [f64; 3], vel: [f64; 3], look_yaw: f64) {
+        self.player_pos = Some(pos);
+        self.behavior.set_player_kinematics(pos, vel, look_yaw);
+    }
+
+    pub(crate) fn is_boarding(&self, cid: CitizenId) -> bool {
+        self.boarding.values().any(|id| *id == Some(cid))
+    }
+
+    /// A wave interrupts an active visit even with ambient behavior disabled.
+    /// Café participants and residents using the behavior model remember the encounter.
+    pub fn player_wave_at(&mut self, citizen_id: CitizenId, player_pos: [f64; 3], time: f64) {
+        let index = self.citizens.iter().position(|c| c.id == citizen_id || c.walker_id == citizen_id);
+        self.receive_wave(citizen_id, index, player_pos, time, false);
+    }
+
+    /// A directed greeting from the live spectator. A resident clearing
+    /// a crossing or doorway answers in passing, without a deferred action.
+    pub fn wave_at_followed(&mut self, cid: CitizenId, time: f64) -> bool {
+        let Some(eye) = self.observer_gaze(cid) else { return false };
+        let Some(follow) = &self.follow else { return false };
+        if !self.enable_cafe_life || time < self.last_time || self.resident_interrupted(cid) {
+            return false;
+        }
+        self.receive_wave(cid, Some(follow.index), [eye[0], eye[1] - 1.62, eye[2]], time, true)
+    }
+
+    fn receive_wave(
+        &mut self, citizen_id: CitizenId, index: Option<usize>, player_pos: [f64; 3],
+        time: f64, observer: bool,
+    ) -> bool {
+        let actor = index.and_then(|i| self.citizens.get(i));
+        if self.enable_cafe_life {
+            let Some(c) = actor else { return false };
+            if !time.is_finite() || !player_pos.iter().all(|v| v.is_finite())
+                || !c.can_receive_wave() || self.is_boarding(c.id)
+            {
+                return false;
+            }
+        }
+        let (cid, pers, place_id) = match actor {
+            Some(c) => (c.id, c.personality, c.schedule.get(c.active_block)
+                .map_or(c.home_place, |b| b.place_id)),
+            // Legacy player events can refer to an actor outside the current roster.
+            None => (citizen_id, Personality::for_citizen(citizen_id, self.seed), ID_NONE),
+        };
+        let passing = self.enable_cafe_life && (actor.is_some_and(Citizen::must_keep_moving)
+            || self.cafe_active(cid)
+                && self.cafe_decision(cid).is_some_and(|d| d.intent == crate::cafe::CafeIntent::Leave));
+        if passing && (time < self.last_time || !self.dialogue.can_acknowledge_wave(cid, time)) {
+            return false;
+        }
+        let paused = !passing && (self.resident_interrupted(cid) || self.interrupt_resident(cid));
+        if observer && !passing && !paused {
+            return false;
+        }
+        if !self.enable_behavior && !paused && !self.cafe_active(cid) && !passing {
+            self.social.greet(cid, player_pos, time);
+            return true;
+        }
+        let existing_aff = self.social.graph.get(cid, PLAYER_ACTOR_ID)
+            .map_or(0.0, |e| e.effective_affinity());
+        self.behavior.record_wave(cid, pers, player_pos, place_id, time, &mut self.social, passing);
+        if !passing && existing_aff > crate::social::HOSTILE_AFFINITY_THRESHOLD {
+            self.social.greet(cid, player_pos, time);
+        }
+        self.last_time = self.last_time.max(time);
+        if let Some(index) = index {
+            let inp = self.dialogue_actor_input(&self.citizens[index], time);
+            self.dialogue.record_player_wave_response(&inp, player_pos, self.rain_intensity, time);
+        }
+        true
+    }
+
+    /// Only the target of a valid, close observer gaze can receive a
+    /// speculative wave preview. This does not initiate a conversation.
+    pub fn preview_followed_greeting(&mut self, time: f64) {
+        let Some(c) = self.followed_actor() else { return };
+        if !c.materialized || self.observer_gaze(c.id).is_none()
+            || (!self.enable_behavior && !self.cafe_active(c.id))
+            || self.is_boarding(c.id)
+            || matches!(c.leg,
+                CitizenLeg::InsidePortal { .. } | CitizenLeg::Driving { .. }
+                    | CitizenLeg::PullOutCar { .. } | CitizenLeg::ParkingCar { .. }
+                    | CitizenLeg::EnterCar { .. } | CitizenLeg::ExitCar { .. })
+        {
+            return;
+        }
+        let actor = self.dialogue_actor_input(c, time);
+        self.dialogue.preview_player_greeting(&actor, time);
+    }
+
+    pub(crate) fn observer_gaze(&self, cid: CitizenId) -> Option<[f64;3]> {
+        if self.followed_citizen() != Some(cid) { return None; }
+        let eye = self.dialogue_listener?;
+        let feet = self.followed_position()?;
+        let d = (eye[0]-feet[0]).hypot(eye[2]-feet[2]);
+        (d <= 6.5 && (eye[1] - feet[1] - 1.4).abs() <= 2.).then_some(eye)
+    }
+
+    pub fn citizen_memory_count(&self, cid: CitizenId) -> usize {
+        self.behavior.memory_count(cid)
+    }
+
+    /// (`--npc-behavior`) Snapshot of aggregate predictive behavior diagnostics.
+    pub fn behavior_stats(&self) -> BehaviorStats {
+        self.behavior.stats
+    }
+
+    /// Follow or observe from a separate camera without moving the player.
+    pub fn set_dialogue_listener(&mut self, pos: Option<[f64; 3]>) {
+        self.dialogue_listener = pos.filter(|v| v.iter().all(|n| n.is_finite()));
+    }
+
+    /// (`--npc-behavior`) Snapshot of aggregate spoken dialogue diagnostics.
+    pub fn dialogue_stats(&self) -> DialogueStats {
+        self.dialogue.stats
+    }
+
+    /// (`--npc-behavior` / `--npc-stories`) Recent dialogue events, including terminal cuts after the feature is disabled.
+    pub fn recent_dialogue_events(&self) -> Vec<DialogueEvent> {
+        self.output_dialogue().cloned().collect()
+    }
+
+    fn output_dialogue(&self) -> impl Iterator<Item = &DialogueEvent> {
+        let enabled = self.enable_behavior || self.enable_stories || self.enable_cafe_life;
+        self.dialogue.recent_events().filter(move |event| {
+            enabled || (event.exchange && event.interrupt_speaker && event.text.is_empty())
+        })
+    }
+
+    /// (`--npc-behavior`) Deterministic `NpcVoiceProfile` for `cid`.
+    pub fn citizen_voice_profile(&self, cid: CitizenId) -> NpcVoiceProfile {
+        if let Some(c) = self.citizens.iter().find(|c| c.id == cid).or_else(|| self.roster.get(cid)) {
+            NpcVoiceProfile::for_citizen(
+                c.id,
+                self.seed,
+                c.profile.age_group,
+                c.profile.occupation,
+                c.personality,
+            )
+        } else {
+            NpcVoiceProfile::from_id(cid, self.seed)
+        }
+    }
+
+    /// (`--npc-behavior` / `--npc-stories`) Latest computed `NpcBehaviorCue` for `cid` relative to `origin`
+    /// (`NpcBehaviorCue::default()` when both `enable_behavior` and `enable_stories` are `false`).
+    pub fn citizen_behavior_cue(&self, cid: CitizenId, origin: [f64; 2]) -> NpcBehaviorCue {
+        if !self.enable_behavior && !self.enable_stories {
+            return NpcBehaviorCue::default();
+        }
+        let mut cue = if self.enable_behavior {
+            self.behavior.cue_for(cid, origin)
+        } else {
+            NpcBehaviorCue::default()
+        };
+        let ov = self.dialogue.cue_overlay_for(cid, self.last_time);
+        cue.is_speaking = ov.is_speaking;
+        cue.speaking_emphasis = ov.speaking_emphasis;
+        cue.listening_nod = ov.listening_nod;
+        cue.conversation_partner_pos = ov.conversation_partner_pos;
+        if self.enable_stories {
+            let (pos, is_unhoused, speaking_expr) = self
+                .citizens
+                .iter()
+                .find(|c| c.id == cid)
+                .map_or(([0.0, 0.0], false, 0.0), |c| {
+                    (c.pos, c.profile.is_unhoused, c.last_social.expression.speaking)
+                });
+            cue.is_unhoused = is_unhoused;
+            if let Some(cd) = self.last_crime_directives.get(&cid) {
+                cue.action_cue = crime_pose_to_action_cue(cd.pose_hint);
+                cue.action_phase = cd.pose_phase.clamp(0.0, 1.0);
+                cue.action_dir_xz = cd.impulse_dir_xz;
+                cue.fear_terror = cd.fear_intensity.clamp(0.0, 1.0);
+                cue.shove_pain = cd.shove_pain.clamp(0.0, 1.0);
+                cue.tension = cue.tension.max(cd.anger_intensity.max(cd.fear_intensity));
+                cue.startle = cue.startle.max(cd.shove_pain.max(cd.fear_intensity * 0.6));
+            } else if let Some(sd) = self.last_story_directives.get(&cid) {
+                cue.action_cue = story_pose_to_action_cue(sd.pose_hint);
+                cue.action_phase = sd.action_phase.clamp(0.0, 1.0);
+                cue.smoke_phase = if sd.pose_hint == StoryPoseHint::SmokePuff {
+                    sd.smoke_phase.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                cue.action_dir_xz = dir_xz_between(pos, sd.face_pos);
+                if matches!(sd.pose_hint, StoryPoseHint::PanicCower)
+                    || sd.role == StoryRole::BystanderScatter
+                {
+                    cue.fear_terror = cue.fear_terror.max(0.85);
+                }
+                if matches!(sd.pose_hint, StoryPoseHint::ShoveRecoil | StoryPoseHint::StumbleBack) {
+                    cue.shove_pain = cue.shove_pain.max(0.75);
+                }
+            }
+            let speak_open = if cue.is_speaking {
+                (0.30 + 0.60 * cue.speaking_emphasis).clamp(0.0, 1.0)
+            } else {
+                speaking_expr * 0.75
+            };
+            cue.mouth_open_ao = speak_open
+                .max(cue.fear_terror * 0.75)
+                .max(cue.shove_pain * 0.65)
+                .clamp(0.0, 1.0);
+        } else {
+            let speak_open = if cue.is_speaking {
+                (0.30 + 0.60 * cue.speaking_emphasis).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            cue.mouth_open_ao = speak_open;
+        }
+        cue
+    }
+
+    pub(crate) fn interrupt_cafe_dialogue(&mut self, cid: CitizenId, time: f64) {
+        self.dialogue.interrupt_exchange(cid, time);
+    }
+
+    pub(crate) fn cafe_speaking(&self, cid: CitizenId) -> bool {
+        self.dialogue.is_citizen_speaking(cid, self.last_time)
+    }
+
+    pub(crate) fn dialogue_actor_input(&self, c: &Citizen, time: f64) -> DialogueActorInput {
+        let in_venue = matches!(c.leg, CitizenLeg::InVenue { .. });
+        let under_awning = matches!(c.leg, CitizenLeg::EnterBuilding { .. })
+            && self.behavior.is_rain_sheltering(c.id);
+        let in_portal = matches!(c.leg, CitizenLeg::InsidePortal { .. });
+        let in_vehicle = matches!(
+            c.leg,
+            CitizenLeg::Driving { .. }
+                | CitizenLeg::PullOutCar { .. }
+                | CitizenLeg::ParkingCar { .. }
+                | CitizenLeg::EnterCar { .. }
+                | CitizenLeg::ExitCar { .. }
+        );
+        let visible_on_foot = !in_portal && !in_vehicle;
+        let outdoors = visible_on_foot && !in_venue && !under_awning;
+        let (waiting_at_kerb, crossing_street) = match &c.leg {
+            CitizenLeg::Walking { kerb_wait, crossing_leg, .. } => {
+                (kerb_wait.is_some(), crossing_leg.is_some())
+            }
+            _ => (false, false),
+        };
+        let cur_place_kind = match c.leg {
+            CitizenLeg::InsidePortal { place_kind, .. } => place_kind,
+            CitizenLeg::EnterBuilding { place_kind, .. } => place_kind,
+            CitizenLeg::InVenue { place_id, .. } => {
+                self.places.get(place_id).map_or(PlaceKind::Supermarket, |p| p.kind)
+            }
+            _ => c
+                .schedule
+                .get(c.active_block)
+                .map_or(PlaceKind::Home, |b| b.place_kind),
+        };
+        let cue = self.behavior.cue_for(c.id, [0.0, 0.0]);
+        let (closing_threat, tail_intensity) = self.behavior.closing_threat_and_tail(c.id);
+        let schedule_pressure = self
+            .behavior
+            .drives_of(c.id)
+            .map_or(0.3, |d| d.schedule_pressure);
+        let player_affinity = self
+            .social
+            .graph
+            .get(c.id, PLAYER_ACTOR_ID)
+            .map_or(0.0, |e| e.effective_affinity());
+        let strongest_player_memory = self.behavior.strongest_player_memory(c.id, time);
+        let has_umbrella = c.held_prop == HeldPropKind::Umbrella;
+        DialogueActorInput {
+            citizen_id: c.id,
+            pos: c.pos,
+            y: crate::cafe_life::head_base(c),
+            yaw: c.yaw,
+            speed: c.speed,
+            cruise_speed: c.cruise_speed,
+            personality: c.personality,
+            age_group: c.profile.age_group,
+            occupation: c.profile.occupation,
+            emotion: self.social.emotion(c.id),
+            social_state: c.last_social.state,
+            social_partner: c.last_social.partner_id,
+            reaction: cue.reaction,
+            exertion: cue.exertion,
+            startle: cue.startle,
+            tension: cue.tension,
+            closing_threat,
+            tail_intensity,
+            outdoors,
+            has_umbrella,
+            is_sheltering: under_awning,
+            in_venue,
+            waiting_at_kerb,
+            crossing_street,
+            has_active_dog: c.dog.as_ref().is_some_and(|d| d.active),
+            held_prop: c.held_prop,
+            current_place_kind: cur_place_kind,
+            schedule_pressure,
+            strongest_player_memory,
+            player_affinity,
+        }
+    }
+
+    /// (`--npc-behavior`) Snapshot of active episodic memories for `cid`.
+    pub fn citizen_memories(&self, cid: CitizenId) -> Vec<MemoryEntry> {
+        self.behavior.memories_of(cid)
+    }
+
+    /// (`--npc-behavior`) Current continuous motivational drives for `cid`.
+    pub fn citizen_drives(&self, cid: CitizenId) -> Option<CitizenDrives> {
+        self.behavior.drives_of(cid)
+    }
+
+    /// (`--npc-behavior`) Deterministic extended personality (`base`, `courage`, `curiosity`) for `cid`.
+    pub fn citizen_extended_personality(&self, cid: CitizenId) -> ExtendedPersonality {
+        let base = self
+            .citizens
+            .iter()
+            .find(|c| c.id == cid)
+            .map_or_else(|| Personality::for_citizen(cid, self.seed), |c| c.personality);
+        ExtendedPersonality::for_citizen(cid, self.seed, base)
+    }
+
+    /// (`--npc-behavior`) Explicitly set whether `cid` carries an umbrella when rain starts.
+    pub fn set_citizen_umbrella(&mut self, cid: CitizenId, carries: bool) {
+        self.behavior.set_carries_umbrella(cid, carries);
+        if !carries {
+            if let Some(c) = self.citizens.iter_mut().find(|c| c.id == cid) {
+                if c.held_prop == HeldPropKind::Umbrella {
+                    c.held_prop = HeldPropKind::None;
+                }
+            }
+        }
+    }
+
+    /// (`--npc-behavior`) Record an episodic memory directly on `cid` (and synchronize the
+    /// persistent `PLAYER_ACTOR_ID` relationship edge when `entry.actor_id == PLAYER_ACTOR_ID`).
+    pub fn inject_citizen_memory(&mut self, cid: CitizenId, entry: MemoryEntry) {
+        if !self.enable_behavior {
+            return;
+        }
+        self.behavior.record_memory(cid, entry, &mut self.social.graph);
+    }
+
+    /// (`--npc-behavior`) Register an observable street commotion/incident for bystander reactions.
+    pub fn record_street_commotion(&mut self, pos: [f64; 3], severity: f32, source_actor: u32, time: f64) {
+        if !self.enable_behavior {
+            return;
+        }
+        self.behavior.record_commotion(pos, severity, source_actor, time);
     }
 
     /// (`--npc-life` dogs) The places a dog may pee at: poles, bollards, trees, hydrants, in
@@ -568,6 +1155,9 @@ impl LifeSim {
     /// baristas, delivery drivers, students, retirees, parents + kids, dog owners), schools,
     /// parks, wealth-matched owned cars + home curb stalls, and relationship edges.
     pub fn populate_near(&mut self, net: &Network, focus: P2, radius_m: f64, count: usize, start_hour: f64) {
+        if self.populated_cells.is_empty() {
+            self.district_population = count.min(MAX_STREAMED_CITIZENS);
+        }
         self.populate_near_inner(net, focus, radius_m, count, start_hour, false);
     }
 
@@ -579,9 +1169,13 @@ impl LifeSim {
 
         let mut homes = self.places.places_of_kind_in_radius(PlaceKind::Home, focus[0], focus[1], radius_m);
         if homes.is_empty() {
+            if self.enable_cafe_life && respect_view {
+                return; // Do not import a distant household into an empty district.
+            }
             homes = self.places.places_of_kind(PlaceKind::Home).iter().take(count.max(32)).copied().collect();
         }
-        let mut works = self.places.places_of_kind_in_radius(PlaceKind::Workplace, focus[0], focus[1], radius_m * 2.0);
+        let work_radius = if self.enable_cafe_life && respect_view { radius_m } else { radius_m * 2.0 };
+        let mut works = self.places.places_of_kind_in_radius(PlaceKind::Workplace, focus[0], focus[1], work_radius);
         if works.is_empty() {
             works = self.places.places_of_kind(PlaceKind::Workplace).iter().take(64).copied().collect();
         }
@@ -602,7 +1196,7 @@ impl LifeSim {
             schools = self.places.places_of_kind(PlaceKind::School).iter().take(64).copied().collect();
         }
         let mut parks = self.places.places_of_kind_in_radius(PlaceKind::ParkPlaza, focus[0], focus[1], radius_m * 2.5);
-        if parks.is_empty() {
+        if parks.is_empty() && !(self.enable_cafe_life && respect_view) {
             parks = self.places.places_of_kind(PlaceKind::ParkPlaza).iter().take(64).copied().collect();
         }
         if homes.is_empty() {
@@ -623,7 +1217,11 @@ impl LifeSim {
         if schools.is_empty() {
             schools = works.clone();
         }
-        if parks.is_empty() {
+        // A missing park must not turn a distant restaurant into green
+        // space. Keep the resident at home for that block if the district
+        // has no park and keep the optional destination explicitly unset.
+        let missing_park = parks.is_empty() && self.enable_cafe_life && respect_view;
+        if parks.is_empty() && !missing_park {
             parks = cafes.clone();
         }
 
@@ -642,9 +1240,19 @@ impl LifeSim {
         let mut pending_active_trips: Vec<(usize, PlaceId, PlaceKind, P2)> = Vec::new();
 
         let mut spawned = 0usize;
-        let mut household_seq = self.citizens.len() as u32;
+        let extended = self.enable_cafe_life && respect_view
+            && self.citizens.len() + count > MAX_RETAINED_CITIZENS;
+        let mut slots = if extended { self.reusable_slots(focus, true, count) } else { Vec::new() };
+        let start = if extended {
+            let Some(base) = self.roster.reserve(count) else { return };
+            base
+        } else {
+            self.citizens.len() as u32
+        };
+        let mut household_seq = start;
         while spawned < count {
-            let cid = self.citizens.len() as u32;
+            let index = slots.pop().unwrap_or(self.citizens.len());
+            let cid = start + spawned as u32;
             let hh_id = household_seq;
             household_seq += 1;
             let draw = |salt: &str| Key::new().int(self.seed as u64).str("-cit-").int(cid as u64).sep().str(salt).draw();
@@ -663,7 +1271,9 @@ impl LifeSim {
             let favorite_cafe = cafes[(draw("cafe") * cafes.len() as f64) as usize % cafes.len()];
             let favorite_restaurant = restaurants[(draw("rest") * restaurants.len() as f64) as usize % restaurants.len()];
             let school_place = schools[(draw("sch") * schools.len() as f64) as usize % schools.len()];
-            let favorite_park = parks[(draw("park") * parks.len() as f64) as usize % parks.len()];
+            let favorite_park = if missing_park { home_place } else {
+                parks[(draw("park") * parks.len() as f64) as usize % parks.len()]
+            };
             let personality = Personality::for_citizen(cid, self.seed);
 
             let is_cashier = self.enable_supermarket
@@ -698,12 +1308,18 @@ impl LifeSim {
                 (Occupation::Unemployed, WealthTier::WorkingClass)
             };
 
+            let is_unhoused = self.enable_stories
+                && !is_cashier
+                && occupation == Occupation::Unemployed
+                && draw("unhoused") < 0.45;
+
             let wants_child = !is_cashier
+                && !is_unhoused
                 && !matches!(occupation, Occupation::Student | Occupation::Retiree)
                 && spawned + 1 < count
                 && draw("kid") < 0.24;
             let child_cid = wants_child.then_some(cid + 1);
-            let has_dog = !is_cashier && draw("dog") < 0.26;
+            let has_dog = !is_cashier && !is_unhoused && draw("dog") < 0.26;
 
             let home_pos = self.places.get(home_place).map_or(focus, |p| p.door.pos);
             let car_prob = match wealth {
@@ -713,7 +1329,7 @@ impl LifeSim {
                 WealthTier::StudentBudget => 0.22,
             };
             let mut owned_car = None;
-            if self.enable_vehicles && !is_cashier && draw("car") < car_prob {
+            if self.enable_vehicles && !is_cashier && !is_unhoused && draw("car") < car_prob {
                 let (veh_kind, body_hint) = pick_vehicle_for_profile(wealth, occupation, wants_child, draw("vbody"));
                 let vlen = f64::from(PRESENTED_LENGTH[veh_kind as usize % PRESENTED_LENGTH.len()]).min(5.2);
                 let vwid = f64::from(PRESENTED_WIDTH[veh_kind as usize % PRESENTED_WIDTH.len()]).min(2.05);
@@ -727,7 +1343,7 @@ impl LifeSim {
                 if let Some(stall_id) = stall_choice {
                     let vehicle_id = RESIDENT_VEHICLE_ID_BASE + cid;
                     if self.stalls.occupy(stall_id, cid, vehicle_id) {
-                        let st = self.stalls.get(stall_id).unwrap().clone();
+                        let st = self.stalls.street_at(net, stall_id).unwrap().clone();
                         owned_car = Some(OwnedVehicle {
                             vehicle_id,
                             kind: veh_kind,
@@ -757,25 +1373,37 @@ impl LifeSim {
             }
 
             let wake = 6.75 + (1.0 - f64::from(personality.punctuality)) * 1.15;
-            let schedule = build_adult_schedule(
-                occupation,
-                wealth,
-                wants_child,
-                has_dog,
-                wake,
-                draw("lunch"),
-                draw("shop"),
-                draw("ret"),
-                home_place,
-                work_place,
-                school_place,
-                favorite_supermarket,
-                bay_market_place,
-                favorite_cafe,
-                favorite_restaurant,
-                favorite_park,
-            );
+            let mut schedule = if is_unhoused {
+                build_unhoused_schedule(favorite_park, favorite_supermarket, favorite_cafe)
+            } else {
+                build_adult_schedule(
+                    occupation,
+                    wealth,
+                    wants_child,
+                    has_dog,
+                    wake,
+                    draw("lunch"),
+                    draw("shop"),
+                    draw("ret"),
+                    home_place,
+                    work_place,
+                    school_place,
+                    favorite_supermarket,
+                    bay_market_place,
+                    favorite_cafe,
+                    favorite_restaurant,
+                    favorite_park,
+                )
+            };
 
+            if missing_park {
+                for b in &mut schedule {
+                    if b.place_kind == PlaceKind::ParkPlaza {
+                        b.place_kind = PlaceKind::Home;
+                        b.is_dog_walk = false;
+                    }
+                }
+            }
             let block_idx = active_schedule_block(&schedule, start_hour);
             let cur_block = schedule[block_idx];
             let start_pos = self.places.get(cur_block.place_id).map_or(home_pos, |p| p.door.pos);
@@ -791,10 +1419,38 @@ impl LifeSim {
                 mind: DogMind::default(),
             });
 
+            let initial_held_prop = if is_unhoused && draw("unhoused_cart") < 0.55 {
+                HeldPropKind::ShoppingCart
+            } else {
+                HeldPropKind::None
+            };
+            let initial_leg = if is_unhoused {
+                CitizenLeg::Walking {
+                    goal: start_pos,
+                    purpose: WalkPurpose::Stroll,
+                    route: None,
+                    step_idx: 0,
+                    footway: NONE,
+                    arc: 0.0,
+                    dir: 1,
+                    kerb_wait: None,
+                    crossing_leg: None,
+                }
+            } else {
+                CitizenLeg::InsidePortal {
+                    place_id: cur_block.place_id,
+                    place_kind: cur_block.place_kind,
+                    macro_dest: None,
+                    macro_progress: 0.0,
+                }
+            };
+            let initial_materialized = is_unhoused
+                && geom::hypot(start_pos[0] - focus[0], start_pos[1] - focus[1]) <= MATERIALIZE_RADIUS_M;
+
             let mut citizen = Citizen {
                 id: cid,
                 walker_id: RESIDENT_WALKER_ID_BASE + cid,
-                home_place,
+                home_place: if is_unhoused { favorite_park } else { home_place },
                 work_place,
                 favorite_supermarket,
                 favorite_cafe,
@@ -806,8 +1462,9 @@ impl LifeSim {
                     parent_id: None,
                     child_id: child_cid,
                     school_place: Some(school_place),
-                    favorite_park: Some(favorite_park),
+                    favorite_park: (!missing_park).then_some(favorite_park),
                     has_dog,
+                    is_unhoused,
                 },
                 dog,
                 avatar_override: if cid < 12 { (cid % 4) as u16 } else { AVATAR_DEFAULT },
@@ -817,26 +1474,21 @@ impl LifeSim {
                 schedule,
                 active_block: block_idx,
                 owned_car,
-                leg: CitizenLeg::InsidePortal {
-                    place_id: cur_block.place_id,
-                    place_kind: cur_block.place_kind,
-                    macro_dest: None,
-                    macro_progress: 0.0,
-                },
-                materialized: false,
+                leg: initial_leg,
+                materialized: initial_materialized,
                 pos: start_pos,
                 y: f64::NAN,
                 yaw: 0.0,
                 speed: 0.0,
                 gait: draw("gait") * std::f64::consts::TAU,
-                held_prop: HeldPropKind::None,
+                held_prop: initial_held_prop,
                 last_social: SocialDirective::default(),
                 audio_events: AUDIO_EVENT_NONE,
                 car_audio_events: AUDIO_EVENT_NONE,
             };
 
             // Seat Bay Market cashiers directly behind their registers when on shift!
-            if cur_block.is_cashier_shift {
+            if cur_block.is_cashier_shift && cur_block.place_kind == PlaceKind::Supermarket {
                 if let Some(vid) = self.venues.by_building(BAY_MARKET_BUILDING_ID) {
                     if let Some(v) = self.venues.get_mut(vid) {
                         if let Some(slot_id) = v.assign_cashier(cashiers_assigned, cid) {
@@ -860,7 +1512,7 @@ impl LifeSim {
                     }
                 }
                 cashiers_assigned += 1;
-            } else if (6.5..22.5).contains(&(((start_hour % 24.0) + 24.0) % 24.0)) && draw("active0") < 0.42 {
+            } else if !is_unhoused && (6.5..22.5).contains(&(((start_hour % 24.0) + 24.0) % 24.0)) && draw("active0") < 0.42 {
                 // Start ~42% of daytime neighborhood residents actively heading to an errand,
                 // dog walk, car commute, supermarket trip, or returning home so streets feel immediately alive!
                 // During runtime district streaming (`respect_view`), avoid hard-popping someone onto a
@@ -879,13 +1531,13 @@ impl LifeSim {
                         if let Some(d) = &mut citizen.dog {
                             d.active = target_block.is_dog_walk || target_block.place_kind == PlaceKind::ParkPlaza;
                         }
-                        pending_active_trips.push((self.citizens.len(), target_block.place_id, dest.kind, dest.door.pos));
+                        pending_active_trips.push((index, target_block.place_id, dest.kind, dest.door.pos));
                     }
                 }
             }
 
             roster_for_social.push((cid, home_place, work_place));
-            self.citizens.push(citizen);
+            self.fill_resident_slot(index, citizen);
             spawned += 1;
 
             // Spawn the linked child household member (attends School, walks with parent, returns home).
@@ -895,7 +1547,7 @@ impl LifeSim {
                 let kid_sched = vec![
                     ScheduleBlock { start_hour: 0.0, place_id: home_place, place_kind: PlaceKind::Home, is_cashier_shift: false, is_dog_walk: false },
                     ScheduleBlock { start_hour: 7.75, place_id: school_place, place_kind: PlaceKind::School, is_cashier_shift: false, is_dog_walk: false },
-                    ScheduleBlock { start_hour: 15.25, place_id: favorite_park, place_kind: PlaceKind::ParkPlaza, is_cashier_shift: false, is_dog_walk: false },
+                    ScheduleBlock { start_hour: 15.25, place_id: favorite_park, place_kind: if missing_park { PlaceKind::Home } else { PlaceKind::ParkPlaza }, is_cashier_shift: false, is_dog_walk: false },
                     ScheduleBlock { start_hour: 18.25, place_id: home_place, place_kind: PlaceKind::Home, is_cashier_shift: false, is_dog_walk: false },
                 ];
                 let kblock = active_schedule_block(&kid_sched, start_hour);
@@ -916,8 +1568,9 @@ impl LifeSim {
                         parent_id: Some(cid),
                         child_id: None,
                         school_place: Some(school_place),
-                        favorite_park: Some(favorite_park),
+                        favorite_park: (!missing_park).then_some(favorite_park),
                         has_dog: false,
+                        is_unhoused: false,
                     },
                     dog: None,
                     avatar_override: AVATAR_DEFAULT,
@@ -957,7 +1610,8 @@ impl LifeSim {
                     },
                 );
                 roster_for_social.push((kid_id, home_place, school_place));
-                self.citizens.push(kid);
+                let index = slots.pop().unwrap_or(self.citizens.len());
+                self.fill_resident_slot(index, kid);
                 spawned += 1;
             }
         }
@@ -970,19 +1624,160 @@ impl LifeSim {
         }
     }
 
+    /// Called after a batch of removals, before those indices can be reused,
+    /// and again after additions. A journey owns its destination and world
+    /// position independently of the temporary street graph.
+    pub(crate) fn network_changed(&mut self, net: &Network) {
+        self.stalls.discard_removed_roads(net);
+        let live_footway = |id: FootwayId| net.footways.get(id as usize).is_some_and(|f| f.alive);
+        for c in &mut self.citizens {
+            if let CitizenLeg::Walking {
+                route, step_idx, footway, arc, kerb_wait, ..
+            } = &mut c.leg {
+                let lost = route.as_ref().is_some_and(|r| {
+                    r.steps.iter().skip(*step_idx).any(|s| !live_footway(s.footway))
+                }) || *footway != NONE && !live_footway(*footway)
+                    || kerb_wait.as_ref().is_some_and(|k| k.signal != NONE
+                        && net.junctions.get(k.signal as usize).is_none_or(|j| j.orphan));
+                if lost {
+                    // An ongoing crossing already has world-space endpoints.
+                    // Finish it, then seek a fresh path from the actual feet.
+                    *route = None;
+                    *step_idx = 0;
+                    *footway = NONE;
+                    *arc = 0.;
+                    *kerb_wait = None;
+                }
+                if route.is_none() {
+                    self.walk_retry_at.remove(&c.id);
+                }
+            }
+            let Some(car) = &mut c.owned_car else { continue };
+            if !net.lanes.get(car.lane as usize).is_some_and(|l| l.alive) {
+                car.lane = NONE;
+            }
+            let (route, step_idx, dest, stall, pos, heading) = match &mut c.leg {
+                CitizenLeg::Driving { route, step_idx, dest_place, dest_stall } => {
+                    (route, Some(step_idx), *dest_place, dest_stall, car.pos, car.heading)
+                }
+                CitizenLeg::PullOutCar { route, dest_place, dest_stall, target_pos, target_heading, .. } => {
+                    (route, None, *dest_place, dest_stall, *target_pos, *target_heading)
+                }
+                _ => continue,
+            };
+            let start = step_idx.as_deref().copied().unwrap_or(0);
+            let remaining = &route.steps[start.min(route.steps.len())..];
+            let invalid = remaining.iter().any(|step| {
+                !net.lanes.get(step.lane as usize).is_some_and(|l| l.alive)
+            }) || remaining.windows(2).any(|pair| {
+                net.lanes[pair[0].lane as usize].links.get(pair[0].next_link as usize)
+                    .is_none_or(|link| !link.legal || !link.drivable || link.to != pair[1].lane)
+            });
+            if invalid {
+                route.steps.clear();
+                if let Some(step) = step_idx {
+                    *step = 0;
+                    c.speed = 0.;
+                    car.speed = 0.;
+                    car.braking = true;
+                    car.turn_side = 0;
+                }
+            }
+            if !route.is_empty() || !c.materialized {
+                continue;
+            }
+            // A departure without a reservation can still find a legal
+            // destination stall while its original route is disconnected.
+            if stall.is_none() && let Some(place) = self.places.get(dest)
+                && let Some(id) = self.stalls.find_nearest_free(place.door.pos, 180., car.len)
+                && self.stalls.reserve(id, c.id, car.vehicle_id)
+            {
+                self.stalls.street_at(net, id);
+                *stall = Some(id);
+            }
+            // The previous arc and heading identify the old pose when its
+            // tile comes back. A merely nearby road is not a valid restart.
+            if car.lane == NONE {
+                let Some(lane) = net.tiles_near(pos[0], pos[1], 1.)
+                    .flat_map(|tile| tile.lanes.iter().copied())
+                    .filter(|&id| {
+                        let lane = &net.lanes[id as usize];
+                        if !lane.alive || car.arc > lane.length || !lane.fits_vehicle(car.len, car.wid) {
+                            return false;
+                        }
+                        let (x, z, yaw) = lane.vehicle_pose(car.arc, car.len);
+                        geom::hypot(x - pos[0], z - pos[1]) < 0.05 && (yaw - heading).cos() > 0.999
+                    }).min()
+                else { continue };
+                car.lane = lane;
+            }
+            let Some(goal) = stall.and_then(|id| self.stalls.get(id).map(|s| s.pos))
+                .or_else(|| self.places.get(dest).map(|p| p.door.pos))
+            else { continue };
+            if net.tiles_near(goal[0], goal[1], 40.).next().is_none() {
+                continue;
+            }
+            if let Some(end) = nearest_lane(net, goal, 40., car.len, car.wid)
+                && let Some(path) = find_lane_route(
+                    net, car.lane, car.arc, end.lane, end.arc, car.len, car.wid, DEFAULT_MAX_EXPANSIONS,
+                )
+            {
+                *route = path;
+            }
+        }
+    }
+
     /// Incrementally populate local residents when the camera/player enters a new SF district.
     pub fn ensure_populated_around(&mut self, net: &Network, focus: P2, hour: f64) {
+        if !self.enable_routines || self.places.is_empty() {
+            return;
+        }
+        // The café director can be switched off after a district has
+        // streamed out. Its households still own their schedules and slots.
+        if self.enable_cafe_life || self.roster.has_streamed_households() {
+            self.roster.observe_hour(hour);
+            self.restore_nearby(focus);
+        }
+        if self.populated_cells.contains(&district_cell(focus)) {
+            return;
+        }
         let residents = self.citizens.iter().filter(|c| !crate::activities::is_visiting(c)).count();
-        if !self.enable_routines || self.places.is_empty() || residents >= MAX_STREAMED_CITIZENS {
-            return;
-        }
-        let cell = district_cell(focus);
-        if self.populated_cells.contains(&cell) {
-            return;
-        }
-        let room = MAX_STREAMED_CITIZENS.saturating_sub(residents);
-        let batch = room.min(24);
-        if batch >= 4 {
+        let mut requested = 24usize;
+        let room = if self.enable_cafe_life {
+            // A quiet, distant household still owns its citizen IDs, car and memories.
+            // Budget it as retained state, not a second fully simulated neighbourhood.
+            let mut active = 0;
+            let mut nearby = 0;
+            for c in &self.citizens {
+                if crate::activities::is_visiting(c) {
+                    continue;
+                }
+                if geom::hypot(c.pos[0] - focus[0], c.pos[1] - focus[1]) <= MATERIALIZE_RADIUS_M {
+                    nearby += 1;
+                    active += 1;
+                } else if self.pinned_citizens.contains(&c.id)
+                    || self.followed_citizen() == Some(c.id)
+                    || c.materialized && !matches!(c.leg, CitizenLeg::InsidePortal { .. })
+                {
+                    active += 1;
+                }
+            }
+            // Adjacent cells share households. A jump into an empty catchment
+            // needs the startup density even if no one crosses another cell.
+            requested = requested.max(self.district_population.saturating_sub(nearby));
+            // Ongoing trips and pinned actors can temporarily occupy slots.
+            // Use a bounded reserve for those actors before declining a new batch.
+            let free = if residents + requested > MAX_RETAINED_CITIZENS {
+                self.reusable_slots(focus, true, requested).len()
+            } else { 0 };
+            let capacity = (MAX_RETAINED_CITIZENS + MAX_STREAMED_CITIZENS)
+                .saturating_sub(residents) + free;
+            MAX_STREAMED_CITIZENS.saturating_sub(active).min(capacity)
+        } else {
+            MAX_STREAMED_CITIZENS.saturating_sub(residents)
+        };
+        let batch = room.min(requested);
+        if batch >= 4 || self.enable_cafe_life && batch != 0 {
             self.populate_near_inner(net, focus, 380.0, batch, hour, true);
         }
     }
@@ -1025,6 +1820,11 @@ impl LifeSim {
     /// Steal or carjack a resident-owned vehicle by `vehicle_id`.
     /// Releases its stall, strips `owned_car`, safely ejects an occupied driver onto the curb,
     /// alerts nearby witnesses, and transitions the owner into `ReactingToCrime` before walking home.
+    ///
+    /// When `enable_stories` is active and the vehicle is occupied, runs `CrimeDirector::attempt_carjack`
+    /// BEFORE removing `owned_car`: on `LockAndPanicDrive`, the driver keeps their car and speeds away
+    /// (returning `None`); on `PullOutStruggle`/`ComplyAndBail`, the driver is ejected onto the curb
+    /// with active crime choreography, passenger bailouts, and witness 911 escalation.
     pub fn steal_vehicle(
         &mut self,
         vehicle_id: u32,
@@ -1033,6 +1833,41 @@ impl LifeSim {
     ) -> Option<CarTheftOutcome> {
         let idx = self.citizens.iter().position(|c| c.owned_car.as_ref().is_some_and(|v| v.vehicle_id == vehicle_id))?;
         let cid = self.citizens[idx].id;
+        let was_occupied = matches!(
+            self.citizens[idx].leg,
+            CitizenLeg::Driving { .. }
+                | CitizenLeg::PullOutCar { .. }
+                | CitizenLeg::ParkingCar { .. }
+                | CitizenLeg::EnterCar { .. }
+                | CitizenLeg::ExitCar { .. }
+        );
+
+        if self.enable_stories && was_occupied {
+            self.sync_story_switches();
+            if let Some(enc_id) = self.start_occupied_carjack(idx, player_pos, false, time) {
+                if let Some(enc) = self.crime.carjacking(enc_id).cloned() {
+                    if enc.outcome == CarjackOutcome::LockAndPanicDrive {
+                        // Driver locks doors, chirps tires, and floors the gas — keep `owned_car`!
+                        self.carjack_evade_boosts.insert(
+                            vehicle_id,
+                            (enc.evade_speed_mps, enc.evade_duration_s, enc.evade_heading),
+                        );
+                        self.citizens[idx].car_audio_events |=
+                            AUDIO_EVENT_TIRE_CHIRP | AUDIO_EVENT_CAR_LOCK_CHIRP | AUDIO_EVENT_HORN_ANGRY;
+                        if let Some(car) = &mut self.citizens[idx].owned_car {
+                            car.lock_flash = true;
+                            car.horn_timer_s = 6.0;
+                        }
+                        return None;
+                    }
+                    // For PullOutStruggle / ComplyAndBail via legacy `steal_vehicle`, mark capture applied
+                    // so `step_with_world` doesn't double-eject, and bail passengers immediately.
+                    self.applied_carjack_captures.insert(enc_id);
+                    self.bail_carjack_passengers(&enc, player_pos);
+                }
+            }
+        }
+
         let car = self.citizens[idx].owned_car.take()?;
 
         if let Some(sid) = car.current_stall {
@@ -1044,15 +1879,6 @@ impl LifeSim {
         {
             self.stalls.release(sid, cid);
         }
-
-        let was_occupied = matches!(
-            self.citizens[idx].leg,
-            CitizenLeg::Driving { .. }
-                | CitizenLeg::PullOutCar { .. }
-                | CitizenLeg::ParkingCar { .. }
-                | CitizenLeg::EnterCar { .. }
-                | CitizenLeg::ExitCar { .. }
-        );
 
         let (s, c) = car.heading.sin_cos();
         let eject_side = car.wid * 0.5 + 0.95;
@@ -1100,19 +1926,97 @@ impl LifeSim {
             .map(|o| o.id)
             .collect();
 
-        self.social.record_car_theft(
-            owner_nearby.then_some(cid),
-            owner_confronts,
-            &witnesses,
-            player_pos,
-            time,
-        );
+        if self.enable_behavior {
+            // Let behavior engine drive personality-diverse witness reactions (ConfrontThief, PanicFlee,
+            // PauseInspectOrFilm, WarySidestep, CrossStreetAvoid, VerbalSnap) instead of hardcoded wid%3 cloning.
+            self.social.record_car_theft(
+                owner_nearby.then_some(cid),
+                owner_confronts,
+                &[],
+                player_pos,
+                time,
+            );
+            for &wid in &witnesses {
+                let em = self.social.emotion_mut(wid);
+                em.arousal = em.arousal.max(0.58);
+                em.stress = em.stress.max(0.45);
+                em.valence = em.valence.min(-0.35);
+            }
+        } else {
+            self.social.record_car_theft(
+                owner_nearby.then_some(cid),
+                owner_confronts,
+                &witnesses,
+                player_pos,
+                time,
+            );
+        }
         self.pending_sounds.push(SoundImpulse {
             pos: car.pos,
             y: player_pos[1],
             loudness: 1.35,
             source_citizen: cid,
         });
+        if self.enable_behavior {
+            let witness_info: Vec<(u32, f64, PlaceId)> = self
+                .citizens
+                .iter()
+                .filter(|o| {
+                    o.id != cid
+                        && o.materialized
+                        && !matches!(o.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::Driving { .. })
+                        && geom::hypot(o.pos[0] - car.pos[0], o.pos[1] - car.pos[1]) <= 24.0
+                })
+                .map(|o| {
+                    let d = geom::hypot(o.pos[0] - car.pos[0], o.pos[1] - car.pos[1]);
+                    let pid = o.schedule.get(o.active_block).map_or(o.home_place, |b| b.place_id);
+                    (o.id, d, pid)
+                })
+                .collect();
+            let v_place = self.citizens[idx]
+                .schedule
+                .get(self.citizens[idx].active_block)
+                .map_or(self.citizens[idx].home_place, |b| b.place_id);
+            self.behavior.record_car_theft(
+                cid,
+                owner_nearby,
+                &witness_info,
+                player_pos,
+                v_place,
+                time,
+                &mut self.social.graph,
+            );
+            self.last_time = self.last_time.max(time);
+            if owner_nearby {
+                let owner_inp = self.dialogue_actor_input(&self.citizens[idx], time);
+                let kind = if owner_confronts {
+                    BargeInKind::CarTheftVictimConfront
+                } else {
+                    BargeInKind::CarTheftVictimFlee
+                };
+                let _ = self
+                    .dialogue
+                    .trigger_barge_in(&owner_inp, kind, player_pos, self.rain_intensity, time);
+            }
+            let mut sorted_w = witness_info.clone();
+            sorted_w.sort_by(|a, b| {
+                let a_sp = self.dialogue.is_citizen_speaking(a.0, time);
+                let b_sp = self.dialogue.is_citizen_speaking(b.0, time);
+                b_sp.cmp(&a_sp).then(a.1.total_cmp(&b.1)).then(a.0.cmp(&b.0))
+            });
+            for &(wid, _, _) in sorted_w.iter().take(3) {
+                if let Some(wc) = self.citizens.iter().find(|c| c.id == wid).cloned() {
+                    let winp = self.dialogue_actor_input(&wc, time);
+                    let _ = self.dialogue.trigger_barge_in(
+                        &winp,
+                        BargeInKind::CarTheftWitness,
+                        player_pos,
+                        self.rain_intensity,
+                        time,
+                    );
+                }
+            }
+        }
         self.stats.cars_stolen += 1;
 
         Some(CarTheftOutcome {
@@ -1132,10 +2036,129 @@ impl LifeSim {
             .find(|c| c.walker_id == walker_id || c.id == walker_id)
             .map(|c| c.id)
             .unwrap_or(walker_id);
+        if self.enable_cafe_life { self.interrupt_cafe(target_cid); }
         let intensity = (impulse_speed / 4.5).clamp(0.4, 1.0);
-        self.social.record_player_bump(target_cid, player_pos, intensity, time);
-        if let Some(c) = self.citizens.iter_mut().find(|c| c.id == target_cid) {
-            c.audio_events |= if intensity >= 0.75 { AUDIO_EVENT_ARGUE_SHOUT } else { AUDIO_EVENT_SCOFF };
+        if self.enable_behavior {
+            let pers = self
+                .citizens
+                .iter()
+                .find(|c| c.id == target_cid)
+                .map_or_else(|| Personality::for_citizen(target_cid, self.seed), |c| c.personality);
+            // Smoothly modulate bump escalation by volatility and impatience (zero ceiling saturation).
+            let esc_prob = (0.76 * pers.volatility + 0.24 * (1.0 - pers.patience) + 0.08 * (intensity - 0.6))
+                .clamp(0.05, 0.96);
+            let roll = Key::new()
+                .int(self.seed as u64)
+                .str("-bump-esc-")
+                .int(target_cid as u64)
+                .sep()
+                .int((time * 2.0) as u64)
+                .draw() as f32;
+            let state = if roll < esc_prob {
+                SocialState::ArgueTalk
+            } else if pers.volatility > 0.28 || intensity > 0.70 {
+                SocialState::Glare
+            } else {
+                SocialState::ColdAvoid
+            };
+            let anger_delta = (0.12 + 0.64 * pers.volatility) * intensity;
+            let arousal_delta = (0.30 + 0.36 * pers.volatility) * intensity;
+            let stress_delta = (0.28 + 0.28 * (1.0 - pers.patience)) * intensity;
+            let valence_delta = -(0.30 + 0.42 * pers.volatility) * intensity;
+            self.social.record_player_bump_modulated(
+                target_cid,
+                player_pos,
+                state,
+                anger_delta,
+                arousal_delta,
+                stress_delta,
+                valence_delta,
+                time,
+            );
+            if let Some(c) = self.citizens.iter_mut().find(|c| c.id == target_cid) {
+                c.audio_events |= match state {
+                    SocialState::ArgueTalk => AUDIO_EVENT_ARGUE_SHOUT,
+                    SocialState::Glare => AUDIO_EVENT_SCOFF,
+                    _ => AUDIO_EVENT_NONE,
+                };
+            }
+            let v_place = self
+                .citizens
+                .iter()
+                .find(|c| c.id == target_cid)
+                .map_or(ID_NONE, |c| c.schedule.get(c.active_block).map_or(c.home_place, |b| b.place_id));
+            let witness_info: Vec<(u32, f64, PlaceId)> = self
+                .citizens
+                .iter()
+                .filter(|o| {
+                    o.id != target_cid
+                        && o.materialized
+                        && !matches!(o.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::Driving { .. })
+                        && geom::hypot(o.pos[0] - player_pos[0], o.pos[1] - player_pos[2]) <= 16.0
+                })
+                .map(|o| {
+                    let d = geom::hypot(o.pos[0] - player_pos[0], o.pos[1] - player_pos[2]);
+                    let pid = o.schedule.get(o.active_block).map_or(o.home_place, |b| b.place_id);
+                    (o.id, d, pid)
+                })
+                .collect();
+            self.behavior.record_player_bump(
+                target_cid,
+                &witness_info,
+                player_pos,
+                intensity,
+                v_place,
+                time,
+                &mut self.social.graph,
+            );
+            self.last_time = self.last_time.max(time);
+            if let Some(vc) = self.citizens.iter().find(|c| c.id == target_cid).cloned() {
+                let vinp = self.dialogue_actor_input(&vc, time);
+                let _ = self.dialogue.trigger_barge_in(
+                    &vinp,
+                    BargeInKind::Bump,
+                    player_pos,
+                    self.rain_intensity,
+                    time,
+                );
+            }
+            for &(wid, dist, _) in &witness_info {
+                if dist <= 10.0 && self.dialogue.is_citizen_speaking(wid, time) {
+                    if let Some(wc) = self.citizens.iter().find(|c| c.id == wid).cloned() {
+                        let winp = self.dialogue_actor_input(&wc, time);
+                        let _ = self.dialogue.trigger_barge_in(
+                            &winp,
+                            BargeInKind::Bump,
+                            player_pos,
+                            self.rain_intensity,
+                            time,
+                        );
+                    }
+                }
+            }
+        } else {
+            self.social.record_player_bump(target_cid, player_pos, intensity, time);
+            if let Some(c) = self.citizens.iter_mut().find(|c| c.id == target_cid) {
+                c.audio_events |= if intensity >= 0.75 { AUDIO_EVENT_ARGUE_SHOUT } else { AUDIO_EVENT_SCOFF };
+            }
+        }
+        if self.enable_stories && impulse_speed >= 2.2 {
+            self.sync_story_switches();
+            if let Some(target_idx) = self.citizens.iter().position(|c| c.id == target_cid) {
+                let target_inp = self.crime_citizen_input(&self.citizens[target_idx]);
+                let nearby = self.nearby_crime_witnesses(target_cid, [player_pos[0], player_pos[2]], 24.0);
+                if let Some(_stage) = self.crime.record_player_action(
+                    &target_inp,
+                    PlayerAction::Shove,
+                    [player_pos[0], player_pos[2]],
+                    false,
+                    &nearby,
+                    time,
+                ) {
+                    self.citizens[target_idx].audio_events |= AUDIO_EVENT_SHOVE_IMPACT;
+                    self.behavior.record_commotion(player_pos, intensity, target_cid, time);
+                }
+            }
         }
         self.stats.player_bumps += 1;
     }
@@ -1159,6 +2182,747 @@ impl LifeSim {
             loudness: 1.2,
             source_citizen: ID_NONE,
         });
+        if self.enable_behavior {
+            let affected: Vec<(u32, f64, PlaceId)> = self
+                .citizens
+                .iter()
+                .filter(|c| {
+                    c.materialized
+                        && !matches!(c.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::Driving { .. })
+                        && geom::hypot(c.pos[0] - pos[0], c.pos[1] - pos[2]) <= 18.0
+                })
+                .map(|c| {
+                    let d = geom::hypot(c.pos[0] - pos[0], c.pos[1] - pos[2]);
+                    let pid = c.schedule.get(c.active_block).map_or(c.home_place, |b| b.place_id);
+                    (c.id, d, pid)
+                })
+                .collect();
+            self.behavior
+                .record_player_honk(&affected, pos, time, &mut self.social.graph);
+            self.last_time = self.last_time.max(time);
+            let mut honk_targets = affected;
+            honk_targets.sort_by(|a, b| {
+                let a_sp = self.dialogue.is_citizen_speaking(a.0, time);
+                let b_sp = self.dialogue.is_citizen_speaking(b.0, time);
+                b_sp.cmp(&a_sp).then(a.1.total_cmp(&b.1)).then(a.0.cmp(&b.0))
+            });
+            for &(cid, _, _) in honk_targets.iter().take(3) {
+                if let Some(hc) = self.citizens.iter().find(|c| c.id == cid).cloned() {
+                    let hinp = self.dialogue_actor_input(&hc, time);
+                    let _ = self.dialogue.trigger_barge_in(
+                        &hinp,
+                        BargeInKind::LoudHonk,
+                        pos,
+                        self.rain_intensity,
+                        time,
+                    );
+                }
+            }
+        }
+    }
+
+    /// (`--npc-stories`) Deliberate player shove on a walker (`walker_id` or `citizen_id`).
+    /// Feeds the 25 s decaying shove-to-brawl state machine (`ShoveRecoil` -> `AggressivePushBack`/
+    /// `SternWarningHold`/`PanicRetreat` -> `MeleeBrawl`/`PanicFlee`). No-op when `!enable_stories`.
+    pub fn player_shove(
+        &mut self,
+        walker_id: u32,
+        player_pos: [f64; 3],
+        _player_yaw: f64,
+        time: f64,
+    ) -> Option<ShoveEscalationStage> {
+        if !self.enable_stories {
+            return None;
+        }
+        self.record_player_crime_hit(walker_id, PlayerAction::Shove, player_pos, false, time)
+    }
+
+    /// (`--npc-stories`) Deliberate player punch/strike on a walker (`walker_id` or `citizen_id`).
+    /// Immediately escalates to `MeleeBrawl` (if `courage >= 0.48` & adult) or `PanicFlee` + witnesses.
+    /// No-op when `!enable_stories`.
+    pub fn player_strike(
+        &mut self,
+        walker_id: u32,
+        player_pos: [f64; 3],
+        _player_yaw: f64,
+        time: f64,
+    ) -> Option<ShoveEscalationStage> {
+        if !self.enable_stories {
+            return None;
+        }
+        self.record_player_crime_hit(walker_id, PlayerAction::Strike, player_pos, false, time)
+    }
+
+    /// (`--npc-stories`) Attempt to carjack a resident vehicle (`vehicle_id`).
+    /// For occupied vehicles, initiates `CrimeDirector::attempt_carjack` (`LockAndPanicDrive`,
+    /// `PullOutStruggle` + `CurbTumble`, or `ComplyAndBail`, plus independent passenger outcomes)
+    /// and returns `Some(encounter_id)`. For unoccupied parked cars, delegates to `steal_vehicle`.
+    /// No-op when `!enable_stories`.
+    pub fn player_attempt_carjack(
+        &mut self,
+        vehicle_id: u32,
+        player_pos: [f64; 3],
+        _player_yaw: f64,
+        player_armed: bool,
+        time: f64,
+    ) -> Option<u32> {
+        if !self.enable_stories {
+            return None;
+        }
+        self.sync_story_switches();
+        let idx = self
+            .citizens
+            .iter()
+            .position(|c| c.owned_car.as_ref().is_some_and(|v| v.vehicle_id == vehicle_id))?;
+        let was_occupied = matches!(
+            self.citizens[idx].leg,
+            CitizenLeg::Driving { .. }
+                | CitizenLeg::PullOutCar { .. }
+                | CitizenLeg::ParkingCar { .. }
+                | CitizenLeg::EnterCar { .. }
+                | CitizenLeg::ExitCar { .. }
+        );
+        if !was_occupied {
+            let _ = self.steal_vehicle(vehicle_id, player_pos, time);
+            return None;
+        }
+        self.start_occupied_carjack(idx, player_pos, player_armed, time)
+    }
+
+    /// (`--npc-stories`) Initiate a store robbery inside `venue_id` (e.g. Bay Market).
+    /// Cashiers branch across `HandsUpComply` -> `OpenRegisterHandCash`, `DuckBehindCounterAlarm`
+    /// (1.8 s silent alarm -> police dispatch), or rare `BraveResist`; shoppers split across
+    /// `DropToFloorCover`, `BoltForExit`, `HideBehindAisle`, and `CovertDial911`.
+    /// No-op when `!enable_stories`.
+    pub fn player_rob_store(
+        &mut self,
+        venue_id: VenueId,
+        player_pos: [f64; 3],
+        player_armed: bool,
+        time: f64,
+    ) -> Option<u32> {
+        if !self.enable_stories {
+            return None;
+        }
+        self.sync_story_switches();
+        let (store_pos, radius_m) = if let Some(v) = self.venues.get(venue_id) {
+            ([v.door_center[0], v.door_center[2]], v.radius_m.max(22.0))
+        } else if let Some(p) = self.places.get(venue_id) {
+            (p.door.pos, 22.0)
+        } else {
+            ([player_pos[0], player_pos[2]], 22.0)
+        };
+
+        let mut cashier_ids = Vec::new();
+        let mut shopper_ids = Vec::new();
+        let mut profiles = Vec::new();
+        for c in &self.citizens {
+            if !c.materialized {
+                continue;
+            }
+            let in_this_venue =
+                matches!(c.leg, CitizenLeg::InVenue { venue_id: vid, .. } if vid == venue_id);
+            let near_store = geom::hypot(c.pos[0] - store_pos[0], c.pos[1] - store_pos[1]) <= radius_m;
+            if !in_this_venue && !near_store {
+                continue;
+            }
+            if matches!(c.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::Driving { .. }) {
+                continue;
+            }
+            profiles.push((c.id, self.crime_citizen_input(c).profile()));
+            let is_cashier = matches!(c.leg, CitizenLeg::InVenue { stage: VenueStage::CashierDuty, .. })
+                || c.profile.occupation == Occupation::Cashier;
+            if is_cashier {
+                cashier_ids.push(c.id);
+            } else {
+                shopper_ids.push(c.id);
+            }
+        }
+        for (cid, prof) in profiles {
+            self.crime.register_citizen_profile(cid, prof);
+        }
+        cashier_ids.sort_unstable();
+        shopper_ids.sort_unstable();
+
+        let enc_id = self.crime.trigger_store_robbery(
+            venue_id,
+            store_pos,
+            &cashier_ids,
+            &shopper_ids,
+            [player_pos[0], player_pos[2]],
+            player_armed,
+            time,
+        )?;
+
+        self.behavior
+            .record_commotion(player_pos, if player_armed { 0.98 } else { 0.85 }, PLAYER_ACTOR_ID, time);
+        self.pending_sounds.push(SoundImpulse {
+            pos: store_pos,
+            y: player_pos[1],
+            loudness: 1.4,
+            source_citizen: ID_NONE,
+        });
+        Some(enc_id)
+    }
+
+    /// (`--npc-stories`) Brandish a weapon / intimidate nearby citizens at `player_pos`,
+    /// immediately aborting in-progress witness 911 calls within armed intimidation range.
+    /// Returns the sorted list of caller `CitizenId`s whose 911 calls were aborted.
+    /// No-op when `!enable_stories`.
+    pub fn player_brandish_weapon(
+        &mut self,
+        player_pos: [f64; 3],
+        _player_yaw: f64,
+        time: f64,
+    ) -> Vec<CitizenId> {
+        if !self.enable_stories {
+            return Vec::new();
+        }
+        self.sync_story_switches();
+        let p2 = [player_pos[0], player_pos[2]];
+        let aborted = self.crime.intimidate_nearby(p2, true, time);
+        let nearest = self
+            .citizens
+            .iter()
+            .filter(|c| {
+                c.materialized
+                    && !matches!(c.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::Driving { .. })
+                    && geom::hypot(c.pos[0] - p2[0], c.pos[1] - p2[1]) <= 10.0
+            })
+            .min_by(|a, b| {
+                let da = geom::hypot(a.pos[0] - p2[0], a.pos[1] - p2[1]);
+                let db = geom::hypot(b.pos[0] - p2[0], b.pos[1] - p2[1]);
+                da.total_cmp(&db).then(a.id.cmp(&b.id))
+            })
+            .map(|c| self.crime_citizen_input(c));
+        if let Some(target) = nearest {
+            let nearby = self.nearby_crime_witnesses(target.citizen_id, p2, 24.0);
+            let _ = self.crime.record_player_action(
+                &target,
+                PlayerAction::Intimidate,
+                p2,
+                true,
+                &nearby,
+                time,
+            );
+        }
+        self.behavior.record_commotion(player_pos, 0.92, PLAYER_ACTOR_ID, time);
+        self.pending_sounds.push(SoundImpulse {
+            pos: p2,
+            y: player_pos[1],
+            loudness: 1.3,
+            source_citizen: ID_NONE,
+        });
+        aborted
+    }
+
+    fn crime_citizen_input(&self, c: &Citizen) -> CrimeCitizenInput {
+        let voice = NpcVoiceProfile::for_citizen(
+            c.id,
+            self.seed,
+            c.profile.age_group,
+            c.profile.occupation,
+            c.personality,
+        );
+        let ext = ExtendedPersonality::for_citizen(c.id, self.seed, c.personality);
+        let in_vehicle = matches!(
+            c.leg,
+            CitizenLeg::Driving { .. }
+                | CitizenLeg::PullOutCar { .. }
+                | CitizenLeg::ParkingCar { .. }
+                | CitizenLeg::EnterCar { .. }
+                | CitizenLeg::ExitCar { .. }
+        );
+        let outdoors = !in_vehicle
+            && !matches!(c.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::InVenue { .. });
+        CrimeCitizenInput {
+            citizen_id: c.id,
+            pos: c.pos,
+            yaw: c.yaw,
+            personality: ext,
+            age_group: c.profile.age_group,
+            age_band: voice.age_band,
+            occupation: c.profile.occupation,
+            outdoors,
+            in_vehicle,
+        }
+    }
+
+    fn nearby_crime_witnesses(
+        &self,
+        exclude_cid: CitizenId,
+        center: P2,
+        radius_m: f64,
+    ) -> Vec<CrimeCitizenInput> {
+        let mut out: Vec<CrimeCitizenInput> = self
+            .citizens
+            .iter()
+            .filter(|o| {
+                o.id != exclude_cid
+                    && o.materialized
+                    && !matches!(o.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::Driving { .. })
+                    && geom::hypot(o.pos[0] - center[0], o.pos[1] - center[1]) <= radius_m
+            })
+            .map(|o| self.crime_citizen_input(o))
+            .collect();
+        out.sort_unstable_by_key(|w| w.citizen_id);
+        out
+    }
+
+    fn record_player_crime_hit(
+        &mut self,
+        walker_id: u32,
+        action: PlayerAction,
+        player_pos: [f64; 3],
+        player_armed: bool,
+        time: f64,
+    ) -> Option<ShoveEscalationStage> {
+        self.sync_story_switches();
+        let idx = self
+            .citizens
+            .iter()
+            .position(|c| c.walker_id == walker_id || c.id == walker_id)?;
+        let target_cid = self.citizens[idx].id;
+        let target_inp = self.crime_citizen_input(&self.citizens[idx]);
+        let nearby = self.nearby_crime_witnesses(target_cid, [player_pos[0], player_pos[2]], 24.0);
+        let stage = self.crime.record_player_action(
+            &target_inp,
+            action,
+            [player_pos[0], player_pos[2]],
+            player_armed,
+            &nearby,
+            time,
+        )?;
+
+        self.citizens[idx].audio_events |= match action {
+            PlayerAction::Strike => AUDIO_EVENT_BRAWL_STRIKE | AUDIO_EVENT_ARGUE_SHOUT,
+            _ => AUDIO_EVENT_SHOVE_IMPACT | AUDIO_EVENT_ARGUE_SHOUT,
+        };
+        let em = self.social.emotion_mut(target_cid);
+        match stage {
+            ShoveEscalationStage::PanicRetreat | ShoveEscalationStage::PanicFlee => {
+                em.stress = em.stress.max(0.90);
+                em.arousal = em.arousal.max(0.92);
+                em.valence = em.valence.min(-0.85);
+            }
+            ShoveEscalationStage::MeleeBrawl => {
+                em.anger = 1.0;
+                em.arousal = 1.0;
+                em.stress = em.stress.max(0.85);
+                em.valence = -1.0;
+            }
+            _ => {
+                em.anger = (em.anger + 0.45).min(1.0);
+                em.arousal = (em.arousal + 0.50).min(1.0);
+                em.stress = (em.stress + 0.35).min(1.0);
+                em.valence = (em.valence - 0.45).max(-1.0);
+            }
+        }
+        let place_id = self.citizens[idx]
+            .schedule
+            .get(self.citizens[idx].active_block)
+            .map_or(self.citizens[idx].home_place, |b| b.place_id);
+        self.behavior.record_memory(
+            target_cid,
+            MemoryEntry {
+                time,
+                actor_id: PLAYER_ACTOR_ID,
+                kind: MemoryKind::BumpedByPlayer,
+                place_id,
+                salience: if action == PlayerAction::Strike { 0.95 } else { 0.72 },
+                valence: if action == PlayerAction::Strike { -0.95 } else { -0.68 },
+                confidence: 1.0,
+            },
+            &mut self.social.graph,
+        );
+        self.behavior.record_commotion(
+            player_pos,
+            if action == PlayerAction::Strike { 0.88 } else { 0.55 },
+            target_cid,
+            time,
+        );
+        self.pending_sounds.push(SoundImpulse {
+            pos: self.citizens[idx].pos,
+            y: player_pos[1],
+            loudness: if action == PlayerAction::Strike { 1.3 } else { 0.95 },
+            source_citizen: target_cid,
+        });
+        self.stats.player_bumps += 1;
+        Some(stage)
+    }
+
+    fn start_occupied_carjack(
+        &mut self,
+        idx: usize,
+        player_pos: [f64; 3],
+        player_armed: bool,
+        time: f64,
+    ) -> Option<u32> {
+        let car = self.citizens[idx].owned_car.as_ref()?.clone();
+        let driver_id = self.citizens[idx].id;
+        let driver_inp = self.crime_citizen_input(&self.citizens[idx]);
+        self.crime.register_citizen_profile(driver_id, driver_inp.profile());
+
+        let engine_running = !car.parked
+            || matches!(
+                self.citizens[idx].leg,
+                CitizenLeg::Driving { .. }
+                    | CitizenLeg::PullOutCar { .. }
+                    | CitizenLeg::ParkingCar { .. }
+            );
+        let blocked_ahead = self.citizens.iter().any(|o| {
+            o.id != driver_id
+                && o.owned_car.as_ref().is_some_and(|ov| {
+                    ov.lane == car.lane
+                        && ov.arc > car.arc
+                        && (ov.arc - car.arc) < (car.len + ov.len) * 0.5 + 8.0
+                })
+        });
+        let lane_clear_ahead =
+            engine_running && !car.parked && !(car.braking && car.speed <= 0.1) && !blocked_ahead;
+
+        let passenger_ids: Vec<CitizenId> = self
+            .vehicle_passengers
+            .get(&car.vehicle_id)
+            .cloned()
+            .unwrap_or_default();
+        for &pid in &passenger_ids {
+            if let Some(pc) = self.citizens.iter().find(|c| c.id == pid) {
+                let pinp = self.crime_citizen_input(pc);
+                self.crime.register_citizen_profile(pid, pinp.profile());
+            }
+        }
+
+        let enc_id = self.crime.attempt_carjack(
+            car.vehicle_id,
+            driver_id,
+            &passenger_ids,
+            car.pos,
+            car.heading,
+            lane_clear_ahead,
+            engine_running,
+            driver_inp.personality,
+            player_armed,
+            time,
+        )?;
+        self.behavior.record_commotion(
+            player_pos,
+            if player_armed { 0.96 } else { 0.85 },
+            driver_id,
+            time,
+        );
+        self.pending_sounds.push(SoundImpulse {
+            pos: car.pos,
+            y: player_pos[1],
+            loudness: 1.35,
+            source_citizen: driver_id,
+        });
+        Some(enc_id)
+    }
+
+    fn bail_carjack_passengers(&mut self, enc: &crate::crime::CarjackingEncounter, player_pos: [f64; 3]) {
+        for p in &enc.passengers {
+            if let Some(pc) = self.citizens.iter_mut().find(|c| c.id == p.citizen_id) {
+                pc.pos = p.opposite_door_pos;
+                pc.y = f64::NAN;
+                pc.yaw = (p.opposite_door_pos[0] - player_pos[0])
+                    .atan2(p.opposite_door_pos[1] - player_pos[2]);
+                pc.speed = 0.0;
+                pc.materialized = true;
+                self.pinned_citizens.insert(pc.id);
+                if matches!(pc.leg, CitizenLeg::InsidePortal { .. }) {
+                    pc.leg = CitizenLeg::Walking {
+                        goal: p.opposite_door_pos,
+                        purpose: WalkPurpose::Stroll,
+                        route: None,
+                        step_idx: 0,
+                        footway: NONE,
+                        arc: 0.0,
+                        dir: 1,
+                        kerb_wait: None,
+                        crossing_leg: None,
+                    };
+                }
+            }
+        }
+        self.vehicle_passengers.remove(&enc.vehicle_id);
+    }
+
+    fn apply_carjack_capture(&mut self, vd: CrimeVehicleDirective, player_pos: [f64; 3]) {
+        if !self.applied_carjack_captures.insert(vd.encounter_id) {
+            return;
+        }
+        let Some(enc) = self.crime.carjacking(vd.encounter_id).cloned() else {
+            return;
+        };
+        if let Some(idx) = self.citizens.iter().position(|c| {
+            c.id == enc.driver_id
+                && c.owned_car.as_ref().is_some_and(|v| v.vehicle_id == vd.vehicle_id)
+        }) {
+            if let Some(car) = self.citizens[idx].owned_car.take() {
+                if let Some(sid) = car.current_stall {
+                    self.stalls.release(sid, enc.driver_id);
+                }
+            }
+            if let CitizenLeg::Driving { dest_stall: Some(sid), .. }
+            | CitizenLeg::PullOutCar { dest_stall: Some(sid), .. }
+            | CitizenLeg::ParkingCar { stall_id: sid, .. } = self.citizens[idx].leg
+            {
+                self.stalls.release(sid, enc.driver_id);
+            }
+            let eject = enc.curb_eject_pos;
+            self.citizens[idx].pos = eject;
+            self.citizens[idx].y = f64::NAN;
+            self.citizens[idx].yaw = (player_pos[0] - eject[0]).atan2(player_pos[2] - eject[1]);
+            self.citizens[idx].speed = 0.0;
+            self.citizens[idx].materialized = true;
+            self.pinned_citizens.insert(enc.driver_id);
+            self.citizens[idx].audio_events |= AUDIO_EVENT_ARGUE_SHOUT;
+            self.citizens[idx].leg = CitizenLeg::ReactingToCrime {
+                thief_pos: [player_pos[0], player_pos[2]],
+                confront: enc.driver_post_confront,
+                timer_s: 0.0,
+                duration_s: 8.5,
+            };
+            self.stats.cars_stolen += 1;
+        }
+        self.bail_carjack_passengers(&enc, player_pos);
+    }
+
+    fn dispatch_crime_dialogue(
+        &mut self,
+        trig: &CrimeDialogueTrigger,
+        listener_pos: [f64; 3],
+        time: f64,
+    ) {
+        let Some(speaker) = self.citizens.iter().find(|c| c.id == trig.speaker_id).cloned() else {
+            return;
+        };
+        let actor = self.dialogue_actor_input(&speaker, time);
+        if trig.kind == CrimeDialogueKind::Witness911Call {
+            let loc = self.location_label_near(trig.pos);
+            let crime_kind = if trig.context_hint.contains("store_robbery") {
+                "store_robbery"
+            } else if trig.context_hint.contains("carjacking") {
+                "carjacking"
+            } else if trig.context_hint.contains("street_brawl") {
+                "street_brawl"
+            } else if trig.context_hint.contains("armed") {
+                "armed_threat"
+            } else {
+                "assault_shove"
+            };
+            let req = Witness911Request {
+                crime_kind,
+                location_label: loc.as_str(),
+                incident_pos: [trig.pos[0], 0.0, trig.pos[1]],
+                listener_pos,
+                covert_whisper: trig.emotion_tag == EMOTION_WHISPERED_911,
+                turn_index: 0,
+                severity: 0.88,
+                rain_intensity: self.rain_intensity,
+            };
+            let _ = self.dialogue.emit_911_call(&actor, &req, time);
+            return;
+        }
+
+        let (topic, stage, secondary, armed) = match trig.kind {
+            CrimeDialogueKind::ShoveEscalation => {
+                (DialogueTopic::ShoveEscalation, "shove_escalation", false, false)
+            }
+            CrimeDialogueKind::CarjackingStruggle => {
+                (DialogueTopic::CarjackingStruggle, "carjack_pull_out", false, false)
+            }
+            CrimeDialogueKind::CarjackingComply => {
+                (DialogueTopic::CarjackingComply, "carjack_comply", false, true)
+            }
+            CrimeDialogueKind::CarjackingLockFlee => {
+                (DialogueTopic::CarjackingStruggle, "carjack_lock_flee", false, false)
+            }
+            CrimeDialogueKind::PassengerBailScream => {
+                (DialogueTopic::CarjackingStruggle, "passenger_bail", true, false)
+            }
+            CrimeDialogueKind::StoreRobberyCashierComply => {
+                (DialogueTopic::StoreRobberyCashier, "robbery_hands_up", false, true)
+            }
+            CrimeDialogueKind::StoreRobberyCashierAlarm => {
+                (DialogueTopic::StoreRobberyCashier, "robbery_silent_alarm", false, true)
+            }
+            CrimeDialogueKind::StoreRobberyCashierResist => {
+                (DialogueTopic::StoreRobberyCashier, "robbery_brave_resist", true, false)
+            }
+            CrimeDialogueKind::StoreRobberyCustomer => {
+                (DialogueTopic::StoreRobberyCustomer, "robbery_customer", false, true)
+            }
+            CrimeDialogueKind::WitnessBystanderReact => {
+                (DialogueTopic::WitnessGossip, "crime_witness", true, false)
+            }
+            CrimeDialogueKind::Witness911Call => unreachable!(),
+        };
+        let req = CrimeDialogueRequest {
+            topic,
+            crime_stage: stage,
+            escalation_level: trig.escalation_turn,
+            listener_id: trig.target_id,
+            event_pos: [trig.pos[0], 0.0, trig.pos[1]],
+            listener_pos,
+            is_secondary_role: secondary,
+            is_armed_threat: armed,
+            emotion_override: Some(trig.emotion_tag),
+            rain_intensity: self.rain_intensity,
+            recent_memory: None,
+        };
+        let _ = self.dialogue.emit_crime_line(&actor, &req, time);
+    }
+
+    fn dispatch_story_dialogue(
+        &mut self,
+        speaker_id: CitizenId,
+        listener_id: Option<CitizenId>,
+        topic_hint: StoryTopicHint,
+        emotion_tag: &'static str,
+        text_context: &str,
+        listener_pos: [f64; 3],
+        time: f64,
+    ) {
+        let Some(speaker) = self.citizens.iter().find(|c| c.id == speaker_id).cloned() else {
+            return;
+        };
+        let actor = self.dialogue_actor_input(&speaker, time);
+        if topic_hint == StoryTopicHint::Witness911Call {
+            let loc = self.location_label_near(speaker.pos);
+            let req = Witness911Request {
+                crime_kind: if text_context.contains("armed") { "armed_standoff" } else { "street_brawl" },
+                location_label: loc.as_str(),
+                incident_pos: [speaker.pos[0], 0.0, speaker.pos[1]],
+                listener_pos,
+                covert_whisper: emotion_tag == EMOTION_WHISPERED_911,
+                turn_index: 0,
+                severity: 0.86,
+                rain_intensity: self.rain_intensity,
+            };
+            let _ = self.dialogue.emit_911_call(&actor, &req, time);
+            return;
+        }
+
+        let partner_pos = listener_id
+            .and_then(|lid| self.citizens.iter().find(|c| c.id == lid))
+            .map_or([f64::NAN; 3], |p| {
+                if crate::cafe_life::on_a_chair(&p.leg) {
+                    return crate::cafe_life::partner_eye(p, 0.0);
+                }
+                let y = if p.y.is_finite() { p.y } else { 0.0 };
+                [p.pos[0], y + 1.60, p.pos[1]]
+            });
+        let relationship = listener_id
+            .and_then(|lid| self.social.graph.get(speaker_id, lid))
+            .map_or("stranger", |e| match e.kind {
+                crate::social::RelationKind::Friend | crate::social::RelationKind::Family => "friend",
+                crate::social::RelationKind::Neighbor | crate::social::RelationKind::Coworker => "neighbor",
+                crate::social::RelationKind::Rival | crate::social::RelationKind::Enemy => "rival",
+                _ => "stranger",
+            });
+        let sd = self.last_story_directives.get(&speaker_id).copied();
+        let escalation_level = sd.map_or(0, |d| d.escalation_level);
+        let is_bystander = sd.is_some_and(|d| {
+            matches!(
+                d.role,
+                StoryRole::BystanderFilm
+                    | StoryRole::Bystander911
+                    | StoryRole::BystanderScatter
+                    | StoryRole::BystanderIntervene
+                    | StoryRole::Audience
+            )
+        });
+        let turn_entry = self.story_dialogue_turns.entry(speaker_id).or_insert(0);
+        let turn_index = *turn_entry;
+        *turn_entry = (*turn_entry + 1) % 5;
+
+        let topic = match topic_hint {
+            StoryTopicHint::CornerHangout => DialogueTopic::CornerHangout,
+            StoryTopicHint::SmokeBreak => DialogueTopic::SmokeBreak,
+            StoryTopicHint::NpcBrawl => DialogueTopic::NpcBrawl,
+            StoryTopicHint::ShoveEscalation => DialogueTopic::ShoveEscalation,
+            StoryTopicHint::RoadRage => DialogueTopic::RoadRage,
+            StoryTopicHint::PettyTheftChase => DialogueTopic::NpcBrawl,
+            StoryTopicHint::StreetBusker => DialogueTopic::StreetBusker,
+            StoryTopicHint::JoggerMeetup => {
+                if speaker.dog.as_ref().is_some_and(|d| d.active) {
+                    DialogueTopic::DogWalk
+                } else {
+                    DialogueTopic::FriendlyGreeting
+                }
+            }
+            StoryTopicHint::UnhousedExchange => DialogueTopic::UnhousedExchange,
+            StoryTopicHint::CrimeAftermathGossip => DialogueTopic::CrimeAftermathGossip,
+            StoryTopicHint::Witness911Call => unreachable!(),
+        };
+        let req = StoryDialogueRequest {
+            topic,
+            story_kind: topic_hint.as_str(),
+            listener_id,
+            partner_pos,
+            partner_last_line: None,
+            relationship,
+            turn_index,
+            escalation_level,
+            is_bystander,
+            emotion_override: Some(emotion_tag),
+            interrupt: escalation_level >= 2,
+            listener_pos,
+            rain_intensity: self.rain_intensity,
+            recent_memory: None,
+            crime_stage: if topic == DialogueTopic::CrimeAftermathGossip {
+                Some("street_incident")
+            } else {
+                None
+            },
+        };
+        let _ = self.dialogue.emit_story_line(&actor, &req, time);
+    }
+
+    fn location_label_near(&self, pos: P2) -> String {
+        for v in self.venues.all() {
+            if geom::hypot(v.door_center[0] - pos[0], v.door_center[2] - pos[1]) <= v.radius_m + 12.0 {
+                return v.name.clone();
+            }
+        }
+        "the corner".to_string()
+    }
+
+    fn local_story_anchors(&self, focus: P2) -> Vec<StoryAnchor> {
+        let mut ids = self.places.places_in_radius(focus[0], focus[1], 95.0);
+        ids.sort_unstable();
+        let mut anchors = Vec::with_capacity(ids.len().min(64) * 2);
+        for pid in ids.into_iter().take(48) {
+            let Some(p) = self.places.get(pid) else {
+                continue;
+            };
+            let n = p.door.normal;
+            let pos = p.door.pos;
+            let front = [pos[0] + n[0] * 1.1, pos[1] + n[1] * 1.1];
+            match p.kind {
+                PlaceKind::ParkPlaza | PlaceKind::Landmark => {
+                    anchors.push(StoryAnchor::new(front, n, AnchorKind::PlazaEdge));
+                }
+                PlaceKind::Supermarket | PlaceKind::Convenience => {
+                    anchors.push(StoryAnchor::new(front, n, AnchorKind::MarketEntrance));
+                    anchors.push(StoryAnchor::new(pos, n, AnchorKind::Awning));
+                }
+                PlaceKind::Cafe | PlaceKind::Restaurant | PlaceKind::Bar => {
+                    anchors.push(StoryAnchor::new(front, n, AnchorKind::Storefront));
+                    anchors.push(StoryAnchor::new(pos, n, AnchorKind::Awning));
+                }
+                PlaceKind::Workplace | PlaceKind::School => {
+                    anchors.push(StoryAnchor::new(front, n, AnchorKind::SidewalkCorner));
+                }
+                PlaceKind::Home => {
+                    anchors.push(StoryAnchor::new(front, n, AnchorKind::CurbStop));
+                }
+                _ => {}
+            }
+        }
+        anchors
     }
 
     /// All currently materialized on-foot citizen (and active dog) world capsules so ambient `Fleet`
@@ -1193,17 +2957,98 @@ impl LifeSim {
 
     /// Pin a citizen so they stay continuously materialized wherever they travel across the city.
     pub fn pin_citizen(&mut self, cid: CitizenId) {
+        if self.roster.get(cid).is_some() {
+            self.activate_citizen(cid);
+        }
         self.pinned_citizens.insert(cid);
+    }
+
+    /// Pin a resident independently of any ordinary visibility pins. Unknown IDs leave
+    /// the existing follow intact. Dropping the camera pin does not release a game pin.
+    pub fn follow_citizen(&mut self, cid: Option<CitizenId>) -> bool {
+        let Some(id) = cid else {
+            self.follow = None;
+            return true;
+        };
+        let Some(index) = self.activate_citizen(id) else { return false };
+        let c = &mut self.citizens[index];
+        // A dormant drive has a journey position but no road pose until arrival.
+        // Keep the follow live while the trip finishes at its reserved stall.
+        if !matches!(&c.leg, CitizenLeg::Driving { route, dest_stall: Some(_), .. } if route.is_empty()) {
+            c.materialized = true;
+        }
+        self.follow = Some(Follow { id, index, ground_y: if c.y.is_finite() { c.y } else { 0.0 } });
+        true
+    }
+
+    pub fn followed_citizen(&self) -> Option<CitizenId> {
+        self.follow.as_ref().map(|f| f.id)
+    }
+
+    fn followed_actor(&self) -> Option<&Citizen> {
+        let f = self.follow.as_ref()?;
+        self.citizens.get(f.index).filter(|c| c.id == f.id)
+    }
+
+    /// Resolve the terrain sentinel for the camera without replacing the actor's
+    /// NaN outdoors marker in the simulation or the agent feed.
+    pub fn followed_position(&self) -> Option<[f64; 3]> {
+        let c = self.followed_actor()?;
+        let y = if c.y.is_finite() { c.y } else { self.follow.as_ref()?.ground_y };
+        Some([c.pos[0], y, c.pos[1]])
+    }
+
+    pub fn followed_activity(&self) -> Option<FollowedActivity> {
+        let c = self.followed_actor()?;
+        let (purpose, destination) = match c.leg {
+            CitizenLeg::InsidePortal { place_id, macro_dest, .. } => {
+                (if macro_dest.is_some() { "commuting" } else { "indoors" }, macro_dest.or(Some(place_id)))
+            }
+            CitizenLeg::Walking { purpose, crossing_leg, kerb_wait, .. } => {
+                let dest = match purpose {
+                    WalkPurpose::ToPlace(id) | WalkPurpose::DetourPoint(id) => Some(id),
+                    WalkPurpose::ToCar { dest_place, .. } => Some(dest_place),
+                    WalkPurpose::Stroll => None,
+                };
+                let action = if crossing_leg.is_some() { "crossing" } else if kerb_wait.is_some() { "waiting_at_kerb" }
+                    else if matches!(purpose, WalkPurpose::ToCar { .. }) { "walking_to_car" }
+                    else if matches!(purpose, WalkPurpose::DetourPoint(_)) { "detour" }
+                    else { "walking" };
+                (action, dest)
+            }
+            CitizenLeg::UnlockCar { dest_place, .. } | CitizenLeg::EnterCar { dest_place, .. } => ("entering_car", Some(dest_place)),
+            CitizenLeg::PullOutCar { dest_place, .. } | CitizenLeg::Driving { dest_place, .. } => ("driving", Some(dest_place)),
+            CitizenLeg::ParkingCar { dest_place, .. } | CitizenLeg::ExitCar { dest_place, .. } | CitizenLeg::LockCar { dest_place, .. } => ("parking", Some(dest_place)),
+            CitizenLeg::EnterBuilding { place_id, .. } => ("entering_building", Some(place_id)),
+            CitizenLeg::ReactingToCrime { .. } => ("reacting", None),
+            CitizenLeg::InVenue { place_id, .. } => ("in_venue", Some(place_id)),
+            CitizenLeg::Visit(_) => ("visiting", None),
+        };
+        Some(FollowedActivity {
+            cid: c.id, position: self.followed_position()?, speed_m_s: c.speed,
+            active_block: c.active_block, purpose, destination,
+            indoors: matches!(c.leg, CitizenLeg::InsidePortal { macro_dest: None, .. } | CitizenLeg::InVenue { .. }),
+        })
     }
 
     /// Force-start a trip for a specific citizen to `dest_place` (driving own car if owned & enabled).
     pub fn dispatch_citizen_to(&mut self, net: &Network, cid: CitizenId, dest_place: PlaceId) -> bool {
-        let Some(idx) = self.citizens.iter().position(|c| c.id == cid) else { return false };
         let Some(dest) = self.places.get(dest_place).cloned() else { return false };
+        let Some(idx) = self.activate_citizen(cid) else { return false };
+        if !self.citizens[idx].materialized && matches!(self.citizens[idx].leg, CitizenLeg::Driving { .. }) {
+            return false;
+        }
         self.citizens[idx].materialized = true;
         self.pinned_citizens.insert(cid);
+        if self.enable_cafe_life && dest.kind == PlaceKind::Cafe {
+            self.dispatch_cafe_guest(idx, dest_place);
+        }
         self.begin_trip_to(net, idx, dest_place, dest.kind, dest.door.pos);
         true
+    }
+
+    pub(crate) fn activate_opening_worker(&mut self, cid: CitizenId) -> Option<usize> {
+        self.activate_citizen(cid)
     }
 
     /// Directly spawn or insert a custom citizen (used by showcase scenes & deterministic tests).
@@ -1215,9 +3060,14 @@ impl LifeSim {
 
     /// Look up a citizen's current world position `[x, y, z]`.
     pub fn citizen_pos(&self, cid: CitizenId) -> Option<[f64; 3]> {
-        let c = self.citizens.iter().find(|c| c.id == cid)?;
-        let y = if c.y.is_finite() { c.y } else { 0.0 };
-        Some([c.pos[0], y, c.pos[1]])
+        if let Some(c) = self.citizens.iter().find(|c| c.id == cid) {
+            let y = if c.y.is_finite() { c.y } else { 0.0 };
+            return Some([c.pos[0], y, c.pos[1]]);
+        }
+        let c = self.roster.get(cid)?;
+        let pos = self.roster.position(cid, &self.places)?;
+        let y = if pos == c.pos && c.y.is_finite() { c.y } else { 0. };
+        Some([pos[0], y, pos[1]])
     }
 
     /// Current sliding-door open fraction `[0, 1]` for a walkable venue (e.g. Bay Market).
@@ -1226,6 +3076,25 @@ impl LifeSim {
             .by_building(building_id)
             .and_then(|vid| self.venues.get(vid))
             .map_or(0.0, |v| v.door_open)
+    }
+
+    /// Re-anchor the residents' day without resetting the simulation or changing traffic.
+    pub fn set_resident_hour(&mut self, hour: f64, time: f64) {
+        if (0.0..24.0).contains(&hour) && time.is_finite() {
+            self.resident_hour_offset = Some(hour - time / 3600.0);
+            if self.enable_cafe_life {
+                self.roster.observe_hour(hour);
+            }
+        }
+    }
+
+    /// The same hour drives schedules, venue hours and diagnostics. Preserve the
+    /// original step input when the feature is off or no explicit edit was made.
+    pub fn resident_hour(&self, hour: f64, time: f64) -> f64 {
+        match self.resident_hour_offset {
+            Some(offset) if self.enable_cafe_life => (offset + time / 3600.0).rem_euclid(24.0),
+            _ => hour,
+        }
     }
 
     /// One fixed simulation step of the Macro/Micro life simulation, venues, and social engine.
@@ -1257,6 +3126,11 @@ impl LifeSim {
         extra_peds: &[PedObstacle],
         player_vehicle: Option<TrafficObstacle>,
     ) -> HashMap<u32, SocialDirective> {
+        let hour = self.resident_hour(hour, time);
+        self.walk_searches_left = 2;
+        if !self.walk_retry_at.is_empty() && time.floor() != (time - dt).floor() {
+            self.walk_retry_at.retain(|_, retry| *retry > time);
+        }
         // Lazily populate local residents when player/focus visits a new SF district.
         if self.enable_district_streaming && !self.places.is_empty() {
             self.ensure_populated_around(net, focus, hour);
@@ -1272,26 +3146,53 @@ impl LifeSim {
             c.car_audio_events = AUDIO_EVENT_NONE;
         }
 
+        self.sync_cafe_mode(time);
+        if !self.enable_cafe_life && !self.enable_behavior && !self.enable_stories {
+            // A final cut still has to reach the voice and pose consumers.
+            // Advance only retention while the director itself is disabled.
+            self.dialogue.prune_expired(time);
+        }
+        self.release_attention(time);
         // 1. Update schedule transitions & Macro-to-Micro materialization bubble.
         if self.enable_routines {
             let n = self.citizens.len();
+            // Do not activate a whole retained district on top of ongoing trips.
+            // Never take a body away from an active trip or an explicit pin.
+            let streamed = self.enable_district_streaming
+                && (self.enable_cafe_life || self.roster.has_streamed_households());
+            let mut available = if streamed && n > MAX_STREAMED_CITIZENS {
+                let active = self.citizens.iter().filter(|c| c.materialized && !crate::activities::is_visiting(c)).count();
+                MAX_STREAMED_CITIZENS.saturating_sub(active)
+            } else {
+                usize::MAX
+            };
             for i in 0..n {
                 if crate::activities::is_visiting(&self.citizens[i]) { continue; }
                 let cid = self.citizens[i].id;
                 let dist_focus = geom::hypot(self.citizens[i].pos[0] - focus[0], self.citizens[i].pos[1] - focus[1]);
-                if dist_focus <= FOLLOW_PIN_RADIUS_M && self.citizens[i].materialized {
+                // A nearby camera is temporary. Only an explicit pin should keep
+                // an indoor resident active after moving on to another district.
+                if !streamed && dist_focus <= FOLLOW_PIN_RADIUS_M && self.citizens[i].materialized {
                     self.pinned_citizens.insert(cid);
                 }
-                let pinned = self.pinned_citizens.contains(&cid);
-                if !self.citizens[i].materialized && (pinned || dist_focus <= MATERIALIZE_RADIUS_M) {
+                let pinned = self.pinned_citizens.contains(&cid) || self.followed_citizen() == Some(cid);
+                let pending_drive = self.enable_district_streaming
+                    && matches!(&self.citizens[i].leg,
+                        CitizenLeg::Driving { route, dest_stall: Some(_), .. } if route.is_empty());
+                if !self.citizens[i].materialized
+                    && !pending_drive && (pinned || available > 0 && dist_focus <= MATERIALIZE_RADIUS_M)
+                {
                     let is_indoor = matches!(self.citizens[i].leg, CitizenLeg::InsidePortal { .. });
                     if pinned || is_indoor || !self.is_near_in_view(net, focus, self.citizens[i].pos, 80.0) {
                         self.citizens[i].materialized = true;
+                        available = available.saturating_sub(1);
                     }
                 } else if self.citizens[i].materialized && !pinned && dist_focus > DEMATERIALIZE_RADIUS_M {
-                    // Never dematerialize while actively driving or inside a walkable venue.
-                    if matches!(self.citizens[i].leg, CitizenLeg::InsidePortal { .. }) {
+                    // Only an offscreen trip with a real reserved stall can
+                    // finish analytically after its driving graph disappears.
+                    if pending_drive || matches!(self.citizens[i].leg, CitizenLeg::InsidePortal { .. }) {
                         self.citizens[i].materialized = false;
+                        available = available.saturating_add(1);
                     }
                 }
 
@@ -1309,6 +3210,9 @@ impl LifeSim {
                         | CitizenLeg::ExitCar { .. }
                         | CitizenLeg::Walking { crossing_leg: Some(_), .. }
                 ) {
+                    continue;
+                }
+                if self.cafe_active(cid) && self.cafe_decision(cid).is_some_and(|d| d.staff) {
                     continue;
                 }
                 let desired_block = active_schedule_block(&self.citizens[i].schedule, hour);
@@ -1448,7 +3352,11 @@ impl LifeSim {
                 inputs.push(SocialActorInput {
                     citizen_id: c.id,
                     pos: c.pos,
-                    y: if c.y.is_finite() { c.y } else { net.walk_map.as_ref().and_then(|m|m.elevation.as_ref()).map_or(0.,|f| f(c.pos)) },
+                    y: if c.y.is_finite() {
+                        c.y
+                    } else {
+                        net.walk_map.as_ref().map_or(0., |m| m.social_height(c.pos))
+                    },
                     yaw: c.yaw,
                     busy_in_vehicle: busy_in_vehicle
                         || self.enable_cafe_life && crate::cafe_life::on_a_chair(&c.leg)
@@ -1478,7 +3386,11 @@ impl LifeSim {
                     if dir.audio_events & AUDIO_EVENT_ARGUE_SHOUT != 0 {
                         self.pending_sounds.push(SoundImpulse {
                             pos: c.pos,
-                            y: if c.y.is_finite() { c.y } else { 0.0 },
+                            y: if c.y.is_finite() {
+                                c.y
+                            } else {
+                                net.walk_map.as_ref().map_or(0., |m| m.social_height(c.pos))
+                            },
                             loudness: 1.0,
                             source_citizen: c.id,
                         });
@@ -1489,13 +3401,622 @@ impl LifeSim {
             }
         }
 
+        // 3.5 (`--npc-behavior`) Predictive memory, kinematic intent, Boltzmann utility & dynamic replanning.
+        if self.enable_behavior {
+            self.last_time = time;
+            self.behavior.sync_player_pos(self.player_pos, time, dt);
+            let mut b_inputs = Vec::with_capacity(self.citizens.len());
+            for c in &self.citizens {
+                if !c.materialized || self.boarding.values().any(|id| *id == Some(c.id)) {
+                    continue;
+                }
+                let in_vehicle = matches!(
+                    c.leg,
+                    CitizenLeg::Driving { .. }
+                        | CitizenLeg::PullOutCar { .. }
+                        | CitizenLeg::ParkingCar { .. }
+                        | CitizenLeg::EnterCar { .. }
+                        | CitizenLeg::ExitCar { .. }
+                );
+                let in_portal = matches!(c.leg, CitizenLeg::InsidePortal { .. });
+                let in_venue = matches!(c.leg, CitizenLeg::InVenue { .. });
+                let under_awning = matches!(c.leg, CitizenLeg::EnterBuilding { .. })
+                    && self.behavior.is_rain_sheltering(c.id);
+                let visible_on_foot = !in_portal && !in_vehicle;
+                let outdoors = visible_on_foot && !in_venue && !under_awning;
+                let on_foot_walking = matches!(c.leg, CitizenLeg::Walking { .. });
+                let active_crossing = matches!(c.leg, CitizenLeg::Walking { crossing_leg: Some(_), .. });
+                let is_visiting = crate::activities::is_visiting(c);
+                let blk = c.schedule.get(c.active_block).copied();
+                let is_cashier_shift = blk.is_some_and(|b| b.is_cashier_shift);
+                let can_replan = on_foot_walking && !active_crossing && !is_visiting && !is_cashier_shift;
+                let cur_place_kind = match c.leg {
+                    CitizenLeg::InsidePortal { place_kind, .. } => place_kind,
+                    CitizenLeg::EnterBuilding { place_kind, .. } => place_kind,
+                    CitizenLeg::InVenue { place_id, .. } => {
+                        self.places.get(place_id).map_or(PlaceKind::Supermarket, |p| p.kind)
+                    }
+                    _ => blk.map_or(PlaceKind::Home, |b| b.place_kind),
+                };
+                let scheduled_place_id = blk.map_or(c.home_place, |b| b.place_id);
+                let is_work_or_shift = is_cashier_shift
+                    || matches!(cur_place_kind, PlaceKind::Workplace | PlaceKind::School);
+                b_inputs.push(CitizenBehaviorInput {
+                    citizen_id: c.id,
+                    pos: c.pos,
+                    y: c.y,
+                    yaw: c.yaw,
+                    speed: c.speed,
+                    cruise_speed: c.cruise_speed,
+                    personality: c.personality,
+                    emotion: self.social.emotion(c.id),
+                    social_state: c.last_social.state,
+                    social_partner: c.last_social.partner_id,
+                    visible_on_foot,
+                    outdoors,
+                    on_foot_walking,
+                    can_replan,
+                    in_venue_or_indoor: in_portal || in_venue || under_awning,
+                    current_place_kind: cur_place_kind,
+                    scheduled_place_id,
+                    home_place: c.home_place,
+                    favorite_cafe: c.favorite_cafe,
+                    is_work_or_shift,
+                    held_prop: c.held_prop,
+                });
+            }
+            let nearby_sites: Vec<crate::activities::Site> = net
+                .walk_map
+                .as_ref()
+                .map(|m| {
+                    m.activities
+                        .nearby(focus, hour)
+                        .into_iter()
+                        .map(|s| (*s).clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.behavior.step(
+                &b_inputs,
+                &self.places,
+                &nearby_sites,
+                &mut self.social,
+                self.rain_intensity,
+                hour,
+                time,
+                dt,
+            );
+        }
+
+        // 3.55 (`--npc-stories`) CrimeDirector (priority 1) & StoryDirector (priority 2).
+        if self.enable_stories {
+            self.sync_story_switches();
+            self.last_time = self.last_time.max(time);
+
+            // Decay active carjacking panic-evasion speed boosts.
+            self.carjack_evade_boosts.retain(|_, (_, rem, _)| {
+                *rem -= dt as f32;
+                *rem > 0.0
+            });
+
+            let listener_pos = self.player_pos.unwrap_or([focus[0], 0.0, focus[1]]);
+            let player_p2 = self.player_pos.map_or(focus, |p| [p[0], p[2]]);
+
+            // 3.55a: Step CrimeDirector.
+            let mut crime_inputs = Vec::with_capacity(self.citizens.len());
+            for c in &self.citizens {
+                if !c.materialized || self.boarding.values().any(|id| *id == Some(c.id)) {
+                    continue;
+                }
+                if matches!(c.leg, CitizenLeg::InsidePortal { .. }) {
+                    continue;
+                }
+                crime_inputs.push(self.crime_citizen_input(c));
+            }
+            let crime_out = self.crime.step(&crime_inputs, player_p2, false, dt, time);
+
+            self.last_crime_directives.clear();
+            for cd in crime_out.directives {
+                self.last_crime_directives.insert(cd.citizen_id, cd);
+                let em = self.social.emotion_mut(cd.citizen_id);
+                em.anger = em.anger.max(cd.anger_intensity);
+                em.stress = em.stress.max(cd.fear_intensity);
+                em.arousal = em.arousal.max(cd.anger_intensity.max(cd.fear_intensity));
+                if cd.fear_intensity > 0.45 || cd.anger_intensity > 0.45 {
+                    em.valence = em.valence.min(-0.45);
+                }
+                if let Some(c) = self.citizens.iter_mut().find(|c| c.id == cd.citizen_id) {
+                    match cd.pose_hint {
+                        CrimePoseHint::ShoveRecoil => c.audio_events |= AUDIO_EVENT_SHOVE_IMPACT,
+                        CrimePoseHint::BrawlStrike => c.audio_events |= AUDIO_EVENT_BRAWL_STRIKE,
+                        CrimePoseHint::Dial911 => c.audio_events |= AUDIO_EVENT_DIAL_911,
+                        CrimePoseHint::CarDoorStruggle => c.audio_events |= AUDIO_EVENT_CAR_DOOR_STRUGGLE,
+                        _ => {}
+                    }
+                }
+            }
+
+            for vd in crime_out.vehicle_directives {
+                if let Some(c) = self.citizens.iter_mut().find(|c| {
+                    c.owned_car.as_ref().is_some_and(|v| v.vehicle_id == vd.vehicle_id)
+                }) {
+                    if let Some(car) = &mut c.owned_car {
+                        car.driver_door_open = if vd.driver_door_open { 0.85 } else { 0.0 };
+                        car.passenger_door_open = if vd.passenger_door_open { 0.85 } else { 0.0 };
+                        car.lock_flash = vd.doors_locked;
+                    }
+                    if vd.tires_chirp {
+                        c.car_audio_events |= AUDIO_EVENT_TIRE_CHIRP | AUDIO_EVENT_HORN_ANGRY;
+                    }
+                    if vd.driver_door_open {
+                        c.car_audio_events |= AUDIO_EVENT_CAR_DOOR_OPEN;
+                    }
+                }
+                if vd.evade_speed_mps > 0.0 {
+                    self.carjack_evade_boosts.insert(
+                        vd.vehicle_id,
+                        (vd.evade_speed_mps, vd.evade_duration_s.max(0.5), vd.evade_heading),
+                    );
+                }
+                if vd.vehicle_captured {
+                    self.apply_carjack_capture(vd, listener_pos);
+                }
+            }
+
+            for trig in &crime_out.dialogue_triggers {
+                self.dispatch_crime_dialogue(trig, listener_pos, time);
+            }
+
+            for cm in crime_out.commotions {
+                sounds.push(SoundImpulse {
+                    pos: cm.pos,
+                    y: 0.0,
+                    loudness: 0.65 + f64::from(cm.severity) * 0.80,
+                    source_citizen: cm.source_id,
+                });
+                self.behavior
+                    .record_commotion([cm.pos[0], 0.0, cm.pos[1]], cm.severity, cm.source_id, cm.time);
+            }
+
+            for rep in crime_out.gossip_reports {
+                let recipients: Vec<(CitizenId, PlaceId)> = self
+                    .citizens
+                    .iter()
+                    .filter(|c| {
+                        c.materialized
+                            && !matches!(c.leg, CitizenLeg::InsidePortal { .. })
+                            && (c.id == rep.reporter_id
+                                || geom::hypot(c.pos[0] - rep.pos[0], c.pos[1] - rep.pos[1]) <= 28.0)
+                    })
+                    .map(|c| {
+                        let pid = c
+                            .schedule
+                            .get(c.active_block)
+                            .map_or(c.home_place, |b| b.place_id);
+                        (c.id, pid)
+                    })
+                    .collect();
+                for (rid, pid) in recipients {
+                    let sev = rep.severity.clamp(0.35, 1.0);
+                    self.behavior.record_memory(
+                        rid,
+                        MemoryEntry {
+                            time: rep.reported_at_s,
+                            actor_id: PLAYER_ACTOR_ID,
+                            kind: MemoryKind::WitnessedCrime,
+                            place_id: pid,
+                            salience: sev,
+                            valence: -0.78 * sev,
+                            confidence: if rid == rep.reporter_id { 0.95 } else { 0.78 },
+                        },
+                        &mut self.social.graph,
+                    );
+                }
+            }
+
+            for order in crime_out.dispatch_orders {
+                if order.crime_kind == CrimeKind::StoreRobbery
+                    && order.suspect_desc.starts_with("Silent alarm")
+                {
+                    for c in &mut self.citizens {
+                        if c.materialized
+                            && geom::hypot(c.pos[0] - order.incident_pos[0], c.pos[1] - order.incident_pos[1])
+                                <= 24.0
+                        {
+                            c.audio_events |= AUDIO_EVENT_SILENT_ALARM;
+                        }
+                    }
+                }
+                self.pending_crime_dispatches.push(order);
+            }
+
+            // 3.55b: Step StoryDirector (skipping citizens currently engaged in crime).
+            let mut near_ids: Vec<CitizenId> = self
+                .citizens
+                .iter()
+                .filter(|c| {
+                    c.materialized
+                        && geom::hypot(c.pos[0] - focus[0], c.pos[1] - focus[1]) <= 80.0
+                })
+                .map(|c| c.id)
+                .collect();
+            near_ids.sort_unstable();
+
+            let mut story_inputs = Vec::with_capacity(near_ids.len());
+            for c in &self.citizens {
+                if !c.materialized || self.boarding.values().any(|id| *id == Some(c.id)) {
+                    continue;
+                }
+                if geom::hypot(c.pos[0] - focus[0], c.pos[1] - focus[1]) > 80.0 {
+                    continue;
+                }
+                let in_vehicle = matches!(
+                    c.leg,
+                    CitizenLeg::Driving { .. }
+                        | CitizenLeg::PullOutCar { .. }
+                        | CitizenLeg::ParkingCar { .. }
+                        | CitizenLeg::EnterCar { .. }
+                        | CitizenLeg::ExitCar { .. }
+                );
+                let outdoors = !in_vehicle
+                    && !matches!(c.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::InVenue { .. });
+                let mut friend_ids = Vec::new();
+                let mut rival_ids = Vec::new();
+                for &oid in &near_ids {
+                    if oid == c.id {
+                        continue;
+                    }
+                    if let Some(edge) = self.social.graph.get(c.id, oid) {
+                        let eff = edge.effective_affinity();
+                        if eff >= crate::social::FRIENDLY_AFFINITY_THRESHOLD {
+                            friend_ids.push(oid);
+                        } else if eff <= crate::social::HOSTILE_AFFINITY_THRESHOLD {
+                            rival_ids.push(oid);
+                        }
+                    }
+                }
+                story_inputs.push(StoryCitizenInput {
+                    id: c.id,
+                    pos: c.pos,
+                    yaw: c.yaw,
+                    speed: c.speed,
+                    personality: c.personality,
+                    age_group: c.profile.age_group,
+                    occupation: c.profile.occupation,
+                    is_unhoused: c.profile.is_unhoused,
+                    outdoors,
+                    in_vehicle,
+                    in_crime: self.crime.is_citizen_in_crime(c.id),
+                    friend_ids,
+                    rival_ids,
+                    has_umbrella: c.held_prop == HeldPropKind::Umbrella,
+                    has_dog: c.dog.as_ref().is_some_and(|d| d.active),
+                });
+            }
+
+            let local_anchors = self.local_story_anchors(focus);
+            let sctx = StoryStepContext {
+                time_s: time,
+                dt_s: dt,
+                focus_pos: focus,
+                rain_intensity: self.rain_intensity,
+                hour_of_day: hour.rem_euclid(24.0) as f32,
+                anchors: &local_anchors,
+            };
+            let story_out = self.stories.step(&sctx, &story_inputs);
+
+            self.last_story_directives.clear();
+            for sd in story_out.directives {
+                if self.last_crime_directives.contains_key(&sd.citizen_id) {
+                    continue;
+                }
+                self.last_story_directives.insert(sd.citizen_id, sd);
+                if let Some(c) = self.citizens.iter_mut().find(|c| c.id == sd.citizen_id) {
+                    match sd.pose_hint {
+                        StoryPoseHint::BuskerPlay => c.audio_events |= AUDIO_EVENT_BUSKER_MUSIC,
+                        StoryPoseHint::BrawlStrike => c.audio_events |= AUDIO_EVENT_BRAWL_STRIKE,
+                        StoryPoseHint::ShoveRecoil => c.audio_events |= AUDIO_EVENT_SHOVE_IMPACT,
+                        StoryPoseHint::Dial911 => c.audio_events |= AUDIO_EVENT_DIAL_911,
+                        _ => {}
+                    }
+                }
+            }
+
+            for ev in story_out.events {
+                match ev {
+                    StoryEvent::DialogueCue {
+                        speaker_id,
+                        listener_id,
+                        topic_hint,
+                        emotion_tag,
+                        text_context,
+                    } => {
+                        self.dispatch_story_dialogue(
+                            speaker_id,
+                            listener_id,
+                            topic_hint,
+                            emotion_tag,
+                            &text_context,
+                            listener_pos,
+                            time,
+                        );
+                    }
+                    StoryEvent::Commotion { pos, severity, source_id } => {
+                        sounds.push(SoundImpulse {
+                            pos,
+                            y: 0.0,
+                            loudness: 0.65 + f64::from(severity) * 0.85,
+                            source_citizen: source_id,
+                        });
+                        self.behavior
+                            .record_commotion([pos[0], 0.0, pos[1]], severity, source_id, time);
+                    }
+                    StoryEvent::RelationshipDelta {
+                        a,
+                        b,
+                        affinity_delta,
+                        familiarity_delta,
+                        grievance_delta,
+                    } => {
+                        let mut edge = self.social.graph.get(a, b).copied().unwrap_or(
+                            crate::social::RelationshipEdge {
+                                affinity: 0.0,
+                                familiarity: 0.10,
+                                kind: crate::social::RelationKind::Acquaintance,
+                                grievance: 0.0,
+                                last_interaction_s: time,
+                            },
+                        );
+                        edge.affinity = (edge.affinity + affinity_delta).clamp(-1.0, 1.0);
+                        edge.familiarity = (edge.familiarity + familiarity_delta).clamp(0.0, 1.0);
+                        edge.grievance = (edge.grievance + grievance_delta).clamp(0.0, 1.0);
+                        edge.last_interaction_s = time;
+                        let eff = edge.effective_affinity();
+                        if eff >= crate::social::FRIENDLY_AFFINITY_THRESHOLD
+                            && edge.familiarity >= 0.45
+                            && matches!(
+                                edge.kind,
+                                crate::social::RelationKind::Stranger
+                                    | crate::social::RelationKind::Acquaintance
+                            )
+                        {
+                            edge.kind = crate::social::RelationKind::Friend;
+                        } else if eff <= crate::social::HOSTILE_AFFINITY_THRESHOLD {
+                            edge.kind = if eff <= -0.65 {
+                                crate::social::RelationKind::Enemy
+                            } else {
+                                crate::social::RelationKind::Rival
+                            };
+                        }
+                        self.social.graph.set_edge(a, b, edge);
+                    }
+                    StoryEvent::Witness911 {
+                        caller_id,
+                        pos: _,
+                        incident_pos,
+                        crime_label,
+                        severity,
+                    } => {
+                        if let Some(caller) = self.citizens.iter().find(|c| c.id == caller_id).cloned() {
+                            let actor = self.dialogue_actor_input(&caller, time);
+                            let loc = self.location_label_near(incident_pos);
+                            let req = Witness911Request {
+                                crime_kind: crime_label,
+                                location_label: loc.as_str(),
+                                incident_pos: [incident_pos[0], 0.0, incident_pos[1]],
+                                listener_pos,
+                                covert_whisper: false,
+                                turn_index: 0,
+                                severity,
+                                rain_intensity: self.rain_intensity,
+                            };
+                            let _ = self.dialogue.emit_911_call(&actor, &req, time);
+                        }
+                        let inc_id = self.next_story_911_incident_id;
+                        self.next_story_911_incident_id =
+                            self.next_story_911_incident_id.wrapping_add(1).max(0x0100_0001);
+                        let (crime_kind, units, ems) = match crime_label {
+                            "armed_standoff" | "shots_fired" => (CrimeKind::ArmedThreat, 3, true),
+                            "petty_theft" => (CrimeKind::AssaultShove, 1, false),
+                            _ => (
+                                CrimeKind::StreetBrawl,
+                                if severity >= 0.80 { 2 } else { 1 },
+                                severity >= 0.75,
+                            ),
+                        };
+                        self.pending_crime_dispatches.push(CrimeDispatchOrder {
+                            incident_id: inc_id,
+                            incident_pos,
+                            crime_kind,
+                            severity: severity.clamp(0.0, 1.0),
+                            police_units_needed: units,
+                            ems_needed: ems,
+                            suspect_desc: format!("Witness 911 report ({crime_label})"),
+                            reported_at_s: time,
+                        });
+                    }
+                    StoryEvent::GossipSeed { pos, summary_tag: _, source_id } => {
+                        let recipients: Vec<(CitizenId, PlaceId)> = self
+                            .citizens
+                            .iter()
+                            .filter(|c| {
+                                c.materialized
+                                    && !matches!(c.leg, CitizenLeg::InsidePortal { .. })
+                                    && geom::hypot(c.pos[0] - pos[0], c.pos[1] - pos[1]) <= 26.0
+                            })
+                            .map(|c| {
+                                let pid = c
+                                    .schedule
+                                    .get(c.active_block)
+                                    .map_or(c.home_place, |b| b.place_id);
+                                (c.id, pid)
+                            })
+                            .collect();
+                        for (rid, pid) in recipients {
+                            self.behavior.record_memory(
+                                rid,
+                                MemoryEntry {
+                                    time,
+                                    actor_id: source_id,
+                                    kind: MemoryKind::WitnessedArgument,
+                                    place_id: pid,
+                                    salience: 0.72,
+                                    valence: -0.55,
+                                    confidence: 0.78,
+                                },
+                                &mut self.social.graph,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3.6 (`--npc-behavior`) Spoken dialogue director, lookahead pre-buffering & multi-turn speech.
+        if self.enable_behavior || self.enable_cafe_life {
+            self.last_time = time;
+            let mut d_inputs = Vec::with_capacity(self.citizens.len());
+            for c in &self.citizens {
+                if !self.enable_behavior && !self.cafe_active(c.id) { continue; }
+                if !c.materialized || self.boarding.values().any(|id| *id == Some(c.id)) {
+                    continue;
+                }
+                if self.enable_stories
+                    && (self.last_crime_directives.contains_key(&c.id)
+                        || self.last_story_directives.contains_key(&c.id))
+                {
+                    continue;
+                }
+                if matches!(
+                    c.leg,
+                    CitizenLeg::InsidePortal { .. }
+                        | CitizenLeg::Driving { .. }
+                        | CitizenLeg::PullOutCar { .. }
+                        | CitizenLeg::ParkingCar { .. }
+                        | CitizenLeg::EnterCar { .. }
+                        | CitizenLeg::ExitCar { .. }
+                ) {
+                    continue;
+                }
+                d_inputs.push(self.dialogue_actor_input(c, time));
+            }
+            let cursor = self.dialogue.transcript_cursor();
+            let listener_pos = self.dialogue_listener.or(self.player_pos).unwrap_or([focus[0], 0.0, focus[1]]);
+            if self.enable_cafe_life {
+                for line in self.cafe_decisions.take_exchanges() {
+                    let Some(speaker) = d_inputs.iter().find(|a| a.citizen_id == line.speaker) else { continue };
+                    let Some(listener) = d_inputs.iter().find(|a| a.citizen_id == line.listener) else { continue };
+                    let topic = line.topic;
+                    let item = line.item.map_or("", |i| i.name());
+                    if let Some(revision) = line.revision {
+                        self.dialogue.offer_exchange(crate::dialogue::ExchangeTurn {
+                            speaker, listener, topic, item, revision,
+                        }, time);
+                    } else {
+                        self.dialogue.prepare_exchange(speaker, listener, topic, item, listener_pos, time);
+                    }
+                }
+                self.dialogue.retain_social_pairs(time, |a,b| self.cafe_decisions.talking_together(a,b));
+            }
+            if self.enable_behavior {
+                let encounters = self.social.active_encounters();
+                let gossip_transfers = self.behavior.last_gossip_transfers().to_vec();
+                self.dialogue.step(
+                    &d_inputs,
+                    &encounters,
+                    &gossip_transfers,
+                    &self.social.graph,
+                    listener_pos,
+                    self.player_pos,
+                    self.rain_intensity,
+                    hour,
+                    time,
+                    dt,
+                );
+            } else {
+                self.dialogue.step_exchange_only(&d_inputs, listener_pos, time);
+            }
+            if self.enable_cafe_life {
+                for (speaker, listener, spoken_at) in self.dialogue.social_lines_since(cursor) {
+                    self.remember_cafe_conversation(speaker, listener, spoken_at);
+                }
+            }
+
+            // Apply deadlock-free dynamic routine replans from current position (zero teleports).
+            let n_cit = self.citizens.len();
+            for i in 0..n_cit {
+                if !self.citizens[i].materialized || crate::activities::is_visiting(&self.citizens[i]) {
+                    continue;
+                }
+                let cid = self.citizens[i].id;
+                if self.enable_stories
+                    && (self.last_crime_directives.contains_key(&cid)
+                        || self.last_story_directives.contains_key(&cid))
+                {
+                    continue;
+                }
+                if self.enable_cafe_life && self.cafe_active(cid) { continue; }
+                let dir = self.behavior.directive_for(cid);
+                match dir.replan {
+                    ReplanAction::None => {}
+                    ReplanAction::DetourToPlace { kind, place_id } => {
+                        if let Some(p) = self.places.get(place_id).cloned() {
+                            let already_going = matches!(
+                                self.citizens[i].leg,
+                                CitizenLeg::Walking { purpose: WalkPurpose::ToPlace(pid), .. } if pid == place_id
+                            );
+                            if !already_going {
+                                let dest_pt = if kind == crate::behavior::DetourKind::RainShelter {
+                                    pick_spaced_shelter_slot(&self.citizens, i, p.door.pos, p.door.normal)
+                                } else {
+                                    p.door.pos
+                                };
+                                self.start_walk_leg(net, i, dest_pt, WalkPurpose::ToPlace(place_id));
+                            }
+                        }
+                    }
+                    ReplanAction::AvoidWaypoint { threat_pos } => {
+                        let resume_place = self.citizens[i]
+                            .schedule
+                            .get(self.citizens[i].active_block)
+                            .map_or(self.citizens[i].home_place, |b| b.place_id);
+                        let safe_goal = safe_avoid_goal_on_network(net, self.citizens[i].pos, threat_pos);
+                        self.start_walk_leg(net, i, safe_goal, WalkPurpose::DetourPoint(resume_place));
+                    }
+                    ReplanAction::ResumeSchedule => {
+                        if let Some(blk) = self.citizens[i].schedule.get(self.citizens[i].active_block).copied() {
+                            let target_place = self.resolve_weather_place(blk.place_id, blk.place_kind);
+                            let already_there = match self.citizens[i].leg {
+                                CitizenLeg::InsidePortal { place_id, macro_dest: None, .. } => place_id == target_place,
+                                CitizenLeg::InVenue { place_id, .. } => place_id == target_place,
+                                CitizenLeg::Walking { purpose: WalkPurpose::ToPlace(pid), .. } => pid == target_place,
+                                _ => false,
+                            };
+                            if !already_there {
+                                let Some(p) = self.places.get(target_place) else { continue };
+                                self.begin_trip_to(net, i, target_place, p.kind, p.door.pos);
+                            }
+                            self.behavior.schedule_resumed(cid, time);
+                        }
+                    }
+                }
+            }
+        }
+
+        // A model can suggest a detour or a line only after the simulation's
+        // crossings, dialogue and higher-priority reactions have had their turn.
+        if let Some(mut planner) = self.planner.take() {
+            planner.step(self, net, focus, hour, time);
+            self.planner = Some(planner);
+        }
+
         // 4. Snapshot resident vehicles & unified pedestrian/cart/player obstacles for steering & yielding.
         let other_cars: Vec<(u32, LaneId, f64, P2, f64, f64, f64)> = self
             .citizens
             .iter()
             .filter_map(|c| {
                 let v = c.owned_car.as_ref()?;
-                if v.parked {
+                if !c.materialized || v.parked {
                     return None;
                 }
                 Some((v.vehicle_id, v.lane, v.arc, v.pos, v.heading, v.len, v.speed))
@@ -1506,9 +4027,9 @@ impl LifeSim {
         all_peds.extend_from_slice(extra_peds);
         if let Some(p) = self.player_pos {
             all_peds.push(PedObstacle {
-                id: u32::MAX - 1,
+                id: PLAYER_ACTOR_ID,
                 pos: [p[0], p[2]],
-                vel: [0.0, 0.0],
+                vel: if self.enable_behavior { self.behavior.player_vel_xz() } else { [0.0, 0.0] },
                 radius: 0.42,
                 is_player: true,
             });
@@ -1578,6 +4099,9 @@ impl LifeSim {
         for i in 0..n {
             if self.boarding.values().any(|id| *id == Some(self.citizens[i].id)) {continue;}
             if crate::activities::is_visiting(&self.citizens[i]) {
+                if self.enable_cafe_life && self.pause_for_player(i, time, dt) {
+                    continue;
+                }
                 let c = &mut self.citizens[i];
                 if !c.materialized { continue; }
                 let leg = std::mem::replace(&mut c.leg, CitizenLeg::InsidePortal {
@@ -1629,7 +4153,45 @@ impl LifeSim {
             }
         }
 
+        self.update_future_offsets(net);
+
+        if self.enable_cafe_life && !self.venues.is_empty() {
+            self.sync_interactions(dt);
+        }
+
+        if let Some(f) = &mut self.follow {
+            if let Some(c) = self.citizens.get(f.index).filter(|c| c.id == f.id) {
+                if !c.y.is_finite()
+                    && let Some(elevation) = net.walk_map.as_ref().and_then(|m| m.elevation.as_ref())
+                {
+                    let y = elevation(c.pos);
+                    if y.is_finite() { f.ground_y = y; }
+                }
+            } else {
+                self.follow = None;
+            }
+        }
         social_directives
+    }
+
+    /// The motion matcher needs the same route samples even when the
+    /// resident is navigating a venue without the optional behavior layer.
+    fn update_future_offsets(&mut self, net: &Network) {
+        if !self.enable_behavior && !self.enable_cafe_life {
+            return;
+        }
+        for c in &self.citizens {
+            if !c.materialized || !self.enable_behavior && !self.cafe_active(c.id) {
+                continue;
+            }
+            let sidestep = if self.enable_behavior {
+                self.behavior.cue_for(c.id, [0.; 2]).sidestep_bias
+            } else {
+                0.
+            };
+            let offsets = compute_future_offsets(net, c, sidestep);
+            self.behavior.set_future_offsets(c.id, offsets);
+        }
     }
 
     fn resolve_weather_place(&self, place_id: PlaceId, kind: PlaceKind) -> PlaceId {
@@ -1650,20 +4212,24 @@ impl LifeSim {
         // Cleanly release any interior venue slot/checkout queue before leaving.
         if let CitizenLeg::InVenue { venue_id, slot_id, .. } = self.citizens[idx].leg {
             if let Some(v) = self.venues.get_mut(venue_id) {
-                if let Some(sid) = slot_id {
+                // A seated resident keeps their claim through the standing motion.
+                let rising = self.enable_cafe_life && crate::cafe_life::rise(&mut self.citizens[idx].leg);
+                if let Some(sid) = slot_id && !rising {
                     v.release_slot(sid, cid);
                 }
                 v.leave_checkout(cid);
                 if let Some(c) = &mut v.counter {
-                    c.forget(cid);
+                    self.cafe_decisions.forget_guest(c, cid);
                 }
-                if net.walk_map.is_some() {
+                if net.walk_map.is_some() || self.enable_cafe_life && (v.counter.is_some() || matches!(v.kind, VenueKind::House | VenueKind::Office | VenueKind::Cafe)) {
                     // The schedule changed while shopping. Walk to the door before
                     // planning the outside trip, even when the next stop is urgent.
                     let c = &mut self.citizens[idx];
                     let start = [c.pos[0], v.floor_y, c.pos[1]];
-                    if self.enable_cafe_life && crate::cafe_life::rise(&mut c.leg) {
-                        // up from the chair first
+                    if rising {
+                        if v.counter.is_some() {
+                            self.cafe_decisions.leaving_seat(cid);
+                        }
                     } else if let CitizenLeg::InVenue { stage, nav_path, nav_idx, slot_id, .. } = &mut c.leg {
                         *slot_id = None;
                         *stage = VenueStage::ExitVenue;
@@ -1683,7 +4249,11 @@ impl LifeSim {
         let dist = geom::hypot(dest_pos[0] - cur_pos[0], dest_pos[1] - cur_pos[1]);
 
         // Decide driving vs walking: use owned car if parked nearby (< 200 m) and trip is > 120 m (or explicitly parked).
-        let use_car = if self.enable_vehicles {
+        // A discretionary stop reserves a walking approach and the prior
+        // destination. Ordinary scheduled drives keep their vehicle policy.
+        let optional_stop = self.enable_cafe_life && dest_kind == PlaceKind::Cafe
+            && self.cafe_active(cid) && self.after_exit.contains_key(&cid);
+        let use_car = if self.enable_vehicles && !optional_stop {
             self.citizens[idx].owned_car.as_ref().and_then(|car| {
                 if !car.parked {
                     return None;
@@ -1702,8 +4272,14 @@ impl LifeSim {
 
         // Equip contextual handheld prop when leaving.
         let rain = self.rain_intensity > 0.15;
+        let has_umbrella = !self.enable_behavior || self.behavior.carries_umbrella(cid);
         let prev_prop = self.citizens[idx].held_prop;
-        self.citizens[idx].held_prop = if rain {
+        let bag = self.cafe_bag(&self.citizens[idx]);
+        let bringing_bag = self.enable_cafe_life && dest_kind == PlaceKind::Cafe
+            && matches!(prev_prop, HeldPropKind::Briefcase | HeldPropKind::GroceryBag);
+        self.citizens[idx].held_prop = if bringing_bag || bag.is_some() {
+            prev_prop
+        } else if rain && has_umbrella {
             HeldPropKind::Umbrella
         } else if prev_prop == HeldPropKind::GroceryBag {
             HeldPropKind::GroceryBag
@@ -1726,10 +4302,52 @@ impl LifeSim {
         }
     }
 
+    /// Use the same physical approach for route planning, the last few steps
+    /// and a room that streams in after the trip was planned.
+    fn fitted_entrance(&self, place: PlaceId) -> Option<P2> {
+        let v = self.fitted_cafe(place)?;
+        let mark = if self.interactions.door_leaf(v.id).is_some() { v.entrance_outside } else { v.door_center };
+        Some([mark[0], mark[2]])
+    }
+
+    /// Residents crossing streamed districts must keep a route on the
+    /// sidewalk graph. In a synthetic town with no sidewalks, direct
+    /// motion is still the intended behavior.
+    fn routed_walk(&self, net: &Network, purpose: WalkPurpose) -> bool {
+        self.enable_cafe_life
+            && matches!(purpose, WalkPurpose::ToPlace(_) | WalkPurpose::DetourPoint(_))
+            && net.walk_map.as_ref().is_some_and(|m| m.pavement.is_some() || !net.footways.is_empty())
+    }
+
+    fn replan_walk(&mut self, net: &Network, idx: usize, goal: P2, time: f64) -> Option<FootRoute> {
+        let c = &self.citizens[idx];
+        if self.walk_searches_left == 0 || self.walk_retry_at.get(&c.id).is_some_and(|&next| time < next) {
+            return None;
+        }
+        self.walk_searches_left -= 1;
+        // A missing tile may load later. Bound unsuccessful searches as
+        // well as the number of residents searching on this fixed step.
+        self.walk_retry_at.insert(c.id, time + 2.0);
+        let route = resident_footway_route(net, c.pos, goal, 512)?;
+        if route.total_length_m <= 0.35 && geom::hypot(goal[0] - c.pos[0], goal[1] - c.pos[1]) > 6.0 {
+            return None;
+        }
+        self.walk_stuck_s.remove(&c.id);
+        Some(route)
+    }
+
     fn start_walk_leg(&mut self, net: &Network, idx: usize, goal: P2, purpose: WalkPurpose) {
+        let goal = match purpose {
+            WalkPurpose::ToPlace(id) => self.fitted_entrance(id).unwrap_or(goal),
+            _ => goal,
+        };
         let cur = self.citizens[idx].pos;
-        let cid = self.citizens[idx].id;
-        self.walk_stuck_s.remove(&cid);
+        self.walk_retry_at.remove(&self.citizens[idx].id);
+        if self.routed_walk(net, purpose) {
+            let route = self.replan_walk(net, idx, goal, self.last_time);
+            self.install_walk_leg(idx, goal, purpose, route);
+            return;
+        }
         let start_fw = nearest_footway(net, cur, 48.0);
         let goal_fw = nearest_footway(net, goal, 48.0).or_else(|| {
             // Goal lies outside currently loaded tiles: route along real sidewalks toward the
@@ -1742,6 +4360,11 @@ impl LifeSim {
             (Some(s), Some(g)) => find_footway_route(net, s.footway, s.arc, g.footway, g.arc, DEFAULT_MAX_EXPANSIONS),
             _ => None,
         };
+        self.install_walk_leg(idx, goal, purpose, route);
+    }
+
+    fn install_walk_leg(&mut self, idx: usize, goal: P2, purpose: WalkPurpose, route: Option<FootRoute>) {
+        self.walk_stuck_s.remove(&self.citizens[idx].id);
         let (footway, arc, dir) = match &route {
             Some(r) if !r.steps.is_empty() => (r.steps[0].footway, r.steps[0].enter_arc, r.steps[0].dir),
             _ => (NONE, 0.0, 1),
@@ -1774,7 +4397,56 @@ impl LifeSim {
     ) {
         // Analytical O(1) macro advance when unmaterialized.
         if !self.citizens[idx].materialized {
+            let followed = self.followed_citizen() == Some(self.citizens[idx].id);
             let cit = &mut self.citizens[idx];
+            if let CitizenLeg::Driving { dest_place, dest_stall: Some(stall_id), ref route, .. } = cit.leg
+                && route.is_empty()
+                && let Some(car) = &mut cit.owned_car
+                && let Some(stall) = self.stalls.get(stall_id)
+            {
+                // Only the ledger position interpolates. The last physical
+                // vehicle pose stays on its own road until legal parking.
+                let delta = [stall.pos[0] - cit.pos[0], stall.pos[1] - cit.pos[1]];
+                let distance = delta[0].hypot(delta[1]);
+                let step = (9. * dt).min(distance);
+                if step < distance {
+                    for (axis, value) in cit.pos.iter_mut().enumerate() {
+                        *value += delta[axis] * step / distance;
+                    }
+                    car.travelled += step;
+                } else if self.stalls.occupy(stall_id, cit.id, car.vehicle_id) {
+                    let stall = self.stalls.street_at(net, stall_id).unwrap();
+                    car.pos = stall.pos;
+                    car.heading = stall.heading;
+                    car.travelled += step;
+                    car.current_stall = Some(stall_id);
+                    car.parked = true;
+                    car.braking = false;
+                    car.lane = stall.lane;
+                    car.arc = stall.lane_arc;
+                    self.drive_stall_s.remove(&car.vehicle_id);
+                    self.stats.drive_legs_completed += 1;
+                    if followed {
+                        // A camera that joined the trip can see the normal
+                        // exit and walk from the stall to the building.
+                        cit.materialized = true;
+                        cit.pos = car.pos;
+                        cit.yaw = car.heading;
+                        cit.leg = CitizenLeg::ExitCar { dest_place, stall_id, timer_s: 0., duration_s: 2.4 };
+                    } else {
+                        let place = self.places.get(dest_place);
+                        cit.pos = place.map_or(car.pos, |p| p.door.pos);
+                        cit.leg = CitizenLeg::InsidePortal {
+                            place_id: dest_place,
+                            place_kind: place.map_or(PlaceKind::Home, |p| p.kind),
+                            macro_dest: None,
+                            macro_progress: 0.,
+                        };
+                        self.stats.trips_completed += 1;
+                    }
+                }
+                return;
+            }
             if let CitizenLeg::InsidePortal { place_id, macro_dest, macro_progress, .. } = &mut cit.leg {
                 if let Some(dest) = *macro_dest {
                     let from_p = self.places.get(*place_id).map_or(cit.pos, |p| p.door.pos);
@@ -1797,14 +4469,23 @@ impl LifeSim {
             return;
         }
 
+        if self.enable_cafe_life && self.pause_for_player(idx, time, dt) { return; }
+
         // Materialized citizen stepping.
         let social = self.citizens[idx].last_social;
+        let cid_for_umb = self.citizens[idx].id;
+        let allow_umbrella = (!self.enable_behavior || self.behavior.carries_umbrella(cid_for_umb))
+            && !(self.enable_stories && self.citizens[idx].profile.is_unhoused);
         if self.rain_intensity > 0.15
+            && allow_umbrella
             && matches!(self.citizens[idx].leg, CitizenLeg::Walking { .. })
             && self.citizens[idx].held_prop != HeldPropKind::ShoppingCart
+            && self.cafe_bag(&self.citizens[idx]).is_none()
         {
             self.citizens[idx].held_prop = HeldPropKind::Umbrella;
-        } else if self.rain_intensity <= 0.15 && self.citizens[idx].held_prop == HeldPropKind::Umbrella {
+        } else if (self.rain_intensity <= 0.15 || !allow_umbrella)
+            && self.citizens[idx].held_prop == HeldPropKind::Umbrella
+        {
             self.citizens[idx].held_prop = HeldPropKind::None;
         }
 
@@ -2176,12 +4857,26 @@ impl LifeSim {
             }
             CitizenLeg::EnterBuilding { place_id, place_kind, door_normal, mut timer_s } => {
                 timer_s += dt;
+                let cid = self.citizens[idx].id;
+                let shelter_hold = self.enable_behavior
+                    && self.behavior.is_rain_sheltering(cid)
+                    && self.rain_intensity >= 0.15;
+                if self.enable_cafe_life && !shelter_hold && timer_s >= 0.80 && place_kind != PlaceKind::Cafe {
+                    self.finish_bag_trip(cid);
+                }
                 let cit = &mut self.citizens[idx];
                 cit.speed = 0.0;
-                let face_yaw = (-door_normal[0]).atan2(-door_normal[1]);
+                // Citizens waiting under a rain awning face OUTWARD toward the street/rain rather than into the wall!
+                let face_yaw = if shelter_hold {
+                    door_normal[0].atan2(door_normal[1])
+                } else {
+                    (-door_normal[0]).atan2(-door_normal[1])
+                };
                 let dyaw = normalize_angle(face_yaw - cit.yaw);
                 cit.yaw = normalize_angle(cit.yaw + js_clamp(dyaw, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt));
-                if timer_s >= 0.80 {
+                if shelter_hold {
+                    cit.leg = CitizenLeg::EnterBuilding { place_id, place_kind, door_normal, timer_s };
+                } else if timer_s >= 0.80 {
                     cit.held_prop = if place_kind == PlaceKind::Supermarket {
                         HeldPropKind::GroceryBag
                     } else if place_kind == PlaceKind::Cafe {
@@ -2209,7 +4904,38 @@ impl LifeSim {
                 let dz = thief_pos[1] - cur[1];
                 let d = dx.hypot(dz);
 
-                if confront {
+                let cdir_crime = self
+                    .enable_stories
+                    .then(|| self.last_crime_directives.get(&self.citizens[idx].id).copied())
+                    .flatten();
+                if let Some(cd) = cdir_crime {
+                    if cd.held_prop != HeldPropKind::None {
+                        self.citizens[idx].held_prop = cd.held_prop;
+                    }
+                }
+                let bdir_crime = if self.enable_behavior {
+                    Some(self.behavior.directive_for(self.citizens[idx].id))
+                } else {
+                    None
+                };
+                let effective_confront = if let Some(cd) = cdir_crime {
+                    cd.social_state == SocialState::ConfrontThief
+                } else if let Some(bd) = bdir_crime {
+                    if bd.retreat_from.is_some() {
+                        false
+                    } else {
+                        confront
+                    }
+                } else {
+                    confront
+                };
+                let hold_crime = cdir_crime.is_some_and(|cd| cd.hold_position)
+                    || bdir_crime.is_some_and(|bd| bd.hold_position && bd.retreat_from.is_none());
+
+                if hold_crime {
+                    self.citizens[idx].speed = (self.citizens[idx].speed - 5.5 * dt).max(0.0);
+                    self.citizens[idx].yaw = dx.atan2(dz);
+                } else if effective_confront {
                     let prev_tick = ((timer_s - dt).max(0.0) / 2.2) as u32;
                     let cur_tick = (timer_s / 2.2) as u32;
                     if cur_tick > prev_tick || timer_s <= dt * 1.5 {
@@ -2233,20 +4959,25 @@ impl LifeSim {
                     let flee_spd = (self.citizens[idx].cruise_speed * 1.85).min(4.2);
                     let (fx, fz) = if d > 1e-3 { (-dx / d, -dz / d) } else { (1.0, 0.0) };
                     let desired = [fx * flee_spd, fz * flee_spd];
-                    let (vel, next_pos) = steer_local_avoidance(cur, desired, flee_spd, own_id, dog_id, own_r, all_peds, dt);
-                    let spd = vel[0].hypot(vel[1]);
+                    let (vel, mut next_pos) = steer_local_avoidance(cur, desired, flee_spd, own_id, dog_id, own_r, all_peds, dt);
+                    if self.enable_behavior {
+                        next_pos = clamp_sidewalk_and_walls(net, cur, next_pos, None, Some(thief_pos), None);
+                    }
+                    let spd = geom::hypot(next_pos[0] - cur[0], next_pos[1] - cur[1]) / dt.max(1e-4);
                     self.citizens[idx].pos = next_pos;
                     self.citizens[idx].speed = spd;
                     if spd > 0.08 {
-                        let dyaw = normalize_angle(vel[0].atan2(vel[1]) - self.citizens[idx].yaw);
+                        let move_yaw = (next_pos[0] - cur[0]).atan2(next_pos[1] - cur[1]);
+                        let dyaw = normalize_angle(move_yaw - self.citizens[idx].yaw);
                         self.citizens[idx].yaw = normalize_angle(
                             self.citizens[idx].yaw + js_clamp(dyaw, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
                         );
                     }
+                    let _ = vel;
                     self.citizens[idx].gait += std::f64::consts::PI * crate::pedestrians::cadence_for_speed(spd) * dt;
                 }
 
-                if timer_s >= duration_s {
+                if timer_s >= duration_s && cdir_crime.is_none() {
                     let home = self.citizens[idx].home_place;
                     let home_pos = self.places.get(home).map_or(self.citizens[idx].pos, |p| p.door.pos);
                     self.begin_trip_to(net, idx, home, PlaceKind::Home, home_pos);
@@ -2289,11 +5020,200 @@ impl LifeSim {
         mut kerb_wait: Option<LifeKerbWait>,
         mut crossing_leg: Option<(P2, P2, f64, f64)>,
     ) {
-        // Hold position during F-formation chat, confrontation, or player glare!
-        if social.hold_position {
+        let cid = self.citizens[idx].id;
+        let pos = self.citizens[idx].pos;
+        let entrance = match purpose {
+            WalkPurpose::ToPlace(id) if self.enable_cafe_life
+                && crossing_leg.is_none() && kerb_wait.is_none()
+                && geom::hypot(goal[0] - pos[0], goal[1] - pos[1]) <= 6.0 =>
+            {
+                self.fitted_entrance(id)
+            }
+            _ => None,
+        };
+        // A streamed room can move the destination away from the surveyed
+        // storefront. Replan through the street graph before following a
+        // different approach. The leaf's own two marks share one approach.
+        if let Some(target) = entrance
+            && geom::hypot(target[0] - goal[0], target[1] - goal[1]) > 1.25
+        {
+            self.start_walk_leg(net, idx, target, purpose);
+            return;
+        }
+        let goal = entrance.unwrap_or(goal);
+        let cdir = self
+            .enable_stories
+            .then(|| self.last_crime_directives.get(&cid).copied())
+            .flatten();
+        let sdir = self
+            .enable_stories
+            .then(|| self.last_story_directives.get(&cid).copied())
+            .flatten();
+        let bdir = if self.enable_behavior {
+            self.behavior.directive_for(cid)
+        } else {
+            BehaviorDirective::default()
+        };
+        if self.enable_behavior && self.cafe_bag(&self.citizens[idx]).is_none() {
+            if let Some(prop) = bdir.held_prop_override {
+                self.citizens[idx].held_prop = prop;
+            } else if self.citizens[idx].held_prop == HeldPropKind::Phone {
+                self.citizens[idx].held_prop = HeldPropKind::None;
+            }
+        }
+
+        // Priority 1 (`--npc-stories`): Active `CrimeDirective` overrides walking movement & pose (never mid-crosswalk).
+        if let Some(cd) = cdir {
+            if cd.held_prop != HeldPropKind::None {
+                self.citizens[idx].held_prop = cd.held_prop;
+            }
+            if crossing_leg.is_none() {
+                let cur = self.citizens[idx].pos;
+                let face_yaw = (cd.face_pos[0] - cur[0]).atan2(cd.face_pos[1] - cur[1]);
+                if cd.hold_position || cd.target_pos.is_none() || cd.speed_scale <= 0.05 {
+                    self.citizens[idx].speed = (self.citizens[idx].speed - 6.0 * dt).max(0.0);
+                    if face_yaw.is_finite() {
+                        let diff = normalize_angle(face_yaw - self.citizens[idx].yaw);
+                        self.citizens[idx].yaw = normalize_angle(
+                            self.citizens[idx].yaw
+                                + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
+                        );
+                    }
+                    self.citizens[idx].leg = CitizenLeg::Walking {
+                        goal, purpose, route, step_idx, footway, arc, dir, kerb_wait, crossing_leg,
+                    };
+                    return;
+                }
+                if let Some(tpos) = cd.target_pos {
+                    let dx = tpos[0] - cur[0];
+                    let dz = tpos[1] - cur[1];
+                    let d = dx.hypot(dz);
+                    if d > 0.28 {
+                        let spd = (self.citizens[idx].cruise_speed * f64::from(cd.speed_scale)).clamp(0.45, 4.4);
+                        let own_id = self.citizens[idx].walker_id;
+                        let dog_id = self.citizens[idx].dog.as_ref().map(|dg| dg.walker_id);
+                        let own_r = if self.citizens[idx].profile.age_group == AgeGroup::Child { 0.30 } else { 0.36 };
+                        let stuck_s = self.walk_stuck_s.get(&cid).copied().unwrap_or(0.0);
+                        let desired = [dx / d * spd, dz / d * spd];
+                        let (_, mut next_pos) = steer_local_avoidance_squeeze(
+                            cur, desired, spd, own_id, dog_id, own_r, all_peds, stuck_s, dt,
+                        );
+                        if let Some(map) = &net.walk_map {
+                            next_pos = map.constrain(cur, next_pos, spd * dt);
+                        }
+                        let actual_spd = geom::hypot(next_pos[0] - cur[0], next_pos[1] - cur[1]) / dt.max(1e-4);
+                        self.citizens[idx].pos = next_pos;
+                        self.citizens[idx].speed = actual_spd;
+                        let move_yaw = if actual_spd > 0.08 {
+                            (next_pos[0] - cur[0]).atan2(next_pos[1] - cur[1])
+                        } else {
+                            face_yaw
+                        };
+                        if move_yaw.is_finite() {
+                            let diff = normalize_angle(move_yaw - self.citizens[idx].yaw);
+                            self.citizens[idx].yaw = normalize_angle(
+                                self.citizens[idx].yaw
+                                    + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
+                            );
+                        }
+                        self.citizens[idx].gait +=
+                            std::f64::consts::PI * crate::pedestrians::cadence_for_speed(actual_spd) * dt;
+                    } else {
+                        self.citizens[idx].speed = (self.citizens[idx].speed - 6.0 * dt).max(0.0);
+                        if face_yaw.is_finite() {
+                            let diff = normalize_angle(face_yaw - self.citizens[idx].yaw);
+                            self.citizens[idx].yaw = normalize_angle(
+                                self.citizens[idx].yaw
+                                    + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
+                            );
+                        }
+                    }
+                    self.citizens[idx].leg = CitizenLeg::Walking {
+                        goal, purpose, route, step_idx, footway, arc, dir, kerb_wait, crossing_leg,
+                    };
+                    return;
+                }
+            }
+        }
+
+        // Priority 2 (`--npc-stories`): Active `StoryDirective` (hangouts, unhoused shelter, busker, NPC brawl).
+        if let Some(sd) = sdir {
+            match sd.pose_hint {
+                StoryPoseHint::Dial911 | StoryPoseHint::FilmPhone => {
+                    self.citizens[idx].held_prop = HeldPropKind::Phone;
+                }
+                StoryPoseHint::CartPush => {
+                    self.citizens[idx].held_prop = HeldPropKind::ShoppingCart;
+                }
+                StoryPoseHint::CoffeeSip => {
+                    self.citizens[idx].held_prop = HeldPropKind::CoffeeCup;
+                }
+                _ => {}
+            }
+            if crossing_leg.is_none() {
+                let cur = self.citizens[idx].pos;
+                let dx = sd.target_pos[0] - cur[0];
+                let dz = sd.target_pos[1] - cur[1];
+                let d = dx.hypot(dz);
+                let face_yaw = (sd.face_pos[0] - cur[0]).atan2(sd.face_pos[1] - cur[1]);
+                if (sd.hold_position && d <= 0.85) || sd.speed_scale <= 0.05 || d <= 0.25 {
+                    self.citizens[idx].speed = (self.citizens[idx].speed - 5.5 * dt).max(0.0);
+                    if face_yaw.is_finite() {
+                        let diff = normalize_angle(face_yaw - self.citizens[idx].yaw);
+                        self.citizens[idx].yaw = normalize_angle(
+                            self.citizens[idx].yaw
+                                + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
+                        );
+                    }
+                } else {
+                    let spd = (self.citizens[idx].cruise_speed * f64::from(sd.speed_scale).max(0.75))
+                        .clamp(0.45, 4.3);
+                    let own_id = self.citizens[idx].walker_id;
+                    let dog_id = self.citizens[idx].dog.as_ref().map(|dg| dg.walker_id);
+                    let own_r = if self.citizens[idx].profile.age_group == AgeGroup::Child { 0.30 } else { 0.36 };
+                    let stuck_s = self.walk_stuck_s.get(&cid).copied().unwrap_or(0.0);
+                    let desired = [dx / d * spd, dz / d * spd];
+                    let (_, mut next_pos) = steer_local_avoidance_squeeze(
+                        cur, desired, spd, own_id, dog_id, own_r, all_peds, stuck_s, dt,
+                    );
+                    if let Some(map) = &net.walk_map {
+                        next_pos = map.constrain(cur, next_pos, spd * dt);
+                    }
+                    let actual_spd = geom::hypot(next_pos[0] - cur[0], next_pos[1] - cur[1]) / dt.max(1e-4);
+                    self.citizens[idx].pos = next_pos;
+                    self.citizens[idx].speed = actual_spd;
+                    if actual_spd > 0.08 {
+                        let move_yaw = (next_pos[0] - cur[0]).atan2(next_pos[1] - cur[1]);
+                        let diff = normalize_angle(move_yaw - self.citizens[idx].yaw);
+                        self.citizens[idx].yaw = normalize_angle(
+                            self.citizens[idx].yaw
+                                + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
+                        );
+                    }
+                    self.citizens[idx].gait +=
+                        std::f64::consts::PI * crate::pedestrians::cadence_for_speed(actual_spd) * dt;
+                }
+                self.citizens[idx].leg = CitizenLeg::Walking {
+                    goal, purpose, route, step_idx, footway, arc, dir, kerb_wait, crossing_leg,
+                };
+                return;
+            }
+        }
+
+        // Hold position during F-formation chat, confrontation, player glare, or behavior pause (never mid-crosswalk).
+        if social.hold_position && (!self.enable_cafe_life || crossing_leg.is_none())
+            || self.enable_behavior && bdir.hold_position && crossing_leg.is_none()
+        {
             self.citizens[idx].speed = (self.citizens[idx].speed - 5.5 * dt).max(0.0);
-            if social.desired_yaw.is_finite() {
-                let diff = normalize_angle(social.desired_yaw - self.citizens[idx].yaw);
+            let target_yaw = if social.hold_position && social.desired_yaw.is_finite() {
+                social.desired_yaw
+            } else if self.enable_behavior && bdir.desired_yaw.is_finite() {
+                bdir.desired_yaw
+            } else {
+                f64::NAN
+            };
+            if target_yaw.is_finite() {
+                let diff = normalize_angle(target_yaw - self.citizens[idx].yaw);
                 self.citizens[idx].yaw = normalize_angle(
                     self.citizens[idx].yaw + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
                 );
@@ -2312,8 +5232,12 @@ impl LifeSim {
             return;
         }
 
-        let walk_speed = self.citizens[idx].cruise_speed * social.speed_scale;
-        let cid = self.citizens[idx].id;
+        let walk_speed = if self.enable_behavior {
+            (self.citizens[idx].cruise_speed * social.speed_scale * bdir.speed_scale).clamp(0.45, 4.2)
+        } else {
+            self.citizens[idx].cruise_speed * social.speed_scale
+        };
+        let behavior_lat_shift = if self.enable_behavior { bdir.lateral_shift_m } else { 0.0 };
         let own_id = self.citizens[idx].walker_id;
         let dog_id = self.citizens[idx].dog.as_ref().map(|d| d.walker_id);
         let own_r = if self.citizens[idx].profile.age_group == AgeGroup::Child { 0.30 } else { 0.36 };
@@ -2382,6 +5306,14 @@ impl LifeSim {
             let cur = self.citizens[idx].pos;
             let look_t = ((prog + 1.6) / total.max(1e-3)).clamp(0.0, 1.0);
             let target = [from[0] + (to[0] - from[0]) * look_t, from[1] + (to[1] - from[1]) * look_t];
+            let abort_for_retreat = self.enable_behavior
+                && bdir.retreat_from.is_some_and(|tp| {
+                    geom::hypot(target[0] - tp[0], target[1] - tp[1]) + 0.05
+                        < geom::hypot(cur[0] - tp[0], cur[1] - tp[1])
+                });
+            if abort_for_retreat {
+                crossing_leg = None;
+            } else {
             let tdx = target[0] - cur[0];
             let tdz = target[1] - cur[1];
             let td = tdx.hypot(tdz).max(1e-4);
@@ -2419,11 +5351,19 @@ impl LifeSim {
                 };
                 return;
             }
+            }
         }
 
         // 3. Follow A* `FootRoute` steps along sidewalks with predictive anti-overlap steering.
         let mut arrived = false;
         let mut route = route;
+        let routed = self.routed_walk(net, purpose);
+        if routed && bdir.retreat_from.is_none()
+            && self.walk_stuck_s.get(&cid).is_some_and(|&s| s >= 2.0)
+            && geom::hypot(goal[0] - pos[0], goal[1] - pos[1]) > 6.0
+        {
+            route = None;
+        }
         if let Some(ref r) = route {
             if let Some(step) = r.steps.get(step_idx) {
                 footway = step.footway;
@@ -2439,6 +5379,49 @@ impl LifeSim {
                         tx += -dz * shift;
                         tz += dx * shift;
                     }
+                    if self.enable_behavior {
+                        let (wdir_x, wdir_z) = footway_wall_dir(fw);
+                        let curb_x = -wdir_x;
+                        let curb_z = -wdir_z;
+                        // Strictly threat-away retreat when escaping an incident/threat (never march inward!).
+                        if let Some(tp) = bdir.retreat_from {
+                            let away_x = cur[0] - tp[0];
+                            let away_z = cur[1] - tp[1];
+                            let fwd_x = dx * f64::from(dir);
+                            let fwd_z = dz * f64::from(dir);
+                            let away_along = away_x * fwd_x + away_z * fwd_z;
+                            let curb_away = away_x * curb_x + away_z * curb_z;
+                            let curb_nudge = if curb_away >= 0.0 { 0.55 } else { 0.0 };
+                            if away_along < 0.0 {
+                                tx = cur[0] - fwd_x * 2.5 + curb_x * curb_nudge;
+                                tz = cur[1] - fwd_z * 2.5 + curb_z * curb_nudge;
+                            } else {
+                                tx = cur[0] + fwd_x * 2.5 + curb_x * curb_nudge;
+                                tz = cur[1] + fwd_z * 2.5 + curb_z * curb_nudge;
+                            }
+                        } else if behavior_lat_shift.abs() > 1e-4 {
+                            let (fs, fc) = self.citizens[idx].yaw.sin_cos();
+                            let mut shift_mag = behavior_lat_shift.clamp(-1.45, 1.45);
+                            // For WarySidestep passing a stopped/close actor, widen pass-around to >= 1.35 m.
+                            if bdir.reaction == NpcReactionKind::WarySidestep {
+                                if let Some(tp) = bdir.threat_pos {
+                                    if geom::hypot(tp[0] - cur[0], tp[1] - cur[1]) < 4.2 {
+                                        shift_mag = shift_mag.signum() * shift_mag.abs().max(1.38);
+                                    }
+                                }
+                            }
+                            let mut sx = -fc * shift_mag;
+                            let mut sz = fs * shift_mag;
+                            // Never shift into the building wall behind the sidewalk; redirect toward curb!
+                            let into_wall = sx * wdir_x + sz * wdir_z;
+                            if into_wall > 0.25 {
+                                sx = curb_x * shift_mag.abs().min(1.35);
+                                sz = curb_z * shift_mag.abs().min(1.35);
+                            }
+                            tx += sx;
+                            tz += sz;
+                        }
+                    }
                     if let Some(map) = &net.walk_map {
                         [tx,tz] = map.steer(cur, [tx,tz]);
                     }
@@ -2449,42 +5432,91 @@ impl LifeSim {
                     let (vel, mut next_pos) = steer_local_avoidance_squeeze(
                         cur, desired, walk_speed, own_id, dog_id, own_r, all_peds, stuck_s, dt,
                     );
+                    if self.enable_behavior {
+                        next_pos = clamp_sidewalk_and_walls(net, cur, next_pos, Some(footway), bdir.retreat_from, None);
+                    }
 
                     // Project motion along footway so `arc` progresses smoothly while capping sidewalk lateral offset.
                     let (rx, rz, fdx, fdz, _) = geom::at_arc(&fw.pts, &fw.cum, clamp_arc(arc, fw.length));
                     let fwd_x = fdx * f64::from(dir);
                     let fwd_z = fdz * f64::from(dir);
                     let delta_along = (next_pos[0] - rx) * fwd_x + (next_pos[1] - rz) * fwd_z;
-                    let adv = if delta_along > 0.0 {
+                    let provisional = if delta_along > 0.0 {
                         delta_along.min(rem.max(0.0))
                     } else {
                         ((vel[0] * fwd_x + vel[1] * fwd_z).max(0.0) * dt).min(rem.max(0.0))
                     };
-                    arc += f64::from(dir) * adv;
+                    let estimate = arc + f64::from(dir) * provisional;
 
-                    let next_stuck = if adv < 0.15 * walk_speed * dt && rem > 0.35 {
+                    let next_stuck = if provisional < 0.15 * walk_speed * dt && rem > 0.35 {
                         (stuck_s + dt).min(10.0)
                     } else {
                         (stuck_s - 2.0 * dt).max(0.0)
                     };
-                    self.walk_stuck_s.insert(cid, next_stuck);
 
-                    let (cx, cz, cdx, cdz, _) = geom::at_arc(&fw.pts, &fw.cum, clamp_arc(arc, fw.length));
+
+                    let (cx, cz, cdx, cdz, _) = geom::at_arc(&fw.pts, &fw.cum, clamp_arc(estimate, fw.length));
                     let lat_x = -cdz;
                     let lat_z = cdx;
                     let lat_off = (next_pos[0] - cx) * lat_x + (next_pos[1] - cz) * lat_z;
                     let lat_lim = if next_stuck > 1.5 { 1.80 } else { 1.35 };
                     let clamped_lat = lat_off.clamp(-lat_lim, lat_lim);
                     if (lat_off - clamped_lat).abs() > 1e-4 {
-                        // Gently steer back toward sidewalk corridor without snapping from doorways!
+                        // Gently steer back toward sidewalk corridor without snapping from doorways,
+                        // and NEVER pull an actively avoiding/fleeing citizen closer to their threat!
                         let pull = js_clamp(clamped_lat - lat_off, -walk_speed * dt, walk_speed * dt);
-                        next_pos[0] += lat_x * pull;
-                        next_pos[1] += lat_z * pull;
+                        let cand = [next_pos[0] + lat_x * pull, next_pos[1] + lat_z * pull];
+                        let pulls_closer = self.enable_behavior
+                            && bdir.retreat_from.is_some_and(|tp| {
+                                geom::hypot(cand[0] - tp[0], cand[1] - tp[1]) + 1e-4
+                                    < geom::hypot(cur[0] - tp[0], cur[1] - tp[1])
+                            });
+                        if !pulls_closer {
+                            next_pos = cand;
+                        }
+                    }
+                    if self.enable_behavior {
+                        if let Some(tp) = bdir.retreat_from {
+                            let d_cur = geom::hypot(cur[0] - tp[0], cur[1] - tp[1]);
+                            let d_next = geom::hypot(next_pos[0] - tp[0], next_pos[1] - tp[1]);
+                            if d_next < d_cur {
+                                // Project strictly onto the threat-away tangent/outward step so avoid/flee
+                                // citizens NEVER step inward toward an active incident!
+                                let step = geom::hypot(next_pos[0] - cur[0], next_pos[1] - cur[1]).min(walk_speed * dt);
+                                if d_cur > 1e-4 && step > 1e-5 {
+                                    let ax = (cur[0] - tp[0]) / d_cur;
+                                    let az = (cur[1] - tp[1]) / d_cur;
+                                    let out = [cur[0] + ax * step, cur[1] + az * step];
+                                    next_pos = if !net.has_occluders() || !net.occluded_2d(cur, out) {
+                                        out
+                                    } else {
+                                        cur
+                                    };
+                                } else {
+                                    next_pos = cur;
+                                }
+                            }
+                        }
                     }
 
                     if let Some(map) = &net.walk_map {
                         next_pos = map.constrain(cur,next_pos,walk_speed * dt);
                     }
+                    // Never consume a crossing or a corner on the strength
+                    // of a steering request that a wall subsequently rejected.
+                    let adv = if routed {
+                        let moved = (next_pos[0] - cur[0]) * fwd_x + (next_pos[1] - cur[1]) * fwd_z;
+                        moved.clamp(0.0, rem.max(0.0))
+                    } else {
+                        provisional
+                    };
+                    arc += f64::from(dir) * adv;
+                    let next_stuck = if adv < 0.15 * walk_speed * dt && rem > 0.35 {
+                        (stuck_s + dt).min(10.0)
+                    } else {
+                        (stuck_s - 2.0 * dt).max(0.0)
+                    };
+                    self.walk_stuck_s.insert(cid, next_stuck);
                     let actual_spd = geom::hypot(next_pos[0] - cur[0], next_pos[1] - cur[1]) / dt.max(1e-4);
                     let prev_spd = self.citizens[idx].speed;
                     let max_dv = if actual_spd > prev_spd { 3.5 * dt } else { 6.0 * dt };
@@ -2524,7 +5556,11 @@ impl LifeSim {
                     step_idx = r.steps.len();
                 }
             }
-            if step_idx >= r.steps.len() {
+            if step_idx >= r.steps.len() && routed {
+                // Drop an exhausted route once. An absent tile must not
+                // turn the same A* search into a per-step expense.
+                route = None;
+            } else if step_idx >= r.steps.len() {
                 // If we finished a boundary-clamped route and new tiles have streamed closer to `goal`, re-route along sidewalks.
                 let cur = self.citizens[idx].pos;
                 let d_goal = geom::hypot(goal[0] - cur[0], goal[1] - cur[1]);
@@ -2550,15 +5586,45 @@ impl LifeSim {
                     }
                 }
                 if !rerouted {
-                    arrived = self.advance_direct_walk(net, idx, goal, purpose, walk_speed, all_peds, dt);
+                    arrived = self.advance_direct_walk(net, idx, goal, purpose, entrance, walk_speed, bdir, all_peds, dt);
                 }
             }
-        } else {
-            arrived = self.advance_direct_walk(net, idx, goal, purpose, walk_speed, all_peds, dt);
+        } else if !routed {
+            arrived = self.advance_direct_walk(net, idx, goal, purpose, entrance, walk_speed, bdir, all_peds, dt);
         }
 
+        if routed && route.is_none() {
+            let cur = self.citizens[idx].pos;
+            let remaining = geom::hypot(goal[0] - cur[0], goal[1] - cur[1]);
+            if remaining <= 0.30 || remaining <= 6.0 && step_idx > 0 {
+                arrived = self.advance_direct_walk(net, idx, goal, purpose, entrance, walk_speed, bdir, all_peds, dt);
+            } else {
+                route = self.replan_walk(net, idx, goal, time);
+                step_idx = 0;
+                self.citizens[idx].speed = 0.0;
+                if let Some(step) = route.as_ref().and_then(|r| r.steps.first()) {
+                    footway = step.footway;
+                    arc = step.enter_arc;
+                    dir = step.dir;
+                } else {
+                    footway = NONE;
+                    arc = 0.0;
+                    *self.walk_stuck_s.entry(cid).or_default() += dt;
+                }
+            }
+        }
+
+        // Both a missing route and a blocked final approach can keep a
+        // visitor outside. Never abandon a crossing or a worker's shift.
+        if !arrived && self.enable_cafe_life && route.is_none()
+            && let Some(&elapsed) = self.walk_stuck_s.get(&cid)
+            && elapsed > 10.0 && self.abandon_blocked_approach(net, idx, elapsed)
+        {
+            return;
+        }
         if arrived {
             self.walk_stuck_s.remove(&cid);
+            self.walk_retry_at.remove(&cid);
             self.finish_walk_leg(net, idx, purpose);
         } else {
             self.citizens[idx].leg = CitizenLeg::Walking {
@@ -2567,13 +5633,16 @@ impl LifeSim {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn advance_direct_walk(
         &mut self,
         net: &Network,
         idx: usize,
         goal: P2,
         purpose: WalkPurpose,
+        entrance: Option<P2>,
         walk_speed: f64,
+        bdir: BehaviorDirective,
         all_peds: &[PedObstacle],
         dt: f64,
     ) -> bool {
@@ -2591,11 +5660,19 @@ impl LifeSim {
                 && dog_id != Some(p.id)
                 && geom::hypot(p.pos[0] - goal[0], p.pos[1] - goal[1]) < 0.85
         });
+        // The sidewalk route has ended. A fitted entrance can lie beyond the
+        // ordinary lateral band. Only allow the short, clear final approach
+        // to that exact doorway, never a general exemption for walking indoors.
+        let clear = entrance.is_none_or(|p| {
+            !net.occluded_2d(cur, p) && net.walk_map.as_ref().is_none_or(|map| map.clear(cur, p))
+        });
         let blocked_arrive_r = match purpose {
             WalkPurpose::ToCar { .. } => 0.88,
-            WalkPurpose::ToPlace(_) | WalkPurpose::Stroll => 1.25,
+            WalkPurpose::ToPlace(_) | WalkPurpose::Stroll | WalkPurpose::DetourPoint(_) => 1.25,
         };
-        if d <= step.max(0.30) || (d <= blocked_arrive_r && (goal_occupied || stuck_s >= 1.2)) {
+        if clear && !(self.enable_behavior && bdir.retreat_from.is_some())
+            && (d <= step.max(0.30) || (d <= blocked_arrive_r && (goal_occupied || stuck_s >= 1.2)))
+        {
             if !goal_occupied && (net.walk_map.is_none() || d <= step) {
                 self.citizens[idx].pos = goal;
             }
@@ -2604,18 +5681,81 @@ impl LifeSim {
             return true;
         }
         let own_r = if self.citizens[idx].profile.age_group == AgeGroup::Child { 0.30 } else { 0.36 };
-        let aim = net.walk_map.as_ref().map_or(goal, |map| map.steer(cur, goal));
+        let mut aim = net.walk_map.as_ref().map_or(goal, |map| map.steer(cur, goal));
+        if self.enable_behavior {
+            let near_fw = nearest_footway(net, cur, 6.0);
+            if let Some(tp) = bdir.retreat_from {
+                // Strictly move AWAY from active threat along walkable corridor or open radial direction!
+                let away_x = cur[0] - tp[0];
+                let away_z = cur[1] - tp[1];
+                let ad = away_x.hypot(away_z);
+                let (ux, uz) = if ad > 1e-4 {
+                    (away_x / ad, away_z / ad)
+                } else {
+                    let (fs, fc) = self.citizens[idx].yaw.sin_cos();
+                    (-fs, -fc)
+                };
+                if let Some(fp) = near_fw {
+                    let fw = &net.footways[fp.footway as usize];
+                    let (_, _, tdx, tdz, _) = geom::at_arc(&fw.pts, &fw.cum, clamp_arc(fp.arc, fw.length));
+                    let (wdir_x, wdir_z) = footway_wall_dir(fw);
+                    let along = if ux * tdx + uz * tdz >= 0.0 { 1.0 } else { -1.0 };
+                    let curb_away = ux * (-wdir_x) + uz * (-wdir_z);
+                    let curb_nudge = if curb_away >= 0.0 { 0.55 } else { 0.0 };
+                    aim = [
+                        cur[0] + tdx * along * 4.0 - wdir_x * curb_nudge,
+                        cur[1] + tdz * along * 4.0 - wdir_z * curb_nudge,
+                    ];
+                } else {
+                    aim = [cur[0] + ux * 4.0, cur[1] + uz * 4.0];
+                }
+            } else if bdir.lateral_shift_m.abs() > 1e-4 && d > 1.2 {
+                let (fs, fc) = self.citizens[idx].yaw.sin_cos();
+                let mut shift_mag = bdir.lateral_shift_m.clamp(-1.45, 1.45);
+                if bdir.reaction == NpcReactionKind::WarySidestep {
+                    if let Some(tp) = bdir.threat_pos {
+                        if geom::hypot(tp[0] - cur[0], tp[1] - cur[1]) < 4.2 {
+                            shift_mag = shift_mag.signum() * shift_mag.abs().max(1.38);
+                        }
+                    }
+                }
+                let mut sx = -fc * shift_mag;
+                let mut sz = fs * shift_mag;
+                if let Some(fp) = near_fw {
+                    let fw = &net.footways[fp.footway as usize];
+                    let (wdir_x, wdir_z) = footway_wall_dir(fw);
+                    if sx * wdir_x + sz * wdir_z > 0.25 {
+                        sx = -wdir_x * shift_mag.abs().min(1.35);
+                        sz = -wdir_z * shift_mag.abs().min(1.35);
+                    }
+                }
+                aim[0] += sx;
+                aim[1] += sz;
+            }
+        }
         let len = (aim[0]-cur[0]).hypot(aim[1]-cur[1]).max(1e-6);
         let desired = [(aim[0]-cur[0]) / len * walk_speed, (aim[1]-cur[1]) / len * walk_speed];
         let (_, mut next_pos) =
             steer_local_avoidance_squeeze(cur, desired, walk_speed, own_id, dog_id, own_r, all_peds, stuck_s, dt);
+        if self.enable_behavior {
+            let approach = entrance.filter(|_| clear && bdir.retreat_from.is_none());
+            next_pos = clamp_sidewalk_and_walls(net, cur, next_pos, None, bdir.retreat_from, approach);
+        }
         if let Some(map) = &net.walk_map {
             next_pos = map.constrain(cur, next_pos, step);
+            if entrance.is_some() && bdir.retreat_from.is_none()
+                && (map.blocked.as_ref().is_some_and(|blocked| blocked(next_pos))
+                    || map.pavement.as_ref().is_some_and(|paved| !paved(next_pos)))
+            {
+                next_pos = cur;
+            }
         }
         let new_d = geom::hypot(goal[0] - next_pos[0], goal[1] - next_pos[1]);
         let progress = d - new_d;
         let next_stuck = if progress < 0.15 * walk_speed * dt {
-            (stuck_s + dt).min(10.0)
+            // The usual steering cap is shorter than a visitor's patience.
+            // Keep the actual delay at a fitted door for the trip decision.
+            if entrance.is_some() { stuck_s + dt } else { (stuck_s + dt).min(10.0) }
         } else {
             (stuck_s - 2.0 * dt).max(0.0)
         };
@@ -2639,11 +5779,38 @@ impl LifeSim {
 
     fn finish_walk_leg(&mut self, net: &Network, idx: usize, purpose: WalkPurpose) {
         let cid = self.citizens[idx].id;
+        if self.enable_stories && self.citizens[idx].profile.is_unhoused {
+            // Unhoused street residents remain outdoors near plazas/storefronts/awnings
+            // instead of disappearing into a private residential `InsidePortal`.
+            let stay_pos = self.citizens[idx].pos;
+            self.citizens[idx].speed = 0.0;
+            self.citizens[idx].leg = CitizenLeg::Walking {
+                goal: stay_pos,
+                purpose: WalkPurpose::Stroll,
+                route: None,
+                step_idx: 0,
+                footway: NONE,
+                arc: 0.0,
+                dir: 1,
+                kerb_wait: None,
+                crossing_leg: None,
+            };
+            return;
+        }
         match purpose {
             WalkPurpose::ToCar { stall_id, dest_place } => {
                 self.citizens[idx].leg = CitizenLeg::UnlockCar { stall_id, dest_place, timer_s: 0.0 };
             }
             WalkPurpose::ToPlace(place_id) => {
+                // The interior may have streamed in after the route was planned.
+                // Finish the approach to the real threshold before entering it.
+                if let Some(goal) = self.fitted_entrance(place_id) {
+                    let pos = self.citizens[idx].pos;
+                    if geom::hypot(goal[0] - pos[0], goal[1] - pos[1]) > 1.25 {
+                        self.start_walk_leg(net, idx, goal, purpose);
+                        return;
+                    }
+                }
                 self.stats.trips_completed += 1;
                 let place = self.places.get(place_id).cloned();
                 let place_kind = place.as_ref().map_or(PlaceKind::Home, |p| p.kind);
@@ -2652,6 +5819,9 @@ impl LifeSim {
                 let venue_id = place
                     .as_ref()
                     .and_then(|p| self.venues.by_building(&p.building_id))
+                    .filter(|&vid| !self.enable_cafe_life
+                        || self.venues.get(vid).is_some_and(|v| v.counter.is_none())
+                        || self.fitted_cafe(place_id).is_some())
                     .or_else(|| {
                         if net.walk_map.is_none() && place_kind == PlaceKind::Supermarket && self.enable_supermarket {
                             self.venues.find_by_kind(VenueKind::Supermarket)
@@ -2673,7 +5843,13 @@ impl LifeSim {
                         VenueKind::Cafe if self.venues.get(vid).is_some_and(|v| v.counter.is_some()) => VenueStage::CafeEnter,
                         VenueKind::Cafe | VenueKind::Office => VenueStage::LeisureSeat,
                     };
+                    if stage == VenueStage::CafeEnter && self.enable_cafe_life {
+                        self.arrive_at_cafe(idx, vid);
+                    }
                     let shelves = 2 + (Key::new().int(self.seed as u64).str("-sh-").int(cid as u64).draw() * 2.0) as u8;
+                    if self.enable_cafe_life && stage != VenueStage::CafeEnter {
+                        self.finish_bag_trip(cid);
+                    }
                     self.citizens[idx].held_prop = HeldPropKind::None;
                     self.citizens[idx].leg = CitizenLeg::InVenue {
                         venue_id: vid,
@@ -2708,6 +5884,13 @@ impl LifeSim {
                     timer_s: 0.0,
                 };
             }
+            WalkPurpose::DetourPoint(resume_place) => {
+                let dest_pos = self
+                    .places
+                    .get(resume_place)
+                    .map_or(self.citizens[idx].pos, |p| p.door.pos);
+                self.start_walk_leg(net, idx, dest_pos, WalkPurpose::ToPlace(resume_place));
+            }
         }
     }
 
@@ -2725,15 +5908,16 @@ impl LifeSim {
             .and_then(|sid| self.stalls.get(sid).map(|s| s.pos))
             .unwrap_or(dest_pos);
 
-        let start_lane = if car.lane != NONE && net.lanes.get(car.lane as usize).is_some_and(|l| l.alive) {
-            Some((car.lane, car.arc))
-        } else {
-            nearest_lane(net, car.pos, 32.0, car.len, car.wid).map(|lp| (lp.lane, lp.arc))
-        };
+        // A parked car may have slept through several graph replacements.
+        // Its stall owns the current street projection, not the archived car.
+        let start_lane = self.stalls.street_at(net, stall_id)
+            .filter(|s| s.lane != NONE)
+            .map(|s| (s.lane, s.lane_arc))
+            .or_else(|| nearest_lane(net, car.pos, 32.0, car.len, car.wid).map(|lp| (lp.lane, lp.arc)));
         let end_lane = dest_stall
             .and_then(|sid| {
-                let s = self.stalls.get(sid)?;
-                (s.lane != NONE && net.lanes.get(s.lane as usize).is_some_and(|l| l.alive)).then_some((s.lane, s.lane_arc))
+                let s = self.stalls.street_at(net, sid)?;
+                (s.lane != NONE).then_some((s.lane, s.lane_arc))
             })
             .or_else(|| nearest_lane(net, goal_pt, 40.0, car.len, car.wid).map(|lp| (lp.lane, lp.arc)));
 
@@ -2812,6 +5996,18 @@ impl LifeSim {
             self.start_walk_leg(net, idx, dest_pos, WalkPurpose::ToPlace(dest_place));
             return;
         }
+        if route.is_empty() {
+            // A missing route is not an arrival. Keep the reserved stall
+            // and the vehicle while waiting for a matching road to return.
+            let c = &mut self.citizens[idx];
+            c.speed = 0.;
+            if let Some(car) = &mut c.owned_car {
+                car.speed = 0.;
+                car.braking = true;
+            }
+            c.leg = CitizenLeg::Driving { dest_place, dest_stall, route, step_idx };
+            return;
+        }
         let Some(step) = route.steps.get(step_idx) else {
             self.finish_driving_leg(idx, dest_place, dest_stall);
             return;
@@ -2821,6 +6017,21 @@ impl LifeSim {
             self.finish_driving_leg(idx, dest_place, dest_stall);
             return;
         };
+        let cid_drv = self.citizens[idx].id;
+        let evade_boost = self
+            .enable_stories
+            .then(|| {
+                let vid = self.citizens[idx].owned_car.as_ref()?.vehicle_id;
+                self.carjack_evade_boosts.get(&vid).copied()
+            })
+            .flatten();
+        let carjack_hold = self.enable_stories
+            && evade_boost.is_none()
+            && self
+                .last_crime_directives
+                .get(&cid_drv)
+                .is_some_and(|d| d.crime_kind == CrimeKind::Carjacking && d.hold_position);
+
         let cit = &mut self.citizens[idx];
         let Some(car) = cit.owned_car.as_mut() else {
             self.finish_driving_leg(idx, dest_place, dest_stall);
@@ -2832,9 +6043,16 @@ impl LifeSim {
         let target_end_arc = if is_final { clamp_arc(route.goal_arc, lane.length) } else { lane.length.max(0.0) };
         let remaining = (target_end_arc - car.arc).max(0.0);
 
-        // Speed envelope: posted/class limit modulated by calm/angry driving style.
+        // Speed envelope: posted/class limit modulated by calm/angry driving style or carjacking panic evade.
         let angry_boost = 1.0 + 0.14 * anger;
         let mut target_speed = (lane.max_speed * angry_boost).min(AUTONOMOUS_TRAFFIC_CEILING_MPS * 1.15);
+        if carjack_hold {
+            target_speed = 0.0;
+        } else if let Some((evade_spd, rem_s, _)) = evade_boost {
+            if rem_s > 0.0 {
+                target_speed = target_speed.max(f64::from(evade_spd));
+            }
+        }
 
         // 1. CA MUTCD signal & stop-sign compliance (ZERO red-light entries!).
         let nose = car.len * 0.5;
@@ -2888,8 +6106,8 @@ impl LifeSim {
             }
         }
 
-        // Slow smoothly approaching destination stall.
-        if is_final && remaining < 20.0 {
+        // Slow smoothly approaching destination stall (unless actively flooring away from a carjacking).
+        if is_final && remaining < 20.0 && evade_boost.is_none() {
             target_speed = target_speed.min((2.0 * APPROACH_COMFORT_DECEL * remaining).sqrt().max(1.5));
         }
 
@@ -2995,6 +6213,9 @@ impl LifeSim {
         let mut ped_ahead_is_player = false;
         let look_ahead = 14.5_f64;
         for ped in all_peds {
+            if evade_boost.is_some() && ped.is_player {
+                continue;
+            }
             if !ped.is_player
                 && ped.id >= AMBIENT_SIDEWALK_PED_BASE
                 && ped.id < 0xC000_0000
@@ -3118,7 +6339,8 @@ impl LifeSim {
 
         // 3. Rate-limit acceleration & advance.
         let prev_speed = car.speed;
-        let rate = if target_speed < car.speed { DECEL } else { ACCEL };
+        let accel_cap = if evade_boost.is_some() { 6.8 } else { ACCEL };
+        let rate = if target_speed < car.speed { DECEL } else { accel_cap };
         car.speed += js_clamp(target_speed - car.speed, -rate * dt, rate * dt);
         if target_speed <= 0.02 && car.speed < 0.05 {
             car.speed = 0.0;
@@ -3252,8 +6474,96 @@ impl LifeSim {
     ) {
         let cid = self.citizens[idx].id;
         let walk_speed = self.citizens[idx].cruise_speed * 0.85;
+        let carrying = self.enable_cafe_life && self.citizens[idx].held_prop == HeldPropKind::CoffeeCup;
         let floor_y = self.venues.get(venue_id).map_or(0.0, |v| v.floor_y);
+        // Keep the till until the body has actually left. Releasing it in
+        // the payment tick lets the next shopper walk into the outgoing
+        // customer and traps both between the line and the counter.
+        if matches!(stage, VenueStage::CafeWait | VenueStage::CafePickup)
+            && checkout_lane.is_some()
+            && let Some(v) = self.venues.get_mut(venue_id)
+            && let Some((_, register, true)) = v.checkout_slot_for(cid)
+            && slot_id != Some(register)
+        {
+            let here = self.citizens[idx].pos;
+            let mark = v.slots[register as usize].pos;
+            if geom::hypot(here[0] - mark[0], here[1] - mark[2]) >= 0.75 {
+                v.leave_checkout(cid);
+                checkout_lane = None;
+            }
+        }
+        // The call for a finished order can arrive en route. Change the
+        // destination through the normal reservation path, without requiring
+        // a visit to an obsolete waiting mark first.
+        if self.enable_cafe_life && stage == VenueStage::CafeWait && nav_idx < nav_path.len()
+            && self.venues.get(venue_id).is_some_and(|v| {
+                v.counter.as_ref().is_some_and(|c| c.is_ready(cid))
+                    && v.slots.iter().any(|s| s.kind == SmartSlotKind::CafePickup
+                        && s.group == 0 && s.is_free())
+            })
+        {
+            self.step_cafe(idx, dt, venue_id, &mut stage, &mut nav_path, &mut nav_idx,
+                &mut slot_id, &mut dwell_s, &mut checkout_lane);
+            self.walk_stuck_s.remove(&cid);
+        }
+        let cafe = self.venues.get(venue_id).filter(|v| v.cafe.is_some());
         self.citizens[idx].y = floor_y;
+
+        // (`--npc-stories`) Store robbery choreography inside walkable venues (cashiers & shoppers).
+        if self.enable_stories {
+            if let Some(cd) = self.last_crime_directives.get(&cid).copied() {
+                if cd.held_prop != HeldPropKind::None {
+                    self.citizens[idx].held_prop = cd.held_prop;
+                }
+                let cur = self.citizens[idx].pos;
+                let face_yaw = (cd.face_pos[0] - cur[0]).atan2(cd.face_pos[1] - cur[1]);
+                if cd.hold_position || cd.target_pos.is_none() || cd.speed_scale <= 0.05 {
+                    self.citizens[idx].speed = 0.0;
+                    if face_yaw.is_finite() {
+                        let diff = normalize_angle(face_yaw - self.citizens[idx].yaw);
+                        self.citizens[idx].yaw = normalize_angle(
+                            self.citizens[idx].yaw
+                                + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
+                        );
+                    }
+                } else if let Some(tpos) = cd.target_pos {
+                    let dx = tpos[0] - cur[0];
+                    let dz = tpos[1] - cur[1];
+                    let d = dx.hypot(dz);
+                    if d > 0.30 {
+                        let spd = (self.citizens[idx].cruise_speed * f64::from(cd.speed_scale)).clamp(0.45, 4.2);
+                        let own_id = self.citizens[idx].walker_id;
+                        let stuck_s = self.walk_stuck_s.get(&cid).copied().unwrap_or(0.0);
+                        let desired = [dx / d * spd, dz / d * spd];
+                        let (_, next_pos) = steer_local_avoidance_squeeze(
+                            cur, desired, spd, own_id, None, 0.34, all_peds, stuck_s, dt,
+                        );
+                        let next_pos = if cafe.is_some_and(|v| !v.walk_clear(cur, next_pos)) {
+                            cur
+                        } else { next_pos };
+                        let actual_spd = geom::hypot(next_pos[0] - cur[0], next_pos[1] - cur[1]) / dt.max(1e-4);
+                        self.citizens[idx].pos = next_pos;
+                        self.citizens[idx].speed = actual_spd;
+                        if actual_spd > 0.08 {
+                            let move_yaw = (next_pos[0] - cur[0]).atan2(next_pos[1] - cur[1]);
+                            let diff = normalize_angle(move_yaw - self.citizens[idx].yaw);
+                            self.citizens[idx].yaw = normalize_angle(
+                                self.citizens[idx].yaw
+                                    + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
+                            );
+                        }
+                        self.citizens[idx].gait +=
+                            std::f64::consts::PI * crate::pedestrians::cadence_for_speed(actual_spd) * dt;
+                    } else {
+                        self.citizens[idx].speed = 0.0;
+                    }
+                }
+                self.citizens[idx].leg = CitizenLeg::InVenue {
+                    venue_id, place_id, stage, nav_path, nav_idx, slot_id, dwell_s, shelves_left, checkout_lane,
+                };
+                return;
+            }
+        }
 
         // If waiting in checkout queue, ensure nav target tracks our current FIFO slot as the line moves forward!
         if stage == VenueStage::CheckoutQueue {
@@ -3263,7 +6573,10 @@ impl LifeSim {
                     if slot_id != Some(cur_slot) {
                         slot_id = Some(cur_slot);
                         let target = v.slots[cur_slot as usize].pos;
-                        nav_path = vec![target];
+                        let cur = self.citizens[idx].pos;
+                        nav_path = if v.cafe.is_some() && !v.walk_clear(cur, [target[0], target[2]]) {
+                            v.find_path([cur[0], floor_y, cur[1]], target)
+                        } else { vec![target] };
                         nav_idx = 0;
                     }
                     if at_register {
@@ -3274,42 +6587,238 @@ impl LifeSim {
         }
 
         // 1. Follow interior navmesh waypoints with anti-overlap steering (respecting carts & shoppers).
+        // A path from the nearest graph node can double back through a
+        // queue. String-pull only through open floor, preserving door and
+        // bench transfers and giving stationary people their full space.
+        if nav_idx + 1 < nav_path.len()
+            && let Some(v) = cafe
+            && v.bench_heading(
+                self.citizens[idx].pos,
+                [nav_path[nav_idx][0], nav_path[nav_idx][2]],
+            ).is_none()
+            && matches!(stage, VenueStage::CafeWait | VenueStage::CafePickup
+                | VenueStage::CheckoutQueue | VenueStage::CheckoutRegister | VenueStage::ExitVenue
+                | VenueStage::CafeSitDown)
+        {
+            let here = self.citizens[idx].pos;
+            let own = self.citizens[idx].walker_id;
+            let last = nav_path.len() - 1;
+            let transfer = stage == VenueStage::CafeSitDown && v.bench_heading(
+                [nav_path[last-1][0], nav_path[last-1][2]], [nav_path[last][0], nav_path[last][2]],
+            ).is_some();
+            let through = if stage == VenueStage::ExitVenue || transfer {
+                nav_path.len().saturating_sub(1)
+            } else {
+                nav_path.len()
+            };
+            for later in ((nav_idx + 1)..through).rev() {
+                let p = nav_path[later];
+                let goal = [p[0], p[2]];
+                let (x, z) = (goal[0] - here[0], goal[1] - here[1]);
+                let len_sq = x * x + z * z;
+                if len_sq < 1e-6 || !v.walk_clear(here, goal)
+                    || v.bench_heading(here, goal).is_some()
+                {
+                    continue;
+                }
+                let open = all_peds.iter().all(|other| {
+                    if other.id == own {
+                        return true;
+                    }
+                    let gap = 0.34 + other.radius + if other.is_player { 0.16 } else { 0.0 };
+                    let (dx, dz) = (other.pos[0] - here[0], other.pos[1] - here[1]);
+                    let t = ((dx * x + dz * z) / len_sq).clamp(0.0, 1.0);
+                    (dx - t * x).powi(2) + (dz - t * z).powi(2) >= gap * gap
+                });
+                if open {
+                    nav_idx = later;
+                    self.walk_stuck_s.remove(&cid);
+                    break;
+                }
+            }
+            if self.enable_cafe_life
+                && matches!(stage, VenueStage::ExitVenue | VenueStage::CafeSitDown
+                    | VenueStage::CafePickup | VenueStage::CafeWait)
+                && nav_idx + 1 < through && !self.walk_stuck_s.contains_key(&cid)
+                && let Some((at,corner)) = aisle_bypass(v, here, own, all_peds, &nav_path[..through], nav_idx)
+            {
+                nav_path[at] = corner;
+                nav_idx = at;
+            }
+        }
         if let Some(&wp) = nav_path.get(nav_idx) {
+            if self.enable_cafe_life && matches!(stage, VenueStage::CafeEnter | VenueStage::ExitVenue)
+                && let Some(v) = self.venues.get(venue_id)
+                && let Some((mark,yaw)) = self.interactions.waiting_mark(
+                    v, &self.citizens[idx], wp, stage == VenueStage::CafeEnter,
+                    self.cafe_decision(cid).is_some_and(|d| d.venue == venue_id && d.staff),
+                )
+            {
+                let c=&mut self.citizens[idx];
+                let dx=mark[0]-c.pos[0];
+                let dz=mark[1]-c.pos[1];
+                let step=(walk_speed*dt).min(dx.hypot(dz));
+                let f=step/dx.hypot(dz).max(1e-6);
+                let next = [c.pos[0]+f*dx,c.pos[1]+f*dz];
+                let clear = v.walk_clear(c.pos, next);
+                if clear { c.pos = next; }
+                let arc=PEDESTRIAN_TURN_RATE*dt;
+                c.yaw=normalize_angle(c.yaw+normalize_angle(yaw-c.yaw).clamp(-arc,arc));
+                c.speed=if clear { step/dt.max(1e-4) } else { 0. };
+                if c.speed>0.08 {
+                    c.gait+=std::f64::consts::PI*crate::pedestrians::cadence_for_speed(c.speed)*dt;
+                }
+                c.leg=CitizenLeg::InVenue {venue_id,place_id,stage,nav_path,nav_idx,slot_id,dwell_s,shelves_left,checkout_lane};
+                return;
+            }
             let cur = self.citizens[idx].pos;
             let dx = wp[0] - cur[0];
             let dz = wp[2] - cur[1];
+            // The bench side-step is an oriented seat transfer. Keep facing
+            // the table and follow only the prechecked segment, in either
+            // direction. Ordinary avoidance cannot bend it into a fixture.
+            if matches!(stage, VenueStage::CafeSitDown | VenueStage::CafeSeated | VenueStage::ExitVenue)
+                && let Some(heading) = cafe.and_then(|v| v.bench_heading(cur, [wp[0], wp[2]]))
+            {
+                let c = &mut self.citizens[idx];
+                let turn = normalize_angle(heading - c.yaw);
+                let arc = PEDESTRIAN_TURN_RATE * dt;
+                c.yaw = normalize_angle(c.yaw + turn.clamp(-arc, arc));
+                c.speed = 0.0;
+                if turn.abs() <= arc {
+                    let distance = dx.hypot(dz);
+                    let step = (crate::cafe_life::LAST_STEP_MPS * dt).min(distance);
+                    let next = if step >= distance {
+                        [wp[0], wp[2]]
+                    } else {
+                        [cur[0] + dx * step / distance, cur[1] + dz * step / distance]
+                    };
+                    if all_peds.iter().all(|p| {
+                        if p.id == c.walker_id { return true; }
+                        let before = geom::hypot(cur[0] - p.pos[0], cur[1] - p.pos[1]);
+                        let after = geom::hypot(next[0] - p.pos[0], next[1] - p.pos[1]);
+                        after >= (0.34 + p.radius).min(before)
+                    }) {
+                        c.pos = next;
+                        c.speed = step / dt.max(1e-4);
+                        c.gait += std::f64::consts::PI * crate::pedestrians::cadence_for_speed(c.speed) * dt;
+                        if step >= distance {
+                            self.walk_stuck_s.remove(&cid);
+                            nav_idx += 1;
+                        }
+                    }
+                }
+                c.leg = CitizenLeg::InVenue {
+                    venue_id, place_id, stage, nav_path, nav_idx, slot_id, dwell_s, shelves_left, checkout_lane,
+                };
+                return;
+            }
             let d = dx.hypot(dz);
+            // A resident with an open drink plants, turns, then steps out.
+            // Spending the full stride sideways makes the wrist sweep through
+            // the counter just as the cup changes hands.
+            let steady_stride = walk_speed.min(0.95);
+            let mut walk_speed = if carrying { steady_stride } else { walk_speed };
+            if carrying && d > walk_speed * dt {
+                let c = &mut self.citizens[idx];
+                let turn = normalize_angle(dx.atan2(dz) - c.yaw);
+                let arc = PEDESTRIAN_TURN_RATE * dt;
+                if turn.abs() > arc {
+                    c.yaw = normalize_angle(c.yaw + turn.clamp(-arc, arc));
+                    c.speed = 0.0;
+                    c.leg = CitizenLeg::InVenue {
+                        venue_id, place_id, stage, nav_path, nav_idx, slot_id, dwell_s, shelves_left, checkout_lane,
+                    };
+                    return;
+                }
+                // The hands travel a longer arc on the outside of a turn.
+                let sweep = 2.0 * 0.35 * (turn.abs() * 0.5).sin();
+                walk_speed = (walk_speed - sweep / dt.max(1e-4)).max(walk_speed * 0.25);
+            }
             let step = walk_speed * dt;
             let own_id = self.citizens[idx].walker_id;
             let stuck_s = self.walk_stuck_s.get(&cid).copied().unwrap_or(0.0);
-            let is_queue_slot = matches!(stage, VenueStage::CheckoutQueue | VenueStage::CheckoutRegister)
+            let is_queue_slot = (matches!(stage, VenueStage::CheckoutQueue | VenueStage::CheckoutRegister)
+                || matches!(stage, VenueStage::CafeWait | VenueStage::CafePickup))
                 && nav_idx + 1 == nav_path.len();
             let wp_occupied = all_peds.iter().any(|p| {
                 p.id != own_id && geom::hypot(p.pos[0] - wp[0], p.pos[1] - wp[2]) < 0.75
             });
             // a chair is walked up to, whoever sits on the next one
             let to_chair = stage == VenueStage::CafeSitDown && nav_idx + 1 == nav_path.len();
-            if d <= step.max(0.22) || (!is_queue_slot && d <= 1.05 && (wp_occupied && !to_chair || stuck_s >= 1.8)) {
-                if !wp_occupied && (net.walk_map.is_none() || d <= step) {
-                    self.citizens[idx].pos = [wp[0], wp[2]];
-                }
+            let room = self.enable_cafe_life && matches!(stage, VenueStage::LeisureSeat | VenueStage::HomeRest | VenueStage::ExitVenue)
+                && self.venues.get(venue_id).is_some_and(|v| v.counter.is_none() && v.kind != VenueKind::Supermarket);
+            let working_mark = nav_idx + 1 == nav_path.len()
+                && (room && slot_id.is_some()
+                    || self.enable_cafe_life && stage == VenueStage::CafeWork
+                    || cafe.is_some() && matches!(stage,
+                        VenueStage::CafeWait | VenueStage::CafePickup | VenueStage::CheckoutRegister));
+            let arrival = if working_mark { step.max(0.04) } else { step.max(0.22) };
+            let snap = !wp_occupied && (d <= step || cafe.is_none() && !carrying && net.walk_map.is_none());
+            let at = if snap { [wp[0], wp[2]] } else { cur };
+            let arrived = d <= arrival || (!working_mark && !is_queue_slot && d <= 1.05
+                && (wp_occupied && !to_chair || stuck_s >= 1.8));
+            // Occupancy can relax distance, never line of sight. Test the
+            // next leg from the actual position after this update.
+            if arrived && cafe.is_none_or(|v| {
+                v.walk_clear(cur, [wp[0], wp[2]]) && nav_path.get(nav_idx + 1)
+                    .is_none_or(|next| v.walk_clear(at, [next[0], next[2]]))
+            }) {
+                self.citizens[idx].pos = at;
                 self.citizens[idx].y = wp[1];
                 self.walk_stuck_s.remove(&cid);
                 nav_idx += 1;
-                // Only the last point of the way is where somebody was going: in a walk-in cafe nobody
-                // orders, sits down or leaves at a corner on the way.
-                if nav_idx < nav_path.len() && self.venues.get(venue_id).is_some_and(|v| v.counter.is_some()) {
+                // Do not claim, sit down or leave at an intermediate waypoint.
+                if nav_idx < nav_path.len() && (room || self.venues.get(venue_id).is_some_and(|v| v.counter.is_some())) {
                     self.citizens[idx].leg = CitizenLeg::InVenue {
                         venue_id, place_id, stage, nav_path, nav_idx, slot_id, dwell_s, shelves_left, checkout_lane,
                     };
                     return;
                 }
+            } else if d <= 1e-6 {
+                // The next leg is blocked even at the waypoint. Wait rather
+                // than normalizing an empty direction or claiming arrival.
+                self.citizens[idx].speed = 0.;
+                self.citizens[idx].leg = CitizenLeg::InVenue {
+                    venue_id, place_id, stage, nav_path, nav_idx, slot_id, dwell_s, shelves_left, checkout_lane,
+                };
+                return;
             } else {
                 let own_r = if self.citizens[idx].held_prop == HeldPropKind::ShoppingCart { 0.46 } else { 0.34 };
                 let desired = [dx / d * walk_speed, dz / d * walk_speed];
-                let (_, mut next_pos) = steer_local_avoidance_squeeze(
+                // Predict only as far as the stopping point. Extrapolating
+                // past a work surface makes actors dodge people across it.
+                let horizon = if room || cafe.is_some() {
+                    (d / walk_speed.max(1e-4)).clamp(0., 2.4)
+                } else { 2.4 };
+                // The queue and paid waiting areas have narrow, reserved
+                // approaches. Follow a clear line past neighbours instead of
+                // retreating from their extra comfort margin.
+                let reserved_approach = self.enable_cafe_life && cafe.is_some()
+                    && matches!(stage, VenueStage::CafeWait | VenueStage::CheckoutQueue
+                        | VenueStage::CheckoutRegister);
+                let (_, mut next_pos) = steer_to_stop(
                     cur, desired, walk_speed, own_id, None, own_r, all_peds, stuck_s, dt,
+                    horizon, reserved_approach,
                 );
+                if let Some(v) = cafe {
+                    let goal = [wp[0], wp[2]];
+                    next_pos = slide_by_fixture(
+                        v, cur, goal, next_pos, d, step, own_id, own_r, all_peds, stuck_s,
+                    );
+                    // Walking back and forth across the collection lane can
+                    // repeatedly reset the stall timer. Yield to its current
+                    // claimant even on a moving queue or an intermediate exit.
+                    let crossing = matches!(stage, VenueStage::CheckoutQueue | VenueStage::CheckoutRegister)
+                        || stage == VenueStage::ExitVenue && nav_idx + 1 < nav_path.len();
+                    if self.enable_cafe_life && (crossing || is_queue_slot && stuck_s >= 1.0)
+                        && let Some(next) = service_step(
+                            v, cur, goal, step, own_id, own_r, all_peds, stage, stuck_s,
+                        )
+                    {
+                        next_pos = next;
+                    }
+                }
                 let new_d = geom::hypot(wp[0] - next_pos[0], wp[2] - next_pos[1]);
                 let progress = d - new_d;
                 let next_stuck = if progress < 0.15 * walk_speed * dt {
@@ -3330,14 +6839,26 @@ impl LifeSim {
                     next_pos[0] -= (-dir_z) * excess;
                     next_pos[1] -= dir_x * excess;
                 }
+                if cafe.is_some_and(|v| !v.walk_clear(cur, next_pos)
+                    || !v.walk_clear(next_pos, [wp[0], wp[2]]))
+                {
+                    next_pos = cur;
+                }
                 let actual_spd = geom::hypot(next_pos[0] - cur[0], next_pos[1] - cur[1]) / dt.max(1e-4);
                 self.citizens[idx].pos = next_pos;
                 self.citizens[idx].y = wp[1];
                 if actual_spd > 0.08 {
-                    let move_yaw = (next_pos[0] - cur[0]).atan2(next_pos[1] - cur[1]);
+                    // Sidestep around the queue without swinging an open drink
+                    // toward each tiny change in the avoidance velocity.
+                    let move_yaw = if carrying { dx.atan2(dz) } else {
+                        (next_pos[0] - cur[0]).atan2(next_pos[1] - cur[1])
+                    };
                     let dyaw = normalize_angle(move_yaw - self.citizens[idx].yaw);
+                    let arc = if carrying {
+                        ((steady_stride - actual_spd).max(0.) * dt / 0.35).min(PEDESTRIAN_TURN_RATE * dt)
+                    } else { PEDESTRIAN_TURN_RATE * dt };
                     self.citizens[idx].yaw = normalize_angle(
-                        self.citizens[idx].yaw + js_clamp(dyaw, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
+                        self.citizens[idx].yaw + js_clamp(dyaw, -arc, arc),
                     );
                 }
                 self.citizens[idx].speed = actual_spd;
@@ -3352,20 +6873,76 @@ impl LifeSim {
             }
         }
 
+        // A disconnected fixture must not be treated as an arrival.
+        if nav_path.is_empty() && let Some(v) = cafe {
+            let target = match stage {
+                VenueStage::CafeEnter => Some(v.entrance_inside),
+                VenueStage::ExitVenue => Some(v.entrance_outside),
+                _ => slot_id.and_then(|s| v.slots.get(s as usize)).map(|s| s.pos),
+            };
+            if let Some(goal) = target {
+                let cur = self.citizens[idx].pos;
+                if (cur[0] - goal[0]).hypot(cur[1] - goal[2]) > 0.22
+                    && !v.walk_clear(cur, [goal[0], goal[2]])
+                {
+                    self.citizens[idx].speed = 0.;
+                    self.citizens[idx].leg = CitizenLeg::InVenue {
+                        venue_id, place_id, stage, nav_path, nav_idx, slot_id, dwell_s, shelves_left, checkout_lane,
+                    };
+                    return;
+                }
+            }
+        }
+
         // Arrived at target slot / waypoint!
         self.walk_stuck_s.remove(&cid);
         self.citizens[idx].speed = 0.0;
         if let Some(sid) = slot_id {
             if let Some(s) = self.venues.get(venue_id).and_then(|v| v.slots.get(sid as usize)) {
+                if self.enable_cafe_life {
+                    let c = &mut self.citizens[idx];
+                    let turn = normalize_angle(s.heading - c.yaw);
+                    let arc = PEDESTRIAN_TURN_RATE * dt;
+                    if turn.abs() > arc {
+                        c.yaw = normalize_angle(c.yaw + turn.clamp(-arc, arc));
+                        c.leg = CitizenLeg::InVenue {
+                            venue_id, place_id, stage, nav_path, nav_idx, slot_id, dwell_s, shelves_left, checkout_lane,
+                        };
+                        return;
+                    }
+                }
                 self.citizens[idx].yaw = s.heading;
             }
         }
 
         // 2. Stage-specific Smart-Object interactions & transitions.
         match stage {
-            VenueStage::CashierDuty | VenueStage::HomeRest | VenueStage::LeisureSeat => {
-                // Stay at register / seat / bed until next daily schedule block triggers departure.
+            VenueStage::CashierDuty => {}
+            VenueStage::HomeRest | VenueStage::LeisureSeat => {
+                if self.enable_cafe_life {
+                    if let Some(slot) = slot_id {
+                        if self.venues.get(venue_id).and_then(|v| v.slots.get(slot as usize))
+                            .is_some_and(|s| s.occupant == cid && s.kind == SmartSlotKind::CafeSeat)
+                        {
+                            stage = VenueStage::CafeSitDown;
+                            dwell_s = crate::cafe_life::SIT_S;
+                        } else {
+                            dwell_s += dt;
+                        }
+                    } else if dwell_s > 0.0 {
+                        dwell_s = (dwell_s - dt).max(0.0);
+                    } else if let Some((slot, path)) = self.room_station(idx, venue_id, place_id) {
+                        slot_id = Some(slot);
+                        nav_path = path;
+                        nav_idx = 0;
+                    } else {
+                        // A busy station can become available before the next schedule block.
+                        dwell_s = crate::cafe_life::TURN_S;
+                    }
+                }
             }
+            // A shared chair in a home or office belongs to the current schedule block.
+            VenueStage::CafeSeated if self.venues.get(venue_id).is_some_and(|v| v.counter.is_none()) => {}
             VenueStage::CafeEnter | VenueStage::CafeWait | VenueStage::CafePickup | VenueStage::CafeWork
             | VenueStage::CafeSitDown | VenueStage::CafeSeated | VenueStage::CafeStandUp => {
                 self.step_cafe(idx, dt, venue_id, &mut stage, &mut nav_path, &mut nav_idx, &mut slot_id, &mut dwell_s, &mut checkout_lane);
@@ -3458,6 +7035,11 @@ impl LifeSim {
                 }
             }
             VenueStage::ExitVenue => {
+                if self.enable_cafe_life && self.cafe_active(cid) {
+                    self.finish_cafe_visit(cid);
+                    // The resident has already reached the outside door. Start the next trip there.
+                    self.citizens[idx].leg = CitizenLeg::InsidePortal { place_id, place_kind: PlaceKind::Cafe, macro_dest: None, macro_progress: 0.0 };
+                }
                 self.citizens[idx].y = f64::NAN;
                 if let Some((place, kind, pos)) = self.after_exit.remove(&cid) {
                     self.begin_trip_to(net, idx, place, kind, pos);
@@ -3478,6 +7060,8 @@ impl LifeSim {
     /// Append materialized resident vehicles, walkers (including children & active companion dogs),
     /// and rich side-channels into `out`.
     pub fn write_output(&self, out: &mut AgentBuffer, origin: [f64; 2]) {
+        out.npc_dialogue.clear();
+        out.npc_dialogue.extend(self.output_dialogue().cloned());
         for c in &self.citizens {
             if !c.materialized {
                 continue;
@@ -3616,7 +7200,7 @@ impl LifeSim {
             }
 
             let em = self.social.emotion(c.id);
-            let look_at = if c.last_social.look_at_world[0].is_finite() {
+            let mut look_at = if c.last_social.look_at_world.iter().all(|v| v.is_finite()) {
                 [
                     (c.last_social.look_at_world[0] - origin[0]) as f32,
                     c.last_social.look_at_world[1] as f32,
@@ -3625,6 +7209,219 @@ impl LifeSim {
             } else {
                 [f32::NAN; 3]
             };
+            let mut look_at_weight = if look_at.iter().all(|v| v.is_finite()) {
+                c.last_social.look_at_weight
+            } else {
+                0.0
+            };
+            let mut expression = c.last_social.expression;
+            let mut valence = em.valence;
+            let mut held_prop = c.held_prop;
+            let mut final_activity_hint = activity_hint;
+            let mut final_social_state = c.last_social.state;
+            let cafe_active = self.cafe_active(c.id);
+            let behavior = if self.enable_behavior || self.enable_stories || cafe_active {
+                let mut cue = if self.enable_behavior {
+                    self.behavior.cue_for(c.id, origin)
+                } else {
+                    let mut cue = NpcBehaviorCue::default();
+                    if cafe_active {
+                        cue.future_offsets_xz = self.behavior.cue_for(c.id, origin).future_offsets_xz;
+                    }
+                    cue
+                };
+                let ov = self.dialogue.cue_overlay_for(c.id, self.last_time);
+                cue.is_speaking = ov.is_speaking;
+                cue.speaking_emphasis = ov.speaking_emphasis;
+                cue.listening_nod = ov.listening_nod;
+                cue.conversation_partner_pos = ov.conversation_partner_pos;
+                if cue.is_speaking {
+                    expression.speaking = expression.speaking.max(0.45 + 0.55 * cue.speaking_emphasis);
+                }
+                if self.enable_behavior {
+                    let bdir = self.behavior.directive_for(c.id);
+                    if cue.alert_target.iter().all(|v| v.is_finite()) && cue.alert_weight > 0.15 {
+                        if !look_at.iter().all(|v| v.is_finite()) || cue.alert_weight > look_at_weight {
+                            look_at = cue.alert_target;
+                            look_at_weight = look_at_weight.max(cue.alert_weight);
+                        }
+                    }
+                    expression.smile = expression.smile.max(bdir.expression_delta.smile);
+                    expression.anger = expression.anger.max(bdir.expression_delta.anger);
+                    expression.sneer = expression.sneer.max(bdir.expression_delta.sneer);
+                    expression.surprise = expression.surprise.max(bdir.expression_delta.surprise);
+                    expression.sadness = expression.sadness.max(bdir.expression_delta.sadness);
+                    expression.speaking = expression.speaking.max(bdir.expression_delta.speaking);
+                    expression.flush = expression.flush.max(bdir.expression_delta.flush);
+                    match cue.reaction {
+                        NpcReactionKind::WarmGreet => valence = valence.max(0.46),
+                        NpcReactionKind::BriefNod if expression.smile >= 0.45 => valence = valence.max(0.30),
+                        _ => {}
+                    }
+                    if let Some(st) = bdir.social_state_override {
+                        if matches!(
+                            final_social_state,
+                            SocialState::None
+                                | SocialState::BystanderLook
+                                | SocialState::PanicFlee
+                                | SocialState::ConfrontThief
+                        ) {
+                            final_social_state = st;
+                        }
+                    }
+                    if !seated {
+                        if let Some(p) = bdir.held_prop_override && self.cafe_bag(c).is_none() {
+                            held_prop = p;
+                        }
+                        if final_social_state == SocialState::PanicFlee {
+                            final_activity_hint = NpcActivityHint::RunPanic;
+                        } else if matches!(
+                            cue.reaction,
+                            NpcReactionKind::RainShelter | NpcReactionKind::CrossStreetAvoid
+                        ) && final_activity_hint == NpcActivityHint::Walk
+                            && c.speed > c.cruise_speed * 1.12
+                        {
+                            final_activity_hint = NpcActivityHint::WalkRushed;
+                        }
+                    }
+                }
+                if self.enable_stories {
+                    cue.is_unhoused = c.profile.is_unhoused;
+                    let eye_h = if c.profile.age_group == AgeGroup::Child { 1.24 } else { 1.56 };
+                    if let Some(cd) = self.last_crime_directives.get(&c.id) {
+                        cue.action_cue = crime_pose_to_action_cue(cd.pose_hint);
+                        cue.action_phase = cd.pose_phase.clamp(0.0, 1.0);
+                        cue.action_dir_xz = cd.impulse_dir_xz;
+                        cue.fear_terror = cd.fear_intensity.clamp(0.0, 1.0);
+                        cue.shove_pain = cd.shove_pain.clamp(0.0, 1.0);
+                        cue.tension = cue.tension.max(cd.anger_intensity.max(cd.fear_intensity));
+                        cue.startle = cue.startle.max(cd.shove_pain.max(cd.fear_intensity * 0.6));
+                        if !seated && cd.held_prop != HeldPropKind::None {
+                            held_prop = cd.held_prop;
+                        }
+                        if cd.face_pos[0].is_finite() && cd.face_pos[1].is_finite() {
+                            let target = [
+                                (cd.face_pos[0] - origin[0]) as f32,
+                                eye_h,
+                                (cd.face_pos[1] - origin[1]) as f32,
+                            ];
+                            look_at = target;
+                            look_at_weight = look_at_weight.max(0.95);
+                            cue.alert_target = target;
+                            cue.alert_weight = cue.alert_weight.max(0.95);
+                        }
+                        final_social_state = cd.social_state;
+                        expression.anger = expression.anger.max(cd.anger_intensity);
+                        expression.surprise = expression.surprise.max(cd.fear_intensity);
+                        expression.flush = expression.flush.max(cd.anger_intensity * 0.85);
+                        if cd.anger_intensity >= 0.75 || cd.fear_intensity >= 0.75 {
+                            expression.stare_lock = true;
+                        }
+                        if !seated {
+                            if cd.social_state == SocialState::PanicFlee && c.speed > 0.35 {
+                                final_activity_hint = NpcActivityHint::RunPanic;
+                            } else if cd.social_state == SocialState::ConfrontThief && c.speed > 0.25 {
+                                final_activity_hint = NpcActivityHint::WalkAngry;
+                            }
+                        }
+                    } else if let Some(sd) = self.last_story_directives.get(&c.id) {
+                        cue.action_cue = story_pose_to_action_cue(sd.pose_hint);
+                        cue.action_phase = sd.action_phase.clamp(0.0, 1.0);
+                        cue.smoke_phase = if sd.pose_hint == StoryPoseHint::SmokePuff {
+                            sd.smoke_phase.clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        cue.action_dir_xz = dir_xz_between(c.pos, sd.face_pos);
+                        if !seated {
+                            match sd.pose_hint {
+                                StoryPoseHint::Dial911 | StoryPoseHint::FilmPhone => {
+                                    held_prop = HeldPropKind::Phone;
+                                }
+                                StoryPoseHint::CartPush => {
+                                    held_prop = HeldPropKind::ShoppingCart;
+                                }
+                                StoryPoseHint::CoffeeSip => {
+                                    held_prop = HeldPropKind::CoffeeCup;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if sd.face_pos[0].is_finite() && sd.face_pos[1].is_finite() {
+                            let target = [
+                                (sd.face_pos[0] - origin[0]) as f32,
+                                eye_h,
+                                (sd.face_pos[1] - origin[1]) as f32,
+                            ];
+                            if !look_at.iter().all(|v| v.is_finite()) || look_at_weight < 0.75 {
+                                look_at = target;
+                                look_at_weight = look_at_weight.max(0.80);
+                            }
+                            if !cue.alert_target.iter().all(|v| v.is_finite()) || cue.alert_weight < 0.75 {
+                                cue.alert_target = target;
+                                cue.alert_weight = cue.alert_weight.max(0.80);
+                            }
+                        }
+                        match sd.pose_hint {
+                            StoryPoseHint::PanicCower => {
+                                cue.fear_terror = cue.fear_terror.max(0.88);
+                                expression.surprise = expression.surprise.max(0.85);
+                                final_social_state = SocialState::PanicFlee;
+                            }
+                            StoryPoseHint::ShoveRecoil | StoryPoseHint::StumbleBack => {
+                                cue.shove_pain = cue.shove_pain.max(0.75);
+                                expression.anger = expression.anger.max(0.78);
+                                final_social_state = SocialState::ArgueTalk;
+                            }
+                            StoryPoseHint::BrawlGuard
+                            | StoryPoseHint::BrawlWindup
+                            | StoryPoseHint::BrawlStrike
+                            | StoryPoseHint::BrandishThreat => {
+                                cue.tension = cue.tension.max(0.92);
+                                expression.anger = expression.anger.max(0.92);
+                                expression.flush = expression.flush.max(0.75);
+                                expression.stare_lock = true;
+                                final_social_state = SocialState::ConfrontThief;
+                            }
+                            StoryPoseHint::WallLean
+                            | StoryPoseHint::SmokePuff
+                            | StoryPoseHint::CoffeeSip
+                            | StoryPoseHint::BuskerPlay
+                            | StoryPoseHint::AudienceClap => {
+                                if sd.story_kind == StoryKind::CornerHangout
+                                    || sd.story_kind == StoryKind::StreetBuskerCluster
+                                {
+                                    expression.smile = expression.smile.max(0.45);
+                                }
+                            }
+                            _ => {}
+                        }
+                        if sd.role == StoryRole::BystanderScatter {
+                            cue.fear_terror = cue.fear_terror.max(0.82);
+                            final_social_state = SocialState::PanicFlee;
+                            if !seated && c.speed > 0.35 {
+                                final_activity_hint = NpcActivityHint::RunPanic;
+                            }
+                        }
+                    }
+                }
+                if !look_at.iter().all(|v| v.is_finite()) || look_at_weight <= 0.0 {
+                    look_at = [f32::NAN; 3];
+                    look_at_weight = 0.0;
+                }
+                let speak_open = if cue.is_speaking {
+                    (0.30 + 0.60 * cue.speaking_emphasis).clamp(0.0, 1.0)
+                } else {
+                    expression.speaking * 0.75
+                };
+                cue.mouth_open_ao = speak_open
+                    .max(cue.fear_terror * 0.75)
+                    .max(cue.shove_pain * 0.65)
+                    .clamp(0.0, 1.0);
+                cue
+            } else {
+                NpcBehaviorCue::default()
+            };
             let body_kind = if c.profile.age_group == AgeGroup::Child {
                 NpcBodyKind::Child
             } else {
@@ -3632,30 +7429,40 @@ impl LifeSim {
             };
 
             let visibility = if let CitizenLeg::EnterBuilding { timer_s, .. } = c.leg {
-                (1.0 - ((timer_s - 0.25) / 0.55).clamp(0.0, 1.0)) as f32
+                if self.enable_behavior && self.behavior.is_rain_sheltering(c.id) && self.rain_intensity >= 0.15 {
+                    1.0
+                } else {
+                    (1.0 - ((timer_s - 0.25) / 0.55).clamp(0.0, 1.0)) as f32
+                }
             } else {
                 1.0
             };
 
-            let (hint_progress, cup) = if self.enable_cafe_life { self.manner(c) } else { crate::cafe_life::NO_MANNER };
+            let (hint_progress, cup) = if self.enable_cafe_life {
+                let (progress, surface) = self.manner(c);
+                let shelf = (held_prop != HeldPropKind::CoffeeCup && self.cafe_active(c.id))
+                    .then(|| self.served_cup(c)).flatten();
+                (progress, shelf.unwrap_or(surface))
+            } else { crate::cafe_life::NO_MANNER };
             out.npc_rich.push(NpcRichState {
                 walker_id,
                 citizen_id: c.id,
                 avatar_override: c.avatar_override,
                 body_kind,
                 hero_candidate: c.hero_candidate,
-                valence: em.valence,
+                valence,
                 arousal: em.arousal,
                 anger: em.anger,
                 stress: em.stress,
-                expression: c.last_social.expression,
+                expression,
                 look_at,
-                look_at_weight: c.last_social.look_at_weight,
-                held_prop: c.held_prop,
-                activity_hint,
+                look_at_weight,
+                held_prop,
+                activity_hint: final_activity_hint,
+                social_state: final_social_state,
                 hint_progress,
+                interaction: self.interaction_pose(c, origin),
                 set_down: [(cup[0] - origin[0]) as f32, cup[1] as f32, (cup[2] - origin[1]) as f32],
-                social_state: c.last_social.state,
                 social_partner: c.last_social.partner_id,
                 car_access,
                 car_access_progress,
@@ -3664,6 +7471,7 @@ impl LifeSim {
                 interior_y: if c.y.is_finite() { c.y as f32 } else { f32::NAN },
                 dog: None,
                 visibility,
+                behavior,
             });
 
             // 3. Active companion dog trotting on-leash beside walking owner!
@@ -3718,6 +7526,7 @@ impl LifeSim {
                 VenueStage::CheckoutQueue => NpcActivityHint::ShopQueueWait,
                 VenueStage::CheckoutRegister => NpcActivityHint::ShopCheckout,
                 VenueStage::CashierDuty => NpcActivityHint::CashierScan,
+                VenueStage::LeisureSeat if self.enable_cafe_life => NpcActivityHint::Idle,
                 VenueStage::LeisureSeat => NpcActivityHint::SitCafe,
                 VenueStage::CafeSeated if c.held_prop == HeldPropKind::CoffeeCup => NpcActivityHint::SitDrink,
                 VenueStage::CafeSeated if c.held_prop == HeldPropKind::Phone => NpcActivityHint::SitPhone,
@@ -3842,6 +7651,97 @@ fn pick_vehicle_for_profile(
             }
         }
     }
+}
+
+#[inline]
+fn crime_pose_to_action_cue(pose: CrimePoseHint) -> NpcActionCue {
+    match pose {
+        CrimePoseHint::None => NpcActionCue::None,
+        CrimePoseHint::ShoveRecoil => NpcActionCue::ShoveRecoil,
+        CrimePoseHint::PushBack => NpcActionCue::PushBack,
+        CrimePoseHint::BrawlGuard => NpcActionCue::BrawlGuard,
+        CrimePoseHint::BrawlWindup => NpcActionCue::BrawlWindup,
+        CrimePoseHint::BrawlStrike => NpcActionCue::BrawlStrike,
+        CrimePoseHint::HandsUpSurrender => NpcActionCue::HandsUpSurrender,
+        CrimePoseHint::CrouchCover => NpcActionCue::CrouchCover,
+        CrimePoseHint::CarDoorStruggle => NpcActionCue::CarDoorStruggle,
+        CrimePoseHint::CurbTumble => NpcActionCue::CurbTumble,
+        CrimePoseHint::Dial911 => NpcActionCue::Dial911,
+        CrimePoseHint::FilmPhone => NpcActionCue::FilmPhone,
+    }
+}
+
+#[inline]
+fn story_pose_to_action_cue(pose: StoryPoseHint) -> NpcActionCue {
+    match pose {
+        StoryPoseHint::None => NpcActionCue::None,
+        StoryPoseHint::WallLean => NpcActionCue::WallLean,
+        StoryPoseHint::SmokePuff => NpcActionCue::SmokePuff,
+        StoryPoseHint::CoffeeSip => NpcActionCue::CoffeeSip,
+        StoryPoseHint::UnhousedSit => NpcActionCue::UnhousedSit,
+        StoryPoseHint::CartPush => NpcActionCue::CartPush,
+        StoryPoseHint::BuskerPlay => NpcActionCue::BuskerPlay,
+        StoryPoseHint::AudienceClap => NpcActionCue::AudienceClap,
+        StoryPoseHint::BrawlGuard => NpcActionCue::BrawlGuard,
+        StoryPoseHint::BrawlWindup => NpcActionCue::BrawlWindup,
+        StoryPoseHint::BrawlStrike => NpcActionCue::BrawlStrike,
+        StoryPoseHint::ShoveRecoil | StoryPoseHint::StumbleBack => NpcActionCue::ShoveRecoil,
+        StoryPoseHint::Dial911 => NpcActionCue::Dial911,
+        StoryPoseHint::FilmPhone => NpcActionCue::FilmPhone,
+        StoryPoseHint::BrandishThreat => NpcActionCue::BrandishThreat,
+        StoryPoseHint::PanicCower => NpcActionCue::PanicCower,
+    }
+}
+
+#[inline]
+fn dir_xz_between(from: P2, to: P2) -> [f32; 2] {
+    let dx = to[0] - from[0];
+    let dz = to[1] - from[1];
+    let d = geom::hypot(dx, dz);
+    if !d.is_finite() || d <= 1e-5 {
+        [0.0, 0.0]
+    } else {
+        [(dx / d) as f32, (dz / d) as f32]
+    }
+}
+
+/// Outdoor daytime plaza / market / storefront routine for humane unhoused residents
+/// (no private residential `Home` portal).
+fn build_unhoused_schedule(
+    favorite_park: PlaceId,
+    favorite_supermarket: PlaceId,
+    favorite_cafe: PlaceId,
+) -> Vec<ScheduleBlock> {
+    vec![
+        ScheduleBlock {
+            start_hour: 0.0,
+            place_id: favorite_park,
+            place_kind: PlaceKind::ParkPlaza,
+            is_cashier_shift: false,
+            is_dog_walk: false,
+        },
+        ScheduleBlock {
+            start_hour: 9.0,
+            place_id: favorite_supermarket,
+            place_kind: PlaceKind::Supermarket,
+            is_cashier_shift: false,
+            is_dog_walk: false,
+        },
+        ScheduleBlock {
+            start_hour: 13.5,
+            place_id: favorite_cafe,
+            place_kind: PlaceKind::Cafe,
+            is_cashier_shift: false,
+            is_dog_walk: false,
+        },
+        ScheduleBlock {
+            start_hour: 17.5,
+            place_id: favorite_park,
+            place_kind: PlaceKind::ParkPlaza,
+            is_cashier_shift: false,
+            is_dog_walk: false,
+        },
+    ]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4016,7 +7916,7 @@ fn build_adult_schedule(
                 start_hour: 6.5 + lunch_roll * 0.5,
                 place_id: favorite_cafe,
                 place_kind: PlaceKind::Cafe,
-                is_cashier_shift: false,
+                is_cashier_shift: true,
                 is_dog_walk: false,
             });
             blocks.push(ScheduleBlock {
@@ -4157,6 +8057,23 @@ fn build_adult_schedule(
     blocks
 }
 
+#[test]
+fn an_approach_stops_beside_a_neighbour_without_orbiting_or_cutting_through() {
+    let mut obstacle = PedObstacle { id: 2, pos: [-0.58, 0.48], vel: [0.; 2], radius: 0.36, is_player: false };
+    let next = |p: PedObstacle| steer_to_stop([0.30, 0.0], [-1., 0.], 1., 1, None, 0.34, &[p], 0., 0.1, 0.3, false).1;
+    let step = next(obstacle);
+    assert!((step[0] - 0.2).abs() < 1e-8 && step[1].abs() < 1e-8);
+    obstacle.pos = [-0.46, 0.26];
+    let diverted = next(obstacle);
+    assert!(geom::hypot(diverted[0] + 0.46, diverted[1] - 0.26) >= 0.7);
+    obstacle.pos = [-0.58, 0.48];
+    obstacle.is_player = true;
+    assert_ne!(next(obstacle), step);
+    obstacle.is_player = false;
+    obstacle.vel = [1.5, 0.0];
+    assert_ne!(next(obstacle), step);
+}
+
 /// Predictive Closest-Point-of-Approach (CPA) right-hand pedestrian avoidance + hard non-overlap
 /// separation guard against every nearby walker, shopping cart, companion dog, and player.
 #[allow(dead_code)]
@@ -4187,13 +8104,262 @@ fn steer_local_avoidance_squeeze(
     stuck_s: f64,
     dt: f64,
 ) -> (P2, P2) {
+    steer_to_stop(pos, desired_vel, max_speed, own_id, ignore_id, own_radius, all_peds, stuck_s, dt, 2.4, false)
+}
+
+fn aisle_offsets(center: P2, radius: f64) -> [P2; 12] {
+    std::array::from_fn(|i| {
+        let (s, c) = (std::f64::consts::TAU * i as f64 / 12.).sin_cos();
+        [center[0] + radius * s, center[1] + radius * c]
+    })
+}
+
+/// Look for one clear bend to a later point on a known route. The
+/// authored route may follow the same aisle as a standing queue.
+fn aisle_bypass(
+    v: &crate::venues::Venue, here: P2, own: u32, people: &[PedObstacle],
+    path: &[[f64; 3]], start: usize,
+) -> Option<(usize, [f64; 3])> {
+    let xz = |p: [f64; 3]| [p[0], p[2]];
+    let clearance = |p: &PedObstacle| 0.34 + p.radius + if p.is_player { 0.16 } else { 0. };
+    let blocks = |a: P2, b: P2, p: &PedObstacle| {
+        if p.id == own { return false; }
+        let r = clearance(p);
+        let (x, z) = (p.pos[0], p.pos[1]);
+        if x < a[0].min(b[0]) - r || x > a[0].max(b[0]) + r
+            || z < a[1].min(b[1]) - r || z > a[1].max(b[1]) + r {
+            return false;
+        }
+        // Allow walking away from someone already in shoulder contact.
+        let initial = (x - a[0]).hypot(z - a[1]);
+        geom::dist_to_polyline(&[a,b], x,z) + 1e-6 < r.min(initial)
+    };
+    let blocker = people.iter().find(|p| {
+        !p.is_player && p.vel[0].hypot(p.vel[1]) < 0.18 && blocks(here, xz(path[start]), p)
+    })?;
+    let clear = |a: P2,b: P2| {
+        v.walk_clear(a,b) && v.bench_heading(a,b).is_none() && !people.iter().any(|p| blocks(a,b,p))
+    };
+    let radius = clearance(blocker) + 0.14;
+    let offsets = aisle_offsets(blocker.pos, radius);
+    let mut best = None;
+    for corner in v.nav_nodes.iter().map(|n| xz(n.pos)).chain(offsets) {
+        let length = (corner[0]-here[0]).hypot(corner[1]-here[1]);
+        if !(0.24..=3.6).contains(&length) || !clear(here, corner) { continue; }
+        for later in ((start+1)..path.len()).rev() {
+            let goal = xz(path[later]);
+            let cost = length + (goal[0]-corner[0]).hypot(goal[1]-corner[1]);
+            if best.is_some_and(|(at,score,_)| at > later || at == later && score <= cost) { break; }
+            if clear(corner,goal) {
+                best = Some((later,cost,[corner[0],v.floor_y,corner[1]]));
+                break;
+            }
+        }
+    }
+    best.map(|(later,_,point)| (later-1,point))
+}
+
+#[allow(clippy::too_many_arguments)]
+/// A stalled customer can take one normal stride along a clear approach.
+/// A queue or exit crossing a claimed pickup lane must first clear it.
+fn service_step(
+    venue: &crate::venues::Venue,
+    pos: P2,
+    goal: P2,
+    step: f64,
+    own_id: u32,
+    radius: f64,
+    people: &[PedObstacle],
+    stage: VenueStage,
+    stuck_s: f64,
+) -> Option<P2> {
+    let gap = |p: &PedObstacle| {
+        crowd_clearance(radius, p, crowd_squeeze(stuck_s)) + if p.is_player { 0.16 } else { 0.0 }
+    };
+    let visible = |target: P2| {
+        venue.walk_clear(pos, target) && people.iter().all(|p| {
+            if p.id == own_id { return true; }
+            // An existing overlap can separate, but cannot deepen.
+            let separation = geom::hypot(pos[0] - p.pos[0], pos[1] - p.pos[1]);
+            geom::dist_to_polyline(&[pos, target], p.pos[0], p.pos[1]) + 1e-8 >= gap(p).min(separation)
+        })
+    };
+    let toward = |target: P2| {
+        let (dx, dz) = (target[0] - pos[0], target[1] - pos[1]);
+        let scale = step.min(dx.hypot(dz)) / dx.hypot(dz).max(1e-9);
+        [pos[0] + scale * dx, pos[1] + scale * dz]
+    };
+    let queueing = matches!(stage, VenueStage::CheckoutQueue | VenueStage::CheckoutRegister);
+    if !queueing && stage != VenueStage::ExitVenue {
+        return visible(goal).then(|| toward(goal));
+    }
+    let (path, clearance, pickup) = venue.slots.iter().find_map(|slot| {
+        if slot.kind != SmartSlotKind::CafePickup || slot.is_free()
+            || slot.group != 0 && !(queueing && stuck_s >= 1.0)
+        {
+            return None;
+        }
+        let owner = people.iter().find(|p| p.id != own_id && p.id == RESIDENT_WALKER_ID_BASE + slot.occupant)?;
+        let path = [owner.pos, [slot.pos[0], slot.pos[2]]];
+        let clearance = radius + owner.radius;
+        (geom::dist_to_polyline(&path, pos[0], pos[1]) < clearance)
+            .then_some((path, clearance, slot.group == 0))
+    })?;
+    // Step out of the claimed passage along its nearest free normal. An
+    // otherwise clear destination can still start by cutting across it.
+    let separation = |at: P2| geom::dist_to_polyline(&path, at[0], at[1]);
+    let before = separation(pos);
+    // A walker against the counter may have to cross the empty end of
+    // the claim to reach the aisle. Test the real people over the entire
+    // escape segment, including any initial shoulder contact.
+    if pickup && separation(goal) >= clearance && visible(goal)
+        && venue.bench_heading(pos, goal).is_none()
+    {
+        return Some(toward(goal));
+    }
+    let delta = [path[1][0] - path[0][0], path[1][1] - path[0][1]];
+    let projection = (((pos[0] - path[0][0]) * delta[0] + (pos[1] - path[0][1]) * delta[1])
+        / (delta[0] * delta[0] + delta[1] * delta[1]).max(1e-10)).clamp(0., 1.);
+    let normal = [pos[0] - path[0][0] - projection * delta[0],
+                  pos[1] - path[0][1] - projection * delta[1]];
+    if !pickup && before > 1e-6 {
+        let next = [pos[0] + step * normal[0] / before, pos[1] + step * normal[1] / before];
+        if separation(next) > before && visible(next) && venue.walk_clear(next, goal) {
+            return Some(next);
+        }
+    }
+    let offsets = pickup.then(|| aisle_offsets(path[1], clearance + 0.14));
+    let mut best = None;
+    for target in venue.nav_nodes.iter().map(|n| [n.pos[0], n.pos[2]]).chain(offsets.into_iter().flatten()) {
+        if separation(target) < clearance || !pickup && separation(toward(target)) <= before
+            || venue.slots.iter().any(|s| s.kind == SmartSlotKind::CafePickup && s.group == 0
+                && geom::hypot(s.pos[0] - target[0], s.pos[2] - target[1]) < clearance)
+            || !venue.walk_clear(target, goal) || !visible(target)
+            || venue.bench_heading(pos, target).is_some() || venue.bench_heading(target, goal).is_some()
+        {
+            continue;
+        }
+        let mut cost = geom::hypot(pos[0] - target[0], pos[1] - target[1]);
+        if pickup {
+            cost += geom::hypot(goal[0] - target[0], goal[1] - target[1]);
+        }
+        if best.is_none_or(|(score, _)| cost < score) {
+            best = Some((cost, target));
+        }
+    }
+    best.map(|(_, target)| toward(target))
+}
+
+/// Preserve the crowd solver's clearance when a fixture blocks its preferred
+/// sidestep. Test a short fan beside the obstruction without allocating a path
+/// or turning a walk into a teleport to a distant free point.
+#[allow(clippy::too_many_arguments)]
+fn slide_by_fixture(
+    venue: &crate::venues::Venue,
+    pos: P2,
+    goal: P2,
+    steered: P2,
+    distance: f64,
+    step: f64,
+    own_id: u32,
+    radius: f64,
+    people: &[PedObstacle],
+    stuck_s: f64,
+) -> P2 {
+    let clear = |to| venue.walk_clear(pos, to) && venue.walk_clear(to, goal);
+    if clear(steered) {
+        return steered;
+    }
+    if distance <= 1e-6 || step <= 0.0 {
+        return pos;
+    }
+    let (x, z) = ((goal[0] - pos[0]) / distance, (goal[1] - pos[1]) / distance);
+    let turn = (steered[0] - pos[0]) * z - (steered[1] - pos[1]) * x;
+    let preferred = if turn < 0.0 { -1.0 } else { 1.0 };
+    let squeeze = crowd_squeeze(stuck_s);
+    let travel = step.min(distance);
+    let safe = |p: P2| {
+        people.iter().all(|other| {
+            if other.id == own_id {
+                return true;
+            }
+            let gap = crowd_clearance(radius, other, squeeze);
+            let dx = other.pos[0] - pos[0];
+            let dz = other.pos[1] - pos[1];
+            if dx.abs() > gap + travel || dz.abs() > gap + travel {
+                return true;
+            }
+            let (sx, sz) = (p[0] - pos[0], p[1] - pos[1]);
+            let t = ((dx * sx + dz * sz) / (sx * sx + sz * sz).max(1e-10)).clamp(0.0, 1.0);
+            let before = dx * dx + dz * dz;
+            (dx - t * sx).powi(2) + (dz - t * sz).powi(2) + 1e-10 >= before.min(gap * gap)
+        })
+    };
+    let test = |forward: f64, side: f64| {
+        let p = [
+            pos[0] + travel * (forward * x + side * z),
+            pos[1] + travel * (forward * z - side * x),
+        ];
+        if clear(p) && safe(p) { Some(p) } else { None }
+    };
+    if let Some(p) = test(1.0, 0.0) {
+        return p;
+    }
+    let diagonal = std::f64::consts::FRAC_1_SQRT_2;
+    for (along, aside) in [(diagonal, diagonal), (0.0, 1.0), (-diagonal, diagonal)] {
+        for side in [preferred, -preferred] {
+            if let Some(p) = test(along, side * aside) {
+                return p;
+            }
+        }
+    }
+    pos
+}
+
+fn crowd_squeeze(stuck_s: f64) -> f64 {
+    ((stuck_s - 0.8) / 3.5).clamp(0.0, 1.0)
+}
+
+fn crowd_clearance(radius: f64, other: &PedObstacle, squeeze: f64) -> f64 {
+    let scale = if other.is_player { 1.0 } else { 1.0 - 0.18 * squeeze };
+    (radius + other.radius) * scale
+}
+
+#[allow(clippy::too_many_arguments)]
+fn steer_to_stop(
+    pos: P2,
+    desired_vel: P2,
+    max_speed: f64,
+    own_id: u32,
+    ignore_id: Option<u32>,
+    own_radius: f64,
+    all_peds: &[PedObstacle],
+    stuck_s: f64,
+    dt: f64,
+    horizon: f64,
+    reserved_approach: bool,
+) -> (P2, P2) {
+    // A short or reserved approach ends at a known mark. Check the full
+    // swept distance and keep the player's additional clearance.
+    if horizon < 2.4 && (reserved_approach || horizon * max_speed <= 0.85) && horizon >= dt && all_peds.iter().all(|p| {
+        if p.id == own_id || ignore_id == Some(p.id) { return true; }
+        let dx = p.pos[0] - pos[0];
+        let dz = p.pos[1] - pos[1];
+        let vx = desired_vel[0] - p.vel[0];
+        let vz = desired_vel[1] - p.vel[1];
+        let t = ((dx * vx + dz * vz) / (vx * vx + vz * vz).max(1e-10)).clamp(0.0, horizon);
+        let gap = own_radius + p.radius + if p.is_player { 0.16 } else { 0.0 };
+        (dx - t * vx).powi(2) + (dz - t * vz).powi(2) >= gap * gap
+    }) {
+        return (desired_vel, [pos[0] + desired_vel[0] * dt, pos[1] + desired_vel[1] * dt]);
+    }
     let des_spd = desired_vel[0].hypot(desired_vel[1]);
     let (dfx, dfz) = if des_spd > 1e-4 {
         (desired_vel[0] / des_spd, desired_vel[1] / des_spd)
     } else {
         (0.0, 1.0)
     };
-    let squeeze = ((stuck_s - 0.8) / 3.5).clamp(0.0, 1.0);
+    let squeeze = crowd_squeeze(stuck_s);
     // Antisymmetric right-hand pass vector by default; switch to left when the right side of the
     // forward cone is clearly more congested than the left so walkers flow around crowds/walls.
     let (rx, rz) = (dfz, -dfx);
@@ -4272,7 +8438,7 @@ fn steer_local_avoidance_squeeze(
         let rvz = desired_vel[1] - p.vel[1];
         let rv_sq = rvx * rvx + rvz * rvz;
         if rv_sq > 1e-4 {
-            let t_cpa = ((dx * rvx + dz * rvz) / rv_sq).clamp(0.0, 2.4);
+            let t_cpa = ((dx * rvx + dz * rvz) / rv_sq).clamp(0.0, horizon);
             if t_cpa > 0.0 {
                 let cx = -dx + rvx * t_cpa;
                 let cz = -dz + rvz * t_cpa;
@@ -4329,8 +8495,7 @@ fn steer_local_avoidance_squeeze(
         }
         let dx = next[0] - p.pos[0];
         let dz = next[1] - p.pos[1];
-        let hard_scale = if p.is_player { 1.0 } else { 1.0 - 0.18 * squeeze };
-        let hard_min = (own_radius + p.radius) * hard_scale;
+        let hard_min = crowd_clearance(own_radius, p, squeeze);
         let d_sq = dx * dx + dz * dz;
         if d_sq < hard_min * hard_min {
             let d = d_sq.sqrt();
@@ -5107,7 +9272,7 @@ fn step_companion_dog(cit: &mut Citizen, w: &DogWorld, counts: &mut [u64; 9], ti
     }
 }
 
-fn active_schedule_block(schedule: &[ScheduleBlock], hour: f64) -> usize {
+pub(crate) fn active_schedule_block(schedule: &[ScheduleBlock], hour: f64) -> usize {
     if schedule.is_empty() {
         return 0;
     }
@@ -5265,4 +9430,1047 @@ fn lane_corridor_ped_gap(
         }
     }
     best
+}
+
+/// (`--npc-behavior`) Project real `+0.20, +0.40, +0.60 s` world XZ trajectory offsets
+/// relative to `c.pos` from the citizen's actual active leg, footway route, or interior
+/// nav path plus their signed anticipatory lateral sidestep (`sidestep_bias`).
+fn compute_future_offsets(net: &Network, c: &Citizen, sidestep_bias: f32) -> [[f32; 2]; 3] {
+    const HORIZONS: [f64; 3] = [0.20, 0.40, 0.60];
+    match &c.leg {
+        CitizenLeg::InsidePortal { .. }
+        | CitizenLeg::Driving { .. }
+        | CitizenLeg::PullOutCar { .. }
+        | CitizenLeg::ParkingCar { .. } => [[f32::NAN; 2]; 3],
+        CitizenLeg::UnlockCar { .. }
+        | CitizenLeg::EnterCar { .. }
+        | CitizenLeg::ExitCar { .. }
+        | CitizenLeg::LockCar { .. }
+        | CitizenLeg::EnterBuilding { .. } => [[0.0, 0.0]; 3],
+        CitizenLeg::Walking {
+            goal,
+            route,
+            step_idx,
+            footway,
+            arc,
+            dir,
+            kerb_wait,
+            crossing_leg,
+            ..
+        } => {
+            if kerb_wait.is_some() || c.last_social.hold_position {
+                return [[0.0, 0.0]; 3];
+            }
+            let spd = c.speed.max(0.0);
+            if spd < 0.03 && sidestep_bias.abs() < 0.05 {
+                return [[0.0, 0.0]; 3];
+            }
+            let (fs, fc) = c.yaw.sin_cos();
+            let right_x = -fc;
+            let right_z = fs;
+
+            if let Some((from, to, prog, total)) = *crossing_leg {
+                let len = total.max(1e-3);
+                let ux = (to[0] - from[0]) / len;
+                let uz = (to[1] - from[1]) / len;
+                let mut out = [[0.0_f32; 2]; 3];
+                for (i, &t) in HORIZONS.iter().enumerate() {
+                    let p = (prog + spd * t).min(len);
+                    let fx = from[0] + ux * p;
+                    let fz = from[1] + uz * p;
+                    out[i] = [(fx - c.pos[0]) as f32, (fz - c.pos[1]) as f32];
+                }
+                return out;
+            }
+
+            if let Some(r) = route {
+                if let Some(step) = r.steps.get(*step_idx) {
+                    if let Some(fw) = net
+                        .footways
+                        .get(*footway as usize)
+                        .filter(|f| f.alive && f.pts.len() >= 2)
+                    {
+                        let (base_x, base_z, _, _, _) =
+                            geom::at_arc(&fw.pts, &fw.cum, clamp_arc(*arc, fw.length));
+                        let off_x = base_x - c.pos[0];
+                        let off_z = base_z - c.pos[1];
+                        let off_d = off_x.hypot(off_z);
+                        let mut out = [[0.0_f32; 2]; 3];
+                        for (i, &t) in HORIZONS.iter().enumerate() {
+                            let mut rem_d = spd * t;
+                            let mut s_idx = *step_idx;
+                            let mut cur_fw = fw;
+                            let mut cur_arc = *arc;
+                            let mut cur_dir = *dir;
+                            let mut cur_exit = step.exit_arc;
+                            let mut fx = base_x;
+                            let mut fz = base_z;
+                            for _ in 0..4 {
+                                let avail = ((cur_exit - cur_arc) * f64::from(cur_dir)).max(0.0);
+                                if rem_d <= avail || s_idx + 1 >= r.steps.len() {
+                                    let next_arc = clamp_arc(
+                                        cur_arc + f64::from(cur_dir) * rem_d.min(avail),
+                                        cur_fw.length,
+                                    );
+                                    let (px, pz, _, _, _) = geom::at_arc(&cur_fw.pts, &cur_fw.cum, next_arc);
+                                    fx = px;
+                                    fz = pz;
+                                    break;
+                                }
+                                rem_d -= avail;
+                                s_idx += 1;
+                                let next_step = &r.steps[s_idx];
+                                if next_step.transition == FootTransition::Cross {
+                                    // Anticipate kerb stop before crossing!
+                                    let (px, pz, _, _, _) = geom::at_arc(
+                                        &cur_fw.pts,
+                                        &cur_fw.cum,
+                                        clamp_arc(cur_exit, cur_fw.length),
+                                    );
+                                    fx = px;
+                                    fz = pz;
+                                    break;
+                                }
+                                if let Some(nfw) = net
+                                    .footways
+                                    .get(next_step.footway as usize)
+                                    .filter(|f| f.alive && f.pts.len() >= 2)
+                                {
+                                    cur_fw = nfw;
+                                    cur_arc = next_step.enter_arc;
+                                    cur_dir = next_step.dir;
+                                    cur_exit = next_step.exit_arc;
+                                    let (px, pz, _, _, _) = geom::at_arc(
+                                        &cur_fw.pts,
+                                        &cur_fw.cum,
+                                        clamp_arc(cur_arc, cur_fw.length),
+                                    );
+                                    fx = px;
+                                    fz = pz;
+                                } else {
+                                    break;
+                                }
+                            }
+                            // Combine along-footway progression with gradual convergence from doorway offset
+                            // and signed lateral sidestep so offsets never jump instantaneously to centerline.
+                            let pull_frac = if off_d > 1e-4 {
+                                (0.45 * spd * t / off_d).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let lat = f64::from(sidestep_bias) * (0.45 * (t / 0.60));
+                            let mut dx = (fx - base_x) + off_x * pull_frac + right_x * lat;
+                            let mut dz = (fz - base_z) + off_z * pull_frac + right_z * lat;
+                            let max_r = (spd.max(0.2) * t + 0.65).min(3.5);
+                            let mag = dx.hypot(dz);
+                            if mag > max_r && mag > 1e-6 {
+                                let s = max_r / mag;
+                                dx *= s;
+                                dz *= s;
+                            }
+                            out[i] = [dx as f32, dz as f32];
+                        }
+                        return out;
+                    }
+                }
+            }
+
+            let dx = goal[0] - c.pos[0];
+            let dz = goal[1] - c.pos[1];
+            let heading = if dx.hypot(dz) > 0.1 { dx.atan2(dz) } else { c.yaw };
+            crate::behavior::project_future_offsets_linear(c.pos, heading, spd, Some(*goal), sidestep_bias)
+        }
+        CitizenLeg::InVenue { nav_path, nav_idx, .. } => {
+            let spd = c.speed.max(0.0);
+            if spd < 0.03 || *nav_idx >= nav_path.len() {
+                return [[0.0, 0.0]; 3];
+            }
+            let mut out = [[0.0_f32; 2]; 3];
+            for (i, &t) in HORIZONS.iter().enumerate() {
+                let mut rem = spd * t;
+                let mut px = c.pos[0];
+                let mut pz = c.pos[1];
+                let mut k = *nav_idx;
+                while k < nav_path.len() && rem > 1e-4 {
+                    let wp = nav_path[k];
+                    let dx = wp[0] - px;
+                    let dz = wp[2] - pz;
+                    let d = dx.hypot(dz);
+                    if d <= rem {
+                        px = wp[0];
+                        pz = wp[2];
+                        rem -= d;
+                        k += 1;
+                    } else {
+                        px += dx / d * rem;
+                        pz += dz / d * rem;
+                        rem = 0.0;
+                    }
+                }
+                out[i] = [(px - c.pos[0]) as f32, (pz - c.pos[1]) as f32];
+            }
+            out
+        }
+        CitizenLeg::ReactingToCrime { .. } | CitizenLeg::Visit(_) => {
+            crate::behavior::project_future_offsets_linear(c.pos, c.yaw, c.speed, None, sidestep_bias)
+        }
+    }
+}
+
+/// Unit vector pointing from a sidewalk's centerline toward the building facade (`road_side * normal`).
+/// The opposite vector `(-wx, -wz)` points toward the curb / street carriageway.
+#[inline]
+fn footway_wall_dir(fw: &crate::network::Footway) -> (f64, f64) {
+    let side = if fw.road_side < 0 { -1.0 } else { 1.0 };
+    let wx = fw.normal[0] * side;
+    let wz = fw.normal[1] * side;
+    let l = wx.hypot(wz);
+    if l > 1e-6 {
+        (wx / l, wz / l)
+    } else {
+        (0.0, 1.0)
+    }
+}
+
+/// Pick a shelter awning standing spot beside `door_pos` spaced >= 0.90 m from other citizens
+/// already sheltering or walking toward the same shelter doorway, standing slightly outward
+/// along `door_normal` so sheltered pedestrians face the street/rain rather than brick walls.
+fn pick_spaced_shelter_slot(citizens: &[Citizen], self_idx: usize, door_pos: P2, door_normal: P2) -> P2 {
+    let nl = door_normal[0].hypot(door_normal[1]).max(1e-6);
+    let nx = door_normal[0] / nl;
+    let nz = door_normal[1] / nl;
+    let tx = -nz;
+    let tz = nx;
+    let offsets = [0.0_f64, -1.05, 1.05, -2.10, 2.10, -3.15, 3.15];
+    for &off in &offsets {
+        let cand = [
+            door_pos[0] + tx * off + nx * 0.35,
+            door_pos[1] + tz * off + nz * 0.35,
+        ];
+        let crowded = citizens.iter().enumerate().any(|(j, o)| {
+            if j == self_idx || !o.materialized {
+                return false;
+            }
+            if geom::hypot(o.pos[0] - cand[0], o.pos[1] - cand[1]) < 0.90 {
+                return true;
+            }
+            if let CitizenLeg::Walking { goal, .. } = o.leg {
+                if geom::hypot(goal[0] - cand[0], goal[1] - cand[1]) < 0.90 {
+                    return true;
+                }
+            }
+            false
+        });
+        if !crowded {
+            return cand;
+        }
+    }
+    let idx_off = ((self_idx % 5) as f64 - 2.0) * 1.05;
+    [
+        door_pos[0] + tx * idx_off + nx * 0.35,
+        door_pos[1] + tz * idx_off + nz * 0.35,
+    ]
+}
+
+/// Compute a safe, walkable, unoccluded avoidance waypoint strictly AWAY from `threat`,
+/// staying on the curb/walkable side of any nearby footway (never marching into building walls).
+fn safe_avoid_goal_on_network(net: &Network, cur: P2, threat: P2) -> P2 {
+    let away_x = cur[0] - threat[0];
+    let away_z = cur[1] - threat[1];
+    let cur_dist = away_x.hypot(away_z);
+    let (ux, uz) = if cur_dist > 1e-4 {
+        (away_x / cur_dist, away_z / cur_dist)
+    } else {
+        (1.0, 0.0)
+    };
+
+    if let Some(fp) = nearest_footway(net, cur, 18.0) {
+        let fw = &net.footways[fp.footway as usize];
+        let (_, _, tdx, tdz, _) = geom::at_arc(&fw.pts, &fw.cum, clamp_arc(fp.arc, fw.length));
+        let (wdir_x, wdir_z) = footway_wall_dir(fw);
+        let curb_x = -wdir_x;
+        let curb_z = -wdir_z;
+        let along_sign = if ux * tdx + uz * tdz >= 0.0 { 1.0 } else { -1.0 };
+
+        // Prefer continuing away along the current sidewalk with a slight curb-side berth.
+        let target_arc = (fp.arc + along_sign * 11.0).clamp(0.5, (fw.length - 0.5).max(0.5));
+        let (gx, gz, _, _, _) = geom::at_arc(&fw.pts, &fw.cum, target_arc);
+        let cand = [gx + curb_x * 0.50, gz + curb_z * 0.50];
+        if !net.occluded_2d(cur, cand)
+            && geom::hypot(cand[0] - threat[0], cand[1] - threat[1]) > cur_dist + 0.5
+        {
+            return cand;
+        }
+
+        // If near the end of this footway block, check cross-street opposite sidewalk farther from threat.
+        let mut best_cross: Option<(f64, P2)> = None;
+        for &cid_fw in &fw.cross {
+            if cid_fw == NONE {
+                continue;
+            }
+            if let Some(cfw) = net.footways.get(cid_fw as usize).filter(|f| f.alive && f.pts.len() >= 2) {
+                let mid_arc = (cfw.length * 0.5).clamp(0.0, cfw.length);
+                let (cx, cz, _, _, _) = geom::at_arc(&cfw.pts, &cfw.cum, mid_arc);
+                let d_threat = geom::hypot(cx - threat[0], cz - threat[1]);
+                if d_threat > cur_dist + 1.0 && !net.occluded_2d(cur, [cx, cz]) {
+                    if best_cross.is_none_or(|(bd, _)| d_threat > bd) {
+                        best_cross = Some((d_threat, [cx, cz]));
+                    }
+                }
+            }
+        }
+        if let Some((_, pt)) = best_cross {
+            return pt;
+        }
+        return [gx, gz];
+    }
+
+    // Open ground (no footway within 18 m): step radially away without crossing any building occluder.
+    for deg in [0.0_f64, 30.0, -30.0, 55.0, -55.0] {
+        let rad = deg.to_radians();
+        let (s, c) = rad.sin_cos();
+        let rx = ux * c - uz * s;
+        let rz = ux * s + uz * c;
+        let cand = [cur[0] + rx * 10.0, cur[1] + rz * 10.0];
+        if !net.occluded_2d(cur, cand) {
+            return cand;
+        }
+    }
+    [cur[0] + ux * 8.0, cur[1] + uz * 8.0]
+}
+
+/// Hard post-step sidewalk wall & building-occluder guard (`--npc-behavior`).
+/// Prevents lateral avoidance from pushing a pedestrian into a building facade and prevents
+/// retreating walkers from stepping closer to `retreat_from`.
+fn clamp_sidewalk_and_walls(
+    net: &Network,
+    cur: P2,
+    mut next: P2,
+    fw_hint: Option<FootwayId>,
+    retreat_from: Option<P2>,
+    approach: Option<P2>,
+) -> P2 {
+    // 1. Clamp building-wall side lateral offset strictly to walkable sidewalk bounds.
+    let fw_proj = fw_hint
+        .and_then(|id| {
+            let fw = net.footways.get(id as usize).filter(|f| f.alive && f.pts.len() >= 2)?;
+            nearest_footway(net, next, 8.0).filter(|fp| fp.footway == id).map(|fp| (fw, fp.pos))
+        })
+        .or_else(|| {
+            nearest_footway(net, cur, 6.0).and_then(|fp| {
+                let fw = net.footways.get(fp.footway as usize).filter(|f| f.alive && f.pts.len() >= 2)?;
+                Some((fw, fp.pos))
+            })
+        });
+    if let Some((fw, center)) = fw_proj {
+        let (wx, wz) = footway_wall_dir(fw);
+        let cur_wall_off = (cur[0] - center[0]) * wx + (cur[1] - center[1]) * wz;
+        let next_wall_off = (next[0] - center[0]) * wx + (next[1] - center[1]) * wz;
+        let wall_cap = cur_wall_off.max(0.55);
+        let wall_cap = approach.map_or(wall_cap, |p| {
+            wall_cap.max((p[0] - center[0]) * wx + (p[1] - center[1]) * wz)
+        });
+        if next_wall_off > wall_cap {
+            let excess = next_wall_off - wall_cap;
+            next[0] -= wx * excess;
+            next[1] -= wz * excess;
+        }
+    }
+
+    // 2. Enforce strictly non-approaching movement AFTER wall clamping so a wall clamp
+    //    can NEVER push a retreating/avoiding pedestrian back toward `retreat_from`!
+    if let Some(tp) = retreat_from {
+        let d_cur = geom::hypot(cur[0] - tp[0], cur[1] - tp[1]);
+        let d_next = geom::hypot(next[0] - tp[0], next[1] - tp[1]);
+        if d_next < d_cur - 1e-4 {
+            let step_len = geom::hypot(next[0] - cur[0], next[1] - cur[1]);
+            if d_cur > 1e-4 && step_len > 1e-4 {
+                if let Some((fw, _)) = fw_proj {
+                    // Slide tangentially along the sidewalk away from the threat!
+                    let (wx, wz) = footway_wall_dir(fw);
+                    let (tx, tz) = (-wz, wx);
+                    let ax = cur[0] - tp[0];
+                    let az = cur[1] - tp[1];
+                    let sign = if ax * tx + az * tz >= 0.0 { 1.0 } else { -1.0 };
+                    let cand = [cur[0] + tx * sign * step_len, cur[1] + tz * sign * step_len];
+                    if geom::hypot(cand[0] - tp[0], cand[1] - tp[1]) >= d_cur - 1e-4 {
+                        next = cand;
+                    } else {
+                        let ux = ax / d_cur;
+                        let uz = az / d_cur;
+                        next = [cur[0] + ux * step_len, cur[1] + uz * step_len];
+                    }
+                } else {
+                    let ax = (cur[0] - tp[0]) / d_cur;
+                    let az = (cur[1] - tp[1]) / d_cur;
+                    next = [cur[0] + ax * step_len, cur[1] + az * step_len];
+                }
+            } else {
+                next = cur;
+            }
+        }
+    }
+
+    // 3. Hard building-occluder barrier: never cross a mapped 2D facade wall segment,
+    //    and never slide closer to `retreat_from`!
+    if net.has_occluders() && net.occluded_2d(cur, next) {
+        if let Some((fw, _)) = fw_proj {
+            let (wx, wz) = footway_wall_dir(fw);
+            let sx = next[0] - cur[0];
+            let sz = next[1] - cur[1];
+            let dot_w = sx * wx + sz * wz;
+            let slide = [cur[0] + sx - wx * dot_w, cur[1] + sz - wz * dot_w];
+            let approaches = retreat_from.is_some_and(|tp| {
+                geom::hypot(slide[0] - tp[0], slide[1] - tp[1]) + 1e-4
+                    < geom::hypot(cur[0] - tp[0], cur[1] - tp[1])
+            });
+            if !approaches && !net.occluded_2d(cur, slide) {
+                return slide;
+            }
+        }
+        return cur;
+    }
+
+    next
+}
+
+#[cfg(test)]
+mod walking_tests {
+    use super::*;
+    use crate::network::{FootEndBuild, FootwayBuild, NetworkBuild};
+
+    fn sidewalk(a: P2, b: P2, keys: [&str; 2]) -> FootwayBuild {
+        let end = FootEndBuild {
+            kerb_trim: 0.0,
+            crossing_arc: 0.0,
+            no_crossing: true,
+            zebra_only: true,
+        };
+        FootwayBuild {
+            points: vec![a, b],
+            highway: "residential".into(),
+            segment: keys[0].into(),
+            road_side: 1,
+            node_keys: Some(keys.map(str::to_string)),
+            normal: [0.0, 1.0],
+            cross_index: [None; 2],
+            original_arc_start: None,
+            ends: [end.clone(), end],
+            tile: None,
+        }
+    }
+
+    #[test]
+    fn cafe_route_reaches_the_motion_feed_without_optional_behavior() {
+        let (net, mut life, vid, at) = crate::cafe::tests::town(9.);
+        life.enable_cafe_life = true;
+        life.enable_behavior = false;
+        let c = &mut life.citizens[0];
+        let id = c.id;
+        let [x, y, z] = at.point(1.2, 4.1);
+        c.materialized = true;
+        c.pos = [x, z];
+        c.y = y;
+        c.speed = 1.;
+        c.leg = CitizenLeg::InVenue {
+            venue_id: vid,
+            place_id: 0,
+            stage: VenueStage::CafeWait,
+            nav_path: vec![[x + 0.2, y, z], [x + 0.2, y, z + 0.2]],
+            nav_idx: 0,
+            slot_id: None,
+            dwell_s: 0.,
+            shelves_left: 0,
+            checkout_lane: None,
+        };
+        life.arrive_at_cafe(0, vid);
+        life.update_future_offsets(&net);
+        let mut out = AgentBuffer::default();
+        life.write_output(&mut out, [31., -18.]);
+        let resident = out.npc_rich.iter().find(|r| r.citizen_id == id).unwrap();
+        assert!(resident.interaction.is_some());
+        let cue = resident.behavior;
+        for (point, expected) in cue.future_offsets_xz.into_iter().zip([[0.2, 0.], [0.2, 0.2], [0.2, 0.2]]) {
+            assert!((point[0] - expected[0]).abs() < 1e-5 && (point[1] - expected[1]).abs() < 1e-5);
+        }
+        assert_eq!(cue.sidestep_bias, 0.);
+        assert_eq!(cue.alert_weight, 0.);
+        assert!(!life.enable_behavior);
+    }
+
+    #[test]
+    fn cafe_occupied_or_stalled_corner_cannot_skip_through_the_counter() {
+        for occupied in [false, true] {
+            let (net, mut life, vid, at) = crate::cafe::tests::town(9.);
+            let point = |x, z| at.point(x, z);
+            let xz = |p: [f64; 3]| [p[0], p[2]];
+            let start = xz(point(1.2, 4.1));
+            let corner = point(2.05, 4.2);
+            let next = point(2.2, 4.9);
+            let c = &mut life.citizens[0];
+            c.pos = start;
+            c.cruise_speed = 1.2;
+            c.held_prop = HeldPropKind::None;
+            let id = c.id;
+            let obstacle = PedObstacle {
+                id: c.walker_id.wrapping_add(1), pos: xz(corner), vel: [0.; 2],
+                radius: 0.34, is_player: false,
+            };
+            if !occupied { life.walk_stuck_s.insert(id, 2.); }
+            let mut previous = start;
+            let mut advanced = false;
+            for frame in 0..30 {
+                let others = if occupied && frame == 0 { std::slice::from_ref(&obstacle) } else { &[] };
+                life.step_in_venue(
+                    &net, others, 0, 0.1, vid, 0, VenueStage::CafeWait,
+                    vec![corner, next], 0, None, 0., 0, None,
+                );
+                let c = &life.citizens[0];
+                let v = life.venues.get(vid).unwrap();
+                assert!(v.walk_clear(previous, c.pos), "collision on step {frame}");
+                let CitizenLeg::InVenue { nav_idx, .. } = &c.leg else { panic!() };
+                if *nav_idx == 1 {
+                    assert!(frame > 0 && v.walk_clear(c.pos, xz(next)));
+                    advanced = true;
+                    break;
+                }
+                previous = c.pos;
+            }
+            assert!(advanced, "no recovery after the corner cleared");
+        }
+    }
+
+    #[test]
+    fn cafe_service_step_resolves_a_clear_waiting_approach() {
+        let (_, life, vid, at) = crate::cafe::tests::town(9.0);
+        let room = life.venues.get(vid).unwrap();
+        let world = |x, z| {
+            let p = at.point(x, z);
+            [p[0], p[2]]
+        };
+        // A seated guest and a second customer waiting at the counter leave
+        // the next mark open. Their comfort zones still overlap the approach.
+        let obstacles = [world(-1.75, 4.22), world(0.119, 4.039), world(0.62, 3.355)]
+            .map(|pos| PedObstacle { id: 2, pos, vel: [0.; 2], radius: 0.36, is_player: false });
+        let start = world(-0.921, 3.871);
+        let goal = world(-0.30, 3.25);
+        let next = service_step(room, start, goal, 0.0965, 1, 0.34, &obstacles, VenueStage::CafeWait, 1.0).unwrap();
+        assert!(room.walk_clear(start, next));
+        let distance = |p: P2| geom::hypot(p[0] - goal[0], p[1] - goal[1]);
+        assert!((distance(start) - distance(next) - 0.0965).abs() < 1e-8);
+        let blocked = PedObstacle { id: 3, pos: goal, vel: [0.; 2], radius: 0.42, is_player: true };
+        assert!(service_step(room, start, goal, 0.0965, 1, 0.34, &[blocked], VenueStage::CafeWait, 1.0).is_none());
+    }
+
+    #[test]
+    fn cafe_service_step_clears_the_occupied_counter_lane() {
+        let (_, mut life, vid, at) = crate::cafe::tests::town(9.0);
+        let room = life.venues.get_mut(vid).unwrap();
+        let world = |x, z| {
+            let p = at.point(x, z);
+            [p[0], p[2]]
+        };
+        let goal = world(0.1, 3.98);
+        let mark = room.slots.iter_mut().find(|s| [s.pos[0], s.pos[2]] == goal).unwrap();
+        mark.occupant = 2;
+        let owner = PedObstacle {
+            id: RESIDENT_WALKER_ID_BASE + 2, pos: world(0.152, 4.281),
+            vel: [0.; 2], radius: 0.36, is_player: false,
+        };
+        let start = world(-0.389, 4.204);
+        let target = world(1.2, 4.1);
+        let next = service_step(room, start, target, 0.1098, 1, 0.34, &[owner], VenueStage::CheckoutQueue, 1.0).unwrap();
+        assert!(room.walk_clear(start, next));
+        assert!(geom::hypot(next[0] - start[0], next[1] - start[1]) <= 0.1098 + 1e-8);
+        let corridor = [owner.pos, goal];
+        assert!(geom::dist_to_polyline(&corridor, next[0], next[1])
+            > geom::dist_to_polyline(&corridor, start[0], start[1]));
+    }
+
+    #[test]
+    fn cafe_service_step_leaves_unrelated_queues_and_open_aisles_alone() {
+        let (_, mut life, vid, at) = crate::cafe::tests::town(9.0);
+        let room = life.venues.get_mut(vid).unwrap();
+        let world = |x, z| {
+            let p = at.point(x, z);
+            [p[0], p[2]]
+        };
+        let start = world(0.3, 2.735);
+        let goal = world(0.62, 3.355);
+        let owner = PedObstacle {
+            id: RESIDENT_WALKER_ID_BASE + 2, pos: world(0.152, 4.281),
+            vel: [0.; 2], radius: 0.36, is_player: false,
+        };
+        let movement = |room: &crate::venues::Venue| {
+            service_step(room, start, goal, 0.11, 1, 0.34, &[owner], VenueStage::CheckoutQueue, 2.0)
+        };
+        assert!(movement(room).is_none());
+        let target = world(0.1, 3.98);
+        let mark = room.slots.iter_mut().find(|s| [s.pos[0], s.pos[2]] == target).unwrap();
+        mark.occupant = 2;
+        assert!(movement(room).is_none(), "a claim elsewhere stopped this queue");
+    }
+
+    #[test]
+    fn cafe_crossing_walkers_clear_the_claimed_pickup_before_stalling() {
+        let (net, mut life, vid, at) = crate::cafe::tests::town(9.0);
+        life.enable_cafe_life = true;
+        let room = life.venues.get_mut(vid).unwrap();
+        let mark = room.slots.iter_mut()
+            .find(|s| s.kind == SmartSlotKind::CafePickup && s.group == 0).unwrap();
+        mark.occupant = 2;
+        let pickup = [mark.pos[0], mark.pos[2]];
+        let exit = room.entrance_outside;
+        let xz = |[x, z]: P2| {
+            let p = at.point(x, z);
+            [p[0], p[2]]
+        };
+        // Opposing traffic at the first post-claim sample. The nearest
+        // normal can point into the counter, even when the aisle is clear.
+        for (stage, start, owner, target) in [
+            (VenueStage::CheckoutQueue, [-0.637, 4.253], [0.268, 4.195], [0.620, 3.355]),
+            (VenueStage::ExitVenue, [-0.792, 4.181], [0.015, 4.227], [0.300, 2.735]),
+            (VenueStage::ExitVenue, [-0.998, 4.256], [-0.195, 4.212], [-0.300, 3.250]),
+            (VenueStage::CheckoutQueue, [-0.628, 4.193], [0.236, 4.189], [0.620, 3.355]),
+        ] {
+            let owner = PedObstacle {
+                id: RESIDENT_WALKER_ID_BASE + 2, pos: xz(owner), vel: [0.; 2],
+                radius: 0.36, is_player: false,
+            };
+            let people = [owner];
+            let mut pos = xz(start);
+            let goal = xz(target);
+            let lane = [owner.pos, pickup];
+            let distance = |p: P2| geom::dist_to_polyline(&lane, p[0], p[1]);
+            assert!(distance(pos) < 0.70);
+            let mut path = vec![at.point(target[0], target[1])];
+            if stage == VenueStage::ExitVenue {
+                path.push(exit);
+            }
+            let c = &mut life.citizens[0];
+            c.pos = pos;
+            c.cruise_speed = 1. / 0.85;
+            c.held_prop = HeldPropKind::None;
+            let id = c.id;
+            let own = c.walker_id;
+            life.walk_stuck_s.remove(&id);
+            for frame in 0..18 {
+                if distance(pos) >= 0.70 { break; }
+                let room = life.venues.get(vid).unwrap();
+                let next = service_step(room, pos, goal, 0.1, own, 0.34, &people, stage, 0.0)
+                    .expect("a clear aisle is reachable");
+                assert!(room.walk_clear(pos, next));
+                assert!(room.walk_clear(next, goal));
+                assert!(geom::hypot(next[0] - pos[0], next[1] - pos[1]) <= 0.1 + 1e-8);
+                assert!(geom::dist_to_polyline(&[pos, next], owner.pos[0], owner.pos[1]) >= 0.70 - 1e-8);
+                if frame == 0 {
+                    life.step_in_venue(
+                        &net, &people, 0, 0.1, vid, 0, stage, path.clone(), 0, None, 0., 0, None,
+                    );
+                    let actual = life.citizens[0].pos;
+                    assert!(geom::hypot(actual[0] - next[0], actual[1] - next[1]) < 1e-8);
+                }
+                pos = next;
+            }
+            assert!(distance(pos) >= 0.70, "still blocking the pickup at {pos:?}");
+        }
+    }
+
+    #[test]
+    fn cafe_service_step_prevents_long_pickup_stalls() {
+        let fleet = Fleet::default();
+        for seed in [71, 85] {
+            let (net, mut life, vid, _) = crate::cafe::tests::town_seed(9.0, seed);
+            life.enable_cafe_life = true;
+            let mut ready = HashMap::new();
+            let mut longest = 0;
+            for tick in 0..4_000 {
+                let time = tick as f64 * 0.1;
+                life.step(&net, &fleet, [0.; 2], 9.0 + time / 3600.0, time, 0.1, &[]);
+                let counter = life.venues.get(vid).unwrap().counter.as_ref().unwrap();
+                ready.retain(|id, _| counter.ready.iter().any(|cup| cup.guest == *id));
+                for cup in &counter.ready {
+                    let since = *ready.entry(cup.guest).or_insert(tick);
+                    longest = longest.max(tick - since);
+                }
+            }
+            let collected = life.cafe_diagnostics().served;
+            eprintln!("service seed {seed}, collected {collected}, longest wait {longest} ticks");
+            assert!(collected >= 3 && longest < 900, "service stagnated in seed {seed}");
+        }
+    }
+
+    #[test]
+    fn cafe_avoidance_cannot_push_a_walker_into_a_solid() {
+        let (net, mut life, vid, at) = crate::cafe::tests::town(9.);
+        let world = |x, z| {
+            let p = at.point(x, z);
+            [p[0], p[2]]
+        };
+        let start = world(1.2, 4.24);
+        let target = at.point(0.3, 3.0);
+        let c = &mut life.citizens[0];
+        c.pos = start;
+        c.cruise_speed = 1.2;
+        c.held_prop = HeldPropKind::None;
+        let blocker = PedObstacle {
+            id: c.walker_id.wrapping_add(1), pos: world(1.2, 3.92),
+            vel: [0.; 2], radius: 0.34, is_player: true,
+        };
+        let mut previous = start;
+        for _ in 0..5 {
+            life.step_in_venue(
+                &net, &[blocker], 0, 0.1, vid, 0, VenueStage::CafeWait,
+                vec![target], 0, None, 0., 0, None,
+            );
+            let position = life.citizens[0].pos;
+            let venue = life.venues.get(vid).unwrap();
+            assert!(venue.walk_clear(previous, position));
+            assert!(venue.walk_clear(position, position));
+            previous = position;
+        }
+    }
+
+    fn resident_trip_tile(x: f64) -> NetworkBuild {
+        use crate::network::{ControlKind, LaneBuild};
+        let start = [x, 0.];
+        let end = [x + 96., 0.];
+        NetworkBuild {
+            lanes: vec![LaneBuild {
+                key: format!("road-{x}"),
+                segment: format!("road-{x}"),
+                street: "street".into(),
+                highway: "residential".into(),
+                role: crate::geom::LaneRole::Through,
+                painted_through_mapped: false,
+                width: 3.5,
+                points: vec![start, end],
+                start_node: start,
+                end_node: end,
+                max_speed: 10.,
+                control: ControlKind::None,
+                outgoing: None,
+                legal: None,
+                tile: Some(crate::TileKey::of(x, 0.)),
+                level: 0,
+            }],
+            footways: vec![sidewalk([x, 8.], [x + 96., 8.], [&format!("left-{x}"), &format!("right-{x}")])],
+            ..Default::default()
+        }
+    }
+
+    fn disconnected_driver(reserved: Option<bool>) -> (Network, LifeSim) {
+        use crate::stalls::{StallInput, StallKind};
+        let (mut net, mut life, _, _) = crate::cafe::tests::town(9.);
+        life.enable_cafe_life = true;
+        life.enable_district_streaming = true;
+        life.enable_routines = true;
+        life.citizens.truncate(1);
+        net.add(resident_trip_tile(0.));
+        let id = life.citizens[0].id;
+        let vehicle_id = RESIDENT_VEHICLE_ID_BASE + id;
+        let lane = net.alive_lanes().next().unwrap();
+        let route = find_lane_route(&net, lane, 12., lane, 60., 4.6, 1.9, DEFAULT_MAX_EXPANSIONS).unwrap();
+        let stall = StallInput {
+            stall_id: 77, pos: [60., 3.], heading: std::f64::consts::FRAC_PI_2,
+            length: 6., width: 2.5, kind: StallKind::CurbParallel, street_key: "street".into(),
+        };
+        if let Some(held) = reserved {
+            assert_eq!(life.stalls.ingest_stalls(&net, &[stall]), 1);
+            if held {
+                assert!(life.stalls.reserve(77, id, vehicle_id));
+            }
+        }
+        assert!(life.set_cafe_balance(id, 725));
+        let c = &mut life.citizens[0];
+        c.materialized = true;
+        c.pos = [12., 0.];
+        c.speed = 2.;
+        c.leg = CitizenLeg::Driving { dest_place: 41, dest_stall: (reserved == Some(true)).then_some(77), route, step_idx: 0 };
+        c.owned_car = Some(OwnedVehicle {
+            vehicle_id, kind: 0, body_hint: VehicleBodyHint::Sedan, len: 4.6, wid: 1.9,
+            home_stall: Some(50), current_stall: None, pos: c.pos, heading: std::f64::consts::FRAC_PI_2,
+            speed: 2., travelled: 12., lane, arc: 12., braking: false, turn_side: 0,
+            driver_door_open: 0., passenger_door_open: 0., lock_flash: false, parked: false,
+            stop_hold_s: 0., stop_released: false, horn_timer_s: 0.,
+        });
+        life.network_changed(&net);
+        assert_eq!(life.citizens[0].speed, 2.);
+        net.remove_tile(crate::TileKey::of(0., 0.));
+        life.network_changed(&net);
+        net.add(resident_trip_tile(7000.));
+        assert_eq!(net.alive_lanes().next(), Some(lane));
+        life.network_changed(&net);
+        (net, life)
+    }
+
+    #[test]
+    fn resident_stream_reuse_holds_a_followed_driver_until_their_own_lane_returns() {
+        let (mut net, mut life) = disconnected_driver(Some(true));
+        let id = life.citizens[0].id;
+        assert!(life.follow_citizen(Some(id)));
+        let block = life.citizens[0].active_block;
+        let fleet = Fleet::default();
+        life.step(&net, &fleet, [7000., 0.], 9., 0.1, 0.1, &[]);
+        let c = &life.citizens[0];
+        let car = c.owned_car.as_ref().unwrap();
+        assert_eq!(c.pos, [12., 0.]);
+        assert_eq!(car.pos, c.pos);
+        assert_eq!(car.lane, NONE);
+        assert_eq!(car.speed, 0.);
+        assert_eq!(c.active_block, block);
+        assert!(matches!(&c.leg, CitizenLeg::Driving {
+            dest_place: 41, dest_stall: Some(77), route, ..
+        } if route.is_empty()));
+        assert_eq!(life.followed_citizen(), Some(id));
+        assert_eq!(life.cafe_decision(id).unwrap().balance_cents, 725);
+        let stall = life.stalls.get(77).unwrap();
+        assert_eq!((stall.lane, stall.footway), (NONE, NONE));
+        assert!(life.stalls.claimed_stall_ids().contains(&77));
+
+        net.add(resident_trip_tile(0.));
+        life.network_changed(&net);
+        assert_eq!(life.citizens[0].pos, [12., 0.]);
+        assert!(matches!(&life.citizens[0].leg, CitizenLeg::Driving { route, .. } if !route.is_empty()));
+        life.step(&net, &fleet, [12., 0.], 9., 0.2, 0.1, &[]);
+        let x = life.citizens[0].pos[0];
+        assert!(x > 12. && x < 12.5);
+    }
+
+    #[test]
+    fn resident_stream_reuse_recovers_a_drive_without_a_stall() {
+        let (mut net, mut life) = disconnected_driver(None);
+        let fleet = Fleet::default();
+        life.step(&net, &fleet, [7000., 0.], 9., 0.1, 0.1, &[]);
+        assert_eq!(life.citizens[0].pos, [12., 0.]);
+        assert!(life.stalls.claimed_stall_ids().is_empty());
+        net.add(resident_trip_tile(0.));
+        life.network_changed(&net);
+        life.step(&net, &fleet, [12., 0.], 9., 0.2, 0.1, &[]);
+        assert!(matches!(&life.citizens[0].leg, CitizenLeg::Driving {
+            dest_place: 41, dest_stall: None, route, ..
+        } if !route.is_empty()));
+        assert!(life.citizens[0].pos[0] > 12.);
+    }
+
+    #[test]
+    fn resident_stream_reuse_finishes_a_hidden_trip_at_the_reserved_stall() {
+        let (net, mut life) = disconnected_driver(Some(false));
+        let id = life.citizens[0].id;
+        let block = life.citizens[0].active_block;
+        let fleet = Fleet::default();
+        life.step(&net, &fleet, [7000., 0.], 9., 0.1, 0.1, &[]);
+        let c = &life.citizens[0];
+        assert!(!c.materialized);
+        assert!(c.pos[0] > 12. && c.pos[0] < 13.);
+        assert_eq!(c.owned_car.as_ref().unwrap().pos, [12., 0.]);
+        assert!(life.stalls.claimed_stall_ids().contains(&77));
+        for tick in 2..=60 {
+            life.step(&net, &fleet, [7000., 0.], 9., tick as f64 * 0.1, 0.1, &[]);
+        }
+        let c = &life.citizens[0];
+        let car = c.owned_car.as_ref().unwrap();
+        assert!(matches!(c.leg, CitizenLeg::InsidePortal { place_id: 41, macro_dest: None, .. }));
+        assert_eq!(c.active_block, block);
+        assert_eq!(car.vehicle_id, RESIDENT_VEHICLE_ID_BASE + id);
+        assert!(car.parked && car.current_stall == Some(77));
+        assert_eq!(car.pos, life.stalls.get(77).unwrap().pos);
+        assert!(matches!(life.stalls.get(77).unwrap().status,
+            crate::stalls::StallStatus::Occupied { citizen_id, .. } if citizen_id == id));
+        assert_eq!(life.cafe_decision(id).unwrap().balance_cents, 725);
+        life.step(&net, &fleet, [20., 14.], 9., 6.1, 0.1, &[]);
+        assert!(life.citizens[0].materialized);
+        assert_eq!(life.citizens[0].id, id);
+    }
+
+    #[test]
+    fn resident_stream_reuse_follows_a_dormant_drive_until_safe_exit() {
+        let (net, mut life) = disconnected_driver(Some(true));
+        let id = life.citizens[0].id;
+        let fleet = Fleet::default();
+        life.step(&net, &fleet, [7000., 0.], 9., 0.1, 0.1, &[]);
+        assert!(life.follow_citizen(Some(id)));
+        for tick in 2..=55 {
+            let prev = life.followed_position().unwrap();
+            life.step(&net, &fleet, [prev[0], prev[2]], 9., tick as f64 * 0.1, 0.1, &[]);
+            let pos = life.followed_position().unwrap();
+            assert!((pos[0] - prev[0]).hypot(pos[2] - prev[2]) <= 0.91);
+            let c = &life.citizens[0];
+            if c.materialized {
+                assert!(matches!(c.leg, CitizenLeg::ExitCar { dest_place: 41, stall_id: 77, .. }));
+                assert_eq!(c.pos, life.stalls.get(77).unwrap().pos);
+                assert!(c.owned_car.as_ref().unwrap().parked);
+                return;
+            }
+            assert_eq!(c.owned_car.as_ref().unwrap().pos, [12., 0.]);
+        }
+        panic!("followed driver did not reach the reserved stall");
+    }
+
+    #[test]
+    fn resident_stream_reuse_replans_from_the_walkers_feet() {
+        let (mut net, mut life, _, _) = crate::cafe::tests::town(9.);
+        net.walk_map = Some(Arc::new(crate::navigation::WalkMap::default()));
+        life.enable_cafe_life = true;
+        life.citizens.truncate(1);
+        let start = [12., 8.];
+        let goal = [60., 8.];
+        let purpose = WalkPurpose::ToPlace(41);
+        life.citizens[0].pos = start;
+        life.citizens[0].materialized = true;
+        net.add(resident_trip_tile(0.));
+        life.walk_searches_left = 2;
+        life.start_walk_leg(&net, 0, goal, purpose);
+        assert!(matches!(&life.citizens[0].leg, CitizenLeg::Walking { route: Some(_), .. }));
+        net.remove_tile(crate::TileKey::of(0., 0.));
+        life.network_changed(&net);
+        net.add(resident_trip_tile(7000.));
+        life.network_changed(&net);
+        let fleet = Fleet::default();
+        life.walk_searches_left = 2;
+        life.step_citizen(&net, &fleet, &[], &[], None, 0, 0.1, 0.1);
+        assert_eq!(life.citizens[0].pos, start);
+        assert!(matches!(life.citizens[0].leg, CitizenLeg::Walking {
+            route: None, purpose: WalkPurpose::ToPlace(41), goal: point, ..
+        } if point == goal));
+
+        net.add(resident_trip_tile(0.));
+        life.network_changed(&net);
+        for frame in 2..=6 {
+            life.walk_searches_left = 2;
+            life.step_citizen(&net, &fleet, &[], &[], None, 0, frame as f64 * 0.1, 0.1);
+        }
+        assert!(life.citizens[0].pos[0] > start[0] && life.citizens[0].pos[0] < start[0] + 1.);
+    }
+
+    #[test]
+    fn walk_waits_on_reachable_sidewalk_until_the_missing_link_streams_in() {
+        let (mut net, mut life, _, _) = crate::cafe::tests::town_seed(9.0, 5);
+        life.enable_cafe_life = true;
+        life.enable_behavior = true;
+        life.citizens.truncate(1);
+        let c = &mut life.citizens[0];
+        c.materialized = true;
+        c.pos = [0.0, 0.0];
+        c.cruise_speed = 1.25;
+        let goal = [110.0, 90.0];
+        net.add(NetworkBuild {
+            footways: vec![
+                sidewalk([0.0, 0.0], [24.0, 0.0], ["a", "b"]),
+                sidewalk([110.0, 90.0], [130.0, 90.0], ["c", "d"]),
+            ],
+            ..Default::default()
+        });
+        life.start_walk_leg(&net, 0, goal, WalkPurpose::ToPlace(41));
+        let fleet = Fleet::default();
+        let mut previous = [0.0, 0.0];
+        let mut searches = 0;
+        for tick in 0..400 {
+            life.walk_searches_left = 2;
+            life.step_citizen(&net, &fleet, &[], &[], None, 0, tick as f64 * 0.1, 0.1);
+            searches += 2 - life.walk_searches_left;
+            let next = life.citizens[0].pos;
+            assert!((next[0] - previous[0]).hypot(next[1] - previous[1]) <= 0.14);
+            assert!(next[0] <= 24.0 && next[1].abs() < 0.01);
+            previous = next;
+        }
+        assert!(previous[0] > 23.0, "the reachable stretch was never used");
+        assert!(searches <= 21, "repeated search: {searches}");
+        assert!(matches!(life.citizens[0].leg, CitizenLeg::Walking { route: None, goal: p, .. } if p == goal));
+
+        net.add(NetworkBuild {
+            footways: vec![sidewalk([24.0, 0.0], goal, ["b", "c"])],
+            ..Default::default()
+        });
+        for tick in 400..520 {
+            life.walk_searches_left = 2;
+            life.step_citizen(&net, &fleet, &[], &[], None, 0, tick as f64 * 0.1, 0.1);
+            let next = life.citizens[0].pos;
+            assert!((next[0] - previous[0]).hypot(next[1] - previous[1]) <= 0.14);
+            previous = next;
+        }
+        assert!(previous[0] > 29.0 && previous[1] > 5.0, "a new connection did not resume walking");
+    }
+
+    #[test]
+    fn optional_visit_returns_home_after_a_missing_sidewalk_exceeds_patience() {
+        let (mut net, mut life, _, _) = crate::cafe::tests::town_seed(9.0, 5);
+        life.enable_cafe_life = true;
+        life.enable_routines = false;
+        life.rain_intensity = 1.0;
+        life.citizens.truncate(1);
+        let c = &mut life.citizens[0];
+        let id = c.id;
+        let home = c.home_place;
+        let start = life.places.get(home).unwrap().door.pos;
+        c.materialized = true;
+        c.pos = start;
+        c.leg = CitizenLeg::InsidePortal {
+            place_id: home,
+            place_kind: PlaceKind::Home,
+            macro_dest: None,
+            macro_progress: 0.0,
+        };
+        c.schedule = vec![ScheduleBlock {
+            start_hour: 0.0,
+            place_id: home,
+            place_kind: PlaceKind::Home,
+            is_cashier_shift: false,
+            is_dog_walk: false,
+        }];
+        c.active_block = 0;
+        Arc::get_mut(net.walk_map.as_mut().unwrap()).unwrap().pavement = Some(Arc::new(|_| true));
+        let mut leaving = None;
+        let fleet = Fleet::default();
+        for tick in 0..2_000 {
+            let t = tick as f64 * 0.1;
+            life.step(&net, &fleet, [0.0, 0.0], 9.0 + t / 3600.0, t, 0.1, &[]);
+            let c = &life.citizens[0];
+            assert_eq!(c.pos, start);
+            if life.cafe_active(id) {
+                let d = life.cafe_decision(id).unwrap();
+                assert!(!d.staff && d.intent == crate::cafe::CafeIntent::Approach);
+                leaving.get_or_insert(t + d.patience_s);
+            } else if let Some(deadline) = leaving {
+                assert!((t - deadline).abs() < 0.25);
+                assert!(!life.after_exit.contains_key(&id));
+                assert!(matches!(c.leg, CitizenLeg::Walking { purpose: WalkPurpose::ToPlace(p), .. } if p == home));
+                return;
+            }
+        }
+        panic!("a resident waited indefinitely for a missing sidewalk");
+    }
+
+    #[test]
+    fn walk_does_not_consume_a_route_through_a_wall() {
+        let (mut net, mut life, _, _) = crate::cafe::tests::town_seed(9.0, 5);
+        life.enable_cafe_life = true;
+        life.enable_behavior = true;
+        life.citizens.truncate(1);
+        let c = &mut life.citizens[0];
+        c.materialized = true;
+        c.pos = [0.0, 0.0];
+        c.cruise_speed = 1.25;
+        let goal = [80.0, 0.0];
+        net.add(NetworkBuild {
+            footways: vec![sidewalk([0.0, 0.0], goal, ["a", "b"])],
+            ..Default::default()
+        });
+        Arc::get_mut(net.walk_map.as_mut().unwrap()).unwrap().add_barrier(
+            &[[4.0, -6.0], [5.0, -6.0], [5.0, 6.0], [4.0, 6.0]],
+            0.0,
+        );
+        life.start_walk_leg(&net, 0, goal, WalkPurpose::ToPlace(41));
+        let fleet = Fleet::default();
+        for tick in 0..900 {
+            life.walk_searches_left = 2;
+            life.step_citizen(&net, &fleet, &[], &[], None, 0, tick as f64 * 0.1, 0.1);
+            let c = &life.citizens[0];
+            assert!(c.pos[0] <= 4.0 && matches!(c.leg, CitizenLeg::Walking { .. }));
+            if let CitizenLeg::Walking { arc, .. } = c.leg {
+                assert!(arc <= 4.1, "moved a route anchor through the obstruction");
+            }
+        }
+        assert!(life.citizens[0].pos[0] >= 3.5);
+    }
 }

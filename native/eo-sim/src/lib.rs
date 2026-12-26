@@ -23,12 +23,15 @@
 //!   `world`     the clock, the worker pool, the off-thread runner
 //!   `output`    the 32-byte instance record
 
+pub mod behavior; // (`--npc-behavior`) predictive memory, intent, utility & replanning engine
 pub mod bikes;
 pub mod cafe; // (`--npc-life`) a walk-in cafe's record, its barista and its guests
 mod cafe_life; // (`--cafe-life`) what its guests do besides drinking
 pub mod consts;
 pub mod contract;
 pub mod corridor;
+pub mod crime; // (`--npc-crime`) shove escalation, occupied carjacking, store robbery & 911 dispatch
+pub mod dialogue; // (`--npc-behavior`) spoken NPC dialogue, voice identity & lookahead pre-buffering
 pub mod emergency;
 pub mod fauna; // (`--pigeons`) rock-pigeon flocks where rock pigeons live
 pub mod geom;
@@ -40,6 +43,7 @@ pub mod native;
 pub mod activities;
 pub mod navigation;
 pub mod network;
+pub mod interaction;
 pub mod output;
 pub mod parking;
 pub mod rail;
@@ -52,14 +56,20 @@ pub mod social; // (`--npc-life`) relationships, awareness, chats and conflicts
 pub mod stalls; // (`--npc-life`) the kerb and lot stall registry residents park in (not `parking`, the manoeuvres)
 pub mod standards;
 pub mod stats;
+pub mod stories; // (`--npc-behavior`) autonomous street stories, corner hangouts, unhoused routines & micro-drama
 pub mod vehicle_catalogue;
 pub mod vehicles;
 pub mod venues; // (`--npc-life`) venue interiors, slots and queues residents visit
 pub mod world;
+pub mod world_mind;
 
 pub use life::{Citizen, CitizenId, LifeSim, LifeStats};
 pub use network::{Network, NetworkBuild, TileKey};
-pub use output::{AgentBuffer, AgentInstance, NpcRichState, VehicleRichState};
+pub use output::{
+    AgentBuffer, AgentInstance, DialogueEvent, DialogueTopic, DialogueUtterance, NpcActionCue,
+    NpcBehaviorCue, NpcReactionKind, NpcRichState, NpcVoiceProfile, VehicleRichState,
+    VoiceAgeBand, VoiceGender,
+};
 pub use region::{Focus, People, Region, RegionConfig};
 pub use stalls::{ParkingDims, StallId, StallInput, StallKind, StallRegistry};
 pub use standards::{SignalTiming, Standards, StreetDims};

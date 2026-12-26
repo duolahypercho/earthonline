@@ -234,6 +234,156 @@ pub fn npc_fade() -> bool {
     NPC_FADE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// `--npc-realism` (opt-in, default `false`, exact off-parity): living character
+/// skin physiology (capillary hemoglobin flush + exertion sweat), physical rain
+/// wetness & porous cloth darkening (umbrella/awning dry-preserving), crisp corneal
+/// catchlights & tear-line meniscus, close-range skin/cloth micro-breakup, and
+/// foot-to-pavement sole contact occlusion across both crowd (`agents_draw.wgsl`)
+/// and hero (`people_hero_*.wgsl`) pipelines.
+static NPC_REALISM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static NPC_REALISM_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn set_npc_realism(on: bool) {
+    NPC_REALISM.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The switch: the resident lab's toggle `npc_realism` for the side being drawn
+/// (`earth_ab --toggle npc_realism=true` / `EO_LAB_NPC_REALISM`), else the process's
+/// (`--npc-realism`, default `false`).
+pub fn npc_realism() -> bool {
+    crate::lab::toggle_bool("npc_realism", NPC_REALISM.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Run `body` with `npc_realism` temporarily set (serialized for deterministic tests).
+pub fn with_npc_realism<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let _guard = NPC_REALISM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev = NPC_REALISM.load(std::sync::atomic::Ordering::Relaxed);
+    set_npc_realism(on);
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+    set_npc_realism(prev);
+    match out {
+        Ok(v) => v,
+        Err(e) => std::panic::resume_unwind(e),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn with_npc_realism_test_lock<R>(body: impl FnOnce() -> R) -> R {
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    body()
+}
+
+/// Crowd person realism flag bits packed into `GpuAgent::flags` bits 8..=14
+/// (`Feeder` zeroes `FLAG_LEVEL_MASK | FLAG_PARTY_SLOT_MASK | FLAG_PARTY` on walkers;
+/// strictly disjoint from walker state bits 0..7 and `AGENT_HERO_CLAIMED` bit 15+).
+pub const AGENT_PERSON_SHELTERED: u32 = 1 << 8;
+pub const AGENT_PERSON_FLUSH_SHIFT: u32 = 9;
+pub const AGENT_PERSON_SWEAT_SHIFT: u32 = 11;
+pub const AGENT_PERSON_WET_SHIFT: u32 = 13;
+pub const AGENT_PERSON_REALISM_MASK: u32 = 0x7f00;
+
+/// Extended non-bore crowd realism channels packed into `GpuAgent::flags` bits 20..=23
+/// ONLY when `AGENT_IN_BORE` is clear (zero collision with tunnel `BORE_DEPTH`).
+pub const AGENT_PERSON_PALLOR_SHIFT: u32 = 20;
+pub const AGENT_PERSON_MOUTH_AO_SHIFT: u32 = 22;
+pub const AGENT_PERSON_EXT_MASK: u32 = 0xf << AGENT_PERSON_PALLOR_SHIFT;
+
+const _: () = assert!(
+    AGENT_PERSON_REALISM_MASK
+        & (0x00ff
+            | eo_agents::AGENT_HERO_CLAIMED
+            | eo_agents::AGENT_PLAYER
+            | eo_agents::AGENT_BLINK_ON
+            | eo_agents::AGENT_IN_BORE
+            | eo_agents::AGENT_CORRIDOR
+            | (eo_agents::BORE_DEPTH_MAX_Q << eo_agents::BORE_DEPTH_SHIFT))
+        == 0
+);
+const _: () = assert!(
+    AGENT_PERSON_EXT_MASK
+        & (0x00ff
+            | AGENT_PERSON_REALISM_MASK
+            | eo_agents::AGENT_HERO_CLAIMED
+            | eo_agents::AGENT_PLAYER
+            | eo_agents::AGENT_BLINK_ON
+            | eo_agents::AGENT_IN_BORE
+            | eo_agents::AGENT_CORRIDOR)
+        == 0
+);
+
+/// Pack per-person crowd physiological & rain-wetness state into `GpuAgent::flags`
+/// bits 8..=14 without inflating `GpuAgent`'s 64-byte layout.
+/// Negative `flush` (`-1.0..0.0`) encodes adrenaline fear pallor in bits 20..=21 when
+/// `AGENT_IN_BORE` is clear (preserving tunnel bore depth whenever `AGENT_IN_BORE` is set).
+/// Ignored by shaders unless `npc_realism()` is enabled.
+#[inline]
+pub fn pack_crowd_person_realism(
+    agent: &mut eo_agents::GpuAgent,
+    flush: f32,
+    sweat_exertion: f32,
+    sheltered: bool,
+    wetness_override: Option<f32>,
+) {
+    let q_flush = (flush.clamp(0.0, 1.0) * 3.0).round() as u32;
+    let q_pallor = ((-flush).clamp(0.0, 1.0) * 3.0).round() as u32;
+    let q_sweat = (sweat_exertion.clamp(0.0, 1.0) * 3.0).round() as u32;
+    let q_wet = wetness_override.map_or(0u32, |w| {
+        let clamped = w.clamp(0.0, 1.0);
+        if clamped <= 0.01 { 0 } else { ((clamped * 3.0).round() as u32).clamp(1, 3) }
+    });
+    let mut flags = agent.flags & !AGENT_PERSON_REALISM_MASK;
+    if sheltered {
+        flags |= AGENT_PERSON_SHELTERED;
+    }
+    flags |= (q_flush & 3) << AGENT_PERSON_FLUSH_SHIFT;
+    flags |= (q_sweat & 3) << AGENT_PERSON_SWEAT_SHIFT;
+    flags |= (q_wet & 3) << AGENT_PERSON_WET_SHIFT;
+    if (flags & eo_agents::AGENT_IN_BORE) == 0 {
+        flags = (flags & !(3u32 << AGENT_PERSON_PALLOR_SHIFT)) | ((q_pallor & 3) << AGENT_PERSON_PALLOR_SHIFT);
+    }
+    agent.flags = flags;
+}
+
+/// Extended crowd person realism packer supporting bi-directional vascular response
+/// (`vascular` in `-1.0..=1.0`: `< 0` adrenaline fear pallor, `> 0` anger/brawl/exertion flush)
+/// and dynamic mouth-open cavity AO (`mouth_open_ao` in `0.0..=1.0`), alongside exertion sweat,
+/// umbrella/awning shelter, and optional rain wetness override.
+/// Preserves `GpuAgent`'s 64-byte layout; extended bits 20..=23 are written only when `AGENT_IN_BORE` is clear.
+#[inline]
+pub fn pack_crowd_person_realism_ext(
+    agent: &mut eo_agents::GpuAgent,
+    vascular: f32,
+    sweat_exertion: f32,
+    sheltered: bool,
+    wetness_override: Option<f32>,
+    mouth_open_ao: f32,
+) {
+    pack_crowd_person_realism(agent, vascular, sweat_exertion, sheltered, wetness_override);
+    if (agent.flags & eo_agents::AGENT_IN_BORE) == 0 {
+        let q_mouth = (mouth_open_ao.clamp(0.0, 1.0) * 3.0).round() as u32;
+        agent.flags = (agent.flags & !(3u32 << AGENT_PERSON_MOUTH_AO_SHIFT))
+            | ((q_mouth & 3) << AGENT_PERSON_MOUTH_AO_SHIFT);
+    }
+}
+
+/// Specialize `agents_draw.wgsl` with `SF_NPC_REALISM = true` and the flat per-vertex anatomical
+/// role varying when enabled. Location 10 carries rest positions for car damage
+/// or sample roles for the people receiver. Both can run with NPC shading.
+pub(crate) fn specialize_npc_realism(src: String) -> String {
+    if !npc_realism() {
+        return src;
+    }
+    src.replacen("const SF_NPC_REALISM: bool = false;", "const SF_NPC_REALISM: bool = true;", 1)
+        .replacen("// NPC_REALISM_OUT", "@location(11) @interpolate(flat) person_role: u32,", 1)
+        .replacen(
+            "fn ag_person_vrole(in: AgOut) -> u32 { return 0u; }",
+            "fn ag_person_vrole(in: AgOut) -> u32 { return in.person_role; }",
+            1,
+        )
+        .replacen("// NPC_REALISM_VERTEX", "out.person_role = (tag >> 24u) & 15u;", 1)
+}
+
 /// `--car-rt`: traced reflections on the near cars' lacquer, glass and bare
 /// metal (agents_rt.wgsl), read by `ShaderFeatures::of` (look.rs `car_rt`;
 /// eo-app sets it before the features are chosen). Off (the default): nothing
@@ -661,6 +811,7 @@ fn people_source(f: crate::look::ShaderFeatures, shading: impl std::fmt::Display
     if npc_fade() {
         src = src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
     }
+    let src = specialize_npc_realism(src);
     src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1)
 }
 
@@ -3460,6 +3611,7 @@ impl AgentsGpu {
                     if npc_fade() {
                         draw_src = draw_src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
                     }
+                    draw_src = specialize_npc_realism(draw_src);
                     let draw_src = crate::car_wear::module(crate::agents_dents::splice_if(draw_src, dents_on)); // (`--car-damage`) the dents, then (`--car-wear`) its `enable` first
                     let draw_module = crate::pipeline_threads::module(&d, Some(draw_module_label()), &draw_src);
                     let pipes = AgentPipes { device: d.clone(), module: draw_module.clone(), layout: draw_layout.clone(), sample_count, debug_ids, glass_pairs: glass_pairs.clone() };
@@ -4453,7 +4605,14 @@ impl AgentsGpu {
         let bored = agents[..n].iter().any(|a| a.flags & eo_agents::AGENT_IN_BORE != 0);
         if n > 0 {
             if bored && self.bore.get().is_none() {
-                let plain: Vec<GpuAgent> = agents[..n].iter().map(|a| GpuAgent { flags: a.flags & !(eo_agents::AGENT_IN_BORE | (eo_agents::BORE_DEPTH_MAX_Q << eo_agents::BORE_DEPTH_SHIFT)), ..*a }).collect();
+                let plain: Vec<GpuAgent> = agents[..n].iter().map(|a| {
+                    let flags = if a.flags & eo_agents::AGENT_IN_BORE != 0 {
+                        a.flags & !(eo_agents::AGENT_IN_BORE | (eo_agents::BORE_DEPTH_MAX_Q << eo_agents::BORE_DEPTH_SHIFT))
+                    } else {
+                        a.flags
+                    };
+                    GpuAgent { flags, ..*a }
+                }).collect();
                 queue.write_buffer(&self.agents, 0, bytemuck::cast_slice(&plain));
             } else {
                 queue.write_buffer(&self.agents, 0, bytemuck::cast_slice(&agents[..n]));
@@ -5843,6 +6002,191 @@ mod tests {
                     .unwrap_or_else(|e| panic!("npc_fade={on} {label}: {e:?}"));
             }
         }
+    }
+
+    #[test]
+    fn pack_crowd_person_realism_is_disjoint_and_roundtrips() {
+        let mut a = eo_agents::GpuAgent {
+            flags: 0x30u32 // walker low state bits (FLAG_CROSSING | FLAG_KERB_WAIT)
+                | eo_agents::AGENT_HERO_CLAIMED
+                | eo_agents::AGENT_PLAYER
+                | eo_agents::bore_flags(24.0),
+            ..Default::default()
+        };
+        let preserved = a.flags & !super::AGENT_PERSON_REALISM_MASK;
+        super::pack_crowd_person_realism(&mut a, 0.7, 1.0, true, Some(0.67));
+        assert_eq!(a.flags & !super::AGENT_PERSON_REALISM_MASK, preserved);
+        assert_ne!(a.flags & super::AGENT_PERSON_SHELTERED, 0);
+        assert_eq!((a.flags >> super::AGENT_PERSON_FLUSH_SHIFT) & 3, 2);
+        assert_eq!((a.flags >> super::AGENT_PERSON_SWEAT_SHIFT) & 3, 3);
+        assert_eq!((a.flags >> super::AGENT_PERSON_WET_SHIFT) & 3, 2);
+
+        super::pack_crowd_person_realism(&mut a, 0.0, 0.0, false, None);
+        assert_eq!(a.flags & super::AGENT_PERSON_REALISM_MASK, 0);
+        assert_eq!(a.flags, preserved);
+    }
+
+    #[test]
+    fn pack_crowd_person_realism_ext_roundtrips_pallor_mouth_ao_and_protects_bore_depth() {
+        assert_eq!(std::mem::size_of::<eo_agents::GpuAgent>(), 64);
+
+        // Outdoor pedestrian (AGENT_IN_BORE clear): fear pallor (<0) and mouth_open_ao pack cleanly in bits 20..=23.
+        let base_outdoor = 0x30u32 | eo_agents::AGENT_PLAYER;
+        let mut outdoor = eo_agents::GpuAgent { flags: base_outdoor, ..Default::default() };
+        super::pack_crowd_person_realism_ext(&mut outdoor, -0.85, 0.34, false, Some(0.95), 0.70);
+        assert_eq!(outdoor.flags & !(super::AGENT_PERSON_REALISM_MASK | super::AGENT_PERSON_EXT_MASK), base_outdoor);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_FLUSH_SHIFT) & 3, 0);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_PALLOR_SHIFT) & 3, 3);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_MOUTH_AO_SHIFT) & 3, 2);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_SWEAT_SHIFT) & 3, 1);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_WET_SHIFT) & 3, 3);
+
+        // Switching to anger flush (+1.0) clears pallor bits cleanly while keeping mouth_open_ao updated.
+        super::pack_crowd_person_realism_ext(&mut outdoor, 1.0, 0.67, true, None, 1.0);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_FLUSH_SHIFT) & 3, 3);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_PALLOR_SHIFT) & 3, 0);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_MOUTH_AO_SHIFT) & 3, 3);
+        assert_ne!(outdoor.flags & super::AGENT_PERSON_SHELTERED, 0);
+
+        // Clearing back to neutral restores exact base flags.
+        super::pack_crowd_person_realism_ext(&mut outdoor, 0.0, 0.0, false, None, 0.0);
+        assert_eq!(outdoor.flags, base_outdoor);
+
+        // In-bore pedestrian: bore depth bits 20..=31 MUST remain untouched even when pallor/mouth_ao are non-zero.
+        let bore = eo_agents::bore_flags(48.0);
+        let mut in_bore = eo_agents::GpuAgent { flags: 0x10u32 | bore, ..Default::default() };
+        super::pack_crowd_person_realism_ext(&mut in_bore, -1.0, 0.5, false, None, 1.0);
+        assert_eq!(eo_agents::bore_depth_of_flags(in_bore.flags), Some(48.0));
+        assert_eq!((in_bore.flags >> super::AGENT_PERSON_FLUSH_SHIFT) & 3, 0);
+    }
+
+    #[test]
+    fn npc_realism_defaults_false_and_respects_setter_and_lab_toggle() {
+        use std::collections::HashMap;
+        super::with_npc_realism_test_lock(|| {
+            struct Restore(bool);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    crate::lab::set_toggles(None);
+                    super::set_npc_realism(self.0);
+                }
+            }
+            let prev = super::NPC_REALISM.load(std::sync::atomic::Ordering::Relaxed);
+            let _restore = Restore(prev);
+
+            // Default is false (exact off-parity) across both crowd and hero switches.
+            assert!(!prev, "NPC_REALISM static must default to false");
+            assert!(!super::npc_realism(), "npc_realism() must default to false");
+            assert!(!crate::people_hero::npc_realism(), "people_hero::npc_realism() must default to false");
+
+            // Process setter round-trips cleanly when lab toggles are inactive.
+            super::set_npc_realism(true);
+            assert!(super::npc_realism());
+            assert!(crate::people_hero::npc_realism());
+            super::set_npc_realism(false);
+            assert!(!super::npc_realism());
+            assert!(!crate::people_hero::npc_realism());
+
+            // Lab toggle `npc_realism=true` (and truthy aliases) overrides process `false`
+            // for both crowd shader specialization and hero WGSL constants.
+            let raw = crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"));
+            assert_eq!(super::specialize_npc_realism(raw.clone()), raw);
+            for truthy in ["true", "1", "on", "yes"] {
+                crate::lab::set_toggles(Some(HashMap::from([("npc_realism".to_string(), truthy.to_string())])));
+                let _ = crate::lab::take_asked();
+                assert!(super::npc_realism(), "lab toggle npc_realism={truthy} must enable npc_realism()");
+                assert!(crate::people_hero::npc_realism(), "people_hero must mirror lab toggle npc_realism={truthy}");
+                assert!(crate::lab::take_asked().contains("npc_realism"), "lab must record npc_realism as asked");
+                let spec = super::specialize_npc_realism(raw.clone());
+                assert!(spec.contains("const SF_NPC_REALISM: bool = true;"));
+                assert!(crate::people_hero::HeroPeopleFeatures::ALL.wgsl_consts().contains("const HF_NPC_REALISM: bool = true;"));
+            }
+
+            // Lab toggle `npc_realism=false` / `0` overrides process `true` back to off-parity.
+            super::set_npc_realism(true);
+            for falsy in ["false", "0"] {
+                crate::lab::set_toggles(Some(HashMap::from([("npc_realism".to_string(), falsy.to_string())])));
+                assert!(!super::npc_realism(), "lab toggle npc_realism={falsy} must override process true");
+                assert!(!crate::people_hero::npc_realism());
+                assert_eq!(super::specialize_npc_realism(raw.clone()), raw);
+                assert!(crate::people_hero::HeroPeopleFeatures::ALL.wgsl_consts().contains("const HF_NPC_REALISM: bool = false;"));
+            }
+
+            // When lab is active without an `npc_realism` entry, falls back to process setting.
+            crate::lab::set_toggles(Some(HashMap::new()));
+            assert!(super::npc_realism(), "unset lab key must fall back to process true");
+            super::set_npc_realism(false);
+            assert!(!super::npc_realism(), "unset lab key must fall back to process false");
+
+            // Clean restoration leaves lab inactive and switch back at default false.
+            crate::lab::set_toggles(None);
+            let _ = crate::lab::take_asked();
+            assert!(!super::npc_realism(), "restored npc_realism() must be false");
+            assert!(!crate::people_hero::npc_realism());
+        });
+    }
+
+    #[test]
+    fn the_npc_realism_compiles_in_and_out_with_exact_off_parity() {
+        let _switches = PEOPLE_SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        super::with_npc_realism_test_lock(|| {
+            assert!(!super::npc_realism(), "npc_realism must default to false");
+
+            let base_raw = crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"));
+            // Exact off-parity: when npc_realism is false, specialize_npc_realism is a strict identity
+            // and leaves SF_NPC_REALISM = false with zero extra varyings.
+            assert_eq!(super::specialize_npc_realism(base_raw.clone()), base_raw);
+            assert!(base_raw.contains("const SF_NPC_REALISM: bool = false;"));
+            assert!(!base_raw.contains("@location(10)"));
+            assert!(!base_raw.contains("@location(11)"));
+
+            for on in [false, true] {
+                super::with_npc_realism(on, || {
+                    for features in [crate::look::ShaderFeatures::NONE, crate::look::ShaderFeatures::ALL] {
+                        crate::look::with_shader_features(features, || {
+                            for generated in [false, true] {
+                                let draw_base = format!(
+                                    "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                                    super::agents_city_source(),
+                                    super::people_shading_wgsl(),
+                                    super::car_wgsl(),
+                                    crate::wgsl!("agents_types.wgsl"),
+                                    crate::wgsl!("agents_common.wgsl"),
+                                    super::draw_source(generated),
+                                    crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+                                );
+                                let draw_src = super::specialize_npc_realism(draw_base);
+                                assert_eq!(draw_src.contains("const SF_NPC_REALISM: bool = true;"), on);
+                                assert_eq!(draw_src.contains("@location(11) @interpolate(flat) person_role: u32,"), on);
+
+                                let people_src = draw_src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1);
+                                let damaged = crate::agents_dents::splice(&draw_src).expect("mixed agent shader supports car damage");
+                                for (label, src) in [("mixed", &draw_src), ("people", &people_src), ("mixed with damage", &damaged)] {
+                                    let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| {
+                                        panic!("npc_realism={on} gen={generated} {label}: {}", e.emit_to_string(src))
+                                    });
+                                    let info = wgpu::naga::valid::Validator::new(
+                                        wgpu::naga::valid::ValidationFlags::all(),
+                                        wgpu::naga::valid::Capabilities::all(),
+                                    )
+                                    .validate(&module)
+                                    .unwrap_or_else(|e| panic!("npc_realism={on} gen={generated} {label}: {e:?}"));
+                                    #[cfg(target_os = "macos")]
+                                    {
+                                        let msl_opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                                        let pipe_opts = wgpu::naga::back::msl::PipelineOptions::default();
+                                        wgpu::naga::back::msl::write_string(&module, &info, &msl_opts, &pipe_opts)
+                                            .unwrap_or_else(|e| panic!("MSL npc_realism={on} gen={generated} {label}: {e:?}"));
+                                    }
+                                    let _ = info;
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+            assert!(!super::npc_realism(), "with_npc_realism must restore false");
+        });
     }
 
     /// (`--car-panels`, `--car-lamps`) the agents' colour shader validates with the panels compiled in

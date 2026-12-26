@@ -442,7 +442,25 @@ fn sky_fields(look: &LookGpu) -> Patch {
     for spec in crate::flags::SPECS {
         fields.insert(spec.name.into(), json!((spec.get)(&options)));
     }
+    for spec in crate::flags::RUNTIME_SPECS {
+        fields.insert(spec.name.into(), json!((spec.get)()));
+    }
     fields
+}
+
+/// Apply any runtime-backed live flags (e.g., `npc_realism`) present in `patch`.
+pub(super) fn apply_runtime_flags(patch: &Patch) -> bool {
+    let mut changed = false;
+    for (k, v) in patch {
+        if let Some(i) = crate::flags::field_index(k)
+            && let Some(spec) = crate::flags::runtime_spec_at(i)
+            && let Some(on) = v.as_bool()
+        {
+            (spec.set)(on);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// A field that holds the edits of one record, merged value by value.
@@ -451,6 +469,7 @@ fn is_record(key: &str) -> bool {
 }
 
 pub fn send(look: &mut LookGpu, patch: &Patch) {
+    let _ = apply_runtime_flags(patch);
     let mut options = look.options;
     options.sky = look.sky.options();
     let mut changed = false;
@@ -490,7 +509,9 @@ pub fn send(look: &mut LookGpu, patch: &Patch) {
                 let Some(i) = crate::flags::field_index(k) else {
                     continue;
                 };
-                let spec = &crate::flags::SPECS[i];
+                let Some(spec) = crate::flags::SPECS.get(i) else {
+                    continue;
+                };
                 (spec.set)(&mut options, v.as_bool().unwrap());
             }
         }
@@ -553,6 +574,26 @@ impl Scene {
         self.sync_fields(current);
     }
 
+    /// Only the agents pump can advance the displayed time without editing
+    /// the clock. An intervening manual change goes through normal sync.
+    pub(super) fn advance_hour(&mut self, before: f64, after: f64, elapsed_s: f64) -> bool {
+        if !elapsed_s.is_finite() || elapsed_s <= 0.
+            || !(0.0..24.).contains(&before) || !(0.0..24.).contains(&after)
+            || self.values.get("hour").and_then(Value::as_f64) != Some(before)
+        {
+            return false;
+        }
+        // The renderer computes from its original anchor, so an incremental
+        // calculation can differ by a few rounding units, including midnight.
+        let predicted = (before + elapsed_s / 3600.).rem_euclid(24.);
+        let error = (predicted - after).abs();
+        if error.min(24. - error) > 8. * f64::EPSILON * 24. {
+            return false;
+        }
+        self.values.insert("hour".into(), json!(after));
+        true
+    }
+
     pub(super) fn sync_fields(&mut self, current: Patch) {
         if self.values.is_empty() {
             self.values = current;
@@ -562,12 +603,14 @@ impl Scene {
             self.values.insert("panel".into(), Value::Null);
             self.values.insert("slow_spots".into(), crate::perf_log::slow_ms().map_or(json!(false), |ms| json!(ms)));
             self.values.append(&mut settings::fields());
+            self.values.insert(residents::KEY.into(), residents::controls());
             return;
         }
         // Also account for the game's own weather keys and photo controls.
         let changed: Patch = current
             .into_iter()
             .filter(|(k, v)| match k.as_str() {
+                "hour" => self.values.get(k).and_then(Value::as_f64) != v.as_f64(),
                 "music" | "master" => {
                     self.values[k].as_f64().map(|f| f as f32) != v.as_f64().map(|f| f as f32)
                 }
@@ -639,6 +682,10 @@ impl Scene {
                 "weather" => WEATHER_CYCLE.iter().any(|w| weather_label(*w) == v),
                 "fov" => v.is_null() || v.as_f64().is_some_and(|n| (25.0..=110.).contains(&n)),
                 "paused" => v.is_boolean(),
+                residents::KEY => {
+                    residents::validate(v)?;
+                    true
+                }
                 "slow_spots" => crate::perf_log::slow_value(v).is_some(),
                 "master" | "music" => v.as_f64().is_some_and(|n| (0.0..=1.).contains(&n)),
                 "panel" => v.is_null() || PAGES.iter().any(|(name, _)| *name == v),
@@ -848,6 +895,10 @@ impl Scene {
         let mut resolved = Patch::new();
         let mut controller = None;
         for (key, value) in patch {
+            if key == residents::KEY {
+                resolved.insert(key.clone(), residents::merge(self.values.get(key), value)?);
+                continue;
+            }
             if key == "flags" {
                 ensure!(controller.is_none(), "provide the flags controller once");
                 controller = Some(crate::flags::request_from_value(value)?);
@@ -861,7 +912,7 @@ impl Scene {
                     .with_context(|| format!("{key} needs a boolean value"))?;
                 let target = if negated { !value } else { value };
                 resolved.insert(
-                    crate::flags::SPECS[i].name.to_owned(),
+                    crate::flags::live_name(i).unwrap().to_owned(),
                     json!(target),
                 );
                 continue;
@@ -887,21 +938,38 @@ impl Scene {
     }
 
     pub fn apply(&mut self, actor: &str, revision: &str, patch: &Patch) -> Result<Patch> {
-        let patch = self.resolve_patch(patch)?;
-        self.check(revision, &patch)?;
-        let before = patch
+        let applied = self.resolve_patch(patch)?;
+        self.check(revision, &applied)?;
+        let mut saved = applied.clone();
+        let mut action_only = false;
+        if let Some(value) = saved.get_mut(residents::KEY) {
+            // Validate the whole transaction first. If the runtime rejects
+            // the request, neither the scene nor its undo stack changes.
+            residents::apply(value)?;
+            let persistent = residents::persistent(value);
+            action_only = persistent != *value && self.values.get(residents::KEY) == Some(&persistent);
+            *value = persistent;
+        }
+        let mut before: Patch = saved
             .keys()
             .map(|k| (k.clone(), self.values.get(k).cloned().unwrap_or_default()))
             .collect();
-        self.record(actor, &patch, "edit");
-        self.history.push_back(Change {
-            id: self.version,
-            actor: actor.to_owned(),
-            before,
-            after: patch.clone(),
-            undone: false,
-        });
-        Ok(patch)
+        let command = action_only && saved.len() == 1;
+        self.record(actor, &saved, if command { "command" } else { "edit" });
+        if action_only {
+            before.remove(residents::KEY);
+            saved.remove(residents::KEY);
+        }
+        if !saved.is_empty() {
+            self.history.push_back(Change {
+                id: self.version,
+                actor: actor.to_owned(),
+                before,
+                after: saved,
+                undone: false,
+            });
+        }
+        Ok(applied)
     }
 
     pub fn revert(
@@ -933,6 +1001,9 @@ impl Scene {
             );
         }
         let patch = patch.clone();
+        if let Some(value) = patch.get(residents::KEY) {
+            residents::apply(value)?;
+        }
         self.history.iter_mut().find(|h| h.id == id).unwrap().undone = !redo;
         self.record(actor, &patch, if redo { "redo" } else { "undo" });
         Ok(patch)

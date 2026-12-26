@@ -728,6 +728,67 @@ fn simultaneous_sessions_may_place_independent_assets() {
 }
 
 #[test]
+fn smooth_clock_keeps_the_revision_usable_across_midnight() {
+    let mut s = scene();
+    let start: f64 = 23.999;
+    s.sync_fields(set("hour", json!(start)));
+    let revision = s.revision();
+    let events = s.events.clone();
+    let mut before = start;
+    let mut sim_time = 0.;
+    for _ in 0..600 {
+        let next = sim_time + 1. / 60.;
+        let after = (start + next / 3600.).rem_euclid(24.);
+        assert!(s.advance_hour(before, after, next - sim_time));
+        s.sync_fields(set("hour", json!(after)));
+        sim_time = next;
+        before = after;
+    }
+    assert!(before < 0.01);
+    assert_eq!(s.values["hour"], json!(before));
+    assert_eq!(s.revision(), revision);
+    assert_eq!(s.events, events);
+    s.apply("restore", &revision, &set("hour", json!(9))).unwrap();
+    let edited = s.revision();
+    s.sync_fields(set("hour", json!(9.0)));
+    assert_eq!(s.revision(), edited);
+    assert!(s.advance_hour(9., 9. + 0.1 / 3600., 0.1));
+    assert!(s.apply("other", &revision, &set("hour", json!(12))).is_err());
+    assert!(s.apply("other", &revision, &set("fog", json!(true))).is_ok());
+    assert!(s.apply("other", "old-0", &set("hour", json!(12))).is_err());
+}
+
+#[test]
+fn smooth_clock_preserves_manual_edits_and_other_field_conflicts() {
+    let mut s = scene();
+    let stale = s.revision();
+    let mut external = set("hour", json!(10.5));
+    external.insert("fog".into(), json!(true));
+    // A manual clock adjustment is outside the elapsed simulation interval.
+    assert!(!s.advance_hour(10., 10.5, 0.1));
+    s.sync_fields(external);
+    let revision = s.revision();
+    assert_ne!(revision, stale);
+    assert_eq!(s.events.back().unwrap()["kind"], "external");
+    let next = 10.5 + 0.1 / 3600.;
+    assert!(s.advance_hour(10.5, next, 0.1));
+    assert_eq!(s.revision(), revision);
+    assert!(s.apply("old", &stale, &set("hour", json!(9))).is_err());
+    assert!(s.apply("old", &stale, &set("fog", json!(false))).is_err());
+    // A game edit between editor sync and the pump must not be absorbed
+    // even when the pump itself advances at the correct rate.
+    let manual = 7. + 0.1 / 3600.;
+    assert!(!s.advance_hour(7., manual, 0.1));
+    assert!(!s.advance_hour(next, next + 0.1 / 3600., 0.));
+    assert!(!s.advance_hour(next, next + 0.1 / 3600., -0.1));
+    assert!(!s.advance_hour(next, f64::NAN, 0.1));
+    assert_eq!(s.values["hour"], json!(next));
+    s.sync_fields(set("hour", json!(manual)));
+    assert!(s.apply("old", &revision, &set("hour", json!(9))).is_err());
+    assert_eq!(s.values["fog"], true);
+}
+
+#[test]
 fn stale_edit_and_undo_never_overwrite_a_newer_value() {
     let mut s = scene();
     let rev = s.revision();
@@ -784,6 +845,57 @@ fn keyboard_editor_leaves_play_and_photo_controls_available() {
     }
     assert!(d.key(true, Escape, false));
     assert_eq!(d.keys, [F2, ArrowLeft, Escape]);
+}
+
+#[test]
+fn npc_realism_live_flag_toggles_and_reverts_cleanly_for_f2_panel_and_apply() {
+    eo_render::agents::with_npc_realism(false, || {
+        assert!(!eo_render::agents::npc_realism());
+        assert!(crate::flags::is_live("npc_realism"));
+        assert!(crate::flags::prefixes().contains(&"npc"));
+        let npc_matches = crate::flags::matching("npc");
+        assert_eq!(npc_matches.len(), 1);
+        assert_eq!(crate::flags::live_name(npc_matches[0]), Some("npc_realism"));
+
+        let mut s = Scene::new("live-npc".into());
+        for name in crate::flags::names() {
+            s.values.insert(name.into(), json!(false));
+        }
+
+        // Toggle via direct field name (as F2 Flags panel row does).
+        let applied = s.apply("player", &s.revision(), &set("npc_realism", json!(true))).unwrap();
+        assert_eq!(applied.get("npc_realism"), Some(&json!(true)));
+        assert!(editor::apply_runtime_flags(&applied));
+        assert!(eo_render::agents::npc_realism());
+
+        // Toggle off via CLI parameter form (as earth_apply `--no-npc-realism` does).
+        let applied_off = s
+            .apply("player", &s.revision(), &set("--no-npc-realism", json!(true)))
+            .unwrap();
+        assert_eq!(applied_off.get("npc_realism"), Some(&json!(false)));
+        assert!(editor::apply_runtime_flags(&applied_off));
+        assert!(!eo_render::agents::npc_realism());
+
+        // Toggle back on via prefix controller (`flags: {action: "toggle", prefix: "npc"}`).
+        let toggled = s
+            .apply(
+                "player",
+                &s.revision(),
+                &set("flags", json!({"action": "toggle", "prefix": "npc"})),
+            )
+            .unwrap();
+        assert_eq!(toggled.len(), 1);
+        assert_eq!(toggled.get("npc_realism"), Some(&json!(true)));
+        assert!(editor::apply_runtime_flags(&toggled));
+        assert!(eo_render::agents::npc_realism());
+
+        // Undo reverts `npc_realism` cleanly back to false.
+        let reverted = s.revert("player", &s.revision(), false, None).unwrap();
+        assert_eq!(reverted.get("npc_realism"), Some(&json!(false)));
+        assert!(editor::apply_runtime_flags(&reverted));
+        assert!(!eo_render::agents::npc_realism());
+    });
+    assert!(!eo_render::agents::npc_realism());
 }
 
 /// A material edit is a scene edit like the others: merged by field, undone to the state

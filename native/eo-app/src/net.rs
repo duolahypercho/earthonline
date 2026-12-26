@@ -308,6 +308,7 @@ fn base_args() -> Args {
         vehicle_occupants: false,
         vehicle_entry: false,
         rocketbox: true, // people
+        rocketbox_motions: true,
         sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,

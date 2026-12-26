@@ -28,6 +28,9 @@ const AG_PIPE: u32 = 0u;
 const AG_SOLID: bool = false;
 // (`--npc-fade`; specialized by agents.rs when enabled) Screen-space IGN dither fade.
 const SF_NPC_FADE: bool = false;
+// (`--npc-realism`; specialized by agents.rs when enabled) Living character skin, eye,
+// rain-wetness, cloth micro-weave, and shoe-to-pavement grounding (off restores exact prior output).
+const SF_NPC_REALISM: bool = false;
 
 // (`--car-split`, agents_car_split.rs `Kinds`) What the materials a car pipeline
 // draws can be, from its draws' own materials: a `false` only where no material
@@ -89,7 +92,10 @@ struct AgOut {
     // 4 rear window.
     @location(8) @interpolate(flat) glass_pane: u32,
 // sf:end
+    // NPC_REALISM_OUT
 };
+
+fn ag_person_vrole(in: AgOut) -> u32 { return 0u; }
 
 // Whether a fragment of material `mi` on this agent can be discarded (`ag_surface`,
 // `ag_car_finish`, gltf_maps.wgsl `pbr_core`): the same answer at the three corners of a
@@ -217,6 +223,7 @@ fn agent_vs(
 // sf:CAR_GLASS+
     out.glass_pane = (tag >> 24u) & 15u;
 // sf:end
+    // NPC_REALISM_VERTEX
     // CAR_WEAR_VERTEX
     return out;
 }
@@ -1380,6 +1387,329 @@ const PP_HAIR_SHIFT: vec2<f32> = vec2<f32>(0.08, -0.08);
 const PP_HAIR_EXP: vec2<f32> = vec2<f32>(80.0, 20.0);
 const PP_HAIR_SPEC: vec2<f32> = vec2<f32>(0.032, 0.09);
 
+// (`--npc-realism`) Crowd person flag bits packed into `AgAgent::flags` bits 8..14
+// (zeroed by Feeder on walkers; strictly disjoint from vehicles & AGENT_HERO_CLAIMED)
+// and extended non-bore channels in bits 20..23 (read only when `AG_IN_BORE == 0u`).
+const AG_PERSON_SHELTERED: u32 = 256u;
+const AG_PERSON_FLUSH_SHIFT: u32 = 9u;
+const AG_PERSON_SWEAT_SHIFT: u32 = 11u;
+const AG_PERSON_WET_SHIFT: u32 = 13u;
+const AG_PERSON_PALLOR_SHIFT: u32 = 20u;
+const AG_PERSON_MOUTH_AO_SHIFT: u32 = 22u;
+
+// Per-fragment crowd realism state (only read/written when `SF_NPC_REALISM` is true).
+var<private> pp_real_sweat: f32 = 0.0;
+var<private> pp_real_wet: f32 = 0.0;
+var<private> pp_real_flush: f32 = 0.0;
+var<private> pp_real_sheen_var: f32 = 1.0;
+
+// (`--npc-realism`) Physically top-down graded rain soak factor [0..1] mirroring `hero_rain_height_grade`:
+// crown/collar/shoulders soak fastest while lower trousers and under-arm creases stay visibly drier.
+fn pp_real_rain_height_grade(wet: f32, h_foot: f32, scale: f32, n_y: f32, ao: f32) -> f32 {
+    let h_norm = clamp(max(h_foot, 0.0) / max(scale * 1.72, 0.5), 0.0, 1.0);
+    let up_expo = smoothstep(-0.18, 0.58, n_y);
+    let top_grade = mix(0.30, 1.0, smoothstep(0.18, 0.82, h_norm));
+    let shoulder_cap = smoothstep(0.66, 0.86, h_norm) * up_expo;
+    let hem_wick = (1.0 - smoothstep(0.05, 0.16, h_norm)) * smoothstep(0.35, 0.85, wet) * 0.22;
+    let crease_shield = mix(0.56, 1.0, smoothstep(0.45, 0.88, ao));
+    let soak_profile = clamp(top_grade * mix(0.24, 1.0, up_expo) * crease_shield + shoulder_cap * 0.28 + hem_wick, 0.08, 1.0);
+    return clamp(wet * pow(soak_profile, mix(1.45, 0.78, wet)), 0.0, 1.0);
+}
+
+// Fast bind-space pseudo-noise in [0, 1] for close-range skin pores & fabric weave (zero texture taps).
+fn pp_real_hash(p: vec3<f32>) -> f32 {
+    let q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
+    let r = q + dot(q, q.yxz + 33.33);
+    return fract((r.x + r.y) * r.z);
+}
+
+fn pp_real_vnoise(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mix(pp_real_hash(i), pp_real_hash(i + vec3<f32>(1.0, 0.0, 0.0)), u.x);
+    let b = mix(pp_real_hash(i + vec3<f32>(0.0, 1.0, 0.0)), pp_real_hash(i + vec3<f32>(1.0, 1.0, 0.0)), u.x);
+    let c = mix(pp_real_hash(i + vec3<f32>(0.0, 0.0, 1.0)), pp_real_hash(i + vec3<f32>(1.0, 0.0, 1.0)), u.x);
+    let d = mix(pp_real_hash(i + vec3<f32>(0.0, 1.0, 1.0)), pp_real_hash(i + vec3<f32>(1.0, 1.0, 1.0)), u.x);
+    return mix(mix(a, b, u.y), mix(c, d, u.y), u.z);
+}
+
+// (`--npc-realism`) Resolve effective per-person crowd rain wetness, physiological flush/sweat,
+// close-range pore/weave breakup, crowd eyeball prep, and foot-to-pavement sole contact AO.
+fn pp_npc_realism_prepare(
+    g: ptr<function, AgSurf>,
+    in: AgOut,
+    a: AgAgent,
+    cls: u32,
+    vrole: u32,
+    px_fw: f32,
+) {
+    let dist = length(frame.cam_pos.xyz - in.world);
+    let h_foot = max(in.world.y - a.pos.y, 0.0);
+    let is_eye = vrole == 4u || vrole == 5u;
+    let is_face = vrole == 1u || vrole == 3u || (vrole == 0u && in.local.y > 1.46);
+    let seated = a.clip == AG_CABIN_CLIP || a.clip == AG_RIDING_CLIP;
+
+    // 1. Per-person rain wetness respecting umbrella/awning shelter, tunnel bores, and indoor sky sealing.
+    let sheltered = (a.flags & AG_PERSON_SHELTERED) != 0u;
+    let wet_q = (a.flags >> AG_PERSON_WET_SHIFT) & 3u;
+    var outdoor_w = select(1.0, 0.0, (a.flags & AG_IN_BORE) != 0u);
+// sf:INTERIOR_VOLUMES_AGENTS+
+    if (iv_enabled()) {
+        outdoor_w = outdoor_w * (1.0 - iv_eval(in.world).seal_sky);
+    }
+// sf:end
+    var wet = 0.0;
+    if (wet_q > 0u) {
+        wet = f32(wet_q) / 3.0;
+    } else {
+        let sky_wet = clamp(select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET)) * outdoor_w, 0.0, 1.0);
+        wet = select(sky_wet, sky_wet * 0.10, sheltered);
+    }
+    let up_expo = smoothstep(-0.22, 0.62, (*g).s.n.y);
+
+    // 2. Bi-directional physiological vascular response (adrenaline fear pallor vs anger/brawl flush),
+    // exertion sweat, and dynamic mouth-open AO (extended bits 20..23 read only outside tunnel bores).
+    let not_bore = (a.flags & AG_IN_BORE) == 0u;
+    let flush_q = f32((a.flags >> AG_PERSON_FLUSH_SHIFT) & 3u) / 3.0;
+    let sweat_q = f32((a.flags >> AG_PERSON_SWEAT_SHIFT) & 3u) / 3.0;
+    let pallor_q = select(0.0, f32((a.flags >> AG_PERSON_PALLOR_SHIFT) & 3u) / 3.0, not_bore);
+    let mouth_ao_q = select(0.0, f32((a.flags >> AG_PERSON_MOUTH_AO_SHIFT) & 3u) / 3.0, not_bore);
+    let run_exert = smoothstep(1.55, 3.50, a.speed);
+    let exert = clamp(max(sweat_q, run_exert), 0.0, 1.0);
+    let fog_cold = clamp(skyu.cloud4.z * 115.0, 0.0, 0.28);
+    let flush_raw = max(flush_q, run_exert * 0.55);
+    var flush = clamp(flush_raw - select(0.0, fog_cold * 0.45, flush_raw <= 0.05), -0.35, 1.0);
+    if (pallor_q > 0.01 && flush_q <= 0.01) {
+        flush = -clamp(max(pallor_q, fog_cold * 0.45), 0.0, 1.0);
+    }
+    let talk_phase = fract(a.clip_phase + f32(a.color & 127u) / 128.0);
+    let talk_open = select(0.0, 0.30 + 0.55 * (0.5 + 0.5 * sin(talk_phase * 56.549)), a.clip == 2u);
+    let mouth_open = clamp(max(mouth_ao_q, talk_open), 0.0, 1.0);
+
+    pp_real_wet = wet;
+    pp_real_sweat = 0.0;
+    pp_real_flush = 0.0;
+    pp_real_sheen_var = 1.0;
+
+    let aa_detail = 1.0 - smoothstep(0.0014, 0.0048, px_fw);
+
+    if (is_eye && dist < 8.5) {
+        // Living close-up crowd eyeballs: glossy cornea roughness, soft upper-lid shadow & corner warmth.
+        let ey_up = clamp((*g).s.n.y, -1.0, 1.0);
+        let upper_lid = smoothstep(0.06, 0.38, ey_up);
+        let limbal_edge = smoothstep(0.60, 0.92, 1.0 - max(dot((*g).s.n, (*g).v), 0.0));
+        (*g).s.ao = (*g).s.ao * mix(1.0, 0.36, upper_lid);
+        (*g).s.albedo = (*g).s.albedo * mix(1.0, 0.72, limbal_edge * 0.45);
+        if (vrole == 4u && flush > 0.35) {
+            (*g).s.albedo = mix((*g).s.albedo, (*g).s.albedo * vec3<f32>(1.05, 0.90, 0.88), (flush - 0.35) * 0.40);
+        }
+        (*g).s.rough = clamp(sqrt(0.022 * 0.022 + min(0.08 * px_fw, 0.02)), 0.022, 0.16);
+    } else if (vrole == 8u && dist < 9.5) {
+        // Close-up crowd oral cavity & teeth: deep cavity AO at rear/corners + wet anterior enamel catchlight.
+        let oral_d = smoothstep(0.105, 0.065, in.local.z);
+        let corner_d = smoothstep(0.016, 0.032, abs(in.local.x));
+        let cav_d = clamp(oral_d * 0.65 + corner_d * 0.68, 0.0, 1.0);
+        (*g).s.ao = clamp((*g).s.ao * mix(mix(0.44, 0.68, mouth_open), 0.14, cav_d), 0.10, 0.72);
+        let front_tooth = (1.0 - oral_d) * (1.0 - corner_d) * smoothstep(0.15, 0.60, mouth_open);
+        (*g).s.rough = mix(0.28, 0.12, front_tooth);
+    } else if (cls == PP_SKIN) {
+        let mel = clamp(1.0 - smoothstep(0.035, 0.46, lk_luma((*g).s.albedo)), 0.0, 1.0);
+        let chrom_s = mix(1.0, 0.45, mel);
+        let head_zone = select(0.38, smoothstep(1.44, 1.54, in.local.y), is_face);
+        // Stronger capillary density across cheeks, nose, ears, and upper anterior neck.
+        let cheek_band = smoothstep(1.50, 1.60, in.local.y) * smoothstep(1.74, 1.64, in.local.y);
+        let neck_band = smoothstep(1.38, 1.48, in.local.y) * smoothstep(1.57, 1.48, in.local.y);
+        let lip_band = select(
+            smoothstep(1.560, 1.582, in.local.y) * smoothstep(1.608, 1.588, in.local.y)
+                * (1.0 - smoothstep(0.020, 0.036, abs(in.local.x))) * smoothstep(0.055, 0.095, in.local.z),
+            1.0,
+            vrole == 3u,
+        );
+        let vasc = clamp(mix(0.42, 1.0, max(head_zone * mix(0.65, 1.0, cheek_band), neck_band * 0.72)), 0.35, 1.0);
+        if (flush > 0.0) {
+            (*g).s.albedo = mix((*g).s.albedo, (*g).s.albedo * vec3<f32>(1.09, 0.84, 0.79), flush * vasc * 0.42 * chrom_s);
+            (*g).s.rough = max((*g).s.rough - flush * vasc * 0.045, 0.22);
+            pp_real_flush = flush * vasc * mix(1.0, 0.58, mel);
+        } else if (flush < 0.0) {
+            let pallor = clamp(-flush, 0.0, 1.0);
+            let lum_p = lk_luma((*g).s.albedo);
+            let pale_t = clamp(mix((*g).s.albedo, vec3<f32>(lum_p), 0.34) * vec3<f32>(0.92, 0.99, 1.06), min((*g).s.albedo, vec3<f32>(0.025)), max((*g).s.albedo, vec3<f32>(0.85)));
+            let drain_w = clamp(pallor * (vasc * 0.46 + lip_band * 0.34) * mix(1.0, 0.54, mel), 0.0, 0.60);
+            (*g).s.albedo = mix((*g).s.albedo, pale_t, drain_w);
+            (*g).s.rough = min((*g).s.rough + pallor * vasc * 0.030, 0.86);
+            pp_real_flush = -pallor * vasc * mix(1.0, 0.58, mel);
+        }
+        // Forehead, temple & cheekbone exertion sweat sheen.
+        let forehead_band = smoothstep(1.58, 1.69, in.local.y);
+        let sweat_zone = select(0.35, clamp(forehead_band * 0.95 + cheek_band * 0.55, 0.25, 1.0) * (1.0 - lip_band * 0.75), is_face);
+        let sweat_eff = exert * sweat_zone;
+        pp_real_sweat = sweat_eff;
+        if (sweat_eff > 0.01) {
+            (*g).s.rough = mix((*g).s.rough, max((*g).s.rough * 0.64, 0.24), sweat_eff * 0.52);
+        }
+        // Dynamic mouth-cavity occlusion & wet vermilion lip specular when speaking, shouting, or gasping.
+        if (is_face && dist < 9.5 && (lip_band > 0.02 || mouth_open > 0.04)) {
+            let dy_m = abs(in.local.y - (1.584 - 0.004 * mouth_open)) / mix(0.0045, 0.013, mouth_open);
+            let dx_m = abs(in.local.x) / mix(0.024, 0.032, mouth_open);
+            let cav_m = exp(-(dx_m * dx_m + dy_m * dy_m)) * smoothstep(0.118, 0.072, in.local.z) * mouth_open;
+            if (cav_m > 0.01) {
+                (*g).s.ao = clamp((*g).s.ao * (1.0 - 0.72 * cav_m), 0.08, 1.0);
+                (*g).s.albedo = (*g).s.albedo * (1.0 - 0.52 * cav_m);
+                pp_real_sweat = pp_real_sweat * (1.0 - cav_m);
+            }
+            let outer_lip = lip_band * (1.0 - cav_m);
+            if (outer_lip > 0.02) {
+                let lip_wet = clamp(0.28 + 0.48 * mouth_open + 0.22 * wet, 0.0, 1.0) * outer_lip;
+                (*g).s.rough = mix((*g).s.rough, 0.22, lip_wet * 0.55);
+                pp_real_sweat = max(pp_real_sweat, lip_wet * 0.45);
+            }
+        }
+        // Top-down graded rain moisture on exposed skin.
+        if (wet > 0.02) {
+            let skin_wet = pp_real_rain_height_grade(wet, h_foot, a.scale, (*g).s.n.y, (*g).s.ao);
+            (*g).s.rough = mix((*g).s.rough, 0.24, skin_wet * 0.52);
+            pp_real_sweat = max(pp_real_sweat, skin_wet * 0.85);
+        }
+        // Close-range distance- & footprint-attenuated skin micro-pore roughness/cavity breakup.
+        let pore_fade = (1.0 - smoothstep(1.6, 5.5, dist)) * aa_detail;
+        if (pore_fade > 0.01) {
+            let p1 = pp_real_vnoise(in.local * 145.0);
+            let p2 = pp_real_vnoise(in.local * 295.0 + vec3<f32>(11.3, 5.7, 2.1));
+            let pore = p1 * 0.62 + p2 * 0.38;
+            (*g).s.rough = clamp((*g).s.rough + (pore - 0.5) * 0.12 * pore_fade, 0.18, 0.86);
+            (*g).s.ao = (*g).s.ao * mix(1.0, 0.91 + 0.10 * pore, pore_fade);
+        }
+    } else if (cls == PP_CLOTH) {
+        let is_shoe = h_foot < 0.14;
+        if (!is_shoe) {
+            // Deterministic per-citizen street-worn garment wear & crease micro-variation
+            // (subtle worn knees, shoulder seams, cuffs & fabric fuzz sheen breakup within [0.03..0.85]).
+            let c_seed = pp_real_hash(vec3<f32>(
+                f32(a.model) * 1.37 + 0.5,
+                f32(a.color & 4095u) * 0.073 + 1.1,
+                f32((a.color >> 12u) & 4095u) * 0.113 + 2.3,
+            ));
+            let wear_amt = mix(0.20, 0.85, c_seed);
+            let h_norm = clamp(h_foot / max(a.scale * 1.72, 0.5), 0.0, 1.0);
+            let dk = (h_norm - 0.30) / 0.068;
+            let ds = (h_norm - 0.79) / 0.055;
+            let dc = (h_norm - 0.13) / 0.042;
+            let knee_w = exp(-(dk * dk)) * smoothstep(0.55, 0.90, (*g).s.ao);
+            let shoulder_w = exp(-(ds * ds)) * smoothstep(0.15, 0.72, up_expo);
+            let cuff_w = exp(-(dc * dc));
+            let wear_zone = clamp(knee_w * 0.85 + shoulder_w * 0.72 + cuff_w * 0.58, 0.0, 1.0) * wear_amt;
+            let base_alb = (*g).s.albedo;
+            let lum_c = lk_luma(base_alb);
+            let wash_mul = mix(0.965, 1.035, fract(c_seed * 7.31));
+            let fade_target = mix(base_alb, vec3<f32>(lum_c), 0.22) * 1.065;
+            let worn_alb = mix(base_alb * wash_mul, fade_target, wear_zone * 0.42);
+            (*g).s.albedo = clamp(worn_alb, min(base_alb, vec3<f32>(0.03)), max(base_alb, vec3<f32>(0.85)));
+            (*g).s.rough = clamp((*g).s.rough - 0.025 * wear_zone + (c_seed - 0.5) * 0.05, 0.58, 0.96);
+
+            // Distance- & footprint-attenuated fabric micro-weave + natural movement crease breakup.
+            let weave_fade = (1.0 - smoothstep(1.8, 6.5, dist)) * aa_detail;
+            var crease_n = 0.5;
+            if (weave_fade > 0.01) {
+                let warp = sin(in.local.x * 260.0 + in.local.z * 190.0);
+                let weft = sin(in.local.y * 260.0 - in.local.z * 160.0);
+                crease_n = pp_real_vnoise(in.local * 26.0 + vec3<f32>(c_seed * 13.0, 0.0, c_seed * 7.0));
+                let weave = 0.5 + 0.25 * (warp * weft) + 0.25 * (pp_real_vnoise(in.local * 110.0) - 0.5);
+                (*g).s.rough = clamp((*g).s.rough + (weave - 0.5) * 0.11 * weave_fade, 0.58, 0.96);
+                let dw = (h_norm - 0.54) / 0.085;
+                let joint_band = clamp(knee_w + exp(-(dw * dw)) * 0.65, 0.0, 1.0);
+                let crease_ao = mix(1.0, mix(0.93, 1.02, crease_n), joint_band * weave_fade * wear_amt * 0.75);
+                (*g).s.ao = (*g).s.ao * mix(1.0, 0.92 + 0.10 * weave, weave_fade) * crease_ao;
+            }
+            pp_real_sheen_var = mix(0.84, 1.18, fract(c_seed * 13.7 + crease_n * 0.35));
+            // Physically top-down graded porous cloth rain darkening (`porosity * height_grade`) + water film.
+            if (wet > 0.02) {
+                let porosity = clamp(((*g).s.rough - 0.62) * 2.5, 0.40, 1.0);
+                let cloth_wet = pp_real_rain_height_grade(wet, h_foot, a.scale, (*g).s.n.y, (*g).s.ao);
+                (*g).s.albedo = (*g).s.albedo * mix(1.0, 1.0 - 0.44 * porosity, cloth_wet);
+                (*g).s.rough = mix((*g).s.rough, mix(0.46, 0.28, up_expo), cloth_wet * 0.72);
+                pp_real_wet = cloth_wet;
+            }
+        } else if (wet > 0.02) {
+            (*g).s.albedo = (*g).s.albedo * mix(1.0, 0.74, wet);
+            (*g).s.rough = mix((*g).s.rough, 0.16, wet * 0.68);
+        }
+    } else if (cls == PP_HAIR) {
+        if (wet > 0.02) {
+            let hair_wet = wet * mix(0.45, 1.0, up_expo) * mix(0.68, 1.0, (*g).s.ao);
+            (*g).s.albedo = (*g).s.albedo * mix(1.0, 0.62, hair_wet);
+            (*g).s.rough = mix((*g).s.rough, 0.18, hair_wet * 0.75);
+            pp_real_wet = hair_wet;
+        }
+    } else if (wet > 0.02) {
+        // Gear / shoes / accessories in rain: darker, slicker water film.
+        (*g).s.albedo = (*g).s.albedo * mix(1.0, 0.76, wet);
+        (*g).s.rough = mix((*g).s.rough, 0.18, wet * 0.62);
+    }
+
+    // 3. Physically grounded foot-to-pavement sole contact AO (outdoor sidewalks & plazas;
+    // skips seated drivers/riders and avoids double-darkening when `ag_iv_active()` already ran).
+    if (!seated && !ag_iv_active() && h_foot < 0.24) {
+        let h_t = smoothstep(0.0, 0.22, h_foot);
+        let down_w = mix(1.0, 0.58, clamp((*g).s.n.y, 0.0, 1.0));
+        let foot_ao = mix(1.0 - 0.50 * down_w, 1.0, h_t);
+        (*g).s.ao = (*g).s.ao * foot_ao;
+    }
+}
+
+// (`--npc-realism`) Post-lighting indirect cloth velvet/fuzz grazing rim + close-up crowd eye
+// corneal catchlights & lower-lid wet tear-line meniscus highlight.
+fn pp_npc_realism_post(g: AgSurf, in: AgOut, cls: u32, vrole: u32) -> vec3<f32> {
+    let fog_keep = 1.0 - lk_fog_out;
+    if (fog_keep <= 0.005) {
+        return vec3<f32>(0.0);
+    }
+    let n = g.s.n;
+    let v = g.v;
+    let nv = max(dot(n, v), 1e-4);
+    let dist = length(frame.cam_pos.xyz - in.world);
+    var add = vec3<f32>(0.0);
+
+    // 1. Living close-up crowd eyes: crisp sun/sky corneal catchlights + wet lower-lid tear meniscus.
+    if ((vrole == 4u || vrole == 5u) && dist < 8.5) {
+        let eye_fade = 1.0 - smoothstep(5.0, 8.5, dist);
+        let ey_up = clamp(n.y, -1.0, 1.0);
+        let lid_vis = 1.0 - smoothstep(0.14, 0.36, ey_up);
+        let fres = 0.026 + 0.974 * pow(1.0 - nv, 5.0);
+        let l_key = look.key_dir.xyz;
+        let nl_k = max(dot(n, l_key), 0.0);
+        var spec = vec3<f32>(0.0);
+        if (nl_k > 0.0 && lk_key_vis > 0.01) {
+            let g_pin = lk_ggx(n, v, l_key, vec3<f32>(0.042), 0.018);
+            spec = spec + min(look.key.xyz * lk_key_vis * nl_k * g_pin, vec3<f32>(3.6)) * mix(0.15, 1.0, lid_vis);
+        }
+        let refl = reflect(-v, n);
+        let env_sky = ag_aaa_glass_env(refl, 0.03) * mix(0.55, 1.15, smoothstep(-0.08, 0.25, refl.y));
+        spec = spec + min(env_sky * (fres * 0.65), vec3<f32>(1.8)) * mix(0.18, 1.0, lid_vis);
+        // Wet lower-eyelid tear-line meniscus highlight ribbon.
+        let tear_band = smoothstep(-0.16, -0.36, ey_up) * (1.0 - smoothstep(-0.46, -0.72, ey_up));
+        if (tear_band > 0.01 && dist < 5.0) {
+            let n_men = normalize(n + vec3<f32>(0.0, 0.44, 0.0));
+            let nl_m = max(dot(n_men, l_key), 0.0);
+            let m_sun = select(vec3<f32>(0.0), min(look.key.xyz * lk_key_vis * nl_m * lk_ggx(n_men, v, l_key, vec3<f32>(0.042), 0.015), vec3<f32>(2.4)), nl_m > 0.0 && lk_key_vis > 0.01);
+            let m_env = min(ag_aaa_glass_env(reflect(-v, n_men), 0.025) * 0.22, vec3<f32>(0.8));
+            spec = spec + (m_sun + m_env) * (tear_band * 0.72);
+        }
+        add = add + spec * eye_fade;
+    }
+
+    // 2. Indirect grazing velvet/cotton cloth fuzz rim (exposure-safe, damped by rain wetness;
+    // gives shaded jackets & knitwear natural tactile fabric grazing instead of flat plastic).
+    if (cls == PP_CLOTH && (in.world.y - ag_agents[in.agent].pos.y) >= 0.14) {
+        let ind_irr = max(look.hemi_sky.xyz * (0.45 + 0.55 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0)) + look.ambient.xyz, vec3<f32>(0.0));
+        let fuzz_graz = pow(1.0 - nv, 3.2) * (1.0 - 0.55 * pp_real_wet) * pp_real_sheen_var * g.s.ao;
+        let sheen_col = sqrt(max(g.s.albedo, vec3<f32>(0.008)));
+        add = add + ind_irr * (fuzz_graz * 0.11) * sheen_col;
+    }
+
+    return add * fog_keep;
+}
+
 // The Gaussian-blurred terminator's addition to the key's Lambert term, per
 // channel (sigma in radians): d Phi(d / sigma) + sigma phi(d / sigma) - max(d, 0),
 // Phi by its tanh form (within 1e-3).
@@ -1439,10 +1769,31 @@ fn pp_lobes(g: AgSurf, cls: u32, l: vec3<f32>, nl: f32, key: vec3<f32>) -> vec3<
     let v = g.v;
     var out = vec3<f32>(0.0);
     if (cls == PP_SKIN) {
-        out = key * pp_terminator(nl, PP_SKIN_MFP_MM / PP_SKIN_FEATURE_MM) * g.s.albedo / LK_PI;
-        out = out + key * max(nl, 0.0) * lk_ggx(n, v, l, vec3<f32>(PP_SKIN_F0), PP_SKIN_SHARP_ROUGH) * PP_SKIN_SHARP_WEIGHT;
+        var term = pp_terminator(nl, PP_SKIN_MFP_MM / PP_SKIN_FEATURE_MM);
+        var s_rough = PP_SKIN_SHARP_ROUGH;
+        var s_weight = PP_SKIN_SHARP_WEIGHT;
+        var s_f0 = PP_SKIN_F0;
+        if (SF_NPC_REALISM) {
+            if (pp_real_flush > 0.005) {
+                term = term * vec3<f32>(1.0 + 0.28 * pp_real_flush, 1.0 - 0.14 * pp_real_flush, 1.0 - 0.22 * pp_real_flush);
+            } else if (pp_real_flush < -0.005) {
+                let p_f = -pp_real_flush;
+                term = term * vec3<f32>(1.0 - 0.22 * p_f, 1.0 - 0.03 * p_f, 1.0 + 0.08 * p_f);
+            }
+            if (pp_real_sweat > 0.01) {
+                s_rough = mix(PP_SKIN_SHARP_ROUGH, 0.14, pp_real_sweat * 0.72);
+                s_weight = PP_SKIN_SHARP_WEIGHT + pp_real_sweat * 0.22;
+                s_f0 = mix(PP_SKIN_F0, 0.036, pp_real_sweat * 0.50);
+            }
+        }
+        out = key * term * g.s.albedo / LK_PI;
+        out = out + key * max(nl, 0.0) * lk_ggx(n, v, l, vec3<f32>(s_f0), s_rough) * s_weight;
     } else if (cls == PP_CLOTH) {
-        out = key * nl * pp_charlie(n, v, l, PP_CLOTH_SHEEN_ROUGH) * PP_CLOTH_SHEEN * sqrt(max(g.s.albedo, vec3<f32>(0.0)));
+        let wet_damp = select(1.0, (1.0 - 0.55 * pp_real_wet) * pp_real_sheen_var, SF_NPC_REALISM);
+        out = key * nl * pp_charlie(n, v, l, PP_CLOTH_SHEEN_ROUGH) * (PP_CLOTH_SHEEN * wet_damp) * sqrt(max(g.s.albedo, vec3<f32>(0.0)));
+        if (SF_NPC_REALISM && pp_real_wet > 0.04) {
+            out = out + key * nl * lk_ggx(n, v, l, vec3<f32>(0.022), 0.22) * (pp_real_wet * 0.28);
+        }
     } else {
         let down = vec3<f32>(0.0, -1.0, 0.0);
         let t0 = down - n * dot(n, down);
@@ -1452,8 +1803,11 @@ fn pp_lobes(g: AgSurf, cls: u32, l: vec3<f32>, nl: f32, key: vec3<f32>) -> vec3<
             let h = normalize(l + v);
             // Fade the vertical-strand highlight smoothly near the crown pole (where gravity tangent degenerates).
             let pole_fade = smoothstep(0.08, 0.42, t_len);
-            let s1 = pp_strand(t, n, h, PP_HAIR_SHIFT.x, PP_HAIR_EXP.x) * PP_HAIR_SPEC.x;
-            let s2 = pp_strand(t, n, h, PP_HAIR_SHIFT.y, PP_HAIR_EXP.y) * PP_HAIR_SPEC.y;
+            let exp1 = select(PP_HAIR_EXP.x, mix(PP_HAIR_EXP.x, 145.0, pp_real_wet), SF_NPC_REALISM);
+            let exp2 = select(PP_HAIR_EXP.y, mix(PP_HAIR_EXP.y, 42.0, pp_real_wet), SF_NPC_REALISM);
+            let spec1 = select(PP_HAIR_SPEC.x, PP_HAIR_SPEC.x * mix(1.0, 1.65, pp_real_wet), SF_NPC_REALISM);
+            let s1 = pp_strand(t, n, h, PP_HAIR_SHIFT.x, exp1) * spec1;
+            let s2 = pp_strand(t, n, h, PP_HAIR_SHIFT.y, exp2) * PP_HAIR_SPEC.y;
             out = key * smoothstep(0.0, 0.25, nl) * pole_fade * (vec3<f32>(s1) + s2 * g.s.albedo);
         }
     }
@@ -1832,6 +2186,10 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let aaa_dn_x = dpdx(g.n);
     let aaa_dn_y = dpdy(g.n);
     let aaa_dn = dot(aaa_dn_x, aaa_dn_x) + dot(aaa_dn_y, aaa_dn_y);
+    var ag_npc_fw = 0.0;
+    if (SF_NPC_REALISM) {
+        ag_npc_fw = max(length(dpdx(in.world)), length(dpdy(in.world)));
+    }
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
     let gp_ag_fw = max(length(dpdx(in.world)), length(dpdy(in.world)));
 // sf:end
@@ -1972,8 +2330,21 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let is_person = is_person_model && (g.m.flags & AG_M_ATLAS) != 0u; // (`AG_PIPE`)
     // Use the same material class for key visibility, the key and local lamps.
     var person_class = PP_NONE;
-    if (is_person && (SF_PEOPLE_SHADING || SF_PEOPLE_LAMPS)) {
+    var person_vrole = 0u;
+    if (is_person && (SF_PEOPLE_SHADING || SF_PEOPLE_LAMPS || SF_NPC_REALISM)) {
         person_class = pp_class(g.s.rough, in.uv, in.local.y, g.m.flags);
+    }
+    if (SF_NPC_REALISM && is_person_model) {
+        person_vrole = ag_person_vrole(in);
+        if (person_vrole != 0u && person_class == PP_NONE) {
+            if (person_vrole <= 3u) {
+                person_class = PP_SKIN;
+            } else if (person_vrole == 6u || person_vrole == 7u) {
+                person_class = PP_HAIR;
+            } else if (person_vrole == 9u) {
+                person_class = PP_CLOTH;
+            }
+        }
     }
     // Subway riders outside Embarcadero's light volume, or in a moving
     // carriage, travel under the fittings of their own bay.
@@ -1988,9 +2359,12 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:CAR_DAY_GLASS+
     let in_cabin = is_person_model && rail_agent.clip == AG_CABIN_CLIP; // (`--car-day-glass`) lit at the end
 // sf:end
-    let person = SF_PEOPLE_SHADING && is_person;
+    if (SF_NPC_REALISM && is_person_model) {
+        pp_npc_realism_prepare(&g, in, ag_agents[in.agent], person_class, person_vrole, ag_npc_fw);
+    }
+    let person = (SF_PEOPLE_SHADING || SF_NPC_REALISM) && is_person;
     // GENERATED_SKIN_VISIBILITY
-    if (person && person_class == PP_SKIN) {
+    if (person && person_class == PP_SKIN && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         lk_vis_wrap = PP_SKIN_WRAP_REACH; // the key's visibility past the terminator, for the band's tail
     }
 // sf:CAR_SIGNALS+
@@ -2228,12 +2602,15 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:CAR_DAY_GLASS+
     c = vec4<f32>(c.rgb + cg_direct * cg_sun, c.a); // (`--car-day-glass`) the sun where it reaches into the cabin
 // sf:end
-    if (person) {
+    if (person && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         c = vec4<f32>(c.rgb + pp_person(g, person_class), c.a);
     }
     // (`--people-lamps`) the lamps' skin, cloth and hair terms; compiled out without it.
-    if (SF_PEOPLE_LAMPS && is_person) {
+    if (SF_PEOPLE_LAMPS && is_person && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         c = vec4<f32>(c.rgb + pl_person(g, in.world, person_class), c.a);
+    }
+    if (SF_NPC_REALISM && is_person_model) {
+        c = vec4<f32>(c.rgb + pp_npc_realism_post(g, in, person_class, person_vrole), c.a);
     }
     // (`--people-bounce`) the ground round the feet in place of the rig's ground lobe; compiled out without it.
     if (SF_PEOPLE_BOUNCE && is_person) {

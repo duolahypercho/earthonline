@@ -264,12 +264,25 @@ mod tests {
         crate::look::with_shader_features(f, super::super::draw_wgsl)
     }
 
-    fn validate(src: &str) {
+    fn validate(src: &str, lit: bool) {
         use wgpu::naga;
         let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        let layout = super::super::draw_uniform(lit);
+        let (uniform, _) = module.global_variables.iter().find(|(_, var)| {
+            var.binding.is_some_and(|b| b.group == 2 && b.binding == layout.binding)
+        }).unwrap();
+        for (i, ep) in module.entry_points.iter().enumerate() {
+            if info.get_entry_point(i)[uniform].is_empty() { continue; }
+            let stage = match ep.stage {
+                naga::ShaderStage::Vertex => wgpu::ShaderStages::VERTEX,
+                naga::ShaderStage::Fragment => wgpu::ShaderStages::FRAGMENT,
+                _ => panic!("unexpected draw uniform use in {}", ep.name),
+            };
+            assert!(layout.visibility.contains(stage), "{} cannot see the draw uniform, lit={lit}", ep.name);
+        }
     }
 
     #[test]
@@ -281,8 +294,9 @@ mod tests {
                 assert!(!off.contains("gc_light") && !off.contains("GC_CASTS") && off.contains(CAVITY.trim()) && off.contains("    lm_key_vis = c.sun;"));
                 let lit = surface(&draw(&off));
                 assert!(!lit.contains(CAVITY.trim()) && !lit.contains(CROWN.trim()) && !lit.contains("    lm_key_vis = c.sun;"));
-                validate(&lit);
-                validate(&casting(lit));
+                validate(&off, false);
+                validate(&lit, true);
+                validate(&casting(lit), true);
             });
         }
     }

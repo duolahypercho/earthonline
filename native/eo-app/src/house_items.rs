@@ -14,6 +14,8 @@ use eo_data::external::HOUSEHOLD_ITEMS;
 use eo_kit::fittings::Table;
 use eo_kit::house_plans::{Face, GroundKind, HousePlan, Moved, PlanLamp, Placement};
 use eo_player::solids::SolidBox;
+use eo_sim::interaction::{CounterGeometry, SeatSupport};
+use eo_sim::venues::{SmartSlotKind, VenueLayout};
 use eo_props::ground_plants::{self, areas::Planting};
 use eo_props::model_lods::Levels;
 use eo_props::yards::{PlanMap, PlanShape};
@@ -374,6 +376,14 @@ fn asset_id(asset: &str) -> Option<&str> {
     (!id.is_empty() && !id.contains(['/', '\\', '.'])).then_some(id)
 }
 
+pub(crate) fn seat_ordinal(placement: &Placement) -> Option<usize> {
+    placement.id.strip_prefix("seat-")?.parse().ok()
+}
+
+pub(crate) fn chair_key(building: &str, ordinal: usize) -> u64 {
+    (u64::from(eo_kit::rng::hash_seed(building)) << 32) | ordinal as u64
+}
+
 /// An empty object of a slot.
 pub fn placeholder() -> GpuObject {
     GpuObject::new(ObjectKind::Model, [0.0; 3], [0.0; 3], 0, 0, 0)
@@ -580,6 +590,29 @@ pub fn load_fittings(repo_root: &Path, materials: &mut MaterialTable) -> Option<
     Some(FrontFittings { table, lib, specs, cache_tag })
 }
 
+/// Find a horizontal ring in the lower part of an upright seat. A pair
+/// of legs or the seat's bounding box is not evidence of a foot support.
+/// Look for a top edge spanning all around the centre in 5 mm bands.
+fn ring_support(vertices: &[[f32;3]], height: f32) -> Option<(f32,f32)> {
+    let mut bands=BTreeMap::<(i32,i32),(u32,f32,f32,u32)>::new();
+    for &[x,y,z] in vertices {
+        if !(0.10*height..0.60*height).contains(&y) { continue; }
+        let r=x.hypot(z);
+        if !r.is_finite() || r <= 0.10*height { continue; }
+        let sector=(x.atan2(z).rem_euclid(std::f32::consts::TAU)
+            * (24. / std::f32::consts::TAU)) as u32 % 24;
+        let key=((y*200.).round() as i32,(r*200.).round() as i32);
+        let b=bands.entry(key).or_default();
+        b.0 |= 1 << sector;
+        b.1 += y;
+        b.2 += r;
+        b.3 += 1;
+    }
+    bands.into_iter().rev().find_map(|(_, (sectors, y, r, n))| {
+        (sectors.count_ones()>=21).then(|| (y/n as f32, r/n as f32))
+    })
+}
+
 impl HouseItems {
     /// Building `b`'s entry, once planned.
     pub fn entry(&self, b: u32) -> Option<Option<Arc<KitEntry>>> {
@@ -746,6 +779,141 @@ impl HouseItems {
         p.state != WAITING && asset_id(&p.asset).is_some_and(|a| self.boxes.contains_key(a))
     }
 
+    /// Match a seat record to its individual, loaded mesh. A fixed bench
+    /// serves multiple seats, so never infer mobility from seat height.
+    pub(crate) fn seat_supports(&self, entry: &KitEntry, venue: &mut VenueLayout) {
+        let (Some(id), Some(pose)) = (entry.interior.template, &entry.interior.plan_pose)
+        else { return };
+        let Some(plan) = self.plan(id) else { return };
+        self.fit_seats(plan, &entry.id, pose, venue);
+    }
+
+    fn fit_seats(&self, plan: &HousePlan, building: &str, pose: &PlanPose, venue: &mut VenueLayout) {
+        let Some(record) = &mut venue.cafe else { return };
+        let record = Arc::make_mut(record);
+        // Resolve the original placement keys before compacting the seat
+        // records. The simulation reads both arrays by the retained slot order.
+        let available = self.assign_seats(plan, building, pose, record, &venue.slots);
+        let mut keep = available.iter().copied();
+        venue.slots.retain(|s| s.kind != SmartSlotKind::CafeSeat || keep.next().unwrap_or(false));
+        let mut keep = available.iter().copied();
+        record.seats.retain(|_| keep.next().unwrap_or(false));
+        let mut keep = available.into_iter();
+        record.seat_support.retain(|_| keep.next().unwrap_or(false));
+    }
+
+    /// Register interaction geometry from exactly the static placements
+    /// used for drawing, including settings, mirroring and the room floor.
+    fn counter_geometry(
+        &self, plan: &HousePlan, building: &str, pose: &PlanPose,
+        record: &eo_sim::cafe::CafeRecord,
+    ) -> Option<CounterGeometry> {
+        let triangles = self.draws(plan).into_iter().filter(|draw| !draw.moving)
+            .filter_map(|draw| {
+                let state = self.standing(plan, building, draw.placement, false)?;
+                if !state.visible || draw.placement.level != 0 {
+                    return None;
+                }
+                let mesh = &self.lib.get(&draw.key)?.mesh;
+                let (linear, at) = item_transform(&state, draw.placement, pose);
+                let local = move |index: u32| {
+                    let p = Vec3::from_array(mesh.positions[index as usize]);
+                    let [x, z, height] = pose.to_plan(0, (at + linear * p).as_dvec3().to_array());
+                    [x - plan.front_width_m * 0.5, height, z - plan.exterior_wall_m]
+                };
+                Some(mesh.indices.chunks_exact(3).map(move |tri| [local(tri[0]), local(tri[1]), local(tri[2])]))
+            })
+            .flatten();
+        CounterGeometry::measure(record, pose.mirror, triangles)
+    }
+
+    fn assign_seats(
+        &self, plan: &HousePlan, building: &str, pose: &PlanPose,
+        record: &mut eo_sim::cafe::CafeRecord, slots: &[eo_sim::venues::SlotSpec],
+    ) -> Vec<bool> {
+        record.counter_geometry = self.counter_geometry(plan, building, pose, record);
+        record.seat_support = vec![SeatSupport::Fixed; record.seats.len()];
+        let mut available = vec![false; record.seats.len()];
+        let ring = self.lib.get("cafe_stool").and_then(|a| ring_support(&a.mesh.positions,a.mesh.max[1]));
+        let seats: Vec<_> = slots.iter().filter(|s| s.kind == SmartSlotKind::CafeSeat).collect();
+        for placement in plan.placements.iter().filter(|p| self.present(p)) {
+            let ordinal = seat_ordinal(placement);
+            let bench = asset_id(&placement.asset) == Some("cafe_bench");
+            if placement.level != 0 || ordinal.is_none() && !bench {
+                continue;
+            }
+            let Some(state) = self.standing(plan, building, placement, false) else { continue };
+            if !state.visible {
+                continue;
+            }
+            let (turn, at) = item_transform(&state, placement, pose);
+            if !at.is_finite() || !turn.is_finite() || turn.y_axis.dot(Vec3::Y) < 0.99 {
+                continue;
+            }
+            if bench {
+                // A bench has one placement and several marks. Its collision
+                // volume spans the cushions, including their seat heights.
+                let displaced = DVec3::from_array(state.at).distance(DVec3::from_array(placement.at)) > 0.02
+                    || (state.yaw_deg - placement.yaw_deg).to_radians().cos() < 0.99
+                    || state.pitch_deg != placement.pitch_deg || state.roll_deg != placement.roll_deg;
+                if displaced {
+                    continue;
+                }
+                for (i, slot) in seats.iter().enumerate().take(record.seats.len()) {
+                    let seat = DVec3::from_array(slot.pos).as_vec3() + Vec3::Y * record.seats[i][3] as f32;
+                    let point = (turn.transpose() * (seat - at)).as_dvec3();
+                    if self.boxes["cafe_bench"].iter().any(|&[lo, hi]| {
+                        point.cmpge(DVec3::from_array(lo)).all() && point.cmple(DVec3::from_array(hi)).all()
+                    }) {
+                        available[i] = true;
+                    }
+                }
+                continue;
+            }
+            let Some(ordinal) = ordinal else { continue };
+            let Some(slot) = seats.get(ordinal) else { continue };
+            let Some(support) = record.seat_support.get_mut(ordinal) else { continue };
+            let front = turn * Vec3::Z;
+            let alignment = f64::from(front.x) * slot.heading.sin() + f64::from(front.z) * slot.heading.cos();
+            if at.as_dvec3().distance(DVec3::from_array(slot.pos)) > 0.02 || alignment < 0.99 {
+                continue;
+            }
+            available[ordinal] = true;
+            if self.loaded_chair(placement).is_some() {
+                *support = SeatSupport::Chair(chair_key(building, ordinal));
+            } else if asset_id(&placement.asset) == Some("cafe_stool")
+                && let Some([lo, hi]) = self.boxes["cafe_stool"].first()
+            {
+                let (rest, radius) = ring.unwrap_or_else(|| (
+                    eo_sim::cafe::footrest_height(record.seats[ordinal][3]) as f32,
+                    ((hi[0] - lo[0]).min(hi[2] - lo[2]) * 0.5) as f32,
+                ));
+                if rest > 0. && radius > 0. {
+                    *support = SeatSupport::Footrest {
+                        height_m: slot.pos[1] as f32 + rest,
+                        radius_m: radius,
+                    };
+                }
+            }
+        }
+        available
+    }
+
+    /// Use the authored collision box for both the stationary and moving
+    /// chair, even while its mesh is streaming. Plan parts are Z-up.
+    pub(crate) fn chair_bounds(&self, p: &Placement) -> Option<([f64; 3], [f64; 3])> {
+        let bounds = self.loaded_chair(p)?;
+        (crate::shops::on() && crate::shops::life()).then_some(bounds)
+    }
+
+    fn loaded_chair(&self, p: &Placement) -> Option<([f64; 3], [f64; 3])> {
+        if asset_id(&p.asset) != Some("cafe_chair") || seat_ordinal(p).is_none() || !self.present(p) {
+            return None;
+        }
+        let [[lo, hi]] = self.boxes["cafe_chair"].as_slice() else { return None };
+        Some(([lo[0], -hi[2], lo[1]], [hi[0], -lo[2], hi[1]]))
+    }
+
     /// The plan of this id, if it places items in this run.
     pub fn plan(&self, id: &str) -> Option<&'static HousePlan> {
         if !self.plans.contains(id) {
@@ -783,6 +951,10 @@ impl HouseItems {
         let mut out = vec![];
         for placement in plan.placements.iter().filter(|p| self.present(p)) {
             let Some(asset) = asset_id(&placement.asset) else { continue };
+            if self.chair_bounds(placement).is_some() {
+                out.push(Draw { placement, key: asset.to_string(), part: Some((&placement.id, 0)), moving: true });
+                continue;
+            }
             let nodes = self.nodes.get(asset).map_or(&[][..], Vec::as_slice);
             let driven: Vec<(&str, &str, usize)> = plan
                 .parts
@@ -871,8 +1043,21 @@ impl HouseItems {
 
     /// The boxes a body walks round: one per box of each item's JSON.
     pub fn colliders(&self, plan: &HousePlan, building_id: &str, pose: &PlanPose) -> Vec<SolidBox> {
+        self.furniture_boxes(plan, building_id, pose, false)
+    }
+
+    /// The player walks around active chairs through their movable boxes.
+    /// Other callers, including tour planning, still need every solid.
+    pub(crate) fn walking_colliders(&self, plan: &HousePlan, building_id: &str, pose: &PlanPose) -> Vec<SolidBox> {
+        self.furniture_boxes(plan, building_id, pose, true)
+    }
+
+    fn furniture_boxes(&self, plan: &HousePlan, building_id: &str, pose: &PlanPose, live: bool) -> Vec<SolidBox> {
         let mut out = vec![];
         for p in plan.placements.iter().filter(|p| self.present(p)) {
+            if live && self.chair_bounds(p).is_some() {
+                continue;
+            }
             let Some(boxes) = asset_id(&p.asset).and_then(|a| self.boxes.get(a)) else { continue };
             let Some(state) = self.standing(plan, building_id, p, false) else { continue };
             if !state.visible {
@@ -1501,6 +1686,249 @@ mod tests {
 
     fn unit_state(plan: &HousePlan) -> State {
         resolve("a/unit", Thing::Item(&plan.placements[0]))
+    }
+
+    #[test]
+    fn fitted_footrest_uses_the_loaded_ring_instead_of_the_seat_bounds() {
+        let pair = [[0.18,0.24,0.],[-0.18,0.24,0.]];
+        assert!(ring_support(&pair,0.75).is_none());
+        let ring = (0..72).map(|i| {
+            let (s,c)=(i as f32 * std::f32::consts::TAU / 72.).sin_cos();
+            [0.194*s,0.214,0.194*c]
+        }).chain(pair).collect::<Vec<_>>();
+        let (y,r)=ring_support(&ring,0.76).unwrap();
+        assert!((y-0.214).abs()<1e-4 && (r-0.194).abs()<1e-4);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let plan=eo_kit::house_plans::all().iter().find(|p|p.id=="cafe-01").unwrap();
+        let Some(source) = item_files(&root,"cafe_stool",&[plan]) else {
+            eprintln!("cafe_stool not installed");
+            return;
+        };
+        let Some(file) = source.files.iter().find(|f| f.key=="cafe_stool" && f.path.is_file()) else {
+            eprintln!("cafe_stool not installed");
+            return;
+        };
+        let mesh = eo_assets::park_models::load_glb_verified(&file.path, file.bytes, &file.sha256).unwrap();
+        let (height,radius)=ring_support(&mesh.positions,mesh.max[1]).expect("the loaded stool has a foot ring");
+        println!("measured stool ring height={height:.5} radius={radius:.5}");
+        assert!((height - 0.20).abs() < 0.003 && (radius - 0.236).abs() < 0.003);
+    }
+
+    #[test]
+    fn fitted_barista_controls_hit_the_first_visible_surface_of_each_station() {
+        use eo_sim::cafe::Work;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let plan = eo_kit::house_plans::all().iter().find(|p| p.id == "cafe-01").unwrap();
+        let record = eo_sim::cafe::CafeRecord::parse(include_str!("../../../public/data/interiors/cafe-01.json")).unwrap();
+        let mut materials = MaterialTable::new();
+        let mut items = items(&mut materials);
+        for key in ["cafe_bar", "cafe_back_bar"] {
+            let Some(source) = item_files(&root, key, &[plan]) else { return };
+            let Some(file) = source.files.iter().find(|f| f.key == key && f.path.is_file()) else {
+                eprintln!("{key} not installed");
+                return;
+            };
+            let mesh = eo_assets::park_models::load_glb_verified(&file.path, file.bytes, &file.sha256).unwrap();
+            items.boxes.insert(file.key.clone(), vec![[mesh.min.map(f64::from), mesh.max.map(f64::from)]]);
+            items.lib.insert_mesh(file.key.clone(), mesh, false, &mut materials);
+        }
+        let mut frame = pose(false);
+        frame.width = plan.front_width_m;
+        let geometry = items.counter_geometry(plan, "staff-test", &frame, &record).unwrap();
+        let back = plan.placements.iter().find(|p| p.asset == "items/cafe_back_bar").unwrap();
+        let mesh = &items.lib.get("cafe_back_bar").unwrap().mesh;
+        let point = |i: u32| {
+            let [x, y, z] = mesh.positions[i as usize].map(f64::from);
+            DVec3::new(back.at[0] - plan.front_width_m * 0.5 + x, y, back.at[1] - plan.exterior_wall_m - z)
+        };
+        let prep = geometry.preparation.expect("physical preparation support");
+        let [brew_x, brew_z, _] = record.work[Work::Brew.name()];
+        let centre = DVec3::new(brew_x - prep[0], prep[1], brew_z + prep[2]);
+        let mut minimum = f64::INFINITY;
+        for tri in mesh.indices.chunks_exact(3) {
+            let [a, b, c] = [point(tri[0]), point(tri[1]), point(tri[2])];
+            let lo = a.min(b).min(c);
+            let hi = a.max(b).max(c);
+            if hi.y < centre.y - 0.072 || lo.y > centre.y + 0.081 {
+                continue;
+            }
+            let dx = (lo.x - centre.x).max(centre.x - hi.x).max(0.);
+            let dz = (lo.z - centre.z).max(centre.z - hi.z).max(0.);
+            minimum = minimum.min(dx.hypot(dz));
+        }
+        assert!(minimum >= 0.074, "cup at {centre:?} near a baked object: {minimum} m");
+        assert!((prep[1] - 0.995).abs() < 0.001);
+        for task in [Work::Grind, Work::Brew, Work::Steam, Work::Stock] {
+            let [station_x, station_z, _] = record.work[task.name()];
+            let (aim, normal) = geometry.work[task as usize].expect("exposed station");
+            assert!(normal[2] < -0.35);
+            let from = DVec3::new(station_x, aim[1], station_z);
+            let mut nearest = f64::INFINITY;
+            for tri in mesh.indices.chunks_exact(3) {
+                let [a, b, c] = [point(tri[0]), point(tri[1]), point(tri[2])];
+                let n = (b - a).cross(c - a).normalize_or_zero();
+                if n.z.abs() < 1e-7 { continue; }
+                let distance = (a - from).dot(n) / n.z;
+                let hit = from + DVec3::Z * distance;
+                if distance > 0. && [(a, b), (b, c), (c, a)].into_iter()
+                    .all(|(p, q)| (q - p).cross(hit - p).dot(n) >= -1e-7)
+                {
+                    nearest = nearest.min(distance);
+                }
+            }
+            assert!((nearest - aim[2]).abs() < 0.001, "{task:?} nearest={nearest} aim={aim:?}");
+            assert!((aim[2].powi(2) + (aim[1] - 1.37).powi(2) + 0.18f64.powi(2)).sqrt() < 0.81);
+            println!("{task:?} y={:.3} depth={:.3} first surface={nearest:.3}", aim[1], aim[2]);
+        }
+    }
+
+    #[test]
+    fn fitted_counter_keeps_the_terminal_on_the_mesh_and_the_slide_clear_of_its_mugs() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let plan = eo_kit::house_plans::all().iter().find(|p| p.id == "cafe-01").unwrap();
+        let record = eo_sim::cafe::CafeRecord::parse(include_str!("../../../public/data/interiors/cafe-01.json")).unwrap();
+        let Some(source) = item_files(&root, "cafe_bar", &[plan]) else { return };
+        let Some(file) = source.files.iter().find(|f| f.key == "cafe_bar" && f.path.is_file()) else {
+            eprintln!("cafe bar not installed");
+            return;
+        };
+        let mesh = eo_assets::park_models::load_glb_verified(&file.path, file.bytes, &file.sha256).unwrap();
+        let mut materials = MaterialTable::new();
+        let mut items = items(&mut materials);
+        items.boxes.insert(file.key.clone(), vec![[mesh.min.map(f64::from), mesh.max.map(f64::from)]]);
+        items.lib.insert_mesh(file.key.clone(), mesh, false, &mut materials);
+        let bar = plan.placements.iter().find(|p| p.asset == "items/cafe_bar").unwrap();
+        let mesh = &items.lib.get(&file.key).unwrap().mesh;
+        // This plan explicitly excludes reflected fits. Its one-piece bar
+        // cannot be mirrored independently of its register and mugs.
+        assert_eq!(plan.needs.as_ref().and_then(|n| n.mirror), Some(false));
+        for angle in [0.0f64, 0.6, -1.4] {
+            let mirrored = false;
+            let mut frame = pose(mirrored);
+            let (sin, cos) = angle.sin_cos();
+            frame.basis.u = [cos, sin];
+            frame.basis.n = [-sin, cos];
+            frame.width = plan.front_width_m;
+            let geometry = items.counter_geometry(plan, "shop-test", &frame, &record)
+                .expect("loaded counter");
+            let (press, normal) = geometry.terminal.expect("reachable terminal face");
+            assert!(normal[2] < -0.35 && press[1] > 1.18);
+            assert!(geometry.pickup_offsets.len() >= 2);
+            let sign = if mirrored { 1. } else { -1. };
+            let local = |i: u32| {
+                let [x, up, front] = mesh.positions[i as usize].map(f64::from);
+                DVec3::new(
+                    bar.at[0] - plan.front_width_m * 0.5 + x, up,
+                    bar.at[1] - plan.exterior_wall_m - front,
+                )
+            };
+            let target = DVec3::new(record.till[0] + sign * press[0], press[1], record.till[1] + press[2]);
+            let mut on_face = false;
+            let mut minimum = f64::INFINITY;
+            for tri in mesh.indices.chunks_exact(3) {
+                let [a, b, c] = [local(tri[0]), local(tri[1]), local(tri[2])];
+                let n = (b - a).cross(c - a).normalize_or_zero();
+                if (target - a).dot(n).abs() < 0.0005 && n.length_squared() > 0.5
+                    && [(a, b), (b, c), (c, a)].into_iter()
+                        .all(|(p, q)| (q - p).cross(target - p).dot(n) >= -0.00001)
+                {
+                    on_face = true;
+                }
+                let lo = a.min(b).min(c);
+                let hi = a.max(b).max(c);
+                if hi.y < 1.063 || lo.y > 1.216 || hi.z < 4.51 || lo.z > 5.24 {
+                    continue;
+                }
+                for offset in &geometry.pickup_offsets {
+                    let x = record.pickup[0] + sign * offset;
+                    minimum = minimum.min((x - hi.x).max(lo.x - x));
+                }
+            }
+            assert!(on_face, "press {target:?} misses the verified register");
+            assert!(minimum > 0.074, "cup corridor margin {minimum}");
+            println!("counter yaw={angle} press={target:?} margin={minimum:.4} m");
+        }
+    }
+
+    #[test]
+    fn fitted_seats_require_visible_anchored_furniture_and_preserve_chair_keys() {
+        let plan = eo_kit::house_plans::all().iter().find(|p| p.id == "cafe-01").unwrap();
+        let record = eo_sim::cafe::CafeRecord::parse(include_str!("../../../public/data/interiors/cafe-01.json")).unwrap();
+        let mut materials = MaterialTable::new();
+        let mut items = items(&mut materials);
+        let mut pose = pose(false);
+        pose.width = plan.front_width_m;
+        pose.basis.u = [0.6, 0.8];
+        pose.basis.n = [-0.8, 0.6];
+        let placing = crate::shops::placing(plan, &pose);
+        let building = "shop-seats";
+        let original = record.layout(building, &plan.id, &placing);
+        let marks: Vec<_> = original.slots.iter().filter(|s| s.kind == SmartSlotKind::CafeSeat).collect();
+        let check = |items: &HouseItems, expected: &[usize]| {
+            let mut layout = original.clone();
+            items.fit_seats(plan, building, &pose, &mut layout);
+            let venue = eo_sim::venues::Venue::from_layout(5, layout);
+            let fitted = venue.cafe.as_ref().unwrap();
+            let seats: Vec<_> = venue.slots.iter().filter(|s| s.kind == SmartSlotKind::CafeSeat).collect();
+            assert_eq!(seats.len(), expected.len());
+            assert_eq!(fitted.seats.len(), expected.len());
+            assert_eq!(fitted.seat_support.len(), expected.len());
+            for (i, &ordinal) in expected.iter().enumerate() {
+                assert_eq!(seats[i].pos, marks[ordinal].pos);
+                assert_eq!(seats[i].group, marks[ordinal].group);
+                assert_eq!(fitted.seats[i], record.seats[ordinal]);
+                match ordinal {
+                    5 | 7 => assert_eq!(fitted.seat_support[i], SeatSupport::Fixed),
+                    8 | 9 => assert!(matches!(fitted.seat_support[i], SeatSupport::Footrest { .. })),
+                    _ => assert_eq!(fitted.seat_support[i], SeatSupport::Chair(chair_key(building, ordinal))),
+                }
+            }
+        };
+        check(&items, &[]);
+        items.boxes.insert("cafe_bench".into(), vec![[[-0.5, 0., -0.965], [-0.03, 0.98, 0.965]]]);
+        check(&items, &[5, 7]);
+        items.boxes.insert("cafe_chair".into(), vec![[[-0.205, 0., -0.254], [0.205, 0.925, 0.214]]]);
+        check(&items, &[0, 1, 2, 3, 4, 5, 6, 7]);
+        items.boxes.insert("cafe_stool".into(), vec![[[-0.2414, 0., -0.2429], [0.2414, 0.751, 0.2428]]]);
+        check(&items, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        house_settings::test_edit(r#"{
+            "object/shop-seats/seat-0": {"interior/item.visible": false},
+            "object/shop-seats/seat-2": {"interior/item.x": 1.5},
+            "object/shop-seats/seat-3": {"interior/item.turn": 0},
+            "object/shop-seats/bench": {"interior/item.visible": false}
+        }"#);
+        check(&items, &[1, 4, 6, 8, 9]);
+        house_settings::test_edit(r#"{"object/shop-seats/bench": {"interior/item.y": 3.5}}"#);
+        check(&items, &[0, 1, 2, 3, 4, 6, 8, 9]);
+        house_settings::test_edit("{}");
+    }
+
+    #[test]
+    fn only_individually_placed_chairs_move_and_stools_support_their_occupants() {
+        let plan = eo_kit::house_plans::all().iter().find(|p| p.id == "cafe-01").unwrap();
+        let mut record = eo_sim::cafe::CafeRecord::parse(include_str!("../../../public/data/interiors/cafe-01.json")).unwrap();
+        let mut materials = MaterialTable::new();
+        let mut items = items(&mut materials);
+        let mut pose = pose(false);
+        pose.width = plan.front_width_m;
+        let placing = crate::shops::placing(plan, &pose);
+        let layout = record.layout("shop-test", &plan.id, &placing);
+        items.assign_seats(plan, "shop-test", &pose, &mut record, &layout.slots);
+        assert!(record.seat_support.iter().all(|s| *s == SeatSupport::Fixed));
+        items.boxes.insert("cafe_chair".into(), vec![[[-0.205, 0., -0.254], [0.205, 0.925, 0.214]]]);
+        items.boxes.insert("cafe_stool".into(), vec![[[-0.2414, 0., -0.2429], [0.2414, 0.751, 0.2428]]]);
+        items.assign_seats(plan, "shop-test", &pose, &mut record, &layout.slots);
+        for (i, support) in record.seat_support.iter().enumerate() {
+            match i {
+                0..=4 | 6 => assert_eq!(*support, SeatSupport::Chair(chair_key("shop-test", i))),
+                5 | 7 => assert_eq!(*support, SeatSupport::Fixed),
+                _ => {
+                    let SeatSupport::Footrest { height_m, radius_m } = *support else { panic!("{i}: {support:?}") };
+                    assert!((height_m - 3.295).abs() < 0.001 && (radius_m - 0.2414).abs() < 0.001);
+                }
+            }
+        }
+        assert_ne!(chair_key("shop-test", 0), chair_key("shop-elsewhere", 0));
     }
 
     #[test]

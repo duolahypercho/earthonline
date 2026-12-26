@@ -178,7 +178,7 @@ impl Walker {
         if let Some(kit) = io.models.kit.as_ref() {
             self.doors.update(1.0 / 60.0, feet, &mut self.cw, kit);
             for e in self.doors.take_shops() {
-                io.agents.open_shop(&e);
+                io.agents.open_shop(&e, self.doors.items.as_deref());
             }
             self.doors.upload(kit, io.renderer, &io.ctx.queue);
         }
@@ -695,11 +695,17 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         if let Some(w) = &mut walker {
             w.after(io);
         }
+        io.agents.chair_stops = walker.as_ref()
+            .and_then(|w| w.hands.as_ref().map(|hi| hi.chair_stops(w.player.position(&w.cw))))
+            .unwrap_or_default();
         if io.props.on {
             io.props.pump(io.ctx, io.renderer, &mut io.models.uploads, cam.eye, Some(io.agents.sim_time), 1.0 / 60.0);
             io.agents.parked = io.props.parked_agents(io.agents.lib.as_deref(), cam.eye).to_vec();
         }
         io.agents.pump_for_view(io.ctx, io.renderer, crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), 1.0 / 60.0, Some(&cam));
+        if let Some(w) = &mut walker && let Some(hi) = &mut w.hands {
+            hi.sync_chairs(io.agents.chair_moves(), w.player.position(&w.cw), &mut w.cw, io.renderer, &io.ctx.queue);
+        }
         if let Some(wt) = io.renderer.water.get() {
             wt.set_time(WATER_CLOCK_S + i as f64 / 60.0);
         }

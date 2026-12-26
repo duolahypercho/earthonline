@@ -128,6 +128,10 @@ pub struct Meta {
     /// after loading (`Library::install_handheld_props`): not cooked, not cached.
     #[serde(skip)]
     pub handheld_prop_models: Vec<u32>,
+    /// Vertical correction from the simulation's grip anchor to the
+    /// actual base of each runtime-only prop on a horizontal support.
+    #[serde(skip)]
+    pub(crate) support_offsets: [f32; crate::props::HANDHELD_PROP_COUNT],
     /// Preserve the single actor's baked socket on a missing or refused prop.
     #[serde(skip)]
     pub carry_grip_requested: bool,
@@ -1588,6 +1592,7 @@ impl Library {
                     _ => false,
                 };
             }
+            self.meta.support_offsets[slot] = crate::props::support_offset(kind, body.min[1]);
             models[slot] = self.append_static_body(&body, name, 0.15);
         }
         self.meta.handheld_prop_models = models;

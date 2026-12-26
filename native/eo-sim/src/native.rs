@@ -83,6 +83,8 @@ pub struct NativeSource {
     /// a plaza's, a promenade's and a park's paths, by tile. Empty: none, as before.
     paths: Vec<PathWay>,
     path_tiles: HashMap<TileKey, Vec<u32>>,
+    /// Explicit sidewalks on otherwise omitted streets, indexed once for streaming.
+    mapped_sidewalks: Option<Arc<SectionIndex>>,
     /// The drawn street's cross-sections (`--crowd`; `with_sections`): the
     /// footways stand on the drawn walks and stop at the drawn kerbs. None:
     /// the class model's, as before.
@@ -445,22 +447,35 @@ impl SectionIndex {
         SectionIndex { pieces, cells }
     }
 
+    /// A mapped sidewalk must run along this drawn walking strip, on this side.
+    fn covers_walk(&self, point: P2, heading: P2, width: f64) -> bool {
+        let Some(list) = self.cells.get(&front_cell(point[0], point[1])) else { return false };
+        let length = geom::hypot(heading[0], heading[1]);
+        list.iter().any(|&k| {
+            let p = &self.pieces[k as usize];
+            let (dx, dz) = (p.b[0] - p.a[0], p.b[1] - p.a[1]);
+            let alignment = (dx * heading[0] + dz * heading[1]).abs();
+            alignment > 0.0 && alignment >= length * geom::hypot(dx, dz) * SECTION_MATCH_COS
+                && seg_nearest(p.a, p.b, point[0], point[1]).0 <= width
+        })
+    }
+
     /// The drawn cross-section of a simulated street piece: its half width and
     /// walks as the simulation sides them (`[side +1, side -1]`: the +offset
     /// side is (dz, -dx) of its direction), read at the quarter points of its
     /// polyline (the median half of the matches), or None where nothing drawn
     /// runs along it.
-    fn of(&self, pts: &[P2]) -> Option<(f64, [f64; 2])> {
+    fn of(&self, pts: &[P2]) -> Option<(f64, [f64; 2], f64)> {
         let cum = geom::cumulative(pts);
         let len = *cum.last()?;
         if len <= 0.0 {
             return None;
         }
-        let mut found: Vec<(f64, [f64; 2])> = vec![];
+        let mut found: Vec<(f64, [f64; 2], f64)> = vec![];
         for f in [0.25, 0.5, 0.75] {
             let (x, z, dx, dz, _) = geom::at_arc(pts, &cum, f * len);
             let Some(list) = self.cells.get(&front_cell(x, z)) else { continue };
-            let mut best: Option<(f64, f64, [f64; 2])> = None;
+            let mut best: Option<(f64, f64, [f64; 2], f64)> = None;
             for &k in list {
                 let p = &self.pieces[k as usize];
                 let (ux, uz) = (p.b[0] - p.a[0], p.b[1] - p.a[1]);
@@ -472,17 +487,18 @@ impl SectionIndex {
                 if c.abs() < SECTION_MATCH_COS {
                     continue;
                 }
-                let (d, _) = seg_nearest(p.a, p.b, x, z);
-                if d > SECTION_MATCH_M || best.is_some_and(|(bd, _, _)| bd <= d) {
+                let (d, nearest) = seg_nearest(p.a, p.b, x, z);
+                if d > SECTION_MATCH_M || best.is_some_and(|(bd, _, _, _)| bd <= d) {
                     continue;
                 }
                 // The drawn left (-dz, dx) is the simulation's -1 side when the
                 // two run the same way, its +1 side when they run opposite.
                 let walks = if c > 0.0 { [p.walks[1], p.walks[0]] } else { [p.walks[0], p.walks[1]] };
-                best = Some((d, p.half, walks));
+                let offset = (nearest[0] - x) * dz - (nearest[1] - z) * dx;
+                best = Some((d, p.half, walks, offset));
             }
-            if let Some((_, h, w)) = best {
-                found.push((h, w));
+            if let Some((_, h, w, offset)) = best {
+                found.push((h, w, offset));
             }
         }
         if found.is_empty() {
@@ -1034,7 +1050,7 @@ impl NativeSource {
         for (i, s) in source.signals.iter().enumerate() {
             signal_tiles.entry(TileKey::of(s[0], s[1])).or_default().push(i as u32);
         }
-        NativeSource { roads, turn_restrictions: Arc::from([]), collapsed_roads, surveyed_routes: None, signals: source.signals, road_tiles, signal_tiles, dims, timing, model_footprints: None, levels: HashMap::new(), frontage: None, paths: vec![], path_tiles: HashMap::new(), sections: None, traffic_sections: HashMap::new(), pavement_patches: HashMap::new(), walk_gaps: HashMap::new(), walk_lane_clearance: None, junctions: Default::default(), limit_lines: Default::default(), stops: Default::default(), divided_pavement: HashMap::new(), deck_surfaces: HashMap::new(), deck_lanes: HashMap::new(), passing: true, bend_braking: false, crossings: None, zebras: None, driving_side: DrivingSide::Right, emergency_rule: EmergencyCorridorRule::CurbPullOver, bikeways: None, contract_provider: None, lane_splits: HashMap::new(), lane_openings: LANE_OPENINGS.load(std::sync::atomic::Ordering::Relaxed) }
+        NativeSource { roads, turn_restrictions: Arc::from([]), collapsed_roads, surveyed_routes: None, signals: source.signals, road_tiles, signal_tiles, dims, timing, model_footprints: None, levels: HashMap::new(), frontage: None, paths: vec![], path_tiles: HashMap::new(), mapped_sidewalks: None, sections: None, traffic_sections: HashMap::new(), pavement_patches: HashMap::new(), walk_gaps: HashMap::new(), walk_lane_clearance: None, junctions: Default::default(), limit_lines: Default::default(), stops: Default::default(), divided_pavement: HashMap::new(), deck_surfaces: HashMap::new(), deck_lanes: HashMap::new(), passing: true, bend_braking: false, crossings: None, zebras: None, driving_side: DrivingSide::Right, emergency_rule: EmergencyCorridorRule::CurbPullOver, bikeways: None, contract_provider: None, lane_splits: HashMap::new(), lane_openings: LANE_OPENINGS.load(std::sync::atomic::Ordering::Relaxed) }
     }
 
     /// Enter (or not) the lanes that open beside a through lane.
@@ -1525,6 +1541,21 @@ impl NativeSource {
     /// model everywhere, as before.
     pub fn with_sections(mut self, pieces: Vec<DrawnSection>) -> Self {
         self.sections = (!pieces.is_empty()).then(|| std::sync::Arc::new(SectionIndex::new(pieces)));
+        self
+    }
+
+    /// 'sidewalk=separate' is evidence for an existing walk, not another path
+    /// over the road. Reuse the street's kerbs and links only along the mapped
+    /// portions. Also admit explicitly marked trunk sides where a walk is drawn.
+    pub fn with_mapped_sidewalks(mut self, lines: Vec<Vec<P2>>) -> Self {
+        let mut pieces = Vec::new();
+        for line in lines {
+            pieces.extend(line.windows(2).map(|w| DrawnSection {
+                a: w[0], b: w[1], half: 0.0, walks: [0.0; 2],
+            }));
+        }
+        let margin = self.dims.sidewalk_commercial_m.max(self.dims.sidewalk_residential_m);
+        self.mapped_sidewalks = Some(Arc::new(SectionIndex::with_margin(pieces, margin)));
         self
     }
 
@@ -2159,7 +2190,7 @@ impl NativeSource {
         // Footways, kept when their midpoint lies in the delivered tiles.
         // (`--crowd`) each street's drawn cross-section, where one is drawn
         // along it: the footways' kerbs are the drawn ones.
-        let drawn: Vec<Option<(f64, [f64; 2])>> = match &self.sections {
+        let drawn: Vec<Option<(f64, [f64; 2], f64)>> = match &self.sections {
             Some(ix) => segs.iter().map(|s| ix.of(&s.pts)).collect(),
             None => vec![None; segs.len()],
         };
@@ -2197,8 +2228,13 @@ impl NativeSource {
                 build.segments.push(SegmentBuild { half, points, level });
             }
             // (no walkers on a structure level: footways stay at grade.)
-            if matches!(hw, "motorway" | "motorway_link" | "trunk" | "trunk_link")
-                || matches!(road.sidewalk.as_str(), "no" | "none" | "separate")
+            let separate = road.sidewalk == "separate";
+            let trunk = hw == "trunk";
+            let explicit_walk = separate || trunk;
+            if matches!(hw, "motorway" | "motorway_link" | "trunk_link")
+                || matches!(road.sidewalk.as_str(), "no" | "none")
+                || (explicit_walk && (self.mapped_sidewalks.is_none() || road.layer != 0))
+                || (trunk && !matches!(road.sidewalk.as_str(), "left" | "right" | "both"))
                 || road.bridge
                 || road.tunnel
                 || level != 0
@@ -2211,7 +2247,7 @@ impl NativeSource {
             // frontage zone, or its middle where it is narrower than that.
             let prepared_section = paved[si].profile.as_ref().map(|p| (p.section.half, p.walks()));
             let line_on = |side: i8| -> f64 {
-                let section = prepared_section.or(drawn[si]);
+                let section = prepared_section.or_else(|| drawn[si].map(|(h, walks, _)| (h, walks)));
                 match section {
                     Some((h, w)) => {
                         let walk = w[if side > 0 { 0 } else { 1 }];
@@ -2256,7 +2292,12 @@ impl NativeSource {
             } else {
                 clipped_bend.then_some(-PERSON_CAPSULE_R_M)
             };
-            let lateral = paved[si].profile.as_ref().map_or(0.0, |p| p.lateral);
+            // A narrow sidewalk can lie entirely outside the raw centreline's
+            // nominal strip. Follow the drawn section even without a traffic plan.
+            let lateral = paved[si].profile.as_ref().map_or_else(
+                || if explicit_walk { drawn[si].map_or(0.0, |(_, _, offset)| offset) } else { 0.0 },
+                |p| p.lateral,
+            );
             let centres = (gaps.is_some() || lateral != 0.0).then(|| geom::junction_lane_points(centreline, lateral, false));
             let centre = centres.as_deref().unwrap_or(centreline);
             let mut crossing_ends = [[None; 2]; 2];
@@ -2264,6 +2305,23 @@ impl NativeSource {
                 // The matched source way explicitly has no sidewalk on this side.
                 if prepared_section.is_some_and(|(_, walks)| walks[k] == 0.0) {
                     continue;
+                }
+                // No class-based fallback on streets omitted from the ordinary graph.
+                let mut mapped_walk = None;
+                if explicit_walk {
+                    let Some((_, walks, _)) = drawn[si] else { continue };
+                    let width = prepared_section.map_or(walks[k], |(_, widths)| widths[k]);
+                    if walks[k] < self.dims.throughway_m / 2.0 || width < self.dims.throughway_m / 2.0 {
+                        continue;
+                    }
+                    // OSM left/right in x-east, z-south. +offset (dz, -dx)
+                    // is geographical left, opposite the plan's first walk.
+                    if trunk && road.sidewalk != "both" && road.sidewalk != ["left", "right"][k] {
+                        continue;
+                    }
+                    if separate {
+                        mapped_walk = self.mapped_sidewalks.as_ref().map(|index| (index, width));
+                    }
                 }
                 let walk_offset = line_on(*side);
                 let offset = walk_offset * *side as f64 + lateral;
@@ -2311,7 +2369,7 @@ impl NativeSource {
                         None => FootEndBuild { kerb_trim: trim(h, junction), crossing_arc: arc, no_crossing: !mapped(p, toward, arc), zebra_only: false },
                     }
                 };
-                let footway = FootwayBuild {
+                let mut footway = FootwayBuild {
                     points,
                     highway: road.highway.clone(),
                     segment: s.key.clone(),
@@ -2324,6 +2382,11 @@ impl NativeSource {
                     tile: Some(seg_tile),
                 };
                 let at_grade = |r: usize| self.level_of(&self.roads[r]) == 0;
+                if explicit_walk {
+                    for end in &mut footway.ends {
+                        end.no_crossing = true;
+                    }
+                }
                 let overlap_margin = |other: usize| {
                     if other == s.road as usize {
                         // A bent, clipped sidewalk can run along its own
@@ -2349,7 +2412,7 @@ impl NativeSource {
                 };
                 let lane_clearance = self.walk_lane_clearance.as_ref()
                     .filter(|lanes| lanes.may_block(&footway.points, s.road as usize, at_grade, &overlap_margin));
-                if divided.is_some() || gaps.is_some() || lane_clearance.is_some() {
+                if mapped_walk.is_some() || divided.is_some() || gaps.is_some() || lane_clearance.is_some() {
                     let runs = walk_runs(&footway.points, |p, heading, piece, fraction| {
                         let blocked_by_gap = if let (Some(gaps), Some(centres)) = (gaps, &centres) {
                             let [a, b] = [centres[piece], centres[piece + 1]];
@@ -2359,7 +2422,8 @@ impl NativeSource {
                         } else {
                             false
                         };
-                        blocked_by_gap || divided.is_some_and(|pavement| pavement.covers_sidewalk(road, &self.levels, p, heading))
+                        mapped_walk.is_some_and(|(index, width)| !index.covers_walk(p, heading, width))
+                            || blocked_by_gap || divided.is_some_and(|pavement| pavement.covers_sidewalk(road, &self.levels, p, heading))
                             || lane_clearance.is_some_and(|lanes| lanes.blocks(p, heading, s.road as usize, at_grade, &overlap_margin))
                     });
                     for (part, retain) in sidewalk_parts(footway, runs) {
@@ -2384,7 +2448,7 @@ impl NativeSource {
                 }
             }
             for e in 0..2 {
-                if let [Some(left), Some(right)] = [crossing_ends[0][e], crossing_ends[1][e]] {
+                if !explicit_walk && let [Some(left), Some(right)] = [crossing_ends[0][e], crossing_ends[1][e]] {
                     build.footways[left as usize].cross_index[e] = Some(right);
                     build.footways[right as usize].cross_index[e] = Some(left);
                 }
@@ -2896,6 +2960,89 @@ mod tests {
             ],
             triangles: vec![],
         }
+    }
+
+    #[test]
+    fn mapped_walks_join_existing_kerbs_without_adding_crossings() {
+        let (_, dims, timing) = dims_and_timing();
+        let mut streets = Vec::new();
+        let mut drawn = Vec::new();
+        for (i, (hw, sidewalk)) in [("tertiary", "separate"), ("residential", "both"), ("trunk", "left")]
+            .into_iter().enumerate()
+        {
+            let x = i as f64 * 80.0;
+            let (a, b) = ([x, 0.0], [x + 80.0, 0.0]);
+            let mut street = road(&i.to_string(), hw, Oneway::Forward, 2, vec![a, b]);
+            street.sidewalk = sidewalk.into();
+            streets.push(street);
+            drawn.push(DrawnSection { a, b, half: 4.0, walks: [3.5, 3.5] });
+        }
+        let source = NativeSource::new(SimSource { roads: streets, signals: vec![] }, dims, timing)
+            .with_sections(drawn);
+        let tiles = source.resident_tiles(120.0, 0.0, 500.0);
+        assert!(source.build(&tiles).footways.iter().all(|f| f.highway == "residential"));
+
+        let source = source.with_mapped_sidewalks(vec![vec![[0.0, -6.0], [80.0, -6.0]]]);
+        let build = source.build(&tiles);
+        for hw in ["tertiary", "trunk"] {
+            let mut walks = build.footways.iter().filter(|f| f.highway == hw);
+            let walk = walks.next().expect("mapped side missing");
+            assert!(walks.next().is_none());
+            assert_eq!(walk.road_side, 1);
+            assert!(walk.points.iter().all(|p| p[1] < -4.0));
+            assert_eq!(walk.cross_index, [None; 2]);
+            assert!(walk.ends.iter().all(|e| e.no_crossing));
+        }
+        let mut network = source.new_network();
+        network.add(build);
+        assert!(crate::routing::find_footway_route_between(&network, [40.0, -6.0], [200.0, -6.0], 2.0).is_some());
+        assert!(crate::routing::nearest_footway(&network, [200.0, 6.0], 2.0).is_none());
+    }
+
+    #[test]
+    fn mapped_walks_follow_a_shifted_right_side_in_the_south_positive_frame() {
+        let (_, dims, timing) = dims_and_timing();
+        let mut street = road("1", "trunk", Oneway::Forward, 2, vec![[0.0, 0.0], [80.0, 0.0]]);
+        street.sidewalk = "right".into();
+        let source = NativeSource::new(SimSource { roads: vec![street], signals: vec![] }, dims, timing)
+            .with_sections(vec![DrawnSection {
+                a: [0.0, 1.8], b: [80.0, 1.8], half: 4.0, walks: [2.4, 0.0],
+            }])
+            .with_mapped_sidewalks(vec![]);
+        let build = source.build(&source.resident_tiles(40.0, 0.0, 100.0));
+        let [walk] = build.footways.as_slice() else { panic!("one drawn sidewalk") };
+        assert_eq!(walk.road_side, -1);
+        assert!(walk.points.iter().all(|point| (5.8..8.2).contains(&point[1])));
+    }
+
+    #[test]
+    fn mapped_walks_require_at_grade_drawn_and_explicit_sides() {
+        let (_, dims, timing) = dims_and_timing();
+        let count = |hw: &str, tag: &str, bridge: bool, tunnel: bool, layer: i32, widths: [f64; 2]| {
+            let (a, b) = ([0.0, 0.0], [80.0, 0.0]);
+            let mut street = road("1", hw, Oneway::Forward, 2, vec![a, b]);
+            street.sidewalk = tag.into();
+            street.bridge = bridge;
+            street.tunnel = tunnel;
+            street.layer = layer;
+            let source = NativeSource::new(SimSource { roads: vec![street], signals: vec![] }, dims.clone(), timing.clone())
+                .with_sections(vec![DrawnSection { a, b, half: 4.0, walks: widths }])
+                .with_mapped_sidewalks(vec![vec![[0.0, -6.0], [80.0, -6.0]]]);
+            source.build(&source.resident_tiles(40.0, 0.0, 100.0)).footways.len()
+        };
+        let both = [3.5, 3.5];
+        for hw in ["motorway", "motorway_link", "trunk_link"] {
+            assert_eq!(count(hw, "right", false, false, 0, both), 0);
+        }
+        for tag in ["", "yes", "no", "none", "separate"] {
+            assert_eq!(count("trunk", tag, false, false, 0, both), 0);
+        }
+        assert_eq!(count("trunk", "right", true, false, 0, both), 0);
+        assert_eq!(count("trunk", "right", false, true, 0, both), 0);
+        assert_eq!(count("trunk", "right", false, false, 1, both), 0);
+        assert_eq!(count("trunk", "left", false, false, 0, [3.5, 0.0]), 0);
+        assert_eq!(count("tertiary", "separate", false, false, 0, [3.5, 0.0]), 0);
+        assert_eq!(count("trunk", "right", false, false, 0, [3.5, 0.0]), 1);
     }
 
     #[test]

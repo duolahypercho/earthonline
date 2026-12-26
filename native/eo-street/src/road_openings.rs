@@ -265,6 +265,19 @@ impl RoadOpenings {
         }
     }
 
+    /// Point probes use the same clipping planes as ground mesh cuts, without
+    /// allocating a list of candidate volumes for each foot.
+    pub(crate) fn cuts_point(&self, pos: Point) -> bool {
+        let v = Vertex { pos, weights: [0.; 3] };
+        cells([pos, pos]).any(|key| {
+            self.grid.get(&key).is_some_and(|ids| {
+                ids.iter().any(|&i| {
+                    self.cuts[i].planes.iter().all(|&p| distance(&v, p) > 1e-5)
+                })
+            })
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.cuts.is_empty()
     }

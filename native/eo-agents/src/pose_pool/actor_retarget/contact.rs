@@ -7,12 +7,107 @@ use crate::pose_pool::{J_L_FOOT, J_R_FOOT};
 use anyhow::{Result, ensure};
 use glam::{Quat, Vec3};
 
+impl Shoe {
+    // Both imported and generated shoes retain stable heel and toe vertices.
+    fn marks(&self) -> Option<SoleMarks> {
+        *self.marks.get_or_init(|| {
+            let floor = self.points.iter().fold(f32::INFINITY, |low, (p, _)| low.min(p.y));
+            let tread = self.points.iter().copied().filter(|(p, _)| p.y <= floor + 0.012);
+            let heel = tread.clone().min_by(|a, b| a.0.z.total_cmp(&b.0.z))?;
+            let toe = tread.max_by(|a, b| a.0.z.total_cmp(&b.0.z))?;
+            (toe.0.z - heel.0.z > 0.025).then_some([heel, toe])
+        })
+    }
+}
+
+pub(in crate::pose_pool) type SoleMarks = [(Vec3, f32); 2];
+
+/// Follow the same material points through the ankle/toe palette. Merely
+/// tracking the lowest point would jump to another vertex during toe-off.
+pub(in crate::pose_pool) fn skin_marks(
+    pose: &BipPose, bind: &[[f32; 3]], foot: usize, marks: SoleMarks,
+) -> [Vec3; 2] {
+    marks.map(|(p, toe_weight)| {
+        let skin = |joint: usize| {
+            pose.pos[joint] + pose.dq[joint] * (p - Vec3::from(bind[joint]))
+        };
+        skin(foot).lerp(skin(foot + 1), toe_weight)
+    })
+}
+
+impl ActorRest {
+    pub(in crate::pose_pool) fn sole_marks(&self, foot: usize) -> Option<SoleMarks> {
+        self.shoes[usize::from(foot == J_R_FOOT)].marks()
+    }
+
+    /// Project the final skinned sole into world up after contact IK.
+    /// A seated foot may be on a rung, independent of the walking plane.
+    pub(in crate::pose_pool) fn sole_height(
+        &self, pose: &BipPose, foot: usize, vertical: Vec3,
+    ) -> Option<f32> {
+        let shoe = &self.shoes[usize::from(foot == J_R_FOOT)];
+        let [ankle, toe] = [foot, foot + 1].map(|joint| {
+            let normal = pose.dq[joint].inverse() * vertical;
+            let height = pose.pos[joint].dot(vertical);
+            let origin = Vec3::from(self.bind[joint]);
+            move |p: Vec3| height + normal.dot(p - origin)
+        });
+        let low = shoe.points.iter().fold(f32::INFINITY, |low, &(p, weight)| {
+            low.min((1. - weight) * ankle(p) + weight * toe(p))
+        });
+        low.is_finite().then_some(low)
+    }
+}
+
+#[cfg(test)]
+impl ActorRest {
+    pub(in crate::pose_pool) fn with_test_shoes(sole_y: f32) -> Self {
+        let mut library = crate::library::Library::default();
+        crate::humans::bake(&mut library, false, true);
+        let bind: [[f32; 3]; 55] = library.meta.motion.group_bind[0].as_slice().try_into().unwrap();
+        let mut rest = ActorRest::from_metres(bind, bind).unwrap();
+        let pose = BipPose::bind(&bind);
+        let mut mesh = Vec::new();
+        for (i, foot) in ANKLES.into_iter().enumerate() {
+            for x in [-0.05, 0.05] {
+                for (z, w) in [(-0.07, 0), (0.13, 128), (0.23, 255)] {
+                    mesh.push(AgentVertex {
+                        pos: [bind[foot][0] + x, sole_y, z],
+                        joints: [foot as u8, foot as u8 + 1, 0, 0],
+                        weights: [255 - w, w, 0, 0],
+                        tag: crate::tag_with_role(0, 0, M_ROLE_CLOTH),
+                        ..Default::default()
+                    });
+                }
+            }
+            rest.shoes[i] = Shoe::measured(&mesh, foot, pose.pos[foot]).unwrap();
+        }
+        rest
+    }
+}
+
 const ANKLES: [usize; 2] = [J_L_FOOT, J_R_FOOT];
+
+/// Measure the actual source mesh, not the following model in the shared
+/// vertex buffer. Cache only the four selected points for ordinary walkers.
+pub(in crate::pose_pool) fn model_marks(
+    lib: &crate::library::Library, mesh: &crate::GpuMesh, bind: &[[f32; 3]],
+) -> Option<[SoleMarks; 2]> {
+    let first = mesh.first_index as usize;
+    let last = first.checked_add(mesh.index_count as usize)?;
+    let count = (*lib.indices.get(first..last)?.iter().max()? as usize).checked_add(1)?;
+    let base = usize::try_from(mesh.base_vertex).ok()?;
+    let vertices = lib.vertices.get(base..base.checked_add(count)?)?;
+    let shoe = |foot| Shoe::measured(vertices, foot, Vec3::from(bind[foot])).ok()?.marks();
+    Some([shoe(J_L_FOOT)?, shoe(J_R_FOOT)?])
+}
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Shoe {
     // Rest point and toe weight. The remainder belongs to the ankle.
     points: Vec<(Vec3, f32)>,
+    // Fixed heel and forefoot vertices, chosen once at rig registration.
+    marks: std::sync::OnceLock<Option<SoleMarks>>,
     min: Vec3,
     max: Vec3,
 }

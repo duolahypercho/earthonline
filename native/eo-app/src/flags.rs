@@ -22,6 +22,25 @@ pub struct FlagSpec {
     pub set: fn(&mut LookOptions, bool),
 }
 
+/// One live boolean flag backed by a runtime renderer switch outside
+/// `LookOptions` (e.g., `eo_render::agents::set_npc_realism`), controllable
+/// live via the F2 Flags panel and `earth_apply`.
+pub struct RuntimeFlagSpec {
+    pub name: &'static str,
+    pub cli: &'static str,
+    pub get: fn() -> bool,
+    pub set: fn(bool),
+}
+
+/// Runtime-backed live boolean flags exposed alongside `SPECS` in the F2
+/// Flags panel and `earth_apply` / `earth_features`.
+pub const RUNTIME_SPECS: &[RuntimeFlagSpec] = &[RuntimeFlagSpec {
+    name: "npc_realism",
+    cli: "npc-realism",
+    get: eo_render::agents::npc_realism,
+    set: eo_render::agents::set_npc_realism,
+}];
+
 // Built by eo-app/build.rs from the renderer option structs.
 include!(concat!(env!("OUT_DIR"), "/sky_flags_generated.rs"));
 
@@ -109,6 +128,9 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "car_receiver_ready": agents.car_receiver_ready(),
         "people_receiver_ready": agents.people_receiver_ready(),
         "people_receiver_slots": agents.people_receiver_slots(),
+        "npc_realism": eo_render::agents::npc_realism(),
+        "npc_planning": crate::agents::planning::status(),
+        "npc_live_motion": eo_agents::npc_live_motion::enabled(),
         "receivers_by_kind": agents.receivers_by_kind(),
         "player_trace_sample": (renderer.planet_scene().is_none() && agents.enabled() && renderer.trace_camera_supported())
             .then(|| agents.player_trace_sample()).flatten(),
@@ -251,6 +273,22 @@ fn survey_active(surface: &Value, family: &str) -> bool {
         }))
 }
 
+// This default-on feature has only a disable switch. It cannot be inferred
+// from the registry of paired command-line switches.
+fn water_foam_lace(features: u32, water_on: bool) -> Value {
+    use eo_render::water::{FEAT_ALL, FEAT_FOAM_LACE};
+    let configured = features & FEAT_FOAM_LACE != 0;
+    serde_json::json!({
+        "control": "launch",
+        "switches": ["--no-water-foam-lace"],
+        "default": FEAT_ALL & FEAT_FOAM_LACE != 0,
+        "requested": configured,
+        "water_on": water_on,
+        "active": configured && water_on,
+        "requires": ["water pass", "visible foam or surf"]
+    })
+}
+
 /// Configured options, selected shader specialization and asset coverage.
 pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTreeMap<String, u32>) -> Value {
     use serde_json::json;
@@ -267,6 +305,14 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--rt-player-lod".into(), "--no-rt-player-lod".into()));
     registered.insert(("--metahuman-fit".into(), "--no-metahuman-fit".into()));
     registered.insert(("--npc-carry-grip".into(), "--no-npc-carry-grip".into()));
+    registered.insert(("--npc-living".into(), "--no-npc-living".into()));
+    registered.insert(("--npc-behavior".into(), "--no-npc-behavior".into()));
+    registered.insert(("--npc-llm-mind".into(), "--no-npc-llm-mind".into()));
+    registered.insert(("--npc-live-motion".into(), "--no-npc-live-motion".into()));
+    registered.insert(("--npc-voice".into(), "--no-npc-voice".into()));
+    registered.insert(("--npc-realism".into(), "--no-npc-realism".into()));
+    registered.insert(("--npc-stories".into(), "--no-npc-stories".into()));
+    registered.insert(("--npc-raw-dialogue".into(), "--no-npc-raw-dialogue".into()));
     registered.insert(("--rt-wardrobe".into(), "--no-rt-wardrobe".into()));
     registered.insert(("--people-wardrobe".into(), "--no-people-wardrobe".into()));
     registered.insert(("--metahuman-trace-pose".into(), "--no-metahuman-trace-pose".into()));
@@ -400,6 +446,12 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
             "switches":[format!("--{}",spec.cli),format!("--no-{}",spec.cli)]
         }));
     }
+    for spec in RUNTIME_SPECS {
+        options.entry(spec.name.to_owned()).or_insert_with(|| json!({
+            "configured":(spec.get)(),"control":"live",
+            "switches":[format!("--{}",spec.cli),format!("--no-{}",spec.cli)]
+        }));
+    }
     let shaders: serde_json::Map<String, Value> = SHADER_OPTIONS.iter()
         .map(|(name, get)| ((*name).into(), json!(get(&compiled))))
         .collect();
@@ -517,6 +569,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         json!(["--nanite-groves", "--foliage-light", "resident modeled blades"]);
     status["launch_switches"]["grove-transmission"]["specialized"] =
         json!(renderer.props.get().is_some_and(|p| p.grove_transmission_specialized()));
+    status["launch_switches"]["water-foam-lace"] = water_foam_lace(
+        look.water_features,
+        renderer.planet_scene().is_none() && renderer.water.get().is_some_and(|w| w.on()),
+    );
     status["launch_switches"]["water-ppr"] = json!({
         "control":"launch", "switches":["--water-ppr","--no-water-ppr"],
         "requested":look.water_features & eo_render::water::FEAT_PPR != 0,
@@ -670,16 +726,43 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     status
 }
 
-/// The live flags' field names, in `SPECS` order. Every surface (the live step,
-/// the MCP scene, the editor pages, the CLI controller) derives its list from
-/// `SPECS`, so one new row here loads the flag everywhere automatically.
-pub fn names() -> impl Iterator<Item = &'static str> {
-    SPECS.iter().map(|s| s.name)
+/// Total count of live boolean flags (`SPECS` + `RUNTIME_SPECS`).
+pub fn live_count() -> usize {
+    SPECS.len() + RUNTIME_SPECS.len()
 }
 
-/// The exact live-editor field name, if `name` is one of `SPECS`.
+/// Live-editor field name for unified live flag index `index`.
+pub fn live_name(index: usize) -> Option<&'static str> {
+    if let Some(s) = SPECS.get(index) {
+        Some(s.name)
+    } else {
+        RUNTIME_SPECS.get(index.checked_sub(SPECS.len())?).map(|s| s.name)
+    }
+}
+
+/// Runtime flag spec for unified live flag index `index` (when not in `SPECS`).
+pub fn runtime_spec_at(index: usize) -> Option<&'static RuntimeFlagSpec> {
+    RUNTIME_SPECS.get(index.checked_sub(SPECS.len())?)
+}
+
+/// The live flags' field names, in `SPECS` then `RUNTIME_SPECS` order. Every
+/// surface (the live step, the MCP scene, the editor pages, the CLI controller)
+/// derives its list from here, so one new row loads the flag everywhere automatically.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    SPECS
+        .iter()
+        .map(|s| s.name)
+        .chain(RUNTIME_SPECS.iter().map(|s| s.name))
+}
+
+/// The exact live-editor field index, if `name` is one of `SPECS` or `RUNTIME_SPECS`.
 pub fn field_index(name: &str) -> Option<usize> {
-    SPECS.iter().position(|s| s.name == name)
+    SPECS.iter().position(|s| s.name == name).or_else(|| {
+        RUNTIME_SPECS
+            .iter()
+            .position(|s| s.name == name)
+            .map(|i| SPECS.len() + i)
+    })
 }
 
 /// Whether `name` is a live flag's editor field.
@@ -723,13 +806,21 @@ fn normalize(s: &str) -> String {
 }
 
 /// The flag index for a live-editor field name or a CLI parameter base
-/// (`cloud_shadows`, `cloud-shadows`, `contact`, `contact-shadows`, ...).
+/// (`cloud_shadows`, `cloud-shadows`, `contact`, `contact-shadows`, `npc_realism`, ...).
 pub fn index_of(name: &str) -> Option<usize> {
     let n = normalize(name);
     if n.is_empty() {
         return None;
     }
-    SPECS.iter().position(|s| normalize(s.name) == n || s.cli == n)
+    SPECS
+        .iter()
+        .position(|s| normalize(s.name) == n || s.cli == n)
+        .or_else(|| {
+            RUNTIME_SPECS
+                .iter()
+                .position(|s| normalize(s.name) == n || s.cli == n)
+                .map(|i| SPECS.len() + i)
+        })
 }
 
 /// An actual parameter form (`--fog`, `--no-fog`, `--contact-shadows`,
@@ -757,22 +848,30 @@ pub fn parse_parameter(arg: &str) -> Option<(usize, bool)> {
 pub fn matching(prefix: &str) -> Vec<usize> {
     let n = normalize(prefix);
     if n.is_empty() || n == "all" {
-        return (0..SPECS.len()).collect();
+        return (0..live_count()).collect();
     }
     SPECS
         .iter()
         .enumerate()
         .filter(|(_, s)| normalize(s.name).starts_with(&n) || s.cli.starts_with(&n))
         .map(|(i, _)| i)
+        .chain(
+            RUNTIME_SPECS
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| normalize(s.name).starts_with(&n) || s.cli.starts_with(&n))
+                .map(|(i, _)| SPECS.len() + i),
+        )
         .collect()
 }
 
 /// The distinct first words of the CLI parameter names, for the editor's
-/// prefix picker (`cloud`, `lamp`, `wet`, ...).
+/// prefix picker (`cloud`, `lamp`, `npc`, `wet`, ...).
 pub fn prefixes() -> Vec<&'static str> {
     let mut words: Vec<&'static str> = SPECS
         .iter()
         .filter_map(|s| s.cli.split('-').next())
+        .chain(RUNTIME_SPECS.iter().filter_map(|s| s.cli.split('-').next()))
         .collect();
     words.sort_unstable();
     words.dedup();
@@ -788,10 +887,17 @@ fn selected(prefix: &str) -> Result<Vec<usize>> {
     Ok(list)
 }
 
-/// Apply `action` to every flag matching `prefix`, returning the edited field names.
+/// Apply `action` to every `LookOptions` flag matching `prefix`, returning the edited field names.
 #[cfg(test)]
 pub fn apply_look(sky: &mut LookOptions, action: Action, prefix: &str) -> Result<Vec<&'static str>> {
-    let list = selected(prefix)?;
+    let list: Vec<usize> = selected(prefix)?
+        .into_iter()
+        .filter(|&i| i < SPECS.len())
+        .collect();
+    ensure!(
+        !list.is_empty(),
+        "no LookOptions flags match prefix {prefix:?}"
+    );
     Ok(list
         .into_iter()
         .map(|i| {
@@ -812,10 +918,10 @@ pub fn action_fields(
     let list = selected(prefix)?;
     Ok(list
         .into_iter()
-        .map(|i| {
-            let s = &SPECS[i];
-            let current = values.get(s.name).and_then(Value::as_bool).unwrap_or(false);
-            (s.name.to_owned(), action.apply(current))
+        .filter_map(|i| {
+            let name = live_name(i)?;
+            let current = values.get(name).and_then(Value::as_bool).unwrap_or(false);
+            Some((name.to_owned(), action.apply(current)))
         })
         .collect())
 }
@@ -929,14 +1035,18 @@ pub fn resolve_cli(raw: &[String], sky: &mut LookOptions) {
                 ControlKind::Prefix(p) => prefix = p,
                 ControlKind::Action(action) => {
                     for idx in matching(&prefix) {
-                        ops[idx].push(Op::Act(action));
+                        if idx < SPECS.len() {
+                            ops[idx].push(Op::Act(action));
+                        }
                     }
                 }
             }
             i += 1 + consumed;
             continue;
         }
-        if let Some((idx, target)) = parse_switch(token) {
+        if let Some((idx, target)) = parse_switch(token)
+            && idx < SPECS.len()
+        {
             ops[idx].push(Op::Set(target));
             // Mutual exclusion in quality::Switches: the last of the two wins.
             if target {
@@ -1010,6 +1120,21 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
+    fn water_foam_lace_reports_default_disable_and_inactive_water_separately() {
+        use eo_render::water::{FEAT_ALL, FEAT_BUBBLES, FEAT_FOAM_LACE};
+        let running = water_foam_lace(FEAT_ALL, true);
+        assert_eq!(running["default"], true);
+        assert_eq!(running["requested"], true);
+        assert_eq!(running["active"], true);
+        let disabled = water_foam_lace((FEAT_ALL | FEAT_BUBBLES) & !FEAT_FOAM_LACE, true);
+        assert_eq!(disabled["requested"], false);
+        assert_eq!(disabled["active"], false);
+        let dry = water_foam_lace(FEAT_ALL, false);
+        assert_eq!(dry["requested"], true);
+        assert_eq!(dry["active"], false);
+    }
+
+    #[test]
     fn surveyed_parking_requires_a_bound_scan_of_the_right_family() {
         use serde_json::json;
         let mut s = json!({
@@ -1059,7 +1184,7 @@ mod tests {
     fn table_has_every_live_flag_once_and_actual_parameters_map_to_it() {
         let all: Vec<&str> = names().collect();
         assert!(all.len() >= 24, "only {} live flags generated", all.len());
-        assert_eq!(all.len(), SPECS.len());
+        assert_eq!(all.len(), live_count());
         for (i, spec) in SPECS.iter().enumerate() {
             assert_eq!(spec.name, all[i]);
             assert_eq!(field_index(spec.name), Some(i));
@@ -1068,6 +1193,16 @@ mod tests {
             assert!(parse_switch(&format!("--{}", spec.cli)) == Some((i, true)), "{}", spec.cli);
             assert!(parse_switch(&format!("--no-{}", spec.cli)) == Some((i, false)), "{}", spec.cli);
             assert!(parse_switch(&format!("--{}", spec.name)) == Some((i, true)), "{}", spec.name);
+            assert!(parse_parameter(&format!("--no-{}", spec.cli)) == Some((i, true)), "{}", spec.cli);
+        }
+        for (j, spec) in RUNTIME_SPECS.iter().enumerate() {
+            let i = SPECS.len() + j;
+            assert_eq!(spec.name, all[i]);
+            assert_eq!(live_name(i), Some(spec.name));
+            assert_eq!(field_index(spec.name), Some(i));
+            assert!(is_live(spec.name));
+            assert!(parse_switch(&format!("--{}", spec.cli)) == Some((i, true)), "{}", spec.cli);
+            assert!(parse_switch(&format!("--no-{}", spec.cli)) == Some((i, false)), "{}", spec.cli);
             assert!(parse_parameter(&format!("--no-{}", spec.cli)) == Some((i, true)), "{}", spec.cli);
         }
         assert_eq!(parse_switch("--not-a-live-flag"), None);
@@ -1079,8 +1214,8 @@ mod tests {
 
     #[test]
     fn prefix_matching_selects_groups_and_all_forms_work() {
-        let names = |p: &str| matching(p).into_iter().map(|i| SPECS[i].name).collect::<Vec<_>>();
-        assert_eq!(names("").len(), super::SPECS.len());
+        let names = |p: &str| matching(p).into_iter().filter_map(live_name).collect::<Vec<_>>();
+        assert_eq!(names("").len(), super::live_count());
         assert_eq!(names("all"), super::names().collect::<Vec<_>>());
         assert_eq!(names("*"), super::names().collect::<Vec<_>>());
         assert!(names("cloud").contains(&"clouds") && names("cloud").contains(&"cloud_shadows"));
@@ -1088,6 +1223,9 @@ mod tests {
         assert_eq!(names("cloud_shadows"), ["cloud_shadows"]);
         assert!(names("lamp").contains(&"lamp_streaks") && names("lamp").contains(&"lamp_bounce"));
         assert!(names("wet").contains(&"wet") && names("wet").contains(&"wet_surfaces"));
+        assert_eq!(names("npc"), ["npc_realism"]);
+        assert_eq!(names("npc-realism"), ["npc_realism"]);
+        assert!(prefixes().contains(&"npc"));
         assert_eq!(names("--no-room"), Vec::<&str>::new());
         assert_eq!(names("room"), ["room_depth"]);
     }

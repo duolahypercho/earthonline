@@ -8,6 +8,8 @@ mod contact;
 mod handover;
 mod hands;
 
+pub(super) use contact::{SoleMarks, model_marks, skin_marks};
+
 use super::{BipPose, JOINT_PARENT, LIVE_POSE_JOINTS, sample_baked_frame};
 use crate::{
     AgentVertex, CLIP_PHONE, CLIP_WALK, M_ROLE_BODY_SKIN, M_ROLE_CLOTH, library::Library,

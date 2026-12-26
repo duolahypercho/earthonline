@@ -10,12 +10,15 @@
 //! Distant NPCs (>22 m) remain on the zero-CPU-cost baked joint table.
 
 pub(crate) mod actor_retarget;
+mod interaction;
+pub use interaction::{ChairStops, InteractionDiagnostics};
+pub(crate) use interaction::{hip_clearance, world_point};
 mod carry;
 pub mod struck; // (`--struck-joints`) a person whom a car knocked down, from the physics' parts
 
 use crate::human_dna::CitizenDna;
 use crate::library::Library;
-use crate::morphs::{FacialController, FacialInput, FacialOutput};
+use crate::morphs::{FacialController, FacialInput, FacialOutput, SpeechVisemeInput};
 use crate::rocketbox::JOINTS;
 use crate::{
     CLASS_PERSON, GpuAgent, HERO_AGE_SHIFT, HERO_CLOTH_KIND_SHIFT, HERO_EYE_COLOR_SHIFT,
@@ -86,7 +89,7 @@ pub const J_R_FOOT: usize = 53;
 pub const J_R_TOE: usize = 54;
 
 /// Static parent table for the 55 Bip01 joints (matches `rocketbox::JOINTS`, parents always < child).
-const JOINT_PARENT: [Option<usize>; LIVE_POSE_JOINTS] = [
+pub const JOINT_PARENT: [Option<usize>; LIVE_POSE_JOINTS] = [
     None,     // 0 Pelvis
     Some(0),  // 1 Spine
     Some(1),  // 2 Spine1
@@ -175,6 +178,12 @@ impl BipPose {
         out
     }
 
+    /// Reconstruct a tread through the same weighted rows used by the final
+    /// skin and the walking contact diagnostics.
+    pub(crate) fn skin_tread(&self, bind: &[[f32; 3]], foot: usize, marks: [(Vec3, f32); 2]) -> [Vec3; 2] {
+        actor_retarget::skin_marks(self, bind, foot, marks)
+    }
+
     /// Recompute every child joint's position from `pos[0]` and `dq[0..55]` via exact FK.
     pub fn solve_fk(&mut self, bind: &[[f32; 3]]) {
         let n = LIVE_POSE_JOINTS.min(bind.len());
@@ -188,7 +197,14 @@ impl BipPose {
 
     /// Rotate joint `root` and every descendant by world-space delta rotation `delta` about `pos[root]`.
     pub fn rotate_subtree(&mut self, root: usize, delta: Quat) {
+        if !delta.is_finite() || delta.length_squared() < 1e-8 {
+            return;
+        }
+        let delta = delta.normalize();
         let pivot = self.pos[root];
+        if !pivot.is_finite() {
+            return;
+        }
         let mut in_sub = [false; LIVE_POSE_JOINTS];
         in_sub[root] = true;
         for k in root + 1..LIVE_POSE_JOINTS {
@@ -201,7 +217,10 @@ impl BipPose {
         for k in root..LIVE_POSE_JOINTS {
             if in_sub[k] {
                 self.pos[k] = pivot + delta * (self.pos[k] - pivot);
-                self.dq[k] = (delta * self.dq[k]).normalize();
+                let q = delta * self.dq[k];
+                if q.is_finite() && q.length_squared() > 1e-8 {
+                    self.dq[k] = q.normalize();
+                }
             }
         }
     }
@@ -449,11 +468,43 @@ pub fn sample_agent_base_pose(lib: &Library, a: &GpuAgent, bind: &[[f32; 3]]) ->
 
 // ------------------------------------------------------------------ Analytical 2-Bone IK & Procedural Poses
 
+/// Safe shortest-arc rotation between two directions, immune to zero/non-finite/antipodal inputs.
+#[inline]
+fn safe_arc(from: Vec3, to: Vec3) -> Quat {
+    if !from.is_finite() || !to.is_finite() {
+        return Quat::IDENTITY;
+    }
+    let fl = from.length_squared();
+    let tl = to.length_squared();
+    if fl < 1e-10 || tl < 1e-10 {
+        return Quat::IDENTITY;
+    }
+    let a = from / fl.sqrt();
+    let b = to / tl.sqrt();
+    let dot = a.dot(b).clamp(-1.0, 1.0);
+    if dot > 0.999999 {
+        return Quat::IDENTITY;
+    }
+    if dot < -0.999999 {
+        let ortho = if a.x.abs() < 0.85 { Vec3::X } else { Vec3::Y };
+        let axis = a.cross(ortho).normalize_or(Vec3::Z);
+        return Quat::from_axis_angle(axis, std::f32::consts::PI);
+    }
+    let q = Quat::from_rotation_arc(a, b);
+    if q.is_finite() && q.length_squared() > 1e-8 { q.normalize() } else { Quat::IDENTITY }
+}
+
 /// 2-bone analytical IK solver (used for both legs on SF hills and arms for props/steering wheel).
 pub(crate) fn solve_two_bone_ik(pose: &mut BipPose, root: usize, mid: usize, end: usize, target: Vec3, pole_hint: Vec3) {
+    if !target.is_finite() || !pole_hint.is_finite() {
+        return;
+    }
     let p_r = pose.pos[root];
     let p_m = pose.pos[mid];
     let p_e = pose.pos[end];
+    if !p_r.is_finite() || !p_m.is_finite() || !p_e.is_finite() {
+        return;
+    }
     let l1 = (p_m - p_r).length();
     let l2 = (p_e - p_m).length();
     if l1 < 1e-4 || l2 < 1e-4 {
@@ -479,13 +530,13 @@ pub(crate) fn solve_two_bone_ik(pose: &mut BipPose, root: usize, mid: usize, end
     // Rotate root subtree so root->mid aligns with mid_want.
     let cur_u = (pose.pos[mid] - p_r).normalize_or(dn);
     let want_u = (mid_want - p_r).normalize_or(dn);
-    let q_root = Quat::from_rotation_arc(cur_u, want_u);
+    let q_root = safe_arc(cur_u, want_u);
     pose.rotate_subtree(root, q_root);
 
     // Rotate mid subtree so mid->end aligns with end_want.
     let cur_l = (pose.pos[end] - pose.pos[mid]).normalize_or(dn);
     let want_l = (end_want - pose.pos[mid]).normalize_or(dn);
-    let q_mid = Quat::from_rotation_arc(cur_l, want_l);
+    let q_mid = safe_arc(cur_l, want_l);
     pose.rotate_subtree(mid, q_mid);
 }
 
@@ -567,7 +618,11 @@ pub(crate) fn orient_hand_frame(pose: &mut BipPose, right: bool, want_fdir: Vec3
         let (cu, _cl, cv) = hand_local_basis(p, right);
         let cw = cu.cross(cv).normalize_or(Vec3::Y);
         let m_cur = Mat3::from_cols(cu, cv, cw);
-        let q = Quat::from_mat3(&(m_tgt * m_cur.transpose())).normalize();
+        let q = Quat::from_mat3(&(m_tgt * m_cur.transpose()));
+        if !q.is_finite() || q.length_squared() < 1e-8 {
+            return Quat::IDENTITY;
+        }
+        let q = q.normalize();
         if q.w < 0.0 { -q } else { q }
     };
 
@@ -593,7 +648,7 @@ pub(crate) fn orient_hand_frame(pose: &mut BipPose, right: bool, want_fdir: Vec3
 /// Reset the 15 finger joints of left (`right=false`) or right (`right=true`) hand cleanly to
 /// their bind-relative open hand pose under `pose.dq[hand]` (wiping out Rocketbox clip finger
 /// splay/twist/hyper-extension).
-fn reset_fingers_to_bind(pose: &mut BipPose, bind: Option<&[[f32; 3]]>, right: bool) {
+pub(crate) fn reset_fingers_to_bind(pose: &mut BipPose, bind: Option<&[[f32; 3]]>, right: bool) {
     let base_idx = if right { J_R_FINGER0 } else { J_L_FINGER0 };
     let hand = if right { J_R_HAND } else { J_L_HAND };
     if let Some(b) = bind {
@@ -764,7 +819,7 @@ pub fn normalize_relaxed_hand(pose: &mut BipPose, bind: &[[f32; 3]], right: bool
 /// Reset the 15 finger joints cleanly to their bind-relative open hand pose under `pose.dq[hand]`
 /// (eliminating additive over-curl or twist from underlying idle clips), then apply natural
 /// anatomical curl inward toward the palm plus dedicated inward thumb opposition.
-fn apply_grip_fingers(pose: &mut BipPose, bind: Option<&[[f32; 3]]>, right: bool, amount: f32, cylindrical: bool) {
+pub(crate) fn apply_grip_fingers(pose: &mut BipPose, bind: Option<&[[f32; 3]]>, right: bool, amount: f32, cylindrical: bool) {
     let base_idx = if right { J_R_FINGER0 } else { J_L_FINGER0 };
     let sign = if right { 1.0f32 } else { -1.0f32 };
     reset_fingers_to_bind(pose, bind, right);
@@ -1019,6 +1074,8 @@ struct LiveSlotState {
     prev_yaw: f32,
     hair_inertia: Vec3,
     last_time: f64,
+    live_motion: Option<Box<crate::npc_live_motion::LiveMotionState>>,
+    interaction: Option<Box<interaction::InteractionState>>,
 }
 
 /// Request for evaluating one near-field person (Player or NPC — identical pipeline!) inside `LivePosePool`.
@@ -1066,6 +1123,10 @@ pub struct EvaluatedHero {
     pub left_hand: HandSocketWorld,
     pub right_hand: HandSocketWorld,
     pub(crate) carry_origin: Option<crate::props::GripContact>,
+    pub(crate) bag_hook: Option<(Vec3, Quat)>,
+    /// An owned handset may still be inside the pocket on the draw.
+    pub(crate) phone_in_pocket: bool,
+    pub(crate) placed_cup: Option<Vec3>,
     pub pelvis_world: Vec3,
     pub dna: Option<CitizenDna>,
 }
@@ -1077,10 +1138,36 @@ impl EvaluatedHero {
     }
 }
 
+/// (`--npc-live-motion` / `--npc-voice`) Per-citizen live audio viseme, conversational
+/// gesture/listener cues, and physiological overrides flowing from `eo-app` / `eo-audio`
+/// through `Feeder` -> `LivePosePool` -> `HeroFrameOutput` -> `eo-render`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LiveCitizenSpeechCue {
+    /// Audio-synchronized (or text-timeline) 15-viseme + prosody frame.
+    pub speech_viseme: Option<SpeechVisemeInput>,
+    /// Active listener engagement `[0, 1]` (head-nods, micro-torso lean, eye contact).
+    pub listening_engagement: f32,
+    /// Explicit active-listener nod pulse `[0, 1]`.
+    pub listening_nod: f32,
+    /// Optional world-space conversation partner position `[x, y, z]`.
+    pub conversation_partner_world: Option<[f32; 3]>,
+    /// Optional per-citizen rain wetness override `[0, 1]` (`None` = use `FeedContext::rain_wetness`).
+    pub rain_wetness_override: Option<f32>,
+    /// Optional per-citizen exertion / sweat sheen drive `[0, 1]`.
+    pub sweat_exertion: f32,
+}
+
 /// 64-slot near-field dynamic pose & facial animation pool.
 #[derive(Default)]
 pub struct LivePosePool {
     states: HashMap<u64, LiveSlotState>,
+    pub(crate) interactions: Vec<InteractionDiagnostics>,
+    pub(crate) chair_stops: ChairStops,
+    // One measurement per visible rig. A library swap invalidates its mesh IDs.
+    tread_source: usize,
+    treads: HashMap<u32, Option<[actor_retarget::SoleMarks; 2]>>,
+    live_cues: HashMap<u64, LiveCitizenSpeechCue>,
+    action_cues: HashMap<u64, crate::npc_live_motion::ActionChoreography>,
     portrait_interrupted: bool,
     pub max_slots: usize,
     /// (`--struck-joints`) The agents that get a slot before anyone nearer: only a live pose shows
@@ -1089,13 +1176,61 @@ pub struct LivePosePool {
 }
 
 impl LivePosePool {
+    /// Contact measurements from this pool's most recent live evaluation.
+    pub fn interaction_diagnostics(&self) -> &[InteractionDiagnostics] {
+        &self.interactions
+    }
+
     pub fn new(max_slots: usize) -> Self {
         Self {
             states: HashMap::new(),
+            interactions: Vec::new(),
+            chair_stops: ChairStops::default(),
+            tread_source: 0,
+            treads: HashMap::new(),
+            live_cues: HashMap::new(),
+            action_cues: HashMap::new(),
             portrait_interrupted: false,
             max_slots: max_slots.clamp(1, HERO_MAX_SLOTS),
             first: Vec::new(),
         }
+    }
+
+    /// (`--npc-live-motion` / `--npc-voice`) Replace per-citizen live speech/physiological cues
+    /// keyed by `citizen_key` or `citizen_id`. Ignored when `npc_live_motion::enabled()` is false.
+    pub fn set_live_cues(&mut self, cues: HashMap<u64, LiveCitizenSpeechCue>) {
+        self.live_cues = cues;
+    }
+
+    /// (`--npc-live-motion` / `--npc-voice`) Update a single citizen's audio-synchronized viseme frame.
+    pub fn set_speech_viseme(&mut self, citizen_key: u64, viseme: SpeechVisemeInput) {
+        self.live_cues.entry(citizen_key).or_default().speech_viseme = Some(viseme);
+    }
+
+    /// Clear all per-citizen live speech/physiological cues.
+    pub fn clear_live_cues(&mut self) {
+        self.live_cues.clear();
+    }
+
+    /// (`--npc-live-motion`) Replace per-citizen physical action choreographies keyed by
+    /// `citizen_key` or `citizen_id`. Strictly ignored when `npc_live_motion::enabled()` is false.
+    pub fn set_action_choreographies(&mut self, actions: HashMap<u64, crate::npc_live_motion::ActionChoreography>) {
+        self.action_cues = actions;
+    }
+
+    /// (`--npc-live-motion`) Update a single citizen's active physical action choreography.
+    /// Strictly ignored when `npc_live_motion::enabled()` is false.
+    pub fn set_action_choreography(&mut self, citizen_key: u64, action: crate::npc_live_motion::ActionChoreography) {
+        if action.is_active() {
+            self.action_cues.insert(citizen_key, action);
+        } else {
+            self.action_cues.remove(&citizen_key);
+        }
+    }
+
+    /// Clear all per-citizen physical action choreographies.
+    pub fn clear_action_choreographies(&mut self) {
+        self.action_cues.clear();
     }
 
     pub(crate) fn interrupt_portrait(&mut self) {
@@ -1107,6 +1242,14 @@ impl LivePosePool {
         if self.states.len() > HERO_MAX_SLOTS * 4 {
             self.states.retain(|_, s| now - s.last_time < 4.0);
         }
+    }
+
+    /// (`--npc-live-motion`) Return the last biomechanical pose telemetry recorded for `citizen_key`, if any.
+    pub fn last_live_motion_telemetry(&self, citizen_key: u64) -> Option<crate::npc_live_motion::NpcPoseTelemetry> {
+        self.states
+            .get(&citizen_key)
+            .and_then(|s| s.live_motion.as_deref())
+            .map(|lm| lm.last_telemetry())
     }
 
     /// Evaluate up to `self.max_slots` nearest hero requests, filling `HeroFrameOutput`
@@ -1150,6 +1293,21 @@ impl LivePosePool {
             && let Some(i) = order.iter().position(|&i| requests[i].agent.model == model)
         {
             order[..=i].rotate_right(1);
+        }
+        self.interactions.clear();
+        let source = lib.vertices.as_ptr() as usize;
+        if source != self.tread_source {
+            self.treads.clear();
+            self.tread_source = source;
+        }
+        if crate::npc_live_motion::enabled() && requests.iter().any(|r| r.rich.is_some_and(|n| n.interaction.is_some())) {
+            // Keep the pool's reserved slots before promoting nearby contacts.
+            order.sort_by_key(|&i| {
+                let r = &requests[i];
+                let reserved = self.first.contains(&r.agent_index)
+                    || lib.meta.metahuman_actor.as_ref().is_some_and(|c| c.models.contains(&r.agent.model));
+                !reserved && !r.rich.is_some_and(|n| n.interaction.is_some())
+            });
         }
         let cap = self.max_slots.min(HERO_MAX_SLOTS);
         let first_excluded = order.get(cap).map(|&i| requests[i].dist_to_cam);
@@ -1197,14 +1355,28 @@ impl LivePosePool {
                 req.agent.flags & crate::AGENT_PLAYER == 0
                     && crate::props::prop_slot(kind).is_some_and(|i| lib.meta.carry_grip[i])
             });
+            let live_motion_on = crate::npc_live_motion::enabled() && req.pose_override.is_none();
             let portrait = portrait_model == Some(req.agent.model);
             let mut baked = None;
+            let interaction = if live_motion_on && walker && req.agent.flags & crate::AGENT_PLAYER == 0 {
+                req.rich.and_then(|r| r.interaction)
+            } else {
+                None
+            };
             let mut pose = if let Some(ov) = req.pose_override {
                 ov.clone()
             } else if is_seated {
                 build_seated_driver_pose(bind, req.seated_steer_rad, wheel_local)
             } else {
-                let mut base = sample_agent_base_pose(lib, req.agent, bind).unwrap_or_else(|| BipPose::bind(bind));
+                let mut base = if let Some(rich) = req.rich.filter(|_| interaction.is_some())
+                    && (mesh.pad[1] < LIVE_POSE_JOINTS as u32 || lib.bones.is_empty())
+                {
+                    crate::npc_live_motion::synthesize_locomotion_base_pose(
+                        bind, req.agent.speed, req.agent.anim, 0., rich.behavior.reaction, rich, time as f32,
+                    )
+                } else {
+                    sample_agent_base_pose(lib, req.agent, bind).unwrap_or_else(|| BipPose::bind(bind))
+                };
                 if carry.is_some() {
                     baked = Some(carry::Arm::read(&base));
                 }
@@ -1228,7 +1400,13 @@ impl LivePosePool {
                                 [base.pos[J_L_TOE], base.pos[J_R_TOE]] = toes;
                             }
                         }
-                        apply_prop_upper_body_layer_with_bind(&mut base, Some(bind), held, req.agent.speed);
+                        // When `--npc-live-motion` is enabled, `step_npc_pose` owns staged umbrella deploy
+                        // and outward-cleared pendulum carry for grocery bags & briefcases.
+                        let lm_owns_prop = live_motion_on
+                            && matches!(held, HeldPropKind::Umbrella | HeldPropKind::GroceryBag | HeldPropKind::Briefcase);
+                        if !lm_owns_prop {
+                            apply_prop_upper_body_layer_with_bind(&mut base, Some(bind), held, req.agent.speed);
+                        }
                     }
                     // Normalize every free hand (both hands when `HeldPropKind::None`, or the free hand
                     // opposite a single-handed prop) so Rocketbox clips never splay fingers like claws
@@ -1250,8 +1428,9 @@ impl LivePosePool {
                         }
                     }
                     // Foot-locking 2-bone IK on SF slopes & curbs (skip inside flat interiors with explicit interior_y).
+                    // When `--npc-live-motion` is enabled, `npc_live_motion::step_npc_pose` owns world-space foot-locking.
                     let flat_interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
-                    if rest.is_none() && !flat_interior {
+                    if rest.is_none() && !flat_interior && !live_motion_on {
                         apply_foot_slope_ik(&mut base, bind, world_pos, world_rot, scale, &ground_fn);
                     }
                 }
@@ -1273,6 +1452,7 @@ impl LivePosePool {
                 || portrait && !(0.0..4.0).contains(&(time - s.last_time))) {
                 self.states.remove(&req.citizen_key);
             }
+            let is_new_slot = !self.states.contains_key(&req.citizen_key);
             let slot_state = self.states.entry(req.citizen_key).or_insert_with(|| LiveSlotState {
                 fitted: rest.is_some(),
                 carry: None,
@@ -1289,6 +1469,8 @@ impl LivePosePool {
                 prev_yaw: yaw,
                 hair_inertia: Vec3::ZERO,
                 last_time: time,
+                live_motion: None,
+                interaction: None,
             });
             let elapsed = time - slot_state.last_time;
             if portrait {
@@ -1305,7 +1487,130 @@ impl LivePosePool {
                 }
             }
             let dt = elapsed.clamp(1e-4, 0.1) as f32;
-            if req.pose_override.is_none() {
+            let live_cue = if live_motion_on && !self.live_cues.is_empty() {
+                self.live_cues.get(&req.citizen_key).copied().or_else(|| {
+                    req.rich
+                        .filter(|r| r.citizen_id != eo_sim::output::ID_NONE)
+                        .and_then(|r| self.live_cues.get(&u64::from(r.citizen_id)).copied())
+                })
+            } else {
+                None
+            };
+            let action_cue = if live_motion_on {
+                let explicit = if !self.action_cues.is_empty() {
+                    self.action_cues
+                        .get(&req.citizen_key)
+                        .copied()
+                        .or_else(|| {
+                            req.rich
+                                .filter(|r| r.citizen_id != eo_sim::output::ID_NONE)
+                                .and_then(|r| self.action_cues.get(&u64::from(r.citizen_id)).copied())
+                        })
+                        .filter(|a| a.is_active())
+                } else {
+                    None
+                };
+                explicit.unwrap_or_else(|| {
+                    req.rich.map_or(crate::npc_live_motion::ActionChoreography::None, |r| {
+                        action_choreography_from_behavior(&r.behavior, world_rot, time)
+                    })
+                })
+            } else {
+                crate::npc_live_motion::ActionChoreography::None
+            };
+            let mut live_telemetry: Option<crate::npc_live_motion::NpcPoseTelemetry> = None;
+            let mut action_facial = crate::npc_live_motion::ActionFacialDrives::default();
+            if !walker || !live_motion_on || !(0.0..=0.5).contains(&elapsed) {
+                slot_state.interaction = None;
+            }
+            if live_motion_on {
+                let lm_dt = if is_new_slot { 1.0 / 60.0 } else { dt };
+                let mut matched_stance = None;
+                let mut resident_soles = None;
+                if interaction.is_some() || slot_state.interaction.is_some() {
+                    let state = slot_state.interaction.get_or_insert_with(Default::default);
+                    state.update(req, interaction, &pose, lm_dt);
+                    state.constrain_chair(&self.chair_stops);
+                    if interaction.is_none() && !state.active() {
+                        slot_state.interaction = None;
+                    } else {
+                        matched_stance = state.locomotion(req, lib, &mut pose, bind, time, lm_dt, &ground_fn);
+                        if rest.is_none() {
+                            state.treads = *self.treads.entry(req.agent.model).or_insert_with(|| {
+                                actor_retarget::model_marks(lib, mesh, bind)
+                            });
+                            resident_soles = state.walking_soles(bind);
+                        }
+                    }
+                }
+                let flat_interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
+                let lm_state = slot_state
+                    .live_motion
+                    .get_or_insert_with(|| Box::new(crate::npc_live_motion::LiveMotionState::new(req.citizen_key)));
+                lm_state.matched_stance = matched_stance;
+                lm_state.resident_soles = resident_soles;
+                let sv_opt = live_cue.and_then(|c| c.speech_viseme);
+                let beh_opt = req.rich.map(|r| r.behavior);
+                let beh_partner = beh_opt.and_then(|b| {
+                    b.conversation_partner_pos
+                        .iter()
+                        .all(|v| v.is_finite())
+                        .then(|| {
+                            Vec3::new(
+                                b.conversation_partner_pos[0] as f32,
+                                b.conversation_partner_pos[1] as f32,
+                                b.conversation_partner_pos[2] as f32,
+                            )
+                        })
+                });
+                let beh_listen_nod = beh_opt.map_or(0.0, |b| b.listening_nod.clamp(0.0, 1.0));
+                let beh_listen_eng = beh_opt.map_or(0.0, |b| {
+                    if b.listening_nod > 0.02 || (!b.is_speaking && beh_partner.is_some()) {
+                        0.88
+                    } else {
+                        0.0
+                    }
+                });
+                let lm_inp = crate::npc_live_motion::LiveMotionInput {
+                    citizen_key: req.citizen_key,
+                    world_pos,
+                    world_rot,
+                    scale,
+                    speed: req.agent.speed,
+                    gait_phase: req.agent.anim,
+                    time,
+                    dt: lm_dt,
+                    region_origin: req.region_origin,
+                    state_key,
+                    rich: req.rich,
+                    is_seated,
+                    in_car_transfer: car_transfer.is_some(),
+                    flat_interior,
+                    speaking_emphasis: sv_opt
+                        .filter(|s| s.is_speaking)
+                        .map_or(0.0, |s| s.stress_beat)
+                        .max(beh_opt.map_or(0.0, |b| b.speaking_emphasis.clamp(0.0, 1.0))),
+                    speaking_energy: sv_opt
+                        .filter(|s| s.is_speaking)
+                        .map_or(0.0, |s| s.vocal_energy)
+                        .max(beh_opt.map_or(0.0, |b| if b.is_speaking { 0.72 } else { 0.0 })),
+                    listening_engagement: live_cue.map_or(0.0, |c| c.listening_engagement).max(beh_listen_eng),
+                    listening_nod: live_cue.map_or(0.0, |c| c.listening_nod).max(beh_listen_nod),
+                    conversation_partner_world: live_cue
+                        .and_then(|c| c.conversation_partner_world)
+                        .map(Vec3::from_array)
+                        .or(beh_partner),
+                    personality_sociability: interaction.map(|i| i.sociability).filter(|v| v.is_finite())
+                        .or_else(|| Some(derive_personality_sociability(req.citizen_key, req.rich))),
+                    action: action_cue,
+                };
+                let (live_pose, tel) = crate::npc_live_motion::step_npc_pose(lm_state, &pose, bind, &lm_inp, &ground_fn);
+                pose = live_pose;
+                live_telemetry = Some(tel);
+                action_facial = lm_state.last_action_facial_drives();
+                slot_state.blend_elapsed = slot_state.blend_duration;
+                slot_state.last_state_key = state_key;
+            } else if req.pose_override.is_none() {
                 if slot_state.last_state_key != state_key {
                     slot_state.blend_from = slot_state.last_pose.clone();
                     slot_state.blend_elapsed = 0.0;
@@ -1342,19 +1647,32 @@ impl LivePosePool {
                 }
             }
 
+            if let Some(state) = &mut slot_state.interaction {
+                state.pose_body(req, &mut pose, bind, rest, &ground_fn);
+            }
+
             // 3. Head + Neck look-at IK toward attention target, plus residual eye target.
             let mut look_local_for_eyes: Option<Vec3> = None;
             let mut want_head_yaw = 0.0f32;
             let mut want_head_pitch = 0.0f32;
             if let Some(rich) = req.rich {
-                if rich.look_at_weight > 0.02 && rich.look_at[0].is_finite() && rich.look_at[2].is_finite() {
-                    let tx = req.region_origin[0] as f32 + rich.look_at[0];
-                    let tz = req.region_origin[1] as f32 + rich.look_at[2];
-                    let ty = if rich.look_at[1].is_finite() {
+                let (raw_tgt, raw_w) = if live_motion_on
+                    && rich.behavior.alert_weight > 0.02
+                    && rich.behavior.alert_target[0].is_finite()
+                    && rich.behavior.alert_target[2].is_finite()
+                {
+                    (rich.behavior.alert_target, rich.behavior.alert_weight)
+                } else {
+                    (rich.look_at, rich.look_at_weight)
+                };
+                if raw_w > 0.02 && raw_tgt[0].is_finite() && raw_tgt[2].is_finite() {
+                    let tx = req.region_origin[0] as f32 + raw_tgt[0];
+                    let tz = req.region_origin[1] as f32 + raw_tgt[2];
+                    let ty = if raw_tgt[1].is_finite() {
                         if rich.interior_y.is_finite() {
-                            rich.look_at[1]
+                            raw_tgt[1]
                         } else {
-                            world_pos.y + rich.look_at[1]
+                            world_pos.y + raw_tgt[1]
                         }
                     } else {
                         world_pos.y + 1.62 * scale
@@ -1372,44 +1690,46 @@ impl LivePosePool {
                         let rel_horiz = to_tgt_baked_head.x.hypot(to_tgt_baked_head.z).max(0.05);
                         let rel_yaw = to_tgt_baked_head.x.atan2(to_tgt_baked_head.z);
                         let rel_pitch = to_tgt_baked_head.y.atan2(rel_horiz);
-                        let w = rich.look_at_weight.clamp(0.0, 1.0);
+                        let w = raw_w.clamp(0.0, 1.0);
                         want_head_yaw = (rel_yaw * 0.86 * w).clamp(-0.95, 0.95);
                         want_head_pitch = (rel_pitch * 0.70 * w).clamp(-0.40, 0.35);
                         look_local_for_eyes = Some(to_tgt_body);
                     }
                 }
             }
-            // Snap head turn on first frame (still captures & freshly promoted heroes) so eyes
-            // never over-rotate to compensate for a lagged head_yaw == 0.0!
-            let head_alpha = if slot_state.head_initialized {
-                1.0 - (-dt / 0.11).exp()
-            } else {
-                slot_state.head_initialized = true;
-                1.0
-            };
-            slot_state.head_yaw += (want_head_yaw - slot_state.head_yaw) * head_alpha;
-            slot_state.head_pitch += (want_head_pitch - slot_state.head_pitch) * head_alpha;
-            if slot_state.head_yaw.abs() > 1e-4 || slot_state.head_pitch.abs() > 1e-4 {
-                // Coupled cervical mechanics: turning the head induces subtle contralateral
-                // sternocleidomastoid (SCM) axial counter-roll (~7% of yaw) in the neck.
-                let scm_roll = -slot_state.head_yaw * 0.065;
-                let q_neck = Quat::from_rotation_y(slot_state.head_yaw * 0.35)
-                    * Quat::from_rotation_x(-slot_state.head_pitch * 0.35)
-                    * Quat::from_rotation_z(scm_roll);
-                let q_head = Quat::from_rotation_y(slot_state.head_yaw * 0.65)
-                    * Quat::from_rotation_x(-slot_state.head_pitch * 0.65)
-                    * Quat::from_rotation_z(-scm_roll * 0.55);
-                pose.rotate_subtree(J_NECK, q_neck);
-                pose.rotate_subtree(J_HEAD, q_head);
-            }
-            // Subtle organic thoracic/clavicle breathing lift (~0.26 Hz) when standing/idle.
-            if !is_seated && car_transfer.is_none() && req.agent.speed < 0.35 {
-                let phase = (time * (0.25 + ((req.citizen_key % 7) as f64) * 0.012) * std::f64::consts::TAU
-                    + (req.citizen_key as f64 * 0.73)) as f32;
-                let breath = 0.5 + 0.5 * phase.sin();
-                let lift = breath * 0.0085;
-                pose.rotate_subtree(J_L_CLAV, Quat::from_rotation_z(lift));
-                pose.rotate_subtree(J_R_CLAV, Quat::from_rotation_z(-lift));
+            if !live_motion_on {
+                // Snap head turn on first frame (still captures & freshly promoted heroes) so eyes
+                // never over-rotate to compensate for a lagged head_yaw == 0.0!
+                let head_alpha = if slot_state.head_initialized {
+                    1.0 - (-dt / 0.11).exp()
+                } else {
+                    slot_state.head_initialized = true;
+                    1.0
+                };
+                slot_state.head_yaw += (want_head_yaw - slot_state.head_yaw) * head_alpha;
+                slot_state.head_pitch += (want_head_pitch - slot_state.head_pitch) * head_alpha;
+                if slot_state.head_yaw.abs() > 1e-4 || slot_state.head_pitch.abs() > 1e-4 {
+                    // Coupled cervical mechanics: turning the head induces subtle contralateral
+                    // sternocleidomastoid (SCM) axial counter-roll (~7% of yaw) in the neck.
+                    let scm_roll = -slot_state.head_yaw * 0.065;
+                    let q_neck = Quat::from_rotation_y(slot_state.head_yaw * 0.35)
+                        * Quat::from_rotation_x(-slot_state.head_pitch * 0.35)
+                        * Quat::from_rotation_z(scm_roll);
+                    let q_head = Quat::from_rotation_y(slot_state.head_yaw * 0.65)
+                        * Quat::from_rotation_x(-slot_state.head_pitch * 0.65)
+                        * Quat::from_rotation_z(-scm_roll * 0.55);
+                    pose.rotate_subtree(J_NECK, q_neck);
+                    pose.rotate_subtree(J_HEAD, q_head);
+                }
+                // Subtle organic thoracic/clavicle breathing lift (~0.26 Hz) when standing/idle.
+                if !is_seated && car_transfer.is_none() && req.agent.speed < 0.35 {
+                    let phase = (time * (0.25 + ((req.citizen_key % 7) as f64) * 0.012) * std::f64::consts::TAU
+                        + (req.citizen_key as f64 * 0.73)) as f32;
+                    let breath = 0.5 + 0.5 * phase.sin();
+                    let lift = breath * 0.0085;
+                    pose.rotate_subtree(J_L_CLAV, Quat::from_rotation_z(lift));
+                    pose.rotate_subtree(J_R_CLAV, Quat::from_rotation_z(-lift));
+                }
             }
             // Breathing moves the shoulders after the clip crossfade. Keep
             // this constraint out of the next frame's blend history.
@@ -1422,7 +1742,10 @@ impl LivePosePool {
             }
             // Keep the constrained arm out of clip history. The emitted item
             // follows the final wrist through a pickup or a live-slot change.
-            let carry_origin = if grip_enabled && walker
+            let carry_origin = if let Some(state) = slot_state.interaction.as_mut().filter(|s| s.controls_hand()) {
+                slot_state.carry = None;
+                state.pose_hands(req, &mut pose, bind, dt)
+            } else if grip_enabled && walker
                 && req.agent.flags & crate::AGENT_PLAYER == 0
                 && (carry.is_some() || occupied_prop(req.agent_index, req.rich, attached) == HeldPropKind::None)
             {
@@ -1481,6 +1804,7 @@ impl LivePosePool {
                         handoff,
                         transition_settled,
                         transition_candidate,
+                        object_frame: None,
                     }
                 })
             } else {
@@ -1508,6 +1832,16 @@ impl LivePosePool {
                     ..Default::default()
                 },
             };
+            if interaction.is_some() {
+                // Use the same fixation as the head after the seat and reach
+                // have moved the eyes, including a conversational partner.
+                facial_in.look_target_local = slot_state.live_motion.as_ref().and_then(|s| s.gaze_world)
+                    .map(|p| {
+                        let offset = world_rot.inverse() * (p - world_pos)
+                            - 0.5 * (pose.pos[J_LEYE] + pose.pos[J_REYE]) * scale;
+                        pose.dq[J_HEAD].inverse() * offset
+                    });
+            }
             // Ambient records may omit the citizen ID between social events.
             // Keep blink and eye jitter on the social record seed for the
             // same fitted walker without changing the target coordinates.
@@ -1521,6 +1855,70 @@ impl LivePosePool {
             }
             facial_in.head_yaw_rad = total_head_yaw;
             facial_in.walking_speed = req.agent.speed;
+            if let Some(tel) = live_telemetry {
+                let beh_sweat = req.rich.map_or(0.0, |r| r.behavior.sweat_exertion.clamp(0.0, 1.0));
+                let sweat_ex = live_cue.map_or(0.0, |c| c.sweat_exertion.clamp(0.0, 1.0)).max(beh_sweat);
+                facial_in.exertion = tel.exertion.max(sweat_ex);
+                facial_in.tension = tel.tension;
+                facial_in.startle = tel.startle_recoil;
+                facial_in.breath_inhale = tel.breath_inhale;
+                facial_in.flush_drive = facial_in.flush_drive.max(facial_in.exertion * 0.42);
+            }
+            if live_motion_on {
+                if action_facial.any_active() {
+                    facial_in.fear_terror = facial_in.fear_terror.max(action_facial.fear_terror);
+                    facial_in.shove_pain = facial_in.shove_pain.max(action_facial.shove_pain);
+                    facial_in.anger = facial_in.anger.max(action_facial.anger);
+                    facial_in.surprise = facial_in.surprise.max(action_facial.surprise);
+                    facial_in.stress = facial_in.stress.max(action_facial.fear_terror * 0.75);
+                    facial_in.arousal = facial_in
+                        .arousal
+                        .max(action_facial.fear_terror.max(action_facial.anger).max(action_facial.shove_pain));
+                }
+                if let Some(rich) = req.rich {
+                    let b = rich.behavior;
+                    let has_partner = b.conversation_partner_pos.iter().all(|v| v.is_finite());
+                    if b.is_speaking || has_partner || b.listening_nod > 0.02 {
+                        facial_in.in_conversation = true;
+                        facial_in.is_listening = !b.is_speaking;
+                        if facial_in.is_listening {
+                            facial_in.speaking = 0.0;
+                            facial_in.shouting = false;
+                        }
+                    }
+                }
+                if let Some(cue) = live_cue {
+                    if cue.listening_engagement > 0.05 && !req.rich.is_some_and(|r| r.behavior.is_speaking) {
+                        facial_in.is_listening = true;
+                        facial_in.in_conversation = true;
+                    }
+                    if cue.conversation_partner_world.is_some() {
+                        facial_in.in_conversation = true;
+                    }
+                    if let Some(mut sv) = cue.speech_viseme {
+                        if sv.is_speaking {
+                            facial_in.in_conversation = true;
+                            facial_in.is_listening = false;
+                            // Attenuate conversational viseme amplitude smoothly past 6..10 m so distant mouths stay crisp.
+                            if !facial_in.shouting {
+                                let t_dist = ((req.dist_to_cam - LIPS_FAR_M) / 4.0).clamp(0.0, 1.0);
+                                let atten = 1.0 - t_dist * t_dist * (3.0 - 2.0 * t_dist);
+                                for v in &mut sv.visemes[1..] {
+                                    *v *= atten;
+                                }
+                                sv.jaw_open *= atten;
+                                sv.lip_round *= atten;
+                                sv.vocal_energy *= atten;
+                                sv.stress_beat *= atten;
+                                if atten < 0.05 {
+                                    sv.is_speaking = false;
+                                }
+                            }
+                        }
+                        facial_in.speech_viseme = Some(sv);
+                    }
+                }
+            }
             // Conversation's lip motion only where it can be read (gone past 6 m from the eye): further
             // off, a parted mouth is a few dark pixels, a hole in the face (round 3's blind pass, Geary
             // Street at 5-8 m). A shout still shows.
@@ -1531,12 +1929,26 @@ impl LivePosePool {
             let facial = slot_state.facial.step(&facial_in);
 
             // Apply binocular eye bone rotations + subtle jaw pitch in exact post-IK head-local axes.
+            // When `--npc-live-motion` is active, `step_npc_pose` already posed macro eye anticipation on
+            // `J_LEYE`/`J_REYE`; apply only the subtle micro-saccade / cognitive gaze-aversion offset so
+            // eyeballs never double-rotate while still showing living conversational eye behavior!
             let q_head_post = pose.dq[J_HEAD];
             let q_head_inv = q_head_post.inverse();
-            let q_le_local = Quat::from_rotation_y(facial.eye_left_yaw_pitch[0]) * Quat::from_rotation_x(-facial.eye_left_yaw_pitch[1]);
-            let q_re_local = Quat::from_rotation_y(facial.eye_right_yaw_pitch[0]) * Quat::from_rotation_x(-facial.eye_right_yaw_pitch[1]);
-            pose.rotate_subtree(J_LEYE, (q_head_post * q_le_local * q_head_inv).normalize());
-            pose.rotate_subtree(J_REYE, (q_head_post * q_re_local * q_head_inv).normalize());
+            if !live_motion_on {
+                let q_le_local = Quat::from_rotation_y(facial.eye_left_yaw_pitch[0]) * Quat::from_rotation_x(-facial.eye_left_yaw_pitch[1]);
+                let q_re_local = Quat::from_rotation_y(facial.eye_right_yaw_pitch[0]) * Quat::from_rotation_x(-facial.eye_right_yaw_pitch[1]);
+                pose.rotate_subtree(J_LEYE, (q_head_post * q_le_local * q_head_inv).normalize());
+                pose.rotate_subtree(J_REYE, (q_head_post * q_re_local * q_head_inv).normalize());
+            } else {
+                let off_y = facial.gaze_offset_yaw_pitch[0].clamp(-0.175, 0.175);
+                let off_p = facial.gaze_offset_yaw_pitch[1].clamp(-0.14, 0.13);
+                if off_y.abs() > 1e-4 || off_p.abs() > 1e-4 {
+                    let q_off = (Quat::from_rotation_y(off_y) * Quat::from_rotation_x(-off_p)).normalize();
+                    let q_off_world = (q_head_post * q_off * q_head_inv).normalize();
+                    pose.rotate_subtree(J_LEYE, q_off_world);
+                    pose.rotate_subtree(J_REYE, q_off_world);
+                }
+            }
             if facial.jaw_open_rad > 1e-4 {
                 let q_jaw_local = Quat::from_rotation_x(facial.jaw_open_rad);
                 pose.rotate_subtree(J_JAW, (q_head_post * q_jaw_local * q_head_inv).normalize());
@@ -1564,8 +1976,19 @@ impl LivePosePool {
             slot_state.last_time = time;
 
             // 6. Emit GPU live bones, morph weights, and HeroInstanceData.
+            if let Some(state) = &mut slot_state.interaction {
+                // Late grounding can update the contact after the live pose solve.
+                let measured = live_telemetry.map(|tel| {
+                    slot_state.live_motion.as_ref().map_or(tel, |motion| motion.last_telemetry())
+                });
+                self.interactions.push(state.measure(req, &pose, bind, measured, rest, &ground_fn));
+            }
             pose.write_skin_rows(bind, &mut out.live_bones);
             out.morph_weights.extend_from_slice(&facial.weights);
+            if live_motion_on && facial.mouth_open_ao.is_finite() && facial.mouth_open_ao > 0.0 {
+                let jaw_idx = out.morph_weights.len() - crate::HERO_MORPH_WEIGHTS + crate::morphs::AK_JAW_OPEN;
+                out.morph_weights[jaw_idx] = out.morph_weights[jaw_idx].max(facial.mouth_open_ao.clamp(0.0, 1.0));
+            }
 
             let hero_meta = lib.meta.hero_models.iter().find(|h| h.model == req.agent.model);
             let is_dna = hero_meta.is_some_and(|h| h.is_human_dna) || req.dna.is_some();
@@ -1655,18 +2078,43 @@ impl LivePosePool {
                 flags |= HERO_FLAG_HAS_HD_BODY;
             }
 
-            let wetness = if req.rich.is_some_and(|r| r.held_prop == HeldPropKind::Umbrella) {
-                req.rain_wetness * 0.25
+            let base_wetness = if live_motion_on {
+                live_cue
+                    .and_then(|c| c.rain_wetness_override)
+                    .map_or_else(
+                        || {
+                            req.rich.map_or(req.rain_wetness, |r| {
+                                if r.behavior.rain_wetness.is_finite() && r.behavior.rain_wetness > 0.0 {
+                                    r.behavior.rain_wetness.clamp(0.0, 1.0)
+                                } else {
+                                    req.rain_wetness
+                                }
+                            })
+                        },
+                        |w| w.clamp(0.0, 1.0),
+                    )
             } else {
                 req.rain_wetness
             };
+            let wetness = if req.rich.is_some_and(|r| r.held_prop == HeldPropKind::Umbrella) {
+                base_wetness * 0.25
+            } else if live_motion_on && req.rich.is_some_and(|r| r.interior_y.is_finite()) {
+                base_wetness * 0.15
+            } else {
+                base_wetness
+            };
             let out_slot = out.instances.len() as u32;
+            let flush_packed = if live_motion_on {
+                if facial.flush.is_finite() { facial.flush.clamp(-1.0, 1.0) } else { 0.0 }
+            } else {
+                facial.flush
+            };
             let inst = HeroInstanceData {
                 pos_scale: [world_pos.x, world_pos.y, world_pos.z, scale],
                 rot: world_rot.to_array(),
                 mesh_slice: [mesh.base_vertex as u32, vert_count, dyn_vb_offset, req.agent_index],
                 rig_info: [out_slot, JOINTS.len() as u32, hd_layer, flags],
-                physiology: [facial.flush, facial.pupil_dilation, facial.wrinkles[0], facial.wrinkles[1]],
+                physiology: [flush_packed, facial.pupil_dilation, facial.wrinkles[0], facial.wrinkles[1]],
                 eye_target: [world_eye_target.x, world_eye_target.y, world_eye_target.z, facial.blink],
                 hair_dynamics: [slot_state.hair_inertia.x, slot_state.hair_inertia.y, slot_state.hair_inertia.z, wetness],
                 // `hair_tint.rgb` carries exact sampled linear scalp/hair RGB for 3D micro-groom & fur/stubble,
@@ -1703,18 +2151,136 @@ impl LivePosePool {
             let left_hand = pose.hand_socket_world(world_pos, world_rot, scale, false);
             let right_hand = pose.hand_socket_world(world_pos, world_rot, scale, true);
             let pelvis_world = world_pos + world_rot * (pose.pos[J_PELVIS] * scale);
+            let phone = slot_state.interaction.as_ref().and_then(|s| s.phone());
             evaluated.push(EvaluatedHero {
                 instance: inst,
                 facial,
                 left_hand,
                 right_hand,
-                carry_origin,
+                carry_origin: carry_origin.or_else(|| phone.and_then(|p| p.contact)),
+                bag_hook: slot_state.interaction.as_ref().and_then(|s| s.bag_hook(req, &pose)),
+                phone_in_pocket: phone.is_some_and(|p| p.contact.is_none())
+                    || (phone.is_none() && interaction.is_some()
+                        && req.rich.is_some_and(|r| r.held_prop == HeldPropKind::Phone)),
+                placed_cup: slot_state.interaction.as_ref().and_then(|s| s.placed_cup()),
                 pelvis_world,
                 dna: resolved_dna,
             });
         }
         (out, evaluated)
     }
+}
+
+/// Map `eo_sim`'s compact [`NpcBehaviorCue`](eo_sim::output::NpcBehaviorCue) action cue & phase
+/// fields into a body-local [`ActionChoreography`](crate::npc_live_motion::ActionChoreography).
+///
+/// Returns `ActionChoreography::None` when `behavior.action_cue` is `None` or handled by
+/// handheld prop layering (`CoffeeSip`, `CartPush`, `FilmPhone`).
+pub fn action_choreography_from_behavior(
+    behavior: &eo_sim::output::NpcBehaviorCue,
+    world_rot: Quat,
+    time: f64,
+) -> crate::npc_live_motion::ActionChoreography {
+    use crate::npc_live_motion::ActionChoreography;
+    use eo_sim::output::NpcActionCue;
+
+    let phase = if behavior.action_phase.is_finite() {
+        behavior.action_phase.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    // Cyclic sway/groove poses expect a continuous non-wrapping phase so low-frequency
+    // oscillation never discontinuities when a 0..1 normalized cue wraps; fall back to `phase`
+    // when `time <= 0.0`.
+    let cyc_phase = if time.is_finite() && time > 0.0 {
+        time as f32
+    } else {
+        phase
+    };
+    match behavior.action_cue {
+        NpcActionCue::None
+        | NpcActionCue::CoffeeSip
+        | NpcActionCue::CartPush
+        | NpcActionCue::FilmPhone => ActionChoreography::None,
+        NpcActionCue::WallLean => ActionChoreography::WallLeanRelaxed { phase: cyc_phase },
+        NpcActionCue::SmokePuff => {
+            let sp = if behavior.smoke_phase.is_finite() && behavior.smoke_phase > 0.0 {
+                behavior.smoke_phase.rem_euclid(1.0)
+            } else {
+                phase
+            };
+            ActionChoreography::SmokePuffIdle { phase: sp }
+        }
+        NpcActionCue::UnhousedSit => ActionChoreography::UnhousedSitRest { phase: cyc_phase },
+        NpcActionCue::BuskerPlay => ActionChoreography::BuskerPlay { phase: cyc_phase },
+        NpcActionCue::AudienceClap => ActionChoreography::AudienceClap { phase: cyc_phase },
+        NpcActionCue::ShoveRecoil => {
+            let intensity = if behavior.shove_pain.is_finite() && behavior.shove_pain > 0.05 {
+                behavior.shove_pain.clamp(0.0, 1.0)
+            } else if behavior.startle.is_finite() && behavior.startle > 0.05 {
+                behavior.startle.clamp(0.0, 1.0)
+            } else {
+                0.85
+            };
+            let dx = if behavior.action_dir_xz[0].is_finite() { behavior.action_dir_xz[0] } else { 0.0 };
+            let dz = if behavior.action_dir_xz[1].is_finite() { behavior.action_dir_xz[1] } else { 0.0 };
+            let dir_local_xz = if dx.hypot(dz) > 1e-4 {
+                let rot_n = if world_rot.is_finite() && world_rot.length_squared() > 1e-8 {
+                    world_rot.normalize()
+                } else {
+                    Quat::IDENTITY
+                };
+                let loc = rot_n.inverse() * Vec3::new(dx, 0.0, dz);
+                let l = loc.x.hypot(loc.z);
+                if l > 1e-4 { [loc.x / l, loc.z / l] } else { [0.0, -1.0] }
+            } else {
+                [0.0, -1.0]
+            };
+            ActionChoreography::ShoveRecoil { intensity, dir_local_xz, phase }
+        }
+        NpcActionCue::PushBack => ActionChoreography::PushBack { phase },
+        NpcActionCue::BrawlGuard | NpcActionCue::BrandishThreat => {
+            ActionChoreography::BrawlGuard { phase: cyc_phase }
+        }
+        NpcActionCue::BrawlWindup => ActionChoreography::BrawlWindup { phase },
+        NpcActionCue::BrawlStrike => ActionChoreography::BrawlStrike { phase },
+        NpcActionCue::HandsUpSurrender => {
+            let tremble = if behavior.fear_terror.is_finite() && behavior.fear_terror > 0.01 {
+                behavior.fear_terror.clamp(0.0, 1.0)
+            } else {
+                0.65
+            };
+            ActionChoreography::HandsUpSurrender { tremble }
+        }
+        NpcActionCue::CrouchCover | NpcActionCue::PanicCower => {
+            ActionChoreography::CrouchTakeCover { phase }
+        }
+        NpcActionCue::CarDoorStruggle => ActionChoreography::CarDoorStruggle { phase: cyc_phase },
+        NpcActionCue::CurbTumble => ActionChoreography::CurbTumble { phase },
+        NpcActionCue::Dial911 => ActionChoreography::Dial911Covert { phase: cyc_phase },
+    }
+}
+
+/// Derive deterministic per-citizen sociability `[0, 1]` for asymmetric conversational gesture
+/// amplitude & cadence (`npc_live_motion::conversational_gesture_profile`), using `eo_sim`'s
+/// citizen personality hash when `rich` provides a valid `citizen_id` (modulated subtly by live
+/// emotional warmth) or falling back to a deterministic `citizen_key` hash.
+fn derive_personality_sociability(citizen_key: u64, rich: Option<&NpcRichState>) -> f32 {
+    let base = if let Some(r) = rich.filter(|r| r.citizen_id != eo_sim::output::ID_NONE) {
+        eo_sim::social::Personality::for_citizen(r.citizen_id, 0).sociability
+    } else {
+        eo_sim::social::Personality::for_citizen(
+            (citizen_key & 0xffff_ffff) as u32,
+            (citizen_key >> 32) as u32,
+        )
+        .sociability
+    };
+    let warmth = rich.map_or(0.0, |r| {
+        let v = if r.valence.is_finite() { r.valence.clamp(-1.0, 1.0) } else { 0.0 };
+        let sm = if r.expression.smile.is_finite() { r.expression.smile.clamp(0.0, 1.0) } else { 0.0 };
+        v * 0.10 + sm * 0.08
+    });
+    (base + warmth).clamp(0.0, 1.0)
 }
 
 /// Helper: does `social_state` want an expressive standing override even at low speed?

@@ -20,6 +20,9 @@
 
 use bytemuck::{Pod, Zeroable};
 pub use eo_data::sim_source::TRAFFIC_SURFACE_Y as FLAG_SURFACE_Y;
+pub use crate::dialogue::{
+    DialogueEvent, DialogueTopic, DialogueUtterance, NpcVoiceProfile, VoiceAgeBand, VoiceGender,
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable, PartialEq)]
@@ -299,11 +302,170 @@ pub const AUDIO_EVENT_SLIDING_DOOR: u32 = 1 << 10;
 pub const AUDIO_EVENT_HORN_ANGRY: u32 = 1 << 11;
 /// (`--npc-life` dogs) A companion dog began to bark this step (on the dog's own `NpcRichState`).
 pub const AUDIO_EVENT_DOG_BARK: u32 = 1 << 12;
+/// (`--npc-stories`) Physical shove/bump impact sound.
+pub const AUDIO_EVENT_SHOVE_IMPACT: u32 = 1 << 13;
+/// (`--npc-stories`) Melee brawl punch/strike impact sound.
+pub const AUDIO_EVENT_BRAWL_STRIKE: u32 = 1 << 14;
+/// (`--npc-stories`) Witness dialing 911 emergency tone / urgent call cue.
+pub const AUDIO_EVENT_DIAL_911: u32 = 1 << 15;
+/// (`--npc-stories`) Store silent alarm / panic button triggered.
+pub const AUDIO_EVENT_SILENT_ALARM: u32 = 1 << 16;
+/// (`--npc-stories`) Carjacking door yank / struggle cue.
+pub const AUDIO_EVENT_CAR_DOOR_STRUGGLE: u32 = 1 << 17;
+/// (`--npc-stories`) Panic-evasion tire chirp on carjacking escape.
+pub const AUDIO_EVENT_TIRE_CHIRP: u32 = 1 << 18;
+/// (`--npc-stories`) Street busker live acoustic music cue.
+pub const AUDIO_EVENT_BUSKER_MUSIC: u32 = 1 << 19;
 
 /// Sentinel for "no override" on `avatar_override`.
 pub const AVATAR_DEFAULT: u16 = u16::MAX;
 /// Sentinel for "none" on entity/citizen/vehicle IDs.
 pub const ID_NONE: u32 = u32::MAX;
+/// High-level tactical reaction chosen by the opt-in predictive NPC behavior layer (`--npc-behavior`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum NpcReactionKind {
+    #[default]
+    None = 0,
+    /// Warm greeting / nod toward a recognized friendly actor.
+    WarmGreet = 1,
+    /// Quick polite acknowledgement while continuing routine.
+    BriefNod = 2,
+    /// Focused/rushed commuter ignoring low-salience interruptions.
+    IgnoreRushed = 3,
+    /// Pre-contact wary lateral sidestep with watchful glance.
+    WarySidestep = 4,
+    /// Proactive cross-street / wide-berth detour to avoid a distrusted actor.
+    CrossStreetAvoid = 5,
+    /// Sharp irritated verbal snap / defensive gesture.
+    VerbalSnap = 6,
+    /// Curious stop-and-observe / hold phone up to record an incident.
+    PauseInspectOrFilm = 7,
+    /// Active confrontation or rapid defensive retreat.
+    ConfrontOrFlee = 8,
+    /// Dynamic weather detour / rushing to shelter from rain.
+    RainShelter = 9,
+}
+
+/// Compact choreography / action cue emitted by `StoryDirector` & `CrimeDirector`
+/// (`--npc-stories`) for `eo-agents` live motion layering. `None` when disabled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum NpcActionCue {
+    #[default]
+    None = 0,
+    WallLean = 1,
+    SmokePuff = 2,
+    CoffeeSip = 3,
+    UnhousedSit = 4,
+    CartPush = 5,
+    BuskerPlay = 6,
+    AudienceClap = 7,
+    ShoveRecoil = 8,
+    PushBack = 9,
+    BrawlGuard = 10,
+    BrawlWindup = 11,
+    BrawlStrike = 12,
+    HandsUpSurrender = 13,
+    CrouchCover = 14,
+    CarDoorStruggle = 15,
+    CurbTumble = 16,
+    Dial911 = 17,
+    FilmPhone = 18,
+    BrandishThreat = 19,
+    PanicCower = 20,
+}
+
+/// Compact continuous motion, posture, anticipation, and physiological state emitted
+/// by the opt-in predictive NPC behavior layer (`--npc-behavior`) and street stories
+/// (`--npc-stories`) for `eo-agents` (`--npc-live-motion`).
+/// All zeroes / `None` / NaN targets when both `--npc-behavior` and `--npc-stories` are off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NpcBehaviorCue {
+    /// Active chosen tactical reaction.
+    pub reaction: NpcReactionKind,
+    /// Continuous physical exertion / breathing drive `[0, 1]`.
+    pub exertion: f32,
+    /// Forward spine hunch / weather shelter / fatigue posture `[0, 1]`.
+    pub posture_hunch: f32,
+    /// Muscle / shoulder tension & guardedness `[0, 1]`.
+    pub tension: f32,
+    /// Short startle / recoil impulse `[0, 1]` decaying after a sudden threat or bump.
+    pub startle: f32,
+    /// Glance-back / vigilance intensity `[0, 1]` when tailed or leaving an encounter.
+    pub glance_back: f32,
+    /// Signed lateral lean / sidestep bias `[-1, +1]` (+right, -left) for anticipatory dodging.
+    pub sidestep_bias: f32,
+    /// World-space anticipation target relative to `AgentBuffer::origin` (`[f32::NAN; 3]` = none).
+    /// Drives the fast eyes -> head -> shoulders attention chain before physical contact.
+    pub alert_target: [f32; 3],
+    /// Attention urgency `[0, 1]` scaling eyes/head/shoulder turn speed.
+    pub alert_weight: f32,
+    /// Short-horizon predicted world XZ offsets `[(dx, dz); 3]` at `+0.20, +0.40, +0.60 s`
+    /// relative to the walker's current position (`[f32::NAN; 2]` if unset).
+    /// Consumed by near-field Motion Matching when `--npc-live-motion` is enabled.
+    pub future_offsets_xz: [[f32; 2]; 3],
+    /// True while this citizen is actively delivering a spoken utterance (`--npc-behavior`).
+    pub is_speaking: bool,
+    /// Prosodic vocal stress beat `[0, 1]` driving conversational hand gestures and brow coupling.
+    pub speaking_emphasis: f32,
+    /// Active listener head-nod cadence `[0, 1]` during friendly/attentive conversations.
+    pub listening_nod: f32,
+    /// World-space head/eye position `[x, y, z]` of the active conversation partner (`[f64::NAN; 3]` when none).
+    pub conversation_partner_pos: [f64; 3],
+    /// Accumulated rain wetness `[0, 1]` (ramps outdoors in rain without umbrella; dries slowly indoors/under awning).
+    pub rain_wetness: f32,
+    /// Physiological exertion sweat sheen `[0, 1]` for skin micro-specular shading.
+    pub sweat_exertion: f32,
+    /// (`--npc-stories`) Active story or crime choreography cue (`NpcActionCue::None` when off).
+    pub action_cue: NpcActionCue,
+    /// (`--npc-stories`) Normalized phase `[0, 1]` within the active choreography stage.
+    pub action_phase: f32,
+    /// (`--npc-stories`) Directional push/impulse/facing vector in world XZ (`[0.0, 0.0]` when none).
+    pub action_dir_xz: [f32; 2],
+    /// (`--npc-stories`) Acute fear / terror intensity `[0, 1]` driving fear morphs & skin pallor.
+    pub fear_terror: f32,
+    /// (`--npc-stories`) Acute physical impact / wince intensity `[0, 1]` driving shove/tumble pain morphs.
+    pub shove_pain: f32,
+    /// (`--npc-behavior` / `--npc-stories`) Oral-cavity darkening drive `[0, 1]` from open mouth / shouting.
+    pub mouth_open_ao: f32,
+    /// (`--npc-stories`) True when this resident follows humane outdoor unhoused street routines.
+    pub is_unhoused: bool,
+    /// (`--npc-stories`) Continuous cigarette puff cycle `[0, 1)` during `NpcActionCue::SmokePuff`.
+    pub smoke_phase: f32,
+}
+
+impl Default for NpcBehaviorCue {
+    fn default() -> Self {
+        Self {
+            reaction: NpcReactionKind::None,
+            exertion: 0.0,
+            posture_hunch: 0.0,
+            tension: 0.0,
+            startle: 0.0,
+            glance_back: 0.0,
+            sidestep_bias: 0.0,
+            alert_target: [f32::NAN; 3],
+            alert_weight: 0.0,
+            future_offsets_xz: [[f32::NAN; 2]; 3],
+            is_speaking: false,
+            speaking_emphasis: 0.0,
+            listening_nod: 0.0,
+            conversation_partner_pos: [f64::NAN; 3],
+            rain_wetness: 0.0,
+            sweat_exertion: 0.0,
+            action_cue: NpcActionCue::None,
+            action_phase: 0.0,
+            action_dir_xz: [0.0, 0.0],
+            fear_terror: 0.0,
+            shove_pain: 0.0,
+            mouth_open_ao: 0.0,
+            is_unhoused: false,
+            smoke_phase: 0.0,
+        }
+    }
+}
+
 /// Sentinel for "none" on parking stall IDs.
 pub const STALL_NONE: u64 = u64::MAX;
 
@@ -311,6 +473,7 @@ pub const STALL_NONE: u64 = u64::MAX;
 /// Emitted only when rich NPC life/social features are enabled (empty on default `medium`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NpcRichState {
+    pub interaction: Option<crate::interaction::InteractionPose>,
     /// Matches `AgentInstance::id` in `AgentBuffer::walkers` (`ID_NONE` if seated inside a car).
     pub walker_id: u32,
     /// Persistent citywide citizen ID (stable across walk/drive/venue transitions).
@@ -362,6 +525,8 @@ pub struct NpcRichState {
     /// Per-NPC visibility multiplier `[0, 1]` (1.0 normally; ramps smoothly `1 -> 0` when
     /// stepping into a Tier-2 building portal so transitions dither-fade instead of popping).
     pub visibility: f32,
+    /// (`--npc-behavior`) Opt-in predictive reaction, posture, anticipation, and trajectory cues.
+    pub behavior: NpcBehaviorCue,
 }
 
 /// (`--npc-life` dogs) What a resident's leashed dog is doing: one clip of the rigged
@@ -456,6 +621,7 @@ pub struct DogState {
 impl Default for NpcRichState {
     fn default() -> Self {
         Self {
+            interaction: None,
             walker_id: ID_NONE,
             citizen_id: ID_NONE,
             avatar_override: AVATAR_DEFAULT,
@@ -481,6 +647,7 @@ impl Default for NpcRichState {
             body_kind: NpcBodyKind::Adult,
             dog: None,
             visibility: 1.0,
+            behavior: NpcBehaviorCue::default(),
         }
     }
 }
@@ -559,6 +726,36 @@ pub enum SimCommand {
     PlayerHonk {
         pos: [f64; 3],
     },
+    /// (`--npc-stories`) The player deliberately shoves a walker (feeds shove-to-brawl escalation).
+    ShoveNpc {
+        walker_id: u32,
+        player_pos: [f64; 3],
+        player_yaw: f64,
+    },
+    /// (`--npc-stories`) The player strikes/punches a walker (immediate brawl or panic flee).
+    StrikeNpc {
+        walker_id: u32,
+        player_pos: [f64; 3],
+        player_yaw: f64,
+    },
+    /// (`--npc-stories`) The player attempts to carjack a vehicle (occupied 3-way branch or theft).
+    AttemptCarjack {
+        vehicle_id: u32,
+        player_pos: [f64; 3],
+        player_yaw: f64,
+        player_armed: bool,
+    },
+    /// (`--npc-stories`) The player initiates a store robbery inside a venue (cashiers + shoppers + silent alarm).
+    RobStore {
+        venue_id: u32,
+        player_pos: [f64; 3],
+        player_armed: bool,
+    },
+    /// (`--npc-stories`) The player brandishes a weapon / intimidates nearby citizens (aborts in-progress 911 calls).
+    BrandishWeapon {
+        player_pos: [f64; 3],
+        player_yaw: f64,
+    },
 }
 
 /// One region's agents after a step.
@@ -579,6 +776,9 @@ pub struct AgentBuffer {
     pub npc_rich: Vec<NpcRichState>,
     /// (`--npc-life`) Rich per-vehicle side-channel; empty when off.
     pub vehicle_rich: Vec<VehicleRichState>,
+    /// (`--npc-behavior`) Recent spoken NPC dialogue & lookahead pre-buffer events
+    /// (retained for ~2 s, ordered by monotonic `utterance_id`); always empty when off.
+    pub npc_dialogue: Vec<DialogueEvent>,
 }
 
 impl AgentBuffer {

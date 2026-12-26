@@ -1,0 +1,132 @@
+[
+  {
+    "name": "npc-01-face-closeup-lipsync",
+    "what": "Close-up 3/4 portrait of a near-field hero pedestrian on Market Street near The Embarcadero: eyes, corneal catchlights, dermal SSSS/flush/pores, and co-articulated lip-sync.",
+    "_where": "Market Street sidewalk near The Embarcadero / Ferry Building",
+    "geo_eye": {
+      "lat": 37.7939432,
+      "lon": -122.3954042,
+      "height_m": 1.62,
+      "heading": 329.0,
+      "pitch": 0.0,
+      "fov": 35.0
+    },
+    "frame": {
+      "npc": "face",
+      "distance_m": 1.25,
+      "height_m": 1.56,
+      "side_deg": 22.0,
+      "within_m": 60.0
+    },
+    "time_of_day": 10.5,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "world_time_s": 0.0,
+    "water_clock": 20.0
+  },
+  {
+    "name": "npc-02-sidewalk-conversation",
+    "what": "Two-shot framing of two conversing pedestrians on the Geary Street south sidewalk at Union Square: eye-contact/aversion, conversational hand beats, and listener head-nods.",
+    "_where": "Geary Street south sidewalk, Union Square",
+    "geo_eye": {
+      "lat": 37.787571,
+      "lon": -122.4072,
+      "height_m": 1.56,
+      "heading": 81.0,
+      "pitch": -4.0,
+      "fov": 40.0
+    },
+    "frame": {
+      "npc": "conversation",
+      "distance_m": 2.9,
+      "height_m": 1.55,
+      "side_deg": 35.0,
+      "within_m": 75.0
+    },
+    "time_of_day": 15.5,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "world_time_s": 0.0,
+    "water_clock": 20.0
+  },
+  {
+    "name": "npc-03-crowded-crosswalk",
+    "what": "Crowded commercial intersection and crosswalk at Market and Sacramento in the Financial District: anti-clone posture and gait diversity, personal space, and traffic interaction.",
+    "_where": "Market / Sacramento commercial crossing, Financial District",
+    "geo_eye": {
+      "lat": 37.793514,
+      "lon": -122.398147,
+      "height_m": 1.65,
+      "heading": 261.0,
+      "pitch": -2.0,
+      "fov": 48.0
+    },
+    "time_of_day": 12.5,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "world_time_s": 0.0,
+    "water_clock": 20.0
+  },
+  {
+    "name": "npc-04-heavy-rain-wetness",
+    "what": "Heavy rain on Grant Avenue in Chinatown: porous cloth darkening and water-film sheen, wet hair/skin specular, dry-under-umbrella contrast, rain hunch, and shelter detours.",
+    "_where": "Grant Avenue, Chinatown",
+    "geo_eye": {
+      "lat": 37.79296735,
+      "lon": -122.40609,
+      "height_m": 1.60,
+      "heading": 353.0,
+      "pitch": -3.0,
+      "fov": 44.0
+    },
+    "time_of_day": 15.0,
+    "day_of_year": 265,
+    "weather": "heavy-rain",
+    "world_time_s": 0.0,
+    "water_clock": 20.0
+  },
+  {
+    "name": "npc-05-golden-hour-raking",
+    "what": "Low golden-hour raking sunlight along Sacramento Street north sidewalk in the Financial District: ear/cheek dermal SSSS hemoglobin scatter, fabric grazing sheen, and sweat micro-specular.",
+    "_where": "Sacramento Street north sidewalk, Financial District",
+    "geo_eye": {
+      "lat": 37.794584,
+      "lon": -122.397095,
+      "height_m": 1.58,
+      "heading": 258.0,
+      "pitch": -2.0,
+      "fov": 42.0
+    },
+    "time_of_day": 18.25,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "world_time_s": 0.0,
+    "water_clock": 20.0
+  },
+  {
+    "name": "npc-06-night-practicals-grounding",
+    "what": "Night commercial street on Grant Avenue near Commercial Street after rain: shopfront and streetlamp practical lighting on characters, corneal catchlights, and foot-to-sidewalk curb contact AO.",
+    "_where": "Grant Avenue near Commercial Street, Chinatown",
+    "geo_eye": {
+      "lat": 37.793764,
+      "lon": -122.40625,
+      "height_m": 1.53,
+      "heading": 354.0,
+      "pitch": -5.0,
+      "fov": 42.0
+    },
+    "time_of_day": 21.0,
+    "day_of_year": 265,
+    "weather": "damp",
+    "world_time_s": 0.0,
+    "water_clock": 20.0
+  }
+]

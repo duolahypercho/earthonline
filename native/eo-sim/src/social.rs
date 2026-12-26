@@ -6,7 +6,7 @@
 //! turn-taking timer uses keyed hashes (`rng::Key`), never nondeterministic
 //! map iteration order.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::geom::{self, P2};
 use crate::output::{
@@ -233,10 +233,75 @@ impl EmotionState {
     }
 }
 
+#[test]
+fn grievances_survive_distance_then_decay_once_per_pair() {
+    let mut life = SocialEngine::new(5);
+    let distant = 0x0100_0010;
+    let peaceful = RelationshipEdge {
+        affinity: 0.3, familiarity: 0.6, kind: RelationKind::Stranger,
+        grievance: 0., last_interaction_s: 5.,
+    };
+    for other in 2..4002 {
+        life.graph.set_edge(distant, other, peaceful);
+    }
+    life.graph.set_edge(2, distant, RelationshipEdge { grievance: 0.75, ..peaceful });
+    life.graph.record_grievance(3, distant, GrievanceKind::QueueCut);
+    let original = life.graph.get(3, distant).unwrap().grievance;
+    life.graph.decay_grievances(10.);
+    assert!((life.graph.get(distant, 2).unwrap().grievance - 0.725).abs() < 1e-6);
+    assert!((life.graph.get(distant, 3).unwrap().grievance - (original - 0.025)).abs() < 1e-6);
+    life.graph.set_edge(distant, 3, peaceful);
+    life.graph.record_grievance(4, distant, GrievanceKind::SidewalkBump);
+    life.forget(4);
+    life.graph.decay_grievances(1000.);
+    assert_eq!(life.graph.get(2, distant), Some(&peaceful));
+    assert_eq!(life.graph.get(3, distant), Some(&peaceful));
+    assert_eq!(life.graph.get(5, distant), Some(&peaceful));
+    assert!(life.graph.get(distant, 4).is_none());
+    assert_eq!(life.graph.len(), 3999);
+}
+
+#[test]
+fn retired_visitor_removes_only_incident_relationships_and_grievances() {
+    let mut life = SocialEngine::new(5);
+    let (a, b, resident, friend) = (0x0800_0010, 0x0800_0011, 0x0100_0010, 23);
+    let acquaintance = RelationshipEdge {
+        affinity: 0.7, familiarity: 0.6, kind: RelationKind::Friend,
+        grievance: 0., last_interaction_s: 5.,
+    };
+    life.graph.set_edge(resident, friend, acquaintance);
+    life.graph.set_edge(b, a, acquaintance);
+    life.graph.record_grievance(a, resident, GrievanceKind::SidewalkBump);
+    life.graph.record_grievance(friend, b, GrievanceKind::QueueCut);
+    life.graph.record_grievance(a, b, GrievanceKind::QueueCut);
+    life.graph.set_edge(a, b, acquaintance);
+    let remaining = *life.graph.get(b, friend).unwrap();
+    life.forget(a);
+    assert!(life.graph.get(a, b).is_none() && life.graph.get(resident, a).is_none());
+    assert_eq!(life.graph.get(friend, b), Some(&remaining));
+    assert_eq!(life.graph.get(friend, resident), Some(&acquaintance));
+    assert_eq!(life.graph.len(), 2);
+    assert_eq!(life.graph.aggrieved.len(), 1);
+    assert_eq!(life.graph.visitor_neighbors[&b], BTreeSet::from([friend]));
+    // The surviving visitor may meet the same resident again later.
+    life.graph.set_edge(b, resident, acquaintance);
+    life.forget(resident);
+    assert_eq!(life.graph.visitor_neighbors[&b], BTreeSet::from([friend]));
+    life.forget(b);
+    assert!(life.graph.is_empty() && life.graph.aggrieved.is_empty());
+    assert!(life.graph.visitor_neighbors.is_empty());
+}
+
 /// Sparse deterministic relationship graph between citizens.
 #[derive(Clone, Debug, Default)]
 pub struct RelationshipGraph {
     edges: HashMap<(u32, u32), RelationshipEdge>,
+    // Only acute feelings decay every tick. Most edges, especially for
+    // offscreen residents, retain their long-term affinity unchanged.
+    aggrieved: BTreeSet<(u32, u32)>,
+    // Only reusable activity proxies need incident-edge lookup. Ordinary
+    // residents keep their relationships across district changes.
+    visitor_neighbors: HashMap<u32, BTreeSet<u32>>,
 }
 
 impl RelationshipGraph {
@@ -265,7 +330,47 @@ impl RelationshipGraph {
         if a == b {
             return;
         }
-        self.edges.insert(canonical_pair(a, b), edge);
+        let key = canonical_pair(a, b);
+        if edge.grievance > 0.0 {
+            self.aggrieved.insert(key);
+        } else {
+            self.aggrieved.remove(&key);
+        }
+        if self.edges.insert(key, edge).is_none() {
+            self.index_visitors(key);
+        }
+    }
+
+    fn index_visitors(&mut self, (a, b): (u32, u32)) {
+        for (id, other) in [(a, b), (b, a)] {
+            if crate::activities::is_visitor_id(id) {
+                self.visitor_neighbors.entry(id).or_default().insert(other);
+            }
+        }
+    }
+
+    fn forget(&mut self, id: u32) {
+        if !crate::activities::is_visitor_id(id) {
+            self.edges.retain(|&(a, b), _| a != id && b != id);
+            self.aggrieved.retain(|&(a, b)| a != id && b != id);
+            self.visitor_neighbors.retain(|_, neighbors| {
+                neighbors.remove(&id);
+                !neighbors.is_empty()
+            });
+            return;
+        }
+        let Some(neighbors) = self.visitor_neighbors.remove(&id) else { return };
+        for other in neighbors {
+            let pair = canonical_pair(id, other);
+            self.edges.remove(&pair);
+            self.aggrieved.remove(&pair);
+            if let Some(reverse) = self.visitor_neighbors.get_mut(&other) {
+                reverse.remove(&id);
+                if reverse.is_empty() {
+                    self.visitor_neighbors.remove(&other);
+                }
+            }
+        }
     }
 
     /// Deterministically seed friends, coworkers, neighbors, and rivals/enemies for a citizen roster.
@@ -426,7 +531,12 @@ impl RelationshipGraph {
             return 0.0;
         }
         let sev = kind.severity();
-        let edge = self.edges.entry(canonical_pair(victim, offender)).or_insert(RelationshipEdge {
+        let key = canonical_pair(victim, offender);
+        if !self.edges.contains_key(&key) {
+            self.index_visitors(key);
+        }
+        self.aggrieved.insert(key);
+        let edge = self.edges.entry(key).or_insert(RelationshipEdge {
             affinity: 0.0,
             familiarity: 0.25,
             kind: RelationKind::Stranger,
@@ -445,11 +555,11 @@ impl RelationshipGraph {
     /// Decay acute grievances slowly over time.
     pub fn decay_grievances(&mut self, dt: f64) {
         let drop = (dt.max(0.0) as f32) * 0.0025;
-        for edge in self.edges.values_mut() {
-            if edge.grievance > 0.0 {
-                edge.grievance = (edge.grievance - drop).max(0.0);
-            }
-        }
+        self.aggrieved.retain(|pair| {
+            let Some(edge) = self.edges.get_mut(pair) else { return false };
+            edge.grievance = (edge.grievance - drop).max(0.0);
+            edge.grievance > 0.0
+        });
     }
 }
 
@@ -477,10 +587,16 @@ pub fn in_vision_cone(observer_pos: P2, observer_yaw: f64, target_pos: P2) -> bo
 /// Whether `observer` can hear a sound source (horns, argument shouts, door slams) within 18 m.
 #[inline]
 pub fn in_hearing_radius(observer_pos: P2, source_pos: P2, loudness: f64) -> bool {
+    within_hearing_range(observer_pos, source_pos, 0., loudness).is_some()
+}
+
+#[inline]
+fn within_hearing_range(observer_pos: P2, source_pos: P2, dy: f64, loudness: f64) -> Option<f64> {
     let r = HEARING_RANGE_M * loudness.clamp(0.25, 1.5);
     let dx = source_pos[0] - observer_pos[0];
     let dz = source_pos[1] - observer_pos[1];
-    dx * dx + dz * dz <= r * r
+    let d2 = dx * dx + dz * dz + dy * dy;
+    (d2 <= r * r).then_some(d2)
 }
 
 /// Snapshot of a materialized NPC passed into the social engine each tick.
@@ -545,6 +661,29 @@ impl Default for SocialDirective {
     }
 }
 
+/// Read-only public classification of an active pairwise social encounter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SocialEncounterKind {
+    FriendlyChat,
+    FriendlyWaveOnly,
+    HostileColdAvoid,
+    HostileConfrontation,
+}
+
+/// Read-only snapshot of an active pairwise encounter for downstream dialogue orchestration.
+#[derive(Clone, Copy, Debug)]
+pub struct SocialEncounterSnapshot {
+    pub a: u32,
+    pub b: u32,
+    pub kind: SocialEncounterKind,
+    pub elapsed_s: f64,
+    pub duration_s: f64,
+    pub speaker_is_a: bool,
+    pub turn_remaining_s: f64,
+    pub mid: P2,
+    pub mid_y: f64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EncounterKind {
     FriendlyChat,
@@ -605,7 +744,7 @@ impl SocialEngine {
     }
 
     pub(crate) fn forget(&mut self, id: u32) {
-        self.graph.edges.retain(|&(a,b),_|a!=id && b!=id);
+        self.graph.forget(id);
         self.emotions.remove(&id);
         self.storm_off_until.remove(&id);
         self.player_reactions.remove(&id);
@@ -641,6 +780,44 @@ impl SocialEngine {
             },
         );
         self.storm_off_until.insert(citizen_id, time + 35.0);
+    }
+
+    /// (`--npc-behavior`) Personality-modulated player bump reaction allowing calm, high-patience
+    /// citizens to sidestep or glare while volatile citizens escalate into `ArgueTalk`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_player_bump_modulated(
+        &mut self,
+        citizen_id: u32,
+        player_pos: [f64; 3],
+        state: SocialState,
+        anger_delta: f32,
+        arousal_delta: f32,
+        stress_delta: f32,
+        valence_delta: f32,
+        time: f64,
+    ) {
+        let em = self.emotions.entry(citizen_id).or_default();
+        em.anger = (em.anger + anger_delta).clamp(0.0, 1.0);
+        em.arousal = (em.arousal + arousal_delta).clamp(0.0, 1.0);
+        em.stress = (em.stress + stress_delta).clamp(0.0, 1.0);
+        em.valence = (em.valence + valence_delta).clamp(-1.0, 1.0);
+        let (dur, audio) = match state {
+            SocialState::ArgueTalk => (3.0, AUDIO_EVENT_ARGUE_SHOUT),
+            SocialState::Glare => (1.8, AUDIO_EVENT_SCOFF),
+            _ => (1.4, AUDIO_EVENT_NONE),
+        };
+        self.player_reactions.insert(
+            citizen_id,
+            PlayerReaction {
+                state,
+                target_pos: player_pos,
+                until_s: time + dur,
+                audio_pending: audio,
+            },
+        );
+        if state == SocialState::ArgueTalk {
+            self.storm_off_until.insert(citizen_id, time + 30.0);
+        }
     }
 
     /// Trigger victim & witness reactions when the player steals/carjacks an NPC vehicle.
@@ -752,6 +929,29 @@ impl SocialEngine {
             .iter()
             .filter(|e| e.kind == EncounterKind::HostileConfrontation)
             .count()
+    }
+
+    /// Read-only snapshot of active pairwise social encounters for spoken dialogue orchestration.
+    pub fn active_encounters(&self) -> Vec<SocialEncounterSnapshot> {
+        self.encounters
+            .iter()
+            .map(|e| SocialEncounterSnapshot {
+                a: e.a,
+                b: e.b,
+                kind: match e.kind {
+                    EncounterKind::FriendlyChat => SocialEncounterKind::FriendlyChat,
+                    EncounterKind::FriendlyWaveOnly => SocialEncounterKind::FriendlyWaveOnly,
+                    EncounterKind::HostileColdAvoid => SocialEncounterKind::HostileColdAvoid,
+                    EncounterKind::HostileConfrontation => SocialEncounterKind::HostileConfrontation,
+                },
+                elapsed_s: e.elapsed_s,
+                duration_s: e.duration_s,
+                speaker_is_a: e.speaker_is_a,
+                turn_remaining_s: e.turn_timer_s.max(0.0),
+                mid: e.mid,
+                mid_y: e.mid_y,
+            })
+            .collect()
     }
 
     /// Advance perception, encounters, emotions, and bystander reactions for all materialized actors.
@@ -1118,14 +1318,14 @@ impl SocialEngine {
                     dir.look_at_weight = (1.0 - (d / HEARING_RANGE_M) as f32).clamp(0.35, 0.95);
                 } else {
                     // Auditory reaction to nearby loud sound impulses (horns, slams).
-                    if let Some(snd) = sounds
+                    if let Some((_, snd)) = sounds
                         .iter()
-                        .filter(|s| s.source_citizen != cid && in_hearing_radius(a.pos, s.pos, s.loudness))
-                        .min_by(|u, v| {
-                            let du = geom::hypot(u.pos[0] - a.pos[0], u.pos[1] - a.pos[1]);
-                            let dv = geom::hypot(v.pos[0] - a.pos[0], v.pos[1] - a.pos[1]);
-                            du.total_cmp(&dv)
+                        .filter(|s| s.source_citizen != cid)
+                        .filter_map(|s| {
+                            let dy = if self.respect_floors { s.y - a.y } else { 0. };
+                            within_hearing_range(a.pos, s.pos, dy, s.loudness).map(|d2| (d2, s))
                         })
+                        .min_by(|(u, _), (v, _)| u.total_cmp(v))
                     {
                         dir.look_at_world = [snd.pos[0], snd.y + 1.3, snd.pos[1]];
                         dir.look_at_weight = 0.75;

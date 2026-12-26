@@ -162,7 +162,7 @@ impl Crown {
         if tree.key == box_tree::KEY && crate::survey_models::botanical_box() {
             return box_tree::grow(self, tree, mesh, nodes, bark);
         }
-        if crate::survey_models::leaf_shapes::measured() {
+        if measured::applies(tree.row) {
             return measured::close(self, tree, mesh, nodes, bark, net);
         }
         let supports = branches(nodes);

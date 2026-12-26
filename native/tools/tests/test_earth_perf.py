@@ -91,6 +91,20 @@ class Performance(unittest.TestCase):
         tags = [s["tag"] for s in self.call("performance.history")["samples"]]
         self.assertEqual(tags.count("slow"), 1)
 
+    def test_gpu_direct_durations_and_serial_shares_are_independent(self):
+        self.log.write_text(CONFIG + GPU.replace(
+            "top_serial=", "pyr=0.04 late=0.51 water=0.28 ao=0.17 post=0.13 top_serial="))
+        latest = self.call("performance.live")["gpu"]
+        self.assertEqual(latest["direct_median_ms"], {
+            "city": 1.2, "pyramid_late_cull": 0.04, "late_city": 0.51,
+            "water_and_glass": 0.28, "ao": 0.17, "post": 0.13,
+        })
+        self.assertEqual(latest["top_serial_ms"]["water_and_glass"], 1.0)
+        self.assertEqual(latest["lighting_ms"]["fog"], 0.13)
+        self.assertEqual(latest["total_ms"]["median"], 5.2)
+        old = GPU.replace("early(min/med)=1.00/1.20 ", "")
+        self.assertNotIn("direct_median_ms", telemetry.parse(old)[2])
+
     def test_interval_parsing_cursors_and_rotation(self):
         self.assertEqual(self.call("performance.live")["state"], "unavailable")
         self.log.write_text(CONFIG + CPU + GPU.rstrip())
@@ -383,6 +397,59 @@ class Performance(unittest.TestCase):
             self.assertEqual({c["op"] for c in commands}, {"record"})
             self.assertEqual(len({c["actor"] for c in commands}), 1)
             self.assertEqual(commands[0]["generation"], 3)
+
+    def test_observe_recording_is_opt_in_and_window_only(self):
+        for args in (
+            dict(source="window", seconds=31),
+            dict(source="window", mode="step", seconds=31),
+            dict(mode="observe", seconds=120),
+            dict(source="preview", mode="observe", seconds=120),
+            dict(source="window", mode="observe", seconds=120, generation=1),
+            dict(source="window", mode="observe", seconds=601),
+        ):
+            with self.assertRaises(ValueError):
+                self.call("earth_record_start", **args)
+        payload = dict(source="window", mode="observe", seconds=600)
+        with patch.object(mcp.game, "request", return_value={"state": "queued"}) as request:
+            self.assertEqual(self.call("earth_record_start", **payload)["state"], "queued")
+            self.assertEqual(request.call_args.args[-1], payload)
+
+    def test_long_observation_belongs_to_a_followed_resident(self):
+        window = dict(source="window", mode="observe")
+        with patch.object(mcp.game, "request", return_value={"state": "queued"}) as request:
+            for args in (dict(**window, seconds=601), dict(**window, resident=0, seconds=3601),
+                         dict(**window, resident=-1), dict(**window, resident=True),
+                         dict(source="window", mode="step", resident=7),
+                         dict(source="preview", mode="observe", resident=7)):
+                with self.assertRaises(ValueError):
+                    self.call("earth_record_start", **args)
+            request.assert_not_called()
+            payload = dict(**window, resident=0, seconds=3600, speech=True)
+            self.assertEqual(self.call("earth_record_start", **payload)["state"], "queued")
+            self.assertEqual(request.call_args.args[-1], payload)
+
+    def test_speech_is_only_available_on_explicit_window_observations(self):
+        window = dict(source="window", mode="observe", seconds=120)
+        with patch.object(mcp.game, "request", return_value={"state": "queued"}) as request:
+            for args in (
+                dict(speech=True),
+                dict(source="window", speech=True),
+                dict(source="window", mode="live", speech=True),
+                dict(source="window", mode="step", speech=True),
+                dict(mode="observe", speech=True),
+                dict(mode="observe", source="preview", speech=True),
+                dict(window, generation=1, speech=True),
+                dict(window, speech=1),
+                dict(window, speech="true"),
+            ):
+                with self.assertRaises(ValueError):
+                    self.call("earth_record_start", **args)
+            request.assert_not_called()
+            for payload in (window, dict(window, speech=True), dict(source="window", speech=False)):
+                self.assertEqual(self.call("earth_record_start", **payload)["state"], "queued")
+                self.assertEqual(request.call_args.args[-1], payload)
+            with self.assertRaises(ValueError):
+                self.call("earth_record_status", speech=True)
 
     def test_record_frame_rejects_missing_clips_indices_and_foreign_paths(self):
         for status in (dict(state="encoding"), dict(state="ready",frames=1),

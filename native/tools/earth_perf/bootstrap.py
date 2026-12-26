@@ -69,7 +69,7 @@ def exclusive(file):
         return False
 
 
-def prepare(home, repo):
+def prepare(home, repo, recovery=None):
     from earth_perf.sync import recover
 
     tree = managed_tree(home, repo)
@@ -78,8 +78,15 @@ def prepare(home, repo):
     # Both launch leases are held. No previous supervisor can finish these.
     for name in ("restart.active", "restart.request"):
         (home / "sync" / name).unlink(missing_ok=True)
-    subprocess.run([tree / "native/tools/engine_build.sh"], cwd=tree / "native",
-                   env=dict(os.environ, EO_RESIDENT_HOST="1"), check=True)
+    def build():
+        subprocess.run([tree / "native/tools/engine_build.sh"], cwd=tree / "native",
+                       env=dict(os.environ, EO_RESIDENT_HOST="1"), check=True)
+
+    if recovery is None:
+        build()
+    else:
+        from earth_perf.sync import Integration
+        Integration(home, git(tree, "rev-parse", "HEAD")).build_with_recovery(repo, recovery, build)
     return tree
 
 
@@ -89,14 +96,21 @@ def run(home, args):
     stopped = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
     sync, offscreen, resume = True, [], False
-    while args and args[0] in ("--no-sync", "--hidden", "--window", "--resume"):
+    recovery = None
+    while args and args[0] in ("--no-sync", "--hidden", "--window", "--resume", "--recover-source"):
         switch = args.pop(0)
         if switch == "--no-sync":
             sync = False
+        elif switch == "--recover-source":
+            if not args or recovery is not None:
+                raise ValueError("Supply one source file for recovery")
+            recovery = Path(args.pop(0)).absolute()
         elif switch == "--resume":
             resume = True
         else:
             offscreen = ["--offscreen"] if switch == "--hidden" else []
+    if recovery is not None and not sync:
+        raise ValueError("Recovery requires the shared worktree watcher")
     default = Path.home() / "Code/earth/eo-critic/tools/run-eo.sh"
     wrapper = os.environ.get("EO_RUN_WRAPPER", shlex.quote(str(default)) if default.is_file() else "")
     quality = os.environ.get("EO_ENGINE_QUALITY", "high")
@@ -113,7 +127,7 @@ def run(home, args):
             raise ValueError("A shared game or benchmark already owns this workspace")
         if sync:
             repo = primary(root)
-            root = prepare(home, repo)
+            root = prepare(home, repo, recovery)
         if stopped.is_set():
             return 0
         # A process killed during restart can leave the queue paused with code
