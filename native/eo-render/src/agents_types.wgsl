@@ -111,6 +111,7 @@ const AG_CABIN_CLIP: u32 = 259u;
 const AG_RIDING_CLIP: u32 = 515u;
 const AG_MOUNTING_BICYCLE_CLIP: u32 = 771u;
 const AG_PLAYER: u32 = 65536u;
+const AG_CABIN_WIDE: u32 = 128u; // eo_agents::AGENT_CABIN_WIDE, on a car's occupant only
 const AG_BLINK_ON: u32 = 131072u;
 // eo-agents AGENT_CORRIDOR: a corridor vehicle, drawn as its box rung past
 // the box tier's radius out to the frustum's far plane.

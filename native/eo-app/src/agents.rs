@@ -50,6 +50,7 @@ mod paint;
 mod garage;
 pub(crate) mod live_paint;
 mod dents;
+pub(crate) mod parked;
 mod struck;
 pub(crate) mod one_car;
 mod vehicle_ground_evidence;
@@ -4439,6 +4440,8 @@ impl AgentRuntime {
     /// Drive the local physics bodies from the same fleet snapshots sent to the feed.
     fn sync_traffic_bodies(&mut self, bodies: &mut TrafficBodies, cw: &mut eo_player::CollisionWorld, near: glam::DVec3, speed: f64, weather: eo_player::WeatherPhysics, physical: bool, props: Option<&crate::props::PropsRuntime>) {
         use eo_player::traffic_contact::{ContactTraffic, TrafficTarget};
+        let knock = parked::parked_knock();
+        cw.contact_traffic.set_parked_knock(knock);
         // The first replacement feed can arrive before physics next runs.
         // Release old bodies before matching even identical IDs and models.
         if std::mem::take(&mut self.reset_traffic) {
@@ -4475,7 +4478,8 @@ impl AgentRuntime {
                 let (y, pitch) = eo_agents::feed::car_ground_on_route(
                     ground, structures, level, x, z, [s, c], half_base, a.vehicle_surface_y(),
                 );
-                Some(TrafficTarget { speed: a.speed, model, parked: false, pose: TrafficPose {
+                let parked = knock && a.flags & eo_sim::output::FLAG_PARKED != 0;
+                Some(TrafficTarget { speed: a.speed, model, parked, pose: TrafficPose {
                     id,
                     datum: [x as f32, y as f32, z as f32],
                     yaw: a.heading,
@@ -4492,7 +4496,8 @@ impl AgentRuntime {
                 return None;
             }
             let (chassis, _, model) = models.select(lib, a.id, a.kind)?;
-            Some(TrafficTarget { speed: a.speed, model, parked: false, pose: TrafficPose {
+            let parked = knock && a.flags & eo_sim::output::FLAG_PARKED != 0;
+            Some(TrafficTarget { speed: a.speed, model, parked, pose: TrafficPose {
                 id,
                 datum: a.pos,
                 yaw: a.heading,
@@ -4517,6 +4522,8 @@ impl AgentRuntime {
         feeder.walk_map = self.walk_map.clone();
         feeder.separate = self.opts.crowd;
         feeder.driver_eye = self.driver_eye.filter(|_| self.opts.occupants);
+        feeder.driver_far = parked::driver_reach(self.opts.car_detail);
+        feeder.parked_occupants = parked::parked_occupants() && self.opts.occupants;
         feeder.plazas = self.plazas.lock().unwrap().clone();
         feeder.open_arcades = self.open_arcades.clone();
         feeder.decks = self.decks.clone();
@@ -5452,6 +5459,18 @@ impl AgentRuntime {
                             }
                             car
                         }));
+                    }
+                    if parked::parked_occupants() && self.opts.occupants && !self.hide_people
+                        && let (Some(lib), Some(eye)) = (self.lib.as_deref(), self.driver_eye)
+                    {
+                        let cars = self.parked.iter().map(|original| {
+                            let mut car = *original;
+                            if let Some(&(pos, rot, _)) = self.physical_traffic.get(&parked_id(original)) {
+                                (car.pos, car.rot) = (pos, rot);
+                            }
+                            (parked_id(original), car)
+                        });
+                        parked::seat(&mut self.scratch, lib, cars, eye, parked::driver_reach(self.opts.car_detail));
                     }
                     if night_headlight_cull_on {
                         suppress_offscreen_vehicle_headlights(&mut self.scratch, focus, self.lib.as_deref());

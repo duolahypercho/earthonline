@@ -1728,6 +1728,10 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // person whom a car knocks down falls, lies and gets up as a body with joints (eo-player
             // people_joints.rs).
             "--struck-joints" | "--no-struck-joints" => eo_player::people_joints::set_struck_joints(s == "--struck-joints"),
+            // who sits in the cars and how the parked ones are hit (agents/parked.rs)
+            "--all-drivers" | "--no-all-drivers" => agents::parked::set_all_drivers(s == "--all-drivers"),
+            "--parked-knock" | "--no-parked-knock" => agents::parked::set_parked_knock(s == "--parked-knock"),
+            "--parked-occupants" | "--no-parked-occupants" => agents::parked::set_parked_occupants(s == "--parked-occupants"),
             // (`--crash-crumple`; on in the play look, off in every tier; needs
             // `--car-damage`) a car folds up against what it hits (eo-player crumple.rs).
             "--crash-crumple" | "--no-crash-crumple" => eo_player::vehicle::settings::set_crash_crumple(s == "--crash-crumple"),
@@ -2366,6 +2370,9 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-body-shape     Cars collide as their lower body and cabin, measured on the drawn body: nothing solid over a bonnet or a pickup's bed (opt-in, local play; with --car-materials; --no-car-body-shape: a box to the roof, as before)\n\
     --crash-drive        A hard crash takes engine power and bends the front end, and a wrecked traffic car stays in the road with its hazards on (opt-in, local play; with --car-damage; --no-crash-drive: a crash changes nothing in the driving, as before)\n\
     --no-struck-people   A person whom a car hits can catch on the ground's inner edges and fly metres up, as before 2026-12-24 (default on: they slide, and are thrown as far as measured)\n\
+    --all-drivers        Every driven car within the reach of the cars' near bodies has its driver, not only the nearest eight within 32 m (on in --play/--play-look; --no-all-drivers)\n\
+    --parked-knock       A parked car is hit by a struck car as by yours, and a resident's parked car stays where it was pushed (on in --play/--play-look; --no-parked-knock)\n\
+    --parked-occupants   Parked cars have someone at the wheel too (off everywhere; --no-parked-occupants)\n\
     --struck-joints      A person whom a car knocks down falls and lies as a body with joints, at most six at once, and gets up through a crouch; without a live pose near the camera they stay in one piece (on in --play/--play-look, local play only; --no-struck-joints: one stiff shape, as before)\n\
     --crash-crumple      A car folds up against what it hits, as deep as its dent, and springs back by the speed it hit with; the dent shows as it folds (on in --play/--play-look and in a --connect window; with --car-damage; --no-crash-crumple: it stops in one step, as a box, as before)\n\
     --crash-sound        The cars' crashes and scrapes, made from the blow itself, and tyres that squeal by their own slip (opt-in, local play; --no-crash-sound: a crash is silent, as before)\n\

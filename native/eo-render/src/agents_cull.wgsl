@@ -286,7 +286,9 @@ fn assign(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Cabin occupants have their own small feed budget. They consume no street crowd
     // hero slots and the enclosing vehicle casts their exterior shadow.
     if (cls == AG_PERSON && a.clip == AG_CABIN_CLIP) {
-        if ((views & 1u) != 0u && d <= 32.0 && ag_in_camera(s) && !ag_occluded(s.c - vec3<f32>(s.r), s.c + vec3<f32>(s.r))) {
+        // (`--all-drivers`) as far as cars keep their near bodies (LOD 0 and 1)
+        let reach = select(32.0, max(32.0, ag.veh_radius.y), (a.flags & AG_CABIN_WIDE) != 0u);
+        if ((views & 1u) != 0u && d <= reach && ag_in_camera(s) && !ag_occluded(s.c - vec3<f32>(s.r), s.c + vec3<f32>(s.r))) {
             let lod = max(by_distance, select(select(3u, 2u, d < 16.0), 1u, d < 6.0));
             if (lod < 4u) { ag_records[i * AG_VIEWS] = ag_take(0u, m.meshes[lod], lod); }
         }

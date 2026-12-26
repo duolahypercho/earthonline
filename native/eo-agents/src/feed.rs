@@ -1441,6 +1441,11 @@ pub struct Feeder {
     pub drivers: HashMap<u64, usize>,
     /// Close driver candidates are selected on the feed worker at simulation publication rate.
     pub driver_eye: Option<glam::Vec3>,
+    /// (`--all-drivers`) Every driven car within this (m) of `driver_eye` has its driver. None:
+    /// the nearest `MAX_NPC_DRIVERS` within `DRIVER_RADIUS_M`.
+    pub driver_far: Option<f32>,
+    /// (`--parked-occupants`) Parked traffic has someone at the wheel too.
+    pub parked_occupants: bool,
     pub walker_slots: Vec<WalkerSlot>,
     pub vehicle_slots: Vec<VehicleSlot>,
     pub dog_slots: Vec<DogSlot>,
@@ -1748,14 +1753,41 @@ struct DriverCandidate {
     hero: bool,
 }
 
-/// Keep at most the nearest eight, before avatar lookup or skinning.
-fn consider_driver(nearest: &mut Vec<DriverCandidate>, id: u64, eye: glam::Vec3, car: GpuAgent, person: Person, hero: bool) {
+/// (`--parked-occupants`) Someone at the wheel of a parked car the feed does not hold (the
+/// street's own, eo-app): the same person for the same `id`, among the everyday outfits.
+pub fn parked_occupant(lib: &Library, car: &GpuAgent, id: u32) -> Option<GpuAgent> {
+    let families = lib.meta.people_models.len();
+    if families == 0 {
+        return None;
+    }
+    let person = Person::traffic(lib, 0, id);
+    let pool = match lib.generator {
+        Some(g) => g.model(person.outfit, families),
+        None => {
+            let draw = eo_sim::rng::keyed_random(&format!("citizen-{id}"), "civilian-family");
+            let first = ((draw * families as f64) as usize).min(families - 1);
+            let everyday = |i: &usize| {
+                lib.meta.model_names.get(lib.meta.people_models[*i] as usize).is_none_or(|n| crate::corridor_life::is_everyday_sf_avatar(n))
+            };
+            (0..families).map(|k| (first + k) % families).find(everyday).unwrap_or(first)
+        }
+    };
+    let mut body = crate::occupants::seated(lib, car, lib.meta.people_models[pool], person.driver_scale(lib, pool))?;
+    body.color = person.outfit;
+    body.clip = crate::occupants::CABIN_CLIP;
+    Some(body)
+}
+
+/// Keep at most the nearest eight (`far`: all within it), before avatar lookup or skinning.
+#[allow(clippy::too_many_arguments)]
+fn consider_driver(nearest: &mut Vec<DriverCandidate>, id: u64, eye: glam::Vec3, car: GpuAgent, person: Person, hero: bool, far: Option<f32>) {
     use crate::occupants::{DRIVER_RADIUS_M, MAX_NPC_DRIVERS};
+    let (radius, most) = far.map_or((DRIVER_RADIUS_M, MAX_NPC_DRIVERS), |far| (far.max(DRIVER_RADIUS_M), usize::MAX));
     let distance = eye.distance_squared(car.pos.into());
-    if !(distance <= DRIVER_RADIUS_M * DRIVER_RADIUS_M) { return; }
+    if !(distance <= radius * radius) { return; }
     let at = nearest.partition_point(|item| (item.distance, item.person.id) <= (distance, person.id));
-    if at == MAX_NPC_DRIVERS { return; }
-    if nearest.len() == MAX_NPC_DRIVERS { nearest.pop(); }
+    if at == most { return; }
+    if nearest.len() == most { nearest.pop(); }
     nearest.insert(at, DriverCandidate { id, distance, car, person, hero });
 }
 
@@ -1999,6 +2031,8 @@ impl Feeder {
             last_feet: HashMap::new(),
             drivers: HashMap::new(),
             driver_eye: None,
+            driver_far: None,
+            parked_occupants: false,
             portrait: None,
             portrait_slots: vec![],
             walker_slots: vec![],
@@ -2478,8 +2512,8 @@ impl Feeder {
                 };
                 if a.kind == eo_sim::output::KIND_BICYCLE && self.emit_cyclist(lib, &car, body, a.anim, (a.flags & eo_sim::output::FLAG_PARKED == 0).then(|| Person::corridor(lib, a.id)), out) { continue; }
                 out.push(body);
-                if let Some(eye) = self.driver_eye && a.flags & eo_sim::output::FLAG_PARKED == 0 {
-                    consider_driver(drivers, id, eye, *out.last().unwrap(), Person::corridor(lib, a.id), false);
+                if let Some(eye) = self.driver_eye && (self.parked_occupants || a.flags & eo_sim::output::FLAG_PARKED == 0) {
+                    consider_driver(drivers, id, eye, *out.last().unwrap(), Person::corridor(lib, a.id), false, self.driver_far);
                 }
             } else if !lib.meta.people_models.is_empty() {
                 let route_y = f64::from(y);
@@ -2734,12 +2768,16 @@ impl Feeder {
                     if let Some(v) = vrich {
                         if v.seated_driver_citizen_id != ID_NONE {
                             let hero = self.walk_map.is_some() && seated_rich.get(&v.seated_driver_citizen_id).is_some_and(|nr| nr.hero_candidate);
-                            consider_driver(&mut drivers, id, eye, drawn, Person::resident(&lib, ri, v.seated_driver_citizen_id, v.driver_avatar_override), hero);
+                            consider_driver(&mut drivers, id, eye, drawn, Person::resident(&lib, ri, v.seated_driver_citizen_id, v.driver_avatar_override), hero, self.driver_far);
+                        } else if self.parked_occupants && a.flags & eo_sim::output::FLAG_PARKED != 0
+                            && !r.npc_rich.iter().any(|n| n.vehicle_id == a.id && n.car_access != CarAccessPhase::None) {
+                            // (nobody is getting in or out of it)
+                            consider_driver(&mut drivers, id, eye, drawn, Person::traffic(&lib, ri, a.id), false, self.driver_far);
                         } else if eye.distance_squared(drawn.pos.into()) <= crate::occupants::DRIVER_RADIUS_M.powi(2) {
                             transferring_cars.insert(a.id, drawn);
                         }
-                    } else if a.flags & eo_sim::output::FLAG_PARKED == 0 && !matches!(a.kind, eo_sim::output::KIND_BICYCLE | eo_sim::output::KIND_MOTORCYCLE) {
-                        consider_driver(&mut drivers, id, eye, drawn, Person::traffic(&lib, ri, a.id), false);
+                    } else if (self.parked_occupants || a.flags & eo_sim::output::FLAG_PARKED == 0) && !matches!(a.kind, eo_sim::output::KIND_BICYCLE | eo_sim::output::KIND_MOTORCYCLE) {
+                        consider_driver(&mut drivers, id, eye, drawn, Person::traffic(&lib, ri, a.id), false, self.driver_far);
                     }
                 }
             }
@@ -3470,6 +3508,7 @@ impl Feeder {
                     body.color = driver.person.outfit;
                     body.clip = crate::occupants::CABIN_CLIP;
                     body.flags = driver.car.flags & (crate::AGENT_IN_BORE | (crate::BORE_DEPTH_MAX_Q << crate::BORE_DEPTH_SHIFT));
+                    if self.driver_far.is_some() { body.flags |= crate::AGENT_CABIN_WIDE; }
                     self.drivers.insert(driver.id, out.len());
                     out.push(body);
                 }

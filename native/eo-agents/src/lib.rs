@@ -223,6 +223,9 @@ const _: () = assert!(AGENT_HERO_CLAIMED & (eo_sim::output::FLAG_PARTY | eo_sim:
 
 /// The player (or the player's car): drawn whatever its distance (no cap demotion).
 pub const AGENT_PLAYER: u32 = 1 << 16;
+/// (`--all-drivers`) On a person in a car (`occupants::CABIN_CLIP`) only: drawn as far as cars keep
+/// their near bodies, not just 32 m. (On a vehicle this bit is its cornering lamp.)
+pub const AGENT_CABIN_WIDE: u32 = 1 << 7;
 /// Turn signal lamps lit this frame (the blink is decided on the CPU clock).
 pub const AGENT_BLINK_ON: u32 = 1 << 17;
 /// In a tunnel's bore (`--structures --tunnels`; the feed's `bore_at` for a

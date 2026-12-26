@@ -14,6 +14,8 @@ const REJOIN_DISTANCE_M: f64 = 0.20;
 const REJOIN_SPEED_MPS: f64 = 0.5;
 const REJOIN_ANGLE_COS: f64 = 0.999;
 const RELEASE_HYSTERESIS_M: f64 = 8.0;
+/// Slower than this a body has come to rest (m/s).
+const SETTLED_MPS: f32 = 0.15;
 const OFF_ROUTE_RECOVERY_DISTANCE_M: f64 = 25.0;
 
 #[derive(Clone, Copy)]
@@ -404,6 +406,9 @@ pub struct ContactTraffic {
     drivers: BTreeMap<u64, TrafficDriver>,
     weather: WeatherPhysics,
     displaced: BTreeMap<u64, (crate::vehicle::VehicleState, PosedTraffic, f64, f64)>,
+    /// (`--parked-knock`, eo-app) A parked car is a body when something struck comes at it, not
+    /// only when the player does, and one its driver takes on again leaves where it was pushed.
+    parked_knock: bool,
 }
 
 /// A physical pose for the existing traffic instance, absolute game metres.
@@ -432,6 +437,10 @@ impl ContactTraffic {
     /// Each driven body: its id, its model and whether it is parked.
     pub fn bodies(&self) -> impl Iterator<Item = (u64, &Vehicle, TrafficModel, bool)> {
         self.drivers.iter().map(|(&id, d)| (id, &d.car, d.target.model, d.target.parked))
+    }
+
+    pub fn set_parked_knock(&mut self, on: bool) {
+        self.parked_knock = on;
     }
 
     #[cfg(test)]
@@ -544,6 +553,16 @@ impl ContactTraffic {
         fleet.weather = weather;
         let mut scripted_poses = Vec::new();
         let mut seen = BTreeSet::new();
+        // (`--parked-knock`) the bodies just struck and still moving: where, how fast, how long
+        let knocked: Vec<(DVec3, f64, f64)> = fleet
+            .drivers
+            .values()
+            .filter(|d| fleet.parked_knock && d.quiet_ticks < QUIET_STEPS)
+            .filter_map(|d| {
+                let speed = world.physics.bodies[d.car.body].linvel().length();
+                (speed >= SETTLED_MPS).then(|| (d.car.datum(world), f64::from(speed), d.car.spec.length))
+            })
+            .collect();
         for mut t in targets {
             let id = t.pose.id;
             let parked_state = fleet.displaced.get(&id).copied();
@@ -552,10 +571,17 @@ impl ContactTraffic {
             let reach = 3.5
                 + 0.5 * f64::from(t.pose.chassis.length())
                 + 0.3 * (actor_speed.abs() + f64::from(t.speed.abs()));
+            // the same reach about each struck body, with its own half length, for a parked car
+            let length = f64::from(t.pose.chassis.length());
+            let struck_near = |at: DVec3, margin: f64| {
+                t.parked && knocked.iter().any(|&(p, speed, other)| {
+                    (p.y - at.y).abs() < 2.5 && p.distance(at) < 3.5 + 0.5 * (length + other) + 0.3 * speed + margin
+                })
+            };
             let existing_compatible = fleet.drivers.get(&id).is_some_and(|d| {
                 d.target.pose.chassis == t.pose.chassis
                     && d.target.model == t.model
-                    && d.target.parked == t.parked
+                    && (d.target.parked == t.parked || fleet.parked_knock)
             });
             if existing_compatible {
                 let should_release = {
@@ -570,8 +596,9 @@ impl ContactTraffic {
                     if t.parked {
                         beyond_hysteresis
                             && undisturbed
+                            && !struck_near(actual, RELEASE_HYSTERESIS_M)
                             && (rejoined(world, &d.car, &t)
-                                || world.physics.bodies[d.car.body].linvel().length() < 0.15)
+                                || world.physics.bodies[d.car.body].linvel().length() < SETTLED_MPS)
                     } else {
                         let recovery_dist = OFF_ROUTE_RECOVERY_DISTANCE_M.max(reach + RELEASE_HYSTERESIS_M);
                         (beyond_hysteresis && undisturbed && rejoined(world, &d.car, &t))
@@ -609,8 +636,7 @@ impl ContactTraffic {
             if let Some(d) = fleet.drivers.remove(&id) {
                 world.physics.remove_body(d.car.body);
             }
-            if datum.distance(near) < reach
-                && (datum.y - near.y).abs() < 2.5
+            if (datum.distance(near) < reach && (datum.y - near.y).abs() < 2.5 || struck_near(datum, 0.0))
                 && world.is_resident(datum.x, datum.z)
             {
                 let mut car = t.spawn(world, datum);
@@ -625,7 +651,9 @@ impl ContactTraffic {
                 fleet.drivers.insert(id, TrafficDriver { car, target: t, quiet_ticks: QUIET_STEPS, before_step: None });
                 seen.insert(id);
             } else {
-                if let Some((_, p, _, _)) = parked_state {
+                // pushed while parked and since driven off: it is where its route has it
+                if fleet.parked_knock && !t.parked && fleet.displaced.remove(&id).is_some() {
+                } else if let Some((_, p, _, _)) = parked_state {
                     let fwd = glam::Quat::from_array(p.2) * glam::Vec3::Z;
                     t.pose.datum = p.1;
                     t.pose.yaw = fwd.x.atan2(fwd.z);
@@ -686,6 +714,67 @@ mod tests {
                 id: 1, datum: [0.; 3], yaw: 0., pitch: 0.,
                 chassis: TrafficChassis::Class { length, width: 2.0 },
             },
+        }
+    }
+
+    #[test]
+    fn a_struck_parked_car_strikes_the_next_one() {
+        let run = |knock: bool| {
+            let mut world = world();
+            world.load_blocking(DVec3::ZERO, crate::world::STEP_RADIUS_M);
+            world.contact_traffic.set_parked_knock(knock);
+            let mut scripted = TrafficBodies::default();
+            let cars = [(1, 0.0), (2, 5.9)].map(|(id, z)| {
+                let mut car = target(TrafficModel::Road(VehicleModel::Sedan), 4.85);
+                (car.pose.id, car.pose.datum) = (id, [0.0, 0.0, z]);
+                car
+            });
+            // the player behind the first car, out of the second one's reach
+            let near = DVec3::new(0.0, 0.0, -5.0);
+            let mut frame = |world: &mut CollisionWorld| {
+                ContactTraffic::sync(world, &mut scripted, near, 0.0, WeatherPhysics::default(), cars);
+                world.step_physics();
+            };
+            for _ in 0..60 { frame(&mut world); }
+            assert!(world.contact_traffic.body(1).is_some() && world.contact_traffic.body(2).is_none());
+            let first = world.contact_traffic.body(1).unwrap();
+            world.physics.bodies[first].set_linvel([0.0, 0.0, 8.0].into(), true);
+            world.contact_traffic.drivers.get_mut(&1).unwrap().quiet_ticks = 0;
+            for _ in 0..120 { frame(&mut world); }
+            let at = |id| world.contact_traffic.drivers.get(&id).map(|d| d.car.datum(&world).z)
+                .or_else(|| world.contact_traffic.displaced.get(&id).map(|d| f64::from(d.1.1[2])));
+            (at(1).unwrap(), at(2))
+        };
+        let (first, second) = run(false);
+        // off, the second is a route's box that nothing moves: the first stops dead against it
+        assert!(second.is_none() && first < 1.3, "off: {first:.2} {second:?}");
+        let (first, second) = run(true);
+        let second = second.expect("the second car is a body");
+        assert!(second > 6.1 && second - first > 4.4, "it is pushed and they do not overlap: {first:.2} {second:.2}");
+    }
+
+    #[test]
+    fn a_parked_car_of_every_body_type_is_pushed_and_slows_its_striker() {
+        use TrafficModel::*;
+        for model in [Road(VehicleModel::Sedan), Road(VehicleModel::Hatchback), Road(VehicleModel::DeliveryVan),
+            Wagon, Coupe, MidEngineCoupe, CompactSuv, FullSizeSuv, Minivan, Pickup, Taxi, PatrolSedan, PatrolSuv, BoxTruck, CityBus] {
+            let length = model.reference().length as f32;
+            let mut world = world();
+            world.load_blocking(DVec3::ZERO, crate::world::STEP_RADIUS_M);
+            let mut scripted = TrafficBodies::default();
+            let mut parked = target(model, length);
+            parked.pose.datum = [0.0, 0.0, 0.5 * (4.85 + length) + 0.2];
+            let mut striker = target(Road(VehicleModel::Sedan), 4.85);
+            striker.pose.id = 2;
+            ContactTraffic::sync(&mut world, &mut scripted, DVec3::Z * 3.0, 30.0, WeatherPhysics::default(), [parked, striker]);
+            for _ in 0..30 { world.step_physics(); }
+            let start = world.contact_traffic.drivers[&1].car.datum(&world).z;
+            let body = world.contact_traffic.drivers[&2].car.body;
+            world.physics.bodies[body].set_linvel([0.0, 0.0, 10.0].into(), true);
+            for _ in 0..60 { world.step_physics(); }
+            let moved = world.contact_traffic.drivers[&1].car.datum(&world).z - start;
+            let left = world.physics.bodies[body].linvel().z;
+            assert!(moved > 0.05 && left < 8.0, "{model:?}: moved {moved:.3} m, striker left at {left:.2} m/s");
         }
     }
 

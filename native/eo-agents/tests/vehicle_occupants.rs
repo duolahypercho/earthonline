@@ -157,6 +157,48 @@ fn traffic_uses_eight_nearby_drivers_with_no_extra_walker_bodies() {
     out.clear();
     f.build(&frame, &mut out);
     assert_eq!(out.len(), 200);
+    // (`--all-drivers`) every driven car within the reach: ids 1..=45 of cars 2 m apart to 90 m
+    let wide = eo_agents::AGENT_CABIN_WIDE;
+    assert!(out.iter().all(|a| a.clip != CABIN_CLIP));
+    f.driver_eye = Some(Vec3::ZERO);
+    f.driver_far = Some(90.0);
+    let mut all = Vec::new();
+    for _ in 0..200 {
+        frame.time += 0.05;
+        out.clear();
+        let start = Instant::now();
+        f.build(&frame, &mut out);
+        all.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    all.sort_by(f64::total_cmp);
+    eprintln!("200-car feed, all drivers to 90 m, 200 samples: median {:.4} ms, p95 {:.4} ms", all[100], all[189]);
+    assert_eq!(out.len(), 245);
+    assert!(out[200..].iter().all(|d| d.clip == CABIN_CLIP && d.flags & wide != 0 && d.pos[0] <= 91.0));
+    // (`--parked-occupants`) the parked car too
+    f.parked_occupants = true;
+    out.clear();
+    f.build(&frame, &mut out);
+    assert_eq!(out.len(), 246);
+}
+
+#[test]
+fn every_body_type_seats_a_driver_and_a_parked_one_when_asked() {
+    let Some(lib) = library() else { return };
+    let models = &lib.meta.vehicle_models;
+    assert!(models.len() > 15, "{:?}", models.keys().collect::<Vec<_>>());
+    for (name, &model) in models {
+        assert!(lib.meta.driver_cabins.contains_key(&model), "{name} has no driver seat");
+        let car = GpuAgent { model, rot: glam::Quat::IDENTITY.to_array(), scale: 1.0, ..Default::default() };
+        let seat = Vec3::from(lib.meta.driver_cabins[&model].seat);
+        let body = eo_agents::feed::parked_occupant(&lib, &car, 7).unwrap_or_else(|| panic!("{name} seats nobody"));
+        assert_eq!(body.clip, CABIN_CLIP);
+        let hips = rig::joint_at(&lib, &body, joint("Bip01 Pelvis")).unwrap();
+        let hand = rig::joint_at(&lib, &body, joint("Bip01 R Hand")).unwrap();
+        let crown = rig::head(&lib, &body).unwrap().crown.y;
+        let top = lib.vehicle_chassis_bounds(model).unwrap().1.y;
+        eprintln!("{name}: seat {seat:?}, crown {crown:.3}, body top {top:.3}");
+        assert!(hips.distance(seat) < 0.2 && hand.z > hips.z + 0.2 && seat.x > 0.0, "{name}: hips {hips:?}, hand {hand:?}, seat {seat:?}");
+    }
 }
 
 #[test]

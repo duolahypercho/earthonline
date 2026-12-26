@@ -202,6 +202,8 @@ pub struct PlayGlobals {
     car_damage: Option<bool>,
     crash_crumple: Option<bool>,
     struck_joints: Option<bool>,
+    all_drivers: Option<bool>,
+    parked_knock: Option<bool>,
     traffic_street_plan: Option<bool>,
     traffic_incidents: Option<bool>,
     traffic_emergencies: Option<bool>,
@@ -369,6 +371,8 @@ impl PlayGlobals {
         if let Some(v) = self.car_damage { eo_player::damage::set_car_damage(v); }
         if let Some(v) = self.crash_crumple { eo_player::vehicle::settings::set_crash_crumple(v); }
         if let Some(v) = self.struck_joints { eo_player::people_joints::set_struck_joints(v); }
+        if let Some(v) = self.all_drivers { crate::agents::parked::set_all_drivers(v); }
+        if let Some(v) = self.parked_knock { crate::agents::parked::set_parked_knock(v); }
         if let Some(v) = self.traffic_street_plan { crate::agents::set_traffic_street_plan(v); }
         if let Some(v) = self.traffic_incidents { crate::agents::set_traffic_incidents(v); }
         if let Some(v) = self.traffic_emergencies { crate::agents::set_traffic_emergencies(v); }
@@ -1792,6 +1796,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--struck-people" | "--no-struck-people" => eo_player::people_contact::set_struck_people(s == "--struck-people"),
             // (`--struck-joints`; on in the play look) a person whom a car hits falls as a body with joints (main.rs)
             "--struck-joints" | "--no-struck-joints" => eo_player::people_joints::set_struck_joints(s == "--struck-joints"),
+            "--all-drivers" | "--no-all-drivers" => crate::agents::parked::set_all_drivers(s == "--all-drivers"),
+            "--parked-knock" | "--no-parked-knock" => crate::agents::parked::set_parked_knock(s == "--parked-knock"),
+            "--parked-occupants" | "--no-parked-occupants" => crate::agents::parked::set_parked_occupants(s == "--parked-occupants"),
             // (`--crash-crumple`; on in the play look) a car folds up against what it hits (main.rs)
             "--crash-crumple" | "--no-crash-crumple" => eo_player::vehicle::settings::set_crash_crumple(s == "--crash-crumple"),
             // (`--crash-sound`; off in the play look too) what the cars strike and scrape is heard (main.rs)
@@ -2328,6 +2335,9 @@ fn play_look_defaults_with(
     g.crash_crumple = Some(car_damage && query("--crash-crumple", "--no-crash-crumple", None));
     // the owner's word of 2026-12-25: a person whom a car hits is not one stiff shape
     g.struck_joints = Some(query("--struck-joints", "--no-struck-joints", None));
+    // the owner's word of 2026-12-25: a driver in every driven car, and parked cars are hit too
+    g.all_drivers = Some(query("--all-drivers", "--no-all-drivers", None));
+    g.parked_knock = Some(query("--parked-knock", "--no-parked-knock", None));
     g.traffic_street_plan = Some(query("--traffic-street-plan", "--no-traffic-street-plan", None));
     if a.game.vehicle_materials || a.look.car_lamps > 0 || a.look.car_wet > 0 {
         a.look.car_materials = 1;
@@ -9957,6 +9967,26 @@ mod play_defaults_tests {
         // a bench without the play look leaves both to its line
         let (_, _, g) = parse_full(&raw(&["--play", "--bench"])).unwrap();
         assert_eq!((g.car_damage, g.crash_crumple), (None, None));
+    }
+
+    #[test]
+    fn all_drivers_and_parked_knock_are_play_defaults_with_kill_switches() {
+        let of = |line: &[&str]| {
+            let mut g = PlayGlobals::default();
+            play_look_defaults(&raw(line), &mut base_args(), &mut g);
+            (g.all_drivers, g.parked_knock)
+        };
+        assert_eq!(of(&["--play"]), (Some(true), Some(true)));
+        assert_eq!(of(&["--play", "--no-all-drivers", "--no-parked-knock"]), (Some(false), Some(false)));
+        let names = play_look_switches();
+        for name in ["--all-drivers", "--no-all-drivers", "--parked-knock", "--no-parked-knock"] {
+            assert!(names.iter().any(|n| n == name), "{name}");
+        }
+        // off by default, so no play-look entry; both forms parse
+        assert!(!names.iter().any(|n| n == "--parked-occupants"));
+        parse_full(&raw(&["--play", "--parked-occupants", "--no-parked-occupants"])).unwrap();
+        let (_, _, g) = parse_full(&raw(&["--play", "--bench"])).unwrap();
+        assert_eq!((g.all_drivers, g.parked_knock), (None, None));
     }
 
     #[test]
