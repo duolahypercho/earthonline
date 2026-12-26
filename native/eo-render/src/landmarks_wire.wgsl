@@ -502,7 +502,7 @@ const LM_AIR_RGB_CHROMA: f32 = 0.8;
 
 fn lm_aerial_over(dir: vec3<f32>, dist: f32, eye_y: f32, sky: LmAerialSky) -> vec4<f32> {
     let dh = dir.y * dist;
-    let dens = sky_path_density(dh) * sky_above_bank(eye_y, dh);
+    let dens = sky_path_density(dh) * sky_above_bank(eye_y, dh, skyu.cloud3.y - skyu.fog2.x + 25.0, select(0.0, skyu.lamps.w, skyu.cloud3.x > 0.0002));
     let ray = AT_RAY * 0.001 * exp(-max(eye_y + 0.5 * dh, 0.0) / 8000.0);
     // (`--spectral-air`) the aerosol by its Angstrom law in each channel (`atmo_s`)
     let spec_air = lm_spectral_air_on();

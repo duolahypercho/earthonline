@@ -344,7 +344,7 @@ fn rs_fallback_fog(dist: f32, ray: vec3<f32>) -> vec4<f32> {
     // (2) Analytical aerial perspective + weather fog veil up to `dist`.
     if (skyu.atmo2.x > 0.5 && dist < 1e8) {
         let dh = ray.y * dist;
-        let dens = sky_path_density(dh) * sky_above_bank(eye.y, dh);
+        let dens = sky_path_density(dh) * sky_above_bank(eye.y, dh, skyu.cloud3.y - skyu.fog2.x + 25.0, select(0.0, skyu.lamps.w, skyu.cloud3.x > 0.0002));
         let ray_e = AT_RAY * 0.001 * exp(-max(eye.y + 0.5 * dh, 0.0) / 8000.0);
         // (`--spectral-air`) the aerosol by its Angstrom law in each channel, as the volume's
         let spec_air = rs_spectral_air_on();
