@@ -4,7 +4,7 @@
 // AG_NAV_SLOTS slots of `ag_agents`; without its mark the old picture stays.
 
 const AG_NAV_MAGIC: f32 = 30519.0;
-const AG_NAV_HEADER: u32 = 8u;
+const AG_NAV_HEADER: u32 = 12u;
 const AG_NAV_SLOTS: u32 = 56u;
 // metres from the screen's middle to its side
 const AG_NAV_RANGE: f32 = 130.0;
@@ -84,6 +84,7 @@ fn ag_nav_screen(uv: vec2f, f: f32, light: f32) -> vec3f {
     let px = max(f * AG_NAV_RANGE, 0.5);
     let majors = AG_NAV_HEADER + u32(head.y);
     let count = AG_NAV_HEADER + min(u32(head.z), AG_NAV_SLOTS * 4u - AG_NAV_HEADER);
+    let way = count + min(u32(ag_nav_row(1u).w), AG_NAV_SLOTS * 4u - count);
     var near = vec2f(1e4, 1e4);
     for (var i = AG_NAV_HEADER; i < count; i++) {
         let s = ag_nav_row(i);
@@ -96,6 +97,13 @@ fn ag_nav_screen(uv: vec2f, f: f32, light: f32) -> vec3f {
             near.y = min(near.y, d);
         }
     }
+    var route = 1e4;
+    for (var i = count; i < way; i++) {
+        let s = ag_nav_row(i);
+        let e = s.zw - s.xy;
+        let t = clamp(dot(at - s.xy, e) / max(dot(e, e), 1e-4), 0., 1.);
+        route = min(route, distance(at, s.xy + t * e));
+    }
     let minor = 1. - smoothstep(3.6, 3.6 + px, near.y);
     let case_ = 1. - smoothstep(7.6, 7.6 + px, near.x);
     let major = 1. - smoothstep(6.0, 6.0 + px, near.x);
@@ -103,6 +111,7 @@ fn ag_nav_screen(uv: vec2f, f: f32, light: f32) -> vec3f {
     col = mix(col, vec3f(0.085, 0.105, 0.14), minor);
     col = mix(col, vec3f(0.004, 0.006, 0.01), case_);
     col = mix(col, vec3f(0.30, 0.34, 0.40), major);
+    col = mix(col, vec3f(0.10, 0.45, 0.95), 1. - smoothstep(4.5, 4.5 + px, route));
     // the car: an arrow with a soft ring
     let q = (p - car) * 10.;
     let ring = length(q);
@@ -112,13 +121,30 @@ fn ag_nav_screen(uv: vec2f, f: f32, light: f32) -> vec3f {
     // the next street in a band along the top, this one and the time along the foot
     let top = aspect - 0.11;
     let foot = -aspect + 0.09;
+    let turn = ag_nav_row(8u);
     if (p.y > aspect - 0.22) {
         col = vec3f(0.018, 0.024, 0.036);
-        col = mix(col, vec3f(0.95), ag_nav_word(p, vec2f(0., top), vec2f(0.028, 0.055), 2u, f));
-        // an arrow ahead, before the name
-        let a = (p - vec2f(-0.87, top)) * 14.;
-        col = mix(col, vec3f(0.95, 0.62, 0.25), step(abs(a.x), 0.8 - a.y) * step(-0.1, a.y) * step(a.y, 0.8)
-            + step(abs(a.x), 0.22) * step(-0.8, a.y) * step(a.y, -0.1));
+        let code = u32(turn.x);
+        col = mix(col, vec3f(0.95), ag_nav_word(p, vec2f(select(0., 0.27, code > 0u), top), vec2f(0.028, 0.055), 2u, f));
+        // the way to turn: ahead, or the marked way's next turn with its distance
+        var a = (p - vec2f(-0.87, top)) * 14.;
+        if (code == 1u) {
+            a = vec2f(-a.y, a.x);
+        }
+        if (code == 2u) {
+            a = vec2f(a.y, -a.x);
+        }
+        if (code == 3u) {
+            a = -a;
+        }
+        var mark = step(abs(a.x), 0.8 - a.y) * step(-0.1, a.y) * step(a.y, 0.8) + step(abs(a.x), 0.22) * step(-0.8, a.y) * step(a.y, -0.1);
+        if (code == 4u) {
+            mark = 1. - step(0.55, length(a));
+        }
+        col = mix(col, vec3f(0.95, 0.62, 0.25), min(mark, 1.));
+        if (code > 0u) {
+            col = mix(col, vec3f(0.95, 0.62, 0.25), ag_nav_distance(p, vec2f(-0.66, top), turn.y, u32(turn.z), f));
+        }
     }
     if (p.y < -aspect + 0.18) {
         col = vec3f(0.012, 0.016, 0.026);
@@ -139,4 +165,87 @@ fn ag_nav_screen(uv: vec2f, f: f32, light: f32) -> vec3f {
         col = mix(col, vec3f(0.95), min(ink, 1.));
     }
     return col * mix(0.45, 1.0, light);
+}
+
+// The next turn's distance from `c`: up to three digits, one decimal for miles and kilometres,
+// and the unit (0 ft, 1 mi, 2 m, 3 km).
+fn ag_nav_distance(p: vec2f, c: vec2f, value: f32, unit: u32, f: f32) -> f32 {
+    let size = vec2f(0.022, 0.044);
+    let tenth = unit == 1u || unit == 3u;
+    var v = u32(select(value, value * 10., tenth) + 0.5);
+    var ink = 0.;
+    var x = c.x + 0.12;
+    for (var i = 0u; i < 4u; i++) {
+        ink += ag_screen_char(p, vec2f(x, c.y), size, v % 10u, f);
+        v /= 10u;
+        x -= 0.052;
+        if (tenth && i == 0u) {
+            ink += 1. - smoothstep(0.006, 0.006 + f, max(abs(p.x - x - 0.014), abs(p.y - c.y + 0.038)));
+            x -= 0.022;
+        }
+        if (v == 0u && (!tenth || i > 0u)) {
+            break;
+        }
+    }
+    // F T, M I, M, K M as `ag_nav_char` numbers the letters
+    var units = array<vec2u, 4>(vec2u(15u, 26u), vec2u(21u, 33u), vec2u(21u, 255u), vec2u(19u, 21u));
+    let u = units[min(unit, 3u)];
+    ink += ag_nav_char(p, vec2f(c.x + 0.18, c.y), size * 0.8, u.x, f) + ag_nav_char(p, vec2f(c.x + 0.222, c.y), size * 0.8, u.y, f);
+    return min(ink, 1.);
+}
+
+// The cluster's tell-tales, lit from the car's own flags (eo-player car_lights): arrows that
+// flash, and the side (green), low (green) and high (blue) beam lamps. `p` is -1..1 across and
+// up a dial's face or a cluster screen; `place` 0 the speed dial (arrows), 1 the engine dial
+// (lamps), 2 a screen (both). The colour is a share of the tell-tale's own light.
+fn ag_tell(p: vec2f, flags: u32, place: u32, f: f32) -> vec3f {
+    let green = vec3f(0.05, 0.85, 0.20);
+    var col = vec3f(0.);
+    let y = select(-0.68, 0.72, place == 2u);
+    let e = max(f, 0.01);
+    if (place != 1u && (flags & (1u << 17u)) != 0u) {
+        for (var i = 0u; i < 2u; i++) {
+            let right = i == 1u;
+            if ((flags & select(AG_FLAG_TURN_LEFT, AG_FLAG_TURN_RIGHT, right)) != 0u) {
+                // mirrored so that each arrow points outwards
+                var a = (p - vec2f(select(-0.24, 0.24, right), y)) / 0.11;
+                a.x *= select(-1., 1., right);
+                let head = step(0., a.x) * step(a.x + abs(a.y), 1.);
+                let stem = step(-0.9, a.x) * step(a.x, 0.) * step(abs(a.y), 0.36);
+                col += green * max(head, stem);
+            }
+        }
+    }
+    if (place != 0u && (flags & (1u << 20u)) != 0u) {
+        let low = (flags & (1u << 21u)) != 0u;
+        let high = (flags & (1u << 22u)) != 0u;
+        let side = (flags & (1u << 23u)) != 0u;
+        if (low || high || side) {
+            let c = select(green, vec3f(0.10, 0.30, 1.0), high);
+            let a = (p - vec2f(0., y)) / 0.12;
+            // a lamp's D, and its rays: level for the high beam, falling for the low
+            let lamp = step(0., a.x) * (1. - smoothstep(0.75, 0.75 + e * 8., length(a * vec2f(1.3, 1.))));
+            var rays = 0.;
+            for (var i = -1; i <= 1; i++) {
+                let slope = select(0., 0.35, low && !high);
+                let line = a.y - f32(i) * 0.42 - (a.x + 0.3) * slope;
+                rays = max(rays, step(-1.2, a.x) * step(a.x, -0.2) * (1. - step(0.11, abs(line))));
+            }
+            col += c * max(lamp, rays);
+        }
+    }
+    return min(col, vec3f(1.));
+}
+
+// The fuel (part 30) or temperature (31) needle of the car at `at`: its pivot in the body and
+// its turn from the empty or cold end, clockwise as the driver sees it; w below 0: none. The
+// cook parks both needles at that end (eo-agents cockpit.rs `add_dial_faces`).
+fn ag_nav_needle(part: u32, at: vec2f) -> vec4f {
+    if (!ag_nav_ready(at)) {
+        return vec4f(-1.);
+    }
+    let temp = part == 31u;
+    let share = ag_nav_row(9u)[select(0u, 1u, temp)];
+    let pivot = ag_nav_row(select(10u, 11u, temp));
+    return vec4f(pivot.xyz, select(-1., clamp(share, 0., 1.) * 4.71239, pivot.w > 0.));
 }

@@ -24,6 +24,8 @@ pub mod light_switches; // the critic-gated lighting switches: the one table of 
 pub mod map;
 pub mod map_palette; // the map marks' palettes, from the design system's tokens (`MapPois::palette`)
 pub mod nav; // (`--car-hud`) a car's centre screen: the streets round it
+mod car_nav;
+pub mod route; // (`--car-hud`) the way to a marked place on the city's roads
 pub mod photo; // the photo mode panel
 pub mod pins; // the pause map's place pins: `map::MapPois::places`, drawn and clicked (`Ui::set_map_places`)
 mod screens;
@@ -202,6 +204,17 @@ pub struct DriveHud {
     pub rpm: f32,
     /// Where the engine's red band starts (the car's driving record).
     pub redline_rpm: f32,
+    /// The lamps the driver has on ([`lamp`] bits).
+    pub lamps: u8,
+}
+
+/// The lamp signs' bits of [`DriveHud::lamps`].
+pub mod lamp {
+    pub const LEFT: u8 = 1;
+    pub const RIGHT: u8 = 2;
+    pub const SIDE: u8 = 4;
+    pub const LOW: u8 = 8;
+    pub const HIGH: u8 = 16;
 }
 
 impl Default for HudState {
@@ -361,8 +374,6 @@ pub struct UiStats {
 pub(crate) struct MapState {
     gpu: MapGpu,
     streets: StreetIndex,
-    /// (`--car-hud`) The streets a car's centre screen draws.
-    nav: nav::NavIndex,
     geo: eo_data::geo::GeoFrame,
     hud: MapTarget,
     hud_image: ImageId,
@@ -404,6 +415,8 @@ pub(crate) struct CarHudMemory {
     pub street_at: f64,
     /// Whether the car HUD was drawn on the last HUD frame.
     pub seen: bool,
+    pub lamps: u8,
+    pub lamps_at: f64,
 }
 
 /// What the HUD drew (`Ui::hud_readout`): counted by eo-app's play window (`play-counters.json`)
@@ -475,6 +488,7 @@ pub struct Ui {
     /// halo that keeps 4.5:1 text contrast (WCAG 2.2 SC 1.4.3) over the palest play-look sky.
     pub text_halo: bool,
     pub(crate) hud_mem: HudMemory,
+    car: Option<car_nav::CarNav>,
     pub(crate) hits: Vec<Hit>,
     pub(crate) focus: Option<usize>,
     pub(crate) hover: Option<usize>,
@@ -544,6 +558,8 @@ impl Ui {
     /// settings persist (None: in memory only, as with blocked storage).
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, repo_root: Option<&Path>, settings_path: Option<PathBuf>, map: Option<MapInputs<'_>>) -> Ui {
         let settings = settings_path.as_deref().map(Settings::load).unwrap_or_default();
+        // (`--car-hud`) the streets and the road graph, built only with the switch on
+        let car = map.as_ref().filter(|_| eo_data::drive_next::on("car-hud")).map(|m| car_nav::CarNav::new(m.city));
         let mut gpu = UiGpu::new(device, queue);
         let map = map.map(|m| {
             let mesh = MapMesh::build_with_pois(m.city, m.tunnels, m.pois);
@@ -556,7 +572,6 @@ impl Ui {
             MapState {
                 gpu: mg,
                 streets: StreetIndex::build(m.city),
-                nav: nav::NavIndex::build(m.city),
                 geo: eo_data::geo::GeoFrame::of_city(&m.city.meta),
                 hud,
                 hud_image,
@@ -599,6 +614,7 @@ impl Ui {
             hud_chrome: true,
             text_halo: false,
             hud_mem: HudMemory::default(),
+            car,
             hits: Vec::with_capacity(64),
             focus: Some(0),
             hover: None,
@@ -766,7 +782,20 @@ impl Ui {
     /// (`--car-hud`) The rows of a car's centre screen (`nav::NavIndex::rows`); empty
     /// without a map.
     pub fn car_screen_rows(&self, at: [f32; 2], heading: f32, hour: f32, aspect: f32) -> Vec<[f32; 4]> {
-        self.map.as_ref().map_or_else(Vec::new, |m| m.nav.rows(at, heading, hour, aspect))
+        let mph = self.settings.player.speed_mph;
+        self.car.as_ref().map_or_else(Vec::new, |c| c.streets.rows(at, heading, hour, aspect, c.route.as_ref().map(|r| (r, mph))))
+    }
+
+    /// (`--car-hud` turned on while the game runs) Build what the car navigates by, once.
+    pub fn car_nav_load(&mut self, city: &eo_data::City) {
+        if self.car.is_none() {
+            self.car = Some(car_nav::CarNav::new(city));
+        }
+    }
+
+    /// The place marked to drive to, and the way there.
+    pub fn car_destination(&self) -> Option<[f32; 2]> {
+        self.car.as_ref().and_then(|c| c.dest)
     }
 
     pub fn hud_readout(&self) -> &HudReadout {
@@ -901,6 +930,11 @@ impl Ui {
                 self.hover_t[i] = if target > cur { (cur + step).min(1.0) } else { (cur - step).max(0.0) };
                 moving = true;
             }
+        }
+        if let Some(car) = self.car.as_mut().filter(|_| self.screen == Screen::Hud) {
+            let had = car.route.is_some();
+            car.tick(self.hud.player, self.hud.heading, self.now);
+            self.dirty |= had != car.route.is_some();
         }
         if self.screen == Screen::Hud && (self.last_hud.as_ref() != Some(&self.hud) || self.tags != self.last_tags || self.tag_avoid != self.last_avoid) {
             self.dirty = true;
@@ -1190,7 +1224,7 @@ impl Ui {
     /// barely moves before its release marks a pin there; a second close by
     /// soon after asks for the teleport. Dragging pans as before.
     fn map_pin_input(&mut self, input: &Input) -> Option<Event> {
-        if !self.map_teleport || self.screen != Screen::Pause || self.pause_tab != PauseTab::Map {
+        if !(self.map_teleport || self.car.is_some()) || self.screen != Screen::Pause || self.pause_tab != PauseTab::Map {
             self.map_clicks = map::MapClicks::default();
             return None;
         }
@@ -1221,7 +1255,18 @@ impl Ui {
         };
         self.set_map_pin(Some([x, z]));
         self.map_place = place;
-        (click == map::MapClick::Go).then_some(Event::Teleport { x, z })
+        // (`--car-hud`) the click marks the place to drive to; a click on it again takes it away
+        let near = 22.0 / self.pause_view_or_default().2.max(1e-4);
+        if let Some(car) = self.car.as_mut()
+            && click != map::MapClick::Go
+        {
+            let again = car.dest.is_some_and(|d| (d[0] - x).hypot(d[1] - z) < near);
+            car.mark((!again).then_some([x, z]));
+            if car.dest.is_some() {
+                car.tick(self.hud.player, self.hud.heading, self.now);
+            }
+        }
+        (click == map::MapClick::Go && self.map_teleport).then_some(Event::Teleport { x, z })
     }
 
     fn build(&mut self) {
@@ -1269,6 +1314,8 @@ impl Ui {
             pause_view: self.pause_view,
             map_teleport: self.map_teleport,
             map_pin: self.map_pin.filter(|_| self.map_teleport),
+            destination: self.car.as_ref().and_then(|c| c.dest),
+            route: self.car.as_ref().and_then(|c| c.route.as_ref()),
             map_places: self.map.as_ref().and_then(|m| m.pois.as_ref()).map_or(&[][..], |p| p.places.as_slice()),
             map_place: self.map_place.filter(|_| self.map_teleport && self.map_pin.is_some()),
             map_pin_layout: &mut self.map_pin_layout,
@@ -1728,6 +1775,8 @@ impl Ui {
             "ambience" => self.settings.player.ambience_vol = ((self.settings.player.ambience_vol + dir * 0.05).clamp(0.0, 1.0) * 20.0).round() / 20.0,
             "vehicles" => self.settings.player.vehicles_vol = ((self.settings.player.vehicles_vol + dir * 0.05).clamp(0.0, 1.0) * 20.0).round() / 20.0,
             "driveSens" => self.settings.player.drive_sensitivity = ((self.settings.player.drive_sensitivity + dir * 0.05).clamp(0.2, 3.0) * 20.0).round() / 20.0,
+            "headMotion" => self.settings.player.head_motion_pct = ((self.settings.player.head_motion_pct + dir * 5.0).clamp(0.0, 100.0) / 5.0).round() * 5.0,
+            "seatFov" => self.settings.player.seat_fov_deg = (self.settings.player.seat_fov_deg + dir).clamp(45.0, 85.0).round(),
             _ => {}
         }
     }
@@ -1744,6 +1793,8 @@ impl Ui {
             "ambience" => self.settings.player.ambience_vol = ((f * 20.0).round() / 20.0).clamp(0.0, 1.0),
             "vehicles" => self.settings.player.vehicles_vol = ((f * 20.0).round() / 20.0).clamp(0.0, 1.0),
             "driveSens" => self.settings.player.drive_sensitivity = (((0.2 + f * 2.8) * 20.0).round() / 20.0).clamp(0.2, 3.0),
+            "headMotion" => self.settings.player.head_motion_pct = (f * 20.0).round() * 5.0,
+            "seatFov" => self.settings.player.seat_fov_deg = (45.0 + f * 40.0).round(),
             _ => {}
         }
     }

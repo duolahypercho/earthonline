@@ -643,7 +643,31 @@ fn apply_play_tier(sw: &crate::quality::Switches, a: &mut Args) {
 }
 
 /// Apply saved graphics options without replacing the map selected at startup.
+/// The menu's "Head Motion" and "Seat Field of View" in the live rows `car/cockpit.*` the
+/// driver's view reads. Untouched sliders write nothing, so the file's values stand.
+fn sync_comfort(s: &eo_ui::settings::Settings) {
+    static LAST: std::sync::Mutex<(f64, f64)> = std::sync::Mutex::new((100.0, 55.0));
+    let now = (s.player.head_motion_pct, s.player.seat_fov_deg);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last == now {
+        return;
+    }
+    *last = now;
+    let set = || -> anyhow::Result<bool> {
+        let mut store = crate::scoped_settings::store()?;
+        let mut next = store.layer().clone();
+        let world = next.at.entry("world".into()).or_default();
+        world.values.insert("car/cockpit.head_strength".into(), serde_json::from_value(serde_json::json!(now.0 / 100.0))?);
+        world.values.insert("car/cockpit.fov_deg".into(), serde_json::from_value(serde_json::json!(now.1))?);
+        store.set_layer(next)
+    };
+    if let Err(e) = set() {
+        eprintln!("comfort settings: {e:#}");
+    }
+}
+
 pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String], args: &mut Args) {
+    sync_comfort(s);
     crate::display::apply_settings(args, raw, &s.player);
     let has_saved_preset = s.features.preset.is_some();
     if (has_saved_preset || s.performance.lighting != eo_ui::settings::DEFAULT_LIGHTING_LEVEL)
@@ -696,6 +720,7 @@ pub(crate) fn apply_live_settings(
     last_time_pref: &mut (Option<f64>, Option<bool>),
     last_weather_pref: &mut Option<String>,
 ) {
+    sync_comfort(s);
     let mut wanted = if play_defaults {
         let mut a = start.clone();
         let has_saved_preset = s.features.preset.is_some();
@@ -1581,7 +1606,30 @@ pub(crate) fn drive_hud(
     let body = drawn.unwrap_or(v.spec.config.model.body());
     let t = v.telemetry(cw);
     let dials = lib.and_then(|lib| eo_agents::vehicle_rig::of(lib, body)).is_some_and(|rig| rig.points.dials.contains_key("speed"));
+    // the gauges run on while the car is driven
+    fluids(i, body, v.forward_speed(cw) as f32, t.engine_rpm as f32);
+    let lamps = eo_player::car_lights::on().then(|| {
+        use eo_player::car_lights::{Head, Turn, lit, of};
+        use eo_ui::lamp;
+        let l = of(i);
+        let turn = match l.turn {
+            _ if l.hazards => lamp::LEFT | lamp::RIGHT,
+            Turn::Left => lamp::LEFT,
+            Turn::Right => lamp::RIGHT,
+            Turn::None => 0,
+        };
+        // the head lamps as the switch, or in "auto" the dusk, has them
+        let head = match l.head {
+            Head::High => lamp::HIGH,
+            Head::Low => lamp::LOW,
+            Head::Side => lamp::SIDE,
+            Head::Auto if lit(i) => lamp::LOW,
+            _ => 0,
+        };
+        turn | head
+    });
     Some(eo_ui::DriveHud {
+        lamps: lamps.unwrap_or(0),
         first_person,
         dials,
         gear: t.gear,
@@ -1590,6 +1638,12 @@ pub(crate) fn drive_hud(
         rpm: ((t.engine_rpm / 50.0).round() * 50.0) as f32,
         redline_rpm: eo_agents::cockpit::redline_rpm(body),
     })
+}
+
+/// The fuel and temperature gauges of the car `i`, moved on to now.
+fn fluids(i: usize, body: &str, speed: f32, rpm: f32) -> [f32; 2] {
+    static FROM: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    eo_agents::cockpit::fluids_of(i, body, speed, rpm, FROM.get_or_init(Instant::now).elapsed().as_secs_f64())
 }
 
 /// (`--car-hud`) The driven car's centre screen for this frame (`eo_ui::nav`), for the
@@ -1609,9 +1663,22 @@ pub(crate) fn car_screen_rows(
         let v = player.vehicles.get(i).filter(|_| on)?;
         let body = drawn.unwrap_or(v.spec.config.model.body());
         let (at, _) = v.pose(cw);
-        let half = lib.and_then(|lib| eo_agents::vehicle_rig::of(lib, body)).and_then(|rig| rig.points.screen).map_or([1.0, 0.46], |s| s.1);
+        let rig = lib.and_then(|lib| eo_agents::vehicle_rig::of(lib, body));
+        let half = rig.as_ref().and_then(|rig| rig.points.screen).map_or([1.0, 0.46], |s| s.1);
         let heading = (std::f64::consts::PI - v.yaw(cw)) as f32;
-        Some(ui?.car_screen_rows([at.x as f32, at.z as f32], heading, hour, half[1] / half[0].max(1e-3)))
+        let mut rows = ui?.car_screen_rows([at.x as f32, at.z as f32], heading, hour, half[1] / half[0].max(1e-3));
+        if rows.is_empty() {
+            return None;
+        }
+        // the needles' readings and pivots (nav.rs rows 9 to 11)
+        let shares = fluids(i, body, v.forward_speed(cw) as f32, v.telemetry(cw).engine_rpm as f32);
+        rows[9] = [shares[0], shares[1], 0.0, 0.0];
+        for (row, dial) in [(10, "fuel"), (11, "temp")] {
+            if let Some(p) = rig.as_ref().and_then(|rig| rig.points.dials.get(dial)) {
+                rows[row] = [p.x, p.y, p.z, 1.0];
+            }
+        }
+        Some(rows)
     };
     rows().filter(|r| !r.is_empty()).unwrap_or_else(|| vec![[0.0; 4]; eo_ui::nav::ROWS])
 }

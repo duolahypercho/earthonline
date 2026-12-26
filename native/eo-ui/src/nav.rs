@@ -2,13 +2,17 @@
 //! car's nose is up, with the street it is on and the next one ahead. The host writes the rows
 //! into the renderer's spare agent slots; eo-render `car_screen.wgsl` draws them.
 
+use crate::route::{Route, Turn, say};
 use eo_data::City;
 use std::collections::HashMap;
 
 /// The rows' mark, so the shader reads them only when a host has written them.
 pub const MAGIC: f32 = 30519.0;
-/// Rows before the segments: counts, clock, the next street's letters, this street's.
-pub const HEADER_ROWS: usize = 8;
+/// Rows before the segments: counts, clock, the next street's letters, this street's, the next
+/// turn, the fuel and temperature needles and their pivots.
+pub const HEADER_ROWS: usize = 12;
+/// At most this many of the rows are the way to the marked place.
+const ROUTE: usize = 48;
 /// All rows: 56 agent slots of 64 bytes.
 pub const ROWS: usize = 224;
 const SEGMENTS: usize = ROWS - HEADER_ROWS;
@@ -135,7 +139,7 @@ impl NavIndex {
     /// The screen's rows for a car at `at` (city metres: x east, z south) heading `heading`
     /// (0 north, positive east) at `hour`, on a screen `aspect` high per wide. Segments are
     /// (right, ahead) metres from the car, the main roads first.
-    pub fn rows(&self, at: [f32; 2], heading: f32, hour: f32, aspect: f32) -> Vec<[f32; 4]> {
+    pub fn rows(&self, at: [f32; 2], heading: f32, hour: f32, aspect: f32, trip: Option<(&Route, bool)>) -> Vec<[f32; 4]> {
         let (sin, cos) = heading.sin_cos();
         let local = |p: [f32; 2]| {
             let d = [p[0] - at[0], p[1] - at[1]];
@@ -151,13 +155,36 @@ impl NavIndex {
             })
             .collect();
         near.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        near.truncate(SEGMENTS);
+        // the way ahead takes its rows first
+        let way: Vec<&[[f32; 2]]> = trip.map_or_else(Vec::new, |(r, _)| {
+            let from = r.nearest(at).0;
+            r.points[from..].windows(2).filter(|s| distance(at, s[0], s[1]) <= REACH_M).take(ROUTE).collect()
+        });
+        near.truncate(SEGMENTS - way.len());
         let major = near.iter().filter(|n| !n.0).count();
         let mut rows = vec![[0.0; 4]; ROWS];
         rows[0] = [MAGIC, major as f32, near.len() as f32, aspect];
         // the car's own place, so only its screen shows this map
-        rows[1] = [hour.rem_euclid(24.0), at[0], at[1], 0.0];
-        let (here, next) = self.streets(at, heading);
+        rows[1] = [hour.rem_euclid(24.0), at[0], at[1], way.len() as f32];
+        let (here, mut next) = self.streets(at, heading);
+        if let Some((route, mph)) = trip {
+            let (turn, m, into) = route.next_turn(at);
+            let (value, unit) = say(m, mph);
+            let code = match turn {
+                Turn::Left => 1.0,
+                Turn::Right => 2.0,
+                Turn::Back => 3.0,
+                Turn::Arrive => 4.0,
+            };
+            let unit = match unit {
+                "ft" => 0.0,
+                "mi" => 1.0,
+                "m" => 2.0,
+                _ => 3.0,
+            };
+            rows[8] = [code, value, unit, 0.0];
+            next = into;
+        }
         for (first, name) in [(2, next), (5, here)] {
             for (i, v) in letters(name).iter().enumerate() {
                 rows[first + i / 4][i % 4] = *v;
@@ -166,6 +193,10 @@ impl NavIndex {
         for (row, (_, _, i)) in rows[HEADER_ROWS..].iter_mut().zip(&near) {
             let s = &self.segs[*i as usize];
             let (a, b) = (local(s.a), local(s.b));
+            *row = [a[0], a[1], b[0], b[1]];
+        }
+        for (row, s) in rows[HEADER_ROWS + near.len()..].iter_mut().zip(&way) {
+            let (a, b) = (local(s[0]), local(s[1]));
             *row = [a[0], a[1], b[0], b[1]];
         }
         rows
@@ -186,15 +217,19 @@ mod tests {
     fn the_screen_is_turned_with_the_car_and_names_the_streets() {
         let town = town();
         assert_eq!(town.streets([0.0, 0.0], 0.0), ("Market St", "Oak St"));
-        let rows = town.rows([0.0, 0.0], 0.0, 25.5, 0.46);
+        let rows = town.rows([0.0, 0.0], 0.0, 25.5, 0.46, None);
         assert_eq!(rows.len(), ROWS);
         assert_eq!(rows[0], [MAGIC, 1.0, 2.0, 0.46], "one main road, one side street, no path");
         assert_eq!(rows[1], [1.5, 0.0, 0.0, 0.0]);
         assert_eq!(rows[HEADER_ROWS], [0.0, -100.0, 0.0, 200.0], "north is ahead");
         assert_eq!(rows[HEADER_ROWS + 1], [-80.0, 60.0, 80.0, 60.0], "east is right");
         assert_eq!(&rows[5][..], &[glyph('M'), glyph('A'), glyph('R'), glyph('K')]);
+        let route = Route { points: vec![[0.0, 0.0], [0.0, -60.0], [80.0, -60.0]], joints: vec![1], streets: vec!["Market St".into(), "Oak St".into()], ..Route::default() };
+        let trip = town.rows([0.0, 0.0], 0.0, 0.0, 0.46, Some((&route, true)));
+        assert_eq!((trip[1][3], trip[8]), (2.0, [2.0, 200.0, 0.0, 0.0]), "right turn in 200 ft");
+        assert_eq!(trip[HEADER_ROWS + 2], [0.0, 0.0, 0.0, 60.0], "the way follows the streets' rows");
         // heading east: what was north is now to the left
-        let east = town.rows([0.0, 0.0], std::f32::consts::FRAC_PI_2, 0.0, 0.46);
+        let east = town.rows([0.0, 0.0], std::f32::consts::FRAC_PI_2, 0.0, 0.46, None);
         let market = east[HEADER_ROWS];
         assert!(market[0] > 90.0 && market[2] < -190.0 && market[1].abs() < 1e-3, "{market:?}");
     }
@@ -215,10 +250,11 @@ mod tests {
         let source = format!(
             "struct AgAgent {{ pos: vec3f, model: u32, rot: vec4f, color: u32, flags: u32, anim: f32, steer: f32, speed: f32, scale: f32, clip_phase: f32, clip: u32 }}\n\
              @group(0) @binding(0) var<storage, read> ag_agents: array<AgAgent>;\n\
+             const AG_FLAG_TURN_LEFT: u32 = 4u; const AG_FLAG_TURN_RIGHT: u32 = 8u;\n\
              fn ag_screen_char(p: vec2f, c: vec2f, h: vec2f, k: u32, f: f32) -> f32 {{ return 0.; }}\n\
              fn ag_car_font_ink(b: vec2u, q: vec2f, f: vec2f) -> f32 {{ return 0.; }}\n\
              {screen}\n\
-             @fragment fn main() -> @location(0) vec4f {{ if (ag_nav_ready(vec2f(0.))) {{ return vec4f(ag_nav_screen(vec2f(0.), 0.01, 1.), 1.); }} return vec4f(0.); }}"
+             @fragment fn main() -> @location(0) vec4f {{ if (ag_nav_ready(vec2f(0.))) {{ return vec4f(ag_nav_screen(vec2f(0.), 0.01, 1.), 1.); }} return vec4f(ag_tell(vec2f(0.), 0u, 0u, 0.01) + ag_nav_needle(30u, vec2f(0.)).xyz, 1.); }}"
         );
         let module = wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
         wgpu::naga::valid::Validator::new(Default::default(), Default::default()).validate(&module).expect("valid");

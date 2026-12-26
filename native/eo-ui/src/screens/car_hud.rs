@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::DriveHud;
+use crate::route::{Turn, say};
 
 /// A part stays at full for `hold` seconds after it changed, then goes to `floor` over `over`.
 pub(super) fn fade(since: f64, hold: f64, over: f64, floor: f32) -> f32 {
@@ -109,6 +110,30 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
         p.opacity = 1.0;
     }
 
+    // The marked way's next turn, under the street line: always from outside, behind the wheel
+    // only when it is near (the car's screen has it too).
+    if let Some(route) = c.route {
+        let (turn, metres, into) = route.next_turn(c.hud.player);
+        if !d.first_person || metres < 160.0 {
+            next_turn(p, c, turn, metres, into, mph, ey);
+        }
+    }
+
+    // A lamp sign for a moment when the driver changes a lamp, seen from outside.
+    if c.mem.car.lamps != d.lamps || fresh {
+        c.mem.car.lamps = d.lamps;
+        c.mem.car.lamps_at = if fresh { f64::NEG_INFINITY } else { now };
+    }
+    let lamp_age = now - c.mem.car.lamps_at;
+    if !d.first_person {
+        let a = fade(lamp_age, 3.0, OVER_S, 0.0);
+        if a > 0.0 {
+            p.opacity = a;
+            lamp_signs(p, c, d.lamps, ex, ey);
+            p.opacity = 1.0;
+        }
+    }
+
     // Wanted stars and, from outside, the clock, top right.
     let right = c.vp.w - ex;
     let mut ty = ey + 6.0;
@@ -166,10 +191,70 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
 
     // A fade under way needs frames though nothing else changes.
     let fading = |age: f64, hold: f64, over: f64| age < hold + over;
-    if fading(cluster_age, 8.0, 1.5) || fading(street_age, HOLD_S, OVER_S) || (show.clock && fading(clock_age, HOLD_S, OVER_S)) {
+    if fading(lamp_age, 3.0, OVER_S) || fading(cluster_age, 8.0, 1.5) || fading(street_age, HOLD_S, OVER_S) || (show.clock && fading(clock_age, HOLD_S, OVER_S)) {
         c.animating = true;
     }
     hud_prompts(p, c, ey);
+}
+
+fn next_turn(p: &mut Painter, c: &mut Ctx, turn: Turn, metres: f32, into: &str, mph: bool, ey: f32) {
+    let size = c.len(Len::Clamp(theme::px(15.0), theme::vw(1.05), theme::px(22.0)));
+    let s = st(Stack::HudDisplay, 600, size).tracking(0.06).upper();
+    let (value, unit) = say(metres, mph);
+    let text = match turn {
+        Turn::Arrive => format!("{value} {unit} \u{b7} destination"),
+        _ => format!("{value} {unit} \u{b7} {into}"),
+    };
+    let tw = p.text_width(&text, s);
+    let (h, pad) = (size * 2.0, size * 0.7);
+    let r = Rect::new(c.vp.w * 0.5 - (tw + h + pad) * 0.5, ey + size * 2.0, tw + h + pad, h);
+    p.shadow(r, h * 0.3, 4.0, 14.0, rgba(2, 5, 10, 0.44));
+    p.rrect(r, h * 0.3, rgba(13, 17, 24, 0.72));
+    // our own arrow: a stem and a head, turned the way to go
+    let (mx, my, k) = (r.x + h * 0.55, r.y + h * 0.5, size * 0.55);
+    let pts: &[[f32; 2]] = match turn {
+        Turn::Left => &[[0.6, 0.8], [0.6, -0.2], [-0.8, -0.2], [-0.2, -0.8], [-0.8, -0.2], [-0.2, 0.4]],
+        Turn::Right => &[[-0.6, 0.8], [-0.6, -0.2], [0.8, -0.2], [0.2, -0.8], [0.8, -0.2], [0.2, 0.4]],
+        Turn::Back => &[[0.5, 0.8], [0.5, -0.5], [-0.4, -0.5], [-0.4, 0.5], [-0.8, 0.1], [-0.4, 0.5], [0.0, 0.1]],
+        Turn::Arrive => &[[0.0, 0.8], [-0.6, -0.1], [0.0, -0.8], [0.6, -0.1], [0.0, 0.8]],
+    };
+    let line: Vec<[f32; 2]> = pts.iter().map(|q| [mx + q[0] * k, my + q[1] * k]).collect();
+    p.polyline(&line, size * 0.14, false, ds::ACCENT_BRIGHT);
+    let b = p.text.baseline(s, r.y + (h - size * 1.15) * 0.5, 1.15);
+    p.text(r.x + h, b, &text, s, theme::hex(0xf8f6f1));
+}
+
+/// Indicator arrows and the head lamps' state, over the instrument plate.
+fn lamp_signs(p: &mut Painter, c: &mut Ctx, lamps: u8, ex: f32, ey: f32) {
+    if lamps == 0 {
+        return;
+    }
+    let size = c.len(Len::Clamp(theme::px(13.0), theme::vw(0.92), theme::px(19.0)));
+    let w = c.len(Len::Clamp(theme::px(210.0), theme::vw(14.0), theme::px(380.0)));
+    let (mut x, y) = (c.vp.w - ex - w, c.vp.h - ey - w * 0.44 - size * 1.4);
+    let green = theme::hex(0x46e07a);
+    let r = Rect::new(x, y - size * 0.3, w, size * 1.6);
+    p.rrect(r, size * 0.4, rgba(13, 17, 24, 0.64));
+    x += size * 0.6;
+    for (bit, dir) in [(crate::lamp::LEFT, -1.0f32), (crate::lamp::RIGHT, 1.0)] {
+        let (cx, cy, k) = (x + size * 0.6, y + size * 0.5, size * 0.55);
+        let col = if lamps & bit != 0 { green } else { rgba(226, 232, 240, 0.16) };
+        p.polygon(&[[cx + dir * k, cy], [cx, cy - k * 0.8], [cx, cy + k * 0.8]], col);
+        p.rect(Rect::new(cx - if dir > 0.0 { k * 0.8 } else { 0.0 }, cy - k * 0.28, k * 0.8, k * 0.56), col);
+        x += size * 1.5;
+    }
+    let (word, col) = if lamps & crate::lamp::HIGH != 0 {
+        ("high beam", theme::hex(0x5c8dff))
+    } else if lamps & crate::lamp::LOW != 0 {
+        ("low beam", green)
+    } else if lamps & crate::lamp::SIDE != 0 {
+        ("side lamps", green)
+    } else {
+        return;
+    };
+    let s = st(Stack::HudSans, 600, size).tracking(0.10).upper();
+    let b = p.text.baseline(s, y, 1.15);
+    p.text(x + size * 0.4, b, word, s, col);
 }
 
 /// Our own instrument: a low plate with the gear, a large speed and a straight rev bar.

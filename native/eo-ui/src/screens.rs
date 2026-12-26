@@ -59,6 +59,9 @@ pub(crate) struct Ctx<'a> {
     /// The pause map teleports (`Ui::map_teleport`): its pin, and the host's note on it.
     pub map_teleport: bool,
     pub map_pin: Option<[f32; 2]>,
+    /// (`--car-hud`) The place to drive to and the way there.
+    pub destination: Option<[f32; 2]>,
+    pub route: Option<&'a crate::route::Route>,
     /// The places the map pins (`MapPois::places`, `crate::pins`; empty: the map
     /// as before), the one the map pin marks, and where this frame put them
     /// (px), for the clicks.
@@ -1185,6 +1188,26 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 live: true,
             },
             SettingRow {
+                label: "Head Motion",
+                value: format!("{:.0} %", pl.head_motion_pct),
+                kind: RowKind::Slider,
+                action: Action::PlayerSlider("headMotion"),
+                frac: Some((pl.head_motion_pct / 100.0) as f32),
+                toggle_on: false,
+                desc: "How much the driver's head leans and dips in the first-person view. 0 % keeps it still.",
+                live: true,
+            },
+            SettingRow {
+                label: "Seat Field of View",
+                value: format!("{:.0}\u{b0}", pl.seat_fov_deg),
+                kind: RowKind::Slider,
+                action: Action::PlayerSlider("seatFov"),
+                frac: Some(((pl.seat_fov_deg - 45.0) / 40.0) as f32),
+                toggle_on: false,
+                desc: "Width of the view from the driver's seat.",
+                live: true,
+            },
+            SettingRow {
                 label: "Invert Y-Axis",
                 value: if s.input.invert_y { "ON".into() } else { "OFF".into() },
                 kind: RowKind::Toggle,
@@ -2216,6 +2239,19 @@ fn pause_map_fullbleed(p: &mut Painter, c: &mut Ctx) {
     p.radial(px, py, 30.0, 30.0, &[(0.0, ds::ACCENT_BRIGHT.alpha(0.50)), (0.5, ds::ACCENT.alpha(0.18)), (1.0, ds::ACCENT.with_a(0.0))]);
     arrow(p, px, py, c.hud.heading, 15.0, theme::hex(0xfff9ee), rgba(14, 18, 26, 0.85));
 
+    // (`--car-hud`) the way to the marked place, and the place
+    if let Some(route) = c.route {
+        let line: Vec<[f32; 2]> = route.points.iter().map(|w| { let [x, y] = to_px(w[0], w[1]); [x, y] }).collect();
+        p.polyline(&line, 7.0, false, rgba(8, 20, 46, 0.85));
+        p.polyline(&line, 4.0, false, ROUTE_INK);
+    }
+    if let Some([wx, wz]) = c.destination {
+        let [x, y] = to_px(wx, wz);
+        p.ellipse(x, y, 9.0, 9.0, 0.0, rgba(14, 18, 26, 0.90));
+        p.ellipse(x, y, 6.5, 6.5, 0.0, ROUTE_INK);
+        p.ellipse(x, y, 2.4, 2.4, 0.0, theme::hex(0xfff9ee));
+    }
+
     // 3b. The pin a click marked: a pinned place is ringed on its badge (`pins::draw`).
     let on_badge = c.map_place.is_some_and(|i| c.map_pin_layout.iter().any(|pl| pl.index == i));
     if let Some((_, [mx, my])) = pin.filter(|_| !on_badge) {
@@ -3144,6 +3180,29 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
     hud_prompts(p, c, ey);
 }
 
+const ROUTE_INK: Color = theme::hex(0x3f8cff);
+
+/// Where the tilted minimap draws the ground points `line` (city metres) on a plate `plate_h`
+/// high centred on `mid`: the inverse of the radar's own projection (ui.wgsl). `None` behind the
+/// map's camera.
+fn minimap_points(line: &[[f32; 2]], mid: [f32; 2], plate_h: f32, player: [f32; 2], heading: f32) -> Vec<Option<[f32; 2]>> {
+    let (s, c) = heading.sin_cos();
+    let (sp, cp) = hud::CAM_PITCH_DEG.to_radians().sin_cos();
+    let focal = hud::FOCAL_RATIO * plate_h;
+    line.iter()
+        .map(|w| {
+            let rel = [w[0] - player[0], w[1] - player[1]];
+            let ahead = rel[0] * s - rel[1] * c;
+            let right = rel[0] * c + rel[1] * s;
+            let q = (ahead + hud::CAM_BACK_M) / hud::CAM_HEIGHT_M;
+            let den = sp + q * cp;
+            let b = (cp - q * sp) / den;
+            let under = sp + b * cp;
+            (den > 1e-3 && under > 1e-3).then(|| [mid[0] + right * under / hud::CAM_HEIGHT_M * focal, mid[1] + b * focal])
+        })
+        .collect()
+}
+
 /// The minimap plate bottom left, with the health (and armour) bar under it.
 fn hud_minimap(p: &mut Painter, c: &mut Ctx, ex: f32, ey: f32) {
     let vp = c.vp;
@@ -3164,6 +3223,16 @@ fn hud_minimap(p: &mut Painter, c: &mut Ctx, ex: f32, ey: f32) {
         p.radar(inner, 13.0, m.hud_image);
     }
     p.rrect_stroke(outer, 16.0, 1.2, rgba(255, 255, 255, 0.22));
+    if let Some(route) = c.route {
+        p.set_scissor(Some(inner), [vp.w, vp.h]);
+        let line = minimap_points(&route.points, [outer.x + outer.w * 0.5, outer.y + outer.h * 0.5], mh, hs.player, hs.heading);
+        for run in line.split(Option::is_none) {
+            let run: Vec<[f32; 2]> = run.iter().flatten().copied().collect();
+            p.polyline(&run, 6.0, false, rgba(8, 20, 46, 0.80));
+            p.polyline(&run, 3.2, false, ROUTE_INK);
+        }
+        p.set_scissor(None, [vp.w, vp.h]);
+    }
 
     // Player luminous ivory chevron + soft copper forward glow inside minimap.
     let f = hud::FOCAL_RATIO * mh;
@@ -3409,6 +3478,18 @@ mod tests {
             assert!(ratio(t, encoded) >= WCAG_TEXT_MIN, "sRGB blend: {:.2}:1", ratio(t, encoded));
             assert!(ratio(t, h.surround_luminance(text, 1.0, cov * 0.99)) < WCAG_TEXT_MIN, "the alpha is the least, not a margin");
         }
+    }
+
+    #[test]
+    fn the_minimap_draws_the_way_where_the_radar_shows_the_ground() {
+        // the car itself sits where the chevron is drawn
+        let h = 200.0;
+        let pts = minimap_points(&[[10.0, 20.0], [10.0, -40.0], [40.0, 20.0]], [0.0, 0.0], h, [10.0, 20.0], 0.0);
+        let below = (hud::CAM_HEIGHT_M / hud::CAM_BACK_M).atan() - hud::CAM_PITCH_DEG.to_radians();
+        let car = pts[0].unwrap();
+        assert!(car[0].abs() < 1e-3 && (car[1] - hud::FOCAL_RATIO * h * below.tan()).abs() < 0.1, "{car:?}");
+        assert!(pts[1].unwrap()[1] < car[1], "north is up");
+        assert!(pts[2].unwrap()[0] > 0.0, "east is right");
     }
 
     #[test]

@@ -13,6 +13,8 @@ use glam::{Mat3, Vec3};
 pub const PART_STEERING_WHEEL: u32 = 27;
 pub const PART_NEEDLE_SPEED: u32 = 28;
 pub const PART_NEEDLE_RPM: u32 = 29;
+pub const PART_NEEDLE_FUEL: u32 = 30;
+pub const PART_NEEDLE_TEMP: u32 = 31;
 
 /// The dials' full scales: the project's record (eo-player vehicle/instruments.rs `fractions`,
 /// 120 mph and 8000 rpm).
@@ -40,6 +42,8 @@ pub fn part_of(node: &str) -> Option<u32> {
         "SteeringWheel_Rim" | "SteeringWheel_Hub" => Some(PART_STEERING_WHEEL),
         "Needle_Speedometer" => Some(PART_NEEDLE_SPEED),
         "Needle_RPM" => Some(PART_NEEDLE_RPM),
+        "Needle_Fuel" => Some(PART_NEEDLE_FUEL),
+        "Needle_Temperature" => Some(PART_NEEDLE_TEMP),
         _ => None,
     }
 }
@@ -210,6 +214,117 @@ pub struct Face {
     pub rest: f32,
 }
 
+/// Where a fuel or temperature needle stands when empty or cold: lower left, as its face prints
+/// it (agents_draw.wgsl `ag_dial_face`), from the face's `right` towards `up`.
+const EMPTY_ANGLE: f32 = -2.35619;
+
+/// Parks a body's fuel and temperature needles at empty and cold, so that the shader turns them
+/// by the reading alone (car_screen.wgsl `ag_nav_needle`).
+fn park_fluid_needles(vertices: &mut [crate::AgentVertex], faces: &[Face]) {
+    for f in faces.iter().filter(|f| f.kind >= 2) {
+        let part = PART_NEEDLE_FUEL + f.kind as u32 - 2;
+        let turn = glam::Quat::from_axis_angle(f.axis, f.rest - EMPTY_ANGLE);
+        for v in vertices.iter_mut().filter(|v| (v.tag >> 16) & 255 == part) {
+            v.pos = (f.centre + turn * (Vec3::from(v.pos) - f.centre)).to_array();
+        }
+    }
+}
+
+/// What the fuel and temperature gauges read: litres in the tank and the coolant's heat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fluids {
+    pub fuel_l: f32,
+    pub coolant_c: f32,
+}
+
+/// The numbers a car's fluids follow, from its driving record and its kind.
+#[derive(Clone, Copy, Debug)]
+pub struct FluidSpec {
+    pub tank_l: f32,
+    pub power_kw: f32,
+    pub mass_kg: f32,
+}
+
+/// Coolant at the thermostat, and as a car stands overnight in the city.
+const RUNNING_C: f32 = 90.0;
+const COLD_C: f32 = 16.0;
+
+impl FluidSpec {
+    pub fn of(body: &str) -> FluidSpec {
+        use eo_data::vehicle_profile::Kind;
+        let profile = eo_data::vehicle_profile::get(body);
+        let record = profile.as_ref().map(|p| p.driving.record.clone()).unwrap_or_default();
+        let table: serde_json::Value = serde_json::from_str(include_str!("../../eo-player/data/vehicles.json")).unwrap_or_default();
+        let of = |name: &str, own: f64| param_of(&table, &record, name).or_else(|| param_of(&table, "vehicle/sedan", name)).unwrap_or(own) as f32;
+        // (a profile has no tank field yet: the usual size of its kind)
+        let tank_l = match profile.as_ref().map(|p| &p.kind) {
+            Some(Kind::Van | Kind::Pickup) => 95.0,
+            Some(Kind::Suv) => 70.0,
+            Some(Kind::Bus) => 450.0,
+            _ => 62.0,
+        };
+        FluidSpec { tank_l, power_kw: of("power_hp", 175.0) * 0.7457, mass_kg: of("curb_lb", 3500.0) * 0.45359 }
+    }
+
+    /// A car as first taken: most of a tank, cold.
+    pub fn parked(&self) -> Fluids {
+        Fluids { fuel_l: self.tank_l * 0.72, coolant_c: COLD_C }
+    }
+
+    /// `dt` seconds with the engine at `rpm` (0: off), driving at `speed` m/s and gaining
+    /// `accel` m/s2. The engine's power is what moves the mass against rolling and the air; it
+    /// burns 0.36 l a kWh over its idle, and warms the coolant to the thermostat in minutes.
+    pub fn step(&self, f: Fluids, speed: f32, accel: f32, rpm: f32, dt: f32) -> Fluids {
+        if rpm <= 0.0 {
+            return Fluids { coolant_c: f.coolant_c + (COLD_C - f.coolant_c) * (dt / 3600.0).min(1.0), ..f };
+        }
+        let v = speed.abs();
+        let kw = ((self.mass_kg * (accel.max(0.0) + 0.12) * v + 0.41 * v * v * v) / 1000.0).clamp(0.0, self.power_kw);
+        let idle_lph = 0.5 + self.power_kw * 0.004;
+        let fuel_l = (f.fuel_l - (idle_lph + 0.36 * kw) / 3600.0 * dt).max(0.0);
+        let warm = 1.0 / 150.0 + kw / 8000.0;
+        let coolant_c = f.coolant_c + (RUNNING_C - f.coolant_c) * (1.0 - (-warm * dt).exp());
+        Fluids { fuel_l, coolant_c }
+    }
+}
+
+/// The gauges' shares: fuel of the tank, coolant from 40 to 140 degrees (90 is the middle).
+pub fn gauge_shares(f: Fluids, spec: &FluidSpec) -> [f32; 2] {
+    [(f.fuel_l / spec.tank_l).clamp(0.0, 1.0), ((f.coolant_c - 40.0) / 100.0).clamp(0.0, 1.0)]
+}
+
+/// The running game's fluids of the car `car` (`body`), moved on to `now` seconds: each car
+/// keeps its own while the game runs (parked cars are not saved between runs).
+pub fn fluids_of(car: usize, body: &str, speed: f32, rpm: f32, now: f64) -> [f32; 2] {
+    type Kept = std::collections::BTreeMap<usize, (Fluids, f64, f32)>;
+    static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept::new());
+    let spec = FluidSpec::of(body);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let (f, at, v) = kept.get(&car).copied().unwrap_or((spec.parked(), now, speed));
+    let dt = (now - at).clamp(0.0, 1.0) as f32;
+    // too short a step tells nothing of the acceleration
+    if dt < 0.05 && kept.contains_key(&car) {
+        return gauge_shares(f, &spec);
+    }
+    let accel = if dt > 0.0 { (speed.abs() - v.abs()) / dt } else { 0.0 };
+    let next = spec.step(f, speed, accel, rpm, dt);
+    kept.insert(car, (next, now, speed));
+    gauge_shares(next, &spec)
+}
+
+/// A record's number, its own or that of the record it `uses`.
+fn param_of(table: &serde_json::Value, id: &str, name: &str) -> Option<f64> {
+    let mut id = id.to_owned();
+    for _ in 0..8 {
+        let r = table["records"].as_array()?.iter().find(|r| r["id"] == id.as_str())?;
+        if let Some(v) = r["params"][name]["value"].as_f64() {
+            return Some(v);
+        }
+        id = r["uses"].as_str()?.to_owned();
+    }
+    None
+}
+
 /// The engine speed a body's red band starts at: the `rated_rpm` of the driving record its
 /// vehicle profile names (`driving.record`, eo-player data/vehicles.json), following the record's
 /// `uses` to the one that states it. A body with no profile keeps the record of its own name;
@@ -229,17 +344,9 @@ pub fn redline_rpm(body: &str) -> f32 {
     rated_of(&table, &record).or_else(|| rated_of(&table, "vehicle/sedan")).unwrap_or(6000.0) as f32
 }
 
-/// A record's `rated_rpm`, its own or that of the record it `uses`.
+/// A record's `rated_rpm`.
 fn rated_of(table: &serde_json::Value, id: &str) -> Option<f64> {
-    let mut id = id.to_owned();
-    for _ in 0..8 {
-        let r = table["records"].as_array()?.iter().find(|r| r["id"] == id.as_str())?;
-        if let Some(v) = r["params"]["rated_rpm"]["value"].as_f64() {
-            return Some(v);
-        }
-        id = r["uses"].as_str()?.to_owned();
-    }
-    None
+    param_of(table, id, "rated_rpm")
 }
 
 /// Puts a disc behind every needle of a body whose file prints no faces, each with a material of
@@ -251,6 +358,7 @@ pub fn add_dial_faces(body: &mut crate::vehicles::CookedBody, id: &str, fine_nor
     // the file's own dash material, to be lit as it is
     let dash = body.material_names.iter().position(|n| n == "VehicleInterior" || n.starts_with("VehicleInterior@"));
     let Some(dash) = dash else { return };
+    park_fluid_needles(&mut body.vertices, &faces);
     for face in faces {
         let mut m = body.materials[dash];
         // the dash's finish for its master and flags; no slot after, so none is bound over it
@@ -418,6 +526,27 @@ mod tests {
         }
         // (the sport sedan has no record of its own yet: its profile drives it on the luxury sedan's)
         assert_eq!([redline_rpm("sedan"), redline_rpm("patrolSedan"), redline_rpm("sedanSport")], [6000.0, 5500.0, 5550.0]);
+    }
+
+    #[test]
+    fn the_gauges_follow_the_engine_and_the_needle_parks_at_empty() {
+        let spec = FluidSpec::of("sedan");
+        assert!(spec.power_kw > 100.0 && spec.mass_kg > 1200.0, "{spec:?}");
+        let mut f = spec.parked();
+        for _ in 0..240 {
+            f = spec.step(f, 0.0, 0.0, 800.0, 1.0);
+        }
+        assert!(f.coolant_c > 70.0 && f.coolant_c < 90.1, "warm after four idle minutes: {f:?}");
+        let idle = spec.parked().fuel_l - f.fuel_l;
+        assert!(idle > 0.05 && idle < 0.15, "litres idled: {idle}");
+        let road = spec.step(spec.parked(), 30.0, 0.0, 2500.0, 240.0);
+        assert!(spec.parked().fuel_l - road.fuel_l > 3.0 * idle);
+        assert_eq!(spec.step(f, 0.0, 0.0, 0.0, 1.0).fuel_l, f.fuel_l, "no engine, no fuel");
+        let face = Face { kind: 2, centre: Vec3::ZERO, axis: Vec3::Z, right: Vec3::NEG_X, up: Vec3::Y, radius: 0.02, rest: std::f32::consts::FRAC_PI_2 };
+        let mut v = [crate::AgentVertex { pos: [0.0, 0.01, 0.0], normal: [0; 4], uv: [0; 2], joints: [0; 4], weights: [0; 4], tag: PART_NEEDLE_FUEL << 16 }];
+        park_fluid_needles(&mut v, &[face]);
+        let at = Vec3::from(v[0].pos);
+        assert!((at.dot(face.up).atan2(at.dot(face.right)) - EMPTY_ANGLE).abs() < 1e-3, "{at}");
     }
 
     #[test]
