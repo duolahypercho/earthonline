@@ -75,6 +75,8 @@ pub struct CookedBody {
     pub passenger_seat: Option<[f32; 3]>,
     /// Steering wheel center in body space.
     pub steering_wheel: Option<[f32; 3]>,
+    /// The moving steering wheel and needles (cockpit.rs).
+    pub cockpit: crate::cockpit::Rig,
     pub min: [f32; 3],
     pub max: [f32; 3],
     pub triangles: u32,
@@ -200,6 +202,13 @@ impl LampColours {
 
 fn material_of(m: &gltf::Material, lamps: &LampColours) -> AgentMaterial {
     material_named(m, lamps, m.name().unwrap_or(""))
+}
+
+/// A light-coloured, unmetallic part of the dials or a needle: the print a cluster lights.
+fn dial_lit(node: &str, m: &gltf::Material) -> bool {
+    let pbr = m.pbr_metallic_roughness();
+    let c = pbr.base_color_factor();
+    (node == "Dash_Dials" || node.starts_with("Needle_")) && pbr.metallic_factor() < 0.5 && c[0].max(c[1]).max(c[2]) > 0.3
 }
 
 fn material_named(m: &gltf::Material, lamps: &LampColours, name: &str) -> AgentMaterial {
@@ -620,6 +629,21 @@ fn cook_model(
                 _ => part,
             };
         }
+        // the driver's moving parts (cockpit.rs), in a road car's own cook
+        if parts.is_empty() && !bicycle {
+            if part == 0 {
+                part = crate::cockpit::part_of(name).unwrap_or(0);
+            }
+            if name.starts_with("Needle_") {
+                let at = world.transform_point3(Vec3::ZERO);
+                out.cockpit.dials.push(at);
+                match name {
+                    "Needle_Speedometer" => out.cockpit.speed = Some(at),
+                    "Needle_RPM" => out.cockpit.rpm = Some(at),
+                    _ => {}
+                }
+            }
+        }
         for child in node.children() {
             stack.push((child, world, part));
         }
@@ -686,8 +710,14 @@ fn cook_model(
                     out.material_names.push(p.material().name().unwrap_or("").to_string());
                     out.materials.len() as u32 - 1
                 }),
-                Some(i) => *mat_index.entry(if front { i | (1 << (usize::BITS-2)) } else { i }).or_insert_with(|| {
+                Some(i) => *mat_index.entry(if front { i | (1 << (usize::BITS-2)) } else if dial_lit(name, &p.material()) { i | (1 << (usize::BITS-3)) } else { i }).or_insert_with(|| {
                     let mut m = material_named(&p.material(), lamps, slot);
+                    // lit dial print and needles, at the gain of the project's own screens
+                    // (car-finishes.json car/finish/screen-white)
+                    if dial_lit(name, &p.material()) {
+                        let c = p.material().pbr_metallic_roughness().base_color_factor();
+                        m.emissive = [c[0] * 0.45, c[1] * 0.45, c[2] * 0.45, 0.0];
+                    }
                     if recognized && matches!(slot, "VehicleGlass" | "VehicleGlassTint" | "VehicleWindshield" | "VehicleWindshieldInner" | "VehicleHeadlampLens" | "VehicleTaillampLens" | "VehicleIndicatorLens" | "VehicleReverseLens" | "VehicleInstrumentGlass") {
                         m.flags |= F_BLEND | F_GLASS | crate::F_THIN_GLASS;
                     }
@@ -788,6 +818,9 @@ fn cook_model(
                 let wp = world.transform_point3(Vec3::from(*p3));
                 mn = mn.min(wp);
                 mx = mx.max(wp);
+                if part == crate::cockpit::PART_STEERING_WHEEL {
+                    out.cockpit.wheel.push(wp);
+                }
                 if is_steer_wheel {
                     steer_sum += wp;
                     steer_cnt += 1;

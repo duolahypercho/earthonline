@@ -934,6 +934,12 @@ pub mod drive {
     pub const FAST_FOV: f64 = 59.0;
     pub const FAST_FOV_AT_MPS: f64 = 28.0;
     pub const DEFAULT_PITCH: f64 = 0.16;
+    /// A head turns about 150 degrees each way with the shoulders (an estimate).
+    pub const HEAD_YAW_MAX: f64 = 2.6;
+    /// The boom's return after a wall (1/s): about a second (an estimate).
+    pub const REACH_OUT_RATE: f64 = 3.0;
+    /// Under this up (cos 70 degrees, past any street or lean) the heading is held.
+    pub const HEADING_HOLD_UP_Y: f64 = 0.35;
     pub const PITCH_MIN: f64 = -0.60;
     pub const PITCH_MAX: f64 = 0.9;
     pub const RECENTRE_DELAY_SEC: f64 = 1.5;
@@ -989,11 +995,18 @@ pub struct DriveCamera {
     pub idle_sec: f64,
     pub look_behind: bool,
     pub lift_scale: f64,
+    /// The most the look turns each way (rad). PI: all round (the chase view); the driver's
+    /// view holds `drive::HEAD_YAW_MAX`, so a turn past PI never flips to the other side.
+    pub yaw_limit: f64,
+    /// The share of the chase boom in use: pulled in at once, let out again slowly.
+    pub reach: f64,
+    /// The last heading of a vehicle that stood well enough on its wheels to have one.
+    pub held_yaw: Option<f64>,
 }
 
 impl Default for DriveCamera {
     fn default() -> Self {
-        Self { orbit_yaw: 0.0, pitch: drive::default_pitch(), idle_sec: drive::RECENTRE_DELAY_SEC, look_behind: false, lift_scale: 1.0 } // default_pitch()
+        Self { orbit_yaw: 0.0, pitch: drive::default_pitch(), idle_sec: drive::RECENTRE_DELAY_SEC, look_behind: false, lift_scale: 1.0, yaw_limit: std::f64::consts::PI, reach: 1.0, held_yaw: None } // default_pitch()
     }
 }
 
@@ -1050,12 +1063,35 @@ impl DriveCamera {
         self.lift_scale = damp(self.lift_scale, clamp(kept_share, 0.0, 1.0), drive::PULL_IN_LIFT_RATE, delta);
     }
 
+    /// The boom's share this frame, `clear` the share free of walls now: it comes in at once
+    /// (never inside a wall) and goes out again at `drive::REACH_OUT_RATE`, so a lamp post
+    /// or a trunk passing behind the car does not throw the lens back and forth.
+    pub fn ease_reach(&mut self, clear: f64, delta: f64) -> f64 {
+        self.reach = clamp(clear, 0.0, 1.0).min(damp(self.reach, 1.0, drive::REACH_OUT_RATE, delta.max(0.0)));
+        self.reach
+    }
+
+    /// The heading the chase boom hangs from: the vehicle's, held while it is on its side, its
+    /// nose or its roof, where the heading of its forward axis swings or reverses.
+    pub fn chase_yaw(&mut self, rotation: glam::DQuat) -> f64 {
+        let (up, ahead) = (rotation * DVec3::Y, rotation * DVec3::Z);
+        let yaw = ahead.x.atan2(ahead.z);
+        match self.held_yaw {
+            Some(held) if up.y < drive::HEADING_HOLD_UP_Y || ahead.x.hypot(ahead.z) < drive::HEADING_HOLD_UP_Y => held,
+            _ => {
+                self.held_yaw = Some(yaw);
+                yaw
+            }
+        }
+    }
+
     /// `applyDriveLook`.
     pub fn apply_look(&mut self, look_yaw: f64, look_pitch: f64) {
         if look_yaw == 0.0 && look_pitch == 0.0 {
             return;
         }
-        self.orbit_yaw = wrap_angle(self.orbit_yaw + look_yaw);
+        let yaw = self.orbit_yaw + look_yaw;
+        self.orbit_yaw = if self.yaw_limit < std::f64::consts::PI { clamp(yaw, -self.yaw_limit, self.yaw_limit) } else { wrap_angle(yaw) };
         self.pitch = clamp(self.pitch + look_pitch, drive::PITCH_MIN, drive::PITCH_MAX);
         self.idle_sec = 0.0;
     }
@@ -1067,7 +1103,7 @@ impl DriveCamera {
         let damp_r = |cur: f64, tgt: f64, resp: f64| cur + (tgt - cur) * (1.0 - (-resp * step).exp());
         if look_behind {
             let s = if self.orbit_yaw == 0.0 { 1.0 } else { self.orbit_yaw.signum() };
-            self.orbit_yaw = wrap_angle(damp_r(self.orbit_yaw, std::f64::consts::PI * s, drive::LOOK_BEHIND_RESPONSIVENESS));
+            self.orbit_yaw = wrap_angle(damp_r(self.orbit_yaw, self.yaw_limit.min(std::f64::consts::PI) * s, drive::LOOK_BEHIND_RESPONSIVENESS));
             self.idle_sec = 0.0;
             return;
         }
@@ -1540,6 +1576,40 @@ pub fn resolve_camera_collision(probe: &mut dyn CameraProbe, pivot: DVec3, desir
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn driver_look_stops_at_its_limit_and_never_flips() {
+        let mut cam = DriveCamera { yaw_limit: drive::HEAD_YAW_MAX, ..DriveCamera::default() };
+        for _ in 0..100 {
+            cam.apply_look(0.7, 0.0);
+            assert_eq!(cam.orbit_yaw.signum(), 1.0);
+        }
+        assert_eq!(cam.orbit_yaw, drive::HEAD_YAW_MAX);
+        cam.update(0.5, true);
+        assert!(cam.orbit_yaw > 2.5 && cam.orbit_yaw <= drive::HEAD_YAW_MAX);
+    }
+
+    #[test]
+    fn the_boom_comes_in_at_once_and_goes_out_alike_at_any_frame_rate() {
+        let run = |hz: f64| {
+            let mut cam = DriveCamera::default();
+            assert_eq!(cam.ease_reach(0.4, 1.0 / hz), 0.4);
+            (0..hz as usize).map(|_| cam.ease_reach(1.0, 1.0 / hz)).last().unwrap()
+        };
+        assert!((run(30.0) - run(120.0)).abs() < 1e-9);
+        assert!(run(60.0) > 0.95 && run(60.0) < 1.0);
+    }
+
+    #[test]
+    fn a_rolled_over_car_keeps_the_boom_where_it_was() {
+        let mut cam = DriveCamera::default();
+        let road = glam::DQuat::from_rotation_y(0.4);
+        assert!((cam.chase_yaw(road) - 0.4).abs() < 1e-9);
+        // over its nose onto its roof: the forward axis now points back
+        for turn in [1.4, 2.2, std::f64::consts::PI] {
+            assert!((cam.chase_yaw(road * glam::DQuat::from_rotation_x(turn)) - 0.4).abs() < 1e-9);
+        }
+    }
 
     struct FlatGround {
         y: f64,

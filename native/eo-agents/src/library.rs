@@ -38,7 +38,7 @@ pub const REALISTIC_GAIT_COOK_VERSION: u32 = 1;
 /// (`--no-corridor-life`) Bump when SF corridor human atlas calibration or slope/stair/carry gaits change.
 pub const CORRIDOR_LIFE_COOK_VERSION: u32 = 2;
 /// Bump when the cooked layout or the cook changes.
-pub const COOK_VERSION: u32 = 9; // -> 9 (the cars' bound rows, `Library::bound`)
+pub const COOK_VERSION: u32 = 10; // -> 10 (the cars' moving wheel and needles, cockpit.rs)
 const MAGIC: &[u8; 4] = b"EOAL";
 /// People tiers in LOD slot order.
 pub const PERSON_TIERS: [&str; LODS] = ["hero", "near", "mid", "far"];
@@ -176,6 +176,9 @@ pub struct Meta {
     /// its finest mesh's triangles find their corners' mask coordinates. Empty without masks.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub vehicle_masks: BTreeMap<String, VehicleMasks>,
+    /// Each body's moving steering wheel and needles by model (cockpit.rs `Rows`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub vehicle_cockpits: BTreeMap<u32, crate::cockpit::Rows>,
 }
 
 /// (CM8, `--car-wear`) A masked body's finest mesh and its masks: the opaque list's
@@ -576,6 +579,9 @@ impl Builder {
             if let Some(finest) = lods.iter().flatten().next() {
                 self.lib.meta.vehicle_cabins.insert(id.to_owned(), cabin_meta_from_body(finest));
             }
+        }
+        if let Some(rows) = lods.iter().flatten().next().and_then(|c| c.cockpit.rows()) {
+            self.lib.meta.vehicle_cockpits.insert(self.lib.models.len() as u32, rows);
         }
         self.lib.models.push(GpuModel { meshes, wheel, center: c, radius: r, class: CLASS_VEHICLE, skeleton: 0, joints: 0, wheel_radius: wheel_radius, driver_door, pad });
         self.lib.meta.model_names.push(id.to_owned());

@@ -3034,7 +3034,7 @@ impl AgentsGpu {
             }
             init("agent-models", bytemuck::cast_slice(data.as_ref()), U::STORAGE)
         };
-        let bones = init("agent-bones", bytemuck::cast_slice(&lib.bones), U::STORAGE | U::COPY_DST);
+        let bones = init("agent-bones", bytemuck::cast_slice(&eo_agents::cockpit::bones_with_table(lib)), U::STORAGE | U::COPY_DST);
         let (live_materials, material_bytes, writable) = crate::materials_live::LiveMaterials::new(lib);
         let materials = init("agent-materials", &material_bytes, if writable { U::STORAGE | U::COPY_DST } else { U::STORAGE });
         drop(material_bytes);

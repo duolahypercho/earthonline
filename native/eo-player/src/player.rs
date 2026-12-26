@@ -480,6 +480,17 @@ impl Player {
         }
     }
 
+    /// The drive camera at the frame's time: its return to centre and look-behind run on the
+    /// fixed steps, so between them (a picture faster than 60 a second) they are carried on by
+    /// the accumulator's part of a step instead of moving in jumps (`step_blend`; off: as kept).
+    pub fn drawn_drive_cam(&self) -> DriveCamera {
+        let mut cam = self.drive_cam.clone();
+        if self.step_blend {
+            cam.update(self.accumulator.clamp(0.0, tuning::FIXED_STEP_S), cam.look_behind);
+        }
+        cam
+    }
+
     /// (`step_blend`) The part of a fixed step the accumulator holds past the newest step, 0..1:
     /// the frame is drawn that far from the poses before the newest step to the poses after it
     /// (up to a step behind the physics). None with `step_blend` off.
@@ -1983,26 +1994,32 @@ impl Player {
         frame_dt: f64,
         aspect: f64,
     ) -> CameraView {
-        let direction = vehicle.rotation * DVec3::Z;
-        let yaw = direction.x.atan2(direction.z);
+        let yaw = self.drive_cam.chase_yaw(vehicle.rotation);
+        let drawn = self.drawn_drive_cam();
         let pose = if self.camera_feel.on {
             // (`--camera-feel`) the boom trails, the lens springs, the aim leads
             if self.drive_feel_body != Some(body) {
                 self.drive_feel.reset();
                 self.drive_feel_body = Some(body);
             }
-            self.drive_cam.pose_feel(&mut self.drive_feel, vehicle.datum, yaw, speed, Some(&vehicle), aspect, frame_dt)
+            drawn.pose_feel(&mut self.drive_feel, vehicle.datum, yaw, speed, Some(&vehicle), aspect, frame_dt)
         } else {
-            self.drive_cam.pose(vehicle.datum, yaw, speed, Some(&vehicle), aspect)
+            drawn.pose(vehicle.datum, yaw, speed, Some(&vehicle), aspect)
         };
-        let mut probe = WorldProbe { world, exclude: Some(body), filter: layer::WORLD | layer::STREET | layer::BOAT };
+        // other vehicles hold the lens off as walls do (its own body left out)
+        let mut probe = WorldProbe { world, exclude: Some(body), filter: layer::WORLD | layer::STREET | layer::BOAT | layer::VEHICLE };
         let lens = camera::resolve_camera_collision(&mut probe, pose.pivot, pose.position, camera::drive::MIN_STANDOFF, true);
         let full = (pose.position - pose.pivot).length();
+        let mut eye = lens.position;
         if full > 0.0 {
-            self.drive_cam.note_pull_in(lens.distance / full, frame_dt);
+            let reach = self.drive_cam.ease_reach(lens.distance / full, frame_dt);
+            if reach < 1.0 {
+                eye = pose.pivot + (pose.position - pose.pivot) * reach;
+            }
+            self.drive_cam.note_pull_in(reach, frame_dt);
         }
-        self.last_camera_distance = (lens.position - vehicle.datum).length();
-        CameraView { eye: lens.position, forward: pose.look_dir, fov_deg: pose.fov_deg, body_visible: true, roll: 0.0 }
+        self.last_camera_distance = (eye - vehicle.datum).length();
+        CameraView { eye, forward: pose.look_dir, fov_deg: pose.fov_deg, body_visible: true, roll: 0.0 }
     }
 }
 

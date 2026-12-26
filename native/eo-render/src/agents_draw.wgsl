@@ -194,7 +194,16 @@ fn agent_vs(
     }
     var bind_pos = pos;
     // GENERATED_EXPRESSION
-    let pose = ag_pose(ag_visible[inst], bind_pos, nrm, joints, weights, tag);
+    var pose = ag_pose(ag_visible[inst], bind_pos, nrm, joints, weights, tag);
+    // (the driver's view) the seated player's own head round the lens is not drawn: its
+    // vertices gather in the neck below. The shadow and the other people are as before.
+    let own = ag_agents[pose.agent];
+    if ((own.flags & AG_PLAYER) != 0u && own.clip == 3u && ag_models[own.model].model_class == AG_PERSON) {
+        let off = pose.world - frame.cam_pos.xyz;
+        if (dot(off.xz, off.xz) < 0.09 && off.y > -0.17) {
+            pose.world = frame.cam_pos.xyz - vec3f(0., 0.32, 0.);
+        }
+    }
     var out: AgOut;
     out.clip = zstab_project(pose.world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);
     out.world = pose.world;

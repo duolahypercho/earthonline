@@ -227,6 +227,26 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
             let pose = mat3x4f(ag_bones[at], ag_bones[at + 1u], ag_bones[at + 2u]);
             p = vec4f(p, 1.) * pose;
             n = vec4f(n, 0.) * pose;
+        } else if (part >= 27u && part <= 29u) {
+            // The driver's wheel and needles (eo-agents cockpit.rs): six rows a model in a
+            // table after the joint rows, its first row and count in the very last one.
+            let head = ag_bones[arrayLength(&ag_bones) - 1u];
+            if (head.z == 27041.0 && f32(a.model) < head.y) {
+                let row = u32(head.x) + a.model * 6u + (part - 27u) * 2u;
+                let pivot = ag_bones[row].xyz;
+                let axis = ag_bones[row + 1u].xyz;
+                // the wheel by the seated hands' own turn (eo-agents occupants.rs STEERING);
+                // needles from empty over 264 degrees (local coupe's SWEEP) to 120 mph, 8000 rpm
+                var angle = -clamp(a.steer / 0.34, -1.0, 1.0) * 1.16;
+                if (part == 28u) { angle = clamp(abs(a.speed) / 53.6448, 0.0, 1.0) * 4.60767; }
+                if (part == 29u) { angle = f32(a.clip & 0xfffu) / 4095.0 * 4.60767; }
+                if (dot(axis, axis) > 0.5) {
+                    let cs = cos(angle);
+                    let sn = sin(angle);
+                    p = pivot + ag_rotate_axis(p - pivot, axis, cs, sn);
+                    n = ag_rotate_axis(n, axis, cs, sn);
+                }
+            }
         } else if (part >= 32u) {
             // Local car, rigid Blender clips in the joint palette. The three
             // clip bytes can move independently while the driver gets in.

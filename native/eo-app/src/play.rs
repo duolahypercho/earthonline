@@ -56,6 +56,7 @@ mod starter_parking;
 mod trace;
 pub(crate) mod resident;
 mod walk_lens;
+mod drive_eye; // (F5 in a car) the driver's view
 #[cfg(unix)]
 mod live;
 mod train_view; // (--ride-train) on board, follow and nearest platform
@@ -2993,10 +2994,12 @@ fn workshop_view(view: &mut CameraView, player: &Player, cw: &CollisionWorld, li
     let Some(seat) = lib.model("localCoupe").and_then(|m| lib.meta.driver_cabins.get(&m)) else { return false };
     let (_, rotation) = player.drawn_vehicle_pose(i, cw);
     let eye = Vec3::from_array(seat.seat).as_dvec3() + DVec3::new(0.18, 0.725, 0.);
-    let pitch = player.drive_cam.pitch - eo_player::camera::DriveCamera::default().pitch + 0.30;
+    let cam = player.drawn_drive_cam();
+    let pitch = cam.pitch - eo_player::camera::DriveCamera::default().pitch + 0.30;
     view.eye = player.drawn_vehicle_datum(i, cw) + rotation * eye;
-    view.forward = rotation * glam::DQuat::from_rotation_y(player.drive_cam.orbit_yaw)
-        * glam::DQuat::from_rotation_x(pitch) * DVec3::Z;
+    let turn = rotation * glam::DQuat::from_rotation_y(cam.orbit_yaw) * glam::DQuat::from_rotation_x(pitch);
+    view.forward = turn * DVec3::Z;
+    view.roll = drive_eye::roll_of(view.forward, turn * DVec3::Y);
     view.fov_deg = 77.;
     view.body_visible = false;
     true
@@ -4628,6 +4631,8 @@ mod window {
         /// User-toggled first-person camera (`F5`); false = third-person (including underground stations).
         first_person: bool,
         workshop_cockpit: bool,
+        /// (`first_person` while driving) the lens at the driver's eye.
+        drive_eye: drive_eye::DriveEye,
         car_door_animation: bool,
         coupe_panels: bool,
         coupe_textures: bool,
@@ -4886,6 +4891,7 @@ mod window {
             kit_room_eye: opts.interior_eye,
             first_person: false,
             workshop_cockpit: args.game.workshop_cockpit,
+            drive_eye: Default::default(),
             car_door_animation: opts.car_door_animation,
             coupe_panels: opts.coupe_panels,
             coupe_textures: opts.coupe_textures,
@@ -5326,7 +5332,7 @@ mod window {
                         self.workshop_cockpit = !self.workshop_cockpit;
                         return;
                     }
-                    if code == KeyCode::F5 && !repeat && !photo_on && self.player.mode == Mode::OnFoot {
+                    if code == KeyCode::F5 && !repeat && !photo_on && matches!(self.player.mode, Mode::OnFoot | Mode::Driving(_)) {
                         self.first_person = !self.first_person;
                         let label = if self.first_person { "First-person camera - " } else { "Third-person camera - " };
                         self.location_notice = Some((Instant::now(), label.to_owned()));
@@ -5955,6 +5961,9 @@ mod window {
                     self.open_clipper_kiosk();
                 }
                 if bench_step.look_yaw_override.is_none() {
+                    // (the driver's view turns as a head does; the chase view all round)
+                    let in_cabin = matches!(self.player.mode, Mode::Driving(_)) && (self.first_person || self.workshop_cockpit);
+                    self.player.drive_cam.yaw_limit = if in_cabin { eo_player::camera::drive::HEAD_YAW_MAX } else { std::f64::consts::PI };
                     self.player.look(frame.look_yaw, frame.look_pitch);
                 }
                 if let Some(ly) = bench_step.look_yaw_override {
@@ -6173,6 +6182,14 @@ mod window {
                 && workshop_view(&mut view, &self.player, &self.cw, g.agents.lib.as_deref());
             let mut cam = to_camera(&view, aspect as f32, self.args.far);
             if cockpit { cam.near = 0.035; }
+            // (F5 in a car) the driver's view of every body, unless the workshop coupe's own holds
+            let body = match self.player.mode { Mode::Driving(i) => g.visual.override_body(i), _ => None };
+            let seat_near = (self.first_person && !cockpit && !fly_on && !photo_on && boarding.is_none())
+                .then(|| self.drive_eye.view(&mut view, &self.player, &self.cw, g.agents.lib.as_deref(), body, dt)).flatten();
+            if let Some(near) = seat_near {
+                cam = to_camera(&view, aspect as f32, self.args.far);
+                cam.near = near;
+            }
             crate::ocean_habitat::swim_lens(&mut cam, self.player.swim_options.waves && self.player.is_swimming(&self.cw));
             if self.player.aboard_boat(&self.cw).is_some()
                 || self.player.lift.is_some()
@@ -6181,7 +6198,7 @@ mod window {
                 || self.world.supermarket.as_ref().is_some_and(|sm| sm.contains_feet(pos))
                 || self.kit_doors.as_ref().is_some_and(|d| d.close_quarters(pos))
             {
-                cam.near = eo_render::camera::INDOOR_NEAR_M;
+                cam.near = seat_near.unwrap_or(eo_render::camera::INDOOR_NEAR_M);
             }
             if let (Some(ph), true) = (self.photo.as_mut(), photo_on) {
                 let mouse = [std::mem::take(&mut self.raw.mouse_dx), std::mem::take(&mut self.raw.mouse_dy)];
@@ -6315,6 +6332,10 @@ mod window {
             // invalidated this generation. Multiple inputs can share a frame.
             let rail_cut = self.ride.camera_cut(g.agents.rail_view_time.map(|_| cam.eye));
             let jump = self.planet.as_mut().is_some_and(|p| p.take_camera_cut());
+            // between the chase view and the driver's the lens jumps metres: no history holds
+            if self.drive_eye.cut(seat_near.is_some()) {
+                g.renderer.invalidate_planet_history();
+            }
             if !replaced && (jump || rail_cut) {
                 if remote_camera.is_some() {
                     g.renderer.invalidate_planet_history();
