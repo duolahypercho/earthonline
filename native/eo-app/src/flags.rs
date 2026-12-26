@@ -353,6 +353,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--lamp-kinds".into(), "--no-lamp-kinds".into()));
     registered.insert(("--natural-twilight".into(), "--no-natural-twilight".into()));
     registered.insert(("--fog-billows".into(), "--no-fog-billows".into()));
+    registered.insert(("--true-sky-level".into(), "--no-true-sky-level".into()));
+    registered.insert(("--lamp-white-balance".into(), "--no-lamp-white-balance".into()));
     registered.insert(("--sealed-rooms".into(), "--no-sealed-rooms".into()));
     registered.insert(("--quiet-probe-faces".into(), "--no-quiet-probe-faces".into()));
     registered.insert(("--far-shade-by-ray".into(), "--no-far-shade-by-ray".into()));

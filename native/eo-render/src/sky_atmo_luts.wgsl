@@ -317,15 +317,21 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
         let hor_mie = exp(-el / 0.155);
         let sun_cos = max(cth, 0.0);
         let sun_mie = pow(sun_cos, 2.0) * 0.65 + pow(sun_cos, 6.0) * 0.35;
-        let desat_w = clamp(0.20 + 0.50 * hor_mie + 0.42 * sun_mie, 0.0, 0.85);
+        // (`--true-sky-level`, `natural.z`) half the whitening, none of the lift
+        let real = skyu.natural.z;
+        let desat_w = clamp(0.20 + 0.50 * hor_mie + 0.42 * sun_mie, 0.0, 0.85) * (1.0 - 0.5 * real);
         let air_white = vec3<f32>(l_pre) * vec3<f32>(0.975, 0.996, 1.028);
         let cd0 = mix(c_bal, air_white, desat_w);
         // Luminous airy daytime sky brightness (V ~ 0.82..0.94 under AgX + street exposure,
         // matching real unedited Ferry Bldg, Market & Kearny, and Golden Gate daylight photos).
         let day_lift = mix(1.62, 1.78, smoothstep(0.02, 0.38, el)) * (1.0 + 0.14 * sun_mie);
-        let cd = cd0 * ((l_pre * day_lift) / max(dot(cd0, lw), 1e-12));
+        let cd = cd0 * ((l_pre * mix(day_lift, 1.0, real)) / max(dot(cd0, lw), 1e-12));
         c = mix(c, cd, day_ground);
     }
+    // (`--true-sky-level`) the glow round a sun that is up rolled off beyond its own surround
+    // (about 35 degrees down to 8), so a whole side of the sky does not burn.
+    let glow_w = smoothstep(0.55, 0.82, cth) * (1.0 - smoothstep(0.985, 0.998, cth)) * smoothstep(-0.02, 0.12, sun_y);
+    c = c * (1.0 - 0.4 * skyu.natural.z * glow_w);
 
     // 3) Sunset fiery tangerine-coral horizon + clean cobalt-indigo upper twilight (03).
     if (sunset_w > 0.001) {
