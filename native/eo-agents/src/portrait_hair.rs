@@ -76,6 +76,8 @@ pub(crate) struct Sample {
     pub normal: Vec3,
     pub along: Vec3,
     pub uv: Vec2,
+    /// Guide coordinate for fitting, independent of the texture feather.
+    pub root_to_tip: f32,
     pub seed: u8,
     pub free: f32,
     pub wisp: bool,
@@ -155,6 +157,7 @@ impl Cut {
                     normal,
                     along: tangent,
                     uv: Vec2::new(u, t),
+                    root_to_tip: t,
                     seed,
                     free: t * free,
                     wisp,
@@ -964,6 +967,27 @@ mod tests {
                                 && (0.12..=0.9).contains(&uv.y)
                         });
                         assert!(hit, "dense={dense} index={index} projected point={point}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn portrait_hair_wave_charts_keep_the_part_anchored_and_follow_the_comb() {
+        for (level, dense) in [(0, true), (0, false), (1, false), (2, false), (3, false)] {
+            let cut = build(PortraitHair::Waves, 3, level, dense);
+            for &(first, [across, along]) in &cut.sheets {
+                let width = across + 1;
+                let rows = &cut.vertices[first as usize..][..width * (along + 1)];
+                for i in width..rows.len() {
+                    let (a, b) = (rows[i - width], rows[i]);
+                    assert!(a.uv.y >= 0. && b.uv.y <= 1. && b.uv.y > a.uv.y);
+                    if a.root_to_tip == 0. {
+                        assert_eq!((a.uv.y, a.free), (0., 0.));
+                    }
+                    if b.root_to_tip >= 0.3 {
+                        assert_eq!(b.uv.y, b.root_to_tip);
                     }
                 }
             }

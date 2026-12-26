@@ -3235,7 +3235,7 @@ fn seat_locks(
             let anchor = Vec3::new(x, y, (z - f.chin.z) * 1000.);
             let delta = (anchor - center) / radii - root;
             for row in rows[i..].iter_mut().step_by(width) {
-                row.p += delta * (1. - 5. * row.uv.y).max(0.);
+                row.p += delta * (1. - 5. * row.root_to_tip).max(0.);
             }
         }
     }

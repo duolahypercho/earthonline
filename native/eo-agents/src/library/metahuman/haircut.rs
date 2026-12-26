@@ -128,7 +128,7 @@ impl Scalp {
                     moved |= shift != Vec3::ZERO;
                     for j in 0..=along {
                         let row = &mut rows[j * width + i];
-                        let weight = if fringe { 1. } else { (1. - 5. * row.uv.y).max(0.) };
+                        let weight = if fringe { 1. } else { (1. - 5. * row.root_to_tip).max(0.) };
                         row.p += shift * weight;
                     }
                 }
