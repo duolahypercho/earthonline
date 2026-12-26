@@ -6332,6 +6332,10 @@ mod window {
             // invalidated this generation. Multiple inputs can share a frame.
             let rail_cut = self.ride.camera_cut(g.agents.rail_view_time.map(|_| cam.eye));
             let jump = self.planet.as_mut().is_some_and(|p| p.take_camera_cut());
+            // between the chase view and the driver's the lens jumps metres: no history holds
+            if self.drive_eye.cut(seat_near.is_some()) {
+                g.renderer.invalidate_planet_history();
+            }
             if !replaced && (jump || rail_cut) {
                 if remote_camera.is_some() {
                     g.renderer.invalidate_planet_history();

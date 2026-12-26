@@ -2006,7 +2006,8 @@ impl Player {
         } else {
             drawn.pose(vehicle.datum, yaw, speed, Some(&vehicle), aspect)
         };
-        let mut probe = WorldProbe { world, exclude: Some(body), filter: layer::WORLD | layer::STREET | layer::BOAT };
+        // other vehicles hold the lens off as walls do (its own body left out)
+        let mut probe = WorldProbe { world, exclude: Some(body), filter: layer::WORLD | layer::STREET | layer::BOAT | layer::VEHICLE };
         let lens = camera::resolve_camera_collision(&mut probe, pose.pivot, pose.position, camera::drive::MIN_STANDOFF, true);
         let full = (pose.position - pose.pivot).length();
         let mut eye = lens.position;

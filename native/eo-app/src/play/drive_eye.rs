@@ -131,9 +131,15 @@ pub(super) struct DriveEye {
     head: Head,
     made: Option<(u64, String)>,
     numbers: Numbers,
+    seated: bool,
 }
 
 impl DriveEye {
+    /// Whether this frame's picture cuts between the chase view and the driver's.
+    pub(super) fn cut(&mut self, seated: bool) -> bool {
+        std::mem::replace(&mut self.seated, seated) != seated
+    }
+
     /// Put `view` at the driver's eye. The near plane's distance, or None on foot.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn view(&mut self, view: &mut CameraView, player: &Player, cw: &CollisionWorld, lib: Option<&Library>, body: Option<&str>, dt: f64) -> Option<f32> {
@@ -172,6 +178,12 @@ impl DriveEye {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_change_of_view_is_a_cut() {
+        let mut eye = DriveEye::default();
+        assert_eq!([false, true, true, false, false].map(|seated| eye.cut(seated)), [false, true, false, true, false]);
+    }
 
     #[test]
     fn the_table_ships_the_numbers_the_code_falls_back_to() {

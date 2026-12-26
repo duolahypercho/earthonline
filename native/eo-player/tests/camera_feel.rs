@@ -41,7 +41,7 @@ fn legacy_drive_view(player: &Player, world: &CollisionWorld, i: usize) -> Camer
     let cv = DriveCameraVehicle { length_m: v.spec.length, width_m: v.spec.width, height_m: v.spec.height, datum, rotation: rot };
     let dir = rot * DVec3::Z;
     let pose = player.drive_cam.clone().pose(datum, dir.x.atan2(dir.z), v.forward_speed(world), Some(&cv), ASPECT);
-    let mut probe = WorldProbe { world, exclude: Some(v.body), filter: layer::WORLD | layer::STREET | layer::BOAT };
+    let mut probe = WorldProbe { world, exclude: Some(v.body), filter: layer::WORLD | layer::STREET | layer::BOAT | layer::VEHICLE };
     let lens = camera::resolve_camera_collision(&mut probe, pose.pivot, pose.position, camera::drive::MIN_STANDOFF, true);
     CameraView { eye: lens.position, forward: pose.look_dir, fov_deg: pose.fov_deg, body_visible: true, roll: 0.0 }
 }
