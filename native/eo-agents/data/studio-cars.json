@@ -1,24 +1,5 @@
 {
   "vehicles": {
-    "sedanSport": {
-      "lods": [
-        {
-          "url": "/assets/vehicles/studio-cars/sedanSport-lod0.glb",
-          "sha256": "baaf83347929f88fecd560a8e44ccd5d2a555052465bb68b451c1f2a862c3e11",
-          "bytes": 3193608
-        },
-        {
-          "url": "/assets/vehicles/studio-cars/sedanSport-lod1.glb",
-          "sha256": "21837d86553467951008905e363bd8a0841f23c5985526a89aea7de573f15f37",
-          "bytes": 574916
-        },
-        {
-          "url": "/assets/vehicles/studio-cars/sedanSport-lod2.glb",
-          "sha256": "e0e0af87dd234a9eb872662acc0e0a1863b8532f6bc1edff927c242f6a55fdb8",
-          "bytes": 198572
-        }
-      ]
-    },
     "coupe": {
       "lods": [
         {

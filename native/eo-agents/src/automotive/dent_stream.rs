@@ -685,7 +685,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(jobs.len(), 51, "17 bodies, three levels each");
+        assert_eq!(jobs.len(), 45, "15 bodies, three levels each");
         let lamps = crate::vehicles::LampColours::from_js(&v4);
         let checked: Vec<String> = std::thread::scope(|s| {
             let hs: Vec<_> = jobs
@@ -849,7 +849,7 @@ mod tests {
                 .collect();
             jobs.into_iter().map(|j| j.join().unwrap()).collect()
         });
-        assert_eq!(lines.len(), 17); // with the box truck and the delivery van
+        assert_eq!(lines.len(), 15); // with the box truck and the delivery van
         for l in &lines {
             eprintln!("{l}");
         }

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "asset": "fleet-v4",
-  "name": "Fleet v4: ten fleet-v3 car bodies with photoreal detail",
+  "name": "Fleet v4: nine fleet-v3 car bodies with photoreal detail",
   "replaces": "public/assets/vehicles/fleet-v3, body by body, only under eo-app --fleet-v4 (off by default)",
   "licence": "Original work of this repository (Earth Online contributors): the fleet-v3 hand-built bodies, detailed by the scripts named here; no third-party geometry or pixels",
   "thirdPartyContent": false,
@@ -493,102 +493,6 @@
         "recordedRecipeSha256": {
           "scripts/assets/enhance-vehicles/enhance_sedan.py": "5c71db21ee334a1c470a81e76ccb3cea0159bb68ef80cf5288e41b5adade1c1e",
           "scripts/assets/enhance-vehicles/common_parts.py": "7c96fd947689e519fdc0ef17cb42c098ad16a8068fcfec0aa8119a2e4552e59c",
-          "scripts/assets/enhance-vehicles/build_lods.py": "b742ab0bf36f139c8ec1a4348b8d52826717c3741e8ac010e6cb5dd4681d622e"
-        }
-      },
-      "status": "candidate; interaction and blind visual review required"
-    },
-    "sedanSport": {
-      "vehicleId": "sedanSport",
-      "body": "sedanSport",
-      "label": "Mid-size saloon, sport trim (trim of the sedan skill build)",
-      "lengthM": 4.85,
-      "wheelRadiusM": 0.34,
-      "typeIds": [
-        "sedanSport"
-      ],
-      "lods": [
-        {
-          "file": "sedanSport-lod0.glb",
-          "sha256": "77761c55b8f225e0c848d33d7430ebe0f3b8c60a3bae01f758ab609a9cd1b566",
-          "bytes": 4331936,
-          "triangles": 140929
-        },
-        {
-          "file": "sedanSport-lod1.glb",
-          "sha256": "bf0340e9c4e6805e655e99fd51dcf84620efea6147499ecd07cf9fbabb4d345a",
-          "bytes": 810676,
-          "triangles": 21992
-        },
-        {
-          "file": "sedanSport-lod2.glb",
-          "sha256": "6bd62ebe323f676ab45d766dcaef7524fd77a578d491874b613f7f4f980b9cc1",
-          "bytes": 287648,
-          "triangles": 5992
-        }
-      ],
-      "replaces": [
-        {
-          "file": "fleet-v3/sedanSport-lod0.glb",
-          "sha256": "d9ee48b6a5913f28e58c6e46c83cc67780bcb86d60a64dcdafe82936390db763",
-          "bytes": 4012232,
-          "triangles": 146115
-        },
-        {
-          "file": "fleet-v3/sedanSport-lod1.glb",
-          "sha256": "51b9573747f24aeea84fdb65706709de6f4f87e824262df9a0776ffbf8adc4aa",
-          "bytes": 652876,
-          "triangles": 21178
-        },
-        {
-          "file": "fleet-v3/sedanSport-lod2.glb",
-          "sha256": "3e4b7c3e7fab0499fd982d227081b49a7322ce3eb3ea960434d2fbe76c80fb9c",
-          "bytes": 169196,
-          "triangles": 5884
-        }
-      ],
-      "source": {
-        "file": "public/assets/vehicles/fleet-v3/sedanSport-lod0.glb",
-        "sha256": "d9ee48b6a5913f28e58c6e46c83cc67780bcb86d60a64dcdafe82936390db763",
-        "bytes": 4012232,
-        "method": "fleet-v3's hand-built body (scripts/assets/export-skill-vehicle-lods.py), detailed by the enhance script below"
-      },
-      "blender": "Blender 4.5.3 LTS",
-      "gltfExporter": "Khronos glTF Blender I/O v4.5.48",
-      "recipeSha256": {
-        "scripts/assets/enhance-vehicles/enhance_sedan_sport.py": "1e8f50e41c59edfcbf3aecf67c874f8b3a710bee29db4f83ffb32854f22e4a47",
-        "scripts/assets/enhance-vehicles/common_parts.py": "784cfb4dbe8703a1454a46881eca144f67a86b5ec834b76abd94dfea7a716e18",
-        "scripts/assets/enhance-vehicles/build_lods.py": "b63d63c37629540e57d886ac46a0ab1697f4472d338b4892b172f1b393b96629",
-        "scripts/assets/vehicle_mid_lod.py": "581538fc038e6235e51f8b6d5cca7525df53a97cca8ab5ec40913c747188a2b4",
-        "scripts/assets/export-skill-vehicle-lods.py": "5b4ea987956cec2553a015cc2ba1220b5c52ce53f0d4b81890cd81d2ee1e50bf"
-      },
-      "reproducible": true,
-      "fixes": "gate review 2026-11-30: mirror glass faces the driver at 45 % reflectance; satin wheel nuts; LOD1 drops grille and intake lattices; arch-liner ends clamped inside the body below the axle; door handles and mirrors as the committed common_parts.py builds them",
-      "authoringRun": {
-        "commit": "606b0899",
-        "lods": [
-          {
-            "file": "sedanSport-lod0.glb",
-            "sha256": "eec060e911fac4218e5591bc24c8ffde6990da32e5d58bdb070041ce2fc7db47",
-            "bytes": 4324912,
-            "triangles": 140473
-          },
-          {
-            "file": "sedanSport-lod1.glb",
-            "sha256": "d3858e0d7bb8f40b7d5f59b7c8cf821cb5127414f6f2e26df68899131a695c42",
-            "bytes": 802808,
-            "triangles": 21991
-          },
-          {
-            "file": "sedanSport-lod2.glb",
-            "sha256": "a158ddeeab913bf7ee8be12420ad59e40d9e88ec4dd4dc5296207cb6de882a52",
-            "bytes": 286220,
-            "triangles": 5992
-          }
-        ],
-        "recordedRecipeSha256": {
-          "scripts/assets/enhance-vehicles/enhance_sedan_sport.py": "8664360e5f22bf6966a012c88bef9f86c01d39cb4ede524ee7d9ad7af09e52a6",
-          "scripts/assets/enhance-vehicles/common_parts.py": "aa48e2aa5935cf855166379ee63eb1146a0e63cbc318c798c4cad4fc88a5b8ba",
           "scripts/assets/enhance-vehicles/build_lods.py": "b742ab0bf36f139c8ec1a4348b8d52826717c3741e8ac010e6cb5dd4681d622e"
         }
       },
@@ -1194,30 +1098,6 @@
       "bytes": 286904,
       "triangles": 5991,
       "body": "sedanLuxe",
-      "lod": 2
-    },
-    "assets/vehicles/fleet-v4/sedanSport-lod0.glb": {
-      "path": "public/assets/vehicles/fleet-v4/sedanSport-lod0.glb",
-      "sha256": "77761c55b8f225e0c848d33d7430ebe0f3b8c60a3bae01f758ab609a9cd1b566",
-      "bytes": 4331936,
-      "triangles": 140929,
-      "body": "sedanSport",
-      "lod": 0
-    },
-    "assets/vehicles/fleet-v4/sedanSport-lod1.glb": {
-      "path": "public/assets/vehicles/fleet-v4/sedanSport-lod1.glb",
-      "sha256": "bf0340e9c4e6805e655e99fd51dcf84620efea6147499ecd07cf9fbabb4d345a",
-      "bytes": 810676,
-      "triangles": 21992,
-      "body": "sedanSport",
-      "lod": 1
-    },
-    "assets/vehicles/fleet-v4/sedanSport-lod2.glb": {
-      "path": "public/assets/vehicles/fleet-v4/sedanSport-lod2.glb",
-      "sha256": "6bd62ebe323f676ab45d766dcaef7524fd77a578d491874b613f7f4f980b9cc1",
-      "bytes": 287648,
-      "triangles": 5992,
-      "body": "sedanSport",
       "lod": 2
     }
   }

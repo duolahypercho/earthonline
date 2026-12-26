@@ -27,7 +27,7 @@ pub(crate) fn gpu() -> GpuContext {
     ctx
 }
 
-/// The row: one body of each kind, the studio cars among them (sedanSport, coupe).
+/// The row: one body of each kind, the studio coupe among them; sedanSport is the fleet-v3 sedan without `--fleet-v5`.
 pub(crate) const BODIES: [&str; 6] = ["sedan", "coupe", "compactSuv", "deliveryVan", "patrolSuv", "sedanSport"];
 
 /// The library as the play look cooks its fleet: fleet-v4 and the studio cars, with

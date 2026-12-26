@@ -97,25 +97,6 @@
     }
    ]
   },
-  "sedanSport": {
-   "lods": [
-    {
-     "url": "/assets/vehicles/fleet-v4/sedanSport-lod0.glb",
-     "sha256": "77761c55b8f225e0c848d33d7430ebe0f3b8c60a3bae01f758ab609a9cd1b566",
-     "bytes": 4331936
-    },
-    {
-     "url": "/assets/vehicles/fleet-v4/sedanSport-lod1.glb",
-     "sha256": "bf0340e9c4e6805e655e99fd51dcf84620efea6147499ecd07cf9fbabb4d345a",
-     "bytes": 810676
-    },
-    {
-     "url": "/assets/vehicles/fleet-v4/sedanSport-lod2.glb",
-     "sha256": "6bd62ebe323f676ab45d766dcaef7524fd77a578d491874b613f7f4f980b9cc1",
-     "bytes": 287648
-    }
-   ]
-  },
   "sedanLuxe": {
    "lods": [
     {
