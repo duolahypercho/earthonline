@@ -263,14 +263,29 @@ pub struct Dent {
 }
 
 /// The deepest a dent is drawn, m (why: eo-app `agents/dents.rs`).
-pub const DRAWN_DEPTH_M: f64 = 0.30;
+pub const DRAWN_DEPTH_M: f64 = 0.45;
 
-/// The most of a dent's crush zone drawn as depth.
-pub const DRAWN_CRUSH_FRACTION: f64 = 0.35;
+/// The most of a dent's crush zone drawn as depth, along the car.
+pub const DRAWN_CRUSH_FRACTION: f64 = 0.55;
 
-/// One dent's drawn depth: at most `DRAWN_DEPTH_M` and `DRAWN_CRUSH_FRACTION` of its crush zone.
+/// The same from the side: the zone is a frontal test's, and a door is thinner than a front.
+pub const DRAWN_SIDE_FRACTION: f64 = 0.35;
+
+/// The share of the zone behind the face that goes back whole, drawn: the skin and what sits
+/// close behind it (the bumper's beam, the lamps' housings), which an even squeeze would press
+/// through each other. The rest of the zone takes the squeeze.
+pub const DRAWN_STACK_FRACTION: f64 = 0.25;
+
+/// The share of its zone a dent is drawn deep at most, by how far it runs along the car.
+fn drawn_fraction(d: &Dent) -> f64 {
+    let along = d.inward.normalize_or_zero().z.powi(2);
+    DRAWN_SIDE_FRACTION + (DRAWN_CRUSH_FRACTION - DRAWN_SIDE_FRACTION) * along
+}
+
+/// One dent's drawn depth: at most `DRAWN_DEPTH_M` and its share of its crush zone
+/// (`DRAWN_CRUSH_FRACTION` along the car, `DRAWN_SIDE_FRACTION` across it).
 pub fn drawn_depth(d: &Dent) -> f64 {
-    let zone = if d.zone_m.is_finite() && d.zone_m > 0.0 { d.zone_m * DRAWN_CRUSH_FRACTION } else { 0.0 };
+    let zone = if d.zone_m.is_finite() && d.zone_m > 0.0 { d.zone_m * drawn_fraction(d) } else { 0.0 };
     d.depth_m.min(DRAWN_DEPTH_M).min(zone)
 }
 
@@ -482,6 +497,17 @@ pub fn cage_offsets(rest: &[[f32; 3]], dents: &[Dent]) -> Vec<[f32; 3]> {
 
 /// [`cage_offsets`], each dent folded its own way.
 pub fn folded_offsets(rest: &[[f32; 3]], dents: &[Dent], uneven: &Uneven) -> Vec<[f32; 3]> {
+    pressed(rest, dents, uneven, 0.0)
+}
+
+/// [`folded_offsets`] as drawn: each dent at its `drawn_depth`, the first
+/// `DRAWN_STACK_FRACTION` of its zone going back whole.
+pub fn drawn_offsets(rest: &[[f32; 3]], dents: &[Dent], uneven: &Uneven) -> Vec<[f32; 3]> {
+    let drawn: Vec<Dent> = dents.iter().map(|d| Dent { depth_m: drawn_depth(d), ..*d }).collect();
+    pressed(rest, &drawn, uneven, DRAWN_STACK_FRACTION)
+}
+
+fn pressed(rest: &[[f32; 3]], dents: &[Dent], uneven: &Uneven, stack: f64) -> Vec<[f32; 3]> {
     let pts: Vec<DVec3> = rest.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
     let mut moved = vec![DVec3::ZERO; pts.len()];
     for d in dents {
@@ -506,11 +532,12 @@ pub fn folded_offsets(rest: &[[f32; 3]], dents: &[Dent], uneven: &Uneven) -> Vec
             continue;
         };
         let zone = d.zone_m.max(d.depth_m);
+        let whole = stack * zone;
         for ((m, (along, across)), p) in moved.iter_mut().zip(&geo).zip(&pts) {
             let behind = along - face;
             let dish = falloff(across / d.radius_m);
             let share = folds.as_ref().map_or(dish, |f| f.at((*p - d.point).dot(level) / (0.5 * d.width_m), dish));
-            let target = if behind < zone { d.depth_m * share * (1.0 - behind.max(0.0) / zone) } else { 0.0 };
+            let target = if behind < zone { d.depth_m * share * (1.0 - (behind - whole).max(0.0) / (zone - whole)) } else { 0.0 };
             let now = m.dot(n);
             if target > now {
                 *m += n * (target - now);
@@ -780,6 +807,28 @@ mod tests {
         // A dent as deep as its zone flattens the zone onto the back of it, and no further.
         let full = cage_offsets(&line, &[Dent { depth_m: 0.6, ..d }]);
         assert!(line.iter().zip(&full).all(|(p, m)| p[2] + m[2] >= p[2].min(2.3 - 0.6) - 1e-5));
+    }
+
+    /// As drawn, the skin and what sits close behind it go back together, the rest of the zone is
+    /// squeezed, and no point passes another, for a hit from the front and from the side.
+    #[test]
+    fn crash_marks_a_drawn_dent_takes_the_near_parts_with_the_skin() {
+        for (point, inward) in [(DVec3::new(0.0, 0.5, 2.3), DVec3::NEG_Z), (DVec3::new(0.9, 0.5, 0.0), DVec3::NEG_X)] {
+            let line: Vec<[f32; 3]> = (0..70).map(|k| (point + inward * (0.01 * k as f64)).as_vec3().to_array()).collect();
+            let d = dent_at(point, inward, 0.55, 0.6);
+            let deep = drawn_depth(&d);
+            let share = if inward.z == 0.0 { DRAWN_SIDE_FRACTION } else { DRAWN_CRUSH_FRACTION };
+            assert!((deep - share * d.zone_m).abs() < 1e-9, "{deep}");
+            let back: Vec<f64> = drawn_offsets(&line, &[d], &Uneven::default()).iter().map(|m| DVec3::from(m.map(f64::from)).dot(inward)).collect();
+            let whole = (DRAWN_STACK_FRACTION * d.zone_m / 0.01) as usize;
+            assert!(back[..whole].iter().all(|b| (b - deep).abs() < 1e-6), "{back:?}");
+            assert!(back[60..].iter().all(|b| b.abs() < 1e-6), "{back:?}");
+            let at: Vec<f64> = back.iter().enumerate().map(|(k, b)| 0.01 * k as f64 + b).collect();
+            assert!(at.windows(2).all(|w| w[1] > w[0] + 1e-4), "{at:?}");
+        }
+        // half way round, half way between the two shares
+        let slant = dent_at(DVec3::ZERO, DVec3::new(-1.0, 0.0, -1.0), 0.55, 0.6);
+        assert!((drawn_depth(&slant) - 0.5 * (DRAWN_SIDE_FRACTION + DRAWN_CRUSH_FRACTION) * 0.6).abs() < 1e-9);
     }
 
     #[test]

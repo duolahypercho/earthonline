@@ -1260,7 +1260,7 @@ impl SkyGpu {
 /// The resolve's source after the common look source: (`// sf:ESCALATORS`) the running belts'
 /// step motion (escalators.rs `wgsl_motion`), then sky_resolve.wgsl, with the frame's features.
 pub(crate) fn resolve_source(common: &str) -> String {
-    format!("{common}\n{}\n{}", crate::look::sf_select(&crate::escalators::wgsl_motion()), crate::lumen_haze::resolve(crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl"))))
+    format!("{common}\n{}\n{}", crate::look::sf_select(&crate::escalators::wgsl_motion()), crate::lumen_haze::beams::resolve(crate::lumen_haze::resolve(crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl")))))
 }
 
 /// (`--dynamic-res`) Patch `sky_volume.wgsl` with active DRS sub-rectangle dimensions only when
@@ -2042,7 +2042,7 @@ pub fn cine_lamps_wgsl(on: bool) -> String {
     if streaks_on {
         // (stage L3 / `--streetscape-look`) the streak lights' pick (sky.rs `streaks_pipe`)
         src += &format!("const LT_STREAK_CAP: u32 = {STREAK_CAP}u;\n");
-        src += crate::wgsl!("sky_streaks.wgsl");
+        src += &crate::car_lamp_master::streaks_wgsl(crate::wgsl!("sky_streaks.wgsl"));
         if sf.lamp_streaks {
             src += &crate::sky_reflect::lamp_streaks_gather_wgsl(); // (`--lamp-streaks`, the reflect track)
         }
@@ -3966,6 +3966,7 @@ impl SkyGpu {
             WeatherMode::Preset(_) => terms.weather,
         };
         let w = &w_now;
+        crate::lumen_haze::weather(w, o.seed);
         let vol_decks;
         let decks = if o.volumetric_clouds {
             vol_decks = eo_sky::clouds::volumetric_decks_with(w, o.fair_cumulus);

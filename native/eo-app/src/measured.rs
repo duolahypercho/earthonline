@@ -288,11 +288,66 @@ const ENGINE: &[Row] = &[
     ("runs-from-sills", &[]),
 ];
 
+/// The world's own water and plants: part of the game, not options (owner 2026-12-25).
+/// `--no-<name>` still takes one out while each is being looked at.
+const WORLD: &[Row] = &[
+    ("aerial-ocean", &[]),
+    ("clear-water", &[]),
+    ("dive-motes", &[]),
+    ("dive-radiance", &[]),
+    ("dive-shafts", &[]),
+    ("sea-clarity", &[]),
+    ("standing-water", &[]),
+    ("swim-current", &[]),
+    ("swim-entry", &[]),
+    ("swim-rocks", &[]),
+    ("swim-surge", &[]),
+    ("swim-waves", &[]),
+    ("underwater-gi-atten", &[]),
+    ("water-bubbles", &[]),
+    ("water-detail", &[]),
+    ("water-lean", &[]),
+    ("water-life", &[]),
+    ("water-physics", &[]),
+    ("water-waves", &[]),
+    ("water-wind-texture", &[]),
+    ("wave-optics", &[]),
+    ("arbor-fit", &[]),
+    ("canopy-light", &[]),
+    ("canopy-shade", &[]),
+    ("grown-trees", &[]),
+    ("lawn-depth-first", &[]),
+    ("leaf-litter", &[]),
+    ("leaf-palette", &[]),
+    ("leaf-query-cards-only", &[]),
+    ("leaf-sky-wrap", &[]),
+    ("leaf-tint", &[]),
+    ("leaf-venation", &[]),
+    ("natural-grass", &[]),
+    ("palace-lawn-layers", &[]),
+    ("palace-turf-cover", &[]),
+    ("palm-leaf-albedo", &[]),
+    ("palm-leaf-light", &[]),
+    ("pane-leaf-depth", &[]),
+    ("plant-cast-rule", &[]),
+    ("street-tree-pack", &[]),
+    ("street-trees", &[]),
+    ("sward-light", &[]),
+    ("tree-basins", &[]),
+    ("tree-collection", &[]),
+    ("tree-nursery", &[]),
+    ("tree-tone", &[]),
+    ("tree-walk-room", &[]),
+    ("turf-sward", &[]),
+    ("veg-baseline", &[]),
+    ("verge-bark", &[]),
+];
+
 /// What a tier without ray tracing leaves alone.
 const TRACED: [&[Row]; 2] = [LIGHT, ENGINE];
 
 fn rows() -> impl Iterator<Item = &'static Row> {
-    [FASTER, WINDOWS, PLANTS, CARS, CAMERA, LIGHT, ENGINE].into_iter().flatten()
+    [FASTER, WINDOWS, PLANTS, CARS, CAMERA, LIGHT, ENGINE, WORLD].into_iter().flatten()
 }
 
 /// `--quality low` and `medium` keep their own light and geometry.

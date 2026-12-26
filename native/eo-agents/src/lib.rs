@@ -53,6 +53,7 @@ pub mod rig; // where a drawn body's head and hands are (name tags, the selfie's
 pub mod rocketbox; // people
 pub mod test_characters;
 pub mod automotive;
+pub mod bus_livery; // (`--bus-livery`) the city bus's paint schemes and how a bus carries one
 pub mod car_paint; // (CM4, `--car-paint-master`) the layered paint's records and the fleet's colour shares
 pub mod car_lamps; // (CM6) the lamps' FMVSS 108 photometry, J578 colours and cover ageing, as records
 pub mod vehicles;
@@ -305,6 +306,9 @@ pub const M_ATLAS: u32 = 1 << 15;
 pub const M_HEIGHT: u32 = 1 << 31;
 /// The rim finish multiplies this material (VehicleAlloy).
 pub const M_RIM: u32 = 1 << 16;
+/// A bus's window frame (`VehicleBrushed | window frame`): some of its paint schemes
+/// (`bus_livery`) paint it. Nothing else reads the bit.
+pub const M_WINDOW_FRAME: u32 = 1 << 17;
 /// A ground-contact patch (`rig::contact_body`): the glass pass darkens the
 /// ground under it by the share of its light one box of a body takes away
 /// (eo-render `agents_draw.wgsl` `ag_contact`). Above `vehicles::M_ROLE_MASK` (bits 20..23).
@@ -379,6 +383,9 @@ pub const HERO_FLAG_STUBBLE: u32 = 1 << 15;
 pub const HERO_FLAG_FRECKLES: u32 = 1 << 16;
 /// Set on Unified Digital-Human DNA citizens (Player == every NPC; 4K skin/wrinkle maps, cloth sway, GPU 3D strands).
 pub const HERO_FLAG_HUMAN_DNA: u32 = 1 << 17;
+/// (`--struck-joints`) Drawn before anyone nearer, as far as `pose_pool::STRUCK_RADIUS_M`: a person
+/// whom a car knocked down, whose fall the crowd's baked poses cannot show.
+pub const HERO_FLAG_STRUCK: u32 = 1 << 18;
 /// Sampled cheek skin melanin index in bits `24..31` (`0` = fairest pale .. `255` = deepest melanin).
 pub const HERO_MELANIN_SHIFT: u32 = 24;
 pub const HERO_MELANIN_MASK: u32 = 0xff << HERO_MELANIN_SHIFT;

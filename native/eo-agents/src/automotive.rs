@@ -40,6 +40,7 @@ pub mod cages;
 pub mod decals;
 pub mod glass; // (CM5, `--car-glass-master`) the windows: light-through by position and body type
 pub mod dent_stream;
+pub mod high_stop; // (`--car-lamp-master`) the high-mounted stop lamp: a body's own, or one added
 pub mod masks;
 pub mod panel_quality; // ripple and wandering lines on outer panels, for the vehicle checker
 pub mod records;
@@ -253,18 +254,20 @@ impl Bindings {
         let slot = SLOTS.iter().position(|s| s.0 == role)?;
         let mut set = *self;
         let factory = self.0[slot] == Self::default().0[slot];
+        let own = requested == Some(OWN_COLOUR);
         if let Some(preset) = requested
             && factory
+            && !own
         {
             if let Err(error) = set.assign(&format!("{role}={preset}")) {
                 eprintln!("Ignoring vehicle finish: {error}");
             }
         }
-        let mut how = 0;
+        let mut how = if own && factory { Binding::OWN } else { 0 };
         if let Some(has_rm) = workshop {
             how |= Binding::WORKSHOP;
             how |= if has_rm { Binding::MAPPED } else { 0 };
-            how |= if factory && !name.contains('@') { Binding::FACTORY } else { 0 };
+            how |= if factory && (own || !name.contains('@')) { Binding::FACTORY } else { 0 };
         }
         Some(Binding { slot: slot as u8, finish: set.0[slot], how, pad: 0 })
     }
@@ -296,6 +299,15 @@ fn workshop_paint(m: &mut AgentMaterial, factors: [f32; 2], has_rm: bool) {
     }
 }
 
+/// `Slot@own` in a material's name: the slot's standard finish in the file's own colour, for the parts
+/// of one slot that differ by colour alone (a dial's face, its marks and its needle).
+pub const OWN_COLOUR: &str = "own";
+
+/// Finishes whose colour is the part's own pigment (not lacquer, glass, light or a mark on the paint).
+fn has_pigment(master: Master) -> bool {
+    matches!(master, Opaque | Masked | Textile | Rotor)
+}
+
 /// A material's slot and finish, by index: what is left to know once its name is read.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bytemuck::Pod, bytemuck::Zeroable)]
@@ -304,7 +316,7 @@ pub struct Binding {
     pub slot: u8,
     /// Index in the records' catalog.
     pub finish: u8,
-    /// `WORKSHOP`, `MAPPED`, `FACTORY`.
+    /// `WORKSHOP`, `MAPPED`, `FACTORY`, `OWN`.
     how: u8,
     pad: u8,
 }
@@ -315,12 +327,17 @@ impl Binding {
     const MAPPED: u8 = 2;
     /// (workshop) Neither the launch nor the name asks for another finish than the slot's.
     const FACTORY: u8 = 4;
+    /// The name asks for the file's own colour ([`OWN_COLOUR`]) and the launch for no other finish.
+    const OWN: u8 = 8;
 
     /// The finish of `catalog` this binding names, put on `m` as the car file has it.
     pub(crate) fn bind(self, catalog: &[Instance], m: &mut AgentMaterial) {
         let base = m.base;
         let factors = [m.params[0], m.params[1]];
         self.bind_finish(catalog, m);
+        if self.how & Self::OWN != 0 && has_pigment(catalog[self.finish as usize].master) {
+            m.base = base;
+        }
         if self.how & Self::WORKSHOP == 0 {
             return;
         }
@@ -328,7 +345,7 @@ impl Binding {
         // Workshop textures already contain the factory pigment. Preserve the
         // authored base factor unless an explicit preset replaces that finish.
         let default = catalog.iter().find(|p| p.name == SLOTS[self.slot as usize].1).unwrap();
-        if self.how & Self::FACTORY != 0 && matches!(default.master, Opaque | Masked | Textile | Rotor) {
+        if self.how & Self::FACTORY != 0 && has_pigment(default.master) {
             m.base = base;
             // glTF stores absolute roughness and metalness in the green and
             // blue channels. A factory preset must not scale them a second time.
@@ -450,6 +467,35 @@ mod tests {
         assert!(body.rough_flatten < 0. && mark.rough_flatten > 0.);
     }
 
+    /// `@own`: the standard finish of the slot, in the file's colour, on a fleet body too; a finish
+    /// the launch asks for still wins, and a slot whose colour is no pigment takes no such name.
+    #[test]
+    fn automotive_part_keeps_its_own_colour_when_its_name_asks() {
+        let file = |base: [f32; 3]| AgentMaterial { base: [base[0], base[1], base[2], 1.], ..Default::default() };
+        let bound = |set: &Bindings, name: &str, base: [f32; 3]| {
+            let mut m = file(base);
+            assert!(set.bind_named(name, &mut m, None).is_some());
+            m
+        };
+        let set = Bindings::default();
+        for (slot, own) in [("VehicleInterior", [0.72, 0.7, 0.66]), ("VehicleSeatFabric", [0.16; 3]), ("VehicleWheelSteel", [0.65; 3])] {
+            let (plain, mark) = (bound(&set, slot, own), bound(&set, &format!("{slot}@own:mark.001"), own));
+            assert_ne!(plain.base, mark.base, "{slot}: the record's colour without it");
+            assert_eq!(mark, AgentMaterial { base: file(own).base, ..plain }, "{slot}: nothing else differs");
+        }
+        let mut dressed = Bindings::default();
+        dressed.assign("VehicleLeather=tan-leather").unwrap();
+        assert_eq!(bound(&dressed, "VehicleLeather@own", [0.5; 3]), bound(&dressed, "VehicleLeather", [0.5; 3]));
+        // a workshop body keeps its own as it is: the name changes nothing there
+        let [mut named, mut plain] = [file([0.5; 3]); 2];
+        set.bind_workshop("VehicleLeather@own", &mut named, true);
+        set.bind_workshop("VehicleLeather", &mut plain, true);
+        assert_eq!(named, plain);
+        for (name, good) in [("VehicleInterior@own:dial-mark", true), ("VehicleGlass@own", false), ("VehicleHeadlamp@own", false), ("VehicleInterior@owned", false)] {
+            assert_eq!(registration::Source::Fleet.resolve(name).is_ok(), good, "{name}");
+        }
+    }
+
     #[test]
     fn automotive_catalog() {
         let mut families = [0usize; 10];
@@ -538,7 +584,7 @@ mod tests {
         let rows = bind_table();
         let digest: String = Sha256::digest(bytemuck::cast_slice::<_, u8>(&rows)).iter().map(|b| format!("{b:02x}")).collect();
         println!("bind table: {} rows, sha256 {digest}", rows.len());
-        assert_eq!(digest, "23f09db9d6aed1eff3938f56538b5a5af6592fd7e03e54786c00552c166ec282", "the bound rows changed");
+        assert_eq!(digest, "b403905913d2804e88938d0d8b59dbd40c7a312eee3ce084d484e958398dd4e6", "the bound rows changed");
     }
 
     #[test]

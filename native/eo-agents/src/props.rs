@@ -272,6 +272,7 @@ pub(crate) fn cook_static_glb(bytes: &[u8], use_uv0: bool) -> Result<CookedBody>
             };
             let blend = out.materials[local as usize].flags & F_BLEND != 0;
             let base = out.vertices.len() as u32;
+            out.prims.push([node.index() as u32, p.index() as u32, base, positions.len() as u32]);
             let mut uv = if use_uv0 { reader.read_tex_coords(0).map(|coords| coords.into_f32()) } else { None };
             for (i, p3) in positions.iter().enumerate() {
                 let wp = world.transform_point3(Vec3::from(*p3));

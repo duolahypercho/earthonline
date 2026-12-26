@@ -526,7 +526,7 @@ impl Session {
                 "model_options":{"hidden":"boolean","clip":"person only, walk/idle/talk/phone","phase":"person only, 0 to 1 freezes clip, null to play"},
                 "light.<id>":{"position":"[x,y,z] metres","candela":"0-100000","kelvin":"2000-12000","range":"0.5-100 metres","limit":self.scene.light_limit,
                     "kind":"point, existing night-light gather. Delete with null."},
-                "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB, not on plants","finish":"vehicles, optional metallic, gloss, pearl or satin"},
+                "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB, not on plants","finish":"vehicles, optional metallic, gloss, pearl or satin","lamps":"vehicles, optional list of brake, headlamps, left, right, reverse, warning"},
                 "plant_options":{"assets":"plant/<name> and planter/<name>, earth_assets gives each one's height_m and crown_m",
                     "height_m":"metres, default the model's own; 0.1 .. 10 times it, instead of scale",
                     "on":"object id of a planter/ object the plant stands in; position is then [x,0,z] metres from its soil centre, default [0,0,0]",

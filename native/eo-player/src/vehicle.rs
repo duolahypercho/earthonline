@@ -13,7 +13,7 @@ mod slip;
 mod tires;
 mod water;
 mod wreck;
-mod peer;
+pub(crate) mod peer;
 pub(crate) use body::chassis_shape;
 pub use body::{Cabin, body_shapes, outer_box, set_body_shapes};
 pub use peer::{PeerHit, resolve_peer_contact, resolve_peer_contact_hit};

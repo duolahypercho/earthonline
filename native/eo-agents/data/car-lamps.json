@@ -573,6 +573,64 @@
       }
     },
     {
+      "id": "car/lamp/warning",
+      "master": "emissive",
+      "source": "California Code of Regulations, Title 13, sections 812, 813, 817 and 818 (Cornell LII; 817 as amended 2002-12-25, 813 as amended 2007-11-16)",
+      "note": "A roof warning lamp of an emergency vehicle, Class C (812: high intensity, wide beam), flashing by its own interrupted current. 818 allows a police vehicle blue of Class B, C or E and red of A, B, C or E; 818 names no white warning lamp. Red is recorded, yellow and blue as shares of it",
+      "params": {
+        "colour_box": {
+          "value": 1.0,
+          "source": "derived: 1 = car/j578/red (818: the additional warning lamps' red)"
+        },
+        "chromaticity_xy": {
+          "value": [0.68, 0.32],
+          "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 9: a red LED at (.680, .320)"
+        },
+        "chromaticity_xy_rec709": {
+          "value": [0.6386, 0.3292],
+          "source": "derived: chromaticity_xy brought onto Rec. 709's edge at its own Oklab lightness and hue (eo-agents car_lamps.rs into_rec709)"
+        },
+        "chromaticity_xy_blue": {
+          "value": [0.1241, 0.0578],
+          "source": "estimate, measured in CM6: a blue LED taken as its dominant wavelength, 470 nm (CIE 1931 2 degree observer)"
+        },
+        "test_points": {
+          "value": [0, 0, 600, 0, 0, 5, 0, 500, 0, 0, -5, 0, 500, 0, 0, 10, 0, 400, 0, 0, -10, 0, 400, 0, 0, 20, 0, 180, 0, 0, -20, 0, 180, 0, 0, 30, 0, 30, 0, 0, -30, 0, 30, 0, 0, 0, 5, 300, 0, 0, 5, 5, 300, 0, 0, -5, 5, 300, 0, 0, 10, 5, 300, 0, 0, -10, 5, 300, 0, 0, 20, 5, 150, 0, 0, -20, 5, 150, 0, 0, 0, -5, 450, 0, 0, 5, -5, 450, 0, 0, -5, -5, 450, 0, 0, 10, -5, 300, 0, 0, -10, -5, 300, 0, 0, 20, -5, 200, 0, 0, -20, -5, 200, 0, 0, 30, -5, 30, 0, 0, -30, -5, 30, 0, 0, 0, 10, 25, 0, 0, 5, 10, 10, 0, 0, -5, 10, 10, 0, 0, 0, -10, 40, 0, 0, 5, -10, 40, 0, 0, -5, -10, 40, 0, 0],
+          "source": "13 CCR 817(a), Table I, Class C, red",
+          "note": "(h, v, min cd, max cd, group), 0 = none"
+        },
+        "yellow_share": {
+          "value": 2.5,
+          "source": "13 CCR 817(a), Table I, Class C: yellow 1500 cd at H-V against red's 600, and 2.5 times red at each point (25 and 65 at 10U-V)"
+        },
+        "blue_share": {
+          "value": 0.5,
+          "source": "13 CCR 817(a), Table I, Class C: blue 300 cd at H-V against red's 600, and half of red at each point (13 for 25 at 10U-V, 275 for 450 at 5D-V)",
+          "note": "at 5D-V and 5D-5 the table prints 275 where half of red's 450 is 225"
+        },
+        "design_cd": {
+          "value": 600.0,
+          "unit": "cd",
+          "source": "13 CCR 817(a), Table I, Class C, red at H-V: the least the rule allows (it sets no maximum)"
+        },
+        "lens_area_m2": {
+          "value": 0.0197,
+          "unit": "m^2",
+          "source": "derived: fleet-v4 patrolSuv's two red bar lenses, 0.224 and 0.214 m by 0.045 m; the light list's source size (the drawn lens takes its own mesh's area)"
+        },
+        "flashes_per_min": {
+          "value": 120.0,
+          "bounds": [60.0, 120.0],
+          "source": "13 CCR 813(a): 60 to 120 flashes a minute"
+        },
+        "lit_share": {
+          "value": 0.5,
+          "bounds": [0.4, 0.6],
+          "source": "13 CCR 813(a): lit 40 to 60 percent of the time"
+        }
+      }
+    },
+    {
       "id": "car/lamp-cover/headlamp-age",
       "master": "glass",
       "source": "Pupovac, Roppel and Helmig, ISAL 2025 proceedings (TU Darmstadt, CC BY 4.0, doi 10.26083/tuprints-00030855), Table 1 p. 5: 1.5 mm plates re-moulded from shredded coated headlamp covers",

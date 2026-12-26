@@ -73,6 +73,10 @@ fn number(set: &RecordSet, id: &str, name: &str) -> Result<f64> {
 pub struct FrameRules {
     /// Without a hinged driver's door: the B-pillar this share of the wheelbase behind the front axle.
     pub wheelbase_share: f32,
+    /// A body whose glass reaches above this height is a bus, m.
+    pub bus_top: f32,
+    /// A bus without a hinged driver's door: its passengers' windows begin this far ahead of the front axle, m.
+    pub bus_ahead_m: f32,
     /// Inward-facing glass over outward-facing glass, by area, above which a body's panes are two faces.
     pub double_share: f32,
 }
@@ -82,6 +86,8 @@ impl FrameRules {
         let set = records()?;
         Ok(Self {
             wheelbase_share: number(&set, "car-glass/body/split", "wheelbase_share")? as f32,
+            bus_top: number(&set, "car-glass/body/type", "bus_top")? as f32,
+            bus_ahead_m: number(&set, "car-glass/body/split", "bus_ahead_m")? as f32,
             double_share: number(&set, "car-glass/body/split", "double_share")? as f32,
         })
     }
@@ -121,7 +127,8 @@ pub fn pane(t0: f64, nv: f64, n: f64) -> [f64; 2] {
 
 /// The glass frame of every model (non-vehicles zero), in model order, for the frames'
 /// texture: x the B-pillar's z (the front doors' glass from here forward), y the top of
-/// the glass, z 1 for a body whose panes are two faces, w 0 (CM11).
+/// the glass, z 1 for a body whose panes are two faces, w the windscreen's foot (the glass
+/// furthest forward).
 pub fn frames(lib: &Library, rules: FrameRules) -> Vec<[f32; 4]> {
     lib.models.iter().map(|m| frame(m, &lib.meshes, &lib.indices, &lib.vertices, &lib.materials, rules)).collect()
 }
@@ -129,7 +136,6 @@ pub fn frames(lib: &Library, rules: FrameRules) -> Vec<[f32; 4]> {
 /// The frame of one model from its finest level's glass (materials with the glass or tint
 /// role: a library cooked with `--car-materials`).
 pub fn frame(m: &GpuModel, meshes: &[GpuMesh], indices: &[u32], vertices: &[AgentVertex], materials: &[AgentMaterial], rules: FrameRules) -> [f32; 4] {
-    let fallback_split = m.wheel[0][2] - rules.wheelbase_share * (m.wheel[0][2] - m.wheel[2][2]);
     if m.class != CLASS_VEHICLE || m.meshes[0] == NO_MESH {
         return [0.0; 4];
     }
@@ -138,7 +144,7 @@ pub fn frame(m: &GpuModel, meshes: &[GpuMesh], indices: &[u32], vertices: &[Agen
     let Some(tris) = indices.get(first..first + mesh.glass_count as usize) else { return [0.0; 4] };
     let vertex = |i: u32| vertices.get((mesh.base_vertex + i as i32) as usize);
     let (cy, cz) = (m.center[1], m.center[2]);
-    let (mut split, mut top) = (f32::INFINITY, f32::NEG_INFINITY);
+    let (mut split, mut top, mut ahead) = (f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     let (mut outward, mut inward) = (0f64, 0f64);
     for t in tris.chunks_exact(3) {
         let (Some(a), Some(b), Some(c)) = (vertex(t[0]), vertex(t[1]), vertex(t[2])) else { continue };
@@ -149,6 +155,7 @@ pub fn frame(m: &GpuModel, meshes: &[GpuMesh], indices: &[u32], vertices: &[Agen
         let p = [a, b, c].map(|v| glam::Vec3::from(v.pos));
         for (v, q) in [a, b, c].iter().zip(p) {
             top = top.max(q.y);
+            ahead = ahead.max(q.z);
             if (v.tag >> 16) & 0xff == PART_DRIVER_DOOR {
                 split = split.min(q.z);
             }
@@ -165,9 +172,15 @@ pub fn frame(m: &GpuModel, meshes: &[GpuMesh], indices: &[u32], vertices: &[Agen
     if !top.is_finite() {
         return [0.0; 4];
     }
-    let split = if split.is_finite() { split } else { fallback_split };
+    let split = if split.is_finite() {
+        split
+    } else if top > rules.bus_top {
+        m.wheel[0][2] + rules.bus_ahead_m
+    } else {
+        m.wheel[0][2] - rules.wheelbase_share * (m.wheel[0][2] - m.wheel[2][2])
+    };
     let double = outward > 0.0 && inward > rules.double_share as f64 * outward;
-    [split, top, if double { 1.0 } else { 0.0 }, 0.0]
+    [split, top, if double { 1.0 } else { 0.0 }, ahead]
 }
 
 /// The vertex-tag field [`tag_vertices`] writes while the switch is on: bits 24..27, the
@@ -625,17 +638,15 @@ impl Cabin {
     /// Whether a triangle of the body is inside: its middle at least the margin inside every
     /// wall of the space (the windows, the roof over them), or nearer or a little past it and
     /// facing back into the cabin (a door card, the headlining, a cab's back wall). The body's
-    /// own skin (`skin`: paint and livery) is inside only where it faces the cabin's middle,
-    /// so no outer panel is ever taken for a lining.
+    /// own skin (`skin`: paint and livery) is inside only where it faces the cabin's middle or
+    /// stands `under_m` inside every wall, so no outer panel is ever taken for a lining.
     pub fn holds(&self, v: [&AgentVertex; 3], skin: bool, rules: CabinRules) -> bool {
         let q = v.map(|v| glam::Vec3::from(v.pos).as_dvec3());
         let n = v.iter().map(|v| unpack_normal_fine(v.normal)).sum::<glam::Vec3>().normalize_or_zero().as_dvec3();
         let p = (q[0] + q[1] + q[2]) / 3.0;
         let [x, y, z] = p.to_array();
         let middle = glam::DVec3::new(0.0, 0.5 * (self.y[0] + self.y[1]), 0.5 * (self.z[0] + self.z[1])) - p;
-        if skin && (n.dot(middle) <= 0.0 || (q[1] - q[0]).cross(q[2] - q[0]).dot(middle) <= 0.0) {
-            return false;
-        }
+        let faces_in = n.dot(middle) > 0.0 && (q[1] - q[0]).cross(q[2] - q[0]).dot(middle) > 0.0;
         let (margin, lining) = (f64::from(rules.margin_m), f64::from(rules.lining_m));
         let (sy, sz) = (y.clamp(self.y[0], self.y[1]), z.clamp(self.z[0], self.z[1]));
         let s = &self.side;
@@ -654,7 +665,11 @@ impl Cabin {
             (z - behind, under(self.foot[1]), back, glam::DVec3::new(ra[0], ra[1], -1.0)),
         ];
         let clear = f64::from(rules.arch * self.wheel_radius);
+        // (a post or a grab rail stands well inside every wall: its far side is in the cabin too,
+        // where an outer panel lies at a wall)
+        let deep = f64::from(rules.under_m);
         y > self.y[0] - f64::from(rules.depth_m)
+            && (!skin || faces_in || walls.iter().all(|(inset, ..)| *inset > deep))
             && walls.iter().all(|(inset, clear, past, out)| inset > clear || (*inset > -past && n.dot(out.normalize()) < -0.5))
             && self.wheels.iter().all(|w| (y - f64::from(w[1])).hypot(z - f64::from(w[2])) > clear)
     }
@@ -817,11 +832,11 @@ mod tests {
         assert!(code(&car, bus_door, 4).iter().all(|&c| c == 2), "tagged front door is front side: {:?}", code(&car, bus_door, 4));
     }
 
-    /// One pane as one face or two; the B-pillar from the driver's door glass, else the wheelbase.
+    /// One pane as one face or two; the B-pillar from the driver's door glass, else the wheelbase, on a bus ahead of the front axle.
     #[test]
     fn car_glass_frame_reads_the_door_and_the_faces() {
         let glass = AgentMaterial { flags: ROLE_GLASS << M_ROLE_SHIFT, ..Default::default() };
-        let rules = FrameRules { wheelbase_share: 0.6, double_share: 0.25 };
+        let rules = FrameRules { wheelbase_share: 0.6, bus_top: 2.5, bus_ahead_m: 0.66, double_share: 0.25 };
         // a side pane at x = 0.8 (z from -0.5 to 0.5, y 0.9 to 1.3); the part tag on its front half
         let quad = |x: f32, out: bool, door_from: f32| -> Vec<AgentVertex> {
             let n = pack_normal_fine(Vec3::new(if out { x.signum() } else { -x.signum() }, 0.0, 0.0));
@@ -837,10 +852,13 @@ mod tests {
             frame(&model, &[mesh], &indices, &vertices, &[glass], rules)
         };
         let f = one(quad(0.8, true, 0.5));
-        assert_eq!(f, [0.5, 1.3, 0.0, 0.0], "one face; the door's glass from z 0.5");
+        assert_eq!(f, [0.5, 1.3, 0.0, 0.5], "one face; the door's glass from z 0.5, which is the furthest forward");
         let f = one([quad(0.8, true, 9.0), quad(0.797, false, 9.0)].concat());
         assert_eq!(f[2], 1.0, "two faces");
         assert!((f[0] - (1.4 - 0.6 * 2.7)).abs() < 1e-6, "no door: the wheelbase's share, {}", f[0]);
+        let tall = |door_from: f32| one(quad(0.8, true, door_from).into_iter().map(|v| AgentVertex { pos: [v.pos[0], v.pos[1] + 1.6, v.pos[2]], ..v }).collect());
+        assert!((tall(9.0)[0] - (1.4 + 0.66)).abs() < 1e-6, "a bus without the door: ahead of its front axle, {}", tall(9.0)[0]);
+        assert_eq!(tall(0.5)[0], 0.5, "a bus with a hinged door: the door's glass");
         let person = GpuModel { class: crate::CLASS_PERSON, ..model };
         assert_eq!(frame(&person, &[], &[], &[], &[], rules), [0.0; 4]);
     }
@@ -951,6 +969,28 @@ mod tests {
         let role = role_of_flags(flags);
         let shell = flags & crate::M_PAINT != 0 || role == ROLE_LIVERY || role == 0 || role == crate::vehicles::ROLE_TRIM;
         role == crate::vehicles::ROLE_INTERIOR || shell && (code == CABIN_CODE || n.dot(d) > 0.05)
+    }
+
+    /// The windscreen's foot stands ahead of the front seats and no further than the nose on every body
+    /// (agents_draw.wgsl `ag_cg_eye_inside` takes an eye behind it for one in the car).
+    #[test]
+    fn car_glass_frame_holds_the_front_seats() {
+        let (lib, _) = fleet();
+        let rules = FrameRules::from_records().unwrap();
+        let mut seen = 0;
+        for m in lib.models.iter().filter(|m| m.class == CLASS_VEHICLE) {
+            let [split, top, _, ahead] = frame(m, &lib.meshes, &lib.indices, &lib.vertices, &lib.materials, rules);
+            if top <= 0.0 {
+                continue;
+            }
+            let (mesh, rear) = (&lib.meshes[m.meshes[0] as usize], m.wheel[2][2].min(2.0 * m.center[2] - ahead));
+            let all = &lib.indices[mesh.first_index as usize..][..mesh.index_count as usize];
+            let nose = all.iter().map(|&i| lib.vertices[(mesh.base_vertex + i as i32) as usize].pos[2]).fold(f32::MIN, f32::max);
+            println!("windscreen foot {ahead:.2} m, nose {nose:.2}, B-pillar {split:.2}, front axle {:.2}, back to {rear:.2}, glass to {top:.2}", m.wheel[0][2]);
+            assert!(ahead > split + 0.4 && ahead <= nose && rear < split - 0.3 && top > 1.0, "{ahead} {nose} {split} {rear} {top}");
+            seen += 1;
+        }
+        assert!(seen > 15, "{seen}");
     }
 
     /// (`--car-day-glass`) Over every body and level: from outside, no painted panel and next
@@ -1144,11 +1184,19 @@ mod tests {
         }
         // Glass that leans in sends the ray up, twice its lean over the eye's: a metre away it
         // meets a head, from two metres only the upright glass of vans, trucks and buses does.
+        // The delivery van is not one of them: its glass leans in 8 degrees, and the front view it
+        // was built from (tmp/delivery-van/refs/full/front.png) measures 11 at window height.
         let shows = |away: usize| found.values().filter(|(_, r)| r[away].iter().any(|s| *s > 0.005)).count();
         println!("a person shows in the side windows of {} / {} / {} of {} bodies", shows(0), shows(1), shows(2), found.len());
-        assert!(shows(0) >= 14 && shows(2) >= 4, "{found:?}");
+        assert!(shows(0) >= 14 && shows(2) >= 3, "{found:?}");
         let upright: Vec<_> = found.iter().filter(|(_, (lean, _))| lean.abs() < 8.0).collect();
-        assert!(!upright.is_empty() && upright.iter().all(|(_, (_, r))| r.iter().flatten().all(|s| *s > 0.005)), "upright windows: {upright:?}");
+        // The mirrored ray turns by twice the lean: at the delivery van's 7.7 degrees it rises about 15
+        // and passes over a head at 3 m, so only glass under 5 degrees must show someone there.
+        let shown = |shares: &[[f32; 2]], least: f32| shares.iter().flatten().all(|s| *s > least);
+        // Owner's exception (2026-12-25): the box truck's side glass leans and sits high as in its
+        // reference pictures, so a person 1 m away fills 0.47 % of it; it is asked for 0.4 %.
+        let least = |name: &str| if name == "boxTruck" { 0.004 } else { 0.005 };
+        assert!(!upright.is_empty() && upright.iter().all(|(name, (lean, r))| shown(&r[..2], least(name)) && (lean.abs() >= 5.0 || shown(&r[2..], least(name)))), "upright windows: {upright:?}");
     }
 
     /// What a pane shows of a level line opposite: along 40 rows of points over the pane, how

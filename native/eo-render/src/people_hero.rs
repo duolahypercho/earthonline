@@ -3585,11 +3585,18 @@ impl PeopleHeroGpu {
         let planes = *self.cam_planes.lock().unwrap();
         let radius = *self.draw_radius_m.lock().unwrap();
         let max_slots = (self.max_draw_slots.load(Ordering::Relaxed) as usize).clamp(1, HERO_MAX_INSTANCES.min(64));
+        Self::select(instances, eye, planes.as_ref(), radius, max_slots)
+    }
+
+    fn select(instances: &[HeroInstanceData], eye: Vec3, planes: Option<&[glam::Vec4; 6]>, radius: f32, max_slots: usize) -> u64 {
         let mut cands: Vec<(f32, usize)> = Vec::new();
         for (i, inst) in instances.iter().take(HERO_MAX_INSTANCES.min(64)).enumerate() {
             let feet = Vec3::from_slice(&inst.pos_scale);
-            if let Some(d) = eo_agents::pose_pool::hero_view_distance(eye, planes.as_ref(), feet, inst.pos_scale[3], radius) {
-                cands.push((d, i));
+            // (`--struck-joints`) someone struck comes first, and from farther.
+            let struck = inst.rig_info[3] & eo_agents::HERO_FLAG_STRUCK != 0;
+            let radius = if struck { radius.max(eo_agents::pose_pool::STRUCK_RADIUS_M) } else { radius };
+            if let Some(d) = eo_agents::pose_pool::hero_view_distance(eye, planes, feet, inst.pos_scale[3], radius) {
+                cands.push((if struck { d - radius } else { d }, i));
             }
         }
         if cands.len() > max_slots {
@@ -4694,6 +4701,23 @@ mod portrait_tests {
         state.cur_live_bones[hand][0] = 0.;
         state.cur_live_bones.pop();
         assert!(state.portrait_pose(1, &inst).is_none());
+    }
+
+    /// (`--struck-joints`) Someone whom a car knocked down is drawn from their live pose before
+    /// anyone nearer; with nobody struck the nearest few are, as before.
+    #[test]
+    fn a_struck_person_is_drawn_live_before_anyone_nearer() {
+        let at = |z: f32, struck: bool| HeroInstanceData {
+            pos_scale: [0.0, 0.0, z, 1.0],
+            rig_info: [0, 0, 0, if struck { eo_agents::HERO_FLAG_STRUCK } else { 0 }],
+            ..Default::default()
+        };
+        let eye = Vec3::new(0.0, 1.6, 0.0);
+        let pick = |people: &[HeroInstanceData]| PeopleHeroGpu::select(people, eye, None, 16.0, 2);
+        assert_eq!(pick(&[at(9.0, false), at(3.0, false), at(5.0, false), at(20.0, false)]), 0b0110);
+        assert_eq!(pick(&[at(9.0, true), at(3.0, false), at(5.0, false), at(20.0, false)]), 0b0011);
+        assert_eq!(pick(&[at(9.0, true), at(3.0, false), at(5.0, false), at(30.0, true)]), 0b1001);
+        assert_eq!(pick(&[at(9.0, false), at(60.0, true)]), 0b01, "not from any distance");
     }
 
     #[test]

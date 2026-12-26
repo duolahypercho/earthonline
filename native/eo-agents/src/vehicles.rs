@@ -503,6 +503,7 @@ pub(crate) fn cook_fleet(
     let mut body = cook_model(bytes, lamps, opts.car_materials, opts.car_panels, false, opts.gltf_transmission, &[], maps, opts.vehicle_materials.is_some())?;
     if !opts.gltf_materials { body.extensions.clear(); }
     if opts.cabin_windows { cabin_windows(&mut body); }
+    if opts.high_stop { crate::automotive::high_stop::add(&mut body); }
     Ok(body)
 }
 
@@ -663,11 +664,13 @@ fn cook_model(
                 Some(Source::Workshop(id)) => Source::Workshop(id).role(source),
                 _ => crate::automotive::blender_slot(source),
             };
-            let recognized = finishes && crate::automotive::SLOTS.iter().any(|s| s.0 == semantic);
+            let named = crate::automotive::SLOTS.iter().any(|s| s.0 == semantic);
+            let recognized = finishes && named;
             let front = recognized && (matches!(semantic, "VehicleWindshield" | "VehicleWindshieldInner")
                 || (semantic == "VehicleGlass" && matches!(crate::automotive::blender_slot(name).0, "VehicleWindshield")));
             let slot = if front && semantic != "VehicleWindshieldInner" { "VehicleWindshield" }
-                else if recognized { semantic } else { source };
+                // "Role@finish" is its role with the finishes off too: only the finish is left out
+                else if recognized || (named && source.contains('@')) { semantic } else { crate::automotive::without_words(source) };
             let badge = panels && slot == "VehicleChrome" && badge_disc(name, plo, phi);
             let local = match p.material().index() {
                 Some(i) if badge => *mat_index.entry(usize::MAX - 1 - i).or_insert_with(|| {
@@ -683,13 +686,16 @@ fn cook_model(
                     if recognized && matches!(slot, "VehicleGlass" | "VehicleGlassTint" | "VehicleWindshield" | "VehicleWindshieldInner" | "VehicleHeadlampLens" | "VehicleTaillampLens" | "VehicleIndicatorLens" | "VehicleReverseLens" | "VehicleInstrumentGlass") {
                         m.flags |= F_BLEND | F_GLASS | crate::F_THIN_GLASS;
                     }
-                    // A tail guide carries its optical ribbon in UV1, independent
-                    // of the packed paint atlas. Plain tail lamps keep the LED pattern.
-                    if m.flags & M_TAIL != 0 && reader.read_tex_coords(1).is_some() {
+                    // A tail or running light guide carries its optical ribbon in UV1, independent
+                    // of the packed paint atlas. Plain lamps keep the LED pattern.
+                    if m.flags & (M_TAIL | M_DRL) != 0 && reader.read_tex_coords(1).is_some() {
                         m.layer = LAMP_GUIDE_LAYER;
                     }
                     if car_materials {
                         m.flags |= role_of(slot) << M_ROLE_SHIFT;
+                    }
+                    if source.starts_with("Vehicle") && source.contains(" | window frame") {
+                        m.flags |= crate::M_WINDOW_FRAME;
                     }
                     out.extensions.push(eo_assets::material_extensions::MaterialExtensions::read(&p.material()));
                     out.materials.push(m);

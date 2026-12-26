@@ -61,6 +61,12 @@ impl LivePaint {
             self.made = (revision, lib.models.len());
             let made = store().and_then(|s| by_model(&s, &lib.meta.vehicle_models, lib.models.len()));
             self.by_model = made.inspect_err(|e| eprintln!("live paint: {e:#}")).unwrap_or_default();
+            // one colour all over: no paint scheme's number in it (`--bus-livery`)
+            for (p, m) in self.by_model.iter_mut().zip(&lib.models) {
+                if let Some(Paint { rgb: Some(c), .. }) = p && eo_agents::bus_livery::first_row(m).is_some() {
+                    *c = eo_agents::bus_livery::encode(*c, 0);
+                }
+            }
             let reached = self.by_model.iter().flatten().count();
             eprintln!("live paint: {reached} bodies repainted, {} pipelines built since launch", eo_render::pipeline_threads::built());
         }

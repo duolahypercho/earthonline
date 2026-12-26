@@ -225,21 +225,17 @@ def bleed(rgb, alpha, rounds: int):
 
 
 def pack(sizes: dict[str, tuple[int, int]]) -> dict[str, tuple[int, int]]:
-    """Shelves, tallest first; each cell's padded box on the 16-texel grid."""
-    def up(v: int) -> int:
-        return (v + GRID - 1) // GRID * GRID
-    order = sorted(sizes, key=lambda k: (-sizes[k][1], -sizes[k][0], k))
+    """Tallest first, each cell's padded box as high up as the ones above it allow, on the 16-texel grid."""
+    n = SIZE // GRID
+    top = [0] * n  # the first free row of each grid column
     at: dict[str, tuple[int, int]] = {}
-    x = y = shelf = 0
-    for k in order:
-        pw, ph = up(sizes[k][0] + 2 * GUTTER), up(sizes[k][1] + 2 * GUTTER)
-        if x + pw > SIZE:
-            x, y, shelf = 0, y + shelf, 0
-        if y + ph > SIZE or pw > SIZE:
+    for k in sorted(sizes, key=lambda k: (-sizes[k][1], -sizes[k][0], k)):
+        w, h = ((v + 2 * GUTTER + GRID - 1) // GRID for v in sizes[k])
+        y, x = min(((max(top[i:i + w]), i) for i in range(n - w + 1)), default=(n, 0))
+        if y + h > n:
             raise SystemExit(f"the cells do not fit a {SIZE} atlas at {k}")
-        at[k] = (x + GUTTER, y + GUTTER)
-        x += pw
-        shelf = max(shelf, ph)
+        top[x:x + w] = [y + h] * w
+        at[k] = (x * GRID + GUTTER, y * GRID + GUTTER)
     return at
 
 
@@ -322,10 +318,10 @@ def build() -> int:
     prov = {
         "step": "CM9 (Docs/CAR-MATERIALS-PLAN.md)",
         "date": datetime.date.today().isoformat(),
-        "generator": "none: every texel is rasterised by build_atlas.py from the SVGs in scripts/assets/car-decals/art, which make_art.py draws from car-decals.json with glyphs.py's own stroke font; no image generator, font file, photograph or tracing",
+        "generator": "none: every texel is rasterised by build_atlas.py from the SVGs in scripts/assets/car-decals/art, which make_art.py and parcel_brands.py draw from car-decals.json with the stroke fonts in glyphs.py and parcel_letters.py; no image generator, font file, photograph or tracing",
         "licence": "Earth Online's own artwork, under the repository's licence",
         "tools": {"python": platform.python_version(), "numpy": np.__version__},
-        "inputs": {rel(p): sha(p) for p in [RECORDS, HERE / "make_art.py", HERE / "glyphs.py", HERE / "build_atlas.py", ART / "cells.json"] + sorted(ART.glob("*.svg"))},
+        "inputs": {rel(p): sha(p) for p in [RECORDS, *(HERE / f"{n}.py" for n in ("make_art", "glyphs", "parcel_brands", "parcel_letters", "parcel_geom", "build_atlas")), ART / "cells.json"] + sorted(ART.glob("*.svg"))},
         "outputs": {v: files[k]["sha256"] for k, v in FILES.items()},
     }
     PROV.write_text(json.dumps(prov, indent=1) + "\n")

@@ -9,10 +9,17 @@
 //! car's record (`eo_net::car_damage`, reliable) when it holds the car or owns it and the
 //! record changed since it was last sent, as it gets the pose. Off, nothing is measured,
 //! kept or sent.
+//!
+//! (`--crash-crumple`) The cars fold: against the fixed world in their own world's step, as in
+//! local play, and against each other between two worlds (`eo_player::crumple::Between`). The
+//! record then changes while the metal folds, and each world is told the dents of its cars, as
+//! the wire leaves them: a client folds its own car on the same numbers.
 
 use crate::{PLAYER_BLOCK_CARS, Session};
 use eo_net::snapshot::{CLASS_CAR, CLASS_PLAYER_CAR, net_id};
-use eo_player::damage::{CarRef, DamageBook, DamageMode, MAX_CARS, PLAYER_KEY, WORLD_KEY, crush_for, peer_step};
+use eo_player::crash_marks::Dent;
+use eo_player::crumple::Side;
+use eo_player::damage::{CarRef, DamageBook, DamageMode, DamageRecord, MAX_CARS, PLAYER_KEY, WORLD_KEY, crush_for, peer_step};
 use eo_player::traffic_contact::{TrafficDriver, TrafficModel};
 use eo_player::vehicle::PeerHit;
 use eo_player::world::CollisionWorld;
@@ -40,6 +47,40 @@ pub(crate) fn mode(on: bool) -> DamageMode {
 fn player_ref(s: &Session, k: usize) -> Option<CarRef> {
     let car = s.player.vehicles.get(k)?;
     CarRef::of(&s.cw.physics, player_car(s.player_id, k)?, car, crush_for(TrafficModel::Road(car.spec.config.model)))
+}
+
+/// The dents a front stands at, as a client reads them off the wire.
+fn settled(book: &DamageBook, key: u64) -> Vec<Dent> {
+    let dents = book.settled(key).to_vec();
+    eo_net::car_damage::read(&eo_net::car_damage::write(0, &DamageRecord { dents, ..Default::default() })).map_or(vec![], |(_, r)| r.dents)
+}
+
+/// (`--crash-crumple`) Tell `world` the dents of its car `own`, `key` in the book, if they
+/// changed since the revision `told`.
+pub(crate) fn tell_world(book: &DamageBook, world: &mut CollisionWorld, (own, key): (u64, u64), told: &mut Option<u16>) {
+    let now = book.get(key).map(|r| r.rev);
+    if now != *told {
+        *told = now;
+        world.damage.tell(own, settled(book, key));
+    }
+}
+
+/// The same for each player's cars.
+pub(crate) fn tell(book: &DamageBook, sessions: &mut [Session]) {
+    for s in sessions {
+        s.dents_told.resize(s.player.vehicles.len(), None);
+        for (k, told) in s.dents_told.iter_mut().enumerate() {
+            if let Some(key) = player_car(s.player_id, k) {
+                tell_world(book, &mut s.cw, (PLAYER_KEY | k as u64, key), told);
+            }
+        }
+    }
+}
+
+/// Car `k` of `s` in a crash with another world's.
+pub(crate) fn side(s: &mut Session, k: usize) -> Option<Side<'_>> {
+    let car = &s.player.vehicles[k];
+    Some(Side { key: player_car(s.player_id, k)?, own: PLAYER_KEY | k as u64, crush: crush_for(TrafficModel::Road(car.spec.config.model))?, car, world: &mut s.cw, steps: s.ran })
 }
 
 /// What each session's world measured between its own cars, and between them and the fixed
@@ -96,7 +137,7 @@ pub(crate) fn send(book: &DamageBook, s: &mut Session) {
             break;
         }
         let r = book.get(key).expect("listed above");
-        s.conn.send_reliable(eo_net::car_damage::write(key as u32, r));
+        s.conn.send_reliable(eo_net::car_damage::write_folding(key as u32, r, r.dents.len() - book.settled(key).len()));
         s.damage_sent.insert(key as u32, r.rev);
     }
     if s.damage_sent.len() > 2 * MAX_CARS {

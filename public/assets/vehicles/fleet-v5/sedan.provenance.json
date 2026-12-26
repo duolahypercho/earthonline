@@ -1,0 +1,28 @@
+{
+ "schemaVersion": 1,
+ "asset": "sedan",
+ "what": "An invented mid-size saloon. No real maker, model, badge or name.",
+ "aiGenerated": true,
+ "label": "AI-generated: the design pictures and the first body shape came from AI tools.",
+ "aiAssistance": "The design pictures were made with image generators from a written brief. One body was generated from them with Tripo Studio (H3.5 HD, 2026-12-25, SHA-256 d4cb2119f3582bde6ca291d04494cefe4946e583538744cf4d1d5dcf747ead76). The outer shape was measured from that body.",
+ "source": "Built part by part with our own Blender scripts: paint panels, lamps, glass, wheels, cabin and chassis. No textures; paint, glass, metal and light are the game's own materials.",
+ "licence": "Earth Online project asset. Because the shape was guided by a Tripo model, it ships only with the AI-generated label and may not be used to train AI models.",
+ "units": "Metres, y up, nose along the game's forward axis, ground at y = 0.",
+ "models": {
+  "sedan-lod0": {
+   "url": "/assets/vehicles/fleet-v5/sedan-lod0.glb",
+   "sha256": "74df40896468ee78f1e5fd3da6d813d6944b76e2246c4c47c78515e96d1c3d4e",
+   "bytes": 15622768
+  },
+  "sedan-lod1": {
+   "url": "/assets/vehicles/fleet-v5/sedan-lod1.glb",
+   "sha256": "110a55259f3f57d93746c18a38acb4c411e5dfbf615d10368e0b21cddee8d2b9",
+   "bytes": 1885608
+  },
+  "sedan-lod2": {
+   "url": "/assets/vehicles/fleet-v5/sedan-lod2.glb",
+   "sha256": "8635d69d362d3073cf4171f5caad2bd69a2fa5e2631e1c243cbf0d59415d2bf1",
+   "bytes": 510760
+  }
+ }
+}

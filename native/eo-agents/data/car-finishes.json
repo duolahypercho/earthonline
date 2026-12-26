@@ -193,7 +193,6 @@
       "note": "The cabin seen through the glass",
       "params": {
         "sky_share": {"value": 0.3, "wgsl": "AG_CAR_CABIN_AO", "source": "estimate, measured in CM5", "note": "the cabin's share of the sky and the ambient light: a car interior sees about a third of the open sky"},
-        "albedo_max": {"value": 0.12, "wgsl": "AG_CF_CABIN_ALBEDO_MAX", "source": "estimate, measured in CM5", "note": "cabin plastics and cloth: dark"},
         "rough": {"value": 0.6, "wgsl": "AG_CF_CABIN_ROUGH", "source": "estimate, measured in CM5", "note": "cabin plastics and cloth: matte (the screen keeps its gloss)"}
       }
     },
@@ -1251,6 +1250,18 @@
       "master": "opaque",
       "source": "estimate, measured in CM5",
       "params": {"color": "#69422E", "roughness": 0.53, "metalness": 0.0, "grain": 0.46}
+    },
+    {
+      "id": "car/finish-extra/reflex-red",
+      "master": "opaque",
+      "source": "estimate: unlit red lamp cells and reflectors behind a clear cover, not yet measured from a photograph",
+      "params": {"color": "#9A0A0C", "roughness": 0.18, "metalness": 0.99, "grain": 0.0}
+    },
+    {
+      "id": "car/finish-extra/reflex-amber",
+      "master": "opaque",
+      "source": "estimate: unlit amber lamp cells behind a clear cover, not yet measured from a photograph",
+      "params": {"color": "#D06A08", "roughness": 0.18, "metalness": 0.99, "grain": 0.0}
     }
   ]
 }

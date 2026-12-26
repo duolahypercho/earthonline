@@ -7,7 +7,7 @@
  "sourcePixels": "none: baked from the shipped GLBs' geometry alone",
  "location": "not in the repository: external/vehicle-masks/<set>/ (or EO_VEHICLE_MASKS_ROOT), from the asset store by SHA-256 (--fetch)",
  "generator": "scripts/assets/enhance-vehicles/build_masks.py",
- "generatorSha256": "0d799037122d8eff60b8eac47b114e09c161f125233d142b0084331fdc113276",
+ "generatorSha256": "288a6eef2276f6c66ed35cad9f081dfd28d5bd80d7cceb1274f91696faf41b5b",
  "recipeSha256": {
   "scripts/assets/enhance-vehicles/bake_masks.py": "63df8e00316e60937d77dfe2b30006402bfab89de8228d82f687add87dd57022"
  },
@@ -639,6 +639,124 @@
     }
    }
   },
+  "/assets/vehicles/patrol-sedan/patrolSedan-lod0.glb": {
+   "set": "patrol-sedan",
+   "body": "patrolSedan",
+   "glb": {
+    "url": "/assets/vehicles/patrol-sedan/patrolSedan-lod0.glb",
+    "sha256": "ed13cd0c33593f69028dabe733426dedca576094df51f0cb66edde7fae7f4bc9",
+    "bytes": 12719772
+   },
+   "outputs": {
+    "maps": {
+     "path": "patrol-sedan/patrolSedan-lod0.masks.png",
+     "sha256": "c347b77cdaeec3b9e08a86b55e72bd81c751cb28e4624ee3a47a821f9a793f1a",
+     "bytes": 19611300
+    },
+    "uv": {
+     "path": "patrol-sedan/patrolSedan-lod0.mask-uv.bin",
+     "sha256": "c0c01c0ebbd7ef9b6035fd4a8eebe94e67a9c0594505bf2a317ef3ec489ae505",
+     "bytes": 4468500
+    }
+   },
+   "uv": {
+    "primitives": 638,
+    "triangles": 372371,
+    "corners": 1117113,
+    "repeatedVertexTriangles": 0,
+    "zeroAreaTriangles": 0,
+    "collapsedSlivers": 1033,
+    "largestCollapsedSliverTexels": 1.2067,
+    "widestCollapsedSliverTexels": 0.0654,
+    "uvDegenerateTriangles": 3,
+    "uvDegenerateOnNonZeroArea": 3,
+    "uvCutOutTriangles": 80,
+    "uvOverlappingTriangles": 0,
+    "coveredShare": 0.1788,
+    "texelsPerMetre": 163.5
+   },
+   "channels": {
+    "r_ao": {
+     "mean": 0.1977,
+     "p05": 0.0,
+     "p95": 0.9902
+    },
+    "g_cavity": {
+     "mean": 0.2604,
+     "p05": 0.0,
+     "p95": 0.9922
+    },
+    "b_edge": {
+     "mean": 0.0276,
+     "p05": 0.0,
+     "p95": 0.1927
+    },
+    "a_dirt": {
+     "mean": 0.461,
+     "p05": 0.0437,
+     "p95": 0.9468
+    }
+   }
+  },
+  "/assets/vehicles/studio-cars/boxTruck-lod0.glb": {
+   "set": "studio-cars",
+   "body": "boxTruck",
+   "glb": {
+    "url": "/assets/vehicles/studio-cars/boxTruck-lod0.glb",
+    "sha256": "5cc3d360dca71acbc5448f6442bb97e856d7f2d70fff76ae750050a187e1409c",
+    "bytes": 7188072
+   },
+   "outputs": {
+    "maps": {
+     "path": "studio-cars/boxTruck-lod0.masks.png",
+     "sha256": "d67db52eeb09eeb1922aadaf1a47a1c9925e2ef067aab72663c612f5f3ddddd1",
+     "bytes": 19532777
+    },
+    "uv": {
+     "path": "studio-cars/boxTruck-lod0.mask-uv.bin",
+     "sha256": "6394f452ccf7ef3679623a2baf865a27f68c8666ae87738ad5c748607476f619",
+     "bytes": 1763856
+    }
+   },
+   "uv": {
+    "primitives": 96,
+    "triangles": 146984,
+    "corners": 440952,
+    "repeatedVertexTriangles": 0,
+    "zeroAreaTriangles": 83,
+    "collapsedSlivers": 358,
+    "largestCollapsedSliverTexels": 1.2757,
+    "widestCollapsedSliverTexels": 0.0618,
+    "uvDegenerateTriangles": 88,
+    "uvDegenerateOnNonZeroArea": 5,
+    "uvCutOutTriangles": 92,
+    "uvOverlappingTriangles": 0,
+    "coveredShare": 0.1666,
+    "texelsPerMetre": 114.8
+   },
+   "channels": {
+    "r_ao": {
+     "mean": 0.4548,
+     "p05": 0.0,
+     "p95": 1.0
+    },
+    "g_cavity": {
+     "mean": 0.2,
+     "p05": 0.0,
+     "p95": 0.9844
+    },
+    "b_edge": {
+     "mean": 0.0326,
+     "p05": 0.0,
+     "p95": 0.2316
+    },
+    "a_dirt": {
+     "mean": 0.293,
+     "p05": 0.0,
+     "p95": 0.7863
+    }
+   }
+  },
   "/assets/vehicles/studio-cars/compactHatch-lod0.glb": {
    "set": "studio-cars",
    "body": "compactHatch",
@@ -813,6 +931,65 @@
      "mean": 0.5385,
      "p05": 0.1207,
      "p95": 1.0
+    }
+   }
+  },
+  "/assets/vehicles/studio-cars/deliveryVan-lod0.glb": {
+   "set": "studio-cars",
+   "body": "deliveryVan",
+   "glb": {
+    "url": "/assets/vehicles/studio-cars/deliveryVan-lod0.glb",
+    "sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
+    "bytes": 6257848
+   },
+   "outputs": {
+    "maps": {
+     "path": "studio-cars/deliveryVan-lod0.masks.png",
+     "sha256": "3ea4579cc8d91ed4111026bfa5abfd8f92f59980c0edf91d32c18f8a894c571b",
+     "bytes": 20044114
+    },
+    "uv": {
+     "path": "studio-cars/deliveryVan-lod0.mask-uv.bin",
+     "sha256": "c84090a6d579d7ce34f814c7ebe2e7621da377181db13bbd3ef74d730eabccbc",
+     "bytes": 1739712
+    }
+   },
+   "uv": {
+    "primitives": 159,
+    "triangles": 144972,
+    "corners": 434916,
+    "repeatedVertexTriangles": 0,
+    "zeroAreaTriangles": 89,
+    "collapsedSlivers": 347,
+    "largestCollapsedSliverTexels": 1.462,
+    "widestCollapsedSliverTexels": 0.0598,
+    "uvDegenerateTriangles": 95,
+    "uvDegenerateOnNonZeroArea": 7,
+    "uvCutOutTriangles": 107,
+    "uvOverlappingTriangles": 0,
+    "coveredShare": 0.2082,
+    "texelsPerMetre": 159.2
+   },
+   "channels": {
+    "r_ao": {
+     "mean": 0.3457,
+     "p05": 0.0,
+     "p95": 1.0
+    },
+    "g_cavity": {
+     "mean": 0.2391,
+     "p05": 0.0,
+     "p95": 0.9922
+    },
+    "b_edge": {
+     "mean": 0.0472,
+     "p05": 0.0,
+     "p95": 0.3675
+    },
+    "a_dirt": {
+     "mean": 0.3407,
+     "p05": 0.0,
+     "p95": 0.8109
     }
    }
   },
