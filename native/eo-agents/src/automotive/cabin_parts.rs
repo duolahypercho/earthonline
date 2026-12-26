@@ -9,6 +9,10 @@ use std::collections::HashMap;
 struct Trim {
     leather: Vec<String>,
     black_headliner: Vec<String>,
+    /// Per body, cabin finishes its class sells in another colour than its file names: the
+    /// finish (or, for a slot with none, the slot) to the finish it takes.
+    #[serde(default)]
+    finishes: HashMap<String, HashMap<String, String>>,
 }
 
 fn trim() -> Trim {
@@ -178,6 +182,25 @@ pub(crate) fn split(id: &str, body: &mut CookedBody) {
     }
 }
 
+/// Whether body `id` has finishes of its own in `car-trim.json`.
+pub(crate) fn swaps_trim(id: &str) -> bool {
+    trim().finishes.contains_key(id)
+}
+
+/// (`car-trim.json` `finishes`) Body `id`'s cabin takes the finishes its class sells: a work
+/// van's grey plastics and cloth, say, where its file names a car's black ones.
+pub(crate) fn swap_trim(id: &str, body: &mut CookedBody) {
+    let Some(map) = trim().finishes.remove(id) else {
+        return;
+    };
+    for name in &mut body.material_names {
+        let (slot, finish) = super::blender_slot(name);
+        if let Some(to) = map.get(finish.unwrap_or(slot)) {
+            *name = format!("{slot}@{to}");
+        }
+    }
+}
+
 /// The slots of a cabin that are plain pigment: trim, hide, cloth, carpet, wood.
 const PIGMENTS: [&str; 10] = [
     "VehicleInterior", "VehicleInteriorTrim", "VehicleLeather", "VehicleHeadliner", "VehicleFloor",
@@ -217,6 +240,23 @@ pub(crate) fn keep_colours(own: &[(&'static str, [f32; 4])], far: bool, body: &m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A van's row names finishes that exist, by preset or by bare slot, and others are untouched.
+    #[test]
+    fn car_trim_swaps_a_bodys_cabin_finishes() {
+        let t = trim();
+        for (id, map) in &t.finishes {
+            assert!(swaps_trim(id));
+            for to in map.values() {
+                assert!(crate::automotive::find(to).is_some(), "{id}: no finish {to}");
+            }
+        }
+        let mut body = CookedBody { material_names: ["VehicleInterior@console", "VehicleSeatFabric", "VehicleLeather@leather"].map(String::from).to_vec(), ..Default::default() };
+        swap_trim("deliveryVan", &mut body);
+        assert_eq!(body.material_names, ["VehicleInterior@grey-plastic", "VehicleSeatFabric@seat-grey", "VehicleLeather@leather"]);
+        swap_trim("sedan", &mut body);
+        assert_eq!(body.material_names[0], "VehicleInterior@grey-plastic");
+    }
 
     /// A sedan with cream seats and pale pillars keeps them, near and far; a body whose slots have
     /// one colour each keeps the standard finishes.
