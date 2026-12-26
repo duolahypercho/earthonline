@@ -478,6 +478,7 @@ pub struct DialogueUtterance {
     pub emotion_tag: &'static str,
     pub est_duration_s: f32,
     pub slm_context_json: String,
+    pub pre_authored_by_llm: bool,
 }
 
 /// Spatialized NPC dialogue event emitted on `AgentBuffer::npc_dialogue` when
@@ -536,6 +537,7 @@ impl DialogueEvent {
             emotion_tag: self.emotion_tag,
             est_duration_s: self.est_duration_s,
             slm_context_json: self.slm_context_json.clone(),
+            pre_authored_by_llm: self.pre_authored_by_llm,
         }
     }
 }
@@ -2446,6 +2448,7 @@ impl DialogueDirector {
             emotion_tag,
             est_duration_s,
             slm_context_json,
+            pre_authored_by_llm: false,
         }
     }
 
@@ -2535,8 +2538,8 @@ impl DialogueDirector {
             est_duration_s: utt.est_duration_s,
             turn_index: utt.turn_index,
             topic: utt.topic,
+            pre_authored_by_llm: utt.pre_authored_by_llm,
             slm_context_json: utt.slm_context_json,
-            pre_authored_by_llm: false,
         };
 
         if lookahead_prebuffer {
@@ -2568,6 +2571,30 @@ impl DialogueDirector {
         self.recent_events
             .retain(|e| now - e.started_at_s <= DIALOGUE_EVENT_KEEP_S);
         ev
+    }
+
+    /// Use the same utterance sequence, speech cues and retention as a regular
+    /// conversation. A line already spoken by the planner needs no rewrite.
+    pub(crate) fn say_planned(
+        &mut self,
+        speaker: &DialogueActorInput,
+        listener: Option<(u32, [f64; 3])>,
+        voice: NpcVoiceProfile,
+        line: String,
+        emotion_tag: &'static str,
+        time: f64,
+    ) {
+        let utt = DialogueUtterance {
+            est_duration_s: estimate_speech_duration_s(&line, voice.speaking_rate, speaker.emotion.arousal),
+            text: line,
+            topic: DialogueTopic::SmallTalk,
+            turn_index: 0,
+            emotion_tag,
+            slm_context_json: String::new(),
+            pre_authored_by_llm: true,
+        };
+        self.emit_event(speaker, listener.map(|l| l.0), listener.map_or([f64::NAN; 3], |l| l.1),
+            voice, utt, PRIORITY_AMBIENT_CHAT, false, false, time, time);
     }
 
     fn prune_expired(&mut self, now: f64) {

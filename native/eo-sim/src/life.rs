@@ -56,6 +56,9 @@ use crate::venues::{
     bay_market_layout,
 };
 
+mod planner;
+pub use planner::PlannerStats;
+
 pub type CitizenId = u32;
 
 /// Focus bubble radius for materializing macro citizens, metres.
@@ -447,6 +450,7 @@ pub struct LifeSim {
     /// relationships, 1.5 s kinematic intent prediction, Boltzmann utility reactions,
     /// continuous cues, and dynamic need-driven routine replanning.
     pub enable_behavior: bool,
+    planner: Option<Box<planner::ResidentPlanner>>,
     /// (`--npc-stories`; false by default) Autonomous street stories, corner hangouts,
     /// humane unhoused routines, escalating shove-to-brawl, occupied carjacking,
     /// store robbery, and witness 911 police dispatch.
@@ -530,6 +534,7 @@ impl LifeSim {
             enable_district_streaming: false,
             enable_dogs: false,
             enable_behavior: false,
+            planner: None,
             enable_stories: false,
             raw_dialogue: false,
             enable_cafe_life: false,
@@ -3508,6 +3513,13 @@ impl LifeSim {
             }
         }
 
+        // A model can suggest a detour or a line only after the simulation's
+        // crossings, dialogue and higher-priority reactions have had their turn.
+        if let Some(mut planner) = self.planner.take() {
+            planner.step(self, net, focus, hour, time);
+            self.planner = Some(planner);
+        }
+
         // 4. Snapshot resident vehicles & unified pedestrian/cart/player obstacles for steering & yielding.
         let other_cars: Vec<(u32, LaneId, f64, P2, f64, f64, f64)> = self
             .citizens
@@ -3760,8 +3772,6 @@ impl LifeSim {
 
     fn start_walk_leg(&mut self, net: &Network, idx: usize, goal: P2, purpose: WalkPurpose) {
         let cur = self.citizens[idx].pos;
-        let cid = self.citizens[idx].id;
-        self.walk_stuck_s.remove(&cid);
         let start_fw = nearest_footway(net, cur, 48.0);
         let goal_fw = nearest_footway(net, goal, 48.0).or_else(|| {
             // Goal lies outside currently loaded tiles: route along real sidewalks toward the
@@ -3774,6 +3784,11 @@ impl LifeSim {
             (Some(s), Some(g)) => find_footway_route(net, s.footway, s.arc, g.footway, g.arc, DEFAULT_MAX_EXPANSIONS),
             _ => None,
         };
+        self.install_walk_leg(idx, goal, purpose, route);
+    }
+
+    fn install_walk_leg(&mut self, idx: usize, goal: P2, purpose: WalkPurpose, route: Option<FootRoute>) {
+        self.walk_stuck_s.remove(&self.citizens[idx].id);
         let (footway, arc, dir) = match &route {
             Some(r) if !r.steps.is_empty() => (r.steps[0].footway, r.steps[0].enter_arc, r.steps[0].dir),
             _ => (NONE, 0.0, 1),

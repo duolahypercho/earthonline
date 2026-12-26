@@ -1431,6 +1431,10 @@ pub struct BehaviorEngine {
 }
 
 impl BehaviorEngine {
+    pub(crate) fn on_detour(&self, cid: u32) -> bool {
+        self.minds.get(&cid).is_some_and(|m| m.active_detour.is_some())
+    }
+
     pub(crate) fn schedule_resumed(&mut self, cid: u32, time: f64) {
         if let Some(mind) = self.minds.get_mut(&cid)
             && mind.active_detour.take().is_some()

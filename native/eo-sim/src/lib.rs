@@ -60,6 +60,7 @@ pub mod vehicle_catalogue;
 pub mod vehicles;
 pub mod venues; // (`--npc-life`) venue interiors, slots and queues residents visit
 pub mod world;
+pub mod world_mind;
 
 pub use life::{Citizen, CitizenId, LifeSim, LifeStats};
 pub use network::{Network, NetworkBuild, TileKey};

@@ -5821,3 +5821,232 @@ fn rain_ending_during_a_crossing_resumes_the_work_trip_at_the_kerb() {
         assert_eq!(life.behavior_stats().replan_resumptions, 1);
     }
 }
+
+fn planner_fixture(url: String) -> (LifeSim, Network, Fleet) {
+    let net = synthetic_city_network(load_timing().1);
+    let mut life = LifeSim::new(
+        4040,
+        behavior_test_places(),
+        StallRegistry::new(ParkingDims::bundled().unwrap()),
+        VenueRegistry::new(),
+    );
+    life.enable_vehicles = false;
+    life.enable_social = false;
+    life.enable_behavior = true;
+    let cid = life.add_citizen(make_walking_citizen(
+        7,
+        4040,
+        [12., -5.],
+        [110., 5.],
+        1.57,
+        3,
+        PlaceKind::Supermarket,
+    ));
+    assert!(life.dispatch_citizen_to(&net, cid, 3));
+    let mut config = eo_sim::world_mind::WorldMindConfig::with_endpoint(url);
+    config.worker_threads = 1;
+    life.enable_planner(config).unwrap();
+    (life, net, Fleet::default())
+}
+
+/// Hold a real worker reply until the resident has taken several more steps.
+/// Changing the route while it is in flight must invalidate the answer.
+#[test]
+fn planner_rechecks_native_walks_before_accepting_local_decisions() {
+    use eo_sim::life::WalkPurpose;
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    for case in [
+        "route",
+        "stale",
+        "off",
+        "restart",
+        "unlisted",
+        "talk",
+        "offline",
+        "malformed",
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        let (mut life, net, fleet) = planner_fixture(url);
+        if case == "talk" {
+            life.add_citizen(make_walking_citizen(
+                8,
+                4040,
+                [17., -5.],
+                [110., 5.],
+                1.57,
+                3,
+                PlaceKind::Supermarket,
+            ));
+        }
+        let advance = |life: &mut LifeSim, frame: u32| {
+            life.step(
+                &net,
+                &fleet,
+                [12., -5.],
+                9.,
+                frame as f64 * FIXED_STEP_S,
+                FIXED_STEP_S,
+                &[],
+            );
+        };
+        advance(&mut life, 1);
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    std::thread::yield_now()
+                }
+                Err(e) => panic!("missing worker request {case}: {e}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut len = 0;
+        loop {
+            let mut header = String::new();
+            assert!(reader.read_line(&mut header).unwrap() > 0);
+            if header.trim().is_empty() {
+                break;
+            }
+            if let Some(n) = header.to_lowercase().strip_prefix("content-length:") {
+                len = n.trim().parse::<usize>().unwrap();
+            }
+        }
+        let mut body = vec![0; len];
+        reader.read_exact(&mut body).unwrap();
+        let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let prompt = req["messages"][1]["content"].as_str().unwrap();
+        assert!(
+            prompt.contains("id=7 ") && prompt.contains("Cafe"),
+            "{prompt}"
+        );
+        for n in 2..=30 {
+            advance(&mut life, n);
+        }
+        assert!(
+            life.citizens[0].pos[0] > 12.2,
+            "resident stalled waiting for HTTP"
+        );
+        if case == "stale" {
+            assert!(life.dispatch_citizen_to(&net, 7, 1));
+        }
+        if matches!(case, "off" | "restart") {
+            life.planner_limits(0, 10.);
+        }
+        if case == "restart" {
+            life.planner_limits(1, 10.);
+            advance(&mut life, 31);
+            assert_eq!(life.planner_stats().unwrap().requests, 1);
+        }
+        let action = if case == "talk" {
+            assert!(prompt.contains("id=8 "));
+            json!({"action":"speak","target_id":8,"line":"Have you seen the new cafe?","emotion":"warm","volume":"normal"})
+        } else {
+            let x = if case == "unlisted" { 24. } else { 45. };
+            json!({"action":"walk_to","place":"Cafe","x":x,"z":-5.0,"pace":"walk"})
+        };
+        let result = if case == "malformed" {
+            json!({"emotion":"warm","steps":[]})
+        } else {
+            json!({"emotion":"warm","steps":[action]})
+        };
+        let reply = json!({"choices":[{"message":{"content":result.to_string()}}]}).to_string();
+        if case != "offline" {
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                reply.len(),
+                reply
+            )
+            .unwrap();
+        }
+        drop(socket);
+        let mut now = if case == "restart" { 32 } else { 31 };
+        while now < 85 {
+            advance(&mut life, now);
+            now += 1;
+            let stats = life.planner_stats().unwrap();
+            if stats.replies + stats.errors > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let stats = life.planner_stats().unwrap();
+        assert_eq!(
+            stats.detours,
+            u64::from(case == "route"),
+            "{case}: {stats:?}"
+        );
+        assert_eq!(
+            stats.parse_errors,
+            u64::from(case == "malformed"),
+            "{case}: {stats:?}"
+        );
+        assert_eq!(
+            stats.errors,
+            u64::from(matches!(case, "offline" | "malformed")),
+            "{case}: {stats:?}"
+        );
+        if case == "route" {
+            assert!(matches!(
+                life.citizens[0].leg,
+                CitizenLeg::Walking {
+                    purpose: WalkPurpose::DetourPoint(3),
+                    route: Some(_),
+                    ..
+                }
+            ));
+            life.planner_limits(0, 10.);
+            for n in now..(300 * 60) {
+                advance(&mut life, n);
+                if matches!(
+                    life.citizens[0].leg,
+                    CitizenLeg::InsidePortal { place_id: 3, .. }
+                ) {
+                    break;
+                }
+            }
+            assert!(matches!(
+                life.citizens[0].leg,
+                CitizenLeg::InsidePortal { place_id: 3, .. }
+            ));
+            assert_eq!(life.stats.teleports_detected, 0);
+        } else if case == "talk" {
+            let mut output = AgentBuffer::default();
+            life.write_output(&mut output, [0., 0.]);
+            let ev = output
+                .npc_dialogue
+                .iter()
+                .find(|e| e.pre_authored_by_llm)
+                .unwrap();
+            assert_eq!((ev.speaker_id, ev.listener_id), (7, Some(8)));
+            assert_eq!(ev.text, "Have you seen the new cafe?");
+            assert!(ev.slm_context_json.is_empty());
+            assert!(ev.utterance().pre_authored_by_llm);
+            assert!(life.citizen_behavior_cue(7, [0., 0.]).is_speaking);
+        } else {
+            let expected = if case == "stale" { 1 } else { 3 };
+            assert!(
+                matches!(life.citizens[0].leg,CitizenLeg::Walking{purpose:WalkPurpose::ToPlace(p),..} if p==expected)
+            );
+            if matches!(case, "unlisted" | "stale" | "off" | "restart") {
+                assert_eq!(stats.rejected, 1);
+            }
+        }
+    }
+}
