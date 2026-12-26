@@ -317,9 +317,10 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
         let hor_mie = exp(-el / 0.155);
         let sun_cos = max(cth, 0.0);
         let sun_mie = pow(sun_cos, 2.0) * 0.65 + pow(sun_cos, 6.0) * 0.35;
-        // (`--true-sky-level`, `natural.z`) half the whitening, none of the lift
+        // (`--true-sky-level`, `natural.z`) none of the lift; the whitening stays nearly whole, or the
+        // darker sky reads too deep a blue
         let real = skyu.natural.z;
-        let desat_w = clamp(0.20 + 0.50 * hor_mie + 0.42 * sun_mie, 0.0, 0.85) * (1.0 - 0.5 * real);
+        let desat_w = clamp(0.20 + 0.50 * hor_mie + 0.42 * sun_mie, 0.0, 0.85) * (1.0 - 0.1 * real);
         let air_white = vec3<f32>(l_pre) * vec3<f32>(0.975, 0.996, 1.028);
         let cd0 = mix(c_bal, air_white, desat_w);
         // Luminous airy daytime sky brightness (V ~ 0.82..0.94 under AgX + street exposure,
@@ -362,6 +363,17 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
     // (`--natural-twilight`) evening haze greys the whole low sky: photographed sunset horizons
     // read saturation 0.05..0.12, the tables with their grades 0.3..0.6.
     c = mix(c, vec3<f32>(dot(c, lw)), 0.3 * nat * max(sunset_w, twi_w));
+    // (`--natural-twilight`, `natural.w`) through twilight only the red and magenta band is
+    // calmed (red over green), and the upper sky is kept blue: the ozone's share of the
+    // evening, which photographs keep through the blue hour.
+    let eve = skyu.natural.w * max(sunset_w, twi_w);
+    if (eve > 0.0) {
+        let warm = smoothstep(0.02, 0.30, (c.r - c.g) / max(max(c.r, c.b), 1e-9));
+        c = mix(c, vec3<f32>(dot(c, lw)), 0.45 * eve * warm);
+        let blue = c * vec3<f32>(0.72, 0.94, 1.14);
+        let up = skyu.natural.w * twi_w * smoothstep(0.08, 0.35, el);
+        c = mix(c, blue * (dot(c, lw) / max(dot(blue, lw), 1e-12)), up);
+    }
 
     return max(mix(c_in, c, cw), vec3<f32>(0.0));
 }

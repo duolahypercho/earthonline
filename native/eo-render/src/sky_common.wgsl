@@ -94,7 +94,7 @@ struct Sky {
     // (`--far-street-light`) the far streets' lamp light: rgb colour x units per lux x lamps on, w on (sky.rs)
     spare: vec4<f32>,
     // natural_sky.rs: x the `--natural-twilight` share of this hour, y the `--fog-billows` strength,
-    // z the `--true-sky-level` share
+    // z the `--true-sky-level` share, w `--natural-twilight` whatever the hour
     natural: vec4<f32>,
     // natural_sky.rs: rgb the `--lamp-white-balance` gains, w their share (1, 1, 1, 0 off)
     lamp_wb: vec4<f32>,

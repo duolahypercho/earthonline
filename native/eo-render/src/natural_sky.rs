@@ -6,8 +6,12 @@
 //! its aerosol taken out. Twin Peaks photographs at sunset and dusk
 //! (2016-08-28, 2006-10-27, Wikimedia Commons) show a pale peach to pink
 //! horizon over blue-grey haze. The switch keeps more of the weather's own
-//! aerosol and fades those grades out. It acts only with the sun under about
-//! 17 degrees; midday is unchanged.
+//! aerosol and fades those grades out, and follows the sun's height: all of it
+//! from 1 to 5 degrees up (the sunset), none once the sun is 2 degrees down,
+//! where the first version turned the blue hour grey (the film's 11-ferry sky
+//! fell from saturation 0.81 to 0.41; its photograph is deep blue). Through
+//! twilight it only calms the red and magenta texels and keeps the upper sky
+//! blue. It acts with the sun under about 17 degrees; midday is unchanged.
 //!
 //! `--fog-billows`: the marine layer's top (sky_volume.wgsl `vol_main`) was an
 //! almost flat sheet. The switch raises it in rounded cells of about 800, 400,
@@ -38,10 +42,21 @@
 //! clipped only through that lift. The switch holds the rig's fill to the
 //! twilight's fall (`fill_factor`) and the meter's lift to `DUSK_LIFT_EV`.
 //!
-//! Strengths reach the shaders in `Sky::natural` (x twilight, y billows, z sky
-//! level) and `Sky::lamp_wb` (the lamps' channel gains), and the lab sets them
+//! `--low-sun-balance`: under a low sun everything read yellow. Measured on the
+//! film's linear frames (`.scene.pfm`): the white house front of 05-ladies
+//! reads green over red 0.70, blue over red 0.39 before the grade and 0.80,
+//! 0.45 on screen, where the white house fronts of an evening photograph read
+//! 0.85 - 0.93 and 0.62 - 0.79. The sun's colour at 16 degrees up (about
+//! 4400 K) is in the usual range for direct sunlight (from memory, no table
+//! checked); the camera's white balance took only 0.15 of a
+//! warm cast out by day, and the tone curve then raises what is left (the
+//! mid-tone paving of 08-embarcadero: 0.38 in the scene, 0.23 on screen). The
+//! switch takes `LOW_SUN_WARM_DEGREE` of the cast under a low sun.
+//!
+//! Strengths reach the shaders in `Sky::natural` (x the sunset part, y billows, z
+//! sky level, w the twilight switch whatever the hour) and `Sky::lamp_wb` (the lamps' channel gains), and the lab sets them
 //! with the toggles `natural_twilight`, `fog_billows`, `true_sky_level`,
-//! `lamp_white` and `dusk_contrast` (percent).
+//! `lamp_white`, `dusk_contrast` and `low_sun_balance` (percent).
 
 use std::sync::OnceLock;
 
@@ -66,8 +81,15 @@ pub const FILL_FLOOR: f64 = 0.035;
 /// The most the meter lifts the frame over the hour's exposure at dusk (EV).
 pub const DUSK_LIFT_EV: f64 = 0.25;
 
+/// See `TWILIGHT`.
+pub const LOW_BALANCE: [&str; 2] = ["--low-sun-balance", "--no-low-sun-balance"];
+/// The share of a warm cast the camera balances out under a low sun, and the
+/// most it may move a channel then (log2, `cine_post::CAM_WB_LIMIT`'s axis).
+pub const LOW_SUN_WARM_DEGREE: f64 = 0.65;
+pub const LOW_SUN_WB_LIMIT: f64 = 0.7;
+
 pub fn accepts(arg: &str) -> bool {
-    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK].iter().any(|p| p.contains(&arg))
+    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE].iter().any(|p| p.contains(&arg))
 }
 
 /// Whether the last form of `pair` in `args` is its on form.
@@ -140,27 +162,57 @@ pub fn meter_lift(limit: f64, sun_alt_deg: f64, strength: f64) -> f64 {
     limit + (limit.min(DUSK_LIFT_EV) - limit) * w
 }
 
+/// `--low-sun-balance` on the command line (off).
+pub fn low_balance_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args(), LOW_BALANCE))
+}
+
+/// `--low-sun-balance`'s strength (0 off).
+pub fn low_balance_strength() -> f64 {
+    strength("low_sun_balance", low_balance_on()).min(1.0) as f64
+}
+
+/// The warm degree and limit of the white balance from `[degree, limit]`: all
+/// of the rule with the sun 3 to 30 degrees up, none under 2 degrees down
+/// (dusk keeps its own) or above 50 (`CAM_WB_HIGH_SUN_DEGREE`'s hours).
+pub fn warm_balance(now: [f64; 2], sun_alt_deg: f64, strength: f64) -> [f64; 2] {
+    let s = |e0: f64, e1: f64| {
+        let t = ((sun_alt_deg - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let w = strength * s(-2.0, 3.0) * (1.0 - s(30.0, 50.0));
+    if !(w > 0.0) {
+        return now;
+    }
+    [now[0] + (now[0].max(LOW_SUN_WARM_DEGREE) - now[0]) * w, now[1] + (LOW_SUN_WB_LIMIT - now[1]) * w]
+}
+
 fn strength(toggle: &str, on: bool) -> f32 {
     crate::lab::toggle_u32(toggle, if on { 100 } else { 0 }).min(200) as f32 / 100.0
 }
 
-/// How much of the twilight rule the hour takes, by the sine of the sun's
-/// altitude: all of it from deep dusk to about 5 degrees up, none above 17.
+/// How much of the sunset part of the twilight rule the hour takes, by the sine
+/// of the sun's altitude: all of it from 1 to 5 degrees up, none above 17 or
+/// once the sun is 2 degrees down.
 pub fn low_sun_weight(sun_y: f64) -> f64 {
     let s = |e0: f64, e1: f64| {
         let t = ((sun_y - e0) / (e1 - e0)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
-    s(-0.22, -0.16) * (1.0 - s(0.08, 0.30))
+    // (by the sun's height: the haze and the greying belong to the sunset, and the blue
+    // hour keeps its blue: from about 1 degree up, gone by 2 down)
+    s(-0.035, 0.0175) * (1.0 - s(0.08, 0.30))
 }
 
 /// `Sky::natural` for a frame. x and z are stepped in 64ths, so the sky
 /// tables they key are not rebuilt for every small move of the sun.
 pub fn uniform(sun_y: f64) -> [f32; 4] {
     let step = |v: f64| ((v * 64.0).round() / 64.0) as f32;
-    let t = strength("natural_twilight", twilight_on()).min(1.0) as f64 * low_sun_weight(sun_y);
+    let all = strength("natural_twilight", twilight_on()).min(1.0) as f64;
+    let t = all * low_sun_weight(sun_y);
     let level = strength("true_sky_level", sky_level_on()).min(1.0) as f64;
-    [step(t), strength("fog_billows", billows_on()), step(level), 0.0]
+    [step(t), strength("fog_billows", billows_on()), step(level), step(all)]
 }
 
 /// The lamps' channel gains at `k` of the balance (0: none) for a dominant
@@ -203,14 +255,16 @@ mod tests {
         assert!(!on(&["--fog-billows"]));
         assert!(accepts("--no-fog-billows") && !accepts("--fog"));
         assert!(accepts("--true-sky-level") && accepts("--no-lamp-white-balance"));
-        assert!(accepts("--dusk-contrast"));
+        assert!(accepts("--dusk-contrast") && accepts("--no-low-sun-balance"));
     }
 
     #[test]
     fn natural_sky_leaves_the_high_sun_alone_and_is_off_by_default() {
         assert_eq!(low_sun_weight(0.5), 0.0);
-        assert_eq!(low_sun_weight(0.0), 1.0);
-        assert_eq!(low_sun_weight(-0.4), 0.0);
+        assert_eq!(low_sun_weight(0.03), 1.0);
+        // the film's dusk, 1.7 degrees down: almost none of the sunset part
+        assert!(low_sun_weight(-0.0295) < 0.05);
+        assert_eq!(low_sun_weight(-0.05), 0.0);
         let _toggles = crate::lab::test_toggles();
         assert_eq!(uniform(0.0), [0.0; 4]);
         assert_eq!(lamp_gains(), [1.0, 1.0, 1.0, 0.0]);
@@ -243,5 +297,15 @@ mod tests {
         assert_eq!(meter_lift(3.0, 30.0, 1.0), 3.0);
         assert_eq!(meter_lift(3.0, -1.69, 1.0), DUSK_LIFT_EV);
         assert_eq!(meter_lift(0.1, -1.69, 1.0), 0.1);
+    }
+
+    #[test]
+    fn natural_sky_low_sun_balance_leaves_night_and_noon() {
+        let now = [0.15, 0.45];
+        assert_eq!(warm_balance(now, -6.0, 1.0), now);
+        assert_eq!(warm_balance(now, 60.0, 1.0), now);
+        assert_eq!(warm_balance(now, 10.0, 0.0), now);
+        assert_eq!(warm_balance(now, 10.0, 1.0), [LOW_SUN_WARM_DEGREE, LOW_SUN_WB_LIMIT]);
+        assert_eq!(warm_balance([0.8, 0.45], 10.0, 1.0)[0], 0.8);
     }
 }

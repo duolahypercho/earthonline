@@ -499,6 +499,11 @@ impl CineUniform {
             let [n, dd] = CAM_WB_DEGREE;
             let warm = wb_warm_degree(sun_alt_deg, eo_look::features::daylight().wb_high_sun);
             u.cam6 = [(n[0] + (warm - n[0]) * d) as f32, (n[1] + (dd[1] - n[1]) * d) as f32, CAM_WB_TINT_DEGREE as f32, CAM_WB_LIMIT[0] as f32];
+            // (`--low-sun-balance`, natural_sky.rs) under a low sun the warm light is balanced as a
+            // camera's auto white balance does it.
+            let [degree, limit] = crate::natural_sky::warm_balance([u.cam6[0] as f64, u.cam6[3] as f64], sun_alt_deg, crate::natural_sky::low_balance_strength());
+            u.cam6[0] = degree as f32;
+            u.cam6[3] = limit as f32;
         }
         // (`--dusk-contrast`, natural_sky.rs) from sunset to full night the meter lifts the
         // frame no further than `DUSK_LIFT_EV` over the hour's exposure.
