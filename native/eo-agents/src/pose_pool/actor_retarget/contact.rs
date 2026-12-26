@@ -159,7 +159,7 @@ impl Footing {
             self.turn_per_cycle += weight * (curve - self.turn_per_cycle);
         } else if advance.is_none() {
             self.length = stride.min(self.stride_limit.unwrap_or(f32::INFINITY));
-            if self.feet.iter().any(Option::is_some) {
+            if self.cadence.is_none() && self.feet.iter().any(Option::is_some) {
                 let next = if phase < 0.35 || phase >= 0.85 {
                     0.105
                 } else {
@@ -192,23 +192,34 @@ impl Footing {
         }
     }
 
-    // A short walker cannot follow an arbitrarily long stride. Use the
-    // same distance at a quicker cadence, with both arms and feet sampled
-    // from that phase. One leg length per step keeps the ankle within reach.
+    // A short walker cannot follow an arbitrarily long stride. The planted
+    // foot stays down for 60% of the cycle. Reserve reach for the trailing
+    // leg during push-off, especially when the hip climbs above that foot.
     pub(in crate::pose_pool) fn cadence(
         &mut self, agent: &crate::GpuAgent, bind: &[[f32; 3]], travel: Vec3,
     ) -> f32 {
         let leg = |j| Vec3::from(bind[j]).distance(Vec3::from(bind[j - 1]));
-        let limit = 2. * (leg(J_L_FOOT) + leg(J_L_FOOT - 1));
+        let limit = 1.56 * (leg(J_L_FOOT) + leg(J_L_FOOT - 1));
         self.stride_limit = Some(limit);
         let phase = agent.anim.rem_euclid(1.);
         let mut result = phase;
-        if let Some((previous, adjusted)) = self.cadence {
+        // Start the trailing foot's swing while the forward foot still bears weight.
+        // Choose this phase before sampling so toe roll and clearance agree.
+        if self.last_phase.is_none() && agent.speed >= 0.05
+            && let [Some(left), Some(right)] = self.feet
+        {
+            self.phase_bias = 0.;
+            let forward = Quat::from_array(agent.rot) * Vec3::Z;
+            let left_ahead = (left.pivot[0] - right.pivot[0]).dot(forward) >= 0.;
+            result = if left_ahead { 0.105 } else { 0.605 };
+        } else if let Some((previous, adjusted)) = self.cadence {
             let step = (phase - previous).rem_euclid(1.);
             if step < 0.20 {
                 let distance = travel.x.hypot(travel.z) / agent.scale.max(0.5);
                 let correction = (previous - adjusted + 0.5).rem_euclid(1.) - 0.5;
-                let sync = step + correction.clamp(-0.18 * step, 0.18 * step);
+                // Ease back to the simulation phase without lengthening the first
+                // support interval enough to overextend the trailing leg.
+                let sync = step + correction.clamp(-0.06 * step, 0.06 * step);
                 result = (adjusted + sync.max(distance / limit)).rem_euclid(1.);
             }
         }
@@ -680,6 +691,65 @@ mod tests {
             shoe.points = vec![(Vec3::new(bind[foot][0], 0., 0.15), 0.90)];
         }
         (rest, pose)
+    }
+
+    #[test]
+    fn starting_on_a_grade_keeps_the_first_step_within_reach() {
+        use crate::humans::{BodyStyle, CharacterRecipe};
+        use crate::npc_live_motion::MAX_JOINT_VEL_DEG_S_GATE;
+        use crate::pose_pool::{J_PELVIS, JOINT_PARENT, sample_agent_base_pose};
+        let mut lib = crate::library::Library::default();
+        crate::humans::bake(&mut lib, false, true);
+        lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
+        lib.meshes.push(crate::GpuMesh { pad: [0, 55, 0], ..Default::default() });
+        let bind = &lib.meta.motion.group_bind[0];
+        let (_, [tier, ..]) = CharacterRecipe::same(2, crate::PortraitHair::Source).build(BodyStyle::Fitted);
+        let rest = ActorRest::generated(bind, &tier.vertices).unwrap();
+        for hz in [24, 60, 120] {
+            let dt = 1. / hz as f32;
+            for grade in [-0.13, 0., 0.13] {
+                let floor = |_: f64, z: f64| grade * z;
+                for mut phase in [0., 0.25, 0.5, 0.75] {
+                    let mut feet = Footing::default();
+                    let mut root = Vec3::ZERO;
+                    let mut prev: Option<BipPose> = None;
+                    for frame in 0..2 * hz {
+                        let time = frame as f32 * dt;
+                        let speed = 1.28 * crate::pose_pool::smoothstep(0.2, 0.78, time);
+                        let travel = Vec3::new(0., grade as f32, 1.) * (speed * dt);
+                        root += travel;
+                        if speed > 0. {
+                            phase += crate::gait::cadence(speed.into(), 1.75) as f32 * 0.5 * dt;
+                        }
+                        let mut agent = crate::GpuAgent {
+                            rot: Quat::IDENTITY.to_array(), scale: 1., speed, clip: crate::CLIP_IDLE,
+                            anim: phase.fract(), clip_phase: time / 3.8, ..Default::default()
+                        };
+                        agent.anim = feet.cadence(&agent, bind, travel);
+                        let mut pose = sample_agent_base_pose(&lib, &agent, bind).unwrap();
+                        feet.turn(0., dt, speed < 0.05);
+                        feet.stride(&mut pose, &agent, 0., 0., travel, dt);
+                        Footing::preserve_levers(&mut pose, bind);
+                        let solved = rest.grounded(&pose, root, Quat::IDENTITY, 1., floor, Some(&mut feet)).unwrap();
+                        let planted = feet.planted(bind, 1.);
+                        assert!(planted.iter().any(Option::is_some));
+                        for (_, point) in planted.into_iter().flatten() {
+                            assert!((point.y - floor(point.x.into(), point.z.into()) as f32).abs() < 0.001);
+                        }
+                        if let Some(old) = prev {
+                            let rise = (solved.pos[J_PELVIS].y - old.pos[J_PELVIS].y).abs();
+                            assert!(rise < 1.25 * dt, "{hz} Hz, grade {grade}, frame {frame}: {rise} m");
+                            for j in J_L_FOOT - 2..=J_R_FOOT + 1 {
+                                let local = |p: &BipPose| p.dq[JOINT_PARENT[j].unwrap()].inverse() * p.dq[j];
+                                let rate = local(&old).angle_between(local(&solved)).to_degrees() / dt;
+                                assert!(rate < MAX_JOINT_VEL_DEG_S_GATE, "{hz} Hz, grade {grade}, frame {frame}: {rate} deg/s");
+                            }
+                        }
+                        prev = Some(solved);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
