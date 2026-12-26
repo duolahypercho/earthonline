@@ -952,6 +952,7 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
         if (role != 0u) {
             // An authored atlas has no procedural portrait swatches or dye zones.
             s.albedo = alb.rgb;
+            // RESIDENT_CLOTH_DYE
         } else if (code != 0u && in.uv.x > 0.5 && in.uv.y < 0.5) {
             let cloth_uv = (in.uv - vec2(0.5, 0.0)) * 2.0;
             s.albedo = dress_cloth(alb.rgb, code, cloth_uv, in.local, dist);
@@ -1085,6 +1086,12 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
         let exposed = 1.0 - 0.72*smoothstep(1.659, 1.663, in.local.y);
         c = vec4(mix(c.rgb, film, 0.30 * exposed * fresnel), c.a);
     }"#);
+        if crate::people_hero::hero_features().people_wardrobe {
+            src = src.replace("// RESIDENT_CLOTH_DYE", &format!(r#"
+            if (role == 9u && (m.flags & {}u) != 0u && a.color != 0u) {{
+                s.albedo = resident_dye(alb.rgb, code, in.uv);
+            }}"#, eo_agents::M_RESIDENT_DYE));
+        }
         src.push_str(crate::wgsl!("wardrobe.wgsl"));
     }
     src

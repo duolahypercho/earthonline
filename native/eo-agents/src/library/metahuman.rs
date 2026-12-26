@@ -233,6 +233,19 @@ enum LocalCast {
     Crowd,
 }
 
+impl LocalCast {
+    fn material_flags(self, role: u32, hero: bool) -> u32 {
+        let mut flags = M_ATLAS | (role << crate::M_PERSON_ROLE_SHIFT);
+        if hero {
+            flags |= M_HERO_HEAD;
+        }
+        if matches!(self, Self::Residents(Some(_))) && role == crate::M_ROLE_CLOTH {
+            flags |= crate::M_RESIDENT_DYE;
+        }
+        flags
+    }
+}
+
 impl Cast {
     fn validate_portraits(
         &self,
@@ -1565,9 +1578,7 @@ impl Library {
                     base: [1.0; 4],
                     params: [1.0, 0.0, 1.0, 0.0],
                     layer,
-                    flags: M_ATLAS
-                        | ((index as u32 + 1) << crate::M_PERSON_ROLE_SHIFT)
-                        | if hero { M_HERO_HEAD } else { 0 },
+                    flags: mode.material_flags(index as u32 + 1, hero),
                     ..Default::default()
                 })
             });
@@ -2107,6 +2118,21 @@ mod validation_tests {
         single["actors"].as_array_mut().unwrap().pop();
         single["collection"]["targets"].as_array_mut().unwrap().pop();
         validate(single, LocalCast::Single, true).unwrap();
+    }
+
+    #[test]
+    fn metahuman_dye_is_exclusive_to_seeded_resident_cloth() {
+        for mode in [LocalCast::Single, LocalCast::Styled, LocalCast::Crowd,
+            LocalCast::Residents(None), LocalCast::Residents(Some(0))]
+        {
+            for role in 1..=crate::M_ROLE_CLOTH {
+                let flags = mode.material_flags(role, true);
+                let expected = mode == LocalCast::Residents(Some(0)) && role == crate::M_ROLE_CLOTH;
+                assert_eq!(flags & crate::M_RESIDENT_DYE != 0, expected);
+                assert_eq!(flags & !crate::M_RESIDENT_DYE,
+                    M_ATLAS | M_HERO_HEAD | (role << crate::M_PERSON_ROLE_SHIFT));
+            }
+        }
     }
 
     #[test]

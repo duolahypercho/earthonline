@@ -241,3 +241,21 @@ fn skin_diffusion(lit: vec3<f32>, s: Surface, visibility: f32) -> vec3<f32> {
     let redistributed = (wrap - vec3(max(nl, 0.0))) * key;
     return lit + max(-0.24*lit, 0.83*redistributed);
 }
+
+// Seeded resident cloth uses the fitted garment atlas. Its separate
+// sleeve panel shares the top dye. The footwear and trim share swatches,
+// so leave both authored. Apply only the plain colours, without a second
+// procedural pattern over the mapped fabric.
+fn resident_dye(base: vec3f, code: u32, uv: vec2f) -> vec3f {
+    let garment = uv.x >= 0.5 && uv.y < 0.25;
+    let sleeve = uv.x >= 0.875 && uv.y >= 0.75 && uv.y < 0.875;
+    if (code == 0u || !(garment || sleeve)) { return base; }
+
+    let top = CLOSET_TOP[code & 15u] * (0.64 + 0.05 * f32((code >> 4u) & 15u));
+    let lower = CLOSET_BOTTOM[(code >> 8u) & 7u] * (0.62 + 0.056 * f32((code >> 11u) & 15u));
+    let dye = select(top, lower, garment && uv.x >= 0.75);
+    // Compress the spread of the authored swatch values while retaining
+    // local thread contrast, including on the lighter sleeve panels.
+    let value = sqrt(dot(base, vec3f(0.2126, 0.7152, 0.0722)));
+    return mix(base, dye * (1.5 * value / (value + 0.2)), 0.82);
+}

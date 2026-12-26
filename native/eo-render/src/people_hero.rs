@@ -887,6 +887,7 @@ fn identity_hero_prev_instances(cur: &[HeroInstanceData], prev_time_sec: f32) ->
 #[derive(Clone, Copy, Debug, Default)]
 struct MeshSplit {
     generated_wardrobe: bool,
+    resident_wardrobe: bool,
     lid_fit: [f32; 4],
     wardrobe_origin: [f32; 3],
     measured_head: bool,
@@ -2264,6 +2265,8 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
         // Register LOD0 (hero) and LOD1 (near) person meshes
         let collection = lib.meta.metahuman_actor.iter().chain(&lib.meta.metahuman_crowd)
             .find(|cast| cast.models.contains(&(model_idx as u32)));
+        let resident = features.people_wardrobe && lib.meta.metahuman_crowd.as_ref()
+            .is_some_and(|cast| cast.models.contains(&(model_idx as u32)));
         let near = collection.filter(|_| features.people_portrait).and_then(|cast| cast.portrait_mesh_for(model_idx as u32));
         for (lod, mesh_id) in m.meshes.iter().take(2).copied().chain(near).enumerate() {
             if mesh_id == eo_agents::NO_MESH || mesh_id as usize >= lib.meshes.len() {
@@ -2296,6 +2299,7 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
             let hd_eyes = features.hd_head && features.eyes;
             let mut max_local = 0u32;
             let mut measured_head = false;
+            let mut resident_wardrobe = false;
             let (mut skin, mut eye_op, mut eye_co, mut hair_card, mut hair_scalp, mut hair_micro) =
                 (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
 
@@ -2328,6 +2332,10 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
                     if let Some(mat) = lib.materials.get(mat_id) {
                         role = (mat.flags >> HERO_M_ROLE_SHIFT) & 15;
                     }
+                }
+                if resident && !resident_wardrobe && role == HERO_ROLE_CLOTH {
+                    resident_wardrobe = lib.materials.get((v0.tag & 0xffff) as usize)
+                        .is_some_and(|mat| mat.flags & eo_agents::M_RESIDENT_DYE != 0);
                 }
                 match role {
                     HERO_ROLE_HAIR | HERO_ROLE_BROW_LASH => {
@@ -2420,6 +2428,7 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
                 MeshSplit {
                     wardrobe_origin: [m.wheel[0][0], m.wheel[0][1], m.wheel[0][2]],
                     generated_wardrobe: features.people_wardrobe && generated,
+                    resident_wardrobe,
                     lid_fit,
                     measured_head,
                     speech_rig: lod != 1 && collection.is_some_and(|c| c.speech_rig_for(model_idx as u32)),
@@ -3994,7 +4003,7 @@ impl PeopleHeroGpu {
                 baked_frame: 0,
                 // Bits 8..12 identify a 1K resident tile plus one. Zero
                 // preserves full UV precision for ordinary layers.
-                pad: u32::from(outfit != 0) | profile | (split.head_tile.map_or(0, |i| i + 1) << 8),
+                pad: u32::from(split.generated_wardrobe && outfit != 0) | profile | (split.head_tile.map_or(0, |i| i + 1) << 8),
                 head_origin: split.head_origin,
                 lid_fit: if self.features.morphs && self.features.eyes { split.lid_fit } else { [0.; 4] },
             });
