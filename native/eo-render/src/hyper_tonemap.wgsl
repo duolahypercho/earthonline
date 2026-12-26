@@ -259,6 +259,13 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         wbg = mix(wbg, clamp(est, vec3<f32>(0.5), vec3<f32>(2.0)), clamp(cine.cam7.x - 1.0, 0.0, 1.0));
         c = c * wbg;
     }
+    // (`--low-sun-balance`, natural_sky.rs) on surfaces (the sky's alpha is 65504) a camera's
+    // preset while the sun is low: this path left a golden hour's cast whole.
+    if (skyu.extra2.w > 0.0 && centre.a < 60000.0) {
+        let sun_wb = mix(vec3<f32>(1.0), skyu.extra2.xyz, skyu.extra2.w);
+        wbg = wbg * sun_wb;
+        c = c * sun_wb;
+    }
 
     // 4. Restrained coated-prime cos^4 optical falloff (~10% at 16:9 corners).
     let tf = vec2<f32>(skyu.cluster.z * skyu.cluster.w, skyu.cluster.z);
