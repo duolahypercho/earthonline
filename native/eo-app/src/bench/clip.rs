@@ -793,6 +793,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             if let Some(c) = crate::cluster_scene::stats(io.renderer) {
                 record["cluster_geometry"] = c;
             }
+            if let Some(c) = io.renderer.city_clusters_status() {
+                record["city_clusters"] = c; // (`--city-clusters`) what it drew, not only that it was asked for
+            }
             if let Some(c) = io.renderer.radiance_cache() {
                 record["radiance_cache"] = c.stats().json(c.target_bytes());
             }

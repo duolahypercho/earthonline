@@ -2328,6 +2328,9 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         if let Some(c) = crate::cluster_scene::stats(&renderer) {
             report["cluster_geometry"] = c;
         }
+        if let Some(c) = renderer.city_clusters_status() {
+            report["city_clusters"] = c; // (`--city-clusters`) what it drew, not only that it was asked for
+        }
         if let Some(c) = renderer.radiance_cache() {
             report["radiance_cache"] = c.stats().json(c.target_bytes());
         }

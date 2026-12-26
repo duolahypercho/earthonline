@@ -1973,6 +1973,9 @@ fn capture_stats(io: &Io, m: &mut Map<String, Value>) {
     if let Some(c) = crate::cluster_scene::stats(io.renderer) {
         m.insert("cluster_geometry".into(), c);
     }
+    if let Some(c) = io.renderer.city_clusters_status() {
+        m.insert("city_clusters".into(), c); // (`--city-clusters`) what it drew, not only that it was asked for
+    }
     if let Some(c) = io.renderer.radiance_cache() {
         m.insert("radiance_cache".into(), c.stats().json(c.target_bytes()));
     }
