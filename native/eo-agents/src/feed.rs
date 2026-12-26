@@ -2546,7 +2546,7 @@ impl Feeder {
                     cs.time = frame.time;
                 }
                 let rot = Quat::from_rotation_y(a.heading) * Quat::from_rotation_x(-a.pitch);
-                let spin = (a.anim as f64 / car.wheel_radius).rem_euclid(std::f64::consts::TAU) as f32;
+                let spin = wheel_angle(a.anim as f64, car.wheel_radius).rem_euclid(std::f64::consts::TAU) as f32;
                 let strobe = fract(frame.time * STROBE_HZ) < 0.5;
                 let flags = pack_vehicle_gpu_flags(a.flags, a.kind, blink, strobe, None, true, 0);
                 let id = (1u64 << 63) | u64::from(a.id);
@@ -2784,7 +2784,7 @@ impl Feeder {
                 if self.separate {
                     crowd.vehicles.push(self.vehicle_footprint(&lib, car, pos, rotation, [s, c]));
                 }
-                let spin = (a.anim as f64 / car.wheel_radius).rem_euclid(std::f64::consts::TAU) as f32;
+                let spin = wheel_angle(a.anim as f64, car.wheel_radius).rem_euclid(std::f64::consts::TAU) as f32;
                 // (`--npc-life`) a resident's car: its keyfob flash on the hazards, its driver's door open.
                 let (sim_flags, door_open) = match vrich {
                     Some(vr) => (if vr.lock_flash { a.flags | FLAG_HAZARDS } else { a.flags }, vr.driver_door_open.clamp(0.0, 1.0)),
@@ -4160,6 +4160,18 @@ pub fn player_body_loco(
         clip_phase: out.clip_phase,
         clip: out.clip,
     })
+}
+
+/// The angle (rad) a wheel of radius `radius_m` has turned after rolling `travel_m`: one turn
+/// for each 2 pi r of road, backwards in reverse.
+pub fn wheel_angle(travel_m: f64, radius_m: f64) -> f64 {
+    travel_m / radius_m.max(0.2)
+}
+
+/// The radius (m) the wheels of the body `body` are drawn with.
+pub fn drawn_wheel_radius(lib: &Library, body: &str) -> Option<f64> {
+    let r = f64::from(lib.models.get(lib.model(body)? as usize)?.wheel_radius);
+    (r > 0.0).then_some(r)
 }
 
 /// The player's car: its road datum (bottom of the wheels) and orientation.
@@ -5694,5 +5706,45 @@ mod lamp_flag_tests {
         let mut out_off = vec![];
         feeder_off.build(&frame, &mut out_off);
         assert_eq!(out_off.len(), 80, "corridor_life OFF emits no extra props or dogs");
+    }
+}
+
+#[cfg(test)]
+mod wheel_turn_tests {
+    use super::*;
+
+    /// Every drawn wheel turns once per 2 pi r of road, r being the tyre measured on its mesh.
+    #[test]
+    fn a_wheel_turns_once_per_circumference_of_the_tyre_drawn() {
+        let paths = eo_data::DataPaths::discover().expect("repo data");
+        let cook = crate::library::CookOptions { fleet_v4: true, studio_cars: true, fleet_v5: true, ..Default::default() };
+        let lib = Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &crate::library::PeopleSource::Off, cook).expect("agent library");
+        let (mut bodies, mut wrong) = (0, vec![]);
+        for (id, &n) in &lib.meta.vehicle_models {
+            let m = &lib.models[n as usize];
+            let Some(&mesh) = m.meshes.iter().find(|&&i| i != crate::NO_MESH) else { continue };
+            let mesh = &lib.meshes[mesh as usize];
+            let mut tyre = [0.0f32; 4];
+            for &i in &lib.indices[mesh.first_index as usize..(mesh.first_index + mesh.index_count) as usize] {
+                let v = &lib.vertices[(i as i64 + i64::from(mesh.base_vertex)) as usize];
+                let part = ((v.tag >> 16) & 255) as usize;
+                if (1..=4).contains(&part) {
+                    let hub = m.wheel[part - 1];
+                    tyre[part - 1] = tyre[part - 1].max((v.pos[1] - hub[1]).hypot(v.pos[2] - hub[2]));
+                }
+            }
+            if tyre.iter().all(|r| *r < 0.1) { continue; }
+            bodies += 1;
+            let used = drawn_wheel_radius(&lib, id).unwrap();
+            let turns_per_m = wheel_angle(1.0, used) / std::f64::consts::TAU;
+            let off = tyre.map(|r| turns_per_m * std::f64::consts::TAU * f64::from(r) - 1.0);
+            eprintln!("{id}: used {used:.3} m, tyres {tyre:.3?}, turns/m {turns_per_m:.3}");
+            // one angle a car: the exotic coupe's larger rear tyres (0.346 m, fronts 0.328) turn
+            // 6 percent fast, and no other tyre more than 1 percent off
+            if off.iter().enumerate().any(|(i, o)| o.abs() > if *id == "exoticCoupe" && i >= 2 { 0.06 } else { 0.01 }) { wrong.push(format!("{id}: {off:.3?}")); }
+        }
+        assert!(bodies >= 8, "{bodies} bodies with wheels");
+        assert!((wheel_angle(-3.0, 0.3) + 10.0).abs() < 1e-12, "backwards in reverse");
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

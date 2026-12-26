@@ -7975,7 +7975,6 @@ impl PlayerVisual {
         self.drawn_cars.clear();
         for (k, v) in player.vehicles.iter().enumerate() {
             let speed = v.forward_speed(cw);
-            self.spins[k] += speed * dt / v.spec.wheel_radius.max(0.2);
             // (`--no-player-interp`: the newest step) the car at the frame's time
             let (_, rot) = player.drawn_vehicle_pose(k, cw);
             let datum = player.drawn_vehicle_datum(k, cw);
@@ -7992,6 +7991,9 @@ impl PlayerVisual {
             self.bind_garage_car(player, k, lib.meta.workshop_id.as_deref());
             let (body, paint) = self.vehicle_overrides.get(k).and_then(|o| o.as_ref())
                 .map_or((model.body(), workshop_or_factory_paint(model, Some(lib))), |(b, p)| (b.as_str(), p.as_str()));
+            // by the drawn tyre: the physics' radius is a reference body's, not this mesh's
+            let radius = eo_agents::feed::drawn_wheel_radius(lib, body).unwrap_or(v.spec.wheel_radius);
+            self.spins[k] += eo_agents::feed::wheel_angle(speed * dt, radius);
             if let Some(mut c) = eo_agents::feed::player_car(lib, body, [datum.x, datum.y, datum.z], [rot.x, rot.y, rot.z, rot.w], self.spins[k], steer, speed, braking, paint) {
                 if body == "localCoupe" && let Some(panels) = self.coupe_panels.get_mut(k) {
                     c.clip = panels.step(coupe_moving(v, cw), dt);

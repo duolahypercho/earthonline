@@ -4,7 +4,7 @@
 //! before bloom, tone mapping, and `eo-ui` HUD:
 //! - Pass 1 (`mb_vel_tile`, 16x16 tiles): reconstruct per-pixel screen velocity
 //!   (`mb_vel` for moving agents, unjittered `skyu.vp`/`skyu.prev_vp` camera
-//!   motion for static geometry; 180 deg cinema shutter `0.5`, clamped to
+//!   motion for static geometry; 180 deg cinema shutter `0.25` each side, clamped to
 //!   `MB_MAX_PX = 20 px` at 1080p, zeroed on camera cuts `skyu.taa.y < 0.5`).
 //! - Pass 2 (`mb_neighbor_max`): 3x3 tile neighborhood dominant velocity max.
 //! - Pass 3 (`mb_blur`): full-res HDR McGuire/Guertin depth-aware symmetric
@@ -17,8 +17,11 @@ use crate::wheel_blur;
 use bytemuck::{Pod, Zeroable};
 use std::sync::Mutex;
 
-/// Default 180-degree shutter scale (`0.5` of frame interval).
-pub const DEFAULT_SHUTTER_SCALE: f32 = 0.5;
+/// Default 180-degree shutter: open for half the frame interval (exposure = angle / 360 / fps).
+/// The blur gathers from -v to +v, so v is half the way moved while open, a quarter of the
+/// frame's way (McGuire et al. 2012, "A reconstruction filter for plausible motion blur",
+/// eq. 1). It was 0.5 here, which smeared over the whole frame: a 360 degree shutter.
+pub const DEFAULT_SHUTTER_SCALE: f32 = 0.25;
 /// Default maximum blur radius in pixels at 1080p.
 pub const DEFAULT_MAX_BLUR_PX: f32 = 20.0;
 /// Tap count for `high` quality tier.
@@ -30,7 +33,7 @@ pub const TAPS_HYPER: u32 = 13;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MotionBlurParams {
     pub enabled: bool,
-    /// Shutter exposure fraction of frame interval (default `0.5` = 180 deg shutter).
+    /// The blur's half length as a share of the frame's way (`0.25` = 180 deg shutter).
     pub shutter_scale: f32,
     /// Maximum blur radius in full-resolution pixels at 1080p (default `20.0`).
     pub max_blur_px: f32,

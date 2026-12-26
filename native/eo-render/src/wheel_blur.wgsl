@@ -12,6 +12,9 @@ const WB_FLAG: u32 = 0x10000u;
 // is something else: a fender, a person.
 const WB_FACE_SLACK_M: f32 = 0.012;
 const WB_TREAD_SLACK_M: f32 = 0.02;
+// The lowest of a wheel that is blurred stands this far off the road: the road and the wheel's
+// shadow at the contact patch are inside the tread slack and would smear with the tyre.
+const WB_ROAD_M: f32 = 0.015;
 // Inside this share of the radius a rim is open, and what shows through it belongs to the wheel.
 const WB_OPEN: f32 = 0.75;
 // What hides the wheel from no further in front of it is the car's own body.
@@ -57,8 +60,10 @@ fn wb_turned(v: vec3<f32>, axis: vec3<f32>, angle: f32) -> vec3<f32> {
 
 // Where a pixel's ray (1 m deep) meets the wheel when the pixel's surface is `z` deep.
 // xyz from the hub; w 1 on the face or seen through it, 2 on the tread, 0 not this wheel.
-fn wb_point(hub: vec4<f32>, axle: vec4<f32>, ray: vec3<f32>, z: f32) -> vec4<f32> {
+// `up` is the car's up (unit), the road `hub.w` below the hub along it.
+fn wb_point(hub: vec4<f32>, axle: vec4<f32>, up: vec3<f32>, ray: vec3<f32>, z: f32) -> vec4<f32> {
     let there = ray * z - hub.xyz;
+    let low = WB_ROAD_M - hub.w;
     let along = dot(there, axle.xyz);
     let out = length(there - axle.xyz * along);
     let solid = abs(along) <= axle.w + WB_TREAD_SLACK_M && out <= hub.w + WB_TREAD_SLACK_M && out >= 0.5 * hub.w;
@@ -70,11 +75,11 @@ fn wb_point(hub: vec4<f32>, axle: vec4<f32>, ray: vec3<f32>, z: f32) -> vec4<f32
         let at = ray * deep - middle;
         // The tyre's shoulder is round, so near the rim of the face the road beside it shows.
         let reach = hub.w * select(WB_OPEN, 1.0, solid);
-        if (deep > 0.0 && dot(at, at) <= reach * reach && z >= deep - WB_FACE_SLACK_M) {
+        if (deep > 0.0 && dot(at, at) <= reach * reach && z >= deep - WB_FACE_SLACK_M && dot(ray * z - hub.xyz, up) > low) {
             return vec4<f32>(ray * deep - hub.xyz, 1.0);
         }
     }
-    return select(vec4<f32>(0.0), vec4<f32>(there, 2.0), solid);
+    return select(vec4<f32>(0.0), vec4<f32>(there, 2.0), solid && dot(there, up) > low);
 }
 
 // Where the point that passes `at` at time `s` of the open shutter is now.
@@ -104,7 +109,10 @@ fn wb_find(px: vec2<f32>, z: f32) -> WbHit {
             continue;
         }
         let hub = wb.list[i].hub;
-        let hit = wb_point(hub, wb.list[i].axle, ray, z);
+        // the car rolls along its forward, so this is its up, forwards and in reverse
+        let pace = wb.list[i].pace;
+        let up = normalize(cross(pace.yzw, wb.list[i].axle.xyz)) * sign(pace.x);
+        let hit = wb_point(hub, wb.list[i].axle, up, ray, z);
         let deep = dot(hub.xyz + hit.xyz, wb.ahead.xyz);
         if (hit.w > 0.0 && deep < near) {
             near = deep;
