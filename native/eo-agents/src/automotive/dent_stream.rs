@@ -849,7 +849,7 @@ mod tests {
                 .collect();
             jobs.into_iter().map(|j| j.join().unwrap()).collect()
         });
-        assert_eq!(lines.len(), 16); // with the new patrol sedan
+        assert_eq!(lines.len(), 17); // with the box truck and the delivery van
         for l in &lines {
             eprintln!("{l}");
         }
