@@ -1602,6 +1602,28 @@ fn lk_thin_glass_alpha(fv: f32, fss_luma: f32, absorption: f32, conserve: bool) 
     return clamp(1.0 - (1.0 - fv_t) * (1.0 - absorption), 0.04, 1.0);
 }
 
+// (`thin_fog`, a marine bank; natural_sky.rs) a sunlit fog deck is a white floor: what stands
+// above it takes its light from below, `rho E_deck` on a face turned down and half that on a
+// wall (a wide deck: no fall with height). Albedo 0.65 (stratocumulus 0.6-0.8) less the ground's
+// 0.1 already counted. Where the bank lies: the Pacific and the Golden Gate's tongue
+// (sky_volume.wgsl `vol_sf_marine_params`).
+fn lk_deck_light(world: vec3<f32>, ny: f32, env_i: f32) -> vec3<f32> {
+    let lid = skyu.cloud3.y - skyu.fog2.x;
+    if (!(skyu.lamps.w > 0.0 && skyu.cloud3.x > 0.0002 && world.y > lid - 40.0)) {
+        return vec3<f32>(0.0);
+    }
+    let gp = world.xz - vec2<f32>(-7500.0, -5700.0);
+    let along = dot(gp, vec2<f32>(0.970725, -0.240192));
+    let across = abs(dot(gp, vec2<f32>(0.240192, 0.970725)));
+    let half_w = mix(1750.0, 3400.0, clamp(along / 9000.0, 0.0, 1.0));
+    let gate = (1.0 - smoothstep(half_w * 0.45, half_w * 1.25, across))
+        * smoothstep(-4500.0, -500.0, along) * (1.0 - smoothstep(4800.0, 10800.0, along));
+    let bank = max(gate, 1.0 - smoothstep(-11200.0, -5800.0, world.x));
+    let e_deck = look.key.xyz * max(look.key_dir.y, 0.0) + look.hemi_sky.xyz + max(lk_sh(vec3<f32>(0.0, 1.0, 0.0)), vec3<f32>(0.0)) * env_i;
+    let above = smoothstep(lid - 40.0, lid + 10.0, world.y);
+    return e_deck * (0.55 * (0.5 - 0.5 * ny) * bank * above * min(skyu.lamps.w, 1.0));
+}
+
 fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: vec3<f32>, object: u32) -> vec4<f32> {
     var s = s_in; // sky
 // sf:PALACE_LAGOON+
@@ -2451,6 +2473,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     if (sky_ground_light_on()) {
         irr = irr * sky_ground_sky_vis(world);
     }
+    irr += lk_deck_light(world, n.y, env_i);
 // sf:GARAGE_LIGHTS+
     // (`--garage-lights`, `--no-garage-enclosure` off) inside a covered garage storey (`gl_e < 0.99`),
     // outdoor daylight enters laterally through the open perimeter bays, mixing horizon sky
