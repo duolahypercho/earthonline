@@ -5,14 +5,14 @@
  "aiGenerated": true,
  "label": "AI-generated: the design pictures and the first body shape came from AI tools.",
  "aiAssistance": "The design pictures were made with image generators from a written brief. One body was generated from them with Tripo Studio (H3.5 HD, 2026-12-25, SHA-256 d4cb2119f3582bde6ca291d04494cefe4946e583538744cf4d1d5dcf747ead76). The outer shape was measured from that body.",
- "source": "Built part by part with our own Blender scripts: paint panels, lamps, glass, wheels, cabin and chassis. Thread stitches along the seam strips of the seats, bench and door cards were added on 2026-12-26 (nothing else moved), and the boot pile was made a charcoal grey. No textures; paint, glass, metal and light are the game's own materials.",
+ "source": "Built part by part with our own Blender scripts: paint panels, lamps, glass, wheels, cabin and chassis. Thread stitches along the seam strips of the seats, bench and door cards were added on 2026-12-26 (nothing else moved), the boot pile was made a charcoal grey, the windscreen's black band along both front pillars was narrowed to 25 mm with their inside trim drawn back to it, the jamb corner at their foot made black, and the inside mirror moved 4 cm toward the driver. No textures; paint, glass, metal and light are the game's own materials.",
  "licence": "Earth Online project asset. Because the shape was guided by a Tripo model, it ships only with the AI-generated label and may not be used to train AI models.",
  "units": "Metres, y up, nose along the game's forward axis, ground at y = 0.",
  "models": {
   "sedan-lod0": {
    "url": "/assets/vehicles/fleet-v5/sedan-lod0.glb",
-   "sha256": "aee4b4285709e8a136661fca0f80d4805010b97a9847d016cb7d8d63a052833e",
-   "bytes": 16663280
+   "sha256": "7fb6de70d42312d8c1a0dc945168a9051f04ddec7335091a4096557deba4ee5a",
+   "bytes": 16663448
   },
   "sedan-lod1": {
    "url": "/assets/vehicles/fleet-v5/sedan-lod1.glb",
