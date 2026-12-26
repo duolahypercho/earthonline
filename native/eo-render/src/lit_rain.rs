@@ -30,6 +30,12 @@ pub fn on() -> bool {
     cell().load(Ordering::Relaxed)
 }
 
+/// The drops' strength (lab toggle `rain_strength`, per cent; 1 without the
+/// switch).
+pub fn strength() -> f32 {
+    if on() { crate::lab::toggle_u32("rain_strength", 100).min(300) as f32 / 100.0 } else { 1.0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

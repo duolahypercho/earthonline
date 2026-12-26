@@ -377,9 +377,13 @@ const FX_GLITTER_K: f32 = 3.0;
 // reference wind plus the metre-scale chop it leaves out (4 x), so a
 // waterfront lamp a kilometre off throws its column most of the way to the eye.
 const FX_GLITTER_MSS: f32 = SKY_SEA_MSS * 4.0;
-// (`--long-reflections`) how far a high lamp's column is lifted toward the eye
-// across the water (a waterfront lamp's cap is 30).
-const FX_HIGH_LAMP_FAR: f32 = 8.0;
+// (`--long-reflections`) the cross-wind slope a column is drawn with (it sets
+// how thin the streak is), a high lamp's lift across the water (a waterfront
+// lamp's is up to 30), and the share a full-cutoff street lantern still spills
+// level with itself.
+const FX_STREAK_CROSS: f32 = 0.05;
+const FX_HIGH_LAMP_FAR: f32 = 3.0;
+const FX_LANTERN_SPILL: f32 = 0.04;
 
 /// The in-plane facet tilt (rad) the reflection of a lamp `hl` m over the sea
 /// and `dist` m away needs at `x` m from under an eye `he` m over the sea.
@@ -438,7 +442,8 @@ fn glitter_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
     out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
     let l = fx_lights[ii];
     // (`--long-reflections`) the bridges' necklace and aviation lights (kind 2) too
-    let bridge = SF_LONG_REFLECTIONS && l.kind == 2u;
+    let long_on = SF_LONG_REFLECTIONS && skyu.extra.z > 0.0;
+    let bridge = long_on && l.kind == 2u;
     if (vi >= 6u || (l.kind != 0u && l.kind != 3u && !bridge) || (u32(l.pad) & 2u) == 0u || !sky_on(skyu.flags.x, SKY_SPRITES)) { // (bit 1: by the water; bit 2 `--luminaires`)
         return out;
     }
@@ -463,17 +468,20 @@ fn glitter_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
     let wide = FX_GLITTER_K * sqrt(0.5 * FX_GLITTER_MSS) * max(he, hl) + 0.5;
     // (and 3 x for the column: a lamp is the brightest thing on a night sea and its
     // broken column reaches the eye in every photograph of a waterfront)
-    // (`--long-reflections`) a high lamp keeps its whole column: the per-point
-    // lobe below already spreads its light over the wider patch.
-    let high_fade = select(min(1.0, 144.0 / (wide * wide)), 1.0, SF_LONG_REFLECTIONS);
-    let ci = l.color * lum.w * high_fade * 3.0;
-    // (sea r6: and a lamp across the water keeps its column: the eye adapts to the
-    // night bay and sees the far columns where the per-point radiance has fallen
-    // with the square of the range; up to 30 x from 150 m out)
-    // (only for street lamps by the water: a bridge light 60 m up lights a broad patch)
+    var ci = l.color * lum.w * min(1.0, 144.0 / (wide * wide)) * 3.0;
     let high = smoothstep(12.0, 20.0, hl);
     var far_gain = mix(1.0, clamp(dist * dist / 22500.0, 1.0, 30.0), 1.0 - high);
-    if (SF_LONG_REFLECTIONS) {
+    if (long_on) {
+        // the lamp's strength toward its mirror point on the water: a street
+        // lantern (kinds 0, 3) throws little above 70 degrees from straight
+        // down; a necklace or beacon point lamp (kind 2) shines all ways
+        var toward = 1.0;
+        if (l.kind != 2u) {
+            let cos_nadir = (he + hl) / length(vec2<f32>(dist, he + hl));
+            toward = max(smoothstep(0.03, 0.34, cos_nadir), FX_LANTERN_SPILL);
+        }
+        // a narrow column needs no broad-patch fade
+        ci = l.color * lum.w * toward * 3.0 * skyu.extra.z;
         far_gain = clamp(dist * dist / 22500.0, 1.0, mix(30.0, FX_HIGH_LAMP_FAR, high));
     }
     let ci_far = ci * far_gain;
@@ -535,12 +543,15 @@ fn glitter_fs(in: FxOut) -> @location(0) vec4<f32> {
         dash = mix(0.3, 1.7, smoothstep(-0.2, 0.6, sin(along * (2.6 + 0.8 * sin(along * 0.05 + across * 0.4)) + wob + skyu.wet.w * 1.7)));
     }
     lum = lum * dash * (1.0 - smoothstep(0.35, 1.0, across / w));
-    if (SF_LONG_REFLECTIONS) {
-        // the column is as wide as the waves scatter it at its mirror point,
-        // 2 h H / (h + H) per radian of cross slope: narrow, however high the lamp
+    if (SF_LONG_REFLECTIONS && skyu.extra.z > 0.0) {
+        // the column's half width where this point stands: a cross slope tilts
+        // the image by the eye's height near the eye and the lamp's near the
+        // lamp, so a row of lamps stays a row of thin streaks
         let he = max(skyu.eye.y - SKY_SEA_Y, 0.3);
         let hl = max(lp.y - SKY_SEA_Y, 0.5);
-        let wc = sqrt(0.5 * FX_GLITTER_MSS) * 2.0 * he * hl / (he + hl) + 0.4;
+        let dl = max(length(lp.xz - ex), 1.0);
+        let x = clamp(along, 0.0, dl);
+        let wc = FX_STREAK_CROSS * (he * (dl - x) + hl * x) / dl + 0.15;
         lum *= exp(-0.5 * across * across / (wc * wc));
     }
     // The range fog on the way to the eye, as the water draws its own.
@@ -555,6 +566,13 @@ fn glitter_fs(in: FxOut) -> @location(0) vec4<f32> {
 // over a matte white card under the same light.
 const FX_RAIN_LIGHTS: u32 = 48u;
 const FX_RAIN_GAIN: f32 = 2.5;
+// (`--lit-rain`) a drop's streak over the plain rain's (length, width), its
+// cover in the dark and with a lamp behind it, and what is left of the plain
+// rain's fog tint (against a dark wall a drop is all but unseen).
+const FX_RAIN_LEN: f32 = 0.45;
+const FX_RAIN_WIDTH: f32 = 0.65;
+const FX_RAIN_COVER: vec2<f32> = vec2<f32>(0.035, 0.16);
+const FX_RAIN_DARK_TINT: f32 = 0.3;
 
 /// The nearest lamps' and headlamps' light a drop at `p` sends to the eye. A
 /// drop refracts most of it onward, so a lamp behind the rain lights it far
@@ -600,7 +618,10 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         return out;
     }
     let near = ii < FX_NEAR_N;
-    let live = select(skyu.rain.y, skyu.rain.x, near);
+    var live = select(skyu.rain.y, skyu.rain.x, near);
+    if (SF_LIT_RAIN) {
+        live = select(live, 1.0, skyu.rain.w > 0.0); // rain: every drop of both sets, many and fine
+    }
     let h0 = sky_hash1(ii * 3u + 1u);
     if (h0 > live) {
         return out;
@@ -691,7 +712,7 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let s = h3;
     let heavy_r = smoothstep(5.0, 20.0, rate);
     let len_k = select(1.0, mix(1.08, 1.48, heavy_r), vc_on);
-    let len = speed * 0.022 * len_k * (0.55 + 0.9 * s) * (0.7 + 0.6 * h1);
+    let len = speed * 0.022 * len_k * (0.55 + 0.9 * s) * (0.7 + 0.6 * h1) * select(1.0, FX_RAIN_LEN, SF_LIT_RAIN);
     let a = world;
     let b = world - normalize(vel) * len;
     let rel = a - skyu.eye.xyz;
@@ -717,7 +738,7 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let close_k = select(0.006, 0.0022, vc_on);
     let diam = ((0.0006 + 0.0024 * s * s) * (1.0 - 0.55 * drizzle) + close_k * (1.0 - smoothstep(1.2, 4.2, d)) * (s + 0.45)) * gauge;
     let px = fx_pixel_m(z);
-    let wpx = max(diam / px, select(0.85, 0.78, cs_rain));
+    let wpx = max(diam / px * select(1.0, FX_RAIN_WIDTH, SF_LIT_RAIN), select(select(0.85, 0.78, cs_rain), 0.55, SF_LIT_RAIN));
     let cover = min(diam / px, 1.0);
     let ca = fx_clip(a);
     let cb = fx_clip(b);
@@ -752,21 +773,23 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let flash_tint = vec3<f32>(1.0) + vec3<f32>(2.4, 3.0, 4.4) * skyu.wind.w;
     var drop_light = lamp_lit;
     var glint = 0.0;
+    var fog_tint = look.fog_color.xyz;
     if (SF_LIT_RAIN) {
-        // a quarter of the constant tint stays for the lights past the nearest
         let lit = fx_rain_light(0.5 * (a + b));
-        drop_light = lamp_lit * 0.25 + lit;
+        drop_light = lit;
+        fog_tint *= FX_RAIN_DARK_TINT;
         // how far this drop stands out of a lamp-lit road (10 lux)
         glint = clamp(lk_luma(lit) / max(30.0 * skyu.bloom_w2.z, 1e-6), 0.0, 1.0);
     }
-    let base_tint = (look.fog_color.xyz * select(1.1, mix(0.98, 1.14, heavy_r), vc_on) + drop_light + sun_lit);
-    let tint = base_tint * select(vec3<f32>(1.0 + 3.0 * skyu.wind.w), flash_tint, vc_on) * (1.0 + 0.35 * (h1 - 0.5) + select(0.0, 0.28, h2 < 0.12) + glint_drop);
+    let base_tint = (fog_tint * select(1.1, mix(0.98, 1.14, heavy_r), vc_on) + drop_light + sun_lit);
+    var tint = base_tint * select(vec3<f32>(1.0 + 3.0 * skyu.wind.w), flash_tint, vc_on) * (1.0 + 0.35 * (h1 - 0.5) + select(0.0, 0.28, h2 < 0.12) + glint_drop);
     let cov_floor = select(0.18, select(select(mix(0.11, 0.20, heavy_r), mix(0.20, 0.30, heavy_r), cs_rain), select(mix(0.09, 0.16, heavy_r), mix(0.16, 0.26, heavy_r), cs_rain), near), vc_on);
     let alpha_cap = select(1.0, select(select(0.28, 0.32, cs_rain), select(0.20, 0.25, cs_rain), near), vc_on);
     var alpha = min(strength * fade * max(cover, cov_floor), alpha_cap);
     if (SF_LIT_RAIN) {
-        // a drop that catches a lamp shows as a streak though it covers a small part of its pixels
-        alpha = max(alpha, 0.55 * glint * fade * min(skyu.rain.w * 3.0, 1.0));
+        tint = base_tint * (0.75 + 0.5 * h1); // no two alike
+        // `skyu.rain.w` carries the lab's `rain_strength`
+        alpha = mix(FX_RAIN_COVER.x, FX_RAIN_COVER.y, glint) * (0.4 + 1.2 * h2) * fade * skyu.rain.w / 0.3;
     }
     out.color = vec4<f32>(tint, alpha);
     out.extra = vec4<f32>(0.0, 0.0, 0.0, 0.0);

@@ -236,7 +236,12 @@ pub fn low_beam_on() -> bool {
 /// `Sky::extra` for a frame: x riders lit by their station, y the pool gaps.
 pub fn extra() -> [f32; 4] {
     let riders = strength("station_rider_light", rider_light_on()).min(1.0);
-    [riders, strength("lamp_pool_gaps", pool_gaps_on()).min(1.0), 0.0, 0.0]
+    // the water's live strengths (lab toggles `water_streaks`, `road_film`,
+    // per cent): z the bay's lamp columns (`--long-reflections`), w the wet
+    // asphalt's share of mirroring film between the puddles (`--standing-water`)
+    let streaks = if crate::long_reflections::on() { strength("water_streaks", true) } else { 0.0 };
+    let film = if crate::pbr_pipeline::standing_water() { crate::lab::toggle_u32("road_film", 60).min(100) as f32 / 100.0 } else { 0.0 };
+    [riders, strength("lamp_pool_gaps", pool_gaps_on()).min(1.0), streaks, film]
 }
 
 /// A headlamp's low-beam peak this frame (cd), from the built-in `peak`.
