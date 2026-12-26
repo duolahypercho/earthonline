@@ -581,6 +581,8 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         w.set_always(false);
     }
     let view_t0 = super::view_bench::clock();
+    // (`--film-shutter`) the blur's shutter is half a written frame
+    eo_render::motion_blur::set_drawn_per_written(every as u32);
     let t0 = Instant::now();
     let mut subs: Vec<eo_render::wgpu::SubmissionIndex> = Vec::with_capacity(frames + 1);
     let (mut records, mut late_max) = (vec![], 0f64);
@@ -808,6 +810,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     for wr in writers {
         wr.join().map_err(|_| anyhow!("a PNG writer panicked"))??;
     }
+    eo_render::motion_blur::set_drawn_per_written(1);
     io.agents.set_fauna_player(None);
     io.agents.rail_view_time = None;
     if c.rail_time.is_some() {

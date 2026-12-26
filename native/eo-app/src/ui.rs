@@ -1132,6 +1132,7 @@ impl Flags {
                 s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
                 s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
                 s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
+                s if eo_render::motion_blur::accepts(s) => {} // read by eo-render (motion_blur.rs)
                 s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
                 s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
                 s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
