@@ -2722,6 +2722,7 @@ pub(crate) fn house_plans_switch(flag: &str, next: Option<&str>) -> Option<usize
 pub(crate) fn kit_look_switch(flag: &str) -> bool {
     match flag {
         "--stucco-variety" | "--no-stucco-variety" => eo_kit::archetypes::stucco_row::set_variety(flag == "--stucco-variety"),
+        "--victorian-detail" | "--no-victorian-detail" => eo_kit::archetypes::victorian_ornament::set_enabled(flag == "--victorian-detail"),
         "--house-paints" | "--no-house-paints" => eo_kit::wall_paint::set_house_paints(flag == "--house-paints"),
         "--wall-palette-v2" | "--no-wall-palette-v2" => eo_kit::wall_paint::set_palette_v2(flag == "--wall-palette-v2"),
         "--stucco-storey-heights" | "--no-stucco-storey-heights" => eo_kit::archetypes::stucco_row::set_storey_heights(flag == "--stucco-storey-heights"),

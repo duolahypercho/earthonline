@@ -82,6 +82,7 @@ pub fn rules_cache_tag() -> String {
         garages::cache_tag(),
         archetypes::victorian_row::post_fix_cache_tag().to_string(),
         archetypes::victorian_row::clad_basement_cache_tag().to_string(),
+        archetypes::victorian_ornament::cache_tag().to_string(),
         if chinatown_enabled() { "chinatown".into() } else { String::new() },
         fillmore_geary_buildings::cache_tag(),
         pcg::city_infill::cache_tag().to_string(),
