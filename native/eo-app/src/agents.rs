@@ -3890,6 +3890,7 @@ fn portrait_hair(s: &mut eo_assets::material_live::LiveRecords, request: Option<
             "bun" => Ok(Bun),
             "side-part" => Ok(SidePart),
             "crop" => Ok(Crop),
+            "ponytail" => Ok(Ponytail),
             "varied" => Ok(Varied),
             _ => anyhow::bail!("unknown portrait hair style {name:?}"),
         }
@@ -8371,6 +8372,10 @@ mod tests {
         assert!(matches!(read(&mut s, &["--no-portrait-hair", "--portrait-hair"]), (Bun, SidePart)));
         s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"crop"}}"#)).unwrap();
         assert!(matches!(read(&mut s, &[]), (Crop, Crop)));
+        s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"ponytail"}}"#)).unwrap();
+        assert!(matches!(read(&mut s, &[]), (Ponytail, Ponytail)));
+        s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"varied","npc/portrait.actor_hair":"ponytail"}}"#)).unwrap();
+        assert!(matches!(read(&mut s, &[]), (Varied, Ponytail)));
         assert!(s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"unknown"}}"#)).is_err());
     }
 

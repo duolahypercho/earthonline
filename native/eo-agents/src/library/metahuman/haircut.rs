@@ -202,7 +202,7 @@ fn comb(mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, style: PortraitH
             // A few fine hairs at the forehead sweep down and out from
             // the hairline. Leave the remaining fibres combed into the cut.
             Vec3::new(local.x * 0.7 + turn, -1., 0.)
-        } else if style == PortraitHair::Bun {
+        } else if matches!(style, PortraitHair::Bun | PortraitHair::Ponytail) {
             Vec3::new(-0.045, 0.782, -0.668) - local
         } else {
             // Sweep across the part first, then down towards the ear.
@@ -360,7 +360,7 @@ pub(super) fn bind(
 pub(super) fn bind_crowd(mesh: &mut Mesh, hero: &Hero, style: PortraitHair, index: usize) -> Result<Bound> {
     let vertices = &mesh.tier.vertices;
     ensure!(
-        matches!(style, PortraitHair::Bun | PortraitHair::SidePart | PortraitHair::Crop)
+        matches!(style, PortraitHair::Bun | PortraitHair::SidePart | PortraitHair::Crop | PortraitHair::Ponytail)
             && mesh.extra.len() == vertices.len()
             && mesh.morphs.vertex_header.len() == vertices.len()
             && !vertices.iter().any(|v| crate::vertex_role(v.tag) == crate::M_ROLE_HAIR),
