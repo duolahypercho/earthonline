@@ -3221,6 +3221,8 @@ pub struct AgentRuntime {
     pub(super) test_rows: Vec<[f32; 4]>,
     /// (`--car-openings`) the open doors' poses of the drawn cars (car_access.rs).
     pub(super) opening_rows: Vec<[f32; 4]>,
+    /// (`--car-hud`) the driven car's centre screen this frame (ui.rs `car_screen_rows`).
+    pub(super) screen_rows: Vec<[f32; 4]>,
     pub(super) hero_rows: Vec<[f32; 4]>,
     workshop_pose: Option<eo_agents::library::local_coupe::instruments::Pose>,
     /// the parked cars near the camera (static instances, set each frame).
@@ -4208,6 +4210,7 @@ impl AgentRuntime {
             extra_people: vec![],
             test_rows: vec![],
             opening_rows: vec![],
+            screen_rows: vec![],
             hero_rows: vec![],
             workshop_pose: None,
             parked: vec![], // props
@@ -6200,6 +6203,7 @@ impl AgentRuntime {
                 if let Some(dents) = self.lib.as_ref().and_then(|l| l.dents.as_ref()).filter(|_| g.dents_on()) {
                     g.set_dents(&ctx.queue, &self.dent_cars.draws(dents, &list[..st.uploaded], focus));
                 }
+                g.upload_car_screen(&ctx.queue, &self.screen_rows);
                 st.upload_bytes = st.uploaded * std::mem::size_of::<GpuAgent>()
                     + g.upload_test_player(&ctx.queue, &self.test_rows)
                     + g.upload_openings(&ctx.queue, &self.opening_rows)
@@ -6543,6 +6547,8 @@ impl AgentRuntime {
                     if let Some(mut person) = eo_agents::feed::player_body_with_dna(lib, visual.dna.as_ref(), frame.position.to_array(), 0.0, frame.walk_speed, phase, visual.time) {
                         person.rot = frame.orientation.as_quat().to_array();
                         if let Some(posture) = frame.posture { posture.apply(lib, &mut person); }
+                        // (`--car-pull-out`) the pulling hands hold; nothing unless a take placed this frame
+                        eo_agents::npc_live_motion::pull_out::hands(lib, &mut person, boarding.and_then(|b| b.driver).map(|d| (d.body, d.posture)), &mut self.hero_rows);
                         self.extras.push(person);
                     }
                 } else if self.opts.occupants && body_visible && let eo_player::Mode::Driving(index) = player.mode {
@@ -9127,6 +9133,7 @@ mod tests {
             extra_people: vec![],
             test_rows: vec![],
             opening_rows: vec![],
+            screen_rows: vec![],
             hero_rows: vec![],
             workshop_pose: None,
             parked: vec![],

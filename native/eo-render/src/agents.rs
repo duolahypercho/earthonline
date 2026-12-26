@@ -837,6 +837,25 @@ fn draw_source(generated: bool) -> String {
     draw_source_of(generated, true)
 }
 
+/// (`--car-hud`) The car's centre screen shows the streets round it (car_screen.wgsl): the call is
+/// put into the screen's picture and the code after the cars' draw source. Off, the text is as before.
+fn with_car_screen(on: bool, source: String) -> String {
+    const AT: &str = "    // the map:";
+    if !on {
+        return source;
+    }
+    if source.matches(AT).count() != 1 {
+        eprintln!("car-hud: the cars' module has no place for the centre screen; drawn without");
+        return source;
+    }
+    let mut out = source.replacen(AT, &format!("    if (ag_nav_ready(a.pos.xz)) {{ return ag_nav_screen(uv, f, light); }}\n{AT}"), 1);
+    out.push_str(crate::wgsl!("car_screen.wgsl"));
+    out
+}
+
+/// Slots past the agents' own for the centre screen's rows (car_screen.wgsl `ag_nav_row`).
+const CAR_SCREEN_SLOTS: u64 = 56;
+
 /// `vehicles` false: the people's own module. No vehicle is drawn with it (`AG_PIPE` 2), so the
 /// cars' switches leave its text alone. Apple's compiler refuses some texts of the people's
 /// receiver, and how people look must not hang on how cars do.
@@ -844,7 +863,7 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
     let raw = || crate::look::sf_select(crate::shader_src::live_wgsl!("agents_draw.wgsl"));
     let mut src = depth_first::position(if vehicles {
         // (`--car-wear`) the masks' code with the switch alone (car_wear.rs)
-        crate::car_windscreen::splice(crate::car_wear::source(crate::car_records::apply(raw())))
+        with_car_screen(eo_data::drive_next::on("car-hud"), crate::car_windscreen::splice(crate::car_wear::source(crate::car_records::apply(raw()))))
     } else {
         crate::car_lamp_master::with_car_lamp_master(false, || crate::car_records::apply_records(raw()))
     });
@@ -3232,7 +3251,7 @@ impl AgentsGpu {
         let objects = init("agent-object", &[0u8; 64], U::STORAGE);
         let n = AGENT_CAPACITY as u64;
         let m = mesh_count as u64;
-        let agents = empty("agents", n * 64, U::STORAGE | U::COPY_DST);
+        let agents = empty("agents", (n + CAR_SCREEN_SLOTS) * 64, U::STORAGE | U::COPY_DST);
         let params = empty("agent-params", std::mem::size_of::<AgParams>() as u64, U::UNIFORM | U::COPY_DST);
         let params_c = empty("agent-params-camera", std::mem::size_of::<AgParams>() as u64, U::UNIFORM | U::COPY_DST);
         let frame = empty("agent-frame", std::mem::size_of::<AgFrame>() as u64, U::UNIFORM | U::COPY_DST);
@@ -3679,7 +3698,7 @@ impl AgentsGpu {
                             car_wgsl(),
                             crate::wgsl!("agents_types.wgsl"),
                             crate::wgsl!("agents_common.wgsl"),
-                            crate::look::with_shader_features(car_sf, || rail_variant(depth_first::position(crate::car_wear::source(crate::car_records::apply(crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"))))), has_rail)),
+                            crate::look::with_shader_features(car_sf, || rail_variant(depth_first::position(with_car_screen(eo_data::drive_next::on("car-hud"), crate::car_wear::source(crate::car_records::apply(crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")))))), has_rail)),
                             crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
                         );
                         if npc_fade() {
@@ -4562,6 +4581,14 @@ impl AgentsGpu {
             }
         }
         bytes.len()
+    }
+
+    /// (`--car-hud`) The centre screen's rows, past the last agent.
+    pub fn upload_car_screen(&self, queue: &wgpu::Queue, rows: &[[f32; 4]]) {
+        let rows = &rows[..rows.len().min((CAR_SCREEN_SLOTS * 4) as usize)];
+        if !rows.is_empty() {
+            queue.write_buffer(&self.agents, AGENT_CAPACITY as u64 * 64, bytemuck::cast_slice(rows));
+        }
     }
 
     /// (`--car-openings`) This frame's open doors and lids (eo-agents occupants/openings.rs).
@@ -6008,6 +6035,20 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// (`--car-hud`) The centre screen's code goes into the cars' draw source and validates.
+    #[test]
+    fn the_cars_source_validates_with_the_centre_screen() {
+        let drawn = super::with_car_screen(true, super::draw_source(false));
+        assert!(drawn.contains("return ag_nav_screen(uv, f, light);"));
+        let src = [
+            super::agents_city_source(), super::people_shading_wgsl(), super::car_wgsl(),
+            crate::wgsl!("agents_types.wgsl").into(), crate::wgsl!("agents_common.wgsl").into(),
+            drawn, crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), super::people_contact_wgsl(),
+        ].join("\n");
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
     }
 
     #[test]

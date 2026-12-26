@@ -7010,7 +7010,7 @@ mod window {
                     .or(house_prompt)
             })
             // (`--car-openings`) a door, trunk or bonnet in reach, when nothing else prompts
-            .or_else(|| (self.player.mode == Mode::OnFoot).then(|| eo_agents::occupants::openings::live().prompt).flatten().map(|p| ("F".into(), p.into())));
+            .or_else(|| eo_agents::occupants::openings::live().prompt.map(|p| ("F".into(), p.into())));
             let clipper_badge = self.subway_life.as_ref().and_then(|s| s.clipper_badge(pos));
             let mut ui_event = None;
             let mut clipper_events: [Option<eo_ui::Event>; 2] = [None, None];
@@ -7130,6 +7130,12 @@ mod window {
                     };
                     ui.hud.drive = crate::ui::drive_hud(eo_data::drive_next::on("car-hud"), &self.player, &self.cw, g.agents.lib.as_deref(),
                         match self.player.mode { Mode::Driving(i) => g.visual.override_body(i), _ => None }, self.first_person);
+                    // (`--car-hud`) the streets on the car's centre screen (the map is read once)
+                    if eo_data::drive_next::on("car-hud") {
+                        ui.car_nav_load(&self.world.city);
+                    }
+                    g.agents.screen_rows = crate::ui::car_screen_rows(eo_data::drive_next::on("car-hud"), Some(&*ui), &self.player, &self.cw, g.agents.lib.as_deref(),
+                        match self.player.mode { Mode::Driving(i) => g.visual.override_body(i), _ => None }, g.renderer.look.time_of_day() as f32);
                     ui.hud.prompt = hud_prompt;
                     ui.hud.clipper_badge = clipper_badge;
                     ui.set_time(self.process_start.elapsed().as_secs_f64());
@@ -7166,6 +7172,9 @@ mod window {
                 }
             }
             // (fly mode) the city heard from the flying camera, as in the fly-through.
+            // (`--car-sound`) a body other than the model's own (a taken van), and the horn on N
+            if let Mode::Driving(i) = self.player.mode { g.audio.note_player_car(g.visual.vehicle_body(i, &self.player.vehicles[i])); }
+            g.audio.note_horn(matches!(self.player.mode, Mode::Driving(_)) && self.raw.held.contains("KeyN"));
             let mut audio_in = if fly_on {
                 crate::audio::FrameIn::camera(&cam, dt, &mut g.agents, &g.renderer, &self.world.elevation)
             } else {
