@@ -1765,7 +1765,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // its look constants from the material buffer, so the live editor can change them with no
             // compile (eo-render car_records.rs)
             "--car-live-look" | "--no-car-live-look" => eo_render::car_records::set_live_look(s == "--car-live-look"),
-            // (`--car-decals`; off by default, in every tier and the play look) the cars'
+            // (`--car-decals`; on in the play look, off in every tier) the cars'
             // stickers and liveries in the car shader (eo-render car_decals.rs)
             "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
             // (`--settings-layer <file>`; none by default) settings for one thing, material, place or the
@@ -2394,7 +2394,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-tyre-slip      Tyres past their grip: less for a loaded or sliding tyre, brakes that can lock a wheel and power that can spin one where the car has no ABS or traction control (opt-in; --no-car-tyre-slip: every wheel stays at its peak, as before)\n\
     --car-own-drive     Each car's own published power, torque, gears, drag and top speed limiter (opt-in; --no-car-own-drive: a car that uses another's record has that one's, and no limiter, as before)\n\
     --car-wear           The fleet bodies' baked masks in the car shader: their occlusion on the near cars, faded out over the finest level's range (opt-in; needs the masks fetched; --no-car-wear: as before)\n\
-    --car-decals         The cars' stickers in the car shader: plate registration stickers, old SF permits, toll tags, clean-air decals, bumper stickers, taxi and van liveries (opt-in; needs the sticker atlas fetched; --no-car-decals: as before)\n\
+    --car-decals         The cars' stickers in the car shader: plate registration stickers, old SF permits, toll tags, clean-air decals, bumper stickers, taxi and van liveries (on in --play/--play-look, opt-in elsewhere; needs the sticker atlas fetched; --no-car-decals: as before)\n\
     --car-full           --car-paint-master, --car-glass-master, --car-lamp-master, --car-wheel-master, --car-wear, --car-damage, --car-decals, --car-day-glass and --car-fleet-finish together; a switch of its own wins, wherever it stands (opt-in; with --car-materials)\n\
     --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (on in --play/--play-look; opt-in in quality tiers; --no-rt-contact: off)\n\
     --rt-scene-match     With a traced scene: trace the kit rung the raster draws and the nearest people/animals at their drawn pose (EO_RT_MATCH_PARTS 1 kit, 2 people; off in all presets)\n\

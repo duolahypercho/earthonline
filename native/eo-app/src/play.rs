@@ -201,6 +201,7 @@ pub struct PlayGlobals {
     car_rt_maps: Option<bool>,
     car_damage: Option<bool>,
     crash_crumple: Option<bool>,
+    car_decals: Option<bool>,
     struck_joints: Option<bool>,
     traffic_street_plan: Option<bool>,
     traffic_incidents: Option<bool>,
@@ -368,6 +369,7 @@ impl PlayGlobals {
         if let Some(v) = self.car_rt_maps { eo_render::agents::set_car_rt_maps(v); }
         if let Some(v) = self.car_damage { eo_player::damage::set_car_damage(v); }
         if let Some(v) = self.crash_crumple { eo_player::vehicle::settings::set_crash_crumple(v); }
+        if let Some(v) = self.car_decals { eo_render::car_decals::set_car_decals(v); }
         if let Some(v) = self.struck_joints { eo_player::people_joints::set_struck_joints(v); }
         if let Some(v) = self.traffic_street_plan { crate::agents::set_traffic_street_plan(v); }
         if let Some(v) = self.traffic_incidents { crate::agents::set_traffic_incidents(v); }
@@ -1819,7 +1821,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
             // (`--car-live-look`; off in the play look too) the cars' look constants editable live (main.rs)
             "--car-live-look" | "--no-car-live-look" => eo_render::car_records::set_live_look(s == "--car-live-look"),
-            // (`--car-decals`; off in the play look too) the cars' stickers (main.rs)
+            // (`--car-decals`; on in the play look) the cars' stickers (main.rs)
             "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
             // (`--settings-layer <file>`) scoped settings to start with (scoped_settings.rs)
             "--settings-layer" => crate::scoped_settings::load(&val()?)?,
@@ -2345,11 +2347,13 @@ fn play_look_defaults_with(
     g.car_rt = Some(car_rt);
     g.car_rt_maps = Some(car_rt && query("--car-rt-maps", "--no-car-rt-maps", None));
     // cars fold up in a crash (the owner's word, 2026-12-24), with the crash record they fold and
-    // are drawn by; the rest of `--car-full` stays opt-in, and `--no-car-full` turns the record off
+    // are drawn by; of the rest of `--car-full` only the stickers are on, and `--no-car-full` turns the record off
     // (online: net.rs `cars_fold`)
     let car_damage = query("--car-damage", "--no-car-damage", Some(("--car-full", "--no-car-full")));
     g.car_damage = Some(car_damage);
     g.crash_crumple = Some(car_damage && query("--crash-crumple", "--no-crash-crumple", None));
+    // the cars' stickers and the parcel vans' brands (the owner's word, 2026-12-25)
+    g.car_decals = Some(query("--car-decals", "--no-car-decals", Some(("--car-full", "--no-car-full"))));
     // the owner's word of 2026-12-25: a person whom a car hits is not one stiff shape
     g.struck_joints = Some(query("--struck-joints", "--no-struck-joints", None));
     g.traffic_street_plan = Some(query("--traffic-street-plan", "--no-traffic-street-plan", None));
@@ -9982,6 +9986,25 @@ mod play_defaults_tests {
         // a bench without the play look leaves both to its line
         let (_, _, g) = parse_full(&raw(&["--play", "--bench"])).unwrap();
         assert_eq!((g.car_damage, g.crash_crumple), (None, None));
+    }
+
+    #[test]
+    fn car_stickers_are_a_play_default_with_their_kill_switch() {
+        // (read from the line alone, as above)
+        let of = |line: &[&str]| {
+            let mut g = PlayGlobals::default();
+            play_look_defaults(&raw(line), &mut base_args(), &mut g);
+            g.car_decals
+        };
+        assert_eq!(of(&["--play"]), Some(true));
+        for line in [&["--no-car-decals"][..], &["--no-car-full"], &["--car-full", "--no-car-decals"]] {
+            assert_eq!(of(line), Some(false), "{line:?}");
+        }
+        assert_eq!(of(&["--no-car-decals", "--car-decals"]), Some(true), "the last word wins");
+        let names = play_look_switches();
+        assert!(["--car-decals", "--no-car-decals"].iter().all(|name| names.iter().any(|n| n == name)));
+        // a bench without the play look leaves them to its line
+        assert_eq!(parse_full(&raw(&["--play", "--bench"])).unwrap().2.car_decals, None);
     }
 
     #[test]
