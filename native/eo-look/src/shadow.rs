@@ -11,6 +11,8 @@
 
 use crate::math::*;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 pub const CASCADES: usize = 3;
 pub const MAP_SIZE: u32 = 3072;
 pub const MAX_FAR_M: f64 = 160.0;
@@ -29,6 +31,32 @@ pub fn practical_breaks(cascades: usize, near: f64, far: f64) -> Vec<f64> {
     }
     out.push(1.0);
     out
+}
+
+/// (`--car-cabin-shadows`) From the driver's seat the first cascade is the cabin's own: the far
+/// edges of the first two cascades, metres. The first is then about 3 mm a texel over the dash
+/// and the seats (19 mm with the ordinary split, which drew them as stairs); the second still
+/// covers the near street finer than the ordinary first did.
+pub const SEAT_SPLITS_M: [f64; 2] = [3.5, 22.0];
+static CABIN_SHADOWS: AtomicBool = AtomicBool::new(false);
+static SEAT_VIEW: AtomicBool = AtomicBool::new(false);
+
+/// The switch (`--car-cabin-shadows`).
+pub fn set_cabin_shadows(on: bool) {
+    CABIN_SHADOWS.store(on, Ordering::Relaxed);
+}
+
+/// Whether this frame's picture is taken from a seat in a car (the app says so each frame).
+pub fn set_seat_view(seated: bool) {
+    SEAT_VIEW.store(seated, Ordering::Relaxed);
+}
+
+/// The cascades' far edges as shares of near to far.
+fn breaks(near: f64, far: f64, seat: bool) -> Vec<f64> {
+    match seat {
+        true if far > SEAT_SPLITS_M[1] => vec![(SEAT_SPLITS_M[0] - near) / (far - near), (SEAT_SPLITS_M[1] - near) / (far - near), 1.0],
+        _ => practical_breaks(CASCADES, near, far),
+    }
 }
 
 /// `slopeDepthErrorTexels`.
@@ -129,8 +157,13 @@ pub fn light_basis(to_sun: [f64; 3]) -> [[f64; 3]; 3] {
 
 /// Fit the cascades for a camera and a key direction (toward the sun).
 pub fn fit_cascades(cam: &CascadeCamera, to_sun: [f64; 3], map_size: u32) -> [Cascade; CASCADES] {
+    let seat = CABIN_SHADOWS.load(Ordering::Relaxed) && SEAT_VIEW.load(Ordering::Relaxed);
+    fit(cam, to_sun, map_size, seat)
+}
+
+fn fit(cam: &CascadeCamera, to_sun: [f64; 3], map_size: u32, seat: bool) -> [Cascade; CASCADES] {
     let far = cam.far.min(MAX_FAR_M);
-    let breaks = practical_breaks(CASCADES, cam.near, far);
+    let breaks = breaks(cam.near, far, seat);
     // Corner points in camera space (x right, y up, z forward) at the near and
     // far planes (three's CSMFrustum: near at camera.near, far at maxFar).
     let th = (cam.fov_y_deg * DEG * 0.5).tan();
@@ -468,6 +501,17 @@ impl FarRing {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn from_the_seat_the_cabin_gets_a_few_millimetres_a_texel_and_the_near_street_loses_none() {
+        let cam = CascadeCamera { eye: [0.0, 1.2, 0.0], right: [1.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], forward: [0.0, 0.0, -1.0], fov_y_deg: 55.0, aspect: 16.0 / 9.0, near: 0.035, far: 2000.0 };
+        let sun = [0.4, 0.8, 0.45];
+        let (was, now) = (fit(&cam, sun, MAP_SIZE, false), fit(&cam, sun, MAP_SIZE, true));
+        println!("texels mm before {:?} after {:?}", was.map(|c| c.texel_world * 1000.0), now.map(|c| c.texel_world * 1000.0));
+        assert!(was[0].texel_world > 0.015 && now[0].texel_world < 0.0035, "{} {}", was[0].texel_world, now[0].texel_world);
+        assert!(now[1].texel_world < was[0].texel_world, "the near street");
+        assert!((now[0].split_far - 3.5).abs() < 1e-9 && (now[1].split_far - 22.0).abs() < 1e-9 && now[2].split_far == was[2].split_far);
+    }
+
     use super::*;
 
     fn camera_at(eye: [f64; 3], yaw_deg: f64, pitch_deg: f64) -> CascadeCamera {
