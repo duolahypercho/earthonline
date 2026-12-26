@@ -3829,7 +3829,8 @@ impl PropsGpu {
         let mut max_boat_extent_m = 2.0f32;
         let veg_start = crate::props_lib2::vegetation_models::VEG_BASE;
         let veg_end = veg_start + crate::props_lib2::vegetation_models::COUNT;
-        let yard_reach = crate::props_lib2::vegetation_models::YARD_REACH.max(0.1);
+        // (the yard plants' reach, or the headland shrubs' longer one, `--headland-scrub`)
+        let yard_reach = crate::props_lib2::vegetation_models::YARD_REACH.min(crate::props_lib2::vegetation_models::FAR_SCRUB_REACH).max(0.1);
         let yard_end = crate::props_lib2::ground_plant_models::GROUND_PLANT_BASE;
         for (id, m) in lib.models.iter().enumerate() {
             let id = id as u32;

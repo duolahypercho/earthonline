@@ -3872,6 +3872,15 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                 }
             }
 // po:end
+            // (`--bed-variety`, eo-props bed_variety.rs `SPENT_BIT` 256) some of a bush's flower
+            // heads gone over: brown by clumps a hand wide.
+            if (inst.model >= PR_SB_PLANT_BASE && inst.model < PR_SB_PLANT_END && (inst.variant & 256u) != 0u
+                && (m.flags & PR_MEADOW_LIVE) == 0u && m.params.x < 0.75) {
+                let gone = smoothstep(0.46, 0.56, pr_noise3(in.world * 7.0 + vec3<f32>(3.1, 9.2, 4.7)));
+                let lum = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+                s.albedo = mix(s.albedo, vec3<f32>(1.35, 0.95, 0.55) * lum * 0.55, gone);
+                s.rough = mix(s.rough, 0.9, gone);
+            }
         }
     }
     // Golden Gate Park close-up botanicals, mallard plumage, and park furniture micro-PBR.

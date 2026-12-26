@@ -830,6 +830,21 @@ impl TiFacts {
     }
 }
 
+/// A landmark's bed plant as the switchback beds keep theirs (the same meshes, `kind` their slot).
+fn corridor_bed(p: &eo_landmarks::russian_hill_detail::CorridorPlant) -> eo_props::switchback_plants::SwitchbackPlant {
+    use eo_props::switchback_plants::SwitchbackPlantKind as K;
+    const KINDS: [K; 8] = [K::HedgeBoxwoodSeg, K::HedgeBoxwoodCorner, K::HydrangeaRose, K::HydrangeaLavender, K::HydrangeaCream, K::HydrangeaMauve, K::HillsideEvergreenShrub, K::HillsidePerennialBush];
+    eo_props::switchback_plants::SwitchbackPlant { kind: KINDS[(p.kind as usize).min(7)], pos: p.pos, yaw: p.yaw, scale: p.scale, tint: p.tint, grad: p.grad, seed: p.seed, terrace_id: 0, crown_radius_m: 0.0, is_hedge: p.is_hedge }
+}
+
+/// (`--bed-variety`) A bed's plant as it is drawn and the spent bit for its `variant`; None: a gap.
+fn bed_plant(p: eo_props::switchback_plants::SwitchbackPlant) -> Option<(eo_props::switchback_plants::SwitchbackPlant, u32)> {
+    if !eo_props::bed_variety::on() {
+        return Some((p, 0));
+    }
+    eo_props::bed_variety::vary(&p).map(|(p, spent)| (p, if spent { eo_props::bed_variety::SPENT_BIT } else { 0 }))
+}
+
 /// A tree prop's render model, scale and (`--arbor`) tint jitter, as the instances take them
 /// (`cook`'s `Model::Tree` arm with the ez trees).
 fn tree_model(facts: &LibFacts, p: &eo_props::Prop) -> Option<(u32, [f32; 3], f32)> {
@@ -3925,6 +3940,13 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
         let (x0, z0) = (key.0 as f64 * t, key.1 as f64 * t);
         let before = plants.len();
         eo_landmarks::vegetation::plant_coarse_with(x0, z0, x0 + t, z0 + t, &|x, z| v.site(x, z), v.switches, &v.extra(), &mut plants);
+        // (`--headland-scrub`) the coast's far-seen shrubs and its outcrops
+        if eo_landmarks::headland::on() {
+            eo_landmarks::headland::mark(&mut plants, &|x, z| v.site(x, z));
+            if v.switches.hill_rock {
+                eo_landmarks::headland::rocks(x0, z0, x0 + t, z0 + t, &|x, z| v.site(x, z), &mut plants);
+            }
+        }
         // (`--measured-canopy`) no stand's tree where a green's own trees were measured
         lidar_trees::drop_where_measured(&mut plants, before, lidar_trees::canopy());
         v.plant_palace(x0, z0, t, &props, &mut plants);
@@ -4047,6 +4069,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
             .into_iter()
             .chain(eo_props::switchback_plants::plan_flank_bank_tile(world, key))
         {
+            let Some((sp, spent)) = bed_plant(sp) else { continue };
             let name = if sp.is_hedge {
                 "switchback border hedge"
             } else {
@@ -4058,7 +4081,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
                 yaw: sp.yaw,
                 scale: sp.scale,
                 model: lib2::SWITCHBACK_PLANT_BASE + sp.kind as u32,
-                variant: sp.seed & 255,
+                variant: sp.seed & 255 | spent,
                 lamp: vegetation::pack_tint(sp.tint),
                 slope: 0.0,
                 pad: vegetation::pack_grad(sp.grad),
@@ -4125,6 +4148,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     // (empty when `--no-russian-hill-detail`; Lombard skips when `--switchback-streets` is on).
     if let Some(rh_plants) = facts.russian_hill_plants.get(&key) {
         for sp in rh_plants {
+            let Some((sp, spent)) = bed_plant(corridor_bed(sp)) else { continue };
             let name = if sp.is_hedge { "russian-hill border hedge" } else { "russian-hill garden bush" };
             *extra_counts.entry(name).or_insert(0) += 1;
             instances.push(GpuPropInstance {
@@ -4132,7 +4156,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
                 yaw: sp.yaw,
                 scale: sp.scale,
                 model: lib2::SWITCHBACK_PLANT_BASE + sp.kind as u32,
-                variant: sp.seed & 255,
+                variant: sp.seed & 255 | spent,
                 lamp: vegetation::pack_tint(sp.tint),
                 slope: 0.0,
                 pad: vegetation::pack_grad(sp.grad),
@@ -4145,6 +4169,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     // (same `CorridorPlant` pattern as `russian_hill_plants`, empty when `--no-fillmore-geary-detail`).
     if let Some(fg_plants) = facts.fillmore_geary_plants.get(&key) {
         for sp in fg_plants {
+            let Some((sp, spent)) = bed_plant(corridor_bed(sp)) else { continue };
             let name = if sp.is_hedge { "fillmore-geary planter hedge" } else { "fillmore-geary parapet shrub" };
             *extra_counts.entry(name).or_insert(0) += 1;
             instances.push(GpuPropInstance {
@@ -4152,7 +4177,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
                 yaw: sp.yaw,
                 scale: sp.scale,
                 model: lib2::SWITCHBACK_PLANT_BASE + sp.kind as u32,
-                variant: sp.seed & 255,
+                variant: sp.seed & 255 | spent,
                 lamp: vegetation::pack_tint(sp.tint),
                 slope: 0.0,
                 pad: vegetation::pack_grad(sp.grad),
