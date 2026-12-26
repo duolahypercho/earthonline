@@ -178,7 +178,7 @@
       "params": {
         "word_height": {"value": 0.1, "unit": "m", "bounds": [0.03, 0.3], "source": "estimate, measured in CM9"},
         "phone_height": {"value": 0.06, "unit": "m", "bounds": [0.03, 0.2], "source": "estimate, measured in CM9: legible at 50 ft, the federal marking test (49 CFR 390.21(c)(3))"},
-        "share": {"value": 0.5, "bounds": [0.0, 1.0], "wgsl": "AG_CAR_DECAL_TRADE_SHARE", "source": "estimate, measured in CM9: delivery-van bodies painted for a trade"}
+        "share": {"value": 0.0, "bounds": [0.0, 1.0], "wgsl": "AG_CAR_DECAL_TRADE_SHARE", "source": "owner, 2026-12-25: white vans stay plain"}
       }
     },
     {
@@ -189,7 +189,7 @@
       "params": {
         "band_height": {"value": 0.3, "unit": "m", "bounds": [0.05, 0.8], "source": "estimate, measured in CM9"},
         "word_height": {"value": 0.2, "unit": "m", "bounds": [0.05, 0.5], "source": "estimate, measured in CM9"},
-        "share": {"value": 0.4, "bounds": [0.0, 1.0], "wgsl": "AG_CAR_DECAL_DELIVERY_SHARE", "source": "estimate, measured in CM9"}
+        "share": {"value": 0.0, "bounds": [0.0, 1.0], "wgsl": "AG_CAR_DECAL_DELIVERY_SHARE", "source": "owner, 2026-12-25: white vans stay plain"}
       }
     },
     {
