@@ -27,9 +27,11 @@ const PALM_ALONG: f32 = 0.75;
 /// A hand follows a rim of this radius (m) all the way round; on a larger wheel it slides and
 /// follows only in proportion, as a driver of a big wheel lets it.
 const FOLLOWS_RADIUS_M: f32 = 0.19;
-/// A driver's shoulders behind the middle of the rim (m), and the way the elbows hang (out, down,
-/// back).
-const SHOULDERS_BEHIND_M: f32 = 0.42;
+/// The seat back's angle from upright, the share of the arm's length the wheel is held at, how
+/// far the seat comes forward for it (m), and the way the elbows hang (out, down, back).
+const SEAT_BACK_RAD: f32 = 23.5 * std::f32::consts::PI / 180.0;
+const ARM_EASE: f32 = 0.9;
+const SEAT_TRAVEL_M: f32 = 0.24;
 const ELBOW_POLE: [f32; 3] = [0.2, -1.0, 0.1];
 /// Upper arms and forearms, left then right: the bone and the joint it runs to.
 const ARM_BONES: [(usize, usize); 4] = [(pp::J_L_UARM, pp::J_L_FARM), (pp::J_L_FARM, pp::J_L_HAND), (pp::J_R_UARM, pp::J_R_FARM), (pp::J_R_FARM, pp::J_R_HAND)];
@@ -222,10 +224,11 @@ fn close_finger(pose: &mut BipPose, wheel: &Wheel, side: usize, base: usize, lim
 /// right hand's trip to the shifter, and the body's give.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Motion {
-    /// The times each hand (left, right) has let go and caught up, `REGRIP_RAD` of wheel each.
-    regrips: [i32; 2],
-    /// Where its last re-grip started from, and how far it is (1: on the rim).
-    from: [i32; 2],
+    /// How much of the wheel's turn each hand (left, right) has let past it (rad).
+    slip: [f32; 2],
+    /// Where its last change of hold started from, about where it is now (rad), and how far it
+    /// is through it (1: on the rim).
+    jump: [f32; 2],
     moved: [f32; 2],
     /// Seconds into a shift; none while the hand stays on the wheel.
     shift: Option<f32>,
@@ -237,6 +240,8 @@ pub struct Motion {
     /// far that is behind the wheel: a wheel spun faster than hands move slides through them.
     followed: f32,
     lag: f32,
+    /// The turn at the last step, to tell a wheel going out from one swinging back.
+    last: f32,
     /// Smoothed: side and forward acceleration (m/s^2) and the road wheel angle (rad).
     lateral: f32,
     braking: f32,
@@ -244,15 +249,17 @@ pub struct Motion {
 }
 
 /// A hand's own range of the rim about its rest place, counter-clockwise as the driver sees it
-/// (left, right): it follows the wheel to 45 degrees each way, then lets go and takes hold again
-/// nearer home (push and pull), so the elbows stay low and arms never cross.
-const HOLDS_DEG: [(f32, f32); 2] = [(-48.0, 48.0); 2];
-/// How far back round the rim a re-grip takes a hand.
-const REGRIP_RAD: f32 = 70.0 * std::f32::consts::PI / 180.0;
+/// (left, right). Down it goes with the wheel through any ordinary bend, to 100 degrees; up it
+/// goes only 25, past which the rim slides through it, for a hand carried higher brings its arm
+/// across the dials. The hand going down is the one that lets go and takes hold again, higher.
+/// (No reference film shows these angles: judged, not measured.)
+const HOLDS_DEG: [(f32, f32); 2] = [(-25.0, 100.0), (-100.0, 25.0)];
+/// How far back round the rim a change of hold takes a hand.
+const REGRIP_RAD: f32 = 125.0 * std::f32::consts::PI / 180.0;
 /// How fast hands move round the rim (rad/s).
 const HANDS_RAD_PER_S: f32 = 7.0;
 /// One re-grip, and one trip to the shifter and back (s).
-const REGRIP_S: f32 = 0.26;
+const REGRIP_S: f32 = 0.4;
 const SHIFT_S: f32 = 1.1;
 /// A car's wheelbase for the side pull the body gives to (m).
 const WHEELBASE_M: f32 = 2.8;
@@ -303,24 +310,39 @@ impl Motion {
         self.regrip(self.followed, dt);
     }
 
-    /// The hands' re-grips with the wheel turned `turned` (rad, counter-clockwise from the seat),
-    /// `dt` seconds on.
+    /// The hands' holds with the wheel turned `turned` (rad, counter-clockwise from the seat),
+    /// `dt` seconds on. A hand keeps its place and turns with the wheel; past its range it lets go
+    /// and takes hold again, one hand at a time (the other lets the rim slide meanwhile). While the
+    /// wheel swings back neither lets go: the rim slides through the palms, home at centre.
     fn regrip(&mut self, turned: f32, dt: f32) {
         for m in &mut self.moved {
             *m = (*m + dt / REGRIP_S).min(1.0);
         }
+        let back = turned.abs() < self.last.abs() - 1e-5 || turned * self.last < 0.0;
+        if back {
+            let share = (turned / self.last).clamp(0.0, 1.0);
+            self.slip = self.slip.map(|s| s * share);
+        }
+        self.last = turned;
         for side in 0..2 {
-            // one hand in the air at a time, and none while the other is at the shifter
-            if self.moved[0] < 1.0 || self.moved[1] < 1.0 || self.shift.is_some() && side == 0 {
+            if side == 0 && self.shift.is_some() {
                 continue;
             }
-            let held = (turned - REGRIP_RAD * self.regrips[side] as f32).to_degrees();
-            let (lo, hi) = HOLDS_DEG[side];
-            let step = if held > hi + 0.5 { 1 } else if held < lo - 0.5 { -1 } else { 0 };
-            if step != 0 {
-                self.from[side] = self.regrips[side];
-                self.regrips[side] += step;
+            let held = turned - self.slip[side];
+            let (lo, hi) = (HOLDS_DEG[side].0.to_radians(), HOLDS_DEG[side].1.to_radians());
+            let kept = held.clamp(lo, hi);
+            if (held - kept).abs() < 0.01 {
+                continue;
+            }
+            // the left hand's way down is counter-clockwise, the right's clockwise
+            let down = if side == 0 { held > hi } else { held < lo };
+            if down && !back && self.moved[0] >= 1.0 && self.moved[1] >= 1.0 {
+                let step = REGRIP_RAD.copysign(held - kept);
+                self.slip[side] += step;
+                self.jump[side] = kept - (turned - self.slip[side]).clamp(lo, hi);
                 self.moved[side] = 0.0;
+            } else {
+                self.slip[side] = turned - kept;
             }
         }
     }
@@ -329,9 +351,9 @@ impl Motion {
     /// and how far off the rim it is (0 on it, 1 at the top of a re-grip).
     fn hand(&self, side: usize, turn: f32) -> (f32, f32) {
         let m = self.moved[side];
-        let half = self.from[side] as f32 + (self.regrips[side] - self.from[side]) as f32 * smooth(m);
         let (lo, hi) = HOLDS_DEG[side];
-        let held = (self.lag - turn - REGRIP_RAD * half).clamp(lo.to_radians(), hi.to_radians());
+        let kept = (self.lag - turn - self.slip[side]).clamp(lo.to_radians(), hi.to_radians());
+        let held = kept + self.jump[side] * (1.0 - smooth(m));
         (-held, 4.0 * m * (1.0 - m))
     }
 
@@ -396,12 +418,21 @@ pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f
         (turn + 0.05 * motion.regrasp(side), lift)
     });
     let frames = [0, 1].map(|side| place(side, turns[side].0));
-    // the driver draws up to the wheel: shoulders where an arm bent at the elbow reaches it, so
-    // the elbows hang low and the upper arms stay out of the view
-    let shoulders = (pose.pos[pp::J_L_UARM].z + pose.pos[pp::J_R_UARM].z) * 0.5;
-    let drawn_up = (wheel.hub.z - SHOULDERS_BEHIND_M - shoulders).max(0.0);
+    // the driver sits against the seat back at its own angle, head upright; where the arms would
+    // be too straight the seat comes forward, not the chest
+    let (hips, neck) = (pose.pos[pp::J_PELVIS], pose.pos[pp::J_NECK]);
+    let back = (hips.z - neck.z).atan2(neck.y - hips.y) - SEAT_BACK_RAD;
+    pose.rotate_subtree(pp::J_SPINE, Quat::from_rotation_x(back));
+    pose.rotate_subtree(pp::J_NECK, Quat::from_rotation_x(-back));
+    let slide = arms.iter().zip(&frames).map(|(arm, f)| {
+        let shoulder = pose.pos[arm.0];
+        let reach = (pose.pos[arm.0].distance(pose.pos[arm.1]) + pose.pos[arm.1].distance(pose.pos[arm.2])) * ARM_EASE;
+        let off = f.2 - shoulder;
+        // how far the shoulder must come forward for the wrist to be in that reach
+        off.z - (reach * reach - off.x * off.x - off.y * off.y).max(0.0).sqrt()
+    }).fold(0.0_f32, f32::max).min(SEAT_TRAVEL_M);
     for p in &mut pose.pos {
-        p.z += drawn_up;
+        p.z += slide;
     }
     // lean the back to the wheel only as far as the farther hand needs
     let short = |pose: &BipPose| arms.iter().zip(&frames).any(|(arm, f)| {
@@ -409,7 +440,8 @@ pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f
         pose.pos[arm.0].distance(f.2) > reach * REACH_SHARE
     });
     // as a driver does: the seat drawn up first, then the back off the backrest, then the seat again
-    for (slide, lean, steps) in [(0.01, 0.0, 12), (0.0, 0.025, 16), (0.01, 0.0, 14)] {
+    // (never far off the backrest: a chest over the wheel fills the view)
+    for (slide, lean, steps) in [(0.01, 0.0, 12), (0.0, 0.025, 5), (0.01, 0.0, 6)] {
         for _ in 0..steps {
             if !short(pose) {
                 break;
@@ -627,31 +659,30 @@ mod tests {
         }).collect()
     }
 
-    /// Steering to lock and back: each hand stays within its own range of the rim, never both in
-    /// the air, and both are home with the wheel straight.
+    /// Through bends both hands stay on; steering to lock the lower one changes hold, one at a
+    /// time and never while the wheel swings back, and both are home with it straight.
     #[test]
     fn past_a_quarter_turn_the_hands_take_the_wheel_over_one_another_and_come_home() {
         let mut m = Motion { moved: [1.0; 2], ..Motion::default() };
         let mut most = 0.0_f32;
-        let lock = LONG_LOCK_RAD;
-        for to in [1.0_f32, 0.0, -1.0, 0.0] {
-            let from = match to as i32 { 0 => most.signum(), _ => 0.0 };
-            for k in 0..=240 {
-                let turned = lock * (from + (to - from) * (k as f32 / 180.0).min(1.0));
+        for to in [1.6_f32 / LONG_LOCK_RAD, 0.0, 1.0, 0.0, -1.0, 0.0] {
+            let from = if to == 0.0 { most } else { 0.0 };
+            let mut changed = false;
+            for k in 0..=360 {
+                let turned = LONG_LOCK_RAD * (from + (to - from) * (k as f32 / 240.0).min(1.0));
                 m.regrip(turned, 1.0 / 120.0);
-                assert!(m.moved[0] >= 1.0 || m.moved[1] >= 1.0, "both in the air at {turned}");
+                assert!(m.moved[0] >= 1.0 || m.moved[1] >= 1.0, "both off the rim at {turned}");
+                changed |= m.moved != [1.0; 2];
                 for side in 0..2 {
-                    let (held, _) = m.hand(side, -turned);
+                    let (held, lift) = m.hand(side, -turned);
                     let (lo, hi) = HOLDS_DEG[side];
-                    assert!((-held).to_degrees() >= lo - 0.1 && (-held).to_degrees() <= hi + 0.1, "hand {side} at {held} with the wheel at {turned}");
+                    assert!(lift > 0.0 || ((-held).to_degrees() >= lo - 1.0 && (-held).to_degrees() <= hi + 1.0), "hand {side} at {held}, wheel {turned}");
                 }
             }
             most = to;
-            if to != 0.0 {
-                assert!(m.regrips != [0, 0], "no re-grip on the way to {to}");
-                assert!(m.moved == [1.0; 2], "a hand left in the air at lock");
-            } else {
-                assert_eq!(m.regrips, [0, 0], "home again");
+            assert_eq!(changed, to.abs() == 1.0, "a change of hold on the way to {to}: only toward a lock");
+            if to == 0.0 {
+                assert!(m.slip.iter().all(|s| s.abs() < 1e-3), "not home: {:?}", m.slip);
             }
         }
     }

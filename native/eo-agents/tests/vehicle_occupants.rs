@@ -65,7 +65,7 @@ fn the_same_resident_walks_reaches_and_sits_in_the_authored_seat() {
     let hips = rig::joint_at(&lib, driver, joint("Bip01 Pelvis")).unwrap();
     let head = rig::joint_at(&lib, driver, joint("Bip01 Head")).unwrap();
     let hand = rig::joint_at(&lib, driver, joint("Bip01 R Hand")).unwrap();
-    assert!(hips.distance(seat + Vec3::Y * 0.11 * driver.scale) < 0.01, "{hips:?} {seat:?}");
+    assert!(hips.distance(seat + Vec3::Y * eo_agents::occupants::CAR_HIP_M * driver.scale) < 0.01, "{hips:?} {seat:?}");
     assert!(head.y > hips.y + 0.45 && hand.z > hips.z + 0.28, "{head:?} {hand:?}");
     frame.regions[0].vehicle_rich[0].seated_driver_citizen_id = ID_NONE;
     out.clear();
@@ -228,7 +228,7 @@ fn every_body_type_seats_a_driver_and_a_parked_one_when_asked() {
 
 #[test]
 fn the_exterior_pull_meets_the_handle_before_the_inside_foot_crosses_the_sill() {
-    use eo_agents::occupants::{HANDLE_SETBACK, HANDLE_STANDOFF, door_fraction, settling, sill_offset};
+    use eo_agents::occupants::{HANDLE_SETBACK, HANDLE_STANDOFF, door_fraction};
     let Some(lib) = library() else { return };
     let mut worst_gap = 0.0_f32;
     for name in ["sedan", "compactHatch", "deliveryVan"] {
@@ -241,9 +241,9 @@ fn the_exterior_pull_meets_the_handle_before_the_inside_foot_crosses_the_sill() 
         let hinge = Vec3::from_slice(&m.driver_door[..3]);
         let axis = Vec3::from(lib.meshes[m.meshes[0] as usize].pad.map(f32::from_bits));
         let pose = |phase| {
-            let sit = settling(phase);
-            let mut person = GpuAgent { model: lib.meta.player_model, pos: (station.lerp(seat, sit) + sill_offset(sit)).to_array(),
-                rot: glam::Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2 * (1.0 - sit)).to_array(), scale: 1.0, ..Default::default() };
+            let (at, yaw) = eo_agents::occupants::entry_path(station, seat, 1.0, 1.0, phase);
+            let mut person = GpuAgent { model: lib.meta.player_model, pos: at.to_array(),
+                rot: glam::Quat::from_rotation_y(yaw).to_array(), scale: 1.0, ..Default::default() };
             assert!(Posture::car_entry(phase, seat.y).apply(&lib, &mut person));
             person
         };
@@ -256,7 +256,14 @@ fn the_exterior_pull_meets_the_handle_before_the_inside_foot_crosses_the_sill() 
             assert!(gap < 0.06, "{name}, phase {phase:.2}: palm is {gap:.3} m from its latch");
             worst_gap = worst_gap.max(gap);
         }
-        let crossing = pose(0.41);
+        // the legs come in last: the leading one is over the sill, the other still outside
+        for phase in [0.30, 0.45, 0.58, 0.66, 0.74, 0.86] {
+            let person = pose(phase);
+            let at = |n| rig::joint_at(&lib, &person, joint(n)).unwrap();
+            eprintln!("FEET {name} {phase:.2}: root {:?} hips {:?} R toe {:?} knee {:?} L toe {:?} knee {:?}", Vec3::from(person.pos),
+                at("Bip01 Pelvis"), at("Bip01 R Toe0"), at("Bip01 R Calf"), at("Bip01 L Toe0"), at("Bip01 L Calf"));
+        }
+        let crossing = pose(0.66);
         let lead = rig::joint_at(&lib, &crossing, joint("Bip01 R Toe0")).unwrap();
         let support = rig::joint_at(&lib, &crossing, joint("Bip01 L Toe0")).unwrap();
         assert!(lead.y > support.y + 0.09 && lead.x < support.x - 0.12, "{name}: feet at {lead:?}, {support:?}");

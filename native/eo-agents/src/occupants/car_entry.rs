@@ -21,8 +21,8 @@ pub(super) fn pose(sk: &BipSkeleton, standing: &Pose, seated: &Pose, high: bool,
     };
     let station = (handle + Vec3::new(super::HANDLE_STANDOFF, 0.0, -super::HANDLE_SETBACK)).with_y(0.0);
     let sit = settling(t);
-    let facing = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2 * (1.0 - sit));
-    let root = station.lerp(seat, sit) + sill_offset(sit);
+    let (root, yaw) = super::entry_path(station, seat, 1.0, 1.0, t);
+    let facing = Quat::from_rotation_y(yaw);
     let local = |world: Vec3| facing.inverse() * (world - root);
     let mut pose = pose_edit::blend(sk, standing, seated, sit);
 
@@ -35,16 +35,20 @@ pub(super) fn pose(sk: &BipSkeleton, standing: &Pose, seated: &Pose, high: bool,
     let lean = Quat::from_rotation_z(-0.17 * close) * Quat::from_rotation_x(0.50 * duck + 0.46 * latch_load);
     pose_edit::rotate(sk, &mut pose.0, &mut pose.1, spine, hip, lean);
 
-    // The right leg goes through first. The left shoe supports the driver on
-    // the pavement until the hips have started to take weight on the cushion.
-    let start_facing = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
-    for (side, sign, step) in [(Side::Right, -1.0, smooth(0.21, 0.61, t)),
-                               (Side::Left, 1.0, smooth(0.52, 0.82, t))] {
-        let outside = station + start_facing * pose_edit::sole(sk, standing, side);
+    // The legs come in last, the one toward the nose first, once the hips are on the cushion.
+    // outside, the shoes go round under the body as it turns, then stay where they stood in the
+    // doorway while the hips go in
+    let (stood, stood_yaw) = super::entry_path(station, seat, 1.0, 1.0, t.min(0.40));
+    let start_facing = Quat::from_rotation_y(stood_yaw);
+    for (side, sign, step) in [(Side::Right, -1.0, smooth(0.52, 0.68, t)),
+                               (Side::Left, 1.0, smooth(0.70, 0.86, t))] {
+        let turning = smooth(if sign < 0.0 { 0.16 } else { 0.28 }, if sign < 0.0 { 0.28 } else { 0.40 }, t);
+        let outside = stood.with_y(station.y) + start_facing * pose_edit::sole(sk, standing, side)
+            + Vec3::Y * (0.24 * turning * (1.0 - turning));
         let inside = seat + pose_edit::sole(sk, seated, side);
         let lift = if high { 0.30 } else { 0.22 };
         let shoe = outside.lerp(inside, step) + Vec3::Y * (4.0 * step * (1.0 - step) * lift);
-        let weight = smooth(0.16, 0.25, t) * (1.0 - smooth(0.79, 0.86, t));
+        let weight = smooth(0.16, 0.25, t) * (1.0 - smooth(0.84, 0.90, t));
         if weight > 0.0 {
             let target = pose_edit::sole(sk, &pose, side).lerp(local(shoe), weight);
             pose_edit::plant_shoe(sk, &mut pose, side, target, sign);

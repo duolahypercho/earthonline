@@ -6429,7 +6429,8 @@ mod window {
                         && input.vehicle_toggle
                         && self.player.mode == Mode::OnFoot
                         && self.player.nearby_bicycle(&self.cw).is_none()
-                        // (the nearest door in front is the one `F` means)
+                        // (the nearest door in front is the one `F` means, and what the prompt says goes first)
+                        && eo_agents::occupants::openings::live().prompt.is_none()
                         && g.agents.door_beats_own(&self.player, &self.cw)
                         && self.player.aboard_boat(&self.cw).is_none()
                         && self.player.nearby_boat(&self.cw).is_none()

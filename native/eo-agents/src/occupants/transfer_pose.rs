@@ -15,6 +15,8 @@ pub struct Grip {
     /// 0 the pose's own hand, 1 on the point.
     pub weight: f32,
     pub palm_up: bool,
+    /// 0..1 of the lean-out before the reach ([`lean_out`]): a seated pull on an open door.
+    pub lean: f32,
 }
 
 /// What differs from the baked pose.
@@ -28,11 +30,13 @@ pub struct Live {
     pub grip: Option<Grip>,
     /// The hips let down with the feet where they were (bent knees), in the pose's metres.
     pub crouch: f32,
+    /// The hips and trunk turned over planted feet, rad about up: in back first by the pillar.
+    pub turn: f32,
 }
 
 impl Live {
     pub fn is_plain(&self) -> bool {
-        !self.mirrored && self.slide.is_none() && self.grip.is_none() && self.crouch <= 0.0
+        !self.mirrored && self.slide.is_none() && self.grip.is_none() && self.crouch <= 0.0 && self.turn == 0.0
     }
 }
 
@@ -111,6 +115,44 @@ pub fn miss(pose: &BipPose, right: bool, target: Vec3, palm_up: bool) -> f32 {
     crate::wheel_grip::reach(&mut trial, right, target, fingers, if palm_up { Vec3::Y } else { Vec3::NEG_Y })
 }
 
+/// Turns everything but the feet by `by` about the upright through the hips, the legs re-solved.
+pub fn turn(pose: &mut BipPose, by: f32) {
+    let feet = [pose.pos[pp::J_L_FOOT], pose.pos[pp::J_R_FOOT]];
+    let about = pose.pos[pp::J_PELVIS];
+    pose.rotate_subtree(pp::J_PELVIS, Quat::from_rotation_y(by));
+    debug_assert!(pose.pos[pp::J_PELVIS].abs_diff_eq(about, 1e-4));
+    for ((thigh, calf, foot, side), at) in [(pp::J_L_THIGH, pp::J_L_CALF, pp::J_L_FOOT, 1.0), (pp::J_R_THIGH, pp::J_R_CALF, pp::J_R_FOOT, -1.0)].into_iter().zip(feet) {
+        let knee = Quat::from_rotation_y(by) * Vec3::new(0.15 * side, 0.1, 1.0);
+        pp::solve_two_bone_ik(pose, thigh, calf, foot, at, knee);
+    }
+}
+
+/// What a seated body gives toward a point beyond the arm, on top of the reach's own bend: the
+/// hips slide to the seat's edge, the chest turns toward it and the trunk leans that way.
+const SLIDE_OUT_M: f32 = 0.21;
+const TWIST_RAD: f32 = 0.8;
+const LEAN_RAD: f32 = 0.62;
+
+pub fn lean_out(pose: &mut BipPose, target: Vec3, amount: f32) {
+    let amount = amount.clamp(0.0, 1.0);
+    let toward = (target - pose.pos[pp::J_SPINE]) * Vec3::new(1.0, 0.0, 1.0);
+    let Some(way) = toward.try_normalize() else { return };
+    let feet = [pose.pos[pp::J_L_FOOT], pose.pos[pp::J_R_FOOT]];
+    let out = way * (SLIDE_OUT_M * amount).min(toward.length());
+    for p in &mut pose.pos {
+        *p += out;
+    }
+    for ((thigh, calf, foot, side), at) in [(pp::J_L_THIGH, pp::J_L_CALF, pp::J_L_FOOT, 1.0), (pp::J_R_THIGH, pp::J_R_CALF, pp::J_R_FOOT, -1.0)].into_iter().zip(feet) {
+        pp::solve_two_bone_ik(pose, thigh, calf, foot, at, Vec3::new(0.15 * side, 0.1, 1.0));
+    }
+    // which way the chest faces, from the shoulders
+    let across = (pose.pos[pp::J_L_UARM] - pose.pos[pp::J_R_UARM]) * Vec3::new(1.0, 0.0, 1.0);
+    let faces = across.cross(Vec3::Y).normalize_or(Vec3::Z);
+    let turn = faces.cross(way).y.atan2(faces.dot(way)).clamp(-TWIST_RAD, TWIST_RAD);
+    pose.rotate_subtree(pp::J_SPINE, Quat::from_rotation_y(turn * amount));
+    pose.rotate_subtree(pp::J_SPINE, Quat::from_axis_angle(Vec3::Y.cross(way).normalize_or(Vec3::X), LEAN_RAD * amount));
+}
+
 /// Puts the hand of `grip` on its point (model space `target`). The hand lets go, smoothly, of
 /// what is beyond the arm and the lean. The share held and the wrist's miss in metres.
 pub fn take(pose: &mut BipPose, right: bool, target: Vec3, weight: f32, palm_up: bool) -> (f32, f32) {
@@ -148,6 +190,9 @@ pub fn pose(lib: &Library, person: &mut GpuAgent, rows: &mut Vec<[f32; 4]>, live
     if live.mirrored {
         out = mirror(&out);
     }
+    if live.turn != 0.0 {
+        turn(&mut out, live.turn);
+    }
     if live.crouch > 0.0 {
         crouch(&mut out, live.crouch);
     }
@@ -156,6 +201,9 @@ pub fn pose(lib: &Library, person: &mut GpuAgent, rows: &mut Vec<[f32; 4]>, live
     }
     if let Some(grip) = live.grip {
         let target = Quat::from_array(person.rot).inverse() * grip.at / person.scale.max(0.01);
+        if grip.lean > 0.0 {
+            lean_out(&mut out, target, grip.lean);
+        }
         take(&mut out, grip.right, target, grip.weight, grip.palm_up);
     }
     rows.clear();

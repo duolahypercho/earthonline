@@ -848,7 +848,7 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update(b"commuter-v2");
         h.update(crate::bicycle::PROVENANCE.as_bytes());
     }
-    if opts.vehicle_poses { h.update(b"vehicle-entry-poses-v18"); }
+    if opts.vehicle_poses { h.update(b"vehicle-entry-poses-v20"); }
     if opts.cabin_windows { h.update(b"cabin-glazing-v1"); }
     // (`--car-detail`) the far bodies; nothing added without them, so that key is as before.
     if opts.far_body {

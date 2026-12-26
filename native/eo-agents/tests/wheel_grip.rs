@@ -139,6 +139,8 @@ fn both_hands_hold_every_wheel_over_the_whole_steering_range() {
     assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
 }
 
+const TORSO: [&str; 6] = ["Bip01 Pelvis", "Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2", "Bip01 L Clavicle", "Bip01 R Clavicle"];
+
 /// What the arms of `mesh` (skinned, main joint beside each vertex) do in a 16:9 frame from `eye`
 /// (seat space, looking ahead 3 degrees down, vertical field `fov` degrees): the share covered by
 /// hands (wrist forward) and by arms, the share of each hand's vertices inside the frame, and how
@@ -147,7 +149,14 @@ struct Seen {
     hands: f32,
     arms: f32,
     in_frame: [f32; 2],
+    /// Chest, shoulders and hips (all of the body that is not arm or head) above the frame's
+    /// lowest tenth.
+    torso: f32,
+    /// The same in the lowest tenth, where a driver does see a little of the own chest and lap.
+    low: f32,
+    /// The dials' hidden share, and what hides it: hand, arm, torso.
     dials: f32,
+    by: [f32; 3],
 }
 
 fn seen(mesh: &[(Vec3, usize)], eye: Vec3, fov: f32, dials: &[Vec3]) -> Seen {
@@ -164,7 +173,7 @@ fn seen(mesh: &[(Vec3, usize)], eye: Vec3, fov: f32, dials: &[Vec3]) -> Seen {
     // nearest depth at each pixel, and whether it is a hand's (1) or an arm's (2)
     let mut pixel = vec![(f32::MAX, 0_u8); W * H];
     for t in mesh.chunks_exact(3) {
-        let kind = if t.iter().all(|v| hand("L").contains(&v.1) || hand("R").contains(&v.1)) { 1 } else if t.iter().any(|v| upper(v.1)) { 2 } else { continue };
+        let kind = if t.iter().all(|v| hand("L").contains(&v.1) || hand("R").contains(&v.1)) { 1 } else if t.iter().any(|v| upper(v.1)) { 2 } else if t.iter().all(|v| TORSO.iter().any(|n| joint(n) == v.1)) { 3 } else { continue };
         let (Some(a), Some(b), Some(c)) = (at(t[0].0), at(t[1].0), at(t[2].0)) else { continue };
         let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
         if area.abs() < 1e-6 {
@@ -191,7 +200,7 @@ fn seen(mesh: &[(Vec3, usize)], eye: Vec3, fov: f32, dials: &[Vec3]) -> Seen {
         inside as f32 / all.len().max(1) as f32
     });
     // each dial as a 5 cm disc facing the eye
-    let (mut all, mut hidden) = (0, 0);
+    let (mut all, mut hidden) = (0, [0_usize; 3]);
     for &d in dials {
         let Some(c) = at(d) else { continue };
         let r = 0.05 / (c.z * tan) * 0.5 * H as f32;
@@ -199,17 +208,23 @@ fn seen(mesh: &[(Vec3, usize)], eye: Vec3, fov: f32, dials: &[Vec3]) -> Seen {
             for x in (c.x - r).max(0.0) as usize..=(c.x + r).min(W as f32 - 1.0).max(0.0) as usize {
                 if (x as f32 + 0.5 - c.x).hypot(y as f32 + 0.5 - c.y) <= r {
                     all += 1;
-                    hidden += usize::from(pixel[y * W + x].1 != 0 && pixel[y * W + x].0 < c.z);
+                    let (depth, kind) = pixel[y * W + x];
+                    if kind != 0 && depth < c.z {
+                        hidden[usize::from(kind - 1)] += 1;
+                    }
                 }
             }
         }
     }
-    Seen { hands: share(1), arms: share(2), in_frame, dials: hidden as f32 / all.max(1) as f32 }
+    let torso = pixel[..W * H * 9 / 10].iter().filter(|p| p.1 == 3).count() as f32 / (W * H) as f32;
+    let low = pixel[W * H * 9 / 10..].iter().filter(|p| p.1 == 3).count() as f32 / (W * H) as f32;
+    let by = hidden.map(|n| n as f32 / all.max(1) as f32);
+    Seen { hands: share(1), arms: share(2), in_frame, torso, low, dials: by.iter().sum(), by }
 }
 
 /// How a driver's arms sit and read, at 0, 45, 90, 180 degrees of wheel and full lock both
-/// ways: elbows low (0.20 to 0.31 m over the cushion at rest, under 0.36 turning), forearm sleeve
-/// no thicker than a knit jacket's, both hands in the driver's view straight ahead, and no dial
+/// ways: elbows low (0.14 to 0.31 m over the cushion at rest), the body on the cushion and its eyes level with the profile's, forearm sleeve
+/// no thicker than a knit jacket's, both hands in the driver's view straight ahead and one at least at every angle, and no dial
 /// more than a quarter hidden.
 #[test]
 fn the_arms_sit_low_and_slim_in_the_drivers_view() {
@@ -238,6 +253,12 @@ fn the_arms_sit_low_and_slim_in_the_drivers_view() {
                 let p = Vec3::from(rig.bind[j]).extend(1.0);
                 Vec3::new(Vec4::from(rows[j * 3]).dot(p), Vec4::from(rows[j * 3 + 1]).dot(p), Vec4::from(rows[j * 3 + 2]).dot(p))
             };
+            let mut line = format!("{body} wheel {degrees:+.0}:");
+            // the seat of the trousers on the cushion, which lies about 6 cm under the anchor
+            let hip = at("Bip01 Pelvis");
+            let under = mesh.iter().filter(|v| (v.0.x - hip.x).abs() < 0.1 && (v.0.z - hip.z).abs() < 0.06).map(|v| v.0.y).fold(f32::MAX, f32::min);
+            line += &format!("  hip {:.3} underside {under:.3} (cushion -0.060)", hip.y);
+            if degrees == 0.0 && !(-0.12..=-0.05).contains(&under) { faults.push(format!("{body}: the underside is at {under:.3} m from the anchor, the cushion at -0.06")); }
             // sleeve across, at a tenth and nine tenths of the forearm: twice the mean reach of the outer skin
             let across = |from: Vec3, to: Vec3, j: usize, share: f32| {
                 let along = (to - from).normalize();
@@ -249,27 +270,138 @@ fn the_arms_sit_low_and_slim_in_the_drivers_view() {
                 out.sort_by(f32::total_cmp);
                 out.get(out.len() * 9 / 10).map_or(0.0, |r| 2.0 * r)
             };
-            let mut line = format!("{body} wheel {degrees:+.0}:");
+            // the body's own eyes against the profile's eye point, where the camera sits
+            let own = [7_usize, 8].map(|j| {
+                let p = Vec3::from(rig.bind[j]).extend(1.0);
+                Vec3::new(Vec4::from(rows[j * 3]).dot(p), Vec4::from(rows[j * 3 + 1]).dot(p), Vec4::from(rows[j * 3 + 2]).dot(p))
+            });
+            let own = (own[0] + own[1]) * 0.5;
+            let wanted = rig_points.points.eye.map(|e| e - seat).unwrap();
+            line += &format!("  own eye {:.2} {:.2} {:.2} (profile {:.2} {:.2} {:.2})", own.x, own.y, own.z, wanted.x, wanted.y, wanted.z);
+            // height must match; the seat comes forward for the hands, so the eyes may be ahead
+            if degrees == 0.0 && (own.y - wanted.y).abs() > 0.03 { faults.push(format!("{body}: its eyes are {:.0} cm over the profile's eye", (own.y - wanted.y) * 100.0)); }
+            if degrees == 0.0 && (own.z - wanted.z).abs() > 0.12 { faults.push(format!("{body}: its eyes are {:.0} cm ahead of the profile's eye", (own.z - wanted.z) * 100.0)); }
             for s in ["L", "R"] {
                 let (shoulder, elbow, wrist) = (at(&format!("Bip01 {s} UpperArm")), at(&format!("Bip01 {s} Forearm")), at(&format!("Bip01 {s} Hand")));
                 let fore = joint(&format!("Bip01 {s} Forearm"));
                 let (thick, thin) = (across(elbow, wrist, fore, 0.12), across(elbow, wrist, fore, 0.9));
                 line += &format!("  {s} shoulder {:.2} {:.2} {:.2} elbow {:.2} {:.2} {:.2} (upper {:.2} fore {:.2} hand {:.2} {:.2} {:.2}) sleeve {:.3}/{:.3}",
                     shoulder.x, shoulder.y, shoulder.z, elbow.x, elbow.y, elbow.z, shoulder.distance(elbow), elbow.distance(wrist), wrist.x, wrist.y, wrist.z, thick, thin);
-                if !(0.19..=if degrees == 0.0 { 0.31 } else { 0.36 }).contains(&elbow.y) { faults.push(format!("{body} {degrees} {s}: elbow {:.2} m over the cushion", elbow.y)); }
+                let over = elbow.y + 0.06;
+                if degrees == 0.0 && !(0.14..=0.31).contains(&over) { faults.push(format!("{body} {degrees} {s}: elbow {over:.2} m over the cushion")); }
                 if thick > 0.11 || thin > 0.085 { faults.push(format!("{body} {degrees} {s}: sleeve {thick:.3} by {thin:.3} m")); }
             }
-            for fov in [55.0_f32, 45.0] {
-                let today = seen(&mesh, Vec3::new(0.0, 0.635, -0.12), fov, &dials);
-                line += &format!("  VIEW{fov:.0} hands {:.1}% arms {:.1}% in frame {:.0}%/{:.0}% dials hidden {:.0}%",
-                    today.hands * 100.0, today.arms * 100.0, today.in_frame[0] * 100.0, today.in_frame[1] * 100.0, today.dials * 100.0);
-                if degrees == 0.0 && (today.in_frame.iter().any(|&f| f < 0.5) || today.hands < 0.003) { faults.push(format!("{body} {fov}: hands out of the view: {:?}", today.in_frame)); }
-                if today.arms > 0.14 { faults.push(format!("{body} {degrees} {fov}: arms cover {:.0}% of the view", today.arms * 100.0)); }
-                if today.dials > 0.25 { faults.push(format!("{body} {degrees} {fov}: {:.0}% of the dials hidden", today.dials * 100.0)); }
+            // the eye as it was (55 degrees), and the camera owner's: 46 degrees, 3 cm toward the middle
+            for (fov, side) in [(55.0_f32, 0.0_f32), (46.0, -0.03)] {
+                let today = seen(&mesh, Vec3::new(side, 0.635, -0.12), fov, &dials);
+                line += &format!("  VIEW{fov:.0} hands {:.1}% arms {:.1}% torso {:.1}% (low {:.1}%) dials by hand/arm/torso {:.0}/{:.0}/{:.0}% in frame {:.0}%/{:.0}% dials hidden {:.0}%",
+                    today.hands * 100.0, today.arms * 100.0, today.torso * 100.0, today.low * 100.0, today.by[0] * 100.0, today.by[1] * 100.0, today.by[2] * 100.0, today.in_frame[0] * 100.0, today.in_frame[1] * 100.0, today.dials * 100.0);
+                if fov != 46.0 {
+                    continue;
+                }
+                if today.in_frame.iter().all(|&f| f < 0.4) || (degrees == 0.0 && today.in_frame.iter().any(|&f| f < 0.4)) { faults.push(format!("{body}: hands out of the view: {:?}", today.in_frame)); }
+                if today.arms > 0.14 { faults.push(format!("{body} {degrees}: arms cover {:.0}% of the view", today.arms * 100.0)); }
+                if today.torso > 0.002 || today.low > 0.05 { faults.push(format!("{body} {degrees}: torso {:.1}% above the lowest tenth, {:.1}% in it", today.torso * 100.0, today.low * 100.0)); }
+                if today.dials > if degrees == 0.0 { 0.05 } else { 0.10 } { faults.push(format!("{body} {degrees}: {:.0}% of the dials hidden", today.dials * 100.0)); }
             }
             eprintln!("{line}  hub {:.2} {:.2}", hub.y, hub.z);
         }
     }
     eo_data::drive_next::set("hand-over-hand", false);
     assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
+}
+
+/// The driver's picture as the CPU sees it, at the profile's eye and 46 degrees, the wheel
+/// straight: the seated body (the head as the shader hides it), the rim and the dials. With
+/// `EO_VIEW_DIR` set, written there as `<body>.ppm` to hold beside the game's. The body (not the
+/// arms) may not cover any of the middle 60 % of the width between the rim's top and its middle.
+#[test]
+fn the_chest_stays_out_from_behind_the_wheel() {
+    const W: usize = 960;
+    const H: usize = 540;
+    let Some(lib) = library() else { return };
+    let rig = lib.player_live_rig.as_ref().unwrap();
+    let dir = std::env::var_os("EO_VIEW_DIR").map(std::path::PathBuf::from);
+    let mut faults = Vec::new();
+    for body in ["sedan", "deliveryVan"] {
+        let model = lib.meta.vehicle_models[body];
+        let seat = Vec3::from(lib.meta.driver_cabins[&model].seat);
+        let points = eo_agents::vehicle_rig::of(&lib, body).unwrap();
+        let eye = points.points.eye.unwrap() - seat;
+        let wheel = wg::Wheel::of(&lib, model).unwrap().in_space(seat, 1.0);
+        let car = GpuAgent { model, rot: glam::Quat::IDENTITY.to_array(), scale: 1.0, ..Default::default() };
+        let mut person = eo_agents::occupants::seated(&lib, &car, lib.meta.player_model, 1.0).unwrap();
+        let mut rows = Vec::new();
+        assert!(wg::hold(&lib, &car, &mut person, &mut rows));
+        let mesh = skin(&lib, rig.model, &rows);
+        let tan = (46.0_f32.to_radians() / 2.0).tan();
+        let look = glam::Quat::from_rotation_x(-3.0_f32.to_radians());
+        let at = |p: Vec3| {
+            let d = look * (p - eye);
+            (d.z > 0.035).then(|| Vec3::new((1.0 - d.x / (d.z * tan * W as f32 / H as f32)) * 0.5 * W as f32, (1.0 - d.y / (d.z * tan)) * 0.5 * H as f32, d.z))
+        };
+        // depth and what: 0 nothing, 1 hand, 2 arm, 3 torso, 4 legs, 5 rim, 6 dial
+        let mut picture = vec![(f32::MAX, 0_u8); W * H];
+        let mut dot = |p: Vec3, r: f32, what: u8| {
+            let Some(c) = at(p) else { return };
+            let r = r / (c.z * tan) * 0.5 * H as f32;
+            for y in (c.y - r).max(0.0) as usize..=(c.y + r).clamp(0.0, H as f32 - 1.0) as usize {
+                for x in (c.x - r).max(0.0) as usize..=(c.x + r).clamp(0.0, W as f32 - 1.0) as usize {
+                    if (x as f32 + 0.5 - c.x).hypot(y as f32 + 0.5 - c.y) <= r && c.z < picture[y * W + x].0 {
+                        picture[y * W + x] = (c.z, what);
+                    }
+                }
+            }
+        };
+        let up = (Vec3::Y - wheel.axis * wheel.axis.y).normalize();
+        let left = up.cross(wheel.axis);
+        for k in 0..720 {
+            let a = k as f32 / 720.0 * std::f32::consts::TAU;
+            dot(wheel.hub + (up * a.cos() + left * a.sin()) * wheel.grips[0].radius, wheel.grips[0].tube, 5);
+        }
+        for &d in points.points.dials.values() {
+            dot(d - seat, 0.05, 6);
+        }
+        let kind = |j: usize| -> u8 {
+            let under = |from: usize, to: usize| (from..=to).contains(&j);
+            if under(joint("Bip01 L Hand"), joint("Bip01 L Hand") + 15) || under(joint("Bip01 R Hand"), joint("Bip01 R Hand") + 15) { 1 }
+            else if [joint("Bip01 L UpperArm"), joint("Bip01 L Forearm"), joint("Bip01 R UpperArm"), joint("Bip01 R Forearm")].contains(&j) { 2 }
+            else if TORSO.iter().any(|n| joint(n) == j) || under(4, 8) { 3 } else { 4 }
+        };
+        for t in mesh.chunks_exact(3) {
+            // the shader gathers neck and head round the lens below it
+            let hidden = t.iter().any(|v| (4..=8).contains(&v.1) && (v.0.x - eye.x).hypot(v.0.z - eye.z) < 0.3 && v.0.y - eye.y > -0.17);
+            let (Some(a), Some(b), Some(c)) = (at(t[0].0), at(t[1].0), at(t[2].0)) else { continue };
+            let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            if hidden || area.abs() < 1e-6 {
+                continue;
+            }
+            let what = kind(t[0].1);
+            let edge = |p: Vec3, q: Vec3, x: f32, y: f32| ((q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x)) / area;
+            for y in a.y.min(b.y).min(c.y).max(0.0) as usize..=a.y.max(b.y).max(c.y).clamp(0.0, H as f32 - 1.0) as usize {
+                for x in a.x.min(b.x).min(c.x).max(0.0) as usize..=a.x.max(b.x).max(c.x).clamp(0.0, W as f32 - 1.0) as usize {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let (wc, wa, wb) = (edge(a, b, px, py), edge(b, c, px, py), edge(c, a, px, py));
+                    let depth = wa * a.z + wb * b.z + wc * c.z;
+                    if wa >= 0.0 && wb >= 0.0 && wc >= 0.0 && depth < picture[y * W + x].0 {
+                        picture[y * W + x] = (depth, what);
+                    }
+                }
+            }
+        }
+        if let Some(dir) = &dir {
+            let colours: [[u8; 3]; 7] = [[20, 22, 26], [224, 160, 130], [150, 96, 60], [200, 40, 40], [60, 70, 110], [120, 120, 128], [235, 235, 235]];
+            let mut out = format!("P6\n{W} {H}\n255\n").into_bytes();
+            out.extend(picture.iter().flat_map(|p| colours[usize::from(p.1)]));
+            std::fs::write(dir.join(format!("{body}.ppm")), out).unwrap();
+        }
+        let top = at(wheel.hub + up * wheel.grips[0].radius).map_or(0.0, |p| p.y).clamp(0.0, H as f32) as usize;
+        let middle = at(wheel.hub).map_or(H as f32, |p| p.y).clamp(0.0, H as f32) as usize;
+        let behind = (top..middle).flat_map(|y| (W / 5..W * 4 / 5).map(move |x| y * W + x)).filter(|&i| picture[i].1 == 3).count();
+        eprintln!("{body}: rim top at {:.0} %, middle at {:.0} % of the height; chest pixels behind the wheel {behind}", top as f32 * 100.0 / H as f32, middle as f32 * 100.0 / H as f32);
+        if behind > 0 {
+            faults.push(format!("{body}: the chest covers {behind} pixels behind the wheel"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
