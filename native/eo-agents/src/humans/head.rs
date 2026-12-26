@@ -1267,6 +1267,14 @@ fn fitted_eye(m: &mut Mesh, s: &Shape, f: &Face, side: f32, name: &str, orbit: &
                 });
             }
         }
+    } else if s.closeup {
+        // Keep the upper lid shadow in the same rows at distance. A single
+        // connected patch would average it into the lit lower sclera.
+        let rows = [16, 7, 3][detail];
+        let lower = (rows * 2) / 3;
+        let split = lower as f32 / rows as f32;
+        surface(m, n, lower, |u, v| white(u, v * split));
+        surface(m, n, rows - lower, |u, v| white(u, split + v * (1. - split)));
     } else {
         surface(m, n, [16, 7, 3][detail], white);
     }
@@ -2144,7 +2152,7 @@ fn corneal_lift(distance_sq: f32) -> f32 {
 // about the curvature at their shared edges. Continue the dome normal
 // across the full pupil, stroma and limbus. Directions are in bind space.
 pub(super) fn ocular_normals(s: &Shape, m: &Mesh, normals: &mut [Vec3]) {
-    if !s.closeup || s.detail > 1 {
+    if !s.closeup || s.detail > 2 {
         return;
     }
     let f = face_shape(s);
@@ -2152,7 +2160,7 @@ pub(super) fn ocular_normals(s: &Shape, m: &Mesh, normals: &mut [Vec3]) {
         let iris = v.part.starts_with("iris.");
         // The caruncle and the plica keep the relief of their own surface.
         let tissue = v.part.starts_with("eye.caruncle.") || v.part.starts_with("eye.plica.");
-        if !iris && !(s.detail == 0 && v.part.starts_with("eye.") && !tissue) {
+        if !iris && !(v.part.starts_with("eye.") && !tissue) {
             continue;
         }
         let p = (v.p - s.chin) * 1000.;
