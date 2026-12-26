@@ -566,6 +566,7 @@ pub fn car_block(offsets: &[[f32; 3]], grads: &[[f32; 9]], tyres: &[WheelSolid; 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vehicles::unpack_normal_fine;
 
     fn cage_of(points: usize, words: Vec<u32>, prims: Vec<[u32; 3]>) -> Cage {
         Cage { glb_sha256: [0; 32], cage_sha256: [0; 32], primitives: prims, points: vec![[0.0; 3]; points], k: 8, words, rigid: 0 }
@@ -840,6 +841,28 @@ mod tests {
                             for (k, w) in at.iter().enumerate() {
                                 let there = (0..3).fold(Vec3::ZERO, |o, j| o + p(&whole, parent + j as u32) * w[j]);
                                 assert!(there.distance(p(&body, 3 * tri + k as u32)) < 1e-5, "{url}: triangle {tri}");
+                            }
+                        }
+                        // every piece faces as its parent, keeps its material and marks, and its corners'
+                        // normals and coordinates lie between the parent's
+                        for &c in &cuts {
+                            let (tri, parent, at) = cut_at(c);
+                            let corners = |b: &crate::vehicles::CookedBody, i: u32| [0, 1, 2].map(|k| b.vertices[b.opaque[(i + k) as usize] as usize]);
+                            let (old, new) = (corners(&whole, parent), corners(&body, 3 * tri));
+                            let face = |v: [crate::AgentVertex; 3]| (Vec3::from(v[1].pos) - Vec3::from(v[0].pos)).cross(Vec3::from(v[2].pos) - Vec3::from(v[0].pos)).normalize_or_zero();
+                            let cross = |v: [crate::AgentVertex; 3]| (Vec3::from(v[1].pos) - Vec3::from(v[0].pos)).cross(Vec3::from(v[2].pos) - Vec3::from(v[0].pos));
+                            assert!(cross(new).length() < 1e-5 || face(new).dot(face(old)) > 0.999, "{url}: triangle {tri} faces another way: {:?} of {:?}", new.map(|v| v.pos), old.map(|v| v.pos));
+                            for (v, w) in new.iter().zip(at) {
+                                assert!(old.iter().all(|o| o.tag == v.tag), "{url}: triangle {tri}: material or marks");
+                                let mean = (0..3).fold(Vec3::ZERO, |n, j| n + unpack_normal_fine(old[j].normal) * w[j]).normalize_or_zero();
+                                let angle = unpack_normal_fine(v.normal).angle_between(mean).to_degrees();
+                                // (halving in steps and a mean of unit normals differ on a sharply curved parent)
+                                let spread = (0..3).map(|j| unpack_normal_fine(old[j].normal).angle_between(unpack_normal_fine(old[(j + 1) % 3].normal)).to_degrees()).fold(0.0, f32::max);
+                                assert!(angle < 1.5 + 0.1 * spread, "{url}: triangle {tri}: normal {angle} degrees off");
+                                for k in 0..2 {
+                                    let want: f32 = (0..3).map(|j| f32::from(old[j].uv[k]) * w[j]).sum();
+                                    assert!((f32::from(v.uv[k]) - want).abs() <= 8.0, "{url}: triangle {tri}: uv {} for {want}", v.uv[k]);
+                                }
                             }
                         }
                         let n = |b: &crate::vehicles::CookedBody| (b.opaque.len() + b.glass.len()) / 3;
