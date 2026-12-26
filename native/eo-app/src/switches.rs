@@ -881,6 +881,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-open-crown", "as --open-crown"),
     ("--tower-records", "downtown towers in their sourced colours, the rest from a wider mix (eo-kit typology.rs): buildings"),
     ("--no-tower-records", "as --tower-records"),
+    ("--tower-heights", "towers the table matches surely stand at their published height (eo-data): buildings, collision"),
+    ("--no-tower-heights", "as --tower-heights"),
     ("--wall-variance", "no wall one fill: floors, bays, panels, joints, plant floors, lintel shadows (eo-render rooms.wgsl wv_wall): buildings"),
     ("--no-wall-variance", "as --wall-variance"),
     ("--ferry-dark-doors", "the Ferry Building ground-floor glass dark by day (eo-landmarks ferry_building.rs): landmarks"),

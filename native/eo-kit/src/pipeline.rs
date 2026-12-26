@@ -734,9 +734,18 @@ fn window_bays(length: f64, storeys: usize, windows: &[WallWindow]) -> Option<Ve
 /// `plan_building`, but each wall in `walls` (by the frame's edge) has the windows listed for it
 /// in place of its archetype's. A wall whose list does not fit it stays as it was.
 pub fn plan_building_with(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y: f64, walls: &BTreeMap<usize, Vec<WallWindow>>) -> Option<Planned> {
-    let c = classify_loaded(rec)?;
+    let mut c = classify_loaded(rec)?;
     let (mut frame, front, street_returns) = resolve_frame(rec, &c, world, self_id)?;
     mark_lot_line_walls(&mut frame, Some(&world.occlusion), self_id, c.height);
+    // (`--tower-records`, tower_top.rs) the top of a tower's height is its top form's
+    let top = (crate::typology::records() && rec.pcg.is_none() && c.archetype == crate::classify::DOWNTOWN_TOWER && c.height >= 40.0).then(|| {
+        let key = c.record_id.strip_prefix("sf-building-").unwrap_or(&c.record_id);
+        let form = crate::typology::recorded_top(key).unwrap_or_else(|| crate::tower_top::Top::unlisted(c.year_built, f64::from(c.seed as u32 % 997) / 997.0));
+        (form, form.height(c.height))
+    });
+    if let Some((_, h)) = top {
+        c.height -= h;
+    }
     if let Some(site) = &rec.pcg {
         let (spec, plan) = site.elevation(&c, &frame, base_y, &world.occlusion, self_id)?;
         return Some(Planned { classified: c, frame, front, street_returns, spec, plan, stripped: vec![] });
@@ -777,6 +786,9 @@ pub fn plan_building_with(rec: &LoadedRecord, world: &KitWorld, self_id: u32, ba
     archetypes::detail_for(c.archetype, &mut plan, &frame, &spec);
     if crate::facade_orders::enabled() {
         crate::facade_orders::add(&mut plan, &frame, &c); // (`--facade-orders`) base, piers, courses, penthouse by age
+    }
+    if let Some((form, h)) = top {
+        crate::tower_top::add(&mut plan, &frame, form, h);
     }
     crate::sheds_roofs::add(&mut plan, &frame, &c, clad); // (`--shed-walls`, `--tower-roofs`)
     if !garage {

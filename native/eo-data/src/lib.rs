@@ -461,6 +461,54 @@ pub fn ring_area(ring: &[[f32; 2]]) -> f64 {
     (a * 0.5).abs()
 }
 
+/// `--tower-heights` (off by default, last form wins): a record that the
+/// researched tower table (`assets/sf-tower-records.json`) matches surely, and
+/// whose footprint is one tower's, takes the published height.
+pub fn tower_heights() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::args().fold(false, |v, a| match a.as_str() {
+            "--tower-heights" => true,
+            "--no-tower-heights" => false,
+            _ => v,
+        })
+    })
+}
+
+/// The tag in the kit tile cache key (empty off).
+pub fn tower_heights_tag() -> &'static str {
+    if tower_heights() { "tower-heights-v1" } else { "" }
+}
+
+/// Past this a footprint is a podium or a block, not one tower, m2.
+const TOWER_FOOTPRINT_MAX_M2: f64 = 4500.0;
+
+/// The published height of the tower at record `key`, where the table is sure
+/// of the match and the footprint (`area`, m2) can carry one tower.
+pub fn published_height(key: &str, area: f64) -> Option<f64> {
+    static TABLE: std::sync::OnceLock<std::collections::HashMap<String, f64>> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let json: serde_json::Value = serde_json::from_str(include_str!("../../assets/sf-tower-records.json")).expect("sf-tower-records.json");
+        let rows = json["towers"].as_array().cloned().unwrap_or_default();
+        rows.iter()
+            .filter(|r| r["height_sure"] == true)
+            .filter_map(|r| Some((r["key"].as_str()?.to_string(), r["height_m"].as_f64()?)))
+            .collect()
+    });
+    let h = table.get(key.strip_prefix("sf-building-").unwrap_or(key))?;
+    (area <= TOWER_FOOTPRINT_MAX_M2).then_some(*h)
+}
+
+#[cfg(test)]
+mod tower_height_tests {
+    #[test]
+    fn only_sure_matches_on_a_tower_sized_footprint_take_the_published_height() {
+        assert!(super::published_height("sf-building-288511106", 3442.0).is_some_and(|h| h > 230.0), "555 California");
+        assert!(super::published_height("288511106", 9000.0).is_none(), "a block is not a tower");
+        assert!(super::published_height("260320982", 4000.0).is_none(), "one record, two towers");
+    }
+}
+
 /// `resolveSourceHeight` in src/citygen/sf-data.js, then the `Math.max(3, h)`
 /// floor its callers apply. The civic LiDAR override (`civicHeightOr`) is not
 /// applied by this slice.
@@ -574,13 +622,19 @@ impl City {
                 merge.dropped_degenerate += 1;
                 continue;
             }
-            let height = resolve_height(&b, area) as f32; // on the unscaled area (heights stay real)
+            let mut height = resolve_height(&b, area) as f32; // on the unscaled area (heights stay real)
+            let published = tower_heights().then(|| published_height(&key, area)).flatten();
+            let mut recorded = b.height;
+            if let Some(h) = published {
+                height = h as f32; // (`--tower-heights`) the one place a record's height is read
+                recorded = Some(h);
+            }
             let tags = BuildingTags {
                 building: b.building.clone().unwrap_or_default(),
                 amenity: b.amenity.clone().unwrap_or_default(),
                 name: b.name.clone().unwrap_or_default(),
                 levels: b.levels,
-                height: b.height,
+                height: recorded,
                 area: b.area,
                 trade_source: b.trade_source.clone(),
                 addr: b.addr.clone().unwrap_or_default(),

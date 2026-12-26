@@ -2,6 +2,9 @@
  "towers": [
   {
    "key": "24222973",
+   "height_m": 260.0,
+   "height_sure": true,
+   "top": "pyramid",
    "name": "Transamerica Pyramid",
    "system": "precast-punched",
    "wall_srgb": "#dbd5c6",
@@ -11,6 +14,9 @@
   },
   {
    "key": "24588037",
+   "height_m": 46,
+   "height_sure": true,
+   "top": "flat",
    "name": "Asian Art Museum of San Francisco",
    "system": "masonry-pier",
    "wall_srgb": "#c3bfb4",
@@ -20,6 +26,9 @@
   },
   {
    "key": "28240176",
+   "height_m": 121.3,
+   "height_sure": true,
+   "top": "screen",
    "name": "One Maritime Plaza",
    "system": "curtain-mullion",
    "wall_srgb": "#3a2f26",
@@ -29,6 +38,9 @@
   },
   {
    "key": "29902626",
+   "height_m": 23,
+   "height_sure": true,
+   "top": "pyramid",
    "name": "Saints Peter and Paul Church",
    "system": "masonry-pier",
    "wall_srgb": "#e6e2d6",
@@ -38,6 +50,9 @@
   },
   {
    "key": "32612471",
+   "height_m": 133.5,
+   "height_sure": true,
+   "top": "screen",
    "name": "One California",
    "system": "precast-fin",
    "wall_srgb": "#d4d2cc",
@@ -47,6 +62,9 @@
   },
   {
    "key": "32612484",
+   "height_m": 148.4,
+   "height_sure": true,
+   "top": "flat",
    "name": "50 California Street",
    "system": "precast-fin",
    "wall_srgb": "#dcdad4",
@@ -56,6 +74,9 @@
   },
   {
    "key": "32612520",
+   "height_m": 126.0,
+   "height_sure": true,
+   "top": "steps",
    "name": "Two Embarcadero Center",
    "system": "precast-fin",
    "wall_srgb": "#d6d0c2",
@@ -65,6 +86,9 @@
   },
   {
    "key": "32612538",
+   "height_m": 126.0,
+   "height_sure": true,
+   "top": "steps",
    "name": "Three Embarcadero Center",
    "system": "precast-fin",
    "wall_srgb": "#d6d0c2",
@@ -74,6 +98,9 @@
   },
   {
    "key": "32612608",
+   "height_m": 173.4,
+   "height_sure": true,
+   "top": "steps",
    "name": "One Embarcadero Center",
    "system": "precast-fin",
    "wall_srgb": "#d6d0c2",
@@ -83,6 +110,9 @@
   },
   {
    "key": "32839422",
+   "height_m": 55,
+   "height_sure": true,
+   "top": "flat",
    "name": "Fontana West",
    "system": "ribbon-band",
    "wall_srgb": "#dedbd2",
@@ -92,6 +122,9 @@
   },
   {
    "key": "32839432",
+   "height_m": 55,
+   "height_sure": true,
+   "top": "flat",
    "name": "Fontana East",
    "system": "ribbon-band",
    "wall_srgb": "#dedbd2",
@@ -101,6 +134,9 @@
   },
   {
    "key": "32859283",
+   "height_m": 110.3,
+   "height_sure": true,
+   "top": "screen",
    "name": "Two Transamerica Plaza",
    "system": "precast-punched",
    "wall_srgb": "#d8d3c7",
@@ -110,6 +146,9 @@
   },
   {
    "key": "32859640",
+   "height_m": 106.4,
+   "height_sure": true,
+   "top": "screen",
    "name": "601 California Street",
    "system": "curtain-mullion",
    "wall_srgb": "#8b9092",
@@ -119,6 +158,9 @@
   },
   {
    "key": "32862919",
+   "height_m": 127.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "Providian Financial Building",
    "system": "precast-punched",
    "wall_srgb": "#bbb2a6",
@@ -128,6 +170,9 @@
   },
   {
    "key": "32863429",
+   "height_m": 96.0,
+   "height_sure": true,
+   "top": "steps",
    "name": "Beacon Grand Hotel",
    "system": "masonry-pier",
    "wall_srgb": "#b48f74",
@@ -137,6 +182,9 @@
   },
   {
    "key": "32863494",
+   "height_m": 108.2,
+   "height_sure": true,
+   "top": "screen",
    "name": "Grand Hyatt San Francisco",
    "system": "precast-punched",
    "wall_srgb": "#b9a58c",
@@ -146,6 +194,9 @@
   },
   {
    "key": "32865161",
+   "height_m": 44,
+   "height_sure": true,
+   "top": "",
    "name": "War Memorial Opera House",
    "system": "masonry-pier",
    "wall_srgb": "#cfc9bb",
@@ -155,6 +206,9 @@
   },
   {
    "key": "32946526",
+   "height_m": 159.7,
+   "height_sure": true,
+   "top": "flat",
    "name": "425 Market Street",
    "system": "ribbon-band",
    "wall_srgb": "#b4b2ac",
@@ -164,6 +218,9 @@
   },
   {
    "key": "32946535",
+   "height_m": 145.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "45 Fremont Street",
    "system": "precast-punched",
    "wall_srgb": "#5a504a",
@@ -173,6 +230,9 @@
   },
   {
    "key": "32946570",
+   "height_m": 161.2,
+   "height_sure": true,
+   "top": "flat",
    "name": "First Market Tower",
    "system": "masonry-pier",
    "wall_srgb": "#cbc1ae",
@@ -182,6 +242,9 @@
   },
   {
    "key": "32946577",
+   "height_m": 94.8,
+   "height_sure": true,
+   "top": "flat",
    "name": "555 Market Street",
    "system": "precast-punched",
    "wall_srgb": "#bdb8b0",
@@ -191,6 +254,9 @@
   },
   {
    "key": "32946628",
+   "height_m": 86,
+   "height_sure": true,
+   "top": "",
    "name": "Hobart Building",
    "system": "masonry-pier",
    "wall_srgb": "#d2c4a4",
@@ -200,6 +266,9 @@
   },
   {
    "key": "32946665",
+   "height_m": 110.6,
+   "height_sure": false,
+   "top": "screen",
    "name": "88 Kearny Street",
    "system": "precast-punched",
    "wall_srgb": "#b7a08a",
@@ -209,6 +278,9 @@
   },
   {
    "key": "32946671",
+   "height_m": 161.2,
+   "height_sure": true,
+   "top": "flat",
    "name": "McKesson Plaza",
    "system": "precast-fin",
    "wall_srgb": "#57534f",
@@ -218,6 +290,9 @@
   },
   {
    "key": "32946675",
+   "height_m": 95.1,
+   "height_sure": false,
+   "top": "screen",
    "name": "Ritz Carlton Residence Club",
    "system": "masonry-pier",
    "wall_srgb": "#96604a",
@@ -227,6 +302,9 @@
   },
   {
    "key": "32946774",
+   "height_m": 100.3,
+   "height_sure": true,
+   "top": "screen",
    "name": "San Francisco Marriott Union Square",
    "system": "precast-punched",
    "wall_srgb": "#c0ac91",
@@ -236,6 +314,9 @@
   },
   {
    "key": "32946942",
+   "height_m": 53,
+   "height_sure": true,
+   "top": "",
    "name": "Grace Cathedral",
    "system": "masonry-pier",
    "wall_srgb": "#aaa79e",
@@ -245,6 +326,9 @@
   },
   {
    "key": "32947055",
+   "height_m": 32,
+   "height_sure": true,
+   "top": "screen",
    "name": "Brocklebank Apartments",
    "system": "masonry-pier",
    "wall_srgb": "#d8cbaa",
@@ -254,6 +338,9 @@
   },
   {
    "key": "32947408",
+   "height_m": 99.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "Union Bank Building",
    "system": "precast-punched",
    "wall_srgb": "#b2a999",
@@ -263,6 +350,9 @@
   },
   {
    "key": "32947500",
+   "height_m": 123.0,
+   "height_sure": true,
+   "top": "pyramid",
    "name": "275 Battery Street",
    "system": "precast-punched",
    "wall_srgb": "#cabfae",
@@ -272,6 +362,9 @@
   },
   {
    "key": "32963344",
+   "height_m": 168.0,
+   "height_sure": true,
+   "top": "flat",
    "name": "One Sansome Street",
    "system": "precast-punched",
    "wall_srgb": "#9d9b97",
@@ -281,6 +374,9 @@
   },
   {
    "key": "32963370",
+   "height_m": 172.3,
+   "height_sure": true,
+   "top": "flat",
    "name": "44 Montgomery Street",
    "system": "curtain-mullion",
    "wall_srgb": "#d5d6d4",
@@ -290,6 +386,9 @@
   },
   {
    "key": "32963382",
+   "height_m": 174.7,
+   "height_sure": true,
+   "top": "flat",
    "name": "575 Market Street",
    "system": "precast-punched",
    "wall_srgb": "#bdb8b0",
@@ -299,6 +398,9 @@
   },
   {
    "key": "33790323",
+   "height_m": 107.9,
+   "height_sure": true,
+   "top": "screen",
    "name": "Fox Plaza",
    "system": "precast-punched",
    "wall_srgb": "#cfcabd",
@@ -308,6 +410,9 @@
   },
   {
    "key": "35174722",
+   "height_m": 122.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "100 Van Ness Avenue",
    "system": "curtain-flush",
    "wall_srgb": "#9fb0b4",
@@ -317,6 +422,9 @@
   },
   {
    "key": "35176122",
+   "height_m": 34,
+   "height_sure": true,
+   "top": "flat",
    "name": "One Hallidie Plaza",
    "system": "precast-punched",
    "wall_srgb": "#b5ada0",
@@ -326,6 +434,9 @@
   },
   {
    "key": "35176305",
+   "height_m": 95.1,
+   "height_sure": true,
+   "top": "screen",
    "name": "Philip Burton Federal Building",
    "system": "curtain-mullion",
    "wall_srgb": "#9ba2a6",
@@ -335,6 +446,9 @@
   },
   {
    "key": "72963089",
+   "height_m": 196.6,
+   "height_sure": true,
+   "top": "notch",
    "name": "Millennium Tower",
    "system": "curtain-mullion",
    "wall_srgb": "#a9b0b4",
@@ -344,6 +458,9 @@
   },
   {
    "key": "79377189",
+   "height_m": 100.6,
+   "height_sure": true,
+   "top": "screen",
    "name": "KPMG Building",
    "system": "curtain-mullion",
    "wall_srgb": "#a8aaa6",
@@ -353,6 +470,9 @@
   },
   {
    "key": "79377216",
+   "height_m": 128.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "JPMorgan Chase Building",
    "system": "ribbon-band",
    "wall_srgb": "#a9b2b4",
@@ -362,6 +482,9 @@
   },
   {
    "key": "79377223",
+   "height_m": 116.5,
+   "height_sure": true,
+   "top": "screen",
    "name": "33 New Montgomery",
    "system": "curtain-flush",
    "wall_srgb": "#3c454c",
@@ -371,6 +494,9 @@
   },
   {
    "key": "80296717",
+   "height_m": 112.8,
+   "height_sure": true,
+   "top": "screen",
    "name": "222 Second Street",
    "system": "curtain-flush",
    "wall_srgb": "#93a3aa",
@@ -380,6 +506,9 @@
   },
   {
    "key": "80296740",
+   "height_m": 108.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "101 Second Street",
    "system": "curtain-mullion",
    "wall_srgb": "#c1b5a0",
@@ -389,6 +518,9 @@
   },
   {
    "key": "80296747",
+   "height_m": 96.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "W San Francisco",
    "system": "precast-punched",
    "wall_srgb": "#a39a8c",
@@ -398,6 +530,9 @@
   },
   {
    "key": "80296761",
+   "height_m": 148.4,
+   "height_sure": true,
+   "top": "flat",
    "name": "555 Mission Street",
    "system": "curtain-mullion",
    "wall_srgb": "#9aa6a6",
@@ -407,6 +542,9 @@
   },
   {
    "key": "80296766",
+   "height_m": 132.7,
+   "height_sure": true,
+   "top": "steps",
    "name": "140 New Montgomery",
    "system": "masonry-pier",
    "wall_srgb": "#d8d4c9",
@@ -416,6 +554,9 @@
   },
   {
    "key": "91626348",
+   "height_m": 136.2,
+   "height_sure": false,
+   "top": "pyramid",
    "name": "100 First Plaza",
    "system": "precast-punched",
    "wall_srgb": "#b89c8a",
@@ -425,6 +566,9 @@
   },
   {
    "key": "93817367",
+   "height_m": 93.9,
+   "height_sure": true,
+   "top": "flat",
    "name": "One Bush Plaza",
    "system": "curtain-flush",
    "wall_srgb": "#7f9290",
@@ -434,6 +578,9 @@
   },
   {
    "key": "103538672",
+   "height_m": 96.0,
+   "height_sure": false,
+   "top": "screen",
    "name": "1455 Market Street",
    "system": "ribbon-band",
    "wall_srgb": "#9d9385",
@@ -443,6 +590,9 @@
   },
   {
    "key": "118480404",
+   "height_m": 114.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "Hyatt Regency San Francisco Downtown SOMA",
    "system": "precast-punched",
    "wall_srgb": "#c2b49e",
@@ -452,6 +602,9 @@
   },
   {
    "key": "127460048",
+   "height_m": 115.4,
+   "height_sure": true,
+   "top": "screen",
    "name": "535 Mission Street",
    "system": "curtain-flush",
    "wall_srgb": "#93a0a6",
@@ -461,6 +614,9 @@
   },
   {
    "key": "129142347",
+   "height_m": 132.6,
+   "height_sure": true,
+   "top": "steps",
    "name": "Russ Building",
    "system": "masonry-pier",
    "wall_srgb": "#cdbfa3",
@@ -470,6 +626,9 @@
   },
   {
    "key": "132125159",
+   "height_m": 123.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "101 Montgomery",
    "system": "precast-punched",
    "wall_srgb": "#7d5a4c",
@@ -479,6 +638,9 @@
   },
   {
    "key": "132125163",
+   "height_m": 109.8,
+   "height_sure": true,
+   "top": "screen",
    "name": "180 Montgomery Street",
    "system": "ribbon-band",
    "wall_srgb": "#aaa69d",
@@ -488,6 +650,9 @@
   },
   {
    "key": "132125166",
+   "height_m": 108.5,
+   "height_sure": true,
+   "top": "flat",
    "name": "100 Montgomery Street",
    "system": "ribbon-band",
    "wall_srgb": "#dcd9d1",
@@ -497,6 +662,9 @@
   },
   {
    "key": "132125167",
+   "height_m": 150.9,
+   "height_sure": true,
+   "top": "steps",
    "name": "333 Bush Street",
    "system": "precast-punched",
    "wall_srgb": "#8f6255",
@@ -506,6 +674,9 @@
   },
   {
    "key": "132127810",
+   "height_m": 91,
+   "height_sure": true,
+   "top": "steps",
    "name": "Central Tower",
    "system": "masonry-pier",
    "wall_srgb": "#d8ccb0",
@@ -515,6 +686,9 @@
   },
   {
    "key": "132238424",
+   "height_m": 172.0,
+   "height_sure": false,
+   "top": "flat",
    "name": "Spear Tower",
    "system": "precast-punched",
    "wall_srgb": "#cbc6ba",
@@ -524,6 +698,9 @@
   },
   {
    "key": "132238425",
+   "height_m": 60.1,
+   "height_sure": true,
+   "top": "",
    "name": "Southern Pacific Building",
    "system": "masonry-pier",
    "wall_srgb": "#a9653f",
@@ -533,6 +710,9 @@
   },
   {
    "key": "148710877",
+   "height_m": 164.0,
+   "height_sure": true,
+   "top": "flat",
    "name": "One Front Street",
    "system": "curtain-flush",
    "wall_srgb": "#b9bcbd",
@@ -542,6 +722,9 @@
   },
   {
    "key": "148716020",
+   "height_m": 152.4,
+   "height_sure": true,
+   "top": "flat",
    "name": "One Montgomery Tower",
    "system": "precast-punched",
    "wall_srgb": "#b08275",
@@ -551,6 +734,9 @@
   },
   {
    "key": "148741786",
+   "height_m": 107.0,
+   "height_sure": true,
+   "top": "",
    "name": "580 California Street",
    "system": "precast-punched",
    "wall_srgb": "#b5ab9c",
@@ -560,6 +746,9 @@
   },
   {
    "key": "149332498",
+   "height_m": 121.3,
+   "height_sure": false,
+   "top": "steps",
    "name": "Four Seasons Hotel & Residences",
    "system": "precast-punched",
    "wall_srgb": "#bfa792",
@@ -569,6 +758,9 @@
   },
   {
    "key": "149840694",
+   "height_m": 103.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "71 Stevenson Street",
    "system": "precast-punched",
    "wall_srgb": "#b9ab97",
@@ -578,6 +770,9 @@
   },
   {
    "key": "151183779",
+   "height_m": 115.2,
+   "height_sure": true,
+   "top": "screen",
    "name": "456 Montgomery Street",
    "system": "precast-punched",
    "wall_srgb": "#8a5f52",
@@ -587,6 +782,9 @@
   },
   {
    "key": "151195286",
+   "height_m": 30,
+   "height_sure": true,
+   "top": "flat",
    "name": "Hallidie Building",
    "system": "curtain-mullion",
    "wall_srgb": "#4a5a78",
@@ -596,6 +794,9 @@
   },
   {
    "key": "151316281",
+   "height_m": 45,
+   "height_sure": true,
+   "top": "flat",
    "name": "The Huntington Hotel",
    "system": "masonry-pier",
    "wall_srgb": "#8f5744",
@@ -605,6 +806,9 @@
   },
   {
    "key": "159280395",
+   "height_m": 96.9,
+   "height_sure": false,
+   "top": "screen",
    "name": "Central Plaza",
    "system": "curtain-mullion",
    "wall_srgb": "#a99b8c",
@@ -614,6 +818,9 @@
   },
   {
    "key": "160673823",
+   "height_m": 127.4,
+   "height_sure": true,
+   "top": "screen",
    "name": "The Paramount",
    "system": "precast-punched",
    "wall_srgb": "#c3ae93",
@@ -623,6 +830,9 @@
   },
   {
    "key": "192026933",
+   "height_m": 124.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "123 Mission Street",
    "system": "ribbon-band",
    "wall_srgb": "#c1b39d",
@@ -632,6 +842,9 @@
   },
   {
    "key": "192026935",
+   "height_m": 103.6,
+   "height_sure": true,
+   "top": "screen",
    "name": "135 Main Street",
    "system": "ribbon-band",
    "wall_srgb": "#c6c1b4",
@@ -641,6 +854,9 @@
   },
   {
    "key": "192883913",
+   "height_m": 111.3,
+   "height_sure": true,
+   "top": "screen",
    "name": "199 Fremont Street",
    "system": "curtain-mullion",
    "wall_srgb": "#8e989c",
@@ -650,6 +866,9 @@
   },
   {
    "key": "225384420",
+   "height_m": 93.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "Trinity Place Building A",
    "system": "curtain-mullion",
    "wall_srgb": "#c4c6c3",
@@ -659,6 +878,9 @@
   },
   {
    "key": "226514310",
+   "height_m": 125.9,
+   "height_sure": true,
+   "top": "screen",
    "name": "350 Mission Street",
    "system": "curtain-flush",
    "wall_srgb": "#b7c0c2",
@@ -668,6 +890,9 @@
   },
   {
    "key": "227689990",
+   "height_m": 131.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "Jasper",
    "system": "curtain-mullion",
    "wall_srgb": "#c8c9c5",
@@ -677,6 +902,9 @@
   },
   {
    "key": "251587650",
+   "height_m": 121.9,
+   "height_sure": false,
+   "top": "screen",
    "name": "399 Fremont Street",
    "system": "curtain-mullion",
    "wall_srgb": "#bcc0bf",
@@ -686,6 +914,9 @@
   },
   {
    "key": "256029743",
+   "height_m": 103.6,
+   "height_sure": false,
+   "top": "flat",
    "name": "The InterContinental San Francisco",
    "system": "curtain-flush",
    "wall_srgb": "#40597a",
@@ -695,6 +926,9 @@
   },
   {
    "key": "256042681",
+   "height_m": 94.5,
+   "height_sure": true,
+   "top": "steps",
    "name": "McAllister Tower Apartments",
    "system": "masonry-pier",
    "wall_srgb": "#cbb99c",
@@ -704,6 +938,9 @@
   },
   {
    "key": "256065251",
+   "height_m": 100.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "50 Beale Street",
    "system": "precast-punched",
    "wall_srgb": "#6b625a",
@@ -713,6 +950,9 @@
   },
   {
    "key": "256066232",
+   "height_m": 92.1,
+   "height_sure": true,
+   "top": "",
    "name": "Mills Tower",
    "system": "masonry-pier",
    "wall_srgb": "#d3c8b0",
@@ -722,6 +962,9 @@
   },
   {
    "key": "256072715",
+   "height_m": 91.5,
+   "height_sure": true,
+   "top": "screen",
    "name": "Montgomery - Washington Tower",
    "system": "precast-punched",
    "wall_srgb": "#bfae94",
@@ -731,6 +974,9 @@
   },
   {
    "key": "256487823",
+   "height_m": 86.4,
+   "height_sure": true,
+   "top": "flat",
    "name": "Cathedral Hill Tower",
    "system": "precast-punched",
    "wall_srgb": "#cfc8ba",
@@ -740,6 +986,9 @@
   },
   {
    "key": "257026417",
+   "height_m": 100.6,
+   "height_sure": true,
+   "top": "screen",
    "name": "Royal Towers Apartments",
    "system": "precast-punched",
    "wall_srgb": "#d9d3c4",
@@ -749,6 +998,9 @@
   },
   {
    "key": "259065179",
+   "height_m": 70,
+   "height_sure": true,
+   "top": "",
    "name": "Bellaire Tower",
    "system": "masonry-pier",
    "wall_srgb": "#e0d8c0",
@@ -758,6 +1010,9 @@
   },
   {
    "key": "260282390",
+   "height_m": 115.2,
+   "height_sure": true,
+   "top": "steps",
    "name": "Shell Building",
    "system": "masonry-pier",
    "wall_srgb": "#c8b294",
@@ -767,6 +1022,9 @@
   },
   {
    "key": "260282396",
+   "height_m": 98.8,
+   "height_sure": true,
+   "top": "screen",
    "name": "235 Pine Street",
    "system": "precast-punched",
    "wall_srgb": "#a58f80",
@@ -776,6 +1034,9 @@
   },
   {
    "key": "260283289",
+   "height_m": 109.4,
+   "height_sure": true,
+   "top": "screen",
    "name": "425 California Street",
    "system": "precast-fin",
    "wall_srgb": "#cfc9bb",
@@ -785,6 +1046,9 @@
   },
   {
    "key": "260286440",
+   "height_m": 95.7,
+   "height_sure": true,
+   "top": "screen",
    "name": "Bank of California Building",
    "system": "precast-fin",
    "wall_srgb": "#aba8a0",
@@ -794,6 +1058,9 @@
   },
   {
    "key": "260286865",
+   "height_m": 95.4,
+   "height_sure": true,
+   "top": "screen",
    "name": "353 Sacramento Street",
    "system": "precast-punched",
    "wall_srgb": "#bbb7ad",
@@ -803,6 +1070,9 @@
   },
   {
    "key": "260291405",
+   "height_m": 150.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "Pacific Gas & Electric Building",
    "system": "ribbon-band",
    "wall_srgb": "#bcb4a6",
@@ -812,6 +1082,9 @@
   },
   {
    "key": "260320982",
+   "height_m": 184.4,
+   "height_sure": false,
+   "top": "screen",
    "name": "One Rincon Hill",
    "system": "ribbon-band",
    "wall_srgb": "#c2c6c4",
@@ -821,6 +1094,9 @@
   },
   {
    "key": "260320985",
+   "height_m": null,
+   "height_sure": false,
+   "top": "flat",
    "name": "Sailors' Union of the Pacific",
    "system": "precast-punched",
    "wall_srgb": "#d5cfc0",
@@ -830,6 +1106,9 @@
   },
   {
    "key": "260520160",
+   "height_m": 142.0,
+   "height_sure": true,
+   "top": "flat",
    "name": "650 California Street",
    "system": "precast-punched",
    "wall_srgb": "#dedbd2",
@@ -839,6 +1118,9 @@
   },
   {
    "key": "260922316",
+   "height_m": 111.3,
+   "height_sure": true,
+   "top": "screen",
    "name": "San Francisco Hilton Hotel Financial District",
    "system": "precast-punched",
    "wall_srgb": "#8a7668",
@@ -848,6 +1130,9 @@
   },
   {
    "key": "260925344",
+   "height_m": 129.5,
+   "height_sure": true,
+   "top": "steps",
    "name": "505 Montgomery Street",
    "system": "precast-punched",
    "wall_srgb": "#a3a19d",
@@ -857,6 +1142,9 @@
   },
   {
    "key": "262480462",
+   "height_m": 96.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "The Summit",
    "system": "precast-punched",
    "wall_srgb": "#dbd7cc",
@@ -866,6 +1154,9 @@
   },
   {
    "key": "262482835",
+   "height_m": 72,
+   "height_sure": true,
+   "top": "flat",
    "name": "Green Hill Tower",
    "system": "precast-punched",
    "wall_srgb": "#d6d1c4",
@@ -875,6 +1166,9 @@
   },
   {
    "key": "285840933",
+   "height_m": 118.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "8 NEMA",
    "system": "curtain-mullion",
    "wall_srgb": "#b9bcbc",
@@ -884,6 +1178,9 @@
   },
   {
    "key": "288485994",
+   "height_m": 29,
+   "height_sure": true,
+   "top": "",
    "name": "Sentinel Building",
    "system": "masonry-pier",
    "wall_srgb": "#6fa392",
@@ -893,6 +1190,9 @@
   },
   {
    "key": "288499675",
+   "height_m": 70,
+   "height_sure": true,
+   "top": "steps",
    "name": "Clay-Jones Apartments",
    "system": "masonry-pier",
    "wall_srgb": "#d9cfb6",
@@ -902,6 +1202,9 @@
   },
   {
    "key": "288505729",
+   "height_m": 144.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "333 Market Street",
    "system": "ribbon-band",
    "wall_srgb": "#cabfa9",
@@ -911,6 +1214,9 @@
   },
   {
    "key": "288511106",
+   "height_m": 237.4,
+   "height_sure": true,
+   "top": "steps",
    "name": "555 California Street",
    "system": "granite-bay",
    "wall_srgb": "#5e403a",
@@ -920,6 +1226,9 @@
   },
   {
    "key": "288512967",
+   "height_m": 106.7,
+   "height_sure": true,
+   "top": "screen",
    "name": "Parc 55 San Francisco",
    "system": "precast-punched",
    "wall_srgb": "#c8b9a2",
@@ -929,6 +1238,9 @@
   },
   {
    "key": "288716396",
+   "height_m": 183.0,
+   "height_sure": true,
+   "top": "steps",
    "name": "Salesforce West",
    "system": "masonry-pier",
    "wall_srgb": "#c4bbab",
@@ -938,6 +1250,9 @@
   },
   {
    "key": "320721969",
+   "height_m": 91.4,
+   "height_sure": false,
+   "top": "screen",
    "name": "299 Fremont",
    "system": "curtain-mullion",
    "wall_srgb": "#a8adae",
@@ -947,6 +1262,9 @@
   },
   {
    "key": "332378158",
+   "height_m": 121.9,
+   "height_sure": false,
+   "top": "screen",
    "name": "Westin-St. Francis Hotel Tower",
    "system": "precast-punched",
    "wall_srgb": "#c7bfb0",
@@ -956,6 +1274,9 @@
   },
   {
    "key": "359267373",
+   "height_m": 134.1,
+   "height_sure": true,
+   "top": "screen",
    "name": "340 Fremont Street",
    "system": "curtain-mullion",
    "wall_srgb": "#b4bab9",
@@ -965,6 +1286,9 @@
   },
   {
    "key": "421816061",
+   "height_m": 128.0,
+   "height_sure": true,
+   "top": "flat",
    "name": "The Infinity II",
    "system": "curtain-flush",
    "wall_srgb": "#8fa6a6",
@@ -974,6 +1298,9 @@
   },
   {
    "key": "421816062",
+   "height_m": 106.7,
+   "height_sure": true,
+   "top": "flat",
    "name": "The Infinity I",
    "system": "curtain-flush",
    "wall_srgb": "#8fa6a6",
@@ -983,6 +1310,9 @@
   },
   {
    "key": "431972186",
+   "height_m": 326.0,
+   "height_sure": true,
+   "top": "pyramid",
    "name": "Salesforce Tower",
    "system": "curtain-flush",
    "wall_srgb": "#dfe2e4",
@@ -992,6 +1322,9 @@
   },
   {
    "key": "438098525",
+   "height_m": 132.6,
+   "height_sure": true,
+   "top": "screen",
    "name": "500 Folsom",
    "system": "curtain-mullion",
    "wall_srgb": "#c2c4c1",
@@ -1001,6 +1334,9 @@
   },
   {
    "key": "441638842",
+   "height_m": 115.8,
+   "height_sure": true,
+   "top": "screen",
    "name": "Spera SF",
    "system": "curtain-mullion",
    "wall_srgb": "#b6bcbe",
@@ -1010,6 +1346,9 @@
   },
   {
    "key": "445566153",
+   "height_m": 246.9,
+   "height_sure": true,
+   "top": "pyramid",
    "name": "181 Fremont",
    "system": "curtain-mullion",
    "wall_srgb": "#aeb4b6",
@@ -1019,6 +1358,9 @@
   },
   {
    "key": "588355355",
+   "height_m": 211.8,
+   "height_sure": true,
+   "top": "pyramid",
    "name": "345 California Center",
    "system": "precast-punched",
    "wall_srgb": "#b3a296",
@@ -1028,6 +1370,9 @@
   },
   {
    "key": "611390934",
+   "height_m": 184.5,
+   "height_sure": true,
+   "top": "pyramid",
    "name": "Park Tower at Transbay",
    "system": "curtain-flush",
    "wall_srgb": "#5a6672",
@@ -1037,6 +1382,9 @@
   },
   {
    "key": "616812910",
+   "height_m": 173.7,
+   "height_sure": true,
+   "top": "steps",
    "name": "Four Embarcadero Center",
    "system": "precast-fin",
    "wall_srgb": "#d6d0c2",
@@ -1046,6 +1394,9 @@
   },
   {
    "key": "693627612",
+   "height_m": 128.6,
+   "height_sure": true,
+   "top": "screen",
    "name": "Fifteen Fifty",
    "system": "precast-punched",
    "wall_srgb": "#d5d3cc",
@@ -1055,6 +1406,9 @@
   },
   {
    "key": "693629257",
+   "height_m": 188.4,
+   "height_sure": true,
+   "top": "flat",
    "name": "The Avery",
    "system": "curtain-mullion",
    "wall_srgb": "#9fabb4",
@@ -1064,6 +1418,9 @@
   },
   {
    "key": "693630796",
+   "height_m": 130.0,
+   "height_sure": true,
+   "top": "flat",
    "name": "MIRA",
    "system": "curtain-mullion",
    "wall_srgb": "#d0d1ce",
@@ -1073,6 +1430,9 @@
   },
   {
    "key": "693632325",
+   "height_m": 155.5,
+   "height_sure": true,
+   "top": "screen",
    "name": "Four Seasons Private Residences at 706 Mission Street",
    "system": "curtain-mullion",
    "wall_srgb": "#b8bab8",
@@ -1082,6 +1442,9 @@
   },
   {
    "key": "700791868",
+   "height_m": 150.3,
+   "height_sure": false,
+   "top": "screen",
    "name": "Hilton San Francisco Union Square",
    "system": "precast-punched",
    "wall_srgb": "#c4b7a2",
@@ -1091,6 +1454,9 @@
   },
   {
    "key": "941649701",
+   "height_m": 125.0,
+   "height_sure": true,
+   "top": "screen",
    "name": "595 Market Street",
    "system": "ribbon-band",
    "wall_srgb": "#c4beb0",
@@ -1100,6 +1466,9 @@
   },
   {
    "key": "942664247",
+   "height_m": 98.3,
+   "height_sure": true,
+   "top": "",
    "name": "Hunter-Dulin Building",
    "system": "masonry-pier",
    "wall_srgb": "#cebd9c",
@@ -1109,6 +1478,9 @@
   },
   {
    "key": "942665601",
+   "height_m": 100.0,
+   "height_sure": true,
+   "top": "",
    "name": "225 Bush Street",
    "system": "masonry-pier",
    "wall_srgb": "#c4b294",
@@ -1118,6 +1490,9 @@
   },
   {
    "key": "944025918",
+   "height_m": 145.1,
+   "height_sure": true,
+   "top": "screen",
    "name": "100 Pine Center",
    "system": "curtain-mullion",
    "wall_srgb": "#4a4a48",
@@ -1127,6 +1502,9 @@
   },
   {
    "key": "1122226053",
+   "height_m": 132.6,
+   "height_sure": false,
+   "top": "screen",
    "name": "415 Natoma Street",
    "system": "curtain-flush",
    "wall_srgb": "#a7b0b4",
@@ -1136,6 +1514,9 @@
   },
   {
    "key": "1186086081",
+   "height_m": 106.7,
+   "height_sure": true,
+   "top": "steps",
    "name": "450 Sutter Street",
    "system": "masonry-pier",
    "wall_srgb": "#c2a988",
@@ -1145,6 +1526,9 @@
   },
   {
    "key": "1279447597",
+   "height_m": 100.6,
+   "height_sure": true,
+   "top": "screen",
    "name": "150 California Street",
    "system": "precast-punched",
    "wall_srgb": "#c9bda7",
@@ -1154,6 +1538,9 @@
   },
   {
    "key": "1279504249",
+   "height_m": 93.5,
+   "height_sure": false,
+   "top": "",
    "name": "215-245 Market Street",
    "system": "masonry-pier",
    "wall_srgb": "#c6b596",
@@ -1163,6 +1550,9 @@
   },
   {
    "key": "1279504526",
+   "height_m": 114.3,
+   "height_sure": true,
+   "top": "flat",
    "name": "388 Market Street",
    "system": "precast-punched",
    "wall_srgb": "#8d4f43",
@@ -1172,6 +1562,9 @@
   },
   {
    "key": "1279505488",
+   "height_m": 183.0,
+   "height_sure": true,
+   "top": "flat",
    "name": "101 California Street",
    "system": "curtain-flush",
    "wall_srgb": "#303236",
@@ -1181,6 +1574,9 @@
   },
   {
    "key": "1309156966",
+   "height_m": 93.5,
+   "height_sure": true,
+   "top": "screen",
    "name": "301 Howard Street",
    "system": "precast-punched",
    "wall_srgb": "#b3ab9e",
@@ -1190,6 +1586,9 @@
   },
   {
    "key": "1328554757",
+   "height_m": 121.9,
+   "height_sure": false,
+   "top": "screen",
    "name": "LUMINA I",
    "system": "curtain-mullion",
    "wall_srgb": "#bfc3c1",
@@ -1199,6 +1598,9 @@
   },
   {
    "key": "1361492525",
+   "height_m": 93.3,
+   "height_sure": true,
+   "top": "screen",
    "name": "Mark Hopkins Hotel",
    "system": "masonry-pier",
    "wall_srgb": "#c9ac87",
@@ -1208,6 +1610,9 @@
   },
   {
    "key": "1474572306",
+   "height_m": 101.4,
+   "height_sure": true,
+   "top": "screen",
    "name": "Bridgeview",
    "system": "precast-punched",
    "wall_srgb": "#d0cbbf",

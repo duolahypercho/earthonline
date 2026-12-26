@@ -139,7 +139,7 @@ pub fn wall_feet() -> bool {
 /// A tag for the kit tile cache key (empty when off).
 pub fn cache_tag() -> String {
     let feet = if wall_feet() { "+wall-feet-v2" } else { "" };
-    let feet = if records() { format!("{feet}+tower-records-v1") } else { feet.to_string() };
+    let feet = if records() { format!("{feet}+tower-records-v2") } else { feet.to_string() };
     if !enabled() {
         String::new()
     } else if detail_enabled() {
@@ -484,6 +484,7 @@ struct Recorded {
     system: &'static str,
     wall: &'static str,
     glass: &'static str,
+    crown: Option<crate::tower_top::Top>,
 }
 
 fn recorded(key: &str) -> Option<&'static Recorded> {
@@ -498,11 +499,16 @@ fn recorded(key: &str) -> Option<&'static Recorded> {
                 let glass = CURTAIN_GLASS.iter().map(|g| g.0).find(|g| Some(*g) == text("glass"))?;
                 // (leaked once: a few dozen names)
                 let wall = &*format!("painted-white@{}", text("wall_srgb")?.trim_start_matches('#')).leak();
-                Some(Recorded { key: text("key")?.to_string(), system, wall, glass })
+                Some(Recorded { key: text("key")?.to_string(), system, wall, glass, crown: text("top").and_then(crate::tower_top::Top::parse) })
             })
             .collect()
     });
     table.iter().find(|r| r.key == key)
+}
+
+/// The top form a listed tower's record names.
+pub fn recorded_top(key: &str) -> Option<crate::tower_top::Top> {
+    recorded(key).and_then(|r| r.crown)
 }
 
 // The mix for a tower without a record: tones read by eye from licensed

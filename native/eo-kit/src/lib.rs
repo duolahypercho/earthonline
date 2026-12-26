@@ -32,6 +32,7 @@ pub mod clutter; // facade clutter (`--facade-clutter`): fire escapes, awnings, 
 pub mod condition; // one building's condition record and its tunables (`--wall-condition`)
 pub mod elevation;
 pub mod facade_orders; // (`--facade-orders`)
+pub mod tower_top; // (`--tower-records`) tower top forms
 pub mod sheds_roofs; // (`--shed-walls`, `--tower-roofs`)
 pub mod far_facade; // the far box's facade from the archetype's own spec
 pub mod fillmore_geary_buildings; // Fillmore St Bridge & Geary Blvd R1-R7 real-world buildings (`--no-fillmore-geary-detail`)
@@ -87,6 +88,7 @@ pub fn rules_cache_tag() -> String {
         archetypes::victorian_ornament::cache_tag().to_string(),
         facade_orders::cache_tag().to_string(),
         sheds_roofs::cache_tag(),
+        eo_data::tower_heights_tag().to_string(),
         if chinatown_enabled() { "chinatown".into() } else { String::new() },
         fillmore_geary_buildings::cache_tag(),
         pcg::city_infill::cache_tag().to_string(),
