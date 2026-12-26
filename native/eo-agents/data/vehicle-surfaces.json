@@ -1,0 +1,149 @@
+{
+  "schema": "vehicle-surfaces-1",
+  "layers": [
+    {
+      "name": "leather-fine",
+      "file": "external/vehicle-surfaces/leather-fine.png",
+      "sha256": "57b15c918b96eda16e04e3f9b28fd8763bd040095b9ef23185e4b4ea0f3a9949",
+      "tile_mm": 64.0,
+      "source": "https://ambientcg.com/a/Leather037 (scan)",
+      "licence": "CC0-1.0",
+      "note": "pebble grain at about 1.3 mm; tile_mm set from the grain size"
+    },
+    {
+      "name": "leather-nappa",
+      "file": "external/vehicle-surfaces/leather-nappa.png",
+      "sha256": "243218ff48846062592a8988c9526933abd5fe69fcf531042cc1698b41e54887",
+      "tile_mm": 72.0,
+      "source": "https://polyhaven.com/a/leather_white (scan)",
+      "licence": "CC0-1.0",
+      "note": "smooth hide, fine grain under 1 mm; tile_mm set from the grain size"
+    },
+    {
+      "name": "leather-perforated",
+      "file": "external/vehicle-surfaces/leather-perforated.png",
+      "sha256": "53d0a39ccfa2429dae0a11b1aa570ba6786f792e15e5802e250edb4fae5c3cde",
+      "tile_mm": 72.0,
+      "source": "https://polyhaven.com/a/leather_white (scan) + computed holes",
+      "licence": "CC0-1.0",
+      "note": "1 mm holes at 4.5 mm pitch, staggered rows, on the nappa grain"
+    },
+    {
+      "name": "fabric-woven",
+      "file": "external/vehicle-surfaces/fabric-woven.png",
+      "sha256": "7d2c112595b29a4ea557312c7444fc4329d5f726c3bf7aebaec950bbf98f2756",
+      "tile_mm": 90.0,
+      "source": "https://ambientcg.com/a/Fabric030 (scan)",
+      "licence": "CC0-1.0",
+      "note": "plain weave, thread about 0.7 mm; tile_mm set from the grain size"
+    },
+    {
+      "name": "fabric-sport",
+      "file": "external/vehicle-surfaces/fabric-sport.png",
+      "sha256": "885accd93e5df6008fa2e72ae451109f12608985884efb67a3a389345c6e2f5e",
+      "tile_mm": 80.0,
+      "source": "https://ambientcg.com/a/Fabric061 (scan)",
+      "licence": "CC0-1.0",
+      "note": "basket weave, check about 1.5 mm; tile_mm set from the grain size"
+    },
+    {
+      "name": "suede",
+      "file": "external/vehicle-surfaces/suede.png",
+      "sha256": "9f4831630a194dc21a88abdda2354a0ed64fff9d6fe70d724730a95b0cac29ba",
+      "tile_mm": 110.0,
+      "source": "https://polyhaven.com/a/scuba_suede (scan)",
+      "licence": "CC0-1.0",
+      "note": "napped suede cloth, nap about 0.5 mm; tile_mm set from the grain size"
+    },
+    {
+      "name": "headliner-knit",
+      "file": "external/vehicle-surfaces/headliner-knit.png",
+      "sha256": "81a2c32fb8e4c5c31f7d7f855fef3c7631d2953e13d034d21dfef488e889700d",
+      "tile_mm": 130.0,
+      "source": "https://polyhaven.com/a/knitted_fleece (scan)",
+      "licence": "CC0-1.0",
+      "note": "knit, wales about 1 mm; tile_mm set from the grain size"
+    },
+    {
+      "name": "carpet-loop",
+      "file": "external/vehicle-surfaces/carpet-loop.png",
+      "sha256": "a5fd70d6b47e99faa49bad665f6c4d6dcf419e3d6913c7f3c6365b4657cbae92",
+      "tile_mm": 200.0,
+      "source": "https://ambientcg.com/a/Carpet012 (scan)",
+      "licence": "CC0-1.0",
+      "note": "loop pile, tufts near the 2.5 mm of 1/10 gauge carpet; tile_mm set from the grain size"
+    },
+    {
+      "name": "plastic-soft-grain",
+      "file": "external/vehicle-surfaces/plastic-soft-grain.png",
+      "sha256": "da5166d39d73858e7503e7c0ff0cfef84803ddc907343c7a1756effccdf8411b",
+      "tile_mm": 60.0,
+      "source": "procedural",
+      "licence": "made by native/tools/vehicle_surfaces.py, project licence",
+      "note": "moulded grain, 1.2 mm cells, 0.051 mm deep (Mold-Tech MT-11030)"
+    },
+    {
+      "name": "plastic-hard-grain",
+      "file": "external/vehicle-surfaces/plastic-hard-grain.png",
+      "sha256": "d3265fcc8be5445c9aa3b442e4b0f770b3642acfde6bc168f35315dd9f0becc8",
+      "tile_mm": 40.0,
+      "source": "procedural",
+      "licence": "made by native/tools/vehicle_surfaces.py, project licence",
+      "note": "stipple, about 0.6 mm, 0.038 mm deep (Mold-Tech MT-11020)"
+    },
+    {
+      "name": "plastic-trim-coarse",
+      "file": "external/vehicle-surfaces/plastic-trim-coarse.png",
+      "sha256": "5fce3760adb351704d375d7b10fdff5698b756c069d4c3e3eb315f9116880527",
+      "tile_mm": 90.0,
+      "source": "procedural",
+      "licence": "made by native/tools/vehicle_surfaces.py, project licence",
+      "note": "moulded grain, 1.8 mm cells, 0.076 mm deep (Mold-Tech MT-11040)"
+    },
+    {
+      "name": "rubber-ribbed",
+      "file": "external/vehicle-surfaces/rubber-ribbed.png",
+      "sha256": "b47a1ff1904d0338e45518187b504bea9fe1f62561dc7c7590cde25945756253",
+      "tile_mm": 64.0,
+      "source": "procedural",
+      "licence": "made by native/tools/vehicle_surfaces.py, project licence",
+      "note": "ribs along v at 4 mm pitch, 1 mm deep; profile chosen, not measured"
+    },
+    {
+      "name": "carbon-twill",
+      "file": "external/vehicle-surfaces/carbon-twill.png",
+      "sha256": "041f9f32dbf9f1e2893e3dcc70758f032a20f840b36e4bd26bb5dc6de4faffa7",
+      "tile_mm": 64.0,
+      "source": "procedural",
+      "licence": "made by native/tools/vehicle_surfaces.py, project licence",
+      "note": "2x2 twill, 2 mm tows (3K cloth, 5 ends and 5 picks a cm), warp along v"
+    },
+    {
+      "name": "wood-open-pore",
+      "file": "external/vehicle-surfaces/wood-open-pore.png",
+      "sha256": "30adeb18a84cdc257c73f6dd3f9815e9b937110a191d0245b73d07fad0c91459",
+      "tile_mm": 500.0,
+      "source": "https://polyhaven.com/a/ash_veneer (scan)",
+      "licence": "CC0-1.0",
+      "note": "grain along u, 500 mm cut of a 1000 mm scan, pores from its picture; colour comes from the finish"
+    },
+    {
+      "name": "aluminium-brushed",
+      "file": "external/vehicle-surfaces/aluminium-brushed.png",
+      "sha256": "10f020a90a63fa1981de89f6c19a38fdf3caa045065bdd05961c9359e44764b5",
+      "tile_mm": 50.0,
+      "source": "procedural",
+      "licence": "made by native/tools/vehicle_surfaces.py, project licence",
+      "note": "hairline along u, scratches about 0.16 mm apart, rms slope 0.1"
+    },
+    {
+      "name": "paint-orange-peel",
+      "file": "external/vehicle-surfaces/paint-orange-peel.png",
+      "sha256": "8a02a781212852a176104cea714a41d72acd87ae6da4f00ee761c33f298c9ab8",
+      "tile_mm": 100.0,
+      "source": "procedural",
+      "licence": "made by native/tools/vehicle_surfaces.py, project licence",
+      "note": "4 mm long wave with a little 1 mm, rms slope 0.006 (wavelengths after BYK wave-scan, height chosen)"
+    }
+  ]
+}
