@@ -39,6 +39,9 @@ use crate::life::{AgeGroup, CitizenId, Occupation};
 use crate::network::Network;
 use crate::output::{HeldPropKind, KIND_AMBULANCE, KIND_POLICE, SocialState, VoiceAgeBand};
 use crate::rng::Key;
+
+/// (`--car-pull-out`) What a driver does about being pulled out, and the child rule.
+pub mod pull_out;
 use crate::routing::nearest_lane;
 use crate::social::Personality;
 use crate::vehicles::Fleet;
@@ -1394,6 +1397,14 @@ impl CrimeDirector {
             .find(|e| e.vehicle_id == vehicle_id && e.stage != CarjackStage::Resolved)
         {
             return Some(existing.encounter_id);
+        }
+
+        // Never a car with a child in it.
+        if std::iter::once(&driver_id)
+            .chain(passenger_ids)
+            .any(|id| self.citizen_profiles.get(id).is_some_and(CrimeCitizenProfile::is_child))
+        {
+            return None;
         }
 
         let encounter_id = self.alloc_encounter_id();
