@@ -159,7 +159,7 @@ pub const TWILIGHT_AEROSOL: f64 = 0.43;
 pub const LENS_SPILL: [&str; 2] = ["--lamp-lens-spill", "--no-lamp-lens-spill"];
 
 pub fn accepts(arg: &str) -> bool {
-    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS].iter().any(|p| p.contains(&arg))
+    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON].iter().any(|p| p.contains(&arg))
 }
 
 /// Whether the last form of `pair` in `args` is its on form.
@@ -372,6 +372,36 @@ pub fn far_haze_cut() -> f32 {
     1.0 - pct as f32 / 100.0
 }
 
+/// `--lamps-come-on` (with `--lamp-units`, on in the high presets): each street
+/// lamp by its own light level instead of nearly all in three degrees of sun.
+pub const LAMPS_COME_ON: [&str; 2] = ["--lamps-come-on", "--no-lamps-come-on"];
+
+/// `--lamps-come-on` on the command line (off).
+pub fn lamps_come_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args(), LAMPS_COME_ON))
+}
+
+/// The darkest sky share a lamp's own photocell sees (a lamp deep among tall
+/// buildings or under a tree; inferred): its level is crossed that much earlier.
+pub const LAMP_DEEPEST_SKY_SHARE: f64 = 0.1;
+
+/// The share of street lamps on. A photocontrol switches at 1.5 fc +- 0.5 fc on
+/// its own cell (ANSI C136.10, as Riverside Public Utilities spec. 1-6.3 and
+/// other utility specifications cite it), off at up to 1.5 x that; its cell sees
+/// the sky's share its place leaves it. So the open sky's levels are log-uniform
+/// from 1 fc to 2 fc / `LAMP_DEEPEST_SKY_SHARE` (215 down to 11 lx: about 20
+/// minutes of an evening here), on the clear twilight of the AMS civil-twilight
+/// anchors (eo-sky `night::twilight_lux`) dimmed by the weather (`dome`).
+pub fn lamp_share(sun_alt_deg: f64, dome: f64, morning: bool) -> f64 {
+    use eo_sky::night::{FOOTCANDLE_LX, PHOTOCELL_OFF_OVER_ON, PHOTOCELL_ON_FC};
+    let k = if morning { PHOTOCELL_OFF_OVER_ON } else { 1.0 };
+    let lo = PHOTOCELL_ON_FC[0] * FOOTCANDLE_LX * k;
+    let hi = PHOTOCELL_ON_FC[1] * FOOTCANDLE_LX * k / LAMP_DEEPEST_SKY_SHARE;
+    let lux = eo_sky::night::twilight_lux(sun_alt_deg.clamp(-18.0, 12.0)) * dome.clamp(1e-3, 1.0);
+    ((hi / lux).ln() / (hi / lo).ln()).clamp(0.0, 1.0)
+}
+
 /// `--station-rider-light` on the command line (off).
 pub fn rider_light_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -559,5 +589,16 @@ mod tests {
     fn natural_sky_leaves_the_evening_bank_alone() {
         assert_eq!(morning_weight(7.6), 1.0);
         assert_eq!(morning_weight(18.84258), 0.0);
+    }
+
+    #[test]
+    fn natural_sky_lamps_come_on_over_twenty_minutes() {
+        assert_eq!(lamp_share(2.0, 1.0, false), 0.0);
+        assert_eq!(lamp_share(-5.0, 1.0, false), 1.0);
+        // evening: the sun falls about a degree in five minutes here
+        let first = (0..800).map(|i| -(i as f64) * 0.01).find(|&a| lamp_share(a, 1.0, false) > 0.0).unwrap();
+        let last = (0..800).map(|i| -(i as f64) * 0.01).find(|&a| lamp_share(a, 1.0, false) >= 1.0).unwrap();
+        assert!(first - last > 3.0 && first - last < 5.0, "{first} {last}");
+        assert!(lamp_share(-2.0, 1.0, true) > lamp_share(-2.0, 1.0, false));
     }
 }

@@ -8897,6 +8897,11 @@ impl LookGpu {
         }
         let Some(t) = terms else { return };
         t.lamps_on = eo_sky::lamp_units::population_on(f.model.sun.altitude_deg, t.weather.profile.brightness);
+        // (`--lamps-come-on`, natural_sky.rs) each lamp by its own photocell level
+        if crate::natural_sky::lamps_come_on() {
+            let sun = &f.model.sun;
+            t.lamps_on = crate::natural_sky::lamp_share(sun.altitude_deg, t.weather.profile.brightness, sun.hour_angle_deg < 0.0);
+        }
     }
 
     fn night_photometry(&self, on: bool, f: &mut LookFrame, terms: Option<&mut eo_sky::SkyTerms>) {
