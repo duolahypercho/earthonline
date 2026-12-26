@@ -1743,14 +1743,13 @@ impl LivePosePool {
                 }
             }
 
-            if live_motion_on && fitted_portrait && let Some(state) = &slot_state.live_motion {
-                state.ground_gaze(&slot_state.last_pose, &mut pose, scale);
-            }
-
             // 3. Head + Neck look-at IK toward attention target, plus residual eye target.
             let mut look_local_for_eyes: Option<Vec3> = None;
             let mut want_head_yaw = 0.0f32;
             let mut want_head_pitch = 0.0f32;
+            if live_motion_on && fitted_portrait && let Some(state) = &slot_state.live_motion {
+                state.ground_gaze(&slot_state.last_pose, &mut pose, scale);
+            }
             if let Some(rich) = req.rich && !(live_motion_on && fitted_portrait) {
                 let (raw_tgt, raw_w) = if live_motion_on
                     && rich.behavior.alert_weight > 0.02
