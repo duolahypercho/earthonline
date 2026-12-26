@@ -1288,6 +1288,11 @@ impl PropLibrary {
             h.update(b"plant-bark-v1");
             h.update(include_bytes!("props_lib2/wood.rs"));
         }
+        // (`--crown-rim`) the trees' opened crowns (off: the key as before).
+        if crate::crown_rim::on() {
+            h.update(b"crown-rim-v1");
+            h.update(include_bytes!("crown_rim.rs"));
+        }
         // the Dolores stout fan palms' skirts follow `--no-dolores-palm-records` (vegetation_models.rs; off: the key as before).
         if eo_landmarks::vegetation::dolores_palm_records() {
             h.update(b"dolores-palm-records-v1");

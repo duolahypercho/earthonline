@@ -211,6 +211,8 @@ pub mod props_lib2;
 pub mod props_leaf_vein; // (`--leaf-venation`, opt-in) the leaves' venation programs by their rows' leaf types
 pub mod crown_form; // (`--crown-form`) lit and shaded leaf masses in a crown
 pub mod scattered_undersides; // (`--scattered-undersides`) rusty leaf faces here and there
+pub mod park_soil_tone; // (`--park-soil-tone`) no brick-red park earth
+pub mod crown_rim; // (`--crown-rim`) crowns open at their edges
 pub mod crown_gaps; // (`--crown-gaps`) sky through a crown of clumped leaves
 pub mod props_leaf_glint;
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)

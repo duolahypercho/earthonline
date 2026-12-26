@@ -1930,7 +1930,9 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
                         ids[k] = out.finish();
                     }
                     Some(m) => {
-                        lit_tree_mesh(&mut out.b, m, m_bark, m_leaf, f32::INFINITY, light.as_ref());
+                        // (`--crown-rim`) the trees' crowns open at their edges; not the shrubs'
+                        let opened = (model < V_SHRUB && crate::crown_rim::on()).then(|| crate::crown_rim::open(m, id));
+                        lit_tree_mesh(&mut out.b, opened.as_ref().unwrap_or(m), m_bark, m_leaf, f32::INFINITY, light.as_ref());
                         ids[k] = out.finish();
                     }
                     None => out.missing.push(format!("coastal species {id} {tier}: not cooked")),
@@ -1954,6 +1956,7 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
             for (lod, tier) in ["near", "coarse", "distant"].into_iter().enumerate() {
                 match crate::park_tree_mesh::forked(species, tier) {
                     Ok(tree) => {
+                        let tree = if crate::crown_rim::on() { crate::crown_rim::open(&tree, species) } else { tree };
                         lit_tree_mesh(&mut out.b, &tree, m_bark, m_leaf, f32::INFINITY, light.as_ref());
                         ids[lod] = out.finish();
                     }
