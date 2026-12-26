@@ -1676,6 +1676,9 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         }
         if world.hlod.is_some() {
             r.bytes.draws += r.attach_far_lights(ctx, far_lamps.as_deref().unwrap_or(&lamps)); // stage 3, the same lamps far away
+            if eo_render::far_cars::on() {
+                r.bytes.draws += r.attach_far_cars(ctx, &crate::far_traffic::lanes(world)); // (`--far-car-lights`)
+            }
         }
         // By the water: the cells whose centre is within WATERSIDE_M of the
         // shore (eo-water's shore field, + over water); a lamp in one, the

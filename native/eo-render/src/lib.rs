@@ -121,6 +121,7 @@ pub mod hlod; // hlod
 pub mod hlod_bake; // hlod
 pub mod hlod_district; // hlod
 pub mod hlod_lights; // hlod
+pub mod far_cars; // (`--far-car-lights`) the far city's moving car lamps
 mod cove_canopy;
 pub mod impostor_bake; // (`--tree-impostors`) the distant trees' octahedral impostors' bake
 pub mod photoreal_trees; // (`--photoreal-impostors`) the Photoreal Trees add-on's species as stored impostors
@@ -1338,6 +1339,8 @@ pub struct Renderer {
     pub hlod: std::sync::OnceLock<hlod::HlodGpu>,
     /// the far street lamps by night (stage 3) and the distant trees (stage 4).
     pub hlod_lights: std::sync::OnceLock<hlod_lights::FarLights>,
+    /// (`--far-car-lights`) none without the switch.
+    pub far_cars: std::sync::OnceLock<far_cars::FarCars>,
     pub hlod_trees: std::sync::OnceLock<hlod_trees::FarTrees>,
     /// the lighting additions' hooks (`look.options.lighting` says which are
     /// on) and their own timestamp set (`set_lighting_timestamps`).
@@ -2914,6 +2917,7 @@ impl Renderer {
             hlod_flags_buf,                         // hlod
             hlod: std::sync::OnceLock::new(),       // hlod
             hlod_lights: std::sync::OnceLock::new(), // hlod
+            far_cars: std::sync::OnceLock::new(),
             hlod_trees: std::sync::OnceLock::new(),  // hlod
             far_shadow: far_shadow::FarShadowGpu::new(d, far_shadow::scene_heights(&objects)), // lighting
             ambient: ambient::AmbientGpu::new(d),
@@ -3414,6 +3418,18 @@ impl Renderer {
         });
         let b = l.bytes;
         let _ = self.hlod_lights.set(l);
+        b
+    }
+
+    /// (`--far-car-lights`) the far city's moving car lamps on `lanes` (once,
+    /// after `attach_far_lights`, whose pass draws them). Returns the bytes allocated.
+    pub fn attach_far_cars(&self, ctx: &GpuContext, lanes: &[far_cars::FarLane]) -> u64 {
+        if !far_cars::on() || self.far_cars.get().is_some() || self.hlod_lights.get().is_none() {
+            return 0;
+        }
+        let c = far_cars::FarCars::new(&ctx.device, &self.draw_bgl, self.look.main_bind_group_layout(), self.sample_count, self.debug_ids, lanes);
+        let b = c.bytes;
+        let _ = self.far_cars.set(c);
         b
     }
 
@@ -4645,6 +4661,9 @@ impl Renderer {
             && let Some(l) = self.hlod_lights.get()
         {
             l.update(queue, cam.fov_y_deg, self.look.render_size().1, true); // stage 3
+        }
+        if let Some(c) = self.far_cars.get() {
+            c.update(queue, cam.fov_y_deg, self.look.render_size().1, self.look.sky.world_time(), self.look.time_of_day());
         }
         if let Some(t) = self.hlod_trees.get() {
             t.set_counted_active(!ug.no_sky_portal);
@@ -5976,6 +5995,9 @@ impl Renderer {
                         // stage 3, the far lamps over the sky and the city (with water: after the water pass).
                         self.look.bind_main(&mut pass);
                         l.draw(&mut pass, active_depth);
+                        if let Some(c) = self.far_cars.get() {
+                            c.draw(&mut pass);
+                        }
                     }
                 }
                 if use_blend_rt && std::ptr::eq(pipeline, active_blend) {
@@ -6599,6 +6621,9 @@ impl Renderer {
                     pass.set_bind_group(0, &draw_bg, &[]);
                     self.look.bind_main(pass);
                     l.draw(pass, active_depth);
+                    if let Some(c) = self.far_cars.get() {
+                        c.draw(pass);
+                    }
                 }
                 if fold_wires && rest_meas & 32 == 0 {
                     if let Some(p) = self.props.get() {
