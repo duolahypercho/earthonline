@@ -4592,6 +4592,101 @@ mod crowd_model_tests {
     }
 
     #[test]
+    fn generated_carry_gaits_keep_the_grip_and_match_free_stride() {
+        use crate::motion::{GaitKind, StyleMeta};
+        use crate::pose_pool::{BipPose, J_L_HAND, J_R_HAND, J_R_UARM};
+        use eo_sim::output::HeldPropKind::*;
+
+        let (mut feeder, mut frame) = scene(1, &[(0, -3.), (0, -6.), (0, -9.)], true);
+        feeder.corridor_life = true;
+        let region = &mut frame.regions[0];
+        for (resident, prop) in region.npc_rich.iter_mut().zip([Phone, GroceryBag, CoffeeCup]) {
+            resident.held_prop = prop;
+        }
+        region.walkers[3].id = (100..200).find(|&id| {
+            crate::corridor_life::everyday_walker_prop(id, 0., 0.).is_none()
+        }).unwrap();
+
+        let lib = Arc::get_mut(&mut feeder.lib).unwrap();
+        lib.models.push(crate::GpuModel::default());
+        lib.meta.handheld_prop_models = vec![1; crate::props::HANDHELD_PROP_COUNT];
+        let sk = crate::humans::refit::generated_bind(crate::humans::BodyStyle::Closeup);
+        let bind: Vec<_> = sk.pos.iter().map(|p| p.to_array()).collect();
+        lib.meshes.push(crate::GpuMesh { pad: [0, bind.len() as u32, 0], ..Default::default() });
+        let mo = &mut lib.meta.motion;
+        mo.realistic_gait = true;
+        mo.corridor_life = true;
+        mo.walk_frames = crate::motion::WALK_FRAMES;
+        mo.group_bind = vec![bind.clone()];
+        mo.person_group = vec![0];
+        mo.group_walk = vec![Vec::new()];
+        mo.carry_bag_style = Some(2);
+        mo.carry_coffee_style = Some(3);
+        mo.jog_style = Some(4);
+        mo.run_style = Some(5);
+        mo.sprint_style = Some(6);
+        // Give the fast gaits a distinct free-hand swing and a raised knee.
+        // The carry variants must preserve the other hand and the legs.
+        for (name, kind, stride) in [
+            ("Neutral", GaitKind::Walk, 1.4),
+            ("OnPhoneRight", GaitKind::Walk, 1.3),
+            ("CarryBagRight", GaitKind::CarryBag, 1.2),
+            ("CarryCoffeeRight", GaitKind::CarryCoffee, 1.2),
+            ("Jog", GaitKind::Jog, 2.0),
+            ("Run", GaitKind::Run, 2.4),
+            ("Sprint", GaitKind::Sprint, 2.9),
+        ] {
+            let phone = name == "OnPhoneRight";
+            mo.styles.push(StyleMeta { name: name.into(), kind, phone, stride, speed: stride, ..Default::default() });
+            mo.group_walk[0].push([stride, stride]);
+            let mut pose = BipPose::bind(&bind);
+            if kind.is_run() {
+                pose.rotate_subtree(47, Quat::from_rotation_x(-0.6));
+                pose.rotate_subtree(10, Quat::from_rotation_x(0.4));
+            } else if phone || kind.is_carry() {
+                let q = Quat::from_rotation_z(if phone { -1.2 } else { 0.6 });
+                pose.rotate_subtree(J_R_UARM, q);
+            }
+            for _ in 0..=mo.walk_frames {
+                let start = lib.bones.len();
+                pose.write_skin_rows(&bind, &mut lib.bones);
+                lib.bones.truncate(start + bind.len() * 3);
+            }
+        }
+        crate::rocketbox::add_generated_carry_gaits(&sk, mo, &mut lib.bones);
+        lib.meta.clip_frames[0] = mo.styles.len() as u32 * (mo.walk_frames + 1);
+        let mut output = Vec::new();
+        for (speed, kind) in [(2.9, GaitKind::Jog), (4.8, GaitKind::Run), (7.2, GaitKind::Sprint)] {
+            for walker in &mut frame.regions[0].walkers {
+                walker.speed = speed;
+            }
+            frame.time += 1.0;
+            feeder.build(&frame, &mut output);
+            let lib = &feeder.lib;
+            let free = feeder.walker_slots[3];
+            let free_body = &output[free.index];
+            assert!(free.held.is_none());
+            assert_eq!(lib.meta.motion.styles[free.style].kind, kind);
+            let local = |body: &GpuAgent, j| {
+                (crate::rig::joint_at(lib, body, j).unwrap() - Vec3::from(body.pos)) / body.scale
+            };
+            for (walker, prop) in feeder.walker_slots[..3].iter().zip([Phone, GroceryBag, CoffeeCup]) {
+                let body = &output[walker.index];
+                assert_eq!(walker.held.unwrap().kind, prop);
+                assert_eq!(lib.meta.motion.styles[walker.style].kind, kind);
+                assert!((walker.stride_m / body.scale - free.stride_m / free_body.scale).abs() < 1e-5);
+                for joint in [J_L_HAND, 48, 49] {
+                    assert!(local(body, joint).distance(local(free_body, joint)) < 1e-5);
+                }
+                assert!(local(body, J_R_HAND).distance(local(free_body, J_R_HAND)) > 0.05);
+                assert!(Vec3::from(output[walker.held.unwrap().index].pos)
+                    .distance(crate::rig::joint_at(lib, body, J_R_HAND).unwrap()) < 0.15);
+            }
+            output.clear();
+        }
+    }
+
+    #[test]
     fn held_slot_records_only_emitted_props_and_retires_on_reuse() {
         let (mut feeder, mut frame) = scene(1, &[(0, -3.)], true);
         feeder.corridor_life = false;
