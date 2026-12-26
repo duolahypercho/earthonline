@@ -375,6 +375,20 @@ impl Regions {
         self.handoff();
     }
 
+    /// A closed cell can still have walkers in neighboring cells. Keep
+    /// their birth pages reserved until the last walker on each page retires.
+    fn available_walker_page(&self, key: RegionKey, mut page: u32) -> u32 {
+        let occupied: HashSet<_> = self.cells.iter()
+            .map(|c| self.walker_origins[c.walker_block as usize])
+            .chain(self.world.regions.iter().flat_map(|r| &r.crowd.walkers)
+                .map(|w| self.walker_origin(w.key)))
+            .collect();
+        while occupied.contains(&walker_origin(key, page)) {
+            page = page.wrapping_add(1);
+        }
+        page
+    }
+
     fn renumber_exhausted(&mut self) {
         let mut need = vec![];
         for (i, c) in self.cells.iter().enumerate() {
@@ -397,9 +411,10 @@ impl Regions {
                 self.cells[i].car_block = b;
                 self.world.regions[i].fleet.next_id = b * ID_BLOCK;
             } else {
+                let page = self.available_walker_page(self.cells[i].key, self.cells[i].walker_page.wrapping_add(1));
                 let cell = &mut self.cells[i];
                 cell.walker_block = b;
-                cell.walker_page = cell.walker_page.wrapping_add(1);
+                cell.walker_page = page;
                 self.walker_origins[b as usize] = walker_origin(cell.key, cell.walker_page);
                 if self.cast_block == Some(b) {
                     self.cast_block = None;
@@ -418,13 +433,16 @@ impl Regions {
         cfg.people = People::Bubble(eo_sim::consts::CrowdBubble::for_level(eo_sim::consts::DEFAULT_PEOPLE_LEVEL));
         let focus = Focus { x: v.x, z: v.z, yaw: v.yaw };
         let mut r = Region::with_id_base(&self.world.net, cell_seed(key), cfg, focus, car_block * ID_BLOCK);
-        self.walker_origins[walker_block as usize] = walker_origin(key, 0);
+        let walker_page = self.available_walker_page(key, 0);
+        self.walker_origins[walker_block as usize] = walker_origin(key, walker_page);
         // A handed-off actor keeps its role even if the home cell is
         // unloaded. Never advertise a second block while that one lives.
         if self.cast_block == Some(walker_block) {
             self.cast_block = None;
         }
-        if Some(key) == self.cast_home && self.cast_block.is_none_or(|b| !self.blocks_in_use().contains(&b)) {
+        if walker_page == 0 && Some(key) == self.cast_home
+            && self.cast_block.is_none_or(|b| !self.blocks_in_use().contains(&b))
+        {
             self.cast_block = Some(walker_block);
         }
         r.set_walker_key_range(walker_block * ID_BLOCK..(walker_block + 1) * ID_BLOCK);
@@ -435,7 +453,7 @@ impl Regions {
         }
         self.world.regions.push(r);
         let now = self.stats.updates;
-        self.cells.push(Cell { key, car_block, walker_block, walker_page: 0, last_near: now, opened: now, warm });
+        self.cells.push(Cell { key, car_block, walker_block, walker_page, last_near: now, opened: now, warm });
         self.stats.opened += 1;
     }
 
@@ -545,6 +563,60 @@ mod recipe_tests {
         restart.open(key, 6006, 6007, false, &spawn);
         assert!(restart.is_cast_page(6007 * ID_BLOCK));
         assert_eq!(restart.walker_origin(6007 * ID_BLOCK + 17), original);
+    }
+
+    #[test]
+    fn reopening_does_not_reissue_a_handed_off_walkers_birth_key() {
+        use eo_data::sim_source::SimSource;
+        use eo_net::snapshot::{CLASS_WALKER, QState, net_id, show};
+        use eo_sim::pedestrians::Walker;
+        use eo_sim::standards::{SignalTiming, Standards, StreetDims};
+
+        let stds = Standards::load(&eo_data::DataPaths::discover().unwrap()).unwrap();
+        let source = Arc::new(eo_sim::native::NativeSource::new(
+            SimSource { roads: vec![], signals: vec![] },
+            StreetDims::from_standards(&stds).unwrap(),
+            SignalTiming::from_standards(&stds).unwrap(),
+        ));
+        let home = Viewer { player: 1, x: 100., z: 100., yaw: 0. };
+        let neighbor = Viewer { player: 2, x: 900., ..home };
+        let key = RegionKey::of(0, home.x, home.z);
+        let mut regions = Regions::new(source, 42, 0);
+        regions.set_cast_home([home.x, home.z, home.yaw]);
+        regions.open(key, 1, 2, false, &home);
+        regions.open(RegionKey::of(0, neighbor.x, neighbor.z), 3, 4, false, &neighbor);
+
+        let first = 2 * ID_BLOCK;
+        let look = |r: &Regions, id| {
+            let state = QState::default().with_walker_origin(r.walker_origin(id))
+                .with_cast_page(r.is_cast_page(id));
+            show(net_id(CLASS_WALKER, id), &state)
+        };
+        let original = look(&regions, first);
+        let walker = Walker::new(first, 0, 0., 1, 1.2, 0., 1, false, 0.);
+        regions.world.regions[0].crowd.adopt(walker, REGION_M + 10., home.z);
+        regions.handoff();
+        assert_eq!(regions.world.regions[1].crowd.walkers[0].key, first);
+
+        // Close the home cell while the neighbor still owns the original.
+        regions.stats.updates = (CLOSE_S * eo_net::proto::TICK_HZ as f64) as u64;
+        regions.update(&[neighbor]);
+        assert!(regions.find(key).is_none());
+        regions.open(key, 5, 6, true, &home);
+        let old = look(&regions, first);
+        let newcomer = look(&regions, 6 * ID_BLOCK);
+        assert_eq!(old.walker_look, original.walker_look);
+        assert!(old.cast_page);
+        assert_ne!(newcomer.walker_look, old.walker_look);
+        assert!(!newcomer.cast_page);
+
+        // A later rollover must also skip the page already in use.
+        let index = regions.find(key).unwrap();
+        regions.world.regions[index].crowd.next_key = 7 * ID_BLOCK;
+        regions.renumber_exhausted();
+        let next = look(&regions, regions.world.regions[index].crowd.next_key);
+        assert_ne!(next.walker_look, old.walker_look);
+        assert_ne!(next.walker_look, newcomer.walker_look);
     }
 
     #[test]
