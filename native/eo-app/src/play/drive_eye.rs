@@ -248,6 +248,8 @@ pub(super) struct DriveEye {
 impl DriveEye {
     /// Whether this frame's picture cuts between the chase view and the driver's.
     pub(super) fn cut(&mut self, seated: bool) -> bool {
+        // (`--car-cabin-shadows`) from the seat the first shadow cascade is the cabin's
+        eo_look::shadow::set_seat_view(seated);
         std::mem::replace(&mut self.seated, seated) != seated && !(head::flow() && (self.handing || self.transfer.is_some()))
     }
 
