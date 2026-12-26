@@ -30,5 +30,8 @@
   },
   "looks": {
     "wear": "private"
+  },
+  "points": {
+    "eye": [0.34, 1.125, -0.22]
   }
 }
