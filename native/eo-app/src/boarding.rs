@@ -789,6 +789,79 @@ mod tests {
         openings::set_on(false);
     }
 
+    /// Palm to handle at contact and when the door first moves, and the times of a get-in, on the
+    /// drawn skeleton (printed; board/REFERENCES.md holds the numbers).
+    #[test]
+    fn contacts_and_timing_measured() {
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let source = PeopleSource::from_env();
+        if matches!(source, PeopleSource::Off) { return; }
+        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        let mut lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &source,
+            CookOptions { vehicle_poses: true, ..Default::default() }).unwrap();
+        assert!(lib.install_player_live_rig().unwrap());
+        openings::set_on(true);
+        let rig = lib.player_live_rig.as_ref().unwrap();
+        let mesh = &lib.meshes[lib.models[lib.meta.player_model as usize].meshes[0] as usize];
+        let person_scale = eo_data::groundscale::people() as f32;
+        // the wrist solver's miss with the hand fully there, else the drawn palm to the point
+        let measure = |posture: Posture, mirrored: bool, right: bool, target: Vec3, weight: f32, palm_up: bool| {
+            let mut person = eo_agents::GpuAgent { model: lib.meta.player_model, ..Default::default() };
+            assert!(posture.apply(&lib, &mut person));
+            let mut pose = eo_agents::pose_pool::sample_baked_slot(&lib, mesh.pad[0] as usize, mesh.pad[1] as usize, person.clip as usize, person.clip_phase, &rig.bind);
+            if mirrored { pose = transfer_pose::mirror(&pose); }
+            let (held, miss) = transfer_pose::take(&mut pose, right, target, weight, palm_up);
+            let (hand, middle) = if right { (eo_agents::pose_pool::J_R_HAND, eo_agents::pose_pool::J_R_FINGER2) } else { (eo_agents::pose_pool::J_L_HAND, eo_agents::pose_pool::J_L_FINGER2) };
+            let d = if held >= 0.999 { miss } else { pose.pos[hand].lerp(pose.pos[middle], 0.65).distance(target) };
+            d * person_scale * 100.0
+        };
+        for model in [VehicleModel::Sedan, VehicleModel::DeliveryVan] {
+            for start_x in [2.0, -2.0] {
+                let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+                world.load_blocking(DVec3::ZERO, 60.0);
+                let mut player = Player::new(DVec3::new(start_x, 0.0, 0.05), 0.0);
+                let index = player.spawn_vehicle_with_config(&mut world, VehicleConfig { model, ..Default::default() }, DVec3::ZERO, 0.0);
+                for _ in 0..75 { player.fixed_step(&mut world, &StepInput::default()); }
+                let entry = Transfer::start(&player, &world, &lib, None).unwrap();
+                let Target::Car { length, .. } = entry.target else { panic!() };
+                let walk = length / WALK_MPS;
+                let (mut first_door, mut touched, mut open, mut shut) = (None, None, None, None);
+                let (mut worst_inner, mut inner_contact) = (f32::MAX, None);
+                while !entry.expired(&player) {
+                    player.fixed_step(&mut world, &hold());
+                    let t = entry.elapsed(&player) - walk;
+                    let Some(frame) = entry.frame(&player, &world) else { continue };
+                    let door = entry.scripted(&player).map(|s| s.2).or(frame.door.map(|d| d.1)).unwrap_or(0.0);
+                    let d = frame.live.grip.zip(frame.posture).map(|(g, p)| {
+                        let target = frame.orientation.as_quat().inverse() * g.at / person_scale;
+                        (measure(p, frame.live.mirrored, g.right, target, g.weight, g.palm_up), g.weight)
+                    });
+                    if t < 0.6 && touched.is_none() && d.is_some_and(|(d, w)| w > 0.9 && d <= 4.0) { touched = Some((t, d.unwrap().0)); }
+                    if door > 0.001 && first_door.is_none() { first_door = Some((t, d.map(|d| d.0))); }
+                    if door > 0.99 && open.is_none() { open = Some(t); }
+                    if open.is_some() && door < 0.001 && shut.is_none() { shut = Some(t); }
+                    if t > 0.8 && let Some((d, w)) = d && w > 0.9 {
+                        worst_inner = worst_inner.min(d);
+                        if d <= 4.0 && inner_contact.is_none() { inner_contact = Some(t); }
+                    }
+                }
+                eprintln!("MEASURE {model:?} from x {start_x}: walk {walk:.2} s; outer contact {touched:?}; door first moves {first_door:?}; open {open:?}; shut {shut:?}; inner pull contact {inner_contact:?} nearest {worst_inner:.1} cm; total {:.2}", entry.duration - walk);
+            }
+        }
+        for body in ["sedan", "deliveryVan"] {
+            let cabin = openings::Car::of(&vehicle_rig::of(&lib, body).unwrap());
+            for (part, _) in cabin.parts.iter().filter(|(p, _)| p.slot > 1) {
+                let scale = eo_data::groundscale::vehicles() as f32;
+                let mark = (part.hand + part.out * openings::STAND_M).with_y(0.0) * scale;
+                let turn = glam::Quat::from_rotation_y((-part.out.x).atan2(-part.out.z));
+                let target = turn.inverse() * (part.hand * scale - mark) / person_scale;
+                let cm = measure(Posture::Entry(0.0), false, true, target, 1.0, true);
+                eprintln!("MEASURE {body} {}: palm to hand point {cm:.1} cm, point {:?}", part.opening.node, part.hand);
+            }
+        }
+        openings::set_on(false);
+    }
+
     #[test]
     fn entry_from_the_passenger_side_walks_around_each_playable_car() {
         let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
