@@ -315,7 +315,14 @@ impl HeroPeopleFeatures {
             inst.physiology[2..].fill(0.);
         } else if self.people_portrait && mesh.speech_rig {
             eo_agents::morphs::articulate_portrait(weights);
-            eo_agents::morphs::couple_expression(weights);
+            let paired = mesh.paired_head(inst);
+            eo_agents::morphs::couple_portrait_expression(weights, paired);
+            if paired {
+                // Keep the optical receiver in step with the uploaded lids.
+                let blink = weights[eo_agents::morphs::AK_EYE_BLINK_L]
+                    .max(weights[eo_agents::morphs::AK_EYE_BLINK_R]);
+                inst.eye_target[3] = inst.eye_target[3].max(blink);
+            }
         }
     }
 
@@ -916,6 +923,13 @@ struct MeshSplit {
     /// Close-up 3D micro-groom strands (`kind 1..=4`: flyaways, brows, lashes, stubble -> fringe <= 7.2 m).
     hair_micro_first: u32,
     hair_micro_count: u32,
+}
+
+impl MeshSplit {
+    fn paired_head(&self, inst: &HeroInstanceData) -> bool {
+        let layers = inst.rig_info[2];
+        self.head_tile.is_some() && layers != u32::MAX && layers >> 16 != 0
+    }
 }
 
 /// Recorded per-frame draw range for one active hero slot in `hero_skinned_vb`.
@@ -3956,7 +3970,7 @@ impl PeopleHeroGpu {
             let mut inst = raw;
             self.features.apply_actor_controls(&split, &mut inst, &mut weights[slot as usize * HERO_MORPH_WEIGHTS..]);
             let mut profile = if split.lid_fit[1] > 0.0 { HERO_JOB_CLOSEUP } else { 0 };
-            let matched_head = split.head_tile.is_some() && inst.rig_info[2] != u32::MAX && inst.rig_info[2] >> 16 != 0;
+            let matched_head = split.paired_head(&inst);
             if self.features.people_portrait && (split.near_base.is_some() || split.reduced || matched_head) {
                 profile = HERO_JOB_PORTRAIT;
             }
@@ -5135,6 +5149,32 @@ mod portrait_tests {
         assert_eq!(matched(None), 0);
         assert_eq!(matched(Some(227)), 1);
         assert_eq!(matched(Some(999)), 0);
+    }
+
+    #[test]
+    fn portrait_paired_lids_follow_a_smile_only_where_the_rig_needs_it() {
+        use eo_agents::morphs::{AK_EYE_BLINK_L, AK_EYE_BLINK_R, AK_EYE_WIDE_L, AK_MOUTH_SMILE_L};
+        let actor = MeshSplit { portrait: true, speech_rig: true, head_tile: Some(0), ..Default::default() };
+        let pose = |layers, blink, wide| {
+            let mut inst = HeroInstanceData::default();
+            inst.rig_info[2] = layers;
+            inst.eye_target[3] = blink;
+            let mut row = [0.; HERO_MORPH_WEIGHTS];
+            row[AK_MOUTH_SMILE_L] = 0.8;
+            row[AK_EYE_BLINK_L] = blink;
+            row[AK_EYE_WIDE_L] = wide;
+            HeroPeopleFeatures::ALL.apply_actor_controls(&actor, &mut inst, &mut row);
+            assert_eq!(row[AK_EYE_BLINK_R], 0.);
+            assert_eq!(inst.eye_target[3], row[AK_EYE_BLINK_L]);
+            row[AK_EYE_BLINK_L]
+        };
+        let paired = 0x0001_0002;
+        assert!((0.05..0.15).contains(&pose(paired, 0., 0.)));
+        assert_eq!(pose(paired, 0., 1.), 0.);
+        assert_eq!(pose(paired, 0.26, 0.), 0.26);
+        assert_eq!(pose(paired, 1., 0.), 1.);
+        assert_eq!(pose(2, 0., 0.), 0.);
+        assert_eq!(pose(u32::MAX, 0., 0.), 0.);
     }
 
     #[test]

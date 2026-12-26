@@ -5,7 +5,7 @@
 //! dilation, and physiological flush).
 
 mod articulation;
-pub use articulation::{articulate_portrait, couple_expression};
+pub use articulation::{articulate_portrait, couple_expression, couple_portrait_expression};
 
 use crate::packed_glb::Glb;
 use crate::{HERO_MORPH_COUNT, HERO_MORPH_WEIGHTS, HeroMorphDelta, HeroMorphHeader};

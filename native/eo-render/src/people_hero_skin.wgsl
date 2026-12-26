@@ -1820,7 +1820,19 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 // Derivative-aware weave anti-aliasing (completely eliminates shirt lapel moire!)
                 // On Unified DNA (`is_human_dna`), 2K fabric normals are already baked per garment,
                 // so keep procedural micro-weave ultra-subtle (`0.18x`) to avoid zebra moire stacking!
-                let weave_rate = max(length(duvx * w_scale), length(duvy * w_scale)) * 256.0;
+                // The resident shirt covers a quarter of the crowd atlas.
+                // Filter its weave by thread spacing (32 threads per tile)
+                // rather than by individual normal texels.
+                let knit = hero_is_portrait(inst.rig_info.y) && !cloth_page
+                    && (mat.flags & HERO_M_ATLAS) != 0u
+                    && abs(in.world_thick.w * 255.0 - 150.0) < 0.5
+                    && in.head_local_ao.y > 0.90;
+                if (knit) {
+                    w_scale = 38.0;
+                    w_norm = 0.32;
+                }
+                let weave_rate = max(length(duvx * w_scale), length(duvy * w_scale))
+                    * select(256.0, 32.0, knit);
                 let aa_fade = cloth_fade * (1.0 - smoothstep(0.32, 0.88, weave_rate));
                 let dna_cloth_w = select(1.0, 0.18, is_human_dna);
                 var fuzz_h = 1.04;
@@ -1835,6 +1847,24 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 out.sheen_str = sh_str * fuzz_h * select(1.0, 0.62, is_human_dna);
                 out.sheen_rough = sh_r;
                 out.cloth_trans = c_trans;
+                if (knit && max(pixel_span.x, pixel_span.y) < 0.009) {
+                    // Follow the welded armhole through the stride. Keep the
+                    // folds in bind metres so they cross UV islands intact.
+                    let p = in.head_local_ao.xyz;
+                    let footprint = max(pixel_span.x, pixel_span.y);
+                    let fade = 1.0 - smoothstep(0.003, 0.009, footprint);
+                    let seam = (1.0 - in.normal_root.w) * fade;
+                    out.ao *= 1.0 - seam;
+                    let x = abs(p.x);
+                    let arm = smoothstep(0.11, 0.18, x) * (1.0 - smoothstep(0.23, 0.32, x));
+                    let tension = p.y - 1.355 - 0.38 * (x - 0.20) - 0.12 * p.z;
+                    let a = hskin_crease(tension, 0.014);
+                    let b = hskin_crease(tension + 0.033 - 0.22 * (x - 0.20), 0.009);
+                    let gather = arm * fade * (a.y + 0.62 * b.y);
+                    let fall = hskin_vnoise2(vec2f(p.x + 0.4 * p.z, p.y - 0.2 * p.z) * 38.0) - 0.5;
+                    out.albedo *= 1.0 - 0.19 * seam - 0.085 * gather + 0.072 * fall * fade;
+                    out.rough_broad = clamp(out.rough_broad + 0.06 * fall * fade, 0.68, 0.96);
+                }
                 if (hero_is_portrait(inst.rig_info.y) && cloth_page) {
                     // The stitched seams and yarn direction are in the
                     // garment's own normal map. Add low-frequency gathers

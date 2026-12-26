@@ -216,10 +216,11 @@ fn wave(side: f32, u: f32, t: f32, seed: f32) -> Vec3 {
     };
     let p = [
         dome(0.),
-        dome(0.086),
-        dome(0.312),
-        dome(0.58),
-        dome(0.814),
+        dome(0.105),
+        dome(0.284),
+        dome(0.486),
+        dome(0.684),
+        dome(0.858),
         dome(1.),
         fall(
             1.233 + 0.065 * front + 0.042 * bend,
@@ -247,9 +248,14 @@ fn wave(side: f32, u: f32, t: f32, seed: f32) -> Vec3 {
             0.129 * curl,
         ),
     ];
-    let sway = (t * PI * 4.36 + 1.2 * bend + 0.5 * side).sin();
+    let sway = (t * PI * 4.12 + 1.2 * bend + 0.5 * side).sin();
     let drift = (t * PI * 3.1 + 0.8 * curl + body).cos();
-    spline(&p, t) + (outer * (0.057 * sway + 0.065 * body) + Vec3::Z * (0.078 * drift + 0.032 * body)) * t
+    spline(&p, t) + (outer * (0.042 * sway + 0.065 * body) + Vec3::Z * (0.067 * drift + 0.032 * body)) * t
+}
+
+// The longer side sweeps across a wider section of the hairline.
+fn fringe_angle(side: f32, u: f32) -> f32 {
+    -0.252 + side * ((0.67 + 0.24 * side) * u)
 }
 
 // Sweep out of the part in a shallow arc before dropping in front of the
@@ -257,7 +263,7 @@ fn wave(side: f32, u: f32, t: f32, seed: f32) -> Vec3 {
 fn fringe(side: f32, u: f32, t: f32, seed: f32) -> Vec3 {
     let body = seed - 0.5;
     let heavy = 0.5 + 0.5 * side;
-    let angle = -0.252 + side * ((0.67 + 0.24 * side) * u);
+    let angle = fringe_angle(side, u);
     let root = hairline(angle, seed) - vec3(0.021, 0.010, 0.013) * (1. - u).max(0.);
     let arch = 0.08 * (1. - u) + 0.03 * heavy + 0.025 * body;
     let temple = vec3(
@@ -285,6 +291,24 @@ fn fringe(side: f32, u: f32, t: f32, seed: f32) -> Vec3 {
         0.086 * body,
     );
     spline(&p, t) + bend * t * t
+}
+
+// The first locks turn across the forehead much faster than the scalp
+// curves. Keep a short underlayer close to the hairline until the locks
+// meet the temple. Return the ends inside the bulk of the cut.
+fn underpart(side: f32, u: f32, t: f32, seed: f32) -> Vec3 {
+    let angle = fringe_angle(side, u);
+    let root = hairline(angle, 0.42 + 0.16 * seed);
+    let p = [
+        root,
+        root + vec3(0.038 * side, 0.077, 0.069),
+        root + vec3(0.15 * side, 0.17, 0.083),
+        vec3(side * (0.42 + 0.44 * u), 0.71 - 0.10 * u, 0.98 - 0.29 * u),
+        vec3(side * (0.70 + 0.24 * u), 0.55 - 0.12 * u, 0.84 - 0.29 * u),
+        vec3(side * (0.89 + 0.15 * u), 0.31 - 0.11 * u, 0.66 - 0.25 * u),
+        vec3(side * (0.97 + 0.08 * u), 0.08 - 0.08 * u, 0.52 - 0.22 * u),
+    ];
+    spline(&p, t) + Vec3::Z * (0.03 * (seed - 0.5) * (PI * t).sin())
 }
 
 // The side part stops behind the crown. Neighbouring locks sweep across
@@ -627,19 +651,35 @@ pub(crate) fn build(style: PortraitHair, index: usize, level: usize, dense: bool
                 across: tess.across.min(3),
                 along: tess.along.min(if tess.wisps > 0 { 9 } else { 15 }),
             };
+            // Share the lining budget between the forehead and the crown.
+            let facing = Tessellation {
+                count: (lining.count / 4).max(1),
+                ..lining
+            };
+            let lining = Tessellation {
+                count: lining.count - facing.count,
+                ..lining
+            };
             for side in [-1., 1.] {
+                cut.layer(
+                    &facing,
+                    salt + 28672 + if side > 0. { 2048 } else { 0 },
+                    0.24,
+                    |u, t, s| underpart(side, if side > 0. { 1. - u } else { u }, t, s),
+                );
                 cut.layer(
                     &lining,
                     salt + 16384 + if side > 0. { 2048 } else { 0 },
                     0.42,
                     |u, t, s| {
-                        let p = wave(
-                            side,
-                            if side > 0. { u } else { 1. - u },
-                            t * 0.71,
-                            0.47 + s * 0.04,
-                        );
-                        p * (0.989 - 0.049 * t) + Vec3::Z * (0.019 * (1. - t))
+                        let u = if side > 0. { u } else { 1. - u };
+                        let p = wave(side, u, t * 0.78, 0.47 + s * 0.04);
+                        // Overlap at the part and tuck the short ends behind the cheek locks.
+                        let part = (1. - u * 3.).clamp(0., 1.) * (1. - t * 1.6).max(0.);
+                        let p = p + vec3(-0.13 * side, 0.035, 0.028) * part;
+                        let tuck = (t * t).powi(2) * (1. - u * 2.1).max(0.);
+                        p * (0.989 - 0.039 * t) + Vec3::Z * (0.019 * (1. - t))
+                            + vec3(0.21 * side, 0., -0.47) * tuck
                     },
                 );
             }
@@ -682,6 +722,43 @@ mod tests {
                     let p = wave(side, u, 0., seed);
                     assert!((0.46..0.58).contains(&p.y) && (0.90..0.98).contains(&p.z));
                     assert!(p.distance(fringe(side, 0., 0., seed)) < 0.08);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn portrait_hair_covers_the_forehead_under_the_arc() {
+        // The longer side starts left of centre. Rays above the hairline
+        // should hit a structural lock, clear of its translucent margins.
+        for dense in [false, true] {
+            for index in [0, 1, 5, 13] {
+                let cut = build(PortraitHair::SidePart, index, 0, dense);
+                for x in [0., 0.1, 0.2, 0.3, 0.4] {
+                    for y in [0.61, 0.65, 0.69] {
+                        let point = Vec2::new(x, y);
+                        let hit = cut.triangles.iter().any(|tri| {
+                            let [a, b, c] = tri.map(|i| cut.vertices[i as usize]);
+                            let ab = (b.p - a.p).truncate();
+                            let ac = (c.p - a.p).truncate();
+                            let d = ab.perp_dot(ac);
+                            if a.wisp || d.abs() < 1e-8 {
+                                return false;
+                            }
+                            let p = point - a.p.truncate();
+                            let u = p.perp_dot(ac) / d;
+                            let v = ab.perp_dot(p) / d;
+                            if u < 0. || v < 0. || u + v > 1. {
+                                return false;
+                            }
+                            let uv = a.uv + (b.uv - a.uv) * u + (c.uv - a.uv) * v;
+                            let z = a.p.z + (b.p.z - a.p.z) * u + (c.p.z - a.p.z) * v;
+                            z > 0.90
+                                && (0.16..=0.84).contains(&uv.x)
+                                && (0.12..=0.9).contains(&uv.y)
+                        });
+                        assert!(hit, "dense={dense} index={index} projected point={point}");
+                    }
                 }
             }
         }

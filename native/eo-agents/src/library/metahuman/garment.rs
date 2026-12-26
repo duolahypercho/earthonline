@@ -9,7 +9,7 @@ use crate::pose_pool::{
     J_L_CLAV, J_L_FARM, J_L_HAND, J_L_UARM, J_NECK, J_PELVIS, J_R_CLAV, J_R_HAND, J_SPINE, J_SPINE2,
 };
 use glam::Vec3;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 fn cloth(v: &AgentVertex) -> bool {
     crate::vertex_role(v.tag) == crate::M_ROLE_CLOTH
@@ -211,6 +211,27 @@ fn stitch(mesh: &mut Mesh, shoulder: f32) {
             }
         }
     }
+    // Both sides of an armhole have the same position but different
+    // charts. Shade the whole seam, including any corner inserted above.
+    let vertices = &mesh.tier.vertices;
+    let mut seams = HashSet::new();
+    for (v, extra) in vertices.iter().zip(&mesh.extra) {
+        let x = v.pos[0].abs();
+        if !(0.12..=0.26).contains(&x) || !cloth(v) || extra.attrs[0] != 150 {
+            continue;
+        }
+        let pos = v.pos.map(f32::to_bits);
+        if let Some(&j) = points.get(&pos)
+            && v.uv[0].abs_diff(vertices[j].uv[0]) > 786
+        {
+            seams.insert(pos);
+        }
+    }
+    for (v, extra) in vertices.iter().zip(&mut mesh.extra) {
+        if extra.attrs[0] == 150 && cloth(v) && seams.contains(&v.pos.map(f32::to_bits)) {
+            extra.attrs[2] = extra.attrs[2].min(188);
+        }
+    }
 }
 
 struct Axis {
@@ -257,7 +278,13 @@ impl Tailor {
         // Taper around the bone axis, blending through the elbow. Leave
         // the cuff and its intersection with the hand at their source fit.
         let sleeve = ease((s - 0.03) / 0.08) * ease((0.225 - t) / 0.07) * ease((u - 0.22) / 0.07);
-        let fold = 0.05 * (92. * along + 0.4 * side + 17. * z).sin() * ease((along - 0.18) / 0.09);
+        // Keep the full cuff opening. Take in the forearm before it
+        // reaches the ribbing and soften the repeated compression folds.
+        let room = ease((0.205 - t) / 0.08);
+        let gather = 0.050 * room * ease((t - 0.03) / 0.08);
+        let fold = (0.05 - 0.0125 * room)
+            * (92. * along + 0.4 * side + 17. * z).sin()
+            * ease((along - 0.18) / 0.09);
         // The sleeve crown starts above the arm pivot, where the ordinary
         // taper is still zero. Round that excess into the upper arm before
         // the arm rotates down, fading out under the arm and into the yoke.
@@ -266,7 +293,7 @@ impl Tailor {
             * ease((0.22 - s) / 0.09)
             * ease((u - self.upper.origin.x + 0.015) / 0.09)
             * ease((rise + 0.013) / 0.045);
-        let taper = sleeve * (self.taper + fold);
+        let taper = sleeve * (self.taper + fold + gather);
         let offset = upper.lerp(lower, elbow) * (taper + (0.30 - taper) * crown);
         let shoulder = ease((rise + 0.07) / 0.11)
             * ease((u - 0.086) / 0.095)
@@ -280,6 +307,13 @@ impl Tailor {
         let roll = ease((radius - core) / 0.035)
             * ease((0.205 - radius) / 0.09)
             * ease((y - self.neck.y + 0.054) / 0.07);
+        // Let the outer lip of the collar settle lower at the front.
+        // The inner neck opening and the head join remain fixed.
+        let rim = ease((radius - 0.073) / 0.012)
+            * ease((0.105 - radius) / 0.014)
+            * ease((y - self.neck.y - 0.022) / 0.029)
+            * ease((z - self.neck.z - 0.032) / 0.034);
+        let sag = 0.012 * rim * (0.8 + 1.5 * collar.z);
         let height = y - self.hip;
         let panel = ease((0.20 - u) / 0.05)
             * ease((height - 0.07) / 0.10)
@@ -296,6 +330,7 @@ impl Tailor {
         p - Vec3::new(side * offset.x, offset.y + 0.020 * shoulder, offset.z)
             + radial * (panel * (folds + fall))
             - (collar * 0.085 + Vec3::Y * 0.009) * roll
+            - Vec3::Y * sag
     }
 }
 

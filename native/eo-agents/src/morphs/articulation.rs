@@ -86,6 +86,11 @@ pub fn articulate_portrait(w: &mut [f32]) {
 /// Couple a spontaneous smile to the orbital part of the expression. Keep
 /// either side independent and preserve the stronger authored expression.
 pub fn couple_expression(w: &mut [f32]) {
+    couple_portrait_expression(w, false);
+}
+
+/// Paired heads carry the blink but lack independent orbital squint shapes.
+pub fn couple_portrait_expression(w: &mut [f32], sparse_lids: bool) {
     if w.len() < HERO_MORPH_COUNT {
         return;
     }
@@ -95,6 +100,12 @@ pub fn couple_expression(w: &mut [f32]) {
         let strength = smile * (1. - wide);
         let open = w[AK_JAW_OPEN].clamp(0., 1.);
         let laugh = strength * (2.6 * open).min(1.);
+        if sparse_lids {
+            // Follow the smile with a small amount of upper lid travel.
+            // A deeper blink or downward glance takes priority.
+            let rest = 0.10 * strength + 0.055 * laugh;
+            w[AK_EYE_BLINK_L + i] = w[AK_EYE_BLINK_L + i].max(rest);
+        }
         let lid = 1. - w[AK_EYE_BLINK_L + i].clamp(0., 1.);
         let contraction = ((1.09 * strength + 0.27 * laugh) * lid).min(1.);
         w[AK_CHEEK_SQUINT_L + i] = w[AK_CHEEK_SQUINT_L + i].max(contraction);

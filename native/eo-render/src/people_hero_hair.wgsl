@@ -514,6 +514,10 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         let width_px = 1.0 / max(length(vec2<f32>(duvx.x, duvy.x)), 1e-6);
         let cyl_z = sqrt(max(1.0 - edge_x * edge_x, 0.12));
         let strand_v = mix(0.86, 1.16, out.strand_id);
+        // Paired heads use narrower brow and lash ribbons. The high layer
+        // selects the shared optical chart, while the low layer owns the skin.
+        let portrait_fibre = out.integrated && hero_is_portrait(inst.rig_info.y);
+        let paired_fibre = portrait_fibre && inst.rig_info.z != 0xffffffffu && (inst.rig_info.z >> 16u) != 0u;
 
         if (out.groom_kind == HERO_GROOM_STUBBLE) {
             // 3D Slanted Individual Beard/Stubble Whiskers (`kind == 4`, ~2,300 crisp blades):
@@ -537,8 +541,11 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             out.depth_ao = mix(0.48, 1.0, smoothstep(0.0, 0.52, v_along)) * mix(0.78, 1.0, cyl_z);
         } else if (out.groom_kind == HERO_GROOM_EYELASH) {
             // 3D Graduated Curved Eyelashes (`kind == 3`): rich dark glossy keratin tapering to fine tips!
-            let lash_w = mix(0.95, 0.20, pow(v_along, 1.35)) *
-                select(1.0, mix(0.42, 0.83, fract(157.6 * out.strand_id)), out.integrated && hero_is_portrait(inst.rig_info.y));
+            // The narrower lash support carries the upper row alone. Keep
+            // the root visible against the lid and taper to the same fine tip.
+            let variation = fract(157.6 * out.strand_id);
+            let diameter = select(mix(0.42, 0.83, variation), mix(0.88, 1.10, variation), paired_fibre);
+            let lash_w = mix(0.95, 0.20, pow(v_along, 1.35)) * select(1.0, diameter, portrait_fibre);
             var across_c = 1.0 - smoothstep(lash_w * 0.44, lash_w, edge_d);
             if (out.integrated) {
                 across_c = hhair_box(u_across, width_px, lash_w, hero_is_portrait(inst.rig_info.y));
@@ -553,24 +560,27 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             out.beta_r = mix(0.088, 0.058, wet);
             out.depth_ao = mix(0.72, 1.0, v_along) * mix(0.80, 1.0, cyl_z);
         } else if (out.groom_kind == HERO_GROOM_EYEBROW) {
-            // 3D Chevron Directional Eyebrow Hairs (`kind == 2`): soft layered feathered keratin (`<= 0.54`)!
-            // De-correlate the sequential fibre IDs without changing the
-            // tapered silhouette or the conservative raster footprint.
-            let diameter = mix(0.44, 0.79, fract(157.6 * out.strand_id));
-            let brow_base = select(0.84, diameter, hero_is_portrait(inst.rig_info.y) && out.integrated);
-            let brow_w = mix(brow_base, 0.20, pow(v_along, 1.25));
+            // Preserve variation across the shorter paired brow ribbons.
+            // The two-segment shaft needs more coverage at its middle knot.
+            let variation = fract(157.6 * out.strand_id);
+            let diameter = select(mix(0.44, 0.79, variation), mix(0.80, 0.98, variation), paired_fibre);
+            let brow_base = select(0.84, diameter, portrait_fibre);
+            let brow_w = mix(brow_base, 0.20, pow(v_along, select(1.25, 1.65, paired_fibre)));
             var across_c = 1.0 - smoothstep(brow_w * 0.40, brow_w, edge_d);
             if (out.integrated) {
                 across_c = hhair_box(u_across, width_px, brow_w, hero_is_portrait(inst.rig_info.y));
             }
-            let root_in = smoothstep(0.0, 0.18, v_along);
-            let tip_out = 1.0 - smoothstep(0.50, 1.0, v_along);
+            let root_in = smoothstep(0.0, select(0.18, 0.08, paired_fibre), v_along);
+            let tip_out = 1.0 - smoothstep(select(0.50, 0.70, paired_fibre), 1.0, v_along);
             // Gone by 7 m over the painted brow (doubled, it read as a dark bar at a distance).
             let dist_fade = 1.0 - smoothstep(3.5, 7.0, dist);
-            let density = select(0.54, 0.97, hero_is_portrait(inst.rig_info.y) && out.integrated);
+            let density = select(0.54, 0.97, portrait_fibre);
             out.alpha = across_c * root_in * tip_out * density * dist_fade;
             let brow_mul = mix(0.68, 0.82, smoothstep(0.10, 0.26, lk_luma(base_hair)));
-            out.albedo = clamp(base_hair * brow_mul * strand_v, vec3<f32>(0.026, 0.022, 0.020), vec3<f32>(0.82));
+            // The common floor clips all three channels of dark brows,
+            // erasing the variation between neighbouring hairs.
+            let pigment_floor = select(vec3f(0.026, 0.022, 0.020), vec3f(0.012, 0.006, 0.004), paired_fibre);
+            out.albedo = clamp(base_hair * brow_mul * strand_v, pigment_floor, vec3<f32>(0.82));
             out.beta_r = mix(0.130, 0.078, wet);
             out.depth_ao = mix(0.74, 1.0, smoothstep(0.0, 0.55, v_along)) * mix(0.84, 1.0, cyl_z);
         } else {
