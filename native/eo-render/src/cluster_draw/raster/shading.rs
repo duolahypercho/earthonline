@@ -227,7 +227,7 @@ impl Shading {
         enc.clear_buffer(&self.masks, 0, None);
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Nanite visible triangle material submission"),
-            timestamp_writes: None,
+            timestamp_writes: crate::pass_stamps::stamp("Nanite visible triangle material submission").compute(),
         });
         for (pipe, bg, x, y) in [
             (&self.check, check, 1, 1),

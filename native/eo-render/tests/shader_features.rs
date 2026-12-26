@@ -1031,7 +1031,8 @@ fn underground_glass_and_brushed_metal_rt_gates_validate_and_render_on_gpu() {
             validate_wgsl(label, src);
             assert!(!src.contains("// sf:"), "{label}: leftover sf directive");
         }
-        assert!(blend_rt.contains("if (iv.seal_sky > 0.05) {\n        lk_blend_rt_skip = true;"), "blend-rt must gate sealed interiors into lk_blend_rt_skip");
+        assert!(blend_rt.contains("if (iv.seal_sky > 0.05 && !lk_room_glass) {\n        lk_blend_rt_skip = true;"), "blend-rt must gate sealed interiors into lk_blend_rt_skip");
+        assert!(blend_rt.contains("const ROOM_GLASS: bool = false;") && blend_rt.contains("lk_room_glass = ROOM_GLASS && "), "without --room-glass no sealed interior passes that gate");
         assert_eq!(blend_rt.matches("&& !lk_blend_rt_skip &&").count(), 2, "both lk_rt_blend_cov and BLEND_GLASS_RT_HOOK must share !lk_blend_rt_skip");
         assert!(blend_rt.contains("if (iv_clear_glass) {"), "blend-rt must unify station F_THIN_GLASS and hero GLB clear/smoked glass");
         assert!(blend_rt.contains("let loc_iv_cap = 0.65"), "blend-rt must soft-shoulder nearby tube specular glints on stacked glass");
@@ -1039,7 +1040,7 @@ fn underground_glass_and_brushed_metal_rt_gates_validate_and_render_on_gpu() {
         assert!(special.contains("if (lk_iv_skip_rt && !lk_rt_is_glass) {"), "CITY_SPECIAL must gate vertical brushed indoor metals past max_rough");
         assert!(refl.contains("if (iv_tr.seal_sky > 0.5 && n.y < 0.70 && rough >= 0.10) {"), "rt_reflect must skip vertical rough/brushed indoor surfaces");
         assert!(refl.contains("in_int_floor = in_int_floor || (iv_tr.seal_sky > 0.5 && n.y > 0.85);"), "rt_reflect must keep honed interior marble floors");
-        assert!(comp.contains("if (!is_glass && in_box > 0.5 && n_up.y < 0.70) {"), "rt_composite must prevent floor-to-door seam bleed on vertical indoor surfaces");
+        assert!(comp.contains("if (!is_person && !is_glass && in_box > 0.5 && n_up.y < 0.70) {"), "rt_composite must prevent floor-to-door seam bleed on vertical indoor surfaces");
         assert!(!props.contains("if (iv.seal_sky") && !props.contains("fn iv_eval("), "props must strip all InteriorVolume code");
     });
 

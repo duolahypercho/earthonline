@@ -43,10 +43,17 @@ STATES = ("timed", "conditional", "untimed", "unknown")
 RULE = 2  # 2: an Option expression is `conditional`, not `timed`; `let x = None` is untimed
 
 
+# `#[cfg(test)]`, alone or with more conditions: `#[cfg(all(test, target_vendor = "apple"))]`
+CFG_TEST = r"#\[cfg\((?:test|all\(test,[^\]]*\))\)\]"
+# text whose braces are no code: strings (raw ones over many lines: shaders), characters, comments
+NOT_CODE = re.compile(r'r(#*)".*?"\1|"(?:\\.|[^"\\])*"|\'(?:\\[^\']+|[^\'\\])\'|//[^\n]*|/\*.*?\*/', re.S)
+
+
 def test_module_files(src_files: list[Path]) -> set[Path]:
-    """Files declared as `#[cfg(test)] mod x;` (including `#[path = "..."]`) and files they `include!`."""
+    """Files declared as `#[cfg(test)] mod x;` (including `#[path = "..."]`), the modules those
+    declare in turn, and files they `include!`."""
     out: set[Path] = set()
-    decl = re.compile(r'#\[cfg\(test\)\]\s*(?:#\[path\s*=\s*"([^"]+)"\]\s*|#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z0-9_]+)\s*;')
+    decl = re.compile(CFG_TEST + r'\s*(?:#\[path\s*=\s*"([^"]+)"\]\s*|#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z0-9_]+)\s*;')
     for f in src_files:
         try:
             text = f.read_text(errors="replace")
@@ -62,13 +69,21 @@ def test_module_files(src_files: list[Path]) -> set[Path]:
                     out.add(cand.resolve())
     # Files included only from test modules (`include!("gi_visibility_tests.rs")`).
     inc = re.compile(r'include!\(\s*"([^"]+)"\s*\)')
+    inner = re.compile(r'^\s*(?:#\[path\s*=\s*"([^"]+)"\]\s*)?(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z0-9_]+)\s*;', re.M)
     queue = list(out)
     while queue:
         f = queue.pop()
         if not f.is_file():
             continue
-        for m in inc.finditer(f.read_text(errors="replace")):
-            target = (f.parent / m.group(1)).resolve()
+        text = f.read_text(errors="replace")
+        targets = [(f.parent / m.group(1)).resolve() for m in inc.finditer(text)]
+        base = f.parent if f.name == "mod.rs" else f.parent / f.stem
+        for m in inner.finditer(text):
+            if m.group(1):
+                targets.append((f.parent / m.group(1)).resolve())
+            else:
+                targets += [(base / f"{m.group(2)}.rs").resolve(), (base / m.group(2) / "mod.rs").resolve()]
+        for target in targets:
             if target not in out:
                 out.add(target)
                 queue.append(target)
@@ -76,26 +91,28 @@ def test_module_files(src_files: list[Path]) -> set[Path]:
 
 
 def strip_tests(text: str) -> str:
-    """Drop `#[cfg(test)]` items (inline test modules and test-only fns) by brace depth."""
-    lines = text.splitlines()
+    """Drop `#[cfg(test)]` items (inline test modules and test-only fns) and `#[test]` functions
+    by brace depth."""
+    lines = text.split("\n")
+    code = NOT_CODE.sub(lambda m: "\n" * m.group().count("\n"), text).split("\n")
     keep: list[str] = []
     i, n = 0, len(lines)
     while i < n:
-        if re.match(r"\s*#\[cfg\(test\)\]", lines[i]):
+        if re.match(rf"\s*(?:{CFG_TEST}|#\[test\])", code[i]):
             j = i + 1
-            while j < n and re.match(r"\s*#\[", lines[j]):
+            while j < n and re.match(r"\s*#\[", code[j]):
                 j += 1
-            if j < n and re.search(r"\bmod\s+\w+\s*;", lines[j]):
+            if j < n and re.search(r"\bmod\s+\w+\s*;", code[j]):
                 i = j + 1
                 continue
             depth, opened = 0, False
             while j < n:
-                depth += lines[j].count("{") - lines[j].count("}")
-                if "{" in lines[j]:
+                depth += code[j].count("{") - code[j].count("}")
+                if "{" in code[j]:
                     opened = True
                 if opened and depth <= 0:
                     break
-                if not opened and lines[j].rstrip().endswith(";"):
+                if not opened and code[j].rstrip().endswith((";", ",")):
                     break
                 j += 1
             i = j + 1

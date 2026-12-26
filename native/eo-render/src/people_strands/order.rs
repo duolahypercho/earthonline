@@ -154,7 +154,7 @@ impl Order {
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("groom-order"),
-                timestamp_writes: None,
+                timestamp_writes: crate::pass_stamps::stamp("groom-order").compute(),
             });
             pass.set_bind_group(0, &self.bind, &[]);
             for (pipe, count) in self.stages.iter().zip([rows, 1, rows]) {

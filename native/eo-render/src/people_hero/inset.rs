@@ -225,6 +225,7 @@ impl Shadow {
                 }),
                 stencil_ops: None,
             }),
+            timestamp_writes: crate::pass_stamps::stamp("portrait key shadow").render(),
             ..Default::default()
         });
         pass.set_pipeline(&gpu.pipes.shadow_pipe);

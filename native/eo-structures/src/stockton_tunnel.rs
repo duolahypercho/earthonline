@@ -206,7 +206,7 @@ pub(crate) fn cantilever_top_rail(b: &mut Builder, sw: &Sweep, idx: &[usize], lo
     if lod > 0 || idx.len() < 2 {
         return;
     }
-    let west_sgn = if sw.st[idx[0]].nx >= 0.0 { -1.0 } else { 1.0 };
+    let west_sgn = west_side(sw, idx);
     let rail_u = |st: &Station| west_sgn * (st.half + 0.12);
     let rail_base_y = |st: &Station| sw.top(st, sw.clamp_u(st, west_sgn * st.half)) + 0.72;
 
@@ -248,36 +248,14 @@ pub(crate) fn cantilever_top_rail(b: &mut Builder, sw: &Sweep, idx: &[usize], lo
     // North Bush St tie-in deck, parapet, top handrail & concrete corner abutment wall:
     // bridges the exact north termination of OSM 28843606 cleanly into the Bush St overpass
     // deck & Sutter-Stockton Garage NW retaining abutment (eliminates mid-air floating ramp nose!).
-    let st_a = &sw.st[idx[0]];
-    let st_b = &sw.st[*idx.last().unwrap()];
-    let st_n = if st_a.z < st_b.z { st_a } else { st_b };
-    let is_end = st_n.z == st_b.z && st_n.x == st_b.x;
-    let dir_sgn = if (is_end && st_n.tz < 0.0) || (!is_end && st_n.tz > 0.0) { 1.0 } else { -1.0 };
-    let mut dir_n = [st_n.tx * dir_sgn, st_n.tz * dir_sgn];
-    if dir_n[1] > 0.0 {
-        dir_n = [-dir_n[0], -dir_n[1]];
-    }
-    let dl = dir_n[0].hypot(dir_n[1]).max(1e-6);
-    dir_n = [dir_n[0] / dl, dir_n[1] / dl];
-    let west_n = [st_n.nx * west_sgn, st_n.nz * west_sgn];
-    let wl = west_n[0].hypot(west_n[1]).max(1e-6);
-    let west_n = [west_n[0] / wl, west_n[1] / wl];
-    let y_deck = sw.top(st_n, sw.clamp_u(st_n, west_sgn * st_n.half));
-    let h = st_n.half;
-    let origin = [st_n.x, y_deck, st_n.z];
+    let NorthEnd { st: st_n, origin, dir: dir_n, west: west_n } = north_end(sw, idx);
+    let (h, y_deck) = (st_n.half, origin[1]);
+    let boxes = ramp_boxes(sw, idx);
 
-    // Concrete deck slab continuing 9.0 m north into Bush St abutment (matches 0.44 m slab edge!)
-    emit_oriented_box(
-        b, origin, dir_n, west_n,
-        -0.35, 9.0, -0.44, 0.01, -h - 0.34, h + 0.24,
-        RAMP_CONCRETE_RGB, 0.24, StructureClass::Concrete,
-    );
-    // Matching west concrete parapet wall (`H = 0.72 m`, `W = 0.24 m`)
-    emit_oriented_box(
-        b, origin, dir_n, west_n,
-        -0.35, 9.0, 0.0, 0.72, h, h + 0.24,
-        RAMP_CONCRETE_RGB, 0.20, StructureClass::Concrete,
-    );
+    // The slab running on into the Bush St abutment, and its parapet.
+    for q in &boxes[..2] {
+        q.draw(b);
+    }
     // Matching 2-bar charcoal tubular steel top rail & posts continuing smoothly into Bush St!
     for bar_h in [0.22_f64, 0.44_f64] {
         emit_oriented_box(
@@ -292,45 +270,108 @@ pub(crate) fn cantilever_top_rail(b: &mut Builder, sw: &Sweep, idx: &[usize], lo
         let pz = st_n.z + dir_n[1] * s_p + west_n[1] * (h + 0.12);
         emit_post(b, [px, pz], y_deck + 0.70, y_deck + 1.18, 0.024, RAIL_STEEL_RGB);
     }
-    // Solid north retaining abutment wall anchoring the ramp end cleanly into the Bush St headwall
-    // & Sutter-Stockton Garage NW corner (starts 2.0 m north of `st_n`, clear of Stockton sidewalk!)
-    let g_min = st_n.ground[0].min(st_n.ground[1]).min(st_n.ground[2]);
-    let ab_bot = (g_min - y_deck - 1.2).min(-4.8);
-    emit_oriented_box(
-        b, origin, dir_n, west_n,
-        2.0, 9.0, ab_bot, -0.42, -h - 0.42, h + 0.24,
-        RAMP_CONCRETE_RGB, 0.34, StructureClass::Concrete,
-    );
+    // The end wall and the brackets under the slab.
+    for q in &boxes[2..] {
+        q.draw(b);
+    }
+}
 
-    // Structural cantilevered concrete corbel ribs every 7.5 m along the east soffit root,
-    // tying the cantilevered ramp cleanly into Sutter-Stockton Garage's structural piers while
-    // leaving the 3.8 m east sidewalk below 100% column-free!
+/// The north end of a stretch of the garage ramp: its station, the deck top at its west edge, and the plan
+/// directions on to Bush St and to the west.
+struct NorthEnd {
+    st: Station,
+    origin: V3,
+    dir: [f64; 2],
+    west: [f64; 2],
+}
+
+/// +1 or -1: the side of the stretch's sections that faces west.
+fn west_side(sw: &Sweep, idx: &[usize]) -> f64 {
+    if sw.st[idx[0]].nx >= 0.0 { -1.0 } else { 1.0 }
+}
+
+fn unit(v: [f64; 2]) -> [f64; 2] {
+    let l = v[0].hypot(v[1]).max(1e-6);
+    [v[0] / l, v[1] / l]
+}
+
+fn north_end(sw: &Sweep, idx: &[usize]) -> NorthEnd {
+    let west_sgn = west_side(sw, idx);
+    let st_a = &sw.st[idx[0]];
+    let st_b = &sw.st[*idx.last().unwrap()];
+    let st_n = if st_a.z < st_b.z { st_a } else { st_b };
+    let is_end = st_n.z == st_b.z && st_n.x == st_b.x;
+    let dir_sgn = if (is_end && st_n.tz < 0.0) || (!is_end && st_n.tz > 0.0) { 1.0 } else { -1.0 };
+    let mut dir = [st_n.tx * dir_sgn, st_n.tz * dir_sgn];
+    if dir[1] > 0.0 {
+        dir = [-dir[0], -dir[1]];
+    }
+    NorthEnd {
+        origin: [st_n.x, sw.top(st_n, sw.clamp_u(st_n, west_sgn * st_n.half)), st_n.z],
+        dir: unit(dir),
+        west: unit([st_n.nx * west_sgn, st_n.nz * west_sgn]),
+        st: *st_n,
+    }
+}
+
+/// One box of the ramp's own concrete beside its swept slab: `s` along `dir`, `y` up from the origin and
+/// `v` along `side`, metres. `cantilever_top_rail` draws it, and `clear` keeps the props out of it.
+pub(crate) struct RampBox {
+    origin: V3,
+    dir: [f64; 2],
+    side: [f64; 2],
+    s: [f64; 2],
+    y: [f64; 2],
+    v: [f64; 2],
+    shade: f64,
+}
+
+impl RampBox {
+    fn draw(&self, b: &mut Builder) {
+        let ([s0, s1], [y0, y1], [v0, v1]) = (self.s, self.y, self.v);
+        emit_oriented_box(b, self.origin, self.dir, self.side, s0, s1, y0, y1, v0, v1, RAMP_CONCRETE_RGB, self.shade, StructureClass::Concrete);
+    }
+
+    /// Its plan corners in order round it, its bottom and its top.
+    pub(crate) fn solid(&self) -> ([[f64; 2]; 4], f64, f64) {
+        let at = |s: f64, v: f64| [self.origin[0] + self.dir[0] * s + self.side[0] * v, self.origin[2] + self.dir[1] * s + self.side[1] * v];
+        let ring = [at(self.s[0], self.v[0]), at(self.s[0], self.v[1]), at(self.s[1], self.v[1]), at(self.s[1], self.v[0])];
+        (ring, self.origin[1] + self.y[0], self.origin[1] + self.y[1])
+    }
+}
+
+/// The ramp's concrete beside its swept slab: the slab's run into the Bush St abutment and its west
+/// parapet, then the end wall and the brackets under the slab at the garage's piers.
+pub(crate) fn ramp_boxes(sw: &Sweep, idx: &[usize]) -> Vec<RampBox> {
+    let west_sgn = west_side(sw, idx);
+    let NorthEnd { st, origin, dir, west } = north_end(sw, idx);
+    let h = st.half;
+    let g_min = st.ground[0].min(st.ground[1]).min(st.ground[2]);
+    let wall_foot = (g_min - origin[1] - 1.2).min(-4.8);
+    let end = |s, y, v, shade| RampBox { origin, dir, side: west, s, y, v, shade };
+    let mut out = vec![
+        // the slab goes on 9.0 m, as thick as the ramp's edge
+        end([-0.35, 9.0], [-0.44, 0.01], [-h - 0.34, h + 0.24], 0.24),
+        // the west parapet (0.72 m high, 0.24 m wide)
+        end([-0.35, 9.0], [0.0, 0.72], [h, h + 0.24], 0.20),
+        // the wall into the Bush St headwall and the garage's corner, 2.0 m on: clear of the Stockton St walk
+        end([2.0, 9.0], [wall_foot, -0.42], [-h - 0.42, h + 0.24], 0.34),
+    ];
+    // Brackets every 7.5 m along the east root, into the garage's piers; the walk below has no columns.
+    let s_lo = sw.st[idx[0]].s;
+    let s_hi = sw.st[*idx.last().unwrap()].s;
     let mut s_corb = s_lo + 4.5;
     while s_corb < s_hi - 3.0 {
         let st = sw.lerp(s_corb);
-        let cy = sw.top(&st, sw.clamp_u(&st, west_sgn * st.half));
-        let co = [st.x, cy, st.z];
-        let mut cd = [st.tx, st.tz];
-        let cdl = cd[0].hypot(cd[1]).max(1e-6);
-        cd = [cd[0] / cdl, cd[1] / cdl];
-        let mut cw = [st.nx * west_sgn, st.nz * west_sgn];
-        let cwl = cw[0].hypot(cw[1]).max(1e-6);
-        cw = [cw[0] / cwl, cw[1] / cwl];
-        let ch = st.half;
-        // Upper soffit cantilever beam rib
-        emit_oriented_box(
-            b, co, cd, cw,
-            -0.22, 0.22, -0.78, -0.42, -ch - 0.55, ch * 0.45,
-            RAMP_CONCRETE_RGB, 0.32, StructureClass::Concrete,
-        );
-        // Deep garage-pier haunch bracket tucked strictly on the east garage wall side
-        emit_oriented_box(
-            b, co, cd, cw,
-            -0.24, 0.24, -1.28, -0.76, -ch - 0.55, -ch + 0.35,
-            RAMP_CONCRETE_RGB, 0.38, StructureClass::Concrete,
-        );
+        let h = st.half;
+        let origin = [st.x, sw.top(&st, sw.clamp_u(&st, west_sgn * h)), st.z];
+        let (dir, side) = (unit([st.tx, st.tz]), unit([st.nx * west_sgn, st.nz * west_sgn]));
+        out.push(RampBox { origin, dir, side, s: [-0.22, 0.22], y: [-0.78, -0.42], v: [-h - 0.55, h * 0.45], shade: 0.32 });
+        // the deep part, on the garage's side only
+        out.push(RampBox { origin, dir, side, s: [-0.24, 0.24], y: [-1.28, -0.76], v: [-h - 0.55, -h + 0.35], shade: 0.38 });
         s_corb += 7.5;
     }
+    out
 }
 
 /// Stockton Tunnel (`OSM 417099350`) bilingual dado lining + warm limestone barrel vault

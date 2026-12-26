@@ -1,0 +1,5 @@
+lawn-care.json: how high and how dry mown lawns are, by the lawn's mapped use (eo-render one_lawn.rs, `--one-lawn`).
+
+Heights follow the University of California's published mowing advice (UC IPM), the green follows Trenholm, Carrow and Duncan 1999, the straw shares are the project's own turf-presets.json. What is inferred is marked INFERRED in the table.
+
+Licence: Apache-2.0 (original work of Earth Online contributors; every value names its source in the table).

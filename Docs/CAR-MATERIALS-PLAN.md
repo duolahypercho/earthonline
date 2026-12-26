@@ -568,8 +568,8 @@ or game pixel changes yet.
   goes to the bumper there. A few bumper frames land on lamps or chrome;
   `decals::PLACES` names the surface each sticker needs and skips the rest.
 
-Shader work list, after CM2's records land (behind `--car-decals`, off
-until the owner keeps it; off is pixel-equal):
+Shader work list, after CM2's records land (behind `--car-decals`, on in
+the play look since 2026-12-25; off is pixel-equal):
 
 1. Declare the records' constants in `agents_draw.wgsl` from
    `car-decals.json` (`AG_CAR_DECAL_ROUGH`, `_LIFE`, `_LIFE_BLUE`,

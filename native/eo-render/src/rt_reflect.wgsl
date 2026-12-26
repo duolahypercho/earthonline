@@ -1453,17 +1453,31 @@ fn rr_share_glass(base: vec2i, gn: vec4f, c: vec4f, gc: vec4f, gd: vec4f, vd: f3
 }
 // sf:end
 
+// The lower corner of a 2 x 2 block that may share one ray.
+// sf:WHOLE_PANES-
+fn rr_share_base(g: vec2u) -> vec2i {
+    return vec2i(g * 2u);
+}
+// sf:WHOLE_PANES+
+fn rr_share_base(g: vec2u) -> vec2i {
+    // (`--whole-panes`) The blocks move with the frame, so over four frames a pixel shares with each of
+    // its neighbours: blocks that stand still leave steps two pixels wide on every mirrored edge.
+    let f = u32(rr.cam.w);
+    return vec2i(g * 2u) - vec2i(vec2u(f ^ (f >> 1u), f) & vec2u(1u));
+}
+// sf:end
+
 @compute @workgroup_size(8, 8)
 fn rr_trace_glass(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:ADAPTIVE_GLASS+
     // One owner per 2 x 2 block, including odd-sized active rectangles.
     // Mixed blocks take the original per-pixel path. Neither case needs a
     // second buffer, another dispatch or cross-workgroup synchronization.
-    let base = vec2i(gid.xy * 2u);
+    let base = rr_share_base(gid.xy);
     if (any(base >= vec2i(rr.size.zw))) { return; }
     for (var i = 0; i < 4; i++) {
         let px = base + vec2i(i & 1, i >> 1u);
-        if (any(px >= vec2i(rr.size.zw))) { continue; }
+        if (any(px < vec2i(0)) || any(px >= vec2i(rr.size.zw))) { continue; }
         let gn = textureLoad(rr_gb_n, px, 0);
         if (gn.a < RR_GLASS_ALPHA) { continue; }
         let c = rr_pos(px);

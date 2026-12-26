@@ -187,6 +187,13 @@ jobs:
           free -m
 
       - name: Test
+        # The tests that load the whole city come within a few percent of the
+        # memory limit. The C library keeps freed memory for itself, more with
+        # every thread, unless it is told to hand large blocks back at once.
+        env:
+          MALLOC_ARENA_MAX: "4"
+          MALLOC_MMAP_THRESHOLD_: "1048576"
+          MALLOC_TRIM_THRESHOLD_: "1048576"
         run: |
           echo $$ | sudo tee /sys/fs/cgroup/ci-tests/cgroup.procs > /dev/null
           # The OOM killer leaves this shell and the runner script alone; the

@@ -2723,6 +2723,8 @@ mod tests {
 
     #[test]
     fn fillmore_geary_city_buildings_r1_to_r7_survive_city_planner_and_mesh_cook() {
+        // each rung is built twice and compared: no other test may turn the bevel between the two
+        let _flags = crate::house_plans::tests::FLAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_, city) = crate::city::KitCity::load(&crate::repo_root().unwrap()).expect("load SF city");
         let kinds = crate::kit_material_kinds();
         let expected_keys: [(&str, &str, &str, &str); 11] = [

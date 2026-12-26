@@ -359,6 +359,9 @@ mod tests {
 #[cfg(test)]
 #[path = "agents_car_look_tests.rs"]
 mod look_tests;
+#[cfg(test)]
+#[path = "agents_bus_livery_tests.rs"]
+mod bus_livery_tests;
 
 /// The seven car switches together (paint, glass, lamps, wheels, wear, damage, stickers):
 /// the cars' module as agents.rs composes it with none, each, every pair and all of them.

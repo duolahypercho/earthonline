@@ -357,6 +357,7 @@ const SALT_NEXT: u32 = 2;
 const SALT_TRANSITION: u32 = 3;
 const SALT_GUST_A: u32 = 4;
 const SALT_GUST_B: u32 = 5;
+const SALT_MIST: u32 = 6;
 const GUST_SPREAD: f64 = 0.35;
 const GUST_PERIOD_A_S: f64 = 11.3;
 const GUST_PERIOD_B_S: f64 = 29.7;
@@ -379,6 +380,50 @@ fn smooth01(t: f64) -> f64 {
 fn anchor_lerp(v: &[f64; 5], s: f64) -> f64 {
     let low = (s.floor() as usize).min(3);
     lerp(v[low], v[low + 1], s - low as f64)
+}
+
+// ---- the mist's spells ----------------------------------------------------
+
+/// The hours by how far one saw, statute miles, in the 382 dry hours with mist (BR) reported at San
+/// Francisco airport (KSFO) from 2020-12-01 to 2025-12-01 (43,798 hourly METARs, Iowa
+/// Environmental Mesonet).
+const MIST_HOURS: [(f64, u32); 15] = [(0.5, 2), (0.75, 11), (1.0, 16), (1.25, 8), (1.5, 15), (1.75, 5), (2.0, 32), (2.5, 27), (3.0, 59), (4.0, 77), (5.0, 56), (6.0, 69), (8.0, 1), (9.0, 2), (10.0, 2)];
+
+/// The thickest the mist is drawn (miles): the records' thickest tenth. Thicker hours would need the
+/// sun dimmed by the mist overhead, which is not drawn.
+const MIST_THICKEST_MI: f64 = 1.5;
+
+/// A spell of mist lasts what a spell of the schedule's fog does on average, and turns into the next
+/// as the weather does (the middles of those ranges).
+const MIST_SPELL_S: f64 = (RUNGS[1].dwell[0] + RUNGS[1].dwell[1]) / 2.0;
+const MIST_CHANGE_S: f64 = (TRANSITION_S[0] + TRANSITION_S[1]) / 2.0;
+
+/// The visual range (km) a share `q` (0 to 1, thickest first) of those hours saw no farther than,
+/// none thicker than the thickest tenth.
+pub fn mist_range_of(q: f64) -> f64 {
+    let hours: u32 = MIST_HOURS.iter().map(|h| h.1).sum();
+    let at = ((q.clamp(0.0, 1.0) * f64::from(hours)) as u32).min(hours - 1);
+    let mut before = 0;
+    let found = MIST_HOURS.iter().find(|h| {
+        before += h.1;
+        at < before
+    });
+    found.map_or(MIST_HOURS[MIST_HOURS.len() - 1].0, |h| h.0).max(MIST_THICKEST_MI) * 1.609_344
+}
+
+/// The visual range (km) of mist weather at `world_s` for a world `seed`: each spell draws one from
+/// the records, the first their median (a world starts typical). Pure, and the same for every client.
+pub fn mist_spell_range_km(seed: u32, world_s: f64) -> f64 {
+    let t = world_s.max(0.0);
+    let spell = (t / MIST_SPELL_S).floor();
+    let drawn = |i: f64| mist_range_of(if i < 1.0 { 0.5 } else { hash01(seed, i as u32, SALT_MIST) });
+    let now = drawn(spell);
+    if spell < 1.0 {
+        return now;
+    }
+    let p = smooth01((t - spell * MIST_SPELL_S) / MIST_CHANGE_S);
+    // by equal factors: the haze's amount then turns about as evenly
+    (drawn(spell - 1.0).ln() * (1.0 - p) + now.ln() * p).exp()
 }
 
 /// `rateForSeverity`, mm/h.
@@ -915,6 +960,37 @@ pub fn preset_at(kind: Kind, world_s: f64) -> WeatherState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The mist's spells are the records' spread: the median at a world's start, the thickest tenth
+    /// no thicker than 2.4 km, one smooth turn from a spell to the next.
+    #[test]
+    fn the_mist_takes_each_spell_from_the_records() {
+        assert_eq!(MIST_HOURS.iter().map(|h| h.1).sum::<u32>(), 382);
+        for (q, miles) in [(0.0, 1.5), (0.09, 1.5), (0.1, 1.5), (0.25, 2.5), (0.5, 4.0), (0.75, 5.0), (0.95, 6.0), (1.0, 10.0)] {
+            assert!((mist_range_of(q) / 1.609_344 - miles).abs() < 1e-9, "{q}: {} {miles}", mist_range_of(q) / 1.609_344);
+        }
+        let seed = crate::hash::schedule_seed("sf-world", 0);
+        let median = 4.0 * 1.609_344;
+        assert!((mist_spell_range_km(seed, 0.0) - median).abs() < 1e-9 && (mist_spell_range_km(seed, MIST_SPELL_S - 1.0) - median).abs() < 1e-9);
+        // over many spells the thick, the typical and the thin all come, about as often as recorded
+        let spells: Vec<f64> = (1..4001).map(|i| mist_spell_range_km(seed, (f64::from(i) + 0.5) * MIST_SPELL_S)).collect();
+        let share = |f: &dyn Fn(f64) -> bool| spells.iter().filter(|&&v| f(v)).count() as f64 / spells.len() as f64;
+        assert!(spells.iter().all(|&v| v > 2.4 && v < 16.2));
+        assert!((share(&|v| v < 2.5) - 0.1361).abs() < 0.03, "{}", share(&|v| v < 2.5));
+        assert!((share(&|v| v > 7.9) - 0.3403).abs() < 0.03, "{}", share(&|v| v > 7.9));
+        // no jump anywhere, and the same at any clock
+        for spell in [1.0, 2.0, 77.0] {
+            let at = spell * MIST_SPELL_S;
+            assert!((mist_spell_range_km(seed, at - 1e-3) - mist_spell_range_km(seed, at + 1e-3)).abs() < 1e-3);
+            let mut last = mist_spell_range_km(seed, at);
+            for i in 1..=600 {
+                let v = mist_spell_range_km(seed, at + f64::from(i) * 0.1);
+                assert!((v / last).ln().abs() < 0.02, "{spell} {i}");
+                last = v;
+            }
+        }
+        assert!(mist_spell_range_km(seed, 1.8e9).is_finite() && mist_spell_range_km(seed, -5.0) > 2.4);
+    }
 
     /// The air's relative humidity by weather, against the airport's records it is taken from
     /// (clear 71 %, fog 95 %, light rain 82 %, heavy rain 89 %).

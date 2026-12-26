@@ -1,0 +1,5 @@
+materials.json: the materials that more than one kind of thing is made of, each recorded once (eo-assets material_record.rs).
+
+Values are taken from makers' published glass data and the project's own estimates. The sources are named, no text or picture of theirs is held.
+
+Licence: Apache-2.0 (original work of Earth Online contributors; every value names its source in its own record, or is marked estimate or derived).

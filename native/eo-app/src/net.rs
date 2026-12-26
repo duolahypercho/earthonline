@@ -308,8 +308,11 @@ fn base_args() -> Args {
         vehicle_occupants: false,
         vehicle_entry: false,
         rocketbox: true, // people
+        sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
+        fleet_v5: false,
+        sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
         props: true,
@@ -657,8 +660,13 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--people-gait" | "--no-people-gait" => o.people_gait = Some(s == "--people-gait"),
             "--hero-locomotion" | "--no-hero-locomotion" => o.hero_locomotion = Some(s == "--hero-locomotion"),
             "--npc-hero-gait" | "--no-npc-hero-gait" => o.npc_hero_gait = Some(s == "--npc-hero-gait"),
+            "--sf-patrol-sedan" | "--no-sf-patrol-sedan" => a.sf_patrol_sedan = s == "--sf-patrol-sedan", // the new patrol sedan (off by default)
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
+            "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (off by default)
+            "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = crate::sf_city_bus(s)?, // the new city bus (off by default)
+            "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)), // its paint schemes (main.rs)
+            "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge", // ground-lounging loops & controls (on by default)
             "--no-thread-priority" => a.perf.thread_priority = false,
             "--no-submit-pacing" => a.perf.submit_pacing = false,
@@ -906,6 +914,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     {
         a.studio_cars = true;
     }
+    crate::bus_livery_needs(raw, &mut a);
     crate::flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     o.weather_physics = a.look.sky.weather_fx;
@@ -1021,6 +1030,16 @@ fn server_addr(world: &World, game: &Arc<GameWorld>, o: &NetOpts, around: [f64; 
 
 /// Remote player paints (the civilian set's, by player id).
 const PAINTS: [&str; 6] = ["#2f5d8c", "#d9d4c7", "#1d1f22", "#6b7a3a", "#c9a227", "#7c2f3e"];
+
+/// `paint` on `model` in place of the colour `old`. A model that carries paint schemes
+/// (`--bus-livery`) keeps `old`'s scheme number, which sits in the colour's lowest bits.
+fn online_paint(lib: &eo_agents::library::Library, model: u32, old: u32, paint: &str) -> u32 {
+    let color = eo_agents::hex_packed(paint);
+    if lib.models.get(model as usize).and_then(eo_agents::bus_livery::first_row).is_none() {
+        return color;
+    }
+    eo_agents::bus_livery::encode(color, eo_agents::bus_livery::decode(old))
+}
 
 fn remote_vehicle_model(flags: u16) -> eo_player::vehicle::VehicleModel {
     // The server puts the model above the brake and driver bits.
@@ -1611,7 +1630,7 @@ impl NetSession {
                     e.model = lib.meta.people_models[look as usize % lib.meta.people_models.len()];
                     e.scale = lib.meta.model_scale(e.model) as f32;
                 } else {
-                    e.color = eo_agents::hex_packed(PAINTS[look as usize % PAINTS.len()]);
+                    e.color = online_paint(lib, e.model, e.color, PAINTS[look as usize % PAINTS.len()]);
                 }
             }
         }
@@ -3429,6 +3448,20 @@ mod net_shots {
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn bus_livery_number_survives_the_online_paint() {
+        use eo_agents::bus_livery::{decode, encode};
+        let mut lib = eo_agents::library::Library { models: vec![Default::default(); 2], ..Default::default() };
+        (lib.models[1].class, lib.models[1].joints) = (eo_agents::CLASS_VEHICLE, 1);
+        for paint in super::PAINTS {
+            let plain = eo_agents::hex_packed(paint);
+            let old = encode(0xff10_2030, 7);
+            assert_eq!(super::online_paint(&lib, 0, old, paint), plain, "a model without schemes");
+            let kept = super::online_paint(&lib, 1, old, paint);
+            assert_eq!((decode(kept), kept), (7, encode(plain, 7)));
+        }
+    }
 
     #[test]
     fn cars_fold_online_as_in_play_each_part_with_its_kill_switch() {

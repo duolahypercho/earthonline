@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
+pub mod lrv4;
 mod passenger_map;
 pub use passenger_map::station_pixel;
 
@@ -165,7 +166,10 @@ fn optical_uvs(body: &mut CookedBody, panes: bool) {
             && !matches!(
                 body.material_names[material].as_str(),
                 "headlamp"
+                    | "taillamp"
+                    | "markerlamp"
                     | "destination"
+                    | "route_sign"
                     | "passenger_display"
                     | "door_pos_door_notice"
                     | "door_neg_door_notice"
@@ -207,7 +211,7 @@ fn optical_uvs(body: &mut CookedBody, panes: bool) {
             name,
             "passenger_display" | "door_pos_door_notice" | "door_neg_door_notice"
         );
-        let sign = inside || name == "destination";
+        let sign = inside || matches!(name, "destination" | "route_sign");
         let side = (panes || sign) && hi[2] - lo[2] > hi[0] - lo[0];
         // Read from outside. Side boards on the right flank run towards
         // -Z, and the opposite end of a double-ended cab runs towards -X.
@@ -391,6 +395,107 @@ fn cook(blobs: &BTreeMap<String, Vec<u8>>) -> Result<Library> {
     Ok(lib)
 }
 
+/// The cooked library of these sources, from the cache when it is there
+/// (true), else made by `cook` and saved.
+fn cooked(
+    sources: &[&[u8]],
+    cache: Option<&Path>,
+    rebuild: bool,
+    cook: impl FnOnce() -> Result<Library>,
+) -> Result<(Library, bool)> {
+    let mut hash = Sha256::new();
+    for source in sources {
+        hash.update(source);
+    }
+    let path = cache.map(|p| {
+        p.join("trains").join(format!(
+            "{}.eoal",
+            hash.finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        ))
+    });
+    let cached = path
+        .as_deref()
+        .filter(|_| !rebuild)
+        .and_then(|p| read_cache(p).ok());
+    if let Some(data) = cached {
+        return Ok((data, true));
+    }
+    let data = cook()?;
+    if let Some(p) = &path {
+        // Distinct process-local temp names when several launches share the cache.
+        let tmp = p.with_extension(format!("{}.eoal", std::process::id()));
+        if let Err(e) = write_cache(&tmp, &data).and_then(|_| Ok(std::fs::rename(&tmp, p)?)) {
+            eprintln!("trains: cannot save {}: {e}", p.display());
+        }
+    }
+    Ok((data, false))
+}
+
+/// Append a cooked set behind the host library's material, vertex and mesh
+/// ranges. `car` tells rolling stock from the fitted modules by model index.
+fn place(lib: &mut Library, mut set: Library, car: impl Fn(u32) -> bool) -> Result<()> {
+    ensure!(
+        lib.meshes.len() + set.meshes.len() <= MAX_MESHES,
+        "rail meshes exceed agent budget ({} + {})",
+        lib.meshes.len(),
+        set.meshes.len()
+    );
+    ensure!(
+        lib.materials.len() + set.materials.len() <= 65536,
+        "rail material overflow"
+    );
+    if !set.gltf_maps.is_empty() {
+        let images = &mut lib.gltf_maps.images;
+        lrv4::rebase(&mut set.materials, lib.materials.len(), images.len());
+        images.append(&mut set.gltf_maps.images);
+    }
+    let base = lib.models.len() as u32;
+    for (i, model) in set.models.iter_mut().enumerate() {
+        model.skeleton = RAIL;
+        if car(base + i as u32) {
+            model.pad[0] = CAR;
+        }
+        for i in &mut model.meshes {
+            *i += lib.meshes.len() as u32;
+        }
+    }
+    for mesh in &mut set.meshes {
+        mesh.first_index += lib.indices.len() as u32;
+        mesh.glass_first += lib.indices.len() as u32;
+        mesh.base_vertex += lib.vertices.len() as i32;
+    }
+    for v in &mut set.vertices {
+        v.tag += lib.materials.len() as u32;
+    }
+    lib.vertices.append(&mut set.vertices);
+    if !lib.hero_extra.is_empty() {
+        lib.hero_extra.resize(
+            lib.vertices.len(),
+            crate::HeroVertexExtra {
+                tangent: [127, 0, 0, 127],
+                attrs: [255, 128, 255, 0],
+                hd_uv: [0; 2],
+                morph_vertex: u32::MAX,
+            },
+        );
+    }
+    lib.indices.append(&mut set.indices);
+    lib.models.append(&mut set.models);
+    lib.materials.append(&mut set.materials);
+    lib.meshes.append(&mut set.meshes);
+    lib.meta.mesh_triangles.append(&mut set.meta.mesh_triangles);
+    lib.meta.model_names.extend(
+        set.meta
+            .model_names
+            .into_iter()
+            .map(|s| format!("rail-{s}")),
+    );
+    Ok(())
+}
+
 /// Read and verify the shipped models even on a cache hit. Rebase the small
 /// cached library on the host library's material, vertex and mesh ranges.
 pub fn install(
@@ -407,59 +512,20 @@ pub fn install(
         .iter()
         .map(|(name, r)| Ok((name.clone(), crate::catalog::read_verified(root, r)?)))
         .collect::<Result<BTreeMap<_, _>>>()?;
-    let mut hash = Sha256::new();
-    hash.update(&raw);
-    for source in [
-        include_str!("rail.rs"),
-        include_str!("rail_geometry.rs"),
-        include_str!("rail_geometry/entrance.rs"),
-        include_str!("rail_geometry/gantry.rs"),
-        include_str!("rail_geometry/central.rs"),
-        include_str!("rail_geometry/mission.rs"),
-        include_str!("rail/passenger_map.rs"),
-        include_str!("props.rs"),
-        include_str!("library.rs"),
-        include_str!("vehicles.rs"),
-    ] {
-        hash.update(source);
-    }
-    let path = cache.map(|p| {
-        p.join("trains").join(format!(
-            "{}.eoal",
-            hash.finalize()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-        ))
-    });
-    let cached = path
-        .as_deref()
-        .filter(|_| !rebuild)
-        .and_then(|p| read_cache(p).ok());
-    let warm = cached.is_some();
-    let mut set = if let Some(data) = cached {
-        data
-    } else {
-        let data = cook(&blobs)?;
-        if let Some(p) = &path {
-            // Distinct process-local temp names when several launches share the cache.
-            let tmp = p.with_extension(format!("{}.eoal", std::process::id()));
-            if let Err(e) = write_cache(&tmp, &data).and_then(|_| Ok(std::fs::rename(&tmp, p)?)) {
-                eprintln!("trains: cannot save {}: {e}", p.display());
-            }
-        }
-        data
-    };
-    ensure!(
-        lib.meshes.len() + set.meshes.len() <= MAX_MESHES,
-        "rail meshes exceed agent budget ({} + {})",
-        lib.meshes.len(),
-        set.meshes.len()
-    );
-    ensure!(
-        lib.materials.len() + set.materials.len() <= 65536,
-        "rail material overflow"
-    );
+    let sources = [
+        raw.as_slice(),
+        include_bytes!("rail.rs"),
+        include_bytes!("rail_geometry.rs"),
+        include_bytes!("rail_geometry/entrance.rs"),
+        include_bytes!("rail_geometry/gantry.rs"),
+        include_bytes!("rail_geometry/central.rs"),
+        include_bytes!("rail_geometry/mission.rs"),
+        include_bytes!("rail/passenger_map.rs"),
+        include_bytes!("props.rs"),
+        include_bytes!("library.rs"),
+        include_bytes!("vehicles.rs"),
+    ];
+    let (set, warm) = cooked(&sources, cache, rebuild, || cook(&blobs))?;
     let base = lib.models.len() as u32;
     let id = |name: &str| {
         base + set
@@ -521,47 +587,11 @@ pub fn install(
             },
         }
     });
-    for (i, model) in set.models.iter_mut().enumerate() {
-        model.skeleton = RAIL;
-        let id = base + i as u32;
-        if models.iter().any(|fleet| fleet.cab == id || fleet.coach == id) {
-            model.pad[0] = CAR;
-        }
-        for i in &mut model.meshes {
-            *i += lib.meshes.len() as u32;
-        }
-    }
-    for mesh in &mut set.meshes {
-        mesh.first_index += lib.indices.len() as u32;
-        mesh.glass_first += lib.indices.len() as u32;
-        mesh.base_vertex += lib.vertices.len() as i32;
-    }
-    for v in &mut set.vertices {
-        v.tag += lib.materials.len() as u32;
-    }
-    lib.vertices.append(&mut set.vertices);
-    if !lib.hero_extra.is_empty() {
-        lib.hero_extra.resize(
-            lib.vertices.len(),
-            crate::HeroVertexExtra {
-                tangent: [127, 0, 0, 127],
-                attrs: [255, 128, 255, 0],
-                hd_uv: [0; 2],
-                morph_vertex: u32::MAX,
-            },
-        );
-    }
-    lib.indices.append(&mut set.indices);
-    lib.models.append(&mut set.models);
-    lib.materials.append(&mut set.materials);
-    lib.meshes.append(&mut set.meshes);
-    lib.meta.mesh_triangles.append(&mut set.meta.mesh_triangles);
-    lib.meta.model_names.extend(
-        set.meta
-            .model_names
-            .into_iter()
-            .map(|s| format!("rail-{s}")),
-    );
+    place(lib, set, |id| {
+        models
+            .iter()
+            .any(|fleet| fleet.cab == id || fleet.coach == id)
+    })?;
     eprintln!(
         "startup: trains {} {:.1} ms, {} meshes total",
         if warm { "warm" } else { "cold" },

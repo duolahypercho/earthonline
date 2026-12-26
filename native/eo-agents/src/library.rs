@@ -301,9 +301,18 @@ pub struct CookOptions {
     /// `--fleet-v4`: the bodies fleet-v4 holds cooked from its files
     /// (`catalog::AgentsJs::load_fleet`) instead of fleet-v3's. Off: no
     /// fleet-v4 file is read, and the library and its cache key are as before.
+    /// `--sf-patrol-sedan`: the patrol sedan from its new files (`catalog::PATROL_SEDAN`). Off:
+    /// no file of it is read, and the library and its cache key are as before.
+    pub sf_patrol_sedan: bool,
     pub fleet_v4: bool,
     /// Replace the four studio bodies at all three authored detail levels.
     pub studio_cars: bool,
+    /// `--fleet-v5`: the next road cars (`catalog::FLEET_V5`). Off: no file of them is read, and
+    /// the library and its cache key are as before.
+    pub fleet_v5: bool,
+    /// `--sf-city-bus`: the city bus from its own files (`catalog::CITY_BUS`). Off: no file of
+    /// it is read, and the library and its cache key are as before.
+    pub sf_city_bus: bool,
     /// `--npc-life`: the residents' clips (`motion::RICH_ROLES`) and walk
     /// (`motion::RICH_STYLES`) baked after the others, the child avatars cooked,
     /// and room kept for the props. Off: the bake and the cache key are as before.
@@ -933,6 +942,21 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update(crate::catalog::STUDIO_CARS.as_bytes());
         h.update(b"metro-vertices-v1");
     }
+    if opts.fleet_v5 {
+        h.update(b"fleet-v5");
+        h.update(crate::catalog::fleet_v5().unwrap_or_default().as_bytes());
+        // each body's kit (`masks::kit`): a kit made or taken away re-cooks
+        for b in js.vehicles.values() {
+            let kit = b.lods.first().and_then(|l| crate::automotive::masks::kit::of_url(&l.url).ok().flatten());
+            h.update(kit.and_then(|k| std::fs::read(k.dir.join("kit.json")).ok()).unwrap_or_default());
+        }
+    }
+    if opts.sf_city_bus {
+        h.update(crate::catalog::CITY_BUS.as_bytes());
+    }
+    if opts.sf_patrol_sedan {
+        h.update(crate::catalog::PATROL_SEDAN.as_bytes());
+    }
     // Which vehicle files this checkout holds (a body left out of it is not drawn).
     for b in js.vehicles.values() {
         for l in &b.lods {
@@ -1389,6 +1413,16 @@ impl Library {
         if opts.studio_cars {
             js.apply_studio_cars()?;
         }
+        if opts.fleet_v5 {
+            js.apply_fleet_v5()?;
+        }
+        if opts.sf_city_bus {
+            js.apply_city_bus()?;
+        }
+        if opts.sf_patrol_sedan {
+            js.apply_sf_patrol_sedan()?;
+        }
+        crate::catalog::PATROL_SEDAN_LOADED.store(opts.sf_patrol_sedan, std::sync::atomic::Ordering::Relaxed);
         // the Rocketbox clips and the 100STYLE walks, when present and not switched off
         // (`--shared-skeleton`: they move the original cast too).
         let wants_motions = matches!(people, PeopleSource::Rocketbox(_)) || (opts.generate_outfits && opts.shared_skeleton);
@@ -2131,7 +2165,18 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
     for (id, lods) in &by_body {
         let body = &js.vehicles[id];
         let caged = body.lods.first().and_then(|l| dent_cages(&l.url));
-        b.vehicle_caged(id, lods, body.length_m as f32, body.wheel_radius_m as f32, opts, opts.studio_cars && id == "compactHatchSport", caged.as_deref(), None);
+        // (`--fleet-v5`) a body with a kit of its own: its masks and dent weights, as an imported car's
+        let kitted = match (body.lods.first(), &lods[0]) {
+            (Some(l), Some(lod0)) if l.url.contains("/fleet-v5/") => local_coupe::Kitted::of(&l.sha256, lod0, lods, opts),
+            _ => None,
+        };
+        let dents = kitted.as_ref().and_then(|k| k.dents.as_ref());
+        let cages = dents.map(|d| std::slice::from_ref(&d.0)).or(caged.as_deref());
+        b.vehicle_caged(id, lods, body.length_m as f32, body.wheel_radius_m as f32, opts, opts.studio_cars && id == "compactHatchSport", cages, dents.map(|d| &d.1));
+        if let Some(opaque) = kitted.and_then(|k| k.opaque) {
+            let model = b.lib.models.len() as u32 - 1;
+            b.lib.meta.vehicle_masks.insert(id.clone(), VehicleMasks { lod0_url: body.lods[0].url.clone(), model, opaque });
+        }
         // (`--car-wear`) a masked body's finest mesh: where its triangles' corners are in its masks
         if masked.contains(id)
             && let Some(lod0) = &lods[0]
@@ -3724,6 +3769,63 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--sf-city-bus` as the play look cooks it: this checkout holds the new bus's files, and the
+    /// library draws all three levels of it. In another checkout's folder (`EO_REPO_ROOT`) the
+    /// body is left out with one line in the log, which is how a whole capture missed it.
+    #[test]
+    fn bus_livery_body_loads_from_its_own_files() {
+        let root = eo_data::DataPaths::discover().expect("repo root").repo_root;
+        let opts = CookOptions {
+            gltf_materials: true,
+            gltf_transmission: true,
+            far_body: true,
+            car_materials: true,
+            car_panels: true,
+            vehicle_materials: Some(Default::default()),
+            fleet_v4: true,
+            sf_city_bus: true,
+            ..Default::default()
+        };
+        let mut lib = Library::load_opts(&root, None, &PeopleSource::Off, opts).expect("the library with the new bus");
+        let said: Vec<_> = lib.meta.missing.iter().filter(|m| m.contains("city-bus") || m.contains("cityBus")).collect();
+        assert!(said.is_empty(), "{said:?}");
+        let bus = lib.model("cityBus").expect("the new bus is in the library") as usize;
+        let tris: Vec<u32> = lib.models[bus].meshes.iter().map(|&slot| lib.triangles(slot)).collect();
+        assert!(tris[0] > 140_000 && tris[1] < tris[0] / 5 && tris[2] < tris[1] / 3 && tris[2] > 1_000, "{tris:?}");
+        // the tint begins between the driver's window and the first passenger window (z 4.85 and 4.53 m),
+        // and the windscreen stands well ahead of it
+        let rules = crate::automotive::glass::FrameRules::from_records().unwrap();
+        let [split, top, _, ahead] = crate::automotive::glass::frame(&lib.models[bus], &lib.meshes, &lib.indices, &lib.vertices, &lib.materials, rules);
+        assert!(split > 4.55 && split < 4.83 && top > rules.bus_top && ahead > split + 0.4, "{split} {top} {ahead}");
+        assert_eq!(crate::bus_livery::install(&mut lib), 1, "and carries the paint schemes");
+        assert!(crate::bus_livery::first_row(&lib.models[bus]).is_some());
+    }
+
+    /// `--sf-patrol-sedan` as the play look cooks it: all three of its files pass registration
+    /// with their treads, masks and cages, and the fleet's patrol sedan is left as it was without.
+    #[test]
+    fn sf_patrol_sedan_draws_all_three_levels() {
+        let root = eo_data::DataPaths::discover().expect("repo root").repo_root;
+        let opts = CookOptions {
+            gltf_materials: true,
+            far_body: true,
+            car_materials: true,
+            car_panels: true,
+            car_damage: true,
+            vehicle_materials: Some(Default::default()),
+            fleet_v4: true,
+            sf_patrol_sedan: true,
+            ..Default::default()
+        };
+        let lib = Library::load_opts(&root, None, &PeopleSource::Off, opts).expect("the library with the new patrol sedan");
+        let said: Vec<_> = lib.meta.missing.iter().filter(|m| m.contains("patrol-sedan") || m.contains("patrolSedan")).collect();
+        assert!(said.is_empty(), "{said:?}");
+        let car = lib.model("patrolSedan").expect("the new patrol sedan is in the library") as usize;
+        let tris: Vec<u32> = lib.models[car].meshes.iter().map(|&slot| lib.triangles(slot)).collect();
+        assert!(tris[0] > 100_000 && tris[1] < tris[0] / 5 && tris[2] < tris[1] / 2 && tris[2] > 1_000, "{tris:?}");
+        assert!(lib.meta.vehicle_masks.contains_key("patrolSedan"));
+    }
 
     #[test]
     fn vehicle_chassis_bounds_excludes_side_mirror_overhang_on_fleet_v4() {

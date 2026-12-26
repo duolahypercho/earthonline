@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use crate::{Q_LATE_DRAW, Q_LIQUID_SIM, Q_OCCLUSION, Q_PROBE, Q_SCENE_METER, Q_WATER, Q_WATER_FFT, Q_WATER_PPR, Q_WIRE_OVERLAY, QUERIES_PER_FRAME, Renderer, lighting, look, sky};
+use crate::{Q_LATE_DRAW, Q_LIQUID_SIM, Q_OCCLUSION, Q_PROBE, Q_SCENE_METER, Q_WATER, Q_WATER_FFT, Q_WATER_PPR, Q_WIRE_OVERLAY, QUERIES_PER_FRAME, Renderer, lighting, look, pass_stamps, sky};
 
 /// Log category tags (`[PERF:<TAG>]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,8 +366,11 @@ const MAIN_BYTES: u64 = MAIN_Q as u64 * 8;
 const LIGHT_BYTES: u64 = MAX_LIGHT_Q as u64 * 8;
 /// `wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT` is 256 bytes; round up from `MAIN_BYTES` and `LIGHT_BYTES`.
 const LIGHT_RESOLVE_OFFSET: u64 = MAIN_BYTES.div_ceil(QUERY_RESOLVE_ALIGN) * QUERY_RESOLVE_ALIGN;
-const SLOT_BUF_BYTES: u64 =
+const PASS_RESOLVE_OFFSET: u64 =
     LIGHT_RESOLVE_OFFSET + LIGHT_BYTES.div_ceil(QUERY_RESOLVE_ALIGN) * QUERY_RESOLVE_ALIGN;
+const PASS_BYTES: u64 = pass_stamps::QUERIES as u64 * 8;
+const SLOT_BUF_BYTES: u64 =
+    PASS_RESOLVE_OFFSET + PASS_BYTES.div_ceil(QUERY_RESOLVE_ALIGN) * QUERY_RESOLVE_ALIGN;
 // The optional inner city endpoints fit before the existing aligned lighting data.
 const _: () = assert!(city_probe::MAX_Q as u64 * 8 <= LIGHT_RESOLVE_OFFSET);
 const RING_SLOTS: usize = 8;
@@ -550,6 +553,17 @@ fn frame_detail(
     })
 }
 
+/// (`gpu_frame_detail`'s `passes`) The passes that took a pair from `pass_stamps`, in the order
+/// they began, on the same clock as the other ranges.
+fn pass_detail(period_ns: f64, ts: &[u64], taken: &pass_stamps::Taken, ticks: &[u64]) -> serde_json::Value {
+    let anchor = timeline_anchor(ts);
+    taken.names.iter().enumerate().map(|(i, name)| {
+        let mut row = detail_range(ticks, i as u32 * 2, anchor, period_ns, None);
+        row["pass"] = (*name).into();
+        row
+    }).collect()
+}
+
 /// Decoded GPU timings for one completed frame.
 #[derive(Clone, Debug)]
 pub struct GpuFrameSample {
@@ -636,6 +650,8 @@ struct TimerSlot {
     probes_before: Option<LumenCounts>,
     probes_written: [bool; LUMEN_N],
     prev_lx: [u64; MAX_LIGHT_Q as usize],
+    passes: pass_stamps::Taken,
+    prev_passes: [u64; pass_stamps::QUERIES as usize],
 }
 
 /// Non-blocking ring of GPU timestamp query sets for live interactive windows.
@@ -658,6 +674,7 @@ pub struct LiveGpuTimer {
     light_qs: wgpu::QuerySet,
     light_stride: u32,
     probe_queries: u32,
+    pass_queries: u32,
     slots: Vec<TimerSlot>,
     period_ns: f64,
     active: Option<usize>,
@@ -692,7 +709,9 @@ impl LiveGpuTimer {
         } else {
             0
         };
-        let light_stride = LIGHT_Q + probe_queries;
+        // Read by the frame detail only: no other timer pays for them.
+        let pass_queries = if frame_detail_enabled() { pass_stamps::QUERIES } else { 0 };
+        let light_stride = LIGHT_Q + probe_queries + pass_queries;
         let light_qs = device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("perf-live-ts-lx"),
             ty: wgpu::QueryType::Timestamp,
@@ -723,6 +742,8 @@ impl LiveGpuTimer {
                 probes_before: None,
                 probes_written: [false; LUMEN_N],
                 prev_lx: [0u64; MAX_LIGHT_Q as usize],
+                passes: Default::default(),
+                prev_passes: [0u64; pass_stamps::QUERIES as usize],
             });
         }
         Some(Self {
@@ -734,6 +755,7 @@ impl LiveGpuTimer {
             light_qs,
             light_stride,
             probe_queries,
+            pass_queries,
             slots,
             period_ns,
             active: None,
@@ -746,6 +768,7 @@ impl LiveGpuTimer {
     /// Acquire a free query-set slot for this frame. Never blocks.
     pub fn begin_frame(&mut self, renderer: &Renderer, frame_id: u64) -> Option<(&wgpu::QuerySet, u32)> {
         self.last_begin = frame_id;
+        let _ = pass_stamps::take(); // an abandoned frame's
         // Recover cleanly if a previous frame abandoned its command encoder before `after_submit`.
         if let Some(prev) = self.active.take() {
             if self.slots[prev].state.compare_exchange(
@@ -788,6 +811,9 @@ impl LiveGpuTimer {
         slot.probes_written = [false; LUMEN_N];
         renderer.lighting_ts.set_live(self.light_qs.clone(), base, slot.probes_before.is_some());
         slot.light_count = LIGHT_Q;
+        if self.pass_queries > 0 {
+            pass_stamps::arm(self.light_qs.clone(), base + LIGHT_Q + self.probe_queries);
+        }
         self.active = Some(i);
         let main_base = i as u32 * self.main_stride;
         if self.main_stride > MAIN_Q {
@@ -807,6 +833,7 @@ impl LiveGpuTimer {
         // Store submission evidence alongside the slot before asynchronous readback.
         if let Some(i) = self.active {
             let slot = &mut self.slots[i];
+            slot.passes = pass_stamps::take();
             if self.main_stride > MAIN_Q {
                 slot.city = city_probe::take(renderer, &self.main_qs, i as u32 * self.main_stride, slot.frame_id);
                 if slot.city.is_none() && renderer.planet.is_none() {
@@ -816,7 +843,7 @@ impl LiveGpuTimer {
             if let Some(before) = slot.probes_before {
                 slot.probes_written = lumen_tick_mask(before, lumen_counts(renderer));
                 if slot.probes_written.contains(&true) {
-                    slot.light_count = self.light_stride;
+                    slot.light_count = LIGHT_Q + self.probe_queries;
                     // Resolve requires initialized slots before any later measurement.
                     // Keep these holes null even when both timestamps resolve.
                     let ts = Some((&self.light_qs, i as u32 * self.light_stride + LIGHT_Q));
@@ -843,6 +870,10 @@ impl LiveGpuTimer {
                 &slot.resolve_buf,
                 LIGHT_RESOLVE_OFFSET,
             );
+            if slot.passes.count() > 0 {
+                let first = light_base + LIGHT_Q + self.probe_queries;
+                enc.resolve_query_set(&self.light_qs, first..first + slot.passes.count(), &slot.resolve_buf, PASS_RESOLVE_OFFSET);
+            }
             enc.copy_buffer_to_buffer(&slot.resolve_buf, 0, &slot.read_buf, 0, SLOT_BUF_BYTES);
             slot.state.store(STATE_RESOLVING, Ordering::Release);
             self.pending_maps.push(i);
@@ -901,6 +932,13 @@ impl LiveGpuTimer {
                                 clean_lx[j] = v;
                             }
                         }
+                        let taken = slot.passes.count() as usize;
+                        let pass_start = PASS_RESOLVE_OFFSET as usize;
+                        let raw_passes: &[u64] = bytemuck::cast_slice(&view[pass_start..pass_start + taken * 8]);
+                        let clean_passes: Vec<u64> = raw_passes.iter().zip(&slot.prev_passes)
+                            .map(|(&v, &prev)| if v == prev { 0 } else { v })
+                            .collect();
+                        slot.prev_passes[..taken].copy_from_slice(raw_passes);
                         slot.prev_main[..count].copy_from_slice(raw_main);
                         if let Some(city) = slot.city.take() {
                             city.report(&clean_main[..count], period_ns, self.last_begin);
@@ -911,8 +949,11 @@ impl LiveGpuTimer {
                         let lx = &clean_lx[..raw_lx.len()];
                         let sample = Self::decode_ranges(period_ns, slot.frame_id, ts, lx, probes.then_some(slot.probes_written));
                         if frame_detail_enabled() {
-                            emit_frame_detail(frame_detail(period_ns, slot.frame_id, self.last_begin, ts, lx,
-                                slot.probes_before.is_some().then_some(slot.probes_written), sample.as_ref()));
+                            let mut detail = frame_detail(period_ns, slot.frame_id, self.last_begin, ts, lx,
+                                slot.probes_before.is_some().then_some(slot.probes_written), sample.as_ref());
+                            detail["passes"] = pass_detail(period_ns, ts, &slot.passes, &clean_passes);
+                            detail["passes_left_out"] = slot.passes.left_out.into();
+                            emit_frame_detail(detail);
                         }
                         if let Some(sample) = sample {
                             out.push(sample);
@@ -1093,7 +1134,10 @@ fn shade() -> vec4<f32> {
         assert!(SLOT_BUF_BYTES >= LIGHT_RESOLVE_OFFSET + LIGHT_BYTES);
         assert!((MAIN_Q as usize * RING_SLOTS) <= wgpu::QUERY_SET_MAX_QUERIES as usize);
         assert!((LIGHT_Q as usize * RING_SLOTS) <= wgpu::QUERY_SET_MAX_QUERIES as usize);
-        assert!((MAX_LIGHT_Q as usize * RING_SLOTS) <= wgpu::QUERY_SET_MAX_QUERIES as usize);
+        assert!(((MAX_LIGHT_Q + pass_stamps::QUERIES) as usize * RING_SLOTS) <= wgpu::QUERY_SET_MAX_QUERIES as usize);
+        assert_eq!(PASS_RESOLVE_OFFSET % QUERY_RESOLVE_ALIGN, 0);
+        assert!(PASS_RESOLVE_OFFSET >= LIGHT_RESOLVE_OFFSET + LIGHT_BYTES);
+        assert!(SLOT_BUF_BYTES >= PASS_RESOLVE_OFFSET + PASS_BYTES);
         for (index, (_, q)) in lighting::LUMEN_PASSES.iter().enumerate() {
             assert_eq!(*q, index as u32 * 2);
             assert!(q + 1 < lighting::LUMEN_QUERY_COUNT);
@@ -1193,6 +1237,20 @@ fn shade() -> vec4<f32> {
         assert_eq!(ranges(&ranged, all).lumen_ms[0], None);
         ranged[first + 1] = 0;
         assert_eq!(ranges(&ranged, all).lumen_ms[0], None);
+    }
+
+    #[test]
+    fn the_passes_of_a_frame_keep_their_order_and_a_missing_end_stays_missing() {
+        let mut ts = vec![0u64; MAIN_Q as usize];
+        ts[0] = 10_000;
+        let taken = pass_stamps::Taken { names: vec!["a", "b", "a"], left_out: 0 };
+        let rows = pass_detail(1_000., &ts, &taken, &[11_000, 11_500, 12_000, 0, 13_000, 13_250]);
+        let row = |i: usize| (rows[i]["pass"].as_str(), rows[i]["begin_ms"].as_f64(), rows[i]["duration_ms"].as_f64());
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        assert_eq!(row(0), (Some("a"), Some(1.), Some(0.5)));
+        assert_eq!(row(1), (Some("b"), Some(2.), None));
+        assert_eq!(rows[1]["end_status"], "missing_or_stale");
+        assert_eq!(row(2), (Some("a"), Some(3.), Some(0.25)));
     }
 
     #[test]

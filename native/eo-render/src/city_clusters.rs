@@ -842,7 +842,7 @@ impl CityClusters {
         for side in &self.sides {
             enc.clear_buffer(&side.args, 0, None);
         }
-        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-clusters-early"), timestamp_writes: None });
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-clusters-early"), timestamp_writes: crate::pass_stamps::stamp("city-clusters-early").compute() });
         self.cull(&mut pass, frame, None);
     }
 
@@ -866,7 +866,7 @@ impl CityClusters {
             return;
         }
         {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-clusters-restore"), timestamp_writes: None });
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-clusters-restore"), timestamp_writes: crate::pass_stamps::stamp("city-clusters-restore").compute() });
             pass.set_bind_group(0, &self.sides[1].cull, &[]);
             pass.set_pipeline(&self.kernels.restore);
             pass.dispatch_workgroups(frame.commands[1].div_ceil(64), 1, 1);

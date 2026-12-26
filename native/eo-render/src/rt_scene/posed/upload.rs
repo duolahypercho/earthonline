@@ -250,7 +250,7 @@ fn dispatch(
 ) {
     let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
         label: Some("posed prop geometry"),
-        timestamp_writes: None,
+        timestamp_writes: crate::pass_stamps::stamp("posed prop geometry").compute(),
     });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, bind, &[]);

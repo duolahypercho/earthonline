@@ -1,3 +1,4 @@
+#![cfg(target_vendor = "apple")] // the backend that reorders
 use super::*;
 use wgpu_hal::metal::frame_order::{arrange, plan, Held, Outcome};
 

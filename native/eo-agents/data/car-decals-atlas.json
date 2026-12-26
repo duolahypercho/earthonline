@@ -15,13 +15,13 @@
  "files": {
   "albedo": {
    "path": "car-decals-albedo.png",
-   "sha256": "61c731eb2b5c28c91a84a5ef7eecaf25a76b1b95300a4cc55971c8286eaf7d86",
-   "bytes": 675892
+   "sha256": "94080c3d2b0d617a1950ff46891ae879cc9492f6f1aee9e583a4497e997f5881",
+   "bytes": 1115487
   },
   "aux": {
    "path": "car-decals-aux.png",
-   "sha256": "ad2b0f1226816cc10c06fd979a3dc7b9cec6d75c62957d3bcda62dae9b92b797",
-   "bytes": 835753
+   "sha256": "34c348cc9e2b6f525e0d888cbfb61375b191dbd962d8cbba803b4affe861c092",
+   "bytes": 1676711
   }
  },
  "cells": [
@@ -29,8 +29,8 @@
    "cell": "reg-year-2015",
    "record": "car/decal/registration-year",
    "rect": [
-    400,
-    1824,
+    1168,
+    3248,
     350,
     193
    ],
@@ -45,8 +45,8 @@
    "cell": "reg-year-2016",
    "record": "car/decal/registration-year",
    "rect": [
-    784,
-    1824,
+    2400,
+    3264,
     350,
     193
    ],
@@ -61,8 +61,8 @@
    "cell": "reg-year-2017",
    "record": "car/decal/registration-year",
    "rect": [
-    1168,
-    1824,
+    2784,
+    3264,
     350,
     193
    ],
@@ -77,8 +77,8 @@
    "cell": "reg-year-2018",
    "record": "car/decal/registration-year",
    "rect": [
-    1552,
-    1824,
+    3168,
+    3264,
     350,
     193
    ],
@@ -93,8 +93,8 @@
    "cell": "reg-year-2019",
    "record": "car/decal/registration-year",
    "rect": [
-    1936,
-    1824,
+    3552,
+    3264,
     350,
     193
    ],
@@ -109,8 +109,8 @@
    "cell": "reg-year-2020",
    "record": "car/decal/registration-year",
    "rect": [
-    2320,
-    1824,
+    1552,
+    3472,
     350,
     193
    ],
@@ -125,8 +125,8 @@
    "cell": "reg-year-2021",
    "record": "car/decal/registration-year",
    "rect": [
-    2704,
-    1824,
+    1936,
+    3472,
     350,
     193
    ],
@@ -141,8 +141,8 @@
    "cell": "reg-year-2022",
    "record": "car/decal/registration-year",
    "rect": [
-    3088,
-    1824,
+    16,
+    3488,
     350,
     193
    ],
@@ -157,8 +157,8 @@
    "cell": "reg-year-2023",
    "record": "car/decal/registration-year",
    "rect": [
-    3472,
-    1824,
+    400,
+    3488,
     350,
     193
    ],
@@ -173,8 +173,8 @@
    "cell": "reg-year-2024",
    "record": "car/decal/registration-year",
    "rect": [
-    16,
-    2064,
+    784,
+    3488,
     350,
     193
    ],
@@ -189,8 +189,8 @@
    "cell": "reg-year-2025",
    "record": "car/decal/registration-year",
    "rect": [
-    400,
-    2064,
+    1168,
+    3488,
     350,
     193
    ],
@@ -205,8 +205,8 @@
    "cell": "reg-year-2026",
    "record": "car/decal/registration-year",
    "rect": [
-    784,
-    2064,
+    2320,
+    3504,
     350,
     193
    ],
@@ -221,8 +221,8 @@
    "cell": "reg-year-2027",
    "record": "car/decal/registration-year",
    "rect": [
-    1168,
-    2064,
+    2704,
+    3504,
     350,
     193
    ],
@@ -237,8 +237,8 @@
    "cell": "reg-month-jan",
    "record": "car/decal/registration-month",
    "rect": [
-    1168,
-    1584,
+    2736,
+    3024,
     346,
     204
    ],
@@ -253,8 +253,8 @@
    "cell": "reg-month-feb",
    "record": "car/decal/registration-month",
    "rect": [
-    784,
-    1584,
+    2352,
+    2992,
     346,
     204
    ],
@@ -269,8 +269,8 @@
    "cell": "reg-month-mar",
    "record": "car/decal/registration-month",
    "rect": [
-    2320,
-    1584,
+    1632,
+    3232,
     346,
     204
    ],
@@ -285,8 +285,8 @@
    "cell": "reg-month-apr",
    "record": "car/decal/registration-month",
    "rect": [
-    3584,
-    1328,
+    1968,
+    2752,
     346,
     204
    ],
@@ -301,8 +301,8 @@
    "cell": "reg-month-may",
    "record": "car/decal/registration-month",
    "rect": [
-    2704,
-    1584,
+    2016,
+    3232,
     346,
     204
    ],
@@ -317,8 +317,8 @@
    "cell": "reg-month-jun",
    "record": "car/decal/registration-month",
    "rect": [
-    1936,
-    1584,
+    3504,
+    3024,
     346,
     204
    ],
@@ -333,8 +333,8 @@
    "cell": "reg-month-jul",
    "record": "car/decal/registration-month",
    "rect": [
-    1552,
-    1584,
+    3120,
+    3024,
     346,
     204
    ],
@@ -349,8 +349,8 @@
    "cell": "reg-month-aug",
    "record": "car/decal/registration-month",
    "rect": [
-    16,
-    1584,
+    2352,
+    2752,
     346,
     204
    ],
@@ -365,8 +365,8 @@
    "cell": "reg-month-sep",
    "record": "car/decal/registration-month",
    "rect": [
-    16,
-    1824,
+    784,
+    3248,
     346,
     204
    ],
@@ -381,8 +381,8 @@
    "cell": "reg-month-oct",
    "record": "car/decal/registration-month",
    "rect": [
-    3472,
-    1584,
+    400,
+    3248,
     346,
     204
    ],
@@ -397,8 +397,8 @@
    "cell": "reg-month-nov",
    "record": "car/decal/registration-month",
    "rect": [
-    3088,
-    1584,
+    16,
+    3248,
     346,
     204
    ],
@@ -413,8 +413,8 @@
    "cell": "reg-month-dec",
    "record": "car/decal/registration-month",
    "rect": [
-    400,
-    1584,
+    1968,
+    2992,
     346,
     204
    ],
@@ -429,8 +429,8 @@
    "cell": "permit-a-2019",
    "record": "car/decal/parking-permit",
    "rect": [
-    2576,
-    16,
+    656,
+    1520,
     608,
     408
    ],
@@ -445,8 +445,8 @@
    "cell": "permit-j-2020",
    "record": "car/decal/parking-permit",
    "rect": [
-    3216,
-    16,
+    1296,
+    1520,
     608,
     408
    ],
@@ -461,8 +461,8 @@
    "cell": "permit-n-2021",
    "record": "car/decal/parking-permit",
    "rect": [
-    16,
-    480,
+    1936,
+    1872,
     608,
     408
    ],
@@ -477,8 +477,8 @@
    "cell": "permit-s-2022",
    "record": "car/decal/parking-permit",
    "rect": [
-    656,
-    480,
+    2576,
+    1872,
     608,
     408
    ],
@@ -494,7 +494,7 @@
    "record": "car/decal/toll-tag",
    "rect": [
     16,
-    928,
+    1984,
     600,
     360
    ],
@@ -509,8 +509,8 @@
    "cell": "service-reminder",
    "record": "car/decal/service-reminder",
    "rect": [
-    1296,
-    480,
+    3216,
+    1872,
     400,
     400
    ],
@@ -525,8 +525,8 @@
    "cell": "bumper-fog-city",
    "record": "car/decal/bumper-sticker",
    "rect": [
-    1712,
-    928,
+    16,
+    2400,
     1016,
     305
    ],
@@ -541,8 +541,8 @@
    "cell": "bumper-student-driver",
    "record": "car/decal/bumper-sticker",
    "rect": [
-    2768,
-    928,
+    2848,
+    2672,
     1016,
     305
    ],
@@ -557,8 +557,8 @@
    "cell": "bumper-coast-trail",
    "record": "car/decal/bumper-sticker",
    "rect": [
-    656,
-    928,
+    2848,
+    2320,
     1016,
     305
    ],
@@ -573,8 +573,8 @@
    "cell": "clean-air-2022",
    "record": "car/decal/clean-air",
    "rect": [
-    16,
-    16,
+    1936,
+    1408,
     600,
     420
    ],
@@ -589,8 +589,8 @@
    "cell": "clean-air-2023",
    "record": "car/decal/clean-air",
    "rect": [
-    656,
-    16,
+    2576,
+    1408,
     600,
     420
    ],
@@ -605,8 +605,8 @@
    "cell": "clean-air-2024",
    "record": "car/decal/clean-air",
    "rect": [
-    1296,
-    16,
+    3216,
+    1408,
     600,
     420
    ],
@@ -621,8 +621,8 @@
    "cell": "clean-air-2025",
    "record": "car/decal/clean-air",
    "rect": [
-    1936,
     16,
+    1520,
     600,
     420
    ],
@@ -637,8 +637,8 @@
    "cell": "plate-frame-bottom",
    "record": "car/decal/plate-frame",
    "rect": [
-    1904,
-    2304,
+    1488,
+    3888,
     1220,
     86
    ],
@@ -653,8 +653,8 @@
    "cell": "plate-frame-top",
    "record": "car/decal/plate-frame",
    "rect": [
-    16,
-    2448,
+    2752,
+    3888,
     1220,
     37
    ],
@@ -669,8 +669,8 @@
    "cell": "taxi-words",
    "record": "car/livery/taxi-marks",
    "rect": [
-    16,
-    2304,
+    1488,
+    3744,
     1855,
     110
    ],
@@ -685,8 +685,8 @@
    "cell": "taxi-scheme",
    "record": "car/livery/taxi-marks",
    "rect": [
-    2320,
-    2064,
+    16,
+    3728,
     1437,
     154
    ],
@@ -702,7 +702,7 @@
    "record": "car/livery/taxi-marks",
    "rect": [
     16,
-    1328,
+    2752,
     1919,
     212
    ],
@@ -719,8 +719,8 @@
    "cell": "carrier-usdot",
    "record": "car/livery/carrier-marks",
    "rect": [
-    1552,
-    2064,
+    3088,
+    3504,
     721,
     165
    ],
@@ -735,8 +735,8 @@
    "cell": "trade-plumbing",
    "record": "car/livery/trade-van",
    "rect": [
-    1728,
-    480,
+    656,
+    1968,
     1071,
     394
    ],
@@ -751,8 +751,8 @@
    "cell": "trade-electric",
    "record": "car/livery/trade-van",
    "rect": [
-    2832,
-    480,
+    1760,
+    2320,
     1045,
     394
    ],
@@ -767,8 +767,8 @@
    "cell": "delivery-word",
    "record": "car/livery/delivery-van",
    "rect": [
-    1968,
-    1328,
+    16,
+    3008,
     1571,
     208
    ],
@@ -778,6 +778,102 @@
    ],
    "density": 1,
    "tint": true
+  },
+  {
+   "cell": "parcel-sloth-side",
+   "record": "car/livery/parcel-brands",
+   "rect": [
+    1936,
+    16,
+    1875,
+    713
+   ],
+   "size_mm": [
+    2500,
+    950
+   ],
+   "density": 0.75,
+   "tint": false
+  },
+  {
+   "cell": "parcel-whoops-side",
+   "record": "car/livery/parcel-brands",
+   "rect": [
+    16,
+    768,
+    1875,
+    713
+   ],
+   "size_mm": [
+    2500,
+    950
+   ],
+   "density": 0.75,
+   "tint": false
+  },
+  {
+   "cell": "parcel-fedup-side",
+   "record": "car/livery/parcel-brands",
+   "rect": [
+    16,
+    16,
+    1875,
+    713
+   ],
+   "size_mm": [
+    2500,
+    950
+   ],
+   "density": 0.75,
+   "tint": false
+  },
+  {
+   "cell": "parcel-sloth-rear",
+   "record": "car/livery/parcel-brands",
+   "rect": [
+    2576,
+    768,
+    600,
+    600
+   ],
+   "size_mm": [
+    600,
+    600
+   ],
+   "density": 1,
+   "tint": false
+  },
+  {
+   "cell": "parcel-whoops-rear",
+   "record": "car/livery/parcel-brands",
+   "rect": [
+    3216,
+    768,
+    600,
+    600
+   ],
+   "size_mm": [
+    600,
+    600
+   ],
+   "density": 1,
+   "tint": false
+  },
+  {
+   "cell": "parcel-fedup-rear",
+   "record": "car/livery/parcel-brands",
+   "rect": [
+    1936,
+    768,
+    600,
+    600
+   ],
+   "size_mm": [
+    600,
+    600
+   ],
+   "density": 1,
+   "tint": false
   }
  ]
 }

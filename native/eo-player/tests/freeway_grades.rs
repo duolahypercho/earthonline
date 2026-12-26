@@ -572,6 +572,9 @@ fn citywide_tunnel_headroom_and_deck_ribbons() {
     let bus_audits = sw.audit_tunnel_headroom(3.35, 2.59);
     let truck_audits = sw.audit_tunnel_headroom(3.66, 2.44);
     assert!(!bus_audits.is_empty(), "expected built city tunnels");
+    for a in truck_audits.iter().filter(|a| a.min_headroom_m < 4.2) {
+        println!("low bore: chain {} way {}: {:.3} m at s={:.1}, u={:.2}", a.chain_id, a.way, a.min_headroom_m, a.worst_s, a.worst_u);
+    }
     for a in &bus_audits {
         assert!(
             a.clears_vehicle,

@@ -358,6 +358,8 @@ pub(crate) fn info(
     let mut bridge_underpass = false;
     if fix_on && !bare_earth_covered && !explicit_plaza && island_section.is_none() && st.len() >= 3 {
         let mut under_deck = vec![false; st.len()];
+        // (directly under a deck, not just under its walk's pad)
+        let mut core = vec![false; st.len()];
         let mut min_deck_y = f64::INFINITY;
         let mut min_soffit_y = f64::INFINITY;
         for d in decks {
@@ -398,10 +400,19 @@ pub(crate) fn info(
                 if covered_here && dy > s.y + 2.5 {
                     under_deck[i] = true;
                     if deck_core_here {
+                        core[i] = true;
                         min_deck_y = min_deck_y.min(dy);
                         min_soffit_y = min_soffit_y.min(dy - d.depth_at(sd));
                     }
                 }
+            }
+        }
+        // The flat ceiling is held by the deck. Where the road climbs out past the deck's edge and a truck
+        // would no longer fit under it, the box ends and the road is open.
+        let truck_floor = min_deck_y - BRIDGE_ROOF_M - 0.28 - (3.66 + LIGHT_DROP_M + 0.04);
+        for (i, s) in st.iter().enumerate() {
+            if under_deck[i] && !core[i] && s.y + streets.o.cross_slope * s.half > truck_floor {
+                under_deck[i] = false;
             }
         }
         if under_deck.windows(2).any(|w| w[0] && w[1]) && min_deck_y.is_finite() {
@@ -1419,6 +1430,36 @@ mod underpass_bridge_tests {
             crate::set_underpass_bridge_fix_local(None);
             crate::set_fillmore_geary_detail_local(None);
         }
+    }
+
+    /// The parking aisle under a deck by the northern waterfront (way 1157518702):
+    /// the box under the deck keeps a 20 ft box truck's height.
+    #[test]
+    fn a_bore_under_a_narrow_deck_keeps_the_truck_height() {
+        let _lock = SWITCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = FixGuard;
+        let paths = eo_data::DataPaths::discover().expect("repository data");
+        let mut city = eo_data::City::load(&paths).expect("city");
+        let in_win = |x: f64, z: f64| (-750.0..=-150.0).contains(&x) && (-3300.0..=-2800.0).contains(&z);
+        city.buildings.retain(|b| b.ring.iter().any(|p| in_win(p[0] as f64, p[1] as f64)));
+        city.roads.retain(|r| r.points.iter().any(|p| in_win(p[0] as f64, p[1] as f64)));
+        let grid = Arc::new(eo_data::ElevationGrid::load(&paths).expect("elevation"));
+        let o = eo_street::StreetOptions::load().expect("street options");
+        let mut sc = eo_street::StreetCity::load().expect("street city");
+        sc.segments.retain(|s| s.points.iter().any(|p| in_win(p[0], p[1])));
+        sc.intersections.retain(|n| in_win(n.x, n.z));
+        sc.crossings.retain(|c| c.0.iter().any(|p| in_win(p[0], p[1])));
+        sc.crossing_nodes.retain(|n| in_win(n.0[0], n.0[1]));
+        let plan = eo_street::plan::build_plan(&sc, &o);
+        let rings = city.buildings.iter().map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect()).collect();
+        let lift = o.open_ground_lift;
+        let streets = eo_street::StreetWorld::from_plan(o, sc, plan, eo_street::Terrain { grid, carpet_lift: lift }, eo_street::BuildingIndex::new(rings));
+        let ca = eo_data::CaStandards::load(&paths).expect("standards");
+        let opts = crate::StructureOptions { tunnels: true, ..crate::StructureOptions::default() };
+        let joined = crate::build_joined(&streets, &city, &ca, eo_landmarks::LandmarksJs::get(), opts).expect("build_joined");
+        let audits = joined.structures.audit_tunnel_headroom(3.66, 2.44);
+        let low = audits.iter().find(|a| a.way == "1157518702").expect("the parking aisle's bore is built");
+        assert!(low.clears_vehicle, "min {:.3} m at s={:.1}, u={:.2}", low.min_headroom_m, low.worst_s, low.worst_u);
     }
 
     #[test]

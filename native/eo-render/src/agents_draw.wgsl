@@ -135,6 +135,25 @@ fn ag_holes(mi: u32, a: AgAgent) -> bool {
     return false;
 }
 
+// (`--muni-lrv4`) The textured rail car's normal: the 8-bit one and the two
+// bytes that hold what its two smaller components lost, the largest from unit
+// length (eo_agents::rail::lrv4 `unpack_rail_normal`).
+fn ag_rail_normal(p: vec3f, rest: vec2u) -> vec3f {
+    let q = round(p * 127.0);
+    let a = abs(q);
+    let e = (vec2f(rest) - 127.0) / 254.0;
+    if (a.x >= a.y && a.x >= a.z) {
+        let v = (q.yz + e) / 127.0;
+        return vec3f(sign(q.x) * sqrt(max(1.0 - dot(v, v), 0.0)), v);
+    }
+    if (a.y >= a.z) {
+        let v = (q.xz + e) / 127.0;
+        return vec3f(v.x, sign(q.y) * sqrt(max(1.0 - dot(v, v), 0.0)), v.y);
+    }
+    let v = (q.xy + e) / 127.0;
+    return vec3f(v, sign(q.z) * sqrt(max(1.0 - dot(v, v), 0.0)));
+}
+
 @vertex
 fn agent_vs(
     @location(0) pos: vec3<f32>,
@@ -156,7 +175,19 @@ fn agent_vs(
     }
     // (`--car-materials`) a car's normal with its refinement (`ag_car_normal`; a person's spare byte is 0).
     var nrm = normal.xyz;
-    if (SF_CAR_MATERIALS && normal.w != 0.0 && ag.misc.y != 0u) {
+    var tex = uv;
+    var lanes = joints;
+    // 127 and 126 in the spare byte, beyond every code of a road car, are the
+    // textured rail car's (lrv4 `NORMAL_IN_JOINTS`, `NORMAL_IN_UV`).
+    if (normal.w > 0.9) {
+        if (normal.w > 0.996) {
+            nrm = ag_rail_normal(normal.xyz, joints.xy);
+            lanes = vec4u(0u);
+        } else {
+            nrm = ag_rail_normal(normal.xyz, vec2u(round(uv * 65535.0)));
+            tex = vec2f(0.);
+        }
+    } else if (SF_CAR_MATERIALS && normal.w != 0.0 && ag.misc.y != 0u) {
         nrm = ag_car_normal(normal);
     }
     var bind_pos = pos;
@@ -166,10 +197,10 @@ fn agent_vs(
     out.clip = zstab_project(pose.world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);
     out.world = pose.world;
     out.normal = pose.normal;
-    out.uv = uv;
+    out.uv = tex;
 // sf:PBR_MAPS+
     // Rigid meshes carry a full float pair or two half pairs in the skinning lanes.
-    let u = joints.x | (joints.y << 8u) | (joints.z << 16u) | (joints.w << 24u);
+    let u = lanes.x | (lanes.y << 8u) | (lanes.z << 16u) | (lanes.w << 24u);
     let w = pack4x8unorm(weights);
     out.material_uv = vec4f(bitcast<vec2f>(vec2u(u,w)), 0., 0.);
     if ((tag & 0x80000000u) != 0u) {
@@ -1169,6 +1200,9 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     }
     if (AG_HAS_RAIL && ag_models[a.model].skeleton == AG_RAIL) {
         let moving = (a.clip & 255u) == 1u;
+// sf:PBR_MAPS+
+        if (pbr_record != 0u && !pbr_core(pbr_record, &s, &m)) { ag_hole = true; }
+// sf:end
         let local_n = ag_rotate(vec4f(-a.rot.xyz,a.rot.w),n);
         ag_rail_finish(&s,&m,a,select(in.world,in.local,moving),in.uv,
                        select(dpx,rail_dx,moving),select(dpy,rail_dy,moving),select(n,local_n,moving));
@@ -3412,6 +3446,56 @@ fn ag_fleet_choice(g: ptr<function, AgSurf>, a: AgAgent) {
     ag_controls.rough_flatten = select(ag_controls.rough_flatten, 1.0, chosen);
 }
 
+// sf:BUS_LIVERY+
+// (`--bus-livery`) The city bus's paint scheme at a point of its body (eo-agents bus_livery.rs):
+// whether it has one, the paint there and the share of it with flake, and the window frames'
+// paint (a 0: bare metal). Without a scheme, the instance's own colour, flake and all.
+struct AgLivery {
+    on: bool,
+    coat: vec4<f32>,
+    frame: vec4<f32>,
+};
+
+// The share of a pixel `w` wide at `x` that lies between `lo` and `hi`.
+fn ag_livery_span(x: f32, lo: f32, hi: f32, w: f32) -> f32 {
+    // Measured from x, so that it is exactly 1 inside, however narrow the pixel is.
+    return saturate((min(hi - x, 0.5 * w) + min(x - lo, 0.5 * w)) / w);
+}
+
+// The share of a pixel `px` wide (m) at `p` that the zone's row covers: its limits along the body
+// lean with the height, its height limits with the length and the bow across it.
+fn ag_livery_zone(z: Material, p: vec3<f32>, px: f32) -> f32 {
+    let along = p.z - z.params.y * (p.y - z.base.z);
+    let up = p.y - z.params.x * p.z - z.params.z * p.x * p.x;
+    let w = max(px, 1e-4);
+    return ag_livery_span(along, z.base.x, z.base.y, w * length(vec2<f32>(1.0, z.params.y)))
+        * ag_livery_span(up, z.base.z, z.base.w, w * length(vec3<f32>(1.0, z.params.x, 2.0 * z.params.z * p.x)));
+}
+
+// The scheme's number is in the lowest bits of the instance's colour (0: none), the schemes' rows
+// in `materials` from the model's `joints` - 1 (0: none), nine to a scheme.
+fn ag_livery(color: u32, table: u32, p: vec3<f32>, px: f32) -> AgLivery {
+    let own = ag_unpack_srgb(color);
+    let id = (color & 1u) | ((color >> 7u) & 2u) | ((color >> 14u) & 12u);
+    let on = (table != 0u) & (id != 0u);
+    let head = select(0u, table + id * 9u - 10u, on);
+    // From the last zone, which wins, back to the first: each takes what is left of the pixel, so
+    // two zones that meet show none of the base between them.
+    var left = 1.0;
+    var coat = vec4<f32>(0.0);
+    // Without a scheme the loop has no turns: a car of another model runs none of it.
+    for (var i = select(0u, 8u, on); i > 0u; i = i - 1u) {
+        let z = materials[head + i];
+        let share = min(ag_livery_zone(z, p, px), left);
+        coat += share * vec4<f32>(select(z.emissive.rgb, own, z.params.w > 0.5), z.emissive.a);
+        left -= share;
+    }
+    let h = materials[head];
+    coat += left * vec4<f32>(own, h.params.x);
+    let frame = vec4<f32>(select(h.base.rgb, own, h.base.a > 1.5), min(h.base.a, 1.0));
+    return AgLivery(on, select(vec4<f32>(own, 1.0), coat, on), select(vec4<f32>(0.0), frame, on));
+}
+
 // sf:end
 // The surface and material of a car's fragment by its role, and the lacquer
 // (sky_coat) for look_light; what `ag_car_finish` needs after it.
@@ -3450,6 +3534,17 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     // (`--vehicle-materials`): the records' share of it keeps the flakes, the rest is a solid gloss
     ag_paint_finish = select(ag_paint_finish, 2u, (base.params.w == -1.0) & ((base.flags & AG_M_PAINT) != 0u)
         & ((a.clip >> 24u) == 0u) & (base.layer != -2) & (base.layer != -6) & !(h < AG_CAR_FLAKE_BOUND));
+// sf:end
+// sf:BUS_LIVERY+
+    // (`--bus-livery`) the scheme's paint here, on the window frames (eo-agents `M_WINDOW_FRAME`)
+    // a satin one over their bare metal; the scheme says where there is flake, not the fleet's share
+    let lv = ag_livery(a.color, md.joints, local, d.px);
+    let lv_frame = lv.frame.a * f32((base.flags >> 17u) & 1u);
+    (*g).s.albedo = mix((*g).s.albedo, lv.frame.rgb * AG_CAR_BASE_COAT, lv_frame);
+    (*g).s.metal *= 1.0 - lv_frame;
+    (*g).s.rough = mix((*g).s.rough, 0.42, lv_frame);
+    ag_treatment = select(ag_treatment, 0u, lv_frame > 0.0);
+    ag_paint_finish = select(ag_paint_finish, 1u, lv.on & ((a.clip >> 24u) == 0u));
 // sf:end
     let finish = max(1u, ag_paint_finish);
     let age = select(smoothstep(0.25, 1.0, st_hash(hs + vec2<f32>(7.7, 2.1))), 0., coupe_paint);
@@ -3552,11 +3647,18 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     if (muni) {
         (*g).s.albedo = ag_muni_albedo(muni_red); // (`--muni-livery`) the livery in place of the instance's paint
     }
+// sf:BUS_LIVERY+
+    (*g).s.albedo = select((*g).s.albedo, lv.coat.rgb, lv.on & ((base.flags & AG_M_PAINT) != 0u));
+// sf:end
     // Use only scalar variation from an authored atlas. Its original
     // pigment must not tint the instance, even at grazing angles.
     var painted_fraction = 1.;
     if (custom_paint && !muni) {
+// sf:BUS_LIVERY-
         let rgb = ag_unpack_srgb(a.color);
+// sf:BUS_LIVERY+
+        let rgb = lv.coat.rgb;
+// sf:end
         let pigment = min(rgb * (0.85 / max(0.85, max(rgb.r, max(rgb.g, rgb.b)))) + 0.003, vec3f(0.86));
         let face = saturate(dot((*g).s.n, (*g).v));
         let coverage = select(0., clamp((*g).s.metal - 0.46, -0.20, 0.20), base.layer == -2);
@@ -3579,6 +3681,10 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         } else if (finish == 4u) {
             metal = 0.12; rough = 0.51;
         }
+// sf:BUS_LIVERY+
+        metal *= lv.coat.a; // a colour without flake is the plain gloss
+        rough = select(rough, mix(0.38, rough, lv.coat.a), finish == 1u);
+// sf:end
         // Panel joints and recessed handles share the coupe's atlas.
         // Its bare channels peak at 46/255 and its two pigment plates
         // start near 158/255. Keep the neutral recesses and mip transitions.
@@ -3680,6 +3786,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         if (muni) {
             flake = select(1.0, 0.0, muni_red); // (`--muni-livery`) a metallic silver, a solid red
         }
+// sf:BUS_LIVERY+
+        flake = select(flake, lv.coat.a, lv.on);
+// sf:end
         if (custom_paint && !muni) {
             flake = (*g).s.metal;
         } else if (coupe_paint) {
@@ -4833,6 +4942,7 @@ const AG_CG_PRIVACY_SHARE: f32 = 0.65;
 const AG_CG_T_PRIVACY: vec2<f32> = vec2<f32>(0.16, 0.29);
 const AG_CG_FILM_SHARE: f32 = 0.12;
 const AG_CG_T_FILM: f32 = 0.32;
+const AG_CG_T_BUS: f32 = 0.55;
 const AG_CG_MPV_TOP: f32 = 1.5;
 const AG_CG_BUS_TOP: f32 = 2.5;
 const AG_CG_SIDE_NX: f32 = 0.6;
@@ -4857,14 +4967,14 @@ fn ag_cg_eye_inside(a: AgAgent) -> bool {
 }
 
 // The car's glass behind its front doors, head-on: privacy glass on a multipurpose vehicle
-// by the records' share (each such car its own value between the meters' two), else film
-// by its share (not on a bus), else clear. `hs`: the car's own numbers (`ag_car_prepare`).
+// by the records' share (each such car its own value between the meters' two), a bus's own
+// tint, else film by its share, else clear. `hs`: the car's own numbers (`ag_car_prepare`).
 fn ag_cg_behind(fr: vec4<f32>, hs: vec2<f32>) -> f32 {
     let mpv = fr.y > AG_CG_MPV_TOP && fr.y <= AG_CG_BUS_TOP;
     // (selects, no branch: `ag_cp_settle`)
     let private_glass = mpv & (st_hash(hs + vec2<f32>(23.1, 7.9)) < AG_CG_PRIVACY_SHARE);
     let filmed = (fr.y <= AG_CG_BUS_TOP) & (st_hash(hs + vec2<f32>(5.7, 31.3)) < AG_CG_FILM_SHARE);
-    let film = select(AG_CG_T_REAR, AG_CG_T_FILM, filmed);
+    let film = select(select(AG_CG_T_REAR, AG_CG_T_FILM, filmed), AG_CG_T_BUS, fr.y > AG_CG_BUS_TOP);
     return select(film, mix(AG_CG_T_PRIVACY.x, AG_CG_T_PRIVACY.y, st_hash(hs + vec2<f32>(17.3, 2.9))), private_glass);
 }
 
@@ -5424,12 +5534,69 @@ fn ag_door_notice(uv: vec2f, labels: vec4f) -> vec3f {
     return mix(paper,ink,ag_rail_words((uv-vec2f(.287,.526))/vec2f(.669,.298),labels.y));
 }
 
+/// (`--muni-lrv4`) What the textured car's named materials are made of: one row
+/// for each name of eo_agents::rail::lrv4 `LOOKS`, in its order. The model's
+/// file supplies no look. A part with a map (the sign sheet) takes its colour
+/// from the map, and no scan. Edit a row and reload this file to tune it in the
+/// running game. A row ends with its colour: the three numbers are sRGB 0 to
+/// 255, turned linear when the shader is built (exact from 11 up). The traced
+/// copy of the car reads lrv4 `PAINT`, which must say the same.
+struct AgRailLook {
+    family: f32, // the branch below: 3 metal (tool marks from metal 0.3 up), 7 paint under lacquer, 10 floor, 11 seat, 12 cabin panel, 0 plain
+    rough: f32,
+    metal: f32,
+    scan: i32,   // the engine's scanned surface laid over it, -1 for none
+    amount: f32, // how much of the scan shows
+    flecks: f32, // contrast of the floor's chips
+    colour: vec3f, // linear
+}
+const AG_RAIL_LOOKS: array<AgRailLook, 38> = array<AgRailLook, 38>(
+    AgRailLook(7., 0.34, 0., CC0_L_BLUE_METAL_PLATE, 0.105, 0., pow((vec3f(198., 201., 204.)+14.025)/269.025, vec3f(2.4))), // shell: body paint under lacquer
+    AgRailLook(7., 0.3, 0., CC0_L_BLUE_METAL_PLATE, 0.105, 0., pow((vec3f(196., 24., 34.)+14.025)/269.025, vec3f(2.4))), // red
+    AgRailLook(7., 0.4, 0., CC0_L_BLUE_METAL_PLATE, 0.105, 0., pow((vec3f(124., 130., 136.)+14.025)/269.025, vec3f(2.4))), // skirt
+    AgRailLook(7., 0.22, 0., CC0_L_BLUE_METAL_PLATE, 0.055, 0., pow((vec3f(18., 18., 20.)+14.025)/269.025, vec3f(2.4))), // mask: black gloss
+    AgRailLook(7., 0.35, 0., -1, 0., 0., pow((vec3f(132., 60., 38.)+14.025)/269.025, vec3f(2.4))), // insulator: glazed ceramic
+    AgRailLook(7., 0.3, 0., -1, 0., 0., pow((vec3f(232., 140., 24.)+14.025)/269.025, vec3f(2.4))), // amber: clear reflector plastic
+    AgRailLook(3., 0.38, 1., RAIL_METAL009, 0.21, 0., pow((vec3f(150., 148., 144.)+14.025)/269.025, vec3f(2.4))), // steel: bare metal with tool marks
+    AgRailLook(3., 0.22, 1., RAIL_METAL009, 0.1, 0., pow((vec3f(178., 176., 172.)+14.025)/269.025, vec3f(2.4))), // tread: polished by the rail
+    AgRailLook(3., 0.4, 1., RAIL_METAL009, 0.21, 0., pow((vec3f(170., 104., 66.)+14.025)/269.025, vec3f(2.4))), // copper
+    AgRailLook(3., 0.56, 0.5, RAIL_METAL009, 0.21, 0., pow((vec3f(148., 126., 88.)+14.025)/269.025, vec3f(2.4))), // brass
+    AgRailLook(3., 0.3, 1., RAIL_METAL009, 0.21, 0., pow((vec3f(188., 188., 186.)+14.025)/269.025, vec3f(2.4))), // stainless
+    AgRailLook(3., 0.32, 1., RAIL_METAL009, 0.15, 0., pow((vec3f(172., 173., 172.)+14.025)/269.025, vec3f(2.4))), // seatframe
+    AgRailLook(3., 0.6, 0.35, RAIL_METAL009, 0.21, 0., pow((vec3f(52., 54., 57.)+14.025)/269.025, vec3f(2.4))), // gear: anodised roof boxes
+    AgRailLook(3., 0.55, 0.45, RAIL_METAL009, 0.21, 0., pow((vec3f(150., 154., 158.)+14.025)/269.025, vec3f(2.4))), // gearlight: anodised covers and grilles
+    AgRailLook(3., 0.65, 0.35, RAIL_CONCRETE042A, 0.3, 0., pow((vec3f(128., 123., 116.)+14.025)/269.025, vec3f(2.4))), // resistor: heat-stained cage
+    AgRailLook(3., 0.62, 0., RAIL_CONCRETE042A, 0.3, 0., pow((vec3f(66., 66., 66.)+14.025)/269.025, vec3f(2.4))), // truck: painted cast steel
+    AgRailLook(3., 0.75, 0., RAIL_CONCRETE042A, 0.3, 0., pow((vec3f(48., 46., 44.)+14.025)/269.025, vec3f(2.4))), // underframe
+    AgRailLook(3., 0.5, 0., CC0_L_BLUE_METAL_PLATE, 0.21, 0., pow((vec3f(34., 34., 36.)+14.025)/269.025, vec3f(2.4))), // spring: enamelled bar
+    AgRailLook(0., 0.85, 0.2, RAIL_CONCRETE042A, 0.55, 0., pow((vec3f(98., 68., 48.)+14.025)/269.025, vec3f(2.4))), // rust
+    AgRailLook(0., 0.9, 0., RAIL_CONCRETE042A, 0.4, 0., pow((vec3f(104., 98., 88.)+14.025)/269.025, vec3f(2.4))), // dust
+    AgRailLook(0., 0.8, 0., RAIL_CONCRETE042A, 0.45, 0., pow((vec3f(66., 68., 70.)+14.025)/269.025, vec3f(2.4))), // roof: non-slip coating
+    AgRailLook(0., 0.8, 0., RAIL_RUBBER004, 0.32, 0., pow((vec3f(20., 20., 21.)+14.025)/269.025, vec3f(2.4))), // rubber
+    AgRailLook(0., 0.55, 0., RAIL_RUBBER004, 0.12, 0., pow((vec3f(24., 24., 26.)+14.025)/269.025, vec3f(2.4))), // blacktrim: moulded plastic
+    AgRailLook(0., 0.75, 0., CC0_L_FABRIC030, 0.58, 0., pow((vec3f(26., 26., 28.)+14.025)/269.025, vec3f(2.4))), // bellows: coated fabric
+    AgRailLook(10., 0.7, 0., RAIL_RUBBER004, 0.21, 0.45, pow((vec3f(58., 62., 68.)+14.025)/269.025, vec3f(2.4))), // floor: speckled sheet
+    AgRailLook(11., 0.42, 0., -1, 0., 0., pow((vec3f(28., 72., 132.)+14.025)/269.025, vec3f(2.4))), // seat: moulded plastic
+    AgRailLook(11., 0.42, 0., -1, 0., 0., pow((vec3f(176., 30., 38.)+14.025)/269.025, vec3f(2.4))), // priority
+    AgRailLook(12., 0.45, 0., -1, 0., 0., pow((vec3f(206., 207., 204.)+14.025)/269.025, vec3f(2.4))), // lining: wall panels
+    AgRailLook(12., 0.55, 0., -1, 0., 0., pow((vec3f(222., 223., 220.)+14.025)/269.025, vec3f(2.4))), // ceiling
+    AgRailLook(12., 0.38, 0., -1, 0., 0., pow((vec3f(232., 178., 24.)+14.025)/269.025, vec3f(2.4))), // grip: powder-coated poles
+    AgRailLook(0., 0.75, 0., CC0_L_FABRIC030, 0.58, 0., pow((vec3f(38., 40., 44.)+14.025)/269.025, vec3f(2.4))), // driverseat: cloth
+    AgRailLook(0., 0.6, 0., RAIL_RUBBER004, 0.12, 0., pow((vec3f(52., 55., 60.)+14.025)/269.025, vec3f(2.4))), // desk: grained plastic
+    AgRailLook(0., 0.82, 0., RAIL_RUBBER004, 0.12, 0., pow((vec3f(103., 106., 108.)+14.025)/269.025, vec3f(2.4))), // dash
+    AgRailLook(0., 0.45, 0., -1, 0., 0., pow((vec3f(40., 42., 44.)+14.025)/269.025, vec3f(2.4))), // button
+    AgRailLook(0., 0.5, 0., -1, 0., 0., pow((vec3f(236., 196., 30.)+14.025)/269.025, vec3f(2.4))), // hazard
+    AgRailLook(0., 0.5, 0., -1, 0., 0., pow((vec3f(228., 228., 226.)+14.025)/269.025, vec3f(2.4))), // white
+    AgRailLook(0., 0.42, 0., -1, 0., 0., pow((vec3f(255., 255., 255.)+14.025)/269.025, vec3f(2.4))), // decal: printed film, its colour from the sheet
+    AgRailLook(0., 0.12, 1., -1, 0., 0., pow((vec3f(214., 214., 214.)+14.025)/269.025, vec3f(2.4))), // reflector: mirror of a lamp
+);
+
 // The moving shell takes its texture coordinates from body space so the
 // brushed metal stays on the train. On fixed modules the scan is continuous
 // across bay boundaries. Gradients supplied by ag_surface before divergence.
 fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAgent,
                   point: vec3f, uv: vec2f, dx: vec3f, dy: vec3f, normal: vec3f) {
-    let family = (*m).params.w;
+    var family = (*m).params.w;
     let moving = (a.clip & 255u) == 1u;
     let wear = (a.clip & 256u) != 0u;
     let lit = ag_rail_lit();
@@ -5437,6 +5604,29 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
     let layered = moving && ag_rail_layered();
     let cabin_finish = layered && (a.clip & 512u) != 0u;
     let glazing = layered && (a.clip & 1048576u) != 0u;
+    // Where a part of the textured car has maps, its grime and wear are in them.
+    // Add no pattern. Cabin visibility, lamps, signs and glass still apply.
+// sf:PBR_MAPS+
+    let mapped = pbr_record != 0u;
+// sf:PBR_MAPS-
+    let mapped = false;
+// sf:end
+    // Materials of the textured car name their row from 100 up.
+    let named = family >= 100.;
+    var own_look = AgRailLook(0., 0., 0., -1, 0., 0., vec3f(0.));
+    if (named) {
+        own_look = AG_RAIL_LOOKS[min(u32(family) - 100u, 37u)];
+        // The scans and tool marks lie in the car's axes. Keep them off a
+        // turning wheel (`TURNING`).
+        if ((*m).params.z == 7.) { own_look.family = 0.; own_look.amount = 0.; }
+        family = own_look.family;
+        (*m).params.w = family;
+        if (!mapped) {
+            (*g).albedo = own_look.colour;
+            (*g).rough = own_look.rough;
+            (*g).metal = own_look.metal;
+        }
+    }
     if (!moving && (family == 17. || family == 18.)) {
         let title = a.color & 0x00ffffffu;
         let address = u32(materials[title].params.w);
@@ -5492,7 +5682,16 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         return;
     }
     if (moving && family == 13.) {
-        let mask = ag_rail_matrix(uv, a.color & 0x00ffffffu, 54., true);
+        let row = a.color & 0x00ffffffu;
+        var board = uv;
+        if ((*m).params.z == 6.) {
+            // The box beside the front headsign: its first letter, the route,
+            // on eleven lamps (eo_agents::rail::lrv4 `ROUTE`).
+            let cols = materials[row].emissive.w * 6. - 1.;
+            let x = clamp((uv.x-0.5)*11. + 2.5, -1., 5.5);
+            board.x = 0.5 + (x-0.5*cols)/max(54.,cols+4.);
+        }
+        let mask = ag_rail_matrix(board, row, 54., true);
         (*m).emissive = vec4f(vec3f(3.9,1.53,0.185)*mask,0.);
         (*g).rough = 0.25;
         return;
@@ -5500,7 +5699,7 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
     var pos = point;
     let leaf = (*m).params.z;
     if (layered && leaf != 0. && point.x*a.clip_phase > 0.) {
-        let tag = select(16u,15u,leaf>0.) << 16u;
+        let tag = (u32(13. + 2.*abs(leaf)) + u32(leaf < 0.)) << 16u;
         pos -= ag_rail_door(point,tag,a.clip_phase)-point;
     }
     if (family == 6.0) {
@@ -5514,10 +5713,17 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         let lens = smoothstep(0.025,0.15,abs(dot(normal,vec3f(0.,0.,1.))));
         let led = 3.0 + 34.*core + 274.*core*core*lens;
         let emitter = vec3f(0.90,0.96,1.0) * select(7.5 + 165.0*core,led,lit);
-        (*m).emissive = vec4f(select(vec3f(4.2,0.035,0.012),emitter,lead),0.0);
+        var front = emitter;
+        var rear = vec3f(4.2,0.035,0.012);
+        // The textured car has its white and red lamps apart, and marker
+        // lamps with their own amber (eo_agents::rail::lrv4 `LEADING` ...).
+        if (leaf == 4.) { rear = vec3f(0.); }
+        if (leaf == -4.) { front = vec3f(0.); }
+        if (leaf == 5.) { front = (*m).emissive.rgb; }
+        (*m).emissive = vec4f(select(rear,front,lead),0.0);
     }
-    let paint = family == 7.0;
-    let plated = family == 3.0 || paint || family == 5.0 || family == 14.0;
+    let paint = family == 7.0 && !mapped;
+    let plated = !mapped && (family == 3.0 || paint || family == 5.0 || family == 14.0);
     let n = abs(normal);
     let top = n.y > max(n.x, n.z);
     let tx = select(vec3f(1,0,0),vec3f(0,0,1),n.x>n.z && !top);
@@ -5529,7 +5735,9 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
     let tread = family == 10. && (!cabin_finish || normal.y > 0.9);
     let floor_mat = lit && tread && RAIL_RUBBER004 >= 0;
     let cushion = lit && family == 11. && CC0_L_FABRIC030 >= 0;
-    if (cc0_on(CC0_RUN_ON) && (plated || fired || floor_mat || cushion || family == 8.0 || (family > 0.0 && family < 5.0))) {
+    let scanned = select(plated || fired || floor_mat || cushion || family == 8.0 || (family > 0.0 && family < 5.0),
+                         own_look.amount > 0. && own_look.scan >= 0, named);
+    if (cc0_on(CC0_RUN_ON) && !mapped && scanned) {
         var layer = select(CC0_L_CONCRETE_WALL_008, RAIL_CONCRETE042A, RAIL_CONCRETE042A >= 0);
         if (family == 2.0) {
             layer = select(CC0_L_GRANITE_WALL, RAIL_MARBLE012, RAIL_MARBLE012 >= 0);
@@ -5546,6 +5754,7 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         } else if (family == 4.0 && RAIL_TACTILEPAVING003 >= 0) {
             layer = RAIL_TACTILEPAVING003;
         }
+        if (named) { layer = own_look.scan; }
         let scale = cc0_linv(layer);
         let tap = cc0_tap(p*scale,vec2f(dot(dx,tx),dot(dx,ty))*scale,vec2f(dot(dy,tx),dot(dy,ty))*scale,layer);
         var strength = select(select(0.72,0.36,family==2.0),select(0.21,0.055,paint),plated);
@@ -5557,6 +5766,7 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
             if (paint) { strength = 0.105; }
             if (family == 8.) { strength = 1.12; }
         }
+        if (named) { strength = own_look.amount; }
         let lum = dot(tap.alb.rgb,CC0_LUMA) / max(cc0_lmean(layer).w,0.025);
         (*g).albedo *= 1.0 + (clamp(lum,0.24,2.2)-1.0)*strength;
         (*g).rough += (tap.rough-cc0_lmisc(layer).x)*min(0.85,strength*1.8);
@@ -5571,6 +5781,11 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         }
     }
     let footprint = max(length(dx),length(dy));
+    if (own_look.flecks > 0. && tread && !mapped) {
+        // Light and dark chips a few millimetres wide, gone before they alias.
+        let chips = smoothstep(0.66,0.78,st_noise(p*290.))-smoothstep(0.66,0.78,st_noise(p*230.+37.));
+        (*g).albedo *= 1.+own_look.flecks*chips*(1.-smoothstep(0.0012,0.0045,footprint));
+    }
     if (!moving && family == 2. && (*m).params.z <= -2.) {
         // The recessed Mission wall bays have their own fluorescent strips.
         // Light falls away before reaching the sill. Grout cuts across both
@@ -5594,7 +5809,7 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         let ambient = saturate(uv.x);
         let baked = (0.28+0.72*ambient*ambient)*(0.62+0.38*uv.y);
         let soffit = normal.y < -0.9 && family != 11. && pos.y > 2.45;
-        if (soffit && family == 10.) {
+        if (soffit && family == 10. && !mapped) {
             (*g).albedo = vec3f(0.65,0.64,0.61);
             (*g).rough = 0.43;
         }
@@ -5603,7 +5818,7 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         let margin = smoothstep(0.22,1.28,abs(pos.x));
         let edge_weight = select(1.,0.16+0.84*margin,soffit || tread);
         (*g).ao *= mix(1.,baked,edge_weight);
-        if (wear && tread) {
+        if (wear && tread && !mapped) {
             // Scuff the rubber in the walking lane, keeping the recessed
             // margins under the benches duller than the foot-polished aisle.
             let walk = 1.-smoothstep(0.26,0.79,abs(pos.x));
@@ -5676,6 +5891,11 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         let border = min(uv,1.-uv);
         let edge = min(border.x,border.y);
         let cab = (*g).alpha > 0.45;
+        // A windscreen, a lamp cover or a saloon screen (under a quarter)
+        // stays as clear as it was made. The last two have no printed edge.
+        let clear = (*g).alpha < 0.25;
+        let through = select(select(0.49,0.39,cab),(*g).alpha,clear);
+        let bare = (*g).alpha < 0.2;
         let aa = clamp(footprint,0.001,0.017);
         var frit = 1.-smoothstep(0.009-aa,0.014+aa,edge);
         if (glazing) {
@@ -5688,12 +5908,13 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
             let area = mix(dotMask,3.14159*radius*radius,smoothstep(.0012,.004,footprint));
             frit = max(frit,area*band);
         }
+        if (bare) { frit = 0.; }
         let bow = (uv-0.5)*vec2f(0.011,0.005);
         (*g).n = normalize((*g).n+ag_rotate(a.rot,tx*bow.x+ty*bow.y));
         (*g).metal = 0.;
         (*g).rough = mix(select(0.065,0.048,cab),0.23,frit);
         (*g).albedo *= mix(0.53,0.10,frit);
-        (*g).alpha = mix(select(0.49,0.39,cab),0.985,frit);
+        (*g).alpha = mix(through,0.985,frit);
         if (wear) {
             let rim = 1.-smoothstep(0.008,0.081,edge);
             let scale_fade = 1.-smoothstep(0.008,0.035,footprint);

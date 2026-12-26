@@ -5290,10 +5290,11 @@ mod survey_offsets {
     /// (`--tree-screen-size`) the cull with a street tree's levels by its size on the screen.
     #[test]
     fn the_size_rule_validates_in_the_cull() {
-        let body = marker_select(&marker_select(crate::wgsl!("props_cull.wgsl"), "ti", true), "lp", false);
+        let body = marker_select(&marker_select(&marker_select(crate::wgsl!("props_cull.wgsl"), "ti", true), "lp", false), "lo", false);
         let body = crate::tree_impostors::by_size_select(&body, true);
         let (projection, _) = crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl").split_once("fn evaluate_lod(").unwrap();
-        let src = format!("{}\n{projection}\n{body}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", pr_types_src());
+        let types = pr_types_src_from(PrTypesFacts { loose: false, ..pr_types_facts(None) });
+        let src = format!("{types}\n{projection}\n{body}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n");
         assert!(src.contains("m.lod.y = far;"));
         let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())

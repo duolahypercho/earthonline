@@ -55,6 +55,20 @@
       }
     },
     {
+      "id": "car/bus",
+      "master": "setting",
+      "source": "derived: eo-agents data/bus-liveries.json, the colours and zones of each paint scheme",
+      "note": "The paint schemes of the city bus (--bus-livery with --sf-city-bus, eo-agents bus_livery.rs), in traffic or driven. A bus painted in the garage keeps its own. For one colour all over, set car/body.color at asset/vehicle/cityBus.",
+      "params": {
+        "livery": {"value": null, "kind": "name", "choices": ["mixed", "silver-red", "silver-red-nose", "red-white-2026", "sunset", "maroon-gold", "wings", "blue-gold", "grey-red"], "scopes": ["asset", "city", "world"], "note": "One scheme on every bus, or mixed: each its own, by how many wear each."},
+        "base": {"value": null, "kind": "color", "scopes": ["asset", "city", "world"], "note": "The body where no zone of the scheme lies. Each scheme has its own."},
+        "a": {"value": null, "kind": "color", "scopes": ["asset", "city", "world"], "note": "In place of every scheme's colour a."},
+        "b": {"value": null, "kind": "color", "scopes": ["asset", "city", "world"], "note": "In place of every scheme's colour b."},
+        "c": {"value": null, "kind": "color", "scopes": ["asset", "city", "world"], "note": "In place of every scheme's colour c."},
+        "d": {"value": null, "kind": "color", "scopes": ["asset", "city", "world"], "note": "In place of every scheme's colour d."}
+      }
+    },
+    {
       "id": "car/wear",
       "master": "setting",
       "source": "derived: eo-agents automotive/wear.rs, from each car's age, miles and days since its wash",

@@ -903,10 +903,11 @@ const _: () = assert!(HEAD_WORDS == 17);
 
 fn atlas_probe(
     ctx: &crate::GpuContext, gpu: &Gpu, sky: &crate::sky::SkyGpu, instances: &wgpu::Buffer,
-) -> anyhow::Result<(Vec<u32>, Vec<u32>)> {
+) -> anyhow::Result<(Vec<u32>, Vec<u32>, Option<f64>)> {
     use wgpu::BufferUsages as U;
     let d = &ctx.device;
     let label = Some("saved local shadow tiles");
+    let clock = ctx.timestamps.then(|| d.create_query_set(&wgpu::QuerySetDescriptor { label, ty: wgpu::QueryType::Timestamp, count: 2 }));
     let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label, source: wgpu::ShaderSource::Wgsl(atlas_probe_source(gpu.records).into()),
     });
@@ -939,7 +940,8 @@ fn atlas_probe(
     });
     let mut enc = d.create_command_encoder(&Default::default());
     {
-        let mut pass = enc.begin_compute_pass(&Default::default());
+        let timestamp_writes = crate::lighting::compute_writes(clock.as_ref().map(|q| (q, 0)), 0);
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label, timestamp_writes });
         pass.set_pipeline(&pipe);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(64, gpu.layout.tiles().max(ALL_LISTS), 1);
@@ -952,7 +954,22 @@ fn atlas_probe(
     ctx.queue.submit([enc.finish()]);
     let mut data: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &read)?);
     let selected = data.split_off(data.len() - MAX_HEADLIGHTS as usize * HEAD_WORDS);
-    Ok((data, selected))
+    let took = clock.map(|q| span_ms(ctx, &q)).transpose()?;
+    Ok((data, selected, took))
+}
+
+/// The time between the two stamps of `clock`, whose commands the GPU has ended: Metal gives
+/// no counters to a command buffer that writes them.
+fn span_ms(ctx: &crate::GpuContext, clock: &wgpu::QuerySet) -> anyhow::Result<f64> {
+    use wgpu::BufferUsages as U;
+    let buf = |usage| ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("pass span"), size: 16, usage, mapped_at_creation: false });
+    let (resolved, read) = (buf(U::QUERY_RESOLVE | U::COPY_SRC), buf(U::COPY_DST | U::MAP_READ));
+    let mut enc = ctx.device.create_command_encoder(&Default::default());
+    enc.resolve_query_set(clock, 0..2, &resolved, 0);
+    enc.copy_buffer_to_buffer(&resolved, 0, &read, 0, 16);
+    ctx.queue.submit([enc.finish()]);
+    let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &read)?);
+    Ok(ticks[1].saturating_sub(ticks[0]) as f64 * ctx.queue.get_timestamp_period() as f64 / 1e6)
 }
 
 /// Counters bracket one still draw. A retained map from a previous night
@@ -1034,12 +1051,13 @@ impl<'a> AtlasCandidate<'a> {
         // Without agents the shader selects zero vehicles. A read-only
         // placeholder keeps the probe layout valid for lamp-only scenes.
         let (instances, _, count) = agents.unwrap_or((&gpu.table, &gpu.table, 0));
-        let (data, selected) = atlas_probe(ctx, gpu, &self.renderer.look.sky, instances)?;
+        let (data, selected, took) = atlas_probe(ctx, gpu, &self.renderer.look.sky, instances)?;
         let (lights, clusters) = self.renderer.look.sky.lights_readback(ctx)?;
         let maps_enabled = !shadow.maps_unread.load(std::sync::atomic::Ordering::Relaxed);
         let mut report = atlas_report(gpu.layout, gpu.records, after.frames as u32, &data, &lights, &clusters, maps_enabled)?;
         attach_winning_agents(&mut report, &selected, count)?;
         report["frame"] = saved.into();
+        report["readback_ms"] = took.into();
         report["city_geometry_bound"] = gpu.city_ok.into();
         report["grove_descriptors_live"] = gpu.grove_active.into();
         Ok(report)

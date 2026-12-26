@@ -5,7 +5,7 @@ use eo_agents::{
     GpuAgent,
     feed::Ground,
     library::Library,
-    rail::{self, Models},
+    rail::{self, Models, lrv4},
     rail_geometry as geo,
 };
 use eo_landmarks::trains::{Alignment, Datum, Route, routes};
@@ -23,8 +23,12 @@ mod riders;
 mod signs;
 mod terminal;
 
+fn asked(name: &str) -> Option<bool> {
+    crate::last_switch_in(&std::env::args().collect::<Vec<_>>(), name)
+}
+
 fn switch(name: &str) -> bool {
-    crate::last_switch_in(&std::env::args().collect::<Vec<_>>(), name).unwrap_or(true)
+    asked(name).unwrap_or(true)
 }
 
 pub fn enabled() -> bool {
@@ -61,6 +65,8 @@ struct Line {
     platform_fits: Vec<PlatformFit>,
     exchanges: Vec<Vec<riders::Exchange>>,
     cars: Vec<f64>,
+    /// (`--muni-lrv4`) The textured light rail car and its own dimensions.
+    lrv4: bool,
     ground: Ground,
 }
 
@@ -234,8 +240,13 @@ impl Line {
         let s = state.distance + self.cars.iter().sum::<f64>() * 0.5
             - self.cars[..i].iter().sum::<f64>()
             - length * 0.5;
-        let a = self.point(s - length * 0.32);
-        let b = self.point(s + length * 0.32);
+        let truck = if self.lrv4 {
+            f64::from(lrv4::TRUCK)
+        } else {
+            length * 0.32
+        };
+        let a = self.point(s - truck);
+        let b = self.point(s + truck);
         let tail = i > 0 && i == self.cars.len() - 1;
         let flip = if tail { -1. } else { 1. };
         GpuAgent {
@@ -258,7 +269,13 @@ impl Line {
                     0
                 },
             anim: self.lighting(s),
-            steer: flip,
+            // Its magnitude turns the wheelsets that the model marks.
+            steer: if self.lrv4 {
+                let round = std::f64::consts::TAU * f64::from(lrv4::WHEEL_RADIUS);
+                flip * (1. + (f64::from(flip) * s / round).rem_euclid(1.) as f32)
+            } else {
+                flip
+            },
             clip_phase: state.doors as f32 * self.boarding(state.stop) * flip,
             speed: state.speed as f32,
             ..Default::default()
@@ -529,7 +546,12 @@ impl Network {
         let (datum, wells) =
             crate::subway_life::rail_station().context("missing Embarcadero rail datum")?;
         let data = routes()?;
-        let models = rail::install(lib, root, cache, !switch("trains-cache"))?;
+        let mut models = rail::install(lib, root, cache, !switch("trains-cache"))?;
+        // Off until matched captures exist. Off reads none of its files.
+        if asked("muni-lrv4") == Some(true) {
+            let car = lrv4::install(lib, root, cache, !switch("trains-cache"))?;
+            (models[1].cab, models[1].coach) = (car, car);
+        }
         let mut network = Self::from_routes(
             lib,
             ground,
@@ -669,11 +691,12 @@ impl Network {
                 .iter()
                 .position(|s| s.name == "Embarcadero")
                 .unwrap_or(0);
+            let lrv4 = tier == 1 && Some(models[1].cab) == lrv4::id(lib);
             let cars = match tier {
                 0 => vec![21.336; 6],
                 2 => vec![27.495, 25.11, 25.11, 25.11, 25.11, 25.11, 27.495],
                 _ => vec![
-                    22.87;
+                    if lrv4 { lrv4::LENGTH } else { 22.87 };
                     if matches!(r.line.as_str(), "J" | "K") {
                         1
                     } else {
@@ -725,6 +748,7 @@ impl Network {
                 platform_fits: vec![],
                 exchanges: vec![],
                 cars,
+                lrv4,
                 ground: ground.clone(),
             });
         }
@@ -935,8 +959,9 @@ impl Network {
                             centre: rail + rotation * ((low + high) * 0.5),
                             rotation,
                             half: (high - low) * 0.5,
-                            // the rear cab is drawn turned about (`car`)
-                            velocity: rotation * Vec3::Z * (car.steer * car.speed),
+                            // the rear cab is drawn turned about; only the sign says so, the
+                            // size turns the textured car's wheels (`car`)
+                            velocity: rotation * Vec3::Z * (car.steer.signum() * car.speed),
                         })
                     })
                 })
@@ -1000,9 +1025,14 @@ impl Network {
         let (stop, _) = l.station(s.distance);
         let side = l.boarding(stop);
         let floor = [0.9906, 0.8636, 2.70][l.tier()];
+        let eye = match l.tier() {
+            1 if l.lrv4 => lrv4::EYE,
+            1 => 2.,
+            _ => 0.,
+        };
         let (eye, dir) = match mode {
             0 => (
-                center + rot * Vec3::new(0., floor + 1.50, if l.tier() == 1 { 2. } else { 0. }),
+                center + rot * Vec3::new(0., floor + 1.50, eye),
                 rot * Vec3::new(0.53 * side, -0.09, 1.),
             ),
             1 => {
@@ -1096,6 +1126,126 @@ mod tests {
         }
         println!("boxes by kind {seen:?}, {moving} moving; {:.2} us a frame with no train near", t.elapsed().as_secs_f64() * 1e3);
         assert!(n == 0 && moving > 10 && seen.iter().all(|&n| n > 0));
+    }
+
+    /// (`--muni-lrv4 --solid-traffic`) The installed textured car's box spans the drawn car and
+    /// moves at the train's speed, front and rear car alike, however far its wheels have turned.
+    /// Where the track bends, a box is as far off its straight step as the plain car's, no more.
+    #[test]
+    fn solid_boxes_move_with_the_textured_car() {
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let b = eo_landmarks::subway_deck::build_on_terrain(
+            eo_landmarks::subway::station("Embarcadero").unwrap(),
+            eo_landmarks::subway::dimensions().unwrap(),
+            &|_, _| 0.,
+        )
+        .unwrap();
+        let datum = Datum::from_deck(&b);
+        let network = |textured: bool| {
+            let mut lib = Library::default();
+            let mut models = rail::install(&mut lib, &root, None, true).unwrap();
+            if textured {
+                let car = lrv4::install(&mut lib, &root, None, true).unwrap();
+                (models[1].cab, models[1].coach) = (car, car);
+            }
+            (Network::from_routes(&mut lib, Ground::Flat, models, routes().unwrap(), &datum, None, false).unwrap(), models[1].cab)
+        };
+        const TRIP: u64 = 0xff_ffff_ffff;
+        // How far the boxes of the Muni lines' cars are off after a tenth of a second, at worst, m.
+        let follow = |rail: &Network| {
+            let (mut worst, mut moving, mut rear, mut turned) = (0.0f32, 0, 0, 0.0f32);
+            for (route, line) in rail.lines.iter().enumerate().filter(|(_, l)| l.tier() == 1) {
+                for k in 0..60 {
+                    let time = 30. + f64::from(k) * 1.7;
+                    let Some((trip, s)) = line.service.trips(time).next() else { continue };
+                    let focus = Vec3::from(line.car(s, 0).pos).as_dvec3();
+                    let boxes: Vec<_> = rail.solid_boxes(focus, time).collect();
+                    for own in boxes.iter().filter(|b| b.id >> 48 == route as u64 && (b.id >> 8) & TRIP == trip as u64 & TRIP) {
+                        assert!((own.velocity.length() - s.speed as f32).abs() < 1e-3, "{} at {} m/s", own.velocity.length(), s.speed);
+                    }
+                    for next in rail.solid_boxes(focus, time + 0.1) {
+                        let Some(b) = boxes.iter().find(|b| b.id == next.id) else { continue };
+                        worst = worst.max((b.centre + b.velocity * 0.1 - next.centre).length());
+                        if b.velocity.length() > 5. {
+                            assert!(b.velocity.dot(next.centre - b.centre) > 0., "{} {time}: the box runs backwards", line.r.line);
+                            moving += 1;
+                            rear += usize::from(b.id & 0xff > 0);
+                        }
+                    }
+                    turned = turned.max(line.car(s, 0).steer);
+                }
+            }
+            (worst, moving, rear, turned)
+        };
+        let ((plain, _), (rail, car)) = (network(false), network(true));
+        let &(low, high) = rail.bodies.get(&car).expect("a box for the textured car");
+        assert!((f64::from(high.z - low.z) - lrv4::LENGTH).abs() < 0.7, "{low} to {high}");
+        assert!(low.y.abs() < 0.05 && (2.6..3.2).contains(&(high.x - low.x)), "{low} to {high}");
+        let (was, is) = (follow(&plain), follow(&rail));
+        println!("textured car {low} to {high} m; worst step, moving boxes, of rear cars, wheels: plain {was:?}, textured {is:?}");
+        assert!(is.0 < was.0 + 0.03, "{} m off, the plain car {} m", is.0, was.0);
+        assert!(is.1 > 20 && is.2 > 0 && is.3 > 1.8 && was.3 == 1.);
+    }
+
+    /// The switch changes the dimensions of the Muni lines alone, and only
+    /// when the textured car is the fleet's own.
+    #[test]
+    fn train_lines_take_the_textured_cars_dimensions_only_with_its_model() {
+        assert_eq!(asked("muni-lrv4"), None);
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let b = eo_landmarks::subway_deck::build_on_terrain(
+            eo_landmarks::subway::station("Embarcadero").unwrap(),
+            eo_landmarks::subway::dimensions().unwrap(),
+            &|_, _| 0.,
+        )
+        .unwrap();
+        let datum = Datum::from_deck(&b);
+        // A library of its own for each: a network adds its sign rows to it.
+        let network = |textured: bool| {
+            let mut lib = Library::default();
+            let mut models = rail::install(&mut lib, &root, None, true).unwrap();
+            assert_eq!(lrv4::id(&lib), None);
+            if textured {
+                let car = lib.models.len() as u32;
+                lib.models.push(lib.models[models[1].cab as usize]);
+                lib.meta.model_names.push(format!("rail-{}", lrv4::NAME));
+                assert_eq!(lrv4::id(&lib), Some(car));
+                (models[1].cab, models[1].coach) = (car, car);
+            }
+            let data = routes().unwrap();
+            Network::from_routes(&mut lib, Ground::Flat, models, data, &datum, None, false).unwrap()
+        };
+        let (plain, textured) = (network(false), network(true));
+        for (old, new) in plain.lines.iter().zip(textured.lines.iter()) {
+            assert!(!old.lrv4);
+            assert_eq!(new.lrv4, new.tier() == 1);
+            if !new.lrv4 {
+                assert_eq!(old.cars, new.cars);
+                let state = new.service.at(30.);
+                assert_eq!(old.car(old.service.at(30.), 0), new.car(state, 0));
+                continue;
+            }
+            assert_eq!(old.cars, vec![22.87; new.cars.len()]);
+            assert_eq!(new.cars, vec![lrv4::LENGTH; old.cars.len()]);
+            // The rear cab faces back, so its wheels turn the other way.
+            for i in 0..new.cars.len() {
+                let flip = if i > 0 { -1. } else { 1. };
+                let car = |distance| {
+                    let mut state = new.service.at(30.);
+                    state.distance = distance;
+                    new.car(state, i).steer
+                };
+                let turn = std::f64::consts::TAU * f64::from(lrv4::WHEEL_RADIUS);
+                let steer = [0., 0.25, 0.5, 1.].map(|n| car(400. + n * turn));
+                assert!(steer.iter().all(|s| s * flip >= 1. && s * flip <= 2.));
+                let step = |a: f32, b: f32| ((b - a) * flip).rem_euclid(1.);
+                assert!((step(steer[0], steer[1]) - if i > 0 { 0.75 } else { 0.25 }).abs() < 1e-3);
+                assert!((step(steer[0], steer[2]) - 0.5).abs() < 1e-3);
+                let whole = step(steer[0], steer[3]);
+                assert!(whole.min(1. - whole) < 1e-3);
+            }
+            assert_eq!(old.car(old.service.at(30.), 0).steer, 1.);
+        }
     }
 
     #[test]

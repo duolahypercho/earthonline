@@ -296,7 +296,7 @@ impl BounceLight {
             *group = (cells.clone(), bound(&built.own, records));
         }
         {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hero-bounce-light"), timestamp_writes: None });
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hero-bounce-light"), timestamp_writes: crate::pass_stamps::stamp("hero-bounce-light").compute() });
             pass.set_pipeline(&built.pipe);
             pass.set_bind_group(0, scene.1, &[]);
             pass.set_bind_group(1, cache, &[]);

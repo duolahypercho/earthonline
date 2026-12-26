@@ -33,7 +33,7 @@ pub const VEHICLE_MASKS: &str = include_str!("../../data/vehicle-masks.json");
 
 /// The body folders whose bodies must carry masks (the plan's fleet-v4 and studio
 /// cars). fleet-v3's bodies carry none.
-pub const MASKED_SETS: [&str; 2] = ["/assets/vehicles/fleet-v4/", "/assets/vehicles/studio-cars/"];
+pub const MASKED_SETS: [&str; 3] = ["/assets/vehicles/fleet-v4/", "/assets/vehicles/studio-cars/", "/assets/vehicles/patrol-sedan/"];
 
 /// The masks' width and height (AGENTS.md: vehicle maps at 4096 x 4096).
 pub const MASK_SIZE: u32 = 4096;
@@ -343,7 +343,9 @@ mod tests {
         let v4 = AgentsJs::load_fleet(true).unwrap();
         let mut studio = AgentsJs::load_fleet(true).unwrap();
         studio.apply_studio_cars().unwrap();
-        for js in [&v4, &studio] {
+        let mut patrol = AgentsJs::load_fleet(true).unwrap();
+        patrol.apply_sf_patrol_sedan().unwrap();
+        for js in [&v4, &studio, &patrol] {
             for (id, b) in &js.vehicles {
                 if Masks::required(&b.lods[0].url) && !out.iter().any(|(_, l): &(String, Lod)| l.url == b.lods[0].url) {
                     out.push((id.clone(), b.lods[0].clone()));
@@ -390,7 +392,7 @@ mod tests {
     fn automotive_registration_masks_list_every_masked_body() {
         let masks = Masks::compiled().unwrap();
         let lods = masked_lods();
-        assert_eq!(lods.len(), 15, "ten fleet-v4 bodies and five studio cars");
+        assert_eq!(lods.len(), 18, "ten fleet-v4 bodies, seven studio cars and the new patrol sedan");
         // The list pins exactly these bodies, each for its shipped GLB, inside the masks' folder.
         let mut want: Vec<&str> = lods.iter().map(|(_, l)| l.url.as_str()).collect();
         want.sort();

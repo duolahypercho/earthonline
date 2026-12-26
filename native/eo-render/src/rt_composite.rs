@@ -824,7 +824,7 @@ impl RtComposite {
             label: Some("rt-composite-kept"),
             color_attachments: &[Some(kept_attachment(&view))],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: crate::pass_stamps::stamp("rt-composite-kept").render(),
             occlusion_query_set: None,
             multiview_mask: None,
         });

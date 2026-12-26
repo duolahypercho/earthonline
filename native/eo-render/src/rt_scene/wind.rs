@@ -250,7 +250,7 @@ impl Gpu {
         if plan.picks.is_empty() { return; }
         let work = &plan.jobs[..plan.picks.len()];
         queue.write_buffer(&self.jobs, 0, bytemuck::cast_slice(work));
-        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("wind leaf poses"), timestamp_writes: None });
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("wind leaf poses"), timestamp_writes: crate::pass_stamps::stamp("wind leaf poses").compute() });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bindings, &[]);
         pass.dispatch_workgroups(work.iter().map(|j| j[2]).max().unwrap().div_ceil(64), work.len() as u32, 1);

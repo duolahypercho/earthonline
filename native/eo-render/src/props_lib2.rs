@@ -1426,7 +1426,8 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
         && (crate::pbr_pipeline::tag_materials() || crate::look::shader_features().photoreal)
         && eo_props::overhead::try_load_chinatown_lamp(repo).is_some();
     if eo_props::overhead::chinatown() && !grant_uses_hero {
-        let (mut pm, cx) = stand_kit(&mut stand, out, js, x, [m_paint, m_metal, m_matte]);
+        // Its own materials: it draws with the stand-ins off too, and their kit is pushed only with them.
+        let (mut pm, cx) = (PMats::push(out.materials, m_paint, m_metal, m_matte), StandInCtx::load(js, x.overhead));
         if x.luminaires {
             pm.glass = push_mat(out.materials, hex("#efe4c8"), 0.14, 0.0, crate::props_lib::P_LAMP_GLOW, 0);
             out.materials[pm.glass as usize].emissive = [1.0, GRANT_PANE_AREA, cx.column, 1.0];

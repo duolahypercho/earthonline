@@ -423,6 +423,12 @@ that body, driven, parked or in traffic; `at.world` every car that is not in a l
 (buses, taxis, police). One placed car takes `finish` beside `color` in its `object.<id>`.
 The edit is on the drawn car, so its reflections follow and nothing is compiled.
 
+The new city bus's paint schemes (`--sf-city-bus` with `--bus-livery`) are the setting `car/bus`,
+at `asset/vehicle/cityBus`, `city/sf` or `world`: `car/bus.livery` a scheme's name or `mixed`,
+`car/bus.base` the body's colour, `car/bus.a` to `car/bus.d` the schemes' other colours, for
+example `at.asset/vehicle/cityBus` `{"car/bus.livery": "wings", "car/bus.a": "#205087"}`.
+`car/body.color` at that asset paints the whole bus in one colour, with no scheme.
+
 A material of the world can take its look from the shared table the cars use:
 `at.material/<name>` with `surface/shared.record` (`"metal/steel"`) draws every use of that
 material in the record's colour, roughness and metalness, and `material.metal/steel` then

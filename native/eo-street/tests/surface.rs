@@ -70,6 +70,7 @@ fn street_surface_is_closed_and_on_its_section() {
     let (mut probes, mut holes, mut fights, mut off, mut ground, mut walk_probes, mut walk_holes) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let mut worst_off = (0.0f64, [0.0, 0.0]);
     let mut hole_at = vec![];
+    let mut walk_hole_at: Vec<(String, [f64; 2])> = vec![];
     for k in &keys {
         let refs = w.tiles[k].clone();
         for (ei, i) in refs.spans {
@@ -122,6 +123,7 @@ fn street_surface_is_closed_and_on_its_section() {
                 walk_probes += 1;
                 if w.paved_heights(p[0], p[1]).is_empty() {
                     walk_holes += 1;
+                    walk_hole_at.push((format!("{} {} s {s:.1} side {side} walks {:.2?}", e.highway, w.city.segments[e.road].id, e.walks), p));
                 }
             }
         }
@@ -144,7 +146,7 @@ fn street_surface_is_closed_and_on_its_section() {
     // far vertex is still uphill of that margin).
     assert!(probes > 50_000);
     assert!(holes * 1000 <= probes, "carriageway holes {holes} of {probes}");
-    assert!(walk_holes * 1000 <= walk_probes, "footway holes {walk_holes} of {walk_probes}");
+    assert!(walk_holes * 1000 <= walk_probes, "footway holes {walk_holes} of {walk_probes}: {walk_hole_at:?}");
     assert!(fights * 10_000 <= probes * 25, "fighting surfaces {fights} of {probes}");
     assert!(ground * 10_000 <= probes * 12, "ground above the street {ground} of {probes}");
 }

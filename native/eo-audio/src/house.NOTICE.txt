@@ -1,0 +1,5 @@
+house.json: how loud and how far each sound of a walk-in house is heard, and which moving part and item makes which sound. It holds no sound: the clips have their own records.
+
+Every gain and reach is an estimate, none is measured, as the table's own `source` says.
+
+Licence: Apache-2.0 (original work of Earth Online contributors).

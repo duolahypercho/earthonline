@@ -49,6 +49,7 @@ mod takeover;
 mod paint;
 mod garage;
 pub(crate) mod live_paint;
+pub(crate) mod bus_livery;
 mod dents;
 pub(crate) mod parked;
 mod struck;
@@ -3019,6 +3020,7 @@ pub struct AgentRuntime {
     scratch: Vec<GpuAgent>,
     /// (live editor) the paint edits, `paint.<body>`
     live_paint: live_paint::LivePaint,
+    bus_livery: bus_livery::BusLivery,
     /// Instances the caller adds this frame (the player and the player's car).
     pub extras: Vec<GpuAgent>,
     /// Extra scripted people pushed per frame (e.g. Embarcadero commuters from `SubwayLife`).
@@ -3699,6 +3701,10 @@ impl LibraryRecipe {
             } else {
                 eo_agents::people::add_contact_anchors(&mut lib);
             }
+            // (`--bus-livery`) the paint schemes' rows, on the bodies they were measured on
+            if eo_agents::bus_livery::chosen().is_some() && eo_agents::bus_livery::install(&mut lib) == 0 {
+                eprintln!("agents: --bus-livery paints the new city bus (--sf-city-bus) only; the buses keep their paint");
+            }
             let mut issue = self.test_character.as_ref().and_then(|selection| {
                 lib.install_test_player(selection).err().map(|e| format!("test character {}: {e:#}", selection.id))
             });
@@ -3738,7 +3744,8 @@ impl LibraryRecipe {
 /// agent atlas: specialize only this library, leaving the city's quality preset alone.
 pub(crate) fn library_features(lib: &Library) -> eo_render::look::ShaderFeatures {
     let mut features = eo_render::look::shader_features();
-    if lib.meta.workshop_id.is_some() {
+    // (`--muni-lrv4`) so do the textured rail car's, whatever the preset asks of the city.
+    if lib.meta.workshop_id.is_some() || eo_agents::rail::lrv4::id(lib).is_some() {
         use eo_render::brdf::PbrFeatures;
         if !lib.gltf_maps.is_empty() && !features.pbr.materials()
             && !features.pbr.has(PbrFeatures::SKIP_MAPS)
@@ -3774,8 +3781,16 @@ impl AgentRuntime {
     }
 
     /// Start loading (library, simulation network) around `focus` = (x, z, yaw).
+    /// With `--vehicle-workshop` the active Blender export is in the library too, so a still
+    /// (`--shots`, body "localCoupe") can stand it on the street.
     pub fn start(world: &World, args: &Args, focus: [f64; 3]) -> Self {
-        Self::start_mode(world, args, focus, false, None, None)
+        let workshop = args.game.vehicle_workshop
+            .then(|| eo_agents::library::local_coupe::LocalCoupe::for_play(true)
+                .inspect_err(|e| eprintln!("agents: no workshop vehicle: {e:#}")).ok())
+            .flatten()
+            .map(|c| c.with_textures(!args.look.pbr.has(eo_render::brdf::PbrFeatures::SKIP_MAPS))
+                .with_instruments(args.game.workshop_instruments));
+        Self::start_mode(world, args, focus, false, workshop, None)
     }
 
     pub fn start_play(world: &World, args: &Args, focus: [f64; 3], model: eo_player::vehicle::VehicleModel, coupe_textures: bool, coupe_optics: bool) -> Result<Self> {
@@ -3904,6 +3919,7 @@ impl AgentRuntime {
             last_corridor_steps: 0,
             scratch: vec![],
             live_paint: live_paint::LivePaint::new(),
+            bus_livery: Default::default(),
             extras: vec![],
             extra_people: vec![],
             test_rows: vec![],
@@ -4030,8 +4046,11 @@ impl AgentRuntime {
             generate_outfits: opts.npc.human_generator.is_some(),
             human_body: opts.npc.human_body,
             shared_skeleton: opts.npc.human_skeleton,
+            sf_patrol_sedan: args.sf_patrol_sedan,
             fleet_v4: args.fleet_v4,
             studio_cars: args.studio_cars,
+            fleet_v5: args.fleet_v5,
+            sf_city_bus: args.sf_city_bus,
             realistic_gait: eo_agents::motion::realistic_gait(),
             npc_hero_gait: eo_agents::npc_gait::enabled(),
             lounge_motions: args.lounge_motions,
@@ -5477,6 +5496,7 @@ impl AgentRuntime {
                     }
                     &self.scratch
                 };
+                let list = self.lib.as_deref().and_then(|lib| self.bus_livery.dress(list, lib, |row, rows| g.bus_livery_table(&ctx.queue, row, rows))).unwrap_or(list);
                 let list = self.lib.as_deref().and_then(|lib| self.live_paint.repaint(list, lib)).unwrap_or(list);
                 let marked = self.lib.as_deref().and_then(|lib| self.one_car.mark(list, self.dent_cars.found(), lib));
                 g.set_own_wear(marked.map_or(&[], |m| m.1));
@@ -7136,7 +7156,12 @@ impl PlayerVisual {
                 if body == "localCoupe" && let Some(panels) = self.coupe_panels.get_mut(k) {
                     c.clip = panels.step(coupe_moving(v, cw), dt);
                 }
+                // (`--bus-livery`) the player's bus: its scheme, or the one chosen in the garage
+                let scheme = bus_livery::players(&mut c, lib, self.override_body(k).is_none());
                 self.paint.apply_vehicle(k, &mut c);
+                if let Some(n) = scheme && c.clip >> 24 != 0 {
+                    c.color = eo_agents::bus_livery::encode(c.color, self.paint.livery(k).unwrap_or(n));
+                }
                 if v.wrecked() { c.flags |= hazard_flags(self.time) }
                 if let Some((i, fraction)) = door && i == k {
                     c.clip_phase = fraction;
@@ -8219,6 +8244,7 @@ mod tests {
             last_corridor_steps: 0,
             scratch: vec![],
             live_paint: Default::default(),
+            bus_livery: Default::default(),
             extras: vec![],
             extra_people: vec![],
             test_rows: vec![],

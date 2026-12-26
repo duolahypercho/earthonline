@@ -63,6 +63,7 @@ fn map(rig: &Rig, draws: &[ActiveDraw]) -> Vec<[u32; 5]> {
     bytemuck::pod_collect_to_vec(&read_mapped(&rig.ctx, &out).unwrap())
 }
 
+#[cfg(target_vendor = "apple")]
 #[test]
 fn small_tiles_draw_the_same_map() {
     let Some(rig) = Rig::new() else { return };

@@ -1,0 +1,7 @@
+survey-forms-v1.forks.json: the height at which each shape of survey-forms-v1.json.gz was asked to fork, as a share of its height (eo-props survey_models/forms.rs, `--full-crowns`).
+
+Built by scripts/vegetation/build-survey-forks.py from survey-forms-v1.json.gz, survey-forms-v1.habits.json and the species table; their notices list the inputs and licences.
+
+Licence: Apache-2.0 (original work of Earth Online contributors).
+
+Output SHA-256 97b9922e45df0061632cb3b10ac557d5167b3d9a5e3cbb646d3d20fb1e8748df (survey-forms-v1.forks.json)

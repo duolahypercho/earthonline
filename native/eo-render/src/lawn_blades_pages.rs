@@ -562,7 +562,7 @@ impl GrassPages {
         enc.clear_buffer(&self.cuts, 24, Some(4));
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("grass page selection"),
-            timestamp_writes: None,
+            timestamp_writes: crate::pass_stamps::stamp("grass page selection").compute(),
         });
         pass.set_pipeline(&self.select);
         pass.set_bind_group(0, &self.selection, &[]);

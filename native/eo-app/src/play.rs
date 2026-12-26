@@ -201,6 +201,7 @@ pub struct PlayGlobals {
     car_rt_maps: Option<bool>,
     car_damage: Option<bool>,
     crash_crumple: Option<bool>,
+    car_decals: Option<bool>,
     struck_joints: Option<bool>,
     all_drivers: Option<bool>,
     parked_knock: Option<bool>,
@@ -370,6 +371,7 @@ impl PlayGlobals {
         if let Some(v) = self.car_rt_maps { eo_render::agents::set_car_rt_maps(v); }
         if let Some(v) = self.car_damage { eo_player::damage::set_car_damage(v); }
         if let Some(v) = self.crash_crumple { eo_player::vehicle::settings::set_crash_crumple(v); }
+        if let Some(v) = self.car_decals { eo_render::car_decals::set_car_decals(v); }
         if let Some(v) = self.struck_joints { eo_player::people_joints::set_struck_joints(v); }
         if let Some(v) = self.all_drivers { crate::agents::parked::set_all_drivers(v); }
         if let Some(v) = self.parked_knock { crate::agents::parked::set_parked_knock(v); }
@@ -730,8 +732,11 @@ fn base_args() -> Args {
         vehicle_occupants: false,
         vehicle_entry: false,
         rocketbox: true, // people
+        sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
+        fleet_v5: false,
+        sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
         props: true, // props
@@ -826,6 +831,13 @@ pub(crate) fn planet_world_for_test(
 #[cfg(test)]
 pub(crate) fn planet_options_for_test(raw: &[String]) -> Result<crate::planet::Options> {
     parse_full(raw).map(|(_, opts, _)| opts.planet)
+}
+
+/// (tests) Whether this `--play` line starts the player at another place than the usual one.
+#[cfg(test)]
+pub(crate) fn starts_elsewhere_for_test(raw: &[String]) -> bool {
+    let o = parse_full(raw).unwrap_or_else(|e| panic!("{raw:?}: {e:#}")).1;
+    o.subway_spawn || o.beaver_spawn || o.gate_drive || o.dive.is_some() || o.spawn.is_some()
 }
 
 /// (tests) Whether `--play`'s parser takes this line.
@@ -1298,8 +1310,13 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-planet-package" => o.planet.package_off = true,
             "--no-fly-mode" | "--no-map-teleport" => {} // read by fly.rs
             "--no-rocketbox" => a.rocketbox = false, // people
+            "--sf-patrol-sedan" | "--no-sf-patrol-sedan" => a.sf_patrol_sedan = s == "--sf-patrol-sedan", // the new patrol sedan (on in the play look)
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
+            "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (on in the play look)
+            "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = crate::sf_city_bus(s)?, // the new city bus (on in the play look)
+            "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)), // its paint schemes (main.rs)
+            "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge", // ground-lounging loops & controls (on by default)
             "--no-rocketbox-motions" => g.rocketbox_motions = Some(false),
             "--no-props" => a.props = false, // props
@@ -1811,7 +1828,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
             // (`--car-live-look`; off in the play look too) the cars' look constants editable live (main.rs)
             "--car-live-look" | "--no-car-live-look" => eo_render::car_records::set_live_look(s == "--car-live-look"),
-            // (`--car-decals`; off in the play look too) the cars' stickers (main.rs)
+            // (`--car-decals`; on in the play look) the cars' stickers (main.rs)
             "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
             // (`--settings-layer <file>`) scoped settings to start with (scoped_settings.rs)
             "--settings-layer" => crate::scoped_settings::load(&val()?)?,
@@ -1861,7 +1878,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::reflected_city::SWITCHES.contains(&s) => {}
             s if eo_render::tower_glass::SWITCHES.contains(&s) => {}
             s if eo_render::pane_weather::SWITCHES.contains(&s) => {}
-            s if eo_render::window_joinery::SWITCHES.contains(&s) => {}
+            s if eo_render::window_joinery::SWITCHES.contains(&s) || eo_render::whole_panes::SWITCHES.contains(&s) => {}
             s if eo_render::window_openings::SCREEN_SWITCHES.contains(&s) => {}
             s if eo_render::window_openings::OPEN_SWITCHES.contains(&s) => {}
             "--scene-light-capture" | "--no-scene-light-capture" | "--one-camera" | "--no-one-camera" | "--sensor-noise" | "--no-sensor-noise" | "--camera-colour" | "--no-camera-colour" | "--camera-curve" | "--no-camera-curve" => {}
@@ -2045,6 +2062,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         }
     }
     if a.game.vehicle_materials { a.look.car_materials = 1; }
+    crate::bus_livery_needs(raw, &mut a);
     o.vehicle.validated()?;
     crate::flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
@@ -2322,17 +2340,27 @@ fn play_look_defaults_with(
     // 2026-11-30 (blind A/B 6-1-2 against fleet-v3, no frame cost); `--no-fleet-v4` draws fleet-v3's.
     a.fleet_v4 = query("--fleet-v4", "--no-fleet-v4", None);
     a.studio_cars = query("--studio-cars", "--no-studio-cars", Some(("--fleet-v4", "--no-fleet-v4")));
+    // the next road cars (`--fleet-v5`): on in the play look on the owner's word of 2026-12-25;
+    // `--no-fleet-v5` draws the studio car it replaces. A line without the studio cars has none of
+    // these either, unless it asks for them.
+    a.fleet_v5 = query("--fleet-v5", "--no-fleet-v5", Some(("--studio-cars", "--no-studio-cars")));
+    // the new city bus and patrol sedan, on the owner's word of 2026-12-25; their kill switches
+    // draw the fleet's own
+    a.sf_city_bus = query("--sf-city-bus", "--no-sf-city-bus", Some(("--studio-cars", "--no-studio-cars")));
+    a.sf_patrol_sedan = query("--sf-patrol-sedan", "--no-sf-patrol-sedan", Some(("--studio-cars", "--no-studio-cars")));
     g.car_panels = Some(query("--car-panels", "--no-car-panels", Some(("--car-finish", "--no-car-finish"))));
     g.car_density = Some(query("--car-density", "--no-car-density", Some(("--car-finish", "--no-car-finish"))));
     let car_rt = query("--car-rt", "--no-car-rt", None);
     g.car_rt = Some(car_rt);
     g.car_rt_maps = Some(car_rt && query("--car-rt-maps", "--no-car-rt-maps", None));
     // cars fold up in a crash (the owner's word, 2026-12-24), with the crash record they fold and
-    // are drawn by; the rest of `--car-full` stays opt-in, and `--no-car-full` turns the record off
+    // are drawn by; of the rest of `--car-full` only the stickers are on, and `--no-car-full` turns the record off
     // (online: net.rs `cars_fold`)
     let car_damage = query("--car-damage", "--no-car-damage", Some(("--car-full", "--no-car-full")));
     g.car_damage = Some(car_damage);
     g.crash_crumple = Some(car_damage && query("--crash-crumple", "--no-crash-crumple", None));
+    // the cars' stickers and the parcel vans' brands (the owner's word, 2026-12-25)
+    g.car_decals = Some(query("--car-decals", "--no-car-decals", Some(("--car-full", "--no-car-full"))));
     // the owner's word of 2026-12-25: a person whom a car hits is not one stiff shape
     g.struck_joints = Some(query("--struck-joints", "--no-struck-joints", None));
     // the owner's word of 2026-12-25: a driver in every driven car, and parked cars are hit too
@@ -4702,6 +4730,7 @@ mod window {
         if let Some(loc) = &saved { loc.apply_world(&mut resolved)?; }
         let args = &resolved;
         let mut world = load_world(args)?;
+        #[cfg(unix)]
         if live.is_some() {
             crate::scoped_settings::set_city(&world.city);
         }
@@ -9987,6 +10016,25 @@ mod play_defaults_tests {
         parse_full(&raw(&["--play", "--parked-occupants", "--no-parked-occupants"])).unwrap();
         let (_, _, g) = parse_full(&raw(&["--play", "--bench"])).unwrap();
         assert_eq!((g.all_drivers, g.parked_knock), (None, None));
+    }
+
+    #[test]
+    fn car_stickers_are_a_play_default_with_their_kill_switch() {
+        // (read from the line alone, as above)
+        let of = |line: &[&str]| {
+            let mut g = PlayGlobals::default();
+            play_look_defaults(&raw(line), &mut base_args(), &mut g);
+            g.car_decals
+        };
+        assert_eq!(of(&["--play"]), Some(true));
+        for line in [&["--no-car-decals"][..], &["--no-car-full"], &["--car-full", "--no-car-decals"]] {
+            assert_eq!(of(line), Some(false), "{line:?}");
+        }
+        assert_eq!(of(&["--no-car-decals", "--car-decals"]), Some(true), "the last word wins");
+        let names = play_look_switches();
+        assert!(["--car-decals", "--no-car-decals"].iter().all(|name| names.iter().any(|n| n == name)));
+        // a bench without the play look leaves them to its line
+        assert_eq!(parse_full(&raw(&["--play", "--bench"])).unwrap().2.car_decals, None);
     }
 
     #[test]

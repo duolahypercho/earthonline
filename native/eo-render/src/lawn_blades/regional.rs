@@ -262,7 +262,7 @@ impl Blades {
         let Some(group) = self.bindings.get() else { return };
         enc.clear_buffer(&self.args,4,Some(4));
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("surveyed lawn roots"), timestamp_writes: None,
+            label: Some("surveyed lawn roots"), timestamp_writes: crate::pass_stamps::stamp("surveyed lawn roots").compute(),
         });
         pass.set_pipeline(&self.pipes.roots);
         pass.set_bind_group(0,group,&[]);
