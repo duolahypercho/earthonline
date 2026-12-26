@@ -2669,7 +2669,7 @@ fn remove_palace_prisms(buildings: &mut BuildingSet, records: &[eo_data::Buildin
 /// (lifted by the construction lift the renderer uses), standing on the drawn
 /// street surface (eo-street: carpet, carriageway, kerbs, sidewalks) when the
 /// streets are loaded, else on the elevation grid.
-fn collision_world(
+pub(crate) fn collision_world(
     world: &World,
     threads: usize,
     access: bool,

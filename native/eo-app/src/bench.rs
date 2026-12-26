@@ -150,6 +150,8 @@ mod depth_probe; // the scale card's read of the scene depth
 #[allow(unused_imports)]
 pub(crate) use depth_probe::{read as fig_scene_depth, read_view as fig_layer_depth};
 mod clip; // moving clips along camera paths (`--clip FILE.json`)
+mod clip_drive; // (`player_car`) the player's own car in a clip
+mod clip_hud; // (`hud`) the game's HUD on a clip's frames
 pub(crate) mod lab; // A/B jobs in one loaded world: the shared live game (`EO_LIVE_AB=1`) or a bench (`EO_LAB_DIR`)
 pub(crate) mod shots; // offscreen geo-referenced shots (`--shots FILE.json`); play.rs's tests read `look_digest`
 

@@ -1607,15 +1607,15 @@ fn demo_hud(player: [f32; 2], heading: f32) -> HudState {
     }
 }
 
-struct Offscreen {
-    color: wgpu::Texture,
+pub(crate) struct Offscreen {
+    pub(crate) color: wgpu::Texture,
     scene: wgpu::TextureView,
     /// SDR blends over stored sRGB values. HDR blends in linear light.
-    ui: wgpu::TextureView,
-    ui_format: wgpu::TextureFormat,
+    pub(crate) ui: wgpu::TextureView,
+    pub(crate) ui_format: wgpu::TextureFormat,
 }
 
-fn offscreen(ctx: &GpuContext, w: u32, h: u32, hdr: bool) -> Offscreen {
+pub(crate) fn offscreen(ctx: &GpuContext, w: u32, h: u32, hdr: bool) -> Offscreen {
     let format = crate::display::capture_format(hdr);
     let ui_format = format.remove_srgb_suffix();
     let color = ctx.device.create_texture(&wgpu::TextureDescriptor {
@@ -1846,7 +1846,7 @@ fn gpu() -> Result<GpuContext> {
     GpuContext::new(GpuContext::create_instance(&opts), None, opts)
 }
 
-fn make_ui(ctx: &GpuContext, city: &eo_data::City, land: Option<&eo_data::LandCover>, paths: &eo_data::DataPaths, settings: Option<PathBuf>, tunnels: bool) -> Ui {
+pub(crate) fn make_ui(ctx: &GpuContext, city: &eo_data::City, land: Option<&eo_data::LandCover>, paths: &eo_data::DataPaths, settings: Option<PathBuf>, tunnels: bool) -> Ui {
     let t = Instant::now();
     let pois = crate::map_pois::build(paths, city);
     let ui = Ui::new(&ctx.device, &ctx.queue, Some(&paths.repo_root), settings, Some(eo_ui::MapInputs { city, land, tunnels, pois: Some(&pois), backdrop_centre: crate::bench::spawn() }));
