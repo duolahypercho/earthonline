@@ -318,22 +318,51 @@ fn vol_sf_marine_params(xz: vec2<f32>, sh_b: f32) -> vec3<f32> {
     return vec3<f32>(0.40 * skyu.cloud3.w * off, base_top * 0.58, 140.0);
 }
 
-/// (`--fog-billows`, natural_sky.rs) The marine layer's top in rounded cells, 0 (trough) to 1
-/// (crest). Inverted Worley cells of ~800, 400 and 200 m from one noise tile and ~90 m from a
-/// second; the tile's third axis runs with the clock, so the cells roll as they drift with the
-/// bank. `foot` is the pixel's width at the sample (m): finer cells fade into their mean.
+/// (`--fog-billows`) a stable value in 0..1 for a lattice cell (integer arithmetic, so it
+/// stays the same far from the origin and late in the day).
+fn bn_hash(c: vec2<i32>) -> f32 {
+    var h = bitcast<u32>(c.x) * 0x8da6b343u ^ bitcast<u32>(c.y) * 0xd8163841u;
+    h = (h ^ (h >> 16u)) * 0x7feb352du;
+    h = h ^ (h >> 15u);
+    return f32(h >> 8u) * (1.0 / 16777216.0);
+}
+
+/// Value noise read with a quintic, so it has no ridges or facets along the lattice.
+fn bn_value(p: vec2<f32>) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let a = mix(bn_hash(i), bn_hash(i + vec2<i32>(1, 0)), u.x);
+    let b = mix(bn_hash(i + vec2<i32>(0, 1)), bn_hash(i + vec2<i32>(1, 1)), u.x);
+    return mix(a, b, u.y);
+}
+
+/// (`--fog-billows`, natural_sky.rs) The marine layer's top, 0 (trough) to 1 (crest): rolls
+/// and tufts of about 1500, 600, 250, 105 and 48 m, drawn out along the west wind (x), their
+/// places bent by a slower noise, each size drifting at its own pace so the top rolls. A
+/// size under four pixels wide (`foot`, m a pixel) gives way to its mean.
 fn vol_billow(xz: vec2<f32>, foot: f32) -> f32 {
-    let q = xz + skyu.cloud4.xy;
+    let q0 = xz + skyu.cloud4.xy;
     let t = skyu.eye.w;
-    let a = textureSampleLevel(vol_noise, vol_rep, vec3<f32>(q.x / 2400.0, t / 700.0, q.y / 2400.0), clamp(log2(max(foot, 1.0) / 37.5), 0.0, 4.0));
-    let fine = 1.0 - smoothstep(30.0, 120.0, foot);
-    var b = 0.5;
-    if (fine > 0.0) {
-        let r = q + vec2<f32>(3.1, -1.7) * t;
-        b = textureSampleLevel(vol_noise, vol_rep, vec3<f32>(r.x / 560.0, t / 160.0, r.y / 560.0), clamp(log2(max(foot, 1.0) / 8.75), 0.0, 4.0)).b;
+    let warp = vec2<f32>(bn_value(q0 / 900.0 + vec2<f32>(t / 900.0, 0.0)), bn_value(q0 / 900.0 + vec2<f32>(19.7, t / 1100.0))) - 0.5;
+    let q = (q0 + warp * 420.0) * vec2<f32>(0.6, 1.0);
+    var h = 0.0;
+    var size = 1500.0;
+    var share = 0.32;
+    for (var k = 0; k < 5; k = k + 1) {
+        let keep = 1.0 - smoothstep(0.25 * size, 0.5 * size, foot);
+        var v = 0.5;
+        if (keep > 0.0) {
+            // (turned and offset by the octave, so the lattices do not line up)
+            let turned = vec2<f32>(0.8 * q.x - 0.6 * q.y, 0.6 * q.x + 0.8 * q.y);
+            let r = select(q, turned, (k & 1) == 1);
+            v = mix(0.5, bn_value((r + vec2<f32>(2.4, -0.9) * t) / size + f32(k) * 13.17), keep);
+        }
+        h = h + share * (v - 0.5);
+        size = size * 0.42;
+        share = share * 0.78;
     }
-    let h = 0.40 * a.g + 0.24 * a.b + 0.14 * a.a + 0.22 * mix(0.5, b, fine);
-    return smoothstep(0.30, 0.70, h);
+    return smoothstep(-0.17, 0.17, h);
 }
 
 /// Unified medium extinction (1/m) and marine overhead attenuation `(sigma, sun_atten)` at `p`
@@ -1831,8 +1860,11 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     roll = roll_m;
                     if (billows > 0.0) {
                         base_top = top;
-                        crest = vol_billow(p.xz, vol_footprint(t));
-                        top = top + (crest * 170.0 - 100.0) * billows;
+                        // (under the lowest trough the fog is whole, over the highest crest there is none)
+                        if (p.y > top - 80.0 * billows && p.y < top + 60.0 * billows) {
+                            crest = vol_billow(p.xz, vol_footprint(t));
+                        }
+                        top = top + (crest * 110.0 - 55.0) * billows;
                         roll = mix(roll_m, 22.0, min(billows, 1.0));
                     }
                     let top_f = select(smoothstep(top, top - roll, p.y), 1.0 - smoothstep(top - roll, top, p.y), cs_mar_on);
@@ -1855,8 +1887,11 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     // Above the rolling bank, no 3D noise sample can change extinction.
                     if (billows > 0.0) {
                         base_top = top;
-                        crest = vol_billow(p.xz, vol_footprint(t));
-                        top = top + (crest * 170.0 - 100.0) * billows;
+                        // (under the lowest trough the fog is whole, over the highest crest there is none)
+                        if (p.y > top - 80.0 * billows && p.y < top + 60.0 * billows) {
+                            crest = vol_billow(p.xz, vol_footprint(t));
+                        }
+                        top = top + (crest * 110.0 - 55.0) * billows;
                         roll = mix(mp.z, 22.0, min(billows, 1.0));
                     }
                     let top_f = select(smoothstep(top, top - roll, p.y), 1.0 - smoothstep(top - roll, top, p.y), cs_mar_on);
@@ -1872,11 +1907,11 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 var bsun = 1.0;
                 if (billows > 0.0 && sig > 0.0) {
                     // a little denser in a crest than in a trough
-                    sig = sig * mix(1.0, 0.6 + 0.8 * crest, min(billows, 1.0));
+                    sig = sig * mix(1.0, 0.8 + 0.4 * crest, min(billows, 1.0));
                     // shaded by the neighbour toward the sun, one crest's rise up the ray
                     let toward = vol_l.xz / max(vol_l.y, 0.14);
                     let other = vol_billow(p.xz + toward * 40.0, max(vol_footprint(t), 40.0));
-                    let other_top = base_top + (other * 170.0 - 100.0) * billows;
+                    let other_top = base_top + (other * 110.0 - 55.0) * billows;
                     bsun = 1.0 - 0.85 * min(billows, 1.0) * clamp((other_top - p.y - 10.0) / 50.0, 0.0, 1.0);
                 }
                 if (cs_storm > 0.001) {

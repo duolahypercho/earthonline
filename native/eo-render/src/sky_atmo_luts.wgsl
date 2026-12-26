@@ -378,6 +378,16 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
         c = mix(c, blue * (dot(c, lw) / max(dot(blue, lw), 1e-12)), up);
     }
 
+    // (`--natural-twilight`, `lamps.z`) the earth's shadow: the tables, with most of the haze
+    // taken out and extra ozone, left a hard deep-blue band under the pink (about a third of its
+    // light). The haze lit from above fills it in photographs: a slate blue, little saturated,
+    // most of the pink's light, fading out over some 9 degrees.
+    let shade = skyu.lamps.z * twi_w * smoothstep(0.16, 0.0, el) * smoothstep(1.1, 2.0, c.b / max(c.r, 1e-9));
+    if (shade > 0.0) {
+        let slate = vec3<f32>(0.92, 0.99, 1.16);
+        c = mix(c, slate * (2.4 * dot(c, lw) / dot(slate, lw)), shade);
+    }
+
     return max(mix(c_in, c, cw), vec3<f32>(0.0));
 }
 

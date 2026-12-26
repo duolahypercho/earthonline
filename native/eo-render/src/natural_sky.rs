@@ -69,6 +69,11 @@
 //! smaller with a soft glow of the lamp's own colour round it, and a lit glass
 //! darkens toward its rim. The camera's glare pass is as before.
 //!
+//! `earth_shadow` (with `--natural-twilight`): after sunset the band over the
+//! horizon away from the sun drew as (41, 76, 145) under a pink of (165, 113,
+//! 139), saturation 0.72 and a third of its light, where an evening photograph
+//! from Twin Peaks reads (187, 193, 206), saturation 0.09 and 0.8 of the pink.
+//!
 //! `twilight_aerosol` (with `--natural-twilight`): the share of the weather's
 //! aerosol kept under a low sun. 0.62 put a veil over the city from Twin Peaks
 //! (a visual range of about 59 km at the clear day's 0.087 / km); the default
@@ -286,10 +291,13 @@ pub fn lamp_level(level: f64) -> f64 {
     if level <= LAMP_CAP_X { level } else { LAMP_CAP_X * (level / LAMP_CAP_X).powf(0.2) }
 }
 
-/// `Sky::lamps`: x `--lamp-optics`, y the aerosol share of `--natural-twilight`.
+/// `Sky::lamps`: x `--lamp-optics`, y the aerosol share of `--natural-twilight`, z the slate
+/// earth's shadow (with it), w the fog on thin far things (with the billows).
 pub fn lamps() -> [f32; 4] {
     let aerosol = crate::lab::toggle_u32("twilight_aerosol", (TWILIGHT_AEROSOL * 100.0) as u32).min(100) as f32 / 100.0;
-    [strength("lamp_optics", lamp_optics_on()).min(1.0), aerosol, 0.0, 0.0]
+    let shadow = strength("earth_shadow", strength("natural_twilight", twilight_on()) > 0.0).min(1.0);
+    let thin = strength("thin_fog", strength("fog_billows", billows_on()) > 0.0).min(1.0);
+    [strength("lamp_optics", lamp_optics_on()).min(1.0), aerosol, shadow, thin]
 }
 
 /// `Sky::more`: x how far the fog's sun shadow is softened (with the billows). The water's
