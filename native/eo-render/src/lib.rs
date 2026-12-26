@@ -4806,7 +4806,8 @@ impl Renderer {
             } else {
                 motion_blur::TAPS_HIGH
             };
-            mb.update(queue, cam, out_size, motion_blur::MotionBlurParams { enabled, taps, ..Default::default() });
+            let shutter_scale = motion_blur::shutter_scale();
+            mb.update(queue, cam, out_size, motion_blur::MotionBlurParams { enabled, taps, shutter_scale, ..Default::default() });
             if let Some(t) = self.agents.get().and_then(|a| a.turning.as_ref()).filter(|_| enabled) {
                 mb.set_wheels(queue, &t.wheels(cam, out_size));
             }

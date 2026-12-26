@@ -19,6 +19,33 @@ use std::sync::Mutex;
 
 /// Default 180-degree shutter scale (`0.5` of frame interval).
 pub const DEFAULT_SHUTTER_SCALE: f32 = 0.5;
+/// `--film-shutter` (off): a clip that keeps only every nth drawn frame opens its shutter for
+/// half of a *kept* frame (180 degrees at the written rate), not half of a drawn one (at 60 Hz
+/// written at 30 that is 1/60 s in place of 1/120 s). Play keeps every frame, so nothing moves.
+pub const SWITCHES: [&str; 2] = ["--film-shutter", "--no-film-shutter"];
+
+pub fn accepts(arg: &str) -> bool {
+    SWITCHES.contains(&arg)
+}
+
+/// Drawn frames per written frame while a clip records; 1 otherwise.
+static DRAWN_PER_WRITTEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// (eo-app bench/clip.rs) Called at a clip's start with its step, and with 1 at its end.
+pub fn set_drawn_per_written(frames: u32) {
+    DRAWN_PER_WRITTEN.store(frames.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The shutter as a share of the drawn frame's interval.
+pub fn shutter_scale() -> f32 {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::facade::last_switch(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1]));
+    scale_for(*ON, DRAWN_PER_WRITTEN.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn scale_for(on: bool, drawn_per_written: u32) -> f32 {
+    DEFAULT_SHUTTER_SCALE * if on { drawn_per_written as f32 } else { 1.0 }
+}
+
 /// Default maximum blur radius in pixels at 1080p.
 pub const DEFAULT_MAX_BLUR_PX: f32 = 20.0;
 /// Tap count for `high` quality tier.
@@ -569,6 +596,15 @@ pub(crate) mod tests {
     /// 1. Static camera + static scene (`VEL_NONE`) produces exact 0-delta output and preserves `.a`.
     /// 2. Moving object (`vel > 0`) blurs cleanly over static pavement behind it, while a static
     ///    foreground pole in front of the moving object stays sharp with zero background bleed.
+    #[test]
+    fn the_film_shutter_spans_half_a_written_frame() {
+        assert!(accepts("--film-shutter") && accepts("--no-film-shutter") && !accepts("--shutter"));
+        assert_eq!(scale_for(false, 2), DEFAULT_SHUTTER_SCALE);
+        assert_eq!(scale_for(true, 1), DEFAULT_SHUTTER_SCALE);
+        // 60 Hz drawn, 30 written: open for one whole drawn frame, 1/60 s
+        assert_eq!(scale_for(true, 2), 1.0);
+    }
+
     #[test]
     fn motion_blur_static_zero_delta_and_foreground_depth_protection() {
         let opts = crate::GpuOptions::default();

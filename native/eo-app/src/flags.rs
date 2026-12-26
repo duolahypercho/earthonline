@@ -324,6 +324,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--steel-plates".into(), "--no-steel-plates".into()));
     registered.insert(("--station-wear".into(), "--no-station-wear".into()));
     registered.insert(("--ground-banks".into(), "--no-ground-banks".into()));
+    registered.insert(("--film-shutter".into(), "--no-film-shutter".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
     registered.insert(("--light-by-cause".into(), "--no-light-by-cause".into()));
     registered.insert(("--bounce-by-ray".into(), "--no-bounce-by-ray".into()));
