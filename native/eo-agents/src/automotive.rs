@@ -404,6 +404,14 @@ impl Binding {
                     m.emissive[..3].copy_from_slice(&amber.map(|c| c / top * amount * intensity));
                     m.flags = (m.flags & !crate::M_TAIL) | crate::vehicles::M_MARKER;
                 }
+                // A light bar's module is dark until its warning flashes (eo-render `ag_lm_warn`
+                // adds that light from car/lamp/warning): no standing light, and unlit its colour
+                // through a dark tint and back (car/finish/privacy's loss, twice).
+                if name.starts_with("VehicleEmergency") {
+                    let through = 1. - catalog.iter().find(|x| x.name == "privacy").map_or(0, |x| x.detail) as f32 / 100.;
+                    m.emissive[..3].fill(0.);
+                    m.base[..3].copy_from_slice(&color.map(|c| c * through * through));
+                }
             }
             Decal => {
                 // The sign distinguishes body vinyl from fixed artwork. Preserve
@@ -476,6 +484,17 @@ mod tests {
         // J578 amber: green well over blue and a fair share of red, where the tail's red has next to none
         let [r, g, b, _] = marker.emissive;
         assert!(g > 0.2 * r && g < 0.6 * r && b < 0.1 * r, "amber {r} {g} {b}");
+    }
+
+    #[test]
+    fn automotive_marker_finish_light_bar_modules_are_dark_unlit() {
+        let set = Bindings::default();
+        for (role, top) in [("VehicleEmergencyRed", 0), ("VehicleEmergencyBlue", 2)] {
+            let mut m = AgentMaterial { base: [0.8, 0.8, 0.8, 1.], emissive: [0.4, 0.4, 0.4, 0.], ..Default::default() };
+            set.bind(role, &mut m);
+            assert_eq!(m.emissive[..3], [0.; 3], "{role}");
+            assert!(m.base[top] > 0.02 && m.base[top] < 0.15, "{role} {:?}", m.base);
+        }
     }
 
     #[test]
