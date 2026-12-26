@@ -97,7 +97,7 @@ pub fn cache_tag() -> String {
             if period_primer() { "-period-primer" } else { "" },
             if chroma_cap() { format!("-chroma{WALL_CHROMA_MAX}") } else { String::new() },
             if palette_v2() { "-palette-v2" } else { "" },
-            if house_paints() { "-house-paints-v2" } else { "" },
+            if house_paints() { "-house-paints-v3" } else { "" },
             crate::presidio::cache_tag()
         )
     } else {
@@ -346,7 +346,7 @@ const POSTCARD_PAINTS: [[u8; 3]; 7] = [
     [224, 190, 112], // 716 butter yellow
     [212, 218, 238], // 714 lavender white
     [104, 148, 196], // 712 blue
-    [134, 98, 74],   // 710 brown tan
+    [142, 124, 106], // 710 brown tan (calmed: the photographs' house is a khaki, not a red)
 ];
 
 fn draw(list: &[([u8; 3], f32)], roll: f32) -> [u8; 3] {

@@ -4696,7 +4696,13 @@ fn lm_shop_shelves(x: f32, y: f32, top: f32, salt: f32, fp: f32) -> vec3<f32> {
     // the shelf lip at the foot of the row, the stock above it, the gap over the stock in the
     // shelf above's shade (a quarter of the lip's light: INFERRED, the shelf above cuts the
     // luminous ceiling's view from it)
-    var c = select(stock * (0.85 + 0.3 * fract(fx)), LM_SHOP_SHELF * 0.25, fy > fill);
+    var goods = stock * (0.85 + 0.3 * fract(fx));
+    if (SI_ON) {
+        // (`--shop-interiors`) goods in packets and boxes are muted and uneven, not a chart of swatches
+        let grey = vec3<f32>(dot(goods, vec3<f32>(0.2126, 0.7152, 0.0722)));
+        goods = mix(goods, grey * vec3<f32>(1.08, 0.98, 0.84), 0.6) * (0.45 + 0.75 * wl_h(u32(i32(floor(fx)) + 4096), i32(floor(fx * 0.37 + fy * 11.0)), 405u));
+    }
+    var c = select(goods, LM_SHOP_SHELF * 0.25, fy > fill);
     c = select(c, LM_SHOP_SHELF, fy < 0.09);
     // past a facing a pixel: the row's mean (lip 0.09, stock to a mean fill of 0.725, the gap)
     let mean = LM_SHOP_SHELF * 0.09 + LM_SHOP_STOCK_MEAN * (0.725 - 0.09) + LM_SHOP_SHELF * 0.25 * 0.275;
