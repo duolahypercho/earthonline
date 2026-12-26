@@ -634,7 +634,7 @@ impl Region {
         match cmd {
             SimCommand::Greet { walker_id, player_pos } => {
                 if let Some(life) = &mut self.life {
-                    if life.enable_behavior {
+                    if life.enable_behavior || life.enable_cafe_life {
                         life.player_wave_at(walker_id, player_pos, time);
                     } else {
                         let id = life.citizens.iter().find(|c| c.walker_id == walker_id).map_or(walker_id, |c| c.id);
@@ -1750,6 +1750,9 @@ impl Region {
     /// Tiles streamed in or out: re-decide claims and exits, and retire walkers
     /// whose pavement (or the pavement their leg leads to) has left.
     pub fn network_changed(&mut self, net: &Network) {
+        if let Some(life) = &mut self.life {
+            life.network_changed(net);
+        }
         // Retire trips whose route left the loaded world before a lane slot can be reused.
         for i in (0..self.fleet.len()).rev() {
             let c = &self.fleet.cars[i];
@@ -1992,10 +1995,12 @@ impl Region {
                                 new_keys.push(w.key);
                             }
                         }
+                        let pos = [self.crowd.x[wi], self.crowd.z[wi]];
+                        let level = net.walk_map.as_ref().map_or(0., |m| m.social_height(pos));
                         ambient_inputs.push(SocialActorInput {
                             citizen_id: w.key,
-                            pos: [self.crowd.x[wi], self.crowd.z[wi]],
-                            y: f64::from(deck_h) + net.walk_map.as_ref().and_then(|m|m.elevation.as_ref()).map_or(0.,|f|f([self.crowd.x[wi],self.crowd.z[wi]])),
+                            pos,
+                            y: f64::from(deck_h) + level,
                             yaw,
                             busy_in_vehicle: w.leg.is_some() || is_party_follower || deck_h > 1.5,
                             personality: Personality::for_citizen(w.key, self.cfg.seed_int),
@@ -2236,6 +2241,7 @@ impl Region {
                     NpcActivityHint::Idle
                 };
                 out.npc_rich.push(NpcRichState {
+                    interaction: None,
                     walker_id: w.key,
                     citizen_id: w.key,
                     avatar_override: AVATAR_DEFAULT,

@@ -198,6 +198,257 @@ impl Ord for NavOpen {
     }
 }
 
+// A walking body needs a narrower footprint than its interpersonal spacing.
+// The authored floor paths reserve 20 cm around fixed furniture.
+const CAFE_RADIUS: f64 = 0.22;
+// The same separation used when reserving a waiting spot or chair.
+pub(crate) const SERVICE_CLEARANCE: f64 = 0.75;
+type Solid = (f64, f64, f64, f64, f64);
+
+// A person can turn to face a table and step sideways into a bench.
+// The capsule's depth is the torso half-depth, its width is the walking
+// diameter. Only the transfer uses it. The room graph uses the full disc.
+const TORSO_DEPTH: f64 = 0.10;
+const CHAIR_REACH: f64 = 0.50;
+const APPROACH_M: f64 = 0.70;
+const CLEARANCE_M: f64 = 0.001;
+
+#[derive(Clone, Copy, Debug)]
+struct BenchTransfer {
+    seat: [f64; 3],
+    entry: [f64; 3],
+    mark: [f64; 3],
+    heading: f64,
+}
+
+fn xz(p: [f64; 3]) -> P2 {
+    [p[0], p[2]]
+}
+
+impl BenchTransfer {
+    fn segment(&self, from: P2, to: P2) -> bool {
+        // Only the explicit seat route can use the narrower footprint.
+        // Returning from an interrupted transfer follows the same line.
+        let on = |a: P2, b: P2| {
+            geom::dist_to_polyline(&[a, b], from[0], from[1]) < 1e-6
+                && geom::dist_to_polyline(&[a, b], to[0], to[1]) < 1e-6
+        };
+        let mark = xz(self.mark);
+        on(xz(self.entry), mark) || (from != to && on(mark, xz(self.seat)))
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct CafeFloor {
+    solids: Vec<Solid>,
+    tables: Vec<(P2, f64)>,
+    transfers: Vec<BenchTransfer>,
+}
+
+fn cafe_floor(layout: &VenueLayout) -> CafeFloor {
+    let Some(record) = &layout.cafe else { return CafeFloor::default() };
+    let [nx, nz] = layout.door_normal;
+    // Recover the handedness from a corresponding local and world station.
+    // A door normal alone cannot distinguish a room from its reflection.
+    let mirrored = layout.slots.iter().find_map(|s| {
+        let x = match s.kind {
+            SmartSlotKind::CheckoutRegisterShopper => record.till[0],
+            SmartSlotKind::CafePickup if s.group == 0 => record.pickup[0],
+            SmartSlotKind::CafeCounter => {
+                let work = crate::cafe::Work::ALL.get(s.group as usize)?;
+                record.work.get(work.name())?[0]
+            }
+            _ => return None,
+        };
+        let offset = x - record.door[0];
+        let side = (s.pos[0] - layout.door_center[0]) * nz - (s.pos[2] - layout.door_center[2]) * nx;
+        (offset.abs() > 1e-6).then_some(side * offset < 0.)
+    }).unwrap_or(false);
+    let mut frame = crate::cafe::Placing { origin: [0.; 3], into: [-nx, -nz], mirrored };
+    let door = frame.point(record.door[0], record.door[1]);
+    frame.origin = std::array::from_fn(|i| layout.door_center[i] - door[i]);
+    let yaw = frame.heading(0.);
+    let solids = record.solid.iter().map(|&[left, right, front, back, _]| {
+        let p = frame.point((left + right) * 0.5, (front + back) * 0.5);
+        (p[0], p[2], yaw, back - front, right - left)
+    }).collect();
+    let tables = record.tables.iter().map(|&[x, z, r, _]| (xz(frame.point(x, z)), r)).collect();
+    let mut floor = CafeFloor { solids, tables, transfers: Vec::new() };
+    floor.transfers = layout.slots.iter()
+        .filter(|s| s.kind == SmartSlotKind::CafeSeat)
+        .filter_map(|s| floor.transfer(s))
+        .collect();
+    floor
+}
+
+// A swept sideways capsule is the convex hull of its two shoulder axes
+// expanded by the torso depth. The table centre must be outside that hull
+// and farther than the combined radii from every edge.
+fn clears_table(from: P2, to: P2, axis: P2, center: P2, radius: f64) -> bool {
+    let half = CAFE_RADIUS - TORSO_DEPTH;
+    let shoulder = |p: P2, side: f64| [p[0] + side * half * axis[0], p[1] + side * half * axis[1]];
+    let a = shoulder(from, -1.);
+    let hull = [a, shoulder(from, 1.), shoulder(to, 1.), shoulder(to, -1.), a];
+    let side = |edge: &[P2]| {
+        (edge[1][0] - edge[0][0]) * (center[1] - edge[0][1])
+            - (edge[1][1] - edge[0][1]) * (center[0] - edge[0][0])
+    };
+    let inside = hull.windows(2).all(|e| side(e) > 0.) || hull.windows(2).all(|e| side(e) < 0.);
+    !inside && geom::dist_to_polyline(&hull, center[0], center[1]) > radius + TORSO_DEPTH
+}
+
+impl CafeFloor {
+    /// A queue cast too close to the counter leaves a paying guest no route
+    /// past the person behind them. Translate the line toward its entrance,
+    /// preserving the authored spacing, only if the whole move fits.
+    fn fit_queue(&self, layout: &mut VenueLayout) {
+        let Some(record) = layout.cafe.as_ref() else { return };
+        let [a, b] = [record.till, record.pickup];
+        let span = geom::hypot(b[0] - a[0], b[1] - a[1]);
+        if span <= 1e-6 {
+            return;
+        }
+        let Some(&head) = record.queue.first() else { return };
+        let gap = geom::dist_to_polyline(&[a, b], head[0], head[1]);
+        // Shift parallel to the entrance normal, keeping the line's
+        // lateral position in the room. A rail parallel to the entrance
+        // normal cannot be cleared by that motion.
+        let projection = ((b[0] - a[0]) / span).abs();
+        if gap >= SERVICE_CLEARANCE || projection <= 1e-6 {
+            return;
+        }
+        let shift = (SERVICE_CLEARANCE + CLEARANCE_M - gap) / projection;
+        let [nx, nz] = layout.door_normal;
+        let moved = |p: [f64; 3]| [p[0] + shift * nx, p[1], p[2] + shift * nz];
+        let line: Vec<_> = layout.slots.iter()
+            .filter(|s| s.kind == SmartSlotKind::CheckoutQueueSlot)
+            .map(|s| s.pos)
+            .collect();
+        let Some(&tail) = line.last() else { return };
+        if line.len() != record.queue.len()
+            || record.queue.iter().any(|p| p[1] - shift < record.door[1] + CAFE_RADIUS
+                || geom::dist_to_polyline(&[a, b], p[0], p[1] - shift) < SERVICE_CLEARANCE)
+            || !self.clear(xz(layout.entrance_inside), xz(moved(tail)))
+            || geom::hypot(moved(tail)[0] - layout.entrance_inside[0],
+                moved(tail)[2] - layout.entrance_inside[2]) < SERVICE_CLEARANCE
+        {
+            return;
+        }
+        for (index, &pos) in line.iter().enumerate() {
+            let at = xz(moved(pos));
+            if !self.clear(at, at)
+                || index > 0 && !self.clear(xz(moved(line[index - 1])), at)
+                || layout.slots.iter().any(|s| {
+                    matches!(s.kind, SmartSlotKind::CafeSeat | SmartSlotKind::CafePickup)
+                        && geom::hypot(s.pos[0] - pos[0], s.pos[2] - pos[2]) >= SERVICE_CLEARANCE
+                        && geom::hypot(s.pos[0] - at[0], s.pos[2] - at[1]) < SERVICE_CLEARANCE
+                })
+            {
+                return;
+            }
+        }
+        let Some(mut ahead) = layout.slots.iter()
+            .find(|s| s.kind == SmartSlotKind::CheckoutRegisterShopper).map(|s| s.pos)
+        else { return };
+        for slot in &mut layout.slots {
+            if slot.kind == SmartSlotKind::CheckoutQueueSlot {
+                slot.pos = moved(slot.pos);
+                slot.heading = (ahead[0] - slot.pos[0]).atan2(ahead[2] - slot.pos[2]);
+                ahead = slot.pos;
+            }
+        }
+        for node in &mut layout.nav_nodes {
+            if line.contains(&node.pos) {
+                node.pos = moved(node.pos);
+            }
+        }
+        // Keep the fitted local record consistent with the installed marks.
+        let record = std::sync::Arc::make_mut(layout.cafe.as_mut().unwrap());
+        for path in &mut record.paths {
+            for point in path {
+                if record.queue.contains(point) {
+                    point[1] -= shift;
+                }
+            }
+        }
+        for point in &mut record.queue {
+            point[1] -= shift;
+        }
+    }
+
+    fn clear(&self, from: P2, to: P2) -> bool {
+        self.tables.iter().all(|&([x, z], r)| {
+            geom::dist_to_polyline(&[from, to], x, z) > r + CAFE_RADIUS
+        }) && self.solids.iter().all(|&body| {
+            let start = geom::obb_signed_clearance(from[0], from[1], body);
+            // A seated actor may start inside its bench. Only allow a step that
+            // immediately heads out of the solid, never through its far side.
+            let allow_escape = start <= CAFE_RADIUS && {
+                let delta = [to[0] - from[0], to[1] - from[1]];
+                let probe = (0.001 / delta[0].hypot(delta[1]).max(0.001)).min(1.);
+                let p = [from[0] + probe * delta[0], from[1] + probe * delta[1]];
+                geom::obb_signed_clearance(p[0], p[1], body) > start
+            };
+            geom::disc_sweep_hit(from, to, CAFE_RADIUS, body, allow_escape).is_none()
+        })
+    }
+
+    fn front_edge(&self, seat: P2, forward: P2, radius: f64) -> Option<P2> {
+        let outer = [seat[0] + forward[0] * APPROACH_M, seat[1] + forward[1] * APPROACH_M];
+        let hit = self.solids.iter()
+            .filter_map(|&b| geom::disc_sweep_hit(outer, seat, radius, b, false))
+            .min_by(f64::total_cmp)?;
+        let d = APPROACH_M * (1. - hit) + CLEARANCE_M;
+        Some([seat[0] + d * forward[0], seat[1] + d * forward[1]])
+    }
+
+    fn transfer(&self, seat: &SlotSpec) -> Option<BenchTransfer> {
+        let p = xz(seat.pos);
+        let (dx, dz) = seat.heading.sin_cos();
+        let bench = self.solids.iter().find(|&&b| geom::obb_signed_clearance(p[0], p[1], b) <= 0.)?;
+        let front = self.front_edge(p, [dx, dz], CAFE_RADIUS)?;
+        if self.clear(front, front) {
+            return None;
+        }
+        let edge = self.front_edge(p, [dx, dz], TORSO_DEPTH)?;
+        let depth = geom::hypot(edge[0] - p[0], edge[1] - p[1]);
+        let lateral = ((CHAIR_REACH - CLEARANCE_M).powi(2) - depth.powi(2)).sqrt();
+        if !lateral.is_finite() {
+            return None;
+        }
+        for side in [-1., 1.] {
+            let axis = [side * dz, -side * dx];
+            let offset = |distance: f64| [edge[0] + axis[0] * distance, edge[1] + axis[1] * distance];
+            let entry = offset(APPROACH_M);
+            let mark = offset(lateral);
+            if !self.clear(entry, entry) {
+                continue;
+            }
+            // The only allowed contact is with the designated bench as the
+            // resident takes the last step onto the seat.
+            let shoulder = CAFE_RADIUS - TORSO_DEPTH;
+            let outer = offset(APPROACH_M + shoulder);
+            let inner = offset(lateral - shoulder);
+            if self.solids.iter().any(|&b| {
+                geom::disc_sweep_hit(outer, inner, TORSO_DEPTH, b, false).is_some()
+                    || (b != *bench && geom::disc_sweep_hit(mark, p, CAFE_RADIUS, b, false).is_some())
+            }) || self.tables.iter().any(|&(center, radius)| {
+                !clears_table(entry, mark, axis, center, radius)
+                    || !clears_table(mark, p, axis, center, radius)
+            }) {
+                continue;
+            }
+            return Some(BenchTransfer {
+                seat: seat.pos,
+                entry: [entry[0], seat.pos[1], entry[1]],
+                mark: [mark[0], seat.pos[1], mark[1]],
+                heading: seat.heading,
+            });
+        }
+        None
+    }
+}
+
 /// A live walkable interior venue with navmesh, Smart Objects, checkout queues, and sliding doors.
 #[derive(Clone, Debug)]
 pub struct Venue {
@@ -214,6 +465,7 @@ pub struct Venue {
     pub slots: Vec<SmartObjectSlot>,
     pub nav_nodes: Vec<InteriorNavNode>,
     nav_adj: Vec<Vec<(usize, f64)>>,
+    cafe_floor: CafeFloor,
     pub checkout_lanes: Vec<CheckoutLane>,
     /// A cafe's orders and its barista, for a layout with places to work (`cafe.rs`).
     pub counter: Option<crate::cafe::Counter>,
@@ -224,8 +476,10 @@ pub struct Venue {
 }
 
 impl Venue {
-    pub fn from_layout(id: VenueId, layout: VenueLayout) -> Self {
+    pub fn from_layout(id: VenueId, mut layout: VenueLayout) -> Self {
         let floor_y = layout.floor_y;
+        let cafe_floor = cafe_floor(&layout);
+        cafe_floor.fit_queue(&mut layout);
         let slots: Vec<SmartObjectSlot> = layout
             .slots
             .into_iter()
@@ -247,6 +501,10 @@ impl Venue {
             if a < layout.nav_nodes.len() && b < layout.nav_nodes.len() && a != b {
                 let pa = layout.nav_nodes[a].pos;
                 let pb = layout.nav_nodes[b].pos;
+                if !cafe_floor.clear(xz(pa), xz(pb)) || !cafe_floor.clear(xz(pb), xz(pa))
+                {
+                    continue;
+                }
                 let d = geom::hypot(pb[0] - pa[0], pb[2] - pa[2]).hypot(pb[1] - pa[1]);
                 nav_adj[a].push((b, d));
                 nav_adj[b].push((a, d));
@@ -311,16 +569,60 @@ impl Venue {
             slots,
             nav_nodes: layout.nav_nodes,
             nav_adj,
+            cafe_floor,
             checkout_lanes,
             door_open: 0.0,
             door_was_open: false,
         }
     }
 
-    /// Nearest interior navmesh node to world `(x, z)`.
+    pub(crate) fn walk_clear(&self, from: P2, to: P2) -> bool {
+        self.cafe_floor.clear(from, to) || self.bench_heading(from, to).is_some()
+    }
+
+    /// Keep a stationary item clear of the floor solids and the full
+    /// width of the walkable routes, including between navigation marks.
+    pub(crate) fn storage_clear(&self, pos: P2, radius: f64) -> bool {
+        let clearance = CAFE_RADIUS + radius;
+        self.cafe_floor.clear(pos, pos)
+            && self.nav_nodes.iter().all(|n| {
+                let [x, z] = xz(n.pos);
+                (x - pos[0]).hypot(z - pos[1]) >= clearance
+            })
+            && self.nav_adj.iter().enumerate().all(|(i, links)| {
+                links.iter().filter(|&&(j, _)| j > i).all(|&(j, _)| {
+                    let edge = [xz(self.nav_nodes[i].pos), xz(self.nav_nodes[j].pos)];
+                    geom::dist_to_polyline(&edge, pos[0], pos[1]) >= clearance
+                })
+            })
+    }
+
+    pub(crate) fn bench_heading(&self, from: P2, to: P2) -> Option<f64> {
+        self.cafe_floor.transfers.iter().find(|t| t.segment(from, to)).map(|t| t.heading)
+    }
+
+    /// A built-in bench contains the seat itself. The walking part ends at
+    /// its accessible edge. The seat transition takes the last step.
+    fn approach(&self, target: [f64; 3]) -> [f64; 3] {
+        let point = [target[0], target[2]];
+        if self.walk_clear(point, point) {
+            return target;
+        }
+        let Some(seat) = self.slots.iter().find(|s| s.kind == SmartSlotKind::CafeSeat && s.pos == target)
+        else { return target };
+        let (dx, dz) = seat.heading.sin_cos();
+        let Some(edge) = self.cafe_floor.front_edge(point, [dx, dz], CAFE_RADIUS)
+        else { return target };
+        [edge[0], target[1], edge[1]]
+    }
+
+    /// Nearest visible interior navmesh node to world `(x, z)`.
     pub fn nearest_nav_node(&self, pos: P2) -> Option<usize> {
         let mut best: Option<(f64, usize)> = None;
         for (i, n) in self.nav_nodes.iter().enumerate() {
+            if !self.cafe_floor.clear(pos, xz(n.pos)) {
+                continue;
+            }
             let d2 = (n.pos[0] - pos[0]).powi(2) + (n.pos[2] - pos[1]).powi(2);
             if best.is_none_or(|(bd, bi)| d2 < bd - 1e-9 || ((d2 - bd).abs() <= 1e-9 && i < bi)) {
                 best = Some((d2, i));
@@ -329,14 +631,91 @@ impl Venue {
         best.map(|(_, i)| i)
     }
 
+    /// A departure from the till follows the open strip along the counter.
+    /// The shortest graph path otherwise retraces the incoming queue.
+    fn counter_passage(&self, from: [f64; 3], to: [f64; 3]) -> Option<Vec<[f64; 3]>> {
+        self.cafe.as_ref()?;
+        let finish = self.slots.iter().find(|s| s.kind == SmartSlotKind::CafePickup && s.pos == to)?;
+        let till = self.slots.iter().find(|s| s.kind == SmartSlotKind::CheckoutRegisterShopper)?.pos;
+        let pickup = self.slots.iter().find(|s| s.kind == SmartSlotKind::CafePickup && s.group == 0)?.pos;
+        let at = |p: [f64; 3]| geom::hypot(p[0] - from[0], p[2] - from[2]) <= CAFE_RADIUS;
+        let leaving_till = at(till);
+        if !leaving_till && !(finish.group == 0 && self.slots.iter().any(|s| {
+            s.kind == SmartSlotKind::CafePickup && s.group != 0 && at(s.pos)
+        })) {
+            return None;
+        }
+        let clear = |a: [f64; 3], b: [f64; 3]| {
+            self.cafe_floor.clear(xz(a), xz(b)) && self.slots.iter().all(|s| {
+                s.kind != SmartSlotKind::CheckoutQueueSlot
+                    || geom::dist_to_polyline(&[xz(a), xz(b)], s.pos[0], s.pos[2]) >= SERVICE_CLEARANCE
+            })
+        };
+        if clear(from, to) {
+            return Some(vec![to]);
+        }
+        if !leaving_till {
+            return None;
+        }
+        let dx = pickup[0] - till[0];
+        let dz = pickup[2] - till[2];
+        let length_sq = dx * dx + dz * dz;
+        if length_sq <= 1e-9 {
+            return None;
+        }
+        let t = (((to[0] - till[0]) * dx + (to[2] - till[2]) * dz) / length_sq).clamp(0., 1.);
+        let turn = [till[0] + t * dx, till[1], till[2] + t * dz];
+        if !clear(turn, to) {
+            return None;
+        }
+        if clear(from, turn) {
+            return Some(vec![turn, to]);
+        }
+        // A customer may have stopped just short of the till. Step into
+        // their own space before turning across the head of the queue.
+        (self.cafe_floor.clear(xz(from), xz(till)) && clear(till, turn))
+            .then(|| vec![till, turn, to])
+    }
+
     /// Deterministic A* path inside the venue navmesh from `from` to `to` (both world `[x, y, z]`).
-    /// Always ends at `to`.
+    /// Ends at the accessible approach, or returns no route when blocked.
     pub fn find_path(&self, from: [f64; 3], to: [f64; 3]) -> Vec<[f64; 3]> {
+        if let Some(path) = self.counter_passage(from, to) {
+            return path;
+        }
+        let transfers = &self.cafe_floor.transfers;
+        let exit = transfers.iter().find(|t| t.segment(xz(from), xz(t.mark)));
+        let entry = transfers.iter().find(|t| t.seat == to);
+        let start = exit.map_or(from, |t| t.entry);
+        let goal = entry.map_or_else(|| self.approach(to), |t| t.entry);
+        let mut path = self.walk_path(start, goal);
+        if path.is_empty() {
+            return path;
+        }
+        if let Some(t) = exit {
+            path.insert(0, t.entry);
+            if xz(from) != xz(t.mark) && (xz(from) == xz(t.seat) || t.segment(xz(from), xz(t.seat))) {
+                path.insert(0, t.mark);
+            }
+        }
+        if let Some(t) = entry {
+            path.push(t.mark);
+        }
+        path
+    }
+
+    fn walk_path(&self, from: [f64; 3], to: [f64; 3]) -> Vec<[f64; 3]> {
+        if !self.cafe_floor.clear(xz(to), xz(to)) {
+            return Vec::new();
+        }
+        let direct = || {
+            if self.cafe_floor.clear(xz(from), xz(to)) { vec![to] } else { Vec::new() }
+        };
         let (Some(start), Some(goal)) = (
             self.nearest_nav_node([from[0], from[2]]),
             self.nearest_nav_node([to[0], to[2]]),
         ) else {
-            return vec![to];
+            return direct();
         };
         if start == goal {
             return vec![self.nav_nodes[start].pos, to];
@@ -372,7 +751,7 @@ impl Venue {
         }
 
         if !reached {
-            return vec![to];
+            return direct();
         }
         let mut nodes = Vec::new();
         let mut cur = goal;
@@ -647,13 +1026,20 @@ impl VenueRegistry {
         Self::default()
     }
 
+    // Street records can supply a bare key while placed layouts retain
+    // their qualified asset ID. Normalize the index in both directions and
+    // keep the original ID on the venue for live doors and furnishings.
+    fn building_key(id: &str) -> &str {
+        id.trim_start_matches("sf-building-")
+    }
+
     pub fn register(&mut self, layout: VenueLayout) -> VenueId {
-        if let Some(&existing) = self.by_building.get(&layout.building_id) {
+        if let Some(existing) = self.by_building(&layout.building_id) {
             self.venues[existing as usize] = Venue::from_layout(existing, layout);
             return existing;
         }
         let id = self.venues.len() as VenueId;
-        self.by_building.insert(layout.building_id.clone(), id);
+        self.by_building.insert(Self::building_key(&layout.building_id).to_owned(), id);
         self.venues.push(Venue::from_layout(id, layout));
         id
     }
@@ -689,11 +1075,7 @@ impl VenueRegistry {
     }
 
     pub fn by_building(&self, building_id: &str) -> Option<VenueId> {
-        let clean = building_id.trim_start_matches("sf-building-");
-        self.by_building
-            .get(building_id)
-            .or_else(|| self.by_building.get(clean))
-            .copied()
+        self.by_building.get(Self::building_key(building_id)).copied()
     }
 
     pub fn find_by_kind(&self, kind: VenueKind) -> Option<VenueId> {
@@ -972,4 +1354,267 @@ pub fn house_layout(building_id: &str, name: &str, door_pos: P2, door_normal: P2
 pub fn beaver_house_layout(door_pos: P2, door_normal: P2, floor_y: f64) -> VenueLayout {
     let _ = groundscale::scale();
     house_layout(BEAVER_HOUSE_BUILDING_ID, "21 Beaver Street", door_pos, door_normal, floor_y)
+}
+
+#[cfg(test)]
+mod venue_routes {
+    use super::*;
+    use crate::cafe::Placing;
+
+    #[test]
+    fn cafe_routes_sweep_rotated_solids_and_reach_authored_stations() {
+        let record = crate::cafe::tests::record();
+        for mirrored in [false, true] {
+            for into in [[0., -1.], [0.6, 0.8], [-0.8, 0.6]] {
+                let at = Placing { origin: [73., 4., -112.], into, mirrored };
+                let v = Venue::from_layout(7, record.layout("room", "venue", &at));
+                let xz = |p: [f64; 3]| [p[0], p[2]];
+                let till = at.point(record.till[0], record.till[1]);
+                let corner = at.point(2.05, 4.2);
+                let around = at.point(2.2, 4.9);
+                assert!(!v.walk_clear(xz(till), xz(around)));
+                assert!(v.walk_clear(xz(till), xz(corner)));
+                assert!(v.walk_clear(xz(corner), xz(around)));
+                let mut stations = vec![v.entrance_outside, v.entrance_inside];
+                stations.extend(v.slots.iter().map(|s| s.pos));
+                for &from in &stations {
+                    for &to in &stations {
+                        if from == to { continue; }
+                        let route = v.find_path(from, to);
+                        let mut last = from;
+                        for &point in &route {
+                            assert!(v.walk_clear(xz(last), xz(point)), "{last:?} -> {point:?}");
+                            assert!(v.walk_clear(xz(point), xz(point)));
+                            last = point;
+                        }
+                        assert!(!route.is_empty(), "{from:?} -> {to:?}");
+                        if v.walk_clear(xz(to), xz(to)) {
+                            assert_eq!(last, to);
+                        } else {
+                            assert!(v.slots.iter().any(|s| s.kind == SmartSlotKind::CafeSeat && s.pos == to));
+                            assert!((last[0] - to[0]).hypot(last[2] - to[2]) < 0.50);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn checkout_bypass_preserves_the_full_line_and_the_available_chairs() {
+        let record = crate::cafe::tests::record();
+        for mirrored in [false, true] {
+            for into in [[0., -1.], [0.6, 0.8], [-0.8, 0.6]] {
+                let at = Placing { origin: [15., 3., 50.], into, mirrored };
+                let v = Venue::from_layout(0, record.layout("room", "venue", &at));
+                let line = v.slots.iter().filter(|s| s.kind == SmartSlotKind::CheckoutQueueSlot)
+                    .map(|s| xz(s.pos)).collect::<Vec<_>>();
+                let till = at.point(record.till[0], record.till[1]);
+                let pickup = at.point(record.pickup[0], record.pickup[1]);
+                assert_eq!(line.len(), record.queue.len());
+                for (i, p) in line.iter().enumerate() {
+                    assert!(geom::dist_to_polyline(&[xz(till), xz(pickup)], p[0], p[1]) >= 0.75);
+                    assert!(v.walk_clear(*p, *p));
+                    if i > 0 {
+                        let old = record.queue[i - 1];
+                        let next = record.queue[i];
+                        let distance = geom::hypot(next[0] - old[0], next[1] - old[1]);
+                        assert!((geom::hypot(p[0] - line[i - 1][0], p[1] - line[i - 1][1]) - distance).abs() < 1e-6);
+                        assert!(v.walk_clear(line[i - 1], *p));
+                    }
+                    let placed = v.cafe.as_ref().unwrap().queue[i];
+                    let expected = at.point(placed[0], placed[1]);
+                    assert!(geom::hypot(p[0] - expected[0], p[1] - expected[2]) < 1e-6);
+                }
+                let chairs = v.slots.iter().filter(|s| s.kind == SmartSlotKind::CafeSeat)
+                    .filter(|s| crate::cafe_life::clear_of_service(&v, s)).count();
+                assert_eq!(chairs, 8);
+                let waiting = v.slots.iter().filter(|s| s.kind == SmartSlotKind::CafePickup
+                    && s.group == 1 && geom::hypot(s.pos[0] - pickup[0], s.pos[2] - pickup[2]) >= 0.75)
+                    .map(|s| s.pos).collect::<Vec<_>>();
+                assert_eq!(waiting.len(), 2);
+                for target in waiting.into_iter().chain([pickup]) {
+                    let path = v.find_path(till, target);
+                    assert_eq!(path.last(), Some(&target));
+                    let mut from = till;
+                    for to in path {
+                        assert!(v.walk_clear(xz(from), xz(to)));
+                        for &[x, z] in &line {
+                            assert!(geom::dist_to_polyline(&[xz(from), xz(to)], x, z) >= 0.75);
+                        }
+                        from = to;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_clear_or_constrained_queue_keeps_its_original_marks() {
+        let at = Placing { origin: [0.; 3], into: [0., 1.], mirrored: false };
+        for already_clear in [false, true] {
+            let mut record = crate::cafe::tests::record();
+            if already_clear {
+                for p in &mut record.queue {
+                    p[1] -= 0.30;
+                }
+            } else {
+                // There is no remaining room in front of the tail.
+                record.queue.last_mut().unwrap()[1] = 1.3;
+            }
+            let v = Venue::from_layout(0, record.layout("room", "venue", &at));
+            assert_eq!(v.cafe.as_ref().unwrap().queue, record.queue);
+        }
+    }
+
+    #[test]
+    fn cafe_tables_and_bench_transfers_preserve_all_station_routes() {
+        let record = crate::cafe::tests::record();
+        for mirrored in [false, true] {
+            for into in [[0., -1.], [0.6, 0.8], [-0.8, 0.6]] {
+                let at = Placing { origin: [73., 4., -112.], into, mirrored };
+                for furnished in [false, true] {
+                    let mut layout = record.clone();
+                    if !furnished {
+                        layout.tables.clear();
+                    }
+                    let v = Venue::from_layout(7, layout.layout("room", "venue", &at));
+                    let mut stations = vec![v.entrance_outside, v.entrance_inside];
+                    for s in &v.slots {
+                        if !stations.contains(&s.pos) {
+                            stations.push(s.pos);
+                        }
+                    }
+                    assert_eq!(stations.len(), 28);
+                    let [x, z, radius, _] = record.tables[0];
+                    let a = xz(at.point(x, z - 0.8));
+                    let b = xz(at.point(x, z + 0.8));
+                    assert_eq!(v.walk_clear(a, b), !furnished);
+                    let offset = radius + CAFE_RADIUS - 0.01;
+                    let near = [xz(at.point(x + offset, z - 0.8)), xz(at.point(x + offset, z + 0.8))];
+                    assert_eq!(v.walk_clear(near[0], near[1]), !furnished);
+                    assert_eq!(v.cafe_floor.transfers.len(), if furnished { 2 } else { 0 });
+                    for &from in &stations {
+                        for &to in &stations {
+                            if from == to { continue; }
+                            let path = v.find_path(from, to);
+                            assert!(!path.is_empty(), "{from:?} -> {to:?}");
+                            let mut last = from;
+                            for &point in &path {
+                                let (a, b) = (xz(last), xz(point));
+                                assert!(v.walk_clear(a, b));
+                                if let Some(yaw) = v.bench_heading(a, b) {
+                                    let (sin, cos) = yaw.sin_cos();
+                                    // Independently sample the moving shoulder axis
+                                    // against the original authored table centres.
+                                    for i in 0..=16 {
+                                        let t = i as f64 / 16.;
+                                        let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+                                        let span = CAFE_RADIUS - TORSO_DEPTH;
+                                        let axis = [[p[0] - cos * span, p[1] + sin * span],
+                                            [p[0] + cos * span, p[1] - sin * span]];
+                                        for &[x, z, r, _] in &layout.tables {
+                                            let center = xz(at.point(x, z));
+                                            assert!(geom::dist_to_polyline(&axis, center[0], center[1]) > r + TORSO_DEPTH);
+                                        }
+                                    }
+                                } else {
+                                    for &[x, z, r, _] in &layout.tables {
+                                        let center = xz(at.point(x, z));
+                                        assert!(geom::dist_to_polyline(&[a, b], center[0], center[1]) > r + CAFE_RADIUS);
+                                    }
+                                }
+                                last = point;
+                            }
+                        }
+                    }
+                    for t in &v.cafe_floor.transfers {
+                        let incoming = v.find_path(v.entrance_inside, t.seat);
+                        assert!(incoming.ends_with(&[t.entry, t.mark]));
+                        assert!(v.find_path(t.seat, v.entrance_outside).starts_with(&[t.mark, t.entry]));
+                        assert!(v.find_path(t.mark, v.entrance_outside).starts_with(&[t.entry]));
+                        assert!(v.cafe_floor.clear(xz(t.entry), xz(t.entry)));
+                        assert!(!v.cafe_floor.clear(xz(t.mark), xz(t.mark)));
+                        assert!(!v.walk_clear(xz(v.entrance_inside), xz(t.mark)));
+                        assert!(v.walk_clear(xz(t.mark), xz(t.seat)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bench_guest_steps_sideways_sits_and_retraces_the_same_access() {
+        use crate::life::{CitizenLeg, VenueStage};
+        use crate::vehicles::Fleet;
+
+        let (net, mut life, vid, _) = crate::cafe::tests::town_seed(9., 5);
+        life.enable_cafe_life = true;
+        life.citizens.truncate(1);
+        let c = &mut life.citizens[0];
+        let id = c.id;
+        let home = c.home_place;
+        let v = life.venues.get_mut(vid).unwrap();
+        let t = v.cafe_floor.transfers[0];
+        let seat = v.slots.iter_mut().find(|s| s.pos == t.seat).unwrap();
+        seat.occupant = id;
+        let slot_id = seat.id;
+        c.pos = xz(t.entry);
+        c.y = v.floor_y;
+        c.yaw = t.heading + 1.;
+        c.materialized = true;
+        c.leg = CitizenLeg::InVenue {
+            venue_id: vid, place_id: 0, stage: VenueStage::CafeSitDown,
+            nav_path: v.find_path(t.entry, t.seat), nav_idx: 0, slot_id: Some(slot_id),
+            dwell_s: crate::cafe_life::TURN_S + crate::cafe_life::SIT_S,
+            shelves_left: 0, checkout_lane: None,
+        };
+        let fleet = Fleet::default();
+        let mut previous = c.pos;
+        let mut seated = false;
+        let mut crossed_in = false;
+        let mut crossed_out = false;
+        for frame in 0..400 {
+            let time = frame as f64 * 0.1;
+            life.step(&net, &fleet, [0.; 2], 9. + time / 3600., time, 0.1, &[]);
+            let c = &life.citizens[0];
+            let v = life.venues.get(vid).unwrap();
+            let dist = geom::hypot(c.pos[0] - previous[0], c.pos[1] - previous[1]);
+            assert!(dist < 0.35);
+            if dist > 1e-6 {
+                assert!(v.walk_clear(previous, c.pos));
+                if let Some(yaw) = v.bench_heading(previous, c.pos) {
+                    assert!((c.yaw - yaw).cos() > 0.999);
+                }
+            }
+            previous = c.pos;
+            if c.pos == xz(t.mark) {
+                if seated { crossed_out = true; } else { crossed_in = true; }
+            }
+            if !seated && matches!(c.leg, CitizenLeg::InVenue { stage: VenueStage::CafeSeated, .. }) {
+                assert!(crossed_in);
+                assert!(geom::hypot(c.pos[0] - t.seat[0], c.pos[1] - t.seat[2]) < 1e-6);
+                seated = true;
+                assert!(life.dispatch_citizen_to(&net, id, home));
+            } else if seated && c.pos == xz(t.entry) {
+                assert!(crossed_out);
+                assert!(v.slots[slot_id as usize].is_free());
+                return;
+            }
+        }
+        panic!("guest failed to complete bench transfer");
+    }
+
+    #[test]
+    fn cafe_disconnected_graph_does_not_fall_back_through_furniture() {
+        let at = Placing { origin: [0.; 3], into: [0., 1.], mirrored: false };
+        let mut layout = crate::cafe::tests::record().layout("room", "venue", &at);
+        let from = at.point(1.2, 4.1);
+        let to = at.point(1.2, 5.62);
+        layout.nav_edges = vec![(0, 1)];
+        layout.nav_nodes = vec![InteriorNavNode { pos: from }, InteriorNavNode { pos: to }];
+        let v = Venue::from_layout(0, layout);
+        assert!(v.find_path(from, to).is_empty());
+        assert_eq!(v.find_path(from, at.point(0.3, 3.0)).last(), Some(&at.point(0.3, 3.0)));
+    }
 }

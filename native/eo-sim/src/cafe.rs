@@ -13,7 +13,8 @@ use std::collections::{BTreeMap, VecDeque};
 use eo_data::places::PlaceKind;
 use serde::Deserialize;
 
-use crate::cafe_life;
+pub(crate) mod decision;
+pub use decision::{CafeCandidates, CafeDecision, CafeDiagnostics, CafeIntent, CafeOutcome, MenuItem};
 use crate::geom::{self, P2};
 use crate::life::{AgeGroup, Citizen, CitizenLeg, CitizenProfile, LifeSim, RESIDENT_WALKER_ID_BASE, ScheduleBlock, VenueStage, WalkPurpose};
 use crate::network::Network;
@@ -66,6 +67,12 @@ pub struct CafeRecord {
     pub work: BTreeMap<String, [f64; 3]>,
     /// x, z, heading, seat height, table.
     pub seats: Vec<[f64; 5]>,
+    /// Active, verified placements in the order of the seat records.
+    #[serde(skip)]
+    pub seat_support: Vec<crate::interaction::SeatSupport>,
+    /// Contact surfaces measured from the loaded, placed furnishings.
+    #[serde(skip)]
+    pub counter_geometry: Option<crate::interaction::CounterGeometry>,
     /// x, z, radius, height.
     pub tables: Vec<[f64; 4]>,
     /// x from, x to, z from, z to, height.
@@ -100,6 +107,8 @@ impl Placing {
         (ix * c - iz * s).atan2(iz * c + ix * s)
     }
 }
+
+pub use crate::cafe_life::{claim_seat, footrest_height};
 
 impl CafeRecord {
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -358,10 +367,10 @@ impl LifeSim {
     /// that door and back to it; only a cafe first come upon already has guests in it, most of them
     /// sitting and the last two just come in.
     pub(crate) fn tend_cafes(&mut self, net: &Network, focus: P2, hour: f64, time: f64, dt: f64) {
+        if self.enable_cafe_life {
+            return self.tend_autonomous_cafes(net, focus, hour, time, dt);
+        }
         for vid in 0..self.venues.len() as VenueId {
-            if self.enable_cafe_life {
-                self.hear_door(vid, dt);
-            }
             let v = self.venues.get(vid).unwrap();
             let (Some(counter), Some(day)) = (&v.counter, v.cafe.clone()) else { continue };
             let at = [v.door_center[0], v.door_center[2]];
@@ -434,18 +443,8 @@ impl LifeSim {
                 .collect();
             let walks = |n: usize| bound_for(&self.citizens[n], place);
             near.sort_by(|a, b| walks(b.1).cmp(&walks(a.1)).then(a.0.total_cmp(&b.0)));
-            let two = self.enable_cafe_life && inside + 2 <= day.seats.len() && Key::new().int(self.seed as u64).str("-cafe-two-").int(slot as u64).draw() < cafe_life::FRIENDS;
-            near.truncate(if first { want } else { 1 + usize::from(two) });
+            near.truncate(if first { want } else { 1 });
             let sitting = near.len() - (near.len() / 2).min(2);
-            if self.enable_cafe_life {
-                let ids: Vec<u32> = near.iter().map(|n| self.citizens[n.1].id).collect();
-                let pairs = match ids[..] {
-                    _ if first => cafe_life::friends(&ids[..sitting]),
-                    [a, b] => vec![[a, b]],
-                    _ => Vec::new(),
-                };
-                self.counter_mut(vid).befriend(pairs);
-            }
             for (n, (draw, i, from, kind, door)) in near.into_iter().enumerate() {
                 if kind == PlaceKind::Workplace {
                     self.after_exit.insert(self.citizens[i].id, (from, kind, door));
@@ -583,12 +582,24 @@ impl LifeSim {
         });
     }
 
+    // Preserve the legacy choice by index, among seats that leave the
+    // service line usable for a guest arriving later in the day.
+    fn choose_seat(v: &mut crate::venues::Venue, id: u32, n: usize) -> Option<SlotId> {
+        let free: Vec<_> = v.slots.iter()
+            .filter(|s| s.kind == SmartSlotKind::CafeSeat && s.is_free() && crate::cafe_life::clear_of_service(v, s))
+            .map(|s| s.id)
+            .collect();
+        let seat = *free.get(n % free.len().max(1))?;
+        v.slots[seat as usize].occupant = id;
+        Some(seat)
+    }
+
     /// Someone already sitting there, part of their time gone.
     fn seat_guest(&mut self, vid: VenueId, place: u32, i: usize, draw: f64) {
         let id = self.citizens[i].id;
         let v = self.venues.get_mut(vid).unwrap();
         let n = (draw * 997.0) as usize;
-        let seat = if self.enable_cafe_life { cafe_life::claim_seat(v, id, n) } else { v.claim_free_slot(SmartSlotKind::CafeSeat, id, n) };
+        let seat = Self::choose_seat(v, id, n);
         let Some(sid) = seat else { return };
         let s = &v.slots[sid as usize];
         // a friend already there leaves when they do
@@ -621,12 +632,12 @@ impl LifeSim {
             self.step_seat(idx, dt, vid, stage, nav_path, nav_idx, slot_id, dwell_s);
             return;
         }
+        if life {
+            return self.decide_cafe_action(idx, dt, vid, stage, nav_path, nav_idx, slot_id, dwell_s, checkout_lane);
+        }
         let c = &mut self.citizens[idx];
         let id = c.id;
         let v = self.venues.get_mut(vid).unwrap();
-        if life {
-            cafe_life::stand(c, v, *stage);
-        }
         let from = [c.pos[0], v.floor_y, c.pos[1]];
         let served = v.counter.as_ref().map_or(0, |c| c.served);
         let open = v.counter.as_ref().is_some_and(|c| c.day == Day::Open);
@@ -650,16 +661,19 @@ impl LifeSim {
             },
             VenueStage::CheckoutRegister => {
                 if v.counter.as_mut().unwrap().order(id) {
-                    v.leave_checkout(id);
-                    *checkout_lane = None;
-                    let wait = v.claim_in_group(SmartSlotKind::CafePickup, 1, id);
-                    (*stage, go) = (VenueStage::CafeWait, wait.map(Some));
-                    *slot_id = wait;
+                    *stage = VenueStage::CafeWait;
+                    if let Some(wait) = decision::reserve_waiting_spot(v, id, false) {
+                        *slot_id = Some(wait);
+                        go = Some(Some(wait));
+                    }
                 }
             }
             VenueStage::CafeWait => {
                 let free = v.slots.iter().find(|s| s.kind == SmartSlotKind::CafePickup && s.group == 0 && s.is_free()).map(|s| s.id);
                 if v.counter.as_ref().unwrap().is_ready(id) && let Some(at) = free {
+                    if checkout_lane.take().is_some() {
+                        v.leave_checkout(id);
+                    }
                     if let Some(old) = slot_id.take() {
                         v.release_slot(old, id);
                     }
@@ -679,13 +693,8 @@ impl LifeSim {
                     let meets = v.counter.as_ref().is_some_and(|c| c.friend_of(id).is_some());
                     let stay = open && (meets || draw("stay") >= day.to_go);
                     let (n, minutes) = ((draw("seat") * 997.0) as usize, day.sit_minutes[0] + draw("long") * (day.sit_minutes[1] - day.sit_minutes[0]));
-                    let seat = match (stay, life) {
-                        (false, _) => None,
-                        (true, false) => v.claim_free_slot(SmartSlotKind::CafeSeat, id, n),
-                        (true, true) => cafe_life::claim_seat(v, id, n),
-                    };
+                    let seat = if stay { Self::choose_seat(v, id, n) } else { None };
                     match seat {
-                        Some(seat) if life => (*stage, *dwell_s, go) = (VenueStage::CafeSitDown, cafe_life::TURN_S + cafe_life::SIT_S, Some(Some(seat))),
                         Some(seat) => (*stage, *dwell_s, go) = (VenueStage::CafeSeated, minutes * 60.0, Some(Some(seat))),
                         None => (*stage, go) = (VenueStage::ExitVenue, Some(None)),
                     }
@@ -717,6 +726,14 @@ impl LifeSim {
             *slot_id = to;
             let goal = to.map_or(v.entrance_outside, |s| v.slots[s as usize].pos);
             *nav_path = v.find_path(from, goal);
+            // The legacy seated stage has no separate sitting transition.
+            // Finish the checked bench transfer on the route itself.
+            if *stage == VenueStage::CafeSeated
+                && let Some(last) = nav_path.last()
+                && *last != goal && v.bench_heading([last[0], last[2]], [goal[0], goal[2]]).is_some()
+            {
+                nav_path.push(goal);
+            }
             *nav_idx = 0;
         }
     }
@@ -733,6 +750,11 @@ fn in_venue(c: &Citizen, vid: VenueId) -> bool {
 fn bound_for(c: &Citizen, place: u32) -> bool {
     matches!(c.leg, CitizenLeg::Walking { purpose: WalkPurpose::ToPlace(p), .. } if p == place)
 }
+
+#[cfg(test)]
+mod field_tests;
+#[cfg(test)]
+mod placement_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -833,6 +855,10 @@ pub(crate) mod tests {
 
     /// The cafe with forty neighbours and an office across the street, as its door faces it.
     pub(crate) fn town(hour: f64) -> (Network, LifeSim, VenueId, Placing) {
+        town_seed(hour, 5)
+    }
+
+    pub(crate) fn town_seed(hour: f64, seed: u32) -> (Network, LifeSim, VenueId, Placing) {
         let paths = eo_data::DataPaths::discover().unwrap();
         let mut net = Network::new(SignalTiming::from_standards(&Standards::load(&paths).unwrap()).unwrap());
         net.walk_map = Some(Arc::new(WalkMap::default()));
@@ -856,7 +882,7 @@ pub(crate) mod tests {
         let mut venues = VenueRegistry::new();
         let vid = venues.register(record().layout("cafe", "Corner cafe", &at));
         let stalls = crate::stalls::StallRegistry::new(crate::stalls::ParkingDims::bundled().unwrap());
-        let mut life = LifeSim::new(5, Arc::new(PlaceIndex::from_places(places)), stalls, venues);
+        let mut life = LifeSim::new(seed, Arc::new(PlaceIndex::from_places(places)), stalls, venues);
         life.enable_vehicles = false;
         life.enable_social = false;
         life.populate_near(&net, [0.0, 0.0], 300.0, 40, hour);

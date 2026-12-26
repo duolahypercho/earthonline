@@ -10,6 +10,13 @@ use std::{
 
 pub type Point = [f64; 3];
 
+const VISITOR_ID_BASE: u32 = 0x0800_0000;
+
+/// Activity proxies can leave the live roster when their slots are reused.
+pub(crate) fn is_visitor_id(id: u32) -> bool {
+    (VISITOR_ID_BASE..2 * VISITOR_ID_BASE).contains(&id)
+}
+
 #[derive(Default, Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Pose {
     #[default]
@@ -842,7 +849,7 @@ fn visitor(visit: &Visit, seed: u32) -> Citizen {
     let hash = key.bytes().fold(2166136261u32, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(16777619)
     });
-    let id = 0x0800_0000 | ((hash ^ (slot as u32).wrapping_mul(0x9e3779b9)) & 0x07ff_ffff);
+    let id = VISITOR_ID_BASE | ((hash ^ (slot as u32).wrapping_mul(0x9e3779b9)) & (VISITOR_ID_BASE - 1));
     let ([x, y, z], yaw) = visit.start();
     Citizen {
         id,
@@ -954,6 +961,36 @@ mod tests {
         catalog.publish("market", vec![]);
         tick(&mut life, 190);
         assert!(!life.citizens[0].materialized);
+    }
+
+    #[test]
+    fn recycled_activity_slots_drop_only_the_retired_visitors_relationships() {
+        use crate::social::GrievanceKind;
+        let (net, mut life) = scene();
+        let catalog = &net.walk_map.as_ref().unwrap().activities;
+        let fleet = Fleet::default();
+        let tick = |life: &mut LifeSim, time: f64| {
+            life.step(&net, &fleet, [0.; 2], 12., time, 0.05, &[]);
+        };
+        catalog.publish("market", vec![shop()]);
+        tick(&mut life, 0.0);
+        let visitor = life.citizens[0].id;
+        let resident = 0x0100_0010;
+        let other = 5;
+        life.social.graph.record_grievance(visitor, resident, GrievanceKind::QueueCut);
+        life.social.graph.record_grievance(other, resident, GrievanceKind::SidewalkBump);
+        let before = *life.social.graph.get(resident, other).unwrap();
+        let mut replacement = shop();
+        replacement.key = "next".into();
+        catalog.publish("market", vec![replacement]);
+        tick(&mut life, 0.05);
+        assert_eq!(life.citizens.len(), 1);
+        assert_ne!(life.citizens[0].id, visitor);
+        assert!(life.social.graph.get(visitor, resident).is_none());
+        let kept = life.social.graph.get(other, resident).unwrap();
+        assert_eq!(kept.kind, before.kind);
+        assert_eq!(kept.affinity, before.affinity);
+        assert!(kept.grievance > 0.0);
     }
 
     #[test]

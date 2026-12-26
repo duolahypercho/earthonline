@@ -307,6 +307,12 @@ impl World {
     /// Run the fixed steps a frame of `frame_dt` seconds makes due. Returns how
     /// many ran (the regions', the corridor layer's and the pigeon layer's).
     pub fn advance(&mut self, frame_dt: f64) -> u32 {
+        self.advance_counted(frame_dt).0
+    }
+
+    /// Return the exact time discarded by the existing region catch-up cap.
+    /// The independently stepped corridor and fauna clocks keep their own time.
+    fn advance_counted(&mut self, frame_dt: f64) -> (u32, f64) {
         self.accumulator += frame_dt.max(0.0);
         let mut n = 0;
         while self.accumulator >= FIXED_STEP_S && n < MAX_STEPS_PER_ADVANCE {
@@ -314,10 +320,14 @@ impl World {
             self.step();
             n += 1;
         }
-        if n == MAX_STEPS_PER_ADVANCE {
+        let dropped = if n == MAX_STEPS_PER_ADVANCE {
+            let excess = (self.accumulator - FIXED_STEP_S).max(0.0);
             self.accumulator = self.accumulator.min(FIXED_STEP_S);
-        }
-        n + self.advance_corridors(frame_dt) + self.advance_fauna(frame_dt)
+            excess
+        } else {
+            0.0
+        };
+        (n + self.advance_corridors(frame_dt) + self.advance_fauna(frame_dt), dropped)
     }
 
     pub fn set_focus(&mut self, region: usize, focus: Focus) {
@@ -389,6 +399,57 @@ impl Frame {
     }
 }
 
+/// Wall-clock work on the simulation thread, in milliseconds. The peak
+/// survives a slow batch even if several complete before the next status.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct PhaseTime {
+    pub last_ms: f64,
+    pub max_ms: f64,
+    pub total_ms: f64,
+}
+
+impl PhaseTime {
+    pub fn record(&mut self, elapsed: std::time::Duration) {
+        self.last_ms = elapsed.as_secs_f64() * 1000.0;
+        self.max_ms = self.max_ms.max(self.last_ms);
+        self.total_ms += self.last_ms;
+    }
+}
+
+/// Totals since diagnostics were enabled, through the last completed batch.
+/// Posted time is the mailbox's coalesced frame dt, after any render-side cap.
+/// The carry is the fixed-step remainder, not lost time.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct AdvanceDiagnostics {
+    pub batches: u64,
+    pub fixed_steps: u64,
+    pub cap_hits: u64,
+    pub posted_s: f64,
+    pub delivered_s: f64,
+    pub dropped_s: f64,
+    pub initial_carry_s: f64,
+    pub carry_s: f64,
+    pub last_posted_s: f64,
+    pub max_posted_s: f64,
+    pub hook: PhaseTime,
+    pub advance: PhaseTime,
+    pub copy: PhaseTime,
+}
+
+impl AdvanceDiagnostics {
+    fn record(&mut self, posted: f64, steps: u64, dropped: f64, carry: f64) {
+        self.batches += 1;
+        self.fixed_steps += steps;
+        self.cap_hits += u64::from(steps == u64::from(MAX_STEPS_PER_ADVANCE));
+        self.posted_s += posted;
+        self.delivered_s += steps as f64 * FIXED_STEP_S;
+        self.dropped_s += dropped;
+        self.carry_s = carry;
+        self.last_posted_s = posted;
+        self.max_posted_s = self.max_posted_s.max(posted);
+    }
+}
+
 struct Mailbox {
     /// Frame time posted by the render thread and not yet simulated.
     pending_dt: f64,
@@ -426,7 +487,17 @@ impl AsyncSim {
     /// `start`, with `hook` run on the simulation thread after the
     /// foci are applied and before each advance (eo-app streams the network
     /// around the foci there, off the render thread).
-    pub fn start_with(mut world: World, mut hook: impl FnMut(&mut World) + Send + 'static) -> Self {
+    pub fn start_with(world: World, mut hook: impl FnMut(&mut World) + Send + 'static) -> Self {
+        Self::start_with_diagnostics(world, || false, move |world, _| hook(world))
+    }
+
+    /// Opt-in timing lives only on the simulation thread. The hook reads the
+    /// preceding completed batches without enlarging the published frame.
+    pub fn start_with_diagnostics(
+        mut world: World,
+        enabled: impl Fn() -> bool + Send + 'static,
+        mut hook: impl FnMut(&mut World, Option<&AdvanceDiagnostics>) + Send + 'static,
+    ) -> Self {
         let regions = world.regions.len();
         let mut first = Frame::default();
         first.copy_from(&world);
@@ -450,6 +521,7 @@ impl AsyncSim {
             .name("eo-sim-main".into())
             .spawn(move || {
                 let mut back = Frame::default();
+                let mut diagnostics = None::<AdvanceDiagnostics>;
                 let mut foci: Vec<Option<Focus>> = vec![None; regions];
                 loop {
                     let (dt, obstacle, observations, commands, taken_corridor, capture_ack) = {
@@ -485,7 +557,20 @@ impl AsyncSim {
                     if let (Some(observations), Some(region)) = (observations, world.regions.first_mut()) {
                         region.traffic_observations = observations;
                     }
-                    hook(&mut world); // agents
+                    if enabled() {
+                        diagnostics.get_or_insert_with(|| AdvanceDiagnostics {
+                            initial_carry_s: world.accumulator,
+                            carry_s: world.accumulator,
+                            ..Default::default()
+                        });
+                    } else {
+                        diagnostics = None;
+                    }
+                    let started = diagnostics.as_ref().map(|_| Instant::now());
+                    hook(&mut world, diagnostics.as_ref()); // agents
+                    if let (Some(stats), Some(started)) = (&mut diagnostics, started) {
+                        stats.hook.record(started.elapsed());
+                    }
                     let had_commands = !commands.is_empty() || !taken_corridor.is_empty();
                     if let Some(corridors) = &mut world.corridors {
                         for id in taken_corridor {
@@ -497,7 +582,14 @@ impl AsyncSim {
                             region.apply_command(&world.net, cmd, world.time);
                         }
                     }
-                    let ran = world.advance(dt);
+                    let before = world.steps;
+                    let started = diagnostics.as_ref().map(|_| Instant::now());
+                    let (ran, dropped) = world.advance_counted(dt);
+                    if let (Some(stats), Some(started)) = (&mut diagnostics, started) {
+                        stats.advance.record(started.elapsed());
+                        stats.record(dt.max(0.0), world.steps - before, dropped, world.accumulator);
+                        stats.copy.last_ms = 0.0;
+                    }
                     if ran == 0 && had_commands {
                         // no step this time: the output shows the action now.
                         let t = world.time;
@@ -508,7 +600,11 @@ impl AsyncSim {
                         }
                     }
                     if ran > 0 || had_commands {
+                        let started = diagnostics.as_ref().map(|_| Instant::now());
                         back.copy_from(&world);
+                        if let (Some(stats), Some(started)) = (&mut diagnostics, started) {
+                            stats.copy.record(started.elapsed());
+                        }
                         let mut m = s.mail.lock().unwrap();
                         std::mem::swap(&mut m.middle, &mut back);
                         m.fresh = true;
@@ -640,4 +736,51 @@ impl Drop for AsyncSim {
             let _ = t.join();
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn phase_diagnostics_account_for_discarded_time_without_changing_the_clock() {
+    use crate::{SignalTiming, Standards};
+    use std::sync::atomic::AtomicBool;
+
+    let paths = eo_data::DataPaths::discover().unwrap();
+    let timing = SignalTiming::from_standards(&Standards::load(&paths).unwrap()).unwrap();
+    let world = World::new(Network::new(timing));
+    let enabled = Arc::new(AtomicBool::new(true));
+    let recording = Arc::clone(&enabled);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut sim = AsyncSim::start_with_diagnostics(
+        world,
+        move || recording.load(Ordering::Relaxed),
+        move |_, stats| tx.send(stats.copied()).unwrap(),
+    );
+    sim.set_sync_capture(true);
+    sim.post(1.0, &[]);
+    assert_eq!(rx.recv().unwrap().unwrap().batches, 0);
+    assert_eq!(sim.latest().steps, u64::from(MAX_STEPS_PER_ADVANCE));
+    sim.post(0.5 * FIXED_STEP_S, &[]);
+    let first = rx.recv().unwrap().unwrap();
+    assert_eq!(first.cap_hits, 1);
+    assert_eq!(first.fixed_steps, u64::from(MAX_STEPS_PER_ADVANCE));
+    assert_eq!(first.carry_s, FIXED_STEP_S);
+    assert!((first.dropped_s - (1.0 - 9.0 * FIXED_STEP_S)).abs() < 1e-12);
+    assert!((first.delivered_s + first.dropped_s + first.carry_s - first.posted_s).abs() < 1e-12);
+    sim.post(FIXED_STEP_S, &[]);
+    let next = rx.recv().unwrap().unwrap();
+    assert_eq!(next.batches, 2);
+    assert_eq!(next.fixed_steps, 9);
+    assert_eq!(next.dropped_s, first.dropped_s);
+    assert_eq!(next.max_posted_s, 1.0);
+    assert!((next.delivered_s + next.dropped_s + next.carry_s - next.posted_s).abs() < 1e-12);
+    enabled.store(false, Ordering::Relaxed);
+    sim.post(FIXED_STEP_S, &[]);
+    assert!(rx.recv().unwrap().is_none());
+    enabled.store(true, Ordering::Relaxed);
+    sim.post(FIXED_STEP_S, &[]);
+    let resumed = rx.recv().unwrap().unwrap();
+    assert_eq!(resumed.batches, 0);
+    assert!((resumed.initial_carry_s - 0.5 * FIXED_STEP_S).abs() < 1e-12);
+    assert_eq!(resumed.carry_s, resumed.initial_carry_s);
+    assert_eq!(sim.stop().steps, 12);
 }

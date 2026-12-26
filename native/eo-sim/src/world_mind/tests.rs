@@ -258,6 +258,7 @@ impl WorldMindSpeech {
             topic,
             slm_context_json: String::new(),
             pre_authored_by_llm: true,
+            exchange: false,
         }
     }
 }

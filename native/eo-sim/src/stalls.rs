@@ -258,6 +258,47 @@ impl StallRegistry {
         &self.claimed
     }
 
+    /// The stall and its owner persist across streaming. Only the local
+    /// street handles expire. Departures can project the stall again.
+    pub(crate) fn discard_removed_roads(&mut self, net: &Network) {
+        for id in &self.claimed {
+            let stall = &mut self.stalls[self.by_id[id]];
+            if stall.lane != NONE && !net.lanes.get(stall.lane as usize).is_some_and(|l| l.alive) {
+                stall.lane = NONE;
+                stall.lane_arc = 0.;
+            }
+            if stall.footway != NONE && !net.footways.get(stall.footway as usize).is_some_and(|f| f.alive) {
+                stall.footway = NONE;
+                stall.footway_arc = 0.;
+            }
+        }
+    }
+
+    /// Free stalls can outlive the roads that supplied their initial projection.
+    /// Validate only a stall being assigned or used for a departure, including
+    /// the case where a recycled index is alive in another district.
+    pub(crate) fn street_at(&mut self, net: &Network, id: StallId) -> Option<&ParkingStall> {
+        let stall = &mut self.stalls[*self.by_id.get(&id)?];
+        let pos = stall.pos;
+        let near = |pts: &[P2], cum: &[f64], arc: f64| {
+            let (x, z, ..) = geom::at_arc(pts, cum, arc);
+            geom::hypot(x - pos[0], z - pos[1]) <= 24.
+        };
+        if !net.lanes.get(stall.lane as usize).is_some_and(|l| {
+            l.alive && stall.lane_arc <= l.length && near(&l.pts, &l.cum, stall.lane_arc)
+        }) {
+            stall.lane = NONE;
+            stall.lane_arc = 0.;
+        }
+        if !net.footways.get(stall.footway as usize).is_some_and(|f| {
+            f.alive && stall.footway_arc <= f.length && near(&f.pts, &f.cum, stall.footway_arc)
+        }) {
+            stall.footway = NONE;
+            stall.footway_arc = 0.;
+        }
+        Some(stall)
+    }
+
     /// Ingest pre-validated legal curb/lot stalls (e.g. from `eo-props::parking`).
     /// Skips duplicates and any candidate whose OBB overlaps an already registered stall.
     pub fn ingest_stalls(&mut self, net: &Network, inputs: &[StallInput]) -> usize {

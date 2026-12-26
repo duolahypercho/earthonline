@@ -5728,6 +5728,103 @@ fn crime_store_robbery_cashier_shoppers_silent_alarm_and_emergency_dispatch() {
 }
 
 #[test]
+fn legacy_player_waves_keep_memory_for_absent_and_unmaterialized_ids() {
+    let mut life = LifeSim::new(
+        4040, behavior_test_places(),
+        StallRegistry::new(ParkingDims::bundled().unwrap()), VenueRegistry::new(),
+    );
+    life.enable_behavior = true;
+    let mut c = make_walking_citizen(7, 4040, [75., 0.], [145., -5.], 0., 1, PlaceKind::Workplace);
+    c.materialized = false;
+    let id = life.add_citizen(c);
+    life.player_wave_at(99, [76., 0., 0.], 1.);
+    life.player_wave_at(id, [76., 0., 0.], 1.);
+    assert_eq!(life.behavior_stats().player_waves, 2);
+    assert!(life.citizen_memory_count(99) > 0 && life.citizen_memory_count(id) > 0);
+    life.enable_cafe_life = true;
+    life.player_wave_at(99, [76., 0., 0.], 12.);
+    life.player_wave_at(id, [76., 0., 0.], 12.);
+    assert_eq!(life.behavior_stats().player_waves, 2);
+}
+
+#[test]
+fn crossing_waves_are_acknowledged_without_halting_or_replaying_the_trip() {
+    use eo_sim::behavior::{MemoryKind, PLAYER_ACTOR_ID};
+    let net = synthetic_city_network(load_timing().1);
+    for observer in [false, true] {
+        let mut life = LifeSim::new(
+            4040, behavior_test_places(),
+            StallRegistry::new(ParkingDims::bundled().unwrap()), VenueRegistry::new(),
+        );
+        life.enable_vehicles = false;
+        life.enable_behavior = true;
+        life.enable_social = true;
+        life.enable_cafe_life = true;
+        let mut c = make_walking_citizen(
+            7, 4040, [75., 0.], [145., -5.], 0., 1, PlaceKind::Workplace,
+        );
+        let CitizenLeg::Walking { crossing_leg, .. } = &mut c.leg else { unreachable!() };
+        *crossing_leg = Some(([75., -5.], [75., 5.], 5., 10.));
+        let walker = c.walker_id;
+        let cid = life.add_citizen(c);
+        assert!(life.follow_citizen(Some(cid)));
+        let [x, y, z] = life.followed_position().unwrap();
+        life.set_dialogue_listener(Some([x + 1., y + 1.62, z]));
+        assert!(!life.interrupt_resident(cid));
+        let other = life.add_citizen(make_walking_citizen(
+            11, 4040, [95., -5.], [145., -5.], 0., 1, PlaceKind::Workplace,
+        ));
+        life.player_wave_at(other, [94., 0., -5.], 1.);
+        assert!(life.recent_dialogue_events().iter().any(|e| e.speaker_id == other && !e.text.is_empty()));
+        if observer {
+            assert!(life.wave_at_followed(cid, 1.));
+            assert!(!life.wave_at_followed(cid, 1.));
+        } else {
+            life.player_wave_at(walker, [x + 1., y, z], 1.);
+            life.player_wave_at(walker, [x + 1., y, z], 1.);
+        }
+        assert_eq!(life.behavior_stats().player_waves, 2);
+        assert!(!life.resident_interrupted(cid));
+        assert!(life.social.active_player_reaction(cid, 1.).is_none());
+        assert!(life.citizen_memories(cid).iter().any(|m| {
+            m.actor_id == PLAYER_ACTOR_ID && m.kind == MemoryKind::FriendlyGreeting
+        }));
+        assert!(life.recent_dialogue_events().iter().any(|event| {
+            event.speaker_id == cid && !event.lookahead_prebuffer && !event.text.is_empty()
+        }));
+        assert!(life.follow_citizen(None));
+        assert!(!life.wave_at_followed(cid, 1.));
+        let mut prev = 5.;
+        for step in 1..=30 {
+            let t = 1. + f64::from(step) * FIXED_STEP_S;
+            life.step(&net, &Fleet::default(), [75., 0.], 9., t, FIXED_STEP_S, &[]);
+            let CitizenLeg::Walking { crossing_leg: Some((_, _, distance, _)), purpose, .. }
+                = life.citizens[0].leg else { panic!("crossing abandoned") };
+            assert_eq!(purpose, eo_sim::life::WalkPurpose::ToPlace(1));
+            assert!(distance > prev, "walker stalled during a greeting");
+            assert!(!life.citizens[0].last_social.hold_position);
+            prev = distance;
+        }
+        assert_eq!(life.behavior_stats().player_waves, 2);
+        assert_eq!(life.cafe_diagnostics().interruptions, 1);
+        assert!(life.follow_citizen(Some(cid)));
+        let [x, y, z] = life.followed_position().unwrap();
+        life.set_dialogue_listener(Some([x + 1., y + 1.62, z]));
+        assert!(!life.wave_at_followed(cid, 0.5));
+        life.citizens[0].materialized = false;
+        assert!(!life.wave_at_followed(cid, 12.));
+        life.citizens[0].materialized = true;
+        life.citizens[0].leg = CitizenLeg::Driving {
+            dest_place: 1, dest_stall: None, route: Default::default(), step_idx: 0,
+        };
+        assert!(!life.wave_at_followed(cid, 12.));
+        life.player_wave_at(walker, [x + 1., y, z], 12.);
+        assert_eq!(life.behavior_stats().player_waves, 2);
+        assert!(!life.resident_interrupted(cid));
+    }
+}
+
+#[test]
 fn rain_ending_during_a_crossing_resumes_the_work_trip_at_the_kerb() {
     let net = synthetic_city_network(load_timing().1);
     let place = |id, kind, pos| Place {
@@ -5849,6 +5946,45 @@ fn planner_fixture(url: String) -> (LifeSim, Network, Fleet) {
     (life, net, Fleet::default())
 }
 
+/// Exercise the real resident planner while an ordinary walk is in flight.
+/// Only a local model is allowed. Refusing a detour is a valid decision.
+#[test]
+#[ignore = "needs a loopback Qwen3 chat server"]
+fn resident_trip_continues_during_live_qwen3() {
+    use std::time::{Duration, Instant};
+    let endpoint = std::env::var("EO_NPC_LLM_URL").unwrap_or_else(|_| {
+        eo_sim::world_mind::DEFAULT_LLM_ENDPOINT_URL.to_owned()
+    });
+    let (mut life, net, fleet) = planner_fixture(endpoint);
+    life.enable_cafe_life = true;
+    let id = life.citizens[0].id;
+    let start = life.citizens[0].pos;
+    assert!(life.follow_citizen(Some(id)));
+    let wall = Instant::now();
+    let mut ticks = 0u32;
+    let mut moved_while_waiting = false;
+    let mut worst = Duration::ZERO;
+    while wall.elapsed() < Duration::from_secs(12) {
+        let simulated = f64::from(ticks) * FIXED_STEP_S;
+        let begin = Instant::now();
+        life.step(&net, &fleet, start, 9.0 + simulated / 3600., simulated, FIXED_STEP_S, &[]);
+        worst = worst.max(begin.elapsed());
+        ticks += 1;
+        let stats = life.planner_stats().unwrap();
+        if stats.replies + stats.errors != 0 { break; }
+        if stats.requests != 0 && life.citizens[0].pos != start {
+            moved_while_waiting = true;
+        }
+        let next = Duration::from_secs_f64(f64::from(ticks) * FIXED_STEP_S);
+        std::thread::park_timeout(next.saturating_sub(wall.elapsed()));
+    }
+    let stats = life.planner_stats().unwrap();
+    eprintln!("resident trip ticks={ticks} moved={moved_while_waiting} max_step={worst:?} stats={stats:?}");
+    assert!(moved_while_waiting);
+    assert_eq!((stats.requests, stats.replies, stats.errors, stats.rejected), (1, 1, 0, 0));
+    assert_eq!(life.followed_citizen(), Some(id));
+}
+
 /// Hold a real worker reply until the resident has taken several more steps.
 /// Changing the route while it is in flight must invalidate the answer.
 #[test]
@@ -5861,9 +5997,14 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
 
     for case in [
         "route",
+        "named-route",
+        "unreachable-nearest",
         "farther",
         "to-car",
         "stale",
+        "interrupted",
+        "blocked-door",
+        "wrong-name",
         "off",
         "restart",
         "unlisted",
@@ -5877,7 +6018,23 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
             "http://{}/v1/chat/completions",
             listener.local_addr().unwrap()
         );
-        let (mut life, net, fleet) = planner_fixture(url);
+        let (mut life, mut net, fleet) = planner_fixture(url);
+        if case == "unreachable-nearest" {
+            let mut places = life.places.all().to_vec();
+            let mut closer = life.places.get(2).unwrap().clone();
+            closer.id = places.len() as u32;
+            closer.building_id = "unconnected".into();
+            closer.door.pos = [12., -29.];
+            closer.centroid = closer.door.pos;
+            assert!(eo_sim::routing::nearest_footway(&net, closer.door.pos, 8.).is_none());
+            places.push(closer);
+            life.places = Arc::new(eo_data::places::PlaceIndex::from_places(places));
+        }
+        if case == "blocked-door" {
+            let mut map = eo_sim::navigation::WalkMap::default();
+            map.add_barrier(&[[44., -6.], [46., -6.], [46., -4.], [44., -4.]], 0.);
+            net.walk_map = Some(Arc::new(map));
+        }
         if matches!(case, "talk" | "to-car") {
             life.add_citizen(make_walking_citizen(
                 8,
@@ -5960,8 +6117,16 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
         let mut body = vec![0; len];
         reader.read_exact(&mut body).unwrap();
         let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        let prompt = req["messages"][1]["content"].as_str().unwrap();
+        let prompt = req["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap();
         assert!(prompt.contains("id=7 "), "{prompt}");
+        if matches!(case, "named-route" | "unreachable-nearest") {
+            let schema = &req["response_format"]["json_schema"]["schema"];
+            assert_eq!(req["messages"].as_array().unwrap().len(), 1);
+            assert_eq!(req["max_tokens"], 16);
+            assert_eq!(schema["properties"]["choice"]["enum"], json!(["continue","Cafe","ParkPlaza"]));
+            assert!(prompt.contains("Place Cafe 33m") && prompt.contains("to Supermarket"));
+            assert!(prompt.contains("sociability") && !prompt.contains("x="));
+        }
         if case == "to-car" {
             assert!(!prompt.contains("Place Cafe") && prompt.contains("Nearby id=8 "));
             let choices = req["response_format"]["json_schema"]["schema"]["properties"]["steps"]["items"]["anyOf"].as_array().unwrap();
@@ -5969,6 +6134,8 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
                 item["properties"]["action"]["enum"][0].as_str(),
                 Some("speak" | "reflect")
             )));
+        } else if case == "blocked-door" {
+            assert!(prompt.contains("Place ParkPlaza") && !prompt.contains("Place Cafe"));
         } else {
             assert!(prompt.contains("Cafe"), "{prompt}");
         }
@@ -5979,6 +6146,12 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
             life.citizens[0].pos[0] > 12.2,
             "resident stalled waiting for HTTP"
         );
+        if case == "interrupted" {
+            life.enable_cafe_life = true;
+            assert!(life.interrupt_resident(7));
+            advance(&mut life, 31);
+            assert!(life.resident_interrupted(7));
+        }
         if case == "stale" {
             assert!(life.dispatch_citizen_to(&net, 7, 1));
         }
@@ -5994,11 +6167,15 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
             assert!(prompt.contains("id=8 "));
             assert!(prompt.contains("Friend"));
             json!({"action":"speak","target_id":8,"line":"Have you seen the new cafe?","emotion":"warm","volume":"normal"})
+        } else if case == "wrong-name" {
+            json!({"action":"walk_to","place":"ParkPlaza","x":45.,"z":-5.})
         } else {
             let x = if case == "unlisted" { 24. } else { 45. };
             json!({"action":"walk_to","place":"Cafe","x":x,"z":-5.0,"pace":"walk"})
         };
-        let result = if case == "malformed" {
+        let result = if matches!(case, "named-route" | "unreachable-nearest") {
+            json!({"choice":"Cafe"})
+        } else if case == "malformed" {
             json!({"emotion":"warm","steps":[]})
         } else {
             json!({"emotion":"warm","steps":[action]})
@@ -6014,7 +6191,7 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
             .unwrap();
         }
         drop(socket);
-        let mut now = if case == "restart" { 32 } else { 31 };
+        let mut now = if matches!(case, "restart" | "interrupted") { 32 } else { 31 };
         while now < 85 {
             advance(&mut life, now);
             now += 1;
@@ -6025,9 +6202,20 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
             std::thread::sleep(Duration::from_millis(2));
         }
         let stats = life.planner_stats().unwrap();
+        let reasons = serde_json::to_value(stats.walking_rejections).unwrap();
+        assert_eq!(reasons.as_object().unwrap().values()
+            .map(|count| count.as_u64().unwrap()).sum::<u64>(), stats.rejected);
+        match case {
+            "stale" => assert_eq!(stats.walking_rejections.changed_trip, 1),
+            "unlisted" | "blocked-door" | "wrong-name" => {
+                assert_eq!(stats.walking_rejections.unavailable_destination, 1);
+            }
+            "off" | "restart" | "interrupted" => assert_eq!(stats.walking_rejections.cancelled, 1),
+            _ => {}
+        }
         assert_eq!(
             stats.detours,
-            u64::from(matches!(case, "route" | "farther")),
+            u64::from(matches!(case, "route" | "named-route" | "unreachable-nearest" | "farther")),
             "{case}: {stats:?}"
         );
         assert_eq!(
@@ -6055,7 +6243,7 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
                     ..
                 }
             ));
-        } else if matches!(case, "route" | "farther") {
+        } else if matches!(case, "route" | "named-route" | "unreachable-nearest" | "farther") {
             assert!(matches!(
                 life.citizens[0].leg,
                 CitizenLeg::Walking {
@@ -6097,7 +6285,7 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
             assert!(
                 matches!(life.citizens[0].leg,CitizenLeg::Walking{purpose:WalkPurpose::ToPlace(p),..} if p==expected)
             );
-            if matches!(case, "unlisted" | "stale" | "off" | "restart") {
+            if matches!(case, "unlisted" | "blocked-door" | "wrong-name" | "stale" | "off" | "restart" | "interrupted") {
                 assert_eq!(stats.rejected, 1);
             }
         }

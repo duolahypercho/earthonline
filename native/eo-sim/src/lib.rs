@@ -43,6 +43,7 @@ pub mod native;
 pub mod activities;
 pub mod navigation;
 pub mod network;
+pub mod interaction;
 pub mod output;
 pub mod parking;
 pub mod rail;

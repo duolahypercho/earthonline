@@ -9,28 +9,13 @@
 //! time and listeners at speakers 30 to 80 % (Kendon, in Ho, Foulsham and Kingstone 2015,
 //! PMC4550266), the middles here. The other shares and times are marked as estimates.
 
-use crate::cafe::{Counter, DRINK_UP_S, SIP_EVERY_S, SIP_S, Work};
+use crate::cafe::{Counter, DRINK_UP_S, Work};
 use crate::life::{Citizen, CitizenLeg, LifeSim, VenueStage};
 use crate::output::{AUDIO_EVENT_CHAT_MURMUR, AUDIO_EVENT_LAUGH, HeldPropKind, SocialState};
 use crate::rng::Key;
 use crate::social::EmotionState;
-use crate::venues::{SlotId, SmartObjectSlot, SmartSlotKind, Venue, VenueId};
+use crate::venues::{SERVICE_CLEARANCE, SlotId, SmartObjectSlot, SmartSlotKind, Venue, VenueId};
 
-/// Of the arrivals at the cafe, so many are of two friends who meet there.
-/// estimate: no count found.
-pub(crate) const FRIENDS: f64 = 0.35;
-/// Of the time a guest sits alone, and of those who wait for a cup, so much with a phone.
-/// estimate: no count found for people alone. Of 100 pairs watched in cafes, 29 had a phone out
-/// within ten minutes (Misra and others 2014, Environment and Behavior); alone, more.
-const PHONE_ALONE: f64 = 0.6;
-const PHONE_WAITING: f64 = 0.5;
-/// A guest does one thing for so long. estimate.
-const SPELL_S: f64 = 50.0;
-/// A friend who is not on a phone has a hand at the cup for so many of these spells. estimate.
-const HAND_AT_CUP: f64 = 0.6;
-/// Who speaks is drawn again after so long, and some of these turns are a laugh of both. estimate.
-const TURN_TAKING_S: f64 = 2.5;
-const LAUGHS: f64 = 0.05;
 /// A look lasts so long, and so many of them are at the other.
 const GLANCE_S: f64 = 3.0; // estimate
 const SPEAKER_LOOKS: f64 = 0.43;
@@ -46,10 +31,10 @@ const DOORWAY_M: f64 = 0.8;
 /// healthy adult needs one to two seconds to sit down or to rise.
 pub(crate) const TURN_S: f64 = 0.9;
 pub(crate) const SIT_S: f64 = 1.3;
-const RISE_S: f64 = 1.1;
+pub(crate) const RISE_S: f64 = 1.1;
 /// The last step to the chair (m/s): a walker stops a little short of where they go.
 /// estimate: a third of a walk.
-const LAST_STEP_MPS: f64 = 0.5;
+pub(crate) const LAST_STEP_MPS: f64 = 0.5;
 /// The other friend gets up so much later. estimate.
 const FOLLOW_S: f64 = 0.6;
 
@@ -66,7 +51,7 @@ const SEATED_EYES_M: f64 = POSE_SEAT_M + 0.76;
 /// eo-agents props.rs).
 const CUP_AHEAD_M: f64 = 0.45;
 const CUP_RIGHT_M: f64 = 0.08;
-const CUP_HALF_M: f64 = 0.075;
+pub(crate) const CUP_HALF_M: f64 = 0.075;
 
 /// How far through a one-shot motion somebody is (`NpcRichState::hint_progress`) and where their
 /// cup stands (`NpcRichState::set_down`, world), both NaN where there is none.
@@ -77,9 +62,38 @@ pub(crate) fn on_a_chair(leg: &CitizenLeg) -> bool {
     matches!(leg, CitizenLeg::InVenue { stage: VenueStage::CafeSitDown | VenueStage::CafeSeated | VenueStage::CafeStandUp, .. })
 }
 
+/// Fraction of the descent to a chair, including the reverse path on rising.
+pub(crate) fn seat_fraction(leg: &CitizenLeg) -> f32 {
+    let fraction = match *leg {
+        CitizenLeg::InVenue { stage: VenueStage::CafeSitDown, dwell_s, .. } => 1.0 - dwell_s / SIT_S,
+        CitizenLeg::InVenue { stage: VenueStage::CafeStandUp, dwell_s, .. } => dwell_s / RISE_S,
+        CitizenLeg::InVenue { stage: VenueStage::CafeSeated, .. } => 1.0,
+        _ => return 0.0,
+    };
+    fraction.clamp(0.0, 1.0) as f32
+}
+
+/// Shift standing head offsets as the guest bends. The simulation already
+/// raises the feet onto a stool's rung, so the drop is relative to c.y.
+pub(crate) fn head_base(c: &Citizen) -> f64 {
+    c.y - (EYES_M - SEATED_EYES_M) * f64::from(seat_fraction(&c.leg))
+}
+
+pub(crate) fn partner_eye(c: &Citizen, floor_y: f64) -> [f64; 3] {
+    let base = head_base(c);
+    let y = if base.is_finite() { base } else { floor_y };
+    [c.pos[0], y + crate::dialogue::eye_height(c.profile.age_group), c.pos[1]]
+}
+
 /// Somebody who sits gets up, to leave. False for whoever does not sit.
 pub(crate) fn rise(leg: &mut CitizenLeg) -> bool {
     match leg {
+        CitizenLeg::InVenue { stage: stage @ VenueStage::CafeSitDown, dwell_s, .. } if *dwell_s < SIT_S => {
+            // Reverse a partially completed sit without dropping support for a frame.
+            let weight = (1.0 - *dwell_s / SIT_S).clamp(0.0, 1.0);
+            (*stage, *dwell_s) = (VenueStage::CafeStandUp, RISE_S * weight);
+            true
+        }
         CitizenLeg::InVenue { stage: stage @ VenueStage::CafeSeated, dwell_s, .. } => {
             (*stage, *dwell_s) = (VenueStage::CafeStandUp, RISE_S);
             true
@@ -94,56 +108,100 @@ fn draw(id: u32, what: &str, n: f64) -> f64 {
     Key::new().int(id as u64).str("-cafe-life-").str(what).sep().int(n.max(0.0) as u64).draw()
 }
 
-/// `ids` who come together, two by two; the rest come alone.
-pub(crate) fn friends(ids: &[u32]) -> Vec<[u32; 2]> {
-    let (mut out, mut i) = (Vec::new(), 0);
-    while i + 1 < ids.len() {
-        if draw(ids[i], "friends", 0.0) < FRIENDS {
-            out.push([ids[i], ids[i + 1]]);
-            i += 1;
-        }
-        i += 1;
-    }
-    out
-}
-
 /// The table `id` has a seat at.
 fn table_with(v: &Venue, id: u32) -> Option<u16> {
     v.slots.iter().find(|s| s.kind == SmartSlotKind::CafeSeat && s.occupant == id).map(|s| s.group)
 }
 
+/// Match the interior walker's occupied-waypoint clearance. A seated guest
+/// may stay through several rounds of orders, so keep the line and the two
+/// service points clear even before the next customer claims them.
+pub(crate) fn overlaps_service_mark(a: &SmartObjectSlot, b: &SmartObjectSlot) -> bool {
+    (a.pos[0] - b.pos[0]).hypot(a.pos[2] - b.pos[2]) < SERVICE_CLEARANCE
+}
+
+pub(crate) fn clear_of_service(v: &Venue, seat: &SmartObjectSlot) -> bool {
+    !v.slots.iter().any(|s| {
+        let needed = match s.kind {
+            SmartSlotKind::CheckoutRegisterShopper | SmartSlotKind::CheckoutQueueSlot => true,
+            SmartSlotKind::CafePickup => s.group == 0 || !s.is_free(),
+            _ => false,
+        };
+        needed && overlaps_service_mark(seat, s)
+    })
+}
+
 /// A seat for `id`: at their friend's table, else at a table with nobody at it, else beside a
 /// stranger who waits for no friend.
-pub(crate) fn claim_seat(v: &mut Venue, id: u32, n: usize) -> Option<SlotId> {
-    let friend = |v: &Venue, of: u32| v.counter.as_ref().and_then(|c| c.friend_of(of));
-    let theirs = friend(v, id).and_then(|f| table_with(v, f));
-    if let Some(at) = theirs.and_then(|t| v.claim_in_group(SmartSlotKind::CafeSeat, t, id)) {
-        return Some(at);
-    }
-    let seats: Vec<&SmartObjectSlot> = v.slots.iter().filter(|s| s.kind == SmartSlotKind::CafeSeat).collect();
+/// Reserve a place at a table before the guest has a position in the room.
+/// Guests on the floor use the same allocation with a checked approach.
+pub fn claim_seat(v: &mut Venue, id: u32, preferred: usize) -> Option<SlotId> {
+    allocate_seat(v, id, preferred, None).map(|(seat, _)| seat)
+}
+
+/// Reserve only after finding a path from the guest's feet. Return that
+/// path so the simulation follows the same route it priced.
+pub(crate) fn walk_to_seat(
+    v: &mut Venue,
+    from: [f64; 3],
+    id: u32,
+    preferred: usize,
+) -> Option<(SlotId, Vec<[f64; 3]>)> {
+    allocate_seat(v, id, preferred, Some(from))
+}
+
+fn allocate_seat(
+    v: &mut Venue,
+    id: u32,
+    n: usize,
+    origin: Option<[f64; 3]>,
+) -> Option<(SlotId, Vec<[f64; 3]>)> {
+    let friend = |of: u32| v.counter.as_ref().and_then(|c| c.friend_of(of));
+    let theirs = friend(id).and_then(|f| table_with(v, f));
+    let seats: Vec<_> = v.slots.iter().filter(|s| s.kind == SmartSlotKind::CafeSeat).collect();
     let at_table = |t: u16| seats.iter().filter(move |s| s.group == t && !s.is_free());
-    let waits = |t: u16| at_table(t).any(|s| friend(v, s.occupant).is_some_and(|f| table_with(v, f).is_none()));
-    let free = |ok: &dyn Fn(u16) -> bool| -> Vec<SlotId> { seats.iter().filter(|s| s.is_free() && ok(s.group)).map(|s| s.id).collect() };
-    let mut open = free(&|t| at_table(t).next().is_none());
-    if open.is_empty() {
-        open = free(&|t| !waits(t));
-    }
-    let at = *open.get(n % open.len().max(1))?;
+    let waits = |t: u16| at_table(t).any(|s| friend(s.occupant).is_some_and(|f| table_with(v, f).is_none()));
+    let mut open: Vec<_> = seats.iter().copied()
+        .filter(|s| s.is_free() && (Some(s.group) == theirs || !waits(s.group)) && clear_of_service(v, s))
+        .collect();
+    let preferred = n % open.len().max(1);
+    open.rotate_left(preferred);
+    // A bench may only be accessible from its far side. Compare paths
+    // rather than letting the line to a free cushion cross the counter.
+    let (_, at, path) = open.into_iter().filter_map(|seat| {
+        let path = origin.map_or_else(Vec::new, |from| v.find_path(from, seat.pos));
+        if origin.is_some() && path.is_empty() {
+            return None;
+        }
+        // The seat can be clear even though the only approach crosses an
+        // occupied counter. Keep that aisle available to the customer leaving
+        // the till, including when a friend is on the other side.
+        for (start, point) in origin.iter().chain(&path).zip(&path) {
+            let segment = [[start[0], start[2]], [point[0], point[2]]];
+            if v.slots.iter().any(|s| {
+                matches!(s.kind, SmartSlotKind::CheckoutRegisterShopper | SmartSlotKind::CheckoutQueueSlot)
+                    && !s.is_free() && s.occupant != id
+                    && crate::geom::dist_to_polyline(&segment, s.pos[0], s.pos[2]) < SERVICE_CLEARANCE
+            }) {
+                return None;
+            }
+        }
+        let score = (Some(seat.group) != theirs, at_table(seat.group).next().is_some());
+        Some((score, seat.id, path))
+    }).min_by_key(|(score, _, _)| *score)?;
     v.slots[at as usize].occupant = id;
-    Some(at)
+    Some((at, path))
 }
 
 /// How high the feet of a guest on `seat` are over the floor (m).
 fn rung(v: &Venue, seat: SlotId) -> f64 {
     let n = v.slots.iter().take(seat as usize).filter(|s| s.kind == SmartSlotKind::CafeSeat).count();
     let high = v.cafe.as_ref().and_then(|c| c.seats.get(n)).map_or(0.0, |s| s[3]);
-    if high > STOOL_M { high - POSE_SEAT_M } else { 0.0 }
+    footrest_height(high)
 }
 
-/// How far through a sip a guest with `left` seconds to sit is; None between two.
-fn sip(id: u32, left: f64) -> Option<f64> {
-    let phase = (left + id as f64 * 7.3).rem_euclid(SIP_EVERY_S);
-    (phase < SIP_S).then(|| 1.0 - phase / SIP_S)
+pub fn footrest_height(seat_height_m: f64) -> f64 {
+    if seat_height_m > STOOL_M { seat_height_m - POSE_SEAT_M } else { 0.0 }
 }
 
 /// Whether `id` looks up now at whoever comes in.
@@ -168,27 +226,25 @@ fn talk(c: &mut Citizen, how: SocialState) {
 }
 
 /// Where somebody standing in the cafe looks, and what they have in their hand meanwhile.
-pub(crate) fn stand(c: &mut Citizen, v: &Venue, stage: VenueStage) {
+pub(crate) fn stand(c: &mut Citizen, v: &Venue, stage: VenueStage, speaking: bool) {
     let Some(counter) = v.counter.as_ref().filter(|_| c.last_social.state == SocialState::None) else { return };
     c.last_social = Default::default();
     let face = |kind, group: u16| v.slots.iter().find(|s| s.kind == kind && s.group == group).map(|s| [s.pos[0], v.floor_y + EYES_M, s.pos[2]]);
     let barista = face(SmartSlotKind::CafeCounter, counter.work as u16);
-    let asks = (counter.clock / TURN_TAKING_S) as u64 % 2 == 0;
     let at_till = counter.work == Work::Order && counter.at_till.is_some();
     let at = match stage {
         VenueStage::CheckoutRegister => {
             if at_till {
-                talk(c, if asks { SocialState::ChatListen } else { SocialState::ChatTalk });
+                talk(c, if speaking { SocialState::ChatTalk } else { SocialState::ChatListen });
             }
             barista
         }
         VenueStage::CafeWork if at_till => {
-            talk(c, if asks { SocialState::ChatTalk } else { SocialState::ChatListen });
+            talk(c, if speaking { SocialState::ChatTalk } else { SocialState::ChatListen });
             face(SmartSlotKind::CheckoutRegisterShopper, 0)
         }
         VenueStage::CafeWait => {
-            let phone = !counter.is_ready(c.id) && draw(c.id, "phone-waiting", counter.served as f64 / 8.0) < PHONE_WAITING;
-            c.held_prop = if phone { HeldPropKind::Phone } else { HeldPropKind::None };
+            let phone = c.held_prop == HeldPropKind::Phone;
             if looks_up(counter, c.id) {
                 Some([v.entrance_inside[0], v.floor_y + EYES_M, v.entrance_inside[2]])
             } else {
@@ -202,35 +258,16 @@ pub(crate) fn stand(c: &mut Citizen, v: &Venue, stage: VenueStage) {
     }
 }
 
-/// A guest on a chair, with `left` seconds to sit. `friend`: who sits at the table with them, and
-/// where their eyes are. `table`: there is one before them to put a cup on.
-fn sit(c: &mut Citizen, v: &Venue, left: f64, friend: Option<(u32, [f64; 3])>, table: bool) {
+/// A guest listens to the actual speaker and can still glance at the door.
+fn sit(c: &mut Citizen, v: &Venue, friend: Option<(u32, [f64; 3])>, speaking: bool) {
     let Some(counter) = &v.counter else { return };
     let (id, clock) = (c.id, counter.clock);
-    let sips = sip(id, left).is_some();
-    let spell = clock / SPELL_S + draw(id, "spell", 0.0);
-    let phone = !sips && friend.is_none() && draw(id, "phone", spell) < PHONE_ALONE;
-    let hand_at_cup = table && !phone && (friend.is_none() || draw(id, "cup", spell) < HAND_AT_CUP);
-    c.held_prop = match (sips || hand_at_cup, phone) {
-        (true, _) => HeldPropKind::CoffeeCup,
-        (_, true) => HeldPropKind::Phone,
-        _ => HeldPropKind::None,
-    };
     c.last_social = Default::default();
     if let Some((other, eyes)) = friend {
-        let (first, turn) = (id.min(other), clock / TURN_TAKING_S);
-        let speaks = (draw(first, "turn", turn) < 0.5) == (id == first);
-        let how = if draw(first, "laugh", turn) < LAUGHS {
-            SocialState::Laugh
-        } else if speaks && !sips {
-            SocialState::ChatTalk
-        } else {
-            SocialState::ChatListen
-        };
-        talk(c, how);
+        talk(c, if speaking { SocialState::ChatTalk } else { SocialState::ChatListen });
         c.last_social.partner_id = other;
-        let looks = if speaks { SPEAKER_LOOKS } else { LISTENER_LOOKS };
-        if how == SocialState::Laugh || draw(id, "looks", clock / GLANCE_S) < looks {
+        let looks = if speaking { SPEAKER_LOOKS } else { LISTENER_LOOKS };
+        if draw(id, "looks", clock / GLANCE_S) < looks {
             look(c, eyes, 0.9);
         }
     }
@@ -253,11 +290,6 @@ impl Counter {
         self.friends.iter().find(|p| p.contains(&id)).map(|p| p[usize::from(p[0] == id)])
     }
 
-    /// `pairs` come together from now on, whoever they came with before.
-    pub(crate) fn befriend(&mut self, pairs: Vec<[u32; 2]>) {
-        self.friends.retain(|old| !pairs.iter().flatten().any(|id| old.contains(id)));
-        self.friends.extend(pairs);
-    }
 }
 
 impl LifeSim {
@@ -275,12 +307,12 @@ impl LifeSim {
     fn friend_at_table(&self, vid: VenueId, id: u32) -> Option<(u32, [f64; 3])> {
         let v = self.venues.get(vid)?;
         let friend = v.counter.as_ref()?.friend_of(id)?;
-        if table_with(v, id) != table_with(v, friend) {
+        if table_with(v, id)? != table_with(v, friend)? {
             return None;
         }
         let c = self.citizens.iter().find(|c| c.id == friend)?;
         matches!(c.leg, CitizenLeg::InVenue { venue_id, stage: VenueStage::CafeSeated, .. } if venue_id == vid)
-            .then_some((friend, [c.pos[0], c.y + SEATED_EYES_M, c.pos[1]]))
+            .then_some((friend, partner_eye(c, v.floor_y)))
     }
 
     /// One step of a guest at their chair: turning and sitting down, sitting, rising, off home.
@@ -297,6 +329,12 @@ impl LifeSim {
         dwell_s: &mut f64,
     ) {
         let friend = self.friend_at_table(vid, self.citizens[idx].id);
+        // An unrelated line (e.g. a comment to a passer-by) is not a turn
+        // at this table. The director owns one conversational floor per pair.
+        let speaking = friend.is_some_and(|(other, _)| {
+            self.dialogue.active_listener(self.citizens[idx].id, self.last_time) == Some(other)
+                && !self.cafe_speaking(other)
+        });
         let c = &mut self.citizens[idx];
         let id = c.id;
         let v = self.venues.get_mut(vid).unwrap();
@@ -321,7 +359,10 @@ impl LifeSim {
                     let [least, most] = v.cafe.as_ref().map_or([1.0; 2], |c| c.sit_minutes);
                     let served = v.counter.as_ref().map_or(0, |c| c.served) as f64;
                     let long = draw(id, "long", served);
-                    (*stage, *dwell_s) = (VenueStage::CafeSeated, if open { 60.0 * (least + long * (most - least)) } else { DRINK_UP_S * long });
+                    let seconds = if let Some(day) = &v.cafe {
+                        self.cafe_decisions.seated_for(c, day, open)
+                    } else if open { 60.0 * (least + long * (most - least)) } else { DRINK_UP_S * long };
+                    (*stage, *dwell_s) = (VenueStage::CafeSeated, seconds);
                     friends_time = Some(*dwell_s);
                 }
             }
@@ -333,7 +374,7 @@ impl LifeSim {
                         v.release_slot(seat, id);
                     }
                     if let Some(counter) = &mut v.counter {
-                        counter.forget(id);
+                        self.cafe_decisions.forget_guest(counter, id);
                     }
                     *stage = VenueStage::ExitVenue;
                     (*nav_path, *nav_idx) = (v.find_path([c.pos[0], v.floor_y, c.pos[1]], v.entrance_outside), 0);
@@ -342,8 +383,12 @@ impl LifeSim {
             _ => {
                 c.y = v.floor_y + rung;
                 let table = slot_id.is_some_and(|s| table_of(v, s).is_some());
-                sit(c, v, *dwell_s, friend, table);
-                if over {
+                sit(c, v, friend, speaking);
+                let conversing = self.dialogue.exchange_partner(id).is_some();
+                self.cafe_decisions.at_table(c, table, friend.map(|(id, _)| id), conversing);
+                let busy = v.counter.as_ref().is_some_and(|c| c.at_till.is_some() || !c.ordered.is_empty());
+                if over || !speaking && self.cafe_decisions.finished_break(c, friend.map(|(id, _)| id), busy) {
+                    self.cafe_decisions.leaving_seat(id);
                     c.held_prop = HeldPropKind::None;
                     (*stage, *dwell_s) = (VenueStage::CafeStandUp, RISE_S);
                     friends_time = Some(FOLLOW_S);
@@ -366,7 +411,7 @@ impl LifeSim {
             VenueStage::CafeStandUp => 1.0 - dwell_s / RISE_S,
             // between two sips the hand stays at the cup on the table: the sip's first frames, there
             // and back with the breath
-            VenueStage::CafeSeated if cup => sip(c.id, dwell_s).unwrap_or(0.04 + 0.04 * (std::f64::consts::TAU * dwell_s / 4.0).sin()),
+            VenueStage::CafeSeated if cup => self.cafe_decisions.sip_progress(c.id).unwrap_or(0.04 + 0.04 * (std::f64::consts::TAU * dwell_s / 4.0).sin()),
             _ => f64::NAN,
         };
         let put_down = matches!(stage, VenueStage::CafeSeated | VenueStage::CafeStandUp) && !cup;
@@ -396,6 +441,79 @@ mod tests {
     use crate::output::{AgentBuffer, NpcActivityHint};
     use crate::vehicles::Fleet;
     use std::collections::{BTreeMap, HashMap, HashSet};
+
+    #[test]
+    fn cafe_dialogue_tracks_partner_eyes_and_voice_through_chair_motion() {
+        use crate::dialogue::{ExchangeTopic, ExchangeTurn};
+        use crate::life::AgeGroup;
+
+        let (_, mut life, vid, _) = crate::cafe::tests::town_seed(9.0, 5);
+        life.enable_cafe_life = true;
+        let v = life.venues.get(vid).unwrap();
+        let floor = v.floor_y;
+        let stool = v.slots.iter().find(|s| s.kind == SmartSlotKind::CafeSeat && rung(v, s.id) > 0.2).unwrap();
+        let footrest = rung(v, stool.id);
+        let mut guest = life.citizens[0].clone();
+        guest.profile.age_group = AgeGroup::Adult;
+        guest.pos = [stool.pos[0], stool.pos[2]];
+        guest.y = floor + footrest;
+        guest.leg = CitizenLeg::InVenue {
+            venue_id: vid,
+            place_id: 0,
+            stage: VenueStage::CafeSeated,
+            nav_path: vec![],
+            nav_idx: 0,
+            slot_id: Some(stool.id),
+            dwell_s: 8.0,
+            shelves_left: 0,
+            checkout_lane: None,
+        };
+        let mut visitor = life.citizens[1].clone();
+        visitor.profile.age_group = AgeGroup::Adult;
+        visitor.pos = [guest.pos[0] + 0.7, guest.pos[1]];
+        visitor.y = floor;
+        visitor.leg = guest.leg.clone();
+        if let CitizenLeg::InVenue { stage, slot_id, .. } = &mut visitor.leg {
+            *stage = VenueStage::CafeWait;
+            *slot_id = None;
+        }
+        let mut actors = [
+            life.dialogue_actor_input(&guest, 0.0),
+            life.dialogue_actor_input(&visitor, 0.0),
+        ];
+        assert!(life.dialogue.offer_exchange(ExchangeTurn {
+            speaker: &actors[0],
+            listener: &actors[1],
+            topic: ExchangeTopic::Greeting,
+            item: "",
+            revision: 1,
+        }, 0.0));
+        let speaker = life.dialogue.cue_overlay_for(guest.id, 0.0);
+        let listener = life.dialogue.cue_overlay_for(visitor.id, 0.0);
+        assert_eq!(speaker.conversation_partner_pos, partner_eye(&visitor, floor));
+        assert_eq!(listener.conversation_partner_pos, partner_eye(&guest, floor));
+        assert!((speaker.conversation_partner_pos[1] - (floor + 1.62)).abs() < 1e-6);
+        assert!((listener.conversation_partner_pos[1] - (guest.y + 1.215)).abs() < 1e-6);
+        assert!((actors[0].mouth_pos()[1] - (guest.y + 1.155)).abs() < 1e-6);
+
+        for (stage, dwell, fraction) in [
+            (VenueStage::CafeStandUp, RISE_S * 0.5, 0.5),
+            (VenueStage::CafeStandUp, 0.0, 0.0),
+            (VenueStage::CafeSitDown, SIT_S * 0.5, 0.5),
+            (VenueStage::CafeSitDown, 0.0, 1.0),
+        ] {
+            if let CitizenLeg::InVenue { stage: current, dwell_s, .. } = &mut guest.leg {
+                *current = stage;
+                *dwell_s = dwell;
+            }
+            guest.y = floor + fraction * footrest;
+            actors[0] = life.dialogue_actor_input(&guest, 0.1);
+            life.dialogue.step_exchange_only(&actors, [0.; 3], 0.1);
+            let look = life.dialogue.cue_overlay_for(visitor.id, 0.1).conversation_partner_pos;
+            assert!((look[1] - (guest.y + 1.62 - fraction * 0.405)).abs() < 1e-6);
+            assert!((actors[0].mouth_pos()[1] - (look[1] - 0.06)).abs() < 1e-6);
+        }
+    }
 
     #[test]
     fn a_cup_stands_on_its_table() {

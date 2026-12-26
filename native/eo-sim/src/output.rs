@@ -473,6 +473,7 @@ pub const STALL_NONE: u64 = u64::MAX;
 /// Emitted only when rich NPC life/social features are enabled (empty on default `medium`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NpcRichState {
+    pub interaction: Option<crate::interaction::InteractionPose>,
     /// Matches `AgentInstance::id` in `AgentBuffer::walkers` (`ID_NONE` if seated inside a car).
     pub walker_id: u32,
     /// Persistent citywide citizen ID (stable across walk/drive/venue transitions).
@@ -620,6 +621,7 @@ pub struct DogState {
 impl Default for NpcRichState {
     fn default() -> Self {
         Self {
+            interaction: None,
             walker_id: ID_NONE,
             citizen_id: ID_NONE,
             avatar_override: AVATAR_DEFAULT,

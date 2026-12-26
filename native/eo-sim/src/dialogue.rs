@@ -6,7 +6,11 @@
 //! `SocialEngine` inside `LifeSim`. Completely inert when `LifeSim::enable_behavior`
 //! is `false` (zero allocations, zero RNG draws, zero events emitted).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+mod exchange;
+pub use exchange::{ExchangeTopic, ExchangeTurn};
+const PRIORITY_EXCHANGE: u8 = 65;
 
 use eo_data::places::PlaceKind;
 use serde::{Deserialize, Serialize};
@@ -29,7 +33,7 @@ pub const DIALOGUE_PREBUFFER_RADIUS_M: f64 = 24.0;
 pub const DIALOGUE_LOOKAHEAD_MIN_S: f64 = 2.0;
 /// Maximum lookahead lead time for pre-buffered utterances, seconds.
 pub const DIALOGUE_LOOKAHEAD_MAX_S: f64 = 4.0;
-/// Retention window for emitted `DialogueEvent`s on `AgentBuffer::npc_dialogue`, seconds.
+/// Minimum retention window for emitted `DialogueEvent`s on `AgentBuffer::npc_dialogue`, seconds.
 /// Mirrors `fauna_events` so multi-step `World::advance` and triple-buffered `AsyncSim`
 /// consumers tracking `last_utterance_id` never miss an event.
 pub const DIALOGUE_EVENT_KEEP_S: f64 = 2.0;
@@ -526,6 +530,9 @@ pub struct DialogueEvent {
     /// cognitive LLM (`WorldMind`), telling `eo-audio` / `eo-app` not to double-rewrite it.
     #[serde(default)]
     pub pre_authored_by_llm: bool,
+    /// A turn with a simulation-owned deadline and a resident-specific voice.
+    #[serde(default)]
+    pub exchange: bool,
 }
 
 impl DialogueEvent {
@@ -738,6 +745,12 @@ pub struct DialogueStats {
     pub story_lines_emitted: u64,
     pub crime_lines_emitted: u64,
     pub calls_911_emitted: u64,
+    pub exchange_requests: u64,
+    pub exchange_late_results: u64,
+    pub exchange_turns: u64,
+    pub exchange_model_turns: u64,
+    pub exchange_interruptions: u64,
+    pub exchange_max_wait_ms: u64,
 }
 
 /// Conversational micro-behavior overlay merged into `NpcBehaviorCue`.
@@ -765,6 +778,8 @@ impl Default for DialogueCueOverlay {
 pub struct DialogueActorInput {
     pub citizen_id: u32,
     pub pos: P2,
+    /// Reference elevation for standing head offsets. Lowered for a seated
+    /// actor, or NaN when outdoor elevation has yet to be resolved.
     pub y: f64,
     pub yaw: f64,
     pub speed: f64,
@@ -795,9 +810,13 @@ pub struct DialogueActorInput {
     pub player_affinity: f32,
 }
 
+pub(crate) fn eye_height(age: AgeGroup) -> f64 {
+    if age == AgeGroup::Child { 1.24 } else { 1.62 }
+}
+
 impl DialogueActorInput {
     #[inline]
-    fn mouth_pos(&self) -> [f64; 3] {
+    pub(crate) fn mouth_pos(&self) -> [f64; 3] {
         let base_y = if self.y.is_finite() { self.y } else { 0.0 };
         let h = if self.age_group == AgeGroup::Child { 1.18 } else { 1.56 };
         [self.pos[0], base_y + h, self.pos[1]]
@@ -806,7 +825,7 @@ impl DialogueActorInput {
     #[inline]
     fn eye_pos(&self) -> [f64; 3] {
         let base_y = if self.y.is_finite() { self.y } else { 0.0 };
-        let h = if self.age_group == AgeGroup::Child { 1.24 } else { 1.62 };
+        let h = eye_height(self.age_group);
         [self.pos[0], base_y + h, self.pos[1]]
     }
 }
@@ -853,6 +872,7 @@ pub struct DialogueDirector {
     citizen_recent_texts: HashMap<u32, VecDeque<String>>,
     active_speech: HashMap<u32, ActiveSpeech>,
     conversations: HashMap<(u32, u32), ConversationThread>,
+    exchanges: BTreeMap<(u32, u32), exchange::Exchange>,
     /// Cooldown timestamps per `(citizen_id, category_tag)`.
     cooldowns: HashMap<(u32, u8), f64>,
     pair_dialogue_cooldown: HashMap<(u32, u32), f64>,
@@ -885,6 +905,7 @@ impl DialogueDirector {
             citizen_recent_texts: HashMap::new(),
             active_speech: HashMap::new(),
             conversations: HashMap::new(),
+            exchanges: BTreeMap::new(),
             cooldowns: HashMap::new(),
             pair_dialogue_cooldown: HashMap::new(),
             prev_rain_intensity: 0.0,
@@ -906,10 +927,22 @@ impl DialogueDirector {
         self.register
     }
 
-    /// Recent dialogue events retained in the last `DIALOGUE_EVENT_KEEP_S` seconds,
+    /// Recent dialogue events retained through playback and for at least `DIALOGUE_EVENT_KEEP_S` seconds,
     /// ordered by strictly increasing `utterance_id`.
     pub fn recent_events(&self) -> impl Iterator<Item = &DialogueEvent> {
         self.recent_events.iter()
+    }
+
+    /// The next ID marks the beginning of this step's delivered lines.
+    pub(crate) fn transcript_cursor(&self) -> u64 {
+        self.next_utterance_id
+    }
+
+    pub(crate) fn social_lines_since(&self, cursor: u64) -> Vec<(u32, u32, f64)> {
+        self.recent_events.iter().filter(|e| {
+            e.utterance_id >= cursor && e.exchange && e.topic == DialogueTopic::SmallTalk
+                && !e.lookahead_prebuffer && !e.text.is_empty()
+        }).filter_map(|e| Some((e.speaker_id, e.listener_id?, e.started_at_s))).collect()
     }
 
     /// True if `citizen_id` currently has an in-flight live utterance at `time`.
@@ -956,44 +989,30 @@ impl DialogueDirector {
             }
         }
 
-        // 2. Active listener check: someone else is actively speaking directly to `citizen_id`,
-        //    OR `citizen_id` belongs to an active conversation thread right now.
-        let mut active_partner_id: Option<u32> = None;
-        let mut partner_emphasis = 0.0_f32;
-        let mut partner_hostile = false;
-        for (&speaker_id, sp) in &self.active_speech {
-            if sp.listener_id == Some(citizen_id) && time >= sp.started_at_s && time < sp.ends_at_s {
-                active_partner_id = Some(speaker_id);
-                let dur = (sp.ends_at_s - sp.started_at_s).max(0.25) as f32;
-                partner_emphasis = prosodic_emphasis_at(
-                    &sp.text,
-                    time - sp.started_at_s,
-                    dur,
-                    sp.expressiveness,
-                    sp.arousal,
-                    sp.anger,
-                );
-                partner_hostile = sp.topic.is_hostile_or_crisis() || sp.anger > 0.55;
-                break;
-            }
-        }
+        // Hold eye contact while a reply is pending. Only a delivered, non-hostile
+        // line can elicit a nod. If voices overlap, attend to the newest line.
+        let incoming = self.active_speech.iter()
+            .filter(|(_, sp)| sp.listener_id == Some(citizen_id) && time >= sp.started_at_s && time < sp.ends_at_s)
+            .max_by_key(|(_, sp)| sp.utterance_id);
+        let mut active_partner_id = incoming.map(|(&speaker_id, _)| speaker_id);
 
         if active_partner_id.is_none() {
             for thread in self.conversations.values() {
                 if time < thread.expires_at_s {
                     if thread.pair.0 == citizen_id {
                         active_partner_id = Some(thread.pair.1);
-                        partner_hostile = thread.topic.is_hostile_or_crisis();
                         break;
                     } else if thread.pair.1 == citizen_id {
                         active_partner_id = Some(thread.pair.0);
-                        partner_hostile = thread.topic.is_hostile_or_crisis();
                         break;
                     }
                 }
             }
         }
 
+        if active_partner_id.is_none() {
+            active_partner_id = self.exchange_partner(citizen_id);
+        }
         if let Some(pid) = active_partner_id {
             let partner_pos = self
                 .last_eye_pos
@@ -1001,16 +1020,20 @@ impl DialogueDirector {
                 .copied()
                 .map(sanitize_pos3)
                 .unwrap_or([f64::NAN; 3]);
-            let (soc, val) = self
-                .last_listener_traits
-                .get(&citizen_id)
-                .copied()
-                .unwrap_or((0.5, 0.1));
-            let nod = if !partner_hostile {
-                listener_nod_at(time, citizen_id, partner_emphasis, val, soc)
-            } else {
-                0.0
-            };
+            let nod = incoming
+                .filter(|(_, sp)| !sp.topic.is_hostile_or_crisis() && sp.anger <= 0.55)
+                .map_or(0.0, |(_, sp)| {
+                    let (soc, val) = self.last_listener_traits.get(&citizen_id).copied().unwrap_or((0.5, 0.1));
+                    let emphasis = prosodic_emphasis_at(
+                        &sp.text,
+                        time - sp.started_at_s,
+                        (sp.ends_at_s - sp.started_at_s).max(0.25) as f32,
+                        sp.expressiveness,
+                        sp.arousal,
+                        sp.anger,
+                    );
+                    listener_nod_at(time, citizen_id, emphasis, val, soc)
+                });
             return DialogueCueOverlay {
                 is_speaking: false,
                 speaking_emphasis: 0.0,
@@ -1046,6 +1069,7 @@ impl DialogueDirector {
             .keys()
             .any(|&(a, b)| a == cid || b == cid);
 
+        self.interrupt_exchange(cid, time);
         // Cancel in-flight speech and any conversation thread involving this speaker.
         self.active_speech.remove(&cid);
         if had_thread {
@@ -1156,11 +1180,16 @@ impl DialogueDirector {
         let actor_map: HashMap<u32, &DialogueActorInput> =
             sorted.iter().map(|a| (a.citizen_id, a)).collect();
 
+        // Eye positions belong to the current bubble, not the resident's memory.
+        self.last_eye_pos.clear();
+        self.last_listener_traits.clear();
         for a in &sorted {
             self.last_eye_pos.insert(a.citizen_id, a.eye_pos());
             self.last_listener_traits
                 .insert(a.citizen_id, (a.personality.sociability, a.emotion.valence));
         }
+
+        self.step_exchanges(&actor_map, listener_pos, time);
 
         // Remove stale conversation threads whose participants left the bubble or expired.
         self.conversations.retain(|&(a, b), th| {
@@ -1829,6 +1858,48 @@ impl DialogueDirector {
         }
     }
 
+    /// Predict just the next friendly wave response. No cooldown, gesture,
+    /// memory or repetition state is committed. Actual waves select anew.
+    pub(crate) fn preview_player_greeting(&mut self, actor: &DialogueActorInput, time: f64) {
+        let cid = actor.citizen_id;
+        if !time.is_finite() || actor.player_affinity <= HOSTILE_AFFINITY_THRESHOLD
+            || self.on_cooldown(cid, CD_GREET, time) || self.is_citizen_speaking(cid, time)
+            || self.is_in_conversation(cid)
+            || self.recent_events.iter().any(|e| e.speaker_id == cid
+                && e.topic == DialogueTopic::FriendlyGreeting && e.listener_id.is_none()
+                && e.lookahead_prebuffer && e.started_at_s >= time)
+        {
+            return;
+        }
+        let voice = NpcVoiceProfile::for_citizen(
+            cid, self.seed, actor.age_group, actor.occupation, actor.personality,
+        );
+        let topic = DialogueTopic::FriendlyGreeting;
+        let text = self.select_unrepeated(cid, |attempt| {
+            generate_colloquial_line(
+                self.seed, self.register, cid, voice.age_band, topic, 0, actor,
+                None, None, None, 0., false, attempt,
+            )
+        });
+        let utt = DialogueUtterance {
+            est_duration_s: estimate_speech_duration_s(&text, voice.speaking_rate, actor.emotion.arousal),
+            text,
+            topic,
+            turn_index: 0,
+            emotion_tag: "warm",
+            slm_context_json: String::new(),
+            pre_authored_by_llm: false,
+        };
+        self.emit_event(
+            actor, None, actor.eye_pos(), voice, utt, PRIORITY_AMBIENT_PREBUFFER,
+            true, false, time + DIALOGUE_LOOKAHEAD_MAX_S, time,
+        );
+    }
+
+    pub(crate) fn can_acknowledge_wave(&self, cid: u32, time: f64) -> bool {
+        !self.on_cooldown(cid, CD_GREET, time) && !self.is_citizen_speaking(cid, time)
+    }
+
     /// Record an immediate friendly player greeting response when the player waves at `actor`.
     pub fn record_player_wave_response(
         &mut self,
@@ -1929,6 +2000,7 @@ impl DialogueDirector {
         }
 
         let had_thread = self.is_in_conversation(cid);
+        self.interrupt_exchange(cid, time);
         let interrupt_speaker = if should_interrupt {
             self.active_speech.remove(&cid);
             if had_thread {
@@ -2048,6 +2120,7 @@ impl DialogueDirector {
                 SocialState::ChatTalk | SocialState::ArgueTalk | SocialState::Greeting
             );
         let had_thread = self.is_in_conversation(cid);
+        self.interrupt_exchange(cid, time);
 
         let interrupt_speaker = if is_live_crisis {
             self.active_speech.remove(&cid);
@@ -2188,6 +2261,7 @@ impl DialogueDirector {
                 SocialState::ChatTalk | SocialState::ArgueTalk | SocialState::Greeting
             );
         let had_thread = self.is_in_conversation(cid);
+        self.interrupt_exchange(cid, time);
         self.active_speech.remove(&cid);
         if had_thread {
             self.conversations.retain(|&(a, b), _| a != cid && b != cid);
@@ -2317,6 +2391,29 @@ impl DialogueDirector {
         )
     }
 
+    /// Pure selection shared with a speech preview. Only a delivered line
+    /// should update the repetition history.
+    fn select_unrepeated(&self, speaker_id: u32, candidate: impl Fn(u32) -> String) -> String {
+        let mut chosen = String::new();
+        for attempt in 0..40u32 {
+            let candidate = candidate(attempt);
+            let used_globally = self.recent_texts.iter().any(|(t, _)| t == &candidate);
+            let used_by_self = self
+                .citizen_recent_texts
+                .get(&speaker_id)
+                .is_some_and(|q| q.iter().any(|t| t == &candidate));
+            if !used_globally && !used_by_self {
+                chosen = candidate;
+                break;
+            }
+            if chosen.is_empty() {
+                chosen = candidate;
+            }
+        }
+
+        chosen
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn compose_utterance_detailed(
         &mut self,
@@ -2339,9 +2436,8 @@ impl DialogueDirector {
         location_label: Option<&str>,
         time: f64,
     ) -> DialogueUtterance {
-        let mut chosen = String::new();
-        for attempt in 0..40u32 {
-            let candidate = generate_colloquial_line(
+        let chosen = self.select_unrepeated(speaker_id, |attempt| {
+            generate_colloquial_line(
                 self.seed,
                 self.register,
                 speaker_id,
@@ -2355,20 +2451,8 @@ impl DialogueDirector {
                 rain_intensity,
                 special_flag,
                 attempt,
-            );
-            let used_globally = self.recent_texts.iter().any(|(t, _)| t == &candidate);
-            let used_by_self = self
-                .citizen_recent_texts
-                .get(&speaker_id)
-                .is_some_and(|q| q.iter().any(|t| t == &candidate));
-            if !used_globally && !used_by_self {
-                chosen = candidate;
-                break;
-            }
-            if chosen.is_empty() {
-                chosen = candidate;
-            }
-        }
+            )
+        });
 
         // Remember globally & per-speaker so crowds never repeat identical lines back-to-back.
         self.recent_texts.push_back((chosen.clone(), time));
@@ -2439,6 +2523,9 @@ impl DialogueDirector {
         start_at_s: f64,
         now: f64,
     ) {
+        if self.exchange_partner(pair.0).is_some() || self.exchange_partner(pair.1).is_some() {
+            return;
+        }
         let turns_roll = Key::new()
             .int(self.seed as u64)
             .str("-turns-")
@@ -2517,6 +2604,7 @@ impl DialogueDirector {
             turn_index: utt.turn_index,
             topic: utt.topic,
             pre_authored_by_llm: utt.pre_authored_by_llm,
+            exchange: priority == PRIORITY_EXCHANGE,
             slm_context_json: utt.slm_context_json,
         };
 
@@ -2546,8 +2634,7 @@ impl DialogueDirector {
             self.recent_events.pop_front();
         }
         // Keep retention bounded by `now` without discarding future pre-buffered events.
-        self.recent_events
-            .retain(|e| now - e.started_at_s <= DIALOGUE_EVENT_KEEP_S);
+        self.retain_deliveries(now);
         ev
     }
 
@@ -2597,6 +2684,9 @@ impl DialogueDirector {
     /// replace it, before the first live turn of a friendly conversation.
     pub(crate) fn pair_available(&self, a: u32, b: u32, now: f64) -> bool {
         let pair = canonical_pair(a, b);
+        if self.exchange_partner(a).is_some() || self.exchange_partner(b).is_some() {
+            return false;
+        }
         self.pair_dialogue_cooldown
             .get(&pair)
             .is_none_or(|&until| now >= until)
@@ -2670,10 +2760,20 @@ impl DialogueDirector {
         }
     }
 
-    fn prune_expired(&mut self, now: f64) {
+    fn retain_deliveries(&mut self, now: f64) {
+        let active = &self.active_speech;
+        self.recent_events.retain(|event| {
+            let age = now - event.started_at_s;
+            age <= DIALOGUE_EVENT_KEEP_S
+                || (age < f64::from(event.est_duration_s)
+                    && active.get(&event.speaker_id)
+                        .is_some_and(|speech| speech.utterance_id == event.utterance_id))
+        });
+    }
+
+    pub(crate) fn prune_expired(&mut self, now: f64) {
         self.active_speech.retain(|_, sp| now < sp.ends_at_s + 0.10);
-        self.recent_events
-            .retain(|e| now - e.started_at_s <= DIALOGUE_EVENT_KEEP_S);
+        self.retain_deliveries(now);
         if self.cooldowns.len() > 512 {
             self.cooldowns.retain(|_, &mut until| now < until);
         }
@@ -2692,7 +2792,8 @@ impl DialogueDirector {
 
     #[inline]
     fn is_in_conversation(&self, cid: u32) -> bool {
-        self.conversations.keys().any(|&(a, b)| a == cid || b == cid)
+        self.exchange_partner(cid).is_some()
+            || self.conversations.keys().any(|&(a, b)| a == cid || b == cid)
     }
 }
 
@@ -5517,7 +5618,7 @@ mod tests {
     use crate::output::ID_NONE;
     use std::collections::HashSet;
 
-    fn sample_actor(id: u32, pos: P2) -> DialogueActorInput {
+    pub(super) fn sample_actor(id: u32, pos: P2) -> DialogueActorInput {
         DialogueActorInput {
             citizen_id: id,
             pos,
@@ -5550,6 +5651,42 @@ mod tests {
             strongest_player_memory: None,
             player_affinity: 0.0,
         }
+    }
+
+    #[test]
+    fn preview_player_greeting_does_not_commit_and_revalidates_on_wave() {
+        let mut dir = DialogueDirector::new(99);
+        let mut actor = sample_actor(7, [0., 0.]);
+        let player = [1., 0., 1.];
+        dir.preview_player_greeting(&actor, 0.);
+        dir.preview_player_greeting(&actor, 1.);
+        assert_eq!(dir.stats.prebuffers_emitted, 1);
+        assert_eq!(dir.stats.utterances_emitted, 0);
+        assert!(!dir.is_citizen_speaking(7, 1.));
+        assert!(dir.recent_texts.is_empty() && dir.citizen_recent_texts.is_empty());
+        assert!(dir.cooldowns.is_empty());
+        let expected = dir.recent_events().next().unwrap().clone();
+        assert!(expected.lookahead_prebuffer && !expected.exchange);
+        actor.player_affinity = 0.75;
+        dir.record_player_wave_response(&actor, player, 0.3, 2.);
+        let spoken = dir.recent_events().last().unwrap();
+        assert!(!spoken.lookahead_prebuffer);
+        assert_eq!(spoken.text, expected.text);
+        assert_eq!(spoken.voice_profile.voice_seed, expected.voice_profile.voice_seed);
+        assert_eq!(spoken.emotion_tag, expected.emotion_tag);
+        assert_eq!(dir.recent_texts.len(), 1);
+        dir.preview_player_greeting(&actor, 7.);
+        assert_eq!(dir.stats.prebuffers_emitted, 1);
+
+        let mut hostile = DialogueDirector::new(99);
+        hostile.preview_player_greeting(&actor, 0.);
+        actor.player_affinity = -1.;
+        hostile.record_player_wave_response(&actor, player, 0., 1.);
+        let spoken = hostile.recent_events().last().unwrap();
+        assert_eq!(spoken.topic, DialogueTopic::MemoryRecognition);
+        assert_ne!(spoken.text, expected.text);
+        hostile.preview_player_greeting(&actor, 12.);
+        assert_eq!(hostile.stats.prebuffers_emitted, 1);
     }
 
     #[test]

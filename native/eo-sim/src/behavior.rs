@@ -174,19 +174,12 @@ pub struct ActorMemorySummary {
 }
 
 /// Fixed 12-slot episodic memory ring buffer per citizen.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct MemoryRing {
-    slots: [Option<MemoryEntry>; MEMORY_SLOTS],
+    // Many distant residents have never witnessed a memorable event.
+    // Keep the fixed slot order, allocating it on the first observation.
+    slots: Option<Box<[Option<MemoryEntry>; MEMORY_SLOTS]>>,
     head: usize,
-}
-
-impl Default for MemoryRing {
-    fn default() -> Self {
-        Self {
-            slots: [None; MEMORY_SLOTS],
-            head: 0,
-        }
-    }
 }
 
 impl MemoryRing {
@@ -195,8 +188,9 @@ impl MemoryRing {
     /// stimuli (e.g. tailing) never flood all 12 slots. When full, evicts the lowest
     /// decayed-salience slot (tie-breaking by oldest timestamp).
     pub fn push(&mut self, entry: MemoryEntry) {
+        let slots = self.slots.get_or_insert_with(|| Box::new([None; MEMORY_SLOTS]));
         // Refresh an identical recent memory in place.
-        for slot in &mut self.slots {
+        for slot in slots.iter_mut() {
             if let Some(existing) = slot {
                 if existing.actor_id == entry.actor_id
                     && existing.kind == entry.kind
@@ -219,8 +213,8 @@ impl MemoryRing {
         // Fill next open slot in ring order if space remains.
         for offset in 0..MEMORY_SLOTS {
             let idx = (self.head + offset) % MEMORY_SLOTS;
-            if self.slots[idx].is_none() {
-                self.slots[idx] = Some(entry);
+            if slots[idx].is_none() {
+                slots[idx] = Some(entry);
                 self.head = (idx + 1) % MEMORY_SLOTS;
                 return;
             }
@@ -230,7 +224,7 @@ impl MemoryRing {
         let mut evict_idx = self.head;
         let mut worst_score = f32::INFINITY;
         let mut worst_time = f64::INFINITY;
-        for (i, slot) in self.slots.iter().enumerate() {
+        for (i, slot) in slots.iter().enumerate() {
             if let Some(m) = slot {
                 let s = m.effective_weight(entry.time);
                 if s < worst_score - 1e-4 || ((s - worst_score).abs() <= 1e-4 && m.time < worst_time) {
@@ -240,25 +234,32 @@ impl MemoryRing {
                 }
             }
         }
-        self.slots[evict_idx] = Some(entry);
+        slots[evict_idx] = Some(entry);
         self.head = (evict_idx + 1) % MEMORY_SLOTS;
     }
 
     /// Prune memories whose decayed salience dropped below `0.02`.
     pub fn prune(&mut self, now: f64) {
-        for slot in &mut self.slots {
+        let Some(slots) = self.slots.as_deref_mut() else { return };
+        let mut occupied = false;
+        for slot in slots.iter_mut() {
             if let Some(m) = slot {
                 if m.decayed_salience(now) < 0.02 {
                     *slot = None;
+                } else {
+                    occupied = true;
                 }
             }
+        }
+        if !occupied {
+            self.slots = None;
         }
     }
 
     /// Number of active stored memories in this ring buffer.
     #[inline]
     pub fn len(&self) -> usize {
-        self.slots.iter().filter(|s| s.is_some()).count()
+        self.iter().count()
     }
 
     #[inline]
@@ -268,7 +269,7 @@ impl MemoryRing {
 
     /// Iterate over all active memory entries.
     pub fn iter(&self) -> impl Iterator<Item = &MemoryEntry> {
-        self.slots.iter().filter_map(|s| s.as_ref())
+        self.slots.as_deref().into_iter().flatten().filter_map(Option::as_ref)
     }
 
     /// Aggregate active memories concerning `actor_id` at simulation time `now`.
@@ -1665,6 +1666,22 @@ impl BehaviorEngine {
         time: f64,
         social: &mut SocialEngine,
     ) {
+        self.record_wave(cid, personality, player_pos, place_id, time, social, false);
+    }
+
+    /// Remember the person without asking the movement planner to turn
+    /// around or stop at a crossing or a doorway.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_wave(
+        &mut self,
+        cid: u32,
+        personality: Personality,
+        player_pos: [f64; 3],
+        place_id: PlaceId,
+        time: f64,
+        social: &mut SocialEngine,
+        passing: bool,
+    ) {
         self.stats.player_waves += 1;
         let existing_aff = social
             .graph
@@ -1673,6 +1690,7 @@ impl BehaviorEngine {
 
         // Hostile / traumatized citizens do not instantly forgive a wave.
         if existing_aff <= HOSTILE_AFFINITY_THRESHOLD {
+            if passing { return; }
             let mind = self.mind_mut(cid);
             mind.alert_target_world = [player_pos[0], player_pos[1] + 1.62, player_pos[2]];
             mind.alert_weight = mind.alert_weight.max(0.75);
@@ -1710,10 +1728,12 @@ impl BehaviorEngine {
         em.anger = (em.anger - 0.15).max(0.0);
 
         let mind = self.mind_mut(cid);
-        mind.last_wave_time_s = time;
-        mind.alert_target_world = [player_pos[0], player_pos[1] + 1.62, player_pos[2]];
-        mind.alert_weight = mind.alert_weight.max(0.85);
-        mind.reaction_dwell_s = 0.0; // Re-evaluate immediately for crisp greeting!
+        if !passing {
+            mind.last_wave_time_s = time;
+            mind.alert_target_world = [player_pos[0], player_pos[1] + 1.62, player_pos[2]];
+            mind.alert_weight = mind.alert_weight.max(0.85);
+            mind.reaction_dwell_s = 0.0;
+        }
         mind.memories.push(MemoryEntry {
             time,
             actor_id: PLAYER_ACTOR_ID,
@@ -3210,6 +3230,33 @@ pub fn blend_yaw(cur: f64, target: f64, max_step: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_ring_refresh_decay_and_reuse_preserve_the_residents_own_history() {
+        let mut ring = MemoryRing::default();
+        ring.prune(10.);
+        assert!(ring.is_empty());
+        let event = MemoryEntry {
+            actor_id: 7,
+            kind: MemoryKind::FriendlyChat,
+            time: 10.,
+            place_id: 1,
+            salience: 0.8,
+            valence: 0.6,
+            confidence: 1.,
+        };
+        ring.push(event);
+        ring.push(MemoryEntry { time: 12., place_id: 2, salience: 0.2, ..event });
+        assert_eq!(ring.len(), 1);
+        let snapshot = ring.clone();
+        ring.prune(12. + 32. * event.kind.half_life_s());
+        assert!(ring.is_empty());
+        ring.push(MemoryEntry { actor_id: 17, time: 90000., ..event });
+        assert_eq!(ring.iter().next().unwrap().actor_id, 17);
+        assert_eq!(snapshot.iter().copied().collect::<Vec<_>>(), [MemoryEntry {
+            time: 12., place_id: 2, ..event
+        }]);
+    }
 
     #[test]
     fn memory_ring_caps_at_12_and_preserves_high_salience_trauma() {
