@@ -6,6 +6,7 @@ mod crop;
 mod lob;
 mod ponytail;
 mod waves;
+pub(crate) use waves::strand_guide;
 
 use glam::{Vec2, Vec3, vec3};
 use std::f32::consts::{PI, TAU};
@@ -106,6 +107,9 @@ pub(crate) struct Cut {
     pub edge: Option<(usize, usize)>,
     pub tied: bool,
     pub fit_edge_rows: bool,
+    // Optional near-field sampling plan for curved cuts. Each entry
+    // points to an original grid and gives the desired reduced grid.
+    pub portrait: Vec<(u32, [usize; 2], [usize; 2])>,
 }
 
 // C1 through the comb line, temple, ear and tips, including both ends.

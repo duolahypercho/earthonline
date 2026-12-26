@@ -51,22 +51,27 @@ fn fall(side: f32, u: f32, t: f32, seed: f32, inner: bool) -> Vec3 {
     let x = -0.234 + 0.216 * u + (0.012 * body - side * overlap) * (1. - 3. * t).max(0.) * part;
     let z = 0.825 - 1.495 * u + 0.43 * (u - 0.72).max(0.);
     let root = vec3(x, (1. - x * x - z * z).max(0.12).sqrt(), z).normalize();
+    // Let the upper and lower arcs meet with a continuous tangent.
     let h = (t * 2.).min(1.);
+    let soft = ((h - 0.69).max(0.) / 0.31).powi(2);
+    let h = h + (1. - h) * soft;
     let crown = 0.28 - if inner { 0. } else { 0.84 * nape.min(0.32) };
     let dir = root.lerp(radial, h) + Vec3::Y * (crown * (PI * h).sin() + 0.045 * h);
-    let lift_off = (h * 3.).min(1.);
+    let lift_off = (h * 2.27).min(1.);
+    let lift_off = lift_off * (2. - lift_off);
     let radius = if inner { 1.045 - 0.048 * part } else { 1.045 };
-    let r = radius + (1.218 - radius) * lift_off;
+    let r = radius + (1.195 - radius) * lift_off + 0.049 * body * lift * lift;
     let dome = dir.normalize() * r
         + Vec3::Z * (0.106 * (1. - h))
         + vec3(side * 0.064, 0.035 + 0.028 * side, 0.043) * lift;
     let sweep = 0.097 * (2.61 * PI * s + phase).sin() + 0.082 * body;
-    let width = 0.083 * turn + 0.055 * body - 0.026 * s;
+    let width = 0.072 * turn + 0.062 * body - 0.026 * s;
     let end = dome + radial * (0.099 + width) + along * sweep + vec3(0., 0., 0.115 * front - 0.04 * s);
     let blend = ((s + 0.115) * (1.67 + 0.44 * layer + 0.47 * body)).min(1.);
     let weight = blend * blend * (3. - 2. * blend);
     let mut p = dome.lerp(end, weight * (h * h));
-    p.y -= s * reach;
+    let drop = s * (1. - 0.044 * (1. - s).powi(3));
+    p.y -= drop * reach;
     // A soft turn away from the part rather than a straight peak.
     let temple = (1. - 3.8 * u).clamp(0., 1.);
     let fringe = (1. - 2.32 * t).max(0.);
@@ -91,16 +96,16 @@ fn fall(side: f32, u: f32, t: f32, seed: f32, inner: bool) -> Vec3 {
 // from farther back and curls away sooner, leaving the cheek visible.
 fn sweep(u: f32, t: f32, seed: f32) -> Vec3 {
     let body = seed - 0.5;
-    let root = hairline(-0.248 + 0.28 * u, 0.5 + 0.22 * body) + vec3(-0.024, 0.213, -0.088) * u;
+    let root = hairline(-0.248 + 0.28 * u, 0.5 + 0.72 * body) + vec3(-0.024, 0.213, -0.088) * u;
     // Vary the lift along the edge, where the sweep turns across the
     // forehead. Rejoin the long arc before the locks reach the temple.
     let lift = 0.018 * body;
     let arc = vec3(0.021 * body, lift, -0.008 * body);
     let path = [
         root,
-        vec3(0.01, 0.54, 1.13) + vec3(0.113, 0.248, -0.091) * u,
-        vec3(0.32, 0.43, 1.20) + vec3(0.14, 0.27, -0.135) * u,
-        vec3(0.58, 0.31, 1.15) + vec3(0.205, 0.25, -0.18) * u,
+        vec3(0.01, 0.508, 1.114) + vec3(0.113, 0.248, -0.091) * u,
+        vec3(0.32, 0.404, 1.19) + vec3(0.14, 0.27, -0.135) * u,
+        vec3(0.58, 0.306, 1.152) + vec3(0.205, 0.25, -0.18) * u,
         vec3(0.81, 0.15, 1.073) + vec3(0.26, 0.27, -0.25) * u,
         vec3(0.943, -0.045, 0.956) + vec3(0.28, 0.23, -0.31) * u,
         vec3(1.044, -0.259, 0.817) + vec3(0.275, 0.17, -0.30) * u,
@@ -109,10 +114,10 @@ fn sweep(u: f32, t: f32, seed: f32) -> Vec3 {
         vec3(0.979, -0.911, 0.831) + vec3(0.235, 0.18, -0.31) * u,
         vec3(1.127, -1.134, 0.718) + vec3(0.21, 0.18, -0.32) * u,
     ];
-    let bend = (t * 4.1 * PI + 1.72 * u + 0.68 * body).sin();
-    let drift = vec3(0.078 * bend, 0.2 * body, 0.071 * body - 0.053 * bend);
+    let bend = (t * 3.56 * PI + 1.52 * u + 1.12 * body).sin();
+    let drift = vec3(0.066 * bend, 0.23 * body, 0.081 * body - 0.043 * bend);
     let fringe = (1. - 4. * t).max(0.);
-    let edge = Vec3::Y * (0.052 * body * (PI * (2.9 * t).min(1.)).sin());
+    let edge = Vec3::Y * (0.063 * body * (PI * (2.3 * t).min(1.)).sin());
     contour(spline(&path, t) + drift * (t * t) + arc * (fringe * fringe * (3. - 2. * fringe)) + edge)
 }
 
@@ -123,6 +128,11 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool, lob: bo
         // above the ear and at the back of the part.
         wisp_bend: if lob { 1. } else { 0.40 },
         ..Tessellation::new(level, dense)
+    };
+    let close = level == 0;
+    let grid = Tessellation {
+        across: if close && !dense { 2 } else { grid.across },
+        ..grid
     };
     let lining = Tessellation {
         count: (grid.count / 2).max(4),
@@ -158,6 +168,18 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool, lob: bo
         cut.layer_profile(&grid, key, outer_free, true, |u, t, s| {
             fall(side, span(u), t, s, false) + Vec3::Y * (trim * t.powi(4))
         });
+        if close {
+            // Use a continuous guide at portrait distance. Only the
+            // two-segment distant locks need an explicit crown split.
+            for (i, &(start, source)) in cut.sheets[first..].iter().enumerate() {
+                let grid = if i < lining.count {
+                    [source[0], 6]
+                } else {
+                    [1, if dense { 13 } else { 11 }]
+                };
+                cut.portrait.push((start, source, grid));
+            }
+        }
         // A two-segment reduction needs a sample on the crown before
         // the locks turn down the back. Share this row between both arcs.
         let last = cut.sheets.len();
@@ -184,6 +206,7 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool, lob: bo
     };
     feather(&mut cut.vertices[first_side..], 1.75);
     let first_fringe = cut.vertices.len();
+    let first_fringe_sheet = cut.sheets.len();
     cut.layer_profile(&framing, salt + 16384, fringe_free, true, |u, t, s| {
         if lob {
             let setback = trim * t * t;
@@ -193,23 +216,70 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool, lob: bo
         }
     });
     feather(&mut cut.vertices[first_fringe..], 0.40);
-    if grid.wisps > 0 {
-        edge(cut, salt + 20480, lob);
+    if close {
+        for &(start, grid) in &cut.sheets[first_fringe_sheet..] {
+            cut.portrait.push((start, grid, [2, 12]));
+        }
+        // Reuse the original vertex and triangle budgets for escaping
+        // strands and fitted roots. Keep the full sheets at distance.
+        let loose = if dense { 16 } else { 8 };
+        let count = if dense { 28 } else { 16 };
+        loose_locks(cut, salt + 24576, lob, loose);
+        let front = if dense { 180 } else { count * 3 / 4 };
+        let part = if dense { 80 } else { count - front };
+        edge(cut, salt + 20480, lob, front, part);
+        let start = cut.edge.unwrap().0;
+        for i in 0..count {
+            let offset = start + i * (front + part) / count * 14;
+            cut.portrait.push((offset as u32, [1, 6], [1, 6]));
+        }
+    }
+}
+
+// Split a few individual shafts from the outer guide. Their lift peaks
+// before the ear, then gravity draws the tapered tip back into the cut.
+fn loose_locks(cut: &mut Cut, salt: u32, lob: bool, count: usize) {
+    let fall = if lob { super::lob::fall } else { fall };
+    let sweep = if lob { super::lob::sweep } else { sweep };
+    for i in 0..count {
+        let key = salt + i as u32 * 11;
+        let seed = noise(key);
+        let side = if i % 2 == 0 { -1. } else { 1. };
+        let fringe = i % 4 == 3;
+        let start = if fringe {
+            0.015 + 0.46 * noise(key + 1)
+        } else {
+            0.02 + 0.32 * noise(key + 1)
+        };
+        let length = 0.72 + 0.25 * noise(key + 2);
+        let lift = 0.071 + 0.063 * noise(key + 3);
+        let turn = noise(key + 4) - 0.5;
+        let width = 0.005 + 0.003 * noise(key + 5);
+        let offset = cut.vertices.len() as u32;
+        cut.sheet([1, 14], (seed * 255.) as u8, 0.51, true, |u, t| {
+            let s = t * length;
+            let drift = 0.12 * turn * (PI * t).sin();
+            let guide = |a| if fringe { sweep(a, s, seed) } else { fall(side, a, s, seed, false) };
+            let a = start + drift;
+            let p = guide(a);
+            let across = (guide(a + 0.01) - guide(a - 0.01)).normalize_or(Vec3::Z);
+            let n = if fringe { Vec3::Z } else { vec3(p.x, p.y.max(0.), p.z).normalize_or(Vec3::Y) };
+            p + n * (lift * (PI * t).sin()) + across * (width * (u - 0.5))
+        });
+        cut.portrait.push((offset, [1, 14], [1, 14]));
     }
 }
 
 // The comb sweeps away from the part in two directions. Grow the
 // shorter fibres on the same scalp, with a few curling back towards
 // the brow. They stay close to the head, even when the long ends sway.
-fn edge(cut: &mut Cut, salt: u32, lob: bool) {
+fn edge(cut: &mut Cut, salt: u32, lob: bool, count: usize, part_count: usize) {
     let steps = 6;
     cut.edge = Some((cut.vertices.len(), steps));
     cut.fit_edge_rows = true;
     let part = if lob { -0.284 } else { -0.234 };
-    let count = if lob { 208 } else { 180 };
-    let part_count = 80;
     for i in 0..count + part_count {
-        let key = salt + 5 * i;
+        let key = salt + 5 * i as u32;
         let side = if i % 2 == 0 { -1. } else { 1. };
         let (root, tangent, length, lift) = if i < count {
             let a = -0.81 + 1.62 * (i as f32 + noise(key)) / count as f32;
@@ -217,7 +287,7 @@ fn edge(cut: &mut Cut, salt: u32, lob: bool) {
             let sweep = a.max(0.);
             let tuck = (part - a).max(0.);
             let crown = if lob { 0.533 - 0.041 * tuck } else { 0.529 + 0.087 * (6.5 * tuck).sin() };
-            let height = 0.912 * (crown - 0.26 * sweep - 0.178 * sweep * sweep)
+            let height = 0.894 * (crown - 0.26 * sweep - 0.178 * sweep * sweep)
                 - 0.81 * (tuck - 0.42).max(0.)
                 + 0.013 * (10. * a + 0.6).sin()
                 + 0.046 * (noise(key + 1) - 0.5);
@@ -229,8 +299,8 @@ fn edge(cut: &mut Cut, salt: u32, lob: bool) {
             let loose = noise(key + 2) < 0.19;
             let angle = if loose { -0.15 - 0.87 * noise(key + 3) } else { 0.32 + 0.64 * noise(key + 3) };
             let tangent = across * (side * angle.cos()) + up * angle.sin();
-            let length = if loose { 0.041 + 0.101 * noise(key + 1) } else { 0.194 + 0.19 * noise(key + 2) };
-            let lift = if loose { 0.015 } else { 0.074 };
+            let length = if loose { 0.061 + 0.13 * noise(key + 1) } else { 0.224 + 0.21 * noise(key + 2) };
+            let lift = if loose { 0.015 } else { 0.090 };
             (root, tangent, length, lift)
         } else {
             // Stagger the roots along the split. The comb line curves
@@ -242,12 +312,12 @@ fn edge(cut: &mut Cut, salt: u32, lob: bool) {
             let along = vec3(0., z, -root.y).normalize();
             let tangent = along.cross(root) * side + along * (0.16 + 0.33 * noise(key + 2));
             let length = 0.40 + 0.36 * noise(key + 3);
-            let lift = if lob { 0.172 - 0.104 * h } else { 0.251 - 0.041 * h };
+            let lift = if lob { 0.181 - 0.094 * h } else { 0.274 - 0.041 * h };
             (root, tangent.normalize(), length, lift)
         };
         let lateral = root.cross(tangent);
         let seed = noise(key + 4);
-        let width = 0.004 + 0.003 * seed;
+        let width = 0.006 + 0.004 * seed;
         let curl = 0.103 * (noise(key + 1) - 0.5);
         cut.sheet([1, steps], (seed * 255.) as u8, 0.04, true, |u, t| {
             let drift = curl * t * t + (u - 0.5) * width * (1. - 0.54 * t * t);
@@ -264,4 +334,37 @@ fn edge(cut: &mut Cut, salt: u32, lob: bool) {
             direction * (1. + rise)
         });
     }
+}
+
+// Follow the same comb as the structural locks, allowing neighbouring
+// fibres to cross and settle at different heights. Coordinates are in
+// scalp radii; the caller retains the measured root and knot radii.
+pub(crate) fn strand_guide(
+    local: Vec3, lob: bool, seed: f32, turn: f32, t: f32,
+) -> Vec3 {
+    let part = if lob { -0.284 } else { -0.234 };
+    let side = (local.x - part - (0.82 - local.z) * 0.15).signum();
+    let front = side > 0. && local.z > 0.67 && local.x < 0.52;
+    let wander = (PI * t).sin();
+    let drift = 0.093 * turn * wander;
+    let reach = 0.77 + 0.17 * seed;
+    let path = if front {
+        let u = (0.83 - local.z).clamp(0.02, 0.21) * 2.4 + drift;
+        let start = ((local.x - part) * 0.26).clamp(0., 0.2);
+        let s = start + (reach - start) * t;
+        if lob { super::lob::sweep(u, s, seed) } else { sweep(u, s, seed) }
+    } else {
+        let u = ((0.825 - local.z) / 1.495).clamp(0.01, 0.52) + drift;
+        let start = ((local.x - part).abs() * if lob { 0.54 } else { 0.38 }).min(0.32);
+        let s = start + (reach - start) * t;
+        if lob { super::lob::fall(side, u, s, seed, false) } else { fall(side, u, s, seed, false) }
+    };
+    let normal = if front {
+        Vec3::Z
+    } else {
+        vec3(path.x, path.y.max(0.), path.z).normalize_or(Vec3::Y)
+    };
+    let rise = (0.037 + 0.109 * seed) * wander + 0.026 * turn * t;
+    let blend = (t * 4.5).min(1.);
+    local.lerp(path + normal * rise, blend * (2. - blend))
 }

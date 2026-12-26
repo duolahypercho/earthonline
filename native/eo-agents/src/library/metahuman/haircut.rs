@@ -195,17 +195,18 @@ impl Scalp {
     }
 }
 
-// Restyle only the short emerging fibres. Reuse the face-triangle frames
+// Keep the measured scalp's root triangles and radii. Reuse the face-triangle frames
 // consumed by the GPU skin pass and by the density bake. The long section
 // beyond each root is supplied by the combed sheets at every distance.
 fn comb(mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, style: PortraitHair) {
     let knots = groom.verts_per_strand as usize;
     let mut lo = Vec3::splat(f32::MAX);
     let mut hi = -lo;
-    for (strand, control) in groom
+    for (index, (strand, control)) in groom
         .strands
         .iter()
         .zip(groom.control_verts.chunks_exact_mut(knots))
+        .enumerate()
     {
         let base = strand.tri_idx as usize * 3;
         let [a, b, c] =
@@ -220,6 +221,28 @@ fn comb(mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, style: PortraitH
         let bits = strand.clump_seed_mel.wrapping_mul(0x7feb_352d);
         let turn = (bits >> 16) as f32 / 65536. - 0.5;
         let phase = (bits & 65535) as f32 / 65536.;
+        // Only a sparse subset of the portrait prefix needs the longer
+        // trajectory. The source's draw order and all roots stay intact.
+        if index < 4608 && matches!(style, PortraitHair::Waves | PortraitHair::Lob)
+            && local.y > 0.40 && local.z > 0.03 && local.x.abs() < 0.65
+            && phase > 0.28
+        {
+            for (j, knot) in control.iter_mut().enumerate().skip(2) {
+                let t = j as f32 / (knots - 1) as f32;
+                let p = crate::portrait_hair::strand_guide(local, style == PortraitHair::Lob, phase, turn, t);
+                let offset = (p - local) * scalp.radii;
+                *knot = [x.dot(offset), y.dot(offset), n.dot(offset), knot[3]];
+                let next = root + offset;
+                lo = lo.min(next);
+                hi = hi.max(next);
+            }
+            // Interpolate the first departure to avoid a kink where the
+            // measured root and the analytic comb meet.
+            for axis in 0..3 {
+                control[1][axis] = 0.5 * control[2][axis];
+            }
+            continue;
+        }
         let part = local.x + 0.13 + 0.13 * local.z;
         let edge = local.z > 0.50 && (0.03..0.64).contains(&local.y);
         let baby = edge && phase < 0.28;
@@ -303,13 +326,21 @@ impl Bound {
         (0..keep).map(move |i| self.cut.sheets[(i * count + count / 2) / keep])
     }
 
+    fn grids(&self, level: usize) -> impl Iterator<Item = (u32, [usize; 2], [usize; 2])> + '_ {
+        let plan = if level == 0 { self.cut.portrait.as_slice() } else { &[] };
+        plan.iter().copied().chain(
+            self.sheets(level)
+                .take(if plan.is_empty() { usize::MAX } else { 0 })
+                .map(move |(start, grid)| (start, grid, Self::grid(grid, level))),
+        )
+    }
+
     /// Reserve space inside the same triangle target as a source head.
     /// Preserve at least half the budget for anatomy even at the last tier.
     pub(super) fn body_budget(&self, level: usize, target: usize) -> usize {
         let locks = self
-            .sheets(level)
-            .map(|(_, grid)| {
-                let [w, h] = Self::grid(grid, level);
+            .grids(level)
+            .map(|(_, _, [w, h])| {
                 2 * w * h
             })
             .sum::<usize>();
@@ -338,8 +369,7 @@ impl Bound {
     ) {
         // Level zero is the reduced live portrait. Its neighbours are the
         // ordinary 1..3 person tiers with no individual stray hairs.
-        for (offset, [across, along]) in self.sheets(level) {
-            let [w, h] = Self::grid([across, along], level);
+        for (offset, [across, along], [w, h]) in self.grids(level) {
             let first = tier.vertices.len() as u32;
             for row in 0..=h {
                 let y = (row * along + h / 2) / h;
