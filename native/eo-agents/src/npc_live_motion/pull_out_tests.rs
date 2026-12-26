@@ -252,3 +252,54 @@ fn pull_out_drawn_roots_are_continuous() {
     println!("fastest root {:.1} cm per frame ({})", worst.0 * 100.0, worst.1);
     assert!(worst.0 < 0.12, "{worst:?}");
 }
+
+#[test]
+fn pull_out_a_car_driving_off_is_let_go_first_and_drags_nobody() {
+    let take = PullOut::new(cars()[0], Resist::DrivesOff);
+    let still = take.at(0.69).player.pelvis;
+    for (t, s) in frames(&take) {
+        if take.car_ahead_m(t) > 0.0 {
+            assert!(s.player.holds.iter().all(Option::is_none), "still holding at {t}");
+            assert!(s.player.pelvis.distance(still) < 0.05, "carried along at {t}");
+        }
+    }
+    assert!(take.car_ahead_m(take.end_s()) > 1.0);
+}
+
+#[test]
+fn pull_out_cancel_works_until_the_first_foot_is_on_the_road() {
+    for resist in [Resist::GiveUp, Resist::HoldOn, Resist::FightBack] {
+        let take = PullOut::new(cars()[0], resist);
+        let mut early = take;
+        early.cancel(take.commit_s() - DT);
+        assert_eq!(early.at(early.end_s()).stage, Stage::Aborted);
+        assert!(take.at(take.commit_s() - 0.05).driver.feet.iter().all(|f| f.y > 0.0), "{resist:?}: a foot is down");
+    }
+}
+
+#[test]
+fn pull_out_picks_a_clear_landing_and_keeps_its_rules_there() {
+    let car = cars()[0];
+    let usual = PullOut::new(car, Resist::GiveUp).landing();
+    let mut blocked = PullOut::new(car, Resist::GiveUp);
+    assert!(blocked.choose_landing(|_, _| false).is_none());
+    // Something behind: each later choice is taken in turn, all without a jump.
+    for skip in 1..6 {
+        let tried = std::cell::Cell::new(0);
+        let mut take = PullOut::new(car, Resist::GiveUp);
+        let spot = take.choose_landing(|_, _| {
+            tried.set(tried.get() + 1);
+            tried.get() > skip
+        })
+        .unwrap();
+        assert!(spot.distance(usual) > 0.2);
+        for w in frames(&take).windows(2) {
+            for (p, q) in points(&w[0].1.driver).iter().zip(points(&w[1].1.driver)) {
+                assert!(p.distance(q) < 0.12, "spot {skip} at {}", w[1].0);
+            }
+            let gap = apart((w[1].1.player.pelvis, w[1].1.player.head), (w[1].1.driver.pelvis, w[1].1.driver.head));
+            assert!(gap > 2.0 * BODY_RADIUS_M - 0.02, "spot {skip} at {}: {gap}", w[1].0);
+        }
+        assert!(take.at(take.end_s()).driver.pelvis.with_y(0.0).distance(spot) < 0.05);
+    }
+}

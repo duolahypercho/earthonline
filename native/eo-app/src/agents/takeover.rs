@@ -5,7 +5,7 @@ use eo_agents::feed::{TrafficPoses, VehicleSlot};
 use eo_agents::npc_live_motion::pull_out::{self, DoorSpec, PullOut, Resist};
 use eo_sim::crime::pull_out::{DoorReaction, Spot, react, unnamed_driver};
 use eo_player::{
-    CollisionWorld, Player,
+    CollisionWorld, Player, character::Character,
     traffic_contact::TrafficModel,
     tuning::VEHICLE_INTERACT_RANGE_M,
     vehicle::{Vehicle, VehicleConfig, VehicleModel},
@@ -109,7 +109,7 @@ impl Choice {
                     && let Some(transfer) = Transfer::start(player, cw, lib, Some(body)).and_then(|t| match self.driver {
                         Some(body) => t.with_driver(body, player, cw),
                         None => Some(t),
-                    }).map(|t| match script {
+                    }).map(|t| match script.and_then(|take| clear_landing(take, player, cw, idx)) {
                         Some(take) => t.with_pull_out(take),
                         None => t,
                     })
@@ -157,6 +157,22 @@ fn door_script(lib: &Library, model: u32, key: u64) -> Option<PullOut> {
     };
     let spec = DoorSpec { side, hinge, handle, seat, roof_y: hi.y, half_width: hi.x.max(-lo.x), open_rad: 1.10 };
     Some(PullOut::new(spec, resist))
+}
+
+/// The take with its driver put down where there is room: footing, and no
+/// wall, pole or other car between the door and the spot.
+fn clear_landing(mut take: PullOut, player: &Player, world: &CollisionWorld, index: usize) -> Option<PullOut> {
+    let car = player.vehicles.get(index)?;
+    let (datum, rotation) = (car.datum(world), car.pose(world).1);
+    let footing = |p: Vec3| player.vehicle_footing(world, index, datum + rotation * p.as_dvec3());
+    take.choose_landing(|from, to| {
+        let (Some(from), Some(to)) = (footing(from), footing(to)) else { return false };
+        let chest = from + DVec3::Y * 0.82;
+        let way = to - from;
+        way.length() < 0.001 || world.sphere_cast(chest, way.normalize(), way.length(),
+            eo_player::tuning::capsule::RADIUS_M, Character::filter(), None).is_none()
+    })?;
+    Some(take)
 }
 
 /// The worker may publish a frame made before the command was consumed.

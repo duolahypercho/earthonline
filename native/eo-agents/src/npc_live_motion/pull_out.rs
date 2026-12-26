@@ -8,9 +8,13 @@
 //! `station()`, after the walk up to the car. Nothing here names a car: all
 //! points come from the seat, the handle and hinge, the roof and the width.
 
-use crate::occupants::{self, HANDLE_SETBACK, HANDLE_STANDOFF, settling, smooth};
+use crate::library::Library;
+use crate::occupants::{self, HANDLE_SETBACK, HANDLE_STANDOFF, Posture, settling, smooth};
+use crate::pose_pool::{self as pp, BipPose};
+use crate::{GpuAgent, wheel_grip};
 use glam::{Quat, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -58,6 +62,17 @@ pub enum Stage {
     Aborted,
 }
 
+/// What a hand is going for, so the drawn arm can be solved to what is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Aim {
+    /// A fixed mark in car space: the handle, the inner pull, the wheel.
+    Point(Vec3),
+    /// The driver's nearer upper arm.
+    Arm,
+    /// The driver's collar.
+    Collar,
+}
+
 pub const LEFT: usize = 0;
 pub const RIGHT: usize = 1;
 
@@ -71,6 +86,8 @@ pub struct Body {
     pub feet: [Vec3; 2],
     /// What each hand holds, where that thing is now.
     pub holds: [Option<Vec3>; 2],
+    /// What each hand is reaching for and how far the reach has got (0..=1).
+    pub aim: [Option<(Aim, f32)>; 2],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -101,6 +118,8 @@ pub struct PullOut {
     pub door: DoorSpec,
     pub resist: Resist,
     cancel: Option<f32>,
+    /// Where the chosen landing is from the usual one, door side +x.
+    shift: Vec3,
 }
 
 /// Hermite path through timed points, at rest at both ends and at holds.
@@ -173,24 +192,26 @@ impl Body {
         self.shoulder(hand) + Vec3::new(0.0, -0.60, 0.0) + left(self.yaw) * (sign * 0.06)
     }
     /// Reach for `target` over `[t0, t1]`, hold until `t2`, let go by `t3`.
-    fn reach(&mut self, hand: usize, t: f32, [t0, t1, t2, t3]: [f32; 4], target: Vec3) {
+    fn reach(&mut self, hand: usize, t: f32, [t0, t1, t2, t3]: [f32; 4], target: Vec3, aim: Aim) {
         let w = smooth(t0, t1, t) * (1.0 - smooth(t2, t3, t));
         // An arm does not stretch: short of the target it only reaches for it.
         let shoulder = self.shoulder(hand);
         let at = shoulder + (target - shoulder).clamp_length_max(ARM_M - 0.01);
         if w > 0.0 {
             self.hands[hand] = self.hands[hand].lerp(at, w);
+            self.aim[hand] = Some((aim, w));
         }
         if t >= t1 && t <= t2 {
             self.hands[hand] = at;
             self.holds[hand] = (at.distance_squared(target) < 1e-6).then_some(target);
+            self.aim[hand] = Some((aim, 1.0));
         }
     }
 }
 
 impl PullOut {
     pub fn new(door: DoorSpec, resist: Resist) -> Self {
-        Self { door, resist, cancel: None }
+        Self { door, resist, cancel: None, shift: Vec3::ZERO }
     }
 
     fn struggle_s(&self) -> f32 {
@@ -214,7 +235,22 @@ impl PullOut {
     pub fn landing(&self) -> Vec3 {
         let h = self.base(self.door.handle);
         let s = self.base(self.door.seat);
-        self.world(Vec3::new(h.x + 0.26, 0.0, s.z - 1.20))
+        self.world(Vec3::new(h.x + 0.26, 0.0, s.z - 1.20) + self.shift)
+    }
+
+    /// Puts the driver down on the first spot `clear` says can be walked to
+    /// from the door: behind, farther out, farther back, or close along the
+    /// car's side. `None` when there is nowhere to put them.
+    pub fn choose_landing(&mut self, clear: impl Fn(Vec3, Vec3) -> bool) -> Option<Vec3> {
+        let v = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+        for shift in [v(0.0, 0.0), v(0.45, 0.1), v(0.0, -0.6), v(-0.08, -0.55), v(0.5, -0.5), v(-0.08, 0.25)] {
+            self.shift = shift;
+            if clear(self.station(), self.landing()) {
+                return Some(self.landing());
+            }
+        }
+        self.shift = Vec3::ZERO;
+        None
     }
 
     fn base(&self, p: Vec3) -> Vec3 {
@@ -230,16 +266,26 @@ impl PullOut {
         self.door.hinge + turn * (closed - self.door.hinge)
     }
 
-    /// The second after which the driver is out whatever the player does.
+    /// The second the driver's first foot is on the road: from here they are
+    /// out whatever the player does.
     pub fn commit_s(&self) -> f32 {
-        PULL + self.struggle_s() + 0.35
+        PULL + self.struggle_s() + 0.60
     }
     pub fn length_s(&self) -> f32 {
         match self.resist {
             Resist::Locked => 2.1,
-            Resist::DrivesOff => 0.9,
+            Resist::DrivesOff => 1.8,
             _ => SIT + self.struggle_s(),
         }
+    }
+
+    /// How far the car has pulled away (m, along its nose) when it drives off.
+    pub fn car_ahead_m(&self, t: f32) -> f32 {
+        if self.resist != Resist::DrivesOff {
+            return 0.0;
+        }
+        let s = (t - 0.70).max(0.0);
+        1.6 * s * s
     }
 
     /// The player lets go at second `t`. Before `commit_s` everything runs
@@ -317,7 +363,7 @@ impl PullOut {
             (PULL + 0.45, v(seat.x + 0.34, seat.y + 0.17, seat.z + 0.02)),
             (PULL + 0.80, v(out - 0.12, (seat.y + 0.22).max(0.66), seat.z + 0.02)),
             (STUMBLE, v(out + 0.04, 0.84, seat.z - 0.08)),
-            (STUMBLE + 0.45, v(out + 0.06, 0.80, seat.z - 0.70)),
+            (STUMBLE + 0.45, v(out + 0.06, 0.80, seat.z - 0.70) + self.shift * 0.4),
             (ENTER + 0.35, v(landing.x, 0.93, landing.z)),
         ]);
         driver_pelvis += v(0.07 * struggle, 0.0, 0.0);
@@ -329,10 +375,11 @@ impl PullOut {
             (STUMBLE + 0.45, v(0.0, 0.55, -0.36)),
             (ENTER + 0.35, v(0.0, 0.67, 0.0)),
         ]) + v(0.05 * struggle, 0.0, 0.0);
-        let turned = smooth(PULL, PULL + 0.55, u) * FRAC_PI_2;
+        // Drawn with the car entry's ladder, so facing as it does: ahead when
+        // seated, at the car when stood outside, then toward the nose.
+        let driver_entry = 1.0 - smooth(PULL, STUMBLE, u);
         let back = smooth(STUMBLE, STUMBLE + 0.7, u);
-        // Facing out of the door, then back toward who did it (+z).
-        let driver_yaw = turned * (1.0 - back);
+        let driver_yaw = -FRAC_PI_2 * (1.0 - settling(driver_entry)) * (1.0 - back);
         let seated_feet = [v(seat.x + 0.12, floor, seat.z + 0.52), v(seat.x - 0.12, floor, seat.z + 0.52)];
         let sill_z = seat.z + 0.05;
         // A high floor is already above the sill; a low one needs the knee up.
@@ -340,13 +387,13 @@ impl PullOut {
         let driver_feet = [
             foot(u, seated_feet[LEFT], &[
                 (PULL, PULL + 0.64, v(out + 0.14, 0.0, sill_z + 0.14), kick),
-                (STUMBLE + 0.10, STUMBLE + 0.40, v(out + 0.16, 0.0, sill_z - 0.52), 0.07),
-                (STUMBLE + 0.75, ENTER + 0.20, v(landing.x + 0.16, 0.0, landing.z), 0.06),
+                (STUMBLE + 0.10, STUMBLE + 0.40, v(out + 0.16, 0.0, sill_z - 0.52) + self.shift * 0.2, 0.07),
+                (STUMBLE + 0.75, ENTER + 0.35, v(landing.x + 0.16, 0.0, landing.z), 0.06),
             ]),
             foot(u, seated_feet[RIGHT], &[
                 (PULL + 0.40, PULL + 1.14, v(out + 0.02, 0.0, sill_z - 0.18), kick + 0.04),
-                (STUMBLE + 0.42, STUMBLE + 0.72, v(out - 0.02, 0.0, sill_z - 0.95), 0.07),
-                (ENTER + 0.22, ENTER + 0.48, v(landing.x - 0.14, 0.0, landing.z), 0.05),
+                (STUMBLE + 0.38, STUMBLE + 0.74, v(out - 0.02, 0.0, sill_z - 0.95) + self.shift * 0.25, 0.07),
+                (ENTER + 0.36, ENTER + 0.80, v(landing.x - 0.14, 0.0, landing.z), 0.05),
             ]),
         ];
         let mut driver = Body {
@@ -356,6 +403,7 @@ impl PullOut {
             hands: [Vec3::ZERO; 2],
             feet: driver_feet,
             holds: [None; 2],
+            aim: [None; 2],
         };
         // Seated, both hands are on the wheel; a giver-up lifts them early.
         let wheel = [v(seat.x + 0.17, seat.y + 0.46, seat.z + 0.42), v(seat.x - 0.17, seat.y + 0.46, seat.z + 0.42)];
@@ -374,7 +422,7 @@ impl PullOut {
         }
 
         // ---- the player ----
-        let grab_at = v(handle.x + 0.40, 0.0, seat.z + 0.04);
+        let grab_at = v(handle.x + 0.26, 0.0, seat.z + 0.04);
         // Out of the driver's way while they pass to the rear.
         let aside = v(handle.x + 0.86, 0.0, seat.z + 0.02);
         let entry_t = smooth(0.0, 1.0, ((u - ENTER - 0.35) / (SIT - ENTER - 0.35)).clamp(0.0, 1.0));
@@ -444,6 +492,7 @@ impl PullOut {
             hands: [Vec3::ZERO; 2],
             feet: player_feet,
             holds: [None; 2],
+            aim: [None; 2],
         };
         player.hands = [player.rest(LEFT), player.rest(RIGHT)];
         if entering {
@@ -468,27 +517,33 @@ impl PullOut {
             let yank = if t > 0.35 && t < 1.55 { (PI * (t - 0.35) / 0.6).sin().powi(2) } else { 0.0 };
             player.pelvis.x += 0.05 * yank;
             player.head.x += 0.09 * yank;
-            player.reach(LEFT, t, [0.02, 0.30, 1.60, 1.95], handle_base);
+            player.reach(LEFT, t, [0.02, 0.30, 1.60, 1.95], handle_base, Aim::Point(handle_base));
         } else {
-            player.reach(LEFT, t, [0.02, 0.30, 0.55, 0.85], door_base(handle_base, door));
+            let grip = door_base(handle_base, door);
+            // A car about to pull away is let go of before it moves.
+            let times = if self.resist == Resist::DrivesOff { [0.02, 0.30, 0.45, 0.68] } else { [0.02, 0.30, 0.55, 0.85] };
+            player.reach(LEFT, t, times, grip, Aim::Point(grip));
         }
         if !stays {
             let arm = driver.shoulder(LEFT) - v(0.0, 0.10, 0.0);
             let collar = driver.pelvis.lerp(driver.head, 0.72) + forward(driver.yaw) * 0.10;
             let release = STUMBLE - 0.35 + extra;
-            player.reach(LEFT, t, [GRAB, PULL - 0.04, release, release + 0.3], arm);
-            player.reach(RIGHT, t, [GRAB + 0.1, PULL, release - 0.15, release + 0.15], collar);
+            player.reach(LEFT, t, [GRAB, PULL - 0.04, release, release + 0.3], arm, Aim::Arm);
+            player.reach(RIGHT, t, [GRAB + 0.1, PULL, release - 0.15, release + 0.15], collar, Aim::Collar);
             if self.resist == Resist::FightBack {
                 // A hand planted on the player's chest, pushing.
                 let chest = player.pelvis.lerp(player.head, 0.70) + forward(player.yaw) * 0.10;
                 driver.holds[LEFT] = None;
-                driver.reach(LEFT, t, [GRAB + 0.2, PULL + 0.05, PULL + extra - 0.2, PULL + extra + 0.15], chest);
+                driver.reach(LEFT, t, [GRAB + 0.2, PULL + 0.05, PULL + extra - 0.2, PULL + extra + 0.15], chest, Aim::Point(chest));
             }
             // The inside pull, once the player is nearly in.
             let inner = handle_base.lerp(self.base(d.hinge), 0.60) + v(-0.14, -0.04, 0.0);
             let close = SIT + extra;
             if entering {
-                player.reach(LEFT, t, [close - 0.95, close - 0.62, close - 0.42, close - 0.2], door_base(inner, door));
+                let pull = door_base(inner, door);
+                player.reach(LEFT, t, [close - 0.95, close - 0.62, close - 0.42, close - 0.2], pull, Aim::Point(pull));
+                // Drawn by the entry ladder's own reach for it.
+                player.aim[LEFT] = None;
             }
         }
 
@@ -509,7 +564,6 @@ impl PullOut {
         } else {
             Stage::Enter
         };
-        let driver_entry = 1.0 - smooth(PULL, STUMBLE, u);
         let mut scene = Scene {
             stage,
             player,
@@ -540,6 +594,7 @@ impl PullOut {
         let sit = settling(scene.driver_entry);
         let mid = scene.driver.feet[0].lerp(scene.driver.feet[1], 0.5).with_y(0.0);
         let driver = mid.lerp(self.door.seat, sit) + occupants::sill_offset(sit);
+        *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Live { aim: scene.player.aim, player, yaw: scene.player.yaw });
         [player, driver]
     }
 
@@ -560,7 +615,111 @@ impl PullOut {
         body.hands.swap(LEFT, RIGHT);
         body.feet.swap(LEFT, RIGHT);
         body.holds.swap(LEFT, RIGHT);
+        for (aim, _) in body.aim.iter_mut().flatten() {
+            if let Aim::Point(p) = aim {
+                *p = self.world(*p);
+            }
+        }
+        body.aim.swap(LEFT, RIGHT);
     }
+}
+
+/// The last frame [`PullOut::roots`] placed, for the arm solve: what the
+/// player's hands go for and where the player was put, all in car space.
+#[derive(Clone, Copy)]
+struct Live {
+    aim: [Option<(Aim, f32)>; 2],
+    player: Vec3,
+    yaw: f32,
+}
+
+static LIVE: Mutex<Option<Live>> = Mutex::new(None);
+
+/// The joints of a drawn person in the world, or `None` when not measurable.
+fn joints(lib: &Library, person: &GpuAgent, bind: &[[f32; 3]]) -> Option<BipPose> {
+    let mesh = lib.meshes.get(*lib.models.get(person.model as usize)?.meshes.first()? as usize)?;
+    Some(pp::sample_baked_slot(lib, mesh.pad[0] as usize, mesh.pad[1] as usize, person.clip as usize, person.clip_phase, bind))
+}
+
+/// Solves the drawn player's arms to what they hold in the frame last placed by
+/// [`PullOut::roots`]: `person` (drawn, posed) becomes the live rig's body and
+/// `rows` its palette; `driver` is the drawn driver with their posture. Returns
+/// how far each palm that should be on something is from it (m); `None` entries
+/// reach for nothing or only part of the way.
+pub fn hands(lib: &Library, person: &mut GpuAgent, driver: Option<(GpuAgent, Posture)>, rows: &mut Vec<[f32; 4]>) -> [Option<f32>; 2] {
+    let none = [None; 2];
+    let Some(live) = LIVE.lock().unwrap_or_else(|e| e.into_inner()).take() else { return none };
+    if live.aim.iter().all(Option::is_none) || person.model != lib.meta.player_model {
+        return none;
+    }
+    let Some((model, rig_joints, bind)) = lib.hero_locomotion.as_ref().map(|h| (h.model, h.joints as usize, &h.bind))
+        .or_else(|| lib.player_live_rig.as_ref().map(|r| (r.model, r.joints as usize, &r.bind))) else { return none };
+    let Some(mut pose) = joints(lib, person, bind) else { return none };
+    let (at, turn, scale) = (Vec3::from_array(person.pos), Quat::from_array(person.rot), person.scale);
+    let local = |world: Vec3| turn.inverse() * (world - at) / scale;
+    // The car's place follows from where the player was put in it.
+    let car = turn * Quat::from_rotation_y(-live.yaw);
+    let datum = at - car * live.player;
+    let driver = driver.and_then(|(mut body, posture)| {
+        posture.apply(lib, &mut body);
+        let bind = pp::live_bind(lib, body.model)?;
+        let pose = joints(lib, &body, bind)?;
+        Some((pose, Vec3::from_array(body.pos), Quat::from_array(body.rot), body.scale))
+    });
+    let targets: [Option<(Vec3, f32)>; 2] = std::array::from_fn(|hand| {
+        let (aim, weight) = live.aim[hand]?;
+        let point = match aim {
+            Aim::Point(p) => local(datum + car * p),
+            Aim::Arm | Aim::Collar => {
+                let (their, pos, rot, size) = driver.as_ref()?;
+                let world = |j: usize| *pos + *rot * (their.pos[j] * *size);
+                if aim == Aim::Collar {
+                    local(world(pp::J_NECK).lerp(world(pp::J_SPINE2), 0.4) + *rot * Vec3::Z * 0.09)
+                } else {
+                    let me = pose.pos[if hand == RIGHT { pp::J_R_UARM } else { pp::J_L_UARM }];
+                    [(pp::J_L_UARM, pp::J_L_FARM), (pp::J_R_UARM, pp::J_R_FARM), (pp::J_L_FARM, pp::J_L_HAND), (pp::J_R_FARM, pp::J_R_HAND)]
+                        .into_iter()
+                        .flat_map(|(a, b)| [0.2, 0.6, 0.95].map(|k| local(world(a).lerp(world(b), k))))
+                        .min_by(|a, b| a.distance_squared(me).total_cmp(&b.distance_squared(me)))?
+                }
+            }
+        };
+        Some((point, weight))
+    });
+    // The script's hands are named for the character's own left and right.
+    let arm = |right: bool| if right { (pp::J_R_UARM, pp::J_R_FARM, pp::J_R_HAND, pp::J_R_FINGER2) } else { (pp::J_L_UARM, pp::J_L_FARM, pp::J_L_HAND, pp::J_L_FINGER2) };
+    let goals: [Option<(Vec3, f32)>; 2] = std::array::from_fn(|hand| {
+        let (point, weight) = targets[hand]?;
+        let (_, _, wrist, middle) = arm(hand == RIGHT);
+        Some((pose.pos[wrist].lerp(pose.pos[middle], 0.75).lerp(point, weight), weight))
+    });
+    let mut faces = [Vec3::NEG_Y; 2];
+    // Twice over both: leaning for one arm moves the other's shoulder.
+    for _ in 0..2 {
+        for hand in [LEFT, RIGHT] {
+            let Some((goal, _)) = goals[hand] else { continue };
+            let (upper, fore, _, _) = arm(hand == RIGHT);
+            let mut fingers = (goal - pose.pos[upper]).normalize_or(Vec3::Z);
+            for _ in 0..2 {
+                let face = (Vec3::NEG_Y - fingers * Vec3::NEG_Y.dot(fingers)).normalize_or(Vec3::X);
+                faces[hand] = face;
+                wheel_grip::reach(&mut pose, hand == RIGHT, goal, fingers, face);
+                // The fingers then run on from the forearm, not from the shoulder.
+                let (_, _, wrist, _) = arm(hand == RIGHT);
+                fingers = fingers.lerp((pose.pos[wrist] - pose.pos[fore]).normalize_or(fingers), 0.6).normalize_or(fingers);
+            }
+        }
+    }
+    let off = std::array::from_fn(|hand| {
+        let (goal, weight) = goals[hand]?;
+        let (_, _, wrist, middle) = arm(hand == RIGHT);
+        let palm = pose.pos[wrist].lerp(pose.pos[middle], 0.75) + faces[hand] * wheel_grip::PALM_HALF_M;
+        (weight >= 1.0).then(|| palm.distance(goal) * scale)
+    });
+    rows.clear();
+    crate::hero_locomotion::write_skin_rows_exact(&pose, bind, rig_joints, rows);
+    person.model = model;
+    off
 }
 
 #[cfg(test)]
