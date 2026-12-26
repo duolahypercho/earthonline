@@ -2257,6 +2257,13 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
             let bld_val = 0.90 + 0.22 * hl_h3(in.group, 3, 53u);
             let bld_hue = mix(vec3<f32>(1.04, 1.00, 0.94), vec3<f32>(0.94, 0.99, 1.05), hl_h3(in.group, 5, 54u));
             wall_albedo = wall_albedo * (broad_g * bld_val) * mix(vec3<f32>(1.0), bld_hue, 0.65);
+            if (WV_ON) {
+                // (`--wall-variance`, rooms.wgsl `wv_wall`)
+                let wv_b = hl_group_top[in.group];
+                let wv_t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
+                let wv_fx = abs(dot(dpx.xz, wv_t)) + abs(dot(dpy.xz, wv_t));
+                wall_albedo = wall_albedo * wv_wall(in.group, n, in.world, wv_b.x, wv_b.y, select(0.0, 1.0, is_tower && glass_cov > 0.36), wv_fx, abs(dpx.y) + abs(dpy.y));
+            }
 
             // (3) Coherent multi-floor tenant suite blind/interior brightness bands & panel reflectance jitter.
             let suite_h = mix(8.5, 14.0, hl_h3(in.group, 0, 44u));
@@ -2362,6 +2369,11 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
                     // (`--far-walls`) each window its own room and blind
                     let base_room = room_albedo * select(0.75, 0.45, is_tower && glass_cov > 0.36);
                     aaa_glass_room = cw_day_room(base_room, gf, along_m, in.world.y, grid.x, grid.y, fx_m, fy_m) * slab_hl;
+                }
+                if (WV_ON) {
+                    // floors and runs of rooms differ, and each window sits under its lintel's shadow
+                    aaa_glass_room = aaa_glass_room * wv_glass(in.group, n, in.world, fx_m, fy_m)
+                        * wv_lintel(n, look.key_dir.xyz, in.world.y / grid.y - grid.z, grid.y, 0.62, fy_m);
                 }
             }
         } else {
