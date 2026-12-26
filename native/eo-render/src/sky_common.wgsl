@@ -220,6 +220,14 @@ const SKY_ABOVE_BANK_SHARE: f32 = 0.15;
 /// (`thin_fog`, a marine bank) What is left of the city's aerosol on a path from `eye_y` that climbs `dh`: all of it
 /// under the inversion, `SKY_ABOVE_BANK_SHARE` over it (sky_volume.wgsl `vol_aerial` has the same law).
 /// `lid`: the inversion (m); `on`: the switch with a bank up. (No uniform is read here: this file is in passes without the sky.)
+// (`--lamp-optics`, natural_sky.rs) The street lamps' pools at dusk, as a share of their night
+// strength: they stand in the night rig's units, hundreds of times the dusk sky's, so at full
+// strength streets were white and the walls beside them black to the meter. By eye (inferred):
+// a quarter until the sky is nearly dark.
+fn sky_dusk_lamp_share(sun_y: f32, on: f32) -> f32 {
+    return mix(1.0, mix(0.25, 1.0, smoothstep(-0.035, -0.14, sun_y)), clamp(on, 0.0, 1.0));
+}
+
 fn sky_above_bank(eye_y: f32, dh: f32, lid: f32, on: f32) -> f32 {
     if (!(on > 0.0)) {
         return 1.0;
