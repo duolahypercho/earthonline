@@ -442,7 +442,7 @@ fn glitter_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
     out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
     let l = fx_lights[ii];
     // (`--long-reflections`) the bridges' necklace and aviation lights (kind 2) too
-    let long_on = SF_LONG_REFLECTIONS && skyu.extra.z > 0.0;
+    let long_on = SF_LONG_REFLECTIONS && skyu.more.y > 0.0;
     let bridge = long_on && l.kind == 2u;
     if (vi >= 6u || (l.kind != 0u && l.kind != 3u && !bridge) || (u32(l.pad) & 2u) == 0u || !sky_on(skyu.flags.x, SKY_SPRITES)) { // (bit 1: by the water; bit 2 `--luminaires`)
         return out;
@@ -481,7 +481,7 @@ fn glitter_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
             toward = max(smoothstep(0.03, 0.34, cos_nadir), FX_LANTERN_SPILL);
         }
         // a narrow column needs no broad-patch fade
-        ci = l.color * lum.w * toward * 3.0 * skyu.extra.z;
+        ci = l.color * lum.w * toward * 3.0 * skyu.more.y;
         far_gain = clamp(dist * dist / 22500.0, 1.0, mix(30.0, FX_HIGH_LAMP_FAR, high));
     }
     let ci_far = ci * far_gain;
@@ -543,7 +543,7 @@ fn glitter_fs(in: FxOut) -> @location(0) vec4<f32> {
         dash = mix(0.3, 1.7, smoothstep(-0.2, 0.6, sin(along * (2.6 + 0.8 * sin(along * 0.05 + across * 0.4)) + wob + skyu.wet.w * 1.7)));
     }
     lum = lum * dash * (1.0 - smoothstep(0.35, 1.0, across / w));
-    if (SF_LONG_REFLECTIONS && skyu.extra.z > 0.0) {
+    if (SF_LONG_REFLECTIONS && skyu.more.y > 0.0) {
         // the column's half width where this point stands: a cross slope tilts
         // the image by the eye's height near the eye and the lamp's near the
         // lamp, so a row of lamps stays a row of thin streaks

@@ -369,7 +369,10 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
     let eve = skyu.natural.w * max(sunset_w, twi_w);
     if (eve > 0.0) {
         let warm = smoothstep(0.02, 0.30, (c.r - c.g) / max(max(c.r, c.b), 1e-9));
-        c = mix(c, vec3<f32>(dot(c, lw)), 0.45 * eve * warm);
+        // toward a soft rose at the same light, not toward grey: a greyed orange reads brown,
+        // and photographs show pink to violet over the earth's shadow
+        let rose = vec3<f32>(1.16, 0.88, 1.08);
+        c = mix(c, rose * (dot(c, lw) / dot(rose, lw)), 0.45 * eve * warm);
         let blue = c * vec3<f32>(0.72, 0.94, 1.14);
         let up = skyu.natural.w * twi_w * smoothstep(0.08, 0.35, el);
         c = mix(c, blue * (dot(c, lw) / max(dot(blue, lw), 1e-12)), up);

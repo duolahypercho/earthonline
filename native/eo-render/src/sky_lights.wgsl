@@ -788,7 +788,7 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         let side = select(-1.0, 1.0, s == 0);
         var l: SkyLight;
         l.pos = a.pos + lt_rotate(a.rot, vec3<f32>(side * lat, up, fwd) * a.scale);
-        l.intensity = lt.scale.y;
+        l.intensity = lt.scale.y * (1.0 - skyu.extra.z); // (`--real-low-beam`, natural_sky.rs)
         l.color = vec3<f32>(1.0, 0.96, 0.88) / 0.9667;
         l.range = lt.scale.w;
         l.dir = axis;

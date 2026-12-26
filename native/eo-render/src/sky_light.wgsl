@@ -2902,9 +2902,9 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
     // thin film that mirrors in patches: the water fills the asphalt's voids
     // and the stone tops stand out of it. `road_share` is the mirroring part.
     var road_share = 0.0;
-    if (SF_STANDING_WATER && asphalt && n_geom.y > 0.95 && skyu.extra.w > 0.0) {
+    if (SF_STANDING_WATER && asphalt && n_geom.y > 0.95 && skyu.more.z > 0.0) {
         let patch_n = st_noise(world.xz * 0.45 + vec2<f32>(3.1, 7.7)) * 0.65 + st_noise(world.xz * 2.3) * 0.35;
-        road_share = skyu.extra.w * soak * (1.0 - pud) * smoothstep(0.2, 0.75, patch_n);
+        road_share = skyu.more.z * soak * (1.0 - pud) * smoothstep(0.2, 0.75, patch_n);
         sky_streak_pud = max(sky_streak_pud, 0.6 * road_share);
     }
     sky_w2_water = max(soak, pud);
