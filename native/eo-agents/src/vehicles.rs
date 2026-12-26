@@ -450,6 +450,101 @@ pub fn mend_normals(body: &mut CookedBody) -> usize {
     body.vertices.len() - before
 }
 
+/// Paint sheets this far through the skin, or closer behind it than `INNER_UNDER_M`, are hidden.
+const INNER_THROUGH_M: f32 = 0.04;
+const INNER_UNDER_M: f32 = 0.005;
+
+/// A body's inner paint sheet (the inward side of a panel) that comes through the outer
+/// skin, or lies flush under it, draws as dark jagged triangles on the paint (the studio
+/// delivery van: roof header, pillar foot, front wing). Each such triangle is collapsed to
+/// its first corner: it draws nothing, and every index keeps its place for the masks and the
+/// dent cuts. From inside, the outer sheet shows there, in the same paint. "Inward" and
+/// "outward" are judged from the body's long axis, and both sheets must be paint of the same
+/// moving part with opposed normals; the wheels are left alone. Returns how many were hidden.
+pub fn hide_inner_paint(body: &mut CookedBody) -> usize {
+    const CELL: f32 = 0.1;
+    let paint: Vec<bool> = body.material_names.iter().map(|n| n.starts_with("VehiclePaint") || n.starts_with("VehicleLivery")).collect();
+    let (min, max) = (Vec3::from(body.min), Vec3::from(body.max));
+    let height = min.y + 0.4 * (max.y - min.y);
+    let (rear, front) = (min.z + 1.0, (max.z - 1.0).max(min.z + 1.0));
+    let cell = |p: Vec3| (p / CELL).floor().as_ivec3();
+    // (triangle, corners, normal, part)
+    let (mut inner, mut outer) = (vec![], vec![]);
+    for (i, t) in body.opaque.chunks_exact(3).enumerate() {
+        let v = [0, 1, 2].map(|k| body.vertices[t[k] as usize]);
+        let part = (v[0].tag >> 16) & 0xff;
+        if (1..=8).contains(&part) || !paint.get((v[0].tag & 0xffff) as usize).copied().unwrap_or(false) {
+            continue;
+        }
+        let p = v.map(|v| Vec3::from(v.pos));
+        let n = v.iter().fold(Vec3::ZERO, |s, v| s + unpack_normal_fine(v.normal)).normalize_or_zero();
+        let c = (p[0] + p[1] + p[2]) / 3.0;
+        let away = n.dot((c - Vec3::new(0.0, height, c.z.clamp(rear, front))).normalize_or_zero());
+        if away < -0.25 {
+            inner.push((i, p, n, part));
+        } else if away > 0.25 {
+            outer.push((i, p, n, part));
+        }
+    }
+    let mut grid: std::collections::HashMap<glam::IVec3, Vec<u32>> = Default::default();
+    for (k, o) in outer.iter().enumerate() {
+        let (a, b) = (cell(o.1[0].min(o.1[1]).min(o.1[2])), cell(o.1[0].max(o.1[1]).max(o.1[2])));
+        for x in a.x..=b.x {
+            for y in a.y..=b.y {
+                for z in a.z..=b.z {
+                    grid.entry(glam::IVec3::new(x, y, z)).or_default().push(k as u32);
+                }
+            }
+        }
+    }
+    let mut hidden = 0;
+    for &(i, p, n, part) in &inner {
+        let c = (p[0] + p[1] + p[2]) / 3.0;
+        // its middle, near its corners and on its edges
+        let samples = [c, p[0].lerp(c, 0.1), p[1].lerp(c, 0.1), p[2].lerp(c, 0.1), (p[0] + p[1]) * 0.5, (p[1] + p[2]) * 0.5, (p[2] + p[0]) * 0.5];
+        // whether the skin crosses the line through `s`, `under` outward of it to `INNER_THROUGH_M` inward
+        let skin = |s: Vec3, under: f32| {
+            let (from, to) = (s - n * under, s + n * INNER_THROUGH_M);
+            let (a, b) = (cell(from.min(to)), cell(from.max(to)));
+            (a.x..=b.x).any(|x| {
+                (a.y..=b.y).any(|y| {
+                    (a.z..=b.z).any(|z| {
+                        grid.get(&glam::IVec3::new(x, y, z)).is_some_and(|list| {
+                            list.iter().any(|&k| {
+                                let o = &outer[k as usize];
+                                o.3 == part && o.2.dot(n) < -0.7 && segment_meets(from, to, o.1)
+                            })
+                        })
+                    })
+                })
+            })
+        };
+        // the sheet comes through or lies flush somewhere, and has skin over or under most of
+        // it: one that reaches past the skin's edge (a window frame) is left
+        if samples.iter().any(|&s| skin(s, INNER_UNDER_M)) && samples.iter().filter(|&&s| skin(s, INNER_THROUGH_M)).count() >= 5 {
+            body.opaque[3 * i + 1] = body.opaque[3 * i];
+            body.opaque[3 * i + 2] = body.opaque[3 * i];
+            hidden += 1;
+        }
+    }
+    hidden
+}
+
+/// Whether the segment meets the triangle, from either side.
+fn segment_meets(from: Vec3, to: Vec3, t: [Vec3; 3]) -> bool {
+    let (d, e1, e2) = (to - from, t[1] - t[0], t[2] - t[0]);
+    let h = d.cross(e2);
+    let det = e1.dot(h);
+    if det.abs() < 1e-12 {
+        return false;
+    }
+    let s = from - t[0];
+    let u = s.dot(h) / det;
+    let q = s.cross(e1);
+    let (v, along) = (d.dot(q) / det, e2.dot(q) / det);
+    u >= -1e-4 && v >= -1e-4 && u + v <= 1.0001 && (0.0..=1.0).contains(&along)
+}
+
 /// Whether a node is a badge's emblem (`ROLE_BADGE`): a `Badge_*` mesh thin
 /// across its face (its own z under a quarter of its width and height), not a
 /// bar or a band.
