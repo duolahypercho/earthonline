@@ -55,6 +55,7 @@ pub mod rocketbox; // people
 pub mod test_characters;
 pub mod automotive;
 pub mod bus_livery; // (`--bus-livery`) the city bus's paint schemes and how a bus carries one
+pub mod car_mix; // (`--car-street-mix`) counted colours and uneven dirt
 pub mod car_paint; // (CM4, `--car-paint-master`) the layered paint's records and the fleet's colour shares
 pub mod car_lamps; // (CM6) the lamps' FMVSS 108 photometry, J578 colours and cover ageing, as records
 pub mod vehicles;

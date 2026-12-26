@@ -132,6 +132,9 @@ pub const GROUP_SIZE: [u32; 2] = [2, 3];
 // along it. These are model choices within those observations, not measured
 // constants of San Francisco's walkers.
 
+/// (`--people-loose`) The share of street walkers already stopped when they
+/// appear, so that a street just met is not all walking. A model choice.
+pub const LOOSE_STOPPED_SHARE: f64 = 0.22;
 /// Between neighbours' centres walking abreast (a body's breadth, about
 /// 0.45 m, and a hand's room between shoulders), metres.
 pub const GROUP_ABREAST_M: f64 = 0.75;

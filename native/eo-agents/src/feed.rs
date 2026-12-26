@@ -2398,10 +2398,22 @@ impl Feeder {
             let (body, model) = body_hint.body_name()
                 .and_then(|name| lib.model(name).map(|m| (name, m)))
                 .or_else(|| lib.traffic_model(&self.js, self.seed_int, id, kind))?;
-            let paint = self.js.pick_paint(self.seed_int, id, body);
+            let mut paint = self.js.pick_paint(self.seed_int, id, body);
+            // (`--car-street-mix`) a civilian body's colour by the counted shares
+            let mix = crate::car_mix::street_mix();
+            let set = self.js.specs.get(body).map_or("civilian", |s| s.paint_set.as_str());
+            if mix && set == "civilian" {
+                paint = crate::car_mix::civilian_paint(self.seed_int, id);
+            }
             let m = &lib.models[model as usize];
             // (`--bus-livery`) a bus that carries the paint schemes has one of its own
-            let color = if crate::bus_livery::first_row(m).is_some() { crate::bus_livery::drawn_color(self.seed_int, id) } else { hex_packed(&paint.hex) };
+            let color = if crate::bus_livery::first_row(m).is_some() { crate::bus_livery::drawn_color(self.seed_int, id) } else if mix && set != "livery" {
+                // ... and its paint under its own dust and years
+                let rgb = u32::from_str_radix(paint.hex.trim_start_matches('#'), 16).unwrap_or(0xffffff);
+                hex_packed(&format!("{:06x}", crate::car_mix::weathered(rgb, id, set == "commercial")))
+            } else {
+                hex_packed(&paint.hex)
+            };
             (model, color, f64::from(m.wheel_radius).max(0.2), car_half_base(m))
         };
         let c = Car {
