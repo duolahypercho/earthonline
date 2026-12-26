@@ -74,6 +74,8 @@ pub struct ServerConfig {
     pub structures: Option<eo_structures::StructureOptions>,
     /// Preview of authoritative contact between a player's vehicle and the traffic fleet.
     pub traffic_contact: bool,
+    /// Send the original region of each walker for persistent character recipes.
+    pub human_recipes: bool,
     /// (`--car-damage`) keep each car's crash record and send it to the clients (damage.rs).
     pub car_damage: bool,
     /// (`--crash-crumple`; with `car_damage`) cars fold up against what they hit, and a client
@@ -129,6 +131,7 @@ impl Default for ServerConfig {
             streets: true,
             structures: None,
             traffic_contact: false,
+            human_recipes: false,
             car_damage: false,
             crash_crumple: false,
             max_players: 512,
@@ -1113,7 +1116,7 @@ impl Server {
                         kind: a.kind as u8,
                         flags: a.flags,
                         ..Default::default()
-                    },
+                    }.with_walker_origin(if self.cfg.human_recipes { self.regions.walker_origin(a.id) } else { 0 }),
                 ));
             }
         }

@@ -54,6 +54,15 @@ impl Generator {
         self.regional(2, region, id)
     }
 
+    /// Each network page has up to 65536 sequential births. Hash the page
+    /// once per new walker and keep the ordinal injective within that page.
+    /// Distinct pages can still overlap in the finite 21-bit outfit range.
+    pub fn network_walker(self, key: u32) -> u32 {
+        let base = splitmix64(u64::from(key >> 16)) as u32;
+        let slot = base.wrapping_add(key & 0xffff) & 0x1f_ffff;
+        self.outfit((2 << 21) | slot)
+    }
+
     pub fn driver(self, region: usize, id: u32) -> u32 {
         self.regional(3, region, id)
     }

@@ -2913,8 +2913,15 @@ impl Feeder {
                 continue;
             }
             let activities: HashMap<_,_> = r.activities.iter().copied().collect();
-            for a in &r.walkers {
+            for (walker_index, a) in r.walkers.iter().enumerate() {
                 let key = (ri, a.id);
+                // An online recipe survives transport ID remapping. Never
+                // use the appearance key for tracking, ground or collisions.
+                let look = r.walker_looks.get(walker_index).filter(|p| p.0 == a.id).map(|p| p.1);
+                let appearance = look.unwrap_or(a.id);
+                let outfit_for_walk = || lib.generator.map_or(u32::MAX, |g| {
+                    look.map_or_else(|| g.walker(ri, a.id), |id| g.network_walker(id))
+                });
                 // A bad sample must not erase a person for one frame. Reuse
                 // only that actor's recent feet, in this region's coordinates.
                 let mut recovered;
@@ -2999,7 +3006,7 @@ impl Feeder {
                             Person::traffic(&lib, ri, key as u32)
                         }
                     } else if ambient {
-                        Person { id: a.id, avatar: nr.avatar_override, outfit: lib.generator.map_or(u32::MAX, |g| g.walker(ri, a.id)) }
+                        Person { id: appearance, avatar: nr.avatar_override, outfit: outfit_for_walk() }
                     } else {
                         Person::resident(&lib, ri, nr.citizen_id, nr.avatar_override)
                     };
@@ -3038,11 +3045,11 @@ impl Feeder {
                         }
                     }
                 }
-                if !self.walkers.contains_key(&key) {
-                    let k = format!("ambient-{}", a.id);
+                if self.walkers.get(&key).is_none_or(|w| look.is_some() && rich.is_none() && w.outfit != outfit_for_walk()) {
+                    let k = format!("ambient-{appearance}");
                     let fams = &lib.meta.people_models;
                     let pick = |salt: &str| ((eo_sim::rng::keyed_random(&k, salt) * fams.len() as f64) as usize).min(fams.len() - 1);
-                    let outfit = lib.generator.map_or(u32::MAX, |g| g.walker(ri, a.id));
+                    let outfit = outfit_for_walk();
                     let mut f = lib.generator.map_or_else(|| self.everyday_sf_pool(&lib, &k, pick("civilian-family")), |g| g.model(outfit, fams.len()));
                     if self.separate && lib.generator.is_none() {
                         f = self.crowd_model(ri, [sx, sz], &k, (fams[f], f)).1;

@@ -75,6 +75,7 @@ pub struct Cell {
     pub key: RegionKey,
     pub car_block: u32,
     pub walker_block: u32,
+    walker_page: u32,
     /// The last update (tick) a player was within `KEEP_M`.
     last_near: u64,
     pub opened: u64,
@@ -115,6 +116,9 @@ pub struct Regions {
     source: Arc<eo_sim::native::NativeSource>,
     seed: u32,
     next_block: u32,
+    // A block stays reserved while any of its walkers live, even after
+    // handoff or unloading the region that spawned them.
+    walker_origins: Vec<u16>,
     req_tx: Sender<Vec<SimTile>>,
     build_rx: Receiver<(eo_sim::NetworkBuild, Vec<SimTile>, f64)>,
     requested: HashSet<SimTile>,
@@ -133,7 +137,19 @@ fn cell_seed(k: RegionKey) -> u32 {
     h
 }
 
+/// A cosmetic namespace for this cell's next 65536 births. Zero is
+/// reserved for peers that don't send an appearance. Transport blocks
+/// still change freely and remain authoritative for simulation and hits.
+fn walker_origin(key: RegionKey, page: u32) -> u16 {
+    let n = u64::from(u16::MAX);
+    (1 + (u64::from(cell_seed(key)) + u64::from(page)) % n) as u16
+}
+
 impl Regions {
+    pub(crate) fn walker_origin(&self, id: u32) -> u16 {
+        self.walker_origins.get((id / ID_BLOCK) as usize).copied().unwrap_or_default()
+    }
+
     pub fn new(source: Arc<eo_sim::native::NativeSource>, seed: u32, threads: usize) -> Self {
         // Install the same cuts before the first tile gets its footways.
         // The authoritative paths must also go around station holes.
@@ -163,7 +179,7 @@ impl Regions {
                 }
             })
             .expect("spawn network builder");
-        Self { zone: 0, world, cells: vec![], source, seed, next_block: 1, req_tx, build_rx, requested: HashSet::new(), last_drop: Instant::now(), stats: RegionStats::default(), _builder: builder }
+        Self { zone: 0, world, cells: vec![], source, seed, next_block: 1, walker_origins: vec![0; ID_BLOCKS as usize], req_tx, build_rx, requested: HashSet::new(), last_drop: Instant::now(), stats: RegionStats::default(), _builder: builder }
     }
 
     pub fn active(&self) -> usize {
@@ -367,7 +383,10 @@ impl Regions {
                 self.cells[i].car_block = b;
                 self.world.regions[i].fleet.next_id = b * ID_BLOCK;
             } else {
-                self.cells[i].walker_block = b;
+                let cell = &mut self.cells[i];
+                cell.walker_block = b;
+                cell.walker_page = cell.walker_page.wrapping_add(1);
+                self.walker_origins[b as usize] = walker_origin(cell.key, cell.walker_page);
                 self.world.regions[i].crowd.next_key = b * ID_BLOCK;
             }
         }
@@ -382,6 +401,7 @@ impl Regions {
         cfg.people = People::Bubble(eo_sim::consts::CrowdBubble::for_level(eo_sim::consts::DEFAULT_PEOPLE_LEVEL));
         let focus = Focus { x: v.x, z: v.z, yaw: v.yaw };
         let mut r = Region::with_id_base(&self.world.net, cell_seed(key), cfg, focus, car_block * ID_BLOCK);
+        self.walker_origins[walker_block as usize] = walker_origin(key, 0);
         r.crowd.next_key = walker_block * ID_BLOCK;
         r.claim = Some(key.claim());
         r.viewers = Some(vec![focus]);
@@ -390,7 +410,7 @@ impl Regions {
         }
         self.world.regions.push(r);
         let now = self.stats.updates;
-        self.cells.push(Cell { key, car_block, walker_block, last_near: now, opened: now, warm });
+        self.cells.push(Cell { key, car_block, walker_block, walker_page: 0, last_near: now, opened: now, warm });
         self.stats.opened += 1;
     }
 
@@ -459,5 +479,50 @@ impl Regions {
 
     pub fn source(&self) -> &Arc<eo_sim::native::NativeSource> {
         &self.source
+    }
+}
+
+#[cfg(test)]
+mod recipe_tests {
+    use super::*;
+
+    #[test]
+    fn walker_origin_follows_its_birth_block_across_a_restart() {
+        use eo_data::sim_source::SimSource;
+        use eo_sim::standards::{SignalTiming, Standards, StreetDims};
+
+        let stds = Standards::load(&eo_data::DataPaths::discover().unwrap()).unwrap();
+        let source = Arc::new(eo_sim::native::NativeSource::new(
+            SimSource { roads: vec![], signals: vec![] },
+            StreetDims::from_standards(&stds).unwrap(),
+            SignalTiming::from_standards(&stds).unwrap(),
+        ));
+        let spawn = Viewer { player: 3, x: -73., z: 97., yaw: 0.0 };
+        let key = RegionKey::of(0, spawn.x, spawn.z);
+        let mut first = Regions::new(source.clone(), 42, 0);
+        first.open(key, 1, 2, false, &spawn);
+        let id = 2 * ID_BLOCK + 17;
+        let original = first.walker_origin(id);
+        assert_ne!(original, 0);
+        first.world.regions[0].crowd.next_key = 3 * ID_BLOCK;
+        first.renumber_exhausted();
+        assert_eq!(first.walker_origin(id), original);
+        let next = first.world.regions[0].crowd.next_key;
+        assert_ne!(first.walker_origin(next), original);
+        let mut restart = Regions::new(source, 42, 0);
+        restart.open(key, 6006, 6007, false, &spawn);
+        assert_eq!(restart.walker_origin(6007 * ID_BLOCK + 17), original);
+    }
+
+    #[test]
+    fn walker_origin_survives_reopening_and_advances_on_exhaustion() {
+        let a = RegionKey::of(3, -101.25, 232.5);
+        let b = RegionKey::of(3, -101.25 + REGION_M, 232.5);
+        assert_eq!(walker_origin(a, 0), walker_origin(RegionKey::of(3, -101., 232.), 0));
+        assert_ne!(walker_origin(a, 0), walker_origin(b, 0));
+        assert_ne!(walker_origin(a, 0), walker_origin(RegionKey { zone: 4, ..a }, 0));
+        let pages = (0..u32::from(u16::MAX)).map(|i| walker_origin(a, i)).collect::<HashSet<_>>();
+        assert_eq!(pages.len(), usize::from(u16::MAX));
+        assert!(!pages.contains(&0));
     }
 }

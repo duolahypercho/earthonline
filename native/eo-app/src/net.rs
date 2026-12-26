@@ -98,6 +98,7 @@ struct NetOpts {
     weather_seed: u32,
     weather_start_tick: u32,
     weather_physics: bool,
+    human_recipes: bool,
     day_rate: f64,
     people_gait: Option<bool>,
     hero_locomotion: Option<bool>,
@@ -368,7 +369,7 @@ pub(crate) fn census_parse(name: &str) -> Result<()> {
 
 fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     let mut a = base_args();
-    let mut o = NetOpts { vehicle: eo_player::vehicle::VehicleConfig { model: eo_player::vehicle::VehicleModel::Sedan, ..Default::default() }, mode: Mode2::Window, connect: String::new(), name: "player".into(), spawn: None, subway_spawn: false, cond: Conditions::NONE, frames: 16_000, seconds: 40.0, bots: 0, hud: true, presence: Presence::default(), shots: None, only: None, pair_before: None, weather: 0, weather_seed: a.look.sky.seed, weather_start_tick: 0, weather_physics: true, day_rate: 1.0, people_gait: None, hero_locomotion: None, npc_hero_gait: None };
+    let mut o = NetOpts { vehicle: eo_player::vehicle::VehicleConfig { model: eo_player::vehicle::VehicleModel::Sedan, ..Default::default() }, mode: Mode2::Window, connect: String::new(), name: "player".into(), spawn: None, subway_spawn: false, cond: Conditions::NONE, frames: 16_000, seconds: 40.0, bots: 0, hud: true, presence: Presence::default(), shots: None, only: None, pair_before: None, weather: 0, weather_seed: a.look.sky.seed, weather_start_tick: 0, weather_physics: true, human_recipes: false, day_rate: 1.0, people_gait: None, hero_locomotion: None, npc_hero_gait: None };
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     let mut it = raw.iter();
     while let Some(s) = it.next() {
@@ -918,6 +919,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     crate::flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     o.weather_physics = a.look.sky.weather_fx;
+    o.human_recipes = a.npc.human_recipes;
     Ok((a, o))
 }
 
@@ -960,6 +962,7 @@ impl NetOpts {
     fn server_sky(&self, hour: f64, day_rate: f64, weather: u8) -> eo_server::ServerConfig {
         eo_server::ServerConfig { hour, day_rate, weather, weather_seed: self.weather_seed,
             traffic_contact: crate::last_switch("traffic-contact").unwrap_or(false),
+            human_recipes: self.human_recipes,
             car_damage: eo_player::damage::car_damage(),
             crash_crumple: eo_player::vehicle::settings::of(eo_player::vehicle::settings::Car::Sedan).crash_crumple,
             weather_start_tick: self.weather_start_tick, weather_physics: self.weather_physics, ..Default::default() }
@@ -1063,6 +1066,14 @@ fn online_walker(s: &Shown, pos: [f32; 3]) -> AgentInstance {
         flags: s.flags,
         id: s.id & 0x3FFF_FFFF,
     }
+}
+
+fn push_online_walker(buf: &mut AgentBuffer, s: &Shown, pos: [f32; 3], recipes: bool) {
+    let walker = online_walker(s, pos);
+    if recipes {
+        buf.walker_looks.push((walker.id, s.walker_look.unwrap_or(walker.id)));
+    }
+    buf.walkers.push(walker);
 }
 
 fn remote_vehicle_model(flags: u16) -> eo_player::vehicle::VehicleModel {
@@ -1482,6 +1493,7 @@ impl NetSession {
         buf.time = v.sim_time;
         buf.vehicles.clear();
         buf.walkers.clear();
+        buf.walker_looks.clear();
         self.frame.time = v.sim_time;
         self.frame.steps += 1;
         buf.step = self.frame.steps;
@@ -1508,7 +1520,7 @@ impl NetSession {
                     buf.vehicles.push(AgentInstance { pos, heading: s.yaw as f32, speed: s.speed as f32, anim: (*t % 10_000.0) as f32, kind: s.kind as u16, flags: s.flags & !physical, id: local });
                 }
                 CLASS_WALKER => {
-                    buf.walkers.push(online_walker(s, pos));
+                    push_online_walker(buf, s, pos, agents.opts.npc.human_recipes);
                 }
                 CLASS_PLAYER if local != mine => {
                     players += 1;
@@ -3554,7 +3566,7 @@ mod tests {
         use std::collections::{BTreeMap, HashSet};
         use std::sync::Arc;
 
-        let draw = |first_id, first_model, reverse| {
+        let draw = |first_id, first_model, reverse, origin: Option<u16>| {
             let lib = Arc::new(generated_library(first_model));
             let mut feeder = Feeder::new(lib.clone(), Ground::Flat, None, 1).unwrap();
             let mut server = Replicator::new();
@@ -3570,7 +3582,8 @@ mod tests {
                             z: ((id / 10 % 10) * 256) as i32,
                             kind: KIND_WALKER_BASE as u8,
                             ..Default::default()
-                        },
+                        }
+                        .with_walker_origin(origin.unwrap_or_default()),
                         weight: 1.0,
                     })
                     .collect();
@@ -3587,15 +3600,14 @@ mod tests {
                 if reverse {
                     shown.reverse();
                 }
-                let walkers = shown
-                    .iter()
-                    .map(|s| super::online_walker(s, [s.pos[0] as f32, 0.0, s.pos[2] as f32]))
-                    .collect();
+                let mut buf = AgentBuffer::default();
+                for s in &shown {
+                    let pos = [s.pos[0] as f32, 0.0, s.pos[2] as f32];
+                    super::push_online_walker(&mut buf, s, pos, origin.is_some());
+                }
+                assert_eq!(buf.walker_looks.len(), if origin.is_some() { 100 } else { 0 });
                 let frame = Frame {
-                    regions: vec![AgentBuffer {
-                        walkers,
-                        ..Default::default()
-                    }],
+                    regions: vec![buf],
                     time: f64::from(batch),
                     ..Default::default()
                 };
@@ -3606,7 +3618,9 @@ mod tests {
                     let body = out[slot.index];
                     let name = &lib.meta.model_names[body.model as usize];
                     let appearance = (name.clone(), body.color & 0x00ff_ffff, body.scale.to_bits());
-                    assert!(appearances.insert(slot.id, appearance).is_none());
+                    let ordinal = slot.id - u64::from(first_id);
+                    assert!(ordinal < 10_000);
+                    assert!(appearances.insert(ordinal, appearance).is_none());
                 }
             }
             assert_eq!(appearances.len(), 10_000);
@@ -3616,8 +3630,8 @@ mod tests {
         // generator's direct range. Later blocks use its extended ID path.
         for block in [2, 6] {
             let first_id = block * eo_server::regions::ID_BLOCK;
-            let ascending = draw(first_id, 1, false);
-            let descending = draw(first_id, 7, true);
+            let ascending = draw(first_id, 1, false, None);
+            let descending = draw(first_id, 7, true, None);
             assert_eq!(ascending, descending);
             assert_eq!(
                 ascending
@@ -3637,6 +3651,28 @@ mod tests {
                     10_000
                 );
             }
+        }
+
+        // Restarting the server may change which region gets the first
+        // transport block. Birth order and region still pick the same look.
+        let first = draw(2 << 16, 1, false, Some(61507));
+        let second = draw(6007 << 16, 7, true, Some(61507));
+        assert_eq!(first, second);
+        assert_eq!(first.values().map(|a| a.1).collect::<HashSet<_>>().len(), 10_000);
+        let older_server = draw(6 << 16, 1, true, Some(0));
+        assert_ne!(first, older_server);
+        assert_eq!(older_server.values().map(|a| a.1).collect::<HashSet<_>>().len(), 10_000);
+    }
+
+    #[test]
+    fn human_recipes_follow_the_client_into_a_local_server() {
+        let base = ["--connect", "local", "--human-generator", "42", "--human-body"].map(String::from);
+        let mut args = base.to_vec();
+        for (switch, enabled) in [("--human-recipes", true), ("--no-human-recipes", false)] {
+            args.push(switch.into());
+            let (game, network) = parse(&args).unwrap();
+            assert_eq!(game.npc.human_recipes, enabled);
+            assert_eq!(network.server_sky(12., 1., 0).human_recipes, enabled);
         }
     }
 

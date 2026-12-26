@@ -770,6 +770,9 @@ pub struct AgentBuffer {
     /// Empty whenever no living-city incidents are active (zero overhead on baseline).
     pub vehicle_incident_fx: Vec<u8>,
     pub walkers: Vec<AgentInstance>,
+    /// Optional online (walker id, appearance key) pairs parallel to walkers.
+    /// Kept outside the packed simulation instances and empty for local frames.
+    pub walker_looks: Vec<(u32, u32)>,
     /// (`--npc-life`) Rich per-NPC side-channel; empty when off.
     pub npc_rich: Vec<NpcRichState>,
     /// (`--npc-life`) Rich per-vehicle side-channel; empty when off.
