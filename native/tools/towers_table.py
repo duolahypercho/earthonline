@@ -4,7 +4,7 @@
 
     python3 native/tools/towers_table.py TOWERS_JSON
 """
-import json, os, re, sys
+import collections, json, os, re, sys
 
 SYSTEMS = ["curtain-flush", "curtain-mullion", "ribbon-band", "precast-punched", "precast-fin", "granite-bay", "masonry-pier"]
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "sf-tower-records.json")
@@ -21,11 +21,27 @@ def glass_material(tint, srgb):
     return "glass-dark" if (r + g + b) / 3 < 68 else "glass-reflective"
 
 
+def top_form(crown):
+    """The kit's general top form for a free-text crown line."""
+    c = crown.lower()
+    for form, words in [
+        ("pyramid", ("pyramid", "spire", "cone", "slant", "slope", "taper")),
+        ("steps", ("step", "setback", "tier")),
+        ("notch", ("notch", "chamfer", "facet", "cut corner")),
+        ("screen", ("screen", "penthouse", "mechanical", "parapet")),
+        ("flat", ("flat",)),
+    ]:
+        if any(w in c for w in words):
+            return form
+    return ""
+
+
 def main(path):
     with open(path) as f:
         data = json.load(f)
     rows = data if isinstance(data, list) else data["towers"]
     out, seen = [], set()
+    shared = collections.Counter(str(r.get("key") or "") for r in rows)
     for row in rows:
         key, wall = str(row.get("key") or ""), str(row.get("wall_srgb") or "")
         if not key.isdigit() or key in seen or not re.fullmatch(r"#[0-9a-fA-F]{6}", wall):
@@ -38,9 +54,21 @@ def main(path):
         if system is None:
             continue
         seen.add(key)
+        match, height = str(row.get("match") or ""), row.get("height_m")
+        near = re.search(r"centroid (\d+(?:\.\d+)?) m from", match)
+        # sure: one tower to one record, matched high, or medium with the centroid within 15 m
+        sure = (
+            bool(height)
+            and shared[key] == 1
+            and "SHARED KEY" not in match + str(row.get("note") or "")
+            and (match.startswith("high") or (match.startswith("medium") and bool(near) and float(near.group(1)) <= 15))
+        )
         out.append(
             {
                 "key": key,
+                "height_m": height,
+                "height_sure": sure,
+                "top": top_form(str(row.get("crown") or "")),
                 "name": row.get("name", ""),
                 "system": system,
                 "wall_srgb": wall.lower(),
