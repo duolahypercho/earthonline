@@ -3794,22 +3794,7 @@ impl Feeder {
         }
         self.dogs.retain(|_, g| time - g.time < 5.0);
         // nothing carried or led is drawn without its person (attached.rs).
-        let meta = &lib.meta;
-        crate::attached::hide_strays(
-            |m| {
-                use crate::attached::Piece;
-                if meta.leash_model == Some(m) {
-                    Piece::Leash
-                } else if meta.phone_model == Some(m) || meta.handheld_prop_models.contains(&m) {
-                    Piece::Held
-                } else if lib.models.get(m as usize).is_some_and(|model| model.class == crate::CLASS_PERSON) {
-                    Piece::Person
-                } else {
-                    Piece::Other
-                }
-            },
-            out,
-        );
+        crate::attached::hide_strays(|m| crate::attached::piece_of(&lib, m), out);
     }
 }
 

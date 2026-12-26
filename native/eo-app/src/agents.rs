@@ -5996,6 +5996,11 @@ impl AgentRuntime {
                     if night_headlight_cull_on {
                         suppress_offscreen_vehicle_headlights(&mut self.scratch, focus, self.lib.as_deref());
                     }
+                    // the pieces appended above too (corridor walkers' dogs and leads),
+                    // and what the filters left without its person (eo-agents attached.rs).
+                    if let Some(lib) = self.lib.as_deref() {
+                        eo_agents::attached::hide_strays(|m| eo_agents::attached::piece_of(lib, m), &mut self.scratch);
+                    }
                     &self.scratch
                 };
                 let list = self.lib.as_deref().and_then(|lib| self.bus_livery.dress(list, lib, |row, rows| g.bus_livery_table(&ctx.queue, row, rows))).unwrap_or(list);
