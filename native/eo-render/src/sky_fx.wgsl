@@ -393,17 +393,17 @@ const FX_GLITTER_K: f32 = 3.0;
 // reference wind plus the metre-scale chop it leaves out (4 x), so a
 // waterfront lamp a kilometre off throws its column most of the way to the eye.
 const FX_GLITTER_MSS: f32 = SKY_SEA_MSS * 4.0;
-// (`--long-reflections`) the cross-wind slope a column is drawn with (it sets
-// how thin the streak is), a high lamp's lift across the water (a waterfront
-// lamp's is up to 30), and the share a full-cutoff street lantern still spills
-// level with itself.
-const FX_STREAK_CROSS: f32 = 0.05;
-const FX_HIGH_LAMP_FAR: f32 = 1.5;
-// a red beacon (a small flashing globe) beside a lamp of the same candela, and
-// the widest half angle of a column (rad; about 3 px of a 536 row frame).
-const FX_BEACON_SHARE: f32 = 0.1;
-const FX_STREAK_MAX_ANGLE: f32 = 0.0035;
-const FX_LANTERN_SPILL: f32 = 0.04;
+// (`--long-reflections`) the sea's slope spread (rms) the columns are drawn
+// with, along the sight line and across it. Along: Cox and Munk 1954's total
+// mean square slope 0.003 + 0.00512 U at 5 m/s is 0.029, 0.12 an axis; it sets
+// a column's length. Across: INFERRED, the calmer harbour water the night
+// photographs show, whose columns stay thin; it sets their width.
+const FX_STREAK_SLOPE: vec2<f32> = vec2<f32>(0.12, 0.05);
+// a tower's red beacon flashes 20 to 40 times a minute (FAA L-864): its share
+// over a long look. A full-cutoff street lantern's share level with itself
+// (INFERRED, a tenth of the peak).
+const FX_BEACON_SHARE: f32 = 0.15;
+const FX_LANTERN_SPILL: f32 = 0.1;
 
 /// The in-plane facet tilt (rad) the reflection of a lamp `hl` m over the sea
 /// and `dist` m away needs at `x` m from under an eye `he` m over the sea.
@@ -437,11 +437,24 @@ fn fx_glitter(s: vec3<f32>, lp: vec3<f32>, ci: vec3<f32>) -> vec3<f32> {
     let h = normalize(v + l);
     let c2 = max(h.y * h.y, 1e-4);
     let m2 = FX_GLITTER_MSS;
-    let dist_d = exp(-(1.0 - c2) / (c2 * m2)) / (3.14159265 * m2 * c2 * c2);
+    var dist_d = exp(-(1.0 - c2) / (c2 * m2)) / (3.14159265 * m2 * c2 * c2);
+    if (SF_LONG_REFLECTIONS && skyu.more.y > 0.0) {
+        // Beckmann with the two spreads: the facet's slope is -h.xz / h.y
+        let along = normalize(lp.xz - skyu.eye.xz + vec2<f32>(1e-4, 0.0));
+        let slope = h.xz / max(h.y, 1e-2);
+        let a = dot(slope, along) / FX_STREAK_SLOPE.x;
+        let b = dot(slope, vec2<f32>(-along.y, along.x)) / FX_STREAK_SLOPE.y;
+        dist_d = exp(-0.5 * (a * a + b * b)) / (6.2831853 * FX_STREAK_SLOPE.x * FX_STREAK_SLOPE.y * c2 * c2);
+    }
     let f = 0.02 + 0.98 * pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0);
     let nv = max(v.y, 1e-3);
     let nl = max(l.y, 1e-3);
-    let g = fx_smith_beckmann(nv, m2) * fx_smith_beckmann(nl, m2);
+    // masking by the same slopes the lobe uses
+    var mg = m2;
+    if (SF_LONG_REFLECTIONS && skyu.more.y > 0.0) {
+        mg = dot(FX_STREAK_SLOPE, FX_STREAK_SLOPE);
+    }
+    let g = fx_smith_beckmann(nv, mg) * fx_smith_beckmann(nl, mg);
     return ci * (f * dist_d * g / (4.0 * nv * d2));
 }
 
@@ -503,19 +516,23 @@ fn glitter_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
         if (l.kind == 2u && l.color.r > 3.0 * max(l.color.g, l.color.b)) {
             toward = FX_BEACON_SHARE;
         }
-        // a narrow column needs no broad-patch fade
-        ci = l.color * lum.w * toward * 3.0 * skyu.more.y;
-        far_gain = clamp(dist * dist / 22500.0, 1.0, mix(30.0, FX_HIGH_LAMP_FAR, high));
+        // the lamp's own intensity (`water_streaks` 100), no lift with range
+        ci = l.color * lum.w * toward * skyu.more.y;
+        far_gain = 1.0;
     }
     let ci_far = ci * far_gain;
     // Too faint to see at the frame's exposure: not drawn.
     let xs = fx_tilt_at(0.0, dist, he, hl);
     let peak = fx_glitter(vec3<f32>(eye.x + dir.x * xs, SKY_SEA_Y, eye.z + dir.y * xs), lp, ci_far);
-    if (lk_luma(peak) * look.key.w < 1e-3) {
+    // (`--long-reflections`) many faint columns add to a band: cut later
+    if (lk_luma(peak) * look.key.w < select(1e-3, 2.5e-4, long_on)) {
         return out;
     }
     // Across: the cross slope reaches k sigma within k sigma x max(he, hl) of the line.
-    let w = FX_GLITTER_K * sigma * max(he, hl) + 0.5;
+    var w = FX_GLITTER_K * sigma * max(he, hl) + 0.5;
+    if (long_on) {
+        w = FX_GLITTER_K * FX_STREAK_SLOPE.y * 2.0 * max(he, hl) + 1.0;
+    }
     let side = vec2<f32>(-dir.y, dir.x);
     let c = fx_corner(vi);
     let x = mix(x0, x1, c.y * 0.5 + 0.5);
@@ -567,15 +584,6 @@ fn glitter_fs(in: FxOut) -> @location(0) vec4<f32> {
     }
     lum = lum * dash * (1.0 - smoothstep(0.35, 1.0, across / w));
     if (SF_LONG_REFLECTIONS && skyu.more.y > 0.0) {
-        // the column's half width where this point stands: a cross slope tilts
-        // the image by the eye's height near the eye and the lamp's near the
-        // lamp, so a row of lamps stays a row of thin streaks
-        let he = max(skyu.eye.y - SKY_SEA_Y, 0.3);
-        let hl = max(lp.y - SKY_SEA_Y, 0.5);
-        let dl = max(length(lp.xz - ex), 1.0);
-        let x = clamp(along, 0.0, dl);
-        let wc = min(FX_STREAK_CROSS * (he * (dl - x) + hl * x) / dl + 0.15, FX_STREAK_MAX_ANGLE * along + 0.1);
-        lum *= exp(-0.5 * across * across / (wc * wc));
         // the ripples cut it into short level dashes, a couple of rows each, and
         // no two lamps' columns are alike in strength
         let seed = fract(sin(dot(floor(lp.xz), vec2<f32>(12.9898, 78.233))) * 43758.5453);
