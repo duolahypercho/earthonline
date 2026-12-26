@@ -4952,3 +4952,74 @@ const GW_ON: bool = false;
 const GW_F0: f32 = 0.043; // one face of uncoated glass
 const GW_TILT: f32 = 0.0035; // radians either way, pane to pane
 const GW_BEND: f32 = 0.0028; // radians, over the pane
+
+// ---- (`--wall-variance`, far_wear.rs) no wall is one fill ----
+// Floors, runs of bays and panels each a little their own, slab joints, a plant floor every
+// fourteen storeys of a tall block, a base of another tone, the south side bleached. Every term is
+// box filtered against its own size (so the scales that are wider than a pixel stay at 1 km) and
+// averages to the wall's colour. Keyed by world storeys of 3.6 m and bays of 3.2 m, so the near
+// wall and the far one draw the same. Amplitudes INFERRED from photographs of downtown.
+const WV_ON: bool = false;
+const WV_S: f32 = 3.6;
+const WV_B: f32 = 3.2;
+
+fn wv_fade(fw: f32, size: f32) -> f32 {
+    return 1.0 - smoothstep(0.45, 1.4, fw / size);
+}
+
+// the share of [x - w/2, x + w/2] in pulses of `duty` starting at each whole number
+fn wv_pulse(x: f32, duty: f32, w: f32) -> f32 {
+    let width = max(w, 1e-4);
+    let a = x - 0.5 * width;
+    let b = x + 0.5 * width;
+    let ia = floor(a) * duty + min(fract(a), duty);
+    let ib = floor(b) * duty + min(fract(b), duty);
+    return clamp((ib - ia) / width, 0.0, 1.0);
+}
+
+fn wv_wall(group: u32, n: vec3<f32>, pos: vec3<f32>, base: f32, top: f32, curtain: f32, fx: f32, fy: f32) -> vec3<f32> {
+    let gf = group ^ (wl_face(n) << 24u);
+    let along = wl_along(pos, n);
+    let fl = i32(floor(pos.y / WV_S));
+    let storey = (wl_h(gf, fl, 501u) - 0.5) * 0.16 * wv_fade(fy, WV_S);
+    let block = (wl_h(gf, i32(floor(pos.y / (3.0 * WV_S))), 502u) - 0.5) * 0.14 * wv_fade(fy, 3.0 * WV_S);
+    let run = (wl_h(gf, i32(floor(along / (3.0 * WV_B))), 503u) - 0.5) * 0.12 * wv_fade(fx, 3.0 * WV_B);
+    let panel = (wl_h(gf, i32(floor(along / WV_B)) * 977 + fl, 504u) - 0.5) * 0.16 * min(wv_fade(fx, WV_B), wv_fade(fy, WV_S));
+    var tone = 1.0 + (storey + block + run + panel) * mix(1.0, 0.45, curtain);
+    tone *= 1.0 - 0.22 * (wv_pulse(pos.y / WV_S, 0.07, fy / WV_S) - 0.07);
+    let tall = top - base;
+    if (tall > 40.0) {
+        let off = floor(wl_h(group, 1, 506u) * 14.0) / 14.0;
+        let plant = wv_pulse(pos.y / (14.0 * WV_S) + off, 1.0 / 14.0, fy / (14.0 * WV_S));
+        tone *= 1.0 - 0.40 * (plant - 1.0 / 14.0);
+    }
+    if (tall > 20.0) {
+        let at_base = 1.0 - smoothstep(7.5 - fy, 7.5 + fy, pos.y - base);
+        tone = mix(tone, tone * select(0.68, 1.16, wl_h(group, 2, 505u) > 0.55), at_base);
+        tone *= 1.0 + 0.09 * (1.0 - smoothstep(3.0 - fy, 3.0 + fy, top - pos.y));
+    }
+    // the north of the world is -z: south faces bleach warm, north faces hold grime
+    tone *= 1.0 + 0.07 * n.z;
+    return tone * (vec3<f32>(1.0) + n.z * vec3<f32>(0.018, 0.0, -0.018));
+}
+
+// the rooms behind a floor's glass differ floor by floor and run by run (blinds, lights, tenants)
+fn wv_glass(group: u32, n: vec3<f32>, pos: vec3<f32>, fx: f32, fy: f32) -> f32 {
+    let gf = group ^ (wl_face(n) << 24u);
+    let fl = i32(floor(pos.y / WV_S));
+    let floor_k = (wl_h(gf, fl, 511u) - 0.5) * 0.9 * wv_fade(fy, WV_S);
+    let run_k = (wl_h(gf, i32(floor(wl_along(pos, n) / (2.0 * WV_B))) * 977 + fl, 512u) - 0.5) * 0.8 * min(wv_fade(fx, 2.0 * WV_B), wv_fade(fy, WV_S));
+    return 1.0 + floor_k + run_k;
+}
+
+// the shadow a 0.2 m reveal's head casts down a window whose sill is at phase 0 and head at `wh`
+// of its storey: a factor on the room behind the glass
+fn wv_lintel(n: vec3<f32>, sun: vec3<f32>, up: f32, storey: f32, wh: f32, fy: f32) -> f32 {
+    let toward = dot(n, sun);
+    var drop = 0.10;
+    if (toward > 0.05 && sun.y > 0.0) {
+        drop = clamp(0.2 * sun.y / toward, 0.10, 0.9);
+    }
+    let share = min(drop / storey, wh * 0.6);
+    return 1.0 - 0.75 * wv_pulse(up - (wh - share), share, fy / storey);
+}
