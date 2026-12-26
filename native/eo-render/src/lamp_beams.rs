@@ -218,6 +218,43 @@ mod tests {
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
+    /// One low and one high beam at UN ECE Regulation 112 (01 series, OJ L 250, 22.8.2014)
+    /// class B test points for right hand traffic, paragraphs 6.2.4 and 6.3.3: (name,
+    /// degrees right, degrees up, least cd, most cd), 0 where the table gives none.
+    #[test]
+    fn lamp_beams_meet_ece_r112_class_b() {
+        let b = Beams::read();
+        let low = [
+            ("B50L", -3.43, 0.57, 0.0, 350.0),
+            ("BR", 2.5, 1.0, 0.0, 1750.0),
+            ("75R", 1.15, -0.57, 10_100.0, 0.0),
+            ("75L", -3.43, -0.57, 0.0, 10_600.0),
+            ("50L", -3.43, -0.86, 0.0, 13_200.0),
+            ("50R", 1.72, -0.86, 10_100.0, 0.0),
+            ("50V", 0.0, -0.86, 5_100.0, 0.0),
+            ("25L", -9.0, -1.72, 1_700.0, 0.0),
+            ("25R", 9.0, -1.72, 1_700.0, 0.0),
+        ];
+        let high = [("HV", 0.0, 0.0, 40_500.0, 215_000.0), ("H-5L", -5.0, 0.0, 5_100.0, 0.0), ("H-2.5L", -2.5, 0.0, 20_300.0, 0.0), ("H-2.5R", 2.5, 0.0, 20_300.0, 0.0), ("H-5R", 5.0, 0.0, 5_100.0, 0.0)];
+        let mut bad = vec![];
+        for (points, far) in [(&low[..], false), (&high[..], true)] {
+            for &(name, h, v, least, most) in points {
+                let cd = b.candela(h, v, far);
+                println!("{name}: {cd:.0} cd (least {least}, most {most})");
+                if (least > 0.0 && cd < least) || (most > 0.0 && cd > most) {
+                    bad.push(format!("{name} = {cd:.0} cd, asked {least}..{most}"));
+                }
+            }
+        }
+        // zone IV (0.86 to 1.72 down, 5.15 either side) at least 2 500 cd
+        for h in [-5.15, 0.0, 5.15] {
+            for v in [-0.86, -1.72] {
+                assert!(b.candela(h, v, false) >= 2_500.0, "zone IV ({h}, {v})");
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
     /// The light where a driver looks, in lux, from the FMVSS 108 design beams (49 CFR
     /// 571.108 Tables XIX-a LB2M and XVIII UB2, the records' test points above). On a screen
     /// 25 m off the table's candela over 625 is lux: its 1.5D 2R asks 24 lux of one low beam.

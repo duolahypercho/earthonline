@@ -542,7 +542,7 @@
         },
         "beam_lobes": {"value": [12000, 1.8, 3.5, -1.4, 1.1, 6000, 0, 9, -2.0, 1.8, 2600, 0, 20, -2.6, 2.5], "source": "(cd, h right deg, h sigma, v up deg, v sigma) x 3: hot spot, spread, wide; fitted to this record's test_points (FMVSS 108) and checked against every one (eo-render lamp_beams tests)"},
         "beam_cut": {"value": [-0.75, 0.0, -0.2, 1.5, 0.2], "source": "cut-off (v left of centre, v right, step from h, step to h, half width of the edge), deg: the right-hand traffic step of UN ECE R112; fitted to this record's test_points (FMVSS 108) and checked against every one (eo-render lamp_beams tests)"},
-        "beam_glare": {"value": [500, 1100, 3.0, 22.0, 40], "source": "over the cut-off (cd left, cd right, v decay deg, h sigma deg, stray cd); fitted to this record's test_points (FMVSS 108) and checked against every one (eo-render lamp_beams tests)"},
+        "beam_glare": {"value": [370, 1100, 3.0, 22.0, 40], "source": "over the cut-off (cd left, cd right, v decay deg, h sigma deg, stray cd); fitted to this record's test_points (FMVSS 108) and checked against every one (eo-render lamp_beams tests)"},
         "beam_fore": {"value": [2500, 6.0, 30.0], "source": "foreground under 4 deg down (cd, knee deg down, h sigma); fitted to this record's test_points (FMVSS 108) and checked against every one (eo-render lamp_beams tests)"},
         "design_cd": {
           "value": 20000.0,
