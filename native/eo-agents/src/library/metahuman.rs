@@ -19,6 +19,7 @@ mod envelope;
 mod fit;
 mod groom_map;
 mod laces;
+mod root_shadow;
 mod scalp;
 
 #[derive(Debug, Clone)]
@@ -1379,6 +1380,7 @@ impl Library {
                 && builder.lib.meshes.len() + 4 < super::MAX_MESHES;
             if detail && let Some(hero) = &actor.hero {
                 let offset = fit.as_ref().map_or(Vec3::ZERO, |f| f.rest.head_offset);
+                root_shadow::bake(&mut mesh);
                 installed.speech_rig = actions::add_actions(&mut mesh, hero, offset);
                 envelope::hinges(&mut mesh, fit.as_ref().map(|f| f.rest.bind.as_slice()));
                 if let Some(fitted) = &fit {
