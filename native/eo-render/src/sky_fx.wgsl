@@ -160,7 +160,16 @@ fn sprite_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     let eye = fx_eye_share(l);
     // (`--luminaires`: over a fixture drawn with its glass lit, the core is the lamp seen
     // through its clear panes or the glare of its lens, props_draw.wgsl `pr_lamp_glass`)
-    let lens = lum.w * eye / (FX_LENS_M * FX_LENS_M * 3.14159) * (FX_LENS_M / core) * (FX_LENS_M / core);
+    var lens = lum.w * eye / (FX_LENS_M * FX_LENS_M * 3.14159) * (FX_LENS_M / core) * (FX_LENS_M / core);
+    // (`--lamp-optics`, natural_sky.rs `lamp_level`) the lens compressed past a few bloom
+    // thresholds, so it keeps its colour and far lamps draw dimmer
+    let optics = skyu.lamps.x;
+    if (optics > 0.0) {
+        let level = lk_luma(l.color) * lens / max(skyu.bloom.x, 1e-20);
+        if (level > 3.0) {
+            lens = lens * mix(1.0, 3.0 * pow(level / 3.0, 0.2) / level, optics);
+        }
+    }
     out.color = vec4<f32>(l.color * lens, core);
     // z: (lighting, `--lit-fog`) the share of the lamp's air light the lit fog's
     // volume already draws, not added twice: within the clusters' far depth, and
@@ -179,7 +188,7 @@ fn sprite_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     if (SF_NIGHT_PHOTOMETRY && look.fog.z > 0.0) {
         air = air * eye * FX_LENS_M / core;
     }
-    out.extra = vec4<f32>(halo, air, fogged, 0.0);
+    out.extra = vec4<f32>(halo, air, fogged, optics);
     return out;
 }
 
@@ -211,7 +220,14 @@ fn sprite_fs(in: FxOut) -> @location(0) vec4<f32> {
     let halo = in.extra.x;
     let vc_rain_h = select(0.0, smoothstep(0.5, 18.0, skyu.wet.z), sky_vol_clouds_on(skyu.cirrus));
     let a = skyu.bloom_w2.w * (1.0 + 0.30 * vc_rain_h) * 0.0010 * in.extra.y / (1.0 + (r * r) / (0.025 * halo * halo)) * (1.0 - smoothstep(0.45 * halo, halo, r)) * (1.0 - in.extra.z);
-    let lum = in.color.rgb * c + in.color.rgb / max(lk_luma(in.color.rgb), 1e-6) * a;
+    // (`--lamp-optics`) a smaller core and a soft glow of its own colour round it
+    var spread = c;
+    if (in.extra.w > 0.0) {
+        let tight = exp(-3.2 * r * r / (core * core));
+        let glow = 0.07 * exp(-r * r / (6.0 * core * core));
+        spread = mix(c, 1.5 * tight + glow, in.extra.w);
+    }
+    let lum = in.color.rgb * spread + in.color.rgb / max(lk_luma(in.color.rgb), 1e-6) * a;
     return vec4<f32>(lum, 0.0);
 }
 

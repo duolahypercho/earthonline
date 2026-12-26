@@ -3479,7 +3479,18 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // (`--luminaires`) a district light's glass lit by its own lamp (`pr_lamp_glass`, in the
         // vertex stage: its radiance rides the colour), over the glass's small diffuse return.
         // Exclude `PR_MEADOW` because `PR_MEADOW_MAT` shares bit 20 (`1 << 20`) with `PR_LAMP_GLOW`.
-        m.emissive = vec4<f32>(in.color, 0.0); // (the division below takes look_light's gain back off)
+        var glass = in.color;
+        // (`--lamp-optics`, natural_sky.rs) a lit glass is compressed past a few bloom
+        // thresholds, brightest facing the eye and darker toward its rim
+        if (skyu.lamps.x > 0.0) {
+            let level = dot(glass, vec3<f32>(0.2126, 0.7152, 0.0722)) / max(skyu.bloom.x, 1e-20);
+            if (level > 3.0) {
+                glass = glass * (3.0 * pow(level / 3.0, 0.2) / level);
+            }
+            let mu = abs(dot(normalize(s.n), normalize(look.cam_pos.xyz - in.world)));
+            glass = mix(in.color, glass * (0.12 + 0.88 * mu * mu * mu), skyu.lamps.x);
+        }
+        m.emissive = vec4<f32>(glass, 0.0); // (the division below takes look_light's gain back off)
         s.albedo = m.base.rgb * albedo_tex.rgb * 0.3;
     }
     } // !allow_cut (opaque-only signals, visors, luminaires)
