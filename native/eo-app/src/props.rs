@@ -3942,10 +3942,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
         eo_landmarks::vegetation::plant_coarse_with(x0, z0, x0 + t, z0 + t, &|x, z| v.site(x, z), v.switches, &v.extra(), &mut plants);
         // (`--headland-scrub`) the coast's far-seen shrubs and its outcrops
         if eo_landmarks::headland::on() {
-            eo_landmarks::headland::mark(&mut plants, &|x, z| v.site(x, z));
-            if v.switches.hill_rock {
-                eo_landmarks::headland::rocks(x0, z0, x0 + t, z0 + t, &|x, z| v.site(x, z), &mut plants);
-            }
+            eo_landmarks::headland::dress(x0, z0, x0 + t, z0 + t, &|x, z| v.site(x, z), v.switches, &mut plants);
         }
         // (`--measured-canopy`) no stand's tree where a green's own trees were measured
         lidar_trees::drop_where_measured(&mut plants, before, lidar_trees::canopy());
@@ -4065,10 +4062,12 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     // lush flowering terrace bushes, and uphill hillside flank evergreens + Arbor 2 canopy trees
     // (O(1) no-op on non-switchback tiles and when switchbacks are off).
     if world.street.switchbacks_active() {
+        let mut bedded = false;
         for sp in eo_props::switchback_plants::plan_tile(world, key)
             .into_iter()
             .chain(eo_props::switchback_plants::plan_flank_bank_tile(world, key))
         {
+            bedded = true;
             let Some((sp, spent)) = bed_plant(sp) else { continue };
             let name = if sp.is_hedge {
                 "switchback border hedge"
@@ -4085,6 +4084,25 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
                 lamp: vegetation::pack_tint(sp.tint),
                 slope: 0.0,
                 pad: vegetation::pack_grad(sp.grad),
+            });
+        }
+        // (`--ground-banks`) the banks beside a switchback's beds planted low, as the slope is
+        // (only on a tile with beds: elsewhere a bank is a street's own, left as ground)
+        for at in if bedded { world.street.ground_bank_places(key) } else { vec![] } {
+            let (ix, iz) = ((at[0] * 100.0).round() as i64, (at[2] * 100.0).round() as i64);
+            let h = |salt: u32| eo_landmarks::vegetation::hash(ix, iz, salt) as f32;
+            let wide = 0.6 + 0.8 * h(951);
+            let v = 0.75 + 0.3 * h(952);
+            *extra_counts.entry("bank ground cover").or_insert(0) += 1;
+            instances.push(GpuPropInstance {
+                pos: [at[0] as f32, at[1] as f32 - 0.08, at[2] as f32],
+                yaw: h(953) * std::f32::consts::TAU,
+                scale: [wide, 0.22 + 0.3 * h(954), wide],
+                model: lib2::SWITCHBACK_PLANT_BASE + eo_props::switchback_plants::SwitchbackPlantKind::HillsideEvergreenShrub as u32,
+                variant: (h(955) * 255.0) as u32,
+                lamp: vegetation::pack_tint([v, v, 0.9 * v]),
+                slope: 0.0,
+                pad: vegetation::pack_grad([0.0, 0.0]),
             });
         }
         let existing_trees: Vec<[f64; 2]> = props

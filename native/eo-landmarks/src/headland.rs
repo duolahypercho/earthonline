@@ -2,18 +2,17 @@
 //! coyote brush and sage are drawn to 165 m and the props tiles reach 300 m, so a headland across
 //! a strait was bare ground with a few rocks. With the switch, on open wild ground near the shore:
 //!
-//! * a share of the coarse layer's own shrubs, grown to wide old clumps, carry [`TIP_FAR_SCRUB`]:
-//!   eo-app sets their far bit and the shader keeps them to about 800 m (`FAR_SCRUB_REACH`). They
-//!   are the same plants at every distance, so nothing swaps as the camera comes in;
-//! * the mid ring plants those shrubs past the props tiles ([`mid`]);
+//! * clumps of coyote brush and sage carry [`TIP_FAR_SCRUB`]: eo-app sets their far bit and the
+//!   shader keeps them to about 800 m (`FAR_SCRUB_REACH`); the props tiles and the mid ring plant
+//!   the same ones ([`dress`]), so nothing swaps as the camera comes in;
+//! * the terrain under them is broken into soil, scrub and rock ([`ground`]);
 //! * steep faces show rock in patches, more on the sunny south and west sides ([`rocks`]), in the
 //!   bedrock's colour (chert, serpentinite, greenstone or sandstone).
 //!
-//! Where the shrubs grow is the coarse layer's rule (the NAIP image where it is read, else the
-//! land cover with a patch field, north faces and hollows), so maps are used when present.
+//! The ground they stand on comes from the city's maps where they are read (`Site::cover`).
 
 use crate::hill_rock::{CHERT_SRGB, GREENSTONE_SRGB, ROCK_SHADE, SANDSTONE_SRGB, SERPENTINITE_SRGB, rock_seat};
-use crate::vegetation::{Cover, Extra, Kind, Lithology, Plant, Site, Switches, TIP_NONE, field, hash, lattice, plant_coarse_with, smoothstep, srgb_to_linear};
+use crate::vegetation::{Cover, Kind, Lithology, Plant, SHRUB_LEAF_TINT, Site, Switches, TIP_NONE, field, hash, lattice, smoothstep, srgb_to_linear};
 
 /// A shrub's tip word that asks eo-app for the far bit (shrubs do not read a tip).
 pub const TIP_FAR_SCRUB: u8 = 252;
@@ -21,11 +20,8 @@ pub const TIP_FAR_SCRUB: u8 = 252;
 pub const SHORE_M: f64 = 1200.0;
 /// The ground must stand this far over the sea (game m).
 const ABOVE_SEA_M: f64 = 6.0;
-/// The share of the coarse layer's shrubs that is seen from far off.
-const FAR_SHARE: f64 = 0.3;
-/// How much wider and taller those are, so the share covers most of what all of them did.
-const FAR_WIDE: f32 = 1.6;
-const FAR_TALL: f32 = 1.2;
+/// The clumps' lattice (m).
+const CLUMP_PITCH_M: f64 = 6.0;
 /// The outcrop lattice (m).
 const ROCK_PITCH_M: f64 = 7.0;
 
@@ -47,20 +43,49 @@ pub fn is_headland(s: &Site) -> bool {
         && matches!(s.cover, Some(Cover::Scrub | Cover::TallScrub | Cover::WildGrass | Cover::Bare | Cover::Cliff))
 }
 
-/// Mark and grow the far-seen share of the shrubs in `plants` that stand on headland. A plant's
-/// place decides, so the near tiles and the mid ring choose the same ones.
-pub fn mark(plants: &mut [Plant], site: &dyn Fn(f64, f64) -> Option<Site>) {
-    for p in plants {
-        if !matches!(p.kind, Kind::Shrub(_)) {
-            continue;
+/// The scrub clumps of the headlands over [x0, x1) x [z0, z1): coyote brush and sage grown into
+/// one another, 3 to 7 m across, in patches (denser on north faces and in hollows, open on
+/// convex shoulders), each carrying [`TIP_FAR_SCRUB`].
+pub fn clumps(x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f64) -> Option<Site>, out: &mut Vec<Plant>) {
+    lattice(x0, z0, x1, z1, CLUMP_PITCH_M, 42, &mut |x, z, ix, iz| {
+        let Some(s) = site(x, z) else { return };
+        if !is_headland(&s) || s.slope_deg() > 48.0 {
+            return;
         }
-        let (ix, iz) = ((p.pos[0] * 16.0).round() as i64, (p.pos[2] * 16.0).round() as i64);
-        if hash(ix, iz, 911) >= FAR_SHARE || !site(p.pos[0], p.pos[2]).is_some_and(|s| is_headland(&s)) {
-            continue;
+        let shelter = s.north() * 0.16 + (s.hollow_m * 0.2).clamp(-0.12, 0.2);
+        let patch = smoothstep(0.34, 0.66, field(x, z, 45.0, 931) + shelter);
+        if hash(ix, iz, 932) >= 0.04 + 0.8 * patch {
+            return;
         }
-        p.tip = TIP_FAR_SCRUB;
-        p.scale = [p.scale[0] * FAR_WIDE, p.scale[1] * FAR_TALL, p.scale[2] * FAR_WIDE];
-    }
+        let kind = if hash(ix, iz, 933) < 0.3 { 1 } else { 0 };
+        // (a coyote brush mound is 2.6 m across at scale 1)
+        let wide = (1.1 + 1.6 * hash(ix, iz, 934).powf(1.6)) as f32;
+        let tall = wide * (0.5 + 0.3 * hash(ix, iz, 935) as f32);
+        let v = 0.75 + 0.35 * hash(ix, iz, 936) as f32;
+        out.push(Plant {
+            kind: Kind::Shrub(kind),
+            pos: [x, s.y - 0.1 - 0.08 * wide as f64, z],
+            yaw: hash(ix, iz, 937) * std::f64::consts::TAU,
+            scale: [wide, tall, wide * (0.8 + 0.4 * hash(ix, iz, 938) as f32)],
+            rank: hash(ix, iz, 939) as f32,
+            tint: SHRUB_LEAF_TINT[kind as usize].map(|c| c * v),
+            grad: s.grad(),
+            tip: TIP_FAR_SCRUB,
+        });
+    });
+}
+
+/// The terrain's colour on a headland (linear albedo): `base`, the far land's season tone, with
+/// bare soil in patches on the dry faces, rock on the steep ones and dark scrub where the clumps
+/// gather, so the slope is broken ground and not one smooth sheet. `north` as [`Site::north`].
+pub fn ground(base: [f64; 3], x: f64, z: f64, slope_deg: f64, north: f64) -> [f64; 3] {
+    let mix = |a: [f64; 3], b: [f64; 3], t: f64| [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t);
+    let soil = smoothstep(0.56, 0.72, field(x, z, 26.0, 941) - 0.12 * north);
+    let rock = smoothstep(24.0, 42.0, slope_deg) * smoothstep(0.3, 0.6, field(x, z, 20.0, 942));
+    let scrub = smoothstep(0.46, 0.66, field(x, z, 45.0, 931) + 0.16 * north);
+    let c = mix(base, [0.17, 0.105, 0.06], soil * 0.85);
+    let c = mix(c, [0.030, 0.043, 0.020], scrub * 0.8);
+    mix(c, [0.12, 0.105, 0.09], rock)
 }
 
 /// Outcrops on the steep faces of the headlands over [x0, x1) x [z0, z1).
@@ -83,7 +108,7 @@ pub fn rocks(x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f64) -> Opti
             Lithology::Greenstone => GREENSTONE_SRGB,
             Lithology::Sandstone => SANDSTONE_SRGB,
         };
-        let size = (1.8 + 4.5 * hash(ix, iz, 915).powf(1.5)) as f32;
+        let size = (2.5 + 6.0 * hash(ix, iz, 915).powf(1.5)) as f32;
         let tall = (0.55 + 0.45 * hash(ix, iz, 916)) as f32;
         let v = 0.85 + 0.3 * hash(ix, iz, 917) as f32;
         let (grad, sink) = rock_seat(s.grad(), size, tall);
@@ -100,15 +125,10 @@ pub fn rocks(x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f64) -> Opti
     });
 }
 
-/// One mid-ring tile: the far-seen shrubs and the outcrops, nothing drawn only near.
-#[allow(clippy::too_many_arguments)]
-pub fn mid(x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f64) -> Option<Site>, sw: Switches, ex: &Extra, out: &mut Vec<Plant>) {
+/// One tile's far-seen scrub and outcrops, the same in the props tiles and the mid ring.
+pub fn dress(x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f64) -> Option<Site>, sw: Switches, out: &mut Vec<Plant>) {
     if sw.ground_cover {
-        let shrubs_only = Switches { coastal_trees: false, ground_cover: true, hill_rock: false };
-        let mut near = vec![];
-        plant_coarse_with(x0, z0, x1, z1, site, shrubs_only, ex, &mut near);
-        mark(&mut near, site);
-        out.extend(near.into_iter().filter(|p| p.tip == TIP_FAR_SCRUB));
+        clumps(x0, z0, x1, z1, site, out);
     }
     if sw.hill_rock {
         rocks(x0, z0, x1, z1, site, out);
@@ -123,30 +143,25 @@ mod tests {
     fn slope(deg: f64, shore: f64) -> impl Fn(f64, f64) -> Option<Site> {
         move |_, z| {
             let (s, c) = deg.to_radians().sin_cos();
-            Some(Site { y: 60.0 - z * s / c * 0.05, normal: [0.0, c, s], ground: [0.1, 0.1, 0.05], cover: Some(Cover::Scrub), lithology: Lithology::Chert, shore_m: shore, hollow_m: 0.0 })
+            Some(Site { y: 60.0 - z * s / c * 0.05, normal: [0.0, c, s], ground: [0.1, 0.1, 0.05], cover: Some(Cover::WildGrass), lithology: Lithology::Chert, shore_m: shore, hollow_m: 0.0 })
         }
     }
 
     #[test]
-    fn headland_scrub_is_seen_far_only_near_the_shore_and_rock_only_on_steep_ground() {
+    fn headland_scrub_clumps_near_the_shore_and_rock_only_on_steep_ground() {
         let tile = |deg, shore| {
             let mut out = vec![];
-            mid(0.0, 0.0, 256.0, 256.0, &slope(deg, shore), Switches::ALL, &Extra::none(), &mut out);
+            dress(0.0, 0.0, 256.0, 256.0, &slope(deg, shore), Switches::ALL, &mut out);
             out
         };
         let shrubs = |v: &[Plant]| v.iter().filter(|p| matches!(p.kind, Kind::Shrub(_))).count();
         let rocks = |v: &[Plant]| v.iter().filter(|p| matches!(p.kind, Kind::Rock(_))).count();
         let coast = tile(15.0, 200.0);
-        assert!(shrubs(&coast) > 100, "{}", shrubs(&coast));
-        assert!(coast.iter().all(|p| p.tip == TIP_FAR_SCRUB));
+        // 1,800 lattice places: clumps in patches, neither a lawn of them nor a few dots
+        assert!((300..1400).contains(&shrubs(&coast)), "{}", shrubs(&coast));
         assert_eq!(rocks(&coast), 0, "gentle ground shows no rock");
         assert!(rocks(&tile(40.0, 200.0)) > 20);
         assert!(tile(40.0, 3000.0).is_empty(), "inland is left as it was");
-        // the near tiles choose the same shrubs as the mid ring
-        let mut near = vec![];
-        plant_coarse_with(0.0, 0.0, 256.0, 256.0, &slope(15.0, 200.0), Switches::ALL, &Extra::none(), &mut near);
-        mark(&mut near, &slope(15.0, 200.0));
-        let at = |v: &[Plant]| v.iter().filter(|p| p.tip == TIP_FAR_SCRUB).map(|p| (p.pos, p.scale)).collect::<Vec<_>>();
-        assert_eq!(at(&near), at(&coast));
+        assert_eq!(ground([0.2, 0.15, 0.05], 10.0, 10.0, 0.0, 0.0), ground([0.2, 0.15, 0.05], 10.0, 10.0, 0.0, 0.0));
     }
 }

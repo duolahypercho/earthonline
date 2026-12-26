@@ -2312,6 +2312,37 @@ impl StreetWorld {
         m
     }
 
+    /// (`--ground-banks`) Places on tile `key`'s banks, about one a square metre of bank, for
+    /// ground cover: none without the switch.
+    pub fn ground_bank_places(&self, key: (i32, i32)) -> Vec<[f64; 3]> {
+        if !self.o.ground_banks {
+            return vec![];
+        }
+        let Some(g) = self.overlay_grid(key) else { return vec![] };
+        let mut m = TileMesh::default();
+        self.ground_banks(key, &g, &mut m);
+        let mut out = vec![];
+        for t in m.indices.chunks_exact(3) {
+            let p = [0, 1, 2].map(|k| m.positions[t[k] as usize].map(f64::from));
+            let e = |k: usize| [p[k][0] - p[0][0], p[k][1] - p[0][1], p[k][2] - p[0][2]];
+            let (a, b) = (e(1), e(2));
+            let area = 0.5 * ((a[1] * b[2] - a[2] * b[1]).powi(2) + (a[2] * b[0] - a[0] * b[2]).powi(2) + (a[0] * b[1] - a[1] * b[0]).powi(2)).sqrt();
+            for k in 0..(area + 0.5).floor().min(12.0) as u64 {
+                // the low-discrepancy pair of the plastic constant, folded into the triangle
+                let mut u = (0.5 + 0.754_877_666 * k as f64).fract();
+                let mut v = (0.5 + 0.569_840_291 * k as f64).fract();
+                if u + v > 1.0 {
+                    (u, v) = (1.0 - u, 1.0 - v);
+                }
+                let q = [0, 1, 2].map(|i| p[0][i] + a[i] * u + b[i] * v);
+                if self.paved_layers(q[0], q[2]).iter().all(|&(y, _)| (y - q[1]).abs() > 0.3) {
+                    out.push(q);
+                }
+            }
+        }
+        out
+    }
+
     /// (`--ground-banks`) The overlay's open edges closed. A lattice edge with its triangle drawn
     /// on one side only is looked past, outward: where the paving or the ground there is more than
     /// [`BANK_MIN_M`] below the edge, a bank runs from the edge down to it. Each vertex has one
@@ -2329,15 +2360,22 @@ impl StreetWorld {
         for j in 0..side {
             for i in 0..side {
                 // along x, along z, the diagonal: the triangles either side
-                let along_x = (j > 0 && j < ncell && i < ncell).then(|| (i + 1, j, [(i, j, 1usize), (i, j - 1, 0usize)]));
-                let along_z = (i > 0 && i < ncell && j < ncell).then(|| (i, j + 1, [(i, j, 0), (i - 1, j, 1)]));
+                // (on the tile's border one side is the neighbour's: its bank there lies under
+                // the neighbour's sheet, or closes the gap where that draws none)
+                let none = (usize::MAX, usize::MAX, 0usize);
+                let below = if j > 0 { (i, j - 1, 0usize) } else { none };
+                let above = if j < ncell { (i, j, 1) } else { none };
+                let east = if i < ncell { (i, j, 0) } else { none };
+                let west = if i > 0 { (i - 1, j, 1) } else { none };
+                let along_x = (i < ncell).then(|| (i + 1, j, [above, below]));
+                let along_z = (j < ncell).then(|| (i, j + 1, [east, west]));
                 let diagonal = (i < ncell && j < ncell).then(|| (i + 1, j + 1, [(i, j, 0), (i, j, 1)]));
                 for (a, b, adj) in [along_x, along_z, diagonal].into_iter().flatten() {
                     let (u, v) = (j * side + i, b * side + a);
                     if g.kerb[u].is_finite() && g.kerb[v].is_finite() {
                         continue;
                     }
-                    let mut on = adj.iter().filter(|&&(ci, cj, t)| g.drawn[cj * ncell + ci][t]);
+                    let mut on = adj.iter().filter(|&&(ci, cj, t)| ci < ncell && cj < ncell && g.drawn[cj * ncell + ci][t]);
                     let (Some(&(ci, cj, t)), None) = (on.next(), on.next()) else { continue };
                     let tp = tri_ix(ci, cj, t).map(|k| g.pos[k]);
                     let (pu, pv) = (g.pos[u], g.pos[v]);
@@ -2417,7 +2455,13 @@ impl StreetWorld {
                 continue;
             }
             let (pu, pv) = (g.pos[u], g.pos[v]);
-            let (qu, qv) = (fu.unwrap_or(pu), fv.unwrap_or(pv));
+            // where only one end has somewhere to land (the other is at a wall), the other drops
+            // straight to the terrain, so no wedge is left open beside the wall
+            let drop = |p: [f64; 3]| {
+                let y = self.carpet_y(p[0], p[2]) - UNDER_PAVING_M;
+                if p[1] - y > UNDER_PAVING_M { [p[0], y, p[2]] } else { p }
+            };
+            let (qu, qv) = (fu.unwrap_or_else(|| drop(pu)), fv.unwrap_or_else(|| drop(pv)));
             // the side the bank is seen from: out from the edge and up
             let see = [out[u][0] + out[v][0], out[u][1] + out[v][1]];
             for tri in [[pu, pv, qv], [pu, qv, qu]] {
