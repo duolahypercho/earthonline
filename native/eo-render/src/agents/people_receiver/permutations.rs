@@ -124,8 +124,29 @@ fn people_module_has_the_seat_light_with_its_switch_only() {
     }
 }
 
-/// The light on a hand at the wheel by day, in the sun's shadow of the roof: its luminance between
-/// 0.02 and 0.15 scene units for light, medium and dark skin, the sky and street's colour whatever the city's
+/// The people's module and receiver with the seat light as Metal source in `EO_MSL_DIR`, for
+/// `xcrun metal -c`: Apple's compiler has refused texts of this shader that naga takes.
+#[test]
+#[ignore = "writes files for Apple's compiler"]
+fn people_seat_light_metal_source() {
+    let dir = std::path::PathBuf::from(std::env::var("EO_MSL_DIR").expect("EO_MSL_DIR"));
+    let f = profile(true, true);
+    agents::with_seated_light(true, || {
+        let forward = forward(f, true, true);
+        let receiver = with_shader_features(f, || super::source(&forward, true)).unwrap();
+        for (name, src) in [("people", &forward), ("people-receiver", &receiver)] {
+            let m = wgpu::naga::front::wgsl::parse_str(src).unwrap();
+            let info = wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&m).unwrap();
+            let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+            let msl = wgpu::naga::back::msl::write_string(&m, &info, &opts, &Default::default()).unwrap().0;
+            std::fs::write(dir.join(format!("{name}.metal")), msl).unwrap();
+        }
+    });
+}
+
+/// The light on a hand at the wheel by day, in the sun's shadow of the roof, for light, medium and
+/// dark skin: it has a side (toward the windscreen over three times the underside, the window's side
+/// over the far one), neither black nor glaring, and the sky and street's colour whatever the city's
 /// shade round it gave (the shell of a red car).
 #[test]
 fn a_hand_at_the_wheel_is_lit_through_the_windows() {
@@ -146,8 +167,10 @@ fn a_hand_at_the_wheel_is_lit_through_the_windows() {
         look = put(look, s.member("Look", name), V::vec(&v));
     }
     s.store(&s.global("look"), look);
-    let hand = |albedo: [f32; 3], up: f32, city: [f32; 3]| {
-        let n = V::vec(&[0.0, up, -(1.0 - up * up).sqrt()]);
+    // (a hand's patch facing `n` in car space, the car's nose to +z, its driver's window to +x)
+    let hand = |albedo: [f32; 3], n: [f32; 3], city: [f32; 3]| {
+        let len = n.iter().map(|c| c * c).sum::<f32>().sqrt();
+        let n = V::vec(&n.map(|c| c / len));
         let fields = [("albedo", V::vec(&albedo)), ("n", n.clone()), ("ao", V::F(1.0))];
         let surface = fields.into_iter().fold(s.zeros("Surface"), |f, (k, v)| put(f, s.member("Surface", k), v));
         let mut g = s.zeros("AgSurf");
@@ -155,16 +178,20 @@ fn a_hand_at_the_wheel_is_lit_through_the_windows() {
             g = put(g, s.member("AgSurf", name), v);
         }
         let share = s.call("ag_dg_seat", vec![]).unwrap();
-        s.call("ag_dg_person", vec![g, V::vec(&city), V::vec(&[0.0, 1.8, 0.0]), share, V::B(true)]).unwrap().floats()
+        s.call("ag_dg_person", vec![g, V::vec(&city), V::vec(&[0.0, 1.8, 0.0]), share, V::vec(&[0.0, 0.0, 0.0, 1.0])]).unwrap().floats()
     };
+    let luma = |c: &[f32]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     for (skin, albedo) in [("light", [0.55, 0.38, 0.29]), ("medium", [0.33, 0.21, 0.14]), ("dark", [0.16, 0.095, 0.062])] {
-        for up in [1.0f32, 0.7, 0.3] {
-            let lit = hand(albedo, up, [0.01, 0.01, 0.01]);
-            eprintln!("hand {skin} n.y {up}: {lit:?}");
-            let luma = 0.2126 * lit[0] + 0.7152 * lit[1] + 0.0722 * lit[2];
-            assert!((0.02..0.15).contains(&luma), "{skin} {up}: {luma} {lit:?}");
-            assert_eq!(lit, hand(albedo, up, [0.2, 0.01, 0.01]), "{skin} {up}: the paint's colour");
-        }
+        let lit = |n: [f32; 3]| {
+            let got = hand(albedo, n, [0.01, 0.01, 0.01]);
+            assert_eq!(got, hand(albedo, n, [0.2, 0.01, 0.01]), "{skin} {n:?}: the paint's colour");
+            eprintln!("hand {skin} {n:?}: {} {got:?}", luma(&got));
+            luma(&got)
+        };
+        let (front, window, far, under) = (lit([0.0, 0.6, 0.8]), lit([1.0, 0.3, 0.0]), lit([-1.0, 0.3, 0.0]), lit([0.0, -1.0, -0.2]));
+        assert!((0.008..0.1).contains(&front), "{skin}: {front}");
+        assert!(front > 3.0 * under && window > 1.4 * far, "{skin}: no lit and shaded side: {front} {window} {far} {under}");
+        assert!(under > 0.0015, "{skin}: a black underside: {under}");
     }
 }
 
