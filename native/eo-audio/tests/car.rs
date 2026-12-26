@@ -129,6 +129,13 @@ fn run(set: &'static str, redline: f32) {
     }
     r.hold(CarState { rpm: 3000.0 * k, throttle: 0.0, gear: 3, speed_mps: 24.0, ..base }, 2.0);
     r.hold(base, 1.5);
+    // getting out: the engine stops without a click
+    let out_at = r.out.len() / 2;
+    for _ in 0..45 {
+        r.car.frame(&mut r.e, None, 1.0 / 60.0);
+        r.off.render(&mut r.out, FRAME);
+    }
+    shifts.push(out_at.saturating_sub(2_400)..out_at + 33_000);
     r.keep(&format!("run-{set}"));
     let x = r.mono();
     let peak = r.out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
@@ -255,6 +262,14 @@ fn doors_bumps_shots_and_rumble() {
     car::lock();
     r.frame(s);
     assert_eq!(r.car.shots, shots + 1, "the locks clack once");
+    car::lock();
+    r.car.set_near([1.0, 1.0, 0.0]);
+    r.car.frame(&mut r.e, None, 1.0 / 60.0);
+    assert_eq!(r.car.shots, shots + 2, "a locked door tried from outside clacks too");
+    r.hold(s, 0.3);
+    let shots = r.car.shots;
+    r.frame(s);
+    assert_eq!(r.car.shots, shots);
     let before = r.hold(s, 0.2);
     let shots = r.car.shots;
     s.wheels[0].spring_m = 0.12;
@@ -343,4 +358,90 @@ fn renders_for_the_reference_table() {
             r.frame(s);
         });
     }
+}
+
+/// The engine's own mix as the game runs it for the sedan (the city's director with the sound
+/// bank, the traffic, the car's synth and the crashes), a WAV a moment. Needs `EO_SOUND_OUT`
+/// and the sound bank; the car's state is scripted here, not from a running game.
+#[test]
+fn the_games_mix_moment_by_moment() {
+    use eo_audio::city::{Car, CityInput, Director, Menu, Place, PlayerAudio};
+    use eo_audio::crash::{CrashSounds, Hit, Rub};
+    let (Some(_), Some(root)) = (std::env::var_os("EO_SOUND_OUT"), Bank::root_from_env()) else { return };
+    let bank = Arc::new(Bank::load(&eo_audio::bank::Manifest::embedded().unwrap(), &root));
+    const EYE: [f32; 3] = [0.4, 1.2, 0.0];
+    const CHASE: [f32; 3] = [0.0, 2.2, -6.0];
+    let base = CarState { redline_rpm: 6000.0, ..state() };
+    let take = |name: &str, inside: bool, seconds: f32, f: &dyn Fn(f32) -> (Option<CarState>, Vec<Car>)| {
+        let (mut e, off) = Engine::offline(bank.clone(), RATE);
+        let (mut director, mut car, mut crashes) = (Director::new(7), CarAudio::default(), CrashSounds::default());
+        let mut off = off;
+        let mut out = vec![];
+        let listener = Listener { pos: if inside { EYE } else { CHASE }, forward: [0.0, 0.0, 1.0], up: [0.0, 1.0, 0.0], vel: [0.0; 3] };
+        // two seconds before, so the city's beds are up
+        for i in -120..(seconds * 60.0) as i32 {
+            let t = (i.max(0)) as f32 / 60.0;
+            let (s, cars) = f(t);
+            let s = s.map(|s| CarState { inside: if inside { 1.0 } else { 0.0 }, ..s });
+            match s {
+                Some(state) => car.frame(&mut e, Some(&CarInput { pos: [0.0, 0.7, 0.0], vel: [0.0; 3], forward: [0.0, 0.0, 1.0], state, sound_set: Some("i4") }), 1.0 / 60.0),
+                None => car.frame(&mut e, None, 1.0 / 60.0),
+            }
+            if name.starts_with("door") {
+                let at = [0.9, 1.0, 0.0];
+                match i {
+                    30 => car.door(&mut e, Leaf::Door, DoorEvent::Unlatched, at),
+                    84 => car.door(&mut e, Leaf::Door, DoorEvent::Stopped(1.2), at),
+                    170 => car.door(&mut e, Leaf::Door, DoorEvent::Latched(2.0), at),
+                    _ => {}
+                }
+            }
+            if name.starts_with("indicator") && i >= 0 {
+                car.indicator(&mut e, (t / 0.35) as u32 % 2 == 0);
+            }
+            if name.starts_with("scrape") && (60..180).contains(&i) {
+                crashes.rub(Rub { id: 1, pos: [0.95, 0.6, 0.0], vel: [0.0; 3], force_n: 4_000.0, slide_mps: 4.0 });
+            }
+            if name.starts_with("hit") && i == 60 {
+                crashes.hit(Hit { id: 2, pos: [0.0, 0.6, 2.3], impulse_ns: 1600.0 * 4.0, closing_mps: 4.0, ..Default::default() });
+            }
+            director.cabin = if s.is_some() { car::cabin(if inside { 1.0 } else { 0.0 }, 0.0) } else { Default::default() };
+            let input = CityInput { dt: 1.0 / 60.0, listener, player: PlayerAudio::None, cars: &cars, walkers_near: 3.0, weather: Default::default(), hour: 12.0, place: Place { density: 0.7, water: 0.0, green: 0.1 }, ui: 0, menu: Menu::None, volume: 1.0 };
+            director.frame(&mut e, &input);
+            crashes.frame(&mut e, &listener, 1.0 / 60.0);
+            off.render(&mut out, FRAME);
+        }
+        let dir = std::path::PathBuf::from(std::env::var_os("EO_SOUND_OUT").unwrap()).join("mix");
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = hound::WavSpec { channels: 2, sample_rate: RATE, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(dir.join(format!("{name}.wav")), spec).unwrap();
+        out[2 * 120 * FRAME..].iter().for_each(|x| w.write_sample((x.clamp(-1.0, 1.0) * 32767.0) as i16).unwrap());
+        w.finalize().unwrap();
+        let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        println!("mix {name}: rms {:.1} dBFS, peak {:.1} dBFS", 20.0 * rms(&out[2 * 120 * FRAME..]).log10(), 20.0 * peak.log10());
+        assert!(peak <= 0.901, "{name}: peak {peak}");
+    };
+    // the gear change at 30 km/h: 6.6 m/s of road a thousand revs in first, 11.4 in second
+    let pull = |t: f32| {
+        let mps = (t * 2.3).min(13.9);
+        let (gear, rpm) = if mps < 8.5 { (0, 780.0f32.max(mps * 3.6 * 125.0)) } else { (1, mps * 3.6 * 72.0) };
+        CarState { rpm, gear, speed_mps: mps, throttle: if mps < 13.9 { 0.7 } else { 0.2 }, shifting: (3.7..4.0).contains(&t), ..base }
+    };
+    let braking = |t: f32| {
+        let mps = (13.9 - 4.0 * t).max(0.0);
+        CarState { rpm: 780.0f32.max(mps * 3.6 * 72.0), gear: 1, speed_mps: mps, brake: 0.6, ..base }
+    };
+    for (side, inside) in [("in", true), ("out", false)] {
+        take(&format!("idle_{side}"), inside, 8.0, &|_| (Some(base), vec![]));
+        take(&format!("pull_{side}"), inside, 7.0, &|t| (Some(pull(t)), vec![]));
+        take(&format!("brake_{side}"), inside, 4.0, &|t| (Some(braking(t)), vec![]));
+        take(&format!("traffic_{side}"), inside, 8.0, &|t| {
+            let car = |id: u32, z: f32, x: f32, v: f32| Car { id, pos: [x, 0.6, z], vel: [0.0, 0.0, v], speed: v.abs(), kind: 0, horn: false };
+            (Some(base), vec![car(5, -50.0 + 13.0 * t, -3.5, 13.0), car(9, 60.0 - 11.0 * t, 4.0, -11.0)])
+        });
+        take(&format!("scrape_{side}"), inside, 5.0, &|_| (Some(CarState { speed_mps: 4.0, rpm: 1500.0, ..base }), vec![]));
+        take(&format!("hit_{side}"), inside, 4.0, &|_| (Some(base), vec![]));
+        take(&format!("indicator_{side}"), inside, 5.0, &|_| (Some(base), vec![]));
+    }
+    take("door_out", false, 5.0, &|_| (None, vec![]));
 }

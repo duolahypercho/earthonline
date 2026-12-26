@@ -726,6 +726,7 @@ pub struct CarAudio {
     /// Seconds since which a latch caught is still recent.
     slammed: f32,
     locks: u32,
+    near: [f32; 3],
     at: [f32; 3],
     /// Seconds the chassis voice stays after the car was left or a door moved.
     linger: f32,
@@ -741,6 +742,11 @@ pub struct CarAudio {
 }
 
 impl CarAudio {
+    /// Where the player stands when in no car: a lock tried there is heard there.
+    pub fn set_near(&mut self, at: [f32; 3]) {
+        self.near = at;
+    }
+
     pub fn horn(&mut self, on: bool) {
         self.horn = on;
     }
@@ -849,7 +855,12 @@ impl CarAudio {
         self.shook *= (-dt / 0.16).exp();
         self.slammed = (self.slammed - dt).max(0.0);
         let locks = LOCKS.load(Ordering::Relaxed);
-        if std::mem::replace(&mut self.locks, locks) != locks && input.is_some() {
+        if std::mem::replace(&mut self.locks, locks) != locks {
+            // a locked car is tried from outside: heard at the door the player stands at
+            let at = input.map_or(self.near, |i| i.pos);
+            self.at = at;
+            self.voice(e, at, [0.0; 3]);
+            e.update(self.chassis, at, [0.0; 3], 1.0, 1.0, 20_000.0);
             self.shoot(e, Shot::Lock);
         }
         self.cooldown.iter_mut().for_each(|c| *c = (*c - dt).max(0.0));
@@ -859,7 +870,8 @@ impl CarAudio {
                 e.stop(self.engine, 0.35);
                 self.engine = Handle(0);
                 // the car's state goes quiet; a door may still be heard
-                let quiet = CarState { open: self.open, ..CarState::default() };
+                // the revs and the cabin stay while the voice fades: changed at once, it would swell or click
+                let quiet = CarState { throttle: 0.0, brake: 0.0, handbrake: false, shifting: false, speed_mps: 0.0, lateral_mps: 0.0, wheels: Default::default(), horn: false, open: self.open, ..self.last };
                 e.send(Cmd::Car(quiet));
                 self.last = quiet;
             }

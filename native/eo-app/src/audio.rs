@@ -1213,6 +1213,9 @@ impl AudioRuntime {
                     player = city::PlayerAudio::None;
                 }
                 None => {
+                    if let city::PlayerAudio::OnFoot(foot) = &player {
+                        car.set_near([foot.feet[0], foot.feet[1] + 1.0, foot.feet[2]]);
+                    }
                     car.frame(&mut self.engine, None, dt);
                     self.director.cabin = Default::default();
                 }

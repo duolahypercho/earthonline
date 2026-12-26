@@ -35,6 +35,7 @@ pub mod radio;
 pub mod spatial;
 pub mod stream;
 pub mod synth; // (`--audio-cues`) the procedural cues
+pub mod tap; // (`EO_AUDIO_TAP`) the game's own mix, written to files
 
 pub use bank::{Bank, ClipId};
 pub use mixer::{Bus, Cmd, Mixer, Play, Source, Spatial, Stats};
@@ -72,6 +73,10 @@ impl Output {
     /// Benches pass `Null` as the default and are never given the device.
     pub fn from_args(default: Output) -> Output {
         let has = |f: &str| std::env::args().any(|a| a == f);
+        // a recording of the game's mix: it runs to the null output, never to a speaker
+        if tap::folder().is_some() {
+            return Output::Null;
+        }
         if has("--no-audio") {
             Output::Off
         } else if has("--audio-null") || default == Output::Null {
@@ -394,8 +399,12 @@ fn null_thread(mut mixer: Mixer, stop: Arc<AtomicBool>) -> std::thread::JoinHand
             let mut buf = vec![0f32; block * 2];
             let period = std::time::Duration::from_secs_f64(block as f64 / NULL_RATE as f64);
             let mut next = std::time::Instant::now();
+            let mut tap = tap::folder().map(tap::Tap::new);
             while !stop.load(Ordering::Relaxed) {
                 mixer.render(&mut buf, 2);
+                if let Some(t) = &mut tap {
+                    t.block(&buf);
+                }
                 next += period;
                 let now = std::time::Instant::now();
                 if next > now {
