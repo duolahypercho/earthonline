@@ -66,8 +66,8 @@ const AG_WEAR_ROLE_SUN_FADE: array<f32, 16> = array<f32, 16>(0.0, 0.0, 0.0, 1.0,
 const AG_WEAR_ROLE_MASK_TRUST: array<f32, 16> = array<f32, 16>(1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0);
 const AG_WEAR_TOP_RAMP: vec2<f32> = vec2<f32>(0.35, 0.8);
 const AG_WEAR_DIRT_MASK: vec2<f32> = vec2<f32>(0.6, 0.8);
-const AG_WEAR_DUST_OPACITY: f32 = 0.25;
-const AG_WEAR_FILM_OPACITY: f32 = 0.9;
+const AG_WEAR_DUST_OPACITY: f32 = 0.12;
+const AG_WEAR_FILM_OPACITY: f32 = 0.5;
 const AG_WEAR_DIRT_ROUGH: f32 = 0.9;
 const AG_WEAR_DIRT_COAT: f32 = 0.9;
 const AG_WEAR_STREAKS: f32 = 0.9;
@@ -481,7 +481,8 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     }
     s.albedo = mix(s.albedo, AG_WEAR_PRINT_COLOUR, print * AG_WEAR_PRINT_OPACITY);
 
-    let dirty = max(dust, film);
+    // only the covered share hides the paint and its clear coat
+    let dirty = max(dust * AG_WEAR_DUST_OPACITY, film * AG_WEAR_FILM_OPACITY);
     let damage = max(max(peel, chip), max(ding_m, scuff_m));
     s.rough = mix(s.rough, AG_WEAR_DIRT_ROUGH, dirty);
     s.rough = mix(s.rough, AG_WEAR_PEEL_ROUGH, max(peel, chip));
