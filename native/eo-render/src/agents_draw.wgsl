@@ -3403,6 +3403,8 @@ fn ag_lm_emit(a: AgAgent, mflags: u32, local: vec3<f32>, v: vec3<f32>, st: vec4<
         // the tail lens lights for the stop where the body has no stop lens of its own
         let stop = select(0.0, st.y * ag_lm_cd(1u, h, vd), r.y <= 0.0);
         out = max(out, AG_LM_RED * (max(st.x * ag_lm_cd(0u, h, vd), stop) * k / tail_a));
+        // a stop lamp shares the tail lamp's light guide: the whole lamp comes up on braking
+        // car-beam-site: out = max(out, AG_LM_RED * ((st.x * ag_lm_cd(0u, h, vd) + select(0.0, 0.3 * st.y * ag_lm_cd(1u, h, vd), r.y > 0.0)) * k / tail_a));
     }
     if (!front && (mflags & AG_M_BRAKE) != 0u) {
         out = max(out, AG_LM_RED * (st.y * ag_lm_cd(1u, h, vd) * k / max(select(tail_a, r.y, r.y > 0.0), AG_CAR_STOP_LENS_MIN_M2)));
@@ -6166,9 +6168,8 @@ fn ag_dg_windows(p: vec3<f32>, n: vec3<f32>, model: u32) -> f32 {
     return clamp(0.8 * e * low / max(mix(ground, sky, 0.5 * n.y + 0.5), 1e-5), 0.02, 0.55);
 }
 
-// The dials' and screens' own light at night on what is round them, frame units: a cluster of
-// 0.3 cd behind the wheel and a centre screen of 0.8 cd (dimmed night screens, 20 to 40 cd/m2
-// over 0.02 to 0.04 m^2), over the square of the way (`skyu.spare`: units per lux, lamps lit).
+// The dials' and screens' own light at night on what is round them, frame units: a cluster
+// behind the wheel and a centre screen (their levels below), over the square of the way (`skyu.spare`: units per lux, lamps lit).
 // Something of this car stands open (eo-agents occupants/openings.rs: the clip's top bits).
 fn ag_leaf_open(a: AgAgent) -> bool {
     return (a.clip >> 28u) != 0u;
@@ -6197,7 +6198,9 @@ fn ag_dg_dials(p: vec3<f32>, model: u32) -> vec3<f32> {
     let belt = 0.5 * fr.y + 0.26;
     let a = p - vec3<f32>(0.37, belt - 0.08, fr.w - 0.45);
     let b = p - vec3<f32>(0.0, belt - 0.12, fr.w - 0.5);
-    let lux = 0.3 / (dot(a, a) + 0.03) + 0.8 / (dot(b, b) + 0.06);
+    // (the displays' own night levels, car_screen.wgsl: numerals 30 cd/m2 over 0.003 m2 of
+    // ink, about 0.075 cd; the screen 20 cd/m2 over 0.03 m2, 0.6 cd)
+    let lux = 0.075 / (dot(a, a) + 0.03) + 0.6 / (dot(b, b) + 0.06);
     return vec3<f32>(0.85, 0.97, 1.15) * (lux * dot(skyu.spare.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)));
 }
 

@@ -2158,7 +2158,11 @@ fn rt_headlight_shape(l: vec3<f32>, dir: vec3<f32>, cos_outer: f32, cos_inner: f
     let ha = normalize(vec2<f32>(dir.x, dir.z) + vec2<f32>(1e-6, 0.0));
     let side = smoothstep(cos_outer, cos_inner, dot(hl, ha));
     let near = clamp(max(dist, 0.4) / 6.5, 0.0, 1.0);
-    return vert * side * near * near;
+    var shape = vert * side * near * near;
+    // (`--car-lights`) a ray that lands within 1.6 m of a lens has met the lamp's own car: no
+    // light there, or the mirrors glow orange with a car lit by its own headlamp
+    // car-beam-site: shape = shape * smoothstep(0.8, 1.6, dist);
+    return shape;
 }
 
 // sf:DYNAMIC_LIGHTING|SOURCE_LIGHTING+
