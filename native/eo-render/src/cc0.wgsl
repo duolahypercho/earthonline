@@ -4754,8 +4754,9 @@ fn cc0_scoring(s: ptr<function, Surface>, rel: vec3<f32>, n_geom: vec3<f32>, acr
     let k = max(ga, gc) * fade * (0.35 + 0.65 * near_j);
     if (!SF_WALK_RELIEF) {
         // (`--walk-relief` draws the joints in relief instead, street_pbr.wgsl `wr_joints`)
-        (*s).albedo = (*s).albedo * (1.0 - 0.26 * k);
-        (*s).ao = (*s).ao * (1.0 - 0.35 * k);
+        let kept = k * pv_joint(rel.xz + frame.cam_pos.xz);
+        (*s).albedo = (*s).albedo * (1.0 - 0.26 * kept);
+        (*s).ao = (*s).ao * (1.0 - 0.35 * kept);
         (*s).rough = min(1.0, (*s).rough + 0.06 * k);
     }
     // The groove's walls lean the normal away from its centre line.
@@ -4827,7 +4828,7 @@ fn cc0_promenade_scoring(s: ptr<function, Surface>, world: vec3<f32>, n_geom: ve
     let near_z = 1.0 - smoothstep(0.03, 0.24, fz);
     let dist_s = 1.0 - smoothstep(35.0, 95.0, length(frame.cam_pos.xyz - world));
     let groove = max(gx * (0.48 + 0.52 * near_x), gz * (0.48 + 0.52 * near_z));
-    let g_vis = groove * mix(0.28, 1.0, dist_s);
+    let g_vis = groove * mix(0.28, 1.0, dist_s) * pv_joint(world.xz);
     (*s).albedo = (*s).albedo * (1.0 - 0.42 * g_vis);
     (*s).ao = (*s).ao * (1.0 - 0.48 * g_vis);
     (*s).rough = min(1.0, (*s).rough + 0.10 * g_vis);
@@ -4856,6 +4857,17 @@ const PLAZA_SLAB_BAND_0: vec4<f32> = vec4<f32>(4.0, 5.0, 2.0, 3.0);
 const PLAZA_SLAB_SHARE_0: vec2<f32> = vec2<f32>(0.27, 0.27);
 // Some courses set a half slab on.
 const PLAZA_SLAB_HALF_BOND_0: bool = true;
+
+// (`--pave-wear`) How much of a tooled joint's darkening stays at `p`: a real
+// joint is thin, shallow and only partly packed with dirt, so most of it is
+// faint and it darkens in stretches. 1 with the switch off.
+fn pv_joint(p: vec2<f32>) -> f32 {
+    if (!PAVE_WEAR) {
+        return 1.0;
+    }
+    let dirty = smoothstep(0.42, 0.78, st_noise(p / 0.55 + vec2<f32>(14.0, 3.0)) * 0.7 + st_noise(p / 0.11) * 0.3);
+    return mix(1.0, 0.14 + 0.46 * dirty, PV_K);
+}
 
 // (`--pave-wear`, surface_wear.rs) The strength, here so the lab can overlay it
 // (0: the paving as before).
@@ -4936,7 +4948,7 @@ fn pv_wear(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, across: 
     let f = fract(select(world.xz, q, kerbed) / pitch);
     let dj = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)) * pitch;
     let joint = (1.0 - smoothstep(0.009, 0.009 + px, dj)) * (1.0 - smoothstep(0.03, 0.18, px));
-    c = c * (1.0 - joint * (0.25 + 0.30 * st_noise(world.xz / 0.7 + vec2<f32>(6.0, 6.0))));
+    c = c * (1.0 - joint * 0.16 * smoothstep(0.45, 0.8, st_noise(world.xz / 0.7 + vec2<f32>(6.0, 6.0))));
     (*s).albedo = clamp(mix((*s).albedo, c, PV_K), vec3<f32>(0.03), vec3<f32>(0.85));
     (*s).rough = clamp(mix((*s).rough, rough, PV_K), 0.3, 1.0);
 }

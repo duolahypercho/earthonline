@@ -264,7 +264,10 @@ fn lm_surface_kind(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: 
             + lm_noise(local / LM_PS_FINE_PATCH_M + vec3<f32>(13.1, 7.7, 3.3)) * LM_PS_FINE_PATCH_TONE * kf;
         // Salt grime: darkest at the water, gone by grimeHeightM over it.
         let grime = mix(LM_PS_GRIME_TONE, 1.0, lm_ss(0.0, LM_PS_GRIME_HEIGHT_M, world.y));
-        let streak = lm_noise(vec3<f32>(uv.x * 1.7, uv.y * 0.07, 0.0)) * LM_PS_STREAK_TONE * vertical;
+        var streak = lm_noise(vec3<f32>(uv.x * 1.7, uv.y * 0.07, 0.0)) * LM_PS_STREAK_TONE * vertical;
+        if (LM_STEEL_PLATES) {
+            streak = streak * (1.0 - LM_SP_CALM * LM_SP_K);
+        }
         let chalk = lm_ss(0.4, 0.95, up) * LM_PS_CHALK_TONE;
         (*s).albedo = (*s).albedo * (vec3<f32>((1.0 + tone - abs(streak)) * grime) + chalk);
         if (bridge) {
@@ -443,13 +446,25 @@ fn lm_bridge_plating(uv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>, vertical: f32)
     let seam = max(lm_lines(ux, fx, LM_PS_PLATE_U, 0.04), lm_lines(uv.y, fy, LM_PS_PLATE_V, 0.04));
     let lit_row = lm_lines(uv.y - 0.06, fy, LM_PS_PLATE_V, 0.03) + lm_lines(uv.y + 0.06, fy, LM_PS_PLATE_V, 0.03);
     let shade_row = lm_lines(uv.y - 0.085, fy, LM_PS_PLATE_V, 0.025) + lm_lines(uv.y + 0.035, fy, LM_PS_PLATE_V, 0.025);
-    return 1.0 - 0.38 * seam + (0.10 * lit_row - 0.16 * shade_row) * vertical;
+    var rows = 0.10 * lit_row - 0.16 * shade_row;
+    var line = seam;
+    if (LM_STEEL_PLATES) {
+        // a filtered line still beats with the pixel grid into a net: past a few
+        // pixels a plate, each pattern goes to its own mean (rivets gone by 30 m).
+        let fp = max(fx, fy);
+        line = mix(seam, mix(0.04 / LM_PS_PLATE_U + 0.04 / LM_PS_PLATE_V, seam, lm_fade(fp, 0.7)), LM_SP_K);
+        let row_mean = (0.10 * 0.06 - 0.16 * 0.05) / LM_PS_PLATE_V;
+        rows = mix(rows, mix(row_mean, rows, lm_fade(fp, 0.25)), LM_SP_K);
+    }
+    return 1.0 - 0.38 * line + rows * vertical;
 }
 
 // (`--steel-plates`, surface_wear.rs) The strength, here so the lab can overlay
 // it (0: the coat as before), and the share of the scan's blotches taken out.
 const LM_SP_K: f32 = 1.0;
 const LM_SP_FLAT: f32 = 0.75;
+// How much of the tall soft streaks goes: a painted plate is nearly even.
+const LM_SP_CALM: f32 = 0.75;
 // The lifts the members were erected in, a splice band at each joint.
 // INFERRED: about 35 ft apart, the band 0.6 m, from photographs.
 const LM_SP_LIFT_M: f32 = 10.7;
@@ -6828,7 +6843,8 @@ fn lm_weather(s: ptr<function, Surface>, world: vec3<f32>, local: vec3<f32>, n: 
     let c0 = (*s).albedo;
     let up = n.y;
     let plate = vec2<f32>(LM_PS_PLATE_U, LM_PS_PLATE_V);
-    let fp = lm_fade(footprint, LM_PS_PLATE_U * 3.0);
+    // (`--steel-plates`) a plate's own chalk goes with the plate, not three plates on.
+    let fp = lm_fade(footprint, select(LM_PS_PLATE_U * 3.0, LM_PS_PLATE_U, LM_STEEL_PLATES));
     let fid = floor(dot(n, vec3<f32>(1.0, 3.0, 7.0)) * 2.0 + 0.5);
     let cell = floor(uv / plate);
     let age = mix(0.5, lm_cell_hash(vec3<f32>(cell.x, cell.y, fid + 17.0)), fp);
@@ -6853,7 +6869,8 @@ fn lm_weather(s: ptr<function, Surface>, world: vec3<f32>, local: vec3<f32>, n: 
     let rivet = floor(uv.x / LM_PS_RIVET_PITCH);
     let is_on = select(0.0, 1.0, lm_cell_hash(vec3<f32>(rivet, floor(uv.y / LM_PS_PLATE_V * 2.0 + 0.5), fid + 5.0)) < p_rust);
     let spot = mix(p_rust, is_on, lm_fade(fx, LM_PS_RIVET_PITCH));
-    c = mix(c, LM_WX_RUST_RGB, clamp(rows * spot * 0.85 * vertical, 0.0, 1.0));
+    let rust_seen = select(1.0, mix(1.0, lm_fade(fy, 0.5), LM_SP_K), LM_STEEL_PLATES);
+    c = mix(c, LM_WX_RUST_RGB, clamp(rows * spot * 0.85 * vertical * rust_seen, 0.0, 1.0));
     // dirt on the ledges.
     let ledge = LM_WX_LEDGE * lm_ss(0.55, 0.95, up) * (0.65 + 0.35 * lm_noise(local / 1.7 + vec3<f32>(2.2, 0.0, 9.1)));
     c = mix(c, c * 0.5 + vec3<f32>(0.012, 0.010, 0.008), ledge);
@@ -6873,7 +6890,7 @@ fn lm_weather(s: ptr<function, Surface>, world: vec3<f32>, local: vec3<f32>, n: 
     }
     let fr = lm_fade(footprint, 1.2);
     let stripes = mix(0.5, lm_ss(-0.1, 0.6, lm_noise(vec3<f32>(uv.x * 0.9, world.y * 0.025, 6.3))), fr);
-    let run = LM_WX_RUN_TONE * exp(-drop / LM_WX_RUN_M) * stripes * vertical;
+    let run = LM_WX_RUN_TONE * exp(-drop / LM_WX_RUN_M) * stripes * vertical * select(1.0, 1.0 - LM_SP_CALM * LM_SP_K, LM_STEEL_PLATES);
     c = c * (1.0 - run);
     (*s).albedo = c;
 }
@@ -7247,7 +7264,7 @@ fn lm_gg_age_paint(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, uv
         let fs = lm_fade(footprint, LM_AGE_STREAK_M.x);
         let sn = lm_noise(vec3<f32>(uv.x / LM_AGE_STREAK_M.x, world.y / LM_AGE_STREAK_M.y, fid + 23.0));
         let st = mix(LM_AGE_MEAN_SS_0_06, lm_ss(0.0, 0.6, sn), fs);
-        let k = LM_AGE_STREAK_TONE * st * (0.5 + 0.5 * exp(-drop / LM_AGE_STREAK_DECAY_M)) * vertical;
+        let k = LM_AGE_STREAK_TONE * st * (0.5 + 0.5 * exp(-drop / LM_AGE_STREAK_DECAY_M)) * vertical * select(1.0, 1.0 - LM_SP_CALM * LM_SP_K, LM_STEEL_PLATES);
         let rn = lm_noise(vec3<f32>(uv.x / (LM_AGE_STREAK_M.x * 3.0), world.y / LM_AGE_STREAK_M.y, fid + 41.0));
         let rust = LM_AGE_STREAK_RUST * mix(0.5, lm_ss(-0.2, 0.4, rn), fs);
         c = mix(c * (1.0 - k), LM_WX_RUST_RGB, k * rust);
