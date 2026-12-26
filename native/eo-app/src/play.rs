@@ -56,6 +56,7 @@ mod starter_parking;
 mod trace;
 pub(crate) mod resident;
 mod walk_lens;
+mod drive_eye; // (F5 in a car) the driver's view
 #[cfg(unix)]
 mod live;
 mod train_view; // (--ride-train) on board, follow and nearest platform
@@ -4628,6 +4629,8 @@ mod window {
         /// User-toggled first-person camera (`F5`); false = third-person (including underground stations).
         first_person: bool,
         workshop_cockpit: bool,
+        /// (`first_person` while driving) the lens at the driver's eye.
+        drive_eye: drive_eye::DriveEye,
         car_door_animation: bool,
         coupe_panels: bool,
         coupe_textures: bool,
@@ -4886,6 +4889,7 @@ mod window {
             kit_room_eye: opts.interior_eye,
             first_person: false,
             workshop_cockpit: args.game.workshop_cockpit,
+            drive_eye: Default::default(),
             car_door_animation: opts.car_door_animation,
             coupe_panels: opts.coupe_panels,
             coupe_textures: opts.coupe_textures,
@@ -5326,7 +5330,7 @@ mod window {
                         self.workshop_cockpit = !self.workshop_cockpit;
                         return;
                     }
-                    if code == KeyCode::F5 && !repeat && !photo_on && self.player.mode == Mode::OnFoot {
+                    if code == KeyCode::F5 && !repeat && !photo_on && matches!(self.player.mode, Mode::OnFoot | Mode::Driving(_)) {
                         self.first_person = !self.first_person;
                         let label = if self.first_person { "First-person camera - " } else { "Third-person camera - " };
                         self.location_notice = Some((Instant::now(), label.to_owned()));
@@ -6173,6 +6177,14 @@ mod window {
                 && workshop_view(&mut view, &self.player, &self.cw, g.agents.lib.as_deref());
             let mut cam = to_camera(&view, aspect as f32, self.args.far);
             if cockpit { cam.near = 0.035; }
+            // (F5 in a car) the driver's view of every body, unless the workshop coupe's own holds
+            let body = match self.player.mode { Mode::Driving(i) => g.visual.override_body(i), _ => None };
+            let seat_near = (self.first_person && !cockpit && !fly_on && !photo_on && boarding.is_none())
+                .then(|| self.drive_eye.view(&mut view, &self.player, &self.cw, g.agents.lib.as_deref(), body, dt)).flatten();
+            if let Some(near) = seat_near {
+                cam = to_camera(&view, aspect as f32, self.args.far);
+                cam.near = near;
+            }
             crate::ocean_habitat::swim_lens(&mut cam, self.player.swim_options.waves && self.player.is_swimming(&self.cw));
             if self.player.aboard_boat(&self.cw).is_some()
                 || self.player.lift.is_some()
@@ -6181,7 +6193,7 @@ mod window {
                 || self.world.supermarket.as_ref().is_some_and(|sm| sm.contains_feet(pos))
                 || self.kit_doors.as_ref().is_some_and(|d| d.close_quarters(pos))
             {
-                cam.near = eo_render::camera::INDOOR_NEAR_M;
+                cam.near = seat_near.unwrap_or(eo_render::camera::INDOOR_NEAR_M);
             }
             if let (Some(ph), true) = (self.photo.as_mut(), photo_on) {
                 let mouse = [std::mem::take(&mut self.raw.mouse_dx), std::mem::take(&mut self.raw.mouse_dy)];

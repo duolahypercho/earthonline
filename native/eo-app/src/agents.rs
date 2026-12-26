@@ -7162,6 +7162,10 @@ impl PlayerVisual {
                 if let Some(n) = scheme && c.clip >> 24 != 0 {
                     c.color = eo_agents::bus_livery::encode(c.color, self.paint.livery(k).unwrap_or(n));
                 }
+                // the engine's speed for the tachometer (eo-agents cockpit.rs)
+                if body != "localCoupe" {
+                    c.clip = eo_agents::cockpit::clip_with_rpm(c.clip, v.telemetry(cw).engine_rpm);
+                }
                 if v.wrecked() { c.flags |= hazard_flags(self.time) }
                 if let Some((i, fraction)) = door && i == k {
                     c.clip_phase = fraction;
