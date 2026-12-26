@@ -346,6 +346,12 @@
           "wgsl": "AG_CAR_MARKER_FRONT_CD",
           "source": "estimate, measured in CM6: twice the minimum",
           "note": "upper bound: an estimate, the table sets no maximum"
+        },
+        "lens_area_m2": {
+          "value": 0.0038,
+          "unit": "m^2",
+          "source": "derived: fleet-v3 boxTruck's roof marker lenses, 0.076 by 0.050 m",
+          "note": "a VehicleTaillamp@marker-orange part's luminance is design_cd over this, against the tail lamp's (eo-agents automotive.rs)"
         }
       }
     },
