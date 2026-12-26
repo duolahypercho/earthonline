@@ -5726,3 +5726,98 @@ fn crime_store_robbery_cashier_shoppers_silent_alarm_and_emergency_dispatch() {
     );
     assert!(any_arrived, "dispatched police units must advance smoothly via EmergencyDirector and arrive on scene");
 }
+
+#[test]
+fn rain_ending_during_a_crossing_resumes_the_work_trip_at_the_kerb() {
+    let net = synthetic_city_network(load_timing().1);
+    let place = |id, kind, pos| Place {
+        id,
+        building_id: format!("p{id}"),
+        name: format!("p{id}"),
+        kind,
+        door: DoorAnchor {
+            pos,
+            normal: [0., 1.],
+        },
+        centroid: pos,
+        residential_units: 1,
+        storeys: 1,
+        open_hours: [0., 24.],
+    };
+    let places = Arc::new(PlaceIndex::from_places(vec![
+        place(0, PlaceKind::Home, [520., -5.]),
+        place(1, PlaceKind::Workplace, [125., -5.]),
+        place(2, PlaceKind::Cafe, [12., 5.]),
+    ]));
+    for stories in [false, true] {
+        let mut life = LifeSim::new(
+            4040,
+            places.clone(),
+            StallRegistry::new(ParkingDims::bundled().unwrap()),
+            VenueRegistry::new(),
+        );
+        life.enable_vehicles = false;
+        life.enable_behavior = true;
+        life.enable_stories = stories;
+        let cid = life.add_citizen(make_walking_citizen(
+            7,
+            4040,
+            [37., -5.],
+            [125., -5.],
+            1.57,
+            1,
+            PlaceKind::Workplace,
+        ));
+        life.set_citizen_umbrella(cid, false);
+        assert!(life.dispatch_citizen_to(&net, cid, 1));
+        life.rain_intensity = 0.95;
+        let fleet = Fleet::default();
+        let mut cleared = false;
+        for step in 1..=300 * 60 {
+            let t = step as f64 * FIXED_STEP_S;
+            let crossing = matches!(
+                life.citizens[0].leg,
+                CitizenLeg::Walking {
+                    crossing_leg: Some(_),
+                    purpose: eo_sim::life::WalkPurpose::ToPlace(2),
+                    ..
+                }
+            );
+            if crossing && t > 17.0 {
+                cleared = true;
+                life.rain_intensity = 0.;
+            }
+            life.step(
+                &net,
+                &fleet,
+                [60., 0.],
+                9. + t / 3600.,
+                t,
+                FIXED_STEP_S,
+                &[],
+            );
+            if crossing {
+                assert_eq!(
+                    life.behavior_stats().replan_resumptions,
+                    0,
+                    "still crossing to shelter"
+                );
+            }
+            if matches!(
+                life.citizens[0].leg,
+                CitizenLeg::InsidePortal { place_id: 1, .. }
+            ) {
+                break;
+            }
+        }
+        assert!(cleared, "the shelter trip must include a crossing");
+        assert!(
+            matches!(
+                life.citizens[0].leg,
+                CitizenLeg::InsidePortal { place_id: 1, .. }
+            ),
+            "never reached work"
+        );
+        assert_eq!(life.behavior_stats().replan_resumptions, 1);
+    }
+}

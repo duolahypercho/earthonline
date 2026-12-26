@@ -3498,10 +3498,10 @@ impl LifeSim {
                                 _ => false,
                             };
                             if !already_there {
-                                if let Some(p) = self.places.get(target_place).cloned() {
-                                    self.begin_trip_to(net, i, target_place, p.kind, p.door.pos);
-                                }
+                                let Some(p) = self.places.get(target_place) else { continue };
+                                self.begin_trip_to(net, i, target_place, p.kind, p.door.pos);
                             }
+                            self.behavior.schedule_resumed(cid, time);
                         }
                     }
                 }

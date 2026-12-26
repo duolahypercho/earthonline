@@ -1431,6 +1431,15 @@ pub struct BehaviorEngine {
 }
 
 impl BehaviorEngine {
+    pub(crate) fn schedule_resumed(&mut self, cid: u32, time: f64) {
+        if let Some(mind) = self.minds.get_mut(&cid)
+            && mind.active_detour.take().is_some()
+        {
+            mind.last_replan_s = time;
+            self.stats.replan_resumptions += 1;
+        }
+    }
+
     pub fn new(seed: u32) -> Self {
         Self {
             seed,
@@ -1942,7 +1951,6 @@ impl BehaviorEngine {
             // Citizens inside opaque Tier-2 portals or seated inside vehicles only update
             // indoor drive recovery and check active detour resumption (no street perception).
             if !inp.visible_on_foot {
-                let mut resumptions = 0u64;
                 {
                     let mind = self.minds.entry(cid).or_insert_with(|| CitizenMind::new(seed, cid));
                     update_drives(
@@ -1992,14 +2000,12 @@ impl BehaviorEngine {
                         time,
                         &mut dummy_d,
                         &mut dummy_rd,
-                        &mut resumptions,
                     );
                     mind.directive = BehaviorDirective {
                         replan,
                         ..BehaviorDirective::default()
                     };
                 }
-                self.stats.replan_resumptions += resumptions;
                 continue;
             }
 
@@ -2063,7 +2069,6 @@ impl BehaviorEngine {
             let mut recorded_tail_memory = false;
             let mut new_detour_count = 0u64;
             let mut new_rain_detour_count = 0u64;
-            let mut new_resumption_count = 0u64;
             let mut new_pre_contact_alert = false;
             let mut picked_reaction_to_count: Option<NpcReactionKind> = None;
             let mut recalled_positive_valence: Option<f32> = None;
@@ -2552,7 +2557,6 @@ impl BehaviorEngine {
                     time,
                     &mut new_detour_count,
                     &mut new_rain_detour_count,
-                    &mut new_resumption_count,
                 );
 
                 // Assemble per-step steering & presentation directive.
@@ -2702,7 +2706,6 @@ impl BehaviorEngine {
             }
             self.stats.detours_started += new_detour_count;
             self.stats.rain_shelter_detours += new_rain_detour_count;
-            self.stats.replan_resumptions += new_resumption_count;
         }
     }
 
@@ -2980,7 +2983,6 @@ fn evaluate_replanning(
     time: f64,
     detours_started: &mut u64,
     rain_detours_started: &mut u64,
-    resumptions: &mut u64,
 ) -> ReplanAction {
     // 1. Check active detour expiry / clean resumption back to normal schedule.
     if let Some(detour) = mind.active_detour {
@@ -2994,13 +2996,10 @@ fn evaluate_replanning(
                     DetourKind::InspectIncident => mind.reaction != NpcReactionKind::PauseInspectOrFilm,
                     DetourKind::HungerStop => mind.drives.hunger < 0.35,
                 });
-        if should_resume {
-            mind.active_detour = None;
-            mind.last_replan_s = time;
-            *resumptions += 1;
-            if inp.can_replan || inp.in_venue_or_indoor {
-                return ReplanAction::ResumeSchedule;
-            }
+        // Keep the detour until LifeSim can actually replace the route. A
+        // crossing, a story or a higher priority reaction may defer this.
+        if should_resume && (inp.can_replan || inp.in_venue_or_indoor) {
+            return ReplanAction::ResumeSchedule;
         }
         return ReplanAction::None;
     }
