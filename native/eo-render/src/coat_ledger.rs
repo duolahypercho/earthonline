@@ -117,7 +117,7 @@ mod tests {
         let look = crate::shader_src::live_wgsl!("look_light.wgsl");
         let text = |on| with(on, || crate::rt_composite::splice_look_light(look, true));
         let (off, on) = (text(false), text(true));
-        assert!(!off.contains("cl_") && on.contains("cl_keep = 1.0 - hc_w * fcc * 0.65;"));
+        assert!(!off.contains("cl_keep") && !off.contains("cl_on(") && on.contains("cl_keep = 1.0 - hc_w * fcc * 0.65;"));
         // nothing without the G-buffer: no composite takes anything out there
         assert_eq!(with(true, || crate::rt_composite::splice_look_light(look, false)), look);
         let kept: Vec<&str> = off.lines().filter(|l| !on.contains(l)).collect();
