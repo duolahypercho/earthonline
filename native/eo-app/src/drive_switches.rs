@@ -19,6 +19,8 @@ fn push(name: &str, on: bool) {
         "car-pull-out" => eo_agents::npc_live_motion::pull_out::set_enabled(on),
         "car-sound" => eo_audio::car::set_car_sound(on),
         "car-head-motion" => eo_player::camera::head::set_motion(on),
+        "car-windscreen" => eo_render::car_windscreen::set(on),
+        "car-mirror-cabin" => eo_render::car_windscreen::set_mirror_cabin(on),
         "car-eye-flow" => eo_player::camera::head::set_flow(on),
         "car-cabin-shadows" => eo_look::shadow::set_cabin_shadows(on),
         // car-hud and car-lights are read where they are drawn (drive_next::on)
@@ -64,7 +66,32 @@ pub(crate) fn sync() {
     if let Err(e) = read {
         eprintln!("drive switches: {e:#}");
     }
+    lamps();
 }
+
+/// (`--car-lights`) The lamp switch and stalk set by the live setting `car/lamps`, on every car
+/// the player may be driving, when its value changes.
+fn lamps() {
+    static LAST: Mutex<(Option<u8>, Option<u8>)> = Mutex::new((None, None));
+    let read = |s: &eo_assets::material_live::Store, field: &str| {
+        let here = Here { ..crate::scoped_settings::in_city(s) };
+        s.resolve_number(&format!("car/lamps.{field}"), &here, -1.0).ok().filter(|v| *v >= 0.0).map(|v| v.round() as u8)
+    };
+    let now = match crate::scoped_settings::store() {
+        Ok(mut s) => {
+            s.set_drawn("car/lamps");
+            (read(&s, "head"), read(&s, "turn"))
+        }
+        Err(e) => return eprintln!("drive switches: {e:#}"),
+    };
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if std::mem::replace(&mut *last, now) != now {
+        (0..CARS_SET).for_each(|car| eo_player::car_lights::set(car, now.0, now.1));
+    }
+}
+
+/// Far more cars than a player takes in one sitting.
+const CARS_SET: usize = 64;
 
 #[cfg(test)]
 mod tests {
