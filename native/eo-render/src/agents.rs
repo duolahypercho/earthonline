@@ -1184,6 +1184,41 @@ pub fn car_day_glass() -> bool {
     crate::lab::toggle_bool("car_day_glass", CAR_DAY_GLASS.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+/// (`--seated-light`) The windows' light on a person seated in a car (agents_draw.wgsl
+/// `// sf:SEATED_LIGHT`), by day and night, in the people's own module and the mixed one. It is
+/// not a car switch: how people look does not hang on how cars do. Off, the shader is as before.
+static SEATED_LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_seated_light(on: bool) {
+    SEATED_LIGHT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn seated_light() -> bool {
+    #[cfg(test)]
+    if let Some(on) = SEATED_LIGHT_SCOPED.get() {
+        return on;
+    }
+    SEATED_LIGHT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
+    static SEATED_LIGHT_SCOPED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// (tests) `body` with `--seated-light` as given, on this thread alone.
+#[cfg(test)]
+pub(crate) fn with_seated_light<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SEATED_LIGHT_SCOPED.set(self.0);
+        }
+    }
+    let _restore = Restore(SEATED_LIGHT_SCOPED.replace(Some(on)));
+    body()
+}
+
 /// Whether the windows' panes are drawn by position: either switch's.
 pub(crate) fn car_glass_panes() -> bool {
     car_glass_master() || car_day_glass()

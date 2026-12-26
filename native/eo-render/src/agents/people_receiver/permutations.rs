@@ -98,6 +98,76 @@ fn people_receiver_generated_and_plain_permutations_validate() {
     }
 }
 
+/// `--seated-light` puts the seat's light in the people's module and its receiver, by no car
+/// switch; off, none of it is there.
+#[test]
+fn people_module_has_the_seat_light_with_its_switch_only() {
+    let marks = ["fn ag_dg_person(", "fn ag_dg_bounce(", "in_cabin"];
+    for full in [false, true] {
+        for restir_di in [false, true] {
+            let f = profile(full, restir_di);
+            for generated in [false, true] {
+                let off = agents::with_seated_light(false, || forward(f, generated, full));
+                assert!(!off.contains("ag_dg_") && !off.contains("in_cabin") && !off.contains("AG_CG_SEAT"));
+                let (on, receiver) = agents::with_seated_light(true, || {
+                    let on = forward(f, generated, full);
+                    let receiver = with_shader_features(f, || super::source(&on, generated))
+                        .unwrap_or_else(|e| panic!("receiver full={full}, DI={restir_di}, generated={generated}: {e:#}"));
+                    (on, receiver)
+                });
+                assert!(marks.iter().all(|m| on.contains(m)) && receiver.contains("ag_receiver_scale(vec3<f32>(seat.x)"));
+                crate::cache_visibility_test::validate(&on);
+                crate::cache_visibility_test::validate(&receiver);
+                agents::depth_first::check(&receiver);
+            }
+        }
+    }
+}
+
+/// The light on a hand at the wheel by day, in the sun's shadow of the roof: its luminance between
+/// 0.02 and 0.15 scene units for light, medium and dark skin, the sky and street's colour whatever the city's
+/// shade round it gave (the shell of a red car).
+#[test]
+fn a_hand_at_the_wheel_is_lit_through_the_windows() {
+    use crate::wgsl_cpu::{Shader, V};
+    let src = agents::with_seated_light(true, || forward(profile(false, false), false, false));
+    let mut s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src))));
+    s.stub("lk_sh", V::vec(&[0.0; 3]));
+    s.stub("lk_phys", V::F(0.0));
+    s.stub("lk_shadow_tent", V::F(0.0));
+    let put = |of: V, k: usize, v: V| {
+        let V::L(mut l) = of else { unreachable!() };
+        l[k] = v;
+        V::L(l)
+    };
+    // (measured in play, sunny 10:30: the sky lobe up 0.85, 1.02, 1.40; the street's taken warm)
+    let mut look = s.zeros("Look");
+    for (name, v) in [("hemi_sky", [0.85, 1.02, 1.40, 1.0]), ("hemi_ground", [0.34, 0.30, 0.26, 1.0]), ("sun", [0.3, 0.6, 0.7, 0.0])] {
+        look = put(look, s.member("Look", name), V::vec(&v));
+    }
+    s.store(&s.global("look"), look);
+    let hand = |albedo: [f32; 3], up: f32, city: [f32; 3]| {
+        let n = V::vec(&[0.0, up, -(1.0 - up * up).sqrt()]);
+        let fields = [("albedo", V::vec(&albedo)), ("n", n.clone()), ("ao", V::F(1.0))];
+        let surface = fields.into_iter().fold(s.zeros("Surface"), |f, (k, v)| put(f, s.member("Surface", k), v));
+        let mut g = s.zeros("AgSurf");
+        for (name, v) in [("s", surface), ("n", n.clone()), ("ng", n)] {
+            g = put(g, s.member("AgSurf", name), v);
+        }
+        let share = s.call("ag_dg_seat", vec![]).unwrap();
+        s.call("ag_dg_person", vec![g, V::vec(&city), V::vec(&[0.0, 1.8, 0.0]), share, V::B(true)]).unwrap().floats()
+    };
+    for (skin, albedo) in [("light", [0.55, 0.38, 0.29]), ("medium", [0.33, 0.21, 0.14]), ("dark", [0.16, 0.095, 0.062])] {
+        for up in [1.0f32, 0.7, 0.3] {
+            let lit = hand(albedo, up, [0.01, 0.01, 0.01]);
+            eprintln!("hand {skin} n.y {up}: {lit:?}");
+            let luma = 0.2126 * lit[0] + 0.7152 * lit[1] + 0.0722 * lit[2];
+            assert!((0.02..0.15).contains(&luma), "{skin} {up}: {luma} {lit:?}");
+            assert_eq!(lit, hand(albedo, up, [0.2, 0.01, 0.01]), "{skin} {up}: the paint's colour");
+        }
+    }
+}
+
 #[test]
 fn people_receiver_asks_for_pages_through_its_attachment() {
     use crate::{pbr_pipeline as p, virtual_texture as vt};

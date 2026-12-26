@@ -437,7 +437,7 @@ fn a_cabin_keeps_its_windows_light_from_the_traced_passes() {
     let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("{what}"));
     assert!(at("ag_dg_in = lit.z;") < at("ag_dg_in = select(ag_dg_in, 1.0, in.glass_pane == 8u);"), "every part marked as in the cabin, whatever it is made of");
     assert!(at("(c.rgb - cg_fog) * car.cg") < at("car.cg = ag_dg_traced(car.cg);") && at("car.cg = ag_dg_traced(car.cg);") < at("// CAR_RECEIVER_KEEP"));
-    assert!(at("seat_lit * seat.x") < at("seat = vec3<f32>(0.0, seat.x + seat.y, 1.0);") && at("seat = vec3<f32>(0.0") < at("// SEAT_RECEIVER_KEEP"));
+    assert!(at("ag_dg_person(g, c.rgb") < at("seat = vec3<f32>(0.0, share.x + share.y, 1.0);") && at("seat = vec3<f32>(0.0, share") < at("// SEAT_RECEIVER_KEEP"));
 }
 
 /// Where the shader gives a cabin's materials their look.
@@ -447,10 +447,22 @@ fn at_role(text: &str) -> usize {
 
 /// From a seat no pane stands between the eye and the dash: the glass colours its light once, on
 /// the way in; from the street twice.
-/// Hands on the wheel: the city's shade read a red car's shell as walls round them, and lit them
-/// dark and red. By day, from the seat, they have the windows' own light.
+/// `--seated-light` beside the cars' switches: the cars' and the mixed module still validate,
+/// with the day glass and without it, and the person's light is in them once.
 #[test]
-fn a_seated_drivers_hands_take_the_windows_light_and_no_shells_colour() {
+fn the_seat_light_validates_in_the_cars_and_mixed_modules() {
+    for (day, cars) in [(false, false), (true, false), (false, true), (true, true)] {
+        let src = crate::agents::with_seated_light(true, || with_car_look(day, false, || module(if day { ALL } else { 0 }, cars, features(false))));
+        assert_eq!(src.matches("fn ag_dg_person(").count(), 1, "day {day} cars {cars}");
+        assert_eq!(src.matches("const AG_DG_SEAT_T").count(), 1, "day {day} cars {cars}");
+        crate::cache_visibility_test::validate(&src);
+    }
+}
+
+/// The sky and street on someone seated (`ag_dg_seated`, one source for cars and people): the
+/// hemisphere lobe their normal faces, through the share `open`.
+#[test]
+fn a_seated_surface_takes_the_sky_and_street_through_the_open_share() {
     let mut s = shader(&[]);
     s.stub("lk_sh", V::vec(&[0.0; 3]));
     s.stub("lk_phys", V::F(0.0));
@@ -472,9 +484,6 @@ fn a_seated_drivers_hands_take_the_windows_light_and_no_shells_colour() {
             assert!((got - albedo / std::f32::consts::PI * light * 0.2).abs() < 1e-5, "{up}: {got} for {albedo}");
         }
     }
-    let text = crate::wgsl!("agents_draw.wgsl");
-    assert!(text.contains("ag_dg_seated(g, seat.x) * bounce_kept, select(0.0, by_day, in_cabin && from_seat));"), "by day and from the seat alone");
-    assert!(text.contains("c = vec4<f32>(select(c.rgb + rest * lift, own + rest * (1.0 + lift), in_cabin && from_seat), c.a);"), "the car's own parts as they were");
 }
 
 #[test]

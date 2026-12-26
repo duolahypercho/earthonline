@@ -4225,6 +4225,8 @@ fn sf_select_receiver(
         "CAR_GLASS" => f.car_materials && crate::agents::car_glass_panes(),
         // (`--car-day-glass`) the cabins' light through the glass, and a traced window's own mirror
         "CAR_DAY_GLASS" => f.car_materials && crate::agents::car_day_glass(),
+        // (`--seated-light`) a seated person's light through the windows, in every module
+        "SEATED_LIGHT" => crate::agents::seated_light(),
         // (`--car-surfaces`) the interior's and trim's grain from the surface library
         "CAR_SURFACES" => f.car_materials && crate::car_surfaces::car_surfaces(),
         // (`--car-fleet-finish`) which ordinary cars are metallic, by record and by car
