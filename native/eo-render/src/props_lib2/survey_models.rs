@@ -203,6 +203,14 @@ pub(crate) fn append(
             .flatten();
         let mut ids = [NONE; LODS + 1];
         for (lod, mesh) in model.lods.iter().chain(close_mesh.iter()).enumerate() {
+            // (`--twig-groups`) the street tree's near and close meshes: cards carried on twigs
+            // (opened first, so no twig is left without its leaves); the box tree's blades as they are
+            let grouped = ((lod == 0 || lod == LODS) && !botanical && crate::twig_groups::on()).then(|| {
+                let opened = crate::crown_rim::on().then(|| crate::crown_rim::open(mesh, "broadleaf"));
+                crate::twig_groups::group(opened.as_ref().unwrap_or(mesh))
+            });
+            let twigged = grouped.is_some();
+            let mesh = grouped.as_ref().unwrap_or(mesh);
             let n = mesh.positions.len();
             ensure!(
                 n > 0
@@ -220,7 +228,7 @@ pub(crate) fn append(
             let leaf = m_leaf + u32::from(model.transmission_class.saturating_sub(1));
             // (`--crown-rim`) the street crown opens at its edge; the vertices stay (only
             // triangles go), so wind, light and the box tree's blade groups are as they were
-            let opened = (!botanical && crate::crown_rim::on()).then(|| crate::crown_rim::open(mesh, "broadleaf"));
+            let opened = (!twigged && !botanical && crate::crown_rim::on()).then(|| crate::crown_rim::open(mesh, "broadleaf"));
             tree_mesh(&mut out.b, opened.as_ref().unwrap_or(mesh), m_bark, leaf);
             if let Some(barks) = barks {
                 bark_wood(out, start, mesh, barks.cell, barks.materials[i]);
