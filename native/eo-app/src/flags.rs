@@ -372,6 +372,9 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--natural-twilight".into(), "--no-natural-twilight".into()));
     registered.insert(("--fog-billows".into(), "--no-fog-billows".into()));
     registered.insert(("--low-sun-balance".into(), "--no-low-sun-balance".into()));
+    registered.insert(("--station-rider-light".into(), "--no-station-rider-light".into()));
+    registered.insert(("--lamp-pool-gaps".into(), "--no-lamp-pool-gaps".into()));
+    registered.insert(("--real-low-beam".into(), "--no-real-low-beam".into()));
     registered.insert(("--dusk-contrast".into(), "--no-dusk-contrast".into()));
     registered.insert(("--true-sky-level".into(), "--no-true-sky-level".into()));
     registered.insert(("--lamp-white-balance".into(), "--no-lamp-white-balance".into()));
