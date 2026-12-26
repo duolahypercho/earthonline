@@ -73,21 +73,23 @@ fn far_car_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
     let facing = dot(-rel / d, fwd);
     var candela: f32;
     var color: vec3<f32>;
+    // how far above the lamp the eye is: a dipped beam is cut off above level.
+    let high = 1.0 - 0.7 * smoothstep(0.03, 0.4, -rel.y / d);
     if (tail) {
-        // two tail lamps, a brake lamp among them now and then: seen from behind
-        // and the sides.
-        candela = 60.0 * (0.15 + 0.85 * max(-facing, 0.0)) * step(facing, 0.35);
-        color = vec3<f32>(1.0, 0.025, 0.012);
+        // two tail lamps at a few candela each, a brake lamp now and then;
+        // nearly nothing from the side.
+        candela = 3.0 + 22.0 * max(-facing, 0.0);
+        color = vec3<f32>(1.0, 0.035, 0.015);
     } else {
-        // two dipped headlamps (a beam aimed at the road, far weaker toward an
-        // eye above it or off its axis) and the glow of the road they light.
+        // two dipped headlamps: a few hundred candela toward an eye ahead and
+        // level, little from above, and next to nothing from the side.
         let f = max(facing, 0.0);
-        candela = 2400.0 * f * f * f * f + 160.0;
-        color = select(vec3<f32>(0.86, 0.93, 1.0), vec3<f32>(1.0, 0.78, 0.52), car.b.z > 0.5);
+        candela = 6.0 + 700.0 * f * f * f * f * high;
+        color = select(vec3<f32>(1.0, 0.91, 0.78), vec3<f32>(1.0, 0.76, 0.48), car.b.z > 0.5);
     }
     // a lamp's candela is its luminance: a red lamp is as many candela as a white one.
     color = color / max(dot(color, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-3);
-    let intensity = candela * fc.px.w * skyu.bloom_w2.z * lamps_on * select(0.0, 1.0, candela > 0.0);
+    let intensity = candela * fc.px.w * skyu.bloom_w2.z * lamps_on;
     if (intensity <= 0.0) {
         return out;
     }
