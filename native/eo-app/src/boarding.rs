@@ -106,15 +106,12 @@ pub fn stands(library: &Library, part: &openings::Part, t: f32) -> Vec<(Vec3, f3
         if crouch > 0.0 {
             transfer_pose::crouch(&mut pose, crouch);
         }
-        for d in [0.5, 0.4, 0.62, 0.3, 0.24] {
+        for d in [0.5, 0.45, 0.4, 0.62, 0.35, 0.3, 0.24] {
             for lat in [0.0, -0.18, 0.18, -0.32, 0.32] {
                 let mark = (point + part.out * d + beside * lat).with_y(0.0);
                 let target = turn.inverse() * ((point - mark) * scale) / people;
                 if transfer_pose::miss(&pose, true, target, true) <= ON_M {
                     found.push((mark, crouch));
-                }
-                if found.len() >= 8 {
-                    return found;
                 }
             }
         }

@@ -206,3 +206,13 @@ fn an_open_door_is_shut_from_where_it_was_opened() {
     car.set(2, 1.0);
     assert_eq!(car.pick(mark), Some((0, false)));
 }
+
+#[test]
+fn at_the_drivers_door_mark_f_is_left_to_getting_in() {
+    let car = Car { parts: [door("Door_FL", 0.88, 0.96), door("Door_RL", 0.88, -0.1)].iter()
+        .filter_map(|o| Some((Part::new(o, SIZE)?, State::default()))).collect() };
+    let front = car.parts[0].0.hand;
+    let rear = car.parts[1].0.hand;
+    assert_eq!(car.pick(front + Vec3::new(0.57, -0.86, -0.29)), None, "beside the front handle");
+    assert_eq!(car.pick(rear + Vec3::new(0.52, -0.86, 0.0)), Some((1, true)));
+}

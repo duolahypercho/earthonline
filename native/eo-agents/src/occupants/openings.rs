@@ -475,7 +475,11 @@ impl Car {
                 if s.t > 0.5 {
                     d = d.min(flat(feet - Self::outside(p, at)).length());
                 }
-                (d < REACH_M && flat(feet - p.hand).dot(p.out) > 0.1).then_some((i, open, d))
+                // a shut rear door leaves the walker who is nearer a front handle to get in by it
+                let front = !s.opened() && p.slot > 1 && self.parts.iter()
+                    .filter(|(f, _)| f.slot <= 1 && f.out.dot(p.out) > 0.9)
+                    .any(|(f, _)| flat(feet - f.hand).length() < flat(feet - p.hand).length());
+                (!front && d < REACH_M && flat(feet - p.hand).dot(p.out) > 0.1).then_some((i, open, d))
             })
             .min_by(|a, b| a.2.total_cmp(&b.2))
             .map(|(i, open, _)| (i, open))

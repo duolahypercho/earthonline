@@ -373,12 +373,12 @@ impl PullOut {
 
         // ---- the driver ----
         let floor = (seat.y - 0.24).max(0.12);
-        let pelvis_in = v(seat.x, seat.y + 0.10, seat.z);
+        let pelvis_in = v(seat.x, seat.y + occupants::CAR_HIP_M, seat.z);
         let out = handle.x + 0.22;
         let landing = self.base(self.landing());
         let mut driver_pelvis = path(u, &[
             (PULL, pelvis_in),
-            (PULL + 0.25, v(seat.x + 0.22, seat.y + 0.13, seat.z + 0.02)),
+            (PULL + 0.25, v(seat.x + 0.22, seat.y + occupants::CAR_HIP_M + 0.05, seat.z + 0.02)),
             (PULL + 0.60, v(out - 0.12, (seat.y + 0.22).max(0.66), seat.z + 0.02)),
             (STUMBLE, v(out + 0.04, 0.80, seat.z - 0.15)),
             (STUMBLE + 0.35, v(out + 0.06, 0.70, seat.z - 0.70) + self.shift * 0.4),
@@ -479,7 +479,7 @@ impl PullOut {
         ]) + v(0.12 * struggle, 0.0, 0.0);
         if entering {
             let from = station_pelvis;
-            let to = v(seat.x, seat.y + 0.10, seat.z);
+            let to = v(seat.x, seat.y + occupants::CAR_HIP_M, seat.z);
             pelvis = from.lerp(to, sit) + crossing(sit);
             let duck = smooth(0.32, 0.45, player_entry) * (1.0 - smooth(0.68, 0.86, player_entry));
             spine = v(0.0, 0.67 - 0.07 * sit, 0.0).lerp(v(0.14, 0.40, 0.10), duck);

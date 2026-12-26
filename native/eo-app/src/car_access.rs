@@ -179,7 +179,10 @@ impl CarAccess {
         }
         let Some((i, k, open, (lo, hi), datum, rotation)) = near else { return };
         let Some((part, state)) = store.cars.get_mut(&i).and_then(|c| c.parts.get_mut(k)) else { return };
-        store.prompt = Some(part.label(open));
+        // a line just said ("no room") stays up its time: it is not written over the next frame
+        if store.said == 0.0 {
+            store.prompt = Some(part.label(open));
+        }
         if !input.vehicle_toggle {
             return;
         }

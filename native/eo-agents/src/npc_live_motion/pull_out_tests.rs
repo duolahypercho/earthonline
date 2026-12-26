@@ -214,7 +214,7 @@ fn pull_out_runs_every_stage_in_order_and_cancels_cleanly() {
     let take = PullOut::new(car, Resist::GiveUp);
     let end = take.at(take.end_s());
     assert!(end.door == 0.0 && end.player_entry == 1.0);
-    assert!(end.player.pelvis.distance(car.seat + Vec3::Y * 0.10) < 0.02);
+    assert!(end.player.pelvis.distance(car.seat + Vec3::Y * crate::occupants::CAR_HIP_M) < 0.02);
     assert!(end.driver.pelvis.with_y(0.0).distance(take.landing()) < 0.05);
 }
 
