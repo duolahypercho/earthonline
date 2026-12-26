@@ -6,7 +6,7 @@ use crate::vehicle::{Vehicle, VehicleConfig, VehicleModel, VehicleSpec};
 use crate::world::layer;
 use crate::{CollisionWorld, WeatherPhysics};
 use glam::{DMat3, DQuat, DVec3};
-use rapier3d::prelude::ColliderHandle;
+use rapier3d::prelude::{ColliderHandle, Cuboid, Group, InteractionGroups, InteractionTestMode, Pose, QueryFilter, Rotation, Vector};
 use std::collections::{BTreeMap, BTreeSet};
 
 const QUIET_STEPS: u32 = (0.5 / crate::tuning::FIXED_STEP_S) as u32;
@@ -14,6 +14,8 @@ const REJOIN_DISTANCE_M: f64 = 0.20;
 const REJOIN_SPEED_MPS: f64 = 0.5;
 const REJOIN_ANGLE_COS: f64 = 0.999;
 const RELEASE_HYSTERESIS_M: f64 = 8.0;
+/// Room a chassis may share with another and not be thrown: touching paint.
+const TOUCH_M: f64 = 0.05;
 /// Slower than this a body has come to rest (m/s).
 const SETTLED_MPS: f32 = 0.15;
 const OFF_ROUTE_RECOVERY_DISTANCE_M: f64 = 25.0;
@@ -160,6 +162,19 @@ impl TrafficTarget {
             car.fit_cabin(world, cabin);
         }
         car
+    }
+
+    /// Whether a body made at `datum` would stand clear of every car that already has one.
+    /// Made inside another, the solver throws it out, onto its side (a bus or a van most).
+    fn has_room(&self, world: &CollisionWorld, datum: DVec3) -> bool {
+        let spec = self.spec();
+        let (datum, rot) = self.supported_pose(world, &spec, datum).unwrap_or_else(|| (datum, self.rotation()));
+        let (offset, half) = self.pose.chassis.road_box(&spec);
+        let half = (half - DVec3::splat(TOUCH_M)).max(DVec3::splat(TOUCH_M)).as_vec3();
+        let pose = Pose::from_parts(Vector::from_array((datum + rot * offset).as_vec3().to_array()), Rotation::from_array(rot.as_quat().to_array()));
+        // moving bodies only: the route's own boxes, this car's among them, are not in the way
+        let filter = QueryFilter::only_dynamic().groups(InteractionGroups::new(Group::ALL, layer::VEHICLE, InteractionTestMode::And));
+        world.physics.intersect_shape(pose, &Cuboid::new(Vector::new(half.x, half.y, half.z)), filter).next().is_none()
     }
 
     /// Initialise a promoted traffic body on the same support its wheel rays
@@ -646,6 +661,10 @@ impl ContactTraffic {
             if (datum.distance(near) < reach && (datum.y - near.y).abs() < 2.5 || struck_near(datum, 0.0))
                 && world.is_resident(datum.x, datum.z)
             {
+                // another car stands there: no body of either kind until it has gone
+                if !t.has_room(world, datum) {
+                    continue;
+                }
                 let mut car = t.spawn(world, datum);
                 let forward = car.pose(world).1 * DVec3::Z;
                 world.physics.bodies[car.body].set_linvel(
@@ -1110,4 +1129,58 @@ mod tests {
             );
         }
     }
+
+    struct Kerb;
+    impl GroundProvider for Kerb {
+        fn ground_y(&self, x: f64, _: f64) -> f64 { if x > 0.0 { 0.18 } else { 0.0 } }
+    }
+    struct Camber;
+    impl GroundProvider for Camber {
+        fn ground_y(&self, x: f64, _: f64) -> f64 { 0.2 * x }
+    }
+
+    /// A traffic car woken on a kerb edge, a slope or where another car stands does not roll
+    /// onto its side.
+    #[test]
+    fn a_woken_car_is_never_thrown_on_its_side() {
+        let run = |label: &str, ground: Arc<dyn GroundProvider>, moving: bool, under: Option<(f64, f64)>, most: f64| {
+            for model in [TrafficModel::Road(VehicleModel::Sedan), TrafficModel::CityBus, TrafficModel::Road(VehicleModel::DeliveryVan), TrafficModel::Road(VehicleModel::Hatchback)] {
+                let mut world = CollisionWorld::new(ground.clone(), Arc::new(BuildingSet::empty()), 1);
+                world.load_blocking(DVec3::ZERO, crate::world::STEP_RADIUS_M);
+                let mut scripted = TrafficBodies::default();
+                let mut t = target(model, 4.85);
+                t.parked = !moving;
+                t.speed = if moving { 8.0 } else { 0.0 };
+                if let Some((x, z)) = under {
+                    let _ = Vehicle::spawn(&mut world, VehicleSpec::sedan(), DVec3::new(x, 0.0, z), 0.0);
+                    for _ in 0..60 { world.step_physics(); }
+                }
+                let (mut worst, mut z) = (0.0_f64, 0.0_f32);
+                let mut woke = false;
+                for _ in 0..240 {
+                    z += t.speed / 60.0;
+                    let mut now = t;
+                    now.pose.datum = [0.0, 0.0, z];
+                    ContactTraffic::sync(&mut world, &mut scripted, DVec3::new(0.0, 0.0, f64::from(z) - 4.0), 8.0, WeatherPhysics::default(), [now]);
+                    world.step_physics();
+                    if let Some(d) = world.contact_traffic.drivers.get(&1) {
+                        woke = true;
+                        let up = d.car.pose(&world).1 * DVec3::Y;
+                        worst = worst.max(up.y.clamp(-1.0, 1.0).acos().to_degrees());
+                    }
+                }
+                assert!(worst < most, "{label} {model:?} moving={moving}: {worst:.0} deg");
+                // clear road, or a car it has driven past: it has a body
+                assert!(woke || under.is_some(), "{label} {model:?}: never woken");
+            }
+        };
+        for moving in [false, true] {
+            run("kerb", Arc::new(Kerb), moving, None, 8.0);
+            run("camber", Arc::new(Camber), moving, None, 18.0);
+            for (name, at) in [("same place", (0.0, 0.0)), ("half beside", (1.0, 0.0)), ("nose on", (0.0, 2.5)), ("quarter", (0.9, 1.5))] {
+                run(name, Arc::new(Flat), moving, Some(at), 20.0);
+            }
+        }
+    }
 }
+
