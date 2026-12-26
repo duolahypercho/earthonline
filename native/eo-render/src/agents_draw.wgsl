@@ -2903,8 +2903,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         let from_seat = (ag_dg_in > 0.0 && car_on && ag_cg_eye_inside(ag_agents[in.agent])) || (in_cabin && distance(look.cam_pos.xyz, in.world) < 1.6);
         // (seat_lift) and by day all its other light but the sun's own and a screen's
         let own = select(cg_fog + cg_direct * cg_sun, cabin_fog + ag_dg_direct(g, seat_lit, vec3<f32>(1.0 - lk_fog_out)) * seat.y, in_cabin);
-        let lift = select(0.0, (AG_CG_SEAT_LIFT - 1.0) * smoothstep(-0.05, 0.12, look.sun.y), from_seat);
-        c = vec4<f32>(c.rgb + max(c.rgb - own, vec3<f32>(0.0)) * lift, c.a);
+        let by_day = smoothstep(-0.05, 0.12, look.sun.y);
+        let lift = select(0.0, (AG_CG_SEAT_LIFT - 1.0) * by_day, from_seat);
+        // (the hands and arms on the wheel: by day the light of the windows alone, `ag_dg_seated`)
+        let rest = mix(max(c.rgb - own, vec3<f32>(0.0)), ag_dg_seated(g, seat.x) * bounce_kept, select(0.0, by_day, in_cabin && from_seat));
+        c = vec4<f32>(select(c.rgb + rest * lift, own + rest * (1.0 + lift), in_cabin && from_seat), c.a);
         if (from_seat) {
             let open = select(0.8 * AG_CG_SEAT_OPEN, ag_dg_vis, ag_dg_vis > 0.0);
             fill = 1.0 + AG_CG_SEAT_FILL * (0.75 + 0.25 * g.n.y) * clamp(open / 0.16, 0.35, 1.4);
@@ -5944,6 +5947,18 @@ fn ag_dg_bounce(g: AgSurf, agent: u32, mine: f32) -> vec3<f32> {
     let mean = (1.0 - AG_CG_OPEN_SHARE) * AG_CG_CABIN_RHO + AG_CG_OPEN_SHARE * AG_CG_GLASS_INNER;
     let e = (max(sky, vec3<f32>(0.0)) + sun) * (mine * AG_CG_CABIN_RHO / (1.0 - mean));
     return g.s.albedo * (1.0 - g.s.metal) / LK_PI * e * g.s.ao;
+}
+
+// The sky and street on someone seated, through the share `open` of what they would have outdoors.
+// The city's own shade knew no windows: the ground lobe and the bounce near a person took the car's
+// shell for painted walls, and hands on the wheel of a red car were dark and red.
+fn ag_dg_seated(g: AgSurf, open: f32) -> vec3<f32> {
+    let n = g.s.n;
+    var e = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n.y * 0.5 + 0.5) + look.ambient.xyz + lk_sh(n) * mix(look.ambient.w, 1.0, lk_phys());
+// sf:CAR_DAY_GLASS&ENCLOSED_LIGHT+
+    e = e * lk_outdoor_visibility;
+// sf:CAR_DAY_GLASS+
+    return g.s.albedo * (1.0 - g.s.metal) / LK_PI * max(e, vec3<f32>(0.0)) * (open * g.s.ao);
 }
 
 // The share of the sun's own light, and of a part's own glow, that a surface in a cabin gets back

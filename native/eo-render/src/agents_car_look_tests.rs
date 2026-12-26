@@ -447,6 +447,36 @@ fn at_role(text: &str) -> usize {
 
 /// From a seat no pane stands between the eye and the dash: the glass colours its light once, on
 /// the way in; from the street twice.
+/// Hands on the wheel: the city's shade read a red car's shell as walls round them, and lit them
+/// dark and red. By day, from the seat, they have the windows' own light.
+#[test]
+fn a_seated_drivers_hands_take_the_windows_light_and_no_shells_colour() {
+    let mut s = shader(&[]);
+    s.stub("lk_sh", V::vec(&[0.0; 3]));
+    s.stub("lk_phys", V::F(0.0));
+    let put = |of: V, k: usize, v: V| {
+        let V::L(mut l) = of else { unreachable!() };
+        l[k] = v;
+        V::L(l)
+    };
+    let look = put(s.zeros("Look"), s.member("Look", "hemi_sky"), V::vec(&[0.8, 0.8, 0.8, 1.0]));
+    s.store(&s.global("look"), put(look, s.member("Look", "hemi_ground"), V::vec(&[0.4, 0.4, 0.4, 1.0])));
+    let skin = [0.6, 0.4, 0.3];
+    let lit = |up: f32, open: f32| {
+        let fields = [("albedo", V::vec(&skin)), ("n", V::vec(&[0.0, up, 0.0])), ("ao", V::F(1.0))];
+        let surface = fields.into_iter().fold(s.zeros("Surface"), |f, (k, v)| put(f, s.member("Surface", k), v));
+        s.call("ag_dg_seated", vec![put(s.zeros("AgSurf"), s.member("AgSurf", "s"), surface), V::F(open)]).unwrap().floats()
+    };
+    for (up, light) in [(1.0, 0.8), (-1.0, 0.4)] {
+        for (got, albedo) in lit(up, 0.2).iter().zip(skin) {
+            assert!((got - albedo / std::f32::consts::PI * light * 0.2).abs() < 1e-5, "{up}: {got} for {albedo}");
+        }
+    }
+    let text = crate::wgsl!("agents_draw.wgsl");
+    assert!(text.contains("ag_dg_seated(g, seat.x) * bounce_kept, select(0.0, by_day, in_cabin && from_seat));"), "by day and from the seat alone");
+    assert!(text.contains("c = vec4<f32>(select(c.rgb + rest * lift, own + rest * (1.0 + lift), in_cabin && from_seat), c.a);"), "the car's own parts as they were");
+}
+
 #[test]
 fn a_cabin_seen_from_its_seat_is_tinted_once() {
     let mut s = shader(&[]);
