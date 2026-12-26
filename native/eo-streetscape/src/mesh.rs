@@ -31,6 +31,17 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
+/// (`--ground-banks`) How much deeper a stair's footings and end skirts reach. The drawn terrain
+/// is held well under the surveyed ground beside the streets, so footings sunk under the survey
+/// still showed daylight (black slivers beside the flights).
+fn buried_depth_m() -> f64 {
+    static D: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *D.get_or_init(|| {
+        let on = std::env::args().rev().find(|a| a == "--ground-banks" || a == "--no-ground-banks").is_some_and(|a| a == "--ground-banks");
+        if on { 2.0 } else { 0.0 }
+    })
+}
+
 /// Tile grid size matching `eo_street::STREET_TILE_M` (128 m).
 pub const TILE_M: f64 = 128.0;
 
@@ -3043,7 +3054,7 @@ pub(crate) fn build_meshes_lod_full_for_tile(
                 let pl = add(c, scale(rn, -hw_clr));
                 let pr = add(c, scale(rn, hw_clr));
                 let y_top = round_mm(st_run.walk_y_at(s_end_edge));
-                let y_bot = round_mm(y_top - 0.35);
+                let y_bot = round_mm(y_top - 0.35 - buried_depth_m());
                 let want_n = [tan[0] * n_sign, 0.0, tan[1] * n_sign];
                 let q = [
                     [pl[0], y_bot, pl[1]],
@@ -3174,7 +3185,7 @@ pub(crate) fn build_meshes_lod_full_for_tile(
                         .sample_ground(pi[0], pi[1])
                         .min(terrain.sample_ground(po[0], po[1]));
                     let y_step = st_run.walk_y_at(sv);
-                    let yb = round_mm(g_min.min(y_step) - 0.45);
+                    let yb = round_mm(g_min.min(y_step) - 0.45 - buried_depth_m());
                     in_top.push([pi[0], yt, pi[1]]);
                     in_bot.push([pi[0], yb, pi[1]]);
                     out_top.push([po[0], yt, po[1]]);
