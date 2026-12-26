@@ -4238,7 +4238,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         }
         let flake = saturate(metal * ag_controls.params.y * (1. + coverage));
         let base_reflectance = flake * (2. - flake);
-        let coat_tint = tint * mix(1. - metal, 1., face * face);
+        // the flake's darkening off-axis, about n.v 0.7 (car-paint.json's typical view, where a
+        // paint returns its own colour): from face-on it drew silver 1.4x under its colour
+        let coat_tint = min(tint * mix(1. - metal, 1., face * face) / mix(1. - metal, 1., 0.49), vec3f(0.86));
         (*g).s.albedo = mix(vec3f(0.023), coat_tint, painted_fraction);
         (*g).s.metal = painted_fraction * base_reflectance;
         (*g).s.rough = mix(0.56, rough * (1. - 0.36 * flake), painted_fraction);
@@ -4317,10 +4319,6 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             flake = select(1.0, 0.0, muni_red); // (`--muni-livery`) a metallic silver, a solid red
         }
         flake = select(flake, 0.0, works);
-        // a silver or grey metallic returns its own colour: the lacquer is the coat's lobe, so
-        // AG_CAR_BASE_COAT (car-finishes.json) took it out of the base a second time
-        let own = grey && pl > 0.08 && pl < 0.6 && flake > 0.0 && !custom_paint && !coupe_paint && !muni && (base.flags & AG_M_PAINT) != 0u;
-        (*g).s.albedo = (*g).s.albedo * select(1.0, 1.0 / AG_CAR_BASE_COAT, own);
 // sf:BUS_LIVERY+
         flake = select(flake, lv.coat.a, lv.on);
 // sf:end
@@ -4403,17 +4401,16 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
 // sf:CAR_PAINT_DRAW-
         // black paint under lacquer: the binder reflects nothing of its own (the indices match,
         // car-paint.json car/paint/flake-layer), so its 4 % lobe goes and the pigment's colour
-        // is all the base returns; the lacquer keeps the sky's reflection. Black is linear
-        // luminance under 0.02 (the fleet's black is 0.009, its graphite 0.024)
-        if (dot((*g).s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)) < 0.02) {
-            (*g).s.metal = 1.0;
-        }
+        // is all the base returns; the lacquer keeps the sky's reflection. In full at the fleet's
+        // black (linear luminance 0.013), gone by 0.05, so no edge shows round a graphite body
+        let dark = 1.0 - smoothstep(0.015, 0.05, dot((*g).s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)));
+        (*g).s.metal = mix((*g).s.metal, 1.0, dark);
 // sf:end
 // sf:CAR_PAINT_DRAW+
         // (`--car-paint-master`) the base coat as pigment and flakes, under the layers to come
         // (`ag_cp_settle` ends it after them; the fleet's metallic
         // share is AG_CAR_FLAKE_METAL x its flakes; a custom, coupe or livery finish's is its coverage)
-        ag_cp_paint(g, &k, a, local, nb, d, select((*g).s.metal / AG_CAR_FLAKE_METAL, (*g).s.metal, (custom_paint && !muni) || coupe_paint || role == AG_ROLE_LIVERY), !own && !works && !custom_paint && !coupe_paint && (base.flags & AG_M_PAINT) != 0u);
+        ag_cp_paint(g, &k, a, local, nb, d, select((*g).s.metal / AG_CAR_FLAKE_METAL, (*g).s.metal, (custom_paint && !muni) || coupe_paint || role == AG_ROLE_LIVERY), !works && !custom_paint && !coupe_paint && (base.flags & AG_M_PAINT) != 0u);
 // sf:end
         return k;
     }

@@ -654,7 +654,8 @@ mod tests {
     /// into the car records; the digest is the one the compiled-in table gave
     /// (9d045aa45), so the records draw the same rows. A record change moves it on purpose.
     /// Moved on purpose: the light bar's modules are dark unlit, and a tail lamp part with the
-    /// marker's finish binds as an amber marker.
+    /// marker's finish binds as an amber marker; finishes that name a surface carry its layer in
+    /// `rough_flatten` from bit 17 (2419 rows of 6977, nothing else in them).
     pub(crate) fn bind_table() -> Vec<AgentMaterial> {
         let mut rows = vec![];
         for (slot, _) in SLOTS.iter() {
@@ -693,7 +694,7 @@ mod tests {
         let rows = bind_table();
         let digest: String = Sha256::digest(bytemuck::cast_slice::<_, u8>(&rows)).iter().map(|b| format!("{b:02x}")).collect();
         println!("bind table: {} rows, sha256 {digest}", rows.len());
-        assert_eq!(digest, "b6d3b021c5aefa45846a2ecf47c68c76b0d23ee30976b9fad485241151600f24", "the bound rows changed");
+        assert_eq!(digest, "fdd980650308b1d6b97925dfc9ecec2c6b6c4bab941868c4355344fab67e8efb", "the bound rows changed");
     }
 
     #[test]
