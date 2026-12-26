@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 #[path = "vehicle_settings/boxed.rs"]
 mod boxed;
+#[path = "vehicle_settings/contact.rs"]
+mod contact;
 #[path = "vehicle_settings/performance.rs"]
 mod performance;
 
