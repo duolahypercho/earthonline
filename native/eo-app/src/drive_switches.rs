@@ -85,8 +85,10 @@ fn lamps() {
         Err(e) => return eprintln!("drive switches: {e:#}"),
     };
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if std::mem::replace(&mut *last, now) != now {
-        (0..CARS_SET).for_each(|car| eo_player::car_lights::set(car, now.0, now.1));
+    let was = std::mem::replace(&mut *last, now);
+    if was != now {
+        let (head, turn) = eo_player::car_lights::cleared(was, now);
+        (0..CARS_SET).for_each(|car| eo_player::car_lights::set(car, head, turn));
     }
 }
 

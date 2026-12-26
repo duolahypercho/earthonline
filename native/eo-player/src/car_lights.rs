@@ -234,6 +234,13 @@ pub fn key(car: usize, code: &str) -> bool {
     true
 }
 
+/// What the live setting `car/lamps` moves when it goes from `last` to `now`: a value that
+/// was cleared puts its part back (head to automatic, stalk to none), so no car keeps the
+/// last position tried.
+pub fn cleared(last: (Option<u8>, Option<u8>), now: (Option<u8>, Option<u8>)) -> (Option<u8>, Option<u8>) {
+    (now.0.or(last.0.map(|_| 0)), now.1.or(last.1.map(|_| 0)))
+}
+
 /// Set the switch and the stalk from numbers (the live setting `car/lamps`, so a test tool
 /// that cannot press keys can drive them): `head` 0 automatic, 1 off, 2 side, 3 low,
 /// 4 high; `turn` 0 none, 1 left, 2 right, 3 hazards. Only a changed value moves it.
@@ -312,6 +319,20 @@ mod tests {
         assert_eq!(broken_lamps([([0.6, 0.7, 2.2], 0.1)]), 1, "front left");
         assert_eq!(broken_lamps([([-0.6, 0.7, -2.2], 0.1)]), 8, "rear right");
         assert_eq!(broken_lamps([([0.0, 0.5, 2.4], 0.2), ([0.9, 0.6, 0.2], 0.2), ([0.6, 0.7, 2.2], 0.01)]), 0, "nose middle, door, scratch");
+    }
+
+    #[test]
+    fn car_lights_a_cleared_setting_goes_back_to_automatic() {
+        let step = |last, now| {
+            let (head, turn) = cleared(last, now);
+            set(63, head, turn);
+            of(63)
+        };
+        assert_eq!(step((None, None), (Some(1), Some(3))).head, Head::Off);
+        assert!(of(63).hazards);
+        let c = step((Some(1), Some(3)), (None, None));
+        assert_eq!((c.head, c.hazards, c.turn), (Head::Auto, false, Turn::None));
+        assert_eq!(cleared((None, None), (None, None)), (None, None), "nothing set: the keys'");
     }
 
     #[test]
