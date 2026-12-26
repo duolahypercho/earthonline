@@ -205,6 +205,30 @@ pub fn walk_paths(paths: &eo_data::DataPaths, city: &eo_data::City) -> Vec<eo_si
         .collect()
 }
 
+/// (`--busy-streets`) The two stairways beside Lombard Street's crooked block
+/// as walks, on the lines eo-landmarks `russian_hill_detail` draws them (8.45 m
+/// either side of the block's chord, 11.5 m in from the top, 15.5 m short of
+/// the bottom); the street map has no footway there.
+fn lombard_stair_walks() -> Vec<eo_sim::native::PathWay> {
+    let k = eo_data::groundscale::scale();
+    let (a, c) = ([-20.3 * k, -2653.2 * k], [124.3 * k, -2677.9 * k]);
+    let len = (c[0] - a[0]).hypot(c[1] - a[1]);
+    let t = [(c[0] - a[0]) / len, (c[1] - a[1]) / len];
+    let n = [-t[1], t[0]];
+    [(-1.0, "lombard-stair-a"), (1.0, "lombard-stair-b")]
+        .into_iter()
+        .map(|(side, id)| {
+            let points = (0..=12)
+                .map(|i| {
+                    let s = 11.5 + (len - 27.0) * f64::from(i) / 12.0;
+                    [a[0] + t[0] * s + n[0] * side * 8.45 * k, a[1] + t[1] * s + n[1] * side * 8.45 * k]
+                })
+                .collect();
+            eo_sim::native::PathWay::standard(id.into(), "footway".into(), points)
+        })
+        .collect()
+}
+
 /// `--crowd`: the mapped crosswalks' middles (eo-sim
 /// `NativeSource::with_crossings`): the city file's `crossingWays` (OSM
 /// `footway=crossing`, marked, unmarked or signalled), on the scaled plan.
@@ -3398,6 +3422,7 @@ fn region_config(density: u32, crowd: Option<f64>, traffic: Option<f64>, npc: cr
         cfg.windows = PEOPLE_WINDOWS.load(std::sync::atomic::Ordering::Relaxed); // (`--people-windows`) browsing at shop windows only
         cfg.stagger = PEOPLE_STAGGER.load(std::sync::atomic::Ordering::Relaxed); // (`--people-stagger`) the groups' lines turned
         cfg.loose = PEOPLE_LOOSE.load(std::sync::atomic::Ordering::Relaxed); // (`--people-loose`)
+        cfg.bikes = BUSY_STREETS.load(std::sync::atomic::Ordering::Relaxed); // (`--busy-streets`)
     }
     cfg.incidents.incidents = TRAFFIC_INCIDENTS.load(std::sync::atomic::Ordering::Relaxed);
     cfg.incidents.emergencies = TRAFFIC_EMERGENCIES.load(std::sync::atomic::Ordering::Relaxed);
@@ -4795,6 +4820,14 @@ impl AgentRuntime {
                             source = source.with_deck_surfaces(decks.traffic_surfaces());
                         }
                     }
+                    // (`--busy-streets`) the city's surveyed bikeways as lanes, for the
+                    // riders in them.
+                    if BUSY_STREETS.load(Ordering::Relaxed) {
+                        match eo_data::bikeways::Bikeways::load(&paths) {
+                            Ok(b) => source = source.with_bikeways(Arc::new(b)),
+                            Err(e) => eprintln!("agents: no bikeways, no riders in the lanes: {e:#}"),
+                        }
+                    }
                     // the corridor layer's ways, read before the local network leaves the roads it drives alone.
                     let connected_decks = !source.levels().is_empty();
                     let corridors = match &gg_ground {
@@ -4827,6 +4860,9 @@ impl AgentRuntime {
                         // `--crowd`: the fronts, the walks of their own and the plazas', the
                         // drawn walks and kerbs, the mapped crosswalks.
                         let mut walks = walk_paths(&paths, c);
+                        if BUSY_STREETS.load(Ordering::Relaxed) {
+                            walks.extend(lombard_stair_walks());
+                        }
                         if let Some(lot) = gas_station_lot {
                             walks.retain(|w| {
                                 !w.points.iter().any(|p| eo_street::point_in_ring(p[0], p[1], &lot))
