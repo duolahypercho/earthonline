@@ -2547,6 +2547,11 @@ const AG_CAR_LENS_FILL: f32 = 0.02;
 const AG_CAR_LAMP_LOWEST: f32 = 0.9;
 const AG_CAR_REFLECTOR_BACK: f32 = 0.35;
 const AG_CAR_LENS_FILL_CLEAR: f32 = 0.05;
+// (the clear cover's glow round its headlamp) half-width of the bright patch, a
+// projector's own face (the sedan's projector discs are 6 cm across), and the
+// share left far from it: estimates, judged in the hour 21 pictures
+const AG_CAR_LENS_SPOT_M: f32 = 0.08;
+const AG_CAR_LENS_SPOT_FLOOR: f32 = 0.15;
 const AG_CAR_LENS_RED_BACK: vec3<f32> = vec3<f32>(0.36, 0.006, 0.004);
 const AG_CAR_LENS_AMBER_BACK: vec3<f32> = vec3<f32>(0.42, 0.12, 0.004);
 // The cabin's share of the sky and the ambient light (roof, pillars, the
@@ -4333,6 +4338,19 @@ fn ag_car_badge(g: ptr<function, AgSurf>, uv: vec2<f32>, d: AgCarD, nb: vec3<f32
 // indicator lamp's, a clear one the headlamp's in front, the reversing
 // lamp's behind.
 fn ag_car_lens(tinted: bool, red: bool, local: vec3<f32>, md: AgModel, a: AgAgent, agent_idx: u32) -> vec3<f32> {
+    // a clear front cover glows round its own lamp and is nearly dark a few cm away
+    // (the light guide note at AG_CAR_LENS_FILL), not one flat patch
+    var spot = 1.0;
+    let w = bitcast<u32>(md.wheel[3].w);
+    if (!tinted && local.z > md.center.z && (w >> 28u) == 1u) {
+        let lamp = vec2<f32>(f32(w & 255u), f32((w >> 8u) & 511u)) / 100.0;
+        let d = (vec2<f32>(abs(local.x), local.y) - lamp) / AG_CAR_LENS_SPOT_M;
+        spot = mix(AG_CAR_LENS_SPOT_FLOOR, 1.0, exp(-dot(d, d)));
+    }
+    return spot * ag_car_lens_flat(tinted, red, local, md, a, agent_idx);
+}
+
+fn ag_car_lens_flat(tinted: bool, red: bool, local: vec3<f32>, md: AgModel, a: AgAgent, agent_idx: u32) -> vec3<f32> {
     // (`--garage-enclosure`) Parked vehicles inside covered parking garages keep taillight covers dark at night.
     if (look.lx[17].w > 0.0 && ((a.flags & AG_FLAG_PARKED) != 0u || ag_car_parked(a))) {
         return vec3<f32>(0.0);
