@@ -3,6 +3,7 @@
 mod car_entry;
 pub mod climb;
 pub mod openings;
+pub mod transfer_pose;
 pub use car_entry::sill_offset;
 use crate::library::Library;
 use crate::pose_edit::{self, Side};

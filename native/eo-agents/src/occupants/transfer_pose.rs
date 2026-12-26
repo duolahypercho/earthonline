@@ -1,0 +1,153 @@
+//! (`--car-openings`) The player's body while getting in, getting out and working a part: the
+//! baked pose of the moment, posed live so that it can be mirrored for the other side, slid
+//! across the cabin, and its hand put on the thing that moves (BODY's `wheel_grip::reach`).
+
+use crate::library::Library;
+use crate::pose_pool::{self as pp, BipPose};
+use crate::GpuAgent;
+use glam::{Quat, Vec3};
+
+/// A hand on something. `at`: world metres from the person's `pos`.
+#[derive(Clone, Copy, Debug)]
+pub struct Grip {
+    pub right: bool,
+    pub at: Vec3,
+    /// 0 the pose's own hand, 1 on the point.
+    pub weight: f32,
+    pub palm_up: bool,
+}
+
+/// What differs from the baked pose.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Live {
+    /// The other side of the car's clip: left and right change places.
+    pub mirrored: bool,
+    /// The way across the seats, 0..1: the legs go over the console one after the other.
+    /// Positive: toward the person's left (+x of the car); negative: the other way.
+    pub slide: Option<(f32, bool)>,
+    pub grip: Option<Grip>,
+}
+
+impl Live {
+    pub fn is_plain(&self) -> bool {
+        !self.mirrored && self.slide.is_none() && self.grip.is_none()
+    }
+}
+
+/// The joint on the other side of the body (the middle ones are their own).
+fn partner(j: usize) -> usize {
+    match j {
+        pp::J_LEYE => pp::J_REYE,
+        pp::J_REYE => pp::J_LEYE,
+        pp::J_L_CLAV..pp::J_R_CLAV => j + (pp::J_R_CLAV - pp::J_L_CLAV),
+        pp::J_R_CLAV..pp::J_L_THIGH => j - (pp::J_R_CLAV - pp::J_L_CLAV),
+        pp::J_L_THIGH..pp::J_R_THIGH => j + (pp::J_R_THIGH - pp::J_L_THIGH),
+        pp::J_R_THIGH.. => j - (pp::J_R_THIGH - pp::J_L_THIGH),
+        _ => j,
+    }
+}
+
+/// The pose seen in a mirror across the body's middle. The bind is symmetric.
+pub fn mirror(pose: &BipPose) -> BipPose {
+    let mut out = BipPose::default();
+    for j in 0..pp::LIVE_POSE_JOINTS {
+        let k = partner(j);
+        let p = pose.pos[k];
+        let q = pose.dq[k];
+        out.pos[j] = Vec3::new(-p.x, p.y, p.z);
+        out.dq[j] = Quat::from_xyzw(q.x, -q.y, -q.z, q.w);
+    }
+    out
+}
+
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    super::smooth(a, b, x)
+}
+
+/// The legs over the console, the leading one first, the back bent under the roof.
+fn slide_across(pose: &mut BipPose, u: f32, to_left: bool) {
+    let arch = (u * std::f32::consts::PI).sin().max(0.0);
+    pose.rotate_subtree(pp::J_SPINE, Quat::from_rotation_x(0.35 * arch));
+    let way = if to_left { 1.0 } else { -1.0 };
+    let legs = [(pp::J_L_THIGH, pp::J_L_CALF, pp::J_L_FOOT, 1.0), (pp::J_R_THIGH, pp::J_R_CALF, pp::J_R_FOOT, -1.0)];
+    for (thigh, calf, foot, side) in legs {
+        let lead = side * way > 0.0;
+        let own = if lead { smooth(0.0, 0.6, u) } else { smooth(0.4, 1.0, u) };
+        let step = (own * std::f32::consts::PI).sin().max(0.0);
+        // a lead foot goes ahead of the hips, the trailing one stays behind
+        let ahead = if lead { step } else { -step };
+        let at = pose.pos[foot] + Vec3::new(way * 0.22 * ahead, 0.22 * step, -0.06 * step);
+        pp::solve_two_bone_ik(pose, thigh, calf, foot, at, Vec3::new(0.15 * side, 0.2, 1.0));
+    }
+}
+
+/// Puts the hand of `grip` on its point (model space `target`). The hand lets go, smoothly, of
+/// what is beyond the arm and the lean. The share held and the wrist's miss in metres.
+pub fn take(pose: &mut BipPose, right: bool, target: Vec3, weight: f32, palm_up: bool) -> (f32, f32) {
+    let (upper, hand, middle) = if right { (pp::J_R_UARM, pp::J_R_HAND, pp::J_R_FINGER2) } else { (pp::J_L_UARM, pp::J_L_HAND, pp::J_L_FINGER2) };
+    let palm = if palm_up { Vec3::Y } else { Vec3::NEG_Y };
+    let aim = |pose: &BipPose, at: Vec3| ((at - pose.pos[upper]) * Vec3::new(1.0, 0.0, 1.0)).normalize_or(Vec3::Z);
+    let mut trial = pose.clone();
+    let fingers = aim(&trial, target);
+    let short = crate::wheel_grip::reach(&mut trial, right, target, fingers, palm);
+    let held = weight.clamp(0.0, 1.0) * (1.0 - smooth(0.03, 0.15, short));
+    if held <= 0.001 {
+        return (0.0, short);
+    }
+    if held >= 0.999 {
+        *pose = trial;
+        return (held, short);
+    }
+    let own = pose.pos[hand].lerp(pose.pos[middle], 0.65);
+    let at = own.lerp(target, held);
+    let fingers = aim(pose, at);
+    let miss = crate::wheel_grip::reach(pose, right, at, fingers, palm);
+    (held, miss)
+}
+
+/// Poses `person` (whose baked posture is applied) live with `live`'s changes: rows for the live
+/// palette, and the person in the live rig's model. False (all untouched) without a live rig.
+pub fn pose(lib: &Library, person: &mut GpuAgent, rows: &mut Vec<[f32; 4]>, live: &Live) -> bool {
+    if live.is_plain() || person.model != lib.meta.player_model {
+        return false;
+    }
+    let Some((model, joints, bind)) = lib.hero_locomotion.as_ref().map(|h| (h.model, h.joints as usize, &h.bind))
+        .or_else(|| lib.player_live_rig.as_ref().map(|r| (r.model, r.joints as usize, &r.bind))) else { return false };
+    let Some(mesh) = lib.models.get(person.model as usize).and_then(|m| lib.meshes.get(m.meshes[0] as usize)) else { return false };
+    let mut out = pp::sample_baked_slot(lib, mesh.pad[0] as usize, mesh.pad[1] as usize, person.clip as usize, person.clip_phase, bind);
+    if live.mirrored {
+        out = mirror(&out);
+    }
+    if let Some((u, to_left)) = live.slide {
+        slide_across(&mut out, u, to_left);
+    }
+    if let Some(grip) = live.grip {
+        let target = Quat::from_array(person.rot).inverse() * grip.at / person.scale.max(0.01);
+        take(&mut out, grip.right, target, grip.weight, grip.palm_up);
+    }
+    rows.clear();
+    crate::hero_locomotion::write_skin_rows_exact(&out, bind, joints, rows);
+    person.model = model;
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mirrored_pose_twice_is_itself_and_the_hands_change_places() {
+        let mut p = BipPose::default();
+        for j in 0..pp::LIVE_POSE_JOINTS {
+            p.pos[j] = Vec3::new(j as f32 * 0.01, 1.0, 0.2);
+            p.dq[j] = Quat::from_rotation_y(j as f32 * 0.02);
+        }
+        let m = mirror(&p);
+        assert_eq!(m.pos[pp::J_L_HAND].x, -p.pos[pp::J_R_HAND].x);
+        assert_eq!(m.pos[pp::J_R_FOOT].x, -p.pos[pp::J_L_FOOT].x);
+        let back = mirror(&m);
+        for j in 0..pp::LIVE_POSE_JOINTS {
+            assert!(back.pos[j].abs_diff_eq(p.pos[j], 1e-6) && back.dq[j].abs_diff_eq(p.dq[j], 1e-6), "{j}");
+        }
+    }
+}

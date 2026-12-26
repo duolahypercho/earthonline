@@ -97,7 +97,21 @@ impl CarAccess {
         // one guard, borrowed by field: the prompt and a car's part at once
         let store = &mut *openings::live();
         store.step(dt);
-        store.prompt = None;
+        store.said = (store.said - dt).max(0.0);
+        if store.said == 0.0 {
+            store.prompt = None;
+        }
+        // the far door of a get-in or get-out across the seats
+        if let Some((i, slot, t)) = self.boarding.as_ref().and_then(|b| b.scripted(player)) {
+            if !store.cars.contains_key(&i) && let Some(car) = player.vehicles.get(i) {
+                let body = visual.override_body(i).unwrap_or(car.spec.config.model.body());
+                if let Some(rig) = vehicle_rig::of(library, body) {
+                    self.bodies.insert(i, body.to_owned());
+                    store.cars.insert(i, openings::Car::of(&rig));
+                }
+            }
+            store.set(i, slot, t);
+        }
         if self.boarding.is_some() || player.mode != Mode::OnFoot || player.lift.is_some() {
             return;
         }
@@ -134,7 +148,7 @@ impl CarAccess {
         let at = datum + rotation * (mark.as_dvec3() * scale);
         let side = if mark.x < 0.0 { -1.0 } else { 1.0 };
         let Some((walk, seconds)) = crate::boarding::Transfer::hand(player, world, i, at, rotation * -part.out.as_dvec3(), side,
-            lo.as_dvec3() * scale, hi.as_dvec3() * scale) else { return };
+            lo.as_dvec3() * scale, hi.as_dvec3() * scale, part) else { return };
         state.command(open, seconds as f32 + openings::HAND_S);
         self.boarding = Some(walk);
         input.vehicle_toggle = false;
@@ -162,6 +176,12 @@ impl CarAccess {
                 let body = visual.vehicle_body(idx, &player.vehicles[idx]);
                 lib.model(body).is_some_and(|model| lib.meta.driver_cabins.contains_key(&model))
             }));
+            // (`--car-openings`) seated and stopped with no way out: say why
+            if openings::on() && self.boarding.is_none() && animated && matches!(player.mode, Mode::Driving(i) if player.vehicles[i].forward_speed(world).abs() <= 0.5) {
+                let mut store = openings::live();
+                store.prompt = Some("Both doors are blocked");
+                store.said = 2.0;
+            }
             if self.boarding.is_none() && animated
                 && i.is_some() && (matches!(player.mode, Mode::Driving(i) if player.vehicles[i].forward_speed(world).abs() <= 0.5) || player.mode == Mode::OnFoot)
                 && player.nearby_boat(world).is_none() {

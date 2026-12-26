@@ -126,7 +126,7 @@ impl State {
     pub fn command(&mut self, open: bool, hand_s: f32) {
         self.wait = hand_s.max(0.0);
         self.phase = match (open, self.phase) {
-            (true, Phase::Open) => Phase::Open,
+            (true, Phase::Open) if self.t >= 1.0 => Phase::Open,
             (true, _) => Phase::Opening,
             (false, Phase::Latched) => Phase::Latched,
             (false, _) => Phase::Closing,
@@ -313,6 +313,39 @@ impl Car {
         Self { parts: rig.openings.values().filter_map(|o| Some((Part::new(o, rig.size)?, State::default()))).collect() }
     }
 
+    /// The part in `slot`, scripted to `t` (a get-in or get-out works the door): its catch is
+    /// heard as it leaves and as it meets the seal.
+    pub fn set(&mut self, slot: usize, t: f32) -> Option<Event> {
+        let (_, s) = self.parts.iter_mut().find(|(p, _)| p.slot == slot)?;
+        let t = t.clamp(0.0, 1.0);
+        let event = match (s.t > 0.0, t > 0.0) {
+            (false, true) => Some(Event::Unlatched),
+            (true, false) => Some(Event::Latched(1.0)),
+            _ => None,
+        };
+        s.t = t;
+        s.v = 0.0;
+        s.wait = 0.0;
+        s.phase = if t > 0.0 { Phase::Open } else { Phase::Latched };
+        event
+    }
+
+    /// Something (a car, a wall) strikes the open leaf in `slot`, pushing its hand's point along
+    /// `push` (body space, m/s): pushed toward the seal it shuts, the other way it is thrown to
+    /// its stop. A shut part is the body's own and takes no hit.
+    pub fn hit(&mut self, slot: usize, push: Vec3) -> bool {
+        let Some((part, s)) = self.parts.iter_mut().find(|(p, s)| p.slot == slot && s.t > 0.02) else { return false };
+        let closing = part.hand_at(s.t - 0.02) - part.hand_at(s.t);
+        let along = push.dot(closing.normalize_or_zero());
+        if along.abs() < 0.3 {
+            return false;
+        }
+        let open = along < 0.0;
+        s.command(open, 0.0);
+        s.v = (if open { along.abs() } else { -along.abs() }).clamp(-3.0, 3.0);
+        true
+    }
+
     /// Something is off its seal or on its way.
     pub fn open(&self) -> bool {
         self.parts.iter().any(|(_, s)| s.t > 0.0 || matches!(s.phase, Phase::Opening | Phase::Closing))
@@ -324,7 +357,7 @@ impl Car {
         self.parts
             .iter()
             .enumerate()
-            .filter(|(_, (p, _))| p.slot != 0)
+            .filter(|(_, (p, s))| p.slot != 0 && (p.slot != 1 || s.opened()))
             .filter_map(|(i, (p, s))| {
                 let open = !s.opened();
                 // an open leaf is taken where it now is
@@ -352,8 +385,10 @@ impl Car {
 #[derive(Default)]
 pub struct Store {
     pub cars: BTreeMap<usize, Car>,
-    /// What F would do now (the HUD's line).
+    /// What F would do now, or why it does nothing (the HUD's line).
     pub prompt: Option<&'static str>,
+    /// Time left on a line that outlasts the frame it was said in, s.
+    pub said: f32,
     /// Latches, stops and unlatchings since SOUND last took them: vehicle, slot, event.
     events: Vec<(usize, usize, Event)>,
 }
@@ -374,6 +409,13 @@ impl Store {
 
     pub fn take_events(&mut self) -> Vec<(usize, usize, Event)> {
         std::mem::take(&mut self.events)
+    }
+
+    /// [`Car::set`] on vehicle `index`.
+    pub fn set(&mut self, index: usize, slot: usize, t: f32) {
+        if let Some(e) = self.cars.get_mut(&index).and_then(|c| c.set(slot, t)) {
+            self.events.push((index, slot, e));
+        }
     }
 
     /// The open leaves of vehicle `index` as boxes in its body frame (unscaled), for solids.
@@ -414,7 +456,7 @@ impl Store {
 
 /// The running game's store.
 pub fn live() -> MutexGuard<'static, Store> {
-    static LIVE: Mutex<Store> = Mutex::new(Store { cars: BTreeMap::new(), prompt: None, events: Vec::new() });
+    static LIVE: Mutex<Store> = Mutex::new(Store { cars: BTreeMap::new(), prompt: None, said: 0.0, events: Vec::new() });
     LIVE.lock().unwrap_or_else(|e| e.into_inner())
 }
 

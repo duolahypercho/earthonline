@@ -104,10 +104,13 @@ fn an_open_door_sweeps_out_of_the_body() {
 }
 
 #[test]
-fn f_takes_the_passenger_door_at_its_handle_and_leaves_the_drivers() {
+fn f_shuts_an_open_passenger_door_and_leaves_shut_front_doors() {
     let car = Car { parts: [door("Door_FL", 0.88, 0.96), door("Door_FR", -0.88, 0.96)].iter()
         .filter_map(|o| Some((Part::new(o, SIZE)?, State::default()))).collect() };
-    assert_eq!(car.pick(Vec3::new(-1.4, 0.0, 0.06)), Some((1, true)));
+    let mut car = car;
+    assert_eq!(car.pick(Vec3::new(-1.4, 0.0, 0.06)), None, "a shut front door is for getting in");
+    car.set(1, 0.4);
+    assert_eq!(car.pick(Vec3::new(-1.4, 0.0, 0.06)), Some((1, false)));
     assert_eq!(car.pick(Vec3::new(1.4, 0.0, 0.06)), None, "the driver's door is for getting in");
     assert_eq!(car.pick(Vec3::new(-2.6, 0.0, 0.06)), None);
 }
@@ -145,4 +148,21 @@ fn the_shader_finds_the_rows_from_the_closing_row() {
     assert_eq!(closing, [6.0, 0.0, crate::cockpit::MAGIC, 6.0]);
     assert_eq!(bones.len(), 6 + ROWS + 1);
     assert_eq!(first_row(), Some(6));
+}
+
+#[test]
+fn a_struck_door_shuts_or_is_thrown_to_its_stop() {
+    let part = || vec![(Part::new(&door("Door_FR", -0.88, 0.96), SIZE).unwrap(), State::default())];
+    let mut car = Car { parts: part() };
+    assert!(!car.hit(1, Vec3::X * 2.0), "a shut door is the body's");
+    car.set(1, 0.6);
+    // the right side's door: pushed toward the middle of the car it shuts
+    assert!(car.hit(1, Vec3::X * 2.0));
+    let events = run(&mut car.parts[0].1, Motion::Swing { mass_kg: 25.0 }, 1.0);
+    assert!(matches!(events[..], [Event::Latched(_)]), "{events:?}");
+    car.set(1, 0.6);
+    let opening = car.parts[0].0.hand_at(0.62) - car.parts[0].0.hand_at(0.6);
+    assert!(car.hit(1, opening.normalize() * 3.0));
+    run(&mut car.parts[0].1, Motion::Swing { mass_kg: 25.0 }, 1.5);
+    assert_eq!(car.parts[0].1.t, 1.0);
 }

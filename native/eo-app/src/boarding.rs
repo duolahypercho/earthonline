@@ -1,6 +1,9 @@
 //! The presentation of an F interaction follows fixed player ticks. The collision world
 //! resolves both the route and the final handoff to the same vehicle.
 use eo_agents::{library::Library, occupants::{self, openings, Posture}};
+use eo_agents::occupants::transfer_pose::{self, Grip, Live};
+use eo_agents::vehicle_rig;
+use glam::Vec3;
 use eo_agents::npc_live_motion::pull_out::PullOut;
 use eo_player::{BoardingTarget, CollisionWorld, Mode, Player, StepInput, character::Character, harbour::{DeckPose, Motor}};
 use glam::{DQuat, DVec3};
@@ -11,6 +14,10 @@ const CAR_EXIT_SECONDS: f64 = 2.0;
 /// (`--car-openings`) The hand on the part while it starts to move, then back to the side.
 const PULL_SECONDS: f64 = 0.45;
 const RELEASE_SECONDS: f64 = 0.3;
+/// (`--car-openings`) Before a door opens from inside, the right hand puts the selector in P.
+const PARK_SECONDS: f64 = 0.5;
+/// (`--car-openings`) From one front seat to the other.
+const SLIDE_SECONDS: f64 = 1.25;
 
 #[derive(Clone, Copy)]
 pub struct Frame {
@@ -21,13 +28,46 @@ pub struct Frame {
     pub walk_metres: f64,
     pub walk_speed: f64,
     pub door: Option<(usize, f32)>,
+    /// (`--car-openings`) What the body does beside its baked pose ([`pose_body`]).
+    pub live: Live,
+}
+
+/// (`--car-openings`) `frame`'s hand, side and way across on `person`, whose posture is applied:
+/// rows for the live palette. Nothing without them.
+pub fn pose_body(lib: &Library, frame: &Frame, person: &mut eo_agents::GpuAgent, rows: &mut Vec<[f32; 4]>) {
+    transfer_pose::pose(lib, person, rows, &frame.live);
+}
+
+/// (`--car-openings`) The front doors and points of the car a transfer works.
+struct Cabin {
+    /// The door beside the seat the player uses: the driver's, or across the car.
+    door: openings::Part,
+    shifter: Option<Vec3>,
+}
+
+impl Cabin {
+    fn of(rig: &vehicle_rig::Rig, side: f64) -> Option<Self> {
+        let id = if side > 0.0 { "FL" } else { "FR" };
+        Some(Self { door: openings::Part::new(rig.openings.get(id)?, rig.size)?, shifter: rig.points.shifter })
+    }
+
+    /// The inner pull, shut: the profile's, else inboard of the handle and nearer the hinge.
+    fn inner(&self) -> Vec3 {
+        let d = &self.door;
+        d.opening.inner_handle.unwrap_or_else(|| d.hand - d.out * 0.14 + Vec3::new(0.0, -0.04, (d.opening.pivot.z - d.hand.z).signum() * 0.2))
+    }
 }
 
 enum Target {
-    Car { index: usize, entering: bool, seat: DVec3, seat_height: f32, station: DVec3, side: f64, route: Vec<DVec3>, length: f64 },
+    /// `side`: the side of the car the player gets in or out by. `across`: that side's seat is not
+    /// the wheel's, and `seat` is the wheel's.
+    Car { index: usize, entering: bool, seat: DVec3, seat_height: f32, station: DVec3, side: f64, route: Vec<DVec3>, length: f64,
+        across: bool, cabin: Option<Box<Cabin>>,
+        /// Going in across: the driver's side mark and way, for a car whose driver must come out first.
+        by_driver: Option<(DVec3, Vec<DVec3>)> },
     Boat { index: usize, action: BoardingTarget, start_on_deck: bool, start: DVec3, climb: Option<Climb>, travel_time: f64, jet: bool },
     /// (`--car-openings`) Walk to a part's mark, reach for it and work it (`occupants::openings`).
-    Part { route: Vec<DVec3>, length: f64, face: f64 },
+    Part { index: usize, part: Box<openings::Part>, route: Vec<DVec3>, length: f64, face: f64 },
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +114,45 @@ pub struct Transfer {
     started: u64,
     duration: f64,
     yaw: f64,
+}
+
+fn world_point(car: &eo_player::vehicle::Vehicle, world: &CollisionWorld, body: Vec3) -> DVec3 {
+    car.datum(world) + car.pose(world).1 * (body.as_dvec3() * eo_data::groundscale::vehicles())
+}
+
+fn at_left(rotation: DQuat, way: DVec3) -> bool {
+    (rotation.inverse() * way).x > 0.0
+}
+
+/// The hips' way between the front seats, lifted over the console by as much as the selector
+/// stands above the cushion.
+fn slide_point(from: DVec3, to: DVec3, rotation: DQuat, u: f32, cabin: Option<&Cabin>, seat: DVec3) -> DVec3 {
+    let console = cabin.and_then(|c| c.shifter).map_or(0.15, |s| (f64::from(s.y) * eo_data::groundscale::vehicles() - seat.y - 0.05).clamp(0.05, 0.22));
+    let u = f64::from(occupants::smooth(0.0, 1.0, u));
+    from.lerp(to, u) + rotation * DVec3::Y * (console * (u * std::f64::consts::PI).sin())
+}
+
+/// The hand on the front door through the get-in clip at `phase` (run backwards it is the
+/// get-out): the outer handle first, the inner pull to shut it.
+fn door_grip(c: &Cabin, car: &eo_player::vehicle::Vehicle, world: &CollisionWorld, position: DVec3, phase: f32, mirrored: bool) -> Option<Grip> {
+    let outer = occupants::smooth(0.0, 0.07, phase) * (1.0 - occupants::smooth(0.20, 0.28, phase));
+    let inner = occupants::smooth(0.64, 0.74, phase) * (1.0 - occupants::smooth(0.93, 0.98, phase));
+    let (mark, weight) = if outer > 0.0 { (c.door.hand, outer) } else { (c.inner(), inner) };
+    if weight <= 0.0 {
+        return None;
+    }
+    let turned = c.door.opening.transform(occupants::door_fraction(phase)).transform_point3(mark);
+    Some(Grip { right: mirrored, at: (world_point(car, world, turned) - position).as_vec3(), weight, palm_up: outer > 0.0 })
+}
+
+/// Room for a body to stand up at `station`, beside `car`'s door on the `outward` side: nothing
+/// but the car itself across the way out or over the head.
+fn landing_clear(world: &CollisionWorld, car: &eo_player::vehicle::Vehicle, station: DVec3, outward: DVec3) -> bool {
+    let radius = eo_player::tuning::capsule::RADIUS_M;
+    let outward = outward.with_y(0.0).normalize_or_zero();
+    let cast = |from: DVec3, way: DVec3, length: f64| world.sphere_cast(from, way, length, radius, Character::filter(), Some(car.body)).is_none();
+    [0.5, 0.9, 1.4].iter().all(|&h| cast(station - outward * 0.3 + DVec3::Y * h, outward, 0.3 + radius))
+        && cast(station + DVec3::Y * 0.5, DVec3::Y, 1.0)
 }
 
 fn yaw_of(d: DVec3, fallback: f64) -> f64 {
@@ -142,7 +221,7 @@ pub fn pilot(player: &Player, world: &CollisionWorld) -> Option<Frame> {
     let boat = h.deck_boat(&world.physics, i)?;
     let local = h.interior(i).and_then(|d| d.helm);
     let (position, posture) = pilot_position(&boat, local.unwrap_or(DVec3::Y * boat.hull.freeboard()), local.is_some());
-    Some(Frame { driver: None, position, orientation: boat.rotation, posture: Some(posture), walk_metres: 0.0, walk_speed: 0.0, door: None })
+    Some(Frame { driver: None, position, orientation: boat.rotation, posture: Some(posture), walk_metres: 0.0, walk_speed: 0.0, door: None, live: Live::default() })
 }
 
 impl Transfer {
@@ -191,42 +270,77 @@ impl Transfer {
         };
         let car = &player.vehicles[index];
         if car.forward_speed(world).abs() > 0.5 { return None; }
-        let model = library.model(drawn.unwrap_or(car.spec.config.model.body()))?;
+        let body = drawn.unwrap_or(car.spec.config.model.body());
+        let model = library.model(body)?;
         let scale = eo_data::groundscale::vehicles();
         let cabin = library.meta.driver_cabins.get(&model)?;
         let seat = DVec3::from_array(cabin.seat.map(f64::from)) * scale;
         let hinge = library.models[model as usize].driver_door;
-        let side = if hinge[0] < 0.0 { -1.0 } else { 1.0 };
+        let driver_side = if hinge[0] < 0.0 { -1.0 } else { 1.0 };
         let (lo, hi) = (DVec3::from_array(cabin.min.map(f64::from)) * scale, DVec3::from_array(cabin.max.map(f64::from)) * scale);
-        let edge = if side > 0.0 { hi.x } else { lo.x };
-        let (station_x, station_z) = if let Some(mark) = cabin.handle {
-            let handle = DVec3::from_array(mark.map(f64::from)) * scale;
-            let reach = eo_data::groundscale::people();
-            (handle.x + side * f64::from(occupants::HANDLE_STANDOFF) * reach,
-                handle.z - f64::from(occupants::HANDLE_SETBACK) * reach)
-        } else {
-            (edge + side * 0.46, if side * seat.x < 0.0 { f64::from(hinge[2]) * scale - 0.4 } else { seat.z + 0.10 })
+        let rig = openings::on().then(|| vehicle_rig::of(library, body)).flatten();
+        let station_at = |side: f64| {
+            let edge = if side > 0.0 { hi.x } else { lo.x };
+            let (x, z) = if let Some(mark) = cabin.handle {
+                // the far side's handle is the driver's in a mirror
+                let handle = DVec3::from_array(mark.map(f64::from)) * scale;
+                let reach = eo_data::groundscale::people();
+                (handle.x * side * driver_side + side * f64::from(occupants::HANDLE_STANDOFF) * reach,
+                    handle.z - f64::from(occupants::HANDLE_SETBACK) * reach)
+            } else {
+                (edge + side * 0.46, if side * seat.x < 0.0 { f64::from(hinge[2]) * scale - 0.4 } else { seat.z + 0.10 })
+            };
+            car.datum(world) + car.pose(world).1 * DVec3::new(x, 0.0, z)
         };
-        let estimate = car.datum(world) + car.pose(world).1 * DVec3::new(station_x, 0.0, station_z);
-        let station = player.vehicle_footing(world, index, estimate)?;
-        let route = if entering { approach(player, world, index, station, side, lo, hi)? } else { vec![station] };
+        // (`--car-openings`) in by the side the walker stands on; out by the driver's, or across
+        // when something stands against it
+        let across_seat = rig.as_ref().filter(|r| r.points.seats.contains_key("FL") && r.points.seats.contains_key("FR")
+            && Cabin::of(r, -driver_side).is_some());
+        let local = car.pose(world).1.inverse() * (from - car.datum(world));
+        let outward = |side: f64| car.pose(world).1 * (side * DVec3::X);
+        let way = |side: f64| -> Option<(DVec3, Vec<DVec3>)> {
+            if entering {
+                let station = player.vehicle_footing(world, index, station_at(side))?;
+                return Some((station, approach(player, world, index, station, side, lo, hi)?));
+            }
+            // getting out: a body wider than its door mark (a truck's mirrors, a box behind the
+            // cab) sets the walker down a step or two farther out
+            [0.0, 0.2, 0.4, 0.6].into_iter()
+                .filter_map(|out| player.vehicle_footing(world, index, station_at(side) + outward(side) * out))
+                .find(|&at| rig.is_none() || landing_clear(world, car, at, outward(side)))
+                .map(|at| (at, vec![at]))
+        };
+        let near = if entering && across_seat.is_some() && local.x * driver_side < 0.0 { -driver_side } else { driver_side };
+        let (side, (station, route)) = way(near).map(|w| (near, w))
+            .or_else(|| across_seat.and_then(|_| way(-near).map(|w| (-near, w))))
+            // no profile to cross by (an older body): the other side as it is, then behind
+            .or_else(|| (!entering && rig.is_none()).then(|| {
+                let behind = car.datum(world) + car.pose(world).1 * DVec3::new(0.0, 0.0, lo.z - 0.8);
+                way(-near).map(|w| (-near, w))
+                    .or_else(|| player.vehicle_footing(world, index, behind).map(|at| (near, (at, vec![at]))))
+            }).flatten())?;
+        let across = side != driver_side;
+        let by_driver = (across && entering).then(|| way(driver_side)).flatten();
+        let cabin_parts = rig.as_ref().and_then(|r| Cabin::of(r, side)).map(Box::new);
         let length: f64 = route.windows(2).map(|p| p[0].distance(p[1])).sum();
-        let target = Target::Car { index, entering, seat, seat_height: cabin.seat[1], station, side, route, length };
-        let action_time = if entering { CAR_ENTRY_SECONDS } else { CAR_EXIT_SECONDS };
+        let mut action_time = if entering { CAR_ENTRY_SECONDS } else { CAR_EXIT_SECONDS };
+        if across { action_time += SLIDE_SECONDS; }
+        if !entering && rig.is_some() { action_time += PARK_SECONDS; }
+        let target = Target::Car { index, entering, seat, seat_height: cabin.seat[1], station, side, route, length, across, cabin: cabin_parts, by_driver };
         Some(Self { driver: None, pull: None, target, started, duration: length / WALK_MPS + action_time, yaw })
     }
 
     /// (`--car-openings`) The walk to `station` on car `index` and the hand's work there, facing
     /// `look` (world, level). Returns the walk's time with it: the part's own wait.
     pub fn hand(player: &Player, world: &CollisionWorld, index: usize, station: DVec3, look: DVec3, local_side: f64,
-        min: DVec3, max: DVec3) -> Option<(Self, f64)> {
+        min: DVec3, max: DVec3, part: &openings::Part) -> Option<(Self, f64)> {
         let station = player.vehicle_footing(world, index, station)?;
         let from = player.character.feet();
         let route = if clear_walk(world, from, station) { vec![from, station] }
             else { approach(player, world, index, station, local_side, min, max)? };
         let length: f64 = route.windows(2).map(|p| p[0].distance(p[1])).sum();
         let walk = length / WALK_MPS;
-        let target = Target::Part { route, length, face: yaw_of(look, player.facing_yaw) };
+        let target = Target::Part { index, part: Box::new(part.clone()), route, length, face: yaw_of(look, player.facing_yaw) };
         let duration = walk + f64::from(openings::HAND_S) + PULL_SECONDS + RELEASE_SECONDS;
         Some((Self { driver: None, pull: None, target, started: player.ticks, duration, yaw: player.facing_yaw }, walk))
     }
@@ -234,6 +348,15 @@ impl Transfer {
     /// Check both standing positions before the car changes hands. The player
     /// steps back from the door while the driver gets both feet on the ground.
     pub fn with_driver(mut self, body: eo_agents::GpuAgent, player: &Player, world: &CollisionWorld) -> Option<Self> {
+        // a driver is taken from the driver's side only: a walker who came to the other goes round
+        if let Target::Car { entering: true, station, side, route, length, across: across @ true, cabin, by_driver, .. } = &mut self.target {
+            let (mark, way) = by_driver.take()?;
+            let walked: f64 = way.windows(2).map(|p| p[0].distance(p[1])).sum();
+            self.duration = walked / WALK_MPS + CAR_ENTRY_SECONDS;
+            (*station, *side, *route, *length, *across) = (mark, -*side, way, walked, false);
+            // the far door's parts are not this side's
+            *cabin = None;
+        }
         let Target::Car {index, entering:true, station, side, ..} = self.target else {return None};
         let car = &player.vehicles[index];
         let rotation = car.pose(world).1;
@@ -261,15 +384,25 @@ impl Transfer {
 
     pub fn driver_landing(&self) -> Option<DVec3> { self.driver.map(|d| d.landing) }
 
+    /// (`--car-openings`) The far front door a get-in or get-out across the seats swings now:
+    /// vehicle, slot, how far open.
+    pub fn scripted(&self, player: &Player) -> Option<(usize, usize, f32)> {
+        let Target::Car { index, entering, length, across: true, cabin: Some(c), .. } = &self.target else { return None };
+        let since = self.elapsed(player).min(self.duration) - length / WALK_MPS;
+        let clip = if *entering { CAR_ENTRY_SECONDS } else { CAR_EXIT_SECONDS };
+        let t = if *entering { since / clip } else { 1.0 - (since - PARK_SECONDS - SLIDE_SECONDS) / clip };
+        Some((*index, c.door.slot, occupants::door_fraction(t.clamp(0.0, 1.0) as f32)))
+    }
+
     pub fn expired(&self, player: &Player) -> bool { self.elapsed(player) >= self.duration }
     fn elapsed(&self, player: &Player) -> f64 { (player.ticks - self.started) as f64 * eo_player::tuning::FIXED_STEP_S }
 
     pub fn frame(&self, player: &Player, world: &CollisionWorld) -> Option<Frame> {
         let time = self.elapsed(player).min(self.duration);
         let mut frame = Frame { driver: None, position: DVec3::ZERO, orientation: DQuat::from_rotation_y(self.yaw),
-            posture: None, walk_metres: 0.0, walk_speed: WALK_MPS, door: None };
+            posture: None, walk_metres: 0.0, walk_speed: WALK_MPS, door: None, live: Live::default() };
         match &self.target {
-            Target::Part { route, length, face } => {
+            Target::Part { index, part, route, length, face } => {
                 let walk_time = length / WALK_MPS;
                 let facing = DQuat::from_rotation_y(*face);
                 if time < walk_time {
@@ -287,13 +420,20 @@ impl Transfer {
                     frame.position = *route.last()?;
                     frame.orientation = facing;
                     frame.walk_speed = 0.0;
-                    frame.posture = Some(Posture::TakeHelm { fishing: false, progress: reach });
+                    // standing, the right hand on the part wherever it now is
+                    frame.posture = Some(Posture::Entry(0.0));
+                    let car = player.vehicles.get(*index)?;
+                    let at = openings::live().cars.get(index).and_then(|c| c.parts.iter().find(|(p, _)| p.slot == part.slot).map(|(_, s)| s.t));
+                    let at = world_point(car, world, part.hand_at(at.unwrap_or(0.0)));
+                    frame.live.grip = Some(Grip { right: true, at: (at - frame.position).as_vec3(), weight: reach, palm_up: true });
                 }
             }
-            Target::Car { index, entering, seat, seat_height, station, side, route, length } => {
+            Target::Car { index, entering, seat, seat_height, station, side, route, length, across, cabin, .. } => {
                 let car = player.vehicles.get(*index)?;
                 let rotation = car.pose(world).1;
-                let at = car.datum(world) + rotation * *seat;
+                let wheel = car.datum(world) + rotation * *seat;
+                // the seat on the side the player uses
+                let at = if *across { car.datum(world) + rotation * (*seat * DVec3::new(-1.0, 1.0, 1.0)) } else { wheel };
                 let walk_time = length / WALK_MPS;
                 let door_facing = rotation * DQuat::from_rotation_y(-side * std::f64::consts::FRAC_PI_2);
                 let approach_facing = |time: f64, remaining: f64, direction: DVec3| {
@@ -326,7 +466,29 @@ impl Transfer {
                         return Some(frame);
                     }
                     let extra = if self.driver.is_some() { CLEAR_DOOR_S } else { 0.0 };
-                    let t = ((time - walk_time - extra) / (self.duration - walk_time - extra)).clamp(0.0, 1.0) as f32;
+                    let slide = if *across { SLIDE_SECONDS } else { 0.0 };
+                    let park = if !*entering && cabin.is_some() { PARK_SECONDS } else { 0.0 };
+                    let clip = self.duration - walk_time - extra - slide - park;
+                    let since = time - walk_time;
+                    // getting out: P, then across, then the door
+                    if !*entering && since < park + slide {
+                        frame.walk_speed = 0.0;
+                        frame.posture = Some(Posture::car_entry(1.0, *seat_height));
+                        frame.orientation = rotation;
+                        if since < park {
+                            frame.position = wheel;
+                            let u = (since / park) as f32;
+                            let weight = occupants::smooth(0.0, 0.5, u) * (1.0 - occupants::smooth(0.7, 1.0, u));
+                            frame.live.grip = cabin.as_ref().and_then(|c| c.shifter).map(|p| Grip { right: true,
+                                at: (world_point(car, world, p) - wheel).as_vec3(), weight, palm_up: false });
+                        } else {
+                            let u = ((since - park) / slide) as f32;
+                            frame.position = slide_point(wheel, at, rotation, u, cabin.as_deref(), *seat);
+                            frame.live.slide = Some((u, at_left(rotation, at - wheel)));
+                        }
+                        return Some(frame);
+                    }
+                    let t = ((since - extra - park - if *entering { 0.0 } else { slide }) / clip).clamp(0.0, 1.0) as f32;
                     // The door stays open between the two people.
                     let phase = if self.driver.is_some() { 0.32 + 0.68 * t } else if *entering { t } else { 1.0 - t };
                     let sit = f64::from(occupants::settling(phase));
@@ -336,7 +498,20 @@ impl Transfer {
                     let facing = rotation * DQuat::from_rotation_y(-side * std::f64::consts::FRAC_PI_2 * (1.0 - sit));
                     let last_step = route.iter().rev().nth(1).map_or(DVec3::ZERO, |p| *station - *p);
                     frame.orientation = if *entering { approach_facing(walk_time, 0.0, last_step).slerp(facing, f64::from(occupants::smooth(0.0, 0.16, t))) } else { facing };
-                    frame.door = Some((*index, occupants::door_fraction(phase)));
+                    // the driver's door swings by the car's own leaf; the far one by its opening
+                    frame.door = (!*across).then(|| (*index, occupants::door_fraction(phase)));
+                    if let Some(c) = cabin {
+                        frame.live.mirrored = *across;
+                        frame.live.grip = door_grip(c, car, world, frame.position, phase, *across);
+                    }
+                    let slid = since - extra - clip;
+                    if *entering && *across && slid > 0.0 {
+                        let u = (slid / slide).clamp(0.0, 1.0) as f32;
+                        frame.position = slide_point(at, wheel, rotation, u, cabin.as_deref(), *seat);
+                        frame.posture = Some(Posture::car_entry(1.0, *seat_height));
+                        frame.orientation = rotation;
+                        frame.live = Live { slide: Some((u, at_left(rotation, wheel - at))), ..Default::default() };
+                    }
                 }
                 if let Some(driver) = self.driver {
                     let u = ((time-walk_time)/CLEAR_DOOR_S).clamp(0.0,1.0) as f32;
@@ -486,8 +661,77 @@ mod tests {
         assert!(climb.position(from, gate, 1.0).abs_diff_eq(gate, 0.001));
     }
 
+    /// The openings' switch is the process's: the tests that walk up to a car take turns.
+    static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// (`--car-openings`) A sedan and a van: in from the passenger's side across the seats, and out
+    /// across them again when something stands against the driver's door. The hand takes the
+    /// handle within 3 cm on both sides.
+    #[test]
+    fn either_side_in_and_out_with_the_hand_on_the_handle() {
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let source = PeopleSource::from_env();
+        if matches!(source, PeopleSource::Off) { return; }
+        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        let mut lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &source,
+            CookOptions { vehicle_poses: true, ..Default::default() }).unwrap();
+        assert!(lib.install_player_live_rig().unwrap());
+        openings::set_on(true);
+        for model in [VehicleModel::Sedan, VehicleModel::DeliveryVan] {
+            let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+            world.load_blocking(DVec3::ZERO, 60.0);
+            let mut player = Player::new(DVec3::new(-2.0, 0.0, 0.05), 0.0);
+            let config = VehicleConfig { model, ..Default::default() };
+            let index = player.spawn_vehicle_with_config(&mut world, config, DVec3::ZERO, 0.0);
+            for _ in 0..75 { player.fixed_step(&mut world, &StepInput::default()); }
+            let entry = Transfer::start(&player, &world, &lib, None).unwrap();
+            let Target::Car { across, station, side, length, ref cabin, .. } = entry.target else { panic!() };
+            assert!(across && side < 0.0 && station.x < 0.0, "{model:?} comes in on the passenger's side");
+            assert!(cabin.is_some());
+            let (mut farthest_door, mut handle_held) = (0.0_f32, false);
+            let rig = lib.player_live_rig.as_ref().unwrap();
+            let walk = length / WALK_MPS;
+            while !entry.expired(&player) {
+                player.fixed_step(&mut world, &hold());
+                if let Some((_, _, t)) = entry.scripted(&player) { farthest_door = farthest_door.max(t); }
+                let frame = entry.frame(&player, &world).unwrap();
+                let phase = ((entry.elapsed(&player) - walk) / CAR_ENTRY_SECONDS) as f32;
+                if (0.08..0.12).contains(&phase) && let Some(grip) = frame.live.grip {
+                    assert!(frame.live.mirrored && grip.right);
+                    let mesh = &lib.meshes[lib.models[lib.meta.player_model as usize].meshes[0] as usize];
+                    let mut person = eo_agents::GpuAgent { model: lib.meta.player_model, ..Default::default() };
+                    assert!(frame.posture.unwrap().apply(&lib, &mut person));
+                    let mut pose = transfer_pose::mirror(&eo_agents::pose_pool::sample_baked_slot(&lib, mesh.pad[0] as usize,
+                        mesh.pad[1] as usize, person.clip as usize, person.clip_phase, &rig.bind));
+                    let target = frame.orientation.as_quat().inverse() * grip.at / eo_data::groundscale::people() as f32;
+                    let (held, miss) = transfer_pose::take(&mut pose, grip.right, target, 1.0, grip.palm_up);
+                    assert!(miss < 0.03 && held > 0.99, "{model:?} phase {phase}: {miss} m short of the handle");
+                    handle_held = true;
+                }
+            }
+            assert!(handle_held && farthest_door > 0.95, "{model:?} {farthest_door}");
+            entry.finish(&mut player, &mut world);
+            assert_eq!(player.mode, Mode::Driving(index));
+            // out by the driver's door when it is free
+            let free = Transfer::start(&player, &world, &lib, None).unwrap();
+            assert!(matches!(free.target, Target::Car { across: false, .. }), "{model:?}");
+            // a car parked against the driver's side: out across the seats
+            player.spawn_vehicle_with_config(&mut world, config, DVec3::new(2.45, 0.0, 0.0), 0.0);
+            for _ in 0..75 { player.fixed_step(&mut world, &hold()); }
+            let exit = Transfer::start(&player, &world, &lib, None).unwrap_or_else(|| panic!("{model:?} has the other door"));
+            let Target::Car { across, station, .. } = exit.target else { panic!() };
+            assert!(across && station.x < 0.0, "{model:?} leaves on the passenger's side");
+            while !exit.expired(&player) { player.fixed_step(&mut world, &hold()); }
+            exit.finish(&mut player, &mut world);
+            assert_eq!(player.mode, Mode::OnFoot);
+            assert!(player.character.feet().x < -0.8, "{model:?} {}", player.character.feet());
+        }
+        openings::set_on(false);
+    }
+
     #[test]
     fn entry_from_the_passenger_side_walks_around_each_playable_car() {
+        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &PeopleSource::Off,
             CookOptions { vehicle_poses: true, ..Default::default() }).unwrap();
