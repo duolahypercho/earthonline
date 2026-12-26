@@ -5,7 +5,7 @@
 use eo_agents::library::Library;
 use eo_assets::material_live::scoped_revision;
 use eo_data::scoped::Here;
-use eo_player::{CameraView, Mode, Player, camera::DriveCamera, world::CollisionWorld};
+use eo_player::{CameraView, Mode, Player, camera::{DriveCamera, drive}, world::CollisionWorld};
 use glam::{DQuat, DVec3};
 
 const RECORD: &str = "car/cockpit";
@@ -21,12 +21,15 @@ pub(super) struct Numbers {
     pub near_m: f64,
     /// Metres the head gives per m/s^2 (0: the head is still).
     pub head_m_per_mps2: f64,
+    /// 1: the head rides the car, so the cabin holds still in the picture and the horizon
+    /// tilts with the road; 0: the horizon stays level and the cabin rocks.
+    pub roll_with_car: f64,
 }
 
 /// As the table ships them.
 impl Default for Numbers {
     fn default() -> Self {
-        Self { fov_deg: 65.0, eye_up_m: 0.635, eye_back_m: 0.02, pitch_down_deg: 4.0, near_m: 0.035, head_m_per_mps2: 0.004 }
+        Self { fov_deg: 65.0, eye_up_m: 0.635, eye_back_m: 0.02, pitch_down_deg: 4.0, near_m: 0.035, head_m_per_mps2: 0.004, roll_with_car: 1.0 }
     }
 }
 
@@ -44,6 +47,7 @@ impl Numbers {
             pitch_down_deg: get("pitch_down_deg", d.pitch_down_deg)?,
             near_m: get("near_m", d.near_m)?,
             head_m_per_mps2: get("head_m_per_mps2", d.head_m_per_mps2)?,
+            roll_with_car: get("roll_with_car", d.roll_with_car)?,
         })
     }
 }
@@ -57,21 +61,32 @@ const HEAD_OMEGA: f64 = 9.4;
 pub(super) struct Head {
     at: DVec3,
     velocity: DVec3,
-    /// Last frame's vehicle, speed and heading.
-    last: Option<(usize, f64, f64)>,
+    /// Last frame's vehicle and heading.
+    last: Option<(usize, f64)>,
+    /// The speed and physics step it was last read at, and the acceleration between reads.
+    read: (f64, u64),
+    along: f64,
 }
 
 impl Head {
     /// The head's offset after `dt`: forward under braking, to the outside of a turn.
-    pub(super) fn step(&mut self, vehicle: usize, speed: f64, yaw: f64, gain: f64, dt: f64) -> DVec3 {
-        let last = self.last.replace((vehicle, speed, yaw));
-        let Some((_, was, from)) = last.filter(|l| l.0 == vehicle && dt > 1e-4 && dt < 0.25 && gain > 0.0) else {
+    /// The speed changes only with the physics' steps (`ticks`), so its change is taken over
+    /// those, not over the frame's time: a picture faster than the steps would see it in jumps.
+    pub(super) fn step(&mut self, vehicle: usize, speed: f64, ticks: u64, yaw: f64, gain: f64, dt: f64) -> DVec3 {
+        let last = self.last.replace((vehicle, yaw));
+        let Some((_, from)) = last.filter(|l| l.0 == vehicle && dt > 1e-4 && dt < 0.25 && gain > 0.0) else {
             (self.at, self.velocity) = (DVec3::ZERO, DVec3::ZERO);
+            (self.read, self.along) = ((speed, ticks), 0.0);
             return DVec3::ZERO;
         };
         let turned = (yaw - from).sin().atan2((yaw - from).cos());
         // one g and a half each way at most: a crash or a placed car must not throw the head
-        let along = ((speed - was) / dt).clamp(-15.0, 15.0);
+        let steps = ticks.saturating_sub(self.read.1);
+        if steps > 0 {
+            self.along = ((speed - self.read.0) / (steps as f64 * eo_player::tuning::FIXED_STEP_S)).clamp(-15.0, 15.0);
+            self.read = (speed, ticks);
+        }
+        let along = self.along;
         let across = (speed * turned / dt).clamp(-15.0, 15.0);
         let target = (DVec3::new(-across, 0.0, -along) * gain).clamp_length_max(HEAD_MAX_M);
         // the exact step of a critically damped spring, stable at any frame time
@@ -97,10 +112,18 @@ pub(super) fn eye_in_body(seat: DVec3, n: &Numbers, scale: f64) -> DVec3 {
 
 /// The look in the body frame's turn: the mouse's look about, then down.
 fn look(n: &Numbers, orbit_yaw: f64, orbit_pitch: f64) -> DQuat {
-    // a head turns about 150 degrees each way with the shoulders
-    let yaw = orbit_yaw.clamp(-2.6, 2.6);
+    let yaw = orbit_yaw.clamp(-drive::HEAD_YAW_MAX, drive::HEAD_YAW_MAX);
     let pitch = n.pitch_down_deg.to_radians() + orbit_pitch - DriveCamera::default().pitch;
     DQuat::from_rotation_y(yaw) * DQuat::from_rotation_x(pitch.clamp(-1.2, 1.2))
+}
+
+/// The camera's roll (radians, eo-render `Camera::roll`: positive, its right side down) that
+/// puts the picture's up along `up` for a lens looking along `forward`.
+pub(super) fn roll_of(forward: DVec3, up: DVec3) -> f64 {
+    let f = forward.normalize_or(DVec3::Z);
+    let yaw = f.x.atan2(-f.z);
+    let right = DVec3::new(yaw.cos(), 0.0, yaw.sin());
+    up.dot(right).atan2(up.dot(right.cross(f)))
 }
 
 #[derive(Default)]
@@ -131,13 +154,15 @@ impl DriveEye {
         let n = self.numbers;
         let (_, rotation) = player.drawn_vehicle_pose(i, cw);
         let ahead = rotation * DVec3::Z;
-        let head = self.head.step(i, v.forward_speed(cw), ahead.x.atan2(ahead.z), n.head_m_per_mps2, dt);
+        let head = self.head.step(i, v.forward_speed(cw), player.ticks, ahead.x.atan2(ahead.z), n.head_m_per_mps2, dt);
         let scale = eo_data::groundscale::vehicles();
         let eye = eye_in_body(seat(lib, body, v.spec.width, v.spec.height), &n, scale) + head;
         view.eye = player.drawn_vehicle_datum(i, cw) + rotation * eye;
-        view.forward = rotation * look(&n, player.drive_cam.orbit_yaw, player.drive_cam.pitch) * DVec3::Z;
+        let cam = player.drawn_drive_cam();
+        let turn = rotation * look(&n, cam.orbit_yaw, cam.pitch);
+        view.forward = turn * DVec3::Z;
         view.fov_deg = n.fov_deg;
-        view.roll = 0.0;
+        view.roll = roll_of(view.forward, turn * DVec3::Y) * n.roll_with_car.clamp(0.0, 1.0);
         // the seated body is drawn: its arms on the wheel (the shader leaves out its head)
         view.body_visible = true;
         Some(n.near_m as f32)
@@ -165,16 +190,16 @@ mod tests {
         let gain = Numbers::default().head_m_per_mps2;
         let (mut head, mut speed, mut yaw) = (Head::default(), 30.0, 0.0);
         let mut at = DVec3::ZERO;
-        for _ in 0..120 {
+        for tick in 0..120 {
             speed -= 8.0 / 60.0;
-            at = head.step(0, speed, yaw, gain, 1.0 / 60.0);
+            at = head.step(0, speed, tick, yaw, gain, 1.0 / 60.0);
             assert!(at.length() <= HEAD_MAX_M + 1e-9);
         }
         assert!(at.z > 0.025 && at.x.abs() < 1e-9, "{at}");
         let mut head = Head::default();
-        for _ in 0..120 {
+        for tick in 0..120 {
             yaw += 0.3 / 60.0;
-            at = head.step(0, 15.0, yaw, gain, 1.0 / 60.0);
+            at = head.step(0, 15.0, tick, yaw, gain, 1.0 / 60.0);
         }
         assert!(at.x < -0.015, "{at}");
     }
@@ -182,8 +207,42 @@ mod tests {
     #[test]
     fn a_still_head_and_a_new_car_start_at_rest() {
         let mut head = Head::default();
-        head.step(0, 30.0, 0.0, 0.004, 0.016);
-        assert_eq!(head.step(0, 0.0, 0.0, 0.0, 0.016), DVec3::ZERO);
-        assert_eq!(head.step(1, 30.0, 1.0, 0.004, 0.016), DVec3::ZERO);
+        head.step(0, 30.0, 0, 0.0, 0.004, 0.016);
+        assert_eq!(head.step(0, 0.0, 1, 0.0, 0.0, 0.016), DVec3::ZERO);
+        assert_eq!(head.step(1, 30.0, 2, 1.0, 0.004, 0.016), DVec3::ZERO);
+    }
+
+    #[test]
+    fn braking_reads_alike_at_120_frames_a_second() {
+        let gain = Numbers::default().head_m_per_mps2;
+        let (mut head, mut speed, mut last, mut worst) = (Head::default(), 30.0, 0.0_f64, 0.0_f64);
+        for frame in 0..240u64 {
+            // two frames to a step: the speed holds on the odd ones
+            if frame % 2 == 0 {
+                speed -= 8.0 / 60.0;
+            }
+            let at = head.step(0, speed, frame / 2, 0.0, gain, 1.0 / 120.0).z;
+            if frame > 180 {
+                worst = worst.max((at - last).abs());
+            }
+            last = at;
+        }
+        // held at the 3 cm stop, with no ripple between steps
+        assert!(worst < 1e-5 && last > 0.028, "{worst} {last}");
+    }
+
+    #[test]
+    fn the_picture_rolls_with_the_car_and_the_cabin_holds_still() {
+        let n = Numbers::default();
+        // a cross slope, a steep street, and past a roll onto the roof
+        for body in [DQuat::from_rotation_z(0.2), DQuat::from_rotation_y(2.0) * DQuat::from_rotation_x(-0.3) * DQuat::from_rotation_z(-0.1), DQuat::from_rotation_z(3.0)] {
+            let turn = body * look(&n, 0.9, DriveCamera::default().pitch);
+            let (f, up) = (turn * DVec3::Z, turn * DVec3::Y);
+            let camera = eo_render::camera::Camera {
+                roll: roll_of(f, up) as f32,
+                ..eo_render::camera::Camera::new(glam::Vec3::ZERO, f.x.atan2(-f.z) as f32, f.y.asin() as f32, 1.0)
+            };
+            assert!((camera.up().as_dvec3() - up).length() < 1e-5, "{} {up}", camera.up());
+        }
     }
 }

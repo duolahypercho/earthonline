@@ -2994,10 +2994,12 @@ fn workshop_view(view: &mut CameraView, player: &Player, cw: &CollisionWorld, li
     let Some(seat) = lib.model("localCoupe").and_then(|m| lib.meta.driver_cabins.get(&m)) else { return false };
     let (_, rotation) = player.drawn_vehicle_pose(i, cw);
     let eye = Vec3::from_array(seat.seat).as_dvec3() + DVec3::new(0.18, 0.725, 0.);
-    let pitch = player.drive_cam.pitch - eo_player::camera::DriveCamera::default().pitch + 0.30;
+    let cam = player.drawn_drive_cam();
+    let pitch = cam.pitch - eo_player::camera::DriveCamera::default().pitch + 0.30;
     view.eye = player.drawn_vehicle_datum(i, cw) + rotation * eye;
-    view.forward = rotation * glam::DQuat::from_rotation_y(player.drive_cam.orbit_yaw)
-        * glam::DQuat::from_rotation_x(pitch) * DVec3::Z;
+    let turn = rotation * glam::DQuat::from_rotation_y(cam.orbit_yaw) * glam::DQuat::from_rotation_x(pitch);
+    view.forward = turn * DVec3::Z;
+    view.roll = drive_eye::roll_of(view.forward, turn * DVec3::Y);
     view.fov_deg = 77.;
     view.body_visible = false;
     true
@@ -5959,6 +5961,9 @@ mod window {
                     self.open_clipper_kiosk();
                 }
                 if bench_step.look_yaw_override.is_none() {
+                    // (the driver's view turns as a head does; the chase view all round)
+                    let in_cabin = matches!(self.player.mode, Mode::Driving(_)) && (self.first_person || self.workshop_cockpit);
+                    self.player.drive_cam.yaw_limit = if in_cabin { eo_player::camera::drive::HEAD_YAW_MAX } else { std::f64::consts::PI };
                     self.player.look(frame.look_yaw, frame.look_pitch);
                 }
                 if let Some(ly) = bench_step.look_yaw_override {

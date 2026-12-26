@@ -55,7 +55,8 @@
         "eye_back_m": {"value": 0.02, "bounds": [-0.2, 0.3], "unit": "m", "scopes": ["asset", "world"], "note": "The eye behind the body's seat anchor."},
         "pitch_down_deg": {"value": 4.0, "bounds": [-5, 20], "unit": "degrees", "scopes": ["asset", "world"], "note": "The resting look below level."},
         "near_m": {"value": 0.035, "bounds": [0.02, 0.1], "unit": "m", "scopes": ["asset", "world"], "note": "The near plane from the seat: nothing of the cabin is cut."},
-        "head_m_per_mps2": {"value": 0.004, "bounds": [0, 0.008], "unit": "m per m/s^2", "scopes": ["asset", "world"], "note": "How far the head gives under braking and in turns, at most 3 cm. 0: the head is still."}
+        "head_m_per_mps2": {"value": 0.004, "bounds": [0, 0.008], "unit": "m per m/s^2", "scopes": ["asset", "world"], "note": "How far the head gives under braking and in turns, at most 3 cm. 0: the head is still."},
+        "roll_with_car": {"value": 1.0, "bounds": [0, 1], "unit": "share", "scopes": ["asset", "world"], "note": "1: the head rides the car, the cabin holds still and the horizon tilts with the road. 0: the horizon stays level and the cabin rocks."}
       }
     },
     {
