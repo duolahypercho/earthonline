@@ -104,6 +104,17 @@ impl ShotCrowd {
         Self { path, chosen: Default::default() }
     }
 
+    /// The path's eyes at least `spacing` metres apart, at most 256.
+    pub fn path_eyes(&self, spacing: f32) -> Vec<glam::Vec3> {
+        let mut eyes: Vec<glam::Vec3> = Vec::new();
+        for &(eye, _) in &self.path {
+            if eyes.len() < 256 && eyes.last().is_none_or(|last| last.distance(eye) >= spacing) {
+                eyes.push(eye);
+            }
+        }
+        eyes
+    }
+
     /// `clear_camera` over the whole path, film view. Returns how many.
     pub fn clear(&mut self, piece: impl Fn(u32) -> Piece, out: &mut [GpuAgent]) -> usize {
         let mut hidden = 0;
@@ -181,6 +192,8 @@ mod tests {
             shot.clear(|_| Piece::Person, &mut out);
             sets.push(out.iter().filter(|a| a.scale == 0.0).map(|a| a.color).collect::<Vec<_>>());
         }
+        let eyes = shot.path_eyes(0.8);
+        assert!(eyes.len() >= 24 && eyes.windows(2).all(|w| w[0].distance(w[1]) >= 0.8), "{}", eyes.len());
         assert_eq!(sets[0], vec![1]);
         assert!(sets.iter().all(|s| *s == sets[0]), "{sets:?}");
     }

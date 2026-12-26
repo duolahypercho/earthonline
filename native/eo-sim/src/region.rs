@@ -95,6 +95,8 @@ pub struct RegionConfig {
     /// their own lanes across the walk, uneven places in a group, some already
     /// stopped when they appear, and standing people look about.
     pub loose: bool,
+    /// (eo-app `--busy-streets`; false as before) riders in the bike lanes.
+    pub bikes: bool,
     /// (eo-app `--people-gait`; false, the default, as before) ~6% of solo
     /// sidewalk pedestrians jog at 2.55..3.25 m/s while obeying signals,
     /// crossings, and traffic clearances.
@@ -203,6 +205,9 @@ impl TrafficDensity {
 /// (`--busy-streets`) Cars a kilometre on a crooked scenic block at midday: a
 /// slow queue, one car every 14 m. A model value.
 pub const SCENIC_QUEUE_PER_KM: f64 = 70.0;
+
+/// (`--busy-streets`) Riders a kilometre of bike lane. A model value.
+pub const BIKES_PER_KM: f64 = 12.0;
 
 /// The longest vehicle let onto a crooked block, metres: cars and taxis, no
 /// trucks or buses (our own limit; the street data carries none).
@@ -338,6 +343,7 @@ impl RegionConfig {
             windows: false,
             stagger: false,
             loose: false,
+            bikes: false,
             joggers: false,
             incidents: crate::incidents::IncidentConfig { seed: seed_int, ..Default::default() },
             npc_routines: false,
@@ -372,6 +378,7 @@ impl RegionConfig {
             windows: false,
             stagger: false,
             loose: false,
+            bikes: false,
             joggers: false,
             incidents: crate::incidents::IncidentConfig { seed: seed_int, ..Default::default() },
             npc_routines: false,
@@ -581,9 +588,10 @@ fn recycle_placements(net: &Network, focus: [f64; 2], max_d: f64, spread: bool, 
 pub struct Region {
     pub traffic_obstacle: Option<crate::vehicles::TrafficObstacle>,
     pub on_foot_player: Option<crate::vehicles::TrafficObstacle>,
-    /// A film or free camera near the ground: walkers go round it (traffic
+    /// A film or free camera near the ground (a clip: points along its whole
+    /// path): walkers go round it (traffic
     /// does not see it). None in play.
-    pub camera: Option<crate::vehicles::TrafficObstacle>,
+    pub camera: Vec<crate::vehicles::TrafficObstacle>,
     pub traffic_observations: Vec<crate::vehicles::TrafficObservation>,
     pub id: u32,
     pub cfg: RegionConfig,
@@ -641,7 +649,7 @@ impl Region {
         let mut r = Region {
             traffic_obstacle: None,
             on_foot_player: None,
-            camera: None,
+            camera: Vec::new(),
             traffic_observations: vec![],
             id,
             cfg,
@@ -875,6 +883,31 @@ impl Region {
         self.life.as_ref().and_then(|l| l.citizen_pos(citizen_id))
     }
 
+    /// (`--busy-streets`) Put riders in the bike lanes about the focus, at
+    /// `BIKES_PER_KM`; the car pool alone leaves them empty.
+    fn spawn_bikes(&mut self, net: &Network) {
+        if !self.cfg.bikes {
+            return;
+        }
+        let radius = self.cfg.spawn_radius.unwrap_or(f64::INFINITY);
+        let near = self.cfg.spawn_radius.map(|r| ([self.focus.x, self.focus.z], r));
+        let mut rng = Mulberry32::new(self.cfg.seed_int.wrapping_add(0xb1ce) ^ self.id.wrapping_mul(0x9e37_79b9));
+        let mut due = 0.0;
+        let lanes: Vec<LaneId> = net.alive_lanes().filter(|&l| net.lanes[l as usize].role == geom::LaneRole::BikeOnly).collect();
+        for l in lanes {
+            let lane = &net.lanes[l as usize];
+            if !lane.pts.iter().any(|p| (p[0] - self.focus.x).hypot(p[1] - self.focus.z) < radius) {
+                continue;
+            }
+            due += lane.length * BIKES_PER_KM / 1000.0;
+            let riding = self.fleet.cars.iter().filter(|c| c.lane == l).count();
+            for _ in riding..due.floor() as usize {
+                let _ = self.fleet.spawn_as(Some(crate::output::KIND_BICYCLE as u8), net, &[l], &mut rng, self.cfg.seed_int, near);
+            }
+            due = due.fract();
+        }
+    }
+
     fn spawn_fleet(&mut self, net: &Network) {
         let near = self.cfg.spawn_radius.map(|radius| ([self.focus.x, self.focus.z], radius));
         let lanes: Vec<LaneId> = match self.cfg.spawn_radius {
@@ -970,6 +1003,7 @@ impl Region {
             for _ in self.fleet.len()..count {
                 let _ = self.fleet.spawn_near(net, &weighted, &mut extra, self.cfg.seed_int, near);
             }
+            self.spawn_bikes(net);
             if near.is_none() {
                 self.fleet.separate(net);
             }
@@ -980,6 +1014,7 @@ impl Region {
                 continue;
             }
         }
+        self.spawn_bikes(net);
         if near.is_none() {
             self.fleet.separate(net);
         }
@@ -1999,7 +2034,7 @@ impl Region {
         self.walker_grid.build(&self.crowd.x, &self.crowd.z, PERSON_CELL_M, |_| true);
         self.following_gaps.clear();
         let mut walkers_clear = resident_people.clone();
-        walkers_clear.extend(self.camera);
+        walkers_clear.extend_from_slice(&self.camera);
         if self.cfg.crowd.is_some() || !walkers_clear.is_empty() || squeeze_deadlocks {
             if squeeze_deadlocks {
                 self.following_gaps.extend((0..self.crowd.walkers.len()).map(|i| {

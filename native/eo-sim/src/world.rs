@@ -397,7 +397,7 @@ struct Mailbox {
     foci: Vec<Option<Focus>>,
     traffic_obstacle: Option<(Option<TrafficObstacle>, Option<TrafficObstacle>)>,
     traffic_observations: Option<Vec<TrafficObservation>>,
-    camera: Option<Option<TrafficObstacle>>,
+    camera: Option<Vec<TrafficObstacle>>,
     /// Region index and local action. Through traffic has a separate identity space.
     pending_commands: Vec<(usize, SimCommand)>,
     taken_corridor: Vec<u32>,
@@ -586,8 +586,8 @@ impl AsyncSim {
         self.post_frame(frame_dt, foci, Some((vehicle,person)));
     }
 
-    /// The film or free camera walkers go round (None: none, or play).
-    pub fn set_camera(&self, camera: Option<TrafficObstacle>) {
+    /// What walkers go round for a film or free camera (empty: none, or play).
+    pub fn set_camera(&self, camera: Vec<TrafficObstacle>) {
         self.shared.mail.lock().unwrap().camera = Some(camera);
     }
 

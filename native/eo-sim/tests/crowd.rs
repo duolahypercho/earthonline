@@ -1496,6 +1496,25 @@ fn busy_streets_know_the_crooked_block_and_the_shop_streets() {
     for l in near.iter().filter(|l| is_crooked(&l.highway, &l.pts)) {
         assert!(l.allows_vehicle(0, 5.89, 2.03) && !l.allows_vehicle(2, 7.62, 2.44) && !l.allows_vehicle(3, 12.5, 2.59));
     }
+    // the bike lane by the Ferry Building has riders.
+    {
+        let at = [2266.0, -1892.3];
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let bikeways = std::sync::Arc::new(eo_data::bikeways::Bikeways::load(&paths).unwrap());
+        let source = native::load(&paths).unwrap().with_bikeways(bikeways);
+        let mut net = source.new_network();
+        net.add(source.build(&native::tiles_around(at[0], at[1], 250.0)));
+        let riders = |bikes: bool| {
+            let mut cfg = RegionConfig::game_default(1);
+            cfg.bikes = bikes;
+            let mut r = Region::new(&net, 0, cfg, Focus { x: at[0], z: at[1], yaw: 0.0 });
+            r.step(&net, 1.0 / 60.0, 1.0 / 60.0);
+            r.fleet.cars.iter().filter(|c| c.kind == 4).count()
+        };
+        let (off, on) = (riders(false), riders(true));
+        println!("riders by the Ferry Building: {off} without, {on} with");
+        assert!(off == 0 && on >= 2, "{off} -> {on}");
+    }
     assert!(crooked >= 1 && crooked < near.len());
     let straight = [[0.0, 0.0], [30.0, 0.0], [60.0, 0.0], [90.0, 0.0]];
     assert!(!is_crooked("residential", &straight));

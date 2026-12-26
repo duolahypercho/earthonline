@@ -1252,13 +1252,19 @@ impl Fleet {
     }
 
     pub(crate) fn spawn_near(&mut self, net: &Network, lanes: &[LaneId], rng: &mut Mulberry32, seed_int: u32, near: Option<([f64; 2], f64)>) -> bool {
+        self.spawn_as(None, net, lanes, rng, seed_int, near)
+    }
+
+    /// `spawn_near` with the kind given (None: the lane's own mix).
+    pub(crate) fn spawn_as(&mut self, forced: Option<u8>, net: &Network, lanes: &[LaneId], rng: &mut Mulberry32, seed_int: u32, near: Option<([f64; 2], f64)>) -> bool {
         if lanes.is_empty() {
             return false;
         }
         let id = self.next_id; // was `self.cars.len()`, the same number while no car is handed off
         let first = lanes[(rng.next_f64() * lanes.len() as f64) as usize];
         let _paint = rng.next_f64();
-        let kind = pick_kind_for_lane(&net.lanes[first as usize], rng.next_f64());
+        let mixed = pick_kind_for_lane(&net.lanes[first as usize], rng.next_f64());
+        let kind = forced.unwrap_or(mixed);
         let (len, wid) = model_dimensions(net, seed_int, id, kind);
         let any_non_terminus = lanes.iter().any(|&l| !net.lanes[l as usize].terminus);
         let any_non_twltl = lanes.iter().any(|&l| net.lanes[l as usize].role != geom::LaneRole::TwoWayLeftTurn);

@@ -139,12 +139,21 @@ pub static BUSY_STREETS: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 
 /// The street-life look switches that every mode's parser takes the same way:
 /// `--people-loose` and `--car-street-mix` (eo-agents car_mix.rs), both off by
+/// Metres between the points of a clip's path that walkers go round.
+const CAMERA_POINT_SPACING_M: f32 = 0.8;
+
+/// (`--bridge-flow`; off as before) the Golden Gate Bridge carries its counted
+/// traffic where structures connect its deck into the local streets (there the
+/// road layer keeps only its walkers, and the local pool's few cars drive it).
+static BRIDGE_FLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// default in every tier and the play look. Sets what it reads.
 pub fn life_switch(arg: &str) -> bool {
     match arg {
         "--people-loose" | "--no-people-loose" => PEOPLE_LOOSE.store(arg == "--people-loose", std::sync::atomic::Ordering::Relaxed),
         "--busy-streets" | "--no-busy-streets" => BUSY_STREETS.store(arg == "--busy-streets", std::sync::atomic::Ordering::Relaxed),
         "--car-street-mix" | "--no-car-street-mix" => eo_agents::car_mix::set_street_mix(arg == "--car-street-mix"),
+        "--bridge-flow" | "--no-bridge-flow" => BRIDGE_FLOW.store(arg == "--bridge-flow", std::sync::atomic::Ordering::Relaxed),
         "--platform-riders" | "--no-platform-riders" => {} // read by trains.rs `platform_riders`
         _ => return false,
     }
@@ -193,6 +202,30 @@ pub fn walk_paths(paths: &eo_data::DataPaths, city: &eo_data::City) -> Vec<eo_si
         .iter()
         .filter(|r| matches!(r.highway.as_str(), "pedestrian" | "footway" | "path") && !r.bridge && !r.tunnel && r.layer == 0 && r.points64.len() >= 2 && !street_walks.contains(&r.id))
         .map(|r| eo_sim::native::PathWay::standard(r.id.clone(), r.highway.clone(), r.points64.clone()))
+        .collect()
+}
+
+/// (`--busy-streets`) The two stairways beside Lombard Street's crooked block
+/// as walks, on the lines eo-landmarks `russian_hill_detail` draws them (8.45 m
+/// either side of the block's chord, 11.5 m in from the top, 15.5 m short of
+/// the bottom); the street map has no footway there.
+fn lombard_stair_walks() -> Vec<eo_sim::native::PathWay> {
+    let k = eo_data::groundscale::scale();
+    let (a, c) = ([-20.3 * k, -2653.2 * k], [124.3 * k, -2677.9 * k]);
+    let len = (c[0] - a[0]).hypot(c[1] - a[1]);
+    let t = [(c[0] - a[0]) / len, (c[1] - a[1]) / len];
+    let n = [-t[1], t[0]];
+    [(-1.0, "lombard-stair-a"), (1.0, "lombard-stair-b")]
+        .into_iter()
+        .map(|(side, id)| {
+            let points = (0..=12)
+                .map(|i| {
+                    let s = 11.5 + (len - 27.0) * f64::from(i) / 12.0;
+                    [a[0] + t[0] * s + n[0] * side * 8.45 * k, a[1] + t[1] * s + n[1] * side * 8.45 * k]
+                })
+                .collect();
+            eo_sim::native::PathWay::standard(id.into(), "footway".into(), points)
+        })
         .collect()
 }
 
@@ -3389,6 +3422,7 @@ fn region_config(density: u32, crowd: Option<f64>, traffic: Option<f64>, npc: cr
         cfg.windows = PEOPLE_WINDOWS.load(std::sync::atomic::Ordering::Relaxed); // (`--people-windows`) browsing at shop windows only
         cfg.stagger = PEOPLE_STAGGER.load(std::sync::atomic::Ordering::Relaxed); // (`--people-stagger`) the groups' lines turned
         cfg.loose = PEOPLE_LOOSE.load(std::sync::atomic::Ordering::Relaxed); // (`--people-loose`)
+        cfg.bikes = BUSY_STREETS.load(std::sync::atomic::Ordering::Relaxed); // (`--busy-streets`)
     }
     cfg.incidents.incidents = TRAFFIC_INCIDENTS.load(std::sync::atomic::Ordering::Relaxed);
     cfg.incidents.emergencies = TRAFFIC_EMERGENCIES.load(std::sync::atomic::Ordering::Relaxed);
@@ -4786,6 +4820,14 @@ impl AgentRuntime {
                             source = source.with_deck_surfaces(decks.traffic_surfaces());
                         }
                     }
+                    // (`--busy-streets`) the city's surveyed bikeways as lanes, for the
+                    // riders in them.
+                    if BUSY_STREETS.load(Ordering::Relaxed) {
+                        match eo_data::bikeways::Bikeways::load(&paths) {
+                            Ok(b) => source = source.with_bikeways(Arc::new(b)),
+                            Err(e) => eprintln!("agents: no bikeways, no riders in the lanes: {e:#}"),
+                        }
+                    }
                     // the corridor layer's ways, read before the local network leaves the roads it drives alone.
                     let connected_decks = !source.levels().is_empty();
                     let corridors = match &gg_ground {
@@ -4794,6 +4836,8 @@ impl AgentRuntime {
                     };
                     if corridors.is_some() && !connected_decks {
                         source.without_roads(|r| corridor::EXCLUSIVE.contains(&r.name.as_str()));
+                    } else if corridors.is_some() && deck_drawn && BRIDGE_FLOW.load(Ordering::Relaxed) {
+                        source.without_roads(|r| r.name == "Golden Gate Bridge");
                     }
                     if let Some(lot) = gas_station_lot {
                         // (`--gas-station`) Drop lot-internal OSM service driveways & wash-bay ways
@@ -4816,6 +4860,9 @@ impl AgentRuntime {
                         // `--crowd`: the fronts, the walks of their own and the plazas', the
                         // drawn walks and kerbs, the mapped crosswalks.
                         let mut walks = walk_paths(&paths, c);
+                        if BUSY_STREETS.load(Ordering::Relaxed) {
+                            walks.extend(lombard_stair_walks());
+                        }
                         if let Some(lot) = gas_station_lot {
                             walks.retain(|w| {
                                 !w.points.iter().any(|p| eo_street::point_in_ring(p[0], p[1], &lot))
@@ -5612,11 +5659,17 @@ impl AgentRuntime {
             }
             // walkers go round a film or free camera near the ground.
             let film = self.on_foot_player.is_none() && self.traffic_obstacle.is_none();
-            sim.set_camera(incoming.filter(|c| film && (f64::from(c.eye.y) - self.ground.y(f64::from(c.eye.x), f64::from(c.eye.z))).abs() < 2.5).map(|c| {
-                // `following_gap` keeps centres a walker's width and this width apart, halved.
-                let wide = 2.0 * eo_agents::attached::CAMERA_ROOM_M - eo_sim::consts::WALKER_WIDTH_M;
-                eo_sim::vehicles::TrafficObstacle { pos: [f64::from(c.eye.x), f64::from(c.eye.z)], yaw: 0.0, level: 0, length: wide, width: wide }
-            }));
+            // a clip: round its whole path from the first frame, not only where
+            // the camera is now.
+            let eyes = match &self.shot_crowd {
+                Some(shot) => shot.path_eyes(CAMERA_POINT_SPACING_M),
+                None => incoming.map(|c| c.eye).into_iter().collect(),
+            };
+            // `following_gap` keeps centres a walker's width and this width apart, halved.
+            let wide = 2.0 * eo_agents::attached::CAMERA_ROOM_M - eo_sim::consts::WALKER_WIDTH_M;
+            sim.set_camera(eyes.into_iter().filter(|e| film && (f64::from(e.y) - self.ground.y(f64::from(e.x), f64::from(e.z))).abs() < 2.5).map(|e| {
+                eo_sim::vehicles::TrafficObstacle { pos: [f64::from(e.x), f64::from(e.z)], yaw: 0.0, level: 0, length: wide, width: wide }
+            }).collect());
             sim.post_local(dt, &[(0, Focus { x: focus[0], z: focus[1], yaw: focus[2] })], self.traffic_obstacle, self.on_foot_player);
             let fr = sim.latest();
             self.sim_time = fr.time;
@@ -7043,7 +7096,11 @@ fn build_corridors(paths: &eo_data::DataPaths, source: &eo_sim::native::NativeSo
     let carpet = |x: f64, z: f64| ground.y(x, z);
     let surfaces = corridor::Surfaces { deck: deck_drawn.then_some(&deck), street: matches!(ground, Ground::Street(_)), paved: &paved, ground: &carpet };
     let ways = if connected_decks {
-        if walkers { corridor::walk_ways(&deck) } else { Vec::new() }
+        let mut ways = if walkers { corridor::walk_ways(&deck) } else { Vec::new() };
+        if BRIDGE_FLOW.load(Ordering::Relaxed) && deck_drawn {
+            ways.extend(corridor::bridge_ways(source, &surfaces));
+        }
+        ways
     } else {
         corridor::ways(source, &surfaces, walkers)
     };

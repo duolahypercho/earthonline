@@ -324,6 +324,17 @@ fn south_or_west(chain: &Chain) -> bool {
     if dz.abs() >= dx.abs() { dz > 0.0 } else { dx < 0.0 }
 }
 
+/// (`--bridge-flow`) The bridge's two carriageways alone, at its counted flow.
+pub(super) fn bridge_ways(source: &NativeSource, s: &Surfaces) -> Vec<WaySpec> {
+    let heavy = mix_with_heavy(US101_GGB_TRUCK_2AXLE, US101_GGB_TRUCK_3AXLE_PLUS);
+    let (south, north) = commute_pair(US101_GGB_AADT, US101_GGB_PEAK_HOUR);
+    let way = |c: &Chain| {
+        let sw = south_or_west(c);
+        way_of(c, s, if sw { "US-101 bridge southbound" } else { "US-101 bridge northbound" }, if sw { south } else { north }, heavy, false)
+    };
+    source.chains(&["Golden Gate Bridge"], 400.0).iter().map(way).collect()
+}
+
 /// Every corridor way (before the local network leaves the exclusive roads).
 pub fn ways(source: &NativeSource, s: &Surfaces, walkers: bool) -> Vec<WaySpec> {
     let mut out = vec![];
