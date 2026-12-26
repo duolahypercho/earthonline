@@ -327,10 +327,127 @@ impl Tailor {
             + 0.004 * crease(height - 0.304 - 0.42 * x, 0.055);
         let fall = 0.0025 * (39. * x + 7. * height + 0.6 * (19. * height).sin()).sin();
         let radial = Vec3::new(x, 0., z).normalize_or_zero();
-        p - Vec3::new(side * offset.x, offset.y + 0.020 * shoulder, offset.z)
+        let q = p - Vec3::new(side * offset.x, offset.y + 0.020 * shoulder, offset.z)
             + radial * (panel * (folds + fall))
             - (collar * 0.085 + Vec3::Y * 0.009) * roll
-            - Vec3::Y * sag
+            - Vec3::Y * sag;
+
+        // Settle the top of the sleeve into the shoulder after tapering.
+        // Leave the underarm free to fold when the arm comes down.
+        let cap = ease((q.y - self.upper.origin.y + 0.001) / 0.022)
+            * ease((q.x.abs() - 0.160) / 0.037)
+            * ease((0.264 - q.x.abs()) / 0.080);
+        q - Vec3::new(0.002 * side, 0.005, 0.030 * q.z) * cap
+    }
+}
+
+// The folded neckband is a separate, neck-rigid strip with six intervals
+// across its width. Spend its long straight span on a softer turn instead.
+// The lower row stays buried in the yoke, the short inner return tucks under
+// the neckline. Leave the skin seam and the corrective morphs untouched.
+fn band(v: &AgentVertex, extra: &super::HeroVertexExtra, neck: Vec3) -> Option<usize> {
+    let p = Vec3::from(v.pos) - neck;
+    if extra.attrs[0] != 150
+        || extra.morph_vertex != u32::MAX
+        || crate::vertex_role(v.tag) != crate::M_ROLE_CLOTH
+        || v.joints[0] as usize != J_NECK
+        || v.weights[0] != 255
+        || p.x.abs() > 0.115
+        || p.z.abs() > 0.125
+        || !(-0.05..=0.07).contains(&p.y)
+    {
+        return None;
+    }
+    let row = (65535 - extra.hd_uv[1]) as usize;
+    let ring = (row * 6 + 32767) / 65535;
+    (row.abs_diff(ring * 65535 / 6) <= 1).then_some(ring)
+}
+
+fn roll_band(mesh: &mut Mesh, neck: Vec3) {
+    let vertices = &mesh.tier.vertices;
+    let mut rings: [Vec<usize>; 7] = Default::default();
+    for (i, (v, extra)) in vertices.iter().zip(&mesh.extra).enumerate() {
+        if let Some(row) = band(v, extra, neck) {
+            rings[row].push(i);
+        }
+    }
+    let n = rings[0].len();
+    if n < 12 || rings.iter().any(|r| r.len() != n) {
+        return;
+    }
+    for ring in &mut rings {
+        ring.sort_by_key(|&i| mesh.extra[i].hd_uv[0]);
+        let a = ring[0];
+        let b = ring[n - 1];
+        if mesh.extra[a].hd_uv[0] != 0
+            || mesh.extra[b].hd_uv[0] != u16::MAX
+            || vertices[a].pos != vertices[b].pos
+        {
+            return;
+        }
+    }
+    let center = neck + Vec3::NEG_Z * 0.014;
+    let mut positions = Vec::with_capacity(n);
+    for j in 0..n {
+        let ids = rings.each_ref().map(|r| r[j]);
+        let u = mesh.extra[ids[0]].hd_uv[0];
+        if ids.iter().any(|&i| mesh.extra[i].hd_uv[0] != u) {
+            return;
+        }
+        let [base, lower, _, _, lip, _, inside] = ids.map(|i| Vec3::from(vertices[i].pos));
+        let outward = (base - center).with_y(0.).normalize_or_zero();
+        let front = outward.z.max(0.);
+        let back = (-outward.z).max(0.);
+        let height = (lip.y - neck.y - 0.023).clamp(0., 0.035);
+        let top = neck.y + 0.039 + 0.55 * height - 0.013 * front
+            + 0.004 * back
+            + 0.002 * outward.x * (1. - 0.6 * back);
+        let opening = (inside - center).with_y(0.).length() + 0.003 + 0.007 * front - 0.002 * back
+            + height * (0.18 * front - 0.25 * back);
+        let radius = (lower - center).with_y(0.).length();
+        let width = radius - opening;
+        if !(0.014..=0.06).contains(&width)
+            || !(0.028..=0.09).contains(&(top - lower.y))
+            || (lower - center).dot(outward) < 0.075
+            || (inside - center).dot(outward) < 0.035
+        {
+            return;
+        }
+        let point = |r: f32, y: f32| (center + r * outward).with_y(y);
+        let fold = 0.001 * (outward.x * 3. + outward.z * 6.).sin();
+        positions.push([
+            base,
+            lower,
+            point(
+                radius + fold + 0.04 * height,
+                lower.y + 0.50 * (top - lower.y),
+            ),
+            point(opening + 0.72 * width, top - 0.008),
+            point(opening + 0.45 * width, top),
+            point(opening + 0.12 * width, top - 0.002),
+            point(opening - 0.001, top - 0.011),
+        ]);
+    }
+    // Use the actual surface directions through the fold. Both copies of
+    // the wrap seam share the same frame, but keep their own atlas samples.
+    for j in 0..n {
+        let left = if j == 0 { n - 2 } else { j - 1 };
+        let right = if j + 1 == n { 1 } else { j + 1 };
+        for row in 0..7 {
+            let i = rings[row][j];
+            let v = &mut mesh.tier.vertices[i];
+            let extra = &mut mesh.extra[i];
+            let p = positions[j][row];
+            let across = (positions[right][row] - positions[left][row]).normalize_or_zero();
+            let slope = |r: usize| (positions[j][r] - p).normalize_or_zero();
+            let tangent = slope(row.saturating_sub(1)) - slope((row + 1).min(6));
+            let normal = across.cross(tangent).normalize_or_zero();
+            v.pos = p.to_array();
+            v.normal = crate::vehicles::pack_normal(normal);
+            let sign = extra.tangent[3];
+            extra.tangent = crate::vehicles::pack_normal(across);
+            extra.tangent[3] = sign;
+        }
     }
 }
 
@@ -390,6 +507,86 @@ pub(super) fn fit(mesh: &mut Mesh, bind: &[[f32; 3]]) {
         });
         super::envelope::transport(v, extra, [dx, dy, dz]);
     }
+    roll_band(mesh, tailor.neck);
     mesh.tier.min = lo.to_array();
     mesh.tier.max = hi.to_array();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{HeroVertexExtra, vehicles::pack_normal};
+
+    #[test]
+    fn folded_band_keeps_the_join_and_rounds_the_edge() {
+        let neck = Vec3::Y * 1.464;
+        let mut mesh = Mesh {
+            tier: Default::default(),
+            extra: Vec::new(),
+            morphs: Default::default(),
+        };
+        let profile = [
+            (0.095, -0.040),
+            (0.100, -0.024),
+            (0.097, 0.018),
+            (0.094, 0.026),
+            (0.089, 0.031),
+            (0.076, 0.029),
+            (0.065, 0.022),
+        ];
+        let count = 24;
+        for (row, (radius, height)) in profile.into_iter().enumerate() {
+            for j in 0..=count {
+                let angle = (j % count) as f32 * std::f32::consts::TAU / count as f32;
+                let (s, c) = angle.sin_cos();
+                let position = neck + Vec3::new(c * radius, height, s * radius - 0.014);
+                let uv = [(65535 * j / count) as u16, (65535 * (6 - row) / 6) as u16];
+                mesh.tier.vertices.push(AgentVertex {
+                    pos: position.to_array(),
+                    normal: pack_normal(Vec3::new(c, 0., s)),
+                    uv,
+                    joints: [J_NECK as u8, 0, 0, 0],
+                    weights: [255, 0, 0, 0],
+                    tag: crate::tag_with_role(0, 0, crate::M_ROLE_CLOTH),
+                });
+                mesh.extra.push(HeroVertexExtra {
+                    tangent: [0, 0, 127, 127],
+                    hd_uv: uv,
+                    attrs: [150, 70, 255, 9],
+                    morph_vertex: u32::MAX,
+                });
+            }
+        }
+        // A neck corrective may sit in the same volume as the collar.
+        mesh.tier.vertices.push(mesh.tier.vertices[0]);
+        mesh.extra.push(HeroVertexExtra {
+            morph_vertex: 1,
+            ..mesh.extra[0]
+        });
+        let before = mesh.tier.vertices.clone();
+        let extras = mesh.extra.clone();
+        roll_band(&mut mesh, neck);
+        let after = &mesh.tier.vertices;
+        assert_eq!(before.last(), after.last());
+        assert_eq!(extras.last(), mesh.extra.last());
+        for (a, b) in before.iter().zip(after) {
+            assert_eq!(a.joints, b.joints);
+            assert_eq!(a.weights, b.weights);
+            assert_eq!(a.uv, b.uv);
+        }
+        for row in 0..7 {
+            let start = row * (count + 1);
+            assert_eq!(after[start].pos, after[start + count].pos);
+            assert_eq!(after[start].normal, after[start + count].normal);
+            assert_eq!(mesh.extra[start].tangent, mesh.extra[start + count].tangent);
+            if row < 2 {
+                assert_eq!(before[start].pos, after[start].pos);
+            }
+        }
+        let front = |row: usize| after[row * (count + 1) + count / 4];
+        assert!(front(4).pos[1] < before[4 * (count + 1) + count / 4].pos[1]);
+        assert!(front(4).pos[1] > front(3).pos[1] && front(4).pos[1] > front(5).pos[1]);
+        assert!(normal(&front(4)).y > 0.85);
+        assert!(normal(&front(6)).z < -0.4);
+    }
 }
