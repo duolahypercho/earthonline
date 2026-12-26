@@ -2006,7 +2006,16 @@ impl LivePosePool {
             }
             let articulated = portrait_speech_rig(lib, req.agent.model);
             let facial = if articulated {
-                slot_state.facial.step_portrait(&facial_in)
+                let resident = req.dist_to_cam < LIPS_FAR_M && walker && req.agent.flags & crate::AGENT_PLAYER == 0
+                    && lib.meta.metahuman_crowd.as_ref().is_some_and(|c| c.speech_rig_for(req.agent.model));
+                if resident {
+                    let strength = if action_cue.is_active() { 0. } else {
+                        1. - smoothstep(LIPS_NEAR_M, LIPS_FAR_M, req.dist_to_cam)
+                    };
+                    slot_state.facial.step_resident(&facial_in, req.citizen_key, strength)
+                } else {
+                    slot_state.facial.step_portrait(&facial_in)
+                }
             } else if lib.generator.is_some() && lib.meta.people_source == "original"
                 && !portrait
                 && !lib.meta.metahuman_crowd.as_ref().is_some_and(|c| c.models.contains(&req.agent.model))

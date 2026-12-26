@@ -130,7 +130,15 @@ impl Rest {
                 ) * mouth
             }
             AK_MOUTH_FUNNEL => {
-                Vec3::new(-0.48 * x, (upper - lower) * (3.4 * center - 1.2), 4.5) * mouth
+                // Roll the upper lip over the incisors as the lower lip
+                // rounds up at the sides. The aperture stays open in the
+                // middle, even when a smile pulls the corners apart.
+                let rim = ramp(12., 27., ax);
+                Vec3::new(
+                    -0.465 * x,
+                    lower * (5.87 * rim - 0.82) + upper * (0.44 - 3.20 * rim),
+                    4.5 + (1.6 + lower) * center,
+                ) * mouth
             }
             AK_MOUTH_STRETCH_L | AK_MOUTH_STRETCH_R => {
                 Vec3::new(0.20 * x, 0.7, -1.25) * (mouth * bilateral(AK_MOUTH_STRETCH_L))
@@ -142,8 +150,8 @@ impl Rest {
                 Vec3::new(0.65 * sign, -5., -0.75) * (corner * bilateral(AK_MOUTH_FROWN_L))
             }
             AK_MOUTH_ROLL_LOWER => Vec3::new(0., 1.5, -4.6) * (lip * lower),
-            AK_MOUTH_ROLL_UPPER => Vec3::new(0., -0.7, -4.) * (lip * upper),
-            AK_MOUTH_SHRUG_LOWER => Vec3::new(0., 2.6, 1.45) * (mouth * lower),
+            AK_MOUTH_ROLL_UPPER => Vec3::new(0., -1.8, -0.7) * (lip * upper),
+            AK_MOUTH_SHRUG_LOWER => Vec3::new(0., 3.8, 1.45) * (mouth * lower),
             AK_MOUTH_SHRUG_UPPER => Vec3::new(0., 2.1, 1.5) * (mouth * upper),
             AK_MOUTH_PRESS_L | AK_MOUTH_PRESS_R => {
                 Vec3::new(0., -0.27 * seam, -1.2) * (lip * bilateral(AK_MOUTH_PRESS_L))

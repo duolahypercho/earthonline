@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Rest dimensions for an opt-in resident recipe. Displace only the soft
-//! envelope outside the eyeballs, lip seal, crown and neck seam. The source
-//! teeth, blend shapes, animations and the featured actor stay unchanged.
+//! Rest dimensions for opt-in resident recipes. The lips share one field
+//! across the seal, with the source jaw travel and teeth held fixed.
 use super::{FaceKey, Hero, Mesh, actions::FaceFrame, envelope};
 use crate::human_dna::splitmix64;
 use glam::Vec3;
@@ -26,6 +25,10 @@ struct Proportions {
     orbit: f32,
     hollow: f32,
     malar: f32,
+    mouth_width: f32,
+    lip_volume: f32,
+    corner_height: f32,
+    bow: f32,
 }
 
 impl Proportions {
@@ -56,6 +59,10 @@ impl Proportions {
             orbit: 2.1 * signed(),
             hollow: 3.0 * signed(),
             malar: 2.4 * signed(),
+            mouth_width: 0.060 * signed(),
+            lip_volume: 0.12 * signed(),
+            corner_height: 1.4 * signed(),
+            bow: 0.65 * signed(),
         }
     }
 
@@ -156,12 +163,93 @@ impl Proportions {
     }
 }
 
+/// A common displacement for both sides of the closed mouth. The jaw
+/// identifies the two lips even where their rest positions coincide.
+#[derive(Clone, Copy, Default)]
+struct Mouth {
+    center: f32,
+    width: f32,
+    volume: f32,
+    height: f32,
+    bow: f32,
+}
+
+impl Mouth {
+    fn measure(mesh: &Mesh, frame: FaceFrame, shape: Proportions) -> Self {
+        use crate::morphs::{AK_JAW_OPEN, unpack_morph_delta};
+        // Locate the central seal between the lowest upper-lip vertex and
+        // the highest lower-lip vertex in the eye-relative millimetre frame.
+        let mut upper = f32::INFINITY;
+        let mut lower = f32::NEG_INFINITY;
+        for (v, e) in mesh.tier.vertices.iter().zip(&mesh.extra) {
+            if e.attrs[3] != 0x11 {
+                continue;
+            }
+            let p = frame.mm(v.pos);
+            if p.x.abs() > 1. || p.z < 18. || !(-90.0..-65.).contains(&p.y) {
+                continue;
+            }
+            let Some(h) = mesh.morphs.headers.get(e.morph_vertex as usize) else {
+                continue;
+            };
+            let start = h.delta_offset as usize;
+            for &d in &mesh.morphs.deltas[start..start + h.delta_count as usize] {
+                if d.shape_and_dx as u16 as usize != AK_JAW_OPEN {
+                    continue;
+                }
+                let jaw = -unpack_morph_delta(d).1.y * (1000. / frame.scale);
+                if jaw < 5. {
+                    upper = upper.min(p.y);
+                } else if jaw > 24. {
+                    lower = lower.max(p.y);
+                }
+            }
+        }
+        if !upper.is_finite() || !lower.is_finite() || (upper - lower).abs() > 2. {
+            return Self::default();
+        }
+        let width = (shape.mouth_width + 0.011 * shape.jaw).clamp(-0.085, 0.085);
+        Self {
+            center: (upper + lower) * 0.5,
+            width,
+            volume: shape.lip_volume,
+            height: shape.corner_height,
+            bow: shape.bow,
+        }
+    }
+
+    fn offset(self, p: Vec3) -> Vec3 {
+        use envelope::ease;
+        let x = p.x.abs();
+        let y = p.y - self.center;
+        if x >= 53. || !(-28.0..22.).contains(&y) || p.z <= 16. {
+            return Vec3::ZERO;
+        }
+        let lateral = ease((53. - x) / 23.);
+        let vertical = ease((22. - y) / 14.) * ease((y + 28.) / 17.);
+        let depth = ease((p.z - 16.) / 12.);
+        let envelope = lateral * vertical * depth;
+        // Keep the central contact patch rigid. Widening starts towards
+        // the corners and fullness changes beyond the seal on both lips.
+        let corner = ease((x - 14.) / 16.);
+        let lip = ease((30. - x) / 15.);
+        let volume = self.volume * lip * ease((y.abs() - 2.5) / 6.);
+        let bow = ease((x - 1.) / 5.) * ease((15. - x) / 8.) * ease((y - 3.) / 6.);
+        Vec3::new(
+            self.width * p.x * corner,
+            self.height * corner + volume * y + self.bow * bow,
+            volume * 6. * ease((p.z - 23.) / 10.),
+        ) * envelope
+    }
+}
+
 pub(super) fn fit(mesh: &mut Mesh, hero: &Hero, key: &FaceKey, seed: u64) {
     let Some(frame) = FaceFrame::new(hero, Vec3::ZERO) else {
         return;
     };
     let shape = Proportions::new(seed, key).fitted(mesh, frame);
-    displace(mesh, frame, |p| shape.offset(p));
+    let mouth = Mouth::measure(mesh, frame, shape);
+    displace(mesh, frame, |p| shape.offset(p), mouth);
 }
 
 /// An optional fitted rest shape. Keep the source face landmarks and all
@@ -170,7 +258,7 @@ pub(super) fn soften(mesh: &mut Mesh, hero: &Hero, head_offset: Vec3, amount: f3
     let Some(frame) = FaceFrame::new(hero, head_offset) else {
         return;
     };
-    displace(mesh, frame, |p| soft_offset(p) * amount);
+    displace(mesh, frame, |p| soft_offset(p) * amount, Mouth::default());
 }
 
 fn soft_offset(p: Vec3) -> Vec3 {
@@ -189,7 +277,7 @@ fn soft_offset(p: Vec3) -> Vec3 {
     shape.offset(p) * (neck * mouth)
 }
 
-fn displace(mesh: &mut Mesh, frame: FaceFrame, offset: impl Fn(Vec3) -> Vec3) {
+fn displace(mesh: &mut Mesh, frame: FaceFrame, offset: impl Fn(Vec3) -> Vec3, mouth: Mouth) {
     let mut lo = Vec3::from(mesh.tier.min);
     let mut hi = Vec3::from(mesh.tier.max);
     for (v, e) in mesh.tier.vertices.iter_mut().zip(&mut mesh.extra) {
@@ -198,24 +286,153 @@ fn displace(mesh: &mut Mesh, frame: FaceFrame, offset: impl Fn(Vec3) -> Vec3) {
             continue;
         }
         let p = frame.mm(v.pos);
-        let delta = offset(p);
+        let lips = mouth.offset(p);
+        let delta = offset(p) + lips;
         if delta == Vec3::ZERO {
             continue;
         }
         v.pos = (Vec3::from(v.pos) + delta * (0.001 * frame.scale)).to_array();
         lo = lo.min(Vec3::from(v.pos));
         hi = hi.max(Vec3::from(v.pos));
+        let field = |q| offset(q) + mouth.offset(q);
         let gradient = [Vec3::X, Vec3::Y, Vec3::Z]
-            .map(|axis| axis + 0.5 * (offset(p + axis) - offset(p - axis)));
+            .map(|axis| axis + 0.5 * (field(p + axis) - field(p - axis)));
+        if lips != Vec3::ZERO
+            && let Some(h) = mesh.morphs.headers.get(e.morph_vertex as usize)
+        {
+            let start = h.delta_offset as usize;
+            let row = &mut mesh.morphs.deltas[start..start + h.delta_count as usize];
+            transport_normals(row, envelope::normal(v), gradient);
+        }
         envelope::transport(v, e, gradient);
     }
     mesh.tier.min = lo.to_array();
     mesh.tier.max = hi.to_array();
 }
 
+// Keep the authored jaw and expression travel in the same frame as the
+// teeth. Only the shading vector changes with the fitted skin. Pair
+// correctives are residuals, so transport them linearly as well.
+fn transport_normals(row: &mut [crate::HeroMorphDelta], normal: Vec3, [dx, dy, dz]: [Vec3; 3]) {
+    use crate::morphs::{pack_morph_delta, unpack_morph_delta};
+    let cofactor = glam::Mat3::from_cols(dy.cross(dz), dz.cross(dx), dx.cross(dy));
+    let scale = (cofactor * normal).length();
+    if scale <= 1e-6 {
+        return;
+    }
+    for d in row {
+        let (key, dp, dn) = unpack_morph_delta(*d);
+        let bent = pack_morph_delta(key, dp, cofactor * dn / scale);
+        d.dnx_dny = bent.dnx_dny;
+        d.dnz_pad = (d.dnz_pad & 0xffff_0000) | bent.dnz_pad;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitted_mouth_moves_both_lips_together_and_preserves_jaw_travel() {
+        use crate::morphs::{AK_JAW_OPEN, finalize_morphs, pack_morph_delta};
+        use crate::{AgentVertex, HeroVertexExtra, people::CookedTier};
+
+        let points = [
+            Vec3::new(0., -77., 30.),
+            Vec3::new(0., -77., 30.),
+            Vec3::new(27., -78., 21.),
+            Vec3::new(27., -78., 21.),
+            Vec3::new(0., -76., 21.),
+        ];
+        let rows = [0.001, 0.03, 0.005, 0.022, 0.03].map(|travel| {
+            vec![pack_morph_delta(
+                AK_JAW_OPEN as u16,
+                Vec3::new(0., -travel, -0.002),
+                Vec3::new(0.1, 0.2, 0.3),
+            )]
+        });
+        let mut morphs = finalize_morphs(rows.to_vec());
+        morphs.deltas[2].dnz_pad |= 0x3c00_0000;
+        let mut mesh = Mesh {
+            tier: CookedTier {
+                vertices: points
+                    .map(|p| AgentVertex {
+                        pos: (p * 0.001).to_array(),
+                        normal: [0, 0, 127, 0],
+                        ..Default::default()
+                    })
+                    .to_vec(),
+                ..Default::default()
+            },
+            extra: morphs
+                .vertex_header
+                .iter()
+                .enumerate()
+                .map(|(i, &morph_vertex)| HeroVertexExtra {
+                    attrs: [0, 0, 0, if i == 4 { 0x58 } else { 0x11 }],
+                    tangent: [127, 0, 0, 127],
+                    morph_vertex,
+                    ..Default::default()
+                })
+                .collect(),
+            morphs,
+        };
+        let rest = mesh.tier.vertices.clone();
+        let deltas = mesh.morphs.deltas.clone();
+        let key = FaceKey {
+            generator: "g".into(),
+            seed: 42,
+            identity: 3,
+        };
+        let frame = FaceFrame::new(&hero(), Vec3::ZERO).unwrap();
+        let shape = Proportions::new(42, &key);
+        let mouth = Mouth::measure(&mesh, frame, shape);
+        assert_eq!(mouth.offset(Vec3::new(11., -76., 29.)), Vec3::ZERO);
+        let lower = mesh.extra[1].morph_vertex;
+        mesh.extra[1].morph_vertex = u32::MAX;
+        let missing = Mouth::measure(&mesh, frame, shape);
+        assert_eq!(missing.offset(points[2]), Vec3::ZERO);
+        mesh.extra[1].morph_vertex = lower;
+        fit(&mut mesh, &hero(), &key, 42);
+        let v = &mesh.tier.vertices;
+        assert_eq!(v[0], rest[0]);
+        assert_eq!(v[0].pos, v[1].pos);
+        assert_eq!(v[2].pos, v[3].pos);
+        assert_ne!(v[2].pos, rest[2].pos);
+        assert_eq!(v[4], rest[4]);
+        for (before, after) in deltas.iter().zip(&mesh.morphs.deltas) {
+            assert_eq!(before.shape_and_dx, after.shape_and_dx);
+            assert_eq!(before.dy_dz, after.dy_dz);
+            assert_eq!(before.dnz_pad >> 16, after.dnz_pad >> 16);
+        }
+        assert_eq!(deltas[4], mesh.morphs.deltas[4]);
+        assert_ne!(deltas[2], mesh.morphs.deltas[2]);
+    }
+
+    #[test]
+    fn fitted_mouth_preserves_orientation_at_recipe_limits() {
+        for sign in [-1., 1.] {
+            for volume in [-0.12, 0.12] {
+                let mouth = Mouth {
+                    center: -77.,
+                    width: sign * 0.085,
+                    height: -sign * 1.4,
+                    volume,
+                    bow: sign * 0.65,
+                };
+                for x in (0..=54).step_by(2) {
+                    for y in -29..=23 {
+                        for z in [5., 10., 15., 20., 25., 30., 40.] {
+                            let p = Vec3::new(x as f32, mouth.center + y as f32, z);
+                            let [a, b, c] = [Vec3::X, Vec3::Y, Vec3::Z]
+                                .map(|d| d + 0.5 * (mouth.offset(p + d) - mouth.offset(p - d)));
+                            assert!(a.cross(b).dot(c) > 0.5);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn fitted_soft_shape_preserves_contacts_and_changes_the_cheek_and_jaw() {
@@ -340,7 +557,7 @@ mod tests {
             brow_depth: 1.,
             ..Default::default()
         };
-        displace(&mut mesh, frame, |p| shape.offset(p));
+        displace(&mut mesh, frame, |p| shape.offset(p), Mouth::default());
         let vertices = &mesh.tier.vertices;
         assert_ne!(vertices[0].pos, vertex.pos);
         assert_eq!(vertices[0], vertices[1]);

@@ -74,6 +74,13 @@ pub fn articulate_portrait(w: &mut [f32]) {
         w[AK_MOUTH_FUNNEL] += shift;
         w[AK_MOUTH_PUCKER] -= shift;
     }
+    // Cover both incisal edges on rounded vowels. A following lip seal
+    // releases the corrective without overriding a stronger authored pose.
+    // The lower rim covers more enamel as the jaw opens for O.
+    let cover = vowels * (1. - seal);
+    let spread_o = w[VI_O].clamp(0., 1.) * (1. - seal);
+    w[AK_MOUTH_ROLL_UPPER] = w[AK_MOUTH_ROLL_UPPER].max(0.44 * cover + 0.17 * spread_o);
+    w[AK_MOUTH_SHRUG_LOWER] = w[AK_MOUTH_SHRUG_LOWER].max(0.48 * cover + 0.38 * spread_o);
     for i in 0..2 {
         w[AK_MOUTH_STRETCH_L + i] = w[AK_MOUTH_STRETCH_L + i].max(spread);
         w[AK_MOUTH_PRESS_L + i] = w[AK_MOUTH_PRESS_L + i].max(seal);
@@ -120,6 +127,75 @@ pub fn couple_portrait_expression(w: &mut [f32], sparse_lids: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resident_rest_is_repeatable_and_yields_to_expression() {
+        let mut input = FacialInput {
+            citizen_id: 202,
+            time: 0.05,
+            dt: 0.016,
+            look_target_local: Some(Vec3::Z),
+            ..Default::default()
+        };
+        let rest = |input: &FacialInput, key, strength| {
+            let mut w = FacialController::default().step_resident(input, key, strength).weights;
+            articulate_portrait(&mut w);
+            couple_portrait_expression(&mut w, true);
+            w
+        };
+        let a = rest(&input, 15, 1.);
+        let b = rest(&input, 16, 1.);
+        assert_eq!(a, rest(&input, 15, 1.));
+        assert_ne!(a[AK_MOUTH_SMILE_L], b[AK_MOUTH_SMILE_L]);
+        assert_ne!(a[AK_BROW_INNER_UP], b[AK_BROW_INNER_UP]);
+        assert_eq!(a[AK_JAW_OPEN], 0.);
+        assert!(a[AK_EYE_BLINK_L] > 0. && a[AK_EYE_BLINK_L] < 0.3);
+        let neutral = FacialController::default().step_portrait(&input).weights;
+        assert_eq!(neutral, FacialController::default().step_resident(&input, 15, 0.).weights);
+        for key in [AK_MOUTH_SMILE_L, AK_MOUTH_SMILE_R, AK_BROW_INNER_UP, AK_EYE_BLINK_L] {
+            let mid = rest(&input, 15, 0.5)[key];
+            assert!(mid >= neutral[key] && mid <= a[key]);
+        }
+        assert!(a[AK_EYE_BLINK_L] > neutral[AK_EYE_BLINK_L]);
+        assert_eq!(a[AK_EYE_WIDE_L], neutral[AK_EYE_WIDE_L]);
+        input.smile = 0.55;
+        assert_eq!(rest(&input, 15, 1.), rest(&input, 15, 0.));
+        input.smile = 0.;
+        input.speaking = 0.65;
+        assert_eq!(rest(&input, 15, 1.), rest(&input, 15, 0.));
+        input.speaking = 0.;
+        input.stare_lock = true;
+        assert_eq!(rest(&input, 15, 1.), rest(&input, 15, 0.));
+    }
+
+    #[test]
+    fn resident_lip_contact_releases_only_the_resting_lift() {
+        let mut controller = FacialController::default();
+        let mut input = FacialInput { time: 0.05, dt: 1. / 60., ..Default::default() };
+        let idle = controller.step_resident(&input, 7, 1.);
+        assert!(idle.weights[AK_MOUTH_SMILE_L] > 0.02);
+        let mut speech = SpeechVisemeInput::default();
+        speech.is_speaking = true;
+        speech.vocal_energy = 0.8;
+        speech.visemes[VI_PP] = 1.;
+        input.speech_viseme = Some(speech);
+        let mut previous = idle.weights[AK_MOUTH_SMILE_L];
+        for _ in 0..30 {
+            input.time += f64::from(input.dt);
+            let mut w = controller.step_resident(&input, 7, 1.).weights;
+            articulate_portrait(&mut w);
+            let lift = w[AK_MOUTH_SMILE_L];
+            assert!(lift <= previous && lift >= 0.);
+            if w[VI_PP] >= 0.999 {
+                assert_eq!(lift, 0.);
+                assert!(w[AK_JAW_OPEN] <= 0.001);
+            }
+            previous = lift;
+        }
+        input.smile = 0.5;
+        let w = controller.step_resident(&input, 7, 1.).weights;
+        assert!(w[AK_MOUTH_SMILE_L] > 0.);
+    }
 
     #[test]
     fn portrait_rest_uses_the_fitted_lids_and_downward_gaze_still_closes_them() {
@@ -299,6 +375,32 @@ mod tests {
         assert!(o.0 > 0.8 && u.1 > 0.7);
         assert!(o.0 > mixed.0 && mixed.0 > u.0);
         assert!(o.1 < mixed.1 && mixed.1 < u.1);
+    }
+
+    #[test]
+    fn portrait_incisor_cover_releases_as_the_lips_seal() {
+        for vowel in [VI_O, VI_U] {
+            let pose = |contact, authored| {
+                let mut w = [0.; HERO_MORPH_WEIGHTS];
+                w[vowel] = 0.8;
+                w[VI_PP] = contact;
+                w[AK_MOUTH_ROLL_UPPER] = authored;
+                w[AK_MOUTH_SHRUG_LOWER] = authored;
+                articulate_portrait(&mut w);
+                w
+            };
+            let open = pose(0., 0.);
+            let overlap = pose(0.5, 0.);
+            let sealed = pose(1., 0.);
+            let authored = pose(0., 0.9);
+            for i in [AK_MOUTH_ROLL_UPPER, AK_MOUTH_SHRUG_LOWER] {
+                assert!(open[i] > overlap[i] && overlap[i] > sealed[i]);
+                assert_eq!(sealed[i], 0.);
+                assert_eq!(authored[i], 0.9);
+            }
+            assert!(open[AK_JAW_OPEN] > 0.);
+            assert_eq!(sealed[AK_JAW_OPEN], 0.);
+        }
     }
 
     #[test]
