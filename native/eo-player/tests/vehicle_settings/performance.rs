@@ -19,12 +19,16 @@ pub const NEW_CARS: [(&str, TrafficModel); 8] = [
 
 /// On a street: `Flat` alone is bare ground to the tyres.
 fn settled(model: TrafficModel) -> (CollisionWorld, Player) {
+    settled_spec(model.reference())
+}
+
+fn settled_spec(spec: VehicleSpec) -> (CollisionWorld, Player) {
     let mut world = CollisionWorld::new(Arc::new(Paved), Arc::new(BuildingSet::empty()), 1);
     let start = DVec3::new(8.0, 0.0, 0.0);
     world.load_blocking(start, 600.0);
     let mut player = Player::new(start, 0.0);
     player.step_blend = true;
-    let car = Vehicle::spawn(&mut world, model.reference(), start, 0.0);
+    let car = Vehicle::spawn(&mut world, spec, start, 0.0);
     player.vehicles.push(car);
     player.enter_vehicle(0);
     for _ in 0..90 {
@@ -80,13 +84,17 @@ fn braking_ft(model: TrafficModel, fps: f64) -> f64 {
 
 /// Curb to curb: the circle the outer front tyre draws at walking pace on full lock, feet.
 fn turning_ft(model: TrafficModel, fps: f64) -> f64 {
-    let (mut world, mut p) = settled(model);
+    turning_of(model.reference(), fps)
+}
+
+fn turning_of(spec: VehicleSpec, fps: f64) -> f64 {
+    let (mut world, mut p) = settled_spec(spec);
     let car = p.vehicles[0].spec;
     let (mut lo, mut hi) = (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN));
     let mut turned = 0.0;
     let mut last = p.vehicles[0].yaw(&world);
     let mut t = 0.0;
-    while turned < std::f64::consts::TAU * 1.6 && t < 120.0 {
+    while turned < std::f64::consts::TAU * 1.6 && t < 240.0 {
         let throttle = if speed(&world, &p) < 2.0 { 0.35 } else { 0.0 };
         let steps = p.advance(&mut world, &StepInput { throttle, steer: 1.0, analog_steer: true, ..Default::default() }, 1.0 / fps);
         t += steps as f64 * FIXED_STEP_S;
@@ -209,6 +217,25 @@ fn performance_cars_answer_differently() {
         }
         while settings::undo().unwrap().is_some() {}
     }
+}
+
+/// A 40 ft bus on its drawn wheels (7.2 m between the axles, 2.2 m track) turns the published
+/// circle with `drive_feel`; on the van's rack, without it, it turns a far wider one.
+#[test]
+fn performance_a_long_bus_turns_its_published_circle() {
+    use eo_player::traffic::TrafficChassis;
+    let _lock = settings_lock();
+    let wheels = [[1.1, 4.0], [-1.1, 4.0], [1.0, -3.2], [-1.0, -3.2]];
+    let mesh = TrafficChassis::Mesh { min: glam::Vec3::new(-1.3, 0.3, -6.1), max: glam::Vec3::new(1.3, 3.2, 6.1), wheels, wheel_radius: 0.48, cabin: None };
+    let circle = |feel: bool| {
+        settings::set_own_drive(true);
+        settings::set_drive_feel(feel);
+        let spec = TrafficModel::CityBus.on_body(TrafficModel::CityBus.reference(), mesh);
+        turning_of(spec, 30.0)
+    };
+    let (kept, own) = (circle(false), circle(true));
+    println!("city bus circle: {kept:.1} ft on the van's rack, {own:.1} ft with drive_feel (published 78)");
+    assert!((own / 78.0 - 1.0).abs() < 0.06 && kept > own + 5.0, "{kept:.1} {own:.1}");
 }
 
 #[test]

@@ -4,15 +4,16 @@ use super::*;
 use eo_player::traffic::{TrafficBodies, TrafficChassis, TrafficPose};
 use eo_player::traffic_contact::{ContactTraffic, TrafficTarget};
 
-struct Play;
+pub(super) struct Play;
 
 impl Play {
-    fn on() -> Self {
+    pub(super) fn on() -> Self {
         eo_player::damage::set_car_damage(true);
         settings::set_crash_crumple(true);
         settings::set_crash_drive(true);
         settings::set_own_drive(true);
         settings::set_tyre_slip(true);
+        settings::set_drive_feel(true);
         Self
     }
 }

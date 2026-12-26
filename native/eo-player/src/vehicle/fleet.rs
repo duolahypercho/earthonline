@@ -146,12 +146,7 @@ impl VehicleSpec {
             s.track_rear,
         ] = body.wheels_m;
         s.wheelbase = s.front_axle_z - s.rear_axle_z;
-        // Curb-to-curb diameter follows the outer front tire. Remove its
-        // section width and use the Ackermann radius at the rear axle centre.
-        let outer_radius = (r.turning_circle_ft * 0.3048 - r.front_tyre_width_m) / 2.0;
-        // An edit may ask for a circle the wheelbase cannot turn in: 60 degrees is the most.
-        let rear_radius = (outer_radius.powi(2) - s.wheelbase.powi(2)).max(0.0).sqrt() - s.track_front / 2.0;
-        s.max_steer_rad = s.wheelbase.atan2(rear_radius).min(60_f64.to_radians());
+        s.max_steer_rad = full_lock(r, s.wheelbase, s.track_front);
         s.sill_y = body.clearance_m;
         let curb_mass = r.curb_lb * 0.453_592_37;
         let cargo_mass = f64::from(config.cargo_kg);
@@ -227,6 +222,11 @@ impl VehicleSpec {
         self.front_axle_z = fitted.front_axle_z;
         self.rear_axle_z = fitted.rear_axle_z;
         self.mass_follows_body = fitted.mass_follows_body;
+        // (`drive_feel`) full lock turns the published circle on the drawn wheels too, not only
+        // on the reference body's: a long bus would otherwise turn on a van's rack.
+        if let Some(set) = self.settings.filter(|s| s.drive_feel) {
+            self.max_steer_rad = full_lock(&set, self.wheelbase, self.track_front);
+        }
         if self.mass_follows_body {
             // The longitudinal centre belongs between the drawn axles, even when
             // their midpoint differs from the drivetrain reference's midpoint.
@@ -238,6 +238,15 @@ impl VehicleSpec {
             self.roll_inertia = mass * (width * width + height * height) / 12.0 * roll;
         }
     }
+}
+
+/// The road wheels' angle that turns the car's curb-to-curb circle. The circle follows the outer
+/// front tyre: remove its section width and use the Ackermann radius at the rear axle centre.
+/// An edit may ask for a circle the wheelbase cannot turn in: 60 degrees is the most.
+fn full_lock(set: &Settings, wheelbase: f64, track_front: f64) -> f64 {
+    let outer_radius = (set.turning_circle_ft * 0.3048 - set.front_tyre_width_m) / 2.0;
+    let rear_radius = (outer_radius.powi(2) - wheelbase.powi(2)).max(0.0).sqrt() - track_front / 2.0;
+    wheelbase.atan2(rear_radius).min(60_f64.to_radians())
 }
 
 /// The engine, the gearbox and the final drive.

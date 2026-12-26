@@ -568,6 +568,7 @@
       "note": "40 ft XD40",
       "params": {
         "own_brake_mps2": {"value": 5.4, "bounds": [3, 20], "unit": "m/s2", "source": "estimate: inside the 280 ft FMVSS 121 ceiling, https://www.nhtsa.gov/document/121stoppingdistancefrpdf; the game aims at 200 ft from 60 mph"},
+        "own_turning_circle_ft": {"value": 78, "bounds": [10, 120], "unit": "ft", "source": "New Flyer Xcelsior 40 ft, turning radius 39 ft at the tyre and 44 ft at the body, https://nfiportal.nfigroup.com/site-content/uploads/2017/10/Xcelsior-CHARGE.pdf", "note": "curb to curb: sets full lock"},
         "own_spring": {"value": 18, "bounds": [5, 80], "source": "estimate: the car's character, chosen for this game, not measured"},
         "own_steer_s": {"value": [0.35, 0.3, 0.14], "bounds": [0.01, 2], "unit": "s", "source": "estimate: the car's character, chosen for this game, not measured"},
         "own_steer_accel_mps2": {"value": [3.0, 3.5], "bounds": [2, 15], "unit": "m/s2", "source": "estimate: the car's character, chosen for this game, not measured"},
