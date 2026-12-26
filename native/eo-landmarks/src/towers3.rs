@@ -443,6 +443,15 @@ pub fn salesforce_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
     o
 }
 
+/// `--open-crown` (off by default): the Salesforce crown by day reads as a
+/// perforated screen, darker than the shaft with a joint each storey, not a
+/// pale solid band. Reference: a Wikimedia Commons aerial of downtown from the
+/// north (CITY's photos/SOURCES.md); the tones INFERRED from it.
+pub fn open_crown() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().rev().find(|a| *a == "--open-crown" || *a == "--no-open-crown").is_some_and(|a| a == "--open-crown")
+}
+
 /// Coit Tower's flute: a rib at the shaft's radius over `COIT_RIB_SHARE` of
 /// the pitch, two cheeks, a hollow `COIT_FLUTE_DEPTH_M` deep (INFERRED).
 pub const COIT_FLUTE_DEPTH_M: f64 = 0.45;
@@ -1187,7 +1196,8 @@ pub fn salesforce4_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
         if y0 >= screen_top {
             break;
         }
-        screen.loft(&scale_ring(&at(y0), c[0], c[1], 0.997), base + y0, &scale_ring(&at(y1), c[0], c[1], 0.997), base + y1, fin_c, false);
+        let tone = if open_crown() { fin_c.map(|v| v * 0.5) } else { fin_c };
+        screen.loft(&scale_ring(&at(y0), c[0], c[1], 0.997), base + y0, &scale_ring(&at(y1), c[0], c[1], 0.997), base + y1, tone, false);
     }
     // the structure inside, seen over the panels' top: a dark floor at their top, the lip and the well as towers2.
     crate::skyline::cap(&mut screen, &scale_ring(&at(screen_top), c[0], c[1], 0.99), base + screen_top, well_c);
@@ -1267,11 +1277,16 @@ pub fn salesforce4_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
         let (t0, t1) = (i as f64 / fb as f64, (i + 1) as f64 / fb as f64);
         let (y0, y1) = (top_floor + crown_h * (t0 * std::f64::consts::FRAC_PI_2).sin(), top_floor + crown_h * (t1 * std::f64::consts::FRAC_PI_2).sin());
         let lift = 1.0 + 0.16 * (0.5 * (t0 + t1));
-        let band_c = fin_c.map(|v| (v * lift).min(0.96));
+        let mut band_c = fin_c.map(|v| (v * lift).min(0.96));
+        if open_crown() {
+            // half open area: darker than the shaft by day, more so where the lattice thins
+            band_c = fin_c.map(|v| v * (0.52 - 0.14 * t0));
+        }
         far4.loft(&at(y0), base + y0, &at(y1), base + y1, band_c, false);
     }
     // Sculpted silvery-white horizontal crown shoulder rings & open top rim lip (keeps <= 600 far tris!).
-    for f_ring in [0.55, 0.85] {
+    let joints: &[f64] = if open_crown() { &[0.11, 0.22, 0.33, 0.44, 0.55, 0.66, 0.77, 0.88] } else { &[0.55, 0.85] };
+    for &f_ring in joints {
         let yr = top_floor + crown_h * f_ring;
         let r_out = offset_ring(&at(yr), c, 0.72);
         let ring_c = fin_c.map(|v| (v * 1.15).min(0.96));
@@ -1287,6 +1302,9 @@ pub fn salesforce4_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
     o.materials.push(("screen".into(), with_origin(facade_material("salesforce-screen", 0.4, 0.0, None), base + top_floor)));
     o.version = o.version.replace("+towers3", "+towers4");
     o.stats["crownFins"] = serde_json::json!(nf);
+    if open_crown() {
+        o.version.push_str("+open-crown");
+    }
     o
 }
 
