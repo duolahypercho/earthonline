@@ -270,96 +270,171 @@ pub(super) fn soften(mesh: &mut Mesh, hero: &Hero, head_offset: Vec3, amount: f3
     displace(mesh, frame, |p| soft_offset(p) * amount, Mouth::default());
 }
 
-/// Work in millimetres relative to the eye centres. Modify only the skin
-/// and attached brows. The eye globes, lashes and mouth contacts keep their
-/// original landmarks. Run once before generating the expression rig.
+/// Measure the fitted skin after the identity recipe. The dimensions are
+/// relative to the eye centres in the same 68 mm interocular frame as the rig.
+#[derive(Clone, Copy)]
+struct Profile {
+    frame: f32,
+    fat: f32,
+    muscle: f32,
+    jaw: f32,
+    chin: f32,
+    tip: f32,
+}
+
+impl Profile {
+    fn measure(mesh: &Mesh, eyes: FaceFrame, build: crate::humans::Build) -> Self {
+        let mut jaw = 0_f32;
+        let mut chin = 0_f32;
+        let mut tip = 0_f32;
+        for (v, e) in mesh.tier.vertices.iter().zip(&mesh.extra) {
+            if e.attrs[3] != 0x11 {
+                continue;
+            }
+            let p = eyes.mm(v.pos);
+            let x = p.x.abs();
+            let h = -p.y;
+            if (94.0..100.).contains(&h) && p.z > -48. {
+                jaw = jaw.max(x);
+            }
+            if x < 12. && p.z > 5. {
+                chin = chin.max(h);
+            }
+            if x < 10. && (20.0..54.).contains(&h) {
+                tip = tip.max(p.z);
+            }
+        }
+        // The eight source heads span 58 to 66 mm in jaw half-width, 126 to 132 mm
+        // from the eyes to the chin and 46 to 60 mm at the nose. Preserve
+        // variation within each frame, including the broadest faces.
+        let frame = build.frame;
+        let change = |sample: f32, mid: f32, span: f32| {
+            if sample > 0. {
+                (sample - mid).clamp(-span, span)
+            } else {
+                0.
+            }
+        };
+        Self {
+            frame,
+            fat: build.fat - 0.3,
+            muscle: build.muscle - 0.32,
+            jaw: frame * 6.3 + frame.abs() * 0.38 * change(jaw, 60., 9.),
+            chin: frame * 5.2 + frame.abs() * 0.36 * change(chin, 128., 8.),
+            tip: frame * (1.8 + 0.14 * change(tip, 51., 10.)),
+        }
+    }
+
+    fn offset(self, p: Vec3) -> Vec3 {
+        use envelope::ease;
+        let x = p.x.abs();
+        let side = p.x.signum();
+        let h = -p.y;
+        let z = p.z;
+        if !(-48.0..148.).contains(&h) || z < -71. || x > 85. {
+            return Vec3::ZERO;
+        }
+        let bell = |v: f32, left: f32, middle: f32, right: f32| {
+            ease((v - left) / (middle - left)) * ease((right - v) / (right - middle))
+        };
+        let lid = ease((x - 11.) / 7.) * ease((59. - x) / 9.) * ease((14. - h.abs()) / 5.);
+        let front = ease((z + 9.) / 18.);
+        let arch = bell(x, 10., 39., 66.);
+        let ridge = bell(h, -46., -22., -8.) * front;
+        let brow = Vec3::new(
+            side * 0.8 * ridge * arch,
+            (1.8 + 2.7 * arch) * ridge * ease((x - 3.) / 16.),
+            -3.4 * ridge * ease((66. - x) / 27.),
+        );
+
+        // Move the gonial angle and lower cheek together. Let the jaw
+        // taper into the chin across the entire mandibular curve.
+        let jaw = ease((h - 34.) / 46.)
+            * ease((145. - h) / 38.)
+            * ease((x - 29.) / 29.)
+            * ease((z + 71.) / 42.);
+        let angle = bell(h, 51., 96., 136.) * bell(x, 31., 55., 80.) * ease((z + 47.) / 38.);
+        let chin = ease((h - 89.) / 30.)
+            * ease((148. - h) / 18.)
+            * ease((z + 20.) / 30.)
+            * ease((55. - x) / 26.);
+        let taper = bell(h, 85., 114., 145.) * bell(x, 0., 29., 59.) * ease((z + 18.) / 27.);
+        let lower = Vec3::new(
+            -side * (self.jaw * jaw + self.frame * 3.1 * taper),
+            self.chin * chin + self.frame * 2.1 * angle,
+            -self.frame * 2.3 * chin,
+        );
+
+        let cheek = bell(h, 11., 38., 86.) * bell(x, 21., 47., 74.) * ease((z + 16.) / 31.);
+        let pad = bell(h, 9., 26., 52.) * bell(x, 10., 32., 57.) * ease((z - 1.) / 14.);
+        let mass = bell(h, 18., 63., 113.) * ease((x - 28.) / 25.) * ease((z + 39.) / 30.);
+        let tissue = Vec3::new(
+            side * (1.7 * cheek + 1.2 * pad),
+            2.1 * cheek + 0.7 * pad,
+            2.7 * cheek + 1.65 * pad,
+        );
+        let flesh = Vec3::new(
+            side * (3.8 * mass + 2.5 * jaw),
+            0.3 * cheek,
+            3.4 * mass + 2.4 * cheek + pad,
+        );
+        let muscle = Vec3::new(side * (1.4 * jaw + 2.3 * angle), -angle, -cheek);
+
+        let tip = bell(h, 11., 42., 62.) * ease((26. - x) / 17.) * ease((z - 16.) / 19.);
+        let wing = bell(h, 19., 43., 63.) * bell(x, 2., 17., 30.) * ease((z - 15.) / 11.);
+        let bridge = bell(h, -5., 25., 48.) * bell(x, 0., 9., 18.) * ease((z - 13.) / 10.);
+        let nasal = Vec3::new(
+            -side * (1.6 * wing + 0.9 * bridge) * self.frame,
+            2.05 * tip * self.frame,
+            -0.95 * bridge * self.frame - self.tip * tip,
+        );
+
+        let seam = p.y + 76.5 + 3. * ease((x - 8.) / 22.);
+        let seal = ease((seam.abs() - 4.5) / 12.).max(ease((x - 29.) / 20.));
+        let delta =
+            lower + nasal + (brow + tissue) * self.frame + flesh * self.fat + muscle * self.muscle;
+        delta * seal * (1. - lid) * ease((85. - x) / 9.) * ease((148. - h) / 13.)
+    }
+}
+
 pub(super) fn fit_profile(mesh: &mut Mesh, hero: &Hero, offset: Vec3, build: crate::humans::Build) {
     let Some(frame) = FaceFrame::new(hero, offset) else {
         return;
     };
-    displace(
+    let profile = Profile::measure(mesh, frame, build);
+    let lips = Mouth::measure(
         mesh,
         frame,
-        |p| model_profile(p, build.frame, build.fat - 0.3, build.muscle - 0.32),
-        Mouth::default(),
+        Proportions {
+            lip_volume: 0.14 * build.frame,
+            bow: 0.60 * build.frame,
+            ..Default::default()
+        },
     );
+    displace(mesh, frame, |p| profile.offset(p), lips);
 }
 
-fn model_profile(p: Vec3, frame: f32, fat: f32, muscle: f32) -> Vec3 {
-    let x = p.x.abs();
-    let side = p.x.signum();
-    let y = -p.y;
-    let z = p.z;
-    if !(-45.0..144.0).contains(&y) || z < -56. || x > 85. {
-        return Vec3::ZERO;
-    }
-    use envelope::ease as smooth;
-    let bell = |v: f32, left: f32, middle: f32, right: f32| {
-        smooth((v - left) / (middle - left)) * smooth((right - v) / (right - middle))
-    };
-    let arch = bell(x, 11., 39., 63.);
-    let eye_band = smooth((x - 11.) / 7.) * smooth((58. - x) / 8.) * smooth((12. - y.abs()) / 3.);
-    let front = smooth((z + 9.) / 18.);
-    let ridge = bell(y, -42., -21., -7.) * front;
-    let lift = (1.6 + 2.45 * arch) * ridge * smooth((x - 1.) / 19.);
-    let brow = Vec3::new(
-        side * 0.70 * ridge * arch,
-        lift,
-        -2.25 * ridge * bell(x, -7., 24., 68.),
-    );
-    let jaw = bell(y, 38., 85., 136.) * smooth((x - 27.) / 24.) * smooth((z + 56.) / 36.);
-    let corner = bell(y, 65., 100., 132.) * bell(x, 22., 53., 79.) * smooth((z + 49.) / 40.);
-    let chin = bell(y, 91., 122., 145.) * smooth((z + 12.) / 31.) * smooth((53. - x) / 24.);
-    let lower = bell(y, 83., 111., 143.) * bell(x, 0., 29., 62.) * smooth((z + 23.) / 28.);
-    let cheek = bell(y, 10., 41., 86.) * bell(x, 24., 50., 74.) * smooth((z + 16.) / 31.);
-    let pad = bell(y, 8., 24., 48.) * bell(x, 10., 31., 58.) * smooth((z - 1.) / 14.);
-    let temple = bell(y, -27., 8., 52.) * bell(x, 47., 64., 83.) * smooth((z + 34.) / 27.);
-    let mass = bell(y, 18., 63., 109.) * smooth((x - 22.) / 18.) * smooth((z + 39.) / 30.);
-    let tip = bell(y, 11., 39., 58.) * smooth((24. - x) / 16.) * smooth((z - 14.) / 18.);
-    let alar = bell(y, 19., 44., 59.) * bell(x, 2., 17., 29.) * smooth((z - 15.) / 11.);
-    let bridge = bell(y, -10., 22., 47.) * bell(x, 0., 9., 18.) * smooth((z - 13.) / 10.);
-    let nasal = Vec3::new(
-        -side * (1.55 * alar + 0.65 * bridge),
-        1.28 * tip,
-        -1.42 * tip,
-    );
-    let mouth = p.y + 76.5 + 3. * smooth((x - 8.) / 22.);
-    let shape = bell(mouth, -22., 0., 20.) * smooth((45. - x) / 25.) * smooth((z - 16.) / 9.);
-    let roll = shape * smooth((mouth.abs() - 3.55) / 3.9);
-    let cupid = bell(x, 0., 6., 15.) * bell(mouth, 1.3, 8., 17.);
-    let lip = Vec3::new(
-        -p.x * 0.056 * shape,
-        0.27 * mouth * roll + 0.7 * cupid * roll,
-        1.68 * roll,
-    );
-    let bone = Vec3::new(
-        -side * (4.75 * jaw + 2. * corner + 2.65 * lower) + 0.8 * temple * side,
-        3.50 * chin + 1.3 * corner + 1.30 * cheek,
-        -1.6 * chin + 1.83 * cheek + 1.82 * pad,
-    );
-    let flesh = Vec3::new(
-        side * (4.2 * mass + 3.15 * jaw),
-        0.3 * cheek,
-        3.4 * mass + 2.4 * cheek + pad,
-    );
-    let muscle_relief = Vec3::new(side * (1.44 * jaw + 2.6 * corner), -corner, -1. * cheek);
-    let skeleton = (bone + brow + nasal) * frame + fat * flesh + muscle * muscle_relief;
-    let seal = smooth((mouth.abs() - 3.55) / 10.).max(smooth((x - 27.) / 10.));
-    let delta = skeleton * seal + lip * frame;
-    delta.clamp_length_max(7.9)
-        * (1. - eye_band)
-        * smooth((85. - x) / 9.)
-        * smooth((144. - y) / 13.)
-}
 #[cfg(test)]
 mod profile_tests {
     use super::*;
+
+    fn sample(frame: f32, fat: f32, muscle: f32) -> Profile {
+        Profile {
+            frame,
+            fat,
+            muscle,
+            jaw: 6.3 * frame,
+            chin: 5.2 * frame,
+            tip: 1.8 * frame,
+        }
+    }
+
     #[test]
     fn adult_profile_keeps_lids_anchored_and_lips_together() {
         for k in [-1., 0., 1.] {
             for fat in [-0.3, 0.7] {
                 for muscle in [-0.32, 0.68] {
-                    let at = |x, y, z| model_profile(Vec3::new(x, y, z), k, fat, muscle);
+                    let at = |x, y, z| sample(k, fat, muscle).offset(Vec3::new(x, y, z));
                     for x in 19..=49 {
                         for y in -9..=7 {
                             assert_eq!(at(x as f32, y as f32, 15.), Vec3::ZERO);
@@ -377,7 +452,7 @@ mod profile_tests {
                 }
             }
         }
-        let at = |k, f, m| model_profile(Vec3::new(52., -83., 3.), k, f, m);
+        let at = |k, f, m| sample(k, f, m).offset(Vec3::new(52., -83., 3.));
         assert!((at(-1., 0., 0.) - at(1., 0., 0.)).x > 7.);
         assert!(at(0., 0.7, 0.).x > at(0., 0., 0.68).x);
     }

@@ -294,8 +294,18 @@ impl Tailor {
             * ease((0.22 - s) / 0.09)
             * ease((u - self.upper.origin.x + 0.015) / 0.09)
             * ease((rise + 0.013) / 0.045);
+        // Give the upper sleeve some clearance at the armpit. Start the
+        // taper on the outer wall and carry it most of the way to the elbow.
+        let upper_arm = ease((s - 0.035) / 0.095) * ease((0.225 - s) / 0.09);
+        let outside = ease((u - 0.246) / 0.078);
         let taper = sleeve * (self.taper + fold + gather);
         let offset = upper.lerp(lower, elbow) * (taper + (0.30 - taper) * crown);
+        let wall = ease((upper.y + 0.007) / 0.040);
+        let tuck = upper * (0.19 * upper_arm * outside * wall * ease((z + 0.075) / 0.043));
+        let sidewall = ease((u - 0.225) / 0.061) * ease((0.39 - u) / 0.125);
+        let settle = sidewall * ease((rise + 0.043) / 0.069) * ease((0.054 - z.abs()) / 0.032);
+        let shoulder_drop = Vec3::new(0.005 * side, 0.008, 0.) * settle
+            + Vec3::new(side * tuck.x, tuck.y, tuck.z);
         let shoulder = ease((rise + 0.07) / 0.11)
             * ease((u - 0.086) / 0.095)
             * ease((0.292 - u) / 0.06);
@@ -328,10 +338,21 @@ impl Tailor {
             + 0.004 * crease(height - 0.304 - 0.42 * x, 0.055);
         let fall = 0.0025 * (39. * x + 7. * height + 0.6 * (19. * height).sin()).sin();
         let radial = Vec3::new(x, 0., z).normalize_or_zero();
+        // Let the front of the knit hang loosely from the breastbone.
+        // Short tension folds run toward the armholes. Keep the high,
+        // inner edge of the panel clear of the separate neckband.
+        let front = ease((z - 0.089) / 0.046);
+        let span = ease((0.130 - u) / 0.058);
+        let anchor = ease((rise + 0.25) / 0.10) * ease((-rise - 0.082) / 0.055);
+        let sweep = rise + 0.125 + 0.33 * x - 0.62 * x * x;
+        let hang = 0.003 * crease(sweep, 0.035)
+            + 0.002 * crease(sweep + 0.076 - 0.44 * x, 0.039);
+        let slack = 0.009 * ease((-rise - 0.100) / 0.055);
+        let drape = Vec3::Z * (front * span * anchor * (slack + hang));
         let q = p - Vec3::new(side * offset.x, offset.y + 0.020 * shoulder, offset.z)
             + radial * (panel * (folds + fall))
             - (collar * 0.085 + Vec3::Y * 0.009) * roll
-            - Vec3::Y * sag;
+            - Vec3::Y * sag + drape - shoulder_drop;
 
         // Settle the top of the sleeve into the shoulder after tapering.
         // Leave the underarm free to fold when the arm comes down.
