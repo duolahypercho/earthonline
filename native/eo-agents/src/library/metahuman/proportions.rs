@@ -22,6 +22,9 @@ struct Proportions {
     angle: f32,
     brow_depth: f32,
     brow_lift: f32,
+    brow_arch: f32,
+    brow_tail: f32,
+    brow_width: f32,
     orbit: f32,
     hollow: f32,
     malar: f32,
@@ -63,6 +66,9 @@ impl Proportions {
             lip_volume: 0.12 * signed(),
             corner_height: 1.4 * signed(),
             bow: 0.65 * signed(),
+            brow_arch: 2.65 * signed(),
+            brow_tail: 1.5 * signed(),
+            brow_width: 0.72 + 0.20 * signed(),
         }
     }
 
@@ -116,11 +122,13 @@ impl Proportions {
             // clear for the scalp fit, and the lid and lash roots untouched.
             let ridge = ease((-h - 10.) / 8.)
                 * ease((46. + h) / 20.)
-                * ease((x - 22.) / 10.)
-                * ease((65. - x) / 13.)
-                * ease((p.z + 6.) / 12.);
-            let arch = ease((x - 16.) / 21.);
-            return Vec3::new(0., self.brow_lift * (arch - 0.25), self.brow_depth) * ridge;
+                * ease((x - 7.) / 11.)
+                * ease((70. - x) / 14.)
+                * ease((p.z + 8.) / 12.);
+            let arch = ease((x - 18.) / 22.) * ease((56. - x) / 16.);
+            let tail = ease((x - 38.) / 14.);
+            let lift = self.brow_lift * 0.48 + self.brow_arch * arch + self.brow_tail * tail;
+            return (Vec3::new(0., lift, self.brow_depth * 0.75) * ridge).clamp_length_max(3.7);
         }
         if !(10.0..148.).contains(&h) || p.z <= -63. {
             return Vec3::ZERO;
@@ -243,13 +251,14 @@ impl Mouth {
     }
 }
 
-pub(super) fn fit(mesh: &mut Mesh, hero: &Hero, key: &FaceKey, seed: u64) {
+pub(super) fn fit(mesh: &mut Mesh, hero: &Hero, key: &FaceKey, seed: u64) -> f32 {
     let Some(frame) = FaceFrame::new(hero, Vec3::ZERO) else {
-        return;
+        return 1.;
     };
     let shape = Proportions::new(seed, key).fitted(mesh, frame);
     let mouth = Mouth::measure(mesh, frame, shape);
     displace(mesh, frame, |p| shape.offset(p), mouth);
+    shape.brow_width
 }
 
 /// An optional fitted rest shape. Keep the source face landmarks and all

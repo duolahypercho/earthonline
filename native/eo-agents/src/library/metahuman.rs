@@ -1564,6 +1564,7 @@ impl Library {
                 assembly.is_some() && actor.hero.as_ref().is_some_and(|hero| hero.body_res > 0),
             )?;
             let mut shoulder = None;
+            let mut brow_width = style.brow_width;
             let hd_head_layer = if residents {
                 garment::fit(&mut mesh, &cast.pivots);
                 if let LocalCast::Residents(Some(seed)) = mode
@@ -1572,7 +1573,7 @@ impl Library {
                 {
                     shoulder = Some(Vec3::from(cast.pivots[crate::pose_pool::J_L_UARM]));
                     garment::fit_build(&mut mesh, &cast.pivots, key, seed);
-                    proportions::fit(&mut mesh, hero, key, seed);
+                    brow_width = proportions::fit(&mut mesh, hero, key, seed);
                 }
                 detail_source.as_ref()
                     .and_then(|d| d.apply(&mut mesh.extra, hd_head_layer))
@@ -1628,7 +1629,7 @@ impl Library {
                 } else if eye_overlay {
                     lashes::lift_upper(&mut mesh, hero);
                 }
-                root_shadow::bake(&mut mesh, style.brow_width);
+                root_shadow::bake(&mut mesh, brow_width);
                 envelope::hinges(&mut mesh, fit.as_ref().map(|f| f.rest.bind.as_slice()));
                 if let Some(fitted) = &fit {
                     envelope::footwear(&mut mesh);
