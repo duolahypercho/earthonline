@@ -460,9 +460,8 @@ fn lm_bridge_plating(uv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>, vertical: f32)
 }
 
 // (`--steel-plates`, surface_wear.rs) The strength, here so the lab can overlay
-// it (0: the coat as before), and the share of the scan's blotches taken out.
+// it (0: the coat as before, its scan with it).
 const LM_SP_K: f32 = 1.0;
-const LM_SP_FLAT: f32 = 0.75;
 // How much of the tall soft streaks goes: a painted plate is nearly even.
 const LM_SP_CALM: f32 = 0.75;
 // The lifts the members were erected in, a splice band at each joint.

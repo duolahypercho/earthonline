@@ -247,7 +247,7 @@ fn wx_walk(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, cls: u32
             let clear_day_st = 1.0 - smoothstep(0.15, 0.70, look.wx.x);
             let st_scale_pt = mix(0.64, 0.76, clear_day_st);
             let st_tint_pt = mix(vec3<f32>(0.87, 0.84, 0.78), vec3<f32>(0.84, 0.79, 0.69), clear_day_st);
-            let st = feather * busy * (1.0 - 0.7 * clean) * select(1.0, WX_PLAZA_STAIN_SCALE, plaza) * st_scale_pt;
+            let st = feather * busy * (1.0 - 0.7 * clean) * select(1.0, WX_PLAZA_STAIN_SCALE, plaza) * st_scale_pt * pv_cluster(q, kd);
             (*s).albedo = (*s).albedo * mix(vec3<f32>(1.0), st_tint_pt, st);
             // Gentle foot-traffic patina across larger patches.
             let mot = mix(0.5, st_noise(q / 6.5 + 2.9), wx_keep(6.5, fw)) * 0.65 + mix(0.5, st_noise(q / 2.4 + 6.1), wx_keep(2.4, fw)) * 0.35;
@@ -277,7 +277,7 @@ fn wx_walk(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, cls: u32
                 let warp = vec2<f32>(st_noise(q / 2.3 + 1.3), st_noise(q / 2.3 + 8.7)) - 0.5;
                 let b = st_noise(q / WX_STAIN_M_LEGACY + warp * 1.7);
                 let blot = smoothstep(0.56, 0.72, b);
-                let st = mix(0.1, blot, wx_keep(WX_STAIN_M_LEGACY, fw)) * busy * (1.0 - 0.7 * clean);
+                let st = mix(0.1, blot, wx_keep(WX_STAIN_M_LEGACY, fw)) * busy * (1.0 - 0.7 * clean) * pv_cluster(q, kd);
                 (*s).albedo = (*s).albedo * mix(vec3<f32>(1.0), WX_STAIN_TINT_LEGACY, st);
                 (*s).rough = (*s).rough * (1.0 - 0.18 * st);
                 // A broad mottle of soiling that reads past the stains' reach (worn, dirtier patches).

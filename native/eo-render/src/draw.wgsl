@@ -700,9 +700,9 @@ fn lm_gate_pavement(p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> StTap {
 // is here so the lab can overlay it (0: the deck as before). Every width is
 // filtered by the pixel's footprint across and along the deck.
 const LM_DW_K: f32 = 1.0;
-// The broken lane lines as the raised ceramic dots they are on the Golden Gate
-// (0: painted dashes, the lab's overlay). INFERRED from a photograph off a
-// tower: a dot each 0.9 m, 10 cm across.
+// The raised ceramic dots on the Golden Gate's lane dividers, over their worn
+// paint (0: none, the lab's overlay). INFERRED from a photograph off a tower:
+// a dot each 0.9 m, 12 cm across.
 const LM_DW_DOTS: f32 = 1.0;
 // Aged asphalt's linear albedo, weathered grey (a new course is about 0.05).
 const LM_DW_ASPHALT: vec3<f32> = vec3<f32>(0.128, 0.122, 0.114);
@@ -795,18 +795,19 @@ fn lm_deck_wear(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, colou
         (*s).metal = 0.0;
         (*s).env = ENV_ASPHALT;
     } else if (paint) {
-        // paint worn off the high stones, most of it where tyres cross.
+        // worn and chipped, but a lane line a driver still reads: at most two
+        // fifths of it gone to the asphalt.
         let fine = lm_ss(-0.2, 0.55, lm_noise(vec3<f32>(world.x / 0.14, world.z / 0.14, 9.0)));
         let patchy = 0.5 + 0.5 * lm_noise(vec3<f32>(along / 6.0, across / 1.3, 13.0));
-        let gone = clamp(0.20 + 0.55 * patchy * mix(0.55, fine, lm_fade(max(fa, fl), 0.14)), 0.0, 0.85);
-        alb = mix((*s).albedo * 0.82, LM_DW_ASPHALT, gone);
+        let gone = clamp(0.05 + 0.38 * patchy * mix(0.55, fine, lm_fade(max(fa, fl), 0.14)), 0.0, 0.40);
+        alb = mix((*s).albedo * 0.90, LM_DW_ASPHALT, gone);
         rough = 0.72;
-        // a lane divider (not an edge line): dots in place of the dash.
+        // the lane dividers carry their raised ceramic dots over the paint.
         let k = (abs(across) - LM_DW_EDGE) / LM_DW_LANE;
         if (LM_DW_DOTS > 0.5 && distance(colour, LM_GG_WHITE) < 0.0001 && abs(k - round(k)) * LM_DW_LANE < 0.4 && round(k) >= 1.0 && round(k) <= 2.0) {
-            let dot_at = lm_dw_band((fract(along / 0.9) - 0.5) * 0.9, fl, 0.05);
-            alb = mix(LM_DW_ASPHALT, (*s).albedo * (0.88 + 0.2 * patchy), dot_at);
-            rough = mix(0.86, 0.45, dot_at);
+            let dot_at = lm_dw_band((fract(along / 0.9) - 0.5) * 0.9, fl, 0.06);
+            alb = mix(alb, (*s).albedo, dot_at);
+            rough = mix(rough, 0.45, dot_at);
         }
     } else {
         // the footway: scored every 3 m, blotched, dark along its edges.
@@ -1764,6 +1765,17 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         }
         pv_wear(&s, in.world, in.rel, select(in.aux.y * 6.35, -1.0, in.aux.y < 0.0), g, dpx, dpy);
     }
+    if (ROAD_AGE && n_geom.y > 0.62 && (cls == SC_ASPHALT || cls == SC_PAD)) {
+        // (`--road-age`) the carriageway in use; `g` the kerb coordinate's gradient as above.
+        let rx = cc0_drx;
+        let ry = cc0_dry;
+        let det = rx.x * ry.z - rx.z * ry.x;
+        var g = vec2<f32>(0.0);
+        if (abs(det) > 1e-14) {
+            g = vec2<f32>(cc0_daux.x * ry.z - cc0_daux.y * rx.z, cc0_daux.y * rx.x - cc0_daux.x * ry.x) / det * 6.35;
+        }
+        ra_road(&s, in.world, select(in.aux.y * 6.35, -1.0, in.aux.y < 0.0 || cls == SC_PAD), g, dpx, dpy);
+    }
     if (CINEMATIC_SURFACES && near_scan && cc0_street && (cls == SC_ASPHALT || cls == SC_FOOTWAY)) {
         // Filter unresolved aggregate into roughness before laying down
         // the water film. Deep pores retain less sky than exposed grains.
@@ -2095,6 +2107,9 @@ fn street_paint_surface(in: VOut, m: Material, n: vec3<f32>, dpx_raw: vec3<f32>,
             }
             if (SF_STREET_PBR && paint_kind == 7u && !post) {
                 sp_paint_wear(&s, in.world, in.aux.y * 6.35, dpx, dpy);
+            }
+            if (ROAD_AGE && paint_kind == 7u && !post) {
+                ra_paint(&s, in.world, dpx, dpy);
             }
             // (`--matte-lane-paint`, weathering.rs `matte_lane_paint`; auto-on under `--streetscape-look`)
             // wide coloured surfacing (green bike lane/bike box or SFMTA terracotta-red transit lane)
@@ -4683,11 +4698,6 @@ fn shade(in: VOut) -> vec4<f32> {
             lm_rim_vis = lm_bridge_rim();
             rm_emit += lm_bridge_bounce(in.world, n, s.albedo, s.ao);
         } else {
-            // (`--steel-plates`) one coat of one colour: the scan's blotches mostly
-            // gone, its grain kept (the plates give the tone instead).
-            if (LM_STEEL_PLATES && lm_kind(m.flags) == 1u && m.rough_flatten > 0.5) {
-                s.albedo = mix(s.albedo, in.color, LM_SP_FLAT * LM_SP_K);
-            }
             lm_surface(&s, m, in.world, n, dpx, dpy, in.color.r);
 // sf:LIFT_CAR+
             lift_surface(&s, m, in.world, in.color, in.aux, n, dpx, dpy); // a lift car's finishes, in its frame (lift_car.wgsl)
@@ -4841,7 +4851,10 @@ fn shade(in: VOut) -> vec4<f32> {
         fg_opt = i32(round(cc0_mats[in.material * 4u].y));
     }
     var ww_landmark = false;
-    if ((m.flags & F_VERTEX_COLOUR) != 0u && (objects[in.object].kind & 255u) != 1u && !lm_road_or_marking) {
+    // (`--steel-plates`) painted bridge steel takes no scan: the metal plate's tile
+    // came up as fish scales over the one coat (its tone is lm_steel_plates').
+    let sp_bare = LM_STEEL_PLATES && LM_SP_K > 0.5 && lm_is_surf && lm_kind(m.flags) == 1u && m.rough_flatten > 0.5;
+    if ((m.flags & F_VERTEX_COLOUR) != 0u && (objects[in.object].kind & 255u) != 1u && !lm_road_or_marking && !sp_bare) {
         var vc_hit = false;
 // sf:PALACE_LAGOON+
         let palace_part = m.rough_flatten <= -61.0 && m.rough_flatten >= -66.0;
