@@ -1010,6 +1010,8 @@ pub struct SkyUniform {
     cirrus: [f32; 4],
     // spare (the sky tracks' next field); zero
     spare: [f32; 4],
+    // natural_sky.rs: x the `--natural-twilight` share of this hour, y the `--fog-billows` strength
+    natural: [f32; 4],
     // (`--sky-ground-light`) rgb the ground's albedo under the air (sky_atmo_luts.wgsl
     // `at_ms_main`'s ground term), w on (1/0)
     atmo_g: [f32; 4],
@@ -4205,7 +4207,9 @@ impl SkyGpu {
             atmo_g
         };
         let spec_veil_key = if o.atmosphere && w.profile.vis_far < eo_sky::weather::CLEAR.vis_far * 0.97 && w.kind != eo_sky::Kind::Marine { 2.0 } else { 0.0 };
-        s.atmo_medium = [[atmo_m[0], atmo_m[1], atmo_m[2], (if o.cloud_sculpt { 1.0 } else { 0.0 }) + spec_veil_key], atmo_s, atmo_r, atmo_o, atmo_g];
+        let natural = crate::natural_sky::uniform(m.sun.y as f64);
+        // (the twilight share keys the tables with the medium: they read it)
+        s.atmo_medium = [[atmo_m[0], atmo_m[1], atmo_m[2], (if o.cloud_sculpt { 1.0 } else { 0.0 }) + spec_veil_key + natural[0] * 0.25], atmo_s, atmo_r, atmo_o, atmo_g];
         let atmo_r0 = 6360.0_f32 + cam.eye.y.max(1.0) * 0.001_f32;
         s.atmo_view_key = Some((s.atmo_medium, [(m.sun.x as f32).to_bits(), (m.sun.y as f32).to_bits(), (m.sun.z as f32).to_bits()], atmo_r0.to_bits()));
         // (`--haze-medium`) how much the cinematic haze is the tables' medium: the physical
@@ -4465,6 +4469,7 @@ impl SkyGpu {
             // w (`--haze-medium`): the tables' aerosol scale height (m) for the cinematic haze's
             // height law (sky_volume.wgsl `vol_cine_haze_h`); 0 keeps its own 600 m law.
             atmo_o: [atmo_o[0], atmo_o[1], atmo_o[2], if haze_day > 0.0 { (600.0 + (atm.aerosol_h_km * 1000.0 - 600.0) * haze_day as f64) as f32 } else { 0.0 }],
+            natural,
             atmo_g,
             cirrus: {
                 let c = decks.cirrus();

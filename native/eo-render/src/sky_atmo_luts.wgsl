@@ -225,10 +225,13 @@ fn at_sp_params() -> AtSpParams {
         // Clean Pacific maritime coastal air (AOD_550 ~ 0.009, shallow marine layer ~0.72 km)
         // and California coastal spring Chappuis ozone peak (~440 DU): prevents bleached midday
         // horizon haze and wide golden-hour Mie glare while sharpening Belt of Venus & blue hour.
-        m_scat = m_scat * mix(1.0, 0.15, clean_w);
-        m_abs = m_abs * mix(1.0, 0.16, clean_w);
-        h_m = max(h_m * mix(1.0, 0.66, clean_w), 0.05);
-        oz_scale = oz_scale * mix(1.0, 1.48, clean_w);
+        // (`--natural-twilight`, `natural.x`) a real evening keeps its haze: more of the
+        // weather's aerosol and less extra ozone, so the low sky greys as it does in photos.
+        let nat = skyu.natural.x;
+        m_scat = m_scat * mix(1.0, mix(0.15, 0.62, nat), clean_w);
+        m_abs = m_abs * mix(1.0, mix(0.16, 0.62, nat), clean_w);
+        h_m = max(h_m * mix(1.0, mix(0.66, 0.9, nat), clean_w), 0.05);
+        oz_scale = oz_scale * mix(1.0, mix(1.48, 1.12, nat), clean_w);
     }
     let sp_b = max(skyu.atmo_s.b, 0.1);
     let sp_r = max(skyu.atmo_s.r, 0.1);
@@ -281,7 +284,9 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
     // twilight, Belt of Venus, blue hour, and 12 km stratosphere (`strat_w`), kept natural (`1.04`)
     // in ground-level clear daylight so coastal air never clips red to neon cyan.
     let boost_base = 1.44 + 0.06 * day_w + 0.10 * sunset_w + 0.14 * twi_w;
-    let boost = mix(boost_base, 1.04, day_ground);
+    // (`--natural-twilight`) the low sun's chroma close to the tables' own
+    let nat = skyu.natural.x;
+    let boost = mix(mix(boost_base, 1.04, day_ground), 1.08, nat);
     let c_exp = max(vec3<f32>(l0) + (c_in - vec3<f32>(l0)) * boost, vec3<f32>(0.015 * l0));
     var c = c_exp * (l0 / max(dot(c_exp, lw), 1e-12));
 
@@ -334,7 +339,7 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
             * mix(vec3<f32>(1.0), vec3<f32>(0.70, 0.88, 1.34), up_off);
         let sun_hold = mix(1.0, 0.78, hor_sun * (1.0 - smoothstep(0.04, 0.15, el)));
         let cs = cs0 * ((l_pre * sun_hold) / max(dot(cs0, lw), 1e-12));
-        c = mix(c, cs, sunset_w);
+        c = mix(c, cs, sunset_w * (1.0 - 0.88 * nat));
     }
 
     // 4) Deep Blue Hour Chappuis coastal sapphire (07, sun < -3.5 deg), softening western ember.
@@ -345,8 +350,12 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
         let cb0 = c * mix(vec3<f32>(1.0), vec3<f32>(0.24, 0.98, 1.52), not_afterglow);
         let ember_hold = mix(1.0, 0.36, ember_w);
         let cb = cb0 * ((l_pre * ember_hold) / max(dot(cb0, lw), 1e-12));
-        c = mix(c, cb, blue_hr_w);
+        c = mix(c, cb, blue_hr_w * (1.0 - 0.7 * nat));
     }
+
+    // (`--natural-twilight`) evening haze greys the whole low sky: photographed sunset horizons
+    // read saturation 0.05..0.12, the tables with their grades 0.3..0.6.
+    c = mix(c, vec3<f32>(dot(c, lw)), 0.3 * nat * max(sunset_w, twi_w));
 
     return max(mix(c_in, c, cw), vec3<f32>(0.0));
 }
