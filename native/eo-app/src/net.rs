@@ -881,18 +881,23 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
         }
     }
     tier.apply(&mut a);
-    // (`--npc-hero`, `--player-dna`) accepted (Switches::take), no effect online yet: the people
-    // drawn as before, the player's own body as before.
-    // Network players use the shared fitted bodies and the account look from the wire.
-    // The online feed has no live hero poses.
-    a.npc = crate::quality::NpcLifeOptions {
+    // Snapshots already supply the walk cycle and identity. Keep the
+    // requested render path for generated walkers without starting local
+    // routines or replacing an account's body with a camera-dependent one.
+    use crate::quality::{NPC_HERO_ALL, NPC_HERO_CAST, NPC_HUMAN_DNA, NpcLifeOptions};
+    let generated = a.npc.human_generator.is_some();
+    let detail = generated && (a.npc.people_portrait || a.npc.human_recipes && a.npc.live_pose);
+    let render = if detail { a.npc.mask() & NPC_HERO_ALL & !(NPC_HUMAN_DNA | NPC_HERO_CAST) } else { 0 };
+    a.npc = NpcLifeOptions {
         human_generator: a.npc.human_generator,
         human_body: a.npc.human_body,
         human_skeleton: a.npc.human_skeleton,
         no_human_cache: a.npc.no_human_cache,
         portrait_hair: a.npc.portrait_hair,
         human_recipes: a.npc.human_recipes,
-        ..crate::quality::NpcLifeOptions::OFF
+        live_motion: detail && a.npc.live_motion,
+        realism: detail && a.npc.realism,
+        ..NpcLifeOptions::from_mask(render)
     };
     crate::play::daily_life_options(raw, &mut a);
     // Vehicle authority remains on the server.
@@ -2113,7 +2118,7 @@ fn settle(g: &mut Offscreen, world: &World, props: &mut crate::props::PropsRunti
     loop {
         g.models.pump(&g.ctx, &g.renderer, world, &cam)?;
         props.pump(&g.ctx, &g.renderer, &mut g.models.uploads, cam.eye, None, 0.0);
-        agents.pump(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], 0.0);
+        agents.pump_for_view(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], 0.0, Some(cam));
         g.renderer.update(&g.ctx.queue, cam);
         g.ctx.queue.submit([]);
         let _ = g.ctx.device.poll(wgpu::PollType::Poll);
@@ -2170,7 +2175,7 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
         s.poll();
         s.step(&StepInput::default(), 1.0 / 60.0);
         s.draw(&mut agents, None, 1.0 / 60.0, true, DVec3::ZERO);
-        agents.pump(&g.ctx, &g.renderer, [first.eye.x as f64, first.eye.z as f64, 0.0], 1.0 / 60.0);
+        agents.pump_for_view(&g.ctx, &g.renderer, [first.eye.x as f64, first.eye.z as f64, 0.0], 1.0 / 60.0, Some(&first));
         std::thread::sleep(Duration::from_millis(16));
     }
     let ts_frames = (4096 / QUERIES_PER_FRAME) as usize;
@@ -2246,7 +2251,7 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
         }
         props_ms.push(tp.elapsed().as_secs_f64() * 1e3);
         let ta = Instant::now();
-        agents.pump(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], dt);
+        agents.pump_for_view(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], dt, Some(&cam));
         agents_ms.push(ta.elapsed().as_secs_f64() * 1e3);
         g.renderer.update(&g.ctx.queue, &cam);
         let mut enc = g.ctx.device.create_command_encoder(&Default::default());
@@ -2433,7 +2438,7 @@ fn capture(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
             s.step(&StepInput::default(), dt);
             s.draw(&mut agents, None, dt, true, DVec3::ZERO);
         }
-        agents.pump(&g.ctx, &g.renderer, [sa[0], sa[1], 0.0], dt);
+        agents.pump_for_view(&g.ctx, &g.renderer, [sa[0], sa[1], 0.0], dt, Some(&first));
         std::thread::sleep(Duration::from_millis(8));
     }
     // One server tick for both views: a little behind both clients' render ticks.
@@ -2453,7 +2458,7 @@ fn capture(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
             if props.on {
                 agents.parked = props.parked_agents(agents.lib.as_deref(), cam.eye).to_vec();
             }
-            agents.pump(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], 0.0);
+            agents.pump_for_view(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], 0.0, Some(&cam));
             g.renderer.update(&g.ctx.queue, &cam);
             let mut enc = g.ctx.device.create_command_encoder(&Default::default());
             g.renderer.encode(&mut enc, &g.view, None, &g.targets.depth, None);
@@ -2727,7 +2732,7 @@ mod window {
             if g.props.on {
                 g.agents.parked = g.props.parked_agents(g.agents.lib.as_deref(), cam.eye).to_vec();
             }
-            g.agents.pump(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], dt);
+            g.agents.pump_for_view(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], dt, Some(&cam));
             // a lift's car on a ride, or live interactive station shafts (lifts.rs)
             if let Some(cars) = &self.world.lift_cars
                 && let Ok(mut cars) = cars.lock()
@@ -3457,7 +3462,7 @@ mod net_shots {
         if props.on {
             agents.parked = props.parked_agents(agents.lib.as_deref(), cam.eye).to_vec();
         }
-        agents.pump(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], dt);
+        agents.pump_for_view(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], dt, Some(cam));
         g.renderer.update(&g.ctx.queue, cam);
         let mut enc = g.ctx.device.create_command_encoder(&Default::default());
         g.renderer.encode(&mut enc, &g.view, None, &g.targets.depth, None);
@@ -3674,6 +3679,29 @@ mod tests {
             assert_eq!(game.npc.human_recipes, enabled);
             assert_eq!(network.server_sky(12., 1., 0).human_recipes, enabled);
         }
+    }
+
+    #[test]
+    fn network_walkers_keep_the_requested_render_detail_and_the_server_clock() {
+        let raw = ["--connect", "local", "--human-generator", "17", "--human-body",
+            "--human-recipes", "--npc-hero", "--people-portrait", "--people-wardrobe",
+            "--portrait-hair", "--strand-hair", "--people-eye-chart"].map(String::from);
+        let configured = |extra: &[&str]| {
+            let flags: Vec<_> = raw.iter().cloned().chain(extra.iter().map(|s| s.to_string())).collect();
+            parse(&flags).unwrap().0.npc
+        };
+        let npc = configured(&[]);
+        assert_eq!(npc.human_generator, Some(17));
+        assert!(npc.human_recipes && npc.people_portrait && npc.people_wardrobe);
+        assert!(npc.live_pose && npc.hd_head && npc.morphs && npc.eyes && npc.sss && npc.eye_chart);
+        assert!(npc.strand_hair && npc.hair_hq && npc.portrait_hair == Some(true));
+        assert!(!npc.any_sim() && !npc.human_dna && !npc.hero_cast);
+        let off = configured(&["--no-npc-hero"]);
+        assert!(!off.live_pose && !off.people_portrait && !off.people_wardrobe);
+        let original = configured(&["--no-people-portrait", "--no-human-recipes"]);
+        assert!(!original.any_hero());
+        let no_body = configured(&["--no-human-generator"]);
+        assert!(!no_body.any_hero());
     }
 
     #[test]

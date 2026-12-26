@@ -3432,6 +3432,7 @@ impl Feeder {
                     (self.walk_map.is_some() && rich.is_some_and(|nr|nr.social_state==SocialState::Greeting && nr.social_partner==ID_NONE))
                         .then_some(eo_sim::activities::Performance{pose:eo_sim::activities::Pose::Wave,..Default::default()})
                 });
+                let mut network_actor = None;
                 if !in_car_access {
                     self.remember_walker(key, ((ri as u64) << 32) | u64::from(a.id), agent_index, [x as f32, y as f32, z as f32], a.speed, anim, active_slot);
                     self.walker_slots.last_mut().unwrap().action = action;
@@ -3443,10 +3444,18 @@ impl Feeder {
                             && p.activity_hint != NpcActivityHint::SeatedDriver)
                         && !r.former_drivers.iter().any(|&(id, _)| id == a.id)
                     {
-                        if cast.is_some() {
-                            self.portrait_slots.push(self.walker_slots.len() - 1);
+                        if let Some(cast) = cast {
+                            if let Some(birth) = look {
+                                // A network page starts with the named cast. The
+                                // low 16 bits count births within that page. A
+                                // client may see any subset in any order, so it
+                                // cannot fill missing roles from its own camera.
+                                network_actor = cast.models.get(usize::from(birth as u16)).copied();
+                            } else {
+                                self.portrait_slots.push(self.walker_slots.len() - 1);
+                            }
                         }
-                        if self.background.enabled() {
+                        if network_actor.is_none() && self.background.enabled() {
                             self.background.candidates.push((key, agent_index));
                         }
                     }
@@ -3541,9 +3550,9 @@ impl Feeder {
                 }
                 out.push(GpuAgent {
                     pos: [x as f32, y as f32, z as f32],
-                    model: w.model,
+                    model: network_actor.unwrap_or(w.model),
                     rot,
-                    color: walker_color,
+                    color: if network_actor.is_some() { walker_color | 0x00ff_ffff } else { walker_color },
                     // (the social group and elevated-deck level bits are the feed's, not the renderer's.)
                     flags: (a.flags & !(FLAG_PARTY | FLAG_PARTY_SLOT_MASK | FLAG_LEVEL_MASK)) as u32,
                     anim,
@@ -4994,6 +5003,43 @@ mod generated_people_tests {
         assert_eq!(both.portraits[0].walker_id, Some(6));
         assert_eq!(both.portraits[1].walker_id, Some(7));
         assert_eq!(combined[&8].color, first[&8].color);
+    }
+
+    #[test]
+    fn network_portraits_follow_birth_order_across_clients_and_cameras() {
+        let mut lib = library();
+        lib.meta.metahuman_actor = Some(crate::library::metahuman::Installed::test_portraits([5, 6]));
+        for _ in 0..2 {
+            lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
+        }
+        let lib = Arc::new(lib);
+        let draw = |block: u32, order: &[u32], eye: f32| {
+            let mut feed = Feeder::new(lib.clone(), Ground::Flat, None, 42).unwrap();
+            feed.context.cam_pos = [0., 1.62, eye];
+            feed.context.cam_planes = Some([glam::Vec4::new(0., 0., -1., 0.); 6]);
+            let mut region = AgentBuffer::default();
+            for &i in order {
+                let id = (block << 16) | i;
+                region.walker_looks.push((id, (62781 << 16) | i));
+                region.walkers.push(AgentInstance {
+                    id, kind: KIND_WALKER_BASE, pos: [0., 0., -10. + i as f32], ..Default::default()
+                });
+            }
+            let mut out = Vec::new();
+            feed.build(&Frame { regions: vec![region], ..Default::default() }, &mut out);
+            feed.walker_slots.iter().map(|s| {
+                let a = out[s.index];
+                (s.id as u16, (a.model, a.color, a.scale.to_bits()))
+            }).collect::<HashMap<_,_>>()
+        };
+        let first = draw(2, &[0, 1, 2, 3], 0.);
+        let other = draw(6132, &[3, 2, 1], -9.);
+        assert_eq!((first[&0].0, first[&1].0), (5, 6));
+        assert_eq!(first[&1].1, u32::MAX);
+        assert!(first[&3].0 < 5 && first[&2].0 < 5);
+        for id in 1..=3 {
+            assert_eq!(first[&id], other[&id]);
+        }
     }
 
     #[test]
