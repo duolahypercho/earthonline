@@ -1939,6 +1939,20 @@ pub fn common_json(io: &Io, mode: &str) -> Map<String, Value> {
         "cc0_run_bits": io.renderer.cc0.run_bits(),
     }));
     m.insert("switches".into(), switches_json(io.args));
+    // Which water and wet-ground paths this run asked for, so a capture can show they were on.
+    m.insert("water".into(), json!({
+        "features": io.renderer.look.options.water_features,
+        "parts_off": io.renderer.look.options.water_parts_off,
+        "transport": eo_water::transport::enabled(),
+        "real_tide": eo_water::tide::on(),
+        "tide_frames": eo_water::tide::frames(),
+        "sea_clarity": eo_render::water::uw_fx_on(eo_render::water::UW_FX_SEA_CLARITY),
+        "quay_fill": crate::quay_fill(),
+        "standing_water": eo_render::pbr_pipeline::standing_water(),
+        "clean_puddles": eo_render::pbr_pipeline::clean_puddles(),
+        "puddle_shore": eo_render::pbr_pipeline::puddle_shore(),
+        "wet_optics": eo_render::pbr_pipeline::wet_optics(),
+    }));
     // (`--camera-colour`) whether the camera's colour rendering drew this run, and its values.
     m.insert("camera_colour".into(), eo_render::camera_colour::record());
     // (`--camera-curve`) whether the display tone curve drew this run, and its values.
