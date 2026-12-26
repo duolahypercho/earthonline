@@ -85,6 +85,7 @@
         "car_pull_out": {"value": null, "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
         "car_sound": {"value": null, "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
         "car_head_motion": {"value": null, "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
+        "car_cabin_shadows": {"value": null, "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
         "car_eye_flow": {"value": null, "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."}
       }
     },

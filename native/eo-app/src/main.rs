@@ -22,6 +22,7 @@ mod test_characters;
 mod car_access;
 mod live_surfaces; // the shared material table on the world's own surfaces, by name
 mod scoped_settings; // `--settings-layer`: settings for one thing, material, place or the world
+mod drive_switches; // `--drive-next` and the DRIVE switches
 mod car_full; // `--car-full`: the car look switches together
 mod bicycle;
 mod boarding;
@@ -1745,7 +1746,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // (`--car-own-drive`; off by default, in every tier and the play look) each car's own
             // power, gears, drag and top speed (eo-player vehicle/settings.rs)
             "--car-own-drive" | "--no-car-own-drive" => eo_player::vehicle::settings::set_own_drive(s == "--car-own-drive"),
-            "--car-drive-feel" | "--no-car-drive-feel" => eo_player::vehicle::settings::set_drive_feel(s == "--car-drive-feel"), // each car's own brakes, springs, rack, creep and stick (off)
+            s if eo_data::drive_next::is_flag(s) => {} // the DRIVE switches, after the loop (drive_switches.rs)
             // (`--crash-drive`; off by default, in every tier and the play look; needs
             // `--car-damage`) a hard crash takes power and bends the front end, and a wrecked
             // traffic car stays in the road with its hazards on (eo-player vehicle/wreck.rs).
@@ -2421,6 +2422,16 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-tyre-slip      Tyres past their grip: less for a loaded or sliding tyre, brakes that can lock a wheel and power that can spin one where the car has no ABS or traction control (opt-in; --no-car-tyre-slip: every wheel stays at its peak, as before)\n\
     --car-own-drive     Each car's own published power, torque, gears, drag and top speed limiter (opt-in; --no-car-own-drive: a car that uses another's record has that one's, and no limiter, as before)\n\
     --car-drive-feel    Each car's own brakes, springs, steering rack, creep and speed-sensitive stick (opt-in; --no-car-drive-feel)\n\
+    --drive-next        Every DRIVE switch on; --no-<name> turns one off again\n\
+    --car-openings      Doors, trunk and bonnet as things that open (opt-in)\n\
+    --car-pull-out      The scripted pull-out of a driver (opt-in)\n\
+    --car-head-motion   The driver's head moves with the car (opt-in)\n\
+    --car-eye-flow      First person goes through the door into the seat (opt-in)\n\
+    --car-hud           The HUD while driving (with --play-hud; opt-in)\n\
+    --car-lights        The driver's lamp switch and indicators (opt-in)\n\
+    --car-sound         The player's car synthesised; N sounds the horn (opt-in)\n\
+    --seated-light      The windows' light on people in cars (opt-in)\n\
+    --vehicle-check     A car that fails its profile check is not entered (opt-in)\n\
     --car-wear           The fleet bodies' baked masks in the car shader: their occlusion on the near cars, faded out over the finest level's range (opt-in; needs the masks fetched; --no-car-wear: as before)\n\
     --car-decals         The cars' stickers in the car shader: plate registration stickers, old SF permits, toll tags, clean-air decals, bumper stickers, taxi and van liveries (on in --play/--play-look, opt-in elsewhere; needs the sticker atlas fetched; --no-car-decals: as before)\n\
     --car-surfaces       Leather, cloth, plastic, rubber, carbon, wood and brushed metal inside and on the trim take their grain from external/vehicle-surfaces, true to size, within a few metres (on in --play/--play-look, opt-in elsewhere; with --car-materials; --no-car-surfaces: as before)\n\
@@ -2628,6 +2639,7 @@ Display, world, capture, streaming & hardware:\n\
     flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any || a.look.trace_authored));
+    crate::drive_switches::launch(raw);
     Ok(a)
 }
 

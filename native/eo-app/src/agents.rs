@@ -3219,6 +3219,8 @@ pub struct AgentRuntime {
     /// Extra scripted people pushed per frame (e.g. Embarcadero commuters from `SubwayLife`).
     extra_people: Vec<GpuAgent>,
     pub(super) test_rows: Vec<[f32; 4]>,
+    /// (`--car-openings`) the open doors' poses of the drawn cars (car_access.rs).
+    pub(super) opening_rows: Vec<[f32; 4]>,
     pub(super) hero_rows: Vec<[f32; 4]>,
     workshop_pose: Option<eo_agents::library::local_coupe::instruments::Pose>,
     /// the parked cars near the camera (static instances, set each frame).
@@ -4205,6 +4207,7 @@ impl AgentRuntime {
             extras: vec![],
             extra_people: vec![],
             test_rows: vec![],
+            opening_rows: vec![],
             hero_rows: vec![],
             workshop_pose: None,
             parked: vec![], // props
@@ -6199,6 +6202,7 @@ impl AgentRuntime {
                 }
                 st.upload_bytes = st.uploaded * std::mem::size_of::<GpuAgent>()
                     + g.upload_test_player(&ctx.queue, &self.test_rows)
+                    + g.upload_openings(&ctx.queue, &self.opening_rows)
                     + g.upload_hero_player(&ctx.queue, &self.hero_rows)
                     + self.workshop_pose.as_ref().map_or(0, |pose| g.upload_instruments(&ctx.queue, pose));
             }
@@ -6461,6 +6465,7 @@ impl AgentRuntime {
     pub fn set_player_entry(&mut self, visual: &mut PlayerVisual, player: &eo_player::Player, cw: &eo_player::CollisionWorld, body_visible: bool, dt: f64, transfer: Option<&crate::car_access::Frame>, boarding: Option<&crate::boarding::Frame>) {
         self.extras.clear();
         self.dent_extras.clear();
+        self.opening_rows.clear();
         self.test_rows.clear();
         self.hero_rows.clear();
         self.workshop_pose = None;
@@ -6515,6 +6520,8 @@ impl AgentRuntime {
             let feed_has_player = self.last.as_deref().is_some_and(|l| l.iter().any(|a| a.flags & eo_agents::AGENT_PLAYER != 0));
             let draw_body = body_visible && lib.test_player.is_none() && placement.is_none() && !(unified && feed_has_player);
             visual.instances_with_door(lib, player, cw, draw_body, dt, &mut self.extras, door);
+            // (`--car-openings`) the drawn cars' doors, trunks and bonnets
+            self.opening_rows = crate::car_access::draw_openings(&mut self.extras, &visual.drawn_cars, door);
             // (`--car-damage`) the player's own cars' records: `PLAYER_KEY` and the index
             self.one_car.publish(player.own_car(cw), &cw.damage);
             self.dent_extras.extend(visual.drawn_cars.iter().map(|&(k, i)| (eo_player::damage::PLAYER_KEY | k as u64, i, self.extras[i].model)));
@@ -8029,6 +8036,8 @@ impl PlayerVisual {
                     c.clip = eo_agents::cockpit::clip_with_rpm(c.clip, v.telemetry(cw).engine_rpm);
                 }
                 if v.wrecked() { c.flags |= hazard_flags(self.time) }
+                // (`--car-lights`) the driver's lamp switch and indicators (0 without the switch)
+                c.flags |= eo_player::car_lights::drive(k, f64::from(self.time), player.mode == eo_player::Mode::Driving(k), v.telemetry(cw).reverse, raw_steer);
                 if let Some((i, fraction)) = door && i == k {
                     c.clip_phase = fraction;
                 }
@@ -9117,6 +9126,7 @@ mod tests {
             extras: vec![],
             extra_people: vec![],
             test_rows: vec![],
+            opening_rows: vec![],
             hero_rows: vec![],
             workshop_pose: None,
             parked: vec![],

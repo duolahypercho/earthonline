@@ -1326,7 +1326,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-planet-package" => o.planet.package_off = true,
             "--no-fly-mode" | "--no-map-teleport" => {} // read by fly.rs
             "--no-rocketbox" => a.rocketbox = false, // people
-            "--vehicle-check" | "--no-vehicle-check" => eo_agents::vehicle_rig::set_check(s == "--vehicle-check"), // a car that fails its check is not entered
+            s if eo_data::drive_next::is_flag(s) => {} // the DRIVE switches, after the loop (drive_switches.rs)
             "--sf-patrol-sedan" | "--no-sf-patrol-sedan" => a.sf_patrol_sedan = s == "--sf-patrol-sedan", // the new patrol sedan (on in the play look)
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
@@ -1825,7 +1825,6 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-tyre-slip" | "--no-car-tyre-slip" => eo_player::vehicle::settings::set_tyre_slip(s == "--car-tyre-slip"),
             // (`--car-own-drive`; off in the play look too) each car's own power and top speed (main.rs)
             "--car-own-drive" | "--no-car-own-drive" => eo_player::vehicle::settings::set_own_drive(s == "--car-own-drive"),
-            "--car-drive-feel" | "--no-car-drive-feel" => eo_player::vehicle::settings::set_drive_feel(s == "--car-drive-feel"), // each car's own brakes, springs, rack, creep and stick (off)
             // (`--crash-drive`; off in the play look too) a crash changes how the car drives (main.rs)
             "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
             // (`--struck-people`; on) a person whom a car hits is thrown as far as measured (main.rs)
@@ -2087,6 +2086,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     o.vehicle.validated()?;
     crate::flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
+    crate::drive_switches::launch(raw);
     Ok((a, o, g))
 }
 
@@ -5782,6 +5782,10 @@ mod window {
                             return;
                         }
                     }
+                    // (`--car-lights`) the driver's lamp keys: L, comma, period, slash
+                    if let Mode::Driving(k) = self.player.mode && !repeat && eo_player::car_lights::key(k, &format!("{code:?}")) {
+                        return;
+                    }
                     if code == KeyCode::KeyR {
                         if photo_on { return; }
                         self.raw.direction_pressed |= !repeat;
@@ -5933,6 +5937,7 @@ mod window {
         }
 
         fn redraw(&mut self, el: &ActiveEventLoop) {
+            crate::drive_switches::sync();
             if self.prefetch_startup_error.is_some() {
                 return;
             }
@@ -6355,6 +6360,8 @@ mod window {
                     g.agents.sync_local_bodies(&mut self.traffic_bodies, &mut self.people_bodies, &self.player, &mut self.cw, self.contact_physics, self.pedestrian_physics, self.dog_physics, Some(&g.props));
                     // (`--npc-stories`) Occupied traffic-car carjack hook on `F` when no player car/bike/boat is nearby.
                     if self.args.npc.stories
+                        // (`--car-pull-out`) the real takeover has F then
+                        && !eo_agents::npc_live_motion::pull_out::enabled()
                         && self.player.lift.is_none()
                         && !bench_step.controls_locked && !self.clipper_kiosk_open
                         && input.vehicle_toggle
@@ -7001,7 +7008,9 @@ mod window {
             let hud_prompt = g.visual.paint.prompt().or_else(|| {
                 compute_hud_prompt(&self.player, &self.cw, self.subway_life.as_ref(), npc_hud.as_ref(), photo_on, fly_on)
                     .or(house_prompt)
-            });
+            })
+            // (`--car-openings`) a door, trunk or bonnet in reach, when nothing else prompts
+            .or_else(|| (self.player.mode == Mode::OnFoot).then(|| eo_agents::occupants::openings::live().prompt).flatten().map(|p| ("F".into(), p.into())));
             let clipper_badge = self.subway_life.as_ref().and_then(|s| s.clipper_badge(pos));
             let mut ui_event = None;
             let mut clipper_events: [Option<eo_ui::Event>; 2] = [None, None];
@@ -7119,6 +7128,8 @@ mod window {
                         },
                         _ => eo_ui::HudMode::OnFoot,
                     };
+                    ui.hud.drive = crate::ui::drive_hud(eo_data::drive_next::on("car-hud"), &self.player, &self.cw, g.agents.lib.as_deref(),
+                        match self.player.mode { Mode::Driving(i) => g.visual.override_body(i), _ => None }, self.first_person);
                     ui.hud.prompt = hud_prompt;
                     ui.hud.clipper_badge = clipper_badge;
                     ui.set_time(self.process_start.elapsed().as_secs_f64());

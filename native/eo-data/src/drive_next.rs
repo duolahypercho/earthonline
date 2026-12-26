@@ -22,7 +22,7 @@ const fn at_launch(name: &'static str) -> Switch {
     Switch { name, live: false }
 }
 
-pub const SWITCHES: [Switch; 10] = [
+pub const SWITCHES: [Switch; 12] = [
     live("car-drive-feel"),
     live("vehicle-check"),
     live("car-hud"),
@@ -33,6 +33,8 @@ pub const SWITCHES: [Switch; 10] = [
     live("car-sound"),
     live("car-head-motion"),
     live("car-eye-flow"),
+    live("car-cabin-shadows"),
+    at_launch("hand-over-hand"),
 ];
 
 /// Whether `arg` is one of these flags, or the umbrella.

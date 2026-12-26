@@ -1,0 +1,83 @@
+//! Hands the DRIVE switches (eo-data drive_next.rs) to the systems that read them: from the
+//! launch line, and while the game runs from the live setting `car/drive.<name>` (1 on, 0 off;
+//! unset: as launched).
+
+use eo_assets::material_live::scoped_revision;
+use eo_data::drive_next::{self, SWITCHES};
+use eo_data::scoped::Here;
+use std::sync::Mutex;
+
+const RECORD: &str = "car/drive";
+
+fn push(name: &str, on: bool) {
+    drive_next::set(name, on);
+    match name {
+        "car-drive-feel" => eo_player::vehicle::settings::set_drive_feel(on),
+        "vehicle-check" => eo_agents::vehicle_rig::set_check(on),
+        "seated-light" => eo_render::agents::set_seated_light(on),
+        "car-openings" => eo_agents::occupants::openings::set_on(on),
+        "car-pull-out" => eo_agents::npc_live_motion::pull_out::set_enabled(on),
+        "car-sound" => eo_audio::car::set_car_sound(on),
+        "car-head-motion" => eo_player::camera::head::set_motion(on),
+        "car-eye-flow" => eo_player::camera::head::set_flow(on),
+        "car-cabin-shadows" => eo_look::shadow::set_cabin_shadows(on),
+        // car-hud and car-lights are read where they are drawn (drive_next::on)
+        _ => {}
+    }
+}
+
+/// What each switch was launched as, by the last line parsed.
+static LAUNCHED: Mutex<[bool; SWITCHES.len()]> = Mutex::new([false; SWITCHES.len()]);
+
+/// Turn on what the launch line `raw` asks for. Nothing is touched for a switch it leaves off.
+pub(crate) fn launch(raw: &[String]) {
+    let mut launched = LAUNCHED.lock().unwrap_or_else(|e| e.into_inner());
+    for (i, s) in SWITCHES.iter().enumerate() {
+        launched[i] = drive_next::from_args(raw.iter().map(String::as_str), s.name);
+        if launched[i] {
+            push(s.name, true);
+        }
+    }
+}
+
+/// Once a frame: a changed live setting reaches its system.
+pub(crate) fn sync() {
+    static SEEN: Mutex<Option<u64>> = Mutex::new(None);
+    let revision = scoped_revision();
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.replace(revision) == Some(revision) {
+        return;
+    }
+    let launched = *LAUNCHED.lock().unwrap_or_else(|e| e.into_inner());
+    let read = crate::scoped_settings::store().and_then(|mut s| {
+        s.set_drawn(RECORD);
+        let here = Here { ..crate::scoped_settings::in_city(&s) };
+        for (i, sw) in SWITCHES.iter().enumerate().filter(|(_, sw)| sw.live) {
+            let field = format!("{RECORD}.{}", sw.name.replace('-', "_"));
+            let on = s.resolve_number(&field, &here, f64::from(u8::from(launched[i])))? >= 0.5;
+            if on != drive_next::on(sw.name) {
+                push(sw.name, on);
+            }
+        }
+        Ok(())
+    });
+    if let Err(e) = read {
+        eprintln!("drive switches: {e:#}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_live_switch_has_its_setting_and_it_follows_the_launch_line() {
+        let store = crate::scoped_settings::store().unwrap();
+        let here = Here { ..crate::scoped_settings::in_city(&store) };
+        for sw in SWITCHES.iter().filter(|s| s.live) {
+            let field = format!("{RECORD}.{}", sw.name.replace('-', "_"));
+            assert_eq!(store.resolve_number(&field, &here, 1.0).unwrap(), 1.0, "{field}");
+            assert_eq!(store.resolve_number(&field, &here, 0.0).unwrap(), 0.0, "{field}");
+        }
+    }
+}
