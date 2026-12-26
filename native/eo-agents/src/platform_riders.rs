@@ -13,6 +13,8 @@ pub struct Waiting {
     pub u: f64,
     pub back: f64,
     pub off: f64,
+    /// The second of a pair: it stands by the rider before it.
+    pub with_last: bool,
 }
 
 /// The riders along one platform edge from `lo` to `hi`: unevenly spaced,
@@ -28,19 +30,21 @@ pub fn edge_riders(lo: f64, hi: f64, per_m: f64, seed: u64) -> Vec<Waiting> {
     let mut out = vec![];
     let (mut u, mut k) = (lo, 0u64);
     loop {
-        u += (-(1.0 - draw(k)).ln() * mean).clamp(0.9, 3.0 * mean);
+        u += (-(1.0 - draw(k)).ln() * mean).clamp(2.2, 3.0 * mean);
         if u >= hi {
             return out;
         }
         let back = 1.65 + 1.5 * draw(k + 1);
         if draw(k + 2) < 0.25 {
             let turn = 1.2 + 0.4 * draw(k + 3);
-            out.push(Waiting { u, back, off: turn });
-            out.push(Waiting { u: u + 0.75 + 0.2 * draw(k + 4), back: back + 0.3 * (draw(k + 5) - 0.5), off: -turn });
+            out.push(Waiting { u, back, off: turn, with_last: false });
+            out.push(Waiting { u: u + 0.75 + 0.2 * draw(k + 4), back: back + 0.3 * (draw(k + 5) - 0.5), off: -turn, with_last: true });
+            // the next party is spaced from the second of this one.
+            u += 0.95;
         } else {
             // most watch the track; some look along it for the train.
             let off = if draw(k + 3) < 0.2 { 1.45 } else { 1.1 * draw(k + 4) };
-            out.push(Waiting { u, back, off: if draw(k + 5) < 0.5 { -off } else { off } });
+            out.push(Waiting { u, back, off: if draw(k + 5) < 0.5 { -off } else { off }, with_last: false });
         }
         k += 8;
     }
@@ -59,10 +63,12 @@ mod tests {
         assert!((per_m - WAITING_PER_EDGE_M).abs() < 0.03, "{per_m} a metre");
         assert!(riders.iter().all(|w| w.back >= 1.45 && w.back <= 3.4 && w.off.abs() <= 100f64.to_radians()));
         let gaps: Vec<f64> = riders.windows(2).map(|w| (w[1].u - w[0].u).abs()).collect();
-        let pairs = gaps.iter().filter(|g| **g < 1.0).count() as f64 / riders.len() as f64;
+        let pairs = riders.iter().filter(|w| w.with_last).count() as f64 / riders.len() as f64;
+        // parties stand apart: only the second of a pair is within 2 m.
+        assert!(riders.windows(2).all(|w| w[1].with_last || w[1].u - w[0].u >= 2.2 - 1e-9));
         let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
         let spread = (gaps.iter().map(|g| (g - mean).powi(2)).sum::<f64>() / gaps.len() as f64).sqrt();
         eprintln!("platform riders: {per_m:.2} a metre, gap {mean:.1} +- {spread:.1} m, {:.0} % close pairs", 100.0 * pairs);
-        assert!(spread > 0.7 * mean && pairs > 0.1 && pairs < 0.35);
+        assert!(spread > 0.5 * mean && pairs > 0.1 && pairs < 0.35);
     }
 }

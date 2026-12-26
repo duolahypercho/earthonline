@@ -3155,7 +3155,11 @@ fn peak_waiting_places(
                         Segment::Walk { a, b, .. } | Segment::RideEscalator { a, b, .. } => seg_dist_2d(p, [a.x, a.z], [b.x, b.z]) < 0.6,
                         Segment::Dwell { pos, .. } | Segment::Transition { pos, .. } => (p[0] - pos.x).hypot(p[1] - pos.z) < 0.8,
                     })
-                }) || places.iter().any(|(q, _)| (p[0] - f64::from(q.x)).hypot(p[1] - f64::from(q.z)) < 0.65 && (f64::from(q.y) - g.y).abs() < 1.0);
+                }) || places.iter().enumerate().any(|(i, (q, _))| {
+                    // a pair's second stands by its first; strangers keep 1.6 m.
+                    let near = if w.with_last && i + 1 == places.len() { 0.65 } else { 1.6 };
+                    (p[0] - f64::from(q.x)).hypot(p[1] - f64::from(q.z)) < near && (f64::from(q.y) - g.y).abs() < 1.0
+                });
                 if conflict || !platform_segment_clear(built, levels, level, p, p, &benches) {
                     continue;
                 }
