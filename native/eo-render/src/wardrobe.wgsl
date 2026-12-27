@@ -27,7 +27,7 @@ const CLOSET_SHOE = array<vec3<f32>, 8>(
 // and muted colours; three tops in sixteen are light (white, off-white, grey).
 const CLOSET_CITY: bool = false;
 // (`--hair-break`) the hair in locks (agents.rs, the hair swatch).
-const HAIR_BREAK: bool = false;
+const CLOSET_HAIR_BREAK: bool = false;
 const CLOSET_CITY_TOP = array<vec3<f32>, 16>(
     vec3(0.018, 0.018, 0.019), vec3(0.022, 0.021, 0.022), // black
     vec3(0.048, 0.047, 0.046), vec3(0.075, 0.076, 0.078), // charcoal
@@ -47,7 +47,7 @@ const CLOSET_CITY_BOTTOM = array<vec3<f32>, 8>(
 
 const CLOSET_CITY_LIGHTEST: f32 = 0.65;
 
-fn city_cloth(c: vec3<f32>) -> vec3<f32> {
+fn cloth_line_city(c: vec3<f32>) -> vec3<f32> {
     if (CLOSET_CITY) {
         return min(c, vec3<f32>(CLOSET_CITY_LIGHTEST));
     }
@@ -73,14 +73,14 @@ fn dress_cloth(base: vec3<f32>, code: u32, uv: vec2<f32>, p: vec3<f32>, dist: f3
         if (CLOSET_CITY && p.y < 0.03) {
             shoe = select(vec3<f32>(0.025), vec3<f32>(0.42, 0.41, 0.38), dot(shoe, vec3<f32>(0.33)) < 0.2);
         }
-        return city_cloth(mix(base, shoe * value, 0.78));
+        return cloth_line_city(mix(base, shoe * value, 0.78));
     }
     if (uv.x >= 0.5) {
         var lower = CLOSET_BOTTOM[(code >> 8u) & 7u] * (0.62 + 0.056 * f32((code >> 11u) & 15u));
         if (CLOSET_CITY) {
             lower = CLOSET_CITY_BOTTOM[(code >> 8u) & 7u] * (0.82 + 0.024 * f32((code >> 11u) & 15u));
         }
-        return city_cloth(mix(base, lower * value, 0.87));
+        return cloth_line_city(mix(base, lower * value, 0.87));
     }
     var kind = code >> 20u;
     var dye = CLOSET_TOP[code & 15u] * (0.64 + 0.05 * f32((code >> 4u) & 15u));
@@ -117,7 +117,7 @@ fn dress_cloth(base: vec3<f32>, code: u32, uv: vec2<f32>, p: vec3<f32>, dist: f3
         }
     }
     // Preserve the shaded folds and bright trim of the base cloth.
-    return city_cloth(mix(base, dye * value, 0.92 - 0.58 * smoothstep(0.52, 0.86, lum)));
+    return cloth_line_city(mix(base, dye * value, 0.92 - 0.58 * smoothstep(0.52, 0.86, lum)));
 }
 
 // All fine detail is tied to the neutral surface. Limit it to close portraits.

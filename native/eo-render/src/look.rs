@@ -6049,7 +6049,7 @@ fn ao_use_source() -> std::borrow::Cow<'static, str> {
 
 // The brushed finish needs the draw shader's Surface, absent from standalone passes.
 fn look_light_source(rt_gbuf: bool) -> String {
-    let mut src = crate::rt_composite::splice_look_light(crate::shader_src::live_wgsl!("look_light.wgsl"), rt_gbuf);
+    let mut src = crate::far_wear::city_lights_wgsl(crate::rt_composite::splice_look_light(crate::shader_src::live_wgsl!("look_light.wgsl"), rt_gbuf));
     if shader_features().tree_tone {
         src.push('\n');
         src.push_str(crate::wgsl!("tree_tone.wgsl"));

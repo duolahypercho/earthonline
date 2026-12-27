@@ -843,6 +843,11 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
     } else {
         crate::car_lamp_master::with_car_lamp_master(false, || crate::car_records::apply_records(raw()))
     });
+    // (`--people-city-light`) declared in agents_draw.wgsl, so every module
+    // that holds the draw text holds it; on, it is turned here.
+    if people_city_light() {
+        src = src.replacen("const SF_PEOPLE_CITY_LIGHT: bool = false;", "const SF_PEOPLE_CITY_LIGHT: bool = true;", 1);
+    }
     if generated {
         // (`--shared-skeleton`, eo-agents `humans::refit`) a generated person
         // refitted onto a crowd skeleton carries its head's move in
@@ -984,7 +989,7 @@ fn generated_face(uv: vec2f) -> bool {
                 s.albedo = closet_hair(code) * fibres;
             }
             s.rough = clamp(0.76 - 0.115 * fibres, 0.61, 0.74);
-            if (HAIR_BREAK) {
+            if (CLOSET_HAIR_BREAK) {
                 // locks a few centimetres wide running down the head, each its own
                 // tone and turn to the light
                 let lock = vec3<f32>(floor(in.local.x * 55.0 + in.local.z * 31.0), floor(in.local.z * 55.0), floor(in.local.y * 14.0));
@@ -1133,7 +1138,7 @@ pub(crate) fn city_wardrobe(source: String, on: bool) -> String {
 /// locks, not one smooth cap.
 fn hair_break(source: String) -> String {
     let on = std::env::args().rev().find(|a| a == "--hair-break" || a == "--no-hair-break").is_some_and(|a| a == "--hair-break");
-    if crate::lab::toggle_bool("hair_break", on) { source.replace("HAIR_BREAK: bool = false;", "HAIR_BREAK: bool = true;") } else { source }
+    if crate::lab::toggle_bool("hair_break", on) { source.replace("CLOSET_HAIR_BREAK: bool = false;", "CLOSET_HAIR_BREAK: bool = true;") } else { source }
 }
 
 /// (`--people-city-light`, off by default) People take the light the ground and
@@ -1148,7 +1153,7 @@ pub fn people_city_light() -> bool {
 /// The generated constants agents_draw.wgsl reads (`SF_PEOPLE_SHADING`,
 /// `SF_PEOPLE_BOUNCE`, `SF_PEOPLE_LAMPS`).
 pub fn people_shading_wgsl() -> String {
-    format!("const SF_PEOPLE_SHADING: bool = {};\nconst SF_PEOPLE_BOUNCE: bool = {};\nconst SF_PEOPLE_LAMPS: bool = {};\nconst SF_PEOPLE_CITY_LIGHT: bool = {};", people_shading(), people_bounce(), people_lamps(), people_city_light())
+    format!("const SF_PEOPLE_SHADING: bool = {};\nconst SF_PEOPLE_BOUNCE: bool = {};\nconst SF_PEOPLE_LAMPS: bool = {};", people_shading(), people_bounce(), people_lamps())
 }
 
 /// `--car-panels`: the cars' panels cooked taut (eo-agents
@@ -1559,7 +1564,7 @@ pub(crate) fn compact_agent_source(generated: bool, cars_only: bool) -> String {
     with_shader_features(ShaderFeatures::NONE, || {
         let mut src = [
             crate::look::agent_shader_source(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false),
-            "const SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;\nconst SF_PEOPLE_CITY_LIGHT: bool = false;".to_owned(),
+            "const SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;".to_owned(),
             car_wgsl(),
             crate::wgsl!("agents_types.wgsl").to_string(),
             crate::shader_src::live_wgsl!("agents_common.wgsl").to_string(),
@@ -3666,7 +3671,7 @@ impl AgentsGpu {
                         car_sf.interior_pbr = false;
                         car_sf.house_cycles_pbr = false;
                         let mut src = format!(
-                            "{}\nconst SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;\nconst SF_PEOPLE_CITY_LIGHT: bool = false;\n{}\n{}\n{}\n{}\n{}",
+                            "{}\nconst SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;\n{}\n{}\n{}\n{}\n{}",
                             crate::look::with_shader_features(draw_features, || agents_city_source_for(false, false)),
                             car_wgsl(),
                             crate::wgsl!("agents_types.wgsl"),
@@ -5898,7 +5903,7 @@ mod tests {
             super::set_people_capsules(capsules);
             super::set_people_lamps(lamps);
             let konst = super::people_shading_wgsl();
-            assert_eq!(konst, format!("const SF_PEOPLE_SHADING: bool = {shading};\nconst SF_PEOPLE_BOUNCE: bool = {bounce};\nconst SF_PEOPLE_LAMPS: bool = {lamps};\nconst SF_PEOPLE_CITY_LIGHT: bool = false;"));
+            assert_eq!(konst, format!("const SF_PEOPLE_SHADING: bool = {shading};\nconst SF_PEOPLE_BOUNCE: bool = {bounce};\nconst SF_PEOPLE_LAMPS: bool = {lamps};"));
             assert_eq!(super::people_contact_wgsl().contains("fn agent_contact_vs"), contact || capsules);
             assert_eq!(super::people_contact_wgsl().contains("fn pk_sky"), capsules);
             assert_eq!(super::people_ground_pass(), contact || capsules);

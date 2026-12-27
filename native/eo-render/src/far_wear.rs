@@ -31,6 +31,14 @@ pub fn city_lights() -> bool {
     from_env("--city-lights", "--no-city-lights")
 }
 
+/// look_light.wgsl with `--city-lights`' constant as this run has it.
+pub(crate) fn city_lights_wgsl(src: String) -> String {
+    if city_lights() || crate::lab::toggle_u32("city_lights", 0) == 1 {
+        return src.replace(CL_OFF, CL_ONWARD);
+    }
+    src
+}
+
 /// `--far-roofs`.
 pub fn roofs() -> bool {
     from_env("--far-roofs", "--no-far-roofs")
@@ -76,7 +84,7 @@ pub fn rooms_wgsl(src: &str) -> String {
         (window_rule(), WL_OFF, WL_ONWARD),
         (from_env("--wall-weather", "--no-wall-weather"), WW_OFF, WW_ONWARD),
         (from_env("--shop-interiors", "--no-shop-interiors"), SI_OFF, SI_ONWARD),
-        (from_env("--city-lights", "--no-city-lights") || crate::lab::toggle_u32("city_lights", 0) == 1, CL_OFF, CL_ONWARD),
+        (city_lights() || crate::lab::toggle_u32("city_lights", 0) == 1, CL_OFF, CL_ONWARD),
         (from_env("--true-glass", "--no-true-glass") || crate::lab::toggle_u32("true_glass", 0) == 1, TG_OFF, TG_ONWARD),
         (from_env("--wall-variance", "--no-wall-variance") || crate::lab::toggle_u32("wall_variance", 0) == 1, WV_OFF, WV_ONWARD),
         (from_env("--wavy-glass", "--no-wavy-glass") || crate::lab::toggle_u32("wavy_glass", 0) == 1, GW_OFF, GW_ONWARD),

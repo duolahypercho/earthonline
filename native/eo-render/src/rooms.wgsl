@@ -5381,7 +5381,6 @@ fn tg_opening(glaze: vec2<f32>) -> vec2<f32> {
 // to its mean share, so a light keeps its colour at one pixel. The table is
 // assets/sf-night-lights.json; other tall towers draw shares read from the night
 // photographs (INFERRED), no more colour than they show.
-const CL_ON: bool = false;
 const CL_DAY: u32 = 0u; // days since 1970, set when the shader is composed
 const CL_HOLIDAY: bool = false; // the light calendar (far_wear.rs): late November to 11 January
 // city-lights table: begin (tools/night_lights.py)
@@ -5972,42 +5971,4 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
         }
     }
     return lit;
-}
-
-// (`--city-lights`) the light the street lamps give a street, past the frame's own lamp
-// lights: the lux of a lit street's mean where the lamp map's pools fall short of it (IES
-// RP-8 practice: about 8 lux on a residential street, 22 on an arterial), for the roadway
-// and the foot of the walls. `w`: 1 on an arterial (16 m either side of its line, from the
-// city's own roads), which also carries traffic.
-const CL_ART_N: u32 = 16u;
-const CL_ART = array<vec4<f32>, 16>(
-    vec4<f32>(-1494.0, 1755.0, -625.0, 956.0),
-    vec4<f32>(-625.0, 956.0, 285.0, 50.0),
-    vec4<f32>(285.0, 50.0, 2206.0, -1865.0),
-    vec4<f32>(2371.0, -1760.0, 614.0, -5.0),
-    vec4<f32>(614.0, -5.0, -26.0, 1420.0),
-    vec4<f32>(-26.0, 1420.0, 94.0, 3315.0),
-    vec4<f32>(-512.0, -2996.0, -329.0, -1861.0),
-    vec4<f32>(-329.0, -1861.0, 6.0, 328.0),
-    vec4<f32>(-3951.0, -342.0, -2140.0, -521.0),
-    vec4<f32>(-2140.0, -521.0, -166.0, -852.0),
-    vec4<f32>(1527.0, -914.0, 2416.0, -20.0),
-    vec4<f32>(2416.0, -20.0, 2592.0, 389.0),
-    vec4<f32>(500.0, -2737.0, 1414.0, -1939.0),
-    vec4<f32>(1393.0, -2999.0, 1907.0, -2379.0),
-    vec4<f32>(1907.0, -2379.0, 2258.0, -1885.0),
-    vec4<f32>(2258.0, -1885.0, 2574.0, -1410.0));
-const CL_LUX_STREET: f32 = 8.0;
-const CL_LUX_ARTERIAL: f32 = 22.0;
-
-fn cl_arterial(xz: vec2<f32>) -> f32 {
-    var on = 0.0;
-    for (var i = 0u; i < CL_ART_N; i = i + 1u) {
-        var art = CL_ART;
-        let s = art[i];
-        let ab = s.zw - s.xy;
-        let h = clamp(dot(xz - s.xy, ab) / max(dot(ab, ab), 1.0), 0.0, 1.0);
-        on = max(on, 1.0 - smoothstep(14.0, 22.0, distance(xz, s.xy + ab * h)));
-    }
-    return on;
 }

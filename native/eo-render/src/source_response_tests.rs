@@ -838,7 +838,18 @@ fn lk_lamp_texel(uv: vec2f) -> f32 { return lk_lamp_channel(vec2f(1.,0.), skyu.f
         src.push_str(light_function(crate::wgsl!("sky_common.wgsl"), name));
         src.push(char::from(10));
     }
-    for name in ["lk_pool_share", "lk_lamp_channel", "lk_far_street_light"] {
+    // (`--city-lights`, off as a run without it) what `lk_far_street_light` names
+    // beside its functions: the switch, the streets' lux and the arterials.
+    let constant = |name: &str| {
+        let start = city.find(&format!("const {name}")).unwrap();
+        &city[start..start + city[start..].find(";\n").unwrap() + 2]
+    };
+    for name in ["CL_ON", "CL_LUX_STREET", "CL_LUX_ARTERIAL", "CL_ART_N", "CL_ART ="] {
+        src.push_str(constant(name));
+    }
+    src.push_str(light_function(&city, "cl_arterial"));
+    src.push('\n');
+    for name in ["lk_pool_share", "lk_lamp_channel", "lk_far_lamp", "lk_far_street_light"] {
         src.push_str(light_function(&city, name));
         src.push('\n');
     }
