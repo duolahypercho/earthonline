@@ -21,6 +21,18 @@ No source, agency or author listed here endorses Earth Online.
 
 ## Code
 
+### Native MetaHuman behavior evaluation
+
+The [DNA reader and evaluator](native/eo-agents/src/dna/mod.rs) adapt the
+indexed data layout and the conditional, pose-space, radial basis and
+joint evaluation algorithms from [OpenRigLogic 5.9](https://github.com/EpicGames/OpenRigLogic/tree/d3d329bbd6992ac38adc1c1b24203ceb998f75c0).
+The Rust implementation uses sparse control columns and reusable instance
+storage. The native build contains no Epic libraries or character files.
+
+Copyright (c) 2026 Epic Games, Inc. The [MIT license](native/eo-agents/LICENSES/OpenRigLogic-MIT.txt)
+applies to the upstream work. This notice concerns the evaluator only.
+Source characters and materials retain their own terms.
+
 ### MetaHuman crowd assembly
 
 Unreal Engine, Copyright 1998–2026 Epic Games, Inc. All rights reserved.

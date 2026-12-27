@@ -1,6 +1,6 @@
 # What transfers from MetaHuman and Humanoid
 
-Earth Online cooks private geometry to its own mesh format and samples a shared 55-joint motion library. Two different comparisons help keep that boundary testable.
+Earth Online cooks private geometry to its own mesh format and samples a shared 55-joint motion library. The following comparisons help test which data survive that conversion.
 
 ## Facial evaluation
 
@@ -23,6 +23,34 @@ The standalone 5.9 library and the installed 5.9 authoring library read identica
 The facial sweep used neutral, every individual raw control, and five combinations at quarter, half, three-quarter, full and released strength. The combinations paired both blinks, both smile corners, both blinks with inner squint, the four funnel controls, and both smile corners with the jaw. The body sweep used 44 unit quaternions. Starting with identity, it rotated one joint at a time through ±0.36 radians around each local axis and finished at rest. Independent scalar pulses are invalid inputs for such rotations.
 
 This establishes agreement between two reference evaluators. It does not prove equivalence of a 55-joint approximation, visual quality, permission to redistribute art, or the existence of independent expression rigs for the two studies. The private inputs, reference outputs and build products stay outside Git.
+
+### Repeating the comparison with Earth Online's Rust evaluator
+
+The [reader and evaluator](../../native/eo-agents/src/dna/mod.rs) accept indexed DNA with supported layer versions, centimetre positions and XYZ rotations. This run covers face 2.5 and body 2.8. Unsupported versions, nonempty learned operators, missing quaternion channels and non-unit rotations give errors. Raw rotations and expressions can be supplied together. GUI inputs assume identity joint drivers. The skin pass evaluates one palette for all parts at a chosen detail level, applies vertex targets and skins by position. It transforms source normals per corner. A large shape change may require recalculating normals from the new surface.
+
+The reference program uses a private, separately built copy of the [MIT-licensed 5.9 code](https://github.com/EpicGames/OpenRigLogic/tree/d3d329bbd6992ac38adc1c1b24203ceb998f75c0). It never links into Earth Online. On a little-endian host with 32-bit floats, compile [rig-reference.cpp](rig-reference.cpp) as C++20 against that revision's headers and release library, with matching build definitions. We used the static library with SSE and all six axis orders enabled, AVX and half precision disabled. The program explicitly selects scalar float evaluation. Run the following from the checkout, replacing the three paths. Keep both inputs and all reference outputs private.
+
+```sh
+/path/to/rig-reference /private/source.dna /private/new.dvr
+cd native
+cargo run --release -p eo-agents --example dna_probe -- /private/source.dna /private/new.dvr
+```
+
+Omit the last argument for an independent reader, neutral surface and error-state check. The full comparison runs every non-rotation raw input at one, each quaternion driver at ±0.36 radians about each local axis, and 128 mixed cases including rest at both ends. Every GUI slider is sampled in each direction, followed by 64 mixed GUI cases including a release. The [probe](../../native/eo-agents/examples/dna_probe.rs) also interleaves levels and repeats every thirteenth record to detect stale state. It compares every joint attribute, shape weight and map value. Maximum absolute tolerances are 0.0002 degrees for angles, 0.00002 cm for positions and 0.00002 for dimensionless outputs.
+
+| Study | Raw cases | GUI cases | Largest translation difference, cm | Largest angular difference, degrees | Largest neutral vertex displacement, mm |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Face, eight levels | 3,176 | 3,296 | 0.00000191 | 0.00000668 | 0.000615 |
+| Masculine body, four levels | 1,568 | 0 | 0.00000668 | 0.00009537 | 0.000551 |
+| Feminine body, four levels | 1,568 | 0 | 0.00000668 | 0.00009537 | 0.000803 |
+
+The 9,608 cases had no violations. All facial map outputs matched exactly. The largest scale difference was 0.000000731. There were no blend channels in these three assets, so this run cannot validate a blend-channel rig. The figures cover rig evaluation and a separate neutral bind check. They do not test skinned vertices under motion against Epic's renderer. A scalar comparison also avoids depending on the hardware estimate used by the vectorised reciprocal square root.
+
+## Humanoit character authoring
+
+The [asset manifest](../../native/assets/metahuman-actor-manifest.json) identifies the related editor as **Humanoit**. The [pinned head converter](https://github.com/azakhary/humanoit/blob/29ef3b4d429ff6211194d36fe369158e784d0e1c/services/character-head/convert.py) has the same blob at [the newer revision studied here](https://github.com/azakhary/humanoit/blob/36021fae83065b0112b2a4b4ccc165bb79826857/services/character-head/convert.py). It separates regional identity components, rig response and lash attachment. A rest-shape change alone cannot validate performance transfer.
+
+The local calibration input matches the complete file hash in the [2.4 body reader](https://github.com/azakhary/humanoit/blob/36021fae83065b0112b2a4b4ccc165bb79826857/services/character-body/dna.mjs). The [joint and surface basis](https://github.com/azakhary/humanoit/blob/36021fae83065b0112b2a4b4ccc165bb79826857/services/character-body/rig.mjs) couples 379 surface controls and 50 joint controls. Joint translation propagates through the hierarchy and the skin weights. Treating only the surface channels as body shape would leave the skeleton behind. The [measurement fitter](https://github.com/azakhary/humanoit/blob/36021fae83065b0112b2a4b4ccc165bb79826857/src/epic/solve.js) pairs mirrored parameters, uses 15 global modes for correlated changes and solves a small system in measurement space. Its [tapes](https://github.com/azakhary/humanoit/blob/36021fae83065b0112b2a4b4ccc165bb79826857/src/epic/tapes.js) distinguish physical measurements from statistical scores. A fat score has no units of percent, and a body shape does not establish a person's weight in kilograms.
 
 ## Humanoid motion
 

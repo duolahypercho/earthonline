@@ -22,6 +22,7 @@ pub mod catalog;
 pub mod cmu_retarget; // (`--hero-locomotion`) curated 60 fps continuous athletic mocap retargeter & motion-matching database
 pub mod corridor_life; // (`--no-corridor-life`) realistic SF street-life calibration, slope/stair gaits, and curated avatar pools
 pub mod creatures; // (`--npc-life` dogs, `--pigeons`) animals skinned from clip sets of their own (`CLASS_CREATURE`)
+pub mod dna; // Indexed MetaHuman controls and native joint behavior
 pub mod feed;
 pub mod gait;
 pub mod hero_locomotion; // (`--hero-locomotion`) 6-layer motion matching, inertialization, stride/orientation warping, world foot-lock & spine inertia
