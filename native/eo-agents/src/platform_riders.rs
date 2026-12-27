@@ -13,8 +13,14 @@ pub struct Waiting {
     pub u: f64,
     pub back: f64,
     pub off: f64,
-    /// The second of a pair: it stands by the rider before it.
+    /// Not the first of its party: it stands by the rider before it.
     pub with_last: bool,
+}
+
+/// Whether `--platform-riders` is on the command line.
+pub fn on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::args().rev().find(|a| a == "--platform-riders" || a == "--no-platform-riders").is_some_and(|a| a == "--platform-riders"))
 }
 
 /// The strip either side of the platform's middle left for walking, m.
@@ -28,8 +34,8 @@ pub fn edge_riders(lo: f64, hi: f64, per_m: f64, seed: u64) -> Vec<Waiting> {
         x = (x ^ (x >> 29)).wrapping_mul(0x94D0_49BB_1331_11EB);
         ((x ^ (x >> 31)) >> 11) as f64 / (1u64 << 53) as f64
     };
-    // a party is 1.25 riders on average.
-    let mean = 1.25 / per_m.max(1e-3);
+    // a party is 1.55 riders on average: most come alone, some two to four.
+    let mean = 1.55 / per_m.max(1e-3);
     let mut out = vec![];
     let (mut u, mut k) = (lo, 0u64);
     loop {
@@ -37,20 +43,35 @@ pub fn edge_riders(lo: f64, hi: f64, per_m: f64, seed: u64) -> Vec<Waiting> {
         if u >= hi {
             return out;
         }
-        // near the doors, not out in the walkway down the middle.
-        let back = 1.65 + 0.65 * draw(k + 1);
-        if draw(k + 2) < 0.25 {
-            let turn = 1.2 + 0.4 * draw(k + 3);
-            out.push(Waiting { u, back, off: turn, with_last: false });
-            out.push(Waiting { u: u + 0.75 + 0.2 * draw(k + 4), back: back + 0.3 * (draw(k + 5) - 0.5), off: -turn, with_last: true });
-            // the next party is spaced from the second of this one.
-            u += 0.95;
-        } else {
+        // anywhere between the warning strip and the walkway.
+        let back = 1.6 + 1.6 * draw(k + 1) * draw(k + 1).sqrt();
+        let size = match (draw(k + 2) * 100.0) as u32 {
+            0..62 => 1,
+            62..86 => 2,
+            86..95 => 3,
+            _ => 4,
+        };
+        if size == 1 {
             // most watch the track; some look along it for the train.
-            let off = if draw(k + 3) < 0.2 { 1.45 } else { 1.1 * draw(k + 4) };
+            let off = if draw(k + 3) < 0.3 { 1.45 } else { 1.2 * draw(k + 4) };
             out.push(Waiting { u, back, off: if draw(k + 5) < 0.5 { -off } else { off }, with_last: false });
+        } else {
+            // turned to each other round the party's middle.
+            let mut last = u;
+            for m in 0..size {
+                let j = 16 + 4 * m as u64;
+                if m > 0 {
+                    last += 0.55 + 0.3 * draw(k + j);
+                }
+                let toward = if 2 * m < size { 1.0 } else { -1.0 };
+                let off = toward * (0.7 + 0.9 * draw(k + j + 1));
+                let back = (back + 0.7 * (draw(k + j + 2) - 0.5)).clamp(1.45, 3.4);
+                out.push(Waiting { u: last, back, off, with_last: m > 0 });
+            }
+            // the next party is spaced from the last of this one.
+            u = last;
         }
-        k += 8;
+        k += 64;
     }
 }
 
@@ -59,7 +80,7 @@ mod tests {
     use super::*;
 
     /// (`--platform-riders`) An edge's riders are unevenly spaced, some in
-    /// pairs, back from the edge, and none turned to the wall.
+    /// parties of two to four, back from the edge, and none turned to the wall.
     #[test]
     fn platform_riders_stand_as_people_wait() {
         let riders = edge_riders(0.0, 2000.0, WAITING_PER_EDGE_M, 7);
@@ -68,11 +89,16 @@ mod tests {
         assert!(riders.iter().all(|w| w.back >= 1.45 && w.back <= 3.4 && w.off.abs() <= 100f64.to_radians()));
         let gaps: Vec<f64> = riders.windows(2).map(|w| (w[1].u - w[0].u).abs()).collect();
         let pairs = riders.iter().filter(|w| w.with_last).count() as f64 / riders.len() as f64;
-        // parties stand apart: only the second of a pair is within 2 m.
+        // parties stand apart: only those of one party are within 2 m.
         assert!(riders.windows(2).all(|w| w[1].with_last || w[1].u - w[0].u >= 2.2 - 1e-9));
         let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
         let spread = (gaps.iter().map(|g| (g - mean).powi(2)).sum::<f64>() / gaps.len() as f64).sqrt();
         eprintln!("platform riders: {per_m:.2} a metre, gap {mean:.1} +- {spread:.1} m, {:.0} % close pairs", 100.0 * pairs);
-        assert!(spread > 0.5 * mean && pairs > 0.1 && pairs < 0.35);
+        assert!(spread > 0.5 * mean && pairs > 0.2 && pairs < 0.5);
+        let mut sizes = vec![0usize];
+        for w in &riders {
+            if w.with_last { *sizes.last_mut().unwrap() += 1 } else { sizes.push(1) }
+        }
+        assert!((2..=4).all(|n| sizes.contains(&n)) && sizes.iter().all(|&n| n <= 4));
     }
 }

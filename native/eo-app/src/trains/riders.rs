@@ -637,6 +637,37 @@ impl Roster {
             }
             return;
         }
+        // (`--platform-riders`) each rider's place along and off the edge and
+        // their facing drawn apart (one draw for all three put them in a
+        // slanted row), alone or a party of two to four.
+        if eo_agents::platform_riders::on() {
+            let draw = |k: u32| (mix(key ^ k) >> 8) as f32 / 16777216.;
+            let party = match mix(key ^ 0x51) % 100 {
+                0..55 => 1,
+                55..80 => 2,
+                80..92 => 3,
+                _ => 4,
+            };
+            let (cx, cz) = (min_x + draw(1) * (max_x - min_x).clamp(0., 1.6), (draw(2) - 0.5) * space);
+            for m in 0..party {
+                let own = key.wrapping_add(m * 17 + 1);
+                let (x, z, yaw) = if party == 1 {
+                    (cx, cz, -FRAC_PI_2 + (draw(3) - 0.5) * 2.6)
+                } else {
+                    // round the party's middle, facing into it
+                    let a = std::f32::consts::TAU * m as f32 / party as f32 + draw(4) * 6.;
+                    let r = 0.45 + 0.15 * draw(5 + m);
+                    ((cx + r * a.cos()).clamp(min_x, max_x), cz + r * a.sin(), (-a.cos()).atan2(-a.sin()) + (draw(9 + m) - 0.5) * 0.6)
+                };
+                let action = match mix(own ^ 0x77) % 10 {
+                    0..3 => Browse,
+                    3..6 if party > 1 => Talk,
+                    6 if party > 1 && gestures => Listen,
+                    _ => Wait,
+                };
+                place(x, z, yaw, action, 0., own);
+            }
+        } else {
         match key % 8 {
             0 | 1 if space > 2.2 => place(x, 0., 0., Wait, space.min(3.4), key),
             2 if max_x - min_x > 0.65 => {
@@ -662,6 +693,7 @@ impl Roster {
                     key,
                 );
             }
+        }
         }
         if key % 3 == 1 && fit.bits() == 0 && module.steer > 0.92 {
             place(

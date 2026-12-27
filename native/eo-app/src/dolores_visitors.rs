@@ -236,7 +236,7 @@ pub(super) fn make_visitor(
         pos: [wx as f32, y as f32, wz as f32],
         model: model_id,
         rot,
-        color: 0xffff_ffff,
+        color: crate::corridor_life::clothes(lib, key),
         flags: 0,
         anim,
         steer: 0.0,

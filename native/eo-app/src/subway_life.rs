@@ -3148,6 +3148,7 @@ fn peak_waiting_places(
         let (lo, hi) = g.floor_u;
         for (edge, sign) in [(g.floor_v.0, -1.), (g.floor_v.1, 1.)] {
             let seed = (i64::from(level) * 4 + if sign > 0. { 1 } else { 2 }) as u64;
+            let mut party = 0;
             for w in eo_agents::platform_riders::edge_riders(lo + 4., hi - 4., eo_agents::platform_riders::WAITING_PER_EDGE_M, seed) {
                 // never in the walkway down the middle.
                 let half = 0.5 * (g.floor_v.1 - g.floor_v.0);
@@ -3156,14 +3157,17 @@ fn peak_waiting_places(
                     continue;
                 }
                 let p = g.to_xz([w.u, edge - sign * back]);
+                if !w.with_last {
+                    party = places.len();
+                }
                 let conflict = routes.iter().filter(|r| r.level == level).any(|route| {
                     route.segments.iter().any(|s| match s {
                         Segment::Walk { a, b, .. } | Segment::RideEscalator { a, b, .. } => seg_dist_2d(p, [a.x, a.z], [b.x, b.z]) < 0.6,
                         Segment::Dwell { pos, .. } | Segment::Transition { pos, .. } => (p[0] - pos.x).hypot(p[1] - pos.z) < 0.8,
                     })
                 }) || places.iter().enumerate().any(|(i, (q, _))| {
-                    // a pair's second stands by its first; strangers keep 1.6 m.
-                    let near = if w.with_last && i + 1 == places.len() { 0.65 } else { 1.6 };
+                    // a party stands together; strangers keep 1.6 m.
+                    let near = if w.with_last && i >= party { 0.5 } else { 1.6 };
                     (p[0] - f64::from(q.x)).hypot(p[1] - f64::from(q.z)) < near && (f64::from(q.y) - g.y).abs() < 1.0
                 });
                 if conflict || !platform_segment_clear(built, levels, level, p, p, &benches) {
