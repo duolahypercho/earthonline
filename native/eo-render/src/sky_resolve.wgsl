@@ -697,7 +697,8 @@ fn rs_no_green(c: vec4<f32>) -> vec4<f32> {
 fn rs_aaa_vol_dusk(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
     let graded = rs_aaa_vol_sky(volume, uv, dist, ray, d, sea_t);
     // (`natural.w`: the switch itself; `natural.x` is none once the sun is 2 degrees down)
-    if (!(skyu.natural.w > 0.0 && d <= 0.0 && sea_t >= 1e8 && look.sun.y < 0.10) || skyu.atmo3.x > 0.5) {
+    let city_w = rs_city_cloud_w();
+    if (!(skyu.natural.w > 0.0 && d <= 0.0 && sea_t >= 1e8 && look.sun.y < 0.10) || (skyu.atmo3.x > 0.5 && city_w <= 0.0)) {
         return graded;
     }
     var clear_rgb = vec3<f32>(0.0);
@@ -706,8 +707,7 @@ fn rs_aaa_vol_dusk(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, 
     let soft = rs_soft_twi_cloud(uv, volume, &clear_rgb, &clear_w, &soft_a);
     let cover = clamp(1.0 - soft.a, 0.0, 1.0);
     // (a thin edge stays mostly sky: at full weight from a cover of 0.12 the clouds were cut out)
-    // (`--true-sunset`: not once the city lights the clouds, `rs_city_cloud_w`)
-    let w = skyu.natural.w * (1.0 - smoothstep(0.03, 0.10, look.sun.y)) * smoothstep(0.02, 0.80, cover) * (1.0 - rs_city_cloud_w());
+    let w = skyu.natural.w * (1.0 - smoothstep(0.03, 0.10, look.sun.y)) * smoothstep(0.02, 0.80, cover);
     if (!(w > 0.0)) {
         return graded;
     }
@@ -721,7 +721,18 @@ fn rs_aaa_vol_dusk(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, 
     // the thin edge is the clear sky beside it, not the volume's own violet: that stood as a rim
     let edge = after * smoothstep(0.0, 0.06, cover) * smoothstep(0.0, 0.2, clear_w);
     let under = mix(graded, vec4<f32>(rs_sky_colour(clear_rgb, ray.y), soft_a), edge);
-    return mix(under, vec4<f32>(light, thick), w);
+    let out = mix(under, vec4<f32>(light, thick), select(w, 0.0, skyu.atmo3.x > 0.5));
+    if (!(city_w > 0.0)) {
+        return out;
+    }
+    // (`--true-sunset`) over a lit city a cloud is lit from below: a warm grey a little over the
+    // sky beside it, more toward the horizon's lights, soft and thin at its edges. All of it from
+    // the blurred picture: the volume's own half-size samples stood as hard blotches.
+    let sky_c = mix(soft.rgb, beside, smoothstep(0.0, 0.2, clear_w));
+    let lift = 1.04 + 0.45 * exp(-max(ray.y, 0.0) / 0.2);
+    let lit = vec3<f32>(1.16, 1.0, 0.88) * (lk_luma(sky_c) * lift);
+    let thin = smoothstep(0.05, 0.9, cover);
+    return vec4<f32>(mix(out.rgb, mix(sky_c, lit, thin), city_w * smoothstep(0.01, 0.25, cover)), out.a);
 }
 
 // (`--true-sunset`, `more2.w`) 0 with the sun up, 1 from 4 deg under: the clouds are the city's.
@@ -831,17 +842,7 @@ fn rs_aaa_vol_sky(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d
                 let sky_est = mix(fallback_sky, clear_sky, smoothstep(0.0, 0.45, clear_w));
                 // Gentle atmospheric translucency: soft velvety twilight wisps ~12-22% deeper than surrounding sky.
                 let veil_w = raw_cov * mix(0.56, 0.72, smoothstep(0.05, 0.44, el));
-                var wisp = mix(base_c, sky_est * mix(0.95, 0.82, raw_cov), veil_w);
-                let lit_k = rs_city_cloud_w();
-                if (lit_k > 0.0) {
-                    // (`--true-sunset`) over a lit city a cloud is lit from below: warm grey,
-                    // brighter toward the horizon's lights, thin at its edges so the sky shows
-                    // through, and shaded as the volume shades it, not one blurred grey disc
-                    let own = clamp(1.0 - vol_in.a, 0.0, 1.0);
-                    let shade = clamp(lk_luma(vol_in.rgb) / max(lk_luma(sv.rgb), 1e-6), 0.65, 1.5);
-                    let lit = vec3<f32>(1.14, 1.0, 0.88) * (lk_luma(sky_est) * (1.05 + 0.7 * exp(-el / 0.2)) * shade);
-                    wisp = mix(wisp, mix(sky_est, lit, 0.85 * pow(own, 1.7)), lit_k);
-                }
+                let wisp = mix(base_c, sky_est * mix(0.95, 0.82, raw_cov), veil_w);
                 out_rgb = mix(out_rgb, wisp, dusk_n);
             }
         }
