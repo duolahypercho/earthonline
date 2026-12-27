@@ -8,6 +8,7 @@
 
 use crate::enterable::Interior;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::RwLock;
 
 use crate::facade::{given_switch, last_switch};
@@ -55,7 +56,17 @@ pub fn part(args: &[String], on: &str, off: &str) -> bool {
 
 /// Whether this run asked for the base.
 pub fn asked() -> bool {
+    #[cfg(test)]
+    if FORCED.get() {
+        return true;
+    }
     requested(crate::rt_gi::process_args())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// (tests) The base for this thread alone.
+    static FORCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Where the station's vertices have their baked light.
@@ -132,6 +143,23 @@ fn rb_sky() -> f32 {{
 "));
 }
 
+/// Window glass lets rays through, whatever it is drawn as: as a `fixed` plan's panes (left off
+/// the building's ray range, kit.rs) and every blended pane (rt_scene.rs takes no blended model
+/// object; a prop's glass has a slot of its own). `ranges` of objects to trace, without those
+/// `glass` names: a model's pane drawn as solid.
+pub fn without_glass(ranges: Vec<Range<usize>>, glass: impl Fn(usize) -> bool) -> Vec<Range<usize>> {
+    let mut out = vec![];
+    for r in ranges {
+        let mut from = r.start;
+        for i in r.clone().filter(|&i| glass(i)) {
+            out.extend((from < i).then_some(from..i));
+            from = i + 1;
+        }
+        out.extend((from < r.end).then_some(from..r.end));
+    }
+    out
+}
+
 /// One box of a room, as plain data. A room of several boxes or storeys is several specs
 /// (`volumes`). Local frame: `x` along `across` from `origin`, `z` along `back`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -163,6 +191,9 @@ pub struct RoomSpec {
 
 /// The sides in the order of `IV_PORTAL_*`'s bits.
 const SIDE_BITS: [u32; 4] = [IV_PORTAL_FRONT, IV_PORTAL_BACK, IV_PORTAL_LEFT, IV_PORTAL_RIGHT];
+const SIDE_BITS_ALL: u32 = IV_PORTAL_FRONT | IV_PORTAL_BACK | IV_PORTAL_LEFT | IV_PORTAL_RIGHT;
+/// interior_volumes.rs `IV_ROOF_SIDES`, here without its glass roof's bit.
+const EXPLICIT_SIDES: f32 = 32.0;
 /// An opening farther than this from every side of a box is not one of its walls' (m).
 const OF_THE_WALL_M: f64 = 1.2;
 
@@ -266,6 +297,13 @@ impl RoomSpec {
             v = v.with_roof_sides(seal, 0.0, self.open);
         }
         if mark {
+            // A room of the base has no band of outdoor sky before its openings: daylight comes by
+            // the rays. The stand-in (a seal falling to 0.35 within an opening's reach, so the drawn
+            // sky lit the floor there and the room rules, which ask for more than half, stopped) is
+            // off where the volume says its sides are explicit (interior_volumes.rs `weight_for`).
+            if !glazed && v.portal_rect[2] as u32 & SIDE_BITS_ALL != 0 {
+                v.portal_rect[2] += EXPLICIT_SIDES;
+            }
             for (k, s) in self.spans.into_iter().enumerate() {
                 let side = self.size[usize::from(k >= 2)];
                 v.haze_params[k] = pack([s[0] / side, s[1] / side]);
@@ -298,10 +336,18 @@ pub fn volumes(parts: &[RoomSpec]) -> Vec<InteriorVolume> {
 pub fn lamp(l: GpuShopLight) -> GpuShopLight {
     let bright = l.colour[0] * 0.2126 + l.colour[1] * 0.7152 + l.colour[2] * 0.0722;
     if l.security > 1.5 || bright <= 0.0 {
-        return l;
+        return far_enough(l);
     }
+    let l = far_enough(l);
     in_true_lux(GpuShopLight { colour: l.colour.map(|c| c / bright), ..l })
 }
+
+/// A lamp reaches at least to where it gives 1 % of a lit room's light (about 1 lx of 100), with
+/// room for the shader's fade toward its end: a shorter range drew the sphere's edge on the floor.
+pub fn far_enough(l: GpuShopLight) -> GpuShopLight {
+    GpuShopLight { range: l.range.max(1.5 * l.candela.max(0.0).sqrt()).min(MOST_REACH_M), ..l }
+}
+const MOST_REACH_M: f32 = 30.0;
 
 /// Every lamp that stands in a room of the base made `lamp`'s way; the others are not touched.
 pub fn relight(lamps: &mut [GpuShopLight], rooms: &[InteriorVolume]) {
@@ -367,6 +413,11 @@ pub struct Footprint {
     /// Each storey's floor outlines in the world's plan (empty: the walls' outline alone). Where one
     /// stands out past the front wall (a projecting bay) the room goes with it.
     pub floors: Vec<Vec<[f64; 2]>>,
+    /// The plan's rooms: each one's storey and `[s0, s1, w0, w1]` in the front's frame. A room the
+    /// boxes over the outline miss (one over the entry recess, a bay) gets a box of its own.
+    pub rooms: Vec<(usize, [f64; 4])>,
+    /// The front door's sill (world y): under it, what stands in the recess is the open entry.
+    pub sill: f64,
     /// Each window: its middle in the world, and its half width and half height.
     pub panes: Vec<([f64; 3], [f64; 2])>,
 }
@@ -432,7 +483,17 @@ pub fn footprint(f: &Footprint) -> Vec<InteriorVolume> {
         let bay = f.floors.get(k).into_iter().flatten().map(|&p| along(p)).filter(|p| p[1] > w1 + 2.0 * WALL_M).fold(None, |b: Option<[f64; 3]>, [s, w]| {
             Some(b.map_or([s, s, w], |[a, z, f]| [a.min(s), z.max(s), f.max(w)]))
         });
-        for &[a, b, w] in boxes.iter().chain(bay.as_ref().filter(|b| b[1] - b[0] > 0.6)) {
+        let mut all = boxes.clone();
+        all.extend(bay.filter(|b| b[1] - b[0] > 0.6));
+        // the plan's rooms this storey that no box holds whole
+        for &(_, [r0, r1, r2, r3]) in f.rooms.iter().filter(|r| r.0 == k) {
+            let entry = f.recess.is_some_and(|[a, b, leaf]| floor < f.sill - 1.0 && r0 >= a - 0.1 && r1 <= b + 0.1 && r2 >= leaf - 0.1);
+            let held = all.iter().any(|&[a, b, w]| r0 >= a - WALL_M && r1 <= b + WALL_M && r2 >= w0 - WALL_M && r3 <= w + 0.05);
+            if !entry && !held {
+                all.push([r0 - LAP_M, r1 + LAP_M, r3 + LAP_M]);
+            }
+        }
+        for &[a, b, w] in &all {
             let (u0, u1) = ((front[0] - a).max(0.0), (front[1] - a).min(b - a));
             let spec = RoomSpec {
                 origin: [f.origin[0] + f.u[0] * a + f.n[0] * w, f.origin[1] + f.u[1] * a + f.n[1] * w],
@@ -529,7 +590,7 @@ fn solid_angle(l: &GpuShopLight) -> f64 {
 
 /// `l` giving `lumens`: its candela from its own shape.
 pub fn fitting(l: GpuShopLight, lumens: f64) -> GpuShopLight {
-    GpuShopLight { candela: (lumens / solid_angle(&l)) as f32, ..l }
+    far_enough(GpuShopLight { candela: (lumens / solid_angle(&l)) as f32, ..l })
 }
 
 /// A warm lamp's colour as the engine's records have it: the stucco home's 3,000 K lamp,
@@ -801,6 +862,8 @@ mod tests {
             origin: [0.0, 0.0],
             u: [1.0, 0.0],
             n: [0.0, 1.0],
+            rooms: vec![],
+            sill: 0.0,
             ring: vec![[0.0, 0.0], [8.0, 0.0], [8.0, -12.0], [0.0, -12.0]],
             recess: Some([1.0, 2.5, -3.0]),
             storeys: vec![[0.0, 2.7], [3.0, 5.7]],
@@ -816,9 +879,9 @@ mod tests {
         assert!(!inside([1.8, 1.0, -1.0]), "the steps");
         assert!(inside([5.0, 1.0, -1.0]) && inside([1.8, 1.0, -5.0]));
         // the upper storey opens to the front, the lower to the back
-        assert_eq!(v[0].portal_rect[2] as u32, IV_PORTAL_BACK);
-        assert_eq!(v[3].portal_rect[2] as u32, IV_PORTAL_FRONT);
-        assert_eq!(v[6].portal_rect[2] as u32, IV_PORTAL_FRONT);
+        assert_eq!(v[0].portal_rect[2] as u32 & SIDE_BITS_ALL, IV_PORTAL_BACK);
+        assert_eq!(v[3].portal_rect[2] as u32 & SIDE_BITS_ALL, IV_PORTAL_FRONT);
+        assert_eq!(v[6].portal_rect[2] as u32 & SIDE_BITS_ALL, IV_PORTAL_FRONT);
     }
 
     #[test]
@@ -1000,7 +1063,7 @@ mod tests {
         // a house, the stucco home's and Beaver Street's way: points of the panes themselves
         let house = [pane([1.0, 2.6], [0.8, 2.2], [0.05, 0.05]), pane([3.0, 4.0], [0.9, 2.1], [7.9, 7.9]), pane([5.9, 5.9], [1.0, 2.0], [2.0, 3.0])];
         let v = room(0.0).with_openings(&house).marked(None, true).unwrap();
-        assert_eq!(v.portal_rect[2] as u32, IV_PORTAL_FRONT | IV_PORTAL_BACK | IV_PORTAL_RIGHT);
+        assert_eq!(v.portal_rect[2] as u32 & SIDE_BITS_ALL, IV_PORTAL_FRONT | IV_PORTAL_BACK | IV_PORTAL_RIGHT);
         for (side, w) in [(0, &house[0]), (1, &house[1]), (3, &house[2])] {
             declared_where_cut(&v, side, w);
         }
@@ -1039,6 +1102,84 @@ mod tests {
             assert!(text.contains(part), "{part}");
         }
         assert_eq!(IV_ROOM_BASE, 64);
+    }
+
+    /// The five points of the violet patch's edge on the stucco living room's floor (view
+    /// 07_living_room_window, cast to the floor): the stand-in's band gave them over half the
+    /// open sky; a room of the base gives none.
+    #[test]
+    fn the_stucco_living_rooms_floor_takes_no_outdoor_sky() {
+        let floor = 42.922;
+        let (u, n) = ([-0.076_696_5, -0.997_054_5], [0.997_054_5, -0.076_696_5]);
+        // house_light.rs's box of that storey: from s 2.165, its front 0.23 m in from the plan's
+        let at = |s: f64, w: f64| [-6660.6 + u[0] * s + n[0] * w, 4000.5 + u[1] * s + n[1] * w];
+        let spec = RoomSpec {
+            origin: at(2.165, -0.23),
+            across: u,
+            back: [-n[0], -n[1]],
+            size: [5.055, 13.84],
+            floor,
+            top: floor + 2.77,
+            open: IV_PORTAL_FRONT | IV_PORTAL_BACK,
+            doorway: [0.635, 4.335],
+            reach: 2.55,
+            ..RoomSpec::default()
+        };
+        let (was, now) = (spec.marked(None, false).unwrap(), spec.marked(None, true).unwrap());
+        let edge = [[-6662.112, 3993.958], [-6661.919, 3994.402], [-6661.931, 3995.385], [-6661.499, 3995.423]];
+        for [x, z] in edge {
+            let p = [x as f32, floor as f32 + 0.001, z as f32];
+            assert!(was.weight_for(p, true) < 0.6, "{x} {z}: {}", was.weight_for(p, true));
+            assert!(now.weight_for(p, true) > 0.99 && now.weight_for(p, false) > 0.99, "{x} {z}: {}", now.weight_for(p, true));
+        }
+        // the fifth stands 1 cm before the box's face, inside the wall's own thickness
+        assert!(now.weight_for([-6661.249, floor as f32 + 0.001, 3995.216], true) > 0.05);
+    }
+
+    /// Every floor point of every room of a plan with no fixed place lies wholly in a volume, the
+    /// room over the entry recess and the bay with them (the Doelger home's `living_wing_1`).
+    #[test]
+    fn every_floor_point_of_an_open_houses_rooms_is_in_a_room() {
+        let rooms = vec![(1, [0.29, 5.77, -4.48, -0.28]), (1, [5.77, 7.54, -2.15, -0.28]), (1, [0.98, 4.85, -0.28, 0.64]), (0, [5.89, 7.54, -2.15, -0.28])];
+        let f = Footprint {
+            origin: [0.0, 0.0],
+            u: [1.0, 0.0],
+            n: [0.0, 1.0],
+            ring: vec![[0.0, 0.0], [7.8, 0.0], [7.8, -14.0], [0.0, -14.0]],
+            recess: Some([5.89, 7.54, -5.75]),
+            storeys: vec![[39.8, 42.4], [42.55, 45.5]],
+            rooms: rooms.clone(),
+            sill: 42.55,
+            panes: vec![([3.0, 44.0, 0.6], [1.5, 0.7])],
+            ..Footprint::default()
+        };
+        FORCED.set(true);
+        let v = footprint(&f);
+        FORCED.set(false);
+        for &(k, [s0, s1, w0, w1]) in &rooms {
+            for i in 0..=10 {
+                for j in 0..=10 {
+                    let (s, w) = (s0 + 0.06 + (s1 - s0 - 0.12) * f64::from(i) / 10.0, w0 + 0.06 + (w1 - w0 - 0.12) * f64::from(j) / 10.0);
+                    let p = [s as f32, (f.storeys[k][0] + 0.01) as f32, w as f32];
+                    let most = v.iter().map(|v| v.weight_for(p, true)).fold(0.0, f32::max);
+                    // under the door's sill the recess is the open entry
+                    assert_eq!(most > 0.99, k == 1, "storey {k} at {s:.2} {w:.2}: {most}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_lamp_reaches_as_far_as_it_lights() {
+        let l = |candela| GpuShopLight { colour: [1.0; 3], candela, range: 6.0, security: 2.0, ..bytemuck::Zeroable::zeroed() };
+        assert_eq!(lamp(l(9.0)).range, 6.0);
+        assert!((lamp(l(64.0)).range - 12.0).abs() < 1e-4 && lamp(l(2000.0)).range == 30.0);
+    }
+
+    #[test]
+    fn the_ray_ranges_leave_out_the_panes_and_nothing_else() {
+        let got = without_glass(vec![0..5, 7..9, 9..10], |i| [0, 3, 9].contains(&i));
+        assert_eq!(got, [1..3, 4..5, 7..9]);
     }
 
     /// What a white ceiling takes from one lamp has the lamp record's own ratios, and a warm
