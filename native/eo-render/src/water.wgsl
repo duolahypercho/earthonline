@@ -4913,7 +4913,10 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
         let ym = max(2.0 * yh - px.y, 0.0);
         let v_fs = normalize(wu.cam.xyz - i.world);
         let ae_night_w = select(0.0, wg_smooth(12.0, 55.0, wu.cam.y - wu.grid.z) * wg_smooth(0.01, 0.04, px.y - yh), wv_feat(16384u));
-        let y_top = select(ym, max(min(ym, yh), px.y - 0.46), ae_night_w > 0.005);
+        // (`--far-shore-lights`) a facet tilted the other way shows what stands
+        // above the flat mirror's point (a bridge's light strings), so the taps
+        // start that much higher
+        let y_top = select(select(ym, max(ym - 0.07, 0.0), W_FAR_LAMP_WATER), max(min(ym, yh), px.y - 0.46), ae_night_w > 0.005);
         let y_bot = mix(yh, max(yh, px.y - 0.010), ae_night_w);
         let alpha_v = atan2(max(v_fs.y, 0.01), max(length(v_fs.xz), 0.05));
         var col = vec3<f32>(0.0);
@@ -4975,7 +4978,9 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
                 let dtau = abs(y_bot - y_top) / max(p11, 0.1) / 16.0 * mix(1.0, 2.0 * (1.0 - fk), ae_night_w);
                 // (0.025 rad: INFERRED from dusk photographs of the bay, where a
                 // streak is gone within a third of the way from the far shore)
-                wk = min(exp(-tau * tau / (2.0 * 0.025 * 0.025)) / (0.025 * 2.5066) * dtau, 1.0);
+                // (3 x: a lamp's own radiance is far over the pixel it is
+                // drawn into; the same lift the lamp columns carry. INFERRED)
+                wk = 3.0 * min(exp(-tau * tau / (2.0 * 0.025 * 0.025)) / (0.025 * 2.5066) * dtau, 1.0);
                 let pu = w_prev_uv(uv_tap);
                 if (wk < 0.002 || (W_REPROJECT && !w_uv_valid(pu))) {
                     continue;
