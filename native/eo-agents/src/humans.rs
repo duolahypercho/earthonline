@@ -140,6 +140,17 @@ impl Shape {
         !self.female && self.index % 3 != 2
     }
 
+    /// Pale, mid-brown, light, tan, deep, fair and olive, in the order of
+    /// the tones they replace.
+    const NATURAL_SKIN: [[f32; 3]; 7] = [
+        [0.735, 0.616, 0.530],
+        [0.475, 0.372, 0.312],
+        [0.775, 0.660, 0.575],
+        [0.615, 0.492, 0.410],
+        [0.355, 0.283, 0.245],
+        [0.800, 0.690, 0.610],
+        [0.700, 0.578, 0.486],
+    ];
     fn new(index: usize, detail: usize) -> Self {
         let female = index % 2 == 1;
         let skin = [
@@ -175,6 +186,11 @@ impl Shape {
             [0.498, 0.490, 0.482],
         ];
         let hair = if crate::people_variety::on() { natural } else { hair };
+        // (`--people-variety`) skin as measured skin reflects (sRGB of about
+        // linear .56 .39 .29 down to .09 .057 .042, red over green 1.4 to 1.7):
+        // the authored tones are twice as red as that, and read as painted red
+        // once a warm lamp is on them.
+        let skin = if crate::people_variety::on() { Self::NATURAL_SKIN } else { skin };
         let size = [0.0, -0.012, 0.026, -0.018, 0.011][index % 5];
         Self {
             training: false,
@@ -1282,6 +1298,17 @@ pub use animate::export_motion;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (`--people-variety`) Every tone's red over green is a person's, in linear.
+    #[test]
+    fn city_skin_is_no_redder_than_skin() {
+        let lin = |c: f32| ((c + 0.055) / 1.055).powf(2.4);
+        for [r, g, b] in Shape::NATURAL_SKIN {
+            let (r, g, b) = (lin(r), lin(g), lin(b));
+            assert!((1.35..1.75).contains(&(r / g)) && g > b && r < 0.65 && r > 0.07, "{r} {g} {b}");
+        }
+    }
+
     #[test]
     fn generated_meshes_are_skinned_and_each_triangle_has_one_valid_swatch() {
         for i in 0..24 {
