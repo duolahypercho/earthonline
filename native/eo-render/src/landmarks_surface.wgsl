@@ -590,7 +590,7 @@ fn lm_paint_age(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, uv: v
 // tops), stretches of fresh paint, dark run-off under the joints, rust bleeding from the
 // plate seams, and soot by the Golden Gate's deck. Its brightness is one factor with a
 // mean of 1; the colour changes keep their brightness. Amounts INFERRED from photographs.
-const LM_PW_GAIN: f32 = 1.10;
+const LM_PAINT_GAIN: f32 = 1.10;
 
 fn lm_paint_weather(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, uv: vec2<f32>, footprint: f32, vertical: f32) {
     let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -626,7 +626,7 @@ fn lm_paint_weather(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, u
     }
     let v = (1.0 + 0.20 * big + 0.16 * mid) * (1.0 + 0.12 * fade) * (1.0 - 0.05 * fresh) * (1.0 - 0.42 * run) * (1.0 - 0.45 * seam) * (1.0 - 0.22 * soot);
     let tone = hue * (dot(c0, lw) / max(dot(hue, lw), 1e-4));
-    (*s).albedo = clamp(tone * v * LM_PW_GAIN, vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).albedo = clamp(tone * v * LM_PAINT_GAIN, vec3<f32>(0.03), vec3<f32>(0.85));
     (*s).rough = clamp((*s).rough + 0.1 * fade - 0.04 * fresh, 0.45, 0.95);
 }
 
