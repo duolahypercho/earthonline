@@ -39,12 +39,12 @@ pub fn enabled() -> bool {
 
 /// The tag in the kit tile cache key (empty off).
 pub fn cache_tag() -> &'static str {
-    if enabled() { "victorian-detail-v2" } else { "" }
+    if enabled() { "victorian-detail-v3" } else { "" }
 }
 
 /// Accent paints (sRGB), one a house, muted as they read on the street. INFERRED
 /// from photographs of painted rows.
-const ACCENTS: [u32; 7] = [0x7e4a40, 0x3c4a63, 0x4c6150, 0x9a8260, 0x66505e, 0x55646c, 0x76604e];
+const ACCENTS: [u32; 7] = [0x8c3c2c, 0x2e4a78, 0x3e6648, 0xb08a48, 0x6e3e62, 0x2f6670, 0x7a4e32];
 /// Where the kit's punched windows' glass lies behind the face (victorian_row.rs `reveal`).
 const REVEAL_DETAIL_M: f64 = 0.27;
 const REVEAL_M: f64 = 0.22;
