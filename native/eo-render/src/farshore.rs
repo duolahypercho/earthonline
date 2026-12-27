@@ -320,7 +320,7 @@ fn shader_parts(canopy: bool) -> String {
         survey.is_some(),
         eo_farshore::DEPTH_K,
         crate::look::look_common_source(),
-        crate::wgsl!("sky_light_core.wgsl"),
+        &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")),
         crate::look::LOOK_EXT_WGSL, // group 1 bindings 12-18
         crate::props::marker_select(&crate::wgsl!("farshore.wgsl"), "fc", canopy)
     ) + &if canopy { far_canopy_wgsl() } else { String::new() } + &if crate::look::shader_features().natural_ground { terrain_cover::core_wgsl() } else { String::new() } // (`--natural-ground`) the canopy model's core

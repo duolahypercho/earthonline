@@ -159,7 +159,7 @@ pub const TWILIGHT_AEROSOL: f64 = 0.43;
 pub const LENS_SPILL: [&str; 2] = ["--lamp-lens-spill", "--no-lamp-lens-spill"];
 
 pub fn accepts(arg: &str) -> bool {
-    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SUN_EXPOSURE, TRUE_SUNSET, NIGHT_EXPOSURE].iter().any(|p| p.contains(&arg))
+    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SUN_EXPOSURE, TRUE_SUNSET, NIGHT_EXPOSURE, crate::far_sun_shade::SWITCHES].iter().any(|p| p.contains(&arg))
 }
 
 /// Whether the last form of `pair` in `args` is its on form.

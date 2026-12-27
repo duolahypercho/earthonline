@@ -6091,7 +6091,7 @@ fn props_base(virtual_textures: bool) -> String {
         look_common_source(),
         look_light_source(false),
         ao_use_source(),
-        crate::shader_src::live_wgsl!("sky_light_core.wgsl"),
+        &crate::far_sun_shade::light_core(crate::shader_src::live_wgsl!("sky_light_core.wgsl")),
         crate::sky_reflect::sky_light_source(false),
         LOOK_EXT_WGSL,
         crate::far_shadow::WGSL,
@@ -6408,7 +6408,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + "\n" + &crate::rooms::wgsl_constants() + &crate::far_wear::rooms_wgsl(crate::shader_src::live_wgsl!("rooms.wgsl"))
         + "\n" + &crate::lamp_glow::wgsl() // (`--no-lamp-glow`)
         + "\n" + &crate::window_openings::wgsl_constants() + crate::shader_src::live_wgsl!("window_openings.wgsl") // (`--open-windows`, `--insect-screens`)
-        + "\n" + crate::shader_src::live_wgsl!("sky_light_core.wgsl") + "\n" + &crate::sky_reflect::sky_light_source(single_probe && shadow == ShadowLevels::Full) // sky (the reflect track's switches' code out of the props', agents' and far-layer variants, sky_reflect.rs: none has LK_SHADOW_FAR)
+        + "\n" + &crate::far_sun_shade::light_core(crate::shader_src::live_wgsl!("sky_light_core.wgsl")) + "\n" + &crate::sky_reflect::sky_light_source(single_probe && shadow == ShadowLevels::Full) // sky (the reflect track's switches' code out of the props', agents' and far-layer variants, sky_reflect.rs: none has LK_SHADOW_FAR)
         + "\n" + &LOOK_EXT_WGSL // group 1 bindings 12-25
         + &crate::interior_volumes::wgsl() // (`--interior-volumes`) multi-volume descriptors & evaluation (`// sf:INTERIOR_VOLUMES+`)
         + "\n" + &crate::far_shadow::WGSL + &shadow_wgsl(shadow) // the far sun shadow map's lookup and the variant's shadow parts (lighting)
@@ -10983,7 +10983,7 @@ mod unified_reflect_window_sunlight_tests {
             "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             crate::water::common_source(false, crate::water::ShaderBits { features: 0, parts: 0, debug: 0.0, optics: false }),
             look_common_source(),
-            crate::wgsl!("sky_light_core.wgsl"),
+            &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")),
             LOOK_EXT_WGSL,
             sf_select(crate::wgsl!("water.wgsl")),
             crate::wgsl!("water_surf.wgsl"),
@@ -11186,7 +11186,7 @@ mod hybrid_rooms_tests {
             "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             crate::water::common_source(false, crate::water::ShaderBits { features: 0, parts: 0, debug: 0.0, optics: false }),
             look_common_source(),
-            crate::wgsl!("sky_light_core.wgsl"),
+            &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")),
             LOOK_EXT_WGSL,
             sf_select(crate::wgsl!("water.wgsl")),
             crate::wgsl!("water_surf.wgsl"),

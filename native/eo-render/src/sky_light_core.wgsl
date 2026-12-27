@@ -43,25 +43,6 @@ const SKY_CLUSTER_CAP: u32 = 32u;
 /// cumulus core; under a continuous deck the weather's mean beam
 /// (environment-ibl.js `cloudBeamTransmission`).
 fn sky_cloud_transmittance(world: vec3<f32>) -> f32 {
-    return sky_cloud_transmittance_of(world) * sky_low_sun_reach(world);
-}
-
-/// (`--true-sunset`, `more2.w`) how much of a low sun reaches a far point: the shadow cascades
-/// end a few hundred metres out, and beyond them a sun 1 deg up lit every wall of the city,
-/// though its neighbours and the hills shade all but the tops. From the sun 6 deg up (all reach)
-/// down, a point over 350 m off is in shade below a height that climbs to 90 m at the horizon;
-/// under 3 m (the sea and the beach, open to the west) is left alone.
-fn sky_low_sun_reach(world: vec3<f32>) -> f32 {
-    let low = skyu.more2.w * (1.0 - smoothstep(0.0, 0.105, look.key_dir.y));
-    if (!(low > 0.0) || world.y < 3.0) {
-        return 1.0;
-    }
-    let far = smoothstep(250.0, 450.0, distance(world.xz, look.cam_pos.xz));
-    let shade_top = 90.0 * low;
-    return mix(1.0, smoothstep(shade_top - 25.0, shade_top + 25.0, world.y), far * smoothstep(0.0, 0.5, low));
-}
-
-fn sky_cloud_transmittance_of(world: vec3<f32>) -> f32 {
     // (`--deck-sun` / `--no-deck-sun`) Carried in `skyu.spare.w` (-1.0 or 2.0 when on;
     // 0.0 or 1.0 when off so `look_light.wgsl` `skyu.spare.w <= 0.0` is unchanged).
     // Under a continuous overcast deck (WMO No. 306 OVC, cover >= 0.85: Overcast 0.86/0.88,

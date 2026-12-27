@@ -135,7 +135,7 @@ fn shader_source_with_cove(cove_detail: bool, bits: crate::water::ShaderBits) ->
 {}",
         crate::water::common_source(cove_detail, bits),
         crate::look::look_common_source(),
-        crate::wgsl!("sky_light_core.wgsl"),
+        &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")),
         crate::look::LOOK_EXT_WGSL, // group 1 bindings 12-18
         crate::look::sf_select(crate::wgsl!("water.wgsl")),
         crate::wgsl!("water_surf.wgsl"),
