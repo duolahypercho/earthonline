@@ -10,13 +10,28 @@ Each rule below is on with `--interior-light`. Its own `--no-` form still refuse
 | --- | --- |
 | Camera and colour | `--room-exposure`, `--room-local-exposure`, `--indoor-meter`, `--indoor-reach`, `--indoor-white` |
 | Lamps | `--bulb-light`, `--room-lamp-limit`, `--room-lamp-body` |
-| Traced light | `--rooms-by-traced-light`, `--room-bounce-mean`, `--room-cell-memory`, `--room-sun-patch`, `--ray-true-albedo`, `--ray-turf-tone` (only with `--one-lawn`), `--room-cell-blend`, `--room-window-rays` |
+| Traced light | `--rooms-by-traced-light`, `--room-bounce-mean`, `--room-cell-memory`, `--room-sun-patch`, `--ray-true-albedo`, `--ray-turf-tone`, `--room-cell-blend`, `--room-window-rays` |
 | Steadiness and edges | `--room-light-frames`, `--room-shared-weights`, `--room-smooth`, `--room-edge-light` |
 | Surfaces and air | `--indoor-finish`, `--coat-ledger`, `--thin-cloth-light`, `--room-contact-shade`, `--room-air` |
 
-Some rules work on another switch: `--room-cell-memory` on `--room-bounce-mean`, and `--room-sun-patch` on `--bounce-by-ray` (which needs `--lumen-hit-cache`), and `--room-window-rays` on `--lumen` with `--probe-spatial-filter`. `--interior-light` brings what its members stand on (`room_base::MEMBERS`), `--bounce-by-ray` included, where the machine can trace rays.
+The members stand on other switches, and `--interior-light` adds them to the command line (`room_base::completion`): `--interior-volumes`, `--rt-gi`, `--lumen`, `--lumen-hit-cache`, `--bounce-by-ray`, `--light-field`, `--rt-contact`, `--probe-spatial-filter`, `--probe-even-classes`, `--lumen-isolated-gather`, `--physical-materials`, `--source-lighting`, `--rt-local-lights`, `--prop-room-light`, `--one-lawn`, `--hyper-tonemap`, `--cine-camera`. A `--no-` form of one of these still wins, and the game says which members then do nothing. `--quality low` and `medium` have no cinematic camera, so the camera members do nothing there.
 
-The base itself also: takes baked light out of rooms; draws a window pane seen from a room as clear glass; lets rays through window glass; gives no sky to a ray that leaves a closed room; adds no haze; and, past 32 rooms, keeps the ones the eye is in and then the nearest.
+The base itself also: takes baked light out of rooms; draws a window pane seen from a room as clear glass; lets rays through window glass (which houses: see below); gives no sky to a ray that leaves a closed room; adds no haze; and, past 32 rooms, keeps the ones the eye is in and then the nearest.
+
+## How a room gets daylight
+
+Daylight comes in by the rays. So the window glass must be left out of the ray scene.
+
+**Which city houses are open to the rays.** Only under `--interior-light`, a house with a front door that opens (`kit.rs` `enterable`). The door leaf is in the house's pack, or, with `--front-fittings`, it is a fitted item that swings. A house with no such door keeps solid window glass, so no daylight reaches its rooms by the rays. The panes of a `fixed` plan let rays through in any case.
+
+**Other interiors.** A model's window glass is left out when its material is a glass material (`room_base::without_glass`).
+
+**What a new interior must provide.**
+- A front door that opens: a leaf in the pack, or a fitted item that swings. For a model, a glass material on its panes.
+- Glass in its own index runs, so it can be left out (the pane ranges of the pack, or one run per palette slot).
+- Its windows declared where the walls are cut (step 2 below).
+
+**How to check.** By day, with `--interior-light`, a ray from inside the room toward a window must leave through it and reach the street, not end on the glass. A room whose glass is still solid has nearly black walls. The CPU test `plan_panes_are_an_object_of_their_own_that_starts_painted_and_lets_rays_through` (`eo-render` `kit.rs`) covers which houses count. No test casts the ray through a real house: look at a picture.
 
 ## Adding an interior
 

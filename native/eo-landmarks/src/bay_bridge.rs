@@ -506,7 +506,7 @@ pub fn build_opened(js: &LandmarksJs, ground: &GroundGrid, ca: &DeckStandards, o
 
     towers(js, &p, &f, &k, h, &ground_at, &mut steel, &mut concrete, &mut skirt, &mut far, open);
     center_anchorage(js, &p, &f, &k, h, &cables, &ground_at, &mut concrete, &mut steel, &mut skirt, &mut far);
-    suspension::main_cables(&mut wires, &mut far, &f, &cables.runs, &CableSpec { half_plane: h, diameter: num(d, "cableDiameterM"), colour: k.steel, far_beams: !features.wires });
+    suspension::main_cables(&mut wires, &mut far, &f, &cables.runs, &CableSpec { half_plane: h, diameter: num(d, "cableDiameterM"), colour: k.steel, far_beams: !features.wires, far_scale: 2.0 });
     let suspenders = suspension::suspender_pairs(
         &mut wires,
         &f,
