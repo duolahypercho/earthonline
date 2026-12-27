@@ -47,6 +47,7 @@ struct Edit {
     body_dna: Option<PathBuf>,
     physique: Option<String>,
     complexion: Option<ColorSource>,
+    local_skin: Option<Value>,
     hair_color: Option<ColorSource>,
     dye: Option<dye::Palette>,
     #[serde(default)]
@@ -123,8 +124,10 @@ impl Edit {
             "inconsistent source melanin"
         );
         for name in ["head.bc3", "body.bc3", "crowd.rgba"] {
-            let bytes = original.part(name)?;
-            original.updated.insert(name.into(), bytes);
+            if !original.updated.contains_key(name) {
+                let bytes = original.part(name)?;
+                original.updated.insert(name.into(), bytes);
+            }
         }
         let report = pigment::apply(&c.crowd, c.resident, &mut original.updated)?;
         let terms = &original.proof["inputs"]["face"]["license_sha256"];
@@ -279,11 +282,15 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         changed
             || !edit.measurements.is_empty()
             || edit.physique.is_some()
+            || edit.local_skin.is_some()
             || edit.complexion.is_some()
             || edit.hair_color.is_some()
             || edit.dye.is_some(),
         "empty identity edit"
     );
+    let local_skin = edit.local_skin.as_ref()
+        .map(|recipe| crate::feather::transfer_local(original, recipe))
+        .transpose()?;
     let head = Head::read(&original.head, model)?;
     let mut points = head.points.clone();
     let mut blink_report = Value::Null;
@@ -364,6 +371,9 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
     });
     if !edit.region_offsets_mm.is_empty() {
         report["region_offsets_mm"] = json!(edit.region_offsets_mm);
+    }
+    if let Some(report_skin) = local_skin {
+        report["local_skin"] = report_skin;
     }
     if let Some(config) = controls {
         report["sculpt_points_sha256"] = json!(config);

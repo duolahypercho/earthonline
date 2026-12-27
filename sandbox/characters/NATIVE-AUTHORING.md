@@ -50,11 +50,22 @@ Append a private recipe path as the fifth argument to `cook_expressions`. The pa
 | `measurements` | Absolute named pins override the preset. Tape measurements, including `Height`, `Across Shoulder`, `Chest`, `Waist` and `Hip`, use centimetres. `Fat`, `Muscularity` and `Masculine/Feminine` are calibration scores. |
 | `Glute Projection` | A measurement pin in centimetres. Fit the mean posterior depth of the gluteus region from the two femoral pivots. Pinning the hips as well can conflict with the outfit. |
 | `Body Volume` | A measurement pin in litres for the closed combined neutral surface, including the head. It does not measure weight in kilograms. |
+| `local_skin` | Optional same-source adjustment to one or two local marks. Supply a private recipe with the chart and donor checks below. This preserves the input head, UV coordinates and pore residual. |
 | `complexion` | One-based resident slot 1 through 8 in the original private crowd. Slot 2 is the matched baseline. The low-frequency colour difference transfers onto the registered skin maps. Pores, anatomical marks and normal maps are shared. |
 | `hair_color` | Optional `{"crowd":"../metahuman-crowd","resident":3}`. Use that row's linear hair colour for fitted locks, brows and the curl underlay. Four authored swatches are available across eight slots. This leaves the iris, skin, haircut and original maps alone. |
 | `dye` | Optional `clay`, `indigo` or `oat`. Recolour the registered shirt, shorts and shoe upper in the compressed chart and crowd atlas. Omission preserves the original mint. All three share the same cut and piping. |
 
 The body transfer follows the original skeleton, keeps the neck seam together and carries the head rigidly with that seam. A 5 cm target change on the combined template moved the rendered crown about 4.4 cm. Use the fitted stature reported by the game for camera and clearance work. The solver and garment checks can reject an incompatible combination. Never silently retry with fewer pins.
+
+## Vary a local skin mark
+
+`local_skin` operates on the verified input charts before the global complexion step. Keep the recipe and artwork together in private storage. Its keys are as follows.
+
+* `version` is 1. `source` maps the six part names `head.eom`, `head.bc3`, `head.bc5`, `skin.bc3`, `crowd.rgba` and `provenance.json` to the input actor’s SHA-256 values.
+* `origin` is the upper left corner of a 512 by 512 window in the 4096 by 4096 face chart. Both coordinates must be multiples of 256.
+* `marks` contains one or two objects. Each has `target` and `donor` coordinates in the same chart and a `core` radius of 8 to 48 texels. Choose a nearby area of the same facial surface under similar tension. The donor must be within 256 texels. Allow 20 texels for the transition and room for the 8-texel filter. The tool rejects overlapping or unregistered samples.
+
+The cooker transfers the local low-frequency difference in colour, normal slope and surface response. It propagates the correction through the compressed levels and projects the pigment change onto the ordinary atlas. Inspect the temple, forehead and brow in grazing light and at distance. The report records the original input, affected blocks and output digests. A derived complexion still represents one source face.
 
 ## Bind live knee corrections
 

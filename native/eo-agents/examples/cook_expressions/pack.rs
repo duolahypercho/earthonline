@@ -33,6 +33,7 @@ pub fn cooker_sha() -> String {
         include_str!("scalp.rs"),
         include_str!("physique.rs"),
         include_str!("pigment.rs"),
+        include_str!("feather.rs"),
         include_str!("points.rs"),
         include_str!("dye.rs"),
         include_str!("physique/cloth.rs"),

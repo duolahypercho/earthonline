@@ -4,6 +4,7 @@
 mod blink;
 mod dye;
 mod exposure;
+mod feather;
 #[path = "../face_input/mod.rs"]
 mod face_input;
 mod mapping;
