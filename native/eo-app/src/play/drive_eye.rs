@@ -236,11 +236,13 @@ const HEAD_REACH_M: f64 = 0.12;
 /// The look turns no faster than this while the body moves (rad/s): 200 degrees a second.
 const TURN_MAX_RAD_S: f64 = 200.0 * std::f64::consts::PI / 180.0;
 
-/// Where the eye is on the body posed as `posture`, from its feet, in its frame (+z ahead).
+/// Where the eye is on the body as it is drawn, posed as `posture` with `live`'s changes (the lean
+/// out for the door's pull among them) and turned `turn`: from its feet, in its frame (+z ahead).
 /// Standing, and where there is no baked pose, at standing height in front of the face.
-fn face_of(lib: Option<&Library>, posture: Option<Posture>) -> DVec3 {
+fn face_of(lib: Option<&Library>, posture: Option<Posture>, live: &occupants::transfer_pose::Live, turn: DQuat) -> DVec3 {
     let standing = DVec3::new(0.0, STAND_EYE_M, f64::from(FACE_AHEAD_M));
-    lib.zip(posture).and_then(|(lib, posture)| occupants::transfer_pose::sample(lib, posture)).map_or(standing, |pose| {
+    lib.zip(posture).and_then(|(lib, posture)| occupants::transfer_pose::sample(lib, posture)).map_or(standing, |mut pose| {
+        occupants::transfer_pose::change(&mut pose, turn.as_quat(), eo_data::groundscale::people() as f32, live);
         let head = eo_agents::pose_pool::J_HEAD;
         (pose.pos[head] + pose.dq[head] * glam::Vec3::new(0.0, FACE_UP_M, FACE_AHEAD_M)).as_dvec3()
     })
@@ -508,7 +510,7 @@ impl DriveEye {
             let from_feet = lens.eye - (datum + rotation * seat);
             let mut to = through(body, from_feet, lens, street, age);
             // the eye goes with the drawn head (through the door, down, into the seat)
-            let face = face_of(lib, frame.posture);
+            let face = face_of(lib, frame.posture, &frame.live, frame.orientation);
             let last = self.face.unwrap_or_else(|| {
                 self.shown.map(|s| body.turn.inverse() * (s.eye - body.feet)).filter(|l| l.distance(face) < 0.6).unwrap_or(face)
             });
@@ -765,7 +767,7 @@ mod tests {
     fn the_eye_goes_with_the_drawn_head() {
         for dt in [1.0 / 30.0, 1.0 / 120.0] {
             let seat_eye = DVec3::new(0.34, 1.12, -0.2);
-            let (mut last, mut turn, mut t) = (face_of(None, None), DQuat::IDENTITY, 0.0);
+            let (mut last, mut turn, mut t) = (face_of(None, None, &Default::default(), DQuat::IDENTITY), DQuat::IDENTITY, 0.0);
             while t <= ENTRY_S + 1e-9 {
                 let p = (t / ENTRY_S) as f32;
                 let sit = f64::from(occupants::smooth(0.2, 0.8, p));

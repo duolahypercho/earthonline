@@ -180,6 +180,30 @@ pub fn take(pose: &mut BipPose, right: bool, target: Vec3, weight: f32, palm_up:
     (held, miss)
 }
 
+/// `out` with `live`'s changes, on a body turned `rot` and scaled `scale`: what is drawn, and what
+/// the player's own eye goes with (drive_eye.rs).
+pub fn change(out: &mut BipPose, rot: Quat, scale: f32, live: &Live) {
+    if live.mirrored {
+        *out = mirror(out);
+    }
+    if live.turn != 0.0 {
+        turn(out, live.turn);
+    }
+    if live.crouch > 0.0 {
+        crouch(out, live.crouch);
+    }
+    if let Some((u, to_left)) = live.slide {
+        slide_across(out, u, to_left);
+    }
+    if let Some(grip) = live.grip {
+        let target = rot.inverse() * grip.at / scale.max(0.01);
+        if grip.lean > 0.0 {
+            lean_out(out, target, grip.lean);
+        }
+        take(out, grip.right, target, grip.weight, grip.palm_up);
+    }
+}
+
 /// Poses `person` (whose baked posture is applied) live with `live`'s changes: rows for the live
 /// palette, and the person in the live rig's model. False (all untouched) without a live rig.
 pub fn pose(lib: &Library, person: &mut GpuAgent, rows: &mut Vec<[f32; 4]>, live: &Live) -> bool {
@@ -190,25 +214,7 @@ pub fn pose(lib: &Library, person: &mut GpuAgent, rows: &mut Vec<[f32; 4]>, live
         .or_else(|| lib.player_live_rig.as_ref().map(|r| (r.model, r.joints as usize, &r.bind))) else { return false };
     let Some(mesh) = lib.models.get(person.model as usize).and_then(|m| lib.meshes.get(m.meshes[0] as usize)) else { return false };
     let mut out = pp::sample_baked_slot(lib, mesh.pad[0] as usize, mesh.pad[1] as usize, person.clip as usize, person.clip_phase, bind);
-    if live.mirrored {
-        out = mirror(&out);
-    }
-    if live.turn != 0.0 {
-        turn(&mut out, live.turn);
-    }
-    if live.crouch > 0.0 {
-        crouch(&mut out, live.crouch);
-    }
-    if let Some((u, to_left)) = live.slide {
-        slide_across(&mut out, u, to_left);
-    }
-    if let Some(grip) = live.grip {
-        let target = Quat::from_array(person.rot).inverse() * grip.at / person.scale.max(0.01);
-        if grip.lean > 0.0 {
-            lean_out(&mut out, target, grip.lean);
-        }
-        take(&mut out, grip.right, target, grip.weight, grip.palm_up);
-    }
+    change(&mut out, Quat::from_array(person.rot), person.scale, live);
     rows.clear();
     crate::hero_locomotion::write_skin_rows_exact(&out, bind, joints, rows);
     person.model = model;

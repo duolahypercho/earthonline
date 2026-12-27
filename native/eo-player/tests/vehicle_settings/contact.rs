@@ -294,7 +294,8 @@ fn contact_a_side_hit_at_town_speed_does_not_roll_a_car_over() {
 /// (one picture, up to 10 cm, printed) what they overlap is within 2 cm of what their two skins
 /// are drawn to give; a parking
 /// push the same, and no jitter while they lean; and the skin springs back, leaving only the
-/// dents of before. Front, side and rear, sedan and van.
+/// dents of before. Front, side and rear, sedan and van. Measured along the street, so only while
+/// the struck car stands within 20 degrees of how it stood: a corner sliding past is not read.
 #[test]
 fn contact_crashed_cars_show_no_metal_through_metal() {
     use eo_player::crash_marks::{Dent, drawn_depth};
@@ -327,20 +328,24 @@ fn contact_crashed_cars_show_no_metal_through_metal() {
                 };
                 let (mut most, mut before, mut after, mut jitter, mut last): (f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0);
                 let mut first = Vec::new();
-                let mut blow = 0.0_f64;
+                let (mut blow, mut worst) = (0.0_f64, 0);
                 for tick in 0..480 {
                     let throttle = if kmh == 0.0 { 0.35 } else if tick > 200 && tick < 360 { 0.35 } else { 0.0 };
                     let brake = if tick >= 420 { 1.0 } else { 0.0 };
                     r.step(StepInput { throttle, brake, ..Default::default() });
                     let Some(o) = other(&r) else { continue };
-                    let overlap = if (o.x - r.at().x).abs() < 1.0 { gap - (o.z - r.at().z).abs() } else { 0.0 };
+                    let turned = r.world.contact_traffic.bodies().next().map_or(0.0, |(_, c, _, _)| (c.yaw(&r.world) - f64::from(yaw)).sin().abs());
+                    let overlap = if (o.x - r.at().x).abs() < 1.0 && turned < 20f64.to_radians().sin() { gap - (o.z - r.at().z).abs() } else { 0.0 };
                     most = most.max(overlap);
                     before = before.max(overlap - deepest(&r, false));
                     // the one step the two first meet may be drawn before it is measured
                     if overlap > 0.005 && first.is_empty() {
                         blow = overlap - deepest(&r, true);
                     } else {
-                        after = after.max(overlap - deepest(&r, true));
+                        let through = overlap - deepest(&r, true);
+                        if through > after {
+                            (after, worst) = (through, tick);
+                        }
                     }
                     if overlap > 0.005 && first.len() < 3 {
                         first.push(format!("{:.3}-{:.3}", overlap, deepest(&r, true)));
@@ -353,7 +358,7 @@ fn contact_crashed_cars_show_no_metal_through_metal() {
                 }
                 println!("{name} {what} at {kmh} km/h: overlap {most:.3} m at most; through the drawn metal {before:.3} m before, {after:.3} m after (the first step of the blow {blow:.3}); first steps (overlap-drawn) {first:?}; skin step while leaning {jitter:.4} m");
                 if after > 0.02 || blow > 0.10 || jitter > 0.01 {
-                    failed.push(format!("{name} {what} {kmh}: {after:.3} through, jitter {jitter:.4}"));
+                    failed.push(format!("{name} {what} {kmh}: {after:.3} through at step {worst}, jitter {jitter:.4}"));
                 }
             }
         }

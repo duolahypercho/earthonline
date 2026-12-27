@@ -32,6 +32,8 @@
       "params": {
         "own_steer_s": {"value": [0.1, 0.14, 0.04], "bounds": [0.01, 2], "unit": "s", "source": "estimate: the car's character, chosen for this game, not measured", "note": "a touch slower back to centre"},
         "own_engine_brake_mps2": {"value": 0.2, "bounds": [0, 5], "unit": "m/s2", "source": "estimate: with the road load it coasts from 100 km/h at about 0.5 m/s2, an automatic in Drive with the fuel cut", "note": "lift-off deceleration from the engine"},
+        "own_spring": {"value": 16, "bounds": [5, 80], "unit": "1/s2", "source": "derived: a ride frequency of 1.27 Hz, inside the 1.0 to 1.5 Hz of family cars (textbook range, no page read)", "note": "per kg of curb mass, over four wheels"},
+        "own_damping": {"value": [2.2, 3.5], "bounds": [0.5, 10], "unit": "1/s", "source": "derived: the damping ratio of the stock springs, kept", "note": "bump and rebound, per kg of curb mass"},
         "own_driveline_efficiency": {"value": 0.82, "bounds": [0.4, 1], "source": "chosen so 0 to 100 km/h is near the 9.4 s that the published 0 to 60 mph of 8.9 s gives"},
         "curb_lb": {"value": 3472, "bounds": [500, 90000], "unit": "lb", "source": "2018-19 US product guide, https://xr793.com/wp-content/uploads/2025/01/2019-Ford-Vehicle-Guide.pdf", "note": "mass at the curb, without people or cargo"},
         "front_share": {"value": 0.59, "bounds": [0.2, 0.8], "note": "share of the curb mass on the front axle"},
