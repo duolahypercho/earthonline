@@ -1,6 +1,6 @@
 //! Bake-time edits of a standing loop's poses (`motion::Edit`): what the
-//! players' emotes need that no Rocketbox take holds as it is. A pose here
-//! is every `rocketbox::JOINTS` entry's position and rotation in the cooked
+//! players' emotes need beyond the recorded takes. A pose here
+//! is every `skeleton::JOINTS` entry's position and rotation in the cooked
 //! frame (the avatar facing +Z, feet on y = 0), one frame of a loop, before
 //! it becomes skinning matrices. Every edit is a rigid turn of a joint and
 //! everything hanging from it, so a limb keeps its bone lengths and the
@@ -24,7 +24,7 @@
 //! from the eyes, about their height, off to the side).
 
 use crate::motion::Edit;
-use crate::rocketbox::{BipSkeleton, JOINTS};
+use crate::skeleton::{BipSkeleton, JOINTS};
 use glam::{Mat3, Quat, Vec3};
 
 /// A joint's index in `JOINTS` (the names are this crate's own table).
@@ -33,12 +33,12 @@ pub fn joint(name: &str) -> usize {
 }
 
 /// Interpolate each joint in its parent's frame so bent limbs keep their length.
-pub(crate) fn blend(sk: &BipSkeleton, from: &crate::rocketbox::Pose, to: &crate::rocketbox::Pose, t: f32) -> crate::rocketbox::Pose {
+pub(crate) fn blend(sk: &BipSkeleton, from: &crate::skeleton::Pose, to: &crate::skeleton::Pose, t: f32) -> crate::skeleton::Pose {
     let mut pose = from.clone();
     for (j, parent) in sk.parent.iter().enumerate() {
         if let Some(parent) = *parent {
-            let offset = |p: &crate::rocketbox::Pose| p.1[parent].inverse() * (p.0[j] - p.0[parent]);
-            let rotation = |p: &crate::rocketbox::Pose| p.1[parent].inverse() * p.1[j];
+            let offset = |p: &crate::skeleton::Pose| p.1[parent].inverse() * (p.0[j] - p.0[parent]);
+            let rotation = |p: &crate::skeleton::Pose| p.1[parent].inverse() * p.1[j];
             pose.0[j] = pose.0[parent] + pose.1[parent] * offset(from).lerp(offset(to), t);
             pose.1[j] = (pose.1[parent] * rotation(from).slerp(rotation(to), t)).normalize();
         } else {
@@ -49,7 +49,7 @@ pub(crate) fn blend(sk: &BipSkeleton, from: &crate::rocketbox::Pose, to: &crate:
     pose
 }
 
-pub(crate) fn sole(sk: &BipSkeleton, pose: &crate::rocketbox::Pose, side: Side) -> Vec3 {
+pub(crate) fn sole(sk: &BipSkeleton, pose: &crate::skeleton::Pose, side: Side) -> Vec3 {
     let toe = side.j("Toe0");
     pose.0[toe] - Vec3::Y * sk.pos[toe].y.max(0.015)
 }
@@ -166,7 +166,7 @@ pub fn straighten(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], side: Side, 
 }
 
 /// Aim the ball of the shoe at a footrest or pedal, bending the knee forwards.
-pub(crate) fn plant_shoe(sk: &BipSkeleton, pose: &mut crate::rocketbox::Pose, side: Side, contact: Vec3, sign: f32) {
+pub(crate) fn plant_shoe(sk: &BipSkeleton, pose: &mut crate::skeleton::Pose, side: Side, contact: Vec3, sign: f32) {
     let (p, q) = pose;
     let (hip, knee, foot) = (side.j("Thigh"), side.j("Calf"), side.j("Foot"));
     // Toe0 lies near the ball of the shoe, just above the platform.
@@ -301,7 +301,11 @@ pub fn apply(sk: &BipSkeleton, edit: &Edit, p: &mut [Vec3], q: &mut [Quat], i: u
         }
         Edit::Point => {
             let r = Side::Right;
-            straighten(sk, p, q, r, 1);
+            // Start the pointing pose from the same open hand on each take.
+            // A pre-flexed middle finger can otherwise roll back out.
+            for digit in 0..5 {
+                straighten(sk, p, q, r, digit);
+            }
             for (k, deg) in [(2, [72.0, 88.0, 55.0]), (3, [76.0, 90.0, 55.0]), (4, [80.0, 90.0, 55.0])] {
                 curl(sk, p, q, r, k, deg);
             }
@@ -354,8 +358,7 @@ pub fn apply(sk: &BipSkeleton, edit: &Edit, p: &mut [Vec3], q: &mut [Quat], i: u
 
 // ------------------------------------------------------------------ park lounging
 
-/// True torso forward vector in `sk`'s bind space (Rocketbox bind feet are
-/// slightly duck-footed so `L Foot -> L Toe0` sits ~14 deg off hip symmetry).
+/// Torso forward in `sk`'s bind space, independent of how far the feet turn outward.
 fn bind_forward(sk: &BipSkeleton) -> Vec3 {
     let hl = sk.pos[Side::Left.j("Thigh")] - sk.pos[Side::Right.j("Thigh")];
     let left = Vec3::new(hl.x, 0.0, hl.z).normalize_or(Vec3::X);
@@ -483,7 +486,7 @@ fn curl_relaxed_hand(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], side: Sid
 }
 
 /// Canonical bind spine forward pitch in degrees (`< 0` when the bind neck sits
-/// behind the pelvis, e.g. `-7.3 deg` on Rocketbox female vs `-1.1 deg` on male).
+/// behind the pelvis).
 fn canonical_spine_pitch_deg(p: &[Vec3]) -> f32 {
     let d = p[joint("Bip01 Neck")] - p[joint("Bip01 Pelvis")];
     d.z.atan2(d.y).to_degrees()
@@ -587,12 +590,13 @@ fn apply_lie_back(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
     // 1. Lay pelvis truly flat supine (-90 deg about +X, compensating bind lordosis
     //    so glutes, upper back, shoulder blades, and skull all rest heavily on the blanket).
     rotate_deg(sk, p, q, pelv, Vec3::X, -90.5 - bind_pitch);
-    let target_pelv = Vec3::new(0.0, 0.125, 0.04);
+    // Allow for the posterior garment thickness and the shoulder blades.
+    let target_pelv = Vec3::new(0.0, 0.149, 0.04);
     translate_all(p, target_pelv - p[pelv]);
 
     // 2. Flat grounded supine torso with gentle organic ribcage breathing rise (no ab-crunch lift).
     rotate_deg(sk, p, q, s0, Vec3::X, -0.5);
-    rotate_deg(sk, p, q, s1, Vec3::X, 0.6 + 2.0 * br);
+    rotate_deg(sk, p, q, s1, Vec3::X, 2.1 + 2.0 * br);
     rotate_deg(sk, p, q, s2, Vec3::X, 0.8 + 2.0 * br);
 
     // 3. Relaxed head cradled gently ~14-18 deg on cupped hands, gazing peacefully at the sky.
@@ -612,8 +616,9 @@ fn apply_lie_back(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
     for (side, sx) in [(Side::Left, 1.0f32), (Side::Right, -1.0f32)] {
         let hand_y = (hd.y - 0.095).clamp(0.046, 0.080);
         let hand_target = Vec3::new(hd.x + sx * 0.068, hand_y, hd.z - 0.045);
-        // Nearly horizontal outward pole settles both elbows cleanly ON the blanket (y ~ 0.055..0.075 m).
-        let elbow_pole = Vec3::new(sx * 0.97, 0.02, -0.22);
+        // The reach projects this pole perpendicular to the shoulder-wrist ray.
+        // A small upward bias keeps the elbows out of the blanket as the chest rises.
+        let elbow_pole = Vec3::new(sx * 0.97, 0.115, -0.22);
         reach_arm(sk, p, q, side, hand_target, elbow_pole);
         // Palms facing up (+Y) cradling the back of the skull, fingers inward.
         let fingers_dir = Vec3::new(-sx * 0.92, 0.12, -0.37);
@@ -627,11 +632,14 @@ fn apply_lie_back(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
     let l_hip = p[Side::Left.j("Thigh")];
     let l_ankle = Vec3::new(l_hip.x + 0.055, sk.pos[Side::Left.j("Foot")].y, l_hip.z + (ll1 + ll2) * 0.62);
     reach_leg(sk, p, q, Side::Left, l_ankle, Vec3::new(0.20, 0.98, 0.0), bfwd);
-    orient_foot(sk, p, q, Side::Left, Vec3::new(0.16, 0.0, 0.99), Vec3::Y);
+    // A slight forward pitch seats the ball of the planted shoe.
+    orient_foot(sk, p, q, Side::Left, Vec3::new(0.16, 0.0, 0.99), Vec3::new(0.0, 1.0, 0.022));
 
     let (rl1, rl2) = leg_lengths(sk, Side::Right);
     let r_hip = p[Side::Right.j("Thigh")];
-    let r_ankle = Vec3::new(r_hip.x - 0.105, 0.074, r_hip.z + (rl1 + rl2) * 0.990);
+    // The raised toe puts the rear of the heel below the ankle. Turn the
+    // sole nearly vertical so its thickness does not add to that depth.
+    let r_ankle = Vec3::new(r_hip.x - 0.105, 0.093, r_hip.z + (rl1 + rl2) * 0.990);
     reach_leg(sk, p, q, Side::Right, r_ankle, Vec3::new(-0.52, 0.85, 0.0), bfwd);
     let ankle_sway = 0.06 * (tau * u + 0.5).sin();
     orient_foot(
@@ -640,7 +648,7 @@ fn apply_lie_back(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
         q,
         Side::Right,
         Vec3::new(-0.38 + ankle_sway, 0.82, 0.42),
-        Vec3::new(-0.22, 0.36, -0.91),
+        Vec3::new(-0.22, 0.0, -0.98),
     );
 }
 
@@ -668,8 +676,7 @@ fn apply_lie_side(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
     //    gently rolled -6 deg back onto right glute so chest opens toward +Z).
     rotate_deg(sk, p, q, pelv, Vec3::Z, 83.0);
     rotate_deg(sk, p, q, pelv, Vec3::X, -6.0);
-    let pelv_y = if (sk.pos[neck] - sk.pos[pelv]).length() > 0.58 { 0.166 } else { 0.156 };
-    let target_pelv = Vec3::new(0.08, pelv_y, -0.02);
+    let target_pelv = Vec3::new(0.08, 0.166, -0.02);
     translate_all(p, target_pelv - p[pelv]);
 
     // 2. Smooth lateral curve lifting the ribcage cleanly (~48 deg above ground)
@@ -710,9 +717,9 @@ fn apply_lie_side(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
     //    upper leg bent ~55 deg resting forward on the blanket ahead of the lower shin).
     let (rl1, rl2) = leg_lengths(sk, Side::Right);
     let r_hip = p[Side::Right.j("Thigh")];
-    let r_ankle = Vec3::new(r_hip.x + (rl1 + rl2) * 0.935, 0.068, r_hip.z + 0.06);
+    let r_ankle = Vec3::new(r_hip.x + (rl1 + rl2) * 0.935, 0.087, r_hip.z + 0.06);
     reach_leg(sk, p, q, Side::Right, r_ankle, Vec3::new(0.0, 0.14, 0.99), bfwd);
-    orient_foot(sk, p, q, Side::Right, Vec3::new(0.24, 0.04, 0.97), Vec3::new(-0.92, 0.34, 0.20));
+    orient_foot(sk, p, q, Side::Right, Vec3::new(0.24, 0.04, 0.97), Vec3::new(-0.98, 0.12, 0.20));
 
     let (ll1, ll2) = leg_lengths(sk, Side::Left);
     let l_hip = p[Side::Left.j("Thigh")];
@@ -756,8 +763,7 @@ fn apply_lie_stomach(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
     // 1. Ground pelvis and belly flat & heavy on the blanket (+89 deg about +X) so
     //    shoulders stay within easy natural humerus reach of y = 0.06 m on both sexes.
     rotate_deg(sk, p, q, pelv, Vec3::X, 89.0 - bind_pitch * 0.55);
-    let pelv_y = if (sk.pos[neck] - sk.pos[pelv]).length() > 0.58 { 0.148 } else { 0.128 };
-    let target_pelv = Vec3::new(0.0, pelv_y, -0.10);
+    let target_pelv = Vec3::new(0.0, 0.148, -0.10);
     translate_all(p, target_pelv - p[pelv]);
 
     // 2. Smooth progressive lumbar-to-thoracic cobra arch + calm breathing expansion.
@@ -787,12 +793,16 @@ fn apply_lie_stomach(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
         let hand_y = 0.056;
         let fdy = hand_y - elbow_want.y;
         let fhor = (fore_len * fore_len - fdy * fdy).max(0.01).sqrt();
-        let max_inward = ((elbow_want.x.abs() - 0.072) / fhor).clamp(0.05, 0.48);
+        // Reserve room for both thumbs after transferring to wider hands.
+        let max_inward = ((elbow_want.x.abs() - 0.072) / fhor).clamp(0.05, 0.32);
         let fwd_comp = (1.0 - max_inward * max_inward).max(0.1).sqrt();
         let hand_target = Vec3::new(elbow_want.x - sx * fhor * max_inward, hand_y, elbow_want.z + fhor * fwd_comp);
         reach_arm(sk, p, q, side, hand_target, elbow_want - sh);
-        orient_hand_smooth(sk, p, q, side, Vec3::new(-sx * max_inward, 0.0, fwd_comp), Vec3::NEG_Y);
-        curl_relaxed_hand_ex(sk, p, q, side, 0.34, 0.14);
+        // A slight roll onto the pad of the hand distributes contact
+        // across the palm and thumb instead of bracing on a fingertip.
+        let palm = Vec3::new(-sx * 0.19, -1.0, 0.0);
+        orient_hand_smooth(sk, p, q, side, Vec3::new(-sx * max_inward, 0.0, fwd_comp), palm);
+        curl_relaxed_hand_ex(sk, p, q, side, 0.04, 0.04);
     }
 
     // 5. Legs: thighs resting flat on blanket, knees at y = 0.088 m, calves bent
@@ -843,9 +853,8 @@ fn apply_sit_lounge(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
 
     // 1. Ground seated hips cleanly on blanket and recline ~37 deg back (-X) so both
     //    male & female arms plant palms flat behind hips with soft ~34-44 deg relaxed elbows.
-    let pelv_y = if (sk.pos[neck] - sk.pos[pelv]).length() > 0.58 { 0.130 } else { 0.118 };
     rotate_deg(sk, p, q, pelv, Vec3::X, -37.0 - bind_pitch * 0.65);
-    let target_pelv = Vec3::new(0.0, pelv_y, 0.02);
+    let target_pelv = Vec3::new(0.0, 0.132, 0.02);
     translate_all(p, target_pelv - p[pelv]);
 
     // 2. Relaxed open chest & visible calm breathing expansion.
@@ -886,11 +895,11 @@ fn apply_sit_lounge(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
     let l_hip = p[Side::Left.j("Thigh")];
     let l_ankle = Vec3::new(l_hip.x + 0.085, sk.pos[Side::Left.j("Foot")].y, l_hip.z + (ll1 + ll2) * 0.56);
     reach_leg(sk, p, q, Side::Left, l_ankle, Vec3::new(0.28, 0.96, 0.0), bfwd);
-    orient_foot(sk, p, q, Side::Left, Vec3::new(0.24, 0.0, 0.97), Vec3::Y);
+    orient_foot(sk, p, q, Side::Left, Vec3::new(0.24, 0.0, 0.97), Vec3::new(0.0, 1.0, 0.022));
 
     let (rl1, rl2) = leg_lengths(sk, Side::Right);
     let r_hip = p[Side::Right.j("Thigh")];
-    let r_ankle = Vec3::new(r_hip.x - 0.105, 0.086, r_hip.z + (rl1 + rl2) * 0.945);
+    let r_ankle = Vec3::new(r_hip.x - 0.105, 0.093, r_hip.z + (rl1 + rl2) * 0.945);
     reach_leg(sk, p, q, Side::Right, r_ankle, Vec3::new(-0.28, 0.96, 0.0), bfwd);
     let ankle_sway = 0.045 * (tau * u + 0.8).sin();
     orient_foot(
@@ -899,7 +908,7 @@ fn apply_sit_lounge(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
         q,
         Side::Right,
         Vec3::new(-0.28 + ankle_sway, 0.86, 0.42),
-        Vec3::new(-0.15, 0.38, -0.91),
+        Vec3::new(-0.15, 0.02, -0.99),
     );
 }
 
@@ -1015,10 +1024,10 @@ fn anatomical_parent(sk: &BipSkeleton, k: usize) -> Option<usize> {
 /// fingertip phalanges) keeps exact bind length (`< 1e-5` drift) at all `t`.
 fn blend_anatomical(
     sk: &BipSkeleton,
-    from: &crate::rocketbox::Pose,
-    to: &crate::rocketbox::Pose,
+    from: &crate::skeleton::Pose,
+    to: &crate::skeleton::Pose,
     t: f32,
-) -> crate::rocketbox::Pose {
+) -> crate::skeleton::Pose {
     let n = JOINTS.len();
     let mut p = from.0.clone();
     let mut q = from.1.clone();
@@ -1045,14 +1054,12 @@ fn blend_anatomical(
     (p, q)
 }
 
-/// Ankle height that plants `side`'s shoe sole flat on `y = 0.0` while keeping
-/// both skinned Rocketbox shoe vertices and `sole(sk, pose, side).y` within `< 1 cm` of `y = 0.0`.
+/// Estimate the planted ankle height for the shared clip editor. The fitted
+/// runtime measures the actual sole from the actor's skinned shoe vertices.
 fn grounded_ankle_y(sk: &BipSkeleton, side: Side) -> f32 {
     let foot = side.j("Foot");
     let toe = side.j("Toe0");
-    // Rocketbox avatars place `Toe0` ~2 mm above the cooked shoe sole (`skin_min_y == 0`),
-    // while `sole()` clamps toe clearance to `>= 15 mm`. A capped 5 mm lift keeps the
-    // rendered shoe soles flush on the floor (`+4 mm`, zero sinking/hover) and `|sole.y| <= 8 mm`.
+    // `sole()` clamps toe clearance to 15 mm. Cap this bind-only lift at 5 mm.
     let toe_lift = (0.015 - sk.pos[toe].y).clamp(0.0, 0.005);
     sk.pos[foot].y + toe_lift
 }
@@ -1165,7 +1172,7 @@ fn apply_sit_bench_base(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32
     let avg_l2 = 0.5 * (ll2 + rl2);
     let avg_ankle_y = 0.5 * (grounded_ankle_y(sk, Side::Left) + grounded_ankle_y(sk, Side::Right));
     let natural_knee_y = avg_ankle_y + avg_l2;
-    // Ischial / glute + trouser underside lies ~0.11-0.12 m below Rocketbox pelvis/thigh centers (cf. `occupants.rs`).
+    // Estimate trouser clearance below the seat-supporting pelvis and thigh pivots (cf. `occupants.rs`).
     // Placing hip centers ~0.105 m above the 0.455 m slat top (~0.560 m, softly clamped to vertical-shin
     // knee height + 0.055 m) seats the glutes flush on `0.455 m` with horizontal thighs and flat y = 0 soles.
     let target_hip_y = (BENCH_SEAT_HEIGHT_M + 0.105).clamp(natural_knee_y - 0.025, natural_knee_y + 0.055);
@@ -1669,7 +1676,7 @@ fn apply_phone_browse(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) 
 
 /// `Edit::FaregateTap` — Smooth one-shot (`0.85 s`, `u: 0 -> 1`) commuter Clipper card / phone tap
 /// animation at a Next-Gen BART faregate: subtle forward-right lean toward the right-hand console
-/// (`-X` in Rocketbox `+Z`-forward space), gaze pitched down toward the glowing blue NFC reader,
+/// (`-X` in the shared `+Z`-forward frame), gaze pitched down toward the glowing blue NFC reader,
 /// right arm sweeping cleanly forward & down onto the angled `1.06 m` reader pad (`u ~ 0.36..0.58`),
 /// and smooth arm retraction back into walking stance.
 fn apply_faregate_tap(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
@@ -1875,7 +1882,7 @@ fn apply_tvm_use(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
 mod tests {
     use super::*;
     use crate::motion::{self, Edit, Family, TRANSIT_ROLES};
-    use crate::rocketbox::{self, BakeSrc, BipSkeleton, JOINTS};
+    use crate::skeleton::{self, BakeSrc, BipSkeleton, JOINTS};
     use glam::Vec4;
 
     /// Build a realistic 55-joint adult `BipSkeleton` at canonical T/A-pose facing `+Z`,
@@ -1907,7 +1914,7 @@ mod tests {
             let jn = |part: &str| format!("Bip01 {tag} {part}");
             set(&jn("Clavicle"), Some("Bip01 Spine2"), Vec3::new(sx * 0.06, 1.42, 0.0));
             set(&jn("UpperArm"), Some(&jn("Clavicle")), Vec3::new(sx * 0.18, 1.42, 0.0));
-            // Slight anatomical pre-bend at elbow (~15 deg forward) matching Rocketbox bind.
+            // Slight anatomical pre-bend at the elbow (~15 degrees forward).
             set(&jn("Forearm"), Some(&jn("UpperArm")), Vec3::new(sx * 0.21, 1.14, -0.02));
             set(&jn("Hand"), Some(&jn("Forearm")), Vec3::new(sx * 0.22, 0.88, 0.03));
 
@@ -1919,7 +1926,7 @@ mod tests {
                 let f2 = format!("Finger{f}2");
                 set(&jn(&f0), Some(&jn("Hand")), base);
                 set(&jn(&f1), Some(&jn(&f0)), base + Vec3::new(0.0, -0.032, 0.0));
-                // Match Rocketbox `joint_parent` (`Finger{f}2` lists `Finger{f}` as sk.parent).
+                // Use the proximal segment as the distal segment’s parent in this fixture.
                 set(&jn(&f2), Some(&jn(&f0)), base + Vec3::new(0.0, -0.058, 0.0));
             }
 
@@ -1994,7 +2001,7 @@ mod tests {
 
         for (name, edit, is_loop) in edits {
             let n = 25usize;
-            let mut frames: Vec<crate::rocketbox::Pose> = Vec::with_capacity(n);
+            let mut frames: Vec<crate::skeleton::Pose> = Vec::with_capacity(n);
             for i in 0..n {
                 let mut p = sk.pos.clone();
                 let mut q = sk.rot.clone();
@@ -2040,7 +2047,7 @@ mod tests {
                 }
                 Edit::SitDrink => {
                     // where the cup is drawn (`props::handheld_prop`): over the table, then at the lips
-                    let cup = |f: &crate::rocketbox::Pose| {
+                    let cup = |f: &crate::skeleton::Pose| {
                         let (fingers, palm, lateral) = hand_frame(&f.0, Side::Right);
                         f.0[Side::Right.j("Hand")] + fingers * 0.062 + palm * 0.044 - lateral * 0.020
                     };
@@ -2109,23 +2116,33 @@ mod tests {
         }
     }
 
-    /// Full end-to-end Rocketbox female + male baked verification of all 6 transit poses & transitions
+    /// Verify the transit poses and transitions on the shared bind with both clip sets.
     /// (exact bone lengths, shoe soles on `y = 0`, `0.455 m` seat alignment, monotonic `SitDown`/`StandUp`,
     /// finite skinning matrices, natural joint angles, and smartphone socket alignment).
     #[test]
-    fn transit_poses_rocketbox_female_and_male_baked_verification() {
-        let Some(people_root) = rocketbox::root_from_env() else {
-            eprintln!("pose_edit transit check: no Rocketbox people folder; skipped");
-            return;
-        };
+    fn transit_poses_female_and_male_baked_verification() {
         let roots = motion::MotionRoots::from_env();
         let Some(clips_root) = roots.clips else {
-            eprintln!("pose_edit transit check: no Rocketbox motions folder; skipped");
+            eprintln!("pose_edit transit check: no motion clips; skipped");
             return;
         };
 
-        let pm = rocketbox::Manifest::load().unwrap();
         let cm = motion::Manifest::clips().unwrap();
+        let bytes = cm.read(&clips_root, &motion::clip_file("f-idle-neutral-01")).unwrap();
+        let glb = crate::packed_glb::Glb::parse(&bytes).unwrap();
+        let source = BipSkeleton::from_motion_nodes(motion::rest_nodes(&glb)).unwrap();
+        let sk = &crate::humans::bind();
+        let actor = eo_data::external::METAHUMAN_ACTOR.root()
+            .filter(|p| p.join("cast.json").is_file())
+            .map(|root| crate::library::Library::default().with_metahuman_actor(&root).unwrap());
+        let verts = actor.as_ref().map(|lib| {
+            let hero = lib.meta.hero_models.iter().find(|h| h.model == lib.meta.player_model).unwrap();
+            let start = hero.base_vertex as usize;
+            &lib.vertices[start..start + hero.vertex_count as usize]
+        });
+        if verts.is_none() {
+            eprintln!("no MetaHuman actor pack, checking transit pose without skin contact");
+        }
 
         let at = |rows: &[[f32; 4]], sk: &BipSkeleton, frame: usize, k: usize| -> Vec3 {
             let n = JOINTS.len();
@@ -2189,12 +2206,8 @@ mod tests {
             (mn, mx)
         };
 
-        for av_id in ["female-adult-08", "male-adult-07"] {
-            let female = av_id.contains("female");
-            let av_def = pm.avatars.iter().find(|a| a.id == av_id).unwrap();
-            let cooked = rocketbox::cook_avatar(&people_root, &pm, av_def).unwrap();
-            let sk = &cooked.skeleton;
-            let verts = &cooked.tiers[0].vertices;
+        for av_id in ["female", "male"] {
+            let female = av_id == "female";
 
             println!(
                 "=== TRANSIT BIND {av_id}: pelv.y={:.3} thigh.y={:.3} calf.y={:.3} foot.y={:.3} toe.y={:.3} l1={:.3} l2={:.3} ===",
@@ -2219,7 +2232,7 @@ mod tests {
                 counts.push(n as usize);
             }
             // Bake with `steady = true` to verify `steady_head` does NOT flatten downward phone gaze.
-            let baked = rocketbox::bake_list_opts(sk, &srcs, None, true).unwrap();
+            let baked = skeleton::bake_list_on_bind(sk, Some(&source), &srcs, None, true, false, false, false).unwrap();
             assert!(baked.rows.iter().all(|r| r.iter().all(|x| x.is_finite())), "{av_id}: non-finite skinning matrix");
 
             let mut f0 = 0usize;
@@ -2264,7 +2277,7 @@ mod tests {
                             .fold(0.0f32, f32::max);
                         max_step = max_step.max(step);
                     }
-                    if df == 0 || df == n / 4 || df == n / 2 || df == (3 * n) / 4 || df == n - 1 {
+                    if let Some(verts) = verts.filter(|_| df == 0 || df == n / 4 || df == n / 2 || df == (3 * n) / 4 || df == n - 1) {
                         let (sy0, sy1) = skin_min_max_y(&baked.rows, verts, f);
                         min_skin_y = min_skin_y.min(sy0);
                         max_skin_y = max_skin_y.max(sy1);
@@ -2315,7 +2328,9 @@ mod tests {
 
                 assert!(max_bone_err < 1e-4, "{av_id} {}: bone drift {max_bone_err:.6} m at {worst_bone}", role.name);
                 assert!(max_sole_err < 0.012, "{av_id} {}: sole error {max_sole_err:.4} m", role.name);
-                assert!(min_skin_y >= -0.025 && min_skin_y <= 0.035, "{av_id} {}: skin_min_y={min_skin_y:+.3}", role.name);
+                if verts.is_some() {
+                    assert!(min_skin_y >= -0.025 && min_skin_y <= 0.035, "{av_id} {}: skin_min_y={min_skin_y:+.3}", role.name);
+                }
                 assert!(max_step < 0.055, "{av_id} {}: step {max_step:.4} m", role.name);
                 assert!(max_wrist_deg < 110.0, "{av_id} {}: wrist twist {max_wrist_deg:.1} deg", role.name);
 
@@ -2324,6 +2339,7 @@ mod tests {
                         assert!(seam_err < 1e-4, "{av_id} sit-bench loop seam={seam_err:.6}");
                         let hip_y = 0.5 * (lhip.y + rhip.y);
                         assert!((0.48..0.57).contains(&hip_y), "{av_id} sit-bench hip_y={hip_y:.3}");
+                        if let Some(verts) = verts {
                         // Measure actual skinned glute / proximal-thigh contact over the bench slats (`z < hip.z + 0.22`).
                         let (pel_j, lt_j, rt_j) = (joint("Bip01 Pelvis") as u8, Side::Left.j("Thigh") as u8, Side::Right.j("Thigh") as u8);
                         let mut seat_skin_min = f32::MAX;
@@ -2350,6 +2366,7 @@ mod tests {
                         }
                         println!("    {av_id} sit-bench glute/thigh underside skin_y={seat_skin_min:.3}m (bench={BENCH_SEAT_HEIGHT_M:.3}m)");
                         assert!((BENCH_SEAT_HEIGHT_M - 0.030..=BENCH_SEAT_HEIGHT_M + 0.025).contains(&seat_skin_min), "{av_id} sit-bench seat contact {seat_skin_min:.3} m vs {BENCH_SEAT_HEIGHT_M:.3} m");
+                        }
                         assert!((lknee.y - lhip.y).abs() < 0.07, "{av_id} sit-bench thigh not horizontal (hip={:.3}, knee={:.3})", lhip.y, lknee.y);
                         assert!((lfoot.z - lknee.z).abs() < 0.09, "{av_id} sit-bench shin not vertical (knee.z={:.3}, foot.z={:.3})", lknee.z, lfoot.z);
                         assert!((82.0..104.0).contains(&kb_l) && (82.0..104.0).contains(&kb_r), "{av_id} sit-bench knees ({kb_l:.1}, {kb_r:.1})");

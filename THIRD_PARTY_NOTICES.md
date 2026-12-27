@@ -21,6 +21,18 @@ No source, agency or author listed here endorses Earth Online.
 
 ## Code
 
+### Native MetaHuman behavior evaluation
+
+The [DNA reader and evaluator](native/eo-agents/src/dna/mod.rs) adapt the
+indexed data layout and the conditional, pose-space, radial basis and
+joint evaluation algorithms from [OpenRigLogic 5.9](https://github.com/EpicGames/OpenRigLogic/tree/d3d329bbd6992ac38adc1c1b24203ceb998f75c0).
+The Rust implementation uses sparse control columns and reusable instance
+storage. The native build contains no Epic libraries or character files.
+
+Copyright (c) 2026 Epic Games, Inc. The [MIT license](native/eo-agents/LICENSES/OpenRigLogic-MIT.txt)
+applies to the upstream work. This notice concerns the evaluator only.
+Source characters and materials retain their own terms.
+
 ### MetaHuman crowd assembly
 
 Unreal Engine, Copyright 1998–2026 Epic Games, Inc. All rights reserved.
@@ -46,9 +58,15 @@ EOH1 format and mesh packing in `collection/geometry.rs` are original work.
 
 ### MetaHuman collection materials
 
-The standalone cooker and its source locks under `scripts/metahuman/`
-are supplied separately from the native actor integration. Its
-`complexion.py` adapts the low-frequency
+Names beginning with `scripts/metahuman/` below identify the separate authoring
+tools recorded by the original transfer. They identify the provenance of the
+private maps and are absent from the game source tree. The current
+[native workflow](sandbox/characters/NATIVE-AUTHORING.md) uses
+[`cook_expressions`](native/eo-agents/examples/cook_expressions/main.rs)
+and [`assemble_portraits`](native/eo-agents/examples/assemble_portraits.rs)
+with an existing verified cast, its source calibration and its fit.
+
+The transfer's `complexion.py` adapts the low-frequency
 tone projection, grading and cubic resampling in Unreal Engine 5.9.0
 (`3eff67728f3af055923319b71972e86b39cc77bd`).
 The source files under `MetaHumanCoreTechLib/Private/texture_synthesis`
@@ -115,7 +133,7 @@ These adaptations are Modified Code under the
 [Unreal Engine EULA](native/eo-agents/LICENSES/UnrealEngine-5.9.txt).
 Copyright Epic Games, Inc. All Rights Reserved.
 
-The `scripts/metahuman/regions.py` adapts
+The separate `scripts/metahuman/regions.py` adapts
 `MF_skin_regionMasks`, `MF_skin_regionAdjustments`,
 `MF_skin_region_specular`, `MF_skin_region_roughness`,
 `MF_skin_cavity` and `MF_skin_globalAdjustments` from that content revision.
@@ -152,6 +170,18 @@ derivatives remain subject to [Epic's licence](https://github.com/UnrealEngine/U
 The repository contains no grant to redistribute standalone DNA, presets,
 textures, grooms or outfits. Check the source terms of each additional
 Creator export and each item of Fab content separately.
+
+The [native body fitter](native/eo-agents/src/dna/body.rs) and
+[facial identity evaluator](native/eo-agents/src/dna/identity.rs) use
+techniques and data layouts from [Humanoit](https://github.com/azakhary/humanoit/tree/36021fae83065b0112b2a4b4ccc165bb79826857).
+Copyright (c) 2026 Avetis Zakharyan and Humanoit contributors.
+Retain the [MIT notice](native/eo-agents/LICENSES/Humanoit-MIT.txt).
+The body study covers `services/character-body/{archive,dna,geometry,rig}.mjs`
+and `src/epic/{bind,sampling,shape,solve,tapes}.js`. The face study covers
+`services/character-head/convert.py`, `src/conform/face-projection.js`
+and `src/head/{identity,ocular,occlusion,regions}.js`. The Rust versions
+read private source data locally, fit measurement constraints and transfer
+edits to the game’s registered rest surfaces.
 
 The regional PCA calibration reader in `scripts/metahuman/identities.py`
 uses the file layout documented by
@@ -647,14 +677,6 @@ These are kept locally, untracked and ignored by Git, and are not part of
 the repository or any release. Without the optional prop and vehicle
 models the game draws simple proxies for those objects.
 
-The optional demo avatars and motions load from a local copy of
-`test/ar_rifle_demo/public`. The four civilian bodies and the motorcycle
-variants use the MakeHuman / MPFB source described above. The Tripo
-avatar is user-supplied for local use. The animation packs are authored in
-the demo projects. Source files and hashes are listed in
-[`native/assets/test-characters-manifest.json`](native/assets/test-characters-manifest.json).
-The demo's `characters/SOURCE.md` records the asset origins.
-
 - 22 street-prop models made with a text-to-3D service, whose output terms
   are not recorded: `bench`, `bikeRack`, `bollard`, `busStopFlag`,
   `cobraArm`, `hydrant`, `lampBanner`, `lampCobra`, `lampHistoric`,
@@ -719,36 +741,16 @@ every file. The aerial imagery and the Golden Gate survey set are not part
 of that setup: the imagery is fetched by its own tool, and the survey set is
 read from the folder `EO_SURVEY_ROOT` names.
 
-- **Microsoft Rocketbox Avatar Library**: MIT License, Copyright (c) 2020
-  Microsoft, https://github.com/microsoft/Microsoft-Rocketbox. The avatars
-  and the in-place motion clips, read from CodePawl's GLB repackaging on
-  Hugging Face. Manifests: `native/assets/people-manifest.json` and
-  `native/assets/rocketbox-motions-manifest.json`.
-- **Unified digital-human inputs** (`--player-dna`; `external/human-dna/`,
-  downloaded by `scripts/setup-assets.py --only human-dna`, never committed;
-  `scripts/blender-humans/build_all.py` builds the pack the game reads from them):
-  - **MakeHuman Community asset packs** (`makehuman_system_assets_cc0.zip`,
-    `skins01_cc0.zip`, `skins02_cc0.zip`, `cheek01_cc0.zip`, `ears01_cc0.zip`,
-    `hands01_cc0.zip`, `nose01_cc0.zip`, `faceunits01.zip`, `visemes01.zip`),
-    https://static.makehumancommunity.org/assets/assetpacks.html: CC0 1.0
-    Universal Public Domain Dedication (each pack's own records say `CC0`).
-  - **Infinite, 3D Head Scan by Lee Perry-Smith** (`scans/lpshead/`): Creative
-    Commons Attribution 3.0 Unported (CC BY 3.0), based on a work at
-    www.triplegangers.com (Infinite-Realities, http://www.ir-ltd.net/), from
-    Morgan McGuire's Computer Graphics Archive and the three.js examples. The
-    licence notice is kept beside the scan as `Infinite-Scan_License.txt`.
-  Manifest: `native/assets/human-dna-manifest.json`.
+- **Microsoft Rocketbox motion tracks** (MIT License, Copyright (c) 2020
+  Microsoft): 326 in-place clips from CodePawl's GLB repackaging. The
+  installer extracts joint transforms and animation channels and verifies
+  both the upstream and installed hashes. The original licence travels
+  with the installed joint tracks. [Microsoft Rocketbox upstream](https://github.com/microsoft/Microsoft-Rocketbox)
+  · [Motion manifest](native/assets/people-motions-manifest.json).
 - **100STYLE dataset**, Ian Mason: Creative Commons Attribution 4.0
   International (CC BY 4.0). Walking and running styles for the street people
   and player, read from a GLB repackaging. Manifest:
   `native/assets/100style-manifest.json`.
-- **Figures in the rooms behind windows** (`--room-people`;
-  `external/window-people/`, never committed): pictures of the Rocketbox
-  avatars above in their own clips (MIT), walking with one cycle of 100STYLE's
-  Neutral walk retargeted to them, the head raised (CC BY 4.0), and seated on
-  Poly Haven's Modern Arm Chair 01, Arm Chair 01 and Dining Chair 02 (CC0 1.0).
-  Made by `scripts/assets/window-people/render.py`. Manifest:
-  `native/assets/window-people-manifest.json`.
 - **HOLD: Humanoid Omniskill Loco-manipulation Dataset** (`--hero-locomotion`;
   `external/hero-motions/hold/`): RAI Institute and Boston Dynamics
   (https://github.com/rai-opensource/hold), licensed under Creative Commons
@@ -842,10 +844,9 @@ trademark or brand logo is drawn on any sign face.
 
 ## Removed material
 
-- The third-party motion-capture pack of the earlier build has been
-  removed, because its terms do not allow redistribution. People animate
-  only from the Rocketbox (MIT) and 100STYLE (CC BY 4.0) motions above;
-  without them there are no street people.
+- An earlier motion-capture pack was removed because its terms prohibit
+  redistribution. The reusable motion sets above animate the verified
+  MetaHuman characters.
 - The NeuroMechFly body and the male CNS connectome tables were part of the
   browser build and are no longer in the repository.
 - The earlier browser build and its JavaScript dependencies have been

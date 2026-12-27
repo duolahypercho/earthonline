@@ -358,20 +358,7 @@ fn hr_shell_material(
     return m;
 }
 
-// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
-// Where the eye looks into this room (`hr_look`): a point of the glass, the glass's own directions
-// (along it left to right from outside, and in), that point in the space of the room's people.
-struct HrSight {
-    p: vec3<f32>,
-    along: vec3<f32>,
-    into: vec3<f32>,
-    enter: vec3<f32>,
-    reach: f32,      // metres from the eye to `p`
-    window: f32,     // and to the window's corner
-    outside: bool,   // the eye is on the street's side of it
-};
-var<private> hr_sight: HrSight;
-
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
 // The window through which the eye sees the point `world` of this room, as the painted room behind
 // the same glass has it (window_identity.wgsl). Key 0: its glass is not known.
 fn hr_look(inst: HrInstance, world: vec3<f32>) -> WiWin {
@@ -410,12 +397,6 @@ fn hr_look(inst: HrInstance, world: vec3<f32>) -> WiWin {
     let corner = g.origin_rw.xyz;
     let n = vec3<f32>(g.right_rh.x, 0.0, g.right_rh.y);
     let t = wi_along(n);
-    hr_sight.p = corner + t * at.x + vec3<f32>(0.0, at.y, 0.0);
-    hr_sight.along = t;
-    hr_sight.into = -n;
-    hr_sight.reach = distance(eye, hr_sight.p);
-    hr_sight.window = distance(eye, corner);
-    hr_sight.outside = best < 1e8;
     let on = clamp(at, vec2<f32>(0.0), g.right_rh.zw);
     let pos = corner + t * on.x + vec3<f32>(0.0, on.y, 0.0);
     var front: SrFront;
@@ -433,68 +414,6 @@ fn hr_look(inst: HrInstance, world: vec3<f32>) -> WiWin {
     w.at = w.at + (at - on);
     return w;
 }
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-
-// a point of the world in the space of the room's people
-fn hr_among(world: vec3<f32>) -> vec3<f32> {
-    let q = world - hr_sight.p;
-    return hr_sight.enter + vec3<f32>(dot(q, hr_sight.along), q.y, dot(q, hr_sight.into));
-}
-
-// a direction of that space in the world
-fn hr_turn(v: vec3<f32>) -> vec3<f32> {
-    return hr_sight.along * v.x + vec3<f32>(0.0, v.y, 0.0) + hr_sight.into * v.z;
-}
-
-// (`--room-people`) Whoever stands between the eye and the point `world` of the room, or nobody
-// (room_people.wgsl), in the space of the room's people: that of the window `w`, or without one
-// this room's own.
-fn hr_who(inst: HrInstance, w: WiWin, world: vec3<f32>) -> RpSeen {
-    var nobody: RpSeen;
-    let size = vec3<f32>(inst.origin_rw.w, inst.right_rh.w, inst.into_dsafe.w);
-    let ray = world - frame.cam_pos.xyz;
-    var r: RpRoom;
-    if (w.key != 0u) {
-        if (!hr_sight.outside) { return nobody; }
-        r = rp_behind(w, vec3<f32>(dot(ray, hr_sight.along), ray.y, dot(ray, hr_sight.into)), hr_sight.reach);
-        // the walls are this room's
-        let o = inst.origin_rw.xyz - hr_sight.p;
-        r.lo = r.enter + vec3<f32>(dot(o, hr_sight.along) - 0.5 * size.x, o.y, dot(o, hr_sight.into));
-        // and so is the floor; the painted room's by the time that one comes in, at 44 m
-        let rise = r.lo.y * (1.0 - smoothstep(30.0, 44.0, hr_sight.window));
-        r.enter.y = r.enter.y - rise;
-        r.lo.y = r.lo.y - rise;
-        r.hi = r.lo + size;
-// sf:HYBRID_ROOMS&ROOM_PEOPLE&WINDOW_HABITS+
-        if (w.kind == 0u && wh_screen(w.lamp, w.lit, size).lm > 0.0) { r.lit = 1.0; }
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-    } else {
-        let o = inst.origin_rw.xyz - inst.right_rh.xyz * (0.5 * size.x);
-        let rel = frame.cam_pos.xyz - o;
-        let eye = vec3<f32>(dot(rel, inst.right_rh.xyz), rel.y, dot(rel, inst.into_dsafe.xyz));
-        r.dir = vec3<f32>(dot(ray, inst.right_rh.xyz), ray.y, dot(ray, inst.into_dsafe.xyz));
-        if (eye.z > -0.05 || r.dir.z < 0.01) { return nobody; }
-        let k = -eye.z / r.dir.z;
-        r.enter = eye + r.dir * k;
-        r.reach = length(r.dir) * k;
-        r.size = size;
-        r.hi = size;
-        r.pane = vec2<f32>(0.4, size.x - 0.4);
-        r.key = bitcast<u32>(inst.furn_off_seed.w);
-        r.kind = inst.tags.z;
-        r.lit = hr_lamps_on(r.kind, fract(inst.furn_off_seed.w * 7.3183 + 0.137));
-        r.dusk = clamp(look.rooms_env.x, 0.0, 1.0);
-        hr_sight.p = frame.cam_pos.xyz + ray * k;
-        hr_sight.along = inst.right_rh.xyz;
-        hr_sight.into = inst.into_dsafe.xyz;
-// sf:HYBRID_ROOMS&ROOM_PEOPLE&WINDOW_HABITS+
-        if (r.kind == HR_KIND_RES && wh_screen(r.key, r.lit, size).lm > 0.0) { r.lit = 1.0; }
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-    }
-    hr_sight.enter = r.enter;
-    return rp_meet(r);
-}
-// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
 
 // Whether a room's lamps are on after dark, by its own roll.
 fn hr_lamps_on(kind: u32, roll: f32) -> f32 {
@@ -511,18 +430,13 @@ fn hr_lamps_on(kind: u32, roll: f32) -> f32 {
     // (`--window-habits`) as many as the painted rooms light, and a twentieth of the offices all night
     least = select(0.0, 0.05, kind == HR_KIND_OFFICE);
     share = share + least;
-// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
     return select(0.0, 1.0, roll < max(share, least) || kind == HR_KIND_LOBBY);
 }
 
 // sf:end
 @fragment
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-fn hr_fs(hr_in: HrOut) -> @location(0) vec4<f32> {
-    var in = hr_in;
-// sf:!HYBRID_ROOMS|!ROOM_PEOPLE+
 fn hr_fs(in: HrOut) -> @location(0) vec4<f32> {
-// sf:end
     // Compute derivatives in uniform control flow before any discard or branch.
     let dp1 = dpdx(in.world);
     let dp2 = dpdy(in.world);
@@ -536,11 +450,7 @@ fn hr_fs(in: HrOut) -> @location(0) vec4<f32> {
     let rw = inst.origin_rw.w;
     let rh = inst.right_rh.w;
     let d_safe = inst.into_dsafe.w;
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-    var is_furn = in.aux.w > 0.5;
-// sf:!HYBRID_ROOMS|!ROOM_PEOPLE+
     let is_furn = in.aux.w > 0.5;
-// sf:end
 
     // Strict safe-box clip on furniture fragments: guarantees zero furniture mesh
     // can ever clip past room walls, ceiling, floor, or exterior window glazing.
@@ -555,11 +465,7 @@ fn hr_fs(in: HrOut) -> @location(0) vec4<f32> {
         }
     }
 
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-    var ng = normalize(in.world_n);
-// sf:!HYBRID_ROOMS|!ROOM_PEOPLE+
     let ng = normalize(in.world_n);
-// sf:end
     var mat: HrMat;
     if (!is_furn) {
         let part_id = u32(round(in.aux.y));
@@ -579,27 +485,8 @@ fn hr_fs(in: HrOut) -> @location(0) vec4<f32> {
         mat.n = hr_perturb_normal(ng, dp1, dp2, duv1, duv2, nmap);
     }
 
-// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
     let seen = hr_look(inst, in.world); // the window, as the painted room has it
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-    let who = hr_who(inst, seen, in.world);
-    let here = hr_among(in.world);
-    if (who.a >= 0.5 && who.p.z < here.z) {
-        // the person's surface takes this one's place, and all the room's light below with it
-        in.world = hr_sight.p + hr_turn(who.p - hr_sight.enter);
-        let rel = in.world - inst.origin_rw.xyz;
-        in.local_pos = vec3<f32>(dot(rel, inst.right_rh.xyz), rel.y, -dot(rel, inst.into_dsafe.xyz));
-        ng = normalize(hr_turn(who.n));
-        is_furn = true;
-        mat.albedo = who.alb;
-        mat.rough = 0.85;
-        mat.metal = 0.0;
-        mat.ao = 1.0; // (the pictures hold their own)
-        mat.emissive = vec3<f32>(0.0);
-        mat.n = ng;
-    } else if (in.local_pos.y < 0.03) {
-        mat.ao = mat.ao * rp_floor(here.xz);
-    }
 // sf:end
     let n = mat.n;
     let v = normalize(frame.cam_pos.xyz - in.world);
@@ -764,8 +651,6 @@ fn hr_fs(in: HrOut) -> @location(0) vec4<f32> {
         night_lamp = select(0.04, 0.95, occ_roll < max(res_occ, 0.46));
         base_power = 2.6;
     }
-// sf:HYBRID_ROOMS&ROOM_PEOPLE&!WINDOW_HABITS+
-    if (seen.key != 0u) { night_lamp = max(0.95 * seen.lit, 0.04); } // (on or off as the painted room)
 // sf:!HYBRID_ROOMS|!WINDOW_HABITS+
     let lamp_on = mix(day_lamp, night_lamp, dusk);
     let lamp_col = hr_lamp_color(inst.wall_kelvin.w);

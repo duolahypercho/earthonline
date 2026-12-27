@@ -17,8 +17,7 @@
 //! thrust, A/D steer, and F disembarks at low speed.
 //!
 //! The agent renderer draws the player, cars and surrounding traffic. The
-//! standard player body comes from the pedestrian pool. Use
-//! `--test-character ID` to select one of the demo avatars.
+//! Use --metahuman-actor to choose the local player and --metahuman-crowd for residents.
 //!
 //! Play flag: --play-prefetch-materials warms kit/CC0 uploads before input; --no-play-prefetch-materials rolls back.
 //! Incompatible with --texture-stream and --bench.
@@ -116,7 +115,6 @@ struct PlayOpts {
     spawn: Option<[f64; 3]>,
     interior_eye: bool,
     walking_lens: walk_lens::WalkingLens,
-    car_door_animation: bool,
     bench: bool,
     prefetch_materials: bool,
     /// Frames per path (default: walk 7200, drive 3600).
@@ -183,7 +181,7 @@ pub struct PlayGlobals {
     real_paving: Option<bool>,
     switchback_streets: Option<bool>,
     market_brick: Option<bool>,
-    rocketbox_motions: Option<bool>,
+    people_motions: Option<bool>,
     palm_detail: Option<bool>,
     mown_grass: Option<bool>,
     lawn_mix: Option<bool>,
@@ -352,7 +350,7 @@ impl PlayGlobals {
         if let Some(v) = self.switchback_streets { eo_street::options::set_switchback_streets(v); }
         if let Some(v) = self.real_switchbacks { eo_street::options::set_real_switchbacks(v); }
         if let Some(v) = self.market_brick { eo_street::options::set_market_brick(v); }
-        if let Some(v) = self.rocketbox_motions { eo_agents::motion::set_enabled(v); }
+        if let Some(v) = self.people_motions { eo_agents::motion::set_enabled(v); }
         if let Some(v) = self.palm_detail { eo_landmarks::features::set_palm_detail(v); }
         if let Some(v) = self.mown_grass { eo_landmarks::ground_cover::set_mown_grass(v); }
         if let Some(v) = self.lawn_mix { eo_render::lawn_blades::sward::set_lawn_mix(v); }
@@ -729,15 +727,13 @@ fn base_args() -> Args {
         bicycle: false,
         vehicle_occupants: false,
         vehicle_entry: false,
-        rocketbox: true, // people
-        rocketbox_motions: true,
+        people_motions: true,
         sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
         fleet_v5: false,
         sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
-        test_character: None,
         props: true, // props
         props2: Default::default(),
         boat_interiors: false,
@@ -754,13 +750,13 @@ fn base_args() -> Args {
         car_detail: 0, // `--car-detail` (quality::Switches)
         play_globals: None, // set below for `--play` and `--play-look`
         geometry: Default::default(),
-        npc: crate::quality::NpcLifeOptions::OFF, // `--npc-life`, `--npc-hero`, `--player-dna` (off, also in the play look)
+        npc: crate::quality::NpcLifeOptions::OFF,
         pigeons: false, // `--pigeons` (off; `--play-round3` turns it on in the play look)
         crows: false, // `--crows` (off, also in the play look)
         animal_sounds: true, // `--no-animal-sounds`
         metahuman_actor: None,
         metahuman_fit: None,
-        player_dna: None, // `--player-dna`
+        metahuman_crowd: None,
         supermarket: false, // `--supermarket` (off; on in the play look)
         gas_station: false, // enabled by the play look
         aged_signs: true, // `--aged-signs` / `--no-aged-signs` (gated on `--gas-station`)
@@ -866,13 +862,12 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     a.boat_interiors = raw.iter().any(|s| s == "--boat-interiors")
         && !raw.iter().any(|s| s == "--no-boat-interiors");
     let mut g = PlayGlobals::default();
-    let mut test_character = crate::test_characters::Options::default();
     let interactive_play = raw.iter().any(|s| s == "--play") && !raw.iter().any(|s| s == "--bench");
     // The play look: interactive play always, `--play --bench` only when `--play-look` asks
     // (so the walk/drive bench can time the frame the player sees).
     let look_defaults = (interactive_play && !raw.iter().any(|s| s == "--no-play-look"))
         || raw.iter().any(|s| s == "--play-look");
-    let mut o = PlayOpts { planet: Default::default(), walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, clear_starter_parking: false, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, camera_feel: Default::default(), real_time_clock: true, prefetch_materials: false };
+    let mut o = PlayOpts { planet: Default::default(), walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, clear_starter_parking: false, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, camera_feel: Default::default(), real_time_clock: true, prefetch_materials: false };
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     if look_defaults {
         play_tier(&mut tier)?;
@@ -962,8 +957,6 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--replay-physics" => o.replay_physics = Some(val()?.into()),
             "--vehicle-occupants" | "--no-vehicle-occupants" => a.vehicle_occupants = s == "--vehicle-occupants",
             "--vehicle-entry" | "--no-vehicle-entry" => a.vehicle_entry = s == "--vehicle-entry",
-            "--car-door-animation" => o.car_door_animation = true,
-            "--no-car-door-animation" => o.car_door_animation = false,
             "--house-eye-camera" => o.interior_eye = true,
             "--no-house-eye-camera" => o.interior_eye = false,
             "--golden-gate-park-all" => a.set_golden_gate_park_all(true),
@@ -1308,7 +1301,6 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--planet-package" => o.planet.add_package(val()?.into()),
             "--no-planet-package" => o.planet.package_off = true,
             "--no-fly-mode" | "--no-map-teleport" => {} // read by fly.rs
-            "--no-rocketbox" => a.rocketbox = false, // people
             "--sf-patrol-sedan" | "--no-sf-patrol-sedan" => a.sf_patrol_sedan = s == "--sf-patrol-sedan", // the new patrol sedan (on in the play look)
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
@@ -1317,7 +1309,6 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)), // its paint schemes (main.rs)
             "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge", // ground-lounging loops & controls (on by default)
-            "--no-rocketbox-motions" => g.rocketbox_motions = Some(false),
             "--no-props" => a.props = false, // props
             // canonical group 21: walkable landmark decks (`--landmark-access` / `--no-landmark-access`)
             "--landmark-access" => a.landmark_access = true,
@@ -1564,7 +1555,6 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-signals" => a.look.car_signals = true,
             "--no-car-signals" => a.look.car_signals = false,
             // the shop rooms' people by the hour: opt-in, not a play-look default until it passes its gate
-            "--shop-patrons" | "--no-shop-patrons" => a.look.shop_patrons = s == "--shop-patrons",
             // the cinematic grade's retuned keys: opt-in, not a play-look default until it passes its gate
             "--grade-retune" | "--no-grade-retune" => a.look.grade_retune = s == "--grade-retune",
             // the air and the lens: opt-in, not a play-look default until it passes its gate
@@ -1865,7 +1855,6 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::furnished_rooms::SWITCHES.contains(&s) => {}
             s if eo_render::window_habits::SWITCHES.contains(&s) || eo_render::window_habits::RELIEF.contains(&s) => {}
             s if eo_render::finish::COATED.contains(&s) => {}
-            s if eo_render::room_people::SWITCHES.contains(&s) => {}
             s if eo_render::lamp_glow::SWITCHES.contains(&s) => {}
             s if eo_render::window_view::SWITCHES.contains(&s) => {}
             s if crate::shops::LIFE_SWITCHES.contains(&s) => {}
@@ -1946,13 +1935,13 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--glass-reproject" | "--no-glass-reproject" => {}
             // Underground stations (opt-in; initialized once at startup by main.rs `subway_flags()`).
             s if crate::SUBWAY_SWITCHES.contains(&s) => {}
-            flag if test_character.parse(flag, &mut val)? => {}
             s if crate::flags::lumen::recognizes(s) => {}
             s if crate::flags::parse_switch(s).is_some() => {}
             other => anyhow::bail!("--play: unknown argument {other} (see native/eo-app/src/play.rs)"),
         }
     }
     tier.apply(&mut a);
+    g.people_motions = Some(a.people_motions);
     anyhow::ensure!(!o.bench || !o.prefetch_materials, "--play-prefetch-materials requires interactive play");
     a.bench = o.bench;
     if eo_render::facade::far_city_from_args() {
@@ -2035,15 +2024,6 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         o.pedestrian_physics = flag_default(raw, "--pedestrian-physics", "--no-pedestrian-physics", o.npc_interact);
     }
     a.boat_interiors |= a.vehicle_entry && !raw.iter().any(|s| s == "--no-boat-interiors");
-    a.test_character = test_character.selection(a.agents)?;
-    if o.car_door_animation {
-        let selected = a.test_character.as_ref().filter(|selected| selected.preview.is_none());
-        let has_clips = eo_agents::test_characters::catalogue()?.into_iter().any(|(id, clips)| {
-            selected.is_some_and(|selected| selected.id == id)
-                && ["car-enter", "car-exit"].iter().all(|name| clips.iter().any(|clip| clip == name))
-        });
-        anyhow::ensure!(has_clips && o.render, "--car-door-animation needs a demo avatar with both car clips and live rendering");
-    }
     anyhow::ensure!(o.bench || (!o.record_physics && o.replay_physics.is_none()), "physics route recording and replay require --play --bench");
     anyhow::ensure!(o.physics_location.is_none() || (!o.bench && o.dive.is_none()), "--physics-location selects the interactive starting location");
     if o.record_physics {
@@ -3686,10 +3666,6 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                     anyhow::ensure!(rt.lib.as_ref().and_then(|lib| lib.model(player_model.body())).is_some(),
                         "local coupe failed to load: {:?}", rt.errors);
                 }
-                if args.test_character.is_some() {
-                    anyhow::ensure!(rt.lib.as_ref().is_some_and(|lib| lib.test_player.is_some()),
-                        "requested test character failed to load: {:?}", rt.errors);
-                }
             }
         }
         let inserted0 = cw.stats.tiles_inserted;
@@ -3996,9 +3972,6 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
             if (access_path || boat_access) && args.vehicle_entry {
                 let lib = agents_rt.as_ref().and_then(|rt| rt.lib.as_deref());
                 car_access.advance_all(&mut player, &mut cw, lib, &visual, input, dt);
-            } else if access_path && opts.car_door_animation {
-                let lib = agents_rt.as_ref().and_then(|rt| rt.lib.as_deref());
-                car_access.advance(&mut player, &mut cw, lib, input, dt);
             } else {
                 player.advance(&mut cw, &input, dt);
             }
@@ -4287,19 +4260,13 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                         rt.publish_physical_poses(&cw, player.step_alpha());
                         rt.set_traffic_obstacle(&player,&cw);
                     }
-                    let transfer = rt.lib.as_ref().and_then(|lib| lib.test_player.as_ref())
-                        .and_then(|body| car_access.frame(&player, &cw, body));
-                    if let Some(frame) = &transfer {
-                        let stage = usize::from(i >= ACCESS_EXIT);
-                        max_door[stage] = max_door[stage].max(frame.door);
-                    }
                     let boarding = car_access.boarding.as_ref().and_then(|entry| entry.frame(&player, &cw));
                     if let Some((_, fraction)) = boarding.and_then(|f| f.door) {
                         let stage = usize::from(i >= ACCESS_EXIT);
                         max_door[stage] = max_door[stage].max(fraction);
                     }
                     let body_visible = !npc_driver && !npc_gait_showcase && (access_path || bicycle_mount || crossing || (walk_in && (inside_at.is_none() || eo_render::enterable::house_interior_detail())) || view.body_visible || boat_access && (args.vehicle_occupants || player.mode == Mode::OnFoot));
-                    rt.set_player_entry(&mut visual, &player, &cw, body_visible, dt, transfer.as_ref(), boarding.as_ref());
+                    rt.set_player_entry(&mut visual, &player, &cw, body_visible, dt, boarding.as_ref());
                     if npc_gait_showcase && let Some(lib) = rt.lib.as_deref() {
                         // Spawn 4 distinct full-body NPCs (2 men + 2 women with visible legs & shoes)
                         // moving in parallel lanes along the sunlit street at their exact natural
@@ -4326,47 +4293,19 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                         // Keep traffic & parked cars clear of our 4-lane street showcase corridor.
                         rt.hide_near = vec![([center_xz.x as f32, center_y as f32, center_xz.z as f32], 18.0)];
                         rt.parked.retain(|a| (a.pos[0] - center_xz.x as f32).hypot(a.pos[2] - center_xz.z as f32) >= 20.5);
-                        let scale = eo_data::groundscale::people() as f32;
-                        let n_people = lib.meta.people_models.len().max(1);
-                        // Pick 2 men + 2 women in pants/casual attire (skip floor-length robes/skirts
-                        // so every knee, ankle, and shoe contact is 100% clearly visible!).
-                        let model_name_of = |p: usize| -> &str {
-                            lib.meta
-                                .people_models
-                                .get(p)
-                                .and_then(|&m| lib.meta.model_names.get(m as usize))
-                                .map(String::as_str)
-                                .unwrap_or("")
-                        };
-                        let visible_legs = |p: usize| -> bool {
-                            let s = model_name_of(p).to_ascii_lowercase();
-                            !s.contains("middle_eastern") && !s.contains("abaya") && !s.contains("dress") && !s.contains("business_01")
-                        };
-                        let men: Vec<usize> = (0..n_people)
-                            .filter(|&p| {
-                                let s = model_name_of(p).to_ascii_lowercase();
-                                s.contains("male") && !s.contains("female") && visible_legs(p)
-                            })
-                            .collect();
-                        let women: Vec<usize> = (0..n_people)
-                            .filter(|&p| {
-                                let s = model_name_of(p).to_ascii_lowercase();
-                                s.contains("female") && visible_legs(p)
-                            })
-                            .collect();
-                        let pick_from = |v: &[usize], k: usize, fb: usize| -> usize {
-                            if v.is_empty() { fb % n_people } else { v[k % v.len()] }
-                        };
-                        let avatar_picks: [usize; 4] = [
-                            pick_from(&men, 0, 0),
-                            pick_from(&women, 3, 1),
-                            pick_from(&men, 2, 2),
-                            pick_from(&women, 0, 3),
-                        ];
+                        let mut avatar_picks = [None; 4];
+                        for key in 0..lib.meta.resident_count() {
+                            let Some(pool) = lib.meta.resident_pool(key) else { continue };
+                            let Some(female) = lib.meta.person_female(pool) else { continue };
+                            if let Some(lane) = (usize::from(female)..4).step_by(2).find(|&i| avatar_picks[i].is_none()) {
+                                avatar_picks[lane] = Some(pool);
+                            }
+                        }
                         let q_yaw = glam::Quat::from_rotation_y(yaw0 as f32).to_array();
                         for lane_idx in 0..4usize {
-                            let pool = avatar_picks[lane_idx];
+                            let Some(pool) = avatar_picks[lane_idx] else { continue };
                             let model = lib.meta.people_models[pool];
+                            let scale = lib.meta.model_scale(model) as f32;
                             let style_idx = mo
                                 .style_index(names[lane_idx])
                                 .unwrap_or(lane_idx.min(mo.styles.len().saturating_sub(1)));
@@ -4395,17 +4334,20 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                         if i == 0 || i == 180 {
                             let label = if is_run_half { "RUN" } else { "WALK" };
                             let desc: Vec<String> = (0..4)
-                                .map(|k| {
+                                .filter_map(|k| {
+                                    let pool = avatar_picks[k]?;
+                                    let model = lib.meta.people_models[pool];
+                                    let name = lib.meta.model_names.get(model as usize).map(String::as_str).unwrap_or("");
                                     let si = mo.style_index(names[k]).unwrap_or(0);
-                                    let [st, sp] = mo.walk_of(avatar_picks[k], si);
-                                    format!("L{}={}({}:{:.2}m/s,stride={:.2}m)", k + 1, names[k], model_name_of(avatar_picks[k]), sp, st)
+                                    let [st, sp] = mo.walk_of(pool, si);
+                                    Some(format!("L{}={}({}:{:.2}m/s,stride={:.2}m)", k + 1, names[k], name, sp, st))
                                 })
                                 .collect();
                             println!("npc_gait_showcase [{label}]: {}", desc.join(" | "));
                         }
                     }
                     if bicycle_ride && player.bicycle_rider().is_some_and(|r| r.mount_fraction >= 1.0) {
-                        ride.contacts(rt.lib.as_deref().context("bicycle_ride needs the rider library")?, &rt.extras, &rt.test_rows)?;
+                        ride.contacts(rt.lib.as_deref().context("bicycle_ride needs the rider library")?, &rt.extras)?;
                     }
                     rt.driver_eye = Some(cam.eye);
                     rt.pump(ctx, renderer, [pos.x, pos.z, player.yaw], dt);
@@ -4508,7 +4450,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         if access_path && frames >= ACCESS_FRAMES {
             anyhow::ensure!(got_in && player.mode == Mode::OnFoot && !car_access.is_active(),
                 "car_access: the two F taps must reach driving and return to foot");
-            anyhow::ensure!(!(opts.car_door_animation || args.vehicle_entry) || max_door.iter().all(|&fraction| fraction > 0.9),
+            anyhow::ensure!(!args.vehicle_entry || max_door.iter().all(|&fraction| fraction > 0.9),
                 "car_access: both transitions must fully open the driver door: {max_door:?}");
             println!("car access: door maxima {max_door:?}, reached driving and back on foot");
         }
@@ -4792,7 +4734,6 @@ mod window {
         /// User-toggled first-person camera (`F5`); false = third-person (including underground stations).
         first_person: bool,
         workshop_cockpit: bool,
-        car_door_animation: bool,
         coupe_panels: bool,
         coupe_textures: bool,
         coupe_optics: bool,
@@ -5052,7 +4993,6 @@ mod window {
             kit_room_eye: opts.interior_eye,
             first_person: false,
             workshop_cockpit: args.game.workshop_cockpit,
-            car_door_animation: opts.car_door_animation,
             coupe_panels: opts.coupe_panels,
             coupe_textures: opts.coupe_textures,
             coupe_optics: opts.coupe_optics,
@@ -5998,8 +5938,7 @@ mod window {
                     && g.renderer.trace_camera_supported() && !g.renderer.live_game_active()
                     && !eo_agents::motion::player_stance()
                     && !self.args.look.lighting.smooth_time
-                    && g.agents.lib.as_ref().is_some_and(|lib| lib.test_player.is_none()
-                        && (!g.agents.opts.npc.human_dna || lib.human_dna.is_none()))
+                    && g.agents.lib.is_some()
                     && g.renderer.agents.get().is_some_and(|a| a.enabled())
                     && self.moving_gold.enabled()
                     && g.renderer.light_samples.get().is_some_and(|s| s.moving_gold_configured());
@@ -6079,7 +6018,7 @@ mod window {
                 };
                 if let Some(door) = &mut self.door {
                     let feet = self.player.position(&self.cw);
-                    // (the door waits while the demo avatar gets in or out of the car)
+                    // The door waits while the player enters or exits a vehicle.
                     if self.player.mode == Mode::OnFoot && !self.car_access.is_active() && interact {
                         door.toggle(feet);
                     }
@@ -6241,8 +6180,8 @@ mod window {
                     input.brake = 1.0;
                     input.handbrake = true;
                 }
-                // F (VehicleToggle): with --car-door-animation a quick tap between redraws too; the
-                // demo avatar's animated entry or exit when it can start (car_access.rs), else F as before.
+                // F (VehicleToggle) accepts a quick tap between redraws.
+
                 if self.player.is_swimming(&self.cw) {
                     input.jump |= frame.held(eo_player::input::Action::Jump);
                 }
@@ -6366,9 +6305,6 @@ mod window {
                     self.impacts.advance(&mut self.player, &mut self.cw, input, dt, |player, cw, input, dt| {
                         if self.args.vehicle_entry && let Some(g) = &self.gfx {
                             self.car_access.advance_all(player, cw, g.agents.lib.as_deref(), &g.visual, input, dt);
-                        } else if self.car_door_animation {
-                            let library = self.gfx.as_ref().and_then(|g| g.agents.lib.as_deref());
-                            self.car_access.advance(player, cw, library, input, dt);
                         } else {
                             player.advance(cw, &input, dt);
                         }
@@ -6664,9 +6600,7 @@ mod window {
             g.agents.parked = eo_render::hitch::timed(eo_render::hitch::Phase::ParkedAgents, || {
                 g.props.parked_agents(g.agents.lib.as_deref(), cam.eye).to_vec()
             });
-            let transfer = g.agents.lib.as_ref().and_then(|lib| lib.test_player.as_ref())
-                .and_then(|body| self.car_access.frame(&self.player, &self.cw, body));
-            g.agents.set_player_entry(&mut g.visual, &self.player, &self.cw, view.body_visible, wdt, transfer.as_ref(), boarding.as_ref()); // agents
+            g.agents.set_player_entry(&mut g.visual, &self.player, &self.cw, view.body_visible, wdt, boarding.as_ref()); // agents
             if let Some(gpu) = g.renderer.agents.get() {
                 g.visual.paint.flush(gpu, &g.ctx.queue);
             }
@@ -6800,7 +6734,7 @@ mod window {
                 if let Some(water) = g.renderer.water.get() {
                     water.set_transport(self.cw.water_motion.as_ref().and_then(|m| m.window.as_deref()), cam.eye);
                 }
-                let following = !photo_on && !fly_on && !self.ride.active && boarding.is_none() && transfer.is_none()
+                let following = !photo_on && !fly_on && !self.ride.active && boarding.is_none()
                     && g.agents.lib.is_some() && !self.player.is_swimming(&self.cw);
                 self.walking_lens.apply_focus(&g.renderer, &self.player, &view, following);
                 if let Some(eye) = remote_camera {
@@ -6849,7 +6783,7 @@ mod window {
                         && remote_camera.is_none() && g.renderer.planet_scene().is_none()
                         && g.renderer.trace_camera_supported()
                         && self.player.mode == Mode::OnFoot && view.body_visible && !self.first_person
-                        && boarding.is_none() && transfer.is_none();
+                        && boarding.is_none();
                     let native = self.live.as_ref().is_some_and(|live| live.driver_frame_requested() || live.walk_native_frame());
                     let feet = self.player.position(&self.cw);
                     let moved = gold_forward && gold_before.is_some_and(|p| moving_gold::advanced(p, feet));
@@ -6861,7 +6795,7 @@ mod window {
             let field_sample = self.forward_field.arm(
                 &g.renderer, origin.frame, !fly_on && !photo_on && !self.paused,
                 self.player.mode == Mode::OnFoot && view.body_visible && !self.first_person
-                    && boarding.is_none() && transfer.is_none(),
+                    && boarding.is_none(),
             );
             {
                 let ts = g.perf.gpu_ts_begin(&g.renderer, &fg);
@@ -7179,7 +7113,7 @@ mod window {
                 let visible = !fly_on && !photo_on && !self.first_person && !self.paused
                     && g.offscreen.is_some() && remote_camera.is_none() && g.renderer.planet_scene().is_none()
                     && self.player.mode == Mode::OnFoot && view.body_visible
-                    && boarding.is_none() && transfer.is_none() && origin.revision.is_some();
+                    && boarding.is_none() && origin.revision.is_some();
                 s.walk_presented(origin.frame, &self.player, &cam, &g.renderer, &g.agents.hero_rows, visible, walk_sample);
             }
             #[cfg(unix)]
@@ -7233,7 +7167,7 @@ mod window {
                     && !self.player.in_lift_cab(&self.cw) && !self.player.is_swimming(&self.cw)
                     && !self.interact_requested && !self.click_requested && !self.vehicle_toggle_requested
                     && self.lift_floor_requested == 0 && !self.clipper_kiosk_open
-                    && !self.car_access.is_active() && boarding.is_none() && transfer.is_none()
+                    && !self.car_access.is_active() && boarding.is_none()
                     && !self.player.has_pending_local_taps() && city_controls_idle(&self.raw);
                 host.set_offscreen_paused(idle);
             }
@@ -7793,7 +7727,7 @@ mod house_tests {
     /// The camera track's opt-in switches parse in interactive play, each form.
     #[test]
     fn the_camera_switches_parse_in_play() {
-        for form in ["--scene-light-capture", "--no-scene-light-capture", "--indoor-meter", "--no-indoor-meter", "--room-glass", "--no-room-glass", "--room-pixels", "--no-room-pixels", "--furnished-rooms", "--no-furnished-rooms", "--window-habits", "--no-window-habits", "--room-people", "--no-room-people", "--lamp-glow", "--no-lamp-glow", "--window-view", "--no-window-view", "--cafe-life", "--no-cafe-life", "--indoor-white", "--no-indoor-white", "--facade-sun", "--no-facade-sun", "--reflected-city", "--no-reflected-city", "--tower-glass", "--no-tower-glass", "--pane-weather", "--no-pane-weather", "--window-joinery", "--no-window-joinery", "--insect-screens", "--no-insect-screens", "--open-windows", "--no-open-windows", "--one-camera", "--no-one-camera", "--sensor-noise", "--no-sensor-noise", eo_render::camera_colour::SWITCH, eo_render::camera_colour::SWITCH_OFF, eo_render::camera_curve::SWITCH, eo_render::camera_curve::SWITCH_OFF] {
+        for form in ["--scene-light-capture", "--no-scene-light-capture", "--indoor-meter", "--no-indoor-meter", "--room-glass", "--no-room-glass", "--room-pixels", "--no-room-pixels", "--furnished-rooms", "--no-furnished-rooms", "--window-habits", "--no-window-habits", "--lamp-glow", "--no-lamp-glow", "--window-view", "--no-window-view", "--cafe-life", "--no-cafe-life", "--indoor-white", "--no-indoor-white", "--facade-sun", "--no-facade-sun", "--reflected-city", "--no-reflected-city", "--tower-glass", "--no-tower-glass", "--pane-weather", "--no-pane-weather", "--window-joinery", "--no-window-joinery", "--insect-screens", "--no-insect-screens", "--open-windows", "--no-open-windows", "--one-camera", "--no-one-camera", "--sensor-noise", "--no-sensor-noise", eo_render::camera_colour::SWITCH, eo_render::camera_colour::SWITCH_OFF, eo_render::camera_curve::SWITCH, eo_render::camera_curve::SWITCH_OFF] {
             assert!(parse(&[form.to_string()]).is_ok(), "{form}");
         }
     }
@@ -9828,17 +9762,17 @@ mod play_defaults_tests {
     }
 
     #[test]
-    fn npc_hero_is_on_in_play_and_player_dna_stays_opt_in() {
-        use crate::quality::{NPC_HERO_MASK, NPC_HERO_PROBE, NPC_LIFE_SIM_MASK, NPC_PLAYER_DNA_MASK, NPC_PORTRAIT_DOF, NPC_SSS};
-        // `--play` and `--play-look` enable `--npc-hero` by default; `--player-dna` and `--portrait-dof` stay opt-in.
+    fn npc_hero_is_on_in_play_and_resident_seed_is_independent() {
+        use crate::quality::{NPC_HERO_MASK, NPC_HERO_PROBE, NPC_LIFE_SIM_MASK, NPC_PORTRAIT_DOF, NPC_SSS};
+        // Play enables the hero renderer with the default seed and optional portrait focus.
         for line in [&["--play"][..], &["--play", "--bench", "--play-look"], &["--play", "--quality", "hyper"]] {
             let a = parse_full(&raw(line)).unwrap().0;
             assert_eq!(a.npc.mask(), NPC_HERO_MASK, "{line:?}");
-            assert!(a.player_dna.is_none(), "{line:?}");
+            assert!(a.npc.resident_seed == 42, "{line:?}");
         }
         // `--play --bench` without `--play-look` stays untouched (no hero).
         let pb = parse_full(&raw(&["--play", "--bench"])).unwrap().0;
-        assert!(!pb.npc.any_hero() && pb.player_dna.is_none(), "--play --bench without --play-look");
+        assert!(!pb.npc.any_hero() && pb.npc.resident_seed == 42, "--play --bench without --play-look");
         // `--no-npc-hero` cleanly disables the hero renderer in `--play`.
         assert!(!parse_full(&raw(&["--play", "--no-npc-hero"])).unwrap().0.npc.any_hero());
         assert!(!parse_full(&raw(&["--play", "--npc-hero", "--no-npc-hero"])).unwrap().0.npc.any_hero());
@@ -9850,11 +9784,11 @@ mod play_defaults_tests {
         assert_eq!(a.npc.mask(), NPC_HERO_MASK | NPC_LIFE_SIM_MASK);
         let a = parse_full(&raw(&["--play", "--npc-hero", "--npc-life"])).unwrap().0;
         assert_eq!(a.npc.mask(), NPC_HERO_MASK | NPC_LIFE_SIM_MASK);
-        let a = parse_full(&raw(&["--play", "--player-dna", "3", "--npc-hero"])).unwrap().0;
-        assert_eq!((a.npc.mask(), a.player_dna.as_deref()), (NPC_HERO_MASK | NPC_PLAYER_DNA_MASK, Some("3")));
+        let a = parse_full(&raw(&["--play", "--resident-seed", "3", "--npc-hero"])).unwrap().0;
+        assert_eq!((a.npc.mask(), a.npc.resident_seed), (NPC_HERO_MASK, 3));
         // (round 3, `--play-round3`) the residents come with the play look, beside the hero renderer
-        let a = parse_full(&raw(&["--play", "--play-round3", "--player-dna", "3", "--npc-hero"])).unwrap().0;
-        assert_eq!((a.npc.mask(), a.player_dna.as_deref()), (NPC_HERO_MASK | NPC_PLAYER_DNA_MASK | NPC_LIFE_SIM_MASK, Some("3")));
+        let a = parse_full(&raw(&["--play", "--play-round3", "--resident-seed", "3", "--npc-hero"])).unwrap().0;
+        assert_eq!((a.npc.mask(), a.npc.resident_seed), (NPC_HERO_MASK | NPC_LIFE_SIM_MASK, 3));
         let a = parse_full(&raw(&["--play", "--play-look", "--npc-hero"])).unwrap().0;
         assert_eq!(a.npc.mask(), NPC_HERO_MASK, "the hero does not bring the portrait focus");
         let a = parse_full(&raw(&["--play", "--play-look", "--portrait-dof"])).unwrap().0;
@@ -9863,12 +9797,12 @@ mod play_defaults_tests {
         assert_eq!(a.npc.mask(), NPC_HERO_MASK | NPC_PORTRAIT_DOF);
         assert!(
             !play_look_switches().iter().any(|s| {
-                s.contains("player-dna") || s.contains("portrait-dof")
+                s.contains("resident-seed") || s.contains("portrait-dof")
             }),
-            "player-dna and portrait-dof are not part of the play look"
+            "resident-seed and portrait-dof are not part of the play look"
         );
-        assert!(crate::parse_args_from(&raw(&["--npc-hero", "--player-dna"])).is_ok());
-        let online = crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--npc-hero", "--player-dna", "7"]));
+        assert!(crate::parse_args_from(&raw(&["--npc-hero", "--resident-seed", "3"])).is_ok());
+        let online = crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--npc-hero", "--resident-seed", "7"]));
         assert!(online.is_ok(), "--connect accepts them");
     }
 

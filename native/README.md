@@ -43,9 +43,9 @@ new blind review can change it.
 | `eo-structures` | Grade-separated roads (freeways, ramps, road bridges, tunnels): their vertical profiles, deck, support and portal meshes and collision triangles, behind `--structures`; the joins a host builds the street again with (`build_joined`: junction legs, capped, raised and lowered stubs), the tunnels' bores, lights and terrain cuts (`--tunnels`). It reads the street plan and never edits the street surface itself (eo-street draws the joins). No GPU. |
 | `eo-props` | Street furniture, traffic and pedestrian signals, signs and sign atlases, street trees, parked cars, placed per tile by rule. No GPU. |
 | `eo-sim` | The headless world simulation: traffic, signals, pedestrians, population and level of detail, tile-keyed and multi-threaded; with `--npc-life`, persistent residents (`life`, `routing`, `stalls`, `venues`, `social`). No GPU. Its `traffic_lab` example writes an offline top-down replay of the traffic rules on synthetic junctions ([Docs/TRAFFIC-LAB.md](../Docs/TRAFFIC-LAB.md)). |
-| `eo-agents` | Vehicle bodies and people cooked into one GPU-ready library (wheel rigs, lamps, skeletal motion, atlases), the handheld props (`props`, `--npc-life`), the animals (`creatures`: the bulldog, the rock pigeon and the American crow from `public/assets/animals/`, each skinned from a clip set of its own), the near-field hero's live poses, facial blendshapes and controller (`pose_pool`, `morphs`, `--npc-hero`) and the unified digital-human pack (`human_dna`, `--player-dna`), and the feed from the simulation to the renderer. No GPU. |
+| `eo-agents` | Vehicle bodies and people cooked into one GPU-ready library (wheel rigs, lamps, skeletal motion, atlases), the handheld props (`props`, `--npc-life`), the animals (`creatures`: the bulldog, the rock pigeon and the American crow from `public/assets/animals/`, each skinned from a clip set of its own), the near-field hero's live poses, facial blendshapes and controller (`pose_pool`, `morphs`, `--npc-hero`) and the verified MetaHuman packs (`library::metahuman`), and the feed from the simulation to the renderer. No GPU. |
 | `eo-player` | The on-foot controller, walk and drive cameras, the player's car, input mapping and the streamed collision world, on Rapier. No GPU. |
-| `eo-render` | Scene build and the wgpu renderer: GPU culling and LOD, occlusion, streaming and uploads, and every render pass; the near-field hero people's own pipelines (`people_hero`, `people_hero_probe`, `people_strands`, `--npc-hero`, `--player-dna`). |
+| `eo-render` | Scene build and the wgpu renderer: GPU culling and LOD, occlusion, streaming and uploads, and every render pass; the near-field hero people's own pipelines (`people_hero`, `people_hero_probe`, `people_strands`, `--npc-hero`). |
 | `eo-ui` | Title screen, menus, settings, map and HUD, drawn with wgpu over the 3D frame. |
 | `eo-audio` | Sound bank, real-time 3D mixer, output devices, the city's sound director and the animals' sounds (dogs', pigeons' and crows', from their clips). |
 | `eo-net` | Online foundation: UDP transport, handshake, snapshots, client prediction and interpolation. No GPU. |
@@ -770,11 +770,10 @@ Presence at landmarks (`eo_net::presence`): the server owns the hour, how
 fast it runs and the weather, and every snapshot carries them (a client
 eases toward the server's clock, so friends see the same sunset;
 `--time-of-day`, `--day-rate` and `--weather` set a local server's).
-Other players are drawn as Rocketbox people in their account's body,
-moved from their replicated speed and state (walk; stop with the feet
-closing together; step through a turn on the spot; emotes), on a smooth
-path through the snapshots, and no street person is drawn in a player's
-body. The emotes are edited at the bake (`eo_agents::pose_edit`): a
+Remote players use verified MetaHuman models when those packs are installed.
+Their replicated speed, state and emotes drive the motion along a smooth path
+through the snapshots. Clients need matching character packs and settings
+to resolve the same appearance. The emotes are edited at the bake (`eo_agents::pose_edit`): a
 one-arm wave with the forearm swinging, a point with the index finger out
 and the head turned along the arm, a selfie with a phone in the hand
 (`eo_agents::rig`), and a crouch. The ground under each body darkens
@@ -1311,9 +1310,8 @@ the registry records, not that a switch's code ran.
 | `--embarcadero` / `--spawn-subway` | In `--play` or `--connect`, start on the Market Street sidewalk right outside Embarcadero Station's central entrance facing the descending stair (use with `--subway --subway-art`; omitted leaves the default downtown spawn untouched) |
 | `--spawn X,Z[,YAW]` | In `--play` or `--connect`, start at world coordinates `(X, Z)` and optional heading `YAW` (radians) |
 | `--play-look` | With `--shots`, `--scene-cards`, `--clip`, `--bench` or `--play --bench`: the frame interactive `--play` draws (its High tier, structures, tunnels, Real-Time GI (`--realtime-gi`), near-field hero people (`--npc-hero`), and every default it promotes, each `--no-<feature>` still honoured), so a capture or a timing is of the look the player sees. A shot's JSON records `play_look` and a `look_digest` (SHA-256 of every switch that decides the frame, the run's size, output, hour and timing left out). Without it the run is as before |
-| `--test-character ID` / `--no-test-character` | Opt in to a demo avatar in `--play`, or restore the standard avatar. See [Demo characters](#demo-characters). |
-| `--test-clip NAME`, `--list-test-clips` | Preview a named animation on the selected demo avatar, or print the roster and clip names. |
-| `--car-door-animation` / `--no-car-door-animation` | In local play with a main demo avatar, use the paired entry and exit clips and the sedan's driver-door hinge when pressing F. |
+| `--metahuman-actor [DIR]`, `--metahuman-fit [DIR]`, `--metahuman-crowd [DIR]` | Require a specific verified pack. See [MetaHuman characters](#metahuman-characters). |
+| `--metahumans` / `--no-metahumans` | Enable automatic pack discovery or turn off all human meshes. |
 | `--ui` | The interface shell: title, loading, HUD, pause menu |
 | `--connect ADDR\|local` | Online client (with `--name`, `--spawn x,z,heading`) |
 | `--bench` | Offscreen timing run over scripted camera paths; prints and writes JSON to `bench-out/` |
@@ -1595,8 +1593,8 @@ Every major visual and world feature is organized into **26 canonical feature gr
 | 19 | Nature & Yards | `--water-detail` / `--no-water-detail` | Ocean cat's-paw wind texture, anisotropic cascade lean, and waterfront quay apron fill (`--water-wind-texture`, `--water-lean`, `--no-water-glint`, `--no-farshore`, `--no-floating-docks`) |
 | 20 | Nature & Yards | `--underwater-habitats` / `--no-underwater-habitats` | Coastal and Bay seabed habitats, kelp reefs, rocky reef materials, Aquatic Park Cove beach/canopy/sediment/daylight/pile contact, Black Point intertidal rockweed, water optics, and dive exposure (pairs with `--dive-site`, `--start-underwater`; opt-in parts, off unless asked for: `--pier-piles`, `--kelp-variety`, `--fish-flight`, `--bed-ripples`, `--fish-life`, `--harbor-seals`) |
 | 21 | Nature & Yards | `--landmark-access` / `--no-landmark-access` | Walkable landmark decks, observation towers, and lifts |
-| 22 | Life & Camera | `--crowd` / `--no-crowd` | Place-and-hour crowd density, social groups, zebra crosswalks, shop window stops, staggered pairs, evening footfall, Fruin personal space, skin/cloth/hair shading, ground bounce, 13-capsule sky/lamp occlusion, steady heads, standing idle repertoire, and realistic character/NPC gait (`--people-gait`; pairs with `--no-rocketbox`, `--no-rocketbox-motions`) |
-| 23 | Life & Camera | `--car-finish` / `--no-car-finish` | Vehicle clearcoat/glass/plate materials, body contact occlusion, far-light reflections, flake/grime/rain-bead finish, smoothed panels/badges, and street-class traffic density (pairs with `--car-detail [1\|2]`, `--car-door-animation`, `--contact-physics`, `--pedestrian-physics`, `--car-signals`, `--traffic-incidents`, `--traffic-emergencies`, `--injury-fx`, `--traffic-*`) |
+| 22 | Life & Camera | `--crowd` / `--no-crowd` | Place-and-hour crowd density, social groups, zebra crosswalks, shop window stops, staggered pairs, evening footfall, Fruin personal space, skin/cloth/hair shading, ground bounce, 13-capsule sky/lamp occlusion, steady heads, standing idle repertoire, and realistic character/NPC gait (`--people-gait`) |
+| 23 | Life & Camera | `--car-finish` / `--no-car-finish` | Vehicle clearcoat/glass/plate materials, body contact occlusion, far-light reflections, flake/grime/rain-bead finish, smoothed panels/badges, and street-class traffic density (pairs with `--car-detail [1\|2]`, `--contact-physics`, `--pedestrian-physics`, `--car-signals`, `--traffic-incidents`, `--traffic-emergencies`, `--injury-fx`, `--traffic-*`) |
 | 24 | Life & Camera | `--cine-camera` / `--no-cine-camera` | Cinematic camera histogram meter, local exposure, open tone curve, grey-world white balance, weather halation, camera sharpen, aperture diffraction flare, unjittered temporal resolve, and daylight print toe (pairs with `--look default\|cinematic`, `--photo-finish [1\|2]`, `--camera-hue`, `--blender-camera`, `--no-photo-mode`, `--taa` / `--no-taa`, `--taa-polish` / `--no-taa-polish`, `--render-scale <0.5..1.0>` / `--taau` / `--no-taau`, `--rcas` / `--no-rcas`, `--auto-exposure-v2` / `--no-auto-exposure-v2`, `--dof` / `--no-dof`, `--motion-blur` / `--no-motion-blur`, `--bloom` / `--no-bloom`, `--bloom-karis` / `--no-bloom-karis`) |
 | 25 | Experimental | `--rt-gi` / `--no-rt-gi`, `--rt-reflect` / `--no-rt-reflect`, `--rt-shadows` / `--no-rt-shadows`, `--path-trace` / `--no-path-trace`, `--restir-di` / `--no-restir-di` (`--megalights` / `--no-megalights`) | Inline ray-traced one-bounce diffuse GI, GGX reflections, primary hardware RT sun shadows, a multi-bounce SVGF-denoised diffuse path tracer that takes `--rt-gi`'s place when both are on, and ReSTIR DI / MegaLights stochastic many-light shadowing, over the full traced scene (Metal with `EXPERIMENTAL_RAY_QUERY` only; off in all presets) |
 | 26 | Experimental | `--far-facades` / `--no-far-facades`, `--tree-crowns` / `--no-tree-crowns`, `--car-lamps` / `--no-car-lamps`, `--car-wet` / `--no-car-wet` | Experimental opt-in features kept off in all presets: HLOD far facades (Metal compiler caution on High/Hyper), distant tree crown hulls past 70 m (on in `--play` / `--play-look` since the blind review of 2026-12-05), and dynamic car lamps / wet reflection cuts (Apple Metal compiler caution with `--tunnels`) |
@@ -2504,7 +2502,7 @@ online, and crate-level kill switches.
 | Shader lab | `--no-shader-lab` removes the samples, lights and controls. `--no-lab-smoke` starts with smoke off. Both features are opt-in. |
 | Content | `--no-models`, `--no-kit`, `--no-streets`, `--no-props`, `--no-agents`, `--no-landmarks`, `--no-landmarks2`, `--no-water`, `--no-farshore`, `--no-sky`, `--no-cc0`, `--cc0-4k` / `--no-cc0-4k`, `--cc0-res 2048\|4096` (selects 4K 4096 px CC0 PBR material arrays by default; `--no-cc0-4k` / `--cc0-res 2048` restores 2048 px), `--no-floating-docks` |
 | Data tables | `--no-live-data` (every table read through eo-data `tables`, the landmark tables in `eo-landmarks/data/`, from the copy built into the binary, `eo-builtin`, as before they were read at run time; also `EO_LIVE_DATA=0`) |
-| People's height | `--no-real-stature` (the Rocketbox adults at their authored 1.72-1.87 m instead of the mean US adult height of their sex) |
+| People's height | `--no-real-stature` uses the source character's authored scale. |
 | Doors and storeys (the 1:1 world) | `--no-real-doors` (door leaves as drawn before, down to 1.52 m, and base plinths across ground doors, garages and shop fronts), `--no-stucco-storey-heights` (the stucco rows' previous storey stack) |
 | One ground (`--one-ground`, opt-in until its captures and gate, S16; Docs/EARTH-ENGINE-PLAN.md TE1) | `--no-one-ground` (the street datum 0.45 m over the survey on a 0.34 m fill over the open ground, the carpet dug that far under it, the street ground held down to that carpet round buildings, seats on the carpet, the landmarks at the old datum, as before). On: the street datum on the open ground (`openGroundLiftM` over the survey), the walk the standard kerb section over it (gutter, kerb face, kerb top fall), the 8 m carpet held under the gutter's invert (and a pad's safety under a junction) and fitted under the walks and the frontage past them (eo-street `roadbed`: a carpet triangle crossing them is lowered under them), the street ground round a building held no lower than the walk it is seated on (no moat), building seats on the drawn ground (`StreetWorld::ground_at`), the piers, quay, bridges' abutments and stations' stairwells lowered with the street (eo-data `one_ground::on_street`), the baked Embarcadero station art moved down with them (`one_ground::street_drop`), the 2 m relief not masked where the street only holds the carpet under its gutter (eo-render `terrain_detail`, `one_ground::carpet_hold`); multiplayer: a world switch the handshake compares (eo-net `STREET_ONE_GROUND`, `eo-server --one-ground`) |
 | Street geometry (on by default; eo-street) | `--no-road-seams` (every run drawn whole at its own datum, `seams`), `--no-walk-yield-strict` (junction walks yield as before, `plan`), `--no-junction-ground` (junction pads and corners level between their mouths, `mesh`), `--no-wall-coping` (retaining walls behind walks without their coping, `mesh`), `--no-street-ground` (no 2 m street ground: the 8 m carpet only, `ground`), `--no-street-islands` (no kerbed islands in road rings, `ground`), `--no-cut-slopes` (no graded cut slope behind a walk cut into a hill, `ground`); each also as its `--` form; eo-app `street_geometry_switch` |
@@ -2584,8 +2582,8 @@ online, and crate-level kill switches.
 | Golden Gate Park | `--no-golden-gate-park` disables the site. `--no-park-materials` disables the park turf, forest-floor, asphalt footway, lake and bridge-stone shaders. `--no-park-trees` restores the previous woodland tree selection. `--no-park-canopy` disables the measured crown placement independently. Opt-in `--park-habitat` fits overlapping crowns with `--park-canopy` and streams emergent plants, bank thickets and woodland undergrowth with ground cover enabled. `--no-park-habitat` restores the previous planting. Opt-in `--park-polo-track` with `--park-materials` selects the measured pale asphalt finish on the two Polo Fields cycling-track ways. `--no-park-polo-track` restores the earlier asphalt finish. Opt-in `--park-aerial-ground` with `--park-materials` shades lawns and trail interiors at aerial pixel sizes using the one-metre ground material observations and their filtered lower resolutions. `--no-park-aerial-ground` selects the previous shading. Opt-in `--park-margins` samples the same trail edge on the tread and surrounding ground, grades natural banks against lake levels, and varies crown growth along the measured canopy axes. `--no-park-margins` restores the previous surfaces and crowns. Opt-in `--park-crown-views` draws the distant surveyed woodland from side, oblique and overhead views of the near meshes, aligned with each measured crown. `--no-park-crown-views` restores the original distant canopy. With the measured crowns (`--park-canopy`), the hill parks' lidar trees draw no distant card inside the surveyed park outline, as the near tier and the lattice's cards already leave them out, so past 270 m the west end draws the surveyed crowns' far cards alone (`eo-app` `props/lidar_trees.rs` `far_cards`; at most the 5,190 ggp-west lidar trees' cards, of 16,187 placed, left out, by the measured-trees test with nothing blocked; the load prints how many it leaves out; `--no-tree-variety`'s broadleaf keeps its card, as the near tier keeps its model). `--no-park-far-dedupe` keeps them, as before: up to 5,190 lidar far cards inside the outline among the surveyed crowns' own, 4,826 of those trees within 15 m of a surveyed crown. Opt-in `--park-ground-cover` with `--park-materials` uses the mapped overhead cover and open-ground vegetation index for turf, litter and understory. With `--park-trails` it also dresses the exposed trail margins. `--no-park-ground-cover` restores the former terrain and trails. `--no-park-conservatory` restores the earlier Conservatory, kiosks and garden. `--no-park-trails` disables the additional mapped paths. `--no-park-widths` selects the original street and path widths. `--no-park-lake-optics` restores the original water surface. |
 | Native street grass | `--native-street-grass` is on in play and `--play-look`. Red fescue grows in tree basins, planting strips and open verges. California oatgrass joins it on open verges. Each clump reserves room across cell boundaries. `--no-native-street-grass` restores annual bluegrass and curb-joint weeds. The ground plant switches still control which sites are populated. |
 | Ground plants (stage V8; on in the play look) | `--basin-plants`, `--kerb-plantings`, `--crack-weeds`, `--wall-ivy` (all four with `--ground-plants`; eo-props `ground_plants`, eo-render `props_lib2/ground_plant_models.rs`, eo-app `props/ground_plants.rs`): the street's ground plants, each grown by a seeded plant generator (one growth rule per form: trifoliate, rosette, tuft, cushion, litter, mat, upright, strap, spikes, mound, succulent, vine) from the species table `eo-props/data/sf-ground-plants-v1.json` (built by `scripts/world-data/build-sf-ground-plants.py` from the SF Plant Finder export, PDDL, and cited descriptions; NOTICE beside it), a pool of up to 12 variants a species (stem, leaf and flower counts, branching, lean, size, bloom, colour), each instance its variant from a lattice colouring so no two neighbouring plants of a species are one mesh, plus its own scale, turn, lean and leaf tint. Basins: Bermuda buttercup (flowers January to April), dandelion and plantain rosettes, annual bluegrass, fallen leaves. Kerb plantings: the trees the DataSF list sites `Sidewalk: Curb side : Yard` or `Property side : Yard` stand in a soil bed as wide as the walk leaves beside its clear path and frontage zone (`sidewalk-throughway-zone-sf`, `sidewalk-frontage-zone-sf`, `sidewalk-furnishing-zone-sf`), planted with agapanthus, Mexican bush sage, rosemary, lavender, ceanothus, red valerian, aeonium and alyssum. Crack weeds: moss, annual bluegrass, dandelion, sow-thistle, alyssum, plantain and valerian in the gutter's joint, the curb's back joint and at the wall's foot, denser where the street's PCI (`sf-pavement`) is poor. Wall ivy: patches on a share of the facades along the walks, leaves to 70 m, a mask sheet to 100 m. Bloom follows `day_of_year`. Planted in the props' 32 m fine cells (to 104 m); geometry only (no alpha test), the meadow's materials, so the props shader is unchanged when off. On in the play look (`--play`, `--play-look`; the owner's word of 2026-11-29), off elsewhere unless asked and in no quality tier (the default `medium` frame is unchanged); each `--no-<part>` and `--no-ground-plants` (in the play look; elsewhere the last word wins) restore the frame before |
-| Life & Camera groups | `--no-crowd`, `--people-gait` / `--no-people-gait`, `--hero-locomotion` / `--no-hero-locomotion` (on in `--play` and `--play-look` when `external/hero-motions` is present, falling back gracefully when absent; off in plain `medium` and `--play --bench` without `--play-look`; 6-layer continuous 60 fps motion-matching player locomotion retargeted from 120 Hz HOLD Vicon mocap with calibrated heel/toe sole bones + CMU jump supplement, 8-regime 36-D bucketed pose search, distance-matched braking stops, C1 spring inertialization, gait-aware hand/finger articulation, orientation warping, spine-distributed banking/pivot lean/SF hill posture/gaze lead, and single-pass soft-knee + two-phase heel/toe-ball world foot-locking IK on a live 55-joint player bone palette; wired across Rocketbox, `--player-dna`, `--human-generator --shared-skeleton`, and `--connect`; `--no-hero-motions-cache` forces a rebuild of its disk cache), `--npc-hero-gait` / `--no-npc-hero-gait` (on in `--play`, `--play-look`, and `--crowd` when `external/hero-motions` is present; off in plain `medium` and `--play --bench` without `--play-look`; 4 distinct walking types — `HoldWalkStroll`, `HoldWalkEveryday`, `HoldWalkConfident`, `HoldWalkBrisk` — and 4 distinct running types — `HoldRunEasyJog`, `HoldRunTempoJog`, `HoldRunUrgent`, `HoldRunSprint` — extracted from multi-performer 120 Hz HOLD Vicon mocap in `external/hero-motions` with exact C1 loop closure, medial-palm finger articulation, and soft-knee stance grounding baked into slot 0 for street NPCs and the player's baked fallback at 0.000 ms extra GPU cost), `--no-rocketbox`, `--no-rocketbox-motions`, `--lounge` / `--no-lounge` (on by default; `eo-agents` `CookOptions::lounge_motions` / `motion::LOUNGE_ROLES`, `eo-net` `Emote::{LieBack,LieSide,LieStomach,SitLounge}`, `eo-app` `play.rs`/`net.rs`/`dolores_visitors.rs`: baked ground-lounging loops, `L`/`5..8` player lounging controls, and slope-aligned Dolores Park lounging visitors; `--no-lounge` restores the pre-lounge cook/cache key and upright visitor fallback), `--no-car-finish`, `--no-cine-camera`, `--camera-hue` / `--no-camera-hue`, `--no-blender-camera`, `--no-test-character`, `--no-car-door-animation`, `--no-contact-physics`, `--no-pedestrian-physics`, `--dog-physics` / `--no-dog-physics`, `--no-traffic-street-plan`, `--no-traffic-passing`, `--no-traffic-model-footprints`, `--no-traffic-recycle-spread`, `--no-osm-way-tags`, `--no-traffic-lane-openings`, `--no-traffic-bend-braking`, `--no-traffic-contact`, `--car-signals` / `--no-car-signals`, `--traffic-incidents` / `--no-traffic-incidents`, `--traffic-emergencies` / `--no-traffic-emergencies`, `--injury-fx` / `--no-injury-fx`, `--fleet-v4` / `--no-fleet-v4` |
-| NPC life (included in daily life) | `--npc-life` / `--no-npc-life`: persistent residents round the camera (eo-sim `life`), each with a home, a job and errands from the semantic place index (eo-data `places`: every building's ground-floor use, the parks and lots, the landmark viewpoints), walking footway A* routes and driving lane A* routes that obey the signals (`routing`), owning a car of a body class by wealth and work that parks in a legal kerb stall planned by eo-props (`stalls`, every dimension and setback from the California standards table; the props' parked car in a held stall is left out), entering venues with slots and queues (`venues`; 21 Beaver St. when the house is loaded), and meeting others through a relationship graph with sight and hearing: greetings, chats, conflicts, bystanders (`social`), children and companion dogs among them; off-sight and around-the-corner sidewalk spawning with inward flow bias and smooth curved corner paths (`eo-sim`); handheld props in their hands (the bag, basket, cart, cup, briefcase, phone and umbrella of `public/assets/props/handheld/`, built by `scripts/assets/build-handheld-props-v1.py` and the unbranded smartphone by `scripts/assets/build-smartphone-blender.py`, hash-verified at load), their clips from the Rocketbox repertoire (angry talk, laughing, holding a bag, pushing a trolley, drinking, sitting, doors, umbrellas) and an angry walk. Companion kill switch `--npc-fade` / `--no-npc-fade` (defaults to `--npc-life`; compiled out behind `SF_NPC_FADE` in `agents_draw.wgsl` and `agents_shadow.wgsl` when off): screen-space Interleaved Gradient Noise dither fade-in for live spawns and doorway exits/entries (`eo-agents` `feed.rs`, `eo-render` `agents.rs`). Use `--no-npc-life` to disable resident simulation independently of vehicle visuals |
+| Life & Camera groups | `--no-crowd`, `--people-gait` / `--no-people-gait`, `--hero-locomotion` / `--no-hero-locomotion` (on in `--play` and `--play-look` when `external/hero-motions` is present, falling back gracefully when absent; off in plain `medium` and `--play --bench` without `--play-look`; 6-layer continuous 60 fps motion-matching player locomotion retargeted from 120 Hz HOLD Vicon mocap with calibrated heel/toe sole bones + CMU jump supplement, 8-regime 36-D bucketed pose search, distance-matched braking stops, C1 spring inertialization, gait-aware hand/finger articulation, orientation warping, spine-distributed banking/pivot lean/SF hill posture/gaze lead, and single-pass soft-knee + two-phase heel/toe-ball world foot-locking IK on a live 55-joint player bone palette; available for verified characters in local and network play; `--no-hero-motions-cache` forces a rebuild of its disk cache), `--npc-hero-gait` / `--no-npc-hero-gait` (on in `--play`, `--play-look`, and `--crowd` when `external/hero-motions` is present; off in plain `medium` and `--play --bench` without `--play-look`; 4 distinct walking types — `HoldWalkStroll`, `HoldWalkEveryday`, `HoldWalkConfident`, `HoldWalkBrisk` — and 4 distinct running types — `HoldRunEasyJog`, `HoldRunTempoJog`, `HoldRunUrgent`, `HoldRunSprint` — extracted from multi-performer 120 Hz HOLD Vicon mocap in `external/hero-motions` with exact C1 loop closure, medial-palm finger articulation, and soft-knee stance grounding baked into slot 0 for street NPCs and the player's baked fallback at 0.000 ms extra GPU cost), `--lounge` / `--no-lounge` (on by default; `eo-agents` `CookOptions::lounge_motions` / `motion::LOUNGE_ROLES`, `eo-net` `Emote::{LieBack,LieSide,LieStomach,SitLounge}`, `eo-app` `play.rs`/`net.rs`/`dolores_visitors.rs`: baked ground-lounging loops, `L`/`5..8` player lounging controls, and slope-aligned Dolores Park lounging visitors; `--no-lounge` restores the pre-lounge cook/cache key and upright visitor fallback), `--no-car-finish`, `--no-cine-camera`, `--camera-hue` / `--no-camera-hue`, `--no-blender-camera`, `--no-contact-physics`, `--no-pedestrian-physics`, `--dog-physics` / `--no-dog-physics`, `--no-traffic-street-plan`, `--no-traffic-passing`, `--no-traffic-model-footprints`, `--no-traffic-recycle-spread`, `--no-osm-way-tags`, `--no-traffic-lane-openings`, `--no-traffic-bend-braking`, `--no-traffic-contact`, `--car-signals` / `--no-car-signals`, `--traffic-incidents` / `--no-traffic-incidents`, `--traffic-emergencies` / `--no-traffic-emergencies`, `--injury-fx` / `--no-injury-fx`, `--fleet-v4` / `--no-fleet-v4` |
+| NPC life (included in daily life) | `--npc-life` / `--no-npc-life`: persistent residents round the camera (eo-sim `life`), each with a home, a job and errands from the semantic place index (eo-data `places`: every building's ground-floor use, the parks and lots, the landmark viewpoints), walking footway A* routes and driving lane A* routes that obey the signals (`routing`), owning a car of a body class by wealth and work that parks in a legal kerb stall planned by eo-props (`stalls`, every dimension and setback from the California standards table; the props' parked car in a held stall is left out), entering venues with slots and queues (`venues`; 21 Beaver St. when the house is loaded), and meeting others through a relationship graph with sight and hearing: greetings, chats, conflicts, bystanders (`social`), children and companion dogs among them; off-sight and around-the-corner sidewalk spawning with inward flow bias and smooth curved corner paths (`eo-sim`); handheld props in their hands (the bag, basket, cart, cup, briefcase, phone and umbrella of `public/assets/props/handheld/`, built by `scripts/assets/build-handheld-props-v1.py` and the unbranded smartphone by `scripts/assets/build-smartphone-blender.py`, hash-verified at load), their motion-only clips (angry talk, laughing, holding a bag, pushing a trolley, drinking, sitting, doors, umbrellas) and an angry walk. Companion kill switch `--npc-fade` / `--no-npc-fade` (defaults to `--npc-life`; compiled out behind `SF_NPC_FADE` in `agents_draw.wgsl` and `agents_shadow.wgsl` when off): screen-space Interleaved Gradient Noise dither fade-in for live spawns and doorway exits/entries (`eo-agents` `feed.rs`, `eo-render` `agents.rs`). Use `--no-npc-life` to disable resident simulation independently of vehicle visuals |
 | Leashed dogs (with `--npc-life`) | `--npc-dogs` / `--no-npc-dogs`: with `--npc-life`, the residents' companion dogs are the skinned French bulldog (eo-agents `creatures::BULLDOG`, cooked from `public/assets/animals/bulldog-lod*.glb`, each hash-verified at load) instead of the box dog: walking, running or standing in its idle by the leash-follow's speed (it breaks into the run 10 % above the geometric mean of its two clips' own speeds and drops back 10 % under it: 0.85 and 0.69 m/s for the bulldog, so it trots beside a walking owner), its loop advanced by the ground it covers over the clip's own stride, and always on a 1.8 m leash from its owner's right hand to its collar, hanging in a parabola of the leash's length (eo-agents `feed::leash_points`; eight stretched segments, eo-render `AG_CREATURE_STRETCH`); a dog whose owner is not drawn is not drawn. Animals are eo-render's third agent class (`CLASS_CREATURE`): culled in tiers of their own (8/25/60/90 m for a 0.2 m body, scaled by body size; caps 8/32/96/160), casting into the nearest cascade only, never shaded or lit as a car. Without the bulldog's files the box dog is drawn as before. `--no-npc-dogs` keeps the box dog whatever its place on the line; without `--npc-life` it does nothing. Not in any tier, `--play` or `--play-look` (they leave `--npc-life` off); `--connect` accepts it and does nothing |
 | Dog rigid-body physics (`--play`) | `--dog-physics` / `--no-dog-physics` (interactive `--play` with `--npc-life`; on by default when dogs are drawn, `--no-dog-physics` restores kinematic leash placement): simulates nearby companion French bulldogs (`eo-player::dog_contact::DogBodies`) as dynamic rigid bodies with realistic mass (`11.5 kg`), capsule/box inertia, ground friction, player/vehicle/pedestrian collision impulses, and taut elastic leash springs attached to the owner's hand (`eo-agents::feed::DogSlot`) |
 | Rock pigeons (off everywhere; `--play-round3` turns it on in `--play` / `--play-look`) | `--pigeons` / `--no-pigeons`: rock-pigeon flocks only where rock pigeons live. eo-app `fauna.rs` builds a 32 m habitat grid on a load thread (piers and wharves, BART/Muni stations, plazas and pedestrian ways, food-dense frontage, park lawns; none in woodland; the terms checked offline against iNaturalist sightings by `scripts/fauna/check-pigeon-habitat.py`, whose data is never shipped), and eo-sim `fauna::Pigeons` runs the flocks on the world clock: 4 to 30 birds a flock within 360 m of the focus (200 at most), walking and pecking on the ground by day, walking off when the player on foot comes within 6 m and flying up within 4.5 m (2.5 m in busy places), perching on eaves 20-90 s and coming back; none on the ground at night, fewer in rain. The feed draws each bird as the rock pigeon of `public/assets/animals/` (eo-agents `creatures::PIGEON_CLOSED` on the ground, `PIGEON_OPEN` taking off, flying and landing), stood on the drawn ground. Off by default, in every quality tier, in `--play` and in `--play-look`; off, no habitat is built, no layer runs and the simulation's and feed's output is as before; `--connect` accepts it and does nothing |
@@ -2593,22 +2591,25 @@ online, and crate-level kill switches.
 | Animal sounds (with the animals) | `--animal-sounds` / `--no-animal-sounds`: while dogs (`--npc-life`), pigeons (`--pigeons`) or crows (`--crows`) are drawn, their sounds play from their clips (eo-audio `animals`). A dog's paws tap on each touchdown of its walk and run (four and six strides a loop, at any pace: the cue is where it is in its stride), its barks, sniffs, the Pee stream and spurts, the Poop strains, drops and back-kicks, the Flip whoosh and landing and the SlideDown slide, landing and shake at the times its clips were animated to (eo-agents `feed::DogSound` carries each drawn dog's clip and time; a dog first heard part-way through a clip plays only what follows); the nearest three within 10 m breathe (pant while running). A flock going up claps its wings once together (louder with more birds), whirrs while it flies (the nearest two flocks), flutters landing, and coos (pigeons) or caws (crows, plus an alarm caw on takeoff) from the ground or tree perches; with `--pigeons` the unseen pigeon calls drop to a quarter. The dog's CC0 clips ship in `public/assets/animals/sfx` (`native/assets/animal-sounds.json`); its paw steps, landings, slide and claw scrapes are the owner's own clips, made with a sound generator whose terms forbid handing them out as loose files, so they are never in this repository: they are read from `external/animal-sfx` (`EO_ANIMAL_SFX_ROOT`; `native/assets/animal-sounds-owner.json`), which `python3 scripts/assets/animals/build-animal-sounds-v1.py --fetch` fills from the private asset store (`EO_ASSET_REMOTE`, a folder or an rclone remote such as an S3 bucket). Without them the steps tap with the shipped running paws and the landings, slide and scrapes are silent. Every clip is checked by size and SHA-256 and joined to the bank only while an animal is drawn; the pigeons' and crows' are the bank's CC0 bird recordings. Off, or with no animal drawn: the bank, the director and the mix are as before |
 | Taking cars (on in interactive single-player) | `--car-theft` / `--no-car-theft`. On foot, press F within 2.5 m of the body of a parked or slow vehicle. This includes curb spaces, lots, filling stations and traffic. The car keeps its body and paint. F exits and lets you get back in. Vehicles already under player control, bicycles and boats have priority. Traffic must be moving at most 4.5 m/s, or 0.5 m/s with `--vehicle-entry` for the walk to the driver’s door. The path must be clear. This does not transfer server vehicles in `--connect`. |
 | Player and NPCs (default in local play) | `--npc-interact` / `--no-npc-interact`. In interactive `--play` the 24 nearest walkers within 14 m get dynamic bodies. Bumps go to the simulation so residents can react with `--npc-life`. Enables `--pedestrian-physics` unless overridden later with `--no-pedestrian-physics`. |
-| Near-field hero people (on in `--play` / `--play-look`; opt-in in quality tiers) | `--npc-hero` / `--no-npc-hero`: the people within 16 m of the camera (12 closest in-frustum slots; 22 m / 64 slots on `--quality hyper`) posed live each frame (eo-agents `pose_pool`: foot IK on the slope, upper-body layers for a held prop with the props' hands after the IK, look-at and gaze, getting into and out of a car through its door hinge, and with `--npc-life`'s residents' cars a driver seated at the wheel under the roof), with the 67 ARKit and viseme blendshapes and a facial controller (`morphs`: blinks, saccades, speech, the sim's emotions), their LOD 0 cooked with 1024 px head, hair and body maps (2048 px on hyper), tangents, skin thickness and material roles (the library's cook and cache key change only with it), and drawn by their own pipelines (eo-render `people_hero`: skin with a viewport-bounded two-pass separable subsurface blur skipped when no hero stands within 12 m, wet cornea and iris, Marschner hair (R, TT and TRT lobes), wrinkles, fuzz and stubble shells, per-hero precomputed street ground bounce, and a 64 px street reflection and SH9 bounce probe round the nearest hero within 8 m); granular kill switches `--no-people-live-pose`, `--no-people-hd-head`, `--no-people-morphs`, `--no-people-sss`, `--no-people-eyes`, `--no-people-hair-hq`, `--no-people-hero-cast`, `--no-people-wrinkles`, `--no-people-fur`, and `--no-hero-probe` (and their positive forms) override individual parts; `--portrait-dof` / `--no-portrait-dof` adds, with it or `--player-dna` and under the camera model, the depth of field focused on the nearest hero's eyes (a camera choice that blurs the frame behind the hero, so never part of `--npc-hero`, off everywhere); the crowd leaves those people out of the camera view and the first cascade (`AGENT_HERO_CLAIMED`, compiled in only with it). The residents the sim marks as hero candidates draw a close-up cast of avatars with HD heads and morphs. The textures and heads of `public/assets/characters/hero/` are original procedural work built by `scripts/assets/build-hero-head-v1.py` (MIT, digests in their provenance). On by default in `--play` and `--play-look` (`--no-npc-hero` disables it); off by default in plain runs (`medium`), every `--quality` tier, `--bench`, `--play --bench`, `--ui`, and `--connect`; off, no hero shader, buffer or pass is made, nothing of it loads and the frame is as before |
-| One fitted walker (opt-in) | Add `--metahuman-actor [DIR]` to the `--human-generator --human-body` profile. Supply the licensed single-actor cook in DIR, `EO_METAHUMAN_ACTOR` or `external/metahuman-actor`. The nearest eligible adult in view at assignment keeps the model when the camera moves. `--no-metahuman-actor` restores the ordinary model. |
-| Generated clothing in ray hits (opt-in at launch) | Add `--rt-wardrobe` to original generated people and a traced pass on ray-query hardware. Both baked and current poses use the raster top, trouser and shoe dyes. Rays retain the compact atlas on skin and hair. Patterned shirts use their base dye because ray hits lack bind coordinates. `--no-rt-wardrobe` restores the legacy RGB tint. |
+| Near-field hero people (on in `--play` and `--play-look`) | `--npc-hero` / `--no-npc-hero` enables local high-detail poses and shading for eligible verified people. Individual switches are `--people-live-pose`, `--people-hd-head`, `--people-morphs`, `--people-sss`, `--people-eyes`, `--people-hair-hq`, `--people-wrinkles`, `--people-fur`, `--hero-probe` and their `--no-` forms. `--portrait-dof` separately enables focus on the nearest hero's eyes. |
+| Lead actor | `--metahuman-actor [DIR]` requires a verified collection and `--no-metahuman-actor` disables it and its fit. The first actor provides the playable appearance. See [MetaHuman characters](#metahuman-characters). |
+| Residents | `--metahuman-crowd [DIR]` requires a verified resident pack. `--no-metahuman-crowd` disables that pack. The resident pool reserves the lead source face and assigns appearances independently of camera order. |
+| Adult proportions (opt-in) | `--human-proportions` varies fitted residents' height, frame, chest, waist, hips, seat, shoes, muscle and fat on their source geometry. The lead actor uses its own measurements. Read [MetaHuman characters](#metahuman-characters) for the actor settings. |
+| Fitted resident variants (opt-in) | With an installed resident pack, use `--human-proportions --people-portrait --resident-variants` to fit a second profile and outfit where the source supports it. Both variants use a single source face and motion library. `--no-resident-variants` retains one appearance per source head. |
+| Shared character motion | `--people-motions` uses the installed motion and walking style packs on the common 55-joint rig. `--no-people-motions` uses built-in motion tracks on verified geometry. |
+| Network residents | Match character packs, fit settings and `--resident-seed N` across clients. The resident birth key carries region, birth page and ordinal independently of the server's transport ID. |
 | Live fitted pose for ray tracing (opt-in at launch) | Add `--metahuman-trace-pose` to the fitted actor with `--npc-hero --rt-scene-match`, the skin part enabled and a traced pass on supported hardware. The first reduced triangle mesh gathers its retained vertices from the same live, morphed skin the camera uses. `trace_skin_dispatch.live_vertices` counts those vertices. A missing pose, source map or binding uses the existing animation fallback. This path keeps the reduced topology and baked colours, and does not trace individual hair strands. `--no-metahuman-trace-pose` restores the baked pose. |
 | Live hand contact (opt-in) | With live poses and handheld props active, `--npc-carry-grip` seats the groceries below the handles and aligns the right hand with the loops or the cup sleeve after animation blending. This covers nearby residents and ambient walkers, including the selected actor. Distant walkers retain baked poses. `--no-npc-carry-grip` restores the original prop and pose. |
-| Measured actor proportions (opt-in) | Add `--metahuman-fit [DIR]` to the single-actor profile to load matching rest measurements from DIR, `EO_METAHUMAN_FIT` or `external/metahuman-fit`. A mismatched cast, surface or licence digest fails the import. The same 55 joints drive the body, clothes and groom. Check `fit_sha256` and `stature_m` in actor status. `--no-metahuman-fit` restores the original cast. |
-| Checking the walker | Inspect `rendering_status.agents.metahuman_actor` for the loaded manifest SHA-256, model, resource bytes, pose slot, texture layers, caster and scheduled strands. A null `uploaded` means the live hero pass has no instance of this actor. A trace proxy can differ from the visible mesh. Check `trace_skin_dispatch` separately for the selected LOD and vertex count. |
+| Measured actor proportions (opt-in) | Use `--metahuman-fit [DIR]` to load matching rest measurements from DIR, `EO_METAHUMAN_FIT` or `external/metahuman-fit`. A mismatched cast, surface or licence digest fails the import. The same 55 joints drive the body, clothes and groom. Check `fit_sha256` and `stature_m` in actor status. `--no-metahuman-fit` uses the actor's authored fit. |
+| Fitted face (opt-in) | With `--metahuman-actor --people-portrait`, add `--portrait-sculpt` to soften the jaw and chin, round the cheeks and narrow the individual brow fibres on compatible heads. Set `npc/portrait.actor_contour` from 0 to 1 and `npc/portrait.actor_brow_width` from 0.5 to 1, then save and restart. The preset uses 1 and 0.60 respectively. `--no-portrait-sculpt` leaves the original face and brows untouched. This setting is independent of hair and resident body recipes. |
+| Lip stain (opt-in) | Add `--portrait-tint` to a measured `--metahuman-actor` with `--people-portrait`. Set `npc/portrait.actor_lip_tint` live between 0 (original material) and 1 (full strength). Pigment and gloss follow the fitted skin, wetness and expression in the close view. `--no-portrait-tint` disables the treatment regardless of the layer. |
+| Hairstyles (opt-in) | `--portrait-hair` selects a stable mix of original hair, a bun, a side-part bob, a short crop and a ponytail. Set `npc/portrait.hair` to `source` (default), `bun`, `side-part`, `crop`, `ponytail`, `waves`, `lob`, `varied` or `all` for the cast. Use `all` or `--portrait-hair-all` to include the wavy bob and side-swept long bob in the mix. `--no-portrait-hair-all` restores the earlier mix when a layer requests `all`. An explicit cut still wins. `npc/portrait.actor_hair` overrides the lead pack's cut, with or without `--metahuman-fit`. The cuts follow measured scalp guides for portrait actors. Fitted residents use the same shapes bound to the crown, temples and forehead of each head. City overrides world. For example, use `earth_apply` with `{"at.city/sf":{"npc/portrait.hair":"varied","npc/portrait.actor_hair":"bun"}}`, then call `earth_restart`. Use `settings.save` and `--settings-layer <file>` to keep the selection across launches. `--no-portrait-hair` forces the original styles even with overrides. |
+| Checking the cast | Inspect `rendering_status.agents.metahuman_actor.members` for each model, selected cut, reduced mesh, speech rig and current `uploaded` record. A null `uploaded` means the live pass has no instance of that actor. The top-level fields describe the first model, used by `"frame":{"npc":"portrait"}` captures. Check `trace_skin_dispatch` separately for the selected ray mesh and pose. For another pedestrian, use `"frame":{"npc":"face","walker_id":7}` with the full numeric ID from the crowd capture, keeping the starting camera, time and step count. Drop the count limit for framing. The receipt records the final model, outfit, scale and whether that walker received a live pose. |
 | Close-up hair | `--strand-hair` enables the nearest eligible live head's strand groom when the collection includes one. `--no-strand-hair` disables the strand pass. |
 | Transparent strands | With `--strand-hair`, `--strand-depth-order` sorts the measured scalp from back to front in the single-sample resolved pass. `--no-strand-depth-order` restores file order. |
 | Close-up shadows | `--people-inset-shadows` adds a local shadow map for live high-detail heads. `--no-people-inset-shadows` leaves only the ordinary scene shadow path. |
+| Live portraits (opt-in) | Add `--people-portrait` to `--npc-hero` with live posing, high-detail heads and high-quality hair. Compatible heads can use facial speech controls and measured fit. Tune `npc/portrait.live_poses` to limit nearby detailed poses. Other people use baked motion. |
 | Close-up eyes | `--people-eye-chart` reads iris placement from the authored globe UVs on heads with the eye occlusion mesh. `--no-people-eye-chart` uses the packed optical axes. Both use the current eye pose. |
-| Generated player and people (opt-in) | `--human-generator [SEED]` uses original skinned figures for the player and crowd. The default seed is 42. `--no-human-generator` restores the previous cast. `--no-human-generator-cache` forces a fresh cook. See [Generated people](#generated-people). |
-| Close-up anatomy (opt-in) | Add `--human-closeup` to `--human-generator 42 --human-training --human-sculpt` or use `--human-body` for daily clothing. It refines the eyelids, hairline, complexion and finger bends. `--no-human-closeup` restores the prior sculpt. The `original_human` example accepts both switches. |
-| Sculpted anatomy (opt-in) | Add `--human-sculpt` to `--human-generator 42 --human-training` or `--human-generator 42 --human-body` to change the skull, jaw, neck, shoulders, hands and legs on the same skeleton. `--no-human-sculpt` restores the previous geometry in that outfit. The `original_human` example accepts the same sculpt switches for the editable export. |
-| Body shape (opt-in) | With `--human-generator`, add `--human-body` for fitted street clothing, or `--human-training` for a close-fitting sports kit. `--no-human-training` returns the fitted cast to street clothes. `--no-human-body` restores the original proportions and wardrobe. |
-| Digital-human player and people (off everywhere) | `--player-dna [ID]` / `--no-player-dna`: the people cooked from the unified digital-human pack (`external/human-dna/generated`, `EO_HUMAN_DNA_ROOT`; inputs fetched by `scripts/setup-assets.py --only human-dna`, the pack built by `scripts/blender-humans/build_all.py` in Blender), with its own `HUM1` cache, the player one of them through the same live poses (`ID`: a preset's name or index, or a seed in decimal or 0x hex; none, the first preset), their 4K skins, wardrobe and `.eohair` strand hair (eo-render `people_strands`). The Rocketbox people when the pack is absent or does not verify. Meant with `--npc-hero` (alone it draws the pack through the hero renderer's strand and skin parts only). Off by default, in every quality tier, in `--play` and in `--play-look`; off, the library's cook, its cache and the player's body are as before |
 | Walkable Bay Market (on in `--play` / `--play-look` since the blind review of 2026-12-05) | `--supermarket` / `--no-supermarket` (eo-app `supermarket.rs`): the walkable supermarket at 182 2nd Street (SF building 79377222, 2nd and Howard) on its footprint, its floor flush with the Howard Street walk: the shell and its doors, 46 fixture and goods GLBs placed 3,592 times (gondolas, coolers, produce islands, deli, checkouts, carts, signs and the goods on them; about 3 million triangles) with 512 px UV0-mapped albedo, normal and ORM maps (`authored::F_UV0_MAPS`: their layers after the shore rock's and before the house's in the kit texture array; draw.wgsl reads the model's material in `vs` for its UV0 and samples the maps in `shade`), its 37 practicals as tube lights in the light gather (shop_lights.rs `INTERIOR_TUBE_*_KIND`, lit day and night without `--shop-light`; sky_lights.wgsl `lt_interior_shop`), sliding doors that open for the player and the walkers within 6 m, its own floor, walls and fixtures as collision, the street props off its floor and doorway, its opaque meshes in the traced scene with `--rt-gi` or `--rt-reflect` (rt_scene.rs `set_traced_models`), and with `--npc-life` the residents shopping in it (eo-sim `venues::bay_market_layout`). Every file is hash-verified at load against `public/assets/buildings/supermarket/*.provenance.json` (MIT, built by `scripts/blender-buildings/supermarket/` and `scripts/assets/build-supermarket-v1.py`). Its shader code sits behind `// sf:SUPERMARKET` and `ShaderFeatures::supermarket` (the world's: on only with the market loaded); off, every shader, uniform and buffer is as before and nothing loads. Off by default, in every quality tier, in `--play` and in `--play-look`; `--connect` accepts it and does nothing |
 | Fuel station on 19th Avenue (on in play) | `--gas-station` / `--no-gas-station` (eo-app `gas_station.rs`): the hand-built fuel station on the 45.5 x 38.2 m lot at 19th Avenue and Lincoln Way, in place of the two records the city data carries there (the canopy `267730627` and the shop `267730623`, claimed from the kit and the far layer): a 12.3 x 16.2 m canopy (12.3 m along 19th Avenue, 16.2 m east-west) with a white, yellow and red fascia and its posted 16 ft clearance, square grey columns with double-sided bay-number plaques and an Emergency Fuel Shut-Off station, two north-south islands with U-shaped crash hoops, yellow bullnose curbs and full squeegee/towel valets, four double-sided 1:1 commercial California fuel dispensers (`asset_fuel_dispenser.py`), a 23.5 x 8.5 m, 6.0 m-tall convenience store with stocked interior, an attached drive-through car wash over OSM tunnel `1357099403` (`parts_carwash.py` & `asset_carwash_machine.py`), an 8.2 m price pylon at the 19th Avenue and Lincoln Way corner, a kerbed planter with clipped hedge and vent risers along Lincoln Way, south parking bays with EV chargers, and a two-surface California forecourt (poured 4K concrete fueling/UST pads vs seamless 4K weathered asphalt driving apron). It stands on the canopy record's own outline, the phantom assessor footprint `ds16949` is left out, the lot's terrain and lot-internal service ribbons are clipped cleanly (`eo_street::set_site_openings`), and every exterior surface routes through 4K CC0 PBR scans (`eo_render::cc0::kit_class()`, including opt-in ambientCG 4K machinery/clutter sets in `GAS_STATION_SETS`, plus 4K BC7/BC5 UV0 signage/graphics via `eo_assets::cc0::cook_uv4k_cached`). The GLB is hash-verified at load against `public/assets/buildings/gas-station/gas-station.provenance.json` (MIT, built by `scripts/blender-buildings/gas-station/build_gas_station.py`). Off by default, in every quality tier, in `--play` and in `--play-look`; `--connect` accepts it and does nothing |
 | Aged coastal signage shader (active with `--gas-station`; off otherwise) | `--aged-signs` / `--no-aged-signs` (eo-render `look.rs` `SF_COASTAL_AGED_SIGNS`, `draw.wgsl` `// sf:UV0_MAPS+`): directional San Francisco coastal sign-aging pass on vertical UV0 signs when `--gas-station` is active (sun-side UV chalking on south/west faces, north-side damp runoff patina, world-space salt/mineral grazing-angle roughness breakup & micro-bump, and uneven aged fluorescent/LED acrylic diffuser falloff at night). Compiled out completely (`const SF_COASTAL_AGED_SIGNS: bool = false;`) when `--no-aged-signs` is passed or `--gas-station` is off. The same `--aged-signs` / `--no-aged-signs` switch also drives the streetscape's weathered signage (`SF_AGED_SIGNS`, row Streetscape) |
@@ -2645,7 +2646,6 @@ online, and crate-level kill switches.
 | Far city in reflections (off everywhere, read at launch; the lab's `reflected_city` can then turn it off) | `--reflected-city` / `--no-reflected-city` (eo-render `reflected_city`): a mirror ray that leaves the detailed traced scene (420 m round the eye, 380 m along the ray) meets the far boxes of the real buildings, with storeys, bays and glass, instead of the 9 m height field. No other ray looks for them |
 | Sun thrown by glass facades (off everywhere, read at launch; the lab's `facade_sun` can then turn it off) | `--facade-sun` / `--no-facade-sun` (eo-render `facade_sun`): with `--tower-glass` and `--real-windows`, tall glass facades throw sunlight onto the street and the buildings opposite, from the sun, the facade's plane and its measured reflectance. Nothing is baked or traced; a map of 16 m cells keeps the cost to pixels under a beam |
 | Furnished rooms (off everywhere, read at launch) | `--furnished-rooms` / `--no-furnished-rooms` (eo-render `furnished_rooms`): the lived-in room set behind windows at twice the first set's detail; a home's room at its own size, and at night lit as its own lamps lit it when it was baked |
-| People in the rooms (off everywhere; lab toggle `room_people`) | `--room-people` / `--no-room-people` (eo-render `room_people`): people behind the windows of homes, offices and shops, drawn beforehand from the engine's own street people and lit by the room. How many follows the hour. Seen from outside only |
 | Window habits (off everywhere; lab toggle `window_habits`) | `--window-habits` / `--no-window-habits` (eo-render `window_habits`): lit rooms by the hour, lamp colours, blinds, curtains, shades and televisions from counted and published data (ASHRAE 90.1, the U.S. Department of Energy's survey of 2,100 households, the American Time Use Survey) in place of even draws. The far homes keep their three colour bands |
 | Shades with folds (off; lab toggle `covering_relief`) | `--covering-relief` / `--no-covering-relief`, with `--window-habits` (eo-render `window_habits`): a shade in a home's window is cellular, pleated, a roller or Roman by the survey's installed shares (5, 5, 4 and 2 of 16), with its cells or folds, a round bar at its lower edge and the gaps at its sides, in place of one flat tone. The folds are lit by the pane's own sky, ground and sun on cloth that leans that way. Cell sizes are those sold; pleat, fold, bar, gap and lean are estimates. Past the distance where a fold is under a pixel it is its mean. Not yet seen in the game, cost not measured |
 | Coated aluminium (off; lab toggle `coated_aluminium`) | `--coated-aluminium` / `--no-coated-aluminium` (eo-render `finish`): a dark aluminium keeps the colour of its anodic coat. The weathering gave every aluminium light grey oxide spots about 4 cm wide; on the near-black frames, posts and tower piers of the city they looked like flaking paint, by day and by night, in the picture and in its reflections. Bare and clear-coated metal weathers as before. AAMA 611 allows an architectural coat 5 Delta E of change in ten years; the reflectances between which a metal counts as coated (0.3 to 0.5) are estimates. No ray, no texture. Not yet seen in the game |
@@ -2661,8 +2661,8 @@ online, and crate-level kill switches.
 | Foundation panels (opt-in) | `--skirt-panels` shades recessed concrete panels on tall foundation walls with skyline detail. `--no-skirt-panels` restores the original bays. Independent of `--skirt-normals`. |
 | Primary RT sun shadows (opt-in everywhere since 2026-12-03) | `--rt-shadows` / `--no-rt-shadows`: primary hardware ray-traced sun shadows over the full traced scene (`rt_scene`, `rt_shadow`, `rt_composite`, Metal with `EXPERIMENTAL_RAY_QUERY` only): exports unshadowed direct sun irradiance and raster CSM/contact visibility into `GSlot::K` (`Rgba16Float`, keeping combined RT MRT tile memory `<= 52 B/px <= 64 B/px`), traces a half-resolution 0.5334 deg physical solar-disc ray query against static city/streets/landmarks plus moving/parked vehicles, 5-pose pre-skinned pedestrians, expanded street props/signs/boats/fences, and dappled tree canopies (with every-frame dynamic TLAS refresh), denoises via velocity-aware temporal accumulation and 2-pass edge-aware a-trous filtering, and composites the exact energy-preserving shadow delta onto HDR color without double-shadowing. Reports `rt_shadow` in `lighting_passes_ms` and `rt.shadows` in bench JSON. Sits behind `// sf:RT_SHADOWS` / `SF_RT_SHADOWS` (folded out of props, agents, far layer and blend); off, every shader, G-buffer layout and the `medium` default frame stay unchanged. Opt-in in every run, tier and the play look since 2026-12-03 (`--rt-shadows` turns it on): it had been on in `--play` and `--play-look`, where the traced sun lit pixels the raster map has in leaf shadow and cut straight-edged sunlit blocks into the tree shadows on the road (PR #49's street regression; `EO_RT_SHADOW_DEBUG=3` shows it); its proper fix is its own track |
 | Shade fix (off everywhere) | `--shade-fix` / `--no-shade-fix` (`eo-render/src/shade_fix.rs`): the traced sun shadow (`--rt-shadows`) only darkens: `rt_composite.wgsl` clamps the traced visibility to the raster shadow map's (`// sf:SHADE_FIX`, one `min`, no new pass), so a crown missing from the traced scene or larger than its stand-in keeps its lacy raster leaf shadow instead of a straight-edged sunlit block, and the lawn under the Dolores palms keeps the shadow its blades already draw. With `--rt-shadows` the near city pipelines leave the screen-space contact term out of the sun and its raster floor (`// sf:SHADE_FIX&RT_SHADOWS`, `look_light.wgsl`): the traced pass draws contact-scale shadows, so the contact march's halo behind a walker's legs does not come back as a ghost. Also adds the park specimens (fan and date palms, plum, hedge, flax, weeping eucalyptus) to the traced scene, their leaves as foliage (the palms' fronds verbatim, as `Model::Palm`'s): traced trunk shadows and glass reflections. The forked park trees and tea trees stay out (the traced dynamic pool is full; test `pool_budget`). Off, both shader blocks are compiled out and the traced set is unchanged. Without `--rt-shadows` only the traced membership acts. Off by default, in every tier and the play look |
-| Generated walker clothing in live poses (opt-in) | With `--human-generator --npc-hero`, `--people-wardrobe` carries the accepted walker's outfit from the crowd onto the posed cloth. The optional fitted actor and source-authored wardrobe keep their own maps. `--no-people-wardrobe` restores the original live material. `rendering.agents.people_wardrobe_upload` reports assignments for accepted poses. `--rt-wardrobe` controls the separate ray-hit path. |
-| Generated player in traced shadows and reflections (opt-in) | With `--human-generator`, a live player rig, `--rt-scene-match` skin and active rays, `--rt-player-lod` traces the close player's camera mesh using the same live palette. The nearest sun cascade and its virtual pages use that player's camera tier independently of traced slot pressure. The crowd, fitted heroes, farther cascades and local lights keep their caster tiers. Tracing pairs a vacant hero slot with the player's near slot inside the 24 MiB skin pool. A full hero tier, oversize mesh or insufficient triangle budget keeps the usual reduced mesh. `--no-rt-player-lod` restores the previous choice. Set `EO_RT_PLAYER_WITNESS=1` at launch on either side to sample the GPU camera assignment, scatter entry and opaque command alongside the trace job in `rendering.agents.player_trace_sample`. Only a current sample reports mesh agreement. The source frame, upload and palette identifiers distinguish delayed or retired work. Mesh agreement does not establish pixel visibility or facial expression agreement. |
+| Resident clothing in live poses (opt-in) | With `--npc-hero`, `--people-wardrobe` keeps the fitted resident's garment dyes across raster detail levels. The source actor keeps its authored maps. `rendering.agents.people_wardrobe_upload` reports current uploads. `--rt-wardrobe` controls dye in the separate ray-hit path. |
+| Player in traced shadows and reflections (opt-in) | With a live verified player rig, `--rt-scene-match` skin and active rays, `--rt-player-lod` traces the player's close camera mesh using the same live pose. The nearest sun cascade uses the camera tier. Capacity and triangle budgets can select a reduced mesh. Set `EO_RT_PLAYER_WITNESS=1` to inspect the current pose and mesh agreement in `rendering.agents.player_trace_sample`. |
 | Traced scene matches the raster (off everywhere) | `--rt-scene-match` / `--no-rt-scene-match` (`eo-render/src/rt_match.rs`, `rt_skin.wgsl`): every traced pass (`--rt-shadows`, `--rt-gi`, `--rt-reflect`, `--rt-contact`, `--path-trace`) tests against what the raster draws. Part 1 (kit): under `--glass-rt` the traced scene stepped every kit tile down to its mid rung while the raster draws the near one, so a ray from a drawn pier or window recess started beside or behind its flatter traced copy (far windows traced black); the part traces the near rung where it is resident, as without `--glass-rt`. Part 4 (structures): the grade-separated roads (`--structures`) were traced at their static far level only while the raster draws the near level round the camera, so a drawn near column stood inside the far level's coarser one and its traced sun shadow covered it (the Stockton approach column); the part traces each near pack once its upload lands and leaves that LOD group's far level out while it is built. Part 2 (people): the traced people were one of five pre-skinned LOD3 poses and animals were not traced; the part poses the people within the skinned band (34 m) and the animals within theirs each frame with the raster's own `ag_pose`, at the level the sun shadow map draws them at, into 32 slots past the shared dynamic pool, each slot's BLAS rebuilt every frame with an identity transform (wgpu 30 has no refit). `EO_RT_MATCH_PARTS` picks the parts (1 kit, 2 people, 4 structures; default all). Off, the pool, the geometry table, the kit rung, the static cells and every pass are unchanged. Off by default, in every tier and the play look |
 | Light balance (off everywhere) | `--light-balance` / `--no-light-balance` (eo-render `light_balance.rs`): indirect light of the right amount and kind. Under the physical daylight the environment SH already holds the sunlit ground below the horizon (at the daylight's own albedo) and the ambient volume's ground bounce added the open ground's sun exitance a second time, so shaded walls, car flanks and soffits took 1.3-1.5x the indirect light an open field gives; with the switch the SH's own ground lobe's sun part leaves the share of the lower hemisphere the volume knows (as far as the volume kept the SH there) and comes back over the open ground's share (ambient.wgsl `amb_bounce`, eo-look `bounce::added_irradiance_balanced`): an open field's wall takes exactly the daylight's ground light, covered ground keeps only its sky-lit part, and only as far as the geometry itself faces down (up-facing ground whose shading normal tilts, asphalt's relief, keeps the light it had); and the ray-traced reflection is kept off the wet film on the ground (its single lobe at half resolution washed the drizzle-wet road light grey), which keeps its screen-space reflection, unified environment and streaks; near-mirror puddles stay traced. `EO_LIGHT_BALANCE_PARTS` (bitmask: 1 ground, 2 wet film; default all) picks parts for diagnosis. Inert without the physical daylight, the ground bounce, `--glass-rt` or a wet weather; off, nothing is compiled in (`// sf:LIGHT_BALANCE`) and every shader and frame are as before. Off by default in every tier, in `--play` and in `--play-look` |
 | Tree crowns over the ground (off everywhere) | `--canopy-light` / `--no-canopy-light` (eo-render `canopy.rs`, eo-app `props/canopy_feed.rs`; the last of the pair wins): a 256 m map round the eye of the tree props' crowns (each crown a disc at its underside, its view factor at its leaves' opacity, Campbell & Norman 1998 ch. 15 with weathering.rs's leaf optics), rastered on a thread from the cooked props tiles as the eye crosses a 32 m grid; the occlusion pass and the screen-GI gather take the sky the crowns hide off an up-facing surface under them (the stronger of it and the screen-space occlusion) and add the sun their leaves scatter down, by day only. The screen-space occlusion finds a crown only where it is on screen and within its reach. Acts only where the occlusion pass runs (`--no-ao` leaves it out); the map is a 512 KiB texture and a 16-byte uniform. An earlier check of the first cut (PR #73) found no visible gain on the tree shade, so it is unjudged and stays off. Off by default in every tier, in `--play` and in `--play-look`; off, nothing is compiled in (`// sf:CANOPY_LIGHT`) and every shader and frame are as before |
@@ -2768,7 +2768,6 @@ online, and crate-level kill switches.
 | Bike lane green (play look) | `--bike-lane-green` / `--no-bike-lane-green` (on in `--play` and `--play-look`, opt-in elsewhere; acts only with `--bikeways`, eo-street `bikeway::srgb_bytes`): the bike lane's green colored pavement is drawn at the standards' colour (inside the 23 CFR 655 green box, luminance `GREEN_LUMINANCE` 0.18). Its linear albedo is written as the sRGB bytes the street shader decodes; before, the linear values went in as they were and were decoded a second time, so the lane drew a near-black green at about a fifth of that luminance. `--no-bike-lane-green` restores main's frame |
 | Bike lane posts and matte lane paint (opt-in, under review) | `--white-posts` / `--no-white-posts`, `--matte-lane-paint` / `--no-matte-lane-paint` (off by default in plain runs, `--play`, `--play-look` and every `--quality` tier; read when the shaders are built, eo-render `weathering::white_posts`, `weathering::matte_lane_paint`, `WX_WHITE_POSTS` / `WX_MATTE_LANE_PAINT` compile-time constants in `draw.wgsl`'s `street_paint_surface`): `--white-posts` keeps a tubular marker's upright side (eo-street `tubular_marker`, the only upright street paint) free of the road paint's wear (the scanned bare mask, `--grime`'s `wx_paint`, `--street-pbr`'s `sp_paint_wear` and `--streetscape-look`'s `ssl_paint`), which is drawn by the road's plan coordinates and so smeared up the post; `--matte-lane-paint` gives a wide coloured surfacing (`--area-paint`'s areas, a green bike lane) the carriageway's roughness and reflection class (`ST_ASPHALT_ROUGHNESS`, `ENV_ASPHALT`) instead of a line's, INFERRED from the surfacing's anti-skid aggregate. Off, the constants are `false` and the frame is as before |
 | Opt-in vegetation, camera & streetscape switches | `--species-table` (`eo-props/data/sf-tree-species-v1.json` archetype/form table), `--allometry-fix` (cited DBH overrides with `--tree-sizes`), `--young-trees` (3.0 in placeholder sizing rule with `--tree-sizes`), `--species-lod` (`eo_props::eztree::species_lod_enabled`: per-species window/far tree forms), `--camera-hue` (Oklab hue-preserving luminance curve under `--cine-camera`), `--streetscape` (`eo-streetscape` welded tile pass), `--streetscape-look` (layout-driven street/sidewalk PBR), `--aged-signs` (physically grounded weathered traffic, street-name & storefront signage, `SF_AGED_SIGNS`), `--structure-weather` (bridge/viaduct/tunnel weathering), `--car-signals` (live vehicle turn/brake/emergency lamps), `--traffic-incidents` / `--traffic-emergencies` / `--injury-fx` (each off by default except `--injury-fx`, each with its `--no-*` kill switch) |
-| Shop patrons by the hour (opt-in, under review) | `--shop-patrons` / `--no-shop-patrons` (off by default in plain runs, `--play`, `--play-look` and every `--quality` tier; acts only with `--shop-light`'s shop rooms): who stands behind a shop's window follows its trade's opening hours (cafes 06:30-19:30, bars 15:00-02:00, restaurants 11:00-23:00, markets and shelved shops 06:00-22:30, laundromats and gyms 06:00-23:00, other retail 09:00-20:30; the hour from the cinematic look's clock, every trade open without it) and, only after dusk (weighed by the windows' dusk, `rooms_env.x`), the shops' evening occupancy (`rooms_env.z`): by day an open trade has the people it has without the switch scaled by its hours alone (staff 62 %, a customer 42 %, each times the trade's open share; a shut trade empty), after dusk times the occupancy as well (x 0.88 from about 19:30); a busy trade's room 3.4 m wide or more may hold a second patron; the cards sway and stroll slowly by the world clock. Its code is compiled out when off (`// sf:SHOP_PATRONS` blocks in rooms.wgsl and shop_rooms.wgsl, `ShaderFeatures::shop_patrons`): the shader text is main's |
 | Underwater environment (opt-in, under review) | `--pier-piles` / `--no-pier-piles`, `--kelp-variety` / `--no-kelp-variety`, `--fish-flight` / `--no-fish-flight`, `--bed-ripples` / `--no-bed-ripples`, `--kelp-forest` / `--no-kelp-forest`, `--fish-life` / `--no-fish-life`, `--harbor-seals` / `--no-harbor-seals` (eo-render `ocean_life::ENV_*`; off by default in plain runs, `--play` and `--play-look`, drawn where the group-20 habitats are; the last form of each wins): fouled piles from the bed to the deck under the Ferry Building's and The Embarcadero's piers, kelp that varies blade by blade and plant by plant and leans with the tidal current, fish that give way to the diver, ripples sized and turned by the waves working the bed, a bull-kelp forest with a surface canopy, surge motion and a far layer to about 42 m in place of the older kelp forms (off: the older kelp, the window's 15 m reach), the reef's and kelp bed's fish species with their own swimming, and (with `--fish-life`) a harbor seal passing the diver now and then. See [Swim the Pacific and San Francisco Bay](#swim-the-pacific-and-san-francisco-bay) |
 | Reef rock and life (opt-in, under review) | `--reef-life` / `--no-reef-life`, `--bay-bed-life` / `--no-bay-bed-life` (eo-render `ocean_life::ENV_REEF_LIFE`, `ENV_BAY_BED_LIFE`; off by default in plain runs, `--play` and `--play-look`, drawn where the group-20 habitats are; the last form of each wins): the Pacific stones drawn as Franciscan rock families with outcrops, aprons and the life on the rock, and the Bay's stones and bed with barnacles, mussels, silt and shell; off, the habitat draws its stones as before. See [Swim the Pacific and San Francisco Bay](#swim-the-pacific-and-san-francisco-bay) |
 | Cinematic grade retune (opt-in, under review) | `--grade-retune` / `--no-grade-retune` (off by default in plain runs, `--play`, `--play-look` and every `--quality` tier; acts only under `--look cinematic`): the grade's day and golden-hour keys are replaced by retuned ones, the night, blue-hour and overcast keys kept. Without the camera model (eo-look `RETUNE_GRADE_KEYS`): day contrast 1.06 -> 1.12 about pivot 0.45 -> 0.42, saturation 1.0/1.03 -> 1.02/1.12 (shadows/highlights); evening golden hour contrast 1.08 -> 1.14 about 0.42 -> 0.40, saturation 0.96/1.10 -> 0.99/1.18, shadow balance [0.95, 1.0, 1.06] -> [0.92, 0.992, 1.095], highlight balance [1.05, 1.0, 0.92] -> [1.075, 1.004, 0.885]; morning golden hour contrast 1.08 -> 1.11 about 0.42 -> 0.41, saturation 0.97/1.07 -> 0.99/1.12, a wider warm/cool split: more contrast, saturation and split than main's. Under `--cine-camera` (cine_post.rs `CAM_GRADE_KEYS_RETUNE`, and the `--white-balance` preset taken from them): golden hours' contrast 1.14/1.16 -> 1.13/1.15 (am/pm), highlight saturation 1.15/1.20/1.12 -> 1.12/1.15/1.10 (am/pm/day), the golden hours' and the day's warm cast milder (the day's preset blue/red 0.953 -> 0.990, the evening's 0.875 -> 0.926): under the camera model, which the play look draws, the retune is gentler than main's, not stronger. The keys are chosen when the grade's tables are baked at start (`ShaderFeatures::grade_retune`); off, the tables are main's |
@@ -2853,7 +2852,7 @@ online, and crate-level kill switches.
 | City by material (opt-in) | `--city-bins` draws the opaque city in two steps: first its depth and which face each pixel shows, then each face with a shader made for its material, so a pixel runs only its own surface's code and keeps less in memory. The picture stays the same. It needs `--city-depth-first`, the city's classes, a traced G-buffer, occlusion culling, one sample per pixel and, with virtual textures, `--vt-visible-feedback`; without them, and until its first shaders are built, the city is drawn by class. `--no-city-bins` turns it off. |
 | City by surface (opt-in) | `--city-surface-shaders`, with `--city-bins`, gives a street's asphalt, gutter, kerb, footway and verge, and plain ground, a shader each, as a wall has one for its material: the surface is read from the triangle's corners and is a constant of its shader where the three agree. The picture stays the same but for rounding. Lab toggle `city_surfaces`. `--no-city-surface-shaders` (default) sorts by object kind and material only. |
 | Hex weight skip (opt-in) | `--hex-weight-skip` (`--no-hex-weight-skip`) does not read a cell of the hex tiling that has no share of the blend whatever its heights: the cell of the largest weight is read first, the others only if the scan's largest height could still bring them in. Lab toggle `hex_weight_skip` 0 or 1, with the switch. |
-| Measured defaults (normal play) | `--no-measured-defaults` turns them all off, `--no-<name>` one of them. The features that were seen in the running game, timed on against off, and give the old picture back when off, listed in `eo-app/src/measured.rs`. They are on there even where their own row says off by default. Speed: `hex-weight-skip`, `posed-page-cull`, `sealed-rooms`, `glass-by-material`, `lamp-kinds`, `lazy-command-buffers`, `keep-residency-set`, `tile-release-steps`, `glass-early-tests`, `cutout-early-tests`, `small-tiles`, `receivers-first`, `indoor-lamp-table`, `frame-order`. Windows: `real-windows`, `glass-detail`, `open-windows`, `insect-screens`, `window-joinery`, `pane-weather`, `room-people`, `window-habits`, `tower-glass`, `facade-sun`, `reflected-city`, `room-glass`, `room-pixels`, `furnished-rooms`, `indoor-white`, `indoor-meter`, `window-view`, `walk-in-shops`, `cafe-life`, `pane-ray-on-line`. Plants: `tree-forms`, `measured-leaves`, `species-bark`, `leaf-light`, `measured-canopy`, `steady-far-trees`, `plant-pictures`, `caused-weeds`, `planted-areas`, `park-tree-pictures`, `tree-screen-size`, `full-far-crowns`, `tree-shadow-detail`, `far-canopy`, `prop-room-light`, `full-crowns`, `leaf-relief`, `leaves-for-every-tree`, `whole-traced-props`, `one-lawn`, `grown-palms`. Cars: `car-full`, `car-live-look`, `car-body-shape`, `car-tyre-slip`, `car-own-drive`, `car-lamp-master`, `wheel-blur`, `crash-drive`, `crash-sound`, `solid-traffic`, `breakaway-props`, `dented-car-rays`. Camera: `one-exposure-meter`. On 2026-12-24 the owner had the finished windows, plants and cars turned on together; some of these still have no frame time of their own. Play starts itself again in place with their words (`--measured-defaults` marks the completed line), because many crates read the command line themselves; `--play --bench` stays as it is without `--play-look`. |
+| Measured defaults (normal play) | `--no-measured-defaults` turns them all off, `--no-<name>` one of them. The features that were seen in the running game, timed on against off, and give the old picture back when off, listed in `eo-app/src/measured.rs`. They are on there even where their own row says off by default. Speed: `hex-weight-skip`, `posed-page-cull`, `sealed-rooms`, `glass-by-material`, `lamp-kinds`, `lazy-command-buffers`, `keep-residency-set`, `tile-release-steps`, `glass-early-tests`, `cutout-early-tests`, `small-tiles`, `receivers-first`, `indoor-lamp-table`, `frame-order`. Windows: `real-windows`, `glass-detail`, `open-windows`, `insect-screens`, `window-joinery`, `pane-weather`, `window-habits`, `tower-glass`, `facade-sun`, `reflected-city`, `room-glass`, `room-pixels`, `furnished-rooms`, `indoor-white`, `indoor-meter`, `window-view`, `walk-in-shops`, `cafe-life`, `pane-ray-on-line`. Plants: `tree-forms`, `measured-leaves`, `species-bark`, `leaf-light`, `measured-canopy`, `steady-far-trees`, `plant-pictures`, `caused-weeds`, `planted-areas`, `park-tree-pictures`, `tree-screen-size`, `full-far-crowns`, `tree-shadow-detail`, `far-canopy`, `prop-room-light`, `full-crowns`, `leaf-relief`, `leaves-for-every-tree`, `whole-traced-props`, `one-lawn`, `grown-palms`. Cars: `car-full`, `car-live-look`, `car-body-shape`, `car-tyre-slip`, `car-own-drive`, `car-lamp-master`, `wheel-blur`, `crash-drive`, `crash-sound`, `solid-traffic`, `breakaway-props`, `dented-car-rays`. Camera: `one-exposure-meter`. On 2026-12-24 the owner had the finished windows, plants and cars turned on together; some of these still have no frame time of their own. Play starts itself again in place with their words (`--measured-defaults` marks the completed line), because many crates read the command line themselves; `--play --bench` stays as it is without `--play-look`. |
 | One joint pattern (opt-in) | `--one-joint-pattern` (`--no-one-joint-pattern`, default) draws no map-aligned 1.6 m grooves on a street's walk that has a kerb coordinate, so only the slabs' own joints show; its wear and grit stay. Plazas and pads without a coordinate keep their squares. Lab toggle `one_joint_pattern` 0 or 1, with the switch. |
 | One kit room (opt-in) | `--shared-kit-room` (`--no-shared-kit-room`, default), read at start, keeps the near and the mid kit tiles in one room of the same size instead of a part each, so a full mid part can use what the near part leaves free. A waiting tile may put out mid tiles that are both farther and ranked below it; near tiles are never put out. |
 | Welded kit vertices (opt-in) | `--weld-kit-vertices` (`--no-weld-kit-vertices`, default), read at cook, makes one of each set of byte-equal vertices inside a building of a kit tile. Same triangles in the same order, so the same picture; the tiles take about a third less vertex room and cook into their own cache folder. |
@@ -2861,7 +2860,7 @@ online, and crate-level kill switches.
 | Models by cluster (opt-in) | `--cluster-models` (`--no-cluster-models`, default), with `--city-clusters`, draws the scene's still solid Model objects by clusters that have their own vertex list and 8-bit corners; a kernel writes each drawn cluster's indices into a buffer that grows with what a frame wants, and what does not fit keeps its list. The picture should stay the same (card test owed). Lab toggle `cluster_models` 0 or 1, with the switch. Glass, cut-outs and streamed models keep their lists. |
 | Model levels (opt-in) | `--model-lods` draws small and distant Model objects with fewer triangles: up to three coarser index ranges over the same vertices are made when the city loads (meshoptimizer, kept beside the cluster cache), and the cull takes the coarsest whose measured error covers at most 1 pixel (1 shadow texel in the sun maps). **Changes the picture**: outlines move by about a pixel. Lab toggle `model_lods`: the limit in quarters of a pixel, 0 the full meshes. Rays and lamp shadows keep the full meshes. The items of a walk-in house (`--house-plans`) have such levels too: made with the items at start, copied into the house's own index range by its worker. `--no-model-lods` (default) builds nothing. |
 | Moving things first (opt-in) | `--receivers-first` draws the props, cars and people that take traced light before the city's materials instead of after them, so the street behind a car is not lit first and then covered. The picture stays the same but for single pixels where a thing touches the city within microns. It acts with `--city-bins`. `--no-receivers-first` (the default) keeps the old order. |
-| Hidden layers of cars (opt-in) | `--agents-depth-first` draws the depth of the cars' solid parts before they are lit, so the far side of a car, its seats and its engine are not lit and then covered. The people have too few hidden layers to gain from it and stay as they are. Lab toggle `agent_solid`: 0 off, 1 the cars, 2 the people, 3 both. `--no-agents-depth-first` (the default) lights every layer. |
+| Solid agents (opt-in) | `--agents-depth-first` draws solid car surfaces before shading. It also draws the verified opaque layers of fitted pedestrians in mixed lists and in the separate lighting pass with `--metahuman-crowd`. This can save shading work in overlapping traffic and crowds. Fades, cutouts, masked materials, compressed atlases and the separate portrait pass keep their existing depth handling. The lab toggle `agent_solid` selects off (0), cars (1), people (2) or both (3) for separate passes. Any nonzero value enables a mixed pass. `--no-agents-depth-first` (the default) skips this depth draw. |
 | Shadow draw bounds (opt-in) | `--shadow-draw-bounds` draws the sun's cascade, page, far-shadow and street-prop shadow lists no further than their culls can fill them, counted from the processor's copy of the object table, and keeps the static sun pages when only texture bytes stream in. The picture is the same. In such a launch the lab toggles `shadow_draw_bounds` and `shadow_texture_keep` turn each part off and on. Without the switch no copy is made, so only `shadow_texture_keep` can be turned on. The lab's `shadow_draw_bounds` status row counts the draw commands left out. `--no-shadow-draw-bounds` (the default) draws as before. |
 | Kept sun pages (opt-in) | `--keep-sun-pages` keeps the static halves of the virtual sun pages while the camera moves, and redraws one only when its matrix, its casters or their level of detail can have changed. The picture is the same. It needs `--virtual-shadow-maps` and nothing else: it makes its own copy of the object and group tables. Lab toggle `keep_sun_pages` (only in a launch with the switch); the lab's `keep_sun_pages` status row counts pages kept and redrawn. `--no-keep-sun-pages` (the default) redraws them after any camera motion. |
 | Posed page cull (opt-in) | `--posed-page-cull` draws into each virtual sun page only the trees, park plants and street furniture that can reach it, and the clump grass of the lawns, found on the GPU with a bound on how far the wind and a step move them; other props and grasses are drawn into every page as before. The picture is the same. It needs `--virtual-shadow-maps`. Lab toggle `posed_page_cull` (only in a launch with the switch). `--no-posed-page-cull` (the default) draws every prop caster into every page. |
@@ -3133,17 +3132,17 @@ variables count.
 
 | Variable | Default folder | What it holds | Read by |
 | --- | --- | --- | --- |
-| `EO_PEOPLE_ROOT` | `external/people` | Rocketbox avatars | The game |
-| `EO_PEOPLE_MOTIONS_ROOT` | `external/people-motions` | Rocketbox motion clips | The game |
+| `EO_METAHUMAN_ACTOR` | `external/metahuman-actor` | Private MetaHuman actor collection | The game |
+| `EO_PEOPLE_MOTIONS_ROOT` | `external/people-motions` | Motion-only joint tracks | The game |
 | `EO_PEOPLE_STYLES_ROOT` | `external/people-styles` | 100STYLE walking styles | The game |
 | `EO_CC0_ROOT` | `external/cc0` | Scanned CC0 texture sets (Poly Haven, ambientCG) | The game, `tools/fetch-cc0.mjs` |
 | `EO_AUDIO_ROOT` | `external/audio` | Sound clips | The game |
 | `EO_RADIO_ROOT` | `external/radio` | Optional car radio tracks, installed with `python3 scripts/setup-assets.py --only radio` | Local and online play |
 | `EO_SIGN_ART_ROOT` | `external/sign-art` | Official sign art and the sign font | The game, `tools/fetch-sign-art.mjs` |
 | `EO_DEM_ROOT` | `external/dem` | Elevation tiles for the far shore | The game |
-| `EO_HUMAN_DNA_ROOT` | `external/human-dna` | The digital-human pack's inputs and the pack built from them (`generated/`) | The game with `--player-dna`, `scripts/blender-humans` |
+| `EO_METAHUMAN_FIT` | `external/metahuman-fit` | Private measurements for the installed lead | The game |
 | `EO_SURVEY_ROOT` | none | Golden Gate survey set: NAIP 0.6 m aerial tiles, USGS 3DEP 1 m DEMs, NOAA CUDEM topobathy, scanned rocks and plants (`assets/survey-manifest.json`) | The game (`eo_farshore::survey`), `tools/survey-manifest.mjs` |
-| `EO_TEST_CHARACTERS_ROOT` | none | Local demo avatars and motion packs (`assets/test-characters-manifest.json`) | The game with `--test-character` |
+| `EO_METAHUMAN_CROWD` | `external/metahuman-crowd` | Private fitted resident collection | The game |
 | `EO_PARCELS_DIR` | none | DataSF parcels and rear-yard survey tables, one folder per area | `--yard-detail`, `yard_survey`, `tools/fetch-parcels.py` |
 | `EO_LIDAR_DIR` | `external/lidar` | USGS 3DEP lidar point clouds (`tools/fetch-lidar.py`) and optional area `trees.json` tables | `eo-hills` `cook -- trees`, `cook -- cells`, `yard_survey` |
 | `EO_DEM1M_DIR` | `external/dem/1m` | USGS 3DEP 1 m DEM tiles | `eo-hills` `cook -- relief` / `decks` |
@@ -3155,10 +3154,8 @@ variables count.
 | `EO_SURVEYED_JUNCTION` | none | Local surveyed junction pavement file for offline testing | The game (`--no-surveyed-junction`) |
 | `EO_TRAFFIC_MODEL_FOOTPRINTS` | none | Traffic Lab vehicle scale report for measured vehicle footprints | Local play and `eo-server` (`--no-traffic-model-footprints`) |
 
-The street people need all three people sets (`people`, `people-motions`,
-`people-styles`). With any of them missing, or with `--no-rocketbox` or
-`--no-rocketbox-motions`, there are no people on the streets: there is no
-other motion set to fall back on.
+Visible humans require a [verified MetaHuman pack](#metahuman-characters).
+The optional motion packs supply reusable joint tracks.
 
 The fetch tools in `tools/` need either a folder argument (`--root <folder>`;
 `fetch-aerial.mjs` takes it as its first argument) or their variable; they
@@ -3285,28 +3282,25 @@ library, sends requests one at a time only to the hosts the manifests name
 User-Agent and nothing about the user, extracts each archive into its own
 new temporary folder, and never executes anything it downloads. The game
 checks every file again: a folder that does not match its manifest is
-ignored as a whole, and the log says why. The program runs without any of
-it and draws a simpler stand-in where it is missing.
+ignored as a whole, and the log says why. The program runs without optional
+assets. Missing character packs leave human roles undrawn.
 
 | Content | Folder | Source | Manifest |
 | --- | --- | --- | --- |
-| Rocketbox people | `external/people` | The GLB repackaging of the Microsoft Rocketbox Avatar Library (MIT) | `assets/people-manifest.json` |
-| Rocketbox motion clips | `external/people-motions` | The Rocketbox in-place clips in GLB (MIT) | `assets/rocketbox-motions-manifest.json` |
+| In-place motion clips | `external/people-motions` | Microsoft Rocketbox joint tracks extracted from CodePawl's GLB clips (MIT) | `assets/people-motions-manifest.json` |
 | 100STYLE walking styles | `external/people-styles` | The 100STYLE dataset in GLB (CC BY 4.0) | `assets/100style-manifest.json` |
 | Scanned surface sets | `external/cc0` | Poly Haven and ambientCG (CC0) | `assets/cc0-manifest.json` |
 | Sound clips | `external/audio` | FSD50K and SFX Kit clips (CC0 and CC BY); credits in `assets/AUDIO-CREDITS.md` | `assets/audio-manifest.json` |
 | Sign art and sign font | `external/sign-art` | FHWA, Caltrans, Overpass | `eo-props/data/sign-art-manifest.json` |
 | Far-shore elevation | `external/dem` | USGS 3DEP 1 arc-second tiles (public domain) | `assets/dem-manifest.json` |
-| Digital-human inputs (`--player-dna`) | `external/human-dna` | MakeHuman Community asset packs (CC0) and the Lee Perry-Smith head scan (CC BY 3.0); `scripts/blender-humans/build_all.py` builds `generated/` from them in Blender | `assets/human-dna-manifest.json` |
 | Aerial imagery (not part of the setup) | `EO_AERIAL_DIR` | `node native/tools/fetch-aerial.mjs <folder>` (USDA NAIP, public domain); only the roof and yard survey tools read it | written beside the imagery |
 | Hill park lidar (not part of the setup) | `external/lidar` (`EO_LIDAR_DIR`) | `python3 -I native/tools/fetch-lidar.py --all` (USGS 3DEP CA_SanFrancisco_B23, public domain, the Entwine copy on AWS Open Data; about 1.1 GB at octree depth 8); read by the hill builder's `cook -- trees` (and residential `trees.json` by `--yard-lidar-trees`) | `PROVENANCE.json` in each area's folder |
 | Parcels and yards (not part of the setup) | `EO_PARCELS_DIR` | `python3 -I native/tools/fetch-parcels.py --root <folder> --name <area> --lat .. --lon .. --half ..` (DataSF Parcels - Active and Retired, `acdm-wktn`, PDDL 1.0: the active parcels meeting the area's box, one SODA request; a manifest with the query, URL, date and sha-256), then with `EO_PARCELS_DIR`, `EO_LIDAR_DIR` and `EO_AERIAL_DIR`: `cargo run --release -p eo-kit --example yard_survey -- <area>`; read by `--yard-detail` | `$EO_PARCELS_DIR/<area>/` |
 
 The Node scripts in `tools/` are how the manifests were made:
 `fetch-cc0.mjs` and `fetch-sign-art.mjs` fetch their sets and rewrite
-their manifests, and `write-people-manifest.mjs` and
-`write-motion-manifests.mjs` regenerate the people and motion manifests
-from a local copy. Without Node, `fetch_cc0.py` and `survey_manifest.py`
+their manifests, and `write-motion-manifests.mjs` regenerates the motion
+manifests from local source copies. Without Node, `fetch_cc0.py` and `survey_manifest.py`
 write the same bytes (`--offline` makes no request; `--record <file>` adds
 sets already downloaded from that download's record, every file checked on
 disk). Inside the repository they download only into
@@ -3314,7 +3308,6 @@ disk). Inside the repository they download only into
 and `eo-props/data/`); they send nothing about the user in their requests
 and never execute what they download.
 
-Without all three people and motion sets there are no street people.
 Without the sound clips the game is silent; without the scanned sets, sign
 art or far-shore tiles, those surfaces, faces and the distant relief fall
 back to simpler drawings or are left out. Each set's variable (see
@@ -3388,212 +3381,82 @@ resident's next request to 5–120 seconds (default 10). The `npc_planning`
 status reports requests, replies, errors, rejected decisions, detours,
 spoken lines and the latest request time in milliseconds.
 
-## Generated people
+## MetaHuman characters
 
-From `native/`, run `./target/release/eo-app --play --human-generator`.
+The native game draws people only from verified, privately supplied
+MetaHuman collections. Put the packs in the repository's `external/`
+directory. The game discovers the lead and resident packs when present.
+The fit pack applies to the automatically discovered lead. An explicit
+lead directory needs its matching fit passed explicitly.
 
-Add `--human-body` to vary the build around the common rig. The torso and
-sleeves share the shoulder seam, and the leg profiles join at the seat.
-`--human-training` selects the same proportions in a fitted short-sleeve
-shirt, leggings and trainers. These switches leave the simulation,
-identity seed and default look unchanged. Each mode caches its own models.
-The same switch works in `--play-look` captures. Online, clients use the
-server's player model choices and derive clothing from each player's ID.
-Use the same seed on each client for the same outfits.
+| Pack | Default directory | Contents |
+| --- | --- | --- |
+| Lead actor | `external/metahuman-actor` | Reference 02 and its verified source geometry, materials and groom |
+| Actor fit | `external/metahuman-fit` | Matching measured bind, face and body fit for the lead |
+| Residents | `external/metahuman-crowd` | Verified source heads and fitted appearances for the population |
 
-The player starts as Rowan in a flight jacket. Add `--player-dna 4` to
-pick another generated body by index, or change the seed to change the
-wardrobe and crowd. The original figures are made in
-[`eo-agents/src/humans.rs`](eo-agents/src/humans.rs) without loading a
-character pack. The cook makes up to 24 bodies, each with four levels of
-detail and a common 55-joint rig. The game caches the library independently
-of the seed. The generator has walk, idle, talk and phone loops and uses
-the shared vehicle and cycling pose code. The game shades each outfit
-in the bind pose and animates the eyes, brows and lower lip in the draw
-shader.
+Use the `EO_METAHUMAN_ACTOR`, `EO_METAHUMAN_FIT` and
+`EO_METAHUMAN_CROWD` environment variables or the corresponding switches
+to point at other directories. A missing optional pack leaves its roles
+undrawn. A required pack, configured path or incomplete installation must
+pass validation. Keep the packs and their provenance out of Git.
 
-Rowan uses an original generated complexion. Freckles, fine lines and
-stubble are mapped in the rest pose, with brows, eyelids, nostrils and
-lips articulated separately. The 1024 px [skin map](../public/assets/characters/rowan/skin.png)
-is [hash-checked](../public/assets/characters/rowan/skin.provenance.json).
-The game samples four overlapping tiles for nearby faces. Both Blender
-and the GLB embed the full map. Rebuilding the map itself requires the
-original 1199 × 1312 colour plate with the recorded source digest. From
-`native/`, use `cargo run --release -p eo-agents --example rowan_skin -- PATH_TO_PLATE`.
-Building the character only requires the shipped texture.
-
-To make a separate editable example with Blender 5.3, run these commands
-from `native/`. The local outputs belong under `bench-out/`.
+From the repository root, verify the Reference 02 cook and install the
+optional reusable motions.
 
 ```sh
-mkdir -p bench-out/humans/rowan
-cargo run --release -p eo-agents --example original_human -- bench-out/humans/rowan/source.json
-blender --background --factory-startup --python-exit-code 1 --python ../scripts/blender-humans/original.py -- bench-out/humans/rowan
+python3 native/tools/metahuman_manifest.py
+python3 scripts/setup-assets.py --only people-motions,people-styles
 ```
 
-Open `Rowan.blend`. The selected mesh has shape keys under Object Data
-Properties for the face, hair and build. The 58 sliders start at zero.
-The 11 body controls adjust waist, chest, shoulders, upper back, arm and
-leg build, hip width, seat, calves, lean muscle and body fat. The fitted
-street outfit is the default for the exporter. To see the same character
-in training gear from the front, side and rear, use a separate folder.
-The last command renders a four-second turntable into `turn/`.
+From `native/`, launch the normal game with close detail for inspection.
 
 ```sh
-mkdir -p bench-out/humans/training
-cargo run --release -p eo-agents --example original_human -- bench-out/humans/training/source.json --training
-blender -b --factory-startup --python-exit-code 1 -P ../scripts/blender-humans/original.py -- bench-out/humans/training --training --body-only
-blender -b bench-out/humans/training/Rowan.blend --python-exit-code 1 -P ../scripts/blender-humans/original_turntable.py -a
+./target/release/eo-app --play --play-look --people-portrait
 ```
 
-The Rust flag selects the mesh and the Blender flag selects the matching
-fabric palette. Passing `original.py ... --body-only` skips the facial portraits and keeps the
-full rig, GLB and body previews.
+Reference 02 is a female source actor. The current packs provide no
+verified male source bodies. Native fitting adapts the imported bodies,
+faces, clothing and grooms to shared 55-joint animation. Source faces,
+appearance variants and persistent resident identities are counted separately.
+Additional clothes or identity seeds do not increase the source-face count.
 
-For a continuous close-up face with a separate head UV set and four
-8192 × 8192 skin maps, export the same training outfit with the following
-options. This offline step uses Blender's Python and a C11 compiler named
-`cc`. The shared `atlas/` folder is next to the outfit folder. Its cache
-key covers the bind geometry and UVs, the original pigment plate and both
-baker sources. Passing `original.py ... --no-skin-atlas-cache` rebuilds the maps.
+With a compatible lead and `--people-portrait`, the `npc/portrait`
+actor fitting settings include `actor_height_m` (1.48–2.05 m),
+`actor_frame`, `actor_chest`, `actor_waist`, `actor_hips`,
+`actor_seat` and `actor_shoe` (−1 to 1), and `actor_muscle`,
+`actor_fat` and `actor_definition` (0 to 1). Save the settings and
+restart to recook. Match the packs, settings and resident seed across
+network clients.
+
+Regenerate the shared shader detail maps from the repository root with
+Python and Pillow. The command writes each PNG with its provenance.
 
 ```sh
-D=bench-out/humans/training
-mkdir -p "$D"
-cargo run --release -p eo-agents --example original_human -- "$D/source.json" --training --human-sculpt --human-closeup --motion "$D/motion.json"
-blender -b --factory-startup --python-exit-code 1 -P ../scripts/blender-humans/original.py -- "$D" --training --skin-atlas --scene-only
-blender -b --factory-startup --python-exit-code 1 -P ../scripts/blender-humans/verify_original.py -- "$D"
-EO_ROWAN_ROOT="$PWD/bench-out/humans" ./target/release/eo-app --human-generator 42 --human-training --human-sculpt --human-closeup
+python3 scripts/assets/build-people-material-detail.py
 ```
 
-The generator fits close-up lids, brows, nostrils and lips to each available
-head in the cast (up to 24). For an additional portrait, put the two-digit
-model index under the outfit and pass its numeric value after the JSON path.
-For example, with the preceding training export in place, use
+### CPU motion and behavior audit
+
+From `native/`, run the scripted street-life scenarios and write paired
+baseline and candidate telemetry to `bench-out/npc-audit/`.
 
 ```sh
-D=bench-out/humans/training/05
-mkdir -p "$D"
-cargo run --release -p eo-agents --example original_human -- "$D/source.json" 5 --training --human-sculpt --human-closeup --motion "$D/motion.json"
-blender -b --factory-startup --python-exit-code 1 -P ../scripts/blender-humans/original.py -- "$D" --training --skin-atlas --scene-only
-blender -b --factory-startup --python-exit-code 1 -P ../scripts/blender-humans/verify_original.py -- "$D"
+cargo run --release -p eo-agents --example npc_sandbox -- --audit --out bench-out/npc-audit
 ```
 
-Keep `source.appearance.json` beside `source.json`. The palette contains the
-mesh digest. Blender rejects mismatched pairs. Each additional portrait
-uses its own `atlas/` inside its export directory. A change to the face
-topology requires regenerating the corresponding optional skin files.
+The audit exercises the simulation, shared 55-joint rig and facial
+controller. It reports foot contact, joint motion, gaze, speech visemes and
+behavioral metrics as JSON. See the [visual quality gate](../Docs/VISUAL_QUALITY_GATE.md)
+for native capture and review.
 
-The GLB embeds sRGB albedo, tangent normals and linear roughness on the
-second UV set. The scene also packs a 16-bit height map. Use it in place
-of the normal for displacement, with mid-level 0.5 and scale 0.00024 m.
-The game reads `training/Rowan.eoskin` from `EO_ROWAN_ROOT` for the nearest
-player mesh and, when present, `training/05/Rowan.eoskin` for model 5.
-Each supplied portrait uses 64 tiles with 248 useful pixels per edge and
-four pixels of padding on each side. To build the other outfit, use a sibling
-`street` directory, omit both `original_human`/`original.py` training flags (`... --training`) and run the game with
-`--human-body` in place of `--human-training`. The two files bind to
-different triangle orders. Without a supplied tile set the renderer uses
-the character’s own skin tint and shared relief. Passing `original.py ... --no-skin-atlas` disables the Blender bake and
-`--no-human-closeup` restores the prior sculpt in the game.
+## Vehicle interaction checks
 
-To check the skinning at physical scale, add
-`original_human ... --motion bench-out/humans/training/motion.json` to the Rust example
-above. The first command below renders a relaxed turn and close views
-with one diffuse material, a white area light and no compositing or
-denoising. Pass `original_sculpt.py ... --bind` after the output folder for the unposed body.
-The action scene uses the exported joint pivots and the game's stride.
-It adds a planted hip hinge, a transition onto a seat and a hand closing
-around a 44 mm handle. The check measures shoe drift, joint continuity
-and fingertip contact on the evaluated rig. The final command keeps the
-animated camera and renders the nine-second clip as grey PNG frames.
+The car-door sequence uses the native playable character. Press F by the
+stopped sedan's driver door to enter and press it again while stopped to exit.
+The controls return once the door closes.
 
-```sh
-D=bench-out/humans/training
-S=../scripts/blender-humans
-blender -b "$D/Rowan.blend" --python-exit-code 1 -P "$S/original_sculpt.py" -- "$D/clay"
-blender -b "$D/Rowan.blend" --python-exit-code 1 -P "$S/original_action.py"
-blender -b "$D/Rowan-action.blend" --python-exit-code 1 -P "$S/verify_action.py"
-blender -b "$D/Rowan-action.blend" --python-exit-code 1 -P "$S/original_sculpt.py" -- "$D/poses" --poses
-blender -b "$D/Rowan-action.blend" --python-exit-code 1 -P "$S/original_sculpt.py" -- "$D/take" --take
-blender -b "$D/take/Rowan-clay.blend" -a
-```
-
-Mix left and right controls independently. For example, combine Smile.L,
-Dimple.L and Cheek lift.L with a small Squint.L for a one-sided smile.
-The build renders three examples in `expressions.png` and three body and
-clothing variations in `variations.png`. In the Shader Editor, choose
-`Hair` to set the root color, tips and tip strength, or choose `Top` and
-`Bottom` for the cloth colors and palette mix. Enable overlays, select
-the armature and enter Pose Mode for the hands, feet, face and spine.
-Each hand and foot target has an `IK` property from zero for forward
-kinematics to one for inverse kinematics.
-
-Check the rig and the exported mesh, then make a separate animated
-`Rowan-motion.blend` with a four-second facial performance. Append
-`-a` to the second command to render the 96 frames. The third command
-checks the loop, stance and independent finger controls without rendering.
-The last command saves a separate three-quarter portrait scene and PNG.
-
-```sh
-blender -b --factory-startup --python-exit-code 1 -P ../scripts/blender-humans/verify_original.py -- bench-out/humans/rowan
-blender -b bench-out/humans/rowan/Rowan.blend --python-exit-code 1 -P ../scripts/blender-humans/original_motion.py
-blender -b bench-out/humans/rowan/Rowan-motion.blend --python-exit-code 1 -P ../scripts/blender-humans/verify_performance.py
-blender -b bench-out/humans/rowan/Rowan.blend --python-exit-code 1 -P ../scripts/blender-humans/original_portrait.py
-```
-
-`Rowan.glb` exports the skinned mesh at rest with morph targets and
-vertex colors. Append `original.py ... --glb-only` after the output folder in the
-`original.py` command to skip the scene and renders. The studio lights,
-hair curves, shader nodes and IK handles remain in Blender. The game
-builds its own levels of detail from the same mesh source. The authoring
-pass refines the cut, eyes and lip contours for close-ups. Blender edits
-and glTF morph sliders are separate from play.
-
-The 24-bit outfit code reserves separate ranges for residents, passers-by,
-drivers, distant traffic, players, park visitors and station commuters.
-Within each population the first 262,144 sequential IDs in each of eight
-regions have distinct codes. Larger IDs are hashed and can repeat. People
-can share a garment, and nearby colours can look alike.
-
-## Demo characters
-
-From `native/`, with the test demo in the sibling `test` directory:
-
-```sh
-export EO_TEST_CHARACTERS_ROOT=../../test/ar_rifle_demo/public
-./target/release/eo-app --list-test-clips
-./target/release/eo-app --play --test-character tripo --car-door-animation
-./target/release/eo-app --play --test-character civilian-m-01-player --test-clip car-enter
-```
-
-The five main demo avatars each have 110 clips. The motorcycle rider and
-passenger use the demo's original rigs and its 15-clip rider pack. In local
-play the avatars follow the existing controller. The main rigs use
-directional walking and jogging, sprinting, crouching, falling, landing,
-seated driving, steering and looking back. The motorcycle rigs use their
-idle, walk and run on foot.
-
-With `--car-door-animation`, press F beside the stopped sedan's driver
-door to enter, and press F again when stopped to exit. The driver and door
-share the authored timing. Controls return after the door closes. Leave
-room to stand beside the driver door. Where the animated entry or exit
-cannot start (away from the driver door, the car moving, on a lift ride),
-F enters or leaves the car at once as without the switch. Photo mode holds
-it as it holds the rest of play. Both switches are local play only:
-`--connect` takes neither, and the network sends no avatar or door state.
-
-`--test-clip` plays any clip from the chosen avatar's catalogue, including its
-authored root motion. Motorcycle, helicopter, parachute and weapon-handling
-poses are available through this preview.
-For a fixed frame in an `EO_CAPTURE_POSES` capture, set `player.time` in
-seconds along with `player.feet` and `player.yaw`.
-
-Use `--play --bench --segments car_access --test-character tripo --car-door-animation`
-to exercise both F presses in sequence. Add `--capture --out DIR` for
-fixed-camera frames before entry, with the door open, and after exit.
-
-With the street avatar, use `--play --bench --vehicle-entry --vehicle-occupants
+With the verified lead pack installed, use `--play --bench --vehicle-entry --vehicle-occupants
 --segments car_access,boat_board,boat_access,npc_driver --capture --out DIR`.
 Use `fishing_board,fishing_helm,sail_helm` for the other cabin layouts.
 `keyboard_drive` replays a 100 km/h left-right correction, angled impact
@@ -3617,12 +3480,6 @@ shared road contact check. With `--capture --capture-every 1`, the play bench
 writes every fixed simulation frame. `entry_handoff_ticks` in `play.json`
 counts 60 Hz ticks from pressing F until the driver, deck walker or rider
 can move.
-
-The loader verifies byte counts and SHA-256 hashes from
-[`assets/test-characters-manifest.json`](assets/test-characters-manifest.json).
-Regenerate that manifest with
-[`tools/write-test-character-manifest.mjs`](tools/write-test-character-manifest.mjs)
-against the source demo's `public` directory.
 
 ## What is drawn
 
@@ -4367,18 +4224,11 @@ summit is open ground the player already walks.
 **Traffic and people.** `eo-sim` runs traffic on the street graph with
 signals and junction rules, and pedestrians on the sidewalks and crossings,
 at a fixed step and deterministic for a given seed, with population and
-detail tiers around the camera. `eo-agents` draws the cars (with wheel rigs
-and lamps) and the people as skinned, instanced meshes. With the optional
-copies present, the people are Rocketbox avatars that stand, talk and phone
-with Rocketbox clips and walk in 100STYLE styles. Each adult is drawn at the
-mean height of US adults of its sex (CDC / NCHS anthropometric reference
-data, 2021-2023: 1.750 m men, 1.613 m women; eo-data `stature`), its crowd
-spread of +-4 % on top; the authored avatars are 1.72-1.87 m.
-`--no-real-stature` draws them at their authored size.
-They are drawn in shoes: 1.64 m women and 1.78 m men (the barefoot means
-and about 3 cm of shoe, the owner's figures for the 1:1 world, 2026-12-03;
-`stature::drawn_height_m`). The walk's stride and cadence read the drawn
-height, so the feet do not slide.
+detail tiers around the camera. `eo-agents` cooks vehicles and attaches
+verified MetaHuman models as skinned, instanced meshes with distance-based
+detail. Imported and built-in animation tracks share the native rig.
+Resident appearance follows a stable identity as people move between
+distance tiers. The simulation still runs when the human roles are undrawn.
 
 With `--crowd`, a walker shortens its stride behind someone ahead on the same
 sidewalk who is walking in the same direction or has paused. People with room
@@ -4708,6 +4558,25 @@ and the default is 120. Explicit counts require both `--sync-capture` and
 `--capture-lock`. An incorrect simulation step, late feed or unsettled scene
 fails the shot. Check `agents.steps` and `agents.sim_time_s` in the
 sidecar. The separate `agent_sim_time_s` control selects the railway timetable.
+
+To compare the nearest walkers, keep camera and `agent_steps` fixed and set
+`walker_cap` to 0, 10, 50, 100 or 500. Use `--no-crowd` with a fixed
+`walker_pool` such as 640 to seed the same initial pedestrian population
+without increasing traffic. A positive pool must cover the cap. Leave
+framing and subject selection unset. Check `agents.crowd.active`,
+`shortfall` and the per-frame `taa.crowd_gpu` counters before comparing
+timings. The cap filters the render feed. It does not reduce simulation
+load or guarantee that every selected walker reaches the screen.
+
+The same two fields work in `--clip` with `--sync-capture`. Set
+`seconds` to at least 1 to span the warmup and timing window. In a moving
+clip the simulation advances as usual. Each published feed takes the
+nearest walkers to the current camera. Check each written frame's
+`crowd.sim_time_s`, `crowd.active`, `crowd.shortfall` and `crowd.gpu`.
+The clip's `crowd.timing` reports 32 rendered frames after 16 warmup
+frames. It excludes image readback and is null for short clips, devices
+without timestamps and runs where the live resolution controller owns
+the queries.
 
 For High 1920×1080 Metal stills at 1× with occlusion and the city class
 pipelines, set `EO_LAB_CITY_PROBE=coverage`, `EO_LAB_CITY_PROBE_COPY=1` and

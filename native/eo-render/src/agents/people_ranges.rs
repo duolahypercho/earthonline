@@ -45,9 +45,13 @@ fn common_surface(lib: &Library, mesh: &GpuMesh) -> bool {
         let Some(mat) = lib.materials.get((vertex.tag & 0xffff) as usize) else { return false };
         // Portrait metrics may occupy base.a. Use the cooked command and
         // material flags for opacity. Alpha cutouts still run in ag_surface.
+        // Dye changes only the cloth's pigment. The fitted receiver uses
+        // the same opaque material and performs the same cut-out test.
+        let role = (mat.flags & M_PERSON_ROLE_MASK) >> eo_agents::M_PERSON_ROLE_SHIFT;
+        let dye = if role == eo_agents::M_ROLE_CLOTH { eo_agents::M_RESIDENT_DYE } else { 0 };
         mat.flags & M_ATLAS != 0
-            && mat.flags & !(M_ATLAS | M_HERO_HEAD | M_PERSON_ROLE_MASK) == 0
-            && (mat.flags & M_PERSON_ROLE_MASK) >> eo_agents::M_PERSON_ROLE_SHIFT <= eo_agents::M_ROLE_GEAR
+            && mat.flags & !(M_ATLAS | M_HERO_HEAD | M_PERSON_ROLE_MASK | dye) == 0
+            && role <= eo_agents::M_ROLE_GEAR
             && mat.emissive[3] >= 0.0
             && (mat.layer as usize) < lib.atlases.len()
     })
@@ -219,7 +223,9 @@ mod tests {
         let valid = GpuMesh { first_index: 3, index_count: 6, base_vertex: -1, ..lib.meshes[0] };
         lib.meshes[1] = valid;
         partition(&lib, 0, &[0, 1]);
-        for flags in [0, eo_agents::M_HERO_CAST, M_ATLAS | eo_agents::F_BLEND,
+        lib.materials[1].flags |= eo_agents::M_RESIDENT_DYE;
+        partition(&lib, 0, &[0, 1]);
+        for flags in [M_ATLAS | eo_agents::M_RESIDENT_DYE, 0, M_ATLAS | eo_agents::M_HEAD, M_ATLAS | eo_agents::F_BLEND,
             M_ATLAS | eo_agents::F_GLASS, M_ATLAS | eo_agents::M_CONTACT, M_ATLAS | eo_agents::M_PAINT] {
             lib.materials[1].flags = flags;
             partition(&lib, 0, &[0]);

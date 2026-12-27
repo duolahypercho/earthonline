@@ -1,12 +1,11 @@
-//! Short, cyclic tracks with planted feet for the generated rig. Matrices map the A-pose
-//! directly onto the four agent clips, shared by every generated body.
-use super::*;
+//! Neutral motion tracks for the shared MetaHuman target rig.
 use crate::{
     library::Library,
     motion::{Family, LoopMeta},
-    rocketbox::{BipSkeleton, JOINTS, Pose},
+    skeleton::{BipSkeleton, JOINTS, Pose},
 };
-use glam::Mat4;
+use glam::{Mat4, Quat, Vec3};
+use std::f32::consts::{PI, TAU};
 
 fn pivot(p: Vec3, rot: Quat) -> Mat4 {
     Mat4::from_rotation_translation(rot, p - rot * p)
@@ -34,6 +33,13 @@ fn stride() -> f32 {
     ) as f32
 }
 
+/// Progress relative to the start of a step, reference stride
+/// in metres and sole clearance. Shared by the bake and moving feet.
+pub(crate) fn step_path(phase: f32) -> (f32, f32, f32) {
+    let progress = ramp(0.60, 1., phase);
+    (progress - phase, stride(), 0.053 * (PI * progress).sin())
+}
+
 // At street pace the planted shoe travels backwards by exactly the
 // distance the body advances. Rock about the heel on landing, transfer
 // pressure to the ball at push-off, then let the toe follow in swing.
@@ -44,9 +50,8 @@ fn shoe(ankle: Vec3, k: f32, phase: f32, walking: bool, ball_z: f32) -> [Mat4; 2
             * pivot(ground, Quat::from_rotation_y(k * 0.12 - 0.03));
         return [flat; 2];
     }
-    let progress = ramp(0.60, 1., phase);
-    let advance = 0.325 + stride() * (progress - phase);
-    let clearance = 0.053 * (PI * progress).sin();
+    let (distance, stride, clearance) = step_path(phase);
+    let advance = 0.325 + stride * distance;
     let heel = 0.245 * (1. - ramp(0., 0.105, phase) + ramp(0.85, 1., phase));
     let push = 0.83 * ramp(0.38, 0.62, phase) * (1. - ramp(0.62, 0.84, phase));
     let ball = ground + Vec3::Z * ball_z;
@@ -86,13 +91,42 @@ fn leg(hip: Vec3, bind: &[Vec3], foot: [Mat4; 2], k: f32) -> [Mat4; 4] {
     ]
 }
 
-fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
+// Aim the palm-mounted display at the eyes by rolling the forearm and hand
+// together. This preserves the wrist position and the fingers' grip.
+fn phone_arm(sk: &BipSkeleton, head: Mat4, lower: Mat4, hand: Mat4) -> (Mat4, Mat4) {
+    use crate::pose_pool::{
+        J_LEYE, J_R_FARM, J_R_FINGER1, J_R_FINGER2, J_R_FINGER4, J_R_HAND, J_REYE,
+    };
+
+    let elbow = sk.pos[J_R_FARM];
+    let wrist = sk.pos[J_R_HAND];
+    // Open the elbow a little to keep the handset clear of the chest.
+    let hinge = pivot(lower.transform_point3(elbow), Quat::from_rotation_x(0.19));
+    let lower = hinge * lower;
+    let hand = hinge * hand;
+    let fingers = (sk.pos[J_R_FINGER2] - wrist).normalize();
+    let across = sk.pos[J_R_FINGER1] - sk.pos[J_R_FINGER4];
+    let palm = hand.transform_vector3(across.cross(fingers).normalize());
+    let eye = head.transform_point3((sk.pos[J_LEYE] + sk.pos[J_REYE]) * 0.5);
+    let view = (eye - hand.transform_point3(wrist)).normalize();
+    let axis = lower.transform_vector3((wrist - elbow).normalize());
+    // Signed angle between the palm and the view projected around the forearm.
+    let turn = axis
+        .dot(palm.cross(view))
+        .atan2(palm.dot(view) - axis.dot(palm) * axis.dot(view));
+    let twist = pivot(
+        lower.transform_point3(elbow),
+        Quat::from_axis_angle(axis, turn),
+    );
+    (twist * lower, twist * hand)
+}
+
+fn pose(sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
     let t = phase * TAU;
     let walking = clip == crate::CLIP_WALK;
     let talking = clip == crate::CLIP_TALK;
     let phone = clip == crate::CLIP_PHONE;
-    let fitted = s.body.is_some();
-    let ball = if fitted { sk.pos[50].z } else { 0.183 };
+    let ball = sk.pos[50].z;
     let feet = [
         shoe(sk.pos[49], 1., phase, walking, ball),
         shoe(sk.pos[53], -1., (phase + 0.5).fract(), walking, ball),
@@ -107,11 +141,7 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
         )
     } else {
         (
-            Vec3::new(
-                0.016 + (if fitted { 0.046 } else { 0.017 }) * t.sin(),
-                -0.0024,
-                -0.005,
-            ),
+            Vec3::new(0.016 + 0.046 * t.sin(), -0.0024, -0.005),
             turn(0., 0.032 + 0.016 * t.sin(), 0.014 + 0.019 * t.sin()),
             -0.042 + 0.025 * (t - 0.54).sin(),
             -0.027 - 0.021 * (t - 0.48).sin(),
@@ -120,7 +150,7 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
     // At long strides lower the pelvis just enough to keep both knees
     // within reach. The solver never stretches the leg to reach a shoe.
     for (i, j) in [47, 51].into_iter().enumerate() {
-        let hip = s.hip + pelvis * (sk.pos[j] - s.hip) + shift;
+        let hip = sk.pos[0] + pelvis * (sk.pos[j] - sk.pos[0]) + shift;
         let ankle = feet[i][0].transform_point3(sk.pos[j + 2]);
         let reach =
             sk.pos[j].distance(sk.pos[j + 1]) + sk.pos[j + 1].distance(sk.pos[j + 2]) - 0.0005;
@@ -129,13 +159,13 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
         // Ease into extension over the last 14 mm. A hard reach limit makes
         // the knee visibly snap back just before the opposite heel lands.
         let excess = dh.y - vertical;
-        shift.y -= if walking && fitted && excess.abs() < 0.014 {
+        shift.y -= if walking && excess.abs() < 0.014 {
             (excess + 0.014).powi(2) / 0.056
         } else {
             excess.max(0.)
         };
     }
-    let root = Mat4::from_translation(shift) * pivot(s.hip, pelvis);
+    let root = Mat4::from_translation(shift) * pivot(sk.pos[0], pelvis);
     let mut bones = [root; 55];
     let breath = if walking { 0.018 } else { -0.009 * t.sin() };
     bones[1] = joint(root, sk.pos[1], turn(breath, 0., 0.));
@@ -163,9 +193,9 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
         sk.pos[4],
         turn(0.03 + nod * 0.48, glance * 0.58, roll * 0.4),
     );
-    let head = joint(bones[4], s.chin, turn(nod, glance, -roll * 0.29));
+    let head = joint(bones[4], sk.pos[5], turn(nod, glance, -roll * 0.29));
     bones[5..9].fill(head);
-    if fitted {
+    {
         // A small anticipatory shift, within the overlap of the eyelids
         // and the eye caps. Keep the larger blink on the eyelids.
         let lead = if walking {
@@ -187,8 +217,8 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
         let j = 47 + side * 4;
         let hip = root.transform_point3(sk.pos[j]);
         bones[j..j + 4].copy_from_slice(&leg(hip, &sk.pos[j..], feet[side], k));
-        let [shoulder, elbow, wrist] = s.arms[side];
-        let arm = s.arm_joints[side][0];
+        let arm = 10 + side * 19;
+        let [shoulder, elbow, wrist] = [sk.pos[arm], sk.pos[arm + 1], sk.pos[arm + 2]];
         let holding = phone && k < 0.;
         let gesturing = talking && k > 0.;
         let gesture = if holding {
@@ -210,13 +240,8 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
             sk.pos[arm - 1],
             turn(
                 0.,
-                chest_yaw
-                    + if fitted {
-                        k * (0.04 * swing(0.13) - 0.055 * gesture)
-                    } else {
-                        0.
-                    },
-                roll - k * (0.028 + breath) + if fitted { k * 0.029 * gesture } else { 0. },
+                chest_yaw + k * (0.04 * swing(0.13) - 0.055 * gesture),
+                roll - k * (0.028 + breath) + k * 0.029 * gesture,
             ),
         );
         let upper = joint(
@@ -225,7 +250,7 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
             turn(
                 0.106 + 0.31 * swing(0.24) - 0.12 * gesture,
                 chest_yaw,
-                -k * if s.body.is_some() { 0.648 } else { 0.60 },
+                -k * 0.648,
             ),
         );
         let lower = joint(
@@ -234,7 +259,7 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
             turn(
                 -0.184 + 0.365 * swing(0.41) - gesture,
                 -k * (0.061 + gesture * 0.21),
-                -k * if s.body.is_some() { 0.79 } else { 0.807 },
+                -k * 0.79,
             ),
         );
         let hand = joint(
@@ -243,9 +268,14 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
             turn(
                 -0.151 + 0.34 * swing(0.58) - gesture,
                 -k * (0.196 + gesture * 0.24),
-                -k * if s.body.is_some() { 0.763 } else { 0.704 },
+                -k * 0.763,
             ),
         );
+        let (lower, hand) = if holding {
+            phone_arm(sk, head, lower, hand)
+        } else {
+            (lower, hand)
+        };
         bones[arm - 1..arm + 3].copy_from_slice(&[clavicle, upper, lower, hand]);
         for finger in 0..5 {
             let mut parent = hand;
@@ -259,7 +289,7 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
             let curl = (0.48 + 0.16 * finger as f32) * (strength - 0.10 * swing(0.65));
             for (segment, angle) in [0.114, 0.205, 0.076].into_iter().enumerate() {
                 let index = arm + 3 + 3 * finger + segment;
-                let rotation = if fitted && finger == 0 {
+                let rotation = if finger == 0 {
                     // The thumb leaves the palm obliquely. Swing its base
                     // inwards and fold the two phalanges toward the index.
                     let distal = Vec3::new(0.68 * k, -0.733212, 0.);
@@ -281,14 +311,15 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
     }
     bones
 }
-
-// Bind centres on the generated A-pose. The hierarchy follows the joint
+// Native animation reference in metres. Each fitted actor retains its own
+// measured bind and receives the same motion in that local frame.
 // indices consumed by the renderer, including each individual finger.
-pub(super) fn bind(s: &Shape) -> BipSkeleton {
+pub fn bind() -> BipSkeleton {
     let n = JOINTS.len();
     let mut pos = vec![Vec3::ZERO; n];
     let mut parent = vec![None; n];
-    pos[0] = s.hip;
+    pos[0] = Vec3::Y * 0.93;
+    let chin = Vec3::new(0., 1.535, 0.020);
     let mut put = |index: usize, p: Vec3, par: usize| {
         pos[index] = p;
         parent[index] = Some(par);
@@ -297,25 +328,14 @@ pub(super) fn bind(s: &Shape) -> BipSkeleton {
     put(2, Vec3::Y * 1.197, 1);
     put(3, Vec3::Y * 1.338, 2);
     put(4, Vec3::Y * 1.464, 3);
-    put(5, s.chin, 4);
-    let fitted = s.body.is_some();
-    put(
-        6,
-        if fitted {
-            Vec3::new(0., 1.615, 0.013)
-        } else {
-            s.chin + Vec3::new(0., 0.067, -0.003)
-        },
-        5,
-    );
+    put(5, chin, 4);
+    put(6, Vec3::new(0., 1.615, 0.013), 5);
     for (side, k) in [1., -1.].into_iter().enumerate() {
-        put(
-            7 + side,
-            s.chin + Vec3::new(k * 0.034, 0.123, if fitted { 0.078 } else { 0.093 }),
-            5,
-        );
-        let [upper, lower, hand] = s.arm_joints[side];
-        let [shoulder, elbow, wrist] = s.arms[side];
+        put(7 + side, chin + Vec3::new(k * 0.034, 0.123, 0.078), 5);
+        let [upper, lower, hand] = [10, 11, 12].map(|j| j + 19 * side);
+        let shoulder = Vec3::new(k * 0.185, 1.435, 0.);
+        let elbow = Vec3::new(k * 0.412, 1.25, -0.014);
+        let wrist = Vec3::new(k * 0.603, 1.061, 0.028);
         put(upper - 1, Vec3::new(k * 0.049, 1.406, 0.), 3);
         put(upper, shoulder, upper - 1);
         put(lower, elbow, upper);
@@ -362,11 +382,7 @@ pub(super) fn bind(s: &Shape) -> BipSkeleton {
         put(leg, Vec3::new(k * 0.092, 0.91, 0.), 0);
         put(leg + 1, Vec3::new(k * 0.109, 0.51, 0.02), leg);
         put(leg + 2, Vec3::new(k * 0.116, 0.095, 0.), leg + 1);
-        put(
-            leg + 3,
-            Vec3::new(k * 0.116, 0.043, if fitted { 0.183 } else { 0.154 }),
-            leg + 2,
-        );
+        put(leg + 3, Vec3::new(k * 0.116, 0.043, 0.183), leg + 2);
     }
     BipSkeleton {
         pos,
@@ -379,78 +395,62 @@ pub(super) fn bind(s: &Shape) -> BipSkeleton {
     }
 }
 
-fn standing_and_seated(s: &Shape, sk: &BipSkeleton) -> (Pose, Pose) {
-    let idle = pose(s, sk, crate::CLIP_IDLE, 0.);
+fn standing_and_seated(sk: &BipSkeleton) -> (Pose, Pose) {
+    let idle = pose(sk, crate::CLIP_IDLE, 0.);
     let stand: Pose = sk
         .pos
         .iter()
         .zip(idle)
         .map(|(&p, m)| (m.transform_point3(p), Quat::from_mat4(&m).normalize()))
         .unzip();
-    let mut seated = stand.clone();
-    if s.body.is_some() {
-        // Sit on both ischia. Solve from level, planted shoes instead of
-        // rotating an already flexed standing leg through a fixed angle.
-        let mut frame = [Mat4::IDENTITY; 55];
-        frame[0] = Mat4::from_translation(Vec3::Y * -0.407) * pivot(s.hip, turn(-0.09, 0., 0.));
-        for (j, angle) in [(1, 0.045), (2, 0.117), (3, 0.156), (4, 0.105), (5, 0.04)] {
-            frame[j] = joint(frame[j - 1], sk.pos[j], turn(angle, 0., 0.));
-        }
-        let head = frame[5];
-        frame[6..9].fill(head);
-        for (side, k) in [1., -1.].into_iter().enumerate() {
-            let j = 47 + side * 4;
-            let sole = Mat4::from_translation(Vec3::new(0.043 * k, 0., 0.375 - 0.026 * k))
-                * pivot(sk.pos[j + 2], turn(0., 0.105 * k, 0.));
-            let hip = frame[0].transform_point3(sk.pos[j]);
-            frame[j..j + 4].copy_from_slice(&leg(hip, &sk.pos[j..], [sole; 2], k));
-            let arm = s.arm_joints[side][0];
-            frame[arm - 1] = joint(frame[3], sk.pos[arm - 1], turn(0., -0.13 * k, 0.));
-            frame[arm] = joint(frame[arm - 1], sk.pos[arm], turn(-0.12, 0., -0.61 * k));
-            frame[arm + 1] = joint(
-                frame[arm],
-                sk.pos[arm + 1],
-                turn(-0.953, -0.27 * k, -0.80 * k),
-            );
-            let wrist = arm + 2;
-            // Turn the palm down about the hand's long axis to rest
-            // across the distal thigh without swinging the wrist sideways.
-            let wrist_rot = turn(-1.28, -0.34 * k, -0.69 * k);
-            let axis = (sk.pos[wrist + 7] - sk.pos[wrist]).normalize();
-            frame[wrist] = joint(
-                frame[arm + 1],
-                sk.pos[wrist],
-                wrist_rot * Quat::from_axis_angle(axis, 1.05 * k),
-            );
-            for finger in wrist + 1..=wrist + 15 {
-                frame[finger] = frame[wrist] * idle[wrist].inverse() * idle[finger];
-            }
-        }
-        let seat = sk
-            .pos
-            .iter()
-            .zip(frame)
-            .map(|(&p, m)| (m.transform_point3(p), Quat::from_mat4(&m).normalize()))
-            .unzip();
-        return (stand, seat);
+    // Sit on both ischia. Solve from level, planted shoes instead of
+    // rotating an already flexed standing leg through a fixed angle.
+    let mut frame = [Mat4::IDENTITY; 55];
+    frame[0] = Mat4::from_translation(Vec3::Y * -0.407) * pivot(sk.pos[0], turn(-0.09, 0., 0.));
+    for (j, angle) in [(1, 0.045), (2, 0.117), (3, 0.156), (4, 0.105), (5, 0.04)] {
+        frame[j] = joint(frame[j - 1], sk.pos[j], turn(angle, 0., 0.));
     }
-    for thigh in [47, 51] {
-        let knee = thigh + 1;
-        // Raise the thigh to horizontal. Counter-rotate the shin at the
-        // displaced knee to leave both shoes level.
-        let bend = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2 + 0.05);
-        let hip = seated.0[thigh];
-        crate::pose_edit::rotate(sk, &mut seated.0, &mut seated.1, thigh, hip, bend);
-        let at = seated.0[knee];
-        crate::pose_edit::rotate(sk, &mut seated.0, &mut seated.1, knee, at, bend.inverse());
+    let head = frame[5];
+    frame[6..9].fill(head);
+    for (side, k) in [1., -1.].into_iter().enumerate() {
+        let j = 47 + side * 4;
+        let sole = Mat4::from_translation(Vec3::new(0.043 * k, 0., 0.375 - 0.026 * k))
+            * pivot(sk.pos[j + 2], turn(0., 0.105 * k, 0.));
+        let hip = frame[0].transform_point3(sk.pos[j]);
+        frame[j..j + 4].copy_from_slice(&leg(hip, &sk.pos[j..], [sole; 2], k));
+        let arm = 10 + side * 19;
+        frame[arm - 1] = joint(frame[3], sk.pos[arm - 1], turn(0., -0.13 * k, 0.));
+        frame[arm] = joint(frame[arm - 1], sk.pos[arm], turn(-0.12, 0., -0.61 * k));
+        frame[arm + 1] = joint(
+            frame[arm],
+            sk.pos[arm + 1],
+            turn(-0.953, -0.27 * k, -0.80 * k),
+        );
+        let wrist = arm + 2;
+        // Turn the palm down about the hand's long axis to rest
+        // across the distal thigh without swinging the wrist sideways.
+        let wrist_rot = turn(-1.28, -0.34 * k, -0.69 * k);
+        let axis = (sk.pos[wrist + 7] - sk.pos[wrist]).normalize();
+        frame[wrist] = joint(
+            frame[arm + 1],
+            sk.pos[wrist],
+            wrist_rot * Quat::from_axis_angle(axis, 1.05 * k),
+        );
+        for finger in wrist + 1..=wrist + 15 {
+            frame[finger] = frame[wrist] * idle[wrist].inverse() * idle[finger];
+        }
     }
-    (stand, seated)
+    let seat = sk
+        .pos
+        .iter()
+        .zip(frame)
+        .map(|(&p, m)| (m.transform_point3(p), Quat::from_mat4(&m).normalize()))
+        .unzip();
+    (stand, seat)
 }
 
-pub(crate) fn bake(lib: &mut Library, vehicle_poses: bool, fitted: bool) {
-    let shape = Shape::new(0, 0);
-    let shape = if fitted { shape.fitted() } else { shape };
-    let sk = bind(&shape);
+pub(crate) fn bake(lib: &mut Library, vehicle_poses: bool) {
+    let sk = bind();
     let meta = &mut lib.meta;
     let cycles = [32, 32, 24, 16];
     meta.clip_seconds = [1.12, 3.8, 2.5, 2.9];
@@ -468,12 +468,7 @@ pub(crate) fn bake(lib: &mut Library, vehicle_poses: bool, fitted: bool) {
         let count = frames + u32::from(slot != 0);
         meta.clip_frames[slot] = count;
         for i in 0..count {
-            for mat in pose(
-                &shape,
-                &sk,
-                slot as u32,
-                (i % frames) as f32 / frames as f32,
-            ) {
+            for mat in pose(&sk, slot as u32, (i % frames) as f32 / frames as f32) {
                 lib.bones.extend((0..3).map(|r| mat.row(r).to_array()));
             }
         }
@@ -491,14 +486,14 @@ pub(crate) fn bake(lib: &mut Library, vehicle_poses: bool, fitted: bool) {
         for &family in families {
             meta.motion.loops[slot].push(LoopMeta {
                 family,
-                role: format!("original-{family:?}"),
+                role: format!("reference-{family:?}"),
                 frames,
                 seconds: meta.clip_seconds[slot],
                 ..Default::default()
             });
         }
     }
-    let (standing, mut seated) = standing_and_seated(&shape, &sk);
+    let (standing, mut seated) = standing_and_seated(&sk);
     let mut store = |p: &Pose| {
         for (j, &origin) in sk.pos.iter().enumerate() {
             let rot = p.1[j];
@@ -519,7 +514,7 @@ pub(crate) fn bake(lib: &mut Library, vehicle_poses: bool, fitted: bool) {
     for family in [Family::Sit, Family::SitChair, Family::SitBench] {
         meta.motion.loops[phone].push(LoopMeta {
             family,
-            role: format!("original-{family:?}"),
+            role: format!("reference-{family:?}"),
             first,
             frames: 1,
             seconds: 1.0,
@@ -538,36 +533,6 @@ pub(crate) fn bake(lib: &mut Library, vehicle_poses: bool, fitted: bool) {
     meta.people_bone_bytes = ((lib.bones.len() - start) * 16) as u64;
 }
 
-/// Write the exact skinning rows used in play, including the seated pose.
-/// The authoring scene can check pivots and replay these clips without a GPU.
-pub fn export_motion(path: &std::path::Path, style: BodyStyle) -> anyhow::Result<()> {
-    let mut lib = Library::default();
-    bake(&mut lib, false, style != BodyStyle::Original);
-    let meta = &lib.meta;
-    let sample = |slot: usize, index: u32| {
-        let start = (meta.clip_base[slot] + index) as usize * JOINTS.len() * 3;
-        &lib.bones[start..start + JOINTS.len() * 3]
-    };
-    let clip = |slot: usize| {
-        (0..meta.clip_frames[slot])
-            .map(|i| sample(slot, i))
-            .collect::<Vec<_>>()
-    };
-    let phone = crate::CLIP_PHONE as usize;
-    serde_json::to_writer(
-        std::io::BufWriter::new(std::fs::File::create(path)?),
-        &serde_json::json!({
-            "pivots": meta.motion.group_bind[0],
-            "walk": clip(crate::CLIP_WALK as usize),
-            "idle": clip(crate::CLIP_IDLE as usize),
-            "sit": sample(phone, meta.clip_frames[phone]-1),
-            "stride": stride(),
-            "seconds": meta.clip_seconds,
-        }),
-    )?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,12 +543,11 @@ mod tests {
     };
 
     #[test]
-    fn generated_stride_plants_the_stance_foot_and_preserves_leg_lengths() {
-        let shape = Shape::new(0, 0);
-        let sk = bind(&shape);
+    fn reference_stride_plants_the_stance_foot_and_preserves_leg_lengths() {
+        let sk = bind();
         for tick in 0..128 {
             let phase = tick as f32 / 128.;
-            let frame = pose(&shape, &sk, crate::CLIP_WALK, phase);
+            let frame = pose(&sk, crate::CLIP_WALK, phase);
             for (hip, offset) in [(47, 0.), (51, 0.5)] {
                 let local_phase = (phase + offset).fract();
                 for j in [hip, hip + 1] {
@@ -610,10 +574,52 @@ mod tests {
     }
 
     #[test]
-    fn generated_bind_supports_contacts_and_keeps_phone_separate_from_vehicles() {
-        for (occupied, fitted) in [(false, false), (true, false), (false, true), (true, true)] {
+    fn reference_browse_keeps_the_screen_facing_the_eyes_through_the_loop() {
+        let mut lib = Library::default();
+        bake(&mut lib, true);
+        lib.meta.people_models.push(0);
+        lib.meta.motion.person_group.push(0);
+        lib.meta.phone_model = Some(1);
+        lib.meshes.push(GpuMesh {
+            pad: [0, JOINTS.len() as u32, 0],
+            ..Default::default()
+        });
+        lib.models.push(GpuModel {
+            class: CLASS_PERSON,
+            ..Default::default()
+        });
+        let mut a = GpuAgent {
+            rot: Quat::from_rotation_y(0.74).to_array(),
+            scale: 1.,
+            ..Default::default()
+        };
+        for i in 0..64 {
+            (a.clip, a.clip_phase) = lib
+                .meta
+                .motion
+                .sample_loop(Family::PhoneBrowse, "person", 2.9 * i as f64 / 64., 0.)
+                .unwrap();
+            let ph =
+                crate::feed::person_held_phone_instance(&lib, &a, Family::PhoneBrowse).unwrap();
+            let joint = |j| rig::joint_at(&lib, &a, j).unwrap();
+            let eye = (joint(7) + joint(8)) * 0.5;
+            let direction = (eye - Vec3::from(ph.pos)).normalize();
+            let screen = Quat::from_array(ph.rot) * Vec3::Z;
+            assert!(
+                screen.dot(direction) > 0.9,
+                "phase {i}: screen {screen}, eyes {direction}"
+            );
+            let (wrist, fingers, _, _) = rig::right_hand(&lib, &a).unwrap();
+            assert!(fingers.dot((wrist - joint(30)).normalize()) > 0.95);
+            assert!(wrist.distance(Vec3::from(ph.pos)) < 0.10);
+        }
+    }
+
+    #[test]
+    fn reference_bind_supports_contacts_and_keeps_phone_separate_from_vehicles() {
+        for occupied in [false, true] {
             let mut lib = Library::default();
-            bake(&mut lib, occupied, fitted);
+            bake(&mut lib, occupied);
             lib.meta.people_models.push(0);
             lib.meta.motion.person_group.push(0);
             lib.meshes.push(GpuMesh {

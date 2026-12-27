@@ -10,6 +10,15 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
+    // The main thread builds the city renderer before any worker can take
+    // over. Its Windows stack is set by the executable, independently of
+    // RUST_MIN_STACK. Reserve room for the renderer and Vulkan pipelines,
+    // leaving the initial commit and the worker threads unchanged.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        println!("cargo:rustc-link-arg-bin=eo-app=/STACK:33554432");
+    }
     println!("cargo:rustc-check-cfg=cfg(eo_resident_host)");
     println!("cargo:rerun-if-env-changed=EO_RESIDENT_HOST");
     if std::env::var_os("CARGO_FEATURE_ENGINE").is_some()

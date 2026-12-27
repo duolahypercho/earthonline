@@ -14,6 +14,8 @@
 //! starts). The root joint's own channels are left out, so every clip plays in
 //! place; how far a loop carries the root is kept as its stride for the feed.
 
+mod skin;
+
 use crate::motion::{read_glb_clip, topo_nodes};
 use crate::packed_glb::Glb;
 use crate::people::{Atlas, Clip, CookedTier, RestNode};
@@ -211,10 +213,10 @@ pub(crate) fn cook_in(dir: &Path, spec: &Spec) -> Result<Cooked> {
     let name = spec.name;
     let path0 = dir.join(spec.files[0]);
     let g = Glb::parse(&crate::props::read_verified_glb(&path0)?).with_context(|| format!("{name}: {}", path0.display()))?;
-    let nodes = crate::rocketbox::rest_nodes(&g);
+    let nodes = crate::skeleton::rest_nodes(&g);
     let order = topo_nodes(&nodes);
     ensure!(order.len() == nodes.len(), "{name}: cyclic skeleton");
-    let skin = crate::test_characters::skin(&g, nodes.len()).with_context(|| format!("{name}: skin"))?;
+    let skin = skin::skin(&g, nodes.len()).with_context(|| format!("{name}: skin"))?;
     let joint_names: Vec<String> = skin.iter().map(|&(n, _)| nodes[n].name.clone()).collect();
     let in_skin: HashSet<usize> = skin.iter().map(|&(n, _)| n).collect();
     let root = skin
@@ -286,18 +288,18 @@ pub(crate) fn cook_in(dir: &Path, spec: &Spec) -> Result<Cooked> {
         let gi = if i == 0 { None } else { Some(Glb::parse(&crate::props::read_verified_glb(&path)?).with_context(|| format!("{name}: {}", path.display()))?) };
         let gl = gi.as_ref().unwrap_or(&g);
         if i > 0 {
-            let ni = crate::rocketbox::rest_nodes(gl);
-            let si = crate::test_characters::skin(gl, ni.len()).with_context(|| format!("{name}: {file} skin"))?;
+            let ni = crate::skeleton::rest_nodes(gl);
+            let si = skin::skin(gl, ni.len()).with_context(|| format!("{name}: {file} skin"))?;
             let names: Vec<String> = si.iter().map(|&(n, _)| ni[n].name.clone()).collect();
             ensure!(names == joint_names, "{name}: {file} has other joints than LOD0");
         }
-        let (tier, material) = crate::test_characters::mesh(gl, skin.len()).with_context(|| format!("{name}: {file} mesh"))?;
+        let (tier, material) = skin::mesh(gl, skin.len()).with_context(|| format!("{name}: {file} mesh"))?;
         if i == 0 {
             material0 = material;
         }
         tiers[i] = tier;
     }
-    let (atlas, normal_strength) = crate::test_characters::atlas(&g, material0).with_context(|| format!("{name}: atlas"))?;
+    let (atlas, normal_strength) = skin::atlas(&g, material0).with_context(|| format!("{name}: atlas"))?;
     let (bmin, bmax) = (Vec3::from(tiers[0].min), Vec3::from(tiers[0].max));
     // The sphere: the bind mesh about every joint's reach over the clips.
     let lo = lo.min(bmin);
@@ -484,16 +486,16 @@ mod tests {
     use super::testing::*;
     use super::*;
 
-    /// The generated cast's library holds plain 256 px atlases (humans/skin.rs):
-    /// an animal, cooked compressed and larger, is drawn in it all the same.
+    /// The portrait array holds plain 256 px layers. A larger animal
+    /// atlas joins it at the matching level from its compressed chain.
     #[test]
     fn a_creature_joins_a_library_of_plain_atlases_at_their_size() -> Result<()> {
         let dir = tiny_dir("plain");
         let cooked = cook_in(&dir, &TINY)?;
         assert!(cooked.atlas.res > 256 && cooked.atlas.bc_levels > 0, "the animal's own atlas is compressed and larger");
         let level = (cooked.atlas.res / 256).trailing_zeros();
-        let at: usize = (0..level).map(|m| crate::rocketbox::bc_level_bytes(0, cooked.atlas.res >> m)).sum();
-        let want = crate::rocketbox::bc_level_rgba(0, &cooked.atlas.bc[0][at..at + crate::rocketbox::bc_level_bytes(0, 256)], 256);
+        let at: usize = (0..level).map(|m| crate::skeleton::bc_level_bytes(0, cooked.atlas.res >> m)).sum();
+        let want = crate::skeleton::bc_level_rgba(0, &cooked.atlas.bc[0][at..at + crate::skeleton::bc_level_bytes(0, 256)], 256);
 
         let mut lib = crate::library::Library::default();
         lib.meta.atlas_res = 256;
@@ -511,8 +513,50 @@ mod tests {
         Ok(())
     }
 
-    /// The same way in for the test player's body (`install_test_player`): the
-    /// library keeps its size, and a body that cannot take it changes nothing.
+    /// A fitted library has a recorded texture layout but no private
+    /// pixels in its shared cache. The first runtime animal must respect it.
+    #[test]
+    fn creature_before_portrait_preserves_the_empty_reserved_array() -> Result<()> {
+        let dir = tiny_dir("reserved");
+        let compressed = cook_in(&dir, &TINY)?.atlas;
+        let plain = || Atlas {
+            res: 256,
+            maps: std::array::from_fn(|_| vec![255; 256 * 256 * 4]),
+            ..Atlas::default()
+        };
+        let mut control = crate::library::Library::default();
+        control.join_atlas(plain())?;
+        control.join_atlas(compressed.clone())?;
+
+        let mut lib = crate::library::Library::default();
+        lib.meta.atlas_res = 256;
+        let mut damaged = compressed.clone();
+        damaged.bc[1].clear();
+        assert!(lib.join_atlas(damaged).is_err());
+        let mut incomplete = compressed.clone();
+        incomplete.bc_levels = 1;
+        assert!(lib.join_atlas(incomplete).is_err());
+        let mut wrong = plain();
+        wrong.res = 512;
+        assert!(lib.join_atlas(wrong).is_err());
+        assert!(lib.atlases.is_empty());
+        assert_eq!(lib.meta.atlas_res, 256);
+        lib.install_creature_from(&dir, &TINY)?;
+        assert_eq!(lib.atlases[0].maps, control.atlases[1].maps);
+        assert_eq!(lib.atlases[0].bc_levels, 0);
+        assert_eq!(lib.join_atlas(plain())?, 1);
+        assert_eq!(lib.meta.atlas_res, 256);
+
+        // Without a portrait reservation, preserve original BC storage.
+        let mut animals = crate::library::Library::default();
+        assert_eq!(animals.join_atlas(compressed.clone())?, 0);
+        assert_eq!(animals.meta.atlas_res, compressed.res);
+        assert_eq!(animals.atlases[0].bc, compressed.bc);
+        std::fs::remove_dir_all(dir).ok();
+        Ok(())
+    }
+
+    /// A body that cannot fit the shared array must leave it unchanged.
     #[test]
     fn a_later_atlas_takes_the_librarys_size_or_is_refused() -> Result<()> {
         let dir = tiny_dir("join");

@@ -144,10 +144,44 @@ fn draws_the_same_bytes(dents: bool) {
     let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
     let paths = eo_data::DataPaths::discover().expect("repo data");
     let cook = CookOptions { gltf_materials: true, car_materials: true, car_panels: true, fleet_v4: true, studio_cars: true, vehicle_materials: Some(Default::default()), car_damage: dents, ..Default::default() };
-    let mut lib = Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &PeopleSource::from_env(), cook).expect("agent library");
+    let mut lib = Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &PeopleSource::Off, cook).expect("agent library");
     if dents && lib.dents.is_none() {
         eprintln!("agent solid: the vehicle cages are not fetched; the dents are not drawn");
         return;
+    }
+    // Exercise alpha cut-outs in every LOD even without a local actor pack.
+    crate::agents::add_skinned_fixture(&mut lib);
+    let model = lib.models[*lib.meta.people_models.last().unwrap() as usize];
+    let atlas = lib.atlases.last_mut().unwrap();
+    let width = atlas.res as usize;
+    for (i, pixel) in atlas.maps[0].chunks_exact_mut(4).enumerate() {
+        pixel[3] = if i % width < width / 2 { 0 } else { 255 };
+    }
+    let mesh = lib.meshes[model.meshes[0] as usize];
+    let material = lib.vertices[mesh.base_vertex as usize].tag;
+    let base_vertex = lib.vertices.len() as i32;
+    let first_index = lib.indices.len() as u32;
+    const SIDE: u32 = 24;
+    for y in 0..=SIDE {
+        for x in 0..=SIDE {
+            let u = x as f32 / SIDE as f32;
+            let v = y as f32 / SIDE as f32;
+            lib.vertices.push(eo_agents::AgentVertex {
+                pos: [0.8 * (u - 0.5), 1.8 * v, 0.],
+                normal: [0, 0, 127, 0],
+                uv: [(u * 65535.) as u16, (v * 65535.) as u16],
+                weights: [255, 0, 0, 0], tag: material, ..Default::default()
+            });
+            if x < SIDE && y < SIDE {
+                let i = y * (SIDE + 1) + x;
+                lib.indices.extend([i, i + 1, i + SIDE + 1, i + 1, i + SIDE + 2, i + SIDE + 1]);
+            }
+        }
+    }
+    for id in model.meshes {
+        lib.meshes[id as usize] = eo_agents::GpuMesh {
+            first_index, base_vertex, index_count: 6 * SIDE * SIDE, ..mesh
+        };
     }
     // perforated trim (family 9, no piece of this library has it) on every fourth finish of the cars
     for (n, m) in lib.materials.iter_mut().filter(|m| m.params[3] < 0.0 && m.layer != -2 && m.flags & M_ATLAS == 0).enumerate() {

@@ -908,7 +908,7 @@ pub(crate) fn retarget_hold_bvh_clip(
             dq[ci] = q_eo.to_array();
         }
         // Softly damp clavicles toward Spine2 (thorax): preserves natural athletic shoulder
-        // counter-swing while preventing mesh pinching on narrow Rocketbox collars.
+        // counter-swing while preventing mesh pinching at narrow collars.
         let q_spine2 = Quat::from_array(dq[3]);
         for ci in [6usize, 10usize] {
             let mut q_clav = Quat::from_array(dq[ci]);

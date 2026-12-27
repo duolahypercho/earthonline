@@ -630,14 +630,14 @@ pub(crate) fn apply_feature_overrides_with(
 fn apply_play_tier(sw: &crate::quality::Switches, a: &mut Args) {
     // A saved graphics tier selects neither the startup map nor its actors.
     let npc = a.npc;
-    let player_dna = a.player_dna.take();
-    let crowd = a.metahuman_actor.take();
+    let actor = a.metahuman_actor.take();
+    let crowd = a.metahuman_crowd.take();
     let fit = a.metahuman_fit.take();
     let interiors = (a.look.interior_volumes, a.look.station_patina, a.look.station_gi);
     sw.apply(a);
     a.npc = npc;
-    a.player_dna = player_dna;
-    a.metahuman_actor = crowd;
+    a.metahuman_actor = actor;
+    a.metahuman_crowd = crowd;
     a.metahuman_fit = fit;
     (a.look.interior_volumes, a.look.station_patina, a.look.station_gi) = interiors;
 }
@@ -1030,7 +1030,6 @@ impl Flags {
                 "--traffic-emergencies" | "--no-traffic-emergencies" => crate::agents::set_traffic_emergencies(s == "--traffic-emergencies"),
                 "--structure-weather" | "--no-structure-weather" => args.look.structure_weather = s == "--structure-weather",
                 "--car-signals" | "--no-car-signals" => args.look.car_signals = s == "--car-signals",
-                "--shop-patrons" | "--no-shop-patrons" => args.look.shop_patrons = s == "--shop-patrons",
                 "--grade-retune" | "--no-grade-retune" => args.look.grade_retune = s == "--grade-retune",
                 "--injury-fx" | "--no-injury-fx" => {
                     let on = s == "--injury-fx";
@@ -1475,15 +1474,13 @@ fn default_args() -> Args {
         vehicle_occupants: false,
         bicycle: false,
         vehicle_entry: false,
-        rocketbox: true, // people
-        rocketbox_motions: true,
+        people_motions: true,
         sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
         fleet_v5: false,
         sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
-        test_character: None,
         props: true, // props
         props2: Default::default(),
         boat_interiors: false,
@@ -1506,7 +1503,7 @@ fn default_args() -> Args {
         animal_sounds: true,
         metahuman_actor: None,
         metahuman_fit: None,
-        player_dna: None,
+        metahuman_crowd: None,
         supermarket: false,
         gas_station: false, // `--gas-station`
         aged_signs: true, // `--aged-signs` / `--no-aged-signs`
@@ -1518,6 +1515,7 @@ fn default_args() -> Args {
 
 pub fn run(flags: Result<Flags>, process_start: Instant) -> Result<()> {
     let flags = flags?;
+    eo_agents::motion::set_enabled(flags.args.people_motions);
     flags.args.lighting_launch.apply_auxiliary(&flags.raw, &flags.args.look);
     crate::props::ground_plants::apply(&flags.args); // the ground plants' parts, before anything is built
     eo_render::optics_pbr::set_from_args(&flags.raw);
@@ -3225,6 +3223,22 @@ mod tests {
     }
 
     #[test]
+    fn metahuman_crowd_survives_saved_play_settings() {
+        let mut saved = Settings::default();
+        saved.apply_feature_preset("maxCinematic");
+        let raw = line(&["--play", "--resident-seed", "17", "--metahuman-crowd", "local",
+                        "--metahuman-actor", "cast", "--metahuman-fit", "fit"]);
+        let mut play = crate::play::parse_play_for_test(&raw).unwrap();
+        let original = play.clone();
+        apply_play_settings(&saved, &raw, &mut play);
+        assert_eq!(play.quality, Quality::Hyper);
+        assert_eq!(play.metahuman_crowd, Some(crate::quality::ActorSource::Directory("local".into())));
+        assert_eq!(play.metahuman_actor, original.metahuman_actor);
+        assert_eq!(play.metahuman_fit, original.metahuman_fit);
+        assert_eq!(play.npc, original.npc);
+    }
+
+    #[test]
     fn metahuman_actor_survives_saved_play_settings() {
         let mut saved = Settings::default();
         saved.apply_feature_preset("maxCinematic");
@@ -3240,7 +3254,7 @@ mod tests {
             assert_eq!(play.quality, Quality::Hyper);
             assert_eq!(play.npc, initial);
             assert_eq!(play.metahuman_actor, enabled.then(|| crate::quality::ActorSource::Directory("cast".into())));
-            assert_eq!(play.npc.human_generator, None);
+            assert_eq!(play.npc.resident_seed, 42);
         }
     }
 
@@ -3276,14 +3290,6 @@ mod tests {
         // these forms leave the process-wide switches at their default for the other tests
         let base = args(&["--ui"], None);
         assert!(same(&args(&["--ui", "--no-stucco-variety", "--no-wall-palette-v2", "--stucco-storey-heights", "--real-doors", "--front-walk-floor", "--row-front-floor", "--front-yards"], None), &base));
-    }
-
-    /// (`--shop-patrons`) the `--ui` line takes it and its `--no-` form; off by default.
-    #[test]
-    fn the_ui_line_takes_the_shop_patrons() {
-        assert!(!args(&["--ui"], None).look.shop_patrons);
-        assert!(args(&["--ui", "--shop-patrons"], None).look.shop_patrons);
-        assert!(!args(&["--ui", "--shop-patrons", "--no-shop-patrons"], None).look.shop_patrons);
     }
 
     /// (`--grade-retune`) the `--ui` line takes it and its `--no-` form; off by default.

@@ -752,7 +752,6 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "people_skin_morph.wgsl",
     "hybrid_rooms_draw.wgsl",
     "hybrid_rooms_cull.wgsl",
-    "room_people.wgsl",
     "window_habits.wgsl",
     "window_identity.wgsl",
     "far_shadow_cull.wgsl",

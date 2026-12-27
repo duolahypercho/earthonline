@@ -58,12 +58,6 @@
   {
    "section": "crate_table_gaps",
    "kind": "no_notice",
-   "layer": "native/assets/test-characters-manifest.json",
-   "note": "a crate-held or compiled-in table with no NOTICE (found by DA1 round 3: compiled-in, sources, src data and manifests now counted)"
-  },
-  {
-   "section": "crate_table_gaps",
-   "kind": "no_notice",
    "layer": "native/eo-agents/data/agents-js.json",
    "note": "a crate-held table with no NOTICE"
   },

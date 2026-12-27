@@ -16,6 +16,7 @@ const WRISTS: [usize; 2] = [J_L_HAND, J_R_HAND];
 pub(super) struct Contacts {
     pub(super) palms: [Vec<u32>; 2],
     pub(super) lower: Vec<u32>,
+    torso: Vec<u32>,
     pub(super) carrier_leg: Vec<u32>,
     pub(super) slopes: [f32; 2],
 }
@@ -23,7 +24,24 @@ pub(super) struct Contacts {
 impl Contacts {
     pub(super) fn measure(mesh: &[AgentVertex], waist_y: f32) -> Result<Self> {
         let mut result = Self::default();
+        // Retain the lateral extreme in each 1/60 m garment cell. This
+        // bounds the pose work independently of the imported tessellation.
+        const BINS: usize = 32;
+        let mut torso = vec![None; 2 * BINS * BINS];
         for (i, v) in mesh.iter().enumerate() {
+            if crate::vertex_role(v.tag) == M_ROLE_CLOTH
+                && v.joints.into_iter().zip(v.weights).any(|(j, w)| usize::from(j) <= crate::pose_pool::J_SPINE2 && w > 127)
+            {
+                let y = ((v.pos[1] - waist_y + 0.16) * 60.).floor() as i32;
+                let z = ((v.pos[2] + 0.25) * 60.).floor() as i32;
+                if (0..BINS as i32).contains(&y) && (0..BINS as i32).contains(&z) {
+                    let side = usize::from(v.pos[0] < 0.);
+                    let cell = &mut torso[(side * BINS + y as usize) * BINS + z as usize];
+                    if cell.is_none_or(|id: u32| mesh[id as usize].pos[0].abs() < v.pos[0].abs()) {
+                        *cell = Some(i as u32);
+                    }
+                }
+            }
             match crate::vertex_role(v.tag) {
                 M_ROLE_BODY_SKIN => {
                     if v.joints.into_iter().zip(v.weights).any(|(joint, weight)| {
@@ -47,6 +65,7 @@ impl Contacts {
                 _ => {}
             }
         }
+        result.torso = torso.into_iter().flatten().collect();
         ensure!(
             !result.lower.is_empty() && result.palms.iter().all(|a| !a.is_empty()),
             "missing hand/garment measurements"
@@ -78,6 +97,70 @@ impl ActorRest {
         }
     }
 
+    /// The fingers can pass clear of the hem while the inside of a bent
+    /// forearm cuts through the shirt. Sweep the free forearm from elbow to
+    /// wrist against tapered torso sections before solving the palms.
+    pub(in crate::pose_pool) fn clear_forearms(&self, pose: &mut BipPose, mesh: &[AgentVertex]) {
+        use crate::pose_pool::{J_L_UARM, J_PELVIS, J_R_UARM, J_SPINE2};
+        let span = Vec3::from(self.bind[J_L_UARM]).distance(Vec3::from(self.bind[J_R_UARM]));
+        let pelvis = pose.pos[J_PELVIS];
+        let chest = pose.pos[J_SPINE2];
+        let height = (chest.y - pelvis.y).max(0.10);
+        // Precompute both arms so each measured extreme is skinned only
+        // once. Keep the fourteen sample spheres on the stack even when
+        // the shirt has hundreds of measured points.
+        const STEPS: usize = 6;
+        let mut probes = [[(Vec3::ZERO, 0., 0.); STEPS + 1]; 2];
+        let mut angles = [0.0_f32; 2];
+        for (index, w) in WRISTS.into_iter().enumerate() {
+            let shoulder = pose.pos[w - 2];
+            for i in 0..=STEPS {
+                let t = i as f32 / STEPS as f32;
+                let p = pose.pos[w - 1].lerp(pose.pos[w], t);
+                let h = (p.y - pelvis.y) / height;
+                let drop = shoulder.y - p.y;
+                if drop <= 0.05 || !(-0.24..=1.13).contains(&h) {
+                    continue;
+                }
+                let fade = crate::pose_pool::smoothstep(-0.24, -0.12, h)
+                    * (1. - crate::pose_pool::smoothstep(0.94, 1.13, h));
+                let arm = span * (0.16 - 0.066 * t * t) + GAP;
+                if !self.hands.torso.is_empty() {
+                    // Allow four millimetres for the space between cloth samples.
+                    probes[index][i] = (p, (arm + 0.004).powi(2), fade / drop);
+                    continue;
+                }
+                // For an unmeasured shirt use the original tapered section.
+                let side = if index == 0 { 1. } else { -1. };
+                let h = h.clamp(0., 1.);
+                let d = p - pelvis.lerp(chest, h);
+                let front = d.z / (span * 0.47 + arm);
+                let width = (span * (0.655 - 0.165 * h) + arm) * (1. - front * front).max(0.).sqrt();
+                let gap = width - side * d.x;
+                angles[index] = angles[index].max(fade * gap / drop);
+            }
+        }
+        if !self.hands.torso.is_empty() {
+            for v in self.hands.torso.iter().map(self.skin_points(pose, mesh)) {
+                let index = usize::from(v.x < pelvis.x);
+                let side = if index == 0 { 1. } else { -1. };
+                for &(p, r2, factor) in &probes[index] {
+                    let reach = r2 - (p.y - v.y).powi(2) - (p.z - v.z).powi(2);
+                    if reach > 0. {
+                        let gap = side * (v.x - p.x) + reach.sqrt();
+                        angles[index] = angles[index].max(factor * gap);
+                    }
+                }
+            }
+        }
+        for (w, angle) in WRISTS.into_iter().zip(angles) {
+            if angle > 1e-6 {
+                let side = if w == J_L_HAND { 1. } else { -1. };
+                turn_arm(pose, w, Quat::from_rotation_z(side * angle.min(0.245)));
+            }
+        }
+    }
+
     pub(in crate::pose_pool) fn clear_hands(
         &self,
         pose: &mut BipPose,
@@ -96,6 +179,47 @@ impl ActorRest {
             ShoppingCart | Phone => return,
             _ => [true, false],
         };
+        let shifts = self.palm_clearance(pose, mesh, free);
+        for (side, wrist) in WRISTS.into_iter().enumerate() {
+            if free[side] {
+                let sign = if side == 0 { 1. } else { -1. };
+                swing_clear(pose, wrist, sign * shifts[side]);
+            }
+        }
+    }
+
+    // A packed walking slot contains independent captured cycles with a
+    // duplicate final sample. Fit one smooth clearance curve per cycle.
+    // A sharp change of the nearest hip plane should not snap the wrist.
+    pub(super) fn walk_cycle(&self, frames: &mut [BipPose], mesh: &[AgentVertex], stride: f32) {
+        let n = frames.len() - 1;
+        // Stride fitting extends the legs in the travel direction. Carry
+        // part of that change through the free shoulders around the centre
+        // of the captured swing, preserving the elbow and finger rotations.
+        let gain = stride.clamp(1., 1.3).sqrt() - 1.;
+        if gain > 0. {
+            for wrist in WRISTS {
+                let ray = |p: &BipPose| p.pos[wrist] - p.pos[wrist - 2];
+                let mean = frames[..n].iter().map(|p| ray(p).z).sum::<f32>() / n as f32;
+                for pose in &mut frames[..n] {
+                    let d = ray(pose);
+                    let free = crate::pose_pool::smoothstep(0.1, 0.3, -d.y);
+                    let angle = free * gain * (d.z - mean) / d.y.min(-0.1);
+                    pose.rotate_subtree(wrist - 2, Quat::from_rotation_x(angle.clamp(-0.08, 0.08)));
+                }
+            }
+        }
+        let needed: Vec<_> = frames[..n].iter()
+            .map(|pose| self.palm_clearance(pose, mesh, [true; 2]))
+            .collect();
+        for (pose, [left, right]) in frames[..n].iter_mut().zip(super::loop_clearance(&needed)) {
+            swing_clear(pose, J_L_HAND, left);
+            swing_clear(pose, J_R_HAND, -right);
+        }
+        frames[n] = frames[0].clone();
+    }
+
+    fn palm_clearance(&self, pose: &BipPose, mesh: &[AgentVertex], free: [bool; 2]) -> [f32; 2] {
         let point = self.skin_points(pose, mesh);
         // Three horizontal supports and a vertical distance in four lanes.
         // The first plane is fitted to this actor's gait. The diagonal
@@ -112,17 +236,15 @@ impl ActorRest {
                 }
             }
         }
-        for (side, wrist) in WRISTS.into_iter().enumerate() {
+        std::array::from_fn(|side| {
             if !free[side] {
-                continue;
+                return 0.;
             }
             let hand = self.hands.palms[side].iter().map(&point)
                 .map(|p| project(side, p))
                 .fold(Vec4::splat(f32::INFINITY), Vec4::min);
-            let sign = if side == 0 { 1. } else { -1. };
-            let shift = displacement(cloth[side] - hand, self.hands.slopes[side]);
-            swing_clear(pose, wrist, sign * shift);
-        }
+            displacement(cloth[side] - hand, self.hands.slopes[side])
+        })
     }
 
     // Use the measured phalanges instead of adding a second curl to a
@@ -227,7 +349,11 @@ fn swing_clear(pose: &mut BipPose, wrist: usize, shift: f32) {
     let r = d.x.hypot(d.y);
     let angle = ((d.x + shift) / r).clamp(-1., 1.).asin() - d.x.atan2(-d.y);
     let turn = Quat::from_rotation_z(angle.clamp(-0.14, 0.14));
-    pose.rotate_subtree(shoulder, turn);
+    turn_arm(pose, wrist, turn);
+}
+
+fn turn_arm(pose: &mut BipPose, wrist: usize, turn: Quat) {
+    pose.rotate_subtree(wrist - 2, turn);
     pose.rotate_subtree(wrist, turn.inverse());
 }
 
@@ -237,7 +363,7 @@ mod tests {
 
     fn fixture() -> (ActorRest, BipPose) {
         let mut library = crate::library::Library::default();
-        crate::humans::bake(&mut library, false, true);
+        crate::humans::bake(&mut library, false);
         let bind: [[f32; 3]; N] = library.meta.motion.group_bind[0].as_slice().try_into().unwrap();
         (ActorRest::from_metres(bind, bind).unwrap(), BipPose::bind(&bind))
     }
@@ -262,6 +388,81 @@ mod tests {
         }
         rest.hands = Contacts::measure(&mesh, 0.9).unwrap();
         (rest, pose, mesh)
+    }
+
+    #[test]
+    fn portrait_forearms_follow_measured_folds_without_inflating_both_sides() {
+        use crate::pose_pool::{J_PELVIS, J_SPINE2};
+        let (mut rest, mut pose, mut mesh) = contacts(-0.22);
+        let waist = 1.;
+        // Put a close fold and an inner point in the very same left cell.
+        // The right sleeve is well clear. The order must not change contact.
+        let mut fold = mesh[2];
+        fold.pos = [0.191, 1.16, 0.];
+        mesh.push(fold);
+        fold.pos[0] = 0.05;
+        mesh.push(fold);
+        fold.pos[0] = -0.103;
+        mesh.push(fold);
+        rest.hands = Contacts::measure(&mesh, waist).unwrap();
+        assert_eq!(rest.hands.torso, [4, 6]);
+        rest.bind[J_PELVIS] = [0., waist, 0.];
+        pose.pos[J_PELVIS] = rest.bind[J_PELVIS].into();
+        pose.pos[J_SPINE2] = Vec3::Y * 1.36;
+        for (w, side) in [(J_L_HAND, 1.), (J_R_HAND, -1.)] {
+            rest.bind[w - 2] = [side * 0.158, 1.43, 0.];
+            pose.pos[w - 2] = rest.bind[w - 2].into();
+            pose.pos[w - 1] = Vec3::new(side * 0.215, 1.16, 0.);
+            pose.pos[w] = Vec3::new(side * 0.215, 0.94, 0.);
+        }
+        let before = pose.clone();
+        rest.clear_forearms(&mut pose, &mesh);
+        assert!(pose.pos[J_L_HAND - 1].x > 0.191 + 0.045 + GAP);
+        assert_eq!(pose.pos[J_R_HAND], before.pos[J_R_HAND]);
+        assert!(pose.dq[J_L_HAND].dot(before.dq[J_L_HAND]).abs() > 0.99999);
+        mesh.swap(4, 5);
+        rest.hands = Contacts::measure(&mesh, waist).unwrap();
+        assert_eq!(rest.hands.torso, [5, 6]);
+        let mut reordered = before;
+        rest.clear_forearms(&mut reordered, &mesh);
+        assert_eq!(pose.pos, reordered.pos);
+    }
+
+    #[test]
+    fn portrait_forearm_clears_the_shirt_without_twisting_the_hand() {
+        use crate::pose_pool::{J_PELVIS, J_SPINE2};
+        let (mut rest, mut pose) = fixture();
+        pose.pos[J_PELVIS] = Vec3::Y;
+        pose.pos[J_SPINE2] = Vec3::Y * 1.36;
+        for (w, side) in [(J_L_HAND, 1.), (J_R_HAND, -1.)] {
+            rest.bind[w - 2] = [side * 0.158, 1.43, -0.048];
+            pose.pos[w - 2] = rest.bind[w - 2].into();
+            pose.pos[w - 1] = Vec3::new(side * 0.21, 1.16, -0.06);
+            pose.pos[w] = Vec3::new(side * 0.18, 1.06, 0.17);
+        }
+        let before = pose.clone();
+        rest.clear_forearms(&mut pose, &[]);
+        for w in WRISTS {
+            let inside = pose.pos[w - 1].lerp(pose.pos[w], 0.33);
+            assert!(inside.x.abs() > 0.185 + 0.045 + GAP);
+            for k in w - 1..=w {
+                let length = |p: &BipPose| p.pos[k].distance(p.pos[k - 1]);
+                assert!((length(&pose) - length(&before)).abs() < 1e-5);
+            }
+            for k in w..w + 16 {
+                let expected = before.pos[k] + pose.pos[w] - before.pos[w];
+                assert!(expected.distance(pose.pos[k]) < 1e-5);
+                assert!(pose.dq[k].dot(before.dq[k]).abs() > 0.99999);
+            }
+        }
+        // A free arm swinging in front of the torso is already clear.
+        for w in WRISTS {
+            pose.pos[w - 1].z = 0.25;
+            pose.pos[w].z = 0.45;
+        }
+        let clear = pose.pos;
+        rest.clear_forearms(&mut pose, &[]);
+        assert_eq!(pose.pos, clear);
     }
 
     #[test]

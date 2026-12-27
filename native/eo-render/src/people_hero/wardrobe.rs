@@ -6,7 +6,8 @@ const MASK: u32 = 0x00ff_ffff;
 const _: () = assert!(std::mem::size_of::<super::HeroFrame>() == 160);
 
 pub(super) fn outfit(split: &MeshSplit, inst: &HeroInstanceData, crowd: &[eo_agents::GpuAgent]) -> u32 {
-    if !split.generated_wardrobe || split.portrait || inst.mesh_slice[3] >= crate::agents::AGENT_CAPACITY {
+    let resident = split.resident_wardrobe && split.portrait;
+    if !resident || inst.mesh_slice[3] >= crate::agents::AGENT_CAPACITY {
         return 0;
     }
     let Some(a) = crowd.get(inst.mesh_slice[3] as usize) else { return 0 };
@@ -15,6 +16,7 @@ pub(super) fn outfit(split: &MeshSplit, inst: &HeroInstanceData, crowd: &[eo_age
     {
         return 0;
     }
+    if resident && a.color == 0 { return 0; }
     !a.color & MASK
 }
 
@@ -42,32 +44,36 @@ pub(super) fn header(on: bool, prefix: &str) -> Cow<'_, str> {
 
 pub(super) fn report(draws: &[ActiveHeroDraw], instances: &[HeroInstanceData]) -> serde_json::Value {
     use serde_json::json;
-    let assignments: Vec<_> = draws.iter().zip(instances).enumerate().filter_map(|(slot,(d,i))| {
-        d.split.generated_wardrobe.then(|| json!({
+    let rows = draws.iter().zip(instances).enumerate().filter_map(|(slot,(d,i))| {
+        d.split.resident_wardrobe.then(|| json!({
             "slot": slot, "agent_index": i.mesh_slice[3], "model": d.split.model,
             "lod": d.split.lod, "base": i.mesh_slice[0], "position": &i.pos_scale[..3],
             "code": d.outfit, "assigned": d.outfit != 0,
         }))
-    }).collect();
-    json!({"accepted":draws.len(),"generated":assignments})
+    }).collect::<Vec<_>>();
+    json!({"accepted":draws.len(),"residents":rows})
 }
 
 /// Only the atlas-independent colour functions are shared with the crowd.
 /// Preserve the live pass's own cloth roughness, weave, AO and shell shape.
 pub(super) fn source(on: bool) -> String {
-    const SIGNATURE: &str = "fn hero_cloth_color(base: vec3f, slot: u32, uv: vec2f, rest: vec3f, dist: f32) -> vec3f";
+    const SIGNATURE: &str = "fn hero_cloth_color(base: vec3f, slot: u32, uv: vec2f, rest: vec3f, dist: f32, flags: u32) -> vec3f";
     if !on {
         return format!("{SIGNATURE} {{ return base; }}");
     }
-    let (fabric, _) = crate::wgsl!("../wardrobe.wgsl").split_once("fn skin_grain(").expect("wardrobe fabric section");
+    let shared = crate::wgsl!("../wardrobe.wgsl");
+    let (fabric, _) = shared.split_once("// Redistribute the key").expect("wardrobe fabric section");
+    let resident = &shared[shared.find("fn resident_dye(").expect("resident fabric section")..];
+    let mask = eo_agents::M_RESIDENT_DYE;
     format!(r#"{fabric}
+{resident}
 {SIGNATURE} {{
     let outfit = hframe.outfits[slot];
     let code = u32(outfit.w);
-    if (code == 0u || uv.x <= 0.5 || uv.y >= 0.5) {{
-        return base;
+    if ((flags & {mask}u) != 0u) {{
+        return resident_fabric(base, code, uv, rest - outfit.xyz, dist);
     }}
-    return dress_cloth(base, code, (uv - vec2f(0.5, 0.0)) * 2.0, rest - outfit.xyz, dist);
+    return base;
 }}
 "#)
 }
@@ -81,7 +87,7 @@ mod tests {
         let mut crowd = [eo_agents::GpuAgent::default(); 3];
         let player = HeroInstanceData { pos_scale: [2., 3., 4., 1.],
             mesh_slice: [34, 120, 0, 0], ..Default::default() };
-        let mut split = MeshSplit { model: 5, generated_wardrobe: true, wardrobe_origin: [0.012, 0.026, -0.021], ..Default::default() };
+        let mut split = MeshSplit { model: 5, portrait: true, resident_wardrobe: true, wardrobe_origin: [0.012, 0.026, -0.021], ..Default::default() };
         crowd[0] = eo_agents::GpuAgent { model: 5, pos: [2., 3., 4.], scale: 1., color: 0x40ab_1234, ..Default::default() };
         crowd[2] = crowd[0];
         crowd[2].color = 0xff00_0000;
@@ -95,15 +101,15 @@ mod tests {
         assert_eq!(w[0][..3], split.wardrobe_origin);
         assert_eq!(compact[0].mesh_slice[3], 2);
         assert_eq!(compact[1].mesh_slice[3], 0);
-        assert_eq!(report(&jobs,&compact)["generated"][1]["agent_index"], 0);
+        assert_eq!(report(&jobs,&compact)["residents"][1]["agent_index"], 0);
         crowd[0].color = 0xffab_1234;
         assert_eq!(outfit(&split, &player, &crowd), 0x54_edcb);
-        split.portrait = true;
-        assert_eq!(outfit(&split, &player, &crowd), 0);
         split.portrait = false;
-        split.generated_wardrobe = false;
         assert_eq!(outfit(&split, &player, &crowd), 0);
-        split.generated_wardrobe = true;
+        split.portrait = true;
+        split.resident_wardrobe = false;
+        assert_eq!(outfit(&split, &player, &crowd), 0);
+        split.resident_wardrobe = true;
         crowd[0].pos[0] += 0.01;
         assert_eq!(outfit(&split, &player, &crowd), 0);
         assert_eq!(outfit(&split, &player, &[]), 0);
@@ -114,6 +120,31 @@ mod tests {
         crowd[0].model = 3;
         crowd[0].color = 0xffab_1234;
         assert_eq!(outfit(&split, &player, &crowd), 0);
+    }
+
+    #[test]
+    fn people_wardrobe_resident_requires_opt_in_and_matching_upload() {
+        let inst = HeroInstanceData { pos_scale: [1., 2., 3., 1.], ..Default::default() };
+        let mut split = MeshSplit { model: 10, portrait: true, ..Default::default() };
+        let mut crowd = [eo_agents::GpuAgent {
+            model: 10, pos: [1., 2., 3.], scale: 1., color: 0x37ab_cdef, ..Default::default()
+        }];
+        assert_eq!(outfit(&split, &inst, &crowd), 0);
+        split.resident_wardrobe = true;
+        let code = outfit(&split, &inst, &crowd);
+        assert_eq!(code, 0x54_3210);
+        let draw = ActiveHeroDraw { split, outfit: code, ..Default::default() };
+        assert_eq!(table(&[draw])[0][3], code as f32);
+        assert_eq!(report(&[draw], &[inst])["residents"][0]["code"], code);
+        crowd[0].color |= 0xff00_0000;
+        assert_eq!(outfit(&split, &inst, &crowd), code);
+        crowd[0].model += 1;
+        assert_eq!(outfit(&split, &inst, &crowd), 0);
+        crowd[0].model = split.model;
+        for color in [0, u32::MAX] {
+            crowd[0].color = color;
+            assert_eq!(outfit(&split, &inst, &crowd), 0);
+        }
     }
 
     #[test]
@@ -137,9 +168,9 @@ mod tests {
         use crate::{GpuContext, GpuOptions, read_mapped};
         const PLAID: u32 = 0xa6_7d74;
         const PLAIN: u32 = 0x32_a159;
-        // A generated person's nonzero shared-rig offset (GpuModel.wheel[0].xyz).
+        // Exercise the rest-space correction with a nonzero bind offset.
         let split = MeshSplit {
-            model: 5, generated_wardrobe: true, wardrobe_origin: [0.05, 0.0625, 0.05],
+            model: 5, portrait: true, resident_wardrobe: true, wardrobe_origin: [0.05, 0.0625, 0.05],
             ..Default::default()
         };
         let crowd = [PLAID, 0, PLAIN].map(|code| eo_agents::GpuAgent {
@@ -179,31 +210,40 @@ mod tests {
         // atlas and corrected rest coordinates.
         let read_colors = |on: bool| {
             let mut shader = format!("{}\n{}\n", header(on, &prefix), source(on));
+            shader.push_str(&format!("const DYE_FLAG: u32 = {}u;\n", eo_agents::M_RESIDENT_DYE));
             shader.push_str(r#"
 @group(0) @binding(0) var<uniform> hframe: HeroFrame;
 @group(0) @binding(1) var<storage, read_write> results: array<vec4f>;
 @compute @workgroup_size(1)
 fn probe(@builtin(global_invocation_id) id: vec3u) {
     let uv = array<vec2f, 4>(vec2f(0.625, 0.125), vec2f(0.875, 0.125),
-        vec2f(0.625, 0.375), vec2f(0.25, 0.125))[id.x];
+        vec2f(0.9375, 0.8125), vec2f(0.4375, 0.8125))[id.x];
     let base = hframe.sun_color.rgb;
     let rest = vec3f(0.05, 1.1875, 0.05);
     let dist = hframe.cam_pos.w;
-    let i = 4u * (id.y * 4u + id.x);
-    results[i] = vec4f(hero_cloth_color(base, id.y, uv, rest, dist), 1.0);
+    let i = 8u * (id.y * 4u + id.x);
+    results[i] = vec4f(hero_cloth_color(base, id.y, uv, rest, dist, DYE_FLAG), 1.0);
     results[i + 1u] = vec4f(base, 1.0);
     results[i + 2u] = vec4f(base, 1.0);
     results[i + 3u] = vec4f(base, 1.0);
 "#);
+            shader.push_str(r#"
+    let garment = uv;
+    let resident = DYE_FLAG;
+    results[i + 4u] = vec4f(hero_cloth_color(base, id.y, garment, rest, 17.0, resident), 1.0);
+    results[i + 5u] = vec4f(base, 1.0);
+    results[i + 6u] = vec4f(hero_cloth_color(base, id.y, garment, rest, dist, resident), 1.0);
+    results[i + 7u] = vec4f(base, 1.0);
+"#);
             if on {
                 shader.push_str(&format!(r#"
-    if (id.x < 3u) {{
-        let cloth_uv = (uv - vec2f(0.5, 0.0)) * 2.0;
-        let corrected = vec3f(0., 1.125, 0.);
-        results[i + 1u] = vec4f(dress_cloth(base, {PLAID}u, cloth_uv, corrected, dist), 1.);
-        results[i + 2u] = vec4f(dress_cloth(base, {PLAID}u, cloth_uv, rest, dist), 1.);
-        results[i + 3u] = vec4f(dress_cloth(base, {PLAIN}u, cloth_uv, corrected, dist), 1.);
-    }}
+    let code = u32(hframe.outfits[id.y].w);
+    results[i + 5u] = vec4f(resident_dye(base, code, garment), 1.0);
+    results[i + 7u] = vec4f(resident_fabric(base, code, garment, vec3f(0., 1.125, 0.), dist), 1.0);
+    let corrected = vec3f(0., 1.125, 0.);
+    results[i + 1u] = vec4f(resident_fabric(base, {PLAID}u, garment, corrected, dist), 1.);
+    results[i + 2u] = vec4f(resident_fabric(base, {PLAID}u, garment, rest, dist), 1.);
+    results[i + 3u] = vec4f(resident_fabric(base, {PLAIN}u, garment, corrected, dist), 1.);
 "#));
             }
             shader.push('}');
@@ -222,7 +262,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
             });
             let tail_size = if on { (HERO_MAX_INSTANCES * 16) as u64 } else { 0 };
             let uniform = make(frame_size + tail_size, U::UNIFORM | U::COPY_DST);
-            let result_size = 3 * 4 * 64;
+            let result_size = 3 * 4 * 128;
             let result = make(result_size, U::STORAGE | U::COPY_SRC);
             let staging = make(result_size, U::MAP_READ | U::COPY_DST);
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -246,7 +286,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
                 }
                 enc.copy_buffer_to_buffer(&result, 0, &staging, 0, result_size);
                 ctx.queue.submit([enc.finish()]);
-                bytemuck::pod_collect_to_vec::<u8, [f32; 16]>(&read_mapped(&ctx, &staging).unwrap())
+                bytemuck::pod_collect_to_vec::<u8, [f32; 32]>(&read_mapped(&ctx, &staging).unwrap())
             }).collect::<Vec<_>>()
         };
         let live = read_colors(true);
@@ -271,8 +311,24 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
                     if code != 0 && sample < 3 {
                         assert!(diff(rgb, &base) > 0.02, "dye missing: {row:?}");
                     }
+                    let pattern = &row[24..27];
+                    assert!(diff(pattern, &row[28..31]) < 2e-5, "resident weave mismatch: {row:?}");
+                    assert_eq!(&off[frame][i][24..27], &base);
+                    let resident = &row[16..19];
+                    if code == PLAID && matches!(sample, 0 | 2) {
+                        assert!(diff(pattern, resident) > 0.005, "lost plaid at the lens: {row:?}");
+                    } else {
+                        assert_eq!(pattern, resident);
+                    }
+                    assert!(diff(resident, &row[20..23]) < 2e-5, "resident dye mismatch: {row:?}");
+                    assert_eq!(&off[frame][i][16..19], &base);
+                    if code != 0 && sample < 3 {
+                        assert!(diff(resident, &base) > 0.02, "missing resident dye: {row:?}");
+                    } else {
+                        assert_eq!(resident, &base);
+                    }
                     if code == PLAID && sample == 0 {
-                        assert!(diff(rgb, &row[8..11]) > 0.02, "rest offset had no visible effect: {row:?}");
+                        assert!(diff(pattern, &row[8..11]) > 0.005, "rest offset had no visible effect: {row:?}");
                     }
                 }
             }

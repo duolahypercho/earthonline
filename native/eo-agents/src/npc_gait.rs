@@ -4,8 +4,8 @@
 //! seamless, phase-locked 2-step cycles) directly from 120 Hz Vicon optical mocap in
 //! `external/hero-motions` (HOLD, RAI Institute & Boston Dynamics, `CC-BY-4.0`) across
 //! multiple distinct human performers (`S5`, `u4`, `S3`, `S8`, `S1`, `S0`, and full-room
-//! sprinter captures), and bakes them into slot 0 (`CLIP_WALK`) for every Rocketbox
-//! avatar proportion group with:
+//! sprinter captures), and bakes them into slot 0 (`CLIP_WALK`) for the shared
+//! motion rig with:
 //!
 //! - Exact canonical phase alignment (`0.00` = left foot touchdown, `0.25` = right swing
 //!   passing point, `0.50` = right foot touchdown, `0.75` = left swing passing point,
@@ -26,7 +26,7 @@ use crate::pose_pool::{
     BipPose, J_L_CALF, J_L_FOOT, J_L_HAND, J_L_THIGH, J_L_TOE, J_L_UARM, J_PELVIS, J_R_CALF,
     J_R_FOOT, J_R_HAND, J_R_THIGH, J_R_TOE, J_R_UARM, J_SPINE2, LIVE_POSE_JOINTS,
 };
-use crate::rocketbox::{BipSkeleton, JOINTS, Pose};
+use crate::skeleton::{BipSkeleton, JOINTS, Pose};
 use anyhow::{Context, Result, bail};
 use glam::{Quat, Vec3};
 use std::collections::HashMap;
@@ -268,7 +268,7 @@ fn avg_leg_len(bind: &[[f32; 3]]) -> f32 {
     (0.5 * (l1 + l2 + r1 + r2)).max(0.40)
 }
 
-/// Canonical adult reference bind (used only when no Rocketbox skeleton is passed, e.g. unit tests).
+/// Canonical adult reference bind for callers without a supplied skeleton.
 pub fn canonical_adult_bind() -> Vec<[f32; 3]> {
     let mut b = vec![[0.0f32; 3]; LIVE_POSE_JOINTS];
     b[J_PELVIS] = [0.0, 0.95, 0.0];
@@ -772,7 +772,7 @@ pub fn load_npc_gait_cycles(root: &Path, ref_bind: &[[f32; 3]]) -> Result<Vec<Ho
     Ok(out)
 }
 
-/// Bake one extracted `HoldNpcCycle` onto a specific Rocketbox proportion group skeleton `sk`,
+/// Bake one extracted `HoldNpcCycle` onto the supplied reference skeleton `sk`,
 /// returning `WALK_FRAMES + 1` closed cooked-frame `Pose`s with:
 /// - Exact anatomical leg-length scaling (tall men, petite women, children)
 /// - Subtle archetype trunk posture signature
@@ -799,7 +799,7 @@ pub fn bake_hold_cycle_for_skeleton(sk: &BipSkeleton, cycle: &HoldNpcCycle) -> R
     // Exact per-joint bind-pose alignment (`sk` A-pose / female / male / child -> `cycle.ref_bind`).
     // For any joint `bi` with anatomical child `bc`, right-multiplying `dq_ref` by
     // `Quat::from_rotation_arc(d_sk, d_ref)` maps `sk`'s rest bone vector onto the exact
-    // Vicon world bone direction (eliminating the ~45 deg Rocketbox A-pose vs T-pose arm offset!).
+    // Vicon world bone direction, including the offset from the target's A-pose.
     // Feet & toes stay flat-ground calibrated (`Quat::IDENTITY` at flat sole contact).
     let core_child: [(usize, Option<usize>); CORE_COUNT] = [
         (J_PELVIS, None),
@@ -990,7 +990,7 @@ pub fn bake_hold_cycle_for_skeleton(sk: &BipSkeleton, cycle: &HoldNpcCycle) -> R
         }
     }
 
-    // 4. Convert 55-joint `BipPose` to Rocketbox cooked `Pose` (`r[j] = dq[j] * sk.rot[j]`),
+    // 4. Convert 55-joint `BipPose` to the cooked `Pose` (`r[j] = dq[j] * sk.rot[j]`),
     //    preserving exact closure `out[n] == out[0]`.
     let jn = JOINTS.len();
     let mut out: Vec<Pose> = Vec::with_capacity(n + 1);
@@ -1234,7 +1234,7 @@ mod tests {
     }
 
     #[test]
-    fn bake_all_8_hold_npc_cycles_onto_synthetic_rocketbox_skeleton() {
+    fn bake_all_8_hold_npc_cycles_onto_the_reference_skeleton() {
         let Some(root) = find_hero_motions_root() else {
             eprintln!("skipping HOLD NPC bake test: external/hero-motions absent");
             return;
@@ -1242,7 +1242,7 @@ mod tests {
         let bind = canonical_adult_bind();
         let cycles = load_npc_gait_cycles(&root, &bind).expect("extract 8 HOLD NPC cycles");
 
-        // Build a synthetic Rocketbox BipSkeleton matching canonical adult proportions.
+        // Build a bind-only fixture with the canonical adult proportions.
         let sk = BipSkeleton {
             pos: bind.iter().map(|&p| Vec3::from(p)).collect(),
             rot: vec![Quat::IDENTITY; LIVE_POSE_JOINTS],
@@ -1260,13 +1260,13 @@ mod tests {
             // Exact closed loop after baking & IK!
             let p_gap = (baked[0].0[J_PELVIS] - baked[WALK_FRAMES as usize].0[J_PELVIS]).length();
             assert!(p_gap < 1e-5, "{}: baked loop gap {p_gap}", c.name);
-            // Measure stride via rocketbox::stride_of to confirm planted feet move cleanly backwards!
+            // Measure stride via skeleton::stride_of to confirm planted feet move cleanly backwards!
             let min_foot_y = baked
                 .iter()
                 .flat_map(|(p, _)| [p[J_L_FOOT].y - bind[J_L_FOOT][1], p[J_R_FOOT].y - bind[J_R_FOOT][1], p[J_L_TOE].y - bind[J_L_TOE][1], p[J_R_TOE].y - bind[J_R_TOE][1]])
                 .fold(f32::MAX, f32::min);
             let lift = -min_foot_y;
-            let measured = crate::rocketbox::stride_of(&sk, &baked, lift);
+            let measured = crate::skeleton::stride_of(&sk, &baked, lift);
             assert!(
                 measured.is_some(),
                 "{}: stride_of could not measure planted foot stride (lift={lift:.3})",
@@ -1283,7 +1283,7 @@ mod tests {
             );
         }
 
-        // Regression test: Rocketbox avatars have ~45 deg downward A-pose bind arms!
+        // The target A-pose has arms angled ~45 degrees down from the T-pose.
         // Verify that `bake_hold_cycle_for_skeleton` maps A-pose arms cleanly outside the torso
         // (never rotating 45 deg inward into the stomach/back).
         let mut apose = bind.clone();

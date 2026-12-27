@@ -15,7 +15,7 @@ COMMON = """
     --cinematic-reflections --lens-flare --lens-halation --rt-contact --wet-surfaces
     --cc0-4k --shadow-map 4096 --street-pbr --road-wear --pavement-age
     --crack-weeds --leaf-fall --street-life 2 --grime 2 --drip-grime
-    --crowd --npc-life --npc-hero --shop-light 2 --shop-patrons --vehicle-occupants
+    --crowd --npc-life --npc-hero --shop-light 2 --vehicle-occupants
     --pigeons --game-cinematic --matte-lane-paint
 """.split()
 

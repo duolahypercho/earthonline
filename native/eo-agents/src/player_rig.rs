@@ -1,6 +1,6 @@
 //! Live 55-joint procedural & analytical-IK player pose controller.
 //!
-//! Runs directly on top of the player's own baked Rocketbox walk/idle clip
+//! Runs directly on top of the player's own baked walk and idle tracks
 //! (with zero external motion-pack requirement) and writes exact skinning rows
 //! to the renderer's existing `hero_palette_offset` slot.
 //!
@@ -23,7 +23,7 @@ use glam::{Quat, Vec3};
 use crate::hero_locomotion::write_skin_rows_exact;
 use crate::library::Library;
 use crate::pose_pool::{
-    BipPose, J_HEAD, J_L_CALF, J_L_CLAV, J_L_FARM, J_L_FINGER1, J_L_FINGER2, J_L_FINGER4, J_L_FOOT, J_L_HAND, J_L_THIGH, J_L_TOE, J_L_UARM, J_NECK, J_PELVIS, J_R_CALF, J_R_CLAV, J_R_FARM, J_R_FINGER1, J_R_FINGER2, J_R_FINGER4, J_R_FOOT, J_R_HAND, J_R_THIGH, J_R_TOE, J_R_UARM, J_SPINE, J_SPINE1, J_SPINE2, LIVE_POSE_JOINTS, sample_baked_slot, solve_two_bone_ik,
+    BipPose, J_HEAD, J_L_CALF, J_L_CLAV, J_L_FARM, J_L_FINGER1, J_L_FINGER2, J_L_FINGER4, J_L_FOOT, J_L_HAND, J_L_THIGH, J_L_TOE, J_L_UARM, J_NECK, J_PELVIS, J_R_CALF, J_R_CLAV, J_R_FARM, J_R_FINGER1, J_R_FINGER2, J_R_FINGER4, J_R_FOOT, J_R_HAND, J_R_THIGH, J_R_TOE, J_R_UARM, J_SPINE, J_SPINE1, J_SPINE2, LIVE_POSE_JOINTS, actor_rest, blend_sample, sample_baked_slot, solve_two_bone_ik,
 };
 
 /// Dedicated 55-joint live palette clone of the player model (no external mocap DB required).
@@ -200,7 +200,7 @@ impl PlayerRigState {
             self.stair_phase = (inp.walk_phase as f32).rem_euclid(1.0);
         }
 
-        // Sample the player's own Rocketbox baked pose as the natural anatomical base.
+        // Sample the player's fitted palette as the anatomical base.
         let base_model = lib.models.get(lib.meta.player_model as usize)?;
         let base_mesh = lib.meshes.get(base_model.meshes[0] as usize)?;
         let base_offset = base_mesh.pad[0] as usize;
@@ -209,13 +209,13 @@ impl PlayerRigState {
         let idle_phase = lib.meta.motion.clip_phase(crate::CLIP_IDLE as usize, 0, inp.time as f64);
         let mut pose = sample_baked_slot(lib, base_offset, base_joints, crate::CLIP_IDLE as usize, idle_phase, bind);
 
-        // On flat ground blend in the baked Rocketbox walk clip; on stairs crossfade smoothly back to
+        // On flat ground blend in the baked walk clip. On stairs crossfade smoothly back to
         // the relaxed `CLIP_IDLE` anatomical base so the flat-walk arm/pelvis frequency never fights
         // our phase-locked stair cadence and FK 3-link arm pendulum.
         let walk_blend = smoothstep(0.06, 0.45, inp.ground_speed) * (1.0 - self.smooth_stair_w);
         if walk_blend > 0.005 && !matches!(inp.action, PlayerActionPose::Sit { blend, .. } if blend > 0.5) {
             let walk_pose = sample_baked_slot(lib, base_offset, base_joints, inp.clip as usize, inp.clip_phase, bind);
-            pose.blend_uniform(&walk_pose, bind, walk_blend);
+            blend_sample(&mut pose, &walk_pose, walk_blend, bind, actor_rest(lib, lib.meta.player_model));
         }
 
         let s = inp.scale.max(0.5);
@@ -271,7 +271,7 @@ impl PlayerRigState {
 }
 
 /// Apply realistic, frame-by-frame reference-matched stair-climbing & stair-descending
-/// biomechanics on top of the relaxed Rocketbox `CLIP_IDLE` base pose:
+/// biomechanics on top of the relaxed `CLIP_IDLE` base pose:
 /// - Legs: raycasted per-foot tread planting, high riser-clearing swing arch going up,
 ///   controlled eccentric stance flexion & forefoot-first reach going down.
 /// - Pelvis & spine: lateral weight transfer over the planted stance leg, subtle pelvic list &
@@ -584,7 +584,7 @@ pub fn apply_stair_ik(
                 * Quat::from_rotation_z(uarm_abduct),
         );
 
-        // Link 3: Phase-delayed natural elbow curve (on top of Rocketbox `CLIP_IDLE`'s ~8 deg hang):
+        // Link 3: Phase-delayed natural elbow curve over the relaxed idle angle.
         //   UP: ~18 deg relaxed backswing -> ~39 deg smooth forward swing (belt/hip height, zero chicken-wings).
         //   DOWN: ~19 deg natural balance bend -> ~36 deg smooth forward swing.
         let farm_t = ((farm_wave + 1.0) * 0.5).clamp(0.0, 1.0).powf(1.25);

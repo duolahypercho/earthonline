@@ -196,7 +196,8 @@ fn run(ctx: &GpuContext, agents: &Library, props: &PropLibrary, merged: bool) ->
 fn merged_caster_passes_draw_the_same_depth_bytes() {
     let ctx = ctx();
     let paths = eo_data::DataPaths::discover().expect("repo data");
-    let agents = Library::load(&paths.repo_root, Some(&eo_assets::default_cache_dir())).expect("agent library");
+    let mut agents = Library::load(&paths.repo_root, Some(&eo_assets::default_cache_dir())).expect("agent library");
+    crate::agents::add_skinned_fixture(&mut agents);
     let js = eo_props::JsProps::load().unwrap();
     let ca = eo_data::CaStandards::load(&paths).unwrap();
     let lens = ca.metric_key("signal-lens-size", "circularNewFaces").unwrap();
@@ -226,7 +227,8 @@ fn indirect_command_draws_cast_the_same_depth_bytes() {
     wgpu_hal::metal::set_indirect_command_draws(true);
     let ctx = ctx();
     let paths = eo_data::DataPaths::discover().expect("repo data");
-    let agents = Library::load(&paths.repo_root, Some(&eo_assets::default_cache_dir())).expect("agent library");
+    let mut agents = Library::load(&paths.repo_root, Some(&eo_assets::default_cache_dir())).expect("agent library");
+    crate::agents::add_skinned_fixture(&mut agents);
     let js = eo_props::JsProps::load().unwrap();
     let ca = eo_data::CaStandards::load(&paths).unwrap();
     let lens = ca.metric_key("signal-lens-size", "circularNewFaces").unwrap();

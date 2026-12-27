@@ -435,10 +435,6 @@ mod tests {
         sets.push(("lit rooms, room depth".into(), look::ShaderFeatures { lit_rooms: true, room_depth: true, ..none })); // (`--lit-rooms`)
         sets.push(("rear lamps, signal spill, night photometry".into(), look::ShaderFeatures { rear_lamps: true, signal_spill: true, night_photometry: true, ..none })); // (`--rear-lamps`, `--signal-spill`: their lobes)
         sets.push(("wire light".into(), look::ShaderFeatures { wire_light: true, ..none })); // (`--wire-light`)
-        // (`--shop-patrons`) with the shop rooms, and with the room depth, the cinematic look and every lighting part
-        sets.push(("shop patrons".into(), look::ShaderFeatures { shop_light: true, shop_patrons: true, ..none }));
-        sets.push(("shop patrons, room depth, cinematic, every lighting part".into(), look::ShaderFeatures { shop_light: true, shop_patrons: true, room_depth: true, lit_rooms: true, cinematic: true, lx_bits: u32::MAX, ..none }));
-        sets.push(("all + shop patrons".into(), look::ShaderFeatures { shop_patrons: true, ..look::ShaderFeatures::ALL }));
         for bit in [
             look::NATURE_FOLIAGE,
             look::NATURE_LOD_FADE,
@@ -537,9 +533,6 @@ mod tests {
                 assert_eq!(city.contains("nt_w = nt_w * (1.0 - nb_w.x);"), bare && f.nature & look::NATURE_TURF != 0, "{name}: the turf's share joins both bits");
                 assert_eq!(city.contains("nc_w.x = nc_w.x * (1.0 - nb_w.x);"), bare && f.nature & look::NATURE_COVER != 0, "{name}: the cover's share joins both bits");
                 assert!(!city.contains("// sf:"), "{name}: no marker is left in the city shader");
-                // (`--shop-patrons`) the shop rooms' people by the hour: in the city's near pipelines with its switch only
-                assert_eq!(look::city_shader_source().contains("fn sr_open_factor("), f.shop_patrons, "{name}: the shop patrons' block follows its switch");
-                assert!(!city.contains("fn sr_open_factor(") && !look::city_shader_source_far().contains("fn sr_open_factor("), "{name}: never in the props', agents' or far layer's city shader");
                 let far_trees = crate::hlod_trees::draw_shader_source(false, false);
                 parse(&format!("{name}: far trees"), &far_trees);
                 // (`--crown-light`, `--far-palms`) the far trees' new shading and its hooks follow the bits

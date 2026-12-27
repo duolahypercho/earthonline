@@ -1,6 +1,4 @@
-//! Who is where and which lamps are on, hour by hour, from published time-use and schedule data:
-//! the one set of tables behind the people in the rooms (`--room-people`) and the windows' lamps,
-//! screens and coverings (`--window-habits`), so that a lit window and the person in it agree.
+//! Published time-use and schedule data for window lamps, screens and coverings.
 //!
 //! Each table's entry `h` is the mean of the hour from `h` to `h + 1`; [`at`] reads between them.
 
@@ -74,10 +72,10 @@ pub fn sitting_share(hour: f64) -> f64 {
 
 /// What the shaders of both switches read the tables and a room's own rolls with (nothing without either).
 pub fn wgsl() -> &'static str {
-    if crate::room_people::on() || crate::window_habits::on() { DRAWS_WGSL } else { "" }
+    if crate::window_habits::on() { DRAWS_WGSL } else { "" }
 }
 
-const DRAWS_WGSL: &str = "// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
+const DRAWS_WGSL: &str = "// sf:HYBRID_ROOMS&WINDOW_HABITS+
 // (building_hours.rs) a room's own draws, whole numbers so that every shader agrees
 fn bh_key(key: u32, salt: u32) -> u32 {
     var h = (key * 0x9E3779B9u) ^ (salt * 0x85EBCA6Bu);

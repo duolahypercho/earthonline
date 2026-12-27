@@ -108,7 +108,16 @@ fn ag_holes(mi: u32, a: AgAgent) -> bool {
         return true; // the dithered fade
     }
     if (ag_pipe_people() && (m.flags & AG_M_ATLAS) != 0u) {
-        return true; // the atlas' cut-outs
+        // A fitted model's pad.z is zero or one plus a verified opaque
+        // albedo layer. Another layer or an alpha mask still needs cut-outs.
+        let model = ag_models[a.model];
+        let role = (m.flags >> 27u) & 15u;
+        let fitted = model.model_class == AG_PERSON && model.pad.w == 0x31484f45u
+            && m.layer >= 0 && model.pad.z == u32(m.layer) + 1u
+            && (m.flags & 0x02000000u) != 0u && role >= 1u && role <= 9u
+            && (m.flags & (F_BLEND | F_GLASS | F_THIN_GLASS)) == 0u
+            && m.params.w == 0.0 && m.emissive.w >= 0.0;
+        if (!fitted) { return true; }
     }
     if (ag_pipe_cars() && m.layer != -2) {
         // the perforated trim (family 9), the material's own or the player's finish over it (`ag_vehicle_instance`)
@@ -196,8 +205,7 @@ fn agent_vs(
     } else if (SF_CAR_MATERIALS && normal.w != 0.0 && ag.misc.y != 0u) {
         nrm = ag_car_normal(normal);
     }
-    var bind_pos = pos;
-    // GENERATED_EXPRESSION
+    let bind_pos = pos;
     let pose = ag_pose(ag_visible[inst], bind_pos, nrm, joints, weights, tag);
     var out: AgOut;
     out.clip = zstab_project(pose.world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);
@@ -217,7 +225,6 @@ fn agent_vs(
 // sf:CAR_WHEEL_MASTER+
     out.wheel_lod = ag_visible[inst] >> 28u;
 // sf:end
-    // WARDROBE_VERTEX
     out.material = tag & 0xffffu;
     out.agent = pose.agent;
 // sf:CAR_GLASS+
@@ -1130,7 +1137,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         var alb: vec4f;
         var orm: vec4f;
         var nxy: vec2f;
-        var normal_gain = m.params.z;
+        let normal_gain = m.params.z;
         var uv_pbr = in.uv;
 // sf:MATERIAL_PARALLAX+
         if (coupe && (m.flags & (0x80000000u | F_GLASS | F_BLEND)) == 0x80000000u) {
@@ -1144,7 +1151,6 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
             nxy = textureSampleGrad(ag_coupe, kit_sampler, uv_pbr, 1, duvx, duvy).xy * 2. - 1.;
             orm = textureSampleGrad(ag_coupe, kit_sampler, uv_pbr, 2, duvx, duvy);
         } else {
-        // GENERATED_ATLAS_BEGIN
         let layer = m.layer;
 // sf:MIP_BIAS-
         alb = textureSampleGrad(kit_albedo, kit_sampler, uv_pbr, layer, duvx, duvy);
@@ -1161,7 +1167,6 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         if (alb.a < 0.5) {
             ag_hole = true;
         }
-        // GENERATED_ATLAS_END
         }
         // z rebuilt from xy (the BC5 normal maps carry only xy; for the
         // RGBA8 maps it is the stored z of a unit normal).
@@ -1203,7 +1208,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
             }
             s.n = nm;
         }
-        // WARDROBE_FRAGMENT
+        // FITTED_MATERIAL
     }
     if (AG_HAS_RAIL && ag_models[a.model].skeleton == AG_RAIL) {
         let moving = (a.clip & 255u) == 1u;
@@ -1323,34 +1328,16 @@ const AG_CINE_COAT_ROUGH: f32 = 0.07;
 const AG_CINE_COAT_GRIME_ROUGH: f32 = 0.35;
 
 // ---- the people's materials (`--people-shading`; agents.rs `SF_PEOPLE_SHADING`) ----
-// The Rocketbox atlases carry colour, a normal map and the roughness the cook
-// sets per material class (eo-agents rocketbox.rs `ROUGH_*`: skin 0.5 on the
-// head and 0.55 on the body, hair 0.45, cloth 0.85, gear 0.6, glasses 0.15;
-// agents.rs tests that each lands in its band). The ORM atlas is BC1, 6 bits
-// of green, so a texel's class is read back from the band its roughness falls
-// in; a texel between classes (a block or mip that mixes them) reads as none
-// and keeps the city's shading.
+// A fitted mesh tags each material independently of its colour and ORM.
 const PP_NONE: u32 = 0u;
 const PP_SKIN: u32 = 1u;
 const PP_CLOTH: u32 = 2u;
 const PP_HAIR: u32 = 3u;
-const PP_HAIR_BAND: vec2<f32> = vec2<f32>(0.42, 0.47);
-const PP_SKIN_BAND: vec2<f32> = vec2<f32>(0.47, 0.58);
-const PP_CLOTH_BAND: vec2<f32> = vec2<f32>(0.75, 0.95);
-
-fn pp_class(rough: f32, uv: vec2f, bind_y: f32, flags: u32) -> u32 {
-    // GENERATED_SKIN_CLASS
-    if (rough >= PP_SKIN_BAND.x && rough < PP_SKIN_BAND.y) {
-        return PP_SKIN;
-    }
-    if (rough >= PP_CLOTH_BAND.x && rough < PP_CLOTH_BAND.y) {
-        return PP_CLOTH;
-    }
-    if (rough >= PP_HAIR_BAND.x && rough < PP_HAIR_BAND.y) {
-        return PP_HAIR;
-    }
-    return PP_NONE;
-}
+const PP_CLASS_BY_ROLE = array<u32, 16>(
+    PP_NONE, PP_SKIN, PP_SKIN, PP_SKIN, PP_NONE, PP_NONE, PP_HAIR, PP_HAIR,
+    PP_NONE, PP_CLOTH, PP_NONE, PP_NONE, PP_NONE, PP_NONE, PP_NONE, PP_NONE,
+);
+fn person_material_role(flags: u32) -> u32 { return (flags >> 27u) & 15u; }
 
 // Skin: light enters and leaves the skin apart, so the lit side's light
 // spreads across the shadow terminator, red furthest. A diffusion profile of
@@ -1447,7 +1434,7 @@ fn pp_npc_realism_prepare(
     let dist = length(frame.cam_pos.xyz - in.world);
     let h_foot = max(in.world.y - a.pos.y, 0.0);
     let is_eye = vrole == 4u || vrole == 5u;
-    let is_face = vrole == 1u || vrole == 3u || (vrole == 0u && in.local.y > 1.46);
+    let is_face = vrole == 1u || vrole == 3u;
     let seated = a.clip == AG_CABIN_CLIP || a.clip == AG_RIDING_CLIP;
 
     // 1. Per-person rain wetness respecting umbrella/awning shelter, tunnel bores, and indoor sky sealing.
@@ -1495,15 +1482,8 @@ fn pp_npc_realism_prepare(
     let aa_detail = 1.0 - smoothstep(0.0014, 0.0048, px_fw);
 
     if (is_eye && dist < 8.5) {
-        // Living close-up crowd eyeballs: glossy cornea roughness, soft upper-lid shadow & corner warmth.
-        let ey_up = clamp((*g).s.n.y, -1.0, 1.0);
-        let upper_lid = smoothstep(0.06, 0.38, ey_up);
-        let limbal_edge = smoothstep(0.60, 0.92, 1.0 - max(dot((*g).s.n, (*g).v), 0.0));
-        (*g).s.ao = (*g).s.ao * mix(1.0, 0.36, upper_lid);
-        (*g).s.albedo = (*g).s.albedo * mix(1.0, 0.72, limbal_edge * 0.45);
-        if (vrole == 4u && flush > 0.35) {
-            (*g).s.albedo = mix((*g).s.albedo, (*g).s.albedo * vec3<f32>(1.05, 0.90, 0.88), (flush - 0.35) * 0.40);
-        }
+        // Pigment and occlusion are already in the calibrated eye chart.
+        // Widen only the reflection to cover the pixel footprint.
         (*g).s.rough = clamp(sqrt(0.022 * 0.022 + min(0.08 * px_fw, 0.02)), 0.022, 0.16);
     } else if (vrole == 8u && dist < 9.5) {
         // Close-up crowd oral cavity & teeth: deep cavity AO at rear/corners + wet anterior enamel catchlight.
@@ -1570,15 +1550,6 @@ fn pp_npc_realism_prepare(
             let skin_wet = pp_real_rain_height_grade(wet, h_foot, a.scale, (*g).s.n.y, (*g).s.ao);
             (*g).s.rough = mix((*g).s.rough, 0.24, skin_wet * 0.52);
             pp_real_sweat = max(pp_real_sweat, skin_wet * 0.85);
-        }
-        // Close-range distance- & footprint-attenuated skin micro-pore roughness/cavity breakup.
-        let pore_fade = (1.0 - smoothstep(1.6, 5.5, dist)) * aa_detail;
-        if (pore_fade > 0.01) {
-            let p1 = pp_real_vnoise(in.local * 145.0);
-            let p2 = pp_real_vnoise(in.local * 295.0 + vec3<f32>(11.3, 5.7, 2.1));
-            let pore = p1 * 0.62 + p2 * 0.38;
-            (*g).s.rough = clamp((*g).s.rough + (pore - 0.5) * 0.12 * pore_fade, 0.18, 0.86);
-            (*g).s.ao = (*g).s.ao * mix(1.0, 0.91 + 0.10 * pore, pore_fade);
         }
     } else if (cls == PP_CLOTH) {
         let is_shoe = h_foot < 0.14;
@@ -1670,7 +1641,7 @@ fn pp_npc_realism_post(g: AgSurf, in: AgOut, cls: u32, vrole: u32) -> vec3<f32> 
     let dist = length(frame.cam_pos.xyz - in.world);
     var add = vec3<f32>(0.0);
 
-    // 1. Living close-up crowd eyes: crisp sun/sky corneal catchlights + wet lower-lid tear meniscus.
+    // The ordinary globe receives the local sky and visible key.
     if ((vrole == 4u || vrole == 5u) && dist < 8.5) {
         let eye_fade = 1.0 - smoothstep(5.0, 8.5, dist);
         let ey_up = clamp(n.y, -1.0, 1.0);
@@ -1686,15 +1657,6 @@ fn pp_npc_realism_post(g: AgSurf, in: AgOut, cls: u32, vrole: u32) -> vec3<f32> 
         let refl = reflect(-v, n);
         let env_sky = ag_aaa_glass_env(refl, 0.03) * mix(0.55, 1.15, smoothstep(-0.08, 0.25, refl.y));
         spec = spec + min(env_sky * (fres * 0.65), vec3<f32>(1.8)) * mix(0.18, 1.0, lid_vis);
-        // Wet lower-eyelid tear-line meniscus highlight ribbon.
-        let tear_band = smoothstep(-0.16, -0.36, ey_up) * (1.0 - smoothstep(-0.46, -0.72, ey_up));
-        if (tear_band > 0.01 && dist < 5.0) {
-            let n_men = normalize(n + vec3<f32>(0.0, 0.44, 0.0));
-            let nl_m = max(dot(n_men, l_key), 0.0);
-            let m_sun = select(vec3<f32>(0.0), min(look.key.xyz * lk_key_vis * nl_m * lk_ggx(n_men, v, l_key, vec3<f32>(0.042), 0.015), vec3<f32>(2.4)), nl_m > 0.0 && lk_key_vis > 0.01);
-            let m_env = min(ag_aaa_glass_env(reflect(-v, n_men), 0.025) * 0.22, vec3<f32>(0.8));
-            spec = spec + (m_sun + m_env) * (tear_band * 0.72);
-        }
         add = add + spec * eye_fade;
     }
 
@@ -1795,6 +1757,7 @@ fn pp_lobes(g: AgSurf, cls: u32, l: vec3<f32>, nl: f32, key: vec3<f32>) -> vec3<
             out = out + key * nl * lk_ggx(n, v, l, vec3<f32>(0.022), 0.22) * (pp_real_wet * 0.28);
         }
     } else {
+        // FITTED_HAIR_LOBES
         let down = vec3<f32>(0.0, -1.0, 0.0);
         let t0 = down - n * dot(n, down);
         let t_len = length(t0);
@@ -2154,7 +2117,7 @@ fn ag_aaa_glass_env(r: vec3<f32>, rough: f32) -> vec3<f32> {
     let env_i = sky_w2_env(mix(look.ambient.w * look.env_class.y, 1.0, lk_phys()));
     let below = look.hemi_ground.xyz * (0.28 / LK_PI);
 // sf:ENCLOSED_LIGHT+
-    // Car and train glazing and generated eyes all sample this dome after look_light.
+    // Car and train glazing and eyes all sample this dome after look_light.
     return mix(below, sky, smoothstep(-0.04, 0.04, r.y)) * env_i * lk_outdoor_visibility;
 // sf:ENCLOSED_LIGHT-
     return mix(below, sky, smoothstep(-0.04, 0.04, r.y)) * env_i;
@@ -2186,9 +2149,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let aaa_dn_x = dpdx(g.n);
     let aaa_dn_y = dpdy(g.n);
     let aaa_dn = dot(aaa_dn_x, aaa_dn_x) + dot(aaa_dn_y, aaa_dn_y);
+    let ag_dx = dpdx(in.world);
+    let ag_dy = dpdy(in.world);
     var ag_npc_fw = 0.0;
     if (SF_NPC_REALISM) {
-        ag_npc_fw = max(length(dpdx(in.world)), length(dpdy(in.world)));
+        ag_npc_fw = max(length(ag_dx), length(ag_dy));
     }
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
     let gp_ag_fw = max(length(dpdx(in.world)), length(dpdy(in.world)));
@@ -2332,19 +2297,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     var person_class = PP_NONE;
     var person_vrole = 0u;
     if (is_person && (SF_PEOPLE_SHADING || SF_PEOPLE_LAMPS || SF_NPC_REALISM)) {
-        person_class = pp_class(g.s.rough, in.uv, in.local.y, g.m.flags);
-    }
-    if (SF_NPC_REALISM && is_person_model) {
-        person_vrole = ag_person_vrole(in);
-        if (person_vrole != 0u && person_class == PP_NONE) {
-            if (person_vrole <= 3u) {
-                person_class = PP_SKIN;
-            } else if (person_vrole == 6u || person_vrole == 7u) {
-                person_class = PP_HAIR;
-            } else if (person_vrole == 9u) {
-                person_class = PP_CLOTH;
-            }
+        person_vrole = person_material_role(g.m.flags);
+        if (person_vrole == 0u) {
+            person_vrole = ag_person_vrole(in);
         }
+        person_class = PP_CLASS_BY_ROLE[person_vrole];
     }
     // Subway riders outside Embarcadero's light volume, or in a moving
     // carriage, travel under the fittings of their own bay.
@@ -2363,7 +2320,9 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         pp_npc_realism_prepare(&g, in, ag_agents[in.agent], person_class, person_vrole, ag_npc_fw);
     }
     let person = (SF_PEOPLE_SHADING || SF_NPC_REALISM) && is_person;
-    // GENERATED_SKIN_VISIBILITY
+    // FITTED_SKIN_VISIBILITY
+    var fitted_eye = false;
+    // FITTED_SURFACE
     if (person && person_class == PP_SKIN && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         lk_vis_wrap = PP_SKIN_WRAP_REACH; // the key's visibility past the terminator, for the band's tail
     }
@@ -2485,7 +2444,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         let film = g.s.albedo*(0.19+0.33*day)*(1.-lk_fog_out);
         c = vec4f(sheen/max(cover,0.04)+film+fog,cover);
     }
-    // GENERATED_SKIN_LIGHT
+    // FITTED_SKIN_LIGHT
     if (car_on) {
         c = ag_car_finish(c, car, in.world, g, in.local, cd.px); // (a person comes back as it went: `ag_car_prepare` leaves them out)
     }
@@ -2609,7 +2568,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     if (SF_PEOPLE_LAMPS && is_person && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         c = vec4<f32>(c.rgb + pl_person(g, in.world, person_class), c.a);
     }
-    if (SF_NPC_REALISM && is_person_model) {
+    if (SF_NPC_REALISM && is_person_model && !fitted_eye) {
         c = vec4<f32>(c.rgb + pp_npc_realism_post(g, in, person_class, person_vrole), c.a);
     }
     // (`--people-bounce`) the ground round the feet in place of the rig's ground lobe; compiled out without it.
@@ -3437,7 +3396,11 @@ fn ag_trim_surface(g: ptr<function,AgSurf>, a: AgAgent, p: vec3f, n: vec3f, q: v
     if (close <= 0.) { return; }
     if (fabric || kind == 7u || kind == 6u) {
         let layer = select(select(VEHICLE_BRUSHED,RAIL_RUBBER004,kind==7u),CC0_L_FABRIC030,fabric);
-        ag_vehicle_scan(&(*g).s,a,p,n,layer,close*select(0.34,0.55,fabric));
+        // Pass a function-scope variable to the shader helper. SPIR-V
+        // cannot take a pointer to a subobject as an ordinary argument.
+        var surface = (*g).s;
+        ag_vehicle_scan(&surface,a,p,n,layer,close*select(0.34,0.55,fabric));
+        (*g).s = surface;
     }
     if (kind >= 1u && kind <= 3u) {
         let cell = q/0.0035;
@@ -3473,7 +3436,9 @@ fn ag_trim_surface(g: ptr<function,AgSurf>, a: AgAgent, p: vec3f, n: vec3f, q: v
         (*g).s.rough = clamp((*g).s.rough+close*0.1*(grain-0.5),0.15,0.45);
 // sf:BRUSHED_METAL+
         let axis = select(vec3f(1.,0.,0.),vec3f(0.,0.,1.),abs(n.x)>abs(n.z));
-        brushed_finish(&(*g).s,q,px,ag_rotate(a.rot,axis));
+        var surface = (*g).s;
+        brushed_finish(&surface,q,px,ag_rotate(a.rot,axis));
+        (*g).s = surface;
 // sf:end
     }
 }
@@ -4104,11 +4069,13 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     // Road grime (`--grime`) on the body, its trim and liveries (`--car-wear`: CM3's layer instead).
     let paint = (AG_FAM_PAINT && (base.flags & AG_M_PAINT) != 0u) || (ag_fam_role(AG_ROLE_LIVERY) && role == AG_ROLE_LIVERY);
     if (/* CAR_WEAR_GRIME */ wx_level() != 0u && (paint || role == 0u || role == AG_ROLE_TRIM)) {
+        var surface = (*g).s;
         if (ag_car_finish_on()) {
-            ag_cf_grime(&(*g).s, local, nb, piv, r, arch, dirt, d.px, md); // (`--car-finish`) where the road and the weather put it
+            ag_cf_grime(&surface, local, nb, piv, r, arch, dirt, d.px, md); // (`--car-finish`) where the road and the weather put it
         } else {
-            ag_car_grime(&(*g).s, local, nb, piv, r, arch, dirt, d.px);
+            ag_car_grime(&surface, local, nb, piv, r, arch, dirt, d.px);
         }
+        (*g).s = surface;
     }
     // (`--car-finish`) rain on the lacquer and the glass: one drop field (beads
     // on the paint, drops on the panes), its tilt for the branch below
@@ -4143,7 +4110,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     if (paint) {
         // The base coat (flake in a binder) under the lacquer, at the environment's physical strength.
         if (wet > 0.02) {
-            sky_wet_generic(&(*g).s, (*g).n);
+            var surface = (*g).s;
+            sky_wet_generic(&surface, (*g).n);
+            (*g).s = surface;
         }
         let dry_rough = select(base.params.x, paint_roughness, coupe_paint || custom_paint);
         let grime = clamp(((*g).s.rough - dry_rough) / 0.4, 0.0, 1.0);

@@ -2,6 +2,8 @@
 //! Optional rest measurements in the source model's metre frame. Import them
 //! before tangent generation. The cast still owns every index, weight, UV,
 //! expression delta, material, strand and texture, including the shoe lasts.
+//! V1 supplies measured replacements for a subset of the reference meshes.
+//! V2 has complete, already fitted meshes and requires their exact bind.
 use super::{hex_digest, read_limited, valid_sha256, xyz};
 use crate::pose_pool::actor_retarget::ActorRest;
 use anyhow::{Context, Result, ensure};
@@ -9,6 +11,8 @@ use glam::Vec3;
 use serde::Deserialize;
 use std::path::Path;
 
+mod ensemble;
+pub(super) use ensemble::Ensemble;
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +32,7 @@ struct Manifest {
     cast_sha256: String,
     license_sha256: String,
     surfaces_sha256: String,
+    knees_sha256: Option<String>,
     source: Sources,
     counts: [usize; 3],
     attribution: String,
@@ -36,8 +41,43 @@ struct Manifest {
 pub(super) struct Fit {
     pub rest: ActorRest,
     pub digest: String,
+    knee_payload: Option<(String, Vec<u8>)>,
     measured: [Vec<(usize, Vec3, Vec3)>; 3],
     shoe_offset: [Vec3; 2],
+}
+
+/// Body rows follow the head in a verified EOM assembly. The helper
+/// palette is independent of the shared motion clips and the baked tiers.
+#[derive(Clone, Debug)]
+pub(super) struct KneeBinding {
+    pub solve: std::sync::Arc<crate::dna::knee::Knees>,
+    pub(super) offset: usize,
+    // Absolute library vertex, source body row. The reduced stream includes
+    // a few extra vertices which only feed the ray mesh.
+    pub vertices: Vec<(u32, u16)>,
+}
+
+impl KneeBinding {
+    pub fn record(&mut self, base: usize, extras: &[super::HeroVertexExtra],
+                  sources: Option<&[u32]>) -> Result<()> {
+        ensure!(sources.is_none_or(|s| s.len() == extras.len()), "invalid fitted vertex remap");
+        let weights = self.solve.weights();
+        let start = self.vertices.len();
+        for (i, e) in extras.iter().enumerate() {
+            let source = sources.map_or(i, |rows| rows[i] as usize);
+            let Some(row) = source.checked_sub(self.offset) else { continue };
+            if !matches!(weights.get(row), Some(Some(_))) {
+                continue;
+            }
+            ensure!(matches!(e.attrs, [150, _, _, 0x52]) && e.morph_vertex == u32::MAX,
+                "knee influence outside the registered body");
+            self.vertices.push((u32::try_from(base + i)?, u16::try_from(row)?));
+        }
+        let count = self.vertices.len() - start;
+        ensure!(count != 0 && (sources.is_some() || count == weights.iter().flatten().count()),
+            "body lost registered knee weights");
+        Ok(())
+    }
 }
 
 const BIND: usize = 55 * 12;
@@ -55,11 +95,18 @@ impl Fit {
     ) -> Result<Self> {
         let manifest = read_limited(&dir.join("fit.json"), 16 << 10)?;
         let meta: Manifest = serde_json::from_slice(&manifest).context("MetaHuman fit.json")?;
+        let input = &proof["inputs"];
+        let authored = input.get("authored_rest");
+        let version = match (authored.is_some(), meta.knees_sha256.is_some()) {
+            (false, false) => 1,
+            (true, false) => 2,
+            (true, true) => 3,
+            _ => anyhow::bail!("knee correction requires an authored fit"),
+        };
         ensure!(
-            meta.version == 1 && meta.cast_sha256 == cast,
+            meta.version == version && meta.cast_sha256 == cast,
             "wrong fit version or source cast"
         );
-        let input = &proof["inputs"];
         let src = &meta.source;
         for (key, digest) in [
             ("/face/sha256", &src.head_dna),
@@ -86,10 +133,33 @@ impl Fit {
                     == meta.license_sha256,
             "missing fit attribution or licence mismatch"
         );
-        ensure!(
-            meta.counts.iter().all(|n| (1..=250_000).contains(n)),
-            "invalid fit row count"
-        );
+        if let Some(record) = authored {
+            // Bind and surfaces have to describe the same source solve. Do not allow
+            // an overlay from a different export, even with plausible joint lengths.
+            ensure!(
+                meta.counts == [0; 3]
+                    && record.get("knees_sha256").map(|s| s.as_str()) == meta.knees_sha256.as_deref().map(Some)
+                    && record["bind_sha256"] == meta.surfaces_sha256
+                    && record["body_dna_sha256"] == src.body_dna
+                    && record["head_sha256"] == src.head_identity
+                    && record["body_sha256"] == src.body_identity
+                    && proof["parts"]["head.eom"]["sha256"] == src.head_identity
+                    && proof["parts"]["body.eom"]["sha256"] == src.body_identity,
+                "authored bind does not match the fitted parts"
+            );
+        } else {
+            ensure!(
+                meta.counts.iter().all(|n| (1..=250_000).contains(n)),
+                "invalid fit row count"
+            );
+        }
+        let knee_payload = if let Some(hash) = &meta.knees_sha256 {
+            let data = read_limited(&dir.join("knees.bin"), 256 << 10)?;
+            ensure!(valid_sha256(hash) && hex_digest(&data) == *hash, "unregistered knee payload");
+            Some((src.body_dna.clone(), data))
+        } else {
+            None
+        };
         let size = BIND + RECORD * meta.counts.iter().sum::<usize>();
         let raw = read_limited(&dir.join("surface.bin"), size)?;
         ensure!(
@@ -98,7 +168,11 @@ impl Fit {
         );
         let source = std::array::from_fn(|i| xyz(&raw[i * 12..]).to_array());
         let base: [[f32; 3]; 55] = base.try_into().context("expected 55 bind pivots")?;
-        let rest = ActorRest::from_metres(source, base)?;
+        let rest = if authored.is_some() {
+            ActorRest::from_authored_metres(source, base)?
+        } else {
+            ActorRest::from_metres(source, base)?
+        };
         let shoe_offset = [49, 53].map(|i| Vec3::from(rest.bind[i]) - Vec3::from(base[i]));
         let mut measured = [vec![], vec![], vec![]];
         let mut rows = raw[BIND..].chunks_exact(RECORD);
@@ -120,14 +194,31 @@ impl Fit {
         Ok(Self {
             rest,
             digest: hex_digest(&manifest),
+            knee_payload,
             measured,
             shoe_offset,
         })
     }
 
+    /// Both parts have passed the digest, slot and EOM bounds checks.
+    pub fn bind_knees(&self, head: &[u8], body: &[u8]) -> Result<Option<KneeBinding>> {
+        let Some((digest, bytes)) = &self.knee_payload else { return Ok(None) };
+        let offset = u32::from_le_bytes(head[4..8].try_into().unwrap()) as usize;
+        let bind = std::array::from_fn(|i| Vec3::from(self.rest.bind[i]));
+        let solve = crate::dna::knee::Knees::decode(bytes, body, &bind)?;
+        let source: String = solve.source_sha256().iter().map(|b| format!("{b:02x}")).collect();
+        ensure!(source == *digest, "mismatched knee DNA");
+        Ok(Some(KneeBinding { solve: std::sync::Arc::new(solve), offset, vertices: Vec::new() }))
+    }
+
     /// `check_slot` validates each original EOM before we reach this boundary.
     /// Only the lower neck from the head part may have measured substitutes.
     pub fn apply(&self, slot: usize, bytes: &mut [u8]) -> Result<()> {
+        if self.rest.is_authored() {
+            // Every position and normal (including shoe and neck) is in the
+            // authored bind already. A v1 ankle shift would move the sole twice.
+            return Ok(());
+        }
         let n = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
         let verts = &mut bytes[16..16 + n * VERTEX];
         let rest = &self.rest;
