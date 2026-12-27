@@ -44,6 +44,7 @@ Append a private recipe path as the fifth argument to `cook_expressions`. The pa
 | --- | --- |
 | `study` | Optional `jaw`, `brow` or `cheek` recipe. Each combines several regions from the donor and local landmark edits. |
 | `regions` | Optional named donor weights after the study, for example `{"jaw_L":0.3,"jaw_R":0.3}`. |
+| `region_offsets_mm` | Optional translations of registered region centres, such as `{"jaw_L":[2,0,0],"jaw_R":[-2,0,0]}`. Use after the donor blend and before point fitting. Offsets up to 5 mm must remain in the calibrated bounds. The receiver keeps the neck seam. |
 | `offsets_mm` | Optional landmark displacements such as `{"pt_mouth_corner_l":[1,0,0]}`. The matched `landmarks_config.json` adds 79 numbered points and 21 region controls such as `gizmo_chin` and `gizmo_cheekbone_L`. Use the exact names, including leading zeroes. Request up to 64 distinct vertices with at most 5 mm per vector. Positive X is the actor's left, Y is up and Z is forward. The solve is regularized and the resulting distances need measuring. |
 | `physique` | Optional `lean`, `strong` or `full` study preset relative to the registered body. |
 | `measurements` | Absolute named pins override the preset. Tape measurements, including `Height`, `Across Shoulder`, `Chest`, `Waist` and `Hip`, use centimetres. `Fat`, `Muscularity` and `Masculine/Feminine` are calibration scores. |

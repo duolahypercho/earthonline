@@ -88,6 +88,34 @@ impl FaceSpace<'_> {
 }
 
 impl FaceSpace<'_> {
+    /// Move named region centres in the calibration frame (mm). Keep local
+    /// PCA coefficients, scale and orientation intact. The original blend
+    /// weights carry the shift to shared mesh points and joint centres.
+    /// The neck attachment always stays with the receiver.
+    pub fn translate_regions(
+        &self,
+        source: &FaceState,
+        offsets: &[(&str, Vec3)],
+    ) -> Result<FaceState> {
+        let mut result = source.clone();
+        let mut seen = HashSet::new();
+        for &(name, delta) in offsets {
+            ensure!(
+                name != "neck" && seen.insert(name) && delta.is_finite() && delta.length() <= 5.,
+                "invalid centre offset for {name}"
+            );
+            let slot = self
+                .regions
+                .iter()
+                .position(|r| r.name == name)
+                .with_context(|| format!("unknown face region {name}"))?;
+            let t = &mut result.0[slot];
+            t.center += delta * 0.1;
+            checked(t, &self.regions[slot])?;
+        }
+        Ok(result)
+    }
+
     /// Fit named head points from face_landmarks.json. Offsets are relative
     /// to the given identity, in mm. Side labels refer to the subject.
     pub fn adjust(&self, state: &FaceState, offsets: &[(&str, Vec3)]) -> Result<FaceState> {
@@ -223,6 +251,53 @@ fn solve(matrix: &mut [Vec<f64>], rhs: &mut [f64]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registered_centre_moves_in_millimetres_and_keeps_the_rest() -> Result<()> {
+        use std::{env, fs, path::Path};
+        let (Some(input), Some(folder)) = (
+            env::var_os("EO_METAHUMAN_FACE_DNA"),
+            env::var_os("EO_METAHUMAN_FACE_TEMPLATE"),
+        ) else {
+            return Ok(());
+        };
+        let root = Path::new(&folder);
+        let model = crate::dna::Model::read(&fs::read(input)?, 0)?;
+        let space = FaceSpace::read(
+            &model,
+            &fs::read(root.join("rig_calibration_models/geo_and_bindpose.pca"))?,
+            &fs::read(root.join("masks_face.json"))?,
+            &fs::read(root.join("face_landmarks.json"))?,
+            &fs::read(root.join("bounds_config.json"))?,
+        )?;
+        let source = space.neutral();
+        let offset = ("jaw_L", Vec3::X);
+        let shifted = space.translate_regions(&source, &[offset])?;
+        let mut expected = source.clone();
+        let jaw = space.regions.iter().position(|r| r.name == "jaw_L").unwrap();
+        expected.0[jaw].center.x += 0.1;
+        assert_eq!(expected.coefficients(), shifted.coefficients());
+        let base = space.project(&source)?;
+        let shape = space.project(&shifted)?;
+        let mut weights = vec![0.; base.len()];
+        let r = &space.regions[jaw];
+        for (&id, &w) in r.ids.iter().zip(&r.weights) {
+            weights[id] = w;
+        }
+        for ((before, after), w) in base.iter().zip(&shape).zip(weights) {
+            assert!((*after - *before - Vec3::X * (0.1 * w)).length() < 2e-5);
+        }
+        for invalid in [
+            ("unknown", Vec3::ZERO),
+            ("neck", Vec3::X),
+            ("jaw_L", Vec3::NAN),
+            ("jaw_L", Vec3::splat(3.)),
+        ] {
+            assert!(space.translate_regions(&source, &[invalid]).is_err());
+        }
+        assert!(space.translate_regions(&source, &[offset, offset]).is_err());
+        Ok(())
+    }
+
     #[test]
     fn solves_correlated_observations() {
         let mut matrix = vec![vec![4., 0.], vec![2., 3.]];

@@ -41,6 +41,8 @@ struct Edit {
     #[serde(default)]
     regions: BTreeMap<String, f32>,
     #[serde(default)]
+    region_offsets_mm: BTreeMap<String, [f32; 3]>,
+    #[serde(default)]
     offsets_mm: BTreeMap<String, [f32; 3]>,
     body_dna: Option<PathBuf>,
     physique: Option<String>,
@@ -258,6 +260,14 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
             .collect::<Vec<_>>();
         state = space.blend_regions(&state, donor_for_edit()?, &regions)?;
     }
+    if !edit.region_offsets_mm.is_empty() {
+        let offsets = edit
+            .region_offsets_mm
+            .iter()
+            .map(|(name, &mm)| (name.as_str(), Vec3::from_array(mm)))
+            .collect::<Vec<_>>();
+        state = space.translate_regions(&state, &offsets)?;
+    }
     let (edits, controls) = points::edits(&space, &base, &edit.offsets_mm)?;
     if !edits.is_empty() {
         state = space.adjust_vertices(&state, &edits)?;
@@ -352,6 +362,9 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         "globe_radius_mm":metrics.globe_radius_mm,"aperture_mm":metrics.aperture_mm,
         "neck_shift_m":shift.to_array(),"blink":blink_report,
     });
+    if !edit.region_offsets_mm.is_empty() {
+        report["region_offsets_mm"] = json!(edit.region_offsets_mm);
+    }
     if let Some(config) = controls {
         report["sculpt_points_sha256"] = json!(config);
     }
