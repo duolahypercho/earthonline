@@ -168,3 +168,73 @@ fn room_window_rays_bring_the_openings_light_once() {
     }
     assert!((mean / truth - 1.0).abs() < 1e-3 && truth > 1.0, "{mean} {truth}");
 }
+
+/// A wall point and a small far window, the same 65 rays a probe either way: the spread of what one
+/// history of the probe holds (16 frames) from probe to probe, and its mean against the truth.
+#[test]
+fn room_window_rays_still_a_wall_points_spread() {
+    // lp_direction (probe_trace.wgsl) with the frame's point in each cell (jitter.rs)
+    let direction = |cell: usize, at: [f64; 2]| {
+        let uv = [((cell % 8) as f64 + at[0]) * 0.25 - 1.0, ((cell / 8) as f64 + at[1]) * 0.25 - 1.0];
+        let d = 1.0 - (uv[0].abs() + uv[1].abs());
+        let r = 1.0 - d.abs();
+        let phi = if r != 0.0 { std::f64::consts::FRAC_PI_4 * ((uv[1].abs() - uv[0].abs()) / r + 1.0) } else { 0.0 };
+        let f = r * (2.0 - r * r).sqrt();
+        [f * uv[0].signum() * phi.cos().abs(), f * uv[1].signum() * phi.sin().abs(), d.signum() * (1.0 - r * r)]
+    };
+    // the wall point at the origin looks along +z; a 1.9 x 1.2 m window 7 m off, and a room of one tone
+    let (half, away, sky, room) = ([0.95, 0.6], 7.0, 3000.0, 30.0);
+    let through = |d: [f64; 3]| d[2] > 0.0 && (d[0] * away / d[2]).abs() <= half[0] && (d[1] * away / d[2]).abs() <= half[1];
+    // the window's irradiance on the point, by quadrature
+    let m = 400;
+    let mut truth_window = 0.0;
+    for i in 0..m * m {
+        let q = [((i % m) as f64 + 0.5) / m as f64 * 2.0 * half[0] - half[0], ((i / m) as f64 + 0.5) / m as f64 * 2.0 * half[1] - half[1]];
+        let r2 = q[0] * q[0] + q[1] * q[1] + away * away;
+        truth_window += sky * away * away / (r2 * r2) * 4.0 * half[0] * half[1] / (m * m) as f64;
+    }
+    let truth = truth_window + room * (std::f64::consts::PI - truth_window / sky);
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let cell_sr = 4.0 * std::f64::consts::PI / 64.0;
+    let mut run = |aimed: bool| {
+        let probes: Vec<f64> = (0..2000).map(|_| {
+            let mut sum = 0.0;
+            for _ in 0..16 {
+                let at = [random(), random()];
+                for cell in 0..64 {
+                    let d = direction(cell, at);
+                    let seen = if through(d) { if aimed { 0.0 } else { sky } } else { room };
+                    sum += seen * d[2].max(0.0) * cell_sr;
+                }
+                if aimed {
+                    let q = [(2.0 * random() - 1.0) * half[0], (2.0 * random() - 1.0) * half[1]];
+                    let r2 = q[0] * q[0] + q[1] * q[1] + away * away;
+                    sum += sky * (away / r2.sqrt()) * 4.0 * half[0] * half[1] * (away / r2.sqrt()) / r2;
+                } else {
+                    // the 65th ray, anywhere: its share of the sphere's mean
+                    let (z, turn) = (2.0 * random() - 1.0, random() * std::f64::consts::TAU);
+                    let flat = (1.0 - z * z).sqrt();
+                    let d = [flat * turn.cos(), flat * turn.sin(), z];
+                    let one = (if through(d) { sky } else { room }) * d[2].max(0.0) * 4.0 * std::f64::consts::PI;
+                    let grid: f64 = (0..64).map(|c| { let d = direction(c, at); (if through(d) { sky } else { room }) * d[2].max(0.0) * cell_sr }).sum();
+                    sum += (one - grid) / 65.0;
+                }
+            }
+            sum / 16.0
+        }).collect();
+        let mean = probes.iter().sum::<f64>() / probes.len() as f64;
+        let spread = (probes.iter().map(|p| (p - mean).powi(2)).sum::<f64>() / probes.len() as f64).sqrt();
+        (mean, spread / truth)
+    };
+    let (before, after) = (run(false), run(true));
+    println!("window on a wall point: truth {truth:.1}; before mean {:.1} spread {:.1} %; after mean {:.1} spread {:.1} %",
+        before.0, 100.0 * before.1, after.0, 100.0 * after.1);
+    assert!((after.0 / truth - 1.0).abs() < 0.03, "{after:?} {truth}");
+    assert!(after.1 < 0.5 * before.1, "{before:?} {after:?}");
+}
