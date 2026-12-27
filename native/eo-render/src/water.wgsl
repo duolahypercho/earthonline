@@ -412,9 +412,16 @@ fn w_atmo_dome(d: vec3<f32>) -> vec3<f32> {
     }
     // (the graded dome only where the slice still blends it in: under a deck, at dusk)
     if (skyu.atmo2.y >= 0.999) {
-        return at;
+        return w_sky_grade(at);
     }
-    return mix(lk_sky_dome(d), at, skyu.atmo2.y);
+    return w_sky_grade(mix(lk_sky_dome(d), at, skyu.atmo2.y));
+}
+
+// The sky the water mirrors off the screen takes the drawn sky's grade: without
+// it the blue hour's bay mirrored the tables' raw primary blue (b/y 2.6 where the
+// sky over it stood at 1.6), with a step where the screen's own sky took over.
+fn w_sky_grade(c: vec3<f32>) -> vec3<f32> {
+    return sky_twilight_colour(c, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w);
 }
 
 @group(1) @binding(0) var<uniform> look: Look;

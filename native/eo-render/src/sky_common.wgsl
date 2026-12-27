@@ -272,6 +272,33 @@ fn sky_dark_weight(sun_y: f32) -> f32 {
     return smoothstep(-0.10, -0.22, sun_y);
 }
 
+// The sky's colour held to a clear twilight's, on the scene's linear light: the tables drew the
+// blue hour at xy 0.18-0.22, 0.14-0.20 and the film curve pushed it on to the blue primary, where a
+// real zenith is about 0.24-0.26, 0.24-0.27. A blue past 1.7 of its luminance goes over to the
+// colour that the curve brings to that. After dark under `--night-colors` the sky takes the city's
+// navy violet, and gets back the lift the camera gives up by a lit street (`fog2.w`).
+fn sky_twilight_colour(c: vec3<f32>, natural_w: f32, sun_y: f32, night_colors: f32, lit_lift: f32) -> vec3<f32> {
+    var out = c;
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let y = dot(c, lw);
+    if (!(y > 0.0)) {
+        return c;
+    }
+    let w = natural_w * (1.0 - smoothstep(0.03, 0.10, sun_y));
+    if (w > 0.0) {
+        // (where the blue meets the rose band the colour is a soft mauve, not a violet)
+        let real = mix(vec3<f32>(0.80, 0.99, 1.65), vec3<f32>(1.16, 0.90, 1.50), smoothstep(0.80, 1.15, c.r / y));
+        let k = w * smoothstep(1.5, 2.3, c.b / y);
+        out = mix(out, real * (y / dot(real, lw)), k);
+    }
+    let night = night_colors * sky_dark_weight(sun_y);
+    if (night > 0.0) {
+        let navy = vec3<f32>(1.05, 0.95, 1.60);
+        out = mix(out, navy * (dot(out, lw) / dot(navy, lw)), 0.8 * night) * exp2(1.9 * lit_lift * night);
+    }
+    return out;
+}
+
 fn sky_above_bank(eye_y: f32, dh: f32, lid: f32, on: f32) -> f32 {
     if (!(on > 0.0)) {
         return 1.0;
