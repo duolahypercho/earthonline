@@ -111,6 +111,13 @@ struct FixedFit {
     panes: Vec<[f64; 6]>,
 }
 
+/// Whether a room of a plan that is not `fixed` gets a ceiling fitting (and so, under
+/// `--interior-light`, a lamp): not a stair, a closet too small for one or a room too low.
+pub(crate) fn ceiling_light(kind: &str, area: f64, height: f64) -> bool {
+    let least = if matches!(kind, "landing" | "entry") { 0.85 } else { 1.8 };
+    kind != "stair" && area >= least && height > 2.1
+}
+
 /// Whether a plan part is a window pane on the outside of the house.
 fn is_window_glass(part: &Part, floor: f64) -> bool {
     let is_door_glass = part.meta.get("close").and_then(|v| v.as_str()) == Some("door")
@@ -2590,9 +2597,8 @@ pub fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned,
                     }
                     // Ceiling luminaires: architectural 2x2 recessed LED cans in spacious Sunset living rooms
                     // (matching real renovated SF Sunset ceilings), single centered luminaire elsewhere.
-                    let min_light_area = if matches!(r.kind.as_str(), "landing" | "entry") { 0.85 } else { 1.8 };
                     // (a `fixed` plan brings its own fittings)
-                    if !hp.fixed && area >= min_light_area && ceil_y - y > 2.1 {
+                    if !hp.fixed && ceiling_light(&r.kind, area, ceil_y - y) {
                         let span_s = rect[1] - rect[0];
                         let span_w = rect[3] - rect[2];
                         if r.kind == "living" && span_s >= 4.2 && span_w >= 4.0 {

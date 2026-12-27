@@ -42,7 +42,7 @@ pub fn cap() -> u32 {
     if let Some(on) = FORCED.get() {
         return if on { CAP } else { 0 };
     }
-    let asked = crate::facade::last_switch(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1]);
+    let asked = crate::room_base::part(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1]);
     crate::lab::toggle_u32(TOGGLE, if asked { CAP } else { 0 })
 }
 

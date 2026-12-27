@@ -6,12 +6,13 @@
 //! With the switch off each interior keeps its own volume and lamps, byte for byte.
 //! How to add an interior: Docs/INTERIORS.md.
 
+use crate::enterable::Interior;
 use crate::facade::{given_switch, last_switch};
 use crate::interior_volumes::{
     IV_DEPTH_HAZE, IV_MICRO_AO, IV_PARALLAX_PROBE, IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT,
     IV_SEAL_SKY, IV_SEAL_SUN, IV_TUBE_SPEC, InteriorVolume, MAX_INTERIOR_VOLUMES,
 };
-use crate::shop_lights::{GpuShopLight, in_true_lux};
+use crate::shop_lights::{GpuShopLight, INTERIOR_TUBE_Y_KIND, in_true_lux, interior_practical};
 
 pub const SWITCHES: [&str; 2] = ["--interior-light", "--no-interior-light"];
 
@@ -301,6 +302,94 @@ pub fn footprint(f: &Footprint) -> Vec<InteriorVolume> {
     volumes(&parts)
 }
 
+/// The one seed every house's switches are drawn from.
+const CITY_SEED: u64 = 0x5f_1856;
+
+/// A number in 0..1 for switch `a`, `b` of the city (SplitMix64).
+fn chance(a: u32, b: u32) -> f64 {
+    let mut z = CITY_SEED.wrapping_add((u64::from(a) << 32 | u64::from(b)).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// The share of the city's rooms of `kind` with the light on at `hour` (0..24). `windowed`: the
+/// room has its own window, so by day it needs none. INFERRED: no measured switching record was
+/// used; the shape is the evening peak of household lighting.
+pub fn lit_share(kind: &str, windowed: bool, hour: f64) -> f64 {
+    let h = hour.rem_euclid(24.0);
+    if kind == "porch" {
+        return if (6.0..18.0).contains(&h) { 0.0 } else { 0.7 };
+    }
+    // bedrooms fill up late and go dark first
+    let bed = kind == "bedroom";
+    match h {
+        h if h < 0.5 => 0.3,
+        h if h < 5.5 => 0.05,
+        h if h < 7.0 => 0.3,
+        h if h < 9.0 => if windowed { 0.15 } else { 0.4 },
+        h if h < 17.0 => if windowed { 0.04 } else { 0.35 },
+        h if h < 18.5 => if windowed { 0.35 } else { 0.55 },
+        h if h < 23.0 => if bed { 0.5 } else { 0.8 },
+        _ => 0.35,
+    }
+}
+
+/// A ceiling fixture's lumens and colour (K) by its room.
+fn bulbs(kind: &str, can: bool, u: f64) -> (f64, f64) {
+    match kind {
+        "porch" => (450.0, 2800.0),
+        "kitchen" => (1600.0, 3000.0 + 500.0 * u),
+        "bath" | "laundry" => (800.0, 3000.0 + 500.0 * u),
+        "garage" | "utility" | "storage" => (1600.0, 3500.0),
+        // one of several recessed cans
+        _ if can => (800.0, 2700.0 + 300.0 * u),
+        _ => (800.0 + 800.0 * u, 2700.0 + 300.0 * u),
+    }
+}
+
+/// The lamps of an open house with no fixed plan: its ceiling fixtures (kit.rs draws them), each
+/// lit by its room's one switch at `hour`, its porch lamp by the porch's.
+pub fn house_lamps(building: u32, inner: &Interior, hour: f64) -> Vec<GpuShopLight> {
+    let Some(bs) = inner.walls.first().map(|w| w.basis) else { return vec![] };
+    let in_frame = |x: f64, z: f64| {
+        let (dx, dz) = (x - bs.origin[0], z - bs.origin[1]);
+        [dx * bs.u[0] + dz * bs.u[1], dx * bs.n[0] + dz * bs.n[1]]
+    };
+    let windows: Vec<([f64; 2], f64)> = inner
+        .windows
+        .iter()
+        .map(|p| {
+            let (x, z) = p.basis.at((p.s0 + p.s1) / 2.0, (p.w0 + p.w1) / 2.0);
+            (in_frame(x, z), (p.y0 + p.y1) / 2.0)
+        })
+        .collect();
+    let near = |r: [f64; 4], [s, w]: [f64; 2], pad: f64| s >= r[0] - pad && s <= r[1] + pad && w >= r[2] - pad && w <= r[3] + pad;
+    inner
+        .fixtures
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            let at = in_frame(f.pos[0], f.pos[2]);
+            let room = (f.kind != 3).then(|| inner.rooms.iter().position(|r| (r.ceiling_y - f.pos[1]).abs() < 0.05 && near(r.rect, at, 0.0))).flatten();
+            let (kind, windowed, switch) = match room.map(|k| (k, &inner.rooms[k])) {
+                Some((k, r)) => (r.kind.as_str(), windows.iter().any(|&(p, y)| (r.floor_y..r.ceiling_y).contains(&y) && near(r.rect, p, 0.45)), k as u32),
+                None if f.kind == 3 => ("porch", false, u32::MAX),
+                None => ("hall", false, i as u32 | 1 << 16),
+            };
+            if chance(building, switch) >= lit_share(kind, windowed, hour) {
+                return None;
+            }
+            let (lumens, kelvin) = bulbs(kind, f.radius < 0.12, chance(building, switch ^ 1 << 31));
+            let pos = [f.pos[0] as f32, (f.pos[1] - 0.12) as f32, f.pos[2] as f32];
+            let colour = crate::rooms::kelvin_to_linear(kelvin).map(|c| c as f32);
+            // a flush fitting sends its lumens into the half below it
+            let candela = (lumens / std::f64::consts::TAU) as f32;
+            Some(lamp(interior_practical(pos, [0.0, -1.0, 0.0], colour, candela, 8.0, f.radius as f32, INTERIOR_TUBE_Y_KIND, false)))
+        })
+        .collect()
+}
+
 /// How an interior of the game takes its light.
 pub enum Kind {
     /// On the base; `lamps` is the line of its file that brings its lamps ("" where the rule that
@@ -498,6 +587,125 @@ mod tests {
         }
         let inside = [-1290.80, 51.28, 1451.04];
         assert_eq!((room.meter_share(inside), room.doorway_weight(inside, [0.0, 0.0, 1.0])), (1.0, 0.0));
+    }
+
+    #[test]
+    fn a_houses_lights_follow_the_hour_and_the_days_light_from_one_seed() {
+        for kind in ["living", "bedroom", "hall", "kitchen"] {
+            for windowed in [false, true] {
+                let at = |h| lit_share(kind, windowed, h);
+                assert!(at(20.0) > at(13.0) && at(20.0) > at(3.0) && at(3.0) <= 0.05);
+            }
+        }
+        assert!(lit_share("hall", false, 13.0) > 5.0 * lit_share("living", true, 13.0));
+        assert_eq!((lit_share("porch", false, 12.0), lit_share("porch", false, 22.0)), (0.0, 0.7));
+        let many = (0..4000).filter(|&b| chance(b, 3) < 0.8).count();
+        assert!((3100..3300).contains(&many) && chance(7, 3) == chance(7, 3), "{many}");
+    }
+
+    #[test]
+    fn a_ceiling_fitting_becomes_a_lamp_under_it_when_its_switch_is_on() {
+        use crate::enterable::{BasisBox, CeilingFixture, PlanRoom};
+        let basis = eo_kit::frame::Basis { origin: [0.0; 2], u: [1.0, 0.0], n: [0.0, 1.0] };
+        let inner = Interior {
+            walls: vec![BasisBox { basis, s0: 0.0, s1: 4.0, y0: 0.0, y1: 2.7, w0: -0.1, w1: 0.0 }],
+            rooms: vec![PlanRoom {
+                storey: 0,
+                id: "living".into(),
+                kind: "living".into(),
+                rect: [0.0, 4.0, -5.0, 0.0],
+                floor_y: 0.0,
+                ceiling_y: 2.7,
+                floor_mat: Default::default(),
+                wall_rgb: 0,
+                ceiling_rgb: 0,
+                trim_rgb: 0,
+                trim_height_m: 0.0,
+            }],
+            fixtures: vec![CeilingFixture { pos: [2.0, 2.7, -2.5], radius: 0.22, kind: 0 }],
+            ..Interior::default()
+        };
+        // over the city most living rooms are lit in the evening and few at three in the night
+        let on = |h| (0..1000).filter(|&b| !house_lamps(b, &inner, h).is_empty()).count();
+        assert!((750..850).contains(&on(20.0)) && on(3.0) < 80, "{} {}", on(20.0), on(3.0));
+        let l = (0..50).flat_map(|b| house_lamps(b, &inner, 20.0)).next().expect("a lit room");
+        assert_eq!((l.pos, l.security), ([2.0, 2.58, -2.5], 2.0));
+        let lumens = f64::from(l.candela) * std::f64::consts::TAU;
+        assert!((799.0..1601.0).contains(&lumens), "{lumens}");
+    }
+
+    /// Rooms that get no lamp, each with why: a closet or passage under the kit's least for a
+    /// ceiling fitting, or a `fixed` plan's room whose own measured list has none.
+    const UNLIT: &[&str] = &[
+        // too small for the kit's ceiling fitting
+        "sunset-classic/short_hall",
+        "sunset-front-bedroom/front_hall",
+        "sunset-front-bedroom/passage",
+        "sunset-front-bedroom/bath_entry",
+        "sunset-open-remodel/short_hall",
+        "sunset-open-remodel/linen",
+        "sunset-three-storey/linen",
+        "sunset-three-storey/bath_store",
+        "sunset-center-entry/service_closet",
+        "edwardian-stacked/under_core",
+        "edwardian-stacked/front_closet",
+        "victorian-parlors/under_core",
+        "victorian-parlors/front_closet",
+        "victorian-dining/under_core",
+        "victorian-dining/front_closet",
+        "midcentury-garden/front_storage",
+        "bay-six-apartments/common_front_store",
+        "sunset-doelger-master/coat",
+        "sunset-doelger-master/bath_wc",
+        "sunset-doelger-master/pantry",
+        "sunset-terrazzo-open/bath_wc",
+        "sunset-terrazzo-open/pantry",
+        // the stucco home's own measured list lights these from the rooms beside them
+        "walk-in-stucco-home/stair_bottom",
+        "walk-in-stucco-home/entry",
+        "walk-in-stucco-home/closet",
+        "walk-in-stucco-home/stair_top",
+        "walk-in-stucco-home-tunnel/stair_bottom",
+        "walk-in-stucco-home-tunnel/entry",
+        "walk-in-stucco-home-tunnel/closet",
+        "walk-in-stucco-home-tunnel/stair_top",
+    ];
+
+    /// A plan added to `--house-plans` fails here until each room of it lies in a room of the
+    /// base and has a lamp, or is listed in `UNLIT`. Stairs and voids have no fitting.
+    #[test]
+    fn every_plans_rooms_are_on_the_base_and_lit() {
+        let mut unlit = vec![];
+        for plan in eo_kit::house_plans::all() {
+            let [w, d] = [plan.front_width_m, plan.depth_m];
+            let mut floor = 0.0;
+            let storeys: Vec<[f64; 2]> = plan.levels.iter().map(|l| (floor, floor += l.height_m).0).zip(&plan.levels).map(|(f, l)| [f, f + l.height_m]).collect();
+            let rooms = footprint(&Footprint {
+                origin: [0.0, 0.0],
+                u: [1.0, 0.0],
+                n: [0.0, 1.0],
+                ring: vec![[0.0, 0.0], [w, 0.0], [w, -d], [0.0, -d]],
+                storeys: storeys.clone(),
+                ..Footprint::default()
+            });
+            for (k, level) in plan.levels.iter().enumerate() {
+                for room in level.rooms.iter().filter(|r| !r.is_void() && !r.open_to_sky && r.kind != "stair") {
+                    let [x0, y0, x1, y1] = room.rect;
+                    let at = [((x0 + x1) / 2.0) as f32, (storeys[k][0] + 1.0) as f32, (-(y0 + y1) / 2.0) as f32];
+                    assert!(rooms.iter().any(|v| v.contains(at)), "{}/{}: outside every room of the base", plan.id, room.id);
+                    let lit = if plan.fixed {
+                        plan.lamps.iter().any(|l| l.level == k && room.all_rects().any(|r| (r[0]..=r[2]).contains(&l.at[0]) && (r[1]..=r[3]).contains(&l.at[1])))
+                    } else {
+                        room.all_rects().any(|r| crate::enterable_plans::ceiling_light(&room.kind, (r[2] - r[0]) * (r[3] - r[1]), level.height_m))
+                    };
+                    if !lit {
+                        unlit.push(format!("{}/{}", plan.id, room.id));
+                    }
+                }
+            }
+        }
+        unlit.retain(|r| !UNLIT.contains(&r.as_str()));
+        assert!(unlit.is_empty(), "rooms with no lamp: {unlit:#?}");
     }
 
     /// The code of a file without its tests and comments.

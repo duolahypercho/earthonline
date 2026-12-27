@@ -1985,13 +1985,15 @@ struct ShopLightRegistration {
     garages: Vec<GpuShopLight>,
     /// The streamed houses' lamps that are on.
     lamps: Vec<GpuShopLight>,
+    /// (`--interior-light`) the ceiling lamps of the open houses with no fixed plan.
+    open_lamps: Vec<GpuShopLight>,
     /// (`--front-fittings`) the resident near packs' porch lamps.
     porch: Vec<GpuShopLight>,
 }
 
 impl ShopLightRegistration {
     fn new(source_lighting: bool, initial: Vec<GpuShopLight>) -> Self {
-        Self { explicit: source_lighting.then_some(initial), windows: None, garages: vec![], lamps: vec![], porch: vec![] }
+        Self { explicit: source_lighting.then_some(initial), windows: None, garages: vec![], lamps: vec![], open_lamps: vec![], porch: vec![] }
     }
 
     fn set_windows(&mut self, mut windows: Vec<GpuShopLight>, legacy_prefix: impl FnOnce(&mut Vec<GpuShopLight>)) {
@@ -2013,6 +2015,7 @@ impl ShopLightRegistration {
         };
         all.extend_from_slice(&self.garages);
         all.extend_from_slice(&self.lamps);
+        all.extend_from_slice(&self.open_lamps);
         all.extend_from_slice(&self.porch);
         all
     }
@@ -2082,6 +2085,8 @@ pub struct ModelRuntime {
     pub items: Option<crate::house_items::ItemStream>,
     /// (`--front-fittings`) the kit's lamp count last handed to the sky.
     fit_light_generation: u64,
+    /// (`--interior-light`) the open houses and the quarter hour their lamps were set for.
+    open_lamps_for: (Vec<u32>, i64),
     /// Incremented whenever `Sky::set_shop_lights` replaces the buffer so interactive toggles re-apply.
     pub shop_lights_generation: u64,
 }
@@ -2335,6 +2340,7 @@ impl ModelRuntime {
         Self {
             items,
             fit_light_generation: 0,
+            open_lamps_for: (vec![], 0),
             model_state: vec![ModelState::Absent; world.authored.buildings.len()],
             model_gated,
             residency: Default::default(),
@@ -2452,6 +2458,20 @@ impl ModelRuntime {
         {
             self.bases.shop_lights.lamps = items.lights().to_vec();
             lights_changed = true;
+        }
+        // (`--interior-light`) the ceiling lamps of the open houses follow the hour
+        if let Some(items) = &self.items
+            && eo_render::room_base::asked()
+        {
+            let hour = renderer.look.time_of_day();
+            let mut houses: Vec<_> = items.open_houses().to_vec();
+            houses.sort_by_key(|e| e.building);
+            let now = (houses.iter().map(|e| e.building).collect::<Vec<_>>(), (hour * 4.0).floor() as i64);
+            if now != self.open_lamps_for {
+                self.open_lamps_for = now;
+                self.bases.shop_lights.open_lamps = houses.iter().flat_map(|e| eo_render::room_base::house_lamps(e.building, &e.interior, hour)).collect();
+                lights_changed = true;
+            }
         }
         if let (Some(items), Some(kit)) = (&self.items, &mut self.kit) {
             kit.show_rooms(renderer, &ctx.queue, |building| items.shown(building));
