@@ -12,23 +12,29 @@ use std::{fs::File, path::Path};
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
-pub fn scene() -> Scene {
+pub const SHADE_X: f32 = 10.;
+
+pub fn scene(shade: bool) -> Scene {
     let mut vertices = vec![];
     let mut indices = vec![];
     let color = rgba(128, 130, 132);
     // Continuous radius behind the subject keeps a horizon line out of the face.
-    let section = [(0., 12.), (0., -2.)]
+    let section = [(0., 12., glam::Vec3::Y), (0., -2., glam::Vec3::Y)]
         .into_iter()
         .chain((1..=24).map(|k| {
             let a = k as f32 / 24. * std::f32::consts::FRAC_PI_2;
-            (1. - a.cos(), -2. - a.sin())
+            (
+                1. - a.cos(),
+                -2. - a.sin(),
+                glam::Vec3::new(0., a.cos(), a.sin()),
+            )
         }))
-        .chain([(7., -3.)]);
-    for (i, (y, z)) in section.enumerate() {
-        for x in [-12., 12.] {
+        .chain([(7., -3., glam::Vec3::Z)]);
+    for (i, (y, z, n)) in section.enumerate() {
+        for x in [-16., 26.] {
             vertices.push(Vertex {
                 pos: [x, y, z],
-                normal: 0,
+                normal: eo_assets::glb::pack_normal(n),
                 color,
             });
         }
@@ -37,8 +43,21 @@ pub fn scene() -> Scene {
             indices.extend([a, a + 1, a + 2, a + 2, a + 1, a + 3]);
         }
     }
-    let world_min = [-12., 0., -3.];
-    let world_max = [12., 7., 12.];
+    if shade {
+        // Fixed, double-sided awning over a second mark. Move camera
+        // and performer together so sun and open shade share a lens.
+        let base = vertices.len() as u32;
+        for (x, z) in [(-3.4, 4.), (3.4, 4.), (-3.4, -2.9), (3.4, -2.9)] {
+            vertices.push(Vertex {
+                pos: [SHADE_X + x, 2.75, z],
+                normal: 0,
+                color,
+            });
+        }
+        indices.extend([0, 1, 2, 2, 1, 3, 2, 1, 0, 3, 1, 2].map(|i| base + i));
+    }
+    let world_min = [-16., 0., -3.];
+    let world_max = [26., 7., 12.];
     let object = GpuObject::new(
         ObjectKind::Landmark,
         world_min,

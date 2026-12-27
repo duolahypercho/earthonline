@@ -2,6 +2,7 @@
 //! Low-cost native lighting and motion studies. No city cook, substitute
 //! meshes, image compositing or separate character shader. See README.md.
 mod stage;
+mod surface;
 
 use anyhow::{Context, Result, ensure};
 use eo_agents::{
@@ -21,6 +22,10 @@ use std::{collections::BTreeSet, fs, path::PathBuf, time::Instant};
 struct Session {
     width: u32,
     height: u32,
+    #[serde(default)]
+    live_motion: bool,
+    #[serde(default)]
+    surface_only: bool,
     subjects: Vec<Subject>,
     shots: Vec<Shot>,
 }
@@ -50,6 +55,31 @@ struct Shot {
     tick: u32,
     #[serde(default)]
     overcast: bool,
+    #[serde(default)]
+    under_awning: bool,
+    #[serde(default)]
+    heading_deg: f32,
+}
+
+impl Subject {
+    fn library(&self) -> Result<Library> {
+        Library::motion_only(42).with_styled_portrait(
+            &self.actor,
+            Some(&self.fit),
+            true,
+            self.hair.parse::<PortraitHair>()?,
+        )
+    }
+}
+
+impl Shot {
+    fn center_x(&self) -> f32 {
+        if self.under_awning {
+            stage::SHADE_X
+        } else {
+            0.
+        }
+    }
 }
 
 fn label(s: &str) -> bool {
@@ -67,7 +97,7 @@ impl Session {
             "image dimensions or row stride"
         );
         ensure!(
-            !self.subjects.is_empty() && !self.shots.is_empty(),
+            !self.subjects.is_empty() && (self.surface_only || !self.shots.is_empty()),
             "empty session"
         );
         let mut ids = BTreeSet::new();
@@ -91,6 +121,7 @@ impl Session {
             );
             ensure!(
                 (0.0..24.0).contains(&shot.hour)
+                    && (-180.0..=180.0).contains(&shot.heading_deg)
                     && (-135.0..=135.0).contains(&shot.side_deg)
                     && (0.35..=9.0).contains(&shot.distance_m)
                     && (8.0..=90.0).contains(&shot.fov_deg)
@@ -110,13 +141,19 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
     let mut pool = LivePosePool::new(1);
     let mut output = None;
     let end = 60 + shot.tick;
+    let heading = f64::from(shot.heading_deg.to_radians());
     for tick in 0..=end {
         let t = f64::from(tick) / 60.;
         let distance = t * shot.speed;
+        let along = distance - f64::from(end) * shot.speed / 60.;
         let mut agent = player_body(
             lib,
-            [0., 0., distance - f64::from(end) * shot.speed / 60.],
-            0.,
+            [
+                f64::from(shot.center_x()) + along * heading.sin(),
+                0.,
+                along * heading.cos(),
+            ],
+            heading,
             shot.speed,
             distance / 1.43,
             t,
@@ -135,7 +172,11 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
             seated_wheel_local: None,
             seated_steer_rad: 0.,
             ev100: if (6.0..18.0).contains(&shot.hour) {
-                if shot.overcast { 10. } else { 14. }
+                if shot.overcast || shot.under_awning {
+                    10.
+                } else {
+                    14.
+                }
             } else {
                 3.
             },
@@ -172,8 +213,14 @@ fn camera(lib: &Library, model: u32, shot: &Shot, aspect: f32) -> Result<Camera>
     } else {
         eye_height - 0.025
     };
-    let side = shot.side_deg.to_radians();
-    let focus = Vec3::new(0., target, if shot.full { 0. } else { 0.055 });
+    let side = (shot.heading_deg + shot.side_deg).to_radians();
+    let heading = shot.heading_deg.to_radians();
+    let forward = if shot.full { 0. } else { 0.055 };
+    let focus = Vec3::new(
+        shot.center_x() + forward * heading.sin(),
+        target,
+        forward * heading.cos(),
+    );
     let eye = focus
         + Vec3::new(
             side.sin() * shot.distance_m,
@@ -211,6 +258,21 @@ fn main() -> Result<()> {
     spec.validate()?;
     fs::create_dir_all(&out)?;
     fs::copy(&file, out.join("session.json"))?;
+    if spec.surface_only {
+        ensure!(
+            passes.len() == 1 && passes[0].is_none(),
+            "surface audit uses no renderer"
+        );
+        for person in &spec.subjects {
+            let lib = person.library()?;
+            let metrics = surface::report(&lib)?;
+            fs::write(
+                out.join(format!("{}.json", person.name)),
+                serde_json::to_vec_pretty(&metrics)?,
+            )?;
+        }
+        return Ok(());
+    }
     let start = Instant::now();
     people_hero::set_hero_features(people_hero::HeroPeopleFeatures {
         portrait_dof: false,
@@ -218,6 +280,7 @@ fn main() -> Result<()> {
         ..people_hero::HeroPeopleFeatures::ALL
     });
     eo_render::agents::set_npc_realism(true);
+    eo_agents::npc_live_motion::set_enabled(spec.live_motion);
     let mut features = look::ShaderFeatures::NONE;
     features.npc_hero = true;
     look::set_shader_features(features);
@@ -231,20 +294,15 @@ fn main() -> Result<()> {
         "character sandbox on {} ({:?})",
         ctx.info.name, ctx.info.backend
     );
-    let mut renderer = Renderer::new(&ctx, &stage::scene(), stage::FORMAT, 1)?;
+    let stage = stage::scene(spec.shots.iter().any(|s| s.under_awning));
+    let mut renderer = Renderer::new(&ctx, &stage, stage::FORMAT, 1)?;
     let target = stage::Target::new(&ctx.device, spec.width, spec.height);
     eprintln!(
         "shared stage ready after {:.2}s",
         start.elapsed().as_secs_f64()
     );
     for person in &spec.subjects {
-        let hairstyle = person.hair.parse::<PortraitHair>()?;
-        let lib = Library::motion_only(42).with_styled_portrait(
-            &person.actor,
-            Some(&person.fit),
-            true,
-            hairstyle,
-        )?;
+        let lib = person.library()?;
         let cast = lib
             .meta
             .metahuman_actor
@@ -316,6 +374,10 @@ fn main() -> Result<()> {
                     "world_time_s": renderer.look.sky.world_time(),
                     "sun_altitude_deg": look.model.sun.altitude_deg,
                     "exposure": look.exposure,
+                    "key": look.key, "key_dir": look.key_dir, "sky": look.hemi_sky,
+                    "ambient": look.ambient, "shadows": look.shadow_strength,
+                    "under_awning": shot.under_awning, "overcast": shot.overcast,
+                    "live_motion": spec.live_motion, "heading_deg": shot.heading_deg,
                     "fov_y_deg": cam.fov_y_deg, "speed_m_s": shot.speed, "tick": shot.tick,
                     "shader_overlay": overlay_files,
                     "scope": "native character sandbox", "renderer": "eo-render",

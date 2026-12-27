@@ -14,7 +14,7 @@ Optional agent shader overlays use the same directory convention as the resident
 
 The sandbox honors `WGPU_BACKEND`. On Windows the DirectX path can use `WGPU_BACKEND=dx12` and `WGPU_DX12_COMPILER=dxc` with the Windows SDK compiler directory on the process search path. Record the backend for each comparison.
 
-A minimal session can use a single subject and several views. Paths in a session are relative to the process working directory. A width divisible by 64 keeps texture readback rows aligned.
+A minimal rendering session can use a single subject and several views. Paths in a session are relative to the process working directory. A width divisible by 64 keeps texture readback rows aligned.
 
 ```json
 {
@@ -55,4 +55,24 @@ A minimal session can use a single subject and several views. Paths in a session
 }
 ```
 
-Each shot can add `overcast`, `speed` in metres per second and `tick` at 60 Hz after one second of motion history. Camera yaw and vertical field of view are in degrees. Each actor loads through the game library. The same bind, pose pool, material inputs and renderer produce the image and the accompanying upload receipt. No image editing is applied. This is a controlled lighting and motion check. Use game simulation and camera draw telemetry for population costs and a street view for final visual review.
+For walking and light comparisons, add these optional fields to the session or shot.
+
+| Field | Meaning |
+| --- | --- |
+| Session `live_motion` | Enable the game’s live motion layer for the whole session. |
+| Shot `heading_deg` | Rotate the subject and camera together relative to the world. The camera offset `side_deg` remains relative to the subject. |
+| Shot `speed` and `tick` | Speed in metres per second and a sample at 60 Hz after one second of fixed motion history. |
+| Shot `overcast` | Use the cloudy weather preset. |
+| Shot `under_awning` | Move the actor and camera to the covered area. Confirm the shadow falls on the face at the chosen hour. |
+
+Keep the same shot list for each comparison. A session containing an awning includes its geometry in all shots. When comparing shader directories, repeat the first directory after the last one and check the repeated images. Matching input receipts alone cannot establish that a pixel difference was caused by a shader change.
+
+Each actor loads through the game library. The same bind, pose pool, material inputs and renderer produce the image and the accompanying upload receipt. No image editing is applied. This is a controlled lighting and motion check. Use game simulation and camera draw telemetry for population costs and a street view for final visual review.
+
+## CPU surface check
+
+Use the same subject records, set `"surface_only": true` and `"shots": []`, and omit shader directories. This mode loads the native model and writes a JSON report per person without opening a GPU device. It compares the full and reduced live meshes, which are separate from the three distant crowd tiers.
+
+For each indexed face corner, the report finds a triangle in the reduced high-resolution UV chart and keeps that triangle and its interpolation weights through six poses. A shared UV boundary can have several candidates. The closest neutral position breaks that tie. The report counts corners missed by the reduced chart, including missed moving corners for each pose. The motion statistics include points displaced at least 0.15 mm on the full face. Each motion error compares the two expression offsets. The posed error also includes any difference in the neutral surfaces. The rounded vowel uses the speech controller’s lip and jaw weights. Missing movement is an error.
+
+All distances are in millimetres before joint skinning. Use the [rig study](RIG-STUDY.md) and the rendered motion checks for the rest of the evaluation.
