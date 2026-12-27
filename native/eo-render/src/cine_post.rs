@@ -181,8 +181,8 @@ pub struct CineUniform {
     /// (EV; 0 metered); z (`--true-sunset`) the dusk's largest under-correction (EV).
     pub cam10: [f32; 4],
     /// (`--room-exposure`) x the doorway meter's largest move (EV), y the doorway's shadow lift
-    /// (EV), z a room's window hold (EV), w 1 on a frame the eye jumped (the meter starts at its
-    /// own reading). `cam10.w` is the doorway's weight.
+    /// (EV), z a room's window hold (EV), w `eye_jumped`'s level this frame (the meter starts at
+    /// its own reading). `cam10.w` is the doorway's weight.
     pub cam11: [f32; 4],
 }
 
@@ -3011,7 +3011,7 @@ pub struct CineGpu {
     /// (`--room-exposure`) how far the eye looks into a room from outside (0..1).
     doorway: Mutex<f32>,
     /// (`--room-exposure`) the eye jumped or turned right round since the last frame.
-    jumped: Mutex<bool>,
+    jumped: Mutex<u8>,
     /// (eo-app `--clip`) the clip's own lens `(focus_m, f_number)`, None as before.
     clip_lens: Mutex<Option<(f32, f32)>>,
 }
@@ -3326,7 +3326,7 @@ impl CineGpu {
                 .collect()
         };
         let camera = camera_in.then(|| CameraGpu::new(device));
-        Self { pipeline, bgl, uniform, uniform_upstream, photo, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None), doorway: Mutex::new(0.0), jumped: Mutex::new(false), clip_lens: Mutex::new(None) }
+        Self { pipeline, bgl, uniform, uniform_upstream, photo, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None), doorway: Mutex::new(0.0), jumped: Mutex::new(0), clip_lens: Mutex::new(None) }
     }
 
     /// One bind group per post source (the HDR scene, the resolved history 0, 1).
@@ -3438,7 +3438,7 @@ impl CineGpu {
         *self.clip_lens.lock().unwrap() = lens;
     }
 
-    pub(crate) fn set_jumped(&self, jumped: bool) {
+    pub(crate) fn set_jumped(&self, jumped: u8) {
         *self.jumped.lock().unwrap() = jumped;
     }
 
@@ -3582,7 +3582,7 @@ impl CineGpu {
             // opening, and how far a room's view out of its windows is held down
             u.cam10[3] = *self.doorway.lock().unwrap() * crate::natural_sky::room_exposure();
             let ev = |name: &str, dflt: u32| crate::lab::toggle_u32(name, dflt).min(300) as f32 / 100.0;
-            u.cam11 = [ev("door_meter_centi", 150), ev("door_lift_centi", 100), ev("window_hold_centi", 80), f32::from(u8::from(*self.jumped.lock().unwrap()))];
+            u.cam11 = [ev("door_meter_centi", 150), ev("door_lift_centi", 100), ev("window_hold_centi", 80), f32::from(*self.jumped.lock().unwrap())];
         }
         if camera && crate::look::shader_features().portrait_dof {
             if let Some((focus_m, f_num)) = *self.portrait_dof.lock().unwrap() {
@@ -5444,12 +5444,15 @@ mod clip_lens_tests {
         let mut no_cut = 0.0;
         assert!((frame(street, room, false, &mut no_cut, dt) - street).abs() < 0.1, "a walk adapts over time");
         let w = crate::wgsl!("cine_camera.wgsl");
-        for part in ["let jumped = cine.cam11.w > 0.5", "crossing = -CAM_SETTLE_S;", "} else if (!cut && crossing < 0.0) {"] {
+        for part in ["let jumped = cine.cam11.w > 1.5 ||", "crossing = -CAM_SETTLE_S;", "} else if (!cut && crossing < 0.0) {"] {
             assert!(w.contains(part), "{part}");
         }
         let at = ([0.0f32, 1.6, 0.0], [1.0f32, 0.0, 0.0]);
-        assert!(crate::look::eye_jumped(at, ([0.0, 1.6, 1.5], [1.0, 0.0, 0.0])) && crate::look::eye_jumped(at, (at.0, [0.0, 0.0, 1.0])));
-        assert!(!crate::look::eye_jumped(at, ([0.05, 1.6, 0.0], [0.99, 0.0, 0.14])));
+        let level = |eye, fwd| crate::look::eye_jumped(at, (eye, fwd));
+        assert_eq!(level([0.0, 1.6, 1.5], [1.0, 0.0, 0.0]), 1);
+        assert_eq!(level(at.0, [0.0, 0.0, 1.0]), 1);
+        assert_eq!(level([30.0, 1.6, 0.0], [1.0, 0.0, 0.0]), 2);
+        assert_eq!(level([0.05, 1.6, 0.0], [0.99, 0.0, 0.14]), 0);
     }
 
     /// (`--room-exposure`) deep shade by day reads (cine_camera.wgsl), from the c0 frames: the

@@ -974,7 +974,7 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         let target_ev = ev_hour + corr;
         // a cut (no history), the first frame, or a far jump snaps; else converge.
         // (`cam11.w`: the CPU saw the eye jump or turn right round in a room)
-        let jumped = cine.cam11.w > 0.5 && (cine.cam10.x > 0.0 || st.room_prev > 0.0);
+        let jumped = cine.cam11.w > 1.5 || (cine.cam11.w > 0.5 && (cine.cam10.x > 0.0 || st.room_prev > 0.0));
         let cut = skyu.taa.y < 0.5 || st.init < 0.5 || jumped || !(abs(st.ev - target_ev) < 12.0);
         var ev = target_ev;
         if (!cut) {
@@ -1006,7 +1006,7 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         let share_now = clamp(cine.cam10.x, 0.0, 1.0);
         let in_cut_room = cine.cam11.x > 0.0 && (share_now > 0.0 || st.room_prev > 0.0);
         var crossing = select(st.crossing, 0.0, cut || !(st.crossing == st.crossing));
-        if (cut && in_cut_room) {
+        if (cut && (in_cut_room || cine.cam11.w > 1.5)) {
             crossing = -CAM_SETTLE_S;
         }
         let in_rooms = cine.cam11.x > 0.0 && (share_now > 0.0 || st.room_prev > 0.0);

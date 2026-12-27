@@ -9546,7 +9546,7 @@ impl LookGpu {
             c.set_jumped({
                 let now = (cam.eye.to_array(), cam.forward().to_array());
                 let mut last = self.last_eye.lock().unwrap();
-                let jumped = last.is_none_or(|l| eye_jumped(l, now));
+                let jumped = last.map_or(2, |l| eye_jumped(l, now));
                 *last = Some(now);
                 jumped
             });
@@ -10319,10 +10319,15 @@ fn blend_dome_env_sh(dome: &[eo_look::math::Rgb; 9], frame: &[eo_look::math::Rgb
 
 /// (`--room-exposure`) a step of over a metre or a turn of over 45 degrees between two frames is
 /// a jump (a film's cut, a teleport, a respawn), not a walk.
-pub(crate) fn eye_jumped(last: ([f32; 3], [f32; 3]), now: ([f32; 3], [f32; 3])) -> bool {
+/// 0 a walk, 1 such a jump (it counts in a room), 2 a teleport of over 20 m (it counts anywhere).
+pub(crate) fn eye_jumped(last: ([f32; 3], [f32; 3]), now: ([f32; 3], [f32; 3])) -> u8 {
     let step: f32 = (0..3).map(|i| (now.0[i] - last.0[i]).powi(2)).sum();
     let facing: f32 = (0..3).map(|i| now.1[i] * last.1[i]).sum();
-    step > 1.0 || facing < std::f32::consts::FRAC_1_SQRT_2
+    if step > 400.0 {
+        2
+    } else {
+        u8::from(step > 1.0 || facing < std::f32::consts::FRAC_1_SQRT_2)
+    }
 }
 
 #[cfg(test)]
