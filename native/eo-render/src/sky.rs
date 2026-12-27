@@ -4874,7 +4874,9 @@ impl SkyGpu {
         }
         let mut s = self.state.lock().unwrap();
         let on = s.opts.lights && (s.lights_live || s.shops_live || s.opts.cinematic);
-        enc.clear_buffer(&self.counter, 0, None);
+        // (word 3 carries the last list's length over: sky_lights.wgsl `LT_HOLD`)
+        enc.clear_buffer(&self.counter, 0, Some(12));
+        enc.clear_buffer(&self.counter, 16, None);
         let ncl = CLUSTERS[0] * CLUSTERS[1] * CLUSTERS[2];
         if !on {
             enc.clear_buffer(&self.clusters, 0, Some(ncl as u64 * 4));
