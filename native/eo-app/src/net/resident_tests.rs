@@ -192,6 +192,35 @@ struct Appearance {
     scale: u32,
 }
 
+fn population_batch(start: u32, block: u32) -> (Vec<Desired>, HashMap<u32, (u32, bool)>) {
+    let mut expected = HashMap::new();
+    let mut desired = Vec::new();
+    for n in start..start + 100 {
+        // A four by four cell neighbourhood, straddling the nonzero
+        // origin wrap. Only the home page can own the named roles.
+        let page = n % 16;
+        let origin = 1 + (65535 - 512 + 255 * (page / 4) + page % 4) % 65535;
+        let ordinal = n / 16;
+        let local = (block + page) * eo_server::regions::ID_BLOCK + ordinal;
+        let birth = (origin << 16) | ordinal;
+        assert!(expected.insert(local, (birth, page == 0)).is_none());
+        desired.push(Desired {
+            id: net_id(CLASS_WALKER, local),
+            state: QState {
+                x: (n % 10) as i32 * 128,
+                z: -((n / 10 % 10) as i32) * 128,
+                kind: KIND_WALKER_BASE as u8,
+                ..Default::default()
+            }
+            .with_walker_origin(origin as u16)
+            .with_cast_page(page == 0),
+            weight: 1.,
+        });
+    }
+    desired.sort_unstable_by_key(|d| d.id);
+    (desired, expected)
+}
+
 /// Recreate one session without loading a city or opening a socket. The
 /// installed UDP test below covers real reconnects. Here a client receives
 /// a bounded moving interest set, including changes against an acknowledged
@@ -217,32 +246,10 @@ fn replay_population(
     for batch in 0..POPULATION / BATCH {
         let start = BATCH * if reverse { POPULATION / BATCH - 1 - batch } else { batch };
         let mut region = AgentBuffer::default();
-        let mut expected = HashMap::new();
+        let mut expected;
         if let Some(block) = transport_block {
-            let mut desired = Vec::new();
-            for n in start..start + BATCH {
-                // A four by four cell neighbourhood, straddling the nonzero
-                // origin wrap. Only the home page can own the named roles.
-                let page = n % 16;
-                let origin = 1 + (65535 - 512 + 255 * (page / 4) + page % 4) % 65535;
-                let ordinal = n / 16;
-                let local = (block + page) * eo_server::regions::ID_BLOCK + ordinal;
-                let birth = (origin << 16) | ordinal;
-                assert!(expected.insert(local, (birth, page == 0)).is_none());
-                desired.push(Desired {
-                    id: net_id(CLASS_WALKER, local),
-                    state: QState {
-                        x: (n % 10) as i32 * 128,
-                        z: -((n / 10 % 10) as i32) * 128,
-                        kind: KIND_WALKER_BASE as u8,
-                        ..Default::default()
-                    }
-                    .with_walker_origin(origin as u16)
-                    .with_cast_page(page == 0),
-                    weight: 1.,
-                });
-            }
-            desired.sort_unstable_by_key(|d| d.id);
+            let mut desired;
+            (desired, expected) = population_batch(start, block);
             let tick = batch * 2 + 1;
             let (wire, stats) = server.build(SnapHeader { tick, ..Default::default() }, &desired, 4096);
             assert_eq!(stats.deferred, 0);
@@ -271,6 +278,7 @@ fn replay_population(
                 assert_eq!((look.birth, look.cast_page), expected[&look.id]);
             }
         } else {
+            expected = HashMap::new();
             for id in start..start + BATCH {
                 expected.insert(id, (id, true));
                 region.walkers.push(AgentInstance {
@@ -335,6 +343,16 @@ fn report_population(label: &str, library: &Library, population: &BTreeMap<u32, 
     );
 }
 
+fn installed_library() -> Arc<Library> {
+    use eo_data::external::{METAHUMAN_ACTOR, METAHUMAN_CROWD, METAHUMAN_FIT};
+    let packs = [METAHUMAN_ACTOR, METAHUMAN_FIT, METAHUMAN_CROWD];
+    let [actor, fit, crowd] = packs.map(|set| set.root().unwrap());
+    let seed = u64::from(RESIDENT_SEED);
+    Arc::new(Library::motion_only(seed)
+        .with_styled_portrait(&actor, Some(&fit), true, PortraitHair::Source).unwrap()
+        .with_resident_profiles(&crowd, PortraitHair::Source, seed).unwrap())
+}
+
 #[test]
 fn installed_residents_keep_ten_thousand_births_across_local_and_wire_replays() {
     use eo_data::external::{METAHUMAN_ACTOR, METAHUMAN_CROWD, METAHUMAN_FIT};
@@ -343,21 +361,14 @@ fn installed_residents_keep_ten_thousand_births_across_local_and_wire_replays() 
         eprintln!("skipping the optional installed actor, fit and resident packs");
         return;
     }
-    let [actor, fit, crowd] = packs.map(|set| set.root().unwrap());
-    let seed = u64::from(RESIDENT_SEED);
-    let load = || {
-        Arc::new(Library::motion_only(seed)
-            .with_styled_portrait(&actor, Some(&fit), true, PortraitHair::Source).unwrap()
-            .with_resident_profiles(&crowd, PortraitHair::Source, seed).unwrap())
-    };
-    let library = load();
+    let library = installed_library();
     let local = replay_population(&library, None, false);
     let online = replay_population(&library, Some(2), false);
     let names = library.meta.model_names.clone();
     // A fresh cook must select the same fitted models. Drop the first library
     // before loading the second so the two sets of meshes never coexist.
     drop(library);
-    let library = load();
+    let library = installed_library();
     assert_eq!(library.meta.model_names, names);
     for (before, block) in [(&local, None), (&online, Some(6007))] {
         let after = replay_population(&library, block, true);
@@ -517,4 +528,236 @@ fn installed_resident_appearances_survive_udp_reconnect_and_reversed_restart() {
     let mut a = Peer::join(&restarted, "resident-ada", spawn, library.clone());
     let after = shared_births(&mut b, &mut a, &library, 0);
     same_overlap(&before, &after, "server restart and reversed joins");
+}
+
+/// Exercise the complete eo-net client without loading a city. This peer
+/// supplies deterministic interest sets, not gameplay or authentication.
+mod loopback {
+    use super::*;
+    use eo_agents::wardrobe::Generator;
+    use eo_net::conn::Connection;
+    use eo_net::link::{Conditions, Link};
+    use eo_net::proto::{self, Accept, Challenge, Hello, Kind, Resume};
+    use eo_net::wire::InputPacket;
+
+    const PLAYER: Resume = Resume { player_id: 123, key: 456 };
+
+    fn accept(link: &Link, client: &NetClient, tick: u32, resumed: bool) -> u64 {
+        let peer = client.link.local_addr();
+        let mut packet = [0; 2048];
+        let hello = wait_for("loopback request", || {
+            let (size, from) = link.recv(&mut packet)?;
+            let (kind, mut reader) = proto::peek(&packet[..size])?;
+            (from == peer && kind == Kind::Request)
+                .then(|| Hello::read(kind, &mut reader).unwrap())
+        });
+        assert_eq!(hello.version, proto::PROTOCOL_VERSION);
+        assert_eq!(hello.resume, resumed.then_some(PLAYER));
+        let challenge = Challenge {
+            client_salt: hello.client_salt,
+            server_salt: 5,
+            cookie: 7,
+        };
+        let mut out = Vec::new();
+        challenge.write(&mut out);
+        link.send(&out, peer);
+        let response = wait_for("loopback response", || {
+            let (size, from) = link.recv(&mut packet)?;
+            let (kind, mut reader) = proto::peek(&packet[..size])?;
+            (from == peer && kind == Kind::Response)
+                .then(|| Hello::read(kind, &mut reader).unwrap())
+        });
+        assert_eq!(response.client_salt, hello.client_salt);
+        assert_eq!(response.server_salt, challenge.server_salt);
+        assert_eq!(response.cookie, challenge.cookie);
+        assert_eq!(response.resume, hello.resume);
+        let connection = hello.client_salt ^ challenge.server_salt;
+        out.clear();
+        Accept {
+            connection,
+            player_id: PLAYER.player_id,
+            resume_key: PLAYER.key,
+            tick_hz: proto::TICK_HZ as u8,
+            snapshot_hz: 20,
+            server_tick: tick,
+            input_seq: 0,
+            weather: Default::default(),
+            state: Vec::new(),
+            car_spawns: Vec::new(),
+            resumed,
+            folds: false,
+        }.write(&mut out);
+        link.send(&out, peer);
+        let accepted = wait_for("client acceptance", || {
+            client.take_events().into_iter().find_map(|event| match event {
+                Event::Accepted(accepted) => Some(accepted),
+                _ => None,
+            })
+        });
+        assert_eq!(accepted.resumed, resumed);
+        assert_eq!(client.player_id(), PLAYER.player_id);
+        connection
+    }
+
+    fn replay(mut visit: impl FnMut(usize, u32, &[eo_net::snapshot::Shown])) {
+        let link = Link::bind("127.0.0.1:0", Conditions::NONE, 1).unwrap();
+        let mut cfg = ClientConfig::new(link.local_addr(), "dev:resident-loopback");
+        cfg.timeout_s = 1.;
+        let client = NetClient::connect(cfg).unwrap();
+        let peer = client.link.local_addr();
+        assert!(peer.ip().is_loopback());
+        let mut server = Replicator::new();
+        let mut tick = 1;
+        let mut packet = [0; 2048];
+        let mut fragmented = 0;
+        for (epoch, block) in [2, 6007].into_iter().enumerate() {
+            let reverse = epoch == 1;
+            if reverse {
+                client.set_blackout(true);
+                wait_for("client timeout", || {
+                    (client.status().phase == Phase::Reconnecting).then_some(())
+                });
+                assert!(client.view_at(f64::from(tick)).is_none());
+                server.reset();
+                client.set_blackout(false);
+            }
+            let connection = accept(&link, &client, tick, reverse);
+            let mut conn = Connection::new();
+            for batch in 0..100 {
+                let start = 100 * if reverse { 99 - batch } else { batch };
+                let (mut desired, expected) = population_batch(start, block);
+                for step in 0..2 {
+                    if step == 1 {
+                        for d in &mut desired {
+                            d.state.x += 1;
+                        }
+                    }
+                    let header = SnapHeader {
+                        tick: tick + step,
+                        sim_time: f64::from(tick + step) / f64::from(proto::TICK_HZ),
+                        ..Default::default()
+                    };
+                    let (data, stats) = server.build(header, &desired, 4096);
+                    assert_eq!(stats.full, batch == 0 && step == 0);
+                    assert_eq!(stats.deferred, 0);
+                    if step == 1 {
+                        assert_eq!(stats.updated, 100);
+                    }
+                    // Match eo-server's snapshot envelope and reverse fragment
+                    // arrival on resume. Replicator still requires sorted IDs.
+                    let room = proto::MTU - 40;
+                    let count = data.len().div_ceil(room);
+                    fragmented += usize::from(count > 1);
+                    for part in 0..count {
+                        let index = if reverse { count - 1 - part } else { part };
+                        let mut out = Vec::new();
+                        proto::begin_connected(Kind::Snapshot, connection, &mut out);
+                        conn.begin_packet(&mut out);
+                        out.extend_from_slice(&stats.seq.to_le_bytes());
+                        out.extend_from_slice(&[index as u8, count as u8]);
+                        out.extend_from_slice(&data[index * room..data.len().min((index + 1) * room)]);
+                        assert!(out.len() <= proto::MTU);
+                        link.send(&out, peer);
+                    }
+                    wait_for("client snapshot acknowledgement", || {
+                        let (size, from) = link.recv(&mut packet)?;
+                        let (kind, mut reader) = proto::peek(&packet[..size])?;
+                        if from != peer || kind != Kind::Input || reader.u64().ok()? != connection {
+                            return None;
+                        }
+                        conn.receive(&mut reader).unwrap()?;
+                        let input = InputPacket::read(reader.rest()).unwrap();
+                        (input.ack_snapshot == stats.seq).then_some(())
+                    });
+                    server.ack(stats.seq);
+                }
+                let view = client.view_at(f64::from(tick) + 0.5).unwrap();
+                assert_eq!(view.a.header.tick, tick);
+                assert_eq!(view.b.header.tick, tick + 1);
+                assert_eq!(view.b.header.baseline, view.a.header.seq);
+                let mut shown = Vec::new();
+                interpolate(&view.a, &view.b, view.tick, 0., &mut shown);
+                if reverse {
+                    shown.reverse();
+                }
+                assert_eq!(shown.len(), 100);
+                for walker in &shown {
+                    let local = walker.id & 0x3fff_ffff;
+                    assert_eq!(class_of(walker.id), CLASS_WALKER);
+                    assert_eq!((walker.walker_look.unwrap(), walker.cast_page), expected[&local]);
+                }
+                visit(epoch, tick, &shown);
+                tick += 2;
+            }
+        }
+        let status = client.status();
+        assert_eq!(status.snapshots, 400);
+        assert_eq!(status.snapshots_lost, 0);
+        assert_eq!(status.reconnects, 1);
+        assert!(fragmented >= 2);
+        println!("UDP: {} snapshots, {fragmented} fragmented, {} reconnect, {} lost",
+                 status.snapshots, status.reconnects, status.snapshots_lost);
+    }
+
+    #[test]
+    fn resident_wardrobes_survive_udp_resume_and_reordered_records() {
+        let seeds = [u64::from(RESIDENT_SEED), 42];
+        let mut records = [BTreeMap::new(), BTreeMap::new()];
+        replay(|epoch, _, shown| {
+            for walker in shown {
+                let birth = walker.walker_look.unwrap();
+                let codes = seeds.map(|seed| !Generator::new(seed).network_walker(birth) & 0x00ff_ffff);
+                assert!(records[epoch].insert(birth, (walker.cast_page, codes)).is_none());
+            }
+        });
+        assert_eq!(records[0].len(), 10_000);
+        assert_eq!(records[0], records[1]);
+        for (i, seed) in seeds.into_iter().enumerate() {
+            let codes: HashSet<_> = records[0].values().map(|(_, codes)| codes[i]).collect();
+            assert_eq!(codes.len(), 10_000);
+            assert!(!codes.contains(&0));
+            println!("seed {seed}: {} birth keys, {} generated wardrobe codes before named roles",
+                     records[0].len(), codes.len());
+        }
+        assert!(records[0].values().any(|(_, codes)| codes[0] != codes[1]));
+    }
+
+    #[test]
+    fn installed_residents_survive_udp_resume_and_reordered_profiles() {
+        let library = installed_library();
+        let expected = replay_population(&library, Some(2), false);
+        let mut feed = Feeder::new(library.clone(), Ground::Flat, None, RESIDENT_SEED).unwrap();
+        feed.context.cam_pos = [0., 1.65, 0.];
+        let mut records = [BTreeMap::new(), BTreeMap::new()];
+        replay(|epoch, tick, shown| {
+            let mut region = AgentBuffer::default();
+            for walker in shown {
+                push_online_walker(&mut region, walker, walker.pos.map(|p| p as f32));
+            }
+            let by_id: HashMap<_, _> = region.walker_looks.iter().map(|p| (p.id, *p)).collect();
+            let mut instances = Vec::new();
+            feed.build(&Frame {
+                regions: vec![region],
+                time: f64::from(tick) / f64::from(proto::TICK_HZ),
+                ..Default::default()
+            }, &mut instances);
+            assert_eq!(feed.walker_slots.len(), 100);
+            for slot in &feed.walker_slots {
+                let look = by_id[&(slot.id as u32)];
+                let body = instances[slot.index];
+                let appearance = Appearance {
+                    cast_page: look.cast_page,
+                    model: body.model,
+                    outfit: body.color & 0x00ff_ffff,
+                    scale: body.scale.to_bits(),
+                };
+                assert_eq!(expected[&look.birth], appearance, "birth {:#x}", look.birth);
+                assert!(records[epoch].insert(look.birth, appearance).is_none());
+            }
+        });
+        for population in &records {
+            assert_eq!(population, &expected);
+        }
+        report_population("UDP resume, seed 17", &library, &records[1]);
+    }
 }
