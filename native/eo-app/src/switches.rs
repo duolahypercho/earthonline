@@ -894,6 +894,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-night-occupancy", "as --night-occupancy"),
     ("--night-steady", "lit bands, lines and the video crown filtered so they do not flash far off (eo-render rooms.wgsl, landmarks_surface.wgsl)"),
     ("--no-night-steady", "as --night-steady"),
+    ("--true-crowns", "the Salesforce crown as a darker open rounded lantern, without sub-pixel metal on the shaft (eo-landmarks towers3.rs)"),
+    ("--no-true-crowns", "as --true-crowns"),
     ("--eave-lamps", "lamps under landmark eaves after dusk (eo-landmarks lights.rs eave_lamps): landmark lights"),
     ("--no-eave-lamps", "as --eave-lamps"),
     ("--wall-weather", "one wear rule for walls near and far (eo-render rooms.wgsl ww_wall): buildings"),

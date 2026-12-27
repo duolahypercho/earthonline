@@ -4780,15 +4780,17 @@ fn wl_floor_share(group: u32, fl: i32, office: bool, env: vec4<f32>, work: vec4<
         return clamp(WL_HOME_LIT * hour * (0.55 + 0.9 * hb), 0.0, 0.7);
     }
     if (NO_ON) {
-        // (`--night-occupancy`) after hours most floors are dark: a few tenants at work, a few
-        // floors half lit, the cleaners' few lamps. `s` is the drives' office share (0.62 at
-        // 18:00, 0.32 at 20:00, 0.12 at midnight); the windows lit are about 0.2 soon after
-        // sunset, 0.12 at 20:00, 0.06 late (INFERRED from the dusk photographs). No holiday
-        // floor: December's lights are crowns and outlines, not whole floors.
+        // (`--night-occupancy`) lit by the hour. COUNTED by hand, windows lit of windows seen:
+        // Fri 1 Dec 2023 18:26 from Twin Peaks (CRITIC/photos/10-pyramid-dusk-2) a dark office
+        // tower 121 of 288, a beige midrise 28 of 132; Sun 7 Feb 2016 18:21 (night reference A3)
+        // one office slab 5 floors of 12; Wed 18 Jan 2023 20:42 (reference D2) one tower 22 of 51.
+        // So: 0.40 soon after sunset on a weekday, 0.26 at 20:00, 0.11 at midnight (midnight is
+        // INFERRED: no count). `s` is the drives' office share (0.55, 0.32, 0.12 at those
+        // hours). No holiday floor: December's lights are crowns and outlines, not whole floors.
         let s = work.x / dusk;
         let busy = 0.4 + 1.2 * hb;
-        let pf = clamp(0.30 * s * busy, 0.0, 0.6);
-        let pp = pf + clamp(0.35 * s * busy, 0.0, 0.35);
+        let pf = clamp(0.75 * s * busy, 0.0, 0.75);
+        let pp = pf + clamp(0.6 * s * busy, 0.0, 0.3);
         let own = wl_h(group, fl, 312u) < 0.25;
         let h = wl_h(group, select((fl + i32(hb * 2.0)) >> 1u, fl + 4096, own), 302u);
         let storey = select(select(select(0.012, 0.11, h < pp + 0.15), 0.34, h < pp), 0.85, h < pf);
