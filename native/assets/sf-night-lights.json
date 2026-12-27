@@ -20,7 +20,8 @@
     "white"
    ],
    "basis": "published event colours; white default inferred",
-   "source": "https://en.wikipedia.org/wiki/Coit_Tower"
+   "source": "https://en.wikipedia.org/wiki/Coit_Tower",
+   "model": true
   },
   {
    "name": "Ferry Building clock tower",
@@ -38,7 +39,8 @@
     "amber"
    ],
    "basis": "photo",
-   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg"
+   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
+   "model": true
   },
   {
    "name": "One Rincon Hill South Tower crown",
@@ -131,7 +133,8 @@
    ],
    "basis": "published: full colour, changing nightly",
    "source": "https://en.wikipedia.org/wiki/Salesforce_Tower",
-   "when": "plain"
+   "when": "plain",
+   "model": true
   },
   {
    "name": "Salesforce violet top, holidays",
@@ -148,7 +151,8 @@
    ],
    "basis": "photo (2023-12-02)",
    "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
-   "when": "holiday"
+   "when": "holiday",
+   "model": true
   },
   {
    "name": "Salesforce blue band, holidays",
@@ -165,7 +169,8 @@
    ],
    "basis": "photo (2023-12-02)",
    "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
-   "when": "holiday"
+   "when": "holiday",
+   "model": true
   },
   {
    "name": "Transamerica spire, any evening",
@@ -233,7 +238,8 @@
    ],
    "basis": "published: soft white",
    "source": "https://www.sf.gov/information--about-city-halls-exterior-lighting",
-   "when": "plain"
+   "when": "plain",
+   "model": true
   },
   {
    "name": "City Hall fronts, plain evening",
@@ -242,7 +248,7 @@
    "radius_m": 75,
    "ground_m": 16.8,
    "y0_m": 0,
-   "y1_m": 30,
+   "y1_m": 34,
    "kind": "flood",
    "cd": 8,
    "colours": [
@@ -250,7 +256,8 @@
    ],
    "basis": "published: soft white",
    "source": "https://www.sf.gov/information--about-city-halls-exterior-lighting",
-   "when": "plain"
+   "when": "plain",
+   "model": true
   },
   {
    "name": "City Hall dome, holidays",
@@ -267,7 +274,8 @@
    ],
    "basis": "photo (2023-12-02)",
    "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
-   "when": "holiday"
+   "when": "holiday",
+   "model": true
   },
   {
    "name": "City Hall fronts, holidays",
@@ -276,7 +284,7 @@
    "radius_m": 75,
    "ground_m": 16.8,
    "y0_m": 0,
-   "y1_m": 30,
+   "y1_m": 34,
    "kind": "flood",
    "cd": 9,
    "colours": [
@@ -284,7 +292,8 @@
    ],
    "basis": "photo (2023-12-02)",
    "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
-   "when": "holiday"
+   "when": "holiday",
+   "model": true
   },
   {
    "name": "Chase Center (no lighting found)",

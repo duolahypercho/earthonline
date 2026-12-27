@@ -338,7 +338,9 @@ pub fn tower_beacons(ring: &[[f64; 2]], base_y: f64, height: f64, phase: f64) ->
         // 0.3 m in from the corner
         let d = (at[0] - c[0]).hypot(at[1] - c[1]).max(1e-6);
         let p = [at[0] - (at[0] - c[0]) / d * 0.3, at[1] - (at[1] - c[1]) / d * 0.3];
-        light([p[0], y + 0.6, p[1]], [p[0], y, p[1]], unit_luminance(AVIATION_RED_SRGB), cd, 0.5, PI / 2.0, 0.0)
+        let mut l = light([p[0], y + 0.6, p[1]], [p[0], y, p[1]], unit_luminance(AVIATION_RED_SRGB), cd, 0.5, PI / 2.0, 0.0);
+        l.penumbra = -2.0; // a steady lamp (sky_fx.wgsl draws a beacon without halo)
+        l
     };
     let mut out = Vec::new();
     for at in corners {
@@ -363,10 +365,10 @@ mod beacon_tests {
         let ring = [[0.0, 0.0], [30.0, 0.0], [30.0, 20.0], [0.0, 20.0]];
         assert!(tower_beacons(&ring, 5.0, 40.0, 0.2).is_empty());
         let low = tower_beacons(&ring, 5.0, 55.0, 0.2);
-        assert!(low.len() == 2 && low.iter().all(|l| l.penumbra == 0.0 && (l.pos[1] - 60.6).abs() < 1e-9));
+        assert!(low.len() == 2 && low.iter().all(|l| l.penumbra == -2.0 && (l.pos[1] - 60.6).abs() < 1e-9));
         let high = tower_beacons(&ring, 5.0, 150.0, 0.2);
         assert_eq!(high.len(), 4);
-        assert_eq!(high.iter().filter(|l| l.penumbra < 0.0 && l.intensity > 50.0 * low[0].intensity).count(), 2);
+        assert_eq!(high.iter().filter(|l| l.penumbra > -2.0 && l.intensity > 50.0 * low[0].intensity).count(), 2);
     }
 }
 
