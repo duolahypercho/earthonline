@@ -4977,12 +4977,13 @@ const CW_STREAK: f32 = 0.30;
 const WW_PANEL: f32 = 0.16; // panel to panel, the whole spread
 
 // the rain's marks on a wall: a factor on its albedo, streaks under the parapet and under the sills.
-fn cw_streaks(gf: u32, along: f32, y: f32, depth_top: f32, storey: f32, fx: f32) -> f32 {
+// `sills`: how much of the runs under the sills to draw (they stand on `storey`'s own grid)
+fn cw_streaks(gf: u32, along: f32, y: f32, depth_top: f32, storey: f32, fx: f32, sills: f32) -> f32 {
     let col = i32(floor(along / 0.9));
     let h = wl_h(gf, col, 105u);
     let reach = mix(3.0, 26.0, wl_h(gf, col, 106u));
     let run = smoothstep(0.55, 0.95, h) * (1.0 - smoothstep(0.0, reach, depth_top));
-    let sill = smoothstep(0.70, 0.98, wl_h(gf, i32(floor(along / 0.6)) + i32(floor(y / storey)) * 613, 107u)) * fract(y / storey);
+    let sill = smoothstep(0.70, 0.98, wl_h(gf, i32(floor(along / 0.6)) + i32(floor(y / storey)) * 613, 107u)) * fract(y / storey) * sills;
     let broad = wl_h(gf, i32(floor(along / 5.5)), 108u) - 0.5;
     let keep = 1.0 - smoothstep(0.45, 1.8, fx);
     return 1.0 - CW_STREAK * (mix(0.16, max(run, 0.6 * sill), keep)) + 0.10 * broad;
@@ -4993,8 +4994,8 @@ fn ww_marks(group: u32, n: vec3<f32>, pos: vec3<f32>, top_y: f32, fx: f32) -> f3
     let gf = group ^ (wl_face(n) << 24u);
     let along = wl_along(pos, n);
     let key = i32(floor(along / 3.2)) * 977 + i32(floor(pos.y / 3.6));
-    let panel = (wl_h(gf, key, 111u) - 0.5) * WW_PANEL * (1.0 - smoothstep(0.8, 2.4, fx));
-    return cw_streaks(gf, along, pos.y, max(top_y - pos.y, 0.0), 3.6, fx) * (1.0 + panel);
+    let panel = (wl_h(gf, key, 111u) - 0.5) * WW_PANEL * (1.0 - smoothstep(0.8, 2.4, fx)) * wv_grid(fx);
+    return cw_streaks(gf, along, pos.y, max(top_y - pos.y, 0.0), 3.6, fx, wv_grid(fx)) * (1.0 + panel);
 }
 
 // a near wall's factor: the marks and the building's own tone and cast, as hlod_draw.wgsl
@@ -5063,6 +5064,14 @@ fn wv_pulse(x: f32, duty: f32, w: f32) -> f32 {
     return clamp((ib - ia) / width, 0.0, 1.0);
 }
 
+// The floor and bay terms are keyed by their own 3.6 x 3.2 m grid, which is not the building's.
+// Where its windows are drawn and can be counted, that grid showed as a second, fainter set of
+// windows between and under the real ones. Its weight (and that of every other fixed-grid mark):
+// none under 0.7 m a pixel, all of it from 1.6 m, where the real grid is no longer read.
+fn wv_grid(fw: f32) -> f32 {
+    return smoothstep(0.7, 1.6, fw);
+}
+
 fn wv_wall(group: u32, n: vec3<f32>, pos: vec3<f32>, base: f32, top: f32, curtain: f32, fx: f32, fy: f32) -> vec3<f32> {
     let gf = group ^ (wl_face(n) << 24u);
     let along = wl_along(pos, n);
@@ -5071,13 +5080,14 @@ fn wv_wall(group: u32, n: vec3<f32>, pos: vec3<f32>, base: f32, top: f32, curtai
     let block = (wl_h(gf, i32(floor(pos.y / (3.0 * WV_S))), 502u) - 0.5) * 0.14 * wv_fade(fy, 3.0 * WV_S);
     let run = (wl_h(gf, i32(floor(along / (3.0 * WV_B))), 503u) - 0.5) * 0.12 * wv_fade(fx, 3.0 * WV_B);
     let panel = (wl_h(gf, i32(floor(along / WV_B)) * 977 + fl, 504u) - 0.5) * 0.16 * min(wv_fade(fx, WV_B), wv_fade(fy, WV_S));
-    var tone = 1.0 + (storey + block + run + panel) * mix(1.0, 0.45, curtain);
-    tone *= 1.0 - 0.22 * (wv_pulse(pos.y / WV_S, 0.07, fy / WV_S) - 0.07);
+    let grid = wv_grid(max(fx, fy));
+    var tone = 1.0 + (storey + block + run + panel) * mix(1.0, 0.45, curtain) * grid;
+    tone *= 1.0 - 0.22 * (wv_pulse(pos.y / WV_S, 0.07, fy / WV_S) - 0.07) * grid;
     let tall = top - base;
     if (tall > 40.0) {
         let off = floor(wl_h(group, 1, 506u) * 14.0) / 14.0;
         let plant = wv_pulse(pos.y / (14.0 * WV_S) + off, 1.0 / 14.0, fy / (14.0 * WV_S));
-        tone *= 1.0 - 0.40 * (plant - 1.0 / 14.0);
+        tone *= 1.0 - 0.40 * (plant - 1.0 / 14.0) * grid;
     }
     if (tall > 20.0) {
         let at_base = 1.0 - smoothstep(7.5 - fy, 7.5 + fy, pos.y - base);
@@ -5095,7 +5105,7 @@ fn wv_glass(group: u32, n: vec3<f32>, pos: vec3<f32>, fx: f32, fy: f32) -> f32 {
     let fl = i32(floor(pos.y / WV_S));
     let floor_k = (wl_h(gf, fl, 511u) - 0.5) * 0.9 * wv_fade(fy, WV_S);
     let run_k = (wl_h(gf, i32(floor(wl_along(pos, n) / (2.0 * WV_B))) * 977 + fl, 512u) - 0.5) * 0.8 * min(wv_fade(fx, 2.0 * WV_B), wv_fade(fy, WV_S));
-    return 1.0 + floor_k + run_k;
+    return 1.0 + (floor_k + run_k) * wv_grid(max(fx, fy));
 }
 
 // the shadow a 0.2 m reveal's head casts down a window whose sill is at phase 0 and head at `wh`
