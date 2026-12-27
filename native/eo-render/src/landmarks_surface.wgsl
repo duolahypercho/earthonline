@@ -503,7 +503,7 @@ fn lm_steel_plates(s: ptr<function, Surface>, world: vec3<f32>, uv: vec2<f32>, d
     let row = floor(uv.y / LM_PS_PLATE_V);
     let ux = uv.x + LM_PS_PLATE_U * lm_cell_hash(vec3<f32>(row, 3.0, 7.0));
     let plate = lm_cell_hash(vec3<f32>(floor(ux / LM_PS_PLATE_U), row, 29.0)) - 0.5;
-    var c = c0 * (1.0 + 0.15 * plate * lm_fade(footprint, LM_PS_PLATE_U));
+    var c = c0 * (1.0 + select(0.15, 0.06, LM_PAINT_WEATHER) * plate * lm_fade(footprint, LM_PS_PLATE_U));
     // `b`: the height over the joint below, wrapped to +-half a lift.
     let b = fract(world.y / LM_SP_LIFT_M + 0.5) * LM_SP_LIFT_M - 0.5 * LM_SP_LIFT_M;
     let h = 0.5 * LM_SP_BAND_M;
@@ -601,10 +601,14 @@ fn lm_paint_weather(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, u
     let sun = clamp(0.25 + 0.75 * max(dot(n, vec3<f32>(-0.70, 0.0, 0.71)), 0.0) + 0.5 * max(n.y, 0.0), 0.0, 1.0);
     let fade = clamp(sun * (0.7 + 0.9 * big + 0.7 * mid), 0.0, 1.0);
     let cell = floor(uv / vec2<f32>(4.0, 6.0));
-    let fresh = select(0.0, 1.0, lm_cell_hash(vec3<f32>(cell.x, cell.y, 211.0)) < 0.16) * lm_fade(footprint, 4.0);
+    // soft edges, a quarter of a metre wide, along the plate rows
+    let at = fract(uv / vec2<f32>(4.0, 6.0));
+    let edge = lm_ss(0.0, 0.07, at.x) * lm_ss(0.0, 0.07, 1.0 - at.x) * lm_ss(0.0, 0.045, at.y) * lm_ss(0.0, 0.045, 1.0 - at.y);
+    let fresh = select(0.0, 1.0, lm_cell_hash(vec3<f32>(cell.x, cell.y, 211.0)) < 0.16) * edge * lm_fade(footprint, 4.0);
     // the hue: chalked toward a pale salmon (grey steel toward a pale grey), or newly painted.
-    var hue = mix(c0, vec3<f32>(dot(c0, lw)) * select(vec3<f32>(1.05, 1.02, 1.0), vec3<f32>(1.75, 0.98, 0.82), gg), 0.55 * fade);
-    hue = mix(hue, select(c0, vec3<f32>(0.53, 0.037, 0.025), gg), 0.8 * fresh);
+    // a repainted plate is the same paint: its chalk goes on from its neighbours', a shade less,
+    // and only its lightness differs (a few per cent); its hue never does.
+    var hue = mix(c0, vec3<f32>(dot(c0, lw)) * select(vec3<f32>(1.05, 1.02, 1.0), vec3<f32>(1.75, 0.98, 0.82), gg), 0.55 * fade * (1.0 - 0.05 * fresh));
     // run-off under each joint, longer under some; rust weeping from the plate seams.
     let lift = floor(world.y / LM_SP_LIFT_M);
     let under = LM_SP_LIFT_M * fract(-world.y / LM_SP_LIFT_M);
@@ -620,10 +624,10 @@ fn lm_paint_weather(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, u
         let deck = lm_gg_deck_top(dot(world.xz - LM_GG_ORIGIN, LM_GG_AXIS));
         soot = exp(-abs(world.y - deck) / 6.0);
     }
-    let v = (1.0 + 0.20 * big + 0.16 * mid) * (1.0 + 0.12 * fade) * (1.0 - 0.14 * fresh) * (1.0 - 0.42 * run) * (1.0 - 0.45 * seam) * (1.0 - 0.22 * soot);
+    let v = (1.0 + 0.20 * big + 0.16 * mid) * (1.0 + 0.12 * fade) * (1.0 - 0.05 * fresh) * (1.0 - 0.42 * run) * (1.0 - 0.45 * seam) * (1.0 - 0.22 * soot);
     let tone = hue * (dot(c0, lw) / max(dot(hue, lw), 1e-4));
     (*s).albedo = clamp(tone * v * LM_PW_GAIN, vec3<f32>(0.03), vec3<f32>(0.85));
-    (*s).rough = clamp((*s).rough + 0.1 * fade - 0.12 * fresh, 0.45, 0.95);
+    (*s).rough = clamp((*s).rough + 0.1 * fade - 0.04 * fresh, 0.45, 0.95);
 }
 
 // The key light's visibility a bridge's surface sets for look_light (1 for
