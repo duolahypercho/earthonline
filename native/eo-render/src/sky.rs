@@ -4551,7 +4551,15 @@ impl SkyGpu {
             natural,
             lamp_wb: crate::natural_sky::lamp_gains(),
             extra: crate::natural_sky::extra(),
-            extra2: crate::natural_sky::extra2(m.sun.y as f64),
+            extra2: {
+                let mut b = crate::natural_sky::extra2(m.sun.y as f64);
+                // (`--fog-sea`) inside a fog there is no low sun's warm light to balance away:
+                // the preset turned everything under the fog blue beside its grey sky
+                if w.kind == eo_sky::Kind::Fog && (cam.eye.y as f64) < decks.marine_top_m {
+                    b[3] *= 1.0 - crate::natural_sky::fog_sea();
+                }
+                b
+            },
             more: crate::natural_sky::more(),
             more2: crate::natural_sky::more2(m.sun.y),
             lamps: crate::natural_sky::lamps(),
@@ -5805,6 +5813,10 @@ fn apply_wet_override(o: &SkyOptions, mut w: eo_sky::WeatherState) -> eo_sky::We
     w
 }
 
+/// (`--fog-sea`) the fog weather's dome energy relative to a clear sky's: the sun's light
+/// scattered down through the bank adds to the sky's own.
+const FOG_SEA_BRIGHTNESS: f64 = 1.35;
+
 /// The weather in force for options and a world clock.
 pub fn weather_of(o: &SkyOptions, world_s: f64) -> eo_sky::WeatherState {
     let w = match o.weather {
@@ -5813,6 +5825,14 @@ pub fn weather_of(o: &SkyOptions, world_s: f64) -> eo_sky::WeatherState {
         WeatherMode::Preset(k) => eo_sky::weather::preset_at(k, world_s),
         WeatherMode::Schedule => eo_sky::weather::state_at(o.seed, world_s),
     };
+    let mut w = w;
+    // (`--fog-sea`) a fog bank a hundred metres or two deep passes most of the daylight
+    // (optical depth about 1 over the street): the fog bucket's dome, 0.62 of a clear
+    // sky's, left the air and the ground under it dark grey.
+    let sea = crate::natural_sky::fog_sea() as f64;
+    if sea > 0.0 && w.kind == eo_sky::Kind::Fog {
+        w.profile.brightness += (FOG_SEA_BRIGHTNESS - w.profile.brightness).max(0.0) * sea;
+    }
     apply_wet_override(o, w)
 }
 

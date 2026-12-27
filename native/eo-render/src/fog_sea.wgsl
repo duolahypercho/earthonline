@@ -11,6 +11,15 @@ const FS_ALBEDO: f32 = 0.75;
 const FS_WRAP: f32 = 0.35;
 // The most the top stands over its mean (m): the sum of the relief's upper halves.
 const FS_RELIEF_M: f32 = 75.0;
+// The sun's share of the key that lights the top, and how far its beam's tint is taken to
+// white: the tables' three wavelengths overstate a low sun's colour beside a black body's.
+const FS_SUN_SHARE: f32 = 0.75;
+const FS_SUN_WHITE: f32 = 0.25;
+// The share of the drawn sky's radiance the top gives back.
+const FS_SKY_SHARE: f32 = 0.65;
+// Where the ocean's bank stops inland (world x, m; east is positive): over the outer
+// western districts, 2 to 3 km from the ocean shore.
+const FS_FRONT_X_M: f32 = -5000.0;
 const FS_STEPS: i32 = 48;
 const FS_REACH_M: f32 = 30000.0;
 
@@ -72,23 +81,59 @@ fn fs_top(xz: vec2<f32>, foot: f32) -> FsTop {
     // where the bank is, from the layer's own advection field
     let mp = vol_sf_marine_params(xz, 0.5);
     let full = max(max(skyu.cloud3.x, 0.4 * skyu.cloud3.w), 1e-6);
-    let spatial = mp.x / full;
+    var spatial = mp.x / full;
+    // On a marine day the bank rolls in off the open ocean to a meandering front a few
+    // kilometres inland; the layer's own field leaves the western districts a thin haze.
+    var ocean = 0.0;
+    if (skyu.cam_right.w > 1.5 && skyu.cloud3.x > 0.0) {
+        let front = FS_FRONT_X_M + 2400.0 * (big.r - 0.5) + 500.0 * (m.b - 0.45);
+        ocean = 1.0 - smoothstep(front - 350.0, front + 150.0, xz.x);
+        spatial = max(spatial, ocean);
+    }
     // the rim breaks into patches; where the field has no bank (the sunny lee) none is made
     let ragged = smoothstep(0.14, 0.4, spatial) * (0.55 * (m.b - 0.45) + 0.3 * (big.a - 0.45));
     let cov = smoothstep(0.18, 0.75, spatial + ragged);
     var out: FsTop;
-    out.h = mp.y - 60.0 * skyu.fog2.y + relief - (1.0 - cov) * 35.0;
+    out.h = mp.y + 30.0 * ocean - 60.0 * skyu.fog2.y + relief - (1.0 - cov) * 35.0;
     // a thin rain or drizzle haze is not a fog bank
     // (a clear day's offshore bank has no `cloud3.x`: it is a fog bank all the same)
     out.cov = cov * select(1.0, smoothstep(0.3, 0.7, skyu.cloud3.x / 0.00435), skyu.cloud3.x > 0.0);
-    out.base = mp.x;
+    out.base = max(mp.x, 0.6 * skyu.cloud3.x * ocean);
     out.crown = clamp(0.5 + relief / 80.0, 0.0, 1.0);
     return out;
 }
 
+// The sun's light as it reaches the top at `h` m: the rig's key carries the look's warm
+// grade, which a white bank showed as mustard; drops scatter every colour alike, so the
+// bank takes the colour of the beam through the air, at the key's brightness.
+fn fs_sun(h: f32, l: vec3<f32>, key: vec3<f32>) -> vec3<f32> {
+    if (!(skyu.atmo2.x > 0.5 && skyu.sun_rad.w < 0.5 && l.y > 0.0)) {
+        return key;
+    }
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let beam = vol_atmo_sun_t(h);
+    let y = dot(beam, lw);
+    if (y <= 1e-5) {
+        return key;
+    }
+    return mix(beam / y, vec3<f32>(1.0), FS_SUN_WHITE) * (FS_SUN_SHARE * dot(key, lw));
+}
+
+// The sky over the bank, as it is drawn: mostly the blue overhead, part the paler sky low
+// down beside the sun. Under a deck, the deck's own light.
+fn fs_sky(l: vec3<f32>) -> vec3<f32> {
+    let deck = skyu.amb_top.xyz * vec3<f32>(0.9, 0.99, 1.1);
+    if (skyu.atmo2.x <= 0.5) {
+        return deck;
+    }
+    let across = normalize(vec3<f32>(-l.z, 0.25 * length(l.xz) + 0.05, l.x));
+    let clear = FS_SKY_SHARE * (0.75 * vol_atmo_sky(vec3<f32>(0.0, 1.0, 0.0)) + 0.25 * vol_atmo_sky(across));
+    return mix(clear, deck, smoothstep(0.75, 0.95, skyu.cloud0.z));
+}
+
 // The radiance of the bank at the point `s` of its top, seen at `cos_sun` from the light:
 // [0] what the sun gives (with the neighbouring billows' shadow), [1] the sky.
-fn fs_light(s: vec3<f32>, top: FsTop, foot: f32, cos_sun: f32, l: vec3<f32>, key: vec3<f32>, dir: vec3<f32>) -> array<vec3<f32>, 2> {
+fn fs_light(s: vec3<f32>, top: FsTop, foot: f32, cos_sun: f32, l: vec3<f32>, sun_in: vec3<f32>, sky_in: vec3<f32>, dir: vec3<f32>) -> array<vec3<f32>, 2> {
     let e = max(25.0, 1.5 * foot);
     let hx = fs_top(s.xz + vec2<f32>(e, 0.0), foot).h - top.h;
     let hz = fs_top(s.xz + vec2<f32>(0.0, e), foot).h - top.h;
@@ -113,8 +158,8 @@ fn fs_light(s: vec3<f32>, top: FsTop, foot: f32, cos_sun: f32, l: vec3<f32>, key
     let mapped = sky_on(skyu.flags.x, SKY_CLOUD_SHADOWS) && look.key_dir.y > 0.06;
     let up = smoothstep(-0.02, 0.05, l.y) * select(shade, vol_cloud_t(s), mapped);
     // the bright white of the droplets, plus their forward glow toward a low sun
-    let sun = key * up * lit * (FS_ALBEDO / 3.14159265 * lambert * powder + 0.12 * sky_cloud_phase(cos_sun, 1.0));
-    let sky = skyu.amb_top.xyz * vec3<f32>(0.86, 0.98, 1.16) * (0.85 * mix(0.45, 1.0, top.crown)) + vol_extra_amb(s, dir);
+    let sun = sun_in * up * lit * (FS_ALBEDO / 3.14159265 * lambert * powder + 0.12 * sky_cloud_phase(cos_sun, 1.0));
+    let sky = sky_in * mix(0.5, 1.0, top.crown) + vol_extra_amb(s, dir);
     return array<vec3<f32>, 2>(sun, sky);
 }
 
@@ -136,6 +181,8 @@ fn fs_march(eye: vec3<f32>, dir: vec3<f32>, dist: f32, jit: f32, cos_sun: f32, l
     var shaded = false;
     var sun = vec3<f32>(0.0);
     var sky = vec3<f32>(0.0);
+    let sun_in = fs_sun(fs_mean_top(), l, key);
+    let sky_in = fs_sky(l);
     var ran_out = true;
     for (var i = 0; i < FS_STEPS; i = i + 1) {
         if (t >= t_end || trans < 0.02) {
@@ -177,7 +224,7 @@ fn fs_march(eye: vec3<f32>, dir: vec3<f32>, dist: f32, jit: f32, cos_sun: f32, l
         let sig = max(cap, top.base * smoothstep(0.0, 45.0, d));
         if (sig > 0.0 && stride > 0.0) {
             if (!shaded) {
-                let lit = fs_light(vec3<f32>(p.x, top.h, p.z), top, foot, cos_sun, l, key, dir);
+                let lit = fs_light(vec3<f32>(p.x, top.h, p.z), top, foot, cos_sun, l, sun_in, sky_in, dir);
                 sun = lit[0];
                 sky = lit[1];
                 shaded = true;
@@ -197,7 +244,7 @@ fn fs_march(eye: vec3<f32>, dir: vec3<f32>, dist: f32, jit: f32, cos_sun: f32, l
             let p = eye + dir * far;
             let foot = vol_footprint(far);
             let top = fs_top(p.xz, foot);
-            let lit = fs_light(p, top, foot, cos_sun, l, key, dir);
+            let lit = fs_light(p, top, foot, cos_sun, l, sun_in, sky_in, dir);
             let a = top.cov;
             hit.light = hit.light + trans * a * (lit[0] + lit[1]);
             t_sum = t_sum + trans * a * far;
