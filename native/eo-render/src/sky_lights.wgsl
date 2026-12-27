@@ -619,6 +619,10 @@ fn lights_lamps(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     l.color = l.color * lu_tint(seed, units); // (`--lamp-units`) its colour bin
     l.color = lt_white(l.color);
+    if (skyu.fog2.z > 0.0 && l.kind == 0u) {
+        // (`--night-colors`) a near street lamp is its district's, as the far ones (sky_common.wgsl)
+        l.color = sky_district_lamp(l.pos.xz) * dot(l.color, vec3<f32>(0.2126, 0.7152, 0.0722));
+    }
     lt_emit(l, l.pos, l.kind == 0u, false, l.kind == 0u);
     if (LT_LAMP_BOUNCE && l.kind == 0u) {
         lt_bounce(l.pos, l.size, l.intensity, l.color); // (`--lamp-bounce`) its pool (`size`: the head's height)
@@ -727,6 +731,9 @@ fn lights_props(@builtin(global_invocation_id) gid: vec3<u32>) {
     l.color = l.color * lu_tint(p.pad1, units); // (`--lamp-units`) its colour bin
     if (!tunnel) {
         l.color = lt_white(l.color);
+    }
+    if (skyu.fog2.z > 0.0 && !tunnel && p.kind == LT_MODEL_COBRA) {
+        l.color = sky_district_lamp(p.pos.xz) * dot(l.color, vec3<f32>(0.2126, 0.7152, 0.0722));
     }
     // (`--luminaires`: its sprite keeps its core over the fixture drawn with its glass lit:
     // the lamp seen through a lantern's clear panes, a cobra head's lens's glare)

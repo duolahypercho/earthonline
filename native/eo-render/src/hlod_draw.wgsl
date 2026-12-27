@@ -1918,6 +1918,18 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
     if (SF_FAR_RELIEF) {
         rm_emit = rm_emit * fr_lit;
     }
+    // (`--night-colors`) a lit street lights the fronts beside it: the far lamp map's light on the
+    // ground just out from the wall, a share of it up the first two or three storeys (INFERRED)
+    if (skyu.fog2.z > 0.0 && abs(n.y) < 0.4 && skyu.spare.w > 0.0) {
+        let dark = sky_dark_weight(look.sun.y);
+        if (dark > 0.0) {
+            let street = in.world.xz + n.xz * 7.0;
+            let uv = (street - vec2<f32>(LK_LAMP_MAP_ORIGIN_M)) / (LK_LAMP_MAP_TEXEL_M * LK_LAMP_MAP_SIZE);
+            let up = max(in.world.y - hl_group_top[in.group].x - 3.0, 0.0);
+            let e = lk_lamp_texel(uv) * 0.5 * exp(-up / 7.0) * dark;
+            rm_emit = rm_emit + albedo * sky_district_lamp(street) * (dot(skyu.spare.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * e / LK_PI);
+        }
+    }
     // (`--real-crowns`, assets/sf-lit-crowns.json) only the towers with a sourced lit top
     if (CL_ON && !roofish && sky_on(skyu.flags.x, SKY_LIGHTS) && look.rooms_env.x > 0.0) {
         // (`--city-lights`, rooms.wgsl `cl_light`)

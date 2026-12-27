@@ -61,10 +61,12 @@ fn cam_night_hue(x0: vec3<f32>, day: f32) -> vec3<f32> {
         return x;
     }
     var t = cam_hyper_curve_1d(peak, day);
-    if (t > 0.42) {
-        t = 0.42 + 0.36 * (1.0 - exp(-(t - 0.42) / 0.36));
+    if (t > 0.72) {
+        t = 0.72 + 0.28 * (1.0 - exp(-(t - 0.72) / 0.28));
     }
-    return x * (t / peak);
+    // a source many stops over white burns out at its core, as a camera sees it; its halo (the
+    // lens's bloom) keeps the colour
+    return mix(x * (t / peak), vec3<f32>(t), 0.85 * smoothstep(6.0, 40.0, peak));
 }
 
 fn cam_hyper_tonemap(x0: vec3<f32>, day: f32) -> vec3<f32> {
@@ -284,11 +286,23 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     }
 
     // (`--night-colors`, natural_sky.rs) a night camera: the frame was exposed for a lit street as
-    // the eye adapts, and a picture of a city at night is a long exposure: 1.7 stops more once the
-    // sky is dark (2.5 clipped the windows and floodlit walls to flat white), so walls, hills and
-    // the sky's glow are there beside the lamps
+    // the eye adapts, and a picture of a city at night is a long exposure: 2.7 stops more once the
+    // sky is dark, so walls, hills and the sky's glow are there beside the lamps (the hue-keeping
+    // curve below holds the windows and floodlit walls off flat white)
     if (skyu.fog2.z > 0.0) {
-        c = c * exp2(1.7 * skyu.fog2.z * sky_dark_weight(skyu.atmo.y));
+        c = c * exp2(2.7 * skyu.fog2.z * sky_dark_weight(skyu.atmo.y));
+        if (centre.a >= 60000.0) {
+            // the sky over a lit city: a warmer violet foot, navy and darker up to the zenith (by
+            // eye from the two night photographs, display (36,33,56) and (22,24,36))
+            let sc = (pos / dims * 2.0 - 1.0) * vec2<f32>(skyu.cluster.z * skyu.cluster.w, skyu.cluster.z);
+            let fwd = skyu.cam_fwd.xyz;
+            let side = normalize(cross(fwd, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1e-6, 0.0, 0.0));
+            let up = smoothstep(0.0, 0.3, normalize(fwd + side * sc.x - cross(side, fwd) * sc.y).y);
+            let hue = mix(vec3<f32>(1.22, 0.94, 1.40), vec3<f32>(0.78, 0.94, 1.95), up);
+            let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+            let night_sky = hue * (dot(c, lw) * mix(1.2, 0.7, up) / dot(hue, lw));
+            c = mix(c, night_sky, skyu.fog2.z * sky_dark_weight(skyu.atmo.y));
+        }
     }
 
     // 4. Restrained coated-prime cos^4 optical falloff (~10% at 16:9 corners).

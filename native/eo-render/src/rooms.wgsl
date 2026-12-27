@@ -4813,7 +4813,9 @@ fn wl_tint(h: f32, office: bool) -> vec3<f32> {
 fn nc_type(h: f32, office: bool) -> vec3<f32> {
     var c: vec3<f32>;
     if (office) {
-        if (h < 0.22) { c = vec3<f32>(0.66, 1.0, 0.62); }
+        // 4100 K at Duv +0.0075 as a camera balanced at 4000 K sees it (computed: Planckian locus,
+        // Bradford adaptation)
+        if (h < 0.22) { c = vec3<f32>(0.87, 1.0, 0.83); }
         else if (h < 0.46) { c = vec3<f32>(1.0, 0.90, 0.76); }
         else if (h < 0.64) { c = vec3<f32>(1.0, 0.76, 0.52); }
         else if (h < 0.80) { c = vec3<f32>(1.0, 0.60, 0.28); }
@@ -4832,6 +4834,11 @@ fn nc_type(h: f32, office: bool) -> vec3<f32> {
 fn nc_tint(group: u32, fl: i32, run: i32, office: bool) -> vec3<f32> {
     // homes choose by the flat (a run), offices by the building and the tenant's pair of floors
     var h = wl_h(group, 0, 401u);
+    // a building of old fluorescents has them on a tenant's floors, not on all: a third at most,
+    // unless one tenant holds it (one office building in six)
+    if (office && h < 0.22 && wl_h(group, 0, 409u) > 0.16 && wl_h(group, fl >> 1u, 410u) > 0.3) {
+        h = 0.22 + 0.58 * wl_h(group, 0, 411u);
+    }
     if (!office) {
         h = wl_h(group, run, 402u);
     } else if (wl_h(group, fl >> 1u, 403u) < 0.25) {
