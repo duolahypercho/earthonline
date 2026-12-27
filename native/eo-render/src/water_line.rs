@@ -6,7 +6,7 @@
 //! - the underwater exposure is the air's at the surface and opens with depth,
 //!   so the two halves of one frame match and nothing jumps;
 //! - for about a second after the eye comes out, a thin sheet of water drains
-//!   off the port and bends the view (refraction only).
+//!   off the port: a faint dark rim, ripples and glints over the frame.
 //!
 //! Every part is gated to an eye within 2 m of the surface or just out of it.
 

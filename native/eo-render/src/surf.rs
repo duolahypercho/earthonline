@@ -11,7 +11,7 @@
 //! across the strip's outer ring it is blended over the sea, which is the same
 //! surface there; inside the ring the sea stands down (`surf_cover`).
 //!
-//! Off by default; `EO_SURF=1` draws it (see `enabled`).
+//! Off by default; `--surf-strip` draws it (see `enabled`).
 
 use crate::camera::{Camera, frustum_planes};
 use bytemuck::{Pod, Zeroable};
@@ -50,9 +50,18 @@ pub fn set_enabled(on: bool) {
     SURF_ENABLED.store(on, Ordering::Relaxed);
 }
 
-/// Off by default; enable via `set_enabled(true)`.
+/// Off by default: `--surf-strip` (eo-app passes it through; `set_enabled` for
+/// tests and tools).
+pub const SWITCHES: [&str; 2] = ["--surf-strip", "--no-surf-strip"];
+
+pub fn accepts(arg: &str) -> bool {
+    SWITCHES.contains(&arg)
+}
+
 pub fn enabled() -> bool {
-    SURF_ENABLED.load(Ordering::Relaxed)
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| crate::facade::last_switch(&std::env::args().collect::<Vec<_>>(), SWITCHES[0], SWITCHES[1]));
+    asked || SURF_ENABLED.load(Ordering::Relaxed)
 }
 
 #[repr(C)]

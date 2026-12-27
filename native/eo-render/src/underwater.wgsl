@@ -802,17 +802,26 @@ fn uw_drain_thickness(uv: vec2f, age: f32) -> f32 {
 }
 
 fn uw_drain(uv: vec2f, pos: vec4f, dims: vec2f, age: f32) -> vec4f {
+    // Laid over the finished frame by alpha alone. This pass has no copy of
+    // that frame: the opaque copy it has holds no water and no clouds, and
+    // bent through the sheet it put the bare sea bed over the whole picture.
     let h = uw_drain_thickness(uv, age);
     if (h <= 0.01) {
         discard;
     }
+    let t = age / 1.1;
     let e = 0.004;
-    let grad = vec2f(uw_drain_thickness(uv + vec2f(e, 0.0), age) - h, uw_drain_thickness(uv + vec2f(0.0, e), age) - h) / e;
-    let bent = clamp(uv - clamp(grad * 0.0033, vec2f(-0.05), vec2f(0.05)), vec2f(0.001), vec2f(0.999));
-    let seen = uw_finite3(textureSampleLevel(w_scene, w_clamp, w_scene_uv(bent), 0.0).rgb, vec3f(0.0));
-    let out = uw_display(seen, pos, dims);
-    let cover = clamp(h * 4.0, 0.0, 1.0);
-    return vec4f(out.rgb * cover, cover);
+    let grad = (uw_drain_thickness(uv + vec2f(0.0, e), age) - h) / e;
+    let fade = 1.0 - smoothstep(0.55, 1.0, t);
+    // where the sheet's surface curves it turns light aside (darker) or
+    // gathers it (a thin glint): the rim and the ripples running down it
+    // (INFERRED: strengths by eye)
+    let dark = clamp(grad * 0.010, 0.0, 0.22) * fade;
+    let bright = clamp(-grad * 0.008, 0.0, 0.16) * fade;
+    let film = 0.04 * clamp(h, 0.0, 1.0);
+    let glint = uw_display(vec3f(lk_luma(max(look.horizon.xyz, vec3f(0.0)))), pos, dims).rgb;
+    let cover = bright + (dark + film) * (1.0 - bright);
+    return vec4f(glint * bright, cover);
 }
 
 @fragment
