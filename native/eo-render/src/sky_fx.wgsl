@@ -540,6 +540,9 @@ fn glitter_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
     if (long_on) {
         w = FX_GLITTER_K * FX_STREAK_SLOPE.y * 2.0 * max(he, hl) + 1.0;
     }
+    if (bridge) {
+        w = max(w, 3.0 * max(4.8, 0.014 * x1));
+    }
     let side = vec2<f32>(-dir.y, dir.x);
     let c = fx_corner(vi);
     let x = mix(x0, x1, c.y * 0.5 + 0.5);
@@ -548,7 +551,7 @@ fn glitter_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
     out.clip = fx_clip(vec3<f32>(q.x, SKY_SEA_Y + 0.05, q.y));
     out.uv = q;
     out.color = vec4<f32>(ci_far, 0.0);
-    out.extra = vec4<f32>(lp, 0.0);
+    out.extra = vec4<f32>(lp, select(0.0, 1.0, bridge));
     return out;
 }
 
@@ -564,8 +567,30 @@ fn fx_wave_noise(p: vec2<f32>) -> f32 {
 @fragment
 fn glitter_fs(in: FxOut) -> @location(0) vec4<f32> {
     let fp_g = max(length(dpdx(in.uv)), length(dpdy(in.uv)));
-    let s = vec3<f32>(in.uv.x, SKY_SEA_Y, in.uv.y);
-    var lum = fx_glitter(s, in.extra.xyz, in.color.rgb);
+    var s = vec3<f32>(in.uv.x, SKY_SEA_Y, in.uv.y);
+    var lum = vec3<f32>(0.0);
+    var spread_m = 0.0;
+    if (in.extra.w > 0.5) {
+        // A bridge's necklace is hundreds of lamps whose thin columns sum to a
+        // sheet that ended on a straight edge at the last lamp. Each column is
+        // spread sideways by the waves' azimuth slopes, wider (in angle) on
+        // nearer water, its light over the line kept. INFERRED: 2.3 degrees
+        // near, under 1 far; flat facets alone give under 1 everywhere.
+        let to = in.extra.xz - skyu.eye.xz;
+        let reach = max(length(to), 2.0);
+        let line = to / reach;
+        let x = clamp(dot(in.uv - skyu.eye.xz, line), 1.0, reach - 1.0);
+        let off = dot(in.uv - skyu.eye.xz, vec2<f32>(-line.y, line.x));
+        let on_line = skyu.eye.xz + line * x;
+        lum = fx_glitter(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y), in.extra.xyz, in.color.rgb);
+        // the column's own half width there (one sigma of the cross slope)
+        let grazing = atan2(max(skyu.eye.y - SKY_SEA_Y, 0.1), x);
+        let own = 2.0 * FX_STREAK_SLOPE.y * grazing / (1.0 / x + 1.0 / (reach - x));
+        spread_m = max(x * 0.04 * clamp(120.0 / x, 0.35, 1.0), own);
+        lum *= (own / spread_m) * exp(-0.5 * off * off / (spread_m * spread_m));
+    } else {
+        lum = fx_glitter(s, in.extra.xyz, in.color.rgb);
+    }
     // the column is broken by the waves into dashes across the line
     // of sight (the crests that face the lamp, 1-3 m apart, wandering), with
     // the same mean, and fades out toward the strip's sides instead of ending
@@ -598,7 +623,7 @@ fn glitter_fs(in: FxOut) -> @location(0) vec4<f32> {
         let wob = sin(across * 0.9 + along * 0.13) * 1.3 + sin(across * 2.3 - along * 0.07) * 0.6;
         dash = mix(0.3, 1.7, smoothstep(-0.2, 0.6, sin(along * (2.6 + 0.8 * sin(along * 0.05 + across * 0.4)) + wob + skyu.wet.w * 1.7)));
     }
-    lum = lum * dash * (1.0 - smoothstep(0.35, 1.0, across / w));
+    lum = lum * dash * (1.0 - smoothstep(0.35, 1.0, across / max(w, 3.0 * spread_m)));
     if (SF_LONG_REFLECTIONS && skyu.more.y > 0.0) {
         // the ripples cut it into short level dashes, a couple of rows each, and
         // no two lamps' columns are alike in strength

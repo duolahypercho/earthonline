@@ -5,8 +5,8 @@
 //!   plane, not where its tangent at the eye does;
 //! - the underwater exposure is the air's at the surface and opens with depth,
 //!   so the two halves of one frame match and nothing jumps;
-//! - for about a second after the eye comes out, a thin sheet of water drains
-//!   off the port: a faint dark rim, ripples and glints over the frame.
+//! - after the eye comes out, the meniscus lip sinks off the frame, the picture
+//!   swims for a third of a second and a few drops stay on the port.
 //!
 //! Every part is gated to an eye within 2 m of the surface or just out of it.
 
@@ -15,8 +15,8 @@ use std::sync::OnceLock;
 
 pub const SWITCHES: [&str; 2] = ["--water-line", "--no-water-line"];
 
-/// How long the sheet takes to run off the port, s.
-pub const DRAIN_S: f64 = 1.1;
+/// How long the port takes to clear (the last drops fade), s.
+pub const DRAIN_S: f64 = 2.4;
 /// A camera moved further than this in one frame is a new shot: no sheet.
 pub const CUT_M: f32 = 8.0;
 

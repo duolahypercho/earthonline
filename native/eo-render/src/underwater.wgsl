@@ -775,53 +775,100 @@ fn uw_display(shown: vec3f, pos: vec4f, dims: vec2f) -> vec4f {
     return finish_color(shown, pos, dims);
 }
 
-// (`--water-line`) The sheet running off the port after it comes out, `age` s
-// ago: it parts from the top and slides down, faster where it is thick, in
-// uneven fingers, and thins as it goes. It only bends the view: a film's slope
-// turns a ray by (n - 1) = 0.33 of it. INFERRED: the speed, the fingers and the
-// thickness, set from how a dome port clears in about a second.
-fn uw_drain_noise(p: vec2f) -> f32 {
-    let c = floor(p);
-    let f = fract(p);
-    let s = f * f * (3.0 - 2.0 * f);
-    let h = vec4f(dot(c, vec2f(127.1, 311.7)), dot(c + vec2f(1.0, 0.0), vec2f(127.1, 311.7)), dot(c + vec2f(0.0, 1.0), vec2f(127.1, 311.7)), dot(c + vec2f(1.0, 1.0), vec2f(127.1, 311.7)));
-    let r = fract(sin(h) * 43758.5453);
-    return mix(mix(r.x, r.y, s.x), mix(r.z, r.w, s.x), s.y);
+// (`--water-line`) The port after it breaks the surface, `age` s ago: a thick
+// lip of water (the meniscus) sinks off the foot of the frame, the whole
+// picture swims for a moment while the film runs off, and a few drops stay,
+// each a lens showing the picture upside down. No drawn lines. It bends the
+// last finished frame (`sky_prev`, which has no part of this pass in it).
+// INFERRED: every size and time, set from how a dome port clears.
+const UW_DROPS: i32 = 10;
+
+fn uw_drop_hash(n: f32) -> f32 {
+    return fract(sin(n) * 43758.5453);
 }
 
-fn uw_drain_thickness(uv: vec2f, age: f32) -> f32 {
-    let t = age / 1.1;
-    let finger = uw_drain_noise(vec2f(uv.x * 11.0, 3.7)) * 0.7 + uw_drain_noise(vec2f(uv.x * 29.0, 9.1)) * 0.3;
-    // the receding edge, from above the frame to below it
-    let front = -0.25 + t * t * 0.7 + t * (0.45 + 1.1 * finger);
-    let sheet = smoothstep(front, front + 0.06, uv.y);
-    // the thicker rim at the edge and the ripples left in the sheet
-    let rim = exp(-pow((uv.y - front - 0.04) / 0.03, 2.0));
-    let ripple = uw_drain_noise(vec2f(uv.x * 23.0, (uv.y - age * 0.9) * 7.0));
-    return (sheet * (0.25 + 0.55 * ripple) + rim * 0.9) * (1.0 - smoothstep(0.55, 1.0, t));
+fn uw_drain_noise(p: vec2f) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let h = vec4f(dot(i, vec2f(127.1, 311.7))) + vec4f(0.0, 127.1, 311.7, 438.8);
+    let r = fract(sin(h) * 43758.5453);
+    return mix(mix(r.x, r.y, u.x), mix(r.z, r.w, u.x), u.y);
+}
+
+// the finished frame round `uv`, softened over `radius` (in frame heights)
+fn uw_soft(uv: vec2f, radius: f32, aspect: f32) -> vec3f {
+    var sum = vec3f(0.0);
+    for (var k = 0; k < 9; k = k + 1) {
+        let r = radius * sqrt((f32(k) + 0.5) / 9.0);
+        let a = f32(k) * 2.39996;
+        let at = clamp(uv + vec2f(cos(a) / aspect, sin(a)) * r, vec2f(0.001), vec2f(0.999));
+        sum += uw_finite3(w_mirror_history(at), vec3f(0.0));
+    }
+    return sum / 9.0;
 }
 
 fn uw_drain(uv: vec2f, pos: vec4f, dims: vec2f, age: f32) -> vec4f {
-    // Laid over the finished frame by alpha alone. This pass has no copy of
-    // that frame: the opaque copy it has holds no water and no clouds, and
-    // bent through the sheet it put the bare sea bed over the whole picture.
-    let h = uw_drain_thickness(uv, age);
-    if (h <= 0.01) {
+    if (skyu.flags.x == 0u || skyu.taa.y < 0.5) {
         discard;
     }
-    let t = age / 1.1;
-    let e = 0.004;
-    let grad = (uw_drain_thickness(uv + vec2f(0.0, e), age) - h) / e;
-    let fade = 1.0 - smoothstep(0.55, 1.0, t);
-    // where the sheet's surface curves it turns light aside (darker) or
-    // gathers it (a thin glint): the rim and the ripples running down it
-    // (INFERRED: strengths by eye)
-    let dark = clamp(grad * 0.010, 0.0, 0.22) * fade;
-    let bright = clamp(-grad * 0.008, 0.0, 0.16) * fade;
-    let film = 0.04 * clamp(h, 0.0, 1.0);
-    let glint = uw_display(vec3f(lk_luma(max(look.horizon.xyz, vec3f(0.0)))), pos, dims).rgb;
-    let cover = bright + (dark + film) * (1.0 - bright);
-    return vec4f(glint * bright, cover);
+    let aspect = dims.x / dims.y;
+    var from_uv = uv;
+    var soft = 0.0;
+    var cover = 0.0;
+    var dim = 1.0;
+    // the film running off: the whole picture soft and rippled for a third of a second
+    let film = smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.28, 0.52, age));
+    if (film > 0.0) {
+        let q = vec2f(uv.x * aspect * 5.0, uv.y * 4.0 - age * 6.0);
+        let n = vec2f(uw_drain_noise(q), uw_drain_noise(q + vec2f(17.3, 5.1))) - 0.5;
+        from_uv = uv + n * 0.022 * film;
+        soft = 0.007 * film;
+        cover = film;
+    }
+    // the drops: small round lenses, sliding slowly
+    let drops = smoothstep(0.22, 0.4, age) * (1.0 - smoothstep(1.8, 2.4, age));
+    if (drops > 0.0) {
+        for (var k = 0; k < UW_DROPS; k = k + 1) {
+            let s = f32(k) * 12.9898 + 4.1;
+            let radius = mix(0.010, 0.030, uw_drop_hash(s + 2.0) * uw_drop_hash(s + 3.0));
+            let slide = mix(0.006, 0.05, uw_drop_hash(s + 4.0)) * age * radius / 0.02;
+            let centre = vec2f(uw_drop_hash(s), 0.08 + 0.8 * uw_drop_hash(s + 1.0) + slide);
+            // a little taller than wide, as a drop on a wall of glass sits
+            let d = (uv - centre) * vec2f(aspect, 0.85) / radius;
+            let r2 = dot(d, d);
+            if (r2 < 1.0) {
+                let edge = (1.0 - smoothstep(0.55, 1.0, r2)) * drops;
+                from_uv = mix(from_uv, centre - (uv - centre) * 2.6, edge);
+                soft = max(soft, 0.002);
+                // its steep edge turns light out of the lens: darker, softly
+                dim *= 1.0 - 0.35 * smoothstep(0.35, 0.9, r2) * edge;
+                cover = max(cover, edge);
+            }
+        }
+    }
+    // the lip: a thick band of water level across the foot of the frame, climbing
+    // the port at its sides, sinking out of the frame in a quarter second
+    if (age < 0.34) {
+        let side = 2.0 * uv.x - 1.0;
+        let sink = smoothstep(0.10, 0.32, age) * 0.2;
+        let top = 1.0 - (0.09 + 0.06 * side * side) + sink + 0.008 * sin(uv.x * 13.0 + age * 21.0);
+        let lip = smoothstep(top - 0.025, top + 0.02, uv.y);
+        if (lip > 0.0) {
+            // a fat cylinder of water: the picture above it, squeezed and turned over
+            let bent = vec2f(uv.x, top - 0.02 - (uv.y - top) * 1.8);
+            from_uv = mix(from_uv, bent, lip);
+            soft = max(soft, 0.014 * lip);
+            dim *= 1.0 - 0.38 * lip;
+            cover = max(cover, lip);
+        }
+    }
+    if (cover <= 0.004) {
+        discard;
+    }
+    let seen = uw_soft(clamp(from_uv, vec2f(0.001), vec2f(0.999)), soft, aspect) * dim;
+    let out = uw_display(seen, pos, dims);
+    return vec4f(out.rgb * cover, cover);
 }
 
 @fragment
