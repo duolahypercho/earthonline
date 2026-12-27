@@ -8,6 +8,9 @@
 //! several times a dim room's, so such edges printed rows of bright specks that moved with the
 //! camera.
 //!
+//! The mirror part is the same: with no sample the drawn environment stayed, and with it the volume's
+//! fixed light. With the switch a room's face takes the gathered light there.
+//!
 //! With the switch such a pixel in an interior volume takes the light of the places up to three
 //! half-resolution pixels away, the ones near its depth and facing its way first. No ray and no
 //! pass more; up to 49 reads for the few pixels that had none.
@@ -66,9 +69,23 @@ pub(crate) fn composite(s: &mut String) {
         None => assert!(s.contains(GUARDED), "--room-edge-light: the composite's upsample of the traced light"),
     }
     swap(s, USE, &format!("        if (s.w <= 0.0 && in_box > 0.0) {{ s = rc_room_edge(p, vd, n_up); }}\n{USE}"));
+    swap(s, APPLIED, &format!("{NO_MIRROR}{APPLIED}"));
     s.push_str(FILL);
 }
 
+const APPLIED: &str = "        if (fade > 0.0 && s.w > 0.0) {\n";
+/// A room's face whose mirror ray gave no sample: what the drawn environment would have shown is
+/// replaced by the gathered light times the face's reflectance, as a rough face's is.
+const NO_MIRROR: &str = "        if (s.w <= 0.0 && fade > 0.0 && in_box > 0.0 && !is_glass && !is_person && !rc_skip_refl && broad.a > 0.) {
+            let drawn = textureLoad(rc_gb_c, p, 0);
+            let limit = rc_view.misc.y - 1.;
+            // (the share the block above has not already replaced)
+            var done = 0.;
+            if (limit > 0. && drawn.a >= max(0., limit - 0.10)) { done = (1. - rc_ray_weight(drawn.a, limit)) * clamp(broad.a, 0., 1.); }
+            add += fade * (clamp(broad.a, 0., 1.) - done) * (textureLoad(rc_gb_d, p, 0).rgb * broad.rgb - drawn.rgb);
+            any_term = true;
+        }
+";
 const FILL: &str = "
 // (`--room-edge-light`; room_edge_light.rs) The traced light for a pixel no place round it
 // shares a depth with.
@@ -78,9 +95,11 @@ fn rc_room_edge(p: vec2i, vd: f32, n: vec3f) -> RcSample {
     var sum = vec4f(0.);
     var wsum = 0.;
     var directional = 0.;
+    // 3 half-resolution pixels each way first; where no place there holds light, 15 and then 75
+    for (var step = 1; step <= 25 && !(wsum > 1e-20); step *= 5) {
     for (var dy = -3; dy <= 3; dy++) {
         for (var dx = -3; dx <= 3; dx++) {
-            let q = clamp(p / 2 + vec2i(dx, dy), vec2i(0), hd - 1);
+            let q = clamp(p / 2 + vec2i(dx, dy) * step, vec2i(0), hd - 1);
             let z = textureLoad(rc_gi_z, q, 0);
             if (z.r < 0.) { continue; }
             let g = textureLoad(rc_gb_n, min(q * 2, fd - 1), 0);
@@ -90,6 +109,7 @@ fn rc_room_edge(p: vec2i, vd: f32, n: vec3f) -> RcSample {
             directional += z.g * w;
             wsum += w;
         }
+    }
     }
     if (!(wsum > 1e-20)) { return rc_value(vec4f(0.), 0.); }
     return RcSample(sum / wsum, 1., directional / wsum);
