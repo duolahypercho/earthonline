@@ -150,6 +150,12 @@ const LIT: &str = "    let lit = look_light(s, m, v, in.world, n_light, in.objec
 /// What a build without the rooms' finish answers.
 const NO_ROOM: &str = "fn ivf_room() -> bool { return false; }\n";
 
+/// The Ferry Building's authored pendant bounce and evening radiosity (landmarks_surface.wgsl):
+/// light added to the surface itself. By day it drew the crossing's soffit at some 890 cd/m2
+/// from nothing, beside a floor its lamps could not light to a tenth of that; in a room of the
+/// base the lamps and the rays are the light.
+const FERRY_GLOW: &str = "fn lm_ferry_interior_warm(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f32>) {\n";
+
 /// Where the kit's glazing starts.
 const GLAZING: &str = "    if ((m.flags & F_GLASS) != 0u && room != 0u && kit_object && frame.copy_step.z < 0.5 && (fa_run() & 32u) != 0u) {\n        let ng_out";
 /// One rule for every pane seen from a room: it is clear glass. A kit window that is no part of a
@@ -173,6 +179,9 @@ pub(crate) fn draw(body: String, on: bool) -> String {
     // (a build without the station or the rooms' rule has neither line's use)
     if s.contains(STATION_BAKE) {
         s = s.replacen(STATION_BAKE, &format!("            iv_baked_irr = vec3<f32>(0.0); // (`--interior-light`)\n{STATION_BAKE}"), 1);
+    }
+    if s.contains(FERRY_GLOW) {
+        s = s.replacen(FERRY_GLOW, &format!("{FERRY_GLOW}    if (true) {{ return; }} // (`--interior-light`)\n"), 1);
     }
     // (only a build with the rooms' finish has the test for a room's side)
     if s.contains("fn ivf_look(") {
@@ -1107,6 +1116,7 @@ mod tests {
             let src = draw(with_shader_features(f, city_shader_source), true);
             assert!(src.contains("iv_baked_irr = vec3<f32>(0.0); // (`--interior-light`)"), "the station's bake");
             assert!(src.contains("fn ivf_look(") && src.contains("let pane_n"), "a pane from a room is clear");
+            assert!(src.contains("if (true) { return; } // (`--interior-light`)"), "the Ferry hall's authored glow is off");
             use wgpu::naga;
             let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
