@@ -16,7 +16,8 @@
 //! camera, or held cameras `{"name", "eye", "target", "fov"}`), `timing` (false:
 //! pictures only), `clip` (`{"seconds", "fps"}` at the first segment's camera, or
 //! `{"file"}`, a `--clip` file: both sides' frames in `clip-base/`, `clip-new/`),
-//! `shots` (a `--shots` file, both sides in `shots-base/`, `shots-new/`), `frames` (measured, default 120), `warmup` (default 30), `rounds`
+//! `shots` (a `--shots` file, both sides in `shots-base/`, `shots-new/`), `one_side` (true: the clip and the shots on the base side only, for a
+//! picture that is compared with nothing), `frames` (measured, default 120), `warmup` (default 30), `rounds`
 //! (default 2), `captures` (`[{"segment", "frame"}]`, default frame 0 of each
 //! segment; `[]` for none), `capture_frames` (frames drawn before a capture,
 //! default 48), `hour` (0 to 24) and `weather` (a `--weather` name): what both sides are timed and
@@ -232,6 +233,8 @@ struct Job {
     /// Clips and shots files run whole on each side, after the timing and the stills.
     clip: Option<Value>,
     shots: Option<PathBuf>,
+    /// (`one_side`) the clip and the shots on the base side only.
+    one_side: bool,
     /// (`keep_new`) the new side's agent library stays the engine's own after a job that went well.
     keep_new: bool,
     /// The hour and the weather both sides are timed and drawn under (None: the engine's own).
@@ -327,6 +330,7 @@ impl Job {
             timing: v.get("timing").and_then(Value::as_bool).unwrap_or(true),
             clip: v.get("clip").filter(|c| c.is_object()).cloned(),
             shots: v.get("shots").and_then(Value::as_str).map(PathBuf::from),
+            one_side: v.get("one_side").and_then(Value::as_bool).unwrap_or(false),
             keep_new: v.get("keep_new").and_then(Value::as_bool).unwrap_or(false),
             hour: job_hour(v)?,
             place_agents: v.get("place_agents").and_then(Value::as_bool).unwrap_or(false) || v.get("hour").is_some(),
@@ -2075,6 +2079,7 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
         // Only the legacy route replaces the live simulation.
         lab.placed |= !isolated;
         for (tag, side) in [("base", &job.base), ("new", &job.new)] {
+            if job.one_side && tag == "new" { continue; }
             if isolated { lab.in_time()?; }
             lab.status("running", Some(&format!("{} {kind} {tag}", job.name)));
             apply_side(io, lab, side, true)?;
@@ -2192,7 +2197,7 @@ mod tests {
                 base: Side::default(), new: Side::default(), segments: vec![0],
                 frames: 32, warmup: 10, rounds: 4, captures: vec![], capture_frames: 48,
                 exit_after: false, allow_ignored: false, in_flight: 2, held: vec![],
-                timing: false, clip: None, shots: Some("city.shots.json".into()), keep_new: false,
+                timing: false, clip: None, shots: Some("city.shots.json".into()), one_side: false, keep_new: false,
                 hour: None, weather: None, place_agents: false, moving: false,
             }
         }
