@@ -29,6 +29,7 @@ mod knee_lod;
 mod lining;
 mod laces;
 mod lashes;
+mod lips;
 mod proportions;
 mod root_shadow;
 mod scalp;
@@ -1867,6 +1868,8 @@ impl Library {
             let replace_hair = residents && cut != crate::PortraitHair::Source;
             let (mut mesh, mut knees) = assembly.decode(slot, actor, &root, fit.as_ref(), replace_hair, samples[target].as_ref())?;
             check_eye_overlay(&mesh, eye_overlay, hero.body_res > 0)?;
+            let lips = lips::identify(&mesh, &installed.origins[target].dna)
+                .with_context(|| format!("registering the lip region for {name}"))?;
             // The first appearance owns the atlas, including alternate
             // outfits. Verify the unmodified chart before any fitted edits.
             if slot == target && let Some(donor) = &surface_donor {
@@ -1957,6 +1960,9 @@ impl Library {
                         envelope::hinges(&mut mesh, Some(&fitted.rest.bind));
                     }
                     lining::fit(&mut mesh, &fitted.rest.bind);
+                    if fitted.rest.is_authored() {
+                        lining::anchor_collar(&mut mesh.tier.vertices, &mesh.extra, &fitted.rest.bind);
+                    }
                 }
                 if let Some(id) = groom {
                     if cut == crate::PortraitHair::Source {
@@ -2008,6 +2014,14 @@ impl Library {
             } else {
                 0
             };
+            // The anatomical role lives on the ordinary mesh. Preserve
+            // the continuous HD face chart in the extra attributes.
+            for i in lips {
+                let v = &mut mesh.tier.vertices[i as usize];
+                ensure!(crate::vertex_role(v.tag) == crate::M_ROLE_FACE_SKIN,
+                    "lip surface changed during fitting");
+                v.tag = crate::tag_with_role(0, 0, crate::M_ROLE_LIPS);
+            }
             let mut lod = mesh.tier;
             let attachment = groom.map_or(0, |id| builder.lib.strand_grooms[id].attach_tri_count);
             let overlay = take_eye_overlay(&mut lod, &mesh.extra, attachment)?;

@@ -8,7 +8,7 @@ const SIDE: usize = 256;
 const WIDTH: usize = 128;
 const HEIGHT: usize = 192;
 const FACE: u8 = 0x11;
-const SOURCE_DNA: &str = "9c4f1ded0eeb836e10d4735cab106a4be78117c408e0905de132a633d4d8d773";
+pub(super) const SOURCE_DNA: &str = "9c4f1ded0eeb836e10d4735cab106a4be78117c408e0905de132a633d4d8d773";
 // Row-major XY and ORM.g only. This is shared by Reference02 and r05,
 // even when a variant uses a different verified complexion.
 const DETAIL_SHA: &str = "5805354b08aba41c57bdf81c5322c4e3490a0017aa0d9e0fc9f003b977ad7739";
@@ -120,11 +120,13 @@ impl Donor {
                 continue;
             }
             let mat = lib.materials.get((v.tag & 0xffff) as usize)?;
+            // The registered lips have a separate anatomical role on the
+            // ordinary mesh but share the measured face chart.
+            let role = crate::vertex_role(v.tag);
             if e.attrs[0] != 158
-                || crate::vertex_role(v.tag) != crate::M_ROLE_FACE_SKIN
+                || !matches!(role, crate::M_ROLE_FACE_SKIN | crate::M_ROLE_LIPS)
                 || mat.flags & crate::M_ATLAS == 0
-                || (mat.flags & crate::M_PERSON_ROLE_MASK) >> crate::M_PERSON_ROLE_SHIFT
-                    != crate::M_ROLE_FACE_SKIN
+                || (mat.flags & crate::M_PERSON_ROLE_MASK) >> crate::M_PERSON_ROLE_SHIFT != role
                 || !registered(e.hd_uv, v.uv)
                 || chart.insert(e.hd_uv, v.uv).is_some()
             {

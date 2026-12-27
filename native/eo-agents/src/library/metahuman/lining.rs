@@ -2,8 +2,8 @@
 //! A rest-pose ray finds the triangle actually above each point. Only that
 //! patch of skin shares the garment deformation. The exposed neck and arms
 //! keep the original rig, as do outfits without a matching top.
-use super::{AgentVertex, Mesh, envelope::normal};
-use crate::pose_pool::{J_L_UARM, J_NECK, J_R_UARM};
+use super::{AgentVertex, HeroVertexExtra, Mesh, envelope::{ease, normal}};
+use crate::pose_pool::{J_L_CLAV, J_L_UARM, J_NECK, J_R_CLAV, J_R_UARM, J_SPINE2};
 use glam::{IVec3, Vec3};
 use std::collections::HashMap;
 
@@ -196,6 +196,79 @@ pub(super) fn fit(mesh: &mut Mesh, bind: &[[f32; 3]]) {
         vs[i].joints = point.joints;
         vs[i].weights = point.weights;
     }
+}
+
+// Keep the neck edge of an authored shirt from following the upper arm
+// through the throat. Redistribute only the existing shoulder influences
+// on panels already driven primarily by the neck. The sleeve and torso
+// retain their original rig, including all spine influence.
+pub(super) fn anchor_collar(
+    vertices: &mut [AgentVertex],
+    extra: &[HeroVertexExtra],
+    bind: &[[f32; 3]],
+) {
+    let width = (bind[J_L_UARM][0] - bind[J_R_UARM][0]).abs();
+    if width <= 0. {
+        return;
+    }
+    for (v, e) in vertices.iter_mut().zip(extra) {
+        if !matches!(e.attrs, [127, _, 1..=255, 0x59]) || e.morph_vertex != u32::MAX {
+            continue;
+        }
+        let Some(neck) = v.joints.iter().position(|&j| usize::from(j) == J_NECK) else {
+            continue;
+        };
+        if v.joints.iter().zip(v.weights).any(|(&j, w)| {
+            w > 0 && !matches!(usize::from(j), J_NECK | J_SPINE2 | J_L_CLAV | J_R_CLAV | J_L_UARM | J_R_UARM)
+        }) {
+            continue;
+        }
+        let x = (v.pos[0] - bind[J_NECK][0]).abs() / width;
+        let influence = ease((f32::from(v.weights[neck]) - 98.) / 52.) * ease((0.44 - x) / 0.14);
+        let mut transfer = 0;
+        for (j, w) in v.joints.into_iter().zip(&mut v.weights) {
+            let share = match usize::from(j) {
+                J_L_UARM | J_R_UARM | J_L_CLAV | J_R_CLAV => 0.85,
+                _ => continue,
+            };
+            let moved = (f32::from(*w) * influence * share).round() as u8;
+            *w -= moved;
+            transfer += moved;
+        }
+        v.weights[neck] += transfer;
+    }
+}
+
+#[test]
+fn portrait_collar_holds_the_seam_but_the_sleeve_follows_the_arm() {
+    let mut bind = [[0.; 3]; 55];
+    bind[J_L_UARM][0] = 0.2;
+    bind[J_R_UARM][0] = -0.2;
+    let mut panel = AgentVertex {
+        pos: [0.06, 1.5, 0.03],
+        joints: [J_NECK as u8, J_R_UARM as u8, J_R_CLAV as u8, J_SPINE2 as u8],
+        weights: [160, 40, 45, 10],
+        ..Default::default()
+    };
+    let shirt = HeroVertexExtra {
+        attrs: [127, 0, 30, 0x59],
+        morph_vertex: u32::MAX,
+        ..Default::default()
+    };
+    let mut vertices = [panel; 6];
+    vertices[1].uv[0] = 150;
+    vertices[2].pos[0] = 0.19;
+    vertices[3].weights = [55, 110, 80, 10];
+    let mut extras = [shirt; 6];
+    extras[4].morph_vertex = 31;
+    extras[5].attrs = [158, 0, 30, 0x11];
+    let before = vertices;
+    anchor_collar(&mut vertices, &extras, &bind);
+    panel.weights = [232, 6, 7, 10];
+    assert_eq!(vertices[0], panel);
+    panel.uv[0] = 150;
+    assert_eq!(vertices[1], panel);
+    assert_eq!(&vertices[2..], &before[2..]);
 }
 
 #[test]
