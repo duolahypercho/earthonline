@@ -875,6 +875,15 @@ fn vol_exp_height_fog(dir: vec3<f32>, dist: f32, eye_y: f32, sky_col: vec3<f32>,
     return vec4<f32>((fog_amb + fog_sun) * (1.0 - tr), tr);
 }
 
+// The sky's mean light as air near the ground takes it: the zenith and four azimuths 30 deg up.
+fn vol_dusk_air() -> vec3<f32> {
+    let s = 0.5;
+    let c = 0.8660254;
+    return 0.4 * vol_atmo_sky(vec3<f32>(0.0, 1.0, 0.0))
+        + 0.15 * (vol_atmo_sky(vec3<f32>(c, s, 0.0)) + vol_atmo_sky(vec3<f32>(-c, s, 0.0))
+            + vol_atmo_sky(vec3<f32>(0.0, s, c)) + vol_atmo_sky(vec3<f32>(0.0, s, -c)));
+}
+
 fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
     let dh = dir.y * dist;
     let cine = vol_cine_on();
@@ -992,6 +1001,14 @@ fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
         atmo_col = vol_atmo_sky(dh_dir);
         col = mix(col, atmo_col, skyu.atmo2.y);
     }
+    // (`--true-sunset`, `more2.w`) after sunset the low air stands in the earth's shadow: what it
+    // scatters toward the eye is the whole sky's light, not the horizon's colour along the view
+    // (which stood the hills and towers orange down to the water). The far air keeps the
+    // horizon's, so a thin warm haze stays where the land meets the sky.
+    let dusk_air = skyu.more2.w * (1.0 - smoothstep(-0.035, 0.02, skyu.atmo.y)) * (1.0 - smoothstep(8000.0, 30000.0, dist));
+    if (dusk_air > 0.0 && skyu.atmo2.x > 0.5) {
+        col = mix(col, vol_dusk_air(), dusk_air * skyu.atmo2.y);
+    }
     if (cine) {
         // (stage L4) the aerosol's share of the in-scatter, lit by the key through its phase.
         let ta = aer * dens * dist;
@@ -1002,7 +1019,7 @@ fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
             // (`--cloud-sculpt`) Tight diffraction-angle aerosol glow (`~12-18 deg`): eliminates
             // wide khaki-beige golden-hour glare wash (`02`, `03`, `07`) and foreground pier haze (`08`).
             let cs_mu = dot(dir, skyu.atmo.xyz);
-            var cs_dir = skyu.sun_rad.xyz * sky_hg(cs_mu, 0.93) * smoothstep(0.80, 0.985, cs_mu);
+            var cs_dir = skyu.sun_rad.xyz * sky_hg(cs_mu, 0.93) * smoothstep(0.80, 0.985, cs_mu) * (1.0 - dusk_air);
             let ld_cs = dot(cs_dir, vec3<f32>(0.2126, 0.7152, 0.0722));
             let cap_cs = 1.05 * dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
             cs_dir = select(cs_dir, cs_dir * (cap_cs / max(ld_cs, 1e-12)), ld_cs > cap_cs);
