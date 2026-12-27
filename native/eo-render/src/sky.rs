@@ -1883,6 +1883,8 @@ pub struct SkyGpu {
     pub(crate) rep: wgpu::Sampler,
     lin: wgpu::Sampler,
     lamps: wgpu::Buffer,
+    /// (`--cloud-form`) cloud_form.rs `lamp_grid` (zeros until the lamps are set)
+    cloud_lamps: wgpu::Buffer,
     /// (`--far-street-light`) the lamps' pools on the ground, lux (`bake_lamp_map`; 1 x 1 while off).
     lamp_map: wgpu::Texture,
     pub(crate) lamp_map_view: wgpu::TextureView,
@@ -2173,6 +2175,7 @@ impl SkyGpu {
         let st = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         let uniform = buffer("sky-uniform", std::mem::size_of::<SkyUniform>() as u64, uni);
         let lamps = buffer("sky-lamps", LAMP_CAP as u64 * 64, st);
+        let cloud_lamps = buffer("sky-cloud-lamps", crate::cloud_form::GRID_BYTES, st);
         let sf_now = crate::look::shader_features();
         let lamp_map_layout = LampMapLayout::new(far_street_light_enabled(), sf_now.source_lighting, sf_now.lamp_units);
         let map_n = lamp_map_layout.side;
@@ -2366,6 +2369,8 @@ impl SkyGpu {
                 entry(24, cs, t2(true)),
                 // (`--cloud-sculpt`) world-snapped 96x40x96 4-mip 3D cloud radiance & multi-bounce cache
                 entry(28, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }),
+                // (`--cloud-form`) the lamps' upward light on its grid; read by the patched shader alone
+                entry(29, cs, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }),
             ],
         });
         let atmo_src = crate::wgsl!("sky_atmo.wgsl");
@@ -2733,6 +2738,7 @@ impl SkyGpu {
             rep,
             lin,
             lamps,
+            cloud_lamps,
             lamp_map,
             lamp_map_view,
             lamp_count: AtomicU32::new(0),
@@ -3465,6 +3471,9 @@ impl SkyGpu {
         let (sources, fallback) = lamps[..n].split_at(registered);
         // (`--night-colors`) where the lit streets are, for the camera's night lift
         crate::natural_sky::note_street_lamps(lamps[..n].iter().map(|l| l.pos));
+        // (`--cloud-form`) the street lamps' light under the night clouds
+        let grid = crate::cloud_form::lamp_grid(lamps[..n].iter().filter(|l| matches!(l.kind, LampKind::Street)).map(|l| (l.pos, l.candela)));
+        queue.write_buffer(&self.cloud_lamps, 0, bytemuck::cast_slice(&grid));
         let gpu: Vec<GpuLight> = sources.iter().map(GpuLight::registered)
             .chain(fallback.iter().map(|l| GpuLight::for_gather(l, self.source_lighting))).collect();
         if !gpu.is_empty() {
@@ -5521,6 +5530,7 @@ impl SkyGpu {
                         wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(&self.clouds.vol_detail_view) },
                         wgpu::BindGroupEntry { binding: 24, resource: wgpu::BindingResource::TextureView(&self.clouds.vol_weather_view) },
                         wgpu::BindGroupEntry { binding: 28, resource: wgpu::BindingResource::TextureView(&self.clouds.rad_view) },
+                        wgpu::BindGroupEntry { binding: 29, resource: self.cloud_lamps.as_entire_binding() },
                     ],
                 })
             };
