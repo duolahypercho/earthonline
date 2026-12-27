@@ -5141,7 +5141,17 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
 // sf:end
             // Quadratic spacing when aerial packs dense taps right above the water pixel (capturing
             // thin Bay Bridge decks & LED light strands cleanly) while tapering upward to tall towers.
-            let fk_u = mix(fk, 1.0 - (1.0 - fk) * (1.0 - fk), ae_night_w);
+            var fk_u = mix(fk, 1.0 - (1.0 - fk) * (1.0 - fk), ae_night_w);
+            // (`--far-shore-lights`) the taps stand the same from frame to frame:
+            // shifted by the pixel's column alone. A shift per pixel and frame
+            // wove a dot pattern and shimmered; by column each lamp's streak
+            // is a steady vertical one.
+            var fk_s = fk;
+            if (W_FAR_LAMP_WATER) {
+                let col_h = (u32(i.clip.x) * 2654435761u) >> 8u;
+                fk_s = (f32(k) + f32(col_h) / 16777216.0) / 16.0;
+                fk_u = mix(fk_s, 1.0 - (1.0 - fk_s) * (1.0 - fk_s), ae_night_w);
+            }
             var yy = mix(y_top, y_bot, fk_u);
             // (`--far-shore-lights`) half the taps in the band just over the
             // horizon where the far shores' lamps stand, so every shore light
@@ -5151,12 +5161,14 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
             var lamp_taps = 16.0;
             if (W_FAR_LAMP_WATER && ae_night_w <= 0.005) {
                 let band = max(yh - 0.025, 0.0);
-                let high = min(y_top, band);
+                // (from the frame's top: a bridge's light strings stand far over
+                // the flat mirror's point of the water near the eye)
+                let high = min(0.0, band);
                 if (k < 8) {
-                    yy = mix(band, yh, fk * 2.0);
+                    yy = mix(band, yh, fk_s * 2.0);
                     lamp_span = yh - band;
                 } else {
-                    yy = mix(high, band, fk * 2.0 - 1.0);
+                    yy = mix(high, band, fk_s * 2.0 - 1.0);
                     lamp_span = band - high;
                 }
                 lamp_taps = 8.0;
