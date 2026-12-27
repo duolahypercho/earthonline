@@ -227,9 +227,9 @@
    "name": "City Hall dome, plain evening",
    "x": 4,
    "z": -140,
-   "radius_m": 30,
+   "radius_m": 24,
    "ground_m": 16.8,
-   "y0_m": 34,
+   "y0_m": 56,
    "y1_m": 94,
    "kind": "flood",
    "cd": 12,
@@ -239,7 +239,8 @@
    "basis": "published: soft white",
    "source": "https://www.sf.gov/information--about-city-halls-exterior-lighting",
    "when": "plain",
-   "model": true
+   "model": true,
+   "ribs": 16
   },
   {
    "name": "City Hall fronts, plain evening",
@@ -248,7 +249,7 @@
    "radius_m": 140,
    "ground_m": 16.8,
    "y0_m": 0,
-   "y1_m": 34,
+   "y1_m": 32,
    "kind": "flood",
    "cd": 8,
    "colours": [
@@ -263,9 +264,9 @@
    "name": "City Hall dome, holidays",
    "x": 4,
    "z": -140,
-   "radius_m": 30,
+   "radius_m": 24,
    "ground_m": 16.8,
-   "y0_m": 34,
+   "y0_m": 56,
    "y1_m": 94,
    "kind": "flood",
    "cd": 12,
@@ -275,7 +276,8 @@
    "basis": "INFERRED for 2026: the city's 2019 schedule lights 4-25 December red and green; no 2026 page read for 21 December",
    "source": "https://www.sf.gov/information--2019-lighting-schedule",
    "when": "holiday",
-   "model": true
+   "model": true,
+   "ribs": 16
   },
   {
    "name": "City Hall fronts, holidays",
@@ -284,7 +286,7 @@
    "radius_m": 140,
    "ground_m": 16.8,
    "y0_m": 0,
-   "y1_m": 34,
+   "y1_m": 32,
    "kind": "flood",
    "cd": 9,
    "colours": [
@@ -515,6 +517,25 @@
    "basis": "not found",
    "source": "-",
    "when": "both"
+  },
+  {
+   "name": "City Hall drum and colonnade",
+   "x": 4,
+   "z": -140,
+   "radius_m": 28,
+   "ground_m": 16.8,
+   "y0_m": 32,
+   "y1_m": 56,
+   "kind": "flood",
+   "cd": 14,
+   "colours": [
+    "warm"
+   ],
+   "basis": "photo (2023-12-02): the drum is lit white under the coloured dome; heights INFERRED from the model",
+   "source": "https://www.sf.gov/information--2019-lighting-schedule",
+   "when": "both",
+   "model": true,
+   "ribs": 32
   }
  ],
  "streets": [

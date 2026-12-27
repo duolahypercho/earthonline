@@ -7738,7 +7738,7 @@ fn shade(in: VOut) -> vec4<f32> {
             lm_flood(&s, m, in.world, n_light);
         }
         if (CL_ON) {
-            rm_emit = before_flood + cl_recolor(rm_emit - before_flood, in.world); // (`--city-lights`)
+            rm_emit = before_flood + cl_recolor(rm_emit - before_flood, in.world, n_light, max(length(dpx), length(dpy))); // (`--city-lights`)
         }
 // sf:CLADDING_FINISH+
     }
