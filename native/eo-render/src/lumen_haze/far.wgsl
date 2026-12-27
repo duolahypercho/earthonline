@@ -44,7 +44,7 @@ fn rs_lhz_night_air(ray: vec3f) -> vec3f {
     let air = dome + mix(glow, indigo * (level / max(lk_luma(indigo), 1e-4)), graded);
     // (`--night-colors`) no brighter than the sky behind (sky_resolve.wgsl `rs_aaa_vol`)
     if (skyu.fog2.z > 0.0) {
-        return air * mix(1.0, SKY_NIGHT_AIR_SHARE, deep);
+        return mix(air, sky_night_glow(air) * SKY_NIGHT_AIR_SHARE, deep);
     }
     return air;
 }

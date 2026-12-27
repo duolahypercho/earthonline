@@ -258,6 +258,19 @@ fn sky_district_lamp(xz: vec2<f32>) -> vec3<f32> {
 // (`--night-colors`) the share of the night's air light kept over far land, so that it joins the
 // sky's foot (measured in the frame: 70 of 550).
 const SKY_NIGHT_AIR_SHARE: f32 = 0.13;
+// a lit city's glow on its own air and roofs: the lamp mix, a little brown toward violet, never a
+// saturated blue (by eye from the two night photographs: roofs and sky neutral to brown-violet).
+const SKY_NIGHT_GLOW_TINT: vec3<f32> = vec3<f32>(1.08, 0.96, 1.02);
+
+// `c`'s light in the glow's colour.
+fn sky_night_glow(c: vec3<f32>) -> vec3<f32> {
+    return SKY_NIGHT_GLOW_TINT * dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// 0 until the sun is 6 degrees under, 1 past 12.
+fn sky_dark_weight(sun_y: f32) -> f32 {
+    return smoothstep(-0.10, -0.22, sun_y);
+}
 
 fn sky_above_bank(eye_y: f32, dh: f32, lid: f32, on: f32) -> f32 {
     if (!(on > 0.0)) {

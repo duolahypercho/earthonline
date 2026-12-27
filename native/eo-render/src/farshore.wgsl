@@ -705,7 +705,10 @@ fn fs_fs(i: FsOut) -> @location(0) vec4<f32> {
 
     let l = look.key_dir.xyz;
     let hemi = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n_lit.y * 0.5 + 0.5);
-    let irr = hemi + look.ambient.xyz + fs_sh(n_lit) * look.ambient.w * look.env_class.w;
+    var irr = hemi + look.ambient.xyz + fs_sh(n_lit) * look.ambient.w * look.env_class.w;
+    if (skyu.fog2.z > 0.0) {
+        irr = mix(irr, sky_night_glow(irr), sky_dark_weight(look.sun.y));
+    }
     var lit: vec3<f32>;
     if (h < sea || lake > 0.5) {
         lit = fs_water(world, v, irr);
@@ -785,7 +788,17 @@ fn fs_fs(i: FsOut) -> @location(0) vec4<f32> {
         lit = vec3<f32>(urban, wood, lake + marsh) * 0.2; // EO_FARSHORE_DEBUG=1: the class guesses
     }
     let fog = fs_fog(world);
-    lit = mix(lit, look.fog_color.xyz, fog);
+    var air = look.fog_color.xyz;
+    if (skyu.fog2.z > 0.0) {
+        // (`--night-colors`) the night rig's fog colour is an indigo some ten times the sky drawn
+        // behind: the far hills and bay stood as a bright blue-violet band under a dark sky
+        let dark = sky_dark_weight(look.sun.y);
+        air = mix(air, sky_night_glow(air) * 0.08, dark);
+        if (h < sea || lake > 0.5) {
+            lit = mix(lit, sky_night_glow(lit) * 0.15, dark);
+        }
+    }
+    lit = mix(lit, air, fog);
     return vec4<f32>(lit, 1.0);
 }
 

@@ -51,6 +51,22 @@ fn cam_hyper_color_render(rgb: vec3<f32>, day: f32) -> vec3<f32> {
 
 /// Unified Rec. 709 inset -> sensitometric C1 curve -> outset -> soft gamut ->
 /// neutral-safe bimodal Oklab color rendering. Returns display-linear Rec. 709 in `[0, 1]`.
+// (`--night-colors`) the curve on each colour's largest channel, the other two in proportion, with a
+// shoulder under white: the three channels' own curves took every bright lamp, sign and floodlit
+// wall to white, and its colour with it.
+fn cam_night_hue(x0: vec3<f32>, day: f32) -> vec3<f32> {
+    let x = max(x0, vec3<f32>(0.0));
+    let peak = max(x.r, max(x.g, x.b));
+    if (!(peak > 1e-7)) {
+        return x;
+    }
+    var t = cam_hyper_curve_1d(peak, day);
+    if (t > 0.42) {
+        t = 0.42 + 0.36 * (1.0 - exp(-(t - 0.42) / 0.36));
+    }
+    return x * (t / peak);
+}
+
 fn cam_hyper_tonemap(x0: vec3<f32>, day: f32) -> vec3<f32> {
     if (SF_SCENE_TONEMAP || transport_enabled(16u)) {
         return cam_luminance_curve(x0, day);
@@ -268,11 +284,11 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     }
 
     // (`--night-colors`, natural_sky.rs) a night camera: the frame was exposed for a lit street as
-    // the eye adapts, and a picture of a city at night is a long exposure (f/2, 1/48 s, ISO 1600 to
-    // 3200 is EV100 about 3): 2.5 stops more once the sky is dark, so walls, hills and the sky's
-    // glow are there beside the lamps
+    // the eye adapts, and a picture of a city at night is a long exposure: 1.7 stops more once the
+    // sky is dark (2.5 clipped the windows and floodlit walls to flat white), so walls, hills and
+    // the sky's glow are there beside the lamps
     if (skyu.fog2.z > 0.0) {
-        c = c * exp2(2.5 * skyu.fog2.z * smoothstep(-0.10, -0.22, skyu.atmo.y));
+        c = c * exp2(1.7 * skyu.fog2.z * sky_dark_weight(skyu.atmo.y));
     }
 
     // 4. Restrained coated-prime cos^4 optical falloff (~10% at 16:9 corners).
@@ -316,6 +332,9 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
 // sf:HYPER_DAYLIGHT_SHOULDER+
     var d = to_srgb(cam_daylight_shoulder(graded, x, g_exp));
 // sf:end
+    if (skyu.fog2.z > 0.0) {
+        d = mix(d, to_srgb(cam_night_hue(x, day)), skyu.fog2.z * sky_dark_weight(skyu.atmo.y));
+    }
 
     // 9. Triangular display dither (+-1 step of 8-bit) to prevent dark-toe and sky banding.
     d = display_dither(d, pos);
