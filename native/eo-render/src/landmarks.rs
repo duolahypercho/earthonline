@@ -2290,7 +2290,7 @@ fn wire_pipelines(d: &wgpu::Device, draw_bgl: &wgpu::BindGroupLayout, main_bgl: 
             _ => {}
         }
     }
-    let src = format!("{}\nconst LM_WIRE_JOINTS: bool = {joints};\nconst LM_WIRE_ROUND: bool = {round};\nconst LM_WIRE_AERIAL_VERTEX: bool = {sky_vertex};\n{}", crate::look::city_shader_source_wire(), crate::wgsl!("landmarks_wire.wgsl"));
+    let src = format!("{}\nconst LM_WIRE_JOINTS: bool = {joints};\nconst LM_WIRE_ROUND: bool = {round};\nconst LM_WIRE_AERIAL_VERTEX: bool = {sky_vertex};\n{}", crate::look::city_shader_source_wire(), crate::fog_sea::patch_wire(crate::wgsl!("landmarks_wire.wgsl"), crate::fog_sea::compiled()));
     let module = crate::pipeline_threads::module(d, Some("landmarks_wire.wgsl"), &src);
     let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("landmark-wires-layout"), bind_group_layouts: &[Some(draw_bgl), Some(main_bgl), Some(bgl)], immediate_size: 0 });
     let attrs = [

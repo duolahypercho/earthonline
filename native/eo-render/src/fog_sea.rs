@@ -52,6 +52,30 @@ pub(crate) fn wgsl(on: bool) -> &'static str {
     if on { crate::wgsl!("fog_sea.wgsl") } else { "" }
 }
 
+/// landmarks_wire.wgsl's line for the bank in front of a wire.
+const WIRE_THROUGH: &str = "    let through = mix(1.0, sky_marine_through(cam, p), skyu.lamps.w);";
+/// The march's line in `sky_marine_through`.
+const WIRE_TAU: &str = "        tau = tau + m.x * smoothstep(tp, tp - m.z, q.y) * ds;\n";
+/// The first thing after a wire is lit.
+const WIRE_AIR: &str = "    if (LM_AIR_ON && skyu.flags.w == 1u && skyu.atmo2.x > 0.5) {\n        // the volume's aerial perspective at the member's distance";
+
+const WIRE_THROUGH_PATCH: &str = "    // (`--fog-sea`) with the sea on a wire under its top is gone behind it, billows or not\n    let through = mix(1.0, sky_marine_through(cam, p), max(skyu.lamps.w, clamp(skyu.cirrus.y - 10.0, 0.0, 1.0)));";
+const WIRE_TAU_PATCH: &str = "        tau = tau + m.x * smoothstep(tp, tp - m.z, q.y) * ds;\n        // (`--fog-sea`) the sea's dense top (fog_sea.wgsl, without its billows: its mean), for\n        // an eye high enough to see it as `fs_weight` has it\n        let h0 = skyu.cloud3.y - 60.0 * skyu.fog2.y;\n        let sea = clamp(skyu.cirrus.y - 10.0, 0.0, 1.0) * smoothstep(h0 - 55.0, h0 - 20.0, eye.y);\n        if (sea > 0.0) {\n            var spatial = m.x / max(skyu.cloud3.x, 1e-6);\n            var bulge = 0.0;\n            if (skyu.cam_right.w > 1.5) {\n                bulge = 1.0 - smoothstep(-5350.0, -4850.0, q.x);\n                spatial = max(spatial, bulge);\n            }\n            let under = m.y + 30.0 * bulge - 60.0 * skyu.fog2.y - q.y;\n            tau = tau + sea * 0.035 * smoothstep(0.18, 0.75, spatial) * smoothstep(0.0, 14.0, under) * (1.0 - smoothstep(70.0, 130.0, under)) * ds;\n        }\n";
+const WIRE_AIR_PATCH: &str = "    // (`--fog-sea`) in a veiling fog a thin member is lit by the fog round it, no brighter\n    // than its colour under that light: without the scene's occlusion the rig's fill stood a\n    // hanger at nearly three times the rail beside it, a flat self-lit red\n    if (skyu.cirrus.y > 10.0 && skyu.atmo3.x > 0.5 && skyu.atmo2.x > 0.5) {\n        let rel = p - cam;\n        let around = lm_aerial_sky(rel / max(length(rel), 1e-3), cam.y, in.atmo_gain).colw;\n        let lw = vec3<f32>(0.2126, 0.7152, 0.0722);\n        let most = dot(s.albedo * around, lw) * 0.75;\n        c = c * min(most / max(dot(c, lw), 1e-9), 1.0);\n    }\n";
+
+/// landmarks_wire.wgsl with the sea's three changes (`on`), or as it is.
+pub(crate) fn patch_wire(wire: &str, on: bool) -> Cow<'_, str> {
+    if !on {
+        return Cow::Borrowed(wire);
+    }
+    debug_assert!([WIRE_THROUGH, WIRE_TAU, WIRE_AIR].iter().all(|a| wire.matches(a).count() == 1), "landmarks_wire.wgsl lost a fog-sea anchor");
+    Cow::Owned(
+        wire.replacen(WIRE_THROUGH, WIRE_THROUGH_PATCH, 1)
+            .replacen(WIRE_TAU, WIRE_TAU_PATCH, 1)
+            .replacen(WIRE_AIR, &format!("{WIRE_AIR_PATCH}{WIRE_AIR}"), 1),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,6 +93,37 @@ mod tests {
         }
         assert_eq!(patch(vol_src(), false), vol_src());
         assert_eq!(wgsl(false), "");
+    }
+
+    fn validate(src: &str) {
+        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        #[cfg(target_os = "macos")]
+        {
+            let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+            naga::back::msl::write_string(&m, &info, &opts, &Default::default()).unwrap_or_else(|e| panic!("msl {e}"));
+        }
+        let _ = info;
+    }
+
+    #[test]
+    fn fog_sea_wires_validate() {
+        let wire = crate::wgsl!("landmarks_wire.wgsl");
+        assert_eq!(patch_wire(wire, false), wire);
+        for anchor in [WIRE_THROUGH, WIRE_TAU, WIRE_AIR] {
+            assert_eq!(wire.matches(anchor).count(), 1, "{anchor}");
+        }
+        for round in [false, true] {
+            let src = format!("{}\nconst LM_WIRE_JOINTS: bool = false;\nconst LM_WIRE_ROUND: bool = {round};\nconst LM_WIRE_AERIAL_VERTEX: bool = true;\n{}", crate::look::city_shader_source_wire(), patch_wire(wire, true));
+            // (the module's usual validation, without naga's MSL writer: bindless arrays need
+            // the device's binding map)
+            let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        }
     }
 
     #[test]
