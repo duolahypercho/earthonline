@@ -59,6 +59,21 @@ pub struct FarLane {
     pub speed_mps: f32,
     /// Vehicles an hour past a point of this lane in the peak hour.
     pub peak_vph: f32,
+    /// Whether it runs on a bridge, ramp or viaduct deck: its lamps are hidden from below.
+    pub deck: bool,
+}
+
+/// Whether `p` lies within `reach_m` in plan of any of `lines`' segments: a mapped road
+/// over a bridge that is drawn from its own deck (its lanes would run twice, at another height).
+pub fn along_any(p: [f64; 2], lines: &[FarLane], reach_m: f64) -> bool {
+    lines.iter().any(|l| {
+        l.points.windows(2).any(|s| {
+            let (a, b) = (s[0], s[1]);
+            let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+            let t = (((p[0] - a[0]) * dx + (p[1] - a[2]) * dz) / (dx * dx + dz * dz).max(1e-9)).clamp(0.0, 1.0);
+            (p[0] - a[0] - dx * t).hypot(p[1] - a[2] - dz * t) < reach_m
+        })
+    })
 }
 
 #[repr(C)]
@@ -121,7 +136,7 @@ pub fn build(lanes: &[FarLane]) -> (Vec<[f32; 4]>, Vec<FarCar>) {
             let at = (c as f32 + 0.9 * hash(l as u64, u64::from(c) * 4 + 1)) / n as f32 * len;
             cars.push(FarCar {
                 a: [first as f32, p.len() as f32, at, lane.speed_mps],
-                b: [len, hash(l as u64, u64::from(c) * 4 + 2), f32::from(hash(l as u64, u64::from(c) * 4 + 3) < 0.35), 0.0],
+                b: [len, hash(l as u64, u64::from(c) * 4 + 2), f32::from(hash(l as u64, u64::from(c) * 4 + 3) < 0.35), f32::from(u8::from(lane.deck))],
             });
         }
     }
@@ -230,8 +245,21 @@ impl FarCars {
 mod tests {
     use super::*;
 
+    /// A deck's lanes mark their cars (hidden from below), and a mapped road along them is left out.
+    #[test]
+    fn far_cars_on_a_deck_are_marked_and_the_mapped_road_over_it_is_left_out() {
+        let mut deck = lane(400.0, 3600.0, 10.0);
+        deck.deck = true;
+        let (_, cars) = build(std::slice::from_ref(&deck));
+        assert!(!cars.is_empty() && cars.iter().all(|c| c.b[3] == 1.0));
+        assert!(build(&[lane(400.0, 3600.0, 10.0)]).1.iter().all(|c| c.b[3] == 0.0));
+        let decks = [deck];
+        assert!(along_any([200.0, 12.0], &decks, 30.0), "on the bridge");
+        assert!(!along_any([200.0, 80.0], &decks, 30.0) && !along_any([600.0, 0.0], &decks, 30.0));
+    }
+
     fn lane(len: f64, vph: f32, speed: f32) -> FarLane {
-        FarLane { points: vec![[0.0, 5.0, 0.0], [len, 5.0, 0.0]], speed_mps: speed, peak_vph: vph }
+        FarLane { points: vec![[0.0, 5.0, 0.0], [len, 5.0, 0.0]], speed_mps: speed, peak_vph: vph, deck: false }
     }
 
     /// A lane holds flow / speed cars a metre, more at the commute than at

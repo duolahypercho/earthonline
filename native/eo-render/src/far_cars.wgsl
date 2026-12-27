@@ -8,7 +8,7 @@
 struct FcCar {
     // x first road point, y points, z metres along at clock 0, w speed m/s
     a: vec4<f32>,
-    // x length m, y the hour share below which it is out (0..1), z halogen (1) or LED (0), w free
+    // x length m, y the hour share below which it is out (0..1), z halogen (1) or LED (0), w on a deck (1)
     b: vec4<f32>,
 };
 
@@ -63,6 +63,11 @@ fn far_car_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
     let rel = p - look.cam_pos.xyz;
     let d = length(rel);
     let z = dot(rel, look.cam_fwd.xyz);
+    // from below a deck its own slab hides the lamps standing on it; a sprite a few
+    // metres wide at a kilometre showed under the slab's edge all the same
+    if (car.b.w > 0.5 && look.cam_pos.y < p.y - 2.0) {
+        return out;
+    }
     if (d < fc.range.x || z < 1.0) {
         return out;
     }
