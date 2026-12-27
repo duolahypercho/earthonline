@@ -160,6 +160,11 @@ impl VehicleSpec {
         self.settings.as_ref().map(|s| s.car)
     }
 
+    /// The engine's rated speed by what it drives by, rpm: where the dials' red starts.
+    pub fn rated_rpm(&self) -> Option<f64> {
+        self.settings.as_ref().map(|s| s.rated_rpm)
+    }
+
     /// One front or rear wheel's load at rest on level ground, N.
     fn rest_load_n(&self, front: bool) -> f64 {
         let loaded_front_share = ((self.com_offset_z - self.rear_axle_z) / self.wheelbase).clamp(0.1, 0.9);
