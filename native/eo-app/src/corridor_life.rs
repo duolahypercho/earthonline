@@ -788,6 +788,24 @@ fn clear_dog_pos(
     None
 }
 
+/// (a clip's `dog_walk`) One walker with a leashed bulldog, `speed` m/s from
+/// `from` toward `to` (surveyed x, z), `t` seconds after the clip starts.
+pub(crate) fn dog_walk(lib: &Library, ground: &Ground, decks: Option<&Decks>, focus: [f64; 3], (from, to, speed): ([f64; 2], [f64; 2], f64), t: f64, out: &mut Vec<GpuAgent>) {
+    let (dx, dz) = (to[0] - from[0], to[1] - from[1]);
+    let len = dx.hypot(dz).max(0.01);
+    let fwd = [dx / len, dz / len];
+    let travel = (speed * t).min(len);
+    let pos = [from[0] + fwd[0] * travel, from[1] + fwd[1] * travel];
+    let casual = crate::dolores_visitors::casual_pool(lib);
+    let yaw = yaw_toward(fwd[0], fwd[1]);
+    let style = lib.meta.motion.style_index("Neutral").unwrap_or(0);
+    let moving = if travel < len { speed } else { 0.0 };
+    let mut placed = Vec::new();
+    if let Some(owner) = emit_walker(lib, ground, decks, focus, &casual, 0, "clip-dogwalker", pos, yaw, moving, travel, style, None, false, 0.0, &mut placed, out) {
+        emit_leashed_dog(lib, ground, decks, focus, owner, pos, fwd, [-fwd[1], fwd[0]], 0.56, yaw, moving, travel, false, out);
+    }
+}
+
 /// Emit a skinned French bulldog trotting beside its owner on an 8-segment catenary leash.
 #[allow(clippy::too_many_arguments)]
 fn emit_leashed_dog(

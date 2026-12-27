@@ -3299,6 +3299,8 @@ pub struct AgentRuntime {
     pub extras: Vec<GpuAgent>,
     /// Extra scripted people pushed per frame (e.g. Embarcadero commuters from `SubwayLife`).
     extra_people: Vec<GpuAgent>,
+    /// (a clip) its own people and animals, drawn whatever the simulation does.
+    clip_extras: Vec<GpuAgent>,
     pub(super) test_rows: Vec<[f32; 4]>,
     pub(super) hero_rows: Vec<[f32; 4]>,
     workshop_pose: Option<eo_agents::library::local_coupe::instruments::Pose>,
@@ -4215,6 +4217,7 @@ impl AgentRuntime {
             bus_livery: Default::default(),
             extras: vec![],
             extra_people: vec![],
+            clip_extras: vec![],
             test_rows: vec![],
             hero_rows: vec![],
             workshop_pose: None,
@@ -5436,6 +5439,21 @@ impl AgentRuntime {
     }
 
     /// Set (or clear) the on-foot position the fauna layer reacts to (used by `--clip` flushes).
+    /// (a clip's `flock`) One pigeon flock where the clip says (needs `--pigeons`).
+    pub fn set_fauna_staged(&self, staged: Option<([f64; 2], u8)>) {
+        if let Some(f) = &self.fauna {
+            f.set_staged(staged.map(|([x, z], n)| ([x, self.ground.y(x, z), z], n)));
+        }
+    }
+
+    /// (a clip's `dog_walk`) The walker and their dog for this frame: `walk` is
+    /// (from, to, m/s), `t` the clip's time. None clears them.
+    pub(crate) fn set_clip_dog(&mut self, walk: Option<([f64; 2], [f64; 2], f64)>, t: f64, focus: [f64; 3]) {
+        self.clip_extras.clear();
+        let (Some(walk), Some(lib)) = (walk, self.lib.as_deref()) else { return };
+        crate::corridor_life::dog_walk(lib, &self.ground, self.decks.as_deref(), focus, walk, t, &mut self.clip_extras);
+    }
+
     pub fn set_fauna_player(&self, pos: Option<[f64; 3]>) {
         if let Some(f) = &self.fauna {
             f.set_player(pos);
@@ -5991,7 +6009,7 @@ impl AgentRuntime {
                 let night_headlight_cull_on = eo_landmarks::features::corridor_plaza_arch()
                     && (tod_now < 6.5 || tod_now > 17.5);
                 let mut driver_extras_start = None;
-                let list: &[GpuAgent] = if self.extras.is_empty() && self.driver_pose.is_none() && self.parked.is_empty() && self.hide_near.is_empty() && !lens_clear_on && !night_headlight_cull_on && self.remap_people.is_empty() && !dolores_on && !corridor_on && !water_visitors && !subway_extra_on && !subway_capture_on && self.trains.is_none() && incoming.is_none() { // + parked; + hide_near; + lens_clear; + night_headlight_cull; + remap_people; + dolores_visitors; + corridor_life; + water_life; + subway_life; + trains
+                let list: &[GpuAgent] = if self.extras.is_empty() && self.driver_pose.is_none() && self.parked.is_empty() && self.hide_near.is_empty() && !lens_clear_on && !night_headlight_cull_on && self.remap_people.is_empty() && !dolores_on && !corridor_on && !water_visitors && !subway_extra_on && !subway_capture_on && self.trains.is_none() && incoming.is_none() && self.clip_extras.is_empty() { // + parked; + hide_near; + lens_clear; + night_headlight_cull; + remap_people; + dolores_visitors; + corridor_life; + water_life; + subway_life; + trains
                     base
                 } else {
                     self.scratch.clear();
@@ -6093,6 +6111,8 @@ impl AgentRuntime {
                     if night_headlight_cull_on {
                         suppress_offscreen_vehicle_headlights(&mut self.scratch, focus, self.lib.as_deref());
                     }
+                    // (a clip's `dog_walk`) its walker, dog and lead.
+                    self.scratch.extend_from_slice(&self.clip_extras);
                     // the pieces appended above too (corridor walkers' dogs and leads),
                     // and what the filters left without its person (eo-agents attached.rs).
                     if let (Some(lib), Some(cam)) = (self.lib.as_deref(), incoming) {
@@ -9149,6 +9169,7 @@ mod tests {
             bus_livery: Default::default(),
             extras: vec![],
             extra_people: vec![],
+            clip_extras: vec![],
             test_rows: vec![],
             hero_rows: vec![],
             workshop_pose: None,

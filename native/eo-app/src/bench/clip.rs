@@ -75,6 +75,11 @@ struct Clip {
     hour: f64,
     /// (`hour_end`) The hour the clip ends at, eased from `hour`.
     hour_end: Option<f64>,
+    /// (`flock`) a pigeon flock put down on the ground at (x, z) with this many birds; with
+    /// `flush_at_s` the scare is beside it, on the camera's side.
+    flock: Option<([f64; 2], u8)>,
+    /// (`dog_walk`) a walker with a dog from one (x, z) toward another at m/s.
+    dog_walk: Option<([f64; 2], [f64; 2], f64)>,
     /// (`player_car`, `mount`, `track`) The player's own car (clip_drive.rs).
     drive: Option<clip_drive::Spec>,
     /// (`hud`) The game's HUD over the written frames.
@@ -318,6 +323,21 @@ impl ScriptedImpulse {
     }
 }
 
+/// `"flock": {"at": [x, z], "birds": n}`: world metres, 1 to 32 birds.
+fn parse_flock(c: &Value) -> Result<Option<([f64; 2], u8)>> {
+    let Some(v) = c.get("flock") else { return Ok(None) };
+    let at: [f64; 2] = serde_json::from_value(v["at"].clone()).context("flock.at is [x, z]")?;
+    let birds = v["birds"].as_u64().filter(|n| (1..=32).contains(n)).context("flock.birds is 1 to 32")?;
+    Ok(Some((at, birds as u8)))
+}
+
+/// `"dog_walk": {"from": [x, z], "to": [x, z], "speed": m/s}` (speed 1.1 by default).
+fn parse_dog_walk(c: &Value) -> Result<Option<([f64; 2], [f64; 2], f64)>> {
+    let Some(v) = c.get("dog_walk") else { return Ok(None) };
+    let point = |k: &str| serde_json::from_value::<[f64; 2]>(v[k].clone()).with_context(|| format!("dog_walk.{k} is [x, z]"));
+    Ok(Some((point("from")?, point("to")?, v["speed"].as_f64().unwrap_or(1.1).clamp(0.0, 4.0))))
+}
+
 fn load(path: &Path) -> Result<Vec<Clip>> {
     let text = std::fs::read_to_string(path).with_context(|| format!("{}", path.display()))?;
     let v: Value = serde_json::from_str(&text).with_context(|| format!("{} does not parse", path.display()))?;
@@ -441,6 +461,7 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
             None | Some(Value::Null) => None,
             Some(t) => Some(t.as_f64().filter(|t| (0.0..=48.0).contains(t)).ok_or_else(|| anyhow!("clip {name}: hour_end is not 0 to 48"))?),
         };
+        let (flock, dog_walk) = (parse_flock(&c).with_context(|| format!("clip {name}"))?, parse_dog_walk(&c).with_context(|| format!("clip {name}"))?);
         let drive = clip_drive::parse(&c).with_context(|| format!("clip {name}"))?;
         if drive.is_some() && (ride.is_some() || anchor.is_some() || train_car.is_some() || walker.is_some() || track_creature.is_some()) {
             bail!("clip {name}: player_car cannot be combined with ride, anchor, train_car, walker or track_creature");
@@ -453,7 +474,7 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
             None | Some(Value::Null) => None,
             Some(t) => Some(t.as_f64().filter(|t| t.is_finite() && *t >= 0.0).ok_or_else(|| anyhow!("clip {name}: house_door_at_s is not 0 or more"))?),
         };
-        out.push(Clip { house_door, hour_end, drive, hud, name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
+        out.push(Clip { flock, dog_walk, house_door, hour_end, drive, hud, name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
     }
     Ok(out)
 }
@@ -614,6 +635,12 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     let agents = io.place_agents(focus, &cam0);
     io.agents.set_fauna_player(None);
     let settle = io.settle(&cam0, timeout)?;
+    // (`flock`, `dog_walk`) put down, and a moment for them to reach the drawn list
+    io.agents.set_fauna_staged(c.flock);
+    io.agents.set_clip_dog(c.dog_walk, 0.0, focus);
+    for _ in 0..30 {
+        io.agents.pump_for_view(io.ctx, io.renderer, focus, 1.0 / 60.0, Some(&cam0));
+    }
     let track_models: Option<(Option<u32>, Option<u32>)> = c.track_creature.as_deref().and_then(|which| {
         let lib = io.agents.lib.as_deref()?;
         let (closed, open) = match which {
@@ -709,9 +736,16 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 None,
             );
         }
+        io.agents.set_clip_dog(c.dog_walk, clip_t, focus);
         if let Some(flush_t) = c.flush_at_s {
             if clip_t >= flush_t {
-                io.agents.set_fauna_player(Some([cam.eye.x as f64, cam.eye.y as f64, cam.eye.z as f64]));
+                let eye = cam.eye.as_dvec3();
+                let scare = c.flock.map_or(eye.to_array(), |(at, _)| {
+                    let (dx, dz) = (eye.x - at[0], eye.z - at[1]);
+                    let len = dx.hypot(dz).max(0.01);
+                    [at[0] + dx / len, eye.y, at[1] + dz / len]
+                });
+                io.agents.set_fauna_player(Some(scare));
             } else {
                 io.agents.set_fauna_player(None);
             }
@@ -943,6 +977,8 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     }
     eo_render::motion_blur::set_drawn_per_written(1);
     io.agents.set_fauna_player(None);
+    io.agents.set_fauna_staged(None);
+    io.agents.set_clip_dog(None, 0.0, focus);
     io.agents.rail_view_time = None;
     if drive.is_some() {
         io.agents.hide_near.clear();
