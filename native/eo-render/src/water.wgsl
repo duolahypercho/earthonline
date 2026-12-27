@@ -1260,6 +1260,9 @@ fn w_scene_uv(uv: vec2<f32>) -> vec2<f32> {
 // outer half texel still has a bilinear neighbour across the edge, and
 // the short mirror smear can extend farther. Keep the old sampler on
 // rollback. Only the image uses the clamp, never the periodic sky maps.
+// (`--far-shore-lights`) the sea's facet tilt along the view, one sigma (rad)
+const W_STREAK_SIGMA: f32 = 0.12;
+
 fn w_mirror_history(uv: vec2f) -> vec3f {
     if (W_REPROJECT) {
         return textureSampleLevel(sky_prev, w_clamp, uv, 0.0).rgb;
@@ -5114,7 +5117,9 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
             max(lk_luma(look.horizon.xyz), lk_luma(w_atmo_dome(normalize(vec3<f32>(-v_fs.x, 0.025, -v_fs.z))))),
             at_spectral_sky_on(skyu.atmo_g.w),
         );
-        let thr = max(0.8, 3.0 * hor_l * ex);
+        // (the far lamps' rule takes all that stands out of the sky, lit tower
+        // faces too: the mirrored sky itself is counted by the sky's term)
+        let thr = select(max(0.8, 3.0 * hor_l * ex), max(0.05, 1.5 * hor_l * ex), W_FAR_LAMP_WATER);
         // (each facet tilted sideways shifts the column across: wavy, not a ruled bar)
 // sf:AAA_BUILDINGS-
         let xw_base = px.x + s.side * 0.05;
@@ -5179,11 +5184,13 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
                 let tau = 0.5 * (alpha_v - atan2(max(rel.y, 0.0), max(length(rel.xz), 5.0)));
                 let p11 = length(vec3<f32>(wu.view_proj[0].y, wu.view_proj[1].y, wu.view_proj[2].y));
                 let dtau = lamp_span / max(p11, 0.1) / lamp_taps * mix(1.0, 2.0 * (1.0 - fk), ae_night_w);
-                // (0.025 rad: INFERRED from dusk photographs of the bay, where a
-                // streak is gone within a third of the way from the far shore)
-                // (2 x: a lamp's own radiance is far over the pixel it is
-                // drawn into. INFERRED)
-                wk = 2.0 * min(exp(-tau * tau / (2.0 * 0.025 * 0.025)) / (0.025 * 2.5066) * dtau, 1.0);
+                // The facets' tilt along the view as Cox and Munk (1954, J. Opt.
+                // Soc. Am. 44, 838) measured it: mean square slope 0.003 +
+                // 0.00512 U, 0.029 at 5 m/s, 0.12 rad one sigma an axis. (0.025
+                // left a lamp no streak: from 144 m up the water halfway to it
+                // needs 0.11 rad.) No gain: a lamp's light times the share of
+                // facets that show it, and Fresnel outside.
+                wk = min(exp(-tau * tau / (2.0 * W_STREAK_SIGMA * W_STREAK_SIGMA)) / (W_STREAK_SIGMA * 2.5066) * dtau, 1.0);
                 let pu = w_prev_uv(uv_tap);
                 if (wk < 0.002 || (W_REPROJECT && !w_uv_valid(pu))) {
                     continue;
@@ -5248,7 +5255,8 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
 // sf:end
 // sf:AAA_BUILDINGS+
             var c_col = c * (max(lum - thr, 0.0) / max(lum, 1e-4));
-            let tap_cap = mix(2.2, 4.2, ae_night_w) / max(ex, 0.15);
+            // (no cap on a lamp under the far lamps' rule: it would cut its light)
+            let tap_cap = select(mix(2.2, 4.2, ae_night_w), 64.0, W_FAR_LAMP_WATER) / max(ex, 0.15);
             c_col = c_col * min(1.0, tap_cap / max(lk_luma(c_col), 1e-5));
             col = col + c_col * wk;
 // sf:end
@@ -5301,7 +5309,9 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
         // (the normalised sum is the whole reflection: no gains, windows once)
         let col_w = select(mix(0.4, 0.75, ae_night_w), 1.0, W_FAR_LAMP_WATER);
         let twr_w = select(mix(0.6, 0.30, ae_night_w), 0.0, W_FAR_LAMP_WATER);
-        refl = refl + (col * col_w + twr * twr_w) * (s.dash * skyu.night.z * brk);
+        // (a lamp's mirror does not dim with the hour: in full from early dusk)
+        let hour_w = select(skyu.night.z, min(1.0, 4.0 * skyu.night.z), W_FAR_LAMP_WATER);
+        refl = refl + (col * col_w + twr * twr_w) * (s.dash * hour_w * brk);
     }
     // EO_WATER_DEBUG=3: the water's own light only; 4: the reflection only; 5: the bottom only; 6 the body's light; 7 the glint;
     // 8 (Fresnel, the reflection's weight before haze, the fog) as colour; 9 the reflected radiance unweighted.

@@ -21,6 +21,14 @@ pub(crate) fn draw(source: String, on: bool) -> String {
     if on { source.replacen(WET_OFF, WET_ON, 1) } else { source }
 }
 
+const FEET_OFF: &str = "const PK_ROOM_FEET: bool = false;";
+const FEET_ON: &str = "const PK_ROOM_FEET: bool = true;";
+
+/// The capsules' text with a room's floor darkened at the feet, or left.
+pub(crate) fn contact(source: String, on: bool) -> String {
+    if on { source.replacen(FEET_OFF, FEET_ON, 1) } else { source }
+}
+
 /// The wardrobe's text with the cloth's range narrowed or left.
 pub(crate) fn wardrobe(source: String, on: bool) -> String {
     if !on {
@@ -38,6 +46,9 @@ mod tests {
         let draw = include_str!("agents_draw.wgsl");
         assert_eq!(draw.matches(super::WET_OFF).count(), 1);
         assert_eq!(super::draw(draw.into(), false), draw);
+        let feet = include_str!("people_capsules.wgsl");
+        assert_eq!(super::contact(feet.into(), false), feet);
+        assert!(super::contact(feet.into(), true).contains(super::FEET_ON));
         let cloth = include_str!("wardrobe.wgsl");
         assert_eq!(super::wardrobe(cloth.into(), false), cloth);
         let on = super::wardrobe(cloth.into(), true);

@@ -9,6 +9,13 @@
 //! pixel, every frame, and with `--light-field` the composite left its answer out, since the
 //! probes' rays had met the same things.
 //!
+//! In a room the near field is the plain share of the cosine-weighted rays that meet nothing within
+//! `REACH_M` (not 2 m weighted by nearness), and light between surfaces gives back `BOUNCE` of what
+//! they hide. Against a path-traced box room (window, table, chair, shelf, stairs), with probes
+//! spread over 0.25 m: 2 cm under the shelf 77 % too bright without any, 50 % with the rule it
+//! replaces, 32 % with this; 10 cm and on within a few %. Penumbrae of the window's light 30 cm
+//! and more from a thing (up to 30 %) are not its work.
+//!
 //! With the switch the composite multiplies the probes' light, inside interior volumes, by the near
 //! field's openness at the pixel over its mean as far as the probes spread. That is only what the
 //! probes lost: where the shade is wider than their spread the two are alike and nothing changes,
@@ -21,10 +28,18 @@ pub const SWITCHES: [&str; 2] = ["--room-contact-shade", "--no-room-contact-shad
 const TOGGLE: &str = "room_contact_shade";
 /// Its place in the composite's group 0.
 pub(crate) const BINDING: u32 = 20;
-/// The filter's steps in half-resolution texels, after `--rt-contact`'s own step of 1: with it the
-/// spread is 1.6 texels after the first (the pixel's value) and 6.5 after the last (the probes').
+/// The filter's steps in half-resolution texels: they only smooth the divisor, which the first pass
+/// reads over `FOOTPRINT_M` of the pixel's own surface.
 pub(crate) const STEPS: [u32; 3] = [2, 4, 8];
 pub(crate) const ENTRY: &str = "rcs_spread";
+/// A room's near field (m), and the share of the hidden light that comes back off the surfaces.
+pub(crate) const REACH_M: f32 = 0.6;
+pub(crate) const BOUNCE: f32 = 0.25;
+/// The radius (m) on the surface of what the gathered light is a mean of: probes 16 px apart,
+/// their filter and `--room-smooth`. The near field is measured against its mean over this.
+pub(crate) const FOOTPRINT_M: f32 = 0.7;
+/// Places of the spiral that reads it.
+const TAPS: u32 = 32;
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -72,6 +87,14 @@ pub fn percent() -> u32 {
 /// `--rt-contact`'s source with the spread's entry point.
 pub(crate) fn contact(mut s: String) -> String {
     if built() {
+        // the trace: in a room the share of open rays within `REACH_M`
+        crate::rt_waves::swap(&mut s, "    let reach = ct.fwd.w;\n    let c = ct_pos(px);\n", "    var reach = ct.fwd.w;\n    let c = ct_pos(px);\n");
+        crate::rt_waves::swap(&mut s, "    let world = c.xyz + ct.cam.xyz;\n    // Off the surface", &format!("    let world = c.xyz + ct.cam.xyz;\n    // (`--room-contact-shade`)\n    let rcs_room = rt_iv_eval(world).seal_sky > .05;\n    if (rcs_room) {{ reach = {REACH_M:?}; }}\n    // Off the surface"));
+        // (not with `--contact-visibility`, whose rays are already the share that meet nothing)
+        if s.contains("        occ = occ + x * x;") {
+            crate::rt_waves::swap(&mut s, "        occ = occ + x * x;\n", "        occ = occ + select(x * x, 1. - smoothstep(.4, .6, t), rcs_room);\n");
+        }
+        s.push_str(&format!("\nconst RCS_BOUNCE: f32 = {BOUNCE:?};\nconst RCS_FIRST: i32 = {};\nconst RCS_FOOTPRINT: f32 = {FOOTPRINT_M:?};\nconst RCS_TAPS: u32 = {TAPS}u;\n", STEPS[0]));
         s.push_str(SPREAD);
         s.push_str(crate::rooms_traced_light::OUT_OF_DOORS);
     }
@@ -83,9 +106,9 @@ pub(crate) fn contact(mut s: String) -> String {
 /// pass leaves x the factor, y the view depth (0: none).
 const SPREAD: &str = "
 // (`--room-contact-shade`; room_contact_shade.rs)
-// surfaces_ao_use.wgsl `ao_multi_bounce`: what light between the surfaces gives back.
+// what light between the surfaces gives back of what `v` hides
 fn rcs_lift(v: f32) -> f32 {
-    return max(v, ((v * 1.09588 - 2.71487) * v + 2.61894) * v);
+    return v / (1. - RCS_BOUNCE * (1. - v));
 }
 
 @compute @workgroup_size(8, 8)
@@ -94,7 +117,7 @@ fn rcs_spread(@builtin(global_invocation_id) gid: vec3<u32>) {
     let hp = vec2<i32>(gid.xy);
     let last = ct_step.y == 1u;
     let step = i32(ct_step.x);
-    let first = step == 2;
+    let first = step == RCS_FIRST;
     let g0 = textureLoad(ct_in_b, hp, 0);
     var own = textureLoad(ct_in_a, hp, 0);
     if (first) {
@@ -107,13 +130,37 @@ fn rcs_spread(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         own = vec4f(own.x, own.x, g0.w, room);
     }
+    // the divisor: the open share over the light's own footprint on this surface, read by a
+    // spiral. (The mean of a few texels round the pixel was the pixel again: the factor 1.)
+    var footprint = -1.;
+    if (first && own.w > 0.) {
+        let here = ct_rel(hp, g0.w);
+        let texel = max(length(ct_rel(hp + vec2<i32>(1, 0), g0.w) - here), 1e-5);
+        let radius = clamp(RCS_FOOTPRINT / texel, 4., 160.);
+        let size = vec2<i32>(ct.size.xy);
+        var f_sum = own.x;
+        var f_all = 1.;
+        for (var k = 0u; k < RCS_TAPS; k++) {
+            let r = radius * sqrt((f32(k) + .5) / f32(RCS_TAPS));
+            let turn = f32(k) * 2.39996323;
+            let q = hp + vec2<i32>(vec2f(cos(turn), sin(turn)) * r);
+            if (any(q < vec2<i32>(0)) || any(q >= size)) { continue; }
+            let gq = textureLoad(ct_in_b, q, 0);
+            if (gq.w < 0.) { continue; }
+            let w = pow(max(dot(g0.xyz, gq.xyz), 0.), 8.) * exp(-abs(dot(ct_rel(q, gq.w) - here, g0.xyz)) / .06);
+            f_sum += w * textureLoad(ct_in_a, q, 0).x;
+            f_all += w;
+        }
+        footprint = f_sum / f_all;
+    }
     if (!(own.w > 0.)) {
         textureStore(ct_out_a, hp, select(own, vec4f(1., 0., 0., 0.), last));
         return;
     }
     let dims = vec2<i32>(ct.size.xy);
     let p0 = ct_rel(hp, g0.w);
-    let tol = min(.25, max(.01, g0.w * .02)) * f32(step);
+    // (never past a chair's seat over its floor, however long the step)
+    let tol = min(.12, min(.25, max(.01, g0.w * .02)) * f32(step));
     let kern = array<f32, 3>(.25, .5, .25);
     var sum = 0.;
     var total = 0.;
@@ -133,11 +180,11 @@ fn rcs_spread(@builtin(global_invocation_id) gid: vec3<u32>) {
     var mean = own.y;
     if (total > 1e-6) { mean = clamp(sum / total, 0., 1.); }
     if (first) {
-        textureStore(ct_out_a, hp, vec4f(mean, mean, own.zw));
+        textureStore(ct_out_a, hp, vec4f(own.x, footprint, own.zw));
     } else if (!last) {
         textureStore(ct_out_a, hp, vec4f(own.x, mean, own.zw));
     } else {
-        let lost = clamp(rcs_lift(own.x) / max(rcs_lift(mean), .05), .3, 1.3);
+        let lost = clamp(rcs_lift(own.x) / max(rcs_lift(mean), .05), .15, 1.15);
         textureStore(ct_out_a, hp, vec4f(mix(1., lost, bitcast<f32>(ct_step.z)), own.z, 0., 0.));
     }
 }
@@ -219,11 +266,17 @@ mod tests {
             let (contact, composite) = sources(f, true);
             assert!(validate(&contact, "contact").entry_points.iter().any(|e| e.name == ENTRY));
             validate(&composite, "composite");
+            assert!(contact.contains("if (rcs_room) { reach = 0.6; }") && contact.contains("1. - smoothstep(.4, .6, t), rcs_room)") == !contact_visibility);
             assert!(composite.contains("let traced = gb.rgb * e_eff * ao;") && !composite.contains("let ao = 1.0;"));
             let off = sources(f, false);
             assert!(!off.0.contains("rcs_") && !off.1.contains("rcs_"));
             // what is added is added; the rest is the text it was
-            assert!(contact.starts_with(&off.0));
+            // the trace's own three lines aside
+            let was = contact
+                .replace("var reach = ct.fwd.w;", "let reach = ct.fwd.w;")
+                .replace("    // (`--room-contact-shade`)\n    let rcs_room = rt_iv_eval(world).seal_sky > .05;\n    if (rcs_room) { reach = 0.6; }\n", "")
+                .replace("occ = occ + select(x * x, 1. - smoothstep(.4, .6, t), rcs_room);", "occ = occ + x * x;");
+            assert!(was.starts_with(&off.0));
             assert_eq!(composite.split_once("\n// (`--room-contact-shade`").unwrap().0.replace("let ao = rcs_factor(rel + look.cam_pos.xyz, inside);", "let ao = 1.0;"), off.1);
         }
         // nothing to do without the light field: there the screen's own occlusion stays on
@@ -231,6 +284,17 @@ mod tests {
         assert!(!contact.contains("rcs_") && !composite.contains("rcs_"));
         assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--room-contact"));
         assert_eq!((with(false, percent), with(true, percent)), (0, 100));
+    }
+
+    /// The numbers the factor comes out with: a sofa's base that the trace reads 0.1 open with
+    /// 0.6 open round it, a chair's foot, and a shade as wide as the footprint (left alone).
+    #[test]
+    fn the_factor_is_the_pixels_open_share_over_the_footprints() {
+        let lift = |v: f64| v / (1.0 - f64::from(BOUNCE) * (1.0 - v));
+        let factor = |own: f64, mean: f64| (lift(own) / lift(mean).max(0.05)).clamp(0.15, 1.15);
+        let (sofa, foot, shelf, wide) = (factor(0.1, 0.6), factor(0.55, 0.9), factor(0.6, 0.92), factor(0.4, 0.4));
+        println!("factor: sofa base {sofa:.2}, chair foot {foot:.2}, under a shelf {shelf:.2}, a wide shade {wide:.2}");
+        assert!((0.15..0.3).contains(&sofa) && foot < 0.7 && shelf < 0.75 && (wide - 1.0).abs() < 1e-9);
     }
 
     /// The filter's arithmetic on a line of floor beside a pot 10 cm high, 3 m from the eye: the
@@ -252,7 +316,7 @@ mod tests {
         let fine = step(&step(&near, 1), STEPS[0] as usize);
         let wide = step(&step(&fine, STEPS[1] as usize), STEPS[2] as usize);
         let drawn = STEPS.iter().fold(step(&truth, 1), |v, &s| step(&v, s as usize)); // the probes' spread
-        let lift = |v: f64| v.max(((v * 1.09588 - 2.71487) * v + 2.61894) * v);
+        let lift = |v: f64| v / (1.0 - f64::from(BOUNCE) * (1.0 - v));
         let off = |mended: bool| (0..14).map(|i| {
             let f = if mended { lift(fine[i]) / lift(wide[i]) } else { 1.0 };
             (drawn[i] * f - truth[i]).abs()

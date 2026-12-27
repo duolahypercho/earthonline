@@ -52,6 +52,53 @@ pub fn on() -> bool {
     crate::lab::toggle_bool(TOGGLE, asked)
 }
 
+/// The gather's choice of probes, with the switch. A probe counts by how far it faces the pixel's
+/// way, where the probes so weighed still hold `SUPPORT` of the four: one lamp-lit probe of four,
+/// on the pixel's plane by chance, gave a chair's rung its light a tile at a time. Where they hold
+/// less, the plane weights decide as they did. In a room a pixel that has no probe on its plane
+/// takes the four by their facing: a rod or a moulding then has the light of what stands behind
+/// it, which is some hundred rays' worth. Its own trace, a ray or a few, never settled: chairs,
+/// shelf edges and the ceiling's cornice were peppered with bright and dark pixels.
+pub(crate) fn gather(mut s: String) -> String {
+    const VALID: &str = "            distances[i] = abs(dot(c.xyz - position, normal));\n            valid[i] = 1.;\n";
+    const TOTAL: &str = "    let total = dot(sample.weights, one);\n    if (total >= .01) {\n        sample.weights /= total;\n";
+    const SELECT: &str = "    return lp_resolve(stencil, depth, distances, valid);\n";
+    if !(on() && crate::look::shader_features().interior_volumes_active() && s.contains(VALID) && s.contains(TOTAL) && s.contains(SELECT) && s.contains("fn rt_iv_eval(")) {
+        return s;
+    }
+    swap(&mut s, VALID, &format!("            distances[i] = abs(dot(c.xyz - position, normal));\n{FACED}"));
+    swap(&mut s, TOTAL, "    var total = dot(sample.weights, one);
+    if (total < SUPPORT) {
+        // the plane weights as they were: every probe there is counts the same
+        let there = stencil.weights * sign(valid);
+        sample.weights = there * exp2(-10000. * squared);
+        sample.reason = 1u;
+        if (dot(sample.weights, one) < .01) {
+            sample.weights = there * exp2(-1000. * squared);
+            sample.reason = 2u;
+        }
+        total = dot(sample.weights, one);
+        if (total < .01 && lp_in_room) {
+            // none on its plane: the four by their facing, and no ray of its own
+            sample.weights = there * max(valid, vec4f(.0625));
+            sample.reason = 2u;
+            total = dot(sample.weights, one);
+        }
+    }
+    if (total >= .01) {
+        sample.weights /= total;
+");
+    swap(&mut s, SELECT, "    lp_in_room = rt_iv_eval(position + rt.cam.xyz).seal_sky > .5;\n    return lp_resolve(stencil, depth, distances, valid);\n");
+    s.push_str(&format!("\nconst SUPPORT: f32 = {SUPPORT:?};\nvar<private> lp_in_room: bool;\n"));
+    s
+}
+
+/// How a probe counts by its facing (`lumen::probe_share` reads the group's own copy of it).
+pub(crate) const FACED: &str = "            valid[i] = max(pow(max(dot(normalize(textureLoad(rt_gb_n, p, 0).xyz * 2. - 1.), normal), 0.), 4.), 1e-6);\n";
+
+/// The least share of the four probes' weight a pixel accepts.
+pub(crate) const SUPPORT: f32 = 0.35;
+
 const CALLS: [&str; 2] = [
     "let s = rc_upsample(rc_gi, rc_gi_z, p, vd, n_up, true);",
     "let s = rc_upsample(rc_gi, rc_gi_z, p, vd, true);",
@@ -211,6 +258,72 @@ mod tests {
         }
         let got = sum / weight;
         assert!((40.0..50.0).contains(&got), "{got}");
+    }
+
+    /// The gather's choice on the processor: weights of four probes from their place weights, the
+    /// pixel's plane weights and their facings.
+    fn chosen(place: [f32; 4], plane: [f32; 4], facing: [f32; 4], room: bool) -> [f32; 4] {
+        let faced: [f32; 4] = std::array::from_fn(|i| facing[i].max(0.0).powi(4).max(1e-6));
+        let mut w: [f32; 4] = std::array::from_fn(|i| place[i] * faced[i] * plane[i]);
+        let sum = |w: [f32; 4]| w.iter().sum::<f32>();
+        if sum(w) < SUPPORT {
+            w = std::array::from_fn(|i| place[i] * plane[i]);
+            if sum(w) < 0.01 && room {
+                w = std::array::from_fn(|i| place[i] * faced[i].max(0.0625));
+            }
+        }
+        let t = sum(w);
+        if t >= 0.01 { w.map(|x| x / t) } else { [0.0; 4] }
+    }
+
+    #[test]
+    fn room_edge_light_refuses_no_pixel_the_planes_took() {
+        let source = crate::wgsl!("lumen/integrate.wgsl").to_string();
+        assert_eq!(with(false, || gather(source.clone())), source);
+        let quarter = [0.25; 4];
+        // a wall: all four as before
+        assert_eq!(chosen(quarter, [1.0; 4], [1.0; 4], true), quarter);
+        // a rung with one probe of four on its plane keeps it, as before (no trace of its own)
+        assert_eq!(chosen(quarter, [1.0, 0.0, 0.0, 0.0], [0.3, 1.0, 1.0, 1.0], true)[0], 1.0);
+        // two that face its way and one turned: the turned one is left out
+        assert!(chosen(quarter, [1.0; 4], [1.0, 1.0, 1.0, 0.0], true)[3] < 0.001);
+        // a rod with no probe on its plane: the four by facing, in a room; outdoors as before
+        let rod = chosen(quarter, [0.0; 4], [1.0, 1.0, 0.0, 0.0], true);
+        assert!((rod[0] - 0.47).abs() < 0.01 && (rod.iter().sum::<f32>() - 1.0).abs() < 1e-6, "{rod:?}");
+        assert_eq!(chosen(quarter, [0.0; 4], [1.0; 4], false), [0.0; 4]);
+    }
+
+    /// The gather's text with the choice of probes in it still builds.
+    #[test]
+    fn room_edge_light_gather_validates() {
+        let features = ShaderFeatures { rt_gi: true, surface_lighting: true, interior_volumes: true, interior_pbr: true, radiance_cache: true, light_field: true, ..ShaderFeatures::NONE };
+        with_shader_features(features, || crate::rt_gi::with_lumen_screen_probes(true, || {
+            let source = with(true, || crate::rt_gi::lumen_source(false, false));
+            assert!(source.contains("if (total < SUPPORT) {") && source.contains("if (total < .01 && lp_in_room) {"), "the gather takes it");
+            let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        }));
+    }
+
+    /// The pass that reads each probe once a group (`--lumen-probe-share`) edits the same lines: a
+    /// game with both stopped at its start.
+    #[test]
+    fn room_edge_light_gather_shares_its_probes() {
+        use crate::rt_gi::lumen;
+        let features = ShaderFeatures { rt_gi: true, surface_lighting: true, interior_volumes: true, interior_pbr: true, radiance_cache: true, light_field: true, ..ShaderFeatures::NONE };
+        with_shader_features(features, || crate::rt_gi::with_lumen_screen_probes(true, || crate::rt_gi::with_lumen_probe_visibility(true, || {
+            for on in [false, true] {
+                let listing = lumen::speed::deferring_integrate(with(on, || crate::rt_gi::lumen_source(false, false)));
+                assert_eq!(listing.contains(FACED), on);
+                let shared = lumen::probe_share::source(&listing);
+                assert_eq!((shared.contains("lg_face[lane] ="), shared.contains(FACED)), (on, false));
+                for text in [&shared, &lumen::wide::source(&shared, 64)] {
+                    crate::cache_visibility_test::validate(text);
+                }
+            }
+        })));
     }
 
     #[test]

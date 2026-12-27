@@ -242,6 +242,7 @@ impl Rays {
         // the blend writes the line anew that the turf adds its key to
         crate::room_cell_blend::find(&mut s);
         crate::ray_turf::find(&mut s);
+        crate::room_base::cells(&mut s, crate::room_base::asked()); // (`--interior-light`)
         #[cfg(test)]
         if test_mode() == Some(TestMode::AllInFull) {
             swap(&mut s, "    // lh:all-in-full\n", "    if (true) { return; }\n");

@@ -324,7 +324,8 @@ fn room_sun_patch_kernels_validate_and_fit_the_stage() {
 fn room_rules_build_together() {
     let (seen, moved) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
     let body = || crate::one_light_cache::with_launched(|| each(|kernel, entry, text, _| {
-        if text.contains("lh_key(looked, n, size, face.what ^ rtu_key(") {
+        // the blended read names its neighbour as the turf names the cell
+        if text.contains("rcb_read(rcb_moved(p, n, size, lh_ray(at)), n, size, face.what ^ rtu_key(") {
             assert!(validate(text, entry) <= BUFFERS, "{kernel} {entry}");
             moved.set(moved.get() + 1);
         }
@@ -344,6 +345,24 @@ fn room_rules_build_together() {
     crate::room_sun_patch::with(true, body);
     assert!(moved.get() > 0, "no kernel moves a ray in its cell and keeps the ground apart");
     assert!(seen.get() > 0, "no kernel took the sun's patch");
+}
+
+/// With the base, a moving thing in a room keys its cells in its own frame, within the stage.
+#[test]
+fn moving_rooms_cells_validate() {
+    let seen = std::cell::Cell::new(0);
+    each(|kernel, entry, text, _| {
+        if !text.contains("fn lh_find(") || !text.contains("fn rt_iv_eval(") {
+            return;
+        }
+        let mut now = text.to_owned();
+        crate::room_base::cells(&mut now, true);
+        assert_eq!(now.matches("lh_own = lh_kept(at).world_to_object;").count(), 1, "{kernel}");
+        // (the rooms' table is one the find reads with `--room-cell-blend` too)
+        assert!(validate(&now, entry) <= BUFFERS, "{kernel}: buffers");
+        seen.set(seen.get() + 1);
+    });
+    assert!(seen.get() > 0);
 }
 
 #[test]

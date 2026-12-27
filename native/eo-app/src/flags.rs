@@ -361,6 +361,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--bay-colour".into(), "--no-bay-colour".into()));
     registered.insert(("--sea-patches".into(), "--no-sea-patches".into()));
     registered.insert(("--foam-lace".into(), "--no-foam-lace".into()));
+    registered.insert(("--break-peel".into(), "--no-break-peel".into()));
     registered.insert(("--water-line".into(), "--no-water-line".into()));
     registered.insert(("--surf-strip".into(), "--no-surf-strip".into()));
     registered.insert(("--lit-rain".into(), "--no-lit-rain".into()));
@@ -460,6 +461,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--fog-sea".into(), "--no-fog-sea".into()));
     registered.insert(("--dusk-clouds".into(), "--no-dusk-clouds".into()));
     registered.insert(("--edge-history".into(), "--no-edge-history".into()));
+    registered.insert(("--true-lamp-air".into(), "--no-true-lamp-air".into()));
     registered.insert(("--low-sun-balance".into(), "--no-low-sun-balance".into()));
     registered.insert(("--station-rider-light".into(), "--no-station-rider-light".into()));
     registered.insert(("--lamp-pool-gaps".into(), "--no-lamp-pool-gaps".into()));

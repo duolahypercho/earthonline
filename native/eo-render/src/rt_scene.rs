@@ -310,12 +310,13 @@ impl RtInteriorLight {
     pub fn from_shop_light(light: &crate::shop_lights::GpuShopLight) -> Option<Self> {
         use crate::shop_lights::{
             INTERIOR_SHADOW_FLAG, INTERIOR_SHADOW_LIGHT_KIND, INTERIOR_TUBE_X_KIND,
-            INTERIOR_TUBE_Y_KIND, INTERIOR_TUBE_Z_KIND,
+            INTERIOR_TUBE_Y_KIND, INTERIOR_TUBE_Z_KIND, INTERIOR_SHADE_KIND,
         };
         let [outer, inner] = match light.kind & 65535 {
             INTERIOR_TUBE_X_KIND => [-0.33, 0.45],
             INTERIOR_TUBE_Y_KIND => [-1.10, -0.40],
             INTERIOR_TUBE_Z_KIND => [-0.30, 0.45],
+            INTERIOR_SHADE_KIND => [-0.01, 0.60],
             _ => return None,
         };
         let direction_length_squared: f32 = light.dir.iter().map(|v| v * v).sum();
