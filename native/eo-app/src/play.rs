@@ -6752,6 +6752,13 @@ mod window {
             let rail_cut = self.ride.camera_cut(g.agents.rail_view_time.map(|_| cam.eye));
             let jump = self.planet.as_mut().is_some_and(|p| p.take_camera_cut());
             // between the chase view and the driver's the lens jumps metres: no history holds
+            // (`--near-shadows`) the player's own body or car near the lens gets the first cascade
+            eo_look::shadow::set_subject(match self.player.mode {
+                _ if photo_on || fly_on || cockpit || self.first_person => eo_look::shadow::Subject::None,
+                Mode::OnFoot if view.body_visible => eo_look::shadow::Subject::Walker,
+                Mode::Driving(_) => eo_look::shadow::Subject::Car,
+                _ => eo_look::shadow::Subject::None,
+            });
             if self.drive_eye.cut(seat_near.is_some()) {
                 g.renderer.invalidate_planet_history();
             }

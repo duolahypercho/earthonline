@@ -79,6 +79,7 @@
       "source": "derived: the launch line",
       "note": "The DRIVE team's live switches (board/SWITCHES.md, eo-app drive_switches.rs).",
       "params": {
+        "near_shadows": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
         "history_uncover": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
         "car_tyre_fx": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
         "car_drive_feel": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},

@@ -11,7 +11,7 @@
 
 use crate::math::*;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 pub const CASCADES: usize = 3;
 pub const MAP_SIZE: u32 = 3072;
@@ -51,6 +51,49 @@ pub fn set_seat_view(seated: bool) {
     SEAT_VIEW.store(seated, Ordering::Relaxed);
 }
 
+/// What the picture is about, close to the lens (the app says so each frame).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Subject {
+    /// Nobody near the lens: photo mode, flight, a first person view.
+    None,
+    /// The player on foot, or getting into a car.
+    Walker,
+    /// The player's car in the chase view.
+    Car,
+}
+
+/// (`--near-shadows`) The far edges of the first two cascades with a [`Subject`] in the picture,
+/// metres. The first is then 5 mm a texel over a walker and 8 mm over a car (20 mm with the
+/// ordinary split, which drew a sleeve's shadow on the back as blocks), the second is what the
+/// first was. The street past 28 m is in the third, 12 cm a texel, where the second gave 5 cm.
+const WALKER_SPLITS_M: [f64; 2] = [7.5, 28.2];
+const CAR_SPLITS_M: [f64; 2] = [12.0, 28.2];
+static NEAR_SHADOWS: AtomicBool = AtomicBool::new(false);
+static SUBJECT: AtomicU8 = AtomicU8::new(Subject::None as u8);
+
+/// The switch (`--near-shadows`).
+pub fn set_near_shadows(on: bool) {
+    NEAR_SHADOWS.store(on, Ordering::Relaxed);
+}
+
+pub fn set_subject(subject: Subject) {
+    SUBJECT.store(subject as u8, Ordering::Relaxed);
+}
+
+/// The first two cascades' far edges this frame; None: the ordinary split.
+fn splits() -> Option<[f64; 2]> {
+    if CABIN_SHADOWS.load(Ordering::Relaxed) && SEAT_VIEW.load(Ordering::Relaxed) {
+        return Some(SEAT_SPLITS_M);
+    }
+    let subject = if NEAR_SHADOWS.load(Ordering::Relaxed) { SUBJECT.load(Ordering::Relaxed) } else { 0 };
+    match subject {
+        s if s == Subject::Walker as u8 => Some(WALKER_SPLITS_M),
+        s if s == Subject::Car as u8 => Some(CAR_SPLITS_M),
+        _ => None,
+    }
+}
+
 static SEAT_METER: AtomicBool = AtomicBool::new(false);
 
 /// Whether the camera's meter reads through the glass from a car's seat this frame (the app says so).
@@ -63,9 +106,9 @@ pub fn seat_meter() -> bool {
 }
 
 /// The cascades' far edges as shares of near to far.
-fn breaks(near: f64, far: f64, seat: bool) -> Vec<f64> {
-    match seat {
-        true if far > SEAT_SPLITS_M[1] => vec![(SEAT_SPLITS_M[0] - near) / (far - near), (SEAT_SPLITS_M[1] - near) / (far - near), 1.0],
+fn breaks(near: f64, far: f64, splits: Option<[f64; 2]>) -> Vec<f64> {
+    match splits {
+        Some([first, second]) if near < first && far > second => vec![(first - near) / (far - near), (second - near) / (far - near), 1.0],
         _ => practical_breaks(CASCADES, near, far),
     }
 }
@@ -168,13 +211,12 @@ pub fn light_basis(to_sun: [f64; 3]) -> [[f64; 3]; 3] {
 
 /// Fit the cascades for a camera and a key direction (toward the sun).
 pub fn fit_cascades(cam: &CascadeCamera, to_sun: [f64; 3], map_size: u32) -> [Cascade; CASCADES] {
-    let seat = CABIN_SHADOWS.load(Ordering::Relaxed) && SEAT_VIEW.load(Ordering::Relaxed);
-    fit(cam, to_sun, map_size, seat)
+    fit(cam, to_sun, map_size, splits())
 }
 
-fn fit(cam: &CascadeCamera, to_sun: [f64; 3], map_size: u32, seat: bool) -> [Cascade; CASCADES] {
+fn fit(cam: &CascadeCamera, to_sun: [f64; 3], map_size: u32, splits: Option<[f64; 2]>) -> [Cascade; CASCADES] {
     let far = cam.far.min(MAX_FAR_M);
-    let breaks = breaks(cam.near, far, seat);
+    let breaks = breaks(cam.near, far, splits);
     // Corner points in camera space (x right, y up, z forward) at the near and
     // far planes (three's CSMFrustum: near at camera.near, far at maxFar).
     let th = (cam.fov_y_deg * DEG * 0.5).tan();
@@ -516,11 +558,24 @@ mod tests {
     fn from_the_seat_the_cabin_gets_a_few_millimetres_a_texel_and_the_near_street_loses_none() {
         let cam = CascadeCamera { eye: [0.0, 1.2, 0.0], right: [1.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], forward: [0.0, 0.0, -1.0], fov_y_deg: 55.0, aspect: 16.0 / 9.0, near: 0.035, far: 2000.0 };
         let sun = [0.4, 0.8, 0.45];
-        let (was, now) = (fit(&cam, sun, MAP_SIZE, false), fit(&cam, sun, MAP_SIZE, true));
+        let (was, now) = (fit(&cam, sun, MAP_SIZE, None), fit(&cam, sun, MAP_SIZE, Some(SEAT_SPLITS_M)));
         println!("texels mm before {:?} after {:?}", was.map(|c| c.texel_world * 1000.0), now.map(|c| c.texel_world * 1000.0));
         assert!(was[0].texel_world > 0.015 && now[0].texel_world < 0.0035, "{} {}", was[0].texel_world, now[0].texel_world);
         assert!(now[1].texel_world < was[0].texel_world, "the near street");
         assert!((now[0].split_far - 3.5).abs() < 1e-9 && (now[1].split_far - 22.0).abs() < 1e-9 && now[2].split_far == was[2].split_far);
+    }
+
+    #[test]
+    fn a_walker_and_a_car_get_fine_texels_and_the_near_street_keeps_its_own() {
+        let (cam, sun) = (camera_at([0.0, 1.7, 0.0], 25.0, -6.0), [0.4, 0.8, 0.45]);
+        let was = fit(&cam, sun, MAP_SIZE, None);
+        for (splits, finest) in [(WALKER_SPLITS_M, 0.006), (CAR_SPLITS_M, 0.0095)] {
+            let now = fit(&cam, sun, MAP_SIZE, Some(splits));
+            println!("texels mm before {:?} after {:?}", was.map(|c| c.texel_world * 1000.0), now.map(|c| c.texel_world * 1000.0));
+            assert!(was[0].texel_world > 0.018 && now[0].texel_world < finest, "{} {}", was[0].texel_world, now[0].texel_world);
+            assert!(now[1].texel_world < was[0].texel_world * 1.02 && now[1].split_far >= was[0].split_far, "the near street: {} {}", now[1].texel_world, was[0].texel_world);
+            assert_eq!(now[2].texel_world, was[2].texel_world);
+        }
     }
 
     use super::*;
