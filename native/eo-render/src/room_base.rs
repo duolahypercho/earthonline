@@ -165,7 +165,9 @@ const GLAZING: &str = "    if ((m.flags & F_GLASS) != 0u && room != 0u && kit_ob
 /// in a room, both faces of the pane alike.
 const PANE_FROM_ROOM: &str = "    if ((m.flags & F_GLASS) != 0u && (m.flags & F_BLEND) == 0u && kit_object && (objects[in.object].kind & 256u) == 0u) { // (`--interior-light`)
         let pane_n = select(face, normalize(n_in), dot(n_in, n_in) > 0.25);
-        if (ivf_look(in.world, select(-pane_n, pane_n, dot(pane_n, v) > 0.0))) { discard; }
+        let pane_in = select(-pane_n, pane_n, dot(pane_n, v) > 0.0);
+        // (a bay's panes stand up to a metre and more out from the room's box)
+        if (ivf_look(in.world, pane_in) || ivf_look(in.world + pane_in * 0.45, pane_in) || ivf_look(in.world + pane_in * 0.9, pane_in)) { discard; }
     }
 ";
 
@@ -1116,6 +1118,8 @@ mod tests {
             let src = draw(with_shader_features(f, city_shader_source), true);
             assert!(src.contains("iv_baked_irr = vec3<f32>(0.0); // (`--interior-light`)"), "the station's bake");
             assert!(src.contains("fn ivf_look(") && src.contains("let pane_n"), "a pane from a room is clear");
+            // as far as a bay's glass stands out: the last step, and ivf_look's own reveal past it
+            assert!(src.contains("in.world + pane_in * 0.9") && src.contains("const IVF_REVEAL_M: f32 = 0.35;"));
             assert!(src.contains("if (true) { return; } // (`--interior-light`)"), "the Ferry hall's authored glow is off");
             use wgpu::naga;
             let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
