@@ -49,6 +49,7 @@ const CALLS: [&str; 2] = [
     "let s = rc_upsample(rc_gi, rc_gi_z, p, vd, n_up, true);",
     "let s = rc_upsample(rc_gi, rc_gi_z, p, vd, true);",
 ];
+const GUARDED: &str = "var s = rc_value(vec4f(0.), 0.);\n        if (lp_owned) {";
 const USE: &str = "        if (s.w > 0.0) {\n            let ga = textureLoad(rc_gb_a, p, 0);\n            let gb = textureLoad(rc_gb_b, p, 0);\n            let n = n_up;\n";
 
 /// The composite's source.
@@ -57,8 +58,13 @@ pub(crate) fn composite(s: &mut String) {
     if !(on() && f.rt_gi && !f.path_trace && f.interior_volumes_active()) {
         return;
     }
-    let call = CALLS.into_iter().find(|c| s.contains(c)).expect("the composite's upsample of the traced light");
-    swap(s, call, &call.replacen("let s", "var s", 1));
+    // With the probes' visibility the call is already a `var s` inside `if (lp_owned)`
+    // (lumen/mod.rs `guarded_composite`, which ran first and counts the call's text). A pixel the
+    // half-resolution samples do not own is exactly such an edge: it takes the fill as well.
+    match CALLS.into_iter().find(|c| s.contains(c)) {
+        Some(call) => swap(s, call, &call.replacen("let s", "var s", 1)),
+        None => assert!(s.contains(GUARDED), "--room-edge-light: the composite's upsample of the traced light"),
+    }
     swap(s, USE, &format!("        if (s.w <= 0.0 && in_box > 0.5) {{ s = rc_room_edge(p, vd, n_up); }}\n{USE}"));
     s.push_str(FILL);
 }
@@ -99,21 +105,22 @@ mod tests {
     #[test]
     fn room_edge_light_is_off_until_named_and_its_composite_validates() {
         assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--room-edge"));
-        for rt_refine in [false, true] {
+        for (rt_refine, guarded) in [(false, false), (true, false), (false, true), (true, true)] {
             let features = ShaderFeatures {
                 rt_gi: true, rt_refine, surface_lighting: true, interior_pbr: true, interior_volumes: true,
                 radiance_cache: true, light_field: true, ..ShaderFeatures::NONE
             };
-            with_shader_features(features, || {
+            with_shader_features(features, || crate::rt_gi::with_lumen_screen_probes(guarded, || crate::rt_gi::with_lumen_probe_visibility(guarded, || {
                 let off = with(false, crate::rt_composite::shader_source);
                 assert!(!off.contains("rc_room_edge"));
                 let source = with(true, crate::rt_composite::shader_source);
                 assert!(source.contains("{ s = rc_room_edge(p, vd, n_up); }"));
+                assert_eq!(source.contains("if (lp_owned) {"), guarded);
                 let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                     .validate(&module)
                     .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
-            });
+            })));
         }
     }
 }
