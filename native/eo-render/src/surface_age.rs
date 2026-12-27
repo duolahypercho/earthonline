@@ -51,7 +51,7 @@ mod tests {
                     let (row, below) = ((y / 1.8).floor(), (y / 1.8).rem_euclid(1.0));
                     let seam = ss(0.25, 0.7, noise([u / 0.3, row * 7.0, 57.0])) * (1.0 - ss(0.0, 0.45, 1.0 - below));
                     let soot = (-(y - 67.0f64).abs() / 6.0).exp();
-                    out.push((1.0 + 0.20 * big + 0.16 * mid) * (1.0 + 0.12 * fade) * (1.0 - 0.14 * fresh) * (1.0 - 0.42 * run) * (1.0 - 0.45 * seam) * (1.0 - 0.22 * soot) * 1.10);
+                    out.push((1.0 + 0.20 * big + 0.16 * mid) * (1.0 + 0.12 * fade) * (1.0 - 0.05 * fresh) * (1.0 - 0.42 * run) * (1.0 - 0.45 * seam) * (1.0 - 0.22 * soot) * 1.10);
                 }
             }
         }
@@ -84,5 +84,33 @@ mod tests {
             assert!((mean - 1.0).abs() < 0.05, "{name}: mean {mean}");
             assert!(spread > lo && spread < hi, "{name}: spread {spread}");
         }
+    }
+
+    /// A repainted plate is the same paint. Over 200 plates, each seen with and without
+    /// its repaint, and with its own `--steel-plates` tone: no more than 8 % of lightness
+    /// and 3 % of saturation between it and its neighbour.
+    #[test]
+    fn surface_age_repainted_plates_keep_their_hue() {
+        let lum = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let sat = |c: [f64; 3]| 1.0 - c.iter().copied().fold(f64::MAX, f64::min) / c.iter().copied().fold(f64::MIN, f64::max);
+        let c0 = [0.45, 0.075, 0.032];
+        let paint = |fade: f64, fresh: f64, plate: f64| {
+            let chalk = [1.75, 0.98, 0.82].map(|k| lum(c0) * k);
+            let t = 0.55 * fade * (1.0 - 0.05 * fresh);
+            let hue = [0, 1, 2].map(|i| c0[i] + (chalk[i] - c0[i]) * t);
+            let v = (1.0 + 0.12 * fade) * (1.0 - 0.05 * fresh) * (1.0 + 0.06 * plate);
+            hue.map(|h| h * lum(c0) / lum(hue) * v)
+        };
+        let (mut light, mut colour) = (0.0f64, 0.0f64);
+        for i in 0..200 {
+            let fade = hash([i as f64, 1.0, 5.0]);
+            let plate = hash([i as f64, 2.0, 29.0]) - 0.5;
+            let (a, b) = (paint(fade, 0.0, 0.0), paint(fade, 1.0, plate));
+            light = light.max((lum(b) / lum(a) - 1.0).abs());
+            colour = colour.max((sat(b) - sat(a)).abs());
+        }
+        assert!(light <= 0.08 && colour <= 0.03, "lightness {light}, saturation {colour}");
+        let shader = include_str!("landmarks_surface.wgsl");
+        assert!(!shader.contains("vec3<f32>(0.53, 0.037, 0.025)"), "a repaint's own hue is back");
     }
 }
