@@ -4780,7 +4780,11 @@ fn wl_floor_share(group: u32, fl: i32, office: bool, env: vec4<f32>, work: vec4<
         return clamp(WL_HOME_LIT * hour * (0.55 + 0.9 * hb), 0.0, 0.7);
     }
     // a working day: most floors are lit soon after sunset and go out through the evening
-    let hour = clamp(work.x / dusk / 0.25, 0.0, 1.0) * WL_OFFICE_LIT;
+    var hour = clamp(work.x / dusk / 0.25, 0.0, 1.0) * WL_OFFICE_LIT;
+    if (CL_ON && CL_HOLIDAY) {
+        // (`--city-lights`) on a December evening the towers are the brightest thing from Twin Peaks
+        hour = max(hour, 0.75 * WL_OFFICE_LIT);
+    }
     let full = clamp(0.48 * hour * (0.55 + 0.9 * hb), 0.03, 0.85);
     let part = clamp(full + 0.30 * min(hour, 1.0), 0.0, 0.93);
     // a tenant takes a floor or two: the state goes by pairs of floors, a quarter of them by the floor
@@ -5181,9 +5185,9 @@ const CL_Y = array<vec4<f32>, 29>(
     vec4<f32>(199.000, 254.000, 2.000, 1.000),
     vec4<f32>(254.000, 266.000, 0.000, 1.000),
     vec4<f32>(50.800, 110.800, 1.000, 1.000),
-    vec4<f32>(16.800, 46.800, 1.000, 1.000),
+    vec4<f32>(16.800, 50.800, 1.000, 1.000),
     vec4<f32>(50.800, 110.800, 1.000, 1.000),
-    vec4<f32>(16.800, 46.800, 1.000, 1.000),
+    vec4<f32>(16.800, 50.800, 1.000, 1.000),
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
@@ -5198,6 +5202,7 @@ const CL_Y = array<vec4<f32>, 29>(
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
     vec4<f32>(0.000, 1.000, 0.000, 1.000));
 const CL_WHEN = array<u32, 29>(0u, 0u, 0u, 0u, 0u, 0u, 1u, 2u, 2u, 1u, 2u, 2u, 1u, 1u, 2u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
+const CL_MODEL = array<u32, 29>(1u, 1u, 0u, 0u, 0u, 0u, 1u, 1u, 1u, 0u, 0u, 0u, 1u, 1u, 1u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
 const CL_RGB = array<vec3<f32>, 174>(
     vec3<f32>(1.000, 0.720, 0.420),
     vec3<f32>(0.030, 1.000, 0.220),
@@ -5283,12 +5288,12 @@ const CL_RGB = array<vec3<f32>, 174>(
     vec3<f32>(1.000, 0.720, 0.420),
     vec3<f32>(1.000, 0.720, 0.420),
     vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.040, 0.120),
-    vec3<f32>(1.000, 0.040, 0.120),
-    vec3<f32>(1.000, 0.040, 0.120),
-    vec3<f32>(1.000, 0.040, 0.120),
-    vec3<f32>(1.000, 0.040, 0.120),
-    vec3<f32>(1.000, 0.040, 0.120),
+    vec3<f32>(1.000, 0.084, 0.190),
+    vec3<f32>(1.000, 0.084, 0.190),
+    vec3<f32>(1.000, 0.084, 0.190),
+    vec3<f32>(1.000, 0.084, 0.190),
+    vec3<f32>(1.000, 0.084, 0.190),
+    vec3<f32>(1.000, 0.084, 0.190),
     vec3<f32>(0.320, 0.040, 1.000),
     vec3<f32>(0.320, 0.040, 1.000),
     vec3<f32>(0.320, 0.040, 1.000),
@@ -5403,17 +5408,49 @@ fn cl_neon(roll: f32) -> vec3<f32> {
     return vec3<f32>(1.0, 0.64, 0.16);
 }
 
-// whether a floodlit or LED listing stands here: the model's own white
-// floodlights and LED sculpture give way to it
-fn cl_listed(pos: vec3<f32>) -> bool {
+// The landmark models that light themselves (floodlight rigs, the LED sculpture)
+// keep their own shading and picture; a listing only gives them its colour.
+
+// a floodlight's contribution `lit` (the model's own, with its directions and
+// relief) in the listed colour of the night
+fn cl_recolor(lit: vec3<f32>, pos: vec3<f32>) -> vec3<f32> {
+    if (!CL_ON) {
+        return lit;
+    }
     for (var i = 0u; i < CL_N; i = i + 1u) {
         var at = CL_AT;
+        var ys = CL_Y;
+        var when = CL_WHEN;
+        var model = CL_MODEL;
         let a = at[i];
-        if (a.w > 0.0 && distance(pos.xz, a.xy) <= a.z) {
-            return true;
+        let y = ys[i];
+        if (model[i] == 0u || u32(y.z) != 1u || distance(pos.xz, a.xy) > a.z || pos.y < y.x || pos.y > y.y
+            || (when[i] != 0u && (when[i] == 2u) != CL_HOLIDAY)) {
+            continue;
         }
+        var rgb = CL_RGB;
+        let c = rgb[i * 6u + (CL_DAY + i) % max(u32(y.w), 1u)];
+        let w = vec3<f32>(0.2126, 0.7152, 0.0722);
+        // the same light through a coloured filter, held near the white's level so it reads
+        return c * (dot(lit, w) * 0.85 / max(dot(c, w), 0.25));
     }
-    return false;
+    return lit;
+}
+
+// the Salesforce crown's own picture (lm_led4's figures) in the night's colours,
+// 40-150 cd/m2, less at dusk against the sky
+fn cl_led(picture: vec3<f32>, y_rel: f32, crown_m: f32) -> vec3<f32> {
+    if (!CL_ON) {
+        return picture;
+    }
+    var pal = select(vec3<f32>(0.02, 0.10, 1.0), vec3<f32>(0.30, 0.17, 1.0), y_rel > 0.5 * crown_m);
+    if (!CL_HOLIDAY) {
+        var plain = array<vec3<f32>, 3>(vec3<f32>(0.82, 0.92, 1.0), vec3<f32>(0.02, 0.10, 1.0), vec3<f32>(1.0, 0.07, 0.38));
+        pal = plain[CL_DAY % 3u];
+    }
+    let w = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let level = clamp(dot(picture, w) * 16.0, 8.0, 150.0) * mix(0.35, 1.0, smoothstep(0.02, -0.14, look.sun.y));
+    return pal * (level * 0.6 / max(dot(pal, w), 0.35));
 }
 
 // Luminance (cd/m2, as colour) a wall point shows from outside lights. `base`,
@@ -5435,6 +5472,10 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
             continue;
         }
         listed = true;
+        var model = CL_MODEL;
+        if (model[i] != 0u) {
+            continue; // the model draws it (cl_recolor, cl_led)
+        }
         var when = CL_WHEN;
         if (when[i] != 0u && (when[i] == 2u) != CL_HOLIDAY) {
             continue;
@@ -5483,7 +5524,10 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
             lit += c * clamp(albedo * 1.8, vec3<f32>(0.0), vec3<f32>(1.3)) * ((6.0 + 8.0 * k) * cl_band(under, 0.0, 4.0 + 5.0 * k, fy));
         } else if (r < 0.22) {
             var tints = array<vec3<f32>, 3>(vec3<f32>(0.03, 0.82, 0.74), vec3<f32>(0.03, 1.0, 0.22), vec3<f32>(0.32, 0.04, 1.0));
-            lit += tints[min(u32(v * 3.0), 2u)] * (20.0 * cl_band(under, 7.0, 10.6, fy));
+            // seen between 0.35 m louvres and past the posts
+            let louvre = mix(wv_pulse(pos.y / 0.35, 0.3, fy / 0.35), 0.3, smoothstep(0.2, 0.5, fy));
+            let posts = mix(wv_pulse(along / 1.5, 0.85, fx / 1.5), 0.85, smoothstep(0.8, 1.5, fx));
+            lit += tints[min(u32(v * 3.0), 2u)] * (25.0 * louvre * posts * cl_band(under, 7.0, 10.6, fy));
         }
     }
     // neon, only where a sign is under three pixels: the tubes' mean over the shop's

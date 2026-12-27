@@ -1632,6 +1632,14 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
                 if b.height <= 45.7 || ring.len() < 3 {
                     continue;
                 }
+                // only the outer and highest of a group carry lamps (FAA): none where a
+                // taller building stands within 150 m, unless it is over 150 m itself
+                let (x, z) = (ring[0][0], ring[0][1]);
+                let shielded = b.height <= 150.0
+                    && world.city.buildings.iter().any(|o| o.height > b.height && o.points.len() >= 2 && (o.points[0] - x).hypot(o.points[1] - z) < 150.0);
+                if shielded {
+                    continue;
+                }
                 let base = ring.iter().map(|p| world.elevation.ground(p[0], p[1])).fold(f64::MAX, f64::min);
                 beacons.extend(eo_landmarks::lights::tower_beacons(&ring, base, f64::from(b.height), (i as f64 * 0.618).fract()));
             }

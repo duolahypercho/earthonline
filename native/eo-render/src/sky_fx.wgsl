@@ -90,8 +90,10 @@ fn sprite_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     var out: FxOut;
     var l = fx_lights[ii];
     // a flashing obstruction lamp (FAA L-864: 30 a minute): its phase in `dir.x`
-    if (l.kind == 2u && l.dir.x > 0.0) {
-        l.intensity = l.intensity * step(fract(skyu.wet.w / 2.0 + l.dir.x), 0.35);
+    let beacon = l.kind == 2u && l.dir.x > 0.0; // 2.0: a steady one
+    if (beacon && l.dir.x < 1.5) {
+        // lit 0.15 s of each 2 s
+        l.intensity = l.intensity * step(fract(skyu.wet.w / 2.0 + l.dir.x), 0.075);
     }
     out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
     // a point light (kind 2: the bridges' aviation and necklace
@@ -151,7 +153,8 @@ fn sprite_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     }
     let vc_rain_h = select(0.0, smoothstep(0.5, 18.0, skyu.wet.z), sky_vol_clouds_on(skyu.cirrus));
     let halo = (0.72 + 1.35 * (skyu.bloom_w2.w - 1.0)) * (1.0 + 0.22 * vc_rain_h) * max(1.0, core / FX_LENS_M);
-    let size = max(core, halo);
+    // (an obstruction lamp is its own point: no halo, no air light round it)
+    let size = max(core, select(halo, core, beacon));
     let c = fx_corner(vi);
     let p = head + (skyu.cam_right.xyz * c.x + skyu.cam_up.xyz * c.y) * size;
     out.clip = fx_clip(p);
@@ -192,7 +195,7 @@ fn sprite_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     if (SF_NIGHT_PHOTOMETRY && look.fog.z > 0.0) {
         air = air * eye * FX_LENS_M / core;
     }
-    out.extra = vec4<f32>(halo, air, fogged, optics);
+    out.extra = vec4<f32>(select(halo, core, beacon), select(air, 0.0, beacon), fogged, optics);
     return out;
 }
 

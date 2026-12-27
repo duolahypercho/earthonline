@@ -85,7 +85,8 @@ pub fn rooms_wgsl(src: &str) -> String {
             s = s.replace(off, new);
         }
     }
-    s
+    s.replace("const CL_DAY: u32 = 0u;", &format!("const CL_DAY: u32 = {}u;", today()))
+        .replace("const CL_HOLIDAY: bool = false;", &format!("const CL_HOLIDAY: bool = {};", holiday()))
 }
 
 /// rooms.wgsl's constants, off and on.
@@ -152,6 +153,13 @@ mod tests {
         assert!(holiday_on(&args(&["x", "--light-calendar", "holiday"]), 200.0));
         assert!(!holiday_on(&args(&["x", "--light-calendar", "plain"]), 360.0));
         assert!(!holiday_on(&args(&["--light-calendar", "holiday", "--light-calendar", "auto"]), 200.0));
+    }
+
+    #[test]
+    fn the_composed_rooms_carry_the_day_and_the_calendar() {
+        let out = rooms_wgsl("const CL_DAY: u32 = 0u; const CL_HOLIDAY: bool = false;");
+        assert!(!out.contains("CL_DAY: u32 = 0u;"), "{out}");
+        assert!(out.contains(&format!("CL_HOLIDAY: bool = {};", holiday())), "{out}");
     }
 
     #[test]
