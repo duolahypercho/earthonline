@@ -218,6 +218,51 @@ struct Body {
     entering: bool,
 }
 
+/// The eye on the drawn head: this far over and ahead of the head joint, in front of the face (the
+/// renderer leaves out a head within 0.3 m of the lens, agents_draw.wgsl; mirrors and shadows keep
+/// it).
+const FACE_UP_M: f32 = 0.08;
+const FACE_AHEAD_M: f32 = 0.13;
+/// The eye follows that point in the body's own frame through this time constant: the walk and the
+/// turn carry it, so nothing trails behind the head.
+const FACE_TAU_S: f64 = 0.07;
+/// The last of the transfer, when the eye eases into the seat's own point; the transfer's length
+/// (boarding.rs `CAR_ENTRY_SECONDS`).
+const SEAT_EASE_S: f64 = 0.4;
+const ENTRY_S: f64 = 2.1;
+/// The look turns no faster than this while the body moves (rad/s): 200 degrees a second.
+const TURN_MAX_RAD_S: f64 = 200.0 * std::f64::consts::PI / 180.0;
+
+/// Where the eye is on the body posed as `posture`, from its feet, in its frame (+z ahead).
+/// Standing, and where there is no baked pose, at standing height in front of the face.
+fn face_of(lib: Option<&Library>, posture: Option<Posture>) -> DVec3 {
+    let standing = DVec3::new(0.0, STAND_EYE_M, f64::from(FACE_AHEAD_M));
+    lib.zip(posture).and_then(|(lib, posture)| occupants::transfer_pose::sample(lib, posture)).map_or(standing, |pose| {
+        let head = eo_agents::pose_pool::J_HEAD;
+        (pose.pos[head] + pose.dq[head] * glam::Vec3::new(0.0, FACE_UP_M, FACE_AHEAD_M)).as_dvec3()
+    })
+}
+
+/// The share of the seat's own eye at the transfer's phase `p` (0 outside, 1 seated): none until
+/// the last `SEAT_EASE_S`.
+fn seat_share(p: f32) -> f64 {
+    f64::from(occupants::smooth((1.0 - SEAT_EASE_S / ENTRY_S) as f32, 1.0, p))
+}
+
+/// The eye of a transfer: `last` (body frame) moved toward the head's point `face`, carried by the
+/// body at `feet`, and eased into `seat_eye`. Returns the followed point and the eye.
+fn head_eye(last: DVec3, face: DVec3, body: Body, seat_eye: DVec3, dt: f64) -> (DVec3, DVec3) {
+    let local = last.lerp(face, 1.0 - (-dt / FACE_TAU_S).exp());
+    (local, (body.feet + body.turn * local).lerp(seat_eye, body.phase.map_or(0.0, seat_share)))
+}
+
+/// `from` turned toward `to`, no faster than `TURN_MAX_RAD_S`.
+fn turned(from: DQuat, to: DQuat, dt: f64) -> DQuat {
+    let angle = from.angle_between(to);
+    let most = TURN_MAX_RAD_S * dt;
+    if angle > most { from.slerp(to, most / angle) } else { to }
+}
+
 /// The lens of a transfer: the head on the walking body, down and in under the roof as it
 /// sits, its look going from the player's to the body's and on to the road (and back out).
 fn through(body: Body, seat_from_feet: DVec3, seated: Lens, street: Lens, age_s: f64) -> Lens {
@@ -250,6 +295,8 @@ pub(super) struct DriveEye {
     /// The lens last shown, and whether it is still on its way to the seat or the street.
     shown: Option<Lens>,
     handing: bool,
+    /// The eye's followed point on the body during a transfer, in the body's frame.
+    face: Option<DVec3>,
     /// Seconds into the transfer under way, and whether it goes in.
     transfer: Option<(f64, bool)>,
     /// (the chase and walk views) how far the lens is lifted over a car, and the door's side
@@ -362,6 +409,8 @@ impl DriveEye {
         // up and over at once, down again slowly
         let need = bodies.iter().chain(&leaves).map(|s| s.lift(eye)).fold(0.0, f64::max);
         self.lift += (need - self.lift) * ease(if need > self.lift { 14.0 } else { 3.0 });
+        // never a frame inside bodywork, however fast the view came there (a turned look, a take)
+        self.lift = self.lift.max(bodies.iter().chain(&leaves).map(|s| s.must_lift(eye)).fold(0.0, f64::max));
         if self.lift > 0.005 {
             eye.y += self.lift;
             changed = true;
@@ -397,6 +446,7 @@ impl DriveEye {
         let Some(i) = car.filter(|_| boarding.is_none() || transfer.is_some()) else {
             self.head = Head::default();
             self.transfer = None;
+            self.face = None;
             // on foot: the player's own view, reached without a jump after getting out
             let street = Lens::of(view);
             let lens = match self.shown.filter(|_| self.handing && head::flow() && player.mode == Mode::OnFoot) {
@@ -450,11 +500,21 @@ impl DriveEye {
             let street = Lens { eye: lens.eye, turn: street, fov: self.shown.filter(|_| age == 0.0).map_or(view.fov_deg, |s| s.fov) };
             // the seat's eye from the feet of the seated body
             let from_feet = lens.eye - (datum + rotation * seat);
-            let to = through(body, from_feet, lens, street, age);
-            lens = self.shown.map_or(to, |shown| shown.toward(to, dt));
+            let mut to = through(body, from_feet, lens, street, age);
+            // the eye goes with the drawn head (through the door, down, into the seat)
+            let face = face_of(lib, frame.posture);
+            let last = self.face.unwrap_or_else(|| {
+                self.shown.map(|s| body.turn.inverse() * (s.eye - body.feet)).filter(|l| l.distance(face) < 0.6).unwrap_or(face)
+            });
+            let (local, eye) = head_eye(last, face, body, lens.eye, dt);
+            self.face = Some(local);
+            to.eye = eye;
+            to.turn = self.shown.map_or(to.turn, |s| turned(s.turn, to.turn, dt));
+            lens = to;
             self.handing = true;
         } else {
             self.transfer = None;
+            self.face = None;
             if self.handing {
                 match self.shown.filter(|_| head::flow()) {
                     Some(shown) => {
@@ -484,6 +544,8 @@ struct Solid {
 
 /// The room kept round a solid: more than the near plane and the lens' own width.
 const SKIN_M: f64 = 0.2;
+/// How far out from a car's side the lens starts to rise over it.
+const RISE_M: f64 = 0.7;
 
 impl Solid {
     /// A standing person about the middle `at`.
@@ -495,11 +557,24 @@ impl Solid {
         self.turn.inverse() * (p - self.at)
     }
 
-    /// How far the lens at `eye` must rise to clear the top (0: it is outside).
+    /// How far the lens at `eye` should rise for the top: all the way where it is inside, less
+    /// the farther out from the sides (from `RISE_M`), so the lens is up before it arrives.
     fn lift(&self, eye: DVec3) -> f64 {
+        let q = self.local(eye);
+        let half = self.half + DVec3::splat(SKIN_M);
+        if q.y.abs() >= half.y {
+            return 0.0;
+        }
+        let out = (q.x.abs() - half.x).max(0.0).hypot((q.z.abs() - half.z).max(0.0));
+        let near = (1.0 - out / RISE_M).max(0.0);
+        (half.y - q.y) * near * near * (3.0 - 2.0 * near)
+    }
+
+    /// The rise the lens may not do without: it is inside now.
+    fn must_lift(&self, eye: DVec3) -> f64 {
         let q = self.local(eye).abs();
         let half = self.half + DVec3::splat(SKIN_M);
-        if q.x < half.x && q.y < half.y && q.z < half.z { (half.y - self.local(eye).y).max(0.0) } else { 0.0 }
+        if q.x < half.x && q.y < half.y && q.z < half.z { half.y - self.local(eye).y } else { 0.0 }
     }
 
     /// The share of the way from `aim` to `eye` that is clear of it (1: all of it, and where
@@ -678,6 +753,38 @@ mod tests {
         assert!(at.x < -0.015, "{at}");
     }
 
+    /// A head that walks, turns, ducks and sits: the eye stays in front of it (near enough that the
+    /// renderer leaves it out), the look never turns faster than a neck, and it ends at the seat.
+    #[test]
+    fn the_eye_goes_with_the_drawn_head() {
+        for dt in [1.0 / 30.0, 1.0 / 120.0] {
+            let seat_eye = DVec3::new(0.34, 1.12, -0.2);
+            let (mut last, mut turn, mut t) = (face_of(None, None), DQuat::IDENTITY, 0.0);
+            while t <= ENTRY_S + 1e-9 {
+                let p = (t / ENTRY_S) as f32;
+                let sit = f64::from(occupants::smooth(0.2, 0.8, p));
+                // the head's joint: standing 1.55, ducked forward, then down in the seat
+                let face = DVec3::new(0.0, STAND_EYE_M - 0.55 * sit, 0.13 + 0.25 * (sit * (1.0 - sit)) * 4.0);
+                let body = Body { feet: DVec3::new(1.4 - sit, 0.0, 0.0), turn: DQuat::from_rotation_y(-1.5 * (1.0 - sit)), phase: Some(p), entering: true };
+                let (local, eye) = head_eye(last, face, body, seat_eye, dt);
+                last = local;
+                let head = body.feet + body.turn * face;
+                if seat_share(p) == 0.0 {
+                    assert!(eye.distance(head) < 0.08, "at {t:.2} s the eye is {:.3} m off the head's point", eye.distance(head));
+                }
+                // a whip of the wanted look: the eye's turn is still a neck's
+                let want = DQuat::from_rotation_y(if p < 0.5 { 0.0 } else { 2.5 });
+                let next = turned(turn, want, dt);
+                assert!(turn.angle_between(next) <= TURN_MAX_RAD_S * dt + 1e-9);
+                turn = next;
+                t += dt;
+            }
+            let body = Body { feet: DVec3::ZERO, turn: DQuat::IDENTITY, phase: Some(1.0), entering: true };
+            assert!(head_eye(last, DVec3::new(0.0, 1.0, 0.2), body, seat_eye, dt).1.distance(seat_eye) < 1e-9);
+        }
+        assert_eq!((seat_share(0.0), seat_share(0.8), seat_share(1.0)), (0.0, 0.0, 1.0));
+    }
+
     /// The sedan's entry and exit as boarding.rs times them, a sixtieth at a time: from the
     /// on foot eye at the door's station into the seat and out, nothing jumps.
     #[test]
@@ -724,6 +831,10 @@ mod tests {
         let eye = DVec3::new(1.6, 1.7, 0.4);
         assert!(eye.y + van.lift(eye) >= 2.5 + SKIN_M - 1e-9);
         assert_eq!(van.lift(DVec3::new(-1.0, 1.7, 0.0)), 0.0);
+        // rising before it arrives, and no rise owed while still outside
+        let beside = DVec3::new(0.5, 1.7, 0.4);
+        assert!(van.lift(beside) > 0.1 && van.lift(beside) < van.lift(eye) && van.must_lift(beside) == 0.0);
+        assert!((van.must_lift(eye) - van.lift(eye)).abs() < 1e-9);
         // pulled in among the rear head rests of its own car
         let car = Solid { at: DVec3::new(0.0, 0.73, 0.0), turn: DQuat::from_rotation_y(0.7), half: DVec3::new(0.92, 0.73, 2.4) };
         let seat = car.at + car.turn * DVec3::new(0.3, 0.45, -0.9);
