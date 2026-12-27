@@ -3843,9 +3843,10 @@ fn ag_car_surface(g: ptr<function,AgSurf>, p: vec3f, px: f32) {
     let r2 = cross(n, ag_world_dx);
     let det = dot(ag_world_dx, r1);
     let bent = abs(det) * n - sign(det) * (dot(grad, dx) * r1 + dot(grad, dy) * r2);
+    // (the light's normal only: the shadow lookup keeps the smooth one, or each grain moves it
+    // in and out of the car's own shadow where the sun rakes the trim)
     if (dot(bent, bent) > 0.) {
         (*g).s.n = normalize(bent);
-        (*g).n = (*g).s.n;
     }
     (*g).s.rough = clamp((*g).s.rough * (1. + (t.a - 0.5) * fade), 0.04, 1.);
     let tone = ag_sf_tone(ag_sf_layer);

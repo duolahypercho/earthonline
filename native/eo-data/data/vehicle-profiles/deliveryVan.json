@@ -34,6 +34,9 @@
     "RearL": { "handle": [0.040, 1.202, -2.660] },
     "RearR": { "handle": [-0.119, 1.202, -2.662] }
   },
+  "points": {
+    "eye": [0.42, 1.615, 0.52]
+  },
   "looks": {
     "wear": "fleet",
     "livery": "parcel"
