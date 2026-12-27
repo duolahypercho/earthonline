@@ -1487,7 +1487,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         if let Some(w) = r.water.get() {
             r.bytes.textures += w.bytes;
         }
-        // the surf strip along the mapped beaches (eo-water surf_strip, eo-render surf.rs); drawn unless `EO_SURF=0`
+        // the surf strip along the mapped beaches (eo-water surf_strip, eo-render surf.rs); drawn with `--surf-strip`
         if eo_render::surf::enabled() {
             let beaches = eo_water::load_beaches(&world.paths.repo_root).unwrap_or_default();
             let strips = eo_water::surf_strip::build_strips(&data.field, &beaches);

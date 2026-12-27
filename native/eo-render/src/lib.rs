@@ -4157,7 +4157,7 @@ impl Renderer {
         }
     }
 
-    /// build the surf strip over the beaches' strips (once, after the water; drawn with `EO_SURF=1`).
+    /// build the surf strip over the beaches' strips (once, after the water; drawn with `--surf-strip`).
     pub fn attach_surf(&self, ctx: &GpuContext, strips: &[eo_water::surf_strip::Strip]) -> u64 {
         match self.water.get() {
             Some(w) if self.surf.get().is_none() && surf::enabled() && !strips.is_empty() => {
