@@ -73,6 +73,16 @@ fn dress_cloth(base: vec3<f32>, code: u32, uv: vec2<f32>, p: vec3<f32>, dist: f3
         if (CLOSET_CITY && p.y < 0.03) {
             shoe = select(vec3<f32>(0.025), vec3<f32>(0.42, 0.41, 0.38), dot(shoe, vec3<f32>(0.33)) < 0.2);
         }
+        // (`--people-variety`) shoes are never the trousers' own shade (within a
+        // tenth), except black on black
+        if (CLOSET_CITY) {
+            let legs = CLOSET_CITY_BOTTOM[(code >> 8u) & 7u] * (0.82 + 0.024 * f32((code >> 11u) & 15u));
+            let a = dot(shoe, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let b = dot(legs, vec3<f32>(0.2126, 0.7152, 0.0722));
+            if (max(a, b) > 0.03 && abs(a - b) <= 0.1 * max(a, b)) {
+                shoe *= select(1.8, 0.45, a > 0.15);
+            }
+        }
         return cloth_line_city(mix(base, shoe * value, 0.78));
     }
     if (uv.x >= 0.5) {
@@ -231,7 +241,7 @@ fn face_tone(p: vec3<f32>, footprint: f32, code: u32, mapped: bool, relief: bool
 
 // (`--people-variety`) a person's own hair colour, linear, by a mixed city's
 // shares: black 34 %, dark brown 30, brown 14, light brown 7, blond 7,
-// grey 5, white 2, red 1.
+// grey 5, white 1, red 2.
 fn closet_hair(code: u32) -> vec3<f32> {
     let u = ((code * 2654435761u) >> 16u) % 100u;
     if (u < 34u) { return vec3(0.013, 0.011, 0.010); }
@@ -240,7 +250,7 @@ fn closet_hair(code: u32) -> vec3<f32> {
     if (u < 85u) { return vec3(0.135, 0.090, 0.050); }
     if (u < 92u) { return vec3(0.320, 0.230, 0.115); }
     if (u < 97u) { return vec3(0.210, 0.205, 0.200); }
-    if (u < 99u) { return vec3(0.480, 0.470, 0.450); }
+    if (u < 98u) { return vec3(0.480, 0.470, 0.450); }
     return vec3(0.160, 0.055, 0.022);
 }
 

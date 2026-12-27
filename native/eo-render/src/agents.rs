@@ -994,7 +994,9 @@ fn generated_face(uv: vec2f) -> bool {
                 // tone and turn to the light
                 let lock = vec3<f32>(floor(in.local.x * 55.0 + in.local.z * 31.0), floor(in.local.z * 55.0), floor(in.local.y * 14.0));
                 let h = fract(sin(dot(lock, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
-                s.albedo *= 0.55 + 0.9 * h;
+                s.albedo *= 0.75 + 0.4 * h;
+                // natural colours only: never a lit helmet of blond or ginger
+                s.albedo *= min(1.0, 0.16 / max(dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.001));
                 s.n = normalize(s.n + (vec3<f32>(h, fract(h * 7.0), fract(h * 13.0)) - 0.5) * 0.9);
                 s.rough = clamp(s.rough - 0.2 * h, 0.4, 0.75);
             }
