@@ -296,7 +296,7 @@ fn sky_twilight_colour(c: vec3<f32>, up: f32, natural_w: f32, sun_y: f32, night_
         // navy violet above, warmer and brighter toward the horizon over the lit city (two night
         // photographs: display (36,33,56) and (22,24,36), some 1.5 to 2.5 x what stood here)
         let foot = exp(-max(up, 0.0) / 0.07);
-        let hue = mix(vec3<f32>(0.84, 0.94, 1.78), vec3<f32>(1.32, 0.94, 1.14), foot);
+        let hue = mix(vec3<f32>(0.84, 0.94, 1.78), vec3<f32>(1.10, 0.95, 1.28), foot);
         let lift = hue * (dot(out, lw) / dot(hue, lw) * mix(1.5, 2.4, foot));
         out = mix(out, lift, night) * exp2(1.9 * lit_lift * night);
     }
