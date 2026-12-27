@@ -4126,6 +4126,31 @@ impl LibraryRecipe {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn load_network_test_people(args: &Args) -> Result<Library> {
+    let (hair, actor_style, actor_build) = crate::scoped_settings::store()
+        .and_then(|mut s| portrait_options(&mut s, args.npc, args.metahuman_actor.is_some()))?;
+    let recipe = LibraryRecipe {
+        repo: eo_data::DataPaths::discover()?.repo_root,
+        cache: Some(eo_assets::default_cache_dir()),
+        people: eo_agents::library::PeopleSource::MetaHuman,
+        cook: eo_agents::library::CookOptions {
+            profile_arms: args.npc.human_proportions || args.npc.resident_variants,
+            ..Default::default()
+        },
+        opts: AgentOpts { npc: args.npc, ..Default::default() },
+        portrait_hair: hair,
+        metahuman_actor: args.metahuman_actor.clone(),
+        metahuman_fit: args.metahuman_fit.clone(),
+        metahuman_crowd: args.metahuman_crowd.clone(),
+        actor_style,
+        actor_build,
+        coupe: None,
+        rail_ground: Ground::Flat,
+    };
+    recipe.library(&Default::default())
+}
+
 /// The shader features a library's pipelines are made with. Workshop maps are embedded in the
 /// agent atlas: specialize only this library, leaving the city's quality preset alone.
 pub(crate) fn library_features(lib: &Library) -> eo_render::look::ShaderFeatures {
@@ -4574,6 +4599,17 @@ impl AgentRuntime {
     /// (`--shots`) Latest walker slots mapping walker keys to drawn `GpuAgent` indices.
     pub(crate) fn capture_walker_slots(&self) -> &[eo_agents::feed::WalkerSlot] {
         &self.walker_slots
+    }
+
+    pub(crate) fn measure_capture_live_pose(&self, enabled: bool) {
+        if let Some(feed) = &self.feed {
+            feed.measure_live_pose(enabled);
+        }
+    }
+
+    /// Only attribute timing to the feed publication the renderer accepted.
+    pub(crate) fn capture_feed_timing(&self) -> Option<(u64, f64, f64)> {
+        self.feed.as_ref()?.measured_feed_timing().filter(|&(seq, _, _)| seq == self.feed_taken)
     }
 
     /// (`--shots`) Force a single fresh feed evaluation at `cam` (after `frame_npc` moves the eye)

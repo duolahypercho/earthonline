@@ -2285,8 +2285,6 @@ impl PeopleHeroGpu {
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
         let sbuf = |read_only| wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None };
-        let tex_arr = |b| entry(b, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false });
-        let tex_2d = |b| entry(b, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false });
 
         // 1. Compute Morph + Skinning Pipeline (`people_skin_morph.wgsl`)
         let cs = wgpu::ShaderStages::COMPUTE;
@@ -4057,6 +4055,18 @@ impl PeopleHeroGpu {
     /// Stage 2 (inside `city_pass`, right after crowd `draw_opaque`): draws LOD0 Hero
     /// Skin/Body, Opaque Eyes, Separate Cornea Shells, and 2-Pass Marschner Hair (Core + Fringe).
     pub fn draw_opaque(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        let mut draws = HeroCameraDrawCalls::default();
+        if camera_draw_capture_active() {
+            self.draw_opaque_inner::<true>(pass, look, &mut draws);
+            record_camera_draws(draws);
+        } else {
+            self.draw_opaque_inner::<false>(pass, look, &mut draws);
+        }
+    }
+
+    fn draw_opaque_inner<const RECORD: bool>(
+        &self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, receipt: &mut HeroCameraDrawCalls,
+    ) {
         let draws = self.active_draws.lock().unwrap();
         if draws.is_empty() {
             return;
@@ -4079,6 +4089,7 @@ impl PeopleHeroGpu {
         for d in draws.iter() {
             if d.split.skin_count > 0 {
                 pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..1);
+                if RECORD { receipt.forward_indexed += 1; }
             }
         }
 
@@ -4092,6 +4103,7 @@ impl PeopleHeroGpu {
                         bound = true;
                     }
                     pass.draw_indexed(d.split.eye_opaque_first..d.split.eye_opaque_first + d.split.eye_opaque_count, d.dst_base, 0..1);
+                    if RECORD { receipt.forward_indexed += 1; }
                 }
             }
         }
@@ -4106,6 +4118,7 @@ impl PeopleHeroGpu {
                         bound = true;
                     }
                     pass.draw_indexed(d.split.eye_cornea_first..d.split.eye_cornea_first + d.split.eye_cornea_count, d.dst_base, 0..1);
+                    if RECORD { receipt.forward_indexed += 1; }
                 }
             }
         }
@@ -4121,6 +4134,7 @@ impl PeopleHeroGpu {
                         bound = true;
                     }
                     pass.draw_indexed(d.split.hair_card_first..d.split.hair_card_first + d.split.hair_card_count, d.dst_base, 0..1);
+                    if RECORD { receipt.forward_indexed += 1; }
                 }
             }
         }
@@ -4144,6 +4158,7 @@ impl PeopleHeroGpu {
                         bound = true;
                     }
                     pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..shells);
+                    if RECORD { receipt.forward_indexed += 1; }
                 }
             }
         }
@@ -4163,12 +4178,15 @@ impl PeopleHeroGpu {
                     }
                     if draw_card {
                         pass.draw_indexed(d.split.hair_card_first..d.split.hair_card_first + d.split.hair_card_count, d.dst_base, 0..1);
+                        if RECORD { receipt.forward_indexed += 1; }
                     }
                     if draw_scalp {
                         pass.draw_indexed(d.split.hair_scalp_first..d.split.hair_scalp_first + d.split.hair_scalp_count, d.dst_base, 0..1);
+                        if RECORD { receipt.forward_indexed += 1; }
                     }
                     if draw_micro {
                         pass.draw_indexed(d.split.hair_micro_first..d.split.hair_micro_first + d.split.hair_micro_count, d.dst_base, 0..1);
+                        if RECORD { receipt.forward_indexed += 1; }
                     }
                 }
             }
@@ -4238,6 +4256,18 @@ impl PeopleHeroGpu {
     /// (`skin`, `eye_opaque`, and solid `hair_card`; skips alpha-blended fringe/cornea/micro-groom
     /// and hair cards replaced by measured strands).
     pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        let mut draws = HeroCameraDrawCalls::default();
+        if camera_draw_capture_active() {
+            self.draw_velocity_inner::<true>(pass, look, &mut draws);
+            record_camera_draws(draws);
+        } else {
+            self.draw_velocity_inner::<false>(pass, look, &mut draws);
+        }
+    }
+
+    fn draw_velocity_inner<const RECORD: bool>(
+        &self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, receipt: &mut HeroCameraDrawCalls,
+    ) {
         let Some(vel) = &self.velocity else { return };
         let draws = self.active_draws.lock().unwrap();
         if draws.is_empty() {
@@ -4255,15 +4285,18 @@ impl PeopleHeroGpu {
         for (slot, d) in draws.iter().enumerate() {
             if d.split.skin_count > 0 {
                 pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..1);
+                if RECORD { receipt.velocity_indexed += 1; }
             }
             if self.pipes.eye_opaque_pipe.is_some() && d.split.eye_opaque_count > 0 {
                 pass.draw_indexed(d.split.eye_opaque_first..d.split.eye_opaque_first + d.split.eye_opaque_count, d.dst_base, 0..1);
+                if RECORD { receipt.velocity_indexed += 1; }
             }
             if self.pipes.hair_core_pipe.is_some()
                 && d.split.hair_card_count > 0
                 && (self.features.people_portrait || measured != Some(slot as u32))
             {
                 pass.draw_indexed(d.split.hair_card_first..d.split.hair_card_first + d.split.hair_card_count, d.dst_base, 0..1);
+                if RECORD { receipt.velocity_indexed += 1; }
             }
         }
     }
@@ -4336,6 +4369,19 @@ impl PeopleHeroGpu {
     /// reallocation) while restricting viewport, scissor, `SsssParams.screen`, and compute dispatch
     /// to `(0..active_size.0, 0..active_size.1)`.
     pub fn encode_ssss_active(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, active_size: (u32, u32)) {
+        let mut draws = HeroCameraDrawCalls::default();
+        if camera_draw_capture_active() {
+            self.encode_ssss_inner::<true>(enc, look, hdr, depth, active_size, &mut draws);
+            record_camera_draws(draws);
+        } else {
+            self.encode_ssss_inner::<false>(enc, look, hdr, depth, active_size, &mut draws);
+        }
+    }
+
+    fn encode_ssss_inner<const RECORD: bool>(
+        &self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, hdr: &wgpu::TextureView,
+        depth: &wgpu::TextureView, active_size: (u32, u32), receipt: &mut HeroCameraDrawCalls,
+    ) {
         if !self.features.sss || crate::lab::leaves_out(crate::lab::part::HERO_SSS) {
             return;
         }
@@ -4467,6 +4513,7 @@ impl PeopleHeroGpu {
                         for [start, end] in d.split.sss_spans {
                             if start < end {
                                 pass.draw_indexed(start..end, d.dst_base, 0..1);
+                                if RECORD { receipt.subsurface_mask_indexed += 1; }
                             }
                         }
                         if measured { pass.end_occlusion_query(); }
@@ -4509,6 +4556,7 @@ impl PeopleHeroGpu {
                 pass.set_pipeline(v_pipe);
                 pass.set_bind_group(0, &targets.v_bg, &[]);
                 pass.draw(0..6, 0..1);
+                if RECORD { receipt.subsurface_resolve += 1; }
             }
         }
 
@@ -4565,6 +4613,7 @@ impl PeopleHeroGpu {
                     let shells = Self::fur_shells_for(d, d.world_pos.distance_squared(cam_eye));
                     if d.split.skin_count > 0 && shells > 0 {
                         pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..shells);
+                        if RECORD { receipt.post_indexed += 1; }
                     }
                 }
             }
@@ -4573,6 +4622,7 @@ impl PeopleHeroGpu {
                 for d in draws.iter() {
                     if d.split.eye_cornea_count > 0 && d.world_pos.distance_squared(cam_eye) <= cornea_max_sq {
                         pass.draw_indexed(d.split.eye_cornea_first..d.split.eye_cornea_first + d.split.eye_cornea_count, d.dst_base, 0..1);
+                        if RECORD { receipt.post_indexed += 1; }
                     }
                 }
             }
@@ -4582,12 +4632,15 @@ impl PeopleHeroGpu {
                     let d2 = d.world_pos.distance_squared(cam_eye);
                     if d.split.hair_card_count > 0 && (d2 <= fringe_max_sq || self.features.strand_hair) {
                         pass.draw_indexed(d.split.hair_card_first..d.split.hair_card_first + d.split.hair_card_count, d.dst_base, 0..1);
+                        if RECORD { receipt.post_indexed += 1; }
                     }
                     if d.split.hair_scalp_count > 0 && d2 <= fringe_max_sq {
                         pass.draw_indexed(d.split.hair_scalp_first..d.split.hair_scalp_first + d.split.hair_scalp_count, d.dst_base, 0..1);
+                        if RECORD { receipt.post_indexed += 1; }
                     }
                     if d.split.hair_micro_count > 0 && d2 <= micro_max_sq {
                         pass.draw_indexed(d.split.hair_micro_first..d.split.hair_micro_first + d.split.hair_micro_count, d.dst_base, 0..1);
+                        if RECORD { receipt.post_indexed += 1; }
                     }
                 }
             }
@@ -4598,9 +4651,86 @@ impl PeopleHeroGpu {
     }
 }
 
+/// Direct calls from the hero camera passes, counted where they are encoded.
+/// Dedicated strand, shadow, and depth-only passes have their own draw paths.
+#[derive(Clone, Copy, Default)]
+pub struct HeroCameraDrawCalls {
+    pub forward_indexed: u32,
+    pub post_indexed: u32,
+    pub subsurface_mask_indexed: u32,
+    pub subsurface_resolve: u32,
+    pub velocity_indexed: u32,
+}
+
+thread_local! {
+    static CAMERA_DRAWS: std::cell::Cell<Option<HeroCameraDrawCalls>> = const { std::cell::Cell::new(None) };
+}
+
+/// Sample one camera encode on its encoder thread.
+pub fn capture_hero_camera_draws(draw: impl FnOnce()) -> HeroCameraDrawCalls {
+    struct Restore(Option<HeroCameraDrawCalls>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CAMERA_DRAWS.set(self.0);
+        }
+    }
+    let _restore = Restore(CAMERA_DRAWS.replace(Some(HeroCameraDrawCalls::default())));
+    draw();
+    CAMERA_DRAWS.take().unwrap_or_default()
+}
+
+fn camera_draw_capture_active() -> bool {
+    CAMERA_DRAWS.get().is_some()
+}
+
+fn record_camera_draws(draws: HeroCameraDrawCalls) {
+    if let Some(mut current) = CAMERA_DRAWS.get() {
+        current.forward_indexed += draws.forward_indexed;
+        current.post_indexed += draws.post_indexed;
+        current.subsurface_mask_indexed += draws.subsurface_mask_indexed;
+        current.subsurface_resolve += draws.subsurface_resolve;
+        current.velocity_indexed += draws.velocity_indexed;
+        CAMERA_DRAWS.set(Some(current));
+    }
+}
+
 #[cfg(test)]
 mod portrait_tests {
     use super::*;
+
+    #[test]
+    fn hero_camera_draw_receipt_scopes_counts_to_one_encode() {
+        record_camera_draws(HeroCameraDrawCalls { forward_indexed: 12, ..Default::default() });
+        let receipt = capture_hero_camera_draws(|| {
+            record_camera_draws(HeroCameraDrawCalls { forward_indexed: 2, ..Default::default() });
+            let nested = capture_hero_camera_draws(|| {
+                record_camera_draws(HeroCameraDrawCalls { post_indexed: 6, ..Default::default() });
+            });
+            assert_eq!(nested.post_indexed, 6);
+            record_camera_draws(HeroCameraDrawCalls { forward_indexed: 3, velocity_indexed: 2, ..Default::default() });
+        });
+        assert_eq!(receipt.forward_indexed, 5);
+        assert_eq!(receipt.post_indexed, 0);
+        assert_eq!(receipt.velocity_indexed, 2);
+        assert!(!camera_draw_capture_active());
+    }
+
+    #[test]
+    fn detail_maps_require_their_own_provenance_and_iris_grid() {
+        let dir = eo_data::DataPaths::discover().unwrap().repo_root.join("public/assets/characters/hero");
+        for (name, _, _) in DETAIL_MAPS {
+            let (w, h, data) = load_detail(&dir, name).unwrap();
+            assert_eq!(data.len(), (w * h * 4) as usize);
+        }
+        let mut bytes = std::fs::read(dir.join("iris-atlas.png")).unwrap();
+        let proof = std::fs::read(dir.join("iris-atlas.provenance.json")).unwrap();
+        let mut wrong_grid: serde_json::Value = serde_json::from_slice(&proof).unwrap();
+        wrong_grid["grid"] = serde_json::json!([2, 2]);
+        assert!(verified_detail(&bytes, &serde_json::to_vec(&wrong_grid).unwrap(), true).is_err());
+        bytes[120] ^= 1;
+        assert!(verified_detail(&bytes, &proof, true).is_err());
+        assert!(load_detail(&dir, "absent-map").is_err());
+    }
 
     #[test]
     fn portrait_evidence_follows_the_uploaded_bones_and_compacted_weights() {

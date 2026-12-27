@@ -3481,6 +3481,10 @@ mod net_shots {
 }
 
 #[cfg(test)]
+#[path = "net/resident_tests.rs"]
+mod resident_tests;
+
+#[cfg(test)]
 mod tests {
     use super::parse;
 

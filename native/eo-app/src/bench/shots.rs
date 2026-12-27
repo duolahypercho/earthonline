@@ -1667,7 +1667,7 @@ impl Io<'_> {
             // Read only after the saved image drained the queue, under
             // the same GPU lease and before any other camera can cull.
             if crowd {
-                let mut commands = crowd_commands(self)?;
+                let mut commands = crowd_commands(self, None)?;
                 commands["timing"] = match samples.take() {
                     Some(samples) => samples.read(self.ctx)?,
                     None => json!({"unavailable":"device has no timestamps"}),
@@ -2882,16 +2882,25 @@ impl CrowdSamples {
             "mode":"fixed camera and held simulation during temporal convergence",
             "warmup":TAA_MIN_FRAMES-CROWD_SAMPLES, "samples":gpu.len(),
             "cpu_update_to_submit_ms":cpu, "gpu_ms":gpu,
+            "cpu_update_to_submit_summary_ms":super::summary(cpu),
+            "gpu_summary_ms":super::summary(&gpu),
             "pass_names":super::SERIAL.map(|(name,_)| name), "gpu_serial_ms":shares,
         }))
     }
 }
 
-pub(super) fn crowd_commands(io: &Io) -> Result<Value> {
+pub(super) fn crowd_commands(
+    io: &Io, hero_draw_calls: Option<eo_render::people_hero::HeroCameraDrawCalls>,
+) -> Result<Value> {
     let gpu = io.renderer.agents.get().context("missing agent renderer")?;
     let lib = io.agents.lib.as_ref().context("missing agent library")?;
     let stats = gpu.stats_readback(io.ctx)?;
     let commands = gpu.commands_readback(io.ctx)?;
+    let mesh_count = gpu.mesh_count as usize;
+    let (opaque, transparent) = (
+        commands.get(..mesh_count).context("missing opaque camera commands")?,
+        commands.get(mesh_count..mesh_count * 2).context("missing transparent camera commands")?,
+    );
     let mut tiers = vec![0u8; gpu.mesh_count as usize];
     for model in lib
         .models
@@ -2906,17 +2915,46 @@ pub(super) fn crowd_commands(io: &Io) -> Result<Value> {
     }
     let mut people = [0u32; eo_agents::LODS];
     let mut shared = 0;
-    for (mask, command) in tiers.into_iter().zip(&commands) {
-        if mask.is_power_of_two() {
-            people[mask.trailing_zeros() as usize] += command[1];
-        } else if mask != 0 {
-            shared += command[1];
+    let mut people_draws = [0; 2];
+    let mut camera_people = 0;
+    for ((mask, opq), blend) in tiers.into_iter().zip(opaque).zip(transparent) {
+        if mask == 0 {
+            continue;
         }
+        // Both lists refer to the same camera-cull instance range for a mesh.
+        let opaque_instances = if opq[0] > 0 { opq[1] } else { 0 };
+        let transparent_instances = if blend[0] > 0 { blend[1] } else { 0 };
+        let visible = opaque_instances.max(transparent_instances);
+        camera_people += visible;
+        if mask.is_power_of_two() {
+            people[mask.trailing_zeros() as usize] += opq[1];
+        } else {
+            shared += opq[1];
+        }
+        people_draws[0] += (opaque_instances > 0) as usize;
+        people_draws[1] += (transparent_instances > 0) as usize;
     }
+    let nonempty_draws = |list: &[[u32; 5]]| list.iter().filter(|c| c[0] > 0 && c[1] > 0).count();
+    let hero_count = gpu.hero().map_or(0, |h|h.active_count());
+    let color_geometry_draws = hero_draw_calls.map(|calls| {
+        people_draws.iter().sum::<usize>() + (calls.forward_indexed + calls.post_indexed) as usize
+    });
     Ok(json!({
         "camera_instances_all_classes":stats.first(), "camera_triangles_all_classes":stats.get(1),
         "opaque_person_mesh_instances_by_tier":people, "shared_tier_instances":shared,
-        "hero_instances":gpu.hero().map_or(0, |h|h.active_count())
+        "hero_instances":hero_count,
+        "camera_cull_people_instances":camera_people,
+        "camera_cull_people_plus_hero_uploads":camera_people + hero_count,
+        "camera_nonempty_agent_indirect_draws": {
+            "opaque":nonempty_draws(opaque), "transparent":nonempty_draws(transparent),
+            "people_opaque":people_draws[0], "people_transparent":people_draws[1],
+        },
+        "hero_camera_direct_draw_calls":hero_draw_calls.map(|calls| json!({
+            "forward_indexed":calls.forward_indexed, "post_indexed":calls.post_indexed,
+            "subsurface_mask_indexed":calls.subsurface_mask_indexed,
+            "subsurface_resolve":calls.subsurface_resolve, "velocity_indexed":calls.velocity_indexed,
+        })),
+        "people_camera_color_geometry_draws_excluding_strands":color_geometry_draws,
     }))
 }
 
@@ -2936,6 +2974,11 @@ pub(super) fn crowd_receipt(io: &Io, cam: &Camera, cap: usize, available: usize)
     let uploaded = gpu.count() as usize;
     let mut active = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let mut source_heads = std::collections::HashSet::new();
+    let mut fitted_heads = std::collections::HashSet::new();
+    let mut appearance_variants = std::collections::HashSet::new();
+    let mut without_source = 0;
+    let casts = [lib.meta.metahuman_actor.as_ref(), lib.meta.metahuman_crowd.as_ref()];
     for slot in slots {
         anyhow::ensure!(seen.insert(slot.id), "duplicate walker ID in the held feed");
         let a = snap
@@ -2948,6 +2991,17 @@ pub(super) fn crowd_receipt(io: &Io, cam: &Camera, cap: usize, available: usize)
                 .get(a.model as usize)
                 .is_some_and(|m| m.class == eo_agents::CLASS_PERSON)
         {
+            appearance_variants.insert((a.model, a.color & 0x00ff_ffff));
+            let source = casts.into_iter().flatten().find_map(|cast| {
+                let slot = cast.models.iter().position(|&model| model == a.model)?;
+                Some((cast.source_head(slot), cast.fitted_head(slot)))
+            });
+            if let Some((Some(head), fitted)) = source {
+                source_heads.insert(head);
+                fitted_heads.extend(fitted);
+            } else {
+                without_source += 1;
+            }
             active.push(json!({
                 "id":slot.id, "model":a.model, "distance_m":cam.eye.distance(Vec3::from(a.pos)),
                 "position_m":a.pos, "scale":a.scale, "color":a.color, "clip":a.clip, "phase":a.anim,
@@ -2959,6 +3013,13 @@ pub(super) fn crowd_receipt(io: &Io, cam: &Camera, cap: usize, available: usize)
         "requested":cap, "available":available, "selected":available.min(cap),
         "truncated":available.saturating_sub(cap), "walker_slots":slots.len(),
         "active":active.len(), "shortfall":cap.saturating_sub(active.len()), "exact":active.len()==cap,
+        "identity_counts": {
+            "uploaded_walker_keys":active.len(),
+            "verified_source_heads":source_heads.len(),
+            "fitted_heads":fitted_heads.len(),
+            "model_and_palette_variants":appearance_variants.len(),
+            "walkers_without_source_receipt":without_source,
+        },
         "walkers":active, "feed_instances":snap.len(), "uploaded_instances":uploaded,
         "pedestrian_radii_m":tiers.ped_radius, "pedestrian_caps":tiers.ped_cap,
         "pose_digest":digest(bytemuck::cast_slice::<GpuAgent,u8>(&snap))
