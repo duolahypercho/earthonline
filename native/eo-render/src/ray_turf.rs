@@ -120,9 +120,16 @@ fn rtu_key(id: vec2u, o: vec3f, d: vec3f, t: f32) -> u32 {
 pub(crate) fn find(s: &mut String) {
     if s.contains("fn rtu_room(") {
         swap(s, FOUND, ", n, size, face.what ^ rtu_key(lh_ids(at).xz, o, d, t), 0u);");
+        // (`--room-cell-blend` reads a neighbour by the same name)
+        if s.contains(BLENDED) {
+            swap(s, BLENDED, "n, size, face.what ^ rtu_key(lh_ids(at).xz, o, d, t), slot);");
+        }
         s.push_str(KEY);
     }
 }
+
+/// room_cell_blend.rs's read of a neighbouring cell.
+const BLENDED: &str = "n, size, face.what, slot);";
 
 /// The ray a lit hit sends on to another cell (lumen/bounce_by_ray.wgsl).
 pub(crate) fn bounce(s: &mut String) {
