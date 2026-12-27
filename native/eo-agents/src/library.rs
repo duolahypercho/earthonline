@@ -1553,16 +1553,21 @@ impl Library {
         }
     }
 
-    /// Append one more body's atlas; returns its layer. The atlases are one
-    /// texture array, so it takes the library's size and format: the generated
-    /// cast's are plain RGBA8, and a compressed body joins them at its own mip
-    /// of their size. One that cannot is refused and nothing changes.
+    /// Append one body to the shared texture array. A motion-only library
+    /// reserves the portrait layout before any private layers are installed.
+    /// Creatures can arrive first on either a cold load or a cache hit.
     pub(crate) fn join_atlas(&mut self, mut atlas: Atlas) -> Result<i32> {
-        if self.atlases.first().is_some_and(|a| a.bc_levels == 0) {
-            atlas = plain_atlas(atlas, self.meta.atlas_res);
-        }
-        if let Some(a) = self.atlases.first() {
-            anyhow::ensure!(atlas.res == self.meta.atlas_res && atlas.bc_levels == a.bc_levels, "its atlas ({} px, {} levels) is not the library's ({} px, {} levels)", atlas.res, atlas.bc_levels, self.meta.atlas_res, a.bc_levels);
+        let reserved = self.meta.atlas_res;
+        if reserved != 0 || !self.atlases.is_empty() {
+            let levels = self.atlases.first().map_or(0, |a| a.bc_levels);
+            if levels == 0 {
+                atlas = plain_atlas(atlas, reserved)?;
+            }
+            ensure!(
+                atlas.res == reserved && atlas.bc_levels == levels,
+                "its atlas ({} px, {} levels) is not the library's ({} px, {} levels)",
+                atlas.res, atlas.bc_levels, reserved, levels
+            );
         } else {
             self.meta.atlas_res = atlas.res;
         }
@@ -2115,16 +2120,23 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
     Ok(b.lib)
 }
 
-/// A block-compressed atlas as plain RGBA8 of `res` px: the level of its own
-/// chain of that size, decoded. As it came when the chain has no such level.
-fn plain_atlas(atlas: Atlas, res: u32) -> Atlas {
-    let level = (0..atlas.bc_levels).find(|&m| atlas.res >> m == res);
-    let Some(level) = level else { return atlas };
-    let maps = std::array::from_fn(|k| {
-        let at: usize = (0..level).map(|m| crate::skeleton::bc_level_bytes(k, atlas.res >> m)).sum();
-        crate::skeleton::bc_level_rgba(k, &atlas.bc[k][at..at + crate::skeleton::bc_level_bytes(k, res)], res)
-    });
-    Atlas { res, maps, ..Atlas::default() }
+/// Use the matching mip of a larger compressed creature atlas. Check all
+/// three source ranges before committing the layer to the shared array.
+fn plain_atlas(atlas: Atlas, res: u32) -> Result<Atlas> {
+    if atlas.bc_levels == 0 {
+        return Ok(atlas);
+    }
+    let level = (0..atlas.bc_levels.min(u32::BITS))
+        .find(|&m| atlas.res >> m == res && res >= 4)
+        .with_context(|| format!("no {res} px level in {} px atlas", atlas.res))?;
+    let mut maps: [Vec<u8>; 3] = Default::default();
+    for (k, bytes) in atlas.bc.iter().enumerate() {
+        let start: usize = (0..level).map(|m| crate::skeleton::bc_level_bytes(k, atlas.res >> m)).sum();
+        let mip = bytes.get(start..start + crate::skeleton::bc_level_bytes(k, res))
+            .with_context(|| format!("truncated {res} px mip in atlas map {k}"))?;
+        maps[k] = crate::skeleton::bc_level_rgba(k, mip, res);
+    }
+    Ok(Atlas { res, maps, ..Atlas::default() })
 }
 
 /// the most meshes the agent cull addresses (its record keeps the mesh in 9 bits).
