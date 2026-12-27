@@ -254,6 +254,13 @@ impl World {
         let Some(c) = &mut self.corridors else { return 0 };
         self.corridor_due += (frame_dt.max(0.0) / FIXED_STEP_S * CORRIDOR_STEP_PARTS as f64).round() as i64;
         let focus = self.regions.first().map(|r| [r.focus.x, r.focus.z]);
+        // the player's cars and the player on foot are in the through traffic's road too
+        if let Some(r) = self.regions.first() {
+            c.set_obstacles(
+                r.traffic_obstacle.into_iter().chain(r.on_foot_player).map(|o| (o, None))
+                    .chain(r.traffic_observations.iter().map(|o| (o.obstacle, Some(o.surface_y)))),
+            );
+        }
         let t1 = Instant::now();
         let mut n = 0;
         while self.corridor_due >= CORRIDOR_STEP_PARTS && n < CORRIDOR_CATCH_UP_STEPS {

@@ -2322,7 +2322,7 @@ impl CollisionWorld {
     }
 
     /// Whether a car of `spec` set down at `datum` (its place on the ground) facing `yaw` would
-    /// stand clear of every car there is, the route's own boxes among them.
+    /// stand clear of every car there is, the route's own boxes among them, and of every wall.
     pub fn car_fits(&self, spec: &crate::vehicle::VehicleSpec, datum: DVec3, yaw: f64) -> bool {
         let rot = DQuat::from_rotation_y(yaw);
         // its box over the sills, a hand's breadth smaller all round: a car parked close is fine
@@ -2333,7 +2333,7 @@ impl CollisionWorld {
             rapier3d::prelude::Rotation::from_array(rot.as_quat().to_array()),
         );
         let shape = rapier3d::prelude::Cuboid::new(Vector::new(half.x as f32, half.y as f32, half.z as f32));
-        let filter = rapier3d::prelude::QueryFilter::default().groups(InteractionGroups::new(Group::ALL, layer::VEHICLE, InteractionTestMode::And));
+        let filter = rapier3d::prelude::QueryFilter::default().groups(InteractionGroups::new(Group::ALL, layer::VEHICLE | layer::WORLD, InteractionTestMode::And));
         let fits = self.physics.intersect_shape(pose, &shape, filter).next().is_none();
         fits
     }

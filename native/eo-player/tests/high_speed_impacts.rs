@@ -221,6 +221,13 @@ fn a_place_inside_another_car_is_no_room() {
     }
     assert!(!world.car_fits(&spec, DVec3::new(spec.width - 0.5, 0.0, 0.0), 0.0), "half a metre in is no room");
     assert!(world.car_fits(&spec, DVec3::new(spec.width + 0.3, 0.0, 0.0), 0.0), "beside it is room");
+    // a house wall
+    let wall = rapier3d::prelude::ColliderBuilder::cuboid(0.2, 2.0, 4.0)
+        .translation(rapier3d::prelude::Vector::new(12.0, 2.0, 0.0))
+        .collision_groups(rapier3d::prelude::InteractionGroups::new(eo_player::world::layer::WORLD, eo_player::world::layer::VEHICLE, rapier3d::prelude::InteractionTestMode::And));
+    world.physics.insert_collider(wall, None);
+    world.physics.detect_collisions(&(), &());
+    assert!(!world.car_fits(&spec, DVec3::new(11.5, 0.0, 0.0), 0.0), "in a wall is no room");
 }
 
 /// The launch seen on 35th Avenue (26 Dec): a van set down across two cars parked at the kerb,

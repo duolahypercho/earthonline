@@ -808,7 +808,8 @@ mod tests {
     }
 
     /// Every caged body (fleet-v4 and the studio cars), every level of detail: each cooked vertex
-    /// finds its cage vertex, at exactly the cage's rest position; a wheel's vertices are rigid;
+    /// finds its cage vertex, at exactly the cage's rest position (the driver's seat that far drawn
+    /// to the wheel, seat_slide.rs); a wheel's vertices are rigid;
     /// every other vertex's four weights make a full set. And through the library: the studio
     /// compactHatchSport's compacted levels keep each vertex's weights. Skipped (with a line) when
     /// the cages are not fetched.
@@ -855,7 +856,9 @@ mod tests {
                         let rest = rest_vertices(&glb).unwrap();
                         let words = body_words(&cage, &body.prims).unwrap();
                         for (i, (v, &c)) in body.vertices.iter().zip(&map).enumerate() {
-                            assert_eq!(v.pos, rest.positions[c as usize], "{} level {k}: cooked vertex {i} is not cage vertex {c}", l.url);
+                            let at = rest.positions[c as usize];
+                            let slid = Vec3::from(v.pos).distance(Vec3::from(at) + body.seat_slide) < 1e-5;
+                            assert!(v.pos == at || slid, "{} level {k}: cooked vertex {i} at {:?} is not cage vertex {c} at {at:?}", l.url, v.pos);
                             let part = (v.tag >> 16) & 0xff;
                             let sum: u32 = words[i].iter().map(|w| w >> 16).sum();
                             if (1..=8).contains(&part) {
