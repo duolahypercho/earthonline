@@ -748,7 +748,7 @@ pub fn authored_constants_wgsl() -> String {
         let (fb_rows, _, _, _, _, _) = ferry_building_projector_rows();
         proj.extend(fb_rows);
     }
-    s.push_str(&format!("const LM_V3: bool = {v3};\nconst LM_PROJ_COUNT: u32 = {}u;\nconst LM_PROJ: array<vec4<f32>, {}> = array<vec4<f32>, {}>(\n", proj.len(), proj.len().max(1) * 3, proj.len().max(1) * 3));
+    s.push_str(&format!("const LM_V3: bool = {v3};\nconst LM_CUTOFF: bool = {};\nconst LM_PROJ_COUNT: u32 = {}u;\nconst LM_PROJ: array<vec4<f32>, {}> = array<vec4<f32>, {}>(\n", eo_landmarks::night_balance::on(), proj.len(), proj.len().max(1) * 3, proj.len().max(1) * 3));
     let mut body: Vec<String> = Vec::new();
     for r in &proj {
         for k in 0..3 {

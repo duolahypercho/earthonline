@@ -6825,7 +6825,12 @@ fn lm_flood3(s: ptr<function, Surface>, m: Material, world: vec3<f32>) {
         if (beam <= 0.0) {
             continue;
         }
-        let e = a.w * beam / d2;
+        var e = a.w * beam / d2;
+        // (`--night-balance`) a floodlight aimed up from below has a cut-off under its beam: nothing
+        // on the ground or behind its own height, and a dark foot on the wall (3 to 17 degrees up)
+        if (LM_CUTOFF && c.z < 0.5 && b.y > 0.15) {
+            e = e * smoothstep(0.05, 0.3, -l.y);
+        }
         var rgb = LM_TOWER_FLOOD_RGB;
         if (c.w >= 0.5) {
             if (c.w < 1.5) {
