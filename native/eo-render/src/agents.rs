@@ -1342,6 +1342,10 @@ pub fn car_wgsl() -> String {
 /// shader with `--people-contact` (default on; empty with `--no-people-contact`);
 /// with `--people-capsules` the capsules' shader in its place.
 pub fn people_contact_wgsl() -> String {
+    crate::people_surface::contact(people_ground_wgsl(), crate::people_surface::on())
+}
+
+fn people_ground_wgsl() -> String {
     // Evaluate `// sf:INTERIOR_VOLUMES+` against `f.interior_volumes` (matching
     // `agents_city_source()` where city-only `station`/`supermarket`/`interior_pbr`
     // are cleared so `--subway-art --no-interior-volumes` strips `iv_eval` cleanly).

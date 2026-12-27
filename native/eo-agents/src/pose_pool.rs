@@ -580,6 +580,42 @@ pub fn apply_foot_slope_ik(
     }
 }
 
+/// (`--people-alive`) `apply_foot_slope_ik`, then what a person does on a hill:
+/// the soles lie along the paving (the two-bone solve alone turns them with the
+/// shin, so a shoe stood on its heel or toe), and the trunk leans into a climb,
+/// a little back going down, with the head kept level.
+pub fn walk_on_slope(
+    pose: &mut BipPose,
+    bind: &[[f32; 3]],
+    world_pos: Vec3,
+    world_rot: Quat,
+    scale: f32,
+    ground_fn: impl Fn(f64, f64) -> f64,
+) {
+    let ahead = (world_rot * Vec3::Z * Vec3::new(1.0, 0.0, 1.0)).normalize_or(Vec3::Z);
+    let grade = |at: Vec3, half: f32| {
+        let (a, b) = (at + ahead * half, at - ahead * half);
+        (((ground_fn(a.x.into(), a.z.into()) - ground_fn(b.x.into(), b.z.into())) as f32) / (2.0 * half)).clamp(-0.45, 0.45)
+    };
+    let soles = [J_L_FOOT, J_R_FOOT].map(|foot| {
+        let lift = (pose.pos[foot].y - bind[foot][1]).max(0.0);
+        (foot, 1.0 - smoothstep(0.025, 0.095, lift), pose.dq[foot])
+    });
+    apply_foot_slope_ik(pose, bind, world_pos, world_rot, scale, &ground_fn);
+    for (foot, planted, before) in soles {
+        let at = world_pos + world_rot * (pose.pos[foot] * scale.max(0.5));
+        let pitch = grade(at, 0.12).atan() * planted;
+        // Turning +x tips the toes down: a climb turns them up.
+        let want = Quat::from_rotation_x(-pitch) * before;
+        let turn = want * pose.dq[foot].inverse();
+        pose.rotate_subtree(foot, turn.normalize());
+    }
+    let climb = grade(world_pos, 0.55).atan();
+    let lean = if climb > 0.0 { 0.55 * climb } else { 0.25 * climb };
+    pose.rotate_subtree(J_SPINE, Quat::from_rotation_x(lean));
+    pose.rotate_subtree(J_NECK, Quat::from_rotation_x(-0.7 * lean));
+}
+
 /// Compute orthonormal `(fingers_dir, thumb_side_lat, palm_normal)` basis for left or right hand.
 fn hand_local_basis(pose: &BipPose, right: bool) -> (Vec3, Vec3, Vec3) {
     let (hand, f1, f2, f4, sign) = if right {
@@ -1380,7 +1416,11 @@ impl LivePosePool {
                     // When `--npc-live-motion` is enabled, `npc_live_motion::step_npc_pose` owns world-space foot-locking.
                     let flat_interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
                     if rest.is_none() && !flat_interior && !live_motion_on {
-                        apply_foot_slope_ik(&mut base, bind, world_pos, world_rot, scale, &ground_fn);
+                        if crate::alive::on() {
+                            walk_on_slope(&mut base, bind, world_pos, world_rot, scale, &ground_fn);
+                        } else {
+                            apply_foot_slope_ik(&mut base, bind, world_pos, world_rot, scale, &ground_fn);
+                        }
                     }
                 }
                 base
@@ -2234,6 +2274,11 @@ mod tests {
         let l2_0 = (pose.pos[J_L_FOOT] - pose.pos[J_L_CALF]).length();
         // Steep 25% SF hill rising along +X (left foot uphill by +0.06 m, right foot downhill by -0.06 m).
         apply_foot_slope_ik(&mut pose, &bind, Vec3::ZERO, Quat::IDENTITY, 1.0, |x, _z| x * 0.6);
+        // (`--people-alive`) climbing toward +z: trunk forward, toes up
+        let mut walking = BipPose::bind(&bind);
+        walk_on_slope(&mut walking, &bind, Vec3::ZERO, Quat::IDENTITY, 1.0, |_x, z| z * 0.2);
+        assert!((walking.dq[J_SPINE] * Vec3::Y).z > 0.08, "leans into the climb");
+        assert!((walking.dq[J_L_FOOT] * Vec3::Z).y > 0.15, "sole along the paving");
         let l1_1 = (pose.pos[J_L_CALF] - pose.pos[J_L_THIGH]).length();
         let l2_1 = (pose.pos[J_L_FOOT] - pose.pos[J_L_CALF]).length();
         assert!((l1_1 - l1_0).abs() < 1e-3 && (l2_1 - l2_0).abs() < 1e-3, "leg bone lengths preserved");
