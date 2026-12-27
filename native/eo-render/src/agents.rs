@@ -5239,6 +5239,7 @@ impl AgentsGpu {
             // y: (`--car-materials`) the cars' materials' level (agents_draw.wgsl `ag_car_on`; 0 as before).
             // z: bit 0 `--car-lamps`, bit 1 `--car-wet`, bit 2 `--car-finish`, bit 3 `--car-signals`, bit 4 `injury_fx` (`!no_injury_fx`), bit 5 `--stable-car-shadows`.
             // z continued: bit 6 hero, bits 7/8 rail lighting/finish, bit 9 coupe reflections, bit 10 coupe metallic paint, bit 11 lamp covers, bit 12 world shadows, bit 13 wheel finish.
+            // bit 16 the first cascade's casters at the camera's own level (`--near-shadows`, `--car-cabin-shadows`).
             // w: bit 0 corridor boxes, bits 1..15 player row, bits 16..31 player model + 1 (zero disables).
             misc: [
                 ((look.encoded_shadow_mask() & 0b111) << 1) | if self.camera_late.load(Ordering::Relaxed) { 0 } else { 1 },
@@ -5258,6 +5259,7 @@ impl AgentsGpu {
                     | (look.options.wheel_finish as u32) << 13
                     | (look.options.rotor_pbr as u32) << 14
                     | (look.options.caliper_pbr as u32) << 15
+                    | (eo_look::shadow::near_casters() as u32) << 16
                     | self.dents.as_ref().map_or(0, |g| crate::agents_dents::MISC_DENTS_LIVE * g.live() as u32), // bit 24 (`--car-damage`): a drawn car is dented
                 1 | self.player_caster(),
             ],
@@ -5888,6 +5890,28 @@ mod tests {
         assert!(src.contains(&format!("const AG_SIGN_ROUTE_N: u32 = {}u;", super::BUS_SIGN_ROUTE_N)));
         assert!(src.contains(&format!("const AG_SIGN_LINE_N: u32 = {}u;", super::BUS_SIGN_LINE_N)));
         assert!(src.contains(&format!("g >= {n}u")), "the glyph bound is the table's");
+    }
+
+    /// A body casts from a coarser level than it is drawn at, but round the player in the fine first
+    /// cascade, where the coarse one's flat faces shaded a sleeve and hands in blocks.
+    #[test]
+    fn near_the_player_a_body_casts_from_the_level_it_is_drawn_at() {
+        use crate::wgsl_cpu::{Shader, V};
+        let cull = crate::look::sf_select(crate::wgsl!("agents_cull.wgsl"));
+        let src = format!("{}\n{cull}\nfn ag_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", crate::wgsl!("agents_types.wgsl"));
+        let floors = |z: u32| {
+            let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src))));
+            let V::L(mut ag) = s.zeros("AgParams") else { unreachable!() };
+            ag[s.member("AgParams", "misc")] = V::L([0, 0, z, 1].map(V::U).to_vec());
+            s.store(&s.global("ag"), V::L(ag));
+            let of = |class: u32, c: u32, mine: bool| s.call("ag_caster_floor", vec![V::U(class), V::U(c), V::B(mine), V::B(false)]).unwrap().u();
+            let (person, car) = (eo_agents::CLASS_PERSON, eo_agents::CLASS_VEHICLE);
+            [person, car].map(|class| [false, true].map(|mine| [0, 1, 2].map(|c| of(class, c, mine))))
+        };
+        assert_eq!(floors(0), [[[2, 3, 3], [2, 3, 3]], [[1, 2, 3], [1, 2, 3]]], "as before");
+        assert_eq!(floors(1 << 16), [[[0, 3, 3], [0, 3, 3]], [[1, 2, 3], [0, 2, 3]]], "people near, and one's own car");
+        assert_eq!(floors(1 << 6), [[[2, 3, 3], [2, 3, 3]], [[1, 2, 3], [0, 2, 3]]], "a hero in the picture");
+        assert!(src.contains(&format!("const AG_NEAR_CASTERS: u32 = {}u;", 1 << 16)));
     }
 
     /// agents_draw.wgsl's bore constants are eo-agents' (`AGENT_IN_BORE`, the depth's shift and steps).

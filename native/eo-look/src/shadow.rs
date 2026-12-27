@@ -94,6 +94,12 @@ fn splits() -> Option<[f64; 2]> {
     }
 }
 
+/// Whether the first cascade is drawn round the player or their cabin alone this frame: who stands
+/// in it then casts from the body the camera draws (agents_cull.wgsl `ag_caster_floor`).
+pub fn near_casters() -> bool {
+    splits().is_some()
+}
+
 static SEAT_METER: AtomicBool = AtomicBool::new(false);
 
 /// Whether the camera's meter reads through the glass from a car's seat this frame (the app says so).
