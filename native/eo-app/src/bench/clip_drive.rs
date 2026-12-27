@@ -67,6 +67,8 @@ struct Parked {
     at: [f64; 2],
     heading: f64,
     model: Option<String>,
+    /// Its paint as `#rrggbb` (sRGB, the game's own car paint); absent, the model's factory colour.
+    paint: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -127,6 +129,10 @@ pub(super) fn parse(c: &Value) -> Result<Option<Spec>> {
     model(car.model.as_deref())?;
     for p in &car.obstacles {
         model(p.model.as_deref())?;
+        ensure!(
+            p.paint.as_deref().is_none_or(|h| h.len() == 7 && h.starts_with('#') && u32::from_str_radix(&h[1..], 16).is_ok()),
+            "player_car obstacle paint is \"#rrggbb\""
+        );
     }
     Ok(Some(Spec { car, mount, track }))
 }
@@ -210,11 +216,13 @@ impl Drive {
         let mut player = Player::new(start, yaw);
         player.spawn_config = VehicleConfig { model: model(c.model.as_deref())?, ..Default::default() };
         let car = player.spawn_vehicle(&mut cw, start.x, start.z, yaw);
+        let mut paints = vec![];
         for p in &c.obstacles {
             let y = cw.surface_beside(start, p.at[0], p.at[1]);
             let config = VehicleConfig { model: model(p.model.as_deref())?, ..Default::default() };
             cw.load_blocking(DVec3::new(p.at[0], y, p.at[1]), 96.0);
-            player.spawn_vehicle_with_config(&mut cw, config, DVec3::new(p.at[0], y, p.at[1]), yaw_of(p.heading));
+            let k = player.spawn_vehicle_with_config(&mut cw, config, DVec3::new(p.at[0], y, p.at[1]), yaw_of(p.heading));
+            paints.extend(p.paint.clone().map(|paint| (k, config.model, paint)));
         }
         // in the driver's seat, a second on the handbrake to settle
         player.enter_vehicle(car);
@@ -247,7 +255,10 @@ impl Drive {
         } else {
             vec![]
         };
-        let visual = crate::agents::PlayerVisual::with_paint(&args.game);
+        let mut visual = crate::agents::PlayerVisual::with_paint(&args.game);
+        for (k, model, paint) in paints {
+            visual.set_vehicle_override(k, model.body().into(), paint);
+        }
         let at = player.drawn_vehicle_datum(car, &cw);
         let street = world.street.as_ref().map(|s| s.world.clone());
         let mut drive = Self { spec, cw, player, visual, pilot, car, yaw, aim: at, clear, impacts: Default::default(), fx: Default::default(), street, way };
