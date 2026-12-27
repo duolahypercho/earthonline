@@ -2,45 +2,56 @@
  "note": "Outside-lit buildings and marks for --city-lights (tools/night_lights.py writes them into eo-render rooms.wgsl). basis: photo = seen in the Twin Peaks night photograph (Flickr, kept out of the tree); inferred = a plain floodlight or LED dressing with no source read. y0_m, y1_m: metres above the ground at (x, z), ground from sf-elevation. Colours turn with the date through the row's list. Kinds: crown (whole band), flood (facade from below), strip (vertical lines), beacon (red aviation).",
  "rows": [
   {
-   "name": "Coit Tower",
-   "x": 1193,
-   "z": -2698,
-   "radius_m": 35,
-   "ground_m": 89.9,
+   "name": "City Hall fronts, plain evening",
+   "x": 4,
+   "z": -140,
+   "radius_m": 140,
+   "ground_m": 16.8,
    "y0_m": 0,
-   "y1_m": 66,
+   "y1_m": 28,
    "kind": "flood",
-   "cd": 10,
+   "cd": 8,
    "colours": [
-    "warm",
-    "green",
-    "red",
-    "blue",
-    "orange",
-    "white"
+    "warm"
    ],
-   "basis": "published event colours; white default inferred",
-   "source": "https://en.wikipedia.org/wiki/Coit_Tower",
+   "basis": "published: soft white",
+   "source": "https://www.sf.gov/information--about-city-halls-exterior-lighting",
+   "when": "plain",
    "model": true
   },
   {
-   "name": "Ferry Building clock tower",
-   "x": 2268,
-   "z": -1929,
-   "radius_m": 10,
-   "ground_m": 1.5,
-   "y0_m": 14,
-   "y1_m": 75,
+   "name": "City Hall fronts, holidays",
+   "x": 4,
+   "z": -140,
+   "radius_m": 140,
+   "ground_m": 16.8,
+   "y0_m": 0,
+   "y1_m": 28,
    "kind": "flood",
-   "cd": 12,
+   "cd": 9,
    "colours": [
-    "warm",
-    "warm",
-    "amber"
+    "green"
    ],
-   "basis": "photo",
-   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
+   "basis": "INFERRED for 2026: as the dome, 2019 schedule",
+   "source": "https://www.sf.gov/information--2019-lighting-schedule",
+   "when": "holiday",
    "model": true
+  },
+  {
+   "name": "Ghirardelli Square outlines",
+   "x": -326,
+   "z": -3088,
+   "radius_m": 45,
+   "ground_m": 3.0,
+   "y0_m": 14,
+   "y1_m": 14.1,
+   "kind": "crown",
+   "cd": 250,
+   "colours": [
+    "warm"
+   ],
+   "basis": "published; colour inferred",
+   "source": "https://www.sfchronicle.com/entertainment/article/bay-area-holiday-lights-2025-21127082.php"
   },
   {
    "name": "One Rincon Hill South Tower crown",
@@ -63,238 +74,25 @@
    "source": "https://en.wikipedia.org/wiki/One_Rincon_Hill"
   },
   {
-   "name": "399 Fremont roof loop",
-   "x": 2402,
-   "z": -1010,
-   "radius_m": 28,
-   "ground_m": 3.0,
-   "y0_m": 130,
-   "y1_m": 130.1,
-   "kind": "crown",
-   "cd": 300,
+   "name": "Coit Tower",
+   "x": 1193,
+   "z": -2698,
+   "radius_m": 35,
+   "ground_m": 89.9,
+   "y0_m": 0,
+   "y1_m": 66,
+   "kind": "flood",
+   "cd": 10,
    "colours": [
+    "warm",
     "green",
     "red",
     "blue",
-    "white",
-    "purple"
-   ],
-   "basis": "published",
-   "source": "https://www.sfchronicle.com/bayarea/article/San-Francisco-s-skyline-has-a-holiday-glow-14933293.php"
-  },
-  {
-   "name": "140 New Montgomery floodlit top",
-   "x": 1706,
-   "z": -966,
-   "radius_m": 24,
-   "ground_m": 4.0,
-   "y0_m": 95,
-   "y1_m": 133,
-   "kind": "flood",
-   "cd": 8,
-   "colours": [
+    "orange",
     "white"
    ],
-   "basis": "published; colour inferred",
-   "source": "https://en.wikipedia.org/wiki/140_New_Montgomery"
-  },
-  {
-   "name": "Ghirardelli Square outlines",
-   "x": -326,
-   "z": -3088,
-   "radius_m": 45,
-   "ground_m": 3.0,
-   "y0_m": 14,
-   "y1_m": 14.1,
-   "kind": "crown",
-   "cd": 250,
-   "colours": [
-    "warm"
-   ],
-   "basis": "published; colour inferred",
-   "source": "https://www.sfchronicle.com/entertainment/article/bay-area-holiday-lights-2025-21127082.php"
-  },
-  {
-   "name": "Salesforce crown, any evening",
-   "x": 1980,
-   "z": -1302,
-   "radius_m": 34,
-   "ground_m": 3.7,
-   "y0_m": 281,
-   "y1_m": 326,
-   "kind": "crown",
-   "cd": 80,
-   "colours": [
-    "purple",
-    "blue",
-    "teal",
-    "pink",
-    "white"
-   ],
-   "basis": "published: full colour, changing nightly",
-   "source": "https://en.wikipedia.org/wiki/Salesforce_Tower",
-   "when": "plain",
-   "model": true
-  },
-  {
-   "name": "Salesforce violet top, holidays",
-   "x": 1980,
-   "z": -1302,
-   "radius_m": 34,
-   "ground_m": 3.7,
-   "y0_m": 303,
-   "y1_m": 326,
-   "kind": "crown",
-   "cd": 90,
-   "colours": [
-    "purple"
-   ],
-   "basis": "photo (2023-12-02)",
-   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
-   "when": "holiday",
-   "model": true
-  },
-  {
-   "name": "Salesforce blue band, holidays",
-   "x": 1980,
-   "z": -1302,
-   "radius_m": 34,
-   "ground_m": 3.7,
-   "y0_m": 281,
-   "y1_m": 303,
-   "kind": "crown",
-   "cd": 60,
-   "colours": [
-    "blue"
-   ],
-   "basis": "photo (2023-12-02)",
-   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
-   "when": "holiday",
-   "model": true
-  },
-  {
-   "name": "Transamerica spire, any evening",
-   "x": 1462,
-   "z": -1898,
-   "radius_m": 22,
-   "ground_m": 4.0,
-   "y0_m": 195,
-   "y1_m": 260,
-   "kind": "strip",
-   "cd": 80,
-   "colours": [
-    "white"
-   ],
-   "basis": "published: lit, colour by event; white inferred",
-   "source": "https://lobsintl.com/project/transamerica-pyramid-center/",
-   "when": "plain"
-  },
-  {
-   "name": "Transamerica blue wing, holidays",
-   "x": 1462,
-   "z": -1898,
-   "radius_m": 22,
-   "ground_m": 4.0,
-   "y0_m": 195,
-   "y1_m": 250,
-   "kind": "strip",
-   "cd": 100,
-   "colours": [
-    "blue"
-   ],
-   "basis": "photo (2023-12-02)",
-   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
-   "when": "holiday"
-  },
-  {
-   "name": "Transamerica violet beacon, holidays",
-   "x": 1462,
-   "z": -1898,
-   "radius_m": 12,
-   "ground_m": 4.0,
-   "y0_m": 250,
-   "y1_m": 262,
-   "kind": "crown",
-   "cd": 150,
-   "colours": [
-    "purple"
-   ],
-   "basis": "photo (2023-12-02)",
-   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
-   "when": "holiday"
-  },
-  {
-   "name": "City Hall dome, plain evening",
-   "x": 4,
-   "z": -140,
-   "radius_m": 24,
-   "ground_m": 16.8,
-   "y0_m": 56,
-   "y1_m": 94,
-   "kind": "flood",
-   "cd": 12,
-   "colours": [
-    "warm"
-   ],
-   "basis": "published: soft white",
-   "source": "https://www.sf.gov/information--about-city-halls-exterior-lighting",
-   "when": "plain",
-   "model": true,
-   "ribs": 16
-  },
-  {
-   "name": "City Hall fronts, plain evening",
-   "x": 4,
-   "z": -140,
-   "radius_m": 140,
-   "ground_m": 16.8,
-   "y0_m": 0,
-   "y1_m": 32,
-   "kind": "flood",
-   "cd": 8,
-   "colours": [
-    "warm"
-   ],
-   "basis": "published: soft white",
-   "source": "https://www.sf.gov/information--about-city-halls-exterior-lighting",
-   "when": "plain",
-   "model": true
-  },
-  {
-   "name": "City Hall dome, holidays",
-   "x": 4,
-   "z": -140,
-   "radius_m": 24,
-   "ground_m": 16.8,
-   "y0_m": 56,
-   "y1_m": 94,
-   "kind": "flood",
-   "cd": 12,
-   "colours": [
-    "red"
-   ],
-   "basis": "INFERRED for 2026: the city's 2019 schedule lights 4-25 December red and green; no 2026 page read for 21 December",
-   "source": "https://www.sf.gov/information--2019-lighting-schedule",
-   "when": "holiday",
-   "model": true,
-   "ribs": 16
-  },
-  {
-   "name": "City Hall fronts, holidays",
-   "x": 4,
-   "z": -140,
-   "radius_m": 140,
-   "ground_m": 16.8,
-   "y0_m": 0,
-   "y1_m": 32,
-   "kind": "flood",
-   "cd": 9,
-   "colours": [
-    "green"
-   ],
-   "basis": "INFERRED for 2026: as the dome, 2019 schedule",
-   "source": "https://www.sf.gov/information--2019-lighting-schedule",
-   "when": "holiday",
+   "basis": "published event colours; white default inferred",
+   "source": "https://en.wikipedia.org/wiki/Coit_Tower",
    "model": true
   },
   {
@@ -519,13 +317,141 @@
    "when": "both"
   },
   {
-   "name": "City Hall drum and colonnade",
-   "x": 4,
-   "z": -140,
+   "name": "Salesforce crown, any evening",
+   "x": 1980,
+   "z": -1302,
+   "radius_m": 34,
+   "ground_m": 3.7,
+   "y0_m": 281,
+   "y1_m": 326,
+   "kind": "crown",
+   "cd": 80,
+   "colours": [
+    "purple",
+    "blue",
+    "teal",
+    "pink",
+    "white"
+   ],
+   "basis": "published: full colour, changing nightly",
+   "source": "https://en.wikipedia.org/wiki/Salesforce_Tower",
+   "when": "plain",
+   "model": true
+  },
+  {
+   "name": "Salesforce violet top, holidays",
+   "x": 1980,
+   "z": -1302,
+   "radius_m": 34,
+   "ground_m": 3.7,
+   "y0_m": 303,
+   "y1_m": 326,
+   "kind": "crown",
+   "cd": 90,
+   "colours": [
+    "purple"
+   ],
+   "basis": "photo (2023-12-02)",
+   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
+   "when": "holiday",
+   "model": true
+  },
+  {
+   "name": "Salesforce blue band, holidays",
+   "x": 1980,
+   "z": -1302,
+   "radius_m": 34,
+   "ground_m": 3.7,
+   "y0_m": 281,
+   "y1_m": 303,
+   "kind": "crown",
+   "cd": 60,
+   "colours": [
+    "blue"
+   ],
+   "basis": "photo (2023-12-02)",
+   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
+   "when": "holiday",
+   "model": true
+  },
+  {
+   "name": "399 Fremont roof loop",
+   "x": 2402,
+   "z": -1010,
    "radius_m": 28,
+   "ground_m": 3.0,
+   "y0_m": 130,
+   "y1_m": 130.1,
+   "kind": "crown",
+   "cd": 300,
+   "colours": [
+    "green",
+    "red",
+    "blue",
+    "white",
+    "purple"
+   ],
+   "basis": "published",
+   "source": "https://www.sfchronicle.com/bayarea/article/San-Francisco-s-skyline-has-a-holiday-glow-14933293.php"
+  },
+  {
+   "name": "140 New Montgomery floodlit top",
+   "x": 1706,
+   "z": -966,
+   "radius_m": 24,
+   "ground_m": 4.0,
+   "y0_m": 95,
+   "y1_m": 133,
+   "kind": "flood",
+   "cd": 8,
+   "colours": [
+    "white"
+   ],
+   "basis": "published; colour inferred",
+   "source": "https://en.wikipedia.org/wiki/140_New_Montgomery"
+  },
+  {
+   "name": "Transamerica spire, any evening",
+   "x": 1462,
+   "z": -1898,
+   "radius_m": 22,
+   "ground_m": 4.0,
+   "y0_m": 195,
+   "y1_m": 260,
+   "kind": "strip",
+   "cd": 80,
+   "colours": [
+    "white"
+   ],
+   "basis": "published: lit, colour by event; white inferred",
+   "source": "https://lobsintl.com/project/transamerica-pyramid-center/",
+   "when": "plain"
+  },
+  {
+   "name": "Transamerica blue wing, holidays",
+   "x": 1462,
+   "z": -1898,
+   "radius_m": 22,
+   "ground_m": 4.0,
+   "y0_m": 195,
+   "y1_m": 250,
+   "kind": "strip",
+   "cd": 100,
+   "colours": [
+    "blue"
+   ],
+   "basis": "photo (2023-12-02)",
+   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
+   "when": "holiday"
+  },
+  {
+   "name": "City Hall drum and colonnade",
+   "x": 14,
+   "z": -141,
+   "radius_m": 22,
    "ground_m": 16.8,
    "y0_m": 32,
-   "y1_m": 56,
+   "y1_m": 52,
    "kind": "flood",
    "cd": 14,
    "colours": [
@@ -536,6 +462,80 @@
    "when": "both",
    "model": true,
    "ribs": 32
+  },
+  {
+   "name": "City Hall dome, plain evening",
+   "x": 14,
+   "z": -141,
+   "radius_m": 20,
+   "ground_m": 16.8,
+   "y0_m": 52,
+   "y1_m": 86,
+   "kind": "flood",
+   "cd": 12,
+   "colours": [
+    "warm"
+   ],
+   "basis": "published: soft white",
+   "source": "https://www.sf.gov/information--about-city-halls-exterior-lighting",
+   "when": "plain",
+   "model": true,
+   "ribs": 16
+  },
+  {
+   "name": "City Hall dome, holidays",
+   "x": 14,
+   "z": -141,
+   "radius_m": 20,
+   "ground_m": 16.8,
+   "y0_m": 52,
+   "y1_m": 86,
+   "kind": "flood",
+   "cd": 12,
+   "colours": [
+    "red"
+   ],
+   "basis": "INFERRED for 2026: the city's 2019 schedule lights 4-25 December red and green; no 2026 page read for 21 December",
+   "source": "https://www.sf.gov/information--2019-lighting-schedule",
+   "when": "holiday",
+   "model": true,
+   "ribs": 16
+  },
+  {
+   "name": "Transamerica violet beacon, holidays",
+   "x": 1462,
+   "z": -1898,
+   "radius_m": 12,
+   "ground_m": 4.0,
+   "y0_m": 250,
+   "y1_m": 262,
+   "kind": "crown",
+   "cd": 150,
+   "colours": [
+    "purple"
+   ],
+   "basis": "photo (2023-12-02)",
+   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
+   "when": "holiday"
+  },
+  {
+   "name": "Ferry Building clock tower",
+   "x": 2268,
+   "z": -1929,
+   "radius_m": 10,
+   "ground_m": 1.5,
+   "y0_m": 14,
+   "y1_m": 75,
+   "kind": "flood",
+   "cd": 12,
+   "colours": [
+    "warm",
+    "warm",
+    "amber"
+   ],
+   "basis": "photo",
+   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
+   "model": true
   }
  ],
  "streets": [
