@@ -174,12 +174,16 @@ pub(super) fn dial(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: 
         _ => None,
     };
     if let Some((col, slant)) = beam {
-        beam_sign(p, cx - r * 0.64, gy - r * 0.03, r * 0.085, slant, col);
+        beam_sign(p, cx - r * 0.60, cy + r * SIGN_Y, r * 0.075, slant, col);
     }
     if engine {
-        engine_icon(p, cx + r * 0.64 - r * 0.12, gy - r * 0.115, r * 0.155, AMBER);
+        engine_icon(p, cx + r * 0.60 - r * 0.10, cy + r * (SIGN_Y - 0.055), r * 0.130, AMBER);
     }
 }
+
+/// Where the head lamps' and the engine's signs stand: on the glass, over the indicators and
+/// under the ring's ends.
+const SIGN_Y: f32 = 0.505;
 
 /// How long the gear's box glows after a change, s.
 pub(super) const GEAR_S: f64 = 0.35;
