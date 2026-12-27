@@ -107,6 +107,12 @@ const CAM_DOOR_RATE: f32 = 1.4;
 // (a doorway, or a jump of over `CAM_JUMP_EV`: the meter runs in stops a second, opening and
 // closing, for `CAM_CROSSING_S` after)
 const CAM_JUMP_EV: f32 = 1.5;
+// (deep shade by day: a frame with no sunlit part, its 90th percentile under `.x` (log2 of the
+// hour-exposed light; fading out to `.y`), is let up to `CAM_SHADE_MOST_EV` stops toward
+// `CAM_SHADE_KEY.x + CAM_SHADE_KEY.y * mean`, so a porch or a shaded front reads and stays shade)
+const CAM_SHADE_P90: vec2<f32> = vec2<f32>(-4.5, -3.5);
+const CAM_SHADE_KEY: vec2<f32> = vec2<f32>(-1.5, -0.75);
+const CAM_SHADE_MOST_EV: f32 = 5.0;
 const CAM_CROSSING_S: f32 = 1.6;
 const CAM_OPEN_EV_S: f32 = 4.0;
 const CAM_CLOSE_EV_S: f32 = 7.0;
@@ -814,6 +820,22 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
             let back = min(clamp((4.0 - sun_deg) * 0.85, 0.0, 5.5) / 3.0, cine.cam10.z);
             corr = corr - skyu.more2.w * back * (1.0 - clamp(skyu.fog2.w, 0.0, 1.0)) * smoothstep(-6.0, -4.0, sun_deg)
                 * (1.0 - clamp(cine.cam10.x, 0.0, 1.0));
+            // (`--room-exposure`, `cam11.x`) out of doors by day in deep shade the hour's sunlit
+            // exposure held the meter's lift to 2.5 to 3 stops and a porch stood black
+            if (cine.cam11.x > 0.0 && total > 0.5) {
+                var p90 = CAM_HIST_HI;
+                for (var b = 0u; b < CAM_HIST_BINS; b = b + 1u) {
+                    if (wa_cum[b] >= 0.9 * total) {
+                        p90 = CAM_HIST_LO + (f32(b) + 0.5) / f32(CAM_HIST_BINS) * (CAM_HIST_HI - CAM_HIST_LO);
+                        break;
+                    }
+                }
+                let shade = (1.0 - smoothstep(CAM_SHADE_P90.x, CAM_SHADE_P90.y, p90))
+                    * smoothstep(0.03, 0.10, skyu.atmo.y) * (1.0 - clamp(cine.cam10.x, 0.0, 1.0));
+                let lifted = clamp(CAM_SHADE_KEY.x + CAM_SHADE_KEY.y * mean, 0.0, CAM_SHADE_MOST_EV);
+                corr = mix(corr, max(corr, lifted), shade);
+                lift_limit = mix(lift_limit, max(lift_limit, lifted), shade);
+            }
             if (night_w > 0.0 && !SF_ONE_CAMERA && total > 0.5) {
                 // (`--night-exposure`) as a night cinematographer exposes, for the lamplit street: the
                 // mean of the metered weight's 20th to 80th percentile (lit windows, lamps and signs lie

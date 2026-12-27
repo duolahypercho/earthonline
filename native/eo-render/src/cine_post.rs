@@ -5397,4 +5397,30 @@ mod clip_lens_tests {
             assert!(w.contains(part), "{part}");
         }
     }
+
+    /// (`--room-exposure`) deep shade by day reads (cine_camera.wgsl), from the c0 frames: the
+    /// metered mean, the 90th percentile (both log2 of the hour-exposed light) and the hour's
+    /// EV100 14.48. A porch at 39 cd/m2 wants EV 8.5 to 9.5, a shaded front at 270 EV 10.8 to 11.3;
+    /// a view with sunlit parts is left as it is.
+    #[test]
+    fn deep_shade_by_day_is_opened() {
+        let smooth = eo_look::math::smoothstep;
+        let shade = |p90: f64| 1.0 - smooth(-4.5, -3.5, p90);
+        for (name, mean, p90, gain_ev, low, high) in [
+            ("05_front_door_from_the_last_steps", -8.95, -7.36, 3.32, 8.5, 9.5),
+            ("02_passing_the_garage_door", -6.33, -5.41, 2.50, 10.8, 11.3),
+        ] {
+            let lifted: f64 = (-1.5 - 0.75 * mean as f64).clamp(0.0, 5.0);
+            let got = gain_ev + (lifted.max(gain_ev) - gain_ev) * shade(p90);
+            let ev = 14.48 - got;
+            assert!((low..=high).contains(&ev), "{name}: EV {ev:.2}");
+        }
+        // sunlit streets (mission-day, castro-day: p90 about -2.2 and -2.5): nothing
+        assert!(shade(-2.2) == 0.0 && shade(-2.5) == 0.0);
+        let w = crate::wgsl!("cine_camera.wgsl");
+        for part in ["const CAM_SHADE_P90: vec2<f32> = vec2<f32>(-4.5, -3.5);", "const CAM_SHADE_KEY: vec2<f32> = vec2<f32>(-1.5, -0.75);",
+            "const CAM_SHADE_MOST_EV: f32 = 5.0;"] {
+            assert!(w.contains(part), "{part}");
+        }
+    }
 }
