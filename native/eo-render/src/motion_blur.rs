@@ -19,16 +19,16 @@ use std::sync::Mutex;
 
 /// Default 180-degree shutter scale (`0.5` of frame interval).
 pub const DEFAULT_SHUTTER_SCALE: f32 = 0.5;
-/// `--film-shutter` (off): a clip that keeps only every nth drawn frame opens its shutter for
+/// `--film-shutter` (on; `--no-film-shutter`): a clip that keeps only every nth drawn frame opens its shutter for
 /// half of a *kept* frame (180 degrees at the written rate), not half of a drawn one (at 60 Hz
 /// written at 30 that is 1/60 s in place of 1/120 s). Play keeps every frame, so nothing moves.
 ///
-/// `--true-shutter` (off): the gather (motion_blur.wgsl) samples from -v to +v, and v is already
+/// `--true-shutter` (on; `--no-true-shutter`; lab toggle `true_shutter`): the gather (motion_blur.wgsl) samples from -v to +v, and v is already
 /// the frame's motion times the shutter, so the drawn blur spans twice the stated shutter: the
 /// paving under a moving camera smears into one stretched grain. With it, v is halved and the
-/// span is the shutter's own.
+/// span is the shutter's own: in play at 60 frames a second a streak half as long as before.
 ///
-/// `--blur-even` (off): the gather takes about one sample a pixel of blur (at most
+/// `--blur-even` (on; `--no-blur-even`; lab toggle `blur_even`): the gather takes about one sample a pixel of blur (at most
 /// `MB_EVEN_SIDE` a side), stratified, in place of 9 or 13 in all. With so few, a long blur is
 /// a stipple, a thin bright thing a column of dots and a lamp post two lamp posts, and nothing
 /// after the pass averages the noise (it runs after the temporal resolve).
@@ -46,9 +46,14 @@ pub fn set_drawn_per_written(frames: u32) {
     DRAWN_PER_WRITTEN.store(frames.max(1), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The switch `SWITCHES[i]` / `[i + 1]` as launched: on unless its `--no-` form came last.
+fn launched(i: usize) -> bool {
+    crate::facade::last_switch_default(crate::rt_gi::process_args(), SWITCHES[i], SWITCHES[i + 1], true)
+}
+
 fn blur_even() -> bool {
-    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::facade::last_switch(crate::rt_gi::process_args(), SWITCHES[4], SWITCHES[5]));
-    *ON
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| launched(4));
+    crate::lab::toggle_u32("blur_even", u32::from(*ON)) != 0
 }
 
 /// (`--blur-even`) The longest half-streak, px at 1080 lines: a 180 degree shutter's own on a fast
@@ -63,9 +68,10 @@ pub(crate) fn max_blur(asked: f32, scale_y: f32, even: bool) -> f32 {
 
 /// The shutter as a share of the drawn frame's interval.
 pub fn shutter_scale() -> f32 {
-    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::facade::last_switch(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1]));
-    static TRUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::facade::last_switch(crate::rt_gi::process_args(), SWITCHES[2], SWITCHES[3]));
-    scale_for(*ON, DRAWN_PER_WRITTEN.load(std::sync::atomic::Ordering::Relaxed)) * gather_share(*TRUE)
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| launched(0));
+    static TRUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| launched(2));
+    let half = crate::lab::toggle_u32("true_shutter", u32::from(*TRUE)) != 0;
+    scale_for(*ON, DRAWN_PER_WRITTEN.load(std::sync::atomic::Ordering::Relaxed)) * gather_share(half)
 }
 
 /// What the shutter scale is times for the gather's half-spread: a half under `--true-shutter`.

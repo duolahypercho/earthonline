@@ -388,6 +388,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--ground-banks".into(), "--no-ground-banks".into()));
     registered.insert(("--film-shutter".into(), "--no-film-shutter".into()));
     registered.insert(("--true-shutter".into(), "--no-true-shutter".into()));
+    registered.insert(("--blur-even".into(), "--no-blur-even".into()));
     registered.insert(("--far-roofs".into(), "--no-far-roofs".into()));
     registered.insert(("--far-walls".into(), "--no-far-walls".into()));
     registered.insert(("--window-rule".into(), "--no-window-rule".into()));
