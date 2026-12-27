@@ -533,6 +533,10 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32, u32, u32, u32) 
         rows.push(make_proj(src, tgt, wn, 2_600.0, 52.0, 72.0, 0.05, 1.0, CCT_5200K_WHITE));
     }
     let belfry_count = rows.len() as u32 - body_count - dial_count;
+    // (`--night-balance`) the front's floodlights, together; the tower, dials and signs keep theirs
+    for row in rows.iter_mut().take(body_count as usize) {
+        row[3] *= eo_landmarks::night_balance::facade_flood_scale() as f32;
+    }
 
     // 9. Five continuous 5200K pavilion cornice horizontal LED cove linear projectors
     //    (`cct = 3.0`, `two_sided = 1.0`, `lux = 1350.0`, `inner = 48 deg, outer = 74 deg`),
@@ -3614,5 +3618,38 @@ mod bridge_pavement_tests {
             }
             crate::cache_visibility_test::validate(&src);
         });
+    }
+}
+
+#[cfg(test)]
+mod night_balance_front {
+    /// (`--night-balance`) The body projectors together give the front some ten times the drawn road.
+    #[test]
+    fn the_ferry_fronts_floodlights_hold_stone_to_the_road() {
+        eo_landmarks::features::set_ferry_building(true);
+        eo_landmarks::features::set_ferry_architecture(true);
+        eo_landmarks::night_balance::set(true);
+        let (rows, body, ..) = super::ferry_building_projector_rows();
+        eo_landmarks::night_balance::set(false);
+        let sp = eo_landmarks::ferry_building::spec();
+        let s = eo_data::groundscale::scale();
+        let (nw, sw) = (sp.record.north_west.map(|v| v * s), sp.record.south_west.map(|v| v * s));
+        let l = (sw[0] - nw[0]).hypot(sw[1] - nw[1]);
+        let n = [-(sw[1] - nw[1]) / l, 0.0, (sw[0] - nw[0]) / l];
+        let p = [2284.355_f64, 8.438, -1900.427];
+        let side = if n[0] * (2295.0 - p[0]) + n[2] * (-1839.0 - p[2]) < 0.0 { -1.0 } else { 1.0 };
+        let lux: f64 = rows.iter().take(body as usize).map(|r| {
+            let d = [f64::from(r[0]) - p[0], f64::from(r[1]) - (p[1] - 2.4), f64::from(r[2]) - p[2]];
+            let d2 = d.iter().map(|v| v * v).sum::<f64>().max(0.25);
+            let ln = d.map(|v| v / d2.sqrt());
+            let ct = -(ln[0] * f64::from(r[4]) + ln[1] * f64::from(r[5]) + ln[2] * f64::from(r[6]));
+            let t = ((ct - f64::from(r[7])) / f64::from(r[8] - r[7])).clamp(0.0, 1.0);
+            let beam = t * t * (3.0 - 2.0 * t) + f64::from(r[9]) * f64::from(u8::from(ct >= 0.0));
+            f64::from(r[3]) * beam / d2 * ((ln[0] * n[0] + ln[2] * n[2]) * side).max(0.0)
+        }).sum();
+        use eo_landmarks::night_balance::{DRAWN_ROAD_ALBEDO, FERRY_STONE_ALBEDO, ROAD_LUX};
+        let ratio = lux * FERRY_STONE_ALBEDO / (ROAD_LUX * DRAWN_ROAD_ALBEDO);
+        println!("FRONTRATIO {lux:.2} lux {ratio:.1}");
+        assert!((7.5..=12.5).contains(&ratio), "{ratio}");
     }
 }

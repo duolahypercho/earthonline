@@ -4755,7 +4755,12 @@ pub fn arcade_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
         }
     }
     let mut out = crate::night_balance::hold(out, crate::night_balance::Kind::Arcade);
-    out.extend(crate::ferry_interior::interior_day_lights(base_y));
+    let inside = crate::ferry_interior::interior_day_lights(base_y);
+    let scale = eo_data::groundscale::scale();
+    let at = |p: [f64; 2]| [p[0] * scale, p[1] * scale];
+    let r = &sp.record;
+    let walls = [(at(r.north_west), at(r.south_west)), (at(r.north_bay), at(r.south_bay))];
+    out.extend(crate::night_balance::hold(crate::night_balance::within_walls(inside, &walls), crate::night_balance::Kind::Room));
     out
 }
 
