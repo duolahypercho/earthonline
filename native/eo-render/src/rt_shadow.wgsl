@@ -41,6 +41,8 @@ struct RtShad {
     limits: vec4<f32>,
     // xy half-resolution size, zw full-resolution size
     size: vec4<u32>,
+    // (`--sun-footprint`, sun_rule.rs) x on, y the sharp penumbra's width (pixels)
+    rule: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> rs: RtShad;
@@ -88,6 +90,22 @@ fn rs_ray_rel(hp: vec2<i32>, vd: f32) -> vec3<f32> {
     let w = look.inv_view_proj * ndc;
     let dir = w.xyz / w.w;
     return dir * (vd / max(dot(dir, rs.fwd.xyz), 1e-6));
+}
+
+fn rs_fixed() -> bool {
+    return rs.rule.x > 0.5;
+}
+
+// How far the ray starts off the surface (m). Under `--sun-footprint` the share that grows
+// with distance is at most half a pixel, so a long lens keeps its eaves and sills.
+fn rs_lift(vd: f32, graz: f32) -> f32 {
+    var grow = rs.params.y * vd;
+    var lean = 0.015 * graz * (1.0 + 0.01 * vd);
+    if (rs_fixed()) {
+        grow = min(grow, max(0.5 * vd * look.ao_params.y, 0.0003 * vd));
+        lean = 0.015 * graz;
+    }
+    return min(rs.params.x, max(0.004, vd * 0.0018)) + grow + lean;
 }
 
 // ---------------------------------------------------------------------------
@@ -147,7 +165,7 @@ fn rs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ign0 = fract(52.9829189 * fract(dot(p_f, vec2<f32>(0.06711056, 0.00583715))));
     let ign1 = fract(52.9829189 * fract(dot(p_f + vec2<f32>(17.0, 31.0), vec2<f32>(0.06711056, 0.00583715))));
     let r2 = f32(frame_u % 4096u) * vec2<f32>(0.7548776662, 0.5698402910);
-    let u = fract(vec2<f32>(ign0, ign1) + r2);
+    let u = fract(vec2<f32>(ign0, ign1) + select(r2, vec2<f32>(0.0), rs_fixed()));
     let jitter_w = smoothstep(0.005, 0.04, nl);
     let r_disc = sqrt(u.x) * rs.params.z * jitter_w;
     let phi = 6.2831853 * u.y;
@@ -158,8 +176,7 @@ fn rs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let world = c.xyz + rs.cam.xyz;
     let graz = 1.0 - smoothstep(0.05, 0.45, max(nl, 0.0));
-    let n_off = min(rs.params.x, max(0.004, vd * 0.0018)) + rs.params.y * vd + 0.015 * graz * (1.0 + 0.01 * vd);
-    let o = world + n * n_off;
+    let o = world + n * rs_lift(vd, graz);
     let tmin = clamp(vd * 0.0008, 0.004, 0.035);
     let res = rt_sun_visibility_primary(o, l_ray, tmin, rs.fwd.w);
     let vis = clamp(res.x, 0.0, 1.0);
@@ -220,7 +237,7 @@ fn rs_contact_sample(px: vec2<i32>, c0: vec3<f32>, n0: vec3<f32>, vd0: f32, salt
     let ign1 = fract(52.9829189 * fract(dot(p_f + vec2<f32>(17.0, 31.0), vec2<f32>(0.06711056, 0.00583715))));
     let frame_u = u32(rs.cam.w);
     let r2 = f32(frame_u % 4096u) * vec2<f32>(0.7548776662, 0.5698402910);
-    let u = fract(vec2<f32>(ign0, ign1) + r2);
+    let u = fract(vec2<f32>(ign0, ign1) + select(r2, vec2<f32>(0.0), rs_fixed()));
     let jitter_w = smoothstep(0.005, 0.04, nl);
     let r_disc = sqrt(u.x) * rs.params.z * jitter_w;
     let phi = 6.2831853 * u.y;
@@ -231,9 +248,8 @@ fn rs_contact_sample(px: vec2<i32>, c0: vec3<f32>, n0: vec3<f32>, vd0: f32, salt
     }
     let world = c.xyz + rs.cam.xyz;
     let graz = 1.0 - smoothstep(0.05, 0.45, max(nl, 0.0));
-    let n_off = min(rs.params.x, max(0.004, vd * 0.0018)) + rs.params.y * vd + 0.015 * graz * (1.0 + 0.01 * vd);
     let tmin = clamp(vd * 0.0008, 0.004, 0.035);
-    let res = rt_sun_visibility_primary(world + n * n_off, l_ray, tmin, rs.fwd.w);
+    let res = rt_sun_visibility_primary(world + n * rs_lift(vd, graz), l_ray, tmin, rs.fwd.w);
     return vec3<f32>(clamp(res.x, 0.0, 1.0), clamp(res.y, 0.0, rs.fwd.w), clamp(res.z, 0.0, 1.0));
 }
 
@@ -673,4 +689,110 @@ fn rs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     let out_bd = bd_sum / wsum;
     let out_var = var_w2 / max(wsum * wsum, 1e-8);
     textureStore(rs_out_a, hp, vec4<f32>(out_vis, out_bd, out_var, fol_max));
+}
+
+// ---------------------------------------------------------------------------
+// Stage 4 (`--sun-footprint`): the full-resolution answer. A pixel whose half-resolution
+// neighbours agree takes their blend, as the composite would. Where they differ and the
+// sun's disc blurs the edge under rs.rule.y pixels, or no neighbour lies on the pixel's
+// surface, the pixel traces its own rays: fixed points of the disc, no history.
+// ---------------------------------------------------------------------------
+
+const RS_EDGE_RAYS: u32 = 4u;
+
+// The penumbra's width in pixels (sun_rule.rs `penumbra_px`).
+fn rs_penumbra_px(blocker_m: f32, vd: f32) -> f32 {
+    return blocker_m * rs.params.z * 2.0 / max(vd * look.ao_params.y, 1e-6);
+}
+
+@compute @workgroup_size(8, 8)
+fn rs_edge(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= rs.size.z || gid.y >= rs.size.w) {
+        return;
+    }
+    let p = vec2<i32>(gid.xy);
+    let gn = textureLoad(rs_gb_n, p, 0);
+    let l_len2 = dot(look.key_dir.xyz, look.key_dir.xyz);
+    var c = vec4<f32>(0.0);
+    var vd = 0.0;
+    if (gn.a >= 0.25 && look.key_dir.w > 0.0 && look.sun.y > -0.02 && l_len2 >= 1e-6) {
+        c = rs_pos(p);
+        vd = dot(c.xyz, rs.fwd.xyz);
+    }
+    if (c.w <= 0.0 || vd <= 0.0 || vd >= rs.limits.y) {
+        textureStore(rs_out_a, p, vec4<f32>(1.0, rs.fwd.w, 0.0, 0.0));
+        textureStore(rs_out_c, p, vec4<f32>(-1.0));
+        return;
+    }
+    var n = normalize(gn.xyz * 2.0 - 1.0);
+    if (dot(n, -c.xyz) < 0.0) {
+        n = -n;
+    }
+    let l_sun = look.key_dir.xyz * inverseSqrt(l_len2);
+    let hd = vec2<i32>(rs.size.xy);
+    let z_tol = 0.03 * vd + min(0.10, 0.02 * vd + 0.008);
+    let f = (vec2<f32>(p) + 0.5) * 0.5 - 0.5;
+    let base = vec2<i32>(floor(f));
+    let fr = f - floor(f);
+    var sum = vec4<f32>(0.0);
+    var wsum = 0.0;
+    var vmin = 1.0;
+    var vmax = 0.0;
+    var bd = rs.fwd.w;
+    let near = min(p / 2, hd - 1);
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let q = clamp(near + vec2<i32>(dx, dy), vec2<i32>(0), hd - 1);
+            let g = textureLoad(rs_in_b, q, 0);
+            if (g.w < 0.0 || abs(g.w - vd) > z_tol || dot(g.xyz, n) < 0.85) {
+                continue;
+            }
+            let s = textureLoad(rs_in_a, q, 0);
+            vmin = min(vmin, s.x);
+            vmax = max(vmax, s.x);
+            if (s.x < 0.99) {
+                bd = min(bd, s.y);
+            }
+            let o = q - base;
+            if (all(o >= vec2<i32>(0)) && all(o <= vec2<i32>(1))) {
+                let bw = select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1) + 1e-4;
+                sum = sum + s * bw;
+                wsum = wsum + bw;
+            }
+        }
+    }
+    textureStore(rs_out_c, p, vec4<f32>(vd));
+    let edge = vmax - vmin > 0.05 && rs_penumbra_px(bd, vd) < rs.rule.y;
+    if (wsum > 0.0 && !edge) {
+        textureStore(rs_out_a, p, sum / wsum);
+        return;
+    }
+    let nl = dot(n, l_sun);
+    if (nl <= select(0.0, -0.03, gn.a >= 0.85)) {
+        textureStore(rs_out_a, p, vec4<f32>(0.0));
+        return;
+    }
+    let graz = 1.0 - smoothstep(0.05, 0.45, max(nl, 0.0));
+    let o = c.xyz + rs.cam.xyz + n * rs_lift(vd, graz);
+    let tmin = clamp(vd * 0.0008, 0.004, 0.035);
+    let tb = rt_basis(l_sun);
+    let turn = fract(52.9829189 * fract(dot(vec2<f32>(p), vec2<f32>(0.06711056, 0.00583715))));
+    var vis = 0.0;
+    var hit = rs.fwd.w;
+    var fol = 0.0;
+    for (var k = 0u; k < RS_EDGE_RAYS; k++) {
+        let r = sqrt((f32(k) + 0.5) / f32(RS_EDGE_RAYS)) * rs.params.z * smoothstep(0.005, 0.04, nl);
+        let phi = 6.2831853 * (turn + f32(k) * 0.618034);
+        var ray = normalize(l_sun + (tb[0] * cos(phi) + tb[1] * sin(phi)) * r);
+        if (dot(ray, n) < 0.002) {
+            ray = l_sun;
+        }
+        let res = rt_sun_visibility_primary(o, ray, tmin, rs.fwd.w);
+        vis = vis + clamp(res.x, 0.0, 1.0);
+        if (res.x < 0.99) {
+            hit = min(hit, res.y);
+        }
+        fol = max(fol, clamp(res.z, 0.0, 1.0));
+    }
+    textureStore(rs_out_a, p, vec4<f32>(vis / f32(RS_EDGE_RAYS), hit, 0.0, fol));
 }

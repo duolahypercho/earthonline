@@ -23,6 +23,14 @@ fn lk_far_on() -> bool {
     return lk_lx_on(LX_BIT_FAR_SHADOWS) && look.lx[9].x > 0.0;
 }
 
+// sf:SUN_ONE_ANSWER+
+// 1 where the outermost ring answers in full, 0 past it.
+fn lk_far_cover(world: vec3<f32>) -> f32 {
+    let prm = look.lx[4u * u32(look.lx[9].x + 0.5)];
+    return 1.0 - lk_smooth(prm.w * look.lx[9].z, prm.w, length(world.xz - look.cam_pos.xz));
+}
+// sf:end
+
 // Sun visibility 0..1 from the far rings at a world point (normal offset,
 // four bilinear compares a tap offset apart: a 4 x 4 texel tent).
 fn lk_far_shadow(world: vec3<f32>, ng: vec3<f32>) -> f32 {

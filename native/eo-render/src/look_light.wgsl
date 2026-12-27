@@ -2170,7 +2170,14 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         if (!lk_no_contact_shadow && sun_vis > 0.0) {
             contact_vis = sky_contact_shadow(world, ng);
         }
+// sf:SUN_ONE_ANSWER-
         let kv = vec3<f32>(sun_vis, cloud_t, contact_vis);
+// sf:SUN_ONE_ANSWER&!SHADE_FIX+
+        // (`--sun-one-answer`) the map and the screen's contact march see the same blockers
+        let kv = vec3<f32>(min(sun_vis, contact_vis), cloud_t, 1.0);
+// sf:SUN_ONE_ANSWER&SHADE_FIX+
+        let kv = vec3<f32>(sun_vis, cloud_t, contact_vis);
+// sf:end
         // Smooth geometric horizon terminator: prevents normal-mapped back-faces
         // and near-parallel grazing faces from flashing stretched shadow texels.
         var g_term = 1.0;
@@ -2228,11 +2235,21 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         lk_key_unsh = lk_key_unsh * lk_ms;
 // sf:end
 // sf:AAA_BUILDINGS+
+// sf:AAA_BUILDINGS&!SUN_ONE_ANSWER+
         if (aaa_bldg_on && SF_AAA_SKYLINE_FIELD && sf_field_on() && kv.x > 0.02 && nl > 0.01 && dot(ng, l) > 0.02) {
+// sf:AAA_BUILDINGS&SUN_ONE_ANSWER+
+        // (`--sun-one-answer`) the far rings hold the same buildings and ground: the march stands in only past them
+        let sf_ring = select(0.0, lk_far_cover(world), LK_SHADOW_FAR && lk_far_on());
+        if (aaa_bldg_on && SF_AAA_SKYLINE_FIELD && sf_field_on() && kv.x > 0.02 && nl > 0.01 && dot(ng, l) > 0.02 && sf_ring < 1.0) {
+// sf:AAA_BUILDINGS+
             // Distant 0.12-10 km tower-on-tower soft sun shadows from the max-pooled skyline heightfield
             // (skipped on already-shadowed and backlit faces to avoid redundant heightfield raymarches).
             let sf_d = length(world - look.cam_pos.xyz);
+// sf:AAA_BUILDINGS&!SUN_ONE_ANSWER+
             let sf_w = smoothstep(110.0, 220.0, sf_d);
+// sf:AAA_BUILDINGS&SUN_ONE_ANSWER+
+            let sf_w = smoothstep(110.0, 220.0, sf_d) * (1.0 - sf_ring);
+// sf:AAA_BUILDINGS+
             if (sf_w > 0.001) {
 // sf:AAA_BUILDINGS&!RT_SHADOWS+
                 key = key * mix(1.0, sf_sun_shadow(world, ng, l), sf_w);

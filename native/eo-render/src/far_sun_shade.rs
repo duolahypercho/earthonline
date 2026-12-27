@@ -231,7 +231,26 @@ const TERM: &str = "fn sky_cloud_transmittance(world: vec3<f32>) -> f32 {";
 fn with_shade(src: &str) -> String {
     assert_eq!(src.matches(TERM).count(), 1, "--far-sun-shade: missing or ambiguous `{TERM}`");
     let renamed = src.replacen(TERM, "fn sky_cloud_only(world: vec3<f32>) -> f32 {", 1);
-    format!("{renamed}\n{TERM}\n    return sky_cloud_only(world) * sky_far_sun(world);\n}}\nconst FSS_WORDS: u32 = {WORDS}u;\nconst FSS_HEAD: u32 = {HEAD}u;\nconst FSS_NEAR_N: i32 = {NEAR_N};\nconst FSS_OUTER_N: i32 = {OUTER_N};\n{WGSL}")
+    let wgsl = one_answer(crate::sun_rule::one_answer_on());
+    format!("{renamed}\n{TERM}\n    return sky_cloud_only(world) * sky_far_sun(world);\n}}\nconst FSS_WORDS: u32 = {WORDS}u;\nconst FSS_HEAD: u32 = {HEAD}u;\nconst FSS_NEAR_N: i32 = {NEAR_N};\nconst FSS_OUTER_N: i32 = {OUTER_N};\n{wgsl}")
+}
+
+const CITY_TAKE: &str = "        return mix(1.0, fss_map(base + FSS_HEAD, FSS_NEAR_N, c, y), past);";
+/// (`--sun-one-answer`) inside the city the far rings hold the same casters: the sweep
+/// stands in only past the outer ring.
+const CITY_ONE: &str = "        var open = past;
+        if (lk_lx_on(LX_BIT_FAR_SHADOWS) && look.lx[9].x > 0.0) {
+            let ring = look.lx[4u * u32(look.lx[9].x + 0.5)].w;
+            open = past * smoothstep(ring * look.lx[9].z, ring, length(world.xz - look.cam_pos.xz));
+        }
+        return mix(1.0, fss_map(base + FSS_HEAD, FSS_NEAR_N, c, y), open);";
+
+fn one_answer(on: bool) -> Cow<'static, str> {
+    if !on {
+        return Cow::Borrowed(WGSL);
+    }
+    assert_eq!(WGSL.matches(CITY_TAKE).count(), 1, "--sun-one-answer: the sweep's city read moved");
+    Cow::Owned(WGSL.replacen(CITY_TAKE, CITY_ONE, 1))
 }
 
 const WGSL: &str = r#"
@@ -376,6 +395,24 @@ mod tests {
             "{}\n{}\n{}\n@group(1) @binding(0) var<uniform> look: Look;\n",
             crate::look::look_common_source(),
             with_shade(crate::wgsl!("sky_light_core.wgsl")),
+            crate::look::LOOK_EXT_WGSL
+        );
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+    }
+
+    /// (`--sun-one-answer`) the sweep stands down under the far rings, and only there.
+    #[test]
+    fn validate_the_sweep_under_the_rings() {
+        assert_eq!(one_answer(false), WGSL);
+        let on = one_answer(true);
+        assert!(on.contains(CITY_ONE) && !on.contains(CITY_TAKE));
+        let src = format!(
+            "{}\n{}\n{}\n@group(1) @binding(0) var<uniform> look: Look;\n",
+            crate::look::look_common_source(),
+            with_shade(crate::wgsl!("sky_light_core.wgsl")).replacen(WGSL, &on, 1),
             crate::look::LOOK_EXT_WGSL
         );
         let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
