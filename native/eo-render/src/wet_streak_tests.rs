@@ -20,7 +20,7 @@ fn source_wet_streak_gpu_respects_visible_lamp_power_and_atlas_coverage() {
 @group(0) @binding(2) var lk_shadow_cmp: sampler_comparison;
 @group(0) @binding(3) var lk_ao: texture_2d<f32>;
 var<private> lx_light_shadow_table: array<vec4f, 6>;
-struct Rig { lights: vec4u, night: vec4f, eye: vec4f, cluster: vec4f, res: vec4f }
+struct Rig { lights: vec4u, night: vec4f, eye: vec4f, cluster: vec4f, res: vec4f, more2: vec4f }
 var<private> skyu: Rig;
 var<private> sky_clusters: array<u32, 35>;
 var<private> sky_lights: array<SkyLight, 1>;
@@ -28,6 +28,7 @@ const SKY_CLUSTER_CAP = 32u;
 const LK_PI = 3.14159265359;
 const SF_PHOTOREAL = true;
 const SF_WET_OPTICS = true;
+const SF_STANDING_WATER = false;
 const SKY_W2_FULL = false;
 const SKY_WR_FULL = false;
 const SKY_W2_RING_LOBE = vec2f(0.);

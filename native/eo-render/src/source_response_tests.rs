@@ -834,8 +834,10 @@ var<private> frame: Frame;
 var<private> sky_street_pool: vec4f;
 fn lk_lamp_texel(uv: vec2f) -> f32 { return lk_lamp_channel(vec2f(1.,0.), skyu.flags.x); }
 "#;
-    src.push_str(light_function(crate::wgsl!("sky_common.wgsl"), "sky_dusk_lamp_share"));
-    src.push(char::from(10));
+    for name in ["sky_dusk_lamp_share", "sky_lamp_type", "sky_night_hash", "sky_district_lamp"] {
+        src.push_str(light_function(crate::wgsl!("sky_common.wgsl"), name));
+        src.push(char::from(10));
+    }
     for name in ["lk_pool_share", "lk_lamp_channel", "lk_far_street_light"] {
         src.push_str(light_function(&city, name));
         src.push('\n');
