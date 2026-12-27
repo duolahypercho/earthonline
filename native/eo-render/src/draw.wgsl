@@ -3163,6 +3163,26 @@ fn hs_lamp(c: vec3<f32>) -> vec3<f32> {
     return warm * (lk_luma(c) / lk_luma(warm));
 }
 
+// `n` tilted by two sizes of bumps in the wall's own plane (slopes of a 1 to 3 mm relief), each
+// gone before a pixel covers it.
+fn hs_plaster(n: vec3<f32>, face: vec3<f32>, p: vec3<f32>, fw: f32) -> vec3<f32> {
+    let flat_face = abs(face.y) > 0.7;
+    let t = select(normalize(vec3<f32>(-face.z, 0.0, face.x) + vec3<f32>(1e-5, 0.0, 0.0)), vec3<f32>(1.0, 0.0, 0.0), flat_face);
+    let b = normalize(cross(face, t));
+    let uv = vec2<f32>(dot(p, t), dot(p, b));
+    var slope = vec2<f32>(0.0);
+    for (var i = 0u; i < 2u; i = i + 1u) {
+        let size = select(0.045, 0.008, i == 1u);
+        let keep = 1.0 - smoothstep(0.35 * size, size, fw);
+        if (keep > 0.0) {
+            let q = uv / size + vec2<f32>(f32(i) * 17.3, 5.1);
+            let h = st_noise(q);
+            slope += vec2<f32>(st_noise(q + vec2<f32>(0.25, 0.0)) - h, st_noise(q + vec2<f32>(0.0, 0.25)) - h) * (select(0.55, 0.45, i == 1u) * keep);
+        }
+    }
+    return normalize(n - t * slope.x - b * slope.y);
+}
+
 // Each row of the atlas is a hemisphere integral under one incident source.
 // X/Y interpolate in hardware. The two Z slices remain separate to avoid
 // filtering between adjacent tiles or between two lighting conditions.
@@ -6413,7 +6433,7 @@ fn shade(in: VOut) -> vec4<f32> {
         room_enclosure = 1.;
         measured_room = true;
         room_diffuse = floor_light.diffuse;
-        rm_emit += pendant_gloss(floor_light.direct,in.world,s.n,v,s.rough);
+        if (!(HS_ROOM_TRACED && ivf_room())) { rm_emit += pendant_gloss(floor_light.direct,in.world,s.n,v,s.rough); }
     } else if (interior_transfer && (m.flags & F_GLASS) == 0u) {
         // Transfer is sampled at build time against the actual windows, furniture
         // and luminaire. Window light follows the current sky; the pendant stays warm.
@@ -6444,7 +6464,7 @@ fn shade(in: VOut) -> vec4<f32> {
                     }
                     lamps.diffuse = measured.rgb;
                     lamps.direct = hs_lamp(look.table_light[2].rgb * (beam/look.table_light[2].r));
-                    rm_emit += pendant_gloss(lamps.direct,in.world,s.n,v,s.rough);
+                    if (!(HS_ROOM_TRACED && ivf_room())) { rm_emit += pendant_gloss(lamps.direct,in.world,s.n,v,s.rough); }
                     if (oak_coated) { oak_pendant = lamps.direct; }
                 }
             }
@@ -6468,7 +6488,7 @@ fn shade(in: VOut) -> vec4<f32> {
             rm_emit += s.albedo * (1.-s.metal) * floor_daylight(in.world, s.n) / PI;
         }
         let window = select(0.76, 0.0, by_rays) * transfer.x * (look.hemi_sky.rgb + look.key.rgb * max(look.key_dir.y, 0.0));
-        let pendant = transfer.y * (1.-porch_field.z) * hs_lamp(vec3<f32>(1.55, 1.05, 0.56));
+        let pendant = select(1.0, 0.0, by_rays) * transfer.y * (1.-porch_field.z) * hs_lamp(vec3<f32>(1.55, 1.05, 0.56));
         if (SF_HOUSE && measured_room) {
             // Direct sunlight still comes from the current cascaded shadow map.
             if (!downstairs) {
@@ -6691,6 +6711,11 @@ fn shade(in: VOut) -> vec4<f32> {
             let dirt = (1.0 - smoothstep(0.0, top, max(h, 0.0))) * (0.4 + 0.6 * g);
             s.albedo = s.albedo * mix(vec3<f32>(1.0), vec3<f32>(0.66, 0.63, 0.57), dirt * 0.55);
         }
+    }
+    // (`--rooms-by-traced-light`) the room's painted plaster has its trowel and roller relief, 1 to 3 mm,
+    // that a lamp or a window at a slant shows. The colour stays the old map's.
+    if (HS_ROOM_TRACED && ivf_room() && house_bit(objects[in.object].kind, LIMEWASH_BIT | WALL_DAYLIGHT_BIT)) {
+        s.n = hs_plaster(s.n, n, in.world, max(length(dpx), length(dpy)));
     }
     if (SF_HOUSE && wall_pigment.a>.01) {
         // The source pigment already includes its scan, plaster tint and rain streaks.

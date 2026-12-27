@@ -1254,6 +1254,33 @@ impl House {
         Some(volume.with_portal(0.0, width as f32, IV_PORTAL_FRONT | IV_PORTAL_BACK, 3.5))
     }
 
+    /// (`--rooms-by-traced-light`) The house's lamps as real lights, from the fixtures its light was
+    /// baked with (fitted-room.provenance.json parcel places): 800 lm over the table, two 300 lm
+    /// range hood lamps over the counter, 450 lm at the porch; 2900 to 3000 K.
+    pub fn lamps(&self) -> Vec<eo_render::shop_lights::GpuShopLight> {
+        use eo_render::shop_lights::{INTERIOR_TUBE_Y_KIND, in_true_lux, interior_practical};
+        const SPHERE: f64 = 4.0 * std::f64::consts::PI;
+        const DOWN: [f64; 3] = [0.0, 0.0, -1.0];
+        const AIMED: [f64; 3] = [0.0, 1.0, 0.0];
+        let pendant = self.dining_lamp.map(|l| [l[0], l[1], l[2]]).unwrap_or([3.102, 1.989, 6.522]);
+        let porch = self.porch_light.as_ref().map(|(lamp, _)| lamp.centre());
+        // place in the parcel, candela, kelvin, the glass's radius, how it is aimed
+        let mut list = vec![
+            (pendant, 800.0 / SPHERE, 2900.0, 0.08, DOWN),
+            ([0.472, 1.652, 9.741], 95.0, 3000.0, 0.03, AIMED),
+            ([0.481, 1.652, 9.359], 95.0, 3000.0, 0.03, AIMED),
+        ];
+        list.extend(porch.map(|p| (p, 450.0 / SPHERE, 2800.0, 0.07, DOWN)));
+        list.into_iter()
+            .map(|([x, y, z], candela, kelvin, radius, aim)| {
+                let at = self.point(x.into(), y.into(), z.into()).as_vec3().to_array();
+                let colour = eo_render::rooms::kelvin_to_linear(kelvin).map(|c| c as f32);
+                let light = in_true_lux(interior_practical(at, [0.0, -1.0, 0.0], colour, candela as f32, 8.0, radius, INTERIOR_TUBE_Y_KIND, false));
+                eo_render::bulb_light::bulb(light, aim, radius)
+            })
+            .collect()
+    }
+
     pub fn site_camera(&self) -> Option<eo_render::interior_meter::ExteriorCamera> {
         let mut camera = eo_render::interior_meter::ExteriorCamera::new(
             self.parcel_to_world(), Self::ROOM_MIN, Self::ROOM_MAX, self.site_camera_exposure?);

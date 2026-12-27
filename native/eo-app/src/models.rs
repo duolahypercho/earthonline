@@ -583,6 +583,11 @@ fn collect_interior_shop_lights(
     if let Some(sh) = &world.stucco_house {
         out.extend(sh.lights.iter().copied());
     }
+    if eo_render::rooms_traced_light::asked()
+        && let Some(house) = &world.house
+    {
+        out.extend(house.lamps());
+    }
     if let Some(lm) = &world.landmarks {
         out.extend(crate::fillmore_geary::architectural_shop_lights(&lm.lights));
     }
