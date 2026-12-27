@@ -193,6 +193,12 @@ pub(crate) fn draw(body: String, on: bool) -> String {
         measured_wall = 0.0;
         measured_front = 0.0;
         porch_measured = 0.0;
+        // no captured picture of a room either: a waxed board or an enamel door is an ordinary
+        // surface, lit and mirrored like every other
+        if (s.env == ENV_INTERIOR_FLOOR || s.env == ENV_LOCAL_PROBE) {{
+            s.env = 0;
+            room_radiance = vec3<f32>(0.0);
+        }}
     }}
 {LIT}"), 1)
 }
@@ -918,6 +924,17 @@ pub const INTERIORS: &[(&str, usize, &str, Kind)] = &[
 #[cfg(test)]
 mod face_tests {
     use super::*;
+
+    /// Before the one light call, a surface in a room loses both captured-picture classes.
+    #[test]
+    fn a_room_surface_keeps_no_captured_room() {
+        let body = crate::shader_src::live_wgsl!("draw.wgsl").to_string();
+        let on = draw(body.clone(), true);
+        let at = on.find("if (s.env == ENV_INTERIOR_FLOOR || s.env == ENV_LOCAL_PROBE)").expect("the rule");
+        let call = on.find("let lit = look_light(s, m, v, in.world").expect("the light call");
+        assert!(at < call && on[at..call].contains("s.env = 0;"));
+        assert!(!draw(body, false).contains("s.env == ENV_INTERIOR_FLOOR ||"));
+    }
 
     /// Points on the four walls, the ceiling and the floor a spec declares, and the share of them
     /// its volume counts as outside (under half weight), with the box as the spec gives it
