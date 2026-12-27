@@ -67,7 +67,7 @@ For walking and light comparisons, add these optional fields to the session or s
 | Shot `speech` | With `live_motion` on, pass a cue such as `{"viseme":"O","jaw":0.36,"energy":0.65,"rounding":0.4}` to the final 13 fixed ticks. |
 | Shot `diagnostic_weights` | Isolate final face weights on the same animated body, for example `{"eyeBlinkLeft":1,"eyeBlinkRight":1}`. Use an empty object for neutral. This control excludes `speech`. |
 | Shot `heading_deg` | Rotate the subject and camera together relative to the world. The camera offset `side_deg` remains relative to the subject. |
-| Shot `speed` and `tick` | Speed in metres per second and a sample at 60 Hz after one second of fixed motion history. |
+| Shot `speed` and `tick` | Speed from 0 to 3.6 metres per second and a sample at 60 Hz after one second of fixed motion history. |
 | Shot `overcast` | Use the cloudy weather preset. |
 | Shot `under_awning` | Move the actor and camera to the covered area. Confirm the shadow falls on the face at the chosen hour. |
 | Shot `street_lamp_m` | Place a downward street lamp at `[x, height, z]` in metres relative to the actor’s stage location. For example, use `[-1.65, 5.12, 4.2]` at the same hour as `night`. Use heights from 2.5 to 12 metres. Omit the field to clear the light. |
@@ -77,6 +77,19 @@ Each pass starts with four unsaved shots from the beginning of the list, cycling
 Keep the same shot list for each comparison. A session containing an awning includes its geometry in all shots. When comparing shader directories, repeat the first directory after the last one and check the repeated images. Matching input receipts alone cannot establish that a pixel difference was caused by a shader change.
 
 Each actor loads through the game library. The same bind, pose pool, material inputs and renderer produce the image and the accompanying upload receipt. No image editing is applied. This is a controlled lighting and motion check. Use game simulation and camera draw telemetry for population costs and a street view for final visual review.
+
+## Street population checks
+
+Use the release game for population measurements. The isolated portrait renderer has no street simulation. Use `--clip` and the same verified actor, fit, resident packs and seed on every path. Validate the input plan and then the native JSON sidecars from the repository root.
+
+```sh
+python -B sandbox/characters/population.py --plan sandbox/characters/population.clips.json
+python -B sandbox/characters/population.py /private/run --plan sandbox/characters/population.clips.json
+```
+
+The plan requests independent 10, 50, 100 and 500 walker pools. The checker verifies the actual pool and upload counts, per-camera draw evidence, animation work and timed GPU passes. It records memory separately from the 32-frame timing window. Camera visibility, active poses, persistent keys, outfits and distinct source heads measure different things. An invalid report retains its failure reasons.
+
+For a memory-limited street run, pass `--reduced-world` to the checker and keep the scene switches identical for all four clips. It lists omitted scenery and launch settings. Disabling lighting or character features, mixing worlds or changing the executable invalidates that comparison. A reduced-world run does not certify the full-world frame budget.
 
 ## CPU surface check
 

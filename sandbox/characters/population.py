@@ -4,6 +4,10 @@ From the repository root:
     python -B sandbox/characters/population.py --plan /private/population.clips.json
     python -B sandbox/characters/population.py /private/run-01 --plan /private/population.clips.json
 
+Use --reduced-world for memory-limited street captures. The report names
+the omitted world features and compares only matching runs. Lighting,
+animation, camera, resolution and instrumentation checks still apply.
+
 The plan is optional when reading a run. A failed run still produces a report
 with its measured counts and the reasons it cannot support a comparison.
 """
@@ -27,6 +31,17 @@ REQUIRED = (
     "--no-deck-walkers", "--sync-capture", "--capture-lock", "--metahuman-actor",
     "--metahuman-fit", "--metahuman-crowd", *MOTION_FLAGS,
 )
+# Keep the normal profile strict. This opt-in list covers city content
+# and its loading schedule only. It cannot remove a character or lighting pass.
+WORLD_FLAGS = frozenset({
+    "--no-structures", "--no-golden-gate-park-all", "--no-dolores-park",
+    "--no-grove-trees", "--no-lawn-blades", "--no-beaver-house",
+    "--no-gas-station", "--no-enterable-houses", "--no-supermarket",
+    "--no-subway", "--no-subway-art", "--no-vehicle-occupants",
+})
+LOADING_FLAGS = frozenset({
+    "--no-load-tile-hold", "--no-lawn-mask-threads", "--no-pipeline-threads",
+})
 SCENE = ("time_of_day", "day_of_year", "weather", "world_time_s")
 TIME_LABELS = {
     "cpu_update_to_submit_ms": "Renderer CPU",
@@ -129,7 +144,34 @@ def summary(values, expected=N, integer=False):
     return dict(result, min=ordered[0], max=ordered[-1], n=expected)
 
 
-def controls(data, load, plan, errors):
+def world_profile(flags, reduced_world, errors):
+    other = [flag for flag in flags if flag.startswith("--no-") and flag not in REQUIRED]
+    extra = set(other)
+    world = extra & WORLD_FLAGS
+    invalid = (not reduced_world and bool(other)) or (
+        reduced_world and (not world or bool(extra - WORLD_FLAGS - LOADING_FLAGS)))
+    if invalid or any(flag in flags for flag in ("--crowd", "--npc-life", "--dynamic-res", "--quality")):
+        errors.append("conflicting or reduced play-look settings " + " ".join(other))
+    if len(extra) != len(other) or any("--" + f[5:] in flags for f in extra):
+        errors.append("repeated or contradictory world switches")
+    # Record the exact non-path controls. A different streaming radius or
+    # restored feature between clip launches invalidates the comparison.
+    setup = {}
+    for name in ("--stream-radius", "--kit-threads", "--stream-threads", "--ground-scale", "--height-scale"):
+        if name in flags:
+            value = float(flags[flags.index(name) + 1])
+            if not (flags.count(name) == 1 and math.isfinite(value) and value > 0):
+                errors.append(f"invalid world control {name}")
+            else:
+                setup[name] = value
+    return {
+        "profile": "reduced world" if reduced_world else "play look",
+        "omitted": sorted(world), "loading": sorted(extra & LOADING_FLAGS),
+        "setup": setup, "switches": [s for s in flags if s.startswith("--")],
+    }
+
+
+def controls(data, load, plan, errors, reduced_world=False):
     build = data["build"]
     switches = data["switches"]
     agents = data["agents"]
@@ -149,9 +191,7 @@ def controls(data, load, plan, errors):
     for flag, expected in (("--render-scale", 1), ("--resident-seed", 42)):
         if flags.count(flag) != 1 or float(flags[flags.index(flag) + 1]) != expected:
             errors.append(f"expected {flag} {expected}")
-    reduced = [flag for flag in flags if flag.startswith("--no-") and flag not in REQUIRED]
-    if reduced or any(flag in flags for flag in ("--crowd", "--npc-life", "--dynamic-res", "--quality")):
-        errors.append("conflicting or reduced play-look settings " + " ".join(reduced))
+    world = world_profile(flags, reduced_world, errors)
     if "--no-crowd" in flags and any(flags.index(f) < flags.index("--no-crowd") for f in MOTION_FLAGS if f in flags):
         errors.append("restore individual lighting and motion switches after --no-crowd")
     for label, ok in (
@@ -190,6 +230,7 @@ def controls(data, load, plan, errors):
     check(isinstance(adapter, dict) and adapter.get("name") and adapter.get("backend"),
           "missing device identification")
     return {
+        "world": world,
         "executable_sha256": build["exe_sha256"], "build_commit": build["commit"],
         "look_digest": switches["look_digest"], "camera": path, "adapter": adapter,
         "gpu_passes": render["gpu_passes"], "agent_pipeline": pipeline["pipeline"],
@@ -331,13 +372,13 @@ def receipt(crowd, load, errors):
     }
 
 
-def report(data, load, plan=None):
+def report(data, load, plan=None, *, reduced_world=False):
     errors = []
     result = {"requested": load, "errors": errors}
     check(isinstance(data, dict), "expected a native sidecar object")
     crowd = data.get("crowd") or {}
     for field, parse in (
-        ("controls", lambda: controls(data, load, plan, errors)),
+        ("controls", lambda: controls(data, load, plan, errors, reduced_world)),
         ("metrics", lambda: timings(crowd, load, errors)),
         ("receipt", lambda: receipt(crowd, load, errors)),
         ("memory_bytes", lambda: crowd["memory_bytes"]),
@@ -402,6 +443,15 @@ def markdown(result):
     runs = result["runs"]
     lines = ["# Native resident population", "",
              "Capture checks passed." if result["valid"] else "**Incomplete or mismatched capture.**", ""]
+    profiles = [r["controls"]["world"] for r in runs if r.get("controls")]
+    if any(p["profile"] == "reduced world" for p in profiles):
+        lines.extend(["**Reduced world.** These measurements apply only to the listed street configuration.", ""])
+        for p in profiles[:1] if result["matched_controls"] else profiles:
+            lines.append("Omitted features " + " ".join(f"`{s}`" for s in p["omitted"]) + ".")
+            options = p["loading"] + [f"{k} {v:g}" for k, v in p["setup"].items()]
+            if options:
+                lines.append("Launch options " + " ".join(f"`{s}`" for s in options) + ".")
+        lines.append("")
     for error in result["errors"]:
         lines.append(f"- {error}")
     for run in runs:
@@ -481,6 +531,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", nargs="?", type=Path, help="directory with residents-NNN.json sidecars")
     parser.add_argument("--plan", type=Path, help="controlled clip plan to validate and match")
+    parser.add_argument("--reduced-world", action="store_true",
+                        help="report a separately labeled street run with selected world features disabled")
     args = parser.parse_args()
     if not args.run and not args.plan:
         parser.error("provide a run or a clip plan")
@@ -492,7 +544,7 @@ def main():
         rows = []
         for load in LOADS:
             try:
-                rows.append(report(read(args.run / f"{name(load)}.json"), load, plan))
+                rows.append(report(read(args.run / f"{name(load)}.json"), load, plan, reduced_world=args.reduced_world))
             except (OSError, ValueError, TypeError, OverflowError) as exc:
                 rows.append({"requested": load, "errors": [str(exc)]})
         result = compare(rows)

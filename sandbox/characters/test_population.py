@@ -157,5 +157,32 @@ class Population(unittest.TestCase):
         self.assertFalse(pop.compare(rows)["valid"])
 
 
+    def test_reduced_world_is_separate_explicit_and_matched(self):
+        rows = []
+        for n in pop.LOADS:
+            data = capture(n)
+            data["command_line"] += ["--no-subway-art", "--no-load-tile-hold", "--stream-radius", "650"]
+            self.assertTrue(pop.report(data, n)["errors"])
+            rows.append(pop.report(data, n, reduced_world=True))
+        result = pop.compare(rows)
+        self.assertTrue(result["valid"], result["errors"])
+        self.assertIn("Reduced world", pop.markdown(result))
+        self.assertIn("--no-subway-art", pop.markdown(result))
+        rows[-1]["controls"]["world"]["setup"]["--stream-radius"] = 220
+        self.assertFalse(pop.compare(rows)["valid"])
+        data["command_line"] += ["--no-structures"]
+        rows[-1] = pop.report(data, 500, reduced_world=True)
+        self.assertFalse(rows[-1]["errors"])
+        self.assertFalse(pop.compare(rows)["valid"])
+
+    def test_street_run_cannot_disable_render_passes_or_restore_omitted_features(self):
+        for option in ("--no-people-eyes", "--no-realtime-gi", "--quality",
+                       "--no-radiance-cache", "--no-subway-art", "--subway-art"):
+            data = capture()
+            data["command_line"] += ["--no-subway-art", option]
+            self.assertTrue(pop.report(data, 10, reduced_world=True)["errors"], option)
+        self.assertTrue(pop.report(capture(), 10, reduced_world=True)["errors"])
+
+
 if __name__ == "__main__":
     unittest.main()

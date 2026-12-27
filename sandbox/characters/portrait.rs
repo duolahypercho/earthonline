@@ -101,6 +101,20 @@ impl Subject {
 }
 
 impl Shot {
+    fn sky(&self, mut sky: eo_render::sky::SkyOptions) -> eo_render::sky::SkyOptions {
+        // A bare stage starts with both cloud switches off. A weather
+        // preset alone leaves coverage zero in the lighting uniform.
+        sky.clouds = self.overcast;
+        sky.cloud_shadows = self.overcast;
+        sky.lights = self.street_lamp_m.is_some();
+        sky.weather = eo_render::sky::WeatherMode::Preset(if self.overcast {
+            eo_sky::Kind::Overcast
+        } else {
+            eo_sky::Kind::Clear
+        });
+        sky
+    }
+
     fn lamp(&self) -> Option<eo_sky::lights::LampLight> {
         use eo_sky::lights::{LampKind, LampLight, led_street_lamp_color};
         let [x, height, z] = self.street_lamp_m?;
@@ -182,7 +196,7 @@ impl Session {
                     && (-135.0..=135.0).contains(&shot.side_deg)
                     && (0.35..=9.0).contains(&shot.distance_m)
                     && (8.0..=90.0).contains(&shot.fov_deg)
-                    && (0.0..=3.0).contains(&shot.speed)
+                    && (0.0..=3.6).contains(&shot.speed)
                     && shot.tick <= 900
                     && shot.street_lamp_m.is_none_or(|[x, h, z]| {
                         (2.5..=12.).contains(&h) && x.abs() <= 20. && z.abs() <= 20.
@@ -502,13 +516,7 @@ fn main() -> Result<()> {
                 let lamps = light.as_slice();
                 let count = renderer.look.sky.set_lamps(&ctx.queue, lamps);
                 ensure!(count == lamps.len(), "failed to install street light");
-                let mut sky = renderer.look.sky.options();
-                sky.lights = !lamps.is_empty();
-                sky.weather = eo_render::sky::WeatherMode::Preset(if shot.overcast {
-                    eo_sky::Kind::Overcast
-                } else {
-                    eo_sky::Kind::Clear
-                });
+                let sky = shot.sky(renderer.look.sky.options());
                 renderer.look.set_sky_options(sky);
                 renderer.look.sky.set_clock(0., 0.);
                 renderer.look.sky.lab_recut_shots();
@@ -559,6 +567,8 @@ fn main() -> Result<()> {
                     "key": look.key, "key_dir": look.key_dir, "sky": look.hemi_sky,
                     "ambient": look.ambient, "shadows": look.shadow_strength,
                     "under_awning": shot.under_awning, "overcast": shot.overcast,
+                    "clouds": renderer.look.sky.options().clouds,
+                    "cloud_shadows": renderer.look.sky.options().cloud_shadows,
                     "live_motion": spec.live_motion, "heading_deg": shot.heading_deg,
                     "motion": motion,
                     "lamp": light.map(|l| json!({"position":l.pos,"candela":l.candela,"color":l.color,"range":l.range})),
@@ -640,6 +650,12 @@ mod tests {
         shot.tick += 8;
         let (_, _, next) = pose(&lib, &shot, model).unwrap();
         assert_ne!(walk["pose_rows_sha256"], next["pose_rows_sha256"]);
+        shot.speed = 3.6;
+        let (_, _, run) = pose(&lib, &shot, model).unwrap();
+        assert_ne!(run["pose_rows_sha256"], next["pose_rows_sha256"]);
+        assert!(run["second"]["path"].as_str().is_some());
+        assert_ne!(run["second"]["path"], next["second"]["path"]);
+        shot.speed = 1.31;
         if eo_agents::cmu_retarget::root_from_env().is_some() {
             assert!(lib.install_hero_locomotion(None).unwrap());
             let (_, _, hero) = pose(&lib, &shot, model).unwrap();
@@ -647,6 +663,26 @@ mod tests {
             assert!(hero["matched"]["sha256"].as_str().is_some());
             assert_ne!(next["pose_rows_sha256"], hero["pose_rows_sha256"]);
         }
+    }
+
+    #[test]
+    fn overcast_requires_cloud_coverage_and_resets_on_clear_frames() {
+        let mut shot: Shot = serde_json::from_value(json!({
+            "name":"sky", "hour":14.5, "side_deg":24.,
+            "distance_m":0.98, "fov_deg":19.
+        })).unwrap();
+        let clear = shot.sky(Default::default());
+        assert!(!clear.clouds && !clear.cloud_shadows && !clear.lights);
+        shot.overcast = true;
+        let cloudy = shot.sky(clear);
+        assert!(cloudy.clouds && cloudy.cloud_shadows);
+        assert_eq!(cloudy.weather, eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Overcast));
+        shot.street_lamp_m = Some([-1.65, 5.12, 4.2]);
+        let lit = shot.sky(cloudy);
+        assert!(lit.lights && lit.clouds && lit.cloud_shadows);
+        shot.overcast = false;
+        shot.street_lamp_m = None;
+        assert_eq!(shot.sky(lit), clear);
     }
 
     #[test]
