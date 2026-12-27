@@ -139,6 +139,98 @@ fn metahuman_ensemble_keeps_each_pose_and_vertex_map_on_its_own_model() {
     assert!(cast.reduced_trace(u32::MAX).is_none());
 }
 
+fn assert_paired_eye_charts(lib: &Library) {
+    use std::collections::{HashMap, HashSet};
+    let lead = lib.meta.metahuman_actor.as_ref().unwrap();
+    let crowd = lib.meta.metahuman_crowd.as_ref().unwrap();
+    let donor = lead.models[0];
+    assert_eq!(lead.optical_source(donor), Some(donor));
+    let source = lib.meta.hero_models.iter().find(|h| h.model == donor).unwrap();
+    let range = source.base_vertex as usize..(source.base_vertex + source.vertex_count) as usize;
+    let mut chart = HashMap::new();
+    let mut ordinary = HashSet::new();
+    let mut materials = [None; 2];
+    for i in range {
+        let ex = lib.hero_extra[i];
+        if !matches!(ex.attrs, [156, _, _, 0x54 | 0x55]) { continue; }
+        let v = lib.vertices[i];
+        let role = crate::vertex_role(v.tag);
+        chart.insert((v.joints[0], ex.hd_uv), v.uv);
+        ordinary.insert((v.joints[0], v.uv));
+        materials[(role - 4) as usize] = Some(v.tag & 0xffff);
+    }
+    assert_eq!(chart.len(), 1604);
+    for &model in &crowd.models {
+        assert_eq!(crowd.optical_source(model), Some(donor));
+        let hero = lib.meta.hero_models.iter().find(|h| h.model == model).unwrap();
+        let (skin, body) = crate::people::unpack_hd_layer(hero.hd_head_layer);
+        assert_eq!(body, source.hd_head_layer);
+        assert_ne!(skin, body);
+        let levels = lib.models[model as usize].meshes;
+        let live = crowd.portrait_mesh_for(model);
+        for id in levels.into_iter().chain(live) {
+            let mesh = lib.meshes[id as usize];
+            let close = id == levels[0] || Some(id) == live;
+            let first = mesh.first_index as usize;
+            let mut eyes = HashSet::new();
+            for &index in &lib.indices[first..first + mesh.index_count as usize] {
+                let i = mesh.base_vertex as usize + index as usize;
+                let v = lib.vertices[i];
+                let role = crate::vertex_role(v.tag);
+                if !matches!(role, 4 | 5) { continue; }
+                assert_eq!(Some(v.tag & 0xffff), materials[(role - 4) as usize]);
+                if close {
+                    let ex = lib.hero_extra[i];
+                    assert_eq!(ex.attrs[0], 156);
+                    assert_eq!(ex.attrs[3], 0x50 | role as u8);
+                    let key = (v.joints[0], ex.hd_uv);
+                    assert_eq!(chart[&key], v.uv);
+                    eyes.insert(key);
+                } else {
+                    // A collapsed ordinary triangle can toggle one UNORM16 bit.
+                    // No reduced vertex may wander outside the donor chart.
+                    let [u, w] = v.uv;
+                    assert!([[u, w], [u ^ 1, w], [u, w ^ 1], [u ^ 1, w ^ 1]]
+                        .into_iter().any(|uv| ordinary.contains(&(v.joints[0], uv))));
+                }
+            }
+            if close { assert_eq!(eyes.len(), chart.len()); }
+        }
+    }
+}
+
+// Check the actual uploaded bytes, including non-face islands and channels
+// that share an RGBA row with the transferred surface.
+fn assert_resident_surfaces(lib: &Library, crowd: &std::path::Path, paired: bool) {
+    const PLANE: usize = 256 * 256 * 4;
+    let cast = lib.meta.metahuman_crowd.as_ref().unwrap();
+    let first = lib.atlases.len() - cast.target_count();
+    for slot in 0..cast.target_count() {
+        let raw = std::fs::read(crowd.join((slot + 1).to_string()).join("crowd.rgba")).unwrap();
+        assert_eq!(raw.len(), 3 * PLANE);
+        let target = &lib.atlases[first + slot].maps;
+        let mut changed = 0;
+        for i in (0..PLANE).step_by(4) {
+            let texel = |m: &[u8]| <[u8; 4]>::try_from(&m[i..i + 4]).unwrap();
+            let original: [[u8; 4]; 3] = std::array::from_fn(|plane| texel(&raw[plane * PLANE..]));
+            let actual = target.each_ref().map(|map| texel(map));
+            if original == actual {
+                continue;
+            }
+            assert!(paired && i / 4 % 256 < 128 && i / 4 / 256 < 192);
+            let donor = &lib.atlases[first - 1].maps;
+            let mut expected = original;
+            expected[1][..2].copy_from_slice(&donor[1][i..i + 2]);
+            expected[2][1] = donor[2][i + 1];
+            assert_eq!(actual, expected, "resident {slot}, texel {}", i / 4);
+            changed += 1;
+        }
+        if paired {
+            assert!(changed > 20_000, "resident {slot} restored only {changed} texels");
+        }
+    }
+}
+
 #[test]
 fn metahuman_crowd_fits_one_look_per_head_and_keeps_the_player() {
     use crate::PortraitHair;
@@ -156,6 +248,7 @@ fn metahuman_crowd_fits_one_look_per_head_and_keeps_the_player() {
         }
         let old_layers = lib.hd_heads.len();
         let lib = lib.with_local_crowd(&crowd, PortraitHair::Varied, mixed, mixed.then_some(42)).unwrap();
+        assert_resident_surfaces(&lib, &crowd, mixed);
         let cast = lib.meta.metahuman_crowd.as_ref().unwrap();
         let heads = cast.target_count();
         assert_eq!(cast.models.len(), heads);
@@ -169,6 +262,7 @@ fn metahuman_crowd_fits_one_look_per_head_and_keeps_the_player() {
         let fitted: std::collections::BTreeSet<_> = (0..heads).map(|slot| cast.fitted_head(slot).unwrap()).collect();
         assert_eq!(fitted.len(), heads);
         if let Some(lead) = &lib.meta.metahuman_actor {
+            assert_paired_eye_charts(&lib);
             let matches: Vec<_> = (0..heads).filter(|&slot| cast.shares_face(slot, lead)).collect();
             assert_eq!(matches.len(), 1);
             assert_eq!(cast.fitted_head(matches[0]), lead.fitted_head(0));

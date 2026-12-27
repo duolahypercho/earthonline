@@ -186,8 +186,8 @@ pub struct HeroModelMeta {
     pub hair_rgb: [f32; 3],
     /// Sampled cheek melanin index (`0` = fairest pale .. `255` = deepest melanin) for adaptive SSS/specular.
     pub skin_melanin: u8,
-    /// Sampled natural iris atlas index (`0..=7`: brown, hazel, blue, green, dark-brown, amber,
-    /// steel-blue, warm-chestnut; `255` = unset use the default iris color).
+    /// Source material key in the cast manifest. Values 0 through 7 are
+    /// reserved for pack compatibility. The chart supplies the eye colour.
     #[serde(default = "default_iris_unset")]
     pub iris_color_idx: u8,
     /// Bind-space left eye center (xyz) and approximate eyeball radius (w), metres.

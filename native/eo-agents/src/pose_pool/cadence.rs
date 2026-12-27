@@ -129,7 +129,7 @@ mod tests {
         let mut slot = None;
         let mut calls = 0;
         let mut eval = |time, distance, model, quiet, input: FacialInput| {
-            evaluate(
+            let sample = evaluate(
                 &mut slot,
                 model,
                 distance,
@@ -138,12 +138,13 @@ mod tests {
                 |_| {
                     calls += 1;
                     FacialOutput {
-                        eye_color_idx: calls,
+                        jaw_open_rad: calls as f32 / 64.,
                         ..Default::default()
                     }
                 },
             )
-            .eye_color_idx
+            .jaw_open_rad;
+            (sample * 64.) as u32
         };
         let idle = FacialInput {
             citizen_id: 7,

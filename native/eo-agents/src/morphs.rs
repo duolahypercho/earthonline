@@ -1050,8 +1050,6 @@ pub struct FacialOutput {
     pub flush: f32,
     /// `[brow_furrow, smile_crows_feet, nose_sneer, forehead_raise]`.
     pub wrinkles: [f32; 4],
-    /// Deterministic iris color palette index `0..=4` (brown, hazel, blue, green, dark brown).
-    pub eye_color_idx: u32,
     /// Oral-cavity ambient occlusion drive `[0, 1]` derived from `AK_JAW_OPEN` and open speech
     /// visemes (suppressed by bilabial closure), consumed by `eo-render` to deepen mouth interior AO.
     pub mouth_open_ao: f32,
@@ -1071,7 +1069,6 @@ impl Default for FacialOutput {
             pupil_dilation: 0.32,
             flush: 0.0,
             wrinkles: [0.0; 4],
-            eye_color_idx: 0,
             mouth_open_ao: 0.0,
         }
     }
@@ -1132,21 +1129,6 @@ fn hash_u64(mut x: u64) -> u64 {
 fn hash_unit(seed: u64, salt: u64) -> f32 {
     let h = hash_u64(seed ^ salt.wrapping_mul(0x9e37_79b9_7f4a_7c15));
     ((h >> 40) as f32) / ((1u32 << 24) as f32)
-}
-
-/// Deterministic natural iris color index `0..=3` matching `iris-atlas.png` 2x2 grid
-/// (0=brown, 1=hazel, 2=blue, 3=green).
-pub fn citizen_eye_color(citizen_id: u64) -> u32 {
-    let r = hash_unit(citizen_id, 0xE7E1);
-    if r < 0.56 {
-        0 // brown
-    } else if r < 0.76 {
-        1 // hazel
-    } else if r < 0.90 {
-        2 // blue
-    } else {
-        3 // green
-    }
 }
 
 /// Syllable viseme palette cycled deterministically during speech.
@@ -2117,7 +2099,6 @@ impl FacialController {
             pupil_dilation: self.pupil,
             flush: self.flush,
             wrinkles: [brow_furrow, smile_crows, nose_sneer, forehead_raise],
-            eye_color_idx: citizen_eye_color(seed),
             mouth_open_ao,
         }
     }

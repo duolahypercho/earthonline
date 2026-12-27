@@ -15,8 +15,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 mod actions;
+mod atlas_transfer;
 mod collection;
 mod envelope;
+mod eye_chart;
 pub mod expressions;
 mod fit;
 mod garment;
@@ -95,6 +97,8 @@ pub struct Installed {
     // Local indices into the same vertex/morph streams, keyed by mesh ID.
     // These authored translucent surfaces have no opaque crowd material.
     pub(crate) eye_overlays: BTreeMap<u32, Vec<u32>>,
+    // Source model of the optical charts, independent of the fitted identity.
+    optical_sources: BTreeMap<u32, u32>,
 }
 
 /// Both simplifications select original vertices independently. Preserve any
@@ -119,6 +123,12 @@ fn trace_sources(sources: &mut Vec<u32>, ray: &[u32], full_count: usize) -> Resu
 }
 
 impl Installed {
+    /// The model supplying this appearance's measured iris and sclera.
+    /// For a paired resident this is the lead model, even when its face differs.
+    pub fn optical_source(&self, model: u32) -> Option<u32> {
+        self.optical_sources.get(&model).copied()
+    }
+
     fn register_portrait(&mut self, model: u32, portrait: Portrait) {
         if self.portraits.is_empty() {
             self.portrait_mesh = portrait.mesh;
@@ -1629,7 +1639,11 @@ impl Library {
             builder.lib.hd_heads.push(HdHeadLayer::default());
             index
         });
-        let detail_source = page.and_then(|_| head_page::DetailSource::read(&builder.lib));
+        let detail_source = page.map(|_| head_page::DetailSource::read(&builder.lib)).transpose()?;
+        // The existing portrait opt-in permits sharing the measured chart.
+        // Resolve once, before the resident layers can become donors.
+        let surface_donor = detail_source.as_ref().filter(|_| detail)
+            .and_then(|_| atlas_transfer::Donor::read(&builder.lib));
         let mut shared = Vec::with_capacity(targets);
         let mut samples = Vec::with_capacity(targets);
         let ensemble = if cast.version == 2 {
@@ -1730,7 +1744,14 @@ impl Library {
                 })
             });
             let eye_overlay = provenance["inputs"]["eye_occlusion"]["mesh"] == "eyeshell_lod0_mesh";
-            shared.push((materials, hd_head_layer, groom, eye_overlay));
+            let inputs = &provenance["inputs"];
+            let optical_source = eye_overlay && inputs["portrait"]["crowd_maps"] == true
+                && inputs["portrait"]["eyes"].as_str().is_some_and(|s| !s.trim().is_empty())
+                && ["T_Iris001_01_D", "T_Iris_A_N", "T_EyeSclera_D", "T_EyeSclera_N"]
+                    .iter().all(|&name| {
+                        inputs[name]["decoded_rgba_sha256"].as_str().is_some_and(valid_sha256)
+                    });
+            shared.push((materials, hd_head_layer, groom, eye_overlay, optical_source));
         }
         let mut first_morphs = vec![None; targets];
         for slot in 0..count {
@@ -1744,7 +1765,7 @@ impl Library {
                 !name.is_empty() && !installed.names.iter().any(|n| n == name),
                 "duplicate or empty appearance"
             );
-            let (materials, hd_head_layer, groom, eye_overlay) = shared[target];
+            let (mut materials, hd_head_layer, groom, eye_overlay, optical_source) = shared[target];
             let mut fit = fits[target].take();
             ensure!(fit.is_some() == profile.is_some(), "missing or reused portrait fit");
             let hair = match (&ensemble, hair) {
@@ -1782,6 +1803,16 @@ impl Library {
             let replace_hair = residents && cut != crate::PortraitHair::Source;
             let mut mesh = assembly.decode(slot, actor, &root, fit.as_ref(), replace_hair, samples[target].as_ref())?;
             check_eye_overlay(&mesh, eye_overlay, hero.body_res > 0)?;
+            // The first appearance owns the atlas, including alternate
+            // outfits. Verify the unmodified chart before any fitted edits.
+            if slot == target && let Some(donor) = &surface_donor {
+                let layer = builder.lib.materials[materials[0] as usize].layer as usize;
+                if let Some(pixels) = donor.restore(
+                    &mut builder.lib, &installed.origins[target].dna, layer, &mesh,
+                ) {
+                    eprintln!("MetaHuman portrait surface: {name}, {pixels} registered atlas texels");
+                }
+            }
             let mut shoulder = None;
             let mut brow_width = style.brow_width;
             let hd_head_layer = if residents {
@@ -1798,9 +1829,12 @@ impl Library {
                     shoulder = Some(Vec3::from(cast.pivots[crate::pose_pool::J_L_UARM]));
                     garment::fit_profile(&mut mesh, &cast.pivots, profile);
                 }
-                detail_source.as_ref()
-                    .and_then(|d| d.apply(&mut mesh.extra, hd_head_layer))
-                    .unwrap_or(hd_head_layer)
+                if let Some(source) = &detail_source {
+                    source.apply(&mut mesh, &mut materials, hd_head_layer)
+                        .with_context(|| format!("pairing optical charts for {name}"))?
+                } else {
+                    hd_head_layer
+                }
             } else {
                 hd_head_layer
             };
@@ -2079,6 +2113,11 @@ impl Library {
                     !overlay.is_empty() && groom.is_some_and(|id| lib.strand_grooms[id].flags & 2 != 0),
                     "missing optical overlays or measured scalp for {name}"
                 );
+            }
+            if let Some(source) = &detail_source {
+                installed.optical_sources.insert(model, source.model);
+            } else if optical_source {
+                installed.optical_sources.insert(model, model);
             }
             installed.register_portrait(model, portrait);
             if !overlay.is_empty() {

@@ -2111,7 +2111,7 @@ impl LivePosePool {
             );
             let hd_layer = hero_meta.map_or(u32::MAX, |h| h.hd_head_layer);
             let iris_idx = hero_meta.filter(|h| h.iris_color_idx < 8)
-                .map_or(facial.eye_color_idx, |h| h.iris_color_idx as u32);
+                .map_or(0, |h| h.iris_color_idx as u32);
             let mut flags = (iris_idx << HERO_EYE_COLOR_SHIFT) & crate::HERO_EYE_COLOR_MASK;
             if hero_meta.is_some_and(|h| h.has_morphs) {
                 flags |= HERO_FLAG_MORPHS;

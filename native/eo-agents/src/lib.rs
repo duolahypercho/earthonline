@@ -355,7 +355,7 @@ pub const HERO_FLAG_MORPHS: u32 = 1 << 0;
 pub const HERO_FLAG_HD_HEAD: u32 = 1 << 1;
 pub const HERO_FLAG_SEATED: u32 = 1 << 3;
 pub const HERO_EYE_COLOR_SHIFT: u32 = 4;
-/// Eight iris tiles, identical to the three-bit lookup in the eye shader.
+/// Three bits reserved for the source eye key from the verified cast.
 pub const HERO_EYE_COLOR_MASK: u32 = 0x7 << HERO_EYE_COLOR_SHIFT;
 pub const HERO_FLAG_IN_BORE: u32 = 1 << 8;
 /// Male avatar flag for subtle lower-jaw/upper-lip cool chromophore & stubble micro-relief.
