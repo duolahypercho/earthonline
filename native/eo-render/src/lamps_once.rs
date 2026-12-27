@@ -32,7 +32,8 @@ pub const MEAN_REACH_M: f32 = 7.5;
 /// The launch names it: loaders mark their listed faces.
 pub fn launched() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| requested(std::env::args()))
+    // (part of the interior base: a tube a ray meets by chance is a soft cloud on the floor)
+    *ON.get_or_init(|| crate::room_base::part(&std::env::args().collect::<Vec<_>>(), SWITCHES[0], SWITCHES[1]))
 }
 
 /// What is in force this frame: 0 as without; 1 the faces under a lamp of the list are dark

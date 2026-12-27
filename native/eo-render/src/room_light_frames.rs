@@ -33,6 +33,12 @@
 use crate::rt_waves::swap;
 
 pub const SWITCHES: [&str; 2] = ["--room-light-frames", "--no-room-light-frames"];
+/// (`--still-settle`, part of the base; lab toggle `still_settle`) While the view does not move and
+/// the sun holds, every surface keeps `MOST` frames, rooms and streets: a mean of 240 frames moves
+/// a quarter as far from one frame to the next as one of 64. A moving view keeps what it kept.
+pub const STILL_SWITCHES: [&str; 2] = ["--still-settle", "--no-still-settle"];
+/// The card's word for it, above every count of frames.
+const SETTLE: u32 = 255;
 const TOGGLE: &str = "room_light_frames";
 const KEEP: u32 = 64;
 const MOST: u32 = 240;
@@ -86,7 +92,13 @@ pub fn frames() -> u32 {
 }
 
 pub(crate) fn card_word() -> u32 {
-    frames() << SHIFT
+    let keep = frames();
+    let settle = keep > 0 && built() && crate::lab::toggle_bool("still_settle", settles());
+    (if settle { SETTLE } else { keep }) << SHIFT
+}
+
+fn settles() -> bool {
+    crate::room_base::part(crate::rt_gi::process_args(), STILL_SWITCHES[0], STILL_SWITCHES[1])
 }
 
 const START: &str = "    var hist = vec4<f32>(0.0);\n    var mom = vec4<f32>(0.0);\n    if (rt.prev_cam.w > 0.5) {\n";
@@ -152,8 +164,12 @@ pub(crate) fn temporal(mut s: String) -> String {
 // (`--room-light-frames`; room_light_frames.rs)
 fn rlf_frames(p: vec3f) -> f32 {{
     let keep = (u32(rt_water.lamps.w + .5) >> {SHIFT}u) & 255u;
-    if (keep == 0u || rt.params.w < {STILL} || rt_iv_eval(p).seal_sky <= .05) {{ return 0.; }}
-    return f32(keep);
+    if (keep == 0u || rt.params.w < {STILL}) {{ return 0.; }}
+    let settle = keep == {SETTLE}u;
+    // (`--still-settle`) the same eye and the same way of looking as last frame
+    if (settle && rt.prev_cam.w > .5 && all(rt.prev_cam.xyz == rt.cam.xyz) && all(rt.prev_fwd.xyz == rt.fwd.xyz)) {{ return {MOST}.; }}
+    if (rt_iv_eval(p).seal_sky <= .05) {{ return 0.; }}
+    return f32(select(keep, {KEEP}u, settle));
 }}
 const RLF_RECENT: f32 = {RECENT}.;
 // The average within three standard errors of the recent frames' mean, plus 1 %, and stored
@@ -177,6 +193,30 @@ fn rlf_held(v: vec4f, recent: vec2f, sky_luma: f32, n: f32, keep: f32, px: vec2u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A surface's average over frames of noisy light, as the history counts them: how far it
+    /// moves from one frame to the next, at 64 frames and at `MOST`.
+    #[test]
+    fn still_settle_moves_a_quarter_as_far_each_frame() {
+        let moved = |keep: u32| {
+            let (mut held, mut n, mut most, mut seed) = (1.0f32, 0.0f32, 0.0f32, 7u32);
+            for frame in 0..1200 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let now = (seed >> 16) as f32 / 32768.0; // mean 1
+                n = (n + if n >= 16.0 { 0.5 } else { 1.0 }).min(keep as f32);
+                let next = held + (now - held) / n;
+                if frame >= 900 {
+                    most = most.max((next - held).abs());
+                }
+                held = next;
+            }
+            most
+        };
+        let (as_before, still) = (moved(KEEP), moved(MOST));
+        println!("largest step a frame: {:.2} % at {KEEP} frames, {:.2} % at {MOST}", 100.0 * as_before, 100.0 * still);
+        assert!(still < 0.3 * as_before, "{still} {as_before}");
+        assert!(MOST < SETTLE && SETTLE << SHIFT < 1 << 20, "the word stays clear of room_smooth.rs's");
+    }
 
     // (the stage itself is validated in lumen/jitter_tests.rs)
     #[test]
