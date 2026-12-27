@@ -75,8 +75,11 @@ fn ag_pipe_people() -> bool {
     return AG_PIPE != 1u;
 }
 
+// `@invariant`, here and in the velocity pass (sky_velocity.wgsl): that pass is depth-tested against
+// this position from a shader compiled apart. Under fast math the two may round a vertex differently,
+// by up to the world's own step at city distance, and single triangles then fail the test.
 struct AgOut {
-    @builtin(position) clip: vec4<f32>,
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,

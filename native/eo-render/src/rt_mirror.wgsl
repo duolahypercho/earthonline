@@ -253,6 +253,100 @@ fn rm_leave_cabin(o: vec3f, l: vec3f, own: u32) -> f32 {
     return past;
 }
 
+// ---- A mirror at night ----
+// What a ray brings back from the traced scene is its surfaces under their light. By night the
+// sources are most of a mirror's picture, and the scene barely holds them: a car's lamp is a few
+// triangles of its coarse copy at about the screen's white, a lit window is painted by the
+// raster alone. A mirror's ray adds both, from the lamps the frame lists and the pane it met.
+// By day neither runs.
+
+// The radiance of a lamp's lens on screen (in screens' whites), its glare beside it, and its
+// half width (m).
+struct RmLamp { core: f32, halo: f32, radius: f32, lo: f32, hi: f32 };
+fn rm_lamp_look(kind: u32) -> RmLamp {
+    switch kind {
+        // a head lamp: within some 60 degrees of its beam's way
+        case 1u: { return RmLamp(12.0, 0.18, 0.07, 0.3, 0.8); }
+        // a tail or stop lamp
+        case 7u, 8u: { return RmLamp(3.0, 0.12, 0.08, 0.0, 0.5); }
+        // a reverse lamp, a signal
+        case 2u: { return RmLamp(2.5, 0.08, 0.04, -0.1, 0.4); }
+        // a street lamp, its head from anywhere under it
+        case 0u, 3u: { return RmLamp(6.0, 0.10, 0.18, -0.2, 0.2); }
+        default: { return RmLamp(0.0, 0.0, 0.0, 0.0, 1.0); }
+    }
+}
+
+// How far behind the first thing the ray met a lamp still shows: a lamp's listed place lies
+// inside its own lens and body (m).
+const RM_LAMP_DEPTH_M: f32 = 0.8;
+
+// What the listed lamps show along the mirrored ray from `world`, to `reach` (m): each as a disc
+// of its real angular size, no smaller than a pixel and a fifth, with a small glare round it.
+// `vd` is the mirror's distance from the eye (a flat mirror shows a lamp as far as both ways).
+fn rm_lamps(world: vec3f, l: vec3f, reach: f32, vd: f32) -> vec3f {
+    let px = 0.8 / f32(rr.size.w);
+    var sum = vec3f(0.0);
+    let n = min(rt_local_count[0], min(u32(rt_water.lights.z + 0.5), 1024u));
+    for (var i = 0u; i < n; i++) {
+        let li = rt_fetch_local_light(i);
+        let k = rm_lamp_look(li.kind);
+        if (k.core <= 0.0 || li.intensity <= 0.0) { continue; }
+        // (rt_dynamic_lights.rs) one entry that stands for a car's two lamps says how far to
+        // either side of it they are
+        let apart = select(0.0, li.pad, (li.kind == 1u || li.kind == 7u) && li.pad > 0.2 && li.pad < 1.5);
+        let side = normalize(cross(li.dir, vec3f(0.0, 1.0, 0.0)) + vec3f(1e-5, 0.0, 0.0)) * apart;
+        for (var s = 0; s < select(1, 2, apart > 0.0); s++) {
+            let to = li.pos + side * select(-1.0, 1.0, s == 0) - world;
+            let t = dot(to, l);
+            if (t < 0.5 || t > reach + RM_LAMP_DEPTH_M) { continue; }
+            let d = t + vd;
+            let size = k.radius / d;
+            let shown = max(size, 1.2 * px);
+            let off = length(to - l * t) / d;
+            if (off > 6.0 * shown) { continue; }
+            let facing = smoothstep(k.lo, k.hi, dot(li.dir, -l));
+            // (smaller than it is shown, its light is spread over the wider disc)
+            let fill = size / shown;
+            let core = (1.0 - smoothstep(0.8 * shown, 1.2 * shown, off)) * min(4.0 * fill * fill, 1.0);
+            let q = off / (2.0 * shown);
+            let halo = (1.0 - smoothstep(3.0 * shown, 6.0 * shown, off)) * min(4.0 * fill * fill, 1.0) / (1.0 + q * q);
+            let tint = li.color / max(max(li.color.r, max(li.color.g, li.color.b)), 1e-4);
+            sum += tint * (facing * (k.core * core + k.halo * halo));
+        }
+    }
+    return min(sum, vec3f(16.0)) / max(look.key.w, 0.15);
+}
+
+// The lit room behind a facade's pane the ray met: rooms of 3.1 m in storeys of 3.4 m, lit in
+// runs (a household, a tenant) by the rooms' own dusk and occupancy, each in its lamp's colour
+// and level, as `--traced-windows` lights them across a street (rt_reflect.wgsl). The raster
+// picks its lit windows from the building's own vertex data, which a ray does not have: the
+// share and the look agree, not the very window.
+fn rm_room_light(p: vec3f, n: vec3f) -> vec3f {
+    let dusk = clamp(look.rooms_env.x, 0.0, 1.0);
+    if (dusk <= 0.0) { return vec3f(0.0); }
+    let y_g = p.y - (look.cam_pos.y - 1.7);
+    let along = dot(p, normalize(vec3f(-n.z, 0.0, n.x) + vec3f(1e-5, 0.0, 0.0)));
+    let plane = floor(dot(p.xz, n.xz) * 0.25);
+    let storey = floor(y_g / 3.4);
+    let room = rm_hash(vec3f(floor(along / 3.1), storey, plane));
+    let run_m = 3.1 * mix(2.0, 5.0, rm_hash(vec3f(storey, plane, 3.7)));
+    let run = rm_hash(vec3f(floor((along + 17.0 * rm_hash(vec3f(plane, storey, 9.1))) / run_m), storey, plane + 0.5));
+    let street = abs(y_g) < 4.6;
+    let share = mix(0.28, 0.62, max(clamp(look.rooms_env.y, 0.0, 1.0) * 0.6, clamp(look.rooms_work.x, 0.0, 1.0)));
+    let chance = select(select(0.07, 0.88, run < share), max(clamp(look.rooms_env.z, 0.0, 1.0), 0.70), street);
+    if (fract(room * 17.9) >= chance) { return vec3f(0.0); }
+    let warm = fract(room * 5.3);
+    let col = select(select(select(vec3f(0.93, 0.99, 0.96), vec3f(1.0, 0.95, 0.84), warm < 0.86), vec3f(1.04, 0.90, 0.72), warm < 0.66), vec3f(1.08, 0.84, 0.60), warm < 0.36);
+    let lum = select(0.34, 0.55, street) * exp2(mix(-1.4, 0.9, fract(room * 23.3)));
+    return col * (lum * dusk / max(look.key.w, 0.15));
+}
+
+fn rm_hash(c: vec3f) -> f32 {
+    return fract(sin(dot(c, vec3f(12.9898, 78.233, 37.719))) * 43758.5453);
+}
+
 // 5. One mirror ray a listed pixel.
 @compute @workgroup_size(64)
 fn rm_trace(@builtin(global_invocation_id) gid: vec3u) {
@@ -308,6 +402,29 @@ fn rm_trace(@builtin(global_invocation_id) gid: vec3u) {
 // sf:end
     } else {
         rad = rr_eval_miss(world, n, o, l, gc.a, gd.a * 4.0).rgb;
+    }
+    // By day a house front can come back with no light at all: its hit's light from all round is
+    // the probes' (rr_bounced_hit), and a probe behind a wall gives a recess none, though it
+    // counts as covered. Such a wall showed as hard black strips. It gets the sky the uncovered
+    // hit gets, by what it sees of it, and never under a quarter: the street throws that much
+    // back into a recess (an estimate).
+    if (glass_mirror && hit.hit && look.sun.y > 0.05 && (hit.flags & (RT_HF_FACADE | RT_HF_STREET)) != 0u && lk_luma(rad) < 0.01 / max(look.key.w, 0.15)) {
+        let at = o + l * hit.t + hit.n * 0.01;
+        let sky = rr.params.z * max(rt_sun_visible(at, normalize(hit.n + vec3f(0.0, 1.0, 0.0)), rr.fwd.w), 0.25);
+// sf:!RT_REFINE+
+        rad = max(rad, rt_hit_light(hit, o, l, sky, 2.0 * rr.fwd.w));
+// sf:RT_REFINE+
+        rad = max(rad, rt_hit_light(hit, o, l, sky, 2.0 * rr.fwd.w, 1.0));
+// sf:end
+    }
+    if (glass_mirror && look.sun.y < 0.05) {
+        var reach = rr.fwd.w;
+        if (hit.hit) {
+            let at = o + l * hit.t;
+            reach = dot(at - world, l);
+            if ((hit.flags & (RT_F_GLASS | RT_HF_FACADE)) == (RT_F_GLASS | RT_HF_FACADE)) { rad += rm_room_light(at, hit.n); }
+        }
+        rad += rm_lamps(world, l, reach, s.y);
     }
     rad = max(rad, vec3f(0.0));
     if (any(rad != rad)) { rad = vec3f(0.0); }

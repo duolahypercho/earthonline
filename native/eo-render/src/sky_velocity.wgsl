@@ -138,7 +138,7 @@ fn ag_prev_world(
 // sf:end
 
 struct AgVelOut {
-    @builtin(position) clip: vec4<f32>,
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) cur: vec4<f32>,
     @location(1) prev: vec4<f32>,
 // sf:TAA_POLISH|MOTION_BLUR|METALFX+

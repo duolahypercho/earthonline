@@ -7525,6 +7525,9 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         assert!(crate::wgsl!("agents_draw.wgsl").contains(&format!("out.clip = zstab_project(pose.world, {AS_DRAWN}")));
         assert!(crate::wgsl!("sky_velocity.wgsl").contains(&format!("out.clip = zstab_project(drawn, {AS_DRAWN}")));
         assert!(!crate::wgsl!("sky_velocity.wgsl").contains("out.clip = frame.view_proj *"));
+        for (source, out) in [(crate::wgsl!("agents_draw.wgsl"), "AgOut"), (crate::wgsl!("sky_velocity.wgsl"), "AgVelOut")] {
+            assert!(source.contains(&format!("struct {out} {{\n    @builtin(position) @invariant clip")), "{out}");
+        }
         // a mirror's silvered glass takes no lamp of its own (`sky_silvered`, set before its light)
         let draw = crate::wgsl!("agents_draw.wgsl");
         assert!(draw.find("sky_silvered = ag_silver.x > 0.0;").expect("set") < draw.find("var c = look_light(g.s").expect("lit"));
