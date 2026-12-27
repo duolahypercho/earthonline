@@ -935,11 +935,6 @@ fn cabin(body: &str) -> Option<[[f64; 2]; 3]> {
     })
 }
 
-/// The share of a wheelhouse's sky that comes in by its glass (estimate: its windows' share of
-/// the walls and roof). With all of it, the cabin kept none of the sky out, and every rule of a
-/// room, which asks for a volume that keeps out more than half, passed the boats by.
-const WHEELHOUSE_GLASS: f64 = 0.4;
-
 /// The hit cells' key (hit_cache.wgsl `lh_key`) of something that moves inside a room (a boat's
 /// hull, a lift's car, a train): taken in its own frame, so the light a face has gathered stays
 /// with the face while it rocks, and in cells no larger than a room's.
@@ -967,16 +962,16 @@ fn lh_key(p0: vec3f, n0: vec3f, size0: f32, what: u32, owner: u32) -> vec2u {
 ");
 }
 
-/// The cabin of the boat `body` at `at` heading `yaw`. A wheelhouse glazed all round: unsealed, so
-/// sun and sky reach it as they do now (its glass is solid to the rays), and the camera knows it
-/// for a room. Its door is aft.
+/// The cabin of the boat `body` at `at` heading `yaw`: a room as any other, with openings all
+/// round. Its daylight comes in by the rays, through the windows of the hull they trace
+/// (props_lib.rs `cabin_mesh`).
 pub fn boat_room(body: &str, at: [f64; 3], yaw: f64) -> Option<InteriorVolume> {
     let bounds = cabin(body)?;
     let room = carried(at, yaw, bounds);
     let all = IV_PORTAL_FRONT | IV_PORTAL_BACK | IV_PORTAL_LEFT | IV_PORTAL_RIGHT;
     let [w, d] = room.size;
     let heights = [room.floor, room.top];
-    RoomSpec { open: all, doorway: [0.0, w], reach: bounds[1][1] - bounds[1][0], glass_roof: WHEELHOUSE_GLASS, spans: [[0.0, w], [0.0, w], [0.0, d], [0.0, d]], heights, ..room }.volume(None)
+    RoomSpec { open: all, doorway: [0.0, w], reach: bounds[1][1] - bounds[1][0], spans: [[0.0, w], [0.0, w], [0.0, d], [0.0, d]], heights, ..room }.volume(None)
 }
 
 /// How an interior of the game takes its light.
@@ -1459,10 +1454,87 @@ mod tests {
         let at = [10.0, 0.0, 20.0];
         let boats = ["fishingBoat-a", "motorYacht-b", "sailYacht-a"].map(|b| boat_room(b, at, 0.7).unwrap());
         for v in boats {
-            let sky = if v.portal_rect[2] as u32 & IV_PORTAL_TRANSLUCENT_ROOF != 0 { v.portal_rect[0] } else { 1.0 };
-            assert!(v.flags() & IV_SEAL_SKY != 0 && sky > 0.5 && sky < 1.0, "{sky}");
+            // no sky but by the rays: no glass share
+            assert!(v.flags() & IV_SEAL_SKY != 0 && v.portal_rect[2] as u32 & IV_PORTAL_TRANSLUCENT_ROOF == 0);
         }
         assert!(lift_room(at, 0.3, 0.0).unwrap().flags() & IV_SEAL_SKY != 0);
+    }
+
+    /// From the middle of each cabin, in the hull the rays trace: most ways end on a wall, the
+    /// ways out lead through a pane or the open door, and there is a way out by the panes. A sail
+    /// boat's cabin lies under the deck: nearly every way from its middle is wall, and only some
+    /// of its panes are seen from there.
+    #[test]
+    fn a_boats_cabin_is_walled_but_for_its_windows() {
+        let root = eo_kit::repo_root().expect("repo root");
+        for (body, stopped, aimed) in [("fishingBoat-a", 0.80..0.92, 0.9), ("motorYacht-b", 0.80..0.92, 0.25), ("sailYacht-a", 0.95..1.0, 0.03)] {
+            let bytes = std::fs::read(root.join(format!("public/assets/boats/{body}-walkable.glb"))).unwrap();
+            let model = eo_assets::glb::cook_glb(&bytes).unwrap();
+            let (mut walls, mut panes) = (vec![], vec![]);
+            for part in &model.parts {
+                let glass = model.materials[part.material as usize].name == "Marine glazing";
+                let first = part.first_index as usize;
+                for t in model.indices[first..first + part.index_count as usize].chunks_exact(3) {
+                    let tri = [0, 1, 2].map(|k| model.positions[t[k] as usize].map(f64::from));
+                    if glass { panes.push(tri) } else { walls.push(tri) }
+                }
+            }
+            let [x, y, z] = cabin(body).unwrap();
+            let middle = [(x[0] + x[1]) / 2.0, (y[0] + y[1]) / 2.0, (z[0] + z[1]) / 2.0];
+            let n = 500;
+            let ways = (0..n).map(|i| {
+                let h = 1.0 - 2.0 * (f64::from(i) + 0.5) / f64::from(n);
+                let (r, a) = ((1.0 - h * h).sqrt(), f64::from(i) * 2.399_963_229_728_653);
+                [r * a.cos(), h, r * a.sin()]
+            });
+            let (mut met, mut stray, mut by_pane) = (0, 0, 0);
+            for d in ways {
+                if nearest_hit(&walls, middle, d).is_some() {
+                    met += 1;
+                } else if nearest_hit(&panes, middle, d).is_some() {
+                    by_pane += 1;
+                } else {
+                    stray += 1;
+                }
+            }
+            let share = f64::from(met) / f64::from(n);
+            assert!(stopped.contains(&share), "{body}: {share} of the ways end on a wall");
+            // what is neither wall nor pane is the doorway: a small part
+            assert!(f64::from(stray) / f64::from(n) < 0.06, "{body}: {stray} stray ways");
+            let out = panes
+                .iter()
+                .filter(|t| {
+                    let c: [f64; 3] = std::array::from_fn(|i| (t[0][i] + t[1][i] + t[2][i]) / 3.0);
+                    let d: [f64; 3] = std::array::from_fn(|i| c[i] - middle[i]);
+                    let len = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+                    nearest_hit(&walls, middle, d.map(|v| v / len)).is_none()
+                })
+                .count();
+            assert!(out as f64 >= aimed * panes.len() as f64 && (body.starts_with("sail") || by_pane > 25), "{body}: {out} of {} panes seen out, {by_pane} ways", panes.len());
+        }
+    }
+
+    /// The nearest of `tris` along the unit way `d` from `o` (m).
+    fn nearest_hit(tris: &[[[f64; 3]; 3]], o: [f64; 3], d: [f64; 3]) -> Option<f64> {
+        let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        tris.iter()
+            .filter_map(|t| {
+                let (e1, e2) = (sub(t[1], t[0]), sub(t[2], t[0]));
+                let p = cross(d, e2);
+                let det = dot(e1, p);
+                if det.abs() < 1e-12 {
+                    return None;
+                }
+                let s = sub(o, t[0]);
+                let u = dot(s, p) / det;
+                let q = cross(s, e1);
+                let v = dot(d, q) / det;
+                let at = dot(e2, q) / det;
+                (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && at > 0.02).then_some(at)
+            })
+            .min_by(f64::total_cmp)
     }
 
     /// A wall point of a box that rocks, heaves and yaws: its cell in the box's own frame is one
