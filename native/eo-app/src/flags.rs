@@ -354,6 +354,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--wave-reflections".into(), "--no-wave-reflections".into()));
     registered.insert(("--bay-colour".into(), "--no-bay-colour".into()));
     registered.insert(("--sea-patches".into(), "--no-sea-patches".into()));
+    registered.insert(("--foam-lace".into(), "--no-foam-lace".into()));
     registered.insert(("--water-line".into(), "--no-water-line".into()));
     registered.insert(("--surf-strip".into(), "--no-surf-strip".into()));
     registered.insert(("--lit-rain".into(), "--no-lit-rain".into()));
