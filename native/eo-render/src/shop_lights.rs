@@ -223,6 +223,39 @@ pub fn lights_of(bay: &Bay, key: u32, level: u8) -> Vec<GpuShopLight> {
     lights_of_front(bay, key, level, false)
 }
 
+/// (`--city-lights`) The most a sign's or shop's light may carry of one channel
+/// over its luminance: past it a coat or a pavement reads as one solid tint.
+const SPILL_PEAK: f64 = 1.9;
+
+/// (`--city-lights`) The light a coloured sign or front throws, at unit
+/// luminance: its own hue, softened with the white of the tube's glass, the
+/// shop behind and the wall round it (INFERRED), no channel over `SPILL_PEAK`.
+fn soft_spill(colour: [f64; 3]) -> [f64; 3] {
+    let unit = |c: [f64; 3]| {
+        let l = (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).max(1e-6);
+        c.map(|v| v / l)
+    };
+    let c = unit(colour).map(|v| 0.7 * v + 0.3);
+    let peak = c.iter().copied().fold(0.0, f64::max);
+    if peak <= SPILL_PEAK {
+        return unit(c);
+    }
+    // toward white (1, 1, 1: luminance 1) until the peak is the cap
+    let k = (SPILL_PEAK - 1.0) / (peak - 1.0);
+    unit(c).map(|v| 1.0 + (v - 1.0) * k)
+}
+
+/// (`--city-lights`) A quarter of the fronts light in a colour of their own: red,
+/// green, blue, amber or white.
+fn front_accent(key: u32, base: [f64; 3]) -> [f64; 3] {
+    let h = key.wrapping_mul(2246822519) >> 8;
+    if h % 4 != 0 {
+        return base;
+    }
+    let tints = [[1.0, 0.16, 0.08], [0.2, 1.0, 0.4], [0.18, 0.34, 1.0], [1.0, 0.56, 0.16], [0.9, 0.95, 1.0]];
+    tints[(h / 4 % 5) as usize]
+}
+
 /// Trade-diverse night sidewalk spill tint at unit luminance (`0.2126 R + 0.7152 G + 0.0722 B == 1.0`),
 /// enabled when high-detail buildings are active so SF night corridors show warm amber cafes/diners,
 /// cool white/cyan pharmacies & markets, and colorful bars/boutiques spilling onto sidewalks.
@@ -290,7 +323,10 @@ fn trade_spill_colour(kind: ShopKind, key: u32, base: [f64; 3]) -> [f64; 3] {
 /// `boarded`: placed (so every bay keeps its lights) but never lit.
 pub fn lights_of_front(bay: &Bay, key: u32, level: u8, boarded: bool) -> Vec<GpuShopLight> {
     let h = if boarded { shops::Hours { open: 0.0, span: 0.0, security: 0.0 } } else { shops::hours(bay.kind, key) };
-    let col = trade_spill_colour(bay.kind, key, shops::colour(bay.kind, key));
+    let mut col = trade_spill_colour(bay.kind, key, shops::colour(bay.kind, key));
+    if crate::far_wear::city_lights() {
+        col = soft_spill(front_accent(key, col));
+    }
     let lum = shops::luminance(bay.kind, key);
     let n = if level >= 2 { ((bay.width / BAY_SPLIT_M).ceil() as usize).max(2) } else { 1 };
     let area = bay.width * bay.height / n as f64;
@@ -335,7 +371,11 @@ pub fn sign_lights_of(records: &[eo_kit::clutter::SignLightRecord], base_y: f64,
         }
         let raw = rec.color_rgb;
         let lum = (0.2126 * raw[0] + 0.7152 * raw[1] + 0.0722 * raw[2]).max(0.18);
-        let colour = [raw[0] / lum, raw[1] / lum, raw[2] / lum];
+        let mut colour = [raw[0] / lum, raw[1] / lum, raw[2] / lum];
+        let city = crate::far_wear::city_lights();
+        if city {
+            colour = soft_spill([f64::from(colour[0]), f64::from(colour[1]), f64::from(colour[2])]).map(|v| v as _);
+        }
         let area_raw = (rec.size[0] as f64 * rec.size[1] as f64).max(0.12);
         let (area, candela, range, gpu_kind) = match rec.kind {
             SignLightKind::NeonBlade => {
@@ -365,6 +405,8 @@ pub fn sign_lights_of(records: &[eo_kit::clutter::SignLightRecord], base_y: f64,
         };
         let key = building_key.wrapping_mul(2654435761) ^ rec.schedule_hash;
         let h01 = ((key >> 8) & 0xffff) as f64 / 65535.0;
+        // (`--city-lights`) a street sign's light is a small one and gone within a few metres
+        let (candela, range) = if city { (candela * 0.6, range.min(6.0)) } else { (candela, range) };
         // Lively SF evening/night hours (most bars/diners/neon signs open past 22:00-02:00, ~18% 24h, ~12% early close).
         let (open, span, security) = if matches!(rec.kind, SignLightKind::Lightbox) {
             if h01 < 0.15 {
@@ -1233,5 +1275,22 @@ mod tests {
         let rooms = crate::wgsl!("rooms.wgsl");
         assert!(rooms.contains("wx_vacant = select(0.0, 1.0, front.found && front.vacant);") && rooms.contains("rm_w5.z = wx_vacant;"));
         assert!(rooms_wgsl().contains("fn sr_front(") && rooms_wgsl().contains(&format!("const SR_PLANE: f32 = {FRONT_PLANE_M:.4};")));
+    }
+}
+
+#[cfg(test)]
+mod soft_spill_tests {
+    use super::{SPILL_PEAK, soft_spill};
+
+    #[test]
+    fn a_signs_light_keeps_its_hue_and_never_turns_one_channel_solid() {
+        let lum = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for raw in [[1.0, 0.0, 0.6], [0.0, 0.2, 1.0], [1.0, 0.08, 0.0], [0.1, 1.0, 0.3], [1.0, 1.0, 1.0]] {
+            let c = soft_spill(raw);
+            assert!((lum(c) - 1.0).abs() < 1e-6, "{raw:?} {c:?}");
+            assert!(c.iter().all(|v| *v > 0.0 && *v <= SPILL_PEAK + 1e-6), "{raw:?} {c:?}");
+        }
+        let magenta = soft_spill([1.0, 0.0, 0.6]);
+        assert!(magenta[0] > magenta[1] && magenta[2] > magenta[1]);
     }
 }

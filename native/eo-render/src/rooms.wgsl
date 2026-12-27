@@ -5154,10 +5154,10 @@ const CL_AT = array<vec4<f32>, 29>(
     vec4<f32>(1462.000, -1898.000, 22.000, 80.000),
     vec4<f32>(1462.000, -1898.000, 22.000, 100.000),
     vec4<f32>(1462.000, -1898.000, 12.000, 150.000),
-    vec4<f32>(4.000, -140.000, 26.000, 12.000),
-    vec4<f32>(4.000, -140.000, 75.000, 8.000),
-    vec4<f32>(4.000, -140.000, 26.000, 12.000),
-    vec4<f32>(4.000, -140.000, 75.000, 9.000),
+    vec4<f32>(4.000, -140.000, 30.000, 12.000),
+    vec4<f32>(4.000, -140.000, 140.000, 8.000),
+    vec4<f32>(4.000, -140.000, 30.000, 12.000),
+    vec4<f32>(4.000, -140.000, 140.000, 9.000),
     vec4<f32>(2806.000, 1114.000, 35.000, 0.000),
     vec4<f32>(1658.000, -876.000, 35.000, 0.000),
     vec4<f32>(805.000, -2605.000, 35.000, 0.000),
@@ -5288,18 +5288,18 @@ const CL_RGB = array<vec3<f32>, 174>(
     vec3<f32>(1.000, 0.720, 0.420),
     vec3<f32>(1.000, 0.720, 0.420),
     vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.084, 0.190),
-    vec3<f32>(1.000, 0.084, 0.190),
-    vec3<f32>(1.000, 0.084, 0.190),
-    vec3<f32>(1.000, 0.084, 0.190),
-    vec3<f32>(1.000, 0.084, 0.190),
-    vec3<f32>(1.000, 0.084, 0.190),
-    vec3<f32>(0.320, 0.040, 1.000),
-    vec3<f32>(0.320, 0.040, 1.000),
-    vec3<f32>(0.320, 0.040, 1.000),
-    vec3<f32>(0.320, 0.040, 1.000),
-    vec3<f32>(0.320, 0.040, 1.000),
-    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(1.000, 0.020, 0.010),
+    vec3<f32>(1.000, 0.020, 0.010),
+    vec3<f32>(1.000, 0.020, 0.010),
+    vec3<f32>(1.000, 0.020, 0.010),
+    vec3<f32>(1.000, 0.020, 0.010),
+    vec3<f32>(1.000, 0.020, 0.010),
+    vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(0.030, 1.000, 0.220),
     vec3<f32>(0.820, 0.920, 1.000),
     vec3<f32>(0.820, 0.920, 1.000),
     vec3<f32>(0.820, 0.920, 1.000),
@@ -5412,11 +5412,21 @@ fn cl_neon(roll: f32) -> vec3<f32> {
 // keep their own shading and picture; a listing only gives them its colour.
 
 // a floodlight's contribution `lit` (the model's own, with its directions and
-// relief) in the listed colour of the night
+// relief) in the listed colour of the night. The row is the one within reach
+// whose height band the point is in or nearest to, so no part of a building is
+// left white between two bands. The light keeps the model's falloff: it is rolled
+// off toward `CL_FLOOD_KNEE` cd/m2 instead of clipping, and washes toward white
+// where it is bright, as a filtered floodlight does on pale stone.
+const CL_FLOOD_KNEE: f32 = 16.0;
+
 fn cl_recolor(lit: vec3<f32>, pos: vec3<f32>) -> vec3<f32> {
-    if (!CL_ON) {
+    let w = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let unit = skyu.bloom_w2.z * look.rooms_env.x; // one cd/m2 in the frame's units
+    if (!CL_ON || unit <= 0.0) {
         return lit;
     }
+    var best = 1e9;
+    var tone = vec3<f32>(0.0);
     for (var i = 0u; i < CL_N; i = i + 1u) {
         var at = CL_AT;
         var ys = CL_Y;
@@ -5424,17 +5434,27 @@ fn cl_recolor(lit: vec3<f32>, pos: vec3<f32>) -> vec3<f32> {
         var model = CL_MODEL;
         let a = at[i];
         let y = ys[i];
-        if (model[i] == 0u || u32(y.z) != 1u || distance(pos.xz, a.xy) > a.z || pos.y < y.x || pos.y > y.y
+        if (model[i] == 0u || u32(y.z) != 1u || distance(pos.xz, a.xy) > a.z
             || (when[i] != 0u && (when[i] == 2u) != CL_HOLIDAY)) {
             continue;
         }
-        var rgb = CL_RGB;
-        let c = rgb[i * 6u + (CL_DAY + i) % max(u32(y.w), 1u)];
-        let w = vec3<f32>(0.2126, 0.7152, 0.0722);
-        // the same light through a coloured filter, held near the white's level so it reads
-        return c * (dot(lit, w) * 0.85 / max(dot(c, w), 0.25));
+        // off its band by this much, a tighter row first where both hold the point
+        let off = max(max(y.x - pos.y, pos.y - y.y), 0.0) + a.z * 0.001;
+        if (off < best) {
+            best = off;
+            var rgb = CL_RGB;
+            tone = rgb[i * 6u + (CL_DAY + i) % max(u32(y.w), 1u)];
+        }
     }
-    return lit;
+    if (best >= 1e9) {
+        return lit;
+    }
+    let white = dot(lit, w) / unit; // cd/m2 the model's white light would show
+    let level = white / (1.0 + white / CL_FLOOD_KNEE);
+    let wash = 0.10 + 0.35 * smoothstep(8.0, 40.0, white);
+    let c = mix(tone, vec3<f32>(1.0), wash);
+    // a filter passes less light than it is given: never brighter than the white's level
+    return c * (level / max(dot(c, w), 0.45) * unit);
 }
 
 // the Salesforce crown's own picture (lm_led4's figures) in the night's colours,

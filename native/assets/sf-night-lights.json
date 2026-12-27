@@ -227,7 +227,7 @@
    "name": "City Hall dome, plain evening",
    "x": 4,
    "z": -140,
-   "radius_m": 26,
+   "radius_m": 30,
    "ground_m": 16.8,
    "y0_m": 34,
    "y1_m": 94,
@@ -245,7 +245,7 @@
    "name": "City Hall fronts, plain evening",
    "x": 4,
    "z": -140,
-   "radius_m": 75,
+   "radius_m": 140,
    "ground_m": 16.8,
    "y0_m": 0,
    "y1_m": 34,
@@ -263,17 +263,17 @@
    "name": "City Hall dome, holidays",
    "x": 4,
    "z": -140,
-   "radius_m": 26,
+   "radius_m": 30,
    "ground_m": 16.8,
    "y0_m": 34,
    "y1_m": 94,
    "kind": "flood",
    "cd": 12,
    "colours": [
-    "rose"
+    "red"
    ],
-   "basis": "photo (2023-12-02)",
-   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
+   "basis": "INFERRED for 2026: the city's 2019 schedule lights 4-25 December red and green; no 2026 page read for 21 December",
+   "source": "https://www.sf.gov/information--2019-lighting-schedule",
    "when": "holiday",
    "model": true
   },
@@ -281,17 +281,17 @@
    "name": "City Hall fronts, holidays",
    "x": 4,
    "z": -140,
-   "radius_m": 75,
+   "radius_m": 140,
    "ground_m": 16.8,
    "y0_m": 0,
    "y1_m": 34,
    "kind": "flood",
    "cd": 9,
    "colours": [
-    "purple"
+    "green"
    ],
-   "basis": "photo (2023-12-02)",
-   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
+   "basis": "INFERRED for 2026: as the dome, 2019 schedule",
+   "source": "https://www.sf.gov/information--2019-lighting-schedule",
    "when": "holiday",
    "model": true
   },

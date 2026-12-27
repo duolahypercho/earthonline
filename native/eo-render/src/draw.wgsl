@@ -7731,10 +7731,14 @@ fn shade(in: VOut) -> vec4<f32> {
         s.rough = clamp(s.rough * coating.x / max(m.params.x, 0.05), 0.05, 1.);
         s.metal = coating.y;
 // sf:CLADDING_FINISH&!SKIP_CLADDING_FLOOD+
+        let before_flood = rm_emit;
         if (LM_V3) {
             lm_flood3(&s, m, in.world);
         } else {
             lm_flood(&s, m, in.world, n_light);
+        }
+        if (CL_ON) {
+            rm_emit = before_flood + cl_recolor(rm_emit - before_flood, in.world); // (`--city-lights`)
         }
 // sf:CLADDING_FINISH+
     }
