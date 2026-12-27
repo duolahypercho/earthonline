@@ -3056,7 +3056,7 @@ mod pressure_tests {
         assert!(Pack::decode(&bad.encode()).is_err());
 
         let groups = [GpuLodGroup { center: [0.; 3], radius: 1., ready: 0, detailed: 2, kind: GROUP_KIND_KIT, level: 2 }];
-        let (geoms, ..) = build_rt_geoms(&pack.buildings, &[0], &groups, 0, 0, 0, 0, &[]).unwrap();
+        let (geoms, ..) = build_rt_geoms(&pack.buildings, &[0], &groups, 0, 0, 0, 0, &[], None).unwrap();
         assert_eq!(geoms[0].index_count, 6);
 
         let (mut rt, _) = fixture_with(&[-10.], |set| {
@@ -4318,6 +4318,7 @@ impl KitRuntime {
                 ar.index_base + i,
                 self.set.palette_base,
                 if self.split_materials { &[] } else { &a.opaque_glass_counts },
+                self.split_materials.then_some(self.set.palette_glass.as_slice()),
             ) {
                 // (`--front-fittings`) the items are traced with their tile
                 entry.0.extend(a.stats.fits.iter().filter(|f| !f.blend).map(|f| crate::rt_scene::RtGeom {
@@ -4860,6 +4861,25 @@ fn ray_clear(b: &PackBuilding, base: bool, solid_panes: u32) -> u32 {
     if base && b.door_count > 0 { b.tier_a_index_count.max(b.plan_pane_index_count) + solid_panes } else { b.plan_pane_index_count }
 }
 
+/// The runs of a building's indices (`first`, `count`, from the pack's start) that a ray meets
+/// when its glass stands in one run a palette slot (`--glass-by-material`): every run but the
+/// glass, neighbours joined. `None`: the runs do not make up the whole, so no run is left out.
+fn runs_without_glass(b: &PackBuilding, glass: &[bool]) -> Option<Vec<(u32, u32)>> {
+    let opaque = b.index_count.saturating_sub(b.tier_a_index_count.max(b.plan_pane_index_count));
+    let is_glass = |pal: u8| glass.get(usize::from(pal)).copied().unwrap_or(false);
+    if b.splits.iter().map(|r| r.1).sum::<u32>() < opaque || !b.splits.iter().any(|r| is_glass(r.2)) {
+        return None;
+    }
+    let mut out: Vec<(u32, u32)> = vec![];
+    for &(first, count, _) in b.splits.iter().filter(|r| !is_glass(r.2) && r.1 > 0) {
+        match out.last_mut() {
+            Some(last) if last.0 + last.1 == first => last.1 += count,
+            _ => out.push((first, count)),
+        }
+    }
+    Some(out)
+}
+
 /// Build RT acceleration-structure geometries for a kit tile pack while excluding
 /// buildings claimed by hand-built landmarks (`GROUP_KIND_CLAIMED`), so cached kit
 /// packs never inject invisible opaque shells into `--rt-shadows`/`--rt-reflect`/`--rt-gi`.
@@ -4874,6 +4894,8 @@ fn build_rt_geoms(
     // each building's solid panes, the run before its clear glass (`into_upload_for_glass`; none
     // where the glass is not split off)
     solid_panes: &[u32],
+    // (`--glass-by-material`) which palette slots are glass, where a building's runs are one a slot
+    split_glass: Option<&[bool]>,
 ) -> Option<(Vec<crate::rt_scene::RtGeom>, Vec3, Vec3)> {
     let (mut mn, mut mx) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     let mut geoms = Vec::with_capacity(buildings.len());
@@ -4888,6 +4910,18 @@ fn build_rt_geoms(
         }
         mn = mn.min(Vec3::from(b.min));
         mx = mx.max(Vec3::from(b.max));
+        // (`--interior-light`) an enterable house's glass in runs of its own is left out run by run
+        if let Some(runs) = split_glass.filter(|_| crate::room_base::asked() && b.door_count > 0).and_then(|g| runs_without_glass(b, g)) {
+            geoms.extend(runs.into_iter().filter(|r| r.1 >= 3).map(|(first, count)| crate::rt_scene::RtGeom {
+                base_vertex: vertex_base + b.vertex_start,
+                vertex_count: b.vertex_count,
+                first_index: index_base + first,
+                index_count: count / 3 * 3,
+                material: palette_base,
+                kind: ObjectKind::Kit as u32,
+            }));
+            continue;
+        }
         geoms.push(crate::rt_scene::RtGeom {
             base_vertex: vertex_base + b.vertex_start,
             vertex_count: b.vertex_count,
@@ -5139,7 +5173,7 @@ mod window_depth_tests {
         ];
         let building_group = [group_base, group_base + 1];
 
-        let (geoms, mn, mx) = build_rt_geoms(&[b_claimed.clone(), b_active], &building_group, &groups, group_base, 1000, 2000, 7, &[])
+        let (geoms, mn, mx) = build_rt_geoms(&[b_claimed.clone(), b_active], &building_group, &groups, group_base, 1000, 2000, 7, &[], None)
             .expect("active kit building remains traced");
         assert_eq!(geoms.len(), 1, "claimed landmark must be excluded from Kit RT BLAS");
         assert_eq!(geoms[0].base_vertex, 1012);
@@ -5148,7 +5182,7 @@ mod window_depth_tests {
         assert_eq!(mx, Vec3::new(-3480.0, 82.0, 520.0));
 
         // Tile containing ONLY claimed landmarks must return None (never empty/inverted bounds).
-        assert!(build_rt_geoms(&[b_claimed], &building_group, &groups, group_base, 1000, 2000, 7, &[]).is_none());
+        assert!(build_rt_geoms(&[b_claimed], &building_group, &groups, group_base, 1000, 2000, 7, &[], None).is_none());
     }
 }
 
@@ -5213,5 +5247,23 @@ mod short_arena_tests {
             assert_eq!(frames(room, &seen, true), 0, "room {room}");
             assert_eq!(frames(room, &[false; 6], true), 0, "none in view, room {room}");
         }
+    }
+}
+
+#[cfg(test)]
+mod split_glass_ray_tests {
+    use super::{PackBuilding, runs_without_glass};
+
+    /// A house with its runs one a palette slot: the glass runs go, the walls before and after
+    /// them stay joined, and the clear panes at the tail are not met at all.
+    #[test]
+    fn a_houses_split_glass_is_left_out_of_the_rays() {
+        let glass = [false, true, false];
+        let b = PackBuilding { index_start: 100, index_count: 66, tier_a_index_count: 6,
+            splits: vec![(100, 30, 0), (130, 6, 1), (136, 12, 2), (148, 12, 0)], ..Default::default() };
+        assert_eq!(runs_without_glass(&b, &glass), Some(vec![(100, 30), (136, 24)]));
+        assert_eq!(runs_without_glass(&b, &[false; 3]), None, "no glass: the one run as before");
+        let short = PackBuilding { splits: vec![(100, 6, 1)], ..b };
+        assert_eq!(runs_without_glass(&short, &glass), None, "runs that do not make the whole are left alone");
     }
 }

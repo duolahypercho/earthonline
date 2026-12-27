@@ -94,6 +94,11 @@ fn bl_cam_tap(uv: vec2<f32>, e: f32) -> vec3<f32> {
     if (any(c != c)) {
         c = vec3<f32>(0.0);
     }
+    // (`--room-exposure`) the eye's share in a room and the room's gain, as the meter left them
+    // (`CamState.room_prev`, `.gain`: words 22 and 1)
+    if (arrayLength(&bl_cam_state) >= 24u && bl_cam_state[22] > 0.0 && bl_cam_state[4] > 0.5) {
+        return cam_bloom_part_room(c, e, e / bl_cam_gain() * clamp(bl_cam_state[1], 0.015625, 16384.0), bl_cam_state[22]);
+    }
     return cam_bloom_part(c, e);
 }
 
