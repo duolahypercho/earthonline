@@ -189,6 +189,20 @@ pub struct RoomSpec {
     pub heights: [f64; 2],
 }
 
+/// A hall under its own ceiling with more of the building over it: a volume's top is the
+/// ceiling over it, and its glass roof's share is only for where nothing solid lies between.
+/// The rule gave the Ferry Building's crossing, under its plaster soffit, the sky of the glass
+/// 15 m over that soffit: its ceiling read 890 cd/m2 and its floor was black beside it.
+/// `[under the ceiling at `ceiling`, over `upper`]`: the lower one has the doors, the upper
+/// one the glass.
+pub fn under_ceiling(hall: RoomSpec, ceiling: f64, upper: f64) -> [RoomSpec; 2] {
+    let heights = [hall.heights[0], hall.heights[1].min(ceiling - 0.05)];
+    [
+        RoomSpec { top: ceiling + 0.05, glass_roof: 0.0, heights, ..hall },
+        RoomSpec { floor: upper, open: 0, doorway: [0.0; 2], spans: [[0.0; 2]; 4], reach: 0.0, heights: [0.0; 2], ..hall },
+    ]
+}
+
 /// The sides in the order of `IV_PORTAL_*`'s bits.
 const SIDE_BITS: [u32; 4] = [IV_PORTAL_FRONT, IV_PORTAL_BACK, IV_PORTAL_LEFT, IV_PORTAL_RIGHT];
 const SIDE_BITS_ALL: u32 = IV_PORTAL_FRONT | IV_PORTAL_BACK | IV_PORTAL_LEFT | IV_PORTAL_RIGHT;
@@ -763,6 +777,7 @@ pub const INTERIORS: &[(&str, usize, &str, Kind)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interior_volumes::IV_PORTAL_TRANSLUCENT_ROOF;
     use std::path::Path;
 
     fn room(x: f64) -> RoomSpec {
@@ -1010,6 +1025,33 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
             });
         }
+    }
+
+    #[test]
+    fn a_crossing_under_a_ceiling_has_no_sky_overhead() {
+        let hall = RoomSpec { top: 19.4, glass_roof: 0.4, open: IV_PORTAL_FRONT | IV_PORTAL_BACK, ..room(0.0) };
+        let [low, high] = under_ceiling(hall, 4.92, 5.2).map(|s| s.marked(None, true).unwrap());
+        // no sky but through the doors below the soffit, the glass's share above it
+        assert!(low.flags() & IV_SEAL_SKY != 0);
+        assert_eq!(low.portal_rect[2] as u32 & IV_PORTAL_TRANSLUCENT_ROOF, 0);
+        assert!(high.portal_rect[2] as u32 & IV_PORTAL_TRANSLUCENT_ROOF != 0);
+        assert!(low.contains([3.0, 4.92, 4.0]) && low.contains([3.0, 4.35, 4.0]) && !low.contains([3.0, 10.0, 4.0]));
+        assert!(high.contains([3.0, 10.2, 4.0]) && !high.contains([3.0, 4.35, 4.0]));
+    }
+
+    /// The crossing's globe at 4.35 m over its floor, by the shader's own distance rule.
+    #[test]
+    fn a_globe_over_a_floor_lights_it_by_the_inverse_square() {
+        let was = interior_practical([0.0, 4.35, 0.0], [0.0, -1.0, 0.0], lamp_colour(2700.0), 1.0, 20.0, 0.35, crate::shop_lights::INTERIOR_TUBE_Z_KIND, false);
+        let l = lamp(fitting(was, GLOBE_LM));
+        let d = f64::from(4.35_f32 - 0.02);
+        let rule = "max(distance_squared, 0.04) + 0.45 * clamp(size, 0.25, 1.2) + 0.22";
+        assert!(include_str!("look_common.wgsl").contains(rule));
+        let d2 = (d * d).max(0.04) + 0.45 * f64::from(l.area).clamp(0.25, 1.2) + 0.22;
+        let window = (1.0 - (d / f64::from(l.range)).powi(4)).powi(2);
+        let (lux, law) = (f64::from(l.candela) * window / d2, f64::from(l.candela) / (d * d));
+        assert!((lux / law - 1.0).abs() < 0.1, "{lux} lux for {law}");
+        assert!(lux > 15.0 && l.security > 1.5, "{lux} lux, in lux");
     }
 
     #[test]

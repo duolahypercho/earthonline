@@ -101,8 +101,9 @@ pub const EAST_GOURMET_BAYS: [usize; 4] = [2, 6, 16, 20];
 /// Floor & level elevations relative to Ferry Building `base_y` (metres).
 const Y_WALK_DECK: f64 = 0.012;
 const Y_FLOOR_1F: f64 = 0.020;
-const Y_CEIL_1F: f64 = 4.92;
-const Y_FLOOR_2F: f64 = 5.20;
+/// The crossing's plaster soffit and the 2F deck over it (m above the floor's datum).
+pub const Y_CEIL_1F: f64 = 4.92;
+pub const Y_FLOOR_2F: f64 = 5.20;
 const Y_WAINSCOT_TOP: f64 = 8.35;
 const Y_VAULT_SPRING: f64 = 14.80;
 const Y_SKYLIGHT_EAVE: f64 = 17.80;
