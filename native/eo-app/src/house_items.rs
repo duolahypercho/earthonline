@@ -161,6 +161,20 @@ fn lamp_item<'a>(plan: &'a HousePlan, l: &'a PlanLamp) -> &'a str {
     plan.parts.iter().find(|p| p.id == l.belongs_to).and_then(|p| p.placement.as_deref()).unwrap_or(&l.belongs_to)
 }
 
+/// (`--bulb-light`) The mean radius of the material `name`'s points round its upright axis (m).
+fn shade_radius(mesh: &eo_assets::park_models::ParkAssetMesh, name: &str) -> Option<f64> {
+    let points: Vec<Vec3> = mesh
+        .parts
+        .iter()
+        .filter(|p| mesh.materials.get(p.material as usize).is_some_and(|m| m.name == name))
+        .flat_map(|p| &mesh.indices[p.first_index as usize..(p.first_index + p.index_count) as usize])
+        .map(|&i| Vec3::from(mesh.positions[i as usize]))
+        .collect();
+    let (lo, hi) = points.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(*p), b.max(*p)));
+    // a GLB stands on y
+    (!points.is_empty()).then(|| f64::from(((hi.x - lo.x) + (hi.z - lo.z)) * 0.25))
+}
+
 /// (`--bulb-light`) The glass that rays meet in an item: an even thinning of its points (the farthest
 /// each of 26 ways), its half sizes, and its materials' places. A blended pane is not in the way.
 fn ray_glass(mesh: &eo_assets::park_models::ParkAssetMesh) -> Option<(Vec<Vec3>, [f64; 3], Vec<usize>)> {
@@ -716,6 +730,14 @@ impl HouseItems {
                     let Some((_, half, of)) = ray_glass(&a.mesh).filter(|_| bright > 0.0) else { continue };
                     let nits = eo_render::bulb_light::glass_nits(l.candela, half) / eo_look::phys::lux_per_unit();
                     for id in of.into_iter().map(|i| a.materials[i]) {
+                        self.unlit.light_glass(materials, id, l.color.map(|c| (c / bright * nits) as f32));
+                    }
+                }
+                // and a fabric shade round the bulb, which lets part of its light through
+                for a in [asset.to_string(), format!("{asset}__body")].iter().filter_map(|k| self.lib.get(k)) {
+                    for (m, &id) in a.mesh.materials.iter().zip(&a.materials).filter(|(m, _)| m.name.starts_with("shade:fabric") && bright > 0.0) {
+                        let Some(radius) = shade_radius(&a.mesh, &m.name) else { continue };
+                        let nits = eo_render::bulb_light::shade_nits(l.candela, radius) / eo_look::phys::lux_per_unit();
                         self.unlit.light_glass(materials, id, l.color.map(|c| (c / bright * nits) as f32));
                     }
                 }
