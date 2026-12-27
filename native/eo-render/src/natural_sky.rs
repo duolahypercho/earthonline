@@ -159,7 +159,7 @@ pub const TWILIGHT_AEROSOL: f64 = 0.43;
 pub const LENS_SPILL: [&str; 2] = ["--lamp-lens-spill", "--no-lamp-lens-spill"];
 
 pub fn accepts(arg: &str) -> bool {
-    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SKY_ROLLOFF].iter().any(|p| p.contains(&arg))
+    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SUN_EXPOSURE].iter().any(|p| p.contains(&arg))
 }
 
 /// Whether the last form of `pair` in `args` is its on form.
@@ -331,7 +331,7 @@ pub fn more2() -> [f32; 4] {
     } else {
         crate::lab::toggle_u32("wet_streaks", 160).min(400) as f32 / 100.0
     };
-    [wet, strength("sky_rolloff", sky_rolloff_on()).min(1.0), 0.0, 0.0]
+    [wet, strength("sun_exposure", sun_exposure_on()).min(1.0), 0.0, 0.0]
 }
 
 /// How many times the light of a dim person below ground `--station-rider-light` raises.
@@ -455,13 +455,14 @@ pub fn night_colors_on() -> bool {
     *ON.get_or_init(|| requested(std::env::args(), NIGHT_COLORS))
 }
 
-/// `--sky-rolloff`: a low sun's sky and haze held under white (hyper_tonemap.wgsl).
-pub const SKY_ROLLOFF: [&str; 2] = ["--sky-rolloff", "--no-sky-rolloff"];
+/// `--sun-exposure`: with the sun up the meter's lift is held near the hour's
+/// exposure, the sunlit walls' (hyper_tonemap.wgsl).
+pub const SUN_EXPOSURE: [&str; 2] = ["--sun-exposure", "--no-sun-exposure"];
 
-/// `--sky-rolloff` on the command line (off).
-pub fn sky_rolloff_on() -> bool {
+/// `--sun-exposure` on the command line (off).
+pub fn sun_exposure_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| requested(std::env::args(), SKY_ROLLOFF))
+    *ON.get_or_init(|| requested(std::env::args(), SUN_EXPOSURE))
 }
 
 /// `--station-rider-light` on the command line (off).
