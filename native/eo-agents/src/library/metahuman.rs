@@ -17,6 +17,7 @@ use std::path::Path;
 mod actions;
 mod collection;
 mod envelope;
+pub mod expressions;
 mod fit;
 mod garment;
 mod groom_map;
@@ -589,6 +590,22 @@ impl Actor {
         Ok(bytes)
     }
 
+    fn source_actions(
+        &self,
+        root: &Path,
+        proof: &serde_json::Value,
+    ) -> Result<Option<expressions::Samples>> {
+        if !self.sha256.contains_key(expressions::FILE) {
+            return Ok(None);
+        }
+        let dna = proof["inputs"]["face"]["sha256"].as_str().context("missing source rig digest")?;
+        let n = proof["parts"]["head.eom"]["vertices"].as_u64()
+            .and_then(|x| usize::try_from(x).ok()).context("missing expression vertex count")?;
+        let bytes = self.read(root, expressions::FILE, expressions::MAX_BYTES)?;
+        let samples = expressions::Samples::decode(&bytes, dna, &self.sha256["head.eom"], n)?;
+        Ok(Some(samples))
+    }
+
     fn textures(&self, root: &Path) -> Result<(Atlas, Option<HdHeadLayer>)> {
         let n = 256 * 256 * 4;
         let maps = self.read(root, "crowd.rgba", n * 3)?;
@@ -664,7 +681,7 @@ impl Actor {
                 "crowd.rgba" | "provenance.json" => true,
                 "mesh.eom" | "mesh1.eom" | "mesh2.eom" | "mesh3.eom" => !collection,
                 part if collection::PARTS.contains(&part) => collection,
-                scalp::FILE => collection && self.hero.is_some(),
+                scalp::FILE | expressions::FILE => collection && self.hero.is_some(),
                 "head.bc3" | "head.bc5" | "skin.bc3" | "hair.bc3" | "hair_aux.bc3" | "body.bc3"
                 | "body.bc5" | "motion.bc5" => self.hero.is_some(),
                 _ => false,
@@ -1310,12 +1327,17 @@ fn reduce(
             // Ground contact is solved from the original ankle/toe-weighted
             // shoe surface. Keep its indexed geometry through every LOD;
             // removing a tread can make the planted shoe float on cutover.
-            for (lock, v) in fixed.iter_mut().zip(&src.vertices) {
+            for (i, (lock, v)) in fixed.iter_mut().zip(&src.vertices).enumerate() {
                 if crate::vertex_role(v.tag) != crate::M_ROLE_CLOTH {
                     continue;
                 }
                 *lock |= [J_L_FOOT, J_R_FOOT].into_iter().any(|ankle| {
-                    v.joints.into_iter().zip(v.weights).all(|(joint, weight)| {
+                    // The top two rings of an authored shoe also follow the
+                    // calf as it flexes. Retain the same opening at cutover.
+                    let rim = fit.rest.is_authored() && extra.get(i).is_some_and(|e| e.attrs[3] == 9)
+                        && usize::from(v.joints[0]) == ankle
+                        && usize::from(v.joints[1]) == ankle - 1;
+                    rim || v.joints.into_iter().zip(v.weights).all(|(joint, weight)| {
                         weight == 0 || (ankle..=ankle + 1).contains(&usize::from(joint))
                     })
                 });
@@ -1625,6 +1647,7 @@ impl Library {
         });
         let detail_source = page.and_then(|_| head_page::DetailSource::read(&builder.lib));
         let mut shared = Vec::with_capacity(targets);
+        let mut samples = Vec::with_capacity(targets);
         let mut fit = None;
         let mut identities = BTreeSet::new();
         for (slot, actor) in cast.actors.iter().enumerate() {
@@ -1692,6 +1715,7 @@ impl Library {
             } else {
                 None
             };
+            samples.push(actor.source_actions(&root, &provenance)?);
             let (atlas, head) = actor.textures(&root)?;
             let layer = builder.lib.atlases.len() as i32;
             builder.lib.atlases.push(atlas);
@@ -1767,7 +1791,7 @@ impl Library {
             };
             let replace_hair = residents && cut != crate::PortraitHair::Source;
             let mut mesh = if let Some(registry) = &assembly {
-                registry.decode(slot, actor, &root, fit.as_ref(), replace_hair)?
+                registry.decode(slot, actor, &root, fit.as_ref(), replace_hair, samples[target].as_ref())?
             } else {
                 read_mesh("mesh.eom")?
             };
@@ -1844,7 +1868,9 @@ impl Library {
                 if let Some(profile) = build {
                     proportions::fit_profile(&mut mesh, hero, offset, profile);
                 }
-                portrait.speech_rig = actions::add_actions(&mut mesh, hero, offset);
+                let source = samples[target].as_ref();
+                portrait.speech_rig = actions::add_actions(&mut mesh, hero, offset, source)?;
+                ensure!(source.is_none() || portrait.speech_rig, "incompatible sampled portrait");
                 if paired || eye_overlay {
                     lashes::upper(&mut mesh, hero);
                 }
@@ -1853,7 +1879,11 @@ impl Library {
                 if let Some(fitted) = &fit {
                     envelope::footwear(&mut mesh);
                     laces::fit(&mut mesh, &fitted.rest.bind);
-                    envelope::garment(&mut mesh);
+                    if fitted.rest.is_authored() {
+                        garment::portrait(&mut mesh, &fitted.rest.bind);
+                    } else {
+                        envelope::garment(&mut mesh);
+                    }
                     if let Some(profile) = &build {
                         envelope::fit_profile(&mut mesh, profile, &fitted.rest.bind);
                         envelope::hinges(&mut mesh, Some(&fitted.rest.bind));

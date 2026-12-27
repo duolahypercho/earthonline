@@ -12,6 +12,9 @@ use crate::pose_pool::{
 use glam::Vec3;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod portrait;
+pub(super) use portrait::fit as portrait;
+
 fn cloth(v: &AgentVertex) -> bool {
     crate::vertex_role(v.tag) == crate::M_ROLE_CLOTH
         && v.joints.iter().zip(v.weights).any(|(&j, w)| {

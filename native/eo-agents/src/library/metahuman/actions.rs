@@ -2,9 +2,11 @@
 //! All work here runs once, after integrity, topology and attachment checks.
 //! The rest mesh, verified source shapes and their pair correctives stay intact.
 
+use super::expressions::{ACTIONS, Samples};
 use super::{Hero, Mesh};
 use crate::HeroMorphDelta;
 use crate::morphs::*;
+use anyhow::{Result, ensure};
 use glam::Vec3;
 
 fn ramp(a: f32, b: f32, x: f32) -> f32 {
@@ -161,39 +163,13 @@ impl Rest {
     }
 }
 
-const ACTIONS: &[usize] = &[
-    AK_JAW_LEFT,
-    AK_JAW_RIGHT,
-    AK_JAW_FORWARD,
-    AK_TONGUE_OUT,
-    AK_MOUTH_FUNNEL,
-    AK_MOUTH_PUCKER,
-    AK_MOUTH_STRETCH_L,
-    AK_MOUTH_STRETCH_R,
-    AK_MOUTH_FROWN_L,
-    AK_MOUTH_FROWN_R,
-    AK_MOUTH_PRESS_L,
-    AK_MOUTH_PRESS_R,
-    AK_MOUTH_ROLL_LOWER,
-    AK_MOUTH_ROLL_UPPER,
-    AK_MOUTH_SHRUG_LOWER,
-    AK_MOUTH_SHRUG_UPPER,
-    AK_MOUTH_LEFT,
-    AK_MOUTH_RIGHT,
-    AK_BROW_DOWN_L,
-    AK_BROW_DOWN_R,
-    AK_BROW_INNER_UP,
-    AK_CHEEK_PUFF,
-    AK_EYE_WIDE_L,
-    AK_EYE_WIDE_R,
-    AK_NOSE_SNEER_L,
-    AK_NOSE_SNEER_R,
-];
-
 // The fitted teeth share one mesh. Opposing surface normals across a narrow
 // groove catch light from one another and block the open hemisphere. Use the
 // strongest such pair within a crown, separately for each dental arch.
-fn dental_visibility(samples: &mut [(usize, Vec3, Vec3, bool)], extra: &mut [crate::HeroVertexExtra]) {
+fn dental_visibility(
+    samples: &mut [(usize, Vec3, Vec3, bool)],
+    extra: &mut [crate::HeroVertexExtra],
+) {
     samples.sort_unstable_by(|a, b| a.1.x.total_cmp(&b.1.x));
     let mut blocked = vec![0.0f32; samples.len()];
     for (i, &(_, p, normal, lower)) in samples.iter().enumerate() {
@@ -234,7 +210,12 @@ fn compression(rest: f32, deformed: f32) -> f32 {
     (rest / deformed).ln().clamp(-0.6, 0.6)
 }
 
-pub(super) fn add_actions(mesh: &mut Mesh, hero: &Hero, offset: Vec3) -> bool {
+pub(super) fn add_actions(
+    mesh: &mut Mesh,
+    hero: &Hero,
+    offset: Vec3,
+    source: Option<&Samples>,
+) -> Result<bool> {
     let mut authored = [false; crate::HERO_MORPH_COUNT];
     for d in &mesh.morphs.deltas {
         if let Some(v) = authored.get_mut(d.shape_and_dx as u16 as usize) {
@@ -242,10 +223,10 @@ pub(super) fn add_actions(mesh: &mut Mesh, hero: &Hero, offset: Vec3) -> bool {
         }
     }
     if !authored[AK_JAW_OPEN] || authored[VI_PP..=VI_U].contains(&true) {
-        return false;
+        return Ok(false);
     }
     let Some(frame) = FaceFrame::new(hero, offset) else {
-        return false;
+        return Ok(false);
     };
     let scale = frame.scale;
     let src = &mesh.morphs;
@@ -321,14 +302,33 @@ pub(super) fn add_actions(mesh: &mut Mesh, hero: &Hero, offset: Vec3) -> bool {
         if !present && !ACTIONS.contains(&key) {
             continue;
         }
+        let sample = source.and_then(|s| s.get(key));
+        ensure!(
+            !present || sample.is_none(),
+            "sampled action duplicates source key {key}"
+        );
         for (i, p) in &points {
             dp[*i] = if present {
                 displacement(&rows[*i], key)
+            } else if sample.is_some() {
+                Vec3::ZERO
             } else {
                 p.action(key) * (0.001 * scale)
             };
             dn[*i] = Vec3::ZERO;
             area[*i] = 0.;
+        }
+        if let Some(samples) = sample {
+            // The checked head is the first assembled part. The same fitted
+            // displacement drives every chart split and each attached strip.
+            for &(i, delta) in samples {
+                let i = i as usize;
+                ensure!(
+                    i < dp.len() && matches!(mesh.extra[i].attrs[3], 0x11 | 0x87 | 0x75 | 0x58),
+                    "source action outside the assembled head"
+                );
+                dp[i] = delta;
+            }
         }
         for &ids in &tris {
             let [a, b, c] = ids.map(|i| pos[i] + dp[i]);
@@ -368,7 +368,7 @@ pub(super) fn add_actions(mesh: &mut Mesh, hero: &Hero, offset: Vec3) -> bool {
     for (e, &h) in mesh.extra.iter_mut().zip(&mesh.morphs.vertex_header) {
         e.morph_vertex = h;
     }
-    true
+    Ok(true)
 }
 
 #[cfg(test)]

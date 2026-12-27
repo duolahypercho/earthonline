@@ -335,6 +335,7 @@ impl Registry {
         root: &Path,
         fit: Option<&super::fit::Fit>,
         replace_hair: bool,
+        samples: Option<&super::expressions::Samples>,
     ) -> Result<Mesh> {
         let entry = self.entries.get(slot).context("unregistered appearance")?;
         // Verify even an unequipped alternative once when installing a subset.
@@ -364,6 +365,9 @@ impl Registry {
                 .checked_sub(bytes.len())
                 .context("assembled mesh too large")?;
             geometry::check_slot(part, &bytes).with_context(|| format!("{} {file}", entry.name))?;
+            if part == 0 && let Some(samples) = samples {
+                samples.validate_part(&bytes)?;
+            }
             if replace_hair && matches!(part, 2 | 3) {
                 continue;
             }

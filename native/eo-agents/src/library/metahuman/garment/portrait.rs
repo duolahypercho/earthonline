@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The authored fit already includes a relaxed shirt. Keep its relief and
+//! ease the fabric across the chest and waist in the measured bind.
+
+use super::super::{AgentVertex, HeroVertexExtra, Mesh, envelope};
+use crate::pose_pool::{J_L_FOOT, J_L_UARM, J_R_FOOT, J_R_UARM, J_SPINE2};
+use glam::Vec3;
+
+fn shirt(extra: &HeroVertexExtra) -> bool {
+    matches!(extra.attrs, [127, _, _, 0x59]) && extra.morph_vertex == u32::MAX
+}
+
+struct Panel {
+    hem: f32,
+    length: f32,
+    upper: f32,
+    span: f32,
+    chest: f32,
+    bridge: f32,
+}
+
+impl Panel {
+    fn measure(mesh: &Mesh, bind: &[[f32; 3]]) -> Option<Self> {
+        let points = || {
+            mesh.tier
+                .vertices
+                .iter()
+                .zip(&mesh.extra)
+                .filter(|(_, e)| shirt(e))
+        };
+        let mut hem = f32::MAX;
+        let mut collar = f32::MIN;
+        let mut arm = f32::MAX;
+        for (v, _) in points() {
+            let y = v.pos[1];
+            hem = hem.min(y);
+            collar = collar.max(y);
+            if v.joints
+                .into_iter()
+                .zip(v.weights)
+                .any(|(j, w)| w > 0 && matches!(usize::from(j), J_L_UARM | J_R_UARM))
+            {
+                arm = arm.min(y);
+            }
+        }
+        let length = collar - hem;
+        if !(0.35..=0.90).contains(&length) {
+            return None;
+        }
+        let upper = ((arm - hem) / length).min(0.52);
+        let span = (bind[J_L_UARM][1] + bind[J_R_UARM][1]) * 0.5 - hem;
+        let chest = (bind[J_SPINE2][1] - hem) / span;
+        if upper < 0.35 || !(0.30..=0.75).contains(&span) || !(0.65..=0.95).contains(&chest) {
+            return None;
+        }
+
+        // Compare the centre of the front panel with its two shoulders
+        // below the chest pivot. A convex panel needs no extra room.
+        let mut depth = [0.; 2];
+        let mut weight = [0.; 2];
+        for (v, _) in points() {
+            let [x, y, z] = v.pos;
+            let x = x.abs() / span;
+            let h = (y - hem) / span;
+            let front = envelope::ease((z / span - 0.15) / 0.067);
+            let band = envelope::ease((h - chest + 0.16) / 0.05)
+                * envelope::ease((chest - 0.04 - h) / 0.05);
+            let center = envelope::ease((0.05 - x) / 0.027);
+            let side = envelope::ease((x - 0.08) / 0.036) * envelope::ease((0.19 - x) / 0.042);
+            for (i, sample) in [center, side].into_iter().enumerate() {
+                let w = front * band * sample;
+                depth[i] += z * w;
+                weight[i] += w;
+            }
+        }
+        let bridge = if weight[0].min(weight[1]) >= 4. {
+            (depth[1] / weight[1] - depth[0] / weight[0]).clamp(0., 0.04 * span)
+        } else {
+            0.
+        };
+        Some(Self {
+            hem,
+            length,
+            upper,
+            span,
+            chest,
+            bridge,
+        })
+    }
+
+    fn offset(&self, p: Vec3) -> Vec3 {
+        let y = p.y - self.hem;
+        let h = y / self.span;
+        let x = p.x.abs() / self.span;
+        let front = envelope::ease((p.z / self.span - 0.15) / 0.067);
+        let center = envelope::ease((0.155 - x) / 0.112);
+        let rise = envelope::ease((h - self.chest + 0.30) / 0.20)
+            * envelope::ease((self.chest + 0.14 - h) / 0.24);
+        let bridge = self.bridge * front * center * rise;
+
+        // Let the sides hang straighter across the waist and leave
+        // the armhole free. Retain the measured volume at the front.
+        let waist = envelope::ease((h - 0.12) / 0.36)
+            * envelope::ease((self.chest - 0.04 - h) / 0.32)
+            * envelope::ease((0.48 - x) / 0.08);
+        let panel =
+            Vec3::new(0.057 * p.x, 0., 0.028 * p.z - 0.007 * self.span) * waist + Vec3::Z * bridge;
+
+        // The original hem clearance protects the waistband through
+        // hip flexion. Release it over the lower panel as the two separate.
+        let clearance = envelope::ease((0.215 - y) / 0.135);
+        if clearance == 0. {
+            return panel;
+        }
+        let local = (p - Vec3::Y * self.hem) / self.length;
+        let hem = self.length * envelope::drape(local, self.upper);
+        panel.lerp(hem, clearance)
+    }
+}
+
+// Only the ankle-rigid upper can share the turn of the calf. Leave
+// the tread, toe and eyelets on their original foot/toe bindings.
+fn opening(mesh: &mut Mesh, bind: &[[f32; 3]], foot: usize) {
+    let upper = |v: &AgentVertex, e: &HeroVertexExtra| {
+        // The lace fit marks the entire shoe as 149. The piping strips
+        // occupy the upper quarter of the packed chart in either case.
+        matches!(e.attrs, [149 | 150, _, _, 9])
+            && v.uv[1] < 49152
+            && e.morph_vertex == u32::MAX
+            && usize::from(v.joints[0]) == foot
+            && v.weights == [255, 0, 0, 0]
+    };
+    let top = mesh
+        .tier
+        .vertices
+        .iter()
+        .zip(&mesh.extra)
+        .filter(|(v, e)| upper(v, e))
+        .map(|(v, _)| v.pos[1])
+        .fold(f32::MIN, f32::max);
+    let rise = top - bind[foot][1];
+    if !(0.025..=0.060).contains(&rise) {
+        return;
+    }
+    for (v, e) in mesh.tier.vertices.iter_mut().zip(&mesh.extra) {
+        if !upper(v, e) || v.pos[1] <= bind[foot][1] {
+            continue;
+        }
+        // Limit the gradient at the back of the opening. Transferring
+        // the entire rim to the calf can invert the heel during a stride.
+        let share = (1. - 1.30 * (top - v.pos[1]) / rise).max(0.);
+        let calf = (255. * 0.75 * share).round() as u8;
+        if calf > 0 {
+            v.joints[1] = (foot - 1) as u8;
+            v.weights = [255 - calf, calf, 0, 0];
+        }
+    }
+}
+
+pub(in super::super) fn fit(mesh: &mut Mesh, bind: &[[f32; 3]]) {
+    if bind.len() <= J_R_FOOT {
+        return;
+    }
+    for foot in [J_L_FOOT, J_R_FOOT] {
+        opening(mesh, bind, foot);
+    }
+    let Some(panel) = Panel::measure(mesh, bind) else {
+        return;
+    };
+    let mut lo = Vec3::from(mesh.tier.min);
+    let mut hi = Vec3::from(mesh.tier.max);
+    for (v, e) in mesh.tier.vertices.iter_mut().zip(&mut mesh.extra) {
+        if !shirt(e) {
+            continue;
+        }
+        let p = Vec3::from(v.pos);
+        let offset = panel.offset(p);
+        if offset == Vec3::ZERO {
+            continue;
+        }
+        let q = p + offset;
+        v.pos = q.to_array();
+        lo = lo.min(q);
+        hi = hi.max(q);
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| {
+            axis + (panel.offset(p + 0.001 * axis) - panel.offset(p - 0.001 * axis)) / 0.002
+        });
+        envelope::transport(v, e, axes);
+    }
+    mesh.tier.min = lo.to_array();
+    mesh.tier.max = hi.to_array();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vehicles::pack_normal;
+
+    fn vertex(mesh: &mut Mesh, p: [f32; 3], surface: [u8; 4], joint: usize) {
+        mesh.tier.vertices.push(AgentVertex {
+            pos: p,
+            joints: [joint as u8, 0, 0, 0],
+            weights: [255, 0, 0, 0],
+            normal: pack_normal(Vec3::Z),
+            ..Default::default()
+        });
+        mesh.extra.push(HeroVertexExtra {
+            attrs: surface,
+            morph_vertex: u32::MAX,
+            tangent: [127, 0, 0, -127],
+            ..Default::default()
+        });
+    }
+
+    fn empty() -> Mesh {
+        Mesh {
+            tier: Default::default(),
+            extra: Vec::new(),
+            morphs: Default::default(),
+        }
+    }
+
+    #[test]
+    fn measured_front_bridges_a_hollow_and_keeps_hem_clearance() {
+        let mut mesh = empty();
+        let mut bind = [[0.; 3]; 55];
+        bind[J_L_UARM][1] = 1.4;
+        bind[J_R_UARM][1] = 1.4;
+        bind[J_SPINE2][1] = 1.32;
+        let top = [127, 70, 255, 0x59];
+        for y in [1.26, 1.265, 1.27, 1.275, 1.28] {
+            for x in [-0.07, 0., 0.07] {
+                vertex(
+                    &mut mesh,
+                    [x, y, if x == 0. { 0.125 } else { 0.14 }],
+                    top,
+                    J_SPINE2,
+                );
+            }
+        }
+        vertex(&mut mesh, [0.12, 0.90, 0.09], top, J_SPINE2);
+        vertex(&mut mesh, [0.12, 0.96, 0.09], top, J_SPINE2);
+        vertex(&mut mesh, [0.24, 1.24, 0.05], top, J_L_UARM);
+        vertex(&mut mesh, [0.03, 1.5, 0.02], top, J_SPINE2);
+        vertex(&mut mesh, [0.12, 1.14, 0.10], top, J_SPINE2);
+        vertex(&mut mesh, [0.12, 1.14, 0.10], top, J_SPINE2);
+        mesh.tier.vertices[20].uv = [400, 200];
+        mesh.extra[20].hd_uv = [150, 100];
+        vertex(
+            &mut mesh,
+            [0.12, 1.14, 0.10],
+            [128, 70, 255, 0x59],
+            J_SPINE2,
+        );
+        let before = mesh.tier.vertices.clone();
+        let panel = Panel::measure(&mesh, &bind).unwrap();
+        assert!((panel.bridge - 0.015).abs() < 1e-6);
+        let expected = Vec3::from(before[16].pos);
+        let local = (expected - Vec3::Y * panel.hem) / panel.length;
+        let expected = expected + panel.length * envelope::drape(local, panel.upper);
+        fit(&mut mesh, &bind);
+        let after = &mesh.tier.vertices;
+        assert!((Vec3::from(after[16].pos) - expected).length() < 1e-6);
+        assert_eq!(after[17], before[17]);
+        assert_eq!(after[18], before[18]);
+        assert_eq!(after[21], before[21]);
+        assert!(after[7].pos[2] > before[7].pos[2] + 0.010);
+        assert!(after[19].pos[0] > before[19].pos[0]);
+        assert_eq!(after[19].pos, after[20].pos);
+        assert_eq!(after[19].normal, after[20].normal);
+        assert_eq!(after[20].uv, before[20].uv);
+        assert_eq!(mesh.extra[20].hd_uv, [150, 100]);
+        assert_eq!(mesh.extra[20].tangent[3], -127);
+        for (v, orig) in after.iter().zip(before) {
+            assert_eq!(v.joints, orig.joints);
+            assert_eq!(v.weights, orig.weights);
+        }
+    }
+
+    #[test]
+    fn opening_bends_with_the_calf_but_keeps_sole_and_laces_rigid() {
+        let mut mesh = empty();
+        let mut bind = [[0.; 3]; 55];
+        bind[J_L_FOOT][1] = 0.08;
+        let leather = [149, 0, 255, 9];
+        for y in [0., 0.08, 0.10, 0.12, 0.12] {
+            vertex(&mut mesh, [0.15, y, 0.04], leather, J_L_FOOT);
+        }
+        vertex(&mut mesh, [0.15, 0.11, 0.06], leather, J_L_FOOT);
+        mesh.tier.vertices[5].uv[1] = 49152;
+        vertex(&mut mesh, [0.15, 0.10, 0.07], leather, J_L_FOOT + 1);
+        mesh.tier.vertices[4].uv = [10, 90];
+        let before = mesh.tier.vertices.clone();
+        fit(&mut mesh, &bind);
+        let v = &mesh.tier.vertices;
+        assert_eq!(v[..2], before[..2]);
+        assert_eq!(v[5..], before[5..]);
+        assert_eq!(v[3].joints[1] as usize, J_L_FOOT - 1);
+        assert_eq!(v[3].weights, v[4].weights);
+        assert_eq!(v[3].joints, v[4].joints);
+        assert_eq!(v[4].uv, before[4].uv);
+        assert!(0 < v[2].weights[1] && v[2].weights[1] < v[3].weights[1]);
+        for (point, orig) in v.iter().zip(before) {
+            assert_eq!(point.pos, orig.pos);
+            assert_eq!(point.weights.into_iter().map(u16::from).sum::<u16>(), 255);
+        }
+    }
+}

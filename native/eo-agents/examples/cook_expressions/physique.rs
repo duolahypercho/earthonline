@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Apply a calibrated identity delta to an already authored private actor.
+//! The caller translates its complete head and hair by the returned offset.
+//! Only the four requested EOM parts and the 55 rest pivots are replaced.
+mod cloth;
+mod mesh;
+mod shoes;
+
+use anyhow::{Context, Result, ensure};
+use eo_agents::dna::{
+    Model,
+    body::{BodyFit, BodyModel},
+};
+use glam::Vec3;
+use mesh::Packed;
+use std::collections::BTreeMap;
+
+const BODY: &str = "body.eom";
+const GARMENT: &str = "outfit.eom";
+const ALTERNATE: &str = "outfit_alt.eom";
+const SHOES: &str = "shoes.eom";
+
+/// The authored bind table uses left before right for the arms and fingers,
+/// then the leg pairs. Jaw and eye centres come from the fitted face.
+fn bind_names() -> Vec<String> {
+    let mut names: Vec<_> = [
+        "pelvis", "spine_01", "spine_03", "spine_05", "neck_01", "head", "", "", "",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for side in ["l", "r"] {
+        for bone in ["clavicle", "upperarm", "lowerarm", "hand"] {
+            names.push(format!("{bone}_{side}"));
+        }
+        for finger in ["thumb", "index", "middle", "ring", "pinky"] {
+            for ordinal in 1..=3 {
+                names.push(format!("{finger}_{ordinal:02}_{side}"));
+            }
+        }
+    }
+    for side in ["l", "r"] {
+        for bone in ["thigh", "calf", "foot", "ball"] {
+            names.push(format!("{bone}_{side}"));
+        }
+    }
+    names
+}
+
+fn blend_to_neck(p: Vec3, ring: &[Vec3]) -> f32 {
+    let d = ring
+        .iter()
+        .map(|&v| v.distance(p))
+        .fold(f32::INFINITY, f32::min);
+    let t = (d / 0.11).clamp(0., 1.);
+    1. - t * t * (3. - 2. * t)
+}
+
+fn adapt_bind(
+    template: &BodyModel,
+    before: &BodyFit,
+    after: &BodyFit,
+    bind: &[Vec3; 55],
+    head: Vec3,
+    ring: &[Vec3],
+) -> Result<[Vec3; 55]> {
+    let mut fitted = *bind;
+    for (slot, name) in bind_names().into_iter().enumerate() {
+        ensure!(bind[slot].is_finite(), "invalid authored pivot {slot}");
+        if name.is_empty() {
+            fitted[slot] += head;
+            continue;
+        }
+        let id = template
+            .definition()
+            .joints
+            .iter()
+            .position(|s| s == &name)
+            .with_context(|| format!("missing source joint {name}"))?;
+        ensure!(
+            (before.joints[id] * 0.01).distance(bind[slot]) < 0.0001,
+            "bind mismatch for {name}"
+        );
+        let d = (after.joints[id] - before.joints[id]) * 0.01;
+        fitted[slot] += match slot {
+            4 => d.lerp(head, blend_to_neck(bind[slot], ring)),
+            5 => head,
+            _ => d,
+        };
+    }
+    ensure!(
+        fitted[7].x > fitted[8].x
+            && fitted[10].x > fitted[29].x
+            && fitted[7].y > fitted[10].y
+            && fitted[10].y > fitted[47].y
+            && fitted[47].y > fitted[48].y
+            && fitted[48].y > fitted[49].y
+            && fitted[49].y > fitted[50].y,
+        "inconsistent fitted joint order"
+    );
+    Ok(fitted)
+}
+
+/// Absolute target measurements in centimetres or dimensionless scores.
+/// The caller must include the matching original head.eom for collar checks.
+/// The original head and hair bytes are left for the caller to translate.
+pub fn reshape(
+    template: &BodyModel,
+    source: &Model,
+    measurements: &[(&str, f64)],
+    parts: &mut BTreeMap<String, Vec<u8>>,
+    bind: &mut [Vec3; 55],
+) -> Result<Vec3> {
+    let before = template.project_model(source)?;
+    let after = template.fit_from(&before, measurements)?;
+    for &(name, value) in measurements {
+        let err = (after.values[name] - value).abs();
+        let tolerance = match name {
+            "Fat" | "Muscularity" | "Masculine/Feminine" => 0.02,
+            _ => 0.25,
+        };
+        ensure!(
+            err <= tolerance,
+            "could not fit {name} within tolerance ({err})"
+        );
+    }
+    let get = |name: &str| parts.get(name).with_context(|| format!("missing {name}"));
+    let body = Packed::read(get(BODY)?, 0x52)?;
+    let garment = Packed::read(get(GARMENT)?, 0x59)?;
+    let shoes = Packed::read(get(SHOES)?, 0x09)?;
+    ensure!(
+        get(GARMENT)? == get(ALTERNATE)?,
+        "r05 outfit variants do not share geometry"
+    );
+    let source_mesh = &source.meshes()[0];
+    let ids = body.correspondence(source_mesh)?;
+    let map = template
+        .body_indices(0)
+        .context("missing body vertex map")?;
+    let mut original: Vec<_> = source_mesh.positions.iter().map(|p| *p * 0.01).collect();
+    let displacement: Vec<_> = map
+        .iter()
+        .map(|&i| (after.positions[i] - before.positions[i]) * 0.01)
+        .collect();
+
+    // The first 24,049 combined positions belong to the head skin. The
+    // garment hides the 92 shared positions in the rendered body, so use
+    // the complete source ring instead of inferring it from the cut mesh.
+    let seam: Vec<_> = map
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &v)| (v < 24_049).then_some(i))
+        .collect();
+    ensure!(seam.len() == 92, "wrong body/head seam");
+    let ring: Vec<_> = seam.iter().map(|&i| original[i]).collect();
+    let head = seam.iter().map(|&i| displacement[i]).sum::<Vec3>() / seam.len() as f32;
+    ensure!(head.length() <= 0.10, "head shift exceeds supported range");
+    let fitted = adapt_bind(template, &before, &after, bind, head, &ring)?;
+    if after.raw == before.raw {
+        return Ok(Vec3::ZERO);
+    }
+    let mut target: Vec<_> = original
+        .iter()
+        .zip(displacement)
+        .map(|(&p, d)| p + d.lerp(head, blend_to_neck(p, &ring)))
+        .collect();
+    let mut triangles: Vec<_> = source_mesh
+        .triangles
+        .iter()
+        .map(|f| f.map(|c| source_mesh.corners[c as usize].position as usize))
+        .collect();
+    let visible: Vec<_> = ids.iter().map(|&i| target[i]).collect();
+    let footwear = shoes::transfer(&shoes, &original, &target, &triangles, bind, &fitted)?;
+    mesh::head_skin(
+        get("head.eom")?,
+        &ring,
+        head,
+        &mut original,
+        &mut target,
+        &mut triangles,
+    )?;
+    let clothing = cloth::transfer(&garment, &original, &target, &triangles)?;
+
+    let packed_body = body.encode(get(BODY)?, &visible, &body.normals_for(&visible)?)?;
+    let packed_clothing =
+        garment.encode(get(GARMENT)?, &clothing, &garment.normals_for(&clothing)?)?;
+    let packed_shoes = shoes.encode(get(SHOES)?, &footwear, &shoes.normals_for(&footwear)?)?;
+    parts.insert(BODY.into(), packed_body);
+    parts.insert(GARMENT.into(), packed_clothing.clone());
+    parts.insert(ALTERNATE.into(), packed_clothing);
+    parts.insert(SHOES.into(), packed_shoes);
+    *bind = fitted;
+    Ok(head)
+}
+
+/// Keep the source's body-type score and edit stature and proportions
+/// together. The three builds are shorter and leaner, taller and more
+/// muscular, and fuller through the waist and hips.
+pub fn suggestions(template: &BodyModel, source: &Model) -> Result<Vec<Vec<(&'static str, f64)>>> {
+    let fit = template.project_model(source)?;
+    let keys = [
+        "Height",
+        "Chest",
+        "Waist",
+        "Hip",
+        "Across Shoulder",
+        "Fat",
+        "Muscularity",
+        "Masculine/Feminine",
+    ];
+    Ok([
+        [-5., -3., -5., -4., -1., -0.30, 0.08, 0.],
+        [5., 3., 1., 2., 1.5, -0.12, 0.15, 0.],
+        [1., 5., 8., 6., 0.5, 0.35, -0.15, 0.],
+    ]
+    .into_iter()
+    .map(|d| {
+        keys.into_iter()
+            .zip(d)
+            .map(|(k, v)| (k, fit.values[k] + v))
+            .collect()
+    })
+    .collect())
+}
