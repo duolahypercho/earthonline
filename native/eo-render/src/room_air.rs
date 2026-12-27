@@ -46,7 +46,7 @@ fn asked() -> bool {
     if let Some(on) = FORCED.get() {
         return on;
     }
-    crate::facade::last_switch(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1])
+    crate::room_base::part(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1])
 }
 
 /// The binding and the text are made: asked for, or a lab that may turn it on.

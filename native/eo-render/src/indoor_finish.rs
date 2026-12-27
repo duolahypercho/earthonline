@@ -21,6 +21,7 @@ pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
 }
 
+#[cfg(test)]
 fn requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
     args.filter(|a| accepts(a.as_ref())).last().is_some_and(|a| a.as_ref() == SWITCHES[0])
 }
@@ -28,7 +29,7 @@ fn requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
 /// Whether the command line asks for it (off).
 pub fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| requested(std::env::args()))
+    *ON.get_or_init(|| crate::room_base::part(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1]))
 }
 
 /// The switch, or the lab's toggle `indoor_finish` in a running engine.

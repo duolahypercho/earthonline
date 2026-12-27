@@ -54,6 +54,8 @@ const START_MPS: f64 = 6.0;
 /// Houses are planned within this of the eye, a little past where their windows turn clear (56 m,
 /// so each such window has its room's light), and this far above or below.
 const PLAN_M: f64 = 60.0;
+/// (`--interior-light`) Open houses without a plan in play get rooms this near (m).
+const OPEN_M: f64 = 40.0;
 const PLAN_RISE_M: f64 = 20.0;
 /// Upload tag, with the slot's number (no other stream uses bit 55).
 const TAG_ITEMS: u64 = 1 << 55;
@@ -1122,6 +1124,7 @@ pub struct ItemStream {
     walker: Option<Walker>,
     /// The houses with a plan in play round the player (or a still's eye), with their distances.
     round: Vec<(Arc<KitEntry>, f64)>,
+    open_round: Vec<Arc<KitEntry>>,
     slots: [Option<Held>; HOUSES],
     lights: Vec<GpuShopLight>,
     /// How much of its real rooms a house's panes show, by building; the houses left out show none.
@@ -1140,6 +1143,7 @@ impl ItemStream {
             unplanned: true,
             walker: None,
             round: vec![],
+            open_round: vec![],
             slots: std::array::from_fn(|_| None),
             lights: vec![],
             shown: BTreeMap::new(),
@@ -1182,6 +1186,11 @@ impl ItemStream {
         &self.round
     }
 
+    /// (`--interior-light`) The near open houses with no plan in play: they have rooms too.
+    pub fn open_houses(&self) -> &[Arc<KitEntry>] {
+        &self.open_round
+    }
+
     /// Poses the house of building `building_id` again after one of its items changed: its
     /// worker job runs again (all its items, then one upload of the slot), with no restart.
     /// Its collision boxes follow when the house next opens.
@@ -1211,6 +1220,7 @@ impl ItemStream {
         // the nearest house not planned yet
         let mut next: Option<(f64, u32)> = None;
         self.round.clear();
+        self.open_round.clear();
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let Some(&t) = kit.set.tile_of_key.get(&(tx + dx, tz + dz)) else { continue };
@@ -1230,6 +1240,10 @@ impl ItemStream {
                     };
                     let Some(e) = &known else { continue };
                     let takes = eo_render::enterable::furnished_building() != Some(b) && e.interior.plan_pose.is_some() && e.interior.template.is_some_and(|id| self.items.plans.contains(id));
+                    let other = !takes && eo_render::enterable::furnished_building() != Some(b) && !e.interior.rooms.is_empty();
+                    if other && eo_render::room_base::asked() && off < OPEN_M {
+                        self.open_round.push(e.clone());
+                    }
                     if !takes || (eye.y - e.sill).abs() > PLAN_RISE_M {
                         continue;
                     }

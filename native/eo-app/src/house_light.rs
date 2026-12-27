@@ -8,17 +8,15 @@ use std::sync::Arc;
 
 use eo_kit::house_plans::HousePlan;
 use eo_render::enterable::{ExitWay, Interior, KitEntry};
+use eo_render::room_base::{self, RoomSpec};
 use eo_render::interior_volumes::{
-    IV_MICRO_AO, IV_PARALLAX_PROBE, IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT, IV_SEAL_SKY,
+    IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT,
     InteriorVolume, MAX_INTERIOR_VOLUMES,
 };
 use glam::Vec3;
 
-/// The furnished house's floor, the smallest the engine authors. No source: it stands in for
-/// bounce light, which does not reach these rooms; remove it when it does.
-const FLOOR_IRRADIANCE: f32 = 0.04;
-/// The volume's side fade (the engine's least), and so how far inside a wall face it starts.
-const FADE_M: f64 = 0.05;
+/// How far inside a wall face a volume starts.
+const FADE_M: f64 = room_base::FADE_M;
 /// Panes closer than this along a wall are one window.
 const MULLION_M: f64 = 0.15;
 /// Nearest houses given volumes at once, as far as the table has room.
@@ -258,13 +256,20 @@ fn volumes(inner: &Interior, hp: &HousePlan, ways: &[Way], recess: Option<[f64; 
     storeys
         .into_iter()
         .flat_map(|Storey { floor, top, open, reach, boxes }| {
-            let make = move |[a, b, w]: [f64; 3]| {
+            let spec = move |[a, b, w]: [f64; 3]| {
                 let (ox, oz) = bs.at(a, w);
-                let (across, back) = ([bs.u[0], bs.u[1]], [-bs.n[0], -bs.n[1]]);
-                InteriorVolume::from_basis([ox, oz], across, back, [b - a, depth - (w1 - w)], floor, top, IV_SEAL_SKY | IV_MICRO_AO | IV_PARALLAX_PROBE)
+                RoomSpec {
+                    origin: [ox, oz],
+                    across: [bs.u[0], bs.u[1]],
+                    back: [-bs.n[0], -bs.n[1]],
+                    size: [b - a, depth - (w1 - w)],
+                    floor,
+                    top,
+                    ..RoomSpec::default()
+                }
             };
             // every part mirrors the same storey, so no edge shows in a reflection
-            let probe = make([s0, s1, w1]);
+            let probe = spec([s0, s1, w1]).volume(None);
             boxes.into_iter().filter_map(move |part @ [a, b, _]| {
                 // the front's openings are the part's they stand in, a side's the part's at that
                 // side; the back's light every part alike
@@ -277,14 +282,11 @@ fn volumes(inner: &Interior, hp: &HousePlan, ways: &[Way], recess: Option<[f64; 
                 let sides = open.iter().filter(here).fold(0, |m, o| m | o.side);
                 let front = open.iter().filter(here).filter(|o| o.side == IV_PORTAL_FRONT).max_by(|p, q| p.area().total_cmp(&q.area()));
                 let (u0, u1) = front.map_or((0.0, 0.0), |o| ((o.a + s0 - a).max(0.0), (o.b + s0 - a).min(b - a)));
-                let ([lo_x, lo_y, lo_z, slot], [hi_x, hi_y, hi_z, _]) = probe.map(|p| (p.probe_box_min, p.probe_box_max))?;
-                Some(
-                    make(part)?
-                        .with_portal(u0 as f32, u1 as f32, sides, reach as f32)
-                        .with_portal_fade(FADE_M as f32)
-                        .with_ambient_floor([1.0; 3], FLOOR_IRRADIANCE)
-                        .with_probe_box([lo_x, lo_y, lo_z], [hi_x, hi_y, hi_z], slot),
-                )
+                let mirrored = probe.map(|p| {
+                    let ([x0, y0, z0, _], [x1, y1, z1, _]) = (p.probe_box_min, p.probe_box_max);
+                    ([x0, y0, z0], [x1, y1, z1])
+                })?;
+                RoomSpec { open: sides, doorway: [u0, u1], reach, ..spec(part) }.volume(Some(mirrored))
             })
         })
         .collect()
@@ -313,6 +315,34 @@ fn with_houses(base: &[InteriorVolume], houses: impl Iterator<Item = Vec<Interio
     table
 }
 
+/// (`--interior-light`) An open house without a fixed plan: rooms over its walls' outline, open
+/// where its windows are.
+fn open_house(e: &KitEntry) -> Vec<InteriorVolume> {
+    let bs = e.door.basis;
+    let d = &e.door;
+    let inner = &e.interior;
+    let storeys = inner.floors.iter().zip(&inner.ceilings).map(|(f, c)| [f.0, c.0 + 0.1]).collect();
+    let panes = inner
+        .panes
+        .iter()
+        .map(|p| {
+            let (s, w) = ((p.s0 + p.s1) / 2.0, (p.w0 + p.w1) / 2.0);
+            let (x, z) = p.basis.at(s, w);
+            let half_w = (p.s1 - p.s0).max(p.w1 - p.w0) / 2.0;
+            ([x, (p.y0 + p.y1) / 2.0, z], [half_w, (p.y1 - p.y0) / 2.0])
+        })
+        .collect();
+    room_base::footprint(&room_base::Footprint {
+        origin: bs.origin,
+        u: bs.u,
+        n: bs.n,
+        ring: e.ring.clone(),
+        recess: Some([d.recess_s0, d.recess_s1, (d.w0 + d.w1) / 2.0]).filter(|r| r[1] - r[0] > 0.5),
+        storeys,
+        panes,
+    })
+}
+
 /// The world's volumes with the near planned houses' after them.
 pub struct HouseVolumes {
     base: Vec<InteriorVolume>,
@@ -335,7 +365,7 @@ impl HouseVolumes {
     }
 
     /// The table to upload, when the near houses (with their distances) changed it.
-    pub fn update(&mut self, houses: &[(Arc<KitEntry>, f64)], eye: Vec3, exit_open: impl Fn(u32, usize) -> bool) -> Option<Vec<InteriorVolume>> {
+    pub fn update(&mut self, houses: &[(Arc<KitEntry>, f64)], open_houses: &[Arc<KitEntry>], eye: Vec3, exit_open: impl Fn(u32, usize) -> bool) -> Option<Vec<InteriorVolume>> {
         let mut near: Vec<&(Arc<KitEntry>, f64)> = houses.iter().collect();
         near.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.building.cmp(&b.0.building)));
         let furnished = eo_render::enterable::furnished_building();
@@ -350,7 +380,14 @@ impl HouseVolumes {
             }
             Some(volumes(&e.interior, hp, &ways, recess(e), *d > NEAR_M))
         });
-        let table = with_houses(&self.base, houses, eye);
+        let table = if room_base::asked() {
+            let mut rooms = room_base::rooms_of(&self.base);
+            rooms.extend(houses);
+            rooms.extend(open_houses.iter().map(|e| open_house(e)));
+            room_base::nearest(&rooms, eye.to_array(), &self.last)
+        } else {
+            with_houses(&self.base, houses, eye)
+        };
         eo_render::room_window_rays::set(openings);
         (table != self.last).then(|| {
             self.last.clone_from(&table);
@@ -363,6 +400,7 @@ impl HouseVolumes {
 mod tests {
     use super::*;
     use eo_render::enterable::{BasisBox, PlanPose};
+    use eo_render::interior_volumes::IV_SEAL_SKY;
 
     fn plan(fixed: bool) -> HousePlan {
         serde_json::from_str(&format!(

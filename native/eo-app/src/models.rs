@@ -293,6 +293,12 @@ fn gas_station_shop_lights(gs: &crate::gas_station::GasStation) -> Vec<eo_render
             kind: INTERIOR_TUBE_Z_KIND,
         });
     }
+    // (`--interior-light`) the troffers are in the shop's room; the canopy and apron lamps are not
+    if eo_render::room_base::asked()
+        && let Some(room) = gs.shop_volume()
+    {
+        eo_render::room_base::relight(&mut out, &[room]);
+    }
     out
 }
 
@@ -378,6 +384,27 @@ fn landmark_volume_to_gpu(spec: &eo_landmarks::lights::InteriorVolumeSpec) -> Op
     }
     if spec.micro_ao {
         flags |= IV_MICRO_AO;
+    }
+    // (`--interior-light`) the Ferry Building's hall is a room: brick ends, a glass roof, and the
+    // crossing's doors to the city and the bay
+    if eo_render::room_base::asked() && spec.id.starts_with("ferry_building_nave") {
+        use eo_render::interior_volumes::{IV_PORTAL_BACK, IV_PORTAL_FRONT};
+        let crossing = spec.id.ends_with("center");
+        return eo_render::room_base::RoomSpec {
+            origin: spec.origin,
+            across: spec.axis_u,
+            back: spec.axis_v,
+            size: [spec.width, spec.depth],
+            floor: spec.floor_y,
+            top: spec.ceil_y,
+            open: if crossing { IV_PORTAL_FRONT | IV_PORTAL_BACK } else { 0 },
+            doorway: if crossing { [0.0, spec.width] } else { [0.0; 2] },
+            reach: if crossing { 6.0 } else { 0.0 },
+            glass_roof: eo_landmarks::ferry_interior::NAVE_GLASS_SHARE,
+            haze: (spec.depth_haze_density > 0.0).then_some((spec.depth_haze_rgb, spec.depth_haze_density)),
+            ..Default::default()
+        }
+        .volume(None);
     }
     let mut vol = InteriorVolume::from_basis(spec.origin, spec.axis_u, spec.axis_v, [spec.width, spec.depth], spec.floor_y, spec.ceil_y, flags)?
         .with_portal_fade(spec.portal_fade_m)
@@ -475,9 +502,12 @@ fn collect_interior_volumes(
     station: Option<&crate::station::StationLights>,
     landmarks: bool,
 ) -> Vec<eo_render::interior_volumes::InteriorVolume> {
+    // (`--interior-light`) all of them: `HouseVolumes` picks the table's
+    let base = eo_render::room_base::asked();
+    let most = if base { usize::MAX } else { eo_render::interior_volumes::MAX_INTERIOR_VOLUMES };
     let mut vols = Vec::new();
     if let Some(enc) = market {
-        vols.push(enc.to_interior_volume());
+        vols.push(if base { market_room(&enc) } else { None }.unwrap_or_else(|| enc.to_interior_volume()));
     }
     vols.extend(shop);
     if let Some(ls) = station {
@@ -485,7 +515,7 @@ fn collect_interior_volumes(
     }
     if landmarks {
         for spec in eo_landmarks::lights::all_landmark_interior_volumes() {
-            if vols.len() >= eo_render::interior_volumes::MAX_INTERIOR_VOLUMES {
+            if vols.len() >= most {
                 break;
             }
             if let Some(v) = landmark_volume_to_gpu(&spec) {
@@ -493,8 +523,31 @@ fn collect_interior_volumes(
             }
         }
     }
-    vols.truncate(eo_render::interior_volumes::MAX_INTERIOR_VOLUMES);
+    vols.truncate(most);
     vols
+}
+
+/// (`--interior-light`) The Bay Market on the base: its doors to Howard Street and its glass to 2nd.
+fn market_room(enc: &eo_render::look::InteriorEnclosure) -> Option<eo_render::interior_volumes::InteriorVolume> {
+    use eo_render::interior_volumes::{IV_PORTAL_FRONT, IV_PORTAL_LEFT};
+    let was = enc.to_interior_volume();
+    let [ox, oz, w, d] = was.origin_extent.map(f64::from);
+    let [a, b, c, e] = was.inv_basis.map(f64::from);
+    let det = a * e - b * c;
+    eo_render::room_base::RoomSpec {
+        origin: [ox, oz],
+        across: [e / det, -c / det],
+        back: [-b / det, a / det],
+        size: [w, d],
+        floor: f64::from(was.y_bounds_flags[0]),
+        top: f64::from(was.y_bounds_flags[1]),
+        open: IV_PORTAL_FRONT | IV_PORTAL_LEFT,
+        doorway: [10.6, 13.4],
+        reach: 3.8,
+        tubes: true,
+        ..Default::default()
+    }
+    .volume(None)
 }
 
 /// Collect all parallax-corrected local cubemap probe boxes across Bay Market, Embarcadero Station
@@ -612,7 +665,24 @@ fn collect_interior_shop_lights(
             }
         }
     }
+    // (`--interior-light`) a lamp in a room shines its candela in lux; lamps out of doors as before
+    if eo_render::room_base::asked() {
+        eo_render::room_base::relight(&mut out, &static_rooms(world));
+    }
     out
+}
+
+/// (`--interior-light`) The rooms that stand where they were loaded, whatever the table holds.
+fn static_rooms(world: &World) -> Vec<eo_render::interior_volumes::InteriorVolume> {
+    let market = world.supermarket.as_ref().and_then(|sm| {
+        let l = &sm.layout;
+        eo_render::look::InteriorEnclosure::from_basis([l.origin.x, l.origin.y], [l.across.x, l.across.y], [l.back.x, l.back.y], l.floor_y, l.ceiling_y)
+    });
+    let shop = world.gas_station.as_ref().and_then(|g| g.shop_volume());
+    let mut rooms = collect_interior_volumes(market, shop, world.station.as_ref().and_then(|s| s.lights_spec()), world.landmarks.is_some());
+    rooms.extend(world.stucco_house.as_ref().and_then(|h| h.volume));
+    rooms.extend(world.house.as_ref().and_then(|h| h.interior_volume()));
+    rooms
 }
 
 /// Resolve hardware-dependent passes before profiling uploaded materials.
@@ -1645,7 +1715,9 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             initial_interior_lights.len(),
             n_shadow,
         );
-        house_volumes = world.house_items.is_some().then(|| crate::house_light::HouseVolumes::new(vols));
+        // (`--interior-light`) more rooms than the table holds are chosen as the eye moves
+        let chosen = eo_render::room_base::asked() && vols.len() > eo_render::interior_volumes::MAX_INTERIOR_VOLUMES;
+        house_volumes = (world.house_items.is_some() || chosen).then(|| crate::house_light::HouseVolumes::new(vols));
     }
     // the street lamps the city is lit by at night. Until the props slice
     // delivers its per-lamp records, the JS fallback placement (eo-sky lights)
@@ -2382,8 +2454,11 @@ impl ModelRuntime {
         if let (Some(items), Some(kit)) = (&self.items, &mut self.kit) {
             kit.show_rooms(renderer, &ctx.queue, |building| items.shown(building));
         }
-        if let (Some(items), Some(volumes)) = (&self.items, &mut self.bases.house_volumes)
-            && let Some(table) = volumes.update(items.houses(), cam, |_, _| false)
+        if let Some(volumes) = &mut self.bases.house_volumes
+            && let Some(table) = {
+                let (houses, open) = self.items.as_ref().map_or((&[][..], &[][..]), |i| (i.houses(), i.open_houses()));
+                volumes.update(houses, open, cam, |_, _| false)
+            }
         {
             renderer.set_interior_volumes(&ctx.queue, &table);
         }

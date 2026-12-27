@@ -300,6 +300,22 @@ impl StationLights {
         self.volumes
             .iter()
             .filter_map(|v| {
+                // (`--interior-light`) a level under the street: closed, its own air, no fixed fill
+                if eo_render::room_base::asked() && v.seal_sun && v.seal_sky {
+                    let room = eo_render::room_base::RoomSpec {
+                        origin: v.origin_xz,
+                        across: v.across_xz,
+                        back: v.back_xz,
+                        size: v.extent_xz,
+                        floor: v.floor_y,
+                        top: v.ceil_y,
+                        closed: true,
+                        haze: (v.depth_haze && v.haze_density > 0.0).then_some((v.haze_rgb, v.haze_density)),
+                        tubes: v.tube_spec,
+                        ..Default::default()
+                    };
+                    return room.volume(None).map(|r| r.with_probe_box(v.probe_box_min, v.probe_box_max, v.probe_slot));
+                }
                 let mut flags = 0u32;
                 if v.seal_sun {
                     flags |= IV_SEAL_SUN;

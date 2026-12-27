@@ -798,6 +798,22 @@ impl GasStation {
         let ys = [(x0, z0), (x1, z0), (x0, z1), (x1, z1)].map(|(x, z)| self.point(x, 0.0, z).y);
         let floor = ys.into_iter().fold(f64::INFINITY, f64::min) + 0.03;
         let ceiling = ys.into_iter().fold(f64::NEG_INFINITY, f64::max) + self.shop.1;
+        if eo_render::room_base::asked() {
+            return eo_render::room_base::RoomSpec {
+                origin: [origin.x, origin.z],
+                across: self.frame.along.to_array(),
+                back: self.frame.into.to_array(),
+                size: [x1 - x0, z1 - z0],
+                floor,
+                top: ceiling,
+                open: IV_PORTAL_FRONT,
+                doorway: [left - x0, right - x0],
+                reach: lintel,
+                tubes: true,
+                ..Default::default()
+            }
+            .volume(None);
+        }
         let volume = InteriorVolume::from_basis(
             [origin.x, origin.z], self.frame.along.to_array(), self.frame.into.to_array(),
             [x1 - x0, z1 - z0], floor, ceiling, IV_SEAL_SUN | IV_SEAL_SKY | IV_TUBE_SPEC,

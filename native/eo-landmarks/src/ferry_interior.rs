@@ -122,6 +122,8 @@ const V_SKY_WEST: f64 = -18.5;
 const V_CENTER: f64 = -21.5;
 const V_SKY_EAST: f64 = -24.5;
 const V_EAST_NAVE: f64 = -26.2;
+/// The share of the hall's roof that is the skylight, across it.
+pub const NAVE_GLASS_SHARE: f64 = (V_SKY_WEST - V_SKY_EAST) / (V_WEST_BACK - V_EAST_BACK);
 const V_EAST_PIER_OUT: f64 = -27.2;
 const V_EAST_UPPER: f64 = -28.4;
 const V_EAST_BACK: f64 = -33.0;
