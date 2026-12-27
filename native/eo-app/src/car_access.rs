@@ -60,6 +60,28 @@ pub struct CarAccess {
 /// Above this the doors of a car that moves off swing shut, m/s.
 const DRIVE_OFF_MPS: f64 = 2.0;
 
+/// What `F` in a car comes to this tick (`CarAccess::brake_to_leave`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Leave {
+    /// Nothing asked, or `F` at rest: as it always was.
+    Drive,
+    /// They changed their mind.
+    Stay,
+    Brake,
+    GetOut,
+}
+
+/// `held`: braking to get out, and whether the throttle has been down ever since `F`.
+fn leave_step(held: Option<bool>, f: bool, throttle: bool, rolling: bool, rigged: bool) -> (Option<bool>, Leave) {
+    match held {
+        Some(was_down) if f || (throttle && !was_down) => (None, Leave::Stay),
+        Some(was_down) if rolling => (Some(was_down && throttle), Leave::Brake),
+        Some(_) => (None, Leave::GetOut),
+        None if f && rolling && rigged => (Some(throttle), Leave::Brake),
+        None => (None, Leave::Drive),
+    }
+}
+
 /// The store's parts for vehicle `i`, read afresh when another body stands there. Its rig.
 fn track(bodies: &mut std::collections::BTreeMap<usize, String>, store: &mut openings::Store, library: &Library,
     visual: &crate::agents::PlayerVisual, i: usize, car: &Vehicle) -> Option<std::sync::Arc<vehicle_rig::Rig>> {
@@ -108,6 +130,7 @@ impl CarAccess {
     pub fn cancel(&mut self) {
         self.active = None;
         self.boarding = None;
+        self.leaving = None;
     }
 
     /// (`--car-openings`) The parts move with the player's fixed ticks; F by a part that is not
@@ -216,27 +239,22 @@ impl CarAccess {
         };
         let rolling = player.vehicles[i].forward_speed(world).abs() > 0.5;
         let pressed = input.throttle > 0.1;
-        match self.leaving {
-            Some(held) if input.vehicle_toggle || (pressed && !held) => {
-                self.leaving = None;
+        let rigged = library.is_some_and(|lib| lib.meta.vehicle_poses
+            && lib.model(visual.vehicle_body(i, &player.vehicles[i])).is_some_and(|m| lib.meta.driver_cabins.contains_key(&m)));
+        let (held, step) = leave_step(self.leaving, input.vehicle_toggle, pressed, rolling, rigged);
+        self.leaving = held;
+        match step {
+            Leave::Drive => return None,
+            Leave::Stay => {
                 input.vehicle_toggle = false;
                 player.clear_vehicle_toggle();
                 return None;
             }
-            Some(held) if rolling => self.leaving = Some(held && pressed),
-            Some(_) => {
-                self.leaving = None;
+            Leave::GetOut => {
                 input.vehicle_toggle = true;
                 return None;
             }
-            None => {
-                let rigged = library.is_some_and(|lib| lib.meta.vehicle_poses
-                    && lib.model(visual.vehicle_body(i, &player.vehicles[i])).is_some_and(|m| lib.meta.driver_cabins.contains_key(&m)));
-                if !(input.vehicle_toggle && rolling && rigged) {
-                    return None;
-                }
-                self.leaving = Some(pressed);
-            }
+            Leave::Brake => {}
         }
         // both pedals: the service brake, whichever way the car rolls
         Some(StepInput { throttle: 1.0, brake: 1.0, handbrake: false, vehicle_toggle: false, ..*input })
@@ -454,4 +472,26 @@ fn clip_transform(origin: DVec3, car_basis: DQuat, sample: CarSample) -> (DVec3,
     let position = origin + car_basis * (DVec3::new(x, 0.0, z) * eo_data::groundscale::vehicles());
     let orientation = car_basis * DQuat::from_rotation_y(yaw);
     (position, orientation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f_in_a_rolling_car_brakes_then_gets_out() {
+        // the throttle still down from driving does not call it off; a fresh press or a second F does
+        let (held, step) = leave_step(None, true, true, true, true);
+        assert_eq!((held, step), (Some(true), Leave::Brake));
+        let (held, step) = leave_step(held, false, true, true, true);
+        assert_eq!((held, step), (Some(true), Leave::Brake));
+        let (held, step) = leave_step(held, false, false, true, true);
+        assert_eq!((held, step), (Some(false), Leave::Brake));
+        assert_eq!(leave_step(held, false, false, false, true), (None, Leave::GetOut));
+        assert_eq!(leave_step(held, false, true, true, true), (None, Leave::Stay));
+        assert_eq!(leave_step(Some(true), true, true, true, true), (None, Leave::Stay));
+        // at rest, or in a car with no way out drawn, F is as it was
+        assert_eq!(leave_step(None, true, false, false, true), (None, Leave::Drive));
+        assert_eq!(leave_step(None, true, false, true, false), (None, Leave::Drive));
+    }
 }
