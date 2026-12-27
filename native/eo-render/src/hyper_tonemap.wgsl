@@ -356,6 +356,22 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // 5. Single global physical exposure (no local bilateral shadow lift, no veiling floor),
     //    but for the street through a room's window (`--window-view`).
     var x = c * (e_exp * cam_window_view(pos, c * e0, g_exp));
+    // (`--room-exposure`, `cam10.w`) at a door the dark seen through it is lifted, the mirror of
+    // `--window-view`: by the light of the neighbourhood (four taps 6 px off), so the contrast
+    // inside is kept, and only in the middle of the frame
+    if (cine.cam10.w > 0.0) {
+        let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+        let p = vec2<i32>(pos);
+        let most = vec2<i32>(textureDimensions(hdr)) - 1;
+        var near = 0.0;
+        for (var k = 0; k < 4; k = k + 1) {
+            let off = vec2<i32>(select(-6, 6, (k & 1) == 1), select(-6, 6, k > 1));
+            near = near + 0.25 * dot(max(textureLoad(hdr, clamp(p + off, vec2<i32>(0), most), 0).rgb, vec3<f32>(0.0)), lw);
+        }
+        let dark = 1.0 - smoothstep(-4.5, -2.0, log2(max(near * e_exp, 1e-9)));
+        let middle = 1.0 - smoothstep(0.7, 1.2, length((pos / dims - vec2<f32>(0.5)) / vec2<f32>(0.3, 0.45)));
+        x = x * exp2(cine.cam11.y * clamp(cine.cam10.w, 0.0, 1.0) * dark * middle);
+    }
 
     // 6. Optical lens flare & full `--anamorphic-lens` cylindrical streaks in exposed HDR pre-tonemap.
     x = x + cam_flare(pos, dims) * (wbg * vig);
@@ -402,6 +418,9 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         var xr = max(c * (e0 * clamp(cam_state.gain, 0.015625, 16384.0)), vec3<f32>(0.0));
         // over 1 (about three stops over the walls) the shoulder takes the light at 0.7 of its
         // stops: a sunlit rug keeps its pattern, and only the glass goes near white
+        // the view out of a window (well over the walls, past the sun patches) is held down by
+        // `cam11.z` stops more: read, and still clearly brighter than the room
+        xr = xr * exp2(-cine.cam11.z * smoothstep(3.0, 8.0, dot(xr, vec3<f32>(0.2126, 0.7152, 0.0722))));
         xr = select(xr, pow(xr, vec3<f32>(0.7)), xr > vec3<f32>(1.0));
         var printed = vec3<f32>(cam_room_curve(xr.r), cam_room_curve(xr.g), cam_room_curve(xr.b));
         // near white the colour leaves, as on film

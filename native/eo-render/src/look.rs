@@ -9536,6 +9536,14 @@ impl LookGpu {
                     self.portrait_dof_override.lock().unwrap().or(*self.portrait_dof_auto.lock().unwrap())
                 });
             }
+            // (`--room-exposure`) an eye at a door looking in
+            c.set_doorway(if !regional && crate::natural_sky::room_exposure() > 0.0 {
+                let (eye, fwd) = (cam.eye.to_array(), cam.forward().to_array());
+                let near = self.interior_volumes.lock().unwrap().iter().map(|v| v.doorway_weight(eye, fwd)).fold(0.0, f32::max);
+                near * (1.0 - self.eye_in_volumes(eye))
+            } else {
+                0.0
+            });
             c.write_with_options(
                 queue,
                 photo.as_ref(),
