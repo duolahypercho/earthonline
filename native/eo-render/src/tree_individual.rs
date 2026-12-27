@@ -28,7 +28,7 @@ const TONE: &str = "{
         // (`--tree-individual`) this tree's own tone; less blue; a darker shade
         let ti = fract(sin(vec2<f32>(dot(pr_instances[in.inst].pos.xz, vec2<f32>(12.9898, 78.233)), dot(pr_instances[in.inst].pos.xz, vec2<f32>(39.346, 11.135)))) * 43758.5453);
         s.albedo = s.albedo * (0.80 + 0.34 * ti.x) * mix(vec3<f32>(0.92, 1.0, 0.58), vec3<f32>(1.12, 1.0, 0.64), ti.y);
-        s.ao = s.ao * 0.72;
+        s.ao = s.ao * 0.92;
     }
     let nv = dot(s.n, v);";
 

@@ -36,6 +36,25 @@ pub fn accepts(s: &str) -> bool {
     s == "--headland-scrub" || s == "--no-headland-scrub"
 }
 
+/// (`--bluff-plants`, off by default, with `--headland-scrub`) The headland's bushes and rocks
+/// stand to about 1.5 km (else 825 m), and a steep coastal face that no map classes takes them too.
+pub fn bluffs_on() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::args().rev().find(|a| bluffs_accepts(a)).is_some_and(|a| a == "--bluff-plants"))
+}
+
+/// The words every parser takes for [`bluffs_on`].
+pub fn bluffs_accepts(s: &str) -> bool {
+    s == "--bluff-plants" || s == "--no-bluff-plants"
+}
+
+/// A face steeper than this (degrees) with no mapped cover is a bluff.
+const BLUFF_DEG: f64 = 22.0;
+
+fn grows(cover: Option<Cover>, slope_deg: f64, bluffs: bool) -> bool {
+    matches!(cover, Some(Cover::Scrub | Cover::TallScrub | Cover::WildGrass | Cover::Bare | Cover::Cliff)) || (bluffs && cover.is_none() && slope_deg > BLUFF_DEG)
+}
+
 /// Whether (x, z), `shore_m` from the city's shore, is coast: near it, or across the strait,
 /// where `shore_m` is still the distance back to the city's own shore (1.5 km and more at the
 /// Marin headlands, which the near-shore rule alone left bare).
@@ -47,7 +66,7 @@ pub fn coastal(z: f64, shore_m: f64) -> bool {
 pub fn is_headland(z: f64, s: &Site) -> bool {
     coastal(z, s.shore_m)
         && s.y > eo_water::SEA_LEVEL_Y + ABOVE_SEA_M
-        && matches!(s.cover, Some(Cover::Scrub | Cover::TallScrub | Cover::WildGrass | Cover::Bare | Cover::Cliff))
+        && grows(s.cover, s.slope_deg(), bluffs_on())
 }
 
 /// The scrub clumps of the headlands over [x0, x1) x [z0, z1): coyote brush and sage grown into
@@ -145,6 +164,12 @@ pub fn dress(x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f64) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unmapped_bluff_grows_only_when_asked_and_only_where_steep() {
+        assert!(!grows(None, 35.0, false) && grows(None, 35.0, true) && !grows(None, 10.0, true));
+        assert!(grows(Some(Cover::Cliff), 5.0, false) && !bluffs_accepts("--bluff-relief"));
+    }
 
     /// A south-facing slope of `deg` degrees, `shore` metres from the sea.
     fn slope(deg: f64, shore: f64) -> impl Fn(f64, f64) -> Option<Site> {

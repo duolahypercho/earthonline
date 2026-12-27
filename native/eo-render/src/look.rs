@@ -4829,6 +4829,7 @@ pub fn draw_wgsl_with(house: bool, streetscape: bool) -> String {
     };
     let toned = crate::park_soil_tone::source(crate::shader_src::live_wgsl!("draw.wgsl"));
     let toned = crate::wild_slopes::source(toned.to_string());
+    let toned = crate::bluff_relief::source(toned);
     let src = toned.as_str();
     debug_assert_eq!(src.matches(HOUSE_VARYINGS_MARK).count(), 1);
     debug_assert_eq!(src.matches(STREETSCAPE_VARYINGS_MARK).count(), 1);
