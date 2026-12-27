@@ -1560,7 +1560,18 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     );
     let safe_vol = max(uw_finite3(vol, vol_fb), vec3<f32>(0.0));
     let safe_bnd = max(uw_finite3(boundary, vec3<f32>(0.0)), vec3<f32>(0.0));
-    var radiance = safe_bnd * exp(-boundary_ext * path) + safe_vol
+    // (`--water-line`) Near the surface the water keeps its own colour. The
+    // light a sightline scatters there is all but direct low sun, which drew a
+    // tan murk under the same water that reads green deeper: the volume's
+    // colour is at least what 2.5 m of this water lets down, its brightness
+    // unchanged (INFERRED: skylight and multiple scattering carry the water's
+    // colour to the top of the column).
+    var shallow_tint = vec3f(1.0);
+    if UW_WATER_LINE {
+        let t_w = exp(-kd * max(2.5 - down0, 0.0));
+        shallow_tint = t_w / max(lk_luma(t_w), 1e-3);
+    }
+    var radiance = safe_bnd * exp(-boundary_ext * path) + safe_vol * shallow_tint
         + grains * grain_scatter * (ambient + direct * 0.25) * exp(-ext * diffuse_depth * down0 / 0.75);
     if UW_MOTES {
         // (`--dive-motes`, in place of the grains) the flocs and the marine snow near the eye,
