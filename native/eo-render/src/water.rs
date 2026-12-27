@@ -2064,7 +2064,7 @@ impl WaterGpu {
         if crate::water_line::on() {
             let under = match inland {
                 Some(lake) => lake.submerged(cam),
-                None => near_sea && cam.eye.y < sea,
+                None => near_sea && cam.eye.y < sea + crate::water_line::PORT_M,
             };
             st.drain_age = st.drain.age(under, cam.eye, time);
             crate::water_line::set_age(st.drain_age as f32);

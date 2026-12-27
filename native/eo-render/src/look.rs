@@ -3685,7 +3685,9 @@ impl ShaderFeatures {
     /// (`--pool-return`): only with source lighting, which took out the fill
     /// that stood for it.
     pub fn pool_return_active(&self) -> bool {
-        self.source_lighting && self.pool_return
+        // `--far-lamp-light` brings it: at night a wall high over a lit street had the sky alone
+        // (lab toggle `wall_return`, 0 or 1 at start-up, for an off and on pair)
+        self.source_lighting && crate::lab::toggle_bool("wall_return", self.pool_return || crate::far_wear::far_lamp_light())
     }
 
     /// Whether the light cells are fitted to each light's field

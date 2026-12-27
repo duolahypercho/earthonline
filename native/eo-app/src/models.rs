@@ -2112,13 +2112,15 @@ struct ShopLightRegistration {
     lamps: Vec<GpuShopLight>,
     /// (`--interior-light`) the ceiling lamps of the open houses with no fixed plan.
     open_lamps: Vec<GpuShopLight>,
+    /// (`--interior-light`) the lamps of what moves: boats' cabins and rail cars.
+    moving: Vec<GpuShopLight>,
     /// (`--front-fittings`) the resident near packs' porch lamps.
     porch: Vec<GpuShopLight>,
 }
 
 impl ShopLightRegistration {
     fn new(source_lighting: bool, initial: Vec<GpuShopLight>) -> Self {
-        Self { explicit: source_lighting.then_some(initial), windows: None, garages: vec![], lamps: vec![], open_lamps: vec![], porch: vec![] }
+        Self { explicit: source_lighting.then_some(initial), windows: None, garages: vec![], lamps: vec![], open_lamps: vec![], moving: vec![], porch: vec![] }
     }
 
     fn set_windows(&mut self, mut windows: Vec<GpuShopLight>, legacy_prefix: impl FnOnce(&mut Vec<GpuShopLight>)) {
@@ -2141,6 +2143,7 @@ impl ShopLightRegistration {
         all.extend_from_slice(&self.garages);
         all.extend_from_slice(&self.lamps);
         all.extend_from_slice(&self.open_lamps);
+        all.extend_from_slice(&self.moving);
         all.extend_from_slice(&self.porch);
         all
     }
@@ -2601,6 +2604,14 @@ impl ModelRuntime {
             if now != self.open_lamps_for {
                 self.open_lamps_for = now;
                 self.bases.shop_lights.open_lamps = houses.iter().flat_map(|e| eo_render::room_base::house_lamps(e.building, &e.interior, hour)).collect();
+                lights_changed = true;
+            }
+        }
+        // (`--interior-light`) the cabins' and cars' lamps go where they go
+        if eo_render::room_base::asked() {
+            let now = eo_render::room_base::moving_lamps();
+            if bytemuck::cast_slice::<_, u8>(&now) != bytemuck::cast_slice::<_, u8>(&self.bases.shop_lights.moving) {
+                self.bases.shop_lights.moving = now;
                 lights_changed = true;
             }
         }

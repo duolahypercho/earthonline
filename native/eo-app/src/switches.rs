@@ -886,6 +886,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-far-walls", "as --far-walls"),
     ("--window-rule", "one rule for lit windows at every distance (eo-render far_wear.rs, rooms.wgsl wl_window): buildings by night"),
     ("--no-window-rule", "as --window-rule"),
+    ("--night-tenants", "each tenant's own lamp colour (2700 to 5000 K), dim and bright floors, blinds (eo-render rooms.wgsl nt_tenant): towers at night, with --window-rule"),
+    ("--no-night-tenants", "as --night-tenants"),
     ("--eave-lamps", "lamps under landmark eaves after dusk (eo-landmarks lights.rs eave_lamps): landmark lights"),
     ("--no-eave-lamps", "as --eave-lamps"),
     ("--wall-weather", "one wear rule for walls near and far (eo-render rooms.wgsl ww_wall): buildings"),

@@ -5512,6 +5512,22 @@ mod clip_lens_tests {
         assert!(w.contains("max(CAM_DOOR_CEIL - lit - corr, 0.0)) * door_w;") && w.contains("if (wa_cum[b] >= 0.98 * total) {"));
     }
 
+    /// (`--far-lamp-light`) a wall over a lit street takes the street's return: half the
+    /// hemisphere is ground sending back 0.15 of the lamp map's lux, at any height. With the
+    /// film's n01 row 29 frame (road 4053 units under about 30 lux, albedo 0.1; a dark wall 70)
+    /// a 10 lux street adds several times what the wall had from the sky.
+    #[test]
+    fn a_high_wall_takes_the_lit_streets_return() {
+        let (rho, ground) = (0.15f64, 0.5f64);
+        let unit = 4053.0 / (30.0 * 0.1);
+        let wall = unit * 10.0 * rho * ground * 0.3;
+        assert!(wall > 2.0 * 70.0 && wall < 905.0, "{wall}: more than the sky gave, less than the sky");
+        let w = crate::wgsl!("look_light.wgsl");
+        assert!(w.contains("const LK_POOL_RETURN_RHO: f32 = 0.15;") && w.contains("let ground = clamp(0.5 - 0.5 * n.y, 0.0, 1.0);"));
+        let f = crate::look::ShaderFeatures { source_lighting: true, pool_return: true, ..crate::look::ShaderFeatures::NONE };
+        assert!(f.pool_return_active() && !crate::look::ShaderFeatures { source_lighting: false, ..f }.pool_return_active());
+    }
+
     /// (`--night-exposure`) the night toe: a mirror of the meter's slope and `cam_night_toe`. A dim
     /// wide view's darkest fifth comes up off black, a lit street's frame is left as it was, what
     /// stands over the anchor never moves, and the curve stays monotone for any slope.
