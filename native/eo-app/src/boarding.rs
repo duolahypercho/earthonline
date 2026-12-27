@@ -433,9 +433,11 @@ impl Transfer {
         let driver_side = if hinge[0] < 0.0 { -1.0 } else { 1.0 };
         let (lo, hi) = (DVec3::from_array(cabin.min.map(f64::from)) * scale, DVec3::from_array(cabin.max.map(f64::from)) * scale);
         let rig = openings::on().then(|| vehicle_rig::of(library, body)).flatten();
+        // a door with no handle node is stood at by its own hand point, as one with a handle is
+        let handle = cabin.handle.or_else(|| rig.as_ref().and_then(|r| Cabin::of(r, driver_side)).map(|c| c.door.hand.to_array()));
         let station_at = |side: f64| {
             let edge = if side > 0.0 { hi.x } else { lo.x };
-            let (x, z) = if let Some(mark) = cabin.handle {
+            let (x, z) = if let Some(mark) = handle {
                 // the far side's handle is the driver's in a mirror
                 let handle = DVec3::from_array(mark.map(f64::from)) * scale;
                 let reach = eo_data::groundscale::people();
@@ -1042,10 +1044,11 @@ mod tests {
                 let (mut peak, mut close_start, mut open_seen) = (0.0_f32, None, false);
                 // the least room between the body and the leaf and its rear jamb, hips and shoulders
                 // [hips, shoulders] against [the leaf, the jamb behind it]
-                let mut room = [[f32::INFINITY; 2]; 2];
+                let mut room = [[f32::INFINITY; 2]; 4];
                 // the phase at which each is at its least
-                let mut when = [[0.0_f32; 2]; 2];
+                let mut when = [[0.0_f32; 2]; 4];
                 let Target::Car { cabin: Some(ref parts), station, side, .. } = entry.target else { panic!() };
+                eprintln!("MEASURE {body} from x {start_x}: leaf bounds {:.2?}, hinge {:.2?}, hand {:.2?}", parts.door.opening.bounds, parts.door.opening.hinge, parts.door.hand);
                 while !entry.expired(&player) {
                     player.fixed_step(&mut world, &hold());
                     let t = entry.elapsed(&player) - walk;
@@ -1064,8 +1067,15 @@ mod tests {
                         let leaf = parts.door.opening.transform(door).inverse();
                         // the leaf as built (its own bounds; the solids' box is generous), its jamb behind it
                         let (lo, hi) = parts.door.opening.bounds.unwrap_or(parts.door.shut);
-                        for (joint, radius, upper) in [(eo_agents::pose_pool::J_L_THIGH, 0.09, false), (eo_agents::pose_pool::J_R_THIGH, 0.09, false),
-                            (eo_agents::pose_pool::J_L_UARM, 0.07, true), (eo_agents::pose_pool::J_R_UARM, 0.07, true)] {
+                        use eo_agents::pose_pool as pp;
+                        // (joint, radius, row: hips, shoulders, elbows, hands; the right arm's hand)
+                        for (joint, radius, row, right) in [(pp::J_L_THIGH, 0.09, 0, false), (pp::J_R_THIGH, 0.09, 0, true),
+                            (pp::J_L_UARM, 0.07, 1, false), (pp::J_R_UARM, 0.07, 1, true), (pp::J_L_FARM, 0.05, 2, false), (pp::J_R_FARM, 0.05, 2, true),
+                            (pp::J_L_HAND, 0.04, 3, false), (pp::J_R_HAND, 0.04, 3, true)] {
+                            // the hand that holds a handle lies on the leaf by right
+                            if row == 3 && frame.live.grip.is_some_and(|g| g.weight > 0.0 && g.right == right) {
+                                continue;
+                            }
                             let world_at = frame.position + frame.orientation * (pose.pos[joint] * person_scale).as_dvec3();
                             let body = (turn.inverse() * (world_at - datum)).as_vec3() / scale;
                             // to the swung leaf, taken back to where it was built
@@ -1077,11 +1087,12 @@ mod tests {
                             let outer_x = if parts.door.out.x > 0.0 { hi.x } else { lo.x };
                             let skin = gap(own, Vec3::new(outer_x - 0.04, lo.y, lo.z), Vec3::new(outer_x + 0.04, hi.y, hi.z));
                             // the jamb behind the door: the upright at its rear edge
-                            let jamb = gap(body, Vec3::new(outer_x - 0.1, lo.y, lo.z - 0.08), Vec3::new(outer_x - 0.04, hi.y, lo.z));
-                            let part = usize::from(upper);
+                            // an arm can also trail back into the rear door, past the pillar
+                            let back = if row >= 2 { 0.9 } else { 0.08 };
+                            let jamb = gap(body, Vec3::new(outer_x - 0.1, lo.y, lo.z - back), Vec3::new(outer_x - 0.04, hi.y, lo.z));
                             for (k, d) in [skin, jamb].into_iter().enumerate() {
-                                if (d - radius) * 100.0 < room[part][k] {
-                                    (room[part][k], when[part][k]) = ((d - radius) * 100.0, (t / CAR_ENTRY_SECONDS) as f32);
+                                if (d - radius) * 100.0 < room[row][k] {
+                                    (room[row][k], when[row][k]) = ((d - radius) * 100.0, (t / CAR_ENTRY_SECONDS) as f32);
                                 }
                             }
                         }
@@ -1100,7 +1111,7 @@ mod tests {
                     open_seen = open_seen || (peak > 0.3 && t > 0.6);
                 }
                 eprintln!("MEASURE {body} from x {start_x}: walk {walk:.2} s; outer contact {touched:?}; door first moves {first_door:?}; open {open:?}; shut {shut:?}; closing starts (s, palm cm) {close_start:?}; door share {peak:.2} = {:.0} deg; room cm: hips leaf {:.1} jamb {:.1}, shoulders leaf {:.1} jamb {:.1} (at phase {when:.2?}); total {:.2}", peak * parts.door.opening.hinge.map_or(0.0, |h| h.1.abs().to_degrees()), room[0][0], room[0][1], room[1][0], room[1][1], entry.duration - walk);
-                for (k, part) in ["hips", "shoulders"].into_iter().enumerate() {
+                for (k, part) in ["hips", "shoulders", "elbow", "hand"].into_iter().enumerate() {
                     for (o, what) in ["leaf", "jamb"].into_iter().enumerate() {
                         if room[k][o] < -2.0 {
                             through.push(format!("{body} from x {start_x}: {part} {:.1} cm into the {what} at phase {:.2}", -room[k][o], when[k][o]));

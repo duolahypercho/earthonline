@@ -32,16 +32,13 @@ const FOLLOWS_RADIUS_M: f32 = 0.19;
 const SEAT_BACK_RAD: f32 = 23.5 * std::f32::consts::PI / 180.0;
 const ARM_EASE: f32 = 0.86;
 const SEAT_TRAVEL_M: f32 = 0.24;
+/// How far the thigh next to the car's middle is turned away from the console (rad).
+const KNEE_CLEAR_RAD: f32 = 0.07;
 const ELBOW_POLE: [f32; 3] = [0.1, -1.0, 0.1];
 /// How far the neck draws back, and the head turns forward again (rad).
 const CHIN_BACK_RAD: f32 = 0.3;
 /// The hands lie this far under the profile's places on the rim (rad): at 9 and 3, not above.
-const RIDE_LOWER_RAD: f32 = -0.15;
-/// A flatter wheel (a van's) is not held as high, for its elbows stand out: turned by this (rad),
-/// coming in as the wheel's plane tilts from FLAT_FROM_RAD to FLAT_FULL_RAD off upright.
-const FLAT_TURN_RAD: f32 = -0.2;
-const FLAT_FROM_RAD: f32 = 0.48;
-const FLAT_FULL_RAD: f32 = 0.54;
+const RIDE_LOWER_RAD: f32 = 0.1;
 /// Upper arms and forearms, left then right: the bone and the joint it runs to.
 const ARM_BONES: [(usize, usize); 4] = [(pp::J_L_UARM, pp::J_L_FARM), (pp::J_L_FARM, pp::J_L_HAND), (pp::J_R_UARM, pp::J_R_FARM), (pp::J_R_FARM, pp::J_R_HAND)];
 /// A knit jacket's sleeve from its bone (m): about 0.11 across on the upper arm, 0.09 along the
@@ -276,6 +273,8 @@ const WHEELBASE_M: f32 = 2.8;
 /// (rad, as `wheel_turn` signs it), its wrist turns in more (rad) and its thumb wraps further.
 const OWN_PLACE_RAD: [f32; 2] = [-0.06, -0.015];
 const OWN_WRIST_RAD: [f32; 2] = [0.11, -0.04];
+/// Each thumb's skin over the finger's usual depth (m): the right one wraps tighter.
+const OWN_THUMB_OVER_M: [f32; 2] = [0.0005, 0.006];
 const OWN_THUMB_DEG: [[f32; 3]; 2] = [[45.0, 60.0, 60.0], [24.0, 38.0, 42.0]];
 /// Each hand eases its grip and settles again this often (s), for `REGRASP_S`.
 const REGRASP_EVERY_S: [f32; 2] = [11.0, 17.0];
@@ -514,7 +513,7 @@ pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f
             for finger in 0..4 {
                 close_finger(pose, &around, side, middle - 3 + finger * 3, [75.0, 90.0, 65.0], FINGER_OVER_M[finger]);
             }
-            close_finger(pose, &around, side, thumb, OWN_THUMB_DEG[side], 0.0005);
+            close_finger(pose, &around, side, thumb, OWN_THUMB_DEG[side], OWN_THUMB_OVER_M[side]);
         } else {
             for finger in 0..4 {
                 for (i, bend) in [22.0_f32, 30.0, 18.0].into_iter().enumerate() {
@@ -620,12 +619,6 @@ pub fn hold(lib: &Library, car: &GpuAgent, person: &mut GpuAgent, rows: &mut Vec
     hold_moving(lib, car, person, rows, &Motion { moved: [1.0; 2], ..Motion::default() })
 }
 
-/// How the hands' place turns on a wheel whose axis is `axis`, for its tilt (rad).
-fn flat_turn(axis: Vec3) -> f32 {
-    let tilt = axis.normalize_or_zero().y.abs().asin();
-    FLAT_TURN_RAD * smooth((tilt - FLAT_FROM_RAD) / (FLAT_FULL_RAD - FLAT_FROM_RAD))
-}
-
 /// The body's own measured points (vehicle_rig.rs): the hands' places on the rim and the
 /// selector's knob, body space.
 fn measured(lib: &Library, model: u32) -> (Option<[Vec3; 2]>, Option<Vec3>, Option<Vec3>) {
@@ -658,12 +651,15 @@ pub fn hold_moving(lib: &Library, car: &GpuAgent, person: &mut GpuAgent, rows: &
         let (left, up) = frame(wheel.axis);
         for (side, at) in [(0, grips[1]), (1, grips[0])] {
             let d = at - hub;
-            wheel.grips[side].at = d.dot(up).atan2(d.dot(left).abs()) - RIDE_LOWER_RAD + flat_turn(wheel.axis);
+            wheel.grips[side].at = d.dot(up).atan2(d.dot(left).abs()) - RIDE_LOWER_RAD;
         }
     }
     let wheel = wheel.in_space(seat, scale);
     let shifter = shifter.map(|p| (p - seat) * scale);
     grip_moving(&mut pose, bind, &wheel, wheel_turn(car.steer), motion, shifter);
+    // the knee on the car's middle clear of the console (the seat is on the driver's side of it)
+    let thigh = if seat.x > 0.0 { pp::J_R_THIGH } else { pp::J_L_THIGH };
+    pose.rotate_subtree(thigh, Quat::from_rotation_y(KNEE_CLEAR_RAD * seat.x.signum()));
     rows.clear();
     crate::hero_locomotion::write_skin_rows_exact(&pose, bind, joints, rows);
     slim(lib, model, bind, rows);
@@ -739,13 +735,6 @@ mod tests {
         assert_eq!(at(0.0), (0.0, 0.0), "just seated");
         assert!(at(REGRASP_EVERY_S[0] + 0.5 * REGRASP_S).0 > 0.99 && at(REGRASP_EVERY_S[0] + 0.5 * REGRASP_S).1 == 0.0);
         assert!(at(REGRASP_EVERY_S[0] + 2.0 * REGRASP_S) == (0.0, 0.0));
-    }
-
-    #[test]
-    fn a_flat_wheel_is_held_lower_than_an_upright_one() {
-        let tilted = |deg: f32| flat_turn(Vec3::new(0.0, -deg.to_radians().sin(), deg.to_radians().cos()));
-        assert_eq!((tilted(16.0), tilted(22.0)), (0.0, 0.0));
-        assert!((tilted(32.0) - FLAT_TURN_RAD).abs() < 1e-6 && tilted(45.0) == FLAT_TURN_RAD);
     }
 
     #[test]
