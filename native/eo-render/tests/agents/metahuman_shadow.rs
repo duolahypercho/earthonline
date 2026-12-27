@@ -825,6 +825,41 @@ fn portrait_sky_fill_does_not_draw_lamp_streaks_on_unlit_hair() {
                 dusk.1.max(night.1) < day.1.min(lamp.1) / 4,
                 "unlit hair glints: dusk {dusk:?}, night {night:?}, lit {lamp:?}, day {day:?}"
             );
+            // A nonregional portrait still reads the weather uniform. A
+            // clear sky must restore the same receiver after a storm or a
+            // night lamp, even when the options disable all sky passes.
+            use eo_render::sky::{SkyOptions, WeatherMode};
+            let clear = SkyOptions {
+                weather: WeatherMode::Preset(eo_sky::Kind::Clear),
+                ..SkyOptions::off()
+            };
+            let repeat = |sky, hour, lamps: &[eo_sky::lights::LampLight]| {
+                r.look.set_sky_options(sky);
+                r.look.sky.set_clock(0., 0.);
+                r.look.invalidate();
+                r.look.align_frame_phase(eo_render::CAPTURE_PHASE_PERIOD);
+                sample(hour, lamps);
+                portrait(&ctx, &r, &cam).rgba
+            };
+            let normal = repeat(clear, 10., &[]);
+            let grey = repeat(SkyOptions {
+                clouds: true, cloud_shadows: true,
+                weather: WeatherMode::Preset(eo_sky::Kind::Overcast),
+                ..clear
+            }, 14.5, &[]);
+            let after_cloud = repeat(clear, 10., &[]);
+            let night = repeat(SkyOptions { lights: true, ..clear }, 23.4, &lamps);
+            let after_lamp = repeat(clear, 10., &[]);
+            let difference = |image: &[[u8; 4]]| {
+                normal.iter().zip(image)
+                    .flat_map(|(a, b)| (0..3).map(move |k| u64::from(a[k].abs_diff(b[k]))))
+                    .sum::<u64>() as f64 / (3 * normal.len()) as f64
+            };
+            assert!(difference(&grey) > 3. && difference(&night) > 3.);
+            for restored in [after_cloud, after_lamp] {
+                let drift = difference(&restored);
+                assert!(drift < 1., "clear sky retained prior weather: {drift:.3} levels");
+            }
         })
     });
 }

@@ -3061,14 +3061,17 @@ impl SkyGpu {
         self.resolve_pre_aa_pipe.is_some()
     }
 
-    /// The exact legacy look has no weather terms. Regional water still
-    /// binds Sky, so restore its cold-start state once when leaving a live
-    /// sky. The cached textures remain reusable by their original keys.
+    /// The legacy look has no weather terms, but materials and regional water
+    /// still bind Sky. Every live update sets the view key before uploading
+    /// the uniform. Consume it once to restore the cold-start state, keeping
+    /// the cached textures reusable by their original keys.
     pub(crate) fn update_off(&self, queue: &wgpu::Queue, regional: bool) {
         let mut s = self.state.lock().unwrap();
-        let was_regional = std::mem::replace(&mut s.regional, regional);
-        if (regional || was_regional) && s.atmo_view_key.take().is_some() {
+        s.regional = regional;
+        if s.atmo_view_key.take().is_some() {
             s.reflection_daylight = [[0.; 4]; 2];
+            s.lamp_faces = 1.0;
+            s.far_lamps_live = false;
             s.prev_vp = None;
             s.history_valid = false;
             queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&SkyUniform::zeroed()));
