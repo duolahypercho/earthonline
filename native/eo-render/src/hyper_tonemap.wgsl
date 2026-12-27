@@ -374,6 +374,9 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     let lamps_w = select(0.0, room_w * smoothstep(0.0, 6.0, -degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0)))), cine.cam12.z > 0.0);
     if (lamps_w > 0.0) {
         var g = vec3<f32>(1.0, cine.cam12.z, cine.cam12.w);
+        // the room's own excess over that (cine_camera.wgsl, in `lo`), green taking under half
+        let extra = clamp(cam_state.lo, 0.0, 1.2);
+        g = g * vec3<f32>(1.0, exp2(0.45 * extra), exp2(extra));
         g = g / dot(g, CAM_LW);
         let to = mix(wbg, g, lamps_w);
         c = c * to / max(wbg, vec3<f32>(1e-4));

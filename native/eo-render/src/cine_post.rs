@@ -777,7 +777,7 @@ pub const CAM_SHADE_SLOTS: u64 = 8;
 /// (`--room-exposure`) its histogram slots after those: a room's mid-tone red, green, blue
 /// (each over its luminance, x weight) and weight.
 /// Then the frame's block count and the histogram of its near blocks (the sunlit share).
-pub const CAM_ROOM_SLOTS: u64 = 4 + 1 + 32 + 32 + 64;
+pub const CAM_ROOM_SLOTS: u64 = 4 + 1 + 32 + 32 + 64 + 32;
 /// (`--sunlit-meter`) the meter's histogram buffer's slots after the white balance's
 /// (cine_camera.wgsl `cam_build`): the surfaces' weight, the sunlit weight, and the
 /// sunlit blocks' EV over `CAM_SUNLIT_EV[0]` summed by weight (x 64).
@@ -5457,6 +5457,21 @@ mod clip_lens_tests {
             "room_ev = log2(0.18 * CAM_CD_PER_UNIT / max(look.key.w, 1e-12) * 100.0 / 12.5) - cine.cam10.y;"] {
             assert!(w.contains(part), "{part}");
         }
+    }
+
+    /// A room at night: on the two w-int homes' medians (log2 red over blue of the mid-tones) the
+    /// lamps' balance alone leaves doelger's pink room as it was and takes the excess of
+    /// short-lot's, whose light came through a doorway; both keep some warmth.
+    #[test]
+    fn a_room_lit_through_a_door_is_balanced_too() {
+        let extra = |median: f64, blue: f64| ((median - blue.log2() - 1.6).max(0.0) * 0.85).min(1.2);
+        let (doelger, short_lot) = (extra(2.65, 2.14), extra(3.80, 2.14));
+        assert!(doelger == 0.0 && (short_lot - 0.94).abs() < 0.02, "{doelger} {short_lot}");
+        let left = |median: f64, e: f64| median - 2.14f64.log2() - e;
+        assert!(left(3.80, short_lot) - left(2.65, doelger) < 0.25 && left(3.80, short_lot) > 1.4);
+        let (meter, show) = (crate::wgsl!("cine_camera.wgsl"), crate::wgsl!("hyper_tonemap.wgsl"));
+        assert!(meter.contains("const CAM_LAMP_KEEP_EV: f32 = 1.6;") && meter.contains("if (cine.cam12.z > 0.0 && cine.cam10.x > 0.0) {"));
+        assert!(show.contains("let extra = clamp(cam_state.lo, 0.0, 1.2);"));
     }
 
     /// (`--room-exposure`) a room's window: the lens spreads it as the camera records it, so the

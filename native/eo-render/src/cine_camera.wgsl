@@ -69,6 +69,11 @@ const CAM_NIGHT_KEY: vec2<f32> = vec2<f32>(-3.3, -0.72);
 const CAM_NIGHT_HIGH_EV: f32 = 1.55;
 const CAM_NIGHT_LIFT_EV: f32 = 2.0;
 const CAM_NIGHT_RATE: f32 = 0.8;
+// (a room's white at night, `cam12.zw` > 0) the median red over blue (log2) of its mid-tones,
+// after the lamps' balance, over the warmth a room keeps: that share of the excess is taken too,
+// this many stops at most. Light that came by bounces or through a door is redder than its lamp.
+const CAM_LAMP_KEEP_EV: f32 = 1.6;
+const CAM_LAMP_EXTRA: vec2<f32> = vec2<f32>(0.85, 1.2);
 const CAM_DOOR_CEIL: f32 = 0.6;
 // (the night's shadow toe, hyper_tonemap.wgsl `cam_night_toe`: the metered weight's darkest fifth
 // is brought up to the second level, stops under 1 on the display curve's input, by a slope under
@@ -94,7 +99,7 @@ const CAM_SHADE_SLOT: u32 = CAM_SUNLIT_SLOT + 3u;
 // the balance goes for a mild and a strong cast (log2 red over blue), its limits, and the
 // meter's range (EV). The curve, the daylit key and the mild balance were fitted to the offline
 // reference of the stucco home's living room (mean error 3 of 255).
-var<workgroup> wg_room: array<atomic<u32>, 133>;
+var<workgroup> wg_room: array<atomic<u32>, 165>;
 // (the sunlit share: blocks nearer than this are the room's, not the window's view; how far over
 // the room's mean a sunlit one stands; the share of the frame at which the key starts to close and
 // has closed, and by how much, EV)
@@ -202,7 +207,7 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
     if (SF_CAM_SHADE_BAL && li < 8u) {
         atomicStore(&wg_shade[li], 0u);
     }
-    for (var i = li; i < 133u; i = i + 64u) {
+    for (var i = li; i < 165u; i = i + 64u) {
         atomicStore(&wg_room[i], 0u);
     }
     if ((SF_CAM_FLARE || SF_CAM_ANAMORPHIC) && li == 0u) {
@@ -325,6 +330,9 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
                     let bin = u32(clamp((l - CAM_HIST_LO) / CAM_ROOM_SUN_BIN_EV, 0.0, 31.0));
                     atomicAdd(&wg_room[5u + bin], 1u);
                 }
+                if (u > -3.5 && u < 2.5 && min(cs.r, cs.b) > 1e-12) {
+                    atomicAdd(&wg_room[133u + u32(clamp((log2(cs.r / cs.b) + 2.0) * 4.0, 0.0, 31.0))], 1u);
+                }
                 if (w > 0.0 && cy > 1e-12) {
                     let q = min(cs / cy, vec3<f32>(8.0)) * (w * CAM_ROOM_SCALE);
                     atomicAdd(&wg_room[0], u32(q.r + 0.5));
@@ -382,7 +390,7 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
             atomicAdd(&cam_hist[CAM_SUNLIT_SLOT + li], v);
         }
     }
-    for (var i = li; i < 133u; i = i + 64u) {
+    for (var i = li; i < 165u; i = i + 64u) {
         let v = atomicLoad(&wg_room[i]);
         if (v > 0u) {
             atomicAdd(&cam_hist[CAM_ROOM_SLOT + i], v);
@@ -1218,6 +1226,27 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
             st.k_high = st.k_high + (kh - st.k_high) * f;
         }
         st.lo = lo;
+        // (a room at night) the excess the display takes on top of the lamps' balance, in `lo`,
+        // which the hyper camera does not read in a room
+        if (cine.cam12.z > 0.0 && cine.cam10.x > 0.0) {
+            var n = 0.0;
+            for (var b = 0u; b < 32u; b = b + 1u) {
+                n = n + f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 133u + b]));
+            }
+            var below = 0.0;
+            var excess = 0.0;
+            for (var b = 0u; b < 32u; b = b + 1u) {
+                let v = f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 133u + b]));
+                if (n > 8.0 && below + v >= 0.5 * n) {
+                    let median = (f32(b) + (0.5 * n - below) / max(v, 1.0)) * 0.25 - 2.0;
+                    let after = median - log2(max(cine.cam12.w, 1e-3));
+                    excess = min(max(after - CAM_LAMP_KEEP_EV, 0.0) * CAM_LAMP_EXTRA.x, CAM_LAMP_EXTRA.y);
+                    break;
+                }
+                below = below + v;
+            }
+            st.lo = excess;
+        }
         // the focus pulled toward the middle's mean dioptre (snapped on a cut).
         if (wa_af[0].y > 32.0) {
             let target_f = wa_af[0].x / wa_af[0].y;
