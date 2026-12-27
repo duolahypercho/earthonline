@@ -101,6 +101,17 @@ pub struct Scene {
     /// The pose ladder of the existing car entry, 0 standing outside, 1 seated.
     pub driver_entry: f32,
     pub player_entry: f32,
+    /// How hard the player hauls at this moment, 0 to 1: at a driver who holds on, or a locked door.
+    pub heave: f32,
+    /// How far that tips the driver out of the seat, radians about the car's nose.
+    pub tilt: f32,
+}
+
+impl Scene {
+    /// The drawn driver's turn in the car, tipped toward the door as they are hauled at.
+    pub fn driver_turn(&self) -> Quat {
+        Quat::from_rotation_z(self.tilt) * Quat::from_rotation_y(self.driver.yaw)
+    }
 }
 
 /// The fixed timetable, seconds. A struggle pushes everything after `PULL` back.
@@ -119,6 +130,12 @@ const RECOVER_S: f32 = 0.9;
 /// The entry ladder's phase the player holds while pulling: leaning to the
 /// latch with both feet down (the right knee starts up past 0.21).
 const STANDING: f32 = 0.15;
+/// One heave: how far the driver tips over in the seat (rad), how far down the entry's ladder it
+/// takes them (they lean to the door and an arm goes out), and how far the player throws their
+/// back into it (rad).
+const TILT: f32 = 0.17;
+const LOOSE: f32 = 0.10;
+const HAUL: f32 = 0.22;
 const SHOULDER_UP: f32 = 0.82;
 const SHOULDER_OUT: f32 = 0.18;
 pub const ARM_M: f32 = 0.74;
@@ -414,7 +431,7 @@ impl PullOut {
         // Drawn with the car entry's ladder: out as far as its bent reach for
         // the latch, held there while off balance, then upright.
         let driver_entry = 0.60 * (1.0 - smooth(PULL, PULL + 0.55, u)) + 0.18 * (1.0 - smooth(PULL + 0.55, PULL + 1.05, u))
-            + 0.22 * (1.0 - smooth(STUMBLE + 0.45, STUMBLE + RECOVER_S, u));
+            + 0.22 * (1.0 - smooth(STUMBLE + 0.45, STUMBLE + RECOVER_S, u)) - LOOSE * struggle;
         // As the ladder faces (ahead seated, the car when out), flung toward
         // the rear, then round to whoever did it.
         // Below 0.40 the ladder turns them half round to face into the car,
@@ -561,9 +578,11 @@ impl PullOut {
             let hinge = v(d.hinge.x * d.side, d.hinge.y, d.hinge.z);
             hinge + turn * (p - hinge)
         };
+        let mut heave = struggle;
         if locked {
             // Two hard yanks on a door that does not give.
             let yank = if t > 0.35 && t < 1.55 { (PI * (t - 0.35) / 0.6).sin().powi(2) } else { 0.0 };
+            heave = yank;
             player.pelvis.x += 0.05 * yank;
             player.head.x += 0.09 * yank;
             player.reach(LEFT, t, [0.02, 0.30, 1.60, 1.95], handle_base, Aim::Point(handle_base));
@@ -622,6 +641,8 @@ impl PullOut {
             door,
             driver_entry: if stays { 1.0 } else { driver_entry },
             player_entry: if entering { player_entry } else { STANDING * smooth(0.0, 0.5, t) },
+            heave,
+            tilt: -d.side * TILT * struggle,
         };
         for body in [&mut scene.player, &mut scene.driver] {
             self.mirror(body);
@@ -642,7 +663,7 @@ impl PullOut {
         let sit = settling(scene.driver_entry);
         let mid = scene.driver.feet[0].lerp(scene.driver.feet[1], 0.5).with_y(0.0);
         let driver = mid.lerp(self.door.seat, sit) + occupants::sill_offset(sit);
-        *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Live { aim: scene.player.aim, player, yaw: scene.player.yaw });
+        *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Live { aim: scene.player.aim, player, yaw: scene.player.yaw, heave: scene.heave });
         [player, driver]
     }
 
@@ -679,6 +700,7 @@ struct Live {
     aim: [Option<(Aim, f32)>; 2],
     player: Vec3,
     yaw: f32,
+    heave: f32,
 }
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
@@ -784,6 +806,8 @@ pub fn hands(lib: &Library, person: &mut GpuAgent, driver: Option<(GpuAgent, Pos
     });
     let head = |pose: &BipPose| (pose.pos[pp::J_HEAD] * scale, pose.dq[pp::J_HEAD]);
     let before = head(&pose);
+    // The back goes into it; the arms below stay on what they hold.
+    pose.rotate_subtree(pp::J_SPINE, Quat::from_rotation_x(-HAUL * live.heave));
     let mut faces = [Vec3::NEG_Y; 2];
     // Twice over both: leaning for one arm moves the other's shoulder.
     for _ in 0..2 {

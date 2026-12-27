@@ -32,13 +32,15 @@ fn pull_out_drawn_hands_are_on_what_they_hold() {
     };
     let driver_model = *lib.meta.people_models.iter().find(|&&m| m != lib.meta.player_model).unwrap();
     let mut faults = Vec::new();
-    for (body, resist) in [("sedan", Resist::GiveUp), ("sedan", Resist::HoldOn), ("deliveryVan", Resist::GiveUp)] {
+    for (body, resist) in [("sedan", Resist::GiveUp), ("sedan", Resist::HoldOn), ("sedan", Resist::FightBack), ("deliveryVan", Resist::GiveUp), ("deliveryVan", Resist::HoldOn)] {
         let car = spec(body);
         println!("{body}: {car:?}");
         let take = PullOut::new(car, resist);
         let (mut held, mut off, mut worst) = (0, 0, 0.0f32);
         let (mut bent, mut jump, mut before) = (0.0f32, 0.0f32, Vec3::ZERO);
         let mut aside = 0.0f32;
+        // where the held one's neck and the player's own head go while it is a struggle
+        let mut fight = [(Vec3::MAX, Vec3::MIN); 2];
         let mut t = 0.0;
         while t < take.end_s() {
             let scene = take.at(t);
@@ -49,7 +51,7 @@ fn pull_out_drawn_hands_are_on_what_they_hold() {
                 p
             };
             let mut player = person(lib.meta.player_model, me, scene.player.yaw, scene.player_entry);
-            let driver = GpuAgent { model: driver_model, pos: them.to_array(), rot: Quat::from_rotation_y(scene.driver.yaw).to_array(), scale: 1.0, ..Default::default() };
+            let driver = GpuAgent { model: driver_model, pos: them.to_array(), rot: scene.driver_turn().to_array(), scale: 1.0, ..Default::default() };
             let mut rows = Vec::new();
             for (hand, miss) in po::hands(&lib, &mut player, Some((driver, Posture::car_entry(scene.driver_entry, car.seat.y))), &mut rows).into_iter().enumerate() {
                 let Some(miss) = miss else { continue };
@@ -65,6 +67,11 @@ fn pull_out_drawn_hands_are_on_what_they_hold() {
             // the eye's way with the bent head: as far as the body bends, and never a jump
             let reach = po::reached();
             let lean = reach.map_or(Vec3::ZERO, |r| r.lean(Vec3::new(0.0, 0.08, 0.13)));
+            if scene.stage == po::Stage::Struggle && let Some(r) = reach {
+                for (span, at) in fight.iter_mut().zip([r.at, lean]) {
+                    *span = (span.0.min(at), span.1.max(at));
+                }
+            }
             if let Some(r) = reach.filter(|r| r.share >= 1.0) {
                 // what one looks at is ahead and near: the handle, then the one in the seat
                 aside = aside.max(r.at.x.atan2(r.at.z).abs());
@@ -79,6 +86,11 @@ fn pull_out_drawn_hands_are_on_what_they_hold() {
         assert!(held > 30, "{body} {resist:?}: the hands held almost nothing");
         println!("{body} {resist:?}: the reach carries the head {:.0} cm, {:.1} cm a frame at most", bent * 100.0, jump * 100.0);
         assert!(bent > 0.05 && jump < 0.10, "{body} {resist:?}: the head goes {bent:.2} m, {jump:.3} m in one frame");
+        if matches!(resist, Resist::HoldOn | Resist::FightBack) {
+            let [them, me] = fight.map(|(lo, hi)| (hi - lo).length());
+            println!("{body} {resist:?}: a heave moves the driver {:.0} cm and the player's head {:.0} cm", them * 100.0, me * 100.0);
+            assert!(them > 0.10 && me > 0.05, "{body} {resist:?}: they stand frozen, {them:.2} m and {me:.2} m");
+        }
         println!("{body} {resist:?}: what is held stands up to {:.0} degrees aside", aside.to_degrees());
         assert!(po::reached().is_none(), "nothing is reached for at the end");
     }

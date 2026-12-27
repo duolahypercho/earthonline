@@ -936,7 +936,7 @@ impl Transfer {
                         if (time - walk_time) < f64::from(take.driver_free_s()) && time < self.duration && let Some(driver) = self.driver {
                             let mut body = driver.body;
                             body.pos = them.as_vec3().to_array();
-                            body.rot = turned(scene.driver.yaw).as_quat().to_array();
+                            body.rot = (rotation * scene.driver_turn().as_dquat()).as_quat().to_array();
                             frame.driver = Some(DriverFrame { body, posture: Posture::car_entry(scene.driver_entry, *seat_height) });
                         }
                         return Some(frame);
