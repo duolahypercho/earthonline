@@ -2,6 +2,8 @@
 //! Optional rest measurements in the source model's metre frame. Import them
 //! before tangent generation. The cast still owns every index, weight, UV,
 //! expression delta, material, strand and texture, including the shoe lasts.
+//! V1 supplies measured replacements for a subset of the reference meshes.
+//! V2 has complete, already fitted meshes and requires their exact bind.
 use super::{hex_digest, read_limited, valid_sha256, xyz};
 use crate::pose_pool::actor_retarget::ActorRest;
 use anyhow::{Context, Result, ensure};
@@ -55,11 +57,12 @@ impl Fit {
     ) -> Result<Self> {
         let manifest = read_limited(&dir.join("fit.json"), 16 << 10)?;
         let meta: Manifest = serde_json::from_slice(&manifest).context("MetaHuman fit.json")?;
+        let input = &proof["inputs"];
+        let authored = input.get("authored_rest");
         ensure!(
-            meta.version == 1 && meta.cast_sha256 == cast,
+            meta.version == if authored.is_some() { 2 } else { 1 } && meta.cast_sha256 == cast,
             "wrong fit version or source cast"
         );
-        let input = &proof["inputs"];
         let src = &meta.source;
         for (key, digest) in [
             ("/face/sha256", &src.head_dna),
@@ -86,10 +89,25 @@ impl Fit {
                     == meta.license_sha256,
             "missing fit attribution or licence mismatch"
         );
-        ensure!(
-            meta.counts.iter().all(|n| (1..=250_000).contains(n)),
-            "invalid fit row count"
-        );
+        if let Some(record) = authored {
+            // Bind and surfaces have to describe the same source solve. Do not allow
+            // an overlay from a different export, even with plausible joint lengths.
+            ensure!(
+                meta.counts == [0; 3]
+                    && record["bind_sha256"] == meta.surfaces_sha256
+                    && record["body_dna_sha256"] == src.body_dna
+                    && record["head_sha256"] == src.head_identity
+                    && record["body_sha256"] == src.body_identity
+                    && proof["parts"]["head.eom"]["sha256"] == src.head_identity
+                    && proof["parts"]["body.eom"]["sha256"] == src.body_identity,
+                "authored bind does not match the fitted parts"
+            );
+        } else {
+            ensure!(
+                meta.counts.iter().all(|n| (1..=250_000).contains(n)),
+                "invalid fit row count"
+            );
+        }
         let size = BIND + RECORD * meta.counts.iter().sum::<usize>();
         let raw = read_limited(&dir.join("surface.bin"), size)?;
         ensure!(
@@ -98,7 +116,11 @@ impl Fit {
         );
         let source = std::array::from_fn(|i| xyz(&raw[i * 12..]).to_array());
         let base: [[f32; 3]; 55] = base.try_into().context("expected 55 bind pivots")?;
-        let rest = ActorRest::from_metres(source, base)?;
+        let rest = if authored.is_some() {
+            ActorRest::from_authored_metres(source, base)?
+        } else {
+            ActorRest::from_metres(source, base)?
+        };
         let shoe_offset = [49, 53].map(|i| Vec3::from(rest.bind[i]) - Vec3::from(base[i]));
         let mut measured = [vec![], vec![], vec![]];
         let mut rows = raw[BIND..].chunks_exact(RECORD);
@@ -128,6 +150,11 @@ impl Fit {
     /// `check_slot` validates each original EOM before we reach this boundary.
     /// Only the lower neck from the head part may have measured substitutes.
     pub fn apply(&self, slot: usize, bytes: &mut [u8]) -> Result<()> {
+        if self.rest.is_authored() {
+            // Every position and normal (including shoe and neck) is in the
+            // authored bind already. A v1 ankle shift would move the sole twice.
+            return Ok(());
+        }
         let n = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
         let verts = &mut bytes[16..16 + n * VERTEX];
         let rest = &self.rest;

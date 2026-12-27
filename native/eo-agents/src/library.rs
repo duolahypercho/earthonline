@@ -191,7 +191,9 @@ pub struct VehicleMasks {
 impl Meta {
     /// Measured rest frames take precedence over the shared motion template.
     pub fn model_bind(&self, model: u32) -> Option<&[[f32; 3]]> {
-        if let Some(bind) = self.metahuman_actor.as_ref().and_then(|cast| cast.actor_bind(model)) {
+        if let Some(bind) = self.metahuman_actor.iter().chain(&self.metahuman_crowd)
+            .find_map(|cast| cast.actor_bind(model))
+        {
             return Some(bind);
         }
         let pool = self.people_models.iter().position(|m| *m == model)?;
@@ -233,11 +235,16 @@ impl Meta {
         self.motion.group_female.get(g as usize).copied()
     }
 
-    /// The drawn scale of person `i`: an adult's authored height brought to
-    /// the mean height of its sex (`eo_data::stature`, off with
-    /// `--no-real-stature`), times the local people scale.
+    /// The local people scale and optional statistical stature adjustment.
+    /// A metre-space authored fit already carries the exact body measurements.
     pub fn person_scale(&self, i: usize) -> f64 {
         let people = eo_data::groundscale::people();
+        if self.people_models.get(i).is_some_and(|&model| {
+            self.metahuman_actor.iter().chain(&self.metahuman_crowd)
+                .find_map(|cast| cast.rest(model)).is_some_and(|rest| rest.is_authored())
+        }) {
+            return people;
+        }
         if let (Some(Some(build)), Some(&authored)) = (self.builds.get(i), self.family_heights.get(i))
             && eo_data::stature::real()
             && (eo_data::stature::ADULT_AUTHORED_M.0..=eo_data::stature::ADULT_AUTHORED_M.1)

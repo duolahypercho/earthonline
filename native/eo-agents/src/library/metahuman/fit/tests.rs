@@ -22,6 +22,48 @@ fn optional() -> Option<(PathBuf,PathBuf)> {
 }
 
 #[test]
+fn metahuman_authored_actor_needs_the_matching_bind_and_keeps_measured_size() {
+    let Some(root) = std::env::var_os("EO_METAHUMAN_STUDIES").map(PathBuf::from) else {
+        eprintln!("skipping optional paired source solves");
+        return;
+    };
+    let mut origins = std::collections::BTreeSet::new();
+    let mut fits = std::collections::BTreeSet::new();
+    let mut heights = Vec::new();
+    for (name, other, male) in [("female", "male", false), ("male", "female", true)] {
+        let pack = root.join(name);
+        let actor = pack.join("actor");
+        let profile = pack.join("fit");
+        let raw = std::fs::read(profile.join("surface.bin")).unwrap();
+        assert_eq!(raw.len(), BIND);
+        let pivots = raw.chunks_exact(12).map(|s| xyz(s).to_array()).collect::<Vec<_>>();
+        assert!(base(false).with_metahuman_actor(&actor).is_err());
+        assert!(base(false).with_metahuman_fit(&actor, &root.join(other).join("fit")).is_err());
+        let mut proof: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(actor.join("1/provenance.json")).unwrap()).unwrap();
+        let hash = hex_digest(&std::fs::read(actor.join("cast.json")).unwrap());
+        proof["inputs"]["authored_rest"]["bind_sha256"] = "ba".repeat(32).into();
+        assert!(Fit::read(&profile, &hash, &pivots, &proof).is_err());
+        let source = base(false);
+        let original = source.bones.clone();
+        let lib = source.with_styled_portrait(&actor, Some(&profile), true, crate::PortraitHair::Source).unwrap();
+        let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+        let model = cast.models[0];
+        assert_eq!(cast.source_male(0), Some(male));
+        origins.insert(cast.source_head(0).unwrap().to_owned());
+        fits.insert(cast.fitted_head(0).unwrap().to_owned());
+        assert_eq!(cast.actor_bind(model).unwrap(), pivots);
+        assert_eq!(lib.meta.model_scale(model), eo_data::groundscale::people());
+        assert_eq!(&lib.bones[..original.len()], original);
+        heights.push(cast.stature_for(model).unwrap());
+        assert_fitted_distant_surfaces(&lib, lib.models[model as usize].meshes, &pivots);
+    }
+    assert_eq!(origins.len(), 1);
+    assert_eq!(fits.len(), 2);
+    assert!(heights[1] - heights[0] > 0.10);
+}
+
+#[test]
 fn metahuman_crowd_fits_one_look_per_head_and_keeps_the_player() {
     use crate::PortraitHair;
     let Some(crowd) = std::env::var_os("EO_METAHUMAN_CROWD").map(PathBuf::from) else {
@@ -469,7 +511,7 @@ fn metahuman_fit_live_rows_plant_the_drawn_shoes_and_retain_the_source_rig() {
 fn check_live_fitted_contact(root: PathBuf, dir: PathBuf) {
     use crate::pose_pool::{LiveHeroRequest, LivePosePool};
     use crate::{CLIP_IDLE, CLIP_PHONE, CLIP_TALK, GpuAgent};
-    use glam::{Quat, Vec4};
+    use glam::Quat;
 
     let lib = base(false).with_metahuman_fit(&root, &dir).unwrap();
     let cast = lib.meta.metahuman_actor.as_ref().unwrap();

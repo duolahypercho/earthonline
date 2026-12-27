@@ -3,6 +3,7 @@
 //! its own skin rows, so ankle height alone does not locate the tread.
 
 use super::{ActorRest, AgentVertex, BipPose, M_ROLE_CLOTH};
+use crate::M_ROLE_GEAR;
 use crate::pose_pool::{J_L_FOOT, J_R_FOOT};
 use anyhow::{Result, ensure};
 use glam::{Quat, Vec3};
@@ -319,7 +320,7 @@ impl Shoe {
     pub(super) fn measured(mesh: &[AgentVertex], ankle: usize, bind: Vec3) -> Result<Self> {
         let mut shoe = Self::empty();
         for v in mesh {
-            if crate::vertex_role(v.tag) == M_ROLE_CLOTH {
+            if matches!(crate::vertex_role(v.tag), M_ROLE_CLOTH | M_ROLE_GEAR) {
                 shoe.add(v, ankle, bind);
             }
         }
@@ -401,7 +402,7 @@ impl ActorRest {
                 continue;
             }
             let role = crate::vertex_role(v.tag);
-            if role == M_ROLE_CLOTH || role == crate::M_ROLE_GEAR {
+            if matches!(role, M_ROLE_CLOTH | M_ROLE_GEAR) {
                 left.add(v, J_L_FOOT, bind[J_L_FOOT].into());
                 right.add(v, J_R_FOOT, bind[J_R_FOOT].into());
             }
@@ -633,8 +634,10 @@ mod tests {
             }
         }
         let rest = ActorRest::with_footwear(&bind, &vertices).unwrap();
-        for shoe in rest.shoes {
-            assert_eq!(shoe.points, [(Vec3::new(0., 0., -0.08), 0.), (Vec3::new(0.1, 0., 0.18), 155. / 255.)]);
+        for (ankle, shoe) in ANKLES.into_iter().zip(rest.shoes) {
+            let expected = [(Vec3::new(0., 0., -0.08), 0.), (Vec3::new(0.1, 0., 0.18), 155. / 255.)];
+            assert_eq!(shoe.points, expected);
+            assert_eq!(Shoe::measured(&vertices, ankle, bind[ankle].into()).unwrap().points, expected);
         }
     }
 

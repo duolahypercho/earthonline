@@ -185,6 +185,7 @@ impl Installed {
         self.portraits.get(&model)?.crown_y
     }
 
+    /// The installed fit is validated against the lead model's exact surfaces.
     pub(crate) fn rest(&self, model: u32) -> Option<&crate::pose_pool::actor_retarget::ActorRest> {
         self.rest.as_deref().filter(|_| self.models.first() == Some(&model))
     }
@@ -1611,6 +1612,22 @@ impl Library {
             if let Some(dir) = profile {
                 ensure!(portraits && count == 1 && slot == 0, "fit requires one actor");
                 fit = Some(fit::Fit::read(dir, &installed.manifest_sha256, &cast.pivots, &provenance)?);
+                if let Some(fit) = &fit
+                    && fit.rest.is_authored()
+                {
+                    let hero = actor.hero.as_ref().context("authored bind needs eye landmarks")?;
+                    for (eye, pivot) in hero.eyes.iter().zip(&fit.rest.bind[7..9]) {
+                        ensure!(
+                            Vec3::from_slice(eye).distance(Vec3::from(*pivot)) < 0.0001,
+                            "authored eye is off its rotation centre"
+                        );
+                    }
+                }
+            } else {
+                ensure!(
+                    provenance["inputs"].get("authored_rest").is_none(),
+                    "authored actor requires its matching --metahuman-fit"
+                );
             }
             let groom = if assembly.is_some() {
                 scalp::read(actor, &root, &provenance)?.map(|groom| {

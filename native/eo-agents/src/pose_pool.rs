@@ -369,8 +369,9 @@ fn sample_baked_frame(lib: &Library, base: usize, joints: usize, frame: usize, b
 
 /// Each row table has one matching rest. A reference bind cannot be
 /// multiplied by a different actor's matrices, even at identical phase.
-fn actor_rest(lib: &Library, model: u32) -> Option<&actor_retarget::ActorRest> {
-    lib.meta.metahuman_actor.as_ref()?.rest(model)
+pub(crate) fn actor_rest(lib: &Library, model: u32) -> Option<&actor_retarget::ActorRest> {
+    lib.meta.metahuman_actor.iter().chain(&lib.meta.metahuman_crowd)
+        .find_map(|cast| cast.rest(model))
 }
 
 /// An articulated jaw owns its geometric aperture. The crowd's mouth
@@ -382,16 +383,10 @@ pub fn portrait_speech_rig(lib: &Library, model: u32) -> bool {
 
 /// The bind pose that a person's live bones turn from.
 pub fn live_bind(lib: &Library, model: u32) -> Option<&[[f32; 3]]> {
-    if let Some(rest) = actor_rest(lib, model) {
-        return Some(&rest.bind);
-    }
-    let person = crate::rig::adult_pool(lib, model)?;
-    let group = *lib.meta.motion.person_group.get(person)? as usize;
-    lib.meta.motion.group_bind.get(group).map(Vec::as_slice)
-        .filter(|b| b.len() >= LIVE_POSE_JOINTS)
+    lib.meta.model_bind(model).filter(|bind| bind.len() >= LIVE_POSE_JOINTS)
 }
 
-fn blend_sample(p: &mut BipPose, b: &BipPose, t: f32, bind: &[[f32; 3]], rest: Option<&actor_retarget::ActorRest>) {
+pub(crate) fn blend_sample(p: &mut BipPose, b: &BipPose, t: f32, bind: &[[f32; 3]], rest: Option<&actor_retarget::ActorRest>) {
     if let Some(rest) = rest {
         // Extreme transient targets can lie outside the reach of both legs.
         // Prefer a valid angular blend to a discontinuous step in that case.
@@ -405,9 +400,9 @@ fn blend_sample(p: &mut BipPose, b: &BipPose, t: f32, bind: &[[f32; 3]], rest: O
 
 /// Sample a fractional phase inside clip slot `slot` (0=walk, 1..3=standing) from `Library::bones`.
 pub fn sample_baked_slot(lib: &Library, base: usize, joints: usize, slot: usize, phase: f32, bind: &[[f32; 3]]) -> BipPose {
-    let rest = lib.meta.metahuman_actor.as_ref().and_then(|c| {
-        // Only an explicit singleton fit owns a separate baked skeleton.
-        let &[id] = c.models.as_slice() else { return None };
+    let rest = lib.meta.metahuman_actor.iter().chain(&lib.meta.metahuman_crowd).find_map(|c| {
+        // The current pack format carries one fitted source per cast.
+        let &id = c.models.first()?;
         let model = lib.models.get(id as usize)?;
         c.rest(id).filter(|_| model.skeleton as usize == base)
     });
@@ -1412,7 +1407,21 @@ impl LivePosePool {
             } else {
                 None
             };
-            let track_tread = walk && (free || shoes.is_some());
+            let measured_tread = rest.is_some_and(actor_retarget::ActorRest::is_authored);
+            let has_walk = if req.agent.clip < 4 && req.agent.steer >= 1. {
+                req.agent.steer > 1.
+            } else {
+                req.agent.speed > 0.15
+            };
+            let level_tread = if measured_tread && lib.meta.motion.styled() && has_walk {
+                let walk_frame = (fract_f32(req.agent.anim) * lib.meta.clip_frames[0] as f32) as usize;
+                actor_retarget::level_tread(&lib.meta.motion, walk_frame)
+            } else {
+                true
+            };
+            // Carry controls the upper body. Keep the fitted sole anchored
+            // when the same walk gains or loses a held prop.
+            let track_tread = walk && level_tread && (free || (walker && measured_tread) || shoes.is_some());
             let forward = world_rot * Vec3::Z;
             let yaw = forward.x.atan2(forward.z);
             // Choose the step length before sampling, using the last valid
@@ -1697,7 +1706,7 @@ impl LivePosePool {
                 if shoes.is_some() {
                     track.shared_bind_turn(yaw, dt, standing);
                 } else {
-                    track.turn(yaw, dt, standing && free);
+                    track.turn(yaw, dt, standing && (free || measured_tread));
                 }
                 if !lib.meta.motion.styled() {
                     track.stride(&mut pose, req.agent, yaw, slot_state.prev_yaw, world_pos - slot_state.prev_world_pos, dt);
@@ -1710,6 +1719,7 @@ impl LivePosePool {
             // The measured sole must meet the ground in the final blended pose.
             // Its toe roll is independent of the shin, even on a flat floor.
             if let Some(rest) = rest.or(shoes)
+                && level_tread
                 && req.pose_override.is_none() && !is_seated && car_transfer.is_none()
             {
                 let interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
