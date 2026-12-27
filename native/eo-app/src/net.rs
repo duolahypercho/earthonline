@@ -808,6 +808,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::rooms_traced_light::accepts(s) => {} // read by eo-render (rooms_traced_light.rs)
             s if eo_render::room_bounce_mean::accepts(s) => {} // read by eo-render (room_bounce_mean.rs)
             s if eo_render::room_light_frames::accepts(s) => {} // read by eo-render (room_light_frames.rs)
+            s if eo_render::room_base::accepts(s) => {} // read by eo-render (room_base.rs)
             s if eo_render::room_smooth::accepts(s) => {} // read by eo-render (room_smooth.rs)
             s if eo_render::room_edge_light::accepts(s) => {} // read by eo-render (room_edge_light.rs)
             s if eo_render::room_lamp_limit::accepts(s) => {} // read by eo-render (room_lamp_limit.rs)

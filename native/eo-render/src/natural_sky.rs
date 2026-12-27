@@ -499,7 +499,8 @@ pub const ROOM_EXPOSURE: [&str; 2] = ["--room-exposure", "--no-room-exposure"];
 /// The room exposure's strength (0 without the switch; lab toggle `room_exposure`).
 pub fn room_exposure() -> f32 {
     static ON: OnceLock<bool> = OnceLock::new();
-    strength("room_exposure", *ON.get_or_init(|| requested(std::env::args(), ROOM_EXPOSURE))).min(1.0)
+    let asked = || crate::room_base::part(crate::rt_gi::process_args(), ROOM_EXPOSURE[0], ROOM_EXPOSURE[1]);
+    strength("room_exposure", *ON.get_or_init(asked)).min(1.0)
 }
 
 /// `--station-rider-light` on the command line (off).

@@ -27,6 +27,7 @@ pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
 }
 
+#[cfg(test)]
 fn requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
     args.filter(|a| accepts(a.as_ref())).last().is_some_and(|a| a.as_ref() == SWITCHES[0])
 }
@@ -55,7 +56,7 @@ pub fn asked() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| requested(std::env::args()))
+    *ON.get_or_init(|| crate::room_base::part(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1]))
 }
 
 /// Whether the shaders hold it: asked for, or a lab that may turn it on.

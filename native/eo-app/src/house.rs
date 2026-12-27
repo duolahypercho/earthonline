@@ -1242,6 +1242,21 @@ impl House {
         let across = self.across / w;
         let back = self.back / d;
         let width = f64::from(hi.x - lo.x) * w;
+        if eo_render::room_base::asked() {
+            return eo_render::room_base::RoomSpec {
+                origin: [o.x, o.z],
+                across: [across.x, across.y],
+                back: [back.x, back.y],
+                size: [width, f64::from(hi.z - lo.z) * d],
+                floor: self.floor + f64::from(lo.y) * self.height_scale,
+                top: self.floor + f64::from(hi.y) * self.height_scale,
+                open: IV_PORTAL_FRONT | IV_PORTAL_BACK,
+                doorway: [0.0, width],
+                reach: 3.5,
+                ..Default::default()
+            }
+            .volume(None);
+        }
         let volume = InteriorVolume::from_basis(
             [o.x, o.z],
             [across.x, across.y],

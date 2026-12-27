@@ -26,7 +26,7 @@ pub fn accepts(arg: &str) -> bool {
 }
 
 fn asked() -> bool {
-    crate::facade::last_switch(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1])
+    crate::room_base::part(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1])
 }
 
 pub fn on() -> bool {

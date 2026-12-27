@@ -41,7 +41,7 @@ pub fn on() -> bool {
     if let Some(on) = FORCED.get() {
         return on;
     }
-    let asked = crate::facade::last_switch(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1]);
+    let asked = crate::room_base::part(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1]);
     crate::lab::toggle_bool(TOGGLE, asked)
 }
 

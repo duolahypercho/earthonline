@@ -42,6 +42,7 @@ pub const CUT_EV: f64 = 5.06;
 pub const STEP_M: f32 = 0.5;
 
 /// Whether `args` turn it on (neither switch: off; the last of the two wins).
+#[cfg(test)]
 fn on_in(args: &[String]) -> bool {
     args.iter().rev().find(|a| SWITCHES.contains(&a.as_str())).is_some_and(|a| a == SWITCHES[0])
 }
@@ -49,7 +50,7 @@ fn on_in(args: &[String]) -> bool {
 /// `--indoor-meter`, or a live A/B job's `indoor_meter` (lab.rs).
 pub fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let on = *ON.get_or_init(|| on_in(&std::env::args().collect::<Vec<_>>()));
+    let on = *ON.get_or_init(|| crate::room_base::part(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1]));
     crate::lab::toggle_bool("indoor_meter", on)
 }
 
@@ -57,7 +58,7 @@ pub fn on() -> bool {
 pub const REACH_SWITCHES: [&str; 2] = ["--indoor-reach", "--no-indoor-reach"];
 
 fn reach_asked() -> bool {
-    crate::facade::last_switch(crate::rt_gi::process_args(), REACH_SWITCHES[0], REACH_SWITCHES[1])
+    crate::room_base::part(crate::rt_gi::process_args(), REACH_SWITCHES[0], REACH_SWITCHES[1])
 }
 
 /// `--indoor-reach`, or a live A/B job's `indoor_reach` (lab.rs).

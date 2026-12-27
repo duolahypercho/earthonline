@@ -45,7 +45,7 @@ fn asked() -> bool {
     if let Some(on) = FORCED.get() {
         return on;
     }
-    crate::one_lawn::on() && crate::facade::last_switch(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1])
+    crate::one_lawn::on() && crate::room_base::part(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1])
 }
 
 /// The scene's text holds it: asked for, or a lab that may turn it on.
