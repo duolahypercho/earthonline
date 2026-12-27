@@ -99,6 +99,21 @@ pub(crate) const FACED: &str = "            valid[i] = max(pow(max(dot(normalize
 /// The least share of the four probes' weight a pixel accepts.
 pub(crate) const SUPPORT: f32 = 0.35;
 
+/// The weight of one half-resolution place in the composite's upsample, depth alone.
+const BILINEAR: &str = "        let bw = select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1) + 1e-4;\n";
+/// The least a place turned from the pixel counts: it still serves where no other is there.
+pub(crate) const TURNED: f32 = 1e-3;
+
+/// `BILINEAR` with the facing. Down the corner of two walls the four places round a pixel lie on
+/// both at one depth: by depth alone the pixel took the other wall's light, by turns along the
+/// half-resolution grid, a chain of bright beads.
+fn faced() -> String {
+    format!("        let re_n = textureLoad(rc_gb_n, p, 0).xyz * 2.0 - 1.0;
+        let re_g = textureLoad(rc_gb_n, min(q * 2, vec2<i32>(rc_view.size.zw) - 1), 0);
+        let re_w = select(1.0, max(pow(max(dot(normalize(re_n), normalize(re_g.xyz * 2.0 - 1.0)), 0.0), 6.0), {TURNED:?}), re_g.a >= 0.25);
+        let bw = (select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1) + 1e-4) * re_w;\n")
+}
+
 const CALLS: [&str; 2] = [
     "let s = rc_upsample(rc_gi, rc_gi_z, p, vd, n_up, true);",
     "let s = rc_upsample(rc_gi, rc_gi_z, p, vd, true);",
@@ -118,6 +133,10 @@ pub(crate) fn composite(s: &mut String) {
     match CALLS.into_iter().find(|c| s.contains(c)) {
         Some(call) => swap(s, call, &call.replacen("let s", "var s", 1)),
         None => assert!(s.contains(GUARDED), "--room-edge-light: the composite's upsample of the traced light"),
+    }
+    // (a build with `--rt-refine` weighs the facing itself)
+    if s.contains(BILINEAR) {
+        swap(s, BILINEAR, &faced());
     }
     swap(s, USE, &format!("        if (s.w <= 0.0 && in_box > 0.0) {{ s = rc_room_edge(p, rel, n_up); }}\n{USE}"));
     s.push_str(FILL);
@@ -326,6 +345,36 @@ mod tests {
         })));
     }
 
+    /// The upsample on the processor down a slanted corner: one wall lit 1.0, the other 0.5, the
+    /// half-resolution places every second pixel. By depth alone a pixel beside the corner takes
+    /// up to half the other wall's light and the next one none; with the facing each takes its own.
+    #[test]
+    fn room_edge_light_leaves_no_beads_down_a_corner() {
+        let wall = |x: i32, y: i32| usize::from(x as f32 > 20.0 + 0.11 * y as f32);
+        let light = [1.0f32, 0.5];
+        let normal = [[1.0f32, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let upsampled = |x: i32, y: i32, faced: bool| {
+            let f = [(x as f32 + 0.5) * 0.5 - 0.5, (y as f32 + 0.5) * 0.5 - 0.5];
+            let (base, fr) = ([f[0].floor() as i32, f[1].floor() as i32], [f[0] - f[0].floor(), f[1] - f[1].floor()]);
+            let (mut sum, mut all) = (0.0, 0.0);
+            for k in 0..4 {
+                let o = [k & 1, k >> 1];
+                let there = wall(2 * (base[0] + o[0]), 2 * (base[1] + o[1]));
+                let dot: f32 = (0..3).map(|i| normal[wall(x, y)][i] * normal[there][i]).sum();
+                let turn = if faced { dot.max(0.0).powi(6).max(TURNED) } else { 1.0 };
+                let w = ((if o[0] == 1 { fr[0] } else { 1.0 - fr[0] }) * (if o[1] == 1 { fr[1] } else { 1.0 - fr[1] }) + 1e-4) * turn;
+                sum += w * light[there];
+                all += w;
+            }
+            sum / all
+        };
+        let off = |faced: bool| (4..200).flat_map(|y| (16..48).map(move |x| (x, y)))
+            .map(|(x, y)| (upsampled(x, y, faced) / light[wall(x, y)] - 1.0).abs()).fold(0.0, f32::max);
+        let (by_depth, with_facing) = (off(false), off(true));
+        println!("a corner's worst pixel: {:.0} % off its wall by depth alone, {:.1} % with the facing", 100.0 * by_depth, 100.0 * with_facing);
+        assert!(by_depth > 0.3 && with_facing < 0.05, "{by_depth} {with_facing}");
+    }
+
     #[test]
     fn room_edge_light_is_off_until_named_and_its_composite_validates() {
         assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--room-edge"));
@@ -339,6 +388,7 @@ mod tests {
                 assert!(!off.contains("rc_room_edge"));
                 let source = with(true, crate::rt_composite::shader_source);
                 assert!(source.contains("{ s = rc_room_edge(p, rel, n_up); }"));
+                assert_eq!(source.contains("* re_w;"), !rt_refine, "the facing, once");
                 assert_eq!(source.contains("if (lp_owned) {"), guarded);
                 let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())

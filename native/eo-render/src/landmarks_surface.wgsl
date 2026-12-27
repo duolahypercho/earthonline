@@ -6099,17 +6099,20 @@ fn lm_flood(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f3
 
 const LM_CROWN_LED_PITCH_M: f32 = 1.6;
 
-fn lm_led3(u_m: f32, y_rel: f32, crown_m: f32, open: f32) -> vec3<f32> {
+fn lm_led3(u_m: f32, y_rel: f32, crown_m: f32, open: f32, fp: f32) -> vec3<f32> {
     let t = skyu.wet.w;
     let p = vec2<f32>(u_m, y_rel) / LM_CROWN_LED_PITCH_M;
     // the figures: soft blobs drifting sideways and fading (Day for Night's walkers, INFERRED motion).
     let f0 = lm_noise(vec3<f32>(p.x * 0.11 - t * 0.09, p.y * 0.07, t * 0.05 + 3.7));
     let f1 = lm_noise(vec3<f32>(floor(p.x) * 0.31 + t * 0.13, floor(p.y) * 0.23, 9.1));
-    let figure = lm_ss(0.15, 0.55, f0) * (0.7 + 0.3 * f1);
+    // (`--night-steady`) a dot's own flicker and the figures go to their mean from far off.
+    let still = select(0.0, lm_ss(0.4, 1.4, fp), NS_ON);
+    let dot_own = mix(f1, 0.5, still);
+    let figure = mix(lm_ss(0.15, 0.55, f0) * (0.7 + 0.3 * f1), 0.15, still);
     let upper = lm_ss(crown_m * 0.33 - 1.5, crown_m * 0.33 + 1.5, y_rel);
     let wash = vec3<f32>(0.32, 0.5, 1.0) / dot(vec3<f32>(0.32, 0.5, 1.0), vec3<f32>(0.2126, 0.7152, 0.0722));
     let white = vec3<f32>(0.9, 0.95, 1.0);
-    let l = wash * LM_LED_WASH_CD * (0.8 + 0.2 * f1) + white * LM_LED_FIGURE_CD * figure * upper;
+    let l = wash * LM_LED_WASH_CD * (0.8 + 0.2 * dot_own) + white * LM_LED_FIGURE_CD * figure * upper;
     return l * (open + 0.33 * (1.0 - open));
 }
 
@@ -6246,7 +6249,7 @@ fn lm_authored3(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
     }
     let level = skyu.bloom_w2.z * dusk;
     if (r2.z > 0.5) {
-        rm_emit = rm_emit + cl_led(lm_led3(u * module_m, world.y - m.thin_absorption, LM_LED_CROWN_M, glass), world.y - m.thin_absorption, LM_LED_CROWN_M) * level * vertical;
+        rm_emit = rm_emit + cl_led(lm_led3(u * module_m, world.y - m.thin_absorption, LM_LED_CROWN_M, glass, max(fu * module_m, fv * storey_m)), world.y - m.thin_absorption, LM_LED_CROWN_M) * level * vertical;
     }
     if (r2.y > 0.0) {
         let bay = max(r3.z, 1.0);
@@ -6355,6 +6358,9 @@ fn lm_led4(u_m: f32, y_rel: f32, crown_m: f32, fp: f32) -> vec3<f32> {
         let bright = 0.65 + 0.35 * st_hash(vec2<f32>(k, 13.0 + f32(lane)));
         lum = max(lum, present * bright * lm_ss(w, -w, d));
     }
+    // (`--night-steady`) walkers a few pixels tall read as flashing: their mean from a distance.
+    let still = select(0.0, lm_ss(0.25, 0.9, fp), NS_ON);
+    lum = mix(lum, 0.2, still);
     let upper = lm_ss(lower - 1.5, lower + 1.5, y_rel);
     // the three floors below: a slow colour field (blue to violet to teal); the upper field's ground a dim grey-blue.
     let hue = 0.5 + 0.5 * sin(t * 0.05 + u_m * 0.01);
@@ -6364,7 +6370,7 @@ fn lm_led4(u_m: f32, y_rel: f32, crown_m: f32, fp: f32) -> vec3<f32> {
     let white = vec3<f32>(0.95, 0.97, 1.0);
     // the figures on a dim ground, the colour field below.
     // the scene the walkers cross, dimmed (a filmed street at night's playback): about 0.4 of the wash.
-    let scene = 0.3 + 0.2 * lm_noise(vec3<f32>(q.x * 0.05 - t * 0.02, q.y * 0.08, 4.1));
+    let scene = 0.3 + 0.2 * mix(lm_noise(vec3<f32>(q.x * 0.05 - t * 0.02, q.y * 0.08, 4.1)), 0.5, still);
     let top = mix(ground * LM_LED_WASH_CD * scene, white * LM_LED_FIGURE_CD, lum);
     let base_led = mix(fl * LM_LED_WASH_CD, top, upper);
 // sf:AAA_BUILDINGS+

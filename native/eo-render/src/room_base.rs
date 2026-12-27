@@ -69,6 +69,8 @@ pub const MEMBERS: &[(&str, &str, &[&str])] = &[
     ("room_smooth.rs", "room-smooth", &["interior-volumes", "rt-gi", "lumen"]),
     ("room_edge_light.rs", "room-edge-light", &["interior-volumes", "rt-gi"]),
     ("room_lamp_limit.rs", "room-lamp-limit", &["interior-volumes", "rt-gi"]),
+    ("lamps_once.rs", "listed-lamps-once", &["rt-gi", "lumen", "rt-local-lights"]),
+    ("room_light_frames.rs", "still-settle", &["room-light-frames", "interior-volumes", "rt-gi", "lumen"]),
     ("room_lamp_body.rs", "room-lamp-body", &["interior-volumes", "rt-gi"]),
     ("room_cell_blend.rs", "room-cell-blend", CELLS),
     ("room_window_rays.rs", "room-window-rays", &["interior-volumes", "rt-gi", "lumen", "probe-spatial-filter"]),

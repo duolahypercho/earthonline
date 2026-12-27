@@ -4779,6 +4779,21 @@ fn wl_floor_share(group: u32, fl: i32, office: bool, env: vec4<f32>, work: vec4<
         let hour = clamp(env.y / dusk / 0.55, 0.0, 1.4);
         return clamp(WL_HOME_LIT * hour * (0.55 + 0.9 * hb), 0.0, 0.7);
     }
+    if (NO_ON) {
+        // (`--night-occupancy`) after hours most floors are dark: a few tenants at work, a few
+        // floors half lit, the cleaners' few lamps. `s` is the drives' office share (0.62 at
+        // 18:00, 0.32 at 20:00, 0.12 at midnight); the windows lit are about 0.2 soon after
+        // sunset, 0.12 at 20:00, 0.06 late (INFERRED from the dusk photographs). No holiday
+        // floor: December's lights are crowns and outlines, not whole floors.
+        let s = work.x / dusk;
+        let busy = 0.4 + 1.2 * hb;
+        let pf = clamp(0.30 * s * busy, 0.0, 0.6);
+        let pp = pf + clamp(0.35 * s * busy, 0.0, 0.35);
+        let own = wl_h(group, fl, 312u) < 0.25;
+        let h = wl_h(group, select((fl + i32(hb * 2.0)) >> 1u, fl + 4096, own), 302u);
+        let storey = select(select(select(0.012, 0.11, h < pp + 0.15), 0.34, h < pp), 0.85, h < pf);
+        return mix(storey, 0.85 * pf + 0.34 * (pp - pf) + 0.03, 0.15);
+    }
     // a working day: most floors are lit soon after sunset and go out through the evening
     var hour = clamp(work.x / dusk / 0.25, 0.0, 1.0) * WL_OFFICE_LIT;
     if (CL_ON && CL_HOLIDAY) {
@@ -5002,7 +5017,8 @@ fn wl_window_of(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool,
         // brighter; the building's mean light kept (x 1.09: the city's mean as before)
         let was = select(share, share * 0.88, office);
         let mean_level = select(0.598, 0.66, office);
-        let lit = min(1.4 * was, 0.95);
+        // (`--night-occupancy`: the share of windows on is the share asked, not 1.4 of it)
+        let lit = min(select(1.4, 1.0, NO_ON) * was, 0.95);
         let tenant = fl * 613 + (bay >> select(1u, 3u, front.ribbon));
         let run_on = step(wl_h(gf, tenant, 303u), lit);
         let z = wl_h(gf, key, 306u) - 0.5;
@@ -5068,7 +5084,7 @@ fn wl_window_of(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool,
 fn wl_storey_mean(share: f32, office: bool) -> vec3<f32> {
     let tint = select(vec3<f32>(0.97, 0.66, 0.39), vec3<f32>(1.0, 0.78, 0.57), office);
     let lit = select(share, share * 0.88, office);
-    return tint * ((lit * select(0.56, 0.62, office) * 0.82 + 0.025) * WL_LEVEL);
+    return tint * ((lit * select(0.56, 0.62, office) * 0.82 + select(0.025, 0.006, NO_ON)) * WL_LEVEL);
 }
 
 // the rule's light off a far wall (rgb, a unit diffuser's share): window by window, then the
@@ -5080,7 +5096,10 @@ fn wl_far_light(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32,
 
 // the share of its bay and storey that is window, as a factor whose mean is 1: the piers and
 // spandrels between the points, gone to the mean once a bay (a storey) is under a pixel
-fn wl_piers(n: vec3<f32>, pos: vec3<f32>, fx: f32, fy: f32, front: WlFace) -> f32 {
+fn wl_piers(n: vec3<f32>, pos: vec3<f32>, fx_px: f32, fy_px: f32, front: WlFace) -> f32 {
+    // (`--night-steady`: a band under two pixels goes to its mean rather than sparkle)
+    let fx = fx_px * select(1.0, 2.0, NS_ON);
+    let fy = fy_px * select(1.0, 2.5, NS_ON);
     let wide = 1.0 - front.pier;
     // (where the bays are gone to their mean the spandrels are what is left to read)
     let high = mix(select(0.78, 0.62, front.ribbon), 0.55, smoothstep(0.5, 1.2, fx / front.bay));
@@ -5206,7 +5225,15 @@ fn wl_far_light_of(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f
     if (CL_ON) {
         // the storeys keep their own levels after the windows are gone (mean 1)
         let gone = smoothstep(0.6, 1.4, fx / front.bay) * (1.0 - smoothstep(0.6, 1.2, fy / front.storey));
-        light = light * mix(1.0, exp2(1.4 * (wl_h(group, fl, 650u) - 0.5)) / 1.04, gone);
+        var own_level = exp2(1.4 * (wl_h(group, fl, 650u) - 0.5));
+        if (NS_ON) {
+            // blended between storey centres, and gone before a storey is two pixels
+            let t = pos.y / front.storey - 0.5;
+            let lo = i32(floor(t));
+            own_level = mix(exp2(1.4 * (wl_h(group, lo, 650u) - 0.5)), exp2(1.4 * (wl_h(group, lo + 1, 650u) - 0.5)), smoothstep(0.0, 1.0, fract(t)));
+            own_level = mix(own_level, 1.04, smoothstep(0.25, 0.55, fy / front.storey));
+        }
+        light = light * mix(1.0, own_level / 1.04, gone);
     }
     if (CL_ON && piers > 0.0) {
         light = light * mix(1.0, wl_piers(n, pos, fx, fy, front), piers);
@@ -5429,6 +5456,8 @@ fn tg_opening(glaze: vec2<f32>) -> vec2<f32> {
 const CL_DAY: u32 = 0u; // days since 1970, set when the shader is composed
 const CL_BALANCE: bool = false; // (`--night-balance`; far_wear.rs)
 const NT_ON: bool = false; // (`--night-tenants`; far_wear.rs)
+const NO_ON: bool = false; // (`--night-occupancy`; far_wear.rs)
+const NS_ON: bool = false; // (`--night-steady`; far_wear.rs)
 const CL_HOLIDAY: bool = false; // the light calendar (far_wear.rs): late November to 11 January
 // city-lights table: begin (tools/night_lights.py)
 const CL_N: u32 = 39u;
@@ -5895,7 +5924,10 @@ fn cl_led(picture: vec3<f32>, y_rel: f32, crown_m: f32) -> vec3<f32> {
 // `top`: the building's own, where the layer knows them (`own` true); `albedo`
 // the wall's, which a floodlight falls on. Aviation lamps are lamps, not walls
 // (eo-landmarks lights.rs `tower_beacons`).
-fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: bool, albedo: vec3<f32>, fx: f32, fy: f32) -> vec3<f32> {
+fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: bool, albedo: vec3<f32>, fx_px: f32, fy_px: f32) -> vec3<f32> {
+    // (`--night-steady`) lit lines and bands filtered over two pixels
+    let fx = fx_px * select(1.0, 2.0, NS_ON);
+    let fy = fy_px * select(1.0, 2.0, NS_ON);
     if (abs(n.y) > 0.9) {
         return vec3<f32>(0.0);
     }
