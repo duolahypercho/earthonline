@@ -94,6 +94,7 @@ class SharedEngine(unittest.TestCase):
         self.assertTrue(all(x["state"] == "ready" for x in report["benchmarks"].values()))
         saved = self.state / "reports" / (report["revision"] + ".json")
         self.assertEqual(json.loads(saved.read_text())["benchmarks"], report["benchmarks"])
+        self.assertEqual(json.loads(saved.read_text())["health"], report["health"])
         self.assertEqual(self.apply.call_count, 1)
         for root, expected in ((self.repo, BASE), (self.a, A), (self.b, B)):
             self.assertEqual((root / SHADER).read_bytes(), expected)
@@ -106,6 +107,10 @@ class SharedEngine(unittest.TestCase):
         (self.b / SHADER).write_bytes(BASE.replace(b"sky", b"evening"))
         report = self.settle()
         self.assertEqual(report["sessions"][str(self.b)]["state"], "blocked")
+        summary = json.loads((self.state / "status.json").read_text())["health"]
+        self.assertEqual(summary["blocked"], 1)
+        self.assertEqual(summary["issues"][0]["file"], SHADER)
+        self.assertIn(str(self.b), summary["retained"][0])
         self.assertEqual((self.tree / SHADER).read_bytes(), BOTH)
         restored = sync.Integration(self.home, self.base)
         self.assertEqual(restored.live, {SHADER: BOTH})
