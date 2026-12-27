@@ -65,7 +65,7 @@ pub(crate) fn composite(s: &mut String) {
         Some(call) => swap(s, call, &call.replacen("let s", "var s", 1)),
         None => assert!(s.contains(GUARDED), "--room-edge-light: the composite's upsample of the traced light"),
     }
-    swap(s, USE, &format!("        if (s.w <= 0.0 && in_box > 0.5) {{ s = rc_room_edge(p, vd, n_up); }}\n{USE}"));
+    swap(s, USE, &format!("        if (s.w <= 0.0 && in_box > 0.0) {{ s = rc_room_edge(p, vd, n_up); }}\n{USE}"));
     s.push_str(FILL);
 }
 
