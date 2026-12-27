@@ -218,6 +218,8 @@ pub mod lamp {
     pub const SIDE: u8 = 4;
     pub const LOW: u8 = 8;
     pub const HIGH: u8 = 16;
+    /// (32 is the engine's lamp, car_hud.rs) The flasher's lamp is lit at this moment.
+    pub const FLASH: u8 = 64;
 }
 
 impl Default for HudState {
@@ -414,6 +416,9 @@ pub(crate) struct CarHudMemory {
     /// Shown speed (rounded, the set unit), gear and view.
     pub cluster: (i32, u8, bool, bool),
     pub cluster_at: f64,
+    /// The gear last shown and when it came in.
+    pub gear: (u8, bool),
+    pub gear_at: f64,
     pub street: String,
     pub street_at: f64,
     /// Whether the car HUD was drawn on the last HUD frame.
@@ -454,6 +459,8 @@ pub(crate) const HUD_MAP_S: f32 = 2.0;
 /// settings category tab; an item past the slots would show no hover.
 pub(crate) const HOVER_SLOTS: usize = 64;
 pub(crate) const HUD_MAP_RECENTRE_M: f32 = 200.0;
+/// The same for a driven car's map, which looks further (`car_gauge::zoom`).
+pub(crate) const HUD_MAP_RECENTRE_DRIVE_M: f32 = 130.0;
 
 pub struct Ui {
     hdr: Option<HdrOutput>,
@@ -1082,9 +1089,9 @@ impl Ui {
             let h = &self.hud;
             let (s, c) = h.heading.sin_cos();
             let pitch = theme::hud::CAM_PITCH_DEG.to_radians();
-            let plate_h = screens::hud_map_size(self.vp).1;
+            let (plate_h, zoom) = screens::hud_map_view(self.vp, h);
             g.radar0 = [h.player[0], h.player[1], s, -c];
-            g.radar1 = [theme::hud::FOCAL_RATIO * plate_h, theme::hud::CAM_HEIGHT_M, theme::hud::CAM_BACK_M, 1.0];
+            g.radar1 = [theme::hud::FOCAL_RATIO * plate_h, theme::hud::CAM_HEIGHT_M * zoom, theme::hud::CAM_BACK_M * zoom, 1.0];
             if let Some(v) = m.hud.current {
                 let span = v.w as f32 / v.s;
                 g.radar2 = [pitch.sin(), pitch.cos(), v.cx - span * 0.5, v.cz - span * 0.5];
@@ -1101,8 +1108,9 @@ impl Ui {
         match self.screen {
             Screen::Hud => {
                 let p = self.hud.player;
+                let far = if self.hud.drive.is_some() { HUD_MAP_RECENTRE_DRIVE_M } else { HUD_MAP_RECENTRE_M };
                 let need = match m.hud.current {
-                    Some(v) => (v.cx - p[0]).abs() > HUD_MAP_RECENTRE_M || (v.cz - p[1]).abs() > HUD_MAP_RECENTRE_M || v.layers != layers,
+                    Some(v) => (v.cx - p[0]).abs() > far || (v.cz - p[1]).abs() > far || v.layers != layers,
                     None => true,
                 };
                 if need {

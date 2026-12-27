@@ -473,6 +473,59 @@ impl<'a> Painter<'a> {
         self.scratch.tri = tri;
     }
 
+    /// A straight line of width `w` at any angle, square ended, its edges smooth.
+    pub fn line(&mut self, a: [f32; 2], b: [f32; 2], w: f32, color: Color) {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l = dx.hypot(dy);
+        if l < 1e-3 || color.a * self.opacity <= 0.0 {
+            return;
+        }
+        let col = self.c(color);
+        let (ux, uy) = (dx / l, dy / l);
+        let half = [l * 0.5, w * 0.5];
+        let (cx, cy) = ((a[0] + b[0]) * 0.5 + self.dx, (a[1] + b[1]) * 0.5 + self.dy);
+        let mk = |x: f32, y: f32| {
+            let (x, y) = (x * (half[0] + 1.0), y * (half[1] + 1.0));
+            Vertex { pos: [cx + ux * x - uy * y, cy + uy * x + ux * y], local: [x, y], half, color: col, radius: 0.0, q: 1.0, mode: MODE_FILL, uv: [0.0; 2] }
+        };
+        self.list.quad(0, [mk(-1.0, -1.0), mk(1.0, -1.0), mk(1.0, 1.0), mk(-1.0, 1.0)]);
+    }
+
+    /// A filled polygon (any simple ring) whose edge fades over one pixel instead of stepping.
+    pub fn outline(&mut self, pts: &[[f32; 2]], color: Color) {
+        let n = pts.len();
+        if n < 3 || color.a * self.opacity <= 0.0 {
+            return;
+        }
+        let area: f32 = (0..n).map(|i| pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1]).sum();
+        let side = area.signum();
+        // each corner moved half a pixel in and out, along both its edges' normals
+        let moved = |i: usize, by: f32| {
+            let normal = |a: [f32; 2], b: [f32; 2]| {
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let l = dx.hypot(dy).max(1e-4);
+                [dy / l * side, -dx / l * side]
+            };
+            let (u, w) = (normal(pts[(i + n - 1) % n], pts[i]), normal(pts[i], pts[(i + 1) % n]));
+            let k = by / (1.0 + u[0] * w[0] + u[1] * w[1]).max(0.25);
+            [pts[i][0] + (u[0] + w[0]) * k + self.dx, pts[i][1] + (u[1] + w[1]) * k + self.dy]
+        };
+        let inner: Vec<[f32; 2]> = (0..n).map(|i| moved(i, -0.5)).collect();
+        let mut tri = std::mem::take(&mut self.scratch.tri);
+        let ear = self.scratch.ear.get_or_insert_with(earcut::Earcut::<f32>::new);
+        ear.earcut(inner.iter().copied(), &[] as &[u32], &mut tri);
+        let col = self.c(color);
+        let mut verts: Vec<Vertex> = inner.iter().map(|q| v(*q, col)).collect();
+        verts.extend((0..n).map(|i| v(moved(i, 0.5), 0)));
+        let m = n as u32;
+        let rim = (0..m).flat_map(|i| {
+            let j = (i + 1) % m;
+            [i, j, m + j, i, m + j, m + i]
+        });
+        self.list.tris(0, &verts, tri.iter().copied().chain(rim));
+        self.scratch.tri = tri;
+    }
+
     /// Scratch point buffer for building a polygon without allocating.
     pub fn take_points(&mut self) -> Vec<[f32; 2]> {
         let mut p = std::mem::take(&mut self.scratch.ring);

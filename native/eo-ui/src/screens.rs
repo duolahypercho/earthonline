@@ -11,6 +11,7 @@ use crate::{Action, DevLogLevel, DevLogsHud, Hit, HudMemory, HudMode, HudState, 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::fmt::Write as _;
 
+mod car_gauge;
 mod car_hud;
 
 pub(crate) struct MapRefs<'a> {
@@ -117,6 +118,15 @@ pub(crate) fn hud_map_size(vp: Viewport) -> (f32, f32) {
     let w = Len::Clamp(theme::px(196.0), theme::vw(15.2), theme::px(292.0)).px(vp, 16.0).round();
     let h = (w * 0.61).round();
     (w, h)
+}
+
+/// The height of the HUD map's plate and how much further than at rest it looks: a driven car's
+/// own round map (`--car-hud`), else the plate above.
+pub(crate) fn hud_map_view(vp: Viewport, hud: &HudState) -> (f32, f32) {
+    match (hud.mode, hud.drive) {
+        (HudMode::Drive { speed_kph }, Some(_)) => (car_gauge::map_side(vp), car_gauge::zoom(speed_kph)),
+        _ => (hud_map_size(vp).1, 1.0),
+    }
 }
 
 /// Balanced San Francisco peninsula overview framing for Pause Map (`ref_pause_map` 1:1)
@@ -3184,22 +3194,23 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
 const ROUTE_INK: Color = theme::hex(0x3f8cff);
 
 /// Where the tilted minimap draws the ground points `line` (city metres) on a plate `plate_h`
-/// high centred on `mid`: the inverse of the radar's own projection (ui.wgsl). `None` behind the
-/// map's camera.
-fn minimap_points(line: &[[f32; 2]], mid: [f32; 2], plate_h: f32, player: [f32; 2], heading: f32) -> Vec<Option<[f32; 2]>> {
+/// high centred on `mid`: the inverse of the radar's own projection (ui.wgsl). `zoom` as in
+/// [`hud_map_view`]. `None` behind the map's camera.
+fn minimap_points(line: &[[f32; 2]], mid: [f32; 2], plate_h: f32, zoom: f32, player: [f32; 2], heading: f32) -> Vec<Option<[f32; 2]>> {
     let (s, c) = heading.sin_cos();
     let (sp, cp) = hud::CAM_PITCH_DEG.to_radians().sin_cos();
     let focal = hud::FOCAL_RATIO * plate_h;
+    let (back, up) = (hud::CAM_BACK_M * zoom, hud::CAM_HEIGHT_M * zoom);
     line.iter()
         .map(|w| {
             let rel = [w[0] - player[0], w[1] - player[1]];
             let ahead = rel[0] * s - rel[1] * c;
             let right = rel[0] * c + rel[1] * s;
-            let q = (ahead + hud::CAM_BACK_M) / hud::CAM_HEIGHT_M;
+            let q = (ahead + back) / up;
             let den = sp + q * cp;
             let b = (cp - q * sp) / den;
             let under = sp + b * cp;
-            (den > 1e-3 && under > 1e-3).then(|| [mid[0] + right * under / hud::CAM_HEIGHT_M * focal, mid[1] + b * focal])
+            (den > 1e-3 && under > 1e-3).then(|| [mid[0] + right * under / up * focal, mid[1] + b * focal])
         })
         .collect()
 }
@@ -3226,7 +3237,7 @@ fn hud_minimap(p: &mut Painter, c: &mut Ctx, ex: f32, ey: f32) {
     p.rrect_stroke(outer, 16.0, 1.2, rgba(255, 255, 255, 0.22));
     if let Some(route) = c.route {
         p.set_scissor(Some(inner), [vp.w, vp.h]);
-        let line = minimap_points(&route.points, [outer.x + outer.w * 0.5, outer.y + outer.h * 0.5], mh, hs.player, hs.heading);
+        let line = minimap_points(&route.points, [outer.x + outer.w * 0.5, outer.y + outer.h * 0.5], mh, 1.0, hs.player, hs.heading);
         for run in line.split(Option::is_none) {
             let run: Vec<[f32; 2]> = run.iter().flatten().copied().collect();
             p.polyline(&run, 6.0, false, rgba(8, 20, 46, 0.80));
@@ -3485,12 +3496,16 @@ mod tests {
     fn the_minimap_draws_the_way_where_the_radar_shows_the_ground() {
         // the car itself sits where the chevron is drawn
         let h = 200.0;
-        let pts = minimap_points(&[[10.0, 20.0], [10.0, -40.0], [40.0, 20.0]], [0.0, 0.0], h, [10.0, 20.0], 0.0);
+        let pts = minimap_points(&[[10.0, 20.0], [10.0, -40.0], [40.0, 20.0]], [0.0, 0.0], h, 1.0, [10.0, 20.0], 0.0);
         let below = (hud::CAM_HEIGHT_M / hud::CAM_BACK_M).atan() - hud::CAM_PITCH_DEG.to_radians();
         let car = pts[0].unwrap();
         assert!(car[0].abs() < 1e-3 && (car[1] - hud::FOCAL_RATIO * h * below.tan()).abs() < 0.1, "{car:?}");
         assert!(pts[1].unwrap()[1] < car[1], "north is up");
         assert!(pts[2].unwrap()[0] > 0.0, "east is right");
+        // looking further, the car keeps its place and the way ahead draws in toward it
+        let far = minimap_points(&[[10.0, 20.0], [10.0, -40.0]], [0.0, 0.0], h, 1.5, [10.0, 20.0], 0.0);
+        assert!((far[0].unwrap()[1] - car[1]).abs() < 0.1);
+        assert!(far[1].unwrap()[1] > pts[1].unwrap()[1]);
     }
 
     #[test]

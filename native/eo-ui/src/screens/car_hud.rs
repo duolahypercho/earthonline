@@ -1,7 +1,7 @@
-//! (`--car-hud`) The HUD while driving. Behind the wheel the car's own dials do the work, so only
-//! what they cannot show stays: the street's name when it changes, prompts, wanted stars and a
-//! low health bar. From outside: speed, gear, revs, the minimap, the street and the clock.
-//! "Minimal" keeps speed, gear and prompts; "off" draws nothing (handled by the caller). A part
+//! (`--car-hud`) The HUD while driving: the round map and the rev dial (car_gauge.rs) in the two
+//! lower corners, behind the wheel and from outside, with wanted stars, prompts, the next turn
+//! and, from outside, the clock. "Minimal" keeps speed, gear and prompts, and behind the wheel
+//! only what the car's own dials cannot show; "off" draws nothing (handled by the caller). A part
 //! that has not changed fades back, and returns on the frame it changes.
 
 use super::*;
@@ -27,11 +27,11 @@ pub(super) struct Parts {
 
 /// `full` is the HUD visibility "full" (else "minimal").
 pub(super) fn parts(full: bool, first_person: bool, dials: bool) -> Parts {
-    if first_person {
+    if !full {
         // a car with no speedometer of its own still tells its speed
-        return Parts { speed_and_gear: !dials, ..Parts::default() };
+        return Parts { speed_and_gear: !first_person || !dials, ..Parts::default() };
     }
-    Parts { speed_and_gear: true, revs: full, map: full, clock: full, street_stays: full }
+    Parts { speed_and_gear: true, revs: true, map: true, clock: !first_person, street_stays: !first_person }
 }
 
 /// The gear as shown: R, P while the speed reads 0, else 1, 2, ...
@@ -57,12 +57,12 @@ pub(super) fn cardinal(heading: f32) -> &'static str {
     C[((heading.to_degrees().rem_euclid(360.0) + 22.5) / 45.0) as usize % 8]
 }
 
-/// The instrument plate's width, and its height for one with or without the rev bar.
+/// The small plate of the minimal HUD: its width, and its height.
 fn plate_w(c: &Ctx) -> f32 {
     c.len(Len::Clamp(theme::px(260.0), theme::vw(17.0), theme::px(460.0)))
 }
-fn plate_h(w: f32, revs: bool) -> f32 {
-    w * if revs { 0.44 } else { 0.36 }
+fn plate_h(w: f32) -> f32 {
+    w * 0.36
 }
 
 /// A street is announced once its name has held this long (the nearest road flickers between
@@ -89,6 +89,11 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
         c.mem.car.cluster = key;
         c.mem.car.cluster_at = now;
     }
+    if fresh || c.mem.car.gear != (d.gear, d.reverse) {
+        c.mem.car.gear = (d.gear, d.reverse);
+        c.mem.car.gear_at = if fresh { f64::NEG_INFINITY } else { now };
+    }
+    let gear_age = now - c.mem.car.gear_at;
     // the street's name alone: a district's edge is no news to a driver
     let name = street.split(" \u{b7} ").next().unwrap_or(street);
     if fresh {
@@ -118,11 +123,13 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     r.frames_with_radar += u64::from(show.map && minimap);
     r.compass = compass;
 
-    // Street line, top centre.
+    // Street line, top centre, when no map carries the name.
+    let map_names_it = show.map && minimap;
+    c.mem.readout.frames_with_street_line += u64::from(map_names_it && !shown_street.is_empty());
     let street_a = fade(street_age, HOLD_S, OVER_S, if show.street_stays { 0.55 } else { 0.0 });
-    let street = if d.first_person { shown_street } else { district.map_or(shown_street.clone(), |d| format!("{shown_street} \u{b7} {d}")) };
+    let street = if d.first_person { shown_street.clone() } else { district.map_or(shown_street.clone(), |d| format!("{shown_street} \u{b7} {d}")) };
     let street = street.as_str();
-    if compass && street_a > 0.0 && !street.is_empty() {
+    if compass && !map_names_it && street_a > 0.0 && !street.is_empty() {
         c.mem.readout.frames_with_street_line += 1;
         p.opacity = street_a;
         let size = c.len(Len::Clamp(theme::px(16.0), theme::vw(1.15), theme::px(26.0)));
@@ -157,17 +164,18 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     };
     let engine_age = c.mem.car.engine_at.map_or(f64::INFINITY, |at| now - at);
     if damaged {
-        engine_sign(p, c, engine_age < ENGINE_LINE_S, ex, ey);
+        engine_sign(p, c, engine_age < ENGINE_LINE_S, !show.revs, ex, ey);
     }
 
-    // A lamp sign for a moment when the driver changes a lamp, seen from outside.
-    let lamps = d.lamps & !ENGINE;
+    // A lamp sign for a moment when the driver changes a lamp, seen from outside (the dial has
+    // its own).
+    let lamps = d.lamps & !(ENGINE | crate::lamp::FLASH);
     if c.mem.car.lamps != lamps || fresh {
         c.mem.car.lamps = lamps;
         c.mem.car.lamps_at = if fresh { f64::NEG_INFINITY } else { now };
     }
     let lamp_age = now - c.mem.car.lamps_at;
-    if !d.first_person {
+    if !d.first_person && !show.revs {
         let a = fade(lamp_age, 3.0, OVER_S, 0.0);
         if a > 0.0 {
             p.opacity = a;
@@ -213,7 +221,7 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     let map_a = fade(cluster_age, 8.0, 1.5, 0.6);
     if show.map && minimap {
         p.opacity = map_a;
-        hud_minimap(p, c, ex, ey);
+        car_gauge::map(p, c, speed_kph, &shown_street, ex, ey);
         p.opacity = 1.0;
     } else if c.hud.health < 0.999 {
         let (mw, _) = hud_map_size(c.vp);
@@ -224,16 +232,20 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     }
 
     // Speed, gear and revs bottom right.
-    let cluster_a = fade(cluster_age, HOLD_S, OVER_S, 0.45);
+    let cluster_a = fade(cluster_age, HOLD_S, OVER_S, 0.6);
     if show.speed_and_gear {
         p.opacity = cluster_a;
-        cluster(p, c, &d, speed, mph, show.revs, ex, ey);
+        if show.revs {
+            car_gauge::dial(p, c, &d, speed, mph, gear_label(&d, speed), gear_age, damaged, ex, ey);
+        } else {
+            cluster(p, c, &d, speed, mph, ex, ey);
+        }
         p.opacity = 1.0;
     }
 
     // A fade under way needs frames though nothing else changes.
     let fading = |age: f64, hold: f64, over: f64| age < hold + over;
-    if !c.mem.car.next_street.is_empty() || engine_age < ENGINE_LINE_S + 0.1 || fading(lamp_age, 3.0, OVER_S) || fading(cluster_age, 8.0, 1.5) || fading(street_age, HOLD_S, OVER_S) || (show.clock && fading(clock_age, HOLD_S, OVER_S)) {
+    if !c.mem.car.next_street.is_empty() || gear_age < car_gauge::GEAR_S + 0.05 || engine_age < ENGINE_LINE_S + 0.1 || fading(lamp_age, 3.0, OVER_S) || fading(cluster_age, 8.0, 1.5) || fading(street_age, HOLD_S, OVER_S) || (show.clock && fading(clock_age, HOLD_S, OVER_S)) {
         c.animating = true;
     }
     hud_prompts(p, c, ey);
@@ -270,17 +282,16 @@ fn next_turn(p: &mut Painter, c: &mut Ctx, turn: Turn, metres: f32, into: &str, 
 const ENGINE: u8 = 32;
 const ENGINE_LINE_S: f64 = 5.0;
 
-/// The engine lamp (the ISO 2575 engine's outline, amber) left of the instrument plate's place,
-/// and while `say` its line.
-fn engine_sign(p: &mut Painter, c: &mut Ctx, say: bool, ex: f32, ey: f32) {
+/// While `lamp` (no dial to carry it) the engine lamp left of the instrument plate's place, and
+/// while `say` its line.
+fn engine_sign(p: &mut Painter, c: &mut Ctx, say: bool, lamp: bool, ex: f32, ey: f32) {
     let size = c.len(Len::Clamp(theme::px(13.0), theme::vw(0.92), theme::px(19.0)));
     let w = plate_w(c);
     let (x, y) = (c.vp.w - ex - w - size * 2.6, c.vp.h - ey - size * 2.0);
-    let amber = theme::hex(0xffa31a);
-    p.rrect(Rect::new(x, y - size * 0.3, size * 2.2, size * 1.8), size * 0.4, rgba(13, 17, 24, 0.64));
-    let q = |a: f32, b: f32, wide: f32, high: f32| Rect::new(x + size * (0.35 + a), y + size * b, size * wide, size * high);
-    for part in [q(0.3, 0.4, 0.9, 0.6), q(0.5, 0.1, 0.5, 0.12), q(0.68, 0.2, 0.14, 0.22), q(0.0, 0.45, 0.14, 0.5), q(0.1, 0.62, 0.22, 0.14), q(1.2, 0.55, 0.18, 0.14), q(1.34, 0.42, 0.18, 0.6)] {
-        p.rect(part, amber);
+    let amber = car_gauge::AMBER;
+    if lamp {
+        p.rrect(Rect::new(x, y - size * 0.3, size * 2.2, size * 1.8), size * 0.4, rgba(13, 17, 24, 0.64));
+        car_gauge::engine_icon(p, x + size * 0.35, y, size, amber);
     }
     if say {
         let s = st(Stack::HudSans, 600, size).tracking(0.06).upper();
@@ -300,7 +311,7 @@ fn lamp_signs(p: &mut Painter, c: &mut Ctx, lamps: u8, ex: f32, ey: f32) {
     }
     let size = c.len(Len::Clamp(theme::px(13.0), theme::vw(0.92), theme::px(19.0)));
     let w = plate_w(c);
-    let (mut x, y) = (c.vp.w - ex - w, c.vp.h - ey - plate_h(w, true) - size * 1.4);
+    let (mut x, y) = (c.vp.w - ex - w, c.vp.h - ey - plate_h(w) - size * 1.4);
     let green = theme::hex(0x46e07a);
     let r = Rect::new(x, y - size * 0.3, w, size * 1.6);
     p.rrect(r, size * 0.4, rgba(13, 17, 24, 0.64));
@@ -326,41 +337,17 @@ fn lamp_signs(p: &mut Painter, c: &mut Ctx, lamps: u8, ex: f32, ey: f32) {
     p.text(x + size * 0.4, b, word, s, col);
 }
 
-/// Our own instrument: a low plate with the gear, a large speed and a straight rev bar.
-#[allow(clippy::too_many_arguments)]
-fn cluster(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: bool, revs: bool, ex: f32, ey: f32) {
+/// The minimal HUD's instrument: a low plate with the gear and a large speed.
+fn cluster(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: bool, ex: f32, ey: f32) {
     let w = plate_w(c);
-    let h = plate_h(w, revs);
+    let h = plate_h(w);
     let plate = Rect::new(c.vp.w - ex - w, c.vp.h - ey - h, w, h);
     let pad = w * 0.06;
     p.shadow(plate, h * 0.18, 6.0, 18.0, rgba(2, 5, 10, 0.40));
     p.rrect(plate, h * 0.18, rgba(13, 17, 24, 0.64));
     p.rrect_stroke(plate, h * 0.18, 1.0, rgba(255, 255, 255, 0.14));
 
-    let mut top = plate.y + pad * 0.8;
-    if revs && d.redline_rpm > 0.0 {
-        const CELLS: usize = 36;
-        let full = rev_full(d.redline_rpm);
-        let near = d.rpm >= d.redline_rpm * 0.93;
-        let gap = w * 0.006;
-        let cw = (w - 2.0 * pad - gap * (CELLS - 1) as f32) / CELLS as f32;
-        let ch = w * 0.028;
-        for i in 0..CELLS {
-            let from = full * i as f32 / CELLS as f32;
-            let lit = d.rpm > from;
-            let red = from >= d.redline_rpm;
-            let col = match (red, lit) {
-                (true, true) => ds::CAUTION,
-                (true, false) => ds::CAUTION.alpha(0.30),
-                (false, true) if near => ds::ACCENT_BRIGHT,
-                (false, true) => theme::hex(0xf6f4ef),
-                (false, false) => rgba(226, 232, 240, 0.18),
-            };
-            p.rect(Rect::new(plate.x + pad + i as f32 * (cw + gap), top, cw, ch), col);
-        }
-        top += ch + pad * 0.3;
-    }
-
+    let top = plate.y + pad * 0.8;
     let big = st(Stack::HudDisplay, 600, w * 0.245);
     let small = st(Stack::HudSans, 600, w * 0.070).tracking(0.10).upper();
     let base = plate.bottom() - pad * 0.9;
@@ -400,10 +387,10 @@ mod tests {
     }
 
     #[test]
-    fn behind_the_wheel_only_what_the_dials_cannot_show_stays() {
-        assert_eq!(parts(true, true, true), Parts::default());
+    fn the_full_hud_has_both_instruments_in_every_view_and_the_minimal_one_trusts_the_dials() {
+        assert_eq!(parts(true, true, true), Parts { speed_and_gear: true, revs: true, map: true, ..Parts::default() });
         assert_eq!(parts(false, true, true), Parts::default());
-        assert_eq!(parts(true, true, false), Parts { speed_and_gear: true, ..Parts::default() });
+        assert_eq!(parts(false, true, false), Parts { speed_and_gear: true, ..Parts::default() });
         assert_eq!(parts(true, false, true), Parts { speed_and_gear: true, revs: true, map: true, clock: true, street_stays: true });
         assert_eq!(parts(false, false, true), Parts { speed_and_gear: true, ..Parts::default() });
     }
