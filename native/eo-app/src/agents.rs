@@ -3839,11 +3839,12 @@ fn map_traffic_observations(
         .collect()
 }
 
-fn fade_player(extras: &mut [GpuAgent], share: f32) {
+/// (The player's cars carry the same flag and stay whole: only a `person` model fades.)
+fn fade_player(extras: &mut [GpuAgent], share: f32, person: impl Fn(u32) -> bool) {
     if share >= 1.0 {
         return;
     }
-    for a in extras.iter_mut().filter(|a| a.flags & eo_agents::AGENT_PLAYER != 0) {
+    for a in extras.iter_mut().filter(|a| a.flags & eo_agents::AGENT_PLAYER != 0 && person(a.model)) {
         let alpha = ((a.color >> 24) as f32 * share.clamp(0.0, 1.0)).round() as u32;
         a.color = (a.color & 0x00ff_ffff) | (alpha << 24);
     }
@@ -5494,7 +5495,9 @@ impl AgentRuntime {
     /// The player's own body at `share` (0 to 1) of its picture: the shader dithers it away
     /// (`SF_NPC_FADE`, the colour's high byte). After [`set_player_entry`](Self::set_player_entry).
     pub fn fade_player(&mut self, share: f32) {
-        fade_player(&mut self.extras, share);
+        let lib = self.lib.as_deref();
+        let person = |model: u32| lib.and_then(|lib| lib.models.get(model as usize)).is_some_and(|m| m.class == eo_agents::CLASS_PERSON);
+        fade_player(&mut self.extras, share, person);
     }
 
     /// (`--car-wreck-cleanup`) Take away each wreck that is far off and out of the player's
@@ -10632,11 +10635,14 @@ mod tests {
 
     #[test]
     fn the_players_body_fades_and_no_one_else_does() {
-        let mut list = [GpuAgent { color: 0xffaa_bbcc, flags: eo_agents::AGENT_PLAYER, ..Default::default() }, GpuAgent { color: 0xffaa_bbcc, ..Default::default() }];
-        fade_player(&mut list, 1.0);
+        let own = GpuAgent { color: 0xffaa_bbcc, flags: eo_agents::AGENT_PLAYER, ..Default::default() };
+        // the body, someone else, and the player's own car
+        let mut list = [own, GpuAgent { flags: 0, ..own }, GpuAgent { model: 7, ..own }];
+        let person = |model| model != 7;
+        fade_player(&mut list, 1.0, person);
         assert_eq!(list[0].color, 0xffaa_bbcc);
-        fade_player(&mut list, 0.5);
-        assert_eq!((list[0].color, list[1].color), (0x80aa_bbcc, 0xffaa_bbcc));
+        fade_player(&mut list, 0.0, person);
+        assert_eq!(list.map(|a| a.color), [0x00aa_bbcc, 0xffaa_bbcc, 0xffaa_bbcc]);
     }
 
     #[test]
