@@ -10,6 +10,7 @@
 //! Distant NPCs (>22 m) remain on the zero-CPU-cost baked joint table.
 
 pub(crate) mod actor_retarget;
+mod cadence;
 mod carry;
 pub(crate) mod posture;
 pub mod struck; // (`--struck-joints`) a person whom a car knocked down, from the physics' parts
@@ -1054,6 +1055,7 @@ struct LiveSlotState {
     head_pitch: f32,
     head_initialized: bool,
     facial: FacialController,
+    last_face: Option<cadence::Sample>,
     prev_world_pos: Vec3,
     prev_yaw: f32,
     hair_inertia: Vec3,
@@ -1548,6 +1550,7 @@ impl LivePosePool {
                 head_pitch: 0.0,
                 head_initialized: false,
                 facial: FacialController::default(),
+                last_face: None,
                 prev_world_pos: world_pos,
                 prev_yaw: yaw,
                 hair_inertia: Vec3::ZERO,
@@ -2020,20 +2023,26 @@ impl LivePosePool {
                 facial_in.speaking *= 1.0 - t * t * (3.0 - 2.0 * t);
             }
             let articulated = portrait_speech_rig(lib, req.agent.model);
-            let facial = if articulated {
-                let resident = req.dist_to_cam < LIPS_FAR_M && walker && req.agent.flags & crate::AGENT_PLAYER == 0
-                    && lib.meta.metahuman_crowd.as_ref().is_some_and(|c| c.speech_rig_for(req.agent.model));
-                if resident {
-                    let strength = if action_cue.is_active() { 0. } else {
-                        1. - smoothstep(LIPS_NEAR_M, LIPS_FAR_M, req.dist_to_cam)
-                    };
-                    slot_state.facial.step_resident(&facial_in, req.citizen_key, strength)
-                } else {
-                    slot_state.facial.step_portrait(&facial_in)
-                }
-            } else {
-                slot_state.facial.step_live_lids(&facial_in)
-            };
+            let quiet_resident = walker && req.agent.flags & crate::AGENT_PLAYER == 0
+                && !portrait && !action_cue.is_active() && req.dist_to_cam >= 10.
+                && lib.meta.metahuman_crowd.as_ref().is_some_and(|cast| cast.models.contains(&req.agent.model));
+            let facial = cadence::evaluate(&mut slot_state.last_face, req.agent.model, req.dist_to_cam,
+                quiet_resident, facial_in, |facial_in| {
+                    if articulated {
+                        let resident = req.dist_to_cam < LIPS_FAR_M && walker && req.agent.flags & crate::AGENT_PLAYER == 0
+                            && lib.meta.metahuman_crowd.as_ref().is_some_and(|c| c.speech_rig_for(req.agent.model));
+                        if resident {
+                            let strength = if action_cue.is_active() { 0. } else {
+                                1. - smoothstep(LIPS_NEAR_M, LIPS_FAR_M, req.dist_to_cam)
+                            };
+                            slot_state.facial.step_resident(facial_in, req.citizen_key, strength)
+                        } else {
+                            slot_state.facial.step_portrait(facial_in)
+                        }
+                    } else {
+                        slot_state.facial.step_live_lids(facial_in)
+                    }
+                });
 
             // Apply binocular eye bone rotations + subtle jaw pitch in exact post-IK head-local axes.
             // When `--npc-live-motion` is active, `step_npc_pose` already posed macro eye anticipation on
