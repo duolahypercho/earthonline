@@ -117,11 +117,23 @@ impl Target {
 
     pub fn render(&self, ctx: &GpuContext, renderer: &Renderer, cam: &Camera) -> Result<Vec<u8>> {
         let view = self.color.create_view(&Default::default());
-        for pass in 0..8 {
+        // One local probe face per submission. Once all six are current,
+        // recut the history, then accumulate the same eight samples for
+        // each still. This keeps the previous view out of the eye and skin.
+        const PROBE_FACES: usize = 6;
+        const FRAMES: usize = PROBE_FACES + 8;
+        for pass in 0..FRAMES {
+            if pass == PROBE_FACES {
+                renderer.look.sky.lab_recut_shots();
+                renderer.look.invalidate();
+                renderer
+                    .look
+                    .align_frame_phase(eo_render::CAPTURE_PHASE_PERIOD);
+            }
             renderer.update(&ctx.queue, cam);
             let mut enc = ctx.device.create_command_encoder(&Default::default());
             renderer.encode(&mut enc, &view, None, &self.targets.depth, None);
-            if pass == 7 {
+            if pass + 1 == FRAMES {
                 enc.copy_texture_to_buffer(
                     self.color.as_image_copy(),
                     wgpu::TexelCopyBufferInfo {

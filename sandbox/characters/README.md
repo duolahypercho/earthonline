@@ -14,7 +14,7 @@ Optional agent shader overlays use the same directory convention as the resident
 
 The sandbox honors `WGPU_BACKEND`. On Windows the DirectX path can use `WGPU_BACKEND=dx12` and `WGPU_DX12_COMPILER=dxc` with the Windows SDK compiler directory on the process search path. Record the backend for each comparison.
 
-A minimal rendering session can use a single subject and several views. Paths in a session are relative to the process working directory. A width divisible by 64 keeps texture readback rows aligned.
+To edit a registered rest or sample the source expression rig, see [native character authoring](NATIVE-AUTHORING.md). A minimal rendering session can use a single subject and several views. Paths in a session are relative to the process working directory. A width divisible by 64 keeps texture readback rows aligned.
 
 ```json
 {
@@ -60,11 +60,17 @@ For walking and light comparisons, add these optional fields to the session or s
 | Field | Meaning |
 | --- | --- |
 | Session `live_motion` | Enable the game’s live motion layer for the whole session. |
+| Session `atlas_only` | Disable the HD head layers for this process and use the fitted 256 atlas, as with `--no-people-hd-head`. |
+| Session `screen_lighting` | Use the game’s screen-space indirect light, albedo-aware occlusion, soft shadow filter and sky environment colour. The sweep has no city probe grid. |
+| Shot `speech` | With `live_motion` on, pass a cue such as `{"viseme":"O","jaw":0.36,"energy":0.65,"rounding":0.4}` to the final 13 fixed ticks. |
+| Shot `diagnostic_weights` | Isolate final face weights on the same animated body, for example `{"eyeBlinkLeft":1,"eyeBlinkRight":1}`. Use an empty object for neutral. This control excludes `speech`. |
 | Shot `heading_deg` | Rotate the subject and camera together relative to the world. The camera offset `side_deg` remains relative to the subject. |
 | Shot `speed` and `tick` | Speed in metres per second and a sample at 60 Hz after one second of fixed motion history. |
 | Shot `overcast` | Use the cloudy weather preset. |
 | Shot `under_awning` | Move the actor and camera to the covered area. Confirm the shadow falls on the face at the chosen hour. |
 | Shot `street_lamp_m` | Place a downward street lamp at `[x, height, z]` in metres relative to the actor’s stage location. For example, use `[-1.65, 5.12, 4.2]` at the same hour as `night`. Use heights from 2.5 to 12 metres. Omit the field to clear the light. |
+
+Each pass starts with four unsaved shots from the beginning of the list, cycling a short list if needed. They give the lighting history time to settle. Every shot requests a new scene and character reflection capture. The first six submissions populate the local cube. A fresh cut then accumulates eight frames. The receipt gives the capture counters, lighting switches and active facial controls. A stale character probe fails the shot.
 
 Keep the same shot list for each comparison. A session containing an awning includes its geometry in all shots. When comparing shader directories, repeat the first directory after the last one and check the repeated images. Matching input receipts alone cannot establish that a pixel difference was caused by a shader change.
 

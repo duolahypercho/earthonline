@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Low-cost native lighting and motion studies. No city cook, substitute
 //! meshes, image compositing or separate character shader. See README.md.
+mod cue;
 mod stage;
 mod surface;
 
@@ -24,6 +25,10 @@ struct Session {
     height: u32,
     #[serde(default)]
     live_motion: bool,
+    #[serde(default)]
+    screen_lighting: bool,
+    #[serde(default)]
+    atlas_only: bool,
     #[serde(default)]
     surface_only: bool,
     subjects: Vec<Subject>,
@@ -61,6 +66,10 @@ struct Shot {
     heading_deg: f32,
     #[serde(default)]
     street_lamp_m: Option<[f64; 3]>,
+    #[serde(default)]
+    speech: Option<cue::Speech>,
+    #[serde(default)]
+    diagnostic_weights: Option<cue::Diagnostic>,
 }
 
 impl Subject {
@@ -132,6 +141,16 @@ impl Session {
         }
         ids.clear();
         for shot in &self.shots {
+            if let Some(speech) = &shot.speech {
+                ensure!(
+                    self.live_motion && shot.diagnostic_weights.is_none(),
+                    "speech requires live motion without diagnostic weights"
+                );
+                speech.cue()?;
+            }
+            if let Some(control) = &shot.diagnostic_weights {
+                control.weights()?;
+            }
             ensure!(
                 label(&shot.name) && ids.insert(&shot.name),
                 "duplicate or unsafe shot"
@@ -161,6 +180,7 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
     let mut pool = LivePosePool::new(1);
     let mut output = None;
     let end = 60 + shot.tick;
+    let speech = shot.speech.as_ref().map(|s| s.cue()).transpose()?;
     let heading = f64::from(shot.heading_deg.to_radians());
     for tick in 0..=end {
         let t = f64::from(tick) / 60.;
@@ -206,12 +226,20 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
             emit_strands: true,
             pose_override: None,
         };
+        if let Some(cue) = speech
+            && tick + 12 >= end
+        {
+            pool.set_speech_viseme(request.citizen_key, cue);
+        }
         let (frame, _) = pool.evaluate(lib, &[request], t, |_, _| 0.);
         if tick == end {
             output = Some((agent, frame));
         }
     }
-    let (agent, frame) = output.context("empty pose")?;
+    let (agent, mut frame) = output.context("empty pose")?;
+    if let Some(control) = &shot.diagnostic_weights {
+        control.apply(&mut frame)?;
+    }
     ensure!(
         frame.instances.len() == 1 && !frame.live_bones.is_empty(),
         "no live pose"
@@ -296,6 +324,7 @@ fn main() -> Result<()> {
     let start = Instant::now();
     people_hero::set_hero_features(people_hero::HeroPeopleFeatures {
         portrait_dof: false,
+        hd_head: !spec.atlas_only,
         people_wardrobe: false,
         ..people_hero::HeroPeopleFeatures::ALL
     });
@@ -303,6 +332,9 @@ fn main() -> Result<()> {
     eo_agents::npc_live_motion::set_enabled(spec.live_motion);
     let mut features = look::ShaderFeatures::NONE;
     features.npc_hero = true;
+    features.soft_shadows = spec.screen_lighting;
+    features.screen_gi = spec.screen_lighting;
+    features.ao_albedo = spec.screen_lighting;
     look::set_shader_features(features);
     eo_render::pipeline_threads::set_reuse(true);
     let mut opts = GpuOptions::default();
@@ -316,6 +348,16 @@ fn main() -> Result<()> {
     );
     let stage = stage::scene(spec.shots.iter().any(|s| s.under_awning));
     let mut renderer = Renderer::new(&ctx, &stage, stage::FORMAT, 1)?;
+    // Match the screen-based lighting switches that can run on this
+    // small sweep. City probes and ray-traced scene lighting are separate.
+    if spec.screen_lighting {
+        let mut options = renderer.look.options;
+        options.soft_shadows = true;
+        options.screen_gi = true;
+        options.ao_albedo = true;
+        options.dome_env = true;
+        renderer.look.set_options(&ctx.device, options);
+    }
     let target = stage::Target::new(&ctx.device, spec.width, spec.height);
     eprintln!(
         "shared stage ready after {:.2}s",
@@ -359,7 +401,12 @@ fn main() -> Result<()> {
                 out.join(format!("pass-{pass:02}")).join(&person.name)
             };
             fs::create_dir_all(&directory)?;
-            for shot in &spec.shots {
+            // The first frames of a fresh renderer can have the right probe
+            // counters while the sky and exposure history are still cold.
+            // Replay the same short lead-in on each pass without saving it.
+            const LEAD_IN: usize = 4;
+            let settle = spec.shots.iter().cycle().take(LEAD_IN);
+            for (index, shot) in settle.chain(&spec.shots).enumerate() {
                 let cam = camera(&lib, model, shot, spec.width as f32 / spec.height as f32)?;
                 let (agent, frame) = pose(&lib, shot, model)?;
                 renderer.look.set_time_of_day(shot.hour);
@@ -384,7 +431,25 @@ fn main() -> Result<()> {
                 live.set_portrait_view(&cam, None);
                 let (_, uploaded) = gpu.upload_hero_output(&ctx.queue, &[agent], &frame);
                 ensure!(uploaded > 0, "empty upload");
+                let probe = renderer
+                    .hero_probe()
+                    .context("missing local reflection probe")?;
+                renderer.probe.reset();
+                probe.reset();
+                let scene_before = renderer.probe.stats();
+                let local_before = probe.captures();
                 let rgba = target.render(&ctx, &renderer, &cam)?;
+                let local_after = probe.captures();
+                let scene_after = renderer.probe.stats();
+                ensure!(
+                    local_after == local_before + 1
+                        && scene_after.captures == scene_before.captures + 1
+                        && scene_after.faces == scene_before.faces + 6,
+                    "incomplete scene or character reflection capture"
+                );
+                if index < LEAD_IN {
+                    continue;
+                }
                 let (_, actual) = live
                     .uploaded_portrait(model, hero.base_vertex)
                     .context("portrait absent from the final GPU upload")?;
@@ -399,7 +464,7 @@ fn main() -> Result<()> {
                     look.exposure.is_finite() && look.exposure > 0.,
                     "invalid exposure"
                 );
-                let receipt = json!({
+                let mut receipt = json!({
                     "world_time_s": renderer.look.sky.world_time(),
                     "sun_altitude_deg": look.model.sun.altitude_deg,
                     "exposure": look.exposure,
@@ -420,6 +485,24 @@ fn main() -> Result<()> {
                     "yaw": cam.yaw, "pitch": cam.pitch, "time_of_day": renderer.look.time_of_day(),
                     "mesh": actual.mesh_slice, "pose_rows": frame.live_bones.len(),
                     "strand_jobs": frame.strand_instances.len(), "draws": live.portrait_draws(),
+                });
+                receipt["probes"] = json!({
+                    "scene_captures":[scene_before.captures,scene_after.captures],
+                    "scene_faces":scene_after.faces.saturating_sub(scene_before.faces),
+                    "local_captures":[local_before,local_after],
+                    "lead_in_shots":LEAD_IN,"prepass":6,"accumulation":8,
+                });
+                receipt["lighting"] = json!({
+                    "hd_head":!spec.atlas_only,
+                    "soft_shadows":renderer.look.options.soft_shadows,
+                    "screen_gi":renderer.look.options.screen_gi,
+                    "ao_albedo":renderer.look.options.ao_albedo,
+                    "dome_env":renderer.look.options.dome_env,
+                });
+                receipt["facial_controls"] = json!({
+                    "input": if shot.speech.is_some() {"speech"} else if shot.diagnostic_weights.is_some() {"diagnostic"} else {"live"},
+                    "active_morphs":cue::active(&frame),
+                    "eye_target":actual.eye_target, "physiology":actual.physiology,
                 });
                 fs::write(
                     directory.join(format!("{}.json", shot.name)),
