@@ -1274,6 +1274,14 @@ fn ag_vehicle_instance(src: Material, a: AgAgent) -> Material {
     return m;
 }
 
+// The world's change along `d`, a change of `in.local` across the pixel: the vertex's own turn
+// (agents_common.wgsl `ag_pose`). Not from `in.world`: it holds half a millimetre 6 km from the
+// map's origin, a pixel's width from the driver's seat, so each pixel's face normal came out at
+// random and its sun shadow with it (black specks on sunlit trim and on panels seen close).
+fn ag_step(d: vec3f, a: AgAgent) -> vec3f {
+    return ag_rotate(a.rot, d * select(1., a.scale, ag_models[a.model].model_class == AG_VEHICLE));
+}
+
 fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     var m = materials[in.material];
     let a = ag_agents[in.agent];
@@ -1288,8 +1296,10 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         m.emissive.w = 0.;
     }
 // sf:end
-    let dpx = dpdx(in.world);
-    let dpy = dpdy(in.world);
+    let rail_dx = dpdx(in.local);
+    let rail_dy = dpdy(in.local);
+    let dpx = ag_step(rail_dx, a);
+    let dpy = ag_step(rail_dy, a);
     // Derivatives first, in uniform control flow.
     let duvx = dpdx(in.uv);
     let duvy = dpdy(in.uv);
@@ -1305,8 +1315,6 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
 // sf:PBR_SPECULAR_AA+
     pbr_normal_variance = pbr_variance(dpdx(in.normal), dpdy(in.normal));
 // sf:end
-    let rail_dx = dpdx(in.local);
-    let rail_dy = dpdy(in.local);
     ag_body_dx = rail_dx;
     ag_body_dy = rail_dy;
 // sf:CAR_SURFACES+
@@ -2349,7 +2357,8 @@ fn pb_person(g: AgSurf, world: vec3<f32>, foot: vec3<f32>) -> vec3<f32> {
 // (`--soft-shadows`, look_light.wgsl `lk_sun_pre`) the sun's visibility at the
 // fragment's geometric normal (as ag_surface takes it), looked up before the shading.
 fn ag_sun_pre(in: AgOut) {
-    let dn = cross(dpdx(in.world), dpdy(in.world));
+    let a = ag_agents[in.agent];
+    let dn = cross(ag_step(dpdx(in.local), a), ag_step(dpdy(in.local), a));
     var n = in.normal;
     if ((ag.misc.z & 32u) != 0u) {
         if (dot(dn, dn) > 1e-12) {
@@ -2391,7 +2400,8 @@ fn ag_aaa_night_refl(r: vec3<f32>, world: vec3<f32>, night_w: f32) -> vec3<f32> 
 // (avoids re-inlining full Preetham sky / SH9 / ambient-volume inside `agent-opaque`).
 fn ag_aaa_glass_env(r: vec3<f32>, rough: f32) -> vec3<f32> {
     let up = normalize(vec3<f32>(r.x, max(r.y, 0.008), r.z) + vec3<f32>(1e-5, 0.0, 0.0));
-    var sky = lk_js_dome(up);
+    // (the sky as it is drawn, by day: the dome's two colours put a deep blue in every raked pane)
+    var sky = lk_sky_spec(up, lk_js_dome(up));
     if (SF_AAA_CLOUD_REFL && sky_vol_clouds_on(skyu.cirrus) && sky_on(skyu.flags.x, SKY_CLOUDS) && skyu.cloud0.z > 0.0) {
         let mip = clamp((rough - 0.03) * 6.0, 0.0, 3.0);
         let cr = textureSampleLevel(lk_cloud_refl, lk_ao_samp, ag_aaa_hemi_oct(up), mip);
@@ -2439,10 +2449,10 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let aaa_dn = dot(aaa_dn_x, aaa_dn_x) + dot(aaa_dn_y, aaa_dn_y);
     var ag_npc_fw = 0.0;
     if (SF_NPC_REALISM) {
-        ag_npc_fw = max(length(dpdx(in.world)), length(dpdy(in.world)));
+        ag_npc_fw = max(length(dpdx(in.local)), length(dpdy(in.local)));
     }
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
-    let gp_ag_fw = max(length(dpdx(in.world)), length(dpdy(in.world)));
+    let gp_ag_fw = max(length(dpdx(in.local)), length(dpdy(in.local)));
 // sf:end
     let rail_agent = ag_agents[in.agent];
     let rail = AG_HAS_RAIL && ag_models[rail_agent.model].skeleton == AG_RAIL;
@@ -3524,8 +3534,8 @@ fn ag_car_derivs(in: AgOut) -> AgCarD {
     }
     let nx = dpdx(in.normal);
     let ny = dpdy(in.normal);
-    let wx = dpdx(in.world);
-    let wy = dpdy(in.world);
+    let wx = dpdx(in.local); // (exact, as `ag_step`)
+    let wy = dpdy(in.local);
     d.dn = dot(nx, nx) + dot(ny, ny);
     d.px = sqrt(max(dot(wx, wx), dot(wy, wy)));
     d.duv = abs(dpdx(in.uv)) + abs(dpdy(in.uv));
@@ -3837,8 +3847,8 @@ fn ag_car_surface(g: ptr<function,AgSurf>, p: vec3f, px: f32) {
         fold = 1. - 0.16 * lift.y * (1. - c.b);
     }
     xy = clamp(xy, vec2f(-0.7), vec2f(0.7));
-    let grad = (xy.x * tu + xy.y * tv) * (-fade / sqrt(max(1. - dot(xy, xy), 0.1)));
     let n = (*g).s.n;
+    let grad = (xy.x * tu + xy.y * tv) * (-fade / sqrt(max(1. - dot(xy, xy), 0.1)));
     let r1 = cross(ag_world_dy, n);
     let r2 = cross(n, ag_world_dx);
     let det = dot(ag_world_dx, r1);
