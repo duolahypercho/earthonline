@@ -109,7 +109,7 @@ pub(crate) fn volume(text: &str, on: bool) -> Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     debug_assert!(text.contains(AFTER_CLOUDS), "sky_volume.wgsl lost the cloud-form anchor");
-    Cow::Owned(text.replacen(CITY, CITY_FAR, 1).replacen(AFTER_CLOUDS, &format!("{NIGHT}{AFTER_CLOUDS}"), 1))
+    Cow::Owned(text.replace(CITY, CITY_FAR).replacen(AFTER_CLOUDS, &format!("{NIGHT}{AFTER_CLOUDS}"), 1))
 }
 
 #[cfg(test)]
