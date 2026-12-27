@@ -222,6 +222,10 @@ fn lk_pool_share(z: f32, far_z: f32, probe: bool) -> f32 {
 /// (`true_sky_level`) set by `look_light`; 0 where a module has no sky uniform.
 var<private> lk_grey_city: f32 = 0.0;
 
+// How far a person's screen bounce is capped as the city's is at night (0: not;
+// set by agents_draw.wgsl under `--people-city-light`).
+var<private> lk_person_night_cap: f32 = 0.0;
+
 // (`--far-street-light`) a street's light from its lamps' pools past the frame's
 // lamp lights: the map's lux at the point, as outgoing Lambert radiance per albedo,
 // where the clustered lights stop (sky_light.wgsl `sky_local_lights_ao`: past the
@@ -3904,6 +3908,17 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         }
     }
 // sf:end
+    // (`--people-city-light`) the agents are compiled without the city's block
+    // above: the same night cap on the screen bounce for a person, or the light
+    // gathered off a white sign or a lit front stands on them uncapped while the
+    // wall beside takes a thirtieth of it.
+    if (lk_person_night_cap > 0.001) {
+        let p_cap = 0.032 / max(lk_bounce_scale(), 0.5);
+        let p_pk = max(max(ao4.r, ao4.g), ao4.b);
+        if (p_pk > 1e-6) {
+            bounce = mix(bounce, ao4.rgb * (p_cap * (p_pk / (p_pk + p_cap)) / p_pk) * diffuse, lk_person_night_cap);
+        }
+    }
     // The screen bounce arrives as irradiance. Reserve the same outgoing
     // specular share as the sky irradiance before mixing in any glazing.
     if (conserve) { bounce *= saturate(diffuse_share); }
