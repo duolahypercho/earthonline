@@ -29,6 +29,8 @@
 //! (clip_drive.rs); `"hud": true` draws the game's HUD on the written frames (clip_hud.rs).
 //! A key may carry `f_number`, with `focus_m` (m) or without (the camera's aim, or the car): the
 //! clip's own lens under the camera model, pulled between the keys (cine_post `lens_at`).
+//! `water_clock` sets the sea's clock at the first frame (s; a still's `water_clock`), so that a chosen
+//! wave passes in the shot.
 //! `house_door_at_s` opens the furnished house's front door (`--beaver-house`) that many seconds in.
 //! `near` is the near plane (m), for a camera indoors. With `"walker": true`
 //! the eye is a person's on foot (or the eye's height in metres, 1.7 without one): walk-in houses open round them and the front
@@ -84,6 +86,8 @@ struct Clip {
     drive: Option<clip_drive::Spec>,
     /// (`hud`) The game's HUD over the written frames.
     hud: bool,
+    /// (`water_clock`) The sea's clock at the first frame, s.
+    water_clock: Option<f64>,
     /// (`house_door_at_s`) When the furnished house's front door starts to open.
     house_door: Option<f64>,
     fov: f64,
@@ -474,7 +478,11 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
             None | Some(Value::Null) => None,
             Some(t) => Some(t.as_f64().filter(|t| t.is_finite() && *t >= 0.0).ok_or_else(|| anyhow!("clip {name}: house_door_at_s is not 0 or more"))?),
         };
-        out.push(Clip { flock, dog_walk, house_door, hour_end, drive, hud, name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
+        let water_clock = match c.get("water_clock") {
+            None => None,
+            Some(t) => Some(t.as_f64().filter(|t| t.is_finite() && *t >= 0.0).ok_or_else(|| anyhow!("clip {name}: water_clock is not 0 or more"))?),
+        };
+        out.push(Clip { water_clock, flock, dog_walk, house_door, hour_end, drive, hud, name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
     }
     Ok(out)
 }
@@ -845,7 +853,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         }
         io.agents.pump_for_view(io.ctx, io.renderer, crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), 1.0 / 60.0, Some(&cam));
         if let Some(wt) = io.renderer.water.get() {
-            wt.set_time(WATER_CLOCK_S + i as f64 / 60.0);
+            wt.set_time(c.water_clock.unwrap_or(WATER_CLOCK_S) + i as f64 / 60.0);
         }
         if io.renderer.look.options.liquid_physics {
             liquid_imps.clear();
