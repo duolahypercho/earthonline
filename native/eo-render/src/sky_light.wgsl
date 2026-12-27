@@ -141,6 +141,15 @@ const SKY_CINE_SRC_STREET: f32 = 0.3;
 const SKY_CINE_SRC_HEADLAMP: f32 = 0.09;
 const SKY_CINE_SPEC_CAP: f32 = 16.0;
 
+/// (`--lamp-optics`) A street luminaire's candela over its nadir's, `c` the cosine
+/// from the nadir: the road batwing (IES type III, as eo-sky `street_lamp_lux`
+/// states it): `1 + 1.5 sin^2` up to its 60 deg peak, none past 80 deg. With the
+/// nadir at 30 lux this is about 6,000 lm; on a 5.1 m post 18 lux at 5 m and 5 at
+/// 10 m (the narrowed cobra with `--lamp-pool-gaps` gave 8 and 0.5: black road).
+fn sky_lamp_batwing(c: f32) -> f32 {
+    return (1.0 + 1.5 * min(max(1.0 - c * c, 0.0), 0.75)) * smoothstep(0.1736, 0.5, c);
+}
+
 /// The cobra head's intensity over its nadir's toward `-l` (eo-sky `cobra_shape`).
 fn sky_cine_cobra(l: vec3<f32>, dir: vec3<f32>) -> f32 {
 // sf:NIGHT_LIGHT+
@@ -886,6 +895,10 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             if (skyu.extra.y > 0.0) {
                 shape *= pow(max(l.y, 1e-4), 1.5 * skyu.extra.y);
             }
+            // (`--lamp-optics`) the luminaire's own distribution, in place of both
+            if (skyu.lamps.x > 0.0) {
+                shape = mix(shape, sky_lamp_batwing(l.y), skyu.lamps.x);
+            }
             shape *= sky_dusk_lamp_share(skyu.atmo.y, skyu.lamps.x);
 // sf:SOURCE_LIGHTING+
             if (fract(li.pad) == 0.25) { shape *= 1. - sky_street_pool.w; }
@@ -952,6 +965,13 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
                 shape *= pow(max(l.y, 1e-4), 1.5 * skyu.extra.y);
             }
             if (li.kind == 3u && li.size > 0.0 && li.dir.y < -0.99) {
+                if (skyu.lamps.x > 0.0) {
+                    var share = 1.0; // the map's handover, as above
+// sf:SOURCE_LIGHTING+
+                    share = select(1.0, 1. - sky_street_pool.w, fract(li.pad) == 0.25);
+// sf:end
+                    shape = mix(shape, sky_lamp_batwing(l.y) * share, skyu.lamps.x);
+                }
                 shape *= sky_dusk_lamp_share(skyu.atmo.y, skyu.lamps.x);
             }
 // sf:SOURCE_LIGHTING+
