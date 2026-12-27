@@ -1120,10 +1120,19 @@ pub(crate) fn city_wardrobe(source: String, on: bool) -> String {
     source.replace("CLOSET_CITY: bool = false;", "CLOSET_CITY: bool = true;")
 }
 
+/// (`--people-city-light`, off by default) People take the light the ground and
+/// walls beside them take: no lamp, ground-bounce or station-rider light of
+/// their own on top, and the far streets' lamp pools as the ground has them.
+pub fn people_city_light() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| std::env::args().rev().find(|a| a == "--people-city-light" || a == "--no-people-city-light").is_some_and(|a| a == "--people-city-light"));
+    crate::lab::toggle_bool("people_city_light", on)
+}
+
 /// The generated constants agents_draw.wgsl reads (`SF_PEOPLE_SHADING`,
 /// `SF_PEOPLE_BOUNCE`, `SF_PEOPLE_LAMPS`).
 pub fn people_shading_wgsl() -> String {
-    format!("const SF_PEOPLE_SHADING: bool = {};\nconst SF_PEOPLE_BOUNCE: bool = {};\nconst SF_PEOPLE_LAMPS: bool = {};", people_shading(), people_bounce(), people_lamps())
+    format!("const SF_PEOPLE_SHADING: bool = {};\nconst SF_PEOPLE_BOUNCE: bool = {};\nconst SF_PEOPLE_LAMPS: bool = {};\nconst SF_PEOPLE_CITY_LIGHT: bool = {};", people_shading(), people_bounce(), people_lamps(), people_city_light())
 }
 
 /// `--car-panels`: the cars' panels cooked taut (eo-agents
@@ -1534,7 +1543,7 @@ pub(crate) fn compact_agent_source(generated: bool, cars_only: bool) -> String {
     with_shader_features(ShaderFeatures::NONE, || {
         let mut src = [
             crate::look::agent_shader_source(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false),
-            "const SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;".to_owned(),
+            "const SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;\nconst SF_PEOPLE_CITY_LIGHT: bool = false;".to_owned(),
             car_wgsl(),
             crate::wgsl!("agents_types.wgsl").to_string(),
             crate::shader_src::live_wgsl!("agents_common.wgsl").to_string(),
@@ -3641,7 +3650,7 @@ impl AgentsGpu {
                         car_sf.interior_pbr = false;
                         car_sf.house_cycles_pbr = false;
                         let mut src = format!(
-                            "{}\nconst SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;\n{}\n{}\n{}\n{}\n{}",
+                            "{}\nconst SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;\nconst SF_PEOPLE_CITY_LIGHT: bool = false;\n{}\n{}\n{}\n{}\n{}",
                             crate::look::with_shader_features(draw_features, || agents_city_source_for(false, false)),
                             car_wgsl(),
                             crate::wgsl!("agents_types.wgsl"),
@@ -5873,7 +5882,7 @@ mod tests {
             super::set_people_capsules(capsules);
             super::set_people_lamps(lamps);
             let konst = super::people_shading_wgsl();
-            assert_eq!(konst, format!("const SF_PEOPLE_SHADING: bool = {shading};\nconst SF_PEOPLE_BOUNCE: bool = {bounce};\nconst SF_PEOPLE_LAMPS: bool = {lamps};"));
+            assert_eq!(konst, format!("const SF_PEOPLE_SHADING: bool = {shading};\nconst SF_PEOPLE_BOUNCE: bool = {bounce};\nconst SF_PEOPLE_LAMPS: bool = {lamps};\nconst SF_PEOPLE_CITY_LIGHT: bool = false;"));
             assert_eq!(super::people_contact_wgsl().contains("fn agent_contact_vs"), contact || capsules);
             assert_eq!(super::people_contact_wgsl().contains("fn pk_sky"), capsules);
             assert_eq!(super::people_ground_pass(), contact || capsules);
@@ -5978,8 +5987,13 @@ mod tests {
             crate::wgsl!("agents_types.wgsl").into(), crate::wgsl!("agents_common.wgsl").into(),
             src, crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), super::people_contact_wgsl(),
         ].join("\n");
-        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap();
+        // as it is, and with people lit as the ground is (`--people-city-light`)
+        let city_light = src.replace("SF_PEOPLE_CITY_LIGHT: bool = false;", "SF_PEOPLE_CITY_LIGHT: bool = true;");
+        assert!(city_light != src);
+        for src in [src, city_light] {
+            let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap();
+        }
     }
 
     #[test]
