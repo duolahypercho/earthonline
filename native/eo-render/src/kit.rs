@@ -2741,12 +2741,13 @@ const LIVE_ORDER: usize = 0;
 const SORT_KEYS: usize = 1;
 const LOCK_ADMISSION: usize = 2;
 
-/// Whether a pack the view decides about is wanted: held by the view, and, while
-/// its part of the arena is under pressure, seen. One already refused for room
-/// stays wanted (it waits, deferred): forgotten, it was asked for again as soon
-/// as the pressure it caused was gone, and the frame never settled.
-fn view_wants(held: bool, under: bool, seen: bool, deferred: bool) -> bool {
-    held && (!under || seen || deferred)
+/// Whether a pack the view decides about is wanted: held by the view, and, while a
+/// pack in view waits for room in its part of the arena (`short`), seen itself. One
+/// already refused for room stays wanted (it waits, deferred). A pack out of view gives
+/// its room to one in view only: given up for another out of view, it was asked for again
+/// as soon as that one had its room, that one was given up in turn, and the frame never settled.
+fn view_wants(held: bool, short: bool, seen: bool, deferred: bool) -> bool {
+    held && (!short || seen || deferred)
 }
 
 /// A live host resumes its previous streaming policy even if a shot unwinds.
@@ -3837,10 +3838,15 @@ impl KitRuntime {
         // near packs out of view are not held, and mid packs
         // past their load radius are not kept.
         let split = self.near_pool.is_some();
-        let mut pressure = [false; 2];
+        let (mut pressure, mut short) = ([false; 2], [false; 2]);
         for (k, s) in &self.slots {
             if matches!(s, Slot::Deferred(_)) {
-                pressure[Self::pool_of(split, k.1)] = true;
+                let pool = Self::pool_of(split, k.1);
+                pressure[pool] = true;
+                short[pool] = short[pool] || cone.as_ref().is_some_and(|c| {
+                    let (mn, mx) = self.set.tile_box(k.0 as usize, &self.tile_y);
+                    c.sees_box(mn, mx)
+                });
             }
         }
         // (`--lens-detail`) the bands the level pass draws with stand `out` metres farther
@@ -3876,7 +3882,8 @@ impl KitRuntime {
                     continue;
                 }
                 for (rung, load, drop) in [(RUNG_NEAR, r.near_load, r.near_drop), (RUNG_MID, r.mid_load, r.mid_drop)] {
-                    let under = pressure[Self::pool_of(split, rung)];
+                    let pool = Self::pool_of(split, rung);
+                    let under = pressure[pool];
                     if d <= load || (d <= drop && !(under && rung == RUNG_MID) && self.slots.contains_key(&(t, rung))) {
                         // Past the old distance a mid pack too is wanted only in view: turning toward
                         // it shows its cell of the far layer until it is in.
@@ -3884,7 +3891,7 @@ impl KitRuntime {
                             let (mn, mx) = self.set.tile_box(t as usize, &self.tile_y);
                             let held = self.hold.wanted(c, t, mn, mx);
                             let deferred = matches!(self.slots.get(&(t, rung)), Some(Slot::Deferred(_)));
-                            if !view_wants(held, under, c.sees_box(mn, mx), deferred) {
+                            if !view_wants(held, short[pool], c.sees_box(mn, mx), deferred) {
                                 self.near_out_of_view += usize::from(rung == RUNG_NEAR);
                                 continue;
                             }
@@ -5167,22 +5174,24 @@ mod lined_glass_tests {
 mod short_arena_tests {
     use super::view_wants;
 
-    /// Packs of one size, the view's held ones; `room` of them fit. Frames run as `update`
+    /// Packs of one size, all held by the view; `room` of them fit. Frames run as `update`
     /// does: decide what is wanted, forget the rest, ask for the new, admit or defer.
-    fn frames(room: usize, seen: &[bool], rule: fn(bool, bool, bool, bool) -> bool) -> usize {
+    /// How often a pack was still asked for after thirty frames. `by_view`: only a waiting pack in view counts as short.
+    fn frames(room: usize, seen: &[bool], by_view: bool) -> usize {
         #[derive(Clone, Copy, PartialEq)]
         enum S { None, Deferred, Resident }
         let mut slots = vec![S::None; seen.len()];
         let mut asked = 0;
         for frame in 0..60 {
-            let under = slots.contains(&S::Deferred);
-            let wanted: Vec<bool> = (0..seen.len()).map(|k| rule(true, under, seen[k], slots[k] == S::Deferred)).collect();
+            let short = (0..seen.len()).any(|k| slots[k] == S::Deferred && (seen[k] || !by_view));
+            let wanted: Vec<bool> = (0..seen.len()).map(|k| view_wants(true, short, seen[k], slots[k] == S::Deferred)).collect();
             for k in 0..seen.len() {
                 if !wanted[k] {
                     slots[k] = S::None;
                 }
             }
-            for k in 0..seen.len() {
+            // what is in view first, as the workers and the refill take them
+            for k in (0..seen.len()).filter(|&k| seen[k]).chain((0..seen.len()).filter(|&k| !seen[k])) {
                 let free = room - slots.iter().filter(|s| **s == S::Resident).count();
                 if wanted[k] && (slots[k] == S::None || (slots[k] == S::Deferred && free > 0)) {
                     if slots[k] == S::None && frame >= 30 {
@@ -5192,20 +5201,17 @@ mod short_arena_tests {
                 }
             }
         }
+        assert!((0..seen.len()).filter(|&k| seen[k] && slots[k] == S::Resident).count() == room.min(seen.iter().filter(|s| **s).count()), "what is in view has its room");
         asked
     }
 
     #[test]
     fn a_wanted_set_larger_than_the_arena_settles() {
-        let seen = [true, true, true, false, false];
-        let before = |held: bool, under: bool, seen: bool, _: bool| held && (!under || seen);
-        assert!(frames(3, &seen, before) > 0, "the old rule asks again for ever");
-        assert_eq!(frames(3, &seen, view_wants), 0);
-        assert_eq!(frames(2, &seen, view_wants), 0, "even the seen ones short of room");
-        assert_eq!(frames(5, &seen, view_wants), 0);
-        // where all fit, the rule is the old one
-        for (u, s) in [(false, false), (false, true), (true, true), (true, false)] {
-            assert_eq!(view_wants(true, u, s, false), before(true, u, s, false));
+        let seen = [false, true, false, true, true];
+        assert!(frames(4, &seen, false) > 0, "two packs out of view take turns for one place");
+        for room in 1..=5 {
+            assert_eq!(frames(room, &seen, true), 0, "room {room}");
+            assert_eq!(frames(room, &[false; 6], true), 0, "none in view, room {room}");
         }
     }
 }
