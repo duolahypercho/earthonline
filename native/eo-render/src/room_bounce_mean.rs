@@ -69,6 +69,7 @@ pub fn sizes() -> (u32, u32) {
         return (0, 1);
     }
     let keep = crate::lab::toggle_u32("room_bounce_mean", if asked() { KEEP } else { 0 }).min(MOST);
+    let keep = if keep > 0 && crate::room_cell_memory::on() { crate::room_cell_memory::KEEP.min(MOST) } else { keep };
     (keep, crate::lab::toggle_u32("room_bounce_rays", RAYS).clamp(1, 8))
 }
 
@@ -98,13 +99,21 @@ fn rbm_keep() -> u32 { return u32(rt_water.lamps.w + .5) & 255u; }
 ";
 const PACE: &str = "    return age >= select(LH_REST, 1u, seen < LH_QUICK);\n";
 
+/// `COMMON`, with `--room-cell-memory` every one of a room cell's samples in successive frames.
+fn common() -> String {
+    if !crate::room_cell_memory::on() {
+        return COMMON.to_owned();
+    }
+    COMMON.replace("const RBM_QUICK: u32 = 24u;", &format!("const RBM_QUICK: u32 = {}u;", crate::room_cell_memory::KEEP))
+}
+
 /// The kernels that find a ray's cell: how soon a room's cell asks for its next sample.
 pub(crate) fn find(s: &mut String) {
     if !applies() {
         return;
     }
     swap(s, PACE, "    return age >= select(LH_REST, 1u, seen < LH_QUICK || (seen > RBM_ROOM && seen < RBM_ROOM + min(rbm_keep(), RBM_QUICK)));\n");
-    s.push_str(COMMON);
+    s.push_str(&common());
 }
 
 const LEARN: &str = "    let seen = min((lh_cells[slot].state & 255u) + 1u, select(LH_KEEP, LH_KEEP_METAL, toward));\n";
@@ -131,7 +140,7 @@ pub(crate) fn light(s: &mut String, at: &str) {
     swap(&mut rest, MEAN, "        mean = was + (sample - was) / select(f32(seen), .5 * f32(seen + 1u), room != 0u);\n");
     s.push_str(&rest);
     swap(s, STATE, "select(select(seen + select(0u, RBM_ROOM, room != 0u), LH_VIEW, view), LH_WATER, water)");
-    s.push_str(COMMON);
+    s.push_str(&common());
     s.push_str("var<private> rbm_at: vec3f;
 // The samples a cell at `p` holds; 0 outside the interior volumes.
 fn rbm_here(p: vec3f) -> u32 {

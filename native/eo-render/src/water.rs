@@ -2210,7 +2210,7 @@ impl WaterGpu {
                 tr
             },
             // (`--water-line`) z: the sheet's age (s), 0 none
-            particles: [st.particles[0], st.particles[1], st.drain_age as f32, st.particles[3]],
+            particles: [st.particles[0], st.particles[1], st.drain_age as f32, crate::bay_water::foam_lace()],
             near_water: st.near_water.as_ref().map_or([[0.; 4]; eo_water::near_water::COUNT], |w| w.cells),
             inland: inland.map_or([0.0; 4], |v| [v.level, v.bank, v.openness, v.floor]),
             inland_bed: inland.map_or([0.0; 4], |v| [v.albedo[0], v.albedo[1], v.albedo[2], InlandView::lens_fraction(cam)]),

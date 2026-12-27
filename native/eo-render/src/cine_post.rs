@@ -1677,7 +1677,7 @@ pub fn gamut(c: [f64; 3]) -> [f64; 3] {
 // (`--cine-camera`) the camera model's constants.
 
 /// The meter's state buffer (cine_camera.wgsl `CamState`).
-pub const CAM_STATE_BYTES: u64 = 88;
+pub const CAM_STATE_BYTES: u64 = 96;
 /// The histogram's bins over `CAM_HIST_EV` (log2 of the luminance exposed by
 /// the hour's exposure: middle grey is log2 0.18 = -2.47).
 pub const CAM_HIST_BINS: u32 = 128;
@@ -2302,6 +2302,9 @@ struct CamState {
     glare_burst: f32,
     glare_phase: f32,
     glare_veil: f32,
+    // the eye's share in a room at the last frame, and the seconds left of a doorway's crossing
+    room_prev: f32,
+    crossing: f32,
 };
 ";
 
@@ -3514,7 +3517,7 @@ impl CineGpu {
                 // (`--interior-light`) a garage deck and a station are rooms to it too
                 let room = if crate::room_base::one_meter() { meter } else { volumes_indoor };
                 u.cam10[0] = room.unwrap_or(0.0).clamp(0.0, 1.0) * crate::natural_sky::room_exposure();
-                // (lab toggle `room_ev_centi`) a shot's exposure held by hand, in place of the meter
+                // (lab toggle `room_ev_centi`) a shot's EV100 held by hand (830 is EV 8.3), in place of the meter
                 u.cam10[1] = crate::lab::toggle_u32("room_ev_centi", 0) as f32 / 100.0;
             }
         }
@@ -3572,7 +3575,7 @@ impl CineGpu {
             // opening, and how far a room's view out of its windows is held down
             u.cam10[3] = *self.doorway.lock().unwrap() * crate::natural_sky::room_exposure();
             let ev = |name: &str, dflt: u32| crate::lab::toggle_u32(name, dflt).min(300) as f32 / 100.0;
-            u.cam11 = [ev("door_meter_centi", 100), ev("door_lift_centi", 100), ev("window_hold_centi", 40), 0.0];
+            u.cam11 = [ev("door_meter_centi", 150), ev("door_lift_centi", 100), ev("window_hold_centi", 40), 0.0];
         }
         if camera && crate::look::shader_features().portrait_dof {
             if let Some((focus_m, f_num)) = *self.portrait_dof.lock().unwrap() {
@@ -5344,6 +5347,79 @@ mod clip_lens_tests {
             "corr = corr - skyu.more2.w * back * (1.0 - clamp(skyu.fog2.w, 0.0, 1.0)) * smoothstep(-6.0, -4.0, sun_deg)",
             "* (1.0 - clamp(cine.cam10.x, 0.0, 1.0));",
         ] {
+            assert!(w.contains(part), "{part}");
+        }
+    }
+
+    /// (`--room-exposure`) a doorway is made up in stops a second (cine_camera.wgsl): measured at
+    /// 10 frames a second on the Beaver door, the eye 1 s in was still 2 stops under its settled
+    /// EV 5.5. From a porch metered at EV 12 with the door's 1.5 stops taken before the threshold.
+    #[test]
+    fn a_doorway_is_made_up_within_a_second() {
+        let step = |ev: f64, target: f64, dt: f64| {
+            let gap: f64 = target - ev;
+            let per_s = if gap > 0.0 { 4.0 } else { 7.0 };
+            ev + gap.signum() * gap.abs().min((per_s * dt).max(gap.abs() * (1.0 - (-dt * 2.5).exp())))
+        };
+        // (log2 gain: EV 12 less the door's 1.5 outside, EV 5.5 inside)
+        for (from, to, within_s) in [(-10.5f64, -5.5f64, 1.0f64), (-5.5, -10.5, 0.7)] {
+            let (mut ev, dt) = (from, 0.1);
+            for k in 1..=(within_s / dt).round() as usize {
+                ev = step(ev, to, dt);
+                assert!((ev - from).abs() <= (to - from).abs() + 1e-9, "frame {k}: no overshoot");
+            }
+            assert!((ev - to).abs() <= 0.5, "{from} to {to}: {ev}");
+        }
+        let w = crate::wgsl!("cine_camera.wgsl");
+        for part in ["const CAM_OPEN_EV_S: f32 = 4.0;", "const CAM_CLOSE_EV_S: f32 = 7.0;",
+            "ev = st.ev + sign(gap) * min(abs(gap), max(per_s * dt, abs(gap) * (1.0 - exp(-dt * 2.5))));"] {
+            assert!(w.contains(part), "{part}");
+        }
+    }
+
+    /// (`--room-exposure`) a room the sun is in closes further (cine_camera.wgsl), from the c0
+    /// frames: the sunlit share of each and the EV it had. The morning room (13b) goes to EV 8.3
+    /// to 8.8; a room without sun stays within 0.2 stops of what it had.
+    #[test]
+    fn a_sunlit_room_is_exposed_for_its_sun() {
+        let old = |share: f64| 0.7 * eo_look::math::smoothstep(0.03, 0.07, share);
+        let new = |share: f64| old(share) + 1.5 * eo_look::math::smoothstep(0.07, 0.125, share);
+        for (name, share, had) in [("13b-home-0160", 0.142, 7.11), ("13b-home-0080", 0.126, 6.92)] {
+            let ev = had + new(share) - old(share);
+            assert!((8.3..=8.8).contains(&ev), "{name}: EV {ev:.2}");
+        }
+        for (name, share) in [("07 living room", 0.040), ("dining", 0.010), ("beaver 045", 0.011), ("beaver 060", 0.018)] {
+            assert!((new(share) - old(share)).abs() <= 0.2, "{name}");
+        }
+        let w = crate::wgsl!("cine_camera.wgsl");
+        for part in ["const CAM_ROOM_SUN_DEEP: vec2<f32> = vec2<f32>(0.07, 0.125);", "const CAM_ROOM_SUN_DEEP_EV: f32 = 1.5;",
+            "room_ev = log2(0.18 * CAM_CD_PER_UNIT / max(look.key.w, 1e-12) * 100.0 / 12.5) - cine.cam10.y;"] {
+            assert!(w.contains(part), "{part}");
+        }
+    }
+
+    /// (`--room-exposure`) deep shade by day reads (cine_camera.wgsl), from the c0 frames: the
+    /// metered mean, the 90th percentile (both log2 of the hour-exposed light) and the hour's
+    /// EV100 14.48. A porch at 39 cd/m2 wants EV 8.5 to 9.5, a shaded front at 270 EV 10.8 to 11.3;
+    /// a view with sunlit parts is left as it is.
+    #[test]
+    fn deep_shade_by_day_is_opened() {
+        let smooth = eo_look::math::smoothstep;
+        let shade = |p90: f64| 1.0 - smooth(-4.5, -3.5, p90);
+        for (name, mean, p90, gain_ev, low, high) in [
+            ("05_front_door_from_the_last_steps", -8.95, -7.36, 3.32, 8.5, 9.5),
+            ("02_passing_the_garage_door", -6.33, -5.41, 2.50, 10.8, 11.3),
+        ] {
+            let lifted: f64 = (-1.5 - 0.75 * mean as f64).clamp(0.0, 5.0);
+            let got = gain_ev + (lifted.max(gain_ev) - gain_ev) * shade(p90);
+            let ev = 14.48 - got;
+            assert!((low..=high).contains(&ev), "{name}: EV {ev:.2}");
+        }
+        // sunlit streets (mission-day, castro-day: p90 about -2.2 and -2.5): nothing
+        assert!(shade(-2.2) == 0.0 && shade(-2.5) == 0.0);
+        let w = crate::wgsl!("cine_camera.wgsl");
+        for part in ["const CAM_SHADE_P90: vec2<f32> = vec2<f32>(-4.5, -3.5);", "const CAM_SHADE_KEY: vec2<f32> = vec2<f32>(-1.5, -0.75);",
+            "const CAM_SHADE_MOST_EV: f32 = 5.0;"] {
             assert!(w.contains(part), "{part}");
         }
     }

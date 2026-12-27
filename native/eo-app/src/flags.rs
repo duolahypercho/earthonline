@@ -257,6 +257,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["room_smooth"] = json!(eo_render::room_smooth::step());
     status["room_edge_light"] = json!(eo_render::room_edge_light::on());
     status["room_lamp_limit"] = json!(eo_render::room_lamp_limit::cap());
+    status["ray_true_albedo"] = json!(eo_render::ray_true_albedo::on());
+    status["room_cell_memory"] = json!(eo_render::room_cell_memory::on());
     status["bulb_light"] = json!(eo_render::bulb_light::on());
     status["room_contact_shade"] = json!(eo_render::room_contact_shade::percent());
     status["thin_cloth_light"] = json!(eo_render::thin_cloth::percent());
@@ -352,6 +354,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--wave-reflections".into(), "--no-wave-reflections".into()));
     registered.insert(("--bay-colour".into(), "--no-bay-colour".into()));
     registered.insert(("--sea-patches".into(), "--no-sea-patches".into()));
+    registered.insert(("--foam-lace".into(), "--no-foam-lace".into()));
     registered.insert(("--water-line".into(), "--no-water-line".into()));
     registered.insert(("--surf-strip".into(), "--no-surf-strip".into()));
     registered.insert(("--lit-rain".into(), "--no-lit-rain".into()));
@@ -370,6 +373,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--side-walls".into(), "--no-side-walls".into()));
     registered.insert(("--far-shore-lights".into(), "--no-far-shore-lights".into()));
     registered.insert(("--beach-marks".into(), "--no-beach-marks".into()));
+    registered.insert(("--iron-covers".into(), "--no-iron-covers".into()));
     registered.insert(("--dry-ground".into(), "--no-dry-ground".into()));
     registered.insert(("--ground-banks".into(), "--no-ground-banks".into()));
     registered.insert(("--film-shutter".into(), "--no-film-shutter".into()));
