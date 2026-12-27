@@ -424,6 +424,30 @@ fn w_sky_grade(c: vec3<f32>, up: f32) -> vec3<f32> {
     return sky_twilight_colour(c, up, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w);
 }
 
+// (`--natural-twilight`) With the sun low the water may stand no bluer than 1.5
+// times the sky it mirrors (b/r, the graded sky 20 degrees up over the same
+// azimuth): past that it turns to the sky's colour at its own luminance. A
+// guard, not the cause: the dusk bay stood at b/r 17 to 75 in patches. Above
+// the sun height where the sky's grade fades (atmo.y 0.10) nothing changes.
+// Mirrored for its test in water.rs `hue_guard`.
+fn w_hue_guard(c: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    let w = skyu.natural.w * (1.0 - smoothstep(0.03, 0.10, skyu.atmo.y));
+    if (w <= 0.0) {
+        return c;
+    }
+    let az = normalize(world.xz - wu.cam.xz + vec2<f32>(1e-5, 0.0));
+    let sky = w_atmo_dome(normalize(vec3<f32>(az.x * 0.94, 0.34, az.y * 0.94)));
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let limit = 1.5 * sky.b / max(sky.r, 1e-9);
+    let over = c.b - limit * c.r;
+    let like = sky * (dot(c, lw) / max(dot(sky, lw), 1e-9));
+    let under = like.b - limit * like.r;
+    if (over <= 0.0 || under >= 0.0) {
+        return c;
+    }
+    return mix(c, like, w * over / (over - under));
+}
+
 @group(1) @binding(0) var<uniform> look: Look;
 @group(1) @binding(1) var lk_shadow_map: texture_depth_2d_array;
 @group(1) @binding(2) var lk_shadow_cmp: sampler_comparison;
@@ -5082,6 +5106,7 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(parts[min(max(u32(W_DEBUG + 0.5), 3u) - 3u, 7u)], 1.0); // (W_DEBUG is a constant: no u32 underflow to evaluate)
     }
     var out = s.own + refl * s.refl_k + bottom * s.through;
+    out = w_hue_guard(out, i.world);
     if (wv_feat(16u)) {
         // (glint) never a NaN or an infinity into the frame (min / max keep the finite operand)
         out = min(max(out, vec3<f32>(0.0)), vec3<f32>(6.0e4));
@@ -5096,7 +5121,7 @@ fn fs_blend(i: VsOut) -> @location(0) vec4<f32> {
     let s = w_shade(i.world, i.base, i.clip, false);
     // Premultiplied: own + reflection, the frame behind through one scalar.
     let through = clamp(dot(s.through, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-    var out = s.own + s.sky * s.refl_k;
+    var out = w_hue_guard(s.own + s.sky * s.refl_k, i.world);
     if (wv_feat(16u)) {
         out = min(max(out, vec3<f32>(0.0)), vec3<f32>(6.0e4));
     }
