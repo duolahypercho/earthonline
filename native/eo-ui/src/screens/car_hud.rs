@@ -40,7 +40,8 @@ pub(super) fn parts(full: bool, first_person: bool, dials: bool) -> Parts {
     Parts { speed_and_gear: true, revs: true, map: true, clock: !first_person, street_stays: !first_person }
 }
 
-/// Above every car's idle (700 to 780 rpm, `idle_rpm` in vehicles.json): the driver is on the gas.
+/// Above every car's idle (700 to 780 rpm, `idle_rpm` and `own_idle_rpm` in vehicles.json): the
+/// driver is on the gas.
 const ON_THE_GAS_RPM: f32 = 950.0;
 
 /// The gear as shown: R, P while the car stands with its engine idling, else 1, 2, ... (a car held
@@ -65,6 +66,12 @@ pub(super) fn rev_full(redline_rpm: f32) -> f32 {
 pub(super) fn cardinal(heading: f32) -> &'static str {
     const C: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
     C[((heading.to_degrees().rem_euclid(360.0) + 22.5) / 45.0) as usize % 8]
+}
+
+/// How far a corner instrument falls back once it has nothing new: never while the car moves
+/// (a steady speed is still what the driver looks for), to `parked` while it stands.
+pub(super) fn rest(speed: i32, parked: f32) -> f32 {
+    if speed > 0 { 1.0 } else { parked }
 }
 
 /// The small plate of the minimal HUD: its width, and its height.
@@ -231,7 +238,7 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     }
 
     // Minimap bottom left; a low health bar stands alone when the map is not drawn.
-    let map_a = fade(cluster_age, 8.0, 1.5, 0.6) * shown;
+    let map_a = fade(cluster_age, 8.0, 1.5, rest(speed, 0.8)) * shown;
     if show.map && minimap {
         p.opacity = map_a;
         car_gauge::map(p, c, speed_kph, &shown_street, ex, ey);
@@ -245,7 +252,7 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     }
 
     // Speed, gear and revs bottom right.
-    let cluster_a = fade(cluster_age, HOLD_S, OVER_S, 0.6) * shown;
+    let cluster_a = fade(cluster_age, HOLD_S, OVER_S, rest(speed, 0.75)) * shown;
     if show.speed_and_gear {
         p.opacity = cluster_a;
         if show.revs {
@@ -406,6 +413,27 @@ mod tests {
         assert_eq!(parts(false, true, false), Parts { speed_and_gear: true, ..Parts::default() });
         assert_eq!(parts(true, false, true), Parts { speed_and_gear: true, revs: true, map: true, clock: true, street_stays: true });
         assert_eq!(parts(false, false, true), Parts { speed_and_gear: true, ..Parts::default() });
+    }
+
+    #[test]
+    fn an_instrument_never_dims_while_the_car_moves() {
+        assert_eq!(fade(60.0, 4.0, 0.8, rest(40, 0.75)), 1.0);
+        assert_eq!(fade(60.0, 4.0, 0.8, rest(0, 0.75)), 0.75);
+    }
+
+    #[test]
+    fn every_cars_idle_is_under_the_revs_that_read_as_gas() {
+        let table: serde_json::Value = serde_json::from_str(include_str!("../../../eo-player/data/vehicles.json")).unwrap();
+        let mut seen = 0;
+        for record in table["records"].as_array().unwrap() {
+            // the first of the pair is the idle, the second what full throttle adds standing
+            for name in ["idle_rpm", "own_idle_rpm"] {
+                let Some(idle) = record["params"][name]["value"][0].as_f64() else { continue };
+                seen += 1;
+                assert!((idle as f32) < ON_THE_GAS_RPM, "{} {name} {idle}", record["id"]);
+            }
+        }
+        assert!(seen >= 5, "{seen}");
     }
 
     #[test]

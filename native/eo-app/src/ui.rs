@@ -1609,7 +1609,9 @@ pub(crate) fn drive_hud(
     let v = player.vehicles.get(i).filter(|_| on)?;
     let body = drawn.unwrap_or(v.spec.config.model.body());
     let t = v.telemetry(cw);
-    let dials = lib.and_then(|lib| eo_agents::vehicle_rig::of(lib, body)).is_some_and(|rig| rig.points.dials.contains_key("speed"));
+    let rig = lib.and_then(|lib| eo_agents::vehicle_rig::of(lib, body));
+    let dial = |name: &str| rig.as_ref().is_some_and(|rig| rig.points.dials.contains_key(name));
+    let (dials, rev_dial) = (dial("speed"), dial("rpm"));
     mark_from_settings();
     // the gauges run on while the car is driven
     fluids(i, body, v.forward_speed(cw) as f32, t.engine_rpm as f32);
@@ -1647,6 +1649,7 @@ pub(crate) fn drive_hud(
         // in steps of less than a pixel of the ring, so a steady engine redraws nothing
         rpm: ((t.engine_rpm / 10.0).round() * 10.0) as f32,
         redline_rpm: eo_agents::cockpit::redline_rpm(body),
+        dial_full_rpm: if rev_dial { eo_agents::cockpit::RPM_FULL } else { 0.0 },
     })
 }
 
@@ -1925,10 +1928,10 @@ pub(crate) fn parse_game(raw: &[String]) -> Result<crate::game_lane::GameSwitche
 /// (`--capture-ui hud-play --hud-backdrop FRAME.png --hud-geo LAT,LON,HEADING_DEG,HOUR`) The HUD
 /// over a frame already captured in the play look (a `--shots` or `--scene-cards` PNG of the
 /// same size), at that frame's eye: the frame's pixels are kept wherever the HUD draws nothing.
-/// `--hud-drive KPH,RPM,GEAR,FIRST_PERSON,LAMPS,HEALTH,ARMOUR`: driving, with a red line of
-/// 6400 rpm, instead of on foot.
+/// `--hud-drive KPH,RPM,GEAR,FIRST_PERSON,LAMPS,HEALTH,ARMOUR[,REDLINE]`: driving, in a car
+/// with an engine dial and a red line of REDLINE rpm (6000), instead of on foot.
 struct HudBackdrop {
-    drive: Option<[f32; 7]>,
+    drive: Option<[f32; 8]>,
     rgba: Vec<u8>,
     w: u32,
     h: u32,
@@ -1971,9 +1974,12 @@ impl HudBackdrop {
         let v: Vec<f64> = geo.split(',').map(|x| x.trim().parse()).collect::<Result<_, _>>()?;
         anyhow::ensure!(v.len() == 4, "--hud-geo LAT,LON,HEADING_DEG,HOUR");
         let drive = after("--hud-drive")
-            .map(|v| -> Result<[f32; 7]> {
-                let v: Vec<f32> = v.split(',').map(|x| x.trim().parse()).collect::<Result<_, _>>()?;
-                <[f32; 7]>::try_from(v).map_err(|_| anyhow!("--hud-drive KPH,RPM,GEAR,FIRST_PERSON,LAMPS,HEALTH,ARMOUR"))
+            .map(|v| -> Result<[f32; 8]> {
+                let mut v: Vec<f32> = v.split(',').map(|x| x.trim().parse()).collect::<Result<_, _>>()?;
+                if v.len() == 7 {
+                    v.push(6000.0);
+                }
+                <[f32; 8]>::try_from(v).map_err(|_| anyhow!("--hud-drive KPH,RPM,GEAR,FIRST_PERSON,LAMPS,HEALTH,ARMOUR[,REDLINE]"))
             })
             .transpose()?;
         let (rgba, w, h) = read_png_rgba(std::path::Path::new(&path))?;
@@ -2454,11 +2460,11 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                     ui.hud.player = gf.plan_xz(b.lat, b.lon).map(|v| v as f32);
                     ui.hud.heading = b.heading_deg.to_radians() as f32;
                     ui.hud.hour = b.hour as f32;
-                    if let Some([speed_kph, rpm, gear, first, lamps, health, armour]) = b.drive {
+                    if let Some([speed_kph, rpm, gear, first, lamps, health, armour, redline_rpm]) = b.drive {
                         ui.hud.mode = HudMode::Drive { speed_kph };
                         (ui.hud.health, ui.hud.armour) = (health, armour);
                         let heading = ui.hud.heading;
-                        ui.hud.drive = Some(eo_ui::DriveHud { away: false, first_person: first > 0.5, dials: true, gear: gear.max(0.0) as u8, reverse: gear < 0.0, rpm, redline_rpm: 6400.0, lamps: lamps as u8, heading });
+                        ui.hud.drive = Some(eo_ui::DriveHud { away: false, first_person: first > 0.5, dials: true, gear: gear.max(0.0) as u8, reverse: gear < 0.0, rpm, redline_rpm, dial_full_rpm: eo_agents::cockpit::RPM_FULL, lamps: lamps as u8, heading });
                     }
                 } else {
                     cam_kind = Some("street");
@@ -2782,6 +2788,25 @@ fn bench(args: &Args, process_start: Instant) -> Result<()> {
     lines.push(l);
     all_pass &= p;
     results.push(j);
+
+    // 1b. (`--car-hud`) The driving HUD over the same walk at a car's pace: the map turning and
+    //     the speed and revs changing every frame.
+    let on_foot = ui.hud.clone();
+    let mut step = |ui: &mut Ui, i: usize, _in: &mut Input| {
+        let along = 12.0 / 60.0 * i as f32;
+        ui.hud.player = [start_xz[0] + dir.x * along, start_xz[1] + dir.z * along];
+        ui.hud.heading = heading + std::f32::consts::TAU * i as f32 / total;
+        ui.hud.mode = HudMode::Drive { speed_kph: 30.0 + (i % 60) as f32 };
+        let rpm = 900.0 + (i % 90) as f32 * 60.0;
+        ui.hud.drive = Some(eo_ui::DriveHud { dials: true, gear: 2, rpm, redline_rpm: 6000.0, dial_full_rpm: eo_agents::cockpit::RPM_FULL, lamps: eo_ui::lamp::LOW | eo_ui::lamp::LEFT, heading: ui.hud.heading, ..Default::default() });
+        ui.set_time(clock.elapsed().as_secs_f64());
+    };
+    let (s, a, b) = measure(&ctx, &mut ui, &off, Some(&mut street), frames, warmup, args.far, &mut step)?;
+    let (l, p, j) = report("hud_driving", &s, a, b, HUD_BUDGET_MS, true);
+    lines.push(l);
+    all_pass &= p;
+    results.push(j);
+    ui.hud = on_foot;
 
     // 2. HUD with nothing changing (player standing, no chips moving).
     let still_t = clock.elapsed().as_secs_f64() + 30.0;

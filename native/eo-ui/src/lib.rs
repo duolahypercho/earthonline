@@ -205,6 +205,8 @@ pub struct DriveHud {
     pub rpm: f32,
     /// Where the engine's red band starts (the car's driving record).
     pub redline_rpm: f32,
+    /// The full scale of the car's own engine dial, 0 where it has none.
+    pub dial_full_rpm: f32,
     /// The lamps the driver has on ([`lamp`] bits).
     pub lamps: u8,
     /// The driver is getting in or out: the instruments are away.

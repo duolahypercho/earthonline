@@ -601,6 +601,7 @@ dependencies = [
  "bytemuck",
  "eo-assets",
  "eo-data",
+ "eo-player",
  "eo-landmarks",
  "eo-sim",
  "eo-street",

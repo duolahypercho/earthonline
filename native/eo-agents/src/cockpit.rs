@@ -384,8 +384,18 @@ fn param_of(table: &serde_json::Value, id: &str, name: &str) -> Option<f64> {
 /// The engine speed a body's red band starts at: the `rated_rpm` of the driving record its
 /// vehicle profile names (`driving.record`, eo-player data/vehicles.json), following the record's
 /// `uses` to the one that states it. A body with no profile keeps the record of its own name;
-/// with none, the sedan's.
+/// with none, the sedan's. The closed player models drive by the table as its switches have
+/// it (eo-player `profiled::player_spec`): with `drive_feel` the van is governed at its own
+/// 3800, and the dial and the HUD go red where its engine ends.
 pub fn redline_rpm(body: &str) -> f32 {
+    use eo_player::vehicle::{VehicleConfig, VehicleModel as M};
+    let closed = [M::Sedan, M::EmeraldLuxe, M::DeliveryVan, M::Hatchback, M::MetroSport].into_iter().find(|m| m.body() == body);
+    if let Some(car) = closed.and_then(|model| VehicleConfig { model, ..Default::default() }.spec().car()) {
+        let s = eo_player::vehicle::settings::of(car);
+        if s.drive_feel || s.own_drive {
+            return s.rated_rpm as f32;
+        }
+    }
     let record = eo_data::vehicle_profile::get(body).map(|p| p.driving.record.clone()).filter(|r| !r.is_empty()).unwrap_or_else(|| {
         let mut record = String::from("vehicle/");
         for c in body.chars() {
@@ -576,6 +586,11 @@ mod tests {
             let record = eo_data::vehicle_profile::get(body).unwrap().driving.record.clone();
             assert_eq!(redline_rpm(body), rated_of(&table, &record).unwrap() as f32, "{body} by {record}");
         }
+        // with each car's own numbers on, the van's engine ends at its governed 3800
+        eo_player::vehicle::settings::set_drive_feel(true);
+        let van = redline_rpm("deliveryVan");
+        eo_player::vehicle::settings::set_drive_feel(false);
+        assert_eq!(van, 3800.0);
         // (the sport sedan has no record of its own yet: its profile drives it on the luxury sedan's)
         assert_eq!([redline_rpm("sedan"), redline_rpm("patrolSedan"), redline_rpm("sedanSport")], [6000.0, 5500.0, 5550.0]);
     }

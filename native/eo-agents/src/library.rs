@@ -957,6 +957,10 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     if let Some(set) = opts.vehicle_materials {
         h.update(b"vehicle-materials-v1");
         h.update(set.0);
+        // the red band a drawn dial face carries (cockpit.rs), which the driving switches move
+        for body in js.vehicles.keys() {
+            h.update(crate::cockpit::redline_rpm(body).to_le_bytes());
+        }
     }
     if opts.car_materials {
         h.update(b"car-materials");
