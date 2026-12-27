@@ -2019,6 +2019,8 @@ pub struct LookGpu {
     interior_volumes_buf: wgpu::Buffer,
     /// Last explicit interior volumes uploaded via `set_interior_volumes`.
     interior_volumes: Mutex<Vec<crate::interior_volumes::InteriorVolume>>,
+    /// (`--room-exposure`) the last frame's eye and forward, for `eye_jumped`.
+    last_eye: Mutex<Option<([f32; 3], [f32; 3])>>,
     /// Bitmask of explicit `interior_volumes` currently compacted in `interior_volumes_buf`
     /// (`None` until first update or after `set_interior_volumes`).
     interior_volumes_active_mask: Mutex<Option<(u64, crate::interior_volumes::InteriorBounds)>>,
@@ -7352,6 +7354,7 @@ impl LookGpu {
             interior_enclosure: None,
             interior_volumes_buf,
             interior_volumes: Mutex::new(Vec::new()),
+            last_eye: Mutex::new(None),
             interior_volumes_active_mask: Mutex::new(None),
             interior_enclosure_synced: Mutex::new(None),
             dining_lamp: [0.;4],
@@ -9538,6 +9541,15 @@ impl LookGpu {
                     self.portrait_dof_override.lock().unwrap().or(*self.portrait_dof_auto.lock().unwrap())
                 });
             }
+            // (`--room-exposure`) a jump (a film's cut, a teleport, a respawn) by the eye's step
+            // or turn between two frames
+            c.set_jumped({
+                let now = (cam.eye.to_array(), cam.forward().to_array());
+                let mut last = self.last_eye.lock().unwrap();
+                let jumped = last.is_none_or(|l| eye_jumped(l, now));
+                *last = Some(now);
+                jumped
+            });
             // (`--room-exposure`) an eye at a door looking in
             c.set_doorway(if !regional && crate::natural_sky::room_exposure() > 0.0 {
                 let (eye, fwd) = (cam.eye.to_array(), cam.forward().to_array());
@@ -10303,6 +10315,14 @@ fn blend_dome_env_sh(dome: &[eo_look::math::Rgb; 9], frame: &[eo_look::math::Rgb
         return *frame;
     }
     std::array::from_fn(|k| [0, 1, 2].map(|ch| dome[k][ch] * (1.0 - w) + frame[k][ch] * w))
+}
+
+/// (`--room-exposure`) a step of over a metre or a turn of over 45 degrees between two frames is
+/// a jump (a film's cut, a teleport, a respawn), not a walk.
+pub(crate) fn eye_jumped(last: ([f32; 3], [f32; 3]), now: ([f32; 3], [f32; 3])) -> bool {
+    let step: f32 = (0..3).map(|i| (now.0[i] - last.0[i]).powi(2)).sum();
+    let facing: f32 = (0..3).map(|i| now.1[i] * last.1[i]).sum();
+    step > 1.0 || facing < std::f32::consts::FRAC_1_SQRT_2
 }
 
 #[cfg(test)]
