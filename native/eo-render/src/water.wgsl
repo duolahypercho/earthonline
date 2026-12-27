@@ -2424,30 +2424,62 @@ fn w_capillary(p: vec2<f32>, bands: vec2f) -> vec2<f32> {
 }
 
 // (`--foam-lace`) Near foam as photographs of surf show what a breaker leaves:
-// thin connected strands 1 to 3 cm wide round holes of a few to 40 cm that are
-// larger the thinner (older) the foam, bubbles in the strands. World cells,
-// carried with the sea, filtered by the pixel's own width across each strand
-// (so a strand along the view stays sharp at a grazing eye, where the foam
-// atlas's one mip for both ways smeared it). Sizes INFERRED from photographs.
-fn w_cell_point(c: vec2<f32>) -> vec2<f32> {
-    let h = vec2<f32>(dot(c, vec2<f32>(127.1, 311.7)), dot(c, vec2<f32>(269.5, 183.3)));
-    return 0.1 + 0.8 * fract(sin(h) * 43758.5453);
+// thin connected strands 1 to 4 cm wide, broken and varying, round holes of
+// about 8 to 60 cm that are larger where the foam is old and thin, the cells
+// drawn out along the current, bubbles clumped where strands gather, and
+// closed soft mounds where it is fresh. Its outline tears within the foam
+// mask and never follows the mask's edge. Mirrored on the CPU to judge it
+// (work/WATER/lace/lace.py). Sizes INFERRED from photographs.
+//
+// An integer hash: fract(sin(x) 43758) lost all its precision at the world's
+// cell numbers (tens of thousands) and put every cell's point in the same
+// place, which drew a square net.
+fn w_pcg2(c: vec2<i32>, seed: u32) -> vec2<f32> {
+    var v = vec2<u32>(c) * 1664525u + vec2<u32>(1013904223u + seed, 1013904223u);
+    v.x = v.x + v.y * 1664525u;
+    v.y = v.y + v.x * 1664525u;
+    v = v ^ (v >> vec2<u32>(16u));
+    v.x = v.x + v.y * 1664525u;
+    v.y = v.y + v.x * 1664525u;
+    v = v ^ (v >> vec2<u32>(16u));
+    return vec2<f32>(v >> vec2<u32>(8u)) / 16777216.0;
 }
 
-// strands of cells `size` m across at coverage `cov`: (cover, ridge)
-fn w_lace_cells(q: vec2<f32>, size: f32, cov: f32) -> vec2<f32> {
+fn w_vn(p: vec2<f32>, seed: u32) -> f32 {
+    let fl = floor(p);
+    let f = p - fl;
+    let u = f * f * (3.0 - 2.0 * f);
+    let i = vec2<i32>(fl);
+    let a = w_pcg2(i, seed).x;
+    let b = w_pcg2(i + vec2<i32>(1, 0), seed).x;
+    let c = w_pcg2(i + vec2<i32>(0, 1), seed).x;
+    let d = w_pcg2(i + vec2<i32>(1, 1), seed).x;
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// the curl of value noise at `freq` per metre: a swirl with no sources
+fn w_curl(q: vec2<f32>, freq: f32, seed: u32) -> vec2<f32> {
+    let x = q * freq;
+    let dx = (w_vn(x + vec2<f32>(0.1, 0.0), seed) - w_vn(x - vec2<f32>(0.1, 0.0), seed)) / 0.2;
+    let dy = (w_vn(x + vec2<f32>(0.0, 0.1), seed) - w_vn(x - vec2<f32>(0.0, 0.1), seed)) / 0.2;
+    return vec2<f32>(dy, -dx);
+}
+
+// strands of cells `size` m across, half width `h` (m): (cover, ridge);
+// `dx`, `dy` the pixel's steps in the cells' frame
+fn w_lace_cells(q: vec2<f32>, size: f32, h: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec2<f32> {
     let g = q / size;
-    let i = floor(g);
-    let f = g - i;
+    let fl = floor(g);
+    let f = g - fl;
+    let i = vec2<i32>(fl);
     var d1 = 8.0;
     var d2 = 8.0;
     var r1 = vec2<f32>(0.0);
     var r2 = vec2<f32>(0.0);
     for (var y = -1; y <= 1; y = y + 1) {
         for (var x = -1; x <= 1; x = x + 1) {
-            let o = vec2<f32>(f32(x), f32(y));
-            let r = o + w_cell_point(i + o) - f;
-            let d = dot(r, r);
+            let r = vec2<f32>(f32(x), f32(y)) + w_pcg2(i + vec2<i32>(x, y), 77u) - f;
+            let d = length(r);
             if (d < d1) {
                 d2 = d1;
                 r2 = r1;
@@ -2460,30 +2492,69 @@ fn w_lace_cells(q: vec2<f32>, size: f32, cov: f32) -> vec2<f32> {
         }
     }
     let across = normalize(r2 - r1 + vec2<f32>(1e-5, 0.0));
-    let e = abs(dot(0.5 * (r1 + r2), across)) * size;
-    // half width: the strands' area is about 3.5 h / size
-    let h = cov * size / 3.5;
-    let fw = max(abs(dot(across, w_wdx)) + abs(dot(across, w_wdy)), 1e-4);
-    var s = clamp((h - e) / fw + 0.5, 0.0, 1.0) - clamp((-h - e) / fw + 0.5, 0.0, 1.0);
+    let e = (d2 - d1) * 0.5 * size;
+    let fw = max(abs(dot(across, dx)) + abs(dot(across, dy)), 1e-4);
+    // softer on the lee side of a strand
+    let soft = fw + h * 1.6 * clamp(-across.x, 0.0, 1.0);
+    var s = clamp((h - e) / soft + 0.5, 0.0, 1.0) - clamp((-h - e) / soft + 0.5, 0.0, 1.0);
     // cells finer than the pixel: the mean
-    s = mix(s, cov, wg_smooth(0.25 * size, 0.7 * size, fw));
+    s = mix(s, clamp(3.2 * h / size, 0.0, 1.0), wg_smooth(0.3 * size, 0.8 * size, fw));
     return vec2<f32>(s, 1.0 - clamp(e / max(h, 1e-4), 0.0, 1.0));
 }
 
+// (cover, relief) of the foam at `p` where its mask covers `cov`
 fn w_foam_cells(p: vec2<f32>, t: f32, cov: f32) -> vec2<f32> {
-    let drift = w_sea_wind_dir(p.x) * (0.3 * t);
-    var q = p - drift;
-    // torn and uneven: the cells bent at decimetre and centimetre scales
-    q = q + vec2<f32>(mx_noise(vec3<f32>(q * 2.3, t * 0.12)), mx_noise(vec3<f32>(q.yx * 2.3 + 7.1, t * 0.12))) * 0.07
-        + vec2<f32>(mx_noise(vec3<f32>(q * 11.0, 1.7)), mx_noise(vec3<f32>(q.yx * 11.0, 5.3))) * 0.012;
-    let old = 1.0 - wg_smooth(0.12, 0.5, cov);
-    var l = w_lace_cells(q, 0.09, cov);
-    if (old > 0.0) {
-        l = mix(l, w_lace_cells(q + vec2<f32>(0.37, 0.19), 0.27, cov), old);
+    let cur = w_sea_wind_dir(p.x);
+    let q = p - cur * (0.3 * t);
+    // curl warp: bends about a metre long, tears of a decimetre, so no
+    // strand runs straight for two holes
+    let wq = q + w_curl(q, 1.3, 3u) * 0.20 + w_curl(q, 4.1, 5u) * 0.05 + w_curl(q, 13.0, 9u) * 0.012;
+    // the current's frame, the cells drawn out 2.4 times along it
+    let along = vec2<f32>(cur.x / 2.4, cur.y / 2.4);
+    let cross_c = vec2<f32>(-cur.y, cur.x);
+    let uv = vec2<f32>(dot(wq, along), dot(wq, cross_c));
+    let dx = vec2<f32>(dot(w_wdx, along), dot(w_wdx, cross_c));
+    let dy = vec2<f32>(dot(w_wdy, along), dot(w_wdy, cross_c));
+    let wid = w_vn(q * 3.1, 11u);
+    let h = 0.005 + 0.020 * wid * wid + 0.006 * w_vn(q * 11.0, 13u);
+    let broken = wg_smooth(0.14, 0.34, w_vn(q * 6.3, 17u));
+    let age = 1.0 - wg_smooth(0.15, 0.6, cov);
+    // three sizes mixed by patch, larger where the foam is old
+    let pick = w_vn(q * 1.7, 23u) * 0.75 + w_vn(q * 4.3, 59u) * 0.25 + 0.4 * (age - 0.5);
+    let w1 = 1.0 - wg_smooth(0.34, 0.46, pick);
+    let w3 = wg_smooth(0.54, 0.66, pick);
+    let w2 = clamp(1.0 - w1 - w3, 0.0, 1.0);
+    let thread = w3 * wg_smooth(0.55, 0.75, w_vn(q * 2.2, 29u));
+    var small = vec2<f32>(0.0);
+    var l = vec2<f32>(0.0);
+    if (w1 > 0.0 || thread > 0.0) {
+        small = w_lace_cells(uv, 0.11, h * 0.8, dx, dy);
+        l += small * w1;
     }
-    let fine = 1.0 - wg_smooth(0.006, 0.02, max(abs(w_wdx.x) + abs(w_wdy.x), abs(w_wdx.y) + abs(w_wdy.y)));
-    let bubble = mx_noise(vec3<f32>(q * 70.0, t * 0.6)) * fine;
-    return vec2<f32>(mix(l.x, 1.0, wg_smooth(0.6, 0.95, cov)), clamp(l.y + 0.6 * bubble, 0.0, 1.0));
+    if (w2 > 0.0) {
+        l += w_lace_cells(uv, 0.24, h, dx, dy) * w2;
+    }
+    if (w3 > 0.0) {
+        l += w_lace_cells(uv + vec2<f32>(3.7, 1.3), 0.52, h * 1.25, dx, dy) * w3;
+    }
+    // a few fine threads inside the large holes
+    let s = max(l.x, small.x * 0.55 * thread) * (0.25 + 0.75 * broken);
+    // the patch's own outline: torn and gradual, never the mask's edge
+    let tear = w_vn(wq * 2.6, 31u) * 0.6 + w_vn(wq * 7.0, 37u) * 0.4;
+    let here = wg_smooth(tear * 0.55 - 0.12, tear * 0.55 + 0.18, cov);
+    let veil = 0.22 * wg_smooth(0.05, 0.55, cov) * w_vn(uv * 9.0, 41u);
+    var cover = clamp(s * here * wg_smooth(0.0, 0.2, cov) + veil * (1.0 - s), 0.0, 1.0);
+    let raft = wg_smooth(0.60, 0.80, w_vn(wq * 3.3, 61u) * 0.7 + w_vn(wq * 9.0, 67u) * 0.3) * wg_smooth(0.15, 0.5, cov) * here;
+    cover = mix(cover, 0.75, raft * clamp(s * 2.0 + 0.45, 0.0, 1.0));
+    // fresh foam is closed: soft mounds
+    let fresh = wg_smooth(0.55, 0.85, cov + 0.25 * (tear - 0.5));
+    let px = max(abs(w_wdx.x) + abs(w_wdy.x), abs(w_wdx.y) + abs(w_wdy.y));
+    let fine = 1.0 - wg_smooth(0.008, 0.025, px);
+    let mound = w_vn(q * 14.0, 43u) * 0.6 + w_vn(q * 37.0, 47u) * 0.4 * fine;
+    cover = mix(cover, 0.93 + 0.07 * mound, fresh);
+    let bubble = w_vn(q * 75.0, 53u) * fine;
+    let relief = select(clamp(l.y * 0.6 + bubble * 0.5, 0.0, 1.0), mound, fresh > 0.5);
+    return vec2<f32>(cover, relief);
 }
 
 // (`--foam-lace`) capillary ripples of 2 to 5 cm: each kept while the pixel
@@ -4187,6 +4258,13 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
                 let g_cap = mix(14.0, 2.2, ae_glint_s);
                 g_mul = mix(min(g_mul, g_cap), 1.0, ae_glint_s);
             }
+            // (`--foam-lace`) a pixel flashes only for the facets it does not
+            // resolve: near the eye the drawn normal carries the slopes, and
+            // the count's square world cells showed as confetti
+            if (wu.particles.w > 0.5) {
+                let unres = clamp(max(wv_var_all - wv_var_res, 0.0) / max(wv_var_all, 1e-6), 0.0, 1.0);
+                g_mul = min(g_mul, 1.0 + 10.0 * unres * unres);
+            }
             spec = min(spec, WO_SPEC_CEILING) * g_mul;
 // sf:end
         } else if (W_OPTICS) {
@@ -4611,7 +4689,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         let near_f = 1.0 - wg_smooth(12.0, 24.0, view_dist);
         if (near_f > 0.0) {
             let cells = w_foam_cells(p, t, clamp(foam_w * 1.3, 0.0, 1.0));
-            foam_w = mix(foam_w, 0.82 * cells.x, near_f);
+            foam_w = mix(foam_w, 0.85 * cells.x, near_f);
             foam_rad = foam_rad * mix(1.0, 0.78 + 0.34 * cells.y, near_f);
         }
     }
