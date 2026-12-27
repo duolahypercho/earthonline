@@ -48,6 +48,22 @@ fn today() -> u64 {
     })
 }
 
+/// `--light-calendar plain|holiday|auto` (the last one wins; auto by default):
+/// whether the holiday lights burn. Auto reads the game's date: late November
+/// (day 328) to 11 January, the weeks the city's holiday lighting is up.
+fn holiday() -> bool {
+    holiday_on(&std::env::args().collect::<Vec<_>>(), eo_look::sun::day_of_year())
+}
+
+fn holiday_on(args: &[String], day_of_year: f64) -> bool {
+    let asked = args.windows(2).rev().find(|w| w[0] == "--light-calendar").map(|w| w[1].as_str());
+    match asked {
+        Some("holiday") => true,
+        Some("plain") => false,
+        _ => day_of_year >= 328.0 || day_of_year < 12.0,
+    }
+}
+
 /// rooms.wgsl with `--window-rule`'s constant as this process was started (off: the text as it is).
 pub fn rooms_wgsl(src: &str) -> String {
     let mut s = src.to_string();
@@ -125,6 +141,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_light_calendar_follows_the_date_unless_told() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(holiday_on(&args(&[]), 360.0) && holiday_on(&args(&[]), 3.0) && !holiday_on(&args(&[]), 200.0));
+        assert!(holiday_on(&args(&["x", "--light-calendar", "holiday"]), 200.0));
+        assert!(!holiday_on(&args(&["x", "--light-calendar", "plain"]), 360.0));
+        assert!(!holiday_on(&args(&["--light-calendar", "holiday", "--light-calendar", "auto"]), 200.0));
+    }
+
+    #[test]
     fn far_wear_is_off_unless_asked_and_the_last_switch_wins() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(!last(&args(&["eo-app"]), "--far-roofs", "--no-far-roofs"));
@@ -158,7 +183,8 @@ mod tests {
             assert!(off.contains(WL_OFF), "{label}: the far shader holds rooms.wgsl");
             assert!(off.contains(WW_OFF) && off.contains(SI_OFF));
             let all = |s: &str| s.replace(WL_OFF, WL_ONWARD).replace(WW_OFF, WW_ONWARD).replace(SI_OFF, SI_ONWARD).replace(GW_OFF, GW_ONWARD).replace(WV_OFF, WV_ONWARD).replace(TG_OFF, TG_ONWARD).replace(CL_OFF, CL_ONWARD)
-        .replace("const CL_DAY: u32 = 0u;", &format!("const CL_DAY: u32 = {}u;", today())).replace("const CROWN_REAL: bool = false;", "const CROWN_REAL: bool = true;");
+        .replace("const CL_DAY: u32 = 0u;", &format!("const CL_DAY: u32 = {}u;", today()))
+        .replace("const CL_HOLIDAY: bool = false;", &format!("const CL_HOLIDAY: bool = {};", holiday())).replace("const CROWN_REAL: bool = false;", "const CROWN_REAL: bool = true;");
             let ruled = all(&off);
             let near = look::with_shader_features(features, look::city_shader_source);
             assert!(near.contains(WL_OFF) && near.contains("fn lm_authored4("));

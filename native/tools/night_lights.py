@@ -12,6 +12,7 @@ COLOURS = {
     "red": (1.0, 0.02, 0.01), "orange": (1.0, 0.32, 0.02), "amber": (1.0, 0.52, 0.09), "gold": (1.0, 0.64, 0.16),
     "warm": (1.0, 0.72, 0.42), "white": (0.82, 0.92, 1.0), "green": (0.03, 1.0, 0.22), "teal": (0.03, 0.82, 0.74),
     "blue": (0.02, 0.07, 1.0), "purple": (0.32, 0.04, 1.0), "pink": (1.0, 0.07, 0.38),
+    "rose": (1.0, 0.04, 0.12),
 }
 KINDS = {"crown": 0, "flood": 1, "strip": 2, "beacon": 3}
 WIDTH = 6
@@ -32,6 +33,7 @@ def main():
     out = "const CL_N: u32 = %du;\n" % len(rows)
     out += arr("CL_AT", "vec4<f32>", [vec((r["x"], r["z"], r["radius_m"], r["cd"])) for r in rows])
     out += arr("CL_Y", "vec4<f32>", [vec((r["ground_m"] + r["y0_m"], r["ground_m"] + r["y1_m"], KINDS[r["kind"]], len(r["colours"]))) for r in rows])
+    out += "const CL_WHEN = array<u32, %d>(%s);\n" % (len(rows), ", ".join("%du" % {"both": 0, "plain": 1, "holiday": 2}[r.get("when", "both")] for r in rows))
     out += arr("CL_RGB", "vec3<f32>", [vec(COLOURS[r["colours"][i % len(r["colours"])]]) for r in rows for i in range(WIDTH)])
     out += "const CL_STREETS: u32 = %du;\n" % len(streets)
     out += arr("CL_ST", "vec4<f32>", [vec((*s["a"], *s["b"])) for s in streets])
