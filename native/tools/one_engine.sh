@@ -1,6 +1,6 @@
 #!/bin/zsh
 #   tools/one_engine.sh [--hidden] [--no-sync] [--resume] [extra eo-app switches]
-#   tools/one_engine.sh status | health | stop | log
+#   tools/one_engine.sh status | health | profile BRANCH | stop | log
 # The default builds and watches one private integration worktree. --no-sync
 # runs this checkout's existing tools/engine_build.sh build without a watcher.
 #   tools/one_engine.sh bench [status | plan | pause | resume | install | update | uninstall | tick]
@@ -9,6 +9,10 @@ case "$1" in
     shift
     (( $# )) || set -- status
     exec /usr/bin/python3 -I "${0:A:h}/bench_bot.py" "$@" ;;
+  profile)
+    (( $# == 2 )) || { print -u2 "Usage: tools/one_engine.sh profile BRANCH"; exit 2; }
+    exec /usr/bin/python3 -I "${0:A:h}/earth_perf_mcp.py" "--profile=$2" \
+      --home "${EO_PERF_HOME:-$HOME/.cache/earth-online/performance}" ;;
   status|health)
     exec /usr/bin/python3 -I "${0:A:h}/earth_perf_mcp.py" "--$1" \
       --home "${EO_PERF_HOME:-$HOME/.cache/earth-online/performance}" ;;

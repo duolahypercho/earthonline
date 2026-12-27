@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 
-from . import ab, discovery, game, hot, resident
+from . import ab, discovery, game, hot, profile, resident
 
 
 def write(path, data):
@@ -280,7 +280,10 @@ class Integration:
             base = {n: self.originals[n] for n in self.live.keys() | single.keys()}
             mixed = vehicle_files(base) and source_files(base)
             reason = self.restart_reason
-            if not (mixed or reason):
+            # The shader loader falls through to live files. It cannot express
+            # absence. Keep additions fixed when isolating the other worktrees.
+            additions = {n for n, value in base.items() if n.endswith(".wgsl") and value is None}
+            if not (mixed or reason or additions):
                 new = {n: pair[1] for n, pair in changes(self.live, single, self.originals).items()}
                 new.update({n: single.get(n, b) for n, b in vehicle_files(base).items()})
                 try:
@@ -295,7 +298,7 @@ class Integration:
                     if root is None:
                         self.restart_reason = reason
 
-            why = "Rust layout changed" if reason else "mixed vehicle and pipeline changes"
+            why = "Rust layout changed" if reason else ("new shader" if additions else "mixed vehicle and pipeline changes")
             warning = f"Pinned comparison unavailable. {reason or why}."
             if root is None:
                 if self.previous_module:
@@ -315,17 +318,29 @@ class Integration:
             without = compose(self.home, self.originals, rest)
             base = {n: pair[1] for n, pair in changes(self.live, without, self.originals).items()}
             new = {n: self.live.get(n, self.originals[n]) for n in vehicle_files(base)}
+            removed = additions.intersection(base)
+            if removed:
+                pair = profile.subset(self, root, segments, rounds)
+                if pair:
+                    return pair
+                raise ValueError("Cannot reverse added shader without a lab toggle: " + ", ".join(sorted(removed)))
             try:
                 if reason and any(n.endswith(".rs") for n in base) and not any(n.endswith(".rs") for n in without):
                     raise ab.RestartRequired(reason)
                 job = self._queue_sides(root, base, new, segments, rounds)
             except ab.RestartRequired as exc:
+                if not self.journal.exists():
+                    pair = profile.subset(self, root, segments, rounds)
+                    if pair:
+                        return pair
                 if len(rest) == 1 or self.journal.exists():
                     # The other session's comparison already draws this one alone.
                     raise ab.RestartRequired(f"Removing this session requires a restart. {exc}") from exc
                 # Keep the layout owner, take out every other session instead.
                 # This can still fail if a second session also changed the layout.
                 base = {n: pair[1] for n, pair in changes(self.live, single, self.originals).items()}
+                if additions.intersection(base):
+                    raise ab.RestartRequired(f"Cannot reverse this session's Rust layout. {exc}") from exc
                 new = {n: self.live.get(n, self.originals[n]) for n in vehicle_files(base)}
                 job = self._queue_sides(root, base, new, segments, rounds)
                 job["coverage_warning"] = warning + " The base side times this worktree alone."

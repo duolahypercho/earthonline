@@ -86,6 +86,8 @@ TOOLS = {t["name"]: t for t in (
          capture_frames={"type": "integer", "minimum": 8, "maximum": 600},
          null_test={"type": "boolean", "description": "Allow two equal sides, to see the engine's own noise"}, wait_s=AB_WAIT),
     tool("earth_ab_status", "State or answer of an earth_ab job.", ("wait_s",), job=ID, wait_s=AB_WAIT),
+    tool("earth_profile", "Queue a targeted GPU comparison for a live branch if whole-session isolation fails. Same revision reuses the job. Results in earth_health.",
+         branch={"type": "string", "minLength": 1, "maxLength": 1024}),
     tool("earth_health", "Diagnose lag, blocked worktrees, CPU use by checkout, renderer fallbacks and measured regressions. No rebuild or new benchmark."),
     tool("earth_sync_status", "Read the shared engine's pinned commit, live worktrees, health, conflicts, skipped files, live comparisons and PR and nightly release checks."),
     tool("earth_sync_retry", "Ask the running shared engine to retry blocked changes and repeat the worktree comparisons."),
@@ -191,7 +193,8 @@ def call(db, home, actor, name, args):
             wait_s = min(600, max(0, float(args.get("wait_s", 60))))
             if name == "earth_ab_status":
                 return ab.status(home, args["job"], wait_s)
-            return ab.run(home, {k: v for k, v in args.items() if k != "wait_s"}, wait_s)
+            job = {k: v for k, v in args.items() if k != "wait_s"}
+            return ab.run(home, dict(job, _client=ab.client_id(actor)), wait_s)
         except (TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
             raise ValueError(f"earth_ab: {type(exc).__name__}: {exc}") from exc
     for key, value in args.items():
@@ -214,6 +217,9 @@ def call(db, home, actor, name, args):
             raise ValueError(f"Invalid {key}")
     if name.startswith("earth_") and (Path(home) / "sync/restart.active").is_file():
         raise ValueError("Restoring the shared scene. Check earth_sync_status before retrying.")
+    if name == "earth_profile":
+        from earth_perf import profile
+        return profile.submit(home, args["branch"])
     if name == "earth_restart":
         return game.request_restart(home, actor, args.get("render_flags"), args.get("require_full"))
     if name.startswith("earth_"):
@@ -230,7 +236,7 @@ def call(db, home, actor, name, args):
                 watch_error = str(exc)
         value = call_game(db, home, actor, name, args)
         if name == "earth_status" and value.get("rendering"):
-            value = {"health": health.status_alerts(home, value), **value}
+            value = {"health": dict(health.status_alerts(home, value), client=ab.client_id(actor)), **value}
         if name == "earth_watch":
             WATCHES[actor] = (launch, args)
         elif name == "earth_unwatch":
@@ -389,6 +395,7 @@ def main():
     parser.add_argument("--home", type=Path, default=Path.home() / ".cache/earth-online/performance",
                         help="Private state shared across worktrees. Default mode is MCP over stdio.")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--profile", metavar="BRANCH", help="Queue a targeted GPU comparison of a live branch")
     mode.add_argument("--health", action="store_true", help="Show worktree and renderer health without launching or benchmarking")
     mode.add_argument("--status", action="store_true", help="Print live and release status without starting the game")
     mode.add_argument("--play", nargs=argparse.REMAINDER, help="Start a shared game. Place eo-app switches last.")
@@ -414,6 +421,9 @@ def main():
     opts = parser.parse_args()
     os.umask(0o077)
     home = opts.home.absolute()
+    if opts.profile is not None:
+        print(json.dumps(call(None, home, None, "earth_profile", dict(branch=opts.profile)), indent=2))
+        return 0
     if opts.status:
         print(json.dumps(call(None, home, None, "earth_sync_status", {}), indent=2))
         return 0
