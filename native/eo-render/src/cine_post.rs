@@ -5308,4 +5308,40 @@ mod clip_lens_tests {
         // a mark without a distance holds the camera's aim
         assert!(near(lens_at(&[(0.0, None, 2.8)], 0.5, 7.0).unwrap(), (7.0, 2.8)));
     }
+
+    /// (`--true-sunset`) what the meter gives back at dusk (EV), as cine_camera.wgsl has it.
+    fn dusk_give_back(sun_deg: f64, street: f64, room: f64, cap: f64) -> f64 {
+        let third = ((4.0 - sun_deg) * 0.85).clamp(0.0, 5.5) / 3.0;
+        third.min(cap) * (1.0 - street) * eo_look::math::smoothstep(-6.0, -4.0, sun_deg) * (1.0 - room)
+    }
+
+    /// Three measured frames (lab y2 the full correction, c0 with the cap): the two lamplit dusk
+    /// streets keep the full correction's exposure, the blue-dusk front is not touched. The rule
+    /// before the cap took the streets 1.55 and 1.61 EV down and fails here; away from lamps the
+    /// same suns give back the cap, so the rule does act.
+    #[test]
+    fn a_lamplit_dusk_keeps_its_exposure() {
+        let cap = 0.7;
+        // (name, sun deg, EV of the full correction, the wanted EV, its tolerance, by a lit street)
+        for (name, sun, full, want, tol, street) in [
+            ("mission-dusk-rain", -1.7, 12.50, 12.5, 0.3, 1.0),
+            ("northbeach-dusk-rain", -1.7, 11.42, 11.5, 0.3, 1.0),
+            ("28-reveal-mid", -6.1, 11.67, 11.67, 0.2, 1.0),
+        ] {
+            let got: f64 = full + dusk_give_back(sun, street, 0.0, cap);
+            assert!((got - want).abs() <= tol, "{name}: EV {got:.2}");
+        }
+        // the camera goes by the sun's height where no lamp stands by
+        assert!((dusk_give_back(-1.7, 0.0, 0.0, cap) - cap).abs() < 1e-9);
+        assert!(dusk_give_back(-6.1, 0.0, 0.0, cap) == 0.0 && dusk_give_back(-1.7, 0.0, 1.0, cap) == 0.0);
+        // and the shader is the same rule
+        let w = crate::wgsl!("cine_camera.wgsl");
+        for part in [
+            "let back = min(clamp((4.0 - sun_deg) * 0.85, 0.0, 5.5) / 3.0, cine.cam10.z);",
+            "corr = corr - skyu.more2.w * back * (1.0 - clamp(skyu.fog2.w, 0.0, 1.0)) * smoothstep(-6.0, -4.0, sun_deg)",
+            "* (1.0 - clamp(cine.cam10.x, 0.0, 1.0));",
+        ] {
+            assert!(w.contains(part), "{part}");
+        }
+    }
 }
