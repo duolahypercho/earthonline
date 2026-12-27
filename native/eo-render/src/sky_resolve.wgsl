@@ -1424,35 +1424,10 @@ fn rs_heat_shimmer_cs(
     return (sh_hdr - base_hdr) * vol_a;
 }
 
-// The sky's colour held to a clear twilight's, on the scene's linear light: the tables drew the
-// blue hour at xy 0.18-0.22, 0.14-0.20 and the film curve pushed it on to the blue primary, where a
-// real zenith is about 0.24-0.26, 0.24-0.27. A blue past 1.7 of its luminance goes over to the
-// colour that the curve brings to that. After dark under `--night-colors` the sky takes the city's
-// navy violet, and gets back the lift the camera gives up by a lit street (`fog2.w`).
+// The drawn sky's colour grade (sky_common.wgsl `sky_twilight_colour`); the water's
+// reflected sky takes the same one (water.wgsl `w_atmo_dome`). `up`: the ray's rise.
 fn rs_sky_colour(c: vec3<f32>, up: f32) -> vec3<f32> {
-    var out = c;
-    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
-    let y = dot(c, lw);
-    if (!(y > 0.0)) {
-        return c;
-    }
-    let w = skyu.natural.w * (1.0 - smoothstep(0.03, 0.10, skyu.atmo.y));
-    if (w > 0.0) {
-        // (where the blue meets the rose band the colour is a soft mauve, not a violet)
-        let real = mix(vec3<f32>(0.85, 0.99, 1.54), vec3<f32>(1.14, 0.96, 1.34), smoothstep(0.80, 1.15, c.r / y));
-        let k = w * smoothstep(1.5, 2.3, c.b / y);
-        out = mix(out, real * (y / dot(real, lw)), k);
-    }
-    let night = skyu.fog2.z * sky_dark_weight(skyu.atmo.y);
-    if (night > 0.0) {
-        // navy violet above, warmer and brighter toward the horizon over the lit city (two night
-        // photographs: display (36,33,56) and (22,24,36), some 1.5 to 2.5 x what stood here)
-        let foot = exp(-max(up, 0.0) / 0.07);
-        let hue = mix(vec3<f32>(0.84, 0.94, 1.78), vec3<f32>(1.32, 0.94, 1.14), foot);
-        let lift = hue * (dot(out, lw) / dot(hue, lw) * mix(1.5, 2.4, foot));
-        out = mix(out, lift, night) * exp2(1.9 * skyu.fog2.w * night);
-    }
-    return out;
+    return sky_twilight_colour(c, up, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w);
 }
 
 /// The resolved pixel and (`SF_CAMERA`) its distance for the camera's depth of field.
