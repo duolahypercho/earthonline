@@ -145,7 +145,8 @@ pub fn shader_source() -> String {
         "{}\n{}\n{}\n// (lighting) the light shadow atlas, its table and the comparison sampler (light_shadow_use.wgsl)\n@group(0) @binding(14) var lx_light_shadow_atlas: texture_depth_2d_array;\n@group(0) @binding(15) var<storage, read> lx_light_shadow_table: array<vec4<f32>>;\n@group(0) @binding(16) var lk_shadow_cmp: sampler_comparison;\n{}",
         crate::look::look_common_source(),
         wgsl(),
-        crate::lumen_haze::fog(crate::wgsl!("lit_fog.wgsl").to_string()),
+        // (`--true-lamp-air`, lamp_air.rs) only with the switch or in the lab
+        crate::lumen_haze::fog(crate::lamp_air::patch(crate::wgsl!("lit_fog.wgsl"), crate::lamp_air::compiled()).into_owned()),
         crate::light_shadow::use_wgsl(true)
     )
 }
