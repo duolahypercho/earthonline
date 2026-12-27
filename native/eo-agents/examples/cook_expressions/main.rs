@@ -7,6 +7,7 @@ mod exposure;
 mod feather;
 #[path = "../face_input/mod.rs"]
 mod face_input;
+mod iris;
 mod mapping;
 mod mouth;
 mod pack;
@@ -151,10 +152,17 @@ fn sample(model: &Model, head: &Head) -> Result<Vec<Vec<(u32, Vec3)>>> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    if args.len() == 5 && args[0] == std::path::Path::new("--iris") {
+        let recipe = &args[4];
+        let request = serde_json::from_slice(&pack::read(recipe, 128 << 10)?)?;
+        let mut original = pack::Original::open_material(&args[1], &args[2])?;
+        iris::apply(recipe.parent().context("iris recipe directory")?, &request, &mut original)?;
+        return original.export_material(&args[3]);
+    }
     ensure!(
         (4..=5).contains(&args.len())
             || (args.len() == 6 && args[4] == std::path::Path::new("--body-dna")),
-        "usage: cook_expressions FACE.dna ACTOR FIT NEW_DIRECTORY [EDIT.json | --body-dna Body.dna]"
+        "usage: cook_expressions FACE.dna ACTOR FIT NEW_DIRECTORY [EDIT.json | --body-dna Body.dna]\n       cook_expressions --iris ACTOR FIT NEW_DIRECTORY IRIS.json"
     );
     let (source, actor, fit, out) = (&args[0], &args[1], &args[2], &args[3]);
     ensure!(!out.try_exists()?, "output directory already exists");

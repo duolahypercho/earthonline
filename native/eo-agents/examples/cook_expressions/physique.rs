@@ -107,6 +107,7 @@ pub fn reshape(
     template: &BodyModel,
     source: &Model,
     measurements: &[(&str, f64)],
+    toe_allowance_mm: Option<f32>,
     parts: &mut BTreeMap<String, Vec<u8>>,
     bind: &mut [Vec3; 55],
 ) -> Result<(Vec3, Vec<Vec3>)> {
@@ -155,7 +156,8 @@ pub fn reshape(
     let head = seam.iter().map(|&i| displacement[i]).sum::<Vec3>() / seam.len() as f32;
     ensure!(head.length() <= 0.10, "head shift exceeds supported range");
     let fitted = adapt_bind(template, &before, &after, bind, head, &ring)?;
-    if after.raw == before.raw {
+    let resized = after.raw != before.raw;
+    if !resized && toe_allowance_mm.is_none() {
         return Ok((Vec3::ZERO, eo_agents::dna::knee::Knees::centres(source, &before, &before)?));
     }
     let mut target: Vec<_> = original
@@ -169,7 +171,21 @@ pub fn reshape(
         .map(|f| f.map(|c| source_mesh.corners[c as usize].position as usize))
         .collect();
     let visible: Vec<_> = ids.iter().map(|&i| target[i]).collect();
-    let footwear = shoes::transfer(&shoes, &original, &target, &triangles, bind, &fitted)?;
+    let mut footwear = if resized {
+        shoes::transfer(&shoes, &original, &target, &triangles, bind, &fitted)?
+    } else {
+        shoes.points.clone()
+    };
+    if let Some(mm) = toe_allowance_mm {
+        shoes::toe_allowance(
+            &shoes, get(SHOES)?, &mut footwear, &target, &triangles, &fitted, mm,
+        )?;
+    }
+    let packed_shoes = shoes.encode(get(SHOES)?, &footwear, &shoes.normals_for(&footwear)?)?;
+    if !resized {
+        parts.insert(SHOES.into(), packed_shoes);
+        return Ok((Vec3::ZERO, eo_agents::dna::knee::Knees::centres(source, &before, &before)?));
+    }
     mesh::head_skin(
         get("head.eom")?,
         &ring,
@@ -183,7 +199,6 @@ pub fn reshape(
     let packed_body = body.encode(get(BODY)?, &visible, &body.normals_for(&visible)?)?;
     let packed_clothing =
         garment.encode(get(GARMENT)?, &clothing, &garment.normals_for(&clothing)?)?;
-    let packed_shoes = shoes.encode(get(SHOES)?, &footwear, &shoes.normals_for(&footwear)?)?;
     parts.insert(BODY.into(), packed_body);
     parts.insert(GARMENT.into(), packed_clothing.clone());
     parts.insert(ALTERNATE.into(), packed_clothing);

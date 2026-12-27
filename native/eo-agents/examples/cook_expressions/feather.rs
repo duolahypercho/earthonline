@@ -724,11 +724,45 @@ fn project(
     Ok(count)
 }
 
+/// Only the checked local pass can issue this binding. The whole-face
+/// transfer must verify both ends before accepting an intermediate map.
+pub struct LocalSkin(Value);
+
+impl LocalSkin {
+    pub fn output<'a>(&'a self, name: &str, expected: &str) -> Result<&'a str> {
+        ensure!(
+            matches!(name, "head.bc3" | "crowd.rgba")
+                && self.0["recipe"]["source"][name] == expected,
+            "wrong local source for {name}"
+        );
+        self.0["maps_sha256"][name]
+            .as_str()
+            .context("missing local result")
+    }
+
+    pub fn record(self) -> Value {
+        self.0
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn verified_skin_binds_source_and_output_separately() {
+    let skin = LocalSkin(json!({
+        "recipe":{"source":{"head.bc3":"input","body.bc3":"body","crowd.rgba":"atlas"}},
+        "maps_sha256":{"head.bc3":"output","body.bc3":"other"}
+    }));
+    assert_eq!(skin.output("head.bc3", "input").unwrap(), "output");
+    assert!(skin.output("head.bc3", "output").is_err());
+    assert!(skin.output("body.bc3", "body").is_err());
+    assert!(skin.output("crowd.rgba", "atlas").is_err());
+}
+
 /// Apply one private recipe against the original, verified parts. Changes
 /// are staged in memory, so any error leaves the caller's parts untouched.
 /// Bind the recipe to the verified input, before sculpting, body fitting,
 /// expression sampling, and global changes to the source complexion.
-pub fn transfer_local(original: &mut Original, recipe: &Value) -> Result<Value> {
+pub fn transfer_local(original: &mut Original, recipe: &Value) -> Result<LocalSkin> {
     let mut parts = BTreeMap::new();
     for name in NAME
         .into_iter()
@@ -741,7 +775,7 @@ pub fn transfer_local(original: &mut Original, recipe: &Value) -> Result<Value> 
         let bytes = parts.remove(name).context("missing transferred chart")?;
         original.updated.insert(name.to_owned(), bytes);
     }
-    Ok(report)
+    Ok(LocalSkin(report))
 }
 
 fn apply(recipe: &Value, parts: &mut BTreeMap<String, Vec<u8>>) -> Result<Value> {

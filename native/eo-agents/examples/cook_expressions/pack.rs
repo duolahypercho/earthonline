@@ -39,6 +39,7 @@ pub fn cooker_sha() -> String {
         include_str!("../../src/dna/identity/pca.rs"),
         include_str!("points.rs"),
         include_str!("dye.rs"),
+        include_str!("iris.rs"),
         include_str!("physique/cloth.rs"),
         include_str!("physique/mesh.rs"),
         include_str!("physique/shoes.rs"),
@@ -92,6 +93,27 @@ fn verified(path: &Path, expected: &Value, cap: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+// A material-only edit must preserve the original numeric lexemes. The
+// shared serde_json build can round a decimal through f64 by one ULP.
+// Replace only an unambiguous registered value and check the complete
+// resulting document against the independently updated structured value.
+fn replace_exact(text: &mut String, old: &str, new: &str) -> Result<()> {
+    ensure!(
+        text.matches(old).count() == 1,
+        "ambiguous material-only binding"
+    );
+    *text = text.replacen(old, new, 1);
+    Ok(())
+}
+
+fn checked_json(text: String, expected: &Value) -> Result<Vec<u8>> {
+    ensure!(
+        serde_json::from_str::<Value>(&text)? == *expected,
+        "unexpected manifest edit"
+    );
+    Ok(text.into_bytes())
+}
+
 pub struct Original {
     pub source: String,
     pub target: String,
@@ -100,6 +122,7 @@ pub struct Original {
     fit: PathBuf,
     pub cast: Value,
     pub rest: Value,
+    pub fit_sha256: String,
     pub proof: Value,
     pub updated: BTreeMap<String, Vec<u8>>,
     pub new_bind: Option<Vec<u8>>,
@@ -108,6 +131,57 @@ pub struct Original {
 
 impl Original {
     pub fn open(actor: &Path, fit: &Path, dna: &[u8]) -> Result<Self> {
+        Self::open_checked(actor, fit, Some(dna))
+    }
+
+    // Material-only authoring preserves the existing rig and sampled actions.
+    // Bind the supplied cast and fit in iris::apply before any publication.
+    pub fn open_material(actor: &Path, fit: &Path) -> Result<Self> {
+        let original = Self::open_checked(actor, fit, None)?;
+        let input = &original.proof["inputs"];
+        let files = &original.cast["actors"][0]["sha256"];
+        let rest = &original.rest;
+        ensure!(
+            rest["counts"] == serde_json::json!([0, 0, 0])
+                && rest["source"]["head_dna"] == original.source
+                && rest["source"]["body_identity"] == files["body.eom"]
+                && input["authored_rest"]["body_sha256"] == files["body.eom"]
+                && input["authored_rest"]["bind_sha256"] == rest["surfaces_sha256"]
+                && input["identity"]["outputs"][1]["sha256"] == files["body.eom"]
+                && match rest["version"].as_u64() {
+                    Some(2) => rest.get("knees_sha256").is_none(),
+                    Some(3) =>
+                        rest["knees_sha256"].is_string()
+                            && input["authored_rest"]["knees_sha256"] == rest["knees_sha256"],
+                    _ => false,
+                },
+            "unregistered material-only fit"
+        );
+        let record = &input["expression_samples"];
+        if files.get(expressions::FILE).is_some() {
+            ensure!(
+                record["source"] == original.source
+                    && record["target"] == original.target
+                    && record["sha256"] == files[expressions::FILE],
+                "stale expression binding"
+            );
+            let bytes = original.part(expressions::FILE)?;
+            let count = original.proof["parts"]["head.eom"]["vertices"]
+                .as_u64()
+                .context("head vertices")?;
+            expressions::Samples::decode(
+                &bytes,
+                &original.source,
+                &original.target,
+                usize::try_from(count)?,
+            )?;
+        } else {
+            ensure!(record.is_null(), "missing sampled expressions");
+        }
+        Ok(original)
+    }
+
+    fn open_checked(actor: &Path, fit: &Path, dna: Option<&[u8]>) -> Result<Self> {
         let bytes = read(&actor.join("cast.json"), 4 << 20)?;
         let cast: Value = serde_json::from_slice(&bytes)?;
         ensure!(
@@ -120,7 +194,7 @@ impl Original {
             .as_object()
             .context("missing actor digests")?;
         ensure!(
-            !files.contains_key(expressions::FILE),
+            dna.is_none() || !files.contains_key(expressions::FILE),
             "cast is already sampled"
         );
         ensure!(
@@ -133,14 +207,18 @@ impl Original {
             &files["provenance.json"],
             4 << 20,
         )?)?;
-        let source = sha(dna);
+        let source = proof["inputs"]["face"]["sha256"]
+            .as_str()
+            .context("face digest")?
+            .to_owned();
         ensure!(
-            proof["inputs"]["face"]["sha256"] == source,
+            dna.is_none_or(|bytes| sha(bytes) == source),
             "face DNA does not match actor"
         );
         let head = verified(&dir.join("head.eom"), &files["head.eom"], 128 << 20)?;
         let target = sha(&head);
-        let rest: Value = serde_json::from_slice(&read(&fit.join("fit.json"), 4 << 20)?)?;
+        let fit_bytes = read(&fit.join("fit.json"), 4 << 20)?;
+        let rest: Value = serde_json::from_slice(&fit_bytes)?;
         ensure!(
             rest["cast_sha256"] == sha(&bytes),
             "fit belongs to a different cast"
@@ -153,11 +231,20 @@ impl Original {
             fit: fit.into(),
             cast,
             rest,
+            fit_sha256: sha(&fit_bytes),
             proof,
             updated: BTreeMap::new(),
             new_bind: None,
             new_knees: None,
         })
+    }
+
+    pub fn verify_notice(&self, expected: &Value) -> Result<()> {
+        let digest = expected.as_str().context("missing source license")?;
+        ensure!(digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()), "bad notice digest");
+        let path = self.actor.join("licenses").join(format!("{digest}.txt"));
+        verified(&path, expected, 4 << 20)?;
+        Ok(())
     }
 
     pub fn part(&self, name: &str) -> Result<Vec<u8>> {
@@ -260,7 +347,47 @@ impl Original {
         Ok(())
     }
 
-    pub fn export(mut self, out: &Path, actions: &[u8]) -> Result<()> {
+    pub fn export(self, out: &Path, actions: &[u8]) -> Result<()> {
+        self.publish(out, Some(actions))
+    }
+
+    pub fn export_material(mut self, out: &Path) -> Result<()> {
+        let record = self.proof["inputs"]
+            .get_mut("iris_adaptation")
+            .context("missing material edit")?;
+        record["target_head_sha256"] = Value::from(self.target.clone());
+        let mut text = String::from_utf8(self.part("provenance.json")?)?;
+        let original: Value = serde_json::from_str(&text)?;
+        for field in ["/changes", "/inputs/portrait/eyes"] {
+            let old = original
+                .pointer(field)
+                .context("missing source description")?;
+            let new = self
+                .proof
+                .pointer(field)
+                .context("missing material description")?;
+            replace_exact(
+                &mut text,
+                &serde_json::to_string(old)?,
+                &serde_json::to_string(new)?,
+            )?;
+        }
+        let key = "\n  \"inputs\": {";
+        let report = serde_json::to_string_pretty(&self.proof["inputs"]["iris_adaptation"])?;
+        replace_exact(
+            &mut text,
+            key,
+            &format!("{key}\n    \"iris_adaptation\": {report},"),
+        )?;
+        // Compare the emitted report in its parsed form. Original numeric
+        // fields stay in the source document untouched.
+        self.proof["inputs"]["iris_adaptation"] = serde_json::from_str(&report)?;
+        self.updated
+            .insert("provenance.json".into(), checked_json(text, &self.proof)?);
+        self.publish(out, None)
+    }
+
+    fn publish(mut self, out: &Path, actions: Option<&[u8]>) -> Result<()> {
         let target = out.join("actor");
         let output = target.join("1");
         let fit = out.join("fit");
@@ -276,20 +403,41 @@ impl Original {
             self.rest["knees_sha256"] = digest.clone();
             self.proof["inputs"]["authored_rest"]["knees_sha256"] = digest;
             write(&fit.join("knees.bin"), &data)?;
+        } else if let Some(digest) = self.rest.get("knees_sha256") {
+            let bytes = verified(&self.fit.join("knees.bin"), digest, 128 << 20)?;
+            write(&fit.join("knees.bin"), &bytes)?;
         }
-        // Keep the sampled control ranges with the private output. A
-        // unit channel in the player can represent less travel in the rig.
-        let channels: Vec<_> = expressions::ACTIONS.iter().map(|&key| {
-            serde_json::json!({
-                "key": key, "raw": crate::control_names(key),
-                "strength": crate::sample_strength(key),
-            })
-        }).collect();
-        self.proof["inputs"]["expression_samples"] = serde_json::json!({
-            "sha256": sha(actions), "source": self.source, "target": self.target,
-            "cooker_sha256": cooker_sha(), "channels": channels,
-        });
-        self.updated.insert("provenance.json".into(), json(&self.proof)?);
+        if let Some(actions) = actions {
+            if let Some(record) = self.proof["inputs"].get_mut("iris_adaptation") {
+                record["target_head_sha256"] = Value::from(self.target.clone());
+            }
+            // Keep the sampled control ranges with the private output. A
+            // unit channel in the player can represent less travel in the rig.
+            let channels: Vec<_> = expressions::ACTIONS
+                .iter()
+                .map(|&key| {
+                    serde_json::json!({
+                        "key": key, "raw": crate::control_names(key),
+                        "strength": crate::sample_strength(key),
+                    })
+                })
+                .collect();
+            self.proof["inputs"]["expression_samples"] = serde_json::json!({
+                "sha256": sha(actions), "source": self.source, "target": self.target,
+                "cooker_sha256": cooker_sha(), "channels": channels,
+            });
+            self.updated
+                .insert("provenance.json".into(), json(&self.proof)?);
+        }
+        let mut cast_text = if actions.is_none() {
+            Some(String::from_utf8(verified(
+                &self.actor.join("cast.json"),
+                &self.rest["cast_sha256"],
+                4 << 20,
+            )?)?)
+        } else {
+            None
+        };
         self.updated.insert("head.eom".into(), self.head);
         let files = self.cast["actors"][0]["sha256"]
             .as_object_mut()
@@ -305,7 +453,14 @@ impl Original {
                 "invalid source filename"
             );
             let data = if let Some(bytes) = self.updated.remove(name) {
-                *digest = Value::from(sha(&bytes));
+                let next = sha(&bytes);
+                if let Some(text) = &mut cast_text {
+                    let previous = digest.as_str().context("missing previous digest")?;
+                    if previous != next {
+                        replace_exact(text, previous, &next)?;
+                    }
+                }
+                *digest = Value::from(next);
                 bytes
             } else {
                 verified(&self.actor.join("1").join(name), digest, 128 << 20)?
@@ -347,11 +502,32 @@ impl Original {
                 &read(&self.fit.join("PROVENANCE.json"), 4 << 20)?,
             )?;
         }
-        write(&output.join(expressions::FILE), actions)?;
-        files.insert(expressions::FILE.into(), Value::from(sha(actions)));
-        let cast = json(&self.cast)?;
-        self.rest["cast_sha256"] = Value::from(sha(&cast));
-        write(&fit.join("fit.json"), &json(&self.rest)?)?;
+        if let Some(actions) = actions {
+            write(&output.join(expressions::FILE), actions)?;
+            files.insert(expressions::FILE.into(), Value::from(sha(actions)));
+        }
+        let old_cast = self.rest["cast_sha256"]
+            .as_str()
+            .context("missing source cast")?
+            .to_owned();
+        let cast = match cast_text {
+            Some(text) => checked_json(text, &self.cast)?,
+            None => json(&self.cast)?,
+        };
+        let next_cast = sha(&cast);
+        self.rest["cast_sha256"] = Value::from(next_cast.clone());
+        let fit_bytes = if actions.is_none() {
+            let mut text = String::from_utf8(verified(
+                &self.fit.join("fit.json"),
+                &Value::from(self.fit_sha256),
+                4 << 20,
+            )?)?;
+            replace_exact(&mut text, &old_cast, &next_cast)?;
+            checked_json(text, &self.rest)?
+        } else {
+            json(&self.rest)?
+        };
+        write(&fit.join("fit.json"), &fit_bytes)?;
         write(&target.join("cast.json"), &cast)?;
         println!("private cast={} path={}", sha(&cast), out.display());
         Ok(())

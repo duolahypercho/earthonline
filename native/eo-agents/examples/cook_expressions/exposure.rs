@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Keep the lips clear of fitted incisors during a smile. Sample the
+//! Keep the lips clear of fitted incisors during speech and smiles. Sample the
 //! registered source controls in isolation, then add that motion to the
 //! corresponding authored side. No enamel, tongue or jaw rows are changed.
 use eo_agents::{
     dna::{Model, Surface},
-    morphs::{AK_MOUTH_SMILE_L, AK_MOUTH_SMILE_R},
+    morphs::{AK_MOUTH_SMILE_L, AK_MOUTH_SMILE_R, AK_MOUTH_UPPER_UP_L, AK_MOUTH_UPPER_UP_R},
 };
 use crate::{
     mapping::Head,
@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 
 const ROLL: f32 = 0.35;
 const FORWARD: f32 = 0.2625;
+// A lifted upper lip has to clear the curved front of the arch even
+// when the smile and rounded-vowel controls are both changing.
+const LIFT_ROLL: f32 = 1.;
 
 pub fn sample(bytes: &mut [u8], head: &Head, model: &Model) -> Result<Value> {
     let rig = model.rig();
@@ -38,17 +41,22 @@ pub fn sample(bytes: &mut [u8], head: &Head, model: &Model) -> Result<Value> {
         .context("missing smile actions")?;
     ensure!(deltas.len().is_multiple_of(32), "truncated smile action");
     let groups = head.normal_groups(model);
-    let mut changed = [0; 2];
+    let mut changed = [0; 4];
     let mut min_area = f32::INFINITY;
-    for (side, (key, suffix)) in [(AK_MOUTH_SMILE_L, "L"), (AK_MOUTH_SMILE_R, "R")]
+    for (side, (key, suffix, roll, forward)) in [
+        (AK_MOUTH_SMILE_L, "L", ROLL, FORWARD),
+        (AK_MOUTH_SMILE_R, "R", ROLL, FORWARD),
+        (AK_MOUTH_UPPER_UP_L, "L", LIFT_ROLL, 0.),
+        (AK_MOUTH_UPPER_UP_R, "R", LIFT_ROLL, 0.),
+    ]
         .into_iter()
         .enumerate()
     {
-        ensure!(head.actions.contains(&key), "missing authored smile side");
+        ensure!(head.actions.contains(&key), "missing authored lip side");
         let mut input = neutral.clone();
         for (name, value) in [
-            ("mouthUpperLipRollOut", ROLL),
-            ("mouthLipsTowardsD", FORWARD),
+            ("mouthUpperLipRollOut", roll),
+            ("mouthLipsTowardsD", forward),
         ] {
             let name = format!("CTRL_expressions.{name}{suffix}");
             let slot = rig
@@ -87,7 +95,15 @@ pub fn sample(bytes: &mut [u8], head: &Head, model: &Model) -> Result<Value> {
             if v == Vec3::ZERO {
                 continue;
             }
-            ensure!(mapped[i], "smile sample outside supported rows");
+            if !mapped[i] {
+                // The legacy lift is sparse. Never invent a row or silently
+                // discard a meaningful source excursion outside its support.
+                ensure!(
+                    side >= 2 && v.length() < 0.00005,
+                    "lip sample outside supported rows"
+                );
+                continue;
+            }
             after[i] += v;
         }
         let mut turns = vec![Vec4::ZERO; count];
@@ -133,7 +149,14 @@ pub fn sample(bytes: &mut [u8], head: &Head, model: &Model) -> Result<Value> {
             }
             let normal = xyz(&points[16 + 52 * i + 12..]);
             let base = normal + xyz(&d[20..]);
-            let dn = turn * base - normal;
+            // Some legacy lift rows store non-unit shading normals.
+            // Turn the actual unit direction before writing a new residual.
+            let lifted = if side >= 2 {
+                base.try_normalize().context("missing lift normal")?
+            } else {
+                base
+            };
+            let dn = turn * lifted - normal;
             let dp = xyz(&d[8..]) + delta;
             ensure!(
                 dn.is_finite() && dn.length() <= 2.001 && dp.is_finite() && dp.length() < 0.1,
@@ -149,7 +172,8 @@ pub fn sample(bytes: &mut [u8], head: &Head, model: &Model) -> Result<Value> {
         "missing source lip motion"
     );
     Ok(
-        json!({"roll_out": ROLL, "lower_forward": FORWARD, "rows": changed,
+        json!({"roll_out": ROLL, "lower_forward": FORWARD, "rows": &changed[..2],
+        "lift_roll_out": LIFT_ROLL, "lift_rows": &changed[2..],
         "min_single_area_fraction": min_area}),
     )
 }

@@ -38,15 +38,22 @@ fn chain_bytes(side: usize) -> usize {
     (side * side - 4) * 4 / 3
 }
 
-fn check(parts: &BTreeMap<String, Vec<u8>>) -> Result<()> {
+fn check(
+    parts: &BTreeMap<String, Vec<u8>>,
+    local: Option<&crate::feather::LocalSkin>,
+) -> Result<BTreeMap<&'static str, String>> {
+    let mut verified = BTreeMap::new();
     for (name, expected) in SOURCE {
         let bytes = parts.get(name).with_context(|| format!("missing {name}"))?;
-        ensure!(
-            sha(bytes) == expected,
-            "{name} is not the registered portrait source"
-        );
+        let input = match local {
+            Some(skin) if name != "body.bc3" => skin.output(name, expected)?,
+            _ => expected,
+        };
+        let actual = sha(bytes);
+        ensure!(actual == input, "{name} is not the registered portrait source");
+        verified.insert(name, actual);
     }
-    Ok(())
+    Ok(verified)
 }
 
 struct Sample {
@@ -272,9 +279,10 @@ pub fn apply(
     crowd: &Path,
     resident: usize,
     parts: &mut BTreeMap<String, Vec<u8>>,
+    local: Option<&crate::feather::LocalSkin>,
 ) -> Result<Value> {
     let cast = crowd_cast(crowd, resident)?;
-    check(parts)?;
+    let input = check(parts, local)?;
     let base = Sample::read(crowd, &cast, BASELINE)?;
     let target = Sample::read(crowd, &cast, resident)?;
     let (face, body, count) = difference(&base, &target)?;
@@ -299,7 +307,7 @@ pub fn apply(
         "face_delta_srgb8": face,
         "body_delta_srgb8": body,
         "limited_blocks": {"head": head, "body": torso},
-        "input_sha256": BTreeMap::from(SOURCE),
+        "input_sha256": input,
         "output_sha256": BTreeMap::from(outputs),
     }))
 }
@@ -355,7 +363,7 @@ mod tests {
         let mut parts = BTreeMap::from([("head.bc3".into(), vec![0; 16])]);
         let before = parts.clone();
         for slot in [0, 1, 9] {
-            assert!(apply(Path::new(""), slot, &mut parts).is_err());
+            assert!(apply(Path::new(""), slot, &mut parts, None).is_err());
             assert_eq!(parts, before);
         }
     }

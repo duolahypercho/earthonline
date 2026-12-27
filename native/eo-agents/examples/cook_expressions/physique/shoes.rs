@@ -3,7 +3,7 @@
 //! and audit skin coverage at ankle, instep and toe cross sections.
 use super::mesh::Packed;
 use anyhow::{Context, Result, ensure};
-use glam::{Mat3, Vec2, Vec3};
+use glam::{Mat3, Vec2, Vec3, Vec3Swizzles};
 
 struct Foot {
     ankle: Vec3,
@@ -167,4 +167,101 @@ pub(super) fn transfer(
         }
     }
     Ok(points)
+}
+
+// The requested allowance is the exterior toe of this last measured
+// beyond the longest source digit, along the ankle-to-ball axis. Keep
+// the opening, ball and all trim bands in their original positions.
+pub(super) fn toe_allowance(
+    mesh: &Packed,
+    encoded: &[u8],
+    points: &mut [Vec3],
+    body: &[Vec3],
+    triangles: &[[usize; 3]],
+    bind: &[Vec3; 55],
+    millimetres: f32,
+) -> Result<()> {
+    ensure!(
+        points.len() == mesh.points.len() && encoded.len() >= 16 + 52 * points.len(),
+        "inconsistent shoe geometry"
+    );
+    ensure!(
+        (32.0..=48.0).contains(&millimetres),
+        "toe allowance must be 32–48 mm"
+    );
+    for (side, joint) in [(1., 49), (-1., 53)] {
+        let foot = Foot::new(body, bind[joint], bind[joint + 1], side)?;
+        let front = foot.frame.z_axis;
+        let depth = |p: Vec3| (p - foot.ankle).dot(front);
+        let ball = depth(bind[joint + 1]);
+        let toe = foot.centre.z + 0.5 * foot.extent.z;
+        let mut tip = f32::NEG_INFINITY;
+        let mut lace = f32::NEG_INFINITY;
+        for (i, &p) in points.iter().enumerate() {
+            if side * p.x <= 0. {
+                continue;
+            }
+            tip = tip.max(depth(p));
+            // These are the same registered trim bands projected onto the
+            // upper at import, with the sole on a separate part of the chart.
+            let row = &encoded[16 + i * 52..];
+            let v = f32::from_le_bytes(row[36..40].try_into().unwrap());
+            if v >= 0.75 && p.y > 0.052 {
+                lace = lace.max(depth(p));
+            }
+        }
+        let start = (lace + 0.003).max(ball);
+        let span = tip - start;
+        let delta = toe + millimetres * 0.001 - tip;
+        ensure!(
+            lace.is_finite() && span >= 0.07 && delta.abs() <= 0.019,
+            "requested toe allowance outside this last"
+        );
+        for p in points.iter_mut().filter(|p| p.x * side > 0.) {
+            *p += front * toe_shift(depth(*p), start, span, delta);
+        }
+        // Audit the hidden foot as well as the visible ankle. The bottom
+        // band is rubber below these sections, not a body contact.
+        for mm in [12., 20., 30., 40., 50., 60., 70., 80.] {
+            let height = mm * 0.001;
+            if height > foot.ankle.y * 0.95 {
+                continue;
+            }
+            let skin = section(body, triangles, height, side);
+            let shoe = outline(section(points, &mesh.triangles, height, side));
+            ensure!(
+                padding(&skin, &shoe, foot.ankle.xz())? <= 1.0001,
+                "toe adjustment reduced coverage at {mm} mm"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn toe_shift(depth: f32, start: f32, span: f32, delta: f32) -> f32 {
+    let t = ((depth - start) / span).clamp(0., 1.);
+    delta * t * t * (3. - 2. * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toe_adjustment_keeps_the_anchors_and_cannot_reverse_the_profile() {
+        let start = 0.15;
+        let span = 0.07;
+        for delta in [-0.019, 0.019] {
+            let shifted = |z| z + toe_shift(z, start, span, delta);
+            assert_eq!(shifted(0.), 0.);
+            assert_eq!(shifted(start), start);
+            assert!((shifted(start + span) - (start + span + delta)).abs() < 1e-6);
+            let mut last = shifted(start);
+            for i in 1..=100 {
+                let next = shifted(start + span * i as f32 / 100.);
+                assert!(next > last);
+                last = next;
+            }
+        }
+    }
 }

@@ -46,14 +46,17 @@ Append a private recipe path as the fifth argument to `cook_expressions`. The pa
 | `regions` | Optional named donor weights after the study, for example `{"jaw_L":0.3,"jaw_R":0.3}`. |
 | `region_offsets_mm` | Optional translations of registered region centres, such as `{"jaw_L":[2,0,0],"jaw_R":[-2,0,0]}`. Use after the donor blend and before point fitting. Offsets up to 5 mm must remain in the calibrated bounds. The receiver keeps the neck seam. |
 | `offsets_mm` | Optional landmark displacements such as `{"pt_mouth_corner_l":[1,0,0]}`. The matched `landmarks_config.json` adds 79 numbered points and 21 region controls such as `gizmo_chin` and `gizmo_cheekbone_L`. Use the exact names, including leading zeroes. Request up to 64 distinct vertices with at most 5 mm per vector. Positive X is the actor's left, Y is up and Z is forward. The solve is regularized and the resulting distances need measuring. |
+| `brow_offsets_mm` | A second vertical fit at the measured brow controls after the main landmark fit. Use only `landmark_8`, `landmark_9`, `landmark_10`, `landmark_31`, `landmark_32` or `landmark_33` with `[0,y,0]` and y between −2 and 2 mm. Check the resulting contours, skin contact and blink. |
 | `physique` | Optional `lean`, `strong` or `full` study preset relative to the registered body. |
 | `measurements` | Absolute named pins override the preset. Tape measurements, including `Height`, `Across Shoulder`, `Chest`, `Waist` and `Hip`, use centimetres. `Fat`, `Muscularity` and `Masculine/Feminine` are calibration scores. |
 | `Glute Projection` | A measurement pin in centimetres. Fit the mean posterior depth of the gluteus region from the two femoral pivots. Pinning the hips as well can conflict with the outfit. |
 | `Body Volume` | A measurement pin in litres for the closed combined neutral surface, including the head. It does not measure weight in kilograms. |
+| `toe_allowance_mm` | Outer toe margin from the body’s registered forward limit in millimetres. Use 32 through 48 with the matching body DNA. The transfer preserves the opening, heel, ball width, heights and skin weights. This measurement includes the thickness of the shoe. Rebuild the motion palette from the finished soles. |
 | `skin_detail` | Optional measured geometric detail for the registered smooth head and its original skin. Disabled by default. |
 | `local_skin` | Optional same-source adjustment to one or two local marks. Supply a private recipe with the chart and donor checks below. This preserves the input head, UV coordinates and pore residual. |
 | `complexion` | One-based resident slot 1 through 8 in the original private crowd. Slot 2 is the matched baseline. The low-frequency colour difference transfers onto the registered skin maps. Pores, anatomical marks and normal maps are shared. |
 | `hair_color` | Optional `{"crowd":"../metahuman-crowd","resident":3}`. Use that row's linear hair colour for fitted locks, brows and the curl underlay. Four authored swatches are available across eight slots. This leaves the iris, skin, haircut and original maps alone. |
+| `iris` | Optional registered optical request. Apply the measured mask and normal with the original pigment response after the local and global skin edits. See the material workflow below. |
 | `dye` | Optional `clay`, `indigo` or `oat`. Recolour the registered shirt, shorts and shoe upper in the compressed chart and crowd atlas. Omission preserves the original mint. All three share the same cut and piping. |
 
 The body transfer follows the original skeleton, keeps the neck seam together and carries the head rigidly with that seam. A 5 cm target change on the combined template moved the rendered crown about 4.4 cm. Use the fitted stature reported by the game for camera and clearance work. The solver and garment checks can reject an incompatible combination. Never silently retry with fewer pins.
@@ -75,6 +78,20 @@ The cooker rebinds brow and lash strips, updates the hair attachment, checks the
 * `marks` contains one or two objects. Each has `target` and `donor` coordinates in the same chart and a `core` radius of 8 to 48 texels. Choose a nearby area of the same facial surface under similar tension. The donor must be within 256 texels. Allow 20 texels for the transition and room for the 8-texel filter. The tool rejects overlapping or unregistered samples.
 
 The cooker transfers the local low-frequency difference in colour, normal slope and surface response. It propagates the correction through the compressed levels and projects the pigment change onto the ordinary atlas. Inspect the temple, forehead and brow in grazing light and at distance. The report records the original input, affected blocks and output digests. A derived complexion still represents one source face.
+
+Local marks and global complexion can share one recipe. The local step validates the original six parts and binds the resulting individual maps. The global step checks the original skin and atlas identities, the exact modified bytes, and the unchanged body colour page. The final record names both the intermediate and final digests.
+
+## Vary the registered iris
+
+The material-only path works on an existing single portrait with a measured fit and matching notice. A combined head and body recipe uses the same request under `iris`. Use the combined path only on the original registered source. Neither path can apply a second iris edit to the same input.
+
+```sh
+target/release/examples/cook_expressions --iris "$ACTOR" "$FIT" "$FRESH_DIRECTORY" "$IRIS_REQUEST"
+```
+
+Use `version` 1, `pattern` `D`, a `registry` path to the pinned private extraction record, and `source_cast_sha256` and `source_fit_sha256` for the two input manifests. The record needs its five adjacent decoded source maps in `sources/`. Those files are authoring inputs. They are outside the original transfer and the game repository. The material-only path requires the original pretty-printed manifest layout to preserve numeric fields exactly.
+
+The optional pattern changes the interior of the iris using the registered D mask and normal. The colour is estimated from the original A pigment within rings. It carries no independent source-face credit. Pupil, sclera, mixed blocks, coverage and the four coarsest levels retain the control data. Check `inputs.iris_adaptation` for the source, registration, held-out fit, measured changes and affected levels. Compare the eye in daylight, shade and low light. Paired residents still borrow the shared optical chart. Full cast members each use their own bound layers.
 
 ## Bind live knee corrections
 
@@ -137,9 +154,10 @@ In a `--shots` entry, use the cast order from the packer. The example selects th
     "within_m": 200,
     "distance_m": 1.1,
     "side_deg": 15,
-    "height_m": 1.65
+    "height_m": 1.65,
+    "follow_eyes": true
   }
 }
 ```
 
-The slot starts at zero and defaults to the first lead. Leave out `aim_height_m` to follow the posed head. For a full-body image, back the camera away and aim around half the measured stature above the feet. A missing lead or mismatched final walker upload fails the shot. For an ordinary crowd walker use `"npc": "face"` with the recorded `walker_id` instead. Check the visible pixels as well as the upload and draw counts. An intervening object can still obscure a submitted face.
+The slot starts at zero and defaults to the first lead. Use `follow_eyes` on a close view to frame the uploaded globe pivots. Omit it and leave out `aim_height_m` to follow the posed head. For a full-body image, back the camera away and aim around half the measured stature above the feet. A missing lead or mismatched final walker upload fails the shot. For an ordinary crowd walker use `"npc": "face"` with the recorded `walker_id` instead. Check the visible pixels as well as the upload and draw counts. An intervening object can still obscure a submitted face.

@@ -44,16 +44,44 @@ struct Edit {
     region_offsets_mm: BTreeMap<String, [f32; 3]>,
     #[serde(default)]
     offsets_mm: BTreeMap<String, [f32; 3]>,
+    #[serde(default)]
+    brow_offsets_mm: BTreeMap<String, [f32; 3]>,
     body_dna: Option<PathBuf>,
     physique: Option<String>,
+    toe_allowance_mm: Option<f32>,
     complexion: Option<ColorSource>,
     local_skin: Option<Value>,
     #[serde(default)]
     skin_detail: bool,
     hair_color: Option<ColorSource>,
     dye: Option<dye::Palette>,
+    iris: Option<crate::iris::Request>,
     #[serde(default)]
     measurements: BTreeMap<String, f64>,
+}
+
+fn checked_brow(name: &str, [x, y, z]: [f32; 3]) -> bool {
+    matches!(
+        name,
+        "landmark_8" | "landmark_9" | "landmark_10" | "landmark_31" | "landmark_32" | "landmark_33"
+    ) && x == 0.
+        && z == 0.
+        && y.abs() <= 2.
+}
+
+#[cfg(test)]
+#[test]
+fn brow_refinement_only_moves_measured_brow_points_vertically() {
+    for name in ["landmark_8", "landmark_9", "landmark_10", "landmark_31", "landmark_32", "landmark_33"] {
+        for y in [-2., 0., 2.] {
+            assert!(checked_brow(name, [0., y, 0.]));
+        }
+        for v in [[0., 2.01, 0.], [0.1, 0., 0.], [0., 0., -0.1], [0., f32::NAN, 0.]] {
+            assert!(!checked_brow(name, v));
+        }
+    }
+    assert!(!checked_brow("landmark_08", [0., 1., 0.]));
+    assert!(!checked_brow("landmark_7", [0., 1., 0.]));
 }
 
 fn registered(path: &Path, source: &Value) -> Result<Vec<u8>> {
@@ -117,7 +145,11 @@ impl Edit {
         }
     }
 
-    fn tint(&self, original: &mut Original) -> Result<Value> {
+    fn tint(
+        &self,
+        original: &mut Original,
+        local: Option<&crate::feather::LocalSkin>,
+    ) -> Result<Value> {
         let Some(c) = self.complexion.as_ref() else {
             return Ok(Value::Null);
         };
@@ -131,7 +163,7 @@ impl Edit {
                 original.updated.insert(name.into(), bytes);
             }
         }
-        let report = pigment::apply(&c.crowd, c.resident, &mut original.updated)?;
+        let report = pigment::apply(&c.crowd, c.resident, &mut original.updated, local)?;
         let terms = &original.proof["inputs"]["face"]["license_sha256"];
         for record in ["baseline_source", "resident_source"] {
             ensure!(
@@ -144,7 +176,7 @@ impl Edit {
     }
 
     fn resize(&mut self, original: &mut Original, bind: &mut [Vec3; 55]) -> Result<Vec3> {
-        if self.measurements.is_empty() && self.physique.is_none() {
+        if self.measurements.is_empty() && self.physique.is_none() && self.toe_allowance_mm.is_none() {
             if let Some(path) = &self.body_dna {
                 let data = registered(
                     path,
@@ -154,10 +186,17 @@ impl Edit {
             }
             return Ok(Vec3::ZERO);
         }
+        if self.toe_allowance_mm.is_some() {
+            ensure!(
+                original.proof["inputs"]["portrait"]["shoes"] == "Earth geometry, UE DefaultGarment fabric patches"
+                    && original.proof["inputs"]["authored_rest"]["native_fit"]["footwear"].is_null(),
+                "expected the original fitted footwear"
+            );
+        }
         let input = self
             .body_dna
             .as_ref()
-            .context("need the source body DNA for measurements")?;
+            .context("need the source body DNA for physique or footwear")?;
         let path = self
             .plugin_root
             .join("MetaHumanCharacter/Content/Body/IdentityTemplate/body_model.dna");
@@ -192,7 +231,14 @@ impl Edit {
             .map(|(name, &v)| (name.as_str(), v))
             .collect::<Vec<_>>();
         let (shift, centres) =
-            physique::reshape(&template, &model, &requested, &mut original.updated, bind)?;
+            physique::reshape(
+                &template,
+                &model,
+                &requested,
+                self.toe_allowance_mm,
+                &mut original.updated,
+                bind,
+            )?;
         original.author_knees(&data, bind, Some(&centres))?;
         original.updated.remove("head.eom");
         Ok(shift)
@@ -274,9 +320,20 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
             .collect::<Vec<_>>();
         state = space.translate_regions(&state, &offsets)?;
     }
-    let (edits, controls) = points::edits(&space, &base, &edit.offsets_mm)?;
+    let (edits, mut controls) = points::edits(&space, &base, &edit.offsets_mm)?;
     if !edits.is_empty() {
         state = space.adjust_vertices(&state, &edits)?;
+    }
+    // Refine the measured brow on the already fitted face. Keep the same
+    // local sensitivity and absolute coefficient limits as the primary fit.
+    if !edit.brow_offsets_mm.is_empty() {
+        ensure!(
+            edit.brow_offsets_mm.iter().all(|(name, &offset)| checked_brow(name, offset)),
+            "unsupported brow control"
+        );
+        let (brow, config) = points::edits(&space, &base, &edit.brow_offsets_mm)?;
+        state = space.adjust_vertices(&state, &brow)?;
+        controls = controls.or(config);
     }
     let old = space.transfer(&source, &source, &anchor)?;
     // Both of these smooth source fits were captured with geometry
@@ -307,6 +364,7 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         changed
             || !edit.measurements.is_empty()
             || edit.physique.is_some()
+            || edit.toe_allowance_mm.is_some()
             || edit.local_skin.is_some()
             || edit.complexion.is_some()
             || edit.hair_color.is_some()
@@ -353,7 +411,7 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
             &head.triangles,
         )?;
     }
-    let complexion = edit.tint(original)?;
+    let complexion = edit.tint(original, local_skin.as_ref())?;
     for (&point, bytes) in bind.iter().zip(bind_bytes.chunks_exact_mut(12)) {
         ensure!(
             point.is_finite() && point.abs().max_element() < 3.,
@@ -388,7 +446,7 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         "algorithm":"Earth Online Rust regional calibration and measurement transfer",
         "name":edit.name, "origin_cast":original.rest["cast_sha256"],"origin_head":original.target,
         "face_calibration":identity::SHA256,"solved_face":state_sha,
-        "physique":edit.physique, "body_calibration":(!edit.measurements.is_empty()).then_some(eo_agents::dna::body::SHA256),
+        "physique":edit.physique, "body_calibration":(!edit.measurements.is_empty() || edit.toe_allowance_mm.is_some()).then_some(eo_agents::dna::body::SHA256),
         "cooker_sha256":crate::pack::cooker_sha(), "complexion":complexion,
         "donor_state":donor.as_ref().map(|d|sha(d)), "profile":edit.study,"regions":edit.regions,
         "landmark_offsets_mm":edit.offsets_mm,"body_targets":edit.measurements,
@@ -396,8 +454,19 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         "globe_radius_mm":metrics.globe_radius_mm,"aperture_mm":metrics.aperture_mm,
         "neck_shift_m":shift.to_array(),"blink":blink_report,
     });
+    if let Some(mm) = edit.toe_allowance_mm {
+        report["footwear"] = json!({
+            "toe_allowance_mm": mm,
+            "axis": "ankle to ball, projected on the ground",
+            "source_sha256": actor["sha256"]["shoes.eom"],
+            "sha256": sha(&original.updated["shoes.eom"]),
+        });
+    }
     if !edit.region_offsets_mm.is_empty() {
         report["region_offsets_mm"] = json!(edit.region_offsets_mm);
+    }
+    if !edit.brow_offsets_mm.is_empty() {
+        report["brow_offsets_mm"] = json!(edit.brow_offsets_mm);
     }
     if let Some(surface) = &next.detail {
         report["skin_detail"] = json!({
@@ -408,7 +477,7 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         });
     }
     if let Some(report_skin) = local_skin {
-        report["local_skin"] = report_skin;
+        report["local_skin"] = report_skin.record();
     }
     if let Some(config) = controls {
         report["sculpt_points_sha256"] = json!(config);
@@ -427,6 +496,9 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
             }
         }
         report["dye"] = dye::apply(palette, &original.proof["inputs"], &mut original.updated)?;
+    }
+    if let Some(request) = edit.iris {
+        crate::iris::apply(file.parent().context("recipe root")?, &request, original)?;
     }
     println!("fitted {}", report);
     revise(original, bind_bytes, report, edited_regions)
