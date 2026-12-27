@@ -47,6 +47,20 @@ pub fn glass_nits(candela: f64, half: [f64; 3]) -> f64 {
     4.0 * candela / surface
 }
 
+/// What a fabric lampshade lets through of the light on it. INFERRED (no measured linen shade
+/// found): pale linen and parchment shades are usually put at a quarter to a third.
+pub const SHADE_THROUGH: f64 = 0.3;
+/// The light going to and fro inside a shade before it leaves (pale inside, open top and bottom).
+/// INFERRED.
+pub const SHADE_INSIDE: f64 = 1.6;
+
+/// How bright a shade of mean radius `radius_m` round a lamp of `candela` is seen from outside
+/// (cd/m2): the share let through of the illuminance on its inner face, sent on as a matte face.
+pub fn shade_nits(candela: f64, radius_m: f64) -> f64 {
+    let r = radius_m.max(0.05);
+    SHADE_THROUGH * SHADE_INSIDE * candela / (r * r) / std::f64::consts::PI
+}
+
 /// Whether the shaders know a bulb's size: asked for, or a lab that may turn it on.
 pub(crate) fn built() -> bool {
     #[cfg(test)]
@@ -83,6 +97,13 @@ pub(crate) fn is_bulb(l: &GpuShopLight) -> bool {
 mod tests {
     use super::*;
     use crate::shop_lights::{INTERIOR_TUBE_Y_KIND, in_true_lux, interior_practical};
+
+    #[test]
+    fn a_table_lamps_shade_is_brighter_than_the_wall_beside_it() {
+        // an 800 lm bulb (63.7 cd) in a 38 cm shade: some 340 cd/m2; the wall above it reads 44
+        let l = shade_nits(63.7, 0.17);
+        assert!(l > 250.0 && l < 500.0, "{l}");
+    }
 
     #[test]
     fn a_bulb_gives_its_candela_all_round() {
