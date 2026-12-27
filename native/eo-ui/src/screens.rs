@@ -125,6 +125,8 @@ pub(crate) fn hud_map_size(vp: Viewport) -> (f32, f32) {
 pub(crate) fn hud_map_view(vp: Viewport, hud: &HudState) -> (f32, f32) {
     match (hud.mode, hud.drive) {
         (HudMode::Drive { speed_kph }, Some(_)) => (car_gauge::map_side(vp), car_gauge::zoom(speed_kph)),
+        // (`--car-hud`) on foot the same square panel, so it keeps its shape at the door
+        _ if eo_data::drive_next::on("car-hud") => (car_gauge::map_side(vp), car_gauge::zoom(0.0)),
         _ => (hud_map_size(vp).1, 1.0),
     }
 }
@@ -3130,7 +3132,13 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
 
     // 3. Bottom-Left: the minimap and the health bar.
     if pl.show_minimap && !minimal {
-        hud_minimap(p, c, ex, ey);
+        if eo_data::drive_next::on("car-hud") {
+            let place = std::mem::take(&mut c.mem.street);
+            car_gauge::map(p, c, 0.0, &place, pl.speed_mph, 1.0, ex, ey);
+            c.mem.street = place;
+        } else {
+            hud_minimap(p, c, ex, ey);
+        }
     }
 
     // 4. Bottom-Right: Circular Speedometer (Driving) or Minimal Shadowed Weapon Whisper (On-Foot).
@@ -3364,7 +3372,7 @@ pub(crate) fn devlogs_overlay(p: &mut Painter, c: &mut Ctx) {
     let line_h = 15.0f32;
 
     // Leave room at the bottom for the minimap when in HUD mode.
-    let (_, map_h) = hud_map_size(vp);
+    let map_h = if eo_data::drive_next::on("car-hud") { car_gauge::size(vp) } else { hud_map_size(vp).1 };
     let bottom_guard = if c.screen == Screen::Hud && c.chrome && c.settings.player.show_minimap {
         map_h + ey + 34.0
     } else {

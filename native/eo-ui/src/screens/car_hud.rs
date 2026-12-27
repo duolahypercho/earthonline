@@ -167,9 +167,9 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
         p.opacity = 1.0;
     }
 
-    // The marked way's next turn, under the street line: always from outside, behind the wheel
-    // only when it is near (the car's screen has it too).
-    if let Some(route) = c.route {
+    // The marked way's next turn, under the street line, while no map carries it on its
+    // strip: always from outside, behind the wheel only when near (the car's screen has it too).
+    if let Some(route) = c.route.filter(|_| !(show.map && minimap)) {
         let (turn, metres, into) = route.next_turn(c.hud.player);
         if !d.first_person || metres < 160.0 {
             next_turn(p, c, turn, metres, into, mph, ey);
@@ -241,7 +241,7 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     let map_a = fade(cluster_age, 8.0, 1.5, rest(speed, 0.8)) * shown;
     if show.map && minimap {
         p.opacity = map_a;
-        car_gauge::map(p, c, speed_kph, &shown_street, ex, ey);
+        car_gauge::map(p, c, speed_kph, &shown_street, mph, shown, ex, ey);
         p.opacity = 1.0;
     } else if c.hud.health < 0.999 {
         let (mw, _) = hud_map_size(c.vp);
@@ -256,7 +256,14 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     if show.speed_and_gear {
         p.opacity = cluster_a;
         if show.revs {
-            car_gauge::dial(p, c, &d, speed, mph, gear_label(&d, speed), gear_age, damaged, ex, ey);
+            // the needle follows the revs with a little weight
+            let red = d.redline_rpm.max(1000.0);
+            let target = car_gauge::ring_angle(d.rpm, car_gauge::full_scale(&d, red));
+            let dt = now - c.mem.car.needle_at;
+            let (needle, turning) = if fresh || !(0.0..0.25).contains(&dt) { (target, 0.0) } else { car_gauge::swing(c.mem.car.needle, c.mem.car.needle_v, target, dt as f32) };
+            (c.mem.car.needle, c.mem.car.needle_v, c.mem.car.needle_at) = (needle, turning, now);
+            c.animating |= (needle - target).abs() > 0.002 || car_gauge::shift_now(d.rpm, red);
+            car_gauge::dial(p, c, &d, speed, mph, gear_label(&d, speed), gear_age, damaged, needle, shown, ex, ey);
         } else {
             cluster(p, c, &d, speed, mph, ex, ey);
         }
@@ -284,16 +291,7 @@ fn next_turn(p: &mut Painter, c: &mut Ctx, turn: Turn, metres: f32, into: &str, 
     let r = Rect::new(c.vp.w * 0.5 - (tw + h + pad) * 0.5, ey + size * 2.0, tw + h + pad, h);
     p.shadow(r, h * 0.3, 4.0, 14.0, rgba(2, 5, 10, 0.44));
     p.rrect(r, h * 0.3, rgba(13, 17, 24, 0.72));
-    // our own arrow: a stem and a head, turned the way to go
-    let (mx, my, k) = (r.x + h * 0.55, r.y + h * 0.5, size * 0.55);
-    let pts: &[[f32; 2]] = match turn {
-        Turn::Left => &[[0.6, 0.8], [0.6, -0.2], [-0.8, -0.2], [-0.2, -0.8], [-0.8, -0.2], [-0.2, 0.4]],
-        Turn::Right => &[[-0.6, 0.8], [-0.6, -0.2], [0.8, -0.2], [0.2, -0.8], [0.8, -0.2], [0.2, 0.4]],
-        Turn::Back => &[[0.5, 0.8], [0.5, -0.5], [-0.4, -0.5], [-0.4, 0.5], [-0.8, 0.1], [-0.4, 0.5], [0.0, 0.1]],
-        Turn::Arrive => &[[0.0, 0.8], [-0.6, -0.1], [0.0, -0.8], [0.6, -0.1], [0.0, 0.8]],
-    };
-    let line: Vec<[f32; 2]> = pts.iter().map(|q| [mx + q[0] * k, my + q[1] * k]).collect();
-    p.polyline(&line, size * 0.14, false, ds::ACCENT_BRIGHT);
+    car_gauge::way_arrow(p, turn, r.x + h * 0.55, r.y + h * 0.5, size * 0.55, size * 0.14, ds::ACCENT_BRIGHT);
     let b = p.text.baseline(s, r.y + (h - size * 1.15) * 0.5, 1.15);
     p.text(r.x + h, b, &text, s, theme::hex(0xf8f6f1));
 }

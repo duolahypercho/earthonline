@@ -7209,6 +7209,8 @@ mod window {
                         frame_texture.create_view(&Default::default())
                     };
                     let _ = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &eo_ui::Input::default());
+                    // (`--car-hud`) the frame under the instruments' glass; nothing without them
+                    ui.update_backdrop_from_texture(&g.ctx.device, &g.ctx.queue, &mut enc, frame_texture, None);
                     ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
                 }
             } else if crate::devlog::hud_visible() {

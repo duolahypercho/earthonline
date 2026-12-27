@@ -437,6 +437,10 @@ pub(crate) struct CarHudMemory {
     pub lamps_at: f64,
     /// Since when the engine lamp has been on.
     pub engine_at: Option<f64>,
+    /// The rev needle's angle and its turning speed (car_gauge.rs `swing`).
+    pub needle: f32,
+    pub needle_v: f32,
+    pub needle_at: f64,
 }
 
 /// What the HUD drew (`Ui::hud_readout`): counted by eo-app's play window (`play-counters.json`)
@@ -467,7 +471,7 @@ pub(crate) const HUD_MAP_S: f32 = 2.0;
 pub(crate) const HOVER_SLOTS: usize = 64;
 pub(crate) const HUD_MAP_RECENTRE_M: f32 = 200.0;
 /// The same for a driven car's map, which looks further (`car_gauge::zoom`).
-pub(crate) const HUD_MAP_RECENTRE_DRIVE_M: f32 = 130.0;
+pub(crate) const HUD_MAP_RECENTRE_DRIVE_M: f32 = 100.0;
 
 pub struct Ui {
     hdr: Option<HdrOutput>,
@@ -593,7 +597,9 @@ impl Ui {
             let mut mg = MapGpu::new(device, queue, &mesh, m.land);
             mg.station_icons = m.pois.is_some_and(|p| p.station_icons);
             mg.palette = m.pois.map_or(Default::default(), |p| p.palette);
-            let hud = mg.target(device, Style::Hud, HUD_MAP_SIZE, HUD_MAP_SIZE, false);
+            // (`--car-hud`) its map is drawn with smooth edges
+            mg.glass = eo_data::drive_next::on("car-hud");
+            let hud = mg.target(device, Style::Hud, HUD_MAP_SIZE, HUD_MAP_SIZE, mg.glass);
             let hud_image = gpu.add_image(device, &hud.view_tex);
             MapState {
                 gpu: mg,
@@ -1031,12 +1037,19 @@ impl Ui {
     }
 
     /// True when the current screen displays frosted-glass panels that benefit
-    /// from the 1/4-res Dual-Kawase backdrop blur (always `false` on HUD & Title Main).
+    /// from the 1/4-res Dual-Kawase backdrop blur (`false` on Title Main, and on the HUD but
+    /// while a glass instrument is on screen).
     pub fn needs_backdrop_blur(&self) -> bool {
-        self.clipper.is_open()
+        self.instrument_glass()
+            || self.clipper.is_open()
             || self.screen == Screen::Pause
             || (self.screen == Screen::Hud && self.photo.is_some())
             || (self.screen == Screen::Title && self.title_view != TitleView::Main)
+    }
+
+    /// (`--car-hud`) The HUD shows glass instruments: only the picture under them is blurred.
+    fn instrument_glass(&self) -> bool {
+        self.screen == Screen::Hud && self.photo.is_none() && !self.clipper.is_open() && !self.list.panes.is_empty()
     }
 
     /// Clear any cached external backdrop blur state (graceful fallback to deeper glass tint).
@@ -1064,10 +1077,15 @@ impl Ui {
         if !self.needs_backdrop_blur() || (!self.clipper.is_open() && self.screen == Screen::Pause && self.pause_tab == PauseTab::Map) {
             return;
         }
-        let ok = self.gpu.blur_from_texture(device, queue, enc, src, src_view);
+        let glass = self.instrument_glass();
+        let ok = if glass {
+            self.gpu.blur_panes(device, queue, enc, src, &self.gpu.panes.clone())
+        } else {
+            self.gpu.blur_from_texture(device, queue, enc, src, src_view)
+        };
         self.has_backdrop = ok;
-        self.backdrop_from_scene = ok;
-        if ok {
+        self.backdrop_from_scene = ok && !glass;
+        if ok && !glass {
             self.scene_preview = true;
         }
         self.gpu.globals.screen[3] = if ok { 1.0 } else { 0.0 };
@@ -1114,6 +1132,12 @@ impl Ui {
         let mut rendered = 0;
         match self.screen {
             Screen::Hud => {
+                // (`--car-hud`) its own cartography; drawn again when the switch changes
+                let glass = eo_data::drive_next::on("car-hud");
+                if m.gpu.glass != glass {
+                    m.gpu.glass = glass;
+                    m.hud.current = None;
+                }
                 let p = self.hud.player;
                 let far = if self.hud.drive.is_some() { HUD_MAP_RECENTRE_DRIVE_M } else { HUD_MAP_RECENTRE_M };
                 let need = match m.hud.current {

@@ -1241,6 +1241,7 @@ impl Flags {
                 }
                 s if crate::flags::lumen::recognizes(s) => {}
                 s if crate::flags::parse_switch(s).is_some() => {}
+                s if eo_data::drive_next::is_flag(s) => {} // the DRIVE switches, read where used
                 other => anyhow::bail!("unknown argument {other} with --ui (see native/eo-app/src/ui.rs)"),
             }
         }
@@ -2455,6 +2456,10 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 ui.hud = HudState { player: ui.hud.player, heading: ui.hud.heading, hour: cam_hour as f32, ..HudState::default() };
                 ui.settings.player = Default::default();
                 crate::game_lane::apply_play_hud(&mut ui, args.game.play_hud);
+                // (`--hud-route LAT,LON`, with `--car-hud`) a marked place, so the way is drawn
+                if let Some((lat, lon)) = std::env::args().skip_while(|a| a != "--hud-route").nth(1).and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))) {
+                    eo_ui::car_mark_request(Some(gf.plan_xz(lat, lon).map(|v| v as f32)));
+                }
                 if let Some(b) = &backdrop {
                     // the frame's own eye and hour; no 3D drawn here (the frame is the 3D)
                     ui.hud.player = gf.plan_xz(b.lat, b.lon).map(|v| v as f32);
@@ -2579,6 +2584,10 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
             ui_frames(&ctx, &mut ui, age_t0, if b.drive.is_some() { 30 } else { 3 }, cw, ch);
             ui.set_time(age_t0 + 0.6);
             ui.prepare(&ctx.device, &ctx.queue, &mut enc, cw, ch, &Input::default());
+            // (`--car-hud`) the frame under the instruments' glass, read as the window reads it
+            if ui.needs_backdrop_blur() {
+                ui.update_backdrop_from_texture(&ctx.device, &ctx.queue, &mut enc, &off.color, None);
+            }
         } else {
             ui_frames(&ctx, &mut ui, age_t0, 3, cw, ch);
             clear(&mut enc, &off.ui);
@@ -2618,6 +2627,8 @@ struct Sample {
     encode_ms: Vec<f64>,
     gpu_ui_ms: Vec<f64>,
     frame_ms: Vec<f64>,
+    /// Of `gpu_ui_ms`: before the UI pass (the glass's blur and any map redraw), and the pass.
+    gpu_split_ms: [Vec<f64>; 2],
 }
 
 fn verdict(v: f64, budget: f64) -> &'static str {
@@ -2641,7 +2652,8 @@ fn measure(
     let frames = frames.min(4096 / per as usize - warmup);
     let total = frames + warmup;
     let qs = ctx.timestamps.then(|| ctx.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("ui ts"), ty: wgpu::QueryType::Timestamp, count: per * total as u32 }));
-    let mut s = Sample { prepare_ms: vec![], encode_ms: vec![], gpu_ui_ms: vec![], frame_ms: vec![] };
+    let mut s = Sample { prepare_ms: vec![], encode_ms: vec![], gpu_ui_ms: vec![], frame_ms: vec![], gpu_split_ms: [vec![], vec![]] };
+    let (width, height) = (off.color.width(), off.color.height());
     let mut cpu3d = vec![];
     let mut subs: Vec<wgpu::SubmissionIndex> = vec![];
     let mut stats_after_warmup = ui.stats;
@@ -2668,7 +2680,11 @@ fn measure(
             clear_ts(&mut enc, &off.ui, qs.as_ref().map(|q| (q, per * i as u32)));
         }
         let t1 = Instant::now();
-        ui.prepare(&ctx.device, &ctx.queue, &mut enc, W, H, &input);
+        ui.prepare(&ctx.device, &ctx.queue, &mut enc, width, height, &input);
+        // the frame under the HUD's glass, read as the window reads it
+        if ui.screen == Screen::Hud && ui.needs_backdrop_blur() {
+            ui.update_backdrop_from_texture(&ctx.device, &ctx.queue, &mut enc, &off.color, None);
+        }
         let t2 = Instant::now();
         ui.draw(&ctx.device, &mut enc, &off.ui, off.ui_format, qs.as_ref().map(|q| (q, per * i as u32 + QUERIES_PER_FRAME)));
         let t3 = Instant::now();
@@ -2702,6 +2718,9 @@ fn measure(
             let end3d = b + eo_render::look::Q_POST as usize + 1; // post is the last pass executed, not the last slot
             let ui_gpu = if street.is_some() { ms(ts[end3d], ui_end) } else { ms(ts[b], ui_end) };
             s.gpu_ui_ms.push(ui_gpu);
+            let draw_at = b + QUERIES_PER_FRAME as usize;
+            s.gpu_split_ms[0].push(ms(ts[if street.is_some() { end3d } else { b }], ts[draw_at]));
+            s.gpu_split_ms[1].push(ms(ts[draw_at], ui_end));
             let gpu3d = if street.is_some() { ms(ts[b], ts[end3d]) } else { 0.0 };
             s.frame_ms.push(cpu3d[k] + s.prepare_ms[k] + s.encode_ms[k] + gpu3d + ui_gpu);
         }
@@ -2729,7 +2748,7 @@ fn report(name: &str, s: &Sample, a: eo_ui::UiStats, b: eo_ui::UiStats, budget: 
         b.map_renders - a.map_renders,
         b.vertices,
         b.draw_calls,
-        if frame { format!("\n    whole frame with the HUD (3D CPU+GPU + UI CPU+GPU, summed): median {:.3} ms, p95 {:.3} ms", pct(&s.frame_ms, 50.0), pct(&s.frame_ms, 95.0)) } else { String::new() }
+        if name.starts_with("hud") && !s.gpu_split_ms[0].is_empty() { format!("\n    GPU before the UI pass (glass blur, map) median {:.3} ms p95 {:.3}; UI draw median {:.3} ms p95 {:.3}", pct(&s.gpu_split_ms[0], 50.0), pct(&s.gpu_split_ms[0], 95.0), pct(&s.gpu_split_ms[1], 50.0), pct(&s.gpu_split_ms[1], 95.0)) } else { String::new() } + &if frame { format!("\n    whole frame with the HUD (3D CPU+GPU + UI CPU+GPU, summed): median {:.3} ms, p95 {:.3} ms", pct(&s.frame_ms, 50.0), pct(&s.frame_ms, 95.0)) } else { String::new() }
     );
     let json = serde_json::json!({
         "name": name, "budget_ms": budget, "verdict": verdict(med, budget),
@@ -2737,6 +2756,7 @@ fn report(name: &str, s: &Sample, a: eo_ui::UiStats, b: eo_ui::UiStats, budget: 
         "cpu_prepare_ms_median": pct(&s.prepare_ms, 50.0), "cpu_encode_ms_median": pct(&s.encode_ms, 50.0), "gpu_ui_pass_ms_median": pct(&s.gpu_ui_ms, 50.0),
         "rebuilds": b.rebuilds - a.rebuilds, "frames": frames, "shaped_runs": b.shaped_runs - a.shaped_runs, "map_renders": b.map_renders - a.map_renders,
         "vertices": b.vertices, "draw_calls": b.draw_calls,
+        "gpu_before_pass_ms_median": pct(&s.gpu_split_ms[0], 50.0), "gpu_draw_ms_median": pct(&s.gpu_split_ms[1], 50.0),
         "frame_with_hud_ms": if frame { serde_json::json!({ "median": pct(&s.frame_ms, 50.0), "p95": pct(&s.frame_ms, 95.0) }) } else { serde_json::Value::Null },
     });
     (line, pass, json)
@@ -2805,6 +2825,12 @@ fn bench(args: &Args, process_start: Instant) -> Result<()> {
     let (l, p, j) = report("hud_driving", &s, a, b, HUD_BUDGET_MS, true);
     lines.push(l);
     all_pass &= p;
+    results.push(j);
+    // the same drive at 1440p, without the street behind it (reported, not gated)
+    let big = offscreen(&ctx, 2560, 1440, args.hdr);
+    let (s, a, b) = measure(&ctx, &mut ui, &big, None, frames, warmup, args.far, &mut step)?;
+    let (l, _, j) = report("hud_driving_1440p", &s, a, b, HUD_BUDGET_MS, false);
+    lines.push(l);
     results.push(j);
     ui.hud = on_foot;
 
