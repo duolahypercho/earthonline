@@ -12,6 +12,32 @@ pub(super) fn valid_chart(triangle: [[u16; 2]; 3]) -> bool {
     (b - a).perp_dot(c - a) != 0.0
 }
 
+// A collapse at a folded skin edge can leave two coincident faces with
+// opposite winding. They contribute no boundary and can shade in either
+// direction at equal depth. Take both out before remapping the UV corners.
+fn opposed_skin_faces(vertices: &[AgentVertex], indices: &[u32]) -> Vec<bool> {
+    let mut pending = std::collections::HashMap::new();
+    let mut remove = vec![false; indices.len() / 3];
+    for (slot, tri) in indices.chunks_exact(3).enumerate() {
+        if !tri.iter().all(|&i| {
+            crate::vertex_role(vertices[i as usize].tag) == crate::M_ROLE_BODY_SKIN
+        }) {
+            continue;
+        }
+        let [a, b, c] = [tri[0], tri[1], tri[2]];
+        // Start at the smallest index, keeping the winding.
+        let face = [a, b, c].min([b, c, a]).min([c, a, b]);
+        let [a, b, c] = face;
+        if let Some(other) = pending.remove(&[a, c, b]) {
+            remove[other] = true;
+            remove[slot] = true;
+        } else {
+            pending.insert(face, slot);
+        }
+    }
+    remove
+}
+
 pub(super) fn simplify(
     src: &CookedTier,
     indices: &[u32],
@@ -58,7 +84,11 @@ pub(super) fn simplify(
         ..Default::default()
     };
     // A collapse can make a sliver exactly collinear at f32 precision.
-    for tri in reduced.chunks_exact(3) {
+    let opposed = portrait_chart.map(|_| opposed_skin_faces(&src.vertices, &reduced));
+    for (slot, tri) in reduced.chunks_exact(3).enumerate() {
+        if opposed.as_ref().is_some_and(|faces| faces[slot]) {
+            continue;
+        }
         let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(src.vertices[tri[i] as usize].pos));
         if (b - a).cross(c - a).length_squared() <= 1e-22 {
             continue;
@@ -113,6 +143,23 @@ pub(super) fn simplify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_skin_removes_only_opposite_winding_pairs() {
+        let mut vertices = [AgentVertex::default(); 7];
+        for v in &mut vertices[..4] {
+            v.tag = crate::tag_with_role(0, 0, crate::M_ROLE_BODY_SKIN);
+        }
+        let indices = [
+            0, 1, 2, 2, 1, 3, 1, 0, 2,  // opposing skin faces and their neighbour
+            0, 2, 3, 3, 0, 2,           // same winding
+            4, 5, 6, 6, 5, 4,           // another material
+        ];
+        assert_eq!(
+            opposed_skin_faces(&vertices, &indices),
+            [true, false, true, false, false, false, false]
+        );
+    }
     #[test]
     fn metahuman_distance_tiers_keep_contact_charts_and_joint_weights() {
         let Some(root) = eo_data::external::METAHUMAN_ACTOR.root().filter(|p| p.join("cast.json").is_file()) else {
