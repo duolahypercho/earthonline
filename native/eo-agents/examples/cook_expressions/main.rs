@@ -8,6 +8,7 @@ mod feather;
 #[path = "../face_input/mod.rs"]
 mod face_input;
 mod iris;
+mod lip_transfer;
 mod mapping;
 mod mouth;
 mod pack;

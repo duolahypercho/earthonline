@@ -48,9 +48,11 @@ struct Edit {
     brow_offsets_mm: BTreeMap<String, [f32; 3]>,
     body_dna: Option<PathBuf>,
     physique: Option<String>,
+    mass_kg: Option<physique::MassKg>,
     toe_allowance_mm: Option<f32>,
     complexion: Option<ColorSource>,
     local_skin: Option<Value>,
+    lip_contrast: Option<crate::lip_transfer::Request>,
     #[serde(default)]
     skin_detail: bool,
     hair_color: Option<ColorSource>,
@@ -175,8 +177,10 @@ impl Edit {
         Ok(report)
     }
 
-    fn resize(&mut self, original: &mut Original, bind: &mut [Vec3; 55]) -> Result<Vec3> {
-        if self.measurements.is_empty() && self.physique.is_none() && self.toe_allowance_mm.is_none() {
+    fn resize(&mut self, original: &mut Original, bind: &mut [Vec3; 55]) -> Result<(Vec3, Option<physique::MassReport>)> {
+        if self.measurements.is_empty() && self.physique.is_none()
+            && self.mass_kg.is_none() && self.toe_allowance_mm.is_none()
+        {
             if let Some(path) = &self.body_dna {
                 let data = registered(
                     path,
@@ -184,7 +188,7 @@ impl Edit {
                 )?;
                 original.author_knees(&data, bind, None)?;
             }
-            return Ok(Vec3::ZERO);
+            return Ok((Vec3::ZERO, None));
         }
         if self.toe_allowance_mm.is_some() {
             ensure!(
@@ -196,7 +200,7 @@ impl Edit {
         let input = self
             .body_dna
             .as_ref()
-            .context("need the source body DNA for physique or footwear")?;
+            .context("need the source body DNA for physique, relative mass or footwear")?;
         let path = self
             .plugin_root
             .join("MetaHumanCharacter/Content/Body/IdentityTemplate/body_model.dna");
@@ -225,23 +229,22 @@ impl Edit {
             let source = original.part(name)?;
             original.updated.insert(name.into(), source);
         }
-        let requested = self
-            .measurements
-            .iter()
-            .map(|(name, &v)| (name.as_str(), v))
-            .collect::<Vec<_>>();
-        let (shift, centres) =
+        let (shift, centres, mass_report) =
             physique::reshape(
                 &template,
                 &model,
-                &requested,
+                &self.measurements,
+                self.mass_kg,
                 self.toe_allowance_mm,
                 &mut original.updated,
                 bind,
             )?;
         original.author_knees(&data, bind, Some(&centres))?;
         original.updated.remove("head.eom");
-        Ok(shift)
+        if let Some(mass) = &mass_report {
+            self.measurements.insert("Body Volume".into(), mass.target_volume_litres);
+        }
+        Ok((shift, mass_report))
     }
 }
 
@@ -364,8 +367,10 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         changed
             || !edit.measurements.is_empty()
             || edit.physique.is_some()
+            || edit.mass_kg.is_some()
             || edit.toe_allowance_mm.is_some()
             || edit.local_skin.is_some()
+            || edit.lip_contrast.is_some()
             || edit.complexion.is_some()
             || edit.hair_color.is_some()
             || edit.dye.is_some(),
@@ -395,7 +400,7 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         .flat_map(f32::to_le_bytes)
         .collect();
     let state_sha = sha(&state_bytes);
-    let shift = edit.resize(original, &mut bind)?;
+    let (shift, mass_report) = edit.resize(original, &mut bind)?;
     if shift != Vec3::ZERO {
         surface::translate(&mut original.head, &mut points, shift)?;
     }
@@ -412,6 +417,10 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         )?;
     }
     let complexion = edit.tint(original, local_skin.as_ref())?;
+    let lip_contrast = edit.lip_contrast.as_ref().map(|request| {
+        let slot = edit.complexion.as_ref().map_or(pigment::BASELINE, |c| c.resident);
+        crate::lip_transfer::apply(file.parent().context("recipe root")?, request, original, slot)
+    }).transpose()?;
     for (&point, bytes) in bind.iter().zip(bind_bytes.chunks_exact_mut(12)) {
         ensure!(
             point.is_finite() && point.abs().max_element() < 3.,
@@ -454,6 +463,9 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         "globe_radius_mm":metrics.globe_radius_mm,"aperture_mm":metrics.aperture_mm,
         "neck_shift_m":shift.to_array(),"blink":blink_report,
     });
+    if let Some(mass) = mass_report {
+        report["mass_kg"] = json!(mass);
+    }
     if let Some(mm) = edit.toe_allowance_mm {
         report["footwear"] = json!({
             "toe_allowance_mm": mm,
@@ -475,6 +487,9 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
             "moved":surface.moving, "peak_mm":surface.peak_mm, "p95_mm":surface.p95_mm,
             "original_control_and_reference":surface.before, "fitted_reference":surface.after,
         });
+    }
+    if let Some(report_lips) = lip_contrast {
+        report["lip_contrast"] = report_lips;
     }
     if let Some(report_skin) = local_skin {
         report["local_skin"] = report_skin.record();

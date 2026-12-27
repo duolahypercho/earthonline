@@ -26,8 +26,8 @@ const SOURCE: [(&str, &str); 3] = [
         "0bd01134f11cffb1be43afd6be3dff97434719e9f5eb529e4f5d17da729b6254",
     ),
 ];
-const CROWD: &str = "3a11d801542bd5928f6336b6e201252ee72e7a05fe93122e05e263a56707b50b";
-const BASELINE: usize = 2;
+pub(super) const CROWD: &str = "3a11d801542bd5928f6336b6e201252ee72e7a05fe93122e05e263a56707b50b";
+pub(super) const BASELINE: usize = 2;
 const ATLAS: usize = 256;
 const FACE: usize = 1024;
 const LOW: usize = 128;
@@ -192,13 +192,22 @@ fn difference(base: &Sample, target: &Sample) -> Result<(Shift, Shift, usize)> {
 /// the offset before adding it so neither endpoint clips. This preserves
 /// the exact endpoint span, every selector and every alpha bit.
 fn shift_block(block: &mut [u8], shift: Shift) -> bool {
+    let steps = std::array::from_fn(|i| {
+        let amount = shift[i];
+        (amount * [31, 63, 31][i] + 127 * amount.signum()) / 255
+    });
+    move_endpoints(block, steps)
+}
+
+/// Translate the RGB565 endpoints together. This preserves the endpoint
+/// span and every BC3 selector and alpha bit. Return whether gamut limited it.
+pub(super) fn move_endpoints(block: &mut [u8], steps: Shift) -> bool {
     let mut a = u16::from_le_bytes([block[8], block[9]]);
     let mut b = u16::from_le_bytes([block[10], block[11]]);
     let mut limited = false;
-    for (amount, bits, at) in [(shift[0], 31, 11), (shift[1], 63, 5), (shift[2], 31, 0)] {
+    for (step, bits, at) in [(steps[0], 31, 11), (steps[1], 63, 5), (steps[2], 31, 0)] {
         let x = ((a >> at) & bits) as i16;
         let y = ((b >> at) & bits) as i16;
-        let step = (amount * bits as i16 + 127 * amount.signum()) / 255;
         let offset = step.clamp(-x.min(y), bits as i16 - x.max(y));
         limited |= step != offset;
         let mask = !(bits << at);
@@ -245,7 +254,7 @@ fn translate_atlas(atlas: &mut [u8], face: Shift, body: Shift) {
     }
 }
 
-fn crowd_cast(crowd: &Path, resident: usize) -> Result<Value> {
+pub(super) fn crowd_cast(crowd: &Path, resident: usize) -> Result<Value> {
     ensure!(
         (1..=8).contains(&resident),
         "expected crowd slot 1 through 8"

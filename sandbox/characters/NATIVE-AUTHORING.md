@@ -51,10 +51,12 @@ Append a private recipe path as the fifth argument to `cook_expressions`. The pa
 | `measurements` | Absolute named pins override the preset. Tape measurements, including `Height`, `Across Shoulder`, `Chest`, `Waist` and `Hip`, use centimetres. `Fat`, `Muscularity` and `Masculine/Feminine` are calibration scores. |
 | `Glute Projection` | A measurement pin in centimetres. Fit the mean posterior depth of the gluteus region from the two femoral pivots. Pinning the hips as well can conflict with the outfit. |
 | `Body Volume` | A measurement pin in litres for the closed combined neutral surface, including the head. It does not measure weight in kilograms. |
+| `mass_kg` | An optional pair such as `{"reference":70,"target":71.4}` supplied by the author. At constant average density this asks for 1.02 times the measured template volume. The ratio must stay in the calibrated 0.94–1.06 interval. The source and adjusted heights may differ. The rest report includes requested and achieved litres. Use this with registered body DNA and omit `Body Volume`. The solver rejects conflicting targets. The input provides a relative shape control with no effect on simulation mass. |
 | `toe_allowance_mm` | Outer toe margin from the body’s registered forward limit in millimetres. Use 32 through 48 with the matching body DNA. The transfer preserves the opening, heel, ball width, heights and skin weights. This measurement includes the thickness of the shoe. Rebuild the motion palette from the finished soles. |
 | `skin_detail` | Optional measured geometric detail for the registered smooth head and its original skin. Disabled by default. |
 | `local_skin` | Optional same-source adjustment to one or two local marks. Supply a private recipe with the chart and donor checks below. This preserves the input head, UV coordinates and pore residual. |
 | `complexion` | One-based resident slot 1 through 8 in the original private crowd. Slot 2 is the matched baseline. The low-frequency colour difference transfers onto the registered skin maps. Pores, anatomical marks and normal maps are shared. |
+| `lip_contrast` | Optional object with `crowd` and `registration` paths relative to the recipe. The private reference chart must match the registered source. With no complexion selection the donor is resident 2. Otherwise the same resident supplies skin and lip contrast. |
 | `hair_color` | Optional `{"crowd":"../metahuman-crowd","resident":3}`. Use that row's linear hair colour for fitted locks, brows and the curl underlay. Four authored swatches are available across eight slots. This leaves the iris, skin, haircut and original maps alone. |
 | `iris` | Optional registered optical request. Apply the measured mask and normal with the original pigment response after the local and global skin edits. See the material workflow below. |
 | `dye` | Optional `clay`, `indigo` or `oat`. Recolour the registered shirt, shorts and shoe upper in the compressed chart and crowd atlas. Omission preserves the original mint. All three share the same cut and piping. |
@@ -80,6 +82,12 @@ The cooker rebinds brow and lash strips, updates the hair attachment, checks the
 The cooker transfers the local low-frequency difference in colour, normal slope and surface response. It propagates the correction through the compressed levels and projects the pigment change onto the ordinary atlas. Inspect the temple, forehead and brow in grazing light and at distance. The report records the original input, affected blocks and output digests. A derived complexion still represents one source face.
 
 Local marks and global complexion can share one recipe. The local step validates the original six parts and binds the resulting individual maps. The global step checks the original skin and atlas identities, the exact modified bytes, and the unchanged body colour page. The final record names both the intermediate and final digests.
+
+## Match the resident’s lip contrast
+
+The optional `lip_contrast` pass runs after local skin and complexion edits and before clothing dye and iris transfer. The cooker reads a private 1024 by 1024 byte plane from the red accent channel. Three tables follow in the upper lip, lower lip and adjacent skin order. Each has a little-endian 32-bit count, then unsigned normalized 16-bit UV pairs in source order. The registered table contains 283, 315 and 137 samples respectively. The cooker checks its digest and verifies that both heads carry the sampled chart positions.
+
+The correction uses the donor’s difference from nearby skin, preserving the target’s BC3 alpha block and index pattern. Inspect `native_fit.lip_contrast` for the donor hashes, chart digest, measured contrasts and per-level block counts. Verify the close and ordinary maps separately. Keep the input chart, fitted maps and capture evidence outside Git.
 
 ## Vary the registered iris
 
