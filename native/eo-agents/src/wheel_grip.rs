@@ -36,11 +36,16 @@ const KNEE_CLEAR_RAD: [f32; 2] = [0.11, 0.06];
 /// The air a knee keeps from the car ahead of it (body m), and how far and in what steps a thigh
 /// may turn about its hip-to-foot line to get it (rad).
 const KNEE_AIR_M: f32 = 0.028;
-const KNEE_TURN_RAD: (f32, i32) = (0.02, 20);
-/// The air a leg so turned keeps from the wheel's rim (body m).
-const LEG_RIM_AIR_M: f32 = 0.033;
+const KNEE_TURN_RAD: (f32, i32) = (0.03, 16);
+/// A leg keeps this much more air from the wheel's rim than from the rest of the car (body m).
+const RIM_MORE_M: f32 = 0.01;
 /// What a knee can strike starts this far ahead of the seat's anchor, past the cushion (body m).
 const AHEAD_OF_SEAT_M: f32 = 0.3;
+/// How far a leg's skin lies from its joints at most (body m).
+const LEG_FLESH_M: f32 = 0.15;
+/// Where the driver's own seat lies, which carries the legs and is not to be turned from: half
+/// its width, its top over the seat's place, and how far ahead of it the cushion ends (body m).
+const SEAT_BOX_M: [f32; 3] = [0.236, 0.07, 0.46];
 /// The body this much nearer the wheel than the eased arms ask: the back on the seat back, not in
 /// it, the head clear of its restraint.
 const TORSO_KEEP_M: f32 = 0.014;
@@ -669,84 +674,230 @@ fn slim(lib: &Library, model: u32, bind: &[[f32; 3]], rows: &mut [[f32; 4]]) {
     }
 }
 
+/// What the last search for the knees' turns took (microseconds), for the check that holds it
+/// short: it runs on the frame the driver sits down.
+pub static KNEE_SEARCH_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A box of body space cut into cubes of `side` m.
+struct Cells {
+    lo: Vec3,
+    side: f32,
+    n: [usize; 3],
+}
+
+impl Cells {
+    fn new(lo: Vec3, hi: Vec3, side: f32) -> Self {
+        let n = ((hi - lo) / side).floor().as_uvec3().to_array().map(|n| (n as usize + 1).min(256));
+        Self { lo, side, n }
+    }
+
+    fn len(&self) -> usize {
+        self.n[0] * self.n[1] * self.n[2]
+    }
+
+    fn at(&self, p: Vec3) -> [usize; 3] {
+        let c = ((p - self.lo) / self.side).floor().to_array();
+        [0, 1, 2].map(|i| (c[i].max(0.0) as usize).min(self.n[i] - 1))
+    }
+
+    fn index(&self, c: [usize; 3]) -> usize {
+        (c[2] * self.n[1] + c[1]) * self.n[0] + c[0]
+    }
+}
+
+/// What `pick` keeps of `items`, in their order, read on a few threads: a car's finest mesh is
+/// too long for one inside the frame.
+fn gather<I: Sync, T: Send>(items: &[I], threads: usize, pick: impl Fn(&I) -> Option<T> + Sync) -> Vec<T> {
+    let pick = &pick;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = items.chunks(items.len().div_ceil(threads).max(1))
+            .map(|part| scope.spawn(move || part.iter().filter_map(pick).collect::<Vec<T>>()))
+            .collect();
+        parts.into_iter().flat_map(|part| part.join().unwrap_or_default()).collect()
+    })
+}
+
 /// How far each thigh (left, right) turns about its own hip-to-foot line for its knee to clear
 /// what this car has ahead of it, the foot left on its pedal: the least turn either way that
-/// gives the air, else the one that leaves the fewest points without it. Found once for a car
-/// and body from their drawn meshes, so a new car needs nothing of its own.
+/// gives the air, else the one that gives the most. Found once for a car and body from their
+/// drawn meshes, so a new car needs nothing of its own.
 fn knee_turns(lib: &Library, car: u32, model: u32, pose: &BipPose, bind: &[[f32; 3]], joints: usize, seat: Vec3, anchor: Vec3, scale: f32, wheel: &Wheel) -> [f32; 2] {
-    type Kept = ((usize, usize, u32, u32), [f32; 2]);
+    type Kept = ((usize, usize, u32, u32, u32), [f32; 2]);
     static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
-    let key = (std::ptr::from_ref(lib) as usize, lib.vertices.len(), car, model);
+    let key = (std::ptr::from_ref(lib) as usize, lib.vertices.len(), car, model, scale.to_bits());
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((k, turns)) = *kept && k == key {
         return turns;
     }
-    let finest = |m: u32| {
+    let started = std::time::Instant::now();
+    // the finest mesh's vertices: they lie together from its base to the next mesh's, far
+    // fewer than its indices
+    let finest = |m: u32| -> &[crate::AgentVertex] {
         let mesh = lib.models.get(m as usize).and_then(|m| m.meshes.iter().find(|&&m| m != NO_MESH)).and_then(|&m| lib.meshes.get(m as usize));
-        mesh.into_iter().flat_map(|mesh| {
-            let range = mesh.first_index as usize..(mesh.first_index + mesh.index_count) as usize;
-            let mut ids: Vec<u32> = lib.indices.get(range).map(<[u32]>::to_vec).unwrap_or_default();
-            ids.sort_unstable();
-            ids.dedup();
-            ids.into_iter().filter_map(|i| lib.vertices.get((i64::from(i) + i64::from(mesh.base_vertex)) as usize))
-        })
+        let Some(mesh) = mesh else { return &[] };
+        let from = usize::try_from(mesh.base_vertex).unwrap_or(0).min(lib.vertices.len());
+        let to = lib.meshes.iter().map(|m| usize::try_from(m.base_vertex).unwrap_or(0)).filter(|&b| b > from).min().unwrap_or(usize::MAX);
+        &lib.vertices[from..to.min(lib.vertices.len())]
     };
-    let cell = |p: Vec3| (p / KNEE_AIR_M).floor().as_ivec3().to_array();
-    let mut car_at: std::collections::HashMap<[i32; 3], Vec<Vec3>> = std::collections::HashMap::new();
-    for v in finest(car) {
-        let p = Vec3::from(v.pos);
-        if p.y > anchor.y - 0.05 && p.z > anchor.z + AHEAD_OF_SEAT_M && p.distance_squared(seat) < 2.0 * 2.0 {
-            car_at.entry(cell(p)).or_default().push(p);
+    let body = |p: Vec3| p / scale + seat;
+    let legs = [(pp::J_L_THIGH, pp::J_L_CALF, pp::J_L_FOOT), (pp::J_R_THIGH, pp::J_R_CALF, pp::J_R_FOOT)];
+    let hips = legs.map(|l| body(pose.pos[l.0]));
+    let lines = [0, 1].map(|s| (body(pose.pos[legs[s].2]) - hips[s]).normalize_or(Vec3::Z));
+    // the box every turn of either leg stays in, from its joints and the flesh round them
+    let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
+    for side in 0..2 {
+        for turn in [-1.0, 0.0, 1.0] {
+            let q = Quat::from_axis_angle(lines[side], turn * KNEE_TURN_RAD.0 * KNEE_TURN_RAD.1 as f32);
+            for joint in [legs[side].0, legs[side].1, legs[side].2] {
+                let at = hips[side] + q * (body(pose.pos[joint]) - hips[side]);
+                (lo, hi) = (lo.min(at), hi.max(at));
+            }
         }
     }
-    let touches = |k: Vec3| {
-        let at = cell(k);
-        (0..27).any(|n| {
-            let near = [at[0] + n % 3 - 1, at[1] + n / 3 % 3 - 1, at[2] + n / 9 - 1];
-            car_at.get(&near).is_some_and(|c| c.iter().any(|p| p.z > k.z - 0.02 && p.distance_squared(k) < KNEE_AIR_M * KNEE_AIR_M))
-        })
-    };
-    let mut rows = Vec::new();
-    crate::hero_locomotion::write_skin_rows_exact(pose, bind, joints, &mut rows);
-    let body = |p: Vec3| p / scale + seat;
-    let turns = [(pp::J_L_THIGH, pp::J_L_CALF, pp::J_L_FOOT), (pp::J_R_THIGH, pp::J_R_CALF, pp::J_R_FOOT)].map(|(thigh, calf, foot)| {
-        // the leg's own points, skinned as drawn
-        let leg: Vec<Vec3> = finest(model).filter_map(|v| {
-            let main = usize::from(v.joints[(0..4).max_by_key(|&k| v.weights[k]).unwrap_or(0)]);
-            if main != thigh && main != calf {
-                return None;
+    let (lo, hi) = (lo - LEG_FLESH_M, hi + LEG_FLESH_M);
+    // of the car, what is past the cushion (a seat drawn back takes the knees back with it)
+    let car_lo = (lo - KNEE_AIR_M).max(Vec3::new(f32::MIN, anchor.y - 0.05, anchor.z.min(seat.z) + AHEAD_OF_SEAT_M));
+    let car_hi = (hi + KNEE_AIR_M).max(car_lo);
+    let grid = Cells::new(car_lo, car_hi, KNEE_AIR_M);
+    // the car's points and the legs' are read at the same time
+    let (leg, (first, points, near)) = std::thread::scope(|scope| {
+        let of_car = scope.spawn(|| {
+            let found = gather(finest(car), 8, |v| {
+                let p = Vec3::from(v.pos);
+                let own_seat = (p.x - anchor.x).abs() < SEAT_BOX_M[0] && p.y < seat.y + SEAT_BOX_M[1] && p.z < seat.z + SEAT_BOX_M[2];
+                (p.cmpge(car_lo).all() && p.cmple(car_hi).all() && !own_seat).then_some(p)
+            });
+            // one point to each 6 mm, a list in each grid cube (its first point, each point's
+            // next), and the cubes with any point within the air of them: most of a leg is in none
+            let fine = Cells::new(car_lo, car_hi, 0.006);
+            let mut filled = vec![0_u64; fine.len() / 64 + 1];
+            let mut first = vec![u32::MAX; grid.len()];
+            let mut near = vec![false; grid.len()];
+            let mut points: Vec<(Vec3, u32)> = Vec::new();
+            for p in found {
+                let f = fine.index(fine.at(p));
+                if filled[f / 64] & (1 << (f % 64)) != 0 {
+                    continue;
+                }
+                filled[f / 64] |= 1 << (f % 64);
+                let g = grid.index(grid.at(p));
+                points.push((p, first[g]));
+                first[g] = (points.len() - 1) as u32;
+                let (from, to) = (grid.at(p - KNEE_AIR_M), grid.at(p + KNEE_AIR_M));
+                for z in from[2]..=to[2] {
+                    for y in from[1]..=to[1] {
+                        near[grid.index([from[0], y, z])..=grid.index([to[0], y, z])].fill(true);
+                    }
+                }
             }
+            (first, points, near)
+        });
+        // the legs' own points, skinned as drawn, one to each centimetre
+        let mut rows = Vec::new();
+        crate::hero_locomotion::write_skin_rows_exact(pose, bind, joints, &mut rows);
+        let skinned = gather(finest(model), 4, |v| {
+            let main = usize::from(v.joints[(0..4).max_by_key(|&k| v.weights[k]).unwrap_or(0)]);
+            let side = legs.iter().position(|l| main == l.0 || main == l.1)?;
             let p = Vec3::from(v.pos).extend(1.0);
             let mut out = Vec3::ZERO;
             for (&j, w) in v.joints.iter().zip(v.weights) {
-                let r = |k: usize| rows.get(usize::from(j) * 3 + k).map_or(0.0, |&r| glam::Vec4::from(r).dot(p));
-                out += Vec3::new(r(0), r(1), r(2)) * (f32::from(w) / 255.0);
+                if w > 0 {
+                    let r = |k: usize| rows.get(usize::from(j) * 3 + k).map_or(0.0, |&r| glam::Vec4::from(r).dot(p));
+                    out += Vec3::new(r(0), r(1), r(2)) * (f32::from(w) / 255.0);
+                }
             }
-            Some(body(out))
-        }).collect();
-        let hip = body(pose.pos[thigh]);
-        let line = (body(pose.pos[foot]) - hip).normalize_or(Vec3::Z);
-        let (mut best, mut fewest) = (0.0, usize::MAX);
+            Some((side, body(out)))
+        });
+        let cube = Cells::new(lo, hi, 0.01);
+        let mut taken = [vec![0_u64; cube.len() / 64 + 1], vec![0_u64; cube.len() / 64 + 1]];
+        let mut leg: [Vec<Vec3>; 2] = [Vec::new(), Vec::new()];
+        for (side, at) in skinned {
+            let c = cube.index(cube.at(at));
+            if taken[side][c / 64] & (1 << (c % 64)) == 0 {
+                taken[side][c / 64] |= 1 << (c % 64);
+                leg[side].push(at);
+            }
+        }
+        (leg, of_car.join().unwrap_or_else(|_| (vec![u32::MAX; grid.len()], Vec::new(), vec![false; grid.len()])))
+    });
+    // from `k` to the car's nearest point not behind it, up to the air asked
+    let air_at = |k: Vec3| {
+        let mut least = KNEE_AIR_M * KNEE_AIR_M;
+        if near[grid.index(grid.at(k))] {
+            let (from, to) = (grid.at(k - KNEE_AIR_M), grid.at(k + KNEE_AIR_M));
+            for z in from[2]..=to[2] {
+                for y in from[1]..=to[1] {
+                    for x in from[0]..=to[0] {
+                        let mut next = first[grid.index([x, y, z])];
+                        while let Some(&(p, after)) = points.get(next as usize) {
+                            if p.z > k.z - 0.02 {
+                                least = least.min(p.distance_squared(k));
+                            }
+                            next = after;
+                        }
+                    }
+                }
+            }
+        }
+        least.sqrt()
+    };
+    let search = |side: usize| {
+        let (mut best, mut most) = (0.0_f32, f32::MIN);
+        // the point that last ruled a turn out is likely to rule out the next
+        let mut tight = 0;
+        let mut at_turn = |turn: f32, most: f32| {
+            let q = Quat::from_axis_angle(lines[side], turn);
+            // the least air any point has at `turn`: forward of the hip and above the anchor
+            // from the car, and all of them from the rim, which asks more
+            let mut least = KNEE_AIR_M;
+            for i in std::iter::once(tight).chain(0..leg[side].len()) {
+                let Some(&k) = leg[side].get(i) else { continue };
+                let at = hips[side] + q * (k - hips[side]);
+                let mut air = (wheel.from_rim(0, (at - seat) * scale) - wheel.grips[0].tube) / scale - RIM_MORE_M;
+                if k.z - seat.z > 0.3 && k.y > seat.y {
+                    air = air.min(air_at(at));
+                }
+                if air < least {
+                    (least, tight) = (air, i);
+                    // no better than a turn already found
+                    if least <= most {
+                        break;
+                    }
+                }
+            }
+            least
+        };
         for n in 0..=KNEE_TURN_RAD.1 * 2 {
             // 0, then one step each way, then two
             let turn = KNEE_TURN_RAD.0 * ((n + 1) / 2) as f32 * if n % 2 == 0 { -1.0 } else { 1.0 };
-            let q = Quat::from_axis_angle(line, turn);
-            // forward of the hip and above the anchor it must clear the car; all of it, the rim
-            let close = leg.iter().filter(|&&k| {
-                let at = hip + q * (k - hip);
-                let in_space = (at - seat) * scale;
-                wheel.from_rim(0, in_space) - wheel.grips[0].tube < LEG_RIM_AIR_M * scale
-                    || (k.z - seat.z > 0.3 && k.y > seat.y && touches(at))
-            }).count();
-            if close < fewest {
-                (best, fewest) = (turn, close);
+            let least = at_turn(turn, most);
+            if least > most {
+                (best, most) = (turn, least);
             }
-            if fewest == 0 {
+            if most >= KNEE_AIR_M {
                 break;
             }
         }
+        // with no step giving the whole air, halves and quarters of a step round the best
+        for part in [0.5, 0.25] {
+            if most >= KNEE_AIR_M {
+                break;
+            }
+            let round = best;
+            for turn in [round - KNEE_TURN_RAD.0 * part, round + KNEE_TURN_RAD.0 * part] {
+                let least = at_turn(turn, most);
+                if least > most {
+                    (best, most) = (turn, least);
+                }
+            }
+        }
         best
+    };
+    let turns = std::thread::scope(|scope| {
+        let other = scope.spawn(|| search(1));
+        [search(0), other.join().unwrap_or(0.0)]
     });
+    KNEE_SEARCH_US.store(started.elapsed().as_micros() as u32, std::sync::atomic::Ordering::Relaxed);
     *kept = Some((key, turns));
     turns
 }

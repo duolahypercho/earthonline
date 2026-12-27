@@ -438,23 +438,27 @@ fn the_slid_seat_fits_the_driver_it_holds() {
     let rig = lib.player_live_rig.as_ref().unwrap();
     let repo = eo_data::DataPaths::discover().unwrap().repo_root;
     let mut faults = Vec::new();
-    // the cars whose seat is a node of its own; sedanLuxe, wagon and deliveryVan wait for theirs
-    for body in ["sedan", "patrolSedan"] {
-        let model = lib.meta.vehicle_models[body];
+    for body in ["sedan", "sedanLuxe", "sedanSport", "wagon", "deliveryVan", "patrolSedan", "pickup", "compactSUV"] {
+        let Some(&model) = lib.meta.vehicle_models.get(body).filter(|m| lib.meta.driver_cabins.contains_key(m)) else {
+            eprintln!("{body}: skipped, the library has no driver cabin for it");
+            continue;
+        };
         let file = repo.join("public").join(lib.meta.vehicle_lods[body][0].url.trim_start_matches('/'));
         let shape = eo_agents::vehicle_rig::Model::read(&std::fs::read(file).unwrap()).unwrap();
         let slide = Vec3::from(lib.meta.seat_slides.get(&model).copied().unwrap_or_default());
-        if !shape.prims.iter().any(|p| eo_agents::seat_slide::of_seat(&shape, p.node)) {
-            eprintln!("{body}: the driver's seat is part of a bigger mesh; it is left where it is");
-            continue;
-        }
+        // a seat that is part of a bigger mesh is left where it is, and its back and restraint
+        // cannot be told from the rest: the knees and the rim are still held
+        let own_seat = shape.prims.iter().any(|p| eo_agents::seat_slide::of_seat(&shape, p.node));
         let anchor = Vec3::from(lib.meta.driver_cabins[&model].seat);
         let origin = origin(&lib, model);
         let wheel = wg::Wheel::of(&lib, model).unwrap().in_space(origin, 1.0);
         let car = GpuAgent { model, rot: glam::Quat::IDENTITY.to_array(), scale: 1.0, ..Default::default() };
         let mut person = eo_agents::occupants::seated(&lib, &car, lib.meta.player_model, 1.0).unwrap();
         let mut rows = Vec::new();
+        wg::KNEE_SEARCH_US.store(0, std::sync::atomic::Ordering::Relaxed);
         assert!(wg::hold(&lib, &car, &mut person, &mut rows));
+        let search_us = wg::KNEE_SEARCH_US.load(std::sync::atomic::Ordering::Relaxed);
+        eprintln!("{body}: knee search {search_us} us, own seat {own_seat}");
         let mesh = skin(&lib, rig.model, &rows);
         let joints = |names: &[&str]| -> Vec<Vec3> {
             let set: Vec<usize> = names.iter().map(|n| joint(n)).collect();
@@ -475,6 +479,11 @@ fn the_slid_seat_fits_the_driver_it_holds() {
         let back_of_body = joints(&["Bip01 Spine1", "Bip01 Spine2", "Bip01 L Clavicle", "Bip01 R Clavicle"]).iter()
             .filter(|v| near(v) && band(v, 0.28, 0.38)).map(|v| v.z).fold(f32::MAX, f32::min);
         let gap = back_of_body - back_of_seat;
+        // a seat node with no back behind the driver (seat_slide.rs leaves such a seat where it is)
+        let own_seat = own_seat && back_of_seat > f32::MIN;
+        if !own_seat {
+            eprintln!("{body}: no seat back of its own to read; back and restraint not checked");
+        }
         let legs = joints(&["Bip01 L Thigh", "Bip01 R Thigh", "Bip01 L Calf", "Bip01 R Calf"]);
         let thigh = legs.iter().map(|v| {
             let p = *v - origin;
@@ -489,10 +498,10 @@ fn the_slid_seat_fits_the_driver_it_holds() {
         let restraint = seat.iter().filter(|v| near(v) && band(v, 0.55, 0.8)).map(|v| v.z).fold(f32::MIN, f32::max);
         let skull = head.iter().filter(|v| band(v, 0.55, 0.8)).map(|v| v.z).fold(f32::MAX, f32::min);
         eprintln!("{body}: seat slid {slide:.3} m, back to seat back {gap:.3}, legs from rim {thigh:.3}, knees from dash {dash:.3}, head before restraint {:.3}; nearest the knees: {ahead}, seat moved {slide:.3}", skull - restraint);
-        if !(-0.03..=0.03).contains(&gap) { faults.push(format!("{body}: {:.0} cm between back and seat back", gap * 100.0)); }
+        if own_seat && !(-0.03..=0.03).contains(&gap) { faults.push(format!("{body}: {:.0} cm between back and seat back", gap * 100.0)); }
         if thigh < 0.03 { faults.push(format!("{body}: a leg {:.1} cm from the rim", thigh * 100.0)); }
         if dash < 0.02 { faults.push(format!("{body}: a knee {:.1} cm from the dash", dash * 100.0)); }
-        if skull - restraint < -0.005 { faults.push(format!("{body}: the head {:.1} cm into its restraint", (restraint - skull) * 100.0)); }
+        if own_seat && skull - restraint < -0.005 { faults.push(format!("{body}: the head {:.1} cm into its restraint", (restraint - skull) * 100.0)); }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
