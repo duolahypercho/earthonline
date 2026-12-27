@@ -128,6 +128,8 @@ fn every_module(what: &str) {
                     } else {
                         let rays = crate::agents::car_rt_glass_source(&src).expect("the windows' splice point");
                         assert_eq!(rays.contains("ag_dg_open = select(1.0, ag_dg_saw("), day, "{what}: the windows' rays");
+                        // seen from inside its car a pane mirrors the dark cabin: no ray, no open sky
+                        assert_eq!(rays.contains("ag_dg_open *= 0.0;"), day, "{what}: the pane from inside");
                         check(&format!("{what} window rays"), &rays);
                         let rays = with_shader_features(market, || crate::agents::car_rt_glass_source(&src)).expect("the windows' splice point");
                         assert!(rays.contains("= lk_interior_diffuser_d2("), "{what}: the market's lamps");

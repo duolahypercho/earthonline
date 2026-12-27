@@ -120,6 +120,27 @@ fn ag_rt_map_lo(slot: u32, d: vec3<f32>) -> vec4<f32> {
 // Before look_light: sample the car's traced octahedral map for paint lacquer/base coat,
 // thin glass, and smooth bare metal (zero per-fragment ray queries).
 fn ag_rt_prepare(in: AgOut, g: AgSurf, k: AgCar, paint: bool) {
+    // Seen from inside its own car a pane's inner face mirrors the dark cabin, not the street or the
+    // sky: a ray or a map from there skips the car and finds the lit houses (grey shards on the glass).
+    // The dash's faint reflection by day is the windscreen's (car_windscreen.wgsl). No ray is traced.
+// sf:CAR_GLASS&CAR_DAY_GLASS+
+    if (k.glass && k.role != AG_ROLE_LENS && ag_cg_eye_inside(ag_agents[in.agent])) {
+        ag_dg_open *= 0.0; // (nor the day's open-sky mix)
+        ag_rt_rad = vec3<f32>(0.0);
+        ag_rt_sky = 0.0;
+        ag_rt_w = 1.0;
+        ag_rt_mode = 2u;
+        return;
+    }
+// sf:CAR_GLASS&!CAR_DAY_GLASS+
+    if (k.glass && k.role != AG_ROLE_LENS && ag_cg_eye_inside(ag_agents[in.agent])) {
+        ag_rt_rad = vec3<f32>(0.0);
+        ag_rt_sky = 0.0;
+        ag_rt_w = 1.0;
+        ag_rt_mode = 2u;
+        return;
+    }
+// sf:end
     ag_rt_mode = 0u;
     if (frame.copy_step.z > 0.5) {
         return;
