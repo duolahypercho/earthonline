@@ -47,7 +47,9 @@ pub(crate) fn with<R>(on: bool, body: impl FnOnce() -> R) -> R {
     body()
 }
 
-fn asked() -> bool {
+/// Whether this run asked for it (the app gives the playable house its volume, the draw shader
+/// drops that house's baked window light).
+pub fn asked() -> bool {
     #[cfg(test)]
     if let Some(on) = FORCED.get() {
         return on;

@@ -4273,8 +4273,14 @@ fn kit_chart(uv: vec2f, dx: vec2f, dy: vec2f, px: vec3f, py: vec3f, n: vec3f) ->
 // A placed model (the house, its furniture, any part lower than a storey): the rules that dress a
 // city building's walls (base course, belt courses, coping, age, decals, splash, patina) are not for it.
 var<private> bd_placed: bool = false;
+// (`--rooms-by-traced-light`; look.rs sets it) the house's own baked window light gives way to the rays.
+const HS_ROOM_TRACED: bool = false;
 
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES-
+fn ivf_room() -> bool { return false; }
+// sf:end
 // sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+fn ivf_room() -> bool { return ivf_indoors; }
 // Whether this fragment's surface faces a room and not the weather (`shade` asks once).
 var<private> ivf_indoors: bool = false;
 
@@ -6278,6 +6284,7 @@ fn shade(in: VOut) -> vec4<f32> {
             // The final fitted layer precedes floor, yard, street and kitchen probes and the common boards.
             layer = i32(textureNumLayers(kit_albedo)) - 6;
         }
+        let honey_floor = !local_scan && !table_board && n.y > 0.7;
         if (waxed && !floor_survey) {
             let board = in.ft.x / .18;
             let row = (u32(max(0.,floor(board))) * 5u + in.material) % 8u;
@@ -6299,6 +6306,12 @@ fn shade(in: VOut) -> vec4<f32> {
         s.rough = textureSampleGrad(kit_orm, kit_sampler, uv, layer, uv_dx * gs_u, uv_dy * gs_u).g;
         let bump = textureSampleGrad(kit_normal, kit_sampler, uv, layer, uv_dx * gs_u, uv_dy * gs_u).xyz * 2.0 - 1.0;
 // sf:end
+        if (honey_floor) {
+            // Oiled oak is honey to mid brown: a board that reads near black is brought up to it.
+            let y = max(dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.02);
+            let lift = clamp(0.16 / y, 1.0, 2.6);
+            s.albedo = s.albedo * lift * mix(vec3<f32>(1.0), vec3<f32>(1.18, 0.98, 0.72), clamp(lift - 1.0, 0.0, 1.0));
+        }
         let relief = select(select(1.0, m.params.z, local_scan), select(0.28,look.oak_finish[1].x,oak_finish), table_board);
 // sf:CONTINUOUS_SURFACES+
         s.n = uv_relief(n, cc0_drx, cc0_dry, uv_dx, uv_dy, bump, relief);
@@ -6450,10 +6463,11 @@ fn shade(in: VOut) -> vec4<f32> {
                 }
             }
         }
-        if (SF_HOUSE && vo_house_z(in) > .5 && !measured_room) {
+        let by_rays = HS_ROOM_TRACED && ivf_room();
+        if (SF_HOUSE && vo_house_z(in) > .5 && !measured_room && !by_rays) {
             rm_emit += s.albedo * (1.-s.metal) * floor_daylight(in.world, s.n) / PI;
         }
-        let window = 0.76 * transfer.x * (look.hemi_sky.rgb + look.key.rgb * max(look.key_dir.y, 0.0));
+        let window = select(0.76, 0.0, by_rays) * transfer.x * (look.hemi_sky.rgb + look.key.rgb * max(look.key_dir.y, 0.0));
         let pendant = transfer.y * (1.-porch_field.z) * hs_lamp(vec3<f32>(1.55, 1.05, 0.56));
         if (SF_HOUSE && measured_room) {
             // Direct sunlight still comes from the current cascaded shadow map.
@@ -6740,7 +6754,9 @@ fn shade(in: VOut) -> vec4<f32> {
             let reflection=.5*(rs*rs+rp*rp);
             return vec4<f32>(window_trace(in.world+.002*ray,ray,1e8,0u).rgb, 2.*reflection/(1.+reflection));
         }
-        if (!outward) {
+        // With `--glass-rt` the street face takes the city's glass (traced reflection, the real room
+        // behind it), not the low captured picture of the street.
+        if (!outward || SF_GLASS_RT) {
             n_light = n;
             skip_tail = true;
         } else {

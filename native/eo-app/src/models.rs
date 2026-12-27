@@ -861,6 +861,15 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         args.look.dynamic_lighting,
         eo_render::rt_scene::rt_underground(),
     );
+    // (`--rooms-by-traced-light`) the house's rooms need its walls in the ray scene
+    if eo_render::rooms_traced_light::asked()
+        && !eo_render::rt_scene::rt_underground()
+        && let Some((a, b)) = world.house_objects
+        && a < b
+    {
+        traced_models.push(a..b);
+        traced_models = merge_non_empty_ranges(traced_models);
+    }
     if features.trace_authored && let Some(lm) = &world.landmarks {
         // Keep moving landmark parts out of the large, immutable city cells.
         let spans = lm.lift_parts.iter().map(|(_, first, count)| (*first, *count)).chain(lm.ferry_clock_hands);
@@ -1582,6 +1591,14 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             market, gas_shop, world.station.as_ref().and_then(|s| s.lights_spec()), world.landmarks.is_some(),
         );
         if let Some(v) = world.stucco_house.as_ref().and_then(|h| h.volume) {
+            if vols.len() >= eo_render::interior_volumes::MAX_INTERIOR_VOLUMES {
+                vols.pop();
+            }
+            vols.push(v);
+        }
+        if eo_render::rooms_traced_light::asked()
+            && let Some(v) = world.house.as_ref().and_then(|h| h.interior_volume())
+        {
             if vols.len() >= eo_render::interior_volumes::MAX_INTERIOR_VOLUMES {
                 vols.pop();
             }
