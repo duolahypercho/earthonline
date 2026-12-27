@@ -1136,6 +1136,8 @@ impl Flags {
                 s if eo_agents::people_variety::accepts(s) => {} // read by eo-agents (people_variety.rs)
                 s if eo_render::plate_blur::accepts(s) => {} // read by eo-render (plate_blur.rs)
                 s if eo_render::animal_coats::accepts(s) => {} // read by eo-render (animal_coats.rs)
+                s if eo_render::people_surface::accepts(s) => {} // read by eo-render (people_surface.rs)
+                s if eo_agents::alive::accepts(s) => {} // read by eo-agents (alive.rs)
                 s if eo_agents::props::umbrella_hold_accepts(s) => {} // read by eo-agents (props.rs)
                 s if eo_render::far_cars::accepts(s) => {} // read by eo-render (far_cars.rs)
                 s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)

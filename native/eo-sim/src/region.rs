@@ -60,6 +60,10 @@ pub enum People {
     None,
 }
 
+/// (`--camera-stops-cars`, off by default; eo-app sets it) Cars keep their lane
+/// and stop for the camera's places (`Region::camera`) as for a person on foot.
+pub static CAMERA_STOPS_CARS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[derive(Clone, Copy, Debug)]
 pub struct RegionConfig {
     pub seed_int: u32,
@@ -2070,6 +2074,12 @@ impl Region {
             self.fleet.sense_traffic_observation(net, observation);
         }
         if let Some(person) = self.on_foot_player { self.fleet.sense_person(net, person); }
+        // (`--camera-stops-cars`) a film or free camera's places stop a car as a person does
+        if CAMERA_STOPS_CARS.load(std::sync::atomic::Ordering::Relaxed) {
+            for &eye in &self.camera {
+                self.fleet.sense_person(net, eye);
+            }
+        }
         // (`--npc-life`) ambient cars brake for residents crossing on foot, and treat
         // residents' moving cars as obstacles.
         for &person in &resident_people {

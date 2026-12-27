@@ -186,6 +186,7 @@ pub fn life_switch(arg: &str) -> bool {
         "--people-city-light" | "--no-people-city-light" => {} // read by eo-render agents.rs
         "--hair-break" | "--no-hair-break" => {} // read by eo-render agents.rs
         "--platform-riders" | "--no-platform-riders" => {} // read by trains.rs `platform_riders`
+        "--camera-stops-cars" | "--no-camera-stops-cars" => eo_sim::region::CAMERA_STOPS_CARS.store(arg == "--camera-stops-cars", std::sync::atomic::Ordering::Relaxed),
         _ => return eo_player::car_fx::switch(arg),
     }
     true
@@ -6131,6 +6132,14 @@ impl AgentRuntime {
                         if film && eo_agents::platform_riders::on() {
                             self.eye_start.clear(piece, cam.eye, &mut self.scratch);
                         }
+                    }
+                    if let Some(lib) = self.lib.as_deref()
+                        && eo_agents::alive::on()
+                    {
+                        // standing people watch a train that is near.
+                        let class = |a: &GpuAgent| lib.models.get(a.model as usize).map(|m| (m.class, m.skeleton));
+                        let cars: Vec<[f32; 2]> = self.scratch.iter().filter(|a| a.clip & 255 == 1 && class(a).is_some_and(|c| c.1 == eo_agents::rail::RAIL)).map(|a| [a.pos[0], a.pos[2]]).collect();
+                        eo_agents::alive::turn_to(|a| a.clip == eo_agents::CLIP_IDLE && a.speed < 0.1 && a.flags & eo_agents::AGENT_PLAYER == 0 && class(a).is_some_and(|c| c.0 == eo_agents::CLASS_PERSON), &cars, &mut self.scratch);
                     }
                     if let Some(lib) = self.lib.as_deref() {
                         eo_agents::attached::hide_strays(|m| eo_agents::attached::piece_of(lib, m), &mut self.scratch);

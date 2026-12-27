@@ -86,7 +86,60 @@ fn leg(hip: Vec3, bind: &[Vec3], foot: [Mat4; 2], k: f32) -> [Mat4; 4] {
     ]
 }
 
+/// (`--people-alive`) What a living loop adds to the idle pose.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Life {
+    /// Head turned (radians, +left), and bowed.
+    look: f32,
+    nod: f32,
+    /// The right forearm raised to be looked at, 0..1.
+    wrist: f32,
+    /// Weight moved across the hips, metres.
+    lean: f32,
+    /// The left foot set aside, metres, and lifted while it travels.
+    step: f32,
+    lift: f32,
+}
+
+/// Living loop `v` at `p` (0..1 of its 11.4 s). Every one begins and ends in
+/// the idle pose, so any may follow any.
+fn life(v: u32, p: f32) -> Life {
+    // up over 0.08 of the loop from `a`, down from `b`
+    let held = |a: f32, b: f32| ramp(a, a + 0.08, p) * (1. - ramp(b, b + 0.08, p));
+    let mut l = Life::default();
+    match v % crate::alive::VARIANTS {
+        0 => {
+            l.look = 0.85 * held(0.10, 0.30) - 0.55 * held(0.58, 0.72);
+            l.lean = 0.035 * held(0.35, 0.80);
+        }
+        1 => {
+            l.look = -0.75 * held(0.06, 0.20) + 0.30 * held(0.70, 0.84);
+            l.nod = 0.32 * held(0.36, 0.62);
+            l.lean = -0.04 * held(0.25, 0.70);
+        }
+        2 => {
+            l.wrist = held(0.24, 0.48);
+            l.nod = 0.38 * held(0.28, 0.46);
+            l.look = -0.25 * held(0.28, 0.46) + 0.70 * held(0.66, 0.84);
+        }
+        _ => {
+            // aside and, later, back: the foot is off the ground only as it goes
+            l.step = 0.17 * held(0.22, 0.66);
+            // (sin of PI in f32 is a hair under zero)
+            let travel = |a: f32| (PI * ((p - a) / 0.08).clamp(0., 1.)).sin().max(0.);
+            l.lift = 0.045 * (travel(0.22) + travel(0.66));
+            l.lean = 0.05 * held(0.27, 0.66);
+            l.look = 0.60 * held(0.40, 0.55);
+        }
+    }
+    l
+}
+
 fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
+    living_pose(s, sk, clip, phase, Life::default())
+}
+
+fn living_pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32, life: Life) -> [Mat4; 55] {
     let t = phase * TAU;
     let walking = clip == crate::CLIP_WALK;
     let talking = clip == crate::CLIP_TALK;
@@ -97,6 +150,9 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
         shoe(sk.pos[49], 1., phase, walking, ball),
         shoe(sk.pos[53], -1., (phase + 0.5).fract(), walking, ball),
     ];
+    let mut feet = feet;
+    let aside = Mat4::from_translation(Vec3::new(life.step, life.lift, 0.));
+    feet[0] = feet[0].map(|m| aside * m);
     let (mut shift, pelvis, chest_yaw, roll) = if walking {
         let step = (2. * t - 0.41).cos();
         (
@@ -117,6 +173,8 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
             -0.027 - 0.021 * (t - 0.48).sin(),
         )
     };
+    shift.x += life.lean + 0.5 * life.step;
+    let chest_yaw = chest_yaw + 0.22 * life.look;
     // At long strides lower the pelvis just enough to keep both knees
     // within reach. The solver never stretches the leg to reach a shoe.
     for (i, j) in [47, 51].into_iter().enumerate() {
@@ -158,6 +216,7 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
     } else {
         (0.012 + 0.025 * t.sin(), 0.06 * (t - 0.31).sin())
     };
+    let (nod, glance) = (nod + life.nod, glance + 0.85 * life.look);
     bones[4] = joint(
         chest,
         sk.pos[4],
@@ -195,6 +254,8 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
             1.78 + 0.032 * t.sin()
         } else if gesturing {
             0.67 + 0.18 * (t - 0.51).cos() + 0.12 * (3. * t).sin()
+        } else if k < 0. {
+            1.25 * life.wrist
         } else {
             0.
         };
@@ -447,6 +508,38 @@ fn standing_and_seated(s: &Shape, sk: &BipSkeleton) -> (Pose, Pose) {
     (stand, seated)
 }
 
+/// (`--people-alive`) The standing slot as `VARIANTS` loops of `CYCLES` idle
+/// cycles each, every loop with its closing frame; standing families pick among
+/// them.
+fn bake_living(bones: &mut Vec<[f32; 4]>, start: usize, meta: &mut crate::library::Meta, s: &Shape, sk: &BipSkeleton, cycle: u32) {
+    let slot = crate::CLIP_IDLE as usize;
+    let frames = cycle * crate::alive::CYCLES;
+    let seconds = meta.clip_seconds[slot] * crate::alive::CYCLES as f32;
+    meta.clip_base[slot] = ((bones.len() - start) / (3 * JOINTS.len())) as u32;
+    meta.clip_frames[slot] = (frames + 1) * crate::alive::VARIANTS;
+    // a whole-slot sweep plays at the right speed; one loop alone is the player's
+    meta.clip_seconds[slot] = seconds * crate::alive::VARIANTS as f32;
+    meta.motion.player_seconds[slot] = seconds;
+    for v in 0..crate::alive::VARIANTS {
+        for i in 0..=frames {
+            let p = (i % frames) as f32 / frames as f32;
+            for mat in living_pose(s, sk, slot as u32, (p * crate::alive::CYCLES as f32).fract(), life(v, p)) {
+                bones.extend((0..3).map(|r| mat.row(r).to_array()));
+            }
+        }
+        for family in [Family::Idle, Family::Wait, Family::Listen] {
+            meta.motion.loops[slot].push(LoopMeta {
+                family,
+                role: format!("living-{v}-{family:?}"),
+                first: v * (frames + 1),
+                frames,
+                seconds,
+                ..Default::default()
+            });
+        }
+    }
+}
+
 pub(crate) fn bake(lib: &mut Library, vehicle_poses: bool, fitted: bool) {
     let shape = Shape::new(0, 0);
     let shape = if fitted { shape.fitted() } else { shape };
@@ -463,7 +556,12 @@ pub(crate) fn bake(lib: &mut Library, vehicle_poses: bool, fitted: bool) {
     let start = lib.bones.len();
     // Each standing loop stores a copy of frame zero at the end. Even at
     // the wrap, linear interpolation never reaches the next pose in a slot.
+    let living = crate::alive::on();
     for (slot, frames) in cycles.into_iter().enumerate() {
+        if living && slot == crate::CLIP_IDLE as usize {
+            bake_living(&mut lib.bones, start, meta, &shape, &sk, frames);
+            continue;
+        }
         meta.clip_base[slot] = ((lib.bones.len() - start) / (3 * JOINTS.len())) as u32;
         let count = frames + u32::from(slot != 0);
         meta.clip_frames[slot] = count;
@@ -665,4 +763,20 @@ mod tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn people_alive_loops_start_and_end_in_the_idle_pose() {
+    for v in 0..crate::alive::VARIANTS {
+        assert_eq!(life(v, 0.), Life::default());
+        assert_eq!(life(v, 0.999_99), Life::default());
+        assert!((1..100).any(|i| life(v, i as f32 / 100.) != Life::default()), "{v}");
+    }
+    let shape = Shape::new(0, 0).fitted();
+    let sk = bind(&shape);
+    let head = |l: Life| living_pose(&shape, &sk, crate::CLIP_IDLE, 0.2, l)[5].transform_vector3(Vec3::Z).x;
+    assert!(head(life(0, 0.2)) - head(Life::default()) > 0.4);
+    let foot = |p: f32| living_pose(&shape, &sk, crate::CLIP_IDLE, 0., life(3, p))[49].transform_point3(sk.pos[49]);
+    assert!((foot(0.5).x - foot(0.0).x - 0.17).abs() < 0.01 && foot(0.26).y > foot(0.0).y + 0.02);
 }

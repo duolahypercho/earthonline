@@ -849,6 +849,7 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
         src = src.replacen("const SF_PEOPLE_CITY_LIGHT: bool = false;", "const SF_PEOPLE_CITY_LIGHT: bool = true;", 1);
     }
     src = crate::animal_coats::source(src, crate::animal_coats::on());
+    src = crate::people_surface::draw(src, crate::people_surface::on());
     if generated {
         // (`--shared-skeleton`, eo-agents `humans::refit`) a generated person
         // refitted onto a crowd skeleton carries its head's move in
@@ -1135,7 +1136,7 @@ pub(crate) fn city_wardrobe(source: String, on: bool) -> String {
     if !on {
         return source;
     }
-    source.replace("CLOSET_CITY: bool = false;", "CLOSET_CITY: bool = true;")
+    crate::people_surface::wardrobe(source.replace("CLOSET_CITY: bool = false;", "CLOSET_CITY: bool = true;"), crate::people_surface::on())
 }
 
 /// (`--hair-break`, with `--people-variety`; off by default) the crowd's hair in
