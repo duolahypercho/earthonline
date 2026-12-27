@@ -9,12 +9,12 @@ Each rule below is on with `--interior-light`. Its own `--no-` form still refuse
 | Area | Switches |
 | --- | --- |
 | Camera and colour | `--room-exposure`, `--room-local-exposure`, `--indoor-meter`, `--indoor-reach`, `--indoor-white` |
-| Lamps | `--bulb-light`, `--room-lamp-limit` |
-| Traced light | `--rooms-by-traced-light`, `--room-bounce-mean`, `--room-cell-memory`, `--room-sun-patch`, `--ray-true-albedo`, `--ray-turf-tone` (only with `--one-lawn`) |
+| Lamps | `--bulb-light`, `--room-lamp-limit`, `--room-lamp-body` |
+| Traced light | `--rooms-by-traced-light`, `--room-bounce-mean`, `--room-cell-memory`, `--room-sun-patch`, `--ray-true-albedo`, `--ray-turf-tone` (only with `--one-lawn`), `--room-cell-blend`, `--room-window-rays` |
 | Steadiness and edges | `--room-light-frames`, `--room-shared-weights`, `--room-smooth`, `--room-edge-light` |
 | Surfaces and air | `--indoor-finish`, `--coat-ledger`, `--thin-cloth-light`, `--room-contact-shade`, `--room-air` |
 
-Some rules work on another switch: `--room-cell-memory` on `--room-bounce-mean`, and `--room-sun-patch` on `--bounce-by-ray` (which needs `--lumen-hit-cache`). `--interior-light` brings what its members stand on (`room_base::MEMBERS`), `--bounce-by-ray` included, where the machine can trace rays.
+Some rules work on another switch: `--room-cell-memory` on `--room-bounce-mean`, and `--room-sun-patch` on `--bounce-by-ray` (which needs `--lumen-hit-cache`), and `--room-window-rays` on `--lumen` with `--probe-spatial-filter`. `--interior-light` brings what its members stand on (`room_base::MEMBERS`), `--bounce-by-ray` included, where the machine can trace rays.
 
 The base itself also: takes baked light out of rooms; draws a window pane seen from a room as clear glass; lets rays through window glass; gives no sky to a ray that leaves a closed room; adds no haze; and, past 32 rooms, keeps the ones the eye is in and then the nearest.
 

@@ -1423,4 +1423,59 @@ mod tests {
         assert!(crate::parse_args_from(&["--flags-prefix".into(), "nope".into()]).is_err());
         assert!(crate::parse_args_from(&["--flags".into()]).is_err());
     }
+
+    /// Every switch this file registers, both forms: the names written out, read from this file's
+    /// own text, and the lists it takes from other modules.
+    fn registered_by_name() -> Vec<String> {
+        let source = include_str!("flags.rs");
+        let code = source.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+        let quoted = |line: &str| line.split('"').skip(1).step_by(2).map(str::to_owned).collect::<Vec<_>>();
+        let mut names = Vec::new();
+        let mut listed: Vec<String> = Vec::new();
+        for line in code.lines().map(str::trim) {
+            if line.starts_with("for name in [") {
+                listed = quoted(line);
+            } else if line.starts_with("registered.insert((format!") {
+                assert!(line.contains("\"--{name}\"") && !listed.is_empty(), "a registration this test cannot read: {line}");
+                names.extend(listed.iter().flat_map(|n| [format!("--{n}"), format!("--no-{n}")]));
+            } else if line == "registered.insert((on.into(), off.into()));" {
+                // the indirect draws' three pairs, added below
+                assert!(code.contains("for [on, off] in [eo_render::icb_draws::SWITCHES, eo_render::icb_draws::RAY_SWITCHES, eo_render::icb_draws::COLOUR_SWITCHES] {"), "a registration this test cannot read: {line}");
+            } else if line.starts_with("registered.extend(") {
+                assert!(line.starts_with("registered.extend(lumen::pairs()"), "a registration this test cannot read: {line}");
+            } else if line.starts_with("registered.insert(") {
+                let forms = quoted(line);
+                assert!(forms.len() == 2 && forms.iter().all(|f| f.starts_with("--")), "a registration this test cannot read: {line}");
+                names.extend(forms);
+            }
+        }
+        let icb = [eo_render::icb_draws::SWITCHES, eo_render::icb_draws::RAY_SWITCHES, eo_render::icb_draws::COLOUR_SWITCHES];
+        names.extend(icb.iter().flatten().map(|n| n.to_string()));
+        names.extend(super::lumen::pairs().flatten().map(str::to_owned));
+        names
+    }
+
+    /// Registered switches only `--play` takes: main.rs refuses them on purpose.
+    const PLAY_ONLY: &[&str] = &["--clear-starter-parking", "--no-clear-starter-parking"];
+
+    /// A switch registered here and read by no parser makes the game refuse to start
+    /// (`--far-lamp-light` did). Parsing only: no window, no graphics card.
+    #[test]
+    fn every_registered_switch_is_known_to_the_command_line() {
+        let _house_flags = crate::house_furnishings::house_plan_guard();
+        let names = registered_by_name();
+        assert!(names.len() > 400 && names.iter().any(|n| n == "--far-lamp-light"), "{} names read", names.len());
+        let unknown = |r: anyhow::Result<()>| r.is_err_and(|e| format!("{e:#}").contains("unknown argument"));
+        let mut refused = Vec::new();
+        for name in &names {
+            let main = |args: &[&str]| crate::census_parse_main(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+            if !PLAY_ONLY.contains(&name.as_str()) && unknown(main(&[name])) && unknown(main(&["--play-look", name])) {
+                refused.push(format!("{name} (main.rs)"));
+            }
+            if !crate::switches::PLAY_REFUSES.contains(&name.as_str()) && unknown(crate::play::parse_full_for_test(&["--play".to_string(), name.clone()])) {
+                refused.push(format!("{name} (play.rs)"));
+            }
+        }
+        assert!(refused.is_empty(), "registered in flags.rs and unknown to the command line: {refused:#?}");
+    }
 }
