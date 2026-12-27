@@ -17,6 +17,15 @@ const RDI_MOVER_HOLD: f32 = 8.0;
 @group(2) @binding(8) var rdi_history_in: texture_2d<f32>;
 @group(2) @binding(9) var rdi_history_out: texture_storage_2d<rgba16float, write>;
 
+// (`--lamp-top-shadows`, bit 16 of params.y) the three strongest lamps of a pixel are each traced
+// every frame and only the weaker rest is picked among, so the share's noise is the rest's alone;
+// a still pixel's history counts four times the frames. The two further ranks ride in `m`.
+const RDI_TOP_FRAMES: f32 = 64.0;
+const RDI_NO_RANK: u32 = 0x7ffu;
+const RDI_TOP_MARK: u32 = 0x400000u;
+
+fn rdi_top() -> bool { return (rdi.params.y >> 16u) != 0u; }
+
 var<private> rdi_pick_u: f32;
 var<private> rdi_tube_t: f32;
 var<private> rdi_hit_mover: bool;
@@ -50,23 +59,38 @@ fn rdi_fresh_draw(s: RdiSurface, count: u32) -> DiReservoir {
     var free = vec3<f32>(0.0);
     var lead = 0u;
     var peak = 0.0;
+    var second = RDI_NO_RANK;
+    var second_y = 0.0;
+    var third = RDI_NO_RANK;
+    var third_y = 0.0;
     var sum = 0.0;
     for (var k = 0u; k < n; k++) {
         let e = rdi_eval_irradiance(s.world, s.n, rdi_light_at(rdi_rank(k, overflow)));
         let y = lk_luma(e);
         free += e;
         sum += y;
-        if (y > peak) { peak = y; lead = k; }
+        // the place this lamp takes among the strongest; the one it displaces moves down
+        var at_k = k;
+        var at_y = y;
+        if (at_y > peak) {
+            let l = lead; let ly = peak;
+            lead = at_k; peak = at_y; at_k = l; at_y = ly;
+        }
+        if (rdi_top() && at_y > second_y) {
+            let l = second; let ly = second_y;
+            second = at_k; second_y = at_y; at_k = l; at_y = ly;
+        }
+        if (rdi_top() && at_y > third_y) { third = at_k; third_y = at_y; }
         if (!overflow) { rdi_each[k] = y; }
     }
     if (peak <= 0.0) { return rdi_empty_reservoir(); }
-    let rest = max(sum - peak, 0.0);
+    let rest = max(sum - peak - second_y - third_y, 0.0);
     let at = rdi_pick_u * rest;
     var pick = RDI_INVALID_LIGHT;
     var target_y = 0.0;
     var run = 0.0;
     for (var k = 0u; k < n; k++) {
-        if (k == lead) { continue; }
+        if (k == lead || k == second || k == third) { continue; }
         var y = 0.0;
         if (overflow) {
             y = lk_luma(rdi_eval_irradiance(s.world, s.n, rdi_light_at(k)));
@@ -79,7 +103,15 @@ fn rdi_fresh_draw(s: RdiSurface, count: u32) -> DiReservoir {
         target_y = y;
         if (run > at) { break; }
     }
-    return DiReservoir(pick, rest, max(1u, rdi.params.y), f32(rdi_rank(lead, overflow)), target_y, free.x, free.y, free.z);
+    var m = max(1u, rdi.params.y & 0xffffu);
+    if (rdi_top()) {
+        var b = RDI_NO_RANK;
+        var c = RDI_NO_RANK;
+        if (second_y > 0.0) { b = rdi_rank(second, overflow); }
+        if (third_y > 0.0) { c = rdi_rank(third, overflow); }
+        m = RDI_TOP_MARK | b | (c << 11u);
+    }
+    return DiReservoir(pick, rest, m, f32(rdi_rank(lead, overflow)), target_y, free.x, free.y, free.z);
 }
 
 // A person, a vehicle or a posed figure: an instance of the dynamic pool that moves.
@@ -122,7 +154,17 @@ fn rdi_tube_head(li: RtLocalLight) -> vec3<f32> {
 // ---- the passes ----
 
 fn rdi_shaded(hp: vec2<i32>, gid: vec2<u32>, surf: RdiSurface) -> vec3<f32> {
-    return max(rdi_split_light(surf, rdi_res_in_b[rdi_flat_idx(gid)]), vec3<f32>(0.0));
+    let r = rdi_res_in_b[rdi_flat_idx(gid)];
+    var rgb = rdi_split_light(surf, r);
+    if (rdi_top() && (r.m & RDI_TOP_MARK) != 0u) {
+        for (var i = 0u; i < 2u; i++) {
+            let at = (r.m >> (11u * i)) & RDI_NO_RANK;
+            if (at >= rdi_light_count()) { continue; }
+            let li = rdi_light_at(at);
+            rgb += rdi_eval_irradiance(surf.world, surf.n, li) * rdi_visibility_ray(surf.world, surf.n, surf.view_dist, li);
+        }
+    }
+    return max(rgb, vec3<f32>(0.0));
 }
 
 // The spatial pass with no neighbours: the pixel's own two lamps, traced.
@@ -201,6 +243,14 @@ fn restir_history_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     var out = vec4<f32>(0.0);
     if (weight > 0.05) { out = vec4<f32>(sum.xyz / weight, left); }
+    // (`--lamp-top-shadows`) only a still pixel counts past the sixteen
+    if (rdi_top() && weight > 0.05) {
+        let surf = rdi_load_surface(hp);
+        let clip = rdi.prev_vp * vec4<f32>(surf.world, 1.0);
+        let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+        let own = (vec2<f32>(hp * 2) + 0.5) / vec2<f32>(rdi.size.zw);
+        if (length((uv - own) * vec2<f32>(rdi.size.xy)) > 0.75) { out.z = min(out.z, RDI_HISTORY_FRAMES); }
+    }
     textureStore(rdi_history_out, hp, out);
 }
 
@@ -245,10 +295,10 @@ fn restir_history_blend(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     let left = select(max(was.w - 1.0, 0.0), RDI_MOVER_HOLD + 1.0, moved);
-    let most = select(RDI_HISTORY_FRAMES, RDI_MOVER_FRAMES, left > 0.0);
+    let most = select(select(RDI_HISTORY_FRAMES, RDI_TOP_FRAMES, rdi_top()), RDI_MOVER_FRAMES, left > 0.0);
     let frames = min(was.z + 1.0, most);
     let mean = sum / max(count, 1.0);
-    let spread = 0.5 * sqrt(max(squares / max(count, 1.0) - mean * mean, 0.0)) + 0.01;
+    let spread = select(0.5, 1.0, rdi_top()) * sqrt(max(squares / max(count, 1.0) - mean * mean, 0.0)) + 0.01;
     let long = clamp(was.x, mean - spread, mean + spread);
     let fast = was.y + (share - was.y) * max(1.0 / (was.z + 1.0), 0.25);
     textureStore(rdi_history_out, hp, vec4<f32>(long + (share - long) / frames, fast, frames, left));
