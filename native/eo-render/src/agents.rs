@@ -1965,6 +1965,7 @@ pub struct AgentsGpu {
     cmds: wgpu::Buffer,
     stats: wgpu::Buffer,
     player_probe: Option<crate::rt_match::player::Probe>,
+    camera_scatter: Option<wgpu::Buffer>,
     #[cfg(test)]
     pub(crate) test_visible: wgpu::Buffer,
     cull_bg: wgpu::BindGroup,
@@ -3067,7 +3068,10 @@ impl AgentsGpu {
         let frame = empty("agent-frame", std::mem::size_of::<AgFrame>() as u64, U::UNIFORM | U::COPY_DST);
         let probe = rt_skin_src.as_ref().is_some_and(|s| s.player.is_some()) && crate::rt_match::player::witness();
         let records = empty("agent-records", n * VIEWS * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
-        let visible = empty("agent-visible", page_cull::visible_words(n * VIEWS) * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
+        // Clips can inspect the existing camera list after the timed submission.
+        // No copies or extra GPU allocations on ordinary play frames.
+        let clip = std::env::args_os().any(|arg| arg == "--clip");
+        let visible = empty("agent-visible", page_cull::visible_words(n * VIEWS) * 4, if probe || clip { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
         let player_probe = probe.then(|| crate::rt_match::player::Probe::new(d, &records, &visible, lib));
         let counts = empty("agent-counts", m * VIEWS * 2 * 4, U::STORAGE | U::COPY_DST);
         let hist = empty("agent-hist", (3 * BINS + 12) * 4, U::STORAGE | U::COPY_DST);
@@ -3968,6 +3972,7 @@ impl AgentsGpu {
             enabled: AtomicBool::new(true),
             active: AtomicBool::new(false),
             player_probe,
+            camera_scatter: clip.then(|| visible.clone()),
             #[cfg(test)]
             test_visible: visible,
             sampled_car_slots: std::sync::OnceLock::new(),
@@ -5476,6 +5481,23 @@ impl AgentsGpu {
             pass.set_pipeline(&b[1]);
             pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.glass_end);
         }
+    }
+
+    /// Camera scatter only, excluding the three cascade lists and page scratch.
+    /// The caller must restrict the result to nonempty camera command ranges.
+    pub fn camera_scatter_readback(&self, ctx: &GpuContext) -> Result<Option<Vec<u32>>> {
+        let Some(visible) = &self.camera_scatter else { return Ok(None) };
+        let size = u64::from(AGENT_CAPACITY) * 4;
+        let staging = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("agent-camera-scatter-readback"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(visible, 0, &staging, 0, size);
+        ctx.queue.submit([enc.finish()]);
+        Ok(Some(bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &staging)?)))
     }
 
     /// The command lists as the last cull wrote them (tests; blocks): camera

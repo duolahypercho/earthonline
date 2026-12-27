@@ -3,13 +3,17 @@
 use super::{LocalServer, parse, push_online_walker};
 use eo_agents::feed::{Feeder, Ground};
 use eo_agents::library::Library;
+use eo_agents::PortraitHair;
 use eo_net::client::{ClientConfig, Event, NetClient, Phase};
 use eo_net::game::GameWorld;
 use eo_net::proto::SpawnHint;
-use eo_net::snapshot::{CLASS_PLAYER, CLASS_WALKER, Decoded, class_of, net_id, show};
+use eo_net::snapshot::{
+    CLASS_PLAYER, CLASS_WALKER, Decoded, Desired, QState, Replicator, SnapHeader, Store, class_of,
+    interpolate, net_id, show,
+};
 use eo_server::ServerConfig;
 use eo_sim::native::NativeSource;
-use eo_sim::output::AgentBuffer;
+use eo_sim::output::{AgentBuffer, AgentInstance, KIND_WALKER_BASE};
 use eo_sim::world::Frame;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -186,6 +190,183 @@ struct Appearance {
     model: u32,
     outfit: u32,
     scale: u32,
+}
+
+/// Recreate one session without loading a city or opening a socket. The
+/// installed UDP test below covers real reconnects. Here a client receives
+/// a bounded moving interest set, including changes against an acknowledged
+/// baseline. Local and online birth keys belong to different namespaces.
+fn replay_population(
+    library: &Arc<Library>,
+    transport_block: Option<u32>,
+    reverse: bool,
+) -> BTreeMap<u32, Appearance> {
+    const BATCH: u32 = 100;
+    const POPULATION: u32 = 10_000;
+    let actor = library.meta.metahuman_actor.as_ref().unwrap();
+    let crowd = library.meta.metahuman_crowd.as_ref().unwrap();
+    let mut feed = Feeder::new(library.clone(), Ground::Flat, None, RESIDENT_SEED).unwrap();
+    feed.context.cam_pos = [0., 1.65, if reverse { 32. } else { 0. }];
+    if transport_block.is_none() {
+        // The local simulation reserves the first sorted births at startup.
+        feed.context.local_cast = Some((0..actor.models.len() as u64).collect());
+    }
+    let mut server = Replicator::new();
+    let mut client = Store::default();
+    let mut all = BTreeMap::new();
+    for batch in 0..POPULATION / BATCH {
+        let start = BATCH * if reverse { POPULATION / BATCH - 1 - batch } else { batch };
+        let mut region = AgentBuffer::default();
+        let mut expected = HashMap::new();
+        if let Some(block) = transport_block {
+            let mut desired = Vec::new();
+            for n in start..start + BATCH {
+                // A four by four cell neighbourhood, straddling the nonzero
+                // origin wrap. Only the home page can own the named roles.
+                let page = n % 16;
+                let origin = 1 + (65535 - 512 + 255 * (page / 4) + page % 4) % 65535;
+                let ordinal = n / 16;
+                let local = (block + page) * eo_server::regions::ID_BLOCK + ordinal;
+                let birth = (origin << 16) | ordinal;
+                assert!(expected.insert(local, (birth, page == 0)).is_none());
+                desired.push(Desired {
+                    id: net_id(CLASS_WALKER, local),
+                    state: QState {
+                        x: (n % 10) as i32 * 128,
+                        z: -((n / 10 % 10) as i32) * 128,
+                        kind: KIND_WALKER_BASE as u8,
+                        ..Default::default()
+                    }
+                    .with_walker_origin(origin as u16)
+                    .with_cast_page(page == 0),
+                    weight: 1.,
+                });
+            }
+            desired.sort_unstable_by_key(|d| d.id);
+            let tick = batch * 2 + 1;
+            let (wire, stats) = server.build(SnapHeader { tick, ..Default::default() }, &desired, 4096);
+            assert_eq!(stats.deferred, 0);
+            let first = client.decode(&wire).unwrap();
+            server.ack(first.header.seq);
+            for d in &mut desired {
+                d.state.x += 1;
+            }
+            let (wire, stats) = server.build(
+                SnapHeader { tick: tick + 1, ..Default::default() }, &desired, 4096,
+            );
+            assert_eq!(stats.updated, BATCH as usize);
+            let next = client.decode(&wire).unwrap();
+            assert_eq!(next.header.baseline, first.header.seq);
+            server.ack(next.header.seq);
+            let mut shown = Vec::new();
+            interpolate(&first, &next, f64::from(tick) + 0.5, 0., &mut shown);
+            if reverse {
+                shown.reverse();
+            }
+            for walker in shown {
+                push_online_walker(&mut region, &walker, walker.pos.map(|p| p as f32));
+            }
+            assert_eq!(region.walker_looks.len(), BATCH as usize);
+            for look in &region.walker_looks {
+                assert_eq!((look.birth, look.cast_page), expected[&look.id]);
+            }
+        } else {
+            for id in start..start + BATCH {
+                expected.insert(id, (id, true));
+                region.walkers.push(AgentInstance {
+                    id,
+                    kind: KIND_WALKER_BASE,
+                    pos: [(id % 10) as f32, 0., -((id / 10 % 10) as f32)],
+                    ..Default::default()
+                });
+            }
+            if reverse {
+                region.walkers.reverse();
+            }
+        }
+        let mut instances = Vec::new();
+        feed.build(
+            &Frame { time: f64::from(batch), regions: vec![region], ..Default::default() },
+            &mut instances,
+        );
+        assert_eq!(feed.walker_slots.len(), BATCH as usize);
+        for slot in &feed.walker_slots {
+            let (birth, cast_page) = expected[&(slot.id as u32)];
+            let body = instances[slot.index];
+            assert!(body.scale.is_finite() && body.scale > 0.);
+            let named = actor.models.get(usize::from(birth as u16)).filter(|_| cast_page);
+            if let Some(&model) = named {
+                assert_eq!(body.model, model);
+            } else {
+                let index = crowd.models.iter().position(|&m| m == body.model).unwrap();
+                assert!(!crowd.shares_face(index, actor));
+            }
+            let appearance = Appearance {
+                cast_page,
+                model: body.model,
+                outfit: body.color & 0x00ff_ffff,
+                scale: body.scale.to_bits(),
+            };
+            assert!(all.insert(birth, appearance).is_none(), "duplicate birth {birth:#x}");
+        }
+    }
+    assert_eq!(all.len(), POPULATION as usize);
+    all
+}
+
+fn report_population(label: &str, library: &Library, population: &BTreeMap<u32, Appearance>) {
+    let models: HashSet<_> = population.values().map(|p| p.model).collect();
+    let meshes: HashSet<_> = models.iter().map(|&m| library.models[m as usize].meshes[0]).collect();
+    let dyes: HashSet<_> = population.values().map(|p| !p.outfit & 0x00ff_ffff)
+        .filter(|&code| code != 0).collect();
+    let mut sources = HashSet::new();
+    let mut fits = HashSet::new();
+    for &model in &models {
+        let (cast, slot) = library.meta.metahuman_actor.iter().chain(&library.meta.metahuman_crowd)
+            .find_map(|cast| cast.models.iter().position(|&m| m == model).map(|i| (cast, i)))
+            .expect("unverified model");
+        sources.insert(cast.source_head(slot).expect("missing source DNA"));
+        fits.insert(cast.fitted_head(slot).expect("missing fitted head"));
+    }
+    assert!(models.len() > 1 && !dyes.is_empty());
+    println!(
+        "{label}: {} birth keys, {} source DNA heads, {} fitted heads, {} models, {} LOD0 meshes, {} nonzero wardrobe codes",
+        population.len(), sources.len(), fits.len(), models.len(), meshes.len(), dyes.len()
+    );
+}
+
+#[test]
+fn installed_residents_keep_ten_thousand_births_across_local_and_wire_replays() {
+    use eo_data::external::{METAHUMAN_ACTOR, METAHUMAN_CROWD, METAHUMAN_FIT};
+    let packs = [METAHUMAN_ACTOR, METAHUMAN_FIT, METAHUMAN_CROWD];
+    if !packs.iter().all(|set| set.from_env() || set.root().is_some_and(|p| p.is_dir())) {
+        eprintln!("skipping the optional installed actor, fit and resident packs");
+        return;
+    }
+    let [actor, fit, crowd] = packs.map(|set| set.root().unwrap());
+    let seed = u64::from(RESIDENT_SEED);
+    let load = || {
+        Arc::new(Library::motion_only(seed)
+            .with_styled_portrait(&actor, Some(&fit), true, PortraitHair::Source).unwrap()
+            .with_resident_profiles(&crowd, PortraitHair::Source, seed).unwrap())
+    };
+    let library = load();
+    let local = replay_population(&library, None, false);
+    let online = replay_population(&library, Some(2), false);
+    let names = library.meta.model_names.clone();
+    // A fresh cook must select the same fitted models. Drop the first library
+    // before loading the second so the two sets of meshes never coexist.
+    drop(library);
+    let library = load();
+    assert_eq!(library.meta.model_names, names);
+    for (before, block) in [(&local, None), (&online, Some(6007))] {
+        let after = replay_population(&library, block, true);
+        for (birth, appearance) in before {
+            assert_eq!(after.get(birth), Some(appearance), "birth {birth:#x} changed after restart");
+        }
+    }
+    report_population("local restart", &library, &local);
+    report_population("wire replay with reassigned transport blocks", &library, &online);
 }
 
 fn shared_births(

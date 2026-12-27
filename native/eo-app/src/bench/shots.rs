@@ -2889,6 +2889,57 @@ impl CrowdSamples {
     }
 }
 
+/// Join the two nonempty camera command lists and the indexed hero colour
+/// draws to this feed's walker keys. The scatter contains stale entries
+/// outside those ranges. A car occupant or player is not a walker, and a
+/// submitted walker can still lose every pixel to depth or clipping.
+fn camera_walker_submissions(
+    walkers: impl Iterator<Item = (u64, usize)>,
+    agents: &[GpuAgent],
+    models: &[eo_agents::GpuModel],
+    opaque: &[[u32; 5]],
+    transparent: &[[u32; 5]],
+    scatter: &[u32],
+    hero_indices: &[usize],
+) -> Result<Value> {
+    use std::collections::{BTreeSet, HashMap};
+    // Parked vehicles, trains and other ambient actors can be appended after
+    // the feed. Only the feed's walker slots carry a simulation identity.
+    let mut by_index = HashMap::new();
+    for (id, index) in walkers {
+        anyhow::ensure!(by_index.insert(index, id).is_none(), "multiple walkers share an agent slot");
+    }
+    let mut crowd_keys = BTreeSet::new();
+    for commands in [opaque, transparent] {
+        for (mesh, cmd) in commands.iter().enumerate() {
+            if cmd[0] == 0 || cmd[1] == 0 { continue; }
+            let end = cmd[4].checked_add(cmd[1]).context("camera command range overflow")?;
+            let entries = scatter.get(cmd[4] as usize..end as usize).context("camera command outside scatter")?;
+            for &entry in entries {
+                // agents_cull.wgsl scatter writes agent | lod << 28.
+                let index = (entry & 0x0fff_ffff) as usize;
+                let Some(&id) = by_index.get(&index) else { continue };
+                let agent = agents.get(index).context("walker outside uploaded feed")?;
+                let model = models.get(agent.model as usize).context("camera scatter model missing")?;
+                anyhow::ensure!(model.meshes.get((entry >> 28) as usize) == Some(&(mesh as u32)),
+                    "camera scatter mesh does not match upload");
+                if model.class == eo_agents::CLASS_PERSON {
+                    crowd_keys.insert(id);
+                }
+            }
+        }
+    }
+    let hero_keys: BTreeSet<_> = hero_indices.iter().filter_map(|i| by_index.get(i).copied()).collect();
+    let keys: Vec<_> = crowd_keys.union(&hero_keys).copied().collect();
+    Ok(json!({
+        "indirect_walker_keys":crowd_keys,
+        "hero_walker_keys":hero_keys,
+        "walker_keys":keys,
+        "unique_walkers":keys.len(),
+        "pixel_visible_walkers":Value::Null,
+    }))
+}
+
 pub(super) fn crowd_commands(
     io: &Io, hero_draw_calls: Option<eo_render::people_hero::HeroCameraDrawCalls>,
 ) -> Result<Value> {
@@ -2939,12 +2990,27 @@ pub(super) fn crowd_commands(
     let color_geometry_draws = hero_draw_calls.map(|calls| {
         people_draws.iter().sum::<usize>() + (calls.forward_indexed + calls.post_indexed) as usize
     });
+    let mut submissions = Value::Null;
+    if let Some(calls) = hero_draw_calls
+        && let Some(scatter) = gpu.camera_scatter_readback(io.ctx)?
+    {
+        let snap = io.agents.snapshot();
+        let uploaded = &snap[..snap.len().min(gpu.count() as usize)];
+        let walkers = io.agents.capture_walker_slots().iter().filter_map(|slot| {
+            let agent = uploaded.get(slot.index)?;
+            (agent.scale > 0.0 && lib.models.get(agent.model as usize)?.class == eo_agents::CLASS_PERSON)
+                .then_some((slot.id, slot.index))
+        });
+        let hero = gpu.hero().map_or_else(Vec::new, |h| h.color_agent_indices(calls));
+        submissions = camera_walker_submissions(walkers, uploaded, &lib.models, opaque, transparent, &scatter, &hero)?;
+    }
     Ok(json!({
         "camera_instances_all_classes":stats.first(), "camera_triangles_all_classes":stats.get(1),
         "opaque_person_mesh_instances_by_tier":people, "shared_tier_instances":shared,
         "hero_instances":hero_count,
         "camera_cull_people_instances":camera_people,
         "camera_cull_people_plus_hero_uploads":camera_people + hero_count,
+        "camera_walker_submissions":submissions,
         "camera_nonempty_agent_indirect_draws": {
             "opaque":nonempty_draws(opaque), "transparent":nonempty_draws(transparent),
             "people_opaque":people_draws[0], "people_transparent":people_draws[1],
@@ -4287,6 +4353,30 @@ mod tests {
             {"name":"again","eye":[0,3,0],"yaw":0,"pitch":0}
         ])).unwrap();
         assert_eq!(shots.iter().map(|s| s.agent_steps).collect::<Vec<_>>(), [Some(1), None, Some(600), None]);
+    }
+
+    #[test]
+    fn camera_walker_submissions_join_only_live_camera_ranges_and_deduplicate() {
+        let person = eo_agents::GpuModel {
+            class: eo_agents::CLASS_PERSON, meshes: [0, 1, 2, 3], ..Default::default()
+        };
+        let feed = [GpuAgent { scale: 1., ..Default::default() }; 5];
+        let walkers = [(101, 0), (202, 1), (303, 2), (404, 3), (505, 4)];
+        let opaque = [[3, 2, 0, 0, 0], [0, 1, 0, 0, 2]];
+        let transparent = [[3, 2, 0, 0, 0], [3, 1, 0, 0, 2]];
+        // Index 5 is an appended occupant. The last entry is stale.
+        let scatter = [0, 5, 1 << 28 | 1, 4];
+        let read = |scatter: &[u32]| camera_walker_submissions(
+            walkers.into_iter(), &feed, &[person], &opaque, &transparent, scatter, &[1, 2, 2, 5],
+        );
+        let receipt = read(&scatter).unwrap();
+        assert_eq!(receipt["indirect_walker_keys"], json!([101, 202]));
+        assert_eq!(receipt["hero_walker_keys"], json!([202, 303]));
+        assert_eq!(receipt["walker_keys"], json!([101, 202, 303]));
+        assert_eq!(receipt["unique_walkers"], 3);
+        assert!(receipt["pixel_visible_walkers"].is_null());
+        assert!(read(&scatter[..2]).is_err());
+        assert!(read(&[0, 5, 1, 4]).is_err());
     }
 
     #[test]

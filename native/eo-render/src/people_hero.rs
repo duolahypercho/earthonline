@@ -3462,6 +3462,15 @@ impl PeopleHeroGpu {
         self.claimed_agents.lock().unwrap().clone()
     }
 
+    /// Resolve only slots that issued indexed camera colour work in this encode.
+    /// Standalone heroes have no agent record. A pose upload alone is insufficient.
+    pub fn color_agent_indices(&self, calls: HeroCameraDrawCalls) -> Vec<usize> {
+        self.last_instances.lock().unwrap().iter().enumerate()
+            .filter(|(slot, inst)| calls.color_slots & (1 << slot) != 0 && inst.mesh_slice[3] != HERO_NO_INDEX)
+            .map(|(_, inst)| inst.mesh_slice[3] as usize)
+            .collect()
+    }
+
     // Keep target allocation, scissor and mask in agreement. A far
     // portrait must not enlarge the blur for somebody nearer the camera.
     fn diffuses_skin(d: &ActiveHeroDraw, cam_eye: Vec3) -> bool {
@@ -4086,24 +4095,24 @@ impl PeopleHeroGpu {
 
         // 1. Hero Skin / Face / Lips / Teeth / Cloth
         pass.set_pipeline(&self.pipes.skin_pipe);
-        for d in draws.iter() {
+        for (slot, d) in draws.iter().enumerate() {
             if d.split.skin_count > 0 {
                 pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..1);
-                if RECORD { receipt.forward_indexed += 1; }
+                if RECORD { receipt.forward(slot); }
             }
         }
 
         // 2. Photoreal Anatomical Eyes (Opaque Iris/Sclera -> Alpha-Blended Wet Cornea Shell <= 8 m)
         if let Some(eye_op) = &self.pipes.eye_opaque_pipe {
             let mut bound = false;
-            for d in draws.iter() {
+            for (slot, d) in draws.iter().enumerate() {
                 if d.split.eye_opaque_count > 0 {
                     if !bound {
                         pass.set_pipeline(eye_op);
                         bound = true;
                     }
                     pass.draw_indexed(d.split.eye_opaque_first..d.split.eye_opaque_first + d.split.eye_opaque_count, d.dst_base, 0..1);
-                    if RECORD { receipt.forward_indexed += 1; }
+                    if RECORD { receipt.forward(slot); }
                 }
             }
         }
@@ -4111,14 +4120,14 @@ impl PeopleHeroGpu {
             && let Some(eye_co) = &self.pipes.eye_cornea_pipe
         {
             let mut bound = false;
-            for d in draws.iter() {
+            for (slot, d) in draws.iter().enumerate() {
                 if d.split.eye_cornea_count > 0 && d.world_pos.distance_squared(cam_eye) <= cornea_max_sq {
                     if !bound {
                         pass.set_pipeline(eye_co);
                         bound = true;
                     }
                     pass.draw_indexed(d.split.eye_cornea_first..d.split.eye_cornea_first + d.split.eye_cornea_count, d.dst_base, 0..1);
-                    if RECORD { receipt.forward_indexed += 1; }
+                    if RECORD { receipt.forward(slot); }
                 }
             }
         }
@@ -4127,14 +4136,14 @@ impl PeopleHeroGpu {
         //    (scalp cards & micro-groom whiskers/brows/lashes/flyaways live in fringe only!).
         if let Some(hair_core) = &self.pipes.hair_core_pipe {
             let mut bound = false;
-            for d in draws.iter() {
+            for (slot, d) in draws.iter().enumerate() {
                 if d.split.hair_card_count > 0 {
                     if !bound {
                         pass.set_pipeline(hair_core);
                         bound = true;
                     }
                     pass.draw_indexed(d.split.hair_card_first..d.split.hair_card_first + d.split.hair_card_count, d.dst_base, 0..1);
-                    if RECORD { receipt.forward_indexed += 1; }
+                    if RECORD { receipt.forward(slot); }
                 }
             }
         }
@@ -4150,7 +4159,7 @@ impl PeopleHeroGpu {
             && let Some(fur_pipe) = &self.pipes.fur_pipe
         {
             let mut bound = false;
-            for d in draws.iter() {
+            for (slot, d) in draws.iter().enumerate() {
                 let shells = Self::fur_shells_for(d, d.world_pos.distance_squared(cam_eye));
                 if d.split.skin_count > 0 && shells > 0 {
                     if !bound {
@@ -4158,7 +4167,7 @@ impl PeopleHeroGpu {
                         bound = true;
                     }
                     pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..shells);
-                    if RECORD { receipt.forward_indexed += 1; }
+                    if RECORD { receipt.forward(slot); }
                 }
             }
         }
@@ -4166,7 +4175,7 @@ impl PeopleHeroGpu {
             && let Some(hair_fringe) = &self.pipes.hair_fringe_pipe
         {
             let mut bound = false;
-            for d in draws.iter() {
+            for (slot, d) in draws.iter().enumerate() {
                 let d2 = d.world_pos.distance_squared(cam_eye);
                 let draw_card = d.split.hair_card_count > 0 && (d2 <= fringe_max_sq || self.features.strand_hair);
                 let draw_scalp = d.split.hair_scalp_count > 0 && d2 <= fringe_max_sq;
@@ -4178,15 +4187,15 @@ impl PeopleHeroGpu {
                     }
                     if draw_card {
                         pass.draw_indexed(d.split.hair_card_first..d.split.hair_card_first + d.split.hair_card_count, d.dst_base, 0..1);
-                        if RECORD { receipt.forward_indexed += 1; }
+                        if RECORD { receipt.forward(slot); }
                     }
                     if draw_scalp {
                         pass.draw_indexed(d.split.hair_scalp_first..d.split.hair_scalp_first + d.split.hair_scalp_count, d.dst_base, 0..1);
-                        if RECORD { receipt.forward_indexed += 1; }
+                        if RECORD { receipt.forward(slot); }
                     }
                     if draw_micro {
                         pass.draw_indexed(d.split.hair_micro_first..d.split.hair_micro_first + d.split.hair_micro_count, d.dst_base, 0..1);
-                        if RECORD { receipt.forward_indexed += 1; }
+                        if RECORD { receipt.forward(slot); }
                     }
                 }
             }
@@ -4609,38 +4618,38 @@ impl PeopleHeroGpu {
             pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
             if draw_fur && let Some(fur_post) = &self.pipes.fur_post_pipe {
                 pass.set_pipeline(fur_post);
-                for d in draws.iter() {
+                for (slot, d) in draws.iter().enumerate() {
                     let shells = Self::fur_shells_for(d, d.world_pos.distance_squared(cam_eye));
                     if d.split.skin_count > 0 && shells > 0 {
                         pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..shells);
-                        if RECORD { receipt.post_indexed += 1; }
+                        if RECORD { receipt.post(slot); }
                     }
                 }
             }
             if draw_cornea && let Some(cornea_post) = &self.pipes.eye_cornea_post_pipe {
                 pass.set_pipeline(cornea_post);
-                for d in draws.iter() {
+                for (slot, d) in draws.iter().enumerate() {
                     if d.split.eye_cornea_count > 0 && d.world_pos.distance_squared(cam_eye) <= cornea_max_sq {
                         pass.draw_indexed(d.split.eye_cornea_first..d.split.eye_cornea_first + d.split.eye_cornea_count, d.dst_base, 0..1);
-                        if RECORD { receipt.post_indexed += 1; }
+                        if RECORD { receipt.post(slot); }
                     }
                 }
             }
             if draw_fringe && let Some(fringe_post) = &self.pipes.hair_fringe_post_pipe {
                 pass.set_pipeline(fringe_post);
-                for d in draws.iter() {
+                for (slot, d) in draws.iter().enumerate() {
                     let d2 = d.world_pos.distance_squared(cam_eye);
                     if d.split.hair_card_count > 0 && (d2 <= fringe_max_sq || self.features.strand_hair) {
                         pass.draw_indexed(d.split.hair_card_first..d.split.hair_card_first + d.split.hair_card_count, d.dst_base, 0..1);
-                        if RECORD { receipt.post_indexed += 1; }
+                        if RECORD { receipt.post(slot); }
                     }
                     if d.split.hair_scalp_count > 0 && d2 <= fringe_max_sq {
                         pass.draw_indexed(d.split.hair_scalp_first..d.split.hair_scalp_first + d.split.hair_scalp_count, d.dst_base, 0..1);
-                        if RECORD { receipt.post_indexed += 1; }
+                        if RECORD { receipt.post(slot); }
                     }
                     if d.split.hair_micro_count > 0 && d2 <= micro_max_sq {
                         pass.draw_indexed(d.split.hair_micro_first..d.split.hair_micro_first + d.split.hair_micro_count, d.dst_base, 0..1);
-                        if RECORD { receipt.post_indexed += 1; }
+                        if RECORD { receipt.post(slot); }
                     }
                 }
             }
@@ -4660,7 +4669,23 @@ pub struct HeroCameraDrawCalls {
     pub subsurface_mask_indexed: u32,
     pub subsurface_resolve: u32,
     pub velocity_indexed: u32,
+    /// Compact hero slots, once each, across all indexed camera colour passes.
+    color_slots: u64,
 }
+
+impl HeroCameraDrawCalls {
+    fn forward(&mut self, slot: usize) {
+        self.forward_indexed += 1;
+        self.color_slots |= 1 << slot;
+    }
+
+    fn post(&mut self, slot: usize) {
+        self.post_indexed += 1;
+        self.color_slots |= 1 << slot;
+    }
+}
+
+const _: () = assert!(HERO_MAX_INSTANCES <= u64::BITS as usize);
 
 thread_local! {
     static CAMERA_DRAWS: std::cell::Cell<Option<HeroCameraDrawCalls>> = const { std::cell::Cell::new(None) };
@@ -4687,6 +4712,7 @@ fn record_camera_draws(draws: HeroCameraDrawCalls) {
     if let Some(mut current) = CAMERA_DRAWS.get() {
         current.forward_indexed += draws.forward_indexed;
         current.post_indexed += draws.post_indexed;
+        current.color_slots |= draws.color_slots;
         current.subsurface_mask_indexed += draws.subsurface_mask_indexed;
         current.subsurface_resolve += draws.subsurface_resolve;
         current.velocity_indexed += draws.velocity_indexed;
@@ -4697,6 +4723,23 @@ fn record_camera_draws(draws: HeroCameraDrawCalls) {
 #[cfg(test)]
 mod portrait_tests {
     use super::*;
+
+    #[test]
+    fn hero_camera_draw_receipt_unions_color_slots_across_passes() {
+        let receipt = capture_hero_camera_draws(|| {
+            let mut forward = HeroCameraDrawCalls::default();
+            forward.forward(7);
+            forward.forward(7);
+            record_camera_draws(forward);
+            let mut post = HeroCameraDrawCalls::default();
+            post.post(7);
+            post.post(63);
+            record_camera_draws(post);
+        });
+        assert_eq!(receipt.color_slots, (1 << 7) | (1 << 63));
+        assert_eq!(receipt.forward_indexed, 2);
+        assert_eq!(receipt.post_indexed, 2);
+    }
 
     #[test]
     fn hero_camera_draw_receipt_scopes_counts_to_one_encode() {
