@@ -395,7 +395,8 @@ impl DriveEye {
     fn street(&mut self, view: &mut CameraView, player: &Player, cw: &CollisionWorld, boarding: Option<&crate::boarding::Frame>, dt: f64) -> bool {
         let dt = dt.clamp(0.0, 0.1);
         let ease = |rate: f64| 1.0 - (-rate * dt).exp();
-        let car = boarding.filter(|f| matches!(f.posture, None | Some(Posture::Entry(_) | Posture::HighEntry(_))))
+        // (a lid or a rear door is opened in the walk's own view: nobody gets in)
+        let car = boarding.filter(|f| !f.part && matches!(f.posture, None | Some(Posture::Entry(_) | Posture::HighEntry(_))))
             .and_then(|f| match player.mode {
                 Mode::Driving(i) => Some((f, i)),
                 _ => player.nearby_vehicle(cw).map(|i| (f, i)),
@@ -436,9 +437,10 @@ impl DriveEye {
             _ => self.door.1 = None,
         }
         let (bodies, leaves) = solids(player, cw, eye);
-        let share = leaves.iter().chain(&people(cw, eye)).map(|s| s.clear(aim, eye)).fold(1.0, f64::min);
+        let from = held_to(player, boarding, aim, weight);
+        let share = leaves.iter().chain(&people(cw, eye)).map(|s| s.clear(from, eye)).fold(1.0, f64::min);
         if share < 1.0 {
-            eye = aim.lerp(eye, (share - 0.05).max(0.3));
+            eye = from.lerp(eye, (share - 0.05).max(0.3));
             changed = true;
         }
         // the traffic round a driven car or an open door; on foot the walk's own boom sees to it
@@ -680,6 +682,16 @@ impl Solid {
         }
         if near < far && near > 1e-3 { near } else { 1.0 }
     }
+}
+
+/// What the lens keeps in sight past open leaves and people: on foot the walker, whatever stands
+/// open ahead of them (an open trunk pulled the lens over the car's roof), the door as the view
+/// goes there, and in a car what lies ahead.
+fn held_to(player: &Player, boarding: Option<&crate::boarding::Frame>, aim: DVec3, weight: f64) -> DVec3 {
+    if player.mode != Mode::OnFoot {
+        return aim;
+    }
+    (boarding.map_or(player.drawn_feet(), |f| f.position) + DVec3::Y * 1.4).lerp(aim, weight)
 }
 
 /// The cars near `eye` and their open leaves.
@@ -947,6 +959,20 @@ mod tests {
         assert_eq!(leaf.clear(aim, DVec3::new(1.4, 1.0, -3.0)), 1.0);
     }
 
+    /// A trunk open before the walker: the lens behind them stays there (it was held to a point
+    /// 5 m ahead, beyond the lid, and went over the car's roof).
+    #[test]
+    fn an_open_trunk_ahead_of_the_walker_leaves_the_lens_behind_them() {
+        let player = Player::new(DVec3::ZERO, 0.0);
+        let lid = Solid { at: DVec3::new(0.0, 1.45, 0.9), turn: DQuat::IDENTITY, half: DVec3::new(0.6, 0.35, 0.3) };
+        let eye = DVec3::new(0.3, 1.9, -3.2);
+        let ahead = eye + (DVec3::new(0.0, 1.4, 0.0) - eye).normalize() * 5.0;
+        assert!(lid.clear(ahead, eye) < 1.0, "the lid is in the way of the point ahead");
+        assert_eq!(lid.clear(held_to(&player, None, ahead, 0.0), eye), 1.0);
+        // at a door the view is held to the door
+        assert!(held_to(&player, None, ahead, 1.0).distance(ahead) < 1e-9);
+    }
+
     /// A locked door tried from the eye: no car of the player's is there, and the view stays with
     /// the player, from the first frame of the walk to the last yank (it went out behind them).
     #[test]
@@ -971,7 +997,7 @@ mod tests {
             let walk = (t / 0.6).min(1.0);
             let frame = crate::boarding::Frame {
                 driver: None, position: DVec3::new(0.0, 0.0, walk), orientation: DQuat::from_rotation_y(-1.5 * walk),
-                posture: (walk >= 1.0).then_some(Posture::Entry(0.15)), walk_metres: walk, walk_speed: 0.0, door: None, trying: true, live: Default::default(),
+                posture: (walk >= 1.0).then_some(Posture::Entry(0.15)), walk_metres: walk, walk_speed: 0.0, door: None, trying: true, part: false, live: Default::default(),
             };
             // the hand goes for the handle, and lets go of it again
             let handle = glam::Vec3::new(0.15, 0.92, 0.55);
