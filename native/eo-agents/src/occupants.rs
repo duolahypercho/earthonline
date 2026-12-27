@@ -94,6 +94,15 @@ impl Posture {
         if seat_height > 0.76 { Self::HighEntry(t) } else { Self::Entry(t) }
     }
 
+    /// How far inside a car someone getting in or out is, for the cabin's light on them (eo-render
+    /// agents_draw.wgsl `ag_within`). Under 1: from 1 up `steer` is a walk's blend.
+    pub fn within(self) -> f32 {
+        match self {
+            Self::Entry(t) | Self::HighEntry(t) => 0.999 * settling(t),
+            _ => 0.0,
+        }
+    }
+
     pub fn apply(self, lib: &Library, person: &mut GpuAgent) -> bool {
         let count = lib.meta.clip_frames[3];
         if !lib.meta.vehicle_poses || count < FRAMES { return false; }
@@ -113,7 +122,7 @@ impl Posture {
                 + progress.clamp(0.0, 1.0) * crate::bicycle_pedaling::MOUNT_STEPS as f32,
         };
         person.speed = 0.0;
-        person.steer = 0.0;
+        person.steer = self.within();
         person.clip = 3;
         person.clip_phase = ((count - FRAMES) as f32 + frame) / count as f32;
         true

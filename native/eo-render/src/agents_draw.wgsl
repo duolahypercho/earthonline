@@ -2629,7 +2629,8 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         g.s.ao = g.s.ao * mix(0.58, 1.0, smoothstep(0.0, 0.22, h_foot));
     }
 // sf:CAR_DAY_GLASS|SEATED_LIGHT+
-    let in_cabin = is_person_model && ag_in_car(rail_agent); // (`--car-day-glass`, `--seated-light`) lit at the end
+    // (`--car-day-glass`, `--seated-light`) lit at the end, by how far inside a car they are
+    let in_cabin = select(0.0, ag_within(rail_agent), is_person_model);
 // sf:end
     if (SF_NPC_REALISM && is_person_model) {
         pp_npc_realism_prepare(&g, in, ag_agents[in.agent], person_class, person_vrole, ag_npc_fw);
@@ -2962,6 +2963,14 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         if (from_seat > 0.0) {
             fill = mix(1.0, ag_dg_seat_fill(g, select(0.8 * AG_CG_SEAT_OPEN, ag_dg_vis, ag_dg_vis > 0.0)), from_seat);
         }
+// sf:CAR_DAY_GLASS&SEATED_LIGHT+
+        // (seat_sky) by day no less than what the windows give it, matte and sheen
+        if (from_seat > 0.0 && ag_dg_vis > 0.0) {
+            let through = ag_dg_through(g, in.local, ag_dg_vis, ag_agents[in.agent]) * bounce_kept * AG_CG_SEAT_LIFT;
+            let day = AG_CG_SEAT_SKY * smoothstep(-0.05, 0.12, look.sun.y) * from_seat;
+            c = vec4<f32>(c.rgb + max(through * day - max(c.rgb - own, vec3<f32>(0.0)), vec3<f32>(0.0)), c.a);
+        }
+// sf:CAR_DAY_GLASS+
         let a = ag_agents[in.agent];
         // (over the roof: the glass's top)
         let roof = a.pos + vec3<f32>(0.0, (max(ag_cg_frame(a.model).y, 1.5) + 0.3) * a.scale, 0.0);
@@ -2977,7 +2986,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:CAR_DAY_GLASS|SEATED_LIGHT+
     // (`--car-day-glass`, `--seated-light`) a driver or passenger sits in the cabin's light
     var seat = vec3<f32>(0.0);
-    if (in_cabin) {
+    if (in_cabin > 0.0) {
         let share = ag_dg_seat();
         // (the roof over one seated: 1.8 m above the car's ground)
         let roof = rail_agent.pos + vec3<f32>(0.0, AG_DG_SEAT_ROOF * rail_agent.scale, 0.0);
@@ -2995,12 +3004,12 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         } else if (person_class != PP_HAIR && away < 2.5) {
             lit_g = ag_dg_cloth(g, in.local, away * 0.0008);
         }
-        c = vec4<f32>(ag_dg_person(lit_g, c.rgb, roof, share, rail_agent.rot), c.a);
+        c = vec4<f32>(mix(c.rgb, ag_dg_person(lit_g, c.rgb, roof, share, rail_agent.rot), in_cabin), c.a);
         if (skyu.spare.r > 0.0 && distance(look.cam_pos.xyz, in.world) < 2.0) {
             // (2 lux: the cluster's and screen's light at arm's length)
-            c = vec4<f32>(c.rgb + g.s.albedo * (1.0 - g.s.metal) / LK_PI * (2.0 * dot(skyu.spare.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))) * g.s.ao, c.a);
+            c = vec4<f32>(c.rgb + g.s.albedo * (1.0 - g.s.metal) / LK_PI * (2.0 * in_cabin * dot(skyu.spare.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))) * g.s.ao, c.a);
         }
-        seat = vec3<f32>(0.0, share.x + share.y, 1.0); // (the traced passes keep out)
+        seat = vec3<f32>(1.0 - in_cabin, in_cabin * (share.x + share.y), 1.0); // (the traced passes keep out)
     }
     // SEAT_RECEIVER_KEEP
 // sf:end
@@ -3578,6 +3587,12 @@ fn ag_car_aa(rough: f32, dn: f32) -> f32 {
 // poses, which boats and saddles share; eo-app marks the one in a car).
 fn ag_in_car(a: AgAgent) -> bool {
     return (a.clip == AG_CABIN_CLIP) | ((a.clip == 3u) & ((a.flags & AG_CABIN_WIDE) != 0u));
+}
+
+// How far inside a car a person is, 0 to 1: one seated is; one getting in or out carries the
+// share in `steer` (eo-agents occupants.rs `Posture::within`), which nobody else on those poses uses.
+fn ag_within(a: AgAgent) -> f32 {
+    return select(select(0.0, clamp(a.steer, 0.0, 1.0), a.clip == 3u), 1.0, ag_in_car(a));
 }
 
 fn ag_car_parked(a: AgAgent) -> bool {
@@ -5885,6 +5900,8 @@ const AG_CG_GLASS_INNER: f32 = 0.077;
 const AG_CG_SEAT_OPEN: f32 = 0.3;
 // How many times its bounced light a cabin shows to one seated in it (car-glass/cabin/light seat_fill).
 const AG_CG_SEAT_FILL: f32 = 16.0;
+// How much of what the windows give a cabin's surfaces it shows at least (car-glass/cabin/light seat_sky).
+const AG_CG_SEAT_SKY: f32 = 1.0;
 // How many times its other light, the sun's own aside, by day (car-glass/cabin/light seat_lift).
 const AG_CG_SEAT_LIFT: f32 = 2.2;
 // The isotropic share of the cabin's bounce on one seated, in bounced lights (`ag_dg_bounce`): the
@@ -6299,6 +6316,53 @@ fn ag_dg_windows(p: vec3<f32>, n: vec3<f32>, model: u32) -> f32 {
     return clamp(0.8 * e * low / max(mix(ground, sky, 0.5 * n.y + 0.5), 1e-5), 0.02, 0.55);
 }
 
+// sf:CAR_DAY_GLASS&SEATED_LIGHT+
+// How much of what a point of the cabin mirrors toward `r` (car space, unit) leaves by the
+// windscreen or a side window, over the width of its roughness's lobe: the windows of
+// `ag_dg_windows`, as planes.
+fn ag_dg_leaves(p: vec3<f32>, r: vec3<f32>, rough: f32, model: u32) -> f32 {
+    let md = ag_models[model];
+    let fr = ag_cg_frame(model);
+    let hw = 0.5 * abs(md.wheel[0].x - md.wheel[1].x);
+    let belt = select(0.5 * fr.y + 0.26, 0.48 * fr.y, fr.y > AG_CG_BUS_TOP);
+    let h = max(select(fr.y, 0.8 * fr.y, fr.y > AG_CG_BUS_TOP) - belt, 0.2);
+    let rear = min(2.0 * md.center.z - fr.w, md.wheel[2].z);
+    // the windscreen, raked 60 degrees from its foot
+    let w = vec3<f32>(0.0, 0.866, 0.5);
+    let t = max(dot(vec3<f32>(0.0, belt, fr.w) - p, w), 0.0) / max(dot(r, w), 0.02);
+    let q = p + r * t;
+    let s = 0.04 + 0.5 * rough * t;
+    let front = smoothstep(-s, s, 0.9 * hw - abs(q.x)) * smoothstep(-s, s, q.y - belt + 0.04) * smoothstep(-s, s, belt + h - q.y) * step(0.02, dot(r, w));
+    // the window on the side it goes to
+    let ts = max(0.93 * hw - p.x * sign(r.x), 0.0) / max(abs(r.x), 0.02);
+    let qs = p + r * ts;
+    let ss = 0.04 + 0.5 * rough * ts;
+    let side = smoothstep(-ss, ss, qs.y - belt) * smoothstep(-ss, ss, belt + 0.9 * h - qs.y) * smoothstep(-ss, ss, qs.z - rear) * smoothstep(-ss, ss, fr.w - 0.5 * h - qs.z) * step(0.02, abs(r.x));
+    // (under the belt the dash and the doors stand in the way, as in `ag_dg_windows`)
+    return min(front + side, 1.0) * mix(0.15, 1.0, smoothstep(belt - 0.6, belt - 0.05, p.y));
+}
+
+// (car-glass/cabin/light seat_sky) What the windows give a surface of the cabin at `p` (car space),
+// from the windows themselves. `look_light` holds the car's roof against it as occlusion and
+// `ag_dg_cabin` once more, which left a dash in a tree's shade a tenth of any photographed. Matte:
+// the light outdoors on a face turned so, over its share `vis` (`ag_dg_windows`). Sheen: what it
+// mirrors where that leaves through glass, most of what a black dash shows at a driver's low angle.
+fn ag_dg_through(g: AgSurf, p: vec3<f32>, vis: f32, a: AgAgent) -> vec3<f32> {
+    let sh = mix(look.ambient.w, 1.0, lk_phys());
+    let on = max(mix(look.hemi_ground.xyz, look.hemi_sky.xyz, 0.5 * g.s.n.y + 0.5) + look.ambient.xyz + lk_sh(g.s.n) * sh, vec3<f32>(0.0));
+    let r = reflect(-g.v, g.s.n);
+    let seen = max(mix(look.hemi_ground.xyz, look.hemi_sky.xyz, smoothstep(-0.25, 0.35, r.y)) + look.ambient.xyz + lk_sh(r) * sh, vec3<f32>(0.0));
+    let out = ag_dg_leaves(p, ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), r), g.s.rough, a.model);
+    let f = lk_dfg(max(dot(g.s.n, g.v), 0.05), g.s.rough);
+    let sheen = (mix(vec3<f32>(0.04), g.s.albedo, g.s.metal) * f.x + f.y) * out;
+    var e = (g.s.albedo * (1.0 - g.s.metal) * on * vis + sheen * seen) * (AG_DG_SEAT_T * g.s.ao / LK_PI);
+// sf:CAR_DAY_GLASS&SEATED_LIGHT&ENCLOSED_LIGHT+
+    e = e * lk_outdoor_visibility;
+// sf:CAR_DAY_GLASS&SEATED_LIGHT+
+    return e;
+}
+
+// sf:CAR_DAY_GLASS+
 // The dials' and screens' own light at night on what is round them, frame units: a cluster
 // behind the wheel and a centre screen (their levels below), over the square of the way (`skyu.spare`: units per lux, lamps lit).
 // Something of this car stands open (eo-agents occupants/openings.rs: the clip's top bits).

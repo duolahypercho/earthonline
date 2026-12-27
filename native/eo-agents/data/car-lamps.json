@@ -634,6 +634,12 @@
           "bounds": [60.0, 120.0],
           "source": "13 CCR 813(a): 60 to 120 flashes a minute"
         },
+        "flash_hz": {
+          "value": 2.0,
+          "bounds": [1.0, 2.0],
+          "wgsl": "AG_CAR_WARN_HZ",
+          "source": "derived: flashes_per_min over 60"
+        },
         "lit_share": {
           "value": 0.5,
           "bounds": [0.4, 0.6],

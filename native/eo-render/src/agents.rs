@@ -624,7 +624,7 @@ fn receiver_keeps_the_scale(mut src: String) -> String {
     };
     let calls = [
         (CAR_RECEIVER_KEEP_AT, format!("    if (car_on) {{\n        ag_receiver_scale(max(car.cg, 0.0) * {cabin}, (max(car.cg, 0.0) + {sun}) * {cabin});\n{silver}    }}\n")),
-        (SEAT_RECEIVER_KEEP_AT, "    if (in_cabin) {\n        ag_receiver_scale(vec3<f32>(seat.x), vec3<f32>(seat.x + seat.y));\n    }\n".to_owned()),
+        (SEAT_RECEIVER_KEEP_AT, "    if (in_cabin > 0.0) {\n        ag_receiver_scale(vec3<f32>(seat.x), vec3<f32>(seat.x + seat.y));\n    }\n".to_owned()),
     ];
     let mut scaled = false;
     for (at, call) in calls {

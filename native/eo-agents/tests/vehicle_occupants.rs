@@ -306,3 +306,15 @@ fn climbing_onto_the_personal_watercraft_joins_the_saddle_clip() {
         }
     }
 }
+
+/// The cabin lights a person by how far in they are: nothing at the mark, all of it on the seat,
+/// never back out on the way, and never 1, which would start a walk's blend (`GpuAgent::steer`).
+#[test]
+fn the_cabin_takes_a_person_in_by_degrees() {
+    use eo_agents::occupants::Posture;
+    let share: Vec<f32> = (0..=100).map(|i| Posture::car_entry(i as f32 / 100.0, 0.5).within()).collect();
+    assert_eq!(share[0], 0.0);
+    assert!(share[100] > 0.99 && share.iter().all(|s| *s < 1.0));
+    assert!(share.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.05), "{share:?}");
+    assert_eq!(Posture::Steering(0.3).within(), 0.0);
+}
