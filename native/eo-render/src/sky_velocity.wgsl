@@ -166,7 +166,15 @@ fn agent_vel_vs(
     prev_world = ag_prev_world(entry, pos, joints, weights, tag, pose.world, prev_world);
 // sf:end
     var out: AgVelOut;
-    out.clip = frame.view_proj * vec4<f32>(pose.world, 1.0);
+    // The very position the picture drew (agent_vs): this pass is depth-tested against it. Projected
+    // from world coordinates a car kilometres from the origin stood a millimetre or so off, which at
+    // arm's length fails the test: that pixel kept no velocity, was taken for still ground passing
+    // the camera, and the cabin and its mirrors smeared at speed.
+    var drawn = pose.world;
+    if (ag_own_head(pose.world, pose.agent, joints, weights)) {
+        drawn = frame.cam_pos.xyz - vec3f(0., 0.32, 0.);
+    }
+    out.clip = zstab_project(drawn, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);
     out.cur = skyu.vp * vec4<f32>(pose.world, 1.0);
     out.prev = skyu.prev_vp * vec4<f32>(prev_world, 1.0);
 // sf:TAA_POLISH|MOTION_BLUR|METALFX+

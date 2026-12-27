@@ -7516,6 +7516,35 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         });
     }
 
+    /// The velocity pass is depth-tested against the picture's own depth, so it has to project as
+    /// the picture does. From world coordinates a cabin kilometres from the origin lands far
+    /// further off than the pass's bias allows, lost its velocity and smeared at speed.
+    #[test]
+    fn the_velocity_stage_draws_where_the_picture_drew() {
+        const AS_DRAWN: &str = "frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);";
+        assert!(crate::wgsl!("agents_draw.wgsl").contains(&format!("out.clip = zstab_project(pose.world, {AS_DRAWN}")));
+        assert!(crate::wgsl!("sky_velocity.wgsl").contains(&format!("out.clip = zstab_project(drawn, {AS_DRAWN}")));
+        assert!(!crate::wgsl!("sky_velocity.wgsl").contains("out.clip = frame.view_proj *"));
+        // a mirror's silvered glass takes no lamp of its own (`sky_silvered`, set before its light)
+        let draw = crate::wgsl!("agents_draw.wgsl");
+        assert!(draw.find("sky_silvered = ag_silver.x > 0.0;").expect("set") < draw.find("var c = look_light(g.s").expect("lit"));
+        // the two projections at a driver's eye on a San Francisco street
+        let mut camera = crate::camera::Camera::new(glam::Vec3::new(-6532.13, 60.02, 2663.61), -0.07, -0.04, 16.0 / 9.0);
+        camera.near = 0.035;
+        let (absolute, relative) = (camera.view_proj(), camera.view_proj_rel());
+        let mut worst = 0.0f32;
+        for i in 0..200 {
+            let along = 0.45 + i as f32 * 0.003;
+            let p = camera.eye + camera.forward() * along + glam::Vec3::new(0.13, -0.21, 0.0) * (i % 7) as f32 / 7.0;
+            let a = absolute * p.extend(1.0);
+            let r = relative * (p - camera.eye).extend(1.0);
+            worst = worst.max(((a.z / a.w) / (r.z / r.w) - 1.0).abs());
+        }
+        // the opaque velocity pipeline's constant bias: 4 steps of a 32-bit float depth
+        let bias = 4.0 * f32::EPSILON;
+        assert!(worst > 20.0 * bias, "the two projections now agree ({worst:e}): the stages may share either");
+    }
+
     #[test]
     fn live_palette_history_tracks_prev_frame_and_zeros_held_frames() {
         let pose = |tx: f32| [[1.0, 0.0, 0.0, tx], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];

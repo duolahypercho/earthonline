@@ -340,6 +340,21 @@ fn ag_cockpit_screen(uv: vec2f, a: AgAgent, f: f32, light: f32) -> vec3f {
     return col;
 }
 
+// A vertex of the seated player's own head or neck round the lens (the driver's view): those of
+// neck, head and face (joints 4 to 8) gather below the eye. By the bone, not by the place alone, so
+// shoulders, arms and sleeves stay whole. The shadow and the other people are as before.
+fn ag_own_head(world: vec3<f32>, agent: u32, joints: vec4<u32>, weights: vec4<f32>) -> bool {
+    let own = ag_agents[agent];
+    if ((own.flags & AG_PLAYER) == 0u || ag_models[own.model].model_class != AG_PERSON) {
+        return false;
+    }
+    let off = world - frame.cam_pos.xyz;
+    let of_head = dot(weights, vec4<f32>((joints >= vec4<u32>(4u)) & (joints <= vec4<u32>(8u))));
+    // (getting in and out, a little wider: the eye trails the head as it ducks)
+    let moving = (own.flags & AG_CABIN_WIDE) == 0u;
+    return dot(off.xz, off.xz) < select(0.09, 0.18, moving) && off.y > select(-0.17, -0.30, moving) && of_head > 0.35;
+}
+
 @vertex
 fn agent_vs(
     @location(0) pos: vec3<f32>,
@@ -409,19 +424,10 @@ fn agent_vs(
 // sf:end
     // NPC_REALISM_VERTEX
     // CAR_WEAR_VERTEX
-    // (the driver's view) the seated player's own head round the lens is not drawn: the vertices
-    // of neck, head and face (joints 4 to 8) gather below. By the bone, not by the place alone, so
-    // shoulders, arms and sleeves stay whole. The shadow and the other people are as before.
-    let own = ag_agents[pose.agent];
-    if ((own.flags & AG_PLAYER) != 0u && ag_models[own.model].model_class == AG_PERSON) {
-        let off = pose.world - frame.cam_pos.xyz;
-        let of_head = dot(weights, vec4<f32>((joints >= vec4<u32>(4u)) & (joints <= vec4<u32>(8u))));
-        // (getting in and out, a little wider: the eye trails the head as it ducks)
-        let moving = (own.flags & AG_CABIN_WIDE) == 0u;
-        if (dot(off.xz, off.xz) < select(0.09, 0.18, moving) && off.y > select(-0.17, -0.30, moving) && of_head > 0.35) {
-            out.world = frame.cam_pos.xyz - vec3f(0., 0.32, 0.);
-            out.clip = zstab_project(out.world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);
-        }
+    // (the driver's view) the seated player's own head round the lens is not drawn
+    if (ag_own_head(pose.world, pose.agent, joints, weights)) {
+        out.world = frame.cam_pos.xyz - vec3f(0., 0.32, 0.);
+        out.clip = zstab_project(out.world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);
     }
     return out;
 }
@@ -2697,6 +2703,9 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         g.m.emissive = vec4f(0.);
     }
     lk_no_contact_shadow = ag_is_car && stable_sh;
+// sf:CAR_DAY_GLASS+
+    sky_silvered = ag_silver.x > 0.0;
+// sf:end
     var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);
     // Reflected alloy is lit by the current sky and key through the
     // wheel opening. Preserve darkness in covered spaces and at night.
@@ -5015,6 +5024,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
                 ag_silver = (*g).s.albedo * AG_MIRROR_R;
                 ag_dg_in = 0.0;
                 ag_dg_sun = 0.0;
+                // nor the far lamps' glints: on glass this smooth their widened lobe drew soft
+                // white discs over the picture
+                k.far = 0u;
             }
 // sf:end
             if (role == AG_ROLE_REFLECTOR && !parked) {

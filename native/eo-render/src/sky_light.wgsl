@@ -715,6 +715,12 @@ var<private> rtg_di_active: bool = false;
 var<private> sky_restir_direct_scale: f32 = 1.0;
 // sf:end
 
+// The surface being shaded is a car mirror's silvered glass (agents_draw.wgsl sets it): it takes
+// no lamp of its own. A mirror has no light on it to show; what stands before it, lamps and all,
+// is what its ray finds. Lit directly, it showed the car's own rear and reversing lamps through
+// the body as a white sheet.
+var<private> sky_silvered: bool;
+
 // --night-irradiance. A lit bay is a one-sided Lambertian disc of the
 // window's area. Integrate the vector irradiance over the disc, divided
 // by pi times its luminance. The normal and radial components follow
@@ -753,7 +759,7 @@ fn sky_lamp_window(r2: f32, dist: f32, y: f32, height: f32) -> f32 {
 }
 
 fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: vec3<f32>, f0: vec3<f32>, rough: f32, ao: f32) -> vec3<f32> {
-    if (lk_regional_view() || !sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || frame.copy_step.z > 0.5) {
+    if (lk_regional_view() || !sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || frame.copy_step.z > 0.5 || sky_silvered) {
         return vec3<f32>(0.0);
     }
     let rel = world - skyu.eye.xyz;
