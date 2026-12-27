@@ -89,6 +89,7 @@ pub fn rules_cache_tag() -> String {
         archetypes::victorian_row::post_fix_cache_tag().to_string(),
         archetypes::victorian_row::clad_basement_cache_tag().to_string(),
         archetypes::victorian_ornament::cache_tag().to_string(),
+        archetypes::victorian_row::fronts_cache_tag().to_string(),
         facade_orders::cache_tag().to_string(),
         sheds_roofs::cache_tag(),
         eo_data::tower_heights_tag().to_string(),

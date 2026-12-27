@@ -19,6 +19,25 @@ const COPING_M: f64 = 0.14;
 const CORNICE_M: f64 = 0.52;
 const STOOP_RISE_MIN: f64 = 0.85;
 const STOOP_RISE_MAX: f64 = 1.5;
+static FRONTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--victorian-fronts` (off by default): a Victorian's front reads as one from across a park:
+/// a narrower, deeper bay with a belt and a sill band at every floor, porch columns under an
+/// entablature, shingle courses in the gable and a sashed attic window (INFERRED from the city's
+/// Steiner Street and Alamo Square rows).
+pub fn set_fronts(on: bool) {
+    FRONTS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn fronts() -> bool {
+    FRONTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Part of the kit tile cache key.
+pub fn fronts_cache_tag() -> &'static str {
+    if fronts() { "victorian-fronts-v1" } else { "" }
+}
+
 const BAY_PROJECTION_MIN: f64 = 0.56;
 const BAY_PROJECTION_MAX: f64 = 0.84;
 const ORIEL_MAX_M: f64 = 4.4;
@@ -185,7 +204,7 @@ fn front_bay_plan(front_length: f64, random: &mut Rng) -> (Vec<f64>, Vec<usize>,
     }
     let entry_w = ENTRY_W_MAX.min(ENTRY_W_MIN.max(available * 0.32));
     let rest = available - entry_w;
-    let mut oriel_w = ORIEL_MAX_M.min(rest);
+    let mut oriel_w = if fronts() { 3.3 } else { ORIEL_MAX_M }.min(rest);
     let mut leftover = rest - oriel_w;
     if leftover < LEFTOVER_MIN_M {
         oriel_w += leftover;
@@ -546,7 +565,8 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
     let bay_y0 = plan.storeys[start_storey].y0 + base_y;
     let bay_y1 = cornice_bottom - 0.06;
     let allow = 0.2f64.max(if bay_y0 - base_y < SIDEWALK_HEADROOM_M { front.allowance.min(AT_GRADE_ALLOWANCE_M) } else { front.allowance });
-    let p = meta.num("projection").min(allow - 0.12);
+    let want = meta.num("projection");
+    let p = if fronts() { want.max(0.78) } else { want }.min(allow - 0.12);
     let cap_p = (p + 0.1).min(allow - 0.01);
     let apron_p = (p + 0.08).min(allow - 0.01);
     for &index in &oriel_indices {
@@ -568,6 +588,28 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
             meta: Some(json!({ "archetype": kind, "shape": bay_shape, "edge": front.index })),
             ..Default::default()
         });
+        if fronts() {
+            // a belt under each floor's windows and a sill band, round the bay's canted faces
+            for st in plan.storeys.clone().into_iter().skip(start_storey) {
+                for (lo, hi, out, part) in [(-0.14, 0.06, 0.09, "bay-belt"), (0.72, 0.86, 0.07, "bay-sill"), (2.55, 2.68, 0.06, "bay-hood")] {
+                    let (y0, y1) = (st.y0 + base_y + lo, st.y0 + base_y + hi);
+                    if y0 < bay_y0 - 0.2 || y1 > bay_y1 {
+                        continue;
+                    }
+                    plan.add_prism(PartArgs {
+                        kind: part.into(),
+                        slot: "trim".into(),
+                        points: bay_plan_polygon(&basis, &bay_shape, s0 - out, s1 + out, (p + out).min(allow - 0.02)),
+                        y0,
+                        y1,
+                        cast_shadow: Some(true),
+                        receive_shadow: Some(true),
+                        meta: Some(json!({ "archetype": kind, "part": part, "edge": front.index })),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
         plan.add_profile(&basis, PartArgs::profile("oriel-cap", "trim", s0 - 0.07, s1 + 0.07, trim_profile_d("ogee", cap_p, 0.26, bay_y1)).edge(front.index));
         let apron_h = 0.2f64.min(0f64.max(plan.storeys[start_storey].y0 + 0.08));
         if apron_h > 0.1 {
@@ -766,7 +808,31 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
                 }
             }
             let hood_top = entry_y0 + 2.38 + 0.42 + 0.15;
+            if fronts() {
+                // columns with a base and a capital at the porch's corners, under an entablature
+                for ps in [ss0 - 0.04, ss1 - 0.18] {
+                    for (y0, y1, grow) in [(base_y + rise, base_y + rise + 0.28, 0.05), (base_y + rise + 0.28, hood_top - 0.2, 0.0), (hood_top - 0.2, hood_top, 0.07)] {
+                        plan.add_box(
+                            &basis,
+                            PartArgs::new("porch-column", "trim", ps - grow, ps + 0.22 + grow, y0, y1, run - 0.3 - grow, run - 0.08 + grow)
+                                .edge(front.index)
+                                .shadow(true)
+                                .meta(json!({ "archetype": kind, "part": "porch-post" })),
+                        );
+                    }
+                }
+                plan.add_box(
+                    &basis,
+                    PartArgs::new("porch-entablature", "trim", ss0 - 0.16, ss1 + 0.12, hood_top, hood_top + 0.36, -0.02, run + 0.04)
+                        .edge(front.index)
+                        .shadow(true)
+                        .meta(json!({ "archetype": kind, "part": "porch-roof" })),
+                );
+            }
             for ps in [ss0 + 0.05, ss1 - 0.17] {
+                if fronts() {
+                    break;
+                }
                 plan.add_box(
                     &basis,
                     PartArgs::new("canopy-rod", "trim", ps, ps + 0.12, base_y + rise, hood_top, run - 0.24, run - 0.12)
@@ -941,6 +1007,31 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
                 &basis,
                 PartArgs::new("glass", "glass", m - ww / 2.0, m + ww / 2.0, wy0, wy1, 0.16, 0.175).edge(front.index).shadow(false).meta(json!({ "archetype": kind, "face": "gable", "roof": true })),
             );
+            if fronts() {
+                // sashes, the meeting rail and a half-drawn pale blind: a window, not a black hole
+                let part = json!({ "archetype": kind, "part": "gable-sash", "roof": true });
+                let mid = (wy0 + wy1) / 2.0;
+                for (a, b, c, d, w1) in [(m - 0.025, m + 0.025, wy0, wy1, 0.19), (m - ww / 2.0, m + ww / 2.0, mid - 0.03, mid + 0.03, 0.195), (m - ww / 2.0 - 0.1, m + ww / 2.0 + 0.1, wy0 - 0.14, wy0 - 0.04, 0.24), (m - ww / 2.0 - 0.1, m + ww / 2.0 + 0.1, wy1 + 0.06, wy1 + 0.18, 0.24)] {
+                    plan.add_box(&basis, PartArgs::new("gable-sash", "trim", a, b, c, d, 0.16, w1).edge(front.index).meta(part.clone()));
+                }
+                plan.add_box(&basis, PartArgs::new("gable-blind", "frame", m - ww / 2.0, m + ww / 2.0, wy1 - (wy1 - wy0) * 0.38, wy1, 0.175, 0.178).edge(front.index).shadow(false).meta(part.clone()));
+            }
+        }
+        if fronts() {
+            // shingle courses across the gable, each casting its own thin shadow
+            let mut y = y0 + 0.2;
+            while y < y0 + rise - 0.35 {
+                let half = (l / 2.0) * (1.0 - (y - y0) / rise) - 0.22;
+                if half > 0.25 {
+                    let (a, b) = (l / 2.0 - half, l / 2.0 + half);
+                    let attic = (y > wy0 - 0.2 && y < wy1 + 0.2).then_some((l / 2.0 - ww / 2.0 - 0.14, l / 2.0 + ww / 2.0 + 0.14));
+                    let spans = attic.map_or(vec![(a, b)], |(c, d)| vec![(a, c), (d, b)]);
+                    for (a, b) in spans.into_iter().filter(|(a, b)| b - a > 0.2) {
+                        plan.add_box(&basis, PartArgs::new("gable-shingles", "trim", a, b, y, y + 0.05, 0.06, 0.1).edge(front.index).shadow(true).meta(json!({ "archetype": kind, "part": "shingle-course", "roof": true })));
+                    }
+                }
+                y += 0.24;
+            }
         }
         plan.extra.insert("archetype".into(), json!({ "kind": kind, "pitched": true }));
     }
