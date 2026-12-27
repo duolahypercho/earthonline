@@ -828,10 +828,14 @@ struct Frame { copy_step: vec4f }
 struct Material { albedo: vec3f }
 struct ReceiverLight { kind: u32, pad: f32 }
 var<private> skyu: Sky;
+struct Look { sun: vec4f }
+var<private> look: Look; // zero, and lamps.x 0: the dusk share is 1
 var<private> frame: Frame;
 var<private> sky_street_pool: vec4f;
 fn lk_lamp_texel(uv: vec2f) -> f32 { return lk_lamp_channel(vec2f(1.,0.), skyu.flags.x); }
 "#;
+    src.push_str(light_function(crate::wgsl!("sky_common.wgsl"), "sky_dusk_lamp_share"));
+    src.push(char::from(10));
     for name in ["lk_pool_share", "lk_lamp_channel", "lk_far_street_light"] {
         src.push_str(light_function(&city, name));
         src.push('\n');

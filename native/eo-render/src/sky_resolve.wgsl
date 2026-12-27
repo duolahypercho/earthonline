@@ -685,7 +685,8 @@ fn rs_far_pull_back(vol_in: vec4<f32>, w: f32, sunward: f32) -> vec4<f32> {
 // eased, thin edges first.
 fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
     let graded = rs_aaa_vol_sky(volume, uv, dist, ray, d, sea_t);
-    if (!(skyu.natural.x > 0.0 && d <= 0.0 && sea_t >= 1e8 && look.sun.y < 0.10) || skyu.atmo3.x > 0.5) {
+    // (`natural.w`: the switch itself; `natural.x` is none once the sun is 2 degrees down)
+    if (!(skyu.natural.w > 0.0 && d <= 0.0 && sea_t >= 1e8 && look.sun.y < 0.10) || skyu.atmo3.x > 0.5) {
         return graded;
     }
     var clear_rgb = vec3<f32>(0.0);
@@ -693,13 +694,17 @@ fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f3
     var soft_a = volume.a;
     let soft = rs_soft_twi_cloud(uv, volume, &clear_rgb, &clear_w, &soft_a);
     let cover = clamp(1.0 - soft.a, 0.0, 1.0);
-    let w = skyu.natural.x * (1.0 - smoothstep(0.03, 0.10, look.sun.y)) * smoothstep(0.0, 0.12, cover);
+    // (a thin edge stays mostly sky: at full weight from a cover of 0.12 the clouds were cut out)
+    let w = skyu.natural.w * (1.0 - smoothstep(0.03, 0.10, look.sun.y)) * smoothstep(0.02, 0.80, cover);
     if (!(w > 0.0)) {
         return graded;
     }
     let after = smoothstep(0.0, -0.09, look.sun.y);
-    let tint = mix(vec3<f32>(1.12, 0.99, 0.86), vec3<f32>(1.07, 0.96, 1.04), after);
-    let light = tint * (lk_luma(soft.rgb) * mix(0.9, 0.5, after));
+    let tint = mix(vec3<f32>(1.12, 0.99, 0.86), vec3<f32>(1.02, 0.94, 1.22), after);
+    // after sunset the sky round a cloud is what lights it: half its colour is the clear sky's beside it
+    let own = tint * (lk_luma(soft.rgb) * mix(0.9, 0.52, after));
+    let beside = rs_sky_colour(clear_rgb) * mix(0.8, 0.62, cover);
+    let light = mix(own, beside, 0.55 * after * smoothstep(0.0, 0.2, clear_w));
     let thick = mix(1.0, soft_a, 0.75);
     return mix(graded, vec4<f32>(light, thick), w);
 }
@@ -1426,10 +1431,11 @@ fn rs_sky_colour(c: vec3<f32>) -> vec3<f32> {
     if (!(y > 0.0)) {
         return c;
     }
-    let w = skyu.natural.x * (1.0 - smoothstep(0.03, 0.10, skyu.atmo.y));
+    let w = skyu.natural.w * (1.0 - smoothstep(0.03, 0.10, skyu.atmo.y));
     if (w > 0.0) {
-        let real = vec3<f32>(0.80, 0.99, 1.65);
-        let k = w * smoothstep(1.7, 2.4, c.b / y) * smoothstep(1.05, 0.85, c.r / y);
+        // (where the blue meets the rose band the colour is a soft mauve, not a violet)
+        let real = mix(vec3<f32>(0.80, 0.99, 1.65), vec3<f32>(1.16, 0.90, 1.50), smoothstep(0.80, 1.15, c.r / y));
+        let k = w * smoothstep(1.5, 2.3, c.b / y);
         out = mix(out, real * (y / dot(real, lw)), k);
     }
     let night = skyu.fog2.z * sky_dark_weight(skyu.atmo.y);
