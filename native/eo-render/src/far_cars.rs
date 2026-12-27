@@ -39,7 +39,7 @@ pub const NEAR_M: f32 = 260.0;
 pub const FULL_M: f32 = 420.0;
 const RADIUS_PX: f32 = 1.3;
 /// The road points of a lane lie no farther apart than this, metres.
-const POINT_STEP_M: f64 = 20.0;
+const POINT_STEP_M: f64 = 10.0;
 
 /// The traffic in an hour as a share of the peak hour's, by the hour of day.
 /// A model curve of a city's weekday (two commute peaks, a night trough).
@@ -92,23 +92,44 @@ fn hash(a: u64, b: u64) -> f32 {
     ((x ^ (x >> 31)) >> 40) as f32 / (1u64 << 24) as f32
 }
 
-/// Evenly spaced points along a polyline (ends kept), and its length.
-fn resample(p: &[[f64; 3]]) -> (Vec<[f64; 3]>, f64) {
+/// How far the carried line may stand off the lane's own in height, metres.
+const CHORD_M: f64 = 0.4;
+
+/// Evenly spaced points along a polyline (ends kept), and its length. The shader carries a
+/// car straight between them, so they close up (to a quarter of `POINT_STEP_M`) where the
+/// lane bends over a crest or a ramp's foot and a longer chord would leave the road.
+pub(crate) fn resample(p: &[[f64; 3]]) -> (Vec<[f64; 3]>, f64) {
     let mut cum = vec![0.0];
     for w in p.windows(2) {
         cum.push(cum.last().unwrap() + (w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]));
     }
     let len = *cum.last().unwrap();
-    let n = (len / POINT_STEP_M).ceil().max(1.0) as usize + 1;
-    let out = (0..n)
-        .map(|i| {
-            let s = len * i as f64 / (n - 1) as f64;
-            let k = cum.partition_point(|c| *c < s).clamp(1, p.len() - 1);
-            let t = ((s - cum[k - 1]) / (cum[k] - cum[k - 1]).max(1e-9)).clamp(0.0, 1.0);
-            std::array::from_fn(|c| p[k - 1][c] + (p[k][c] - p[k - 1][c]) * t)
+    let even = |step: f64| -> Vec<[f64; 3]> {
+        let n = (len / step).ceil().max(1.0) as usize + 1;
+        (0..n)
+            .map(|i| {
+                let s = len * i as f64 / (n - 1) as f64;
+                let k = cum.partition_point(|c| *c < s).clamp(1, p.len() - 1);
+                let t = ((s - cum[k - 1]) / (cum[k] - cum[k - 1]).max(1e-9)).clamp(0.0, 1.0);
+                std::array::from_fn(|c| p[k - 1][c] + (p[k][c] - p[k - 1][c]) * t)
+            })
+            .collect()
+    };
+    let close = |q: &[[f64; 3]]| {
+        p.iter().zip(&cum).all(|(v, s)| {
+            let u = s / len.max(1e-9) * (q.len() - 1) as f64;
+            let k = (u as usize).min(q.len() - 2);
+            (q[k][1] + (q[k + 1][1] - q[k][1]) * (u - k as f64) - v[1]).abs() <= CHORD_M
         })
-        .collect();
-    (out, len)
+    };
+    let mut step = POINT_STEP_M;
+    loop {
+        let q = even(step);
+        if step <= POINT_STEP_M / 4.0 || close(&q) {
+            return (q, len);
+        }
+        step /= 2.0;
+    }
 }
 
 /// The points and cars of `lanes`. A lane holds its peak's cars (length x
