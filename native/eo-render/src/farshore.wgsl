@@ -793,7 +793,9 @@ fn fs_fs(i: FsOut) -> @location(0) vec4<f32> {
         // (`--night-colors`) the night rig's fog colour is an indigo some ten times the sky drawn
         // behind: the far hills and bay stood as a bright blue-violet band under a dark sky
         let dark = sky_dark_weight(look.sun.y);
-        air = mix(air, sky_night_glow(air) * 0.08, dark);
+        // (the air over the far shore is lit by its own city: a faint blue-teal haze, not black)
+        let teal = vec3<f32>(0.66, 1.02, 1.42);
+        air = mix(air, teal * (dot(air, vec3<f32>(0.2126, 0.7152, 0.0722)) * 0.14), dark);
         if (h < sea || lake > 0.5) {
             lit = mix(lit, sky_night_glow(lit) * 0.15, dark);
         }
