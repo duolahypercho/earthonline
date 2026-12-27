@@ -184,6 +184,9 @@ pub struct CineUniform {
     /// (EV), z a room's window hold (EV), w `eye_jumped`'s level this frame (the meter starts at
     /// its own reading). `cam10.w` is the doorway's weight.
     pub cam11: [f32; 4],
+    /// (`--room-local-exposure`) x its strength in a room, y its share out of doors (0; lab
+    /// toggle `local_out_centi`).
+    pub cam12: [f32; 4],
 }
 
 /// (`--auto-exposure-v2`) asymmetric adaptation rates (1/s) and EV hysteresis deadband.
@@ -256,6 +259,7 @@ impl CineUniform {
             cam9: [0.0; 4],
             cam10: [0.0; 4],
             cam11: [0.0; 4],
+            cam12: [0.0; 4],
         }
     }
 
@@ -2257,6 +2261,8 @@ struct Cine {
     cam10: vec4<f32>,
     // (`--room-exposure`) x the doorway meter's most (EV), y the doorway's shadow lift, z the window hold
     cam11: vec4<f32>,
+    // (`--room-local-exposure`) x the strength in a room, y the share out of doors
+    cam12: vec4<f32>,
 };
 
 // (`--cine-camera`) the meter's state (cine_camera.wgsl `cam_adapt` writes it, the post pass reads it).
@@ -3583,6 +3589,7 @@ impl CineGpu {
             u.cam10[3] = *self.doorway.lock().unwrap() * crate::natural_sky::room_exposure();
             let ev = |name: &str, dflt: u32| crate::lab::toggle_u32(name, dflt).min(300) as f32 / 100.0;
             u.cam11 = [ev("door_meter_centi", 150), ev("door_lift_centi", 100), ev("window_hold_centi", 80), f32::from(*self.jumped.lock().unwrap())];
+            u.cam12 = [crate::natural_sky::room_local_exposure(), ev("local_out_centi", 0), 0.0, 0.0];
         }
         if camera && crate::look::shader_features().portrait_dof {
             if let Some((focus_m, f_num)) = *self.portrait_dof.lock().unwrap() {
@@ -5416,6 +5423,80 @@ mod clip_lens_tests {
         let w = crate::wgsl!("cine_camera.wgsl");
         for part in ["const CAM_ROOM_PRINT_DAY: f32 = 0.151;", "const CAM_ROOM_PRINT_NIGHT: f32 = 0.1005;", "cs.r > CAM_ROOM_SUN_WARM * cs.b",
             "room_ev = log2(0.18 * CAM_CD_PER_UNIT / max(look.key.w, 1e-12) * 100.0 / 12.5) - cine.cam10.y;"] {
+            assert!(w.contains(part), "{part}");
+        }
+    }
+
+    /// (`--room-local-exposure`) a mirror of the grid (cam_build, cam_blur) and `cam_room_local`
+    /// over a picture that changes only across: at an edge of 6 stops neither side's level leaves
+    /// its own by 0.1 stop beyond 1 % of the width, and inside an area a texture keeps its contrast.
+    #[test]
+    fn local_exposure_leaves_no_halo() {
+        const W: usize = 1280;
+        let (lo, span, nz) = (-16.0f64, 26.0f64, 32usize);
+        let cells = W.div_ceil(32);
+        let run = |light: &dyn Fn(usize) -> f64| -> Vec<f64> {
+            let mut g = vec![[0.0f64; 2]; cells * nz];
+            for x in (0..W).step_by(4) {
+                let p = (((0..4).map(|i| light(x + i).exp2()).sum::<f64>() / 4.0).log2() - lo) / span;
+                let z = ((p * nz as f64) as usize).min(nz - 1);
+                g[x / 32 * nz + z][0] += p * 8.0 / 64.0;
+                g[x / 32 * nz + z][1] += 8.0 / 64.0;
+            }
+            let at = |g: &[[f64; 2]], c: isize, z: isize| {
+                if c < 0 || c >= cells as isize || z < 0 || z >= nz as isize { [0.0; 2] } else { g[c as usize * nz + z as usize] }
+            };
+            let blurred: Vec<[f64; 2]> = (0..cells * nz)
+                .map(|i| {
+                    let (c, z) = ((i / nz) as isize, (i % nz) as isize);
+                    let mut s = [0.0; 2];
+                    for (dc, wc) in [(-1, 0.25), (0, 0.5), (1, 0.25)] {
+                        for (dz, wz) in [(-1, 0.25), (0, 0.5), (1, 0.25)] {
+                            let v = at(&g, c + dc, z + dz);
+                            s = [s[0] + wc * wz * v[0], s[1] + wc * wz * v[1]];
+                        }
+                    }
+                    s
+                })
+                .collect();
+            let knee = |x: f64| if x >= 0.5 { x } else { 0.5 * (x + 0.5).max(0.0).powi(2) };
+            (0..W)
+                .map(|x| {
+                    let own = ((light(x) - lo) / span).clamp(0.0, 1.0);
+                    let fx = ((x as f64 + 0.5) / 32.0 - 0.5).clamp(0.0, (cells - 1) as f64);
+                    let mut s = [0.0; 2];
+                    for (k, wk) in [(-1.0, 1.0), (0.0, 2.0), (1.0, 1.0)] {
+                        let fz = ((own + k * 2.0 / nz as f64) * nz as f64 - 0.5).clamp(0.0, (nz - 1) as f64);
+                        for (c, wc) in [(fx as usize, 1.0 - fx.fract()), ((fx as usize + 1).min(cells - 1), fx.fract())] {
+                            for (z, wz) in [(fz as usize, 1.0 - fz.fract()), ((fz as usize + 1).min(nz - 1), fz.fract())] {
+                                let v = blurred[c * nz + z];
+                                s = [s[0] + wk * wc * wz * v[0], s[1] + wk * wc * wz * v[1]];
+                            }
+                        }
+                    }
+                    let region = if s[1] > 1e-5 { s[0] / s[1] } else { own };
+                    // (the frame's gain puts the dim side's level, light -2, at the anchor)
+                    let over = lo + region * span - (-2.0);
+                    light(x) + 0.25 * knee(-over - 2.0) - 0.65 * knee(over - 1.5)
+                })
+                .collect()
+        };
+        for edge in [656usize, 640, 671] {
+            let out = run(&|x| if x < edge { -2.0 } else { 4.0 });
+            for x in 0..W {
+                if x.abs_diff(edge) > W / 100 {
+                    let level = if x < edge { out[0] } else { out[W - 1] };
+                    assert!((out[x] - level).abs() < 0.1, "{edge} {x} {} {level}", out[x]);
+                }
+            }
+            assert!(out[W - 1] - out[0] > 2.5 && (out[0] + 2.0).abs() < 0.1, "the bright side stays the brightest");
+        }
+        // a texture of 1.5 stops in a patch 4 stops over keeps at least four fifths of its contrast
+        let out = run(&|x| 2.0 + if x / 8 % 2 == 0 { 0.0 } else { 1.5 });
+        assert!(out[648] - out[640] > 1.2, "{}", out[648] - out[640]);
+        let w = crate::wgsl!("hyper_tonemap.wgsl");
+        for part in ["const CAM_LOCAL_ANCHOR: f32 = 0.3;", "const CAM_LOCAL_OVER: vec2<f32> = vec2<f32>(1.5, 0.65);",
+            "const CAM_LOCAL_UNDER: vec2<f32> = vec2<f32>(2.0, 0.25);", "let z = own + f32(k) * 2.0 / f32(CAM_GRID_Z);"] {
             assert!(w.contains(part), "{part}");
         }
     }

@@ -234,6 +234,38 @@ fn cam_window_view(pos: vec2<f32>, c: vec3<f32>, gain: f32) -> f32 {
     return exp2(max(over, 0.0) * (clamp(cam_state.k_high, 0.0, 1.0) - 1.0));
 }
 
+/// (`--room-local-exposure`) an area's print level (a fraction of the frame's median in light), the
+/// stops over it that stay as they are and the share of the rest taken back, the same under it.
+const CAM_LOCAL_ANCHOR: f32 = 0.3;
+const CAM_LOCAL_OVER: vec2<f32> = vec2<f32>(1.5, 0.65);
+const CAM_LOCAL_UNDER: vec2<f32> = vec2<f32>(2.0, 0.25);
+
+/// The stops over 0, rounded over half a stop either side.
+fn cam_local_knee(x: f32) -> f32 {
+    if (x >= 0.5) {
+        return x;
+    }
+    let t = max(x + 0.5, 0.0);
+    return 0.5 * t * t;
+}
+
+/// The stops an area takes: by its own level (the bilateral grid's at the pixel's light and a slice
+/// pair either side, so the two sides of an edge never share a level and a texture keeps its
+/// contrast). `c` at the hour's exposure, `gain` the room's.
+fn cam_room_local(pos: vec2<f32>, c: vec3<f32>, gain: f32) -> f32 {
+    let span = CAM_GRID_HI - CAM_GRID_LO;
+    let own = clamp((log2(max(dot(c, CAM_LW), 1e-12)) - CAM_GRID_LO) / span, 0.0, 1.0);
+    let uv = pos / (f32(CAM_CELL_PX) * vec2<f32>(textureDimensions(cam_grid).xy));
+    var g = vec2<f32>(0.0);
+    for (var k = -1; k <= 1; k = k + 1) {
+        let z = own + f32(k) * 2.0 / f32(CAM_GRID_Z);
+        g = g + textureSampleLevel(cam_grid, ph_lin, vec3<f32>(uv, z), 0.0).xy * select(1.0, 2.0, k == 0);
+    }
+    let region = select(own, g.x / max(g.y, 1e-6), g.y > 1e-5);
+    let over = CAM_GRID_LO + region * span + log2(max(gain, 1e-6) / CAM_LOCAL_ANCHOR);
+    return CAM_LOCAL_UNDER.y * cam_local_knee(-over - CAM_LOCAL_UNDER.x) - CAM_LOCAL_OVER.y * cam_local_knee(over - CAM_LOCAL_OVER.x);
+}
+
 /// Complete unified hyper-real camera display pass (`--hyper-tonemap`).
 /// Executes cleanly post-TAA in one pass: optical CA -> non-ringing sharpen ->
 /// energy-conserving bloom (no muddy red film halation) -> daylight-anchored WB ->
@@ -356,6 +388,10 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // 5. Single global physical exposure (no local bilateral shadow lift, no veiling floor),
     //    but for the street through a room's window (`--window-view`).
     var x = c * (e_exp * cam_window_view(pos, c * e0, g_exp));
+    // (`--room-local-exposure`) its share out of doors (0 unless the lab asks)
+    if (cine.cam12.x > 0.0 && cine.cam12.y > 0.0 && room_w < 1.0) {
+        x = x * exp2(cine.cam12.x * cine.cam12.y * (1.0 - room_w) * cam_room_local(pos, c * e0, g_exp));
+    }
     // (`--room-exposure`, `cam10.w`) at a door the dark seen through it is lifted, the mirror of
     // `--window-view`: by the light of the neighbourhood (four taps 6 px off), so the contrast
     // inside is kept, and only in the middle of the frame
@@ -416,6 +452,9 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // mid tones, a poster in the window): four stops over the walls is near white.
     if (room_w > 0.0 && cam_state.init > 0.5 && cam_state.gain > 0.0) {
         var xr = max(c * (e0 * clamp(cam_state.gain, 0.015625, 16384.0)), vec3<f32>(0.0));
+        if (cine.cam12.x > 0.0) {
+            xr = xr * exp2(cine.cam12.x * cam_room_local(pos, c * e0, clamp(cam_state.gain, 0.015625, 16384.0)));
+        }
         // over 1 (about three stops over the walls) the shoulder takes the light at 0.7 of its
         // stops: a sunlit rug keeps its pattern, and only the glass goes near white
         // the view out of a window (well over the walls, past the sun patches) is held down by

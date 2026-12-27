@@ -162,7 +162,7 @@ pub const TWILIGHT_AEROSOL: f64 = 0.43;
 pub const LENS_SPILL: [&str; 2] = ["--lamp-lens-spill", "--no-lamp-lens-spill"];
 
 pub fn accepts(arg: &str) -> bool {
-    [TWILIGHT, BILLOWS, FOG_SEA, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SUN_EXPOSURE, TRUE_SUNSET, NIGHT_EXPOSURE, crate::far_sun_shade::SWITCHES, ROOM_EXPOSURE].iter().any(|p| p.contains(&arg))
+    [TWILIGHT, BILLOWS, FOG_SEA, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SUN_EXPOSURE, TRUE_SUNSET, NIGHT_EXPOSURE, crate::far_sun_shade::SWITCHES, ROOM_EXPOSURE, ROOM_LOCAL_EXPOSURE].iter().any(|p| p.contains(&arg))
 }
 
 /// Whether the last form of `pair` in `args` is its on form.
@@ -515,6 +515,17 @@ pub fn room_exposure() -> f32 {
     static ON: OnceLock<bool> = OnceLock::new();
     let asked = || crate::room_base::part(crate::rt_gi::process_args(), ROOM_EXPOSURE[0], ROOM_EXPOSURE[1]);
     strength("room_exposure", *ON.get_or_init(asked)).min(1.0)
+}
+
+/// `--room-local-exposure`: in a room each area of the picture is brought toward the room's own
+/// level, as an eye does, its detail kept (hyper_tonemap.wgsl `cam_room_local`).
+pub const ROOM_LOCAL_EXPOSURE: [&str; 2] = ["--room-local-exposure", "--no-room-local-exposure"];
+
+/// The local exposure's strength (0 without the switch; lab toggle `room_local`).
+pub fn room_local_exposure() -> f32 {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let asked = || crate::room_base::part(crate::rt_gi::process_args(), ROOM_LOCAL_EXPOSURE[0], ROOM_LOCAL_EXPOSURE[1]);
+    strength("room_local", *ON.get_or_init(asked)).min(1.0)
 }
 
 /// `--station-rider-light` on the command line (off).
