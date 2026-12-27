@@ -103,7 +103,10 @@ pub fn within_walls(mut lights: Vec<LandmarkLight>, walls: &[([f64; 2], [f64; 2]
 
 /// `lights` of one kind, each no stronger than gives its kind's illuminance below it.
 pub fn hold(mut lights: Vec<LandmarkLight>, kind: Kind) -> Vec<LandmarkLight> {
-    if on() {
+    // (`--interior-light`) a hall's lamps keep their own candela: the night's rule is for what
+    // stands outdoors, and held they left the floor black by day
+    let hall = kind == Kind::Room && std::env::args().any(|a| a == "--interior-light");
+    if on() && !hall {
         for l in &mut lights {
             let h = (l.pos[1] - l.base[1]).max(2.0);
             let most = (kind.lux() * h * h / OVERLAP * eo_sky::night::lamp_units_per_lux()) as f32;

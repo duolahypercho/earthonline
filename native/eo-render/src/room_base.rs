@@ -191,6 +191,12 @@ const PANE_FROM_ROOM: &str = "    if ((m.flags & F_GLASS) != 0u && (m.flags & F_
     }
 ";
 
+/// The bounce off the grass and the sky that landmarks' faces take outdoors (draw.wgsl): 4 to 5
+/// percent of the sun on the ground, with no look at whether the face is in a room. It was the
+/// Ferry hall's ceiling and walls at 400 to 900 cd/m2 over a black floor.
+const OUTDOOR_BOUNCE: &str = "            if (dp_tag != -2 && (m.flags & F_GLASS) == 0u) {\n                let day_f";
+const OUTDOOR_BOUNCE_OUT: &str = "            if (dp_tag != -2 && (m.flags & F_GLASS) == 0u && !ivf_room()) { // (`--interior-light`)\n                let day_f";
+
 /// draw.wgsl with the base's switch `on`: the station's baked light and the Beaver Street house's
 /// baked window, lamp, wall and porch light give way to the lamps and the rays.
 pub(crate) fn draw(body: String, on: bool) -> String {
@@ -198,6 +204,8 @@ pub(crate) fn draw(body: String, on: bool) -> String {
         return body;
     }
     let mut s = body;
+    // (only a build with the landmarks' look has the bounce at all)
+    s = s.replacen(OUTDOOR_BOUNCE, OUTDOOR_BOUNCE_OUT, 1);
     // (a build without the station or the rooms' rule has neither line's use)
     if s.contains(STATION_BAKE) {
         s = s.replacen(STATION_BAKE, &format!("            iv_baked_irr = vec3<f32>(0.0); // (`--interior-light`)\n{STATION_BAKE}"), 1);
@@ -1033,6 +1041,13 @@ mod face_tests {
         assert!(draw(body.clone(), false) == body);
     }
 
+    #[test]
+    fn no_outdoor_bounce_falls_on_a_face_in_a_room() {
+        let text = crate::wgsl!("draw.wgsl").to_string();
+        assert_eq!(text.matches(OUTDOOR_BOUNCE).count(), 1, "the block this takes out");
+        assert!(text.replacen(OUTDOOR_BOUNCE, OUTDOOR_BOUNCE_OUT, 1).contains("&& !ivf_room()) { // (`--interior-light`)"));
+    }
+
     /// Before the one light call, a surface in a room loses both captured-picture classes.
     #[test]
     fn a_room_surface_keeps_no_captured_room() {
@@ -1224,6 +1239,7 @@ mod tests {
             // the two edits the game makes, each on its own text
             let src = landmarks(draw(with_shader_features(f, city_shader_source), true), true);
             assert!(src.contains("iv_baked_irr = vec3<f32>(0.0); // (`--interior-light`)"), "the station's bake");
+            assert!(!src.contains(OUTDOOR_BOUNCE), "the outdoor bounce stays out of rooms");
             assert!(src.contains("fn ivf_look(") && src.contains("let pane_n"), "a pane from a room is clear");
             // as far as a bay's glass stands out: the last step, and ivf_look's own reveal past it
             assert!(src.contains("in.world + pane_in * 0.9") && src.contains("const IVF_REVEAL_M: f32 = 0.35;"));

@@ -534,6 +534,13 @@ fn landmark_covered_shop_light(l: &eo_landmarks::LandmarkLight, shadowed: bool) 
     // pools & 2F pavilion night gallery practicals) use the engine's native photocell ramp
     // (`security = 0.0` -> `lt.interior.z = interior_night_k`: strictly 0 in daylight, full power at dusk/night).
     // (under `--night-balance` the candela are small: the plaza's lamps still wait for dusk)
+    // (`--interior-light`) a lamp in a landmark's hall shines its candela on the daylight's lux
+    // scale, as every other interior's does: on the indoor scale it gave the floor nothing by day
+    if eo_render::room_base::asked()
+        && eo_landmarks::lights::all_landmark_interior_volumes().iter().any(|v| v.seal_sky > 0.0 && v.contains_world(l.pos))
+    {
+        gpu = eo_render::shop_lights::in_true_lux(gpu);
+    }
     if corridor_on && (cd > 2_400.0 || (eo_landmarks::night_balance::on() && l.covered_road)) {
         gpu.security = 0.0;
     }
