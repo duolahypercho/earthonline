@@ -540,10 +540,6 @@ fn glitter_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
     if (long_on) {
         w = FX_GLITTER_K * FX_STREAK_SLOPE.y * 2.0 * max(he, hl) + 1.0;
     }
-    if (long_on) {
-        // room for the sideways spread (`glitter_fs`)
-        w = max(w, 3.0 * max(1.8, 0.006 * x1));
-    }
     let side = vec2<f32>(-dir.y, dir.x);
     let c = fx_corner(vi);
     let x = mix(x0, x1, c.y * 0.5 + 0.5);
@@ -580,29 +576,7 @@ fn fx_wave_noise(p: vec2<f32>) -> f32 {
 fn glitter_fs(in: FxOut) -> @location(0) vec4<f32> {
     let fp_g = max(length(dpdx(in.uv)), length(dpdy(in.uv)));
     let s = vec3<f32>(in.uv.x, SKY_SEA_Y, in.uv.y);
-    var lum = vec3<f32>(0.0);
-    var spread_m = 0.0;
-    let long_on = SF_LONG_REFLECTIONS && skyu.more.y > 0.0;
-    if (long_on) {
-        // Waves tilt sideways too: a lamp's column is a Gaussian across its
-        // line, its light over the line kept, so a row of lamps ends over
-        // degrees of azimuth and not on a ruled edge. 2.6 degrees (one sigma)
-        // at 40 m from the eye, 0.35 past 300 m (INFERRED from night
-        // photographs; flat facet optics alone gives under 1 degree).
-        let to = in.extra.xz - skyu.eye.xz;
-        let reach = max(length(to), 2.0);
-        let line = to / reach;
-        let x = clamp(dot(in.uv - skyu.eye.xz, line), 1.0, reach - 1.0);
-        let off = dot(in.uv - skyu.eye.xz, vec2<f32>(-line.y, line.x));
-        let on_line = skyu.eye.xz + line * x;
-        lum = fx_glitter(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y), in.extra.xyz, in.color.rgb);
-        let grazing = atan2(max(skyu.eye.y - SKY_SEA_Y, 0.1), x);
-        let own = 2.0 * FX_STREAK_SLOPE.y * grazing / (1.0 / x + 1.0 / (reach - x));
-        spread_m = max(x * 0.045 * clamp(40.0 / x, 0.13, 1.0), own);
-        lum *= (own / spread_m) * exp(-0.5 * off * off / (spread_m * spread_m));
-    } else {
-        lum = fx_glitter(s, in.extra.xyz, in.color.rgb);
-    }
+    var lum = fx_glitter(s, in.extra.xyz, in.color.rgb);
     // the column is broken by the waves into dashes across the line
     // of sight (the crests that face the lamp, 1-3 m apart, wandering), with
     // the same mean, and fades out toward the strip's sides instead of ending
@@ -635,26 +609,21 @@ fn glitter_fs(in: FxOut) -> @location(0) vec4<f32> {
         let wob = sin(across * 0.9 + along * 0.13) * 1.3 + sin(across * 2.3 - along * 0.07) * 0.6;
         dash = mix(0.3, 1.7, smoothstep(-0.2, 0.6, sin(along * (2.6 + 0.8 * sin(along * 0.05 + across * 0.4)) + wob + skyu.wet.w * 1.7)));
     }
-    lum = lum * dash * (1.0 - smoothstep(0.35, 1.0, across / max(w, 3.0 * spread_m)));
+    lum = lum * dash * (1.0 - smoothstep(0.35, 1.0, across / w));
     if (SF_LONG_REFLECTIONS && skyu.more.y > 0.0) {
         // the ripples cut it into short level dashes, a couple of rows each, and
         // no two lamps' columns are alike in strength
         let seed = fract(sin(dot(floor(lp.xz), vec2<f32>(12.9898, 78.233))) * 43758.5453);
-        // The waves are one set for every lamp, so a necklace's columns break
-        // together. Two smooth octaves of level ripples, mean about 1: a
-        // threshold on 2-pixel cells drew hard orange blocks with steps.
-        // INFERRED: sizes from night photographs.
-        let n = 0.65 * fx_wave_noise(vec2<f32>(in.clip.x / 30.0 + skyu.wet.w * 0.4, in.clip.y / 4.5 + skyu.wet.w * 1.1))
-            + 0.35 * fx_wave_noise(vec2<f32>(in.clip.x / 11.0 - skyu.wet.w * 0.6, in.clip.y / 2.6 + skyu.wet.w * 1.9));
-        lum *= (0.1 + 3.4 * n * n) * mix(0.35, 1.35, seed);
-        // Near the eye a pixel holds few facets: the column breaks into
-        // separate glints (level ripples about 1.1 x 0.45 m), the same light
-        // on average, over to the smooth column past 140 m or where a pixel
-        // is wider than a ripple.
-        let fwd = normalize(skyu.cam_fwd.xz + vec2<f32>(1e-5, 0.0));
-        let q = vec2<f32>(dot(in.uv, vec2<f32>(-fwd.y, fwd.x)) / 1.1, dot(in.uv, fwd) / 0.45) + skyu.wet.w * vec2<f32>(0.7, 1.6);
-        let near = (1.0 - smoothstep(25.0, 140.0, length(in.uv - skyu.eye.xz))) * (1.0 - smoothstep(0.35, 1.2, fp_g));
-        lum *= mix(1.0, smoothstep(0.58, 0.82, fx_wave_noise(q)) / 0.14, near);
+        // The waves are one set for every lamp, so columns break together: a
+        // soft ripple in the sea's own places (along the sight line and, far
+        // wider, across it), moving at a wave's pace. Mean 1, never dark: a
+        // screen pattern, or a deep near-eye sparkle, drew flat dashes and
+        // flickered. INFERRED: depth and sizes from night photographs.
+        let from_eye = in.uv - skyu.eye.xz;
+        let ahead = normalize(skyu.cam_fwd.xz + vec2<f32>(1e-5, 0.0));
+        let q = vec2<f32>(dot(from_eye, vec2<f32>(-ahead.y, ahead.x)) / 3.0, dot(from_eye, ahead) / 1.6 - skyu.wet.w * 0.8);
+        let still = 1.0 - smoothstep(0.6, 2.5, fp_g);
+        lum *= mix(1.0, 0.45 + 1.1 * fx_wave_noise(q), still) * mix(0.7, 1.3, seed);
     }
     // The range fog on the way to the eye, as the water draws its own.
     let vd = dot(s - skyu.eye.xyz, skyu.cam_fwd.xyz) * sky_path_density(s.y - skyu.eye.y);
