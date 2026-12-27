@@ -60,6 +60,10 @@ struct Run {
     ends: Vec<[f64; 2]>,
     /// The nearest any car's middle comes to each given camera.
     near: Vec<f64>,
+    /// When the first damage record appears, and the driven car's speed then.
+    damage_at: Option<(f64, f64)>,
+    /// Each 1/60 s: every car's datum and turn (the driven car first).
+    frames: Vec<Vec<[f64; 7]>>,
 }
 
 /// The listed inputs in force at `t`, as a clip holds them.
@@ -140,6 +144,19 @@ fn drive(city: &City, car: &Value, seconds: f64, cameras: &[[f64; 2]]) -> Run {
             run.hit_at_s = Some(t);
             run.at_hit = Some(([p.x, p.z], recent[recent.len().saturating_sub(8)]));
         }
+        if run.damage_at.is_none() && std::iter::once(me).chain(parked.iter().copied()).any(|k| w.damage.book.get(PLAYER_KEY | k as u64).is_some()) {
+            run.damage_at = Some((t, recent[recent.len().saturating_sub(4)]));
+        }
+        run.frames.push(
+            std::iter::once(me)
+                .chain(parked.iter().copied())
+                .map(|k| {
+                    let (_, q) = player.vehicles[k].pose(&w);
+                    let p = player.vehicles[k].datum(&w);
+                    [p.x, p.y, p.z, q.x as f64, q.y as f64, q.z as f64, q.w as f64]
+                })
+                .collect(),
+        );
         for &k in std::iter::once(&me).chain(&parked) {
             let q = player.vehicles[k].datum(&w);
             for (n, c) in run.near.iter_mut().zip(cameras) {
@@ -270,6 +287,14 @@ fn film_drives() {
         let cameras: Vec<[f64; 2]> = d["cameras"].as_array().map(|a| a.iter().map(point).collect()).unwrap_or_default();
         let run = drive(&city, &d["player_car"], d["seconds"].as_f64().unwrap(), &cameras);
         report(name, &run);
+        println!("DRIVE {name}: first damage {:?} (s, km/h)", run.damage_at);
+        if let Some(out) = d["record"].as_str() {
+            std::fs::write(out, serde_json::to_vec(&run.frames).unwrap()).unwrap();
+        }
+        for p in d["probe"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+            let q = point(p);
+            println!("PROBE {name}: {q:?} surface {:.2}", city.streets.world.surface_at(q[0], q[1], None));
+        }
         let car = &d["player_car"];
         if let Some(path) = car["path"].as_array() {
             let heights: Vec<String> = path.iter().map(|p| format!("{:.1}", city.streets.world.surface_at(point(p)[0], point(p)[1], None))).collect();
