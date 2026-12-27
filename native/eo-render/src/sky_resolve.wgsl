@@ -2017,7 +2017,11 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         // Previous frame's per-pixel temporal confidence (R) & thin-detail lock (G).
         let prev_cl = textureSampleLevel(rs_conf_prev, rs_lin, prev_uv, 0.0).rg;
         let prev_conf = prev_cl.r;
-        let prev_lock = prev_cl.g;
+        // (`--history-uncover`, look.rs bit 8192) G at 1 says a mover (an agent's velocity) wrote
+        // that history; a lock stays under it.
+        let uncover_on = (u32(look.fog_color.w + 0.5) & 8192u) != 0u;
+        let left_by_mover = uncover_on && prev_cl.g > 0.99;
+        let prev_lock = select(prev_cl.g, 0.0, left_by_mover);
 
         // Purely geometric depth + velocity discontinuity disocclusion rejection (matching TAA_POLISH).
         let depth_edge = select(0.0, clamp((best_d - d_min) / max(best_d, 1e-5), 0.0, 1.0), best_d > 0.0);
@@ -2039,6 +2043,20 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
                     let rel_err = abs(prev_dist - exp_dist) / max(max(prev_dist, exp_dist), 2.0);
                     geom_disocc = max(geom_disocc, smoothstep(0.14, 0.35, rel_err) * smoothstep(0.25, 1.2, speed));
                 }
+            }
+        }
+
+        // A shoe or a door that left a still ground: the velocity here is the ground's, its depth
+        // is right and, with the camera still, nothing else asks, so the old picture stayed for a
+        // second. Dropped only where no mover is in the 3 x 3 (a standing car's edge keeps its own).
+        if (left_by_mover && v.x > 1000.0 && vc_vel.x > 1000.0) {
+            var near_mover = false;
+            for (var k = 0; k < 9; k = k + 1) {
+                let q = clamp(p + vec2<i32>(k % 3 - 1, k / 3 - 1) * nb_step, vec2<i32>(0), dims - 1);
+                near_mover = near_mover || textureLoad(rs_vel, q, 0).x <= 1000.0;
+            }
+            if (!near_mover) {
+                geom_disocc = 1.0;
             }
         }
 
@@ -2096,7 +2114,8 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         let lock_break = max(geom_disocc, color_shift);
         let can_lock = still_w * hf * (1.0 - smoothstep(0.05, 0.25, reactive)) * (1.0 - smoothstep(0.15, 0.5, lock_break));
         let new_lock = select(0.0, clamp(prev_lock * 0.92 + 0.18 * can_lock, 0.0, 1.0), can_lock > 0.15);
-        *out_conf = vec2<f32>(new_conf, new_lock);
+        let mover_mark = select(min(new_lock, 0.98), 1.0, vc_vel.x <= 1000.0);
+        *out_conf = vec2<f32>(new_conf, select(new_lock, mover_mark, uncover_on));
 
         // Confidence- and lock-driven blend weight.
         let cur = rs_ycocg(rs_tm(c_cur));

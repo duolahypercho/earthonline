@@ -6312,6 +6312,16 @@ mod tests {
     }
 
     #[test]
+    fn history_uncover_is_compiled_into_the_tsr_resolve_and_off_until_asked() {
+        let f = crate::look::ShaderFeatures { tsr: true, drs: true, taau: true, taa_polish: true, motion_vectors: true, ..crate::look::ShaderFeatures::ALL };
+        crate::look::with_shader_features(f, || {
+            let src = resolve_source(&crate::look::look_common_source());
+            assert!(src.contains(&format!("& {}u) != 0u;\n        let left_by_mover", crate::look::P5_BIT_HISTORY_UNCOVER)));
+            validate_wgsl("sky_resolve history_uncover", &src);
+        });
+    }
+
+    #[test]
     fn pillar5_taa_polish_and_taau_validate_and_default_off() {
         let def = SkyOptions::default();
         assert!(!def.taa_polish && (def.render_scale - 1.0).abs() < 1e-6 && !def.rcas && !def.auto_exposure_v2 && !def.dof && !def.motion_blur && !def.bloom_karis && !def.deck_sun && !def.ground_light && !def.cloud_fringe);
