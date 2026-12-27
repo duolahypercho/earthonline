@@ -631,6 +631,106 @@ fn glitter_fs(in: FxOut) -> @location(0) vec4<f32> {
     return vec4<f32>(lum, 0.0);
 }
 
+// ---- (`--long-reflections`) every far lamp's column ----
+//
+// One strip a lamp of the whole far set (hlod_lights.rs: the city's static
+// lamps and `--far-shore-lights`'), placed from where the lamp stands, so a
+// lamp off the screen, behind a pier's edge or past the gather's reach has
+// its column too, and nothing is read from the screen. Across its line the
+// column is a Gaussian of the wave slopes' own width, never under the pixel's
+// (its light over the line kept), so it neither shimmers nor depends on the
+// frame's size. No term changes with the frame.
+
+struct FarRec {
+    pos: vec3<f32>,
+    candela: f32,
+    color: vec3<f32>,
+    pad: f32,
+};
+
+@group(0) @binding(6) var<storage, read> fx_far: array<FarRec>;
+
+// one sigma of the column's half width (m) at `x` m from under the eye, the lamp `reach` m off
+fn fx_column_half(x: f32, reach: f32, he: f32) -> f32 {
+    return 2.0 * FX_STREAK_SLOPE.y * atan2(he, x) / (1.0 / x + 1.0 / max(reach - x, 1.0));
+}
+
+@vertex
+fn far_column_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> FxOut {
+    var out: FxOut;
+    out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+    if (!(SF_LONG_REFLECTIONS && skyu.more.y > 0.0) || skyu.night.x <= 0.0 || !sky_on(skyu.flags.x, SKY_SPRITES)) {
+        return out;
+    }
+    let l = fx_far[ii];
+    let eye = skyu.eye.xyz;
+    let he = eye.y - SKY_SEA_Y;
+    let hl = l.pos.y - SKY_SEA_Y;
+    let dxz = l.pos.xz - eye.xz;
+    let dist = length(dxz);
+    if (he < 0.3 || hl < 0.5 || dist < 2.0 || dist > 40000.0) {
+        return out;
+    }
+    let dir = dxz / dist;
+    // behind the viewer: its column runs away from the frame
+    let ahead = skyu.cam_fwd.xz;
+    if (length(ahead) > 0.3 && dot(dir, normalize(ahead)) < 0.2) {
+        return out;
+    }
+    // a street lantern throws little level with itself; a high lamp (a bridge's
+    // string, a tower's) shines all ways; a red beacon flashes
+    let cos_nadir = (he + hl) / length(vec2<f32>(dist, he + hl));
+    var toward = mix(max(smoothstep(0.03, 0.34, cos_nadir), FX_LANTERN_SPILL), 1.0, smoothstep(12.0, 20.0, hl));
+    if (l.color.r > 3.0 * max(l.color.g, l.color.b)) {
+        toward = toward * FX_BEACON_SHARE;
+    }
+    let ci = l.color * (l.candela * skyu.bloom_w2.z * skyu.night.x * toward * skyu.more.y);
+    let xs = fx_tilt_at(0.0, dist, he, hl);
+    let peak = fx_glitter(vec3<f32>(eye.x + dir.x * xs, SKY_SEA_Y, eye.z + dir.y * xs), l.pos, ci);
+    if (lk_luma(peak) * look.key.w < 1e-3) {
+        return out;
+    }
+    let k = atan(2.5 * FX_STREAK_SLOPE.x);
+    let x0 = clamp(fx_tilt_at(-k, dist, he, hl), 1.0, dist);
+    let x1 = clamp(fx_tilt_at(k, dist, he, hl), 1.0, dist);
+    // three sigma of the column, and of three pixels at its far end
+    let px = x1 * 2.0 * skyu.cluster.z / 500.0;
+    let w = 3.0 * max(fx_column_half(max(xs, 1.0), dist, he), max(fx_column_half(x1, dist, he), px));
+    let side = vec2<f32>(-dir.y, dir.x);
+    let c = fx_corner(vi);
+    let q = eye.xz + dir * mix(x0, x1, c.y * 0.5 + 0.5) + side * (c.x * w);
+    out.clip = fx_clip(vec3<f32>(q.x, SKY_SEA_Y + 0.05, q.y));
+    out.uv = q;
+    out.color = vec4<f32>(ci, 0.0);
+    out.extra = vec4<f32>(l.pos, 0.0);
+    return out;
+}
+
+@fragment
+fn far_column_fs(in: FxOut) -> @location(0) vec4<f32> {
+    let lp = in.extra.xyz;
+    let to = lp.xz - skyu.eye.xz;
+    let reach = max(length(to), 2.0);
+    let line = to / reach;
+    let perp = vec2<f32>(-line.y, line.x);
+    let rel = in.uv - skyu.eye.xz;
+    let x = clamp(dot(rel, line), 1.0, reach - 1.0);
+    let off = dot(rel, perp);
+    let fp = abs(dot(dpdx(in.uv), perp)) + abs(dot(dpdy(in.uv), perp));
+    let own = fx_column_half(x, reach, max(skyu.eye.y - SKY_SEA_Y, 0.3));
+    let s = sqrt(own * own + 0.36 * fp * fp);
+    let on_line = skyu.eye.xz + line * x;
+    var lum = fx_glitter(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y), lp, in.color.rgb) * (own / s) * exp(-0.5 * off * off / (s * s));
+    // the waves break it along the sight line: in the sea's own places, mean 1
+    let along = max(length(vec2<f32>(dpdx(in.uv.x), dpdy(in.uv.y))), 0.1);
+    let still = 1.0 - smoothstep(0.6, 2.5, along);
+    let seed = fract(sin(dot(floor(lp.xz), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+    lum *= mix(1.0, 0.45 + 1.1 * fx_wave_noise(vec2<f32>(off / 3.0, x / 1.6 - skyu.wet.w * 0.8)), still) * mix(0.7, 1.3, seed);
+    let vd = dot(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y) - skyu.eye.xyz, skyu.cam_fwd.xyz) * sky_path_density(SKY_SEA_Y - skyu.eye.y);
+    lum = lum * (1.0 - lk_smooth(look.fog.x, look.fog.y, vd));
+    return vec4<f32>(lum, 0.0);
+}
+
 // ---- rain ----
 
 // (`--lit-rain`) lights read per drop (the nearest), and the drop's brightness

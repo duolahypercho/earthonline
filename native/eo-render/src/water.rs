@@ -1038,6 +1038,8 @@ fn common_source_with_reprojection(cove_detail: bool, bits: ShaderBits, reprojec
         crate::look::shader_features().liquid_physics
     ) + &format!("const W_PROFILES: bool = {};\nconst W_REPROJECT: bool = {reproject};\n", bits.features & FEAT_PROFILES != 0)
         + &format!("const W_FAR_LAMP_WATER: bool = {};\n", crate::far_shore_lights::on())
+        // (the far lamps' columns are drawn by position: sky_fx.wgsl `far_column_vs`)
+        + &format!("const W_LAMP_COLUMNS: bool = {};\n", crate::far_shore_lights::on() && crate::long_reflections::on())
         + &eo_water::profiles::wgsl_constants()
         + &crate::bay_water::wgsl_constants()
         + &format!("\nconst WC_FILTER: bool = {};\nconst WC_SHORTEST_M: f32 = {:.8};\n", uw_fx_on(UW_FX_CAPILLARY_FILTER), eo_water::waves::CUT_M[eo_water::waves::CASCADES])
@@ -3359,6 +3361,35 @@ fn check_mirror() {
                 let a = (step as f32 * 0.5).to_radians();
                 let d = glam::Vec3::new(a.sin() * (1.0 - el * el).sqrt(), el, -a.cos() * (1.0 - el * el).sqrt());
                 assert!(round(d).dot(d) > 0.9999, "az {step} el {el}: {:?} != {d:?}", round(d));
+            }
+        }
+    }
+
+    #[test]
+    fn a_far_lamps_column_needs_no_screen_and_keeps_its_light_at_any_size() {
+        let fx = crate::wgsl!("sky_fx.wgsl");
+        let body = &fx[fx.find("fn far_column_vs(").unwrap()..fx.find("// ---- rain ----").unwrap()];
+        // nothing read from the screen or keyed by the frame: a still camera over still water draws the same
+        for word in ["textureSample", "textureLoad", "flags.y", "sky_ign", "clip.x", "clip.y"] {
+            assert!(!body.contains(word), "the far column reads {word}");
+        }
+        assert!(body.contains("sqrt(own * own + 0.36 * fp * fp)") && body.contains("dot(dir, normalize(ahead)) < 0.2"));
+        // the only cull by direction is behind the viewer: a lamp just past the
+        // frame's side (half width under 70 degrees) passes as one just inside
+        let passes = |deg: f32| deg.to_radians().cos() >= 0.2;
+        for edge in [22.0_f32, 45.0, 65.0] {
+            assert!(passes(edge - 0.5) && passes(edge + 0.5), "{edge}");
+        }
+        // the light across the line: the same whatever the pixel's footprint
+        let across = |own: f32, fp: f32| {
+            let s = (own * own + 0.36 * fp * fp).sqrt();
+            let step = s / 50.0;
+            (-400..=400).map(|i| (own / s) * (-0.5 * (i as f32 * step / s).powi(2)).exp() * step).sum::<f32>()
+        };
+        for own in [0.2_f32, 1.5] {
+            let want = own * std::f32::consts::TAU.sqrt();
+            for fp in [0.01_f32, 0.3, 2.0, 12.0] {
+                assert!((across(own, fp) / want - 1.0).abs() < 0.01, "own {own} footprint {fp}: {}", across(own, fp) / want);
             }
         }
     }
