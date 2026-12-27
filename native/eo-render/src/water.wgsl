@@ -3712,7 +3712,14 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         // one to show (a cube from another hour read as "geometry" and painted
         // the sea a stale blue).
         let sky_like = max(wg_smooth(0.55, 0.85, min(lp, la) / max(max(lp, la), 1e-6)), sky_height);
-        dome = mix(pr, dome, sky_like);
+        // (`--wave-reflections`) One cube, taken where the viewer stands and
+        // read by direction alone, stands for the mirror only near that point:
+        // farther out, the shore it saw beside the viewer was reflected by the
+        // sea at every distance, ending in a straight vertical edge across the
+        // water. 16-64 m: parallax under a twentieth of a shore hundreds of
+        // metres off (ESTIMATE). Past it the drawn sky and far land stand.
+        let near = select(1.0, 1.0 - wg_smooth(16.0, 64.0, length(world.xz - wu.probe.xz)), W_WAVE_REFL);
+        dome = mix(dome, mix(pr, dome, sky_like), near);
     } else if (sky_height < 1.0 && pg_live()) {
         // the probe grid (`--probe-grid`, probe_grid.wgsl) in the single probe's
         // place: the probes round this point of the water, the same test of
