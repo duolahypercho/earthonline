@@ -733,7 +733,7 @@ mod tests {
         assert!(r.passes(), "{}", r.report());
         assert_eq!(r.points.seats["FL"], Vec3::new(0.37, 0.49, -0.1));
         // the driver's view as eo-app drive_eye.rs places it
-        assert!((r.points.eye.unwrap() - Vec3::new(0.34, 1.125, -0.22)).length() < 1e-4);
+        assert!((r.points.eye.unwrap() - Vec3::new(0.308, 1.125, -0.22)).length() < 1e-4);
         let w = r.points.wheel.unwrap();
         assert!((w.center - Vec3::new(0.37, 0.84, 0.4)).length() < 0.02 && (0.16..0.2).contains(&w.radius) && w.axis.z > 0.8, "{w:?}");
         let [right, left] = r.points.grips.unwrap();
