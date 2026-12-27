@@ -812,6 +812,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::room_smooth::accepts(s) => {} // read by eo-render (room_smooth.rs)
             s if eo_render::room_edge_light::accepts(s) => {} // read by eo-render (room_edge_light.rs)
             s if eo_render::room_lamp_limit::accepts(s) => {} // read by eo-render (room_lamp_limit.rs)
+            s if eo_render::room_cell_memory::accepts(s) => {} // read by eo-render (room_cell_memory.rs)
+            s if eo_render::ray_true_albedo::accepts(s) => {} // read by eo-render (ray_true_albedo.rs)
             s if eo_render::bulb_light::accepts(s) => {} // read by eo-render (bulb_light.rs)
             s if eo_render::room_contact_shade::accepts(s) => {} // read by eo-render (room_contact_shade.rs)
             s if eo_render::thin_cloth::accepts(s) => {} // read by eo-render (thin_cloth.rs)
