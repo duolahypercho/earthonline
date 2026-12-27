@@ -296,6 +296,7 @@ fn installed_resident_appearances_survive_udp_reconnect_and_reversed_restart() {
         "--metahuman-actor",
         "--metahuman-fit",
         "--metahuman-crowd",
+        "--npc-hero",
         "--people-portrait",
         "--human-proportions",
         "--resident-variants",

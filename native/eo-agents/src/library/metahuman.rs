@@ -1071,14 +1071,21 @@ fn decode_mesh(bytes: &[u8], assembled: bool) -> Result<Mesh> {
     tier.min = lo.to_array();
     tier.max = hi.to_array();
     tier.indices = ix.chunks_exact(4).map(uint).collect();
+    let (mut skin_faces, mut opposing) = (0usize, 0usize);
     for t in tier.indices.chunks_exact(3) {
         ensure!(t.iter().all(|&i| (i as usize) < n), "out-of-range triangle");
         let ids = [t[0] as usize, t[1] as usize, t[2] as usize];
         let [a, b, c] = ids.map(|i| positions[i].as_dvec3());
-        ensure!(
-            (b - a).cross(c - a).length_squared() > 0.0,
-            "collapsed 3D triangle"
-        );
+        let area = (b - a).cross(c - a);
+        ensure!(area.length_squared() > 0.0, "collapsed 3D triangle");
+        if assembled && ids.iter().all(|&i| extra[i].attrs[3] == 0x11) {
+            // Skin is one-sided. A corner-indexed normal stream can have
+            // the right length and only unit vectors, yet be permuted.
+            let [i, j, k] = ids;
+            let average = (normals[i] + normals[j] + normals[k]).as_dvec3();
+            skin_faces += 1;
+            opposing += usize::from(area.dot(average) < 0.);
+        }
         ensure!(
             valid_chart(ids.map(|i| extra[i].hd_uv)),
             "degenerate HD triangle UV"
@@ -1088,6 +1095,12 @@ fn decode_mesh(bytes: &[u8], assembled: bool) -> Result<Mesh> {
             "degenerate crowd triangle UV"
         );
     }
+    // Allow local creases around the mouth and lids. A field of reversed
+    // normals signals a broken transfer, even with valid indices and UVs.
+    ensure!(
+        opposing * 50 <= skin_faces,
+        "inconsistent facial normals on {opposing}/{skin_faces} triangles"
+    );
     let mut per_vertex = vec![Vec::<crate::HeroMorphDelta>::new(); n];
     let mut has_corrective = false;
     for d in deltas.chunks_exact(32) {
@@ -2450,6 +2463,24 @@ mod validation_tests {
             bytes.extend([0u8; 24]);
         }
         bytes
+    }
+
+    #[test]
+    fn assembled_skin_rejects_unit_normals_from_the_wrong_corners() {
+        let mut bytes = triangle();
+        decode_mesh(&bytes, true).unwrap();
+        // Reverse the majority of the normals without changing lengths,
+        // vertex positions, winding, or the normal stream's byte count.
+        for i in 0..2 {
+            let z = 16 + 52 * i + 20;
+            bytes[z..z + 4].copy_from_slice(&(-1.0f32).to_le_bytes());
+        }
+        let error = decode_mesh(&bytes, true).err().expect("permuted skin");
+        assert!(error.to_string().contains("inconsistent facial normals"));
+        for i in 0..3 {
+            bytes[16 + 52 * i + 51] = 0x86; // double-sided hair
+        }
+        decode_mesh(&bytes, true).unwrap();
     }
 
     #[test]
