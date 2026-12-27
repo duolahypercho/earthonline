@@ -4877,8 +4877,8 @@ fn cl_type(h: f32, office: bool) -> vec3<f32> {
     var c: vec3<f32>;
     if (!office) {
         c = select(vec3<f32>(1.0, 0.56, 0.24), vec3<f32>(1.0, 0.72, 0.44), h > 0.6);
-    } else if (h < 0.34) { c = vec3<f32>(1.0, 0.70, 0.32); } // gold
-    else if (h < 0.50) { c = vec3<f32>(0.62, 1.0, 0.90); } // teal
+    } else if (h < 0.40) { c = vec3<f32>(1.0, 0.70, 0.32); } // gold
+    else if (h < 0.45) { c = vec3<f32>(0.66, 1.0, 0.92); } // teal, one building in twenty
     else if (h < 0.72) { c = vec3<f32>(1.0, 0.94, 0.84); } // white
     else if (h < 0.86) { c = vec3<f32>(0.70, 0.83, 1.0); } // cool
     else { c = vec3<f32>(0.86, 0.80, 1.0); } // violet-grey
@@ -5046,7 +5046,87 @@ fn wl_piers(n: vec3<f32>, pos: vec3<f32>, fx: f32, fy: f32, front: WlFace) -> f3
 
 // `piers`: how much of the pier pattern to lay on (0 where the caller's own glass mask still
 // resolves them)
+// (`--city-lights`) a building's mean window light on storey `fl`, runs of bays more or less
+// (a smooth walk along the wall, three bays a step: grain that a moving camera cannot catch
+// on an edge)
+fn wl_floor_light(group: u32, fl: i32, along: f32, office: bool, env: vec4<f32>, work: vec4<f32>, front: WlFace) -> vec3<f32> {
+    let mean = nc_mean(wl_storey_mean(wl_floor_share(group, fl, office, env, work), office), group, fl, office);
+    let x = along / (3.0 * front.bay);
+    let i = i32(floor(x));
+    let f = fract(x);
+    let walk = mix(wl_h(group, fl * 977 + i, 670u), wl_h(group, fl * 977 + i + 1, 670u), f);
+    return mean * (0.5 + walk);
+}
+
+// (`--city-lights`) the light the pixel takes in: its footprint, twice over so that a tenth
+// of a pixel moves no edge by more than a twentieth, laid over the windows it covers
+// (analytic, at most two bays by two storeys); windows under one and a half pixels go to
+// their floor's mean, floors under one and a half pixels to the mean of four.
+fn wl_far_steady(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32, fy: f32, env: vec4<f32>, work: vec4<f32>, front: WlFace) -> vec3<f32> {
+    let along = wl_along(pos, n);
+    let wide = clamp(3.0 * fx, 0.05, front.bay);
+    let high = clamp(3.0 * fy, 0.05, front.storey);
+    // single windows while a bay is six pixels, all gone to their floor's light at three
+    // (a window of 1.5 to 2 px)
+    let gone_x = smoothstep(front.bay / 6.0, front.bay / 3.0, fx);
+    let gone_y = smoothstep(front.storey / 8.0, front.storey / 3.5, fy);
+    var light = vec3<f32>(0.0);
+    if (gone_x < 1.0 && gone_y < 1.0) {
+        let x = (along - 0.5 * wide) / front.bay;
+        let y = (pos.y - 0.5 * high) / front.storey;
+        let nx = clamp(((floor(x) + 1.0 - x) * front.bay) / wide, 0.0, 1.0);
+        let ny = clamp(((floor(y) + 1.0 - y) * front.storey) / high, 0.0, 1.0);
+        let tangent = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
+        for (var k = 0; k < 4; k = k + 1) {
+            let right = (k & 1) == 1;
+            let up = k > 1;
+            let share = select(nx, 1.0 - nx, right) * select(ny, 1.0 - ny, up);
+            if (share <= 0.0) {
+                continue;
+            }
+            // the middle of that bay and storey
+            let bx = (floor(x) + select(0.5, 1.5, right)) * front.bay;
+            let by = (floor(y) + select(0.5, 1.5, up)) * front.storey;
+            let q = vec3<f32>(pos.x + tangent.x * (bx - along), by, pos.z + tangent.y * (bx - along));
+            let w = wl_window_of(group, n, q, 0.5, office, env, work, front);
+            light += w.light * (w.on * share);
+        }
+    }
+    // the floor's mean, blended between storey centres; four storeys' once floors are gone
+    let t = pos.y / front.storey - 0.5;
+    let fl = i32(floor(t));
+    let one = mix(wl_floor_light(group, fl, along, office, env, work, front),
+        wl_floor_light(group, fl + 1, along, office, env, work, front), smoothstep(0.0, 1.0, fract(t)));
+    light = mix(light, one, gone_x);
+    if (gone_y > 0.0) {
+        let u = pos.y / (4.0 * front.storey) - 0.5;
+        let j = i32(floor(u));
+        var four = array<vec3<f32>, 2>(vec3<f32>(0.0), vec3<f32>(0.0));
+        for (var b = 0; b < 2; b = b + 1) {
+            for (var k = 0; k < 4; k = k + 1) {
+                four[b] += 0.25 * wl_floor_light(group, (j + b) * 4 + k, along, office, env, work, front);
+            }
+        }
+        light = mix(light, mix(four[0], four[1], fract(u)), gone_y);
+    }
+    return light;
+}
+
 fn wl_far_light_of(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32, fy: f32, env: vec4<f32>, work: vec4<f32>, front: WlFace, piers: f32) -> vec3<f32> {
+    if (CL_ON) {
+        var steady = wl_far_steady(group, n, pos, office, fx, fy, env, work, front);
+        // the piers and spandrels, over the same footprint, gone with the windows
+        let wd = 1.0 - front.pier;
+        let hi = select(0.78, 0.62, front.ribbon);
+        let wx = clamp(3.0 * fx, 0.05, front.bay);
+        let wy = clamp(3.0 * fy, 0.05, front.storey);
+        let px = wv_pulse(wl_along(pos, n) / front.bay, wd, wx / front.bay) / wd;
+        let py = wv_pulse(pos.y / front.storey, hi, wy / front.storey) / hi;
+        let px_w = piers * (1.0 - smoothstep(front.bay / 6.0, front.bay / 3.0, fx));
+        let py_w = piers * (1.0 - smoothstep(front.storey / 8.0, front.storey / 3.5, fy));
+        steady = steady * mix(1.0, px, px_w) * mix(1.0, py, py_w);
+        return steady;
+    }
     let fl = i32(floor(pos.y / front.storey));
     let w = wl_window_of(group, n, pos, fract(pos.y / front.storey), office, env, work, front);
     var a1 = smoothstep(0.35, 0.9, fx / front.bay);
@@ -5735,7 +5815,11 @@ fn cl_recolor(lit: vec3<f32>, pos: vec3<f32>, n: vec3<f32>, fw: f32) -> vec3<f32
         // the column bays (4.6 m): light on the columns, shade between them
         let along = wl_along(pos, n) / 4.6;
         let bays = mix(wv_pulse(along, 0.45, fw / 4.6), 0.45, smoothstep(0.6, 1.2, fw / 4.6));
-        shape *= 0.45 + 1.22 * bays;
+        // and no two stretches of a long front alike (lamps spaced and aged unevenly)
+        let run = wl_along(pos, n) / 14.0;
+        let patch_i = i32(floor(run));
+        let uneven = mix(wl_h(7u, patch_i, 671u), wl_h(7u, patch_i + 1, 671u), fract(run));
+        shape *= (0.45 + 1.22 * bays) * (0.45 + 1.1 * uneven);
     }
     let white = dot(lit, w) / unit * shape; // cd/m2 the model's white light would show
     let level = white / (1.0 + white / CL_FLOOD_KNEE);
@@ -5823,9 +5907,11 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
         let v = wl_h(group, 3, 603u);
         let k = wl_h(group, 4, 606u);
         let tone = cl_accent(v);
-        if (r < 0.09) {
-            // the roof line, and the corners where the wall ends: 0.6 m with its spill
-            lit += tone * (130.0 * cl_band(under, 0.2, 0.8, fy));
+        if (r < 0.03) {
+            // a roof line on a few blocks only, white, warm or blue
+            var line = vec3<f32>(0.82, 0.92, 1.0);
+            if (v > 0.7) { line = vec3<f32>(0.03, 0.12, 1.0); } else if (v > 0.4) { line = vec3<f32>(1.0, 0.72, 0.45); }
+            lit += line * (110.0 * cl_band(under, 0.2, 0.8, fy));
         } else if (r < 0.12) {
             // a crown band behind fins, brightest at its foot where the lamps stand
             let tall_band = 4.5 + 3.0 * k;
