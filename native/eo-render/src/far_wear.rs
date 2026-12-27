@@ -26,6 +26,11 @@ fn from_env(on: &str, off: &str) -> bool {
     last(&std::env::args().collect::<Vec<_>>(), on, off)
 }
 
+/// `--city-lights`.
+pub fn city_lights() -> bool {
+    from_env("--city-lights", "--no-city-lights")
+}
+
 /// `--far-roofs`.
 pub fn roofs() -> bool {
     from_env("--far-roofs", "--no-far-roofs")

@@ -10,7 +10,7 @@
    "y0_m": 0,
    "y1_m": 66,
    "kind": "flood",
-   "cd": 22,
+   "cd": 10,
    "colours": [
     "warm",
     "green",
@@ -31,7 +31,7 @@
    "y0_m": 14,
    "y1_m": 75,
    "kind": "flood",
-   "cd": 25,
+   "cd": 12,
    "colours": [
     "warm",
     "warm",
@@ -39,54 +39,6 @@
    ],
    "basis": "photo",
    "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg"
-  },
-  {
-   "name": "Sutro Tower beacons low",
-   "x": -2943,
-   "z": 2516,
-   "radius_m": 60,
-   "ground_m": 253.8,
-   "y0_m": 98,
-   "y1_m": 101,
-   "kind": "beacon",
-   "cd": 900,
-   "colours": [
-    "red"
-   ],
-   "basis": "inferred",
-   "source": "https://en.wikipedia.org/wiki/Sutro_Tower"
-  },
-  {
-   "name": "Sutro Tower beacons middle",
-   "x": -2943,
-   "z": 2516,
-   "radius_m": 45,
-   "ground_m": 253.8,
-   "y0_m": 180,
-   "y1_m": 183,
-   "kind": "beacon",
-   "cd": 900,
-   "colours": [
-    "red"
-   ],
-   "basis": "inferred",
-   "source": "https://en.wikipedia.org/wiki/Sutro_Tower"
-  },
-  {
-   "name": "Sutro Tower beacons top",
-   "x": -2943,
-   "z": 2516,
-   "radius_m": 30,
-   "ground_m": 253.8,
-   "y0_m": 290,
-   "y1_m": 298,
-   "kind": "beacon",
-   "cd": 1800,
-   "colours": [
-    "red"
-   ],
-   "basis": "inferred",
-   "source": "https://en.wikipedia.org/wiki/Sutro_Tower"
   },
   {
    "name": "One Rincon Hill South Tower crown",
@@ -97,7 +49,7 @@
    "y0_m": 176,
    "y1_m": 190,
    "kind": "crown",
-   "cd": 30,
+   "cd": 60,
    "colours": [
     "amber",
     "amber",
@@ -115,9 +67,9 @@
    "radius_m": 28,
    "ground_m": 3.0,
    "y0_m": 130,
-   "y1_m": 134,
+   "y1_m": 130.1,
    "kind": "crown",
-   "cd": 120,
+   "cd": 300,
    "colours": [
     "green",
     "red",
@@ -137,7 +89,7 @@
    "y0_m": 95,
    "y1_m": 133,
    "kind": "flood",
-   "cd": 16,
+   "cd": 8,
    "colours": [
     "white"
    ],
@@ -151,9 +103,9 @@
    "radius_m": 45,
    "ground_m": 3.0,
    "y0_m": 14,
-   "y1_m": 15,
+   "y1_m": 14.1,
    "kind": "crown",
-   "cd": 120,
+   "cd": 250,
    "colours": [
     "warm"
    ],
@@ -169,7 +121,7 @@
    "y0_m": 281,
    "y1_m": 326,
    "kind": "crown",
-   "cd": 45,
+   "cd": 80,
    "colours": [
     "purple",
     "blue",
@@ -190,7 +142,7 @@
    "y0_m": 303,
    "y1_m": 326,
    "kind": "crown",
-   "cd": 55,
+   "cd": 90,
    "colours": [
     "purple"
    ],
@@ -207,7 +159,7 @@
    "y0_m": 281,
    "y1_m": 303,
    "kind": "crown",
-   "cd": 35,
+   "cd": 60,
    "colours": [
     "blue"
    ],
@@ -224,7 +176,7 @@
    "y0_m": 195,
    "y1_m": 260,
    "kind": "strip",
-   "cd": 60,
+   "cd": 80,
    "colours": [
     "white"
    ],
@@ -241,7 +193,7 @@
    "y0_m": 195,
    "y1_m": 250,
    "kind": "strip",
-   "cd": 110,
+   "cd": 100,
    "colours": [
     "blue"
    ],
@@ -274,8 +226,8 @@
    "ground_m": 16.8,
    "y0_m": 34,
    "y1_m": 94,
-   "kind": "crown",
-   "cd": 30,
+   "kind": "flood",
+   "cd": 12,
    "colours": [
     "warm"
    ],
@@ -292,7 +244,7 @@
    "y0_m": 0,
    "y1_m": 30,
    "kind": "flood",
-   "cd": 14,
+   "cd": 8,
    "colours": [
     "warm"
    ],
@@ -308,8 +260,8 @@
    "ground_m": 16.8,
    "y0_m": 34,
    "y1_m": 94,
-   "kind": "crown",
-   "cd": 40,
+   "kind": "flood",
+   "cd": 12,
    "colours": [
     "rose"
    ],
@@ -326,7 +278,7 @@
    "y0_m": 0,
    "y1_m": 30,
    "kind": "flood",
-   "cd": 18,
+   "cd": 9,
    "colours": [
     "purple"
    ],

@@ -400,7 +400,10 @@ fn lm_board(p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
 // vertical faces and the undersides (the floods stand below), none on the
 // tops; diffuse, in the lamps' scale, with the lamps' switch-on.
 fn lm_floodlit(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
-    if (LM_FLOODS2_ON) {
+     if (CL_ON && cl_listed(p)) {
+        return vec3<f32>(0.0);
+    }
+   if (LM_FLOODS2_ON) {
         return lm_floodlit2(p, n, albedo);
     }
     let lamps = skyu.night.x;
@@ -866,7 +869,10 @@ fn lm_ray_box(o: vec3<f32>, d: vec3<f32>, tmax: f32, bmin: vec3<f32>, bmax: vec3
 // pier) light the legs the same way, up to the deck's underside (the deck
 // stands between the two sets: each lights only its own side of it).
 fn lm_floodlit2(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
-    let lamps = skyu.night.x;
+     if (CL_ON && cl_listed(p)) {
+        return vec3<f32>(0.0);
+    }
+   let lamps = skyu.night.x;
     let above = p.y > LM_GG_DECK_Y - 1.0;
     let below = p.y < LM_GG_UNDER_Y + 0.5 && p.y > LM_GG_BASE_Y - 1.0;
     if (!LM_FLOOD_ON || lamps <= 0.0 || !(above || below) || p.y > LM_GG_TOP_Y + 1.0) {
@@ -5827,7 +5833,10 @@ const LM_ZONE_M: f32 = 6.0;
 const LM_LED_CROWN_M: f32 = 45.72;
 
 fn lm_crown_led(u_m: f32, y_rel: f32, crown_m: f32) -> vec3<f32> {
-    let px = floor(vec2<f32>(u_m, y_rel) / 1.2);
+     if (CL_ON) {
+        return vec3<f32>(0.0); // (`--city-lights`) its table colours the crown
+    }
+   let px = floor(vec2<f32>(u_m, y_rel) / 1.2);
     let top = lm_ss(crown_m * 0.33 - 0.6, crown_m * 0.33 + 0.6, y_rel);
     let figure = lm_ss(0.18, 0.52, lm_noise(vec3<f32>(px.x * 0.13, px.y * 0.09, 3.7)))
         * (0.55 + 0.45 * lm_ss(-0.2, 0.4, lm_noise(vec3<f32>(px.x * 0.5, px.y * 0.5, 9.1))));
@@ -5927,7 +5936,10 @@ fn lm_authored(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3
 // down); the lit surface's diffuse radiance, E x albedo / pi, in the
 // floodlights' colour, in the night lighting's units (lamp_k a lux).
 fn lm_flood(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f32>) {
-    if ((m.flags & LM_F_FLOOD) == 0u) {
+     if (CL_ON && cl_listed(world)) {
+        return; // (`--city-lights`) the listed colours light it
+    }
+   if ((m.flags & LM_F_FLOOD) == 0u) {
         return;
     }
     let dusk = look.rooms_env.x;
@@ -5966,7 +5978,10 @@ fn lm_flood(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f3
 const LM_CROWN_LED_PITCH_M: f32 = 1.6;
 
 fn lm_led3(u_m: f32, y_rel: f32, crown_m: f32, open: f32) -> vec3<f32> {
-    let t = skyu.wet.w;
+     if (CL_ON) {
+        return vec3<f32>(0.0); // (`--city-lights`) its table colours the crown
+    }
+   let t = skyu.wet.w;
     let p = vec2<f32>(u_m, y_rel) / LM_CROWN_LED_PITCH_M;
     // the figures: soft blobs drifting sideways and fading (Day for Night's walkers, INFERRED motion).
     let f0 = lm_noise(vec3<f32>(p.x * 0.11 - t * 0.09, p.y * 0.07, t * 0.05 + 3.7));
@@ -6200,7 +6215,10 @@ fn lm_walker_sdf(p: vec2<f32>, ph: f32) -> f32 {
 
 // The sculpture's luminance (cd/m2) at (u along the face, y over the top floor), the pixel's footprint `fp` (m).
 fn lm_led4(u_m: f32, y_rel: f32, crown_m: f32, fp: f32) -> vec3<f32> {
-    let t = skyu.wet.w;
+     if (CL_ON) {
+        return vec3<f32>(0.0); // (`--city-lights`) its table colours the crown
+    }
+   let t = skyu.wet.w;
     // the LED grid's dots while a dot is over a pixel; the image itself past it.
     let q = select(vec2<f32>(u_m, y_rel), (floor(vec2<f32>(u_m, y_rel) / LM_LED4_PITCH_M) + 0.5) * LM_LED4_PITCH_M, fp < LM_LED4_PITCH_M);
     let lower = crown_m / 3.0;
@@ -6707,7 +6725,10 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
 // scene AO. An interior / two-sided projector (`c.z > 0.5`) lights a surface
 // with |N.L|, E albedo / pi.
 fn lm_flood3(s: ptr<function, Surface>, m: Material, world: vec3<f32>) {
-    if ((m.flags & LM_F_FLOOD) == 0u) {
+     if (CL_ON && cl_listed(world)) {
+        return; // (`--city-lights`) the listed colours light it
+    }
+   if ((m.flags & LM_F_FLOOD) == 0u) {
         return;
     }
     let dusk = look.rooms_env.x;

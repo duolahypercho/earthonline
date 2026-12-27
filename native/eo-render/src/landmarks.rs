@@ -2147,7 +2147,8 @@ pub fn sky_lamps(lights: &[eo_landmarks::LandmarkLight]) -> Vec<eo_sky::lights::
                 range: l.range_m as f64,
                 // a point light hung under its mount (`base` above it) is marked by an upward axis,
                 // which a point light's cone never reads: sky_fx.wgsl draws no lens or halo for it.
-                dir: [0.0, if angle >= std::f64::consts::PI - 1e-6 && l.base[1] > l.pos[1] { 1.0 } else { -1.0 }, 0.0],
+                // (a flashing beacon's phase rides in `dir.x`: a negative penumbra, lights.rs)
+                dir: [(-l.penumbra as f64).max(0.0), if angle >= std::f64::consts::PI - 1e-6 && l.base[1] > l.pos[1] { 1.0 } else { -1.0 }, 0.0],
                 cos_outer: angle.cos(),
                 cos_inner: (angle * (1.0 - l.penumbra as f64)).cos(),
                 kind: if angle >= std::f64::consts::FRAC_PI_2 - 1e-6 { LampKind::Point } else { LampKind::Street },

@@ -317,6 +317,59 @@ pub(crate) fn aviation(at: [f64; 2], top_y: f64) -> LandmarkLight {
     light([at[0], top_y + 0.6, at[1]], [at[0], top_y, at[1]], unit_luminance(AVIATION_RED_SRGB), AVIATION_RED_CD, 160.0, PI / 2.0, 0.0)
 }
 
+/// Candela of the steady red obstruction lamp (FAA L-810: 32.5 cd).
+pub const OBSTRUCTION_RED_CD: f64 = 32.5;
+
+/// The obstruction lamps of a building `height` m tall on `base_y` (FAA AC
+/// 70/7460-1): none under 46 m; to 61 m a steady lamp at two far corners of the
+/// roof; over it flashing lamps of 2,000 cd peak there (their phase in a
+/// negative penumbra, read by `sky_lamps`) and steady markers at mid height.
+/// Each a lamp on a 0.6 m pole that lights no wall.
+pub fn tower_beacons(ring: &[[f64; 2]], base_y: f64, height: f64, phase: f64) -> Vec<LandmarkLight> {
+    if height <= 45.7 || ring.len() < 3 {
+        return Vec::new();
+    }
+    let n = ring.len() as f64;
+    let c = ring.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n]);
+    let from = |q: [f64; 2]| ring.iter().copied().max_by(|a, b| (a[0] - q[0]).hypot(a[1] - q[1]).total_cmp(&(b[0] - q[0]).hypot(b[1] - q[1]))).unwrap_or(c);
+    let a = from(c);
+    let corners = [a, from(a)];
+    let lamp = |at: [f64; 2], y: f64, cd: f64| {
+        // 0.3 m in from the corner
+        let d = (at[0] - c[0]).hypot(at[1] - c[1]).max(1e-6);
+        let p = [at[0] - (at[0] - c[0]) / d * 0.3, at[1] - (at[1] - c[1]) / d * 0.3];
+        light([p[0], y + 0.6, p[1]], [p[0], y, p[1]], unit_luminance(AVIATION_RED_SRGB), cd, 0.5, PI / 2.0, 0.0)
+    };
+    let mut out = Vec::new();
+    for at in corners {
+        if height <= 61.0 {
+            out.push(lamp(at, base_y + height, OBSTRUCTION_RED_CD));
+        } else {
+            let mut top = lamp(at, base_y + height, AVIATION_RED_CD);
+            top.penumbra = -(0.001 + phase.rem_euclid(1.0)) as f32;
+            out.push(top);
+            out.push(lamp(at, base_y + height * 0.5, OBSTRUCTION_RED_CD));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod beacon_tests {
+    use super::*;
+
+    #[test]
+    fn lamps_follow_the_height_bands_and_stand_on_the_corners() {
+        let ring = [[0.0, 0.0], [30.0, 0.0], [30.0, 20.0], [0.0, 20.0]];
+        assert!(tower_beacons(&ring, 5.0, 40.0, 0.2).is_empty());
+        let low = tower_beacons(&ring, 5.0, 55.0, 0.2);
+        assert!(low.len() == 2 && low.iter().all(|l| l.penumbra == 0.0 && (l.pos[1] - 60.6).abs() < 1e-9));
+        let high = tower_beacons(&ring, 5.0, 150.0, 0.2);
+        assert_eq!(high.len(), 4);
+        assert_eq!(high.iter().filter(|l| l.penumbra < 0.0 && l.intensity > 50.0 * low[0].intensity).count(), 2);
+    }
+}
+
 /// Every bridge light, on the two bridges' own plans (the grounds they were built on).
 pub fn bridge_lights(js: &LandmarksJs, gg_ground: &GroundGrid, bb_ground: &GroundGrid) -> Vec<LandmarkLight> {
     let mut out = Vec::new();

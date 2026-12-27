@@ -5129,27 +5129,24 @@ const CL_ON: bool = false;
 const CL_DAY: u32 = 0u; // days since 1970, set when the shader is composed
 const CL_HOLIDAY: bool = false; // the light calendar (far_wear.rs): late November to 11 January
 // city-lights table: begin (tools/night_lights.py)
-const CL_N: u32 = 32u;
-const CL_AT = array<vec4<f32>, 32>(
-    vec4<f32>(1193.000, -2698.000, 14.000, 22.000),
-    vec4<f32>(2268.000, -1929.000, 10.000, 25.000),
-    vec4<f32>(-2943.000, 2516.000, 60.000, 900.000),
-    vec4<f32>(-2943.000, 2516.000, 45.000, 900.000),
-    vec4<f32>(-2943.000, 2516.000, 30.000, 1800.000),
-    vec4<f32>(2391.000, -888.000, 40.000, 30.000),
-    vec4<f32>(2402.000, -1010.000, 28.000, 120.000),
-    vec4<f32>(1706.000, -966.000, 24.000, 16.000),
-    vec4<f32>(-326.000, -3088.000, 45.000, 120.000),
-    vec4<f32>(1980.000, -1302.000, 34.000, 45.000),
-    vec4<f32>(1980.000, -1302.000, 34.000, 55.000),
-    vec4<f32>(1980.000, -1302.000, 34.000, 35.000),
-    vec4<f32>(1462.000, -1898.000, 22.000, 60.000),
-    vec4<f32>(1462.000, -1898.000, 22.000, 110.000),
+const CL_N: u32 = 29u;
+const CL_AT = array<vec4<f32>, 29>(
+    vec4<f32>(1193.000, -2698.000, 14.000, 10.000),
+    vec4<f32>(2268.000, -1929.000, 10.000, 12.000),
+    vec4<f32>(2391.000, -888.000, 40.000, 60.000),
+    vec4<f32>(2402.000, -1010.000, 28.000, 300.000),
+    vec4<f32>(1706.000, -966.000, 24.000, 8.000),
+    vec4<f32>(-326.000, -3088.000, 45.000, 250.000),
+    vec4<f32>(1980.000, -1302.000, 34.000, 80.000),
+    vec4<f32>(1980.000, -1302.000, 34.000, 90.000),
+    vec4<f32>(1980.000, -1302.000, 34.000, 60.000),
+    vec4<f32>(1462.000, -1898.000, 22.000, 80.000),
+    vec4<f32>(1462.000, -1898.000, 22.000, 100.000),
     vec4<f32>(1462.000, -1898.000, 12.000, 150.000),
-    vec4<f32>(4.000, -140.000, 26.000, 30.000),
-    vec4<f32>(4.000, -140.000, 75.000, 14.000),
-    vec4<f32>(4.000, -140.000, 26.000, 40.000),
-    vec4<f32>(4.000, -140.000, 75.000, 18.000),
+    vec4<f32>(4.000, -140.000, 26.000, 12.000),
+    vec4<f32>(4.000, -140.000, 75.000, 8.000),
+    vec4<f32>(4.000, -140.000, 26.000, 12.000),
+    vec4<f32>(4.000, -140.000, 75.000, 9.000),
     vec4<f32>(2806.000, 1114.000, 35.000, 0.000),
     vec4<f32>(1658.000, -876.000, 35.000, 0.000),
     vec4<f32>(805.000, -2605.000, 35.000, 0.000),
@@ -5163,25 +5160,22 @@ const CL_AT = array<vec4<f32>, 32>(
     vec4<f32>(1375.000, -1559.000, 35.000, 0.000),
     vec4<f32>(1887.000, -1644.000, 35.000, 0.000),
     vec4<f32>(2116.000, -1294.000, 35.000, 0.000));
-const CL_Y = array<vec4<f32>, 32>(
+const CL_Y = array<vec4<f32>, 29>(
     vec4<f32>(89.900, 155.900, 1.000, 6.000),
     vec4<f32>(15.500, 76.500, 1.000, 3.000),
-    vec4<f32>(351.800, 354.800, 3.000, 1.000),
-    vec4<f32>(433.800, 436.800, 3.000, 1.000),
-    vec4<f32>(543.800, 551.800, 3.000, 1.000),
     vec4<f32>(196.000, 210.000, 0.000, 5.000),
-    vec4<f32>(133.000, 137.000, 0.000, 5.000),
+    vec4<f32>(133.000, 133.100, 0.000, 5.000),
     vec4<f32>(99.000, 137.000, 1.000, 1.000),
-    vec4<f32>(17.000, 18.000, 0.000, 1.000),
+    vec4<f32>(17.000, 17.100, 0.000, 1.000),
     vec4<f32>(284.700, 329.700, 0.000, 5.000),
     vec4<f32>(306.700, 329.700, 0.000, 1.000),
     vec4<f32>(284.700, 306.700, 0.000, 1.000),
     vec4<f32>(199.000, 264.000, 2.000, 1.000),
     vec4<f32>(199.000, 254.000, 2.000, 1.000),
     vec4<f32>(254.000, 266.000, 0.000, 1.000),
-    vec4<f32>(50.800, 110.800, 0.000, 1.000),
+    vec4<f32>(50.800, 110.800, 1.000, 1.000),
     vec4<f32>(16.800, 46.800, 1.000, 1.000),
-    vec4<f32>(50.800, 110.800, 0.000, 1.000),
+    vec4<f32>(50.800, 110.800, 1.000, 1.000),
     vec4<f32>(16.800, 46.800, 1.000, 1.000),
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
@@ -5196,8 +5190,8 @@ const CL_Y = array<vec4<f32>, 32>(
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
     vec4<f32>(0.000, 1.000, 0.000, 1.000));
-const CL_WHEN = array<u32, 32>(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 2u, 2u, 1u, 2u, 2u, 1u, 1u, 2u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
-const CL_RGB = array<vec3<f32>, 192>(
+const CL_WHEN = array<u32, 29>(0u, 0u, 0u, 0u, 0u, 0u, 1u, 2u, 2u, 1u, 2u, 2u, 1u, 1u, 2u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
+const CL_RGB = array<vec3<f32>, 174>(
     vec3<f32>(1.000, 0.720, 0.420),
     vec3<f32>(0.030, 1.000, 0.220),
     vec3<f32>(1.000, 0.020, 0.010),
@@ -5210,24 +5204,6 @@ const CL_RGB = array<vec3<f32>, 192>(
     vec3<f32>(1.000, 0.720, 0.420),
     vec3<f32>(1.000, 0.720, 0.420),
     vec3<f32>(1.000, 0.520, 0.090),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(1.000, 0.020, 0.010),
     vec3<f32>(1.000, 0.520, 0.090),
     vec3<f32>(1.000, 0.520, 0.090),
     vec3<f32>(1.000, 0.020, 0.010),
@@ -5420,10 +5396,25 @@ fn cl_neon(roll: f32) -> vec3<f32> {
     return vec3<f32>(1.0, 0.64, 0.16);
 }
 
-// Luminance x colour (cd/m2) a wall point gives from outside lights. `base`,
-// `top`: the building's own, where the layer knows them (`own` true).
-fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: bool, fx: f32, fy: f32, t: f32) -> vec3<f32> {
-    if (abs(n.y) > 0.55) {
+// whether a floodlit or LED listing stands here: the model's own white
+// floodlights and LED sculpture give way to it
+fn cl_listed(pos: vec3<f32>) -> bool {
+    for (var i = 0u; i < CL_N; i = i + 1u) {
+        var at = CL_AT;
+        let a = at[i];
+        if (a.w > 0.0 && distance(pos.xz, a.xy) <= a.z) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Luminance (cd/m2, as colour) a wall point shows from outside lights. `base`,
+// `top`: the building's own, where the layer knows them (`own` true); `albedo`
+// the wall's, which a floodlight falls on. Aviation lamps are lamps, not walls
+// (eo-landmarks lights.rs `tower_beacons`).
+fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: bool, albedo: vec3<f32>, fx: f32, fy: f32) -> vec3<f32> {
+    if (abs(n.y) > 0.9) {
         return vec3<f32>(0.0);
     }
     let along = wl_along(pos, n);
@@ -5447,56 +5438,52 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
         let kind = u32(y.z);
         let inside = cl_band(pos.y, y.x, y.y, fy);
         if (kind == 1u) {
-            // floodlit from below: brightest at the foot
-            lit += c * (a.w * inside * mix(1.25, 0.55, clamp((pos.y - y.x) / max(y.y - y.x, 1.0), 0.0, 1.0)));
+            // floodlights at the foot, aimed in: brightest low and on faces turned out,
+            // so recesses and column flanks fall off
+            let out = pos.xz - a.xy;
+            let face = clamp(dot(n.xz, out / max(length(out), 1.0)), 0.0, 1.0);
+            let fall = mix(1.3, 0.6, clamp((pos.y - y.x) / max(y.y - y.x, 1.0), 0.0, 1.0));
+            lit += c * clamp(albedo * 1.8, vec3<f32>(0.0), vec3<f32>(1.3)) * (a.w * inside * fall * (0.3 + 0.7 * face));
         } else if (kind == 2u) {
-            lit += c * (a.w * inside * mix(wv_pulse(along / 7.0, 0.12, fx / 7.0), 0.12, smoothstep(3.0, 7.0, fx)));
-        } else if (kind == 3u) {
-            lit += c * (a.w * inside * (0.65 + 0.35 * step(fract(t / 2.0 + f32(i) * 0.37), 0.5)));
+            // two 0.15 m lines every 7 m
+            lit += c * (a.w * inside * wv_pulse(along / 7.0, 0.043, fx / 7.0));
         } else {
             lit += c * (a.w * inside);
         }
     }
-    if (!own) {
+    if (!own || abs(n.y) > 0.55) {
         return lit;
     }
     let tall = top - base;
     let under = top - pos.y;
-    if (tall > 45.7) {
-        // aviation: red lamps every 28 m of parapet. Up to 61 m steady (L-810); over it
-        // flashing in step, 30 a minute (L-864), each tower at its own phase, with steady
-        // markers at mid height
-        let spots = mix(wv_pulse(along / 28.0, 0.05, fx / 28.0), 0.05, smoothstep(10.0, 28.0, fx));
-        let flashing = tall > 61.0;
-        let on = select(1.0, step(fract(t / 2.0 + wl_h(group, 1, 601u)), 0.35) * 2.6, flashing);
-        lit += vec3<f32>(1.0, 0.02, 0.0) * (1400.0 * on * spots * cl_band(under, 0.0, 1.2, fy));
-        if (flashing) {
-            lit += vec3<f32>(1.0, 0.02, 0.0) * (500.0 * spots * cl_band(pos.y - base, 0.5 * tall, 0.5 * tall + 0.9, fy));
-        }
-    }
     if (!listed && tall > 70.0) {
-        // one dressing a tower at most: an LED line on the parapet, vertical strips, a lit
-        // crown or a lit plant floor; most towers none
+        // one dressing a tower at most, most towers none: a parapet line (300 cd/m2 over
+        // 8 cm), a few 10 cm vertical lines, a floodlit crown or a lit plant floor
         let r = wl_h(group, 2, 602u);
         let v = wl_h(group, 3, 603u);
-        if (r < 0.08) {
-            let c = select(vec3<f32>(0.82, 0.92, 1.0), vec3<f32>(0.02, 0.07, 1.0), v < 0.45);
-            lit += c * (160.0 * cl_band(under, 0.1, 1.0, fy));
-        } else if (r < 0.12) {
-            let c = select(vec3<f32>(0.02, 0.07, 1.0), vec3<f32>(1.0, 0.02, 0.01), v < 0.35);
-            lit += c * (110.0 * cl_band(under, 0.0, 0.55 * tall, fy) * mix(wv_pulse(along / 9.0, 0.08, fx / 9.0), 0.08, smoothstep(4.0, 9.0, fx)));
-        } else if (r < 0.22) {
+        let k = wl_h(group, 4, 606u);
+        if (r < 0.07) {
+            let c = select(vec3<f32>(0.82, 0.92, 1.0), vec3<f32>(0.02, 0.07, 1.0), v < 0.4);
+            lit += c * (300.0 * cl_band(under, 0.3, 0.38, fy));
+        } else if (r < 0.09) {
+            var tints = array<vec3<f32>, 4>(vec3<f32>(0.02, 0.07, 1.0), vec3<f32>(0.82, 0.92, 1.0), vec3<f32>(0.03, 0.82, 0.74), vec3<f32>(1.0, 0.02, 0.01));
+            let c = tints[select(select(select(3u, 2u, v < 0.9), 1u, v < 0.75), 0u, v < 0.5)];
+            let pitch = 6.0 + 9.0 * k;
+            let reach = (0.25 + 0.55 * wl_h(group, 5, 607u)) * tall;
+            lit += c * (250.0 * cl_band(under, 0.0, reach, fy) * wv_pulse(along / pitch, 0.1 / pitch, fx / pitch));
+        } else if (r < 0.19) {
             let c = select(vec3<f32>(0.82, 0.92, 1.0), vec3<f32>(1.0, 0.72, 0.42), v < 0.5);
-            lit += c * (22.0 * cl_band(under, 0.0, 6.0, fy));
-        } else if (r < 0.26) {
+            lit += c * clamp(albedo * 1.8, vec3<f32>(0.0), vec3<f32>(1.3)) * ((6.0 + 8.0 * k) * cl_band(under, 0.0, 4.0 + 5.0 * k, fy));
+        } else if (r < 0.22) {
             var tints = array<vec3<f32>, 3>(vec3<f32>(0.03, 0.82, 0.74), vec3<f32>(0.03, 1.0, 0.22), vec3<f32>(0.32, 0.04, 1.0));
-            let c = tints[min(u32(v * 3.0), 2u)];
-            lit += c * (30.0 * cl_band(under, 7.0, 10.6, fy));
+            lit += tints[min(u32(v * 3.0), 2u)] * (20.0 * cl_band(under, 7.0, 10.6, fy));
         }
     }
-    // neon on the streets that have it
+    // neon, only where a sign is under three pixels: the tubes' mean over the shop's
+    // share (near, the game's own signs and their light are the neon)
+    let far = smoothstep(0.6, 1.0, fx);
     let up = pos.y - base;
-    if (up > 2.0 && up < 7.0) {
+    if (far > 0.0 && up > 2.0 && up < 7.0) {
         var share = 0.0;
         for (var i = 0u; i < CL_STREETS; i = i + 1u) {
             var st = CL_ST;
@@ -5511,10 +5498,9 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
         if (share > 0.0) {
             let cell = i32(floor(along / 6.0));
             if (wl_h(group, cell, 604u) < share) {
+                // a 1.6 x 0.8 m sign of 12 mm tubes: about 150 cd/m2 over its box
                 let c = cl_neon(wl_h(group, cell, 605u));
-                let sign = cl_band(up, 3.1, 4.3, fy) * mix(wv_pulse(along / 6.0, 0.35, fx / 6.0), 0.35, smoothstep(2.0, 6.0, fx));
-                // the tubes, and their spill on the wall round them
-                lit += c * (260.0 * sign + 6.0 * cl_band(up, 2.0, 6.0, fy));
+                lit += c * (150.0 * far * cl_band(up, 3.1, 3.9, fy) * wv_pulse(along / 6.0, 0.27, fx / 6.0));
             }
         }
     }
