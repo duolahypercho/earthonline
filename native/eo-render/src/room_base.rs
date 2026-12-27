@@ -145,6 +145,9 @@ const STATION_BAKE: &str = "            s = st_s;\n            n_light = n;\n   
 /// Where the fragment's light is gathered.
 const LIT: &str = "    let lit = look_light(s, m, v, in.world, n_light, in.object);";
 
+/// What a build without the rooms' finish answers.
+const NO_ROOM: &str = "fn ivf_room() -> bool { return false; }\n";
+
 /// Where the kit's glazing starts.
 const GLAZING: &str = "    if ((m.flags & F_GLASS) != 0u && room != 0u && kit_object && frame.copy_step.z < 0.5 && (fa_run() & 32u) != 0u) {\n        let ng_out";
 /// One rule for every pane seen from a room: it is clear glass. A kit window that is no part of a
@@ -173,6 +176,9 @@ pub(crate) fn draw(body: String, on: bool) -> String {
     if s.contains("fn ivf_look(") {
         assert!(s.contains(GLAZING), "--interior-light: draw.wgsl has no kit glazing");
         s = s.replacen(GLAZING, &format!("{PANE_FROM_ROOM}{GLAZING}"), 1);
+        // (a shader without the rooms' finish, such as the lawn's blades, has no room to ask for)
+        assert!(s.contains(NO_ROOM) || !s.contains("// sf:INDOOR_FINISH"), "--interior-light: draw.wgsl has no stand-in for a build without rooms");
+        s = s.replacen(NO_ROOM, &format!("{NO_ROOM}fn ivf_look(world: vec3<f32>, n: vec3<f32>) -> bool {{ return false; }}\n"), 1);
     }
     assert!(s.contains(LIT), "--interior-light: draw.wgsl has no light call");
     s.replacen(LIT, &format!("    if (ivf_room()) {{ // (`--interior-light`) no baked light in a room
@@ -1035,6 +1041,31 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         }
         crate::indoor_finish::FORCED.with(|s| s.set(None));
+    }
+
+    /// The lawn's blades and the other shaders cut from the city's text leave out the rooms'
+    /// finish, and with the base on each of them must still build.
+    #[test]
+    fn every_shader_cut_from_the_citys_text_is_valid_with_the_base_on() {
+        use crate::look::{self, AAA_ALL, ShaderFeatures, with_shader_features};
+        use wgpu::naga;
+        crate::indoor_finish::FORCED.with(|s| s.set(Some(true)));
+        FORCED.set(true);
+        let f = ShaderFeatures { interior_volumes: true, house: true, aaa_buildings: AAA_ALL, ..ShaderFeatures::ALL };
+        let sources = with_shader_features(f, || {
+            let mut v: Vec<(String, String)> = (look::CITY_GENERAL..=look::CITY_GLASS).map(|c| (format!("city class {c}"), look::city_shader_source_class(c))).collect();
+            v.push(("lawn blades".into(), crate::lawn_blades::draw_wgsl()));
+            v
+        });
+        crate::indoor_finish::FORCED.with(|s| s.set(None));
+        FORCED.set(false);
+        assert!(sources.last().unwrap().1.contains("bool { return false; }"), "the blades have no rooms' finish");
+        for (name, src) in sources {
+            let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
+        }
     }
 
     /// 21 Beaver Street's room (eo-app house.rs `interior_volume`; its footprint from sf-city, its
