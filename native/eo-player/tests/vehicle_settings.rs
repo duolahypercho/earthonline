@@ -193,6 +193,8 @@ fn number(name: &str, v: f64) -> Fields {
 fn an_edit_of_every_car_keeps_the_launch_lines_switches() {
     let _settings = settings_lock();
     let now = || settings::of(settings::Car::Sedan);
+    // (the launch line is remembered for the whole run: another test may have asked for folding cars)
+    settings::set_crash_crumple(false);
     settings::set_own_drive(true);
     settings::replace(settings::ALL, &number("crash_crumple", 1.0)).unwrap();
     assert!(now().crash_crumple && now().own_drive);
