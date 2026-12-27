@@ -224,3 +224,52 @@ fn rail_lrv4_traced_car_takes_its_second_level_leaves_and_map_colours() {
         assert_eq!(tag(doors[1].unwrap()[0].unwrap()), expected(128. / 255., 0.));
     });
 }
+
+/// (`--interior-light`) The light rail car the rays trace, its panes left out: from the aisle
+/// most ways end on the car and a good share leave by the windows; with the panes in, few do.
+#[test]
+fn rail_lrv4_rays_leave_by_its_windows() {
+    let root = eo_kit::repo_root().expect("repo root");
+    let mut lib = Library::default();
+    let car = rail_lrv4::install(&mut lib, &root, None, true).unwrap();
+    let m = lib.models[car as usize];
+    let gm = [1usize, 2, 0].iter().find_map(|&k| lib.meshes.get(m.meshes[k] as usize)).expect("its traced level");
+    let tris = |first: u32, count: u32| -> Vec<[Vec3; 3]> {
+        lib.indices[first as usize..(first + count) as usize]
+            .chunks_exact(3)
+            .map(|t| [0, 1, 2].map(|k| Vec3::from(lib.vertices[(gm.base_vertex + t[k] as i32) as usize].pos)))
+            .collect()
+    };
+    let walls = tris(gm.first_index, gm.index_count);
+    let panes = tris(gm.glass_first, gm.glass_count);
+    let meets = |tris: &[[Vec3; 3]], o: Vec3, d: Vec3| {
+        tris.iter().any(|t| {
+            let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
+            let p = d.cross(e2);
+            let det = e1.dot(p);
+            if det.abs() < 1e-12 {
+                return false;
+            }
+            let s = o - t[0];
+            let (u, q) = (s.dot(p) / det, s.cross(e1));
+            let v = d.dot(q) / det;
+            u >= 0.0 && v >= 0.0 && u + v <= 1.0 && e2.dot(q) / det > 0.02
+        })
+    };
+    let n = 300;
+    for z in [-5.3, 4.5] {
+        let (mut by_wall, mut by_pane) = (0, 0);
+        for i in 0..n {
+            let h = 1.0 - 2.0 * (i as f32 + 0.5) / n as f32;
+            let (r, a) = ((1.0 - h * h).sqrt(), i as f32 * 2.399_963);
+            let (o, d) = (Vec3::new(0.0, 2.2, z), Vec3::new(r * a.cos(), h, r * a.sin()));
+            if !meets(&walls, o, d) {
+                by_pane += usize::from(meets(&panes, o, d));
+                by_wall += 1;
+            }
+        }
+        let out = by_wall as f64 / n as f64;
+        eprintln!("light rail car at z {z}: {:.0} % of the ways leave, {by_pane} of them by a pane", out * 100.0);
+        assert!((0.06..0.45).contains(&out) && by_pane * 10 > by_wall * 6, "{z}: {out}, {by_pane} of {by_wall}");
+    }
+}

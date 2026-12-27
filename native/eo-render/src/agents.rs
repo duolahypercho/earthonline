@@ -2666,7 +2666,9 @@ fn build_vehicle_rt_library_from(lib: &Library, mut sources: Option<&mut Vec<cra
                 out
             };
             let op_idx = push_range(gm.first_index, gm.index_count, false);
-            let gl_idx = push_range(gm.glass_first, gm.glass_count, true);
+            // (`--interior-light`) the light rail car is a room: its panes are left out of the
+            // rays, as a house's clear glass is, or no daylight comes in
+            let gl_idx = if crate::room_base::asked() && Some(mid) == eo_agents::rail::lrv4::id(lib) { Vec::new() } else { push_range(gm.glass_first, gm.glass_count, true) };
             let mut parts = Vec::new();
             if op_idx.len() >= 3 {
                 parts.push((op_idx, RT_DYN_PART_OPAQUE));
