@@ -73,9 +73,11 @@ pub fn needle_of(node: &str) -> Option<usize> {
     ["Needle_Speedometer", "Needle_RPM", "Needle_Fuel", "Needle_Temperature"].iter().position(|n| *n == node)
 }
 
-/// Whether a file's part carries a printed face: white marks, a print material or a picture.
+/// Whether a file's part carries a printed face: a print material or a picture. White marks cut
+/// out of mesh are none: unlit, and worn to slivers by the file's own reduction, they make way for
+/// the drawn face ([`add_dial_faces`]).
 pub fn prints(source: &str, textured: bool) -> bool {
-    textured || source.contains("LiveryWhite") || source.contains("print")
+    textured || source.contains("print")
 }
 
 /// The direction the points spread least in, turned to +z (away from the driver): a ring's or a
@@ -187,8 +189,7 @@ impl Rig {
     }
 }
 
-/// A print this many needle lengths from a pivot is the dial's own (the wagon's marks reach 1.4,
-/// the delivery van's 1.05).
+/// A print this many needle lengths from a pivot is the dial's own (the wagon's marks reach 1.4).
 const PRINT_REACH: f32 = 1.3;
 
 /// Corners round a drawn face.
@@ -240,7 +241,7 @@ const RING_SHARE: f32 = 0.2;
 
 /// Gives the needles the lit material and darkens the rings round the drawn faces.
 fn quiet_the_rings(body: &mut crate::vehicles::CookedBody, faces: &[Face], dash: usize) {
-    let is_needle = |part: u32| [PART_NEEDLE_SPEED, PART_NEEDLE_RPM, PART_NEEDLE_FUEL, PART_NEEDLE_TEMP].contains(&part);
+    let is_needle = |part: u32| needle_part(part).is_some();
     let needle = {
         let mut m = body.materials[dash];
         crate::automotive::Bindings::default().bind("VehicleInterior", &mut m);
@@ -274,11 +275,69 @@ fn quiet_the_rings(body: &mut crate::vehicles::CookedBody, faces: &[Face], dash:
     }
 }
 
+/// Takes away the marks a file cuts out of mesh on the dials that now have a drawn face.
+fn drop_the_marks(body: &mut crate::vehicles::CookedBody, faces: &[Face]) {
+    let mark = |v: &crate::AgentVertex| {
+        let at = Vec3::from(v.pos);
+        body.material_names.get((v.tag & 0xffff) as usize).is_some_and(|n| n.starts_with("VehicleLivery"))
+            && needle_part((v.tag >> 16) & 255).is_none()
+            && faces.iter().any(|f| (at - f.centre).dot(f.axis).abs() < 0.03 && (at - f.centre).length() < f.radius * 1.45)
+    };
+    let gone: Vec<bool> = body.vertices.iter().map(mark).collect();
+    // (the corners' runs keep their counts: a triangle of one corner draws nothing)
+    for t in body.opaque.chunks_exact_mut(3).filter(|t| t.iter().all(|&i| gone[i as usize])) {
+        t[1] = t[0];
+        t[2] = t[0];
+    }
+}
+
+fn needle_part(part: u32) -> Option<u32> {
+    [PART_NEEDLE_SPEED, PART_NEEDLE_RPM, PART_NEEDLE_FUEL, PART_NEEDLE_TEMP].contains(&part).then_some(part)
+}
+
+/// How far past the place its profile gives a screen's glass may stand (m), and how deep it leans.
+const SCREEN_SLACK_M: f32 = 0.004;
+const SCREEN_DEEP_M: f32 = 0.035;
+
+/// A body whose file has no screen material, by the place its profile gives (`points.screen`): the
+/// gloss panel there becomes the centre screen.
+pub fn light_the_screen(body: &mut crate::vehicles::CookedBody, id: &str) {
+    let given = eo_data::vehicle_profile::get(id).and_then(|p| p.points.screen);
+    let Some(given) = given.filter(|_| body.cockpit.screens[1].is_none()) else { return };
+    let Some(dash) = body.material_names.iter().position(|n| n == "VehicleInterior" || n.starts_with("VehicleInterior@")) else { return };
+    let (middle, half) = (Vec3::from(given.center), given.half);
+    let glass: Vec<usize> = (0..body.vertices.len())
+        .filter(|&i| {
+            let v = &body.vertices[i];
+            let off = (Vec3::from(v.pos) - middle).abs();
+            off.x <= half[0] + SCREEN_SLACK_M && off.y <= half[1] + SCREEN_SLACK_M && off.z <= SCREEN_DEEP_M
+                && body.material_names.get((v.tag & 0xffff) as usize).is_some_and(|n| n.starts_with("VehicleTrimGloss"))
+        })
+        .collect();
+    if glass.is_empty() {
+        return;
+    }
+    // the cabin's own lighting, the screen's finish by its name, and the black of a screen that is off
+    let mut m = body.materials[dash];
+    m.base = [0.002, 0.002, 0.003, 1.0];
+    let material = push_named(body, m, "VehicleScreen");
+    for i in glass {
+        let v = &mut body.vertices[i];
+        v.tag = (v.tag & !0xffff) | material;
+        let at = Vec3::from(v.pos);
+        body.cockpit.screen(at);
+    }
+}
+
 /// A material of the cook's own, under a name of no slot (the library binds finishes by name).
 fn push_material(body: &mut crate::vehicles::CookedBody, m: crate::AgentMaterial) -> u32 {
+    push_named(body, m, FACE_NAME)
+}
+
+fn push_named(body: &mut crate::vehicles::CookedBody, m: crate::AgentMaterial, name: &str) -> u32 {
     let material = body.materials.len() as u32;
     body.materials.push(m);
-    body.material_names.push(FACE_NAME.to_owned());
+    body.material_names.push(name.to_owned());
     body.extensions.resize(body.materials.len(), Default::default());
     if !body.extension_maps.is_empty() {
         body.extension_maps.resize_with(body.materials.len(), Default::default);
@@ -443,6 +502,7 @@ pub fn add_dial_faces(body: &mut crate::vehicles::CookedBody, id: &str, fine_nor
     park_fluid_needles(&mut body.vertices, &faces);
     if !faces.is_empty() {
         quiet_the_rings(body, &faces, dash);
+        drop_the_marks(body, &faces);
     }
     for face in faces {
         let mut m = body.materials[dash];
@@ -590,8 +650,9 @@ mod tests {
         let mut rig = cluster();
         rig.print.push(Vec3::new(0.317, 0.899, 0.695));
         assert!(rig.faces().is_empty());
-        assert!(prints("VehicleLiveryWhite", false) && prints("VehicleInterior | instrument print", false));
+        assert!(prints("VehicleInterior", true) && prints("VehicleInterior | instrument print", false));
         assert!(!prints("VehicleTrimSatin", false) && !prints("VehicleInterior:7", false));
+        assert!(!prints("VehicleLiveryWhite", false), "marks cut out of mesh make way for the drawn face");
     }
 
     fn rated_of(table: &serde_json::Value, id: &str) -> Option<f64> {

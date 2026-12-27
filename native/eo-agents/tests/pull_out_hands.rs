@@ -96,3 +96,36 @@ fn pull_out_drawn_hands_are_on_what_they_hold() {
     }
     assert!(faults.is_empty(), "{faults:#?}");
 }
+
+/// The van's file cuts its dial marks out of mesh and has no screen material: it gets the lit dial
+/// faces and the map screen every newer car has.
+#[test]
+fn the_vans_dash_has_lit_dials_and_a_screen() {
+    let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+    let opts = CookOptions { fleet_v4: true, studio_cars: true, fleet_v5: true, vehicle_materials: Some(Default::default()), car_materials: true, ..Default::default() };
+    let lib = eo_agents::game_people::library(&repo, opts).unwrap();
+    if lib.model("deliveryVan").is_none() || lib.model("sedan").is_none() {
+        return; // their files are not fetched
+    }
+    let faces = |body: &str| {
+        let model = &lib.models[lib.model(body).unwrap() as usize];
+        let mesh = &lib.meshes[model.meshes[0] as usize];
+        let (first, count) = (mesh.first_index as usize, mesh.index_count as usize);
+        let mut kinds = std::collections::BTreeMap::<u32, f32>::new();
+        for t in lib.indices[first..first + count].chunks_exact(3) {
+            let v = [0, 1, 2].map(|k| &lib.vertices[(i64::from(t[k]) + i64::from(mesh.base_vertex)) as usize]);
+            let kind = (lib.materials[(v[0].tag & 0xffff) as usize].rough_flatten.abs() as u32 >> 7) & 15;
+            let [a, b, c] = v.map(|v| Vec3::from(v.pos));
+            *kinds.entry(kind).or_default() += (b - a).cross(c - a).length() * 0.5e4;
+        }
+        kinds
+    };
+    for body in ["sedan", "deliveryVan"] {
+        let kinds = faces(body);
+        let rows = lib.meta.vehicle_cockpits[&lib.model(body).unwrap()];
+        println!("{body}: dials {:?} cm2, screen {:?} cm2, screen row {:?}", kinds.get(&13), kinds.get(&12), rows[7]);
+        assert!(kinds.get(&13).is_some_and(|a| *a > 60.0), "{body}: no lit dials, {kinds:?}");
+        assert!(kinds.get(&12).is_some_and(|a| *a > 120.0), "{body}: no lit screen, {kinds:?}");
+        assert!(rows[7][2] > 0.08 && rows[7][3] > 0.035, "{body}: {:?}", rows[7]);
+    }
+}

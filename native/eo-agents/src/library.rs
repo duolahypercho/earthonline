@@ -38,7 +38,8 @@ pub const REALISTIC_GAIT_COOK_VERSION: u32 = 1;
 /// (`--no-corridor-life`) Bump when SF corridor human atlas calibration or slope/stair/carry gaits change.
 pub const CORRIDOR_LIFE_COOK_VERSION: u32 = 2;
 /// Bump when the cooked layout or the cook changes.
-pub const COOK_VERSION: u32 = 14; // -> 14 (drawn dial faces behind needles without a print)
+pub const COOK_VERSION: u32 = 15; // -> 15 (drawn dial faces in place of mesh marks, a screen by its profile's place)
+// -> 14 (drawn dial faces behind needles without a print)
 // -> 12 (the cockpit table carries the screens, whole cabins are split into parts)
 // -> 11 (no car triangle keeps corner normals on both sides of its face)
 const MAGIC: &[u8; 4] = b"EOAL";
@@ -2163,6 +2164,7 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
                             // (the driver's dials: a printed face for a file that has none)
                             if opts.vehicle_materials.is_some() {
                                 crate::cockpit::add_dial_faces(&mut body, id, opts.car_materials);
+                                crate::cockpit::light_the_screen(&mut body, id);
                             }
                             Ok((body, pins))
                         }).with_context(|| l.url.clone())))
