@@ -180,6 +180,9 @@ pub struct CineUniform {
     /// switch): the room's own meter, balance and curve by it. y a room exposure held by hand
     /// (EV; 0 metered); z (`--true-sunset`) the dusk's largest under-correction (EV).
     pub cam10: [f32; 4],
+    /// (`--room-exposure`) x the doorway meter's largest move (EV), y the doorway's shadow lift
+    /// (EV), z a room's window hold (EV). `cam10.w` is the doorway's weight.
+    pub cam11: [f32; 4],
 }
 
 /// (`--auto-exposure-v2`) asymmetric adaptation rates (1/s) and EV hysteresis deadband.
@@ -251,6 +254,7 @@ impl CineUniform {
             cam8: [0.0; 4],
             cam9: [0.0; 4],
             cam10: [0.0; 4],
+            cam11: [0.0; 4],
         }
     }
 
@@ -763,7 +767,7 @@ pub const CAM_SHADE_SLOTS: u64 = 8;
 /// (`--room-exposure`) its histogram slots after those: a room's mid-tone red, green, blue
 /// (each over its luminance, x weight) and weight.
 /// Then the frame's block count and the histogram of its near blocks (the sunlit share).
-pub const CAM_ROOM_SLOTS: u64 = 4 + 1 + 32;
+pub const CAM_ROOM_SLOTS: u64 = 4 + 1 + 32 + 32;
 /// (`--sunlit-meter`) the meter's histogram buffer's slots after the white balance's
 /// (cine_camera.wgsl `cam_build`): the surfaces' weight, the sunlit weight, and the
 /// sunlit blocks' EV over `CAM_SUNLIT_EV[0]` summed by weight (x 64).
@@ -2247,8 +2251,11 @@ struct Cine {
     cam8: vec4<f32>,
     // (`--auto-exposure-v2`) x tunnel-bore awareness (0..1), y auto-exposure v2 on (1/0)
     cam9: vec4<f32>,
-    // (`--room-exposure`) x the eye's share in a room
+    // (`--room-exposure`) x the eye's share in a room, y an exposure held by hand, z the dusk's
+    // largest under-correction, w the eye looking in at a door
     cam10: vec4<f32>,
+    // (`--room-exposure`) x the doorway meter's most (EV), y the doorway's shadow lift, z the window hold
+    cam11: vec4<f32>,
 };
 
 // (`--cine-camera`) the meter's state (cine_camera.wgsl `cam_adapt` writes it, the post pass reads it).
@@ -2997,6 +3004,8 @@ pub struct CineGpu {
     camera: Option<CameraGpu>,
     /// (`--npc-hero`, under the camera model) the portrait focus `(focus_m, f_number)`, None as before.
     portrait_dof: Mutex<Option<(f32, f32)>>,
+    /// (`--room-exposure`) how far the eye looks into a room from outside (0..1).
+    doorway: Mutex<f32>,
     /// (eo-app `--clip`) the clip's own lens `(focus_m, f_number)`, None as before.
     clip_lens: Mutex<Option<(f32, f32)>>,
 }
@@ -3311,7 +3320,7 @@ impl CineGpu {
                 .collect()
         };
         let camera = camera_in.then(|| CameraGpu::new(device));
-        Self { pipeline, bgl, uniform, uniform_upstream, photo, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None), clip_lens: Mutex::new(None) }
+        Self { pipeline, bgl, uniform, uniform_upstream, photo, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None), doorway: Mutex::new(0.0), clip_lens: Mutex::new(None) }
     }
 
     /// One bind group per post source (the HDR scene, the resolved history 0, 1).
@@ -3421,6 +3430,10 @@ impl CineGpu {
     /// (`--npc-hero`) Focus the camera model's depth of field on `(focus_m, f_number)`; None: its own focus.
     pub(crate) fn set_clip_lens(&self, lens: Option<(f32, f32)>) {
         *self.clip_lens.lock().unwrap() = lens;
+    }
+
+    pub(crate) fn set_doorway(&self, weight: f32) {
+        *self.doorway.lock().unwrap() = weight;
     }
 
     pub(crate) fn set_portrait_dof(&self, target: Option<(f32, f32)>) {
@@ -3550,6 +3563,14 @@ impl CineGpu {
             u.cam2[2] = 2.0;
         }
         // (`--npc-hero`) the portrait focus in the bloom's spare words (look_cine_camera.wgsl `cam_coc`).
+        if camera && crate::look::shader_features().hyper_tonemap {
+            // (`--room-exposure`) looking in at a door (`cam10.w`), and its amounts in stops (lab
+            // toggles): the meter's largest move toward the room, the shadows' lift through the
+            // opening, and how far a room's view out of its windows is held down
+            u.cam10[3] = *self.doorway.lock().unwrap() * crate::natural_sky::room_exposure();
+            let ev = |name: &str, dflt: u32| crate::lab::toggle_u32(name, dflt).min(300) as f32 / 100.0;
+            u.cam11 = [ev("door_meter_centi", 100), ev("door_lift_centi", 100), ev("window_hold_centi", 40), 0.0];
+        }
         if camera && crate::look::shader_features().portrait_dof {
             if let Some((focus_m, f_num)) = *self.portrait_dof.lock().unwrap() {
                 if focus_m.is_finite() && focus_m > 0.20 && f_num.is_finite() && f_num > 0.5 {

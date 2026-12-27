@@ -140,4 +140,16 @@ mod tests {
         assert_eq!(at(0.05, 6.9, 7.6), 1.0);
         assert_eq!((at(2.5, 1.0, 5.0), at(2.5, 1.0, 10.0), at(5.1, 1.0, 7.6)), (0.0, 0.0, 0.0));
     }
+
+    /// An eye at a door looking in takes the doorway's weight; looking away, far off or inside, none.
+    #[test]
+    fn an_eye_at_a_door_looks_into_the_room() {
+        // across is +z, in from the front is +x
+        let v = InteriorVolume::from_basis([10.0, 20.0], [0.0, 1.0], [1.0, 0.0], [5.0, 7.0], 6.0, 9.7, IV_SEAL_SKY).unwrap();
+        let at = |inward: f32, forward: [f32; 3]| v.doorway_weight([10.0 + inward, 7.6, 22.5], forward);
+        assert!(at(-2.0, [1.0, 0.0, 0.0]) > 0.99);
+        let half = at(-4.25, [1.0, 0.0, 0.0]);
+        assert!(half > 0.3 && half < 0.7, "{half}");
+        assert_eq!((at(-7.0, [1.0, 0.0, 0.0]), at(-2.0, [-1.0, 0.0, 0.0]), at(1.0, [1.0, 0.0, 0.0])), (0.0, 0.0, 0.0));
+    }
 }
