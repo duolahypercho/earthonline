@@ -62,7 +62,7 @@ fn fs_weight(eye_y: f32) -> f32 {
         return 0.0;
     }
     let h0 = fs_mean_top();
-    return s * smoothstep(h0 - 55.0, h0 - 20.0, eye_y);
+    return s * smoothstep(h0 - 70.0, h0 - 35.0, eye_y);
 }
 
 // A rounded dome with a sharp crease round it, from an inverted cell distance, about zero.
