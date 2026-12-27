@@ -321,6 +321,64 @@ pub fn shop_entries(kc: &eo_kit::city::KitCity, set: &crate::kit::KitSet) -> Vec
     out
 }
 
+/// (`--interior-light`) Every garage's covered decks as rooms: open on all sides, the floor the
+/// deck and the ceiling the soffit over it, over the footprint's box along its longest edge.
+pub fn rooms(kc: &eo_kit::city::KitCity, set: &crate::kit::KitSet) -> Vec<crate::interior_volumes::InteriorVolume> {
+    let (Some(reg), Some(sw)) = (eo_kit::garages::registry(), set.streets.as_deref()) else { return vec![] };
+    let mut out = vec![];
+    for (b, rec) in kc.records.iter().enumerate() {
+        if !reg.garages.contains_key(&rec.key) || kc.excluded.contains(&b) || rec.polygon.len() < 3 {
+            continue;
+        }
+        let (floor, _, _) = crate::kit::kit_floor(kc, sw, b as u32);
+        let Some(p) = crate::kit::plan_kit_building(kc, Some(sw), b as u32, floor.y) else { continue };
+        if p.classified.archetype != eo_kit::classify::PARKING_STRUCTURE {
+            continue;
+        }
+        let base = if p.plan.base_y.is_nan() { floor.y } else { p.plan.base_y };
+        let ring: Vec<[f64; 2]> = rec.polygon.iter().map(|v| [v.x, v.z]).collect();
+        let decks: Vec<[f64; 2]> = p.plan.storeys.iter().map(|s| [base + s.y0, base + s.y1 - eo_kit::archetypes::parking_structure::SLAB_M]).collect();
+        out.extend(deck_rooms(&ring, &decks).iter().filter_map(|r| r.volume(None)));
+    }
+    out
+}
+
+/// One room a deck (`[floor, soffit]`, world y) over `ring`'s box along its longest edge.
+fn deck_rooms(ring: &[[f64; 2]], decks: &[[f64; 2]]) -> Vec<crate::room_base::RoomSpec> {
+    use crate::interior_volumes::{IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT};
+    let edges = ring.iter().zip(ring.iter().cycle().skip(1));
+    let Some((dir, len)) = edges.map(|(a, b)| ([b[0] - a[0], b[1] - a[1]], (b[0] - a[0]).hypot(b[1] - a[1]))).max_by(|a, b| a.1.total_cmp(&b.1)) else { return vec![] };
+    let across = [dir[0] / len, dir[1] / len];
+    let back = [-across[1], across[0]];
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for v in ring {
+        let p = [v[0] * across[0] + v[1] * across[1], v[0] * back[0] + v[1] * back[1]];
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+    }
+    let origin = [0, 1].map(|i| across[i] * lo[0] + back[i] * lo[1]);
+    let size = [hi[0] - lo[0], hi[1] - lo[1]];
+    decks
+        .iter()
+        .filter(|d| d[1] - d[0] > 1.5)
+        .map(|&[floor, top]| crate::room_base::RoomSpec {
+            origin,
+            across,
+            back,
+            size,
+            floor: floor - 0.05,
+            top,
+            open: IV_PORTAL_FRONT | IV_PORTAL_BACK | IV_PORTAL_LEFT | IV_PORTAL_RIGHT,
+            doorway: [0.0, size[0]],
+            reach: top - floor,
+            spans: [[0.0, size[0]], [0.0, size[0]], [0.0, size[1]], [0.0, size[1]]],
+            heights: [floor, top],
+            tubes: true,
+            ..Default::default()
+        })
+        .collect()
+}
+
 /// (tests) The garages' pins and the deck fill's switch are process-wide: the tests that set
 /// them, here and in look.rs, hold this.
 #[cfg(test)]
@@ -355,6 +413,22 @@ mod tests {
         assert!(!off.contains("fn gl_units") && !off.contains("- GL_CODE)") && !off.contains("li.kind == GL_KIND"), "none of the code without the feature");
         eo_kit::garages::pin_lights(false);
         eo_kit::garages::pin(false);
+    }
+
+    /// Each deck of a garage turned on the street is a room that holds a car's height over its
+    /// whole floor, and nothing over the roof or outside the walls.
+    #[test]
+    fn garage_decks_are_rooms() {
+        let (c, s) = (0.8, 0.6);
+        let ring: Vec<[f64; 2]> = [[0.0, 0.0], [60.0, 0.0], [60.0, 30.0], [0.0, 30.0]].iter().map(|&[x, z]| [100.0 + c * x - s * z, -50.0 + s * x + c * z]).collect();
+        let rooms: Vec<_> = deck_rooms(&ring, &[[10.0, 12.8], [13.1, 15.9]]).iter().filter_map(|r| r.volume(None)).collect();
+        assert_eq!(rooms.len(), 2);
+        let at = |x: f64, y: f32, z: f64| [(100.0 + c * x - s * z) as f32, y, (-50.0 + s * x + c * z) as f32];
+        for (x, z) in [(1.0, 1.0), (30.0, 15.0), (59.0, 29.0)] {
+            assert!(rooms[0].contains(at(x, 11.6, z)) && rooms[1].contains(at(x, 14.7, z)), "{x} {z}");
+            assert!(!rooms.iter().any(|v| v.contains(at(x, 17.0, z))), "over the roof");
+        }
+        assert!(!rooms.iter().any(|v| v.contains(at(-3.0, 11.6, 15.0)) || v.contains(at(30.0, 11.6, 34.0))), "outside");
     }
 
     /// A deck piece's entry, read as the shaders read it (sky_lights.wgsl `lt_deck`, then

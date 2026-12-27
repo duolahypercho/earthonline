@@ -1289,6 +1289,33 @@ mod tests {
         }
     }
 
+    /// Among more rooms than the table holds, the one the camera stands in is always chosen: a
+    /// garage deck, the gas shop, the Ferry hall, a station level, the market and a kiosk, each
+    /// at its known camera, listed last behind forty others.
+    #[test]
+    fn the_cameras_own_room_is_in_the_table() {
+        let cameras: [(&str, [f32; 3], [f64; 2], f64); 6] = [
+            ("garage deck", [1257.99, 12.83, -593.30], [40.0, 60.0], 3.0),
+            ("gas shop", [-5056.21, 68.21, 1424.58], [10.0, 7.0], 3.2),
+            ("ferry hall", [2278.29, 3.73, -1944.90], [31.0, 50.0], 5.0),
+            ("station", [1900.0, -6.0, -1700.0], [20.0, 120.0], 4.5),
+            ("supermarket", [-200.0, 9.0, 300.0], [30.0, 40.0], 4.0),
+            ("kiosk", [700.0, 2.5, -900.0], [2.5, 2.5], 2.6),
+        ];
+        let at = |eye: [f32; 3], [w, d]: [f64; 2], h: f64| {
+            let origin = [f64::from(eye[0]) - w / 2.0, f64::from(eye[2]) - d / 2.0];
+            let floor = f64::from(eye[1]) - 1.65;
+            RoomSpec { origin, size: [w, d], floor, top: floor + h, ..room(0.0) }.marked(None, true).unwrap()
+        };
+        let others: Vec<Vec<InteriorVolume>> = (0..40).map(|i| vec![at([f32::from(i as u8) * 30.0, 3.0, 5000.0], [6.0, 8.0], 3.0)]).collect();
+        for (what, eye, size, height) in cameras {
+            let mut rooms = others.clone();
+            rooms.push(vec![at(eye, size, height)]);
+            let table = nearest(&rooms, eye, &[]);
+            assert!(table.len() == MAX_INTERIOR_VOLUMES && table.iter().any(|v| v.contains(eye)), "{what}");
+        }
+    }
+
     #[test]
     fn a_ceiling_lamp_stands_off_its_walls() {
         let wide = [0.0, 4.0, -5.0, 0.0];

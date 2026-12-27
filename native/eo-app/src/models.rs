@@ -562,7 +562,9 @@ fn gas_shop_enclosure(
     gs: &crate::gas_station::GasStation,
     features: &eo_render::look::ShaderFeatures,
 ) -> (Option<eo_render::look::InteriorEnclosure>, Option<eo_render::interior_volumes::InteriorVolume>) {
-    if features.enclosed_light && features.interior_volumes
+    // (`--interior-light`) the base's shop is a room with or without `--enclosed-light`: left to
+    // the legacy enclosure it was in no volume at all
+    if (features.enclosed_light || eo_render::room_base::asked()) && features.interior_volumes
         && let Some(volume) = gs.shop_volume()
     {
         return (None, Some(volume));
@@ -2351,7 +2353,8 @@ impl ModelRuntime {
         let early_shops = world.shop_lights.take().filter(|(k, _)| *k == shop_key).map(|(_, rx)| rx);
         let want_shops = early_shops.is_none() && (shop_key.0 > 0 || shop_key.1) && world.kit.is_some();
         // (`--garage-lights`) the garages' luminaires, planned from the kit city
-        let want_garages = eo_kit::garages::lights() && world.kit.is_some();
+        // (`--interior-light`) and their decks are rooms, lamps or none
+        let want_garages = (eo_kit::garages::lights() || eo_render::room_base::asked()) && world.kit.is_some();
         let (kit_city_rx, hlod_city_rx, shop_city_rx, garage_city_rx) = match world.kit_city_rx.take() {
             Some(rx) if want_hlod || want_shops || want_garages => {
                 let (a, ar) = std::sync::mpsc::channel();
@@ -2382,6 +2385,11 @@ impl ModelRuntime {
                 eo_render::hitch::worker_started();
                 let Ok(Ok((kc, _))) = rx.recv() else { return };
                 let t = std::time::Instant::now();
+                if eo_render::room_base::asked() {
+                    let rooms = eo_render::garage_lights::rooms(&kc, &set);
+                    eprintln!("garage rooms: {} decks", rooms.len());
+                    eo_render::room_base::set_moving("garages", rooms);
+                }
                 let lights = eo_render::garage_lights::shop_entries(&kc, &set);
                 eprintln!("garage lights: {} luminaires in {:.1} s", lights.len(), t.elapsed().as_secs_f64());
                 let _ = tx.send(lights);
@@ -2610,7 +2618,7 @@ impl ModelRuntime {
         if lights_changed {
             let all = self.bases.shop_lights.snapshot(|| {
                 let mut lights = collect_interior_shop_lights(world, self.interior_volumes, self.rail_lighting);
-                if self.interior_volumes && eo_render::look::shader_features().enclosed_light
+                if self.interior_volumes && (eo_render::look::shader_features().enclosed_light || eo_render::room_base::asked())
                     && let Some(gs) = &world.gas_station
                 {
                     lights.extend(gas_station_shop_lights(gs));
