@@ -39,6 +39,10 @@ pub const DOWN_TILT: f64 = 0.18;
 pub const FLOOR_LUX: f64 = 0.6;
 /// The ranges the lights are kept within (m).
 pub const RANGE_M: [f64; 2] = [5.0, 18.0];
+/// (`--city-lights`) The most one shop light gives: 200 lux at 2 m (window
+/// frontage on the pavement reads 50-200 lux), and where it ends.
+pub const SHOP_CANDELA_MAX: f64 = 800.0;
+pub const SHOP_RANGE_MAX_M: f64 = 14.0;
 /// The lights are gathered within this far of the eye (m), by level: 1 the
 /// near street (a block and a half each way), 2 the clusters' whole reach.
 pub const REACH_M: [f64; 2] = [160.0, 300.0];
@@ -330,8 +334,14 @@ pub fn lights_of_front(bay: &Bay, key: u32, level: u8, boarded: bool) -> Vec<Gpu
     let lum = shops::luminance(bay.kind, key);
     let n = if level >= 2 { ((bay.width / BAY_SPLIT_M).ceil() as usize).max(2) } else { 1 };
     let area = bay.width * bay.height / n as f64;
-    let candela = lum * area;
-    let range = shops::reach_m(candela, FLOOR_LUX).clamp(RANGE_M[0], RANGE_M[1]);
+    let mut candela = lum * area;
+    let mut range = shops::reach_m(candela, FLOOR_LUX).clamp(RANGE_M[0], RANGE_M[1]);
+    if crate::far_wear::city_lights() {
+        // (`--city-lights`) a window, not a flood: at most 200 lux 2 m in front of
+        // it, nothing past 14 m
+        candela = candela.min(SHOP_CANDELA_MAX);
+        range = range.min(SHOP_RANGE_MAX_M);
+    }
     let [nx, nz] = bay.normal;
     let len = nx.hypot(nz).max(1e-9);
     let (nx, nz) = (nx / len, nz / len);
