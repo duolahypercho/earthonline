@@ -4901,12 +4901,52 @@ fn cl_accent(v: f32) -> vec3<f32> {
     return vec3<f32>(0.04, 1.0, 0.2);
 }
 
+// (`--night-tenants`) a lamp's colour at `k` kelvin as a camera balanced to 4000 K takes it,
+// at unit luminance (black-body ratios, through 2700, 3500, 4000 and 5000 K).
+fn nt_kelvin(k: f32) -> vec3<f32> {
+    var c = mix(vec3<f32>(1.34, 0.93, 0.50), vec3<f32>(1.11, 0.99, 0.80), clamp((k - 2700.0) / 800.0, 0.0, 1.0));
+    c = mix(c, vec3<f32>(1.0, 1.0, 1.0), clamp((k - 3500.0) / 500.0, 0.0, 1.0));
+    c = mix(c, vec3<f32>(0.87, 1.02, 1.24), clamp((k - 4000.0) / 1000.0, 0.0, 1.0));
+    return c / dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// (`--night-tenants`) the colour and level of the tenant on floor `fl`: one to three floors a
+// tenant, offices 2700 to 5000 K round the building's own, homes 2700 to 3200 K. Of office
+// tenants one in seven has gone home (its corridor lamps left), one in seven is at full work or
+// being cleaned (all INFERRED from how such floors read in night photographs).
+fn nt_tenant(group: u32, fl: i32, office: bool) -> vec3<f32> {
+    if (!office) {
+        return nt_kelvin(2700.0 + 500.0 * wl_h(group, fl, 706u));
+    }
+    let size = 1 + i32(wl_h(group, 1, 701u) * 2.99);
+    let tenant = (fl + i32(wl_h(group, 0, 702u) * 3.0)) / size;
+    let k = clamp(2900.0 + 1700.0 * wl_h(group, 0, 703u) + 1800.0 * (wl_h(group, tenant, 704u) - 0.5), 2700.0, 5000.0);
+    let r = wl_h(group, tenant, 705u);
+    var level = 0.7 + 0.6 * wl_h(group, tenant, 707u);
+    if (r < 0.14) {
+        level = 0.14;
+    } else if (r > 0.86) {
+        level = 1.45;
+    }
+    return nt_kelvin(k) * level;
+}
+
+// (`--night-tenants`) half the office windows keep a blind drawn part way, which passes about
+// 0.4 of the light (both INFERRED); the gain keeps a wall's mean.
+fn nt_blind(gf: u32, key: i32, up: f32) -> f32 {
+    let drop = select(0.0, 0.2 + 0.6 * wl_h(gf, key, 709u), wl_h(gf, key, 708u) < 0.5);
+    return select(1.0, 0.4, up > 1.0 - drop) * 1.18;
+}
+
 // a storey's mean light in the building's own colour, at the light it had.
 fn nc_mean(mean: vec3<f32>, group: u32, fl: i32, office: bool) -> vec3<f32> {
     if (!(skyu.fog2.z > 0.0)) {
         return mean;
     }
     let lum = vec3<f32>(0.2126, 0.7152, 0.0722);
+    if (NT_ON) {
+        return nt_tenant(group, fl, office) * (dot(mean, lum) * nc_level(group));
+    }
     if (CL_ON) {
         // the windows' own average: the same mean light and tint a near tower shows
         let tint = mix(cl_type(wl_h(group, 0, 401u), office), cl_type(wl_h(group, 0, 412u), office), 0.2);
@@ -4988,12 +5028,17 @@ fn wl_window_of(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool,
         tint = select(vec3<f32>(1.0, 0.70, 0.43), vec3<f32>(0.90, 0.93, 1.0), office);
     }
     if (skyu.fog2.z > 0.0) {
-        if (CL_ON) {
+        if (NT_ON) {
+            tint = nt_tenant(group, fl, office) * dot(tint, vec3<f32>(0.2126, 0.7152, 0.0722));
+        } else if (CL_ON) {
             tint = cl_lamp(group, gf, run, office) * dot(tint, vec3<f32>(0.2126, 0.7152, 0.0722));
         } else {
             tint = nc_tint(group, fl, run, office) * dot(tint, vec3<f32>(0.2126, 0.7152, 0.0722));
         }
         level = level * nc_level(group);
+        if (NT_ON && office) {
+            level = level * nt_blind(gf, key, up);
+        }
     }
     // (`--city-lights`) a few homes' rooms in a colour (a screen's blue, a purple or pink
     // strip; red and green rare), one window in sixty; an office keeps its building's lamps
@@ -5383,6 +5428,7 @@ fn tg_opening(glaze: vec2<f32>) -> vec2<f32> {
 // photographs (INFERRED), no more colour than they show.
 const CL_DAY: u32 = 0u; // days since 1970, set when the shader is composed
 const CL_BALANCE: bool = false; // (`--night-balance`; far_wear.rs)
+const NT_ON: bool = false; // (`--night-tenants`; far_wear.rs)
 const CL_HOLIDAY: bool = false; // the light calendar (far_wear.rs): late November to 11 January
 // city-lights table: begin (tools/night_lights.py)
 const CL_N: u32 = 39u;
