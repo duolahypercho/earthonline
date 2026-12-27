@@ -25,7 +25,7 @@ struct MotionBlurUniform {
 const MB_MIN_SPEED_PX: f32 = 0.5;
 const MB_VEL_NONE: f32 = 1000.0;
 // (`--blur-even`) the most samples a side of one direction
-const MB_EVEN_SIDE: i32 = 24;
+const MB_EVEN_SIDE: i32 = 48;
 
 @group(0) @binding(0) var<uniform> mb: MotionBlurUniform;
 @group(0) @binding(1) var<uniform> look: Look;
@@ -177,8 +177,13 @@ fn mb_neighbor_max(@builtin(global_invocation_id) gid: vec3<u32>) {
     let tc = vec2<i32>(gid.xy);
     var best = vec2<f32>(0.0);
     var best_l2 = 0.0;
-    for (var dy = -1; dy <= 1; dy = dy + 1) {
-        for (var dx = -1; dx <= 1; dx = dx + 1) {
+    // (`--blur-even`) as many tiles as the longest streak reaches, so that none stops at a tile edge
+    var reach = 1;
+    if (mb.cfg.w > 1.5) {
+        reach = clamp(i32(ceil(mb.tiles.w / 16.0)), 1, 4);
+    }
+    for (var dy = -reach; dy <= reach; dy = dy + 1) {
+        for (var dx = -reach; dx <= reach; dx = dx + 1) {
             let q = clamp(tc + vec2<i32>(dx, dy), vec2<i32>(0), nt - vec2<i32>(1));
             let v = textureLoad(mb_tile_in, q, 0).xy;
             let l2 = dot(v, v);
@@ -215,8 +220,20 @@ fn mb_cylinder(dist: f32, speed: f32) -> f32 {
     return 1.0 - smoothstep(0.95 * speed, 1.05 * speed, dist);
 }
 
+// (`--blur-even`) How far a motion of `v` runs along `off`: 1 within 18 degrees, 0 past 45.
+fn mb_along(v: vec2<f32>, off: vec2<f32>) -> f32 {
+    let n = length(v) * length(off);
+    if (n < 1e-6) {
+        return 0.0;
+    }
+    return smoothstep(0.707, 0.95, abs(dot(v, off)) / n);
+}
+
 // (`--blur-even`) One sample at `off` px from `p`: its colour times its weight, and the weight.
-fn mb_tap(p: vec2<i32>, off: vec2<f32>, z_x: f32, center_speed: f32, full_max: vec2<i32>) -> vec4<f32> {
+// A sample smears onto `p` only if it moves along the line to `p`; `p`'s own motion gathers only
+// on its own line (`own`). So a streak has one direction, and what another thing does beside a
+// pixel (a leg, a blade in the wind) does not smear it sideways.
+fn mb_tap(p: vec2<i32>, off: vec2<f32>, z_x: f32, center_speed: f32, full_max: vec2<i32>, own: bool) -> vec4<f32> {
     let q = clamp(vec2<i32>(round(vec2<f32>(p) + off)), vec2<i32>(0), full_max);
     let dist = length(vec2<f32>(q - p));
     if (dist < 0.5) {
@@ -226,11 +243,15 @@ fn mb_tap(p: vec2<i32>, off: vec2<f32>, z_x: f32, center_speed: f32, full_max: v
     if (any(y_rgb != y_rgb)) {
         return vec4<f32>(0.0);
     }
-    let y_speed = length(unpack2x16float(textureLoad(mb_vel_px_in, q, 0).r));
+    let y_v = unpack2x16float(textureLoad(mb_vel_px_in, q, 0).r);
+    let y_speed = length(y_v);
     let z_y = mb_view_depth(q);
-    let alpha = mb_soft_depth(z_y, z_x) * mb_cone(dist, y_speed)
-        + mb_soft_depth(z_x, z_y) * mb_cone(dist, center_speed)
-        + 2.0 * mb_cylinder(dist, y_speed) * mb_cylinder(dist, center_speed);
+    let along = mb_along(y_v, off);
+    var alpha = mb_soft_depth(z_y, z_x) * mb_cone(dist, y_speed) * along;
+    if (own) {
+        alpha = alpha + mb_soft_depth(z_x, z_y) * mb_cone(dist, center_speed)
+            + 2.0 * mb_cylinder(dist, y_speed) * mb_cylinder(dist, center_speed) * along;
+    }
     return vec4<f32>(y_rgb * alpha, alpha);
 }
 
@@ -250,8 +271,9 @@ fn mb_even(p: vec2<i32>, center_rgb: vec3<f32>, center_v: vec2<f32>, tile_v: vec
         let frac = (f32(i) + 0.5 + jitter) / f32(n);
         for (var k = 0; k < dirs; k = k + 1) {
             let v = select(tile_v, center_v, k == 1);
-            let a = mb_tap(p, v * frac, z_x, center_speed, full_max);
-            let b = mb_tap(p, -v * frac, z_x, center_speed, full_max);
+            let own = k == 1 || !apart;
+            let a = mb_tap(p, v * frac, z_x, center_speed, full_max, own);
+            let b = mb_tap(p, -v * frac, z_x, center_speed, full_max, own);
             acc = acc + a.rgb + b.rgb;
             wsum = wsum + a.a + b.a;
         }
