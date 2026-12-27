@@ -475,7 +475,7 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
             let run = rounded(run, w * 3.2);
             // the way, crisp in its dark edge
             stripe(p, &run, w + 3.5, WAY_DARK);
-            stripe(p, &run, w, dimmed(WAY, dim));
+            stripe(p, &run, w, dimmed(WAY, dim.max(0.90)));
         }
     }
 
