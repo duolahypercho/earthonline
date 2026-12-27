@@ -231,6 +231,8 @@ pub fn meter_lift(limit: f64, sun_alt_deg: f64, strength: f64) -> f64 {
     }
     let deep = ((-2.0 - sun_alt_deg) / 4.0).clamp(0.0, 1.0);
     let most = DUSK_LIFT_EV[0] + (DUSK_LIFT_EV[1] - DUSK_LIFT_EV[0]) * deep;
+    // at sunset the sky is still bright: the full lift only once the sun is 1.6 degrees under
+    let most = most * (0.5 + 0.5 * (-sun_alt_deg / 1.6).clamp(0.0, 1.0));
     let most = crate::lab::toggle_u32("dusk_lift_centi", (most * 100.0) as u32) as f64 / 100.0;
     limit + (limit.min(most) - limit) * w
 }

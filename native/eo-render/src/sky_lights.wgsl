@@ -732,7 +732,8 @@ fn lights_props(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!tunnel) {
         l.color = lt_white(l.color);
     }
-    if (skyu.fog2.z > 0.0 && !tunnel && p.kind == LT_MODEL_COBRA) {
+    // (the modern street heads; a historic globe or banner head keeps its own warm white)
+    if (skyu.fog2.z > 0.0 && !tunnel && (p.kind == LT_MODEL_COBRA || p.kind == LT_MODEL_EMBARCADERO)) {
         l.color = sky_district_lamp(p.pos.xz) * dot(l.color, vec3<f32>(0.2126, 0.7152, 0.0722));
     }
     // (`--luminaires`: its sprite keeps its core over the fixture drawn with its glass lit:

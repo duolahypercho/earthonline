@@ -69,6 +69,30 @@ fn cam_night_hue(x0: vec3<f32>, day: f32) -> vec3<f32> {
     return mix(x * (t / peak), vec3<f32>(t), 0.85 * smoothstep(6.0, 40.0, peak));
 }
 
+// (`--natural-twilight`, `natural.x`) The sky's colour held to what a clear twilight has, on the
+// display: the tables' blue hour, then the curve's toe, drew it at the blue primary (sRGB about
+// 0, 36, 208; xy 0.15, 0.08) where the zenith with the sun 6 degrees under is a deep blue of
+// moderate saturation (about 35-60, 55-85, 110-150). Past a blue over luminance of 2.6 the colour
+// goes over to that reference blue at the same light; a yellow with no blue left (the sunset's
+// burnt band) gets a little back and a shoulder, so it keeps its steps.
+fn cam_twilight_sky(d: vec3<f32>) -> vec3<f32> {
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    var c = select(pow((d + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), d / 12.92, d <= vec3<f32>(0.04045));
+    var y = dot(c, lw);
+    if (!(y > 1e-6)) {
+        return d;
+    }
+    let blue = vec3<f32>(0.57, 0.96, 2.67);
+    c = mix(c, blue * y, smoothstep(2.6, 4.5, c.b / y));
+    let warm = vec3<f32>(1.36, 0.96, 0.34);
+    c = mix(c, warm * y, 0.8 * (1.0 - smoothstep(0.12, 0.34, c.b / y)) * step(c.g, c.r * 1.05));
+    y = dot(c, lw);
+    if (y > 0.62) {
+        c = c * ((0.62 + 0.26 * (1.0 - exp(-(y - 0.62) / 0.26))) / y);
+    }
+    return to_srgb(c);
+}
+
 fn cam_hyper_tonemap(x0: vec3<f32>, day: f32) -> vec3<f32> {
     if (SF_SCENE_TONEMAP || transport_enabled(16u)) {
         return cam_luminance_curve(x0, day);
@@ -348,6 +372,9 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
 // sf:end
     if (skyu.fog2.z > 0.0) {
         d = mix(d, to_srgb(cam_night_hue(x, day)), skyu.fog2.z * sky_dark_weight(skyu.atmo.y));
+    }
+    if (skyu.natural.x > 0.0 && centre.a >= 60000.0) {
+        d = mix(d, cam_twilight_sky(d), skyu.natural.x * (1.0 - smoothstep(0.03, 0.10, skyu.atmo.y)));
     }
 
     // 9. Triangular display dither (+-1 step of 8-bit) to prevent dark-toe and sky banding.
