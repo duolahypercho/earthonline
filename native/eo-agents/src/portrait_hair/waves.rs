@@ -126,7 +126,10 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool, lob: bo
     let grid = Tessellation {
         // Keep the loose fibres close to the guide on the tight bends
         // above the ear and at the back of the part.
-        wisp_bend: if lob { 1. } else { 0.40 },
+        wisp_bend: if lob { 0.48 } else { 0.40 },
+        // Keep neighbouring ends close enough to overlap at the jaw.
+        // Full taper on these short locks left gaps between pointed tips.
+        tip_taper: if lob { 0.30 } else { 1. },
         ..Tessellation::new(level, dense)
     };
     let close = level == 0;
@@ -148,11 +151,11 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool, lob: bo
         0.12
     };
     // The sparse lob needs wider tips where fine flyaways disappear.
-    let free = if dense { 0.64 } else { 0.49 };
+    let free: f32 = if dense { 0.56 } else { 0.49 };
     let lining_free = if lob { 0.35 } else { 0.43 };
-    let lining_length = if lob { 0.82 } else { 0.83 };
+    let lining_length = if lob { 0.89 } else { 0.83 };
     let outer_free = if lob { free } else { 0.79 };
-    let fringe_free = if lob { free } else { 0.70 };
+    let fringe_free = if lob { free.min(0.52) } else { 0.70 };
     let framing = Tessellation {
         count: (grid.count * 2 / 5).max(3),
         ..grid
@@ -364,7 +367,13 @@ pub(crate) fn strand_guide(
     } else {
         vec3(path.x, path.y.max(0.), path.z).normalize_or(Vec3::Y)
     };
-    let rise = (0.037 + 0.109 * seed) * wander + 0.026 * turn * t;
+    // A strand crossing the part should settle into the neighbouring
+    // lock, leaving only the occasional fibre on the silhouette.
+    let rise = if lob {
+        (0.018 + 0.041 * seed) * wander + 0.018 * turn * t
+    } else {
+        (0.037 + 0.109 * seed) * wander + 0.026 * turn * t
+    };
     let blend = (t * 4.5).min(1.);
     local.lerp(path + normal * rise, blend * (2. - blend))
 }
