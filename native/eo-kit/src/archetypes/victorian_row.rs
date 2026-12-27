@@ -35,7 +35,7 @@ pub fn fronts() -> bool {
 
 /// Part of the kit tile cache key.
 pub fn fronts_cache_tag() -> &'static str {
-    if fronts() { "victorian-fronts-v1" } else { "" }
+    if fronts() { "victorian-fronts-v2" } else { "" }
 }
 
 const BAY_PROJECTION_MIN: f64 = 0.56;
@@ -1014,7 +1014,7 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
                 for (a, b, c, d, w1) in [(m - 0.025, m + 0.025, wy0, wy1, 0.19), (m - ww / 2.0, m + ww / 2.0, mid - 0.03, mid + 0.03, 0.195), (m - ww / 2.0 - 0.1, m + ww / 2.0 + 0.1, wy0 - 0.14, wy0 - 0.04, 0.24), (m - ww / 2.0 - 0.1, m + ww / 2.0 + 0.1, wy1 + 0.06, wy1 + 0.18, 0.24)] {
                     plan.add_box(&basis, PartArgs::new("gable-sash", "trim", a, b, c, d, 0.16, w1).edge(front.index).meta(part.clone()));
                 }
-                plan.add_box(&basis, PartArgs::new("gable-blind", "frame", m - ww / 2.0, m + ww / 2.0, wy1 - (wy1 - wy0) * 0.38, wy1, 0.175, 0.178).edge(front.index).shadow(false).meta(part.clone()));
+                plan.add_box(&basis, PartArgs::new("gable-blind", "frame", m - ww / 2.0, m + ww / 2.0, wy1 - (wy1 - wy0) * 0.62, wy1, 0.175, 0.178).edge(front.index).shadow(false).meta(part.clone()));
             }
         }
         if fronts() {
