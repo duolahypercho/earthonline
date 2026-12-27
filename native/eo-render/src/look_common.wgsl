@@ -464,6 +464,10 @@ fn lk_smooth(e0: f32, e1: f32, x: f32) -> f32 {
 // Shared finite-size diffuser attenuation for interior practical lights.
 // The near distance floor is for attenuation, not for the cone or range.
 fn lk_interior_diffuser_d2(distance_squared: f32, size: f32) -> f32 {
+// sf:SUPERMARKET&BULB_LIGHT+
+    // (`--bulb-light`) below 0 a bulb: the light of a globe that large, as from its middle
+    if (size < 0.0) { return max(distance_squared, size * size); }
+// sf:SUPERMARKET+
     return max(distance_squared, 0.04) + 0.45 * clamp(size, 0.25, 1.2) + 0.22;
 }
 // sf:end

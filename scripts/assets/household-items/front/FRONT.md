@@ -31,3 +31,12 @@ New: garage_door_plain, garage_door_glazed (same node, motion and origin as gara
 leaf, hinge and lock as entry_gate), porch_light_b (`meta.bulb`), house_number_plate (`meta.digit_field`: four
 blank cells for code-added digits). Garage doors, entry_gate_b and coping_stucco are neutral pale for a house
 colour to multiply; dirt and rust multiply with it. entry_gate and the rails stay black.
+
+## Garage doors made again, 12-24 evening
+`../front2/`: `garage_door`, `garage_door_plain`, `garage_door_glazed`; same size, nodes, motion, origin and level 0 material
+names. The old level 1, the one a front draws, had dropped every other upright grid line: the panels lost their upright steps
+and the panes became slits, and two judges saw a flat board. Every step line now stays in all levels. Panel steps are 11 mm
+deep with a 4 mm ramp (square edges as in two photographs; no published depth found), hinges stand out, corners and hinge
+lines hold dirt, rust stays under metal, and occlusion is baked (5 cm reach; it was a constant 1). Mean colour within 1 % of the old
+doors, so a house's paint comes out the same. Weak points: the splash along the foot is an even speckle, bumper scuffs look
+drawn, handle and lock are a flat bright grey. `sh front2/scripts/build.sh` builds, `gain.json` holds the colour correction.

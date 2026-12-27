@@ -21,7 +21,11 @@ END_FULL, END_GONE = 0.25, 0.45      # m from a row's end: wall finish up to her
 # (scripts/true_colour.py, work/true_colour.json: 63.1, 0.164, 0.552). Not the photo's: a camera's contrast is in its
 # pixels already and the game adds its own, which made the first floor half as bright as the wood and dark red.
 HUE = 63.1
-CHROMA_L = 0.168
+# 12-24, after two critic rounds ("very orange"): old_wooden_floor_01 is an unusually red old floor. The strength lies half way
+# to an ordinary oak's scan (oak_veneer_01, 0.111). Sent through the game's camera (r41, view 09 and 07) that shows a chroma
+# of 28 to 33; the photographed floor c8267168 shows 29 to 31, the old value 37 to 44, 0.111 itself only 16 to 19.
+# The hue stays the floor scans'. 0.141 here gives 0.138 over all boards.
+CHROMA_L = 0.141
 LIGHT = 0.555                        # Oklab L of an ordinary board's albedo
 # the ranges do come from the photo (work/photo.json), over 1.4, the slope of the game's tone curve at a floor's light
 ROW_L_SD = 0.034                     # board to board, on top of the darker ones and the wear zones

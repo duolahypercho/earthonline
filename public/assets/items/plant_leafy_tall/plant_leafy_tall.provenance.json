@@ -1,103 +1,103 @@
 {
- "version": "items-plant_leafy_tall-v1",
- "title": "Potted plant, small round leaves, tall",
- "author": "this project",
- "page": "not published: original models",
+ "version": "items-plant_leafy_tall-v2",
+ "title": "Rubber plant in a glazed pot",
+ "author": "made by script; soil scan by Lennart Demes (ambientCG)",
+ "page": "https://ambientcg.com/a/Ground054",
  "licence": "CC0-1.0",
+ "aiGenerated": false,
  "front": "+Z",
  "changes": [
-  "scanned plant remade at a low triangle count: each leaf a coarse curved sheet cut by the scan leaf mask; stems rebuilt or decimated; pot decimated",
-  "added: saucer with water line, soil, brown leaf edges, one fallen leaf, dust"
+  "a rubber plant (Ficus elastica): a woody stem and a shorter second shoot, leaning 6 degrees to the window side, a bare foot with five leaf scars, 25 blades and a red sheath at the tip",
+  "every leaf is geometry: a closed thin shell with outline, midrib, arch, twist and wavy edge; no alpha mask, no cards",
+  "yellowed, brown-tipped, torn and holed leaves, dust on the upper faces, one dead leaf on the soil",
+  "pot, saucer and dry soil made new, with wear"
  ],
- "pivotAnchor": "see meta; front +Z",
+ "pivotAnchor": "floor, middle of the saucer; the window side is -Z",
  "assets": {
   "plant_leafy_tall": {
-   "path": "external/household-items/plant_leafy_tall/plant_leafy_tall.glb",
-   "sha256": "f5f0db2505b488fa8974fae7d235e4237b60864fdeaeb6be6a3a0552c2e8747e",
-   "bytes": 8261248,
-   "triangles": 11928,
+   "path": "external/household-items/plant_leafy_tall/plant_leafy_tall-6c75d528.glb",
+   "sha256": "6c75d528364868603514f30fb2a04d8e9d033534af277409216fcb030586e9d1",
+   "bytes": 2733360,
+   "triangles": 15964,
    "dimensionsM": [
-    0.5855,
-    1.3467,
-    0.7026
+    0.5766,
+    1.3487,
+    0.6075
    ],
-   "thinSheet": true,
-   "sourceSha256": "f5f0db2505b488fa8974fae7d235e4237b60864fdeaeb6be6a3a0552c2e8747e",
-   "sourceBytes": 8261248
+   "sourceSha256": "6c75d528364868603514f30fb2a04d8e9d033534af277409216fcb030586e9d1",
+   "sourceBytes": 2733360
   }
  },
  "sourceFiles": [
   {
-   "file": "items/out/plant_leafy_urn/plant_leafy_urn.glb",
-   "author": "Rico Cilliers",
-   "page": "https://polyhaven.com/a/potted_plant_01",
-   "url": "",
+   "file": "Ground054_1K-JPG_Color.jpg",
+   "author": "Lennart Demes (ambientCG)",
+   "page": "https://ambientcg.com/a/Ground054",
+   "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip",
    "licence": "CC0-1.0",
-   "sha256": "cb7c51d97c095eeb592dff0af84dbd6a69aa02c3d2ef8ff1f1729499d28c4e25",
-   "bytes": 14164268
+   "sha256": "77c0b5ac13eead1420887c608b2c28209a1ae5ba70761bf29953aa23cf3dc31b",
+   "bytes": 1551439
   },
   {
-   "file": "items/downloads/potted_plant_01/potted_plant_01_leaves_alpha_2k.png",
-   "author": "Rico Cilliers",
-   "page": "https://polyhaven.com/a/potted_plant_01",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/potted_plant_01/potted_plant_01_leaves_alpha_2k.png",
+   "file": "Ground054_1K-JPG_NormalGL.jpg",
+   "author": "Lennart Demes (ambientCG)",
+   "page": "https://ambientcg.com/a/Ground054",
+   "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip",
    "licence": "CC0-1.0",
-   "sha256": "06f49590ff6e0480528ded4b69c3e19eb4009cb81b3031e28b52c5a6e662bd8f",
-   "bytes": 199855
+   "sha256": "473474b0e0570cfa757e35c13f073e7ee49389fb3e35dad4d5f06e5ce9a59234",
+   "bytes": 2010904
   },
   {
-   "file": "items/out/plant_broadleaf_pot/plant_broadleaf_pot.glb",
-   "author": "Rico Cilliers",
-   "page": "https://polyhaven.com/a/potted_plant_02",
-   "url": "",
+   "file": "Ground054_1K-JPG_AmbientOcclusion.jpg",
+   "author": "Lennart Demes (ambientCG)",
+   "page": "https://ambientcg.com/a/Ground054",
+   "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip",
    "licence": "CC0-1.0",
-   "sha256": "3a0189332579c91a43bfff1e9855e99469e863715da4040db510614734dd309d",
-   "bytes": 10985628
+   "sha256": "14f32218d8ebbdee2b4e6ca627c4d95be7de8f42e6b3b774c42339673d91a534",
+   "bytes": 525627
   }
  ],
  "generator": {
   "scripts": {
-   "plants.py": "796e650728e6b9311ca895b022ea55f9a19a41a5edbbc173ae062e7d330c847d",
-   "lib.py": "8dd69ea8e795bda0387445f1583e3658c2deab19e9dcab9f07ad898f2c9435b6",
+   "plant.py": "b41879acd7b5afe3fdecf17e2226b8de49d51d9478bfff6853758b8ae9da9171",
+   "lib.py": "2db3c711f24a6a90f7b9bf341ed0b3fd4d8a7b2273cd7f70f95422374657b73e",
    "glbw.py": "e288762bff629e2cc90c5ab3eed6e5b14f80eb53c5973984b4512a58f3f0d388",
-   "uvlib.py": "48ac3c6de8c402eb791f3058e51eeb79fa76baf2e3b263e834ce9d511765322b",
-   "paperwork.py": "f977b5716d2d25df039181b385332f3e2185a22d640a193a343a7c6823954f34"
+   "uvlib.py": "48ac3c6de8c402eb791f3058e51eeb79fa76baf2e3b263e834ce9d511765322b"
   },
-  "blender": "5.3.0",
+  "blender": "4.5.3 LTS",
   "date": "2026-12-24"
  },
- "sourceFilesChecked": true,
  "original": {
-  "author": "this project",
-  "link": "not published: original models",
+  "author": "made by script; soil scan by Lennart Demes (ambientCG)",
+  "link": "https://ambientcg.com/a/Ground054",
   "licence": "CC0-1.0",
   "files": [
    {
-    "file": "items/out/plant_leafy_urn/plant_leafy_urn.glb",
-    "author": "Rico Cilliers",
-    "page": "https://polyhaven.com/a/potted_plant_01",
-    "url": "",
+    "file": "Ground054_1K-JPG_Color.jpg",
+    "author": "Lennart Demes (ambientCG)",
+    "page": "https://ambientcg.com/a/Ground054",
+    "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip",
     "licence": "CC0-1.0",
-    "sha256": "cb7c51d97c095eeb592dff0af84dbd6a69aa02c3d2ef8ff1f1729499d28c4e25",
-    "bytes": 14164268
+    "sha256": "77c0b5ac13eead1420887c608b2c28209a1ae5ba70761bf29953aa23cf3dc31b",
+    "bytes": 1551439
    },
    {
-    "file": "items/downloads/potted_plant_01/potted_plant_01_leaves_alpha_2k.png",
-    "author": "Rico Cilliers",
-    "page": "https://polyhaven.com/a/potted_plant_01",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/potted_plant_01/potted_plant_01_leaves_alpha_2k.png",
+    "file": "Ground054_1K-JPG_NormalGL.jpg",
+    "author": "Lennart Demes (ambientCG)",
+    "page": "https://ambientcg.com/a/Ground054",
+    "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip",
     "licence": "CC0-1.0",
-    "sha256": "06f49590ff6e0480528ded4b69c3e19eb4009cb81b3031e28b52c5a6e662bd8f",
-    "bytes": 199855
+    "sha256": "473474b0e0570cfa757e35c13f073e7ee49389fb3e35dad4d5f06e5ce9a59234",
+    "bytes": 2010904
    },
    {
-    "file": "items/out/plant_broadleaf_pot/plant_broadleaf_pot.glb",
-    "author": "Rico Cilliers",
-    "page": "https://polyhaven.com/a/potted_plant_02",
-    "url": "",
+    "file": "Ground054_1K-JPG_AmbientOcclusion.jpg",
+    "author": "Lennart Demes (ambientCG)",
+    "page": "https://ambientcg.com/a/Ground054",
+    "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip",
     "licence": "CC0-1.0",
-    "sha256": "3a0189332579c91a43bfff1e9855e99469e863715da4040db510614734dd309d",
-    "bytes": 10985628
+    "sha256": "14f32218d8ebbdee2b4e6ca627c4d95be7de8f42e6b3b774c42339673d91a534",
+    "bytes": 525627
    }
   ]
  }

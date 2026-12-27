@@ -1,6 +1,8 @@
 //! (`--house-plans`) The glowing face of a lamp goes out with its light. A lamp's bulb or diffuser is a
 //! material in true luminance (`eo_render::authored::F_TRUE_NITS`); while none of its item's lamps
 //! is on, its object takes that material's unlit copy instead: the same glass, giving off nothing.
+//! (`--bulb-light`) The glass of a plan's lamp that its maker gave no light has it the other way
+//! round: it is drawn as made, and takes a copy with its lamp's light while that is on.
 
 use std::collections::BTreeMap;
 
@@ -9,7 +11,7 @@ use eo_render::scene::GpuObject;
 
 /// The unlit copy of each lamp face's material, by the lit one's index.
 #[derive(Default)]
-pub struct Unlit(BTreeMap<u32, u32>);
+pub struct Unlit(BTreeMap<u32, u32>, /** (`--bulb-light`) each made glass and its lit copy */ BTreeMap<u32, u32>);
 
 impl Unlit {
     /// Adds the copies to the table. A face with maps of its own stays lit: its texture layers are
@@ -24,7 +26,33 @@ impl Unlit {
                     (i as u32, materials.named(&format!("{}|unlit", materials.names[i]), unlit))
                 })
                 .collect(),
+            BTreeMap::new(),
         )
+    }
+
+    /// (`--bulb-light`) Gives the glass `material` a copy that shines with `emissive`; the first
+    /// lamp's holds.
+    pub fn light_glass(&mut self, materials: &mut MaterialTable, material: u32, emissive: [f32; 3]) {
+        if self.0.contains_key(&material) || self.1.contains_key(&material) {
+            return;
+        }
+        let of = materials.gpu[material as usize];
+        let [r, g, b] = emissive;
+        // its own light is hundreds of times what its maps would show
+        let lit = GpuMaterial { base: [0.8, 0.8, 0.8, 1.0], emissive: [r, g, b, 0.0], flags: F_TRUE_NITS, layer: -1, rough_flatten: 0.0, thin_absorption: 0.0, ..of };
+        let lit = materials.named(&format!("{}|lit", materials.names[material as usize]), lit);
+        self.0.insert(lit, material);
+        self.1.insert(material, lit);
+    }
+
+    /// The lit copy of a made glass.
+    pub fn lit(&self, material: u32) -> Option<u32> {
+        self.1.get(&material).copied()
+    }
+
+    /// What the traced scene has of a face: a made glass as it was made, any other as it is.
+    pub fn traced(&self, material: u32) -> u32 {
+        self.0.get(&material).copied().filter(|glass| self.1.contains_key(glass)).unwrap_or(material)
     }
 
     /// Whether this material is a lamp face's.
@@ -73,6 +101,27 @@ impl LampFaces {
 mod tests {
     use super::*;
     use eo_render::scene::ObjectKind;
+
+    #[test]
+    fn a_made_glass_shines_with_its_lamp_and_is_itself_without() {
+        let mut table = MaterialTable::new();
+        let globe = GpuMaterial { base: [0.9, 0.9, 0.88, 1.0], flags: eo_render::authored::F_GLASS, layer: 7, ..table.gpu[0] };
+        let globe = table.named("items/globe:frosted-glass", globe);
+        let mut unlit = Unlit::of(&mut table);
+        assert!(!unlit.has(globe) && unlit.lit(globe).is_none() && unlit.traced(globe) == globe);
+        unlit.light_glass(&mut table, globe, [3.0, 2.0, 1.0]);
+        unlit.light_glass(&mut table, globe, [9.0; 3]);
+        let lit = unlit.lit(globe).expect("a lit copy");
+        assert_eq!((table.gpu[lit as usize].emissive, table.gpu[lit as usize].flags), ([3.0, 2.0, 1.0, 0.0], F_TRUE_NITS));
+        assert!(unlit.has(lit) && !unlit.has(globe) && unlit.traced(lit) == globe);
+        let mut o = GpuObject::new(ObjectKind::Model, [0.0; 3], [1.0; 3], 0, 3, 0);
+        o.material = lit;
+        let mut faces = LampFaces::of(&[o], &[None], &unlit);
+        let mut out = vec![];
+        faces.light(|_| false, |_, o| out.push(o.material));
+        faces.light(|_| true, |_, o| out.push(o.material));
+        assert_eq!(out, [globe, lit]);
+    }
 
     #[test]
     fn a_lamps_face_goes_out_and_comes_back_and_nothing_else_changes() {

@@ -319,11 +319,12 @@ impl RtInteriorLight {
             _ => return None,
         };
         let direction_length_squared: f32 = light.dir.iter().map(|v| v * v).sum();
-        if !(0.98..=1.02).contains(&direction_length_squared)
+        let bulb = crate::bulb_light::is_bulb(light);
+        if !(bulb || (0.98..=1.02).contains(&direction_length_squared))
             || !light.pos.iter().chain(&light.colour).all(|v| v.is_finite())
             || !light.range.is_finite() || light.range <= 0.0
             || !light.candela.is_finite() || light.candela < 0.0
-            || !light.area.is_finite() || light.area < 0.0
+            || !light.area.is_finite() || (light.area < 0.0 && !bulb)
         {
             return None;
         }
@@ -682,8 +683,19 @@ struct RtWaterParams {
     lights: [f32; 4],
     /// Pairs of world-space corners, only consulted when a sparse history goes dark.
     changes: [[[f32; 4]; 2]; 4],
-    /// `[a lamp face's light this hour over its light by day (sky.rs `lamp_face_gain`), 0, 0, 0]`
+    /// `[a lamp face's light this hour over its light by day (sky.rs `lamp_face_gain`), listed lamps' faces
+    /// (lamps_once.rs `value`), rooms' light (rooms_traced_light.rs `bits`), their cells' means
+    /// (room_bounce_mean.rs `card_word`)]`
     lamps: [f32; 4],
+    /// `[their number, 0, 0, 0]`, then the openings of the rooms about the eye (room_window_rays.rs).
+    openings_n: [f32; 4],
+    openings: [crate::room_window_rays::Opening; crate::room_window_rays::MOST],
+}
+
+/// (tests) Where the openings' number and their table lie in the uniform.
+#[cfg(test)]
+pub(crate) fn water_params_layout() -> (usize, usize) {
+    (std::mem::offset_of!(RtWaterParams, openings_n), std::mem::offset_of!(RtWaterParams, openings))
 }
 
 impl RtWaterParams {
@@ -1730,8 +1742,10 @@ pub fn module_source(pass: &str) -> String {
         "const RT_PASS_GI: bool = false;\n"
     };
     let lamp_faces_fallback = if pass_sel.contains("const RT_LAMP_FACES") { "" } else { "const RT_LAMP_FACES: bool = false;\n" };
-    let scene = crate::rt_gi::lumen::scene::shader(selected_scene(), &pass_sel);
-    let pass_sel = share_card_lighting(pass_sel, &scene);
+    let mut scene = crate::rt_gi::lumen::scene::shader(selected_scene(), &pass_sel);
+    let mut pass_sel = share_card_lighting(pass_sel, &scene);
+    crate::rooms_traced_light::module(&mut pass_sel, &mut scene);
+    crate::ray_turf::module(&pass_sel, &mut scene);
     format!(
         "enable wgpu_ray_query;\n{}\n{}\n{}{lamp_faces_fallback}{}\n{}",
         crate::look::look_common_source(),
@@ -2353,6 +2367,8 @@ impl RtScene {
             lights: [0.0, 1.0, crate::sky::FRAME_LIGHT_CAP as f32, 0.0],
             changes: Default::default(),
             lamps: [1.0, 0.0, 0.0, 0.0],
+            openings_n: [0.0; 4],
+            openings: Default::default(),
         };
         let water_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("rt-water-params"),
@@ -3033,15 +3049,25 @@ impl RtScene {
         self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&params));
     }
 
+    /// (`--room-window-rays`) How many openings the shaders have now.
+    pub(crate) fn openings(&self) -> u32 {
+        self.state.lock().unwrap().water_params.openings_n[0] as u32
+    }
+
     /// What a lamp's face gives off this hour over the day's (sky.rs `lamp_face_gain`), for mirrors.
     pub fn sync_lamp_faces(&self, gain: f32) {
-        let once = crate::lamps_once::value() as f32;
+        let lamps = [gain, crate::lamps_once::value() as f32, (crate::rooms_traced_light::bits() + crate::thin_cloth::card_word() + crate::ray_turf::card_word()) as f32, (crate::room_bounce_mean::card_word() + crate::room_light_frames::card_word()) as f32];
         let mut st = self.state.lock().unwrap();
-        if st.water_params.lamps[0] != gain || st.water_params.lamps[1] != once {
-            st.water_params.lamps[0] = gain;
-            st.water_params.lamps[1] = once;
+        if st.water_params.lamps != lamps {
+            st.water_params.lamps = lamps;
             let at = std::mem::offset_of!(RtWaterParams, lamps) as u64;
             self.queue.write_buffer(&self.water_buf, at, bytemuck::bytes_of(&st.water_params.lamps));
+        }
+        let (n, openings) = crate::room_window_rays::uniform();
+        if (st.water_params.openings_n, st.water_params.openings) != (n, openings) {
+            (st.water_params.openings_n, st.water_params.openings) = (n, openings);
+            let at = std::mem::offset_of!(RtWaterParams, openings_n);
+            self.queue.write_buffer(&self.water_buf, at as u64, &bytemuck::bytes_of(&st.water_params)[at..]);
         }
     }
 
@@ -5002,6 +5028,8 @@ const RT_PASS_GI: bool = false;
             lights: [1.0, 1.0, 1024.0, 1.0],
             changes: [[[8.0, 9.0, 10.0, 0.0], [11.0, 12.0, 13.0, 0.0]]; 4],
             lamps: [1.0, 0.0, 0.0, 0.0],
+            openings_n: [0.0; 4],
+            openings: Default::default(),
         };
         let original = params;
         let clearance = 0.05 * crate::radiance_cache::CASCADE_SPACING[0];

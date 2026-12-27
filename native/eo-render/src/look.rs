@@ -4497,6 +4497,7 @@ fn sf_select_receiver(
         "PROBE_HANDOVER" => crate::probe_handover::wanted() && (f.unified_reflect || f.glass_rt) && weather_fx_floor,
         // (`--own-detail`) no made-up weave, glaze or pores over a material's own normal map
         "OWN_DETAIL" => crate::own_detail::wanted(),
+        "BULB_LIGHT" => crate::bulb_light::built(),
         // (`--trim-on-masonry`) stone trim off painted stucco: the city's near pipelines only
         "TRIM_ON_MASONRY" => crate::trim_on_masonry::wanted() && weather_fx_floor,
         // (`--one-foot-dirt`, `--runs-from-sills`) the walls' foot and their runs: the city's near pipelines only
@@ -9084,6 +9085,7 @@ impl LookGpu {
                 f.exposure
             }
         };
+        self.sky.set_rooms(queue, cam.eye.to_array(), &self.interior_volumes.lock().unwrap());
         let render_size = self.render_size();
         let out_h = render_size.1 as f32;
         let focal_px = 0.5 * out_h / (0.5 * cam.fov_y_deg.to_radians()).tan();
@@ -9376,7 +9378,7 @@ impl LookGpu {
         if sky.wet && let Some(t) = terms {
             u.lx[LX_FINISH_WEATHER][0] = sky.wet_override.unwrap_or(t.weather.wetness as f32).clamp(0.0, 1.0);
         }
-        u.lx[LX_FINISH_WEATHER][1] = transport as f32;
+        u.lx[LX_FINISH_WEATHER][1] = (transport + crate::coat_ledger::card_word()) as f32;
         if crate::pane_weather::on() && let Some(t) = terms {
             u.lx[LX_FINISH_WEATHER][2..].copy_from_slice(&crate::pane_weather::outdoor_air(&t.weather));
         }
@@ -9538,6 +9540,7 @@ impl LookGpu {
                 station_indoor,
                 (!regional && crate::indoor_meter::on()).then(|| self.eye_in_volumes(cam.eye.to_array())),
                 if !regional && crate::indoor_white::on() { self.eye_in_volumes(cam.eye.to_array()) } else { 0.0 },
+                exposure,
             );
         }
         let mut planes = [[0f32; 4]; 18];

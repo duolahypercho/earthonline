@@ -231,6 +231,17 @@ pub mod shadow_local; // (`--local-shadow-updates`) a write drops only the sun p
 pub mod ray_guards; // (`--mirror-shell-late`, `--leaf-query-cards-only`) rays not worth tracing
 pub mod drawn_ground; // (`--drawn-ground-plane`) the ground here from the drawn street
 pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the composite never reads
+pub mod room_bounce_mean; // (`--room-bounce-mean`) a room's hit cells average more bounce rays
+pub mod room_contact_shade; // (`--room-contact-shade`) small things in rooms shade the floor they stand on
+pub mod coat_ledger; // (`--coat-ledger`) the glaze and sheen of things in rooms keep the traced light
+pub mod ray_turf; // (`--ray-turf-tone`) the rays see a lawn in the colour it is drawn
+pub mod room_air; // (`--room-air`) no outdoor air between the eye and its room's walls
+pub mod room_shared_weights; // (`--room-shared-weights`) the gather weighs a shared probe cell as it was shared
+pub mod room_window_rays; // (`--room-window-rays`) a room's probes send a ray at its windows
+pub mod thin_cloth; // (`--thin-cloth-light`) a curtain lets part of the light behind it through
+pub mod bulb_light; // (`--bulb-light`) a plan's lamp gives its candela, all round
+pub mod room_light_frames; // (`--room-light-frames`) surfaces in rooms average the probes' light over more frames
+pub mod rooms_traced_light; // (`--rooms-by-traced-light`) a room's light is what the rays bring, with no fixed light added
 pub mod rooms_reflect_rooms; // (`--rooms-reflect-rooms`) a rough face in a room with no probe slot reflects the room
 pub mod veg_family; // the vegetation families: every props render model's family, or not a plant (VEGETATION-PLAN V0)
 pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yard-detail`)
@@ -6524,7 +6535,10 @@ impl Renderer {
                     }
                     comp.encode_path_trace_full(enc, active_depth, &hdr, pt_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts);
                 }
-                _ => comp.encode_all_full(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts),
+                _ => {
+                    comp.set_room_shade(self.rt_contact.as_ref().and_then(|c| c.room_shade()));
+                    comp.encode_all_full(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts)
+                }
             }
             // (`--drop-replaced-light`) the old light the composite kept, where a near shader left it out
             if let Some((b, _, frame)) = &bins {

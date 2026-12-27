@@ -471,17 +471,32 @@ fn knob_at(hp: &HousePlan, part: &str, pose: &crate::enterable::PlanPose, basis:
     [if s < 0.0 { -edge } else { edge }, threshold + p.handle[2].clamp(0.8, 1.2)]
 }
 
+/// The side of a moulding's box where it meets a rail or a stile: below, above, at the leaf's
+/// start or at its end. From there it slopes down to the panel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Bead {
+    Below,
+    Above,
+    Start,
+    End,
+}
+
 /// The boxes of a panel door in the place of the plain slab `l`: two stiles, a top and a bottom
 /// rail, thin flat panels between rails, and a step of moulding round each. A slab too small for
 /// them stays as it is.
 pub(crate) fn panel_door(l: &BasisBox) -> Vec<BasisBox> {
+    door_parts(l).into_iter().map(|p| p.0).collect()
+}
+
+/// `panel_door`'s boxes, and of each that is a moulding which side of it is the high one.
+fn door_parts(l: &BasisBox) -> Vec<(BasisBox, Option<Bead>)> {
     // `a` runs along the leaf, `t` through it: an open leaf stands across its basis
     let along_s = l.s1 - l.s0 >= l.w1 - l.w0;
     let ([a0, a1], [t0, t1]) = if along_s { ([l.s0, l.s1], [l.w0, l.w1]) } else { ([l.w0, l.w1], [l.s0, l.s1]) };
     let rails = STILE_M + BOTTOM_RAIL_M + MIDDLE_RAIL_M * (PANELS - 1) as f64;
     let high = (l.y1 - l.y0 - rails) / PANELS as f64;
     if a1 - a0 < 3.0 * STILE_M || high < 0.1 || t1 - t0 < PANEL_M + 0.008 {
-        return vec![*l];
+        return vec![(*l, None)];
     }
     let mid = (t0 + t1) / 2.0;
     let piece = |a: [f64; 2], y: [f64; 2], thick: f64| {
@@ -491,19 +506,56 @@ pub(crate) fn panel_door(l: &BasisBox) -> Vec<BasisBox> {
     };
     let (full, step) = (t1 - t0, (t1 - t0 + PANEL_M) / 2.0);
     let (b0, b1) = (a0 + STILE_M, a1 - STILE_M);
-    let mut out = vec![piece([a0, b0], [l.y0, l.y1], full), piece([b1, a1], [l.y0, l.y1], full), piece([b0, b1], [l.y0, l.y0 + BOTTOM_RAIL_M], full)];
+    let mut out: Vec<(BasisBox, Option<Bead>)> =
+        [piece([a0, b0], [l.y0, l.y1], full), piece([b1, a1], [l.y0, l.y1], full), piece([b0, b1], [l.y0, l.y0 + BOTTOM_RAIL_M], full)].map(|b| (b, None)).to_vec();
     let mut y = l.y0 + BOTTOM_RAIL_M;
     for i in 0..PANELS {
         let top = if i + 1 == PANELS { l.y1 - STILE_M } else { y + high };
         let m = MOULDING_M;
-        out.push(piece([b0 + m, b1 - m], [y + m, top - m], PANEL_M));
-        out.extend([piece([b0, b1], [y, y + m], step), piece([b0, b1], [top - m, top], step)]);
-        out.extend([piece([b0, b0 + m], [y + m, top - m], step), piece([b1 - m, b1], [y + m, top - m], step)]);
+        out.push((piece([b0 + m, b1 - m], [y + m, top - m], PANEL_M), None));
+        out.extend([(piece([b0, b1], [y, y + m], step), Some(Bead::Below)), (piece([b0, b1], [top - m, top], step), Some(Bead::Above))]);
+        out.push((piece([b0, b0 + m], [y + m, top - m], step), Some(Bead::Start)));
+        out.push((piece([b1 - m, b1], [y + m, top - m], step), Some(Bead::End)));
         let rail = if i + 1 == PANELS { l.y1 } else { top + MIDDLE_RAIL_M };
-        out.push(piece([b0, b1], [top, rail], full));
+        out.push((piece([b0, b1], [top, rail], full), None));
         y = rail;
     }
     out
+}
+
+/// An exit's leaf, closed: a panel door whose mouldings slope from the rails' face to the panel's,
+/// so that light from a side falls on one of them and leaves the other dark. (As steps of 5 mm
+/// they showed as pairs of thin lines.) Two that meet in a corner run into each other: a mitre.
+fn draw_leaf(plan: &mut eo_kit::elevation::Plan, x: &ExitWay) {
+    use eo_kit::elevation::PartArgs;
+    let (bs, slot) = (&x.basis, EXIT_LEAF_FINISH.0);
+    let [face, panel] = [(x.leaf.w1 - x.leaf.w0) / 2.0, PANEL_M / 2.0];
+    let mid = (x.leaf.w0 + x.leaf.w1) / 2.0;
+    for (l, bead) in door_parts(&x.leaf) {
+        // the moulding's section: across it from its high side to its low one, on both faces
+        let wedge = |high: f64, low: f64| [[mid - face, high], [mid + face, high], [mid + panel, low], [mid - panel, low]];
+        match bead {
+            None => {
+                plan.add_box(bs, PartArgs::new("exit-leaf", slot, l.s0, l.s1, l.y0, l.y1, l.w0, l.w1));
+            }
+            Some(Bead::Below) => {
+                plan.add_profile(bs, PartArgs::profile("exit-leaf", slot, l.s0, l.s1, wedge(l.y0, l.y1).to_vec()));
+            }
+            Some(Bead::Above) => {
+                plan.add_profile(bs, PartArgs::profile("exit-leaf", slot, l.s0, l.s1, wedge(l.y1, l.y0).to_vec()));
+            }
+            Some(side) => {
+                let ends = if side == Bead::Start { [l.s0, l.s1] } else { [l.s1, l.s0] };
+                let mut points = wedge(ends[0], ends[1]).map(|[w, s]| bs.at(s, w)).map(|(px, pz)| eo_kit::frame::P2::new(px, pz)).to_vec();
+                // a prism this thin takes its faces' outside from the way its outline runs
+                let turn: f64 = (0..4).map(|i| (points[i], points[(i + 1) % 4])).map(|(a, b)| a.x * b.z - b.x * a.z).sum();
+                if turn > 0.0 {
+                    points.reverse();
+                }
+                plan.add_prism(PartArgs { kind: "exit-leaf".into(), slot: slot.into(), points, y0: l.y0 - MOULDING_M, y1: l.y1 + MOULDING_M, ..Default::default() });
+            }
+        }
+    }
 }
 
 /// A knob on each face of an exit's leaf: a rose, a neck and a round of three discs.
@@ -799,9 +851,7 @@ pub(crate) fn cut_exit_parts(plan: &mut eo_kit::elevation::Plan, exits: &[ExitWa
         for (s0, s1, y0, y1) in [(-h, -h + FRAME_M, x.y0, x.y1), (h - FRAME_M, h, x.y0, x.y1), (-h + FRAME_M, h - FRAME_M, x.y1 - FRAME_M, x.y1)] {
             plan.add_box(&x.basis, PartArgs::new("door-frame", "frame", s0, s1, y0, y1, -x.wall_m, 0.0));
         }
-        for l in panel_door(&x.leaf) {
-            plan.add_box(&x.basis, PartArgs::new("exit-leaf", EXIT_LEAF_FINISH.0, l.s0, l.s1, l.y0, l.y1, l.w0, l.w1));
-        }
+        draw_leaf(plan, x);
         draw_knobs(plan, x);
         draw_stair(plan, x);
     }
@@ -822,6 +872,8 @@ const LEDGE_M: f64 = 0.12;
 /// The most the board goes up to the sill of the panes, and how far it laps over that (m).
 const BOARD_UP_M: f64 = 0.06;
 const BOARD_LAP_M: f64 = 0.002;
+/// How far a bay's board may run on beyond its outer panes to meet the board at the wall (m).
+const BOARD_END_M: f64 = 0.4;
 /// The slot of the kit's plaster for the inside of a bay.
 const ROOM_PLASTER: &str = "interiorPlaster";
 
@@ -895,6 +947,8 @@ pub(crate) fn clear_rooms(plan: &mut eo_kit::elevation::Plan, inner: &Interior) 
 /// its panes, where the lining of the window's hole lies (its apron follows). The same window's
 /// head hung as far under the lining of the bay's: over the hole its wall starts inside that lining
 /// and its bead and stone are gone. All of it is behind the bay, so the street sees none of it.
+/// The kit's board ends at the wall's face; what the bay has behind it lies 3 cm lower, or is open
+/// down to the room's floor. One more board of the same paint fills it to the panes (`bay_seat`).
 /// Returns how many parts gave way.
 fn level_bay_boards(plan: &mut eo_kit::elevation::Plan, inner: &Interior, pose: &eo_kit::frame::Basis) -> usize {
     use eo_kit::elevation::Shape;
@@ -926,16 +980,20 @@ fn level_bay_boards(plan: &mut eo_kit::elevation::Plan, inner: &Interior, pose: 
     let mut cleared = 0;
     for board in &boards {
         let same = |p: &Part| (0..2).all(|i| (p.basis.origin[i] - board.basis.origin[i]).abs() < 1e-6 && (p.basis.u[i] - board.basis.u[i]).abs() < 1e-9);
-        let sill = plan
-            .parts
-            .iter()
-            .filter(|p| p.kind == "glass" && p.is_box() && p.y0 > board.y1 - 0.02 && p.y0 <= board.y1 + BOARD_UP_M)
-            .filter(|p| {
-                let [s, w] = on(&board.basis, p.basis.at((p.s0 + p.s1) / 2.0, p.w0));
-                s > board.s0 && s < board.s1 && w > board.w0 && w < MAX_REVEAL_M
-            })
-            .map(|p| p.y0)
-            .fold(f64::INFINITY, f64::min);
+        let panes = |beside: f64, from: f64| -> Vec<&Part> {
+            plan.parts
+                .iter()
+                .filter(|p| p.kind == "glass" && p.is_box() && p.y0 > board.y1 - 0.02 && p.y0 <= board.y1 + BOARD_UP_M)
+                .filter(|p| {
+                    let [s, w] = on(&board.basis, p.basis.at((p.s0 + p.s1) / 2.0, p.w0));
+                    s > board.s0 - beside && s < board.s1 + beside && w > from && w < MAX_REVEAL_M
+                })
+                .collect()
+        };
+        let sill = panes(0.0, board.w0).iter().map(|p| p.y0).fold(f64::INFINITY, f64::min);
+        // a bay is wider than the hole in the wall: its side panes stand beside the board
+        let room_side = |p: &Part| [p.s0, p.s1].map(|s| on(&board.basis, p.basis.at(s, p.w0 - BOARD_LAP_M)));
+        let seat = bay_seat(board, panes(BOARD_END_M, board.w1).into_iter().map(room_side).collect());
         // the lining under the hole's head: the one flat piece of it, over the board
         let head = plan
             .parts
@@ -990,8 +1048,67 @@ fn level_bay_boards(plan: &mut eo_kit::elevation::Plan, inner: &Interior, pose: 
             cleared += 1;
             keep(plan, &part, pieces);
         }
+        let id = format!("{}:seat", board.id);
+        if let Some(points) = seat.filter(|_| plan.parts.iter().all(|p| p.id != id)) {
+            plan.add_prism(eo_kit::elevation::PartArgs {
+                kind: board.kind.clone(),
+                slot: board.slot.clone(),
+                id: Some(id),
+                points,
+                y0: under,
+                y1: board.y1 + up,
+                meta: Some(board.meta.clone()),
+                ..Default::default()
+            });
+        }
     }
     cleared
+}
+
+/// The outline of the board between a bay's inner board and its panes, whose room sides are given
+/// as [start, end] in the board's (s, w): along the panes, corner to corner, and back at the
+/// board's outer edge. None where the panes do not stand before the board.
+fn bay_seat(board: &eo_kit::elevation::Part, mut panes: Vec<[[f64; 2]; 2]>) -> Option<Vec<eo_kit::frame::P2>> {
+    for p in &mut panes {
+        if p[0][0] > p[1][0] {
+            p.reverse();
+        }
+    }
+    panes.sort_by(|a, b| (a[0][0] + a[1][0]).total_cmp(&(b[0][0] + b[1][0])));
+    let (first, last) = (panes.first()?, panes.last()?);
+    // where the line of a pane meets the board's edge; straight back from its end if it never does
+    let foot = |end: [f64; 2], other: [f64; 2]| {
+        let (ds, dw) = (end[0] - other[0], end[1] - other[1]);
+        let run = if dw < -1e-6 { ds / dw * (board.w1 - end[1]) } else { f64::INFINITY };
+        [end[0] + if run.abs() <= BOARD_END_M { run } else { 0.0 }, board.w1]
+    };
+    let mut line = vec![foot(first[0], first[1])];
+    if (line[0][0] - first[0][0]).abs() < 1e-9 {
+        line.push(first[0]);
+    }
+    for pair in panes.windows(2) {
+        let ([a, b], [c, d]) = (pair[0], pair[1]);
+        let (u, v) = ([b[0] - a[0], b[1] - a[1]], [d[0] - c[0], d[1] - c[1]]);
+        let cross = u[0] * v[1] - u[1] * v[0];
+        let t = ((c[0] - a[0]) * v[1] - (c[1] - a[1]) * v[0]) / cross;
+        let corner = [a[0] + u[0] * t, a[1] + u[1] * t];
+        // panes in one line, or two that meet far from both: straight from one to the other
+        if cross.abs() < 1e-6 || (corner[0] - b[0]).hypot(corner[1] - b[1]) > BOARD_END_M {
+            line.extend([b, c]);
+        } else {
+            line.push(corner);
+        }
+    }
+    let end = foot(last[1], last[0]);
+    if (end[0] - last[1][0]).abs() < 1e-9 {
+        line.push(last[1]);
+    }
+    line.push(end);
+    let deep = line.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max) - board.w1;
+    if deep < 0.02 || line.iter().any(|p| p[1] < board.w1 - 1e-9) {
+        return None;
+    }
+    Some(line.into_iter().map(|[s, w]| board.basis.at(s, w)).map(|(x, z)| eo_kit::frame::P2::new(x, z)).collect())
 }
 
 /// The plaster under a bay's head, where the head hangs between head height and the ceiling of
@@ -3965,7 +4082,12 @@ mod tests {
         let near = |got: Vec<[f64; 4]>, want: &[[f64; 4]]| {
             assert!(got.len() == want.len() && got.iter().flatten().zip(want.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-9), "{got:?} {want:?}");
         };
-        near(of("bay-sill"), &[[3.6, 5.4, 10.496, 10.552]]);
+        // the board and, from its edge to the pane's room side, the one behind it
+        near(of("bay-sill"), &[[3.6, 5.4, 10.496, 10.552], [0.0, 0.0, 10.496, 10.552]]);
+        let seat = plan.parts.iter().find(|p| p.id.ends_with(":seat")).expect("seat");
+        let Shape::Prism(points) = &seat.shape else { panic!("a prism") };
+        let want = [[3.8, 0.024], [3.8, 0.678], [5.2, 0.678], [5.2, 0.024]].map(|[s, w]| bs.at(s, w));
+        assert!(points.len() == 4 && points.iter().zip(want).all(|(p, q)| (p.x - q.0).hypot(p.z - q.1) < 1e-9), "{points:?} {want:?}");
         near(of("trim"), &[[3.65, 5.35, 10.388, 10.496], [3.6, 3.7, 10.468, 12.4], [3.6, 3.69, 12.22, 12.31], [5.31, 5.4, 12.22, 12.31]]);
         near(of("wall"), &[[3.7, 5.3, 10.0, 10.496], [5.3, 6.0, 10.0, 12.8], [3.7, 5.3, 12.289, 12.8]]);
         near(of("bay-liner"), &[[3.69, 5.31, 12.272, 12.306]]);
@@ -4019,6 +4141,63 @@ mod tests {
             }
             format!("{:?} {:?}", mesh.positions, mesh.normals)
         };
+        // one flat board from the room to 6 cm before the panes, where their frames stand
+        let probe = |plan: &eo_kit::elevation::Plan, board: &Part| -> (usize, f64, Vec<String>) {
+            let panes: Vec<&Part> = plan.parts.iter().filter(|p| p.kind == "glass" && p.is_box() && p.y0 > board.y1 - 0.02 && p.y0 < board.y1 + 0.01).collect();
+            let near_pane = |x: f64, z: f64| {
+                panes.iter().any(|p| {
+                    let (dx, dz) = (x - p.basis.origin[0], z - p.basis.origin[1]);
+                    let (s, w) = (dx * p.basis.u[0] + dz * p.basis.u[1], dx * p.basis.n[0] + dz * p.basis.n[1]);
+                    s > p.s0 - 0.2 && s < p.s1 + 0.2 && w > p.w0 - 0.06 && w < p.w1 + 0.5
+                })
+            };
+            let (mut probes, mut reach, mut bad) = (0, f64::MIN, vec![]);
+            for a in 0..(((board.s1 - board.s0 - 0.4) / 0.05) as usize) {
+                let s = board.s0 + 0.2 + a as f64 * 0.05;
+                for b in 0..60 {
+                    let w = board.w0 + 0.003 + b as f64 * 0.02;
+                    let (x, z) = board.basis.at(s, w);
+                    if near_pane(x, z) || w > 1.0 {
+                        break;
+                    }
+                    let top = plan
+                        .parts
+                        .iter()
+                        .filter(|p| p.y1 < board.y1 + 0.2 && p.y1 > board.y1 - 1.0)
+                        .filter(|p| match &p.shape {
+                            Shape::Prism(ring) => eo_player_free_point_in_ring([x, z], &ring.iter().map(|q| [q.x, q.z]).collect::<Vec<_>>()),
+                            Shape::Box => p.basis.origin == board.basis.origin && p.basis.u == board.basis.u && s > p.s0 && s < p.s1 && w > p.w0 && w < p.w1,
+                            _ => false,
+                        })
+                        .map(|p| p.y1)
+                        .fold(f64::MIN, f64::max);
+                    probes += 1;
+                    reach = reach.max(w);
+                    if (top - board.y1).abs() > 1e-9 {
+                        bad.push(format!("s {s:.2} w {w:.3}: {:+.4}", top - board.y1));
+                    }
+                }
+            }
+            (probes, reach, bad)
+        };
+        // the barrel bay's home too: its sill is a ring, behind which the room's floor lay open
+        let tunnel = eo_kit::house_plans::all().iter().find(|p| p.id == "walk-in-stucco-home-tunnel").expect("plan");
+        let barrel = order.iter().find_map(|&(_, i)| {
+            let mut planned = eo_kit::pipeline::plan_building(&kc.records[i], &kc.world, i as u32, 0.0)?;
+            let id = planned.plan.parts.iter().find(|p| p.kind == "bay-sill" && p.is_box())?.id.clone();
+            let door = crate::shopfront_door::street_door(&planned)?;
+            let inner = fit_template(tunnel, &planned, &door, 0.0, &ring(i), 1).ok()?;
+            let was = planned.plan.parts.iter().find(|p| p.id == id)?.clone();
+            let before = probe(&planned.plan, &was);
+            clear_rooms(&mut planned.plan, &inner);
+            let now = planned.plan.parts.iter().find(|p| p.id == id)?.clone();
+            println!("{} barrel: before {} of {} off, board {:.3} -> {:.3}", kc.records[i].key, before.2.len(), before.0, was.y1, now.y1);
+            Some((probe(&planned.plan, &now), before.2.len()))
+        });
+        let ((probes, reach, bad), open_before) = barrel.expect("a barrel bay near here takes the home");
+        println!("barrel: {probes} probes to w {reach:.3}, {} off {:?}", bad.len(), &bad[..bad.len().min(6)]);
+        assert!(bad.is_empty() && probes > 400 && reach > 0.4 && open_before > 100, "{open_before} {:?}", &bad[..bad.len().min(12)]);
+
         let mut home: Option<Interior> = None;
         let (mut others, mut refused) = (0, vec![format!("{} houses near", order.len())]);
         for (_, i) in order {
@@ -4068,6 +4247,9 @@ mod tests {
                 assert!(now.y1 > board.y1 + 0.01 && now.y1 <= board.y1 + BOARD_UP_M + BOARD_LAP_M, "{} {}", board.y1, now.y1);
                 assert!(ledges(&planned.plan, now.y1 - BOARD_LAP_M).is_empty(), "{:#?}", ledges(&planned.plan, now.y1 - BOARD_LAP_M));
                 assert!(hung(&planned.plan).is_empty(), "{:#?}", hung(&planned.plan));
+                let (probes, reach, bad) = probe(&planned.plan, now);
+                println!("canted: board {:.3}, {probes} probes to w {reach:.3}, {} off {:?}", now.y1, bad.len(), &bad[..bad.len().min(6)]);
+                assert!(bad.is_empty() && probes > 400 && reach > 0.4, "{:?}", &bad[..bad.len().min(12)]);
                 home = Some(inner);
                 continue;
             }
@@ -4208,11 +4390,45 @@ mod tests {
                 let leaf: Vec<_> = planned.plan.parts.iter().filter(|p| p.kind == "exit-leaf").collect();
                 assert!(leaf.len() > 20 && leaf.iter().all(|p| planned.plan.materials.contains_key(&p.slot)));
                 for p in &leaf {
-                    for (s, w, y) in [(p.s0, p.w0, p.y0), (p.s1, p.w1, p.y1)] {
-                        let (px, pz) = p.basis.at(s, w);
-                        assert!(x.holds_leaf([px, y, pz]), "{} {} {s} {w} {y}", p.kind, p.slot);
+                    let corners: Vec<(f64, f64)> = match &p.shape {
+                        Shape::Prism(points) => points.iter().map(|q| (q.x, q.z)).collect(),
+                        _ => vec![p.basis.at(p.s0, p.w0), p.basis.at(p.s1, p.w1)],
+                    };
+                    for ((px, pz), y) in corners.into_iter().flat_map(|c| [(c, p.y0), (c, p.y1)]) {
+                        assert!(x.holds_leaf([px, y, pz]), "{} {} {px} {pz} {y}", p.kind, p.slot);
                     }
                 }
+                // its mouldings slope: every one of their large faces looks half out of the leaf and half
+                // toward the panel it frames, and out of the leaf on the side it lies on
+                let mut only = eo_kit::elevation::Plan::empty();
+                draw_leaf(&mut only, x);
+                let (mut slopes, mut boxes) = ([0; 4], 0);
+                let mid = (x.leaf.w0 + x.leaf.w1) / 2.0;
+                let mut clamp = eo_kit::mesh::Clamp::new(&planned.plan, &planned.frame);
+                for part in &only.parts {
+                    if part.is_box() {
+                        boxes += 1;
+                        continue;
+                    }
+                    let mut g = eo_kit::mesh::Sink::default();
+                    eo_kit::mesh::emit_part(&mut g, part, &mut clamp);
+                    for t in g.indices.chunks_exact(3) {
+                        let c: Vec<[f64; 3]> = t.iter().map(|&i| g.positions[i as usize].map(f64::from)).collect();
+                        let n = g.normals[t[0] as usize].map(f64::from);
+                        let out = n[0] * x.basis.n[0] + n[2] * x.basis.n[1];
+                        let along = n[0] * x.basis.u[0] + n[2] * x.basis.u[1];
+                        let w = c.iter().map(|p| (p[0] - x.basis.origin[0]) * x.basis.n[0] + (p[2] - x.basis.origin[1]) * x.basis.n[1]).sum::<f64>() / 3.0 - mid;
+                        if out.abs() > 0.2 {
+                            assert!(out * w > 0.0, "a face looks into the leaf: {n:?} at {w}");
+                        }
+                        if out.abs() > 0.2 && out.abs() < 0.95 {
+                            let k = if along.abs() > n[1].abs() { usize::from(along > 0.0) } else { 2 + usize::from(n[1] > 0.0) };
+                            slopes[k] += 1;
+                        }
+                    }
+                }
+                // five panels, two faces, two triangles: 20 each way
+                assert!(slopes == [20; 4] && boxes == 3 + PANELS * 2, "{slopes:?} {boxes}");
                 let hand = hp.parts.iter().find(|p| p.id == "leaf").expect("part");
                 let q = inner.plan_pose.as_ref().expect("pose").to_world(hand.level, hand.handle);
                 let side = (q[0] - x.basis.origin[0]) * x.basis.u[0] + (q[2] - x.basis.origin[1]) * x.basis.u[1];

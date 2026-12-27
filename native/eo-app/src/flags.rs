@@ -249,6 +249,18 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["rays_leave_stand_ins"] = json!(eo_render::rays_leave_stand_ins::on());
     status["probe_share_rest"] = json!(eo_render::probe_rest::mode());
     status["rooms_reflect_rooms"] = json!(eo_render::rooms_reflect_rooms::active());
+    status["rooms_by_traced_light"] = json!(eo_render::rooms_traced_light::bits());
+    status["room_bounce_mean"] = json!(eo_render::room_bounce_mean::sizes());
+    status["room_light_frames"] = json!(eo_render::room_light_frames::frames());
+    status["bulb_light"] = json!(eo_render::bulb_light::on());
+    status["room_contact_shade"] = json!(eo_render::room_contact_shade::percent());
+    status["thin_cloth_light"] = json!(eo_render::thin_cloth::percent());
+    status["room_shared_weights"] = json!(eo_render::room_shared_weights::on());
+    status["room_window_rays"] = json!(eo_render::room_window_rays::on());
+    status["room_air"] = json!(eo_render::room_air::on());
+    status["coat_ledger"] = json!(eo_render::coat_ledger::on());
+    status["ray_turf_tone"] = json!(eo_render::ray_turf::on());
+    status["indoor_reach"] = json!(eo_render::indoor_meter::reach_on());
     // totals since the process began, by cache and cause, with the frames they cover
     status["cache_resets"] = eo_render::cache_log::status();
     if let Some(scene) = renderer.view_rt_scene() {

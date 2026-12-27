@@ -31,6 +31,14 @@
     "sha256": "befbfa0ee5fffb794e8a49cd931d1904966aa12dca251b6465aa899b48d6ca66",
     "bytes": 1955716,
     "triangles": 17966
+   },
+   "thinCloth": {
+    "curtain_faded_drawn:fabric:interior": {
+     "through": 0.2,
+     "back": 0.37,
+     "note": "measured on a closed-weave, medium-coloured drapery fabric (sample IIIM, solar-weighted, normal incidence): beam-total transmittance 0.20, reflectance 0.37; this cloth reflects 0.36 (mean luminance of its colour map)",
+     "source": "Collins, Wright, Kotey (University of Waterloo): Off-Normal Solar Optical Property Measurements Using an Integrating Sphere, final draft, table 2; https://uwspace.uwaterloo.ca/handle/10012/11631"
+    }
    }
   }
  },
