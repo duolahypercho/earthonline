@@ -20,7 +20,7 @@ const FS_SKY_SHARE: f32 = 0.65;
 // Where the ocean's bank stops inland (world x, m; east is positive): over the outer
 // western districts, 2 to 3 km from the ocean shore.
 const FS_FRONT_X_M: f32 = -5000.0;
-const FS_STEPS: i32 = 48;
+const FS_STEPS: i32 = 60;
 const FS_REACH_M: f32 = 30000.0;
 
 struct FsTop {
@@ -64,6 +64,29 @@ fn fs_dome(w: f32) -> f32 {
     return 1.0 - (1.0 - w) * (1.0 - w) - 0.68;
 }
 
+// The billows a few metres to some tens across, near the eye alone (`foot` m a pixel).
+// Without them the near top was the noise's own texels: flat facets with a stepped outline.
+fn fs_near(xz: vec2<f32>, foot: f32) -> f32 {
+    if (foot >= 24.0) {
+        return 0.0;
+    }
+    let t = skyu.eye.w;
+    let r = vec2<f32>(0.6 * xz.x - 0.8 * xz.y, 0.8 * xz.x + 0.6 * xz.y) + vec2<f32>(2.4, -0.9) * t;
+    // cells of 110, 55 and 27 m
+    let m = textureSampleLevel(vol_noise, vol_rep, vec3<f32>(r.x / 330.0, t / 190.0, r.y / 330.0), clamp(log2(max(foot, 5.2) / 5.2), 0.0, 3.0));
+    var h = 15.0 * fs_dome(m.g) * (1.0 - smoothstep(12.0, 24.0, foot))
+        + 8.0 * fs_dome(m.b) * (1.0 - smoothstep(6.0, 12.0, foot))
+        + 4.0 * fs_dome(m.a) * (1.0 - smoothstep(3.0, 6.0, foot));
+    if (foot < 4.0) {
+        // cells of 24, 12 and 6 m
+        let q = vec2<f32>(0.8 * r.x + 0.6 * r.y, -0.6 * r.x + 0.8 * r.y) + vec2<f32>(1.1, 0.7) * t;
+        let n = textureSampleLevel(vol_noise, vol_rep, vec3<f32>(q.x / 72.0, t / 45.0, q.y / 72.0), clamp(log2(max(foot, 1.125) / 1.125), 0.0, 3.0));
+        h = h + 3.0 * fs_dome(n.g) * (1.0 - smoothstep(2.0, 4.0, foot))
+            + 1.6 * fs_dome(n.b) * (1.0 - smoothstep(1.0, 2.0, foot));
+    }
+    return h;
+}
+
 // The top at `xz` for a pixel `foot` m wide: swells of about 1.8 km, domes of 500, 250
 // and 125 m, drifting with the bank and slowly changing. A size under two pixels gives
 // way to its mean.
@@ -93,13 +116,14 @@ fn fs_top(xz: vec2<f32>, foot: f32) -> FsTop {
     // the rim breaks into patches; where the field has no bank (the sunny lee) none is made
     let ragged = smoothstep(0.14, 0.4, spatial) * (0.55 * (m.b - 0.45) + 0.3 * (big.a - 0.45));
     let cov = smoothstep(0.18, 0.75, spatial + ragged);
+    let near = fs_near(q, foot);
     var out: FsTop;
-    out.h = mp.y + 30.0 * ocean - 60.0 * skyu.fog2.y + relief - (1.0 - cov) * 35.0;
+    out.h = mp.y + 30.0 * ocean - 60.0 * skyu.fog2.y + relief + near - (1.0 - cov) * 35.0;
     // a thin rain or drizzle haze is not a fog bank
     // (a clear day's offshore bank has no `cloud3.x`: it is a fog bank all the same)
     out.cov = cov * select(1.0, smoothstep(0.3, 0.7, skyu.cloud3.x / 0.00435), skyu.cloud3.x > 0.0);
     out.base = max(mp.x, 0.6 * skyu.cloud3.x * ocean);
-    out.crown = clamp(0.5 + relief / 80.0, 0.0, 1.0);
+    out.crown = clamp(0.5 + relief / 80.0 + near / 30.0, 0.0, 1.0);
     return out;
 }
 
@@ -134,7 +158,7 @@ fn fs_sky(l: vec3<f32>) -> vec3<f32> {
 // The radiance of the bank at the point `s` of its top, seen at `cos_sun` from the light:
 // [0] what the sun gives (with the neighbouring billows' shadow), [1] the sky.
 fn fs_light(s: vec3<f32>, top: FsTop, foot: f32, cos_sun: f32, l: vec3<f32>, sun_in: vec3<f32>, sky_in: vec3<f32>, dir: vec3<f32>) -> array<vec3<f32>, 2> {
-    let e = max(25.0, 1.5 * foot);
+    let e = max(5.0, 1.5 * foot);
     let hx = fs_top(s.xz + vec2<f32>(e, 0.0), foot).h - top.h;
     let hz = fs_top(s.xz + vec2<f32>(0.0, e), foot).h - top.h;
     let n = normalize(vec3<f32>(-hx / e, 1.0, -hz / e));
@@ -144,7 +168,7 @@ fn fs_light(s: vec3<f32>, top: FsTop, foot: f32, cos_sun: f32, l: vec3<f32>, sun
     let toward = l.xz / flat_len;
     let rise = l.y / flat_len;
     var tau = 0.0;
-    var reach = array<f32, 3>(45.0, 120.0, 300.0);
+    var reach = array<f32, 3>(16.0, 70.0, 260.0);
     for (var k = 0; k < 3; k = k + 1) {
         let d = reach[k];
         let over = fs_top(s.xz + toward * d, max(foot, 0.2 * d)).h - (top.h - 6.0 + d * rise);
@@ -174,11 +198,19 @@ fn fs_march(eye: vec3<f32>, dir: vec3<f32>, dist: f32, jit: f32, cos_sun: f32, l
         t = (y_max - eye.y) / dir.y;
     }
     let t_end = min(dist, t + FS_REACH_M);
+    // (an eye inside the top starts at its lens: jittered, or the steps showed)
+    if (t == 0.0) {
+        t = 6.0 * jit;
+    }
     var trans = 1.0;
     var t_sum = 0.0;
     var t_above = -1.0;
     var d_above = 0.0;
     var shaded = false;
+    // the light is taken where the ray first meets the bank and again as it goes deeper
+    // (an eye inside lit the whole view by one point: no billow showed)
+    var next_light = 1.0;
+    var lights = 0;
     var sun = vec3<f32>(0.0);
     var sky = vec3<f32>(0.0);
     let sun_in = fs_sun(fs_mean_top(), l, key);
@@ -202,16 +234,17 @@ fn fs_march(eye: vec3<f32>, dir: vec3<f32>, dist: f32, jit: f32, cos_sun: f32, l
                 break;
             }
             shaded = false;
+            next_light = 1.0;
             t_above = t;
             d_above = -d;
-            t = min(t + max(-d / (max(-dir.y, 0.0) + 0.45), max(10.0, max(2.0 * foot, 0.06 * t))), t_end - 1.0);
+            t = min(t + max(-d / (max(-dir.y, 0.0) + 0.6), max(3.0, max(2.0 * foot, 0.06 * t))), t_end - 1.0);
             continue;
         }
         if (!shaded && t_above >= 0.0) {
             // first contact: back to where the ray crossed the top, then a jittered step in
             t = mix(t_above, t, clamp(d_above / max(d_above + d, 1e-3), 0.0, 1.0));
             t_above = -1.0;
-            t = t + jit * max(8.0, foot);
+            t = t + jit * max(3.0, foot);
             continue;
         }
         // ragged edges and wisps
@@ -219,15 +252,19 @@ fn fs_march(eye: vec3<f32>, dir: vec3<f32>, dist: f32, jit: f32, cos_sun: f32, l
             let q = p + vec3<f32>(skyu.cloud4.x + 2.5 * skyu.eye.w, -0.4 * skyu.eye.w, skyu.cloud4.y);
             d = d + (textureSampleLevel(vol_noise, vol_rep, q / 260.0, clamp(log2(max(foot, 4.0) / 4.0), 0.0, 3.0)).b - 0.45) * 26.0;
         }
-        let stride = min(clamp(max(9.0 + 0.3 * max(d, 0.0), max(1.5 * foot, 0.04 * t)), 8.0, 600.0), t_end - t);
+        let stride = min(clamp(max(3.0 + 0.22 * max(d, 0.0), max(1.5 * foot, 0.04 * t)), 3.0, 600.0), t_end - t);
         let cap = FS_TOP_SIGMA * top.cov * smoothstep(0.0, 14.0, d) * (1.0 - smoothstep(70.0, 130.0, d));
         let sig = max(cap, top.base * smoothstep(0.0, 45.0, d));
         if (sig > 0.0 && stride > 0.0) {
-            if (!shaded) {
+            if (!shaded || (trans <= next_light && lights < 4 && t < 2500.0)) {
                 let lit = fs_light(vec3<f32>(p.x, top.h, p.z), top, foot, cos_sun, l, sun_in, sky_in, dir);
-                sun = lit[0];
-                sky = lit[1];
+                // (the new point's light eased in, so no ring shows where it is taken)
+                let ease = select(1.0, 0.7, shaded);
+                sun = mix(sun, lit[0], ease);
+                sky = mix(sky, lit[1], ease);
                 shaded = true;
+                lights = lights + 1;
+                next_light = trans * 0.65;
             }
             let a = 1.0 - exp(-sig * stride);
             let rad = sun * exp(-max(d - 10.0, 0.0) * 0.012) + sky * mix(1.0, 0.6, smoothstep(10.0, 100.0, d));
