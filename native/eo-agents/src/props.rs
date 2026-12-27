@@ -542,6 +542,29 @@ pub fn emit_handheld_prop(
     Some(if kind == HeldPropKind::Umbrella { own_umbrella(prop, npc.color) } else { prop })
 }
 
+/// (`--umbrella-hold`, off by default) An umbrella is held close before the
+/// shoulder, elbow down, and leans over its holder's head.
+pub const UMBRELLA_HOLD_SWITCHES: [&str; 2] = ["--umbrella-hold", "--no-umbrella-hold"];
+
+pub fn umbrella_hold_accepts(arg: &str) -> bool {
+    UMBRELLA_HOLD_SWITCHES.contains(&arg)
+}
+
+pub fn umbrella_hold() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::args().rev().find(|a| umbrella_hold_accepts(a)).is_some_and(|a| a == UMBRELLA_HOLD_SWITCHES[0]))
+}
+
+/// The grip before the right shoulder (body frame, m at scale 1) of a walker
+/// whose arm nobody poses: steady there, not swinging at the hip with the
+/// canopy at its face.
+const HELD_GRIP: Vec3 = Vec3::new(-0.12, 1.24, 0.24);
+
+/// The shaft's lean from upright, back and toward the head.
+fn over_head() -> Quat {
+    Quat::from_rotation_z(-0.13) * Quat::from_rotation_x(-0.2)
+}
+
 /// An umbrella's `clip`: this in bits 16..23, its canopy in bits 0..4
 /// (agents_draw.wgsl `ag_canopy`).
 pub const UMBRELLA_CLIP: u32 = 0x00ab_0000;
@@ -559,6 +582,13 @@ fn own_umbrella(mut prop: GpuAgent, outfit: u32) -> GpuAgent {
 #[cfg(test)]
 mod umbrella_tests {
     use super::*;
+
+    /// (`--umbrella-hold`) The canopy's middle stands over the holder's head.
+    #[test]
+    fn a_held_umbrella_covers_the_head() {
+        let canopy = HELD_GRIP + over_head() * Vec3::new(0.0, 0.74, 0.0);
+        assert!(canopy.x.hypot(canopy.z - 0.02) < 0.2 && canopy.y > 1.85, "{canopy}");
+    }
 
     /// About three canopies in five black or navy (kinds 0..12), sizes apart.
     #[test]
@@ -774,8 +804,13 @@ pub(crate) fn emit_with_grip_receipt(
             )
         }
         HeldPropKind::Umbrella => {
+            if umbrella_hold() {
+                let held = Vec3::from(npc.pos) + yaw_rot * (HELD_GRIP * s);
+                (if live.is_some() { grip } else { held }, yaw_rot * over_head())
+            } else {
             // Vertical shaft held slightly pitched into the wind / forward.
             (grip, yaw_rot * Quat::from_rotation_x(0.08))
+            }
         }
         HeldPropKind::Phone => {
             // Seat the handset in portrait orientation against the palm with its

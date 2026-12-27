@@ -55,15 +55,27 @@ pub(super) fn report(draws: &[ActiveHeroDraw], instances: &[HeroInstanceData]) -
 /// Only the atlas-independent colour functions are shared with the crowd.
 /// Preserve the live pass's own cloth roughness, weave, AO and shell shape.
 pub(super) fn source(on: bool) -> String {
+    source_with(on, eo_agents::people_variety::on())
+}
+
+fn source_with(on: bool, city: bool) -> String {
     const SIGNATURE: &str = "fn hero_cloth_color(base: vec3f, slot: u32, uv: vec2f, rest: vec3f, dist: f32) -> vec3f";
     if !on {
         return format!("{SIGNATURE} {{ return base; }}");
     }
-    let (fabric, _) = crate::wgsl!("../wardrobe.wgsl").split_once("fn skin_grain(").expect("wardrobe fabric section");
+    // (`--people-variety`) the crowd's city colours here too, and its hair
+    let wardrobe = crate::agents::city_wardrobe(crate::wgsl!("../wardrobe.wgsl").to_string(), city);
+    let (fabric, rest) = wardrobe.split_once("fn skin_grain(").expect("wardrobe fabric section");
+    let (_, hair) = rest.split_once("fn closet_hair(").expect("wardrobe hair section");
+    let (hair, _) = hair.split_once("fn hair_fibres(").expect("wardrobe hair section");
     format!(r#"{fabric}
+fn closet_hair({hair}
 {SIGNATURE} {{
     let outfit = hframe.outfits[slot];
     let code = u32(outfit.w);
+    if (CLOSET_CITY && code != 0u && uv.x > 0.25 && uv.x < 0.5 && uv.y < 0.25) {{
+        return closet_hair(code) * hair_strands(rest - outfit.xyz, dist * 0.0008);
+    }}
     if (code == 0u || uv.x <= 0.5 || uv.y >= 0.5) {{
         return base;
     }}
@@ -75,6 +87,16 @@ pub(super) fn source(on: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (`--people-variety`) The live pass's colour code with the crowd's city
+    /// clothes and hair is valid WGSL.
+    #[test]
+    fn people_wardrobe_city_colors_validate() {
+        let text = format!("struct H {{ outfits: array<vec4f, 64> }}\nvar<private> hframe: H;\n{}", source_with(true, true));
+        assert!(text.contains("CLOSET_CITY: bool = true;") && text.contains("return closet_hair(code)"));
+        let module = wgpu::naga::front::wgsl::parse_str(&text).expect("parses");
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).expect("validates");
+    }
 
     #[test]
     fn people_wardrobe_keeps_claims_when_slots_compact_or_outfits_change() {

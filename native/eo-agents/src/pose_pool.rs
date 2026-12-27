@@ -912,8 +912,13 @@ pub fn apply_prop_upper_body_layer_with_bind(pose: &mut BipPose, bind: Option<&[
         }
         HeldPropKind::Umbrella => {
             // Right hand raised near shoulder height holding umbrella shaft vertically.
-            let target = Vec3::new(-0.23, chest.y + 0.16, 0.22);
-            solve_two_bone_ik(pose, J_R_UARM, J_R_FARM, J_R_HAND, target, Vec3::new(-0.6, -0.65, -0.35));
+            let (target, elbow) = if crate::props::umbrella_hold() {
+                // (`--umbrella-hold`) close before the shoulder, elbow down
+                (Vec3::new(-0.12, chest.y + 0.02, 0.24), Vec3::new(-0.25, -1.0, -0.15))
+            } else {
+                (Vec3::new(-0.23, chest.y + 0.16, 0.22), Vec3::new(-0.6, -0.65, -0.35))
+            };
+            solve_two_bone_ik(pose, J_R_UARM, J_R_FARM, J_R_HAND, target, elbow);
             orient_hand_frame(pose, true, Vec3::new(0.25, 0.0, 0.97), Vec3::new(0.97, 0.0, -0.25));
             apply_grip_fingers(pose, bind, true, 0.95, true);
         }

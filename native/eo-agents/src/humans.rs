@@ -160,6 +160,21 @@ impl Shape {
             [0.356, 0.227, 0.174],
             [0.479, 0.456, 0.438],
         ];
+        let shade = (index * 3 + index / 3) % 7;
+        // (`--people-variety`) natural colours in a city's shares, never a
+        // ginger or gold cast (sRGB, as above: black, dark brown, brown, black,
+        // dark blond, dark brown, grey). The baked swatch is what a body shows
+        // wherever no shader dyes its hair.
+        let natural = [
+            [0.125, 0.112, 0.102],
+            [0.196, 0.157, 0.125],
+            [0.294, 0.231, 0.173],
+            [0.125, 0.112, 0.102],
+            [0.443, 0.380, 0.302],
+            [0.196, 0.157, 0.125],
+            [0.498, 0.490, 0.482],
+        ];
+        let hair = if crate::people_variety::on() { natural } else { hair };
         let size = [0.0, -0.012, 0.026, -0.018, 0.011][index % 5];
         Self {
             training: false,
@@ -184,7 +199,7 @@ impl Shape {
             arm_joints: [[10, 11, 12], [29, 30, 31]],
             spine: [0, 2, 3],
             skin: Vec3::from(skin[(index * 5 + index / 7) % 7]),
-            hair: Vec3::from(hair[(index * 3 + index / 3) % 7]),
+            hair: Vec3::from(hair[shade]),
             waist: if female { 0.144 } else { 0.155 } + size,
             chest: if female { 0.168 } else { 0.183 } + size * 0.57,
         }
