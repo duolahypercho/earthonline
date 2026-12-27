@@ -165,15 +165,32 @@ STREET_ONLY = frozenset({
 
 
 MESH_DECALS_OFF = "--no-decals-by-cause"
+STREET_MEMORY = {
+    "vegetation": frozenset({
+        "--no-tree-impostors", "--no-arbor", "--no-photoreal-trees", "--no-ground-plants",
+    }),
+    "props": frozenset({"--no-props", "--no-tree-impostors"}),
+}
 
 
-def world_profile(flags, reduced_world, errors, street_only=False, street_no_mesh_decals=False):
+def world_profile(flags, reduced_world, errors, street_only=False, street_no_mesh_decals=False,
+                  street_memory=None):
     other = [flag for flag in flags if flag.startswith("--no-") and flag not in REQUIRED]
     extra = set(other)
     world = extra & (WORLD_FLAGS | STREET_ONLY)
-    if street_no_mesh_decals:
-        world |= extra & {MESH_DECALS_OFF}
-    if street_only or street_no_mesh_decals:
+    loading = LOADING_FLAGS
+    if street_memory:
+        required = STREET_ONLY | {MESH_DECALS_OFF} | STREET_MEMORY[street_memory]
+        world |= extra & required
+        if street_memory == "vegetation":
+            world |= extra & {"--no-street-props-4k"}
+        loading |= {"--no-audio"}
+        invalid = (reduced_world or street_only or street_no_mesh_decals
+                   or not required.issubset(world)
+                   or bool(extra - world - loading) or "--cc0-res" in flags)
+    elif street_only or street_no_mesh_decals:
+        if street_no_mesh_decals:
+            world |= extra & {MESH_DECALS_OFF}
         invalid = (reduced_world or (street_only and street_no_mesh_decals)
                    or (street_no_mesh_decals and MESH_DECALS_OFF not in world)
                    or not STREET_ONLY.issubset(world)
@@ -197,15 +214,17 @@ def world_profile(flags, reduced_world, errors, street_only=False, street_no_mes
             else:
                 setup[name] = value
     return {
-        "profile": ("street without mesh decals" if street_no_mesh_decals else "street only" if street_only
+        "profile": ("street without props" if street_memory == "props"
+                    else "street with reduced vegetation" if street_memory == "vegetation"
+                    else "street without mesh decals" if street_no_mesh_decals else "street only" if street_only
                     else "reduced world" if reduced_world else "play look"),
-        "omitted": sorted(world), "loading": sorted(extra & LOADING_FLAGS),
+        "omitted": sorted(world), "loading": sorted(extra & loading),
         "setup": setup, "switches": [s for s in flags if s.startswith("--")],
     }
 
 
 def controls(data, load, plan, errors, reduced_world=False, require_portrait=False,
-             street_only=False, street_no_mesh_decals=False):
+             street_only=False, street_no_mesh_decals=False, street_memory=None):
     build = data["build"]
     switches = data["switches"]
     agents = data["agents"]
@@ -227,7 +246,7 @@ def controls(data, load, plan, errors, reduced_world=False, require_portrait=Fal
     for flag, expected in (("--render-scale", 1), ("--resident-seed", 42)):
         if flags.count(flag) != 1 or float(flags[flags.index(flag) + 1]) != expected:
             errors.append(f"expected {flag} {expected}")
-    world = world_profile(flags, reduced_world, errors, street_only, street_no_mesh_decals)
+    world = world_profile(flags, reduced_world, errors, street_only, street_no_mesh_decals, street_memory)
     if "--no-crowd" in flags and any(flags.index(f) < flags.index("--no-crowd") for f in MOTION_FLAGS if f in flags):
         errors.append("restore individual lighting and motion switches after --no-crowd")
     if portrait:
@@ -476,14 +495,14 @@ def receipt(crowd, load, errors, require_depth=False):
 
 
 def report(data, load, plan=None, *, reduced_world=False, require_portrait=False,
-           street_only=False, street_no_mesh_decals=False, require_depth=False):
+           street_only=False, street_no_mesh_decals=False, require_depth=False, street_memory=None):
     errors = []
     result = {"requested": load, "errors": errors}
     check(isinstance(data, dict), "expected a native sidecar object")
     crowd = data.get("crowd") or {}
     for field, parse in (
         ("controls", lambda: controls(data, load, plan, errors, reduced_world, require_portrait,
-                                      street_only, street_no_mesh_decals)),
+                                      street_only, street_no_mesh_decals, street_memory)),
         ("metrics", lambda: timings(crowd, load, errors)),
         ("receipt", lambda: receipt(crowd, load, errors, require_depth)),
         ("memory_bytes", lambda: crowd["memory_bytes"]),
@@ -550,7 +569,13 @@ def markdown(result):
              "Capture checks passed." if result["valid"] else "**Incomplete or mismatched capture.**", ""]
     profiles = [r["controls"]["world"] for r in runs if r.get("controls")]
     if any(p["profile"] != "play look" for p in profiles):
-        if any(p["profile"] == "street without mesh decals" for p in profiles):
+        if any(p["profile"] == "street without props" for p in profiles):
+            lines.extend(["**Street without props.** This run omits street furniture, trees, parked cars, "
+                          "prop lights, mesh decals, major scenery and water. The full city budget remains unmeasured.", ""])
+        elif any(p["profile"] == "street with reduced vegetation" for p in profiles):
+            lines.extend(["**Street with reduced vegetation.** This run omits tree impostors, grown and survey "
+                          "tree models, ground plants, mesh decals, major scenery and water. The full city budget remains unmeasured.", ""])
+        elif any(p["profile"] == "street without mesh decals" for p in profiles):
             lines.extend(["**Street without mesh decals.** This run omits street mesh decals, major scenery "
                           "and water. The full city budget remains unmeasured.", ""])
         elif any(p["profile"] == "street only" for p in profiles):
@@ -673,6 +698,9 @@ def main():
                           help="require every documented street-only omission for a character test")
     profiles.add_argument("--street-no-mesh-decals", action="store_true",
                           help="require the street-only omissions and disabled mesh decal placement")
+    profiles.add_argument("--street-memory", choices=STREET_MEMORY,
+                          help="require street-only omissions, disabled mesh decals and reduced vegetation "
+                               "or no props, with optional muted audio")
     profiles.add_argument("--reduced-world", action="store_true",
                         help="report a separately labeled street run with selected world features disabled")
     parser.add_argument("--require-portrait", action="store_true",
@@ -693,7 +721,7 @@ def main():
                 rows.append(report(read(args.run / f"{name(load)}.json"), load, plan,
                                    reduced_world=args.reduced_world, require_portrait=args.require_portrait,
                                    street_only=args.street_only, street_no_mesh_decals=args.street_no_mesh_decals,
-                                   require_depth=args.require_depth))
+                                   require_depth=args.require_depth, street_memory=args.street_memory))
             except (OSError, ValueError, TypeError, OverflowError) as exc:
                 rows.append({"requested": load, "errors": [str(exc)]})
         result = compare(rows)

@@ -232,6 +232,32 @@ class Population(unittest.TestCase):
         rows[-1] = pop.report(data, n, street_only=True)
         self.assertFalse(pop.compare(rows)["valid"])
 
+    def test_memory_constrained_street_profiles(self):
+        for profile, options in pop.STREET_MEMORY.items():
+            rows = []
+            omitted = sorted(pop.STREET_ONLY | {pop.MESH_DECALS_OFF} | options)
+            for n in pop.LOADS:
+                data = capture(n)
+                data["command_line"] += omitted + ["--no-audio"]
+                rows.append(pop.report(data, n, street_memory=profile))
+                self.assertTrue(pop.report(data, n, street_no_mesh_decals=True)["errors"])
+            result = pop.compare(rows)
+            self.assertTrue(result["valid"], rows[0]["errors"])
+            self.assertTrue(all(flag in pop.markdown(result) for flag in omitted))
+            for required in omitted:
+                broken = copy.deepcopy(data)
+                broken["command_line"].remove(required)
+                self.assertTrue(pop.report(broken, n, street_memory=profile)["errors"], required)
+            for flag in ("--no-props2", "--no-shadows", "--no-streets", "--no-people-motion",
+                         "--no-audio", "--audio", "--no-agents", "--no-people-lamps"):
+                broken = copy.deepcopy(data)
+                broken["command_line"].append(flag)
+                self.assertTrue(pop.report(broken, n, street_memory=profile)["errors"], flag)
+            data["command_line"].remove("--no-audio")
+            changed = pop.report(data, n, street_memory=profile)
+            self.assertFalse(changed["errors"])
+            self.assertFalse(pop.compare(rows[:-1] + [changed])["valid"])
+
     def test_portrait_profile_checks_launch_runtime_and_draws(self):
         data = capture()
         self.assertTrue(pop.report(data, 10, require_portrait=True)["errors"])

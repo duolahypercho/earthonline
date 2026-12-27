@@ -15,7 +15,7 @@ use eo_agents::{
     library::Library,
     locomotion::LocomotionState,
     motion::{self, Manifest},
-    pose_pool::{LiveHeroRequest, LivePosePool, sample_baked_slot},
+    pose_pool::{LiveCitizenSpeechCue, LiveHeroRequest, LivePosePool, sample_baked_slot},
 };
 use eo_render::{GpuContext, GpuOptions, Renderer, camera::Camera, look, people_hero, wgpu};
 use glam::Vec3;
@@ -53,6 +53,59 @@ struct Subject {
     actor: PathBuf,
     fit: PathBuf,
     hair: String,
+    #[serde(default)]
+    performance: Performance,
+}
+
+/// Independent of the fitted identity and the motion library. Omitting
+/// this keeps the original phase-locked comparison across subjects.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Performance {
+    citizen_key: u64,
+    stride_phase: f64,
+    #[serde(default)]
+    start_tick: u32,
+}
+
+impl Default for Performance {
+    fn default() -> Self {
+        Self { citizen_key: 42, stride_phase: 0., start_tick: 0 }
+    }
+}
+
+impl Performance {
+    fn validate(self, hero: bool) -> Result<()> {
+        ensure!((0. ..1.).contains(&self.stride_phase) && self.start_tick <= 600,
+            "stride_phase must be in [0,1) and start_tick in 0..=600");
+        ensure!(!hero || self.stride_phase == 0., "hero_locomotion chooses its own gait phase");
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Partner {
+    /// Partner's eye position relative to the final foot mark in metres.
+    /// Local +Z follows the actor heading and local +Y is up.
+    eye_m: [f32; 3],
+    #[serde(default)]
+    engagement: f32,
+}
+
+impl Partner {
+    fn validate(self) -> Result<()> {
+        let [x, h, z] = self.eye_m;
+        ensure!((0.4..=6.).contains(&x.hypot(z)) && (0.4..=2.5).contains(&h)
+            && (0. ..=1.).contains(&self.engagement), "invalid partner eye position or engagement");
+        Ok(())
+    }
+
+    fn world(self, shot: &Shot) -> [f32; 3] {
+        let [x, h, z] = self.eye_m;
+        let (s, c) = shot.heading_deg.to_radians().sin_cos();
+        [shot.center_x() + x * c + z * s, h, z * c - x * s]
+    }
 }
 
 #[derive(Deserialize)]
@@ -85,6 +138,8 @@ struct Shot {
     street_lamp_m: Option<[f64; 3]>,
     #[serde(default)]
     speech: Option<cue::Speech>,
+    #[serde(default)]
+    partner: Option<Partner>,
     #[serde(default)]
     speech_path: Option<Vec<cue::SpeechKey>>,
     #[serde(default)]
@@ -183,6 +238,7 @@ impl Session {
                 "duplicate or unsafe subject"
             );
             person.hair.parse::<PortraitHair>()?;
+            person.performance.validate(self.hero_locomotion)?;
             ensure!(
                 person.actor.join("cast.json").is_file() && person.fit.join("fit.json").is_file(),
                 "missing actor or measured fit for {}",
@@ -200,6 +256,11 @@ impl Session {
                     && (shot.response_probes.is_empty() || eo_render::scene_light::enabled()),
                 "response probes require --scene-light-capture and a 16x16 patch inside the image"
             );
+            if let Some(partner) = shot.partner {
+                ensure!(self.live_motion && shot.diagnostic_weights.is_none(),
+                    "partner requires live motion and no diagnostic weights");
+                partner.validate()?;
+            }
             if shot.speech.is_some() || shot.speech_path.is_some() {
                 ensure!(
                     self.live_motion && shot.diagnostic_weights.is_none()
@@ -258,17 +319,31 @@ fn baked_source(lib: &Library, slot: usize, phase: f32) -> Result<serde_json::Va
               "path":file, "sha256":entry.sha256, "revision":manifest.source.revision}))
 }
 
-fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOutput, serde_json::Value)> {
+fn perform(
+    lib: &Library, shot: &Shot, model: u32, performance: Performance,
+) -> Result<(GpuAgent, HeroFrameOutput, serde_json::Value)> {
     // Run a fixed step history per view. This preserves contact anchors
     // while making shots independent of readback time and capture order.
     let mut pool = LivePosePool::new(1);
     let mut gait = LocomotionState::default();
+    gait.seed_phase(performance.stride_phase);
+    if let Some(partner) = shot.partner {
+        // Keep the partner stationary as the actor approaches. Speech
+        // updates share this cue so the listener can reply without a cut.
+        let cue = LiveCitizenSpeechCue {
+            conversation_partner_world: Some(partner.world(shot)),
+            listening_engagement: partner.engagement,
+            ..Default::default()
+        };
+        pool.set_live_cues(std::collections::HashMap::from([(performance.citizen_key, cue)]));
+    }
     let mut controller = HeroLocomotionController::default();
     let packed = lib.meta.motion.styled();
     let mut output = None;
     let path = shot.speech_path.as_deref()
         .map(|keys| cue::SpeechTrack::new(keys, shot.tick)).transpose()?;
-    let end = 60 + shot.tick;
+    let warmup = 60 + performance.start_tick;
+    let end = warmup + shot.tick;
     let speech = shot.speech.as_ref().map(|s| s.cue()).transpose()?;
     let heading = f64::from(shot.heading_deg.to_radians());
     for tick in 0..=end {
@@ -283,7 +358,7 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
         let mut agent = if packed {
             player_body_loco(lib, &mut gait, feet, heading, shot.speed, false, false, t, 1. / 60.)
         } else {
-            player_body(lib, feet, heading, shot.speed, distance / 1.43, t)
+            player_body(lib, feet, heading, shot.speed, performance.stride_phase + distance / 1.43, t)
         }.context("missing verified body")?;
         agent.flags = 0;
         agent.model = model;
@@ -332,7 +407,7 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
             proof = json!({"controller":"built_in"});
         }
         let request = LiveHeroRequest {
-            citizen_key: 42,
+            citizen_key: performance.citizen_key,
             agent_index: 0,
             agent: &agent,
             rich: None,
@@ -358,8 +433,8 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
         // Replay every earlier cue at the simulation rate so facial
         // smoothing sees the same history at a cut and in a sequence.
         if let Some(track) = &path {
-            if tick + 12 >= 60 {
-                pool.set_speech_viseme(request.citizen_key, track.at(tick.saturating_sub(60)));
+            if tick + 12 >= warmup {
+                pool.set_speech_viseme(request.citizen_key, track.at(tick.saturating_sub(warmup)));
             }
         } else if let Some(cue) = speech
             && tick + 12 >= end
@@ -387,6 +462,13 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
             "stress":q.stress_beat, "valence":q.emotion_valence,
         });
     }
+    proof["performance"] = json!({
+        "citizen_key":performance.citizen_key.to_string(), "start_tick":performance.start_tick,
+        "initial_stride_phase":performance.stride_phase, "sample_tick":end,
+        "walk_anim":agent.anim, "clip":agent.clip, "clip_phase":agent.clip_phase,
+        "partner_eye_world_m":shot.partner.map(|p| p.world(shot)),
+        "listening_engagement":shot.partner.map(|p| p.engagement),
+    });
     proof["pose_rows_sha256"] = json!(eo_assets::glb::sha256_hex(bytemuck::cast_slice(&frame.live_bones)));
     Ok((agent, frame, proof))
 }
@@ -565,7 +647,7 @@ fn main() -> Result<()> {
             const LEAD_IN: usize = 4;
             let settle = spec.shots.iter().cycle().take(LEAD_IN);
             for (index, shot) in settle.chain(&spec.shots).enumerate() {
-                let (agent, frame, motion) = pose(&lib, shot, model)?;
+                let (agent, frame, motion) = perform(&lib, shot, model, person.performance)?;
                 let bind = cast.actor_bind(model).context("missing fitted bind")?;
                 let (eyes, forward) = face_frame(bind, &frame)?;
                 let cam = camera(&lib, model, shot, spec.width as f32 / spec.height as f32, eyes)?;
@@ -710,6 +792,37 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
+    fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOutput, serde_json::Value)> {
+        perform(lib, shot, model, Performance::default())
+    }
+
+    #[test]
+    fn partner_uses_the_stage_mark_and_heading_independent_of_camera() {
+        let mut shot: Shot = serde_json::from_value(json!({
+            "name":"reply", "hour":12.5, "heading_deg":90., "side_deg":30.,
+            "distance_m":1., "fov_deg":32., "under_awning":true,
+            "partner":{"eye_m":[0.5,1.6,1.5], "engagement":0.7},
+        })).unwrap();
+        let partner = shot.partner.unwrap();
+        partner.validate().unwrap();
+        let [x, y, z] = partner.world(&shot);
+        assert!((x - stage::SHADE_X - 1.5).abs() < 1e-5 && y == 1.6 && (z + 0.5).abs() < 1e-5);
+        shot.side_deg = -60.;
+        shot.distance_m = 3.;
+        assert_eq!(partner.world(&shot), [x, y, z]);
+        assert!(Partner { engagement: 1.1, ..partner }.validate().is_err());
+        assert!(Partner { eye_m: [0., 1.5, 0.], ..partner }.validate().is_err());
+        assert!(Partner { eye_m: [f32::NAN, 1.5, 1.], ..partner }.validate().is_err());
+        let original = Performance::default();
+        assert_eq!(original.citizen_key, 42);
+        original.validate(true).unwrap();
+        for phase in [-0.1, 1., f64::NAN] {
+            assert!(Performance { stride_phase: phase, ..original }.validate(false).is_err());
+        }
+        assert!(Performance { start_tick: 601, ..original }.validate(false).is_err());
+        assert!(Performance { stride_phase: 0.5, ..original }.validate(true).is_err());
+    }
+
     #[test]
     fn installed_motion_sources_reach_the_fitted_pose() {
         use eo_data::external::{METAHUMAN_ACTOR, METAHUMAN_FIT};
@@ -742,6 +855,14 @@ mod tests {
         let (_, _, walk) = pose(&lib, &shot, model).unwrap();
         assert_eq!(walk["second"]["path"], motion::style_file("Neutral"));
         assert_ne!(idle["pose_rows_sha256"], walk["pose_rows_sha256"]);
+        let other = Performance { stride_phase: 0.37, ..Default::default() };
+        let (agent, _, offset) = perform(&lib, &shot, model, other).unwrap();
+        let (repeat, _, replay) = perform(&lib, &shot, model, other).unwrap();
+        assert_eq!(agent.pos, repeat.pos);
+        assert_eq!(offset, replay);
+        assert_ne!(walk["performance"]["walk_anim"], offset["performance"]["walk_anim"]);
+        assert_eq!(walk["second"]["path"], offset["second"]["path"]);
+        assert_ne!(walk["pose_rows_sha256"], offset["pose_rows_sha256"]);
         shot.tick += 8;
         let (_, _, next) = pose(&lib, &shot, model).unwrap();
         assert_ne!(walk["pose_rows_sha256"], next["pose_rows_sha256"]);
