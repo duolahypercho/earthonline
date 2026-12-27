@@ -54,15 +54,19 @@ fn cam_hyper_color_render(rgb: vec3<f32>, day: f32) -> vec3<f32> {
 // (`--night-colors`) the curve on each colour's largest channel, the other two in proportion, with a
 // shoulder under white: the three channels' own curves took every bright lamp, sign and floodlit
 // wall to white, and its colour with it.
-fn cam_night_hue(x0: vec3<f32>, day: f32) -> vec3<f32> {
+// `hold` (`--night-exposure`, 0..1): the night camera's shoulder starts lower and ends under white,
+// so a floodlit front exposed for the street keeps its stone instead of standing blank.
+fn cam_night_hue(x0: vec3<f32>, day: f32, hold: f32) -> vec3<f32> {
     let x = max(x0, vec3<f32>(0.0));
     let peak = max(x.r, max(x.g, x.b));
     if (!(peak > 1e-7)) {
         return x;
     }
     var t = cam_hyper_curve_1d(peak, day);
-    if (t > 0.72) {
-        t = 0.72 + 0.28 * (1.0 - exp(-(t - 0.72) / 0.28));
+    let knee = mix(0.72, 0.5, hold);
+    let room = mix(1.0, 0.86, hold) - knee;
+    if (t > knee) {
+        t = knee + room * (1.0 - exp(-(t - knee) / room));
     }
     // a source many stops over white burns out at its core, as a camera sees it; its halo (the
     // lens's bloom) keeps the colour
@@ -377,9 +381,11 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
 // sf:HYPER_DAYLIGHT_SHOULDER+
     var d = to_srgb(cam_daylight_shoulder(graded, x, g_exp));
 // sf:end
-    let hue_w = max(skyu.fog2.z, CAM_NIGHT_EXPOSURE);
+    // (`--night-exposure`: from the sun 2 deg under, all of it at 6, as the meter's night rule)
+    let night_e = CAM_NIGHT_EXPOSURE * smoothstep(2.0, 6.0, -degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0))));
+    let hue_w = max(skyu.fog2.z * sky_dark_weight(skyu.atmo.y), night_e);
     if (hue_w > 0.0) {
-        d = mix(d, to_srgb(cam_night_hue(x, day)), hue_w * sky_dark_weight(skyu.atmo.y));
+        d = mix(d, to_srgb(cam_night_hue(x, day, night_e)), hue_w);
     }
 
     // 9. Triangular display dither (+-1 step of 8-bit) to prevent dark-toe and sky banding.

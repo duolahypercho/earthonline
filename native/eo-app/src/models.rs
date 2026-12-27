@@ -1559,6 +1559,26 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             t_sf.elapsed().as_secs_f64() * 1e3
         );
     }
+    // (`--far-sun-shade`) the city's top surface and the hills round it, for the shade a low sun casts past the cascades.
+    if eo_render::far_sun_shade::on() {
+        let t = std::time::Instant::now();
+        let baked = eo_render::skyline_field::load_or_bake(&world.city, &world.elevation, &[], cache_dir(args).as_deref(), AMBIENT_THREADS);
+        let (b, n) = (baked.bounds, eo_render::far_sun_shade::NEAR_N);
+        let y = (0..n * n).map(|i| baked.texel(i % n, i / n)[0]).collect();
+        let near = eo_render::far_sun_shade::Heights { origin: [b.origin_x, b.origin_z], cell: b.cell_m, n, y };
+        let (n, cell) = (eo_render::far_sun_shade::OUTER_N, eo_render::far_sun_shade::OUTER_CELL_M);
+        let mid = [b.origin_x + 0.5 * b.extent_m(), b.origin_z + 0.5 * b.extent_m()];
+        let origin = [mid[0] - 0.5 * cell * n as f64, mid[1] - 0.5 * cell * n as f64];
+        let (s, hs) = (eo_data::groundscale::scale(), eo_data::groundscale::height_scale());
+        let y = (0..n * n)
+            .map(|i| {
+                let (x, z) = (origin[0] + (i % n) as f64 * cell + 0.5 * cell, origin[1] + (i / n) as f64 * cell + 0.5 * cell);
+                world.farshore.as_deref().map_or_else(|| world.elevation.ground(x, z), |f| f.sample_game(x, z, s, hs)).max(eo_data::SEA_LEVEL_Y) as f32
+            })
+            .collect();
+        eo_render::far_sun_shade::set_heights(near, eo_render::far_sun_shade::Heights { origin, cell, n, y });
+        eprintln!("far sun shade: the height maps in {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+    }
     // the far sun shadow maps (`--far-shadows`): a ring (two at level 2) past the cascades (lighting).
     if args.look.lighting.far_shadows > 0 {
         let b = r.attach_far_shadows(ctx, args.look.lighting.far_shadows);

@@ -969,7 +969,7 @@ impl WaterGpu {
 /// underwater medium (even in default `--quality medium` / `!o.water_optics`)
 /// and layers full `--water-optics` / `--dive-*` features on top when enabled.
 pub(crate) fn draw_source(common: &str, o: &crate::look::LookOptions) -> String {
-    let draw_src = format!("{common}\n{}\n{}\n{}\n{}\n{}", crate::look::look_common_source(), crate::wgsl!("sky_light_core.wgsl"), crate::look::LOOK_EXT_WGSL, crate::look::sf_select(crate::wgsl!("water.wgsl")), crate::wgsl!("water_surf.wgsl")) + crate::wgsl!("water_spray.wgsl") + "\n" + &crate::far_shadow::WGSL + "\n" + &crate::probe_grid::wgsl(true); // + the spray, the cloud shadow and the fog depth; + group 1 bindings 12-18; + the far sun shadow map's lookup and the probe grid's (lighting)
+    let draw_src = format!("{common}\n{}\n{}\n{}\n{}\n{}", crate::look::look_common_source(), &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")), crate::look::LOOK_EXT_WGSL, crate::look::sf_select(crate::wgsl!("water.wgsl")), crate::wgsl!("water_surf.wgsl")) + crate::wgsl!("water_spray.wgsl") + "\n" + &crate::far_shadow::WGSL + "\n" + &crate::probe_grid::wgsl(true); // + the spray, the cloud shadow and the fog depth; + group 1 bindings 12-18; + the far sun shadow map's lookup and the probe grid's (lighting)
     let opt = o.water_optics;
     let response = if crate::look::shader_features().scene_tonemap {
         crate::hyper_tonemap::wgsl(true)
@@ -999,7 +999,7 @@ pub(crate) fn velocity_source(common: &str) -> String {
     format!(
         "{common}\n{}\n{}\n{}\n{}",
         crate::look::look_common_source(),
-        crate::wgsl!("sky_light_core.wgsl"),
+        &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")),
         crate::look::LOOK_EXT_WGSL,
         crate::look::sf_select(crate::wgsl!("water_velocity.wgsl")),
     )
@@ -3258,7 +3258,7 @@ fn check_mirror() {
             ("aaa_high", ShaderFeatures { aaa_buildings: u32::MAX, ..ShaderFeatures::ALL }, true),
         ] {
             let src = look::with_shader_features(features, || {
-                format!("{common}\n{}\n{}\n{}\n{}\n{}", look::look_common_source(), crate::wgsl!("sky_light_core.wgsl"), look::LOOK_EXT_WGSL, look::sf_select(crate::wgsl!("water.wgsl")), crate::wgsl!("water_surf.wgsl"))
+                format!("{common}\n{}\n{}\n{}\n{}\n{}", look::look_common_source(), &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")), look::LOOK_EXT_WGSL, look::sf_select(crate::wgsl!("water.wgsl")), crate::wgsl!("water_surf.wgsl"))
                     + crate::wgsl!("water_spray.wgsl") + "\n" + &crate::far_shadow::WGSL + "\n" + &crate::probe_grid::wgsl(true)
             });
             assert_eq!(src.contains("fn w_rip2"), expect_aaa, "{label}: AAA water block presence mismatch");
@@ -3388,7 +3388,7 @@ fn check_mirror() {
             let surf_src = format!(
                 "{common}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
                 look::look_common_source(),
-                crate::wgsl!("sky_light_core.wgsl"),
+                &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")),
                 look::LOOK_EXT_WGSL,
                 look::sf_select(crate::wgsl!("water.wgsl")),
                 crate::wgsl!("water_surf.wgsl"),

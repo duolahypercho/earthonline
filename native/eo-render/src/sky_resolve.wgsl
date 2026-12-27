@@ -697,7 +697,8 @@ fn rs_no_green(c: vec4<f32>) -> vec4<f32> {
 fn rs_aaa_vol_dusk(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
     let graded = rs_aaa_vol_sky(volume, uv, dist, ray, d, sea_t);
     // (`natural.w`: the switch itself; `natural.x` is none once the sun is 2 degrees down)
-    if (!(skyu.natural.w > 0.0 && d <= 0.0 && sea_t >= 1e8 && look.sun.y < 0.10) || skyu.atmo3.x > 0.5) {
+    let city_w = rs_city_cloud_w();
+    if (!(skyu.natural.w > 0.0 && d <= 0.0 && sea_t >= 1e8 && look.sun.y < 0.10) || (skyu.atmo3.x > 0.5 && city_w <= 0.0)) {
         return graded;
     }
     var clear_rgb = vec3<f32>(0.0);
@@ -720,7 +721,23 @@ fn rs_aaa_vol_dusk(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, 
     // the thin edge is the clear sky beside it, not the volume's own violet: that stood as a rim
     let edge = after * smoothstep(0.0, 0.06, cover) * smoothstep(0.0, 0.2, clear_w);
     let under = mix(graded, vec4<f32>(rs_sky_colour(clear_rgb, ray.y), soft_a), edge);
-    return mix(under, vec4<f32>(light, thick), w);
+    let out = mix(under, vec4<f32>(light, thick), select(w, 0.0, skyu.atmo3.x > 0.5));
+    if (!(city_w > 0.0)) {
+        return out;
+    }
+    // (`--true-sunset`) over a lit city a cloud is lit from below: a warm grey a little over the
+    // sky beside it, more toward the horizon's lights, soft and thin at its edges. All of it from
+    // the blurred picture: the volume's own half-size samples stood as hard blotches.
+    let sky_c = mix(soft.rgb, beside, smoothstep(0.0, 0.2, clear_w));
+    let lift = 1.04 + 0.45 * exp(-max(ray.y, 0.0) / 0.2);
+    let lit = vec3<f32>(1.16, 1.0, 0.88) * (lk_luma(sky_c) * lift);
+    let thin = smoothstep(0.05, 0.9, cover);
+    return vec4<f32>(mix(out.rgb, mix(sky_c, lit, thin), city_w * smoothstep(0.01, 0.25, cover)), out.a);
+}
+
+// (`--true-sunset`, `more2.w`) 0 with the sun up, 1 from 4 deg under: the clouds are the city's.
+fn rs_city_cloud_w() -> f32 {
+    return skyu.more2.w * (1.0 - smoothstep(-0.07, -0.02, look.sun.y));
 }
 
 fn rs_aaa_vol_sky(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {

@@ -6613,14 +6613,14 @@ fn shade(in: VOut) -> vec4<f32> {
     }
     // weathering (Blender buildings) and archetype ageing (kit buildings).
     fa_apply(&s, m, in.world, n, in.object, dpx, dpy);
-    if (WW_ON && (kit_object || ww_landmark) && (m.flags & F_GLASS) == 0u && abs(n.y) < 0.4) {
+    if (!ivf_room() && WW_ON && (kit_object || ww_landmark) && (m.flags & F_GLASS) == 0u && abs(n.y) < 0.4) {
         // (`--wall-weather`, rooms.wgsl `ww_wall`) the wall's runs, panels and own tone, as far away
         let ww_t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
         let ww_fx = max(abs(dot(dpx.xz, ww_t)) + abs(dot(dpy.xz, ww_t)), 1e-3);
         let ww_ob = objects[in.object];
         s.albedo = s.albedo * ww_wall(ww_ob.lod_group, n, in.world, ww_ob.max.y, ww_fx);
     }
-    if (CL_ON && sky_on(skyu.flags.x, SKY_LIGHTS) && look.rooms_env.x > 0.0 && frame.copy_step.z < 0.5) {
+    if (!ivf_room() && CL_ON && sky_on(skyu.flags.x, SKY_LIGHTS) && look.rooms_env.x > 0.0 && frame.copy_step.z < 0.5) {
         // (`--city-lights`, rooms.wgsl `cl_light`): listed lights on anything they stand on,
         // the unlisted shares and the neon on kit buildings
         let cl_t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
@@ -6632,13 +6632,13 @@ fn shade(in: VOut) -> vec4<f32> {
             abs(dot(dpx.xz, cl_t)) + abs(dot(dpy.xz, cl_t)), abs(dpx.y) + abs(dpy.y))
             * (skyu.bloom_w2.z * look.rooms_env.x);
     }
-    if (WV_ON && (kit_object || ww_landmark) && (m.flags & F_GLASS) == 0u && abs(n.y) < 0.4) {
+    if (!ivf_room() && WV_ON && (kit_object || ww_landmark) && (m.flags & F_GLASS) == 0u && abs(n.y) < 0.4) {
         // (`--wall-variance`, rooms.wgsl `wv_wall`) as the far wall
         let wv_t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
         let wv_ob = objects[in.object];
         s.albedo = s.albedo * wv_wall(wv_ob.lod_group, n, in.world, wv_ob.min.y, wv_ob.max.y, 0.0, abs(dot(dpx.xz, wv_t)) + abs(dot(dpy.xz, wv_t)), abs(dpx.y) + abs(dpy.y));
     }
-    if (SF_FACADE_WEATHER && kit_object && (m.flags & F_GLASS) == 0u && !fc_on && !sgn_on && fw_on()) {
+    if (!ivf_room() && SF_FACADE_WEATHER && kit_object && (m.flags & F_GLASS) == 0u && !fc_on && !sgn_on && fw_on()) {
         // (`--facade-weather`) the run-off under each window, the soiled foot (facade_age.wgsl)
         fw_apply(&s, m, in.world, n, in.object, select(-1.0, in.aux.y * 127.0, fw_mark), cc0_daux * 127.0, in.normal.y * 6.35, dpx, dpy);
     }
