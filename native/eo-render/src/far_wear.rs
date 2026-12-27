@@ -28,14 +28,14 @@ fn from_env(on: &str, off: &str) -> bool {
 
 /// `--city-lights`.
 pub fn city_lights() -> bool {
-    from_env("--city-lights", "--no-city-lights")
+    crate::lab::toggle_u32("city_lights", from_env("--city-lights", "--no-city-lights") as u32) == 1
 }
 
 /// `--far-lamp-light` (off; `--no-far-lamp-light`; lab toggle `far_lamp_light` = 1 at start-up):
 /// past the frame's lamp lights every surface near the ground takes the lamp map's light, and
 /// the city's glow lies on what faces up (look_light.wgsl `lk_far_lamp_surface`, sky.rs's map).
 pub fn far_lamp_light() -> bool {
-    from_env("--far-lamp-light", "--no-far-lamp-light") || crate::lab::toggle_u32("far_lamp_light", 0) == 1
+    crate::lab::toggle_u32("far_lamp_light", from_env("--far-lamp-light", "--no-far-lamp-light") as u32) == 1
 }
 
 /// look_light.wgsl with `--city-lights`' and `--far-lamp-light`'s constants as this run has them.
@@ -43,7 +43,7 @@ pub(crate) fn city_lights_wgsl(mut src: String) -> String {
     if far_lamp_light() {
         src = src.replace("const LK_FL_ON: bool = false;", "const LK_FL_ON: bool = true;");
     }
-    if city_lights() || crate::lab::toggle_u32("city_lights", 0) == 1 {
+    if city_lights() {
         return src.replace(CL_OFF, CL_ONWARD);
     }
     src
@@ -94,10 +94,10 @@ pub fn rooms_wgsl(src: &str) -> String {
         (window_rule(), WL_OFF, WL_ONWARD),
         (from_env("--wall-weather", "--no-wall-weather"), WW_OFF, WW_ONWARD),
         (from_env("--shop-interiors", "--no-shop-interiors"), SI_OFF, SI_ONWARD),
-        (city_lights() || crate::lab::toggle_u32("city_lights", 0) == 1, CL_OFF, CL_ONWARD),
-        (from_env("--true-glass", "--no-true-glass") || crate::lab::toggle_u32("true_glass", 0) == 1, TG_OFF, TG_ONWARD),
-        (from_env("--wall-variance", "--no-wall-variance") || crate::lab::toggle_u32("wall_variance", 0) == 1, WV_OFF, WV_ONWARD),
-        (from_env("--wavy-glass", "--no-wavy-glass") || crate::lab::toggle_u32("wavy_glass", 0) == 1, GW_OFF, GW_ONWARD),
+        (city_lights(), CL_OFF, CL_ONWARD),
+        (crate::lab::toggle_u32("true_glass", from_env("--true-glass", "--no-true-glass") as u32) == 1, TG_OFF, TG_ONWARD),
+        (crate::lab::toggle_u32("wall_variance", from_env("--wall-variance", "--no-wall-variance") as u32) == 1, WV_OFF, WV_ONWARD),
+        (crate::lab::toggle_u32("wavy_glass", from_env("--wavy-glass", "--no-wavy-glass") as u32) == 1, GW_OFF, GW_ONWARD),
     ] {
         if on {
             s = s.replace(off, new);
