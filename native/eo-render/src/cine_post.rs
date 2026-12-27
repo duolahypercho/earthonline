@@ -2315,7 +2315,7 @@ pub fn camera_wgsl() -> String {
     // (`--room-exposure`) the room's curve: a soft film shoulder (four stops over the walls
     // is near white, nothing clips) with a mild toe, fitted to the offline reference of a room.
     let room = format!(
-        "const CAM_CD_PER_UNIT: f32 = {};\nfn cam_room_curve(x: f32) -> f32 {{\n    let q = pow(max(x, 0.0), 1.45);\n    let c = q / (1.0 + q);\n    return c * pow(c / (c + 0.039), 0.27);\n}}\n",
+        "const CAM_CD_PER_UNIT: f32 = {};\nfn cam_room_curve(x: f32, toe: f32) -> f32 {{\n    let q = pow(max(x, 0.0), 1.45);\n    let c = q / (1.0 + q);\n    return c * pow(c / (c + 0.039), toe);\n}}\n",
         f(crate::scene_light::SceneLight::cd_per_unit())
     );
     night + &room + &format!(
@@ -5377,22 +5377,28 @@ mod clip_lens_tests {
         }
     }
 
-    /// (`--room-exposure`) a room the sun is in closes further (cine_camera.wgsl), from the c0
-    /// frames: the sunlit share of each and the EV it had. The morning room (13b) goes to EV 8.3
-    /// to 8.8; a room without sun stays within 0.2 stops of what it had.
+    /// (`--room-exposure`) the sunlit cut against the k1-int stills' linear frames. For each: the
+    /// room's metered mean (EV100 it would be printed at with no cut), the share of it that is
+    /// near, warm and 2.5 EV over that mean (work/LIGHT/room/k2.py on the .scene.pfm), and the
+    /// wanted EV100. Window panes are neutral and do not count.
     #[test]
-    fn a_sunlit_room_is_exposed_for_its_sun() {
-        let old = |share: f64| 0.7 * eo_look::math::smoothstep(0.03, 0.07, share);
-        let new = |share: f64| old(share) + 1.5 * eo_look::math::smoothstep(0.07, 0.125, share);
-        for (name, share, had) in [("13b-home-0160", 0.142, 7.11), ("13b-home-0080", 0.126, 6.92)] {
-            let ev = had + new(share) - old(share);
-            assert!((8.3..=8.8).contains(&ev), "{name}: EV {ev:.2}");
+    fn a_sun_patch_closes_the_room_and_a_window_does_not() {
+        let cut = |share: f64| 1.1 * eo_look::math::smoothstep(0.04, 0.10, share);
+        for (name, uncut_ev, share, want) in [
+            ("13b-home-0000", 6.75, 0.123, 7.6),
+            ("13b-home-0080", 7.47, 0.163, 8.8),
+            ("13b-home-0160", 8.06, 0.161, 9.15),
+            ("11_kitchen_counter_and_window", 7.04, 0.148, 8.15),
+            ("07_living_room_window", 6.28, 0.025, 6.2),
+        ] {
+            let ev: f64 = uncut_ev + cut(share);
+            assert!((ev - want).abs() <= 0.26, "{name}: EV {ev:.2}");
         }
-        for (name, share) in [("07 living room", 0.040), ("dining", 0.010), ("beaver 045", 0.011), ("beaver 060", 0.018)] {
-            assert!((new(share) - old(share)).abs() <= 0.2, "{name}");
-        }
+        // the rooms read dark brown with no sun in them: nothing is taken off
+        assert!(cut(0.000) == 0.0 && cut(0.002) == 0.0);
         let w = crate::wgsl!("cine_camera.wgsl");
-        for part in ["const CAM_ROOM_SUN_DEEP: vec2<f32> = vec2<f32>(0.07, 0.125);", "const CAM_ROOM_SUN_DEEP_EV: f32 = 1.5;",
+        for part in ["const CAM_ROOM_SUN_SHARE: vec2<f32> = vec2<f32>(0.04, 0.10);", "const CAM_ROOM_SUN_CUT_EV: f32 = 1.1;",
+            "cs.r > CAM_ROOM_SUN_WARM * cs.b",
             "room_ev = log2(0.18 * CAM_CD_PER_UNIT / max(look.key.w, 1e-12) * 100.0 / 12.5) - cine.cam10.y;"] {
             assert!(w.contains(part), "{part}");
         }
