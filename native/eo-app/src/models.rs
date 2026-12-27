@@ -385,6 +385,25 @@ fn landmark_volume_to_gpu(spec: &eo_landmarks::lights::InteriorVolumeSpec) -> Op
     if spec.micro_ao {
         flags |= IV_MICRO_AO;
     }
+    // (`--interior-light`) the Conservatory is a glasshouse: no fixed light and no seal, its humid air
+    if eo_render::room_base::asked() && spec.id.starts_with("conservatory") {
+        use eo_render::interior_volumes::{IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT};
+        return eo_render::room_base::RoomSpec {
+            origin: spec.origin,
+            across: spec.axis_u,
+            back: spec.axis_v,
+            size: [spec.width, spec.depth],
+            floor: spec.floor_y,
+            top: spec.ceil_y,
+            open: IV_PORTAL_FRONT | IV_PORTAL_BACK | IV_PORTAL_LEFT | IV_PORTAL_RIGHT,
+            doorway: [0.0, spec.width],
+            reach: spec.ceil_y - spec.floor_y,
+            glass_roof: 1.0,
+            haze: (spec.depth_haze_density > 0.0).then_some((spec.depth_haze_rgb, spec.depth_haze_density)),
+            ..Default::default()
+        }
+        .volume(None);
+    }
     // (`--interior-light`) the Ferry Building's hall is a room: brick ends, a glass roof, and the
     // crossing's doors to the city and the bay
     if eo_render::room_base::asked() && spec.id.starts_with("ferry_building_nave") {
@@ -1719,7 +1738,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         );
         // (`--interior-light`) more rooms than the table holds are chosen as the eye moves
         let chosen = eo_render::room_base::asked() && vols.len() > eo_render::interior_volumes::MAX_INTERIOR_VOLUMES;
-        house_volumes = (world.house_items.is_some() || chosen).then(|| crate::house_light::HouseVolumes::new(vols));
+        house_volumes = (world.house_items.is_some() || chosen || eo_render::room_base::asked()).then(|| crate::house_light::HouseVolumes::new(vols));
     }
     // the street lamps the city is lit by at night. Until the props slice
     // delivers its per-lamp records, the JS fallback placement (eo-sky lights)

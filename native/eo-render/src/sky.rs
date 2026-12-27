@@ -4007,7 +4007,7 @@ impl SkyGpu {
             ordinary = z.target(cam.eye, ordinary);
         }
         // inside a lift car: the camera adapts to the car's own light (lift_car.rs; none without a finished car)
-        if !regional {
+        if !regional && !one_meter {
             ordinary = crate::lift_car::exposure_target(cam.eye, ordinary, terms.lamp_units_per_lux);
         }
         // the playable house's site camera (`--house-site-camera`): its registered exposure near the house.

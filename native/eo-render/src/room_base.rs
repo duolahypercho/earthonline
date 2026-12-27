@@ -7,6 +7,9 @@
 //! How to add an interior: Docs/INTERIORS.md.
 
 use crate::enterable::Interior;
+use std::collections::BTreeMap;
+use std::sync::RwLock;
+
 use crate::facade::{given_switch, last_switch};
 use crate::interior_volumes::{
     IV_DEPTH_HAZE, IV_MICRO_AO, IV_PARALLAX_PROBE, IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT,
@@ -133,10 +136,12 @@ impl RoomSpec {
         if glazed {
             flags |= IV_SEAL_SUN;
         }
+        // all glass: its light is what comes through, and no fixed one
+        let fill = if self.closed { FILL_CLOSED } else if self.glass_roof >= 1.0 { 0.0 } else { FILL_DAYLIT };
         let mut v = InteriorVolume::from_basis(self.origin, self.across, self.back, self.size, self.floor, self.top, flags)?
             .with_portal(self.doorway[0] as f32, self.doorway[1] as f32, self.open, self.reach as f32)
             .with_portal_fade(FADE_M as f32)
-            .with_ambient_floor([1.0; 3], if self.closed { FILL_CLOSED } else { FILL_DAYLIT });
+            .with_ambient_floor([1.0; 3], fill);
         if glazed {
             let seal = (1.0 - self.glass_roof) as f32;
             v = v.with_roof_sides(seal, seal, self.open);
@@ -390,6 +395,75 @@ pub fn house_lamps(building: u32, inner: &Interior, hour: f64) -> Vec<GpuShopLig
         .collect()
 }
 
+/// Rooms that move, by who moves them, each written again every frame.
+static MOVING: RwLock<BTreeMap<&'static str, Vec<InteriorVolume>>> = RwLock::new(BTreeMap::new());
+
+/// `who`'s rooms this frame (the boats' cabins, the lifts' cars).
+pub fn set_moving(who: &'static str, rooms: Vec<InteriorVolume>) {
+    MOVING.write().unwrap_or_else(|e| e.into_inner()).insert(who, rooms);
+}
+
+/// Every moving room, each on its own.
+pub fn moving() -> Vec<Vec<InteriorVolume>> {
+    MOVING.read().unwrap_or_else(|e| e.into_inner()).values().flatten().map(|v| vec![*v]).collect()
+}
+
+/// A box in something that stands at `at` turned `yaw` (its +z toward (sin, cos), +x to the left
+/// of that): `x`, `y`, `z` its bounds there.
+fn carried(at: [f64; 3], yaw: f64, [x, y, z]: [[f64; 2]; 3]) -> RoomSpec {
+    let (sin, cos) = yaw.sin_cos();
+    let (across, back) = ([cos, -sin], [sin, cos]);
+    RoomSpec {
+        origin: [at[0] + across[0] * x[0] + back[0] * z[0], at[2] + across[1] * x[0] + back[1] * z[0]],
+        across,
+        back,
+        size: [x[1] - x[0], z[1] - z[0]],
+        floor: at[1] + y[0],
+        top: at[1] + y[1],
+        ..RoomSpec::default()
+    }
+}
+
+/// A lift car's room: `floor` its floor's middle, `yaw` out of its doors, `open` how far they are.
+/// Shut, no daylight comes in.
+pub fn lift_room(floor: [f64; 3], yaw: f64, open: f64) -> Option<InteriorVolume> {
+    use eo_landmarks::access::{CAR_DEPTH_M, CAR_HEIGHT_M, CAR_WIDTH_M};
+    let [w, d] = [CAR_WIDTH_M * 0.5, CAR_DEPTH_M * 0.5];
+    // local z runs from the doors in, against the way out
+    let car = carried(floor, yaw + std::f64::consts::PI, [[-w, w], [0.0, CAR_HEIGHT_M], [-d, d]]);
+    let shut = open <= 0.02;
+    RoomSpec {
+        open: if shut { 0 } else { IV_PORTAL_FRONT },
+        doorway: if shut { [0.0; 2] } else { [0.0, CAR_WIDTH_M] },
+        reach: if shut { 0.0 } else { CAR_HEIGHT_M },
+        closed: shut,
+        ..car
+    }
+    .volume(None)
+}
+
+/// The walk-in cabins in the hull's own frame (+x port, +y up from the waterline, +z the bow), as
+/// scripts/assets/boat_interiors_{workboats,yachts}.py build them: the fishing boat's wheelhouse,
+/// the motor yacht's saloon, the sailing yacht's cabin. A jet ski has none.
+fn cabin(body: &str) -> Option<[[f64; 2]; 3]> {
+    Some(match body.split('-').next()? {
+        "fishingBoat" => [[-1.27, 1.27], [0.98, 2.95], [0.16, 3.50]],
+        "motorYacht" => [[-1.15, 1.60], [0.83, 2.74], [-3.06, 1.96]],
+        "sailYacht" => [[-0.88, 0.88], [-0.32, 1.57], [-0.28, 3.15]],
+        _ => return None,
+    })
+}
+
+/// The cabin of the boat `body` at `at` heading `yaw`. A wheelhouse glazed all round: unsealed, so
+/// sun and sky reach it as they do now (its glass is solid to the rays), and the camera knows it
+/// for a room. Its door is aft.
+pub fn boat_room(body: &str, at: [f64; 3], yaw: f64) -> Option<InteriorVolume> {
+    let bounds = cabin(body)?;
+    let room = carried(at, yaw, bounds);
+    let all = IV_PORTAL_FRONT | IV_PORTAL_BACK | IV_PORTAL_LEFT | IV_PORTAL_RIGHT;
+    RoomSpec { open: all, doorway: [0.0, room.size[0]], reach: bounds[1][1] - bounds[1][0], glass_roof: 1.0, ..room }.volume(None)
+}
+
 /// How an interior of the game takes its light.
 pub enum Kind {
     /// On the base; `lamps` is the line of its file that brings its lamps ("" where the rule that
@@ -413,7 +487,9 @@ pub const INTERIORS: &[(&str, usize, &str, Kind)] = &[
     ("eo-landmarks/src/ferry_building.rs", 1, "the Ferry Building's arcades", Kind::Open("colonnades open to the street")),
     ("eo-landmarks/src/golden_gate/toll_plaza.rs", 1, "toll plaza canopy", Kind::Open("a roof on posts")),
     ("eo-landmarks/src/bay_bridge.rs", 1, "Bay Bridge lower deck", Kind::Open("a road deck open at its sides")),
-    ("eo-landmarks/src/conservatory_interior.rs", 1, "Conservatory of Flowers", Kind::Open("a glasshouse: its glass lets the sky in")),
+    ("eo-landmarks/src/conservatory_interior.rs", 1, "Conservatory of Flowers, a glasshouse", Kind::Base { lamps: "" }),
+    ("eo-app/src/boats.rs", 0, "the boats' cabins", Kind::Base { lamps: "" }),
+    ("eo-app/src/lifts.rs", 0, "the lift cars (their own lamps are lift_car.wgsl's)", Kind::Base { lamps: "" }),
     ("eo-landmarks/src/dolores_park.rs", 1, "Dolores Park pavilion", Kind::Open("open eaves")),
 ];
 
@@ -708,6 +784,22 @@ mod tests {
         assert!(unlit.is_empty(), "rooms with no lamp: {unlit:#?}");
     }
 
+    #[test]
+    fn moving_rooms_stand_where_their_carriers_do() {
+        // a fishing boat heading east (+x): the bow that way, the wheelhouse forward of the middle
+        let v = boat_room("fishingBoat-a", [100.0, 2.0, 50.0], std::f64::consts::FRAC_PI_2).unwrap();
+        assert!(v.contains([102.0, 4.0, 50.0]) && !v.contains([98.0, 4.0, 50.0]) && !v.contains([102.0, 2.5, 50.0]));
+        assert!(boat_room("jetSki-a", [0.0; 3], 0.0).is_none());
+        // a lift car with its doors out to +z
+        let shut = lift_room([0.0, 10.0, 0.0], 0.0, 0.0).unwrap();
+        assert!(shut.contains([0.0, 11.0, 0.0]) && shut.meter_share([0.0, 11.0, 0.0]) == 1.0);
+        let open = lift_room([0.0, 10.0, 0.0], 0.0, 1.0).unwrap();
+        let front = eo_landmarks::access::CAR_DEPTH_M as f32 * 0.5;
+        assert!(open.meter_share([0.0, 11.0, front - 0.05]) < 0.1 && open.meter_share([0.0, 11.0, -front + 0.1]) == 1.0);
+        let glass = RoomSpec { glass_roof: 1.0, ..room(0.0) }.marked(None, true).unwrap();
+        assert_eq!((glass.ambient_floor[3], glass.portal_rect[0], glass.portal_rect[1]), (0.0, 0.0, 0.0));
+    }
+
     /// The code of a file without its tests and comments.
     fn code(path: &Path) -> String {
         let s = std::fs::read_to_string(path).unwrap_or_default();
@@ -762,8 +854,9 @@ mod tests {
             assert!(code.contains(lamps), "{what}: {file} has no `{lamps}` for its lamps");
             // the landmarks hand their rooms to eo-app, which makes them with the base
             if file.starts_with("eo-app") {
-                assert!(code.contains("room_base::RoomSpec") || code.contains("room_base::footprint"), "{what}: {file} makes its volume without the base");
-                assert!(code.contains("open:") || code.contains("closed:"), "{what}: {file} declares no openings");
+                let [spec, made] = [["room_base::RoomSpec", "room_base::footprint"], ["room_base::boat_room", "room_base::lift_room"]].map(|p| p.iter().any(|p| code.contains(p)));
+                assert!(spec || made, "{what}: {file} makes its volume without the base");
+                assert!(made || code.contains("open:") || code.contains("closed:"), "{what}: {file} declares no openings");
             }
         }
     }

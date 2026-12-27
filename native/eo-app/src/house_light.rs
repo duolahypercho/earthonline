@@ -386,6 +386,7 @@ impl HouseVolumes {
             let mut rooms = room_base::rooms_of(&self.base);
             rooms.extend(houses);
             rooms.extend(open_houses.iter().map(|e| open_house(e)));
+            rooms.extend(room_base::moving());
             room_base::nearest(&rooms, eye.to_array(), &self.last)
         } else {
             with_houses(&self.base, houses, eye)
