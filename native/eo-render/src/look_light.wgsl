@@ -3176,6 +3176,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // (draw.wgsl `kitchen_reflection`, `floor_reflected_room`): no screen-space term,
     // ambient volume or environment intensity over it.
     let kitchen = SF_HOUSE && (s.env == ENV_LOCAL_PROBE || s.env == ENV_INTERIOR_FLOOR);
+    // The street's polished-stone coat (street_pbr.wgsl `sg_coat`) comes and goes with the view's
+    // angle. It is its own thin lobe (added where the coat is lit, below): were it to pick the
+    // road's own reflection too (its class, roughness and normal), the whole road would step where
+    // the coat starts, a ring round the camera at 30 degrees below the horizon.
+    let base_coat = coat_on && s.env != ENV_ASPHALT && s.env != ENV_SIDEWALK;
     let lk_vd = dot(world - look.cam_pos.xyz, look.cam_fwd.xyz);
     let lk_rt_near = lk_full_reflection(world, lk_vd);
     // (`--glass-rt`) Within the full-weight hardware RT reflection zone (< 290 m opaque,
@@ -3240,7 +3245,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:INTERIOR_VOLUMES&PHYSICAL_MATERIALS+
         // Inside, transition smoothly from dielectric probe lighting to a
         // conductor's traced lobe. Use the same roughness limit as outdoors.
-        finish_ray_weight = select(smoothstep(0.20, 0.50, s.metal), 1., coat_on);
+        finish_ray_weight = select(smoothstep(0.20, 0.50, s.metal), 1., base_coat);
         lk_iv_skip_rt = finish_ray_weight <= 0.;
 // sf:INTERIOR_VOLUMES&!PHYSICAL_MATERIALS+
         lk_iv_skip_rt = true;
@@ -3260,7 +3265,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     let lk_rt_blend_cov = SF_GLASS_RT && frame.copy_step.z < 0.5 && glass && (m.flags & F_BLEND) != 0u && !kitchen && !(SF_HOUSE && room_enclosure > 0.5) && !lk_blend_rt_skip && rough <= 0.20 && lk_vd > 0.0 && lk_vd < 180.0 && !lk_regional_view();
 // sf:UNIFIED_REFLECT+
-    let ur_cls = lk_refl_class(rough, s.metal, glass, coat_on, sky_streak_w, s.env);
+    let ur_cls = lk_refl_class(rough, s.metal, glass, base_coat, sky_streak_w, s.env);
     var ur_outdoor = (SF_UNIFIED_REFLECT || SF_GLASS_RT) && !kitchen && ur_cls != REFL_NONE && !(SF_HOUSE && room_enclosure > 0.5);
 // sf:UNIFIED_REFLECT&INTERIOR_VOLUMES+
     ur_outdoor = ur_outdoor && iv.seal_sky < 0.999;
@@ -3339,7 +3344,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         sky_sr_glass = glass; // (`--screen-reflect`) panes trace too
         sky_sr_interior = gl_rt_skip;
         sky_sr_brushed = gl_garage_skip && gl_is_bldg && (s.metal > 0.55 || (s.metal < 0.05 && rough < 0.12 && abs(ng.y) < 0.45));
-        var ssr_n = select(specular_n, select(ng, n, lk_no_contact_shadow), coat_on);
+        var ssr_n = select(specular_n, select(ng, n, lk_no_contact_shadow), base_coat);
         if (((gl_rt_skip && !gl_garage_skip) || (gl_garage_skip && gl_is_bldg)) && ng.y > 0.65 && s.metal < 0.55) {
             // Preserve crisp concrete micro-aggregate grain on damp concrete and dry sealed decks while allowing
             // near-mirror flatness (`0.12`) inside standing car-wash tunnel water puddles (`rough < 0.08`).
@@ -3347,10 +3352,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             ssr_n = normalize(mix(ng, n, wet_flat));
         }
 // sf:UNIFIED_REFLECT-
-        ssr = sky_surface_reflection(world, ssr_n, v, select(rough, sky_coat_rough, coat_on), is_water);
+        ssr = sky_surface_reflection(world, ssr_n, v, select(rough, sky_coat_rough, base_coat), is_water);
 // sf:end
 // sf:UNIFIED_REFLECT+
-        let ssr_r = select(select(rough, min(rough, 0.08), glass), sky_coat_rough, coat_on);
+        let ssr_r = select(select(rough, min(rough, 0.08), glass), sky_coat_rough, base_coat);
         ssr = sky_surface_reflection(world, ssr_n, v, ssr_r, is_water);
 // sf:end
         sky_sr_interior = false;
@@ -3361,8 +3366,8 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         sky_sr_glass = false;
         sky_sr_interior = true;
         sky_sr_brushed = gl_is_bldg && (s.metal > 0.55 || (s.metal < 0.05 && rough < 0.12 && abs(ng.y) < 0.45));
-        let ssr_n2 = select(specular_n, select(ng, n, lk_no_contact_shadow), coat_on);
-        ssr = sky_surface_reflection(world, ssr_n2, v, select(rough, sky_coat_rough, coat_on), is_water);
+        let ssr_n2 = select(specular_n, select(ng, n, lk_no_contact_shadow), base_coat);
+        ssr = sky_surface_reflection(world, ssr_n2, v, select(rough, sky_coat_rough, base_coat), is_water);
         sky_sr_interior = false;
         sky_sr_brushed = false;
     }

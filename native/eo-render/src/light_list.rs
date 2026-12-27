@@ -67,3 +67,17 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod road_coat_tests {
+    /// The road's polish coat (on below 30 degrees of depression) must not pick the road's own
+    /// reflection: that stepped the whole road, a ring round the camera.
+    #[test]
+    fn road_coat_never_picks_the_roads_own_lookups() {
+        let s = include_str!("look_light.wgsl");
+        assert!(s.contains("let base_coat = coat_on && s.env != ENV_ASPHALT && s.env != ENV_SIDEWALK;"));
+        for at in ["glass, coat_on, sky_streak_w", "sky_coat_rough, coat_on", "lk_no_contact_shadow), coat_on"] {
+            assert!(!s.contains(at), "{at}: the base picks by the coat's presence again");
+        }
+    }
+}
