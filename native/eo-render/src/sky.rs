@@ -1668,6 +1668,8 @@ struct State {
     /// card's sky (its sun, its pink horizon, its clouds) in the histories.
     cut_hold: bool,
     hist_n: u32,
+    /// The hour of the last update and the updates left of a fast clock (`CLOCK_FAST_H`).
+    clock: (Option<f64>, u8),
     terms: Option<eo_sky::SkyTerms>,
     // The scales actually uploaded to the raster shaders. A dedicated lamp
     // can be outside the camera gather while still illuminating a traced hit.
@@ -2803,6 +2805,7 @@ impl SkyGpu {
                 recut: 0,
                 cut_hold: false,
                 hist_n: 0,
+                clock: (None, 0),
                 terms: None,
                 transport: None,
                 exposure: 1.0,
@@ -3834,6 +3837,14 @@ impl SkyGpu {
             s.recut = LOOK_RECUT_FRAMES;
         }
         s.hist_look = Some(look_now);
+        // a clock running far over real time (a time-lapse): the clouds' march cannot lean on
+        // its history, so a frame must be clean by itself (`taa.x` = 2; sky_volume.wgsl,
+        // sky_recon.wgsl). Held a few updates: a settling frame repeats its hour.
+        let moved = s.clock.0.is_some_and(|h| {
+            let gap = hour_gap(h, f.hour);
+            gap > CLOCK_FAST_H && gap < 0.25
+        });
+        s.clock = (Some(f.hour), if moved { 8 } else { s.clock.1.saturating_sub(1) });
         // the recut frames count down per encoded frame (in `encode`), not per update.
         let recut = s.recut > 0;
         // Keep exposure adaptation smooth during turns. Reject reprojection
@@ -4430,7 +4441,7 @@ impl SkyGpu {
             eye: [cam.eye.x, cam.eye.y, cam.eye.z, (world_s % 86400.0) as f32],
             prev_eye: prev_eye.extend(o.cumulus_weight(cam.eye)).to_array(),
             jitter: [s.jitter[0], s.jitter[1], s.prev_jitter[0], s.prev_jitter[1]],
-            taa: [if o.taa && depth_ok { 1.0 } else { 0.0 }, if s.history_valid && !cut { s.hist_n.max(1) as f32 } else { 0.0 }, 0.1, dt.max(1e-4) as f32],
+            taa: [if o.taa && depth_ok { if s.clock.1 > 0 { 2.0 } else { 1.0 } } else { 0.0 }, if s.history_valid && !cut { s.hist_n.max(1) as f32 } else { 0.0 }, 0.1, dt.max(1e-4) as f32],
             res: [out_size.0 as f32, out_size.1 as f32, 1.0 / out_size.0.max(1) as f32, 1.0 / out_size.1.max(1) as f32],
             cloud0: [decks.low_base_m as f32, decks.low_top_m as f32, if o.clouds { decks.coverage as f32 } else { 0.0 }, decks.low_opacity as f32],
             cloud1: [decks.extinction as f32, decks.high_alt_m as f32, decks.high_opacity as f32, decks.beam as f32],
@@ -7104,6 +7115,10 @@ pub(crate) mod deck_law {
 
 /// (`--sky-fit`) The fit's level as the fraction of `atmo_g.w`: 0.2 x (level - 0.5), held
 /// under 0.25 (levels 0.5 to 1.75; sky_atmo_luts.wgsl `at_fit_level` reads it back).
+/// Game hours a frame over which the clock is fast: real time is 0.000005 at 60 fps, a minute
+/// a second 0.0003; a film's time-lapse of 65 minutes in 8 s is 0.0043.
+const CLOCK_FAST_H: f64 = 0.0008;
+
 fn sky_fit_level_code(level: f64) -> f32 {
     (0.2 * (level - 0.5)).clamp(0.0, 0.2499) as f32
 }

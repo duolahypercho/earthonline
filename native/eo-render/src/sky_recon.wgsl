@@ -136,8 +136,9 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // on every traced pixel, plus zero-ringing contrast refinement bounded inside `[lo, hi]`.
         let cs_on = skyu.cirrus.z > 2.5;
         let blend = select(mix(0.5, 0.8, edge), select(mix(0.02, 0.10, edge), mix(0.012, 0.06, edge), cs_on), vc_on);
-        cur = mix(own_s, spatial, blend);
-        if (vc_on && nbox > 1.5 && (1.0 - spatial.a) > 0.02) {
+        // (`taa.x` 2: a fast clock) the new samples are filtered over space
+        cur = mix(own_s, spatial, select(blend, 0.85, skyu.taa.x > 1.5));
+        if (vc_on && skyu.taa.x <= 1.5 && nbox > 1.5 && (1.0 - spatial.a) > 0.02) {
             let crisp = own_s + (own_s - spatial) * select(0.16, 0.19, cs_on);
             cur = clamp(mix(cur, crisp, 0.85), lo, hi);
         }
@@ -186,7 +187,7 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                             // Under fast pans, gently blend fresh edge pixels toward spatial to suppress
                             // 1-frame blue-noise shimmer while keeping still frames razor-sharp 1080p.
                             let move_blend = mix(mix(0.24, 0.42, edge), mix(0.06, 0.18, edge), still);
-                            cur = mix(own_s, spatial, move_blend);
+                            cur = mix(own_s, spatial, select(move_blend, max(move_blend, 0.85), skyu.taa.x > 1.5));
                         }
                         if (nbox > 0.0) {
                             // The traced samples' range, widened a little (the march's grain); wider
