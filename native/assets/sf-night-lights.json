@@ -1,0 +1,29 @@
+{
+ "note": "Outside-lit buildings and marks for --city-lights (tools/night_lights.py writes them into eo-render rooms.wgsl). basis: photo = seen in the Twin Peaks night photograph (Flickr, kept out of the tree); inferred = a plain floodlight or LED dressing with no source read. y0_m, y1_m: metres above the ground at (x, z), ground from sf-elevation. Colours turn with the date through the row's list. Kinds: crown (whole band), flood (facade from below), strip (vertical lines), beacon (red aviation).",
+ "rows": [
+  {"name": "Salesforce Tower top", "x": 1980, "z": -1302, "radius_m": 34, "ground_m": 3.7, "y0_m": 281, "y1_m": 326, "kind": "crown", "cd": 45, "colours": ["purple", "blue", "teal", "pink", "white"], "basis": "photo"},
+  {"name": "Transamerica Pyramid spire", "x": 1462, "z": -1898, "radius_m": 22, "ground_m": 4.0, "y0_m": 195, "y1_m": 260, "kind": "strip", "cd": 90, "colours": ["blue", "blue", "white"], "basis": "photo"},
+  {"name": "City Hall dome", "x": 4, "z": -140, "radius_m": 26, "ground_m": 16.8, "y0_m": 34, "y1_m": 94, "kind": "crown", "cd": 40, "colours": ["pink", "red", "purple", "blue", "gold", "orange"], "basis": "photo"},
+  {"name": "City Hall fronts", "x": 4, "z": -140, "radius_m": 75, "ground_m": 16.8, "y0_m": 0, "y1_m": 30, "kind": "flood", "cd": 18, "colours": ["warm", "purple", "warm"], "basis": "photo"},
+  {"name": "Coit Tower", "x": 1193, "z": -2698, "radius_m": 14, "ground_m": 89.9, "y0_m": 0, "y1_m": 66, "kind": "flood", "cd": 22, "colours": ["warm", "green", "red", "blue", "orange", "white"], "basis": "inferred"},
+  {"name": "Ferry Building clock tower", "x": 2268, "z": -1929, "radius_m": 10, "ground_m": 1.5, "y0_m": 14, "y1_m": 75, "kind": "flood", "cd": 25, "colours": ["warm", "warm", "amber"], "basis": "photo"},
+  {"name": "Grace Cathedral", "x": 513, "z": -1531, "radius_m": 48, "ground_m": 91.0, "y0_m": 0, "y1_m": 55, "kind": "flood", "cd": 12, "colours": ["warm"], "basis": "inferred"},
+  {"name": "Saints Peter and Paul Church", "x": 798, "z": -2611, "radius_m": 30, "ground_m": 20.2, "y0_m": 0, "y1_m": 60, "kind": "flood", "cd": 18, "colours": ["white"], "basis": "inferred"},
+  {"name": "Palace of Fine Arts rotunda", "x": -2550, "z": -2756, "radius_m": 40, "ground_m": 1.4, "y0_m": 0, "y1_m": 50, "kind": "flood", "cd": 20, "colours": ["amber", "amber", "pink"], "basis": "inferred"},
+  {"name": "Sutro Tower beacons low", "x": -2943, "z": 2516, "radius_m": 60, "ground_m": 253.8, "y0_m": 98, "y1_m": 101, "kind": "beacon", "cd": 900, "colours": ["red"], "basis": "inferred"},
+  {"name": "Sutro Tower beacons middle", "x": -2943, "z": 2516, "radius_m": 45, "ground_m": 253.8, "y0_m": 180, "y1_m": 183, "kind": "beacon", "cd": 900, "colours": ["red"], "basis": "inferred"},
+  {"name": "Sutro Tower beacons top", "x": -2943, "z": 2516, "radius_m": 30, "ground_m": 253.8, "y0_m": 290, "y1_m": 298, "kind": "beacon", "cd": 1800, "colours": ["red"], "basis": "inferred"},
+  {"name": "One Rincon Hill South Tower crown", "x": 2391, "z": -888, "radius_m": 40, "ground_m": 20, "y0_m": 176, "y1_m": 190, "kind": "crown", "cd": 30, "colours": ["amber", "amber", "red", "blue", "green"], "basis": "inferred"}
+ ],
+ "streets": [
+  {"name": "Broadway", "a": [851, -2155], "b": [1718, -2293], "share": 0.45},
+  {"name": "Grant Avenue (Chinatown)", "a": [1088, -2192], "b": [1234, -1252], "share": 0.45},
+  {"name": "Columbus Avenue", "a": [500, -2737], "b": [1389, -1964], "share": 0.3},
+  {"name": "Mission Street (the Mission)", "a": [-43, 1201], "b": [82, 2848], "share": 0.3},
+  {"name": "Powell Street (Union Square)", "a": [936, -1345], "b": [1032, -720], "share": 0.35},
+  {"name": "Eddy Street", "a": [18, -565], "b": [886, -703], "share": 0.3},
+  {"name": "Turk Street", "a": [35, -462], "b": [758, -577], "share": 0.3},
+  {"name": "Taylor Street", "a": [676, -1092], "b": [796, -465], "share": 0.25},
+  {"name": "Geary Street", "a": [403, -943], "b": [1165, -1065], "share": 0.3}
+ ]
+}

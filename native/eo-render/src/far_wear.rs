@@ -11,7 +11,7 @@
 //!   windows are darker than the wall, lit windows differ in level and lamp,
 //!   and the walls carry the rain's streaks.
 
-pub const SWITCHES: [&str; 26] = ["--deep-fins", "--no-deep-fins", "--true-glass", "--no-true-glass", "--wall-variance", "--no-wall-variance", "--open-crown", "--no-open-crown", "--ferry-dark-doors", "--no-ferry-dark-doors", "--wavy-glass", "--no-wavy-glass", "--real-crowns", "--no-real-crowns", "--wall-weather", "--no-wall-weather", "--shop-interiors", "--no-shop-interiors", "--eave-lamps", "--no-eave-lamps", "--far-roofs", "--no-far-roofs", "--far-walls", "--no-far-walls", "--window-rule", "--no-window-rule"];
+pub const SWITCHES: [&str; 28] = ["--city-lights", "--no-city-lights", "--deep-fins", "--no-deep-fins", "--true-glass", "--no-true-glass", "--wall-variance", "--no-wall-variance", "--open-crown", "--no-open-crown", "--ferry-dark-doors", "--no-ferry-dark-doors", "--wavy-glass", "--no-wavy-glass", "--real-crowns", "--no-real-crowns", "--wall-weather", "--no-wall-weather", "--shop-interiors", "--no-shop-interiors", "--eave-lamps", "--no-eave-lamps", "--far-roofs", "--no-far-roofs", "--far-walls", "--no-far-walls", "--window-rule", "--no-window-rule"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -41,6 +41,13 @@ pub fn window_rule() -> bool {
     from_env("--window-rule", "--no-window-rule")
 }
 
+/// Days since 1970, for the colour-changing lights (`EO_NIGHT_DAY` pins one).
+fn today() -> u64 {
+    std::env::var("EO_NIGHT_DAY").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400)
+    })
+}
+
 /// rooms.wgsl with `--window-rule`'s constant as this process was started (off: the text as it is).
 pub fn rooms_wgsl(src: &str) -> String {
     let mut s = src.to_string();
@@ -48,6 +55,7 @@ pub fn rooms_wgsl(src: &str) -> String {
         (window_rule(), WL_OFF, WL_ONWARD),
         (from_env("--wall-weather", "--no-wall-weather"), WW_OFF, WW_ONWARD),
         (from_env("--shop-interiors", "--no-shop-interiors"), SI_OFF, SI_ONWARD),
+        (from_env("--city-lights", "--no-city-lights") || crate::lab::toggle_u32("city_lights", 0) == 1, CL_OFF, CL_ONWARD),
         (from_env("--true-glass", "--no-true-glass") || crate::lab::toggle_u32("true_glass", 0) == 1, TG_OFF, TG_ONWARD),
         (from_env("--wall-variance", "--no-wall-variance") || crate::lab::toggle_u32("wall_variance", 0) == 1, WV_OFF, WV_ONWARD),
         (from_env("--wavy-glass", "--no-wavy-glass") || crate::lab::toggle_u32("wavy_glass", 0) == 1, GW_OFF, GW_ONWARD),
@@ -64,6 +72,8 @@ pub const WW_OFF: &str = "const WW_ON: bool = false;";
 pub const WW_ONWARD: &str = "const WW_ON: bool = true;";
 pub const SI_OFF: &str = "const SI_ON: bool = false;";
 pub const SI_ONWARD: &str = "const SI_ON: bool = true;";
+pub const CL_OFF: &str = "const CL_ON: bool = false;";
+pub const CL_ONWARD: &str = "const CL_ON: bool = true;";
 pub const TG_OFF: &str = "const TG_ON: bool = false;";
 pub const TG_ONWARD: &str = "const TG_ON: bool = true;";
 pub const WV_OFF: &str = "const WV_ON: bool = false;";
@@ -147,7 +157,8 @@ mod tests {
             let on = off.replace("const FL_ROOF_TOPS: bool = false;", "const FL_ROOF_TOPS: bool = true;").replace("const FL_WALL_LIFE: bool = false;", "const FL_WALL_LIFE: bool = true;");
             assert!(off.contains(WL_OFF), "{label}: the far shader holds rooms.wgsl");
             assert!(off.contains(WW_OFF) && off.contains(SI_OFF));
-            let all = |s: &str| s.replace(WL_OFF, WL_ONWARD).replace(WW_OFF, WW_ONWARD).replace(SI_OFF, SI_ONWARD).replace(GW_OFF, GW_ONWARD).replace(WV_OFF, WV_ONWARD).replace(TG_OFF, TG_ONWARD).replace("const CROWN_REAL: bool = false;", "const CROWN_REAL: bool = true;");
+            let all = |s: &str| s.replace(WL_OFF, WL_ONWARD).replace(WW_OFF, WW_ONWARD).replace(SI_OFF, SI_ONWARD).replace(GW_OFF, GW_ONWARD).replace(WV_OFF, WV_ONWARD).replace(TG_OFF, TG_ONWARD).replace(CL_OFF, CL_ONWARD)
+        .replace("const CL_DAY: u32 = 0u;", &format!("const CL_DAY: u32 = {}u;", today())).replace("const CROWN_REAL: bool = false;", "const CROWN_REAL: bool = true;");
             let ruled = all(&off);
             let near = look::with_shader_features(features, look::city_shader_source);
             assert!(near.contains(WL_OFF) && near.contains("fn lm_authored4("));

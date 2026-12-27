@@ -370,6 +370,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--open-crown".into(), "--no-open-crown".into()));
     registered.insert(("--wall-variance".into(), "--no-wall-variance".into()));
     registered.insert(("--true-glass".into(), "--no-true-glass".into()));
+    registered.insert(("--city-lights".into(), "--no-city-lights".into()));
     registered.insert(("--deep-fins".into(), "--no-deep-fins".into()));
     registered.insert(("--tower-roofs".into(), "--no-tower-roofs".into()));
     registered.insert(("--victorian-detail".into(), "--no-victorian-detail".into()));
