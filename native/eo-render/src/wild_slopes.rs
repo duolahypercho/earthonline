@@ -1,4 +1,4 @@
-//! `--wild-slopes` / `--no-hill-cover` (off): a wild hill seen from 200 m to several kilometres. Its
+//! `--wild-slopes` / `--no-wild-slopes` (off): a wild hill seen from 200 m to several kilometres. Its
 //! ground drew as the maps' classes, flat green, ochre and black with hard edges, or as one smooth
 //! sheet. With the switch every grown slope (and all the land across the strait) is composed per
 //! pixel from the world's place: coastal scrub gathered on the shaded and hollow ground, grass from
@@ -18,7 +18,7 @@ const BLOCK: &str = include_str!("wild_slopes.wgsl.inc");
 
 /// The words every parser takes.
 pub fn accepts(s: &str) -> bool {
-    s == "--wild-slopes" || s == "--no-hill-cover"
+    s == "--wild-slopes" || s == "--no-wild-slopes"
 }
 
 fn on() -> bool {

@@ -326,7 +326,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--lawn-patches".into(), "--no-lawn-patches".into()));
     registered.insert(("--lamp-leaves".into(), "--no-lamp-leaves".into()));
     registered.insert(("--twig-groups".into(), "--no-twig-groups".into()));
-    registered.insert(("--wild-slopes".into(), "--no-hill-cover".into()));
+    registered.insert(("--wild-slopes".into(), "--no-wild-slopes".into()));
+    registered.insert(("--tree-individual".into(), "--no-tree-individual".into()));
     registered.insert(("--park-soil-tone".into(), "--no-park-soil-tone".into()));
     registered.insert(("--tree-stature".into(), "--no-tree-stature".into()));
     registered.insert(("--scattered-undersides".into(), "--no-scattered-undersides".into()));

@@ -561,9 +561,12 @@ pub const SWITCHES: &[Switch] = &[
     row("--twig-groups", "--no-twig-groups", C::CommandLine, L::Crate, false, false, "eo-render twig_groups (props_lib2 vegetation_models.rs, survey_models.rs)", "near leaf cards as twigs carrying four half-size leaf groups, park and street trees (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::twig_groups::accepts(a)).is_some_and(|a| a == "--twig-groups")))
         .calls(&["twig_groups::accepts("]),
-    row("--wild-slopes", "--no-hill-cover", C::CommandLine, L::Crate, false, false, "eo-render wild_slopes (draw.wgsl, wild_slopes.wgsl.inc)", "wild hills from 60 m out: scrub, grass, soil and rock by slope and aspect, with the scrub's height and shade (opt-in in every mode)")
+    row("--wild-slopes", "--no-wild-slopes", C::CommandLine, L::Crate, false, false, "eo-render wild_slopes (draw.wgsl, wild_slopes.wgsl.inc)", "wild hills from 60 m out: scrub, grass, soil and rock by slope and aspect, with the scrub's height and shade (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::wild_slopes::accepts(a)).is_some_and(|a| a == "--wild-slopes")))
         .calls(&["wild_slopes::accepts("]),
+    row("--tree-individual", "--no-tree-individual", C::CommandLine, L::Crate, false, false, "eo-app props/surveyed.rs, props/vegetation/palace.rs; eo-render tree_individual (props_leaf_lit.wgsl)", "each street tree its own crown size, form and leaf tone; the Palace screen as Monterey cypresses (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::tree_individual::accepts(a)).is_some_and(|a| a == "--tree-individual")))
+        .calls(&["tree_individual::accepts("]),
     row("--park-soil-tone", "--no-park-soil-tone", C::CommandLine, L::Crate, false, false, "eo-render park_soil_tone (draw.wgsl)", "a park's earth grey-brown with green patches, never brick red (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::park_soil_tone::accepts(a)).is_some_and(|a| a == "--park-soil-tone")))
         .calls(&["park_soil_tone::accepts("]),
