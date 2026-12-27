@@ -1476,6 +1476,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
             s if eo_render::natural_sky::accepts(s) => {} // read by eo-render (natural_sky.rs)
             s if eo_render::edge_history::accepts(s) => {} // read by eo-render (edge_history.rs)
+            s if eo_render::history_sharp::accepts(s) => {} // read by eo-render (history_sharp.rs)
             s if eo_render::lamp_air::accepts(s) => {} // read by eo-render (lamp_air.rs)
             s if eo_render::cloud_form::accepts(s) => {} // read by eo-render (cloud_form.rs)
             s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
