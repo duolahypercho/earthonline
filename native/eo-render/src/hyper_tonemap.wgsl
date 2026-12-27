@@ -254,6 +254,11 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     if (skyu.more2.y > 0.0) {
         let sun_up = skyu.more2.y * smoothstep(0.0, 0.09, skyu.atmo.y);
         g_exp = mix(g_exp, mix(min(g_exp, 1.2), g_exp, smoothstep(3.0, 5.0, g_exp)), sun_up);
+        // toward a low sun the sky is what is exposed for: unstopped, it stood white a third of
+        // the frame wide (1.5 stops down, none past 65 degrees from the sun or with it over 20)
+        let facing = smoothstep(0.42, 0.92, dot(normalize(skyu.cam_fwd.xyz), normalize(skyu.atmo.xyz)));
+        let low = 1.0 - smoothstep(0.2, 0.35, skyu.atmo.y);
+        g_exp = g_exp * exp2(-1.5 * facing * low * sun_up);
     }
     let e_exp = e0 * g_exp;
 
