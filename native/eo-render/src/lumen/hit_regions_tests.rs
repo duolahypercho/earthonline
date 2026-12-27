@@ -347,6 +347,24 @@ fn room_rules_build_together() {
     assert!(seen.get() > 0, "no kernel took the sun's patch");
 }
 
+/// With the base, a moving thing in a room keys its cells in its own frame, within the stage.
+#[test]
+fn moving_rooms_cells_validate() {
+    let seen = std::cell::Cell::new(0);
+    each(|kernel, entry, text, _| {
+        if !text.contains("fn lh_find(") || !text.contains("fn rt_iv_eval(") {
+            return;
+        }
+        let mut now = text.to_owned();
+        crate::room_base::cells(&mut now, true);
+        assert_eq!(now.matches("lh_own = lh_kept(at).world_to_object;").count(), 1, "{kernel}");
+        // (the rooms' table is one the find reads with `--room-cell-blend` too)
+        assert!(validate(&now, entry) <= BUFFERS, "{kernel}: buffers");
+        seen.set(seen.get() + 1);
+    });
+    assert!(seen.get() > 0);
+}
+
 #[test]
 fn room_cell_blend_kernels_validate() {
     crate::room_cell_blend::with(true, room_bounce_mean_kernels_validate_and_add_no_buffer);

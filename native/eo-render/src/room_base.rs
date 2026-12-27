@@ -920,6 +920,38 @@ fn cabin(body: &str) -> Option<[[f64; 2]; 3]> {
     })
 }
 
+/// The share of a wheelhouse's sky that comes in by its glass (estimate: its windows' share of
+/// the walls and roof). With all of it, the cabin kept none of the sky out, and every rule of a
+/// room, which asks for a volume that keeps out more than half, passed the boats by.
+const WHEELHOUSE_GLASS: f64 = 0.4;
+
+/// The hit cells' key (hit_cache.wgsl `lh_key`) of something that moves inside a room (a boat's
+/// hull, a lift's car, a train): taken in its own frame, so the light a face has gathered stays
+/// with the face while it rocks, and in cells no larger than a room's.
+pub(crate) fn cells(s: &mut String, on: bool) {
+    const KEY: &str = "fn lh_key(p: vec3f, n: vec3f, size: f32, what: u32, owner: u32) -> vec2u {\n";
+    const FACE: &str = "    let face = lh_face(at);\n";
+    if !on || !s.contains(KEY) || !s.contains("fn rt_iv_eval(") {
+        return;
+    }
+    crate::rt_waves::swap(s, KEY, "var<private> lh_own: mat4x3f;
+var<private> lh_own_on: bool;
+fn lh_key(p0: vec3f, n0: vec3f, size0: f32, what: u32, owner: u32) -> vec2u {
+    var p = p0;
+    var n = n0;
+    var size = size0;
+    if (lh_own_on) { // (`--interior-light`) a moving thing in a room: its own frame
+        p = lh_own * vec4f(p0, 1.);
+        n = normalize(lh_own * vec4f(n0, 0.));
+        size = min(size0, max(.25, distance(p0, lh_eye()) * LH_EYE));
+    }
+");
+    crate::rt_waves::swap(s, FACE, "    let face = lh_face(at);
+    lh_own_on = (lh_ids(at).x & RT_DYN_BIT) != 0u && rt_iv_eval(o + d * t).weight > 0.;
+    if (lh_own_on) { lh_own = lh_kept(at).world_to_object; }
+");
+}
+
 /// The cabin of the boat `body` at `at` heading `yaw`. A wheelhouse glazed all round: unsealed, so
 /// sun and sky reach it as they do now (its glass is solid to the rays), and the camera knows it
 /// for a room. Its door is aft.
@@ -929,7 +961,7 @@ pub fn boat_room(body: &str, at: [f64; 3], yaw: f64) -> Option<InteriorVolume> {
     let all = IV_PORTAL_FRONT | IV_PORTAL_BACK | IV_PORTAL_LEFT | IV_PORTAL_RIGHT;
     let [w, d] = room.size;
     let heights = [room.floor, room.top];
-    RoomSpec { open: all, doorway: [0.0, w], reach: bounds[1][1] - bounds[1][0], glass_roof: 1.0, spans: [[0.0, w], [0.0, w], [0.0, d], [0.0, d]], heights, ..room }.volume(None)
+    RoomSpec { open: all, doorway: [0.0, w], reach: bounds[1][1] - bounds[1][0], glass_roof: WHEELHOUSE_GLASS, spans: [[0.0, w], [0.0, w], [0.0, d], [0.0, d]], heights, ..room }.volume(None)
 }
 
 /// How an interior of the game takes its light.
@@ -1385,6 +1417,43 @@ mod tests {
             let table = nearest(&rooms, eye, &[]);
             assert!(table.len() == MAX_INTERIOR_VOLUMES && table.iter().any(|v| v.contains(eye)), "{what}");
         }
+    }
+
+    /// Every moving room keeps out more than half of the sky, which is what the rooms' rules ask.
+    #[test]
+    fn a_boats_cabin_and_a_lifts_car_are_rooms_to_the_rules() {
+        let at = [10.0, 0.0, 20.0];
+        let boats = ["fishingBoat-a", "motorYacht-b", "sailYacht-a"].map(|b| boat_room(b, at, 0.7).unwrap());
+        for v in boats {
+            let sky = if v.portal_rect[2] as u32 & IV_PORTAL_TRANSLUCENT_ROOF != 0 { v.portal_rect[0] } else { 1.0 };
+            assert!(v.flags() & IV_SEAL_SKY != 0 && sky > 0.5 && sky < 1.0, "{sky}");
+        }
+        assert!(lift_room(at, 0.3, 0.0).unwrap().flags() & IV_SEAL_SKY != 0);
+    }
+
+    /// A wall point of a box that rocks, heaves and yaws: its cell in the box's own frame is one
+    /// cell through it all, and in the world's it is many.
+    #[test]
+    fn a_rocking_boxs_light_stays_with_its_wall() {
+        let cell = |p: [f64; 3]| p.map(|v| (v / 0.25).floor() as i64);
+        let wall = [1.1, 0.62, 0.37];
+        let (mut own, mut world) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        for k in 0..120 {
+            let t = f64::from(k) / 30.0;
+            let (roll, yaw, heave) = (0.08 * (2.1 * t).sin(), 0.03 * (0.9 * t).sin(), 0.12 * (1.7 * t).sin());
+            let (sr, cr, sy, cy) = (roll.sin(), roll.cos(), yaw.sin(), yaw.cos());
+            // roll about z, then yaw about y, then the berth and the heave
+            let turn = |[x, y, z]: [f64; 3]| [cr * x - sr * y, sr * x + cr * y, z];
+            let head = |[x, y, z]: [f64; 3]| [cy * x + sy * z, y, -sy * x + cy * z];
+            let [x, y, z] = head(turn(wall));
+            let at = [x - 97.5, y + heave, z - 3512.7];
+            let [x, y, z] = [at[0] + 97.5, at[1] - heave, at[2] + 3512.7];
+            let [x, y, z] = [cy * x - sy * z, y, sy * x + cy * z];
+            let back = [cr * x + sr * y, -sr * x + cr * y, z];
+            own.insert(cell(back));
+            world.insert(cell(at));
+        }
+        assert!(own.len() == 1 && world.len() > 1, "own {} world {}", own.len(), world.len());
     }
 
     #[test]
