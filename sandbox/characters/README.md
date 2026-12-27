@@ -66,6 +66,7 @@ For walking and light comparisons, add these optional fields to the session or s
 | Session `screen_lighting` | Use the game’s screen-space indirect light, albedo-aware occlusion, soft shadow filter and sky environment colour. The sweep has no city probe grid. |
 | Shot `speech` | With `live_motion` on, pass a cue such as `{"viseme":"O","jaw":0.36,"energy":0.65,"rounding":0.4}` to the final 13 fixed ticks. |
 | Shot `diagnostic_weights` | Isolate final face weights on the same animated body, for example `{"eyeBlinkLeft":1,"eyeBlinkRight":1}`. Use an empty object for neutral. This control excludes `speech`. |
+| Shot `follow_eyes` | Centre a close camera 21 mm below the current midpoint of the two eye joints. The camera keeps its requested angle and distance. Omit this field for a fixed camera. Each receipt reports the animated eye position and head direction. |
 | Shot `heading_deg` | Rotate the subject and camera together relative to the world. The camera offset `side_deg` remains relative to the subject. |
 | Shot `speed` and `tick` | Speed from 0 to 3.6 metres per second and a sample at 60 Hz after one second of fixed motion history. |
 | Shot `overcast` | Use the cloudy weather preset. |

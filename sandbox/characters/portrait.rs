@@ -63,6 +63,8 @@ struct Shot {
     #[serde(default)]
     full: bool,
     #[serde(default)]
+    follow_eyes: bool,
+    #[serde(default)]
     speed: f64,
     #[serde(default)]
     tick: u32,
@@ -176,6 +178,7 @@ impl Session {
         }
         ids.clear();
         for shot in &self.shots {
+            ensure!(!(shot.follow_eyes && shot.full), "follow_eyes requires a close view");
             if let Some(speech) = &shot.speech {
                 ensure!(
                     self.live_motion && shot.diagnostic_weights.is_none(),
@@ -349,7 +352,32 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
     Ok((agent, frame, proof))
 }
 
-fn camera(lib: &Library, model: u32, shot: &Shot, aspect: f32) -> Result<Camera> {
+/// Recover the two globe pivots and the direction of the head from the
+/// very same 3x4 palette and world transform sent to the GPU. Rotating
+/// the eyes in their sockets does not move the focus of the camera.
+fn face_frame(bind: &[[f32; 3]], frame: &HeroFrameOutput) -> Result<(Vec3, Vec3)> {
+    use eo_agents::pose_pool::{J_HEAD, J_LEYE, J_REYE};
+    use glam::{Quat, Vec4};
+    let inst = frame.instances.first().context("no subject")?;
+    ensure!(
+        inst.rig_info[0] == 0 && bind.len() > J_REYE && frame.live_bones.len() >= 3 * (J_REYE + 1),
+        "missing fitted eye palette"
+    );
+    let rotation = Quat::from_array(inst.rot);
+    let origin = Vec3::from_slice(&inst.pos_scale);
+    let transform = |j: usize, v: Vec4| {
+        Vec3::from_array(std::array::from_fn(|k| {
+            Vec4::from_array(frame.live_bones[3 * j + k]).dot(v)
+        }))
+    };
+    let eye = |j: usize| transform(j, Vec3::from_array(bind[j]).extend(1.));
+    let centre = origin + rotation * (0.5 * inst.pos_scale[3] * (eye(J_LEYE) + eye(J_REYE)));
+    let forward = rotation * transform(J_HEAD, Vec3::Z.extend(0.));
+    ensure!(centre.is_finite() && forward.is_normalized(), "invalid head transform");
+    Ok((centre, forward))
+}
+
+fn camera(lib: &Library, model: u32, shot: &Shot, aspect: f32, eyes: Vec3) -> Result<Camera> {
     let cast = lib
         .meta
         .metahuman_actor
@@ -366,11 +394,15 @@ fn camera(lib: &Library, model: u32, shot: &Shot, aspect: f32) -> Result<Camera>
     let side = (shot.heading_deg + shot.side_deg).to_radians();
     let heading = shot.heading_deg.to_radians();
     let forward = if shot.full { 0. } else { 0.055 };
-    let focus = Vec3::new(
-        shot.center_x() + forward * heading.sin(),
-        target,
-        forward * heading.cos(),
-    );
+    let focus = if shot.follow_eyes {
+        eyes - 0.021 * Vec3::Y
+    } else {
+        Vec3::new(
+            shot.center_x() + forward * heading.sin(),
+            target,
+            forward * heading.cos(),
+        )
+    };
     let eye = focus
         + Vec3::new(
             side.sin() * shot.distance_m,
@@ -509,8 +541,10 @@ fn main() -> Result<()> {
             const LEAD_IN: usize = 4;
             let settle = spec.shots.iter().cycle().take(LEAD_IN);
             for (index, shot) in settle.chain(&spec.shots).enumerate() {
-                let cam = camera(&lib, model, shot, spec.width as f32 / spec.height as f32)?;
                 let (agent, frame, motion) = pose(&lib, shot, model)?;
+                let bind = cast.actor_bind(model).context("missing fitted bind")?;
+                let (eyes, forward) = face_frame(bind, &frame)?;
+                let cam = camera(&lib, model, shot, spec.width as f32 / spec.height as f32, eyes)?;
                 renderer.look.set_time_of_day(shot.hour);
                 let light = shot.lamp();
                 let lamps = light.as_slice();
@@ -591,6 +625,11 @@ fn main() -> Result<()> {
                     "local_captures":[local_before,local_after],
                     "lead_in_shots":LEAD_IN,"prepass":6,"accumulation":8,
                 });
+                receipt["framing"] = json!({
+                    "follow_eyes":shot.follow_eyes,
+                    "globe_midpoint_m":eyes.to_array(), "head_forward":forward.to_array(),
+                    "head_elevation_deg":forward.y.clamp(-1.,1.).asin().to_degrees(),
+                });
                 receipt["lighting"] = json!({
                     "hd_head":!spec.atlas_only,
                     "soft_shadows":renderer.look.options.soft_shadows,
@@ -641,7 +680,15 @@ mod tests {
         let mut shot: Shot = serde_json::from_value(json!({
             "name":"walk", "hour":12.5, "side_deg":0., "distance_m":3.2, "fov_deg":37.,
         })).unwrap();
-        let (_, _, idle) = pose(&lib, &shot, model).unwrap();
+        let (_, frame, idle) = pose(&lib, &shot, model).unwrap();
+        let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+        let (eyes, front) = face_frame(cast.actor_bind(model).unwrap(), &frame).unwrap();
+        assert!(eyes.y > 1. && eyes.y < 2. && front.z > 0.8);
+        shot.follow_eyes = true;
+        let cam = camera(&lib, model, &shot, 1., eyes).unwrap();
+        assert!((cam.eye.x - eyes.x).abs() < 1e-5);
+        assert!((cam.eye.y - eyes.y - 0.014).abs() < 1e-5);
+        assert!((cam.eye.z - eyes.z - shot.distance_m).abs() < 1e-5);
         assert_eq!(idle["first"]["path"], motion::clip_file("m-idle-neutral-01"));
         shot.speed = 1.31;
         let (_, _, walk) = pose(&lib, &shot, model).unwrap();
