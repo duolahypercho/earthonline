@@ -1291,6 +1291,9 @@ fn metahuman_fit_daily_gaze_preserves_target_height_on_hills() {
             feeder.walk_map = Some(Arc::new(map));
         }
         feeder.hero.live_pose = true;
+        // This fixture installs a single reserved lead. Bind the simulated
+        // walker to that role, exactly as a cast-page snapshot does.
+        feeder.context.local_cast = Some(Arc::from([7u64]));
         feeder.context.cam_pos = [0., floor + 1.6, 0.];
         feeder.context.cam_planes = Some([
             Vec4::new(1., 0., 0., 4.), Vec4::new(-1., 0., 0., 4.),
@@ -1309,6 +1312,7 @@ fn metahuman_fit_daily_gaze_preserves_target_height_on_hills() {
         };
         let mut agents = Vec::new();
         feeder.build(&frame, &mut agents);
+        assert_eq!(feeder.hero_output.instances.len(), 1);
         let instance = feeder.hero_output.instances[0];
         assert_eq!(agents[instance.mesh_slice[3] as usize].model, model);
         assert!((instance.pos_scale[1] - floor).abs() < 1.0e-4);

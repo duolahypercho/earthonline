@@ -1330,6 +1330,11 @@ pub fn bake_list_on_bind(
             BakeSrc::Clip { clip, role, frames, layer } => {
                 let source = standing_source.unwrap_or(sk);
                 let mut out = clip_frames(source, clip, role, *frames)?;
+                // Absolute lounge and transit edits reset the whole pose. Solve
+                // their measured seat, shoe and prop contacts on the destination
+                // bind once. Retargeting them as standing takes scales the seat
+                // height and rotates the already flat feet away from the floor.
+                let absolute = role.edit.is_lounge();
                 if role.edit != crate::motion::Edit::None {
                     // The edit's other take at its instant (the wave's raised arm).
                     let other = match (layer, role.layer(clip.id.starts_with("f-"))) {
@@ -1337,11 +1342,12 @@ pub fn bake_list_on_bind(
                         _ => None,
                     };
                     let n = out.len();
+                    let edit_bind = if absolute { sk } else { source };
                     for (i, (p, q)) in out.iter_mut().enumerate() {
-                        crate::pose_edit::apply(source, &role.edit, p, q, i, n, other.as_deref());
+                        crate::pose_edit::apply(edit_bind, &role.edit, p, q, i, n, other.as_deref());
                     }
                 }
-                if let Some(source) = standing_source {
+                if let Some(source) = standing_source.filter(|_| !absolute) {
                     retarget_standing(source, sk, &mut out)?;
                 }
                 if phone_grip {
