@@ -108,7 +108,15 @@ fn far_lamp_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
         // no two street lamps look alike from far off: the city's own 18,500 are 3000 K LED
         // (SFPUC), others still high-pressure sodium (the share 0.3 is inferred), each at its own
         // strength, and a fifth are mostly behind a tree or a roof edge (inferred)
-        if (lu_u01(seed ^ 1640531535u) < 0.3) {
+        if (skyu.fog2.z > 0.0) {
+            // (`--night-colors`) the district's lamp, a fifth of them another (a replaced head, a
+            // private or park light; inferred)
+            var tint = sky_district_lamp(l.pos.xz);
+            if (lu_u01(seed ^ 40503u) < 0.2) {
+                tint = sky_lamp_type(lu_u01(seed ^ 1640531535u));
+            }
+            out.rad = tint * dot(out.rad, vec3<f32>(0.2126, 0.7152, 0.0722));
+        } else if (lu_u01(seed ^ 1640531535u) < 0.3) {
             out.rad = vec3<f32>(2.1, 0.78, 0.10) * (dot(out.rad, vec3<f32>(0.2126, 0.7152, 0.0722)) * skyu.lamps.x) + out.rad * (1.0 - skyu.lamps.x);
         }
         let own = exp2(mix(-1.6, 0.6, lu_u01(seed ^ 2545933u))) * select(1.0, 0.25, lu_u01(seed ^ 58349u) < 0.2);

@@ -87,6 +87,16 @@ fn far_car_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
         candela = 6.0 + 700.0 * f * f * f * f * high;
         color = select(vec3<f32>(1.0, 0.91, 0.78), vec3<f32>(1.0, 0.76, 0.48), car.b.z > 0.5);
     }
+    if (skyu.fog2.z > 0.0) {
+        // (`--night-colors`) halogen (3200 K) and LED (5500 K) headlamps, and in slow traffic a
+        // third of the cars on their brakes (shares inferred)
+        let pick = sky_night_hash(f32(ii >> 1u), 3.0);
+        if (!tail) {
+            color = select(vec3<f32>(1.0, 0.72, 0.42), vec3<f32>(0.88, 0.94, 1.0), pick < 0.45);
+        } else if (pick > 0.66) {
+            candela = candela * 4.0;
+        }
+    }
     // a lamp's candela is its luminance: a red lamp is as many candela as a white one.
     color = color / max(dot(color, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-3);
     let intensity = candela * fc.px.w * skyu.bloom_w2.z * lamps_on;

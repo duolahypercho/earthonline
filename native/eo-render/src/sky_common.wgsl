@@ -110,7 +110,7 @@ struct Sky {
     more2: vec4<f32>,
     // natural_sky.rs `lamps`: x `--lamp-optics`, y the twilight's aerosol share
     lamps: vec4<f32>,
-    // natural_sky.rs `fog2`: x the fog top's drop with the billows (m), y the morning's share
+    // natural_sky.rs `fog2`: x the fog top's drop with the billows (m), y the morning's share, z `--night-colors`
     fog2: vec4<f32>,
     // (`--sky-ground-light`) rgb the ground's albedo under the air (`at_ms_main`), w bit 1 on;
     // w bit 2 (`--sky-fit`) the clear sky held inside the CIE clear skies (`at_fit_on`)
@@ -227,6 +227,37 @@ const SKY_ABOVE_BANK_SHARE: f32 = 0.15;
 fn sky_dusk_lamp_share(sun_y: f32, on: f32) -> f32 {
     return mix(1.0, mix(0.25, 1.0, smoothstep(-0.035, -0.14, sun_y)), clamp(on, 0.0, 1.0));
 }
+
+// (`--night-colors`, natural_sky.rs) The street lamps' light by district, as linear colour at
+// luminance 1: high-pressure sodium (2100 K), 3000 K LED (the city's own conversion, SFPUC: about
+// 18,500 lamps), 4000 K LED and metal halide. The city utility's lamps are about 60 % of the city's
+// (a press figure), so the sodium share is taken from the rest; the shares and the districts'
+// size (about 350 m) are INFERRED. `h` 0..1 picks the type.
+fn sky_lamp_type(h: f32) -> vec3<f32> {
+    var c = vec3<f32>(1.0, 0.64, 0.33); // 3000 K
+    if (h < 0.30) {
+        c = vec3<f32>(1.0, 0.40, 0.07); // sodium
+    } else if (h > 0.90) {
+        c = vec3<f32>(0.62, 1.0, 0.78); // metal halide, greenish
+    } else if (h > 0.76) {
+        c = vec3<f32>(0.86, 0.94, 1.0); // 4000 K and up
+    }
+    return c / dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+fn sky_night_hash(x: f32, y: f32) -> f32 {
+    return fract(sin(x * 127.1 + y * 311.7) * 43758.5453);
+}
+
+// The district's own lamp: one type over a neighbourhood block of the utility's circuits.
+fn sky_district_lamp(xz: vec2<f32>) -> vec3<f32> {
+    let cell = floor(xz / 350.0);
+    return sky_lamp_type(sky_night_hash(cell.x, cell.y));
+}
+
+// (`--night-colors`) the share of the night's air light kept over far land, so that it joins the
+// sky's foot (measured in the frame: 70 of 550).
+const SKY_NIGHT_AIR_SHARE: f32 = 0.13;
 
 fn sky_above_bank(eye_y: f32, dh: f32, lid: f32, on: f32) -> f32 {
     if (!(on > 0.0)) {

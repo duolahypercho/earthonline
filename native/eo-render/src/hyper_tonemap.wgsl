@@ -267,6 +267,14 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         c = c * sun_wb;
     }
 
+    // (`--night-colors`, natural_sky.rs) a night camera: the frame was exposed for a lit street as
+    // the eye adapts, and a picture of a city at night is a long exposure (f/2, 1/48 s, ISO 1600 to
+    // 3200 is EV100 about 3): 2.5 stops more once the sky is dark, so walls, hills and the sky's
+    // glow are there beside the lamps
+    if (skyu.fog2.z > 0.0) {
+        c = c * exp2(2.5 * skyu.fog2.z * smoothstep(-0.10, -0.22, skyu.atmo.y));
+    }
+
     // 4. Restrained coated-prime cos^4 optical falloff (~10% at 16:9 corners).
     let tf = vec2<f32>(skyu.cluster.z * skyu.cluster.w, skyu.cluster.z);
     let a = (pos / dims * 2.0 - 1.0) * tf;

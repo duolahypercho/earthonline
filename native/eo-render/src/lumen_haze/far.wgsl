@@ -41,7 +41,12 @@ fn rs_lhz_night_air(ray: vec3f) -> vec3f {
     let level = max(lk_luma(glow) * mix(.56, .74, low), .0011 / exposure);
     let dark = 1. - smoothstep(.06, .22, lk_luma(glow) * exposure);
     let graded = select(0., deep * .88 * dark, SF_AAA_AERIAL && skyu.atmo3.x <= .5);
-    return dome + mix(glow, indigo * (level / max(lk_luma(indigo), 1e-4)), graded);
+    let air = dome + mix(glow, indigo * (level / max(lk_luma(indigo), 1e-4)), graded);
+    // (`--night-colors`) no brighter than the sky behind (sky_resolve.wgsl `rs_aaa_vol`)
+    if (skyu.fog2.z > 0.0) {
+        return air * mix(1.0, SKY_NIGHT_AIR_SHARE, deep);
+    }
+    return air;
 }
 
 // `lit` and `keep` (rgb, a) with the haze from the lit fog's far to `dist` (< 0, the sky: as they

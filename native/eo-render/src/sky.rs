@@ -1039,7 +1039,7 @@ pub struct SkyUniform {
     more2: [f32; 4],
     // natural_sky.rs `lamps`: x `--lamp-optics`, y the twilight's aerosol share
     lamps: [f32; 4],
-    // natural_sky.rs `fog2`: x the fog top's drop with the billows (m), y the morning's share
+    // natural_sky.rs `fog2`: x the fog top's drop with the billows (m), y the morning's share, z `--night-colors`
     fog2: [f32; 4],
     // (`--sky-ground-light`) rgb the ground's albedo under the air (sky_atmo_luts.wgsl
     // `at_ms_main`'s ground term), w on (1/0)
