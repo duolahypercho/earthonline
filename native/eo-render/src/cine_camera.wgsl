@@ -161,6 +161,10 @@ fn cam_columns(dims: vec2<u32>) -> vec2<u32> {
 // Only cam_local in the legacy camera reads the bilateral grid. The two
 // global curves still need both histograms, white balance and point sources.
 fn cam_needs_local_grid() -> bool {
+    // (`--room-local-exposure`) the display pass reads the grid
+    if (cine.cam12.x > 0.0 && (cine.cam10.x > 0.0 || cine.cam12.y > 0.0)) {
+        return true;
+    }
     if (transport_fast() && SF_ONE_CAMERA) {
         return false;
     }

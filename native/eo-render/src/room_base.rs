@@ -80,6 +80,7 @@ pub const MEMBERS: &[(&str, &str, &[&str])] = &[
     ("indoor_meter.rs", "indoor-reach", CAMERA),
     ("indoor_white.rs", "indoor-white", CAMERA),
     ("natural_sky.rs", "room-exposure", CAMERA),
+    ("natural_sky.rs", "room-local-exposure", CAMERA),
 ];
 /// The hit cells in rooms.
 const CELLS: &[&str] = &["interior-volumes", "rt-gi", "lumen", "light-field", "bounce-by-ray", "lumen-hit-cache"];

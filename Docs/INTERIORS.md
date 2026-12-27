@@ -8,7 +8,7 @@ Each rule below is on with `--interior-light`. Its own `--no-` form still refuse
 
 | Area | Switches |
 | --- | --- |
-| Camera and colour | `--room-exposure`, `--indoor-meter`, `--indoor-reach`, `--indoor-white` |
+| Camera and colour | `--room-exposure`, `--room-local-exposure`, `--indoor-meter`, `--indoor-reach`, `--indoor-white` |
 | Lamps | `--bulb-light`, `--room-lamp-limit` |
 | Traced light | `--rooms-by-traced-light`, `--room-bounce-mean`, `--room-cell-memory`, `--room-sun-patch`, `--ray-true-albedo`, `--ray-turf-tone` (only with `--one-lawn`) |
 | Steadiness and edges | `--room-light-frames`, `--room-shared-weights`, `--room-smooth`, `--room-edge-light` |
