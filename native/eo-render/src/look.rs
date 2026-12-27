@@ -2062,6 +2062,8 @@ pub struct LookGpu {
     /// True when the primary solar key light is active (`key_dir.w > 0 && sun.y > -0.02`),
     /// allowing `rt_shadow` to skip full-frame no-op compute dispatches at night.
     sun_shadow_active: std::sync::atomic::AtomicBool,
+    /// The key light's sine of altitude this frame, as f32 bits.
+    key_sine: std::sync::atomic::AtomicU32,
     /// the cascade planes and refresh mask the last `update` wrote for the shadow cull.
     shadow_planes: Mutex<([[f32; 4]; 18], u32)>,
     /// the shadow-cull uniform the last `update` wrote, the count recovery's
@@ -4307,6 +4309,7 @@ fn sf_select_receiver(
         // (`--shade-fix`) the traced sun shadow only darkens (rt_composite.wgsl; shade_fix.rs)
         "SHADE_FIX" => crate::shade_fix::enabled(),
         "FAR_SHADE_BY_RAY" => crate::far_shade_by_ray::on(),
+        "SUN_ONE_ANSWER" => crate::sun_rule::one_answer_on(),
         "RAYS_LEAVE_STAND_INS" => crate::rays_leave_stand_ins::on(),
         // (`--turf-sward`) the lawn sward's material, with the turf (`--no-turf` drops it as it drops the blades)
         "TURF_SWARD" => f.turf_sward && f.nature & NATURE_TURF != 0,
@@ -7387,6 +7390,7 @@ impl LookGpu {
             shadows_suppressed: std::sync::atomic::AtomicBool::new(false),
             station_fixed_exposure: std::sync::atomic::AtomicBool::new(false),
             sun_shadow_active: std::sync::atomic::AtomicBool::new(true),
+            key_sine: std::sync::atomic::AtomicU32::new(1f32.to_bits()),
             shadow_planes: Mutex::new(([[0.0; 4]; 18], 0)),
             cull_params: Mutex::new((None, None, false)),
             shadow_ranges: Mutex::new(None),
@@ -7634,6 +7638,10 @@ impl LookGpu {
     /// True when the solar key light casts shadows this frame (`key_dir.w > 0 && sun.y > -0.02`).
     pub fn sun_shadow_active(&self) -> bool {
         self.sun_shadow_active.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn key_sine(&self) -> f32 {
+        f32::from_bits(self.key_sine.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// The renderer's specialization, including for pipelines attached
@@ -9383,6 +9391,7 @@ impl LookGpu {
         };
         let mut u = u;
         let l_len2 = u.key_dir[0] * u.key_dir[0] + u.key_dir[1] * u.key_dir[1] + u.key_dir[2] * u.key_dir[2];
+        self.key_sine.store((u.key_dir[1] / l_len2.max(1e-12).sqrt()).to_bits(), std::sync::atomic::Ordering::Relaxed);
         self.sun_shadow_active.store(
             u.key_dir[3] > 0.0 && u.sun[1] > -0.02 && l_len2 >= 1e-6,
             std::sync::atomic::Ordering::Relaxed,

@@ -331,6 +331,13 @@ fn rc_upsample_pt(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32
 // always normal-aware (even without `--rt-refine`) so crisp contact shadows under
 // wheels, feet, hydrants, poles, and kerbs never bleed across perpendicular surfaces.
 fn rc_upsample_shadow(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
+    // (`--sun-footprint`) a full-resolution answer is read where it lies
+    if (textureDimensions(t).x == textureDimensions(rc_gb_n).x) {
+        if (textureLoad(tz, p, 0).r < 0.0) {
+            return rc_value(vec4<f32>(0.0), 0.0);
+        }
+        return rc_value(textureLoad(t, p, 0), 1.0);
+    }
     let fd = vec2<i32>(rc_view.size.zw);
     let hd = vec2<i32>(rc_view.size.xy);
     let z_tol = 0.03 * vd + min(0.10, 0.02 * vd + 0.008);
