@@ -798,6 +798,9 @@ fn sp_sky_mean() -> vec3<f32> {
     return 0.5 * (w_drawn_sky(up, w_atmo_dome(up)) + hz);
 }
 
+// (`--break-peel`) the most the sun through thin foam adds, x the horizon
+const W_FOAM_GLOW_CAP: f32 = 0.2;
+
 fn sp_foam_albedo(fresh: f32) -> vec3<f32> {
     // (thick fresh foam reflects 0.6-0.8; under the sun it is held to 0.42 so it stays
     // under sunlit cloud tops as the sky draws them; under a deck it returns most of the sky's light)
@@ -933,7 +936,14 @@ fn fs_surf(i: SurfOut) -> @location(0) vec4<f32> {
     let lsun = look.key_dir.xyz;
     let cos_t = dot(vdir, lsun);
     let hg = 0.75 / (4.0 * WG_PI * pow(max(1.25 - cos_t, 1e-3), 1.5));
-    let glow = min(look.key.xyz * sun_vis * wg_smooth(-0.02, 0.08, lsun.y) * hg * 0.2 * (1.0 - 0.6 * fo.thick) * (1.0 - 0.85 * clamp(look.wx.x, 0.0, 1.0)), vec3<f32>(lk_luma(look.horizon.xyz) * 1.5));
+    var glow = min(look.key.xyz * sun_vis * wg_smooth(-0.02, 0.08, lsun.y) * hg * 0.2 * (1.0 - 0.6 * fo.thick) * (1.0 - 0.85 * clamp(look.wx.x, 0.0, 1.0)), vec3<f32>(lk_luma(look.horizon.xyz) * 1.5));
+    if (W_BREAK_PEEL) {
+        // only a thin lip passes the sun: broken water backlit by a low sun is
+        // grey, about half the low sky in photographs of Ocean Beach at dusk
+        // (held to 1.5 x the horizon the whole wave stood as a white wall)
+        let thin = 1.0 - fo.thick;
+        glow = min(glow * thin * thin, vec3<f32>(lk_luma(look.horizon.xyz) * W_FOAM_GLOW_CAP));
+    }
     // (at a low sun the foam's colour is held toward a warm white: the light's hue at half its
     // saturation; the churned zone reads as foam, not as sand of the same hue)
     let low = wg_smooth(0.3, 0.05, lsun.y);

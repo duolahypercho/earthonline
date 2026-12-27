@@ -402,6 +402,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--shop-signs-lit".into(), "--no-shop-signs-lit".into()));
     registered.insert(("--victorian-fronts".into(), "--no-victorian-fronts".into()));
     registered.insert(("--tower-variety".into(), "--no-tower-variety".into()));
+    registered.insert(("--cable-fittings".into(), "--no-cable-fittings".into()));
     registered.insert(("--night-balance".into(), "--no-night-balance".into()));
     registered.insert(("--facade-orders".into(), "--no-facade-orders".into()));
     registered.insert(("--shed-walls".into(), "--no-shed-walls".into()));
