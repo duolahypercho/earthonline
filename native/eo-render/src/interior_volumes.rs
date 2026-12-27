@@ -337,6 +337,38 @@ impl InteriorVolume {
             .fold(1.0, f32::min)
     }
 
+    /// (`--room-exposure`) 0..1: how far an eye outside is looking into this room: its nearest
+    /// wall within reach (all of it at 2.5 m, none from 6 m) and in the middle of the frame (all
+    /// within 12 deg of `forward`, none past 35). Inside the box it is the eye's share that counts.
+    pub fn doorway_weight(&self, eye: [f32; 3], forward: [f32; 3]) -> f32 {
+        use eo_look::math::smoothstep;
+        if self.contains(eye) {
+            return 0.0;
+        }
+        let [x, z] = self.world_to_local([eye[0], eye[2]]);
+        let [.., w, d] = self.origin_extent;
+        // local to world: the inverse of `inv_basis`
+        let [a, b, c, e] = self.inv_basis;
+        let det = a * e - b * c;
+        if det.abs() < 1e-9 || w <= 0.0 || d <= 0.0 {
+            return 0.0;
+        }
+        let (lx, lz) = (x.clamp(0.0, w), z.clamp(0.0, d));
+        let p = [
+            self.origin_extent[0] + (e * lx - b * lz) / det,
+            eye[1].clamp(self.y_bounds_flags[0], self.y_bounds_flags[1]),
+            self.origin_extent[1] + (a * lz - c * lx) / det,
+        ];
+        let to = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+        let dist = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+        if dist >= 6.0 {
+            return 0.0;
+        }
+        let facing = if dist < 0.3 { 1.0 } else { (to[0] * forward[0] + to[1] * forward[1] + to[2] * forward[2]) / dist };
+        let near = 1.0 - smoothstep(2.5, 6.0, f64::from(dist));
+        (near * smoothstep(35f64.to_radians().cos(), 12f64.to_radians().cos(), f64::from(facing))) as f32
+    }
+
     /// CPU mirror of `look_common.wgsl::iv_box_weight`.
     pub fn eval_weight(&self, world: [f32; 3]) -> f32 {
         self.weight_for(world, crate::look::shader_features().enclosed_light)

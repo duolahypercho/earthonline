@@ -11,6 +11,12 @@
 //! steps wide. A place counts only on the pixel's own plane and facing its way, and less the
 //! further its light is from the pixel's, so an edge, a corner and a strong shadow stay. No ray
 //! and no pass more; outside the volumes the text of the pass is the same and the step unread.
+//! Where much of the reach is other surfaces (under furniture, in a shelf, on a chair's rail) the
+//! wide mean fades out: on the lab's off and on pictures it had lifted those shades.
+//!
+//! A surface with few frames behind it (the camera walking) takes a mean half as wide again, with
+//! a looser likeness, so a probe's one bright ray (a lamp met by chance) does not stand as a disc.
+//! From 48 frames on it is as above, so a still picture is the same.
 //!
 //! In a model on the lab's linear pictures of a closed dining room (8 half-resolution pixels a
 //! step) the patches fall from 7.3 to 4.0 % on the back wall (the offline render of that room has
@@ -84,29 +90,42 @@ pub(crate) fn atrous(mut s: String) -> String {
 // (`--room-smooth`; room_smooth.rs) `g` the pixel's normal and depth, `p` it from the eye, `r`
 // what the filter gave it.
 fn rs_room(hp: vec2i, g: vec4f, p: vec3f, r: vec4f) -> vec4f {{
-    let step = i32((u32(rt_water.lamps.w + .5) >> {SHIFT}u) & {MOST}u);
+    var step = i32((u32(rt_water.lamps.w + .5) >> {SHIFT}u) & {MOST}u);
     if (step == 0 || !(rt_iv_eval(p + rt.cam.xyz).seal_sky > .5)) {{ return r; }}
+    // a surface just come into view, or a room just entered, has few frames behind it: its mean is
+    // half as wide again and asks less of the light's likeness, until the history holds 48 frames
+    let young = 1. - smoothstep(8., 48., textureLoad(rt_in_c, hp, 0).x);
+    step = min(step + i32(f32(step) * .5 * young), {MOST});
+    let alike = mix(.6, 2., young);
     let sky = textureLoad(rt_in_sky, hp, 0).x;
     let own = rt_guide(r, sky);
     let plane = .01 + .004 * g.w;
     var sum = vec4f(0.);
     var wsum = 0.;
+    // how much of the mean's reach is this pixel's own plane
+    var own_plane = 0.;
+    var reach = 0.;
     for (var dy = -4; dy <= 4; dy++) {{
         for (var dx = -4; dx <= 4; dx++) {{
             let q = hp + vec2i(dx, dy) * step;
+            let spread = exp(-f32(dx * dx + dy * dy) / 8.);
+            reach += spread;
             if (any(q < vec2i(0)) || any(q >= vec2i(rt.size.xy))) {{ continue; }}
             let gq = textureLoad(rt_in_b, q, 0);
             if (gq.w < 0.) {{ continue; }}
             let c = textureLoad(rt_in_a, q, 0);
             let light = rt_guide(c, sky);
-            let w = exp(-f32(dx * dx + dy * dy) / 8. - abs(dot(rt_ray_rel(q, gq.w) - p, g.xyz)) / plane
-                - abs(light - own) / max(.6 * max(own, light), 1e-4)) * pow(max(dot(g.xyz, gq.xyz), 0.), rt.fade.z);
+            let same = exp(-abs(dot(rt_ray_rel(q, gq.w) - p, g.xyz)) / plane) * pow(max(dot(g.xyz, gq.xyz), 0.), rt.fade.z);
+            own_plane += spread * same;
+            let w = spread * same * exp(-abs(light - own) / max(alike * max(own, light), 1e-4));
             sum += c * w;
             wsum += w;
         }}
     }}
     if (!(wsum > 1e-4)) {{ return r; }}
-    return sum / wsum;
+    // near furniture, in a niche or on a thin thing much of the reach is other surfaces: what the
+    // three passes left stands there, with its contact shade
+    return mix(r, sum / wsum, smoothstep(.35, .85, own_plane / reach));
 }}
 "));
     s
