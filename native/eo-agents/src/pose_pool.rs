@@ -1710,6 +1710,8 @@ impl LivePosePool {
                 }
                 if !lib.meta.motion.styled() {
                     track.stride(&mut pose, req.agent, yaw, slot_state.prev_yaw, world_pos - slot_state.prev_world_pos, dt);
+                } else {
+                    track.sampled_walk(&pose, req.agent.speed / scale);
                 }
                 if live_motion_on {
                     actor_retarget::Footing::preserve_levers(&mut pose, bind);

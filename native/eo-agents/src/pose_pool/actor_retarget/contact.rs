@@ -45,6 +45,8 @@ pub(in crate::pose_pool) struct Footing {
     phase_bias: f32,
     cadence: Option<(f32, f32)>,
     stride_limit: Option<f32>,
+    sampled_z: Option<[f32; 2]>,
+    sampled_lift: [f32; 2],
     length: f32,
     turn_per_cycle: f32,
     step: [Option<(f32, f32)>; 2],
@@ -71,11 +73,36 @@ impl Footing {
         self.standing = standing;
     }
 
+    // A shoe can skim the floor in a captured walk. Toe height alone
+    // cannot tell a low swing from a plant. Use the measured motion in
+    // the pelvis frame so the forward shoe cannot tow the hips backwards.
+    pub(in crate::pose_pool) fn sampled_walk(&mut self, pose: &BipPose, speed: f32) {
+        if self.standing || self.turn.is_some() || speed <= 0.15 {
+            self.sampled_z = None;
+            return;
+        }
+        self.speed = speed;
+        let z = ANKLES.map(|foot| pose.pos[foot].z - pose.pos[0].z);
+        let Some(previous) = self.sampled_z.replace(z) else { return };
+        if !(1e-4..=0.1).contains(&self.dt) {
+            return;
+        }
+        let travel = self.dt * speed.max(0.6);
+        for i in 0..2 {
+            let forward = (z[i] - previous[i]) / travel;
+            let separation = ((z[i] - z[1 - i]) - (previous[i] - previous[1 - i])) / travel;
+            let swing = crate::pose_pool::smoothstep(-0.2, 0.9, forward)
+                * crate::pose_pool::smoothstep(0.15, 1.45, separation);
+            self.sampled_lift[i] = 0.032 * swing;
+        }
+    }
+
     // Turning without a walking clip needs a step. Replant the foot
     // furthest from the new heading while the other carries the weight.
     pub(in crate::pose_pool) fn turn(&mut self, yaw: f32, dt: f32, standing: bool) {
         self.standing = false;
         self.step = [None; 2];
+        self.sampled_lift = [0.; 2];
         self.dt = dt;
         self.speed = 0.;
         if !standing {
@@ -427,7 +454,8 @@ impl ActorRest {
         // These are walking and standing clips. Keep the swing lift and
         // remove only the penetration or common gap introduced by blending.
         let low = support.map(|p| p.0);
-        let gap = low[0].min(low[1]).max(0.);
+        let swing = tracks.as_ref().map_or([0.; 2], |t| t.sampled_lift);
+        let gap = (low[0] + swing[0]).min(low[1] + swing[1]).max(0.);
         let forward = rotation * Vec3::Z;
         let yaw = forward.x.atan2(forward.z);
         let mut heading = [yaw; 2];
@@ -450,7 +478,7 @@ impl ActorRest {
                 // their relative height until a turn takes over the support leg.
                 if track.turn.is_some() { track.lift(i) } else { low[i] - low[0].min(low[1]) }
             } else {
-                (low[i] - gap).max(tracks.as_ref().map_or(0., |t| t.lift(i)))
+                (low[i] - gap).max(swing[i]).max(tracks.as_ref().map_or(0., |t| t.lift(i)))
             };
             // A touchdown inside the existing contact tolerance
             // settles on the support plane before the tread reports a plant.
@@ -617,6 +645,34 @@ pub(in crate::pose_pool) fn shoe_fixture(bind: &[[f32; 3]]) -> Vec<AgentVertex> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_low_swing_releases_the_moving_shoe_without_lifting_its_support() {
+        let bind = crate::npc_live_motion::canonical_bip_bind();
+        let mut pose = BipPose::bind(&bind);
+        let mut track = Footing::default();
+        let dt = 1. / 60.;
+        track.turn(0., dt, false);
+        track.sampled_walk(&pose, 1.28);
+        assert_eq!(track.sampled_lift, [0.; 2]);
+        // Seen in a fitted captured walk. The swinging sole grazed the
+        // floor for 10 frames even as the ankle travelled forward.
+        for _ in 0..10 {
+            pose.pos[ANKLES[0]].z += 0.034;
+            pose.pos[ANKLES[1]].z -= 0.021;
+            track.turn(0., dt, false);
+            track.sampled_walk(&pose, 1.28);
+            assert!(track.sampled_lift[0] >= 0.024);
+            assert_eq!(track.sampled_lift[1], 0.);
+        }
+        track.turn(0., dt, false);
+        track.sampled_walk(&pose, 0.);
+        assert_eq!(track.sampled_lift, [0.; 2]);
+        pose.pos[ANKLES[1]].z += 0.3;
+        track.turn(0., dt, false);
+        track.sampled_walk(&pose, 1.28);
+        assert_eq!(track.sampled_lift, [0.; 2], "resumed on a stale step");
+    }
 
     #[test]
     fn measured_shoes_retain_mixed_and_repeated_toe_lanes() {

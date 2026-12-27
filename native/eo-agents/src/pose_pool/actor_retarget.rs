@@ -435,6 +435,7 @@ impl ActorRest {
         }
         let base = u32::try_from(lib.bones.len() / 3)?;
         let mut rows = Vec::with_capacity(total * N * 3);
+        let mut cycle = Vec::new();
         for (k, frame) in inputs.iter().enumerate() {
             let (seated, ground) = if self.authored_ankles.is_some() {
                 authored_clip_constraints(&lib.meta.motion, starts, k)
@@ -444,12 +445,6 @@ impl ActorRest {
             let mut mapped = self
                 .pose(frame, seated, clearance[k])
                 .with_context(|| format!("motion transfer at frame {k}"))?;
-            if packed && k < starts[1] {
-                let style = k / (lib.meta.motion.walk_frames as usize + 1);
-                if !lib.meta.motion.styles[style].phone && !lib.meta.motion.is_hands_occupied_style(style) {
-                    self.clear_hands(&mut mapped, eo_sim::output::HeldPropKind::None, mesh, Quat::IDENTITY);
-                }
-            }
             if ground {
                 // The same shoe may have a different heel and ball from the
                 // reference. Close the flat-ground gap before baking so even
@@ -457,6 +452,26 @@ impl ActorRest {
                 mapped = self
                     .grounded(&mapped, Vec3::ZERO, Quat::IDENTITY, 1., |_, _| 0., None)
                     .with_context(|| format!("measured sole contact at frame {k}"))?;
+            }
+            if packed && k < starts[1] {
+                let count = lib.meta.motion.walk_frames as usize + 1;
+                cycle.push(mapped);
+                if cycle.len() < count {
+                    continue;
+                }
+                let style = k / count;
+                let motion = &lib.meta.motion;
+                let source = &motion.styles[style];
+                let carried = motion.carry_gaits.iter().flatten().any(|ids| ids.contains(&style));
+                if !source.phone && !motion.is_hands_occupied_style(style) && !carried {
+                    self.walk_cycle(&mut cycle, mesh, source.stride_scale);
+                }
+                for sample in cycle.drain(..) {
+                    let end = rows.len() + N * 3;
+                    sample.write_skin_rows(&self.bind, &mut rows);
+                    rows.truncate(end);
+                }
+                continue;
             }
             mapped.write_skin_rows(&self.bind, &mut rows);
             rows.truncate((k + 1) * N * 3);

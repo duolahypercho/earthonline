@@ -136,6 +136,47 @@ impl ActorRest {
             ShoppingCart | Phone => return,
             _ => [true, false],
         };
+        let shifts = self.palm_clearance(pose, mesh, free);
+        for (side, wrist) in WRISTS.into_iter().enumerate() {
+            if free[side] {
+                let sign = if side == 0 { 1. } else { -1. };
+                swing_clear(pose, wrist, sign * shifts[side]);
+            }
+        }
+    }
+
+    // A packed walking slot contains independent captured cycles with a
+    // duplicate final sample. Fit one smooth clearance curve per cycle.
+    // A sharp change of the nearest hip plane should not snap the wrist.
+    pub(super) fn walk_cycle(&self, frames: &mut [BipPose], mesh: &[AgentVertex], stride: f32) {
+        let n = frames.len() - 1;
+        // Stride fitting extends the legs in the travel direction. Carry
+        // part of that change through the free shoulders around the centre
+        // of the captured swing, preserving the elbow and finger rotations.
+        let gain = stride.clamp(1., 1.3).sqrt() - 1.;
+        if gain > 0. {
+            for wrist in WRISTS {
+                let ray = |p: &BipPose| p.pos[wrist] - p.pos[wrist - 2];
+                let mean = frames[..n].iter().map(|p| ray(p).z).sum::<f32>() / n as f32;
+                for pose in &mut frames[..n] {
+                    let d = ray(pose);
+                    let free = crate::pose_pool::smoothstep(0.1, 0.3, -d.y);
+                    let angle = free * gain * (d.z - mean) / d.y.min(-0.1);
+                    pose.rotate_subtree(wrist - 2, Quat::from_rotation_x(angle.clamp(-0.08, 0.08)));
+                }
+            }
+        }
+        let needed: Vec<_> = frames[..n].iter()
+            .map(|pose| self.palm_clearance(pose, mesh, [true; 2]))
+            .collect();
+        for (pose, [left, right]) in frames[..n].iter_mut().zip(super::loop_clearance(&needed)) {
+            swing_clear(pose, J_L_HAND, left);
+            swing_clear(pose, J_R_HAND, -right);
+        }
+        frames[n] = frames[0].clone();
+    }
+
+    fn palm_clearance(&self, pose: &BipPose, mesh: &[AgentVertex], free: [bool; 2]) -> [f32; 2] {
         let point = self.skin_points(pose, mesh);
         // Three horizontal supports and a vertical distance in four lanes.
         // The first plane is fitted to this actor's gait. The diagonal
@@ -152,17 +193,15 @@ impl ActorRest {
                 }
             }
         }
-        for (side, wrist) in WRISTS.into_iter().enumerate() {
+        std::array::from_fn(|side| {
             if !free[side] {
-                continue;
+                return 0.;
             }
             let hand = self.hands.palms[side].iter().map(&point)
                 .map(|p| project(side, p))
                 .fold(Vec4::splat(f32::INFINITY), Vec4::min);
-            let sign = if side == 0 { 1. } else { -1. };
-            let shift = displacement(cloth[side] - hand, self.hands.slopes[side]);
-            swing_clear(pose, wrist, sign * shift);
-        }
+            displacement(cloth[side] - hand, self.hands.slopes[side])
+        })
     }
 
     // Use the measured phalanges instead of adding a second curl to a

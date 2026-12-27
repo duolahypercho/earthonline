@@ -3113,6 +3113,15 @@ impl Feeder {
                     let previous = *e;
                     let dt = frame.time - previous.seen;
                     let re_emerged = !is_cut_or_init && dt > 0.5;
+                    // A walker can disappear for one snapshot and return
+                    // with a fresh simulation phase. Continuity filtering
+                    // would mistake that reset for backwards packet jitter.
+                    // Keep the chosen style, re-anchor only its phase.
+                    if is_cut_or_init || re_emerged
+                        || self.last_build_time.is_some_and(|last| previous.seen < last - 1e-6)
+                    {
+                        e.motion.seen = false;
+                    }
                     if re_emerged {
                         // Re-emerging from an indoor portal or recycled ID: fade in smoothly.
                         e.first_seen = frame.time;

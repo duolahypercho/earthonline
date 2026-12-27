@@ -8344,11 +8344,20 @@ mod tests {
         let bind = lib.meta.metahuman_actor.as_ref().unwrap().actor_bind(model).unwrap();
         let mut pool = LivePosePool::new(1);
         let mut samples = Vec::new();
+        let motion = &lib.meta.motion;
+        let style = if motion.styled() { motion.style_index("Neutral").unwrap() } else { 0 };
+        let seconds = if motion.styled() {
+            f64::from(motion.walk_of(0, style)[0]) / 1.28
+        } else {
+            f64::from(lib.meta.clip_seconds[eo_agents::CLIP_WALK as usize])
+        };
         for frame in 0..150 {
             let t = frame as f64 / 60.;
-            let phase = (t / f64::from(lib.meta.clip_seconds[eo_agents::CLIP_WALK as usize])).fract();
+            // The full walk slot spans multiple independent captures.
+            // Drive one measured stride, just as the feeder does.
+            let anim = motion.walk_anim(style, t / seconds);
             let actor = eo_agents::GpuAgent {
-                model, speed: 1.28, clip: eo_agents::CLIP_WALK, anim: phase as f32,
+                model, speed: 1.28, clip: eo_agents::CLIP_WALK, anim,
                 pos: [0., 0., 1.28 * t as f32], rot: glam::Quat::IDENTITY.to_array(), scale: 1.,
                 color: u32::MAX, ..Default::default()
             };
@@ -8609,7 +8618,20 @@ mod tests {
         assert_eq!(library.hd_heads.len(), 1);
         let actor = library.meta.hero_models.iter().find(|h| h.model == model).unwrap();
         let base_vertex = actor.base_vertex;
-        assert_eq!(actor.vertex_count, 188786);
+        // The source has 188786 vertices. A close portrait with a
+        // groom map compacts precisely the odd flyaway ribbons.
+        if portrait {
+            let path = dir.join("1/hair.eom");
+            let hair = std::fs::read(path).unwrap();
+            let n = u32::from_le_bytes(hair[4..8].try_into().unwrap()) as usize;
+            let removed = hair[16..].chunks_exact(52).take(n).filter(|v|
+                v[48] == eo_agents::HERO_GROOM_FLYAWAY && v[50] % 2 != 0 && v[51] == 0x86
+            ).count();
+            assert_eq!(removed, 52632);
+            assert_eq!(actor.vertex_count + removed as u32, 188786);
+        } else {
+            assert_eq!(actor.vertex_count, 188786);
+        }
         assert!(actor.has_morphs);
         let make = |lib| {
             let mut f = Feeder::new(Arc::new(lib), Ground::Flat, None, SEED_INT).unwrap();
