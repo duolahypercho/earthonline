@@ -177,7 +177,8 @@ pub struct CineUniform {
     /// `0.0` outdoors and with `--no-station-patina`). Zero without the features.
     pub cam9: [f32; 4],
     /// (`--room-exposure`) x the eye's share in an interior volume (0 outdoors and without the
-    /// switch): the room's own meter, balance and curve by it.
+    /// switch): the room's own meter, balance and curve by it. y a room exposure held by hand
+    /// (EV; 0 metered); z (`--true-sunset`) the dusk's largest under-correction (EV).
     pub cam10: [f32; 4],
 }
 
@@ -3493,6 +3494,8 @@ impl CineGpu {
         }
         if camera {
             u.apply_indoor_white(room_white, crate::look::shader_features().hyper_tonemap);
+            // (`--true-sunset`) the most a dusk is left darker than a full correction, EV
+            u.cam10[2] = crate::lab::toggle_u32("dusk_cap_centi", 70) as f32 / 100.0;
             // (`--room-exposure`) the hyper camera's alone
             if crate::look::shader_features().hyper_tonemap {
                 u.cam10[0] = volumes_indoor.unwrap_or(0.0).clamp(0.0, 1.0) * crate::natural_sky::room_exposure();
