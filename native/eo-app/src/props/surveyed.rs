@@ -118,10 +118,30 @@ fn half_depth(full: f32, fitted: f32, wall: Option<f32>) -> f32 {
 /// off, the row and `size`.
 pub(super) fn sized(facts: &LibFacts, p: &Prop, row: usize) -> Option<(usize, [f32; 3])> {
     let [width, height, depth] = stature(size(facts, p)?, place(p));
-    Some(match survey_models::forms::shape(row, place(p), [height, width]) {
+    // (`--tree-individual`) its own crown, and its form picked as for another tree
+    let ([width, height, depth], pick) = if eo_render::tree_individual::on() {
+        individual([width, height, depth], place(p))
+    } else {
+        ([width, height, depth], [height, width])
+    };
+    Some(match survey_models::forms::shape(row, place(p), pick) {
         Some(shape) => (shape.row_ref, shape.placed(height, width, depth)),
         None => (row, [width, height, depth]),
     })
+}
+
+/// (`--tree-individual`) The tree's own drawn size, and the height and width its form is picked
+/// for: crowns 0.75 to 1.3 as wide and 0.85 to 1.15 as tall as the record gives, one in twelve
+/// young or ailing (0.65), and the form of a tree up to a third taller or wider than itself, so
+/// neighbours of one species and trunk do not share a mesh. The depth toward a wall grows less.
+fn individual([width, height, depth]: [f32; 3], place: u64) -> ([f32; 3], [f32; 2]) {
+    let unit = |salt: u64| (((place ^ salt).wrapping_mul(0xd1b5_4a32_d192_ed03) >> 40) & 0xffff) as f32 / 65535.0;
+    let thin = if unit(1) < 0.083 { 0.65 } else { 1.0 };
+    let across = (0.75 + 0.55 * unit(2)) * thin;
+    let up = (0.85 + 0.30 * unit(3)) * thin;
+    let drawn = [width * across, height * up, depth * across.min(1.1)];
+    let pick = [drawn[1] * (0.72 + 0.56 * unit(4)), drawn[0] * (0.68 + 0.64 * unit(5))];
+    (drawn, pick)
 }
 
 /// (`--tree-stature`, off by default) Each tree its own height and crown width: the city's record
@@ -190,6 +210,15 @@ mod tests {
         assert!(row.iter().all(|f| (0.75..1.25).contains(&f[1])));
     }
     use crate::props::Props2Args;
+
+    #[test]
+    fn individual_trees_of_one_record_differ() {
+        let row: Vec<_> = (0..200u64).map(|k| individual([6.0, 8.0, 6.0], k * 7919 + 3)).collect();
+        let widths = row.iter().map(|r| r.0[0]).fold((f32::MAX, f32::MIN), |(l, h), w| (l.min(w), h.max(w)));
+        assert!(widths.0 < 4.0 && widths.1 > 7.4, "{widths:?}");
+        assert!(row.windows(2).filter(|p| (p[0].1[0] - p[1].1[0]).abs() > 0.4).count() > 140, "neighbours pick other forms");
+        assert!(row.iter().all(|r| r.0[2] <= 6.0 * 1.1 + 1e-3));
+    }
 
     #[test]
     fn survey_models_require_one_placed_tree_and_one_confirmed_record() {
