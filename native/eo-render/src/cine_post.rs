@@ -185,7 +185,8 @@ pub struct CineUniform {
     /// its own reading). `cam10.w` is the doorway's weight.
     pub cam11: [f32; 4],
     /// (`--room-local-exposure`) x its strength in a room, y its share out of doors (0; lab
-    /// toggle `local_out_centi`).
+    /// toggle `local_out_centi`); z, w (`--indoor-white`) green's and blue's gain over red's
+    /// toward the room's lamps (0: none).
     pub cam12: [f32; 4],
 }
 
@@ -3018,6 +3019,9 @@ pub struct CineGpu {
     doorway: Mutex<f32>,
     /// (`--room-exposure`) the eye jumped or turned right round since the last frame.
     jumped: Mutex<u8>,
+    /// (`--indoor-white`) the balance toward the room's lamps: green's and blue's gain over red's
+    /// (0: none).
+    lamp_white: Mutex<[f32; 2]>,
     /// (eo-app `--clip`) the clip's own lens `(focus_m, f_number)`, None as before.
     clip_lens: Mutex<Option<(f32, f32)>>,
 }
@@ -3332,7 +3336,7 @@ impl CineGpu {
                 .collect()
         };
         let camera = camera_in.then(|| CameraGpu::new(device));
-        Self { pipeline, bgl, uniform, uniform_upstream, photo, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None), doorway: Mutex::new(0.0), jumped: Mutex::new(0), clip_lens: Mutex::new(None) }
+        Self { pipeline, bgl, uniform, uniform_upstream, photo, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None), doorway: Mutex::new(0.0), jumped: Mutex::new(0), lamp_white: Mutex::new([0.0; 2]), clip_lens: Mutex::new(None) }
     }
 
     /// One bind group per post source (the HDR scene, the resolved history 0, 1).
@@ -3446,6 +3450,10 @@ impl CineGpu {
 
     pub(crate) fn set_jumped(&self, jumped: u8) {
         *self.jumped.lock().unwrap() = jumped;
+    }
+
+    pub(crate) fn set_lamp_white(&self, gains: [f32; 2]) {
+        *self.lamp_white.lock().unwrap() = gains;
     }
 
     pub(crate) fn set_doorway(&self, weight: f32) {
@@ -3589,7 +3597,8 @@ impl CineGpu {
             u.cam10[3] = *self.doorway.lock().unwrap() * crate::natural_sky::room_exposure();
             let ev = |name: &str, dflt: u32| crate::lab::toggle_u32(name, dflt).min(300) as f32 / 100.0;
             u.cam11 = [ev("door_meter_centi", 150), ev("door_lift_centi", 100), ev("window_hold_centi", 80), f32::from(*self.jumped.lock().unwrap())];
-            u.cam12 = [crate::natural_sky::room_local_exposure(), ev("local_out_centi", 0), 0.0, 0.0];
+            let [wg, wb] = *self.lamp_white.lock().unwrap();
+            u.cam12 = [crate::natural_sky::room_local_exposure(), ev("local_out_centi", 0), wg, wb];
         }
         if camera && crate::look::shader_features().portrait_dof {
             if let Some((focus_m, f_num)) = *self.portrait_dof.lock().unwrap() {
@@ -5425,6 +5434,22 @@ mod clip_lens_tests {
             "room_ev = log2(0.18 * CAM_CD_PER_UNIT / max(look.key.w, 1e-12) * 100.0 / 12.5) - cine.cam10.y;"] {
             assert!(w.contains(part), "{part}");
         }
+    }
+
+    /// (`--room-exposure`) outside a door the meter opens no further than the lit side can take:
+    /// the wall's top 2 % stays at or under the ceiling whatever the dark asks for.
+    #[test]
+    fn a_door_does_not_burn_the_wall_beside_it() {
+        let open = |ask: f64, lit: f64, corr: f64| ask.clamp(0.0, 1.5).min((0.6 - lit - corr).max(0.0));
+        // a shaded porch opens fully, a sunlit wall 0.9 stops under 1 takes 1.5, one at the ceiling none
+        assert_eq!(open(2.0, -2.0, 0.0), 1.5);
+        assert!((open(2.0, -0.4, 0.0) - 1.0).abs() < 1e-9);
+        assert_eq!(open(2.0, 0.9, 0.0), 0.0);
+        for lit in [-3.0, -1.0, 0.0, 0.5] {
+            assert!(lit + open(2.0, lit, 0.0) <= 0.6 + 1e-9);
+        }
+        let w = crate::wgsl!("cine_camera.wgsl");
+        assert!(w.contains("max(CAM_DOOR_CEIL - lit - corr, 0.0)) * door_w;") && w.contains("if (wa_cum[b] >= 0.98 * total) {"));
     }
 
     /// (`--night-exposure`) the night toe: a mirror of the meter's slope and `cam_night_toe`. A dim
