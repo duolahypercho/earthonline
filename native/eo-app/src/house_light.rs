@@ -365,6 +365,8 @@ fn open_house(e: &KitEntry) -> Vec<InteriorVolume> {
         recess: Some([d.recess_s0, d.recess_s1, (d.w0 + d.w1) / 2.0]).filter(|r| r[1] - r[0] > 0.5),
         storeys,
         floors,
+        rooms: inner.rooms.iter().filter(|r| r.kind != "patio" && r.kind != "lightwell").map(|r| (r.storey, r.rect)).collect(),
+        sill: e.sill,
         panes,
     })
 }

@@ -255,7 +255,7 @@ impl InteriorVolume {
     pub(crate) fn for_lighting(mut self, enclosed: bool) -> Self {
         // Off restores the original canopy record. Only legacy roof-only
         // records infer a sealed box from an exactly opaque roof.
-        if !enclosed && (self.portal_rect[2] as u32 & IV_ROOF_SIDES) != 0 {
+        if !enclosed && (self.portal_rect[2] as u32 & IV_ROOF_SIDES) != 0 && (self.portal_rect[2] as u32 & IV_PORTAL_TRANSLUCENT_ROOF) != 0 {
             self.portal_rect[2] = IV_PORTAL_TRANSLUCENT_ROOF as f32;
         }
         let both = IV_SEAL_SKY | IV_SEAL_SUN;
