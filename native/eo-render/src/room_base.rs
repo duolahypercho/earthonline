@@ -154,6 +154,89 @@ pub struct RoomSpec {
     pub glass_roof: f64,
     /// Its lamps are tubes (their highlight is a line).
     pub tubes: bool,
+    /// Each side's glazed or open span (front, back, left, right; along the side, from the local
+    /// origin; none where empty) and the lowest sill and highest head (world y), as `with_openings`
+    /// took them from the openings. `--room-sun-patch` samples these.
+    pub spans: [[f64; 2]; 4],
+    pub heights: [f64; 2],
+}
+
+/// The sides in the order of `IV_PORTAL_*`'s bits.
+const SIDE_BITS: [u32; 4] = [IV_PORTAL_FRONT, IV_PORTAL_BACK, IV_PORTAL_LEFT, IV_PORTAL_RIGHT];
+/// An opening farther than this from every side of a box is not one of its walls' (m).
+const OF_THE_WALL_M: f64 = 1.2;
+
+/// A span of 0..1 as two twelve-bit numbers in one float (0: none): what a volume carries for
+/// room_sun_patch.rs `rsp_rect`.
+fn pack([a, b]: [f64; 2]) -> f32 {
+    let lo = (a.clamp(0.0, 1.0) * 4095.0).floor();
+    let hi = (b.clamp(0.0, 1.0) * 4095.0).ceil();
+    if hi > lo { (lo * 4096.0 + hi) as f32 } else { 0.0 }
+}
+
+fn unpack(c: f32) -> Option<[f32; 2]> {
+    let n = c.max(0.0).round() as u32;
+    (n > 0).then(|| [(n >> 12) as f32 / 4095.0, (n & 4095) as f32 / 4095.0])
+}
+
+/// Where `--room-sun-patch` takes its places on side `k` of a volume of the base: along from, to,
+/// up from, to (world y). The processor's form of the shader's `rsp_rect`.
+pub fn sample_rect(v: &InteriorVolume, k: usize) -> [f32; 4] {
+    let along = v.origin_extent[if k < 2 { 2 } else { 3 }];
+    let [floor, top, ..] = v.y_bounds_flags;
+    let [a, b] = unpack(v.haze_params[k]).map_or([0.0, along], |s| s.map(|x| x * along));
+    let high = (floor + 2.4).min(top);
+    let [low, high] = unpack(v.probe_box_max[3]).map_or([(floor + 0.4).min(high - 0.2), high], |s| s.map(|x| floor + x * (top - floor)));
+    [a, b, low, high]
+}
+
+impl RoomSpec {
+    /// The room with `windows` in its walls, each the world points of one window, door or pane
+    /// (the very geometry the wall is cut with): the sides they stand on are open, each side's
+    /// span and the heights are theirs. A window nearest no side within `OF_THE_WALL_M`, or
+    /// outside the storey, is not this box's.
+    pub fn with_openings(mut self, windows: &[Vec<[f64; 3]>]) -> Self {
+        let det = self.across[0] * self.back[1] - self.across[1] * self.back[0];
+        let [w, d] = self.size;
+        let (mut spans, mut heights) = ([[f64::MAX, f64::MIN]; 4], [f64::MAX, f64::MIN]);
+        for window in windows.iter().filter(|p| !p.is_empty()) {
+            let local: Vec<[f64; 3]> = window
+                .iter()
+                .map(|p| {
+                    let (dx, dz) = (p[0] - self.origin[0], p[2] - self.origin[1]);
+                    [(dx * self.back[1] - dz * self.back[0]) / det, p[1], (dz * self.across[0] - dx * self.across[1]) / det]
+                })
+                .collect();
+            let [x, y, z]: [f64; 3] = std::array::from_fn(|i| local.iter().map(|p| p[i]).sum::<f64>() / local.len() as f64);
+            let inside = |v: f64, size: f64| v > -OF_THE_WALL_M && v < size + OF_THE_WALL_M;
+            if y < self.floor || y > self.top || !inside(x, w) || !inside(z, d) {
+                continue;
+            }
+            let Some((k, away)) = [z, d - z, x, w - x].map(f64::abs).into_iter().enumerate().min_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
+            if away > OF_THE_WALL_M {
+                continue;
+            }
+            let (axis, side) = if k < 2 { (0, w) } else { (2, d) };
+            for p in &local {
+                spans[k] = [spans[k][0].min(p[axis].clamp(0.0, side)), spans[k][1].max(p[axis].clamp(0.0, side))];
+                heights = [heights[0].min(p[1].max(self.floor)), heights[1].max(p[1].min(self.top))];
+            }
+        }
+        for (k, s) in spans.into_iter().enumerate() {
+            if s[1] > s[0] {
+                self.spans[k] = s;
+                self.open |= SIDE_BITS[k];
+            }
+        }
+        if heights[1] > heights[0] {
+            self.heights = heights;
+            self.reach = heights[1] - self.floor;
+        }
+        if self.spans[0][1] > self.spans[0][0] {
+            self.doorway = self.spans[0];
+        }
+        self
+    }
 }
 
 impl RoomSpec {
@@ -171,9 +254,6 @@ impl RoomSpec {
             }
         }
         let glazed = self.glass_roof > 0.0;
-        if glazed {
-            flags |= IV_SEAL_SUN;
-        }
         // all glass: its light is what comes through, and no fixed one
         let fill = if self.closed { FILL_CLOSED } else if self.glass_roof >= 1.0 { 0.0 } else { FILL_DAYLIT };
         let mut v = InteriorVolume::from_basis(self.origin, self.across, self.back, self.size, self.floor, self.top, flags)?
@@ -182,7 +262,15 @@ impl RoomSpec {
             .with_ambient_floor([1.0; 3], fill);
         if glazed {
             let seal = (1.0 - self.glass_roof) as f32;
-            v = v.with_roof_sides(seal, seal, self.open);
+            // the sun comes through the glass by its shadows: a sealed hit would see no patch
+            v = v.with_roof_sides(seal, 0.0, self.open);
+        }
+        if mark {
+            for (k, s) in self.spans.into_iter().enumerate() {
+                let side = self.size[usize::from(k >= 2)];
+                v.haze_params[k] = pack([s[0] / side, s[1] / side]);
+            }
+            v.probe_box_max[3] = pack(self.heights.map(|y| (y - self.floor) / (self.top - self.floor)));
         }
         let (lo, hi) = probe.unwrap_or_else(|| bounds(&v));
         let slot = v.probe_box_min[3];
@@ -259,7 +347,8 @@ pub fn nearest(groups: &[Vec<InteriorVolume>], eye: [f32; 3], held: &[InteriorVo
 
 /// Volumes that follow each other with one reflection box are one room.
 pub fn rooms_of(volumes: &[InteriorVolume]) -> Vec<Vec<InteriorVolume>> {
-    let same = |a: &InteriorVolume, b: &InteriorVolume| a.probe_box_min == b.probe_box_min && a.probe_box_max == b.probe_box_max;
+    // (the fourth numbers are each box's own)
+    let same = |a: &InteriorVolume, b: &InteriorVolume| a.probe_box_min[..3] == b.probe_box_min[..3] && a.probe_box_max[..3] == b.probe_box_max[..3];
     volumes.chunk_by(same).map(<[_]>::to_vec).collect()
 }
 
@@ -280,6 +369,19 @@ pub struct Footprint {
     pub floors: Vec<Vec<[f64; 2]>>,
     /// Each window: its middle in the world, and its half width and half height.
     pub panes: Vec<([f64; 3], [f64; 2])>,
+}
+
+/// A window's corner points: in the wall it faces, `half_w` each way along it.
+fn pane_points(c: [f64; 3], half_w: f64, half_h: f64, f: &Footprint) -> Vec<[f64; 3]> {
+    // along the front's wall or the side wall, whichever the window is nearer
+    let (dx, dz) = (c[0] - f.origin[0], c[2] - f.origin[1]);
+    let s = dx * f.u[0] + dz * f.u[1];
+    let across = f.ring.iter().map(|p| (p[0] - f.origin[0]) * f.u[0] + (p[1] - f.origin[1]) * f.u[1]);
+    let (lo, hi) = across.fold((f64::MAX, f64::MIN), |a, s| (a.0.min(s), a.1.max(s)));
+    let t = if (s - lo).min(hi - s) < 0.4 { f.n } else { f.u };
+    [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+        .map(|(a, b)| [c[0] + t[0] * half_w * a, c[1] + half_h * b, c[2] + t[1] * half_w * a])
+        .to_vec()
 }
 
 /// Its rooms' volumes: a box a storey over the outline, three where an entry recess is left
@@ -332,7 +434,7 @@ pub fn footprint(f: &Footprint) -> Vec<InteriorVolume> {
         });
         for &[a, b, w] in boxes.iter().chain(bay.as_ref().filter(|b| b[1] - b[0] > 0.6)) {
             let (u0, u1) = ((front[0] - a).max(0.0), (front[1] - a).min(b - a));
-            parts.push(RoomSpec {
+            let spec = RoomSpec {
                 origin: [f.origin[0] + f.u[0] * a + f.n[0] * w, f.origin[1] + f.u[1] * a + f.n[1] * w],
                 across: f.u,
                 back: [-f.n[0], -f.n[1]],
@@ -343,7 +445,11 @@ pub fn footprint(f: &Footprint) -> Vec<InteriorVolume> {
                 doorway: if u1 > u0 { [u0, u1] } else { [0.0, 0.0] },
                 reach: head,
                 ..RoomSpec::default()
-            });
+            };
+            // the spans from the same windows; the sides and the front's portal stay as found
+            let of_wall: Vec<_> = f.panes.iter().map(|&(c, [half_w, half_h])| pane_points(c, half_w, half_h, f)).collect();
+            let cut = spec.with_openings(&of_wall);
+            parts.push(RoomSpec { spans: cut.spans, heights: cut.heights, ..spec });
         }
     }
     volumes(&parts)
@@ -523,7 +629,7 @@ fn carried(at: [f64; 3], yaw: f64, [x, y, z]: [[f64; 2]; 3]) -> RoomSpec {
 /// A lift car's room: `floor` its floor's middle, `yaw` out of its doors, `open` how far they are.
 /// Shut, no daylight comes in.
 pub fn lift_room(floor: [f64; 3], yaw: f64, open: f64) -> Option<InteriorVolume> {
-    use eo_landmarks::access::{CAR_DEPTH_M, CAR_HEIGHT_M, CAR_WIDTH_M};
+    use eo_landmarks::access::{CAR_DEPTH_M, CAR_DOOR_H_M, CAR_DOOR_M, CAR_HEIGHT_M, CAR_WIDTH_M};
     let [w, d] = [CAR_WIDTH_M * 0.5, CAR_DEPTH_M * 0.5];
     // local z runs from the doors in, against the way out
     let car = carried(floor, yaw + std::f64::consts::PI, [[-w, w], [0.0, CAR_HEIGHT_M], [-d, d]]);
@@ -533,6 +639,8 @@ pub fn lift_room(floor: [f64; 3], yaw: f64, open: f64) -> Option<InteriorVolume>
         doorway: if shut { [0.0; 2] } else { [0.0, CAR_WIDTH_M] },
         reach: if shut { 0.0 } else { CAR_HEIGHT_M },
         closed: shut,
+        spans: if shut { [[0.0; 2]; 4] } else { [[w - CAR_DOOR_M * 0.5, w + CAR_DOOR_M * 0.5], [0.0; 2], [0.0; 2], [0.0; 2]] },
+        heights: if shut { [0.0; 2] } else { [floor[1], floor[1] + CAR_DOOR_H_M] },
         ..car
     }
     .volume(None)
@@ -557,7 +665,9 @@ pub fn boat_room(body: &str, at: [f64; 3], yaw: f64) -> Option<InteriorVolume> {
     let bounds = cabin(body)?;
     let room = carried(at, yaw, bounds);
     let all = IV_PORTAL_FRONT | IV_PORTAL_BACK | IV_PORTAL_LEFT | IV_PORTAL_RIGHT;
-    RoomSpec { open: all, doorway: [0.0, room.size[0]], reach: bounds[1][1] - bounds[1][0], glass_roof: 1.0, ..room }.volume(None)
+    let [w, d] = room.size;
+    let heights = [room.floor, room.top];
+    RoomSpec { open: all, doorway: [0.0, w], reach: bounds[1][1] - bounds[1][0], glass_roof: 1.0, spans: [[0.0, w], [0.0, w], [0.0, d], [0.0, d]], heights, ..room }.volume(None)
 }
 
 /// How an interior of the game takes its light.
@@ -641,7 +751,9 @@ mod tests {
         assert!(closed.flags() & (IV_SEAL_SUN | IV_SEAL_SKY) == IV_SEAL_SUN | IV_SEAL_SKY);
         assert_eq!(closed.ambient_floor[3], FILL_CLOSED);
         let hall = RoomSpec { glass_roof: 0.25, ..room(0.0) }.marked(None, true).unwrap();
-        assert_eq!([hall.portal_rect[0], hall.portal_rect[1]], [0.75, 0.75]);
+        // the sky's share is filtered, the sun is not: it comes by its shadows
+        assert_eq!([hall.portal_rect[0], hall.portal_rect[1]], [0.75, 0.0]);
+        assert_eq!(hall.flags() & IV_SEAL_SUN, 0);
         assert!(hall.portal_rect[2] as u32 & IV_PORTAL_FRONT != 0);
     }
 
@@ -847,6 +959,86 @@ mod tests {
         }
         // an opal globe is some hundreds of candela, not thousands
         assert!(fitting(l(crate::shop_lights::INTERIOR_TUBE_Z_KIND), GLOBE_LM).candela < 600.0);
+    }
+
+    /// From the room's middle through a window's middle the sampler's rectangle is met, and
+    /// through the wall beside it it is not.
+    fn declared_where_cut(v: &InteriorVolume, side: usize, window: &[[f64; 3]]) {
+        let [w, d] = [v.origin_extent[2], v.origin_extent[3]];
+        let [floor, top, ..] = v.y_bounds_flags;
+        let to = |p: [f64; 3]| {
+            let [x, z] = v.world_to_local([p[0] as f32, p[2] as f32]);
+            [x, p[1] as f32, z]
+        };
+        let pts: Vec<_> = window.iter().map(|&p| to(p)).collect();
+        let mid: [f32; 3] = std::array::from_fn(|i| pts.iter().map(|p| p[i]).sum::<f32>() / pts.len() as f32);
+        let centre = [w / 2.0, (floor + top) / 2.0, d / 2.0];
+        // where the ray from the centre through `q` leaves the box by this side
+        let [axis, along] = if side < 2 { [2, 0] } else { [0, 2] };
+        let face = [0.0, d, 0.0, w][side];
+        let on = |q: [f32; 3]| {
+            let t = (face - centre[axis]) / (q[axis] - centre[axis]);
+            std::array::from_fn::<f32, 3, _>(|i| centre[i] + (q[i] - centre[i]) * t)
+        };
+        let [a, b, lo, hi] = sample_rect(v, side);
+        let hit = |p: [f32; 3]| (a - 0.01..=b + 0.01).contains(&p[along]) && (lo - 0.01..=hi + 0.01).contains(&p[1]);
+        // (the window's middle set onto the wall's face, as a pane set back in its reveal stands)
+        let mut q = mid;
+        q[axis] = face;
+        assert!(hit(on(q)), "side {side}: {:?} outside {:?}", on(q), [a, b, lo, hi]);
+        let mut beside = q;
+        beside[along] = if b + 0.3 < v.origin_extent[if side < 2 { 2 } else { 3 }] { b + 0.3 } else { a - 0.3 };
+        assert!(!hit(on(beside)), "side {side}: the wall beside is declared {:?}", [a, b]);
+    }
+
+    fn pane(x: [f64; 2], y: [f64; 2], z: [f64; 2]) -> Vec<[f64; 3]> {
+        vec![[x[0], y[0], z[0]], [x[1], y[0], z[1]], [x[0], y[1], z[0]], [x[1], y[1], z[1]]]
+    }
+
+    #[test]
+    fn every_interiors_windows_are_declared_where_the_walls_are_cut() {
+        // a house, the stucco home's and Beaver Street's way: points of the panes themselves
+        let house = [pane([1.0, 2.6], [0.8, 2.2], [0.05, 0.05]), pane([3.0, 4.0], [0.9, 2.1], [7.9, 7.9]), pane([5.9, 5.9], [1.0, 2.0], [2.0, 3.0])];
+        let v = room(0.0).with_openings(&house).marked(None, true).unwrap();
+        assert_eq!(v.portal_rect[2] as u32, IV_PORTAL_FRONT | IV_PORTAL_BACK | IV_PORTAL_RIGHT);
+        for (side, w) in [(0, &house[0]), (1, &house[1]), (3, &house[2])] {
+            declared_where_cut(&v, side, w);
+        }
+        // a window in another storey, or out in the yard, is not this room's
+        let other = [pane([1.0, 2.0], [3.5, 4.5], [0.0, 0.0]), pane([1.0, 2.0], [1.0, 2.0], [-3.0, -3.0])];
+        assert_eq!(RoomSpec { open: 0, ..room(0.0) }.with_openings(&other).open, 0);
+        // an open house with no plan
+        let f = Footprint {
+            origin: [0.0, 0.0],
+            u: [1.0, 0.0],
+            n: [0.0, 1.0],
+            ring: vec![[0.0, 0.0], [8.0, 0.0], [8.0, -12.0], [0.0, -12.0]],
+            storeys: vec![[0.0, 2.7]],
+            panes: vec![([5.0, 1.4, 0.0], [0.6, 0.7]), ([8.0, 1.4, -6.0], [0.5, 0.5])],
+            ..Footprint::default()
+        };
+        let v = footprint(&f)[0];
+        declared_where_cut(&v, 0, &pane([4.4, 5.6], [0.7, 2.1], [0.0, 0.0]));
+        declared_where_cut(&v, 3, &pane([8.0, 8.0], [0.9, 1.9], [-6.5, -5.5]));
+        // a lift car's door, open
+        let car = lift_room([0.0, 10.0, 0.0], 0.0, 1.0).unwrap();
+        let front = eo_landmarks::access::CAR_DEPTH_M * 0.5;
+        declared_where_cut(&car, 0, &pane([-0.5, 0.5], [10.1, 12.0], [front, front]));
+        // the Ferry Building's end fanlight
+        let [z0, z1, y0, y1] = eo_landmarks::ferry_interior::end_fanlight();
+        let hall = RoomSpec { size: [30.0, 22.8], top: 19.4, glass_roof: 0.26, ..room(0.0) };
+        let fan = pane([0.0, 0.0], [y0, y1], [z0, z1]);
+        declared_where_cut(&hall.with_openings(&[fan.clone()]).marked(None, true).unwrap(), 2, &fan);
+    }
+
+    /// The shader reads the same numbers as `sample_rect`.
+    #[test]
+    fn the_sun_patchs_kernel_reads_the_bases_spans() {
+        let text = include_str!("room_sun_patch.rs");
+        for part in ["& 64u", "v.haze_params[k]", "v.probe_box_max.w", "n >> 12u", "n & 4095u", "/ 4095."] {
+            assert!(text.contains(part), "{part}");
+        }
+        assert_eq!(IV_ROOM_BASE, 64);
     }
 
     /// What a white ceiling takes from one lamp has the lamp record's own ratios, and a warm

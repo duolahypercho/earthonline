@@ -784,6 +784,23 @@ impl GasStation {
         eo_render::look::InteriorEnclosure::from_basis([origin.x, origin.z], [across.x, across.y], [back.x, back.y], mid.y + 0.03, mid.y + self.shop.1)
     }
 
+    /// The shop's door (`[left, right, front z]`, `lintel`) and every glass triangle of the
+    /// model, in the world; `with_openings` keeps those in the shop's walls.
+    fn shop_openings(&self, [left, right, front]: [f64; 3], lintel: f64) -> Vec<Vec<[f64; 3]>> {
+        let at = |x: f64, y: f64, z: f64| self.point(x, y, z).to_array();
+        let mut out = vec![vec![at(left, 0.05, front), at(right, 0.05, front), at(left, lintel, front), at(right, lintel, front)]];
+        for part in self.model.parts.iter().filter(|p| self.model.materials[p.material as usize].name.contains("glass")) {
+            let first = part.first_index as usize;
+            for t in self.model.indices[first..first + part.index_count as usize].chunks_exact(3) {
+                out.push(t.iter().map(|&i| {
+                    let p = self.model.positions[i as usize];
+                    at(p[0].into(), p[1].into(), p[2].into())
+                }).collect());
+            }
+        }
+        out
+    }
+
     /// The shop in metres, without the legacy market's scaled basis or side glazing.
     pub(crate) fn shop_volume(&self) -> Option<eo_render::interior_volumes::InteriorVolume> {
         use eo_render::interior_volumes::{IV_PORTAL_FRONT, IV_SEAL_SKY, IV_SEAL_SUN, IV_TUBE_SPEC, InteriorVolume};
@@ -812,6 +829,8 @@ impl GasStation {
                 tubes: true,
                 ..Default::default()
             }
+            // the doorway, and the model's own glass in the shop's walls
+            .with_openings(&self.shop_openings([left, right, z0], lintel))
             .volume(None);
         }
         let volume = InteriorVolume::from_basis(
