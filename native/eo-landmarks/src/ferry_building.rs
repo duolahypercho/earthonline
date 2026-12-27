@@ -4754,6 +4754,7 @@ pub fn arcade_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
             ));
         }
     }
+    let mut out = crate::night_balance::hold(out, crate::night_balance::Kind::Arcade);
     out.extend(crate::ferry_interior::interior_day_lights(base_y));
     out
 }
@@ -4773,7 +4774,7 @@ pub fn portal_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
     let mid_pav = 0.5 * (ap.pu0 + ap.pu1);
     let pp = PAV_V2_PITCH_M;
     let colour = crate::lights::unit_luminance(0xffbd72);
-    [mid_pav - pp, mid_pav, mid_pav + pp]
+    let lights: Vec<crate::LandmarkLight> = [mid_pav - pp, mid_pav, mid_pav + pp]
         .into_iter()
         .enumerate()
         .map(|(idx, cx)| {
@@ -4789,7 +4790,8 @@ pub fn portal_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
                 0.48,
             )
         })
-        .collect()
+        .collect();
+    crate::night_balance::hold(lights, crate::night_balance::Kind::Arcade)
 }
 
 /// (`--ferry-architecture`, Sheet A-01) Three warm `3500K` `covered_road = true` interior practical
@@ -4807,7 +4809,7 @@ pub fn pavilion_gallery_2f_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
     let mid_pav = 0.5 * (ap.pu0 + ap.pu1);
     let pp = PAV_V2_PITCH_M;
     let warm_2900k = crate::lights::unit_luminance(0xffc074);
-    [mid_pav - pp, mid_pav, mid_pav + pp]
+    let lights: Vec<crate::LandmarkLight> = [mid_pav - pp, mid_pav, mid_pav + pp]
         .into_iter()
         .map(|cx| {
             let mut l = crate::lights::light(
@@ -4822,7 +4824,8 @@ pub fn pavilion_gallery_2f_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
             l.covered_road = true;
             l
         })
-        .collect()
+        .collect();
+    crate::night_balance::hold(lights, crate::night_balance::Kind::Room)
 }
 
 #[cfg(test)]

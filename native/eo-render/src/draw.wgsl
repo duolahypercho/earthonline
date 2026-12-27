@@ -2612,6 +2612,10 @@ fn fc_glow(albedo: vec3<f32>, code: f32, world: vec3<f32>, n_raw: vec3<f32>) -> 
     }
 // sf:end
     g.emit = col * select(box_gain, neon_gain, neon);
+    if (SS_SIGNS_LIT) {
+        let tube_hue = col / max(max(col.r, col.g), max(col.b, 1e-4));
+        g.emit = select(col * (SS_FACE / SS_CD_PER_GAIN), tube_hue * (SS_TUBE / SS_CD_PER_GAIN), neon);
+    }
     g.q = world - vec3<f32>(0.0, 1.2, 0.0);
     g.n = vec3<f32>(n_raw.x, 0.0, n_raw.z);
     return g;
@@ -2716,7 +2720,8 @@ fn sgn_sign(s: ptr<function, Surface>, g: SgnCode, t: vec2<f32>, du: vec2<f32>, 
         cov = textureSampleGrad(sgn_atlas, kit_sampler, at, i32(g.cell), gx, gy).rg;
         if (g.mode == SGN_NEON) {
             // the tubes' glow on their board: the tube mask a few levels down.
-            halo = textureSampleGrad(sgn_atlas, kit_sampler, at, i32(g.cell), gx * 10.0, gy * 10.0).g;
+            let spread = select(10.0, 3.5, SS_SIGNS_LIT); // (`--shop-signs-lit`: close about the tube)
+            halo = textureSampleGrad(sgn_atlas, kit_sampler, at, i32(g.cell), gx * spread, gy * spread).g;
         }
     } else if (inside) {
         cov = vec2<f32>(sgn_cov(sgn_box(vec2<f32>(x, y), vec2<f32>(0.46 * aspect, 0.09), 0.0), fw));
@@ -2771,6 +2776,11 @@ fn sgn_sign(s: ptr<function, Surface>, g: SgnCode, t: vec2<f32>, du: vec2<f32>, 
         (*s).albedo = mix((*s).albedo, mix(vec3<f32>(0.5), neon * 0.6, 0.4), tube);
         (*s).rough = mix((*s).rough, 0.15, tube);
         o.emit = neon * (tube * n_gain + halo * h_gain);
+        if (SS_SIGNS_LIT) {
+            let hue = neon / max(max(neon.r, neon.g), max(neon.b, 1e-4));
+            let glow = SS_HALO * smoothstep(0.02, 0.3, halo) * (1.0 - tube);
+            o.emit = hue * ((tube + glow) * SS_TUBE / SS_CD_PER_GAIN);
+        }
     } else {
         let field = (*s).albedo;
         (*s).albedo = mix(field, ink * 0.9, letters);
@@ -2781,6 +2791,17 @@ fn sgn_sign(s: ptr<function, Surface>, g: SgnCode, t: vec2<f32>, du: vec2<f32>, 
             // lit through: brightest between the lamps, falling off toward the edges.
             let b_gain = select(FC_BOX_GAIN, FC_BOX_GAIN * 1.15, SF_AAA_DETAIL);
             o.emit = (*s).albedo * b_gain * (1.0 - 0.25 * smoothstep(0.3, 0.85, abs(y)));
+        }
+        if (SS_SIGNS_LIT) {
+            // light letters on a coloured field, or dark letters on a lit one
+            let dark_ink = dot(ink, vec3<f32>(0.2126, 0.7152, 0.0722)) < 0.15;
+            if (g.mode == SGN_LIT_LETTERS && !dark_ink) {
+                o.emit = (ink * (letters * SS_LETTERS) + field * ((1.0 - letters) * SS_FIELD)) / SS_CD_PER_GAIN;
+            } else if (g.mode == SGN_LIT_LETTERS) {
+                o.emit = field * ((1.0 - letters) * SS_FACE / SS_CD_PER_GAIN);
+            } else {
+                o.emit = (*s).albedo * (SS_FACE / SS_CD_PER_GAIN * (1.0 - 0.25 * smoothstep(0.3, 0.85, abs(y))));
+            }
         }
     }
     if (g.mode == 0u) {
@@ -4298,6 +4319,14 @@ const HS_ROOM_TRACED: bool = false;
 // (`--shop-signs-lit`; look.rs sets it) signs shine in cd/m2: a box face some 300, a neon tube some 1000.
 const SS_SIGNS_LIT: bool = false;
 const SS_CD_PER_GAIN: f32 = 1200.0;
+// What a sign shows (cd/m2; INFERRED). A neon or LED tube's brightest channel is held near 1.5 times
+// the 300 where the night exposure turns a colour white; only tubes shine, with 5 % about each on a
+// dark board. A box face stays under 200 so its field keeps its colour and the letters read.
+const SS_TUBE: f32 = 450.0;
+const SS_HALO: f32 = 0.05;
+const SS_FACE: f32 = 200.0;
+const SS_LETTERS: f32 = 220.0;
+const SS_FIELD: f32 = 60.0;
 
 // sf:INDOOR_FINISH&INTERIOR_VOLUMES-
 fn ivf_room() -> bool { return false; }

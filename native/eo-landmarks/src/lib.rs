@@ -41,6 +41,7 @@ pub mod grove; // the groves round Coit and Sutro towers
 pub mod inland_water; // all 72 SF inland water bodies (lakes, lagoons, ponds, reservoirs, basins)
 pub mod lift_car; // a lift car's interior as a transit lift's is finished (`--no-lift-interior`)
 pub mod lights;
+pub mod night_balance; // (`--night-balance`) landmark lights held to a ratio of the street's
 pub mod market_street_detail; // Market Street corridor photorealism & 1:1 SF streetscape (`--no-market-street-detail`)
 pub mod palace;
 pub mod palms;

@@ -95,6 +95,7 @@ pub fn rooms_wgsl(src: &str) -> String {
     }
     s.replace("const CL_DAY: u32 = 0u;", &format!("const CL_DAY: u32 = {}u;", today()))
         .replace("const CL_HOLIDAY: bool = false;", &format!("const CL_HOLIDAY: bool = {};", holiday()))
+        .replace("const CL_BALANCE: bool = false;", &format!("const CL_BALANCE: bool = {};", eo_landmarks::night_balance::on()))
 }
 
 /// rooms.wgsl's constants, off and on.
@@ -205,7 +206,8 @@ mod tests {
             assert!(off.contains(WW_OFF) && off.contains(SI_OFF));
             let all = |s: &str| s.replace(WL_OFF, WL_ONWARD).replace(WW_OFF, WW_ONWARD).replace(SI_OFF, SI_ONWARD).replace(GW_OFF, GW_ONWARD).replace(WV_OFF, WV_ONWARD).replace(TG_OFF, TG_ONWARD).replace(CL_OFF, CL_ONWARD)
         .replace("const CL_DAY: u32 = 0u;", &format!("const CL_DAY: u32 = {}u;", today()))
-        .replace("const CL_HOLIDAY: bool = false;", &format!("const CL_HOLIDAY: bool = {};", holiday())).replace("const CROWN_REAL: bool = false;", "const CROWN_REAL: bool = true;");
+        .replace("const CL_HOLIDAY: bool = false;", &format!("const CL_HOLIDAY: bool = {};", holiday()))
+        .replace("const CL_BALANCE: bool = false;", &format!("const CL_BALANCE: bool = {};", eo_landmarks::night_balance::on())).replace("const CROWN_REAL: bool = false;", "const CROWN_REAL: bool = true;");
             let ruled = all(&off);
             let near = look::with_shader_features(features, look::city_shader_source);
             assert!(near.contains(WL_OFF) && near.contains("fn lm_authored4("));

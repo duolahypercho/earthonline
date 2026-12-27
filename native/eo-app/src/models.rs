@@ -430,7 +430,8 @@ fn landmark_covered_shop_light(l: &eo_landmarks::LandmarkLight, shadowed: bool) 
     // Exterior/upper dusk-to-dawn corridor pools (`> 2,400 cd`, e.g. Harry Bridges Plaza golden
     // pools & 2F pavilion night gallery practicals) use the engine's native photocell ramp
     // (`security = 0.0` -> `lt.interior.z = interior_night_k`: strictly 0 in daylight, full power at dusk/night).
-    if corridor_on && cd > 2_400.0 {
+    // (under `--night-balance` the candela are small: the plaza's lamps still wait for dusk)
+    if corridor_on && (cd > 2_400.0 || (eo_landmarks::night_balance::on() && l.covered_road)) {
         gpu.security = 0.0;
     }
     gpu
