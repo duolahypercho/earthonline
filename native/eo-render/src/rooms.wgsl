@@ -4790,7 +4790,13 @@ fn wl_floor_share(group: u32, fl: i32, office: bool, env: vec4<f32>, work: vec4<
     // a tenant takes a floor or two: the state goes by pairs of floors, a quarter of them by the floor
     let own = wl_h(group, fl, 312u) < 0.25;
     let h = wl_h(group, select((fl + i32(hb * 2.0)) >> 1u, fl + 4096, own), 302u);
-    return select(select(0.04, 0.50, h < part), 1.0, h < full);
+    let storey = select(select(0.04, 0.50, h < part), 1.0, h < full);
+    if (CL_ON) {
+        // (`--city-lights`) whole dark and whole lit floors drew a tower as bars: each floor
+        // leans toward the building's usual share (the mean of the three states)
+        return mix(storey, full + 0.5 * (part - full) + 0.04 * (1.0 - part), 0.55);
+    }
+    return storey;
 }
 
 fn wl_tint(h: f32, office: bool) -> vec3<f32> {
@@ -4869,11 +4875,35 @@ fn nc_mean(mean: vec3<f32>, group: u32, fl: i32, office: bool) -> vec3<f32> {
     return nc_tint(group, fl, fl * 613, office) * (dot(mean, lum) * nc_level(group));
 }
 
+// (`--city-lights`) a building's own front: bay pitch and storey (m), the pier's share of a
+// bay, and whether it is one of the few glazed in ribbons. A model that has its facade's data
+// passes it (landmarks_surface.wgsl `lm_rule_light`); the rest draw by building (INFERRED
+// from the night photographs: fine separate points, each tower its own rhythm).
+struct WlFace {
+    bay: f32,
+    storey: f32,
+    pier: f32,
+    ribbon: bool,
+}
+
+fn wl_front(group: u32) -> WlFace {
+    if (!CL_ON) {
+        return WlFace(WL_BAY_M, WL_STOREY_M, 0.0, false);
+    }
+    let ribbon = wl_h(group, 0, 620u) < 0.15;
+    let pier = select(mix(0.28, 0.52, wl_h(group, 0, 623u)), 0.04, ribbon);
+    return WlFace(mix(1.8, 3.2, wl_h(group, 0, 621u)), WL_STOREY_M, pier, ribbon);
+}
+
 // the window of the wall at `pos` facing `n`; `up` its height up the pane or storey (0..1).
 fn wl_window(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool, env: vec4<f32>, work: vec4<f32>) -> WlWin {
+    return wl_window_of(group, n, pos, up, office, env, work, wl_front(group));
+}
+
+fn wl_window_of(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool, env: vec4<f32>, work: vec4<f32>, front: WlFace) -> WlWin {
     let gf = group ^ (wl_face(n) << 24u);
-    let fl = i32(floor(pos.y / WL_STOREY_M));
-    let bay = i32(floor(wl_along(pos, n) / WL_BAY_M));
+    let fl = i32(floor(pos.y / front.storey));
+    let bay = i32(floor(wl_along(pos, n) / front.bay));
     let key = fl * 977 + bay;
     var w: WlWin;
     let share = wl_floor_share(group, fl, office, env, work);
@@ -4886,6 +4916,25 @@ fn wl_window(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool, en
     var level = exp2(mix(-2.2, 0.35, wl_h(gf, key, 305u)));
     if (office) {
         level = exp2(mix(-1.3, 0.2, wl_h(gf, run, 306u))) * mix(0.8, 1.05, wl_h(gf, key, 307u));
+    }
+    if (CL_ON) {
+        // lit share up and level down, the building's mean light kept: each window has its own
+        // state (its tenant's run only leans it) and its own level, log-normal over about plus
+        // or minus 1.3 stops (blinds and desk lamps)
+        let was = select(share, share * 0.88, office);
+        let mean_level = select(0.598, 0.66, office);
+        let lit = min(1.6 * was, 0.95);
+        let tenant = fl * 613 + (bay >> select(1u, 3u, front.ribbon));
+        let run_on = step(wl_h(gf, tenant, 303u), lit);
+        let z = (wl_h(gf, key, 305u) + wl_h(gf, key, 306u) + wl_h(gf, key, 307u) - 1.5) * 2.0;
+        if (front.ribbon) {
+            on = run_on;
+            level = exp2(0.35 * z) / 1.03;
+        } else {
+            on = step(wl_h(gf, key, 304u), mix(lit, run_on, 0.45));
+            level = exp2(0.8 * z) / 1.166; // E[2^(0.8 z)], z near unit normal
+        }
+        level = level * mean_level * was / max(lit, 1e-3);
     }
     var tint = wl_tint(wl_h(gf, run, 308u), office);
     // the stair or lift core: one column in nine, lit on every floor.
@@ -4918,25 +4967,42 @@ fn wl_storey_mean(share: f32, office: bool) -> vec3<f32> {
 // storey's mean once a bay is under a pixel, then the building's once a storey is. `fx`, `fy`:
 // the pixel's footprint along the wall and up it, metres.
 fn wl_far_light(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32, fy: f32, env: vec4<f32>, work: vec4<f32>) -> vec3<f32> {
-    let fl = i32(floor(pos.y / WL_STOREY_M));
-    let w = wl_window(group, n, pos, fract(pos.y / WL_STOREY_M), office, env, work);
-    var a1 = smoothstep(0.35, 0.9, fx / WL_BAY_M);
-    var a2 = smoothstep(0.45, 1.0, fy / WL_STOREY_M);
+    return wl_far_light_of(group, n, pos, office, fx, fy, env, work, wl_front(group), 1.0);
+}
+
+// the share of its bay and storey that is window, as a factor whose mean is 1: the piers and
+// spandrels between the points, gone to the mean once a bay (a storey) is under a pixel
+fn wl_piers(n: vec3<f32>, pos: vec3<f32>, fx: f32, fy: f32, front: WlFace) -> f32 {
+    let wide = 1.0 - front.pier;
+    let high = select(0.78, 0.62, front.ribbon);
+    let px = mix(wv_pulse(wl_along(pos, n) / front.bay, wide, fx / front.bay), wide, smoothstep(0.7, 1.3, fx / front.bay));
+    let py = mix(wv_pulse(pos.y / front.storey, high, fy / front.storey), high, smoothstep(0.7, 1.3, fy / front.storey));
+    return (px / wide) * (py / high);
+}
+
+// `piers`: how much of the pier pattern to lay on (0 where the caller's own glass mask still
+// resolves them)
+fn wl_far_light_of(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32, fy: f32, env: vec4<f32>, work: vec4<f32>, front: WlFace, piers: f32) -> vec3<f32> {
+    let fl = i32(floor(pos.y / front.storey));
+    let w = wl_window_of(group, n, pos, fract(pos.y / front.storey), office, env, work, front);
+    var a1 = smoothstep(0.35, 0.9, fx / front.bay);
+    var a2 = smoothstep(0.45, 1.0, fy / front.storey);
     var near = w.light * w.on;
     if (skyu.fog2.z > 0.0 && a1 + a2 > 0.0) {
         // (`--night-colors`) a tower 4 km off sparkles: a few windows lit and bright. Up to three
         // bays or storeys a pixel the pixel is the mean of the windows under it, not of a whole
         // storey or building (which drew flat tan slabs)
-        let t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0)) * (0.25 * min(fx, 4.0 * WL_BAY_M));
-        let up = 0.25 * min(fy, 4.0 * WL_STOREY_M);
+        let t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0)) * (0.25 * min(fx, 4.0 * front.bay));
+        let up = 0.25 * min(fy, 4.0 * front.storey);
         near = vec3<f32>(0.0);
         for (var k = 0; k < 4; k = k + 1) {
             let q = pos + vec3<f32>(t.x, 0.0, t.y) * select(-1.0, 1.0, (k & 1) == 1) + vec3<f32>(0.0, up * select(-1.0, 1.0, k > 1), 0.0);
-            let s = wl_window(group, n, q, fract(q.y / WL_STOREY_M), office, env, work);
+            let s = wl_window_of(group, n, q, fract(q.y / front.storey), office, env, work, front);
             near += 0.25 * s.light * s.on;
         }
-        a1 = smoothstep(3.0, 4.0, fx / WL_BAY_M);
-        a2 = smoothstep(3.0, 4.0, fy / WL_STOREY_M);
+        // (`--city-lights`: finer bays, so the mean comes in sooner)
+        a1 = smoothstep(select(3.0, 1.8, CL_ON), select(4.0, 3.0, CL_ON), fx / front.bay);
+        a2 = smoothstep(select(3.0, 1.8, CL_ON), select(4.0, 3.0, CL_ON), fy / front.storey);
     }
     var light = mix(near, nc_mean(wl_storey_mean(wl_floor_share(group, fl, office, env, work), office), group, fl, office), a1);
     if (a2 > 0.0) {
@@ -4945,6 +5011,9 @@ fn wl_far_light(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32,
             mean = mean + nc_mean(wl_storey_mean(wl_floor_share(group, fl + k - 2, office, env, work), office), group, fl + k - 2, office);
         }
         light = mix(light, mean * 0.25, a2);
+    }
+    if (CL_ON && piers > 0.0) {
+        light = light * mix(1.0, wl_piers(n, pos, fx, fy, front), piers);
     }
     return light;
 }
@@ -4977,12 +5046,13 @@ const CW_STREAK: f32 = 0.30;
 const WW_PANEL: f32 = 0.16; // panel to panel, the whole spread
 
 // the rain's marks on a wall: a factor on its albedo, streaks under the parapet and under the sills.
-fn cw_streaks(gf: u32, along: f32, y: f32, depth_top: f32, storey: f32, fx: f32) -> f32 {
+// `sills`: how much of the runs under the sills to draw (they stand on `storey`'s own grid)
+fn cw_streaks(gf: u32, along: f32, y: f32, depth_top: f32, storey: f32, fx: f32, sills: f32) -> f32 {
     let col = i32(floor(along / 0.9));
     let h = wl_h(gf, col, 105u);
     let reach = mix(3.0, 26.0, wl_h(gf, col, 106u));
     let run = smoothstep(0.55, 0.95, h) * (1.0 - smoothstep(0.0, reach, depth_top));
-    let sill = smoothstep(0.70, 0.98, wl_h(gf, i32(floor(along / 0.6)) + i32(floor(y / storey)) * 613, 107u)) * fract(y / storey);
+    let sill = smoothstep(0.70, 0.98, wl_h(gf, i32(floor(along / 0.6)) + i32(floor(y / storey)) * 613, 107u)) * fract(y / storey) * sills;
     let broad = wl_h(gf, i32(floor(along / 5.5)), 108u) - 0.5;
     let keep = 1.0 - smoothstep(0.45, 1.8, fx);
     return 1.0 - CW_STREAK * (mix(0.16, max(run, 0.6 * sill), keep)) + 0.10 * broad;
@@ -4993,8 +5063,8 @@ fn ww_marks(group: u32, n: vec3<f32>, pos: vec3<f32>, top_y: f32, fx: f32) -> f3
     let gf = group ^ (wl_face(n) << 24u);
     let along = wl_along(pos, n);
     let key = i32(floor(along / 3.2)) * 977 + i32(floor(pos.y / 3.6));
-    let panel = (wl_h(gf, key, 111u) - 0.5) * WW_PANEL * (1.0 - smoothstep(0.8, 2.4, fx));
-    return cw_streaks(gf, along, pos.y, max(top_y - pos.y, 0.0), 3.6, fx) * (1.0 + panel);
+    let panel = (wl_h(gf, key, 111u) - 0.5) * WW_PANEL * (1.0 - smoothstep(0.8, 2.4, fx)) * wv_grid(fx);
+    return cw_streaks(gf, along, pos.y, max(top_y - pos.y, 0.0), 3.6, fx, wv_grid(fx)) * (1.0 + panel);
 }
 
 // a near wall's factor: the marks and the building's own tone and cast, as hlod_draw.wgsl
@@ -5063,6 +5133,14 @@ fn wv_pulse(x: f32, duty: f32, w: f32) -> f32 {
     return clamp((ib - ia) / width, 0.0, 1.0);
 }
 
+// The floor and bay terms are keyed by their own 3.6 x 3.2 m grid, which is not the building's.
+// Where its windows are drawn and can be counted, that grid showed as a second, fainter set of
+// windows between and under the real ones. Its weight (and that of every other fixed-grid mark):
+// none under 0.7 m a pixel, all of it from 1.6 m, where the real grid is no longer read.
+fn wv_grid(fw: f32) -> f32 {
+    return smoothstep(0.7, 1.6, fw);
+}
+
 fn wv_wall(group: u32, n: vec3<f32>, pos: vec3<f32>, base: f32, top: f32, curtain: f32, fx: f32, fy: f32) -> vec3<f32> {
     let gf = group ^ (wl_face(n) << 24u);
     let along = wl_along(pos, n);
@@ -5071,13 +5149,14 @@ fn wv_wall(group: u32, n: vec3<f32>, pos: vec3<f32>, base: f32, top: f32, curtai
     let block = (wl_h(gf, i32(floor(pos.y / (3.0 * WV_S))), 502u) - 0.5) * 0.14 * wv_fade(fy, 3.0 * WV_S);
     let run = (wl_h(gf, i32(floor(along / (3.0 * WV_B))), 503u) - 0.5) * 0.12 * wv_fade(fx, 3.0 * WV_B);
     let panel = (wl_h(gf, i32(floor(along / WV_B)) * 977 + fl, 504u) - 0.5) * 0.16 * min(wv_fade(fx, WV_B), wv_fade(fy, WV_S));
-    var tone = 1.0 + (storey + block + run + panel) * mix(1.0, 0.45, curtain);
-    tone *= 1.0 - 0.22 * (wv_pulse(pos.y / WV_S, 0.07, fy / WV_S) - 0.07);
+    let grid = wv_grid(max(fx, fy));
+    var tone = 1.0 + (storey + block + run + panel) * mix(1.0, 0.45, curtain) * grid;
+    tone *= 1.0 - 0.22 * (wv_pulse(pos.y / WV_S, 0.07, fy / WV_S) - 0.07) * grid;
     let tall = top - base;
     if (tall > 40.0) {
         let off = floor(wl_h(group, 1, 506u) * 14.0) / 14.0;
         let plant = wv_pulse(pos.y / (14.0 * WV_S) + off, 1.0 / 14.0, fy / (14.0 * WV_S));
-        tone *= 1.0 - 0.40 * (plant - 1.0 / 14.0);
+        tone *= 1.0 - 0.40 * (plant - 1.0 / 14.0) * grid;
     }
     if (tall > 20.0) {
         let at_base = 1.0 - smoothstep(7.5 - fy, 7.5 + fy, pos.y - base);
@@ -5095,7 +5174,7 @@ fn wv_glass(group: u32, n: vec3<f32>, pos: vec3<f32>, fx: f32, fy: f32) -> f32 {
     let fl = i32(floor(pos.y / WV_S));
     let floor_k = (wl_h(gf, fl, 511u) - 0.5) * 0.9 * wv_fade(fy, WV_S);
     let run_k = (wl_h(gf, i32(floor(wl_along(pos, n) / (2.0 * WV_B))) * 977 + fl, 512u) - 0.5) * 0.8 * min(wv_fade(fx, 2.0 * WV_B), wv_fade(fy, WV_S));
-    return 1.0 + floor_k + run_k;
+    return 1.0 + (floor_k + run_k) * wv_grid(max(fx, fy));
 }
 
 // the shadow a 0.2 m reveal's head casts down a window whose sill is at phase 0 and head at `wh`
@@ -5140,8 +5219,8 @@ const CL_ON: bool = false;
 const CL_DAY: u32 = 0u; // days since 1970, set when the shader is composed
 const CL_HOLIDAY: bool = false; // the light calendar (far_wear.rs): late November to 11 January
 // city-lights table: begin (tools/night_lights.py)
-const CL_N: u32 = 29u;
-const CL_AT = array<vec4<f32>, 29>(
+const CL_N: u32 = 30u;
+const CL_AT = array<vec4<f32>, 30>(
     vec4<f32>(1193.000, -2698.000, 35.000, 10.000),
     vec4<f32>(2268.000, -1929.000, 10.000, 12.000),
     vec4<f32>(2391.000, -888.000, 40.000, 60.000),
@@ -5154,9 +5233,9 @@ const CL_AT = array<vec4<f32>, 29>(
     vec4<f32>(1462.000, -1898.000, 22.000, 80.000),
     vec4<f32>(1462.000, -1898.000, 22.000, 100.000),
     vec4<f32>(1462.000, -1898.000, 12.000, 150.000),
-    vec4<f32>(4.000, -140.000, 30.000, 12.000),
+    vec4<f32>(4.000, -140.000, 24.000, 12.000),
     vec4<f32>(4.000, -140.000, 140.000, 8.000),
-    vec4<f32>(4.000, -140.000, 30.000, 12.000),
+    vec4<f32>(4.000, -140.000, 24.000, 12.000),
     vec4<f32>(4.000, -140.000, 140.000, 9.000),
     vec4<f32>(2806.000, 1114.000, 35.000, 0.000),
     vec4<f32>(1658.000, -876.000, 35.000, 0.000),
@@ -5170,8 +5249,9 @@ const CL_AT = array<vec4<f32>, 29>(
     vec4<f32>(-109.000, -66.000, 35.000, 0.000),
     vec4<f32>(1375.000, -1559.000, 35.000, 0.000),
     vec4<f32>(1887.000, -1644.000, 35.000, 0.000),
-    vec4<f32>(2116.000, -1294.000, 35.000, 0.000));
-const CL_Y = array<vec4<f32>, 29>(
+    vec4<f32>(2116.000, -1294.000, 35.000, 0.000),
+    vec4<f32>(4.000, -140.000, 28.000, 14.000));
+const CL_Y = array<vec4<f32>, 30>(
     vec4<f32>(89.900, 155.900, 1.000, 6.000),
     vec4<f32>(15.500, 76.500, 1.000, 3.000),
     vec4<f32>(196.000, 210.000, 0.000, 5.000),
@@ -5184,10 +5264,10 @@ const CL_Y = array<vec4<f32>, 29>(
     vec4<f32>(199.000, 264.000, 2.000, 1.000),
     vec4<f32>(199.000, 254.000, 2.000, 1.000),
     vec4<f32>(254.000, 266.000, 0.000, 1.000),
-    vec4<f32>(50.800, 110.800, 1.000, 1.000),
-    vec4<f32>(16.800, 50.800, 1.000, 1.000),
-    vec4<f32>(50.800, 110.800, 1.000, 1.000),
-    vec4<f32>(16.800, 50.800, 1.000, 1.000),
+    vec4<f32>(72.800, 110.800, 1.000, 1.000),
+    vec4<f32>(16.800, 48.800, 1.000, 1.000),
+    vec4<f32>(72.800, 110.800, 1.000, 1.000),
+    vec4<f32>(16.800, 48.800, 1.000, 1.000),
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
@@ -5200,10 +5280,12 @@ const CL_Y = array<vec4<f32>, 29>(
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
-    vec4<f32>(0.000, 1.000, 0.000, 1.000));
-const CL_WHEN = array<u32, 29>(0u, 0u, 0u, 0u, 0u, 0u, 1u, 2u, 2u, 1u, 2u, 2u, 1u, 1u, 2u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
-const CL_MODEL = array<u32, 29>(1u, 1u, 0u, 0u, 0u, 0u, 1u, 1u, 1u, 0u, 0u, 0u, 1u, 1u, 1u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
-const CL_RGB = array<vec3<f32>, 174>(
+    vec4<f32>(0.000, 1.000, 0.000, 1.000),
+    vec4<f32>(48.800, 72.800, 1.000, 1.000));
+const CL_WHEN = array<u32, 30>(0u, 0u, 0u, 0u, 0u, 0u, 1u, 2u, 2u, 1u, 2u, 2u, 1u, 1u, 2u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
+const CL_MODEL = array<u32, 30>(1u, 1u, 0u, 0u, 0u, 0u, 1u, 1u, 1u, 0u, 0u, 0u, 1u, 1u, 1u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u);
+const CL_RIBS = array<u32, 30>(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 16u, 0u, 16u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 32u);
+const CL_RGB = array<vec3<f32>, 180>(
     vec3<f32>(1.000, 0.720, 0.420),
     vec3<f32>(0.030, 1.000, 0.220),
     vec3<f32>(1.000, 0.020, 0.010),
@@ -5377,7 +5459,13 @@ const CL_RGB = array<vec3<f32>, 174>(
     vec3<f32>(0.820, 0.920, 1.000),
     vec3<f32>(0.820, 0.920, 1.000),
     vec3<f32>(0.820, 0.920, 1.000),
-    vec3<f32>(0.820, 0.920, 1.000));
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(1.000, 0.720, 0.420),
+    vec3<f32>(1.000, 0.720, 0.420),
+    vec3<f32>(1.000, 0.720, 0.420),
+    vec3<f32>(1.000, 0.720, 0.420),
+    vec3<f32>(1.000, 0.720, 0.420),
+    vec3<f32>(1.000, 0.720, 0.420));
 const CL_STREETS: u32 = 9u;
 const CL_ST = array<vec4<f32>, 9>(
     vec4<f32>(851.000, -2155.000, 1718.000, -2293.000),
@@ -5417,9 +5505,9 @@ fn cl_neon(roll: f32) -> vec3<f32> {
 // left white between two bands. The light keeps the model's falloff: it is rolled
 // off toward `CL_FLOOD_KNEE` cd/m2 instead of clipping, and washes toward white
 // where it is bright, as a filtered floodlight does on pale stone.
-const CL_FLOOD_KNEE: f32 = 16.0;
+const CL_FLOOD_KNEE: f32 = 12.0;
 
-fn cl_recolor(lit: vec3<f32>, pos: vec3<f32>) -> vec3<f32> {
+fn cl_recolor(lit: vec3<f32>, pos: vec3<f32>, n: vec3<f32>, fw: f32) -> vec3<f32> {
     let w = vec3<f32>(0.2126, 0.7152, 0.0722);
     let unit = skyu.bloom_w2.z * look.rooms_env.x; // one cd/m2 in the frame's units
     if (!CL_ON || unit <= 0.0) {
@@ -5427,6 +5515,9 @@ fn cl_recolor(lit: vec3<f32>, pos: vec3<f32>) -> vec3<f32> {
     }
     var best = 1e9;
     var tone = vec3<f32>(0.0);
+    var centre = vec4<f32>(0.0);
+    var band = vec4<f32>(0.0);
+    var ribs = 0.0;
     for (var i = 0u; i < CL_N; i = i + 1u) {
         var at = CL_AT;
         var ys = CL_Y;
@@ -5444,12 +5535,31 @@ fn cl_recolor(lit: vec3<f32>, pos: vec3<f32>) -> vec3<f32> {
             best = off;
             var rgb = CL_RGB;
             tone = rgb[i * 6u + (CL_DAY + i) % max(u32(y.w), 1u)];
+            centre = a;
+            band = y;
+            var rib = CL_RIBS;
+            ribs = f32(rib[i]);
         }
     }
     if (best >= 1e9) {
         return lit;
     }
-    let white = dot(lit, w) / unit; // cd/m2 the model's white light would show
+    // the stone's own structure, which a few large triangles lose at a distance: brightest at
+    // the foot of the band, the flanks and tops of columns and cornices off the floods,
+    // undersides catching them, and a dome's ribs (a drum's colonnade)
+    let out = pos.xz - centre.xy;
+    let r = max(length(out), 1.0);
+    let rise = clamp((pos.y - band.x) / max(band.y - band.x, 1.0), 0.0, 1.0);
+    var shape = mix(1.35, 0.55, rise);
+    shape *= 0.45 + 0.55 * clamp(dot(n.xz, out / r), 0.0, 1.0);
+    shape *= 1.0 - 0.55 * max(n.y, 0.0) + 0.2 * max(-n.y, 0.0);
+    if (ribs > 0.0) {
+        let pitch = 6.2831853 * r / ribs;
+        let turn = atan2(out.y, out.x) * ribs / 6.2831853;
+        let bars = mix(wv_pulse(turn, 0.6, fw / pitch), 0.6, smoothstep(0.6, 1.2, fw / pitch)) / 0.6;
+        shape *= mix(1.0, bars, 0.75);
+    }
+    let white = dot(lit, w) / unit * shape; // cd/m2 the model's white light would show
     let level = white / (1.0 + white / CL_FLOOD_KNEE);
     let wash = 0.10 + 0.35 * smoothstep(8.0, 40.0, white);
     let c = mix(tone, vec3<f32>(1.0), wash);

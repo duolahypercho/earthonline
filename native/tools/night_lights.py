@@ -35,6 +35,7 @@ def main():
     out += arr("CL_Y", "vec4<f32>", [vec((r["ground_m"] + r["y0_m"], r["ground_m"] + r["y1_m"], KINDS[r["kind"]], len(r["colours"]))) for r in rows])
     out += "const CL_WHEN = array<u32, %d>(%s);\n" % (len(rows), ", ".join("%du" % {"both": 0, "plain": 1, "holiday": 2}[r.get("when", "both")] for r in rows))
     out += "const CL_MODEL = array<u32, %d>(%s);\n" % (len(rows), ", ".join("%du" % int(r.get("model", False)) for r in rows))
+    out += "const CL_RIBS = array<u32, %d>(%s);\n" % (len(rows), ", ".join("%du" % r.get("ribs", 0) for r in rows))
     out += arr("CL_RGB", "vec3<f32>", [vec(COLOURS[r["colours"][i % len(r["colours"])]]) for r in rows for i in range(WIDTH)])
     out += "const CL_STREETS: u32 = %du;\n" % len(streets)
     out += arr("CL_ST", "vec4<f32>", [vec((*s["a"], *s["b"])) for s in streets])

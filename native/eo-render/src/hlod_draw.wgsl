@@ -2320,7 +2320,7 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
             }
             let bt_w = hl_group_top[in.group];
             if (!WW_ON) {
-                wall_albedo = wall_albedo * cw_streaks(gf, along_m, in.world.y, max(bt_w.y - in.world.y, 0.0), grid.y, fx_m);
+                wall_albedo = wall_albedo * cw_streaks(gf, along_m, in.world.y, max(bt_w.y - in.world.y, 0.0), grid.y, fx_m, 1.0);
             }
         }
         if (WW_ON) {

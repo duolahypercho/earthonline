@@ -107,7 +107,7 @@ fn lm_surface(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<
         lm_flood(s, m, world, n);
     }
     if (CL_ON) {
-        rm_emit = before_flood + cl_recolor(rm_emit - before_flood, world); // (`--city-lights`)
+        rm_emit = before_flood + cl_recolor(rm_emit - before_flood, world, n, max(length(dpx), length(dpy))); // (`--city-lights`)
     }
 }
 
@@ -5843,8 +5843,20 @@ fn lm_crown_led(u_m: f32, y_rel: f32, crown_m: f32) -> vec3<f32> {
 // (`--window-rule`) a landmark tower's glazing by the one rule (rooms.wgsl `wl_far_light`);
 // its building is told apart by where it stands (the style's `params`).
 fn lm_rule_light(m: Material, world: vec3<f32>, n: vec3<f32>, fx: f32, fy: f32) -> vec3<f32> {
-    let group = bitcast<u32>(m.params.z) ^ (bitcast<u32>(m.params.w) * 2654435761u);
-    return wl_far_light(group, n, world, true, fx, fy, look.rooms_env, look.rooms_work);
+    var group = bitcast<u32>(m.params.z) ^ (bitcast<u32>(m.params.w) * 2654435761u);
+    if (!CL_ON) {
+        return wl_far_light(group, n, world, true, fx, fy, look.rooms_env, look.rooms_work);
+    }
+    // (`--city-lights`) the facade's own module, storey and glass share, not the rule's grid;
+    // its own draws by its storey origin and style
+    let i = min(u32(round(max(m.rough_flatten, 0.0))), max(LM_FACADE_COUNT, 1u) - 1u) * LM_FACADE_ROWS;
+    let r0 = LM_FACADES[i];
+    group = group ^ (u32(abs(m.thin_absorption) * 37.0) + i * 2654435u);
+    let module_m = max(r0.x, 0.5);
+    let bay = module_m * max(1.0, round(2.2 / module_m));
+    let front = WlFace(bay, clamp(r0.y, 2.8, 6.0), clamp(1.0 - r0.z, 0.12, 0.5), false);
+    // (the caller's glass mask draws the piers itself while a module is over two pixels)
+    return wl_far_light_of(group, n, world, true, fx, fy, look.rooms_env, look.rooms_work, front, smoothstep(0.4, 0.8, fx / module_m));
 }
 
 // The rule's light is a unit diffuser's share. With `--night-colors` it takes the far layer's 25 lux
