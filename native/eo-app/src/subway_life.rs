@@ -383,7 +383,7 @@ pub fn append_capture_commuters(
             arc
         }
     };
-    roster.emit_agents(lib, sim_time, out);
+    roster.emit_agents_seen(lib, sim_time, Some([focus[0] as f32, focus[1] as f32]), out);
 }
 
 // ---------------------------------------------------------------------------
@@ -1324,6 +1324,8 @@ pub struct SubwayRoster {
     pub concourse: ConcourseLayout,
     lift_cores: Vec<LiftCoreMeta>,
     routes: Vec<CommuterRoute>,
+    // (`--platform-riders`) who stood in the lens where the eye started
+    start_clear: eo_agents::platform_riders::StartClear,
 }
 
 /// Diverse San Francisco BART / Muni commuter Rocketbox avatars (everyday smart-casual,
@@ -1593,7 +1595,24 @@ impl SubwayRoster {
 
     /// Emit all Embarcadero Station commuters, seated station agents, and held 3D smartphone
     /// props as GPU instances.
+    #[allow(dead_code)]
     pub fn emit_agents(&self, lib: &Library, time_s: f64, out: &mut Vec<GpuAgent>) {
+        self.emit_agents_seen(lib, time_s, None, out);
+    }
+
+    /// `emit_agents` for an eye at `eye` (x, z): with `--platform-riders` nobody
+    /// on a platform who was within its reach where it started is drawn.
+    pub fn emit_agents_seen(&self, lib: &Library, time_s: f64, eye: Option<[f32; 2]>, out: &mut Vec<GpuAgent>) {
+        let hidden = eye.filter(|_| crate::trains::platform_riders()).map(|eye| {
+            self.start_clear.hidden(eye, || {
+                self.routes.iter().map(|r| {
+                    use CommuterRole::{PhoneBrowse, PlatformBench, PlatformStroll, PlatformWait, WallLean};
+                    let p = r.sample(time_s).pos;
+                    // the others keep their place: a far point is never near
+                    if matches!(r.role, PlatformStroll | PlatformWait | PlatformBench | WallLean | PhoneBrowse) { [p.x as f32, p.z as f32] } else { [f32::MAX; 2] }
+                }).collect()
+            })
+        });
         if lib.meta.people_models.is_empty() {
             return;
         }
@@ -1603,6 +1622,9 @@ impl SubwayRoster {
         out.reserve(self.routes.len() + 12);
 
         for (index, route) in self.routes.iter().enumerate() {
+            if hidden.as_ref().is_some_and(|h| h.contains(&index)) {
+                continue;
+            }
             let mut s = route.sample(time_s);
             if route.yielding {
                 s.pose = SubwayPose::Wait;
@@ -3244,7 +3266,7 @@ pub fn build_roster_from_station(
     } else {
         vec![]
     };
-    SubwayRoster { rail_datum: eo_landmarks::trains::Datum::from_deck(built), rail_wells: built.wells.clone(), rail_waiters, rail_ramps: built.ramps.clone(), center_xz, concourse, lift_cores, routes }
+    SubwayRoster { rail_datum: eo_landmarks::trains::Datum::from_deck(built), rail_wells: built.wells.clone(), rail_waiters, rail_ramps: built.ramps.clone(), center_xz, concourse, lift_cores, routes, start_clear: Default::default() }
 }
 
 // ---------------------------------------------------------------------------
@@ -4040,7 +4062,7 @@ impl SubwayLife {
             return Vec::new();
         }
         let mut out = Vec::with_capacity(self.roster.commuter_count() + 12);
-        self.roster.emit_agents(lib, self.sim_clock_s, &mut out);
+        self.roster.emit_agents_seen(lib, self.sim_clock_s, Some([focus_xz[0] as f32, focus_xz[1] as f32]), &mut out);
         out
     }
 

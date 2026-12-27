@@ -3214,6 +3214,8 @@ impl RemoteVisits {
 pub struct AgentRuntime {
     /// (a clip) who the whole camera path leaves out; None for stills and play.
     pub(crate) shot_crowd: Option<eo_agents::attached::ShotCrowd>,
+    /// (`--platform-riders`) who was about the eye where it started
+    eye_start: eo_agents::attached::EyeStart,
     remote_visits: Option<RemoteVisits>,
     walk_map: Option<Arc<eo_sim::navigation::WalkMap>>,
     pub(crate) trains: Option<crate::trains::Network>,
@@ -4165,6 +4167,7 @@ impl AgentRuntime {
             traffic_obstacle: None,
             on_foot_player: None,
             shot_crowd: None,
+            eye_start: Default::default(),
             lib: None,
             traffic_models: None,
             trains: None,
@@ -6125,6 +6128,9 @@ impl AgentRuntime {
                             Some(shot) => shot.clear(piece, &mut self.scratch),
                             None => eo_agents::attached::clear_camera(piece, cam.eye, cam.forward(), film, &mut self.scratch),
                         };
+                        if film && eo_agents::platform_riders::on() {
+                            self.eye_start.clear(piece, cam.eye, &mut self.scratch);
+                        }
                     }
                     if let Some(lib) = self.lib.as_deref() {
                         eo_agents::attached::hide_strays(|m| eo_agents::attached::piece_of(lib, m), &mut self.scratch);
@@ -9117,6 +9123,7 @@ mod tests {
             traffic_obstacle: None,
             on_foot_player: None,
             shot_crowd: None,
+            eye_start: Default::default(),
             lib: None,
             traffic_models: None,
             trains: None,
