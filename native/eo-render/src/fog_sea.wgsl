@@ -12,14 +12,17 @@ const FS_WRAP: f32 = 0.35;
 // The most the top stands over its mean (m): the sum of the relief's upper halves.
 const FS_RELIEF_M: f32 = 75.0;
 // The sun's share of the key that lights the top, and how far its beam's tint is taken to
-// white: the tables' three wavelengths overstate a low sun's colour beside a black body's.
-const FS_SUN_SHARE: f32 = 0.75;
-const FS_SUN_WHITE: f32 = 0.25;
+// white (the tables' three wavelengths overstate a low sun's colour beside a black body's):
+// [at 3 degrees and under, from 7 up]. At sunrise the tops keep their gold and pink.
+const FS_SUN_SHARE: vec2<f32> = vec2<f32>(0.85, 0.75);
+const FS_SUN_WHITE: vec2<f32> = vec2<f32>(0.1, 0.25);
 // The share of the drawn sky's radiance the top gives back.
 const FS_SKY_SHARE: f32 = 0.65;
 // Where the ocean's bank stops inland (world x, m; east is positive): over the outer
 // western districts, 2 to 3 km from the ocean shore.
 const FS_FRONT_X_M: f32 = -5000.0;
+// Extinction of the veil and the shreds ahead of the front (1/m).
+const FS_VEIL_SIGMA: f32 = 0.007;
 const FS_STEPS: i32 = 60;
 const FS_REACH_M: f32 = 30000.0;
 
@@ -108,10 +111,22 @@ fn fs_top(xz: vec2<f32>, foot: f32) -> FsTop {
     // On a marine day the bank rolls in off the open ocean to a meandering front a few
     // kilometres inland; the layer's own field leaves the western districts a thin haze.
     var ocean = 0.0;
+    var veil = 0.0;
     if (skyu.cam_right.w > 1.5 && skyu.cloud3.x > 0.0) {
-        let front = FS_FRONT_X_M + 2400.0 * (big.r - 0.5) + 500.0 * (m.b - 0.45);
-        ocean = 1.0 - smoothstep(front - 350.0, front + 150.0, xz.x);
+        let reach = FS_FRONT_X_M + 2400.0 * (big.r - 0.5);
+        // tongues of 200 to 800 m, drawn out inland along the west wind
+        var rag = vec4<f32>(0.45);
+        if (abs(xz.x - reach) < 2200.0) {
+            rag = textureSampleLevel(vol_noise, vol_rep, vec3<f32>(q.x / 4800.0, t / 900.0, q.y / 2400.0), clamp(log2(max(foot, 37.5) / 37.5), 0.0, 3.0));
+        }
+        let front = reach + 1400.0 * (rag.g - 0.45) + 800.0 * (rag.b - 0.45) + 350.0 * (rag.a - 0.45);
+        ocean = 1.0 - smoothstep(front - 600.0, front - 100.0, xz.x);
         spatial = max(spatial, ocean);
+        // ahead of the bank a thin veil (optical depth about 0.3 to 1 down to the streets)
+        // and shreds torn off it
+        let thin = (1.0 - smoothstep(front - 100.0, front + 300.0, xz.x)) * (0.4 + 1.2 * rag.b);
+        let shred = smoothstep(0.55, 0.8, m.b) * (1.0 - smoothstep(front + 200.0, front + 1100.0, xz.x));
+        veil = FS_VEIL_SIGMA * max(thin, shred) * (1.0 - ocean);
     }
     // the rim breaks into patches; where the field has no bank (the sunny lee) none is made
     let ragged = smoothstep(0.14, 0.4, spatial) * (0.55 * (m.b - 0.45) + 0.3 * (big.a - 0.45));
@@ -122,7 +137,7 @@ fn fs_top(xz: vec2<f32>, foot: f32) -> FsTop {
     // a thin rain or drizzle haze is not a fog bank
     // (a clear day's offshore bank has no `cloud3.x`: it is a fog bank all the same)
     out.cov = cov * select(1.0, smoothstep(0.3, 0.7, skyu.cloud3.x / 0.00435), skyu.cloud3.x > 0.0);
-    out.base = max(mp.x, 0.6 * skyu.cloud3.x * ocean);
+    out.base = max(max(mp.x, veil), 0.6 * skyu.cloud3.x * ocean);
     out.crown = clamp(0.5 + relief / 80.0 + near / 30.0, 0.0, 1.0);
     return out;
 }
@@ -140,7 +155,10 @@ fn fs_sun(h: f32, l: vec3<f32>, key: vec3<f32>) -> vec3<f32> {
     if (y <= 1e-5) {
         return key;
     }
-    return mix(beam / y, vec3<f32>(1.0), FS_SUN_WHITE) * (FS_SUN_SHARE * dot(key, lw));
+    // (sines of 3 and 7 degrees)
+    let high = smoothstep(0.052, 0.122, l.y);
+    let white = mix(FS_SUN_WHITE.x, FS_SUN_WHITE.y, high);
+    return mix(beam / y, vec3<f32>(1.0), white) * (mix(FS_SUN_SHARE.x, FS_SUN_SHARE.y, high) * dot(key, lw));
 }
 
 // The sky over the bank, as it is drawn: mostly the blue overhead, part the paler sky low
