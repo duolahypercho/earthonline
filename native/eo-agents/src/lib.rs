@@ -44,6 +44,7 @@ pub mod packed_glb; // people
 pub mod people;
 pub mod player_rig; // live 55-joint player stair IK, reach-to-handle/button IK & smooth seated pose
 pub mod attached; // a carried thing is drawn only with its person
+pub mod alive; // (`--people-alive`) standing people move, and watch trains
 pub mod people_variety; // (`--people-variety`) heights, hair, clothes, no twins
 pub mod platform_riders; // (`--platform-riders`) riders waiting along an edge
 pub mod pose_edit; // the players' emotes, edited at the bake

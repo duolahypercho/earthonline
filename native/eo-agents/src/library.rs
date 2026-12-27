@@ -974,6 +974,10 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update(include_bytes!("humans/strands.rs"));
         h.update(include_bytes!("humans/atlas.rs"));
         crate::humans::atlas::fingerprint(&mut h, opts.human_body);
+        if crate::alive::on() {
+            h.update(b"people-alive");
+            h.update(include_bytes!("humans/animate.rs"));
+        }
         h.update(include_bytes!("humans/tops.rs"));
         if opts.human_body != crate::humans::BodyStyle::Original {
             h.update([u8::from(opts.human_body.training()), u8::from(opts.human_body.sculpt())]);

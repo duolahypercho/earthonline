@@ -46,10 +46,11 @@ const CLOSET_CITY_BOTTOM = array<vec3<f32>, 8>(
 );
 
 const CLOSET_CITY_LIGHTEST: f32 = 0.65;
+const CLOSET_CITY_DARKEST: f32 = 0.0;
 
 fn cloth_line_city(c: vec3<f32>) -> vec3<f32> {
     if (CLOSET_CITY) {
-        return min(c, vec3<f32>(CLOSET_CITY_LIGHTEST));
+        return clamp(c, vec3<f32>(CLOSET_CITY_DARKEST), vec3<f32>(CLOSET_CITY_LIGHTEST));
     }
     return c;
 }
