@@ -2478,6 +2478,7 @@ impl PropLibrary {
                     }
                 }
             }
+            let chosen = cabin_mesh(m.meshes[3], &self.meshes, crate::room_base::asked()).or(chosen);
             let Some(gm) = chosen else { continue };
             let is_tree = is_rt_tree_model(mid);
             let use_lightweight_canopy_proxy = is_rt_canopy_proxy_model(mid) && !crate::shade_fix::extra_traced_tree(mid);
@@ -4247,5 +4248,26 @@ mod atlas_tests {
         let reloaded = PropLibrary::read_cache(&tmp).expect("read eopl");
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(reloaded.hero_pbr, lib.hero_pbr);
+    }
+}
+
+/// (`--interior-light`) The mesh the rays take of a thing one can go into: its inside, when that
+/// is a glazed one (`mesh`, the model's near mesh with its panes apart). The far hull is a shell
+/// with the windows solid: from inside, every ray met it, no daylight came in, and the walls a
+/// ray did meet were not the walls drawn. The panes are left out, as the houses' clear glass is.
+pub(crate) fn cabin_mesh<'a>(mesh: u32, meshes: &'a [GpuPropMesh], base: bool) -> Option<&'a GpuPropMesh> {
+    meshes.get(mesh as usize).filter(|g| base && g.glass_count >= 3 && g.count >= 3)
+}
+
+#[cfg(test)]
+mod cabin_tests {
+    use super::*;
+
+    #[test]
+    fn the_rays_take_a_glazed_inside_with_its_panes_left_out() {
+        let mesh = |count, glass_count| GpuPropMesh { count, glass_count, ..Default::default() };
+        let meshes = [mesh(9, 0), mesh(30, 6)];
+        assert_eq!(cabin_mesh(1, &meshes, true).map(|g| g.count), Some(30));
+        assert!(cabin_mesh(0, &meshes, true).is_none() && cabin_mesh(1, &meshes, false).is_none() && cabin_mesh(7, &meshes, true).is_none());
     }
 }
