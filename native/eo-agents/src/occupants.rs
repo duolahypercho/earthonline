@@ -2,6 +2,7 @@
 //! skeleton. Its first frame is relative to the feet, its seated end to the cushion.
 mod car_entry;
 pub mod climb;
+pub mod door_clear;
 pub mod openings;
 pub mod transfer_pose;
 pub use car_entry::sill_offset;

@@ -2,6 +2,7 @@
 //! baked pose of the moment, posed live so that it can be mirrored for the other side, slid
 //! across the cabin, and its hand put on the thing that moves (BODY's `wheel_grip::reach`).
 
+use super::door_clear::{self, Give};
 use crate::library::Library;
 use crate::pose_pool::{self as pp, BipPose};
 use crate::GpuAgent;
@@ -32,11 +33,15 @@ pub struct Live {
     pub crouch: f32,
     /// The hips and trunk turned over planted feet, rad about up: in back first by the pillar.
     pub turn: f32,
+    /// Each foot (left, right) away from where the pose has it, world metres: a step taken.
+    pub feet: [Vec3; 2],
+    /// What the body gives to stay out of the open door ([`door_clear`]), world axes.
+    pub give: Option<Give>,
 }
 
 impl Live {
     pub fn is_plain(&self) -> bool {
-        !self.mirrored && self.slide.is_none() && self.grip.is_none() && self.crouch <= 0.0 && self.turn == 0.0
+        !self.mirrored && self.slide.is_none() && self.grip.is_none() && self.crouch <= 0.0 && self.turn == 0.0 && self.feet == [Vec3::ZERO; 2] && self.give.is_none()
     }
 }
 
@@ -98,6 +103,15 @@ pub fn crouch(pose: &mut BipPose, by: f32) {
     }
 }
 
+/// Moves each foot by its share (pose metres), the knee on the side it is and the shoe level.
+fn step(pose: &mut BipPose, by: [Vec3; 2]) {
+    for ((thigh, calf, foot), by) in [(pp::J_L_THIGH, pp::J_L_CALF, pp::J_L_FOOT), (pp::J_R_THIGH, pp::J_R_CALF, pp::J_R_FOOT)].into_iter().zip(by) {
+        let (held, knee) = (pose.dq[foot], pose.pos[calf] - pose.pos[thigh]);
+        pp::solve_two_bone_ik(pose, thigh, calf, foot, pose.pos[foot] + by, knee);
+        pose.rotate_subtree(foot, held * pose.dq[foot].inverse());
+    }
+}
+
 /// The player's baked pose for `posture`, to try a reach on. None without a live rig.
 pub fn sample(lib: &Library, posture: super::Posture) -> Option<BipPose> {
     let bind = lib.hero_locomotion.as_ref().map(|h| &h.bind).or_else(|| lib.player_live_rig.as_ref().map(|r| &r.bind))?;
@@ -133,6 +147,37 @@ const SLIDE_OUT_M: f32 = 0.21;
 const TWIST_RAD: f32 = 0.8;
 const LEAN_RAD: f32 = 0.62;
 
+const LEGS: [(usize, usize, usize); 2] = [(pp::J_L_THIGH, pp::J_L_CALF, pp::J_L_FOOT), (pp::J_R_THIGH, pp::J_R_CALF, pp::J_R_FOOT)];
+
+/// How much of a slide of the hips by `by` each foot goes along with: none where it is planted,
+/// all of it on a leg stretched out (its knee would be thrown up) and on one folded so far that
+/// the hips would come over the foot (its knee would swing round).
+pub(super) fn feet_along(pose: &BipPose, by: Vec3) -> [f32; 2] {
+    LEGS.map(|(thigh, calf, foot)| {
+        let whole = (pose.pos[thigh].distance(pose.pos[calf]) + pose.pos[calf].distance(pose.pos[foot])).max(0.1);
+        let [now, then] = [Vec3::ZERO, by].map(|by| (pose.pos[thigh] + by).distance(pose.pos[foot]) / whole);
+        smooth(0.93, 0.99, now).max(1.0 - smooth(0.35, 0.6, now.min(then)))
+    })
+}
+
+/// Slides everything by `by`, each foot by its share of it. A knee stays on the side it is; in a
+/// leg nearly straight it bends the way the kneecap looks.
+pub(super) fn slide_hips(pose: &mut BipPose, by: Vec3, along: [f32; 2]) {
+    let legs = LEGS.map(|(thigh, calf, foot)| {
+        let line = (pose.pos[foot] - pose.pos[thigh]).normalize_or(Vec3::NEG_Y);
+        let knee = (pose.pos[calf] - pose.pos[thigh]).reject_from_normalized(line) + (pose.dq[thigh] * Vec3::Z).reject_from_normalized(line) * 0.06;
+        (pose.pos[foot], pose.dq[foot], knee)
+    });
+    for p in &mut pose.pos {
+        *p += by;
+    }
+    for (((thigh, calf, foot), (at, held, knee)), share) in LEGS.into_iter().zip(legs).zip(along) {
+        pp::solve_two_bone_ik(pose, thigh, calf, foot, at + by * share, knee);
+        let back = held * pose.dq[foot].inverse();
+        pose.rotate_subtree(foot, back);
+    }
+}
+
 pub fn lean_out(pose: &mut BipPose, target: Vec3, amount: f32) {
     // 1: the usual lean-out; up to 1.25 where a car's pull is a little farther
     let amount = amount.clamp(0.0, 1.25);
@@ -140,14 +185,9 @@ pub fn lean_out(pose: &mut BipPose, target: Vec3, amount: f32) {
     let Some(way) = toward.try_normalize() else { return };
     // only as far as the point is away: as the pulled door comes in, the body comes back with it
     let amount = amount * crate::occupants::smooth(0.35, 0.65, toward.length());
-    let feet = [pose.pos[pp::J_L_FOOT], pose.pos[pp::J_R_FOOT]];
     let out = way * (SLIDE_OUT_M * amount).min(toward.length());
-    for p in &mut pose.pos {
-        *p += out;
-    }
-    for ((thigh, calf, foot, side), at) in [(pp::J_L_THIGH, pp::J_L_CALF, pp::J_L_FOOT, 1.0), (pp::J_R_THIGH, pp::J_R_CALF, pp::J_R_FOOT, -1.0)].into_iter().zip(feet) {
-        pp::solve_two_bone_ik(pose, thigh, calf, foot, at, Vec3::new(0.15 * side, 0.1, 1.0));
-    }
+    let along = feet_along(pose, out);
+    slide_hips(pose, out, along);
     // which way the chest faces, from the shoulders
     let across = (pose.pos[pp::J_L_UARM] - pose.pos[pp::J_R_UARM]) * Vec3::new(1.0, 0.0, 1.0);
     let faces = across.cross(Vec3::Y).normalize_or(Vec3::Z);
@@ -195,12 +235,18 @@ pub fn change(out: &mut BipPose, rot: Quat, scale: f32, live: &Live) {
     if let Some((u, to_left)) = live.slide {
         slide_across(out, u, to_left);
     }
-    if let Some(grip) = live.grip {
-        let target = rot.inverse() * grip.at / scale.max(0.01);
-        if grip.lean > 0.0 {
-            lean_out(out, target, grip.lean);
-        }
+    if live.feet != [Vec3::ZERO; 2] {
+        step(out, live.feet.map(|f| rot.inverse() * f / scale.max(0.01)));
+    }
+    let held = live.grip.map(|grip| (grip, rot.inverse() * grip.at / scale.max(0.01)));
+    if let Some((grip, target)) = held && grip.lean > 0.0 {
+        lean_out(out, target, grip.lean);
+    }
+    if let Some((grip, target)) = held {
         take(out, grip.right, target, grip.weight, grip.palm_up);
+    }
+    if let Some(give) = live.give {
+        door_clear::play(out, rot, give, live.grip);
     }
 }
 
