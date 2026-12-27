@@ -1900,7 +1900,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
             let paint = pow(unpack4x8unorm(colour).rgb, vec3<f32>(2.2));
             let pm = max(max(paint.r, paint.g), max(paint.b, 1e-4));
             let neon_c = pow(paint / pm, vec3<f32>(1.28)) * max(pm, 0.65);
-            r.emissive = select(paint * 0.95, neon_c * 2.25, is_neon);
+            r.emissive = ss_sign(select(paint * 0.95, neon_c * 2.25, is_neon), select(730.0, 1740.0, is_neon));
             r.flags = r.flags | RT_HF_NEON_SIGN;
         } else if (vn0.w < -0.003) {
             var sc = u32((i32(round(vn0.y * 127.0)) + 127) * 127 + (-i32(round(vn0.w * 127.0)) - 1));
@@ -1915,13 +1915,13 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
             // Lettered-sign vertex colour carries UV/cell bytes, not RGB albedo; restore dark board albedo.
             r.albedo = select(vec3<f32>(0.08, 0.085, 0.095), vec3<f32>(0.028, 0.032, 0.042), s_mode == 3u || s_field >= 36u);
             if (s_mode == 3u) {
-                r.emissive = rt_sgn_neon_col(s_ink, s_cell, s_field) * 2.20;
+                r.emissive = ss_sign(rt_sgn_neon_col(s_ink, s_cell, s_field) * 2.20, 1780.0);
                 r.flags = r.flags | RT_HF_NEON_SIGN;
             } else if (s_mode == 1u) {
-                r.emissive = ink_c * 1.15;
+                r.emissive = ss_sign(ink_c * 1.15, 1100.0);
                 r.flags = r.flags | RT_HF_NEON_SIGN;
             } else if (s_mode == 2u) {
-                r.emissive = mix(vec3<f32>(0.78, 0.74, 0.66), ink_c, 0.45) * 0.95;
+                r.emissive = ss_sign(mix(vec3<f32>(0.78, 0.74, 0.66), ink_c, 0.45) * 0.95, 730.0);
                 r.flags = r.flags | RT_HF_NEON_SIGN;
             }
         }
@@ -2649,6 +2649,15 @@ fn rt_emitted(h: RtHit) -> vec3f {
 
 // What a material gives off along a ray. A lamp's face shows in a mirror or a pane; to a ray that
 // gathers light it is dark, since its lamp already lights the scene.
+// (`--shop-signs-lit`; rt_scene.rs sets both) a sign a ray meets shines in the cd/m2 draw.wgsl
+// gives it: `k` turns this file's gain into cd/m2; written in the day's units, lamps.x the night's.
+const SS_SIGNS_LIT: bool = false;
+const SS_DAY_UNITS: f32 = 0.0;
+fn ss_sign(e: vec3<f32>, k: f32) -> vec3<f32> {
+    if (SS_SIGNS_LIT) { return e * (k * SS_DAY_UNITS * rt_water.lamps.x); }
+    return e;
+}
+
 fn rt_own_light(m: RtMat) -> vec3<f32> {
     let own = max(m.emissive.rgb, vec3<f32>(0.0));
     // (`--listed-lamps-once`) lamps_once.rs: its lamp is in the list

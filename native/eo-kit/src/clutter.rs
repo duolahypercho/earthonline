@@ -111,7 +111,7 @@ pub fn cache_tag() -> String {
     // named here, not in `rules_cache_tag`, so the far layer keeps its bake.
     tag.push_str(&crate::condition::cache_tag());
     if !tag.is_empty() && SIGNS_LIT.load(Ordering::Relaxed) {
-        tag.push_str("-shop-signs");
+        tag.push_str("-shop-signs-v2");
     }
     tag
 }
@@ -2577,6 +2577,50 @@ pub fn plan(planned: &Planned, level: u8) -> ClutterPlan {
         }
     }
 
+    // (`--shop-signs-lit`) a shop still with nothing lit takes a lit board over its
+    // front, flat to the wall and under the sills of the flats above.
+    if SIGNS_LIT.load(Ordering::Relaxed) {
+        let mut before = usize::MAX;
+        for t in &tenancies {
+            let Some(fi) = faces.iter().position(|f| f.street && f.edge.index == t.0) else { continue };
+            let (s0, s1, head) = (t.2, t.3, t.4);
+            let over = |a: f64, b: f64| b > s0 && a < s1;
+            let lit = |glow: u8, l: &Option<Lettering>| glow != 0 && l.as_ref().is_none_or(|l| l.code.mode != LETTER_PAINTED);
+            let has = out.faces_signs.iter().any(|x| x.face == fi && lit(x.glow, &x.letters) && over(x.s0, x.s1))
+                || out.blades.iter().any(|x| x.face == fi && lit(x.glow, &x.letters) && over(x.s - 0.1, x.s + 0.1))
+                || out.window_signs.iter().any(|x| x.face == fi && over(x.s0, x.s1));
+            if has || s1 - s0 < 0.7 {
+                continue;
+            }
+            let top = plan.storeys.get(1).map_or(head + 0.55, |st| (plan.base_y + st.y0 + 0.45).min(head + 0.55));
+            let (y0, y1) = (top - 0.42, top);
+            let half = ((s1 - s0 - 0.2) / 2.0).min(1.6);
+            let (a, b) = (0.5 * (s0 + s1) - half, 0.5 * (s0 + s1) + half);
+            let mut w: f64 = 0.02;
+            for q in plan.parts.iter().filter(|q| q.edge == Some(t.0) && q.is_box() && q.y1 > y0 && q.y0 < y1 && q.s1 > a && q.s0 < b && q.w1 < 0.3) {
+                w = w.max(q.w1 + 0.004);
+            }
+            let key = hash_seed(&format!("{seed}|sign|lit|{}|{}", t.0, t.1));
+            let mut r = Rng::new(&format!("{seed}|facade-clutter|lit-board|{}|{}", t.0, t.1));
+            // red, yellow, green, orange, purple, blue, crimson
+            let mut at = [0usize, 4, 5, 6, 7, 8, 10][((r.next() * 7.0) as usize).min(6)];
+            if at == before {
+                at = if at == 0 { 8 } else { 0 };
+            }
+            before = at;
+            let field = SIGN_FIELDS[at];
+            let shapes = sign_design(&mut r, b - a, y1 - y0, field);
+            let mut sf = SignFace { face: fi, s0: a, s1: b, y0, y1, w, field, shapes, glow: glow_code(false, key), letters: None };
+            let family = sign_family(tenancy_text.get(&(t.0, t.1)).map(|s| s.as_str()), t.6.as_str());
+            let e = &faces[fi].e;
+            let right_s = if e.n[1] * e.u[0] - e.n[0] * e.u[1] >= 0.0 { 1.0 } else { -1.0 };
+            sf.letters = letter_fascia(&faces[fi], &sf, family, ap.paint, true, key, right_s, &mut r).filter(|l| l.code.mode != LETTER_PAINTED);
+            out.census.sign_faces += 1;
+            out.census.lettered += sf.letters.is_some() as u32;
+            out.faces_signs.push(sf);
+        }
+    }
+
     // ---- roofs ---------------------------------------------------------------
     if !pitched {
         plan_roof(planned, &ap, year, multi, district, &mut out);
@@ -2626,7 +2670,8 @@ fn fit_window_sign(f: &Face, fi: usize, plan: &crate::elevation::Plan, s0: f64, 
         .filter(|q| q.edge == Some(ei) && q.kind == "glass" && q.is_box() && q.s0 >= s0 - 0.05 && q.s1 <= s1 + 0.05 && q.s1 - q.s0 >= 0.9 && q.y1 - q.y0 >= 1.2)
         .max_by(|a, b| (a.s1 - a.s0).total_cmp(&(b.s1 - b.s0)).then(b.s0.total_cmp(&a.s0)))?;
     let words: Vec<&'static str> = family.iter().copied().filter(|p| window_neon_phrase(p)).collect();
-    let phrase = if open_roll < 0.58 || words.is_empty() { "OPEN" } else { pick(&words, open_roll) };
+    let open_share = if SIGNS_LIT.load(Ordering::Relaxed) { 0.34 } else { 0.58 };
+    let phrase = if open_roll < open_share || words.is_empty() { "OPEN" } else { pick(&words, open_roll) };
     let cells = cells_of(phrase, false);
     let cell = *cells.get(((face_roll * cells.len() as f64) as usize).min(cells.len().saturating_sub(1)))?;
     let aspect = letter_cells()[cell as usize].aspect;
@@ -2637,7 +2682,8 @@ fn fit_window_sign(f: &Face, fi: usize, plan: &crate::elevation::Plan, s0: f64, 
     let bh = h * if border { 1.55 } else { 1.25 };
     let top = pane.y1 - 0.12 - 0.25 * size_roll;
     let (wy0, wy1) = (top - bh, top);
-    let w0 = pane.w1 + 0.006;
+    let lit_front = SIGNS_LIT.load(Ordering::Relaxed);
+    let mut w0 = pane.w1 + 0.006;
     if wy0 < pane.y0 + 0.4 {
         return None;
     }
@@ -2649,6 +2695,14 @@ fn fit_window_sign(f: &Face, fi: usize, plan: &crate::elevation::Plan, s0: f64, 
         .map(|q| (q.s0, q.s1))
         .collect();
     cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // (`--shop-signs-lit`) the sign hangs just proud of the bars (the main refusal:
+    // between two of them no word fits), not between them.
+    if lit_front {
+        for q in plan.parts.iter().filter(|q| q.edge == Some(ei) && q.kind != "glass" && q.is_box() && q.y1 > wy0 && q.y0 < wy1 && q.s1 > pane.s0 && q.s0 < pane.s1 && q.w0 < pane.w1 + 0.12) {
+            w0 = w0.max((q.w1 + 0.004).min(pane.w1 + 0.14));
+        }
+        cuts.clear();
+    }
     let (mut best, mut at) = ((pane.s0, pane.s0), pane.s0);
     for (a, b) in cuts.iter().copied().chain([(pane.s1, pane.s1)]) {
         if a - at > best.1 - best.0 {
