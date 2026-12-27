@@ -544,16 +544,16 @@ fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
 /// darker than any road: the shader lets the glass through by brightness (ui.wgsl).
 fn glass_palette(main: &mut PaletteU, under: &mut PaletteU) {
     let c = |hex: u32| c4(theme::hex(hex));
-    main.land = [c(0x17202d), c(0x0e2238), c(0x1c3330), c(0x1c3330), c(0x17202d), c(0x0b1a2c)];
+    main.land = [c(0x222d40), c(0x15406a), c(0x23644a), c(0x23644a), c(0x222d40), c(0x113254)];
     under.land = main.land;
-    main.colors[0] = c(0x243042);
+    main.colors[0] = c(0x3b4a66);
     // the palette's road classes 1 to 6: path, side street, street, arterial, freeway
-    let roads = [0x54647a, 0x8696ae, 0x8696ae, 0xc3cfe0, 0xf4f7fb, 0xf1bd78];
-    let wide = [1.0, 0.85, 0.85, 1.0, 1.12, 1.12];
+    let roads = [0x55657e, 0x64758f, 0x6a7b95, 0x8497b3, 0xa3b4cc, 0xc99d68];
+    let wide = [0.7, 0.45, 0.52, 0.62, 0.72, 0.82];
     for cls in 0..6 {
         main.colors[1 + cls] = c(roads[cls]);
         main.widths[1 + cls][0] *= wide[cls];
-        under.colors[1 + cls] = c(0x0d131d);
+        under.colors[1 + cls] = c(0x141c2b);
         under.widths[1 + cls][0] = main.widths[1 + cls][0] + 1.8;
     }
 }

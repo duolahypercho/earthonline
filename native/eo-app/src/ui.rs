@@ -901,7 +901,7 @@ impl Flags {
             match s.as_str() {
                 "--ui" => {}
                 // (`--capture-ui hud-play`) read from the raw line by `HudBackdrop::from_env`
-                "--hud-backdrop" | "--hud-geo" | "--hud-drive" => drop(val()?),
+                "--hud-backdrop" | "--hud-geo" | "--hud-drive" | "--hud-route" => drop(val()?),
                 "--switch-report" => {} // main.rs prints the `switch report:` line (switch_census.rs)
                 "--ui-bench" => mode = Mode::Bench,
                 "--capture-ui" => {
@@ -2627,9 +2627,11 @@ struct Sample {
     encode_ms: Vec<f64>,
     gpu_ui_ms: Vec<f64>,
     frame_ms: Vec<f64>,
-    /// Of `gpu_ui_ms`: before the UI pass (the glass's blur and any map redraw), and the pass.
-    gpu_split_ms: [Vec<f64>; 2],
 }
+
+/// (`--ui-bench`) Measure the HUD's glass without its blur, to tell the two costs apart: a
+/// pass's begin stamp is no use for that where the GPU runs passes side by side (Apple's).
+static SKIP_BLUR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn verdict(v: f64, budget: f64) -> &'static str {
     if v <= budget { "PASS" } else { "FAIL" }
@@ -2652,7 +2654,7 @@ fn measure(
     let frames = frames.min(4096 / per as usize - warmup);
     let total = frames + warmup;
     let qs = ctx.timestamps.then(|| ctx.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("ui ts"), ty: wgpu::QueryType::Timestamp, count: per * total as u32 }));
-    let mut s = Sample { prepare_ms: vec![], encode_ms: vec![], gpu_ui_ms: vec![], frame_ms: vec![], gpu_split_ms: [vec![], vec![]] };
+    let mut s = Sample { prepare_ms: vec![], encode_ms: vec![], gpu_ui_ms: vec![], frame_ms: vec![] };
     let (width, height) = (off.color.width(), off.color.height());
     let mut cpu3d = vec![];
     let mut subs: Vec<wgpu::SubmissionIndex> = vec![];
@@ -2682,7 +2684,7 @@ fn measure(
         let t1 = Instant::now();
         ui.prepare(&ctx.device, &ctx.queue, &mut enc, width, height, &input);
         // the frame under the HUD's glass, read as the window reads it
-        if ui.screen == Screen::Hud && ui.needs_backdrop_blur() {
+        if ui.screen == Screen::Hud && ui.needs_backdrop_blur() && !SKIP_BLUR.load(std::sync::atomic::Ordering::Relaxed) {
             ui.update_backdrop_from_texture(&ctx.device, &ctx.queue, &mut enc, &off.color, None);
         }
         let t2 = Instant::now();
@@ -2718,9 +2720,6 @@ fn measure(
             let end3d = b + eo_render::look::Q_POST as usize + 1; // post is the last pass executed, not the last slot
             let ui_gpu = if street.is_some() { ms(ts[end3d], ui_end) } else { ms(ts[b], ui_end) };
             s.gpu_ui_ms.push(ui_gpu);
-            let draw_at = b + QUERIES_PER_FRAME as usize;
-            s.gpu_split_ms[0].push(ms(ts[if street.is_some() { end3d } else { b }], ts[draw_at]));
-            s.gpu_split_ms[1].push(ms(ts[draw_at], ui_end));
             let gpu3d = if street.is_some() { ms(ts[b], ts[end3d]) } else { 0.0 };
             s.frame_ms.push(cpu3d[k] + s.prepare_ms[k] + s.encode_ms[k] + gpu3d + ui_gpu);
         }
@@ -2748,7 +2747,7 @@ fn report(name: &str, s: &Sample, a: eo_ui::UiStats, b: eo_ui::UiStats, budget: 
         b.map_renders - a.map_renders,
         b.vertices,
         b.draw_calls,
-        if name.starts_with("hud") && !s.gpu_split_ms[0].is_empty() { format!("\n    GPU before the UI pass (glass blur, map) median {:.3} ms p95 {:.3}; UI draw median {:.3} ms p95 {:.3}", pct(&s.gpu_split_ms[0], 50.0), pct(&s.gpu_split_ms[0], 95.0), pct(&s.gpu_split_ms[1], 50.0), pct(&s.gpu_split_ms[1], 95.0)) } else { String::new() } + &if frame { format!("\n    whole frame with the HUD (3D CPU+GPU + UI CPU+GPU, summed): median {:.3} ms, p95 {:.3} ms", pct(&s.frame_ms, 50.0), pct(&s.frame_ms, 95.0)) } else { String::new() }
+        if frame { format!("\n    whole frame with the HUD (3D CPU+GPU + UI CPU+GPU, summed): median {:.3} ms, p95 {:.3} ms", pct(&s.frame_ms, 50.0), pct(&s.frame_ms, 95.0)) } else { String::new() }
     );
     let json = serde_json::json!({
         "name": name, "budget_ms": budget, "verdict": verdict(med, budget),
@@ -2756,7 +2755,6 @@ fn report(name: &str, s: &Sample, a: eo_ui::UiStats, b: eo_ui::UiStats, budget: 
         "cpu_prepare_ms_median": pct(&s.prepare_ms, 50.0), "cpu_encode_ms_median": pct(&s.encode_ms, 50.0), "gpu_ui_pass_ms_median": pct(&s.gpu_ui_ms, 50.0),
         "rebuilds": b.rebuilds - a.rebuilds, "frames": frames, "shaped_runs": b.shaped_runs - a.shaped_runs, "map_renders": b.map_renders - a.map_renders,
         "vertices": b.vertices, "draw_calls": b.draw_calls,
-        "gpu_before_pass_ms_median": pct(&s.gpu_split_ms[0], 50.0), "gpu_draw_ms_median": pct(&s.gpu_split_ms[1], 50.0),
         "frame_with_hud_ms": if frame { serde_json::json!({ "median": pct(&s.frame_ms, 50.0), "p95": pct(&s.frame_ms, 95.0) }) } else { serde_json::Value::Null },
     });
     (line, pass, json)
@@ -2826,12 +2824,26 @@ fn bench(args: &Args, process_start: Instant) -> Result<()> {
     lines.push(l);
     all_pass &= p;
     results.push(j);
-    // the same drive at 1440p, without the street behind it (reported, not gated)
+    // the same drive without the glass's blur, then at 1440p without the street behind it:
+    // with no HUD (the frame's own clear), without the blur and whole (reported, not gated)
     let big = offscreen(&ctx, 2560, 1440, args.hdr);
-    let (s, a, b) = measure(&ctx, &mut ui, &big, None, frames, warmup, args.far, &mut step)?;
-    let (l, _, j) = report("hud_driving_1440p", &s, a, b, HUD_BUDGET_MS, false);
-    lines.push(l);
-    results.push(j);
+    for (name, over_street, blur, shown) in [("hud_driving_no_blur", true, false, true), ("hud_off_1440p", false, false, false), ("hud_driving_no_blur_1440p", false, false, true), ("hud_driving_1440p", false, true, true)] {
+        SKIP_BLUR.store(!blur, std::sync::atomic::Ordering::Relaxed);
+        let before = ui.settings.player.hud_visibility.clone();
+        if !shown {
+            ui.settings.player.hud_visibility = "off".into();
+        }
+        let (s, a, b) = if over_street {
+            measure(&ctx, &mut ui, &off, Some(&mut street), frames, warmup, args.far, &mut step)?
+        } else {
+            measure(&ctx, &mut ui, &big, None, frames, warmup, args.far, &mut step)?
+        };
+        ui.settings.player.hud_visibility = before;
+        let (l, _, j) = report(name, &s, a, b, HUD_BUDGET_MS, over_street);
+        lines.push(l);
+        results.push(j);
+    }
+    SKIP_BLUR.store(false, std::sync::atomic::Ordering::Relaxed);
     ui.hud = on_foot;
 
     // 2. HUD with nothing changing (player standing, no chips moving).

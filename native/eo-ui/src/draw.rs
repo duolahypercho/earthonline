@@ -24,9 +24,9 @@ pub const MODE_PANE: u32 = 9;
 
 /// The pane's cool tint and how much of it lies over the picture: thin over a dark one, more
 /// over a pale one, so that its ink keeps 4.5:1 over white (ui.wgsl `MODE_PANE`).
-pub const PANE_TINT: [u8; 3] = [9, 15, 26];
-pub const PANE_OVER_PALE: f32 = 0.66;
-pub const PANE_OVER_DARK: f32 = 0.40;
+pub const PANE_TINT: [u8; 3] = [12, 24, 50];
+pub const PANE_OVER_PALE: f32 = 0.55;
+pub const PANE_OVER_DARK: f32 = 0.16;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
@@ -338,7 +338,7 @@ impl<'a> Painter<'a> {
         let half = [r.w * 0.5, r.h * 0.5];
         let (cx, cy) = (x + half[0], y + half[1]);
         let rad = radius.min(half[0]).min(half[1]).max(0.0);
-        let uv = [self.opacity.clamp(0.0, 1.0), (r.h * 0.045).max(3.0)];
+        let uv = [self.opacity.clamp(0.0, 1.0), (r.h * 0.075).max(5.0)];
         let mk = |px: f32, py: f32| Vertex { pos: [px, py], uv, local: [px - cx, py - cy], half, color: col, radius: rad, q: PANE_OVER_DARK, mode: MODE_PANE };
         self.list.quad(0, [mk(x - 1.0, y - 1.0), mk(x + r.w + 1.0, y - 1.0), mk(x + r.w + 1.0, y + r.h + 1.0), mk(x - 1.0, y + r.h + 1.0)]);
         self.list.panes.push([x, y, r.w, r.h]);

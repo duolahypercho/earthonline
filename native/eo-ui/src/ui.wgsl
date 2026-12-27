@@ -106,6 +106,19 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, c <= vec3<f32>(0.04045));
 }
 
+// The map image's point under a plate pixel `local` from the map's middle: the pixel thrown
+// back onto the ground under the map camera.
+fn ground_uv(local: vec2<f32>) -> vec2<f32> {
+    let a = local.x / g.radar1.x;
+    let b = local.y / g.radar1.x;
+    let sp = g.radar2.x;
+    let cp = g.radar2.y;
+    let t = g.radar1.y / max(sp + b * cp, 1e-3);
+    let fwd = g.radar0.zw;
+    let w = g.radar0.xy + vec2<f32>(-fwd.y, fwd.x) * (t * a) + fwd * (-g.radar1.z + t * (cp - b * sp));
+    return (w - g.radar2.zw) * g.radar3.xy;
+}
+
 fn ui_color(i: VOut) -> vec4<f32> {
     var c = vec4<f32>(0.0);
     switch i.mode {
@@ -122,18 +135,7 @@ fn ui_color(i: VOut) -> vec4<f32> {
         case 3u: {
             // radar: plate pixel back-projected onto the ground under the map camera,
             // with optional subtle inner edge vignette (uv.x > 0.5).
-            let a = i.local.x / g.radar1.x;
-            let b = i.local.y / g.radar1.x;
-            let sp = g.radar2.x;
-            let cp = g.radar2.y;
-            let denom = max(sp + b * cp, 1e-3);
-            let t = g.radar1.y / denom;
-            let u = t * a;
-            let d = -g.radar1.z + t * (cp - b * sp);
-            let fwd = g.radar0.zw;
-            let right = vec2<f32>(-fwd.y, fwd.x);
-            let w = g.radar0.xy + right * u + fwd * d;
-            let uv = (w - g.radar2.zw) * g.radar3.xy;
+            let uv = ground_uv(i.local);
             let tex = textureSampleLevel(image, samp, uv, 0.0);
             // (the pane's map, uv.x 2: only its upper corners are round)
             let panel = i.uv.x > 1.5;
@@ -142,12 +144,30 @@ fn ui_color(i: VOut) -> vec4<f32> {
             var col = tex * g.radar1.w * i.color.a;
             col = vec4<f32>(min(col.rgb * i.q, vec3<f32>(col.a)), col.a);
             if (panel) {
+                // four taps a pixel: the far, shrunken blocks and roads stay clean, and where
+                // the taps differ a block or a park begins
+                let luma = vec3<f32>(0.299, 0.587, 0.114);
+                var sum = vec3<f32>(0.0);
+                var lo = 1.0;
+                var hi = 0.0;
+                for (var k = 0; k < 4; k++) {
+                    let off = vec2<f32>(select(-0.30, 0.30, k == 1 || k == 3), select(-0.30, 0.30, k >= 2));
+                    let one = textureSampleLevel(image, samp, ground_uv(i.local + off * vec2<f32>(1.9, 1.9)), 0.0).rgb;
+                    sum += one;
+                    let l = dot(one, luma);
+                    lo = min(lo, l);
+                    hi = max(hi, l);
+                }
+                var rgb = sum * 0.25;
+                let lum = dot(rgb, luma);
                 // the ground lets the glass through, the bright roads stand on it, and the
                 // far edge fades away
-                let lum = dot(tex.rgb, vec3<f32>(0.299, 0.587, 0.114));
-                let solid = mix(0.46, 0.97, smoothstep(0.24, 0.52, lum));
+                let block = mix(0.40, 0.68, smoothstep(0.19, 0.27, lum));
+                let solid = mix(block, 0.92, smoothstep(0.34, 0.46, lum));
+                let edge = smoothstep(0.02, 0.09, hi - lo) * (1.0 - smoothstep(0.34, 0.42, hi));
+                rgb = mix(rgb, vec3<f32>(0.62, 0.72, 0.86), 0.30 * edge);
                 let far = mix(0.18, 1.0, smoothstep(-1.0, -0.30, i.local.y / i.half_size.y));
-                col = vec4<f32>(tex.rgb, 1.0) * (solid * far * i.color.a);
+                col = vec4<f32>(rgb, 1.0) * (solid * far * i.color.a);
             } else if (i.uv.x > 0.5) {
                 let edge = smoothstep(0.0, 16.0, -d_rad);
                 col = vec4<f32>(col.rgb * mix(0.76, 1.0, edge), col.a);
@@ -234,27 +254,33 @@ fn ui_color(i: VOut) -> vec4<f32> {
                 let at = (i.clip.xy - n * (k * k * i.uv.y)) / g.screen.xy;
                 var bg = textureSampleLevel(backdrop, samp, at, 0.0).rgb;
                 let grey = dot(bg, vec3<f32>(0.2126, 0.7152, 0.0722));
-                bg = clamp(mix(vec3<f32>(grey), bg, 1.45) * 1.10 + vec3<f32>(0.035), vec3<f32>(0.0), vec3<f32>(1.0));
+                bg = clamp(mix(vec3<f32>(grey), bg, 1.75) * 1.22 + vec3<f32>(0.050), vec3<f32>(0.0), vec3<f32>(1.0));
                 let over = mix(i.q, i.color.a, smoothstep(0.22, 0.72, grey));
-                rgb = mix(bg, tint, over);
+                // the bent rim gathers light
+                rgb = mix(bg, tint, over) + vec3<f32>(0.075) * (k * k);
                 a = 1.0;
             } else {
                 rgb = tint;
                 a = 0.90;
             }
-            // light from the top left across the face, and a soft shade along the foot
+            // light from the top left across the face with a hint of sky in it, a warm breath
+            // at the far corner, a soft diagonal sheen, and a soft shade along the foot
             let p01 = i.local / i.half_size;
             let lit = clamp(-(p01.x + p01.y) * 0.5, 0.0, 1.0);
-            rgb += vec3<f32>(0.055, 0.065, 0.080) * (lit * lit);
-            let foot = (1.0 - smoothstep(0.0, unit * 0.14, inside)) * clamp(n.y, 0.0, 1.0);
-            rgb *= 1.0 - 0.34 * foot;
-            // the bright edge: strongest at the top left, fading round, a little caught again
-            // at the bottom right, and a faint inner reflection just within it
+            let far = clamp((p01.x + p01.y) * 0.5, 0.0, 1.0);
+            rgb += vec3<f32>(0.040, 0.075, 0.130) * (lit * lit);
+            rgb += vec3<f32>(0.050, 0.022, 0.040) * (far * far);
+            let band = (p01.x + p01.y * 1.6 + 0.85) * 2.6;
+            rgb += vec3<f32>(0.030, 0.036, 0.046) * exp(-band * band);
+            let foot = (1.0 - smoothstep(0.0, unit * 0.16, inside)) * clamp(n.y * 0.8 + n.x * 0.5, 0.0, 1.0);
+            rgb *= 1.0 - 0.42 * foot;
+            // the bright edge: strongest at the top left, fading round, caught again at the
+            // bottom right, a faint reflection just within it
             let to_light = dot(n, vec2<f32>(-0.7071, -0.7071));
-            let catch_light = 0.10 + 0.62 * pow(max(to_light, 0.0), 2.0) + 0.24 * pow(max(-to_light, 0.0), 3.0);
-            let line = 1.0 - smoothstep(0.6, 1.6, inside);
-            let halo = (1.0 - smoothstep(0.0, unit * 0.07, inside)) * max(to_light, 0.0);
-            rgb = mix(rgb, vec3<f32>(0.90, 0.95, 1.0), clamp(catch_light * line + 0.09 * halo, 0.0, 1.0));
+            let catch_light = 0.18 + 0.72 * pow(max(to_light, 0.0), 1.5) + 0.40 * pow(max(-to_light, 0.0), 2.0);
+            let line = 1.0 - smoothstep(0.9, 2.2, inside);
+            let halo = (1.0 - smoothstep(0.0, unit * 0.09, inside)) * max(to_light, 0.0);
+            rgb = mix(rgb, vec3<f32>(0.90, 0.95, 1.0), clamp(catch_light * line + 0.14 * halo, 0.0, 1.0));
             // grain: no banding in the blur
             rgb += vec3<f32>((ign(i.clip.xy) - 0.5) * (3.0 / 255.0));
             let out_a = a * cov * i.uv.x;

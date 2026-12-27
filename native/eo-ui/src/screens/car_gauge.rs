@@ -14,7 +14,7 @@ const SWEEP: f32 = TAU * 2.0 / 3.0;
 const IVORY: Color = theme::hex(0xfbfaf6);
 const PALE: Color = theme::hex(0xdce5f0);
 /// The figures in the red zone: pale enough to be read on glass over white.
-const RED_INK: Color = theme::hex(0xffc8bd);
+const RED_INK: Color = theme::hex(0xffd8d0);
 const GREEN: Color = theme::hex(0x5cf08c);
 const BLUE: Color = theme::hex(0x8fb4ff);
 /// The marked way: a clear sea green-blue, the brightest thing on the map.
@@ -22,8 +22,8 @@ const WAY: Color = theme::hex(0x35f2d0);
 const WAY_DARK: Color = theme::hex(0x04201c);
 pub(super) const AMBER: Color = theme::hex(0xffa31a);
 /// The strip under the map and the dial's face: how much darker than the pane's glass.
-const STRIP: (u8, u8, u8, f32) = (5, 9, 16, 0.34);
-const FACE: f32 = 0.24;
+const STRIP: (u8, u8, u8, f32) = (5, 9, 16, 0.40);
+const FACE: f32 = 0.34;
 
 /// An instrument's height: the map's side and the dial's diameter.
 pub(super) fn size(vp: Viewport) -> f32 {
@@ -32,12 +32,12 @@ pub(super) fn size(vp: Viewport) -> f32 {
 
 /// The strip under the map.
 fn strip_h(s: f32) -> f32 {
-    (s * 0.155).round()
+    (s * 0.180).round()
 }
 
 /// The glass seen round the map.
 fn bezel(s: f32) -> f32 {
-    (s * 0.014).round().max(2.0)
+    (s * 0.028).round().max(3.0)
 }
 
 /// The map inside the panel whose left top is `x`, `y`.
@@ -149,20 +149,22 @@ pub(super) fn dial(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: 
     let red_a = ring_angle(red, full);
     let end = START + SWEEP;
     let hot = ring_colour(d.rpm, red);
-    // the shift flash: a red rim, lit and dark about eight times a second
-    if shift_now(d.rpm, red) && (c.now * 8.0) as i64 % 2 == 0 {
-        p.arc(cx, cy, r * 0.975, r * 0.925, 0.0, TAU, false, ds::CAUTION.alpha(0.90));
+    // near the red line the glass takes a slight red glow round its rim
+    let shifting = shift_now(d.rpm, red);
+    if shifting {
+        p.radial(cx, cy, r * 0.99, r * 0.99, &[(0.0, ds::CAUTION.alpha(0.0)), (0.66, ds::CAUTION.alpha(0.0)), (0.93, ds::CAUTION.alpha(0.22)), (1.0, ds::CAUTION.alpha(0.0))]);
     }
-    // the track, and the red zone
+    let lit = !shifting || (c.now * 8.0) as i64 % 2 == 0;
+    // the track, and the red zone: a fine dim line until the revs come near it
     let (k1, k0) = (r * 0.895, r * 0.845);
-    p.arc(cx, cy, k1, k0, START, red_a - START, false, rgba(226, 232, 240, 0.20));
-    p.arc(cx, cy, k1, k0, red_a, end - red_a, false, ds::CAUTION.alpha(0.55));
-    p.arc(cx, cy, k0 - r * 0.012, k0 - r * 0.028, red_a, end - red_a, false, ds::CAUTION);
-    // the revs, up to the needle
+    let near = ((d.rpm / red - 0.60) / 0.30).clamp(0.0, 1.0);
+    p.arc(cx, cy, k1, k0, START, end - START, false, rgba(226, 232, 240, 0.20));
+    p.arc(cx, cy, k0 + r * (0.012 + 0.038 * near), k0, red_a, end - red_a, false, ds::CAUTION.alpha(0.55 + 0.20 * near));
+    // the revs, up to the needle: the one ring that flashes to shift
     let swept = needle - START;
     if swept > 0.005 {
         p.arc(cx, cy, k1 + r * 0.028, k0 - r * 0.028, START, swept, false, hot.alpha(0.14));
-        p.arc(cx, cy, k1, k0, START, swept, false, hot.alpha(0.95));
+        p.arc(cx, cy, k1, k0, START, swept, false, hot.alpha(if lit { 0.95 } else { 0.40 }));
     }
     // a mark each thousand with its figure, a short one between
     let ns = st(Stack::HudSans, 700, (r * 0.108).max(10.0));
@@ -180,20 +182,22 @@ pub(super) fn dial(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: 
         centred(p, x, y, N[(half / 2).min(N.len() - 1)], ns, col);
     }
 
-    // the needle: slim and tapered from the plate's inside to the ring, a light at its tip
-    let tip = at(cx, cy, r * 0.885, needle);
-    let glow = r * 0.14;
-    p.radial(tip[0], tip[1], glow, glow, &[(0.0, hot.alpha(0.60)), (0.45, hot.alpha(0.20)), (1.0, hot.alpha(0.0))]);
+    // the needle: seated broad on the ring and tapering inward, never as far as a figure,
+    // a soft light at its head
+    let head = at(cx, cy, r * 0.905, needle);
+    let glow = r * 0.11;
+    let tint = if shifting { ds::CAUTION } else { hot };
+    p.radial(head[0], head[1], glow, glow, &[(0.0, tint.alpha(0.55)), (0.45, tint.alpha(0.18)), (1.0, tint.alpha(0.0))]);
     let blade = |grow: f32| {
-        let (from, to) = (r * 0.545 - grow, r * 0.915 + grow);
-        let (wide, fine) = (r * 0.024 + grow, r * 0.0065 + grow);
+        let (from, to) = (r * 0.718 - grow, r * 0.930 + grow);
+        let (fine, wide) = (r * 0.004 + grow, r * 0.026 + grow);
         let (s, c) = needle.sin_cos();
         let q = |along: f32, over: f32| [cx + s * along + c * over, cy - c * along + s * over];
-        [q(from, -wide), q(to, -fine), q(to, fine), q(from, wide)]
+        [q(from, -fine), q(to, -wide), q(to, wide), q(from, fine)]
     };
-    p.outline(&blade(r * 0.010), rgba(4, 7, 12, 0.62));
-    p.outline(&blade(0.0), theme::hex(0xffffff));
-    p.ellipse(tip[0], tip[1], r * 0.017, r * 0.017, 0.0, theme::hex(0xffffff));
+    p.outline(&blade(r * 0.011), rgba(4, 7, 12, 0.70));
+    p.outline(&blade(0.0), if shifting { RED_INK } else { theme::hex(0xffffff) });
+    p.ellipse(head[0], head[1], r * 0.030, r * 0.030, 0.0, if shifting { RED_INK } else { theme::hex(0xffffff) });
 
     // the speed
     let big = st(Stack::HudDisplay, 700, r * 0.56).stretch(84);
@@ -314,6 +318,26 @@ fn runs(line: &[Option<[f32; 2]>], r: Rect) -> Vec<Vec<[f32; 2]>> {
     out
 }
 
+/// A line with its corners cut round: twice over, at most `reach` px from each corner.
+fn rounded(mut pts: Vec<[f32; 2]>, reach: f32) -> Vec<[f32; 2]> {
+    for round in 0..3 {
+        let reach = reach / (1 << round) as f32;
+        let mut out = vec![pts[0]];
+        for w in pts.windows(3) {
+            for to in [w[0], w[2]] {
+                let d = [to[0] - w[1][0], to[1] - w[1][1]];
+                let l = d[0].hypot(d[1]).max(1e-4);
+                let k = (reach / l).min(0.45);
+                out.push([w[1][0] + d[0] * k, w[1][1] + d[1] * k]);
+            }
+        }
+        out.push(pts[pts.len() - 1]);
+        pts = out;
+    }
+    pts.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.5);
+    pts
+}
+
 /// Where the ray from `from` (inside `r`) at angle `a` (clockwise from up) meets `r`'s edge.
 pub(super) fn on_edge(from: [f32; 2], r: Rect, a: f32) -> [f32; 2] {
     let d = [a.sin(), -a.cos()];
@@ -324,6 +348,28 @@ pub(super) fn on_edge(from: [f32; 2], r: Rect, a: f32) -> [f32; 2] {
     };
     let t = reach(d[0], from[0], r.x, r.right()).min(reach(d[1], from[1], r.y, r.bottom())).max(0.0);
     [from[0] + d[0] * t, from[1] + d[1] * t]
+}
+
+/// `on_edge` on a panel whose two upper corners are round.
+fn on_round(from: [f32; 2], r: Rect, radius: f32, a: f32) -> [f32; 2] {
+    let q = on_edge(from, r, a);
+    let cx = q[0].clamp(r.x + radius, r.right() - radius);
+    let cy = r.y + radius;
+    if q[1] >= cy || cx == q[0] {
+        return q;
+    }
+    let d = (q[0] - cx).hypot(q[1] - cy).max(1e-3);
+    [cx + (q[0] - cx) / d * radius, cy + (q[1] - cy) / d * radius]
+}
+
+/// The edge point toward `a`, slid along the edge until it is `clear` of `other`.
+fn beside(from: [f32; 2], r: Rect, radius: f32, a: f32, other: [f32; 2], clear: f32) -> [f32; 2] {
+    let far = |q: [f32; 2]| (q[0] - other[0]).hypot(q[1] - other[1]) >= clear;
+    (0..90)
+        .flat_map(|i| [a + i as f32 * 0.02, a - i as f32 * 0.02])
+        .map(|a| on_round(from, r, radius, a))
+        .find(|q| far(*q))
+        .unwrap_or_else(|| on_round(from, r, radius, a))
 }
 
 /// A stripe along `pts`, `w` wide with smooth edges.
@@ -386,8 +432,9 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
     let car_at = [mid[0], mid[1] + hud::FOCAL_RATIO * mr.h * below.tan()];
     if let Some(route) = c.route {
         let line = minimap_points(&route.points, mid, mr.h, z, hs.player, hs.heading);
-        let w = s * 0.034;
+        let w = s * 0.044;
         for run in runs(&line, mr.inset(3.0, 3.0, 3.0, 0.0)) {
+            let run = rounded(run, w * 3.2);
             // the glow, then a dark seat, the way itself and a light along its middle
             p.ribbon(&run, &[(-w * 2.0, WAY.with_a(0.0)), (-w * 0.6, WAY.alpha(0.42)), (w * 0.6, WAY.alpha(0.42)), (w * 2.0, WAY.with_a(0.0))]);
             stripe(p, &run, w + 3.0, WAY_DARK);
@@ -402,33 +449,25 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
     p.outline(&car(0.26), rgba(5, 9, 15, 0.90));
     p.outline(&car(0.0), theme::hex(0xfffdf8));
 
-    // north slides along the square's edge
+    // north rides the panel's edge line (under the map, the strip's line)
+    let edge = Rect::new(x, y, s, s - strip_h(s));
     let nr = (s * 0.043).max(7.5);
-    let north = on_edge(mid, mr.inset(nr + 3.0, nr + 3.0, nr + 3.0, nr + 3.0), -hs.heading);
-    // the marked place: on the ground when it is in sight, else pinned to the edge toward it
+    let turned = -hs.heading;
+    let north = on_round(mid, edge, radius, turned);
+    // the marked place: on the ground when it is in sight, else pinned to the same edge toward
+    // it, giving way to north
     if let Some(to) = c.destination {
-        let gr = s * 0.038;
+        let gr = s * 0.040;
         let room = mr.inset(gr + 3.0, gr + 3.0, gr + 3.0, gr + 3.0);
         let seen = minimap_points(&[to], mid, mr.h, z, hs.player, hs.heading)[0].filter(|q| room.contains(*q));
-        let [mut gx, mut gy] = seen.unwrap_or_else(|| {
-            let a = (to[0] - hs.player[0]).atan2(hs.player[1] - to[1]) - hs.heading;
-            on_edge(car_at, room, a)
-        });
-        // never under the north marker: step aside along the edge
-        let clear = gr + nr + 2.0;
-        if (gx - north[0]).hypot(gy - north[1]) < clear {
-            if (gy - room.y).abs() < 1.0 || (gy - room.bottom()).abs() < 1.0 {
-                gx = if gx > mid[0] { north[0] - clear } else { north[0] + clear };
-            } else {
-                gy = if gy > mid[1] { north[1] - clear } else { north[1] + clear };
-            }
-        }
+        let a = (to[0] - hs.player[0]).atan2(hs.player[1] - to[1]) - hs.heading;
+        let [gx, gy] = seen.unwrap_or_else(|| beside(mid, edge, radius, a, north, gr + nr + 2.0));
         for (q, col) in [(1.0, WAY_DARK), (0.84, IVORY), (0.64, WAY), (0.28, IVORY)] {
             p.ellipse(gx, gy, gr * q, gr * q, 0.0, col);
         }
     }
-    p.ellipse(north[0], north[1], nr, nr, 0.0, rgba(8, 12, 19, 0.92));
-    p.ellipse(north[0], north[1], nr, nr, 1.0, rgba(255, 255, 255, 0.45));
+    p.ellipse(north[0], north[1], nr, nr, 0.0, rgba(8, 12, 19, 0.96));
+    p.ellipse(north[0], north[1], nr, nr, 1.2, rgba(255, 255, 255, 0.62));
     centred(p, north[0], north[1], "N", st(Stack::HudSans, 700, (nr * 1.25).max(9.0)), ds::ACCENT_BRIGHT);
 
     // the strip under the map, on the same pane
@@ -437,8 +476,8 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
     foot_plate(p, strip, radius - 1.5, rgba(STRIP.0, STRIP.1, STRIP.2, STRIP.3));
     p.rect(Rect::new(strip.x, strip.y, strip.w, 1.0), rgba(255, 255, 255, 0.20));
     let pad = (s * 0.062).round();
-    let bar_h = (s * 0.016).round().max(3.0);
-    let bar_y = y + s - bar_h - (s * 0.020).round().max(3.0);
+    let bar_h = (s * 0.030).round().max(5.0);
+    let bar_y = y + s - bar_h - (s * 0.022).round().max(3.0);
     let ty = (strip.y + bar_y) * 0.5 + 0.5;
     let t = (s * 0.064).max(12.0);
     let ts = st(Stack::HudSans, 600, t);
@@ -469,13 +508,25 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
         let b = p.text.baseline(fit, ty - fit.size * 0.55, 1.1);
         p.text_shadowed(x + pad, b, &name, fit, IVORY, 0.5);
     }
-    // health on the left of the bottom edge, armour on the right, each only while it says something
-    let half = (s - pad * 2.0 - bar_h) * 0.5;
-    let health = (hs.health < 0.999).then_some((x + pad, hs.health, if hs.health < 0.25 { ds::CAUTION } else { theme::hex(0x6fe3b6) }));
-    let armour = (hs.armour > 0.0).then_some((x + pad + half + bar_h, hs.armour, ds::ARMOUR));
-    for (bx, frac, col) in [health, armour].into_iter().flatten() {
-        p.rrect(Rect::new(bx, bar_y, half, bar_h), bar_h * 0.5, rgba(226, 232, 240, 0.20));
-        p.rrect(Rect::new(bx, bar_y, half * frac.clamp(0.0, 1.0), bar_h), bar_h * 0.5, col);
+    // health on the left of the bottom edge, armour on the right, each with its sign (a cross,
+    // a shield) and only while it says something
+    let icon = bar_h * 1.45;
+    let half = (s - pad * 2.0 - pad * 0.6) * 0.5;
+    let health = (hs.health < 0.999).then_some((x + pad, hs.health, if hs.health < 0.25 { ds::CAUTION } else { theme::hex(0x6fe3b6) }, false));
+    let armour = (hs.armour > 0.0).then_some((x + pad + half + pad * 0.6, hs.armour, ds::ARMOUR, true));
+    for (bx, frac, col, shield) in [health, armour].into_iter().flatten() {
+        let (ix, iy) = (bx + icon * 0.5, bar_y + bar_h * 0.5);
+        if shield {
+            let k = icon * 0.5;
+            p.outline(&[[ix - k * 0.85, iy - k], [ix + k * 0.85, iy - k], [ix + k * 0.85, iy + k * 0.10], [ix, iy + k], [ix - k * 0.85, iy + k * 0.10]], col);
+        } else {
+            let (k, w) = (icon * 0.5, icon * 0.17);
+            p.rect(Rect::new(ix - w, iy - k, w * 2.0, k * 2.0), col);
+            p.rect(Rect::new(ix - k, iy - w, k * 2.0, w * 2.0), col);
+        }
+        let track = Rect::new(bx + icon + 4.0, bar_y, half - icon - 4.0, bar_h);
+        p.rrect(track, bar_h * 0.5, rgba(226, 232, 240, 0.22));
+        p.rrect(Rect::new(track.x, track.y, track.w * frac.clamp(0.0, 1.0), bar_h), bar_h * 0.5, col);
     }
 }
 
@@ -551,10 +602,10 @@ mod tests {
     /// the darker face or strip over it.
     fn under_ink(bg: f32, more: f32) -> [u8; 3] {
         let [r, g, b] = crate::draw::PANE_TINT;
-        let lifted = (bg * 1.10 + 0.035).min(1.0);
+        let lifted = (bg * 1.22 + 0.050).min(1.0);
         let step = ((bg - 0.22) / 0.50).clamp(0.0, 1.0);
         let over = crate::draw::PANE_OVER_DARK + (crate::draw::PANE_OVER_PALE - crate::draw::PANE_OVER_DARK) * step * step * (3.0 - 2.0 * step);
-        [(r, STRIP.0, 0.020), (g, STRIP.1, 0.022), (b, STRIP.2, 0.028)].map(|(tint, dark, lit)| {
+        [(r, STRIP.0, 0.030), (g, STRIP.1, 0.045), (b, STRIP.2, 0.075)].map(|(tint, dark, lit)| {
             let glass = lifted + (f32::from(tint) / 255.0 - lifted) * over + lit;
             let under = glass + (f32::from(dark) / 255.0 - glass) * more;
             (under.clamp(0.0, 1.0) * 255.0).round() as u8
@@ -597,7 +648,7 @@ mod tests {
             let s = size(vp);
             assert!(s >= 150.0 && s <= h * 0.26 && s * 2.0 < w * 0.45, "{w}x{h}: {s}");
             let mr = map_rect(0.0, 0.0, s);
-            assert!(mr.bottom() <= s - strip_h(s) + 0.5 && mr.h > s * 0.8 && map_side(vp) == mr.h);
+            assert!(mr.bottom() <= s - strip_h(s) + 0.5 && mr.h > s * 0.77 && map_side(vp) == mr.h);
         }
     }
 }
