@@ -92,12 +92,12 @@ var<workgroup> wg_room: array<atomic<u32>, 69>;
 // the room's mean a sunlit one stands; the share of the frame at which the key starts to close and
 // has closed, and by how much, EV)
 const CAM_ROOM_NEAR_M: f32 = 8.0;
-const CAM_ROOM_SUN_OVER_EV: f32 = 3.0;
-const CAM_ROOM_SUN_SHARE: vec2<f32> = vec2<f32>(0.03, 0.07);
-const CAM_ROOM_SUN_CUT_EV: f32 = 0.7;
-// (and more in a room the sun is really in: up to this much again between these shares)
-const CAM_ROOM_SUN_DEEP: vec2<f32> = vec2<f32>(0.07, 0.125);
-const CAM_ROOM_SUN_DEEP_EV: f32 = 1.5;
+const CAM_ROOM_SUN_OVER_EV: f32 = 2.5;
+// (sunlit means bright and warm: direct sun on a surface is warm beside the sky's light and a
+// window's pane, which stand neutral to blue; red over blue at least this)
+const CAM_ROOM_SUN_WARM: f32 = 2.2;
+const CAM_ROOM_SUN_SHARE: vec2<f32> = vec2<f32>(0.04, 0.10);
+const CAM_ROOM_SUN_CUT_EV: f32 = 1.1;
 const CAM_ROOM_SUN_BIN_EV: f32 = (CAM_HIST_HI - CAM_HIST_LO) / 32.0;
 // (the room's meter is slow, 1/s, for a change of under an EV or two: the camera moving in a room
 // does not pump it)
@@ -120,7 +120,7 @@ const CAM_ROOM_SLOT: u32 = CAM_SHADE_SLOT + 8u;
 const CAM_ROOM_SCALE: f32 = 256.0;
 const CAM_ROOM_OVER_MEDIAN_EV: f32 = 2.5;
 const CAM_ROOM_WINDOW: vec2<f32> = vec2<f32>(0.2, 0.8);
-const CAM_ROOM_KEY_EV: vec2<f32> = vec2<f32>(-2.5, -1.5);
+const CAM_ROOM_KEY_EV: vec2<f32> = vec2<f32>(-2.0, -1.5);
 const CAM_ROOM_CD: vec2<f32> = vec2<f32>(2.0, 12.0);
 const CAM_ROOM_WB_DEGREE: vec2<f32> = vec2<f32>(0.2, 0.6);
 const CAM_ROOM_WB_CAST: vec2<f32> = vec2<f32>(0.85, 1.6);
@@ -304,7 +304,7 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
                 let u = l + log2(max(cam_state.gain, 1e-6)) - log2(0.18);
                 let w = cam_meter_weight(uv) * smoothstep(-4.0, -3.0, u) * (1.0 - smoothstep(2.0, 3.0, u));
                 atomicAdd(&wg_room[4], 1u);
-                if (am >= 2.0 && am - 2.0 < CAM_ROOM_NEAR_M) {
+                if (am >= 2.0 && am - 2.0 < CAM_ROOM_NEAR_M && cs.r > CAM_ROOM_SUN_WARM * cs.b) {
                     let bin = u32(clamp((l - CAM_HIST_LO) / CAM_ROOM_SUN_BIN_EV, 0.0, 31.0));
                     atomicAdd(&wg_room[5u + bin], 1u);
                 }
@@ -734,6 +734,8 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         let history_limit = max(cut_limit, cine.cam1.w - portal_ev);
         var meter_limit = cut_limit;
         var st = cam_state;
+        // (`--room-exposure`) 0..1: a sun patch in the room, for the print's toe
+        var room_sun = 0.0;
         var corr = 0.0;
         var outdoor_t = 0.0;
         var held_t = 0.0; // (`--sunlit-meter`) what the hold takes off the correction
@@ -897,8 +899,9 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                     sunlit = sunlit + f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 5u + b])) * clamp(f32(b) + 1.0 - over, 0.0, 1.0);
                 }
                 let share = sunlit / max(f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 4u])), 1.0);
-                let cut_ev = CAM_ROOM_SUN_CUT_EV * smoothstep(CAM_ROOM_SUN_SHARE.x, CAM_ROOM_SUN_SHARE.y, share)
-                    + CAM_ROOM_SUN_DEEP_EV * smoothstep(CAM_ROOM_SUN_DEEP.x, CAM_ROOM_SUN_DEEP.y, share);
+                let patch_w = smoothstep(CAM_ROOM_SUN_SHARE.x, CAM_ROOM_SUN_SHARE.y, share) * smoothstep(0.0, 0.05, skyu.atmo.y);
+                let cut_ev = CAM_ROOM_SUN_CUT_EV * patch_w;
+                room_sun = patch_w;
                 var room_ev = clamp(mix(CAM_ROOM_KEY_EV.x, CAM_ROOM_KEY_EV.y, day) - cut_ev - mean, -4.0, CAM_ROOM_MOST_EV);
                 // (lab toggle `room_ev_centi`, `cam10.y`: a shot's EV100 held by hand; the gain
                 // that gives it, from the hour's exposure, ISO 2720's K = 12.5)
@@ -1134,8 +1137,10 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
             }
         }
 // sf:HYPER_TONEMAP+
-        // Single global exposure: bypass local bilateral shadow/highlight compression.
-        ks = 1.0;
+        // Single global exposure: bypass local bilateral shadow/highlight compression. (The
+        // shadows' number is free in this camera: under 1 it says how far a room's sun patch
+        // eases the print's toe.)
+        ks = 1.0 - 0.999 * room_sun;
         kh = 1.0;
         if (cine.cam7.y > 1.0 && total2 > 0.5) {
             // (`--window-view`) but for the street through a room's window (window_view.rs `kept`)

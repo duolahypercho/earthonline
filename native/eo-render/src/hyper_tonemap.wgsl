@@ -422,7 +422,10 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         // `cam11.z` stops more: read, and still clearly brighter than the room
         xr = xr * exp2(-cine.cam11.z * smoothstep(3.0, 8.0, dot(xr, vec3<f32>(0.2126, 0.7152, 0.0722))));
         xr = select(xr, pow(xr, vec3<f32>(0.7)), xr > vec3<f32>(1.0));
-        var printed = vec3<f32>(cam_room_curve(xr.r), cam_room_curve(xr.g), cam_room_curve(xr.b));
+        // with a sun patch in the room the print's toe is eased (0.27 to 0.17: at most half a
+        // stop in the deep shadows), so the shade beside the sun keeps its things
+        let toe = mix(0.27, 0.17, clamp(1.0 - cam_state.k_shadow, 0.0, 1.0));
+        var printed = vec3<f32>(cam_room_curve(xr.r, toe), cam_room_curve(xr.g, toe), cam_room_curve(xr.b, toe));
         // near white the colour leaves, as on film
         let py = dot(printed, vec3<f32>(0.2126, 0.7152, 0.0722));
         printed = mix(printed, vec3<f32>(py), 0.4 * smoothstep(0.6, 0.95, py));
