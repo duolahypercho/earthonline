@@ -17,10 +17,9 @@ const PAIRS: &[(usize, usize)] = &[
     (AK_MOUTH_ROLL_UPPER, AK_MOUTH_ROLL_UPPER),
 ];
 
-// Both press controls together affect the inner cheek and gum pocket as
-// well as the seam. Keep the measured lip motion near the incisors and
-// blend it out before it can move the deeper tissue through the teeth.
-fn incisors(head: &Head) -> Result<Vec3> {
+// Use the center of the most anterior millimeter of measured teeth
+// as the reference for lip clearance in rounded vowels.
+pub(crate) fn incisors(head: &Head) -> Result<Vec3> {
     let teeth = head
         .points
         .iter()
@@ -71,7 +70,7 @@ pub fn sample(model: &Model, head: &Head) -> Result<Vec<(u16, Vec<(u32, Vec3)>)>
                     .iter()
                     .position(|c| c == &id)
                     .with_context(|| format!("missing {id}"))?;
-                raw[i] = weight;
+                raw[i] = weight * crate::sample_strength(key);
             }
         }
         skin.pose(&raw)?;
@@ -114,11 +113,10 @@ pub fn sample(model: &Model, head: &Head) -> Result<Vec<(u16, Vec<(u32, Vec3)>)>
             } else {
                 p - single[&a][i] - single[&b][i]
             };
-            if a == AK_MOUTH_PRESS_L && b == AK_MOUTH_PRESS_R {
-                let height = head.points[i].y + single[&a][i].y + single[&b][i].y;
-                let t = ((0.004 - (height - incisors.y).abs()) / 0.002).clamp(0., 1.);
-                d *= t * t * (3. - 2. * t);
-            } else if a == AK_MOUTH_FUNNEL && b == AK_MOUTH_PUCKER {
+            // Press is already bounded at the rig input for both singles
+            // and the joint sample. Clipping it to an incisor-height band
+            // here would discard measured cheek and lip compression.
+            if a == AK_MOUTH_FUNNEL && b == AK_MOUTH_PUCKER {
                 let clearance = head.points[i].z + rounded[i].z - incisors.z;
                 let t = ((clearance + 0.001) / 0.004).clamp(0., 1.);
                 d *= t * t * (3. - 2. * t);

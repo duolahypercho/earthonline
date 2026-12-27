@@ -33,13 +33,13 @@ fn turn(before: Vec3, after: Vec3) -> Result<Quat> {
 // areas first makes their mean flip as the two widths change. Transfer
 // the rotation of each triangle and weight it by its ORIGINAL area. All
 // legal rotations are shorter than 90 degrees, in the same hemisphere.
-fn weighted_turn(a: Vec3, b: Vec3) -> Result<Vec4> {
+pub(super) fn weighted_turn(a: Vec3, b: Vec3) -> Result<Vec4> {
     let q = turn(a, b)?;
     ensure!(q.w > 0., "ambiguous normal rotation");
     Ok(Vec4::from_array(q.to_array()) * a.length())
 }
 
-fn orientation(sum: Vec4) -> Quat {
+pub(super) fn orientation(sum: Vec4) -> Quat {
     if sum == Vec4::ZERO {
         // A corner belonging solely to zero-area faces has no tangent frame.
         Quat::IDENTITY

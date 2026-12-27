@@ -110,6 +110,8 @@ struct Fit {
     cast_sha256: String,
     license_sha256: String,
     surfaces_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    knees_sha256: Option<String>,
     source: Sources,
     counts: [usize; 3],
     attribution: String,
@@ -392,6 +394,7 @@ fn verify_record(
     ensure!(
         id["outputs"][0]["name"] == "head.eom"
             && id["outputs"][1]["name"] == "body.eom"
+            && rest.get("knees_sha256").map(|v| v.as_str()) == fit.knees_sha256.as_deref().map(Some)
             && rest["bind_sha256"] == fit.surfaces_sha256
             && rest["body_dna_sha256"] == src.body_dna
             && rest["head_sha256"] == src.head_identity
@@ -440,6 +443,7 @@ struct Study {
     files: BTreeMap<String, Blob>,
     licenses: BTreeMap<String, Blob>,
     surface: Blob,
+    knees: Option<Blob>,
     license: Blob,
 }
 
@@ -514,7 +518,7 @@ impl Study {
         );
         let fit: Fit = serde_json::from_slice(&read_small(&fit_dir.join("fit.json"), 16 << 10)?)?;
         ensure!(
-            fit.version == 2
+            fit.version == if fit.knees_sha256.is_some() { 3 } else { 2 }
                 && fit.counts == [0; 3]
                 && fit.cast_sha256 == sha(&manifest)
                 && !fit.attribution.trim().is_empty(),
@@ -579,6 +583,9 @@ impl Study {
         samples.validate_head(&roles)?;
         let mut surface = Blob::open(&fit_dir.join("surface.bin"), &fit.surfaces_sha256, 55 * 12)?;
         verify_bind(&actor.hero.eyes, &surface.bytes()?)?;
+        let knees = fit.knees_sha256.as_deref().map(|digest| {
+            Blob::open(&fit_dir.join("knees.bin"), digest, 256 << 10)
+        }).transpose()?;
         let license = Blob::open(&fit_dir.join("LICENSE.txt"), &fit.license_sha256, 4 << 20)?;
         let mut notices = BTreeMap::new();
         for name in licenses(&proof["inputs"])? {
@@ -599,6 +606,7 @@ impl Study {
             files,
             licenses: notices,
             surface,
+            knees,
             license,
         })
     }
@@ -773,6 +781,9 @@ fn assemble(base: &Path, entries: &[Entry], destination: &Path) -> Result<()> {
         study
             .surface
             .stream(&mut output.file(&rest.join("surface.bin"))?)?;
+        if let Some(knees) = &mut study.knees {
+            knees.stream(&mut output.file(&rest.join("knees.bin"))?)?;
+        }
         output.file(&rest.join("fit.json"))?.write_all(&fits[i])?;
     }
     output.file(&fit.join("fit.json"))?.write_all(&manifest)?;

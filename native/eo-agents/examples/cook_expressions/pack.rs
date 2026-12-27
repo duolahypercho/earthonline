@@ -26,10 +26,15 @@ pub fn cooker_sha() -> String {
         include_str!("main.rs"),
         include_str!("pack.rs"),
         include_str!("mapping.rs"),
+        include_str!("mouth.rs"),
+        include_str!("exposure.rs"),
+        include_str!("pairs.rs"),
         include_str!("ribbons.rs"),
         include_str!("scalp.rs"),
         include_str!("physique.rs"),
         include_str!("pigment.rs"),
+        include_str!("points.rs"),
+        include_str!("dye.rs"),
         include_str!("physique/cloth.rs"),
         include_str!("physique/mesh.rs"),
         include_str!("physique/shoes.rs"),
@@ -94,6 +99,7 @@ pub struct Original {
     pub proof: Value,
     pub updated: BTreeMap<String, Vec<u8>>,
     pub new_bind: Option<Vec<u8>>,
+    new_knees: Option<Vec<u8>>,
 }
 
 impl Original {
@@ -146,6 +152,7 @@ impl Original {
             proof,
             updated: BTreeMap::new(),
             new_bind: None,
+            new_knees: None,
         })
     }
 
@@ -174,6 +181,81 @@ impl Original {
         Ok(bytes)
     }
 
+    /// Authoring-only source DNA. Keep the complete solve out of the game
+    /// package and verify the serialized helper response before publication.
+    pub fn author_knees(&mut self, body_dna: &[u8], bind: &[glam::Vec3; 55],
+                        centres: Option<&[glam::Vec3]>) -> Result<()> {
+        use eo_agents::dna::knee::Knees;
+        let digest = sha(body_dna);
+        ensure!(self.rest["source"]["body_dna"] == digest
+            && self.proof["inputs"]["authored_rest"]["creator"]["Body.dna"] == digest,
+            "body DNA does not match the authored study");
+        let original = self.part("body.eom")?;
+        let fitted = self.updated.get("body.eom").unwrap_or(&original);
+        let rest = self.body_bind()?;
+        let data = Knees::author(body_dna, &original, &rest, fitted, bind, centres)?.encode()?;
+        let loaded = Knees::decode(&data, fitted, bind)?;
+        let count = loaded.weights().iter().flatten().count();
+        ensure!(count > 0, "missing live knee weights");
+        eprintln!("registered {count} live knee weights in {} bytes", data.len());
+        self.new_knees = Some(data);
+        Ok(())
+    }
+
+    pub fn body_bind(&self) -> Result<[glam::Vec3; 55]> {
+        let bytes = self.bind()?;
+        Ok(std::array::from_fn(|i| crate::surface::xyz(&bytes[i * 12..])))
+    }
+
+    /// A new corrective payload has the same fitted identity and neutral
+    /// surface but a new head digest. Rebind all references before sampling.
+    /// A measured fit names the pre-export identity. Changing the exported
+    /// head there would break surface correspondence. Only a registered
+    /// rest fit names the exact head on which we can edit existing rows.
+    pub fn registered_head(&self) -> Result<bool> {
+        let input = &self.proof["inputs"];
+        let authored = input.get("authored_rest").is_some();
+        ensure!(
+            self.rest["version"] == if authored { 2 } else { 1 }
+                && self.rest.get("knees_sha256").is_none()
+                && self.rest["source"]["head_dna"] == self.source
+                && self.rest["source"]["head_identity"].as_str().is_some()
+                && self.rest["source"]["head_identity"] == input["identity"]["outputs"][0]["sha256"]
+                && self.proof["parts"]["head.eom"]["sha256"] == self.target
+                && (!authored || (self.rest["source"]["head_identity"] == self.target
+                    && input["authored_rest"]["head_sha256"] == self.target)),
+            "inconsistent measured or registered head"
+        );
+        Ok(authored)
+    }
+
+    pub fn record_smile(&mut self, mut report: Value) -> Result<()> {
+        let input = &self.proof["inputs"];
+        let old = &self.target;
+        ensure!(
+            self.rest["version"] == 2
+                && self.rest["source"]["head_identity"] == *old
+                && self.proof["parts"]["head.eom"]["sha256"] == *old
+                && input["identity"]["outputs"][0]["sha256"] == *old
+                && input["authored_rest"]["head_sha256"] == *old
+                && input["authored_rest"].get("smile_repair").is_none(),
+            "inconsistent fitted smile binding"
+        );
+        report["source_head"] = Value::from(old.as_str());
+        report["cooker_sha256"] = Value::from(cooker_sha());
+        self.target = sha(&self.head);
+        ensure!(self.target != report["source_head"], "empty smile repair");
+        let digest = Value::from(self.target.as_str());
+        self.rest["source"]["head_identity"] = digest.clone();
+        self.proof["parts"]["head.eom"]["sha256"] = digest.clone();
+        let input = &mut self.proof["inputs"];
+        input["identity"]["outputs"][0]["sha256"] = digest.clone();
+        input["authored_rest"]["head_sha256"] = digest;
+        input["authored_rest"]["smile_repair"] = report;
+        self.updated.insert("provenance.json".into(), json(&self.proof)?);
+        Ok(())
+    }
+
     pub fn export(mut self, out: &Path, actions: &[u8]) -> Result<()> {
         let target = out.join("actor");
         let output = target.join("1");
@@ -184,6 +266,26 @@ impl Original {
             fs::create_dir(dir)?;
         }
         ensure!(sha(&self.head) == self.target, "stale fitted head");
+        if let Some(data) = self.new_knees.take() {
+            let digest = Value::from(sha(&data));
+            self.rest["version"] = 3.into();
+            self.rest["knees_sha256"] = digest.clone();
+            self.proof["inputs"]["authored_rest"]["knees_sha256"] = digest;
+            write(&fit.join("knees.bin"), &data)?;
+        }
+        // Keep the sampled control ranges with the private output. A
+        // unit channel in the player can represent less travel in the rig.
+        let channels: Vec<_> = expressions::ACTIONS.iter().map(|&key| {
+            serde_json::json!({
+                "key": key, "raw": crate::control_names(key),
+                "strength": crate::sample_strength(key),
+            })
+        }).collect();
+        self.proof["inputs"]["expression_samples"] = serde_json::json!({
+            "sha256": sha(actions), "source": self.source, "target": self.target,
+            "cooker_sha256": cooker_sha(), "channels": channels,
+        });
+        self.updated.insert("provenance.json".into(), json(&self.proof)?);
         self.updated.insert("head.eom".into(), self.head);
         let files = self.cast["actors"][0]["sha256"]
             .as_object_mut()

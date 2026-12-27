@@ -238,6 +238,34 @@ fn translate_atlas(atlas: &mut [u8], face: Shift, body: Shift) {
     }
 }
 
+fn crowd_cast(crowd: &Path, resident: usize) -> Result<Value> {
+    ensure!(
+        (1..=8).contains(&resident),
+        "expected crowd slot 1 through 8"
+    );
+    let bytes = read(&crowd.join("cast.json"), 4 << 20)?;
+    ensure!(sha(&bytes) == CROWD, "unexpected crowd manifest");
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+// Linear reflectance is an authored swatch in the pinned manifest.
+// It is independent of the haircut, iris and complexion.
+pub fn hair_color(crowd: &Path, resident: usize) -> Result<Value> {
+    let cast = crowd_cast(crowd, resident)?;
+    let rgb: [f64; 3] =
+        serde_json::from_value(cast["actors"][resident - 1]["hero"]["hair_rgb"].clone())?;
+    ensure!(
+        rgb.iter().all(|v| (0.0..=1.0).contains(v)),
+        "invalid hair swatch"
+    );
+    Ok(json!({
+        "algorithm": "Authored linear RGB hair swatch from the registered cast",
+        "crowd_cast_sha256": CROWD,
+        "resident": resident,
+        "hair_rgb": rgb,
+    }))
+}
+
 /// Transfer an existing crowd complexion, using one-based cast slots.
 /// The caller registers returned provenance and updates the melanin byte.
 pub fn apply(
@@ -245,14 +273,8 @@ pub fn apply(
     resident: usize,
     parts: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<Value> {
-    ensure!(
-        (1..=8).contains(&resident),
-        "expected crowd slot 1 through 8"
-    );
+    let cast = crowd_cast(crowd, resident)?;
     check(parts)?;
-    let bytes = read(&crowd.join("cast.json"), 4 << 20)?;
-    ensure!(sha(&bytes) == CROWD, "unexpected crowd manifest");
-    let cast: Value = serde_json::from_slice(&bytes)?;
     let base = Sample::read(crowd, &cast, BASELINE)?;
     let target = Sample::read(crowd, &cast, resident)?;
     let (face, body, count) = difference(&base, &target)?;
@@ -336,6 +358,28 @@ mod tests {
             assert!(apply(Path::new(""), slot, &mut parts).is_err());
             assert_eq!(parts, before);
         }
+    }
+
+    #[test]
+    fn hair_source_is_bounded_and_independent_of_body_and_texture_files() {
+        for slot in [0, 9, usize::MAX] {
+            assert!(hair_color(Path::new(""), slot).is_err());
+        }
+        let Some(path) = std::env::var_os("EO_METAHUMAN_CROWD") else {
+            return;
+        };
+        let root = Path::new(&path);
+        let mut palette = BTreeSet::new();
+        for slot in 1..=8 {
+            let report = hair_color(root, slot).unwrap();
+            let cast = crowd_cast(root, slot).unwrap();
+            let hero = &cast["actors"][slot - 1]["hero"];
+            assert_eq!(report["hair_rgb"], hero["hair_rgb"]);
+            assert_eq!(report["resident"], slot);
+            assert_eq!(report["crowd_cast_sha256"], CROWD);
+            palette.insert(report["hair_rgb"].to_string());
+        }
+        assert_eq!(palette.len(), 4);
     }
 
     #[test]

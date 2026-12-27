@@ -2,10 +2,10 @@
 //! Local rest editing. Acquire the face and body on their original source
 //! frames, apply the requested changes, then reunite them at the neck seam.
 use crate::{
-    blink, face_input,
+    blink, dye, face_input,
     mapping::Head,
     pack::{self, Original, read, sha},
-    physique, pigment, scalp, surface,
+    physique, pigment, points, scalp, surface,
 };
 use anyhow::{Context, Result, ensure};
 use eo_agents::dna::{
@@ -23,7 +23,7 @@ use std::{
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Complexion {
+struct ColorSource {
     crowd: PathBuf,
     resident: usize,
 }
@@ -44,7 +44,9 @@ struct Edit {
     offsets_mm: BTreeMap<String, [f32; 3]>,
     body_dna: Option<PathBuf>,
     physique: Option<String>,
-    complexion: Option<Complexion>,
+    complexion: Option<ColorSource>,
+    hair_color: Option<ColorSource>,
+    dye: Option<dye::Palette>,
     #[serde(default)]
     measurements: BTreeMap<String, f64>,
 }
@@ -100,8 +102,12 @@ impl Edit {
         .into_iter()
         .chain(self.body_dna.iter_mut())
         .chain(self.donor_state.iter_mut())
-        .chain(self.complexion.iter_mut().map(|c| &mut c.crowd))
-        {
+        .chain(
+            self.complexion
+                .iter_mut()
+                .chain(self.hair_color.iter_mut())
+                .map(|c| &mut c.crowd),
+        ) {
             *path = base.join(&*path);
         }
     }
@@ -132,6 +138,13 @@ impl Edit {
 
     fn resize(&mut self, original: &mut Original, bind: &mut [Vec3; 55]) -> Result<Vec3> {
         if self.measurements.is_empty() && self.physique.is_none() {
+            if let Some(path) = &self.body_dna {
+                let data = registered(
+                    path,
+                    &original.proof["inputs"]["authored_rest"]["creator"]["Body.dna"],
+                )?;
+                original.author_knees(&data, bind, None)?;
+            }
             return Ok(Vec3::ZERO);
         }
         let input = self
@@ -171,7 +184,9 @@ impl Edit {
             .iter()
             .map(|(name, &v)| (name.as_str(), v))
             .collect::<Vec<_>>();
-        let shift = physique::reshape(&template, &model, &requested, &mut original.updated, bind)?;
+        let (shift, centres) =
+            physique::reshape(&template, &model, &requested, &mut original.updated, bind)?;
+        original.author_knees(&data, bind, Some(&centres))?;
         original.updated.remove("head.eom");
         Ok(shift)
     }
@@ -243,13 +258,9 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
             .collect::<Vec<_>>();
         state = space.blend_regions(&state, donor_for_edit()?, &regions)?;
     }
-    if !edit.offsets_mm.is_empty() {
-        let edits = edit
-            .offsets_mm
-            .iter()
-            .map(|(s, &p)| (s.as_str(), Vec3::from_array(p)))
-            .collect::<Vec<_>>();
-        state = space.adjust(&state, &edits)?;
+    let (edits, controls) = points::edits(&space, &base, &edit.offsets_mm)?;
+    if !edits.is_empty() {
+        state = space.adjust_vertices(&state, &edits)?;
     }
     let old = space.transfer(&source, &source, &anchor)?;
     let next = space.transfer(&source, &state, &anchor)?;
@@ -258,7 +269,9 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         changed
             || !edit.measurements.is_empty()
             || edit.physique.is_some()
-            || edit.complexion.is_some(),
+            || edit.complexion.is_some()
+            || edit.hair_color.is_some()
+            || edit.dye.is_some(),
         "empty identity edit"
     );
     let head = Head::read(&original.head, model)?;
@@ -327,7 +340,7 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         .fold(f32::NEG_INFINITY, f32::max);
     *c = json!([center.x, center.y, center.z, 2. * (crown - center.y)]);
     actor["name"] = json!(edit.name);
-    let report = json!({
+    let mut report = json!({
         "algorithm":"Earth Online Rust regional calibration and measurement transfer",
         "name":edit.name, "origin_cast":original.rest["cast_sha256"],"origin_head":original.target,
         "face_calibration":identity::SHA256,"solved_face":state_sha,
@@ -339,6 +352,24 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         "globe_radius_mm":metrics.globe_radius_mm,"aperture_mm":metrics.aperture_mm,
         "neck_shift_m":shift.to_array(),"blink":blink_report,
     });
+    if let Some(config) = controls {
+        report["sculpt_points_sha256"] = json!(config);
+    }
+    if let Some(color) = &edit.hair_color {
+        let hair = pigment::hair_color(&color.crowd, color.resident)?;
+        actor["hero"]["hair_rgb"] = hair["hair_rgb"].clone();
+        report["hair_color"] = hair;
+    }
+    if let Some(palette) = edit.dye {
+        // Reuse the verified maps after complexion transfer, if requested.
+        for name in ["body.bc3", "crowd.rgba"] {
+            if !original.updated.contains_key(name) {
+                let bytes = original.part(name)?;
+                original.updated.insert(name.into(), bytes);
+            }
+        }
+        report["dye"] = dye::apply(palette, &original.proof["inputs"], &mut original.updated)?;
+    }
     println!("fitted {}", report);
     revise(original, bind_bytes, report, changed)
 }

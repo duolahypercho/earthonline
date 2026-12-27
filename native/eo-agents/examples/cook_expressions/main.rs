@@ -2,13 +2,17 @@
 //! Bake the source rig into a separate private actor and corresponding fit.
 //! Usage: cook_expressions FACE.dna ACTOR FIT NEW_DIRECTORY [EDIT.json]
 mod blink;
+mod dye;
+mod exposure;
 #[path = "../face_input/mod.rs"]
 mod face_input;
 mod mapping;
+mod mouth;
 mod pack;
 mod pairs;
 mod physique;
 mod pigment;
+mod points;
 mod ribbons;
 mod scalp;
 mod surface;
@@ -66,6 +70,16 @@ fn control_names(key: usize) -> &'static [&'static str] {
     }
 }
 
+// A full press on the archetype can drive both inner lips through
+// the narrower fitted incisors. Sample within the measured contact
+// range and use the same scale for single poses and pair residuals.
+fn sample_strength(key: usize) -> f32 {
+    match key {
+        AK_MOUTH_PRESS_L | AK_MOUTH_PRESS_R => 0.15,
+        _ => 1.,
+    }
+}
+
 fn sample(model: &Model, head: &Head) -> Result<Vec<Vec<(u32, Vec3)>>> {
     let rig = model.rig();
     let mut skin = model.skin();
@@ -100,7 +114,7 @@ fn sample(model: &Model, head: &Head) -> Result<Vec<Vec<(u32, Vec3)>>> {
                 .iter()
                 .position(|c| c == &id)
                 .with_context(|| format!("missing {id}"))?;
-            controls[slot] = 1.;
+            controls[slot] = sample_strength(key);
         }
         skin.pose(&controls)?;
         for (i, s) in posed.iter_mut().enumerate() {
@@ -137,18 +151,29 @@ fn sample(model: &Model, head: &Head) -> Result<Vec<Vec<(u32, Vec3)>>> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     ensure!(
-        (4..=5).contains(&args.len()),
-        "usage: cook_expressions FACE.dna ACTOR FIT NEW_DIRECTORY [EDIT.json]"
+        (4..=5).contains(&args.len())
+            || (args.len() == 6 && args[4] == std::path::Path::new("--body-dna")),
+        "usage: cook_expressions FACE.dna ACTOR FIT NEW_DIRECTORY [EDIT.json | --body-dna Body.dna]"
     );
     let (source, actor, fit, out) = (&args[0], &args[1], &args[2], &args[3]);
     ensure!(!out.try_exists()?, "output directory already exists");
     let dna = pack::read(source, 256 << 20)?;
     let model = Model::read(&dna, 0)?;
     let mut original = pack::Original::open(actor, fit, &dna)?;
-    if let Some(edit) = args.get(4) {
+    if let Some(body) = args.get(5) {
+        let bind = original.body_bind()?;
+        original.author_knees(&pack::read(body, 128 << 20)?, &bind, None)?;
+    } else if let Some(edit) = args.get(4) {
         variant::apply(edit, &mut original, &model)?;
     }
     let head = Head::read(&original.head, &model)?;
+    if original.registered_head()? && head.actions.contains(&mouth::PAIR) {
+        let profile = exposure::sample(&mut original.head, &head, &model)?;
+        let mut report = mouth::repair(&mut original.head, &head, &model)?
+            .unwrap_or_else(|| serde_json::json!({"triangle_samples_before": 0}));
+        report["source_lip_motion"] = profile;
+        original.record_smile(report)?;
+    }
     let actions = sample(&model, &head)?;
     let pairs = pairs::sample(&model, &head)?;
     let bytes = Samples::encode_with_pairs(

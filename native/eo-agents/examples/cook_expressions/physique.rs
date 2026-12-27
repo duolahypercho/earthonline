@@ -109,7 +109,7 @@ pub fn reshape(
     measurements: &[(&str, f64)],
     parts: &mut BTreeMap<String, Vec<u8>>,
     bind: &mut [Vec3; 55],
-) -> Result<Vec3> {
+) -> Result<(Vec3, Vec<Vec3>)> {
     let before = template.project_model(source)?;
     let after = template.fit_from(&before, measurements)?;
     for &(name, value) in measurements {
@@ -156,7 +156,7 @@ pub fn reshape(
     ensure!(head.length() <= 0.10, "head shift exceeds supported range");
     let fitted = adapt_bind(template, &before, &after, bind, head, &ring)?;
     if after.raw == before.raw {
-        return Ok(Vec3::ZERO);
+        return Ok((Vec3::ZERO, eo_agents::dna::knee::Knees::centres(source, &before, &before)?));
     }
     let mut target: Vec<_> = original
         .iter()
@@ -189,7 +189,8 @@ pub fn reshape(
     parts.insert(ALTERNATE.into(), packed_clothing);
     parts.insert(SHOES.into(), packed_shoes);
     *bind = fitted;
-    Ok(head)
+    let centres = eo_agents::dna::knee::Knees::centres(source, &before, &after)?;
+    Ok((head, centres))
 }
 
 /// Keep the source's body-type score and edit stature and proportions
