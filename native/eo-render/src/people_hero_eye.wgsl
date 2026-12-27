@@ -512,7 +512,10 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         let nv = max(dot(ng, v), 1e-4);
         let fresnel = clamp(HEYE_CORNEA_F0 + (1.0 - HEYE_CORNEA_F0) * pow(1.0 - nv, 5.0), 0.025, 0.42);
         let portrait_margin = HEYE_SOURCE_CHART && hero_is_portrait(inst.rig_info.y);
-        let local_irr = hero_indirect_irradiance_iv(world, ng, dist, iv_c);
+        var local_irr = hero_indirect_irradiance_iv(world, ng, dist, iv_c);
+        if (portrait_margin) {
+            local_irr = hero_portrait_probe_field(world, ng, slot, 1.0 - sm_enc_c, local_irr);
+        }
         let margin_rough = sqrt(sqrt(min(variance, 1.0) + pow(HEYE_SOURCE_ROUGH, 4.0)));
         var cornea_spec: vec3f;
         if (portrait_margin) {
@@ -642,7 +645,10 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     let vis_key = hero_key_vis_iv(world, ng, dist, iv, inset);
     let e_key = look.key.xyz * vis_key;
 
-    let local_irr = hero_indirect_irradiance_iv(world, n_diff, dist, iv);
+    var local_irr = hero_indirect_irradiance_iv(world, n_diff, dist, iv);
+    if (portrait_globe) {
+        local_irr = hero_portrait_probe_field(world, n_diff, slot, 1.0 - sm_enc_e, local_irr);
+    }
     let wet_rough = pow(min(variance, 0.0016) + pow(HEYE_SOURCE_ROUGH, 4.0), 0.25);
     var diffuse: vec3<f32>;
     var cornea_spec: vec3<f32>;

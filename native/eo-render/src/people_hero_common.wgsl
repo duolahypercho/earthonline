@@ -907,6 +907,55 @@ fn hero_ssgi_bounce(b: vec3<f32>) -> vec3<f32> {
     return bb * HERO_PI;
 }
 
+// The bounce cache can replace the rig's indirect irradiance. Evaluate
+// the base light first so every skin and eye estimate uses the same coverage.
+fn hskin_rig_share() -> f32 { return 1.0; }
+
+// With the street outside the frame, use the existing local SH to
+// estimate the incident field in the receiver's direction. The probe
+// is captured at the camera. Test camera displacement and receiver reach
+// separately so a close-up at arm's length still qualifies.
+fn hero_portrait_probe_field(world: vec3f, n: vec3f, slot: u32, open_sky: f32,
+                     indirect: vec3f) -> vec3f {
+    if (!HF_HERO_PROBE || look.ao_params.x < 0.5 || open_sky <= 0.0
+        || slot >= arrayLength(&h_ground_bounce) || arrayLength(&h_probe_sh) < 10u
+        || h_probe_sh[0].w < 0.5 || !any(indirect > vec3f(0.0))) {
+        return indirect;
+    }
+    let probe_pos = h_probe_sh[0].xyz;
+    let fresh = 1.0 - smoothstep(0.25, 1.0, distance(probe_pos, hframe.cam_pos.xyz));
+    let close = 1.0 - smoothstep(1.0, 2.0, distance(probe_pos, world));
+    let uncovered = saturate(1.0 - h_ground_bounce[slot].w / 6.0);
+    let coverage = uncovered * fresh * close * open_sky * hskin_rig_share();
+    if (coverage <= 0.0) {
+        return indirect;
+    }
+
+    // The measured field is cosine-convolved. Compare it to the
+    // same direction in the rig so the existing occlusion and screen
+    // contribution remain in the receiver. Limit the change by the
+    // solar share of the incident energy, which vanishes at night.
+    let env_scale = mix(look.ambient.w * look.env_class.x, 1.0, lk_phys());
+    let hemi = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, 0.5 + 0.5 * n.y);
+    let prior = max(hemi + look.ambient.xyz + hero_sh(n) * env_scale, vec3f(0.0));
+    // A clear scene with no live sky has an all-zero weather buffer.
+    // Use the same stratus gate as the direct receiver in that case.
+    let stratus = saturate((skyu.cloud0.z - 0.75) / 0.20);
+    let beam = mix(1.0, saturate(skyu.beam.x), stratus);
+    let solar = look.key.xyz * (saturate(look.sun.y) * beam);
+    let available = lk_luma(prior + solar);
+    if (available <= 1e-5 || lk_luma(solar) <= 0.0) {
+        return indirect;
+    }
+    let probe = hero_probe_sh(n);
+    let measured = probe * min(1.0, available / max(lk_luma(probe), 1e-5));
+    let fraction = coverage * saturate(lk_luma(solar) / available);
+    // Leave independently gathered bounce above the prior untouched.
+    // Restrict the correction to the portion of the rig still visible.
+    let visibility = min(indirect, prior) / max(prior, vec3f(1e-5));
+    return max(indirect + (measured - prior) * visibility * fraction, vec3f(0.0));
+}
+
 // Indirect diffuse irradiance at `n` (warm-ground / cool-sky hemisphere + ambient + SH9),
 // unified with `look_light.wgsl` across all registered `InteriorVolume`s, and denoised SSAO
 // (5-tap close-up `< 8.5 m` for silky smooth cheeks; 1-tap mid-distance matching crowd shading).

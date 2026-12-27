@@ -87,7 +87,7 @@ pub(crate) fn apply(source: String) -> String {
         "+ hero_ssgi_bounce(ao_s.rgb) * out_w; hb_ao = mix(1.0, clamp(ao_s.a, 0.65, 1.0), mix(0.24, 0.52, sky_seal));");
     // Screen taps and the character probe both cover ground return.
     // Cache coverage displaces the same fraction of either estimate.
-    if s.contains("fn hskin_ground_bounce(") {
+    if s.contains("fn hskin_rig_share(") {
         s = once(s, "fn hskin_rig_share() -> f32 { return 1.0; }",
             "fn hskin_rig_share() -> f32 { return 1.0 - hb_share; }");
     }

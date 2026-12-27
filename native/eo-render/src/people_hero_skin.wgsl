@@ -117,10 +117,6 @@ fn hskin_sq(x: f32) -> f32 { return x * x; }
 // The street round a hero's feet lighting them from below (precomputed once per active hero
 // in `people_hero_ground_bounce.wgsl` -> `h_ground_bounce[slot]`, bit-identical to the 6-tap
 // 0.9 m ring around `inst.pos_scale.xyz`), scaled per pixel by `(0.5 - 0.5 * n.y)`.
-// The bounce cache can replace the rig's indirect irradiance. Evaluate
-// the base light first so every ground estimate uses the same coverage.
-fn hskin_rig_share() -> f32 { return 1.0; }
-
 fn hskin_ground_bounce(slot: u32, n: vec3<f32>) -> vec3<f32> {
     if (look.ao_params.x < 0.5) {
         return vec3<f32>(0.0);
@@ -1160,7 +1156,14 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                     let fade = 1.0 - smoothstep(0.0032, 0.008, footprint);
                     // Use the garment's UVs for the nap so the threads bend
                     // with the surface. Only grazing fuzz survives minification.
-                    let weave_gain = select(1.42, 1.18, shorts);
+                    // The upper armhole already has a deep rolled seam in the
+                    // normal chart. Limit the extra gain on those steep, exposed
+                    // slopes so the seam retains its relief in direct light.
+                    let shoulder = smoothstep(1.19, 1.28, p.y)
+                                 * smoothstep(0.105, 0.15, abs(p.x));
+                    let relief = smoothstep(0.12, 0.34, length(nt.xy))
+                               * smoothstep(0.60, 0.82, out.ao);
+                    let weave_gain = select(mix(1.42, 0.70, shoulder * relief), 1.18, shorts);
                     comb_xy = clamp(comb_xy * weave_gain, vec2<f32>(-0.64), vec2<f32>(0.64));
                     if (footprint < 0.006) {
                         let weave = vec2<f32>(p.x + 0.44 * p.z, p.y - 0.27 * p.z);
@@ -1332,37 +1335,6 @@ fn hskin_profile_diffuse(nl: f32, melanin: f32, scatter: vec3<f32>) -> vec3<f32>
 fn hskin_profile_backlight(s: HeroSkinSample, v: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
     let incidence = smoothstep(0.0, 0.24, -dot(s.ng_world, l));
     return s.profile_transmission * s.albedo * (incidence * mh_profile_phase(s.n_diff, v, l));
-}
-
-// The six ground samples are screen-space. A head-and-shoulders view
-// commonly projects all of them below the image. Where coverage is
-// missing, replace just the rig's lower lobe with irradiance measured
-// at the close subject's probe. The SH is already cosine-convolved.
-fn hskin_probe_ground(world: vec3f, n: vec3f, slot: u32, open_sky: f32,
-                      indirect: vec3f) -> vec3f {
-    if (!HF_HERO_PROBE || look.ao_params.x < 0.5 || open_sky <= 0.0
-        || slot >= arrayLength(&h_ground_bounce) || arrayLength(&h_probe_sh) < 10u
-        || h_probe_sh[0].w < 0.5 || !any(indirect > vec3f(0.0))) {
-        return indirect;
-    }
-    let uncovered = saturate(1.0 - h_ground_bounce[slot].w / 6.0);
-    let distance_to_probe = distance(world, h_probe_sh[0].xyz);
-    let local_weight = 1.0 - smoothstep(0.25, 1.0, distance_to_probe);
-    let lower = 0.5 - 0.5 * n.y;
-    let share = uncovered * local_weight * lower * open_sky * hskin_rig_share();
-    if (share <= 0.0) {
-        return indirect;
-    }
-    let down = vec3f(0.0, -1.0, 0.0);
-    let env_scale = mix(look.ambient.w * look.env_class.x, 1.0, lk_phys());
-    let prior = max(look.hemi_ground.xyz + look.ambient.xyz + hero_sh(down) * env_scale, vec3f(0.0));
-    let probe = hero_probe_sh(down);
-    // Restrict the return to incident energy available at this time.
-    // A stale bright capture cannot relight a dark scene.
-    let horizontal = look.key.xyz * saturate(look.key_dir.y);
-    let ceiling = lk_luma(prior + horizontal);
-    let measured = probe * min(1.0, ceiling / max(lk_luma(probe), 1e-5));
-    return max(indirect + share * (measured - prior), vec3f(0.0));
 }
 
 // Approximate the opposing cheek or lower lip by an oriented disk
@@ -1639,7 +1611,7 @@ fn hskin_shade_combined(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f3
 
     var ind_irr_d = max(ind_base + hskin_ground_bounce(slot, n_d) * out_w, vec3<f32>(0.0));
     if (authored) {
-        ind_irr_d = hskin_probe_ground(world, ng, slot, out_w, ind_irr_d);
+        ind_irr_d = hero_portrait_probe_field(world, ng, slot, out_w, ind_irr_d);
     }
     if (portrait_skin) {
         // Keep the broad return from the incident field. Restrict the
