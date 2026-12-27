@@ -849,6 +849,7 @@ fn lk_lamp_texel(uv: vec2f) -> f32 { return lk_lamp_channel(vec2f(1.,0.), skyu.f
     }
     src.push_str(light_function(&city, "cl_arterial"));
     src.push('\n');
+    src.push_str("var<private> lk_far_street_done: bool = false;\n");
     for name in ["lk_pool_share", "lk_lamp_channel", "lk_far_lamp", "lk_far_street_light"] {
         src.push_str(light_function(&city, name));
         src.push('\n');

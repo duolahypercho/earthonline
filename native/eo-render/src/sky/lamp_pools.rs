@@ -22,6 +22,8 @@ struct Pool {
     outer: f64,
     inner: f64,
     gain: f32,
+    /// The lamp's foot (m).
+    foot: f32,
 }
 
 impl Pool {
@@ -46,6 +48,7 @@ impl Pool {
             outer: l.cos_outer,
             inner: l.cos_inner,
             gain: if layout.unit_channel { eo_sky::lamp_units::factor(fallback_lamp_seed(l.pos), 1.) as f32 } else { 1. },
+            foot: (l.pos[1] - (l.candela / LAMP_POOL_PEAK_LUX).sqrt()) as f32,
         })
     }
 
@@ -75,6 +78,7 @@ impl Pool {
             outer: STREET_CUTOFF_DEG.to_radians().cos(),
             inner: STREET_PEAK_DEG.to_radians().cos(),
             gain: if layout.unit_channel { eo_sky::lamp_units::factor(p.pad[1], 1.) as f32 } else { 1. },
+            foot: p.pos[1] - h,
         })
     }
 
@@ -121,6 +125,7 @@ impl Pool {
                 let i = (((z - origin[1]) * size[0] + x - origin[0]) * layout.channels()) as usize;
                 map[i] += lux;
                 if layout.unit_channel { map[i + 1] += lux * self.gain; }
+                if layout.surfaces { map[i + 2] += lux * self.foot; }
             }
         }
     }
@@ -244,8 +249,8 @@ impl PoolMap {
     pub(super) fn flush(&mut self, mut write: impl FnMut([u32; 2], [u32; 2], &[u16])) {
         if self.dirty.is_empty() { return; }
         let mut bytes = 0;
-        let mut sums = [0f32; (BLOCK * BLOCK * 2) as usize];
-        let mut bits = [0u16; (BLOCK * BLOCK * 2) as usize];
+        let mut sums = [0f32; (BLOCK * BLOCK * 4) as usize];
+        let mut bits = [0u16; (BLOCK * BLOCK * 4) as usize];
         for &(x, z) in &self.dirty {
             let origin = [x * BLOCK, z * BLOCK];
             let size = origin.map(|v| BLOCK.min(self.layout.side - v));
@@ -281,7 +286,50 @@ mod tests {
     const FAILED: u32 = 3_805_875_415;
 
     fn layout(dual: bool) -> LampMapLayout {
-        LampMapLayout { side: SIDE, unit_channel: dual }
+        LampMapLayout { side: SIDE, unit_channel: dual, surfaces: false }
+    }
+
+    /// (`--far-lamp-light`) a street of lamps: the map's lux along the road is the lamps' own
+    /// (the near lamps' formula) within 10 %, at any distance, and it knows the road's height.
+    #[test]
+    fn a_far_road_keeps_the_near_roads_lux() {
+        let layout = LampMapLayout { side: SIDE, unit_channel: false, surfaces: true };
+        // poles every 32 m along x, 8 m over a road at 40 m
+        let lamps: Vec<LampLight> = (0..12).map(|i| LampLight { pos: [(coord(4) + 32.0 * i as f32) as f64, 48.0, coord(8) as f64], ..street(0) }).collect();
+        let map = bake(&lamps, false, layout);
+        let texel = |x: u32, z: u32, c: usize| map[((z * SIDE + x) * 4) as usize + c] as f64;
+        // the lamps' lux at a point, as the frame's own lamps light it
+        let direct = |x: f64, z: f64| -> f64 {
+            lamps.iter().map(|l| {
+                let (h, range) = (8.0f64, 8.0 * RANGE_MOUNTING_HEIGHTS);
+                let r = ((x - l.pos[0]).powi(2) + (z - l.pos[2]).powi(2)).sqrt();
+                if r >= range { return 0.0; }
+                let cos = h / (h * h + r * r).sqrt();
+                let shape = (1.0 + 1.5 * (1.0 - cos * cos)) * eo_look::math::smoothstep(l.cos_outer, l.cos_inner, cos);
+                l.candela * shape / (h * h + r * r) * cos * (1.0 - (r / range).powi(4)).powi(2)
+            }).sum()
+        };
+        // the road's mean between the 3rd and the 9th pole, on its centre line
+        let (mut near, mut far, mut n) = (0.0, 0.0, 0.0);
+        for x in 14..38 {
+            for k in 0..8 {
+                near += direct((coord(x) - 4.0 + k as f32 + 0.5) as f64, coord(8) as f64);
+                n += 1.0;
+            }
+            far += texel(x, 8, 0);
+        }
+        let (near, far) = (near / n, far / 24.0);
+        assert!(near > 1.0 && (far / near - 1.0).abs() < 0.1, "{near} {far}");
+        // lux is kept over the whole ground too
+        let total: f64 = (0..SIDE * SIDE).map(|i| map[(i * 4) as usize] as f64 * 64.0).sum();
+        let mut lumens = 0.0;
+        for x in 0..(SIDE * 8) {
+            for z in 0..(SIDE * 8) {
+                lumens += direct((LAMP_MAP_ORIGIN_M + x as f32 + 0.5) as f64, (LAMP_MAP_ORIGIN_M + z as f32 + 0.5) as f64);
+            }
+        }
+        assert!((total / lumens - 1.0).abs() < 0.1, "{total} {lumens}");
+        assert!((texel(20, 8, 2) / texel(20, 8, 0) - 40.0).abs() < 0.01, "the foot's height");
     }
 
     fn coord(i: u32) -> f32 {
