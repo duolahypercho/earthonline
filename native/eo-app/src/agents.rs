@@ -8601,7 +8601,10 @@ mod tests {
         let mut control = library.clone();
         control.meta.metahuman_actor = None;
         let mut off = make(control);
-        let fitted_scale = library.meta.metahuman_actor.as_ref().unwrap().scale_for(model);
+        let installed = library.meta.metahuman_actor.as_ref().unwrap();
+        let fitted_scale = installed.build_for(model).filter(|_| eo_data::stature::real())
+            .map(|build| build.height_m * eo_data::groundscale::people() as f32
+                / installed.stature_for(model).expect("fitted portrait height"));
         let mut on = make(library);
         use eo_sim::output::{AgentBuffer, AgentInstance, KIND_WALKER_BASE, NpcBodyKind, NpcRichState};
         let walkers = [2., -2.5, -3., -4., -6.].into_iter().enumerate().map(|(i, z)| AgentInstance {
@@ -10115,8 +10118,8 @@ mod tests {
         // the play look's crowd (`--crowd`: groups, window stops, staggered lines, the evening's
         // footfall) and traffic by street class, set here without the process-wide statics.
         let mut cfg = region_config(1, Some(12.0), Some(12.0), npc);
-        let crowd = cfg.crowd.expect("the crowd by place and hour");
-        cfg.crowd = Some(eo_sim::consts::CrowdDensity { evening: true, ..crowd });
+        let density = cfg.crowd.expect("the crowd by place and hour");
+        cfg.crowd = Some(eo_sim::consts::CrowdDensity { evening: true, ..density });
         (cfg.groups, cfg.windows, cfg.stagger) = (true, true, true);
         // the Embarcadero at Market, surveyed, on the process's plan
         let [fx, fz] = eo_data::groundscale::plan([2061.6, -1711.2]);

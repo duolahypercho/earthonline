@@ -3,25 +3,19 @@
 //!
 //!   cargo run --release -p eo-agents --example people_cook [-- --no-cache] [--sheet DIR]
 
-use eo_agents::library::{Library, PeopleSource};
+mod characters;
+
+use eo_agents::library::Library;
 
 fn main() -> anyhow::Result<()> {
     let paths = eo_data::DataPaths::discover()?;
     let args: Vec<String> = std::env::args().collect();
     let no_cache = args.iter().any(|a| a == "--no-cache");
     let cache = (!no_cache).then(eo_assets::default_cache_dir);
-    let actor = eo_data::external::METAHUMAN_ACTOR.root().filter(|p| p.join("cast.json").is_file());
-    let crowd = std::env::var_os("EO_METAHUMAN_CROWD").map(std::path::PathBuf::from);
-    let people = if actor.is_some() || crowd.is_some() { PeopleSource::MetaHuman } else { PeopleSource::Off };
+    let packs = characters::Packs::discover(&paths.repo_root)?;
+    let people = packs.source();
     let t = std::time::Instant::now();
-    let mut lib = Library::load_with(&paths.repo_root, cache.as_deref(), &people)?;
-    if let Some(root) = actor {
-        let fit = std::env::var_os("EO_METAHUMAN_FIT").map(std::path::PathBuf::from);
-        lib = lib.with_portrait_build(&root, fit.as_deref(), true, eo_agents::PortraitHair::Source.into(), None)?;
-    }
-    if let Some(root) = crowd {
-        lib = lib.with_resident_profiles(&root, eo_agents::PortraitHair::Source, 37)?;
-    }
+    let lib = packs.attach(Library::load_with(&paths.repo_root, cache.as_deref(), &people)?)?;
     let m = &lib.meta;
     println!(
         "people {:?}: {} ({}), {} models, {} meshes, {:.2} M vertices, {:.2} M triangles, bones {:.2} MB ({} people groups, people tables {:.2} MB), {} atlases at {} px ({:.1} MB), {} in {:.0} ms (people cook {:.0} ms)",

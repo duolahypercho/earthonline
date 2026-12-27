@@ -107,7 +107,7 @@ fn verify_high_route(graded: bool) -> Result<()> {
     let fit = args.metahuman_fit.as_ref().context("no fit")?.fit_root(&repo)?;
     ensure!(fit.is_dir(), "missing fit {}", fit.display());
     if let Some(source) = &args.metahuman_crowd {
-        source.crowd_root(&repo, args.npc)?.context("missing fitted crowd")?;
+        source.crowd_root(&repo).context("missing fitted crowd")?;
     }
     let route = &opts.planet;
     ensure!(route.lumen && route.surface_detail && !route.package_off);
