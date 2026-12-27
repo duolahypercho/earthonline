@@ -18,12 +18,14 @@ struct MotionBlurUniform {
     size: vec4<f32>,
     // x: tiles W, y: tiles H, z: shutter_scale (0.5 = 180 deg), w: max_blur_px (20 * H / 1080)
     tiles: vec4<f32>,
-    // x: tap count (9 or 13), y: near_m, z: far_m, w: enabled (1/0)
+    // x: tap count (9 or 13), y: near_m, z: far_m, w: 2 under `--blur-even`, else 1
     cfg: vec4<f32>,
 };
 
 const MB_MIN_SPEED_PX: f32 = 0.5;
 const MB_VEL_NONE: f32 = 1000.0;
+// (`--blur-even`) the most samples a side of one direction
+const MB_EVEN_SIDE: i32 = 24;
 
 @group(0) @binding(0) var<uniform> mb: MotionBlurUniform;
 @group(0) @binding(1) var<uniform> look: Look;
@@ -213,6 +215,50 @@ fn mb_cylinder(dist: f32, speed: f32) -> f32 {
     return 1.0 - smoothstep(0.95 * speed, 1.05 * speed, dist);
 }
 
+// (`--blur-even`) One sample at `off` px from `p`: its colour times its weight, and the weight.
+fn mb_tap(p: vec2<i32>, off: vec2<f32>, z_x: f32, center_speed: f32, full_max: vec2<i32>) -> vec4<f32> {
+    let q = clamp(vec2<i32>(round(vec2<f32>(p) + off)), vec2<i32>(0), full_max);
+    let dist = length(vec2<f32>(q - p));
+    if (dist < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    let y_rgb = max(textureLoad(mb_src, q, 0).rgb, vec3<f32>(0.0));
+    if (any(y_rgb != y_rgb)) {
+        return vec4<f32>(0.0);
+    }
+    let y_speed = length(unpack2x16float(textureLoad(mb_vel_px_in, q, 0).r));
+    let z_y = mb_view_depth(q);
+    let alpha = mb_soft_depth(z_y, z_x) * mb_cone(dist, y_speed)
+        + mb_soft_depth(z_x, z_y) * mb_cone(dist, center_speed)
+        + 2.0 * mb_cylinder(dist, y_speed) * mb_cylinder(dist, center_speed);
+    return vec4<f32>(y_rgb * alpha, alpha);
+}
+
+// (`--blur-even`) About one sample a pixel along the tile's direction, and along the pixel's
+// own where it goes another way: stratified, so the noise is at most one step and no sample
+// column stands alone.
+fn mb_even(p: vec2<i32>, center_rgb: vec3<f32>, center_v: vec2<f32>, tile_v: vec2<f32>, z_x: f32, jitter: f32, full_max: vec2<i32>) -> vec3<f32> {
+    let center_speed = length(center_v);
+    let tile_speed = length(tile_v);
+    let n = clamp(i32(ceil(max(tile_speed, center_speed))), 4, MB_EVEN_SIDE);
+    let apart = center_speed >= MB_MIN_SPEED_PX
+        && (abs(dot(center_v, tile_v)) < 0.97 * center_speed * tile_speed || center_speed < 0.7 * tile_speed);
+    let dirs = select(1, 2, apart);
+    var wsum = f32(n * dirs) * 0.5 / max(center_speed, 1.0);
+    var acc = center_rgb * wsum;
+    for (var i = 0; i < n; i = i + 1) {
+        let frac = (f32(i) + 0.5 + jitter) / f32(n);
+        for (var k = 0; k < dirs; k = k + 1) {
+            let v = select(tile_v, center_v, k == 1);
+            let a = mb_tap(p, v * frac, z_x, center_speed, full_max);
+            let b = mb_tap(p, -v * frac, z_x, center_speed, full_max);
+            acc = acc + a.rgb + b.rgb;
+            wsum = wsum + a.a + b.a;
+        }
+    }
+    return max(acc / max(wsum, 1e-6), vec3<f32>(0.0));
+}
+
 @compute @workgroup_size(8, 8)
 fn mb_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
     let fs = vec2<u32>(mb.size.xy);
@@ -249,6 +295,10 @@ fn mb_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Interleaved gradient noise jitter along the shutter vector.
     let phase = f32(skyu.flags.y & 15u) * 5.588238;
     let jitter = sky_ign(vec2<f32>(p) + vec2<f32>(phase)) - 0.5;
+    if (mb.cfg.w > 1.5) {
+        textureStore(mb_out, p, vec4<f32>(mb_even(p, center_rgb, center_v, tile_v, z_x, jitter, full_max), src_px.a));
+        return;
+    }
     let inv_half = 1.0 / f32(half_taps);
 
     for (var i = 1; i <= half_taps; i = i + 1) {
