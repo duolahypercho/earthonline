@@ -3054,6 +3054,13 @@ impl Feeder {
                 let (mut x, mut z) = (sx, sz);
                 // (`--npc-life`) a resident inside a walkable interior, or getting into or out of its car.
                 let interior_y = rich.map(|nr| nr.interior_y).filter(|y| y.is_finite());
+                // under umbrellas the walkers do not file one behind another: each
+                // keeps their own side of the line, up to 0.45 m
+                if interior_y.is_none() && rich.is_some_and(|nr| nr.held_prop == HeldPropKind::Umbrella) {
+                    let side = (f64::from(a.id.wrapping_mul(0x9E37_79B9) >> 24) / 255.0 - 0.5) * 0.9;
+                    let (s, c) = f64::from(a.heading).sin_cos();
+                    (x, z) = (x + c * side, z - s * side);
+                }
                 // Elevated upper-storey walkway deck (e.g., 2F Great Nave mezzanine gallery).
                 let deck_offset = (level_of_flags(a.flags) > 0 && a.pos[1].is_finite() && a.pos[1] > 0.5)
                     .then_some(f64::from(a.pos[1]));

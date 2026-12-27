@@ -538,7 +538,36 @@ pub fn emit_handheld_prop(
     live: Option<&LiveHands>,
     ground_y: f32,
 ) -> Option<GpuAgent> {
-    emit_with_grip(lib, npc, kind, live, ground_y, None)
+    let prop = emit_with_grip(lib, npc, kind, live, ground_y, None)?;
+    Some(if kind == HeldPropKind::Umbrella { own_umbrella(prop, npc.color) } else { prop })
+}
+
+/// An umbrella's `clip`: this in bits 16..23, its canopy in bits 0..4
+/// (agents_draw.wgsl `ag_canopy`).
+pub const UMBRELLA_CLIP: u32 = 0x00ab_0000;
+
+/// The holder's own umbrella: a canopy of twenty and a size from 0.86 to 1.14,
+/// by their outfit, so it is theirs in every frame.
+fn own_umbrella(mut prop: GpuAgent, outfit: u32) -> GpuAgent {
+    let x = outfit.wrapping_mul(0x9E37_79B9);
+    let x = (x ^ (x >> 15)).wrapping_mul(0x85EB_CA6B);
+    prop.clip = UMBRELLA_CLIP | ((u64::from(x) * 20) >> 32) as u32;
+    prop.scale *= 0.86 + 0.28 * ((x >> 3) & 255) as f32 / 255.0;
+    prop
+}
+
+#[cfg(test)]
+mod umbrella_tests {
+    use super::*;
+
+    /// About three canopies in five black or navy (kinds 0..12), sizes apart.
+    #[test]
+    fn a_rainy_crowd_carries_different_umbrellas() {
+        let all: Vec<GpuAgent> = (0..2000).map(|k| own_umbrella(GpuAgent { scale: 1.0, ..Default::default() }, 0xff00_0000 | k)).collect();
+        let dark = all.iter().filter(|a| a.clip & 31 < 12).count() as f64 / 2000.0;
+        assert!((dark - 0.6).abs() < 0.04, "{dark}");
+        assert!(all.iter().all(|a| (0.85..1.15).contains(&a.scale)) && (0..20).all(|c| all.iter().any(|a| a.clip & 31 == c)));
+    }
 }
 
 /// (`--cafe-life`) The cup a person has put down (`NpcRichState::set_down`), upright, turned as they

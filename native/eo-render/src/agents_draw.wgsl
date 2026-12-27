@@ -2145,6 +2145,20 @@ fn pb_person(g: AgSurf, world: vec3<f32>, foot: vec3<f32>) -> vec3<f32> {
     return (measured - rig) * lg.w * iv_pb_keep * diffuse / LK_PI * (vec3<f32>(1.0) - fss) * ao;
 }
 
+// An umbrella's canopy (eo-agents props.rs `UMBRELLA_CLIP`): of a rainy crowd
+// three in five black or navy, the rest red, clear, patterned, green and beige.
+fn ag_canopy(kind: u32, p: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+    switch (kind) {
+        case 0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u: { return vec3<f32>(0.018, 0.018, 0.02); }
+        case 8u, 9u, 10u, 11u: { return base; }
+        case 12u, 13u: { return vec3<f32>(0.3, 0.025, 0.02); }
+        case 14u, 15u: { return vec3<f32>(0.4, 0.43, 0.45); }
+        case 16u: { return select(vec3<f32>(0.05, 0.05, 0.06), vec3<f32>(0.45, 0.42, 0.35), fract(atan2(p.z, p.x) * 1.2732395) < 0.5); }
+        case 17u, 18u: { return vec3<f32>(0.03, 0.12, 0.06); }
+        default: { return vec3<f32>(0.34, 0.27, 0.17); }
+    }
+}
+
 fn ag_patch(p: vec2<f32>) -> f32 {
     return fract(sin(dot(floor(p), vec2<f32>(12.9898, 78.233))) * 43758.5453);
 }
@@ -2519,10 +2533,20 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     var far_pool = vec3<f32>(0.0);
     if (SF_PEOPLE_CITY_LIGHT && is_person_model) {
         far_pool = lk_far_street_light(in.world, frame.cam_pos.xyz);
+        // the city's own night weight (look_light.wgsl `night_b`); none indoors
+        lk_person_night_cap = max(clamp(look.rooms_env.x, 0.0, 1.0), smoothstep(0.25, 0.75, skyu.night.z)) * (1.0 - smoothstep(-0.01, 0.08, look.sun.y));
+// sf:INTERIOR_VOLUMES_AGENTS+
+        if (ag_iv_active()) {
+            lk_person_night_cap *= 1.0 - iv_eval(in.world).seal_sky;
+        }
+// sf:end
     }
     // a rock pigeon's own plumage (eo-agents feed.rs `bird_look`)
     if (ag_models[rail_agent.model].model_class == AG_CREATURE) {
         g.s.albedo = ag_plumage(g.s.albedo, in.uv, ~rail_agent.color & 0x00ffffffu);
+    }
+    if ((rail_agent.clip & 0x00ff0000u) == 0x00ab0000u && in.local.y > 0.55) {
+        g.s.albedo = ag_canopy(rail_agent.clip & 31u, in.local, g.s.albedo);
     }
     var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);
     c = vec4<f32>(c.rgb + far_pool * g.s.albedo * (1.0 - lk_fog_out), c.a);
