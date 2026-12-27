@@ -1753,6 +1753,7 @@ pub fn module_source(pass: &str) -> String {
     let mut pass_sel = share_card_lighting(pass_sel, &scene);
     crate::rooms_traced_light::module(&mut pass_sel, &mut scene);
     crate::ray_turf::module(&pass_sel, &mut scene);
+    crate::room_lamp_body::module(&pass_sel, &mut scene);
     crate::room_lamp_limit::module(&pass_sel, &mut scene);
     crate::ray_true_albedo::module(&mut scene);
     crate::room_base::rays(&mut scene, crate::room_base::asked()); // (`--interior-light`)
