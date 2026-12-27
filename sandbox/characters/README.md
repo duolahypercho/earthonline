@@ -64,6 +64,7 @@ For walking and light comparisons, add these optional fields to the session or s
 | Shot `speed` and `tick` | Speed in metres per second and a sample at 60 Hz after one second of fixed motion history. |
 | Shot `overcast` | Use the cloudy weather preset. |
 | Shot `under_awning` | Move the actor and camera to the covered area. Confirm the shadow falls on the face at the chosen hour. |
+| Shot `street_lamp_m` | Place a downward street lamp at `[x, height, z]` in metres relative to the actor’s stage location. For example, use `[-1.65, 5.12, 4.2]` at the same hour as `night`. Use heights from 2.5 to 12 metres. Omit the field to clear the light. |
 
 Keep the same shot list for each comparison. A session containing an awning includes its geometry in all shots. When comparing shader directories, repeat the first directory after the last one and check the repeated images. Matching input receipts alone cannot establish that a pixel difference was caused by a shader change.
 

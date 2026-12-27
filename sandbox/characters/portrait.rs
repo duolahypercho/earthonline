@@ -59,6 +59,8 @@ struct Shot {
     under_awning: bool,
     #[serde(default)]
     heading_deg: f32,
+    #[serde(default)]
+    street_lamp_m: Option<[f64; 3]>,
 }
 
 impl Subject {
@@ -73,6 +75,21 @@ impl Subject {
 }
 
 impl Shot {
+    fn lamp(&self) -> Option<eo_sky::lights::LampLight> {
+        use eo_sky::lights::{LampKind, LampLight, led_street_lamp_color};
+        let [x, height, z] = self.street_lamp_m?;
+        Some(LampLight {
+            pos: [x + f64::from(self.center_x()), height, z],
+            candela: eo_sky::photometry::nadir_candela_for_pool(height),
+            color: led_street_lamp_color(),
+            range: height * 2.6,
+            dir: [0., -1., 0.],
+            cos_outer: 75f64.to_radians().cos(),
+            cos_inner: 60f64.to_radians().cos(),
+            kind: LampKind::Street,
+        })
+    }
+
     fn center_x(&self) -> f32 {
         if self.under_awning {
             stage::SHADE_X
@@ -126,7 +143,10 @@ impl Session {
                     && (0.35..=9.0).contains(&shot.distance_m)
                     && (8.0..=90.0).contains(&shot.fov_deg)
                     && (0.0..=3.0).contains(&shot.speed)
-                    && shot.tick <= 900,
+                    && shot.tick <= 900
+                    && shot.street_lamp_m.is_none_or(|[x, h, z]| {
+                        (2.5..=12.).contains(&h) && x.abs() <= 20. && z.abs() <= 20.
+                    }),
                 "bad shot {}",
                 shot.name
             );
@@ -343,7 +363,12 @@ fn main() -> Result<()> {
                 let cam = camera(&lib, model, shot, spec.width as f32 / spec.height as f32)?;
                 let (agent, frame) = pose(&lib, shot, model)?;
                 renderer.look.set_time_of_day(shot.hour);
+                let light = shot.lamp();
+                let lamps = light.as_slice();
+                let count = renderer.look.sky.set_lamps(&ctx.queue, lamps);
+                ensure!(count == lamps.len(), "failed to install street light");
                 let mut sky = renderer.look.sky.options();
+                sky.lights = !lamps.is_empty();
                 sky.weather = eo_render::sky::WeatherMode::Preset(if shot.overcast {
                     eo_sky::Kind::Overcast
                 } else {
@@ -370,6 +395,10 @@ fn main() -> Result<()> {
                     "no shader loaded from overlay"
                 );
                 let look = renderer.look.frame();
+                ensure!(
+                    look.exposure.is_finite() && look.exposure > 0.,
+                    "invalid exposure"
+                );
                 let receipt = json!({
                     "world_time_s": renderer.look.sky.world_time(),
                     "sun_altitude_deg": look.model.sun.altitude_deg,
@@ -378,6 +407,7 @@ fn main() -> Result<()> {
                     "ambient": look.ambient, "shadows": look.shadow_strength,
                     "under_awning": shot.under_awning, "overcast": shot.overcast,
                     "live_motion": spec.live_motion, "heading_deg": shot.heading_deg,
+                    "lamp": light.map(|l| json!({"position":l.pos,"candela":l.candela,"color":l.color,"range":l.range})),
                     "fov_y_deg": cam.fov_y_deg, "speed_m_s": shot.speed, "tick": shot.tick,
                     "shader_overlay": overlay_files,
                     "scope": "native character sandbox", "renderer": "eo-render",
@@ -405,4 +435,30 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn street_lamp_follows_location_without_leaking_to_other_shots() {
+        let mut shot: Shot = serde_json::from_value(json!({
+            "name":"night", "hour":23.4, "side_deg":37.,
+            "distance_m":1.07, "fov_deg":26.
+        }))
+        .unwrap();
+        assert!(shot.lamp().is_none());
+        shot.street_lamp_m = Some([-1.65, 5.12, 4.2]);
+        let a = shot.lamp().unwrap();
+        assert_eq!(a.pos, [-1.65, 5.12, 4.2]);
+        assert_eq!(a.dir, [0., -1., 0.]);
+        assert!(a.candela > 0. && a.cos_outer < a.cos_inner);
+        shot.under_awning = true;
+        let b = shot.lamp().unwrap();
+        assert_eq!(a.pos[0] + f64::from(stage::SHADE_X), b.pos[0]);
+        assert_eq!(a.candela, b.candela);
+        shot.street_lamp_m = None;
+        assert!(shot.lamp().as_slice().is_empty());
+    }
 }
