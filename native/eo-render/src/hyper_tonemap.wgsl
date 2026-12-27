@@ -264,6 +264,12 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         let g_bloom = clamp(g_exp, 0.0625, 16.0);
         let part = cam_bloom_part(c, e0 * g_bloom);
         c = max(c - part, vec3<f32>(0.0)) + b;
+        // (`--night-colors`) the damp night air round a lit city spreads each bright source a
+        // little more than the lens does: the halos of the towers' tops and the lit avenues (not
+        // for a camera down among the lamps)
+        if (skyu.fog2.z > 0.0) {
+            c += b * (0.6 * skyu.fog2.z * sky_dark_weight(skyu.atmo.y) * (1.0 - skyu.fog2.w));
+        }
     }
 
     // 3. Daylight-anchored physical white balance (`cine.cam7.w` blends gentle AWB strictly at clear midday
