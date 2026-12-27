@@ -12,6 +12,10 @@ const WALK_MPS: f64 = 1.65;
 const CAR_ENTRY_SECONDS: f64 = 2.1;
 /// The share of the get-in after which the first foot is in and it is no longer given up.
 const FOOT_IN: f64 = 0.52;
+/// The pulled door swings the last of the way by itself.
+const LET_GO_RAD: f32 = 0.1;
+/// A door that opens less than this leaves no room to start in while it swings.
+const NARROW_RAD: f32 = 1.05;
 /// A second press or a move key this soon is the same press.
 const SAME_PRESS_SECONDS: f64 = 0.25;
 const CAR_EXIT_SECONDS: f64 = 2.0;
@@ -130,13 +134,34 @@ struct Cabin {
     /// The door beside the seat the player uses: the driver's, or across the car.
     door: openings::Part,
     shifter: Option<Vec3>,
+    /// The left hand's place on the rim.
+    rim: Option<Vec3>,
     swing: Swing,
 }
 
 impl Cabin {
     fn of(rig: &vehicle_rig::Rig, side: f64) -> Option<Self> {
         let id = if side > 0.0 { "FL" } else { "FR" };
-        Some(Self { door: openings::Part::new(rig.openings.get(id)?, rig.size)?, shifter: rig.points.shifter, swing: Swing::default() })
+        Some(Self { door: openings::Part::new(rig.openings.get(id)?, rig.size)?, shifter: rig.points.shifter, rim: rig.points.grips.map(|g| g[1]), swing: Swing::default() })
+    }
+
+    /// The phase at which the closing leaf is within [`LET_GO_RAD`] of shut.
+    fn let_go(&self) -> f32 {
+        let full = self.door.opening.hinge.map_or(1.0, |h| h.1.abs()).max(LET_GO_RAD);
+        let (mut a, mut b) = (self.swing.close_from, self.swing.close_to);
+        for _ in 0..12 {
+            let c = (a + b) * 0.5;
+            if self.swing.door(c) * full > LET_GO_RAD { a = c } else { b = c }
+        }
+        b
+    }
+
+    /// The body's own phase: at a door that opens less than [`NARROW_RAD`] it waits for the leaf.
+    fn body_phase(&self, phase: f32) -> f32 {
+        if self.door.opening.hinge.is_none_or(|h| h.1.abs() >= NARROW_RAD) {
+            return phase;
+        }
+        phase - 0.1 * occupants::smooth(0.12, 0.24, phase) * (1.0 - occupants::smooth(0.45, 0.70, phase))
     }
 
     /// The inner pull, shut: the profile's, else inboard of the handle and nearer the hinge; then
@@ -286,9 +311,15 @@ fn slide_point(from: DVec3, to: DVec3, rotation: DQuat, u: f32, cabin: Option<&C
 fn door_grip(c: &Cabin, car: &eo_player::vehicle::Vehicle, world: &CollisionWorld, position: DVec3, phase: f32, mirrored: bool) -> Option<Grip> {
     let swing = c.swing;
     let outer = occupants::smooth(0.0, swing.open_from - 0.006, phase) * (1.0 - occupants::smooth(0.24, 0.32, phase));
-    // on the pull before the door moves, either way the clip runs
+    // on the pull before the door moves, either way the clip runs; let go with the leaf nearly home
+    let let_go = c.let_go();
     let inner = occupants::smooth(swing.close_from - 0.11, swing.close_from - 0.006, phase)
-        * (1.0 - occupants::smooth(swing.close_to + 0.004, swing.close_to + 0.03, phase));
+        * (1.0 - occupants::smooth(let_go, let_go + 0.04, phase));
+    // then that hand goes to the rim, ahead of the ribs, until the seated pose has it
+    let rim = occupants::smooth(let_go, let_go + 0.06, phase) * (1.0 - occupants::smooth(0.97, 1.0, phase));
+    if outer <= 0.0 && rim > inner && !mirrored && let Some(at) = c.rim {
+        return Some(Grip { right: false, at: (world_point(car, world, at) - position).as_vec3(), weight: rim, palm_up: false, lean: 0.0 });
+    }
     let (mark, weight) = if outer > 0.0 { (c.door.hand, outer) } else { (c.inner(), inner) };
     if weight <= 0.0 {
         return None;
@@ -741,12 +772,13 @@ impl Transfer {
                     let t = ((since - extra - park - if *entering { 0.0 } else { slide }) / clip).clamp(0.0, 1.0) as f32;
                     // The door stays open between the two people.
                     let phase = if self.driver.is_some() { 0.32 + 0.68 * t } else if *entering { t } else { 1.0 - t };
-                    let sit = f64::from(occupants::settling(phase));
-                    frame.posture = Some(Posture::car_entry(phase, *seat_height));
+                    let body = cabin.as_ref().map_or(phase, |c| c.body_phase(phase));
+                    let sit = f64::from(occupants::settling(body));
+                    frame.posture = Some(Posture::car_entry(body, *seat_height));
                     frame.walk_speed = 0.0;
                     let datum = car.datum(world);
                     let back = rotation.inverse();
-                    let (root, turned) = entry_root(back * (*station - datum), back * (at - datum), *side, phase);
+                    let (root, turned) = entry_root(back * (*station - datum), back * (at - datum), *side, body);
                     frame.position = datum + rotation * root;
                     let facing = rotation * turned;
                     let last_step = route.iter().rev().nth(1).map_or(DVec3::ZERO, |p| *station - *p);
@@ -1137,7 +1169,7 @@ mod tests {
                             (pp::J_L_UARM, 0.07, 1, false), (pp::J_R_UARM, 0.07, 1, true), (pp::J_L_FARM, 0.05, 2, false), (pp::J_R_FARM, 0.05, 2, true),
                             (pp::J_L_HAND, 0.04, 3, false), (pp::J_R_HAND, 0.04, 3, true)] {
                             // the hand that holds a handle lies on the leaf by right
-                            if row == 3 && frame.live.grip.is_some_and(|g| g.weight > 0.0 && g.right == right) {
+                            if row == 3 && frame.live.grip.is_some_and(|g| g.weight > 0.0 && g.right == right && (g.palm_up || g.lean > 0.0)) {
                                 continue;
                             }
                             let world_at = frame.position + frame.orientation * (pose.pos[joint] * person_scale).as_dvec3();
