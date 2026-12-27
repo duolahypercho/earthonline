@@ -3981,10 +3981,15 @@ fn st_wear(s: ptr<function, Surface>, p: vec2<f32>, fw: vec2<f32>, n: vec3<f32>)
     if (n.y > 0.75) {
         // spills and ground-in dirt, in patches the mop went round.
         let soil = smoothstep(0.56, 0.78, st_noise(p / 2.9 + vec2<f32>(3.1, 8.7)) * 0.65 + st_noise(p / 0.41) * 0.35);
-        c = c * (1.0 - 0.24 * soil) * (0.93 + 0.14 * st_noise(p / 7.3 + vec2<f32>(1.0, 2.0)));
-        let spill = smoothstep(0.74, 0.79, st_noise(p / 0.55 + vec2<f32>(19.0, 4.0))) * step(0.6, st_hash(floor(p / 2.2)));
-        c = c * (1.0 - 0.30 * spill);
-        rough = rough - 0.12 * spill + 0.08 * soil;
+        c = c * (1.0 - 0.15 * soil * (0.5 + st_noise(p / 0.06))) * (0.93 + 0.14 * st_noise(p / 7.3 + vec2<f32>(1.0, 2.0)));
+        // a dropped drink, dried: the outline splashed and broken, a faint body, its rim the darker.
+        let splash = vec2<f32>(st_noise(p / 0.09), st_noise(p / 0.09 + vec2<f32>(7.3, 2.1))) * 0.18
+            + vec2<f32>(st_noise(p / 0.031), st_noise(p / 0.031 + vec2<f32>(1.7, 8.9))) * 0.06 - vec2<f32>(0.12);
+        let pool = st_noise((p + splash) / 0.55 + vec2<f32>(19.0, 4.0));
+        let spill = smoothstep(0.76, 0.775, pool) * step(0.6, st_hash(floor(p / 2.2)));
+        let rim = spill * (1.0 - smoothstep(0.775, 0.80, pool));
+        c = c * (1.0 - 0.07 * spill - 0.11 * rim * (1.0 - smoothstep(0.01, 0.04, px)));
+        rough = rough - 0.05 * spill + 0.08 * soil;
         // heels drag along the way people walk.
         let drag = smoothstep(0.70, 0.86, st_noise(vec2<f32>(p.x / 0.35, p.y / 0.025))) * smoothstep(0.45, 0.7, st_noise(p / 0.9));
         c = c * (1.0 - 0.30 * drag * (1.0 - smoothstep(0.01, 0.05, px)));
