@@ -1319,7 +1319,7 @@ pub fn bayfront_pier_night_pools(base_y: f64) -> Vec<LandmarkLight> {
         // Open South Ferry Plaza pier promenade pool bridging the central-south bayfront plaza.
         (144.0, -56.5, 5.4, 1_850.0, 20.0),
     ];
-    specs
+    let lights: Vec<LandmarkLight> = specs
         .into_iter()
         .map(|(pu, pv, h, cd, range)| {
             let p = at_uv(pu, pv);
@@ -1339,7 +1339,8 @@ pub fn bayfront_pier_night_pools(base_y: f64) -> Vec<LandmarkLight> {
             l.covered_road = true;
             l
         })
-        .collect()
+        .collect();
+    crate::night_balance::hold(lights, crate::night_balance::Kind::Canopy)
 }
 
 /// (`--corridor-plaza-arch`) Warm `2700K` golden-amber Harry Bridges Plaza twin-beacon, civic plaza
@@ -1380,7 +1381,7 @@ pub fn harry_bridges_plaza_night_pools(base_y: f64) -> Vec<LandmarkLight> {
         (86.0, 20.0, 7.6, 9_500.0, 26.0),   // North pavilion crosswalk-mouth & west sidewalk apron
         (113.5, 20.0, 7.6, 9_500.0, 26.0),  // South pavilion crosswalk-mouth & west sidewalk apron
     ];
-    specs
+    let lights: Vec<LandmarkLight> = specs
         .into_iter()
         .map(|(pu, pv, h, cd, range)| {
             let p = at_uv(pu, pv);
@@ -1396,7 +1397,8 @@ pub fn harry_bridges_plaza_night_pools(base_y: f64) -> Vec<LandmarkLight> {
             l.covered_road = true;
             l
         })
-        .collect()
+        .collect();
+    crate::night_balance::hold(lights, crate::night_balance::Kind::Plaza)
 }
 
 /// Pedestrian walkway polylines across the Ferry Building western forecourt promenade, open north

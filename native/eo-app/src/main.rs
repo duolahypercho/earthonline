@@ -2763,6 +2763,7 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--shed-walls" | "--no-shed-walls" => eo_kit::sheds_roofs::set_sheds(flag == "--shed-walls"),
         "--tower-roofs" | "--no-tower-roofs" => eo_kit::sheds_roofs::set_roofs(flag == "--tower-roofs"),
         "--evening-shops" | "--no-evening-shops" => eo_sky::shops::set_evening(flag == "--evening-shops"),
+        "--night-balance" | "--no-night-balance" => eo_landmarks::night_balance::set(flag == "--night-balance"),
         "--shop-signs-lit" | "--no-shop-signs-lit" => {
             eo_sky::shops::set_signs_lit(flag == "--shop-signs-lit");
             eo_kit::clutter::set_signs_lit(flag == "--shop-signs-lit");

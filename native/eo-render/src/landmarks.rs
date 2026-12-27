@@ -448,7 +448,7 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32, u32, u32, u32) 
     //     `cct = 1.0`, `lux = 36.0`, `inner = 10 deg, outer = 24 deg`, `Y ~ 162, Y95 ~ 254`).
     for off in FERRY_PAV_V2_COL_OFFSETS_M {
         let cu = mid_pav + off * s;
-        rows.push(make_proj(at_frame(cu, pd + 2.1, 2.0), at_frame(cu, pd + 0.45, 12.2), west_n, 36.0, 10.0, 24.0, 0.02, 0.0, CCT_5000K_COOL));
+        rows.push(make_proj(at_frame(cu, pd + 2.1, 2.0), at_frame(cu, pd + 0.45, 12.2), west_n, eo_landmarks::night_balance::stone_lux(36.0), 10.0, 24.0, 0.02, 0.0, CCT_5000K_COOL));
     }
     // 2. Ten continuous overlapping North & South West Wing 5000K subtle wall-wash uplights
     //    (`cct = 1.0`, `lux = 3.8`) restrained so the 6-column pavilion pops as the centerpiece.
