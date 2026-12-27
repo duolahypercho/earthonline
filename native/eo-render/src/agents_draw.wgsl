@@ -2145,6 +2145,30 @@ fn pb_person(g: AgSurf, world: vec3<f32>, foot: vec3<f32>) -> vec3<f32> {
     return (measured - rig) * lg.w * iv_pb_keep * diffuse / LK_PI * (vec3<f32>(1.0) - fss) * ao;
 }
 
+fn ag_patch(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(floor(p), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+}
+
+// The painted bird is a blue-bar; the other forms of a city flock are made from
+// it. `code` 0: as painted.
+fn ag_plumage(base: vec3<f32>, uv: vec2<f32>, code: u32) -> vec3<f32> {
+    if (code == 0u) {
+        return base;
+    }
+    let tone = 0.85 + 0.3 * f32((code >> 4u) & 255u) / 255.0;
+    let seed = vec2<f32>(f32((code >> 4u) & 15u), f32((code >> 8u) & 15u)) * 7.0;
+    let lum = dot(base, vec3<f32>(0.2126, 0.7152, 0.0722));
+    var c = base;
+    switch (code & 15u) {
+        case 2u: { c = base * select(1.0, 0.35, ag_patch(uv * 70.0 + seed) > 0.55); }
+        case 3u: { c = base * 0.3; }
+        case 4u: { c = mix(base, lum * vec3<f32>(1.5, 0.75, 0.5), 0.85); }
+        case 5u: { c = mix(base, vec3<f32>(0.65, 0.63, 0.6), step(0.6, ag_patch(uv * 9.0 + seed))); }
+        default: {}
+    }
+    return c * tone;
+}
+
 // Every agent but those in a tunnel's bore: the city's light rig (look_light.wgsl).
 // (`--soft-shadows`, look_light.wgsl `lk_sun_pre`) the sun's visibility at the
 // fragment's geometric normal (as ag_surface takes it), looked up before the shading.
@@ -2495,6 +2519,10 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     var far_pool = vec3<f32>(0.0);
     if (SF_PEOPLE_CITY_LIGHT && is_person_model) {
         far_pool = lk_far_street_light(in.world, frame.cam_pos.xyz);
+    }
+    // a rock pigeon's own plumage (eo-agents feed.rs `bird_look`)
+    if (ag_models[rail_agent.model].model_class == AG_CREATURE) {
+        g.s.albedo = ag_plumage(g.s.albedo, in.uv, ~rail_agent.color & 0x00ffffffu);
     }
     var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);
     c = vec4<f32>(c.rgb + far_pool * g.s.albedo * (1.0 - lk_fog_out), c.a);
