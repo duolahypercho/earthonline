@@ -6866,19 +6866,20 @@ fn lm_flood3(s: ptr<function, Surface>, m: Material, world: vec3<f32>) {
         let b = LM_PROJ[3u * k + 1u];
         let c = LM_PROJ[3u * k + 2u];
         let d = origin + a.xyz - world;
-        let d2 = max(dot(d, d), 0.25);
-        let l = d * inverseSqrt(d2);
+        // (`--night-balance`) a floodlight has a size and stands off its wall: nearer than some
+        // 5 m its light no longer grows, and it throws none on a face turned up (the ground, a step)
+        let own_flood = LM_CUTOFF && c.z < 0.5;
+        if (own_flood && nn.y > 0.5) {
+            continue;
+        }
+        let l = d * inverseSqrt(max(dot(d, d), 0.25));
+        let d2 = max(dot(d, d), select(0.25, 25.0, own_flood));
         let ct = dot(-l, b.xyz);
         let beam = lm_ss(b.w, c.x, ct) + c.y * step(0.0, ct);
         if (beam <= 0.0) {
             continue;
         }
-        var e = a.w * beam / d2;
-        // (`--night-balance`) a floodlight aimed up from below has a cut-off under its beam: nothing
-        // on the ground or behind its own height, and a dark foot on the wall (3 to 17 degrees up)
-        if (LM_CUTOFF && c.z < 0.5 && b.y > 0.15) {
-            e = e * smoothstep(0.05, 0.3, -l.y);
-        }
+        let e = a.w * beam / d2;
         var rgb = LM_TOWER_FLOOD_RGB;
         if (c.w >= 0.5) {
             if (c.w < 1.5) {

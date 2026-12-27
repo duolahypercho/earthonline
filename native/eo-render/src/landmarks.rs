@@ -534,8 +534,12 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32, u32, u32, u32) 
     }
     let belfry_count = rows.len() as u32 - body_count - dial_count;
     // (`--night-balance`) the front's floodlights, together; the tower, dials and signs keep theirs
+    // the long west front's only (their beams run toward the wall from the city side): the bay
+    // side's are softer as built
     for row in rows.iter_mut().take(body_count as usize) {
-        row[3] *= eo_landmarks::night_balance::facade_flood_scale() as f32;
+        if f64::from(row[4]) * n[0] + f64::from(row[6]) * n[1] < 0.0 {
+            row[3] *= eo_landmarks::night_balance::facade_flood_scale() as f32;
+        }
     }
 
     // 9. Five continuous 5200K pavilion cornice horizontal LED cove linear projectors
@@ -3641,15 +3645,23 @@ mod night_balance_front {
         let n = [-(sw[1] - nw[1]) / l, 0.0, (sw[0] - nw[0]) / l];
         let p = [2284.355_f64, 8.438, -1900.427];
         let side = if n[0] * (2295.0 - p[0]) + n[2] * (-1839.0 - p[2]) < 0.0 { -1.0 } else { 1.0 };
-        let lux: f64 = rows.iter().take(body as usize).map(|r| {
-            let d = [f64::from(r[0]) - p[0], f64::from(r[1]) - (p[1] - 2.4), f64::from(r[2]) - p[2]];
-            let d2 = d.iter().map(|v| v * v).sum::<f64>().max(0.25);
-            let ln = d.map(|v| v / d2.sqrt());
+        // the front from foot to cornice, as `lm_flood3` adds it, with its near clamp
+        let at_height = |y: f64| -> f64 { rows.iter().take(body as usize).map(|r| {
+            let d = [f64::from(r[0]) - p[0], f64::from(r[1]) - y, f64::from(r[2]) - p[2]];
+            let raw = d.iter().map(|v| v * v).sum::<f64>().max(0.25);
+            let ln = d.map(|v| v / raw.sqrt());
             let ct = -(ln[0] * f64::from(r[4]) + ln[1] * f64::from(r[5]) + ln[2] * f64::from(r[6]));
             let t = ((ct - f64::from(r[7])) / f64::from(r[8] - r[7])).clamp(0.0, 1.0);
             let beam = t * t * (3.0 - 2.0 * t) + f64::from(r[9]) * f64::from(u8::from(ct >= 0.0));
-            f64::from(r[3]) * beam / d2 * ((ln[0] * n[0] + ln[2] * n[2]) * side).max(0.0)
-        }).sum();
+            f64::from(r[3]) * beam / raw.max(25.0) * ((ln[0] * n[0] + ln[2] * n[2]) * side).max(0.0)
+        }).sum() };
+        for y in [1.0, 3.0, 5.0, 7.0, 9.0, 12.0] {
+            println!("PROFILE {y} m {:.2} lux", at_height(y));
+        }
+        let profile = [1.0, 3.0, 5.0, 7.0, 9.0, 12.0].map(at_height);
+        let (lo, hi) = profile.iter().fold((f64::MAX, 0.0_f64), |(l, h), &v| (l.min(v), h.max(v)));
+        assert!(hi <= 3.0 * lo, "even from foot to cornice: {profile:?}");
+        let lux = at_height(p[1] - 2.4);
         use eo_landmarks::night_balance::{DRAWN_ROAD_ALBEDO, FERRY_STONE_ALBEDO, ROAD_LUX};
         let ratio = lux * FERRY_STONE_ALBEDO / (ROAD_LUX * DRAWN_ROAD_ALBEDO);
         println!("FRONTRATIO {lux:.2} lux {ratio:.1}");

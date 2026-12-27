@@ -734,12 +734,17 @@ pub const HOME_LM: f64 = 800.0;
 /// A porch lantern.
 pub const PORCH_LM: f64 = 450.0;
 
+/// What leaves a metal pendant shade of its bulb's lumens. INFERRED: a white-lined shade sends
+/// three quarters out of its mouth.
+pub const SHADE_OUT: f64 = 0.75;
+
 /// The solid angle a lamp's candela fills (sr): the shader's cone for its shape (sky_lights.wgsl
 /// `lt_interior_shop`: full inside the inner cosine, a smooth step out to the outer one).
 fn solid_angle(l: &GpuShopLight) -> f64 {
     let (outer, inner) = match l.kind & 0xffff {
         INTERIOR_TUBE_Y_KIND => (-1.10, -0.40),
         INTERIOR_TUBE_X_KIND => (-0.33, 0.45),
+        crate::shop_lights::INTERIOR_SHADE_KIND => (-0.01, 0.60),
         _ => (-0.30, 0.45),
     };
     let n = 400;
@@ -1429,6 +1434,18 @@ mod tests {
         let (lux, law) = (f64::from(l.candela) * window / d2, f64::from(l.candela) / (d * d));
         assert!((lux / law - 1.0).abs() < 0.1, "{lux} lux for {law}");
         assert!(lux > 15.0 && l.security > 1.5, "{lux} lux, in lux");
+    }
+
+    /// A metal shade's lamp: nothing goes up or level behind it, three quarters of the bulb's
+    /// lumens leave below, so the table takes over twice what a bare bulb gave it.
+    #[test]
+    fn a_shaded_pendant_throws_its_light_down() {
+        let shade = fitting(interior_practical([0.0; 3], [0.0, -1.0, 0.0], [1.0; 3], 0.0, 8.0, 0.08, crate::shop_lights::INTERIOR_SHADE_KIND, true), 800.0 * SHADE_OUT);
+        let bare = 800.0 / (4.0 * std::f64::consts::PI);
+        let ratio = f64::from(shade.candela) / bare;
+        assert!((2.0..2.4).contains(&ratio), "{ratio}");
+        assert!((f64::from(shade.candela) * solid_angle(&shade) - 600.0).abs() < 1.0);
+        assert!(crate::wgsl!("sky_lights.wgsl").contains("l.cos_outer = -0.01;"));
     }
 
     #[test]
