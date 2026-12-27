@@ -267,8 +267,10 @@ fn mb_even(p: vec2<i32>, center_rgb: vec3<f32>, center_v: vec2<f32>, tile_v: vec
     let dirs = select(1, 2, apart);
     var wsum = f32(n * dirs) * 0.5 / max(center_speed, 1.0);
     var acc = center_rgb * wsum;
+    // at a sample a pixel or closer the jitter only dithers the streak: it is kept for sparser ones
+    let shake = select(0.0, jitter, max(tile_speed, center_speed) > f32(n) + 0.5);
     for (var i = 0; i < n; i = i + 1) {
-        let frac = (f32(i) + 0.5 + jitter) / f32(n);
+        let frac = (f32(i) + 0.5 + shake) / f32(n);
         for (var k = 0; k < dirs; k = k + 1) {
             let v = select(tile_v, center_v, k == 1);
             let own = k == 1 || !apart;
