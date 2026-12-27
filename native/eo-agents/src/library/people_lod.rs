@@ -30,14 +30,13 @@ pub(super) fn simplify(
     // on the jacket preserve the shoulder line and its dye boundaries.
     let mut attrs = Vec::with_capacity(src.vertices.len() * 5);
     for (i, v) in src.vertices.iter().enumerate() {
-        attrs.extend(v.normal[..3].iter().map(|&a| f32::from(a) / 127.0));
-        // The live head samples a separate detailed chart. Prioritize
-        // that chart at twice the atlas weight in the error metric only.
-        // Preserve the original packed UVs for both passes.
-        let (uv, weight) = portrait_chart
+        // The live face uses the detailed chart. Give sharp folds more
+        // weight in the metric without changing stored normals or UVs.
+        let (uv, weight, normal_weight) = portrait_chart
             .map(|chart| chart[i])
             .filter(|e| e.attrs[3] == 0x11)
-            .map_or((v.uv, 1.0), |e| (e.hd_uv, 2.0));
+            .map_or((v.uv, 1.0, 1.0), |e| (e.hd_uv, 2.0, 4.0));
+        attrs.extend(v.normal[..3].iter().map(|&a| f32::from(a) / 127.0 * normal_weight));
         attrs.extend(uv.map(|a| f32::from(a) * weight / 65535.0));
     }
     let reduced = meshopt::simplify_with_attributes_and_locks(

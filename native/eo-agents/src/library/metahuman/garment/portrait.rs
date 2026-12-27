@@ -17,6 +17,7 @@ struct Panel {
     span: f32,
     chest: f32,
     bridge: f32,
+    hollow: [f32; 2],
 }
 
 impl Panel {
@@ -58,11 +59,25 @@ impl Panel {
         // below the chest pivot. A convex panel needs no extra room.
         let mut depth = [0.; 2];
         let mut weight = [0.; 2];
+        let mut profile = [0.; 6];
+        let mut rows = [0.; 6];
         for (v, _) in points() {
             let [x, y, z] = v.pos;
             let x = x.abs() / span;
             let h = (y - hem) / span;
             let front = envelope::ease((z / span - 0.15) / 0.067);
+            // Measure the lateral front panel between the ribs and the
+            // chest pivot. The centre bridge misses the return under the
+            // chest on some fits, even when the centre itself is convex.
+            let lateral = envelope::ease((0.055 - (x - 0.22).abs()) / 0.035);
+            if lateral * front > 0. {
+                for i in 0..rows.len() {
+                    let level = chest - 0.31 + i as f32 * 0.06;
+                    let w = lateral * front * envelope::ease((0.045 - (h - level).abs()) / 0.029);
+                    profile[i] += w * z;
+                    rows[i] += w;
+                }
+            }
             let band = envelope::ease((h - chest + 0.16) / 0.05)
                 * envelope::ease((chest - 0.04 - h) / 0.05);
             let center = envelope::ease((0.05 - x) / 0.027);
@@ -78,6 +93,27 @@ impl Panel {
         } else {
             0.
         };
+        // Bridge only a measured depression. Its depth comes from the
+        // chord between the ends of the profile, its height from the
+        // centroid of the recessed rows.
+        let mut hollow = [0.; 2];
+        if rows.iter().all(|&w| w >= 3.) {
+            let first = profile[0] / rows[0];
+            let last = profile[5] / rows[5];
+            let mut moment = 0.;
+            let mut total = 0.;
+            let mut depth = 0.0f32;
+            for i in 1..5 {
+                let chord = first + (last - first) * i as f32 / 5.;
+                let gap = (chord - profile[i] / rows[i]).max(0.);
+                moment += gap * (0.31 - i as f32 * 0.06);
+                total += gap;
+                depth = depth.max(gap);
+            }
+            if depth > 0.003 * span {
+                hollow = [moment / total, (0.82 * depth).min(0.018 * span)];
+            }
+        }
         Some(Self {
             hem,
             length,
@@ -85,6 +121,7 @@ impl Panel {
             span,
             chest,
             bridge,
+            hollow,
         })
     }
 
@@ -123,6 +160,50 @@ impl Panel {
             * envelope::ease((0.145 - front.x.abs()) / 0.070)
             * envelope::ease((front.z - 0.105) / 0.028);
         adjusted + Vec3::new(0., 0.002, 0.001) * allowance
+    }
+}
+
+/// Ease the fitted chart after simplification. Otherwise the small change to
+/// its surface metric can redirect collapses into the unrelated armhole.
+pub(in super::super) struct Chest {
+    span: f32,
+    pivot: f32,
+    bridge: f32,
+    level: f32,
+    depth: f32,
+}
+
+impl Chest {
+    fn offset(&self, p: Vec3) -> Vec3 {
+        let x = p.x.abs() / self.span;
+        let h = (p.y - self.pivot) / self.span;
+        let front = envelope::ease((p.z / self.span - 0.15) / 0.067);
+        let side = envelope::ease((0.34 - x) / 0.09);
+        let rib = envelope::ease(1. - (h + self.level).abs() / 0.135);
+        // The two bridges meet at the sternum. Avoid applying the full
+        // lateral relief where the centre is already being raised.
+        let overlap = envelope::ease((self.bridge / self.span - 0.003) / 0.025);
+        let middle = 1. - overlap * envelope::ease((0.14 - x) / 0.115);
+        Vec3::Z * (self.depth * front * side * rib * middle)
+    }
+
+    pub(in super::super) fn apply(&self, vertices: &mut [AgentVertex], extra: &mut [HeroVertexExtra]) {
+        for (v, e) in vertices.iter_mut().zip(extra) {
+            // Distant tiers retain the cloth role but omit the HD chart.
+            if !shirt(e) && !(e.attrs[3] == 0 && crate::vertex_role(v.tag) == crate::M_ROLE_CLOTH) {
+                continue;
+            }
+            let p = Vec3::from(v.pos);
+            let delta = self.offset(p);
+            if delta == Vec3::ZERO {
+                continue;
+            }
+            v.pos = (p + delta).to_array();
+            let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| {
+                axis + (self.offset(p + 0.001 * axis) - self.offset(p - 0.001 * axis)) / 0.002
+            });
+            envelope::transport(v, e, axes);
+        }
     }
 }
 
@@ -213,16 +294,14 @@ fn opening(mesh: &mut Mesh, bind: &[[f32; 3]], foot: usize) {
     }
 }
 
-pub(in super::super) fn fit(mesh: &mut Mesh, bind: &[[f32; 3]]) {
+pub(in super::super) fn fit(mesh: &mut Mesh, bind: &[[f32; 3]]) -> Option<Chest> {
     if bind.len() <= J_R_FOOT {
-        return;
+        return None;
     }
     for foot in [J_L_FOOT, J_R_FOOT] {
         opening(mesh, bind, foot);
     }
-    let Some(panel) = Panel::measure(mesh, bind) else {
-        return;
-    };
+    let panel = Panel::measure(mesh, bind)?;
     let mut lo = Vec3::from(mesh.tier.min);
     let mut hi = Vec3::from(mesh.tier.max);
     for (v, e) in mesh.tier.vertices.iter_mut().zip(&mut mesh.extra) {
@@ -245,6 +324,14 @@ pub(in super::super) fn fit(mesh: &mut Mesh, bind: &[[f32; 3]]) {
     }
     mesh.tier.min = lo.to_array();
     mesh.tier.max = hi.to_array();
+    let [level, depth] = panel.hollow;
+    (depth > 0.).then_some(Chest {
+        span: panel.span,
+        pivot: bind[J_SPINE2][1],
+        bridge: panel.bridge,
+        level,
+        depth,
+    })
 }
 
 #[cfg(test)]
@@ -314,7 +401,7 @@ mod tests {
         let expected = Vec3::from(before[16].pos);
         let local = (expected - Vec3::Y * panel.hem) / panel.length;
         let expected = expected + panel.length * envelope::drape(local, panel.upper);
-        fit(&mut mesh, &bind);
+        let _ = fit(&mut mesh, &bind);
         let after = &mesh.tier.vertices;
         assert!((Vec3::from(after[16].pos) - expected).length() < 1e-6);
         assert_eq!(after[17], before[17]);
@@ -334,6 +421,61 @@ mod tests {
     }
 
     #[test]
+    fn a_lateral_hollow_relaxes_before_the_armhole() {
+        let mut mesh = empty();
+        let mut bind = [[0.; 3]; 55];
+        bind[J_SPINE2][1] = 1.32;
+        bind[J_L_UARM][1] = 1.4;
+        bind[J_R_UARM][1] = 1.4;
+        let shirt = [127, 70, 255, 0x59];
+        vertex(&mut mesh, [0., 0.9, 0.1], shirt, J_SPINE2);
+        vertex(&mut mesh, [0.25, 1.24, 0.05], shirt, J_L_UARM);
+        vertex(&mut mesh, [0.04, 1.5, 0.02], shirt, J_SPINE2);
+        for i in 0..6 {
+            let y = 1.32 - 0.5 * (0.31 - i as f32 * 0.06);
+            let z = if i == 3 { 0.13 } else { 0.14 };
+            for x in [-0.115, -0.110, 0.110, 0.115] {
+                vertex(&mut mesh, [x, y, z], shirt, J_SPINE2);
+            }
+        }
+        let panel = Panel::measure(&mesh, &bind).unwrap();
+        assert!((panel.hollow[0] - 0.13).abs() < 1e-5);
+        assert!((panel.hollow[1] - 0.0082).abs() < 1e-5);
+        let chest = fit(&mut mesh, &bind).unwrap();
+        let change = |p| chest.offset(p);
+        let p = Vec3::new(0.11, 1.255, 0.13);
+        assert!((change(p).z - 0.0082).abs() < 1e-5);
+        assert_eq!(change(p), change(Vec3::new(-p.x, p.y, p.z)));
+        for outside in [
+            Vec3::new(0.18, p.y, p.z),
+            Vec3::new(p.x, 1.40, p.z),
+            Vec3::new(p.x, 1.08, p.z),
+            Vec3::new(p.x, p.y, -p.z),
+        ] {
+            assert_eq!(change(outside), Vec3::ZERO);
+        }
+        let prior = mesh.tier.vertices.clone();
+        let charts = mesh.extra.clone();
+        chest.apply(&mut mesh.tier.vertices, &mut mesh.extra);
+        assert_eq!(mesh.tier.vertices[..3], prior[..3]);
+        assert!((mesh.tier.vertices[15].pos[2] - prior[15].pos[2] - 0.0082).abs() < 1e-5);
+        for (v, old) in mesh.tier.vertices.iter().zip(prior) {
+            assert_eq!(v.weights, old.weights);
+            assert_eq!(v.joints, old.joints);
+            assert_eq!(v.uv, old.uv);
+        }
+        for (e, old) in mesh.extra.iter().zip(charts) {
+            assert_eq!(e.hd_uv, old.hd_uv);
+            assert_eq!(e.attrs, old.attrs);
+            assert_eq!(e.tangent[3], old.tangent[3]);
+        }
+        for point in &mut mesh.tier.vertices[3..] {
+            point.pos[2] = 0.14;
+        }
+        assert_eq!(Panel::measure(&mesh, &bind).unwrap().hollow, [0.; 2]);
+    }
+
+    #[test]
     fn the_waistband_relief_is_local_to_the_front_turn() {
         let panel = Panel {
             hem: 0.9,
@@ -342,6 +484,7 @@ mod tests {
             span: 0.50,
             chest: 0.84,
             bridge: 0.,
+            hollow: [0.; 2],
         };
         for (p, correction) in [
             (Vec3::new(0.04, 0.91, 0.16), Vec3::new(0., 0.002, 0.001)),
@@ -406,7 +549,7 @@ mod tests {
         vertex(&mut mesh, [0.15, 0.10, 0.07], leather, J_L_FOOT + 1);
         mesh.tier.vertices[4].uv = [10, 90];
         let before = mesh.tier.vertices.clone();
-        fit(&mut mesh, &bind);
+        let _ = fit(&mut mesh, &bind);
         let v = &mesh.tier.vertices;
         assert_eq!(v[..2], before[..2]);
         assert_eq!(v[5..], before[5..]);

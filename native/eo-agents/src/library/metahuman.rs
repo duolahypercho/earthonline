@@ -1259,6 +1259,93 @@ fn lock_face_seams(indices: &[u32], extra: &[HeroVertexExtra], locked: &mut [boo
     }
 }
 
+// The facing turns back under the collar on either side of the neck.
+// Collapsing the top and underside together can bridge across the skin
+// even with the neck itself locked. Preserve just the rolled side edges.
+fn lock_collar_turn(
+    src: &CookedTier,
+    extra: &[HeroVertexExtra],
+    bind: &[[f32; 3]],
+    locked: &mut [bool],
+) {
+    use crate::pose_pool::{J_L_UARM, J_NECK, J_R_UARM};
+    let width = (bind[J_L_UARM][0] - bind[J_R_UARM][0]).abs();
+    if width <= 0. {
+        return;
+    }
+    let neck = Vec3::from(bind[J_NECK]);
+    for ((lock, v), e) in locked.iter_mut().zip(&src.vertices).zip(extra) {
+        if !matches!(e.attrs, [127, _, _, 0x59]) || v.normal[1].unsigned_abs() <= 100 {
+            continue;
+        }
+        let p = Vec3::from(v.pos) - neck;
+        let x = p.x.abs() / width;
+        *lock |= x > 0.20 && x < 0.29
+            && p.y > 0.010 && p.y < 0.25 * width
+            && p.z < 0.010 && p.z.abs() < 0.28 * width;
+    }
+}
+
+#[test]
+fn collar_turn_preserves_both_sides_without_locking_the_yoke() {
+    let mut bind = [[0.; 3]; 55];
+    bind[crate::pose_pool::J_NECK] = [0., 1.5, -0.01];
+    bind[crate::pose_pool::J_L_UARM][0] = 0.2;
+    bind[crate::pose_pool::J_R_UARM][0] = -0.2;
+    let mut tier = CookedTier::default();
+    for (x, y, z, slope) in [
+        (0.09, 1.54, -0.03, 126),
+        (-0.09, 1.54, -0.03, -126),
+        (0.09, 1.54, -0.03, 50),
+        (0.18, 1.54, -0.03, 126),
+        (0.09, 1.49, -0.03, 126),
+        (0.09, 1.54, 0.05, 126),
+        (0.09, 1.54, -0.03, 126),
+    ] {
+        tier.vertices.push(AgentVertex {
+            pos: [x, y, z],
+            normal: [0, slope, 0, 0],
+            ..Default::default()
+        });
+    }
+    let mut extra = [HeroVertexExtra { attrs: [127, 0, 255, 0x59], ..Default::default() }; 7];
+    extra[6].attrs[0] = 128;
+    let mut locked = [false; 7];
+    lock_collar_turn(&tier, &extra, &bind, &mut locked);
+    assert_eq!(locked, [true, true, false, false, false, false, false]);
+}
+
+// The ear folds occupy two mirrored strips in the registered head chart.
+// A small edge in the chart can cross the whole rim in space. Keep both
+// samples across a sharp turn, irrespective of triangle order. The test
+// uses the same signed unit normals as the packed vertex stream.
+fn lock_ear_folds(
+    src: &CookedTier, indices: &[u32], extra: &[HeroVertexExtra], locked: &mut [bool],
+) {
+    let ear = |i: usize| {
+        let [u, v] = extra[i].hd_uv.map(|q| f32::from(q) / 65535.);
+        extra[i].attrs[3] == 0x11
+            && (0.084..0.173).contains(&u.min(1. - u))
+            && (0.326..0.485).contains(&v)
+    };
+    let normal = |i: usize| Vec3::from_array([0, 1, 2].map(|k| f32::from(src.vertices[i].normal[k])));
+    let threshold = 33_f32.to_radians().cos() * 127. * 127.;
+    for tri in indices.chunks_exact(3) {
+        let [a, b, c] = [0, 1, 2].map(|j| tri[j] as usize);
+        if !ear(a) && !ear(b) && !ear(c) {
+            continue;
+        }
+        for (i, j) in [(a, b), (b, c), (c, a)] {
+            if (ear(i) || ear(j)) && extra[i].attrs[3] == 0x11 && extra[j].attrs[3] == 0x11
+                && normal(i).dot(normal(j)) < threshold
+            {
+                locked[i] = true;
+                locked[j] = true;
+            }
+        }
+    }
+}
+
 // A collapsed edge can stretch the downward-facing normal of a folded
 // shirt hem over a much larger outward-facing panel. Keep the first ring
 // around the turn in the live reduction, including the matching UV cuts.
@@ -1437,8 +1524,10 @@ fn reduce(
     };
     if let Some((hero, offset, shoulder, morphs)) = portrait {
         lock_face_seams(&indices, extra, &mut locked);
+        lock_ear_folds(src, &indices, extra, &mut locked);
         if let Some((fit, 1)) = fitted && fit.rest.is_authored() {
             lock_hem(src, extra, fit.rest.bind[crate::pose_pool::J_PELVIS][1], &mut locked);
+            lock_collar_turn(src, extra, &fit.rest.bind, &mut locked);
         }
         if let Some(shoulder) = shoulder {
             garment::lock_yoke(src, shoulder, &mut locked);
@@ -1881,6 +1970,7 @@ impl Library {
                 }
             }
             let mut shoulder = None;
+            let mut chest = None;
             let mut brow_width = style.brow_width;
             let hd_head_layer = if residents {
                 garment::fit(&mut mesh, &cast.pivots);
@@ -1951,7 +2041,7 @@ impl Library {
                     envelope::footwear(&mut mesh);
                     laces::fit(&mut mesh, &fitted.rest.bind);
                     if fitted.rest.is_authored() {
-                        garment::portrait(&mut mesh, &fitted.rest.bind);
+                        chest = garment::portrait(&mut mesh, &fitted.rest.bind);
                     } else {
                         envelope::garment(&mut mesh);
                     }
@@ -2125,6 +2215,12 @@ impl Library {
                     (level == 0).then_some(mesh.extra.as_slice()),
                     (level == 0).then_some(&mesh.morphs),
                 );
+                if let Some(chest) = &chest {
+                    chest.apply(
+                        &mut builder.lib.vertices[base_vertex..],
+                        &mut builder.lib.hero_extra[base_vertex..],
+                    );
+                }
                 if level == 0 && let Some(k) = &mut knees {
                     k.record(base_vertex, &builder.lib.hero_extra[base_vertex..], None)?;
                 }
@@ -2177,7 +2273,15 @@ impl Library {
                     reduced_trace = Some((sources.len() as u32, map));
                 }
                 for (v, &i) in tier.vertices.iter_mut().zip(&sources) {
-                    v.tag = builder.lib.vertices[base_vertex + i as usize].tag;
+                    let full = &builder.lib.vertices[base_vertex + i as usize];
+                    v.tag = full.tag;
+                    // Some trace vertices are already full-detail copies.
+                    // Gather the fitted cloth once without disturbing the
+                    // knee correction or the simplified texture corners.
+                    if chest.is_some() && crate::vertex_role(full.tag) == crate::M_ROLE_CLOTH {
+                        v.pos = full.pos;
+                        v.normal = full.normal;
+                    }
                 }
                 // Reuse the exact full-detail tangent, UV set and already
                 // rebased sparse header. No second copy of the morph bank.
@@ -2312,6 +2416,29 @@ impl Library {
 #[cfg(test)]
 mod validation_tests {
     use super::*;
+
+    #[test]
+    fn an_ear_turn_preserves_both_ends_without_pinning_the_cheek_or_atlas() {
+        let mut src = CookedTier::default();
+        let mut extra = Vec::new();
+        for (u, chart, normal) in [
+            (7800, 0x11, [0, 0, 127, 0]),
+            (12000, 0x11, [90, 0, 90, 0]),
+            (12000, 0x11, [40, 0, 121, 0]),
+            (61000, 0x11, [127, 0, 0, 0]),
+            (57500, 0x11, [0, 0, 127, 0]),
+            (57500, 0x59, [127, 0, 0, 0]),
+            (57000, 0x11, [0, 0, 127, 0]),
+        ] {
+            src.vertices.push(AgentVertex { normal, ..Default::default() });
+            extra.push(HeroVertexExtra { hd_uv: [u, 26000], attrs: [127, 0, 0, chart], ..Default::default() });
+        }
+        for fan in [[0, 1, 2, 3, 4, 2, 5, 4, 6], [2, 1, 0, 2, 4, 3, 6, 4, 5]] {
+            let mut locks = [false; 7];
+            lock_ear_folds(&src, &fan, &extra, &mut locks);
+            assert_eq!(locks, [true, true, false, true, true, false, false]);
+        }
+    }
 
     #[test]
     fn portrait_reduction_keeps_open_fans_and_large_blinks_only() {
