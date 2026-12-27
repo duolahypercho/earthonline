@@ -6,6 +6,16 @@
 use super::CrimeCitizenProfile;
 use crate::behavior::ExtendedPersonality;
 use crate::social::Personality;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+/// `--car-pull-out`, told by eo-agents' own switch.
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+}
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
 
 /// At the door.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +57,16 @@ pub fn unnamed_driver(key: u64) -> CrimeCitizenProfile {
         personality: ExtendedPersonality::for_citizen(id, SEED, base),
         ..Default::default()
     }
+}
+
+/// The driver just pulled out loses their balance for this long: a few quick
+/// steps away from whoever did it, before turning on them or running.
+pub const STAGGER_S: f64 = 1.1;
+pub const STAGGER_MPS: f64 = 1.3;
+
+/// Their speed away from the car `timer_s` after they are on their own feet.
+pub fn stagger_mps(timer_s: f64) -> Option<f64> {
+    (timer_s < STAGGER_S).then(|| STAGGER_MPS * (1.0 - 0.5 * (timer_s / STAGGER_S)))
 }
 
 /// `None` when this person must not be targeted at all.
@@ -112,6 +132,13 @@ mod tests {
         seen.sort_by_key(|r| *r as u8);
         seen.dedup();
         assert_eq!(seen.len(), 5, "{seen:?}");
+    }
+
+    #[test]
+    fn pull_out_victim_staggers_then_is_their_own() {
+        assert!(stagger_mps(0.0).unwrap() > 1.2);
+        assert!(stagger_mps(1.0).unwrap() > 0.5);
+        assert_eq!(stagger_mps(STAGGER_S), None);
     }
 
     #[test]

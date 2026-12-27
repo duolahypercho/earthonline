@@ -181,6 +181,12 @@ fn handle_of(lib: &Library, model: u32) -> Option<Vec3> {
     Some(Vec3::from_array(cabin.handle.unwrap_or([edge, cabin.seat[1] + 0.43, cabin.seat[2]])) * scale)
 }
 
+/// The driver's handle and its twin on the passenger side: from either the
+/// player means this car, and walks round to the driver.
+fn front_doors(handle: Vec3) -> [Vec3; 2] {
+    [handle, Vec3::new(-handle.x, handle.y, handle.z)]
+}
+
 /// The handle's distance over the ground and whether the player faces it.
 fn toward(player: &Player, handle: DVec3) -> (f64, bool) {
     let way = handle - player.character.feet();
@@ -193,9 +199,11 @@ fn toward(player: &Player, handle: DVec3) -> (f64, bool) {
 /// which puts a car at the player's back ahead of the door they face.)
 pub(super) fn by_handle(choices: &mut Vec<Choice>, lib: &Library, player: &Player) {
     let score = |c: &Choice| handle_of(lib, c.car.model).map_or(f64::MAX, |handle| {
-        let at = Vec3::from_array(c.car.pos) + Quat::from_array(c.car.rot) * handle;
-        let (distance, ahead) = toward(player, at.as_dvec3());
-        distance + if ahead { 0.0 } else { 1.0 }
+        front_doors(handle).into_iter().map(|handle| {
+            let at = Vec3::from_array(c.car.pos) + Quat::from_array(c.car.rot) * handle;
+            let (distance, ahead) = toward(player, at.as_dvec3());
+            distance + if ahead { 0.0 } else { 1.0 }
+        }).fold(f64::MAX, f64::min)
     });
     choices.sort_by(|a, b| score(a).total_cmp(&score(b)).then(a.id.cmp(&b.id)));
     // A door at hand is the only one `F` means: should it refuse (no room),
@@ -219,9 +227,12 @@ impl super::AgentRuntime {
             .into_iter()
             .filter_map(|c| {
                 let handle = handle_of(lib, c.car.model)?;
-                let at = Vec3::from_array(c.car.pos) + Quat::from_array(c.car.rot) * handle;
-                Some(toward(player, at.as_dvec3()))
+                Some(front_doors(handle).map(|handle| {
+                    let at = Vec3::from_array(c.car.pos) + Quat::from_array(c.car.rot) * handle;
+                    toward(player, at.as_dvec3())
+                }))
             })
+            .flatten()
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
@@ -461,6 +472,12 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn door_pick_counts_either_front_door() {
+        let [driver, passenger] = front_doors(Vec3::new(0.9, 0.9, 0.05));
+        assert_eq!((passenger.x, passenger.y, passenger.z), (-driver.x, driver.y, driver.z));
     }
 
     #[test]

@@ -205,7 +205,7 @@ fn pull_out_runs_every_stage_in_order_and_cancels_cleanly() {
     assert_eq!((end.door, end.driver_entry), (0.0, 1.0));
     // Late cancel: the driver is out, the player is still on foot.
     let mut late = PullOut::new(car, Resist::GiveUp);
-    late.cancel(2.6);
+    late.cancel(2.0);
     let end = late.at(late.end_s());
     assert_eq!(end.stage, Done);
     assert!(end.driver_entry.abs() < 1e-5, "{}", end.driver_entry);
@@ -294,11 +294,11 @@ fn pull_out_picks_a_clear_landing_and_keeps_its_rules_there() {
         .unwrap();
         assert!(spot.distance(usual) > 0.2);
         for w in frames(&take).windows(2) {
-            for (p, q) in points(&w[0].1.driver).iter().zip(points(&w[1].1.driver)) {
-                assert!(p.distance(q) < 0.12, "spot {skip} at {}", w[1].0);
+            for (part, (p, q)) in points(&w[0].1.driver).iter().zip(points(&w[1].1.driver)).enumerate() {
+                assert!(p.distance(q) < 0.12, "spot {skip} at {}: driver part {part} moved {} m", w[1].0, p.distance(q));
             }
             let gap = apart((w[1].1.player.pelvis, w[1].1.player.head), (w[1].1.driver.pelvis, w[1].1.driver.head));
-            assert!(gap > 2.0 * BODY_RADIUS_M - 0.02, "spot {skip} at {}: {gap}", w[1].0);
+            assert!(gap > 2.0 * BODY_RADIUS_M - 0.02, "spot {skip} at {}: bodies {gap} m apart", w[1].0);
         }
         assert!(take.at(take.end_s()).driver.pelvis.with_y(0.0).distance(spot) < 0.05);
     }
@@ -315,4 +315,25 @@ fn pull_out_the_player_stands_on_both_feet_while_pulling() {
             }
         }
     }
+}
+
+/// Door to driver out as quick as the reference feels, the grip in a quarter of
+/// a second, and the driver coming out off balance.
+#[test]
+fn pull_out_is_quick_and_the_driver_is_off_balance() {
+    let all = frames(&PullOut::new(cars()[0], Resist::GiveUp));
+    let first = |f: &dyn Fn(&Scene) -> bool| all.iter().find(|(_, s)| f(s)).unwrap().0;
+    let door = first(&|s| s.door > 0.02);
+    let grip = first(&|s| s.player.aim.iter().any(|a| matches!(a, Some((Aim::Arm, _)))));
+    let held = first(&|s| s.player.aim.iter().any(|a| matches!(a, Some((Aim::Arm, w)) if *w >= 1.0)));
+    let out = first(&|s| s.stage == Stage::Stumble);
+    let free = PullOut::new(cars()[0], Resist::GiveUp).driver_free_s();
+    // the fastest the driver's hips travel, and how far their head leads them
+    let speed = all.windows(2).map(|w| w[0].1.driver.pelvis.distance(w[1].1.driver.pelvis) / DT).fold(0.0, f32::max);
+    let lean = all.iter().filter(|(_, s)| s.stage == Stage::Stumble)
+        .map(|(_, s)| (s.driver.head - s.driver.pelvis).with_y(0.0).length()).fold(0.0, f32::max);
+    println!("door {door:.2} grip {grip:.2}..{held:.2} out {out:.2} free {free:.2}; hips {speed:.2} m/s, lean {lean:.2} m");
+    assert!(held - grip <= 0.27, "grip takes {}", held - grip);
+    assert!((1.0..=2.0).contains(&(out - door)), "door to out {}", out - door);
+    assert!(speed > 1.2 && lean > 0.3, "{speed} {lean}");
 }

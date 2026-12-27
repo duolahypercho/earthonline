@@ -21,6 +21,8 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 /// `--car-pull-out` / `--no-car-pull-out`.
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
+    // the simulation's half: the pulled driver's stagger
+    eo_sim::crime::pull_out::set_enabled(on);
 }
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
@@ -103,17 +105,17 @@ pub struct Scene {
 
 /// The fixed timetable, seconds. A struggle pushes everything after `PULL` back.
 const OPEN: f32 = 0.0;
-const GRAB: f32 = 0.75;
+const GRAB: f32 = 0.55;
 /// Hands on, a short brace, then the weight goes back.
-const PULL: f32 = 1.25;
+const PULL: f32 = 0.8;
 /// The driver is past the door, off balance.
-const STUMBLE: f32 = 2.15;
+const STUMBLE: f32 = 1.6;
 /// The player starts in while the driver is still finding their feet.
-const ENTER: f32 = 2.35;
+const ENTER: f32 = 1.8;
 /// Seated, the door shut.
-const SIT: f32 = 4.6;
+const SIT: f32 = 4.05;
 /// The driver has their balance back this long after `STUMBLE`.
-const RECOVER_S: f32 = 1.0;
+const RECOVER_S: f32 = 0.9;
 /// The entry ladder's phase the player holds while pulling: leaning to the
 /// latch with both feet down (the right knee starts up past 0.21).
 const STANDING: f32 = 0.15;
@@ -371,7 +373,7 @@ impl PullOut {
             0.0
         } else {
             let close = 1.0 - smooth(SIT - 0.62, SIT - 0.12, u);
-            smooth(0.25, 0.85, u) * close
+            smooth(0.20, 0.60, u) * close
         };
 
         // ---- the driver ----
@@ -394,17 +396,21 @@ impl PullOut {
             (PULL + 0.60, v(0.30, 0.48, 0.0)),
             (STUMBLE, v(0.12, 0.48, -0.35)),
             (STUMBLE + 0.35, v(0.0, 0.40, -0.45)),
-            (STUMBLE + 0.95, v(0.0, 0.67, 0.0)),
+            (STUMBLE + RECOVER_S, v(0.0, 0.67, 0.0)),
         ]) + v(0.05 * struggle, 0.0, 0.0);
         // Drawn with the car entry's ladder: out as far as its bent reach for
         // the latch, held there while off balance, then upright.
-        let driver_entry = 0.78 * (1.0 - smooth(PULL, PULL + 0.75, u)) + 0.22 * (1.0 - smooth(STUMBLE + 0.45, STUMBLE + 0.95, u));
+        let driver_entry = 0.60 * (1.0 - smooth(PULL, PULL + 0.55, u)) + 0.18 * (1.0 - smooth(PULL + 0.55, PULL + 1.05, u))
+            + 0.22 * (1.0 - smooth(STUMBLE + 0.45, STUMBLE + RECOVER_S, u));
         // As the ladder faces (ahead seated, the car when out), flung toward
         // the rear, then round to whoever did it.
-        let ladder = self.entry_root(driver_entry).1;
+        // Below 0.40 the ladder turns them half round to face into the car,
+        // which a pulled driver does not: they keep facing out and carry on
+        // round to the rear, never back through the front.
+        let ladder = self.entry_root(driver_entry.max(0.40)).1;
         let rear = smooth(PULL + 0.55, STUMBLE + 0.1, u);
-        let face_back = smooth(STUMBLE + 0.45, STUMBLE + 1.1, u);
-        let driver_yaw = (ladder - FRAC_PI_2 * rear) * (1.0 - face_back);
+        let face_back = smooth(STUMBLE + 0.35, STUMBLE + RECOVER_S, u);
+        let driver_yaw = (ladder + FRAC_PI_2 * rear) * (1.0 - face_back);
         let seated_feet = [v(seat.x + 0.12, floor, seat.z + 0.52), v(seat.x - 0.12, floor, seat.z + 0.52)];
         let sill_z = seat.z + 0.05;
         // A high floor is already above the sill; a low one needs the knee up.
@@ -412,13 +418,13 @@ impl PullOut {
         let driver_feet = [
             foot(u, seated_feet[LEFT], &[
                 (PULL, PULL + 0.55, v(out + 0.14, 0.0, sill_z + 0.14), kick),
-                (PULL + 0.70, STUMBLE + 0.05, v(out + 0.16, 0.0, sill_z - 0.52) + self.shift * 0.2, 0.07),
+                (PULL + 0.60, STUMBLE + 0.15, v(out + 0.16, 0.0, sill_z - 0.52) + self.shift * 0.2, 0.07),
                 (STUMBLE + 0.40, STUMBLE + 0.90, v(landing.x + 0.16, 0.0, landing.z), 0.06),
             ]),
             foot(u, seated_feet[RIGHT], &[
                 (PULL + 0.30, PULL + 0.85, v(out + 0.02, 0.0, sill_z - 0.18), kick + 0.04),
                 (STUMBLE + 0.10, STUMBLE + 0.45, v(out - 0.02, 0.0, sill_z - 0.95) + self.shift * 0.25, 0.07),
-                (STUMBLE + 0.55, STUMBLE + 1.00, v(landing.x - 0.14, 0.0, landing.z), 0.05),
+                (STUMBLE + 0.55, STUMBLE + RECOVER_S, v(landing.x - 0.14, 0.0, landing.z), 0.05),
             ]),
         ];
         let mut driver = Body {
@@ -441,7 +447,7 @@ impl PullOut {
                 driver.holds[hand] = Some(wheel[hand]);
             }
             // Out of the seat: arms thrown out to catch balance.
-            let flail = smooth(STUMBLE - 0.3, STUMBLE, u) * (1.0 - smooth(STUMBLE + 0.6, STUMBLE + 0.95, u));
+            let flail = smooth(STUMBLE - 0.3, STUMBLE, u) * (1.0 - smooth(STUMBLE + 0.6, STUMBLE + RECOVER_S, u));
             let side = if hand == LEFT { 1.0 } else { -1.0 };
             driver.hands[hand] += (left(driver.yaw) * (side * 0.30) + v(0.0, 0.22, 0.0)) * flail;
         }
@@ -496,12 +502,12 @@ impl PullOut {
         let player_start = [st(station, 0.13), st(station, -0.13)];
         let mut player_feet = [
             foot(p, player_start[LEFT], &[
-                (GRAB - 0.05, PULL - 0.20, st(grab_at, 0.22), 0.07),
+                (GRAB - 0.15, PULL - 0.12, st(grab_at, 0.22), 0.07),
                 (PULL + 0.12, PULL + 0.50, st(aside, 0.16), 0.08),
                 (ENTER, ENTER + 0.32, st(station, 0.13), 0.08),
             ]),
             foot(p, player_start[RIGHT], &[
-                (GRAB + 0.05, PULL - 0.08, st(grab_at, -0.22), 0.07),
+                (GRAB - 0.05, PULL - 0.05, st(grab_at, -0.22), 0.07),
                 (PULL + 0.30, PULL + 0.65, st(aside, -0.20), 0.08),
                 (ENTER + 0.13, step_in, st(station, -0.13), 0.08),
             ]),
@@ -551,7 +557,7 @@ impl PullOut {
         } else {
             let grip = door_base(handle_base, door);
             // A car about to pull away is let go of before it moves.
-            let times = if self.resist == Resist::DrivesOff { [0.02, 0.30, 0.45, 0.68] } else { [0.02, 0.30, 0.50, GRAB - 0.01] };
+            let times = if self.resist == Resist::DrivesOff { [0.02, 0.30, 0.45, 0.68] } else { [0.02, 0.22, 0.30, GRAB - 0.01] };
             player.reach(LEFT, t, times, grip, Aim::Point(grip));
         }
         if !stays {
@@ -561,12 +567,12 @@ impl PullOut {
             // arms can no longer meet them.
             let release = PULL + 0.28 + extra;
             player.reach(LEFT, t, [GRAB, PULL - 0.04, release, release + 0.3], arm, Aim::Arm);
-            player.reach(RIGHT, t, [GRAB + 0.1, PULL, release, release + 0.3], collar, Aim::Collar);
+            player.reach(RIGHT, t, [GRAB, PULL, release, release + 0.3], collar, Aim::Collar);
             if self.resist == Resist::FightBack {
                 // A hand planted on the player's chest, pushing.
                 let chest = player.pelvis.lerp(player.head, 0.70) + forward(player.yaw) * 0.10;
                 driver.holds[LEFT] = None;
-                driver.reach(LEFT, t, [GRAB + 0.2, PULL + 0.05, PULL + extra - 0.2, PULL + extra + 0.15], chest, Aim::Point(chest));
+                driver.reach(LEFT, t, [GRAB + 0.1, PULL + 0.1, PULL + extra - 0.2, PULL + extra + 0.15], chest, Aim::Point(chest));
             }
             // The inside pull, once the player is nearly in.
             let inner = handle_base.lerp(self.base(d.hinge), 0.60) + v(-0.14, -0.04, 0.0);
