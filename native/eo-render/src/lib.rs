@@ -227,6 +227,7 @@ pub mod lamp_leaves; // (`--lamp-leaves`) a crown under a lamp: its own shade, a
 pub mod twig_groups; // (`--twig-groups`) near leaf cards carried on twigs
 pub mod wild_slopes; // (`--wild-slopes`) wild hills seen from far off
 pub mod tree_individual; // (`--tree-individual`) no two street trees alike
+pub mod crown_shade; // (`--crown-shade`) a backlit crown dark inside, its limbs in shade
 pub mod crown_gaps; // (`--crown-gaps`) sky through a crown of clumped leaves
 pub mod props_leaf_glint;
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)
