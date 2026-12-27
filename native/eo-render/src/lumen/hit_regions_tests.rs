@@ -324,7 +324,8 @@ fn room_sun_patch_kernels_validate_and_fit_the_stage() {
 fn room_rules_build_together() {
     let (seen, moved) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
     let body = || crate::one_light_cache::with_launched(|| each(|kernel, entry, text, _| {
-        if text.contains("lh_key(looked, n, size, face.what ^ rtu_key(") {
+        // the blended read names its neighbour as the turf names the cell
+        if text.contains("rcb_read(rcb_moved(p, n, size, lh_ray(at)), n, size, face.what ^ rtu_key(") {
             assert!(validate(text, entry) <= BUFFERS, "{kernel} {entry}");
             moved.set(moved.get() + 1);
         }
