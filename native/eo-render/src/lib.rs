@@ -247,6 +247,8 @@ pub mod bulb_light; // (`--bulb-light`) a plan's lamp gives its candela, all rou
 pub mod room_light_frames; // (`--room-light-frames`) surfaces in rooms average the probes' light over more frames
 pub mod room_edge_light; // (`--room-edge-light`) a room's thin things and edges take traced light too
 pub mod room_base; // (`--interior-light`) one light for every interior, made one way
+pub mod ray_true_albedo; // (`--ray-true-albedo`) a ray's street hit has the drawn albedo
+pub mod room_cell_memory; // (`--room-cell-memory`) a room's hit cells hold more samples, sooner
 pub mod room_lamp_limit; // (`--room-lamp-limit`) a gathering ray's one hit on a lamp in a room has a ceiling
 pub mod room_smooth; // (`--room-smooth`) a wall in a room gets one smooth light
 pub mod rooms_traced_light; // (`--rooms-by-traced-light`) a room's light is what the rays bring, with no fixed light added
