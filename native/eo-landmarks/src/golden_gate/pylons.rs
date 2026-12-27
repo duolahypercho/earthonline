@@ -381,11 +381,13 @@ impl Ctx<'_> {
                     if self.cable_detail {
                         // (`cable_detail`) the clamp round the four legs: a bar along each pair of legs, one across each rope.
                         let r = super::cables::leg_half_across(num(d, "cableDiameterM"), super::CABLE_BAND_WALL_M, num(d, "suspenderDiameterM"));
+                        // (`--cable-fittings`) slim, and no end past the ropes it holds
+                        let (past, out, thick, thin) = if super::cables::fitted() { (0.04, 0.02, 0.08, 0.06) } else { (0.12, 0.1, 0.14, 0.1) };
                         for side in [-r, r] {
-                            wires.wire_segment(self.frame.P(c - gap / 2.0 - 0.12, s + side, y), self.frame.P(c + gap / 2.0 + 0.12, s + side, y), 0.14, k.orange);
+                            wires.wire_segment(self.frame.P(c - gap / 2.0 - past, s + side, y), self.frame.P(c + gap / 2.0 + past, s + side, y), thick, k.orange);
                         }
                         for dc in [-gap / 2.0, gap / 2.0] {
-                            wires.wire_segment(self.frame.P(c + dc, s - r - 0.1, y), self.frame.P(c + dc, s + r + 0.1, y), 0.1, k.orange);
+                            wires.wire_segment(self.frame.P(c + dc, s - r - out, y), self.frame.P(c + dc, s + r + out, y), thin, k.orange);
                         }
                         continue;
                     }

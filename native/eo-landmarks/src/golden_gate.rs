@@ -25,6 +25,7 @@ pub(crate) use marin::{abutment, apron_median};
 pub(crate) mod lamps;
 pub use lamps::{amber_aperture, amber_downward_zones, amber_lens_luminance, emitting_lenses, zonal_lens};
 mod cables;
+pub use cables::set_fitted as set_cable_fittings; // (`--cable-fittings`)
 pub use cables::{LAMP2_CURB_OFFSET_M, lamp2_luminaire};
 mod legs;
 mod pylon_survey;
@@ -1167,7 +1168,10 @@ impl Ctx<'_> {
     fn cables(&self, wires: &mut MeshArrays, far: &mut MeshArrays) -> usize {
         let runs = self.cable_runs();
         let d = self.d;
-        suspension::main_cables(wires, far, self.frame, &runs, &CableSpec { half_plane: self.site.half_plane, diameter: num(d, "cableDiameterM"), colour: self.k.orange, far_beams: !self.wires });
+        suspension::main_cables(wires, far, self.frame, &runs, &CableSpec { half_plane: self.site.half_plane, diameter: num(d, "cableDiameterM"), colour: self.k.orange, far_beams: !self.wires, far_scale: if cables::fitted() { 1.2 } else { 2.0 } });
+        if cables::fitted() && self.wires {
+            cables::hand_ropes(wires, self.frame, &runs, self.site.half_plane, num(d, "cableDiameterM"), self.k.orange);
+        }
         let p = self.plan;
         if self.cable_detail {
             let attach = |c: f64| p.deck_top(c) - 0.5;
