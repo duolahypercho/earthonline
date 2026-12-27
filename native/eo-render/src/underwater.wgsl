@@ -857,6 +857,9 @@ fn uw_drain(uv: vec2f, pos: vec4f, dims: vec2f, age: f32) -> vec4f {
     return drop;
 }
 
+// water_line.rs `PORT_M`
+const UW_PORT_M: f32 = 0.15;
+
 @fragment
 fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(w_depth));
@@ -879,13 +882,22 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     // Downward rays need the clipped lake continued to the near plane.
     // On upward rays that have already exited by that plane the actual
     // sky and bank are visible. Wet those pixels as the lens front dips.
-    let lake_delta = min(to_near.y, to_near.y * wu.inland_bed.w);
+    // (`--water-line`) The waterline is where the surface meets the port, not
+    // the near plane: a dome port of 15 cm, so coming up the line runs down the
+    // frame over several frames. At the near plane (4.5 cm, or 50 away from the
+    // marine map) it jumped the whole frame in one. The port is wider than the
+    // near plane, so a dry pixel's sea is always beyond it and drawn.
+    var port = to_near;
+    if UW_WATER_LINE {
+        port = ray * max(length(to_near), UW_PORT_M);
+    }
+    let lake_delta = min(port.y, port.y * wu.inland_bed.w);
     var d_near = select(d0 - rise * length(to_near) + near_seal, d0 - lake_delta, inland);
     var split = d0 <= 0.0 || (inland && !UW_MENISCUS);
     if (UW_WATER_LINE && !inland && abs(d0) < 2.0) {
         // (`--water-line`) the drawn surface at this pixel of the near plane,
         // its short waves included
-        let at = wu.cam.xyz + to_near;
+        let at = wu.cam.xyz + port;
         w_expo_set(wu.cam.xz);
         d_near = uw_height(at.xz, 0.02) - at.y;
         split = true;

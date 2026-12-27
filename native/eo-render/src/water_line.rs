@@ -17,6 +17,13 @@ pub const SWITCHES: [&str; 2] = ["--water-line", "--no-water-line"];
 
 /// How long the port takes to clear (the last drops fade), s.
 pub const DRAIN_S: f64 = 2.4;
+/// The radius of the lens's port (m): the waterline is read there
+/// (underwater.wgsl `UW_PORT_M`), and the port is out of the water only once
+/// the eye stands that far over the mean level.
+pub const PORT_M: f32 = 0.15;
+/// The near plane while the eye is within `NEAR_BAND_M` of the sea.
+pub const NEAR_M: f32 = 0.045;
+pub const NEAR_BAND_M: f32 = 1.0;
 /// A camera moved further than this in one frame is a new shot: no sheet.
 pub const CUT_M: f32 = 8.0;
 
@@ -117,6 +124,69 @@ mod tests {
             assert!((now - was).abs() < 0.25, "frame {frame}: {was} to {now}");
             was = now;
         }
+    }
+
+    /// Rows of the frame from the bottom: wet where the port's point is under
+    /// the wave (underwater.wgsl: `dry = d_near <= 0`).
+    fn wet_rows(eye_y: f32, t: f32) -> Vec<bool> {
+        let (pitch, half) = (0.3_f32, 0.4_f32);
+        (0..200)
+            .map(|row| {
+                let a = pitch - half + 2.0 * half * (row as f32 + 0.5) / 200.0;
+                let (ahead, up) = (PORT_M * a.cos(), PORT_M * a.sin());
+                wave(ahead, t) - (eye_y + up) > 0.0
+            })
+            .collect()
+    }
+
+    /// A 4 m swell and a 0.6 m ripple, moving.
+    fn wave(x: f32, t: f32) -> f32 {
+        0.05 * (1.57 * x - 2.2 * t).sin() + 0.008 * (10.5 * x - 6.0 * t).sin()
+    }
+
+    #[test]
+    fn crossing_the_surface_the_line_runs_down_the_frame_and_the_sea_stays_drawn() {
+        let shader = crate::wgsl!("underwater.wgsl");
+        assert!(shader.contains("const UW_PORT_M: f32 = 0.15;") && shader.contains("port = ray * max(length(to_near), UW_PORT_M);"));
+        assert!(NEAR_M < PORT_M);
+        for step in 0..=200 {
+            let eye_y = -1.0 + step as f32 * 0.01;
+            let t = step as f32 / 30.0;
+            let rows = wet_rows(eye_y, t);
+            // one side a pixel, wet below dry: never a dry row under a wet one
+            let wet = rows.iter().take_while(|w| **w).count();
+            assert!(rows.iter().skip(wet).all(|w| !w), "a hole in the line at {eye_y}");
+            if eye_y < -0.25 {
+                assert_eq!(wet, rows.len(), "all under at {eye_y}");
+            }
+            if eye_y > 0.25 {
+                assert_eq!(wet, 0, "all out at {eye_y}");
+            }
+            // a dry row that looks down meets the sea beyond the near plane
+            let (pitch, half) = (0.3_f32, 0.4_f32);
+            for (row, w) in rows.iter().enumerate() {
+                let a = pitch - half + 2.0 * half * (row as f32 + 0.5) / 200.0;
+                if !w && a < -0.01 && eye_y > wave(0.0, t) {
+                    let hit = (eye_y - wave(0.0, t)) / -a.sin();
+                    assert!(hit > NEAR_M, "the sea is clipped at {eye_y}: {hit}");
+                }
+            }
+        }
+        // still water: the line takes several 3.5 cm steps (the film's rise a
+        // frame at 30 fps) to cross, never the frame at once
+        let share = |eye_y: f32| {
+            let (pitch, half) = (0.0_f32, 0.4_f32);
+            (0..200).filter(|row| eye_y + PORT_M * (pitch - half + 2.0 * half * (*row as f32 + 0.5) / 200.0).sin() < 0.0).count() as f32 / 200.0
+        };
+        let mut was = share(-0.2);
+        let mut steps = 0;
+        for i in 1..=12 {
+            let now = share(-0.2 + i as f32 * 0.035);
+            assert!(was - now <= 0.45, "step {i}: {was} to {now}");
+            steps += (was != now) as u32;
+            was = now;
+        }
+        assert!(steps >= 3, "the line crossed in {steps} steps");
     }
 
     #[test]
