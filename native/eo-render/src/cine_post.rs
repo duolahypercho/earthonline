@@ -761,7 +761,8 @@ pub const CAM_SHADE_BAL_PX_EV: [f64; 2] = [-3.0, -1.6];
 pub const CAM_SHADE_SLOTS: u64 = 8;
 /// (`--room-exposure`) its histogram slots after those: a room's mid-tone red, green, blue
 /// (each over its luminance, x weight) and weight.
-pub const CAM_ROOM_SLOTS: u64 = 4;
+/// Then the frame's block count and the histogram of its near blocks (the sunlit share).
+pub const CAM_ROOM_SLOTS: u64 = 4 + 1 + 32;
 /// (`--sunlit-meter`) the meter's histogram buffer's slots after the white balance's
 /// (cine_camera.wgsl `cam_build`): the surfaces' weight, the sunlit weight, and the
 /// sunlit blocks' EV over `CAM_SUNLIT_EV[0]` summed by weight (x 64).
@@ -3495,6 +3496,8 @@ impl CineGpu {
             // (`--room-exposure`) the hyper camera's alone
             if crate::look::shader_features().hyper_tonemap {
                 u.cam10[0] = volumes_indoor.unwrap_or(0.0).clamp(0.0, 1.0) * crate::natural_sky::room_exposure();
+                // (lab toggle `room_ev_centi`) a shot's exposure held by hand, in place of the meter
+                u.cam10[1] = crate::lab::toggle_u32("room_ev_centi", 0) as f32 / 100.0;
             }
         }
         let shade_exposure = camera && bits & CAM_BIT_SHADE_EXPOSURE != 0;

@@ -1640,7 +1640,10 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // (Interleaved gradient noise here showed through as a diagonal hatching on the rims.)
     // from a blue-noise tile (clouds.rs) rather than white noise: no clumps of
     // equal offsets across neighbouring pixels (the fringe's salt and pepper), no pattern.
-    let jit = cl_jitter(px, skyu.flags.y);
+    // (`taa.x` 2: a fast clock) the start stays put from frame to frame and the march is half
+    // as long again, so one frame is clean by itself
+    let clock_fast = skyu.taa.x > 1.5;
+    let jit = cl_jitter(px, select(skyu.flags.y, 0u, clock_fast));
     // `--smooth-time`: the volume's own light direction (`beam.yzw`, eo-render sky.rs:
     // the sun's while its light is the volume's, the moon's after), not the surfaces' key.
     let vol_l = select(look.key_dir.xyz, skyu.beam.yzw, lk_lx_on(LX_BIT_SMOOTH_TIME));
@@ -2432,7 +2435,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let base_budget = select(select(40, 54, q_steps >= 16), 92, q_steps >= 24);
             let max_steps_cu = select(select(base_budget, (base_budget * 3) / 4, t0 > 14000.0), base_budget / 2, t0 > 30000.0);
             // Continuous marine fog / overcast stratus decks saturate in ~26 steps; night clouds in ~38.
-            let max_steps = select(select(max_steps_cu, min(max_steps_cu, 38), night_w > 0.5), min(max_steps_cu, 26), strat > 0.45);
+            let max_steps = select(select(max_steps_cu, min(max_steps_cu, 38), night_w > 0.5), min(max_steps_cu, 26), strat > 0.45) * select(2, 3, clock_fast) / 2;
             let is_day_lit = night_w < 0.5 && any(cl_sun(top) * vc_beam > vec3<f32>(0.001));
             let moon_key_w = clamp(skyu.sun_rad.w, 0.0, 1.0) * night_w;
             let twi_spike_soft = 1.0 - 0.58 * smoothstep(0.02, -0.05, skyu.atmo.y);
@@ -2440,7 +2443,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             var Lc = vec3<f32>(0.0);
             var tw = 0.0;
             var twt = 0.0;
-            let dt0 = clamp(22.0 + 0.0068 * t0 + 0.0155 * max(t0 - 12000.0, 0.0), 22.0, 1150.0);
+            let dt0 = clamp(22.0 + 0.0068 * t0 + 0.0155 * max(t0 - 12000.0, 0.0), 22.0, 1150.0) * select(1.0, 1.0 / 1.5, clock_fast);
             var t = t0 + jit * dt0;
             var t_done = t;
             var fine = 0;
@@ -2454,7 +2457,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let cs_max_steps = select(select(min(base_budget + 24, 112), (base_budget * 3) / 4 + 12, t0 > 16000.0), base_budget / 2 + 8, t0 > 34000.0);
                 // Give continuous storm/fog stratus decks clean march margin (`36` steps, `1.18x` hit step)
                 // so shallow-angle storm rays never step-out prematurely.
-                let cs_steps = select(select(cs_max_steps, min(cs_max_steps, 46), night_w > 0.5), min(cs_max_steps, 36), strat > 0.45);
+                let cs_steps = select(select(cs_max_steps, min(cs_max_steps, 46), night_w > 0.5), min(cs_max_steps, 36), strat > 0.45) * select(2, 3, clock_fast) / 2;
                 let cs_strat_step = mix(1.0, 1.18, smoothstep(0.45, 0.85, strat));
                 // Luminous cool periwinkle-slate sky-bounce floor for backlit golden-hour cloud bellies
                 // (`02`, `07`): prevents crushed charcoal-black undersides while keeping storm (`strat=1`)

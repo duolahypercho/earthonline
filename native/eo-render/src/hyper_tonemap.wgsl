@@ -399,11 +399,14 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // place of the whole street camera, `--window-view`'s held street too (it printed the view at
     // mid tones, a poster in the window): four stops over the walls is near white.
     if (room_w > 0.0 && cam_state.init > 0.5 && cam_state.gain > 0.0) {
-        let xr = max(c * (e0 * clamp(cam_state.gain, 0.015625, 16384.0)), vec3<f32>(0.0));
+        var xr = max(c * (e0 * clamp(cam_state.gain, 0.015625, 16384.0)), vec3<f32>(0.0));
+        // over 1 (about three stops over the walls) the shoulder takes the light at 0.7 of its
+        // stops: a sunlit rug keeps its pattern, and only the glass goes near white
+        xr = select(xr, pow(xr, vec3<f32>(0.7)), xr > vec3<f32>(1.0));
         var printed = vec3<f32>(cam_room_curve(xr.r), cam_room_curve(xr.g), cam_room_curve(xr.b));
         // near white the colour leaves, as on film
         let py = dot(printed, vec3<f32>(0.2126, 0.7152, 0.0722));
-        printed = mix(printed, vec3<f32>(py), 0.7 * smoothstep(0.6, 0.95, py));
+        printed = mix(printed, vec3<f32>(py), 0.4 * smoothstep(0.6, 0.95, py));
         d = mix(d, to_srgb(printed), room_w);
     }
 
