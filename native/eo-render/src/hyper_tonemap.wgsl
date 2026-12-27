@@ -210,6 +210,9 @@ fn cam_hyper_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<
     return c * select(1.0, clamp(ratio, 0.5, 2.0), lc0 > 1e-9);
 }
 
+/// (`--indoor-white` without `--white-balance`) the room's balance, luminance kept.
+const CAM_ROOM_WB: vec3<f32> = vec3<f32>(0.92, 1.0, 1.18);
+
 /// (`--window-view`, window_view.rs) The gain of the region round a pixel of light `c` (at the hour's
 /// exposure): what stands over the knee keeps the meter's share of its stops (`k_high`). The region's
 /// luminance is the bilateral grid's at the pixel's own, so a window's bar and its street stay apart,
@@ -251,12 +254,19 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     let e0 = look.key.w;
     // (128: an indoor meter opens by 6.6 stops, indoor_meter.rs)
     var g_exp = select(1.0, clamp(cam_state.gain, 0.015625, 128.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
+    // an eye in a room (indoor_meter.rs: its reach lifts `cam0.z` far over the street's): 0..1,
+    // by degrees through a doorway
+    let indoors = smoothstep(2.6, 5.0, cine.cam0.z);
     // (`--sun-exposure`, `more2.y`) with the sun up a photographer exposes for what the sun lights,
     // not for the shade: a frame that is mostly shade was lifted a stop and more, and its sky went
     // white. A gain of several stops is an interior's and stays.
     if (skyu.more2.y > 0.0) {
-        let sun_up = skyu.more2.y * smoothstep(0.0, 0.09, skyu.atmo.y);
-        g_exp = mix(g_exp, mix(min(g_exp, 1.2), g_exp, smoothstep(3.0, 5.0, g_exp)), sun_up);
+        let sun_up = skyu.more2.y * smoothstep(0.0, 0.09, skyu.atmo.y) * (1.0 - indoors);
+        // held near the hour's out of doors; a frame that is mostly dark (a doorway, an arcade:
+        // gains of 2 to 8 stops over) keeps its lift, without a step anywhere between
+        let ev = log2(max(g_exp, 1e-6));
+        let held = min(ev, mix(0.263, max(ev, 0.263), smoothstep(1.0, 3.0, ev)));
+        g_exp = mix(g_exp, exp2(held), sun_up);
         // toward a low sun the sky is what is exposed for: unstopped, it stood white a third of
         // the frame wide (1.5 stops down, none past 65 degrees from the sun or with it over 20)
         let facing = smoothstep(0.42, 0.92, dot(normalize(skyu.cam_fwd.xyz), normalize(skyu.atmo.xyz)));
@@ -296,6 +306,14 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         wbg = mix(vec3<f32>(1.0), awb, clamp(cine.cam7.w, 0.0, 0.35));
         // (`--indoor-white`) in a room, the whole balance the camera took (cine_camera.wgsl holds it in its limit)
         wbg = mix(wbg, clamp(est, vec3<f32>(0.5), vec3<f32>(2.0)), clamp(cine.cam7.x - 1.0, 0.0, 1.0));
+        c = c * wbg;
+    }
+    // (`--indoor-white` without `--white-balance`) nothing measures the room's light, so the room
+    // takes one balance, by the share the eye is in it: what CIECAM02's adaptation leaves of a
+    // 3000 K lamp (indoor_white.rs, 0.6 of the cast), eased for the daylight through the windows.
+    // A lamp-lit white stands near (1, 0.85, 0.65), a window-lit one a little cool.
+    if (!SF_CAM_WB && cine.cam7.x > 1.0) {
+        wbg = mix(vec3<f32>(1.0), CAM_ROOM_WB, clamp(cine.cam7.x - 1.0, 0.0, 1.0));
         c = c * wbg;
     }
     // (`--low-sun-balance`, natural_sky.rs) on surfaces (the sky's alpha is 65504) a camera's

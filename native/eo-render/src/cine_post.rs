@@ -316,10 +316,18 @@ impl CineUniform {
 
     /// (`--indoor-white`) The white balance of an eye in a room (indoor_white.rs), in place of the
     /// hour's. `hyper`: the display transform is `--hyper-tonemap`'s, which reads the share in
-    /// `cam7.x` over 1. Exact no-op at `share <= 0.0` and without `--white-balance`.
+    /// `cam7.x` over 1. Exact no-op at `share <= 0.0`. Without `--white-balance` nothing measures the
+    /// room's light, and the hyper camera takes a fixed room balance (hyper_tonemap.wgsl
+    /// `CAM_ROOM_WB`) by the share.
     pub fn apply_indoor_white(&mut self, share: f32, hyper: bool) {
         let w = share.clamp(0.0, 1.0);
-        if w <= 0.0 || self.cam6[3] <= 0.0 {
+        if w <= 0.0 {
+            return;
+        }
+        if self.cam6[3] <= 0.0 {
+            if hyper {
+                self.cam7[0] = 1.0 + w;
+            }
             return;
         }
         let to = |v: &mut f32, indoors: f64| *v += (indoors as f32 - *v) * w;
@@ -4627,6 +4635,11 @@ mod tests {
             for hyper in [false, true] {
                 let mut u = from;
                 u.apply_indoor_white(share, hyper);
+                if hyper && share > 0.0 {
+                    // the hyper camera's fixed room balance takes the share
+                    assert_eq!(u.cam7[0], 1.0 + share);
+                    u.cam7 = from.cam7;
+                }
                 assert_eq!(bytemuck::bytes_of(&u), bytemuck::bytes_of(&from), "outdoors, or with no balance at all");
             }
         }

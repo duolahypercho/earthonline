@@ -1442,10 +1442,9 @@ fn rs_sky_colour(c: vec3<f32>, up: f32) -> vec3<f32> {
     return rs_twilight_chroma(graded, max(skyu.more2.w, skyu.fog2.z));
 }
 
-// (`--true-sunset`, `--night-colors`) a measured twilight sky is never near full saturation: a dull
-// orange to salmon low down, cream, grey-blue, navy. Saturation ((max - min) / max, linear) over
-// 0.35 bends toward 0.55 for warm colours and 0.65 for blue, luminance kept; from the sun 1 deg up
-// to the night.
+// (`--true-sunset`, `--night-colors`) a twilight sky as photographed over the Bay (linear): the
+// horizon's orange keeps saturation to about 0.65, the zenith's navy its 0.8 to 0.95, and between
+// them it passes through a grey mauve, never a clear cyan. From the sun 1 deg up to the night.
 fn rs_twilight_chroma(c: vec3<f32>, strength: f32) -> vec3<f32> {
     let w = strength * (1.0 - smoothstep(0.0, 0.05, skyu.atmo.y)) * smoothstep(-0.21, -0.14, skyu.atmo.y);
     let hi = max(c.r, max(c.g, c.b));
@@ -1454,7 +1453,10 @@ fn rs_twilight_chroma(c: vec3<f32>, strength: f32) -> vec3<f32> {
     if (!(w > 0.0) || !(sat > 0.35)) {
         return c;
     }
-    let room = mix(0.65, 0.55, smoothstep(-0.05, 0.05, (c.r - c.b) / max(hi, 1e-9))) - 0.35;
+    // how cyan: green standing near blue, well over red
+    let cyan = smoothstep(0.4, 0.8, (c.g - c.r) / max(c.b - c.r, 1e-9)) * step(c.r, c.b);
+    let cool = mix(0.95, 0.5, cyan);
+    let room = mix(cool, 0.65, smoothstep(-0.05, 0.05, (c.r - c.b) / max(hi, 1e-9))) - 0.35;
     let to = 0.35 + room * (1.0 - exp(-(sat - 0.35) / room));
     let y = lk_luma(c);
     let k = to * y / max((hi - lo) - to * (hi - y), 1e-9);
