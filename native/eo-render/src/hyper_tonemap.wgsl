@@ -69,30 +69,6 @@ fn cam_night_hue(x0: vec3<f32>, day: f32) -> vec3<f32> {
     return mix(x * (t / peak), vec3<f32>(t), 0.85 * smoothstep(6.0, 40.0, peak));
 }
 
-// (`--natural-twilight`, `natural.x`) The sky's colour held to what a clear twilight has, on the
-// display: the tables' blue hour, then the curve's toe, drew it at the blue primary (sRGB about
-// 0, 36, 208; xy 0.15, 0.08) where the zenith with the sun 6 degrees under is a deep blue of
-// moderate saturation (about 35-60, 55-85, 110-150). Past a blue over luminance of 2.6 the colour
-// goes over to that reference blue at the same light; a yellow with no blue left (the sunset's
-// burnt band) gets a little back and a shoulder, so it keeps its steps.
-fn cam_twilight_sky(d: vec3<f32>) -> vec3<f32> {
-    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
-    var c = select(pow((d + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), d / 12.92, d <= vec3<f32>(0.04045));
-    var y = dot(c, lw);
-    if (!(y > 1e-6)) {
-        return d;
-    }
-    let blue = vec3<f32>(0.57, 0.96, 2.67);
-    c = mix(c, blue * y, smoothstep(2.6, 4.5, c.b / y));
-    let warm = vec3<f32>(1.36, 0.96, 0.34);
-    c = mix(c, warm * y, 0.8 * (1.0 - smoothstep(0.12, 0.34, c.b / y)) * step(c.g, c.r * 1.05));
-    y = dot(c, lw);
-    if (y > 0.62) {
-        c = c * ((0.62 + 0.26 * (1.0 - exp(-(y - 0.62) / 0.26))) / y);
-    }
-    return to_srgb(c);
-}
-
 fn cam_hyper_tonemap(x0: vec3<f32>, day: f32) -> vec3<f32> {
     if (SF_SCENE_TONEMAP || transport_enabled(16u)) {
         return cam_luminance_curve(x0, day);
@@ -314,19 +290,11 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // sky is dark, so walls, hills and the sky's glow are there beside the lamps (the hue-keeping
     // curve below holds the windows and floodlit walls off flat white)
     if (skyu.fog2.z > 0.0) {
-        c = c * exp2(2.7 * skyu.fog2.z * sky_dark_weight(skyu.atmo.y));
-        if (centre.a >= 60000.0) {
-            // the sky over a lit city: a warmer violet foot, navy and darker up to the zenith (by
-            // eye from the two night photographs, display (36,33,56) and (22,24,36))
-            let sc = (pos / dims * 2.0 - 1.0) * vec2<f32>(skyu.cluster.z * skyu.cluster.w, skyu.cluster.z);
-            let fwd = skyu.cam_fwd.xyz;
-            let side = normalize(cross(fwd, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1e-6, 0.0, 0.0));
-            let up = smoothstep(0.0, 0.3, normalize(fwd + side * sc.x - cross(side, fwd) * sc.y).y);
-            let hue = mix(vec3<f32>(1.22, 0.94, 1.40), vec3<f32>(0.78, 0.94, 1.95), up);
-            let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
-            let night_sky = hue * (dot(c, lw) * mix(1.2, 0.7, up) / dot(hue, lw));
-            c = mix(c, night_sky, skyu.fog2.z * sky_dark_weight(skyu.atmo.y));
-        }
+        // (`fog2.w`: the camera stands by a lit street) the picture is of lamp-lit ground, not of
+        // a dark city from above, and takes 1.9 stops less: at the full lift the road was near
+        // white where a night street photograph holds it at about 0.01 (sky_resolve.wgsl gives the
+        // sky back what this takes)
+        c = c * exp2((2.7 - 1.9 * skyu.fog2.w) * skyu.fog2.z * sky_dark_weight(skyu.atmo.y));
     }
 
     // 4. Restrained coated-prime cos^4 optical falloff (~10% at 16:9 corners).
@@ -372,9 +340,6 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
 // sf:end
     if (skyu.fog2.z > 0.0) {
         d = mix(d, to_srgb(cam_night_hue(x, day)), skyu.fog2.z * sky_dark_weight(skyu.atmo.y));
-    }
-    if (skyu.natural.x > 0.0 && centre.a >= 60000.0) {
-        d = mix(d, cam_twilight_sky(d), skyu.natural.x * (1.0 - smoothstep(0.03, 0.10, skyu.atmo.y)));
     }
 
     // 9. Triangular display dither (+-1 step of 8-bit) to prevent dark-toe and sky banding.

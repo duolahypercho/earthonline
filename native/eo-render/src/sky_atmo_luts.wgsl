@@ -1006,7 +1006,9 @@ fn at_view_march_spectral(r: f32, dir: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
 // to some 10-20 degrees, the shadow's wedge under it; antisolar hills and sky in Twin Peaks sunset
 // photographs). The two colours and their shares of the light are set by eye (inferred). The curve
 // is in elevation alone, with no test of the texel's colour, so it has no edge.
-const AT_BELT_TOP: f32 = 0.19;
+const AT_BELT_TOP: f32 = 0.30;
+// the elevation whose sky light the two bands are measured against
+const AT_BELT_REF: f32 = 0.19;
 fn at_twilight_belt(lum: vec3<f32>, r: f32, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -> vec3<f32> {
     let w = skyu.lamps.z * (1.0 - smoothstep(-0.02, 0.025, sun.y)) * smoothstep(-0.14, -0.08, sun.y);
     let el = max(asin(clamp(dir.y, -1.0, 1.0)) - el_h, 0.0);
@@ -1020,7 +1022,7 @@ fn at_twilight_belt(lum: vec3<f32>, r: f32, dir: vec3<f32>, sun: vec3<f32>, el_h
     if (away <= 0.0) {
         return lum;
     }
-    let top_el = el_h + AT_BELT_TOP;
+    let top_el = el_h + AT_BELT_REF;
     let top_dir = vec3<f32>(h.x * cos(top_el), sin(top_el), h.y * cos(top_el));
     var top = at_view_march_spectral(r, top_dir, sun);
     if (at_fit_on()) {
@@ -1035,8 +1037,9 @@ fn at_twilight_belt(lum: vec3<f32>, r: f32, dir: vec3<f32>, sun: vec3<f32>, el_h
     let rose_c = vec3<f32>(1.55, 0.84, 1.12);
     let shadow = shadow_c * (0.55 * l_top / dot(shadow_c, lw));
     let rose = rose_c * (1.02 * l_top / dot(rose_c, lw));
-    var c = mix(shadow, rose, smoothstep(edge - 0.015, edge + 0.03, el));
-    c = mix(c, lum, smoothstep(edge + 0.032, edge + 0.11, el));
+    // (eased over some 6 degrees each: at 2.5 the rose stood on the blue with a ruled edge)
+    var c = mix(shadow, rose, smoothstep(edge - 0.035, edge + 0.075, el));
+    c = mix(c, lum, smoothstep(edge + 0.04, min(edge + 0.19, AT_BELT_TOP), el));
     // strongest opposite the sun, fading to the tables' own towards the sides
     let strength = mix(0.55, 1.0, smoothstep(-0.1, 0.9, anti));
     return mix(lum, c, w * away * strength);
