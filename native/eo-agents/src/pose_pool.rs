@@ -1415,12 +1415,11 @@ impl LivePosePool {
             } else {
                 req.agent.speed > 0.15
             };
-            let level_tread = if measured_tread && lib.meta.motion.styled() && has_walk {
-                let walk_frame = (fract_f32(req.agent.anim) * lib.meta.clip_frames[0] as f32) as usize;
-                actor_retarget::level_tread(&lib.meta.motion, walk_frame)
-            } else {
-                true
-            };
+            let motion = &lib.meta.motion;
+            let walk_frame = (motion.styled() && has_walk)
+                .then(|| (fract_f32(req.agent.anim) * lib.meta.clip_frames[0] as f32) as usize);
+            let level_tread = !measured_tread
+                || walk_frame.is_none_or(|frame| actor_retarget::level_tread(motion, frame));
             // Carry controls the upper body. Keep the fitted sole anchored
             // when the same walk gains or loses a held prop.
             let track_tread = walk && level_tread && (free || (walker && measured_tread) || shoes.is_some());
@@ -1518,7 +1517,11 @@ impl LivePosePool {
                 if !live_motion_on {
                     posture::relax_hands(&mut pose, shift, [0.; 2]);
                 }
-            } else if free && req.agent.speed > 0.15 {
+            } else if free && has_walk && !action_cue.is_active() && req.agent.speed > 0.15
+                && walk_frame.is_none_or(|frame| {
+                    actor_retarget::free_swing(motion, frame / (motion.walk_frames as usize + 1))
+                })
+            {
                 let weight = smoothstep(0.15, 0.60, req.agent.speed);
                 posture::swing(&mut pose, weight);
             }
@@ -2507,6 +2510,35 @@ mod tests {
         for j in J_R_UARM..J_L_THIGH {
             assert_eq!(speaking.dq[j], pose.dq[j]);
             assert_eq!(speaking.pos[j], pose.pos[j]);
+        }
+    }
+
+    #[test]
+    fn portrait_walk_gathers_the_forward_hand_and_leaves_a_raised_hand_alone() {
+        let bind = crate::npc_live_motion::canonical_bip_bind();
+        let mut pose = BipPose::bind(&bind);
+        pose.rotate_subtree(J_L_UARM, Quat::from_rotation_x(-0.31));
+        pose.rotate_subtree(J_R_UARM, Quat::from_rotation_x(0.31));
+        let before = pose.clone();
+        posture::swing(&mut pose, 1.);
+        let flex = |wrist: usize| {
+            let (along, _, palm) = hand_local_basis(&pose, wrist == J_R_HAND);
+            let finger = pose.pos[wrist + 6] - pose.pos[wrist + 4];
+            finger.dot(palm).atan2(finger.dot(along))
+        };
+        assert!(flex(J_L_HAND) > flex(J_R_HAND));
+        for wrist in [J_L_HAND, J_R_HAND] {
+            assert_eq!(pose.pos[wrist].z, before.pos[wrist].z);
+        }
+        assert!(crate::npc_live_motion::max_bone_length_drift_mm(&pose, &bind) < 0.01);
+
+        let mut raised = before.clone();
+        raised.rotate_subtree(J_L_FARM, Quat::from_rotation_x(-1.3));
+        let gesture = raised.clone();
+        posture::swing(&mut raised, 1.);
+        for joint in J_L_UARM..J_R_CLAV {
+            assert_eq!(raised.pos[joint], gesture.pos[joint]);
+            assert_eq!(raised.dq[joint], gesture.dq[joint]);
         }
     }
 

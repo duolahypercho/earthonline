@@ -461,10 +461,8 @@ impl ActorRest {
                 }
                 let style = k / count;
                 let motion = &lib.meta.motion;
-                let source = &motion.styles[style];
-                let carried = motion.carry_gaits.iter().flatten().any(|ids| ids.contains(&style));
-                if !source.phone && !motion.is_hands_occupied_style(style) && !carried {
-                    self.walk_cycle(&mut cycle, mesh, source.stride_scale);
+                if free_swing(motion, style) {
+                    self.walk_cycle(&mut cycle, mesh, motion.styles[style].stride_scale);
                 }
                 for sample in cycle.drain(..) {
                     let end = rows.len() + N * 3;
@@ -522,6 +520,14 @@ fn authored_clip_constraints(motion: &MotionMeta, starts: [usize; 4], frame: usi
         }
         _ => (0., true),
     }
+}
+
+// A packed style can occupy the hands even before a prop is attached.
+// Use the same rule for the baked clearance pass and live relaxation.
+pub(super) fn free_swing(motion: &MotionMeta, style: usize) -> bool {
+    motion.styles.get(style).is_some_and(|source| !source.phone)
+        && !motion.is_hands_occupied_style(style)
+        && !motion.carry_gaits.iter().flatten().any(|ids| ids.contains(&style))
 }
 
 pub(super) fn level_tread(motion: &MotionMeta, frame: usize) -> bool {
@@ -674,6 +680,20 @@ mod tests {
         let pose = v2.pose(&BipPose::bind(&reference), 0., [0.; 2]).unwrap();
         for joint in [0, 7, 8, 49, 50, 53, 54] {
             assert!(pose.pos[joint].abs_diff_eq(authored[joint].into(), 1.0e-6));
+        }
+    }
+
+    #[test]
+    fn packed_walks_reserve_occupied_hands_even_without_a_live_prop() {
+        use crate::motion::StyleMeta;
+        let mut motion = MotionMeta::default();
+        motion.styles = ["Neutral", "HandsInPockets", "ArmsFolded", "ArmsBehindBack", "OnPhoneLeft", "Carry"]
+            .map(|name| StyleMeta { name: name.into(), phone: name == "OnPhoneLeft", ..Default::default() })
+            .to_vec();
+        motion.carry_gaits.push(Some([5; 3]));
+        assert!(free_swing(&motion, 0));
+        for style in 1..motion.styles.len() {
+            assert!(!free_swing(&motion, style));
         }
     }
 

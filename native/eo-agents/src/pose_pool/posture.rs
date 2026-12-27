@@ -23,17 +23,20 @@ pub(super) fn upper(p: &mut BipPose, shift: f32) {
     p.rotate_subtree(J_HEAD, Quat::from_rotation_y(-0.076 * shift));
 }
 
-/// Finish each free hand after gesture blending. A raised forearm may still
-/// have a vertical upper arm, so test both segments independently.
+// A raised forearm may still have a vertical upper arm.
+fn hanging(p: &BipPose, arm: usize, wrist: usize) -> f32 {
+    let upper = (p.pos[arm + 1] - p.pos[arm]).normalize_or(Vec3::NEG_Y);
+    let lower = (p.pos[wrist] - p.pos[arm + 1]).normalize_or(Vec3::NEG_Y);
+    super::smoothstep(0.38, 0.88, (-upper.y).min(-lower.y))
+}
+
+/// Finish each free hand after gesture blending.
 pub(crate) fn relax_hands(p: &mut BipPose, shift: f32, gesture: [f32; 2]) {
     for (arm, wrist, right, side) in [
         (J_L_UARM, J_L_HAND, false, 1.),
         (J_R_UARM, J_R_HAND, true, -1.),
     ] {
-        let upper = (p.pos[arm + 1] - p.pos[arm]).normalize_or(Vec3::NEG_Y);
-        let lower = (p.pos[wrist] - p.pos[arm + 1]).normalize_or(Vec3::NEG_Y);
-        let hang = super::smoothstep(0.38, 0.88, (-upper.y).min(-lower.y));
-        let weight = hang * (1. - gesture[right as usize]);
+        let weight = hanging(p, arm, wrist) * (1. - gesture[right as usize]);
         if weight <= 0. {
             continue;
         }
@@ -65,14 +68,18 @@ pub(crate) fn relax_hands(p: &mut BipPose, shift: f32, gesture: [f32; 2]) {
     }
 }
 
-/// Keep heel timing and fore-aft arm swing from the clip. Rotate in the
-/// coronal plane only. The existing garment solve has the final say.
+/// Keep heel timing and fore-aft arm swing from the clip. Rotate the
+/// shoulder in the coronal plane only, then finish each hanging hand.
 pub(super) fn swing(p: &mut BipPose, weight: f32) {
     let span = p.pos[J_L_UARM].distance(p.pos[J_R_UARM]);
     for (arm, wrist, right, side) in [
         (J_L_UARM, J_L_HAND, false, 1.),
         (J_R_UARM, J_R_HAND, true, -1.),
     ] {
+        let weight = weight * hanging(p, arm, wrist);
+        if weight <= 0. {
+            continue;
+        }
         let rel = p.pos[wrist] - p.pos[J_PELVIS];
         let lateral = side * rel.x;
         // Preserve the retargeted track where the palm passes the hip.
@@ -83,7 +90,12 @@ pub(super) fn swing(p: &mut BipPose, weight: f32) {
         let drop = (p.pos[arm].y - p.pos[wrist].y).max(0.1);
         let angle = (lateral - target).atan2(drop).clamp(0., 0.158);
         p.rotate_subtree(arm, Quat::from_rotation_z(-side * weight * clear * angle));
-        fingers(p, arm, wrist, right, side, weight * (0.78 + 0.22 * clear));
+        // A relaxed hand opens as it trails the shoulder and gathers as
+        // the forearm comes forward. Use the sampled arm direction, which
+        // already includes the clip's lag and the actor's proportions.
+        let swing = (p.pos[wrist] - p.pos[arm]).normalize_or(Vec3::NEG_Y);
+        let ease = (0.75 + 0.75 * swing.z).clamp(0., 1.);
+        fingers(p, arm, wrist, right, side, weight * ease);
     }
 }
 
@@ -99,7 +111,7 @@ fn fingers(p: &mut BipPose, arm: usize, wrist: usize, right: bool, side: f32, we
     p.rotate_subtree(thumb, Quat::IDENTITY.slerp(across, 0.40 * weight));
     // Incremental curl on top of the captured pose. A grip has to
     // retain its own axes, so the caller excludes all occupied hands.
-    let (along, _, palm) = hand_local_basis(p, right);
+    let (along, lateral, palm) = hand_local_basis(p, right);
     let axis = along.cross(palm).normalize_or_zero();
     if axis == Vec3::ZERO {
         return;
@@ -110,6 +122,17 @@ fn fingers(p: &mut BipPose, arm: usize, wrist: usize, right: bool, side: f32, we
         // Reduce the curl on a digit which is already flexed.
         let ray = (p.pos[first + 2] - p.pos[first]).normalize_or(along);
         let flex = ray.dot(palm).atan2(ray.dot(along));
+        // Ease only the outer digits back toward the palm. Work in the
+        // current hand frame so a turn of the wrist keeps the same fan.
+        let spread = ray.dot(lateral).atan2(ray.dot(along));
+        let outward = match digit {
+            0 => spread.max(0.),
+            3 => spread.min(0.),
+            _ => 0.,
+        };
+        if outward != 0. {
+            p.rotate_subtree(first, Quat::from_axis_angle(palm, -side * outward * 0.35 * weight));
+        }
         let bend = (0.49 + 0.097 * d - flex).clamp(0., 0.66);
         for (i, fraction) in [0.53, 0.80, 0.38].into_iter().enumerate() {
             p.rotate_subtree(
