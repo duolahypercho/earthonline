@@ -119,6 +119,61 @@ fn metahuman_lead_keeps_its_slot_when_residents_attach() {
     assert!(lib.meta.motion.person_group.iter().all(|&group| group == 0));
 }
 
+/// Exercise real actor and resident bindings across the player visibility
+/// boundary. A vehicle supplies its driver separately from the live feed.
+#[test]
+fn fitted_player_and_ambient_resident_never_exchange_appearances() {
+    let Some(root) = actor_pack() else { return };
+    let Some(crowd) = std::env::var_os("EO_METAHUMAN_CROWD") else { return };
+    let lib = attach_actor(Library::motion_only(42), &root)
+        .with_resident_profiles(std::path::Path::new(&crowd), eo_agents::PortraitHair::Source, 42)
+        .unwrap();
+    let lead = lib.meta.player_model;
+    let named = lib.meta.metahuman_actor.as_ref().unwrap().models.clone();
+    assert_eq!(named[0], lead);
+    let residents = lib.meta.metahuman_crowd.as_ref().unwrap().models.clone();
+    assert!(!residents.is_empty() && residents.iter().all(|id| !named.contains(id)));
+
+    let mut feed = Feeder::new(Arc::new(lib), Ground::Flat, None, 42).unwrap();
+    feed.hero.live_pose = true;
+    feed.hero.live_radius_m = 16.;
+    feed.hero.max_live_slots = 12;
+    feed.context.live_pose_limit = Some(2);
+    feed.context.cam_pos = [0., 1.6, 0.];
+    feed.context.cam_planes = Some([glam::Vec4::new(0., 0., -1., 0.); 6]);
+    let mut frame = Frame {
+        regions: vec![AgentBuffer {
+            walkers: vec![AgentInstance {
+                id: 7, kind: KIND_WALKER_BASE, pos: [0., 0., -2.], ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut appearance = None;
+    for state in [Some(true), Some(false), Some(false), Some(true), None] {
+        frame.time += 1. / 15.;
+        feed.context.player = state.map(|visible| eo_agents::feed::PlayerHeroInput {
+            visible, feet: [1., 0., -1.], time: frame.time, ..Default::default()
+        });
+        let mut out = Vec::new();
+        feed.build(&frame, &mut out);
+        let mut players = out.iter().filter(|a| a.flags & eo_agents::AGENT_PLAYER != 0);
+        assert_eq!(players.next().map(|a| a.model), (state == Some(true)).then_some(lead));
+        assert!(players.next().is_none());
+        let mut ambient = out.iter().filter(|a| a.flags & eo_agents::AGENT_PLAYER == 0);
+        let person = ambient.next().expect("missing adult");
+        assert!(ambient.next().is_none());
+        if state.is_some() {
+            assert!(residents.contains(&person.model));
+            let identity = (person.model, person.scale, person.color);
+            assert_eq!(*appearance.get_or_insert(identity), identity);
+        } else {
+            assert_eq!(person.model, lead, "the spectator can cast a named adult");
+        }
+    }
+}
+
 #[test]
 fn absent_pack_leaves_the_rig_without_a_person_mesh() {
     let lib = Library::default();
