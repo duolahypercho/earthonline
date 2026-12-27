@@ -2483,7 +2483,19 @@ impl StuccoHouseInterior {
         let volume = build_house_volume(entry);
         // (`--interior-light`) here, so the switches' own uploads carry the same lamps
         if eo_render::room_base::asked() {
-            lights.iter_mut().for_each(|l| *l = eo_render::room_base::lamp(*l));
+            use eo_render::room_base::{HOME_LM, KITCHEN_LM, PORCH_LM, fitting, lamp};
+            // the added fills are home lamps; each ceiling fitting by its room
+            for l in lights.iter_mut() {
+                *l = lamp(fitting(*l, HOME_LM));
+            }
+            for (fx, &i) in entry.interior.fixtures.iter().zip(&interactive_meta.fixture_light_indices) {
+                let lumens = match fx.kind {
+                    1 | 2 => KITCHEN_LM,
+                    3 => PORCH_LM,
+                    _ => HOME_LM,
+                };
+                lights[i] = fitting(lights[i], lumens);
+            }
         }
         let interior_probes = build_house_probes(entry);
 

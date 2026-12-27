@@ -267,6 +267,14 @@ fn gas_station_shop_lights(gs: &crate::gas_station::GasStation) -> Vec<eo_render
             }
         })
         .collect();
+    // (`--interior-light`) the shop's troffers by their lumens
+    if eo_render::room_base::asked() {
+        for (lamp, l) in out.iter_mut().zip(&gs.lights) {
+            if l.kind == "troffer_z" {
+                *lamp = eo_render::room_base::fitting(*lamp, eo_render::room_base::TROFFER_LM);
+            }
+        }
+    }
     // Dusk-to-dawn exterior practical downlights (`security: 0.0` -> photocell-gated via
     // `lt.interior.z`, strictly 0 in full sun so sunlit walls stay clean, warmly lit at
     // dusk/night so wash approach, pay kiosk, retaining wall, EV stalls & pylon read crisply).
@@ -307,6 +315,14 @@ fn supermarket_shop_lights_from(lights: &[crate::supermarket::PracticalLight]) -
     lights
         .iter()
         .map(|l| {
+            let lumens = {
+                use eo_render::room_base::{CASE_LM, HOME_LM, TROFFER_LM};
+                match l.kind.as_str() {
+                    "troffer_z" | "troffer_x" | "gallery_warm" => TROFFER_LM,
+                    "cooler_cool" => CASE_LM,
+                    _ => HOME_LM,
+                }
+            };
             let mut lin = l.color.map(|c| c.clamp(0.0, 1.0).powf(2.2));
             let white_mix = match l.kind.as_str() {
                 "troffer_z" | "troffer_x" => 0.55,
@@ -326,7 +342,7 @@ fn supermarket_shop_lights_from(lights: &[crate::supermarket::PracticalLight]) -
                 "pendant_warm" => (INTERIOR_TUBE_Z_KIND, 0.16),
                 _ => (INTERIOR_TUBE_Z_KIND, 1.2), // troffer_z, gallery_warm, undershelf_led: along the market's z
             };
-            eo_render::shop_lights::GpuShopLight {
+            let lamp = eo_render::shop_lights::GpuShopLight {
                 pos: l.position.to_array(),
                 range: if ceiling { l.radius_m.max(15.0) } else { l.radius_m }.clamp(4.0, 16.0),
                 colour: lin.map(|c| c / lum),
@@ -337,7 +353,9 @@ fn supermarket_shop_lights_from(lights: &[crate::supermarket::PracticalLight]) -
                 span: 24.0,
                 security: 1.0,
                 kind,
-            }
+            };
+            // (`--interior-light`) by its kind, not the indoor scale's candela
+            if eo_render::room_base::asked() { eo_render::room_base::fitting(lamp, lumens) } else { lamp }
         })
         .collect()
 }
@@ -619,6 +637,7 @@ fn bart_doorway_spill_lights(ls: &crate::station::StationLights) -> Vec<eo_rende
             (inward * v.across_xz[1] * 0.52) as f32,
         ];
         let mut w = w_start;
+        let first = out.len();
         while w <= w_end + 1e-3 {
             let x = (v.origin_xz[0] + v.across_xz[0] * u + v.back_xz[0] * w) as f32;
             let z = (v.origin_xz[1] + v.across_xz[1] * u + v.back_xz[1] * w) as f32;
@@ -633,6 +652,12 @@ fn bart_doorway_spill_lights(ls: &crate::station::StationLights) -> Vec<eo_rende
                 false,
             ));
             w += door_step;
+        }
+        // (`--interior-light`) two home lamps' worth out of an open car door (estimate)
+        if eo_render::room_base::asked() {
+            for l in &mut out[first..] {
+                *l = eo_render::room_base::fitting(*l, 2.0 * eo_render::room_base::HOME_LM);
+            }
         }
     }
     out
@@ -674,10 +699,20 @@ fn collect_interior_shop_lights(
         }
         if world.landmarks.is_some() {
             let mut covered_idx = 0usize;
+            let hall: Vec<_> = eo_landmarks::lights::all_landmark_interior_volumes()
+                .iter()
+                .filter(|v| v.id.starts_with("ferry_building_nave"))
+                .filter_map(landmark_volume_to_gpu)
+                .collect();
             for l in eo_landmarks::lights::all_landmark_interior_lights() {
                 if l.covered_road {
                     let shadowed = covered_idx == 2 || covered_idx == 5;
-                    out.push(landmark_covered_shop_light(&l, shadowed));
+                    let mut lamp = landmark_covered_shop_light(&l, shadowed);
+                    // (`--interior-light`) a globe in the Ferry Building's hall
+                    if eo_render::room_base::asked() && hall.iter().any(|v| v.contains(lamp.pos)) {
+                        lamp = eo_render::room_base::fitting(lamp, eo_render::room_base::GLOBE_LM);
+                    }
+                    out.push(lamp);
                     covered_idx += 1;
                 }
             }

@@ -15,7 +15,7 @@ use crate::interior_volumes::{
     IV_MICRO_AO, IV_PARALLAX_PROBE, IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT,
     IV_SEAL_SKY, IV_SEAL_SUN, IV_TUBE_SPEC, InteriorVolume, MAX_INTERIOR_VOLUMES,
 };
-use crate::shop_lights::{GpuShopLight, INTERIOR_TUBE_Y_KIND, in_true_lux, interior_practical};
+use crate::shop_lights::{GpuShopLight, INTERIOR_TUBE_X_KIND, INTERIOR_TUBE_Y_KIND, in_true_lux, interior_practical};
 
 pub const SWITCHES: [&str; 2] = ["--interior-light", "--no-interior-light"];
 
@@ -375,6 +375,50 @@ pub fn lit_share(kind: &str, windowed: bool, hour: f64) -> f64 {
     }
 }
 
+// The lumens of each kind of fitting, from makers' and programme figures (ENERGY STAR and DOE
+// lamp equivalents; a 4 ft two-lamp T8 luminaire about 5,000 lm; LED troffers about 100 lm/W,
+// the gas shop's are 24 to 36 W). The old numbers were on the indoor scale and mean nothing in lux.
+/// A linear fluorescent row, per metre of its length (two 4 ft lamps: 5,000 lm in 1.22 m).
+pub const ROW_LM_PER_M: f64 = 4100.0;
+/// A ceiling troffer (2 x 4 ft).
+pub const TROFFER_LM: f64 = 4000.0;
+/// An opal globe pendant in a tall hall.
+pub const GLOBE_LM: f64 = 3000.0;
+/// A refrigerated case's LED light.
+pub const CASE_LM: f64 = 2000.0;
+/// A home's kitchen or garage fitting.
+pub const KITCHEN_LM: f64 = 1600.0;
+/// A home lamp (a 60 W incandescent's equivalent), and a light under a shelf.
+pub const HOME_LM: f64 = 800.0;
+/// A porch lantern.
+pub const PORCH_LM: f64 = 450.0;
+
+/// The solid angle a lamp's candela fills (sr): the shader's cone for its shape (sky_lights.wgsl
+/// `lt_interior_shop`: full inside the inner cosine, a smooth step out to the outer one).
+fn solid_angle(l: &GpuShopLight) -> f64 {
+    let (outer, inner) = match l.kind & 0xffff {
+        INTERIOR_TUBE_Y_KIND => (-1.10, -0.40),
+        INTERIOR_TUBE_X_KIND => (-0.33, 0.45),
+        _ => (-0.30, 0.45),
+    };
+    let n = 400;
+    (0..n)
+        .map(|i| {
+            let c = -1.0 + 2.0 * (f64::from(i) + 0.5) / f64::from(n);
+            let t = ((c - outer) / (inner - outer)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        })
+        .sum::<f64>()
+        * 2.0
+        / f64::from(n)
+        * std::f64::consts::TAU
+}
+
+/// `l` giving `lumens`: its candela from its own shape.
+pub fn fitting(l: GpuShopLight, lumens: f64) -> GpuShopLight {
+    GpuShopLight { candela: (lumens / solid_angle(&l)) as f32, ..l }
+}
+
 /// A warm lamp's colour as the engine's records have it: the stucco home's 3,000 K lamp,
 /// [1, 0.76, 0.5] (indoor_white.rs: partly balanced already), moved to `kelvin` by the black
 /// body's ratio. The black body itself (`rooms::kelvin_to_linear`, red over green 2.6 at 2,700 K)
@@ -524,7 +568,7 @@ pub enum Kind {
 pub const INTERIORS: &[(&str, usize, &str, Kind)] = &[
     ("eo-app/src/house.rs", 1, "21 Beaver Street", Kind::Base { lamps: "pub fn lamps(" }),
     ("eo-app/src/house_light.rs", 0, "walk-in house plans: the stucco home, the cafe", Kind::Base { lamps: "room_base::footprint" }),
-    ("eo-app/src/house_furnishings.rs", 1, "the furnished stucco house", Kind::Base { lamps: "room_base::lamp" }),
+    ("eo-app/src/house_furnishings.rs", 1, "the furnished stucco house", Kind::Base { lamps: "lights[i] = fitting(" }),
     ("eo-app/src/gas_station.rs", 1, "the gas station shop", Kind::Base { lamps: "" }),
     ("eo-app/src/station.rs", 1, "Embarcadero station, three levels", Kind::Base { lamps: "pub fn shop_lights(" }),
     ("eo-app/src/models.rs", 4, "the Bay Market, and the landmark rooms below", Kind::Base { lamps: "room_base::relight" }),
@@ -780,6 +824,18 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
             });
         }
+    }
+
+    #[test]
+    fn a_fitting_gives_its_lumens_over_its_cone() {
+        let l = |kind| interior_practical([0.0; 3], [0.0, -1.0, 0.0], [1.0; 3], 1.0, 8.0, 1.5, kind, false);
+        // the integral of the shader's smooth step: 5.8 sr for a row, 10.9 for an upright tube
+        for (kind, sr) in [(crate::shop_lights::INTERIOR_TUBE_Z_KIND, 5.81), (INTERIOR_TUBE_Y_KIND, 10.93)] {
+            let c = fitting(l(kind), 1000.0).candela;
+            assert!((f64::from(c) - 1000.0 / sr).abs() < 0.5, "{kind}: {c}");
+        }
+        // an opal globe is some hundreds of candela, not thousands
+        assert!(fitting(l(crate::shop_lights::INTERIOR_TUBE_Z_KIND), GLOBE_LM).candela < 600.0);
     }
 
     /// What a white ceiling takes from one lamp has the lamp record's own ratios, and a warm
