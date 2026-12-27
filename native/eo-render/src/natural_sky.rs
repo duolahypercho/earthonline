@@ -159,7 +159,7 @@ pub const TWILIGHT_AEROSOL: f64 = 0.43;
 pub const LENS_SPILL: [&str; 2] = ["--lamp-lens-spill", "--no-lamp-lens-spill"];
 
 pub fn accepts(arg: &str) -> bool {
-    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SUN_EXPOSURE, TRUE_SUNSET].iter().any(|p| p.contains(&arg))
+    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SUN_EXPOSURE, TRUE_SUNSET, NIGHT_EXPOSURE].iter().any(|p| p.contains(&arg))
 }
 
 /// Whether the last form of `pair` in `args` is its on form.
@@ -478,6 +478,17 @@ pub const TRUE_SUNSET: [&str; 2] = ["--true-sunset", "--no-true-sunset"];
 pub fn home_lights_share(sun_alt_deg: f64) -> f64 {
     let t = ((11.0 - sun_alt_deg) / 9.5).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// `--night-exposure`: at night the meter exposes for the lamplit street
+/// (cine_camera.wgsl) and coloured lights keep their colour over white
+/// (hyper_tonemap.wgsl).
+pub const NIGHT_EXPOSURE: [&str; 2] = ["--night-exposure", "--no-night-exposure"];
+
+/// The night meter's strength (0 without the switch; lab toggle `night_exposure`).
+pub fn night_exposure() -> f32 {
+    static ON: OnceLock<bool> = OnceLock::new();
+    strength("night_exposure", *ON.get_or_init(|| requested(std::env::args(), NIGHT_EXPOSURE))).min(1.0)
 }
 
 /// `--station-rider-light` on the command line (off).
