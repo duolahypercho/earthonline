@@ -330,13 +330,19 @@ fn should_clear_lens_agent(
     (a.pos[0] - focus[0] as f32).hypot(a.pos[2] - focus[1] as f32) < r
 }
 
+/// Behind a driver, what the mirrors' rays reach (rt_mirror.rs: 45 m). A car there is seen: with
+/// its lamps taken it stood black in the mirror, with no light on the road and no red tail lamps.
+fn seen_in_mirrors(fwd_d: f64, lat: f64) -> bool {
+    (-45.0..-3.0).contains(&fwd_d) && lat <= 16.0
+}
+
 /// (`--corridor-plaza-arch`, dusk/night) Suppress automotive headlamp emission (`FLAG_PARKED`) on
 /// bicycles and on strictly off-frustum behind-camera / far-side-street vehicles whose 45 m
 /// headlamp spheres do not enter the visible forward view cone. This prevents dozens of unseen
 /// side-street cars from saturating the 32-light per-cluster cap and evicting Tier-1 civic plaza
 /// night pools (`harry_bridges_plaza_night_pools`) into blocky cluster-cell dark cutoffs, while
 /// keeping every visible vehicle and nearby forward-shining behind-camera vehicle 100% lit.
-fn suppress_offscreen_vehicle_headlights(agents: &mut [GpuAgent], focus: [f64; 3], lib: Option<&Library>) {
+fn suppress_offscreen_vehicle_headlights(agents: &mut [GpuAgent], focus: [f64; 3], lib: Option<&Library>, mirrors: bool) {
     let Some(l) = lib else { return };
     let (cam_fx, cam_fz) = focus[2].sin_cos();
     let bike_model = l.meta.bicycle.as_ref().map(|b| b.index);
@@ -356,7 +362,7 @@ fn suppress_offscreen_vehicle_headlights(agents: &mut [GpuAgent], focus: [f64; 3
         let fwd_d = dx * cam_fx + dz * cam_fz;
         let lat = (dx * cam_fz - dz * cam_fx).abs();
         let in_front_cone = fwd_d >= -3.0 && lat <= fwd_d.max(0.0) * 0.85 + 10.0;
-        if in_front_cone {
+        if in_front_cone || (mirrors && seen_in_mirrors(fwd_d, lat)) {
             continue;
         }
         let car_fwd3 = glam::Quat::from_array(a.rot) * glam::Vec3::Z;
@@ -3141,6 +3147,8 @@ pub struct AgentRuntime {
     rail_anchors: Arc<Vec<eo_sim::activities::Attachment>>,
     traffic_obstacle: Option<TrafficObstacle>,
     on_foot_player: Option<TrafficObstacle>,
+    /// The player sits at a wheel (`set_player_entry`): the mirrors show what is behind.
+    player_at_wheel: bool,
     /// The player's other cars (left or placed): traffic sees one player obstacle, so these go
     /// with the observed chassis.
     left_cars: Vec<eo_sim::vehicles::TrafficObservation>,
@@ -4210,6 +4218,7 @@ impl AgentRuntime {
             traffic_obstacle: None,
             left_cars: vec![],
             on_foot_player: None,
+            player_at_wheel: false,
             lib: None,
             traffic_models: None,
             trains: None,
@@ -6195,7 +6204,8 @@ impl AgentRuntime {
                         parked::seat(&mut self.scratch, lib, cars, eye, parked::driver_reach(self.opts.car_detail));
                     }
                     if night_headlight_cull_on {
-                        suppress_offscreen_vehicle_headlights(&mut self.scratch, focus, self.lib.as_deref());
+                        let mirrors = self.player_at_wheel && eo_render::rt_reflect::mirror::active();
+                        suppress_offscreen_vehicle_headlights(&mut self.scratch, focus, self.lib.as_deref(), mirrors);
                     }
                     &self.scratch
                 };
@@ -6593,6 +6603,7 @@ impl AgentRuntime {
         self.hero_rows.clear();
         self.workshop_pose = None;
         self.player_hero_input = None;
+        self.player_at_wheel = matches!(player.mode, eo_player::Mode::Driving(_));
         if let Some(lib) = &self.lib {
             let helm = (self.opts.occupants && body_visible).then(|| crate::boarding::pilot(player, cw)).flatten();
             let placement = boarding.or(helm.as_ref());
@@ -9214,6 +9225,7 @@ mod tests {
             traffic_obstacle: None,
             left_cars: vec![],
             on_foot_player: None,
+            player_at_wheel: false,
             lib: None,
             traffic_models: None,
             trains: None,
@@ -11137,7 +11149,7 @@ mod tests {
             GpuAgent { pos: [102.0, 0.0, 192.0], rot: rot_back, model: 1, flags: 0, ..Default::default() }, // 8 m behind facing away -> SUPPRESS
             GpuAgent { pos: [165.0, 0.0, 220.0], rot: rot_fwd, model: 1, flags: 0, ..Default::default() }, // 65 m off-side driving parallel -> SUPPRESS
         ];
-        suppress_offscreen_vehicle_headlights(&mut cars, focus, Some(&lib));
+        suppress_offscreen_vehicle_headlights(&mut cars, focus, Some(&lib), false);
         assert_eq!(cars[0].flags & eo_render::agents::FLAG_PARKED, 0, "visible car must keep headlights");
         assert_eq!(cars[1].flags & eo_render::agents::FLAG_PARKED, 0, "close behind-camera forward-shining car must keep headlights");
         assert_ne!(cars[2].flags & eo_render::agents::FLAG_PARKED, 0, "distant behind-camera car must suppress off-frustum headlights");
@@ -11483,6 +11495,15 @@ mod tests {
         assert_eq!(shop.0, 1);
         assert!((shop.2 - 3.5).abs() < 1e-4);
         assert!(nearest_commercial_place_within(&places, Vec3::ZERO, 3.0, false).is_none());
+    }
+
+    #[test]
+    fn a_drivers_mirrors_keep_the_lamps_of_the_cars_behind() {
+        assert!(super::seen_in_mirrors(-14.0, 0.4), "the car right behind, past the 12 m kept for all");
+        assert!(super::seen_in_mirrors(-40.0, 7.0), "down the street behind, both lanes");
+        assert!(!super::seen_in_mirrors(-60.0, 0.0), "past the mirrors' reach");
+        assert!(!super::seen_in_mirrors(-20.0, 30.0), "a side street");
+        assert!(!super::seen_in_mirrors(10.0, 30.0), "ahead: the view's own cone decides");
     }
 }
 

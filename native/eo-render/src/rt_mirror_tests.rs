@@ -73,6 +73,10 @@ fn car_sharp_reflections_on_validate_with_every_variant() {
         let source = composed(hemisphere, &pass());
         assert!(!source.contains("// sf:"));
         validate(&source);
+        // a car's own body no longer stands between its lamp and what the mirror ray met
+        let short = lamps_outside_their_cars(source.clone());
+        assert_eq!(short != source, source.contains("fn rt_lamp_segment"), "rt_lamp_segment's end moved: see SEGMENT_END");
+        validate(&short);
         let m = naga::front::wgsl::parse_str(&source).unwrap();
         for entry in ["rm_measure", "rm_reach", "rm_list", "rm_dispatch", "rm_trace"] {
             assert!(m.entry_points.iter().any(|e| e.name == entry), "{entry}");
