@@ -231,7 +231,7 @@ pub fn thumb(skin: &HandSkin, pose: &mut BipPose, wheel: &Wheel, side: usize, ah
             pose.rotate_subtree(joint, Quat::from_axis_angle(axis, bend.to_radians()));
         }
     }
-    let limits = [40.0_f32, 35.0].map(f32::to_radians);
+    let limits = [18.0_f32, 35.0].map(f32::to_radians);
     let mut used = [0.0_f32; 2];
     for _ in 0..4 {
         for i in 0..2 {
