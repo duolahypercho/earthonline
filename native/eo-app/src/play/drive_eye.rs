@@ -404,7 +404,9 @@ impl DriveEye {
         if let Some((frame, i)) = car {
             let (_, turn) = player.drawn_vehicle_pose(i, cw);
             let datum = player.drawn_vehicle_datum(i, cw);
-            let side = if (turn.inverse() * (frame.position - datum)).x < 0.0 { -1.0 } else { 1.0 };
+            // (the door's own side: the body slides across the seats to the far one)
+            let at = if frame.side != 0.0 { frame.side } else { (turn.inverse() * (frame.position - datum)).x };
+            let side = if at < 0.0 { -1.0 } else { 1.0 };
             let (eye, aim) = door_view(side);
             // the walking body whole, the door's handle and the seat
             let points = [frame.position, frame.position + DVec3::Y * 1.85, datum + turn * DVec3::new(0.9 * side, 0.9, 0.1), datum + turn * DVec3::new(0.37 * side, 1.1, -0.15)];
@@ -438,7 +440,10 @@ impl DriveEye {
         }
         let (bodies, leaves) = solids(player, cw, eye);
         let from = held_to(player, boarding, aim, weight);
-        let share = leaves.iter().chain(&people(cw, eye)).map(|s| s.clear(from, eye)).fold(1.0, f64::min);
+        // (driving, a leaf only keeps the lens out of itself: a bonnet a crash threw up pulled the
+        // view onto the windscreen as the player looked round the car)
+        let hides: &[Solid] = if leaves_hide(player, weight) { &leaves } else { &[] };
+        let share = hides.iter().chain(&people(cw, eye)).map(|s| s.clear(from, eye)).fold(1.0, f64::min);
         if share < 1.0 {
             eye = from.lerp(eye, (share - 0.05).max(0.3));
             changed = true;
@@ -692,6 +697,12 @@ fn held_to(player: &Player, boarding: Option<&crate::boarding::Frame>, aim: DVec
         return aim;
     }
     (boarding.map_or(player.drawn_feet(), |f| f.position) + DVec3::Y * 1.4).lerp(aim, weight)
+}
+
+/// Whether an open leaf between the lens and what it looks at brings the lens before it: on foot,
+/// and while somebody gets in or out.
+fn leaves_hide(player: &Player, weight: f64) -> bool {
+    player.mode == Mode::OnFoot || weight > 0.001
 }
 
 /// The cars near `eye` and their open leaves.
@@ -971,6 +982,10 @@ mod tests {
         assert_eq!(lid.clear(held_to(&player, None, ahead, 0.0), eye), 1.0);
         // at a door the view is held to the door
         assert!(held_to(&player, None, ahead, 1.0).distance(ahead) < 1e-9);
+        // driving, a bonnet thrown up by a crash leaves the view where the player turned it
+        let mut driver = Player::new(DVec3::ZERO, 0.0);
+        driver.mode = Mode::Driving(0);
+        assert!(!leaves_hide(&driver, 0.0) && leaves_hide(&driver, 0.5) && leaves_hide(&player, 0.0));
     }
 
     /// A locked door tried from the eye: no car of the player's is there, and the view stays with
@@ -997,7 +1012,7 @@ mod tests {
             let walk = (t / 0.6).min(1.0);
             let frame = crate::boarding::Frame {
                 driver: None, position: DVec3::new(0.0, 0.0, walk), orientation: DQuat::from_rotation_y(-1.5 * walk),
-                posture: (walk >= 1.0).then_some(Posture::Entry(0.15)), walk_metres: walk, walk_speed: 0.0, door: None, trying: true, part: false, live: Default::default(),
+                posture: (walk >= 1.0).then_some(Posture::Entry(0.15)), walk_metres: walk, walk_speed: 0.0, door: None, trying: true, part: false, side: 0.0, live: Default::default(),
             };
             // the hand goes for the handle, and lets go of it again
             let handle = glam::Vec3::new(0.15, 0.92, 0.55);

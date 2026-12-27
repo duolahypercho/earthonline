@@ -41,6 +41,9 @@ pub struct Frame {
     pub trying: bool,
     /// The hand's work at a lid or a rear door ([`Transfer::hand`]): nobody gets in.
     pub part: bool,
+    /// The side of the car whose door is used (plus: its left), 0 where no door of a car is: a
+    /// body sliding across the seats is on the other side for a while.
+    pub side: f64,
     /// (`--car-openings`) What the body does beside its baked pose ([`pose_body`]).
     pub live: Live,
 }
@@ -576,7 +579,7 @@ pub fn pilot(player: &Player, world: &CollisionWorld) -> Option<Frame> {
     let boat = h.deck_boat(&world.physics, i)?;
     let local = h.interior(i).and_then(|d| d.helm);
     let (position, posture) = pilot_position(&boat, local.unwrap_or(DVec3::Y * boat.hull.freeboard()), local.is_some());
-    Some(Frame { driver: None, position, orientation: boat.rotation, posture: Some(posture), walk_metres: 0.0, walk_speed: 0.0, door: None, trying: false, part: false, live: Live::default() })
+    Some(Frame { driver: None, position, orientation: boat.rotation, posture: Some(posture), walk_metres: 0.0, walk_speed: 0.0, door: None, trying: false, part: false, side: 0.0, live: Live::default() })
 }
 
 impl Transfer {
@@ -844,7 +847,7 @@ impl Transfer {
     pub fn frame(&self, player: &Player, world: &CollisionWorld) -> Option<Frame> {
         let time = self.elapsed(player).min(self.duration);
         let mut frame = Frame { driver: None, position: DVec3::ZERO, orientation: DQuat::from_rotation_y(self.yaw),
-            posture: None, walk_metres: 0.0, walk_speed: WALK_MPS, door: None, trying: false, part: false, live: Live::default() };
+            posture: None, walk_metres: 0.0, walk_speed: WALK_MPS, door: None, trying: false, part: false, side: 0.0, live: Live::default() };
         match &self.target {
             Target::Try { route, length, turn } => {
                 let walk_time = length / WALK_MPS;
@@ -895,6 +898,7 @@ impl Transfer {
                 }
             }
             Target::Car { index, entering, seat, seat_height, station, side, route, length, across, cabin, .. } => {
+                frame.side = *side;
                 let car = player.vehicles.get(*index)?;
                 let rotation = car.pose(world).1;
                 let wheel = car.datum(world) + rotation * *seat;
