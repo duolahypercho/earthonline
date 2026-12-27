@@ -3063,7 +3063,7 @@ impl RtScene {
 
     /// What a lamp's face gives off this hour over the day's (sky.rs `lamp_face_gain`), for mirrors.
     pub fn sync_lamp_faces(&self, gain: f32) {
-        let lamps = [gain, crate::lamps_once::value() as f32, (crate::rooms_traced_light::bits() + crate::thin_cloth::card_word() + crate::ray_turf::card_word()) as f32, (crate::room_bounce_mean::card_word() + crate::room_light_frames::card_word()) as f32];
+        let lamps = [gain, crate::lamps_once::value() as f32, (crate::rooms_traced_light::bits() + crate::thin_cloth::card_word() + crate::ray_turf::card_word()) as f32, (crate::room_bounce_mean::card_word() + crate::room_light_frames::card_word() + crate::room_smooth::card_word()) as f32];
         let mut st = self.state.lock().unwrap();
         if st.water_params.lamps != lamps {
             st.water_params.lamps = lamps;

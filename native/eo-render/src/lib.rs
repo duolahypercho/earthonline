@@ -244,6 +244,8 @@ pub mod room_window_rays; // (`--room-window-rays`) a room's probes send a ray a
 pub mod thin_cloth; // (`--thin-cloth-light`) a curtain lets part of the light behind it through
 pub mod bulb_light; // (`--bulb-light`) a plan's lamp gives its candela, all round
 pub mod room_light_frames; // (`--room-light-frames`) surfaces in rooms average the probes' light over more frames
+pub mod room_edge_light; // (`--room-edge-light`) a room's thin things and edges take traced light too
+pub mod room_smooth; // (`--room-smooth`) a wall in a room gets one smooth light
 pub mod rooms_traced_light; // (`--rooms-by-traced-light`) a room's light is what the rays bring, with no fixed light added
 pub mod rooms_reflect_rooms; // (`--rooms-reflect-rooms`) a rough face in a room with no probe slot reflects the room
 pub mod veg_family; // the vegetation families: every props render model's family, or not a plant (VEGETATION-PLAN V0)

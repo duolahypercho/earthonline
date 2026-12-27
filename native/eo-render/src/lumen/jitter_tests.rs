@@ -108,6 +108,12 @@ fn probe_direction_jitter_kernels_validate_in_every_form() {
                                     validate(&history::source(longer), "rt_temporal");
                                 });
                                 assert!(crate::room_light_frames::with(false, || crate::room_light_frames::temporal(integrate.clone())) == integrate);
+                                crate::room_smooth::with(true, || {
+                                    let smooth = crate::room_smooth::atrous(integrate.clone());
+                                    assert_eq!(smooth.contains("r = rs_room(hp, g0, p0, r);"), features.interior_volumes_active());
+                                    validate(&smooth, "rt_atrous");
+                                });
+                                assert!(crate::room_smooth::with(false, || crate::room_smooth::atrous(integrate.clone())) == integrate);
                                 let listing = speed::deferring_integrate(integrate.clone());
                                 validate(&listing, "rt_trace");
                                 validate(&speed::fallback_integrate(integrate.clone()), "rt_fallback");

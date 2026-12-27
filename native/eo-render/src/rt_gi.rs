@@ -644,7 +644,7 @@ impl RtGi {
         } else {
             shader_source()
         };
-        let source = crate::room_light_frames::temporal(source);
+        let source = crate::room_smooth::atrous(crate::room_light_frames::temporal(source));
         let temporal_source = history.as_ref().map(|_| lumen::history::source(source.clone()));
         let near_source = temporal_source.as_ref().filter(|_| crate::rt_near::build())
             .map(|code| crate::rt_near::temporal(code.clone()));

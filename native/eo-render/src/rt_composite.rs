@@ -539,6 +539,7 @@ pub fn shader_source() -> String {
         && crate::rt_gi::lumen_probe_visibility_enabled() {
         crate::rt_gi::lumen::guarded_composite(&mut s);
     }
+    crate::room_edge_light::composite(&mut s);
     if crate::rt_reflect::lumen_opaque_enabled() {
         s = s.replace("// lr:weight ", "");
         s.push_str(crate::wgsl!("lumen/reflection_weight.wgsl"));

@@ -151,7 +151,7 @@ pub(crate) fn temporal(mut s: String) -> String {
     s.push_str(&format!("
 // (`--room-light-frames`; room_light_frames.rs)
 fn rlf_frames(p: vec3f) -> f32 {{
-    let keep = u32(rt_water.lamps.w + .5) >> {SHIFT}u;
+    let keep = (u32(rt_water.lamps.w + .5) >> {SHIFT}u) & 255u;
     if (keep == 0u || rt.params.w < {STILL} || rt_iv_eval(p).seal_sky <= .05) {{ return 0.; }}
     return f32(keep);
 }}
