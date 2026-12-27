@@ -6304,7 +6304,8 @@ fn lm_aaa_night_col(bld_h: f32, suite_h: f32, curtain_w: f32, night_temp: f32) -
 /// Architectural night accent palette (`r5.w` 0..5 from `skyline.rs`, `#110`).
 fn lm_aaa_night_accent(code: u32) -> vec3<f32> {
     if (code == 1u) { return vec3<f32>(1.30, 0.62, 0.18) / 0.7330; } // 2500K golden-amber uplight/arcade (Ferry belfry/arches)
-    if (code == 2u) { return vec3<f32>(1.02, 0.98, 0.90) / 0.9827; } // 4800K champagne-white outline strip (Embarcadero 1-4)
+    // (`--city-lights`) the Embarcadero Center's outlines burn in the holiday weeks only
+    if (code == 2u) { return select(vec3<f32>(1.02, 0.98, 0.90) / 0.9827, vec3<f32>(0.0), CL_ON && !CL_HOLIDAY); } // 4800K champagne-white outline strip (Embarcadero 1-4)
     if (code == 3u) { return vec3<f32>(1.65, 0.14, 0.10) / 0.4581; } // maritime ruby-red pier beacon
     if (code == 4u) { return vec3<f32>(0.12, 1.38, 0.42) / 1.0428; } // maritime emerald-green pier beacon
     if (code == 5u) { return vec3<f32>(0.22, 0.68, 1.48) / 0.6401; } // luminous sapphire-cyan crown wash

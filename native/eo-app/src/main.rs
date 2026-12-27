@@ -1432,6 +1432,12 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if crate::props::tree_stature_accepts(s) => {} // read by eo-app (props/surveyed.rs)
             s if eo_render::scattered_undersides::accepts(s) => {} // read by eo-render (scattered_undersides.rs)
             s if eo_render::motion_blur::accepts(s) => {} // read by eo-render (motion_blur.rs)
+            "--light-calendar" => {
+                let v = val()?;
+                if !["plain", "holiday", "auto"].contains(&v.as_str()) {
+                    return Err(anyhow::anyhow!("--light-calendar plain|holiday|auto, not {v}"));
+                }
+            }
             s if eo_render::far_wear::accepts(s) => {} // read by eo-render (far_wear.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
             s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
