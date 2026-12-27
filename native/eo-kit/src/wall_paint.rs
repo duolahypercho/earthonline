@@ -97,7 +97,7 @@ pub fn cache_tag() -> String {
             if period_primer() { "-period-primer" } else { "" },
             if chroma_cap() { format!("-chroma{WALL_CHROMA_MAX}") } else { String::new() },
             if palette_v2() { "-palette-v2" } else { "" },
-            if house_paints() { "-house-paints-v5" } else { "" },
+            if house_paints() { "-house-paints-v6" } else { "" },
             crate::presidio::cache_tag()
         )
     } else {
@@ -305,25 +305,25 @@ pub fn house_paints() -> bool {
 /// INFERRED shares; the hues are read by eye from photographs of the city's
 /// Victorian and Edwardian rows.
 const HOUSE_BODIES: [([u8; 3], f32); 19] = [
-    ([230, 231, 230], 2.4), // aged white
-    ([232, 230, 219], 2.0), // cream
-    ([204, 208, 210], 1.5), // pale grey
-    ([204, 196, 183], 1.4), // buff
-    ([188, 197, 188], 1.2), // pale sage
-    ([182, 194, 206], 1.2), // soft blue grey
-    ([196, 212, 226], 0.9), // pale blue
-    ([234, 225, 191], 0.6), // pale yellow
-    ([222, 200, 194], 0.5), // pale rose
-    ([166, 161, 153], 0.8), // taupe
-    ([172, 167, 150], 0.3), // khaki
-    ([140, 154, 143], 0.4), // sage
-    ([134, 156, 178], 0.4), // dusty blue
-    ([120, 126, 134], 0.4), // slate
-    ([84, 96, 116], 0.25),  // navy
-    ([92, 94, 98], 0.25),   // charcoal
-    ([168, 120, 100], 0.2), // terracotta
-    ([134, 94, 90], 0.15),  // oxblood
-    ([112, 138, 140], 0.2), // teal
+    ([230, 231, 230], 1.6), // aged white
+    ([236, 228, 204], 1.4), // cream
+    ([196, 202, 208], 1.0), // pale grey
+    ([214, 186, 128], 1.3), // buff yellow
+    ([170, 190, 164], 1.3), // pale sage
+    ([166, 196, 218], 1.3), // light blue
+    ([232, 206, 132], 0.7), // butter
+    ([210, 164, 152], 0.7), // rose
+    ([134, 150, 118], 0.9), // sage
+    ([112, 142, 172], 1.0), // dusty blue
+    ([140, 156, 174], 0.9), // blue grey
+    ([166, 140, 108], 0.9), // tan
+    ([146, 146, 112], 0.6), // olive
+    ([172, 104, 76], 0.6),  // terracotta
+    ([134, 74, 66], 0.4),   // oxblood
+    ([74, 92, 122], 0.4),   // navy
+    ([92, 94, 98], 0.4),    // charcoal
+    ([96, 142, 142], 0.5),  // teal
+    ([178, 166, 196], 0.4), // lilac
 ];
 
 /// Trim paints (sRGB, weight); the last, dark, only on a light body.
@@ -336,16 +336,16 @@ const HOUSE_TRIMS: [([u8; 3], f32); 4] = [
 
 /// The Postcard Row, 722 to 710 Steiner (victorian_row.rs `STEINER_ROW`'s
 /// order, north to south): the pale paints of Wikimedia Commons photographs of
-/// 2012 and 2013; blue over red set from wall pixels of the CC0 one (its
-/// whites read neutral). Each wears white trim.
+/// 2012 and 2013; set from the lit walls of the
+/// photograph work/CRITIC/photos/05-ladies-2, balanced on its white trim. Each wears white trim.
 const POSTCARD_PAINTS: [[u8; 3]; 7] = [
-    [156, 164, 152], // 722 grey sage
-    [188, 182, 174], // 720 warm grey
-    [158, 176, 167], // 718 sage grey
-    [232, 220, 185], // 716 pale yellow
+    [150, 160, 138], // 722 grey sage
+    [188, 166, 144], // 720 tan
+    [144, 148, 126], // 718 olive sage
+    [214, 186, 128], // 716 buff yellow
     [224, 227, 234], // 714 white blue
-    [188, 196, 208], // 712 soft blue
-    [220, 217, 209], // 710 cream
+    [166, 196, 218], // 712 light blue
+    [162, 140, 112], // 710 khaki tan
 ];
 
 fn draw(list: &[([u8; 3], f32)], roll: f32) -> [u8; 3] {
@@ -677,11 +677,11 @@ mod tests {
         }
         let bodies: std::collections::BTreeSet<u32> = (0..200u32).map(|s| linear_hex(house_colours(s, "x").0)).collect();
         assert!(bodies.len() > 60, "{}", bodies.len());
-        // most houses are pale, a few strong; no dark trim goes on a dark body.
+        // about half pale or more, the rest mid tones and a few dark; no dark trim goes on a dark body.
         let pale = (0..1000u32).filter(|&s| luma(house_colours(s, "x").0) > 0.3).count();
-        assert!(pale > 700, "{pale}");
+        assert!(pale > 450, "{pale}");
         let strong = (0..1000u32).filter(|&s| { let l = cielab(house_colours(s, "x").0); l[1].hypot(l[2]) > 22.0 }).count();
-        assert!(strong < 120, "{strong}");
+        assert!(strong < 330, "{strong}");
         assert!((0..1000u32).all(|s| { let (b, t) = house_colours(s, "x"); luma(b) > 0.3 || luma(t) > 0.3 }));
         assert!(!house_paints(), "off until asked");
     }

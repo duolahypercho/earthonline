@@ -626,6 +626,12 @@ fn person_scale(lib: &Library, pool_idx: usize, key: &str) -> f32 {
 
 /// Emit a moving corridor pedestrian (with optional handheld prop) into `out` and `placed`.
 #[allow(clippy::too_many_arguments)]
+/// The wardrobe's outfit for the person `key` (the generated cast draws its
+/// clothes from `color`; without one they are the bare white base cloth).
+pub(crate) fn clothes(lib: &Library, key: &str) -> u32 {
+    lib.generator.map_or(u32::MAX, |g| g.park((eo_sim::rng::keyed_random(key, "clothes") * 262_143.0) as usize))
+}
+
 fn emit_walker(
     lib: &Library,
     ground: &Ground,
@@ -666,7 +672,7 @@ fn emit_walker(
         pos: [wx as f32, wy as f32, wz as f32],
         model,
         rot: Quat::from_rotation_y(yaw).to_array(),
-        color: 0xffffffff,
+        color: clothes(lib, key),
         flags: 0,
         anim,
         // Keep `steer: 0.0` (never `1.0`, which `agents_common.wgsl` decodes as explicit
@@ -728,7 +734,7 @@ fn emit_standing(
         pos: [wx as f32, wy as f32, wz as f32],
         model,
         rot: Quat::from_rotation_y(yaw).to_array(),
-        color: 0xffffffff,
+        color: clothes(lib, key),
         flags: 0,
         anim: 0.0,
         steer: 0.0,
@@ -1095,7 +1101,7 @@ fn emit_ferry_interior_person(
         pos: [wx as f32, wy as f32, wz as f32],
         model,
         rot: Quat::from_rotation_y(yaw).to_array(),
-        color: 0xffffffff,
+        color: clothes(lib, key),
         flags: 0,
         anim: 0.0,
         steer: 0.0,

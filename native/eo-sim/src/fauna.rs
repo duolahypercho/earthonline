@@ -1389,7 +1389,7 @@ fn flush(f: &mut Flock, i: usize, cx: &Ctx, events: &mut Vec<FaunaEvent>, step: 
             continue;
         }
         b.state = BirdState::Flushed;
-        b.timer = if j == i { 0.0 } else { 0.03 + 0.012 * d + 0.25 * draw_sp(cx.species, cx.seed, b.id, "flush-delay", f.flushes) };
+        b.timer = if j == i { 0.0 } else { 0.03 + 0.012 * d + 0.5 * draw_sp(cx.species, cx.seed, b.id, "flush-delay", f.flushes) };
         b.set_clip(BirdClip::Idle);
         b.speed = 0.0;
         n += 1;

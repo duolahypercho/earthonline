@@ -984,6 +984,15 @@ fn generated_face(uv: vec2f) -> bool {
                 s.albedo = closet_hair(code) * fibres;
             }
             s.rough = clamp(0.76 - 0.115 * fibres, 0.61, 0.74);
+            if (HAIR_BREAK) {
+                // locks a few centimetres wide running down the head, each its own
+                // tone and turn to the light
+                let lock = vec3<f32>(floor(in.local.x * 55.0 + in.local.z * 31.0), floor(in.local.z * 55.0), floor(in.local.y * 14.0));
+                let h = fract(sin(dot(lock, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+                s.albedo *= 0.55 + 0.9 * h;
+                s.n = normalize(s.n + (vec3<f32>(h, fract(h * 7.0), fract(h * 13.0)) - 0.5) * 0.9);
+                s.rough = clamp(s.rough - 0.2 * h, 0.4, 0.75);
+            }
         } else if (in.uv.x > 0.25 && in.uv.x < 0.5 && in.uv.y > 0.25 && in.uv.y < 0.5) {
             // The lower tear bead has its own glossy swatch. Only the
             // sclera receives the broad conjunctival lobe and corner flush.
@@ -1107,7 +1116,7 @@ fn generated_face(uv: vec2f) -> bool {
         let exposed = 1.0 - 0.72*smoothstep(1.659, 1.663, in.local.y);
         c = vec4(mix(c.rgb, film, 0.30 * exposed * fresnel), c.a);
     }"#);
-        src.push_str(&city_wardrobe(crate::wgsl!("wardrobe.wgsl").to_string(), eo_agents::people_variety::on()));
+        src.push_str(&hair_break(city_wardrobe(crate::wgsl!("wardrobe.wgsl").to_string(), eo_agents::people_variety::on())));
     }
     src
 }
@@ -1118,6 +1127,13 @@ pub(crate) fn city_wardrobe(source: String, on: bool) -> String {
         return source;
     }
     source.replace("CLOSET_CITY: bool = false;", "CLOSET_CITY: bool = true;")
+}
+
+/// (`--hair-break`, with `--people-variety`; off by default) the crowd's hair in
+/// locks, not one smooth cap.
+fn hair_break(source: String) -> String {
+    let on = std::env::args().rev().find(|a| a == "--hair-break" || a == "--no-hair-break").is_some_and(|a| a == "--hair-break");
+    if crate::lab::toggle_bool("hair_break", on) { source.replace("HAIR_BREAK: bool = false;", "HAIR_BREAK: bool = true;") } else { source }
 }
 
 /// (`--people-city-light`, off by default) People take the light the ground and

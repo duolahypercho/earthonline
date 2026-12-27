@@ -624,6 +624,37 @@ impl PavilionWall {
     }
 }
 
+/// One bird's own draws: bits 0..3 its plumage (`ag_plumage`: 1 blue-bar as
+/// the model is painted, 2 checkered, 3 dark, 4 red, 5 pied), 4..11 a tone,
+/// 12..19 a wing-beat phase, 16..23 a size.
+pub(crate) fn bird_look(id: u32) -> u32 {
+    let mut x = id.wrapping_mul(0x9E37_79B9);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x85EB_CA6B);
+    x ^= x >> 13;
+    // of a city flock: half blue-bar, three in ten checkered, then dark, red and pied
+    let morph = match (u64::from(x) * 100) >> 32 {
+        0..50 => 1,
+        50..80 => 2,
+        80..92 => 3,
+        92..96 => 4,
+        _ => 5,
+    };
+    (x & 0x00ff_fff0) | morph
+}
+
+#[cfg(test)]
+mod bird_look_tests {
+    /// A city flock's mix, and no two neighbours in it beating together.
+    #[test]
+    fn a_flock_is_mostly_blue_bar_and_checkered_and_not_in_step() {
+        let looks: Vec<u32> = (0..4000).map(|k| super::bird_look(0x4000_0000 + k)).collect();
+        let share = |m| looks.iter().filter(|&&l| l & 15 == m).count() as f64 / 4000.0;
+        assert!((share(1) - 0.5).abs() < 0.04 && (share(2) - 0.3).abs() < 0.04 && share(3) > 0.08 && share(4) + share(5) < 0.12, "{:?}", (1..6).map(share).collect::<Vec<_>>());
+        assert!(looks.windows(2).filter(|w| (w[0] >> 12 & 255) == (w[1] >> 12 & 255)).count() < 60);
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn crowd_walls_validate_both_windings_and_guard_the_center() {
@@ -3635,18 +3666,23 @@ impl Feeder {
             };
             let rot = Quat::from_rotation_y(b.heading) * Quat::from_rotation_x(-b.pitch) * Quat::from_rotation_z(b.bank);
             let lp = &m.loops[l];
-            let phase = m.phase(l, b.phase as f64, wrap);
+            // (each bird of a flock its own: the wing beat's phase in flight,
+            // size within 5 % either way, and a rock pigeon's plumage)
+            let look = bird_look(b.id);
+            let flying = clip == eo_sim::fauna::BirdClip::Fly;
+            let phase = m.phase(l, if flying { fract(b.phase as f64 + f64::from(look >> 12 & 255) / 256.0) } else { b.phase as f64 }, wrap);
             let (anim, steer, clip_slot, clip_phase) = if lp.slot == 0 { (phase, 1.0, 1, 0.0) } else { (0.0, 0.0, lp.slot, phase) };
             out.push(GpuAgent {
                 pos: [x as f32, y, z as f32],
                 model: m.model,
                 rot: rot.to_array(),
-                color: 0xffffffff,
+                // (the shader reads `!color`'s low bytes: 0 leaves a crow as made)
+                color: if b.is_crow() { u32::MAX } else { !(look & 0x00ff_ffff) },
                 flags: 0,
                 anim,
                 steer,
                 speed: b.speed,
-                scale: m.game_scale * people,
+                scale: m.game_scale * people * (0.95 + 0.1 * f32::from((look >> 16) as u8) / 255.0),
                 clip_phase,
                 clip: clip_slot,
             });

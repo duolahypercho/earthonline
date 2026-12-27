@@ -26,6 +26,8 @@ const CLOSET_SHOE = array<vec3<f32>, 8>(
 // (`--people-variety`) a city's clothes: mostly black, grey, navy, blue denim
 // and muted colours; three tops in sixteen are light (white, off-white, grey).
 const CLOSET_CITY: bool = false;
+// (`--hair-break`) the hair in locks (agents.rs, the hair swatch).
+const HAIR_BREAK: bool = false;
 const CLOSET_CITY_TOP = array<vec3<f32>, 16>(
     vec3(0.018, 0.018, 0.019), vec3(0.022, 0.021, 0.022), // black
     vec3(0.048, 0.047, 0.046), vec3(0.075, 0.076, 0.078), // charcoal
@@ -65,7 +67,12 @@ fn dress_cloth(base: vec3<f32>, code: u32, uv: vec2<f32>, p: vec3<f32>, dist: f3
     // white cotton (`CLOSET_CITY_LIGHTEST`).
     let value = clamp(sqrt(lum * 5.5), 0.24, select(1.42, 1.0, CLOSET_CITY));
     if (uv.y >= 0.5) {
-        let shoe = CLOSET_SHOE[(code >> 15u) & 7u] * (0.72 + 0.17 * f32((code >> 18u) & 3u));
+        var shoe = CLOSET_SHOE[(code >> 15u) & 7u] * (0.72 + 0.17 * f32((code >> 18u) & 3u));
+        // (`--people-variety`) a sole under the upper (`p` from the ground, m):
+        // pale foam under a dark shoe, black rubber under a pale one
+        if (CLOSET_CITY && p.y < 0.03) {
+            shoe = select(vec3<f32>(0.025), vec3<f32>(0.42, 0.41, 0.38), dot(shoe, vec3<f32>(0.33)) < 0.2);
+        }
         return city_cloth(mix(base, shoe * value, 0.78));
     }
     if (uv.x >= 0.5) {
