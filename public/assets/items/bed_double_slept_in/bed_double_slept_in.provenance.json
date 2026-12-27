@@ -6,72 +6,30 @@
  "licence": "CC0-1.0",
  "aiGenerated": false,
  "front": "+Z",
- "changes": [
-  "54 x 75 in mattress; frame and plank headboard made by script",
-  "quilt with a thrown-back corner and wool blanket settled by the cloth solver",
-  "two unequal pillows, one with a head dent",
-  "scanned CC0 cloth and wood at true size",
-  "1.52 x 1.27 m wool blanket, 6 mm, with a stitched binding, thrown back over the foot corner",
-  "bed_double_slept_in: triangles 58670 to 39179 by an error-bounded edge collapse: 99.9% of the surface within 0.50 mm, all within 0.59 mm, both ways; nodes, materials and pictures unchanged (things/thin/THIN.md)"
- ],
  "pivotAnchor": "floor centre of footprint; front +Z",
+ "changes": [
+  "54 x 75 in mattress; installed frame, plank headboard and fitted sheet kept with their pictures",
+  "two unlike pillows with piped seams, head dents, creases and gathered corners",
+  "blue cover 10 to 19 mm thick with a turned corner and stitched hem, settled by a cloth solve",
+  "brown wool blanket 9 mm thick with a bound, stitched edge, settled on the cover by a cloth solve",
+  "scanned CC0 linen and wool at true size"
+ ],
  "assets": {
   "bed_double_slept_in": {
-   "path": "external/household-items/bed_double_slept_in/bed_double_slept_in-86f98efa.glb",
-   "sha256": "86f98efa5dc64c2f164514c73e1b5c65f5b340f737de2dd22aa127fae4d07506",
-   "bytes": 12375728,
-   "triangles": 39179,
+   "path": "external/household-items/bed_double_slept_in/bed_double_slept_in-67fddfa2.glb",
+   "sha256": "67fddfa20444c9ed09da6e65bc0bc6b6756f7c78f70e0b14485c6587ecaca056",
+   "bytes": 13205988,
+   "triangles": 42911,
    "dimensionsM": [
-    1.6361,
+    1.6257,
     1.05,
-    1.965
+    1.9689
    ],
-   "sourceSha256": "40bdf817a2c9f6f6ad92867b4c560f780a599f4879a4f3a74ccd7c1e5f61c185",
-   "sourceBytes": 19092528,
-   "thinnedFrom": {
-    "sha256": "e4da50c948cb29bdd333e4bcb87cc05140580c9aec2abb8a0aba3000e2345fc9",
-    "bytes": 12934584,
-    "triangles": 58670
-   }
+   "sourceSha256": "67fddfa20444c9ed09da6e65bc0bc6b6756f7c78f70e0b14485c6587ecaca056",
+   "sourceBytes": 13205988
   }
  },
  "sourceFiles": [
-  {
-   "file": "poly_wool_herringbone_diff_4k.jpg",
-   "author": "colormass and Rico Cilliers",
-   "page": "https://polyhaven.com/a/poly_wool_herringbone",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_diff_4k.jpg",
-   "licence": "CC0-1.0",
-   "sha256": "a72582be1337c11e2e59a03e01ef0270f2c0f455a410c5cc667df9682e2c76ce",
-   "bytes": 13605843
-  },
-  {
-   "file": "poly_wool_herringbone_nor_gl_4k.jpg",
-   "author": "colormass and Rico Cilliers",
-   "page": "https://polyhaven.com/a/poly_wool_herringbone",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_nor_gl_4k.jpg",
-   "licence": "CC0-1.0",
-   "sha256": "d58370b656d08316b9aca02c3f627e0ffcf2dd22873c4cbeb343321ccd044620",
-   "bytes": 14307275
-  },
-  {
-   "file": "poly_wool_herringbone_rough_4k.jpg",
-   "author": "colormass and Rico Cilliers",
-   "page": "https://polyhaven.com/a/poly_wool_herringbone",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_rough_4k.jpg",
-   "licence": "CC0-1.0",
-   "sha256": "04ba7ce77111a715fd689aa420a6e880b3d166a11e2e9068ae52c0235f2c3329",
-   "bytes": 15049055
-  },
-  {
-   "file": "poly_wool_herringbone_ao_4k.jpg",
-   "author": "colormass and Rico Cilliers",
-   "page": "https://polyhaven.com/a/poly_wool_herringbone",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_ao_4k.jpg",
-   "licence": "CC0-1.0",
-   "sha256": "13df404fcc3f75050656c43de276e21673e0cd5f3ee28823766c9cb41c4346eb",
-   "bytes": 10187675
-  },
   {
    "file": "rough_linen_diff_4k.jpg",
    "author": "colormass and Rico Cilliers",
@@ -129,17 +87,15 @@
  ],
  "generator": {
   "scripts": {
-   "bed.py": "9b092b254e12b46479be832bfbb2767c0c4b94a4e035c543910d03c94159a652",
-   "c1/blanket.py": "506e4b2bdf0c73d903788d03d838971068aaa616fd39b7de69fe931f786abff1",
-   "drape.py": "11af56e44664b784a249c7b09f6792ca511d830654be5c3e4191d884fdb5524d",
-   "softsim.py": "7f3670572127ed4c0329cae8db96b74082785ca8ac1d29801c0c0903a29fecba",
-   "cloth.py": "d6d3cfaa19fb36194d2593df10eb2703218941af338761aa17d0353fcab97c60",
-   "tex.py": "6239e3da4df3fe5bff6e5a054830a00593a4e91beb9dac1d2d76ac23e8fc2c76",
-   "export.py": "92ed30ae71071d89d414b00b5c8bf56969985cd3988266a534b02ad4830f8226",
-   "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
-   "items_cfg.py": "2588cdabf50972077771eeb294f5602fd274c9c7a45f02f04b89efc602799499"
+   "bed.py": "33e53a103ffbfe961419fe3eccd4667e9296638696d24ee69d57908925575934",
+   "sim.py": "074f016e6577084f26ff8ad168c5022f439df7f7c004acb8c6c1c65ca8da0d0a",
+   "tx.py": "ec826d4580e7ee9ada7088ffbd1a5d2f6bc0c0ab1d9599b41d57424c27723db6",
+   "lib.py": "2db3c711f24a6a90f7b9bf341ed0b3fd4d8a7b2273cd7f70f95422374657b73e",
+   "glbw.py": "e288762bff629e2cc90c5ab3eed6e5b14f80eb53c5973984b4512a58f3f0d388",
+   "uvlib.py": "48ac3c6de8c402eb791f3058e51eeb79fa76baf2e3b263e834ce9d511765322b",
+   "clothlib.py": "b1618815520e6d370f2f4fdddccfbb000e120a61656dfc711df6002462676ece"
   },
-  "blender": "5.3.0",
+  "blender": "4.5.3 LTS",
   "date": "2026-12-24"
  },
  "original": {
@@ -147,42 +103,6 @@
   "link": "https://www.sleepfoundation.org/mattress-sizes/full-size-bed",
   "licence": "CC0-1.0",
   "files": [
-   {
-    "file": "poly_wool_herringbone_diff_4k.jpg",
-    "author": "colormass and Rico Cilliers",
-    "page": "https://polyhaven.com/a/poly_wool_herringbone",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_diff_4k.jpg",
-    "licence": "CC0-1.0",
-    "sha256": "a72582be1337c11e2e59a03e01ef0270f2c0f455a410c5cc667df9682e2c76ce",
-    "bytes": 13605843
-   },
-   {
-    "file": "poly_wool_herringbone_nor_gl_4k.jpg",
-    "author": "colormass and Rico Cilliers",
-    "page": "https://polyhaven.com/a/poly_wool_herringbone",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_nor_gl_4k.jpg",
-    "licence": "CC0-1.0",
-    "sha256": "d58370b656d08316b9aca02c3f627e0ffcf2dd22873c4cbeb343321ccd044620",
-    "bytes": 14307275
-   },
-   {
-    "file": "poly_wool_herringbone_rough_4k.jpg",
-    "author": "colormass and Rico Cilliers",
-    "page": "https://polyhaven.com/a/poly_wool_herringbone",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_rough_4k.jpg",
-    "licence": "CC0-1.0",
-    "sha256": "04ba7ce77111a715fd689aa420a6e880b3d166a11e2e9068ae52c0235f2c3329",
-    "bytes": 15049055
-   },
-   {
-    "file": "poly_wool_herringbone_ao_4k.jpg",
-    "author": "colormass and Rico Cilliers",
-    "page": "https://polyhaven.com/a/poly_wool_herringbone",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_ao_4k.jpg",
-    "licence": "CC0-1.0",
-    "sha256": "13df404fcc3f75050656c43de276e21673e0cd5f3ee28823766c9cb41c4346eb",
-    "bytes": 10187675
-   },
    {
     "file": "rough_linen_diff_4k.jpg",
     "author": "colormass and Rico Cilliers",
@@ -238,22 +158,5 @@
     "bytes": 4088011
    }
   ]
- },
- "halvedPictures": [
-  {
-   "sourceSha256": "101a11f8e41ed33692a2bf718d749ac238ca98b44ae648cd62a91f661416a433",
-   "sha256": "8c5384cc16c0249c3becb5f355764a8e8a9aca807fa190ee95edb9f38257947a",
-   "medianTexelsPerMetreBefore": 1233
-  },
-  {
-   "sourceSha256": "ac1c4fa2ca3c0eb4a266c87d56948b77a04482ed17a7d48389f57cdebb963198",
-   "sha256": "297e02bc25ebb3038848e555f73762c6b7a8fece9e42040d2234079e60776d95",
-   "medianTexelsPerMetreBefore": 1233
-  },
-  {
-   "sourceSha256": "d208f3983cf5fc547b11f291ccc11e811025779f5d5b651a00429c5032634bbf",
-   "sha256": "23903412184f4bf5899cb3202dc5f69b021a28a54169742346ba5492127afa29",
-   "medianTexelsPerMetreBefore": 1233
-  }
- ]
+ }
 }

@@ -13,6 +13,9 @@ costs one draw and a quarter of a texture layer. The plants' leaves are closed s
 - `plants2/`: `plant_leafy_tall`, a rubber plant (Ficus elastica) of 25 blades, and `plant_broadleaf_small`, a cast-iron
   plant (Aspidistra elatior) of 18, with yellowed, torn and dusty leaves in odd pots. Blade sizes follow the species; no
   source gave the pots, they are guesses.
+- `cloth3/`: the two curtains and the slept-in bed made again. The curtains are flat linen panels about twice as wide as they
+  hang, let down from their rings by Blender's cloth solver; the solved folds were pressed to 78 % and 56 % of their depth
+  to stay as deep as the old ones. The quilt was thrown over the bed by the same solver, the blanket by `clothlib.py`.
 - `soft/`: `jacket_over_chair`, `bag_cloth_slumped`, `towel_dish_on_hook`,
   `laundry_basket_full`, `towel_hand_crumpled`
 
@@ -31,6 +34,22 @@ A set named in `install.py` REMADE takes the place of the item of the same name 
   folded corrugated board with one flap open (nothing can stand on it), six fanned sheets with a photograph and the month the
   home is seen in, and a lamp on a round weighted foot, its origin under the foot. `box.py`, `calendar.py`, `lamp.py`, then
   `check.py`. Board and sheet sizes recalled, not looked up; the lamp's foot (0.18 m) and its green are chosen.
+- `walls2/`: `frames_wall_mixed`, `picture_frame_white_wide`, `picture_frame_thin_print`, `jacket_over_chair` and the shade of
+  `table_lamp_cloth_shade`. The old frames all held landscapes from one kind of source, as a shop hangs them. Now a harbour oil
+  without glass, a beach snapshot, a street photograph with trams (its signs blurred), a child's crayon drawing a little
+  crooked, a cross stitch on a nail and wire, a coast chart and a faded plant plate, all drawn here or free of copyright. A
+  glazed face is smooth with wiped arcs and dust; there is no glass surface. The jacket is a sewn pattern dropped on the chair
+  by Blender's cloth solver, its back and seat solid there, so the cloth does not sink between the slats. `walls.py`,
+  `jacket.py`, `lamp.py`, then `check_item.py`. The jacket's cloth is thin with a few hard creases; the oval lost its carving.
+- `doors/`: `room_door_32`, `room_door_28`, the leaves of the inner doorways: two flat panels, old paint over older, brass
+  knobs, hand marks round the knob and scuffs at the foot. Origin: middle of the leaf's width, its foot, the face on the
+  side it swings to; the leaf turns about its hinge, the hinges' knuckles are the fixed `body`. `doors.py`, then
+  `verify.py`. Leaf sizes fit the plan's doorways; rail heights, knob and wear are chosen.
+- `frames/`: `door_frame_081_a`, `door_frame_081_b`, `door_frame_071`, `door_frame_092`, `door_frame_100`,
+  `door_frame_180`, by the doorway's width: plain 57 x 19 mm boards on both faces, a butted head, the lining, and stops with
+  a strike plate where a leaf hangs. Board, reveal and stop sizes are those of US stock catalogues of 1937 to 1955 (no San
+  Francisco source was found); wear and colour are chosen. Origin as the leaf's. No collision: the wall has its own.
+  `build_all.sh`. The chips on the edges are alike, and the head boards are too clean.
 
 ## On the living window's ledge
 - `ledge/`: `things_window_ledge`, 2.36 m of a deep painted ledge: a jade plant, a spider plant and a pothos in odd pots, a
@@ -41,7 +60,7 @@ A set named in `install.py` REMADE takes the place of the item of the same name 
 ## Running
 From `<set>/`: `sh ../../floor2/scripts/bl.sh scripts/<item>.py` in headless Blender, on the processor. Living: one script
 an item, then `render.py`, `contact.py` and `python3 -I scripts/verify.py`. Kitchen: `scripts/mk.py <item>` runs
-`it_<item>.py`, `look.py` renders. Plants2: `plant.py`, `check_item.py`. Soft: `bag.py`, `basket.py`, `jacket.py`, `towel.py`, then `check.py`.
+`it_<item>.py`, `look.py` renders. Plants2: `plant.py`, `check_item.py`. Cloth3: `curtain.py <item>`, `bed.py`, `check_item.py`. Soft: `bag.py`, `basket.py`, `jacket.py`, `towel.py`, then `check.py`.
 They read the scans, fonts and models the sets `items/` and `hard/` fetched (`hard/scripts/fetch_surfaces.py`,
 `fetch_fonts.py`); each item's provenance names every file with its author, link, licence and SHA-256.
 

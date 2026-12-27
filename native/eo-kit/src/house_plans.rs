@@ -349,6 +349,10 @@ pub struct PlanLamp {
     /// The placement or part the light comes out of.
     #[serde(default)]
     pub belongs_to: String,
+    /// Someone left it on: it is lit, and the parts that drive it stand switched, when the house
+    /// opens. A lamp no part drives is always lit.
+    #[serde(default)]
+    pub lit: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -434,6 +438,8 @@ pub struct PartSpec {
     pub nodes: Vec<String>,
     /// Where the hand goes, closed.
     pub handle: [f64; 3],
+    /// What a hand does with it when it is shut, as the player reads it: "Open drawer". The game
+    /// turns "Open", "Raise", "Lift" and "... on" round for the open one.
     pub prompt: String,
     pub seconds: f64,
     #[serde(default)]
@@ -445,6 +451,10 @@ pub struct PartSpec {
     pub opened_by: OpenedBy,
     #[serde(default)]
     pub locked: bool,
+    /// How far it stands open when the house is first seen, 0 (shut) to 1: a door left ajar. A
+    /// hand opens one that stands less than half open and shuts one that stands further.
+    #[serde(default)]
+    pub open_at_first: f64,
 }
 
 /// A rigid move from the closed position.
@@ -571,6 +581,9 @@ impl PartSpec {
         if !finite(&self.handle) || !(self.seconds.is_finite() && self.seconds > 0.0) {
             return Some("needs a finite handle and positive seconds");
         }
+        if !(0.0..=1.0).contains(&self.open_at_first) || (self.open_at_first > 0.0 && matches!(self.motion, Motion::Press { .. })) {
+            return Some("stands open between 0 and 1, and a button does not stand open");
+        }
         let ok = match self.motion {
             Motion::Hinge { pivot, axis, open_deg } | Motion::Turn { pivot, axis, open_deg } => {
                 finite(&pivot) && finite(&axis) && open_deg.is_finite() && length(axis) > 1e-12
@@ -599,6 +612,11 @@ impl PartSpec {
 }
 
 impl HousePlan {
+    /// Whether `lamp` is lit before anyone has touched the house.
+    pub fn lit_at_first(&self, lamp: &PlanLamp) -> bool {
+        lamp.lit || !self.parts.iter().any(|p| p.drives.contains(&lamp.id))
+    }
+
     /// Checks the optional fields (a plan without them passes); the error names the id and rule.
     pub fn check(&self) -> Result<(), String> {
         let plan = &self.id;
@@ -937,7 +955,8 @@ pub struct Door {
     pub height_m: Option<f64>,
     #[serde(default)]
     pub swing_into: Option<String>,
-    /// Optional doorway style (e.g., `Some("arched")` for scalloped dining/foyer arches).
+    /// Optional doorway style: "arched" for scalloped dining/foyer arches, "plain" for one with no
+    /// wood round it (plastered, or cased by an item of the plan's own).
     #[serde(default)]
     pub style: Option<String>,
 }
@@ -1213,6 +1232,8 @@ pub(crate) mod tests {
         bad(|p| p.placements[0].at[0] = 40.0, "unit");
         bad(|p| p.parts[0].drives = vec!["ghost".into()], "leaf");
         bad(|p| p.parts[0].seconds = 0.0, "leaf");
+        bad(|p| p.parts[0].open_at_first = 1.2, "leaf");
+        bad(|p| p.parts[0].open_at_first = f64::NAN, "leaf");
         bad(|p| p.anchors[0].id = "unit".into(), "unit");
         bad(|p| p.needs = Some(Needs { sill_m: Some([1.0, 0.0]), ..Default::default() }), "needs");
     }

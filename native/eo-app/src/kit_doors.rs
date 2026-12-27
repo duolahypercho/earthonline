@@ -461,10 +461,8 @@ impl KitDoors {
                     Some((x, m.2, m.3))
                 })
                 .collect();
-            let live: Vec<Vertex> = span
-                .closed
-                .iter()
-                .map(|rest| {
+            let live = |closed: &[Vertex]| -> Vec<Vertex> {
+                closed.iter().map(|rest| {
                     let mut v = *rest;
                     let at = DVec3::from_array(rest.pos.map(f64::from));
                     // an exit's leaf shares the door's vertex range and moves by its own part
@@ -487,8 +485,13 @@ impl KitDoors {
                     }
                     v
                 })
-                .collect();
-            renderer.write_moved(queue, span.first as u32, &live);
+                .collect()
+            };
+            for (first, closed) in std::iter::once((span.first, &span.closed)).chain(span.items.iter().map(|i| (i.0, &i.1))) {
+                if !closed.is_empty() {
+                    renderer.write_moved(queue, first as u32, &live(closed));
+                }
+            }
             h.written = Some(generation);
             h.dirty = false;
         }

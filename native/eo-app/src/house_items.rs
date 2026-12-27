@@ -997,7 +997,7 @@ impl HouseItems {
             .iter()
             .filter(|l| plan.placements.iter().find(|p| p.id == l.belongs_to).is_none_or(|p| self.present(p)))
             .filter_map(|l| {
-                let on = worked(&l.id).unwrap_or_else(|| !plan.parts.iter().any(|p| p.drives.contains(&l.id)));
+                let on = worked(&l.id).unwrap_or_else(|| plan.lit_at_first(l));
                 let item = lamp_item(plan, l);
                 let host = plan.placements.iter().find(|p| p.id == item);
                 let mut s = resolve(&thing_name(building_id, &l.id), Thing::Lamp(l, on, host));
