@@ -2596,17 +2596,18 @@ fn put(out: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 fn take<'a>(b: &'a [u8], at: &mut usize) -> Result<&'a [u8]> {
-    if *at + 8 > b.len() {
-        bail!("cache truncated");
-    }
-    let n = u64::from_le_bytes(b[*at..*at + 8].try_into().unwrap()) as usize;
+    let header = b.get(*at..).and_then(|s| s.get(..8)).context("cache truncated")?;
+    let n = usize::try_from(u64::from_le_bytes(header.try_into()?))?;
     *at += 8;
-    if *at + n > b.len() {
-        bail!("cache truncated");
-    }
-    let s = &b[*at..*at + n];
+    let s = b[*at..].get(..n).context("cache truncated")?;
     *at += n;
     Ok(s)
+}
+
+fn take_rows<T: bytemuck::Pod>(payload: &[u8], at: &mut usize) -> Result<Vec<T>> {
+    let bytes = take(payload, at)?;
+    ensure!(bytes.len() % std::mem::size_of::<T>() == 0, "partial cache row");
+    Ok(bytemuck::pod_collect_to_vec(bytes))
 }
 
 // A tagged block ahead of the model array keeps map-free caches byte compatible.
@@ -2641,7 +2642,47 @@ fn take_maps(payload: &[u8], at: &mut usize) -> Result<eo_assets::extension_atla
     Ok(atlas)
 }
 
+/// The shared cache owns vehicles and the neutral motion palette. Model
+/// bindings and surfaces enter the library only through verified imports.
+fn check_cache(lib: &Library) -> Result<()> {
+    let meta = &lib.meta;
+    ensure!(
+        meta.metahuman_actor.is_none() && meta.metahuman_crowd.is_none()
+            && meta.resident_slots.is_none() && meta.people_models.is_empty()
+            && meta.hero_models.is_empty() && meta.player_model == 0
+            && meta.family_heights.is_empty() && meta.builds.is_empty()
+            && meta.motion.person_group.is_empty() && meta.people_notes.is_empty()
+            && matches!(meta.people_source.as_str(), "" | "none"),
+        "person bindings cannot enter the shared agent cache"
+    );
+    ensure!(
+        lib.atlases.is_empty() && lib.hero_extra.is_empty()
+            && lib.morph_headers.is_empty() && lib.morph_deltas.is_empty()
+            && lib.hd_heads.is_empty() && lib.strand_grooms.is_empty()
+            && lib.hero_locomotion.is_none() && lib.player_live_rig.is_none()
+            && lib.coupe_maps.is_none() && meta.workshop_id.is_none(),
+        "private surfaces cannot enter the shared agent cache"
+    );
+    ensure!(
+        lib.models.iter().all(|model| model.class == CLASS_VEHICLE),
+        "non-vehicle model in shared agent cache"
+    );
+    // Extension records share the material table with draw materials.
+    // Only inspect the rows referenced by vertices, not extension data.
+    let person = M_ATLAS | crate::M_HERO_HEAD | crate::M_PERSON_ROLE_MASK | crate::M_RESIDENT_DYE;
+    for vertex in &lib.vertices {
+        let material = lib.materials.get((vertex.tag & 0xffff) as usize)
+            .context("invalid cached material reference")?;
+        ensure!(
+            crate::vertex_role(vertex.tag) == 0 && material.flags & person == 0,
+            "person surface in shared agent cache"
+        );
+    }
+    Ok(())
+}
+
 pub fn write_cache(path: &Path, lib: &Library) -> Result<()> {
+    check_cache(lib)?;
     let mut payload = vec![];
     put(&mut payload, &serde_json::to_vec(&lib.meta)?);
     put(&mut payload, bytemuck::cast_slice(&lib.vertices));
@@ -2651,36 +2692,8 @@ pub fn write_cache(path: &Path, lib: &Library) -> Result<()> {
     put_maps(&mut payload, &lib.gltf_maps);
     put(&mut payload, bytemuck::cast_slice(&lib.models));
     put(&mut payload, bytemuck::cast_slice(&lib.bones));
-    put(&mut payload, &(lib.atlases.len() as u32).to_le_bytes());
-    for a in &lib.atlases {
-        put(&mut payload, &a.res.to_le_bytes());
-        for m in &a.maps {
-            put(&mut payload, m);
-        }
-        // the BC chains.
-        put(&mut payload, &a.bc_levels.to_le_bytes());
-        for m in &a.bc {
-            put(&mut payload, m);
-        }
-    }
-    // (`--npc-hero`) the hero cook's buffers and layers after everything else; nothing without them.
-    if !lib.hero_extra.is_empty() || !lib.morph_headers.is_empty() || !lib.hd_heads.is_empty() {
-        put(&mut payload, b"HER2");
-        put(&mut payload, bytemuck::cast_slice(&lib.hero_extra));
-        put(&mut payload, bytemuck::cast_slice(&lib.morph_headers));
-        put(&mut payload, bytemuck::cast_slice(&lib.morph_deltas));
-        put(&mut payload, &(lib.hd_heads.len() as u32).to_le_bytes());
-        for hd in &lib.hd_heads {
-            put(&mut payload, &hd.res.to_le_bytes());
-            put(&mut payload, &hd.bc_levels.to_le_bytes());
-            put(&mut payload, &hd.head_albedo_bc3);
-            put(&mut payload, &hd.head_normal_bc5);
-            put(&mut payload, &hd.hair_albedo_bc3);
-            put(&mut payload, &hd.hair_aux_bc3);
-            put(&mut payload, &hd.body_albedo_bc3);
-            put(&mut payload, &hd.body_normal_bc5);
-        }
-    }
+    // Keep the v10 zero-atlas field so ordinary fleet and rail caches stay warm.
+    put(&mut payload, &0u32.to_le_bytes());
     put_dents(&mut payload, lib.dents.as_ref());
     put_bound(&mut payload, &lib.bound);
     let digest = Sha256::digest(&payload);
@@ -2740,21 +2753,21 @@ fn put_dents(payload: &mut Vec<u8>, dents: Option<&crate::automotive::dent_strea
 
 fn take_dents(payload: &[u8], at: &mut usize) -> Result<crate::automotive::dent_stream::DentStream> {
     use crate::automotive::dent_stream::{DentModel, DentStream, WheelSolid};
-    let meshes = bytemuck::pod_collect_to_vec(take(payload, at)?);
-    let weights = bytemuck::pod_collect_to_vec(take(payload, at)?);
+    let meshes = take_rows(payload, at)?;
+    let weights = take_rows(payload, at)?;
     let n = u32::from_le_bytes(take(payload, at)?.try_into().map_err(|_| anyhow!("dent model count"))?);
     let mut models = vec![];
     for _ in 0..n {
         let model = u32::from_le_bytes(take(payload, at)?.try_into().map_err(|_| anyhow!("dent model"))?);
-        let w: Vec<f32> = bytemuck::pod_collect_to_vec(take(payload, at)?);
+        let w: Vec<f32> = take_rows(payload, at)?;
         ensure!(w.len() == 20, "dent wheels: {} numbers", w.len());
         let wheels = std::array::from_fn(|i| WheelSolid { centre: [w[5 * i], w[5 * i + 1], w[5 * i + 2]], radius: w[5 * i + 3], half_width: w[5 * i + 4] });
-        let points = bytemuck::pod_collect_to_vec(take(payload, at)?);
-        let cuts: Vec<u32> = bytemuck::pod_collect_to_vec(take(payload, at)?);
+        let points = take_rows(payload, at)?;
+        let cuts: Vec<u32> = take_rows(payload, at)?;
         let cuts = cuts.try_into().map_err(|_| anyhow!("dent model cuts"))?;
         models.push(DentModel { model, points, wheels, cuts });
     }
-    let cuts = bytemuck::pod_collect_to_vec(take(payload, at)?);
+    let cuts = take_rows(payload, at)?;
     Ok(DentStream { meshes, weights, models, cuts })
 }
 
@@ -2771,54 +2784,39 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         bail!("cache payload digest mismatch");
     }
     let mut at = 0;
-    let meta: Meta = serde_json::from_slice(take(payload, &mut at)?)?;
-    let vertices = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let indices = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let meshes = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let materials = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
+    let raw = take(payload, &mut at)?;
+    let meta: Meta = serde_json::from_slice(raw)?;
+    // Serde skips verified runtime bindings. Their presence in the raw
+    // record is itself an error, even when the serialized pool is empty.
+    let record: serde_json::Value = serde_json::from_slice(raw)?;
+    ensure!(
+        ["metahuman_actor", "metahuman_crowd", "resident_slots"]
+            .iter().all(|key| record.get(*key).is_none()),
+        "runtime cast metadata in shared agent cache"
+    );
+    let vertices = take_rows(payload, &mut at)?;
+    let indices = take_rows(payload, &mut at)?;
+    let meshes = take_rows(payload, &mut at)?;
+    let materials = take_rows(payload, &mut at)?;
     let gltf_maps = take_maps(payload, &mut at)?;
-    let models = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let bones = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let n = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("atlas count"))?);
-    let mut atlases = vec![];
-    for _ in 0..n {
-        let res = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("atlas res"))?);
-        let maps = [take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec()];
-        let bc_levels = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("atlas levels"))?);
-        let bc = [take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec()];
-        atlases.push(Atlas { res, maps, bc, bc_levels });
-    }
-    let (mut hero_extra, mut morph_headers, mut morph_deltas, mut hd_heads) = (vec![], vec![], vec![], vec![]);
+    let models = take_rows(payload, &mut at)?;
+    let bones = take_rows(payload, &mut at)?;
+    ensure!(take(payload, &mut at)? == 0u32.to_le_bytes(), "unsupported agent atlas");
     let mut dents = None;
     let mut bound = vec![];
     while at < payload.len() {
         let tag = take(payload, &mut at)?;
         if tag == DENTS_TAG {
+            ensure!(dents.is_none(), "duplicate dent section");
             dents = Some(take_dents(payload, &mut at)?);
         } else if tag == BOUND_TAG {
-            bound = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-        } else if tag == b"HERO" || tag == b"HER2" {
-            let has_body = tag == b"HER2";
-            hero_extra = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-            morph_headers = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-            morph_deltas = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-            let hn = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("hd head count"))?);
-            for _ in 0..hn {
-                let res = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("hd head res"))?);
-                let bc_levels = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("hd head levels"))?);
-                let head_albedo_bc3 = take(payload, &mut at)?.to_vec();
-                let head_normal_bc5 = take(payload, &mut at)?.to_vec();
-                let hair_albedo_bc3 = take(payload, &mut at)?.to_vec();
-                let hair_aux_bc3 = take(payload, &mut at)?.to_vec();
-                let body_albedo_bc3 = if has_body { take(payload, &mut at)?.to_vec() } else { Vec::new() };
-                let body_normal_bc5 = if has_body { take(payload, &mut at)?.to_vec() } else { Vec::new() };
-                hd_heads.push(HdHeadLayer { res, bc_levels, head_albedo_bc3, head_normal_bc5, hair_albedo_bc3, hair_aux_bc3, body_albedo_bc3, body_normal_bc5, skin_aux_bc3: Vec::new(), wrinkle_normal_bc5: Vec::new(), body_res: 0 });
-            }
+            bound = take_rows(payload, &mut at)?;
+            ensure!(!bound.is_empty() && at == payload.len(), "invalid bound section");
         } else {
-            break; // a section this build does not read
+            bail!("unsupported agent cache section");
         }
     }
-    let mut lib = Library {
+    let lib = Library {
         vertices,
         indices,
         meshes,
@@ -2827,29 +2825,96 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         gltf_maps,
         models,
         bones,
-        atlases,
-        coupe_maps: None,
-        hero_extra,
-        morph_headers,
-        morph_deltas,
-        hd_heads,
         dents,
-        strand_grooms: Vec::new(),
-        generator: None,
-        hero_locomotion: None,
-        player_live_rig: None,
         meta,
         from_cache: true,
-        load_ms: 0.0,
-        cache_path: None,
+        ..Library::default()
     };
-    lib.prepare_live_mesh_spans();
+    check_cache(&lib)?;
     Ok(lib)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_cache_keeps_motion_and_refuses_private_state_before_writing() {
+        let path = std::env::temp_dir().join(format!("eo-motion-cache-{}.eoal", std::process::id()));
+        let mut source = Library::motion_only(42);
+        source.meta.atlas_res = 256;
+        write_cache(&path, &source).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let restored = read_cache(&path).unwrap();
+        assert!(restored.from_cache);
+        assert_eq!(restored.bones, source.bones);
+        assert_eq!(restored.meta.motion.group_bind, source.meta.motion.group_bind);
+        assert_eq!(restored.meta.clip_frames, source.meta.clip_frames);
+        assert_eq!(restored.meta.atlas_res, 256);
+        assert!(restored.models.is_empty() && restored.meta.people_models.is_empty());
+
+        let refuse = |lib: &Library| {
+            assert!(write_cache(&path, lib).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        };
+        source.meta.metahuman_actor = Some(Default::default());
+        refuse(&source);
+        source.meta.metahuman_actor = None;
+        source.meta.people_models.push(0);
+        refuse(&source);
+        source.meta.people_models.clear();
+        source.models.push(GpuModel { class: CLASS_PERSON, ..Default::default() });
+        refuse(&source);
+        source.models.clear();
+        source.atlases.push(Atlas::default());
+        refuse(&source);
+        source.atlases.clear();
+        source.morph_deltas.push(HeroMorphDelta::default());
+        refuse(&source);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn shared_cache_rejects_person_payloads_even_with_a_valid_digest() {
+        let path = std::env::temp_dir().join(format!("eo-cache-refusal-{}.eoal", std::process::id()));
+        let reject = |payload: &[u8]| {
+            let mut bytes = MAGIC.to_vec();
+            bytes.extend_from_slice(&COOK_VERSION.to_le_bytes());
+            bytes.extend_from_slice(&Sha256::digest(payload));
+            bytes.extend_from_slice(payload);
+            std::fs::write(&path, bytes).unwrap();
+            assert!(read_cache(&path).is_err());
+        };
+        let cache = |meta: &str, models: &[u8], count: u32| {
+            let mut payload = vec![];
+            put(&mut payload, meta.as_bytes());
+            for _ in 0..4 { put(&mut payload, &[]); }
+            put(&mut payload, models);
+            put(&mut payload, &[]);
+            put(&mut payload, &count.to_le_bytes());
+            payload
+        };
+        reject(&cache(r#"{"people_models":[0]}"#, &[], 0));
+        reject(&cache(r#"{"metahuman_actor":{}}"#, &[], 0));
+        reject(&cache(r#"{"motion":{"person_group":[0]}}"#, &[], 0));
+        let model = GpuModel { class: CLASS_PERSON, ..Default::default() };
+        reject(&cache("{}", bytemuck::bytes_of(&model), 0));
+        reject(&cache("{}", &[0], 0));
+        let mut atlas = cache("{}", &[], 1);
+        for _ in 0..8 { put(&mut atlas, &0u32.to_le_bytes()); }
+        reject(&atlas);
+        for tag in [b"HERO", b"HER2", b"JUNK"] {
+            let mut payload = cache("{}", &[], 0);
+            put(&mut payload, tag);
+            for _ in 0..3 { put(&mut payload, &[]); }
+            put(&mut payload, &0u32.to_le_bytes());
+            reject(&payload);
+        }
+        let mut payload = cache("{}", &[], 0);
+        payload.extend_from_slice(&u64::MAX.to_le_bytes());
+        reject(&payload);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn missing_motion_packs_leave_a_valid_rig_without_any_avatar() {

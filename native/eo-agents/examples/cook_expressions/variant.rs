@@ -181,8 +181,11 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
     let mut edit: Edit = serde_json::from_slice(&read(file, 128 << 10)?)?;
     ensure!(
         !edit.name.trim().is_empty()
-            && edit.name.len() <= 80
-            && !edit.name.chars().any(char::is_control),
+            && edit.name.len() <= 48
+            && edit
+                .name
+                .chars()
+                .all(|c| c.is_alphanumeric() || "-_ ".contains(c)),
         "invalid study name"
     );
     edit.local(file.parent().context("recipe root")?);

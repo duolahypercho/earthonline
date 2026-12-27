@@ -287,16 +287,17 @@ mod tests {
     use eo_sim::output::{CarAccessPhase, NpcRichState};
     use glam::Vec4;
 
-    fn crowd() -> Library {
-        let mut lib = Library::default();
-        crate::humans::bake(&mut lib, false);
+    // The live pose and joint samplers require a model-to-palette binding.
+    // This fixture provides only those indices, without drawable geometry.
+    fn neutral_rig() -> Library {
+        let mut lib = Library::motion_only(0);
         lib.models.push(GpuModel { class: CLASS_PERSON, joints: 55, ..Default::default() });
         lib.meshes.push(GpuMesh { pad: [0, 55, 0], ..Default::default() });
         lib.meta.people_models.push(0);
         lib.meta.motion.person_group.push(0);
         lib.meta.family_heights.push(1.75);
         lib.meta.builds.push(None);
-        lib.meta.model_names.push("base".into());
+        lib.meta.model_names.push("neutral motion".into());
         lib
     }
 
@@ -487,7 +488,7 @@ mod tests {
     fn carry_grip_follows_the_wrist_across_radius_and_crowded_slot_cutovers() {
         use crate::props::HandSocketWorld;
         let root = eo_data::DataPaths::discover().unwrap().repo_root;
-        let mut lib = crowd();
+        let mut lib = neutral_rig();
         lib.install_props_with_grip(&root, true);
         let agent = GpuAgent {
             scale: 1., rot: Quat::from_rotation_y(1.3).to_array(),
@@ -542,7 +543,7 @@ mod tests {
     #[test]
     fn carry_grip_retained_carrier_tracks_crowd_churn_on_the_publication_clock() {
         let root = eo_data::DataPaths::discover().unwrap().repo_root;
-        let lib = with_runtime_models(crowd(), &root);
+        let lib = with_runtime_models(neutral_rig(), &root);
         let agent = GpuAgent {
             scale: 1., rot: Quat::IDENTITY.to_array(), speed: 1.3, anim: 0.25,
             clip: crate::CLIP_IDLE, ..Default::default()
@@ -613,7 +614,7 @@ mod tests {
     #[test]
     fn carry_grip_publishes_the_admitted_arm_before_a_pickup_swap_or_release() {
         let root = eo_data::DataPaths::discover().unwrap().repo_root;
-        let mut lib = crowd();
+        let mut lib = neutral_rig();
         lib.install_props_with_grip(&root, true);
         let agent = GpuAgent {
             scale: 1., rot: Quat::IDENTITY.to_array(),
@@ -656,7 +657,7 @@ mod tests {
     #[test]
     fn carry_grip_pickup_swap_and_release_follow_the_previous_right_arm() {
         let root = eo_data::DataPaths::discover().unwrap().repo_root;
-        let mut lib = crowd();
+        let mut lib = neutral_rig();
         lib.install_props_with_grip(&root, true);
         let agent = GpuAgent {
             rot: Quat::IDENTITY.to_array(), scale: 1., clip: crate::CLIP_IDLE,
@@ -694,10 +695,13 @@ mod tests {
         use crate::library::{CookOptions, read_cache, write_cache};
         let root = eo_data::DataPaths::discover().unwrap().repo_root;
         let file = std::env::temp_dir().join(format!("eo-carry-{}.cache", std::process::id()));
-        let source = crowd();
+        let source = Library::motion_only(0);
         write_cache(&file, &source).unwrap();
         let restored = read_cache(&file).unwrap();
         std::fs::remove_file(file).unwrap();
+        assert_eq!(restored.bones, source.bones);
+        assert_eq!(restored.meta.motion.group_bind, source.meta.motion.group_bind);
+        assert!(restored.models.is_empty() && restored.meta.people_models.is_empty());
         for enabled in [true, false] {
             let opts = CookOptions { corridor_life: true, carry_grip: enabled, ..Default::default() };
             let mut cold = source.clone();
@@ -780,7 +784,7 @@ mod tests {
                 bytes[0] ^= 1;
                 std::fs::write(dir.join("coffee-cup.glb"), bytes).unwrap();
             }
-            let lib = with_runtime_models(crowd(), &root);
+            let lib = with_runtime_models(neutral_rig(), &root);
             assert!(lib.meta.carry_grip_requested);
             let (cup, verified) = load_prop_with_uv(&root, HeldPropKind::CoffeeCup, true);
             assert!(!verified && !measured_sleeve(&cup));
@@ -813,7 +817,7 @@ mod tests {
     #[test]
     fn carry_grip_tracks_emission_through_walk_idle_and_talk() {
         let root = eo_data::DataPaths::discover().unwrap().repo_root;
-        check_contact(with_runtime_models(crowd(), &root), 0);
+        check_contact(with_runtime_models(neutral_rig(), &root), 0);
     }
 
 
@@ -1272,7 +1276,7 @@ mod tests {
         };
         let source = std::env::var_os("EO_METAHUMAN_ACTOR").unwrap();
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-        let lib = with_runtime_models(crowd(), &repo)
+        let lib = with_runtime_models(Library::motion_only(0), &repo)
             .with_metahuman_fit(source.as_ref(), dir.as_ref()).unwrap();
         let model = lib.meta.metahuman_actor.as_ref().unwrap().models[0];
         Some((lib, model))
@@ -1426,14 +1430,29 @@ mod tests {
         use crate::props::HandSocketWorld;
 
         let Some((lib, model)) = fitted_clearance_actor() else { return };
+        let set = eo_data::external::METAHUMAN_CROWD;
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let crowd = set.installed(std::env::var_os(set.env), Some(&repo));
+        let lib = if let Some(root) = &crowd {
+            lib.with_local_crowd(root, crate::PortraitHair::Source, false, None).unwrap()
+        } else {
+            eprintln!("no resident pack, testing the fitted actor's solo cutovers");
+            lib
+        };
         let agent = GpuAgent {
             model, pos: [2150., 3., -1761.], scale: 1.,
             rot: Quat::from_rotation_y(1.3).to_array(), speed: 1.3,
             color: u32::MAX, clip: crate::CLIP_WALK,
             anim: lib.meta.motion.walk_anim(0, 0.37), ..Default::default()
         };
-        let other = GpuAgent { model: lib.meta.people_models[0], ..agent };
-        assert_ne!(agent.model, other.model);
+        let other = lib.meta.metahuman_crowd.as_ref().map(|cast| {
+            let lead = lib.meta.metahuman_actor.as_ref().unwrap();
+            let slot = (0..cast.models.len()).find(|&i| !cast.shares_face(i, lead))
+                .expect("a distinct verified resident");
+            let other = GpuAgent { model: cast.models[slot], ..agent };
+            assert_ne!(agent.model, other.model);
+            other
+        });
         let geometry = CarrySkinGeometry::new(&lib, model);
         let base = geometry.mesh.base_vertex as usize;
         let mut hand_vertices: Vec<_> = geometry.triangles.iter()
@@ -1492,13 +1511,15 @@ mod tests {
 
         let sample = |pool: &mut LivePosePool, key, d, crowded, kind: Option<HeldPropKind>, time| {
             let req = LiveHeroRequest { citizen_key: key, dist_to_cam: d, ..request(&agent) };
-            let competitor = LiveHeroRequest {
-                citizen_key: 900, agent_index: 4, agent: &other, dist_to_cam: 1., ..req
-            };
-            let requests = [req, competitor];
+            let mut requests = vec![req];
+            if let Some(other) = other.as_ref().filter(|_| crowded) {
+                requests.push(LiveHeroRequest {
+                    citizen_key: 900, agent_index: 4, agent: other, dist_to_cam: 1., ..req
+                });
+            }
             let held: Vec<_> = kind.into_iter().map(|p| (3, p, 2)).collect();
             let (frame, heroes) = pool.evaluate_with_attachment(
-                &lib, &requests[..if crowded { 2 } else { 1 }], time, &held, 16., |_, _| 3.,
+                &lib, &requests, time, &held, 16., |_, _| 3.,
             );
             assert_eq!(heroes.len(), 1);
             let h = &heroes[0];
@@ -1858,7 +1879,7 @@ mod tests {
             // Match eo-app startup. The fitted model is appended after
             // contact and prop meshes have claimed their actual indices.
             let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-            let source = with_runtime_models(crowd(), &repo);
+            let source = with_runtime_models(Library::motion_only(0), &repo);
             let lib = if fit {
                 source.with_metahuman_fit(root.as_ref(), dir.as_ref()).unwrap()
             } else {
@@ -1870,7 +1891,7 @@ mod tests {
         }
         // Missing GLBs still emit both prop models beyond live range.
         let absent = std::env::temp_dir().join(format!("eo-carry-missing-{}", std::process::id()));
-        let lib = with_runtime_models(crowd(), &absent).with_metahuman_actor(root.as_ref()).unwrap();
+        let lib = with_runtime_models(Library::motion_only(0), &absent).with_metahuman_actor(root.as_ref()).unwrap();
         let model = lib.meta.metahuman_actor.as_ref().unwrap().models[0];
         check_ordinary_sockets(&lib, model);
     }
@@ -1878,7 +1899,7 @@ mod tests {
     #[test]
     fn carry_grip_keeps_rollback_other_walkers_driver_and_player_rows() {
         let root = eo_data::DataPaths::discover().unwrap().repo_root;
-        let mut base = crowd();
+        let mut base = neutral_rig();
         let mut on = base.clone();
         base.install_handheld_props(&root);
         on.install_props_with_grip(&root, true);

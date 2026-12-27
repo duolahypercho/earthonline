@@ -276,8 +276,7 @@ struct Cast {
     version: u32,
     pivots: Vec<[f32; 3]>,
     actors: Vec<Actor>,
-    #[serde(default)]
-    collection: Option<collection::Collection>,
+    collection: collection::Collection,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -286,16 +285,11 @@ enum LocalCast {
     Styled,
     Residents(Option<u64>),
     Profiles(u64),
-    #[cfg(test)]
-    Crowd,
 }
 
 impl LocalCast {
-    fn material_flags(self, role: u32, hero: bool) -> u32 {
-        let mut flags = M_ATLAS | (role << crate::M_PERSON_ROLE_SHIFT);
-        if hero {
-            flags |= M_HERO_HEAD;
-        }
+    fn material_flags(self, role: u32) -> u32 {
+        let mut flags = M_ATLAS | M_HERO_HEAD | (role << crate::M_PERSON_ROLE_SHIFT);
         if matches!(self, Self::Residents(Some(_)) | Self::Profiles(_)) && role == crate::M_ROLE_CLOTH {
             flags |= crate::M_RESIDENT_DYE;
         }
@@ -306,11 +300,10 @@ impl LocalCast {
 impl Cast {
     fn validate_portraits(
         &self,
-        assembly: Option<&collection::Registry>,
+        registry: &collection::Registry,
         mode: LocalCast,
         has_profile: bool,
     ) -> Result<()> {
-        let registry = assembly.context("portraits require a fitted collection")?;
         let targets = self.actors.len();
         ensure!(targets == 1 || mode == LocalCast::Styled, "expected one actor");
         ensure!(targets == 1 || !has_profile, "fit requires one actor");
@@ -320,7 +313,7 @@ impl Cast {
         let mut heads = BTreeSet::new();
         for actor in &self.actors {
             ensure!(
-                actor.hero.as_ref().is_some_and(|h| h.res == 4096 && h.body_res == 2048)
+                actor.hero.res == 4096 && actor.hero.body_res == 2048
                     && actor.sha256.contains_key(scalp::FILE),
                 "{} requires a fitted 4K head, 2K body and measured scalp",
                 actor.name
@@ -424,7 +417,7 @@ struct Actor {
     license: String,
     sha256: BTreeMap<String, String>,
     male: Option<bool>,
-    hero: Option<Hero>,
+    hero: Hero,
 }
 
 #[derive(Deserialize)]
@@ -458,12 +451,10 @@ fn read_limited(path: &Path, cap: usize) -> Result<Vec<u8>> {
 
 // Shader texture arrays share a size and are indexed by actor. An absent
 // layer before a populated one would sample zero instead of neutral motion.
-fn validate_layers(actors: &[Actor], collection: bool) -> Result<()> {
-    let mut layers = actors
-        .iter()
-        .filter_map(|a| a.hero.as_ref().map(|h| (a, h)));
+fn validate_layers(actors: &[Actor]) -> Result<()> {
+    let mut layers = actors.iter().map(|a| (a, &a.hero));
     for actor in actors {
-        actor.validate(collection)?;
+        actor.validate()?;
     }
     let Some((base, first)) = layers.next() else {
         return Ok(());
@@ -499,7 +490,6 @@ fn valid_sha256(s: &str) -> bool {
 }
 
 // A generated collection ships a complete record for each fitted target.
-// The standalone mesh format predates those fields and remains readable.
 fn verify_collection_record(actor: &Actor, proof: &serde_json::Value) -> Result<()> {
     let inputs = &proof["inputs"];
     for kind in ["face", "body"] {
@@ -606,7 +596,7 @@ impl Actor {
         Ok(Some(samples))
     }
 
-    fn textures(&self, root: &Path) -> Result<(Atlas, Option<HdHeadLayer>)> {
+    fn textures(&self, root: &Path) -> Result<(Atlas, HdHeadLayer)> {
         let n = 256 * 256 * 4;
         let maps = self.read(root, "crowd.rgba", n * 3)?;
         ensure!(maps.len() == n * 3, "invalid crowd atlas");
@@ -615,9 +605,7 @@ impl Actor {
             maps: std::array::from_fn(|i| maps[i * n..][..n].to_vec()),
             ..Default::default()
         };
-        let Some(hero) = &self.hero else {
-            return Ok((atlas, None));
-        };
+        let hero = &self.hero;
         let bc = |file: &str, res: u32| -> Result<_> {
             let size = (0..res.trailing_zeros() - 1)
                 .map(|i| ((res >> i) as usize).pow(2))
@@ -651,10 +639,10 @@ impl Actor {
             body_albedo_bc3: optional("body.bc3", hero.body_res)?,
             body_normal_bc5: optional("body.bc5", hero.body_res)?,
         };
-        Ok((atlas, Some(hd)))
+        Ok((atlas, hd))
     }
 
-    fn validate(&self, collection: bool) -> Result<()> {
+    fn validate(&self) -> Result<()> {
         ensure!(
             !self.name.is_empty()
                 && self.name.len() <= 48
@@ -668,29 +656,25 @@ impl Actor {
             !self.source.trim().is_empty() && !self.license.trim().is_empty(),
             "missing source or license"
         );
-        if collection {
-            for name in collection::PARTS {
-                ensure!(
-                    self.sha256.contains_key(name),
-                    "missing collection part {name}"
-                );
-            }
+        for name in collection::PARTS.into_iter().chain([
+            "provenance.json","head.bc3","head.bc5","skin.bc3","crowd.rgba"
+        ]) {
+            ensure!(
+                self.sha256.get(name).is_some_and(|hash| valid_sha256(hash)),
+                "missing or invalid fitted part {name}"
+            );
         }
         for name in self.sha256.keys() {
             let supported = match name.as_str() {
                 "crowd.rgba" | "provenance.json" => true,
-                "mesh.eom" | "mesh1.eom" | "mesh2.eom" | "mesh3.eom" => !collection,
-                part if collection::PARTS.contains(&part) => collection,
-                scalp::FILE | expressions::FILE => collection && self.hero.is_some(),
-                "head.bc3" | "head.bc5" | "skin.bc3" | "hair.bc3" | "hair_aux.bc3" | "body.bc3"
-                | "body.bc5" | "motion.bc5" => self.hero.is_some(),
+                part if collection::PARTS.contains(&part) => true,
+                scalp::FILE | expressions::FILE | "head.bc3" | "head.bc5" | "skin.bc3"
+                | "hair.bc3" | "hair_aux.bc3" | "body.bc3" | "body.bc5" | "motion.bc5" => true,
                 _ => false,
             };
             ensure!(supported, "unsupported asset or orphaned HD map: {name}");
         }
-        let Some(hero) = &self.hero else {
-            return Ok(());
-        };
+        let hero = &self.hero;
         ensure!(
             self.male.is_none_or(|m| m == hero.male),
             "conflicting actor and HD stature"
@@ -1015,6 +999,7 @@ fn uv(s: &[u8]) -> Result<[u16; 2]> {
 
 // Both versions are little-endian. Fixed-width fields keep them independent of the ABI
 // and exclude executable plugins, external image URIs and foreign skeletons.
+#[cfg(test)]
 fn decode(bytes: &[u8]) -> Result<Mesh> {
     decode_mesh(bytes, false)
 }
@@ -1519,11 +1504,6 @@ impl Library {
         self.assemble_local(root, LocalCast::Profiles(seed), None, true, hair.into(), None)
     }
 
-    #[cfg(test)]
-    fn with_metahuman_crowd(self, root: &Path) -> Result<Self> {
-        self.assemble_local(root, LocalCast::Crowd, None, false, crate::PortraitHair::Source.into(), None)
-    }
-
     /// Install after cache load. Consuming self prevents observing a partial cast.
     fn assemble_local(
         mut self,
@@ -1545,7 +1525,7 @@ impl Library {
             "invalid cast version or actor count"
         );
         let portraits = matches!(mode, LocalCast::Single | LocalCast::Styled);
-        validate_layers(&cast.actors, cast.collection.is_some())?;
+        validate_layers(&cast.actors)?;
         let paired_outfits = matches!(mode, LocalCast::Profiles(_));
         let wardrobe = match mode {
             LocalCast::Residents(seed) => Some(seed),
@@ -1553,35 +1533,31 @@ impl Library {
             _ => None,
         };
         let residents = wardrobe.is_some();
-        let mut assembly = cast
-            .collection
-            .as_ref()
-            .map(|c| c.build(&cast.actors))
-            .transpose()?;
+        let mut assembly = cast.collection.build(&cast.actors)?;
         if let Some(seed) = wardrobe {
             ensure!(
                 cast.actors.iter().all(|a| {
-                    a.hero.as_ref().is_some_and(|h| h.res == 1024 && h.body_res == 0)
+                    a.hero.res == 1024 && a.hero.body_res == 0
                 }),
                 "a local crowd requires 1K fitted heads with the shared body atlas"
             );
-            let registry = assembly.as_mut().context("missing local crowd collection")?;
+            let registry = &mut assembly;
             if let LocalCast::Profiles(key) = mode {
                 registry.paired_outfits(key);
             } else {
                 registry.one_per_head(seed);
             }
         }
-        let count = assembly.as_ref().map_or(targets, |r| r.len());
+        let count = assembly.len();
         if portraits {
-            cast.validate_portraits(assembly.as_ref(), mode, profile.is_some())?;
+            cast.validate_portraits(&assembly, mode, profile.is_some())?;
         }
         ensure!(
             (1..=32).contains(&count),
             "expected 1..=32 assembled instances"
         );
         ensure!(
-            assembly.as_ref().is_none_or(|r| r.targets() == targets),
+            assembly.targets() == targets,
             "collection target count mismatch"
         );
         ensure!(
@@ -1617,7 +1593,7 @@ impl Library {
         if detail && !live_slots {
             eprintln!("Portrait detail disabled: insufficient live mesh slots for {count} actors");
         }
-        let detail = detail && (portraits || residents) && live_slots;
+        let detail = detail && live_slots;
         let group = 0;
         let palette = self.meta.reference_palette;
         check_bind(
@@ -1663,28 +1639,24 @@ impl Library {
                 provenance.as_object().is_some_and(|m| !m.is_empty()),
                 "empty source record"
             );
-            if let Some(collection) = &cast.collection {
-                verify_collection_record(actor, &provenance)?;
-                collection.verify_fit(slot, &provenance["styles"])?;
-            }
+            verify_collection_record(actor, &provenance)?;
+            cast.collection.verify_fit(slot, &provenance["styles"])?;
             verify_licenses(cast_root, &provenance)?;
             let face = FaceKey::read(&provenance);
-            if portraits || residents {
-                ensure!(
-                    provenance["inputs"].get("identity").is_none() || face.is_some(),
-                    "invalid fitted identity for {}", actor.name
-                );
-                ensure!(
-                    face.is_none() || !installed.faces.contains(&face),
-                    "duplicate fitted face in the same collection"
-                );
-                verify_portrait_identity(&provenance, &mut identities)
-                    .with_context(|| format!("checking {}", actor.name))?;
-                let dna = provenance["inputs"]["face"]["sha256"].as_str()
-                    .filter(|s| valid_sha256(s)).context("missing source head digest")?;
-                let male = actor.male.or_else(|| actor.hero.as_ref().map(|h| h.male));
-                installed.origins.push(HeadOrigin::new(dna, face.as_ref(), male));
-            }
+            ensure!(
+                provenance["inputs"].get("identity").is_none() || face.is_some(),
+                "invalid fitted identity for {}", actor.name
+            );
+            ensure!(
+                face.is_none() || !installed.faces.contains(&face),
+                "duplicate fitted face in the same collection"
+            );
+            verify_portrait_identity(&provenance, &mut identities)
+                .with_context(|| format!("checking {}", actor.name))?;
+            let dna = provenance["inputs"]["face"]["sha256"].as_str()
+                .filter(|s| valid_sha256(s)).context("missing source head digest")?;
+            let male = Some(actor.hero.male);
+            installed.origins.push(HeadOrigin::new(dna, face.as_ref(), male));
             installed.faces.push(face);
             if let Some(dir) = profile {
                 ensure!(portraits && count == 1 && slot == 0, "fit requires one actor");
@@ -1692,7 +1664,7 @@ impl Library {
                 if let Some(fit) = &fit
                     && fit.rest.is_authored()
                 {
-                    let hero = actor.hero.as_ref().context("authored bind needs eye landmarks")?;
+                    let hero = &actor.hero;
                     for (eye, pivot) in hero.eyes.iter().zip(&fit.rest.bind[7..9]) {
                         ensure!(
                             Vec3::from_slice(eye).distance(Vec3::from(*pivot)) < 0.0001,
@@ -1706,31 +1678,23 @@ impl Library {
                     "authored actor requires its matching --metahuman-fit"
                 );
             }
-            let groom = if assembly.is_some() {
-                scalp::read(actor, &root, &provenance)?.map(|groom| {
-                    let id = builder.lib.strand_grooms.len();
-                    builder.lib.strand_grooms.push(groom);
-                    id
-                })
-            } else {
-                None
-            };
+            let groom = scalp::read(actor, &root, &provenance)?.map(|groom| {
+                let id = builder.lib.strand_grooms.len();
+                builder.lib.strand_grooms.push(groom);
+                id
+            });
             samples.push(actor.source_actions(&root, &provenance)?);
             let (atlas, head) = actor.textures(&root)?;
             let layer = builder.lib.atlases.len() as i32;
             builder.lib.atlases.push(atlas);
             let hd_head_layer = if let Some(index) = page {
-                let head = head.context("missing resident face maps")?;
                 head_page::insert(&mut builder.lib.hd_heads[index], &head, slot)?;
                 index as u32
-            } else if let Some(head) = head {
+            } else {
                 let index = builder.lib.hd_heads.len() as u32;
                 builder.lib.hd_heads.push(head);
                 index
-            } else {
-                u32::MAX
             };
-            let hero = actor.hero.is_some();
             // Share the atlas but expose the existing material role to the crowd
             // pass, so imported UVs never pick up another mesh's lip or eye mask.
             let materials: [u32; 9] = std::array::from_fn(|index| {
@@ -1738,7 +1702,7 @@ impl Library {
                     base: [1.0; 4],
                     params: [1.0, 0.0, 1.0, 0.0],
                     layer,
-                    flags: mode.material_flags(index as u32 + 1, hero),
+                    flags: mode.material_flags(index as u32 + 1),
                     ..Default::default()
                 })
             });
@@ -1747,28 +1711,23 @@ impl Library {
         }
         let mut first_morphs = vec![None; targets];
         for slot in 0..count {
-            let target = assembly.as_ref().map_or(slot, |r| r.target(slot));
+            let target = assembly.target(slot);
             let actor = cast
                 .actors
                 .get(target)
                 .context("invalid collection target")?;
-            let name = assembly
-                .as_ref()
-                .map_or(actor.name.as_str(), |r| r.name(slot));
+            let name = assembly.name(slot);
             ensure!(
                 !name.is_empty() && !installed.names.iter().any(|n| n == name),
                 "duplicate or empty appearance"
             );
             let (materials, hd_head_layer, groom, eye_overlay) = shared[target];
             let root = root.join((target + 1).to_string());
-            let read_mesh = |name: &str| {
-                decode(&actor.read(&root, name, 128 << 20)?)
-                    .with_context(|| format!("{} {name}", actor.name))
-            };
+            let hero = &actor.hero;
             let alternate = paired_outfits && slot >= targets;
             // Key profiles by the verified face identity. Reordering outfits
             // or installing further looks must not change anyone already cast.
-            let build = if !detail || actor.sha256.contains_key("mesh1.eom") {
+            let build = if !detail {
                 None
             } else if residents {
                 installed.faces[target].as_ref().zip(wardrobe.flatten()).map(|(key, seed)| {
@@ -1790,23 +1749,14 @@ impl Library {
                 _ => portrait_cut(hair, hair_index),
             };
             let replace_hair = residents && cut != crate::PortraitHair::Source;
-            let mut mesh = if let Some(registry) = &assembly {
-                registry.decode(slot, actor, &root, fit.as_ref(), replace_hair, samples[target].as_ref())?
-            } else {
-                read_mesh("mesh.eom")?
-            };
-            check_eye_overlay(
-                &mesh,
-                eye_overlay,
-                assembly.is_some() && actor.hero.as_ref().is_some_and(|hero| hero.body_res > 0),
-            )?;
+            let mut mesh = assembly.decode(slot, actor, &root, fit.as_ref(), replace_hair, samples[target].as_ref())?;
+            check_eye_overlay(&mesh, eye_overlay, hero.body_res > 0)?;
             let mut shoulder = None;
             let mut brow_width = style.brow_width;
             let hd_head_layer = if residents {
                 garment::fit(&mut mesh, &cast.pivots);
                 if let Some(Some(seed)) = wardrobe
-                    && let (Some(hero), Some(key)) = (&actor.hero, &installed.faces[target])
-                    && !actor.sha256.contains_key("mesh1.eom")
+                    && let Some(key) = &installed.faces[target]
                 {
                     shoulder = Some(Vec3::from(cast.pivots[crate::pose_pool::J_L_UARM]));
                     let seed = if alternate { crate::wardrobe::splitmix64(seed ^ 0x1319_8a2e_0370_7344) } else { seed };
@@ -1832,18 +1782,9 @@ impl Library {
                 scalp::check_attachment(&mesh, &builder.lib.strand_grooms[id])?;
             }
             let source_deltas = mesh.morphs.deltas.len();
-            let authored = ["mesh1.eom", "mesh2.eom", "mesh3.eom"];
-            let n = authored
-                .iter()
-                .filter(|&&name| actor.sha256.contains_key(name))
-                .count();
-            ensure!(n == 0 || n == 3, "supply all three additional LODs or none");
-            let hero = actor.hero.is_some();
             let locks = if cut != crate::PortraitHair::Source {
-                ensure!(n == 0, "authored hair tiers require matching cuts");
                 if residents {
                     ensure!(groom.is_none(), "unexpected measured scalp in background collection");
-                    let hero = actor.hero.as_ref().context("missing resident head")?;
                     Some(haircut::bind_crowd(&mut mesh, hero, cut, hair_index)?)
                 } else {
                     let id = groom.context("missing scalp for the selected cut")?;
@@ -1852,15 +1793,13 @@ impl Library {
             } else {
                 None
             };
-            // A partial portrait (for example extra shapes on authored
-            // tiers with a different vertex lineage) would pop at a cut.
             // A resident uses the globe chart instead of a separate wet shell.
             // Its native jaw actions and pose can still share the portrait rig.
-            let detail = detail && (eye_overlay || residents) && hero && n == 0;
+            let detail = detail && (eye_overlay || residents);
             let paired = residents && detail && !eye_overlay
                 && hd_head_layer != u32::MAX && hd_head_layer >> 16 != 0;
             let mut portrait = Portrait { hair: cut, build, ..Default::default() };
-            if detail && let Some(hero) = &actor.hero {
+            if detail {
                 let offset = fit.as_ref().map_or(Vec3::ZERO, |f| f.rest.head_offset);
                 if style.contour > 0. {
                     proportions::soften(&mut mesh, hero, offset, style.contour);
@@ -1910,8 +1849,7 @@ impl Library {
                     }
                 }
             }
-            let animated = hero || !mesh.morphs.deltas.is_empty();
-            let near = if detail && let Some(hero) = &actor.hero {
+            let near = if detail {
                 let offset = fit.as_ref().map_or(Vec3::ZERO, |f| f.rest.head_offset);
                 let mut sources = Vec::new();
                 let target = if residents { 24_000 } else { 40_000 };
@@ -1932,7 +1870,7 @@ impl Library {
             // The live reduction already owns its full 24k budget. Add
             // the paired resident lashes only to the full portrait.
             let lash_indices = if paired
-                && let (Some(hero), Some(key)) = (&actor.hero, &installed.faces[target])
+                && let Some(key) = &installed.faces[target]
             {
                 lashes::add(&mut mesh, hero, key)
             } else {
@@ -1951,7 +1889,7 @@ impl Library {
             // The hat and hair affect culling but never the resident's
             // stature. For collections, use the shared crown and shoe sole
             // regardless of the order in which looks are registered.
-            let stature = if assembly.is_some() || fit.is_some() {
+            let stature = {
                 let mut crown = f32::NEG_INFINITY;
                 let mut sole = f32::INFINITY;
                 for vertex in &lod.vertices {
@@ -1973,8 +1911,6 @@ impl Library {
                 );
                 portrait.crown_y = Some(crown);
                 crown - sole
-            } else {
-                hi.y - lo.y.min(0.0)
             };
             let mut gpu = crate::GpuModel {
                 class: crate::CLASS_PERSON,
@@ -1984,7 +1920,6 @@ impl Library {
             };
             portrait.stature_m = Some(stature);
             if let Some(fit) = &mut fit {
-                ensure!(n == 0, "authored LODs require matched rest surfaces");
                 gpu.skeleton = fit.rest.bake(&mut builder.lib, palette, &cast.pivots, &lod.vertices)?;
             }
             let skeleton = gpu.skeleton;
@@ -1994,32 +1929,26 @@ impl Library {
                     // follow their original guide grids at the new density.
                     lod.vertices.truncate(body_len.0);
                     lod.indices.truncate(body_len.1);
-                    lod = if n == 3 {
-                        let next = read_mesh(authored[level - 1])?;
-                        ensure!(next.morphs.deltas.is_empty(), "only LOD0 supports morphs");
-                        next.tier
+                    let (budget, tolerance) = people_lod::TARGETS[level - 1];
+                    let budget = locks.as_ref().map_or(budget, |b| b.body_budget(level, budget));
+                    let extra = if level == 1 {
+                        &mesh.extra[..body_vertices]
                     } else {
-                        let (budget, tolerance) = people_lod::TARGETS[level - 1];
-                        let budget = locks.as_ref().map_or(budget, |b| b.body_budget(level, budget));
-                        let extra = if level == 1 {
-                            &mesh.extra[..body_vertices]
-                        } else {
-                            &[]
-                        };
-                        let sources = if level == 1 && fit.is_some() {
-                            Some(installed.lod1_sources.insert(Vec::new()))
-                        } else {
-                            None
-                        };
-                        smaller(
-                            &lod,
-                            budget,
-                            tolerance,
-                            extra,
-                            fit.as_ref().map(|f| (f, level)),
-                            sources,
-                        )?
+                        &[]
                     };
+                    let sources = if level == 1 && fit.is_some() {
+                        Some(installed.lod1_sources.insert(Vec::new()))
+                    } else {
+                        None
+                    };
+                    lod = smaller(
+                        &lod,
+                        budget,
+                        tolerance,
+                        extra,
+                        fit.as_ref().map(|f| (f, level)),
+                        sources,
+                    )?;
                 }
                 if level > 0 {
                     body_len = (lod.vertices.len(), lod.indices.len());
@@ -2047,10 +1976,10 @@ impl Library {
                     u32::MAX,
                     skeleton,
                     gpu.joints,
-                    (level == 0 && animated).then_some(mesh.extra.as_slice()),
-                    (level == 0 && animated).then_some(&mesh.morphs),
+                    (level == 0).then_some(mesh.extra.as_slice()),
+                    (level == 0).then_some(&mesh.morphs),
                 );
-                if level == 0 && assembly.is_some() && block.rows > 0 {
+                if level == 0 && block.rows > 0 {
                     if let Some(first) = first_morphs[target] {
                         reuse_morph_prefix(&mut builder.lib, first, block, base_vertex);
                         // Verify the full remap against this assembly's local
@@ -2120,9 +2049,7 @@ impl Library {
                     "missing optical overlays or measured scalp for {name}"
                 );
             }
-            if portraits || residents {
-                installed.register_portrait(model, portrait);
-            }
+            installed.register_portrait(model, portrait);
             if !overlay.is_empty() {
                 installed.eye_overlays.insert(gpu.meshes[0], overlay);
             }
@@ -2138,57 +2065,48 @@ impl Library {
             lib.meta.motion.person_group.push(group);
             lib.meta.family_heights.push(stature);
             lib.meta.builds.push(build);
-            // Stature belongs to the actor even when the optional HD maps
-            // are absent. Older pilot manifests stored this inside hero.
-            let male = actor
-                .male
-                .unwrap_or_else(|| actor.hero.as_ref().is_some_and(|h| h.male));
+            let male = hero.male;
             let sex = if male { "male-" } else { "female-" };
             let prefix = if residents { "metahuman-resident" } else { "metahuman" };
             lib.meta.model_names.push(format!("{prefix}-{sex}{name}"));
-            if animated {
-                let main = lib.meshes[gpu.meshes[0] as usize];
-                let mut meta = HeroModelMeta {
-                    model,
-                    lod0_mesh: gpu.meshes[0],
-                    base_vertex: main.base_vertex as u32,
-                    vertex_count,
-                    hd_head_layer: if hero { hd_head_layer } else { u32::MAX },
-                    has_morphs: !mesh.morphs.deltas.is_empty(),
-                    // Keep the native photometric iris path for faces whose
-                    // eyes have independent charts and signed iris coordinates.
-                    // Animation uses the fitted frame. The model name and
-                    // source inventory describe the authored body.
-                    is_male: build.map_or(male, |p| p.frame < 0.),
-                    iris_color_idx: u8::MAX,
-                    default_grooms: [u32::MAX; 4],
-                    ..Default::default()
-                };
-                if let Some(id) = groom {
-                    meta.face_first_index = main.first_index;
-                    meta.face_tri_count = lib.strand_grooms[id].attach_tri_count;
-                    meta.default_grooms[0] = id as u32;
-                }
-                if let Some(actor) = &actor.hero {
-                    meta.age_wrinkle = 1;
-                    meta.hair_rgb = actor.hair_rgb;
-                    meta.skin_melanin = actor.melanin;
-                    meta.iris_color_idx = actor.iris;
-                    meta.eye_left = actor.eyes[0];
-                    meta.eye_right = actor.eyes[1];
-                    meta.head_center = actor.head_center;
-                    if let Some(fit) = &fit {
-                        for anchor in [&mut meta.head_center, &mut meta.eye_left, &mut meta.eye_right] {
-                            for (v,d) in anchor.iter_mut().zip(fit.rest.head_offset.to_array()) {
-                                *v += d;
-                            }
-                        }
+            let main = lib.meshes[gpu.meshes[0] as usize];
+            let mut meta = HeroModelMeta {
+                model,
+                lod0_mesh: gpu.meshes[0],
+                base_vertex: main.base_vertex as u32,
+                vertex_count,
+                hd_head_layer,
+                has_morphs: !mesh.morphs.deltas.is_empty(),
+                // Keep the native photometric iris path for faces whose
+                // eyes have independent charts and signed iris coordinates.
+                // Animation uses the fitted frame. The model name and
+                // source inventory describe the authored body.
+                is_male: build.map_or(male, |p| p.frame < 0.),
+                age_wrinkle: 1,
+                hair_rgb: hero.hair_rgb,
+                skin_melanin: hero.melanin,
+                iris_color_idx: hero.iris,
+                eye_left: hero.eyes[0],
+                eye_right: hero.eyes[1],
+                head_center: hero.head_center,
+                default_grooms: [u32::MAX; 4],
+                ..Default::default()
+            };
+            if let Some(id) = groom {
+                meta.face_first_index = main.first_index;
+                meta.face_tri_count = lib.strand_grooms[id].attach_tri_count;
+                meta.default_grooms[0] = id as u32;
+            }
+            if let Some(fit) = &fit {
+                for anchor in [&mut meta.head_center, &mut meta.eye_left, &mut meta.eye_right] {
+                    for (v,d) in anchor.iter_mut().zip(fit.rest.head_offset.to_array()) {
+                        *v += d;
                     }
                 }
-                lib.meta.hero_models.push(meta);
             }
+            lib.meta.hero_models.push(meta);
             eprintln!(
-                "MetaHuman actor: {} model {model}, {vertex_count} vertices, {:?} triangles, hero={hero}, {} source deltas",
+                "MetaHuman actor: {} model {model}, {vertex_count} vertices, {:?} triangles, {} source deltas",
                 name,
                 gpu.meshes.map(|m| lib.meshes[m as usize].index_count / 3),
                 source_deltas
@@ -2208,7 +2126,7 @@ impl Library {
             installed.fit_sha256 = Some(fit.digest);
             installed.rest = Some(Box::new(fit.rest));
         }
-        installed.appearances = assembly;
+        installed.appearances = Some(assembly);
         if residents {
             builder.lib.meta.metahuman_crowd = Some(installed);
         } else {
@@ -2390,11 +2308,41 @@ mod validation_tests {
         });
         let validate = |value, mode, has_profile| -> Result<()> {
             let cast: Cast = serde_json::from_value(value)?;
-            validate_layers(&cast.actors, true)?;
-            let registry = cast.collection.as_ref().unwrap().build(&cast.actors)?;
-            cast.validate_portraits(Some(&registry), mode, has_profile)
+            validate_layers(&cast.actors)?;
+            let registry = cast.collection.build(&cast.actors)?;
+            cast.validate_portraits(&registry, mode, has_profile)
         };
         validate(raw.clone(), LocalCast::Styled, false).unwrap();
+        // Every actor requires a registered collection and mapped surfaces.
+        let mut bad = raw.clone();
+        bad.as_object_mut().unwrap().remove("collection");
+        assert!(validate(bad, LocalCast::Styled, false).is_err());
+        for field in ["hero","license","source"] {
+            let mut bad = raw.clone();
+            bad["actors"][0][field] = if field == "hero" { json!(null) } else { json!(" ") };
+            assert!(validate(bad, LocalCast::Styled, false).is_err());
+        }
+        for name in ["head.bc5","body.bc3","crowd.rgba","skin.bc3","head.eom"] {
+            let mut bad = raw.clone();
+            bad["actors"][0]["sha256"].as_object_mut().unwrap().remove(name);
+            assert!(validate(bad, LocalCast::Styled, false).is_err());
+        }
+        let mut wrong = raw.clone();
+        for name in ["mesh.eom", "mesh1.eom", "mesh2.eom", "mesh3.eom"] {
+            wrong["actors"][0]["sha256"][name] = json!("ab".repeat(32));
+            assert!(validate(wrong.clone(), LocalCast::Styled, false).is_err());
+        }
+        let mut orphan = raw.clone();
+        orphan["actors"][0]["sha256"]["hair.bc3"] = json!("aa".repeat(32));
+        assert!(validate(orphan,LocalCast::Styled,false).is_err());
+        for male in [true,false] {
+            let mut edited=raw.clone();
+            edited["actors"][0]["male"]=json!(male);
+            edited["actors"][0]["hero"]["male"]=json!(male);
+            validate(edited.clone(),LocalCast::Styled,false).unwrap();
+            edited["actors"][0]["hero"]["male"]=json!(!male);
+            assert!(validate(edited,LocalCast::Styled,false).is_err());
+        }
         assert!(validate(raw.clone(), LocalCast::Single, false).is_err());
         assert!(validate(raw.clone(), LocalCast::Styled, true).is_err());
         let mut bad = raw.clone();
@@ -2417,12 +2365,12 @@ mod validation_tests {
 
     #[test]
     fn metahuman_dye_is_exclusive_to_seeded_resident_cloth() {
-        for mode in [LocalCast::Single, LocalCast::Styled, LocalCast::Crowd,
+        for mode in [LocalCast::Single, LocalCast::Styled, LocalCast::Profiles(42),
             LocalCast::Residents(None), LocalCast::Residents(Some(0))]
         {
             for role in 1..=crate::M_ROLE_CLOTH {
-                let flags = mode.material_flags(role, true);
-                let expected = mode == LocalCast::Residents(Some(0)) && role == crate::M_ROLE_CLOTH;
+                let flags = mode.material_flags(role);
+                let expected = matches!(mode, LocalCast::Residents(Some(0)) | LocalCast::Profiles(_)) && role == crate::M_ROLE_CLOTH;
                 assert_eq!(flags & crate::M_RESIDENT_DYE != 0, expected);
                 assert_eq!(flags & !crate::M_RESIDENT_DYE,
                     M_ATLAS | M_HERO_HEAD | (role << crate::M_PERSON_ROLE_SHIFT));
@@ -2506,7 +2454,10 @@ mod validation_tests {
             "sha256":"34".repeat(32)
         });
         let mut actor: Actor = serde_json::from_value(json!({
-            "name":"A", "source":"fixture", "license":"fixture license", "sha256":{}
+            "name":"A", "source":"fixture", "license":"fixture license", "sha256":{},
+            "hero":{"male":false,"head_center":[0,1.6,0,0.23],
+                "eyes":[[-0.03,1.62,0.08,0.012],[0.03,1.62,0.08,0.012]],
+                "hair_rgb":[0.1,0.1,0.1],"iris":1,"melanin":5,"res":1024}
         }))
         .unwrap();
         let mut proof = json!({
@@ -2897,7 +2848,7 @@ mod validation_tests {
     }
 
     #[test]
-    fn installs_verified_tiers_and_rejects_unbound_or_modified_assets() {
+    fn rejects_unbound_or_modified_collection_records() {
         use serde_json::json;
         use std::fs;
         let root = std::env::temp_dir().join(format!(
@@ -2910,38 +2861,6 @@ mod validation_tests {
         ));
         let dir = root.join("1");
         fs::create_dir_all(&dir).unwrap();
-        let mut lib = Library::default();
-        lib.generator = Some(crate::wardrobe::Generator::new(42));
-        lib.meta.reference_palette = 7;
-        lib.meta.motion.group_bind.push(vec![[0.; 3]; 55]);
-        let mut mesh = triangle();
-        mesh[124..128].copy_from_slice(&1.75f32.to_le_bytes());
-        let write = |file: &str, bytes: &[u8]| {
-            fs::write(dir.join(file), bytes).unwrap();
-            Sha256::digest(bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-        };
-        let mut cast = json!({
-            "version":1,
-            "pivots":lib.meta.motion.group_bind[0],
-            "actors":[{"name":"A","source":"fixture","license":"test","hero":null,"sha256":{
-                "mesh.eom":write("mesh.eom",&mesh),
-                "crowd.rgba":write("crowd.rgba",&vec![255;256*256*12]),
-                "provenance.json":write("provenance.json",br#"{"source":"fixture"}"#)
-            }}]
-        });
-        let load = |manifest: &serde_json::Value| {
-            fs::write(root.join("cast.json"), manifest.to_string()).unwrap();
-            lib.clone().with_metahuman_crowd(&root)
-        };
-        let mut invalid = cast.clone();
-        invalid["actors"][0]["license"] = json!(" ");
-        assert!(load(&invalid).is_err());
-        let mut orphan = cast.clone();
-        orphan["actors"][0]["sha256"]["head.bc3"] = json!("00".repeat(32));
-        assert!(load(&orphan).is_err());
         let license = b"fixture";
         let hash = hex_digest(license);
         let mut proof = json!({"inputs":{"face":{"license_path":format!("../licenses/{hash}.txt"),"license_sha256":hash}}});
@@ -2964,63 +2883,90 @@ mod validation_tests {
         assert!(verify_licenses(&root, &proof).is_err());
         proof["inputs"]["face"]["license_path"] = json!("../../notice");
         assert!(verify_licenses(&root, &proof).is_err());
-        let mut tampered = cast.clone();
-        tampered["actors"][0]["sha256"]["provenance.json"] = json!("00".repeat(32));
-        assert!(
-            load(&tampered)
-                .unwrap_err()
-                .to_string()
-                .contains("provenance.json")
-        );
-        let installed = load(&cast).unwrap();
-        assert_eq!(installed.meta.player_model, lib.meta.player_model);
-        let tag = installed.vertices[0].tag;
-        let flags = installed.materials[(tag & 0xffff) as usize].flags;
-        assert_eq!(
-            (flags & crate::M_PERSON_ROLE_MASK) >> crate::M_PERSON_ROLE_SHIFT,
-            crate::M_ROLE_FACE_SKIN
-        );
-        let binding = installed.meta.metahuman_actor.as_ref().unwrap();
-        assert_eq!(binding.first_pool, 0);
-        assert_eq!(installed.meta.people_models, binding.models);
-        assert_eq!(installed.meta.people_source, "metahuman");
-        assert_eq!(installed.models.len(), 1);
-        assert_eq!(installed.models[0].skeleton, 7);
-        assert_eq!(installed.meshes.len(), 4);
-        assert_eq!(installed.morph_deltas.len(), 3);
-        assert!(installed.hd_heads.is_empty());
-        for male in [true, false] {
-            let mut variant = cast.clone();
-            let actor = &mut variant["actors"][0];
-            actor["male"] = json!(male);
-            let plain = load(&variant).unwrap();
-            assert_eq!(plain.meta.person_female(0), Some(!male));
-            let actor = &mut variant["actors"][0];
-            actor["hero"] = json!({"male":male,"head_center":[0,1.6,0,0.23],
+        // Integrity checks on individual records need no redistributable
+        // actor data. Verify both the digest and the file path here.
+        let bytes = br#"{"inputs":{}}"#;
+        let actor: Actor = serde_json::from_value(json!({
+            "name":"record", "source":"local", "license":"test",
+            "sha256":{"provenance.json":hex_digest(bytes)},
+            "hero": {"male": false, "head_center":[0,1.6,0,0.23],
                 "eyes":[[-0.03,1.62,0.08,0.012],[0.03,1.62,0.08,0.012]],
-                "hair_rgb":[0.1,0.1,0.1],"iris":1,"melanin":5,"res":1024});
-            for file in ["head.bc3", "head.bc5", "skin.bc3"] {
-                actor["sha256"][file] = json!(write(file, &vec![0; 1398096]));
-            }
-            let hd = load(&variant).unwrap();
-            assert_eq!(plain.meta.model_scale(0), hd.meta.model_scale(0));
-            assert_eq!(hd.meta.hero_models[0].is_male, male);
-        }
-        cast["pivots"][6][2] = json!(0.01);
-        assert!(load(&cast).is_err());
-        cast["pivots"][6][2] = json!(0.);
-        mesh.truncate(mesh.len() - 96);
-        mesh[12..16].fill(0);
-        for i in 1..=3 {
-            let name = format!("mesh{i}.eom");
-            cast["actors"][0]["sha256"][&name] = json!(write(&name, &mesh));
-            if i < 3 {
-                assert!(load(&cast).is_err());
-            }
-        }
-        assert!(load(&cast).is_ok());
-        fs::write(dir.join("mesh3.eom"), b"corrupt").unwrap();
-        assert!(load(&cast).unwrap_err().to_string().contains("SHA-256"));
+                "hair_rgb": [0.1,0.1,0.1], "iris":1,"melanin":5,"res":1024}
+        })).unwrap();
+        assert!(actor.validate().is_err());
+        fs::write(dir.join("provenance.json"),bytes).unwrap();
+        assert_eq!(actor.read(&dir,"provenance.json",1024).unwrap(),bytes);
+        fs::write(dir.join("provenance.json"),b"changed").unwrap();
+        let err = actor.read(&dir,"provenance.json",1024).unwrap_err().to_string();
+        assert!(err.contains("provenance.json") && err.contains("SHA-256"));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn installs_verified_tiers_and_rejects_unbound_or_modified_assets() {
+        use std::path::PathBuf;
+        let Some(root) = std::env::var_os("EO_METAHUMAN_ACTOR").map(PathBuf::from) else {
+            eprintln!("EO_METAHUMAN_ACTOR is unset, skipping the private collection");
+            return;
+        };
+        let mut cast: Cast = serde_json::from_slice(&std::fs::read(root.join("cast.json")).unwrap()).unwrap();
+        let mut lib = Library::default();
+        lib.generator = Some(crate::wardrobe::Generator::new(42));
+        let before = lib.meta.player_model;
+        let palette = 7;
+        lib.bones.resize(palette * 3, [0.;4]);
+        crate::humans::bake(&mut lib,false);
+        lib.meta.reference_palette = palette as u32;
+        let pivots = lib.meta.motion.group_bind[0].clone();
+        check_bind(&cast.pivots,&pivots).unwrap();
+        cast.pivots[6][2] += 0.01;
+        assert!(check_bind(&cast.pivots,&pivots).is_err());
+        let actor = &mut cast.actors[0];
+        let part = root.join("1");
+        let (atlas,hd) = actor.textures(&part).unwrap();
+        assert_eq!(atlas.res,256);
+        assert_eq!((hd.res,hd.body_res),(4096,2048));
+        drop((atlas,hd));
+        for name in collection::PARTS.into_iter().chain(["provenance.json","crowd.rgba"]) {
+            let original = actor.sha256.insert(name.to_owned(),"00".repeat(32)).unwrap();
+            let err = actor.read(&part,name,128 << 20).unwrap_err().to_string();
+            assert!(err.contains("SHA-256") && err.contains(name));
+            actor.sha256.insert(name.to_owned(),original);
+        }
+        let installed = lib.with_metahuman_actor(&root).unwrap();
+        let binding = installed.meta.metahuman_actor.as_ref().unwrap();
+        assert_eq!(binding.first_pool,0);
+        assert_eq!(installed.meta.people_models,binding.models);
+        assert_eq!(installed.meta.player_model,before);
+        assert_eq!(installed.meta.people_source,"metahuman");
+        assert_eq!(binding.models.len(),1);
+        let model = binding.models[0];
+        let gpu = &installed.models[model as usize];
+        assert_eq!(gpu.skeleton,palette as u32);
+        assert_eq!(gpu.meshes.into_iter().collect::<BTreeSet<_>>().len(),4);
+        for mesh in gpu.meshes {
+            assert!(installed.meshes[mesh as usize].index_count > 0);
+        }
+        let mesh = &installed.meshes[gpu.meshes[0] as usize];
+        let start = mesh.base_vertex as usize;
+        let meta = &installed.meta.hero_models[0];
+        let face = installed.vertices[start..start + meta.vertex_count as usize].iter()
+            .find(|v| crate::vertex_role(v.tag) == crate::M_ROLE_FACE_SKIN).unwrap();
+        let flags = installed.materials[(face.tag & 0xffff) as usize].flags;
+        assert_eq!((flags & crate::M_PERSON_ROLE_MASK) >> crate::M_PERSON_ROLE_SHIFT,crate::M_ROLE_FACE_SKIN);
+        assert!(meta.has_morphs && installed.morph_deltas.len() > 3);
+        assert_eq!(installed.hd_heads.len(),1);
+        assert_eq!(installed.meta.person_female(0),Some(!actor.hero.male));
+        assert_eq!(meta.is_male,actor.hero.male);
+        // Without a measured bind the source head uses the same stature
+        // policy as the ordinary unprofiled residents, even on an HD layer.
+        assert!(binding.actor_bind(model).is_none());
+        let height = f64::from(binding.stature_for(model).unwrap());
+        let factor = eo_data::stature::adult_factor(height, !actor.hero.male);
+        assert_eq!(installed.meta.model_scale(model), factor * eo_data::groundscale::people());
+        let detailed = Library::motion_only(42)
+            .with_local_portrait(&root, None, true).unwrap();
+        let lead = detailed.meta.metahuman_actor.as_ref().unwrap().models[0];
+        assert_eq!(installed.meta.model_scale(model), detailed.meta.model_scale(lead));
     }
 }

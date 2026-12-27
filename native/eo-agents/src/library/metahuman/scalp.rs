@@ -144,7 +144,10 @@ mod tests {
     #[test]
     fn metahuman_scalp_must_be_recorded_and_bound_to_a_verified_actor() {
         let mut actor: Actor = serde_json::from_value(serde_json::json!({
-            "name":"fixture", "source":"fixture", "license":"test", "sha256":{}
+            "name":"record", "source":"local", "license":"test", "sha256":{},
+            "hero":{"male":false,"head_center":[0,1.6,0,0.23],
+                "eyes":[[-0.03,1.62,0.08,0.012],[0.03,1.62,0.08,0.012]],
+                "hair_rgb":[0.1,0.1,0.1],"iris":1,"melanin":5,"res":1024}
         }))
         .unwrap();
         let root = Path::new(".");
@@ -158,7 +161,7 @@ mod tests {
                 .to_string()
                 .contains("provenance")
         );
-        assert!(actor.validate(false).is_err());
+        assert!(actor.validate().is_err());
     }
 
     fn fixture() -> HeroStrandGroom {
