@@ -2423,6 +2423,95 @@ fn w_capillary(p: vec2<f32>, bands: vec2f) -> vec2<f32> {
     return b0 * (WC_GAIN.x * bands.x) + b1 * (WC_GAIN.y * bands.y);
 }
 
+// (`--foam-lace`) Near foam as photographs of surf show what a breaker leaves:
+// thin connected strands 1 to 3 cm wide round holes of a few to 40 cm that are
+// larger the thinner (older) the foam, bubbles in the strands. World cells,
+// carried with the sea, filtered by the pixel's own width across each strand
+// (so a strand along the view stays sharp at a grazing eye, where the foam
+// atlas's one mip for both ways smeared it). Sizes INFERRED from photographs.
+fn w_cell_point(c: vec2<f32>) -> vec2<f32> {
+    let h = vec2<f32>(dot(c, vec2<f32>(127.1, 311.7)), dot(c, vec2<f32>(269.5, 183.3)));
+    return 0.1 + 0.8 * fract(sin(h) * 43758.5453);
+}
+
+// strands of cells `size` m across at coverage `cov`: (cover, ridge)
+fn w_lace_cells(q: vec2<f32>, size: f32, cov: f32) -> vec2<f32> {
+    let g = q / size;
+    let i = floor(g);
+    let f = g - i;
+    var d1 = 8.0;
+    var d2 = 8.0;
+    var r1 = vec2<f32>(0.0);
+    var r2 = vec2<f32>(0.0);
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let o = vec2<f32>(f32(x), f32(y));
+            let r = o + w_cell_point(i + o) - f;
+            let d = dot(r, r);
+            if (d < d1) {
+                d2 = d1;
+                r2 = r1;
+                d1 = d;
+                r1 = r;
+            } else if (d < d2) {
+                d2 = d;
+                r2 = r;
+            }
+        }
+    }
+    let across = normalize(r2 - r1 + vec2<f32>(1e-5, 0.0));
+    let e = abs(dot(0.5 * (r1 + r2), across)) * size;
+    // half width: the strands' area is about 3.5 h / size
+    let h = cov * size / 3.5;
+    let fw = max(abs(dot(across, w_wdx)) + abs(dot(across, w_wdy)), 1e-4);
+    var s = clamp((h - e) / fw + 0.5, 0.0, 1.0) - clamp((-h - e) / fw + 0.5, 0.0, 1.0);
+    // cells finer than the pixel: the mean
+    s = mix(s, cov, wg_smooth(0.25 * size, 0.7 * size, fw));
+    return vec2<f32>(s, 1.0 - clamp(e / max(h, 1e-4), 0.0, 1.0));
+}
+
+fn w_foam_cells(p: vec2<f32>, t: f32, cov: f32) -> vec2<f32> {
+    let drift = w_sea_wind_dir(p.x) * (0.3 * t);
+    var q = p - drift;
+    // torn and uneven: the cells bent at decimetre and centimetre scales
+    q = q + vec2<f32>(mx_noise(vec3<f32>(q * 2.3, t * 0.12)), mx_noise(vec3<f32>(q.yx * 2.3 + 7.1, t * 0.12))) * 0.07
+        + vec2<f32>(mx_noise(vec3<f32>(q * 11.0, 1.7)), mx_noise(vec3<f32>(q.yx * 11.0, 5.3))) * 0.012;
+    let old = 1.0 - wg_smooth(0.12, 0.5, cov);
+    var l = w_lace_cells(q, 0.09, cov);
+    if (old > 0.0) {
+        l = mix(l, w_lace_cells(q + vec2<f32>(0.37, 0.19), 0.27, cov), old);
+    }
+    let fine = 1.0 - wg_smooth(0.006, 0.02, max(abs(w_wdx.x) + abs(w_wdy.x), abs(w_wdx.y) + abs(w_wdy.y)));
+    let bubble = mx_noise(vec3<f32>(q * 70.0, t * 0.6)) * fine;
+    return vec2<f32>(mix(l.x, 1.0, wg_smooth(0.6, 0.95, cov)), clamp(l.y + 0.6 * bubble, 0.0, 1.0));
+}
+
+// (`--foam-lace`) capillary ripples of 2 to 5 cm: each kept while the pixel
+// holds it along the wave's own direction, so at a grazing eye the crests
+// running away from it stay where the one mip for both ways had dropped all.
+fn w_ripples_cm(p: vec2<f32>, t: f32) -> vec2<f32> {
+    var lengths = array<f32, 6>(0.048, 0.037, 0.029, 0.023, 0.041, 0.019);
+    var turns = array<f32, 6>(-0.7, 0.4, -0.1, 0.9, 1.45, -1.35);
+    let wind = w_sea_wind_dir(p.x);
+    let warp = vec2<f32>(mx_noise(vec3<f32>(p * 7.0, t * 0.7)), mx_noise(vec3<f32>(p.yx * 7.0 + 3.0, t * 0.7))) * 0.035;
+    var s = vec2<f32>(0.0);
+    for (var i = 0; i < 6; i = i + 1) {
+        let c = cos(turns[i]);
+        let n = sin(turns[i]);
+        let dir = vec2<f32>(wind.x * c - wind.y * n, wind.x * n + wind.y * c);
+        let k = 6.2831853 / lengths[i];
+        let px = (abs(dot(dir, w_wdx)) + abs(dot(dir, w_wdy))) / lengths[i];
+        let keep = 1.0 - wg_smooth(0.25, 0.55, px);
+        if (keep <= 0.0) {
+            continue;
+        }
+        // omega^2 = g k + (sigma / rho) k^3
+        let om = sqrt(9.81 * k + 7.3e-5 * k * k * k);
+        s += dir * (0.045 * keep * cos(k * dot(dir, p + warp) - om * t + f32(i) * 1.9));
+    }
+    return s;
+}
+
 const WS_CHOP_OCTAVES = array<vec3<f32>, 3>(WS_OCT0, WS_OCT1, WS_OCT2);
 fn w_chop(p: vec2<f32>, t: f32, footprint: f32, fine_fade: f32, rough: f32) -> vec2<f32> {
     var sx = 0.0;
@@ -3314,6 +3403,14 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             let g = w_capillary(p, bands);
             sx = sx + g.x * near;
             sz = sz + g.y * near;
+        }
+        if (wu.particles.w > 0.5) {
+            let cm = (1.0 - wg_smooth(9.0, 18.0, length(p - wu.cam.xz))) * min(rough, 1.0) * mix(1.0, 0.45, harbor_lee);
+            if (cm > 0.0) {
+                let g = w_ripples_cm(p, t);
+                sx = sx + g.x * cm;
+                sz = sz + g.y * cm;
+            }
         }
     }
     let crest_cover = whitecap;
@@ -4507,6 +4604,16 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             foam_own = alb * (e_sun + wi_foam(e_amb, downwelling, 1., nf)) / WG_PI;
         }
         foam_rad = sf_foam_light(foam_own, foam, sf_foam_share(foam, surf_cov, beach, p.x), n, shadow, relief, v, downwelling); // the surf's foam lit by the light it receives (water_surf.wgsl)
+    }
+
+    // (`--foam-lace`) near the eye the foam's cover is its lace
+    if (wu.particles.w > 0.5 && foam_w > 0.004) {
+        let near_f = 1.0 - wg_smooth(12.0, 24.0, view_dist);
+        if (near_f > 0.0) {
+            let cells = w_foam_cells(p, t, clamp(foam_w * 1.3, 0.0, 1.0));
+            foam_w = mix(foam_w, 0.82 * cells.x, near_f);
+            foam_rad = foam_rad * mix(1.0, 0.78 + 0.34 * cells.y, near_f);
+        }
     }
 
     // --- the fog (three's range fog on view depth).
