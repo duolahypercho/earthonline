@@ -18,6 +18,7 @@ pub(super) fn simplify(
     locked: &[bool],
     (budget, tolerance): (usize, f32),
     mut sources: Option<&mut Vec<u32>>,
+    portrait_chart: Option<&[crate::HeroVertexExtra]>,
 ) -> Result<CookedTier> {
     let vertices = meshopt::VertexDataAdapter::new(
         bytemuck::cast_slice(&src.vertices),
@@ -28,9 +29,16 @@ pub(super) fn simplify(
     // Include surface direction and the packed chart so that collapses
     // on the jacket preserve the shoulder line and its dye boundaries.
     let mut attrs = Vec::with_capacity(src.vertices.len() * 5);
-    for v in &src.vertices {
+    for (i, v) in src.vertices.iter().enumerate() {
         attrs.extend(v.normal[..3].iter().map(|&a| f32::from(a) / 127.0));
-        attrs.extend(v.uv.map(|a| f32::from(a) / 65535.0));
+        // The live head samples a separate detailed chart. Prioritize
+        // that chart at twice the atlas weight in the error metric only.
+        // Preserve the original packed UVs for both passes.
+        let (uv, weight) = portrait_chart
+            .map(|chart| chart[i])
+            .filter(|e| e.attrs[3] == 0x11)
+            .map_or((v.uv, 1.0), |e| (e.hd_uv, 2.0));
+        attrs.extend(uv.map(|a| f32::from(a) * weight / 65535.0));
     }
     let reduced = meshopt::simplify_with_attributes_and_locks(
         indices,

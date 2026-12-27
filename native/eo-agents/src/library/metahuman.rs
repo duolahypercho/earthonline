@@ -1202,6 +1202,43 @@ fn smaller(
     reduce(src, budget, tolerance, extra, fitted, sources, None)
 }
 
+// A face UV island is an open fan along each split edge. In a closed
+// fan every neighbour occurs twice. On a simple boundary only the two
+// ends remain, regardless of winding. Retain both sides of the cut so
+// the expression and neutral pose cover the same head texels.
+fn lock_face_seams(indices: &[u32], extra: &[HeroVertexExtra], locked: &mut [bool]) {
+    let mut ends = vec![0u32; extra.len()];
+    for tri in indices.chunks_exact(3) {
+        let [a, b, c] = [tri[0], tri[1], tri[2]];
+        if extra[a as usize].attrs[3] == 0x11 {
+            ends[a as usize] ^= b ^ c;
+            ends[b as usize] ^= c ^ a;
+            ends[c as usize] ^= a ^ b;
+        }
+    }
+    for (lock, pair) in locked.iter_mut().zip(ends) {
+        *lock |= pair != 0;
+    }
+}
+
+// A fitted lid can move outside the geometric contact band. Use the
+// packed motion actually applied to this head, in metres. Other controls
+// need no new vertex attributes or per-frame work.
+fn moving_lid(morphs: &CookedMorphs, row: u32) -> bool {
+    use crate::morphs::{AK_EYE_BLINK_L, AK_EYE_BLINK_R, unpack_morph_delta};
+    let Some(h) = morphs.headers.get(row as usize) else {
+        return false;
+    };
+    let start = h.delta_offset as usize;
+    let mut blink = Vec3::ZERO;
+    for &d in &morphs.deltas[start..start + h.delta_count as usize] {
+        if matches!((d.shape_and_dx & 0xffff) as usize, AK_EYE_BLINK_L | AK_EYE_BLINK_R) {
+            blink += unpack_morph_delta(d).1;
+        }
+    }
+    blink.length_squared() > 0.0035_f32.powi(2)
+}
+
 fn reduce(
     src: &CookedTier,
     budget: usize,
@@ -1209,7 +1246,7 @@ fn reduce(
     extra: &[HeroVertexExtra],
     fitted: Option<(&fit::Fit, usize)>,
     sources: Option<&mut Vec<u32>>,
-    portrait: Option<(&Hero, Vec3, Option<Vec3>)>,
+    portrait: Option<(&Hero, Vec3, Option<Vec3>, &CookedMorphs)>,
 ) -> Result<CookedTier> {
     ensure!(
         extra.is_empty() || extra.len() == src.vertices.len(),
@@ -1312,7 +1349,8 @@ fn reduce(
     } else {
         vec![false; src.vertices.len()]
     };
-    if let Some((hero, offset, shoulder)) = portrait {
+    if let Some((hero, offset, shoulder, morphs)) = portrait {
+        lock_face_seams(&indices, extra, &mut locked);
         if let Some(shoulder) = shoulder {
             garment::lock_yoke(src, shoulder, &mut locked);
         }
@@ -1321,10 +1359,13 @@ fn reduce(
             // Simplifying lids independently of globes opens gaps during
             // blinks. Keep the eye surfaces and selected fibre paths intact.
             *lock |= matches!(ex.attrs[3], 0x54 | 0x55 | 0x75 | 0x86 | 0x87)
-                || (ex.attrs[3] == 0x11 && face.is_some_and(|f| f.contact(vertex.pos)));
+                || (ex.attrs[3] == 0x11
+                    && (face.is_some_and(|f| f.contact(vertex.pos))
+                        || moving_lid(morphs, ex.morph_vertex)));
         }
     }
-    people_lod::simplify(src, &indices, &locked, (budget, tolerance), sources)
+    let portrait_chart = portrait.map(|_| extra);
+    people_lod::simplify(src, &indices, &locked, (budget, tolerance), sources, portrait_chart)
 }
 
 // Builder installs sparse ranges consecutively. Only look back into the
@@ -1846,7 +1887,7 @@ impl Library {
                 let target = if residents { 24_000 } else { 40_000 };
                 let budget = locks.as_ref().map_or(target, |b| b.body_budget(0, target));
                 let mut tier = reduce(&mesh.tier, budget, 0.0012, &mesh.extra,
-                    fit.as_ref().map(|f| (f, 1)), Some(&mut sources), Some((hero, offset, shoulder)))?;
+                    fit.as_ref().map(|f| (f, 1)), Some(&mut sources), Some((hero, offset, shoulder, &mesh.morphs)))?;
                 let extra: Vec<_> = sources.iter().map(|&i| mesh.extra[i as usize]).collect();
                 let shell = take_eye_overlay(&mut tier, &extra, 0)?;
                 if let Some(locks) = &locks {
@@ -2162,6 +2203,31 @@ impl Library {
 #[cfg(test)]
 mod validation_tests {
     use super::*;
+
+    #[test]
+    fn portrait_reduction_keeps_open_fans_and_large_blinks_only() {
+        use crate::morphs::{AK_EYE_BLINK_L, AK_EYE_BLINK_R, AK_JAW_OPEN};
+        let mut extra = vec![HeroVertexExtra::default(); 8];
+        for v in &mut extra[..5] {
+            v.attrs[3] = 0x11;
+        }
+        // A closed centre, a split perimeter and an unrelated cloth patch.
+        let mut locks = [false; 8];
+        locks[6] = true;
+        let fan = [0, 1, 2, 0, 3, 2, 0, 3, 4, 4, 1, 0, 5, 6, 7];
+        lock_face_seams(&fan, &extra, &mut locks);
+        assert_eq!(locks, [false, true, true, true, true, false, true, false]);
+
+        let dy = |key: usize, metres| pack_morph_delta(key as u16, Vec3::Y * metres, Vec3::ZERO);
+        let m = finalize_morphs(vec![
+            vec![dy(AK_EYE_BLINK_L, -0.004)],
+            vec![dy(AK_EYE_BLINK_R, 0.002), dy(AK_JAW_OPEN, 0.018)],
+            vec![dy(AK_EYE_BLINK_L, 0.002), dy(AK_EYE_BLINK_R, 0.002)],
+            vec![],
+        ]);
+        let lids: Vec<_> = m.vertex_header.iter().map(|&row| moving_lid(&m, row)).collect();
+        assert_eq!(lids, [true, false, true, false]);
+    }
 
     #[test]
     fn portrait_models_do_not_share_live_meshes_or_speech_controls() {

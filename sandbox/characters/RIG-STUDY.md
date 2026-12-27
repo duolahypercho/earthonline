@@ -33,3 +33,23 @@ Here “Humanoid” refers to the [VRM humanoid pose specification](https://gith
 * **Contact.** Ground proximity alone can mistake a low passing foot for a planted one. The game has measured soles and the terrain under each foot. It can use those together with relative motion, retain a stance anchor and release a swinging foot without lengthening the leg. Test on bends, slopes and a stop followed by a restart. Rigidly attached props and seated poses have their own targets.
 
 The bind-only rotation test runs without private art. The optional `installed_authored_body_studies_keep_measured_contact` test reads the two measured pivot sets through `EO_METAHUMAN_REST_STUDIES`. The shoe-surface tests in [fit/tests.rs](../../native/eo-agents/src/library/metahuman/fit/tests.rs) use the actual indexed footwear and the final pose rows.
+
+## Live expression simplification
+
+The native sandbox tested the installed reference, a Creator female study with the lob and a Creator male study with the source hairstyle. Both studies reuse corrected motion and the skin maps of the reference. The figures below compare each head with its own full mesh. They measure errors before joint animation. Each value in millimetres is the mean of the three separate 95th percentiles. Retest different source heads before treating the figures as population estimates.
+
+| Measurement | Previous live mesh | With face boundaries and eyelid travel |
+| --- | ---: | ---: |
+| Triangles, excluding the separate eye overlay | 38,633–38,634 | 38,633–38,634 |
+| Indexed face samples outside the reduced chart, total | 189 | 0 |
+| Neutral position | 1.567 | 1.536 |
+| Half blink | 0.259 | 0.222 |
+| Blink | 0.511 | 0.420 |
+| Jaw open | 0.875 | 0.810 |
+| Smile with jaw open | 0.974 | 0.898 |
+| Smile | 1.147 | 1.042 |
+| Rounded vowel | 1.136 | 1.027 |
+
+The reducer keeps open face fans and vertices that travel more than 3.5 mm under a full blink. It uses the head texture chart at twice the atlas weight in the simplification metric. This moves some of the existing triangle budget to the face. It adds no runtime vertex channels. A trial with twelve extra expression attributes also improved several poses, but generally consumed more temporary memory. Protecting every vertex that moved 1 mm sharpened the blink further at a cost to the neutral face and the jaw.
+
+All six motion errors improved on each head. The reference alone had higher neutral error, from 1.549 to 1.566 mm at the 95th percentile. Its maximum went from 10.137 to 11.453 mm. The worst neutral error over the set fell from 12.936 to 11.584 mm. The measurements do not rule out visible local defects. The [sandbox recipe](README.md) describes how to compute them on private assets.
