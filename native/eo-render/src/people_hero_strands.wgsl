@@ -603,10 +603,9 @@ fn strand_measured_radiance(world: vec3<f32>, t: vec3<f32>, v: vec3<f32>,
     let visibility = hero_sun_vis_iv(world, l_env, dist, iv) * hero_strand_dom_vis(world);
     var radiance = look.key.xyz * visibility
         * collection_strand(t, v, look.key_dir.xyz, color, r, specular, 1.0, 0.0);
-    let open = 1.0 - hero_sm_enclosure_iv(world, iv);
-    let rim = look.rim.xyz * open;
+    let rim = hero_rim_radiance_iv(world, l_env, iv);
     if (portrait) {
-        radiance += hero_sky_fill(l_env, open) * color;
+        radiance += hero_sky_fill(l_env, rim) * color;
     } else if (any(rim > vec3<f32>(0.0))) {
         radiance += rim * collection_strand(t, v, look.rim_dir.xyz, color, r, specular, 1.0, 0.0);
     }
@@ -661,7 +660,8 @@ fn strand_shade(in: StrandVertOut, measured: bool) -> vec3<f32> {
     let world = in.world_t.xyz;
     let tan = normalize(in.tan_edge.xyz);
     let v = normalize(hframe.cam_pos.xyz - world);
-    let inst = h_instances[in.smeta.x];
+    let slot = in.smeta.x;
+    let inst = h_instances[slot];
     if (measured) {
         let optics = unpack2x16unorm(in.smeta.z);
         return strand_measured_radiance(world, tan, v, in.color_cov.rgb, optics, hero_is_portrait(inst.rig_info.y));
@@ -685,7 +685,9 @@ fn strand_shade(in: StrandVertOut, measured: bool) -> vec3<f32> {
     let seed_f = f32((in.smeta.z >> 16u) & 255u) / 255.0;
     let beta_r = mix(select(0.095, 0.084, kind == 2u), 0.062, wet) * mix(0.84, 1.18, seed_f);
     let shift = (seed_f - 0.5) * 0.14;
-    let sm_enc = hero_sm_enclosure(world);
+    let iv = hero_eval_iv(world);
+    let dist_cam = length(hframe.cam_pos.xyz - world);
+    let sm_enc = hero_sm_enclosure_iv(world, iv);
     let out_w = 1.0 - sm_enc;
     let day_w = smoothstep(0.12, 0.55, lk_luma(look.key.xyz)) * out_w;
 
@@ -701,18 +703,19 @@ fn strand_shade(in: StrandVertOut, measured: bool) -> vec3<f32> {
 
     // Direct sun/key light attenuated by BOTH city shadow cascade AND 4-layer DOM volumetric hair self-shadow!
     let l_key = look.key_dir.xyz;
-    let vis_city = hero_sun_vis(world, n_shade);
+    let vis_city = hero_sun_vis_iv(world, n_shade, dist_cam, iv);
     let vis_dom = hero_strand_dom_vis(world);
     let vis_tot = vis_city * vis_dom;
-    let e_key = look.key.xyz * mix(select(0.10, 0.06, is_facial), 1.0, vis_tot) * out_w;
+    let e_key = look.key.xyz * vis_tot;
 
     var acc = e_key * sdr_marschner(tan, n_shade, v, l_key, albedo, beta_r, shift, tt_scale);
 
     let l_rim = look.rim_dir.xyz;
+    let rim = hero_rim_radiance_iv(world, n_shade, iv);
     if (hero_is_portrait(inst.rig_info.y)) {
-        acc += hero_sky_fill(n_shade, out_w) * albedo;
-    } else {
-        acc = acc + look.rim.xyz * sdr_marschner(tan, n_shade, v, l_rim, albedo, beta_r, shift, tt_scale) * (0.32 * mix(0.10, 1.0, day_w) * out_w);
+        acc += hero_sky_fill(n_shade, rim) * albedo;
+    } else if (any(rim > vec3<f32>(0.0))) {
+        acc += rim * sdr_marschner(tan, n_shade, v, l_rim, albedo, beta_r, shift, tt_scale) * (0.32 * mix(0.10, 1.0, day_w));
     }
 
     // Local clustered lights (SF streetlamps, shop windows, Bay Market LEDs):
@@ -753,28 +756,22 @@ fn strand_shade(in: StrandVertOut, measured: bool) -> vec3<f32> {
         }
     }
 
-    // Indirect irradiance (sealed indoors by `hero_sm_enclosure`) + strictly night-safe dark hair sheen!
-    let ind_irr = hero_indirect_irradiance(world, n_shade);
+    // Scattering and reflection both receive the shared local light field.
+    let ind_irr = hero_indirect_irradiance_iv(world, n_shade, dist_cam, iv);
     let k_ms_ind = clamp(0.62 + 0.40 * pow(max(c_lum, 1e-4), 0.35), 0.62, 1.02);
     let ind_diff = ind_irr * (albedo * k_ms_ind / HERO_PI);
 
-    let l_sky = normalize(vec3<f32>(0.0, 0.90, 0.0) + n_shade * 0.36);
-    let sky_e = max(look.hemi_sky.xyz * 0.45 + look.ambient.xyz * 0.30, vec3<f32>(0.0020, 0.0025, 0.0035));
-    let sky_gain = select(mix(0.055, 0.15, day_w), 0.035, is_facial) * out_w;
-    let sky_spec = sky_e * sdr_marschner(tan, n_shade, v, l_sky, albedo, max(beta_r * 1.30, 0.14), shift, tt_scale) * sky_gain;
-
-    let t_env = normalize(v - tan * dot(v, tan));
-    let r_aniso = reflect(-v, normalize(mix(n_shade, t_env, 0.55)));
+    let r_aniso = hero_hair_reflection(n_shade, tan, v);
     let fres_env = sdr_fresnel(max(dot(n_shade, v), 0.05));
     let env_w = clamp(fres_env * select(0.24, 0.10, is_facial), 0.006, 0.16);
-    let ind_spec = hero_env_occluded(hero_env_radiance_at(world, r_aniso, 0.24), ind_irr)
+    let ind_spec = hero_env_occluded(hero_env_radiance_at_iv(world, r_aniso, 0.24, iv), ind_irr)
         * (env_w * (0.45 + 0.55 * t_along) * mix(0.05, 0.85, day_w) * out_w)
         * mix(vec3<f32>(1.0), hair_hue_t, 0.65);
 
     let root_ao = mix(0.56, 1.0, smoothstep(0.0, 0.50, t_along)) * mix(0.70, 1.0, cyl_z);
     let dom_amb = mix(0.68, 1.0, vis_dom);
-    let rgb = strand_hdr((acc + (ind_diff + sky_spec + ind_spec) * dom_amb) * root_ao);
-    return hero_apply_fog(world, max(rgb, vec3<f32>(0.0)));
+    let rgb = strand_hdr((acc + (ind_diff + ind_spec) * dom_amb) * root_ao);
+    return hero_apply_fog_iv(world, max(rgb, vec3<f32>(0.0)), iv);
 }
 
 // Reject the other pass’s fragments before lighting. Both paths use explicit

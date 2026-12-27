@@ -37,6 +37,10 @@ mod wardrobe;
 mod lock_clearance;
 mod skin_sample;
 mod field_receivers;
+#[cfg(test)]
+mod groom_lighting_tests;
+#[cfg(test)]
+mod optical_receivers_tests;
 pub use skin_sample::PortraitSkinSample;
 pub use field_receivers::SWITCHES as HERO_LIGHT_FIELD_RECEIVER_SWITCHES;
 

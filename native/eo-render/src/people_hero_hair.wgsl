@@ -15,8 +15,7 @@
 //       * `kind == 3` (`HERO_GROOM_EYELASH`): dense graduated 3D curved eyelashes (glossy dark keratin)
 //       * `kind == 4` (`HERO_GROOM_STUBBLE`): slanted 3D individual cylindrical facial stubble whiskers
 //       * `kind == 5` (`HERO_GROOM_SCALP_CARD`): layered 3D cranial hair strand cards sampling 2K 8-col atlas
-//   - Full Sky-Hemisphere IBL + Night Streetlamp/Practical Marschner `R` & `TRT` specular sheen
-//     (eliminates pitch-black night hair voids!).
+//   - Scene environment IBL + clustered local light response.
 //   - Smooth post-SSSS hardware `ALPHA_BLENDING` fringe (`hero_hair_fringe_fs`) with zero
 //     opaque stochastic speckles on thin temple wisps and zero SSSS bleed over forehead bangs!
 
@@ -806,7 +805,7 @@ fn hhair_bundle_light(world: vec3<f32>, s: HeroHairSample, v: vec3<f32>,
         }
     }
     let fill = hero_indirect_irradiance_iv(world, n, d, iv) / HERO_PI;
-    let open_sky = hero_sky_fill(n, 1.0 - closed);
+    let open_sky = hero_sky_fill(n, hero_rim_radiance_iv(world, n, iv));
     let indirect = fill * (s.albedo * 0.74 + vec3<f32>(exposed * 0.031)) + open_sky * s.albedo;
     return hero_apply_fog_iv(world, (light + indirect) * s.depth_ao, iv);
 }
@@ -888,15 +887,16 @@ fn hhair_shade(in: HeroVertOut, s: HeroHairSample) -> vec3<f32> {
     let sm_enc = hero_sm_enclosure_iv(world, iv);
     let out_w = 1.0 - sm_enc;
     let l_rim = look.rim_dir.xyz;
+    let rim = hero_rim_radiance_iv(world, n_shade, iv);
     if (hero_is_portrait(inst.rig_info.y)) {
-        acc += hero_sky_fill(n_shade, out_w) * s.albedo;
-    } else if (out_w > 0.005) {
+        acc += hero_sky_fill(n_shade, rim) * s.albedo;
+    } else if (any(rim > vec3<f32>(0.0))) {
         let rim_bsdf = select(
             hhair_bsdf_fast(t, n_shade, v, l_rim, s.albedo, s.beta_r, s.shift_jitter),
             hhair_direct(s, t, n_shade, v, l_rim, tt_scale),
             close_hq,
         );
-        acc = acc + look.rim.xyz * rim_bsdf * (0.45 * mix(0.32, 1.0, day_w) * out_w);
+        acc = acc + rim * rim_bsdf * (0.45 * mix(0.32, 1.0, day_w));
     }
 
     // Local clustered lights (SF streetlamps, shop windows, Bay Market LEDs):
@@ -934,26 +934,8 @@ fn hhair_shade(in: HeroVertOut, s: HeroHairSample) -> vec3<f32> {
     let k_ms_ind = clamp(0.64 + 0.42 * pow(max(c_lum, 1e-4), 0.35), 0.64, 1.04);
     let ind_diff = ind_irr * (s.albedo * k_ms_ind / HERO_PI);
 
-    // Exposure-safe overhead sky-dome Marschner R+TRT sheen: keeps dark night hair deep silky espresso-black
-    // with cohesive streetlamp highlights (NEVER blowing into a silver-blue cardboard helmet under ×15 night EV!).
-    let l_sky = normalize(vec3<f32>(0.0, 0.90, 0.0) + n_shade * 0.36);
-    let sky_field = look.hemi_sky.xyz * 0.48 + look.ambient.xyz * 0.32;
-    let sky_e = select(max(sky_field, vec3<f32>(0.0025, 0.0030, 0.0040)), sky_field, hero_is_portrait(inst.rig_info.y));
-    let sky_ibl_gain = select(
-        mix(0.22, 0.16, day_w),
-        select(0.18, 0.08, s.groom_kind == HERO_GROOM_EYELASH || s.groom_kind == HERO_GROOM_EYEBROW),
-        is_facial_hair,
-    ) * out_w;
-    let sky_bsdf_raw = select(
-        hhair_bsdf_fast(t, n_shade, v, l_sky, s.albedo, max(s.beta_r * 1.4, 0.16), s.shift_jitter),
-        hhair_bsdf_tt(t, n_shade, v, l_sky, s.albedo, max(s.beta_r * 1.4, 0.16), s.shift_jitter, tt_scale),
-        close_hq,
-    );
-    let sky_bsdf = sky_bsdf_raw * sky_ibl_gain;
-    let sky_ibl_spec = sky_e * sky_bsdf * (0.46 + 0.54 * clamp(n_shade.y * 0.5 + 0.5, 0.0, 1.0));
-
-    let t_env = normalize(v - t * dot(v, t));
-    let r_aniso = reflect(-v, normalize(mix(n_shade, t_env, 0.55)));
+    // Scattering and reflection both receive the shared local light field.
+    let r_aniso = hero_hair_reflection(n_shade, t, v);
     let fres_env = hhair_fresnel(max(dot(n_shade, v), 0.05));
     var env_spec_w = clamp(fres_env * 0.28, 0.010, 0.18);
     if (s.groom_kind == HERO_GROOM_EYELASH || s.groom_kind == HERO_GROOM_EYEBROW) {
@@ -971,10 +953,10 @@ fn hhair_shade(in: HeroVertOut, s: HeroHairSample) -> vec3<f32> {
     // response above models an isolated cylinder, including its white
     // Fresnel flash. Fade its exposed solid angle toward the root while
     // retaining diffuse bounce from the skin below the hairs.
-    var lit = acc + ind_diff + sky_ibl_spec + ind_spec;
+    var lit = acc + ind_diff + ind_spec;
     if (is_facial_hair && s.integrated && hero_is_portrait(inst.rig_info.y)) {
         let exposed = mix(0.24, 0.63, smoothstep(0.16, 0.98, s.root_to_tip));
-        lit = (acc + sky_ibl_spec + ind_spec) * exposed + ind_diff;
+        lit = (acc + ind_spec) * exposed + ind_diff;
     }
     acc = lit * s.depth_ao;
 

@@ -59,6 +59,7 @@ fn heye_cornea_sun_env(
     sm_enc: f32,
     iv: IvEval,
     measured_eye: bool,
+    local_irr: vec3<f32>,
 ) -> vec3<f32> {
     let f0 = vec3<f32>(HEYE_CORNEA_F0);
     let f0_wet = vec3<f32>(0.042);
@@ -93,25 +94,14 @@ fn heye_cornea_sun_env(
         // Preserve probe/volume coverage and the actual reflected horizon.
         let sky = smoothstep(-0.06, 0.10, r.y);
         let sky_rad = hero_sh(r) * (lk_phys() * (1.0 - sm_enc) * sky / HERO_PI);
-        let incident = max(mix(env_r0, env_r1, 0.08), sky_rad);
+        let incident = hero_env_occluded(max(mix(env_r0, env_r1, 0.08), sky_rad), local_irr);
         // Single wet interface, complementary to transmitted iris radiance.
         return spec + incident * (fresnel * lid_shadow);
     }
-    let env_sharp = env_r0 * (fresnel * select(0.60, 0.72, HF_NPC_REALISM));
-    let env_soft = env_r1 * (fresnel * 0.08);
-    let day_w = smoothstep(0.12, 0.55, lk_luma(look.key.xyz)) * (1.0 - sm_enc);
-    let l_win = normalize(l_key * 0.45 + vec3<f32>(0.0, 0.85, 0.25));
-    let nl_win = max(dot(n_c, l_win), 0.0);
-    let win_gain = select(0.16, 0.24, HF_NPC_REALISM);
-    let win_pin = select(
-        vec3<f32>(0.0),
-        look.hemi_sky.xyz * (nl_win * win_gain * day_w) * hero_ggx(n_c, v, l_win, f0_wet, select(0.014, 0.011, HF_NPC_REALISM)),
-        nl_win > 0.0 && day_w > 0.01,
-    );
-    // (`--npc-realism`) Photographic upper-sky vs lower-ground corneal horizon contrast so close-up eyes read alive.
     let horizon_contrast = select(1.0, mix(0.68, 1.18, smoothstep(-0.08, 0.26, r.y)), HF_NPC_REALISM);
-    let env = min((env_sharp * horizon_contrast) + env_soft + win_pin, vec3<f32>(select(2.40, 2.60, HF_NPC_REALISM)));
-    spec = spec + env * mix(0.12, 1.0, lid_shadow);
+    let incident = env_r0 * select(0.60, 0.72, HF_NPC_REALISM) * horizon_contrast + env_r1 * 0.08;
+    let env = hero_env_occluded(incident, local_irr);
+    spec += env * fresnel * mix(0.12, 1.0, lid_shadow);
     return spec;
 }
 
@@ -284,17 +274,13 @@ fn heye_source_light(n: vec3<f32>, iris: vec3<f32>, bowl: vec3<f32>, weight: f32
 // highlight over the measured interface. Interior volumes take priority.
 fn heye_source_environment(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
                            rough: f32, enclosure: f32, iv: IvEval,
-                           portrait: bool, local_irr: vec3<f32>) -> vec3<f32> {
+                           local_irr: vec3<f32>) -> vec3<f32> {
     let r = reflect(-v, n);
     let environment = hero_surface_env_iv(world, r, rough, iv, true);
     let probe = hero_probe_sample(r, rough);
-    var incident = mix(environment, probe.rgb, probe.w * (1.0 - enclosure));
-    if (portrait) {
-        // Probe texels outside the captured geometry use the open sky.
-        // Bound the mixed radiance at the socket just as on the adjacent
-        // skin. The sun, lamps and wet highlights are separate lobes.
-        incident = hero_env_occluded(incident, local_irr);
-    }
+    // Uncovered probe texels see the exterior. Bound the combined
+    // reflection by the same incident light as the adjacent skin.
+    let incident = hero_env_occluded(mix(environment, probe.rgb, probe.w * (1.0 - enclosure)), local_irr);
     return incident * collection_fresnel(vec3<f32>(HEYE_SOURCE_F0), dot(n, v));
 }
 
@@ -522,7 +508,8 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         let l_key_m = look.key_dir.xyz;
         let vis_m = hero_key_vis_iv(world, ng, dist, iv_m, hero_inset_limit(world, ng, slot));
         let wrap_m = clamp((dot(ng, l_key_m) + 0.30) / 1.30, 0.0, 1.0);
-        var car_irr = look.key.xyz * vis_m * wrap_m + hero_indirect_irradiance_iv(world, ng, dist, iv_m);
+        let margin_irr = hero_indirect_irradiance_iv(world, ng, dist, iv_m);
+        var car_irr = look.key.xyz * vis_m * wrap_m + margin_irr;
         let men_env = smoothstep(0.02, 0.12, t_in) * (1.0 - smoothstep(0.86, 1.0, t_in)) * across;
         let n_men = normalize(ng + eye_up * (0.50 * (1.0 - v_lid * 0.45)));
         var car_spec_l = vec3<f32>(0.0);
@@ -547,7 +534,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         let car_diff = car_irr * (car_alb / HERO_PI) * 0.72;
         var car_spec = vec3<f32>(0.0);
         if (car_env > 0.005) {
-            car_spec = (heye_cornea_sun_env(world, ng, v, 0.85, 0.040, vis_m, sm_enc_m, iv_m, false) + car_spec_l) * (car_env * 0.55);
+            car_spec = (heye_cornea_sun_env(world, ng, v, 0.85, 0.040, vis_m, sm_enc_m, iv_m, false, margin_irr) + car_spec_l) * (car_env * 0.55);
         }
         let car_a = clamp(car_env * 0.58, 0.0, 0.58);
 
@@ -556,7 +543,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         let fres_m = 0.025 + 0.975 * pow(1.0 - nv_m, 3.8);
         var men_spec = vec3<f32>(0.0);
         if (men_env > 0.005) {
-            men_spec = (heye_cornea_sun_env(world, n_men, v, 1.0, 0.012, vis_m, sm_enc_m, iv_m, false) + men_spec_l) * (men_env * 0.95);
+            men_spec = (heye_cornea_sun_env(world, n_men, v, 1.0, 0.012, vis_m, sm_enc_m, iv_m, false, margin_irr) + men_spec_l) * (men_env * 0.95);
         }
         let men_a = clamp(men_env * (0.04 + 0.30 * fres_m), 0.0, 0.34);
 
@@ -585,6 +572,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         let n_men = normalize(ng + eye_up * 0.44);
         let wet_lid = select(cornea_lid, 1.0, edge);
         let portrait_margin = edge && HEYE_SOURCE_CHART && hero_is_portrait(inst.rig_info.y);
+        let local_irr = hero_indirect_irradiance_iv(world, ng, dist, iv_c);
         var margin_rough = HEYE_SOURCE_ROUGH;
         var cornea_spec: vec3<f32>;
         if (portrait_margin) {
@@ -593,15 +581,14 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             margin_rough = sqrt(sqrt(min(variance, 0.028) + pow(HEYE_SOURCE_ROUGH, 4.0)));
             let nl = max(dot(ng, look.key_dir.xyz), 0.0);
             let sun = hero_ggx(ng, v, look.key_dir.xyz, vec3<f32>(HEYE_SOURCE_F0), margin_rough);
-            let local_irr = hero_indirect_irradiance_iv(world, ng, dist, iv_c);
-            cornea_spec = heye_source_environment(world, ng, v, margin_rough, sm_enc_c, iv_c, true, local_irr)
+            cornea_spec = heye_source_environment(world, ng, v, margin_rough, sm_enc_c, iv_c, local_irr)
                 + min(look.key.xyz * vis_c * nl * sun, vec3<f32>(4.6));
         } else {
-            cornea_spec = heye_cornea_sun_env(world, ng, v, wet_lid, HEYE_CORNEA_ROUGH, vis_c, sm_enc_c, iv_c, edge);
+            cornea_spec = heye_cornea_sun_env(world, ng, v, wet_lid, HEYE_CORNEA_ROUGH, vis_c, sm_enc_c, iv_c, edge, local_irr);
         }
         var tear_boost = vec3<f32>(0.0);
         if (do_tb) {
-            tear_boost = heye_cornea_sun_env(world, n_men, v, 1.0, 0.014, vis_c, sm_enc_c, iv_c, false);
+            tear_boost = heye_cornea_sun_env(world, n_men, v, 1.0, 0.014, vis_c, sm_enc_c, iv_c, false, local_irr);
         }
         let cl_c = hero_light_cluster(world);
         for (var kc = 0u; kc < cl_c.y; kc = kc + 1u) {
@@ -631,20 +618,6 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             let pad = 0.5 / f32(textureDimensions(h_hd_body_albedo).x);
             let uv = vec2<f32>(0.5, 0.0) + clamp(in.uv * 0.5, vec2<f32>(pad), vec2<f32>(0.5 - pad));
             let coverage = textureSampleGrad(h_hd_body_albedo, h_samp_clamp, uv, i32(hd_layer), duvx * 0.5, duvy * 0.5).a;
-            if (!portrait_margin && hero_is_portrait(inst.rig_info.y)) {
-                // The tear margin is narrower than a pixel at conversational
-                // distance. Integrate the sun lobe over its normal footprint.
-                // The sky reflection sees the same enclosure as the cornea.
-                let cos_incidence = max(0.0, dot(ng, look.key_dir.xyz));
-                let spread = pow(clamp(variance * 1.75, 0.0028, 0.028), 0.25);
-                let highlight = hero_ggx(ng, v, look.key_dir.xyz, vec3<f32>(0.022), spread);
-                let reflected = reflect(-v, ng);
-                let skyward = smoothstep(-0.18, 0.68, reflected.y);
-                let incident = max(look.hemi_sky.xyz, hero_sh(reflected) * lk_phys());
-                let sky = (1.0 - sm_enc_c) * skyward * incident * (fresnel / HERO_PI);
-                let gloss = look.key.xyz * vis_c * cos_incidence * highlight;
-                cornea_spec = max(cornea_spec, sky) + min(gloss, look.key.xyz * 0.12);
-            }
             // Match transmission to the same interface used for the
             // reflected light on the portrait margin and globe.
             let film = collection_fresnel(vec3f(HEYE_SOURCE_F0), nv).x;
@@ -870,7 +843,8 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     let n_meniscus = normalize(ng + eye_up * 0.46);
 
     let iris_ind_scale = select(mix(0.78, 1.24, night_w), 1.0, direct_eye);
-    let ind_irr = hero_indirect_irradiance_iv(world, n_diff, dist, iv) * mix(1.0, iris_ind_scale, is_iris_px);
+    let local_irr = hero_indirect_irradiance_iv(world, n_diff, dist, iv);
+    let ind_irr = local_irr * mix(1.0, iris_ind_scale, is_iris_px);
     let wet_base = select(HEYE_CORNEA_ROUGH, HEYE_SOURCE_ROUGH, direct_eye);
     let filtered = pow(min(variance, 0.0016) + pow(wet_base, 4.0), 0.25);
     let wet_rough = select(HEYE_CORNEA_ROUGH, filtered, mapped_eye);
@@ -881,8 +855,8 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         let lid_visibility = 1.0 - iris_shadow * saturate(l_key.y);
         let key_contact = heye_lid_visibility(lid_contact, dot(lid_up, l_key));
         diffuse = e_key * (direct.x * lid_visibility * key_contact) * (base_albedo / HERO_PI);
-        let environment = heye_source_environment(world, film_n, v, wet_rough, sm_enc_e, iv,
-            hero_is_portrait(inst.rig_info.y), ind_irr) * (1.0 - dot(lid_contact, vec2f(0.65, 0.22)));
+        let environment = heye_source_environment(world, film_n, v, wet_rough, sm_enc_e, iv, local_irr)
+            * (1.0 - dot(lid_contact, vec2f(0.65, 0.22)));
         cornea_spec = (e_key * direct.y + environment) * cornea_lid;
         if (hero_is_portrait(inst.rig_info.y)) {
             // Resolve the finite highlight at glancing incidence. Integrate
@@ -905,7 +879,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
                 let azimuth = pow(max(0.0, dot(r, horizon)), 92.0);
                 let day = smoothstep(0.0, 0.46, l_key.y);
                 let sky_light = dome * (1.0 + azimuth * 19.0 * day);
-                let reflected = max(environment, hero_env_occluded(sky_light, ind_irr) * film_f * exposed);
+                let reflected = max(environment, hero_env_occluded(sky_light, local_irr) * film_f * exposed);
                 cornea_spec = (e_key * mix(direct.y, lobe.y, 0.64) + reflected) * cornea_lid;
             }
         }
@@ -915,11 +889,11 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         let key_diff_factor = mix(nl_sclera, nl_iris, is_iris_px);
         let sclera_sss = (1.0 - is_iris_px) * smoothstep(-0.35, 0.25, dot(ng, l_key)) * (1.0 - smoothstep(0.0, 0.55, dot(ng, l_key))) * vec3<f32>(0.26, 0.065, 0.032);
         diffuse = e_key * (vec3<f32>(key_diff_factor) + sclera_sss) * (base_albedo / HERO_PI);
-        cornea_spec = heye_cornea_sun_env(world, ng, v, cornea_lid, wet_rough, vis_key, sm_enc_e, iv, mapped_eye);
+        cornea_spec = heye_cornea_sun_env(world, ng, v, cornea_lid, wet_rough, vis_key, sm_enc_e, iv, mapped_eye, local_irr);
     }
     var tear_spec = vec3<f32>(0.0);
     if (do_tear) {
-        tear_spec = heye_cornea_sun_env(world, n_meniscus, v, 1.0, 0.010, vis_key, sm_enc_e, iv, mapped_eye);
+        tear_spec = heye_cornea_sun_env(world, n_meniscus, v, 1.0, 0.010, vis_key, sm_enc_e, iv, mapped_eye, local_irr);
     }
 
     // Single clustered local light loop for sclera/iris diffuse + cornea catchlight + tear meniscus

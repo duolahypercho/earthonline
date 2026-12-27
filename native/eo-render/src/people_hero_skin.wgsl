@@ -2042,22 +2042,23 @@ fn hskin_shade_combined(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f3
     }
 
     let l_rim = look.rim_dir.xyz;
+    let rim = hero_rim_radiance_iv(world, ng, iv);
     let profile = h_instances[slot].rig_info.y;
     if (hero_is_portrait(profile)) {
-        diffuse_acc += hero_sky_fill(n_d, out_w) * (s.albedo * s.ao * (1.0 - s.metal));
-    } else if (out_w > 0.005) {
+        diffuse_acc += hero_sky_fill(n_d, rim) * (s.albedo * s.ao * (1.0 - s.metal));
+    } else if (any(rim > vec3<f32>(0.0))) {
         let nl_rim_d = max(dot(n_d, l_rim), 0.0);
         if (nl_rim_d > 0.0) {
-            diffuse_acc = diffuse_acc + look.rim.xyz * (nl_rim_d * out_w) * (s.albedo * (1.0 - s.metal) / HERO_PI);
+            diffuse_acc = diffuse_acc + rim * nl_rim_d * (s.albedo * (1.0 - s.metal) / HERO_PI);
         }
         if (with_spec) {
             let nl_rim_s = max(dot(n_s, l_rim), 0.0);
             if (nl_rim_s > 0.0) {
                 if (s.profile_skin) {
-                    spec_acc += look.rim.xyz * (nl_rim_s * out_w) * hskin_lobes(s, n_s, v, l_rim, f0_s)
+                    spec_acc += rim * nl_rim_s * hskin_lobes(s, n_s, v, l_rim, f0_s)
                         * (s.pore_cav * s.mouth_spec_damp);
                 } else {
-                    spec_acc = spec_acc + look.rim.xyz * (nl_rim_s * out_w) * hero_ggx(n_s, v, l_rim, f0_s, s.rough_broad) * (broad_w * s.pore_cav * s.mouth_spec_damp);
+                    spec_acc = spec_acc + rim * nl_rim_s * hero_ggx(n_s, v, l_rim, f0_s, s.rough_broad) * (broad_w * s.pore_cav * s.mouth_spec_damp);
                 }
             }
         }
@@ -2280,12 +2281,13 @@ fn hskin_shade_spec_iv(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f32
     let l_rim = look.rim_dir.xyz;
     let nl_rim = max(dot(n, l_rim), 0.0);
     let profile = h_instances[slot].rig_info.y;
-    if (!hero_is_portrait(profile) && nl_rim > 0.0 && out_w > 0.005) {
+    let rim = hero_rim_radiance_iv(world, ng, iv);
+    if (!hero_is_portrait(profile) && nl_rim > 0.0 && any(rim > vec3<f32>(0.0))) {
         if (s.profile_skin) {
-            spec_acc += look.rim.xyz * (nl_rim * out_w) * hskin_lobes(s, n, v, l_rim, f0)
+            spec_acc += rim * nl_rim * hskin_lobes(s, n, v, l_rim, f0)
                 * (s.pore_cav * s.mouth_spec_damp);
         } else {
-            spec_acc = spec_acc + look.rim.xyz * (nl_rim * out_w) * hero_ggx(n, v, l_rim, f0, s.rough_broad) * (broad_w * s.pore_cav * s.mouth_spec_damp);
+            spec_acc = spec_acc + rim * nl_rim * hero_ggx(n, v, l_rim, f0, s.rough_broad) * (broad_w * s.pore_cav * s.mouth_spec_damp);
         }
     }
 
