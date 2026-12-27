@@ -46,6 +46,51 @@ impl Speech {
     }
 }
 
+/// A sample on the 60 Hz game input clock. The live facial controller
+/// still owns smoothing, anticipation and the coupled jaw and lip shapes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeechKey {
+    tick: u32,
+    cue: Speech,
+}
+
+pub struct SpeechTrack(Vec<(u32, SpeechVisemeInput)>);
+
+impl SpeechTrack {
+    pub fn new(keys: &[SpeechKey], end: u32) -> Result<Self> {
+        ensure!(
+            keys.len() >= 2
+                && keys[0].tick == 0
+                && keys.windows(2).all(|p| p[0].tick < p[1].tick)
+                && (end..=900).contains(&keys[keys.len() - 1].tick),
+            "speech_path needs increasing ticks from zero through the shot, at most 900"
+        );
+        let samples = keys.iter().map(|k| Ok((k.tick, k.cue.cue()?))).collect::<Result<_>>()?;
+        Ok(Self(samples))
+    }
+
+    pub fn at(&self, tick: u32) -> SpeechVisemeInput {
+        let i = self.0.partition_point(|(t, _)| *t <= tick);
+        let (start, a) = self.0[i - 1];
+        if tick == start || i == self.0.len() {
+            return a;
+        }
+        let (end, b) = self.0[i];
+        let w = (tick - start) as f32 / (end - start) as f32;
+        let lerp = |a: f32, b: f32| a + w * (b - a);
+        SpeechVisemeInput {
+            visemes: std::array::from_fn(|j| lerp(a.visemes[j], b.visemes[j])),
+            jaw_open: lerp(a.jaw_open, b.jaw_open),
+            lip_round: lerp(a.lip_round, b.lip_round),
+            vocal_energy: lerp(a.vocal_energy, b.vocal_energy),
+            stress_beat: lerp(a.stress_beat, b.stress_beat),
+            emotion_valence: lerp(a.emotion_valence, b.emotion_valence),
+            ..a
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct Diagnostic(BTreeMap<String, f32>);
 
@@ -94,6 +139,36 @@ pub fn active(frame: &HeroFrameOutput) -> BTreeMap<&'static str, f32> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn speech_track_has_exact_anchors_and_a_normalized_interior() {
+        let read = |t, v, jaw, valence| json!({"tick":t, "cue":{
+            "viseme":v, "jaw":jaw, "energy":0.6, "rounding":jaw, "stress":jaw, "valence":valence
+        }});
+        let keys: Vec<SpeechKey> = serde_json::from_value(json!([
+            read(0, "aa", 0.4, 0.8), read(8, "U", 0.2, -0.8), read(13, "PP", 0., 0.)
+        ])).unwrap();
+        let path = SpeechTrack::new(&keys, 13).unwrap();
+        for k in &keys {
+            assert_eq!(path.at(k.tick), k.cue.cue().unwrap());
+        }
+        for t in 0..=13 {
+            let input = path.at(t);
+            assert!(input.is_speaking && (input.visemes.iter().sum::<f32>() - 1.).abs() < 1e-6);
+        }
+        let mid = path.at(4);
+        assert_eq!((mid.visemes[VI_AA], mid.visemes[VI_U]), (0.5, 0.5));
+        assert!(mid.emotion_valence.abs() < 1e-6);
+        assert!((mid.jaw_open - 0.3).abs() < 1e-6 && mid.lip_round == mid.stress_beat);
+        assert!(SpeechTrack::new(&keys, 14).is_err());
+        assert!(SpeechTrack::new(&keys[1..], 8).is_err());
+        for ticks in [vec![], vec![0], vec![0, 0], vec![0, 10, 8], vec![0, 901]] {
+            let bad: Vec<SpeechKey> = ticks.into_iter().map(|t| {
+                serde_json::from_value(read(t, "aa", 0.4, 0.)).unwrap()
+            }).collect();
+            assert!(SpeechTrack::new(&bad, 0).is_err());
+        }
+    }
+
     #[test]
     fn speech_cannot_replace_the_diagnostic_path_and_vice_versa() {
         let parse = |name, rounding| {

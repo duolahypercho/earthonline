@@ -79,6 +79,8 @@ struct Shot {
     #[serde(default)]
     speech: Option<cue::Speech>,
     #[serde(default)]
+    speech_path: Option<Vec<cue::SpeechKey>>,
+    #[serde(default)]
     diagnostic_weights: Option<cue::Diagnostic>,
 }
 
@@ -179,12 +181,14 @@ impl Session {
         ids.clear();
         for shot in &self.shots {
             ensure!(!(shot.follow_eyes && shot.full), "follow_eyes requires a close view");
-            if let Some(speech) = &shot.speech {
+            if shot.speech.is_some() || shot.speech_path.is_some() {
                 ensure!(
-                    self.live_motion && shot.diagnostic_weights.is_none(),
-                    "speech requires live motion without diagnostic weights"
+                    self.live_motion && shot.diagnostic_weights.is_none()
+                        && !(shot.speech.is_some() && shot.speech_path.is_some()),
+                    "use one speech input with live motion and no diagnostic weights"
                 );
-                speech.cue()?;
+                if let Some(cue) = &shot.speech { cue.cue()?; }
+                if let Some(keys) = &shot.speech_path { cue::SpeechTrack::new(keys, shot.tick)?; }
             }
             if let Some(control) = &shot.diagnostic_weights {
                 control.weights()?;
@@ -243,6 +247,8 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
     let mut controller = HeroLocomotionController::default();
     let packed = lib.meta.motion.styled();
     let mut output = None;
+    let path = shot.speech_path.as_deref()
+        .map(|keys| cue::SpeechTrack::new(keys, shot.tick)).transpose()?;
     let end = 60 + shot.tick;
     let speech = shot.speech.as_ref().map(|s| s.cue()).transpose()?;
     let heading = f64::from(shot.heading_deg.to_radians());
@@ -330,7 +336,13 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
             emit_strands: true,
             pose_override: override_pose.as_ref(),
         };
-        if let Some(cue) = speech
+        // Replay every earlier cue at the simulation rate so facial
+        // smoothing sees the same history at a cut and in a sequence.
+        if let Some(track) = &path {
+            if tick + 12 >= 60 {
+                pool.set_speech_viseme(request.citizen_key, track.at(tick.saturating_sub(60)));
+            }
+        } else if let Some(cue) = speech
             && tick + 12 >= end
         {
             pool.set_speech_viseme(request.citizen_key, cue);
@@ -348,6 +360,14 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
         frame.instances.len() == 1 && !frame.live_bones.is_empty(),
         "no live pose"
     );
+    if let Some(track) = &path {
+        let q = track.at(shot.tick);
+        proof["speech_sample"] = json!({
+            "tick":shot.tick, "hz":60, "visemes":q.visemes,
+            "jaw":q.jaw_open, "rounding":q.lip_round, "energy":q.vocal_energy,
+            "stress":q.stress_beat, "valence":q.emotion_valence,
+        });
+    }
     proof["pose_rows_sha256"] = json!(eo_assets::glb::sha256_hex(bytemuck::cast_slice(&frame.live_bones)));
     Ok((agent, frame, proof))
 }
@@ -356,25 +376,9 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
 /// very same 3x4 palette and world transform sent to the GPU. Rotating
 /// the eyes in their sockets does not move the focus of the camera.
 fn face_frame(bind: &[[f32; 3]], frame: &HeroFrameOutput) -> Result<(Vec3, Vec3)> {
-    use eo_agents::pose_pool::{J_HEAD, J_LEYE, J_REYE};
-    use glam::{Quat, Vec4};
     let inst = frame.instances.first().context("no subject")?;
-    ensure!(
-        inst.rig_info[0] == 0 && bind.len() > J_REYE && frame.live_bones.len() >= 3 * (J_REYE + 1),
-        "missing fitted eye palette"
-    );
-    let rotation = Quat::from_array(inst.rot);
-    let origin = Vec3::from_slice(&inst.pos_scale);
-    let transform = |j: usize, v: Vec4| {
-        Vec3::from_array(std::array::from_fn(|k| {
-            Vec4::from_array(frame.live_bones[3 * j + k]).dot(v)
-        }))
-    };
-    let eye = |j: usize| transform(j, Vec3::from_array(bind[j]).extend(1.));
-    let centre = origin + rotation * (0.5 * inst.pos_scale[3] * (eye(J_LEYE) + eye(J_REYE)));
-    let forward = rotation * transform(J_HEAD, Vec3::Z.extend(0.));
-    ensure!(centre.is_finite() && forward.is_normalized(), "invalid head transform");
-    Ok((centre, forward))
+    ensure!(inst.rig_info[0] == 0, "unexpected sandbox pose slot");
+    eo_agents::rig::live_face_frame(bind, inst, &frame.live_bones).context("invalid fitted face pose")
 }
 
 fn camera(lib: &Library, model: u32, shot: &Shot, aspect: f32, eyes: Vec3) -> Result<Camera> {
@@ -638,7 +642,10 @@ fn main() -> Result<()> {
                     "dome_env":renderer.look.options.dome_env,
                 });
                 receipt["facial_controls"] = json!({
-                    "input": if shot.speech.is_some() {"speech"} else if shot.diagnostic_weights.is_some() {"diagnostic"} else {"live"},
+                    "input": if shot.speech_path.is_some() {"speech_path"}
+                        else if shot.speech.is_some() {"speech"}
+                        else if shot.diagnostic_weights.is_some() {"diagnostic"}
+                        else {"live"},
                     "active_morphs":cue::active(&frame),
                     "eye_target":actual.eye_target, "physiology":actual.physiology,
                 });

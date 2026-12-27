@@ -130,6 +130,41 @@ fn summary(mut mm: Vec<f32>) -> Value {
     json!({"samples":mm.len(),"median_mm":q(50),"p95_mm":q(95),"p99_mm":q(99),"max_mm":q(100)})
 }
 
+/// Resolve a chart-space mismatch into movement along the original
+/// surface normal and displacement in its tangent plane. The latter can
+/// distort the skin chart even when the silhouette stays still.
+fn surface_error(normal: [i8; 4], gap: Vec3) -> Result<(f32, f32)> {
+    let [x, y, z, _] = normal;
+    let n = Vec3::new(x as f32, y as f32, z as f32)
+        .try_normalize()
+        .context("missing full skin normal")?;
+    let offset = gap.dot(n);
+    Ok((1000. * offset, 1000. * (gap - n * offset).length()))
+}
+
+#[derive(Clone, Copy)]
+struct Witness {
+    vertex: usize,
+    uv: Vec2,
+    position: Vec3,
+    gap: Vec3,
+    normal_mm: f32,
+    tangent_mm: f32,
+}
+
+impl Witness {
+    fn report(self) -> Value {
+        json!({
+            "vertex":self.vertex,
+            "uv":self.uv.to_array(),
+            "position_m":self.position.to_array(),
+            "gap_mm":(1000. * self.gap).to_array(),
+            "normal_mm":self.normal_mm,
+            "tangent_mm":self.tangent_mm,
+        })
+    }
+}
+
 pub fn report(lib: &Library) -> Result<Value> {
     let cast = lib
         .meta
@@ -172,6 +207,9 @@ pub fn report(lib: &Library) -> Result<Value> {
     let ids = triangles(full).flatten().collect::<BTreeSet<_>>();
     ensure!(!ids.is_empty(), "full mesh has no skin");
     let mut rest = Vec::new();
+    let mut deviations = Vec::new();
+    let mut tangent = Vec::new();
+    let mut normal = Vec::new();
     let mut missed = [0usize; N];
     let mut motion: [Vec<f32>; N] = std::array::from_fn(|_| Vec::new());
     let mut displaced: [Vec<f32>; N] = std::array::from_fn(|_| Vec::new());
@@ -195,6 +233,13 @@ pub fn report(lib: &Library) -> Result<Value> {
         }
         if let Some((_, _, gap)) = best {
             rest.push(1000. * gap.length());
+            let (normal_mm, tangent_mm) = surface_error(lib.vertices[id].normal, gap)?;
+            tangent.push(tangent_mm);
+            normal.push(normal_mm.abs());
+            deviations.push(Witness {
+                vertex: id - lib.meshes[full as usize].base_vertex as usize,
+                uv: p.uv, position: p.pos, gap, normal_mm, tangent_mm,
+            });
         }
         for (case, dp) in p.motions.into_iter().enumerate() {
             if dp.length_squared() < 0.00015f32.powi(2) {
@@ -212,6 +257,16 @@ pub fn report(lib: &Library) -> Result<Value> {
             displaced[case].push(1000. * (gap + drift).length());
         }
     }
+    let mut neutral = summary(rest);
+    ensure!(neutral.is_object(), "no covered skin to measure");
+    neutral["absolute_normal"] = summary(normal);
+    neutral["tangent"] = summary(tangent);
+    let worst = |v: &mut [Witness], key: fn(&Witness) -> f32| {
+        v.sort_by(|a, b| key(b).total_cmp(&key(a)));
+        Value::Array(v.iter().take(12).copied().map(Witness::report).collect())
+    };
+    neutral["largest_gaps"] = worst(&mut deviations, |v| v.gap.length_squared());
+    neutral["largest_normal_offsets"] = worst(&mut deviations, |v| v.normal_mm.abs());
     let mut actions = json!({});
     for (case, (d, posed)) in motion.into_iter().zip(displaced).enumerate() {
         ensure!(!d.is_empty(), "no motion samples for {}", CASES[case]);
@@ -227,15 +282,22 @@ pub fn report(lib: &Library) -> Result<Value> {
     Ok(
         json!({"scope":"indexed skin, HD UV, sparse expression before skinning",
         "source":cast.source_head(0),"fit":cast.fitted_head(0),
-        "full_samples":ids.len(),"uncovered":ids.len()-rest.len(),"reduced_triangles":targets.len(),
+        "full_samples":ids.len(),"uncovered":ids.len()-deviations.len(),"reduced_triangles":targets.len(),
         "reduced_total":lib.meshes[small as usize].index_count / 3,
-        "neutral":summary(rest),"actions":actions}),
+        "neutral":neutral,"actions":actions}),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn errors_keep_signed_normal_separate_from_chart_drift() {
+        let (normal, tangent) = surface_error([0, -127, 0, 0], Vec3::new(0.003, 0.002, 0.004)).unwrap();
+        assert!((normal + 2.).abs() < 1e-5 && (tangent - 5.).abs() < 1e-5);
+        assert!(surface_error([0; 4], Vec3::ZERO).is_err());
+    }
+
     #[test]
     fn diagonal_and_paired_correctives_are_independent() {
         assert_eq!(strength(&poses()[0], 0x8000 | 23 * 257), 1.);
