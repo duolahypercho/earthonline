@@ -69,6 +69,8 @@ pub const MEMBERS: &[(&str, &str, &[&str])] = &[
     ("room_smooth.rs", "room-smooth", &["interior-volumes", "rt-gi", "lumen"]),
     ("room_edge_light.rs", "room-edge-light", &["interior-volumes", "rt-gi"]),
     ("room_lamp_limit.rs", "room-lamp-limit", &["interior-volumes", "rt-gi"]),
+    ("room_lamp_body.rs", "room-lamp-body", &["interior-volumes", "rt-gi"]),
+    ("room_window_rays.rs", "room-window-rays", &["interior-volumes", "rt-gi", "lumen", "probe-spatial-filter"]),
     ("thin_cloth.rs", "thin-cloth-light", &["rt-gi", "lumen", "lumen-isolated-gather", "physical-materials"]),
     ("ray_true_albedo.rs", "ray-true-albedo", &["rt-gi"]),
     ("ray_turf.rs", "ray-turf-tone", &["interior-volumes", "rt-gi", "one-lawn"]),
@@ -385,7 +387,28 @@ impl RoomSpec {
         self.marked(probe, asked())
     }
 
+    /// The spec is the room up to the inner faces of its walls and ceiling; the volume starts
+    /// `FADE_M` behind them. A face on the volume's own side had no weight (the weight rises from
+    /// the side inward), so where a plan gave its faces exactly, the whole wall counted as
+    /// outdoors: no rule of a room touched it (Beaver Street's plaster).
+    fn behind_the_faces(&self) -> RoomSpec {
+        let pad = FADE_M;
+        let along = |v: f64| v + pad;
+        RoomSpec {
+            origin: std::array::from_fn(|i| self.origin[i] - (self.across[i] + self.back[i]) * pad),
+            size: self.size.map(|d| d + 2.0 * pad),
+            top: self.top + pad,
+            doorway: self.doorway.map(along),
+            spans: self.spans.map(|s| s.map(along)),
+            ..*self
+        }
+    }
+
     fn marked(&self, probe: Option<([f32; 3], [f32; 3])>, mark: bool) -> Option<InteriorVolume> {
+        if mark { self.behind_the_faces().boxed(probe, mark) } else { self.boxed(probe, mark) }
+    }
+
+    fn boxed(&self, probe: Option<([f32; 3], [f32; 3])>, mark: bool) -> Option<InteriorVolume> {
         let mut flags = IV_SEAL_SKY | IV_MICRO_AO | IV_PARALLAX_PROBE;
         let shut = mark && self.closed && self.open == 0;
         for (on, bit) in [(self.closed, IV_SEAL_SUN), (self.tubes, IV_TUBE_SPEC), (mark, IV_ROOM_BASE), (shut, IV_ROOM_CLOSED)] {
@@ -890,6 +913,47 @@ pub const INTERIORS: &[(&str, usize, &str, Kind)] = &[
     ("eo-app/src/lifts.rs", 0, "the lift cars (their own lamps are lift_car.wgsl's)", Kind::Base { lamps: "" }),
     ("eo-landmarks/src/dolores_park.rs", 1, "Dolores Park pavilion", Kind::Open("open eaves")),
 ];
+
+#[cfg(test)]
+mod face_tests {
+    use super::*;
+
+    /// Points on the four walls, the ceiling and the floor a spec declares, and the share of them
+    /// its volume counts as outside (under half weight), with the box as the spec gives it
+    /// (`before`) and as the base makes it. Beaver Street's box, 6.72 x 12.36 m, turned as its lot.
+    #[test]
+    fn a_rooms_own_walls_floor_and_ceiling_are_in_the_room() {
+        let (a, b) = (0.6_f64.cos(), 0.6_f64.sin());
+        for (open, closed) in [(IV_PORTAL_FRONT | IV_PORTAL_BACK, false), (0, true), (IV_PORTAL_FRONT | IV_PORTAL_LEFT, false)] {
+            let spec = RoomSpec { origin: [100.0, -40.0], across: [a, b], back: [-b, a], size: [6.72, 12.36], floor: 20.0, top: 29.8, open, closed, doorway: [0.0, 6.72], reach: 3.5, ..Default::default() };
+            let now = spec.marked(None, true).unwrap();
+            let was = spec.boxed(None, true).unwrap();
+            for enclosed in [false, true] {
+                let out = |v: &InteriorVolume| {
+                    let (mut outside, mut all) = (0usize, 0usize);
+                    let n = 40;
+                    for i in 0..=n {
+                        for j in 0..=n {
+                            let (s, t) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+                            let (x, z, y) = (s * spec.size[0], s * spec.size[1], spec.floor + t * (spec.top - spec.floor));
+                            let faces = [(0.0, z, y), (spec.size[0], z, y), (x, 0.0, y), (x, spec.size[1], y),
+                                (x, t * spec.size[1], spec.top), (x, t * spec.size[1], spec.floor)];
+                            for (x, z, y) in faces {
+                                let at = [(spec.origin[0] + a * x - b * z) as f32, y as f32, (spec.origin[1] + b * x + a * z) as f32];
+                                outside += usize::from(v.weight_for(at, enclosed) < 0.5);
+                                all += 1;
+                            }
+                        }
+                    }
+                    100.0 * outside as f64 / all as f64
+                };
+                let (before, after) = (out(&was), out(&now));
+                println!("open {open:#x} closed {closed} enclosed {enclosed}: faces outside the room {before:.1} % before, {after:.1} % after");
+                assert_eq!(after, 0.0);
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
