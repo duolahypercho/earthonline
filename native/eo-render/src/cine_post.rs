@@ -3511,7 +3511,9 @@ impl CineGpu {
             u.cam10[2] = crate::lab::toggle_u32("dusk_cap_centi", 70) as f32 / 100.0;
             // (`--room-exposure`) the hyper camera's alone
             if crate::look::shader_features().hyper_tonemap {
-                u.cam10[0] = volumes_indoor.unwrap_or(0.0).clamp(0.0, 1.0) * crate::natural_sky::room_exposure();
+                // (`--interior-light`) a garage deck and a station are rooms to it too
+                let room = if crate::room_base::one_meter() { meter } else { volumes_indoor };
+                u.cam10[0] = room.unwrap_or(0.0).clamp(0.0, 1.0) * crate::natural_sky::room_exposure();
                 // (lab toggle `room_ev_centi`) a shot's exposure held by hand, in place of the meter
                 u.cam10[1] = crate::lab::toggle_u32("room_ev_centi", 0) as f32 / 100.0;
             }
@@ -3526,7 +3528,7 @@ impl CineGpu {
         } else {
             None
         };
-        if camera && station_indoor > 0.0 {
+        if camera && station_indoor > 0.0 && !crate::room_base::one_meter() {
             u.apply_station_indoor(station_indoor);
         }
         if let Some(indoor) = shade_indoor {
@@ -3548,7 +3550,8 @@ impl CineGpu {
         if let (true, Some(share)) = (camera, meter) {
             u.apply_indoor_meter(share, sun_alt_deg);
             if crate::indoor_meter::reach_on() {
-                u.apply_indoor_reach(volumes_indoor.unwrap_or(0.0), share, sun_alt_deg, hour_exposure);
+                let room = if crate::room_base::one_meter() { share } else { volumes_indoor.unwrap_or(0.0) };
+                u.apply_indoor_reach(room, share, sun_alt_deg, hour_exposure);
             }
             if crate::window_view::on() {
                 u.apply_window_view(share, sun_alt_deg, crate::look::shader_features().hyper_tonemap && !crate::one_camera::enabled());
