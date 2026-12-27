@@ -758,7 +758,7 @@ pub(crate) fn emit_with_grip_receipt(
                 };
                 hand.wrist
                     + hand.fingers * ((0.076 + cuff) * s)
-                    + z * (0.021 * s + crate::rig::PHONE_M[2] * 0.5)
+                    + z * (crate::rig::phone_palm_depth(lib, npc, active_hand == "right") * s + crate::rig::PHONE_M[2] * 0.5)
             } else {
                 hand.wrist
                     + hand.fingers * (0.060 * s)

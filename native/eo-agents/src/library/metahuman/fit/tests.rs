@@ -1693,3 +1693,72 @@ fn portrait_hair_changes_the_silhouette_without_moving_the_face_or_body() {
         }
     }
 }
+
+#[test]
+fn fitted_phone_uses_the_same_palm_depth_in_both_socket_paths() {
+    use crate::{CLIP_PHONE, GpuAgent, motion::{Family, MotionRoots}, rig};
+    use eo_sim::output::HeldPropKind;
+    use glam::{Quat, Vec3, Vec4};
+    let Some((root, profile)) = optional() else { return };
+    let packs = MotionRoots::from_env();
+    if packs.clips.is_none() || packs.styles.is_none() {
+        eprintln!("missing motion packs, skipping the installed handset check");
+        return;
+    }
+    let mut lib = Library::motion_only_packed(42).unwrap().with_metahuman_fit(&root, &profile).unwrap();
+    lib.install_handheld_props(&eo_data::DataPaths::discover().unwrap().repo_root);
+    let model = lib.meta.metahuman_actor.as_ref().unwrap().models[0];
+    let rest = crate::pose_pool::actor_rest(&lib, model).unwrap();
+    let mesh = lib.meshes[lib.models[model as usize].meshes[0] as usize];
+    let start = mesh.base_vertex as usize;
+    let end = lib.meshes[lib.models[model as usize].meshes[1] as usize].base_vertex as usize;
+    let mut person = GpuAgent { model, clip: CLIP_PHONE, rot: Quat::IDENTITY.to_array(), scale: 1., ..Default::default() };
+    let slot = CLIP_PHONE as usize;
+    let mut checked = 0;
+    for (i, role) in lib.meta.motion.loops[slot].iter().enumerate() {
+        if !matches!(role.family, Family::Call | Family::Text) { continue; }
+        for phase in [0., 0.5, 0.9] {
+            person.clip_phase = lib.meta.motion.clip_phase(slot, i, phase);
+            let phone = crate::feed::person_held_phone_instance(&lib, &person, role.family).unwrap();
+            let attached = crate::props::emit_handheld_prop(&lib, &person, HeldPropKind::Phone, None, 0.).unwrap();
+            let centre = Vec3::from(phone.pos);
+            assert!(centre.distance(Vec3::from(attached.pos)) < 1e-5);
+            let (wrist, _, normal, _) = rig::right_hand(&lib, &person).unwrap();
+            let depth = (centre - wrist).dot(normal) - 0.5 * rig::PHONE_M[2];
+            assert!((depth - rest.phone_depth[1].unwrap()).abs() < 1e-5);
+            let rows: [[Vec4; 3]; 55] = std::array::from_fn(|j| rig::joint_rows(&lib, &person, j).unwrap());
+            let mut gap = f32::INFINITY;
+            let mut ear = f32::INFINITY;
+            let rotation = Quat::from_array(phone.rot).inverse();
+            let eye = Vec3::from(rest.bind[8]);
+            for v in &lib.vertices[start..end] {
+                let role = crate::vertex_role(v.tag);
+                let pos = Vec3::from(v.pos);
+                let hand = role == crate::M_ROLE_BODY_SKIN && v.joints.iter().zip(v.weights)
+                    .filter(|(j, _)| (31..47).contains(*j))
+                    .map(|(_, weight)| u16::from(weight)).sum::<u16>() > 127;
+                let pinna = role == crate::M_ROLE_FACE_SKIN && pos.x < -0.075
+                    && (pos.y - eye.y).abs() < 0.055 && (pos.z - eye.z + 0.075).abs() < 0.060;
+                if !hand && !pinna { continue; }
+                let p = pos.extend(1.);
+                let mut skin = Vec3::ZERO;
+                for (joint, weight) in v.joints.into_iter().zip(v.weights) {
+                    if weight == 0 { continue; }
+                    let row = rows[joint as usize];
+                    skin += Vec3::new(row[0].dot(p), row[1].dot(p), row[2].dot(p)) * (weight as f32 / 255.);
+                }
+                let local = rotation * (skin - centre);
+                if hand && local.x.abs() < 0.5 * rig::PHONE_M[0] && local.y.abs() < 0.5 * rig::PHONE_M[1] {
+                    gap = gap.min(-0.5 * rig::PHONE_M[2] - local.z);
+                }
+                if pinna { ear = ear.min(local.distance(Vec3::new(0., 0.055, 0.5 * rig::PHONE_M[2]))); }
+            }
+            assert!((0.0..0.002).contains(&gap), "{}: palm gap {gap}", role.role);
+            if role.family == Family::Call {
+                assert!(ear < 0.025, "{}: receiver distance {ear}", role.role);
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked >= 9);
+}

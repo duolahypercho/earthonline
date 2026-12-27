@@ -524,7 +524,7 @@ pub const LOUNGE_ROLES: [Role; 4] = [
 ];
 
 /// Bump when `LOUNGE_ROLES` or lounging `pose_edit` kinematics change (part of cache key only when `lounge_motions` is enabled).
-pub const LOUNGE_MOTIONS_VERSION: u32 = 4;
+pub const LOUNGE_MOTIONS_VERSION: u32 = 5;
 
 /// Duration (seconds) of the smooth one-shot `SitDown` skeletal transition clip.
 pub const SIT_DOWN_SECONDS: f32 = 0.70;

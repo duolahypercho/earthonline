@@ -11,6 +11,7 @@ pub(super) use contact::Footing;
 mod handover;
 mod hands;
 mod lounge;
+mod phone;
 
 use super::{BipPose, JOINT_PARENT, LIVE_POSE_JOINTS, sample_baked_frame};
 use crate::{
@@ -35,6 +36,7 @@ pub(crate) struct ActorRest {
     authored_ankles: Option<[Vec3; 2]>,
     shoes: [contact::Shoe; 2],
     hands: hands::Contacts,
+    pub(crate) phone_depth: [Option<f32>; 2],
 }
 
 fn swing(from: Vec3, to: Vec3) -> Result<Quat> {
@@ -222,6 +224,7 @@ impl ActorRest {
             authored_ankles: authored.then(|| [49, 53].map(|a| j[a] - base[a])),
             shoes: Default::default(),
             hands: Default::default(),
+            phone_depth: [None; 2],
         })
     }
 
@@ -342,6 +345,7 @@ impl ActorRest {
         src: u32,
         canonical: &[[f32; 3]],
         mesh: &[AgentVertex],
+        indices: &[u32],
     ) -> Result<u32> {
         for (shoe, foot) in self.shoes.iter_mut().zip([super::J_L_FOOT, super::J_R_FOOT]) {
             *shoe = contact::Shoe::measured(mesh, foot, Vec3::from(self.bind[foot]))?;
@@ -446,6 +450,15 @@ impl ActorRest {
             })
             .collect::<Vec<_>>();
         let support = (!lounge.is_empty()).then(|| lounge::Support::measure(mesh, &self.bind));
+        let calls = lib.meta.motion.loops[phone].iter()
+            .filter(|role| matches!(role.family, Family::Call | Family::Text))
+            .map(|role| {
+                let start = starts[phone] + role.first as usize;
+                (start..=start + role.frames as usize, role.family)
+            })
+            .collect::<Vec<_>>();
+        let mut handset = (!calls.is_empty()).then(|| phone::Contact::measure(mesh, indices, self));
+        self.phone_depth = handset.as_ref().map_or([None; 2], |contact| contact.depth);
         let base = u32::try_from(lib.bones.len() / 3)?;
         let mut rows = Vec::with_capacity(total * N * 3);
         let mut cycle = Vec::new();
@@ -468,6 +481,11 @@ impl ActorRest {
                 mapped = self
                     .grounded(&mapped, Vec3::ZERO, Quat::IDENTITY, 1., |_, _| 0., None)
                     .with_context(|| format!("measured sole contact at frame {k}"))?;
+            }
+            if let Some(handset) = &mut handset
+                && let Some((_, role)) = calls.iter().find(|(span, _)| span.contains(&k))
+            {
+                handset.place(self, &mut mapped, *role);
             }
             if let Some(support) = &support
                 && let Some((_, role)) = lounge.iter().find(|(span, _)| span.contains(&k))

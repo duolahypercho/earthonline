@@ -4398,12 +4398,12 @@ pub fn person_held_phone_instance(
     }
 
     let s = person.scale;
-    let (wrist, fingers, palm_normal, lateral) = match clip_family {
-        Family::PhoneBrowse | Family::SitBenchPhone | Family::FaregateTap => crate::rig::right_hand(lib, person)?,
+    let ((wrist, fingers, palm_normal, lateral), right) = match clip_family {
+        Family::PhoneBrowse | Family::SitBenchPhone | Family::FaregateTap => (crate::rig::right_hand(lib, person)?, true),
         _ => match (crate::rig::left_hand(lib, person), crate::rig::right_hand(lib, person)) {
-            (Some(l), Some(r)) if l.0.y > r.0.y + 0.10 * s => l,
-            (_, Some(r)) => r,
-            (Some(l), None) => l,
+            (Some(l), Some(r)) if l.0.y > r.0.y + 0.10 * s => (l, false),
+            (_, Some(r)) => (r, true),
+            (Some(l), None) => (l, false),
             (None, None) => return None,
         },
     };
@@ -4418,7 +4418,12 @@ pub fn person_held_phone_instance(
     let x = y.cross(z).normalize_or(Vec3::X);
     let rot = Quat::from_mat3(&glam::Mat3::from_cols(x, y, z)).normalize();
     let phone_pos = if along_fingers {
-        wrist + fingers * (0.076 * s) + z * (0.021 * s + crate::rig::PHONE_M[2] * 0.5)
+        let depth = if matches!(clip_family, Family::Call | Family::Text) {
+            crate::rig::phone_palm_depth(lib, person, right)
+        } else {
+            0.021
+        };
+        wrist + fingers * (0.076 * s) + z * (depth * s + crate::rig::PHONE_M[2] * 0.5)
     } else {
         wrist
             + fingers * (0.060 * s)

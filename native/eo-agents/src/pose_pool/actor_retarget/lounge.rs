@@ -96,7 +96,14 @@ impl Support {
             let mut dy = [lift; 4];
             for side in 0..2 {
                 if arms[side] {
-                    dy[side] = -h[side + 1].min(0.);
+                    // Prone wrists may already be high because the initial
+                    // retarget clipped the reach. Seat the measured hand
+                    // surface and allow the elbow to bend as the wrist moves.
+                    dy[side] = if role == Family::LieStomach {
+                        -h[side + 1]
+                    } else {
+                        -h[side + 1].min(0.)
+                    };
                 }
                 if !free {
                     dy[side + 2] = -h[side + 5];
@@ -121,9 +128,10 @@ impl Support {
                 let lower = fit.offset[a + 2].length();
                 let mut reach = upper + lower - 0.0005;
                 if role == Family::LieStomach && i < 2 {
+                    // Keep a soft bend while the wrist takes up the remaining reach.
                     reach = (upper * upper
                         + lower * lower
-                        + 2. * upper * lower * 7.0_f32.to_radians().cos())
+                        + 2. * upper * lower * 18.0_f32.to_radians().cos())
                     .sqrt();
                 }
                 // Never straighten the supporting elbow to reach the floor.
@@ -233,6 +241,62 @@ mod tests {
         }
         assert_eq!(pose.dq[12], before.dq[12]);
         assert!(pose.pos[0].y > before.pos[0].y);
+    }
+
+    #[test]
+    fn prone_contact_lowers_hovering_hands_without_moving_the_raised_feet() {
+        let sk = humans::bind();
+        let bind = std::array::from_fn(|i| sk.pos[i].to_array());
+        let fit = ActorRest::from_authored_metres(bind, bind).unwrap();
+        let (mut pos, mut rot) = (sk.pos.clone(), sk.rot.clone());
+        pose_edit::apply(
+            &sk,
+            &crate::motion::Edit::LieStomach,
+            &mut pos,
+            &mut rot,
+            18,
+            73,
+            None,
+        );
+        let mut pose = BipPose {
+            pos: std::array::from_fn(|i| pos[i]),
+            dq: std::array::from_fn(|i| rot[i]),
+        };
+        let before = pose.clone();
+        let point = |joint: usize, y: f32| {
+            let offset = pose.dq[joint].inverse() * Vec3::Y * (y - pose.pos[joint].y);
+            AgentVertex {
+                pos: (Vec3::from(bind[joint]) + offset).to_array(),
+                joints: [joint as u8, 0, 0, 0],
+                weights: [255, 0, 0, 0],
+                ..Default::default()
+            }
+        };
+        let support = Support::measure(
+            &[
+                point(0, 0.0),
+                point(12, 0.035),
+                point(31, 0.049),
+                point(47, 0.02),
+                point(51, 0.02),
+                point(49, 0.3),
+                point(53, 0.3),
+            ],
+            &bind,
+        );
+        support.settle(&fit, &mut pose, Family::LieStomach).unwrap();
+        let h = support.heights(&pose);
+        assert!(h[1].abs() < 0.0005 && h[2].abs() < 0.0005);
+        for joint in [0, 10, 29, 49, 50, 53, 54] {
+            assert_eq!(before.pos[joint], pose.pos[joint]);
+        }
+        for arm in [10, 29] {
+            let upper = pose.pos[arm + 1] - pose.pos[arm];
+            let lower = pose.pos[arm + 2] - pose.pos[arm + 1];
+            assert!(upper.angle_between(lower).to_degrees() > 17.);
+            assert!((upper.length() - fit.offset[arm + 1].length()).abs() < 0.00001);
+            assert!((lower.length() - fit.offset[arm + 2].length()).abs() < 0.00001);
+        }
     }
 
     #[test]

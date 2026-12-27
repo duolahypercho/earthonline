@@ -2066,7 +2066,7 @@ impl Library {
             };
             portrait.stature_m = Some(stature);
             if let Some(fit) = &mut fit {
-                gpu.skeleton = fit.rest.bake(&mut builder.lib, palette, &cast.pivots, &lod.vertices)?;
+                gpu.skeleton = fit.rest.bake(&mut builder.lib, palette, &cast.pivots, &lod.vertices, &lod.indices)?;
             }
             let skeleton = gpu.skeleton;
             for (level, dst) in gpu.meshes.iter_mut().enumerate() {

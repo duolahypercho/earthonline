@@ -793,12 +793,16 @@ fn apply_lie_stomach(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
         let hand_y = 0.056;
         let fdy = hand_y - elbow_want.y;
         let fhor = (fore_len * fore_len - fdy * fdy).max(0.01).sqrt();
-        let max_inward = ((elbow_want.x.abs() - 0.072) / fhor).clamp(0.05, 0.48);
+        // Reserve room for both thumbs after transferring to wider hands.
+        let max_inward = ((elbow_want.x.abs() - 0.072) / fhor).clamp(0.05, 0.32);
         let fwd_comp = (1.0 - max_inward * max_inward).max(0.1).sqrt();
         let hand_target = Vec3::new(elbow_want.x - sx * fhor * max_inward, hand_y, elbow_want.z + fhor * fwd_comp);
         reach_arm(sk, p, q, side, hand_target, elbow_want - sh);
-        orient_hand_smooth(sk, p, q, side, Vec3::new(-sx * max_inward, 0.0, fwd_comp), Vec3::NEG_Y);
-        curl_relaxed_hand_ex(sk, p, q, side, 0.34, 0.14);
+        // A slight roll onto the pad of the hand distributes contact
+        // across the palm and thumb instead of bracing on a fingertip.
+        let palm = Vec3::new(-sx * 0.19, -1.0, 0.0);
+        orient_hand_smooth(sk, p, q, side, Vec3::new(-sx * max_inward, 0.0, fwd_comp), palm);
+        curl_relaxed_hand_ex(sk, p, q, side, 0.04, 0.04);
     }
 
     // 5. Legs: thighs resting flat on blanket, knees at y = 0.088 m, calves bent
