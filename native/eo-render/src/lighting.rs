@@ -196,7 +196,7 @@ mod tests {
             ("far layer draw", format!("{}\n{}{}", look::city_shader_source_far(), crate::hlod::far_constants_wgsl(&crate::hlod::HlodOptions::from_env()), crate::hlod::draw_wgsl())),
             ("surf", crate::surf::shader_source()),
             // the far shore's, the water's and the prop wires' are composed in their `new`; this is their part.
-            ("look common + sky light core + look ext", format!("{}\n{}\n{}\n@group(1) @binding(0) var<uniform> look: Look;\n", look::look_common_source(), crate::wgsl!("sky_light_core.wgsl"), look::LOOK_EXT_WGSL)),
+            ("look common + sky light core + look ext", format!("{}\n{}\n{}\n@group(1) @binding(0) var<uniform> look: Look;\n", look::look_common_source(), &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")), look::LOOK_EXT_WGSL)),
         ]
     }
 

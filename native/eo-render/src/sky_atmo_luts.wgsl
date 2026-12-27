@@ -379,7 +379,22 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
         c = mix(c, blue * (dot(c, lw) / max(dot(blue, lw), 1e-12)), up);
     }
 
-    return max(mix(c_in, c, cw), vec3<f32>(0.0));
+    return max(at_dusk_cool(mix(c_in, c, cw), cth, sun_y), vec3<f32>(0.0));
+}
+
+// (`--true-sunset`, `more2.w`) from the sun 4 deg up only the sky toward it is warm: the earth's
+// shadow, the zenith and the sides are blue to grey with at most a soft pink. Red over 1.15 of
+// green or 1.1 of blue is bent back away from the sun, luminance kept. The city's walls take
+// this sky's light, so it is also what keeps them from glowing salmon.
+fn at_dusk_cool(c: vec3<f32>, cth: f32, sun_y: f32) -> vec3<f32> {
+    let w = skyu.more2.w * (1.0 - smoothstep(0.0, 0.07, sun_y)) * (1.0 - smoothstep(-0.2, 0.85, cth));
+    let cap = min(1.15 * c.g, 1.1 * c.b);
+    if (!(w > 0.0) || !(c.r > cap)) {
+        return c;
+    }
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let held = vec3<f32>(mix(c.r, cap + 0.15 * (c.r - cap), w), c.g, c.b);
+    return held * (dot(c, lw) / max(dot(held, lw), 1e-12));
 }
 
 /// Smooth refracted solar-disc limb visibility (`0..1`, strictly ascending smoothstep for Metal).
@@ -1034,12 +1049,15 @@ fn at_twilight_belt(lum: vec3<f32>, r: f32, dir: vec3<f32>, sun: vec3<f32>, el_h
     // the shadow's top, by the sun's depression (radians); the belt's middle over it
     let edge = max(-asin(clamp(sun.y, -1.0, 1.0)), 0.0) + 0.018;
     let shadow_c = vec3<f32>(0.76, 0.98, 1.60);
-    let rose_c = vec3<f32>(1.55, 0.84, 1.12);
+    // (`--true-sunset`) the belt is a soft, narrow pink: at (1.55, 0.84, 1.12) over 17 deg it
+    // stood salmon round half the sky and lit every wall with it
+    let soft = skyu.more2.w;
+    let rose_c = mix(vec3<f32>(1.55, 0.84, 1.12), vec3<f32>(1.12, 0.96, 1.10), soft);
     let shadow = shadow_c * (0.55 * l_top / dot(shadow_c, lw));
     let rose = rose_c * (1.02 * l_top / dot(rose_c, lw));
     // (eased over some 6 degrees each: at 2.5 the rose stood on the blue with a ruled edge)
     var c = mix(shadow, rose, smoothstep(edge - 0.035, edge + 0.075, el));
-    c = mix(c, lum, smoothstep(edge + 0.04, min(edge + 0.19, AT_BELT_TOP), el));
+    c = mix(c, lum, smoothstep(edge + 0.04, min(edge + mix(0.19, 0.12, soft), AT_BELT_TOP), el));
     // strongest opposite the sun, fading to the tables' own towards the sides
     let strength = mix(0.55, 1.0, smoothstep(-0.1, 0.9, anti));
     return mix(lum, c, w * away * strength);

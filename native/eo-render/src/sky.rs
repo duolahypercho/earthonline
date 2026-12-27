@@ -2172,7 +2172,7 @@ impl SkyGpu {
         let streak_words = if streaks_compiled { 1 + STREAK_CAP as u64 } else { 0 };
         // (`--lamp-streaks`) the cars' rear lamps' indices after them, only with both compiled in.
         let streak_words = streak_words + rear;
-        let clusters = buffer("sky-clusters", (ncl * (1 + CLUSTER_CAP as u64) + streak_words) * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
+        let clusters = buffer("sky-clusters", (ncl * (1 + CLUSTER_CAP as u64) + streak_words + crate::far_sun_shade::extra_words()) * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
         // The optional shadow atlas reuses this permutation, including its diagnostic readback.
         // Capture the feature here. The atlas can be created later, outside the shader scope.
         let share_shadow_order = sf_now.source_lighting;
@@ -4265,6 +4265,7 @@ impl SkyGpu {
             atmo_g
         };
         let spec_veil_key = if o.atmosphere && w.profile.vis_far < eo_sky::weather::CLEAR.vis_far * 0.97 && w.kind != eo_sky::Kind::Marine { 2.0 } else { 0.0 };
+        crate::far_sun_shade::pump(queue, &self.clusters, [m.sun.x as f64, m.sun.y as f64, m.sun.z as f64]);
         let natural = crate::natural_sky::uniform(m.sun.y as f64);
         // (the twilight share keys the tables with the medium: they read it)
         s.atmo_medium = [[atmo_m[0], atmo_m[1], atmo_m[2], (if o.cloud_sculpt { 1.0 } else { 0.0 }) + spec_veil_key + natural[0] * 0.25 + natural[2] * 0.001953125 + natural[3] * 0.00006103515625 + crate::natural_sky::lamps()[1] * 0.000030517578125 + crate::natural_sky::lamps()[2] * 0.0000152587890625], atmo_s, atmo_r, atmo_o, atmo_g];
