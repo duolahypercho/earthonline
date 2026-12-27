@@ -161,6 +161,7 @@ impl FaceSpace<'_> {
             &self.project(state)?,
             &anchor,
             (1., Vec3::ZERO),
+            None,
         )
     }
 
@@ -173,6 +174,18 @@ impl FaceSpace<'_> {
         target: &FaceState,
         anchor: &[Vec<Vec3>],
     ) -> Result<FaceFit> {
+        self.transfer_with_detail(source, target, anchor, None)
+    }
+
+    /// Reapply the registered skin residual to a smooth fit, before
+    /// rebinding the auxiliary surfaces and validating their anatomy.
+    pub fn transfer_with_detail(
+        &self,
+        source: &FaceState,
+        target: &FaceState,
+        anchor: &[Vec<Vec3>],
+        detail: Option<&super::SkinDetail>,
+    ) -> Result<FaceFit> {
         ensure!(
             anchor.len() == LAYOUT.len()
                 && anchor
@@ -184,7 +197,13 @@ impl FaceSpace<'_> {
         let reference = self.project(source)?;
         let n = self.model.rig().definition().joints.len();
         let (scale, shift, error) = register(&reference[n..n + LAYOUT[HEAD].1], &anchor[HEAD])?;
-        let mut result = self.apply(&reference, &self.project(target)?, anchor, (scale, shift))?;
+        let mut result = self.apply(
+            &reference,
+            &self.project(target)?,
+            anchor,
+            (scale, shift),
+            detail,
+        )?;
         result.registration_rms_mm = Some(error);
         Ok(result)
     }
@@ -195,6 +214,7 @@ impl FaceSpace<'_> {
         target: &[Vec3],
         anchor: &[Vec<Vec3>],
         frame: (f32, Vec3),
+        detail: Option<&super::SkinDetail>,
     ) -> Result<FaceFit> {
         let (scale, shift) = frame;
         let mut at = self.model.rig().definition().joints.len();
@@ -210,6 +230,9 @@ impl FaceSpace<'_> {
             }
             at += meshes[slot].len();
         }
+        let detail = detail
+            .map(|detail| detail.apply(self, &mut meshes[HEAD]))
+            .transpose()?;
         for attachment in &self.attachments {
             for (index, links) in attachment.links.iter().enumerate() {
                 let mut delta = Vec3::ZERO;
@@ -235,6 +258,7 @@ impl FaceSpace<'_> {
             joints,
             measurements,
             registration_rms_mm: None,
+            detail,
         })
     }
 

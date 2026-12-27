@@ -13,6 +13,7 @@
 //! See THIRD_PARTY_NOTICES.md.
 
 mod anatomy;
+mod detail;
 mod pca;
 mod solve;
 mod transfer;
@@ -25,6 +26,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub use anatomy::Measurements;
+pub use detail::{DETAIL_SHA256, DetailMetrics, SkinDetail};
+
+const MASK_SHA256: &str = "e378f4e958715f38229211b30beaae9f340d7699de2a7d7ae0cafc2ba2c2eaae";
 
 const HEAD: usize = 0;
 const TEETH: usize = 1;
@@ -54,6 +58,8 @@ pub struct FaceFit {
     /// Body registration residual above the neck, in millimeters.
     /// Present for [FaceSpace::transfer].
     pub registration_rms_mm: Option<f32>,
+    /// Measured surface adjustment, only for opted-in smooth sources.
+    pub detail: Option<DetailMetrics>,
 }
 
 pub struct FaceSpace<'a> {
@@ -127,11 +133,7 @@ impl<'a> FaceSpace<'a> {
     ) -> Result<Self> {
         for (name, bytes, hash) in [
             ("geo_and_bindpose.pca", pca_bytes, SHA256),
-            (
-                "masks_face.json",
-                masks_face_json,
-                "e378f4e958715f38229211b30beaae9f340d7699de2a7d7ae0cafc2ba2c2eaae",
-            ),
+            ("masks_face.json", masks_face_json, MASK_SHA256),
             (
                 "face_landmarks.json",
                 face_landmarks_json,

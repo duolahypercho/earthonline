@@ -50,12 +50,21 @@ Append a private recipe path as the fifth argument to `cook_expressions`. The pa
 | `measurements` | Absolute named pins override the preset. Tape measurements, including `Height`, `Across Shoulder`, `Chest`, `Waist` and `Hip`, use centimetres. `Fat`, `Muscularity` and `Masculine/Feminine` are calibration scores. |
 | `Glute Projection` | A measurement pin in centimetres. Fit the mean posterior depth of the gluteus region from the two femoral pivots. Pinning the hips as well can conflict with the outfit. |
 | `Body Volume` | A measurement pin in litres for the closed combined neutral surface, including the head. It does not measure weight in kilograms. |
+| `skin_detail` | Optional measured geometric detail for the registered smooth head and its original skin. Disabled by default. |
 | `local_skin` | Optional same-source adjustment to one or two local marks. Supply a private recipe with the chart and donor checks below. This preserves the input head, UV coordinates and pore residual. |
 | `complexion` | One-based resident slot 1 through 8 in the original private crowd. Slot 2 is the matched baseline. The low-frequency colour difference transfers onto the registered skin maps. Pores, anatomical marks and normal maps are shared. |
 | `hair_color` | Optional `{"crowd":"../metahuman-crowd","resident":3}`. Use that row's linear hair colour for fitted locks, brows and the curl underlay. Four authored swatches are available across eight slots. This leaves the iris, skin, haircut and original maps alone. |
 | `dye` | Optional `clay`, `indigo` or `oat`. Recolour the registered shirt, shorts and shoe upper in the compressed chart and crowd atlas. Omission preserves the original mint. All three share the same cut and piping. |
 
 The body transfer follows the original skeleton, keeps the neck seam together and carries the head rigidly with that seam. A 5 cm target change on the combined template moved the rendered crown about 4.4 cm. Use the fitted stature reported by the game for camera and clearance work. The solver and garment checks can reject an incompatible combination. Never silently retry with fewer pins.
+
+## Recover fitted surface detail
+
+Set `"skin_detail": true` in a private rest recipe only for one of the two registered smooth body fits. Place the matching `hf_variants.binary` beside the calibration masks. No other template or download is required for this option. The unedited control has a different detail state. The cooker rejects already sampled inputs, a changed source hash, a mismatched skin and an existing strong detail signature.
+
+The input skin names a measured field. Its 17,060 rows must match the positive mask in a 24,049-position head. The CPU pass works on quad edges before UV splitting. Ten smoothing steps retain the source boundary. The measurement replaces fine relief over the smoothed area, subject to the original body blend. The fitted result may differ from a full editor solve because this pass operates on the final registered rest.
+
+The cooker rebinds brow and lash strips, updates the hair attachment, checks the lips and blinks and resamples facial actions. Preserve the source head ID and seed for a detail-only edit. The head, attached geometry and expression digests change. The provenance records the model digest, reference, displacement and measured correlation. Compare the original and changed cast in the same camera and lighting before adopting either one. Both studies use the same base skin, so this operation supplies no new identities.
 
 ## Vary a local skin mark
 

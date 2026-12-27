@@ -74,6 +74,65 @@ pub(super) fn scalar(value: &Value) -> Result<f32> {
     Ok(f)
 }
 
+/// Read the two measured columns we need (unedited reference and skin).
+/// Unlike the shape model, this block ends with labels rather than bounds.
+pub(super) fn skin_columns(data: &[u8], mask: &[f32], reference: &str) -> Result<[Vec<Vec3>; 2]> {
+    const ROWS: usize = 17_060;
+    const COLS: usize = 153;
+    const JOINTS: usize = 870;
+    let mut r = Blocks(data);
+    for value in [0x8877_0001, 1, 1, 3, 30_705] {
+        ensure!(r.u32()? == value, "incompatible surface model");
+    }
+    r.take(30_705 * 12)?;
+    ensure!(r.name()? == "full", "expected a single surface region");
+    let columns = r.block(ROWS * 3, COLS)?;
+    let ids = r.block(ROWS, 1)?;
+    let mut ids = Blocks(ids);
+    let mut positions = Vec::with_capacity(ROWS);
+    for (i, &value) in mask.iter().enumerate() {
+        if value > 0. {
+            ensure!(
+                ids.u32()? == JOINTS + i,
+                "surface rows disagree with the skin mask"
+            );
+            positions.push(i);
+        }
+    }
+    ensure!(
+        positions.len() == ROWS && ids.0.is_empty(),
+        "missing surface rows"
+    );
+    let mut weights = Blocks(r.block(ROWS, 1)?);
+    for _ in 0..ROWS {
+        ensure!(
+            weights.u32()? == 1f32.to_bits() as usize,
+            "unexpected surface weight"
+        );
+    }
+    ensure!(r.u32()? == COLS && r.u32()? == 0, "surface label count");
+    let labels = (0..COLS).map(|_| r.name()).collect::<Result<Vec<_>>>()?;
+    ensure!(
+        r.0.is_empty() && labels.iter().collect::<HashSet<_>>().len() == COLS,
+        "ambiguous surface labels"
+    );
+    ensure!(labels[0] == "chr_0001", "unrecognized neutral control");
+    let index = labels
+        .iter()
+        .position(|&s| s == reference)
+        .context("unregistered skin reference")?;
+    let read = |column: usize| -> Result<Vec<Vec3>> {
+        let mut stream = Blocks(&columns[12 * ROWS * column..]);
+        let mut offsets = vec![Vec3::ZERO; mask.len()];
+        for (&i, p) in positions.iter().zip(stream.points(ROWS)?) {
+            ensure!(p.length() < 1., "surface detail exceeds calibration range");
+            offsets[i] = p;
+        }
+        Ok(offsets)
+    };
+    Ok([read(0)?, read(index)?])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

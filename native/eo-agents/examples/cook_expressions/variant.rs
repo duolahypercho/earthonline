@@ -48,6 +48,8 @@ struct Edit {
     physique: Option<String>,
     complexion: Option<ColorSource>,
     local_skin: Option<Value>,
+    #[serde(default)]
+    skin_detail: bool,
     hair_color: Option<ColorSource>,
     dye: Option<dye::Palette>,
     #[serde(default)]
@@ -217,13 +219,14 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         .plugin_root
         .join("MetaHumanCharacter/Content/Face/IdentityTemplate");
     let landmarks = read(&base.join("face_landmarks.json"), 4 << 20)?;
+    let masks = read(&base.join("masks_face.json"), 32 << 20)?;
     let space = FaceSpace::read(
         model,
         &read(
             &base.join("rig_calibration_models/geo_and_bindpose.pca"),
             256 << 20,
         )?,
-        &read(&base.join("masks_face.json"), 32 << 20)?,
+        &masks,
         &landmarks,
         &read(&base.join("bounds_config.json"), 8 << 20)?,
     )?;
@@ -276,8 +279,30 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         state = space.adjust_vertices(&state, &edits)?;
     }
     let old = space.transfer(&source, &source, &anchor)?;
-    let next = space.transfer(&source, &state, &anchor)?;
-    let changed = source.coefficients() != state.coefficients();
+    // Both of these smooth source fits were captured with geometry
+    // detail disabled. Do not layer the field over an unverified export.
+    let detail = if edit.skin_detail {
+        let portrait = &original.proof["inputs"]["portrait"];
+        ensure!(
+            matches!(original.target.as_str(),
+                "7800638a75d0a96cd8c0cbaabea7f41a3b8f8736219e940c45b57f2eae0761d4"
+                | "7fa82ae0e60c357a3d67e35f9df802654dc3be8bedd77503c82d40ad80b14f57")
+                && portrait["reference"] == "chr_0060"
+                && portrait["tone_migration"]["reference"] == 60
+                && sha(&original.part("skin.bc3")?) == "d3abbeb33d3751745485509cbffb015d7ef5aaf6395df92655a8b26896afbda2",
+            "expected the registered smooth head and matching skin reference"
+        );
+        Some(identity::SkinDetail::read(
+            &read(&base.join("hf_variants.binary"), 32 << 20)?,
+            &masks,
+            portrait["reference"].as_str().context("missing skin reference")?,
+        )?)
+    } else {
+        None
+    };
+    let next = space.transfer_with_detail(&source, &state, &anchor, detail.as_ref())?;
+    let edited_regions = source.coefficients() != state.coefficients();
+    let changed = edited_regions || next.detail.is_some();
     ensure!(
         changed
             || !edit.measurements.is_empty()
@@ -302,7 +327,9 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         surface::apply(&mut original.head, &head, model, &points)?;
         blink_report =
             blink::recalibrate(&mut original.head, &head.points, &points, model, &landmarks)?;
-        shift_pivots(&mut bind, model, &old, &next)?;
+        if edited_regions {
+            shift_pivots(&mut bind, model, &old, &next)?;
+        }
     }
     let state_bytes: Vec<_> = state
         .coefficients()
@@ -339,7 +366,7 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
     let eyes = &mut actor["hero"]["eyes"];
     for i in 0..2 {
         let p = bind[7 + i];
-        let radius = if changed {
+        let radius = if edited_regions {
             metrics.globe_radius_mm[i] * 0.001
         } else {
             eyes[i][3].as_f64().context("eye radius")? as f32
@@ -372,6 +399,14 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
     if !edit.region_offsets_mm.is_empty() {
         report["region_offsets_mm"] = json!(edit.region_offsets_mm);
     }
+    if let Some(surface) = &next.detail {
+        report["skin_detail"] = json!({
+            "reference":original.proof["inputs"]["portrait"]["reference"],
+            "model":identity::DETAIL_SHA256, "applied_to":"smooth fitted rest",
+            "moved":surface.moving, "peak_mm":surface.peak_mm, "p95_mm":surface.p95_mm,
+            "original_control_and_reference":surface.before, "fitted_reference":surface.after,
+        });
+    }
     if let Some(report_skin) = local_skin {
         report["local_skin"] = report_skin;
     }
@@ -394,10 +429,10 @@ pub fn apply(file: &Path, original: &mut Original, model: &Model) -> Result<()> 
         report["dye"] = dye::apply(palette, &original.proof["inputs"], &mut original.updated)?;
     }
     println!("fitted {}", report);
-    revise(original, bind_bytes, report, changed)
+    revise(original, bind_bytes, report, edited_regions)
 }
 
-fn revise(original: &mut Original, bind: Vec<u8>, report: Value, changed: bool) -> Result<()> {
+fn revise(original: &mut Original, bind: Vec<u8>, report: Value, edited_regions: bool) -> Result<()> {
     // The exact bounds must reflect the edited crown and the unedited soles.
     // Load any unchanged parts against the original digest before rehashing.
     let eom = [
@@ -459,7 +494,7 @@ fn revise(original: &mut Original, bind: Vec<u8>, report: Value, changed: bool) 
         "wrong source head"
     );
     let id = &mut inputs["identity"];
-    if changed {
+    if edited_regions {
         // Only facial calibration and the donor-neutral edit influence this
         // identity. Clothes, stature, hair, filenames and sampled pose never do.
         let basis = sha(format!("EO regional identity 1/{}", identity::SHA256).as_bytes());
