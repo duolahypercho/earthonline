@@ -6564,6 +6564,9 @@ fn shade(in: VOut) -> vec4<f32> {
         // the unlisted shares and the neon on kit buildings
         let cl_t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
         let cl_ob = objects[in.object];
+        if (kit_object && abs(n.y) < 0.4) {
+            rm_emit = rm_emit + s.albedo * lk_far_wall_light(in.world, n, in.world.y - cl_ob.min.y);
+        }
         rm_emit = rm_emit + cl_light(in.world, n, cl_ob.lod_group, cl_ob.min.y, cl_ob.max.y, kit_object, s.albedo,
             abs(dot(dpx.xz, cl_t)) + abs(dot(dpy.xz, cl_t)), abs(dpx.y) + abs(dpy.y))
             * (skyu.bloom_w2.z * look.rooms_env.x);

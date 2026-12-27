@@ -222,6 +222,42 @@ fn lk_pool_share(z: f32, far_z: f32, probe: bool) -> f32 {
 /// (`true_sky_level`) set by `look_light`; 0 where a module has no sky uniform.
 var<private> lk_grey_city: f32 = 0.0;
 
+// the far street lamps' colour (x units per lux x lamps on) and their gain over `xz`
+fn lk_far_lamp(xz: vec2<f32>) -> vec4<f32> {
+    // (`far_pool_gain`, natural_sky.rs; 0 reads as 1) the far pools lifted against the dusk sky
+    var far_gain = select(1.0, skyu.more.w, skyu.more.w > 0.0);
+    if (skyu.lamps.x > 0.0) {
+        // (`lamp_optics`) the same share as the near lamps' pools (sky_common.wgsl), so no
+        // line shows where the far map takes over; no lift past the night's own strength
+        far_gain = sky_dusk_lamp_share(look.sun.y, skyu.lamps.x);
+    }
+    var lamp_rgb = skyu.spare.rgb;
+    if (skyu.fog2.z > 0.0) {
+        // (`--night-colors`) the lit road under a district's lamps carries their colour
+        lamp_rgb = sky_district_lamp(xz) * dot(lamp_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    }
+    return vec4<f32>(lamp_rgb, far_gain);
+}
+
+// (`--city-lights`) the lamps' light on the foot of a wall past the frame's lamp lights: 0.6
+// of the street's illuminance on the upright face at the pavement, gone by 12 m up. Radiance
+// per albedo; `up` metres above the building's foot.
+fn lk_far_wall_light(world: vec3<f32>, n: vec3<f32>, up: f32) -> vec3<f32> {
+    if (!CL_ON || skyu.spare.w <= 0.0 || up < -1.0 || up > 12.0) {
+        return vec3<f32>(0.0);
+    }
+    let vz = dot(world - skyu.eye.xyz, skyu.cam_fwd.xyz);
+    let w = lk_pool_share(vz, skyu.cluster.y, frame.copy_step.z > 0.5);
+    if (w <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let at = world.xz + n.xz * 7.0; // the street it faces
+    let uv = (at - vec2<f32>(LK_LAMP_MAP_ORIGIN_M)) / (LK_LAMP_MAP_TEXEL_M * LK_LAMP_MAP_SIZE);
+    let lux = max(lk_lamp_texel(uv), mix(CL_LUX_STREET, CL_LUX_ARTERIAL, cl_arterial(at)));
+    let lamp = lk_far_lamp(at);
+    return lamp.rgb * (lamp.w * 0.6 * lux * (1.0 - smoothstep(2.0, 12.0, up)) * w / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
+}
+
 // (`--far-street-light`) a street's light from its lamps' pools past the frame's
 // lamp lights: the map's lux at the point, as outgoing Lambert radiance per albedo,
 // where the clustered lights stop (sky_light.wgsl `sky_local_lights_ao`: past the
@@ -247,19 +283,19 @@ fn lk_far_street_light(world: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
         lux = lk_nl_far_pools(world.xz);
     }
 // sf:end
-    // (`far_pool_gain`, natural_sky.rs; 0 reads as 1) the far pools lifted against the dusk sky
-    var far_gain = select(1.0, skyu.more.w, skyu.more.w > 0.0);
-    if (skyu.lamps.x > 0.0) {
-        // (`lamp_optics`) the same share as the near lamps' pools (sky_common.wgsl), so no
-        // line shows where the far map takes over; no lift past the night's own strength
-        far_gain = sky_dusk_lamp_share(look.sun.y, skyu.lamps.x);
+    var traffic = vec3<f32>(0.0);
+    if (CL_ON) {
+        // the street's mean light where the pools fall short of it, and on an arterial the
+        // traffic's head lamps (white, 6 lux over the carriageway) and tail lamps (red)
+        let art = cl_arterial(world.xz);
+        lux = max(lux, mix(CL_LUX_STREET, CL_LUX_ARTERIAL, art));
+        traffic = art * (vec3<f32>(6.0) + vec3<f32>(2.5, 0.05, 0.02));
     }
-    var lamp_rgb = skyu.spare.rgb;
-    if (skyu.fog2.z > 0.0) {
-        // (`--night-colors`) the lit road under a district's lamps carries their colour
-        lamp_rgb = sky_district_lamp(world.xz) * dot(lamp_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-    }
-    let pool = lamp_rgb * (far_gain * lux * w / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
+    let lamp = lk_far_lamp(world.xz);
+    let lamp_rgb = lamp.rgb;
+    let far_gain = lamp.w;
+    let unit = dot(lamp_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let pool = (lamp_rgb * (far_gain * lux) + traffic * unit) * (w / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
 // sf:SOURCE_LIGHTING+
     // A lamp's diffuse return belongs with local light. Routing through
     // surface emission would apply the emissive gain a second time.

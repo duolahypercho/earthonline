@@ -1934,6 +1934,7 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
     if (CL_ON && !roofish && sky_on(skyu.flags.x, SKY_LIGHTS) && look.rooms_env.x > 0.0) {
         // (`--city-lights`, rooms.wgsl `cl_light`)
         let cl_b = hl_group_top[in.group];
+        rm_emit = rm_emit + albedo * lk_far_wall_light(in.world, n, in.world.y - cl_b.x);
         let cl_t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
         let cl_fx = abs(dot(dpx.xz, cl_t)) + abs(dot(dpy.xz, cl_t));
         rm_emit = rm_emit + cl_light(in.world, n, in.group, cl_b.x, cl_b.y, true, albedo, cl_fx, abs(dpx.y) + abs(dpy.y))
