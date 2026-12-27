@@ -88,7 +88,11 @@ fn fx_eye_share(l: FxLight) -> f32 {
 @vertex
 fn sprite_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> FxOut {
     var out: FxOut;
-    let l = fx_lights[ii];
+    var l = fx_lights[ii];
+    // a flashing obstruction lamp (FAA L-864: 30 a minute): its phase in `dir.x`
+    if (l.kind == 2u && l.dir.x > 0.0) {
+        l.intensity = l.intensity * step(fract(skyu.wet.w / 2.0 + l.dir.x), 0.35);
+    }
     out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
     // a point light (kind 2: the bridges' aviation and necklace
     // lights) shows its source too, with no pool decal.

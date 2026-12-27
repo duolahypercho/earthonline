@@ -1624,6 +1624,19 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         let lift = world.city.meta.street_design.as_ref().and_then(|d| d.road_surface_lift).unwrap_or(0.0);
         let mut lamps = eo_sky::lights::place_street_lamps(&segs, |x, z| world.elevation.ground(x, z) + lift); // mut
         let fallback_count = lamps.len();
+        // (`--city-lights`) obstruction lamps on every building over 46 m
+        if eo_render::far_wear::city_lights() {
+            let mut beacons = Vec::new();
+            for (i, b) in world.city.buildings.iter().enumerate() {
+                let ring: Vec<[f64; 2]> = b.points.chunks_exact(2).map(|p| [p[0], p[1]]).collect();
+                if b.height <= 45.7 || ring.len() < 3 {
+                    continue;
+                }
+                let base = ring.iter().map(|p| world.elevation.ground(p[0], p[1])).fold(f64::MAX, f64::min);
+                beacons.extend(eo_landmarks::lights::tower_beacons(&ring, base, f64::from(b.height), (i as f64 * 0.618).fract()));
+            }
+            lamps.splice(0..0, eo_render::landmarks::sky_lamps(&beacons));
+        }
         // the landmarks' lights in the same gather, first so the cap
         // keeps them (none: the JS bridges and pier carry no lights).
         if let Some(l) = &world.landmarks {
