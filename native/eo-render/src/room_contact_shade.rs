@@ -40,6 +40,13 @@ pub(crate) const BOUNCE: f32 = 0.25;
 pub(crate) const FOOTPRINT_M: f32 = 0.7;
 /// Places of the spiral that reads it.
 const TAPS: u32 = 32;
+/// The trace passes over a face that lies along the surface within this of its plane, as a second
+/// copy of it (a coarser ground or wall a little over the drawn one). Outdoors 0.2 m. In a room
+/// the traced faces are the drawn ones, and a sofa's or a bed's base, a chair's stretcher or a low
+/// shelf stands level 5 to 20 cm over the floor: at 0.2 m the rays went through all of them, and
+/// the floor under them got no shade.
+pub(crate) const ROOM_LAYER_M: f32 = 0.015;
+const OUTDOOR_LAYER_M: f32 = 0.2;
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -90,6 +97,9 @@ pub(crate) fn contact(mut s: String) -> String {
         // the trace: in a room the share of open rays within `REACH_M`
         crate::rt_waves::swap(&mut s, "    let reach = ct.fwd.w;\n    let c = ct_pos(px);\n", "    var reach = ct.fwd.w;\n    let c = ct_pos(px);\n");
         crate::rt_waves::swap(&mut s, "    let world = c.xyz + ct.cam.xyz;\n    // Off the surface", &format!("    let world = c.xyz + ct.cam.xyz;\n    // (`--room-contact-shade`)\n    let rcs_room = rt_iv_eval(world).seal_sky > .05;\n    if (rcs_room) {{ reach = {REACH_M:?}; }}\n    // Off the surface"));
+        crate::rt_waves::swap(&mut s, "    if (rcs_room) { reach = 0.6; }\n", &format!("    if (rcs_room) {{ reach = 0.6; rcs_layer = {ROOM_LAYER_M:?}; }} else {{ rcs_layer = {OUTDOOR_LAYER_M:?}; }}\n"));
+        crate::rt_waves::swap(&mut s, "return abs(dot(nw, n)) * inverseSqrt(l2) > 0.9 && dot(hit_w - p_surf, n) < 0.2;", "return abs(dot(nw, n)) * inverseSqrt(l2) > 0.9 && dot(hit_w - p_surf, n) < rcs_layer;");
+        s.push_str("\nvar<private> rcs_layer: f32;\n");
         // (not with `--contact-visibility`, whose rays are already the share that meet nothing)
         if s.contains("        occ = occ + x * x;") {
             crate::rt_waves::swap(&mut s, "        occ = occ + x * x;\n", "        occ = occ + select(x * x, 1. - smoothstep(.4, .6, t), rcs_room);\n");
@@ -266,7 +276,7 @@ mod tests {
             let (contact, composite) = sources(f, true);
             assert!(validate(&contact, "contact").entry_points.iter().any(|e| e.name == ENTRY));
             validate(&composite, "composite");
-            assert!(contact.contains("if (rcs_room) { reach = 0.6; }") && contact.contains("1. - smoothstep(.4, .6, t), rcs_room)") == !contact_visibility);
+            assert!(contact.contains("if (rcs_room) { reach = 0.6; rcs_layer = 0.015; }") && contact.contains("1. - smoothstep(.4, .6, t), rcs_room)") == !contact_visibility);
             assert!(composite.contains("let traced = gb.rgb * e_eff * ao;") && !composite.contains("let ao = 1.0;"));
             let off = sources(f, false);
             assert!(!off.0.contains("rcs_") && !off.1.contains("rcs_"));
@@ -274,7 +284,8 @@ mod tests {
             // the trace's own three lines aside
             let was = contact
                 .replace("var reach = ct.fwd.w;", "let reach = ct.fwd.w;")
-                .replace("    // (`--room-contact-shade`)\n    let rcs_room = rt_iv_eval(world).seal_sky > .05;\n    if (rcs_room) { reach = 0.6; }\n", "")
+                .replace("    // (`--room-contact-shade`)\n    let rcs_room = rt_iv_eval(world).seal_sky > .05;\n    if (rcs_room) { reach = 0.6; rcs_layer = 0.015; } else { rcs_layer = 0.2; }\n", "")
+                .replace("dot(hit_w - p_surf, n) < rcs_layer;", "dot(hit_w - p_surf, n) < 0.2;")
                 .replace("occ = occ + select(x * x, 1. - smoothstep(.4, .6, t), rcs_room);", "occ = occ + x * x;");
             assert!(was.starts_with(&off.0));
             assert_eq!(composite.split_once("\n// (`--room-contact-shade`").unwrap().0.replace("let ao = rcs_factor(rel + look.cam_pos.xyz, inside);", "let ao = 1.0;"), off.1);
@@ -284,6 +295,19 @@ mod tests {
         assert!(!contact.contains("rcs_") && !composite.contains("rcs_"));
         assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--room-contact"));
         assert_eq!((with(false, percent), with(true, percent)), (0, 100));
+    }
+
+    /// The trace's test for a second copy of the surface, on the processor: what lies level over
+    /// a floor in a room is a thing.
+    #[test]
+    fn a_low_level_face_shades_the_floor_in_a_room() {
+        let second_copy = |facing: f32, over: f32, layer: f32| facing.abs() > 0.9 && over < layer;
+        for (what, over) in [("a sofa's base", 0.12), ("a bed's", 0.18), ("a chair's stretcher", 0.15), ("a low shelf", 0.08), ("a rug's edge", 0.02)] {
+            assert!(second_copy(1.0, over, OUTDOOR_LAYER_M), "{what} was passed through");
+            assert!(!second_copy(1.0, over, ROOM_LAYER_M), "{what} shades");
+        }
+        assert!(second_copy(1.0, 0.004, ROOM_LAYER_M), "the floor's own second face");
+        assert!(include_str!("rt_contact.wgsl").contains("dot(hit_w - p_surf, n) < 0.2;"));
     }
 
     /// The numbers the factor comes out with: a sofa's base that the trace reads 0.1 open with
