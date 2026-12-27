@@ -87,7 +87,18 @@ const CAM_SHADE_SLOT: u32 = CAM_SUNLIT_SLOT + 3u;
 // the balance goes for a mild and a strong cast (log2 red over blue), its limits, and the
 // meter's range (EV). The curve, the daylit key and the mild balance were fitted to the offline
 // reference of the stucco home's living room (mean error 3 of 255).
-var<workgroup> wg_room: array<atomic<u32>, 4>;
+var<workgroup> wg_room: array<atomic<u32>, 37>;
+// (the sunlit share: blocks nearer than this are the room's, not the window's view; how far over
+// the room's mean a sunlit one stands; the share of the frame at which the key starts to close and
+// has closed, and by how much, EV)
+const CAM_ROOM_NEAR_M: f32 = 8.0;
+const CAM_ROOM_SUN_OVER_EV: f32 = 3.0;
+const CAM_ROOM_SUN_SHARE: vec2<f32> = vec2<f32>(0.03, 0.07);
+const CAM_ROOM_SUN_CUT_EV: f32 = 0.7;
+const CAM_ROOM_SUN_BIN_EV: f32 = (CAM_HIST_HI - CAM_HIST_LO) / 32.0;
+// (the room's meter is slow, 1/s, for a change of under an EV or two: the camera moving in a room
+// does not pump it)
+const CAM_ROOM_RATE: f32 = 0.08;
 const CAM_ROOM_SLOT: u32 = CAM_SHADE_SLOT + 8u;
 const CAM_ROOM_SCALE: f32 = 256.0;
 const CAM_ROOM_OVER_MEDIAN_EV: f32 = 2.5;
@@ -159,7 +170,7 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
     if (SF_CAM_SHADE_BAL && li < 8u) {
         atomicStore(&wg_shade[li], 0u);
     }
-    if (li < 4u) {
+    if (li < 37u) {
         atomicStore(&wg_room[li], 0u);
     }
     if ((SF_CAM_FLARE || SF_CAM_ANAMORPHIC) && li == 0u) {
@@ -275,6 +286,11 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
                 let cy = lk_luma(cs);
                 let u = l + log2(max(cam_state.gain, 1e-6)) - log2(0.18);
                 let w = cam_meter_weight(uv) * smoothstep(-4.0, -3.0, u) * (1.0 - smoothstep(2.0, 3.0, u));
+                atomicAdd(&wg_room[4], 1u);
+                if (am >= 2.0 && am - 2.0 < CAM_ROOM_NEAR_M) {
+                    let bin = u32(clamp((l - CAM_HIST_LO) / CAM_ROOM_SUN_BIN_EV, 0.0, 31.0));
+                    atomicAdd(&wg_room[5u + bin], 1u);
+                }
                 if (w > 0.0 && cy > 1e-12) {
                     let q = min(cs / cy, vec3<f32>(8.0)) * (w * CAM_ROOM_SCALE);
                     atomicAdd(&wg_room[0], u32(q.r + 0.5));
@@ -328,7 +344,7 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
             atomicAdd(&cam_hist[CAM_SUNLIT_SLOT + li], v);
         }
     }
-    if (li < 4u) {
+    if (li < 37u) {
         let v = atomicLoad(&wg_room[li]);
         if (v > 0u) {
             atomicAdd(&cam_hist[CAM_ROOM_SLOT + li], v);
@@ -829,7 +845,18 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                 let mean = num / den;
                 let cd = exp2(mean) / max(look.key.w, 1e-12) * CAM_CD_PER_UNIT;
                 let day = clamp(log(cd / CAM_ROOM_CD.x) / log(CAM_ROOM_CD.y / CAM_ROOM_CD.x), 0.0, 1.0);
-                let room_ev = clamp(mix(CAM_ROOM_KEY_EV.x, CAM_ROOM_KEY_EV.y, day) - mean, -4.0, CAM_ROOM_MOST_EV);
+                // direct sun in the room: a photographer closes, so the patch keeps its pattern
+                var sunlit = 0.0;
+                let over = (mean + CAM_ROOM_SUN_OVER_EV - CAM_HIST_LO) / CAM_ROOM_SUN_BIN_EV;
+                for (var b = 0u; b < 32u; b = b + 1u) {
+                    sunlit = sunlit + f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 5u + b])) * clamp(f32(b) + 1.0 - over, 0.0, 1.0);
+                }
+                let share = sunlit / max(f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 4u])), 1.0);
+                let cut_ev = CAM_ROOM_SUN_CUT_EV * smoothstep(CAM_ROOM_SUN_SHARE.x, CAM_ROOM_SUN_SHARE.y, share);
+                var room_ev = clamp(mix(CAM_ROOM_KEY_EV.x, CAM_ROOM_KEY_EV.y, day) - cut_ev - mean, -4.0, CAM_ROOM_MOST_EV);
+                if (cine.cam10.y > 0.0) {
+                    room_ev = cine.cam10.y;
+                }
                 corr = mix(corr, room_ev, room_w);
                 lift_limit = mix(lift_limit, max(lift_limit, CAM_ROOM_MOST_EV), room_w);
             }
@@ -870,10 +897,12 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
 // sf:end
                     // (`--night-exposure`) about a second either way: a passing car does not pump it
                     rate = mix(rate, CAM_NIGHT_RATE, night_w);
+                    // (`--room-exposure`) a large change (through a door) still goes at once
+                    rate = mix(rate, CAM_ROOM_RATE, room_w * (1.0 - smoothstep(1.5, 3.0, abs(diff))));
                     ev = st.ev + eff * (1.0 - exp(-dt * rate));
                 }
             } else {
-                ev = st.ev + (target_ev - st.ev) * (1.0 - exp(-dt * mix(CAM_ADAPT_RATE, CAM_NIGHT_RATE, night_w)));
+                ev = st.ev + (target_ev - st.ev) * (1.0 - exp(-dt * mix(mix(CAM_ADAPT_RATE, CAM_NIGHT_RATE, night_w), CAM_ROOM_RATE, room_w * (1.0 - smoothstep(1.5, 3.0, abs(target_ev - st.ev))))));
             }
         }
         // Looking away from the opening releases the target immediately. Keep the
