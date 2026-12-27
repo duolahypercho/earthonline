@@ -102,6 +102,7 @@ impl Scalp {
         };
         let end = cut.vertices.len();
         let tied = cut.tied;
+        let crown_fit = cut.crown_fit;
         let fit_edge_rows = tied || cut.fit_edge_rows;
         let mut pin = |start: usize, across: usize, along: usize, fringe: bool| {
             let width = across + 1;
@@ -122,14 +123,25 @@ impl Scalp {
             } else {
                 for i in 0..width {
                     let p = rows[i].p;
-                    if p.z < 0.28 || !(-0.35..0.69).contains(&p.y) {
+                    let crown = crown_fit && !fringe && p.y >= 0.69 && p.z > 0.19;
+                    if !crown && (p.z < 0.28 || !(-0.35..0.69).contains(&p.y)) {
                         continue;
                     }
                     let shift = offset(p, if tied { 1.32 } else { 1.13 });
                     moved |= shift != Vec3::ZERO;
                     for j in 0..=along {
                         let row = &mut rows[j * width + i];
-                        let weight = if fringe { 1. } else { (1. - 5. * row.root_to_tip).max(0.) };
+                        let weight = if crown {
+                            // Continue the fitted leading line over the crown.
+                            // Fade out before the comb turns towards the ears.
+                            let h = (1. - 3.2 * row.root_to_tip).max(0.);
+                            let front = ((p.z - 0.19) / 0.12).clamp(0., 1.);
+                            h * h * (3. - 2. * h) * front
+                        } else if fringe {
+                            1.
+                        } else {
+                            (1. - 5. * row.root_to_tip).max(0.)
+                        };
                         row.p += shift * weight;
                     }
                 }
@@ -137,7 +149,13 @@ impl Scalp {
             if !moved {
                 return;
             }
-            let last = if fringe { along } else { (along / 5 + 1).min(along) };
+            let last = if fringe {
+                along
+            } else if crown_fit {
+                (along / 3 + 1).min(along)
+            } else {
+                (along / 5 + 1).min(along)
+            };
             for j in 0..=last {
                 for i in 0..width {
                     let k = j * width + i;
@@ -198,7 +216,10 @@ impl Scalp {
 // Keep the measured scalp's root triangles and radii. Reuse the face-triangle frames
 // consumed by the GPU skin pass and by the density bake. The long section
 // beyond each root is supplied by the combed sheets at every distance.
-fn comb(mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, style: PortraitHair) {
+fn comb(
+    mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, style: PortraitHair,
+) -> Vec<crate::portrait_hair::Lead> {
+    let mut leads = Vec::new();
     let knots = groom.verts_per_strand as usize;
     let mut lo = Vec3::splat(f32::MAX);
     let mut hi = -lo;
@@ -216,6 +237,19 @@ fn comb(mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, style: PortraitH
         let n = x.cross(c - a).normalize_or(Vec3::Y);
         let y = n.cross(x);
         let local = (root - scalp.center) / scalp.radii;
+        // Sample the source chord and bend before the long guide replaces
+        // control positions. Root triangles, radii and order are untouched.
+        if index < 4608 && knots == 16 && matches!(style, PortraitHair::Lob | PortraitHair::Ponytail)
+            && local.y >= 0.20 && local.z >= 0.15
+        {
+            let sample = |j: usize| {
+                let p = Vec3::from_slice(&control[j]);
+                (x * p.x + y * p.y + n * p.z) / scalp.radii
+            };
+            let departure = sample(8);
+            let bend = departure - sample(15) * 0.53;
+            leads.push(crate::portrait_hair::Lead { root: local, departure, bend });
+        }
         // The file is sorted by draw priority. Mix the strand id so the
         // first few thousand fibres also span the full range of departures.
         let bits = strand.clump_seed_mel.wrapping_mul(0x7feb_352d);
@@ -301,6 +335,7 @@ fn comb(mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, style: PortraitH
     }
     groom.aabb_min = lo.to_array();
     groom.aabb_max = hi.to_array();
+    leads
 }
 
 pub(super) struct Bound {
@@ -320,7 +355,7 @@ impl Bound {
         [across.min(width), along.min(length)]
     }
 
-    // At the last tier a 1×2 strip costs four triangles. Keep the
+    // At the last tier a 1?2 strip costs four triangles. Keep the
     // overlapping guides evenly spaced across each cut and leave at
     // least half the 900 triangles for the head and body.
     fn sheets(&self, level: usize) -> impl Iterator<Item = (u32, [usize; 2])> + '_ {
@@ -408,8 +443,9 @@ pub(super) fn bind(
     );
     // Remove the prior silhouette before any new fibre or shadow is baked.
     groom_map::strip_flyaways(mesh, groom.attach_tri_count)?;
-    comb(mesh, groom, scalp, style);
-    let cut = crate::portrait_hair::build(style, index, 0, true);
+    let leads = comb(mesh, groom, scalp, style);
+    let mut cut = crate::portrait_hair::build(style, index, 0, true);
+    crate::portrait_hair::follow_roots(&mut cut, &leads);
     Ok(attach(mesh, scalp, cut))
 }
 

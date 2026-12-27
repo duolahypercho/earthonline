@@ -3,6 +3,8 @@
 //! for a crowd cook, then split into overlapping sheets and loose strands for
 //! close inspection. Local +Y is up and +Z points out of the face.
 mod crop;
+mod flow;
+pub(crate) use flow::{Lead, shape as follow_roots};
 mod lob;
 mod ponytail;
 mod waves;
@@ -107,6 +109,7 @@ pub(crate) struct Cut {
     pub edge: Option<(usize, usize)>,
     pub tied: bool,
     pub fit_edge_rows: bool,
+    pub crown_fit: bool,
     // Optional near-field sampling plan for curved cuts. Each entry
     // points to an original grid and gives the desired reduced grid.
     pub portrait: Vec<(u32, [usize; 2], [usize; 2])>,

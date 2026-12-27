@@ -50,7 +50,7 @@ fn fall(t: f32, side: f32) -> Vec3 {
 }
 
 fn bundle(u: f32, t: f32, seed: f32, side: f32, inner: bool) -> Vec3 {
-    let s = t * (0.94 + 0.06 * seed);
+    let s = t * (0.925 + 0.075 * seed);
     let p = fall(s, side);
     let tangent = fall(s + 0.004, side) - fall(s - 0.004, side);
     let back = tangent.cross(Vec3::X).normalize();
@@ -61,7 +61,7 @@ fn bundle(u: f32, t: f32, seed: f32, side: f32, inner: bool) -> Vec3 {
     let radial = right * angle.cos() + back * angle.sin();
     let lift = (s * 4.).min(1.);
     let shape = 0.173 + 0.155 * lift * (2. - lift);
-    let taper = 1. - 0.78 * s.powi(4);
+    let taper = 1. - (0.82 + 0.04 * seed) * s.powi(4);
     let fold = 0.022 * (3. * angle + 7. * s).sin() + 0.014 * (6. * angle - 5. * s).cos();
     let wave = (seed - 0.5) * 0.065 + 0.03 * (s * 2.57 * PI + angle + seed).sin();
     let radius = (shape + (fold + wave) * lift) * taper;
