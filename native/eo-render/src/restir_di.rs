@@ -753,7 +753,7 @@ impl RestirDi {
             prev_vp,
             cam_pos_valid: [cam_pos[0], cam_pos[1], cam_pos[2], if self.has_history { 1.0 } else { 0.0 }],
             size: [half_w, half_h, full_w, full_h],
-            params: [frame_idx, M_INIT, MAX_TEMPORAL_M, if mode.history { u32::from(history_valid) } else { SPATIAL_NEIGHBORS }],
+            params: [frame_idx, M_INIT | u32::from(mode.top) << 16, MAX_TEMPORAL_M, if mode.history { u32::from(history_valid) } else { SPATIAL_NEIGHBORS }],
             tuning: [SPATIAL_RADIUS_PX, DEPTH_REL_TOL, NORMAL_DOT_MIN, NORMAL_BIAS_M],
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uni));
