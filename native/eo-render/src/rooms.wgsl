@@ -5142,7 +5142,7 @@ const CL_HOLIDAY: bool = false; // the light calendar (far_wear.rs): late Novemb
 // city-lights table: begin (tools/night_lights.py)
 const CL_N: u32 = 29u;
 const CL_AT = array<vec4<f32>, 29>(
-    vec4<f32>(1193.000, -2698.000, 14.000, 10.000),
+    vec4<f32>(1193.000, -2698.000, 35.000, 10.000),
     vec4<f32>(2268.000, -1929.000, 10.000, 12.000),
     vec4<f32>(2391.000, -888.000, 40.000, 60.000),
     vec4<f32>(2402.000, -1010.000, 28.000, 300.000),
