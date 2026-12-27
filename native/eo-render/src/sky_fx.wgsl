@@ -552,6 +552,15 @@ fn glitter_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
     return out;
 }
 
+fn fx_wave_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let h = vec4<f32>(dot(i, vec2<f32>(127.1, 311.7))) + vec4<f32>(0.0, 127.1, 311.7, 438.8);
+    let r = fract(sin(h) * 43758.5453);
+    return mix(mix(r.x, r.y, u.x), mix(r.z, r.w, u.x), u.y);
+}
+
 @fragment
 fn glitter_fs(in: FxOut) -> @location(0) vec4<f32> {
     let fp_g = max(length(dpdx(in.uv)), length(dpdy(in.uv)));
@@ -594,12 +603,11 @@ fn glitter_fs(in: FxOut) -> @location(0) vec4<f32> {
         // the ripples cut it into short level dashes, a couple of rows each, and
         // no two lamps' columns are alike in strength
         let seed = fract(sin(dot(floor(lp.xz), vec2<f32>(12.9898, 78.233))) * 43758.5453);
-        let row = in.clip.y * 0.45 + seed * 61.0 + skyu.wet.w * 1.3;
-        let k = floor(row);
-        let h0 = fract(sin(k * 91.7 + seed * 17.0) * 43758.5453);
-        let h1 = fract(sin((k + 1.0) * 91.7 + seed * 17.0) * 43758.5453);
-        let dash = smoothstep(0.35, 0.75, mix(h0, h1, smoothstep(0.0, 1.0, fract(row))));
-        lum *= (0.15 + 1.9 * dash) * mix(0.35, 1.35, seed);
+        // The waves are one set for every lamp: with a pattern of its own per
+        // lamp a necklace of hundreds averaged into a solid sheet. Level dashes
+        // about 22 x 2 pixels, mean 1 (INFERRED: sizes from night photographs).
+        let n = fx_wave_noise(vec2<f32>(in.clip.x / 22.0 + skyu.wet.w * 0.5, in.clip.y * 0.45 + skyu.wet.w * 1.3));
+        lum *= (0.12 + 3.2 * smoothstep(0.52, 0.72, n)) * mix(0.35, 1.35, seed);
     }
     // The range fog on the way to the eye, as the water draws its own.
     let vd = dot(s - skyu.eye.xyz, skyu.cam_fwd.xyz) * sky_path_density(s.y - skyu.eye.y);

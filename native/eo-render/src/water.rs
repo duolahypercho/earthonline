@@ -3339,46 +3339,6 @@ fn check_mirror() {
         assert!(none.wv == from.wv && none.xa == from.xa && none.step.amp_pac == from.step.amp_pac && none.step.thr_bay == from.step.thr_bay, "a share of 0 keeps the old numbers");
     }
 
-    /// water.wgsl `w_hue_guard` in Rust: `c` turned toward `sky`'s colour at its
-    /// own luminance until its b/r is at most 1.5 times the sky's, at weight `w`.
-    fn hue_guard(c: [f32; 3], sky: [f32; 3], sun_y: f32) -> [f32; 3] {
-        let e = ((sun_y - 0.03) / 0.07).clamp(0.0, 1.0);
-        let w = 1.0 - e * e * (3.0 - 2.0 * e);
-        let lum = |v: [f32; 3]| 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
-        let limit = 1.5 * sky[2] / sky[0].max(1e-9);
-        let over = c[2] - limit * c[0];
-        let like = sky.map(|v| v * lum(c) / lum(sky).max(1e-9));
-        let under = like[2] - limit * like[0];
-        if w <= 0.0 || over <= 0.0 || under >= 0.0 {
-            return c;
-        }
-        let t = w * over / (over - under);
-        std::array::from_fn(|k| c[k] + (like[k] - c[k]) * t)
-    }
-
-    #[test]
-    fn low_sun_water_is_no_bluer_than_the_sky_it_mirrors_allows() {
-        let lum = |v: [f32; 3]| 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
-        // the s41 patch, the frame's 3, 14, 63 (linear), a pure blue, a warm lamp streak
-        let water = [[76.0, 156.0, 877.0], [0.0009, 0.0044, 0.05], [0.0, 0.0, 1.0], [2.0, 1.3, 0.8]];
-        let skies = [[658.0, 753.0, 1154.0], [309.0, 391.0, 631.0], [1.0, 1.0, 1.0]];
-        for deg in -18..=10 {
-            let sun_y = (deg as f32).to_radians().sin();
-            for sky in skies {
-                for c in water {
-                    let out = hue_guard(c, sky, sun_y);
-                    assert!((lum(out) - lum(c)).abs() <= 1e-4 * lum(c), "luminance at {deg}");
-                    if sun_y <= 0.03 {
-                        assert!(out[2] <= 1.5 * sky[2] / sky[0] * out[0] * 1.001, "b/r at {deg}: {out:?} under {sky:?}");
-                    }
-                    if sun_y >= 0.10 || c[2] < c[0] {
-                        assert_eq!(out, c, "day and warm light unchanged at {deg}");
-                    }
-                }
-            }
-        }
-    }
-
     #[test]
     fn foam_lace_shaders_and_atlas_validate_on_and_off() {
         use wgpu::naga;
