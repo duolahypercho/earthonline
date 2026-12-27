@@ -165,9 +165,12 @@ impl Choice {
         taken
     }
 
-    /// The player at this car's driver door, trying a handle that does not give.
+    /// The player at this car's front door on their own side of it, trying a handle that does not
+    /// give (the driver's is behind the whole car from the passenger's).
     fn try_handle(&self, take: PullOut, player: &Player, cw: &CollisionWorld) -> Option<Transfer> {
         let rotation = Quat::from_array(self.car.rot);
+        let across = rotation.inverse() * (player.character.feet() - Vec3::from_array(self.car.pos).as_dvec3()).as_vec3();
+        let take = if across.x * take.door.side < 0.0 { take.far_door() } else { take };
         let station = (Vec3::from_array(self.car.pos) + rotation * take.station()).as_dvec3().with_y(player.character.feet().y);
         let look = (rotation * Vec3::new(-take.door.side, 0.0, 0.0)).as_dvec3();
         let transfer = Transfer::try_door(player, cw, station, look, take)?;
@@ -539,6 +542,33 @@ mod tests {
         assert!(at.distance(feet) < 0.05, "{at} from {feet}");
         player.character.teleport_feet(station + DVec3::new(0.0, 0.0, 3.0));
         assert!(Transfer::try_door(&player, &world, station, look, take).is_none(), "out of reach");
+    }
+
+    /// A locked car walked up to from its passenger's side: the door there is tried, not nothing.
+    #[test]
+    fn takeover_tries_the_door_on_the_side_one_stands_on() {
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let opts = CookOptions { vehicle_poses: true, fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() };
+        let lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &PeopleSource::Off, opts).unwrap();
+        let models = TrafficModels::load(&lib).unwrap();
+        for body in ["sedan", "wagon", "deliveryVan"] {
+            let model = lib.model(body).unwrap();
+            let car = GpuAgent { model, rot: Quat::IDENTITY.to_array(), scale: 1.0, ..Default::default() };
+            let take = (0..64).find_map(|key| door_script(&lib, model, key)).unwrap().locked();
+            let handle = handle_of(&lib, model).unwrap().as_dvec3();
+            for side in [1.0, -1.0] {
+                let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+                world.load_blocking(DVec3::ZERO, 60.0);
+                let mut player = Player::new(DVec3::new(side * (handle.x.abs() + 1.0), 0.0, handle.z), 0.0);
+                TrafficBodies::default().sync(&mut world, [super::super::TrafficPose { id: 72, datum: car.pos, pitch: 0.0, yaw: 0.0, chassis: models.chassis[model as usize].unwrap() }]);
+                world.physics.step();
+                let choice = nearby(&models, player.character.feet(), &TrafficPoses::default(), [(72, car)].into_iter(), true).pop().unwrap();
+                let tried = choice.try_handle(take, &player, &world).unwrap_or_else(|| panic!("{body} from side {side}: nothing happened"));
+                player.ticks += 180;
+                let at = tried.frame(&player, &world).unwrap().position;
+                assert!(at.x * side > 0.0 && (at.z - handle.z).abs() < 0.6 && at.x.abs() < handle.x.abs() + 0.9, "{body} from side {side}: tried at {at}, its handle {handle}");
+            }
+        }
     }
 
     #[test]

@@ -218,6 +218,14 @@ impl PullOut {
         Self { door, resist, cancel: None, shift: Vec3::ZERO }
     }
 
+    /// The front door on the other side of the car, a mirror of this one, for a walker who stands
+    /// there and only tries it.
+    pub fn far_door(self) -> Self {
+        let over = |p: Vec3| Vec3::new(-p.x, p.y, p.z);
+        let d = self.door;
+        Self::new(DoorSpec { side: -d.side, hinge: over(d.hinge), handle: over(d.handle), seat: over(d.seat), ..d }, self.resist)
+    }
+
     /// The same door, tried and not opened.
     pub fn locked(self) -> Self {
         Self::new(self.door, Resist::Locked)
