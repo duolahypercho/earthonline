@@ -216,11 +216,27 @@ fn lt_push(l: SkyLight) {
 // sf:SOURCE_LIGHTING&!GARAGE_LIGHTS+
     if (!lt_powered(l)) { return; }
 // sf:end
+    // Past the cap a light is lost in arrival order, so the far ones take a ticket
+    // (word 2) and stop at the cap less `LT_NEAR_KEEP`: the last places are the near
+    // lights', whatever order the dispatches run in (eo-render `light_list`).
+    if (distance(l.pos, skyu.eye.xyz) > LT_NEAR_M) {
+        if (atomicAdd(&lt_count[2], 1u) >= lt.counts.z - LT_NEAR_KEEP) {
+            return;
+        }
+    }
     let i = atomicAdd(&lt_count[0], 1u);
     if (i < lt.counts.z) {
         lt_frame[i] = l;
     }
 }
+
+// Lights within this of the eye, and the places of the list kept for them.
+const LT_NEAR_M: f32 = 80.0;
+const LT_NEAR_KEEP: u32 = 256u;
+// Word 3 of the counter is not cleared between frames: the last list's length,
+// or `LT_HOLD` for the one frame that keeps the last list.
+const LT_HOLD: u32 = 0xffffffffu;
+const LT_HOLD_OVER: u32 = 16u;
 
 /// (lighting, `--light-shadows`) A street lamp of the JS role (its colour's
 /// chromaticity is the role's 0xffc46a) in SF's 3000 K LED colour at the same
@@ -1317,6 +1333,11 @@ var<workgroup> ltr_more: array<vec2<u32>, 64>;
 fn lights_rank(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
     if (lid == 0u) {
         ltr_n = min(atomicLoad(&lt_count[0]), lt.counts.z);
+        // A list that comes out empty right after a full one is a dropout, not a dark
+        // street: that frame keeps the last list (its lights and cells still stand).
+        let last = atomicLoad(&lt_count[3]);
+        let hold = ltr_n == 0u && last != LT_HOLD && last > LT_HOLD_OVER;
+        atomicStore(&lt_count[3], select(ltr_n, LT_HOLD, hold));
     }
     let n = workgroupUniformLoad(&ltr_n);
     if (n == 0u) {
@@ -1422,9 +1443,12 @@ fn lt_cell_trim(lid: u32, count: u32, lo: vec3f, hi: vec3f) {
 @compute @workgroup_size(64)
 fn lights_cluster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
     if (lid == 0u) {
-        ltr_n = min(atomicLoad(&lt_count[0]), lt.counts.z);
+        ltr_n = select(min(atomicLoad(&lt_count[0]), lt.counts.z), LT_HOLD, atomicLoad(&lt_count[3]) == LT_HOLD);
     }
     let n = workgroupUniformLoad(&ltr_n);
+    if (n == LT_HOLD) {
+        return;
+    }
     let g = skyu.lights.yzw;
     let c = wid.x;
     let tx = c % g.x;
