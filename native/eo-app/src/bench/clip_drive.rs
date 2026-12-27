@@ -15,7 +15,9 @@
 //! road at `path_kmh`; with `drive` each entry's inputs hold from its `t` (s) on (`steer` -1..1,
 //! left positive). `speed_kmh` is the speed the car already has at the first frame. `obstacles`
 //! are parked cars the physics knows: a crash bends both under `--car-damage --crash-crumple`.
-//! Simulated traffic within `clear_m` of the car's way is not drawn (0: all drawn). The camera:
+//! Simulated traffic within `clear_m` of the car's way is not drawn (0: all drawn), and street-parked
+//! cars within `clear_parked_m` of it (never less than two half widths: what the car would pass
+//! through). The camera:
 //! `mount` rides with the car (offsets in the car's right, up and ahead, its heading eased over
 //! `lag_s`); `track` stands where the clip's `keys` put it and looks at the car; without either
 //! the keys are used as they are.
@@ -49,6 +51,8 @@ pub(super) struct Car {
     obstacles: Vec<Parked>,
     #[serde(default = "clear_m")]
     clear_m: f32,
+    #[serde(default)]
+    clear_parked_m: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -166,13 +170,16 @@ fn beside(at: DVec3, yaw: f64, o: [f64; 3]) -> DVec3 {
     at + right * o[0] + DVec3::Y * o[1] + ahead * o[2]
 }
 
-/// Whether a car at `p` stands within two cars' half widths of the way.
-fn in_the_way(way: &[[f64; 2]], p: [f64; 2]) -> bool {
+/// Two cars' half widths, m.
+const HALF_WIDTHS_M: f64 = 2.4;
+
+/// Whether a car at `p` stands within `reach_m` of the way.
+fn in_the_way(way: &[[f64; 2]], p: [f64; 2], reach_m: f64) -> bool {
     let p = glam::DVec2::from(p);
     way.windows(2).any(|w| {
         let (a, b) = (glam::DVec2::from(w[0]), glam::DVec2::from(w[1]));
         let t = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-9)).clamp(0.0, 1.0);
-        p.distance(a.lerp(b, t)) < 2.4
+        p.distance(a.lerp(b, t)) < reach_m
     })
 }
 
@@ -305,7 +312,8 @@ impl Drive {
     /// this world (late solids stay out of a lockstep one), so the car would be seen to pass
     /// through them. Those along the kerb stay.
     pub(super) fn unpark(&self, parked: &mut Vec<eo_agents::GpuAgent>) {
-        parked.retain(|a| !in_the_way(&self.way, [f64::from(a.pos[0]), f64::from(a.pos[2])]));
+        let reach = self.spec.car.clear_parked_m.max(HALF_WIDTHS_M);
+        parked.retain(|a| !in_the_way(&self.way, [f64::from(a.pos[0]), f64::from(a.pos[2])], reach));
     }
 
     /// The car (and the parked ones) handed to the renderer, with their damage, for this frame.
@@ -359,8 +367,8 @@ mod tests {
     #[test]
     fn only_a_car_in_the_way_is_in_the_way() {
         let way = [[0.0, 0.0], [100.0, 0.0]];
-        assert!(in_the_way(&way, [50.0, 1.5]));
-        assert!(!in_the_way(&way, [50.0, 3.0]) && !in_the_way(&way, [110.0, 0.0]));
+        assert!(in_the_way(&way, [50.0, 1.5], HALF_WIDTHS_M));
+        assert!(!in_the_way(&way, [50.0, 3.0], HALF_WIDTHS_M) && !in_the_way(&way, [110.0, 0.0], HALF_WIDTHS_M));
     }
 
     #[test]
