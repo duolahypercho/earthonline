@@ -3388,6 +3388,8 @@ impl SkyGpu {
         let registered = if self.source_lighting { registered.min(n) } else { 0 };
         self.registered_count.store(registered as u32, Ordering::Relaxed);
         let (sources, fallback) = lamps[..n].split_at(registered);
+        // (`--night-colors`) where the lit streets are, for the camera's night lift
+        crate::natural_sky::note_street_lamps(lamps[..n].iter().map(|l| l.pos));
         let gpu: Vec<GpuLight> = sources.iter().map(GpuLight::registered)
             .chain(fallback.iter().map(|l| GpuLight::for_gather(l, self.source_lighting))).collect();
         if !gpu.is_empty() {
@@ -4513,7 +4515,7 @@ impl SkyGpu {
             more: crate::natural_sky::more(),
             more2: crate::natural_sky::more2(),
             lamps: crate::natural_sky::lamps(),
-            fog2: crate::natural_sky::fog2(f.hour),
+            fog2: crate::natural_sky::fog2(f.hour, [cam.eye.x as f64, cam.eye.y as f64, cam.eye.z as f64]),
             atmo_g,
             cirrus: {
                 let c = decks.cirrus();

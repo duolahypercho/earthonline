@@ -353,13 +353,13 @@ pub fn morning_weight(hour: f64) -> f32 {
 /// `Sky::fog2`: x the fog top's drop (m; lab toggle `fog_top_drop_m`), y the
 /// morning's share of the bank's changes (billow shade, fogged cables; lab toggle
 /// `fog_morning`, per cent). Both 0 in the evening.
-pub fn fog2(hour: f64) -> [f32; 4] {
+pub fn fog2(hour: f64, eye: [f64; 3]) -> [f32; 4] {
     let morning = morning_weight(hour);
     let billows = strength("fog_billows", billows_on()) > 0.0;
     let dflt = if billows { (FOG_TOP_DROP_M as f32 * morning) as u32 } else { 0 };
     let drop = crate::lab::toggle_u32("fog_top_drop_m", dflt).min(200) as f32;
     let share = crate::lab::toggle_u32("fog_morning", (morning * 100.0) as u32).min(100) as f32 / 100.0;
-    [drop, share, strength("night_colors", night_colors_on()).min(1.0), 0.0]
+    [drop, share, strength("night_colors", night_colors_on()).min(1.0), street_weight(eye)]
 }
 
 /// The share of the street haze's clear-day part left past the lit fog's froxels
@@ -409,6 +409,42 @@ pub fn lamp_share(sun_alt_deg: f64, dome: f64, morning: bool) -> f64 {
 /// `--night-colors`: the city's lights in their sources' own colours, by
 /// building, floor and district, instead of near one warm white.
 pub const NIGHT_COLORS: [&str; 2] = ["--night-colors", "--no-night-colors"];
+
+/// The street lamps by 70 m plan cell, for `street_weight`.
+type LampCells = std::collections::HashMap<(i32, i32), Vec<[f32; 3]>>;
+static STREET_LAMPS: std::sync::Mutex<Option<LampCells>> = std::sync::Mutex::new(None);
+const STREET_CELL_M: f64 = 70.0;
+
+/// The city's street lamps as the sky's gather has them (sky.rs `set_lamps`).
+pub fn note_street_lamps(lamps: impl Iterator<Item = [f64; 3]>) {
+    let mut cells = LampCells::new();
+    for p in lamps {
+        let key = ((p[0] / STREET_CELL_M).floor() as i32, (p[2] / STREET_CELL_M).floor() as i32);
+        cells.entry(key).or_default().push([p[0] as f32, p[1] as f32, p[2] as f32]);
+    }
+    *STREET_LAMPS.lock().unwrap_or_else(|e| e.into_inner()) = Some(cells);
+}
+
+/// 0..1: the camera stands by a lit street, from the lamps within 70 m and
+/// 30 m of its height (a view from a hill or a roof has none). It moves
+/// smoothly with the camera.
+pub fn street_weight(eye: [f64; 3]) -> f32 {
+    let held = STREET_LAMPS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(cells) = held.as_ref() else { return 0.0 };
+    let (cx, cz) = ((eye[0] / STREET_CELL_M).floor() as i32, (eye[2] / STREET_CELL_M).floor() as i32);
+    let mut sum = 0.0;
+    for x in cx - 1..=cx + 1 {
+        for z in cz - 1..=cz + 1 {
+            for p in cells.get(&(x, z)).into_iter().flatten() {
+                let d = (p[0] as f64 - eye[0]).hypot(p[2] as f64 - eye[2]);
+                let high = (1.0 - ((p[1] as f64 - eye[1]).abs() - 15.0) / 15.0).clamp(0.0, 1.0);
+                sum += (1.0 - d / STREET_CELL_M).max(0.0).powi(2) * high;
+            }
+        }
+    }
+    let t = ((sum - 0.3) / 1.7).clamp(0.0, 1.0);
+    (t * t * (3.0 - 2.0 * t)) as f32
+}
 
 /// `lamp_white_balance`'s share under `--night-colors` (0.55 without it).
 pub const NIGHT_COLORS_WHITE_SHARE: f64 = 0.2;
@@ -630,5 +666,17 @@ mod balance_by_sun_tests {
         assert_eq!(w(7.0), 1.0);
         assert!((w(13.7) - 0.3).abs() < 1e-6);
         assert_eq!(w(29.5), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod street_weight_tests {
+    #[test]
+    fn natural_sky_street_weight_is_for_a_camera_among_lamps() {
+        // a street of heads 8 m up, 30 m apart
+        super::note_street_lamps((-5..=5).flat_map(|i| [[f64::from(i) * 30.0, 8.0, -7.0], [f64::from(i) * 30.0, 8.0, 7.0]]));
+        assert_eq!(super::street_weight([0.0, 1.6, 0.0]), 1.0);
+        assert_eq!(super::street_weight([0.0, 270.0, 0.0]), 0.0);
+        assert_eq!(super::street_weight([900.0, 1.6, 900.0]), 0.0);
     }
 }

@@ -677,19 +677,35 @@ fn rs_far_pull_back(vol_in: vec4<f32>, w: f32, sunward: f32) -> vec4<f32> {
 }
 // sf:end
 
+// (`--natural-twilight`) The clouds of a low sun and the blue hour, after every branch below has
+// had its say (the blue hour's own feathering reads the cloud volume itself, so a grade of its
+// input never reached it: flat violet shapes with cut edges stood brighter than the sky). Their
+// light and cover are the volume's over some nine half-resolution texels, so the edge is soft; the
+// colour a warm grey at sunset going to a dull mauve, darker than the sky after sunset; the cover
+// eased, thin edges first.
 fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
-    var vol_in = volume;
-    // (`--natural-twilight`) a cloud before a low sun or in the blue hour: lit by the whole sky and
-    // many times over in itself, it is a warm grey at sunset and a grey violet after, not the flat
-    // blue-violet of the sky's own light; after dark the city lights its base
-    if (skyu.natural.x > 0.0 && d <= 0.0 && sea_t >= 1e8 && look.sun.y < 0.10) {
-        let w = skyu.natural.x * (1.0 - smoothstep(0.03, 0.10, look.sun.y));
-        let tint = mix(vec3<f32>(1.12, 0.99, 0.86), vec3<f32>(1.06, 0.96, 1.10), smoothstep(0.0, -0.09, look.sun.y));
-        vol_in = vec4<f32>(mix(vol_in.rgb, tint * lk_luma(vol_in.rgb), 0.7 * w), vol_in.a);
-        if (skyu.amb_top.w > 0.0) {
-            vol_in = vec4<f32>(vol_in.rgb + sky_city_glow(ray, skyu.eye.xyz, skyu.amb_top.w) * ((1.0 - vol_in.a) * 0.6 * w), vol_in.a);
-        }
+    let graded = rs_aaa_vol_sky(volume, uv, dist, ray, d, sea_t);
+    if (!(skyu.natural.x > 0.0 && d <= 0.0 && sea_t >= 1e8 && look.sun.y < 0.10) || skyu.atmo3.x > 0.5) {
+        return graded;
     }
+    var clear_rgb = vec3<f32>(0.0);
+    var clear_w = 0.0;
+    var soft_a = volume.a;
+    let soft = rs_soft_twi_cloud(uv, volume, &clear_rgb, &clear_w, &soft_a);
+    let cover = clamp(1.0 - soft.a, 0.0, 1.0);
+    let w = skyu.natural.x * (1.0 - smoothstep(0.03, 0.10, look.sun.y)) * smoothstep(0.0, 0.12, cover);
+    if (!(w > 0.0)) {
+        return graded;
+    }
+    let after = smoothstep(0.0, -0.09, look.sun.y);
+    let tint = mix(vec3<f32>(1.12, 0.99, 0.86), vec3<f32>(1.07, 0.96, 1.04), after);
+    let light = tint * (lk_luma(soft.rgb) * mix(0.9, 0.5, after));
+    let thick = mix(1.0, soft_a, 0.75);
+    return mix(graded, vec4<f32>(light, thick), w);
+}
+
+fn rs_aaa_vol_sky(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
+    var vol_in = volume;
     if (!SF_AAA_AERIAL) {
         return vol_in;
     }
@@ -1010,7 +1026,12 @@ fn rs_photo_sky(rgb: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
 
 fn rs_scene(p: vec2<i32>, dims: vec2<i32>, vol: vec4<f32>) -> vec3<f32> {
     let c = textureLoad(rs_hdr, clamp(p, vec2<i32>(0), dims - 1), 0).rgb;
-    return max(c, vec3<f32>(0.0)) * vol.a + vol.rgb;
+    let out = max(c, vec3<f32>(0.0)) * vol.a + vol.rgb;
+    // the sky (no depth): here, so the pixel and the neighbours that clip its history agree
+    if (textureLoad(rs_depth, clamp(p, vec2<i32>(0), dims - 1), 0) <= 0.0) {
+        return rs_sky_colour(out);
+    }
+    return out;
 }
 
 // sf:AIR_LENS+
@@ -1391,6 +1412,32 @@ fn rs_heat_shimmer_cs(
     }
     let base_hdr = max(textureLoad(rs_hdr, p, 0).rgb, vec3<f32>(0.0));
     return (sh_hdr - base_hdr) * vol_a;
+}
+
+// The sky's colour held to a clear twilight's, on the scene's linear light: the tables drew the
+// blue hour at xy 0.18-0.22, 0.14-0.20 and the film curve pushed it on to the blue primary, where a
+// real zenith is about 0.24-0.26, 0.24-0.27. A blue past 1.7 of its luminance goes over to the
+// colour that the curve brings to that. After dark under `--night-colors` the sky takes the city's
+// navy violet, and gets back the lift the camera gives up by a lit street (`fog2.w`).
+fn rs_sky_colour(c: vec3<f32>) -> vec3<f32> {
+    var out = c;
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let y = dot(c, lw);
+    if (!(y > 0.0)) {
+        return c;
+    }
+    let w = skyu.natural.x * (1.0 - smoothstep(0.03, 0.10, skyu.atmo.y));
+    if (w > 0.0) {
+        let real = vec3<f32>(0.80, 0.99, 1.65);
+        let k = w * smoothstep(1.7, 2.4, c.b / y) * smoothstep(1.05, 0.85, c.r / y);
+        out = mix(out, real * (y / dot(real, lw)), k);
+    }
+    let night = skyu.fog2.z * sky_dark_weight(skyu.atmo.y);
+    if (night > 0.0) {
+        let navy = vec3<f32>(1.05, 0.95, 1.60);
+        out = mix(out, navy * (dot(out, lw) / dot(navy, lw)), 0.8 * night) * exp2(1.9 * skyu.fog2.w * night);
+    }
+    return out;
 }
 
 /// The resolved pixel and (`SF_CAMERA`) its distance for the camera's depth of field.
