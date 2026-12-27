@@ -42,6 +42,9 @@ fn rm_own_shell(world: vec3f, n: vec3f, o: vec3f, l: vec3f) -> f32 {
 }
 // rm:pass
 
+// The eye's reach to its own head and shoulders (m).
+const RM_OWN_HEAD_M: f32 = 0.55;
+
 struct RmParams {
     // x the most pixels traced a frame, y the view (0 none, 1 what the ray met, 2 how far,
     // 3 its light, 4 the own-copy skips), z 1: count, w 1: skip the own copy
@@ -240,8 +243,11 @@ fn rm_leave_cabin(o: vec3f, l: vec3f, own: u32) -> f32 {
         rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, past, RM_CABIN_REACH, o, l));
         while (rayQueryProceed(&rq)) {}
         let c = rayQueryGetCommittedIntersection(&rq);
-        if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE || (c.instance_custom_data & RT_DYN_BIT) == 0u) { break; }
-        if ((c.instance_custom_data & 0x7fffffu) + 1u != own) { break; }
+        if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) { break; }
+        // the one looking is passed as the car is: a mirror's ray does not meet the head it is
+        // seen by (the hair filled the inside mirror's near end, black)
+        let mine = (c.instance_custom_data & RT_DYN_BIT) != 0u && (c.instance_custom_data & 0x7fffffu) + 1u == own;
+        if (!mine && distance(o + l * c.t, rr.cam.xyz) >= RM_OWN_HEAD_M) { break; }
         past = c.t + 0.004;
     }
     return past;
