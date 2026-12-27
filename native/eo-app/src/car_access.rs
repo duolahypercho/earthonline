@@ -53,6 +53,8 @@ pub struct CarAccess {
     stepped: u64,
     /// Each tracked car's velocity at that tick, for the sway of what hangs loose.
     speeds: std::collections::BTreeMap<usize, DVec3>,
+    /// (`--car-openings`) The driver is braking to get out; whether the throttle has been down since.
+    leaving: Option<bool>,
 }
 
 /// Above this the doors of a car that moves off swing shut, m/s.
@@ -204,6 +206,42 @@ impl CarAccess {
         self.boarding = Some(walk);
     }
 
+    /// (`--car-openings`) `F` in a rolling car, an automatic's own creep included: the driver
+    /// brakes to a stop, still steering, and then gets out as at rest. A second `F` or a fresh
+    /// press of the throttle keeps them in. The pedals to hold meanwhile.
+    fn brake_to_leave(&mut self, player: &mut Player, world: &CollisionWorld, library: Option<&Library>, visual: &crate::agents::PlayerVisual, input: &mut StepInput) -> Option<StepInput> {
+        let Mode::Driving(i) = player.mode else {
+            self.leaving = None;
+            return None;
+        };
+        let rolling = player.vehicles[i].forward_speed(world).abs() > 0.5;
+        let pressed = input.throttle > 0.1;
+        match self.leaving {
+            Some(held) if input.vehicle_toggle || (pressed && !held) => {
+                self.leaving = None;
+                input.vehicle_toggle = false;
+                player.clear_vehicle_toggle();
+                return None;
+            }
+            Some(held) if rolling => self.leaving = Some(held && pressed),
+            Some(_) => {
+                self.leaving = None;
+                input.vehicle_toggle = true;
+                return None;
+            }
+            None => {
+                let rigged = library.is_some_and(|lib| lib.meta.vehicle_poses
+                    && lib.model(visual.vehicle_body(i, &player.vehicles[i])).is_some_and(|m| lib.meta.driver_cabins.contains_key(&m)));
+                if !(input.vehicle_toggle && rolling && rigged) {
+                    return None;
+                }
+                self.leaving = Some(pressed);
+            }
+        }
+        // both pedals: the service brake, whichever way the car rolls
+        Some(StepInput { throttle: 1.0, brake: 1.0, handbrake: false, vehicle_toggle: false, ..*input })
+    }
+
     pub fn advance_all(&mut self, player: &mut Player, world: &mut CollisionWorld, library: Option<&Library>, visual: &crate::agents::PlayerVisual, mut input: StepInput, dt: f64) -> usize {
         // (`--car-openings`) a second F gives a get-in up until the first foot is in
         if openings::on() && input.vehicle_toggle && let Some(transfer) = &mut self.boarding {
@@ -213,6 +251,10 @@ impl CarAccess {
         }
         if openings::on() && let Some(library) = library {
             self.openings(player, world, library, visual, &mut input);
+        }
+        if openings::on() && self.boarding.is_none() && let Some(steer) = self.brake_to_leave(player, world, library, visual, &mut input) {
+            player.clear_pending_taps();
+            return player.advance(world, &steer, dt);
         }
         if self.boarding.is_none() && input.vehicle_toggle && player.lift.is_none() {
             if player.mode == Mode::OnFoot && player.nearby_bicycle(world).is_some() && player.nearby_boat(world).is_none() {

@@ -95,13 +95,7 @@ impl Choice {
         let script = (pull_out::enabled() && self.driver.is_some()).then(|| door_script(lib, self.car.model, self.id)).flatten();
         // A locked door is only tried: the car is not claimed and stays in traffic.
         if let Some(take) = script.filter(|take| take.resist == Resist::Locked) && let Some(access) = access.as_deref_mut() {
-            let rotation = Quat::from_array(self.car.rot);
-            let station = (Vec3::from_array(self.car.pos) + rotation * take.station()).as_dvec3().with_y(player.character.feet().y);
-            let look = (rotation * Vec3::new(-take.door.side, 0.0, 0.0)).as_dvec3();
-            if let Some(transfer) = Transfer::try_door(player, cw, station, look, take) {
-                eo_audio::car::lock();
-                access.boarding = Some(transfer);
-            }
+            access.boarding = self.try_handle(take, player, cw);
             return false;
         }
         let model = TrafficModel::from_body(body);
@@ -124,18 +118,20 @@ impl Choice {
         let datum = Vec3::from_array(self.car.pos).as_dvec3();
         let forward = Quat::from_array(self.car.rot) * Vec3::Z;
         let yaw = f64::from(forward.x.atan2(forward.z));
-        traffic.handoff(cw, self.id, |cw| {
+        let taken = traffic.handoff(cw, self.id, |cw| {
             let idx = player.vehicles.len();
             let car = Vehicle::spawn_with_bounds(cw, spec, datum, yaw, self.min, self.max);
             player.vehicles.push(car);
             let accepted = if let Some(access) =
-                access.filter(|_| lib.meta.driver_cabins.contains_key(&self.car.model))
+                access.as_deref_mut().filter(|_| lib.meta.driver_cabins.contains_key(&self.car.model))
             {
-                if player.nearby_vehicle(cw) == Some(idx)
-                    && let Some(transfer) = Transfer::start(player, cw, lib, Some(body)).and_then(|t| match self.driver {
-                        Some(body) => t.with_driver(body, player, cw),
+                // this car, also where another of the player's own stands nearer
+                let take = script.and_then(|take| clear_landing(take, player, cw, idx));
+                if player.in_reach(cw, idx)
+                    && let Some(transfer) = Transfer::start_at(player, cw, lib, body, idx).and_then(|t| match self.driver {
+                        Some(body) => t.with_driver(body, player, cw, take.is_some()),
                         None => Some(t),
-                    }).map(|t| match script.and_then(|take| clear_landing(take, player, cw, idx)) {
+                    }).map(|t| match take {
                         Some(take) => t.with_pull_out(take),
                         None => t,
                     })
@@ -158,7 +154,24 @@ impl Choice {
             visual.paint.bind(idx, format!("traffic/{body}/{:016x}", self.id));
             visual.mark_fitted_chassis(idx, body.clone());
             Some(idx)
-        })
+        });
+        // No room for the two people: the player still tries the handle, so F answers.
+        if !taken && let Some(access) = access.filter(|a| a.boarding.is_none()) {
+            let tried = script.and_then(|take| self.try_handle(take.locked(), player, cw));
+            eprintln!("take {body}: no room at its door, {}", if tried.is_some() { "the handle is tried" } else { "nor to reach the handle" });
+            access.boarding = tried;
+        }
+        taken
+    }
+
+    /// The player at this car's driver door, trying a handle that does not give.
+    fn try_handle(&self, take: PullOut, player: &Player, cw: &CollisionWorld) -> Option<Transfer> {
+        let rotation = Quat::from_array(self.car.rot);
+        let station = (Vec3::from_array(self.car.pos) + rotation * take.station()).as_dvec3().with_y(player.character.feet().y);
+        let look = (rotation * Vec3::new(-take.door.side, 0.0, 0.0)).as_dvec3();
+        let transfer = Transfer::try_door(player, cw, station, look, take)?;
+        eo_audio::car::lock();
+        Some(transfer)
     }
 }
 
@@ -472,6 +485,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Between a traffic car with its driver and a car of the player's own that stands nearer, a
+    /// lane's gap apart: F means the traffic car, and it is that one that is entered.
+    #[test]
+    fn takeover_takes_the_car_meant_with_ones_own_nearer() {
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let opts = CookOptions { vehicle_poses: true, fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() };
+        let lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &PeopleSource::Off, opts).unwrap();
+        let models = TrafficModels::load(&lib).unwrap();
+        let model = lib.model("sedan").unwrap();
+        let Some(TrafficChassis::Mesh { min, max, .. }) = models.chassis[model as usize] else { panic!("a measured sedan") };
+        let car = GpuAgent { model, rot: Quat::IDENTITY.to_array(), scale: 1.0, ..Default::default() };
+        let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, 60.0);
+        let mut player = Player::new(DVec3::new(2.0, 0.0, 0.05), 0.0);
+        let own = Vehicle::spawn_with_bounds(&mut world, TrafficModel::from_body("sedan").reference(), DVec3::new(3.45, 0.0, 0.0), 0.0, min, max);
+        player.vehicles.push(own);
+        let (mut visual, mut traffic, mut access) = (PlayerVisual::default(), TrafficBodies::default(), CarAccess::default());
+        let mut choice = nearby(&models, player.character.feet(), &TrafficPoses::default(), [(72, car)].into_iter(), true).pop().unwrap();
+        choice.driver = Some(car);
+        assert_eq!(player.nearby_vehicle(&world), Some(0), "the player's own is nearer");
+        assert!(choice.claim(&lib, &mut player, &mut world, &mut visual, &mut traffic, Some(&mut access)));
+        complete(access.boarding.take().unwrap(), &mut player, &mut world);
+        assert_eq!(player.mode, Mode::Driving(1));
     }
 
     #[test]

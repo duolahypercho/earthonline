@@ -1803,6 +1803,11 @@ impl Player {
             .min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
     }
 
+    /// Whether the walker stands at car `i` with a clear path to it, whichever other is nearer.
+    pub fn in_reach(&self, world: &CollisionWorld, i: usize) -> bool {
+        self.vehicles.get(i).is_some_and(|v| self.entry_distance(world, v).is_some())
+    }
+
     /// At the end of an entry animation the walker and the selected car may have moved.
     pub fn finish_entry(&mut self, world: &CollisionWorld, i: usize) -> bool {
         if self.mode != Mode::OnFoot || self.vehicles.get(i).and_then(|v| self.entry_distance(world, v)).is_none() {

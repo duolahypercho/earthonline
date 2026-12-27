@@ -411,10 +411,19 @@ pub fn pilot(player: &Player, world: &CollisionWorld) -> Option<Frame> {
 
 impl Transfer {
     pub fn start(player: &Player, world: &CollisionWorld, library: &Library, drawn: Option<&str>) -> Option<Self> {
+        Self::begin(player, world, library, drawn, None)
+    }
+
+    /// Into car `index`, drawn as `body`, whichever other car or boat is nearer.
+    pub fn start_at(player: &Player, world: &CollisionWorld, library: &Library, body: &str, index: usize) -> Option<Self> {
+        Self::begin(player, world, library, Some(body), Some(index))
+    }
+
+    fn begin(player: &Player, world: &CollisionWorld, library: &Library, drawn: Option<&str>, only: Option<usize>) -> Option<Self> {
         let from = player.character.feet();
         let started = player.ticks;
         let yaw = player.facing_yaw;
-        if let Some((index, action)) = player.boarding_target(world) {
+        if only.is_none() && let Some((index, action)) = player.boarding_target(world) {
             let boat = world.harbour.as_ref()?.deck_boat(&world.physics, index)?;
             let start_on_deck = player.aboard_boat(world) == Some(index) || player.mode == Mode::Boating(index);
             let start = if start_on_deck { boat.rotation.inverse() * (from - boat.position) } else { from };
@@ -449,7 +458,7 @@ impl Transfer {
             return Some(Self { driver: None, pull: None, cancelled: false, backed: None, target: Target::Boat { index, action, start_on_deck, start, climb, travel_time, jet }, started, duration, yaw });
         }
         let (index, entering) = match player.mode {
-            Mode::OnFoot if player.lift.is_none() && player.aboard_boat(world).is_none() => (player.nearby_vehicle(world)?, true),
+            Mode::OnFoot if player.lift.is_none() && player.aboard_boat(world).is_none() => (only.or_else(|| player.nearby_vehicle(world))?, true),
             Mode::Driving(i) => (i, false),
             _ => return None,
         };
@@ -597,8 +606,9 @@ impl Transfer {
     }
 
     /// Check both standing positions before the car changes hands. The player
-    /// steps back from the door while the driver gets both feet on the ground.
-    pub fn with_driver(mut self, body: eo_agents::GpuAgent, player: &Player, world: &CollisionWorld) -> Option<Self> {
+    /// steps back from the door while the driver gets both feet on the ground. With `placed` the
+    /// pull-out that follows has its own spot for them ([`Self::with_pull_out`]).
+    pub fn with_driver(mut self, body: eo_agents::GpuAgent, player: &Player, world: &CollisionWorld, placed: bool) -> Option<Self> {
         // a driver is taken from the driver's side only: a walker who came to the other goes round
         if let Target::Car { entering: true, station, side, route, length, across: across @ true, cabin, by_driver, .. } = &mut self.target {
             let (mark, way) = by_driver.take()?;
@@ -615,7 +625,7 @@ impl Transfer {
         let landing = [-1.05, 1.05].into_iter().find_map(|along| {
             let at = station + rotation * DVec3::new(side * 0.20, 0., along);
             player.vehicle_footing(world,index,at).filter(|&feet| clear_walk(world,station,feet))
-        })?;
+        }).or(placed.then_some(station))?;
         self.driver = Some(Removal {body, landing, car: (datum, rotation)});
         self.duration += CLEAR_DOOR_S;
         Some(self)

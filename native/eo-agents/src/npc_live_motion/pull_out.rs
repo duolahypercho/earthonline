@@ -218,6 +218,11 @@ impl PullOut {
         Self { door, resist, cancel: None, shift: Vec3::ZERO }
     }
 
+    /// The same door, tried and not opened.
+    pub fn locked(self) -> Self {
+        Self::new(self.door, Resist::Locked)
+    }
+
     fn struggle_s(&self) -> f32 {
         match self.resist {
             Resist::HoldOn => 1.2,
