@@ -10,7 +10,7 @@
 //!
 //! Every part is gated to an eye within 2 m of the surface or just out of it.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 pub const SWITCHES: [&str; 2] = ["--water-line", "--no-water-line"];
@@ -35,6 +35,17 @@ fn cell() -> &'static AtomicBool {
 
 pub fn on() -> bool {
     cell().load(Ordering::Relaxed)
+}
+
+static AGE: AtomicU32 = AtomicU32::new(0);
+
+/// The seconds since the eye left the water, for the display pass (0: dry).
+pub fn set_age(age: f32) {
+    AGE.store(age.to_bits(), Ordering::Relaxed);
+}
+
+pub fn age() -> f32 {
+    f32::from_bits(AGE.load(Ordering::Relaxed))
 }
 
 /// The eye's last time under the water, and the sheet's age since then.
@@ -74,6 +85,38 @@ mod tests {
         assert!(from_args(&line("eo-app --water-line")));
         assert!(!from_args(&line("eo-app --water-line --no-water-line")));
         assert!(SWITCHES.iter().all(|s| accepts(s)));
+    }
+
+    /// look_cine.wgsl `cn_port_water` in Rust: the frame's light kept at row `y`
+    /// (0 the top), mid frame.
+    fn kept(age: f32, y: f32) -> f32 {
+        let s = |a: f32, b: f32, x: f32| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        if age <= 0.0 || age >= 0.45 {
+            return 1.0;
+        }
+        let top = 0.91 + s(0.10, 0.32, age) * 0.2;
+        1.0 - 0.38 * s(top - 0.025, top + 0.02, y)
+    }
+
+    #[test]
+    fn coming_up_changes_the_exposure_by_under_a_quarter_stop_a_frame() {
+        let shader = crate::wgsl!("look_cine.wgsl");
+        assert!(shader.contains("fn cn_port_water(") && shader.contains("1.0 - 0.38 * lip"), "the mirrored function");
+        // the sheet is no longer a repainting of the frame at another exposure
+        assert!(!crate::wgsl!("underwater.wgsl").contains("uw_soft("));
+        let stops = |age: f32| {
+            let mean: f32 = (0..100).map(|i| kept(age, (i as f32 + 0.5) / 100.0)).sum::<f32>() / 100.0;
+            mean.log2()
+        };
+        let mut was = 0.0;
+        for frame in 0..=24 {
+            let now = stops(frame as f32 / 30.0);
+            assert!((now - was).abs() < 0.25, "frame {frame}: {was} to {now}");
+            was = now;
+        }
     }
 
     #[test]

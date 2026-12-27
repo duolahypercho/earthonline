@@ -775,36 +775,11 @@ fn uw_display(shown: vec3f, pos: vec4f, dims: vec2f) -> vec4f {
     return finish_color(shown, pos, dims);
 }
 
-// (`--water-line`) The port after it breaks the surface, `age` s ago: a thick
-// lip of water (the meniscus) sinks off the foot of the frame, the whole
-// picture swims for a moment while the film runs off, and a few drops stay,
-// each a lens showing the picture upside down. No drawn lines. It bends the
-// last finished frame (`sky_prev`, which has no part of this pass in it).
-// INFERRED: every size and time, set from how a dome port clears.
+// (`--water-line`) The port after it breaks the surface, `age` s ago. INFERRED.
 fn uw_drop_hash(n: f32) -> f32 {
     return fract(sin(n) * 43758.5453);
 }
 
-fn uw_drain_noise(p: vec2f) -> f32 {
-    let i = floor(p);
-    let f = p - i;
-    let u = f * f * (3.0 - 2.0 * f);
-    let h = vec4f(dot(i, vec2f(127.1, 311.7))) + vec4f(0.0, 127.1, 311.7, 438.8);
-    let r = fract(sin(h) * 43758.5453);
-    return mix(mix(r.x, r.y, u.x), mix(r.z, r.w, u.x), u.y);
-}
-
-// the finished frame round `uv`, softened over `radius` (in frame heights)
-fn uw_soft(uv: vec2f, radius: f32, aspect: f32) -> vec3f {
-    var sum = vec3f(0.0);
-    for (var k = 0; k < 9; k = k + 1) {
-        let r = radius * sqrt((f32(k) + 0.5) / 9.0);
-        let a = f32(k) * 2.39996;
-        let at = clamp(uv + vec2f(cos(a) / aspect, sin(a)) * r, vec2f(0.001), vec2f(0.999));
-        sum += uw_finite3(w_mirror_history(at), vec3f(0.0));
-    }
-    return sum / 9.0;
-}
 
 // The drops left on the port. Each is a wide lens: it shows much of the frame,
 // upside down. They are laid over the drawn frame as a darkening plus added
@@ -870,51 +845,16 @@ fn uw_drops(uv: vec2f, pos: vec4f, dims: vec2f, age: f32, aspect: f32) -> vec4f 
 }
 
 fn uw_drain(uv: vec2f, pos: vec4f, dims: vec2f, age: f32) -> vec4f {
+    // The film and the lip bend the frame in the display pass (look_cine.wgsl
+    // `cn_port_water`); only the drops are laid on here.
     if (skyu.flags.x == 0u || skyu.taa.y < 0.5) {
         discard;
     }
-    let aspect = dims.x / dims.y;
-    var from_uv = uv;
-    var soft = 0.0;
-    var cover = 0.0;
-    var dim = 1.0;
-    // the film running off: the whole picture soft and rippled for a third of a second
-    let film = smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.28, 0.52, age));
-    if (film > 0.0) {
-        let q = vec2f(uv.x * aspect * 5.0, uv.y * 4.0 - age * 6.0);
-        let n = vec2f(uw_drain_noise(q), uw_drain_noise(q + vec2f(17.3, 5.1))) - 0.5;
-        from_uv = uv + n * 0.022 * film;
-        soft = 0.007 * film;
-        cover = film;
-    }
-    // the lip: a thick band of water level across the foot of the frame, climbing
-    // the port at its sides, sinking out of the frame in a quarter second
-    if (age < 0.34) {
-        let side = 2.0 * uv.x - 1.0;
-        let sink = smoothstep(0.10, 0.32, age) * 0.2;
-        let top = 1.0 - (0.09 + 0.06 * side * side) + sink + 0.008 * sin(uv.x * 13.0 + age * 21.0);
-        let lip = smoothstep(top - 0.025, top + 0.02, uv.y);
-        if (lip > 0.0) {
-            // a fat cylinder of water: the picture above it, squeezed and turned over
-            let bent = vec2f(uv.x, top - 0.02 - (uv.y - top) * 1.8);
-            from_uv = mix(from_uv, bent, lip);
-            soft = max(soft, 0.014 * lip);
-            dim *= 1.0 - 0.38 * lip;
-            cover = max(cover, lip);
-        }
-    }
-    var sheet = vec4f(0.0);
-    if (cover > 0.004) {
-        let seen = uw_soft(clamp(from_uv, vec2f(0.001), vec2f(0.999)), soft, aspect) * dim;
-        sheet = vec4f(uw_display(seen, pos, dims).rgb * cover, cover);
-    }
-    let drop = uw_drops(uv, pos, dims, age, aspect);
-    // the drops over the sheet (both premultiplied)
-    let both = drop + sheet * (1.0 - drop.a);
-    if (max(both.a, max(both.r, max(both.g, both.b))) <= 0.004) {
+    let drop = uw_drops(uv, pos, dims, age, dims.x / dims.y);
+    if (max(drop.a, max(drop.r, max(drop.g, drop.b))) <= 0.004) {
         discard;
     }
-    return both;
+    return drop;
 }
 
 @fragment

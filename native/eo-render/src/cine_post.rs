@@ -187,6 +187,9 @@ pub struct CineUniform {
     /// (`--room-local-exposure`) x its strength in a room, y its share out of doors (0; lab
     /// toggle `local_out_centi`).
     pub cam12: [f32; 4],
+    /// (`--water-line`, look_cine.wgsl `cn_port_water`) x the seconds since the
+    /// eye left the water; 0 dry and with the switch off.
+    pub cam13: [f32; 4],
 }
 
 /// (`--auto-exposure-v2`) asymmetric adaptation rates (1/s) and EV hysteresis deadband.
@@ -260,6 +263,7 @@ impl CineUniform {
             cam10: [0.0; 4],
             cam11: [0.0; 4],
             cam12: [0.0; 4],
+            cam13: [0.0; 4],
         }
     }
 
@@ -2263,6 +2267,8 @@ struct Cine {
     cam11: vec4<f32>,
     // (`--room-local-exposure`) x the strength in a room, y the share out of doors
     cam12: vec4<f32>,
+    // (`--water-line`) x the seconds since the eye left the water (0: dry)
+    cam13: vec4<f32>,
 };
 
 // (`--cine-camera`) the meter's state (cine_camera.wgsl `cam_adapt` writes it, the post pass reads it).
@@ -3606,6 +3612,7 @@ impl CineGpu {
                 u.bloom[3] = -f_num.clamp(1.0, 32.0);
             }
         }
+        u.cam13[0] = crate::water_line::age();
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         queue.write_buffer(&self.uniform_upstream, 0, bytemuck::bytes_of(&CineUniform { bloom: [u.bloom[0], 1.0, 0.0, 0.0], ..u }));
         queue.write_buffer(&self.photo, 0, bytemuck::bytes_of(&photo.copied().unwrap_or_default()));
