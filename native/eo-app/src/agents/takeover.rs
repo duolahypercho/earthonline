@@ -191,13 +191,18 @@ fn toward(player: &Player, handle: DVec3) -> (f64, bool) {
 /// `F`'s own order over the cars in reach: the nearest driver's handle, one
 /// behind the player counting a metre more. (`nearby` orders by the bodywork,
 /// which puts a car at the player's back ahead of the door they face.)
-pub(super) fn by_handle(choices: &mut [Choice], lib: &Library, player: &Player) {
+pub(super) fn by_handle(choices: &mut Vec<Choice>, lib: &Library, player: &Player) {
     let score = |c: &Choice| handle_of(lib, c.car.model).map_or(f64::MAX, |handle| {
         let at = Vec3::from_array(c.car.pos) + Quat::from_array(c.car.rot) * handle;
         let (distance, ahead) = toward(player, at.as_dvec3());
         distance + if ahead { 0.0 } else { 1.0 }
     });
     choices.sort_by(|a, b| score(a).total_cmp(&score(b)).then(a.id.cmp(&b.id)));
+    // A door at hand is the only one `F` means: should it refuse (no room),
+    // nothing happens rather than the player walking off to another car.
+    if choices.first().is_some_and(|c| score(c) <= VEHICLE_INTERACT_RANGE_M) {
+        choices.truncate(1);
+    }
 }
 
 impl super::AgentRuntime {

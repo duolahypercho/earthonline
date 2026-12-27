@@ -402,11 +402,15 @@ pub fn body_words(cage: &Cage, prims: &[[u32; 4]]) -> Result<Vec<[u32; DENT_WEIG
     Ok(map.iter().map(|&v| strongest(cage, v as usize)).collect())
 }
 
-/// A coarser level's words, from the finest level's (`words`, one a vertex of `finest`): the
-/// simplifier only picks among the finest level's vertices (vehicles.rs `far_body`), so each
-/// of `level`'s is one of them, and takes its weights. An error when one is not.
+/// A coarser level's words, from the finest level's (`words`, one a vertex of `finest`). Where
+/// the simplifier only picked among the finest level's vertices (vehicles.rs `far_body`), each
+/// of `level`'s is one of them and takes its weights. A level from a file of its own has others
+/// besides: a wheel's stays rigid, one in a finest vertex's place takes its weights, and any
+/// other the nearest finest vertex's (within `NEAR_M`; past that it does not move).
 pub fn level_words(finest: &[crate::AgentVertex], words: &[[u32; DENT_WEIGHTS]], level: &[crate::AgentVertex]) -> Result<Vec<[u32; DENT_WEIGHTS]>> {
     ensure!(finest.len() == words.len(), "{} words for {} vertices", words.len(), finest.len());
+    const NEAR_M: f32 = 0.25;
+    let turning = |v: &crate::AgentVertex| (1..=8).contains(&((v.tag >> 16) & 0xff));
     // the place and the part (a wheel's vertex is rigid where a panel's beside it is not)
     let key = |v: &crate::AgentVertex| (v.pos.map(f32::to_bits), v.tag);
     let mut found: HashMap<_, Option<[u32; DENT_WEIGHTS]>> = level.iter().map(|v| (key(v), None)).collect();
@@ -415,7 +419,41 @@ pub fn level_words(finest: &[crate::AgentVertex], words: &[[u32; DENT_WEIGHTS]],
             slot.get_or_insert(*w);
         }
     }
-    level.iter().map(|v| found[&key(v)].ok_or_else(|| anyhow::anyhow!("a vertex at {:?} is not the finest level's", v.pos))).collect()
+    let cell = |p: [f32; 3]| p.map(|x| (x / NEAR_M).floor() as i32);
+    // the finest level's panel vertices by place, made only when one is not found
+    let mut grid: Option<HashMap<[i32; 3], Vec<usize>>> = None;
+    let out = level.iter().map(|v| {
+        if let Some(w) = found[&key(v)] {
+            return w;
+        }
+        if turning(v) {
+            return [0; DENT_WEIGHTS];
+        }
+        let grid = grid.get_or_insert_with(|| {
+            let mut g: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
+            for (i, f) in finest.iter().enumerate().filter(|(_, f)| !turning(f)) {
+                g.entry(cell(f.pos)).or_default().push(i);
+            }
+            g
+        });
+        let at = Vec3::from(v.pos);
+        let c = cell(v.pos);
+        let mut best = (NEAR_M * NEAR_M, [0; DENT_WEIGHTS]);
+        for x in c[0] - 1..=c[0] + 1 {
+            for y in c[1] - 1..=c[1] + 1 {
+                for z in c[2] - 1..=c[2] + 1 {
+                    for &i in grid.get(&[x, y, z]).into_iter().flatten() {
+                        let d = Vec3::from(finest[i].pos).distance_squared(at);
+                        if d < best.0 {
+                            best = (d, words[i]);
+                        }
+                    }
+                }
+            }
+        }
+        best.1
+    });
+    Ok(out.collect())
 }
 
 /// How far each vertex moves with the drawn words (`strongest`) for cage offsets `moved`.
@@ -651,6 +689,17 @@ mod tests {
         assert_eq!(cook_to_cage(&prims, &cage_prims).unwrap(), vec![9, 0, 1, 2, 3, 4]);
         assert!(cook_to_cage(&[[7, 0, 0, 1]], &cage_prims).is_err(), "a primitive the cage lacks");
         assert!(cook_to_cage(&[[5, 0, 0, 2]], &cage_prims).is_err(), "a count that differs");
+    }
+
+    /// A level from a file of its own (another caliper, another seal) is still dented.
+    #[test]
+    fn a_coarse_level_with_vertices_of_its_own_still_takes_weights() {
+        let at = |x: f32, part: u32| crate::AgentVertex { pos: [x, 0.0, 0.0], tag: part << 16, ..Default::default() };
+        let finest = [at(0.0, 0), at(1.0, 0), at(2.0, 1)];
+        let words = [[1, 0, 0, 0], [2, 0, 0, 0], [3, 0, 0, 0]];
+        let level = [at(1.0, 0), at(0.05, 0), at(2.01, 1), at(1.0, 9), at(5.0, 0)];
+        let got: Vec<u32> = level_words(&finest, &words, &level).unwrap().iter().map(|w| w[0]).collect();
+        assert_eq!(got, vec![2, 1, 0, 2, 0]);
     }
 
     #[test]

@@ -2955,8 +2955,10 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         let roof = rail_agent.pos + vec3<f32>(0.0, AG_DG_SEAT_ROOF * rail_agent.scale, 0.0);
         var lit_g = g;
         let away = distance(look.cam_pos.xyz, in.world);
-        if (person_class != PP_SKIN && person_class != PP_HAIR && away < 2.5) {
-            lit_g = ag_dg_cloth(g, in.uv, away * 0.0008);
+        if (person_class == PP_SKIN && away < 2.5) {
+            lit_g = ag_dg_skin(g, in.local, away * 0.0008);
+        } else if (person_class != PP_HAIR && away < 2.5) {
+            lit_g = ag_dg_cloth(g, in.local, away * 0.0008);
         }
         c = vec4<f32>(ag_dg_person(lit_g, c.rgb, roof, share, rail_agent.rot), c.a);
         if (skyu.spare.r > 0.0 && distance(look.cam_pos.xyz, in.world) < 2.0) {
@@ -5941,36 +5943,56 @@ fn ag_dg_openings(g: AgSurf, rot: vec4<f32>) -> vec3<f32> {
     return g.s.albedo * (1.0 - g.s.metal) / LK_PI * e * g.s.ao;
 }
 
-// Cloth on someone seated, seen near: the outfit's own colour and normal map stay, and a weave
-// (3 mm), creases (4 cm) with their shade, and a little dye unevenness go over them. From the
-// atlas' coordinates (about 1.5 m to the unit), so it rides the sleeve and never swims. `px` the
-// pixel's size on it (m): the weave fades out before it would shimmer.
-fn ag_dg_noise(p: vec2<f32>) -> f32 {
+// Cloth and skin on someone seated, seen near: the outfit's own colour and normal map stay. Cloth
+// gets a weave (3 mm), creases (4 cm) with their shade and a little dye unevenness; skin gets
+// pores (2 mm), the blotches of blood under it (2 cm) and a broken shine. All from the bind
+// pose's place (metres), so it rides the body and never swims. `px` the pixel's size on it (m):
+// the fine part fades out before it would shimmer.
+fn ag_dg_noise(p: vec3<f32>) -> f32 {
     let i = floor(p);
     let f = p - i;
     let u = f * f * (3.0 - 2.0 * f);
-    let h = vec4<f32>(dot(i, vec2<f32>(127.1, 311.7)), dot(i + vec2<f32>(1.0, 0.0), vec2<f32>(127.1, 311.7)),
-        dot(i + vec2<f32>(0.0, 1.0), vec2<f32>(127.1, 311.7)), dot(i + vec2<f32>(1.0, 1.0), vec2<f32>(127.1, 311.7)));
-    let v = fract(sin(h) * 43758.547);
-    return mix(mix(v.x, v.y, u.x), mix(v.z, v.w, u.x), u.y);
+    let k = vec3<f32>(127.1, 311.7, 74.7);
+    let at = dot(i, k);
+    let a = fract(sin(vec4<f32>(at, at + k.x, at + k.y, at + k.x + k.y)) * 43758.547);
+    let b = fract(sin(vec4<f32>(at, at + k.x, at + k.y, at + k.x + k.y) + vec4<f32>(k.z)) * 43758.547);
+    let c = mix(a, b, u.z);
+    return mix(mix(c.x, c.y, u.x), mix(c.z, c.w, u.x), u.y);
 }
 
-fn ag_dg_cloth(g: AgSurf, uv: vec2<f32>, px: f32) -> AgSurf {
-    var out = g;
-    let m = uv * 1.5;
-    // creases lie across the sleeve more than along it
-    let q = m * vec2<f32>(22.0, 34.0);
+// `n` tilted by the slope of the noise at `q`, `height` strong.
+fn ag_dg_bumped(n: vec3<f32>, q: vec3<f32>, height: f32) -> vec3<f32> {
     let h = ag_dg_noise(q);
-    let slope = vec2<f32>(ag_dg_noise(q + vec2<f32>(0.25, 0.0)) - h, ag_dg_noise(q + vec2<f32>(0.0, 0.25)) - h);
-    let fine = 1.0 - smoothstep(0.0006, 0.0015, px);
-    let w = sin(m * (6.2831853 / 0.003));
-    let n = g.s.n;
+    let slope = vec2<f32>(ag_dg_noise(q + vec3<f32>(0.25, 0.0, 0.25)) - h, ag_dg_noise(q + vec3<f32>(0.0, 0.25, 0.0)) - h);
     let t = normalize(cross(n, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1e-4, 0.0, 0.0));
-    let b = cross(n, t);
-    let weave = cos(m * (6.2831853 / 0.003)) * (0.18 * fine);
-    out.s.n = normalize(n - t * (slope.x * 1.4 + weave.x) - b * (slope.y * 1.4 + weave.y));
-    out.s.albedo = g.s.albedo * (1.0 + 0.09 * w.x * w.y * fine + 0.14 * (ag_dg_noise(m * 140.0) - 0.5) * fine);
-    out.s.ao = g.s.ao * mix(0.72, 1.0, smoothstep(0.15, 0.65, h));
+    return normalize(n - (t * slope.x + cross(n, t) * slope.y) * height);
+}
+
+fn ag_dg_cloth(g: AgSurf, local: vec3<f32>, px: f32) -> AgSurf {
+    var out = g;
+    let fine = 1.0 - smoothstep(0.0006, 0.0015, px);
+    let m = vec2<f32>(local.x + 0.7 * local.z, local.y) * (6.2831853 / 0.003);
+    let w = sin(m);
+    let weave = cos(m) * (0.18 * fine);
+    // creases lie across the sleeve more than along it
+    let q = local * vec3<f32>(24.0, 36.0, 24.0);
+    let n = ag_dg_bumped(g.s.n, q, 1.4);
+    let t = normalize(cross(n, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1e-4, 0.0, 0.0));
+    out.s.n = normalize(n - t * weave.x - cross(n, t) * weave.y);
+    out.s.albedo = g.s.albedo * (1.0 + 0.09 * w.x * w.y * fine + 0.14 * (ag_dg_noise(local * 210.0) - 0.5) * fine);
+    out.s.ao = g.s.ao * mix(0.72, 1.0, smoothstep(0.15, 0.65, ag_dg_noise(q)));
+    return out;
+}
+
+fn ag_dg_skin(g: AgSurf, local: vec3<f32>, px: f32) -> AgSurf {
+    var out = g;
+    let fine = 1.0 - smoothstep(0.0008, 0.002, px);
+    let pore = ag_dg_noise(local * 520.0) - 0.5;
+    let blotch = ag_dg_noise(local * 55.0) - 0.5;
+    out.s.n = ag_dg_bumped(ag_dg_bumped(g.s.n, local * 520.0, 0.5 * fine), local * vec3<f32>(90.0, 260.0, 90.0), 0.35 * fine);
+    out.s.albedo = g.s.albedo * (vec3<f32>(1.0) + blotch * vec3<f32>(0.14, -0.04, -0.06) + vec3<f32>(0.10 * pore * fine));
+    out.s.rough = clamp(g.s.rough + pore * 0.18 * fine + blotch * 0.08, 0.3, 0.9);
+    out.s.ao = g.s.ao * (1.0 + 0.16 * min(pore, 0.0) * fine);
     return out;
 }
 

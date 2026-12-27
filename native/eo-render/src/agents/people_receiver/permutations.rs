@@ -140,7 +140,7 @@ fn seated_cloth_has_weave_and_creases_near_and_no_shimmer_far() {
     let surface = fields.into_iter().fold(s.zeros("Surface"), |f, (k, v)| put(f, s.member("Surface", k), v));
     let g = put(s.zeros("AgSurf"), s.member("AgSurf", "s"), surface);
     let at = |u: f32, px: f32| {
-        let V::L(out) = s.call("ag_dg_cloth", vec![g.clone(), V::vec(&[u, 0.3]), V::F(px)]).unwrap() else { unreachable!() };
+        let V::L(out) = s.call("ag_dg_cloth", vec![g.clone(), V::vec(&[u, 0.3, 0.1]), V::F(px)]).unwrap() else { unreachable!() };
         let V::L(of) = out[s.member("AgSurf", "s")].clone() else { unreachable!() };
         (of[s.member("Surface", "n")].clone().floats(), of[s.member("Surface", "albedo")].clone().floats())
     };
@@ -149,6 +149,14 @@ fn seated_cloth_has_weave_and_creases_near_and_no_shimmer_far() {
     assert!(differ(&a.0, &b.0) > 0.02, "no weave: {:?} {:?}", a.0, b.0);
     let (c, d) = (at(0.3, 0.01), at(0.3005, 0.01));
     assert!(differ(&c.0, &d.0) < differ(&a.0, &b.0) / 3.0 && differ(&c.1, &d.1) < 1e-4, "shimmers far: {:?} {:?}", c, d);
+    // skin near is not one colour; far its pores are gone
+    let skin = |u: f32, px: f32| {
+        let V::L(out) = s.call("ag_dg_skin", vec![g.clone(), V::vec(&[u, 0.3, 0.1]), V::F(px)]).unwrap() else { unreachable!() };
+        let V::L(of) = out[s.member("AgSurf", "s")].clone() else { unreachable!() };
+        of[s.member("Surface", "albedo")].clone().floats()
+    };
+    let (near, far) = (differ(&skin(0.3, 0.0003), &skin(0.301, 0.0003)), differ(&skin(0.3, 0.01), &skin(0.301, 0.01)));
+    assert!(near > 0.002 && far < near / 2.0, "skin: {near} near, {far} far");
 }
 
 /// The people's module and receiver with the seat light as Metal source in `EO_MSL_DIR`, for

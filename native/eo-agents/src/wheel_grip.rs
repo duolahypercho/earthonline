@@ -32,8 +32,12 @@ const FOLLOWS_RADIUS_M: f32 = 0.19;
 const SEAT_BACK_RAD: f32 = 23.5 * std::f32::consts::PI / 180.0;
 const ARM_EASE: f32 = 0.86;
 const SEAT_TRAVEL_M: f32 = 0.24;
-/// How far the thigh next to the car's middle is turned away from the console (rad).
-const KNEE_CLEAR_RAD: f32 = 0.07;
+/// How far the thighs are turned in (rad): the one next to the car's middle clear of the console,
+/// the one by the door clear of its card.
+const KNEE_CLEAR_RAD: [f32; 2] = [0.11, 0.06];
+/// The body this much nearer the wheel than the eased arms ask: the back on the seat back, not in
+/// it, the head clear of its restraint.
+const TORSO_KEEP_M: f32 = 0.014;
 const ELBOW_POLE: [f32; 3] = [0.1, -1.0, 0.1];
 /// How far the neck draws back, and the head turns forward again (rad).
 const CHIN_BACK_RAD: f32 = 0.3;
@@ -450,7 +454,8 @@ pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f
         let off = f.2 - shoulder;
         // how far the shoulder must come forward for the wrist to be in that reach
         off.z - (reach * reach - off.x * off.x - off.y * off.y).max(0.0).sqrt()
-    }).fold(0.0_f32, f32::max).min(SEAT_TRAVEL_M);
+    }).fold(0.0_f32, f32::max);
+    let slide = (slide + TORSO_KEEP_M).min(SEAT_TRAVEL_M);
     for p in &mut pose.pos {
         p.z += slide;
     }
@@ -658,8 +663,9 @@ pub fn hold_moving(lib: &Library, car: &GpuAgent, person: &mut GpuAgent, rows: &
     let shifter = shifter.map(|p| (p - seat) * scale);
     grip_moving(&mut pose, bind, &wheel, wheel_turn(car.steer), motion, shifter);
     // the knee on the car's middle clear of the console (the seat is on the driver's side of it)
-    let thigh = if seat.x > 0.0 { pp::J_R_THIGH } else { pp::J_L_THIGH };
-    pose.rotate_subtree(thigh, Quat::from_rotation_y(KNEE_CLEAR_RAD * seat.x.signum()));
+    let (middle, door) = if seat.x > 0.0 { (pp::J_R_THIGH, pp::J_L_THIGH) } else { (pp::J_L_THIGH, pp::J_R_THIGH) };
+    pose.rotate_subtree(middle, Quat::from_rotation_y(KNEE_CLEAR_RAD[0] * seat.x.signum()));
+    pose.rotate_subtree(door, Quat::from_rotation_y(-KNEE_CLEAR_RAD[1] * seat.x.signum()));
     rows.clear();
     crate::hero_locomotion::write_skin_rows_exact(&pose, bind, joints, rows);
     slim(lib, model, bind, rows);
