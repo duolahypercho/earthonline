@@ -98,10 +98,15 @@ const CAM_ROOM_SUN_CUT_EV: f32 = 0.7;
 const CAM_ROOM_SUN_BIN_EV: f32 = (CAM_HIST_HI - CAM_HIST_LO) / 32.0;
 // (the room's meter is slow, 1/s, for a change of under an EV or two: the camera moving in a room
 // does not pump it)
-const CAM_ROOM_RATE: f32 = 0.08;
+const CAM_ROOM_RATE: f32 = 0.25;
 // (the doorway meter, 1/s)
 const CAM_DOOR_RATE: f32 = 1.4;
-const CAM_ENTER_RATE: f32 = 3.5;
+// (a doorway, or a jump of over `CAM_JUMP_EV`: the meter runs in stops a second, opening and
+// closing, for `CAM_CROSSING_S` after)
+const CAM_JUMP_EV: f32 = 1.5;
+const CAM_CROSSING_S: f32 = 1.6;
+const CAM_OPEN_EV_S: f32 = 4.0;
+const CAM_CLOSE_EV_S: f32 = 7.0;
 const CAM_ROOM_SLOT: u32 = CAM_SHADE_SLOT + 8u;
 const CAM_ROOM_SCALE: f32 = 256.0;
 const CAM_ROOM_OVER_MEDIAN_EV: f32 = 2.5;
@@ -945,15 +950,30 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                     rate = mix(rate, CAM_DOOR_RATE, door_w);
                     // (`--room-exposure`) a large change (through a door) still goes at once
                     rate = mix(rate, CAM_ROOM_RATE, room_w * (1.0 - smoothstep(1.5, 3.0, abs(diff))));
-                    // (stepping in out of the daylight several stops must be made up in about a
-                    // second, or the room stands black as it is walked into)
-                    rate = mix(rate, max(rate, CAM_ENTER_RATE), room_w * smoothstep(2.0, 4.0, diff));
                     ev = st.ev + eff * (1.0 - exp(-dt * rate));
                 }
             } else {
                 ev = st.ev + (target_ev - st.ev) * (1.0 - exp(-dt * mix(mix(CAM_ADAPT_RATE, CAM_NIGHT_RATE, night_w), CAM_ROOM_RATE, room_w * (1.0 - smoothstep(1.5, 3.0, abs(target_ev - st.ev))))));
             }
         }
+        // (`--room-exposure`) through a doorway (the eye's share in a room changing), or at a jump
+        // of over 1.5 stops, the meter is made up in stops a second (no overshoot: a step never
+        // passes the target), for long enough to arrive; only within a room is it slow.
+        let share_now = clamp(cine.cam10.x, 0.0, 1.0);
+        var crossing = select(st.crossing, 0.0, cut || !(st.crossing == st.crossing));
+        let in_rooms = cine.cam11.x > 0.0 && (share_now > 0.0 || st.room_prev > 0.0);
+        if (!cut && in_rooms && (abs(share_now - st.room_prev) > 0.01 || abs(target_ev - st.ev) > CAM_JUMP_EV)) {
+            crossing = CAM_CROSSING_S;
+        }
+        if (!cut && crossing > 0.0) {
+            let dt = clamp(skyu.taa.w, 1.0 / 240.0, 0.25);
+            let gap = target_ev - st.ev;
+            let per_s = select(CAM_CLOSE_EV_S, CAM_OPEN_EV_S, gap > 0.0);
+            ev = st.ev + sign(gap) * min(abs(gap), max(per_s * dt, abs(gap) * (1.0 - exp(-dt * 2.5))));
+            crossing = crossing - dt;
+        }
+        st.crossing = crossing;
+        st.room_prev = share_now;
         // Looking away from the opening releases the target immediately. Keep the
         // previous exposure in range while it converges to that darker scene.
         let prev_gain = select(1.0, max(st.gain, 1e-6), st.init > 0.5 && st.gain > 0.0 && st.gain == st.gain);

@@ -1677,7 +1677,7 @@ pub fn gamut(c: [f64; 3]) -> [f64; 3] {
 // (`--cine-camera`) the camera model's constants.
 
 /// The meter's state buffer (cine_camera.wgsl `CamState`).
-pub const CAM_STATE_BYTES: u64 = 88;
+pub const CAM_STATE_BYTES: u64 = 96;
 /// The histogram's bins over `CAM_HIST_EV` (log2 of the luminance exposed by
 /// the hour's exposure: middle grey is log2 0.18 = -2.47).
 pub const CAM_HIST_BINS: u32 = 128;
@@ -2302,6 +2302,9 @@ struct CamState {
     glare_burst: f32,
     glare_phase: f32,
     glare_veil: f32,
+    // the eye's share in a room at the last frame, and the seconds left of a doorway's crossing
+    room_prev: f32,
+    crossing: f32,
 };
 ";
 
@@ -3572,7 +3575,7 @@ impl CineGpu {
             // opening, and how far a room's view out of its windows is held down
             u.cam10[3] = *self.doorway.lock().unwrap() * crate::natural_sky::room_exposure();
             let ev = |name: &str, dflt: u32| crate::lab::toggle_u32(name, dflt).min(300) as f32 / 100.0;
-            u.cam11 = [ev("door_meter_centi", 100), ev("door_lift_centi", 100), ev("window_hold_centi", 40), 0.0];
+            u.cam11 = [ev("door_meter_centi", 150), ev("door_lift_centi", 100), ev("window_hold_centi", 40), 0.0];
         }
         if camera && crate::look::shader_features().portrait_dof {
             if let Some((focus_m, f_num)) = *self.portrait_dof.lock().unwrap() {
@@ -5344,6 +5347,32 @@ mod clip_lens_tests {
             "corr = corr - skyu.more2.w * back * (1.0 - clamp(skyu.fog2.w, 0.0, 1.0)) * smoothstep(-6.0, -4.0, sun_deg)",
             "* (1.0 - clamp(cine.cam10.x, 0.0, 1.0));",
         ] {
+            assert!(w.contains(part), "{part}");
+        }
+    }
+
+    /// (`--room-exposure`) a doorway is made up in stops a second (cine_camera.wgsl): measured at
+    /// 10 frames a second on the Beaver door, the eye 1 s in was still 2 stops under its settled
+    /// EV 5.5. From a porch metered at EV 12 with the door's 1.5 stops taken before the threshold.
+    #[test]
+    fn a_doorway_is_made_up_within_a_second() {
+        let step = |ev: f64, target: f64, dt: f64| {
+            let gap: f64 = target - ev;
+            let per_s = if gap > 0.0 { 4.0 } else { 7.0 };
+            ev + gap.signum() * gap.abs().min((per_s * dt).max(gap.abs() * (1.0 - (-dt * 2.5).exp())))
+        };
+        // (log2 gain: EV 12 less the door's 1.5 outside, EV 5.5 inside)
+        for (from, to, within_s) in [(-10.5f64, -5.5f64, 1.0f64), (-5.5, -10.5, 0.7)] {
+            let (mut ev, dt) = (from, 0.1);
+            for k in 1..=(within_s / dt).round() as usize {
+                ev = step(ev, to, dt);
+                assert!((ev - from).abs() <= (to - from).abs() + 1e-9, "frame {k}: no overshoot");
+            }
+            assert!((ev - to).abs() <= 0.5, "{from} to {to}: {ev}");
+        }
+        let w = crate::wgsl!("cine_camera.wgsl");
+        for part in ["const CAM_OPEN_EV_S: f32 = 4.0;", "const CAM_CLOSE_EV_S: f32 = 7.0;",
+            "ev = st.ev + sign(gap) * min(abs(gap), max(per_s * dt, abs(gap) * (1.0 - exp(-dt * 2.5))));"] {
             assert!(w.contains(part), "{part}");
         }
     }
