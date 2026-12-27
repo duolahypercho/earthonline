@@ -101,12 +101,25 @@ fn rsp_room(p: vec3f) -> u32 {
 // Where on side `k` the sample is taken: from, to along the side, from, to up. The volume's
 // declared opening span where it has one, else the whole side; the heights windows stand at. A
 // point lit from outside this is left to the cosine ray alone, so the choice moves no light.
+fn rsp_span(c: f32) -> vec2f {
+    let n = u32(c + .5);
+    return vec2f(f32(n >> 12u), f32(n & 4095u)) / 4095.;
+}
 fn rsp_rect(v: InteriorVolume, k: u32) -> vec4f {
     let along = select(v.origin_extent.w, v.origin_extent.z, k < 2u);
     var span = vec2f(max(v.portal_rect.x, 0.), min(v.portal_rect.y, along));
     if (!(span.y - span.x > .2)) { span = vec2f(0., along); }
     let low = v.y_bounds_flags.x;
     let high = min(low + 2.4, v.y_bounds_flags.y);
+    // a volume of `--interior-light`'s base carries each side's span and the heights, from the
+    // openings its walls are cut with (room_base.rs `sample_rect` is this on the processor)
+    if ((u32(v.y_bounds_flags.z + .5) & 64u) != 0u) {
+        var own = vec2f(0., along);
+        if (v.haze_params[k] > 0.) { own = rsp_span(v.haze_params[k]) * along; }
+        var up = vec2f(min(low + .4, high - .2), high);
+        if (v.probe_box_max.w > 0.) { up = low + rsp_span(v.probe_box_max.w) * (v.y_bounds_flags.y - low); }
+        return vec4f(own, up);
+    }
     return vec4f(span, min(low + .4, high - .2), high);
 }
 // The chance per square metre that the sample through the sides lands on `x` (world) with normal `nx`.

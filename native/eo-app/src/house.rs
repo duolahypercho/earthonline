@@ -1255,6 +1255,8 @@ impl House {
                 reach: 3.5,
                 ..Default::default()
             }
+            // the model's own glass says where its walls are cut
+            .with_openings(&self.glass_triangles())
             .volume(None);
         }
         let volume = InteriorVolume::from_basis(
@@ -1267,6 +1269,23 @@ impl House {
             IV_SEAL_SKY | IV_MICRO_AO,
         )?;
         Some(volume.with_portal(0.0, width as f32, IV_PORTAL_FRONT | IV_PORTAL_BACK, 3.5))
+    }
+
+    /// The model's glass, a triangle at a time, in the world.
+    fn glass_triangles(&self) -> Vec<Vec<[f64; 3]>> {
+        self.model
+            .parts
+            .iter()
+            .filter(|part| self.model.materials[part.material as usize].name.starts_with("glass"))
+            .flat_map(|part| {
+                let first = part.first_index as usize;
+                self.model.indices[first..first + part.index_count as usize].chunks_exact(3)
+            })
+            .map(|t| t.iter().map(|&i| {
+                let p = self.model.positions[i as usize];
+                self.point(p[0].into(), p[1].into(), p[2].into()).to_array()
+            }).collect())
+            .collect()
     }
 
     /// (`--rooms-by-traced-light`) The house's lamps as real lights, from the fixtures its light was

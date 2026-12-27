@@ -417,6 +417,9 @@ fn landmark_volume_to_gpu(spec: &eo_landmarks::lights::InteriorVolumeSpec) -> Op
             doorway: [0.0, spec.width],
             reach: spec.ceil_y - spec.floor_y,
             glass_roof: 1.0,
+            // glazed all round, floor to eave
+            spans: [[0.0, spec.width], [0.0, spec.width], [0.0, spec.depth], [0.0, spec.depth]],
+            heights: [spec.floor_y, spec.ceil_y],
             ..Default::default()
         }
         .volume(None);
@@ -427,16 +430,32 @@ fn landmark_volume_to_gpu(spec: &eo_landmarks::lights::InteriorVolumeSpec) -> Op
     if eo_render::room_base::asked() && spec.id.starts_with("ferry_building_nave") {
         use eo_render::interior_volumes::{IV_PORTAL_BACK, IV_PORTAL_FRONT};
         let crossing = spec.id.ends_with("center");
+        // the crossing's doors front and back; the half-round windows in the hall's two ends
+        let [z0, z1, y0, y1] = eo_landmarks::ferry_interior::end_fanlight();
+        let w = spec.width;
+        let end: Option<usize> = if spec.id.ends_with("north") { Some(2) } else if crossing { None } else { Some(3) };
+        let mut spans = [[0.0; 2]; 4];
+        match end {
+            Some(k) => spans[k] = [z0, z1],
+            None => spans[..2].fill([0.0, w]),
+        }
+        let heights = if crossing { [spec.floor_y, spec.floor_y + 6.0] } else { [spec.floor_y + y0, spec.floor_y + y1] };
         return eo_render::room_base::RoomSpec {
+            spans,
+            heights,
             origin: spec.origin,
             across: spec.axis_u,
             back: spec.axis_v,
             size: [spec.width, spec.depth],
             floor: spec.floor_y,
             top: spec.ceil_y,
-            open: if crossing { IV_PORTAL_FRONT | IV_PORTAL_BACK } else { 0 },
+            open: match end {
+                Some(2) => eo_render::interior_volumes::IV_PORTAL_LEFT,
+                Some(_) => eo_render::interior_volumes::IV_PORTAL_RIGHT,
+                None => IV_PORTAL_FRONT | IV_PORTAL_BACK,
+            },
             doorway: if crossing { [0.0, spec.width] } else { [0.0; 2] },
-            reach: if crossing { 6.0 } else { 0.0 },
+            reach: if crossing { 6.0 } else { y1 },
             glass_roof: eo_landmarks::ferry_interior::NAVE_GLASS_SHARE,
             ..Default::default()
         }
@@ -581,6 +600,9 @@ fn market_room(enc: &eo_render::look::InteriorEnclosure) -> Option<eo_render::in
         doorway: [10.6, 13.4],
         reach: 3.8,
         tubes: true,
+        // the Howard Street doors and the whole of the 2nd Street glass
+        spans: [[10.6, 13.4], [0.0; 2], [0.0, d], [0.0; 2]],
+        heights: [f64::from(was.y_bounds_flags[0]), f64::from(was.y_bounds_flags[0]) + 3.8],
         ..Default::default()
     }
     .volume(None)

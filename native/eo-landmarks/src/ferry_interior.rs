@@ -122,6 +122,15 @@ const V_SKY_WEST: f64 = -18.5;
 const V_CENTER: f64 = -21.5;
 const V_SKY_EAST: f64 = -24.5;
 const V_EAST_NAVE: f64 = -26.2;
+/// The half-round window in each end wall of the hall: its radius, its sill and where its arc springs.
+const END_FANLIGHT_R: f64 = 4.80;
+const END_FANLIGHT_SILL: f64 = 8.45;
+const END_FANLIGHT_SPRING: f64 = 10.60;
+/// It in an end wing's room: from, to across the hall from the east wall, and from, to up from the floor.
+pub fn end_fanlight() -> [f64; 4] {
+    let mid = V_CENTER - V_EAST_BACK;
+    [mid - END_FANLIGHT_R, mid + END_FANLIGHT_R, END_FANLIGHT_SILL, END_FANLIGHT_SPRING + END_FANLIGHT_R]
+}
 /// The share of the hall's roof that is the skylight, across it.
 pub const NAVE_GLASS_SHARE: f64 = (V_SKY_WEST - V_SKY_EAST) / (V_WEST_BACK - V_EAST_BACK);
 const V_EAST_PIER_OUT: f64 = -27.2;
@@ -1468,9 +1477,9 @@ fn build_1f_nave_arcades(b: &mut Buckets, f: &Frame, p: &Palette) {
         let u_dado = ue + inward_u * 0.12;
         fbox(&mut b.plaster, f, [ue.min(u_dado), ue.max(u_dado)], [V_EAST_UPPER, V_WEST_UPPER], [Y_WAINSCOT_TOP - 0.12, Y_WAINSCOT_TOP + 0.06], p.fanlight_cream, true, true);
         // Upper 2F end-wall piers & arch spandrels framing the monumental semicircular glazed fanlight (`v = -26.3..-16.7, y = 8.45..15.40`)
-        let ef_r = 4.80;
-        let ef_sill = 8.45;
-        let ef_spring = 10.60;
+        let ef_r = END_FANLIGHT_R;
+        let ef_sill = END_FANLIGHT_SILL;
+        let ef_spring = END_FANLIGHT_SPRING;
         let ef_vl = V_CENTER - ef_r;
         let ef_vr = V_CENTER + ef_r;
         quad_f(&mut b.brick, f.at(ue, V_EAST_UPPER, Y_WAINSCOT_TOP), f.at(ue, ef_vl, Y_WAINSCOT_TOP), f.at(ue, ef_vl, Y_SKYLIGHT_EAVE), f.at(ue, V_EAST_UPPER, Y_SKYLIGHT_EAVE), p.brick_2f, nu);

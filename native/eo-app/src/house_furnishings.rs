@@ -3610,6 +3610,8 @@ fn build_house_volume(entry: &KitEntry) -> Option<InteriorVolume> {
             reach: f64::from(portal_reach),
             ..Default::default()
         }
+        // the windows its walls are cut with
+        .with_openings(&entry.interior.windows.iter().chain(&entry.interior.panes).map(crate::house_light::box_points).collect::<Vec<_>>())
         .volume(None);
     }
     InteriorVolume::from_basis(

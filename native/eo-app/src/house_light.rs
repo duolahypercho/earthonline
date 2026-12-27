@@ -253,6 +253,16 @@ fn volumes(inner: &Interior, hp: &HousePlan, ways: &[Way], recess: Option<[f64; 
         });
         storeys = all.into_iter().collect();
     }
+    let walls: Vec<Vec<[f64; 3]>> = inner
+        .panes
+        .iter()
+        .map(box_points)
+        .chain(ways.iter().map(|x| {
+            let t = [-x.out[1] * x.half_w, x.out[0] * x.half_w];
+            [(-1.0, x.y0), (1.0, x.y0), (-1.0, x.y1), (1.0, x.y1)].map(|(a, y)| [x.at[0] + t[0] * a, y, x.at[1] + t[1] * a]).to_vec()
+        }))
+        .collect();
+    let walls = &walls;
     storeys
         .into_iter()
         .flat_map(|Storey { floor, top, open, reach, boxes }| {
@@ -286,10 +296,22 @@ fn volumes(inner: &Interior, hp: &HousePlan, ways: &[Way], recess: Option<[f64; 
                     let ([x0, y0, z0, _], [x1, y1, z1, _]) = (p.probe_box_min, p.probe_box_max);
                     ([x0, y0, z0], [x1, y1, z1])
                 })?;
-                RoomSpec { open: sides, doorway: [u0, u1], reach, ..spec(part) }.volume(Some(mirrored))
+                // (`--room-sun-patch`) the spans from the panes and open doors themselves
+                let cut = spec(part).with_openings(&walls);
+                RoomSpec { open: sides, doorway: [u0, u1], reach, spans: cut.spans, heights: cut.heights, ..spec(part) }.volume(Some(mirrored))
             })
         })
         .collect()
+}
+
+/// A wall box's corner points in the world.
+pub(crate) fn box_points(p: &eo_render::enterable::BasisBox) -> Vec<[f64; 3]> {
+    [(p.s0, p.w0, p.y0), (p.s1, p.w0, p.y1), (p.s0, p.w1, p.y0), (p.s1, p.w1, p.y1)]
+        .map(|(s, w, y)| {
+            let (x, z) = p.basis.at(s, w);
+            [x, y, z]
+        })
+        .to_vec()
 }
 
 /// `base` and after it the `houses`' volumes, nearest first and each house whole or not at all.
