@@ -334,13 +334,13 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         let uv = pos / dims;
         let b = max(textureSampleLevel(bloom_tex, ph_lin, uv, 0.0).rgb, vec3<f32>(0.0));
         let g_bloom = clamp(g_exp, 0.0625, 16.0);
-        let part = cam_bloom_part(c, e0 * g_bloom);
+        let part = cam_bloom_part_room(c, e0 * g_bloom, e0 * clamp(cam_state.gain, 0.015625, 16384.0), cine.cam10.x);
         c = max(c - part, vec3<f32>(0.0)) + b;
         // (`--night-colors`) the damp night air round a lit city spreads each bright source a
         // little more than the lens does: the halos of the towers' tops and the lit avenues (not
         // for a camera down among the lamps)
         if (skyu.fog2.z > 0.0) {
-            c += b * (0.6 * skyu.fog2.z * sky_dark_weight(skyu.atmo.y) * (1.0 - skyu.fog2.w));
+            c += b * (0.6 * skyu.fog2.z * sky_dark_weight(skyu.atmo.y) * (1.0 - skyu.fog2.w) * (1.0 - clamp(cine.cam10.x, 0.0, 1.0)));
         }
     }
 
