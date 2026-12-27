@@ -1,9 +1,14 @@
 use eo_agents::catalog::{AgentsJs, read_verified};
 use eo_agents::library::{CookOptions, Library, PeopleSource};
-use eo_agents::vehicles::{LampColours, cook_body_opts};
+use eo_agents::vehicles::{LampColours, cook_body_opts, hide_inner_paint, mend_normals};
 use eo_agents::{
     M_BRAKE, M_DRL, M_HEAD, M_INDICATOR, M_PAINT, M_REVERSE, M_TAIL, PART_DRIVER_DOOR,
 };
+
+/// The cabin's plain pigments (`automotive/cabin_parts.rs` `PIGMENTS`).
+const CABIN: [&str; 8] = [
+    "VehicleInterior", "VehicleLeather", "VehicleHeadliner", "VehicleFloor", "VehicleWood", "VehicleSuede", "VehicleBelt", "VehicleSeat",
+];
 
 const IDS: [&str; 6] = ["boxTruck", "compactHatch", "compactHatchSport", "coupe", "deliveryVan", "sedanLuxe"];
 
@@ -264,11 +269,15 @@ fn studio_cars_are_drawn_by_the_vehicle_library() {
             );
             if id == "compactHatchSport" {
                 let bytes = read_verified(&root, &fleet.vehicles[id].lods[k].asset()).unwrap();
-                let src = cook_body_opts(&bytes, &lamps, true, true).unwrap();
+                let mut src = cook_body_opts(&bytes, &lamps, true, true).unwrap();
+                // the two mends the library makes to every body it cooks
+                mend_normals(&mut src);
+                hide_inner_paint(&mut src);
                 let m = &lib.meshes[*mesh as usize];
                 let start = m.base_vertex as usize;
                 let end = lib.meshes[model.meshes[k + 1] as usize].base_vertex as usize;
                 let vertices = &lib.vertices[start..end];
+                let mut rows = std::collections::HashMap::new();
                 eprintln!("Metro LOD{k}: {} -> {} vertices", src.vertices.len(), vertices.len());
                 assert!(vertices.len() < src.vertices.len());
                 // Resolve local materials before comparing every corner in draw order.
@@ -283,7 +292,16 @@ fn studio_cars_are_drawn_by_the_vehicle_library() {
                         let actual = vertices[after as usize];
                         let local = (v.tag & 0xffff) as usize;
                         let global = actual.tag & 0xffff;
-                        assert_eq!(src.materials[local], lib.materials[global as usize]);
+                        let (mut want, got) = (src.materials[local], lib.materials[global as usize]);
+                        let name = &src.material_names[local];
+                        // the cabin alone may change: one material becomes seats, carpet and lining
+                        // (`cabin_parts::split`), and a coarser level takes the finest one's colours (`keep_colours`)
+                        if CABIN.iter().any(|slot| name.starts_with(slot)) {
+                            want.base = got.base;
+                        } else {
+                            assert_eq!(*rows.entry(local).or_insert(global), global, "level {k}: {name} in two rows");
+                        }
+                        assert_eq!(want, got, "level {k}: {name}");
                         v.tag = (v.tag & !0xffff) | global;
                         assert_eq!(bytemuck::bytes_of(&v), bytemuck::bytes_of(&actual));
                     }
