@@ -245,6 +245,7 @@ pub mod thin_cloth; // (`--thin-cloth-light`) a curtain lets part of the light b
 pub mod bulb_light; // (`--bulb-light`) a plan's lamp gives its candela, all round
 pub mod room_light_frames; // (`--room-light-frames`) surfaces in rooms average the probes' light over more frames
 pub mod room_edge_light; // (`--room-edge-light`) a room's thin things and edges take traced light too
+pub mod room_lamp_limit; // (`--room-lamp-limit`) a gathering ray's one hit on a lamp in a room has a ceiling
 pub mod room_smooth; // (`--room-smooth`) a wall in a room gets one smooth light
 pub mod rooms_traced_light; // (`--rooms-by-traced-light`) a room's light is what the rays bring, with no fixed light added
 pub mod rooms_reflect_rooms; // (`--rooms-reflect-rooms`) a rough face in a room with no probe slot reflects the room
