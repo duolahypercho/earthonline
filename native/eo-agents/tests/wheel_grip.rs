@@ -83,6 +83,15 @@ fn both_hands_hold_every_wheel_over_the_whole_steering_range() {
                 if car.steer == 0.0 || std::env::var_os("EO_GRIP_ALL").is_some() {
                     eprintln!("{name} {steer:+.2} {s} palm/thumb/index..little mm: {:?}", part.iter().map(|g| (g * 1000.0).round() as i32).collect::<Vec<_>>());
                 }
+                // the end of every finger rests on the rim, and no skin goes into it
+                if NEW_CARS.contains(&name.as_str()) {
+                    for f in 0..5 {
+                        let end = base + 3 + 3 * f;
+                        let g = mesh.iter().filter(|v| v.1 == end).map(|v| local.from_rim(side, v.0) - tube).fold(f32::MAX, f32::min);
+                        if !(-0.003..=0.0045).contains(&g) { faults.push(format!("{name} {steer} {s} tip {f}: {:.1} mm", g * 1000.0)); }
+                    }
+                    if near < -0.004 { faults.push(format!("{name} {steer} {s}: {:.1} mm into the rim", near * 1000.0)); }
+                }
                 for (k, g) in part.iter().enumerate() {
                     // (4 mm, and a tenth for the joints' 1 degree steps; the old fleet keeps the 6 mm above)
                     if NEW_CARS.contains(&name.as_str()) && g.abs() > 0.0041 { faults.push(format!("{name} {steer} {s} part {k}: {:.1} mm", g * 1000.0)); }
@@ -131,7 +140,10 @@ fn both_hands_hold_every_wheel_over_the_whole_steering_range() {
                 let base = joint(&format!("Bip01 {s} Hand"));
                 let near = mesh.iter().filter(|v| (base..base + 16).contains(&v.1))
                     .map(|v| wheel.from_rim(side, v.0) - wheel.grips[side].tube).fold(f32::MAX, f32::min);
-                if near.abs() > 0.006 { faults.push(format!("{body} long lock {steer} {s}: {:.1} mm from rim", near * 1000.0)); }
+                if near.abs() > 0.006 {
+                    let bones: Vec<i32> = (base..base + 16).map(|j| mesh.iter().filter(|v| v.1 == j).map(|v| wheel.from_rim(side, v.0) - wheel.grips[side].tube).fold(f32::MAX, f32::min)).map(|g| (g * 1000.0).round() as i32).collect();
+                    faults.push(format!("{body} long lock {steer} {s}: {:.1} mm from rim, by bone {bones:?}", near * 1000.0));
+                }
             }
             let arm = joint("Bip01 L UpperArm")..=joint("Bip01 R Hand");
             let eye = Vec3::new(0.0, 0.635, -0.12);
@@ -483,4 +495,91 @@ fn the_slid_seat_fits_the_driver_it_holds() {
         if skull - restraint < -0.005 { faults.push(format!("{body}: the head {:.1} cm into its restraint", (restraint - skull) * 100.0)); }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// Not a check: writes the posed hands and the wheel of each car to `EO_HANDS_DUMP` for a
+/// drawn preview on the CPU (body space; per corner: place, normal, colour, bind place, joint).
+#[test]
+#[ignore = "writes files for the preview"]
+fn dump_hands_for_a_preview() {
+    let (Some(lib), Some(dir)) = (library(), std::env::var_os("EO_HANDS_DUMP")) else { return };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let rig = lib.player_live_rig.as_ref().unwrap();
+    eo_data::drive_next::set("hand-over-hand", true);
+    let colour = |v: &eo_agents::AgentVertex| -> Vec3 {
+        let layer = lib.materials.get((v.tag & 0xffff) as usize).map_or(-1, |m| m.layer);
+        let Some(atlas) = usize::try_from(layer).ok().and_then(|l| lib.atlases.get(l)) else { return Vec3::splat(0.05) };
+        let res = atlas.res as usize;
+        let at = |u: u16| (usize::from(u) * res / 65535).min(res - 1);
+        let i = (at(v.uv[1]) * res + at(v.uv[0])) * 4;
+        atlas.maps[0].get(i..i + 3).map_or(Vec3::splat(0.3), |c| Vec3::new(f32::from(c[0]), f32::from(c[1]), f32::from(c[2])) / 255.0)
+    };
+    for car_name in ["sedan", "deliveryVan"] {
+        let model = lib.meta.vehicle_models[car_name];
+        let seat = origin(lib, model);
+        let wheel = wg::Wheel::of(lib, model).unwrap();
+        let mesh = &lib.meshes[lib.models[model as usize].meshes[0] as usize];
+        let range = mesh.first_index as usize..(mesh.first_index + mesh.index_count) as usize;
+        let car_vertices: Vec<&eo_agents::AgentVertex> = lib.indices[range].iter()
+            .map(|&i| &lib.vertices[(i64::from(i) + i64::from(mesh.base_vertex)) as usize])
+            .collect();
+        for (pose_name, degrees) in [("straight", 0.0_f32), ("left45", 45.0), ("right45", -45.0), ("leftlock", 215.0), ("rightlock", -215.0)] {
+            let steer = (degrees.to_radians() / wg::lock_rad() * wg::ROAD_LOCK_RAD).clamp(-0.34, 0.34);
+            let mut motion = wg::Motion::default();
+            motion.settle(steer);
+            let car = GpuAgent { model, rot: glam::Quat::IDENTITY.to_array(), scale: 1.0, steer, ..Default::default() };
+            let mut person = eo_agents::occupants::seated(lib, &car, lib.meta.player_model, 1.0).unwrap();
+            let mut rows = Vec::new();
+            assert!(wg::hold_moving(lib, &car, &mut person, &mut rows, &motion));
+            let mut out: Vec<f32> = Vec::new();
+            let person_mesh = &lib.meshes[lib.models[rig.model as usize].meshes[0] as usize];
+            let range = person_mesh.first_index as usize..(person_mesh.first_index + person_mesh.index_count) as usize;
+            let arms = joint("Bip01 L UpperArm")..joint("Bip01 R Hand") + 16;
+            for tri in lib.indices[range].chunks_exact(3) {
+                let vs = [0, 1, 2].map(|k| &lib.vertices[(i64::from(tri[k]) + i64::from(person_mesh.base_vertex)) as usize]);
+                let main = |v: &eo_agents::AgentVertex| usize::from(v.joints[(0..4).max_by_key(|&k| v.weights[k]).unwrap()]);
+                if !vs.iter().any(|v| arms.contains(&main(v))) {
+                    continue;
+                }
+                for v in vs {
+                    let p = Vec3::from(v.pos).extend(1.0);
+                    let n = Vec3::new(f32::from(v.normal[0]), f32::from(v.normal[1]), f32::from(v.normal[2])).extend(0.0);
+                    let (mut at, mut normal) = (Vec3::ZERO, Vec3::ZERO);
+                    for (j, w) in v.joints.iter().zip(v.weights) {
+                        let r = |k: usize| Vec4::from(rows[usize::from(*j) * 3 + k]);
+                        at += Vec3::new(r(0).dot(p), r(1).dot(p), r(2).dot(p)) * (f32::from(w) / 255.0);
+                        normal += Vec3::new(r(0).dot(n), r(1).dot(n), r(2).dot(n)) * (f32::from(w) / 255.0);
+                    }
+                    let c = colour(v);
+                    out.extend_from_slice(&(at + seat).to_array());
+                    out.extend_from_slice(&normal.normalize_or_zero().to_array());
+                    out.extend_from_slice(&c.to_array());
+                    out.extend_from_slice(&v.pos);
+                    out.push(main(v) as f32);
+                }
+            }
+            // the car as it is, its wheel turned as the shader turns it (joint -1; the wheel -2)
+            let turn = glam::Quat::from_axis_angle(wheel.axis, wg::wheel_turn(steer));
+            for tri in car_vertices.chunks_exact(3) {
+                for v in tri {
+                    let turned = (v.tag >> 16) & 255 == eo_agents::cockpit::PART_STEERING_WHEEL;
+                    let mut p = Vec3::from(v.pos);
+                    let mut n = eo_agents::vehicles::unpack_normal_fine(v.normal);
+                    if turned {
+                        p = wheel.hub + turn * (p - wheel.hub);
+                        n = turn * n;
+                    }
+                    out.extend_from_slice(&p.to_array());
+                    out.extend_from_slice(&n.to_array());
+                    out.extend_from_slice(&[0.05, 0.05, 0.055]);
+                    out.extend_from_slice(&v.pos);
+                    out.push(if turned { -2.0 } else { -1.0 });
+                }
+            }
+            let bytes: Vec<u8> = out.iter().flat_map(|f| f.to_le_bytes()).collect();
+            std::fs::write(dir.join(format!("{car_name}-{pose_name}.bin")), bytes).unwrap();
+        }
+    }
+    eo_data::drive_next::set("hand-over-hand", false);
 }

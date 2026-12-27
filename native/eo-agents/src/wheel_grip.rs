@@ -2,6 +2,9 @@
 //! cooked wheel's vertices, the hands sit at about 9 and 3 o'clock, close round the rim and
 //! turn with it (the same turn `agents_common.wgsl` gives the wheel), and the arms reach by IK.
 
+mod hand;
+pub use hand::HandSkin;
+
 use crate::library::Library;
 use crate::pose_pool::{self as pp, BipPose};
 use crate::{GpuAgent, NO_MESH};
@@ -15,13 +18,8 @@ pub const ROAD_LOCK_RAD: f32 = 0.34;
 pub const LONG_LOCK_RAD: f32 = 3.75;
 /// The hands sit this far above 9 and 3 o'clock (rad): the usual "9 and 3" grip rides a little high.
 const GRIP_ABOVE_RAD: f32 = 0.2;
-/// The palm's joints to its skin, and a finger joint to its skin (m), as the player body's mesh
-/// measures them against the rim (tests/wheel_grip.rs).
+/// The palm's joints to its skin (m): where a hand is first put, before its skin is set on the rim.
 pub const PALM_HALF_M: f32 = 0.016;
-const FINGER_HALF_M: f32 = 0.012;
-/// Each finger's own (index to little) over that: the index and middle are thicker, the little
-/// one thinner (tests/wheel_grip.rs: each finger's skin within 4 mm of the rim).
-const FINGER_OVER_M: [f32; 4] = [0.0035, 0.0035, 0.0025, 0.001];
 /// Where the rim lies along wrist to middle knuckle.
 const PALM_ALONG: f32 = 0.75;
 /// A hand follows a rim of this radius (m) all the way round; on a larger wheel it slides and
@@ -42,7 +40,7 @@ const ELBOW_POLE: [f32; 3] = [0.1, -1.0, 0.1];
 /// How far the neck draws back, and the head turns forward again (rad).
 const CHIN_BACK_RAD: f32 = 0.3;
 /// The hands lie this far under the profile's places on the rim (rad): at 9 and 3, not above.
-const RIDE_LOWER_RAD: f32 = 0.1;
+const RIDE_LOWER_RAD: f32 = 0.02;
 /// Upper arms and forearms, left then right: the bone and the joint it runs to.
 const ARM_BONES: [(usize, usize); 4] = [(pp::J_L_UARM, pp::J_L_FARM), (pp::J_L_FARM, pp::J_L_HAND), (pp::J_R_UARM, pp::J_R_FARM), (pp::J_R_FARM, pp::J_R_HAND)];
 /// A knit jacket's sleeve from its bone (m): about 0.11 across on the upper arm, 0.09 along the
@@ -205,31 +203,6 @@ pub struct Hand {
     pub palm: Vec3,
 }
 
-/// Turn each joint of a finger toward the rim until the next joint touches it.
-fn close_finger(pose: &mut BipPose, wheel: &Wheel, side: usize, base: usize, limits: [f32; 3], over: f32) {
-    let touch = wheel.grips[side].tube + FINGER_HALF_M + over;
-    for (i, max) in limits.into_iter().enumerate() {
-        let joint = base + i;
-        let step = 1.0_f32.to_radians();
-        let mut opening = None;
-        for _ in 0..max as usize {
-            let at = pose.pos[joint];
-            let next = if i < 2 { pose.pos[joint + 1] } else { at + (at - pose.pos[joint - 1]) * 0.9 };
-            let near = wheel.nearest(side, next);
-            // a joint that starts inside the rim opens off it, one outside closes onto it
-            let open = *opening.get_or_insert(next.distance(near) < touch);
-            if open == (next.distance(near) >= touch) {
-                break;
-            }
-            let axis = (next - at).cross(near - at).normalize_or_zero();
-            if axis == Vec3::ZERO {
-                break;
-            }
-            pose.rotate_subtree(joint, Quat::from_axis_angle(axis, if open { -step } else { step }));
-        }
-    }
-}
-
 /// The seated driver from frame to frame: which hand has re-gripped the wheel how often, the
 /// right hand's trip to the shifter, and the body's give.
 #[derive(Clone, Copy, Debug, Default)]
@@ -274,12 +247,24 @@ const SHIFT_S: f32 = 1.1;
 /// A car's wheelbase for the side pull the body gives to (m).
 const WHEELBASE_M: f32 = 2.8;
 /// No driver holds as a mirror: the left hand (0) rides a little higher than the right on the rim
-/// (rad, as `wheel_turn` signs it), its wrist turns in more (rad) and its thumb wraps further.
+/// (rad, as `wheel_turn` signs it).
 const OWN_PLACE_RAD: [f32; 2] = [-0.06, -0.015];
-const OWN_WRIST_RAD: [f32; 2] = [0.11, -0.04];
-/// Each thumb's skin over the finger's usual depth (m): the right one wraps tighter.
-const OWN_THUMB_OVER_M: [f32; 2] = [0.0005, 0.006];
-const OWN_THUMB_DEG: [[f32; 3]; 2] = [[45.0, 60.0, 60.0], [24.0, 38.0, 42.0]];
+/// Where round the tube the palm lies, from its outside toward the driver (rad).
+const PALM_ROUND_RAD: [f32; 2] = [0.62, 0.52];
+/// The rim lies across the palm, from the root of the index finger to the heel of the hand: the
+/// fingers reach up the rim by this much (rad) from square to it.
+const DIAGONAL_RAD: [f32; 2] = [0.40, 0.32];
+/// The thumb's end: how far up the rim from its root (m), and where round the tube (rad).
+const THUMB_AHEAD_M: [f32; 2] = [0.058, 0.044];
+const THUMB_ROUND_RAD: [f32; 2] = [2.2, 1.95];
+/// How far a hand may turn from that for its wrist to lie in line with the forearm (rad): round
+/// the tube, and up the rim.
+const ROUND_RANGE_RAD: [f32; 2] = [0.4, 0.75];
+const UP_RANGE_RAD: [f32; 2] = [0.2, 0.62];
+/// How far off the tube each finger's skin stays on a straight (m, index to little), and how far
+/// all of them press into it, at rest and more in a corner or on the brakes.
+const EASY_M: [f32; 4] = [0.0022, 0.0016, 0.0018, 0.0012];
+const PRESS_M: [f32; 2] = [0.0006, 0.001];
 /// Each hand eases its grip and settles again this often (s), for `REGRASP_S`.
 const REGRASP_EVERY_S: [f32; 2] = [11.0, 17.0];
 const REGRASP_S: f32 = 1.4;
@@ -377,6 +362,11 @@ impl Motion {
         }
     }
 
+    /// How hard the hands hold: 0 on a straight, 1 in a hard corner or on the brakes.
+    fn tight(&self) -> f32 {
+        (self.lateral.abs() / 4.0 + self.braking.max(0.0) / 5.0).clamp(0.0, 1.0)
+    }
+
     /// How far hand `side` has eased its grip to settle it again (0 to 1).
     fn regrasp(&self, side: usize) -> f32 {
         let since = (self.clock % REGRASP_EVERY_S[side]) / REGRASP_S;
@@ -395,29 +385,37 @@ impl Motion {
 
 /// Put both hands of the seated `pose` on the wheel turned by `turn`. `wheel` is in the pose's
 /// space, `bind` the pose's own skeleton at rest.
-pub fn grip(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f32) -> [Hand; 2] {
-    grip_moving(pose, bind, wheel, turn, &Motion { moved: [1.0; 2], ..Motion::default() }, None)
+pub fn grip(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, skin: &HandSkin, turn: f32) -> [Hand; 2] {
+    grip_moving(pose, bind, wheel, skin, turn, &Motion { moved: [1.0; 2], ..Motion::default() }, None)
 }
 
 /// [`grip`] with the driver's own motion; `shifter` is the selector's knob in the pose's space.
-pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f32, motion: &Motion, shifter: Option<Vec3>) -> [Hand; 2] {
+pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, skin: &HandSkin, turn: f32, motion: &Motion, shifter: Option<Vec3>) -> [Hand; 2] {
     let arms = [
         (pp::J_L_UARM, pp::J_L_FARM, pp::J_L_HAND, pp::J_L_FINGER2, pp::J_L_FINGER0, 1.0_f32),
         (pp::J_R_UARM, pp::J_R_FARM, pp::J_R_HAND, pp::J_R_FINGER2, pp::J_R_FINGER0, -1.0),
     ];
-    // fingers away from the driver and a little up (the forearm comes from below), palm to the hub
-    let place = |side: usize, turn: f32| {
+    // the palm on the outside of the rim and toward the driver, the fingers going forward over it
+    // and a little up it
+    // (`lie`: where round the tube the palm is, and how far up the rim the fingers reach)
+    let place_as = |side: usize, turn: f32, lie: [f32; 2]| {
         let (centre, out) = wheel.grip_at(side, turn + OWN_PLACE_RAD[side]);
-        let mut fingers = (wheel.axis + Vec3::Y * 0.3).normalize();
+        let up = wheel.axis.cross(out) * arms[side].5;
+        let (sin, cos) = lie[0].sin_cos();
+        let round = out * cos - wheel.axis * sin;
+        let over = out * sin + wheel.axis * cos;
+        let mut fingers = (over * lie[1].cos() + up * lie[1].sin()).normalize_or(wheel.axis);
         // a bus's near-flat wheel: the fingers still reach forward, not down
         fingers.y = fingers.y.max(-0.1);
-        let fingers = Quat::from_axis_angle(out, OWN_WRIST_RAD[side]) * fingers.normalize();
-        let palm = (-out - fingers * (-out).dot(fingers)).normalize_or(Vec3::NEG_X);
+        let fingers = fingers.normalize();
+        let palm = (-round - fingers * (-round).dot(fingers)).normalize_or(Vec3::NEG_X);
         let hand = arms[side].2;
         let length = Vec3::from(bind[arms[side].3]).distance(Vec3::from(bind[hand]));
-        let wrist = centre - palm * (wheel.grips[side].tube + PALM_HALF_M) - fingers * (length * PALM_ALONG);
+        let wrist = centre + round * (wheel.grips[side].tube + PALM_HALF_M) - fingers * (length * PALM_ALONG);
         (fingers, palm, wrist, length)
     };
+    let own = |side: usize| [PALM_ROUND_RAD[side], DIAGONAL_RAD[side]];
+    let place = |side: usize, turn: f32| place_as(side, turn, own(side));
     // the body gives to the car: out of a bend, forward on the brakes, the head into the turn
     let roll = (motion.lateral * 0.5).clamp(-3.0, 3.0).to_radians();
     let pitch = (motion.braking * 0.4).clamp(-2.0, 3.0).to_radians();
@@ -485,18 +483,36 @@ pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f
         let (upper, fore, hand) = (arms[side].0, arms[side].1, arms[side].2);
         let reach = pose.pos[upper].distance(pose.pos[fore]) + pose.pos[fore].distance(pose.pos[hand]);
         let (turn, lift) = turns[side];
-        let mut f = (0..=8).map(|k| place(side, turn * (1.0 - k as f32 * 0.1)))
-            .find(|f| pose.pos[upper].distance(f.2) > reach * 0.32)
-            .unwrap_or_else(|| place(side, 0.0));
+        let held = (0..=8).map(|k| turn * (1.0 - k as f32 * 0.1))
+            .find(|&t| pose.pos[upper].distance(place(side, t).2) > reach * 0.32)
+            .unwrap_or(0.0);
+        let mut f = place(side, held);
         // a re-grip lifts over the rim, toward the driver
         f.2 += (wheel.grip_at(side, turn).1 - wheel.axis) * (0.035 * lift);
-        f
+        (f, held)
     });
     let (at_shifter, push) = shifter.map_or((0.0, 0.0), |_| motion.shifting());
     let mut out = [Hand { wrist: Vec3::ZERO, palm: Vec3::ZERO }; 2];
     for side in 0..2 {
-        let (upper, fore, hand, middle, thumb, sign) = arms[side];
-        let (mut fingers, mut palm, mut wrist, length) = frames[side];
+        let (upper, fore, hand, middle, _, sign) = arms[side];
+        let ((mut fingers, mut palm, mut wrist, length), turn_here) = frames[side];
+        // the hand turns on the rim toward the line of its forearm, as a wrist held straight does
+        let pole = Vec3::new(sign * ELBOW_POLE[0], ELBOW_POLE[1], ELBOW_POLE[2]);
+        let lifted = wrist - place(side, turn_here).2;
+        let mut lie = own(side);
+        for _ in 0..4 {
+            let mut trial = pose.clone();
+            pp::solve_two_bone_ik(&mut trial, upper, fore, hand, wrist, pole);
+            let fore_way = (wrist - trial.pos[fore]).normalize_or(fingers);
+            let (_, out_way) = wheel.grip_at(side, turn_here + OWN_PLACE_RAD[side]);
+            let up = wheel.axis.cross(out_way) * sign;
+            let flat = fore_way - up * fore_way.dot(up);
+            let round = flat.dot(out_way).atan2(flat.dot(wheel.axis)).clamp(ROUND_RANGE_RAD[0], ROUND_RANGE_RAD[1]);
+            let rise = fore_way.dot(up).clamp(-1.0, 1.0).asin().clamp(UP_RANGE_RAD[0], UP_RANGE_RAD[1]);
+            lie = [lie[0] + (round - lie[0]) * 0.6, lie[1] + (rise - lie[1]) * 0.6];
+            let next = place_as(side, turn_here, lie);
+            (fingers, palm, wrist) = (next.0, next.1, next.2 + lifted);
+        }
         let away = if side == 1 { at_shifter } else { 0.0 };
         if let Some(knob) = shifter && away > 0.0 {
             // the palm over the knob, fingers forward and down, the elbow back
@@ -506,19 +522,29 @@ pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f
             fingers = fingers.lerp(ahead, away).normalize_or(ahead);
             palm = palm.lerp(down, away).normalize_or(down);
         }
-        // elbows down and out, clear of the lap
-        pp::solve_two_bone_ik(pose, upper, fore, hand, wrist, Vec3::new(sign * ELBOW_POLE[0], ELBOW_POLE[1], ELBOW_POLE[2]));
-        pp::reset_fingers_to_bind(pose, Some(bind), side == 1);
-        pp::orient_hand_frame(pose, side == 1, fingers, palm);
         // off the rim the fingers open; at the shifter they lie loose over the knob
         let lift = turns[side].1;
-        if away < 0.5 {
-            let mut around = *wheel;
-            around.grips[side].tube += 0.03 * lift + 0.06 * away + 0.007 * motion.regrasp(side);
-            for finger in 0..4 {
-                close_finger(pose, &around, side, middle - 3 + finger * 3, [75.0, 90.0, 65.0], FINGER_OVER_M[finger]);
+        let mut around = *wheel;
+        around.grips[side].tube += 0.03 * lift + 0.06 * away + 0.007 * motion.regrasp(side);
+        let tight = motion.tight();
+        let press = PRESS_M[0] + PRESS_M[1] * tight;
+        // the arm reaches, the hand turns; then the palm's own skin is set on the rim
+        for _ in 0..3 {
+            // elbows down and out, clear of the lap
+            pp::solve_two_bone_ik(pose, upper, fore, hand, wrist, pole);
+            pp::reset_fingers_to_bind(pose, Some(bind), side == 1);
+            pp::orient_hand_frame(pose, side == 1, fingers, palm);
+            if away > 0.0 || lift > 0.0 {
+                break;
             }
-            close_finger(pose, &around, side, thumb, OWN_THUMB_DEG[side], OWN_THUMB_OVER_M[side]);
+            let gap = skin.gap(pose, &around, side, hand);
+            wrist += palm * (gap + press).clamp(-0.02, 0.02);
+        }
+        if away < 0.5 {
+            for finger in 0..4 {
+                hand::finger(skin, pose, &around, side, finger, palm, EASY_M[finger] * (1.0 - tight) - press);
+            }
+            hand::thumb(skin, pose, &around, side, THUMB_AHEAD_M[side], THUMB_ROUND_RAD[side], -press);
         } else {
             for finger in 0..4 {
                 for (i, bend) in [22.0_f32, 30.0, 18.0].into_iter().enumerate() {
@@ -661,7 +687,7 @@ pub fn hold_moving(lib: &Library, car: &GpuAgent, person: &mut GpuAgent, rows: &
     }
     let wheel = wheel.in_space(seat, scale);
     let shifter = shifter.map(|p| (p - seat) * scale);
-    grip_moving(&mut pose, bind, &wheel, wheel_turn(car.steer), motion, shifter);
+    grip_moving(&mut pose, bind, &wheel, &HandSkin::of(lib, model, bind), wheel_turn(car.steer), motion, shifter);
     // the knee on the car's middle clear of the console (the seat is on the driver's side of it)
     let (middle, door) = if seat.x > 0.0 { (pp::J_R_THIGH, pp::J_L_THIGH) } else { (pp::J_L_THIGH, pp::J_R_THIGH) };
     pose.rotate_subtree(middle, Quat::from_rotation_y(KNEE_CLEAR_RAD[0] * seat.x.signum()));
