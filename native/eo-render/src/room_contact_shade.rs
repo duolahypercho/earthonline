@@ -28,9 +28,12 @@ pub const SWITCHES: [&str; 2] = ["--room-contact-shade", "--no-room-contact-shad
 const TOGGLE: &str = "room_contact_shade";
 /// Its place in the composite's group 0.
 pub(crate) const BINDING: u32 = 20;
-/// The filter's steps in half-resolution texels, after `--rt-contact`'s own step of 1: with it the
-/// spread is 1.6 texels after the first (the pixel's value) and 6.5 after the last (the probes').
-pub(crate) const STEPS: [u32; 3] = [2, 4, 8];
+/// The filter's steps in half-resolution texels. The divisor must be spread as far as the light it
+/// divides: not the probes' 16 px alone but, with `--room-smooth`'s mean over the floor, some 40 px.
+/// With 2, 4, 8 (6.5 texels) the shade under a seat or a table was as wide as the divisor, the
+/// factor came out near 1 (measured: two pictures alike to 3 % in 98 % of their pixels) and nothing
+/// was taken back.
+pub(crate) const STEPS: [u32; 3] = [3, 9, 27];
 pub(crate) const ENTRY: &str = "rcs_spread";
 /// A room's near field (m), and the share of the hidden light that comes back off the surfaces.
 pub(crate) const REACH_M: f32 = 0.6;
@@ -89,7 +92,7 @@ pub(crate) fn contact(mut s: String) -> String {
         if s.contains("        occ = occ + x * x;") {
             crate::rt_waves::swap(&mut s, "        occ = occ + x * x;\n", "        occ = occ + select(x * x, select(0., 1., t < reach), rcs_room);\n");
         }
-        s.push_str(&format!("\nconst RCS_BOUNCE: f32 = {BOUNCE:?};\n"));
+        s.push_str(&format!("\nconst RCS_BOUNCE: f32 = {BOUNCE:?};\nconst RCS_FIRST: i32 = {};\n", STEPS[0]));
         s.push_str(SPREAD);
         s.push_str(crate::rooms_traced_light::OUT_OF_DOORS);
     }
@@ -112,7 +115,7 @@ fn rcs_spread(@builtin(global_invocation_id) gid: vec3<u32>) {
     let hp = vec2<i32>(gid.xy);
     let last = ct_step.y == 1u;
     let step = i32(ct_step.x);
-    let first = step == 2;
+    let first = step == RCS_FIRST;
     let g0 = textureLoad(ct_in_b, hp, 0);
     var own = textureLoad(ct_in_a, hp, 0);
     if (first) {
@@ -131,7 +134,8 @@ fn rcs_spread(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let dims = vec2<i32>(ct.size.xy);
     let p0 = ct_rel(hp, g0.w);
-    let tol = min(.25, max(.01, g0.w * .02)) * f32(step);
+    // (never past a chair's seat over its floor, however long the step)
+    let tol = min(.12, min(.25, max(.01, g0.w * .02)) * f32(step));
     let kern = array<f32, 3>(.25, .5, .25);
     var sum = 0.;
     var total = 0.;
@@ -255,6 +259,36 @@ mod tests {
         assert!(!contact.contains("rcs_") && !composite.contains("rcs_"));
         assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--room-contact"));
         assert_eq!((with(false, percent), with(true, percent)), (0, 100));
+    }
+
+    /// The shade under a seat, 60 half-resolution texels wide, with the light drawn as the probes
+    /// and the room's smooth spread it (a gaussian of 20 texels): what the factor gives back.
+    #[test]
+    fn the_shade_under_a_seat_comes_back_when_the_divisor_is_spread_like_the_light() {
+        let truth: Vec<f64> = (0..400).map(|i| if (170..230).contains(&i) { 0.45 } else { 1.0 }).collect();
+        let drawn: Vec<f64> = (0..400).map(|i| {
+            let (mut sum, mut all) = (0.0, 0.0);
+            for (j, x) in truth.iter().enumerate() {
+                let w = (-((i as f64 - j as f64) / 20.0).powi(2) / 2.0).exp();
+                sum += w * x;
+                all += w;
+            }
+            sum / all
+        }).collect();
+        let chain = |v: &[f64], steps: &[usize]| steps.iter().fold(v.to_vec(), |v, &s| {
+            (0..v.len()).map(|i| 0.25 * v[i.saturating_sub(s)] + 0.5 * v[i] + 0.25 * v[(i + s).min(v.len() - 1)]).collect()
+        });
+        let lift = |v: f64| v / (1.0 - f64::from(BOUNCE) * (1.0 - v));
+        let error = |steps: [u32; 3]| {
+            let steps = steps.map(|s| s as usize);
+            let fine = chain(&truth, &[1, steps[0]]);
+            let wide = chain(&fine, &steps[1..]);
+            (170..230).map(|i| (drawn[i] * (lift(fine[i]) / lift(wide[i])).clamp(0.3, 1.3) / truth[i] - 1.0).abs()).sum::<f64>() / 60.0
+        };
+        let none = (170..230).map(|i| (drawn[i] / truth[i] - 1.0).abs()).sum::<f64>() / 60.0;
+        let (was, now) = (error([2, 4, 8]), error(STEPS));
+        println!("under a seat: no factor {:.0} %, steps 2 4 8 {:.0} %, now {:.0} %", 100.0 * none, 100.0 * was, 100.0 * now);
+        assert!(now < 0.75 * was, "{was} {now}");
     }
 
     /// The filter's arithmetic on a line of floor beside a pot 10 cm high, 3 m from the eye: the
