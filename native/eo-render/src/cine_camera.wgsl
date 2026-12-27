@@ -95,6 +95,9 @@ const CAM_ROOM_NEAR_M: f32 = 8.0;
 const CAM_ROOM_SUN_OVER_EV: f32 = 3.0;
 const CAM_ROOM_SUN_SHARE: vec2<f32> = vec2<f32>(0.03, 0.07);
 const CAM_ROOM_SUN_CUT_EV: f32 = 0.7;
+// (and more in a room the sun is really in: up to this much again between these shares)
+const CAM_ROOM_SUN_DEEP: vec2<f32> = vec2<f32>(0.07, 0.125);
+const CAM_ROOM_SUN_DEEP_EV: f32 = 1.5;
 const CAM_ROOM_SUN_BIN_EV: f32 = (CAM_HIST_HI - CAM_HIST_LO) / 32.0;
 // (the room's meter is slow, 1/s, for a change of under an EV or two: the camera moving in a room
 // does not pump it)
@@ -872,10 +875,13 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                     sunlit = sunlit + f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 5u + b])) * clamp(f32(b) + 1.0 - over, 0.0, 1.0);
                 }
                 let share = sunlit / max(f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 4u])), 1.0);
-                let cut_ev = CAM_ROOM_SUN_CUT_EV * smoothstep(CAM_ROOM_SUN_SHARE.x, CAM_ROOM_SUN_SHARE.y, share);
+                let cut_ev = CAM_ROOM_SUN_CUT_EV * smoothstep(CAM_ROOM_SUN_SHARE.x, CAM_ROOM_SUN_SHARE.y, share)
+                    + CAM_ROOM_SUN_DEEP_EV * smoothstep(CAM_ROOM_SUN_DEEP.x, CAM_ROOM_SUN_DEEP.y, share);
                 var room_ev = clamp(mix(CAM_ROOM_KEY_EV.x, CAM_ROOM_KEY_EV.y, day) - cut_ev - mean, -4.0, CAM_ROOM_MOST_EV);
+                // (lab toggle `room_ev_centi`, `cam10.y`: a shot's EV100 held by hand; the gain
+                // that gives it, from the hour's exposure, ISO 2720's K = 12.5)
                 if (cine.cam10.y > 0.0) {
-                    room_ev = cine.cam10.y;
+                    room_ev = log2(0.18 * CAM_CD_PER_UNIT / max(look.key.w, 1e-12) * 100.0 / 12.5) - cine.cam10.y;
                 }
                 corr = mix(corr, room_ev, room_w);
                 lift_limit = mix(lift_limit, max(lift_limit, CAM_ROOM_MOST_EV), room_w);
@@ -965,7 +971,10 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         if (!cut && in_rooms && (abs(share_now - st.room_prev) > 0.01 || abs(target_ev - st.ev) > CAM_JUMP_EV)) {
             crossing = CAM_CROSSING_S;
         }
-        if (!cut && crossing > 0.0) {
+        // (a held exposure is the exposure at once)
+        if (room_w > 0.0 && cine.cam10.y > 0.0) {
+            ev = target_ev;
+        } else if (!cut && crossing > 0.0) {
             let dt = clamp(skyu.taa.w, 1.0 / 240.0, 0.25);
             let gap = target_ev - st.ev;
             let per_s = select(CAM_CLOSE_EV_S, CAM_OPEN_EV_S, gap > 0.0);

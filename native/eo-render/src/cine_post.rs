@@ -3517,7 +3517,7 @@ impl CineGpu {
                 // (`--interior-light`) a garage deck and a station are rooms to it too
                 let room = if crate::room_base::one_meter() { meter } else { volumes_indoor };
                 u.cam10[0] = room.unwrap_or(0.0).clamp(0.0, 1.0) * crate::natural_sky::room_exposure();
-                // (lab toggle `room_ev_centi`) a shot's exposure held by hand, in place of the meter
+                // (lab toggle `room_ev_centi`) a shot's EV100 held by hand (830 is EV 8.3), in place of the meter
                 u.cam10[1] = crate::lab::toggle_u32("room_ev_centi", 0) as f32 / 100.0;
             }
         }
@@ -5373,6 +5373,27 @@ mod clip_lens_tests {
         let w = crate::wgsl!("cine_camera.wgsl");
         for part in ["const CAM_OPEN_EV_S: f32 = 4.0;", "const CAM_CLOSE_EV_S: f32 = 7.0;",
             "ev = st.ev + sign(gap) * min(abs(gap), max(per_s * dt, abs(gap) * (1.0 - exp(-dt * 2.5))));"] {
+            assert!(w.contains(part), "{part}");
+        }
+    }
+
+    /// (`--room-exposure`) a room the sun is in closes further (cine_camera.wgsl), from the c0
+    /// frames: the sunlit share of each and the EV it had. The morning room (13b) goes to EV 8.3
+    /// to 8.8; a room without sun stays within 0.2 stops of what it had.
+    #[test]
+    fn a_sunlit_room_is_exposed_for_its_sun() {
+        let old = |share: f64| 0.7 * eo_look::math::smoothstep(0.03, 0.07, share);
+        let new = |share: f64| old(share) + 1.5 * eo_look::math::smoothstep(0.07, 0.125, share);
+        for (name, share, had) in [("13b-home-0160", 0.142, 7.11), ("13b-home-0080", 0.126, 6.92)] {
+            let ev = had + new(share) - old(share);
+            assert!((8.3..=8.8).contains(&ev), "{name}: EV {ev:.2}");
+        }
+        for (name, share) in [("07 living room", 0.040), ("dining", 0.010), ("beaver 045", 0.011), ("beaver 060", 0.018)] {
+            assert!((new(share) - old(share)).abs() <= 0.2, "{name}");
+        }
+        let w = crate::wgsl!("cine_camera.wgsl");
+        for part in ["const CAM_ROOM_SUN_DEEP: vec2<f32> = vec2<f32>(0.07, 0.125);", "const CAM_ROOM_SUN_DEEP_EV: f32 = 1.5;",
+            "room_ev = log2(0.18 * CAM_CD_PER_UNIT / max(look.key.w, 1e-12) * 100.0 / 12.5) - cine.cam10.y;"] {
             assert!(w.contains(part), "{part}");
         }
     }
