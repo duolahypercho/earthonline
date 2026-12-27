@@ -304,6 +304,9 @@ fn lm_surface_kind(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: 
                 }
                 lm_gg_age_paint(s, world, n, uv, footprint, vertical, ud.x);
             }
+            if (LM_STEEL_PLATES) {
+                lm_paint_age(s, world, n, uv, footprint, vertical);
+            }
         }
         let fs = lm_fade(footprint, LM_PS_PLATE_U);
         let fr2 = lm_fade(footprint, LM_PS_RIVET_PITCH);
@@ -334,7 +337,9 @@ fn lm_surface_kind(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: 
                 let c_gg = dot(world.xz - LM_GG_ORIGIN, LM_GG_AXIS);
                 let deck_band = 1.0 - lm_ss(3.5, 10.0, abs(world.y - lm_gg_deck_top(c_gg)));
                 let near_spec = lm_fade(footprint, 0.28);
-                let collar_floor = mix(LM_AGE_ROUGH, 0.56, near_spec * (0.60 * deck_band + 0.30 * lm_ss(0.35, 0.85, abs(n.y))));
+                // (`--steel-plates`) an old coat, not a chalk board: 0.66.
+                let aged_rough = select(LM_AGE_ROUGH, mix(LM_AGE_ROUGH, 0.66, LM_PA_K), LM_STEEL_PLATES);
+                let collar_floor = mix(aged_rough, 0.56, near_spec * (0.60 * deck_band + 0.30 * lm_ss(0.35, 0.85, abs(n.y))));
                 (*s).rough = clamp(max((*s).rough, collar_floor) - 0.38 * rivet_crown + 0.09 * seam_crev, 0.34, 0.96);
                 (*s).ao = (*s).ao * (1.0 - 0.16 * seam_crev);
             }
@@ -527,6 +532,54 @@ fn lm_steel_plates(s: ptr<function, Surface>, world: vec3<f32>, uv: vec2<f32>, d
         c = c * (1.0 - 0.22 * exp(-drop / 1.2) * vertical);
     }
     (*s).albedo = clamp(mix(c0, c, LM_SP_K), vec3<f32>(0.03), vec3<f32>(0.85));
+}
+
+// (`--steel-plates`) The coat years out in the salt and sun, at sizes that
+// read across the strait: chalked and faded unevenly (most on the west and
+// south faces, which take the wind, and on what faces the sky), stretches of
+// newer, fuller paint, red-lead touch-ups, dirty run-off under the joints,
+// rust weeping from them and a dirty underside. 0: the coat without it.
+// Sizes and strengths INFERRED from photographs.
+const LM_PA_K: f32 = 1.0;
+
+fn lm_paint_age(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, uv: vec2<f32>, footprint: f32, vertical: f32) {
+    let c0 = (*s).albedo;
+    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let gg = lm_is_gg(world);
+    let big = lm_noise(world / 19.0);
+    let mid = lm_noise(world / vec3<f32>(4.5, 7.0, 4.5) + vec3<f32>(11.0, 3.0, 5.0)) * lm_fade(footprint, 4.5);
+    let small = lm_noise(world / 1.3 + vec3<f32>(37.0, 1.0, 9.0)) * lm_fade(footprint, 1.3);
+    let weather = 0.35 + 0.65 * max(dot(n, vec3<f32>(-0.85, 0.2, 0.48)), 0.0) + 0.3 * max(n.y, 0.0);
+    let fade = clamp(weather * (0.55 + 0.9 * big + 0.6 * mid), 0.0, 1.0);
+    // chalk: the pigment loose on the face, paler and dustier than the coat.
+    let chalk = vec3<f32>(dot(c0, luma)) * select(vec3<f32>(1.08, 1.05, 1.02), vec3<f32>(1.55, 1.04, 0.90), gg) * 1.25;
+    var c = mix(c0, chalk, 0.62 * fade);
+    c = c * (1.0 + 0.20 * mid + 0.16 * small);
+    // a stretch of newer paint, its edges on the plate rows.
+    let cell = floor(vec2<f32>(uv.x / 3.2, uv.y / 5.35));
+    let fresh = select(0.0, 1.0, lm_cell_hash(vec3<f32>(cell.x, cell.y, 83.0)) < 0.14) * lm_fade(footprint, 3.2);
+    c = mix(c, c0 * vec3<f32>(0.72, 0.58, 0.55), 0.85 * fresh);
+    // red-lead touch-ups where rust was cut back.
+    let tc = floor(vec2<f32>(uv.x / 0.85, uv.y / 0.6));
+    let touch = select(0.0, 1.0, lm_cell_hash(vec3<f32>(tc.x, tc.y, 91.0)) < 0.035) * lm_fade(footprint, 0.6);
+    c = mix(c, select(vec3<f32>(0.20, 0.20, 0.19), vec3<f32>(0.23, 0.075, 0.035), gg), 0.8 * touch);
+    // run-off: thin dark columns under each lift joint, longer under some.
+    let lift = floor(world.y / LM_SP_LIFT_M);
+    let under = LM_SP_LIFT_M * fract(-world.y / LM_SP_LIFT_M);
+    let col = lm_noise(vec3<f32>(uv.x / 0.42, lift * 13.0, 71.0)) + 0.5 * lm_noise(vec3<f32>(uv.x / 0.13, lift * 7.0, 17.0));
+    let length_m = 2.0 + 5.0 * lm_cell_hash(vec3<f32>(floor(uv.x / 0.42), lift, 3.0));
+    let run = mix(0.22, lm_ss(0.0, 0.7, col), lm_fade(footprint, 0.42)) * exp(-under / length_m) * vertical;
+    c = c * (1.0 - 0.48 * run);
+    // rust weeping from the joint itself.
+    let at_joint = min(under, LM_SP_LIFT_M - under);
+    let weep = lm_ss(0.05, 0.5, lm_noise(vec3<f32>(uv.x / 0.7, lift * 5.0, 23.0)));
+    let seam = (1.0 - lm_ss(0.15, 0.45 + footprint, at_joint)) * weep;
+    let bleed = weep * exp(-under / 1.6) * lm_ss(0.2, 0.6, col) * vertical;
+    c = mix(c, LM_WX_RUST_RGB, clamp(0.7 * seam + 0.6 * bleed, 0.0, 0.85));
+    // the underside, which no sun cleans.
+    c = c * (1.0 - 0.28 * lm_ss(-0.2, -0.8, n.y));
+    c = mix(vec3<f32>(dot(c, luma)), c, 0.90) * 0.92;
+    (*s).albedo = clamp(mix(c0, c, LM_PA_K), vec3<f32>(0.03), vec3<f32>(0.85));
 }
 
 // The key light's visibility a bridge's surface sets for look_light (1 for

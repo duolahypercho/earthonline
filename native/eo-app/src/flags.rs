@@ -349,6 +349,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--true-roofs".into(), "--no-true-roofs".into()));
     registered.insert(("--side-walls".into(), "--no-side-walls".into()));
     registered.insert(("--far-shore-lights".into(), "--no-far-shore-lights".into()));
+    registered.insert(("--beach-marks".into(), "--no-beach-marks".into()));
     registered.insert(("--dry-ground".into(), "--no-dry-ground".into()));
     registered.insert(("--ground-banks".into(), "--no-ground-banks".into()));
     registered.insert(("--film-shutter".into(), "--no-film-shutter".into()));
