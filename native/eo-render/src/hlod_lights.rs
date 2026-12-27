@@ -187,8 +187,21 @@ impl FarLights {
         crate::far_shore_lights::append_to(&mut lamps);
         let data: Vec<FarLamp> = if lamps.is_empty() { vec![FarLamp::zeroed()] } else { lamps.clone() };
         let buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("hlod-far-lamps"), contents: bytemuck::cast_slice(&data), usage: wgpu::BufferUsages::STORAGE });
-        // (`--long-reflections`) their columns on the water, by position
-        i.sky.set_far_columns(&buf, lamps.len() as u32);
+        // (`--long-reflections`) their columns on the water, by position, with
+        // the lights drawn as surfaces that have no lamp of their own
+        if crate::long_reflections::on() {
+            let mut columns = lamps.clone();
+            let gains = crate::natural_sky::lamp_gains();
+            let mut extra = far_lamps(&crate::landmarks::sky_lamps(&eo_landmarks::lights::reflection_lights()));
+            for l in &mut extra {
+                l.pad = crate::water_columns::ALL_ROUND;
+                if gains[3] > 0.0 {
+                    l.color = crate::natural_sky::balanced(l.color.map(f64::from), gains).map(|c| c as f32);
+                }
+            }
+            columns.extend(extra);
+            i.sky.set_far_columns(columns);
+        }
         let params = d.create_buffer(&wgpu::BufferDescriptor { label: Some("hlod-far-lamp-params"), size: std::mem::size_of::<Params>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hlod-far-lamps-bgl"), entries: &layout_entries(claims),

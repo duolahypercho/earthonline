@@ -1,0 +1,280 @@
+//! (`--long-reflections`) Which lamps' columns a pixel of the sea reads.
+//!
+//! The sea about the eye is cut into [`WEDGES`] wedges of azimuth. A column
+//! runs along the line from the eye to its lamp, so a wedge holds the lamps
+//! whose columns cross it: the [`KEPT`] that lay the most light in it, one
+//! record each, and one record more for the rest of the lamps standing in the
+//! wedge (their summed light, at their mean distance and height, spread over
+//! the wedge's width). A pixel reads at most [`SLOTS`] records, whatever the
+//! far shore holds (sky_fx.wgsl `far_column_*`). The lists depend on where
+//! the eye stands, not where it looks; they are made again, on their own
+//! thread, when it has moved.
+
+use crate::hlod_lights::FarLamp;
+use bytemuck::Zeroable;
+use std::sync::{Arc, Mutex};
+
+pub const WEDGES: usize = 1024;
+pub const KEPT: usize = 16;
+/// The kept lamps and the rest's one record (sky_fx.wgsl `FX_SLOTS`).
+pub const SLOTS: usize = KEPT + 1;
+/// `FarLamp::pad` of a light that shines all ways (no lantern's cut-off).
+pub const ALL_ROUND: f32 = 2.0;
+/// `FarLamp::pad` of a wedge's summed record.
+const REST: f32 = 3.0;
+/// The eye moves this far (m) before the lists are made again.
+const MOVED_M: f32 = 3.0;
+
+pub struct Lists {
+    /// `WEDGES` heads (pos: reach, count), then `SLOTS` records a wedge.
+    pub records: Vec<FarLamp>,
+    /// Lamps whose columns cross each wedge: what a pixel there would read with no cap.
+    pub crossing: Vec<u32>,
+}
+
+impl Lists {
+    /// The median and largest of the reads over the wedges that have any,
+    /// uncapped and capped.
+    pub fn reads(&self) -> [u32; 4] {
+        let mut before: Vec<u32> = self.crossing.iter().copied().filter(|&n| n > 0).collect();
+        let mut after: Vec<u32> = (0..WEDGES).map(|w| self.records[w].pos[1] as u32).filter(|&n| n > 0).collect();
+        before.sort_unstable();
+        after.sort_unstable();
+        let at = |v: &[u32]| [v.get(v.len() / 2).copied().unwrap_or(0), v.last().copied().unwrap_or(0)];
+        let (b, a) = (at(&before), at(&after));
+        [b[0], b[1], a[0], a[1]]
+    }
+}
+
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The lists for an eye at `eye` over a sea at `sea_y`; `wind` as `--wind-slopes`.
+pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: bool) -> Lists {
+    let mut records = vec![FarLamp::zeroed(); WEDGES * (1 + SLOTS)];
+    let mut crossing = vec![0u32; WEDGES];
+    let he = eye[1] - sea_y;
+    if he < 0.3 {
+        return Lists { records, crossing };
+    }
+    let step = std::f32::consts::TAU / WEDGES as f32;
+    // per wedge: the kept (score, lamp, its candela toward the eye)
+    let mut kept: Vec<Vec<(f32, u32, f32)>> = vec![Vec::with_capacity(KEPT); WEDGES];
+    // per wedge, the rest: summed colour x candela, weight, distance, height
+    let mut rest = vec![[0f32; 6]; WEDGES];
+    for (i, l) in lamps.iter().enumerate() {
+        let hl = l.pos[1] - sea_y;
+        let (dx, dz) = (l.pos[0] - eye[0], l.pos[2] - eye[2]);
+        let dist = dx.hypot(dz);
+        if hl < 0.5 || !(2.0..=40_000.0).contains(&dist) || l.candela <= 0.0 {
+            continue;
+        }
+        // a street lantern throws little level with itself; a high lamp (a
+        // bridge's string, a tower's) shines all ways; a red beacon flashes
+        let up = he + hl;
+        let cos_nadir = up / dist.hypot(up);
+        let lantern = smooth(0.03, 0.34, cos_nadir).max(0.1);
+        let mut toward = if l.pad == ALL_ROUND { 1.0 } else { lantern + (1.0 - lantern) * smooth(12.0, 20.0, hl) };
+        if l.color[0] > 3.0 * l.color[1].max(l.color[2]) {
+            toward *= 0.15;
+        }
+        let cd = l.candela * toward;
+        // the light of its column at the mirror point, but for the slopes' constant
+        let xs = (dist * he / up).max(1.0);
+        let sin = up / dist.hypot(up);
+        let fresnel = 0.02 + 0.98 * (1.0 - sin).powi(5);
+        let d2 = (dist - xs) * (dist - xs) + hl * hl;
+        let luma = 0.2126 * l.color[0] + 0.7152 * l.color[1] + 0.0722 * l.color[2];
+        let strength = cd * luma * fresnel / (d2.max(1.0) * (sin + 0.05));
+        if !(strength > 0.0) {
+            continue;
+        }
+        let slope = crate::long_reflections::slopes([dx / dist, dz / dist], wind);
+        // three sigma of the column as an angle at the eye, over its nearer half
+        let half = 2.0 * slope[1] * he.atan2(xs) / (1.0 / xs + 1.0 / (dist - xs).max(1.0));
+        let angle = (4.5 * half / xs).clamp(0.5 * step, 0.08);
+        let az = dz.atan2(dx).rem_euclid(std::f32::consts::TAU);
+        let home = (az / step) as usize % WEDGES;
+        let first = ((az - angle) / step).floor() as i64;
+        let last = ((az + angle) / step).floor() as i64;
+        for n in first..=last {
+            let w = n.rem_euclid(WEDGES as i64) as usize;
+            crossing[w] += 1;
+            let off = if w == home { 0.0 } else { ((n as f32 + 0.5) * step - az).abs() };
+            let score = strength * (-0.5 * (off / (angle / 3.0)).powi(2)).exp();
+            let list = &mut kept[w];
+            let mut out = None;
+            if list.len() < KEPT {
+                list.push((score, i as u32, cd));
+            } else {
+                let mut low = 0;
+                for k in 1..KEPT {
+                    if list[k].0 < list[low].0 {
+                        low = k;
+                    }
+                }
+                if score > list[low].0 {
+                    out = Some(std::mem::replace(&mut list[low], (score, i as u32, cd)));
+                } else {
+                    out = Some((score, i as u32, cd));
+                }
+            }
+            // what drops out is summed once, in the wedge it stands in
+            if let Some((score, j, cd)) = out {
+                let o = &lamps[j as usize];
+                let (ox, oz) = (o.pos[0] - eye[0], o.pos[2] - eye[2]);
+                if (oz.atan2(ox).rem_euclid(std::f32::consts::TAU) / step) as usize % WEDGES == w {
+                    let r = &mut rest[w];
+                    for c in 0..3 {
+                        r[c] += o.color[c] * cd;
+                    }
+                    r[3] += score;
+                    r[4] += score * ox.hypot(oz);
+                    r[5] += score * (o.pos[1] - sea_y);
+                }
+            }
+        }
+    }
+    for w in 0..WEDGES {
+        let mut n = 0;
+        let mut reach = 0f32;
+        let base = WEDGES + w * SLOTS;
+        for &(_, j, cd) in &kept[w] {
+            let l = lamps[j as usize];
+            records[base + n] = FarLamp { candela: cd, pad: 0.0, ..l };
+            reach = reach.max((l.pos[0] - eye[0]).hypot(l.pos[2] - eye[2]));
+            n += 1;
+        }
+        let r = rest[w];
+        if r[3] > 0.0 {
+            let (d, h) = (r[4] / r[3], r[5] / r[3]);
+            let az = (w as f32 + 0.5) * step;
+            records[base + n] = FarLamp { pos: [eye[0] + d * az.cos(), sea_y + h, eye[2] + d * az.sin()], candela: 1.0, color: [r[0], r[1], r[2]], pad: REST };
+            reach = reach.max(d);
+            n += 1;
+        }
+        records[w].pos = [reach, n as f32, 0.0];
+    }
+    Lists { records, crossing }
+}
+
+struct State {
+    /// The eye the lists in the buffer (or in the making) are for.
+    eye: Option<[f32; 3]>,
+    job: Option<std::thread::JoinHandle<Lists>>,
+    told: bool,
+}
+
+pub struct Columns {
+    lamps: Arc<Vec<FarLamp>>,
+    pub buffer: wgpu::Buffer,
+    state: Mutex<State>,
+}
+
+impl Columns {
+    pub fn new(device: &wgpu::Device, lamps: Vec<FarLamp>) -> Self {
+        let bytes = (WEDGES * (1 + SLOTS) * std::mem::size_of::<FarLamp>()) as u64;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("sky-far-column-lists"), size: bytes, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        Self { lamps: Arc::new(lamps), buffer, state: Mutex::new(State { eye: None, job: None, told: false }) }
+    }
+
+    /// Once a frame. The first lists are made at once (a still shot has them
+    /// from its first frame); later ones on a thread, written when done.
+    pub fn update(&self, queue: &wgpu::Queue, eye: [f32; 3]) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.job.as_ref().is_some_and(|j| j.is_finished()) {
+            if let Ok(lists) = s.job.take().expect("a finished job").join() {
+                queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&lists.records));
+            }
+        }
+        let sea_y = eo_landmarks::LandmarksJs::get().sea_level_y as f32;
+        let moved = |from: [f32; 3]| (eye[0] - from[0]).hypot(eye[2] - from[2]) > MOVED_M || (eye[1] - from[1]).abs() > 0.1 * (from[1] - sea_y).abs().max(1.0);
+        if s.job.is_some() || !s.eye.is_none_or(moved) {
+            return;
+        }
+        let wind = crate::long_reflections::wind();
+        // a jump (a new shot, a teleport) does not wait for a thread
+        let jumped = s.eye.is_none_or(|from| (eye[0] - from[0]).hypot(eye[2] - from[2]) > 50.0);
+        s.eye = Some(eye);
+        if jumped {
+            let lists = build(&self.lamps, eye, sea_y, wind);
+            if !s.told && eye[1] > sea_y {
+                let [b, bm, a, am] = lists.reads();
+                eprintln!("long-reflections: {} lamps; reads a sea pixel (median/most over wedges) {b}/{bm} uncapped, {a}/{am} by wedge", self.lamps.len());
+                s.told = true;
+            }
+            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&lists.records));
+        } else {
+            let lamps = self.lamps.clone();
+            s.job = std::thread::Builder::new().name("water-columns".into()).spawn(move || build(&lamps, eye, sea_y, wind)).ok();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A far shore 2 km off: `n` lamps in 600 m of depth over 60 degrees.
+    fn shore(n: usize) -> Vec<FarLamp> {
+        (0..n)
+            .map(|i| {
+                let u = |k: u64| (((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(k as u32 * 17) >> 40) as f32) / (1 << 24) as f32;
+                let (az, d) = ((u(1) - 0.5) * 1.05, 2000.0 + 600.0 * u(2));
+                FarLamp { pos: [d * az.cos(), 8.0 + 30.0 * u(3), d * az.sin()], candela: 500.0 + 1500.0 * u(4), color: [1.0; 3], pad: 0.0 }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_pixel_reads_at_most_the_kept_and_one_and_no_light_is_lost_from_the_rest() {
+        let lamps = shore(20_000);
+        let lists = build(&lamps, [0.0, 5.0, 0.0], -0.55, false);
+        let [b, bm, a, am] = lists.reads();
+        eprintln!("columns: reads uncapped {b}/{bm}, capped {a}/{am}");
+        assert!(bm > 100 && am <= SLOTS as u32 && a > 0);
+        // the summed records carry the colour x candela of what they stand for
+        let rest: f32 = (0..WEDGES).flat_map(|w| (0..SLOTS).map(move |k| WEDGES + w * SLOTS + k)).map(|i| lists.records[i]).filter(|r| r.pad == REST).map(|r| r.color[0]).sum();
+        let all: f32 = lamps.iter().map(|l| l.candela).sum();
+        assert!(rest > 0.2 * all && rest <= all, "{rest} of {all}");
+    }
+
+    #[test]
+    fn a_lone_lamp_is_in_the_wedges_about_its_own_bearing_and_no_other() {
+        let lamp = FarLamp { pos: [0.0, 60.0, -800.0], candela: 600.0, color: [1.0; 3], pad: 0.0 };
+        let lists = build(&[lamp], [0.0, 5.0, 0.0], -0.55, false);
+        let held: Vec<usize> = (0..WEDGES).filter(|&w| lists.records[w].pos[1] > 0.0).collect();
+        // due north is three quarters of the way round from east through south
+        let home = WEDGES * 3 / 4;
+        assert!(held.contains(&home) && held.len() < 16 && held.iter().all(|&w| w.abs_diff(home) <= 8), "{held:?}");
+        assert!((lists.records[home].pos[0] - 800.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn an_eye_under_the_sea_reads_nothing() {
+        let lists = build(&shore(100), [0.0, -3.0, 0.0], -0.55, false);
+        assert!((0..WEDGES).all(|w| lists.records[w].pos[1] == 0.0));
+    }
+
+    /// The reads over the far shore as generated, from the Embarcadero
+    /// (needs the far terrain: its cooked file or the DEM).
+    #[test]
+    #[ignore = "reads the far terrain from disk"]
+    fn reads_over_the_real_far_shore() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let t = eo_farshore::load_or_bake(&root, Some(&root.join("native/cache"))).unwrap().expect("no far terrain");
+        let mut lamps = crate::far_shore_lights::generate(&t, eo_data::groundscale::scale(), eo_data::groundscale::height_scale());
+        // the lamps' candela are in city lamps; only their ranking matters here
+        for l in &mut lamps {
+            l.candela *= 1000.0;
+        }
+        let (x, z) = eo_data::Frame::sf().to_plan(-122.3905, 37.7935);
+        let s = eo_data::groundscale::scale();
+        let t0 = std::time::Instant::now();
+        let lists = build(&lamps, [(x * s) as f32, 4.45, (z * s) as f32], -0.55, false);
+        let [b, bm, a, am] = lists.reads();
+        eprintln!("columns: {} far-shore lamps, reads uncapped {b}/{bm}, by wedge {a}/{am}, built in {:.1} ms", lamps.len(), t0.elapsed().as_secs_f64() * 1e3);
+    }
+}

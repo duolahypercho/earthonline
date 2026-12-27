@@ -366,6 +366,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--surf-strip".into(), "--no-surf-strip".into()));
     registered.insert(("--lit-rain".into(), "--no-lit-rain".into()));
     registered.insert(("--long-reflections".into(), "--no-long-reflections".into()));
+    registered.insert(("--wind-slopes".into(), "--no-wind-slopes".into()));
     registered.insert(("--rain-beads".into(), "--no-rain-beads".into()));
     registered.insert(("--deck-wear".into(), "--no-deck-wear".into()));
     registered.insert(("--steel-plates".into(), "--no-steel-plates".into()));

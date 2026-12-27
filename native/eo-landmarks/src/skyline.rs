@@ -526,6 +526,40 @@ pub fn facade_rows() -> Vec<[f32; 16]> {
     facade_rows_at(crate::towers_level()).iter().map(|r| std::array::from_fn(|k| r[k])).collect()
 }
 
+/// (`--long-reflections`) Over `landmarks` as built: the lit crowns and
+/// rooflines added to `mirror`, and the moored vessels' anchor lights.
+pub fn reflection_points(landmarks: &[Landmark], mut mirror: Vec<LandmarkLight>) -> (Vec<LandmarkLight>, Vec<LandmarkLight>) {
+    let mut anchors = Vec::new();
+    let sea = crate::LandmarksJs::get().sea_level_y;
+    for l in landmarks {
+        let (lo, hi) = (l.box_min, l.box_max);
+        let (x, z) = (f64::from(lo[0] + hi[0]) * 0.5, f64::from(lo[2] + hi[2]) * 0.5);
+        let wide = f64::from((hi[0] - lo[0]).min(hi[2] - lo[2]));
+        if l.id.starts_with("waterfront-vessel-") {
+            // (in the columns' list too, where it shines all ways)
+            anchors.push(crate::lights::anchor_light([x, sea + 9.0, z]));
+            mirror.push(crate::lights::anchor_light([x, sea + 9.0, z]));
+        } else if l.id == "salesforce-tower" {
+            // Day for Night: the top storeys behind the perforated screen
+            // (0.36 open), the wash's mean luminance `ledWashCd`.
+            let tall = 25.0;
+            mirror.push(crate::lights::crown_point([x, f64::from(hi[1]) - tall * 0.6, z], 0xc8d4ff, led_luminance()[0], 0.36 * tall * 30.0));
+        } else if let Some(e) = data().buildings.iter().find(|e| e.id == l.id && e.accent_edges.is_some()) {
+            let mode = e.accent_edges.as_deref().unwrap_or("");
+            let (style, tone) = match mode {
+                "embarcadero" => ("sf-embarcadero-edge-glow", 0xd8d3c8),
+                "crown-cyan" => ("sf-crown-edge-cyan", 0xcddae0),
+                _ => ("sf-crown-edge-warm", 0xdcd8ce),
+            };
+            let Some(f) = data().facades.get(style) else { continue };
+            let roof = l.stats["roofY"].as_f64().unwrap_or(f64::from(hi[1]));
+            // one face's width of the strip, under a metre tall
+            mirror.push(crate::lights::crown_point([x, roof, z], tone, f.window_cd, wide * 0.95));
+        }
+    }
+    (mirror, anchors)
+}
+
 /// v3: the crown sculpture's colour wash and its figures' peak, cd/m2 (`night`).
 pub fn led_luminance() -> [f64; 2] {
     let n = data().night.clone().unwrap_or(Value::Null);
