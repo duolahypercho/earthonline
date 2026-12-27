@@ -704,6 +704,10 @@ const LM_DW_K: f32 = 1.0;
 // paint (0: none, the lab's overlay). INFERRED from a photograph off a tower:
 // a dot each 0.9 m, 12 cm across.
 const LM_DW_DOTS: f32 = 1.0;
+// How much further the wear is pushed so it reads from the drive's height and
+// through its motion blur: lanes of different age, resurfaced lengths, darker
+// drip lines and paler wheel paths (0: the quieter deck, the lab's overlay).
+const LM_DW_BOLD: f32 = 1.0;
 // Aged asphalt's linear albedo, weathered grey (a new course is about 0.05).
 const LM_DW_ASPHALT: vec3<f32> = vec3<f32>(0.128, 0.122, 0.114);
 
@@ -784,6 +788,19 @@ fn lm_deck_wear(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, colou
         let spot = lm_ss(0.45, 0.8, lm_noise(vec3<f32>(along / 0.55, offset / 0.28, id))) * lm_fade(max(fa, fl), 0.4) * lm_dw_band(offset, fa, 0.55);
         alb = alb * (1.0 - 0.36 * drip) * (1.0 - 0.45 * spot);
         rough = rough - 0.20 * spot;
+        // each lane its own age, and lengths of it cut out and laid again.
+        alb = alb * (1.0 + LM_DW_BOLD * 0.44 * (lm_cell_hash(vec3<f32>(id, 71.0, 3.0)) - 0.5));
+        alb = alb * (1.0 + LM_DW_BOLD * (0.18 * wheel - 0.30 * drip));
+        let rk = floor((along + 23.0 * id) / 48.0);
+        if (lm_cell_hash(vec3<f32>(rk, id, 61.0)) < 0.36) {
+            let half_len = 4.0 + 16.0 * lm_cell_hash(vec3<f32>(rk, id, 63.0));
+            let u = (along + 23.0 * id) - (rk + 0.5) * 48.0;
+            let strip = lm_dw_band(u, fl, half_len) * lm_dw_band(offset, fa, 0.5 * LM_DW_LANE - 0.12);
+            let new_mix = select(1.55, 0.52, lm_cell_hash(vec3<f32>(rk, id, 67.0)) < 0.6);
+            let edge = strip - lm_dw_band(u, fl, half_len - 0.12) * lm_dw_band(offset, fa, 0.5 * LM_DW_LANE - 0.24);
+            alb = alb * mix(1.0, new_mix, LM_DW_BOLD * strip);
+            alb = mix(alb, vec3<f32>(0.032, 0.031, 0.030), LM_DW_BOLD * 0.7 * clamp(edge, 0.0, 1.0));
+        }
         // the paving seam beside the lane line.
         let seam = abs(offset) - 0.5 * LM_DW_LANE + 0.16 + 0.04 * lm_noise(vec3<f32>(along / 2.5, id, 6.0));
         alb = mix(alb, vec3<f32>(0.035, 0.034, 0.033), 0.7 * lm_dw_band(seam, fa, 0.02));
@@ -4891,6 +4908,10 @@ fn shade(in: VOut) -> vec4<f32> {
         }
     }
 // sf:end
+    // (`--beach-marks`) over the sand and its scans.
+    if (LM_BEACH_MARKS && (m.flags & LM_F_WET_GROUND) != 0u && (objects[in.object].kind & 255u) == 1u && in.aux.x < 253.5) {
+        lm_beach_marks(&s, in.world, in.aux.x / 1.5 - 64.0);
+    }
     if (cc0_sand) {
         cc0_beach(&s, in.world, n, dpx, dpy, in.aux.x / 1.5 - 64.0); // the dry and damp sand scans under lm_beach's bands
 // sf:WAVE_OPTICS+
