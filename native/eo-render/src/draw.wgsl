@@ -3165,14 +3165,14 @@ fn hs_lamp(c: vec3<f32>) -> vec3<f32> {
 
 // `n` tilted by two sizes of bumps in the wall's own plane (slopes of a 1 to 3 mm relief), each
 // gone before a pixel covers it.
-fn hs_plaster(n: vec3<f32>, face: vec3<f32>, p: vec3<f32>, fw: f32) -> vec3<f32> {
+fn hs_plaster(n: vec3<f32>, face: vec3<f32>, p: vec3<f32>, fw: f32, coarse: f32, fine: f32) -> vec3<f32> {
     let flat_face = abs(face.y) > 0.7;
     let t = select(normalize(vec3<f32>(-face.z, 0.0, face.x) + vec3<f32>(1e-5, 0.0, 0.0)), vec3<f32>(1.0, 0.0, 0.0), flat_face);
     let b = normalize(cross(face, t));
     let uv = vec2<f32>(dot(p, t), dot(p, b));
     var slope = vec2<f32>(0.0);
     for (var i = 0u; i < 2u; i = i + 1u) {
-        let size = select(0.045, 0.008, i == 1u);
+        let size = select(coarse, fine, i == 1u);
         let keep = 1.0 - smoothstep(0.35 * size, size, fw);
         if (keep > 0.0) {
             let q = uv / size + vec2<f32>(f32(i) * 17.3, 5.1);
@@ -6266,7 +6266,8 @@ fn shade(in: VOut) -> vec4<f32> {
         s.n = normalize(n-vec3<f32>(gradient.x,0.0,gradient.y)*chip_detail*0.58);
         s.rough = 0.95;
     }
-    if (house_bit(objects[in.object].kind, LIMEWASH_BIT)) {
+    // (splash and runoff are outdoors: none on a room's plaster under `--rooms-by-traced-light`)
+    if (house_bit(objects[in.object].kind, LIMEWASH_BIT) && !(HS_ROOM_TRACED && ivf_room())) {
         let exposure = clamp((in.color.b * 255.0 - 3.0) / 55.0, 0.0, 1.0);
         if (house_bit(objects[in.object].kind, COURTYARD_BOUNCE_BIT)) {
             let stain = exposure * st_noise(in.world.xy*5.5);
@@ -6438,7 +6439,10 @@ fn shade(in: VOut) -> vec4<f32> {
         // Transfer is sampled at build time against the actual windows, furniture
         // and luminaire. Window light follows the current sky; the pendant stays warm.
         // Near-field visibility is baked against each seat, post and rug in the room.
-        s.ao *= clamp((in.aux.y * 127.0 - 65.0) / 62.0, 0.0, 1.0);
+        // Under the rays it goes: a floor's and a wall's few vertices sit inside the walls (a black
+        // floor) and leave soft dark blots between them.
+        let by_rays = HS_ROOM_TRACED && ivf_room();
+        s.ao *= select(clamp((in.aux.y * 127.0 - 65.0) / 62.0, 0.0, 1.0), 1.0, by_rays);
         let transfer = in.color.rg * in.color.rg;
         // Window and fixture transfer already include a diffuse bounce. Weight
         // the outdoor field by the room's sky visibility instead of adding it twice.
@@ -6483,7 +6487,6 @@ fn shade(in: VOut) -> vec4<f32> {
                 }
             }
         }
-        let by_rays = HS_ROOM_TRACED && ivf_room();
         if (SF_HOUSE && vo_house_z(in) > .5 && !measured_room && !by_rays) {
             rm_emit += s.albedo * (1.-s.metal) * floor_daylight(in.world, s.n) / PI;
         }
@@ -6712,15 +6715,23 @@ fn shade(in: VOut) -> vec4<f32> {
             s.albedo = s.albedo * mix(vec3<f32>(1.0), vec3<f32>(0.66, 0.63, 0.57), dirt * 0.55);
         }
     }
-    // (`--rooms-by-traced-light`) the room's painted plaster has its trowel and roller relief, 1 to 3 mm,
-    // that a lamp or a window at a slant shows. The colour stays the old map's.
-    if (HS_ROOM_TRACED && ivf_room() && house_bit(objects[in.object].kind, LIMEWASH_BIT | WALL_DAYLIGHT_BIT)) {
-        s.n = hs_plaster(s.n, n, in.world, max(length(dpx), length(dpy)));
-    }
     if (SF_HOUSE && wall_pigment.a>.01) {
         // The source pigment already includes its scan, plaster tint and rain streaks.
         // Alpha is the coverage of the projection at material boundaries.
         s.albedo = mix(s.albedo,wall_pigment.rgb/wall_pigment.a,smoothstep(.15,.9,wall_pigment.a));
+    }
+    // (`--rooms-by-traced-light`) painted plaster has its relief: a roller's and trowel's in a room,
+    // a sand finish (grains of some 6 mm) on the porch and the front. The colour stays the map's.
+    if (HS_ROOM_TRACED && house_bit(objects[in.object].kind, LIMEWASH_BIT | WALL_DAYLIGHT_BIT)) {
+        let px = max(length(dpx), length(dpy));
+        if (ivf_room()) {
+            s.n = hs_plaster(s.n, n, in.world, px, 0.045, 0.008);
+        } else {
+            s.n = hs_plaster(s.n, n, in.world, px, 0.022, 0.006);
+            let keep = 1.0 - smoothstep(0.003, 0.009, px);
+            let grain = st_noise(vec2<f32>(in.world.x + in.world.z * 0.73, in.world.y + in.world.z * 0.31) / 0.006) - 0.5;
+            s.albedo = s.albedo * (1.0 + 0.22 * grain * keep);
+        }
     }
     if (house_finish && !floor_scan && in.color.b > 0.5 / 255.0 && in.color.b < 2.5 / 255.0) {
         s.env = ENV_LOCAL_PROBE;
@@ -6782,6 +6793,13 @@ fn shade(in: VOut) -> vec4<f32> {
         // With `--glass-rt` the street face takes the city's glass (traced reflection, the real room
         // behind it), not the low captured picture of the street.
         if (!outward || SF_GLASS_RT) {
+            if (SF_GLASS_RT) {
+                // Clean glass has next to no diffuse colour and no second coat: the table's pale
+                // green, lit by the street, lay over both sides of the pane as a white veil.
+                s.albedo = vec3<f32>(0.012);
+                s.rough = 0.03;
+                m.emissive.w = min(m.emissive.w, 0.0);
+            }
             n_light = n;
             skip_tail = true;
         } else {

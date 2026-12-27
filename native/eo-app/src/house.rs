@@ -1262,7 +1262,9 @@ impl House {
         const SPHERE: f64 = 4.0 * std::f64::consts::PI;
         const DOWN: [f64; 3] = [0.0, 0.0, -1.0];
         const AIMED: [f64; 3] = [0.0, 1.0, 0.0];
-        let pendant = self.dining_lamp.map(|l| [l[0], l[1], l[2]]).unwrap_or([3.102, 1.989, 6.522]);
+        // the pendant hangs where the drawn model has it: the fitted room's, or the first one
+        let hung = if self.fitted.is_some() { [3.102, 1.989, 6.522] } else { [2.512, 1.96, 6.97] };
+        let pendant = self.dining_lamp.map_or(hung, |l| [l[0], l[1], l[2]]);
         let porch = self.porch_light.as_ref().map(|(lamp, _)| lamp.centre());
         // place in the parcel, candela, kelvin, the glass's radius, how it is aimed
         let mut list = vec![
