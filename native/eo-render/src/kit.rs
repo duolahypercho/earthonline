@@ -3030,7 +3030,7 @@ mod pressure_tests {
         // (`--interior-light`) an enterable house's other clear glass too, and no other building's
         let house = PackBuilding { door_count: 2, tier_a_index_count: 9, plan_pane_index_count: 6, ..Default::default() };
         let shut = PackBuilding { door_count: 0, ..house.clone() };
-        assert_eq!([ray_clear(&house, true), ray_clear(&house, false), ray_clear(&shut, true)], [9, 6, 6]);
+        assert_eq!([ray_clear(&house, true, 12), ray_clear(&house, false, 12), ray_clear(&shut, true, 12)], [21, 6, 6]);
         let b = PackBuilding { vertex_count: 3, index_count: 12, tier_a_index_count: 9, plan_pane_index_count: 6, ..Default::default() };
         let pack = Pack {
             rung: RUNG_NEAR,
@@ -3045,7 +3045,7 @@ mod pressure_tests {
         assert!(Pack::decode(&bad.encode()).is_err());
 
         let groups = [GpuLodGroup { center: [0.; 3], radius: 1., ready: 0, detailed: 2, kind: GROUP_KIND_KIT, level: 2 }];
-        let (geoms, ..) = build_rt_geoms(&pack.buildings, &[0], &groups, 0, 0, 0, 0).unwrap();
+        let (geoms, ..) = build_rt_geoms(&pack.buildings, &[0], &groups, 0, 0, 0, 0, &[]).unwrap();
         assert_eq!(geoms[0].index_count, 6);
 
         let (mut rt, _) = fixture_with(&[-10.], |set| {
@@ -4291,6 +4291,7 @@ impl KitRuntime {
                 ar.vertex_base + v,
                 ar.index_base + i,
                 self.set.palette_base,
+                if self.split_materials { &[] } else { &a.opaque_glass_counts },
             ) {
                 // (`--front-fittings`) the items are traced with their tile
                 entry.0.extend(a.stats.fits.iter().filter(|f| !f.blend).map(|f| crate::rt_scene::RtGeom {
@@ -4829,8 +4830,8 @@ impl Drop for KitRuntime {
 }
 
 /// The indices at a building's tail that no ray meets.
-fn ray_clear(b: &PackBuilding, base: bool) -> u32 {
-    if base && b.door_count > 0 { b.tier_a_index_count.max(b.plan_pane_index_count) } else { b.plan_pane_index_count }
+fn ray_clear(b: &PackBuilding, base: bool, solid_panes: u32) -> u32 {
+    if base && b.door_count > 0 { b.tier_a_index_count.max(b.plan_pane_index_count) + solid_panes } else { b.plan_pane_index_count }
 }
 
 /// Build RT acceleration-structure geometries for a kit tile pack while excluding
@@ -4844,10 +4845,13 @@ fn build_rt_geoms(
     vertex_base: u32,
     index_base: u32,
     palette_base: u32,
+    // each building's solid panes, the run before its clear glass (`into_upload_for_glass`; none
+    // where the glass is not split off)
+    solid_panes: &[u32],
 ) -> Option<(Vec<crate::rt_scene::RtGeom>, Vec3, Vec3)> {
     let (mut mn, mut mx) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     let mut geoms = Vec::with_capacity(buildings.len());
-    for b in buildings {
+    for (bi, b) in buildings.iter().enumerate() {
         let g = building_group.get(b.building as usize).copied().unwrap_or(NO_GROUP);
         let claimed = g != NO_GROUP
             && g.checked_sub(group_base)
@@ -4865,7 +4869,7 @@ fn build_rt_geoms(
             // a `fixed` plan's panes, the last indices, let rays through
             // (`--interior-light`) and so do an enterable house's clear windows, or its rooms get
             // no daylight by the rays; an enterable house is the one with a door of its own
-            index_count: b.index_count.saturating_sub(ray_clear(b, crate::room_base::asked())) / 3 * 3,
+            index_count: b.index_count.saturating_sub(ray_clear(b, crate::room_base::asked(), solid_panes.get(bi).copied().unwrap_or(0))) / 3 * 3,
             material: palette_base,
             kind: ObjectKind::Kit as u32,
         });
@@ -5109,7 +5113,7 @@ mod window_depth_tests {
         ];
         let building_group = [group_base, group_base + 1];
 
-        let (geoms, mn, mx) = build_rt_geoms(&[b_claimed.clone(), b_active], &building_group, &groups, group_base, 1000, 2000, 7)
+        let (geoms, mn, mx) = build_rt_geoms(&[b_claimed.clone(), b_active], &building_group, &groups, group_base, 1000, 2000, 7, &[])
             .expect("active kit building remains traced");
         assert_eq!(geoms.len(), 1, "claimed landmark must be excluded from Kit RT BLAS");
         assert_eq!(geoms[0].base_vertex, 1012);
@@ -5118,7 +5122,7 @@ mod window_depth_tests {
         assert_eq!(mx, Vec3::new(-3480.0, 82.0, 520.0));
 
         // Tile containing ONLY claimed landmarks must return None (never empty/inverted bounds).
-        assert!(build_rt_geoms(&[b_claimed], &building_group, &groups, group_base, 1000, 2000, 7).is_none());
+        assert!(build_rt_geoms(&[b_claimed], &building_group, &groups, group_base, 1000, 2000, 7, &[]).is_none());
     }
 }
 

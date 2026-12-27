@@ -69,6 +69,7 @@ pub const MEMBERS: &[(&str, &str, &[&str])] = &[
     ("room_smooth.rs", "room-smooth", &["interior-volumes", "rt-gi", "lumen"]),
     ("room_edge_light.rs", "room-edge-light", &["interior-volumes", "rt-gi"]),
     ("room_lamp_limit.rs", "room-lamp-limit", &["interior-volumes", "rt-gi"]),
+    ("room_lamp_body.rs", "room-lamp-body", &["interior-volumes", "rt-gi"]),
     ("thin_cloth.rs", "thin-cloth-light", &["rt-gi", "lumen", "lumen-isolated-gather", "physical-materials"]),
     ("ray_true_albedo.rs", "ray-true-albedo", &["rt-gi"]),
     ("ray_turf.rs", "ray-turf-tone", &["interior-volumes", "rt-gi", "one-lawn"]),
@@ -192,6 +193,15 @@ pub(crate) fn draw(body: String, on: bool) -> String {
         porch_measured = 0.0;
     }}
 {LIT}"), 1)
+}
+
+/// The same rule's other half: a pane that is left out from a room must write no depth before
+/// its colour, or the street behind it fails the depth test and nothing is drawn there. What a
+/// depth-only or face-picking draw adds to the materials that can have holes: every solid pane
+/// (`F_GLASS` without `F_BLEND`). Those draws do not ask where the eye is; the colour draw, which
+/// does, writes the pane's depth where it keeps it.
+pub(crate) fn pane_holes() -> &'static str {
+    if asked() { " || (materials[in.material].flags & 12u) == 8u" } else { "" }
 }
 
 /// Under the base no interior has a meter of its own: the camera's `--room-exposure` and its
@@ -1190,6 +1200,30 @@ mod tests {
         let (words, _) = completion(&args(&["--interior-light", "--no-room-contact-shade"]));
         assert!(!words.contains(&"--rt-contact".to_string()));
         assert!(no_rays().contains("room-sun-patch") && !no_rays().contains("room-air"));
+    }
+
+    /// Every draw of the city that writes a face's depth or picks it for a pixel before the
+    /// colour: with the base on, a solid pane is left out of each.
+    #[test]
+    fn a_pane_writes_no_depth_before_its_colour() {
+        use crate::look::{self, AAA_ALL, ShaderFeatures, with_shader_features};
+        use wgpu::naga;
+        const PANE: &str = "materials[in.material].emissive.w < 0.0 || (materials[in.material].flags & 12u) == 8u;";
+        assert_eq!((crate::authored::F_GLASS, crate::authored::F_BLEND), (8, 4));
+        let f = ShaderFeatures { interior_volumes: true, house: true, aaa_buildings: AAA_ALL, ..ShaderFeatures::ALL };
+        for base in [false, true] {
+            FORCED.set(base);
+            let glass = with_shader_features(f, || look::city_shader_source_class(look::CITY_GLASS));
+            let draws = [
+                ("the depth draw", crate::city_solid::source(glass.clone(), false), 1),
+                ("the bins' faces", crate::city_bins::faces_source(glass.clone(), false), 2),
+            ];
+            FORCED.set(false);
+            for (what, src, holes) in draws {
+                assert_eq!(src.matches(PANE).count(), if base { holes } else { 0 }, "{what}");
+                naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{what}: {}", e.emit_to_string(&src)));
+            }
+        }
     }
 
     #[test]
