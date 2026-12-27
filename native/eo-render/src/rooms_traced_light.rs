@@ -125,6 +125,8 @@ fn room_left(p: vec3f, d: vec3f, t: f32) -> bool {
 
 const FIXED: &str = "        e = e * (1.0 - sky_cut) + iv_rt.ambient * (0.65 + 0.35 * max(-h.n.y, 0.0)) * sky_cut;\n";
 const FIXED_ENCLOSED: &str = "        let fill = iv_rt.ambient * mix(0.90, 1.08, h.n.y * 0.5 + 0.5);\n";
+const ESCAPE: &str = "        fill = iv.ambient / LK_PI;";
+const SKY_STAND_IN: &str = "fallback = (1.0 - coverage) * rr.params.z * rt_sun_visible(p, sky_dir, rr.fwd.w);";
 const GAIN: &str = "            l = l * mix(1.0, 1.45, hc_in_iv);\n";
 /// probe_filter.rs: how far the ray went to its hit (0: none).
 const HIT_T: &str = "var<private> lp_hit_t: f32;";
@@ -142,6 +144,12 @@ pub(crate) fn module(pass: &mut String, scene: &mut String) {
         swap(scene, FIXED, &FIXED.replace(" * sky_cut;\n", " * sky_cut * rtl_fixed();\n"));
     } else {
         swap(scene, FIXED_ENCLOSED, &FIXED_ENCLOSED.replace(";\n", " * rtl_fixed();\n"));
+    }
+    // a ray that escapes a sealed volume (underground) is handed the fixed light too
+    *scene = scene.replace(ESCAPE, &ESCAPE.replace(';', " * rtl_fixed();"));
+    // where the world's probes do not reach a mirror ray's hit, a sky stand-in lit it: not a room's face
+    if pass.contains(SKY_STAND_IN) {
+        swap(pass, SKY_STAND_IN, &SKY_STAND_IN.replace(';', " * select(1., 0., rtl_on(4u) && rt_iv_eval(p).weight > 0.);"));
     }
     // The world's probes light their hits as a mirror does (`RT_PASS_GI` false), and gather.
     let probes = pass.contains("fn rc_trace(");

@@ -60,7 +60,8 @@ fn rooms_traced_light_reaches_each_kind_of_ray() {
         assert!(gather.contains("select(1.45, 1.0, rtl_on(2u) && !room_faces_out(world, n))"));
         assert!(!mirror.contains("fn room_way_out(") && !probes.contains("fn room_way_out("));
         assert_eq!(mirror.matches("!rtl_on(8u)").count(), 3);
-        assert_eq!(mirror.matches("rtl_on(4u) && rt_iv_eval(").count(), 1);
+        assert_eq!(mirror.matches("rtl_on(4u) && rt_iv_eval(p).weight > 0.").count(), 1, "no sky stand-in on a room's face");
+        assert_eq!(mirror.matches("rtl_on(4u) && rt_iv_eval(").count(), 2);
     });
 }
 
@@ -124,4 +125,45 @@ fn rooms_traced_light_follows_the_last_switch() {
     assert!(!ask(&[]) && ask(&["--rooms-by-traced-light"]));
     assert!(!ask(&["--rooms-by-traced-light", "--no-rooms-by-traced-light"]));
     assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--rooms"));
+}
+
+/// Every reader of a volume's fixed light (`ambient_floor`) has to say who removes it under the switch.
+#[test]
+fn every_reader_of_a_rooms_fixed_light_has_a_rule() {
+    // the traced passes: a line that hands the fixed light to a ray carries the rule, or lies
+    // behind a miss guard that bit 8 closes
+    with_shader_features(room(), || {
+        for text in with(true, texts) {
+            let lines: Vec<&str> = text.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                let reads = ["iv_rt.ambient", "iv.ambient /", "iv_m.ambient", "iv_tr.ambient"].iter().any(|r| line.contains(r));
+                if !reads || line.trim_start().starts_with("//") {
+                    continue;
+                }
+                let guarded = lines[i.saturating_sub(8)..i].iter().any(|l| l.contains("iv_m.seal_sky") && l.contains("!rtl_on(8u)"));
+                // (`let fill = ..` of the enclosed form is scaled on its own line)
+                assert!(line.contains("rtl_fixed()") || guarded, "no rule for: {line}");
+            }
+        }
+    });
+    // the files that read it at all: a new one has to be named here with its rule
+    let known = [
+        "interior_volumes.wgsl", "look_common.wgsl", "rt_scene.wgsl", "rt_reflect.wgsl", // the traced side, above
+        "draw.wgsl", "look_light.wgsl", "agents_draw.wgsl", "people_capsules.wgsl", "people_contact.wgsl",
+        "people_hero_common.wgsl", "props_room_light.wgsl", // drawn faces: the composite replaces them
+    ];
+    let mut dirs = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "wgsl") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let reads = ["ambient_floor", "iv_ambient_floor_of", "iv_rt.ambient", "iv_m.ambient", "iv.ambient /"].iter().any(|r| text.contains(r));
+                let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+                assert!(!reads || known.contains(&name.as_str()), "{name} reads a room's fixed light and has no rule");
+            }
+        }
+    }
 }
