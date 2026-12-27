@@ -310,6 +310,8 @@ pub(super) struct DriveEye {
     /// (the chase and walk views) how far the lens is lifted over a car, and the door's side
     /// view: its share of the picture and its last lens.
     lift: f64,
+    /// (the same views) how much of the boom a van or a truck behind the car takes: 0 none.
+    taken: f64,
     door: (f64, Option<(DVec3, DVec3)>),
     /// The car whose door the side view holds on, and the seconds since the transfer ended.
     held: Option<(usize, f64)>,
@@ -363,9 +365,10 @@ impl DriveEye {
     /// gets in or out, never inside a car or through an open leaf, and the player's own body
     /// left out when the lens is at it. Whether `view` changed.
     pub(super) fn chase(&mut self, view: &mut CameraView, player: &Player, cw: &CollisionWorld, boarding: Option<&crate::boarding::Frame>, dt: f64) -> bool {
-        if !head::flow() {
-            return false;
-        }
+        head::flow() && self.street(view, player, cw, boarding, dt)
+    }
+
+    fn street(&mut self, view: &mut CameraView, player: &Player, cw: &CollisionWorld, boarding: Option<&crate::boarding::Frame>, dt: f64) -> bool {
         let dt = dt.clamp(0.0, 0.1);
         let ease = |rate: f64| 1.0 - (-rate * dt).exp();
         let car = boarding.filter(|f| matches!(f.posture, None | Some(Posture::Entry(_) | Posture::HighEntry(_))))
@@ -414,6 +417,21 @@ impl DriveEye {
             eye = aim.lerp(eye, (share - 0.05).max(0.3));
             changed = true;
         }
+        // the traffic round a driven car or an open door; on foot the walk's own boom sees to it
+        let traffic = if matches!(player.mode, Mode::Driving(_)) || changed { traffic(player, cw, eye) } else { vec![] };
+        let (tall, low): (Vec<Solid>, Vec<Solid>) = traffic.into_iter().partition(|s| s.half.y * 2.0 > OVER_M);
+        // before what is too tall to go over: in at once, out again slowly
+        let pivot = match player.mode {
+            Mode::Driving(i) if i < player.vehicles.len() => player.drawn_vehicle_datum(i, cw),
+            _ => player.drawn_feet(),
+        } + DVec3::Y * 1.4;
+        let taken = 1.0 - tall.iter().map(|s| s.clear(pivot, eye)).fold(1.0, f64::min);
+        self.taken = taken.max(self.taken + (taken - self.taken) * ease(3.0));
+        if self.taken > 0.002 {
+            eye = eye.lerp(pivot, self.taken.min(0.85));
+            changed = true;
+        }
+        let bodies = [bodies, low].concat();
         // up and over at once, down again slowly
         let need = bodies.iter().chain(&leaves).map(|s| s.lift(eye)).fold(0.0, f64::max);
         self.lift += (need - self.lift) * ease(if need > self.lift { 14.0 } else { 3.0 });
@@ -554,6 +572,9 @@ struct Solid {
 const SKIN_M: f64 = 0.2;
 /// How far out from a car's side the lens starts to rise over it.
 const RISE_M: f64 = 0.7;
+/// Taller than this (a van, a truck, a bus) the lens stays before a body, as before a wall: the
+/// boom passes over a car, and over a van it would look down on the roofs.
+const OVER_M: f64 = 1.75;
 
 impl Solid {
     /// A standing person about the middle `at`.
@@ -636,6 +657,22 @@ fn solids(player: &Player, cw: &CollisionWorld, eye: DVec3) -> (Vec<Solid>, Vec<
         }
     }
     (bodies, leaves)
+}
+
+/// The traffic near `eye`, by its colliders (a car close by has a body, one farther a box on its
+/// route): the boom's one ray may pass over a bonnet or beside a corner that the lens is in.
+fn traffic(player: &Player, cw: &CollisionWorld, eye: DVec3) -> Vec<Solid> {
+    cw.physics.colliders.iter()
+        .filter(|(_, c)| c.collision_groups().memberships.intersects(layer::VEHICLE))
+        .filter(|(handle, _)| player.vehicles.iter().all(|v| v.collider != *handle))
+        .filter_map(|(_, c)| {
+            let (pose, bounds) = (c.position(), c.shape().compute_local_aabb());
+            let turn = DQuat::from_array(pose.rotation.to_array().map(f64::from));
+            let [middle, half] = [bounds.center(), bounds.half_extents()].map(|v| DVec3::new(f64::from(v.x), f64::from(v.y), f64::from(v.z)));
+            let at = DVec3::new(f64::from(pose.translation.x), f64::from(pose.translation.y), f64::from(pose.translation.z)) + turn * middle;
+            (at.distance(eye) < half.z + 5.0).then_some(Solid { at, turn, half })
+        })
+        .collect()
 }
 
 /// The people near `eye`, as the lens may not look through them (their colliders: walkers and
@@ -854,6 +891,56 @@ mod tests {
         let share = leaf.clear(aim, eye);
         assert!(share < 1.0 && aim.lerp(eye, share).z < 0.5 - SKIN_M, "{share}");
         assert_eq!(leaf.clear(aim, DVec3::new(1.4, 1.0, -3.0)), 1.0);
+    }
+
+    /// A jam: a car or a bus stands `gap` behind the player's own, which waits.
+    #[test]
+    fn the_lens_stays_out_of_the_traffic_behind_a_waiting_car() {
+        use eo_player::{traffic::{TrafficBodies, TrafficChassis, TrafficPose}, traffic_contact::{ContactTraffic, TrafficModel, TrafficTarget}, world::BuildingSet};
+        use eo_player::vehicle::{VehicleConfig, VehicleModel};
+        struct Flat;
+        impl eo_player::world::GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0.0 }
+            fn surface_tile(&self, _: eo_player::world::TileKey) -> Option<eo_player::world::SurfaceMesh> { None }
+        }
+        for (model, length, width, height) in [(TrafficModel::Road(VehicleModel::Sedan), 4.85, 1.84, 1.46), (TrafficModel::Road(VehicleModel::DeliveryVan), 5.5, 2.06, 2.45), (TrafficModel::BoxTruck, 7.5, 2.4, 3.2_f32)] {
+            for (gap, beside) in [(0.4, 0.0), (0.4, 0.9), (1.2, 0.0), (1.2, -0.9), (2.2, 0.5), (1.2, 1.1), (1.2, -1.3), (1.2, 1.6)] {
+                let mut world = CollisionWorld::new(std::sync::Arc::new(Flat), std::sync::Arc::new(BuildingSet::empty()), 1);
+                world.load_blocking(DVec3::ZERO, 60.0);
+                let mut player = Player::new(DVec3::new(-2.0, 0.0, 0.05), 0.0);
+                let index = player.spawn_vehicle_with_config(&mut world, VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, DVec3::ZERO, 0.0);
+                player.finish_entry(&mut world, index);
+                assert_eq!(player.mode, Mode::Driving(index));
+                let mut scripted = TrafficBodies::default();
+                let z = -(player.vehicles[index].spec.length + length) * 0.5 - gap;
+                let target = TrafficTarget { speed: 0.0, model, parked: false, pose: TrafficPose {
+                    id: 7, datum: [beside as f32, 0.0, z as f32], yaw: 0.0, pitch: 0.0, chassis: TrafficChassis::Mesh {
+                        min: glam::Vec3::new(-width as f32 * 0.5, 0.2, -length as f32 * 0.5), max: glam::Vec3::new(width as f32 * 0.5, height, length as f32 * 0.5),
+                        wheels: [[0.8, 1.4], [-0.8, 1.4], [0.8, -1.4], [-0.8, -1.4]], wheel_radius: 0.34, cabin: None,
+                    },
+                } };
+                let (mut eye, mut last, mut lowest) = (DriveEye::default(), None::<DVec3>, f64::INFINITY);
+                for k in 0..150 {
+                    let near = player.vehicles[index].datum(&world);
+                    ContactTraffic::sync(&mut world, &mut scripted, near, 0.0, Default::default(), [target]);
+                    player.fixed_step(&mut world, &eo_player::StepInput { handbrake: true, ..Default::default() });
+                    let mut view = player.camera(&world, 1.0 / 60.0, 16.0 / 9.0);
+                    eye.street(&mut view, &player, &world, None, 1.0 / 60.0);
+                    let behind = traffic(&player, &world, view.eye);
+                    assert!(k < 5 || behind.len() == 1, "{model:?} {gap}: {behind:?}");
+                    for s in &behind {
+                        // 12 cm of air to its paint at least
+                        let bare = Solid { half: s.half - DVec3::splat(SKIN_M - 0.12), ..*s };
+                        assert!(bare.must_lift(view.eye) == 0.0, "{model:?} {gap} m behind, {beside} beside, frame {k}: the lens is in it at {}", view.eye);
+                    }
+                    if k > 90 && let Some(last) = last { assert!(last.distance(view.eye) < 0.01, "{model:?} {gap} {beside}: the lens is not at rest"); }
+                    last = Some(view.eye);
+                    lowest = lowest.min(view.eye.y);
+                }
+                let at = last.unwrap();
+                assert!(at.y < 2.0 && lowest > 1.2, "{model:?} {gap}: {at}");
+            }
+        }
     }
 
     #[test]
