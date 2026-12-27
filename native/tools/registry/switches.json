@@ -952,7 +952,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-14",
-   "added_commit": "a018a7b8",
+   "added_commit": "83c6912d",
    "parser": {
     "--aniso-16x": {
      "main": "accepted",
@@ -8303,7 +8303,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-14",
-   "added_commit": "a018a7b8",
+   "added_commit": "83c6912d",
    "parser": {
     "--cmaa2": {
      "main": "accepted",
@@ -37922,7 +37922,7 @@
    "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-14",
-   "added_commit": "a018a7b8",
+   "added_commit": "83c6912d",
    "parser": {
     "--procedural-aa": {
      "main": "accepted",
@@ -46354,7 +46354,7 @@
    "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-14",
-   "added_commit": "a018a7b8",
+   "added_commit": "83c6912d",
    "parser": {
     "--ssaa": {
      "main": "accepted",
