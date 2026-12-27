@@ -64,11 +64,7 @@
    "kind": "crown",
    "cd": 60,
    "colours": [
-    "amber",
-    "amber",
-    "red",
-    "blue",
-    "green"
+    "amber"
    ],
    "basis": "published",
    "source": "https://en.wikipedia.org/wiki/One_Rincon_Hill"
