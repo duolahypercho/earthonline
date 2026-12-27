@@ -999,6 +999,65 @@ mod tests {
         openings::set_on(false);
     }
 
+    /// A door leaf as its own triangles (mirror left out), as cells of 3 cm over height and length,
+    /// each with how far in and out the leaf reaches there. `x` is counted outward (`side`).
+    struct Leaf(std::collections::HashMap<(i32, i32), (f32, f32)>);
+    impl Leaf {
+        const CELL: f32 = 0.03;
+
+        fn of(model: &vehicle_rig::Model, node: &str, side: f32) -> Self {
+            let top = model.nodes.iter().position(|n| n.name == node).unwrap_or_else(|| panic!("no node {node}"));
+            let leaf = |mut n: usize| {
+                let mut under = false;
+                loop {
+                    if model.nodes[n].name.contains("Mirror") { return false; }
+                    under |= n == top;
+                    match model.nodes[n].parent { Some(up) => n = up, None => return under }
+                }
+            };
+            let mut cells = std::collections::HashMap::new();
+            for prim in model.prims.iter().filter(|prim| leaf(prim.node)) {
+                for tri in prim.indices.chunks_exact(3) {
+                    let [a, b, c] = [0, 1, 2].map(|i| prim.positions[tri[i] as usize]);
+                    let steps = (a.distance(b).max(b.distance(c)).max(c.distance(a)) / (Self::CELL * 0.5)).ceil().max(1.0) as usize;
+                    for i in 0..=steps {
+                        for j in 0..=steps - i {
+                            let q = a + (b - a) * (i as f32 / steps as f32) + (c - a) * (j as f32 / steps as f32);
+                            let key = ((q.y / Self::CELL).floor() as i32, (q.z / Self::CELL).floor() as i32);
+                            let span = cells.entry(key).or_insert((q.x * side, q.x * side));
+                            *span = (span.0.min(q.x * side), span.1.max(q.x * side));
+                        }
+                    }
+                }
+            }
+            Self(cells)
+        }
+
+        /// Metres from `p` (x outward) to the leaf; inside it, minus the depth to its nearer face.
+        fn gap(&self, p: Vec3, reach: f32) -> f32 {
+            let (y0, z0, n) = ((p.y / Self::CELL).floor() as i32, (p.z / Self::CELL).floor() as i32, (reach / Self::CELL).ceil() as i32);
+            let mut best = f32::INFINITY;
+            for y in y0 - n..=y0 + n {
+                for z in z0 - n..=z0 + n {
+                    let Some(&(inner, outer)) = self.0.get(&(y, z)) else { continue };
+                    let off = |v: f32, cell: i32| (cell as f32 * Self::CELL - v).max(v - (cell + 1) as f32 * Self::CELL).max(0.0);
+                    let (dy, dz, dx) = (off(p.y, y), off(p.z, z), (inner - p.x).max(p.x - outer).max(0.0));
+                    let d = (dy * dy + dz * dz + dx * dx).sqrt();
+                    best = best.min(if d > 0.0 { d } else { -(p.x - inner).min(outer - p.x) });
+                }
+            }
+            best
+        }
+
+        /// The outer skin at height `y` along the rearmost `strip` of the leaf, which the jamb follows.
+        fn rear_skin(&self, y: f32) -> Option<(f32, f32)> {
+            let row = (y / Self::CELL).floor() as i32;
+            let rear = self.0.keys().filter(|k| k.0 == row).map(|k| k.1).min()?;
+            let outer = (rear..rear + 3).filter_map(|z| self.0.get(&(row, z))).map(|s| s.1).fold(f32::NEG_INFINITY, f32::max);
+            Some((outer, rear as f32 * Self::CELL))
+        }
+    }
+
     /// Palm to handle at contact and when the door first moves, and the times of a get-in, on the
     /// drawn skeleton (printed; board/REFERENCES.md holds the numbers).
     #[test]
@@ -1047,7 +1106,13 @@ mod tests {
                 let mut room = [[f32::INFINITY; 2]; 4];
                 // the phase at which each is at its least
                 let mut when = [[0.0_f32; 2]; 4];
+                // and where the joint was then: in the shut leaf's frame (x outward), the door's share, the grip
+                let mut at_worst = [[(Vec3::ZERO, 0.0_f32, 0.0_f32); 2]; 4];
                 let Target::Car { cabin: Some(ref parts), station, side, .. } = entry.target else { panic!() };
+                let side_x = parts.door.out.x.signum();
+                let lod = &lib.meta.vehicle_lods[body][0];
+                let bytes = eo_agents::catalog::read_verified(&repo, &lod.asset()).unwrap();
+                let tris = Leaf::of(&vehicle_rig::Model::read(&bytes).unwrap(), &parts.door.opening.node, side_x);
                 eprintln!("MEASURE {body} from x {start_x}: leaf bounds {:.2?}, hinge {:.2?}, hand {:.2?}", parts.door.opening.bounds, parts.door.opening.hinge, parts.door.hand);
                 while !entry.expired(&player) {
                     player.fixed_step(&mut world, &hold());
@@ -1066,7 +1131,6 @@ mod tests {
                         let scale = eo_data::groundscale::vehicles() as f32;
                         let leaf = parts.door.opening.transform(door).inverse();
                         // the leaf as built (its own bounds; the solids' box is generous), its jamb behind it
-                        let (lo, hi) = parts.door.opening.bounds.unwrap_or(parts.door.shut);
                         use eo_agents::pose_pool as pp;
                         // (joint, radius, row: hips, shoulders, elbows, hands; the right arm's hand)
                         for (joint, radius, row, right) in [(pp::J_L_THIGH, 0.09, 0, false), (pp::J_R_THIGH, 0.09, 0, true),
@@ -1080,19 +1144,21 @@ mod tests {
                             let body = (turn.inverse() * (world_at - datum)).as_vec3() / scale;
                             // to the swung leaf, taken back to where it was built
                             let own = leaf.transform_point3(body);
-                            let gap = |p: Vec3, a: Vec3, b: Vec3| {
-                                let out = p.distance(p.clamp(a, b));
-                                if out > 0.0 { out } else { -(p - a).min(b - p).min_element() }
-                            };
-                            let outer_x = if parts.door.out.x > 0.0 { hi.x } else { lo.x };
-                            let skin = gap(own, Vec3::new(outer_x - 0.04, lo.y, lo.z), Vec3::new(outer_x + 0.04, hi.y, hi.z));
-                            // the jamb behind the door: the upright at its rear edge
-                            // an arm can also trail back into the rear door, past the pillar
+                            let outward = |v: Vec3| Vec3::new(v.x * side_x, v.y, v.z);
+                            let skin = tris.gap(outward(own), 0.2);
+                            // the jamb behind the door: the body from 10 to 4 cm inside the skin, at
+                            // the leaf's rear edge; an arm can also trail back into the rear door
                             let back = if row >= 2 { 0.9 } else { 0.08 };
-                            let jamb = gap(body, Vec3::new(outer_x - 0.1, lo.y, lo.z - back), Vec3::new(outer_x - 0.04, hi.y, lo.z));
+                            let at = outward(body);
+                            let jamb = tris.rear_skin(at.y).map_or(f32::INFINITY, |(skin, rear)| {
+                                let (lo, hi) = (Vec3::new(skin - 0.1, at.y - 1.0, rear - back), Vec3::new(skin - 0.04, at.y + 1.0, rear));
+                                let out = at.distance(at.clamp(lo, hi));
+                                if out > 0.0 { out } else { -(at - lo).min(hi - at).min_element() }
+                            });
                             for (k, d) in [skin, jamb].into_iter().enumerate() {
                                 if (d - radius) * 100.0 < room[row][k] {
                                     (room[row][k], when[row][k]) = ((d - radius) * 100.0, (t / CAR_ENTRY_SECONDS) as f32);
+                                    at_worst[row][k] = (outward(if k == 0 { own } else { body }), door, frame.live.grip.map_or(0.0, |g| g.weight));
                                 }
                             }
                         }
@@ -1111,6 +1177,7 @@ mod tests {
                     open_seen = open_seen || (peak > 0.3 && t > 0.6);
                 }
                 eprintln!("MEASURE {body} from x {start_x}: walk {walk:.2} s; outer contact {touched:?}; door first moves {first_door:?}; open {open:?}; shut {shut:?}; closing starts (s, palm cm) {close_start:?}; door share {peak:.2} = {:.0} deg; room cm: hips leaf {:.1} jamb {:.1}, shoulders leaf {:.1} jamb {:.1} (at phase {when:.2?}); total {:.2}", peak * parts.door.opening.hinge.map_or(0.0, |h| h.1.abs().to_degrees()), room[0][0], room[0][1], room[1][0], room[1][1], entry.duration - walk);
+                eprintln!("MEASURE {body} from x {start_x}: worst at (leaf, jamb) x-out y z, door, grip: {at_worst:.2?}");
                 for (k, part) in ["hips", "shoulders", "elbow", "hand"].into_iter().enumerate() {
                     for (o, what) in ["leaf", "jamb"].into_iter().enumerate() {
                         if room[k][o] < -2.0 {

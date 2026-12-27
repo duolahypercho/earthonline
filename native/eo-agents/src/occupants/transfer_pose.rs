@@ -138,6 +138,8 @@ pub fn lean_out(pose: &mut BipPose, target: Vec3, amount: f32) {
     let amount = amount.clamp(0.0, 1.25);
     let toward = (target - pose.pos[pp::J_SPINE]) * Vec3::new(1.0, 0.0, 1.0);
     let Some(way) = toward.try_normalize() else { return };
+    // only as far as the point is away: as the pulled door comes in, the body comes back with it
+    let amount = amount * crate::occupants::smooth(0.35, 0.65, toward.length());
     let feet = [pose.pos[pp::J_L_FOOT], pose.pos[pp::J_R_FOOT]];
     let out = way * (SLIDE_OUT_M * amount).min(toward.length());
     for p in &mut pose.pos {
