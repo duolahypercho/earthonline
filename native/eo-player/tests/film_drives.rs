@@ -62,6 +62,8 @@ struct Run {
     near: Vec<f64>,
     /// When the first damage record appears, and the driven car's speed then.
     damage_at: Option<(f64, f64)>,
+    /// Each car's deepest dent at each 1/60 s, m.
+    dents: Vec<Vec<f64>>,
     /// Each 1/60 s: every car's datum and turn (the driven car first).
     frames: Vec<Vec<[f64; 7]>>,
 }
@@ -146,6 +148,11 @@ fn drive(city: &City, car: &Value, seconds: f64, cameras: &[[f64; 2]]) -> Run {
         }
         if run.damage_at.is_none() && std::iter::once(me).chain(parked.iter().copied()).any(|k| w.damage.book.get(PLAYER_KEY | k as u64).is_some()) {
             run.damage_at = Some((t, recent[recent.len().saturating_sub(4)]));
+        }
+        run.dents.resize(1 + parked.len(), Vec::new());
+        for (n, k) in std::iter::once(me).chain(parked.iter().copied()).enumerate() {
+            let deepest = w.damage.book.get(PLAYER_KEY | k as u64).map_or(0.0, |r| r.dents.iter().map(|d| d.depth_m).fold(0.0, f64::max));
+            run.dents[n].push(deepest);
         }
         run.frames.push(
             std::iter::once(me)
@@ -255,6 +262,8 @@ fn film_drives() {
     let lift: Value = serde_json::from_slice(&std::fs::read("../eo-assets/data/authored-placement.json").unwrap()).unwrap();
     let buildings = Arc::new(BuildingSet::from_city(&data, lift["constructionLiftM"].as_f64().unwrap()));
     let city = City { data, streets, buildings };
+    // `--crash-crumple`, as the lab draws the clips
+    eo_player::vehicle::settings::set_crash_crumple(job["crumple"].as_bool().unwrap_or(false));
     if let Some(s) = job.get("search") {
         let names: Vec<&str> = s["streets"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         let kmh = s["speed_kmh"].as_f64().unwrap_or(90.0);
@@ -288,6 +297,11 @@ fn film_drives() {
         let run = drive(&city, &d["player_car"], d["seconds"].as_f64().unwrap(), &cameras);
         report(name, &run);
         println!("DRIVE {name}: first damage {:?} (s, km/h)", run.damage_at);
+        // each car's deepest dent, at every step where it changed
+        for (car, depths) in run.dents.iter().enumerate() {
+            let changes: Vec<(f64, f64)> = depths.windows(2).enumerate().filter(|(_, w)| w[1] != w[0]).map(|(i, w)| (((i + 1) as f64 / 60.0 * 1000.0).round() / 1000.0, (w[1] * 1000.0).round() / 1000.0)).collect();
+            println!("DRIVE {name}: car {car} dent depth (s, m) {changes:?}");
+        }
         if let Some(out) = d["record"].as_str() {
             std::fs::write(out, serde_json::to_vec(&run.frames).unwrap()).unwrap();
         }

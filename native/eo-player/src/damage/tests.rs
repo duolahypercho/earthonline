@@ -777,3 +777,37 @@ fn a_repaired_car_is_whole_and_drives_again() {
     book.settle(SETTLE_STEPS + 2);
     assert!(book.get(7).is_none() && book.get(8).is_some_and(|r| !r.hits.is_empty() && !r.dents.is_empty()));
 }
+
+/// (`--crash-crumple`) The dent is in the record within two frames of the touch and grows while
+/// the metal folds; the hit's own entry still waits for its window and counts the whole of it.
+#[test]
+fn car_damage_dents_show_from_the_touch_when_cars_fold() {
+    let mut s = scene(Place::Front, DamageMode::Record, false);
+    s.world.damage.crumple.force = Some(true);
+    let body = s.player.vehicles[0].body;
+    let y = s.linvel(body).y;
+    s.world.physics.bodies[body].set_linvel(DVec3::new(0.0, y, 50.0 / 3.6).as_vec3().to_array().into(), true);
+    let (mut touch, mut dent, mut entry, mut depths) = (None, None, None, vec![]);
+    for step in 0..SETTLE_STEPS + 30 {
+        s.step(StepInput::default());
+        let book = &s.world.damage.book;
+        if touch.is_none() && book.gathering() {
+            touch = Some(step);
+        }
+        let record = book.get(PARKED);
+        let depth = record.map_or(0.0, |r| r.dents.iter().map(|d| d.depth_m).fold(0.0, f64::max));
+        if depth > 0.0 {
+            dent.get_or_insert(step);
+        }
+        if record.is_some_and(|r| !r.hits.is_empty()) {
+            entry.get_or_insert(step);
+        }
+        depths.push(depth);
+    }
+    let (touch, dent, entry) = (touch.expect("a touch"), dent.expect("a dent"), entry.expect("an entry"));
+    assert!(dent - touch <= 2, "dent {dent} touch {touch}");
+    assert!(entry - touch >= SETTLE_STEPS, "the entry closes with the window: {entry} {touch}");
+    let last = *depths.last().unwrap();
+    assert!(depths[touch as usize..].windows(2).all(|w| w[1] >= w[0] - 1e-9), "the dent only deepens");
+    assert!(depths[(touch + 12) as usize] > 0.9 * last, "folded by 0.2 s: {} of {last}", depths[(touch + 12) as usize]);
+}
