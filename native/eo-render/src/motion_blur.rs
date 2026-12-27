@@ -27,7 +27,12 @@ pub const DEFAULT_SHUTTER_SCALE: f32 = 0.5;
 /// the frame's motion times the shutter, so the drawn blur spans twice the stated shutter: the
 /// paving under a moving camera smears into one stretched grain. With it, v is halved and the
 /// span is the shutter's own.
-pub const SWITCHES: [&str; 4] = ["--film-shutter", "--no-film-shutter", "--true-shutter", "--no-true-shutter"];
+///
+/// `--blur-even` (off): the gather takes about one sample a pixel of blur (at most
+/// `MB_EVEN_SIDE` a side), stratified, in place of 9 or 13 in all. With so few, a long blur is
+/// a stipple, a thin bright thing a column of dots and a lamp post two lamp posts, and nothing
+/// after the pass averages the noise (it runs after the temporal resolve).
+pub const SWITCHES: [&str; 6] = ["--film-shutter", "--no-film-shutter", "--true-shutter", "--no-true-shutter", "--blur-even", "--no-blur-even"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -39,6 +44,11 @@ static DRAWN_PER_WRITTEN: std::sync::atomic::AtomicU32 = std::sync::atomic::Atom
 /// (eo-app bench/clip.rs) Called at a clip's start with its step, and with 1 at its end.
 pub fn set_drawn_per_written(frames: u32) {
     DRAWN_PER_WRITTEN.store(frames.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn blur_even() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::facade::last_switch(crate::rt_gi::process_args(), SWITCHES[4], SWITCHES[5]));
+    *ON
 }
 
 /// The shutter as a share of the drawn frame's interval.
@@ -252,7 +262,7 @@ impl MotionBlurPass {
         let u = MotionBlurUniform {
             size: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
             tiles: [tw as f32, th as f32, params.shutter_scale.clamp(0.0, 1.0), max_px],
-            cfg: [taps, cam.near.max(0.05), cam.far.max(cam.near + 1.0), 1.0],
+            cfg: [taps, cam.near.max(0.05), cam.far.max(cam.near + 1.0), if blur_even() { 2.0 } else { 1.0 }],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         *self.written.lock().unwrap() = Some((w, h));
@@ -618,6 +628,15 @@ pub(crate) mod tests {
         assert_eq!(2.0 * scale_for(false, 2) * gather_share(true), DEFAULT_SHUTTER_SCALE);
         assert_eq!(gather_share(false), 1.0);
         assert!(accepts("--true-shutter") && accepts("--no-true-shutter"));
+        assert!(accepts("--blur-even") && accepts("--no-blur-even"));
+    }
+
+    /// The pass with `--blur-even`'s gather is valid WGSL (no device needed).
+    #[test]
+    fn the_motion_blur_source_is_valid() {
+        let src = shader_source();
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap();
     }
 
     #[test]
