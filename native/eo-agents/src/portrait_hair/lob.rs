@@ -11,6 +11,16 @@ fn ease(t: f32) -> f32 {
 }
 
 pub(super) fn fall(side: f32, u: f32, t: f32, seed: f32, inner: bool) -> Vec3 {
+    section(side, u, t, seed, inner, false)
+}
+
+// The close lining should stay behind the narrower outer sections at
+// the part. The coarser cut uses the original overlap across the crown.
+pub(super) fn lining(side: f32, u: f32, t: f32, seed: f32) -> Vec3 {
+    section(side, u, t, seed, true, true)
+}
+
+fn section(side: f32, u: f32, t: f32, seed: f32, inner: bool, recess: bool) -> Vec3 {
     let u = u - 0.80 * ((u - 1.).max(0.) + u.min(0.));
     let body = seed - 0.5;
     let heavy = (side + 1.) * 0.5;
@@ -21,6 +31,7 @@ pub(super) fn fall(side: f32, u: f32, t: f32, seed: f32, inner: bool) -> Vec3 {
     let part = -0.284 + 0.243 * u + 0.042 * front - side * 0.014 + 0.014 * (4.2 * u).sin();
     let depth = 0.815 - 1.457 * u + (0.028 - 0.015 * body) * front;
     let root = vec3(part, (1. - part * part - depth * depth).max(0.15).sqrt(), depth);
+    let shoulder = if recess { ease((root.y - 0.58) / 0.12) * ease((depth - 0.20) / 0.17) } else { 0. };
     let drift = (7.1 * u - 0.54 * side).sin();
     let turn = (11.4 * u + 0.7 * side).cos();
     let arch = |h: f32| {
@@ -31,7 +42,10 @@ pub(super) fn fall(side: f32, u: f32, t: f32, seed: f32, inner: bool) -> Vec3 {
         p.y *= 0.968;
         p.z += (0.099 + 0.011 * front) * (1. - h);
         p += radial * (0.085 * angle.sin().powi(4) * ease(1.25 * h));
-        p += vec3(-0.075 * side, 0.016, 0.012) * (1. - h) * if inner { 1. } else { 0. };
+        if inner {
+            let offset = vec3(-0.075 * side, 0.016, 0.012).lerp(vec3(-0.023 * side, 0.004, 0.002), shoulder);
+            p += offset * (1. - h);
+        }
         p + Vec3::Z * (0.021 * front * lift * lift + 0.056 * front * h * h)
     };
     let tuck = (1. - heavy) * front;
@@ -67,7 +81,9 @@ pub(super) fn fall(side: f32, u: f32, t: f32, seed: f32, inner: bool) -> Vec3 {
     let p = spline(&knots, settle(t))
         + (radial * (0.043 * breeze + 0.024 * body) + along * (0.029 * drift)) * (t * t);
     if inner {
-        p - radial * (0.043 * (PI * t).sin())
+        let crown = shoulder * (1. - ease(3.3 * t));
+        let seat = p.normalize_or(Vec3::Y) * (0.025 * crown * ease(9. * t) * ease((p.y - 0.62) / 0.15));
+        p - seat - radial * (0.043 * (PI * t).sin())
     } else {
         p
     }
@@ -250,8 +266,10 @@ pub(super) fn root_rows(cut: &mut super::Cut, salt: u32, front: usize, part: usi
         let (root, side, angle, length) = if i < front {
             let offset = noise(key) - 0.5;
             let x = -0.65 + 1.30 * (i as f32 + 0.5 + 2.4 * offset) / front as f32;
-            let y = 0.448 - 0.037 * x * x - 0.105 * x.max(0.)
-                + 0.011 * (9.7 * x + 0.6).sin()
+            let wedge = 1. - ease((x - SPLIT).abs() / 0.23);
+            let drop = if lock { wedge * (0.006 + 0.013 * seed) } else { 0. };
+            let y = 0.448 - drop - 0.037 * x * x - 0.105 * x.max(0.)
+                + 0.012 * (9.7 * x + 0.6).sin() + 0.005 * (21. * x + seed).cos()
                 + 0.037 * (noise(key + 1) - 0.5);
             let root = vec3(x, y, (1. - x * x - y * y).sqrt());
             let side = if x < SPLIT { -1. } else { 1. };
@@ -259,9 +277,9 @@ pub(super) fn root_rows(cut: &mut super::Cut, salt: u32, front: usize, part: usi
             let angle = if loose {
                 -0.19 - 0.41 * noise(key + 3)
             } else {
-                0.35 + 0.11 * (4.3 * x).cos() + 0.22 * (noise(key + 2) - 0.5)
+                0.35 + 0.11 * (4.3 * x).cos() + 0.22 * (noise(key + 2) - 0.5) + 0.115 * wedge
             };
-            let length = if loose { 0.05 + 0.056 * seed } else { 0.12 + 0.16 * seed };
+            let length = if loose { 0.05 + 0.056 * seed } else { 0.14 + 0.15 * seed + 0.061 * wedge };
             (root, side, angle, length)
         } else {
             let h = ((i - front) as f32 + noise(key)) / part as f32;
@@ -280,13 +298,13 @@ pub(super) fn root_rows(cut: &mut super::Cut, salt: u32, front: usize, part: usi
         let up = root.cross(across);
         let forward = across * (side * angle.cos()) + up * angle.sin();
         let lateral = root.cross(forward);
-        let width = if lock { 0.052 + 0.021 * seed } else { 0.005 + 0.003 * seed };
+        let width = if lock { 0.060 + 0.024 * seed } else { 0.005 + 0.003 * seed };
         let curl = 0.082 * (noise(key + 3) - 0.5);
         let lift = if angle < 0. { 0.014 } else { 0.029 + 0.036 * noise(key + 1) };
         cut.emit_strip([1, steps], (seed * 255.) as u8, 0.04, !lock, |u, t| {
             // Keep the rooted bundle compact on the curved forehead. It
             // opens into the neighbouring locks, then tapers under them.
-            let spread = if lock { 0.30 + 0.70 * ease(4. * t) } else { 1. };
+            let spread = if lock { 0.27 + 0.73 * ease(4. * t) } else { 1. };
             let drift = curl * t * t + (u - 0.5) * width * spread * (1. - 0.74 * t * t);
             let direction = (root + forward * (t * length) + lateral * drift).normalize();
             direction * (1.003 + lift * t * (2. - t) * (1. - 0.35 * t * t))
@@ -298,6 +316,22 @@ pub(super) fn root_rows(cut: &mut super::Cut, salt: u32, front: usize, part: usi
 mod tests {
     use super::super::{PortraitHair, build};
     use glam::{Vec3, Vec3Swizzles};
+
+    #[test]
+    fn close_lining_recedes_only_above_the_fringe() {
+        for side in [-1., 1.] {
+            for seed in [0., 0.5, 1.] {
+                // At the front the underlayer bridges the gap under the
+                // sweep. In the crown it sits below the exposed sections.
+                let front = super::lining(side, 0., 0.12, seed);
+                assert_eq!(front, super::fall(side, 0., 0.12, seed, true));
+                let upper = super::lining(side, 0.16, 0.12, seed);
+                let original = super::fall(side, 0.16, 0.12, seed, true);
+                assert!((original - upper).dot(original.normalize()) > 0.01);
+                assert_eq!(super::lining(side, 0.76, 0.12, seed), super::fall(side, 0.76, 0.12, seed, true));
+            }
+        }
+    }
 
     #[test]
     fn lob_ends_overlap_below_the_ear_and_curve_in_at_the_jaw() {

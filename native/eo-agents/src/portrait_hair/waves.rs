@@ -166,7 +166,11 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool, lob: bo
         let key = salt + if side < 0. { 4096 } else { 0 };
         let span = |u| if side < 0. { 1. - u } else { u };
         cut.layer_profile(&lining, key + 8192, lining_free, true, |u, t, s| {
-            fall(side, span(u), t * lining_length, s, true)
+            if close && dense && lob {
+                super::lob::lining(side, span(u), t * lining_length, s)
+            } else {
+                fall(side, span(u), t * lining_length, s, true)
+            }
         });
         cut.layer_profile(&grid, key, outer_free, true, |u, t, s| {
             fall(side, span(u), t, s, false) + Vec3::Y * (trim * t.powi(4))
@@ -217,7 +221,13 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool, lob: bo
     cut.layer_profile(&framing, salt + 16384, fringe_free, true, |u, t, s| {
         if lob {
             let setback = trim * t * t;
-            super::lob::sweep(u, t - setback, s) + Vec3::Y * (trim * 0.25 * t.powi(4))
+            let p = super::lob::sweep(u, t - setback, s);
+            let edge = (1. - 3.4 * u.max(0.)).max(0.);
+            let arc = (PI * (t * 3.35).min(1.)).sin();
+            let fold = 0.019 * (8.7 * t + 5. * s).sin() + 0.011 * (16. * t + 1.6 * s).cos();
+            let soften = if close && dense { edge * arc * fold } else { 0. };
+            let lift = p.normalize_or(Vec3::Z) * (0.56 * (-soften).max(0.));
+            p + Vec3::Y * (trim * 0.25 * t.powi(4) + soften) + lift
         } else {
             sweep(u, t, s) + Vec3::Y * (trim * t.powi(4))
         }

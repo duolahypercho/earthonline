@@ -44,6 +44,17 @@ fn assert_live_knees(lib: &Library, model: u32, registered: bool) {
     }
     if registered {
         assert!(counts[0] > 1000 && counts[1] > 50 && counts[1] < counts[0], "{counts:?}");
+        // A stale table still passes a body-role check after two reduced
+        // vertices are exchanged. Reject it before a pose reaches the GPU.
+        cast.validate_knee_vertices(lib).unwrap();
+        let mut stale = cast.clone();
+        let rows = &mut stale.fitted.get_mut(&model).unwrap().knees.as_mut().unwrap().vertices;
+        let a = rows.iter().position(|&(i, _)| i as usize >= live).unwrap();
+        let b = rows.iter().position(|&(i, _)| i as usize >= live
+            && lib.vertices[i as usize].pos != lib.vertices[rows[a].0 as usize].pos).unwrap();
+        (rows[a].1, rows[b].1) = (rows[b].1, rows[a].1);
+        let err = stale.validate_knee_vertices(lib).unwrap_err();
+        assert!(err.to_string().contains("stale knee binding"));
     } else {
         assert_eq!(counts, [0; 2]);
     }
@@ -194,6 +205,7 @@ fn metahuman_ensemble_keeps_each_pose_and_vertex_map_on_its_own_model() {
     }
     assert!(cast.actor_bind(u32::MAX).is_none());
     assert!(cast.reduced_trace(u32::MAX).is_none());
+    cast.validate_knee_vertices(&lib).unwrap();
 }
 
 fn assert_paired_eye_charts(lib: &Library) {

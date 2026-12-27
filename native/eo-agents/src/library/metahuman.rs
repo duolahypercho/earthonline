@@ -210,6 +210,30 @@ impl Installed {
         Some(self.fitted.get(&model)?.knees.as_ref()?.solve.as_ref())
     }
 
+    /// A reduction can change the order of skin vertices even when only
+    /// hair was edited. Body attributes alone cannot distinguish a finger
+    /// from a calf. Check the source row before attaching live influences.
+    pub fn validate_knee_vertices(&self, lib: &Library) -> Result<()> {
+        for (&model, fitted) in &self.fitted {
+            let Some(knees) = &fitted.knees else { continue };
+            let part = lib.models.get(model as usize).context("missing fitted model")?;
+            let mesh = lib.meshes.get(part.meshes[0] as usize).context("missing fitted mesh")?;
+            let body = usize::try_from(mesh.base_vertex)? + knees.offset;
+            for &(index, row) in &knees.vertices {
+                let at = index as usize;
+                let src = body + row as usize;
+                let v = lib.vertices.get(at).context("missing knee vertex")?;
+                let original = lib.vertices.get(src).context("missing knee source")?;
+                let e = lib.hero_extra.get(at).context("missing knee attributes")?;
+                ensure!(matches!(e.attrs, [150, _, _, 0x52]) && e.morph_vertex == u32::MAX
+                    && v.pos == original.pos && v.joints == original.joints
+                    && v.weights == original.weights,
+                    "stale knee binding for model {model} at vertex {at}, source {src}");
+            }
+        }
+        Ok(())
+    }
+
     /// Absolute library vertices and their alternate live influences. Both
     /// live resolutions use the same source rows, including ray-only vertices.
     pub fn knee_weights(&self) -> impl Iterator<Item = (u32, crate::dna::knee::KneeWeight)> + '_ {
@@ -2074,6 +2098,11 @@ impl Library {
                     }
                 }
             }
+            // Keep the baked scalp chart and all source attachments. The lob
+            // covers the original curls, except where their shell crosses it.
+            if cut == crate::PortraitHair::Lob && let Some(locks) = &locks {
+                locks.seat_lob_shell(&mut mesh);
+            }
             let near = if detail {
                 let offset = fit.as_ref().map_or(Vec3::ZERO, |f| f.rest.head_offset);
                 let mut sources = Vec::new();
@@ -2091,6 +2120,15 @@ impl Library {
                 }
                 Some((tier, sources, shell))
             } else { None };
+            // The ordinary distance tiers inherit the finished hem from
+            // their source. Keep the original lining depth for the live
+            // mesh, which measures clearance against its own outer panel.
+            let mut inner = BTreeMap::new();
+            let tailor = detail && fit.as_ref().is_some_and(|f| f.rest.is_authored());
+            if tailor {
+                garment::settle_hem(&mut mesh.tier.vertices, &mesh.extra, &mesh.tier.indices,
+                    |i, z| { inner.insert(i, z); });
+            }
             let body_vertices = mesh.tier.vertices.len();
             if let Some(locks) = &locks {
                 locks.full(&mut mesh);
@@ -2282,6 +2320,9 @@ impl Library {
                         v.pos = full.pos;
                         v.normal = full.normal;
                     }
+                    if let Some(&z) = inner.get(&(i as usize)) {
+                        v.pos[2] = z;
+                    }
                 }
                 // Reuse the exact full-detail tangent, UV set and already
                 // rebased sparse header. No second copy of the morph bank.
@@ -2290,6 +2331,9 @@ impl Library {
                 let (source, dest) = builder.lib.hero_extra.split_at_mut(start);
                 for (v, &i) in dest.iter_mut().zip(&sources) {
                     *v = source[base_vertex + i as usize];
+                }
+                if tailor {
+                    garment::settle_hem(&mut builder.lib.vertices[start..], dest, &tier.indices, |_, _| {});
                 }
                 if let Some(k) = &mut knees {
                     k.record(start, dest, Some(&sources))?;

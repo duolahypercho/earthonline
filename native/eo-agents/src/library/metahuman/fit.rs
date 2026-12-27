@@ -51,7 +51,7 @@ pub(super) struct Fit {
 #[derive(Clone, Debug)]
 pub(super) struct KneeBinding {
     pub solve: std::sync::Arc<crate::dna::knee::Knees>,
-    offset: usize,
+    pub(super) offset: usize,
     // Absolute library vertex, source body row. The reduced stream includes
     // a few extra vertices which only feed the ray mesh.
     pub vertices: Vec<(u32, u16)>,

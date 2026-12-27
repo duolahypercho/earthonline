@@ -15,6 +15,78 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 mod portrait;
 pub(super) use portrait::fit as portrait;
 
+// The shirt is double skinned. At the front hem the inward-facing
+// return can cross the outer panel during the stride. The reduced cut
+// also changes the interpolation between its surviving corners. Measure
+// the local gap on each finished cut without touching the visible panel.
+pub(super) fn settle_hem(
+    vertices: &mut [AgentVertex],
+    extra: &[super::HeroVertexExtra],
+    indices: &[u32],
+    mut record: impl FnMut(usize, f32),
+) {
+    let front = |e: &super::HeroVertexExtra| matches!(e.attrs, [127, _, _, 0x59]);
+    let hem = vertices.iter().zip(extra)
+        .filter(|(_, e)| front(e))
+        .map(|(v, _)| v.pos[1])
+        .fold(f32::INFINITY, f32::min);
+    if !hem.is_finite() {
+        return;
+    }
+    let mut outer = Vec::new();
+    for tri in indices.chunks_exact(3) {
+        let ids = [tri[0], tri[1], tri[2]].map(|i| i as usize);
+        if !ids.iter().all(|&i| {
+            matches!(extra[i].attrs, [127, _, 160..=255, 0x59])
+                && vertices[i].pos[1] < hem + 0.18
+                && vertices[i].pos[2] > 0.04
+        }) {
+            continue;
+        }
+        let [a, b, c] = ids.map(|i| Vec3::from(vertices[i].pos));
+        let ab = b - a;
+        let ac = c - a;
+        let area = ab.cross(ac).z;
+        if area > 1e-8 {
+            outer.push((a, ab, ac, area.recip()));
+        }
+    }
+
+    for (index, (v, e)) in vertices.iter_mut().zip(extra).enumerate() {
+        if !matches!(e.attrs, [127, _, 0..=24, 0x59]) || v.pos[2] <= 0.065 || normal(v).z > 0.10 {
+            continue;
+        }
+        let p = Vec3::from(v.pos);
+        let h = p.y - hem;
+        // Fade to the original cut at the rolled edge, sides and waist.
+        let fade = ease((h - 0.010) / 0.020)
+            * ease((0.125 - h) / 0.035);
+        if fade == 0. {
+            continue;
+        }
+        let mut gap = f32::INFINITY;
+        for &(a, ab, ac, inv) in &outer {
+            let d = p - a;
+            let u = d.cross(ac).z * inv;
+            let w = ab.cross(d).z * inv;
+            if u < -1e-6 || w < -1e-6 || u + w > 1. + 1e-6 {
+                continue;
+            }
+            let z = u * ab.z + w * ac.z - d.z;
+            if z.abs() < 0.008 {
+                gap = gap.min(z);
+            }
+        }
+        // Leave the outer surface and the return's joint weights intact.
+        // Keep at most 3 mm of additional clearance for the thin lining.
+        let shift = (0.0035 - gap).clamp(0., 0.003) * fade;
+        if shift > 0. {
+            record(index, p.z);
+            v.pos[2] -= shift;
+        }
+    }
+}
+
 fn cloth(v: &AgentVertex) -> bool {
     crate::vertex_role(v.tag) == crate::M_ROLE_CLOTH
         && v.joints.iter().zip(v.weights).any(|(&j, w)| {

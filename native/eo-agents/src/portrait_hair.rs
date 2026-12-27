@@ -7,6 +7,8 @@ mod flow;
 pub(crate) use flow::{Lead, shape as follow_roots};
 mod lob;
 mod ponytail;
+mod primary;
+pub(crate) use primary::Routes;
 mod waves;
 pub(crate) use waves::strand_guide;
 
