@@ -1754,6 +1754,7 @@ pub fn module_source(pass: &str) -> String {
     crate::rooms_traced_light::module(&mut pass_sel, &mut scene);
     crate::ray_turf::module(&pass_sel, &mut scene);
     crate::room_lamp_limit::module(&pass_sel, &mut scene);
+    crate::room_base::rays(&mut scene, crate::room_base::asked()); // (`--interior-light`)
     format!(
         "enable wgpu_ray_query;\n{}\n{}\n{}{lamp_faces_fallback}{}\n{}",
         crate::look::look_common_source(),

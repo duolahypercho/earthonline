@@ -12,7 +12,7 @@ use std::sync::RwLock;
 
 use crate::facade::{given_switch, last_switch};
 use crate::interior_volumes::{
-    IV_DEPTH_HAZE, IV_MICRO_AO, IV_PARALLAX_PROBE, IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT,
+    IV_MICRO_AO, IV_PARALLAX_PROBE, IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT,
     IV_SEAL_SKY, IV_SEAL_SUN, IV_TUBE_SPEC, InteriorVolume, MAX_INTERIOR_VOLUMES,
 };
 use crate::shop_lights::{GpuShopLight, INTERIOR_TUBE_Y_KIND, in_true_lux, interior_practical};
@@ -21,6 +21,8 @@ pub const SWITCHES: [&str; 2] = ["--interior-light", "--no-interior-light"];
 
 /// A volume the base made (a bit the shaders do not read): its lamps go on the lux scale.
 pub const IV_ROOM_BASE: u32 = 1 << 6;
+/// A volume of the base with no opening at all: nothing of the sky reaches in (the shaders read it).
+pub const IV_ROOM_CLOSED: u32 = 1 << 7;
 /// The side fade, the engine's least: how far inside a wall's face a volume starts.
 pub const FADE_M: f64 = 0.05;
 /// The fixed light on faces no ray reached, and on people, props and panes (the traced rays take
@@ -93,6 +95,43 @@ pub fn one_meter() -> bool {
     asked() && crate::natural_sky::room_exposure() > 0.0 && crate::indoor_meter::on() && crate::look::shader_features().hyper_tonemap
 }
 
+/// The traced scene's text with the base `on`: a ray that left a closed room finds nothing
+/// (a gap in its walls showed the sky, which with lamps in lux outshone them). `rb_from` is where
+/// the ray last traced began.
+pub(crate) fn rays(scene: &mut String, on: bool) {
+    const HIT: &str = "fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool, distance_only_before: f32) -> RtHit {\n";
+    const SKY: [&str; 3] = [
+        "    return rt_hemi_radiance(d) + max(e, vec3<f32>(0.0)) * env_i / LK_PI;\n",
+        "    return rt_hemi_radiance(d) + rt_sh(d) * env_i / LK_PI;\n",
+        "    return select(look.hemi_ground.xyz, look.hemi_sky.xyz, d.y >= 0.0) / LK_PI;\n",
+    ];
+    if !on || !scene.contains("fn rt_fetch_interior(") || !scene.contains(HIT) {
+        return;
+    }
+    *scene = scene.replacen(HIT, &format!("{HIT}    rb_from = o;\n"), 1);
+    for at in SKY {
+        if scene.contains(at) {
+            *scene = scene.replacen(at, &at.replacen(";\n", " * rb_sky();\n", 1).replacen("return ", "return (", 1).replacen(" * rb_sky()", ") * rb_sky()", 1), 1);
+        }
+    }
+    scene.push_str(&format!("
+// (`--interior-light`; room_base.rs)
+var<private> rb_from: vec3<f32>;
+fn rb_sky() -> f32 {{
+    let n = min(u32(look.lx[20].w + .5), 32u);
+    for (var i = 0u; i < n; i++) {{
+        let v = rt_fetch_interior(i);
+        if ((u32(v.y_bounds_flags.z + .5) & {IV_ROOM_CLOSED}u) == 0u) {{ continue; }}
+        if (rb_from.y < v.y_bounds_flags.x - .1 || rb_from.y > v.y_bounds_flags.y + .1) {{ continue; }}
+        let dp = rb_from.xz - v.origin_extent.xy;
+        let at = vec2<f32>(dot(dp, v.inv_basis.xy), dot(dp, v.inv_basis.zw));
+        if (all(at >= vec2<f32>(-.05)) && all(at <= v.origin_extent.zw + .05)) {{ return 0.0; }}
+    }}
+    return 1.0;
+}}
+"));
+}
+
 /// One box of a room, as plain data. A room of several boxes or storeys is several specs
 /// (`volumes`). Local frame: `x` along `across` from `origin`, `z` along `back`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -113,8 +152,6 @@ pub struct RoomSpec {
     pub closed: bool,
     /// The share of the roof that is glass (0: a solid roof).
     pub glass_roof: f64,
-    /// The indoor air's tint and density per metre.
-    pub haze: Option<([f32; 3], f32)>,
     /// Its lamps are tubes (their highlight is a line).
     pub tubes: bool,
 }
@@ -127,7 +164,8 @@ impl RoomSpec {
 
     fn marked(&self, probe: Option<([f32; 3], [f32; 3])>, mark: bool) -> Option<InteriorVolume> {
         let mut flags = IV_SEAL_SKY | IV_MICRO_AO | IV_PARALLAX_PROBE;
-        for (on, bit) in [(self.closed, IV_SEAL_SUN), (self.tubes, IV_TUBE_SPEC), (self.haze.is_some(), IV_DEPTH_HAZE), (mark, IV_ROOM_BASE)] {
+        let shut = mark && self.closed && self.open == 0;
+        for (on, bit) in [(self.closed, IV_SEAL_SUN), (self.tubes, IV_TUBE_SPEC), (mark, IV_ROOM_BASE), (shut, IV_ROOM_CLOSED)] {
             if on {
                 flags |= bit;
             }
@@ -145,9 +183,6 @@ impl RoomSpec {
         if glazed {
             let seal = (1.0 - self.glass_roof) as f32;
             v = v.with_roof_sides(seal, seal, self.open);
-        }
-        if let Some((rgb, density)) = self.haze {
-            v = v.with_haze(rgb, density);
         }
         let (lo, hi) = probe.unwrap_or_else(|| bounds(&v));
         let slot = v.probe_box_min[3];
@@ -718,6 +753,33 @@ mod tests {
         assert_eq!((l.pos, l.security), ([2.0, 2.58, -2.5], 2.0));
         let lumens = f64::from(l.candela) * std::f64::consts::TAU;
         assert!((799.0..1601.0).contains(&lumens), "{lumens}");
+    }
+
+    #[test]
+    fn a_ray_out_of_a_closed_room_finds_no_sky() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use wgpu::naga;
+        let closed = RoomSpec { open: 0, closed: true, ..room(0.0) }.marked(None, true).unwrap();
+        assert!(closed.flags() & IV_ROOM_CLOSED != 0);
+        assert_eq!(room(0.0).marked(None, true).unwrap().flags() & IV_ROOM_CLOSED, 0);
+        for light_field in [false, true] {
+            let features = ShaderFeatures {
+                rt_gi: true, rt_refine: true, surface_lighting: true, interior_pbr: true, interior_volumes: true,
+                radiance_cache: true, light_field, ..ShaderFeatures::NONE
+            };
+            with_shader_features(features, || {
+                let mut source = crate::rt_gi::shader_source();
+                let was = source.clone();
+                rays(&mut source, false);
+                assert_eq!(source, was);
+                rays(&mut source, true);
+                assert!(source.contains("rb_from = o;") && source.contains(") * rb_sky();"));
+                let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            });
+        }
     }
 
     /// What a white ceiling takes from one lamp has the lamp record's own ratios, and a warm

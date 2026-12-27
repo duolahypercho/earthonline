@@ -385,7 +385,7 @@ fn landmark_volume_to_gpu(spec: &eo_landmarks::lights::InteriorVolumeSpec) -> Op
     if spec.micro_ao {
         flags |= IV_MICRO_AO;
     }
-    // (`--interior-light`) the Conservatory is a glasshouse: no fixed light and no seal, its humid air
+    // (`--interior-light`) the Conservatory is a glasshouse: no fixed light and no seal, clear air
     if eo_render::room_base::asked() && spec.id.starts_with("conservatory") {
         use eo_render::interior_volumes::{IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT};
         return eo_render::room_base::RoomSpec {
@@ -399,13 +399,13 @@ fn landmark_volume_to_gpu(spec: &eo_landmarks::lights::InteriorVolumeSpec) -> Op
             doorway: [0.0, spec.width],
             reach: spec.ceil_y - spec.floor_y,
             glass_roof: 1.0,
-            haze: (spec.depth_haze_density > 0.0).then_some((spec.depth_haze_rgb, spec.depth_haze_density)),
             ..Default::default()
         }
         .volume(None);
     }
     // (`--interior-light`) the Ferry Building's hall is a room: brick ends, a glass roof, and the
-    // crossing's doors to the city and the bay
+    // crossing's doors to the city and the bay. Clear air: the authored haze is a radiance
+    // on the indoor scale, which beside lamps in lux drew a blue veil
     if eo_render::room_base::asked() && spec.id.starts_with("ferry_building_nave") {
         use eo_render::interior_volumes::{IV_PORTAL_BACK, IV_PORTAL_FRONT};
         let crossing = spec.id.ends_with("center");
@@ -420,7 +420,6 @@ fn landmark_volume_to_gpu(spec: &eo_landmarks::lights::InteriorVolumeSpec) -> Op
             doorway: if crossing { [0.0, spec.width] } else { [0.0; 2] },
             reach: if crossing { 6.0 } else { 0.0 },
             glass_roof: eo_landmarks::ferry_interior::NAVE_GLASS_SHARE,
-            haze: (spec.depth_haze_density > 0.0).then_some((spec.depth_haze_rgb, spec.depth_haze_density)),
             ..Default::default()
         }
         .volume(None);
