@@ -424,6 +424,14 @@ fn w_sky_grade(c: vec3<f32>, up: f32) -> vec3<f32> {
     return sky_twilight_colour(c, up, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w);
 }
 
+// (`--natural-twilight`) The mirror as a whole takes the drawn sky's low-sun
+// colour, whichever lookup it came from (the sky, a probe, a cloud or skyline
+// texture): the dusk bay mirrored blue-primary light (b/y 5) no sky over it
+// stood at. Warm and white light is under the grade's threshold and unchanged.
+fn w_mirror_grade(c: vec3<f32>) -> vec3<f32> {
+    return sky_twilight_colour(c, 1.0, skyu.natural.w, skyu.atmo.y, 0.0, 0.0);
+}
+
 @group(1) @binding(0) var<uniform> look: Look;
 @group(1) @binding(1) var lk_shadow_map: texture_depth_2d_array;
 @group(1) @binding(2) var lk_shadow_cmp: sampler_comparison;
@@ -5081,6 +5089,7 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
         let parts = array<vec3<f32>, 8>(s.own, refl * s.refl_k, bottom * s.through, s.body, s.gl, s.terms, refl, w_dbg_ed * 0.01);
         return vec4<f32>(parts[min(max(u32(W_DEBUG + 0.5), 3u) - 3u, 7u)], 1.0); // (W_DEBUG is a constant: no u32 underflow to evaluate)
     }
+    refl = w_mirror_grade(refl);
     var out = s.own + refl * s.refl_k + bottom * s.through;
     if (wv_feat(16u)) {
         // (glint) never a NaN or an infinity into the frame (min / max keep the finite operand)
@@ -5096,7 +5105,7 @@ fn fs_blend(i: VsOut) -> @location(0) vec4<f32> {
     let s = w_shade(i.world, i.base, i.clip, false);
     // Premultiplied: own + reflection, the frame behind through one scalar.
     let through = clamp(dot(s.through, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-    var out = s.own + s.sky * s.refl_k;
+    var out = s.own + w_mirror_grade(s.sky) * s.refl_k;
     if (wv_feat(16u)) {
         out = min(max(out, vec3<f32>(0.0)), vec3<f32>(6.0e4));
     }
