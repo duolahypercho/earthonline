@@ -4295,6 +4295,9 @@ fn kit_chart(uv: vec2f, dx: vec2f, dy: vec2f, px: vec3f, py: vec3f, n: vec3f) ->
 var<private> bd_placed: bool = false;
 // (`--rooms-by-traced-light`; look.rs sets it) the house's own baked window light gives way to the rays.
 const HS_ROOM_TRACED: bool = false;
+// (`--shop-signs-lit`; look.rs sets it) signs shine in cd/m2: a box face some 300, a neon tube some 1000.
+const SS_SIGNS_LIT: bool = false;
+const SS_CD_PER_GAIN: f32 = 1200.0;
 
 // sf:INDOOR_FINISH&INTERIOR_VOLUMES-
 fn ivf_room() -> bool { return false; }
@@ -6239,7 +6242,9 @@ fn shade(in: VOut) -> vec4<f32> {
         fc = sgn_sign(&s, sgn, in.ft * SGN_UV_SPAN + SGN_UV_MIN, ft_du * SGN_UV_SPAN, ft_dv * SGN_UV_SPAN, in.world, in.normal, dpx, dpy, objects[in.object].lod_group);
         fc_on = sgn.mode != 0u;
     }
-    if (fc_on) {
+    if (fc_on && SS_SIGNS_LIT) {
+        rm_emit = rm_emit + fc.emit * (SS_CD_PER_GAIN * skyu.bloom_w2.z) * fc_lit(fc.q, fc.n, fc.roll);
+    } else if (fc_on) {
         rm_emit = rm_emit + fc.emit * fc_lit(fc.q, fc.n, fc.roll) * select(1.0, FC_CINE_SIGN_GAIN, SF_CINEMATIC && sky_on(skyu.flags.x, SKY_CINEMATIC)) * lk_practical_gain(); // (`--night-photometry`: the signs' gain)
     }
 // sf:GARAGE_LIGHTS+

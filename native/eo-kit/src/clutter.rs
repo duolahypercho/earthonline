@@ -93,6 +93,14 @@ pub fn level() -> u8 {
     LEVEL.load(Ordering::Relaxed)
 }
 
+static SIGNS_LIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// (`--shop-signs-lit`) Nearly every shop front with a wide enough pane hangs a
+/// small neon sign in it (OPEN, or its trade's word).
+pub fn set_signs_lit(on: bool) {
+    SIGNS_LIT.store(on, Ordering::Relaxed);
+}
+
 /// A tag for the kit tile cache key (empty when this and `--wall-condition` are off: the key is today's).
 pub fn cache_tag() -> String {
     let mut tag = tag_for(level());
@@ -102,6 +110,9 @@ pub fn cache_tag() -> String {
     // (`--wall-condition`, condition.rs) its marks are cooked into the same tiles;
     // named here, not in `rules_cache_tag`, so the far layer keeps its bake.
     tag.push_str(&crate::condition::cache_tag());
+    if !tag.is_empty() && SIGNS_LIT.load(Ordering::Relaxed) {
+        tag.push_str("-shop-signs");
+    }
     tag
 }
 
@@ -2603,7 +2614,9 @@ fn fit_window_sign(f: &Face, fi: usize, plan: &crate::elevation::Plan, s0: f64, 
     } else {
         0.06
     };
-    if roll >= win_sign_p * density.min(1.3) {
+    // (`--shop-signs-lit`) every front shows that it is open
+    let lit_p = if SIGNS_LIT.load(Ordering::Relaxed) { if neon_trade { 1.0 } else { 0.85 } } else { win_sign_p * density.min(1.3) };
+    if roll >= lit_p {
         return None;
     }
     let ei = f.edge.index;

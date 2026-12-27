@@ -2761,6 +2761,10 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--shed-walls" | "--no-shed-walls" => eo_kit::sheds_roofs::set_sheds(flag == "--shed-walls"),
         "--tower-roofs" | "--no-tower-roofs" => eo_kit::sheds_roofs::set_roofs(flag == "--tower-roofs"),
         "--evening-shops" | "--no-evening-shops" => eo_sky::shops::set_evening(flag == "--evening-shops"),
+        "--shop-signs-lit" | "--no-shop-signs-lit" => {
+            eo_sky::shops::set_signs_lit(flag == "--shop-signs-lit");
+            eo_kit::clutter::set_signs_lit(flag == "--shop-signs-lit");
+        }
         "--house-paints" | "--no-house-paints" => eo_kit::wall_paint::set_house_paints(flag == "--house-paints"),
         "--wall-palette-v2" | "--no-wall-palette-v2" => eo_kit::wall_paint::set_palette_v2(flag == "--wall-palette-v2"),
         "--stucco-storey-heights" | "--no-stucco-storey-heights" => eo_kit::archetypes::stucco_row::set_storey_heights(flag == "--stucco-storey-heights"),
