@@ -529,9 +529,7 @@
    "kind": "flood",
    "cd": 12,
    "colours": [
-    "warm",
-    "warm",
-    "amber"
+    "warm"
    ],
    "basis": "photo",
    "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",

@@ -9,8 +9,9 @@ WGSL = os.path.join(HERE, "..", "eo-render", "src", "rooms.wgsl")
 BEGIN, END = "// city-lights table: begin (tools/night_lights.py)", "// city-lights table: end"
 # linear light of typical LED and lamp spectra, peak channel 1 (INFERRED)
 COLOURS = {
+    # "warm": about 3000 K as a night camera shows it
     "red": (1.0, 0.02, 0.01), "orange": (1.0, 0.32, 0.02), "amber": (1.0, 0.52, 0.09), "gold": (1.0, 0.64, 0.16),
-    "warm": (1.0, 0.72, 0.42), "white": (0.82, 0.92, 1.0), "green": (0.03, 1.0, 0.22), "teal": (0.03, 0.82, 0.74),
+    "warm": (1.0, 0.72, 0.45), "white": (0.82, 0.92, 1.0), "green": (0.03, 1.0, 0.22), "teal": (0.03, 0.82, 0.74),
     "blue": (0.02, 0.07, 1.0), "purple": (0.32, 0.04, 1.0), "pink": (1.0, 0.07, 0.38),
     "rose": (1.0, 0.084, 0.19),  # (217, 68, 101) as photographed
 }
