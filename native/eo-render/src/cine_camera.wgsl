@@ -69,6 +69,12 @@ const CAM_NIGHT_KEY: vec2<f32> = vec2<f32>(-3.3, -0.72);
 const CAM_NIGHT_HIGH_EV: f32 = 1.55;
 const CAM_NIGHT_LIFT_EV: f32 = 2.0;
 const CAM_NIGHT_RATE: f32 = 0.8;
+// (the night's shadow toe, hyper_tonemap.wgsl `cam_night_toe`: the metered weight's darkest fifth
+// is brought up to the second level, stops under 1 on the display curve's input, by a slope under
+// the first no less than the third)
+const CAM_NIGHT_TOE_AT: f32 = -4.0;
+const CAM_NIGHT_TOE_WANT: f32 = -6.4;
+const CAM_NIGHT_TOE_SLOPE: f32 = 0.5;
 // (`--sunlit-meter`) the workgroup's surface weight, sunlit weight and the sunlit blocks'
 // EV over `CAM_SUNLIT_EV.x` by weight (the histogram buffer's `CAM_SUNLIT_SLOT` ..).
 var<workgroup> wg_sunlit: array<atomic<u32>, 3>;
@@ -1165,7 +1171,25 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         // Single global exposure: bypass local bilateral shadow/highlight compression. (The
         // shadows' number is free in this camera: under 1 it says how far a room's sun patch
         // eases the print's toe.)
-        ks = 1.0 - 0.999 * room_sun;
+        // (`--night-exposure`) from dusk on, how much of the shadow toe the frame's dim end asks
+        // for: its darkest fifth as the display takes it (the gain, and the night camera's long
+        // exposure); a lit street asks for none. A room keeps its own print.
+        var night_toe = 0.0;
+        let night_on = CAM_NIGHT_EXPOSURE * smoothstep(-2.0, 4.0, -degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0))));
+        if (night_on > 0.0 && total > 0.5) {
+            var dim = CAM_HIST_LO;
+            for (var b = 0u; b < CAM_HIST_BINS; b = b + 1u) {
+                if (wa_cum[b] >= 0.2 * total) {
+                    dim = CAM_HIST_LO + (f32(b) + 0.5) / f32(CAM_HIST_BINS) * (CAM_HIST_HI - CAM_HIST_LO);
+                    break;
+                }
+            }
+            let long_ev = (2.7 - 1.9 * skyu.fog2.w) * skyu.fog2.z * sky_dark_weight(skyu.atmo.y);
+            let at = dim + log2(max(st.gain, 1e-6)) + long_ev;
+            let slope = clamp((CAM_NIGHT_TOE_AT - CAM_NIGHT_TOE_WANT) / max(CAM_NIGHT_TOE_AT - at, 1e-3), CAM_NIGHT_TOE_SLOPE, 1.0);
+            night_toe = (1.0 - slope) * night_on;
+        }
+        ks = 1.0 - 0.999 * mix(night_toe, room_sun, clamp(cine.cam10.x, 0.0, 1.0));
         kh = 1.0;
         if (cine.cam7.y > 1.0 && total2 > 0.5) {
             // (`--window-view`) but for the street through a room's window (window_view.rs `kept`)
