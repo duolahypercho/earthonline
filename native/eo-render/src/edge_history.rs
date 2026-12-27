@@ -45,7 +45,9 @@ pub(crate) fn patch(resolve: &str, on: bool) -> Cow<'_, str> {
     if !on {
         return Cow::Borrowed(resolve);
     }
-    debug_assert!([CLASS, DIST_ARM, DIST_TEST].iter().all(|a| resolve.contains(a)), "sky_resolve.wgsl lost an edge-history anchor");
+    // (a frame with neither `--tsr` nor `--taa-polish` keeps no such history: none of the three)
+    let kept = [CLASS, DIST_ARM, DIST_TEST].iter().filter(|a| resolve.contains(**a)).count();
+    debug_assert!(kept == 3 || kept == 0, "sky_resolve.wgsl lost an edge-history anchor");
     let text = resolve
         .replace(CLASS, "if (prev_sky != cur_sky && !eh_class(prev_sky, best_d, d_min)) {")
         .replace(DIST_ARM, "} else if (!cur_sky && !prev_sky) {")
