@@ -38,6 +38,44 @@
    "model": true
   },
   {
+   "name": "Palace of Fine Arts rotunda and colonnade",
+   "x": -2550,
+   "z": -2756,
+   "radius_m": 75,
+   "ground_m": 1.4,
+   "y0_m": 0,
+   "y1_m": 50,
+   "kind": "flood",
+   "cd": 8,
+   "colours": [
+    "amber",
+    "amber",
+    "warm"
+   ],
+   "basis": "INFERRED: floodlit at night; the research read no source",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
+   "name": "Grace Cathedral front",
+   "x": 513,
+   "z": -1531,
+   "radius_m": 48,
+   "ground_m": 91.0,
+   "y0_m": 0,
+   "y1_m": 55,
+   "kind": "flood",
+   "cd": 5,
+   "colours": [
+    "warm"
+   ],
+   "basis": "INFERRED: soft floodlight; its sourced light is the rose window",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
    "name": "Ghirardelli Square outlines",
    "x": -326,
    "z": -3088,
@@ -371,6 +409,114 @@
    "model": true
   },
   {
+   "name": "Ferry Building arcade and facade 1",
+   "x": 2351,
+   "z": -1883,
+   "radius_m": 33,
+   "ground_m": 1.5,
+   "y0_m": 0,
+   "y1_m": 17,
+   "kind": "flood",
+   "cd": 7,
+   "colours": [
+    "warm"
+   ],
+   "basis": "INFERRED: floodlit warm white as the building is at night; no photograph read",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
+   "name": "Ferry Building arcade and facade 2",
+   "x": 2324,
+   "z": -1906,
+   "radius_m": 33,
+   "ground_m": 1.5,
+   "y0_m": 0,
+   "y1_m": 17,
+   "kind": "flood",
+   "cd": 7,
+   "colours": [
+    "warm"
+   ],
+   "basis": "INFERRED: floodlit warm white as the building is at night; no photograph read",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
+   "name": "Ferry Building arcade and facade 3",
+   "x": 2298,
+   "z": -1928,
+   "radius_m": 33,
+   "ground_m": 1.5,
+   "y0_m": 0,
+   "y1_m": 17,
+   "kind": "flood",
+   "cd": 7,
+   "colours": [
+    "warm"
+   ],
+   "basis": "INFERRED: floodlit warm white as the building is at night; no photograph read",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
+   "name": "Ferry Building arcade and facade 4",
+   "x": 2272,
+   "z": -1950,
+   "radius_m": 33,
+   "ground_m": 1.5,
+   "y0_m": 0,
+   "y1_m": 17,
+   "kind": "flood",
+   "cd": 7,
+   "colours": [
+    "warm"
+   ],
+   "basis": "INFERRED: floodlit warm white as the building is at night; no photograph read",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
+   "name": "Ferry Building arcade and facade 5",
+   "x": 2246,
+   "z": -1973,
+   "radius_m": 33,
+   "ground_m": 1.5,
+   "y0_m": 0,
+   "y1_m": 17,
+   "kind": "flood",
+   "cd": 7,
+   "colours": [
+    "warm"
+   ],
+   "basis": "INFERRED: floodlit warm white as the building is at night; no photograph read",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
+   "name": "Ferry Building arcade and facade 6",
+   "x": 2220,
+   "z": -1995,
+   "radius_m": 33,
+   "ground_m": 1.5,
+   "y0_m": 0,
+   "y1_m": 17,
+   "kind": "flood",
+   "cd": 7,
+   "colours": [
+    "warm"
+   ],
+   "basis": "INFERRED: floodlit warm white as the building is at night; no photograph read",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
    "name": "399 Fremont roof loop",
    "x": 2402,
    "z": -1010,
@@ -518,18 +664,36 @@
    "name": "Ferry Building clock tower",
    "x": 2268,
    "z": -1929,
-   "radius_m": 10,
+   "radius_m": 12,
    "ground_m": 1.5,
-   "y0_m": 14,
+   "y0_m": 16,
    "y1_m": 75,
    "kind": "flood",
-   "cd": 12,
+   "cd": 14,
    "colours": [
     "warm"
    ],
    "basis": "photo",
    "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
-   "model": true
+   "model": false
+  },
+  {
+   "name": "Ferry Building clock faces",
+   "x": 2268,
+   "z": -1929,
+   "radius_m": 9,
+   "ground_m": 1.5,
+   "y0_m": 49,
+   "y1_m": 57,
+   "kind": "crown",
+   "cd": 45,
+   "colours": [
+    "white"
+   ],
+   "basis": "INFERRED: the four dials are lit",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
   }
  ],
  "streets": [

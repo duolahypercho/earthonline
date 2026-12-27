@@ -4877,8 +4877,8 @@ fn cl_type(h: f32, office: bool) -> vec3<f32> {
     var c: vec3<f32>;
     if (!office) {
         c = select(vec3<f32>(1.0, 0.56, 0.24), vec3<f32>(1.0, 0.72, 0.44), h > 0.6);
-    } else if (h < 0.34) { c = vec3<f32>(1.0, 0.70, 0.32); } // gold
-    else if (h < 0.50) { c = vec3<f32>(0.62, 1.0, 0.90); } // teal
+    } else if (h < 0.40) { c = vec3<f32>(1.0, 0.70, 0.32); } // gold
+    else if (h < 0.45) { c = vec3<f32>(0.66, 1.0, 0.92); } // teal, one building in twenty
     else if (h < 0.72) { c = vec3<f32>(1.0, 0.94, 0.84); } // white
     else if (h < 0.86) { c = vec3<f32>(0.70, 0.83, 1.0); } // cool
     else { c = vec3<f32>(0.86, 0.80, 1.0); } // violet-grey
@@ -5046,7 +5046,87 @@ fn wl_piers(n: vec3<f32>, pos: vec3<f32>, fx: f32, fy: f32, front: WlFace) -> f3
 
 // `piers`: how much of the pier pattern to lay on (0 where the caller's own glass mask still
 // resolves them)
+// (`--city-lights`) a building's mean window light on storey `fl`, runs of bays more or less
+// (a smooth walk along the wall, three bays a step: grain that a moving camera cannot catch
+// on an edge)
+fn wl_floor_light(group: u32, fl: i32, along: f32, office: bool, env: vec4<f32>, work: vec4<f32>, front: WlFace) -> vec3<f32> {
+    let mean = nc_mean(wl_storey_mean(wl_floor_share(group, fl, office, env, work), office), group, fl, office);
+    let x = along / (3.0 * front.bay);
+    let i = i32(floor(x));
+    let f = fract(x);
+    let walk = mix(wl_h(group, fl * 977 + i, 670u), wl_h(group, fl * 977 + i + 1, 670u), f);
+    return mean * (0.5 + walk);
+}
+
+// (`--city-lights`) the light the pixel takes in: its footprint, twice over so that a tenth
+// of a pixel moves no edge by more than a twentieth, laid over the windows it covers
+// (analytic, at most two bays by two storeys); windows under one and a half pixels go to
+// their floor's mean, floors under one and a half pixels to the mean of four.
+fn wl_far_steady(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32, fy: f32, env: vec4<f32>, work: vec4<f32>, front: WlFace) -> vec3<f32> {
+    let along = wl_along(pos, n);
+    let wide = clamp(3.0 * fx, 0.05, front.bay);
+    let high = clamp(3.0 * fy, 0.05, front.storey);
+    // single windows while a bay is six pixels, all gone to their floor's light at three
+    // (a window of 1.5 to 2 px)
+    let gone_x = smoothstep(front.bay / 6.0, front.bay / 3.0, fx);
+    let gone_y = smoothstep(front.storey / 8.0, front.storey / 3.5, fy);
+    var light = vec3<f32>(0.0);
+    if (gone_x < 1.0 && gone_y < 1.0) {
+        let x = (along - 0.5 * wide) / front.bay;
+        let y = (pos.y - 0.5 * high) / front.storey;
+        let nx = clamp(((floor(x) + 1.0 - x) * front.bay) / wide, 0.0, 1.0);
+        let ny = clamp(((floor(y) + 1.0 - y) * front.storey) / high, 0.0, 1.0);
+        let tangent = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
+        for (var k = 0; k < 4; k = k + 1) {
+            let right = (k & 1) == 1;
+            let up = k > 1;
+            let share = select(nx, 1.0 - nx, right) * select(ny, 1.0 - ny, up);
+            if (share <= 0.0) {
+                continue;
+            }
+            // the middle of that bay and storey
+            let bx = (floor(x) + select(0.5, 1.5, right)) * front.bay;
+            let by = (floor(y) + select(0.5, 1.5, up)) * front.storey;
+            let q = vec3<f32>(pos.x + tangent.x * (bx - along), by, pos.z + tangent.y * (bx - along));
+            let w = wl_window_of(group, n, q, 0.5, office, env, work, front);
+            light += w.light * (w.on * share);
+        }
+    }
+    // the floor's mean, blended between storey centres; four storeys' once floors are gone
+    let t = pos.y / front.storey - 0.5;
+    let fl = i32(floor(t));
+    let one = mix(wl_floor_light(group, fl, along, office, env, work, front),
+        wl_floor_light(group, fl + 1, along, office, env, work, front), smoothstep(0.0, 1.0, fract(t)));
+    light = mix(light, one, gone_x);
+    if (gone_y > 0.0) {
+        let u = pos.y / (4.0 * front.storey) - 0.5;
+        let j = i32(floor(u));
+        var four = array<vec3<f32>, 2>(vec3<f32>(0.0), vec3<f32>(0.0));
+        for (var b = 0; b < 2; b = b + 1) {
+            for (var k = 0; k < 4; k = k + 1) {
+                four[b] += 0.25 * wl_floor_light(group, (j + b) * 4 + k, along, office, env, work, front);
+            }
+        }
+        light = mix(light, mix(four[0], four[1], fract(u)), gone_y);
+    }
+    return light;
+}
+
 fn wl_far_light_of(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32, fy: f32, env: vec4<f32>, work: vec4<f32>, front: WlFace, piers: f32) -> vec3<f32> {
+    if (CL_ON) {
+        var steady = wl_far_steady(group, n, pos, office, fx, fy, env, work, front);
+        // the piers and spandrels, over the same footprint, gone with the windows
+        let wd = 1.0 - front.pier;
+        let hi = select(0.78, 0.62, front.ribbon);
+        let wx = clamp(3.0 * fx, 0.05, front.bay);
+        let wy = clamp(3.0 * fy, 0.05, front.storey);
+        let px = wv_pulse(wl_along(pos, n) / front.bay, wd, wx / front.bay) / wd;
+        let py = wv_pulse(pos.y / front.storey, hi, wy / front.storey) / hi;
+        let px_w = piers * (1.0 - smoothstep(front.bay / 6.0, front.bay / 3.0, fx));
+        let py_w = piers * (1.0 - smoothstep(front.storey / 8.0, front.storey / 3.5, fy));
+        steady = steady * mix(1.0, px, px_w) * mix(1.0, py, py_w);
+        return steady;
+    }
     let fl = i32(floor(pos.y / front.storey));
     let w = wl_window_of(group, n, pos, fract(pos.y / front.storey), office, env, work, front);
     var a1 = smoothstep(0.35, 0.9, fx / front.bay);
@@ -5305,10 +5385,12 @@ const CL_ON: bool = false;
 const CL_DAY: u32 = 0u; // days since 1970, set when the shader is composed
 const CL_HOLIDAY: bool = false; // the light calendar (far_wear.rs): late November to 11 January
 // city-lights table: begin (tools/night_lights.py)
-const CL_N: u32 = 30u;
-const CL_AT = array<vec4<f32>, 30>(
+const CL_N: u32 = 39u;
+const CL_AT = array<vec4<f32>, 39>(
     vec4<f32>(4.000, -140.000, 140.000, 8.000),
     vec4<f32>(4.000, -140.000, 140.000, 9.000),
+    vec4<f32>(-2550.000, -2756.000, 75.000, 8.000),
+    vec4<f32>(513.000, -1531.000, 48.000, 5.000),
     vec4<f32>(-326.000, -3088.000, 45.000, 250.000),
     vec4<f32>(2391.000, -888.000, 40.000, 60.000),
     vec4<f32>(1193.000, -2698.000, 35.000, 10.000),
@@ -5328,6 +5410,12 @@ const CL_AT = array<vec4<f32>, 30>(
     vec4<f32>(1980.000, -1302.000, 34.000, 80.000),
     vec4<f32>(1980.000, -1302.000, 34.000, 90.000),
     vec4<f32>(1980.000, -1302.000, 34.000, 60.000),
+    vec4<f32>(2351.000, -1883.000, 33.000, 7.000),
+    vec4<f32>(2324.000, -1906.000, 33.000, 7.000),
+    vec4<f32>(2298.000, -1928.000, 33.000, 7.000),
+    vec4<f32>(2272.000, -1950.000, 33.000, 7.000),
+    vec4<f32>(2246.000, -1973.000, 33.000, 7.000),
+    vec4<f32>(2220.000, -1995.000, 33.000, 7.000),
     vec4<f32>(2402.000, -1010.000, 28.000, 300.000),
     vec4<f32>(1706.000, -966.000, 24.000, 8.000),
     vec4<f32>(1462.000, -1898.000, 22.000, 80.000),
@@ -5336,10 +5424,13 @@ const CL_AT = array<vec4<f32>, 30>(
     vec4<f32>(14.000, -141.000, 20.000, 12.000),
     vec4<f32>(14.000, -141.000, 20.000, 12.000),
     vec4<f32>(1462.000, -1898.000, 12.000, 150.000),
-    vec4<f32>(2268.000, -1929.000, 10.000, 12.000));
-const CL_Y = array<vec4<f32>, 30>(
+    vec4<f32>(2268.000, -1929.000, 12.000, 14.000),
+    vec4<f32>(2268.000, -1929.000, 9.000, 45.000));
+const CL_Y = array<vec4<f32>, 39>(
     vec4<f32>(16.800, 44.800, 1.000, 1.000),
     vec4<f32>(16.800, 44.800, 1.000, 1.000),
+    vec4<f32>(1.400, 51.400, 1.000, 3.000),
+    vec4<f32>(91.000, 146.000, 1.000, 1.000),
     vec4<f32>(17.000, 17.100, 0.000, 1.000),
     vec4<f32>(196.000, 210.000, 0.000, 1.000),
     vec4<f32>(89.900, 155.900, 1.000, 6.000),
@@ -5359,6 +5450,12 @@ const CL_Y = array<vec4<f32>, 30>(
     vec4<f32>(284.700, 329.700, 0.000, 5.000),
     vec4<f32>(306.700, 329.700, 0.000, 1.000),
     vec4<f32>(284.700, 306.700, 0.000, 1.000),
+    vec4<f32>(1.500, 18.500, 1.000, 1.000),
+    vec4<f32>(1.500, 18.500, 1.000, 1.000),
+    vec4<f32>(1.500, 18.500, 1.000, 1.000),
+    vec4<f32>(1.500, 18.500, 1.000, 1.000),
+    vec4<f32>(1.500, 18.500, 1.000, 1.000),
+    vec4<f32>(1.500, 18.500, 1.000, 1.000),
     vec4<f32>(133.000, 133.100, 0.000, 5.000),
     vec4<f32>(99.000, 137.000, 1.000, 1.000),
     vec4<f32>(199.000, 264.000, 2.000, 1.000),
@@ -5367,11 +5464,12 @@ const CL_Y = array<vec4<f32>, 30>(
     vec4<f32>(68.800, 102.800, 1.000, 1.000),
     vec4<f32>(68.800, 102.800, 1.000, 1.000),
     vec4<f32>(254.000, 266.000, 0.000, 1.000),
-    vec4<f32>(15.500, 76.500, 1.000, 1.000));
-const CL_WHEN = array<u32, 30>(1u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 2u, 2u, 0u, 0u, 1u, 2u, 0u, 1u, 2u, 2u, 0u);
-const CL_MODEL = array<u32, 30>(1u, 1u, 0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 1u, 1u, 0u, 0u, 0u, 0u, 1u, 1u, 1u, 0u, 1u);
-const CL_RIBS = array<u32, 30>(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 32u, 16u, 16u, 0u, 0u);
-const CL_RGB = array<vec3<f32>, 180>(
+    vec4<f32>(17.500, 76.500, 1.000, 1.000),
+    vec4<f32>(50.500, 58.500, 0.000, 1.000));
+const CL_WHEN = array<u32, 39>(1u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 2u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 2u, 0u, 1u, 2u, 2u, 0u, 0u);
+const CL_MODEL = array<u32, 39>(1u, 1u, 0u, 0u, 0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 1u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 1u, 1u, 0u, 0u, 0u);
+const CL_RIBS = array<u32, 39>(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 32u, 16u, 16u, 0u, 0u, 0u);
+const CL_RGB = array<vec3<f32>, 234>(
     vec3<f32>(1.000, 0.720, 0.450),
     vec3<f32>(1.000, 0.720, 0.450),
     vec3<f32>(1.000, 0.720, 0.450),
@@ -5384,6 +5482,18 @@ const CL_RGB = array<vec3<f32>, 180>(
     vec3<f32>(0.030, 1.000, 0.220),
     vec3<f32>(0.030, 1.000, 0.220),
     vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
     vec3<f32>(1.000, 0.720, 0.450),
     vec3<f32>(1.000, 0.720, 0.450),
     vec3<f32>(1.000, 0.720, 0.450),
@@ -5498,6 +5608,42 @@ const CL_RGB = array<vec3<f32>, 180>(
     vec3<f32>(0.020, 0.070, 1.000),
     vec3<f32>(0.020, 0.070, 1.000),
     vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
     vec3<f32>(0.030, 1.000, 0.220),
     vec3<f32>(1.000, 0.020, 0.010),
     vec3<f32>(0.020, 0.070, 1.000),
@@ -5551,7 +5697,13 @@ const CL_RGB = array<vec3<f32>, 180>(
     vec3<f32>(1.000, 0.720, 0.450),
     vec3<f32>(1.000, 0.720, 0.450),
     vec3<f32>(1.000, 0.720, 0.450),
-    vec3<f32>(1.000, 0.720, 0.450));
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000));
 const CL_STREETS: u32 = 9u;
 const CL_ST = array<vec4<f32>, 9>(
     vec4<f32>(851.000, -2155.000, 1718.000, -2293.000),
@@ -5663,7 +5815,11 @@ fn cl_recolor(lit: vec3<f32>, pos: vec3<f32>, n: vec3<f32>, fw: f32) -> vec3<f32
         // the column bays (4.6 m): light on the columns, shade between them
         let along = wl_along(pos, n) / 4.6;
         let bays = mix(wv_pulse(along, 0.45, fw / 4.6), 0.45, smoothstep(0.6, 1.2, fw / 4.6));
-        shape *= 0.45 + 1.22 * bays;
+        // and no two stretches of a long front alike (lamps spaced and aged unevenly)
+        let run = wl_along(pos, n) / 14.0;
+        let patch_i = i32(floor(run));
+        let uneven = mix(wl_h(7u, patch_i, 671u), wl_h(7u, patch_i + 1, 671u), fract(run));
+        shape *= (0.45 + 1.22 * bays) * (0.45 + 1.1 * uneven);
     }
     let white = dot(lit, w) / unit * shape; // cd/m2 the model's white light would show
     let level = white / (1.0 + white / CL_FLOOD_KNEE);
@@ -5751,9 +5907,11 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
         let v = wl_h(group, 3, 603u);
         let k = wl_h(group, 4, 606u);
         let tone = cl_accent(v);
-        if (r < 0.09) {
-            // the roof line, and the corners where the wall ends: 0.6 m with its spill
-            lit += tone * (130.0 * cl_band(under, 0.2, 0.8, fy));
+        if (r < 0.03) {
+            // a roof line on a few blocks only, white, warm or blue
+            var line = vec3<f32>(0.82, 0.92, 1.0);
+            if (v > 0.7) { line = vec3<f32>(0.03, 0.12, 1.0); } else if (v > 0.4) { line = vec3<f32>(1.0, 0.72, 0.45); }
+            lit += line * (110.0 * cl_band(under, 0.2, 0.8, fy));
         } else if (r < 0.12) {
             // a crown band behind fins, brightest at its foot where the lamps stand
             let tall_band = 4.5 + 3.0 * k;
@@ -5814,4 +5972,42 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
         }
     }
     return lit;
+}
+
+// (`--city-lights`) the light the street lamps give a street, past the frame's own lamp
+// lights: the lux of a lit street's mean where the lamp map's pools fall short of it (IES
+// RP-8 practice: about 8 lux on a residential street, 22 on an arterial), for the roadway
+// and the foot of the walls. `w`: 1 on an arterial (16 m either side of its line, from the
+// city's own roads), which also carries traffic.
+const CL_ART_N: u32 = 16u;
+const CL_ART = array<vec4<f32>, 16>(
+    vec4<f32>(-1494.0, 1755.0, -625.0, 956.0),
+    vec4<f32>(-625.0, 956.0, 285.0, 50.0),
+    vec4<f32>(285.0, 50.0, 2206.0, -1865.0),
+    vec4<f32>(2371.0, -1760.0, 614.0, -5.0),
+    vec4<f32>(614.0, -5.0, -26.0, 1420.0),
+    vec4<f32>(-26.0, 1420.0, 94.0, 3315.0),
+    vec4<f32>(-512.0, -2996.0, -329.0, -1861.0),
+    vec4<f32>(-329.0, -1861.0, 6.0, 328.0),
+    vec4<f32>(-3951.0, -342.0, -2140.0, -521.0),
+    vec4<f32>(-2140.0, -521.0, -166.0, -852.0),
+    vec4<f32>(1527.0, -914.0, 2416.0, -20.0),
+    vec4<f32>(2416.0, -20.0, 2592.0, 389.0),
+    vec4<f32>(500.0, -2737.0, 1414.0, -1939.0),
+    vec4<f32>(1393.0, -2999.0, 1907.0, -2379.0),
+    vec4<f32>(1907.0, -2379.0, 2258.0, -1885.0),
+    vec4<f32>(2258.0, -1885.0, 2574.0, -1410.0));
+const CL_LUX_STREET: f32 = 8.0;
+const CL_LUX_ARTERIAL: f32 = 22.0;
+
+fn cl_arterial(xz: vec2<f32>) -> f32 {
+    var on = 0.0;
+    for (var i = 0u; i < CL_ART_N; i = i + 1u) {
+        var art = CL_ART;
+        let s = art[i];
+        let ab = s.zw - s.xy;
+        let h = clamp(dot(xz - s.xy, ab) / max(dot(ab, ab), 1.0), 0.0, 1.0);
+        on = max(on, 1.0 - smoothstep(14.0, 22.0, distance(xz, s.xy + ab * h)));
+    }
+    return on;
 }
