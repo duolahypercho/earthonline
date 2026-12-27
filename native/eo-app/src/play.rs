@@ -1451,6 +1451,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             }
             s if eo_render::far_wear::accepts(s) => {} // read by eo-render (far_wear.rs)
             s if eo_render::edge_history::accepts(s) => {} // read by eo-render (edge_history.rs)
+            s if eo_render::lamp_air::accepts(s) => {} // read by eo-render (lamp_air.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
             s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
             s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
