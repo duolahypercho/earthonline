@@ -31,6 +31,58 @@ pub fn weather_weight(sun_alt_deg: f64, overcast: f64) -> f64 {
     weight(sun_alt_deg) * (1.0 - smoothstep(0.1, 0.6, overcast))
 }
 
+/// `--true-sunset` on the command line (off): the direct sun's own curve to
+/// the horizon (`sunset_beam`), never handed to the rig's warm key.
+pub fn true_sunset_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let mut on = false;
+        for a in std::env::args() {
+            match a.as_str() {
+                "--true-sunset" => on = true,
+                "--no-true-sunset" => on = false,
+                _ => {}
+            }
+        }
+        on
+    })
+}
+
+/// Below this apparent elevation (deg) the beam follows `sunset_beam`'s fall.
+const SUNSET_JOIN_DEG: f64 = 6.0;
+/// The beam's loss per air mass under the join: a clear sky's, which gives
+/// about 20 klx at 5 deg, 6 klx at 2 and 1.4 klx at 0.5.
+const SUNSET_EXTINCTION: f64 = 0.125;
+
+/// Air mass at an apparent elevation (deg), Kasten and Young 1989 (38 at the horizon).
+fn kasten_young(el_deg: f64) -> f64 {
+    let h = el_deg.max(0.0);
+    1.0 / (h.to_radians().sin() + 0.50572 * (h + 6.07995).powf(-1.6364))
+}
+
+/// (`--true-sunset`) the direct beam at a sun `sun_y`, from the tables' beam
+/// `key`: unchanged from 6 deg up; below, its luminance at 6 deg x the air
+/// mass's loss x the share of the disc still up (refraction included, spread
+/// over the horizon's heights: hills and towers lose the sun at different
+/// times), its colour the tables' no redder than an orange-red.
+pub fn sunset_beam(key: Rgb, beam_at: impl Fn(f64) -> Rgb, sun_y: f64) -> Rgb {
+    let el = sun_y.clamp(-1.0, 1.0).asin().to_degrees();
+    let app = el + crate::ephemeris::refraction_deg(el);
+    if app >= SUNSET_JOIN_DEG {
+        return key;
+    }
+    // (the true elevation whose apparent one is the join)
+    let join_el = SUNSET_JOIN_DEG - crate::ephemeris::refraction_deg(SUNSET_JOIN_DEG - 0.14);
+    let join = luminance(beam_at(join_el.to_radians().sin()));
+    let fall = (-SUNSET_EXTINCTION * (kasten_young(app) - kasten_young(SUNSET_JOIN_DEG))).exp();
+    let lum = join * fall * smoothstep(-1.2, 0.9, app);
+    let c = beam_at(sun_y.max(0.7f64.to_radians().sin()));
+    let r = c[0].max(1e-12);
+    let c = [r, c[1].max(0.25 * r), c[2].max(0.04 * r)];
+    let l = luminance(c);
+    c.map(|v| v / l * lum)
+}
+
 /// Irradiance (look units) of a white sun at the top of the atmosphere, on a normal.
 pub fn e_toa_units() -> f64 {
     static E: OnceLock<f64> = OnceLock::new();
@@ -310,6 +362,13 @@ impl Daylight {
                 key = b.map(|v| v / lb * lk);
             }
         }
+        if true_sunset_on() {
+            let beam_at = |y: f64| {
+                let t = atmosphere::spectral_chroma(tables.sun_transmittance(2.0, y));
+                [0, 1, 2].map(|i| sun_toa[i] * t[i])
+            };
+            key = sunset_beam(key, beam_at, sun[1]);
+        }
         let env_sh = l.sh.map(|k| [k[0] * sun_toa[0], k[1] * sun_toa[1], k[2] * sun_toa[2]]);
         let env_sh_ground = l.sh_ground.map(|k| [k[0] * sun_toa[0], k[1] * sun_toa[1], k[2] * sun_toa[2]]);
         let e_h = luminance(key) * sun[1].max(0.0) + luminance([0, 1, 2].map(|i| l.sky_h[i] * sun_toa[i]));
@@ -373,9 +432,71 @@ pub fn apply(f: &mut LookFrame, d: &Daylight) {
     }
 }
 
+/// (`--true-sunset`) `apply` through the sunset: the key is the daylight's own
+/// beam to the horizon (`clear`, 0..1, the weather's share) and never the rig's
+/// warm key; the sky's light holds until the sun is 3 to 7 deg under, so the
+/// rig's fill does not rise while the sun is still setting.
+pub fn apply_true_sunset(f: &mut LookFrame, d: &Daylight, clear: f64) {
+    let el = f.model.sun.altitude_deg;
+    let clear = clear.clamp(0.0, 1.0);
+    let w = clear * smoothstep(-7.0, -3.0, el);
+    if el < -8.0 || clear <= 0.0 {
+        return;
+    }
+    f.key = mix3(f.key, d.key, clear);
+    f.rim = scale3(f.rim, 1.0 - clear * smoothstep(-7.0, -3.0, el));
+    f.hemi_sky = scale3(f.hemi_sky, 1.0 - w);
+    f.hemi_ground = scale3(f.hemi_ground, 1.0 - w);
+    f.ambient = scale3(f.ambient, 1.0 - w);
+    for k in 0..9 {
+        f.env_sh[k] = mix3(f.env_sh[k], d.env_sh[k], w);
+    }
+}
+
+/// (`--true-sunset`) the most a sunset's frame is exposed, by the light on the
+/// ground (lux): the 10 deg sun's exposure, lifted by half the light's loss (in
+/// stops), so what the sun lights only dims as it sets.
+pub fn sunset_exposure_limit(lux: f64) -> f64 {
+    3.4 * (15_600.0 / lux.max(1.0)).sqrt()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sunset_only_dims() {
+        // a sun-facing white wall as drawn (light x the sunset's exposure), 6 deg to 6 under
+        let t = atmosphere::tables(&Atmosphere::coastal_clear(), 1.0);
+        let c = atmosphere::sun_colour_toa();
+        let toa = c.map(|v| v * e_toa_units());
+        let beam_at = |y: f64| {
+            let tr = atmosphere::spectral_chroma(t.sun_transmittance(2.0, y));
+            [0, 1, 2].map(|i| toa[i] * tr[i])
+        };
+        let lux = lux_per_unit();
+        let at = |el: f64| {
+            let y = el.to_radians().sin();
+            let beam = luminance(sunset_beam(beam_at(y), beam_at, y)) * lux;
+            let sky_h = atmosphere::sky_light(&t, [el.to_radians().cos(), y, 0.0], URBAN_GROUND_ALBEDO).sky_h;
+            let sky = luminance([0, 1, 2].map(|i| sky_h[i] * toa[i])) * lux;
+            let wall = beam * el.to_radians().cos() + 0.5 * sky;
+            (beam, wall * sunset_exposure_limit(beam * y.max(0.0) + sky))
+        };
+        let (b0, w0) = at(6.0);
+        let (mut b, mut w) = (b0, w0);
+        for k in 1..=120 {
+            let el = 6.0 - 0.1 * k as f64;
+            let (nb, nw) = at(el);
+            if k % 10 == 0 || [50, 55, 65].contains(&k) {
+                println!("el {el:5.1} beam {nb:7.0} lx wall drawn {:5.3}", nw / w0);
+            }
+            assert!(nb <= b * 1.0001 && b - nb <= 0.06 * b0, "beam at {el}: {b} -> {nb}");
+            assert!(nw <= w * 1.002 && w - nw <= 0.06 * w0, "wall at {el}: {} -> {}", w / w0, nw / w0);
+            (b, w) = (nb, nw);
+        }
+        assert_eq!(b, 0.0);
+    }
 
     #[test]
     fn noon_reads_sunny_sixteen() {

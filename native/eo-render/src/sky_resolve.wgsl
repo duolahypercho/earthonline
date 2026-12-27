@@ -684,6 +684,17 @@ fn rs_far_pull_back(vol_in: vec4<f32>, w: f32, sunward: f32) -> vec4<f32> {
 // colour a warm grey at sunset going to a dull mauve, darker than the sky after sunset; the cover
 // eased, thin edges first.
 fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
+    return rs_no_green(rs_aaa_vol_dusk(volume, uv, dist, ray, d, sea_t));
+}
+
+// (`--true-sunset`, `more2.w`) an evening sky lit from below is orange, pink, then violet-grey:
+// where the warm light and the blue grade mix, green is held under the mean of red and blue.
+fn rs_no_green(c: vec4<f32>) -> vec4<f32> {
+    let w = skyu.more2.w * (1.0 - smoothstep(0.05, 0.12, look.sun.y)) * smoothstep(-0.14, -0.08, look.sun.y);
+    return vec4<f32>(c.r, mix(c.g, min(c.g, 0.47 * (c.r + c.b)), w), c.b, c.a);
+}
+
+fn rs_aaa_vol_dusk(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
     let graded = rs_aaa_vol_sky(volume, uv, dist, ray, d, sea_t);
     // (`natural.w`: the switch itself; `natural.x` is none once the sun is 2 degrees down)
     if (!(skyu.natural.w > 0.0 && d <= 0.0 && sea_t >= 1e8 && look.sun.y < 0.10) || skyu.atmo3.x > 0.5) {

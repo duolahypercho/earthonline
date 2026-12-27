@@ -1055,7 +1055,7 @@ fn rm_atlas_room(
     }
     let rd_on = SF_ROOM_DEPTH && (skyu.flags.x & SKY_ROOM_DEPTH) != 0u && shop < 0.5 && office < 0.5;
     let lit_rooms = rd_on && SF_LIT_ROOMS && (skyu.flags.x & SKY_LIT_ROOMS) != 0u;
-    let lit_share = select(0.0, skyu.night.z, lit_rooms);
+    let lit_share = select(0.0, max(skyu.night.z, skyu.more2.z), lit_rooms);
     if (lit_rooms) {
         light_rad = mix(light_rad, lamp_tint * level_in * RD_HOME_LUX * skyu.bloom_w2.z / (lk_practical_gain() * LK_PI), lit_share);
     }
@@ -1965,7 +1965,7 @@ fn rm_hybrid_room(
     }
     let rd_on = SF_ROOM_DEPTH && (skyu.flags.x & SKY_ROOM_DEPTH) != 0u && shop < 0.5 && office < 0.5;
     let lit_rooms = rd_on && SF_LIT_ROOMS && (skyu.flags.x & SKY_LIT_ROOMS) != 0u;
-    let lit_share = select(0.0, skyu.night.z, lit_rooms);
+    let lit_share = select(0.0, max(skyu.night.z, skyu.more2.z), lit_rooms);
     if (lit_rooms) {
         light_rad = mix(light_rad, lamp_tint * level_in * RD_HOME_LUX * skyu.bloom_w2.z / (lk_practical_gain() * LK_PI), lit_share);
     }
@@ -3140,7 +3140,7 @@ fn rm_room(local_in: vec2<f32>, size: vec2<f32>, dir: vec3<f32>, seed_kind: vec4
     // (`--lit-rooms`) the night rig's share: the lamps' units per lux are the night
     // rig's (a day sky in them would be hundreds of times too bright), so the
     // photometric room comes in as the night does (`nightness`), the old level by day.
-    let lit_share = select(0.0, skyu.night.z, lit_rooms);
+    let lit_share = select(0.0, max(skyu.night.z, skyu.more2.z), lit_rooms);
     if (lit_rooms) {
         // (`--lit-rooms`) a home's lamp on the street lamps' photometric scale: a white
         // surface where `illum` is 1 (1.5 m from the lamp) at RD_HOME_LUX, in the lamps'

@@ -563,7 +563,11 @@ pub fn apply_daylight(f: &mut LookFrame, t: &mut SkyTerms, d: &eo_look::phys::Da
     let mut d2 = d.clone();
     let grade = |c: [f64; 3]| [0, 1, 2].map(|i| c[i] * p.tint[i] * p.brightness);
     d2.env_sh = d.env_sh.map(grade);
-    eo_look::phys::apply(f, &d2);
+    if eo_look::phys::true_sunset_on() {
+        eo_look::phys::apply_true_sunset(f, &d2, eo_look::phys::weather_weight(90.0, p.overcast));
+    } else {
+        eo_look::phys::apply(f, &d2);
+    }
     t.daylight_weight = d.weight;
     if eo_look::features::overcast_sky_light() {
         apply_overcast_sky_light(f, p.overcast);
@@ -611,7 +615,11 @@ pub fn apply_ev100(f: &mut LookFrame, t: &mut SkyTerms) {
     let w = &t.weather;
     let e_h = night::horizontal_illuminance(f, w, t.daylight_weight);
     let weight = eo_look::phys::weight(f.model.sun.altitude_deg);
-    let e = night::target_exposure_ev100(f, w, e_h, weight);
+    let mut e = night::target_exposure_ev100(f, w, e_h, weight);
+    let el = f.model.sun.altitude_deg;
+    if eo_look::phys::true_sunset_on() && el < 10.0 && el > -8.0 {
+        e = e.min(eo_look::phys::sunset_exposure_limit(e_h * eo_look::phys::lux_per_unit()));
+    }
     t.exposure_target = e;
     f.exposure = e;
     t.ev100 = Some(night::ev100_day_exposure(e_h).0);
