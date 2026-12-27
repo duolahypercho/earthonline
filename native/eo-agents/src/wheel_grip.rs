@@ -33,6 +33,14 @@ const SEAT_TRAVEL_M: f32 = 0.24;
 /// How far the thighs are turned in (rad): the one next to the car's middle clear of the console,
 /// the one by the door clear of its card.
 const KNEE_CLEAR_RAD: [f32; 2] = [0.11, 0.06];
+/// The air a knee keeps from the car ahead of it (body m), and how far and in what steps a thigh
+/// may turn about its hip-to-foot line to get it (rad).
+const KNEE_AIR_M: f32 = 0.028;
+const KNEE_TURN_RAD: (f32, i32) = (0.02, 20);
+/// The air a leg so turned keeps from the wheel's rim (body m).
+const LEG_RIM_AIR_M: f32 = 0.033;
+/// What a knee can strike starts this far ahead of the seat's anchor, past the cushion (body m).
+const AHEAD_OF_SEAT_M: f32 = 0.3;
 /// The body this much nearer the wheel than the eased arms ask: the back on the seat back, not in
 /// it, the head clear of its restraint.
 const TORSO_KEEP_M: f32 = 0.014;
@@ -42,6 +50,8 @@ const ELBOW_POLE: [f32; 3] = [0.1, -1.0, 0.1];
 const ELBOW_FOR_WRIST: f32 = 0.5;
 /// How far the neck draws back, and the head turns forward again (rad).
 const CHIN_BACK_RAD: f32 = 0.3;
+/// The shoulders let down, as they hang on a driver at ease: the elbows with them (rad).
+const SHOULDER_DROP_RAD: f32 = 0.1;
 /// The hands lie this far under the profile's places on the rim (rad): at 9 and 3, not above.
 const RIDE_LOWER_RAD: f32 = 0.02;
 /// Upper arms and forearms, left then right: the bone and the joint it runs to.
@@ -449,6 +459,8 @@ pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, skin: &
     // the chin drawn back over the chest, the head still upright: the eyes back toward the seat
     pose.rotate_subtree(pp::J_NECK, Quat::from_rotation_x(-CHIN_BACK_RAD));
     pose.rotate_subtree(pp::J_HEAD, Quat::from_rotation_x(CHIN_BACK_RAD));
+    pose.rotate_subtree(pp::J_L_CLAV, Quat::from_rotation_z(-SHOULDER_DROP_RAD));
+    pose.rotate_subtree(pp::J_R_CLAV, Quat::from_rotation_z(SHOULDER_DROP_RAD));
     let slide = arms.iter().zip(&frames).map(|(arm, f)| {
         let shoulder = pose.pos[arm.0];
         let reach = (pose.pos[arm.0].distance(pose.pos[arm.1]) + pose.pos[arm.1].distance(pose.pos[arm.2])) * ARM_EASE;
@@ -657,6 +669,88 @@ fn slim(lib: &Library, model: u32, bind: &[[f32; 3]], rows: &mut [[f32; 4]]) {
     }
 }
 
+/// How far each thigh (left, right) turns about its own hip-to-foot line for its knee to clear
+/// what this car has ahead of it, the foot left on its pedal: the least turn either way that
+/// gives the air, else the one that leaves the fewest points without it. Found once for a car
+/// and body from their drawn meshes, so a new car needs nothing of its own.
+fn knee_turns(lib: &Library, car: u32, model: u32, pose: &BipPose, bind: &[[f32; 3]], joints: usize, seat: Vec3, anchor: Vec3, scale: f32, wheel: &Wheel) -> [f32; 2] {
+    type Kept = ((usize, usize, u32, u32), [f32; 2]);
+    static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+    let key = (std::ptr::from_ref(lib) as usize, lib.vertices.len(), car, model);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((k, turns)) = *kept && k == key {
+        return turns;
+    }
+    let finest = |m: u32| {
+        let mesh = lib.models.get(m as usize).and_then(|m| m.meshes.iter().find(|&&m| m != NO_MESH)).and_then(|&m| lib.meshes.get(m as usize));
+        mesh.into_iter().flat_map(|mesh| {
+            let range = mesh.first_index as usize..(mesh.first_index + mesh.index_count) as usize;
+            let mut ids: Vec<u32> = lib.indices.get(range).map(<[u32]>::to_vec).unwrap_or_default();
+            ids.sort_unstable();
+            ids.dedup();
+            ids.into_iter().filter_map(|i| lib.vertices.get((i64::from(i) + i64::from(mesh.base_vertex)) as usize))
+        })
+    };
+    let cell = |p: Vec3| (p / KNEE_AIR_M).floor().as_ivec3().to_array();
+    let mut car_at: std::collections::HashMap<[i32; 3], Vec<Vec3>> = std::collections::HashMap::new();
+    for v in finest(car) {
+        let p = Vec3::from(v.pos);
+        if p.y > anchor.y - 0.05 && p.z > anchor.z + AHEAD_OF_SEAT_M && p.distance_squared(seat) < 2.0 * 2.0 {
+            car_at.entry(cell(p)).or_default().push(p);
+        }
+    }
+    let touches = |k: Vec3| {
+        let at = cell(k);
+        (0..27).any(|n| {
+            let near = [at[0] + n % 3 - 1, at[1] + n / 3 % 3 - 1, at[2] + n / 9 - 1];
+            car_at.get(&near).is_some_and(|c| c.iter().any(|p| p.z > k.z - 0.02 && p.distance_squared(k) < KNEE_AIR_M * KNEE_AIR_M))
+        })
+    };
+    let mut rows = Vec::new();
+    crate::hero_locomotion::write_skin_rows_exact(pose, bind, joints, &mut rows);
+    let body = |p: Vec3| p / scale + seat;
+    let turns = [(pp::J_L_THIGH, pp::J_L_CALF, pp::J_L_FOOT), (pp::J_R_THIGH, pp::J_R_CALF, pp::J_R_FOOT)].map(|(thigh, calf, foot)| {
+        // the leg's own points, skinned as drawn
+        let leg: Vec<Vec3> = finest(model).filter_map(|v| {
+            let main = usize::from(v.joints[(0..4).max_by_key(|&k| v.weights[k]).unwrap_or(0)]);
+            if main != thigh && main != calf {
+                return None;
+            }
+            let p = Vec3::from(v.pos).extend(1.0);
+            let mut out = Vec3::ZERO;
+            for (&j, w) in v.joints.iter().zip(v.weights) {
+                let r = |k: usize| rows.get(usize::from(j) * 3 + k).map_or(0.0, |&r| glam::Vec4::from(r).dot(p));
+                out += Vec3::new(r(0), r(1), r(2)) * (f32::from(w) / 255.0);
+            }
+            Some(body(out))
+        }).collect();
+        let hip = body(pose.pos[thigh]);
+        let line = (body(pose.pos[foot]) - hip).normalize_or(Vec3::Z);
+        let (mut best, mut fewest) = (0.0, usize::MAX);
+        for n in 0..=KNEE_TURN_RAD.1 * 2 {
+            // 0, then one step each way, then two
+            let turn = KNEE_TURN_RAD.0 * ((n + 1) / 2) as f32 * if n % 2 == 0 { -1.0 } else { 1.0 };
+            let q = Quat::from_axis_angle(line, turn);
+            // forward of the hip and above the anchor it must clear the car; all of it, the rim
+            let close = leg.iter().filter(|&&k| {
+                let at = hip + q * (k - hip);
+                let in_space = (at - seat) * scale;
+                wheel.from_rim(0, in_space) - wheel.grips[0].tube < LEG_RIM_AIR_M * scale
+                    || (k.z - seat.z > 0.3 && k.y > seat.y && touches(at))
+            }).count();
+            if close < fewest {
+                (best, fewest) = (turn, close);
+            }
+            if fewest == 0 {
+                break;
+            }
+        }
+        best
+    });
+    *kept = Some((key, turns));
+    turns
+}
+
 /// The player's own seated body over `car`, posed live: rows for the live palette, and `person`
 /// turned into the live rig's model. False (and `person` untouched) when this car or body has
 /// nothing to hold or no live palette.
@@ -706,6 +800,12 @@ pub fn hold_moving(lib: &Library, car: &GpuAgent, person: &mut GpuAgent, rows: &
     let (middle, door) = if seat.x > 0.0 { (pp::J_R_THIGH, pp::J_L_THIGH) } else { (pp::J_L_THIGH, pp::J_R_THIGH) };
     pose.rotate_subtree(middle, Quat::from_rotation_y(KNEE_CLEAR_RAD[0] * seat.x.signum()));
     pose.rotate_subtree(door, Quat::from_rotation_y(-KNEE_CLEAR_RAD[1] * seat.x.signum()));
+    // and each knee out of what is still ahead of it, by its own car's shape
+    let turns = knee_turns(lib, car.model, model, &pose, bind, joints, seat, Vec3::from(cabin.seat), scale, &wheel);
+    for (turn, (thigh, foot)) in turns.into_iter().zip([(pp::J_L_THIGH, pp::J_L_FOOT), (pp::J_R_THIGH, pp::J_R_FOOT)]) {
+        let line = (pose.pos[foot] - pose.pos[thigh]).normalize_or(Vec3::Z);
+        pose.rotate_subtree(thigh, Quat::from_axis_angle(line, turn));
+    }
     rows.clear();
     crate::hero_locomotion::write_skin_rows_exact(&pose, bind, joints, rows);
     slim(lib, model, bind, rows);
