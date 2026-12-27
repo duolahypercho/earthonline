@@ -82,6 +82,9 @@ pub fn key(kit_inputs_key: &str, set: &KitSet, level: u8, neon: bool) -> String 
     let mut h = Sha256::new();
     h.update(MAGIC);
     h.update(VERSION.to_le_bytes());
+    if eo_sky::shops::signs_lit() {
+        h.update(b"shop-signs-lit");
+    }
     if eo_sky::shops::evening() {
         h.update(b"evening-shops"); // (`--evening-shops`: the placed lights carry other hours)
     }

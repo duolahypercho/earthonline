@@ -331,6 +331,9 @@ pub fn lights_of_front(bay: &Bay, key: u32, level: u8, boarded: bool) -> Vec<Gpu
     if crate::far_wear::city_lights() {
         col = soft_spill(front_accent(key, col));
     }
+    if shops::signs_lit() {
+        col = shops::sign_colour(bay.kind, key);
+    }
     let lum = shops::luminance(bay.kind, key);
     let n = if level >= 2 { ((bay.width / BAY_SPLIT_M).ceil() as usize).max(2) } else { 1 };
     let area = bay.width * bay.height / n as f64;
@@ -382,7 +385,8 @@ pub fn sign_lights_of(records: &[eo_kit::clutter::SignLightRecord], base_y: f64,
         let raw = rec.color_rgb;
         let lum = (0.2126 * raw[0] + 0.7152 * raw[1] + 0.0722 * raw[2]).max(0.18);
         let mut colour = [raw[0] / lum, raw[1] / lum, raw[2] / lum];
-        let city = crate::far_wear::city_lights();
+        let signs_lit = shops::signs_lit();
+        let city = crate::far_wear::city_lights() && !signs_lit;
         if city {
             colour = soft_spill([f64::from(colour[0]), f64::from(colour[1]), f64::from(colour[2])]).map(|v| v as _);
         }
@@ -417,6 +421,16 @@ pub fn sign_lights_of(records: &[eo_kit::clutter::SignLightRecord], base_y: f64,
         let h01 = ((key >> 8) & 0xffff) as f64 / 65535.0;
         // (`--city-lights`) a street sign's light is a small one and gone within a few metres
         let (candela, range) = if city { (candela * 0.6, range.min(6.0)) } else { (candela, range) };
+        // (`--shop-signs-lit`) the sign's own light: its luminance over its face
+        // (a neon sign's tubes cover some 15 % of the board)
+        let (candela, range) = if signs_lit {
+            let neon = gpu_kind == SIGN_NEON_GPU_KIND;
+            let [lo, hi] = if neon { shops::NEON_CD_M2 } else { shops::BOX_SIGN_CD_M2 };
+            let cd = (lo + (hi - lo) * h01) * area * if neon { 0.15 } else { 1.0 };
+            (cd, (cd / FLOOR_LUX).sqrt().clamp(3.0, 12.0))
+        } else {
+            (candela, range)
+        };
         // Lively SF evening/night hours (most bars/diners/neon signs open past 22:00-02:00, ~18% 24h, ~12% early close).
         let (open, span, security) = if matches!(rec.kind, SignLightKind::Lightbox) {
             if h01 < 0.15 {
