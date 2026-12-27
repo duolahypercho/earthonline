@@ -370,6 +370,7 @@ var<private> rr: Refl;
 var<private> skyline: vec3f;
 var<private> sea: vec4f;
 var<private> lut_reads: f32;
+var<private> lk_grey_city: f32; // look_light.wgsl's: aaa_building_env reads it
 const SKY_CINE_FULL = false;
 const rr_atmo_view = 0u;
 const rr_cloud_refl = 0u;
@@ -983,6 +984,18 @@ fn source_response_gpu_dedicated_room_miss_needs_a_source() {
             let up = if enclosed { [0., 0., 0., 80.] } else { [1., 1., 1., -1.] };
             assert_eq!(&rows[0][4..], &up, "upward ray requires enclosure visibility");
         }
+    }
+}
+
+/// The fixture composes on its own (no adapter): a new name in `aaa_building_env` shows here.
+#[test]
+fn source_response_night_fixture_validates() {
+    for source_lighting in [false, true] {
+        let src = night_fixture_source(source_lighting);
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{e:?}"));
     }
 }
 

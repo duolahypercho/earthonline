@@ -123,7 +123,9 @@ fn far_lamp_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
         out.rad = out.rad * mix(1.0, own, skyu.lamps.x);
         let level = dot(out.rad, vec3<f32>(0.2126, 0.7152, 0.0722)) / max(skyu.bloom.x, 1e-20);
         if (level > 1.2) {
-            out.rad = out.rad * mix(1.0, 1.2 * pow(level / 1.2, 0.2) / level, skyu.lamps.x);
+            // (`--night-colors` eases it: compressed this hard, the hundreds of lamps of an avenue
+            // seen end on added up to a thin line)
+            out.rad = out.rad * mix(1.0, 1.2 * pow(level / 1.2, mix(0.2, 0.55, skyu.fog2.z)) / level, skyu.lamps.x);
         }
         let size = mix(1.0, clamp(0.75 + 0.1 * log2(max(level, 1e-3) / 1.2), 0.7, 1.6), skyu.lamps.x);
         out.clip = frame.view_proj * vec4<f32>(l.pos + (right * c.x + up * c.y) * r_m * size, 1.0);

@@ -2491,6 +2491,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         irr *= mix(vec3<f32>(1.0), side, lk_twi * (1.0 - abs(n.y)));
     }
     irr += lk_deck_light(world, n.y, env_i);
+    irr += lk_city_night(world, n);
     // (`--night-colors`) after dark the light on what no lamp reaches is the city's glow off the
     // sky, not the night rig's indigo
     if (skyu.fog2.z > 0.0) {
@@ -5136,4 +5137,42 @@ fn lk_deck_light(world: vec3<f32>, ny: f32, env_i: f32) -> vec3<f32> {
     let e_deck = look.key.xyz * max(look.key_dir.y, 0.0) + look.hemi_sky.xyz + max(lk_sh(vec3<f32>(0.0, 1.0, 0.0)), vec3<f32>(0.0)) * env_i;
     let above = smoothstep(lid - 40.0, lid + 10.0, world.y);
     return e_deck * (0.55 * (0.5 - 0.5 * ny) * bank * above * min(skyu.lamps.w, 1.0));
+}
+
+// (`--night-colors`) The city's own light on what no lamp of the frame reaches: a wall a few
+// hundred metres off takes the light of the lit streets round it (the far lamp map, five taps over
+// some 180 m), more near the ground, in the district's colour, and a little from the lit air; the
+// lower air between it and the eye, lit by the same streets, shows as a faint veil, orange low and
+// blue-green high. In the lamps' units: 0.2 of the streets' mean lux and 0.5 lux where they are
+// bright (of the order facades lit from a street measure; the shares are INFERRED). No new light.
+fn lk_city_night(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if (!(skyu.fog2.z > 0.0 && skyu.spare.w > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let dark = sky_dark_weight(look.sun.y) * skyu.fog2.z;
+    if (dark <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let span = LK_LAMP_MAP_TEXEL_M * LK_LAMP_MAP_SIZE;
+    let uv = (world.xz - vec2<f32>(LK_LAMP_MAP_ORIGIN_M)) / span;
+    let r = 90.0 / span;
+    let lux = 0.2 * (lk_lamp_texel(uv) + lk_lamp_texel(uv + vec2<f32>(r, 0.0)) + lk_lamp_texel(uv - vec2<f32>(r, 0.0))
+        + lk_lamp_texel(uv + vec2<f32>(0.0, r)) + lk_lamp_texel(uv - vec2<f32>(0.0, r)));
+    let lamp_l = dot(skyu.spare.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let dist = distance(world, look.cam_pos.xyz);
+    // the veil: the air two thirds of the way out
+    let mid = mix(look.cam_pos.xyz, world, 0.65);
+    let lux_mid = lk_lamp_texel((mid.xz - vec2<f32>(LK_LAMP_MAP_ORIGIN_M)) / span);
+    let air = mix(vec3<f32>(1.45, 0.90, 0.45), vec3<f32>(0.70, 1.06, 1.30), smoothstep(30.0, 220.0, mid.y));
+    rm_emit += air * (lamp_l * (0.5 * lux_mid + 0.5 * lux) * (1.0 - exp(-dist / 6000.0)) * 0.008 * dark);
+    // (near the eye the frame's own lamps light the walls)
+    let wall = (1.0 - smoothstep(0.35, 0.7, abs(n.y))) * smoothstep(120.0, 400.0, dist);
+    if (wall <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let e = (0.2 * lux * exp(-max(world.y - 25.0, 0.0) / 90.0) + 0.5 * smoothstep(0.0, 5.0, lux)) * wall * dark;
+    let light = sky_district_lamp(world.xz) * (lamp_l * e);
+    // glass returns a little of it whatever the albedo
+    rm_emit += light * 0.012;
+    return light;
 }
