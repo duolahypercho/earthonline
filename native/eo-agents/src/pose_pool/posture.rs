@@ -134,13 +134,39 @@ fn fingers(p: &mut BipPose, arm: usize, wrist: usize, right: bool, side: f32, we
             p.rotate_subtree(first, Quat::from_axis_angle(palm, -side * outward * 0.35 * weight));
         }
         let bend = (0.49 + 0.097 * d - flex).clamp(0., 0.66);
-        for (i, fraction) in [0.53, 0.80, 0.38].into_iter().enumerate() {
+        for (i, fraction) in [0.53, 0.80].into_iter().enumerate() {
             p.rotate_subtree(
                 first + i,
                 Quat::from_axis_angle(axis, bend * fraction * weight),
             );
         }
+
+        // The last joint turns the pad but moves no child pivot. Couple
+        // it to the actual middle joint, retaining any curl in the clip.
+        let proximal = p.pos[first + 1] - p.pos[first];
+        let middle = p.pos[first + 2] - p.pos[first + 1];
+        let middle_flex = proximal.cross(middle).dot(axis).atan2(proximal.dot(middle));
+        let end = first + 2;
+        let delta = p.dq[end] * p.dq[end - 1].inverse();
+        let twist = Vec3::new(delta.x, delta.y, delta.z).dot(axis) * delta.w.signum();
+        let authored = 2. * twist.atan2(delta.w.abs());
+        let missing = (0.55 * middle_flex - authored).clamp(0., 0.22);
+        let pad = missing.max(0.38 * bend);
+        p.rotate_subtree(end, Quat::from_axis_angle(axis, pad * weight));
     }
+
+    // Follow the moving index in the palm plane. The thumb tip has no
+    // child landmark either. Keep the authored flexion out of this turn.
+    let end = thumb + 2;
+    let ray = (p.pos[end] - p.pos[end - 1]).reject_from(palm);
+    let index = p.pos[wrist + 4].lerp(p.pos[wrist + 5], 0.5);
+    let goal = (index - p.pos[end]).reject_from(palm);
+    if ray.length_squared().min(goal.length_squared()) < 1e-10 {
+        return;
+    }
+    let turn = (-side * ray.cross(goal).dot(palm)).atan2(ray.dot(goal));
+    let angle = -side * turn.clamp(0., 0.21) * weight;
+    p.rotate_subtree(end, Quat::from_axis_angle(palm, angle));
 }
 
 /// Shift the centre of mass toward the supporting leg. Do this only on a

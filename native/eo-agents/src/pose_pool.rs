@@ -2543,6 +2543,28 @@ mod tests {
     }
 
     #[test]
+    fn portrait_free_thumb_follows_the_index_without_rewriting_a_gesture() {
+        let bind = crate::npc_live_motion::canonical_bip_bind();
+        let mut pose = BipPose::bind(&bind);
+        let base = pose.clone();
+        posture::relax_hands(&mut pose, 0.0, [0.; 2]);
+        for wrist in [J_L_HAND, J_R_HAND] {
+            let thumb = wrist + 3;
+            let pad = pose.dq[thumb].angle_between(pose.dq[thumb - 1]);
+            assert!(pad > 0.01 && pad <= 0.211, "wrist {wrist}, thumb {pad}");
+            for end in [thumb, wrist + 6, wrist + 9, wrist + 12, wrist + 15] {
+                assert!(pose.dq[end].is_normalized());
+                let length = |p: &BipPose| p.pos[end].distance(p.pos[end - 1]);
+                assert!((length(&base) - length(&pose)).abs() < 1e-5);
+            }
+        }
+        let free = pose.clone();
+        posture::relax_hands(&mut pose, 0.6, [1.; 2]);
+        assert_eq!(pose.pos, free.pos);
+        assert_eq!(pose.dq, free.dq);
+    }
+
+    #[test]
     fn portrait_walk_retains_stride_and_wrist_swing() {
         let p = BipPose::bind(&synthetic_bind());
         let mut q = p.clone();
