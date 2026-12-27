@@ -22,7 +22,7 @@ const fn at_launch(name: &'static str) -> Switch {
     Switch { name, live: false }
 }
 
-pub const SWITCHES: [Switch; 16] = [
+pub const SWITCHES: [Switch; 17] = [
     live("car-drive-feel"),
     live("car-wreck-cleanup"), // a wreck out of sight and far off goes
     live("vehicle-check"),
@@ -39,6 +39,7 @@ pub const SWITCHES: [Switch; 16] = [
     at_launch("car-windscreen"),
     at_launch("car-mirror-cabin"),
     live("car-tyre-fx"), // rubber on the road, smoke and dust off sliding tyres
+    live("history-uncover"), // no old picture of a shoe or a door left on the ground (sky_resolve.wgsl)
 ];
 
 /// Whether `arg` is one of these flags, or the umbrella.

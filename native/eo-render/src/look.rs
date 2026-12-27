@@ -1621,14 +1621,10 @@ pub const P5_BIT_CMAA2: u32 = 1 << 11;
 pub const P5_BIT_METALFX: u32 = 1 << 12;
 /// (`--history-uncover`, TSR) sky_resolve.wgsl drops the history a mover left on a still surface.
 pub const P5_BIT_HISTORY_UNCOVER: u32 = 1 << 13;
-pub const HISTORY_UNCOVER_SWITCHES: [&str; 2] = ["--history-uncover", "--no-history-uncover"];
 
-/// Off by default. A lab side turns it on or off live (`history_uncover`).
+/// Off by default, one of the DRIVE switches. A lab side turns it on or off live (`history_uncover`).
 fn history_uncover() -> bool {
-    static LAUNCHED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        crate::facade::given_switch(crate::rt_gi::process_args(), HISTORY_UNCOVER_SWITCHES[0], HISTORY_UNCOVER_SWITCHES[1]).unwrap_or(false)
-    });
-    crate::lab::toggle_bool("history_uncover", *LAUNCHED)
+    crate::lab::toggle_bool("history_uncover", eo_data::drive_next::on("history-uncover"))
 }
 
 /// Whether `EO_VEL_DEBUG` is enabled (cached once per process; non-empty and not `"0"`).
