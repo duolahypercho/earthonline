@@ -887,6 +887,84 @@ pub fn moving() -> Vec<Vec<InteriorVolume>> {
     MOVING.read().unwrap_or_else(|e| e.into_inner()).values().flatten().map(|v| vec![*v]).collect()
 }
 
+/// Lamps of things that move (boats' cabins, rail cars), published each frame as their rooms
+/// are and put with the houses' lamps (eo-app models.rs).
+static MOVING_LAMPS: RwLock<BTreeMap<&'static str, Vec<GpuShopLight>>> = RwLock::new(BTreeMap::new());
+
+pub fn set_moving_lamps(who: &'static str, lamps: Vec<GpuShopLight>) {
+    MOVING_LAMPS.write().unwrap_or_else(|e| e.into_inner()).insert(who, lamps);
+}
+
+pub fn moving_lamps() -> Vec<GpuShopLight> {
+    MOVING_LAMPS.read().unwrap_or_else(|e| e.into_inner()).values().flatten().copied().collect()
+}
+
+/// A small flush lamp in a cabin or a car, of `lumens` into the half below, in lux's scale. Its
+/// reach stays short: it is inside a shell, and the far reach of a room's lamp would cross it.
+fn inside_lamp(at: [f64; 3], lumens: f64, kelvin: f64, reach: f32) -> GpuShopLight {
+    let colour = lamp_colour(kelvin);
+    let bright = colour[0] * 0.2126 + colour[1] * 0.7152 + colour[2] * 0.0722;
+    let candela = (lumens / std::f64::consts::TAU) as f32;
+    in_true_lux(interior_practical(at.map(|v| v as f32), [0.0, -1.0, 0.0], colour.map(|c| c / bright), candela, reach, 0.06, INTERIOR_TUBE_Y_KIND, false))
+}
+
+/// The cabin lamps of each boat in its own frame (x, height over the waterline, z) and lumens.
+/// The motor yacht's three are the recessed reading lamps modelled in its hull; the others' hulls
+/// have none, and their one dome lamp is inferred.
+fn cabin_fittings(body: &str) -> &'static [([f64; 3], f64)] {
+    match body.split('-').next().unwrap_or("") {
+        "motorYacht" => &[([-0.72, 2.69, -2.42], 200.0), ([0.77, 2.69, -1.69], 200.0), ([-0.74, 2.69, 0.01], 200.0)],
+        "fishingBoat" => &[([0.0, 2.85, 1.83], 300.0)],
+        "sailYacht" => &[([0.0, 1.45, 1.44], 250.0)],
+        _ => &[],
+    }
+}
+
+/// The lamps of the boat `body` at `at` heading `yaw`, on in the dark hours.
+pub fn boat_lamps(body: &str, at: [f64; 3], yaw: f64, hour: f64) -> Vec<GpuShopLight> {
+    if !(17.0..24.0).contains(&hour) && !(0.0..7.5).contains(&hour) {
+        return vec![];
+    }
+    let (sin, cos) = yaw.sin_cos();
+    cabin_fittings(body)
+        .iter()
+        .map(|&([x, y, z], lumens)| inside_lamp([at[0] + cos * x + sin * z, at[1] + y, at[2] - sin * x + cos * z], lumens, 2700.0, 4.0))
+        .collect()
+}
+
+/// The light rail car (eo-agents `rail::lrv4`, +Z to its A cab, the railhead at y 0): its saloon
+/// and cabs from the floor to the lining's crown, in three lengths, so that a slope or a curve
+/// bends it little. `world` takes a point of the car's frame to the world.
+pub fn rail_car_rooms(world: impl Fn([f64; 3]) -> [f64; 3]) -> Vec<InteriorVolume> {
+    const THIRD: f64 = RAIL_HALF * 2.0 / 3.0;
+    (-1..=1)
+        .filter_map(|k| {
+            let middle = f64::from(k) * THIRD;
+            let (at, ahead) = (world([0.0, 0.0, middle]), world([0.0, 0.0, middle + 1.0]));
+            let yaw = (ahead[0] - at[0]).atan2(ahead[2] - at[2]);
+            let room = carried(at, yaw, [[-RAIL_WIDE, RAIL_WIDE], [RAIL_FLOOR - 0.05, 3.25], [-THIRD / 2.0, THIRD / 2.0]]);
+            let [w, d] = room.size;
+            let all = IV_PORTAL_FRONT | IV_PORTAL_BACK | IV_PORTAL_LEFT | IV_PORTAL_RIGHT;
+            // its windows, from the sill to the head
+            let heights = [room.floor + 0.95, room.floor + 2.15];
+            RoomSpec { open: all, doorway: [0.0, w], reach: 1.3, spans: [[0.0, w], [0.0, w], [0.0, d], [0.0, d]], heights, ..room }.volume(None)
+        })
+        .collect()
+}
+const RAIL_HALF: f64 = 10.65;
+const RAIL_WIDE: f64 = 1.27;
+const RAIL_FLOOR: f64 = 0.864;
+
+/// The car's ceiling strips as twelve lamps, always on as they are in service. Inferred: 1,800 lm
+/// each, some 250 lx on its floor; the model draws the strips and names no lamp.
+pub fn rail_car_lamps(world: impl Fn([f64; 3]) -> [f64; 3]) -> Vec<GpuShopLight> {
+    [-8.25, -4.95, -1.65, 1.65, 4.95, 8.25]
+        .into_iter()
+        .flat_map(|z| [-0.9, 0.9].map(|x| [x, 2.75, z]))
+        .map(|p| inside_lamp(world(p), 1800.0, 4000.0, 4.5))
+        .collect()
+}
+
 /// A box in something that stands at `at` turned `yaw` (its +z toward (sin, cos), +x to the left
 /// of that): `x`, `y`, `z` its bounds there.
 fn carried(at: [f64; 3], yaw: f64, [x, y, z]: [[f64; 2]; 3]) -> RoomSpec {
@@ -1535,6 +1613,29 @@ mod tests {
                 (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && at > 0.02).then_some(at)
             })
             .min_by(f64::total_cmp)
+    }
+
+    #[test]
+    fn a_cabin_and_a_rail_car_have_their_lamps_inside_their_rooms() {
+        let at = [10.0, -0.5, 20.0];
+        for body in ["fishingBoat-a", "motorYacht-b", "sailYacht-a"] {
+            let room = boat_room(body, at, 0.7).unwrap();
+            let lamps = boat_lamps(body, at, 0.7, 20.0);
+            assert!(!lamps.is_empty() && lamps.iter().all(|l| room.contains(l.pos) && l.security > 1.5 && l.range <= 4.0), "{body}");
+            assert!(boat_lamps(body, at, 0.7, 13.0).is_empty());
+        }
+        // a car climbing 6 % toward +x
+        let world = |[x, y, z]: [f64; 3]| [100.0 + z, 5.0 + y + 0.06 * z, -40.0 - x];
+        let rooms = rail_car_rooms(world);
+        assert_eq!(rooms.len(), 3);
+        for l in rail_car_lamps(world) {
+            assert!(rooms.iter().any(|v| v.contains(l.pos)), "{:?}", l.pos);
+        }
+        // a rider's eye anywhere along the aisle is in the car
+        for z in [-9.0, -5.3, 0.0, 3.0, 9.0] {
+            let eye = world([0.0, 2.5, z]).map(|v| v as f32);
+            assert!(rooms.iter().any(|v| v.contains(eye)), "{z}");
+        }
     }
 
     /// A wall point of a box that rocks, heaves and yaws: its cell in the box's own frame is one

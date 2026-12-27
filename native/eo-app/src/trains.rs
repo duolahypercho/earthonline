@@ -900,6 +900,10 @@ impl Network {
     ) {
         let [x, z, _] = focus;
         self.refresh(cell(x, z));
+        if eo_render::room_base::asked() {
+            eo_render::room_base::set_moving("trains", vec![]);
+            eo_render::room_base::set_moving_lamps("trains", vec![]);
+        }
         if !self.has_tracks {
             return;
         }
@@ -928,6 +932,8 @@ impl Network {
         if let Some(riders) = &crowd {
             riders.platforms(out);
         }
+        // (`--interior-light`) the light rail cars near the eye: rooms with lamps
+        let mut cars = Vec::new();
         for (route, line) in self.lines.iter().enumerate() {
             for (trip, s) in line.service.trips(time) {
                 let [px, pz] = line.path.xz_at(s.distance);
@@ -939,6 +945,9 @@ impl Network {
                     if near(car.pos) {
                         car.clip |= wear;
                         out.push(car);
+                        if line.lrv4 && (car.pos[0] as f64 - x).hypot(car.pos[2] as f64 - z) < CARS_LIT_M {
+                            cars.push(car);
+                        }
                         if let Some(riders) = &crowd {
                             riders.onboard(car, line.tier(), route, trip, i, out);
                             if let Some(bays) = line.exchanges.get(i) {
@@ -948,6 +957,9 @@ impl Network {
                     }
                 }
             }
+        }
+        if eo_render::room_base::asked() {
+            publish_cars(&cars);
         }
     }
 
@@ -1486,4 +1498,20 @@ mod tests {
             );
         }
     }
+}
+
+/// (`--interior-light`) How near a light rail car is a room with its lamps (its middle from the eye).
+const CARS_LIT_M: f64 = 45.0;
+
+/// The cars' rooms and lamps, each where the car is drawn.
+fn publish_cars(cars: &[GpuAgent]) {
+    let (mut rooms, mut lamps) = (vec![], vec![]);
+    for car in cars {
+        let (at, rot) = (DVec3::from(car.pos.map(f64::from)), Quat::from_array(car.rot));
+        let world = |p: [f64; 3]| (at + (rot * DVec3::from(p).as_vec3()).as_dvec3()).to_array();
+        rooms.extend(eo_render::room_base::rail_car_rooms(world));
+        lamps.extend(eo_render::room_base::rail_car_lamps(world));
+    }
+    eo_render::room_base::set_moving("trains", rooms);
+    eo_render::room_base::set_moving_lamps("trains", lamps);
 }
