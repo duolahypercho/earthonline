@@ -70,6 +70,7 @@ pub const MEMBERS: &[(&str, &str, &[&str])] = &[
     ("room_edge_light.rs", "room-edge-light", &["interior-volumes", "rt-gi"]),
     ("room_lamp_limit.rs", "room-lamp-limit", &["interior-volumes", "rt-gi"]),
     ("room_lamp_body.rs", "room-lamp-body", &["interior-volumes", "rt-gi"]),
+    ("room_cell_blend.rs", "room-cell-blend", CELLS),
     ("room_window_rays.rs", "room-window-rays", &["interior-volumes", "rt-gi", "lumen", "probe-spatial-filter"]),
     ("thin_cloth.rs", "thin-cloth-light", &["rt-gi", "lumen", "lumen-isolated-gather", "physical-materials"]),
     ("ray_true_albedo.rs", "ray-true-albedo", &["rt-gi"]),

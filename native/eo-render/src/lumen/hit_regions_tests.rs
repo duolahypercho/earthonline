@@ -337,3 +337,8 @@ fn room_rules_build_together() {
     crate::room_sun_patch::with(true, body);
     assert!(seen.get() > 0, "no kernel took the sun's patch");
 }
+
+#[test]
+fn room_cell_blend_kernels_validate() {
+    crate::room_cell_blend::with(true, room_bounce_mean_kernels_validate_and_add_no_buffer);
+}

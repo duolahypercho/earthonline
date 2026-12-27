@@ -1203,6 +1203,7 @@ impl Flags {
                 s if eo_render::room_edge_light::accepts(s) => {} // read by eo-render (room_edge_light.rs)
                 s if eo_render::room_lamp_limit::accepts(s) => {} // read by eo-render (room_lamp_limit.rs)
                 s if eo_render::room_lamp_body::accepts(s) => {} // read by eo-render (room_lamp_body.rs)
+                s if eo_render::room_cell_blend::accepts(s) => {} // read by eo-render (room_cell_blend.rs)
                 s if eo_render::room_cell_memory::accepts(s) => {} // read by eo-render (room_cell_memory.rs)
                 s if eo_render::room_sun_patch::accepts(s) => {} // read by eo-render (room_sun_patch.rs)
                 s if eo_render::ray_true_albedo::accepts(s) => {} // read by eo-render (ray_true_albedo.rs)
