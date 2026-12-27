@@ -266,6 +266,17 @@ fn cam_room_local(pos: vec2<f32>, c: vec3<f32>, gain: f32) -> f32 {
     return CAM_LOCAL_UNDER.y * cam_local_knee(-over - CAM_LOCAL_UNDER.x) - CAM_LOCAL_OVER.y * cam_local_knee(over - CAM_LOCAL_OVER.x);
 }
 
+/// (`--night-exposure`) the night's shadow toe: under `CAM_NIGHT_TOE_AT` stops the curve's input
+/// falls at a slope of `1 - toe` (cine_camera.wgsl meters `toe`), 3 stops of lift at most; over it,
+/// lit streets, windows and lamps are untouched. Hue kept.
+fn cam_night_toe(x: vec3<f32>, toe: f32) -> vec3<f32> {
+    let y = dot(x, CAM_LW);
+    if (!(toe > 0.001) || !(y > 0.0) || y >= 0.0625) {
+        return x;
+    }
+    return x * min(pow(y / 0.0625, -toe), 8.0);
+}
+
 /// Complete unified hyper-real camera display pass (`--hyper-tonemap`).
 /// Executes cleanly post-TAA in one pass: optical CA -> non-ringing sharpen ->
 /// energy-conserving bloom (no muddy red film halation) -> daylight-anchored WB ->
@@ -407,6 +418,10 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         let dark = 1.0 - smoothstep(-4.5, -2.0, log2(max(near * e_exp, 1e-9)));
         let middle = 1.0 - smoothstep(0.7, 1.2, length((pos / dims - vec2<f32>(0.5)) / vec2<f32>(0.3, 0.45)));
         x = x * exp2(cine.cam11.y * clamp(cine.cam10.w, 0.0, 1.0) * dark * middle);
+    }
+
+    if (CAM_NIGHT_EXPOSURE > 0.0 && cam_state.init > 0.5) {
+        x = cam_night_toe(x, clamp(1.0 - cam_state.k_shadow, 0.0, 1.0) * (1.0 - room_w));
     }
 
     // 6. Optical lens flare & full `--anamorphic-lens` cylindrical streaks in exposed HDR pre-tonemap.

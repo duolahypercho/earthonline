@@ -5427,6 +5427,32 @@ mod clip_lens_tests {
         }
     }
 
+    /// (`--night-exposure`) the night toe: a mirror of the meter's slope and `cam_night_toe`. A dim
+    /// wide view's darkest fifth comes up off black, a lit street's frame is left as it was, what
+    /// stands over the anchor never moves, and the curve stays monotone for any slope.
+    #[test]
+    fn the_night_toe_opens_dark_views_and_leaves_lit_streets() {
+        let toe_of = |dim_ev: f64| 1.0 - ((-4.0 + 6.4) / (-4.0 - dim_ev).max(1e-3)).clamp(0.5, 1.0);
+        let apply = |ev: f64, toe: f64| if ev >= -4.0 { ev } else { ev + ((-4.0 - ev) * toe).min(3.0) };
+        // film frames of the n1 pictures: overlook -9, ferry -7, rain street -5.2
+        assert!((toe_of(-9.0) - 0.5).abs() < 1e-9 && toe_of(-7.0) > 0.15 && toe_of(-7.0) < 0.25 && toe_of(-5.2) == 0.0);
+        assert!(apply(-10.0, toe_of(-9.0)) > -8.0, "black ground is read");
+        for toe in [0.0, 0.2, 0.5] {
+            let mut last = f64::MIN;
+            for i in 0..1600 {
+                let out = apply(-16.0 + i as f64 * 0.01, toe);
+                assert!(out >= last);
+                last = out;
+            }
+            assert_eq!(apply(-3.0, toe), -3.0);
+        }
+        let w = crate::wgsl!("cine_camera.wgsl");
+        for part in ["const CAM_NIGHT_TOE_WANT: f32 = -6.4;", "const CAM_NIGHT_TOE_SLOPE: f32 = 0.5;", "if (wa_cum[b] >= 0.2 * total) {"] {
+            assert!(w.contains(part), "{part}");
+        }
+        assert!(crate::wgsl!("hyper_tonemap.wgsl").contains("return x * min(pow(y / 0.0625, -toe), 8.0);"));
+    }
+
     /// (`--room-local-exposure`) a mirror of the grid (cam_build, cam_blur) and `cam_room_local`
     /// over a picture that changes only across: at an edge of 6 stops neither side's level leaves
     /// its own by 0.1 stop beyond 1 % of the width, and inside an area a texture keeps its contrast.
