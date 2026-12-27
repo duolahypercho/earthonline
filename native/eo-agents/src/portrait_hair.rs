@@ -161,11 +161,17 @@ impl Tessellation {
 
 impl Cut {
     fn sheet(&mut self, grid: [usize; 2], seed: u8, free: f32, wisp: bool, point: impl Fn(f32, f32) -> Vec3) {
+        if !wisp {
+            self.sheets.push((self.vertices.len() as u32, grid));
+        }
+        self.emit_strip(grid, seed, free, wisp, point);
+    }
+
+    // Fitted edge strips share a single row layout, including any short locks.
+    // Only full sheets use the independent per-column binding above.
+    fn emit_strip(&mut self, grid: [usize; 2], seed: u8, free: f32, wisp: bool, point: impl Fn(f32, f32) -> Vec3) {
         let [across, along] = grid;
         let base = self.vertices.len() as u32;
-        if !wisp {
-            self.sheets.push((base, grid));
-        }
         for j in 0..=along {
             let t = j as f32 / along as f32;
             for i in 0..=across {

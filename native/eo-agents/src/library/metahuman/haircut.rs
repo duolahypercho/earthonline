@@ -227,7 +227,8 @@ fn comb(mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, style: PortraitH
             && local.y > 0.40 && local.z > 0.03 && local.x.abs() < 0.65
             && phase > 0.28
         {
-            for (j, knot) in control.iter_mut().enumerate().skip(2) {
+            let first = if style == PortraitHair::Lob { 1 } else { 2 };
+            for (j, knot) in control.iter_mut().enumerate().skip(first) {
                 let t = j as f32 / (knots - 1) as f32;
                 let p = crate::portrait_hair::strand_guide(local, style == PortraitHair::Lob, phase, turn, t);
                 let offset = (p - local) * scalp.radii;
@@ -238,8 +239,10 @@ fn comb(mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, style: PortraitH
             }
             // Interpolate the first departure to avoid a kink where the
             // measured root and the analytic comb meet.
-            for axis in 0..3 {
-                control[1][axis] = 0.5 * control[2][axis];
+            if first == 2 {
+                for axis in 0..3 {
+                    control[1][axis] = 0.5 * control[2][axis];
+                }
             }
             continue;
         }

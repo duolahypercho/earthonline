@@ -171,6 +171,10 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool, lob: bo
         cut.layer_profile(&grid, key, outer_free, true, |u, t, s| {
             fall(side, span(u), t, s, false) + Vec3::Y * (trim * t.powi(4))
         });
+        if close && dense && lob {
+            super::lob::ends(cut, first, true);
+            super::lob::finish(cut, first + lining.count, true);
+        }
         if close {
             // Use a continuous guide at portrait distance. Only the
             // two-segment distant locks need an explicit crown split.
@@ -218,6 +222,10 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool, lob: bo
             sweep(u, t, s) + Vec3::Y * (trim * t.powi(4))
         }
     });
+    if close && dense && lob {
+        super::lob::ends(cut, first_fringe_sheet, false);
+        super::lob::finish(cut, first_fringe_sheet, false);
+    }
     feather(&mut cut.vertices[first_fringe..], 0.40);
     if close {
         for &(start, grid) in &cut.sheets[first_fringe_sheet..] {
@@ -230,7 +238,11 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool, lob: bo
         loose_locks(cut, salt + 24576, lob, loose);
         let front = if dense { 180 } else { count * 3 / 4 };
         let part = if dense { 80 } else { count - front };
-        edge(cut, salt + 20480, lob, front, part);
+        if dense && lob {
+            super::lob::root_rows(cut, salt + 20480, front, part);
+        } else {
+            edge(cut, salt + 20480, lob, front, part);
+        }
         let start = cut.edge.unwrap().0;
         for i in 0..count {
             let offset = start + i * (front + part) / count * 14;
@@ -351,29 +363,76 @@ pub(crate) fn strand_guide(
     let wander = (PI * t).sin();
     let drift = 0.093 * turn * wander;
     let reach = 0.77 + 0.17 * seed;
-    let path = if front {
-        let u = (0.83 - local.z).clamp(0.02, 0.21) * 2.4 + drift;
-        let start = ((local.x - part) * 0.26).clamp(0., 0.2);
-        let s = start + (reach - start) * t;
-        if lob { super::lob::sweep(u, s, seed) } else { sweep(u, s, seed) }
+    let u = if front {
+        (0.83 - local.z).clamp(0.02, 0.21) * 2.4
     } else {
-        let u = ((0.825 - local.z) / 1.495).clamp(0.01, 0.52) + drift;
-        let start = ((local.x - part).abs() * if lob { 0.54 } else { 0.38 }).min(0.32);
-        let s = start + (reach - start) * t;
-        if lob { super::lob::fall(side, u, s, seed, false) } else { fall(side, u, s, seed, false) }
+        ((0.825 - local.z) / 1.495).clamp(0.01, 0.52)
     };
+    let start = if front {
+        ((local.x - part) * 0.26).clamp(0., 0.2)
+    } else {
+        ((local.x - part).abs() * if lob { 0.54 } else { 0.38 }).min(0.32)
+    };
+    let guide = |u, s| {
+        if front {
+            if lob { super::lob::sweep(u, s, seed) } else { sweep(u, s, seed) }
+        } else if lob {
+            super::lob::fall(side, u, s, seed, false)
+        } else {
+            fall(side, u, s, seed, false)
+        }
+    };
+    let progress = if lob { t * (1. - 0.44 * (1. - t).powi(2)) } else { t };
+    let path = guide(u + drift, start + (reach - start) * progress);
     let normal = if front {
         Vec3::Z
     } else {
         vec3(path.x, path.y.max(0.), path.z).normalize_or(Vec3::Y)
     };
-    // A strand crossing the part should settle into the neighbouring
-    // lock, leaving only the occasional fibre on the silhouette.
-    let rise = if lob {
-        (0.018 + 0.041 * seed) * wander + 0.018 * turn * t
-    } else {
-        (0.037 + 0.109 * seed) * wander + 0.026 * turn * t
-    };
+    if lob {
+        // The root is on a measured face triangle. Carry the offset
+        // from its nearest guide along the scalp before letting the
+        // section settle, so the first knot does not cut across the arc.
+        let release = (1. - t * 2.4).max(0.);
+        let rise = (0.018 + 0.041 * seed) * wander + 0.018 * turn * t;
+        let settled = path + normal * rise;
+        if release == 0. {
+            return settled;
+        }
+        let lead = settled + (local - guide(u, start)) * release.powi(2);
+        // Retain the initial standoff over the measured forehead. Release
+        // the correction before the guide turns down towards the jaw.
+        let outward = local.normalize_or(Vec3::Y);
+        let clearance = 0.031 * (1. - 5. * t).max(0.);
+        let limit = (clearance - (lead - local).dot(outward)).max(0.);
+        return lead + outward * (limit * (t * 13.).min(1.) * (1. - 3.8 * t).clamp(0., 1.));
+    }
+    let rise = (0.037 + 0.109 * seed) * wander + 0.026 * turn * t;
     let blend = (t * 4.5).min(1.);
     local.lerp(path + normal * rise, blend * (2. - blend))
+}
+
+#[test]
+fn measured_lob_guides_follow_their_root_without_a_sharp_first_turn() {
+    // Sample both sides of the part and the heavy fringe. A guide
+    // leaves the measured surface before it sweeps around the crown.
+    for local in [
+        vec3(-0.39, 0.59, 0.76),
+        vec3(0.13, 0.57, 0.81),
+        vec3(0.41, 0.55, 0.76),
+        vec3(-0.23, 0.88, 0.42),
+    ] {
+        for seed in [0.32, 0.63, 0.93] {
+            for turn in [-0.4, 0.4] {
+                let sample = |i: usize| strand_guide(local, true, seed, turn, i as f32 / 15.);
+                assert!(sample(0).distance(local) < 1e-6);
+                for i in 1..15 {
+                    let a = (sample(i) - sample(i - 1)).normalize();
+                    let b = (sample(i + 1) - sample(i)).normalize();
+                    assert!(a.dot(b) > 0.55, "{local} {i}");
+                }
+                assert!(sample(1).length() > local.length());
+            }
+        }
+    }
 }

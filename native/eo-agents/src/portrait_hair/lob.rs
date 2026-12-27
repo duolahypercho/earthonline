@@ -115,6 +115,185 @@ pub(super) fn sweep(u: f32, t: f32, seed: f32) -> Vec3 {
     spline(&path, settle(t)) + drift * (t * t) + Vec3::Y * (lift * edge) + Vec3::Z * arc
 }
 
+// Let the fine tips gather into small, uneven groups. The outer side
+// locks retain their two boundary columns for overlap below the ear.
+pub(super) fn ends(cut: &mut super::Cut, first: usize, side: bool) {
+    for &(start, [across, along]) in &cut.sheets[first..] {
+        let stride = across + 1;
+        let lock = &mut cut.vertices[start as usize..][..stride * (along + 1)];
+        let phase = f32::from(lock[0].seed) * (2. * PI / 255.);
+        let outer = side && along > 12;
+        let center = 0.5 + 0.29 * phase.sin();
+        let taper = if outer { 0.34 } else if side { 0.66 } else { 0.57 };
+        let taper = taper * (0.88 + 0.12 * (phase + 1.43).sin());
+        let mut first_row = along;
+        for (j, row) in lock.chunks_exact_mut(stride).enumerate() {
+            let t = row[0].root_to_tip;
+            if t <= 0.72 {
+                continue;
+            }
+            let release = ease((t - 0.81) / 0.19);
+            if release > 0. {
+                first_row = first_row.min(j);
+            }
+            let spine = row[across / 2].p.lerp(row[across.div_ceil(2)].p, center);
+            for v in row {
+                let u = v.uv.x;
+                let gather = if outer { 4. * u * (1. - u) } else { 1. };
+                let lift = 0.037 * (phase + 2.1).sin() + 0.018 * (phase + 2.6 * u).cos();
+                v.p = v.p.lerp(spine, release * gather * taper);
+                v.p.y += release * gather * lift;
+                // Shorten the transparent band in the existing lock material.
+                // The tip still reaches V=1 and the motion weight stays fixed.
+                let shift = 0.56 * (1. + 0.21 * (phase + 2.5 * u).sin());
+                v.uv.y -= (1. - t) * shift * ease((t - 0.72) / 0.23);
+            }
+        }
+        for j in first_row.saturating_sub(1)..=along {
+            for col in 0..stride {
+                let k = j * stride + col;
+                let tangent = lock[(j + 1).min(along) * stride + col].p
+                    - lock[j.saturating_sub(1) * stride + col].p;
+                let lateral = lock[j * stride + (col + 1).min(across)].p - lock[j * stride + col.saturating_sub(1)].p;
+                let sample = &mut lock[k];
+                sample.along = tangent.normalize_or(sample.along);
+                sample.normal = sample.along.cross(lateral).normalize_or(sample.normal);
+            }
+        }
+    }
+}
+
+// Finish only the full portrait. The reduced mesh takes the two outside
+// columns of each side lock. Leave them, every root and the shared fringe
+// in place. Reuse one of the two flyaways as a finer trailing section.
+pub(super) fn finish(cut: &mut super::Cut, first: usize, side: bool) {
+    for i in first..cut.sheets.len() {
+        let (start, [across, along]) = cut.sheets[i];
+        let start = start as usize;
+        let end = cut.sheets.get(i + 1).map_or(cut.vertices.len(), |s| s.0 as usize);
+        let stride = across + 1;
+        let count = (along + 1) * stride;
+        let (lock, wisps) = cut.vertices[start..end].split_at_mut(count);
+        let phase = f32::from(lock[0].seed) * (2. * PI / 255.);
+        if side {
+            for row in lock.chunks_exact_mut(stride) {
+                let t = row[0].root_to_tip;
+                let turn = (phase + 2.8 * PI * t).sin();
+                let swell = ease(4.5 * t) * (1. - 0.42 * ease(3. * t - 2.));
+                for (lane, sample) in row[1..across].iter_mut().enumerate() {
+                    // Two small groups turn together and then roll past
+                    // one another. Let their edges meet close to the cut.
+                    let fold = if lane == 0 { turn } else { -turn };
+                    sample.p += sample.normal * (swell * (0.002 + 0.008 * fold));
+                }
+            }
+            // Resolve the bend from the actual adjacent edge samples.
+            for j in 1..=along {
+                for col in 1..across {
+                    let k = j * stride + col;
+                    let tangent = lock[(j + 1).min(along) * stride + col].p - lock[k - stride].p;
+                    let lateral = lock[k + 1].p - lock[k - 1].p;
+                    let sample = &mut lock[k];
+                    sample.along = tangent.normalize_or(sample.along);
+                    sample.normal = sample.along.cross(lateral).normalize_or(sample.normal);
+                }
+            }
+        }
+        let trailing = &mut wisps[2 * (along + 1)..];
+        let seed = f32::from(trailing[0].seed) / 255.;
+        let lane = if seed > 0.5 { 1 } else { 2 };
+        let width = 0.005 + 0.002 * seed;
+        let root_shift = 0.022 + 0.026 * seed;
+        for (j, pair) in trailing.chunks_exact_mut(2).enumerate() {
+            let t = pair[0].root_to_tip;
+            let turn = (2.4 * PI * t + phase).sin();
+            let separate = ease(1.82 * t - 0.82);
+            let a = lock[j * stride + lane];
+            let b = lock[j * stride + lane + 1];
+            let drift = 0.37 + 0.24 * turn;
+            let lateral = (b.p - a.p).normalize_or(Vec3::X);
+            let fall = (seed - 0.53) * 0.10 * ease(2.5 * t - 1.5);
+            let rise = root_shift * (0.75 + 0.25 * turn) * (PI * 0.75 * t).sin();
+            let center = a.p.lerp(b.p, drift) + a.normal * rise - Vec3::Y * fall;
+            for (col, v) in pair.iter_mut().enumerate() {
+                let p = center + lateral * ((col as f32 - 0.5) * width * (1. - 0.36 * t));
+                v.p = v.p.lerp(p, separate);
+            }
+        }
+        for j in 1..=along {
+            let k = j * 2;
+            let tangent = trailing[(j + 1).min(along) * 2].p - trailing[k - 2].p;
+            let lateral = trailing[k + 1].p - trailing[k].p;
+            for v in &mut trailing[k..k + 2] {
+                v.along = tangent.normalize_or(v.along);
+                v.normal = v.along.cross(lateral).normalize_or(v.normal);
+            }
+        }
+    }
+}
+
+// A few short, interlocking sections grow out of the hairline beneath the
+// sweep. They and the finer hairs share the fitted six-step edge layout.
+pub(super) fn root_rows(cut: &mut super::Cut, salt: u32, front: usize, part: usize) {
+    use super::noise;
+    const SPLIT: f32 = -0.265;
+    let steps = 6;
+    cut.edge = Some((cut.vertices.len(), steps));
+    cut.fit_edge_rows = true;
+
+    // One short section per eight edge strips. Keep the others as individual
+    // hairs and stagger their departures along the same curved hairline.
+    for i in 0..front + part {
+        let key = salt + 5 * i as u32;
+        let seed = noise(key + 4);
+        let lock = i < front && i % 8 == 3;
+        let (root, side, angle, length) = if i < front {
+            let offset = noise(key) - 0.5;
+            let x = -0.65 + 1.30 * (i as f32 + 0.5 + 2.4 * offset) / front as f32;
+            let y = 0.448 - 0.037 * x * x - 0.105 * x.max(0.)
+                + 0.011 * (9.7 * x + 0.6).sin()
+                + 0.037 * (noise(key + 1) - 0.5);
+            let root = vec3(x, y, (1. - x * x - y * y).sqrt());
+            let side = if x < SPLIT { -1. } else { 1. };
+            let loose = !lock && noise(key + 2) < 0.12;
+            let angle = if loose {
+                -0.19 - 0.41 * noise(key + 3)
+            } else {
+                0.35 + 0.11 * (4.3 * x).cos() + 0.22 * (noise(key + 2) - 0.5)
+            };
+            let length = if loose { 0.05 + 0.056 * seed } else { 0.12 + 0.16 * seed };
+            (root, side, angle, length)
+        } else {
+            let h = ((i - front) as f32 + noise(key)) / part as f32;
+            let z = 0.848 - 0.48 * h;
+            let side = if i % 2 == 0 { -1. } else { 1. };
+            let x = SPLIT + 0.089 * h + 0.016 * (9. * h).sin()
+                + side * (0.004 + 0.018 * noise(key + 1));
+            let root = vec3(x, (1. - x * x - z * z).sqrt(), z);
+            (root, side, 0.10 + 0.17 * noise(key + 2), 0.19 + 0.17 * seed)
+        };
+        let across = if i < front {
+            vec3(root.z, 0., -root.x).normalize()
+        } else {
+            vec3(0., root.z, -root.y).cross(root).normalize()
+        };
+        let up = root.cross(across);
+        let forward = across * (side * angle.cos()) + up * angle.sin();
+        let lateral = root.cross(forward);
+        let width = if lock { 0.052 + 0.021 * seed } else { 0.005 + 0.003 * seed };
+        let curl = 0.082 * (noise(key + 3) - 0.5);
+        let lift = if angle < 0. { 0.014 } else { 0.029 + 0.036 * noise(key + 1) };
+        cut.emit_strip([1, steps], (seed * 255.) as u8, 0.04, !lock, |u, t| {
+            // Keep the rooted bundle compact on the curved forehead. It
+            // opens into the neighbouring locks, then tapers under them.
+            let spread = if lock { 0.30 + 0.70 * ease(4. * t) } else { 1. };
+            let drift = curl * t * t + (u - 0.5) * width * spread * (1. - 0.74 * t * t);
+            let direction = (root + forward * (t * length) + lateral * drift).normalize();
+            direction * (1.003 + lift * t * (2. - t) * (1. - 0.35 * t * t))
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{PortraitHair, build};
@@ -151,6 +330,34 @@ mod tests {
                 }
             }
             assert!(checked >= 20);
+        }
+    }
+
+    #[test]
+    fn close_hairline_interleaves_short_locks_with_fine_hairs() {
+        for index in [0, 1, 4, 7, 13] {
+            let cut = build(PortraitHair::Lob, index, 0, true);
+            let (start, steps) = cut.edge.unwrap();
+            assert!(cut.fit_edge_rows);
+            assert!(cut.sheets.iter().all(|&(base, _)| (base as usize) < start));
+            assert_eq!(steps, 6);
+            let rows = &cut.vertices[start..];
+            assert_eq!(rows.len(), 260 * 2 * (steps + 1));
+            let mut locks = 0;
+            for strip in rows.chunks_exact(2 * (steps + 1)) {
+                let root = (strip[0].p + strip[1].p) * 0.5;
+                let tip = (strip[2 * steps].p + strip[2 * steps + 1].p) * 0.5;
+                assert!(root.z > 0.28 && (root.length() - 1.003).abs() < 0.001);
+                assert!(strip.iter().all(|v| v.p.z > 0.18 && v.free <= 0.04));
+                assert!(tip.distance(root) < 0.38);
+                if !strip[0].wisp {
+                    locks += 1;
+                    let middle = strip[steps].p.distance(strip[steps + 1].p);
+                    assert!(middle > 0.04 && middle > strip[0].p.distance(strip[1].p));
+                    assert!(middle > strip[2 * steps].p.distance(strip[2 * steps + 1].p));
+                }
+            }
+            assert_eq!(locks, 23);
         }
     }
 
@@ -223,6 +430,56 @@ mod tests {
                     }
                 }
                 assert!(fringe < side, "index={index} y={y} fringe={fringe} side={side}");
+            }
+        }
+    }
+
+    #[test]
+    fn near_lob_tips_gather_without_reversing_the_material_flow() {
+        for index in [0, 4, 13] {
+            let cut = build(PortraitHair::Lob, index, 0, true);
+            for &(start, [across, along], _) in &cut.portrait {
+                if across != 3 {
+                    continue;
+                }
+                let stride = across + 1;
+                let rows = &cut.vertices[start as usize..][..stride * (along + 1)];
+                for i in stride..rows.len() {
+                    assert!(rows[i].uv.y > rows[i - stride].uv.y);
+                }
+                let tip = &rows[along * stride..];
+                assert!(tip.iter().all(|v| v.uv.y == 1. && v.root_to_tip == 1.));
+                if tip[0].free < 0.5 {
+                    let before = &rows[(along / 2) * stride..];
+                    assert!(tip[0].p.distance(tip[across].p) < before[0].p.distance(before[across].p));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn near_clumps_release_into_independent_tips() {
+        for index in [0, 4, 13] {
+            let cut = build(PortraitHair::Lob, index, 0, true);
+            let edge = cut.edge.unwrap().0;
+            let tips: Vec<_> = cut.vertices[..edge].iter()
+                .filter(|v| v.wisp && v.root_to_tip == 1. && v.p.y < -1.02)
+                .collect();
+            // There are two samples per row. The fine ends should
+            // reach the lower hem without widening the solid silhouette.
+            assert!(tips.len() >= 240);
+            assert!(tips.iter().all(|v| v.p.y > -1.6));
+            let mut minimum = f32::INFINITY;
+            let mut maximum = f32::NEG_INFINITY;
+            for v in tips {
+                minimum = minimum.min(v.p.y);
+                maximum = maximum.max(v.p.y);
+            }
+            assert!(maximum - minimum > 0.28);
+            for tri in &cut.triangles {
+                let [a, b, c] = tri.map(|i| cut.vertices[i as usize]);
+                let face = (b.p - a.p).cross(c.p - a.p);
+                assert!(face.dot(a.normal + b.normal + c.normal) > 0.);
             }
         }
     }
