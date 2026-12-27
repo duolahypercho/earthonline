@@ -176,6 +176,7 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     var h = textureSampleLevel(rc_prev, rc_lin, drs_clamp_uv(puv, vec2<f32>(hd), vec2<f32>(hd_alloc)), 0.0);
 // sf:end
                     if (all(h == h)) {
+                        let h_raw = h;
                         // how far the history moved on screen (pixels): a still view keeps
                         // averaging its samples instead of being pulled back to this frame's noisy
                         // neighbourhood every frame (that clamp is what left the rims' grain).
@@ -215,6 +216,26 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                             a = max(a, alpha_jump * 0.72);
                         }
                         res = mix(h, cur, a);
+                        // (`taa.x` 2: a fast clock) the shapes hardly move in a frame, the light on
+                        // them does: keep the history and scale its colour by the change in the
+                        // light, the new samples' mean over the history's round the pixel (nine of
+                        // each, 8 px apart, so one noisy march does not set it)
+                        if (skyu.taa.x > 1.5) {
+                            var now = vec3<f32>(0.0);
+                            var then = vec3<f32>(0.0);
+                            for (var k = 0; k < 9; k = k + 1) {
+                                let o = vec2<i32>(k % 3 - 1, k / 3 - 1);
+                                now = now + textureLoad(rc_vol, clamp(p / 2 + o * 4, vec2<i32>(0), vd - 1), 0).rgb;
+                                then = then + textureSampleLevel(rc_prev, rc_lin, puv + vec2<f32>(o * 8) / vec2<f32>(od), 0.0).rgb;
+                            }
+                            let light = clamp((now + vec3<f32>(1e-6)) / (then + vec3<f32>(1e-6)), vec3<f32>(0.7), vec3<f32>(1.4));
+                            var kept = vec4<f32>(h_raw.rgb * light, h_raw.a);
+                            if (nbox > 0.0) {
+                                let wide = hi - lo + 0.1 * abs(hi);
+                                kept = clamp(kept, lo - wide, hi + wide);
+                            }
+                            res = mix(kept, cur, select(0.04, 0.2, fresh));
+                        }
                     }
                 }
             }
