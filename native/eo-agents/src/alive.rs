@@ -31,11 +31,12 @@ const MOST: f32 = 0.6;
 
 /// Each standing person turns part way to the nearest of `things` (x, z), more
 /// as it comes nearer, so no one snaps round; how far differs from person to
-/// person. `standing` says who may. Returns how many turned.
-pub fn turn_to(standing: impl Fn(&GpuAgent) -> bool, things: &[[f32; 2]], out: &mut [GpuAgent]) -> usize {
+/// person. `standing` says who may; one with something of `held` (x, z) in
+/// hand stays, so it is not left in the air. Returns how many turned.
+pub fn turn_to(standing: impl Fn(&GpuAgent) -> bool, things: &[[f32; 2]], held: &[[f32; 2]], out: &mut [GpuAgent]) -> usize {
     let mut n = 0;
     for a in out {
-        if a.scale <= 0.0 || !standing(a) {
+        if a.scale <= 0.0 || !standing(a) || held.iter().any(|h| (h[0] - a.pos[0]).hypot(h[1] - a.pos[2]) <= 1.0) {
             continue;
         }
         let near = things.iter().map(|t| (t[0] - a.pos[0], t[1] - a.pos[2])).min_by(|p, q| p.0.hypot(p.1).total_cmp(&q.0.hypot(q.1)));
@@ -65,7 +66,8 @@ mod tests {
     fn people_alive_turn_more_as_a_train_nears() {
         let facing = |x: f32| {
             let mut out = [GpuAgent { rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, color: 0x1234_5678, ..Default::default() }];
-            turn_to(|_| true, &[[x, 1.0]], &mut out);
+            turn_to(|_| true, &[[x, 1.0]], &[], &mut out);
+            assert_eq!(turn_to(|_| true, &[[x, 1.0]], &[[0.3, 0.0]], &mut out), 0);
             let f = glam::Quat::from_array(out[0].rot) * glam::Vec3::Z;
             f.x.atan2(f.z)
         };

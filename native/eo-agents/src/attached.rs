@@ -20,8 +20,10 @@ pub enum Piece {
 }
 
 /// A held thing lies within this of its person's feet on the ground, metres
-/// (a pushed cart the furthest), and this far above or below them.
-const REACH_M: f32 = 1.8;
+/// (an arm's length; a pushed cart stands 0.44 m ahead), and this far above or
+/// below them. It is its nearest person's: with them left out it goes too,
+/// whoever else stands by.
+const REACH_M: f32 = 1.0;
 const REACH_UP_M: f32 = 2.6;
 const REACH_DOWN_M: f32 = 0.4;
 /// A lead's webbing is 6 mm half thick and a segment 1.8 m / 8.
@@ -197,11 +199,15 @@ pub fn hide_strays(piece: impl Fn(u32) -> Piece, out: &mut [GpuAgent]) -> usize 
     let people = places(Piece::Person);
     let dogs = places(Piece::Dog);
     let by = |list: &[[f32; 3]], p: [f32; 3]| list.iter().any(|q| (p[0] - q[0]).hypot(p[2] - q[2]) <= LEASH_END_M && (p[1] - q[1]).abs() <= LEASH_END_M);
+    // everybody, the ones given no size too: a hidden holder still owns it
+    let bodies: Vec<([f32; 3], bool)> = out.iter().filter(|a| piece(a.model) == Piece::Person && finite(a)).map(|a| (a.pos, a.scale > 0.0)).collect();
     let held_by_someone = |p: [f32; 3]| {
-        people.iter().any(|q| {
-            let dy = p[1] - q[1];
-            (p[0] - q[0]).hypot(p[2] - q[2]) <= REACH_M && dy <= REACH_UP_M && dy >= -REACH_DOWN_M
-        })
+        bodies
+            .iter()
+            .map(|&(q, drawn)| (q, drawn, (p[0] - q[0]).hypot(p[2] - q[2])))
+            .filter(|&(q, _, flat)| flat <= REACH_M && p[1] - q[1] <= REACH_UP_M && p[1] - q[1] >= -REACH_DOWN_M)
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .is_some_and(|(_, drawn, _)| drawn)
     };
     let mut hidden = 0;
     for a in out {
@@ -225,6 +231,21 @@ pub fn hide_strays(piece: impl Fn(u32) -> Piece, out: &mut [GpuAgent]) -> usize 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cup whose holder the lens rule left out goes with them, though another
+    /// person stands near enough to have held it; nobody near, no cup.
+    #[test]
+    fn a_left_out_holder_takes_the_cup_along() {
+        let at = |model: u32, x: f32, y: f32, scale: f32| GpuAgent { model, pos: [x, y, 0.0], scale, rot: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
+        let piece = |m| if m == 1 { Piece::Person } else { Piece::Held };
+        let mut out = [at(1, 0.0, 0.0, 0.0), at(2, 0.3, 1.4, 1.0), at(1, 1.0, 0.0, 1.0)];
+        hide_strays(piece, &mut out);
+        assert_eq!(out[1].scale, 0.0);
+        let mut out = [at(1, 0.0, 0.0, 1.0), at(2, 0.3, 1.4, 1.0)];
+        assert_eq!(hide_strays(piece, &mut out), 0);
+        let mut out = [at(1, 1.5, 0.0, 1.0), at(2, 0.0, 1.4, 1.0)];
+        assert_eq!(hide_strays(piece, &mut out), 1);
+    }
 
     trait Moved {
         fn moved(self, z: f32) -> Self;
