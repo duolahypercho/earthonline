@@ -80,3 +80,22 @@ The packer copies independent verified parts into a version 2 cast. It produces 
 The registry resolves the source target before assigning its measured rest, live pose, hairstyle and reduced surface maps. The first assembled model remains the player. Each named portrait uses a separate head layer. Reserve this format for close roles. Use the smaller shared maps for residents.
 
 For a private regression check, set `EO_METAHUMAN_ENSEMBLE` to the new directory and run `cargo test --release -j1 -p eo-agents metahuman_ensemble_keeps`. It checks source order, palette isolation, reduced vertex indices, hair, the authored bind and the speech keys of each model.
+
+### Frame a lead during gameplay
+
+In a `--shots` entry, use the cast order from the packer. The example selects the second lead on a nearby outdoor walk.
+
+```json
+{
+  "frame": {
+    "npc": "portrait",
+    "portrait_slot": 1,
+    "within_m": 200,
+    "distance_m": 1.1,
+    "side_deg": 15,
+    "height_m": 1.65
+  }
+}
+```
+
+The slot starts at zero and defaults to the first lead. Leave out `aim_height_m` to follow the posed head. For a full-body image, back the camera away and aim around half the measured stature above the feet. A missing lead or mismatched final walker upload fails the shot. For an ordinary crowd walker use `"npc": "face"` with the recorded `walker_id` instead. Check the visible pixels as well as the upload and draw counts. An intervening object can still obscure a submitted face.

@@ -8,9 +8,13 @@ mod surface;
 use anyhow::{Context, Result, ensure};
 use eo_agents::{
     GpuAgent, HeroFrameOutput, PortraitHair,
-    feed::player_body,
+    cmu_retarget::{HeroManifest, MotionRegime, core_pose_from_bip},
+    feed::{player_body, player_body_loco},
+    hero_locomotion::{HeroLocoInput, HeroLocomotionController},
     library::Library,
-    pose_pool::{LiveHeroRequest, LivePosePool},
+    locomotion::LocomotionState,
+    motion::{self, Manifest},
+    pose_pool::{LiveHeroRequest, LivePosePool, sample_baked_slot},
 };
 use eo_render::{GpuContext, GpuOptions, Renderer, camera::Camera, look, people_hero, wgpu};
 use glam::Vec3;
@@ -25,6 +29,10 @@ struct Session {
     height: u32,
     #[serde(default)]
     live_motion: bool,
+    #[serde(default)]
+    people_motions: bool,
+    #[serde(default)]
+    hero_locomotion: bool,
     #[serde(default)]
     screen_lighting: bool,
     #[serde(default)]
@@ -73,13 +81,22 @@ struct Shot {
 }
 
 impl Subject {
-    fn library(&self) -> Result<Library> {
-        Library::motion_only(42).with_styled_portrait(
+    fn library(&self, spec: &Session) -> Result<Library> {
+        let palette = if spec.people_motions {
+            Library::motion_only_packed(42)?
+        } else {
+            Library::motion_only(42)
+        };
+        let mut lib = palette.with_styled_portrait(
             &self.actor,
             Some(&self.fit),
             true,
             self.hair.parse::<PortraitHair>()?,
-        )
+        )?;
+        if spec.hero_locomotion {
+            ensure!(lib.install_hero_locomotion(None)?, "missing verified hero-motions");
+        }
+        Ok(lib)
     }
 }
 
@@ -116,6 +133,10 @@ fn label(s: &str) -> bool {
 
 impl Session {
     fn validate(&self) -> Result<()> {
+        ensure!(!self.hero_locomotion || (self.people_motions && !self.live_motion),
+            "hero_locomotion requires people_motions and bypasses the NPC live-motion layer");
+        ensure!(!self.surface_only || !(self.people_motions || self.hero_locomotion),
+            "surface_only does not sample motion");
         ensure!(
             self.width % 64 == 0
                 && (256..=3840).contains(&self.width)
@@ -174,10 +195,36 @@ impl Session {
     }
 }
 
-fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOutput)> {
+/// Resolve the exact input loop from the phase passed to the native sampler.
+/// The fitted palette uses one common reference group for every body.
+fn baked_source(lib: &Library, slot: usize, phase: f32) -> Result<serde_json::Value> {
+    let m = &lib.meta.motion;
+    let frame = phase.fract() * m.slot_frames[slot] as f32;
+    let (label, file, manifest) = if slot == 0 {
+        let index = frame as usize / (m.walk_frames as usize + 1);
+        let style = &m.styles.get(index).context("missing gait source")?.name;
+        let file = motion::GAIT_CLIPS.iter().find(|(s, _, _)| *s == style)
+            .map_or_else(|| motion::style_file(style), |(_, clip, _)| motion::style_clip_file(clip));
+        (style, file, Manifest::styles()?)
+    } else {
+        let lp = m.loops[slot].iter()
+            .find(|lp| (lp.first..=lp.first + lp.frames).contains(&(frame as u32)))
+            .context("missing standing source")?;
+        let clip = if m.group_female[0] { &lp.female } else { &lp.male };
+        (&lp.role, motion::clip_file(clip), Manifest::clips()?)
+    };
+    let entry = manifest.file(&file).context("unverified motion source")?;
+    Ok(json!({"slot":slot, "frame":frame, "phase":phase, "loop":label,
+              "path":file, "sha256":entry.sha256, "revision":manifest.source.revision}))
+}
+
+fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOutput, serde_json::Value)> {
     // Run a fixed step history per view. This preserves contact anchors
     // while making shots independent of readback time and capture order.
     let mut pool = LivePosePool::new(1);
+    let mut gait = LocomotionState::default();
+    let mut controller = HeroLocomotionController::default();
+    let packed = lib.meta.motion.styled();
     let mut output = None;
     let end = 60 + shot.tick;
     let speech = shot.speech.as_ref().map(|s| s.cue()).transpose()?;
@@ -186,22 +233,62 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
         let t = f64::from(tick) / 60.;
         let distance = t * shot.speed;
         let along = distance - f64::from(end) * shot.speed / 60.;
-        let mut agent = player_body(
-            lib,
-            [
-                f64::from(shot.center_x()) + along * heading.sin(),
-                0.,
-                along * heading.cos(),
-            ],
-            heading,
-            shot.speed,
-            distance / 1.43,
-            t,
-        )
-        .context("missing verified body")?;
+        let feet = [
+            f64::from(shot.center_x()) + along * heading.sin(),
+            0.,
+            along * heading.cos(),
+        ];
+        let mut agent = if packed {
+            player_body_loco(lib, &mut gait, feet, heading, shot.speed, false, false, t, 1. / 60.)
+        } else {
+            player_body(lib, feet, heading, shot.speed, distance / 1.43, t)
+        }.context("missing verified body")?;
         agent.flags = 0;
         agent.model = model;
         agent.scale = lib.meta.model_scale(model) as f32;
+        let mut proof = serde_json::Value::Null;
+        let mut override_pose = None;
+        if let Some(hero) = &lib.hero_locomotion {
+            let mesh = lib.meshes[lib.models[model as usize].meshes[0] as usize];
+            let m = &lib.meta.motion;
+            let idle = eo_agents::CLIP_IDLE as usize;
+            let phase = m.clip_phase(idle, 0, t / f64::from(m.player_seconds[idle]));
+            let rest = sample_baked_slot(lib, mesh.pad[0] as usize, mesh.pad[1] as usize,
+                                        idle, phase, &hero.bind);
+            let input = HeroLocoInput {
+                pos: Vec3::from(agent.pos), yaw: heading as f32, look_yaw: Some(heading as f32),
+                vel_xz: Some([(shot.speed * heading.sin()) as f32, (shot.speed * heading.cos()) as f32]),
+                accel_xz: Some([0.; 2]), speed: shot.speed as f32, time: t, scale: agent.scale,
+                idle_pose: Some(core_pose_from_bip(&rest)), ..Default::default()
+            };
+            let (pose, diag) = controller.step(&hero.db, &hero.bind, &input, |_, _| 0.);
+            override_pose = Some(pose);
+            if tick == end {
+                proof = json!({"controller":"hero_locomotion", "regime":format!("{:?}", diag.regime),
+                               "idle_input":baked_source(lib, idle, phase)?});
+                if diag.regime != MotionRegime::Idle {
+                    let span = hero.db.clips.get(diag.clip_idx as usize).context("missing matched clip")?;
+                    let name = span.name.strip_suffix("_mirror").unwrap_or(&span.name);
+                    let manifest = HeroManifest::load()?;
+                    let source = manifest.files.iter().find(|f| f.clip.as_deref() == Some(name))
+                        .context("unverified hero locomotion clip")?;
+                    proof["matched"] = json!({"clip":name, "mirrored":span.mirrored, "db_frame":diag.frame,
+                        "path":source.path, "sha256":source.sha256, "revision":manifest.source.revision});
+                }
+            }
+        } else if packed && tick == end {
+            let w = agent.steer - 1.;
+            ensure!((0. ..=1.).contains(&w), "missing explicit gait blend");
+            proof = json!({"controller":"player_body_loco", "walk_weight":w});
+            if w < 1. - 1e-4 {
+                proof["first"] = baked_source(lib, agent.clip as usize, agent.clip_phase)?;
+            }
+            if w > 1e-4 {
+                proof["second"] = baked_source(lib, 0, agent.anim)?;
+            }
+        } else if tick == end {
+            proof = json!({"controller":"built_in"});
+        }
         let request = LiveHeroRequest {
             citizen_key: 42,
             agent_index: 0,
@@ -224,7 +311,7 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
             rain_wetness: 0.,
             wind_world: Vec3::ZERO,
             emit_strands: true,
-            pose_override: None,
+            pose_override: override_pose.as_ref(),
         };
         if let Some(cue) = speech
             && tick + 12 >= end
@@ -233,10 +320,10 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
         }
         let (frame, _) = pool.evaluate(lib, &[request], t, |_, _| 0.);
         if tick == end {
-            output = Some((agent, frame));
+            output = Some((agent, frame, proof));
         }
     }
-    let (agent, mut frame) = output.context("empty pose")?;
+    let (agent, mut frame, mut proof) = output.context("empty pose")?;
     if let Some(control) = &shot.diagnostic_weights {
         control.apply(&mut frame)?;
     }
@@ -244,7 +331,8 @@ fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOu
         frame.instances.len() == 1 && !frame.live_bones.is_empty(),
         "no live pose"
     );
-    Ok((agent, frame))
+    proof["pose_rows_sha256"] = json!(eo_assets::glb::sha256_hex(bytemuck::cast_slice(&frame.live_bones)));
+    Ok((agent, frame, proof))
 }
 
 fn camera(lib: &Library, model: u32, shot: &Shot, aspect: f32) -> Result<Camera> {
@@ -312,7 +400,7 @@ fn main() -> Result<()> {
             "surface audit uses no renderer"
         );
         for person in &spec.subjects {
-            let lib = person.library()?;
+            let lib = person.library(&spec)?;
             let metrics = surface::report(&lib)?;
             fs::write(
                 out.join(format!("{}.json", person.name)),
@@ -364,7 +452,7 @@ fn main() -> Result<()> {
         start.elapsed().as_secs_f64()
     );
     for person in &spec.subjects {
-        let lib = person.library()?;
+        let lib = person.library(&spec)?;
         let cast = lib
             .meta
             .metahuman_actor
@@ -408,7 +496,7 @@ fn main() -> Result<()> {
             let settle = spec.shots.iter().cycle().take(LEAD_IN);
             for (index, shot) in settle.chain(&spec.shots).enumerate() {
                 let cam = camera(&lib, model, shot, spec.width as f32 / spec.height as f32)?;
-                let (agent, frame) = pose(&lib, shot, model)?;
+                let (agent, frame, motion) = pose(&lib, shot, model)?;
                 renderer.look.set_time_of_day(shot.hour);
                 let light = shot.lamp();
                 let lamps = light.as_slice();
@@ -472,6 +560,7 @@ fn main() -> Result<()> {
                     "ambient": look.ambient, "shadows": look.shadow_strength,
                     "under_awning": shot.under_awning, "overcast": shot.overcast,
                     "live_motion": spec.live_motion, "heading_deg": shot.heading_deg,
+                    "motion": motion,
                     "lamp": light.map(|l| json!({"position":l.pos,"candela":l.candela,"color":l.color,"range":l.range})),
                     "fov_y_deg": cam.fov_y_deg, "speed_m_s": shot.speed, "tick": shot.tick,
                     "shader_overlay": overlay_files,
@@ -523,6 +612,42 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_motion_sources_reach_the_fitted_pose() {
+        use eo_data::external::{METAHUMAN_ACTOR, METAHUMAN_FIT};
+        let roots = motion::MotionRoots::from_env();
+        let (Some(actor), Some(fit)) = (METAHUMAN_ACTOR.root(), METAHUMAN_FIT.root()) else {
+            eprintln!("skipping optional portrait packs");
+            return;
+        };
+        if !actor.is_dir() || !fit.is_dir() || roots.clips.is_none() || roots.styles.is_none() {
+            eprintln!("skipping optional fitted portrait and motion packs");
+            return;
+        }
+        let mut lib = Library::motion_only_packed(42).unwrap()
+            .with_styled_portrait(&actor, Some(&fit), true, PortraitHair::Source).unwrap();
+        let model = lib.meta.player_model;
+        let mut shot: Shot = serde_json::from_value(json!({
+            "name":"walk", "hour":12.5, "side_deg":0., "distance_m":3.2, "fov_deg":37.,
+        })).unwrap();
+        let (_, _, idle) = pose(&lib, &shot, model).unwrap();
+        assert_eq!(idle["first"]["path"], motion::clip_file("m-idle-neutral-01"));
+        shot.speed = 1.31;
+        let (_, _, walk) = pose(&lib, &shot, model).unwrap();
+        assert_eq!(walk["second"]["path"], motion::style_file("Neutral"));
+        assert_ne!(idle["pose_rows_sha256"], walk["pose_rows_sha256"]);
+        shot.tick += 8;
+        let (_, _, next) = pose(&lib, &shot, model).unwrap();
+        assert_ne!(walk["pose_rows_sha256"], next["pose_rows_sha256"]);
+        if eo_agents::cmu_retarget::root_from_env().is_some() {
+            assert!(lib.install_hero_locomotion(None).unwrap());
+            let (_, _, hero) = pose(&lib, &shot, model).unwrap();
+            assert_eq!(hero["controller"], "hero_locomotion");
+            assert!(hero["matched"]["sha256"].as_str().is_some());
+            assert_ne!(next["pose_rows_sha256"], hero["pose_rows_sha256"]);
+        }
+    }
 
     #[test]
     fn street_lamp_follows_location_without_leaking_to_other_shots() {

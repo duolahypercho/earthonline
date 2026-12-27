@@ -60,6 +60,8 @@ For walking and light comparisons, add these optional fields to the session or s
 | Field | Meaning |
 | --- | --- |
 | Session `live_motion` | Enable the game’s live motion layer for the whole session. |
+| Session `people_motions` | Load the installed idle and 100STYLE motion sets and select a gait with the player controller. The `motion` receipt records the blend and source clips. The default uses the small built-in motion palette. |
+| Session `hero_locomotion` | Use the installed motion matcher with `people_motions` enabled and `live_motion` off. The receipt adds the selected regime and, for locomotion, the clip, frame, mirror state, path, digest and revision. Neither packed motion option can run with `surface_only`. |
 | Session `atlas_only` | Disable the HD head layers for this process and use the fitted 256 atlas, as with `--no-people-hd-head`. |
 | Session `screen_lighting` | Use the game’s screen-space indirect light, albedo-aware occlusion, soft shadow filter and sky environment colour. The sweep has no city probe grid. |
 | Shot `speech` | With `live_motion` on, pass a cue such as `{"viseme":"O","jaw":0.36,"energy":0.65,"rounding":0.4}` to the final 13 fixed ticks. |

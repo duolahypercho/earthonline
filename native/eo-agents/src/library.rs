@@ -1101,6 +1101,26 @@ impl Library {
         lib
     }
 
+    /// The game's verified shared palette without loading traffic, scenery
+    /// or an avatar. A requested motion study fails if the packs are absent.
+    pub fn motion_only_packed(seed: u64) -> Result<Self> {
+        let mut b = Builder { lib: Self::default(), mat_ids: HashMap::new() };
+        b.lib.generator = Some(crate::wardrobe::Generator::new(seed));
+        let opts = CookOptions {
+            steady_heads: true,
+            more_idles: true,
+            realistic_gait: true,
+            ..Default::default()
+        };
+        bake_fitted_motions(&mut b, opts, &MotionRoots::from_env())?;
+        let motion = &b.lib.meta.motion;
+        anyhow::ensure!(motion.styled() && motion.realistic_gait && motion.standing == "clips"
+            && motion.fallback.is_empty() && motion.style_index("Neutral").is_some()
+            && !motion.notes.iter().any(|n| n.contains("using fallback")),
+            "motion study requires the verified clips and gait cycles");
+        Ok(b.lib)
+    }
+
     fn prepare_live_mesh_spans(&mut self) {
         let mut spans = Vec::new();
         for &model in &self.meta.people_models {

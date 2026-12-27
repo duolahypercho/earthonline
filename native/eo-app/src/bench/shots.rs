@@ -2408,14 +2408,24 @@ fn face_path_clear(
     true
 }
 
+fn portrait_slot(spec: &Value, mode: &str) -> Result<Option<usize>> {
+    let Some(value) = spec.get("portrait_slot") else { return Ok(None) };
+    anyhow::ensure!(mode == "portrait", "portrait_slot requires npc portrait");
+    let n = value.as_u64().and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n < eo_agents::library::metahuman::MAX_NAMED_ACTORS)
+        .context("portrait_slot must be a zero-based named cast index")?;
+    Ok(Some(n))
+}
+
 /// Frame a simulated pedestrian or pair after placement. A portrait follows
-/// the installed actor. A face can name the walker ID from a crowd capture.
+/// a registered named role, defaulting to the first. A face can name the walker ID from a crowd capture.
 /// Both accept an aim height independent of the camera's own height.
 fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
     use eo_sim::output::SocialState;
     let mode = spec.get("npc").and_then(Value::as_str).unwrap_or("face");
     let requested = spec.get("walker_id").map(|v| v.as_u64().context("walker_id must be unsigned")).transpose()?;
     anyhow::ensure!(requested.is_none() || mode == "face", "walker_id requires npc face");
+    let selected = portrait_slot(spec, mode)?;
     let Some(lib) = io.agents.lib.clone() else {
         anyhow::ensure!(mode != "portrait" && requested.is_none(), "portrait framing requires an agent library");
         return Ok(json!({ "found": false, "why": "no agent library" }));
@@ -2456,7 +2466,8 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
         .collect();
 
     let portrait_id = if mode == "portrait" {
-        let model = lib.meta.metahuman_actor.as_ref().and_then(|cast| cast.models.first().copied());
+        let model = lib.meta.metahuman_actor.as_ref()
+            .and_then(|cast| cast.models.get(selected.unwrap_or(0)).copied());
         Some(portrait_walker(model, &mut people, &slots, within)?)
     } else if let Some(key) = requested {
         let index = street_walker_index(&slots, key)?;
@@ -2557,6 +2568,13 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
         .collect();
     ranked.sort_by(|u, v| u.0.cmp(&v.0).then(u.1.total_cmp(&v.1)));
 
+    // Mesh IDs include vehicles and props. Height tables use person pool indices.
+    let stature = |a: &GpuAgent| lib.meta.people_models.iter().position(|&model| model == a.model)
+        .and_then(|i| lib.meta.family_heights.get(i)).map_or(1.75, |h| *h * a.scale);
+    let head_height = |a: &GpuAgent| {
+        let centre = eo_agents::rig::head(&lib, a).map(|h| h.centre.y - a.pos[1]);
+        centre.filter(|h| h.is_finite() && *h > 0.).unwrap_or_else(|| stature(a) * 0.90)
+    };
     let mut chassis = std::collections::HashMap::new();
     let mut pick = None;
     let mut tried = 0;
@@ -2564,7 +2582,7 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
         let feet = Vec3::from(a.pos);
         let nose = glam::Quat::from_array(a.rot) * Vec3::Z;
         let nose = Vec3::new(nose.x, 0.0, nose.z).normalize_or(Vec3::Z);
-        let head_h = (lib.meta.drawn_height(a.model as usize) as f32 * 0.90).clamp(1.38, 1.72);
+        let head_h = head_height(a);
         for &k in &[1.0f32, 1.35] {
             for &t in &turns {
                 tried += 1;
@@ -2573,7 +2591,7 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
                 if crate::bench::eye_inside_building(eye).is_some() || !crate::bench::ground_line_clear(eye, feet + Vec3::Y * 0.5) {
                     continue;
                 }
-                if requested.is_some() {
+                if portrait_id.is_some() {
                     if inside_building(io.world, eye).is_some() {
                         continue;
                     }
@@ -2598,7 +2616,7 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
         let feet = Vec3::from(a.pos);
         let nose = glam::Quat::from_array(a.rot) * Vec3::Z;
         let nose = Vec3::new(nose.x, 0.0, nose.z).normalize_or(Vec3::Z);
-        let head_h = (lib.meta.drawn_height(a.model as usize) as f32 * 0.90).clamp(1.38, 1.72);
+        let head_h = head_height(a);
         let eye = feet + glam::Quat::from_rotation_y(side) * nose * dist + Vec3::Y * height.min(head_h + 0.08);
         (0, tier, feet, head_h, eye, side, dist, a.model)
     });
@@ -2606,14 +2624,14 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
     if portrait_id.is_some() {
         let a = people[0].1;
         let head = eo_agents::rig::head(&lib, a);
-        if requested.is_some() && let Some(h) = &head {
+        if let Some(h) = &head {
             aim_height = h.centre.y - feet.y;
         }
         let crown = head
             .map(|head| head.crown.y - feet.y)
             .filter(|height| height.is_finite() && *height > 0.0)
             .or_else(|| lib.meta.metahuman_actor.as_ref()?.stature_for(a.model).map(|h| h * a.scale))
-            .unwrap_or_else(|| lib.meta.drawn_height(model as usize) as f32);
+            .unwrap_or_else(|| stature(a));
         aim_height = portrait_aim_height(spec, aim_height, crown)?;
     }
     let aim = feet + Vec3::Y * aim_height;
@@ -2627,6 +2645,9 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
         "side_deg": sd.to_degrees(), "clear_view": clear, "tried": tried, "nearest_rank": rank,
         "candidates": ranked.len()
     });
+    if let Some(slot) = selected {
+        framed["portrait_slot"] = json!(slot);
+    }
     if let Some(id) = portrait_id {
         framed["walker_id"] = json!(id);
         framed["aim_height_m"] = json!(aim_height);
@@ -3150,15 +3171,24 @@ fn shot_rendering_receipt(
     actor_requested: bool,
     diagnostics: bool,
     status: impl FnOnce() -> Value,
-    walker_id: impl FnOnce(u32, usize, [f32; 4]) -> Option<u64>,
+    mut walker_id: impl FnMut(u32, usize, [f32; 4]) -> Option<u64>,
 ) -> Option<Value> {
     let mut status = (actor_requested || diagnostics).then(status)?;
-    if let Some(actor) = status.pointer_mut("/agents/metahuman_actor")
-        && let Some(model) = actor["model"].as_u64().and_then(|x| u32::try_from(x).ok())
-        && let Some(index) = actor["uploaded"]["agent_index"].as_u64().and_then(|x| usize::try_from(x).ok())
-        && let Ok(placement) = serde_json::from_value(actor["uploaded"]["position_scale"].clone())
-    {
-        actor["uploaded"]["walker_id"] = json!(walker_id(model, index, placement));
+    let mut bind = |actor: &mut Value| {
+        if let Some(model) = actor["model"].as_u64().and_then(|x| u32::try_from(x).ok())
+            && let Some(index) = actor["uploaded"]["agent_index"].as_u64().and_then(|x| usize::try_from(x).ok())
+            && let Ok(placement) = serde_json::from_value(actor["uploaded"]["position_scale"].clone())
+        {
+            actor["uploaded"]["walker_id"] = json!(walker_id(model, index, placement));
+        }
+    };
+    if let Some(actor) = status.pointer_mut("/agents/metahuman_actor") {
+        bind(actor);
+        if let Some(members) = actor.get_mut("members").and_then(Value::as_array_mut) {
+            for member in members {
+                bind(member);
+            }
+        }
     }
     Some(status)
 }
@@ -3166,7 +3196,11 @@ fn shot_rendering_receipt(
 /// Framing selects a simulated walker. Only the final hero upload can
 /// confirm that the renderer accepted that walker for this still.
 fn check_portrait_upload(framed: &Value, rendering: Option<&Value>) -> Result<()> {
-    let actor = rendering.and_then(|s| s.pointer("/agents/metahuman_actor"));
+    let cast = rendering.and_then(|s| s.pointer("/agents/metahuman_actor"));
+    let actor = match portrait_slot(framed, "portrait")? {
+        Some(slot) => cast.and_then(|a| a["members"].get(slot)),
+        None => cast,
+    };
     let walker = framed["walker_id"].as_u64().context("missing framed portrait walker")?;
     let model = framed["model"].as_u64().context("missing framed portrait model")?;
     anyhow::ensure!(actor.is_some_and(|a| {
@@ -3910,6 +3944,31 @@ mod tests {
         assert!(check_portrait_upload(&framed, Some(&receipt(42, json!({"walker_id":null})))).is_err());
         assert!(check_portrait_upload(&framed, Some(&receipt(42, json!({"walker_id":98})))).is_err());
         assert!(check_portrait_upload(&framed, Some(&receipt(43, matching))).is_err());
+    }
+
+    #[test]
+    fn shot_portrait_slot_requires_the_selected_cast_member_and_its_walker() {
+        let spec = json!({"npc":"portrait", "portrait_slot":1, "model":43, "walker_id":99});
+        assert_eq!(portrait_slot(&spec, "portrait").unwrap(), Some(1));
+        assert!(portrait_slot(&spec, "face").is_err());
+        for value in [json!(-1), json!(0.5), json!(8), json!("0"), Value::Null] {
+            assert!(portrait_slot(&json!({"portrait_slot":value}), "portrait").is_err());
+        }
+        let status = || json!({"agents":{"metahuman_actor":{"model":42,"members":[
+            {"model":42,"uploaded":{"agent_index":2,"position_scale":[1.,2.,3.,1.]}},
+            {"model":43,"uploaded":{"agent_index":4,"position_scale":[5.,6.,7.,1.]}}
+        ]}}});
+        let actual = shot_rendering_receipt(true, false, status, |m, i, p| {
+            (m == 43 && i == 4 && p == [5.,6.,7.,1.]).then_some(99)
+        });
+        check_portrait_upload(&spec, actual.as_ref()).unwrap();
+        let mut wrong = spec.clone();
+        for slot in [0, 2] {
+            wrong["portrait_slot"] = json!(slot);
+            assert!(check_portrait_upload(&wrong, actual.as_ref()).is_err());
+        }
+        let missing = shot_rendering_receipt(true, false, status, |_,_,_| None);
+        assert!(check_portrait_upload(&spec, missing.as_ref()).is_err());
     }
 
     #[test]
