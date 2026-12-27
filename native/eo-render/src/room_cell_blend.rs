@@ -52,24 +52,30 @@ pub fn on() -> bool {
 const AT: &str = "    let size = max(max(t * LH_RAY, distance(p, lh_eye()) * LH_EYE), LH_RAY_LEAST);\n    let key = lh_key(p, n, size, face.what, 0u);\n";
 
 const TO: &str = "    var size = max(max(t * LH_RAY, distance(p, lh_eye()) * LH_EYE), LH_RAY_LEAST);
-    var looked = p;
-    if (rt_iv_eval(p + n * .05).seal_sky > .5) {
-        size = min(size, max(RCB_MOST, distance(p, lh_eye()) * LH_EYE));
-        looked = rcb_moved(p, n, size, lh_ray(at));
-    }
-    let key = lh_key(looked, n, size, face.what, 0u);
+    let rcb_in = rt_iv_eval(p + n * .05).seal_sky > .5;
+    if (rcb_in) { size = min(size, max(RCB_MOST, distance(p, lh_eye()) * LH_EYE)); }
+    let key = lh_key(p, n, size, face.what, 0u);
 ";
 
-/// The kernels that find a ray's cell (hit_cache.rs `find`).
+/// The kernels that find a ray's cell (hit_cache.rs `find`). A ray's sample stays in its own cell:
+/// only a ray its cell did not choose reads the cell of a point moved in the face, and only where
+/// that cell holds light like its own (`ALIKE`).
 pub(crate) fn find(s: &mut String) {
     if !on() || !s.contains("fn rt_iv_eval(") {
         return;
     }
     crate::rt_waves::swap(s, AT, TO);
+    let from = s.find("fn lh_find(").expect("the cells' finder");
+    let end = from + s[from..].find("\n}\n").expect("its end");
+    s.insert_str(end, "\n    if (rcb_in && toward == 0u && atomicLoad(&lh_claims[slot]) != lh_rank(at)) {
+        lh_slots[at] = rcb_read(rcb_moved(p, n, size, lh_ray(at)), n, size, face.what, slot);
+    }");
     s.push_str(&format!(
         "
-// (`--room-cell-blend`; room_cell_blend.rs) `p` moved in its face by up to half a cell each way.
+// (`--room-cell-blend`; room_cell_blend.rs)
 const RCB_MOST: f32 = {MOST_M:?};
+const RCB_ALIKE: f32 = {ALIKE:?};
+// `p` moved in its face by up to half a cell each way, anew every frame.
 fn rcb_moved(p: vec3f, n: vec3f, size: f32, ray: u32) -> vec3f {{
     let side = LH_LEAST * exp2(clamp(floor(log2(size / LH_LEAST)), 0., LH_LEVELS));
     let up = select(vec3f(0., 1., 0.), vec3f(1., 0., 0.), abs(n.y) > .9);
@@ -79,9 +85,29 @@ fn rcb_moved(p: vec3f, n: vec3f, size: f32, ray: u32) -> vec3f {{
     let u = vec2f(f32(h & 0xffffu), f32(h >> 16u)) / 65536. - .5;
     return p + (a * u.x + b * u.y) * side;
 }}
+// The cell at `at` if it is one of this face's facing, plane and material (the key's), already
+// lit, and its light within a factor of `RCB_ALIKE` of the own cell's: a lamp's own cell, or a
+// cell behind a thin wall, is not.
+fn rcb_read(at: vec3f, n: vec3f, size: f32, what: u32, own: u32) -> u32 {{
+    let key = lh_key(at, n, size, what, 0u);
+    for (var i = 0u; i < LH_BUCKET; i++) {{
+        let other = key.x + i;
+        if (atomicLoad(&lh_tags[other]) != key.y) {{ continue; }}
+        let seen = lh_cells[other].state & 255u;
+        if (seen == 0u || seen >= LH_WATER || (lh_cells[own].state & 255u) == 0u) {{ return own; }}
+        let ya = dot(lh_cells[own].light, vec3f(.2126, .7152, .0722));
+        let yb = dot(lh_cells[other].light, vec3f(.2126, .7152, .0722));
+        if (yb > RCB_ALIKE * ya || ya > RCB_ALIKE * yb) {{ return own; }}
+        return other;
+    }}
+    return own;
+}}
 "
     ));
 }
+
+/// How unlike two cells' light may be and still be one surface's.
+pub(crate) const ALIKE: f32 = 3.0;
 
 #[cfg(test)]
 mod tests {
@@ -97,7 +123,23 @@ mod tests {
         assert!(!off.contains("rcb_moved"));
         let mut on = format!("fn rt_iv_eval(\n{cells}");
         with(true, || find(&mut on));
-        assert!(on.contains("looked = rcb_moved(p, n, size, lh_ray(at));"));
+        assert!(on.contains("lh_slots[at] = rcb_read(rcb_moved(p, n, size, lh_ray(at)), n, size, face.what, slot);"));
+        assert!(on.contains("let key = lh_key(p, n, size, face.what, 0u);"), "a sample stays in its own cell");
+    }
+
+    /// A floor that runs on under a thin wall into a brighter room: the cell past the wall holds
+    /// 40 times the light. No read takes it, and no sample is ever stored there.
+    #[test]
+    fn room_cell_blend_takes_nothing_from_a_bright_cell_behind_a_wall() {
+        let cells = [1.0f32, 1.1, 40.0, 42.0];
+        let read = |own: usize, moved: usize| {
+            let (a, b) = (cells[own], cells[moved]);
+            if b > ALIKE * a || a > ALIKE * b { a } else { b }
+        };
+        let mean: f32 = (0..64).map(|k| read(1, 1 + k % 2)).sum::<f32>() / 64.0;
+        assert!((mean - 1.1).abs() < 1e-3, "{mean}");
+        assert_eq!(read(2, 1), 40.0, "and the bright room none of the dim one");
+        assert!((read(2, 3) - 42.0).abs() < 1e-3, "like cells still blend");
     }
 
     /// A wall under a lamp that hangs 0.6 m off it, a ray of 4 m: the cells of a metre the

@@ -52,6 +52,25 @@ pub fn on() -> bool {
     crate::lab::toggle_bool(TOGGLE, asked)
 }
 
+/// The gather's choice of probes, with the switch: a probe counts by how far it faces the pixel's
+/// way as well as by its plane, and where the probes that are left hold under `SUPPORT` of the
+/// four's weight the pixel is refused them and traced by itself. One lamp-lit probe of four, on
+/// the same plane by chance, gave a chair's rail or rung its light a tile at a time.
+pub(crate) fn gather(mut s: String) -> String {
+    const VALID: &str = "            distances[i] = abs(dot(c.xyz - position, normal));\n            valid[i] = 1.;\n";
+    const TOTAL: &str = "    if (total >= .01) {\n        sample.weights /= total;\n";
+    if !(on() && crate::look::shader_features().interior_volumes_active() && s.contains(VALID) && s.contains(TOTAL)) {
+        return s;
+    }
+    swap(&mut s, VALID, "            distances[i] = abs(dot(c.xyz - position, normal));\n            valid[i] = pow(max(dot(normalize(textureLoad(rt_gb_n, p, 0).xyz * 2. - 1.), normal), 0.), 4.);\n");
+    swap(&mut s, TOTAL, "    if (total >= SUPPORT) {\n        sample.weights /= total;\n");
+    s.push_str(&format!("\nconst SUPPORT: f32 = {SUPPORT:?};\n"));
+    s
+}
+
+/// The least share of the four probes' weight a pixel accepts.
+pub(crate) const SUPPORT: f32 = 0.35;
+
 const CALLS: [&str; 2] = [
     "let s = rc_upsample(rc_gi, rc_gi_z, p, vd, n_up, true);",
     "let s = rc_upsample(rc_gi, rc_gi_z, p, vd, true);",
@@ -211,6 +230,30 @@ mod tests {
         }
         let got = sum / weight;
         assert!((40.0..50.0).contains(&got), "{got}");
+    }
+
+    #[test]
+    fn room_edge_light_refuses_one_probe_of_four() {
+        let source = crate::wgsl!("lumen/integrate.wgsl").to_string();
+        assert_eq!(with(false, || gather(source.clone())), source);
+        // one probe of four at a tile's middle holds a quarter: refused; two, or a wall's four, kept
+        assert!(0.25 < SUPPORT && SUPPORT < 0.5);
+        // a probe turned 60 degrees from the pixel counts a sixteenth
+        assert!((0.5f32.powi(4) - 0.0625).abs() < 1e-6);
+    }
+
+    /// The gather's text with the choice of probes in it still builds.
+    #[test]
+    fn room_edge_light_gather_validates() {
+        let features = ShaderFeatures { rt_gi: true, surface_lighting: true, interior_volumes: true, interior_pbr: true, radiance_cache: true, light_field: true, ..ShaderFeatures::NONE };
+        with_shader_features(features, || crate::rt_gi::with_lumen_screen_probes(true, || {
+            let source = with(true, || crate::rt_gi::lumen_source(false, false));
+            assert!(source.contains("if (total >= SUPPORT) {"), "the gather takes it");
+            let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        }));
     }
 
     #[test]
