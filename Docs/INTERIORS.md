@@ -14,7 +14,7 @@ Each rule below is on with `--interior-light`. Its own `--no-` form still refuse
 | Steadiness and edges | `--room-light-frames`, `--room-shared-weights`, `--room-smooth`, `--room-edge-light` |
 | Surfaces and air | `--indoor-finish`, `--coat-ledger`, `--thin-cloth-light`, `--room-contact-shade`, `--room-air` |
 
-Some rules work on another switch: `--room-cell-memory` on `--room-bounce-mean`, and `--room-sun-patch` on `--bounce-by-ray` (which needs `--lumen-hit-cache`). `--interior-light` does not turn `--bounce-by-ray` on.
+Some rules work on another switch: `--room-cell-memory` on `--room-bounce-mean`, and `--room-sun-patch` on `--bounce-by-ray` (which needs `--lumen-hit-cache`). `--interior-light` brings what its members stand on (`room_base::MEMBERS`), `--bounce-by-ray` included, where the machine can trace rays.
 
 The base itself also: takes baked light out of rooms; draws a window pane seen from a room as clear glass; lets rays through window glass; gives no sky to a ray that leaves a closed room; adds no haze; and, past 32 rooms, keeps the ones the eye is in and then the nearest.
 
@@ -34,3 +34,5 @@ The base itself also: takes baked light out of rooms; draws a window pane seen f
 1. Add its windows to the test `every_interiors_windows_are_declared_where_the_walls_are_cut` in `room_base.rs`: a ray from the room's middle through a window must meet the declared opening, and one through the wall beside it must not.
 2. Run `python3 work/LEAD/tools/cargo.py <you> test --release -p eo-render --lib -- room_base`. `every_interior_is_listed_and_goes_through_the_base` fails on an interior that is not listed, has no lamps, or declares no openings. For house plans, `every_plans_rooms_are_on_the_base_and_lit` fails on a room with no lamp.
 3. Draw it with `--interior-light` and without, in the same view.
+
+A new light rule for rooms goes through `room_base::part` and gets a row in `room_base::MEMBERS` with the switches it stands on; naming the base then brings them, and the log names each one it had to refuse.

@@ -330,6 +330,19 @@ fn completed(raw: &[String]) -> Option<Vec<String>> {
 }
 
 /// First in `main`: does not return where the line is completed.
+/// `line` (or `raw` where nothing was completed) with what `--interior-light` stands on
+/// (room_base.rs `completion`); `None` where the line is already whole.
+fn with_needs(raw: &[String], line: Option<Vec<String>>) -> Option<Vec<String>> {
+    let (words, refused) = eo_render::room_base::completion(line.as_deref().unwrap_or(raw));
+    refused.iter().for_each(|r| eprintln!("{r}"));
+    if words.is_empty() {
+        return line;
+    }
+    let mut line = line.unwrap_or_else(|| raw.to_vec());
+    line.splice(0..0, words);
+    Some(line)
+}
+
 #[cfg(unix)]
 pub fn start_completed() {
     use std::os::unix::process::CommandExt;
@@ -337,7 +350,7 @@ pub fn start_completed() {
     if raw.is_empty() && crate::play::local_drive_enabled() {
         raw.push("--play".into()); // (play.rs `startup_args`: a start without words is this play)
     }
-    let Some(line) = completed(&raw) else { return };
+    let Some(line) = with_needs(&raw, completed(&raw)) else { return };
     let e = match std::env::current_exe() {
         Ok(exe) => std::process::Command::new(exe).args(line).exec(),
         Err(e) => e,
