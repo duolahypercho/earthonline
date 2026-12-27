@@ -706,7 +706,10 @@ fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f3
     let beside = rs_sky_colour(clear_rgb) * mix(0.8, 0.62, cover);
     let light = mix(own, beside, 0.55 * after * smoothstep(0.0, 0.2, clear_w));
     let thick = mix(1.0, soft_a, 0.75);
-    return mix(graded, vec4<f32>(light, thick), w);
+    // the thin edge is the clear sky beside it, not the volume's own violet: that stood as a rim
+    let edge = after * smoothstep(0.0, 0.06, cover) * smoothstep(0.0, 0.2, clear_w);
+    let under = mix(graded, vec4<f32>(rs_sky_colour(clear_rgb), soft_a), edge);
+    return mix(under, vec4<f32>(light, thick), w);
 }
 
 fn rs_aaa_vol_sky(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
