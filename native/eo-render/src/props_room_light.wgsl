@@ -32,3 +32,31 @@ fn pr_room_irr(open: vec3<f32>, up: f32) -> vec3<f32> {
     let floor_col = mix(pr_room_floor.rgb * 0.90, pr_room_floor.rgb * 1.08, up * 0.5 + 0.5) * base;
     return mix(open, floor_col, 1.0 - pr_room_sky);
 }
+
+// (`--indoor-finish`) Whether the thing placed at `at` stands in a room: a point 0.2 m over its
+// place, or under it (a lamp hung from the ceiling), lies in a volume sealed from the sky. The
+// box alone, as draw.wgsl `ivf_look` asks.
+const PR_INDOOR_FINISH: bool = false;
+fn pr_indoors(at: vec3<f32>) -> bool {
+    if (!PR_INDOOR_FINISH) {
+        return false;
+    }
+    let count = iv_count();
+    for (var side = -1.0; side < 2.0; side += 2.0) {
+        let p = at + vec3<f32>(0.0, side * 0.2, 0.0);
+        let nu = iv_nu(p.y);
+        for (var i = 0u; i < count; i = i + 1u) {
+            let yb = lx_interiors[i + nu].y_bounds_flags;
+            if (p.y < yb.x - 0.05 || p.y > yb.y + 0.05 || (u32(max(yb.z, 0.0) + 0.5) & IV_SEAL_SKY) == 0u) {
+                continue;
+            }
+            let oe = lx_interiors[i + nu].origin_extent;
+            let ib = lx_interiors[i + nu].inv_basis;
+            let l = vec2<f32>(dot(p.xz - oe.xy, ib.xy), dot(p.xz - oe.xy, ib.zw));
+            if (all(l > vec2<f32>(0.0)) && all(l < oe.zw)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}

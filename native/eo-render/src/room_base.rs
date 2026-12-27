@@ -78,7 +78,7 @@ pub const MEMBERS: &[(&str, &str, &[&str])] = &[
     ("coat_ledger.rs", "coat-ledger", &["interior-volumes", "rt-gi"]),
     ("bulb_light.rs", "bulb-light", &["source-lighting", "rt-local-lights"]),
     ("room_air.rs", "room-air", &["interior-volumes"]),
-    ("indoor_finish.rs", "indoor-finish", &["interior-volumes"]),
+    ("indoor_finish.rs", "indoor-finish", &["interior-volumes", "prop-room-light"]),
     ("indoor_meter.rs", "indoor-meter", CAMERA),
     ("indoor_meter.rs", "indoor-reach", CAMERA),
     ("indoor_white.rs", "indoor-white", CAMERA),

@@ -5170,11 +5170,16 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                 );
                 gp_scan_u.dn = pr_rot(inst.yaw, gp_scan_u.dn);
             }
+            // (`--indoor-finish`) what stands in a room takes no weather (draw.wgsl `gp_room`)
+            // rl+ let gp_room = pr_indoors(inst.pos);
+            // rl+ if (gp_room && gp_stag_u == PR_TAG_GENERIC) { gp_scan_u = GeomScanDetail(vec3<f32>(0.0), 0.0, 1.0, 0.0); }
+            // rl= var gp_u = geom_untextured_pbr(
             let gp_u = geom_untextured_pbr(
                 s.n, s.albedo, s.rough, s.metal, s.ao, n_light,
                 in.world, gp_lp_u, gp_fw_u, gp_curv_u, gp_dist_u, true,
                 gp_scan_u, in.baked_curv, gp_stag_u, gp_wear_u, !gp_untex,
             );
+            // rl+ if (gp_room) { gp_u = geom_indoor_pbr(s.n, s.albedo, s.rough, s.metal, s.ao, in.world, gp_fw_u, gp_dist_u, gp_scan_u); }
             s.n = gp_u.n;
             s.albedo = gp_u.albedo;
             s.rough = gp_u.rough;
