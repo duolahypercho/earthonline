@@ -1640,10 +1640,10 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // (Interleaved gradient noise here showed through as a diagonal hatching on the rims.)
     // from a blue-noise tile (clouds.rs) rather than white noise: no clumps of
     // equal offsets across neighbouring pixels (the fringe's salt and pepper), no pattern.
-    // (`taa.x` 2: a fast clock) the start stays put from frame to frame and the march is half
-    // as long again, so one frame is clean by itself
+    // (`taa.x` 2: a fast clock) the march is half as long again; the history is kept and
+    // re-lit (sky_recon.wgsl)
     let clock_fast = skyu.taa.x > 1.5;
-    let jit = cl_jitter(px, select(skyu.flags.y, 0u, clock_fast));
+    let jit = cl_jitter(px, skyu.flags.y);
     // `--smooth-time`: the volume's own light direction (`beam.yzw`, eo-render sky.rs:
     // the sun's while its light is the volume's, the moon's after), not the surfaces' key.
     let vol_l = select(look.key_dir.xyz, skyu.beam.yzw, lk_lx_on(LX_BIT_SMOOTH_TIME));
