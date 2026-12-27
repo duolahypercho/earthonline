@@ -649,6 +649,18 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     for _ in 0..30 {
         io.agents.pump_for_view(io.ctx, io.renderer, focus, 1.0 / 60.0, Some(&cam0));
     }
+    // the feed works on its own thread: thirty pumps in a row can pass before
+    // a birds' first tick is drawn, and the first frame had none. Wait for them.
+    if c.flock.is_some() {
+        let birds: Vec<u32> = io.agents.lib.as_deref().map_or_else(Vec::new, |lib| {
+            [eo_agents::creatures::PIGEON_CLOSED.name, eo_agents::creatures::PIGEON_OPEN.name].iter().filter_map(|n| lib.creature(n).map(|m| m.model)).collect()
+        });
+        let waited = Instant::now();
+        while !birds.is_empty() && waited.elapsed().as_secs_f64() < 5.0 && !(io.agents.feed_caught_up() && io.agents.snapshot().iter().any(|a| birds.contains(&a.model))) {
+            std::thread::sleep(Duration::from_millis(2));
+            io.agents.pump_for_view(io.ctx, io.renderer, focus, 0.0, Some(&cam0));
+        }
+    }
     let track_models: Option<(Option<u32>, Option<u32>)> = c.track_creature.as_deref().and_then(|which| {
         let lib = io.agents.lib.as_deref()?;
         let (closed, open) = match which {
