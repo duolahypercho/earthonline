@@ -64,9 +64,9 @@ impl Cars {
         for (i, car) in player.vehicles.iter().enumerate() {
             let key = PLAYER_KEY | i as u64;
             let id = if own == Some(i) { Some("player".to_owned()) } else { cw.damage.taken.iter().find(|(_, k)| **k == key).map(|(&id, _)| name(id)) };
-            if let Some(id) = id {
-                self.near.push((key, describe(player, cw, key, id, car, None)));
-            }
+            // (one that was never in traffic: by its place among the player's)
+            let id = id.unwrap_or_else(|| format!("own-{i}"));
+            self.near.push((key, describe(player, cw, key, id, car, None)));
         }
         self.near.extend(cw.contact_traffic.bodies().map(|(id, car, _, parked)| (id, describe(player, cw, id, name(id), car, Some(parked)))));
         self.near.sort_by(|a, b| {
@@ -235,6 +235,7 @@ mod tests {
         }
         let mut cars = Cars::default();
         cars.look(&player, &cw);
+        assert_eq!(cars.status()[1]["car"], "own-1", "a car placed, never in traffic");
         assert!(format!("{:#}", cars.repair(&json!("player"), false).unwrap_err()).contains("--car-damage"));
         cw.damage.set_mode(DamageMode::Record);
         cw.damage.taken.insert(0x77, PLAYER_KEY | 1);

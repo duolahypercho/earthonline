@@ -96,6 +96,7 @@ impl Choice {
         // A locked door is only tried: the car is not claimed and stays in traffic.
         if let Some(take) = script.filter(|take| take.resist == Resist::Locked) && let Some(access) = access.as_deref_mut() {
             access.boarding = self.try_handle(take, player, cw);
+            eprintln!("take {body}: locked, {}", if access.boarding.is_some() { "the handle is tried" } else { "no way to reach the handle" });
             return false;
         }
         let model = TrafficModel::from_body(body);
@@ -510,6 +511,34 @@ mod tests {
         assert!(choice.claim(&lib, &mut player, &mut world, &mut visual, &mut traffic, Some(&mut access)));
         complete(access.boarding.take().unwrap(), &mut player, &mut world);
         assert_eq!(player.mode, Mode::Driving(1));
+    }
+
+    /// Wedged by a locked door, with no room to take a step: the handle is tried from there.
+    #[test]
+    fn takeover_tries_a_locked_door_from_where_one_is_wedged() {
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let opts = CookOptions { vehicle_poses: true, fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() };
+        let lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &PeopleSource::Off, opts).unwrap();
+        let model = lib.model("sedan").unwrap();
+        let Some(TrafficChassis::Mesh { min, max, .. }) = TrafficModels::load(&lib).unwrap().chassis[model as usize] else { panic!("a measured sedan") };
+        let take = (0..64).find_map(|key| door_script(&lib, model, key)).unwrap().locked();
+        let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, 60.0);
+        let station = take.station().as_dvec3().with_y(0.0);
+        let out = station.x.signum();
+        let look = DVec3::new(-out, 0.0, 0.0);
+        let mut player = Player::new(station + DVec3::new(0.0, 0.0, 0.5), 0.0);
+        // another car across the step to the door's spot
+        player.vehicles.push(Vehicle::spawn_with_bounds(&mut world, TrafficModel::from_body("sedan").reference(), DVec3::new(station.x + out * 1.1, 0.0, 0.0), 0.0, min, max));
+        world.physics.step();
+        world.physics.step();
+        let feet = player.character.feet();
+        assert!(!crate::boarding::clear_walk(&world, feet, station), "no room for the step");
+        let tried = Transfer::try_door(&player, &world, station, look, take).expect("the handle, from here");
+        let at = tried.frame(&player, &world).unwrap().position;
+        assert!(at.distance(feet) < 0.05, "{at} from {feet}");
+        player.character.teleport_feet(station + DVec3::new(0.0, 0.0, 3.0));
+        assert!(Transfer::try_door(&player, &world, station, look, take).is_none(), "out of reach");
     }
 
     #[test]

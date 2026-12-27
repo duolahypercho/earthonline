@@ -344,6 +344,9 @@ fn yaw_of(d: DVec3, fallback: f64) -> f64 {
     if d.x.hypot(d.z) > 0.001 { d.x.atan2(d.z) } else { fallback }
 }
 
+/// How far from a door's own spot its handle can still be tried, m (an arm's length).
+const TRY_REACH_M: f64 = 0.9;
+
 fn point_on_path(points: &[DVec3], mut metres: f64) -> (DVec3, DVec3) {
     for pair in points.windows(2) {
         let d = pair[1] - pair[0];
@@ -354,7 +357,7 @@ fn point_on_path(points: &[DVec3], mut metres: f64) -> (DVec3, DVec3) {
     (*points.last().unwrap(), DVec3::ZERO)
 }
 
-fn clear_walk(world: &CollisionWorld, from: DVec3, to: DVec3) -> bool {
+pub(crate) fn clear_walk(world: &CollisionWorld, from: DVec3, to: DVec3) -> bool {
     // Shoulder clearance includes the selected car so a passenger-side approach goes around it.
     let d = to - from;
     let length = d.length();
@@ -558,9 +561,12 @@ impl Transfer {
     /// door that is nobody's to open: no vehicle is taken and nothing is entered.
     pub fn try_door(player: &Player, world: &CollisionWorld, station: DVec3, look: DVec3, take: PullOut) -> Option<Self> {
         let from = player.character.feet();
-        if !clear_walk(world, from, station) {
-            return None;
-        }
+        // Wedged between two cars nobody walks on, but whoever is by the door reaches it from there.
+        let station = match clear_walk(world, from, station) {
+            true => station,
+            false if from.distance(station) < TRY_REACH_M => from,
+            false => return None,
+        };
         let length = from.distance(station);
         // the car's own turn, from where the script's walker faces at its start
         let turn = yaw_of(look, player.facing_yaw) - f64::from(take.at(0.0).player.yaw);
