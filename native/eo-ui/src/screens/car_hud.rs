@@ -40,12 +40,16 @@ pub(super) fn parts(full: bool, first_person: bool, dials: bool) -> Parts {
     Parts { speed_and_gear: true, revs: true, map: true, clock: !first_person, street_stays: !first_person }
 }
 
-/// The gear as shown: R, P while the speed reads 0, else 1, 2, ...
+/// Above every car's idle (700 to 780 rpm, `idle_rpm` in vehicles.json): the driver is on the gas.
+const ON_THE_GAS_RPM: f32 = 950.0;
+
+/// The gear as shown: R, P while the car stands with its engine idling, else 1, 2, ... (a car held
+/// against something with the gas down is in gear).
 pub(super) fn gear_label(d: &DriveHud, shown: i32) -> &'static str {
     const N: [&str; 10] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
     if d.reverse {
         "R"
-    } else if shown == 0 {
+    } else if shown == 0 && d.rpm < ON_THE_GAS_RPM {
         "P"
     } else {
         N[(d.gear as usize).min(N.len() - 1)]
@@ -423,6 +427,8 @@ mod tests {
     fn the_gear_is_the_cars_own_and_the_revs_end_above_its_red_line() {
         let d = DriveHud { gear: 2, ..Default::default() };
         assert_eq!(gear_label(&d, 0), "P");
+        assert_eq!(gear_label(&DriveHud { rpm: 780.0, ..d }, 0), "P");
+        assert_eq!(gear_label(&DriveHud { rpm: 2450.0, ..d }, 0), "3", "held at 0 with the gas down");
         assert_eq!(gear_label(&d, 31), "3");
         assert_eq!(gear_label(&DriveHud { reverse: true, ..d }, 5), "R");
         assert_eq!(rev_full(6000.0), 7000.0);
