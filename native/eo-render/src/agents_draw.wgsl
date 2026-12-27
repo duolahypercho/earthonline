@@ -1798,6 +1798,10 @@ fn pp_strand(t: vec3<f32>, n: vec3<f32>, h: vec3<f32>, shift: f32, e: f32) -> f3
 // down to -0.67).
 const PP_SKIN_WRAP_REACH: f32 = 0.67;
 
+// (`--people-city-light`, agents.rs `people_city_light`) people lit as the
+// ground and walls beside them are.
+const SF_PEOPLE_CITY_LIGHT: bool = false;
+
 fn pp_person(g: AgSurf, cls: u32) -> vec3<f32> {
     let n = g.s.n;
     let l = look.key_dir.xyz;
