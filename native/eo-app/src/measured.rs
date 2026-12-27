@@ -330,9 +330,13 @@ fn completed(raw: &[String]) -> Option<Vec<String>> {
 }
 
 /// First in `main`: does not return where the line is completed.
-/// `line` (or `raw` where nothing was completed) with what `--interior-light` stands on
-/// (room_base.rs `completion`); `None` where the line is already whole.
-fn with_needs(raw: &[String], line: Option<Vec<String>>) -> Option<Vec<String>> {
+/// `line` (or `raw` where nothing was completed) with `--interior-light` where play and bench
+/// have it by default (room_base.rs `by_default`) and what it stands on (`completion`); `None`
+/// where the line is already whole.
+fn with_needs(raw: &[String], mut line: Option<Vec<String>>) -> Option<Vec<String>> {
+    if eo_render::room_base::by_default(line.as_deref().unwrap_or(raw), line.is_some()) {
+        line.get_or_insert_with(|| raw.to_vec()).insert(0, eo_render::room_base::SWITCHES[0].into());
+    }
     let (words, refused) = eo_render::room_base::completion(line.as_deref().unwrap_or(raw));
     refused.iter().for_each(|r| eprintln!("{r}"));
     if words.is_empty() {
