@@ -4009,6 +4009,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     // for the featured Sunset stucco-row house on 37th Avenue.
     laps.lap("load: Beaver Street house");
     let mut kit_city_made = None;
+    let mut walk_in_record: Option<String> = None;
     let (stucco_house, mut stucco_house_hero_lib) = if eo_render::kit::enterable_houses()
         && eo_render::enterable::house_interior_detail()
         && let (Some(sw), Some(kl)) = (street_world.as_deref(), kit_lib.as_ref())
@@ -4021,6 +4022,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         laps.lap("load: walk-in house, finding it");
         match found {
             Some(entry) => {
+                walk_in_record = Some(entry.id.clone());
                 let (interior, hero_lib) = house_furnishings::StuccoHouseInterior::build_for_entry(
                     &paths.repo_root,
                     &entry,
@@ -4077,6 +4079,23 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         None
     };
     laps.lap("load: gas station");
+    // the houses and shops with a floor of their own: nothing of the street inside their walls
+    // (the gas station's lot, set above, stays in the list)
+    if let Some(sw) = &street_world {
+        let own = |id: &str| {
+            let id = id.trim_start_matches("sf-building-");
+            (args.beaver_house && house::owns(id))
+                || (args.supermarket && supermarket::owns(id))
+                || walk_in_record.as_deref().is_some_and(|w| w.trim_start_matches("sf-building-") == id)
+        };
+        let mut openings = eo_street::site_openings();
+        for b in city.buildings.iter().filter(|b| own(&b.id)) {
+            let ring: Vec<[f64; 2]> = b.points.chunks_exact(2).map(|p| [p[0], p[1]]).collect();
+            openings.extend(eo_street::floor_openings(&ring));
+        }
+        eo_street::set_site_openings(openings);
+        sw.refresh_site_openings();
+    }
     // (`--subway-art`, with `--subway`) Embarcadero station's baked art, on the layout the deck builds
     // on eo-net's ground (the elevation grid: game.rs `decks_of`), so the art stands on the collision.
     let mut station = if eo_landmarks::features::subway() && eo_landmarks::features::subway_art() {
