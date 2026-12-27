@@ -1007,6 +1007,123 @@ mod npc_live_motion_suite {
         }
     }
 
+    /// Drive the real controller through walk, jog, full run, braking and a
+    /// turn at rest. Read the two weighted shoe surfaces after live skinning.
+    /// Telemetry cannot detect a frame that skipped the solver entirely.
+    #[test]
+    fn fitted_shoes_follow_the_sampled_gait_through_speed_changes() {
+        use eo_agents::{PortraitHair, feed::player_body_loco, locomotion::LocomotionState};
+        use eo_agents::pose_pool::{J_L_FOOT, J_R_FOOT};
+        use glam::Vec4;
+        let Some(root) = std::env::var_os("EO_METAHUMAN_STUDIES").map(std::path::PathBuf::from) else {
+            eprintln!("skipping optional paired source solves");
+            return;
+        };
+        let roots = eo_agents::motion::MotionRoots::from_env();
+        if roots.clips.is_none() || roots.styles.is_none() {
+            eprintln!("skipping optional packed motion data");
+            return;
+        }
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(true);
+        for name in ["female", "male"] {
+            let pack = root.join(name);
+            let lib = Library::motion_only_packed(42).unwrap().with_styled_portrait(
+                &pack.join("actor"), Some(&pack.join("fit")), true, PortraitHair::Source,
+            ).unwrap();
+            let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+            let model = cast.models[0];
+            let mesh = lib.meshes[lib.models[model as usize].meshes[0] as usize];
+            let mut indices = lib.indices[mesh.first_index as usize..][..mesh.index_count as usize].to_vec();
+            indices.sort_unstable();
+            indices.dedup();
+            let soles = [J_L_FOOT, J_R_FOOT].map(|foot| {
+                let mut points = Vec::new();
+                for &index in &indices {
+                    let v = lib.vertices[mesh.base_vertex as usize + index as usize];
+                    if eo_agents::vertex_role(v.tag) != eo_agents::M_ROLE_CLOTH {
+                        continue;
+                    }
+                    let weight = |joint: usize| v.joints.into_iter().zip(v.weights)
+                        .filter(|&(j, _)| j as usize == joint)
+                        .map(|(_, w)| u32::from(w)).sum::<u32>();
+                    if weight(foot) + weight(foot + 1) == 255 {
+                        points.push((Vec3::from(v.pos).extend(1.), weight(foot + 1) as f32 / 255.));
+                    }
+                }
+                assert!(points.len() > 100);
+                points
+            });
+            for (hz, grade) in [(30, 0.), (60, 0.042)] {
+                let dt = 1. / hz as f64;
+                let ground = |x: f64, z: f64| grade * (z + 0.2 * x);
+                let mut gait = LocomotionState::default();
+                let mut pool = LivePosePool::new(1);
+                let mut pos = [0.; 3];
+                let mut last = [None; 2];
+                let mut support = [0; 2];
+                let mut flight = 0;
+                for i in 0..11 * hz {
+                    let time = i as f64 * dt;
+                    let ramp = |a: f64, b: f64| ((time - a) / (b - a)).clamp(0., 1.);
+                    let speed = 1.30 * (ramp(0.5, 1.4) - ramp(7.2, 8.1))
+                        + 2.30 * (ramp(2.8, 3.8) - ramp(5.3, 6.3));
+                    let yaw = 0.85 * ramp(1.7, 2.55) - 0.6 * ramp(4.25, 5.1) + 1.4 * ramp(8.5, 9.8);
+                    pos[0] += yaw.sin() * speed * dt;
+                    pos[2] += yaw.cos() * speed * dt;
+                    pos[1] = ground(pos[0], pos[2]);
+                    let mut agent = player_body_loco(&lib, &mut gait, pos, yaw, speed, false, false, time, dt).unwrap();
+                    agent.model = model;
+                    agent.scale = lib.meta.model_scale(model) as f32;
+                    let request = LiveHeroRequest {
+                        citizen_key: 42, agent_index: 0, agent: &agent, rich: None, region_origin: [0.; 2],
+                        dist_to_cam: 1.14, seated_wheel_local: None, seated_steer_rad: 0.,
+                        ev100: 14., cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO,
+                        emit_strands: false, pose_override: None,
+                    };
+                    let (out, _) = pool.evaluate(&lib, &[request], time, ground);
+                    let actor = &out.instances[0];
+                    let origin = Vec3::from_slice(&actor.pos_scale);
+                    let rotation = Quat::from_array(actor.rot);
+                    let mut low = f32::INFINITY;
+                    for (side, joint) in [J_L_FOOT, J_R_FOOT].into_iter().enumerate() {
+                        let at = |i: usize| {
+                            let (p, w) = soles[side][i];
+                            let bone = |j: usize| Vec3::from_array(std::array::from_fn(|a|
+                                Vec4::from(out.live_bones[3 * j + a]).dot(p)));
+                            let q = bone(joint).lerp(bone(joint + 1), w);
+                            origin + rotation * (q * actor.pos_scale[3])
+                        };
+                        let (index, gap) = (0..soles[side].len()).map(|i| {
+                            let p = at(i);
+                            (i, p.y - ground(p.x.into(), p.z.into()) as f32)
+                        }).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+                        assert!(gap >= -0.00015, "{name} {hz} Hz frame {i} penetration {gap}");
+                        low = low.min(gap);
+                        if gap < 0.00015 {
+                            if let Some((prior, anchor)) = last[side] {
+                                // Compare the very same vertex across a heel-to-toe roll.
+                                let drift: Vec3 = at(prior) - anchor;
+                                assert!(drift.x.hypot(drift.z) < 0.001, "{name} {hz} Hz frame {i} drift {drift:?}");
+                                support[side] += 1;
+                            }
+                            last[side] = Some((index, at(index)));
+                        } else {
+                            last[side] = None;
+                        }
+                    }
+                    if speed < 0.1 {
+                        assert!(low < 0.00025, "{name} {hz} Hz frame {i} unsupported turn {low}");
+                    } else if speed > 3.5 && low > 0.005 {
+                        flight += 1;
+                    }
+                }
+                assert!(flight > hz / 4);
+                assert!(support.iter().all(|n| *n > hz));
+            }
+        }
+    }
+
     fn print_and_assert_audit(name: &str, frames: &[NpcPoseTelemetry]) -> eo_agents::npc_live_motion::BiomechAudit {
         let audit = audit_pose_frames(frames);
         println!(
@@ -1437,7 +1554,7 @@ mod npc_live_motion_suite {
         let _guard = LiveMotionGuard::set(false);
         assert!(!npc_live_motion::enabled());
 
-        // Build minimal synthetic 55-joint Library on CPU (no external/ required).
+        // The pose and facial controllers only require the joint table and buffer spans.
         let bind = canonical_bip_bind();
         let mut lib = Library::default();
         lib.vertices.resize(8, eo_agents::AgentVertex::default());

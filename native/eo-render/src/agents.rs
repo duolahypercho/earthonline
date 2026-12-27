@@ -867,15 +867,6 @@ fn draw_source_of(people: bool, vehicles: bool) -> String {
         crate::car_lamp_master::with_car_lamp_master(false, || crate::car_records::apply_records(raw()))
     });
     if people {
-        src.push_str(&format!("\nfn person_material_role(flags: u32) -> u32 {{ return (flags >> {}u) & 15u; }}\n",eo_agents::M_PERSON_ROLE_SHIFT));
-        src = src.replace("// FITTED_SKIN_CLASS",
-            "let role = person_material_role(flags);
-             if (role != 0u) {
-                 if (role <= 3u) { return PP_SKIN; }
-                 if (role == 6u || role == 7u) { return PP_HAIR; }
-                 if (role == 9u) { return PP_CLOTH; }
-                 return PP_NONE;
-             }");
         src = src.replace("// FITTED_MATERIAL", r#"
         let code = ~a.color & 0xffffffu;
         let dist = distance(frame.cam_pos.xyz, in.world);
@@ -5694,34 +5685,31 @@ mod tests {
         assert_eq!(v::M_ROLE_MASK & (eo_agents::M_RIM | (eo_agents::M_RIM - 1)), 0, "a field of its own");
     }
 
-    /// (`--people-shading`) each class roughness the atlas cook writes,
-    /// as BC1 keeps it (6 bits of green; a block of one value keeps it
-    /// exactly), lands in its class's band of agents_draw.wgsl `pp_class`,
-    /// and no two classes share a band.
+    /// Texture filtering, compression and wetness must never reclassify a surface.
     #[test]
-    fn the_people_classes_read_back_from_the_cooks_roughness() {
-        use eo_agents::skeleton::{ROUGH_CLOTH, ROUGH_GEAR, ROUGH_GLASS, ROUGH_HAIR, ROUGH_HEAD, ROUGH_SKIN};
-        let src = crate::wgsl!("agents_draw.wgsl");
-        let band = |name: &str| -> (f32, f32) {
-            let line = src.lines().find(|l| l.starts_with(&format!("const {name}: vec2<f32> = vec2<f32>("))).unwrap_or_else(|| panic!("{name}"));
-            let inner = &line[line.find("vec2<f32>(").unwrap() + 10..line.rfind(')').unwrap()];
-            let v: Vec<f32> = inner.split(',').map(|x| x.trim().parse().unwrap()).collect();
-            (v[0], v[1])
+    fn the_people_classes_follow_explicit_roles_across_all_roughness_codes() {
+        use eo_agents::{
+            M_PERSON_ROLE_MASK, M_PERSON_ROLE_SHIFT, M_ROLE_BODY_SKIN, M_ROLE_BROW_LASH,
+            M_ROLE_CLOTH, M_ROLE_FACE_SKIN, M_ROLE_HAIR, M_ROLE_LIPS,
         };
-        let bc1 = |r: f32| (r * 63.0).round() / 63.0;
-        let inside = |r: f32, b: (f32, f32)| r >= b.0 && r < b.1;
-        let (hair, skin, cloth) = (band("PP_HAIR_BAND"), band("PP_SKIN_BAND"), band("PP_CLOTH_BAND"));
-        for r in [ROUGH_HEAD, ROUGH_SKIN] {
-            assert!(inside(bc1(r), skin) && !inside(bc1(r), hair) && !inside(bc1(r), cloth), "skin {r}");
+        let src = crate::wgsl!("agents_draw.wgsl");
+        assert!(src.contains(&format!("return (flags >> {M_PERSON_ROLE_SHIFT}u) & 15u;")));
+        assert!(src.contains("person_class = PP_CLASS_BY_ROLE[person_vrole];"));
+        assert!(!src.contains("pp_class(g.s.rough"));
+        let table = src.split_once("const PP_CLASS_BY_ROLE = array<u32, 16>(").unwrap().1
+            .split_once(");").unwrap().0.split(',').map(str::trim)
+            .filter(|s| !s.is_empty()).collect::<Vec<_>>();
+        assert_eq!(table.len(), 16);
+        for role in 0u32..16 {
+            let want = match role {
+                M_ROLE_FACE_SKIN | M_ROLE_BODY_SKIN | M_ROLE_LIPS => "PP_SKIN",
+                M_ROLE_HAIR | M_ROLE_BROW_LASH => "PP_HAIR",
+                M_ROLE_CLOTH => "PP_CLOTH",
+                _ => "PP_NONE",
+            };
+            let flags = (role << M_PERSON_ROLE_SHIFT) | !M_PERSON_ROLE_MASK;
+            assert_eq!(table[((flags >> M_PERSON_ROLE_SHIFT) & 15) as usize], want, "role {role}");
         }
-        assert!(inside(bc1(ROUGH_HAIR), hair) && !inside(bc1(ROUGH_HAIR), skin), "hair");
-        assert!(inside(bc1(ROUGH_CLOTH), cloth), "cloth");
-        for r in [ROUGH_GEAR, ROUGH_GLASS] {
-            assert!(!inside(bc1(r), skin) && !inside(bc1(r), hair) && !inside(bc1(r), cloth), "neither {r}");
-        }
-        // a block mixing skin and cloth (BC1's thirds between the two) reads as neither or cloth, never skin.
-        let (s, c) = (bc1(ROUGH_SKIN), bc1(ROUGH_CLOTH));
-        assert!(!inside(s + (c - s) / 3.0, skin));
     }
 
     /// (`--people-shading`, `--people-bounce`, `--people-contact`,

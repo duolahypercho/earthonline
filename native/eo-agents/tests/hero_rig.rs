@@ -236,7 +236,7 @@ fn feeder_live_pose_pool_facial_props_doors_and_seated_drivers() {
     let js = AgentsJs::load().unwrap();
     let lamps = LampColours::from_js(&js);
 
-    // Build a minimal self-contained Library with one real sedan, one synthetic 55-joint person, and 7 handheld props.
+    // Exercise the real sedan and props with one indexed triangle on the shared rig.
     let mut lib = Library::default();
     let sedan_entry = &js.vehicles["sedan"];
     let sedan_bytes = read_verified(&repo, &sedan_entry.lods[0].asset()).unwrap();
@@ -266,7 +266,7 @@ fn feeder_live_pose_pool_facial_props_doors_and_seated_drivers() {
     lib.meta.vehicle_models.insert("sedan".into(), 0);
     lib.meta.vehicle_cabins.insert("sedan".into(), cabin);
 
-    // Add one 55-joint person model with identity baked frames & realistic bind positions.
+    // Two identity frames for each of the four clip slots.
     let jn = JOINTS.len();
     lib.meta.clip_frames = [2, 2, 2, 2];
     lib.meta.clip_base = [0, 2, 4, 6];
@@ -291,24 +291,7 @@ fn feeder_live_pose_pool_facial_props_doors_and_seated_drivers() {
     lib.meta.people_models.push(person_model);
     lib.meta.family_heights.push(1.7);
     lib.meta.motion.person_group.push(0);
-    let mut bind = vec![[0.0f32, 1.0, 0.0]; jn];
-    bind[0] = [0.0, 0.95, 0.0];
-    bind[5] = [0.0, 1.56, 0.0];
-    bind[7] = [0.032, 1.63, 0.085];
-    bind[8] = [-0.032, 1.63, 0.085];
-    bind[10] = [0.18, 1.42, 0.0];
-    bind[11] = [0.22, 1.14, 0.0];
-    bind[12] = [0.24, 0.88, 0.02];
-    bind[29] = [-0.18, 1.42, 0.0];
-    bind[30] = [-0.22, 1.14, 0.0];
-    bind[31] = [-0.24, 0.88, 0.02];
-    bind[47] = [0.095, 0.92, 0.0];
-    bind[48] = [0.095, 0.50, 0.0];
-    bind[49] = [0.095, 0.08, 0.0];
-    bind[51] = [-0.095, 0.92, 0.0];
-    bind[52] = [-0.095, 0.50, 0.0];
-    bind[53] = [-0.095, 0.08, 0.0];
-    lib.meta.motion.group_bind.push(bind);
+    lib.meta.motion.group_bind.push(eo_agents::npc_live_motion::canonical_bip_bind().to_vec());
     lib.install_handheld_props(&repo);
     assert_eq!(lib.meta.handheld_prop_models.len(), ALL_PROPS.len());
 

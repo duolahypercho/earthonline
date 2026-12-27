@@ -25,6 +25,7 @@ mod garment;
 mod groom_map;
 mod haircut;
 mod head_page;
+mod knee_lod;
 mod lining;
 mod laces;
 mod lashes;
@@ -64,6 +65,7 @@ struct Portrait {
 
 #[derive(Debug, Clone)]
 struct FittedModel {
+    knees: Option<fit::KneeBinding>,
     rest: Box<crate::pose_pool::actor_retarget::ActorRest>,
     lod1_sources: Vec<u32>,
     reduced_trace: Option<(u32, Vec<u32>)>,
@@ -199,6 +201,22 @@ impl Installed {
     /// Height of this head's crown in the original mesh frame.
     pub fn crown_for(&self, model: u32) -> Option<f32> {
         self.portraits.get(&model)?.crown_y
+    }
+
+    /// The motion palette stays at 55. Only registered bodies can opt into
+    /// additional matrices in the live palette's reserved space.
+    pub fn knee_rig(&self, model: u32) -> Option<&crate::dna::knee::Knees> {
+        Some(self.fitted.get(&model)?.knees.as_ref()?.solve.as_ref())
+    }
+
+    /// Absolute library vertices and their alternate live influences. Both
+    /// live resolutions use the same source rows, including ray-only vertices.
+    pub fn knee_weights(&self) -> impl Iterator<Item = (u32, crate::dna::knee::KneeWeight)> + '_ {
+        self.fitted.values().filter_map(|f| f.knees.as_ref()).flat_map(|k| {
+            k.vertices.iter().map(move |&(vertex, row)| {
+                (vertex, k.solve.weights()[row as usize].expect("registered knee weight"))
+            })
+        })
     }
 
     /// Each bind is registered against that model's exact source surfaces.
@@ -1240,6 +1258,49 @@ fn lock_face_seams(indices: &[u32], extra: &[HeroVertexExtra], locked: &mut [boo
     }
 }
 
+// A collapsed edge can stretch the downward-facing normal of a folded
+// shirt hem over a much larger outward-facing panel. Keep the first ring
+// around the turn in the live reduction, including the matching UV cuts.
+fn lock_hem(src: &CookedTier, extra: &[HeroVertexExtra], pelvis: f32, locked: &mut [bool]) {
+    let turn = |i: usize| {
+        let v = &src.vertices[i];
+        matches!(extra[i].attrs, [127, _, 120..=255, 0x59])
+            && v.pos[1] < pelvis + 0.020
+            && envelope::normal(v).y < -0.55
+    };
+    for tri in src.indices.chunks_exact(3) {
+        let ids = [tri[0], tri[1], tri[2]].map(|i| i as usize);
+        if ids.iter().all(|&i| matches!(extra[i].attrs, [127, _, _, 0x59]))
+            && ids.iter().any(|&i| turn(i))
+        {
+            for i in ids {
+                locked[i] = true;
+            }
+        }
+    }
+}
+
+#[test]
+fn portrait_hem_preserves_the_fold_without_locking_the_panel_or_shorts() {
+    let mut src = CookedTier { indices: vec![0, 1, 2, 1, 2, 3, 3, 4, 5], ..Default::default() };
+    let mut extra = Vec::new();
+    for (i, y) in [0.99, 1., 1.01, 1.02, 1.02, 0.98].into_iter().enumerate() {
+        let normal = if i == 0 || i == 5 { -Vec3::Y } else { Vec3::Z };
+        src.vertices.push(AgentVertex {
+            pos: [0., y, 0.],
+            normal: crate::vehicles::pack_normal(normal),
+            ..Default::default()
+        });
+        extra.push(HeroVertexExtra {
+            attrs: [if i == 5 { 128 } else { 127 }, 70, 224, 0x59],
+            ..Default::default()
+        });
+    }
+    let mut locked = [false; 6];
+    lock_hem(&src, &extra, 1., &mut locked);
+    assert_eq!(locked, [true, true, true, false, false, false]);
+}
+
 // A fitted lid can move outside the geometric contact band. Use the
 // packed motion actually applied to this head, in metres. Other controls
 // need no new vertex attributes or per-frame work.
@@ -1375,6 +1436,9 @@ fn reduce(
     };
     if let Some((hero, offset, shoulder, morphs)) = portrait {
         lock_face_seams(&indices, extra, &mut locked);
+        if let Some((fit, 1)) = fitted && fit.rest.is_authored() {
+            lock_hem(src, extra, fit.rest.bind[crate::pose_pool::J_PELVIS][1], &mut locked);
+        }
         if let Some(shoulder) = shoulder {
             garment::lock_yoke(src, shoulder, &mut locked);
         }
@@ -1801,7 +1865,7 @@ impl Library {
                 _ => portrait_cut(hair, hair_index),
             };
             let replace_hair = residents && cut != crate::PortraitHair::Source;
-            let mut mesh = assembly.decode(slot, actor, &root, fit.as_ref(), replace_hair, samples[target].as_ref())?;
+            let (mut mesh, mut knees) = assembly.decode(slot, actor, &root, fit.as_ref(), replace_hair, samples[target].as_ref())?;
             check_eye_overlay(&mesh, eye_overlay, hero.body_res > 0)?;
             // The first appearance owns the atlas, including alternate
             // outfits. Verify the unmodified chart before any fitted edits.
@@ -1922,6 +1986,9 @@ impl Library {
                 let mut tier = reduce(&mesh.tier, budget, 0.0012, &mesh.extra,
                     fit.as_ref().map(|f| (f, 1)), Some(&mut sources), Some((hero, offset, shoulder, &mesh.morphs)))?;
                 let extra: Vec<_> = sources.iter().map(|&i| mesh.extra[i as usize]).collect();
+                if let Some(fitted) = fit.as_ref().filter(|f| f.rest.is_authored()) {
+                    knee_lod::improve(&mut tier, &extra, &fitted.rest.bind, hero.body_res);
+                }
                 let shell = take_eye_overlay(&mut tier, &extra, 0)?;
                 if let Some(locks) = &locks {
                     locks.reduced(&mut tier, 0, Some(&mut sources));
@@ -2044,6 +2111,9 @@ impl Library {
                     (level == 0).then_some(mesh.extra.as_slice()),
                     (level == 0).then_some(&mesh.morphs),
                 );
+                if level == 0 && let Some(k) = &mut knees {
+                    k.record(base_vertex, &builder.lib.hero_extra[base_vertex..], None)?;
+                }
                 if level == 0 && block.rows > 0 {
                     if let Some(first) = first_morphs[target] {
                         reuse_morph_prefix(&mut builder.lib, first, block, base_vertex);
@@ -2102,6 +2172,9 @@ impl Library {
                 let (source, dest) = builder.lib.hero_extra.split_at_mut(start);
                 for (v, &i) in dest.iter_mut().zip(&sources) {
                     *v = source[base_vertex + i as usize];
+                }
+                if let Some(k) = &mut knees {
+                    k.record(start, dest, Some(&sources))?;
                 }
                 installed.eye_overlays.insert(id, shell);
                 portrait.mesh = Some(id);
@@ -2178,6 +2251,7 @@ impl Library {
             if let Some(fit) = fit {
                 eprintln!("MetaHuman fit {} on {name}. Source spacing, 55 joints", fit.digest);
                 installed.fitted.insert(model, FittedModel {
+                    knees,
                     rest: Box::new(fit.rest),
                     lod1_sources: lod1_sources.context("missing fitted vertex map")?,
                     reduced_trace,
@@ -2745,7 +2819,7 @@ mod validation_tests {
         assert!(valid_chart(uv));
     }
 
-    fn corrective_head(keys: &[u32]) -> Vec<u8> {
+    pub(super) fn corrective_head(keys: &[u32]) -> Vec<u8> {
         let mut bytes = triangle();
         bytes[..4].copy_from_slice(b"EOH2");
         bytes[12..16].copy_from_slice(&(keys.len() as u32).to_le_bytes());

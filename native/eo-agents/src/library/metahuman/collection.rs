@@ -336,7 +336,7 @@ impl Registry {
         fit: Option<&super::fit::Fit>,
         replace_hair: bool,
         samples: Option<&super::expressions::Samples>,
-    ) -> Result<Mesh> {
+    ) -> Result<(Mesh, Option<super::fit::KneeBinding>)> {
         let entry = self.entries.get(slot).context("unregistered appearance")?;
         // Verify even an unequipped alternative once when installing a subset.
         if !self.entries[..slot]
@@ -377,8 +377,15 @@ impl Registry {
             meshes.push(bytes);
         }
         let bytes = geometry::join(&meshes)?;
+        let knees = if let Some(fit) = fit {
+            ensure!(entry.parts.starts_with(&[0, 1]), "fitted actor requires head then body");
+            fit.bind_knees(&meshes[0], &meshes[1])?
+        } else {
+            None
+        };
         drop(meshes);
-        decode_mesh(&bytes, true).with_context(|| format!("decoding {}", entry.name))
+        let mesh = decode_mesh(&bytes, true).with_context(|| format!("decoding {}", entry.name))?;
+        Ok((mesh, knees))
     }
 }
 

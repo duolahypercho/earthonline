@@ -17,7 +17,7 @@ const SPEECH: [[f32; 8]; VI_U + 1] = [
     [0.03, 0.00, 0.00, 0.40, 0.00, 0.21, 0.29, 0.00],
     [0.07, 0.00, 0.00, 0.19, 0.05, 0.08, 0.08, 0.00],
     [0.15, 0.30, 0.21, 0.00, 0.00, 0.04, 0.03, 0.00],
-    [0.54, 0.03, 0.00, 0.09, 0.00, 0.16, 0.24, 0.00], // open
+    [0.54, 0.03, 0.00, 0.09, 0.00, 0.35, 0.24, 0.00], // open
     [0.28, 0.00, 0.00, 0.61, 0.00, 0.21, 0.17, 0.00],
     [0.10, 0.00, 0.00, 0.87, 0.00, 0.25, 0.22, 0.00], // spread
     [0.36, 0.90, 0.16, 0.00, 0.00, 0.02, 0.05, 0.00],
@@ -102,6 +102,12 @@ pub fn couple_portrait_expression(w: &mut [f32], sparse_lids: bool) {
     }
     for i in 0..2 {
         let smile = w[AK_MOUTH_SMILE_L + i].clamp(0., 1.);
+        // Couple the smile after articulation. A stronger lift already
+        // present in the performance takes the available excursion first.
+        // This keeps a laugh distinct and respects a bilabial seal.
+        let seal = w[VI_PP].max(w[AK_MOUTH_CLOSE]).clamp(0., 1.);
+        let upper = &mut w[AK_MOUTH_UPPER_UP_L + i];
+        *upper += (0.25 * (1. - seal) - *upper).max(0.) * smile;
         let wide = w[AK_EYE_WIDE_L + i].clamp(0., 1.);
         let strength = smile * (1. - wide);
         // A vowel can open the jaw as far as a laugh. Only the controller
@@ -127,6 +133,28 @@ pub fn couple_portrait_expression(w: &mut [f32], sparse_lids: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upper_lip_lift_follows_the_smiling_side_and_releases_at_contact() {
+        let mut w = [0.; HERO_MORPH_WEIGHTS];
+        w[AK_MOUTH_SMILE_L] = 0.6;
+        articulate_portrait(&mut w);
+        assert_eq!(w[AK_MOUTH_UPPER_UP_L], 0.);
+        couple_expression(&mut w);
+        assert!((w[AK_MOUTH_UPPER_UP_L] - 0.15).abs() < 1e-6);
+        assert_eq!(w[AK_MOUTH_UPPER_UP_R], 0.);
+        w[VI_PP] = 1.;
+        articulate_portrait(&mut w);
+        couple_expression(&mut w);
+        assert_eq!(w[AK_MOUTH_UPPER_UP_L], 0.);
+        assert_eq!(w[AK_JAW_OPEN], 0.);
+        let mut aa = [0.; HERO_MORPH_WEIGHTS];
+        aa[VI_AA] = 1.;
+        articulate_portrait(&mut aa);
+        assert_eq!(aa[AK_MOUTH_UPPER_UP_L], 0.35);
+        assert_eq!(aa[AK_MOUTH_UPPER_UP_R], 0.35);
+        assert_eq!(aa[AK_JAW_OPEN], 0.54);
+    }
 
     #[test]
     fn resident_rest_is_repeatable_and_yields_to_expression() {

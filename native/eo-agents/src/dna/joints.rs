@@ -216,6 +216,86 @@ impl Joints {
         })
     }
 
+    /// Only this exact combination of authored axial and swing splits can
+    /// use the compact knee path. Preserve the handedness of the source.
+    pub(super) fn knee_splits(&self, inputs: [usize; 3], targets: [usize; 3]) -> Result<()> {
+        for (i, (&input, &target)) in inputs.iter().zip(&targets).enumerate() {
+            let mut matched = 0;
+            for split in &self.splits {
+                for (swing, list) in [(false, &split.twist), (true, &split.swing)] {
+                    for &(j, weight) in list {
+                        if j as usize == target {
+                            ensure!(
+                                split.axis == 0
+                                    && weight == 0.5
+                                    && swing == (i == 1)
+                                    && split.input.iter().map(|&k| k as usize).eq(input..input + 4)
+                                    && split.swing.is_empty() == (i == 2),
+                                "unsupported knee split"
+                            );
+                            matched += 1;
+                        }
+                    }
+                }
+            }
+            ensure!(matched == 1, "missing or duplicate knee split");
+        }
+        Ok(())
+    }
+
+    /// Extract the five authored columns of one corrective joint. Keep
+    /// quaternion terms in source order, including the identity gaps.
+    pub(super) fn knee_response(
+        &self,
+        joint: usize,
+        channels: [u16; 5],
+    ) -> Result<[super::knee::Response; 5]> {
+        let mut out = [super::knee::Response::IDENTITY; 5];
+        for (index, col) in self.columns.iter().enumerate() {
+            for term in col {
+                let row = term.row as usize;
+                if term.levels == 0 || row / 9 != joint {
+                    continue;
+                }
+                let input = channels
+                    .iter()
+                    .position(|&v| v as usize == index)
+                    .ok_or_else(|| anyhow::anyhow!("unexpected knee response driver"))?;
+                match row % 9 {
+                    k @ 0..=2 => out[input].translation[k] = term.factor * 0.01,
+                    k @ 6..=8 => out[input].scale[k - 6] = term.factor,
+                    _ => anyhow::bail!("expected quaternion knee rotation"),
+                }
+            }
+        }
+        let mut next = 0;
+        for rot in self
+            .rotations
+            .iter()
+            .filter(|r| r.levels > 0 && r.row / 9 == joint)
+        {
+            for &(id, q) in &rot.terms {
+                let input = channels
+                    .iter()
+                    .position(|&v| v == id)
+                    .ok_or_else(|| anyhow::anyhow!("unexpected knee rotation driver"))?;
+                ensure!(input >= next, "wrong knee response order");
+                out[input].rotation = q.to_array();
+                next = input + 1;
+            }
+        }
+        ensure!(
+            out.iter().any(|r| *r != super::knee::Response::IDENTITY)
+                && self
+                    .splits
+                    .iter()
+                    .flat_map(|s| s.swing.iter().chain(&s.twist))
+                    .all(|&(id, _)| id as usize != joint),
+            "missing or overwritten knee response"
+        );
+        Ok(out)
+    }
+
     pub fn apply(&self, lod: usize, controls: &[f32], rows: &mut [f32]) {
         rows.fill(0.);
         // Columns of zero-valued controls cost one branch. Each remaining

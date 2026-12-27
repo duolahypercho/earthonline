@@ -20,9 +20,9 @@ use crate::morphs::{FacialController, FacialInput, FacialOutput, SpeechVisemeInp
 use crate::skeleton::JOINTS;
 use crate::{
     CLASS_PERSON, GpuAgent, HERO_AGE_SHIFT, HERO_CLOTH_KIND_SHIFT, HERO_EYE_COLOR_SHIFT,
-    HERO_FLAG_FRECKLES, HERO_FLAG_HAS_HD_BODY, HERO_FLAG_HD_HEAD,
+    HERO_FLAG_HAS_HD_BODY, HERO_FLAG_HD_HEAD,
     HERO_FLAG_IN_BORE, HERO_FLAG_IS_MALE, HERO_FLAG_MORPHS,
-    HERO_FLAG_SEATED, HERO_FLAG_STUBBLE, HERO_MAX_JOINTS, HERO_MAX_SLOTS, HERO_MELANIN_SHIFT,
+    HERO_FLAG_SEATED, HERO_MAX_JOINTS, HERO_MAX_SLOTS, HERO_MELANIN_SHIFT,
     HeroFrameOutput, HeroInstanceData, HeroStrandInstance,
 };
 use eo_sim::output::{CarAccessPhase, HeldPropKind, NpcActivityHint, NpcRichState, SocialState};
@@ -1418,11 +1418,20 @@ impl LivePosePool {
             let motion = &lib.meta.motion;
             let walk_frame = (motion.styled() && has_walk)
                 .then(|| (fract_f32(req.agent.anim) * lib.meta.clip_frames[0] as f32) as usize);
-            let level_tread = !measured_tread
+            // Follow the sampled gait. The player blends a jog into a
+            // walk below running speed and still needs a measured sole.
+            let run_tread = live_motion_on && walker && measured_tread
+                && !action_cue.is_active()
+                && walk_frame.is_some_and(|frame| {
+                    let style = frame / (motion.walk_frames as usize + 1);
+                    motion.styles.get(style).is_some_and(|s| s.kind.is_run())
+                });
+            let level_tread = run_tread || !measured_tread
                 || walk_frame.is_none_or(|frame| actor_retarget::level_tread(motion, frame));
             // Carry controls the upper body. Keep the fitted sole anchored
             // when the same walk gains or loses a held prop.
-            let track_tread = walk && level_tread && (free || (walker && measured_tread) || shoes.is_some());
+            let track_tread = run_tread
+                || (walk && level_tread && (free || (walker && measured_tread) || shoes.is_some()));
             let forward = world_rot * Vec3::Z;
             let yaw = forward.x.atan2(forward.z);
             // Choose the step length before sampling, using the last valid
@@ -1716,6 +1725,8 @@ impl LivePosePool {
                 }
                 if !lib.meta.motion.styled() {
                     track.stride(&mut pose, req.agent, yaw, slot_state.prev_yaw, world_pos - slot_state.prev_world_pos, dt);
+                } else if run_tread {
+                    track.sampled_run(req.agent.speed / scale);
                 } else {
                     track.sampled_walk(&pose, req.agent.speed / scale);
                 }
@@ -2095,7 +2106,27 @@ impl LivePosePool {
             slot_state.last_time = time;
 
             // 6. Emit GPU live bones, morph weights, and HeroInstanceData.
+            let row = out.live_bones.len();
             pose.write_skin_rows(bind, &mut out.live_bones);
+            let mut has_knees = false;
+            if let Some(knees) = cast.and_then(|c| c.knee_rig(req.agent.model)) {
+                let rows = &mut out.live_bones[row..];
+                const FIRST: usize = crate::dna::knee::FIRST as usize;
+                const _: () = assert!(FIRST == LIVE_POSE_JOINTS);
+                const _: () = assert!(FIRST + crate::dna::knee::EXTRA <= HERO_MAX_JOINTS);
+                match knees.evaluate(rows) {
+                    Ok(extra) => {
+                        rows[FIRST * 3..][..extra.len()].copy_from_slice(&extra);
+                        has_knees = true;
+                    }
+                    Err(error) => {
+                        // An invalid input rotation cannot drive a helper.
+                        // Never sample the identity padding as a joint.
+                        static WARN: std::sync::Once = std::sync::Once::new();
+                        WARN.call_once(|| eprintln!("invalid live knee pose: {error}"));
+                    }
+                }
+            }
             out.morph_weights.extend_from_slice(&facial.weights);
             // The articulated head's jaw follows its speech controls. A cavity
             // shadow can be stronger than the corresponding jaw opening.
@@ -2113,6 +2144,9 @@ impl LivePosePool {
             let iris_idx = hero_meta.filter(|h| h.iris_color_idx < 8)
                 .map_or(0, |h| h.iris_color_idx as u32);
             let mut flags = (iris_idx << HERO_EYE_COLOR_SHIFT) & crate::HERO_EYE_COLOR_MASK;
+            if has_knees {
+                flags |= crate::HERO_FLAG_KNEES;
+            }
             if hero_meta.is_some_and(|h| h.has_morphs) {
                 flags |= HERO_FLAG_MORPHS;
             }
@@ -2125,23 +2159,14 @@ impl LivePosePool {
             if req.agent.flags & crate::AGENT_IN_BORE != 0 {
                 flags |= HERO_FLAG_IN_BORE;
             }
-            let mut hair_rgb = [0.22f32, 0.16, 0.12];
+            let hair_rgb = hero_meta.map_or([0.; 3], |hm| hm.hair_rgb);
             if let Some(hm) = hero_meta {
                 if hm.is_male {
                     flags |= HERO_FLAG_IS_MALE;
                 }
                 flags |= ((hm.cloth_kind as u32) & 0x3) << HERO_CLOTH_KIND_SHIFT;
                 flags |= ((hm.age_wrinkle as u32) & 0x3) << HERO_AGE_SHIFT;
-                if hm.has_stubble {
-                    flags |= HERO_FLAG_STUBBLE;
-                }
-                if hm.has_freckles {
-                    flags |= HERO_FLAG_FRECKLES;
-                }
                 flags |= ((hm.skin_melanin as u32) & 0xff) << HERO_MELANIN_SHIFT;
-                if hm.hair_rgb[0] + hm.hair_rgb[1] + hm.hair_rgb[2] > 0.01 {
-                    hair_rgb = hm.hair_rgb;
-                }
             }
             let (_, body_layer) = crate::people::unpack_hd_layer(hd_layer);
             if lib.hd_heads.get(body_layer as usize).is_some_and(|h| !h.body_albedo_bc3.is_empty()) {
@@ -2187,8 +2212,7 @@ impl LivePosePool {
                 physiology: [flush_packed, facial.pupil_dilation, facial.wrinkles[0], facial.wrinkles[1]],
                 eye_target: [world_eye_target.x, world_eye_target.y, world_eye_target.z, facial.blink],
                 hair_dynamics: [slot_state.hair_inertia.x, slot_state.hair_inertia.y, slot_state.hair_inertia.z, wetness],
-                // `hair_tint.rgb` carries exact sampled linear scalp/hair RGB for 3D micro-groom & fur/stubble,
-                // while `hair_tint.a = 0.0` keeps regular artist-painted hair cards 100% untouched.
+                // Preserve source colour, including black. Alpha zero leaves atlas cards untinted.
                 hair_tint: [hair_rgb[0], hair_rgb[1], hair_rgb[2], 0.0],
             };
             dyn_vb_offset = dyn_vb_offset.saturating_add(vert_count);

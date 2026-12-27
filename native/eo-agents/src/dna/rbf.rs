@@ -355,10 +355,122 @@ impl Network {
         })
     }
 
+    /// Export just the six swing samples and the five non-neutral outputs of
+    /// a calf driver. The existing reader has already fitted the interpolant.
+    pub(super) fn calf(&self, start: usize) -> Result<(super::knee::Curve, [u16; 5])> {
+        let mut matching = self
+            .levels
+            .at(0)
+            .iter()
+            .map(|&i| &self.solvers[i as usize])
+            .filter(|s| s.controls.iter().map(|&i| i as usize).eq(start..start + 4));
+        let s = matching.next().context("missing calf solver")?;
+        ensure!(
+            matching.next().is_none()
+                && s.poses.len() == 6
+                && s.kernel.distance == 2
+                && s.kernel.axis == 0
+                && s.kernel.function == 0
+                && s.unconditional
+                && s.inverse.is_some(),
+            "unsupported calf solver"
+        );
+        let mut channels = [0; 6];
+        for (out, &index) in channels.iter_mut().zip(&s.poses) {
+            let p = &self.poses[index as usize];
+            ensure!(
+                p.scale == 1. && p.drivers.is_empty() && p.sinks.len() == 1 && p.sinks[0].1 == 1.,
+                "unsupported calf output"
+            );
+            *out = p.sinks[0].0;
+        }
+        ensure!(
+            (0..6).all(|i| !channels[..i].contains(&channels[i]))
+                && self
+                    .levels
+                    .at(0)
+                    .iter()
+                    .map(|&i| &self.solvers[i as usize])
+                    .filter(|other| !std::ptr::eq(*other, s))
+                    .flat_map(|other| other.poses.iter())
+                    .flat_map(|&id| self.poses[id as usize].sinks.iter())
+                    .all(|&(id, _)| !channels[1..].contains(&id)),
+            "shared calf output"
+        );
+        let inverse = s.inverse.as_ref().context("missing calf interpolant")?;
+        let curve = super::knee::Curve {
+            samples: std::array::from_fn(|i| std::array::from_fn(|j| s.points[i * 4 + j])),
+            inverse: std::array::from_fn(|i| std::array::from_fn(|j| inverse[i * 6 + j])),
+            radius: s.kernel.radius,
+            threshold: s.threshold,
+        };
+        Ok((curve, channels[1..].try_into().unwrap()))
+    }
+
     pub fn apply(&self, lod: usize, controls: &mut [f32], scratch: &mut [f32]) {
         for &i in self.levels.at(lod) {
             self.solvers[i as usize].apply(&self.poses, controls, scratch);
         }
+    }
+}
+
+impl super::knee::Curve {
+    fn kernel(&self) -> Kernel {
+        Kernel {
+            distance: 2,
+            axis: 0,
+            function: 0,
+            radius: self.radius,
+        }
+    }
+
+    pub(super) fn validate(&self) -> Result<()> {
+        ensure!(
+            (0.25..=2.).contains(&self.radius)
+                && (0.0..=0.01).contains(&self.threshold)
+                && self
+                    .samples
+                    .iter()
+                    .all(|&p| p[0] == 0. && glam::Quat::from_array(p).is_normalized())
+                && self.samples[0][3].abs() > 0.99999
+                && self.inverse.iter().flatten().all(|v| v.abs() < 32.),
+            "invalid calf coefficients"
+        );
+        let kernel = self.kernel();
+        for (i, row) in self.inverse.iter().enumerate() {
+            for (j, p) in self.samples.iter().enumerate() {
+                let value: f32 = row
+                    .iter()
+                    .zip(&self.samples)
+                    .map(|(&x, q)| x * kernel.weight(q, p))
+                    .sum();
+                ensure!(
+                    (value - if i == j { 1. } else { 0. }).abs() < 0.002,
+                    "wrong calf interpolant"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn weights(&self, q: glam::Quat) -> [f32; 5] {
+        let kernel = self.kernel();
+        let mut input = q.to_array();
+        kernel.convert(&mut input);
+        let basis = self.samples.map(|p| kernel.weight(&p, &input));
+        let values = self.inverse.map(|row| {
+            row.iter()
+                .zip(basis)
+                .map(|(&x, b)| x * b)
+                .sum::<f32>()
+                .clamp(0., 1.)
+        });
+        let sum = values.iter().sum::<f32>();
+        let scale = if sum > 0. { 1. / sum } else { 1. };
+        std::array::from_fn(|i| {
+            let value = values[i + 1] * scale;
+            if value > self.threshold { value } else { 0. }
+        })
     }
 }
 

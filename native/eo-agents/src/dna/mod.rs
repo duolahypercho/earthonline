@@ -10,6 +10,7 @@ pub mod body;
 mod controls;
 pub mod identity;
 mod joints;
+pub mod knee;
 mod rbf;
 mod reader;
 mod surface;

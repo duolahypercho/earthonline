@@ -4,10 +4,7 @@
 mod arms;
 mod surface;
 
-pub use surface::{
-    ATLAS_LEVELS, ATLAS_RES, ROUGH_CLOTH, ROUGH_GEAR, ROUGH_GLASS, ROUGH_HAIR,
-    ROUGH_HEAD, ROUGH_SKIN, bc_format, bc_level_bytes, bc_level_rgba,
-};
+pub use surface::{ATLAS_LEVELS, ATLAS_RES, bc_format, bc_level_bytes, bc_level_rgba};
 pub(crate) use surface::{compress_hd_chain, compute_mikkt_tangents};
 
 use crate::motion::{RbClip, Role, StyleCycle};

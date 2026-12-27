@@ -1575,7 +1575,7 @@ eo-render	lib	agents::tests::the_car_rt_module_splices_in_and_validates	2.70
 eo-render	lib	agents::tests::the_contact_joints_are_the_libraries	0.00
 eo-render	lib	agents::tests::the_cull_and_shadow_shaders_validate_with_three_classes	0.02
 eo-render	lib	agents::tests::the_npc_fade_compiles_in_and_out	0.79
-eo-render	lib	agents::tests::the_people_classes_read_back_from_the_cooks_roughness	0.00
+eo-render	lib	agents::tests::the_people_classes_follow_explicit_roles_across_all_roughness_codes	0.00
 eo-render	lib	agents::tests::the_people_shading_compiles_in_and_out	15.22
 eo-render	lib	agents::tests::the_rear_lamps_compile_in_and_out_of_the_gather	0.09
 eo-render	lib	agents::tests::the_shaders_bore_flags_are_the_feeds	0.00

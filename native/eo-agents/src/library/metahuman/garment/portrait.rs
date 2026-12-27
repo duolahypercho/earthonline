@@ -114,7 +114,15 @@ impl Panel {
         }
         let local = (p - Vec3::Y * self.hem) / self.length;
         let hem = self.length * envelope::drape(local, self.upper);
-        panel.lerp(hem, clearance)
+        let adjusted = panel.lerp(hem, clearance);
+        // The front edge crosses the shorts in deep hip flexion. Give
+        // the overlapping part a slight lift and clearance before the
+        // panel turns inward. Preserve the side seams and the back.
+        let front = p + adjusted;
+        let allowance = envelope::ease((0.075 - (front.y - self.hem)) / 0.060)
+            * envelope::ease((0.145 - front.x.abs()) / 0.070)
+            * envelope::ease((front.z - 0.105) / 0.028);
+        adjusted + Vec3::new(0., 0.002, 0.001) * allowance
     }
 }
 
@@ -142,8 +150,56 @@ fn opening(mesh: &mut Mesh, bind: &[[f32; 3]], foot: usize) {
     if !(0.025..=0.060).contains(&rise) {
         return;
     }
-    for (v, e) in mesh.tier.vertices.iter_mut().zip(&mesh.extra) {
-        if !upper(v, e) || v.pos[1] <= bind[foot][1] {
+    let ankle = Vec3::from(bind[foot]);
+    let side = ankle.x.signum();
+    // The top opening can clear the ankle but still pinch the medial
+    // malleolus one row lower. Measure the skin and upper at that height.
+    let mut skin = f32::MAX;
+    let mut leather = f32::MAX;
+    for (v, e) in mesh.tier.vertices.iter().zip(&mesh.extra) {
+        let p = Vec3::from(v.pos) - ankle;
+        if p.x.abs() >= 0.06 || p.z.abs() >= 0.04 || !(0.0..0.025).contains(&p.y) {
+            continue;
+        }
+        if matches!(e.attrs, [150, _, _, 0x52]) {
+            skin = skin.min(side * p.x);
+        } else if upper(v, e) {
+            leather = leather.min(side * p.x);
+        }
+    }
+    let gap = skin - leather;
+    let relief = if skin < 0. && leather < 0. && gap.abs() < 0.010 {
+        (0.003 - gap).clamp(0., 0.003)
+    } else {
+        0.
+    };
+    let adjustment = |p: Vec3| {
+        let local = p - ankle;
+        let medial = envelope::ease((-local.x * side - 0.007) / 0.020);
+        let height = envelope::ease((local.y + 0.018) / 0.025);
+        let depth = envelope::ease((0.070 - local.z.abs()) / 0.020);
+        Vec3::X * (-side * relief * medial * height * depth)
+    };
+    for (v, e) in mesh.tier.vertices.iter_mut().zip(&mut mesh.extra) {
+        if !upper(v, e) {
+            continue;
+        }
+        let p = Vec3::from(v.pos);
+        let delta = adjustment(p);
+        if delta != Vec3::ZERO {
+            let q = p + delta;
+            v.pos = q.to_array();
+            let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| {
+                axis + (adjustment(p + 0.001 * axis) - adjustment(p - 0.001 * axis)) / 0.002
+            });
+            envelope::transport(v, e, axes);
+            if e.attrs[0] == 149 {
+                // Keep the material coordinates in the ankle frame used by the lace fit.
+                e.hd_uv[0] =
+                    (65535. * ((q.x - ankle.x) * side / 0.16 + 0.5).clamp(0., 1.)).round() as u16;
+            }
+        }
+        if v.pos[1] <= ankle.y {
             continue;
         }
         // Limit the gradient at the back of the opening. Transferring
@@ -274,6 +330,65 @@ mod tests {
         for (v, orig) in after.iter().zip(before) {
             assert_eq!(v.joints, orig.joints);
             assert_eq!(v.weights, orig.weights);
+        }
+    }
+
+    #[test]
+    fn the_waistband_relief_is_local_to_the_front_turn() {
+        let panel = Panel {
+            hem: 0.9,
+            length: 0.60,
+            upper: 0.52,
+            span: 0.50,
+            chest: 0.84,
+            bridge: 0.,
+        };
+        for (p, correction) in [
+            (Vec3::new(0.04, 0.91, 0.16), Vec3::new(0., 0.002, 0.001)),
+            (Vec3::new(0.04, 0.91, -0.16), Vec3::ZERO),
+            (Vec3::new(0.16, 0.91, 0.08), Vec3::ZERO),
+            (Vec3::new(0.04, 0.979, 0.16), Vec3::ZERO),
+        ] {
+            let local = (p - Vec3::Y * panel.hem) / panel.length;
+            let baseline = panel.length * envelope::drape(local, panel.upper);
+            assert!((panel.offset(p) - baseline - correction).length() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn measured_medial_contact_releases_only_the_crowded_side() {
+        for side in [-1., 1.] {
+            let foot = if side > 0. { J_L_FOOT } else { J_R_FOOT };
+            let mut bind = [[0.; 3]; 55];
+            bind[foot] = [side * 0.13, 0.08, 0.];
+            let mut mesh = empty();
+            let upper = [149, 0, 255, 9];
+            vertex(&mut mesh, [side * 0.095, 0.10, 0.], upper, foot);
+            vertex(&mut mesh, [side * 0.165, 0.10, 0.], upper, foot);
+            vertex(&mut mesh, [side * 0.130, 0.12, 0.05], upper, foot);
+            vertex(&mut mesh, [side * 0.095, 0.05, 0.], upper, foot);
+            vertex(
+                &mut mesh,
+                [side * 0.094, 0.10, 0.],
+                [150, 0, 255, 0x52],
+                foot - 1,
+            );
+            let before = mesh.tier.vertices.clone();
+            opening(&mut mesh, &bind, foot);
+            let after = &mesh.tier.vertices;
+            assert!((after[0].pos[0] - side * 0.092).abs() < 1e-6);
+            assert_eq!(after[1].pos, before[1].pos);
+            assert_eq!(after[2].pos, before[2].pos);
+            assert_eq!(after[3..], before[3..]);
+            assert_eq!(after[0].uv, before[0].uv);
+            assert_eq!(after[0].weights, after[1].weights);
+            assert_eq!(after[0].joints, after[1].joints);
+            assert_eq!(mesh.extra[0].tangent[3], -127);
+
+            mesh.tier.vertices = before.clone();
+            mesh.tier.vertices[4].pos[0] = side * 0.103;
+            opening(&mut mesh, &bind, foot);
+            assert_eq!(mesh.tier.vertices[0].pos, before[0].pos);
         }
     }
 

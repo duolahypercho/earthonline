@@ -77,7 +77,7 @@ pub struct Atlas {
 
 /// High-resolution head, hair and body textures with separate mip chains.
 ///
-/// Each map is a concatenated BC mip chain from `res` down to 4 px:
+/// Each BC mip chain runs down to 4 px. Groom charts are capped at 2048 px.
 /// - `head_albedo_bc3`: BC3 sRGB head color (RGB) + facial zone oiliness/mask (A)
 /// - `head_normal_bc5`: BC5 tangent-space head normal XY
 /// - `hair_albedo_bc3`: BC3 sRGB hair/lash color (RGB) + coverage-preserved soft alpha (A)
@@ -123,41 +123,55 @@ impl HdHeadLayer {
         crate::skeleton::bc_level_rgba(1, &self.head_normal_bc5[..n], self.res)
     }
 
-    /// Decode level-0 `hair_albedo_bc3` to RGBA8 sRGB (`res * res * 4` bytes).
+    // Hair is bound on the source groom chart. Body resolution is
+    // independent of the head. Read only the first level in either chain.
+    fn decode_level(data: &[u8], format: usize, res: u32) -> Vec<u8> {
+        if res == 0 {
+            return Vec::new();
+        }
+        let n = crate::skeleton::bc_level_bytes(format, res);
+        let Some(level) = data.get(..n) else { return Vec::new() };
+        crate::skeleton::bc_level_rgba(format, level, res)
+    }
+
     pub fn hair_albedo_rgba0(&self) -> Vec<u8> {
-        let n = crate::skeleton::bc_level_bytes(0, self.res);
-        if self.hair_albedo_bc3.len() < n || self.res == 0 {
-            return vec![];
-        }
-        crate::skeleton::bc_level_rgba(0, &self.hair_albedo_bc3[..n], self.res)
+        Self::decode_level(&self.hair_albedo_bc3, 0, self.res.min(2048))
     }
 
-    /// Decode level-0 `hair_aux_bc3` to RGBA8 linear (`R=opacity, G=flow_u, B=flow_v, A=root_to_tip`).
     pub fn hair_aux_rgba0(&self) -> Vec<u8> {
-        let n = crate::skeleton::bc_level_bytes(0, self.res);
-        if self.hair_aux_bc3.len() < n || self.res == 0 {
-            return vec![];
-        }
-        crate::skeleton::bc_level_rgba(0, &self.hair_aux_bc3[..n], self.res)
+        Self::decode_level(&self.hair_aux_bc3, 0, self.res.min(2048))
     }
 
-    /// Decode level-0 `body_albedo_bc3` to RGBA8 sRGB (`RGB` = color, `A` = exposed body-skin mask).
+    fn body_size(&self) -> u32 {
+        if self.body_res == 0 { self.res } else { self.body_res }
+    }
+
     pub fn body_albedo_rgba0(&self) -> Vec<u8> {
-        let n = crate::skeleton::bc_level_bytes(0, self.res);
-        if self.body_albedo_bc3.len() < n || self.res == 0 {
-            return vec![];
-        }
-        crate::skeleton::bc_level_rgba(0, &self.body_albedo_bc3[..n], self.res)
+        Self::decode_level(&self.body_albedo_bc3, 0, self.body_size())
     }
 
-    /// Decode level-0 `body_normal_bc5` to RGBA8 tangent normal (`res * res * 4` bytes).
     pub fn body_normal_rgba0(&self) -> Vec<u8> {
-        let n = crate::skeleton::bc_level_bytes(1, self.res);
-        if self.body_normal_bc5.len() < n || self.res == 0 {
-            return vec![];
-        }
-        crate::skeleton::bc_level_rgba(1, &self.body_normal_bc5[..n], self.res)
+        Self::decode_level(&self.body_normal_bc5, 1, self.body_size())
     }
+}
+
+#[test]
+fn portrait_detail_maps_keep_their_own_resolution() {
+    let mut layer = HdHeadLayer {
+        res: 16, body_res: 8, body_albedo_bc3: vec![0; 80], body_normal_bc5: vec![0; 64],
+        ..Default::default()
+    };
+    assert_eq!(layer.body_albedo_rgba0().len(), 8 * 8 * 4);
+    let normals = layer.body_normal_rgba0();
+    assert_eq!(normals.len(), 8 * 8 * 4);
+    assert!(normals.chunks_exact(4).all(|p| p[3] == 255));
+    layer.body_normal_bc5.pop();
+    assert!(layer.body_normal_rgba0().is_empty());
+    layer.body_res = 0;
+    assert!(layer.body_albedo_rgba0().is_empty());
+    layer.res = 8;
+    assert_eq!(layer.body_albedo_rgba0().len(), 8 * 8 * 4);
+
 }
 
 /// Per-person hero metadata stored in `Library::meta.hero_models` (indexed by model or lookup).
@@ -172,17 +186,13 @@ pub struct HeroModelMeta {
     pub hd_head_layer: u32,
     /// True if at least one vertex of this LOD0 mesh has sparse morph deltas.
     pub has_morphs: bool,
-    /// True for male characters (enables subtle jaw/upper-lip chromophore & stubble relief).
+    /// Male presentation recorded by the actor manifest.
     pub is_male: bool,
     /// Dominant upper-body cloth weave hint (`0=cotton, 1=knit, 2=denim, 3=wool`).
     pub cloth_kind: u8,
     /// Age / wrinkle maturity tier (`0=young, 1=adult, 2=mature, 3=elder`).
     pub age_wrinkle: u8,
-    /// True if this model carries 3D jaw/chin/upper-lip stubble shells.
-    pub has_stubble: bool,
-    /// True if this model carries subtle organic sun-freckles across nose & upper cheeks.
-    pub has_freckles: bool,
-    /// Sampled linear scalp/hair RGB (`[0.018..0.72]`) driving 3D micro-groom & fur/stubble color.
+    /// Linear scalp and hair RGB supplied by the installed actor.
     pub hair_rgb: [f32; 3],
     /// Sampled cheek melanin index (`0` = fairest pale .. `255` = deepest melanin) for adaptive SSS/specular.
     pub skin_melanin: u8,

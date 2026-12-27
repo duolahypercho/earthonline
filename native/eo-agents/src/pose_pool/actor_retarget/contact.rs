@@ -53,6 +53,7 @@ pub(in crate::pose_pool) struct Footing {
     previous: Option<[[Quat; 2]; 2]>,
     dt: f32,
     speed: f32,
+    flight: bool,
 }
 
 fn yaw_delta(a: f32, b: f32) -> f32 {
@@ -71,6 +72,12 @@ impl Footing {
     pub(in crate::pose_pool) fn shared_bind_turn(&mut self, yaw: f32, dt: f32, standing: bool) {
         self.turn(yaw, dt, standing && self.turning(yaw));
         self.standing = standing;
+    }
+
+    pub(in crate::pose_pool) fn sampled_run(&mut self, speed: f32) {
+        self.speed = speed;
+        self.flight = true;
+        self.sampled_z = None;
     }
 
     // A shoe can skim the floor in a captured walk. Toe height alone
@@ -105,6 +112,7 @@ impl Footing {
         self.sampled_lift = [0.; 2];
         self.dt = dt;
         self.speed = 0.;
+        self.flight = false;
         if !standing {
             self.turn = None;
             return;
@@ -455,7 +463,12 @@ impl ActorRest {
         // remove only the penetration or common gap introduced by blending.
         let low = support.map(|p| p.0);
         let swing = tracks.as_ref().map_or([0.; 2], |t| t.sampled_lift);
-        let gap = (low[0] + swing[0]).min(low[1] + swing[1]).max(0.);
+        let flight = tracks.as_ref().is_some_and(|t| t.flight);
+        let gap = if flight {
+            0.
+        } else {
+            (low[0] + swing[0]).min(low[1] + swing[1]).max(0.)
+        };
         let forward = rotation * Vec3::Z;
         let yaw = forward.x.atan2(forward.z);
         let mut heading = [yaw; 2];
@@ -471,14 +484,21 @@ impl ActorRest {
             let world = rotation * ankle;
             let prev = tracks.as_ref().and_then(|t| t.feet[i]);
             let gait = tracks.as_ref().and_then(|t| t.step[i]);
-            let lift = if let Some((lift, _)) = gait {
+            let lift = if flight {
+                // Seat only the approaching sole. Above 25 mm use the full
+                // sampled clearance, even when both shoes are in flight.
+                low[i].max(0.) * crate::pose_pool::smoothstep(0.0055, 0.025, low[i])
+            } else if let Some((lift, _)) = gait {
                 lift
-            } else if let Some(track) = tracks.as_ref().filter(|t| t.standing) {
-                // Authored idles may put both soles slightly above the floor. Carry
-                // their relative height until a turn takes over the support leg.
-                if track.turn.is_some() { track.lift(i) } else { low[i] - low[0].min(low[1]) }
+            } else if let Some(track) = tracks.as_ref().filter(|t| t.turn.is_some()) {
+                // A turn step replaces the sampled swing. The other shoe
+                // carries the body even if a fading walk still lifts it.
+                track.lift(i)
+            } else if tracks.as_ref().is_some_and(|t| t.standing) {
+                // Retain relative height on a captured standing pose.
+                low[i] - low[0].min(low[1])
             } else {
-                (low[i] - gap).max(swing[i]).max(tracks.as_ref().map_or(0., |t| t.lift(i)))
+                (low[i] - gap).max(swing[i])
             };
             // A touchdown inside the existing contact tolerance
             // settles on the support plane before the tread reports a plant.
@@ -645,6 +665,45 @@ pub(in crate::pose_pool) fn shoe_fixture(bind: &[[f32; 3]]) -> Vec<AgentVertex> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_running_tread_keeps_flight_and_anchors_only_the_landing_shoe() {
+        let bind = crate::npc_live_motion::canonical_bip_bind();
+        let rest = ActorRest::with_footwear(&bind, &shoe_fixture(&bind)).unwrap();
+        let mut track = Footing::default();
+        let mut previous = None;
+        for (i, lift) in [0.075, 0.031, 0.004, -0.003, 0.002, 0.034].into_iter().enumerate() {
+            let mut pose = BipPose::bind(&bind);
+            let origin = Vec3::Z * (i as f32 * 0.060);
+            for (j, y) in [(J_L_FOOT, lift), (J_R_FOOT, 0.081)] {
+                pose.pos[j].y += y;
+                pose.pos[j + 1].y += y;
+            }
+            track.turn(0., 1. / 60., false);
+            track.sampled_run(3.6);
+            let result = rest.grounded(
+                &pose, origin, Quat::IDENTITY, 1., |_, _| 0., Some(&mut track),
+            ).unwrap();
+            let gap = |side: usize| rest.shoes[side].lowest(&result, &bind, ANKLES[side]).0;
+            assert!((gap(1) - 0.081).abs() < 0.00001);
+            assert!((gap(0) - if lift < 0.0055 { 0. } else { lift }).abs() < 0.00001);
+            let [left, right] = track.planted(&bind, 1.);
+            assert!(right.is_none());
+            assert_eq!(left.is_some(), lift < 0.0055);
+            let point = left.map(|_| {
+                let heel = rest.shoes[0].points[0].0;
+                origin + result.pos[J_L_FOOT]
+                    + result.dq[J_L_FOOT] * (heel - Vec3::from(bind[J_L_FOOT]))
+            });
+            if let (Some(a), Some(b)) = (previous, point) {
+                assert!(b.distance(a) < 0.00001);
+            }
+            previous = point;
+            for j in 9..J_L_FOOT - 2 {
+                assert_eq!(result.dq[j], pose.dq[j]);
+            }
+        }
+    }
 
     #[test]
     fn a_low_swing_releases_the_moving_shoe_without_lifting_its_support() {

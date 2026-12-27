@@ -35,8 +35,6 @@ const HERO_IFLAG_IS_MALE: u32 = 512u;
 const HERO_CLOTH_KIND_SHIFT: u32 = 10u;
 const HERO_IFLAG_HAS_HD_BODY: u32 = 4096u;
 const HERO_AGE_SHIFT: u32 = 13u;
-const HERO_IFLAG_STUBBLE: u32 = 32768u;
-const HERO_IFLAG_FRECKLES: u32 = 65536u;
 // (`--npc-realism`; packed in unused bits 18..23 of HeroInstance::rig_info.w, zero extra bytes)
 const HERO_IFLAG_SWEAT_SHIFT: u32 = 18u;
 const HERO_IFLAG_SWEAT_MASK: u32 = 0x3c0000u;
@@ -80,13 +78,10 @@ fn hero_hair_reflection(n: vec3<f32>, t: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
 
 const HERO_MELANIN_SHIFT: u32 = 24u;
 
-// Procedural 3D Micro-Groom kinds encoded as `world_thick.w = 2.0 + kind` (locked #117, #155, #209).
+// Source fibre kinds encoded as world_thick.w = 2.0 + kind.
 const HERO_GROOM_FLYAWAY: u32 = 1u;
 const HERO_GROOM_EYEBROW: u32 = 2u;
 const HERO_GROOM_EYELASH: u32 = 3u;
-const HERO_GROOM_STUBBLE: u32 = 4u;
-const HERO_GROOM_SCALP_CARD: u32 = 5u;
-const HERO_GROOM_TEAR_MENISCUS: u32 = 6u;
 
 const HERO_MORPH_WEIGHT_VECS: u32 = 17u;
 
@@ -150,7 +145,7 @@ const HERO_CLUSTER_CAP: u32 = 32u;
 @group(0) @binding(0) var<uniform> hframe: HeroFrame;
 @group(0) @binding(1) var<storage, read> h_instances: array<HeroInstance>;
 @group(0) @binding(2) var<storage, read> h_materials: array<HeroMaterial>;
-// Standard crowd atlas fallback (always bound)
+// Measured ordinary surface atlas shared by all distance tiers.
 @group(0) @binding(3) var h_atlas_albedo: texture_2d_array<f32>;
 @group(0) @binding(4) var h_atlas_normal: texture_2d_array<f32>;
 @group(0) @binding(5) var h_atlas_orm: texture_2d_array<f32>;
@@ -159,12 +154,6 @@ const HERO_CLUSTER_CAP: u32 = 32u;
 @group(0) @binding(7) var h_hd_normal: texture_2d_array<f32>;
 @group(0) @binding(8) var h_hd_hair_albedo: texture_2d_array<f32>;
 @group(0) @binding(9) var h_hd_hair_aux: texture_2d_array<f32>;
-// Shared hero detail pack (`public/assets/characters/hero/` or procedural fallback)
-@group(0) @binding(10) var h_pore_detail: texture_2d<f32>;
-@group(0) @binding(11) var h_face_zones: texture_2d<f32>;
-@group(0) @binding(12) var h_iris_atlas: texture_2d<f32>;
-@group(0) @binding(13) var h_hair_strands: texture_2d<f32>;
-@group(0) @binding(14) var h_hair_flow: texture_2d<f32>;
 @group(0) @binding(15) var h_samp_clamp: sampler;
 @group(0) @binding(16) var h_samp_repeat: sampler;
 // Deep Opacity Map uniform (96 bytes, shared with `people_strands.rs`).
@@ -1187,26 +1176,9 @@ fn hero_ign(px: vec2<f32>, frame: f32) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
 
-// Hash helper for micro-detail procedural fallbacks.
+// Stable textile and hair detail sampling.
 fn hero_hash21(p: vec2<f32>) -> f32 {
     var p3 = fract(vec3<f32>(p.xyx) * 0.1031);
     p3 = p3 + dot(p3, p3.yzx + 33.33);
     return fract((p3.x + p3.y) * p3.z);
-}
-
-// Classify atlas roughness when vertex carries HERO_ROLE_UNKNOWN.
-fn hero_fallback_role(rough: f32) -> u32 {
-    if (rough >= 0.47 && rough < 0.53) {
-        return HERO_ROLE_FACE_SKIN;
-    }
-    if (rough >= 0.53 && rough < 0.58) {
-        return HERO_ROLE_BODY_SKIN;
-    }
-    if (rough >= 0.42 && rough < 0.47) {
-        return HERO_ROLE_HAIR;
-    }
-    if (rough >= 0.75 && rough < 0.95) {
-        return HERO_ROLE_CLOTH;
-    }
-    return HERO_ROLE_GEAR;
 }

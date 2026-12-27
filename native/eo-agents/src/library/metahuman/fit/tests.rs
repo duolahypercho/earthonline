@@ -21,6 +21,61 @@ fn optional() -> Option<(PathBuf,PathBuf)> {
     Some((std::env::var_os("EO_METAHUMAN_ACTOR").expect("supply corresponding actor pack").into(),dir.into()))
 }
 
+fn assert_live_knees(lib: &Library, model: u32, registered: bool) {
+    use crate::{HERO_FLAG_KNEES, HERO_MAX_JOINTS, feed::player_body,
+                pose_pool::{LiveHeroRequest, LivePosePool}};
+    let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+    assert_eq!(cast.knee_rig(model).is_some(), registered);
+    let model_mesh = lib.models[model as usize];
+    let full = lib.meshes[model_mesh.meshes[0] as usize].base_vertex as usize;
+    let next = lib.meshes[model_mesh.meshes[1] as usize].base_vertex as usize;
+    let live = lib.meshes[cast.portrait_mesh_for(model).unwrap() as usize].base_vertex as usize;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut counts = [0; 2];
+    for (index, weight) in cast.knee_weights() {
+        let i = index as usize;
+        assert!(seen.insert(i));
+        assert!((full..next).contains(&i) || i >= live);
+        counts[usize::from(i >= live)] += 1;
+        assert_eq!(lib.hero_extra[i].morph_vertex, u32::MAX);
+        assert!(lib.vertices[i].joints.iter().all(|&joint| joint < 55));
+        assert_eq!(weight.weights.iter().map(|&w| w as u16).sum::<u16>(), 255);
+        assert!(weight.joints.iter().all(|&joint| joint < 63));
+    }
+    if registered {
+        assert!(counts[0] > 1000 && counts[1] > 50 && counts[1] < counts[0], "{counts:?}");
+    } else {
+        assert_eq!(counts, [0; 2]);
+    }
+    let mut pool = LivePosePool::new(1);
+    let mut moved = false;
+    for tick in 0..40 {
+        let time = tick as f64 / 60.;
+        let z = time * 1.3;
+        let mut agent = player_body(lib, [0., 0., z], 0., 1.3, z / 1.43, time).unwrap();
+        agent.flags = 0;
+        agent.model = model;
+        agent.scale = lib.meta.model_scale(model) as f32;
+        let request = LiveHeroRequest {
+            citizen_key: 42, agent_index: 0, agent: &agent, rich: None,
+            region_origin: [0.; 2], dist_to_cam: 1.14, seated_wheel_local: None,
+            seated_steer_rad: 0., ev100: 14., cold_fog: 0., rain_wetness: 0.,
+            wind_world: Vec3::ZERO, emit_strands: false, pose_override: None,
+        };
+        let (frame, _) = pool.evaluate(lib, &[request], time, |_, _| 0.);
+        assert_eq!(frame.live_bones.len(), HERO_MAX_JOINTS * 3);
+        let info = frame.instances[0].rig_info;
+        assert_eq!(info[1], 55);
+        assert_eq!(info[3] & HERO_FLAG_KNEES != 0, registered);
+        if let Some(knees) = cast.knee_rig(model) {
+            let rows = knees.evaluate(&frame.live_bones[..165]).unwrap();
+            assert_eq!(frame.live_bones[165..189], rows);
+            moved |= rows.iter().any(|row| row[3].abs() > 0.001);
+        }
+    }
+    assert_eq!(moved, registered);
+}
+
 #[test]
 fn metahuman_authored_actor_needs_the_matching_bind_and_keeps_measured_size() {
     let Some(root) = std::env::var_os("EO_METAHUMAN_STUDIES").map(PathBuf::from) else {
@@ -50,6 +105,7 @@ fn metahuman_authored_actor_needs_the_matching_bind_and_keeps_measured_size() {
         let cast = lib.meta.metahuman_actor.as_ref().unwrap();
         let model = cast.models[0];
         assert_eq!(cast.source_male(0), Some(male));
+        assert_live_knees(&lib, model, profile.join("knees.bin").exists());
         origins.insert(cast.source_head(0).unwrap().to_owned());
         fits.insert(cast.fitted_head(0).unwrap().to_owned());
         assert_eq!(cast.actor_bind(model).unwrap(), pivots);
@@ -118,6 +174,7 @@ fn metahuman_ensemble_keeps_each_pose_and_vertex_map_on_its_own_model() {
         assert_eq!(lib.meshes[live as usize].pad[..2], [model.skeleton, 55]);
         assert!(cast.speech_rig_for(id));
         let expression = std::fs::read(actor.join(dir).join("expressions.eoa")).unwrap();
+        super::super::actions::measured::assert_fitted_action_surfaces(&lib, id, lod0..lod1);
         if expression.starts_with(b"EOA2") {
             let mut found = [0usize; 3];
             for v in &lib.hero_extra[lod0..lod1] {

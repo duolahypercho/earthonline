@@ -85,9 +85,11 @@ pub(crate) fn apply(source: String) -> String {
     // (the line `--hero-light-field-receivers` carries over too)
     s = once(s, "+ hero_ssgi_bounce(ao_s.rgb) * out_w;",
         "+ hero_ssgi_bounce(ao_s.rgb) * out_w; hb_ao = mix(1.0, clamp(ao_s.a, 0.65, 1.0), mix(0.24, 0.52, sky_seal));");
-    // skin's own ground bounce is in the cache's light already
-    if s.contains("return h_ground_bounce[slot].rgb * lower;") {
-        s = once(s, "return h_ground_bounce[slot].rgb * lower;", "return h_ground_bounce[slot].rgb * lower * (1.0 - hb_share);");
+    // Screen taps and the character probe both cover ground return.
+    // Cache coverage displaces the same fraction of either estimate.
+    if s.contains("fn hskin_ground_bounce(") {
+        s = once(s, "fn hskin_rig_share() -> f32 { return 1.0; }",
+            "fn hskin_rig_share() -> f32 { return 1.0 - hb_share; }");
     }
     // the fur's and the strands' fragments must know their person before they ask
     if s.contains("fn hero_fur_eval(in: HeroFurVertOut) -> vec4<f32> {") {
