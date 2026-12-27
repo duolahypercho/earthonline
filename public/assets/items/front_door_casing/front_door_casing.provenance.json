@@ -1,0 +1,178 @@
+{
+ "version": "front-front_door_casing-v2",
+ "title": "front_door_casing",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "modelled from scratch: moulded street casing with a head cap, jamb lining and street-side stop, worn wooden threshold",
+  "The texture set front_door_casing is shared by every item that names it; it was painted from all the sources listed for that set."
+ ],
+ "pivotAnchor": "middle of the opening, landing floor, middle of the leaf thickness; +Z street",
+ "assets": {
+  "front_door_casing": {
+   "path": "external/household-items/front_door_casing/front_door_casing-b7807be0.glb",
+   "sha256": "b7807be0fa0e37f1e19da108ffeeccf9eea83246de0e586d822ef0a002f0b46c",
+   "bytes": 1257200,
+   "triangles": 1730,
+   "dimensionsM": [
+    1.1636,
+    2.184,
+    0.15
+   ],
+   "sourceSha256": "b7807be0fa0e37f1e19da108ffeeccf9eea83246de0e586d822ef0a002f0b46c",
+   "sourceBytes": 1257200
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "PaintedWood009C_4K-JPG_Color.jpg",
+   "asset": "PaintedWood009C",
+   "page": "https://ambientcg.com/a/PaintedWood009C",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+   "sha256": "ba430f71d88a15078efeb9bbfc21e52515d56c36edd5cfe5858998d9e04b67ac",
+   "source_sha256": "ea050ecd278105ad1096cabfd3aaffdc997e090407e9466795e209f33b909988",
+   "bytes": 1660403
+  },
+  {
+   "file": "PaintedWood009C_4K-JPG_NormalGL.jpg",
+   "asset": "PaintedWood009C",
+   "page": "https://ambientcg.com/a/PaintedWood009C",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+   "sha256": "3830a8ba24a2fb9b748cf870fe6d3d49e2fed93cacafeb188d5d951c85e7beb6",
+   "source_sha256": "11bc940d751734e633b56292d93a46837ff59bc31b1a88db0ca7535ed3d51370",
+   "bytes": 2291394
+  },
+  {
+   "file": "PaintedWood009C_4K-JPG_Roughness.jpg",
+   "asset": "PaintedWood009C",
+   "page": "https://ambientcg.com/a/PaintedWood009C",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+   "sha256": "a8cf1355dc6bdf6407e9518ee3d4be53ef7f538d57858950fbaacb17d09d6676",
+   "source_sha256": "e5a2cb13ede96499d12b987996a921db94976031792f01a63a102f82a7240df8",
+   "bytes": 1253010
+  },
+  {
+   "file": "oak_veneer_01_arm_4k.jpg",
+   "asset": "oak_veneer_01",
+   "page": "https://polyhaven.com/a/oak_veneer_01",
+   "author": "Jenelle van Heerden",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_01/oak_veneer_01_arm_4k.jpg",
+   "sha256": "114a5f9f9422c4fe12339ea98ec72ccd8ce1a1cf7d3b33b5fbe567e448a06586",
+   "source_sha256": "114a5f9f9422c4fe12339ea98ec72ccd8ce1a1cf7d3b33b5fbe567e448a06586",
+   "bytes": 21094151
+  },
+  {
+   "file": "oak_veneer_01_diff_4k.jpg",
+   "asset": "oak_veneer_01",
+   "page": "https://polyhaven.com/a/oak_veneer_01",
+   "author": "Jenelle van Heerden",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_01/oak_veneer_01_diff_4k.jpg",
+   "sha256": "7e8c64811e580ef6664c20524606359c739e6fe030eff5c2c06c3482ecc8b1cf",
+   "source_sha256": "7e8c64811e580ef6664c20524606359c739e6fe030eff5c2c06c3482ecc8b1cf",
+   "bytes": 12587069
+  },
+  {
+   "file": "oak_veneer_01_nor_gl_4k.jpg",
+   "asset": "oak_veneer_01",
+   "page": "https://polyhaven.com/a/oak_veneer_01",
+   "author": "Jenelle van Heerden",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_01/oak_veneer_01_nor_gl_4k.jpg",
+   "sha256": "e9bb26f63682773895ce3f0dfd9a43554a719c4caae65b6bcf41712ecfaf3d26",
+   "source_sha256": "e9bb26f63682773895ce3f0dfd9a43554a719c4caae65b6bcf41712ecfaf3d26",
+   "bytes": 11584844
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "scripts": {
+   "lib.py": "dd5839670be5952b104945baf5b6c8c89c6f274d18fdcfe25d5d25a6219f7454",
+   "common.py": "2afee0aed3f34811ac2dc62ca90c9f5875b13ca3f5a934f6369d631f91f3ce78",
+   "ao.py": "3410423039ac99ea9e37c9ccd6717719ca6b9c0f5244fa68398439876dc2b665",
+   "casing.py": "a9c14b6044459566fa5827289e72df72110b2eba393c765ecc5e8d14410ae479"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "PaintedWood009C_4K-JPG_Color.jpg",
+    "asset": "PaintedWood009C",
+    "page": "https://ambientcg.com/a/PaintedWood009C",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+    "sha256": "ba430f71d88a15078efeb9bbfc21e52515d56c36edd5cfe5858998d9e04b67ac",
+    "source_sha256": "ea050ecd278105ad1096cabfd3aaffdc997e090407e9466795e209f33b909988",
+    "bytes": 1660403
+   },
+   {
+    "file": "PaintedWood009C_4K-JPG_NormalGL.jpg",
+    "asset": "PaintedWood009C",
+    "page": "https://ambientcg.com/a/PaintedWood009C",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+    "sha256": "3830a8ba24a2fb9b748cf870fe6d3d49e2fed93cacafeb188d5d951c85e7beb6",
+    "source_sha256": "11bc940d751734e633b56292d93a46837ff59bc31b1a88db0ca7535ed3d51370",
+    "bytes": 2291394
+   },
+   {
+    "file": "PaintedWood009C_4K-JPG_Roughness.jpg",
+    "asset": "PaintedWood009C",
+    "page": "https://ambientcg.com/a/PaintedWood009C",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+    "sha256": "a8cf1355dc6bdf6407e9518ee3d4be53ef7f538d57858950fbaacb17d09d6676",
+    "source_sha256": "e5a2cb13ede96499d12b987996a921db94976031792f01a63a102f82a7240df8",
+    "bytes": 1253010
+   },
+   {
+    "file": "oak_veneer_01_arm_4k.jpg",
+    "asset": "oak_veneer_01",
+    "page": "https://polyhaven.com/a/oak_veneer_01",
+    "author": "Jenelle van Heerden",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_01/oak_veneer_01_arm_4k.jpg",
+    "sha256": "114a5f9f9422c4fe12339ea98ec72ccd8ce1a1cf7d3b33b5fbe567e448a06586",
+    "source_sha256": "114a5f9f9422c4fe12339ea98ec72ccd8ce1a1cf7d3b33b5fbe567e448a06586",
+    "bytes": 21094151
+   },
+   {
+    "file": "oak_veneer_01_diff_4k.jpg",
+    "asset": "oak_veneer_01",
+    "page": "https://polyhaven.com/a/oak_veneer_01",
+    "author": "Jenelle van Heerden",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_01/oak_veneer_01_diff_4k.jpg",
+    "sha256": "7e8c64811e580ef6664c20524606359c739e6fe030eff5c2c06c3482ecc8b1cf",
+    "source_sha256": "7e8c64811e580ef6664c20524606359c739e6fe030eff5c2c06c3482ecc8b1cf",
+    "bytes": 12587069
+   },
+   {
+    "file": "oak_veneer_01_nor_gl_4k.jpg",
+    "asset": "oak_veneer_01",
+    "page": "https://polyhaven.com/a/oak_veneer_01",
+    "author": "Jenelle van Heerden",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_01/oak_veneer_01_nor_gl_4k.jpg",
+    "sha256": "e9bb26f63682773895ce3f0dfd9a43554a719c4caae65b6bcf41712ecfaf3d26",
+    "source_sha256": "e9bb26f63682773895ce3f0dfd9a43554a719c4caae65b6bcf41712ecfaf3d26",
+    "bytes": 11584844
+   }
+  ]
+ }
+}

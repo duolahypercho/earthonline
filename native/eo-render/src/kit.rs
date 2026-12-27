@@ -2198,8 +2198,9 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             if !crate::enterable_plans::fixed_plans().is_empty() {
                 h.update(b"house-lined-glass-v1");
                 h.update(b"fixed-plan-own-lamps-v2");
-                h.update(b"fixed-plan-clear-shell-v4"); // v3: no ledge of the front over a bay's board. v4: walls where the rooms end, not on a 4 cm grid
-                h.update(b"fixed-plan-panel-doors-v1");
+                // v3: no ledge of the front over a bay's board. v4: walls where the rooms end, not on a 4 cm grid. v5: that board reaches the panes
+                h.update(b"fixed-plan-clear-shell-v5");
+                h.update(b"fixed-plan-panel-doors-v2"); // v2: an exit's leaf has sloped mouldings
             }
             // a walk-in shop's own door and sign, by its trade (bump with `shopfront_door`'s rule)
             for t in crate::enterable_plans::fixed_plans().iter().filter_map(|p| crate::shopfront_door::trade(&p.id)) {
@@ -2378,13 +2379,18 @@ impl PackArrival {
         {
             return Err("invalid kit vertex allocation or upload length".into());
         }
+        let run = |offset: u32, count: u32| -> Result<(u64, Vec<Vertex>), String> {
+            let end = offset.checked_add(count).ok_or("door outside upload bytes")?;
+            let bytes = self.vbytes.get(offset as usize * size..end as usize * size).ok_or("door outside upload bytes")?;
+            Ok((u64::from(arena.vertex_base + alloc.vertex + offset), bytemuck::pod_collect_to_vec(bytes)))
+        };
         let mut spans = Vec::new();
-        for b in self.pack.buildings.iter().filter(|b| b.door_count > 0) {
-            let offset = b.vertex_start + b.door_first;
-            let bytes = self.vbytes.get(offset as usize * size..(offset + b.door_count) as usize * size)
-                .ok_or("door outside upload bytes")?;
-            let first = u64::from(arena.vertex_base + alloc.vertex + offset);
-            spans.push((b.building, DoorSpan { first, closed: bytemuck::pod_collect_to_vec(bytes) }));
+        for b in &self.pack.buildings {
+            let items = self.stats.fits.iter().filter(|f| f.swings && f.building == b.building).map(|f| run(f.vertex_start, f.vertex_count)).collect::<Result<Vec<_>, _>>()?;
+            if b.door_count > 0 || !items.is_empty() {
+                let (first, closed) = run(b.vertex_start + b.door_first, b.door_count)?;
+                spans.push((b.building, DoorSpan { first, closed, items }));
+            }
         }
         Ok(spans)
     }
@@ -2485,6 +2491,19 @@ struct PlanPanes {
     building: u32,
     object: u32,
     share: u8,
+}
+
+/// Hangs `door` from its other side where building `b` holds a `fixed` home that lies mirrored in
+/// it, as the cook does: for the fitted leaf, which is posed anew on each arrival.
+pub(crate) fn hang_as_the_home_wants(ctx: &CookContext, b: u32, base_y: f64, door: &eo_kit::doors::FrontDoor, planned: &mut eo_kit::pipeline::Planned) {
+    let archetype = planned.classified.archetype;
+    if !enterable_houses() || ctx.set.streets.is_none() || crate::enterable::furnished_building() == Some(b) || !crate::enterable_plans::fixed_plans().iter().any(|p| p.archetype == archetype) {
+        return;
+    }
+    let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&ctx.city.records[b as usize].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
+    if crate::enterable::interior_of(planned, door, base_y, &ring, b).plan_pose.is_some_and(|p| p.mirror) {
+        eo_kit::doors::hang_from_other_side(&mut planned.plan, door, |p| crate::shopfront_door::swings_with(door, p));
+    }
 }
 
 /// Load a pack from the cache, or cook its tile (both rungs) and cache both.
@@ -2706,6 +2725,8 @@ pub struct DoorSpan {
     /// The leaf's first vertex in the vertex buffer (a vertex index, not bytes).
     pub first: u64,
     pub closed: Vec<Vertex>,
+    /// (`--front-fittings`) the library items on the leaf, each like the two above.
+    pub items: Vec<(u64, Vec<Vertex>)>,
 }
 
 #[derive(Default)]

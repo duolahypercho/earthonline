@@ -1,0 +1,8 @@
+{
+ "item": "door_frame_071",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [],
+ "collision": "none",
+ "reason": "the wall has its own"
+}

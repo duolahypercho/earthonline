@@ -1,5 +1,5 @@
 {
- "version": "front-garage_door_glazed-v1",
+ "version": "front-garage_door_glazed-v2",
  "title": "garage_door_glazed",
  "author": "this project",
  "page": "not published: original model",
@@ -12,12 +12,12 @@
  "pivotAnchor": "floor centre; the face of the leaf is at z = 0 in GLB, trim stands 45 mm proud (+Z)",
  "assets": {
   "garage_door_glazed_lod1": {
-   "path": "external/household-items/garage_door_glazed/garage_door_glazed_lod1.glb",
-   "sha256": "d88660be3c647e7dd35f57aa1a521449df81e34403d170ddd4a3893c0d0ac351",
-   "bytes": 1836212,
-   "triangles": 4760,
-   "sourceSha256": "d88660be3c647e7dd35f57aa1a521449df81e34403d170ddd4a3893c0d0ac351",
-   "sourceBytes": 1836212
+   "path": "external/household-items/garage_door_glazed/garage_door_glazed_lod1-04059501.glb",
+   "sha256": "04059501ae693261a0ef8c7a60556982f70b8a38cadc07152d16e91babf14c7e",
+   "bytes": 1965904,
+   "triangles": 4358,
+   "sourceSha256": "04059501ae693261a0ef8c7a60556982f70b8a38cadc07152d16e91babf14c7e",
+   "sourceBytes": 1965904
   }
  },
  "sourceFiles": [
@@ -212,8 +212,10 @@
  "sourceFilesChecked": true,
  "generator": {
   "scripts": {
-   "lib.py": "f0f3e4f2c18a97ac5867173007f457ccd0d9a23b749724197f37ba087592f8db",
-   "door_glazed.py": "9ac2f02143ad726011055deac90e287d63deb57387ced05825fdd54a09a21983"
+   "lib.py": "eb2d62efce779327b67a136c2d4cdd203e776eba3c7c2e47d58a861c8f09b3d4",
+   "common.py": "2afee0aed3f34811ac2dc62ca90c9f5875b13ca3f5a934f6369d631f91f3ce78",
+   "ao.py": "3410423039ac99ea9e37c9ccd6717719ca6b9c0f5244fa68398439876dc2b665",
+   "door_glazed.py": "abebbbb54c958c1dc3c12f9be54f6d83ec062b82902ff8e93703f3598ab60375"
   }
  },
  "original": {

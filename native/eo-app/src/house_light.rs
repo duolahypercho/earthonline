@@ -144,6 +144,52 @@ fn joined(mut open: Vec<Opening>) -> Vec<Opening> {
     out
 }
 
+/// The house's windows and open doors as the light's aimed rays take them (`--room-window-rays`):
+/// each where its panes stand, a bay's three sides apart, facing the room.
+fn window_openings(inner: &Interior, hp: &HousePlan, ways: &[Way]) -> Vec<eo_render::room_window_rays::Opening> {
+    let Some(pose) = inner.plan_pose.as_ref().filter(|_| hp.fixed) else { return vec![] };
+    let bs = pose.basis;
+    let (s0, s1) = (pose.shift, pose.shift + hp.front_width_m);
+    let corners = [(s0, 0.0), (s1, 0.0), (s0, -hp.depth_m), (s1, -hp.depth_m)].map(|(s, w)| {
+        let (x, z) = bs.at(s, w);
+        [x, z]
+    });
+    // (across the plan's front or along its depth, which way the room lies, its span, its plane, sill, head)
+    let mut all: Vec<(bool, f64, f64, f64, f64, f64, f64)> = vec![];
+    let across = |p: &&eo_render::enterable::BasisBox| p.s1 - p.s0 >= p.w1 - p.w0;
+    for p in &inner.panes {
+        let (s, w) = ((p.s0 + p.s1) / 2.0, (p.w0 + p.w1) / 2.0);
+        let (wide, room, a, b, plane) = if across(&p) {
+            (true, if w > -hp.depth_m / 2.0 { -1.0 } else { 1.0 }, p.s0, p.s1, w)
+        } else {
+            // a bay's cheek looks to the middle of the bay, a side window to the middle of the house
+            let bay = inner.panes.iter().filter(across).filter(|q| w > -1.0 && (q.w0 + q.w1) / 2.0 > w).map(|q| (q.s0 + q.s1) / 2.0);
+            let to = bay.min_by(|x, y| (x - s).abs().total_cmp(&(y - s).abs())).unwrap_or((s0 + s1) / 2.0);
+            (false, if to > s { 1.0 } else { -1.0 }, p.w0, p.w1, s)
+        };
+        let same = |o: &&mut (bool, f64, f64, f64, f64, f64, f64)| {
+            o.0 == wide && o.1 == room && (o.4 - plane).abs() < 0.05 && a <= o.3 + MULLION_M && b >= o.2 - MULLION_M && p.y0 < o.6 && p.y1 > o.5
+        };
+        match all.iter_mut().find(same) {
+            Some(o) => (o.2, o.3, o.5, o.6) = (o.2.min(a), o.3.max(b), o.5.min(p.y0), o.6.max(p.y1)),
+            None => all.push((wide, room, a, b, plane, p.y0, p.y1)),
+        }
+    }
+    let mut out: Vec<_> = all
+        .into_iter()
+        .map(|(wide, room, a, b, plane, y0, y1)| {
+            let mid = (a + b) / 2.0;
+            let (x, z) = if wide { bs.at(mid, plane) } else { bs.at(plane, mid) };
+            let to = if wide { bs.n } else { bs.u };
+            eo_render::room_window_rays::opening([x, (y0 + y1) / 2.0, z], (b - a) / 2.0, (y1 - y0) / 2.0, [to[0] * room, to[1] * room], &corners)
+        })
+        .collect();
+    out.extend(ways.iter().map(|x| {
+        eo_render::room_window_rays::opening([x.at[0], (x.y0 + x.y1) / 2.0, x.at[1]], x.half_w, (x.y1 - x.y0) / 2.0, [-x.out[0], -x.out[1]], &corners)
+    }));
+    out
+}
+
 /// The volumes of one house, a storey each (two or three where the entry `recess` cuts into it),
 /// or with `whole` one storey for all of them; none without a `fixed` plan. A volume holds one
 /// sized portal (on the front: the largest opening there) and opens each other side with a window
@@ -293,14 +339,19 @@ impl HouseVolumes {
         let mut near: Vec<&(Arc<KitEntry>, f64)> = houses.iter().collect();
         near.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.building.cmp(&b.0.building)));
         let furnished = eo_render::enterable::furnished_building();
+        let mut openings = vec![];
         let houses = near.into_iter().filter(|(e, _)| Some(e.building) != furnished).take(HOUSES).filter_map(|(e, d)| {
             let hp = eo_kit::house_plans::all().iter().find(|p| Some(p.id.as_str()) == e.interior.template)?;
             let open = |i: usize, x: &ExitWay| exit_open(e.building, i) || self.exits.iter().any(|o| o.0 == e.building && o.1 == x.part);
             let mut ways: Vec<Way> = e.interior.exits.iter().enumerate().filter(|(i, x)| open(*i, *x)).map(|(_, x)| exit_way(x)).collect();
             ways.extend(front_way(e).filter(|_| self.fronts.contains(&e.building)));
+            if *d <= NEAR_M {
+                openings.extend(window_openings(&e.interior, hp, &ways));
+            }
             Some(volumes(&e.interior, hp, &ways, recess(e), *d > NEAR_M))
         });
         let table = with_houses(&self.base, houses, eye);
+        eo_render::room_window_rays::set(openings);
         (table != self.last).then(|| {
             self.last.clone_from(&table);
             table
@@ -328,6 +379,33 @@ mod tests {
             panes: panes.iter().map(|&[s0, s1, w0, w1]| BasisBox { basis, s0, s1, y0: 4.0, y1: 5.2, w0, w1 }).collect(),
             ..Interior::default()
         }
+    }
+
+    /// Each opening stands where its panes do and faces the room: the front window of two panes, the
+    /// back one, a side one, and a bay's cheek that looks into the bay, not to the house's middle.
+    #[test]
+    fn window_openings_face_the_room() {
+        // plan s 1..7 and w 0..-9; world x = 10 + s, z = 20 + w
+        let panes = [[2.0, 2.6, 0.45, 0.47], [2.65, 3.3, 0.45, 0.47], [4.5, 5.0, -8.95, -8.93], [1.03, 1.05, -4.0, -3.0], [3.38, 3.4, 0.05, 0.4]];
+        let door = Way { level: 0, at: [16.0, 20.0], out: [0.0, 1.0], half_w: 0.45, y0: 3.0, y1: 5.0 };
+        let open = window_openings(&house(false, &panes), &plan(true), &[door]);
+        // (middle x, z, half width, half height, the way to the room)
+        let seen: Vec<[f32; 6]> = open.iter().map(|[a, b]| {
+            let w = b[0].hypot(b[1]);
+            [a[0], a[2], w, a[3], b[1] / w, -b[0] / w]
+        }).collect();
+        let want = [
+            [12.65, 20.46, 0.65, 0.6, 0.0, -1.0], [14.75, 11.06, 0.25, 0.6, 0.0, 1.0], [11.04, 16.5, 0.5, 0.6, 1.0, 0.0],
+            [13.39, 20.225, 0.175, 0.6, -1.0, 0.0], [16.0, 20.0, 0.45, 1.0, 0.0, -1.0],
+        ];
+        assert_eq!(seen.len(), want.len());
+        for (s, w) in seen.iter().zip(&want) {
+            assert!(s.iter().zip(w).all(|(a, b)| (a - b).abs() < 1e-4), "{s:?} {w:?}");
+        }
+        // the home reaches from its left wall to its right one about the front window
+        let [_, b] = open[0];
+        assert!((b[3] - b[2] - 6.0).abs() < 1e-4 && b[2] < 0.0 && b[3] > 0.0, "{b:?}");
+        assert!(window_openings(&house(false, &panes), &plan(false), &[]).is_empty());
     }
 
     #[test]

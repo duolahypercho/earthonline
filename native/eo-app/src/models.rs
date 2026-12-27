@@ -410,8 +410,12 @@ fn landmark_probe_to_gpu(spec: &eo_landmarks::lights::InteriorProbeSpec) -> eo_r
 fn landmark_covered_shop_light(l: &eo_landmarks::LandmarkLight, shadowed: bool) -> eo_render::shop_lights::GpuShopLight {
     let cd = (l.intensity as f64 / eo_sky::night::lamp_units_per_lux()) as f32;
     let corridor_on = eo_landmarks::features::corridor_plaza_arch() || eo_landmarks::features::ferry_architecture();
-    let max_cd = if corridor_on { 16_000.0 } else { 2_400.0 };
-    let max_range = if corridor_on { 32.0 } else { 20.0 };
+    // (`--city-lights`) a plaza lamp, not a stadium flood: the corridor's 9,500 to
+    // 13,500 cd pools at 8 m (up to 190 lux, ten lamps of 30 m reach) washed the
+    // Embarcadero amber for 60 m
+    let wide = corridor_on && !eo_render::far_wear::city_lights();
+    let max_cd = if wide { 16_000.0 } else { 2_400.0 };
+    let max_range = if wide { 32.0 } else { 20.0 };
     let candela = practical_candela(cd, l.colour_linear, l.range_m, 80.0, max_cd);
     let mut gpu = eo_render::shop_lights::interior_practical(
         [l.pos[0] as f32, (l.pos[1] + l.source_lift_m as f64) as f32, l.pos[2] as f32],

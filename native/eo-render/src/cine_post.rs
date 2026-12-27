@@ -303,6 +303,17 @@ impl CineUniform {
         self.cam8[3] *= 1.0 - w;
     }
 
+    /// (`--indoor-reach`) A room's own limit in place of the covered deck's, after `apply_indoor_meter`.
+    /// `room` is the eye's share in an interior volume, `share` the one that call had: a deck and a
+    /// station keep theirs. Exact no-op at `room <= 0.0`.
+    pub fn apply_indoor_reach(&mut self, room: f32, share: f32, sun_alt_deg: f64, exposure: f64) {
+        let w = room.min(share).clamp(0.0, 1.0);
+        if w > 0.0 {
+            use crate::indoor_meter::{lift_ev, reach_ev};
+            self.cam0[2] += (reach_ev(sun_alt_deg, exposure, crate::scene_light::SceneLight::cd_per_unit()) - lift_ev(sun_alt_deg)) as f32 * w;
+        }
+    }
+
     /// (`--indoor-white`) The white balance of an eye in a room (indoor_white.rs), in place of the
     /// hour's. `hyper`: the display transform is `--hyper-tonemap`'s, which reads the share in
     /// `cam7.x` over 1. Exact no-op at `share <= 0.0` and without `--white-balance`.
@@ -2842,7 +2853,9 @@ pub fn shader_source() -> String {
                 if features.hyper_tonemap {
                     camera.push_str("\n");
                     camera.push_str(crate::wgsl!("scene_response.wgsl"));
-                    camera.push_str(&crate::look::sf_select(crate::wgsl!("hyper_tonemap.wgsl")));
+                    let mut hyper = crate::look::sf_select(crate::wgsl!("hyper_tonemap.wgsl"));
+                    crate::indoor_meter::reach_display(&mut hyper);
+                    camera.push_str(&hyper);
                 }
                 camera
             }
@@ -3389,7 +3402,7 @@ impl CineGpu {
     }
 
     pub(crate) fn write(&self, queue: &wgpu::Queue, photo: Option<&crate::photo::PhotoUniform>, sun_alt_deg: f64, hour: f64, overcast: f64, camera: bool) -> bool {
-        self.write_with_options(queue, photo, sun_alt_deg, hour, overcast, camera, None, false, true, 0.0, 0.0, 0.0, None, 0.0)
+        self.write_with_options(queue, photo, sun_alt_deg, hour, overcast, camera, None, false, true, 0.0, 0.0, 0.0, None, 0.0, 1.0)
     }
 
     /// As `write`, with Pillar 5 `--auto-exposure-v2`, tunnel-bore awareness (`bore_depth_m`),
@@ -3415,6 +3428,7 @@ impl CineGpu {
         station_indoor: f32,
         volumes_indoor: Option<f32>,
         room_white: f32,
+        hour_exposure: f64,
     ) -> bool {
         let camera = camera && self.camera.is_some();
         let w = grade::key_weights(sun_alt_deg, hour, overcast);
@@ -3486,6 +3500,9 @@ impl CineGpu {
         }
         if let (true, Some(share)) = (camera, meter) {
             u.apply_indoor_meter(share, sun_alt_deg);
+            if crate::indoor_meter::reach_on() {
+                u.apply_indoor_reach(volumes_indoor.unwrap_or(0.0), share, sun_alt_deg, hour_exposure);
+            }
             if crate::window_view::on() {
                 u.apply_window_view(share, sun_alt_deg, crate::look::shader_features().hyper_tonemap && !crate::one_camera::enabled());
             }
@@ -4578,6 +4595,26 @@ mod tests {
                 assert!(got.iter().zip(want).all(|(a, b)| (f64::from(*a) - b).abs() < 1e-5), "{place}, sun {sun}: {got:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_rooms_reach_leaves_the_street_and_the_deck() {
+        let (sun, bits) = (29.5, CAM_BIT_TONE | CAM_BIT_METER);
+        let street = CineUniform::with_camera_v2(sun, bits, true, None, false);
+        let same = |a: &CineUniform, b: &CineUniform| bytemuck::bytes_of(a) == bytemuck::bytes_of(b);
+        let mut out = street;
+        out.apply_indoor_reach(0.0, 0.0, sun, 0.6);
+        assert!(same(&out, &street), "outdoors");
+        let mut deck = street;
+        deck.apply_indoor_meter(1.0, sun);
+        let mut room = deck;
+        deck.apply_indoor_reach(0.0, 1.0, sun, 0.6);
+        assert!((f64::from(deck.cam0[2]) - CAM_GARAGE_INDOOR_LIFT_EV).abs() < 1e-5, "a covered deck");
+        room.apply_indoor_reach(1.0, 1.0, sun, 0.6);
+        let want = crate::indoor_meter::reach_ev(sun, 0.6, crate::scene_light::SceneLight::cd_per_unit());
+        assert!((f64::from(room.cam0[2]) - want).abs() < 1e-5 && want > CAM_GARAGE_INDOOR_LIFT_EV, "{want}");
+        room.cam0[2] = deck.cam0[2];
+        assert!(same(&room, &deck), "nothing but the limit");
     }
 
     #[test]

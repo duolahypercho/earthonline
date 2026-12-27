@@ -1,0 +1,38 @@
+{
+ "item": "front_door_panelled",
+ "front": "+Z",
+ "units": "m; plan axes x right, y back (away from the front), up; same origin as the GLB, where plan (x, y, up) is GLB (x, up, -y)",
+ "parts": [
+  {
+   "id": "leaf",
+   "nodes": [
+    "leaf",
+    "hinges"
+   ],
+   "motion": {
+    "type": "hinge",
+    "pivot": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "open_deg": 90.0
+   },
+   "handle": [
+    0.88,
+    -0.07,
+    0.928
+   ],
+   "prompt": "Front door",
+   "seconds": 1.6,
+   "collider": true,
+   "drives": [],
+   "opened_by": "hand"
+  }
+ ]
+}

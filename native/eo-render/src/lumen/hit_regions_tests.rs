@@ -103,6 +103,26 @@ fn light_by_cause_kernels_validate_and_add_no_buffer() {
     assert_eq!(count(true), count(false), "no buffer more");
 }
 
+/// With `--ray-turf-tone` a lawn seen from a room has cells of its own: every kernel validates and
+/// fits the stage, the one that finds the cells tells them apart, and without rooms or without the
+/// switch there is not one word of it.
+#[test]
+fn ray_turf_kernels_validate_and_keep_the_streets_cells() {
+    for on in [false, true] {
+        let (found, lit) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        crate::ray_turf::with(on, || {
+            each(|kernel, entry, text, _| {
+                let buffers = validate(text, entry);
+                assert!(buffers <= BUFFERS, "{kernel} {entry}: {buffers} buffers");
+                assert!(on && text.contains("fn rt_iv_eval(") || !text.contains("rtu_"), "{kernel}");
+                found.set(found.get() + text.matches("face.what ^ rtu_key(lh_ids(at)").count());
+                lit.set(lit.get() + text.matches("r.albedo = ray_turf(r.albedo)").count());
+            })
+        });
+        assert_eq!((found.get() > 0, lit.get() > 0), (on, on));
+    }
+}
+
 /// With `--bounce-by-ray` the kernel that lights the hits validates, with and without the
 /// regions and with the wide targets, fits the stage and holds the ray; without it, and in
 /// every other kernel, not one word of it.
@@ -122,6 +142,40 @@ fn bounce_by_ray_kernels_validate_and_fit_the_stage() {
     }));
     assert!(seen.get() >= 6, "{}", seen.get());
     each(|kernel, _, text, _| assert!(!text.contains("br_"), "{kernel}"));
+}
+
+/// As a running game has them: the lab builds in every edit a toggle may ask for.
+#[test]
+fn room_bounce_mean_kernels_validate_in_a_lab() {
+    crate::lab::with_lab(room_bounce_mean_kernels_validate_and_add_no_buffer);
+}
+
+/// With `--room-bounce-mean` the kernels that find a cell and that light a hit validate with no
+/// buffer more; the others, and those with the regions, are as without it.
+#[test]
+fn room_bounce_mean_kernels_validate_and_add_no_buffer() {
+    let texts = |on: bool, by_ray: bool| {
+        let seen = std::cell::RefCell::new(vec![]);
+        let run = || each(|kernel, entry, text, regions| seen.borrow_mut().push((kernel.to_owned(), entry.to_owned(), text.to_owned(), regions)));
+        crate::room_bounce_mean::with(on, || if by_ray { crate::one_light_cache::with_launched(run) } else { run() });
+        seen.into_inner()
+    };
+    for by_ray in [false, true] {
+        let mut rooms = 0;
+        for ((kernel, entry, was, regions), (_, _, now, _)) in texts(false, by_ray).into_iter().zip(texts(true, by_ray)) {
+            assert!(!was.contains("rbm_"), "{kernel}: the switch's code with the switch off");
+            // a scene without interior volumes has no room
+            if regions || !was.contains("fn rt_iv_eval(") || matches!(kernel.as_str(), "miss" | "finish") {
+                assert!(was == now, "{kernel}");
+                continue;
+            }
+            assert!(now.contains("fn rbm_keep()"), "{kernel}");
+            assert_eq!(validate(&was, &entry), validate(&now, &entry), "{kernel}: buffers");
+            assert_eq!(now.contains("rbm_incoming("), by_ray && kernel == "light" && was.contains("br_incoming("), "{kernel}");
+            rooms += 1;
+        }
+        assert!(rooms > 0);
+    }
 }
 
 /// With `--one-light-cache` the kernel of the missed rays asks the world probes behind a bit
