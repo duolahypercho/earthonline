@@ -27,6 +27,7 @@ impl<'a> Upload<'a> {
             rows: Cow::Borrowed(headers),
         };
         if let Some(cast) = &library.meta.metahuman_actor {
+            cast.validate_knee_vertices(library).expect("inconsistent fitted skinning data");
             for (index, weight) in cast.knee_weights() {
                 upload.append(index, first, weight);
             }
