@@ -134,6 +134,7 @@ pub mod people_surface; // (`--people-surface`) cloth that reflects as cloth, we
 pub mod animal_coats; // (`--animal-coats`) matte fur and feathers
 pub mod plate_blur; // (`--plate-blur`) no plate reads
 pub mod far_cars; // (`--far-car-lights`) the far city's moving car lamps
+pub mod far_traffic; // the lanes `far_cars` draws, from the world's roads
 mod cove_canopy;
 pub mod impostor_bake; // (`--tree-impostors`) the distant trees' octahedral impostors' bake
 pub mod photoreal_trees; // (`--photoreal-impostors`) the Photoreal Trees add-on's species as stored impostors
