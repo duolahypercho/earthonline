@@ -683,16 +683,37 @@ struct Live {
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
 
-/// The head joint before and after the last arm solve (place in the body's frame, world scale,
-/// and turn): reaching in after a driver bends the whole body.
-static LEAN: Mutex<Option<[(Vec3, Quat); 2]>> = Mutex::new(None);
+/// What the last arm solve did with the drawn player, for their own eye. All in the body's frame,
+/// world scale.
+#[derive(Clone, Copy, Debug)]
+pub struct Reached {
+    /// The head joint (place, turn) before and after: reaching in after a driver bends the whole body.
+    head: [(Vec3, Quat); 2],
+    /// What one looks at meanwhile: the driver held, or the handle.
+    pub at: Vec3,
+    /// How far the reach has got, 0 to 1.
+    pub share: f32,
+}
 
-/// How far the drawn reach carried `point` of the head (from its joint, in its frame) since the
-/// body's own pose, in the body's frame (m). Zero while nothing is reached for. The player's eye
-/// rides on it: at the pose alone, one looks down on one's own back.
-pub fn head_lean(point: Vec3) -> Vec3 {
-    let lean = *LEAN.lock().unwrap_or_else(|e| e.into_inner());
-    lean.map_or(Vec3::ZERO, |[(from, before), (to, after)]| (to + after * point) - (from + before * point))
+static REACHED: Mutex<Option<Reached>> = Mutex::new(None);
+
+/// The reach of the last body drawn; `None` while the hands go for nothing.
+pub fn reached() -> Option<Reached> {
+    *REACHED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Reached {
+    /// A reach for `at` that leaves the head where it is.
+    pub fn upright(at: Vec3, share: f32) -> Self {
+        Self { head: [(Vec3::ZERO, Quat::IDENTITY); 2], at, share }
+    }
+
+    /// How far the reach carried `point` of the head (from its joint, in its frame) from the body's
+    /// own pose (m). The eye rides on it: at the pose alone, one looks down on one's own back.
+    pub fn lean(&self, point: Vec3) -> Vec3 {
+        let [(from, before), (to, after)] = self.head;
+        (to + after * point) - (from + before * point)
+    }
 }
 
 /// The joints of a drawn person in the world, or `None` when not measurable.
@@ -708,7 +729,7 @@ fn joints(lib: &Library, person: &GpuAgent, bind: &[[f32; 3]]) -> Option<BipPose
 /// reach for nothing or only part of the way.
 pub fn hands(lib: &Library, person: &mut GpuAgent, driver: Option<(GpuAgent, Posture)>, rows: &mut Vec<[f32; 4]>) -> [Option<f32>; 2] {
     let none = [None; 2];
-    *LEAN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *REACHED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let Some(live) = LIVE.lock().unwrap_or_else(|e| e.into_inner()).take() else { return none };
     if live.aim.iter().all(Option::is_none) || person.model != lib.meta.player_model {
         return none;
@@ -747,6 +768,13 @@ pub fn hands(lib: &Library, person: &mut GpuAgent, driver: Option<(GpuAgent, Pos
         };
         Some((point, weight))
     });
+    // One looks at the person held, else at what the farther hand goes for.
+    let share = |hand: usize| targets[hand].map_or(0.0, |(_, weight)| weight);
+    let first = if share(RIGHT) > share(LEFT) { RIGHT } else { LEFT };
+    let at = match (live.aim[first], &driver) {
+        (Some((Aim::Arm | Aim::Collar, _)), Some((their, pos, rot, size))) => local(*pos + *rot * (their.pos[pp::J_NECK] * *size)),
+        _ => targets[first].map_or(Vec3::ZERO, |(point, _)| point),
+    };
     // The script's hands are named for the character's own left and right.
     let arm = |right: bool| if right { (pp::J_R_UARM, pp::J_R_FARM, pp::J_R_HAND, pp::J_R_FINGER2) } else { (pp::J_L_UARM, pp::J_L_FARM, pp::J_L_HAND, pp::J_L_FINGER2) };
     let goals: [Option<(Vec3, f32)>; 2] = std::array::from_fn(|hand| {
@@ -779,7 +807,7 @@ pub fn hands(lib: &Library, person: &mut GpuAgent, driver: Option<(GpuAgent, Pos
         let palm = pose.pos[wrist].lerp(pose.pos[middle], 0.75) + faces[hand] * wheel_grip::PALM_HALF_M;
         (weight >= 1.0).then(|| palm.distance(goal) * scale)
     });
-    *LEAN.lock().unwrap_or_else(|e| e.into_inner()) = Some([before, head(&pose)]);
+    *REACHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Reached { head: [before, head(&pose)], at: at * scale, share: share(first) });
     rows.clear();
     crate::hero_locomotion::write_skin_rows_exact(&pose, bind, rig_joints, rows);
     person.model = model;

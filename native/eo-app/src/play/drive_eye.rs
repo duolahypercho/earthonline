@@ -235,6 +235,11 @@ const ENTRY_S: f64 = 2.1;
 const HEAD_REACH_M: f64 = 0.12;
 /// The look turns no faster than this while the body moves (rad/s): 200 degrees a second.
 const TURN_MAX_RAD_S: f64 = 200.0 * std::f64::consts::PI / 180.0;
+/// How far a look at what the hands do turns from the body's own way, and how fast it settles.
+const GLANCE_SIDE_RAD: f64 = 1.2;
+const GLANCE_DOWN_RAD: f64 = 0.85;
+const GLANCE_UP_RAD: f64 = 0.3;
+const WATCH_TAU_S: f64 = 0.12;
 
 /// Where the eye is on the body as it is drawn, posed as `posture` with `live`'s changes (the lean
 /// out for the door's pull among them) and turned `turn`: from its feet, in its frame (+z ahead).
@@ -262,6 +267,21 @@ fn head_eye(last: DVec3, face: DVec3, body: Body, seat_eye: DVec3, dt: f64) -> (
     let p = body.phase.unwrap_or(0.0);
     let reach = HEAD_REACH_M + f64::from(occupants::smooth(0.88, 1.0, p));
     (local, head + ((seat_eye - head) * seat_share(p)).clamp_length_max(reach))
+}
+
+/// The look (in the body's frame) at a point `to` from the eye, as far as a neck goes.
+fn glance(to: DVec3) -> DQuat {
+    let down = (-to.y).atan2(to.x.hypot(to.z));
+    facing(to.x.atan2(to.z).clamp(-GLANCE_SIDE_RAD, GLANCE_SIDE_RAD), down.clamp(-GLANCE_UP_RAD, GLANCE_DOWN_RAD))
+}
+
+/// The point looked at and its share of the look, one frame on toward what the hands reach for;
+/// the look comes back as they let go.
+fn watching((at, share): (DVec3, f64), reach: Option<pull_out::Reached>, dt: f64) -> (DVec3, f64) {
+    let step = 1.0 - (-dt / WATCH_TAU_S).exp();
+    let Some(reach) = reach.filter(|r| r.share > 0.0) else { return (at, share * (1.0 - step)) };
+    let to = reach.at.as_dvec3();
+    (if share < 0.01 { to } else { at.lerp(to, step) }, share + (f64::from(reach.share) - share) * step)
 }
 
 /// `from` turned toward `to`, no faster than `TURN_MAX_RAD_S`.
@@ -305,6 +325,10 @@ pub(super) struct DriveEye {
     handing: bool,
     /// The eye's followed point on the body during a transfer, in the body's frame.
     face: Option<DVec3>,
+    /// (`--car-pull-out`) What the drawn hands go for, as last drawn, and what the eye makes of it:
+    /// the point looked at (the body's frame) and how much of the look it has, 0 to 1.
+    reach: Option<pull_out::Reached>,
+    watch: (DVec3, f64),
     /// Seconds into the transfer under way, and whether it goes in.
     transfer: Option<(f64, bool)>,
     /// (the chase and walk views) how far the lens is lifted over a car, and the door's side
@@ -469,6 +493,7 @@ impl DriveEye {
             _ => boarding.and_then(|_| player.nearby_vehicle(cw)),
         };
         let transfer = boarding.filter(|f| head::flow() && matches!(f.posture, None | Some(Posture::Entry(_) | Posture::HighEntry(_))));
+        self.reach = transfer.and_then(|_| pull_out::reached());
         if let Some(frame) = transfer.filter(|f| f.trying && player.mode == Mode::OnFoot) {
             self.at_a_door(view, player, lib, frame, dt).show(view, 1.0);
             view.body_visible = true;
@@ -478,6 +503,7 @@ impl DriveEye {
             self.head = Head::default();
             self.transfer = None;
             self.face = None;
+            self.watch.1 = 0.0;
             // on foot: the player's own view, reached without a jump after getting out
             let street = Lens::of(view);
             let lens = match self.shown.filter(|_| self.handing && head::flow() && player.mode == Mode::OnFoot) {
@@ -528,6 +554,7 @@ impl DriveEye {
         } else {
             self.transfer = None;
             self.face = None;
+            self.watch.1 = 0.0;
             if self.handing {
                 match self.shown.filter(|_| head::flow()) {
                     Some(shown) => {
@@ -563,15 +590,18 @@ impl DriveEye {
     /// `to` with its eye on the head of `frame`'s drawn body, bent as it reaches in for a driver,
     /// and its look no faster than a neck.
     fn on_the_head(&mut self, lib: Option<&Library>, frame: &crate::boarding::Frame, body: Body, to: Lens, seat_eye: DVec3, dt: f64) -> Lens {
-        let lean = pull_out::head_lean(glam::Vec3::new(0.0, FACE_UP_M, FACE_AHEAD_M)).as_dvec3();
-        let face = face_of(lib, frame.posture, &frame.live, frame.orientation) + lean;
+        let lean = self.reach.map_or(glam::Vec3::ZERO, |r| r.lean(glam::Vec3::new(0.0, FACE_UP_M, FACE_AHEAD_M)));
+        let face = face_of(lib, frame.posture, &frame.live, frame.orientation) + lean.as_dvec3();
         let last = self.face.unwrap_or_else(|| {
             self.shown.map(|s| body.turn.inverse() * (s.eye - body.feet)).filter(|l| l.distance(face) < 0.6).unwrap_or(face)
         });
         let (local, eye) = head_eye(last, face, body, seat_eye, dt);
         self.face = Some(local);
         self.handing = true;
-        Lens { eye, turn: self.shown.map_or(to.turn, |s| turned(s.turn, to.turn, dt)), ..to }
+        self.watch = watching(self.watch, self.reach, dt);
+        let (at, share) = self.watch;
+        let turn = to.turn.slerp(body.turn * glance(at - local), share);
+        Lens { eye, turn: self.shown.map_or(turn, |s| turned(s.turn, turn, dt)), ..to }
     }
 
     /// The eye at a door that is only tried (locked): on the player's own feet all the time.
@@ -943,7 +973,15 @@ mod tests {
                 driver: None, position: DVec3::new(0.0, 0.0, walk), orientation: DQuat::from_rotation_y(-1.5 * walk),
                 posture: (walk >= 1.0).then_some(Posture::Entry(0.15)), walk_metres: walk, walk_speed: 0.0, door: None, trying: true, live: Default::default(),
             };
+            // the hand goes for the handle, and lets go of it again
+            let handle = glam::Vec3::new(0.15, 0.92, 0.55);
+            eye.reach = (walk >= 1.0 && k < 140).then(|| pull_out::Reached::upright(handle, 1.0));
             let lens = eye.at_a_door(&behind, &player, None, &frame, 1.0 / 60.0);
+            if k == 139 {
+                let to = frame.position + frame.orientation * handle.as_dvec3() - lens.eye;
+                let off = (lens.turn * DVec3::Z).angle_between(to).to_degrees();
+                assert!(off < lens.fov * 0.5 - 5.0, "the handle is {off:.0} degrees off the middle of a {:.0} degree picture", lens.fov);
+            }
             assert!(lens.eye.distance(frame.position + DVec3::Y * STAND_EYE_M) < 0.3, "frame {k}: the eye is at {}", lens.eye);
             assert!(lens.eye.distance(last.eye) < 0.08 && lens.turn.angle_between(last.turn) <= TURN_MAX_RAD_S / 60.0 + 1e-9, "frame {k}: a cut");
             last = lens;
