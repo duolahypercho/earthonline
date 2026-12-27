@@ -1126,8 +1126,9 @@ fn lights_source() -> String {
 }
 
 /// sky_recon.wgsl over the common look source.
-fn recon_source(common: &str) -> String {
-    format!("{common}\n{}", crate::look::sf_select(crate::wgsl!("sky_recon.wgsl")))
+pub(crate) fn recon_source(common: &str) -> String {
+    let text = format!("{common}\n{}", crate::look::sf_select(crate::wgsl!("sky_recon.wgsl")));
+    crate::cloud_form::recon(text, crate::cloud_form::compiled())
 }
 
 /// sky_bloom.wgsl with (`--cine-camera`) the camera model's prefilter compiled in or out (`SF_CAMERA`).
@@ -1303,7 +1304,9 @@ pub(crate) fn resolve_source(common: &str) -> String {
     let text = format!("{common}\n{}\n{}", crate::look::sf_select(&crate::escalators::wgsl_motion()), crate::room_air::resolve(crate::lumen_haze::beams::resolve(crate::lumen_haze::resolve(crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl"))))));
     // (`--edge-history`) only with the switch or in the lab
     let text = crate::edge_history::patch(&text, crate::edge_history::compiled());
-    crate::history_sharp::patch(&text, crate::history_sharp::compiled()).into_owned()
+    let text = crate::history_sharp::patch(&text, crate::history_sharp::compiled()).into_owned();
+    // (`--cloud-form`) no repaint of the march's clouds
+    crate::cloud_form::resolve(text, crate::cloud_form::compiled())
 }
 
 /// (`--dynamic-res`) Patch `sky_volume.wgsl` with active DRS sub-rectangle dimensions only when

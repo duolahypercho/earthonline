@@ -87,7 +87,60 @@ const FUNCTIONS: &str = "\n// (`--cloud-form`, cloud_form.rs; `atmo_g.w` bit 819
 const CITY: &str = "let city_w = skyu.amb_top.w * (1.0 - smoothstep(2600.0, 8200.0, r_city));";
 const CITY_FAR: &str = "let city_w = skyu.amb_top.w * (1.0 - smoothstep(select(2600.0, 5000.0, cf_on()), select(8200.0, 16000.0, cf_on()), r_city));";
 const AFTER_CLOUDS: &str = "    // the city's skyglow, in front of the decks (it is scattered in the";
-const NIGHT: &str = "    // (`--cloud-form`) by night a cloud over a city stands a little over the clear sky: the sky's\n    // own level, what the march gave it (its shading) and the city's glow, its thin parts fading\n    if (cl_a > 0.001 && atmo_on && cf_on()) {\n        let cf_night = 1.0 - smoothstep(-0.14, -0.04, skyu.atmo.y);\n        if (cf_night > 0.0) {\n            let cf_a = mix(cl_a, pow(cl_a, 1.8), cf_night);\n            let cf_col = 1.25 * vol_atmo_sky(dir) + 0.6 * (cl_rad / cl_a) + 0.5 * vol_extra_amb(eye + dir * cl_tm, dir);\n            cl_rad = mix(cl_rad * (cf_a / cl_a), cf_col * cf_a, cf_night);\n            cl_a = cf_a;\n        }\n    }\n";
+const NIGHT: &str = "    // (`--cloud-form`) from a low sun to full night the one march answers: a cloud is the\n    // clear sky behind it times 0.55 at dusk (slate under a bright horizon) to 1.2 at night (over a\n    // city it stands above the sky), plus what the march gave it (its shading), the city's glow and,\n    // at dusk, the low sky toward the set sun through its thin parts\n    if (cl_a > 0.001 && atmo_on && cf_on()) {\n        let cf_w = 1.0 - smoothstep(-0.03, 0.06, skyu.atmo.y);\n        if (cf_w > 0.0) {\n            let cf_a = mix(cl_a, pow(cl_a, 1.8), cf_w);\n            let deep = 1.0 - smoothstep(-0.2, -0.05, skyu.atmo.y);\n            let sh = normalize(skyu.atmo.xz + vec2<f32>(1e-5, 0.0));\n            let low = vol_atmo_sky(normalize(vec3<f32>(sh.x, 0.06, sh.y)));\n            let facing = 0.5 + 0.5 * dot(normalize(dir.xz + vec2<f32>(1e-5, 0.0)), sh);\n            let cf_col = mix(0.55, 1.2, deep) * vol_atmo_sky(dir) + 0.6 * (cl_rad / cl_a)\n                + 0.5 * vol_extra_amb(eye + dir * cl_tm, dir)\n                + low * (0.35 * (1.0 - deep) * facing * (1.0 - 0.8 * cl_a));\n            cl_rad = mix(cl_rad * (cf_a / cl_a), cf_col * cf_a, cf_w);\n            cl_a = cf_a;\n        }\n    }\n";
+
+/// sky_resolve.wgsl's cloud repaints, left out: they filled dusk and night clouds with one flat
+/// blurred tone, darker than the sky round them.
+const RESOLVE: [(&str, &str); 4] = [
+    ("if (raw_cov_n > 0.001) {",
+     "if (raw_cov_n > 0.001 && !cf_on()) {"),
+    ("if (raw_cov > 0.001) {",
+     "if (raw_cov > 0.001 && !cf_on()) {"),
+    ("let w = skyu.natural.w * (1.0 - smoothstep(0.03, 0.10, look.sun.y)) * smoothstep(0.02, 0.80, cover);",
+     "let w = skyu.natural.w * (1.0 - smoothstep(0.03, 0.10, look.sun.y)) * smoothstep(0.02, 0.80, cover) * select(1.0, 0.0, cf_on());"),
+    ("out_rgb = mix(out_rgb, ind_rgb, blend_n * dark_veil);",
+     "out_rgb = mix(out_rgb, ind_rgb, blend_n * dark_veil * select(1.0, smoothstep(0.5, 0.95, vol_in.a), cf_on() && is_sky));"),
+];
+/// sky_recon.wgsl: beside thin things, and how fast a view settles.
+const RECON: [(&str, &str); 3] = [
+    ("    var spatial = acc / max(wsum, 1e-6);",
+     "    if (cf_on() && nbox < 0.5) {\n        var best = select(1.0, 0.25 * dist + 5.0, geo);\n        for (var k = 0; k < 16; k = k + 1) {\n            let q = clamp(b + vec2<i32>(k % 4 - 1, k / 4 - 1), vec2<i32>(0), vd - 1);\n            let z = textureLoad(rc_volz, q, 0).r;\n            var err = 1e30;\n            if (geo && z >= 0.0) {\n                err = abs(z - dist);\n            } else if (!geo && z < 0.0) {\n                err = 0.0;\n            }\n            if (err < best) {\n                best = err;\n                acc = textureLoad(rc_vol, q, 0);\n                wsum = 1.0;\n            }\n        }\n    }\n    var spatial = acc / max(wsum, 1e-6);"),
+    ("var a = select(stale_a, max(mix(fresh_move, 0.08, still), 1.0 / (n + 1.0)), fresh);",
+     "var a = select(stale_a, max(mix(fresh_move, select(0.08, 0.03, cf_on()), still), 1.0 / (n + 1.0)), fresh);"),
+    ("let move_blend = mix(mix(0.24, 0.42, edge), mix(0.06, 0.18, edge), still);",
+     "let move_blend = mix(mix(select(0.24, 0.45, cf_on()), select(0.42, 0.6, cf_on()), edge), mix(0.06, 0.18, edge), still);"),
+];
+/// The dusk light `--dusk-clouds` put on top of the march: the march answers alone.
+const DUSK_CALL: &str = "if (dk_w > 0.0 && cl_a";
+const DUSK_OFF: &str = "if (dk_w > 0.0 && !cf_on() && cl_a";
+
+fn swap(text: &str, pairs: &[(&str, &str)]) -> String {
+    let mut out = text.replace("\r\n", "\n");
+    for (old, new) in pairs {
+        debug_assert!(out.matches(old).count() == 1, "a cloud-form anchor is gone: {old}");
+        out = out.replacen(old, new, 1);
+    }
+    out.push_str(FUNCTIONS);
+    out
+}
+
+/// The resolve's text (`on`), or as it is. Its anchors stand in the compiled source.
+pub(crate) fn resolve(text: String, on: bool) -> String {
+    if !on {
+        return text;
+    }
+    // (a build without the aerial blocks holds none of these lines)
+    let pairs: Vec<(&str, &str)> = RESOLVE.iter().copied().filter(|(old, _)| text.contains(old)).collect();
+    swap(&text, &pairs)
+}
+
+/// The reconstruction's text (`on`), or as it is.
+pub(crate) fn recon(text: String, on: bool) -> String {
+    if !on {
+        return text;
+    }
+    swap(&text, &RECON)
+}
 
 /// sky_clouds.wgsl with the lobes and the rim (`on`), or as it is.
 pub(crate) fn clouds(text: &str, on: bool) -> Cow<'_, str> {
@@ -109,7 +162,7 @@ pub(crate) fn volume(text: &str, on: bool) -> Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     debug_assert!(text.contains(AFTER_CLOUDS), "sky_volume.wgsl lost the cloud-form anchor");
-    Cow::Owned(text.replace(CITY, CITY_FAR).replacen(AFTER_CLOUDS, &format!("{NIGHT}{AFTER_CLOUDS}"), 1))
+    Cow::Owned(text.replace(DUSK_CALL, DUSK_OFF).replace(CITY, CITY_FAR).replacen(AFTER_CLOUDS, &format!("{NIGHT}{AFTER_CLOUDS}"), 1))
 }
 
 #[cfg(test)]
@@ -128,13 +181,39 @@ mod tests {
     }
 
     #[test]
+    fn cloud_form_resolve_and_reconstruction_validate() {
+        let raw = crate::wgsl!("sky_resolve.wgsl").replace("\r\n", "\n");
+        for (old, _) in RESOLVE {
+            assert_eq!(raw.matches(old).count(), 1, "{old}");
+        }
+        let raw = crate::wgsl!("sky_recon.wgsl").replace("\r\n", "\n");
+        for (old, _) in RECON {
+            assert_eq!(raw.matches(old).count(), 1, "{old}");
+        }
+        for features in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+            with_shader_features(features, || {
+                crate::lab::with_lab(|| {
+                    let common = crate::look::look_common_source();
+                    for src in [crate::sky::resolve_source(&common), crate::sky::recon_source(&common)] {
+                        assert!(src.contains("fn cf_on()"));
+                        let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                            .validate(&m)
+                            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                    }
+                });
+            });
+        }
+    }
+
+    #[test]
     fn cloud_form_volume_validates() {
         for features in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
             with_shader_features(features, || {
                 crate::lab::with_lab(|| {
                     let vol = crate::wgsl!("sky_volume.wgsl").split_once("// ---- noise module").expect("noise marker").0;
                     let src = crate::sky::volume_source(&crate::look::look_common_source(), vol);
-                    assert!(src.contains("fn cf_on()") && src.contains("cf_night"));
+                    assert!(src.contains("fn cf_on()") && src.contains("cf_w") && src.contains(DUSK_OFF));
                     let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
                     naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                         .validate(&m)

@@ -871,6 +871,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-planet-cover", "as --planet-cover"),
     ("--no-chert-ground", "the flora pass's Marin chert soil and rubble (eo-landmarks flora.rs:36-41): ground"),
     ("--no-serpentinite", "the flora pass's Presidio serpentinite rock and boulders (flora.rs:42-46): ground"),
+    ("--ray-turf-tone", "a ray that lands on a lawn takes the drawn lawn's colour (eo-render ray_turf.rs): traced light"),
+    ("--no-ray-turf-tone", "as --ray-turf-tone"),
     ("--hill-relief", "the far hills' gullies and spurs (NATURE_HILL_RELIEF, farshore.wgsl fs_relief): terrain"),
     ("--no-hill-relief", "as --hill-relief"),
     ("--prop-far-shadow", "every street prop past the sun cascades takes the far sun map (NATURE_PROP_FAR): props' light"),
