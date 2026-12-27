@@ -120,6 +120,8 @@ fn powered_lamp(l: &LampLight) -> bool {
 struct LampMapLayout {
     side: u32,
     unit_channel: bool,
+    /// (`--far-lamp-light`) four channels: blue the lux times the lamps' foot height.
+    surfaces: bool,
 }
 
 impl LampMapLayout {
@@ -127,15 +129,22 @@ impl LampMapLayout {
         Self {
             side: if enabled { LAMP_MAP_SIZE } else { 1 },
             unit_channel: enabled && source_lighting && lamp_units,
+            surfaces: enabled && crate::far_wear::far_lamp_light(),
         }
     }
 
     fn format(self) -> wgpu::TextureFormat {
-        if self.unit_channel { wgpu::TextureFormat::Rg16Float } else { wgpu::TextureFormat::R16Float }
+        if self.surfaces {
+            wgpu::TextureFormat::Rgba16Float
+        } else if self.unit_channel {
+            wgpu::TextureFormat::Rg16Float
+        } else {
+            wgpu::TextureFormat::R16Float
+        }
     }
 
     fn channels(self) -> u32 {
-        if self.unit_channel { 2 } else { 1 }
+        if self.surfaces { 4 } else if self.unit_channel { 2 } else { 1 }
     }
 
     fn row_bytes(self) -> u32 {
