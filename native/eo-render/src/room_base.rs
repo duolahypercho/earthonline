@@ -648,6 +648,23 @@ fn bulbs(kind: &str, can: bool, u: f64) -> (f64, f64) {
     }
 }
 
+/// How far a ceiling lamp stands from any wall of its room (m).
+const OFF_THE_WALL_M: f64 = 0.8;
+
+/// A lamp `at` (s, w) in the room `rect` [s0, s1, w0, w1], and its lumens: at least
+/// `OFF_THE_WALL_M` from every wall; a room too narrow for that has it in the middle, dimmed so
+/// its walls take no more light than from that far.
+fn off_walls(at: [f64; 2], rect: [f64; 4], lumens: f64) -> ([f64; 2], f64) {
+    let mut near = OFF_THE_WALL_M;
+    let p = std::array::from_fn(|k| {
+        let [lo, hi] = [rect[2 * k], rect[2 * k + 1]];
+        let pad = OFF_THE_WALL_M.min((hi - lo) / 2.0);
+        near = near.min(pad);
+        at[k].clamp(lo + pad, (hi - pad).max(lo + pad))
+    });
+    (p, lumens * (near / OFF_THE_WALL_M).powi(2))
+}
+
 /// The lamps of an open house with no fixed plan: its ceiling fixtures (kit.rs draws them), each
 /// lit by its room's one switch at `hour`, its porch lamp by the porch's.
 pub fn house_lamps(building: u32, inner: &Interior, hour: f64) -> Vec<GpuShopLight> {
@@ -681,7 +698,12 @@ pub fn house_lamps(building: u32, inner: &Interior, hour: f64) -> Vec<GpuShopLig
                 return None;
             }
             let (lumens, kelvin) = bulbs(kind, f.radius < 0.12, chance(building, switch ^ 1 << 31));
-            let pos = [f.pos[0] as f32, (f.pos[1] - 0.12) as f32, f.pos[2] as f32];
+            let (at, lumens) = match room {
+                Some(k) => off_walls(at, inner.rooms[k].rect, lumens),
+                None => (at, lumens),
+            };
+            let (x, z) = bs.at(at[0], at[1]);
+            let pos = [x as f32, (f.pos[1] - 0.12) as f32, z as f32];
             let colour = lamp_colour(kelvin);
             // a flush fitting sends its lumens into the half below it
             let candela = (lumens / std::f64::consts::TAU) as f32;
@@ -1020,6 +1042,16 @@ mod tests {
         assert_eq!((l.pos, l.security), ([2.0, 2.58, -2.5], 2.0));
         let lumens = f64::from(l.candela) * std::f64::consts::TAU;
         assert!((799.0..1601.0).contains(&lumens), "{lumens}");
+    }
+
+    #[test]
+    fn a_ceiling_lamp_stands_off_its_walls() {
+        let wide = [0.0, 4.0, -5.0, 0.0];
+        assert_eq!(off_walls([2.0, -2.5], wide, 800.0), ([2.0, -2.5], 800.0));
+        assert_eq!(off_walls([3.7, -0.1], wide, 800.0), ([3.2, -0.8], 800.0));
+        // a kitchen 1.12 m deep: the middle, 0.56 m from two walls
+        let (p, lm) = off_walls([1.5, 0.56], [0.0, 3.0, 0.0, 1.12], 1600.0);
+        assert!(p == [1.5, 0.56] && (lm - 1600.0 * 0.49).abs() < 1.0, "{p:?} {lm}");
     }
 
     #[test]
