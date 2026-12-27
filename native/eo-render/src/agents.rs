@@ -65,6 +65,7 @@ pub const DRAW_MODULE_LABEL_FAST_MATH: &str = "agents_draw.wgsl";
 mod caliper;
 mod rotor;
 mod people_ranges;
+mod opaque_coverage;
 #[path = "agents_page_cull.rs"]
 pub(crate) mod page_cull; // (`--posed-page-cull`) the sun pages' own people lists
 pub mod depth_first; // (`--agents-depth-first`)

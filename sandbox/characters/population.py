@@ -164,12 +164,19 @@ STREET_ONLY = frozenset({
 })
 
 
-def world_profile(flags, reduced_world, errors, street_only=False):
+MESH_DECALS_OFF = "--no-decals-by-cause"
+
+
+def world_profile(flags, reduced_world, errors, street_only=False, street_no_mesh_decals=False):
     other = [flag for flag in flags if flag.startswith("--no-") and flag not in REQUIRED]
     extra = set(other)
     world = extra & (WORLD_FLAGS | STREET_ONLY)
-    if street_only:
-        invalid = (reduced_world or not STREET_ONLY.issubset(world)
+    if street_no_mesh_decals:
+        world |= extra & {MESH_DECALS_OFF}
+    if street_only or street_no_mesh_decals:
+        invalid = (reduced_world or (street_only and street_no_mesh_decals)
+                   or (street_no_mesh_decals and MESH_DECALS_OFF not in world)
+                   or not STREET_ONLY.issubset(world)
                    or bool(extra - world - LOADING_FLAGS) or "--cc0-res" in flags)
     elif reduced_world:
         invalid = not world or bool(extra - WORLD_FLAGS - LOADING_FLAGS)
@@ -190,13 +197,15 @@ def world_profile(flags, reduced_world, errors, street_only=False):
             else:
                 setup[name] = value
     return {
-        "profile": "street only" if street_only else "reduced world" if reduced_world else "play look",
+        "profile": ("street without mesh decals" if street_no_mesh_decals else "street only" if street_only
+                    else "reduced world" if reduced_world else "play look"),
         "omitted": sorted(world), "loading": sorted(extra & LOADING_FLAGS),
         "setup": setup, "switches": [s for s in flags if s.startswith("--")],
     }
 
 
-def controls(data, load, plan, errors, reduced_world=False, require_portrait=False, street_only=False):
+def controls(data, load, plan, errors, reduced_world=False, require_portrait=False,
+             street_only=False, street_no_mesh_decals=False):
     build = data["build"]
     switches = data["switches"]
     agents = data["agents"]
@@ -218,7 +227,7 @@ def controls(data, load, plan, errors, reduced_world=False, require_portrait=Fal
     for flag, expected in (("--render-scale", 1), ("--resident-seed", 42)):
         if flags.count(flag) != 1 or float(flags[flags.index(flag) + 1]) != expected:
             errors.append(f"expected {flag} {expected}")
-    world = world_profile(flags, reduced_world, errors, street_only)
+    world = world_profile(flags, reduced_world, errors, street_only, street_no_mesh_decals)
     if "--no-crowd" in flags and any(flags.index(f) < flags.index("--no-crowd") for f in MOTION_FLAGS if f in flags):
         errors.append("restore individual lighting and motion switches after --no-crowd")
     if portrait:
@@ -358,7 +367,43 @@ def timings(crowd, load, errors):
             "readbacks_before_last_sample": crowd.get("readbacks_before_the_last_measured_frame")}
 
 
-def receipt(crowd, load, errors):
+DEPTH_METHOD = "post-submit opaque replay against one-ULP-lowered final Depth32Float"
+
+
+def depth_receipt(coverage, errors, required):
+    evidence = (coverage or {}).get("opaque_depth_visibility")
+    if evidence is None:
+        if required:
+            errors.append("missing opaque camera depth receipt")
+        return None
+
+    def unique_keys(field):
+        values = evidence[field]
+        check(isinstance(values, list) and all(count(k) for k in values)
+              and len(set(values)) == len(values), "invalid depth keys in " + field)
+        return set(values)
+
+    tested = unique_keys("tested_walker_keys")
+    ordinary = unique_keys("ordinary_visible_keys")
+    hero = unique_keys("hero_visible_keys")
+    visible = unique_keys("visible_walker_keys")
+    queries = evidence["queries"]
+    submitted = set(coverage["walker_keys"])
+    if (evidence["method"] != DEPTH_METHOD or evidence["viewport"] != [1920, 1080]
+            or not count(queries) or queries < len(tested) or bool(queries) != bool(tested)
+            or not count(evidence["tested_opaque_walkers"]) or not count(evidence["visible_opaque_walkers"])
+            or len(tested) != evidence["tested_opaque_walkers"] or len(visible) != evidence["visible_opaque_walkers"]
+            or not ordinary <= set(coverage["indirect_walker_keys"])
+            or not hero <= set(coverage["hero_walker_keys"])
+            or ordinary | hero != visible or not visible <= tested <= submitted):
+        errors.append("opaque camera depth receipt disagrees with queries or camera submissions")
+    if required and not tested:
+        errors.append("no opaque walkers tested at frame 47")
+    return {"tested": len(tested), "visible": len(visible), "ordinary": len(ordinary), "hero": len(hero),
+            "untested": len(submitted - tested), "queries": queries}
+
+
+def receipt(crowd, load, errors, require_depth=False):
     sample = crowd["measured_frame_draw_and_identity_receipt"]
     identities = sample["identity_counts"]
     walkers = sample["walkers"]
@@ -388,6 +433,15 @@ def receipt(crowd, load, errors):
             indirect["people_opaque"] + indirect["people_transparent"] +
             direct["forward_indexed"] + direct["post_indexed"])):
         errors.append("missing or inconsistent camera colour commands")
+    strands = gpu.get("strand_color_draw_calls")
+    color_total = None
+    if strands is not None:
+        if not all(count(strands[k]) for k in ("core", "fringe", "resolved")) or type(strands["stacks"]) is not bool:
+            errors.append("invalid strand draw counts")
+        elif not strands["stacks"] and count(total):
+            color_total = total + strands["core"] + strands["fringe"] + strands["resolved"]
+    if require_depth and color_total is None:
+        errors.append("missing strand draw counts or unsupported stacked scalp pass")
     if gpu["hero_instances"] != crowd["measured_frames"][-1]["active_high_detail_poses"]:
         errors.append("last frame hero upload count differs from its sample")
     coverage = gpu.get("camera_walker_submissions")
@@ -397,7 +451,8 @@ def receipt(crowd, load, errors):
         hero = coverage["hero_walker_keys"]
         union = set(ordinary) | set(hero)
         visible = coverage["unique_walkers"]
-        if (any(len(set(group)) != len(group) for group in (ordinary, hero, coverage["walker_keys"])) or
+        if (any(not isinstance(group, list) or not all(count(k) for k in group) or len(set(group)) != len(group)
+                for group in (ordinary, hero, coverage["walker_keys"])) or not count(visible) or
                 not union <= keys or set(coverage["walker_keys"]) != union or
                 len(union) != visible or not visible or len(ordinary) > gpu["camera_cull_people_instances"] or
                 len(hero) > gpu["hero_instances"] or len(hero) > direct["forward_indexed"] + direct["post_indexed"]):
@@ -410,23 +465,27 @@ def receipt(crowd, load, errors):
         "frame": sample["frame"], "active": sample["active"], "shortfall": sample["shortfall"],
         "identity_counts": dict(identities, distinct_models=len({m for m, _ in variants}),
                                 wardrobe_codes=len(outfits)),
+        "opaque_camera_depth": depth_receipt(coverage, errors, require_depth),
         "camera_submitted_unique_walkers": visible, "pixel_visible_walkers": None,
         "camera_people_instances": gpu["camera_cull_people_instances"],
         "hero_uploads": gpu["hero_instances"], "camera_indirect_draws": indirect,
         "hero_camera_walkers": len(coverage["hero_walker_keys"]) if coverage else None,
         "hero_direct_draws": direct, "people_color_commands_excluding_strands": total,
+        "strand_color_draws": strands, "people_color_commands": color_total,
     }
 
 
-def report(data, load, plan=None, *, reduced_world=False, require_portrait=False, street_only=False):
+def report(data, load, plan=None, *, reduced_world=False, require_portrait=False,
+           street_only=False, street_no_mesh_decals=False, require_depth=False):
     errors = []
     result = {"requested": load, "errors": errors}
     check(isinstance(data, dict), "expected a native sidecar object")
     crowd = data.get("crowd") or {}
     for field, parse in (
-        ("controls", lambda: controls(data, load, plan, errors, reduced_world, require_portrait, street_only)),
+        ("controls", lambda: controls(data, load, plan, errors, reduced_world, require_portrait,
+                                      street_only, street_no_mesh_decals)),
         ("metrics", lambda: timings(crowd, load, errors)),
-        ("receipt", lambda: receipt(crowd, load, errors)),
+        ("receipt", lambda: receipt(crowd, load, errors, require_depth)),
         ("memory_bytes", lambda: crowd["memory_bytes"]),
     ):
         try:
@@ -491,7 +550,10 @@ def markdown(result):
              "Capture checks passed." if result["valid"] else "**Incomplete or mismatched capture.**", ""]
     profiles = [r["controls"]["world"] for r in runs if r.get("controls")]
     if any(p["profile"] != "play look" for p in profiles):
-        if any(p["profile"] == "street only" for p in profiles):
+        if any(p["profile"] == "street without mesh decals" for p in profiles):
+            lines.extend(["**Street without mesh decals.** This run omits street mesh decals, major scenery "
+                          "and water. The full city budget remains unmeasured.", ""])
+        elif any(p["profile"] == "street only" for p in profiles):
             lines.extend(["**Street only.** This character test omits major scenery and water. "
                           "The full city budget remains unmeasured.", ""])
         else:
@@ -537,7 +599,19 @@ def markdown(result):
            "Keys", "DNA heads", "Fits", "Dye codes", "Model + palette"], rows)
     lines.extend(["Ranges cover the timed window. Active walkers, identity and camera counts use frame 47. "
                   "Camera walkers are the union of indirect and direct indexed colour submissions before depth testing. "
-                  "Pixel visibility is unavailable. Dye codes exclude the unmodified source palette.", "", "## Time in ms", "",
+                  "Dye codes exclude the unmodified source palette.", ""])
+    rows = []
+    for run in runs:
+        depth = (run.get("receipt") or {}).get("opaque_camera_depth") or {}
+        rows.append([run["requested"], *(depth.get(k) for k in
+                     ("tested", "visible", "ordinary", "hero", "untested", "queries"))])
+    table(["Target", "Depth tested", "Opaque visible", "Ordinary", "Hero", "Untested", "Queries"], rows)
+    lines.extend(["Frame 47 uses a post-submit replay against the retained camera depth. "
+                  "Opaque visible counts unique walker keys passing at least one opaque query. "
+                  "Ordinary and hero counts can overlap. Untested submissions and missing measurements "
+                  "do not establish occlusion. Opaque hair cards and strand cores are included. "
+                  "Translucent surfaces and post effects are excluded. "
+                  "Final pixel ownership is unavailable.", "", "## Time in ms", "",
                   "Each cell shows p50 / p95 / maximum using the native rounded index. "
                   "Service includes GPU backpressure. Paced submit intervals use 31 adjacent pairs. "
                   "Feed builds include live pose evaluation. GPU skinning shares render passes. "
@@ -561,9 +635,18 @@ def markdown(result):
                      direct.get("subsurface_resolve"), direct.get("velocity_indexed"),
                      receipt.get("people_color_commands_excluding_strands")])
     table(["Target", "Opaque", "Transparent", "Hero forward", "Hero post", "Mask", "Resolve", "Velocity",
-           "Colour total"], rows)
-    lines.extend(["Colour total counts nonempty indexed commands, excluding dedicated strands, shadows, "
-                  "depth-only, mask, resolve and velocity. A command can cover multiple instances.", "",
+           "Colour without strands"], rows)
+    rows = []
+    for run in runs:
+        receipt = run.get("receipt") or {}
+        strands = receipt.get("strand_color_draws") or {}
+        rows.append([run["requested"], strands.get("core"), strands.get("fringe"), strands.get("resolved"),
+                     receipt.get("people_color_commands")])
+    table(["Target", "Strand core", "Strand fringe", "Resolved scalp", "People colour total"], rows)
+    lines.extend(["The total adds issued strand draws to the nonempty indexed people commands. "
+                  "It excludes shadows, depth-only, mask, resolve and velocity work. "
+                  "A command can cover multiple instances. Missing strand counters and the experimental "
+                  "stacked scalp path leave the total unavailable.", "",
                   "## Memory in MiB", "", "Before → after each clip. Peak resident memory covers the process lifetime. "
                   "Hero allocations are part of agent allocations.", ""])
     rows = []
@@ -588,10 +671,14 @@ def main():
     profiles = parser.add_mutually_exclusive_group()
     profiles.add_argument("--street-only", action="store_true",
                           help="require every documented street-only omission for a character test")
+    profiles.add_argument("--street-no-mesh-decals", action="store_true",
+                          help="require the street-only omissions and disabled mesh decal placement")
     profiles.add_argument("--reduced-world", action="store_true",
                         help="report a separately labeled street run with selected world features disabled")
     parser.add_argument("--require-portrait", action="store_true",
                         help="require the fitted and varied portrait profile with live motion and realism")
+    parser.add_argument("--require-depth", action="store_true",
+                        help="require frame 47 opaque visibility queries and strand draw counts for each camera")
     args = parser.parse_args()
     if not args.run and not args.plan:
         parser.error("provide a run or a clip plan")
@@ -605,7 +692,8 @@ def main():
             try:
                 rows.append(report(read(args.run / f"{name(load)}.json"), load, plan,
                                    reduced_world=args.reduced_world, require_portrait=args.require_portrait,
-                                   street_only=args.street_only))
+                                   street_only=args.street_only, street_no_mesh_decals=args.street_no_mesh_decals,
+                                   require_depth=args.require_depth))
             except (OSError, ValueError, TypeError, OverflowError) as exc:
                 rows.append({"requested": load, "errors": [str(exc)]})
         result = compare(rows)

@@ -1667,7 +1667,7 @@ impl Io<'_> {
             // Read only after the saved image drained the queue, under
             // the same GPU lease and before any other camera can cull.
             if crowd {
-                let mut commands = crowd_commands(self, None)?;
+                let mut commands = crowd_commands(self, None, None)?;
                 commands["timing"] = match samples.take() {
                     Some(samples) => samples.read(self.ctx)?,
                     None => json!({"unavailable":"device has no timestamps"}),
@@ -2986,6 +2986,7 @@ fn camera_walker_submissions(
 
 pub(super) fn crowd_commands(
     io: &Io, hero_draw_calls: Option<eo_render::people_hero::HeroCameraDrawCalls>,
+    measured_camera: Option<&Camera>,
 ) -> Result<Value> {
     let gpu = io.renderer.agents.get().context("missing agent renderer")?;
     let lib = io.agents.lib.as_ref().context("missing agent library")?;
@@ -3045,8 +3046,19 @@ pub(super) fn crowd_commands(
             (agent.scale > 0.0 && lib.models.get(agent.model as usize)?.class == eo_agents::CLASS_PERSON)
                 .then_some((slot.id, slot.index))
         });
+        let walkers = walkers.collect::<Vec<_>>();
         let hero = gpu.hero().map_or_else(Vec::new, |h| h.color_agent_indices(calls));
-        submissions = camera_walker_submissions(walkers, uploaded, &lib.models, opaque, transparent, &scatter, &hero)?;
+        submissions = camera_walker_submissions(walkers.iter().copied(), uploaded, &lib.models, opaque, transparent, &scatter, &hero)?;
+        if let Some(camera) = measured_camera {
+            let evidence = io.renderer.opaque_walker_coverage(
+                io.ctx, camera, &io.targets.depth, &walkers, opaque, &scatter, calls,
+            )?;
+            if let Some(tested) = evidence["tested_walker_keys"].as_array() {
+                let submitted = submissions["walker_keys"].as_array().context("missing camera walker keys")?;
+                anyhow::ensure!(tested.iter().all(|key| submitted.contains(key)), "opaque coverage outside camera submissions");
+            }
+            submissions["opaque_depth_visibility"] = evidence;
+        }
     }
     Ok(json!({
         "camera_instances_all_classes":stats.first(), "camera_triangles_all_classes":stats.get(1),
@@ -3065,6 +3077,10 @@ pub(super) fn crowd_commands(
             "subsurface_resolve":calls.subsurface_resolve, "velocity_indexed":calls.velocity_indexed,
         })),
         "people_camera_color_geometry_draws_excluding_strands":color_geometry_draws,
+        "strand_color_draw_calls":hero_draw_calls.map(|calls| json!({
+            "core":calls.strands.core, "fringe":calls.strands.fringe,
+            "resolved":calls.strands.resolved, "stacks":calls.strands.stacks,
+        })),
     }))
 }
 

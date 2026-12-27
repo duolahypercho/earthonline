@@ -3459,6 +3459,57 @@ impl PeopleHeroGpu {
             .collect()
     }
 
+    /// Replay skin, cloth, eyes and opaque hair in the original order.
+    /// The caller owns the scratch attachments and the occlusion queries.
+    pub(crate) fn replay_opaque_people(
+        &self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, calls: HeroCameraDrawCalls,
+        walkers: &std::collections::BTreeMap<usize, u64>, queried: &mut Vec<(u64, bool)>,
+    ) -> Result<()> {
+        let draws = self.active_draws.lock().unwrap();
+        let instances = self.last_instances.lock().unwrap();
+        ensure!(draws.len() == instances.len() && draws.len() == self.active_count() as usize,
+            "hero pose slots changed during the camera receipt");
+        if draws.is_empty() { return Ok(()); }
+        let required = Self::PREPARED | Self::MORPH | Self::OPAQUE;
+        ensure!(self.portrait_passes.load(Ordering::Relaxed) & required == required,
+            "hero opaque camera pass was not completed");
+        let draw_bg = self.draw_bg.lock().unwrap();
+        let ibuf = self.hero_ibuf.lock().unwrap();
+        pass.set_bind_group(0, &*draw_bg, &[]);
+        look.bind_main_resolved(pass);
+        pass.set_vertex_buffer(0, self.skinned_vb.slice(..));
+        pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+        type Range = fn(&MeshSplit) -> (u32, u32);
+        let ranges: [(_, Range); 3] = [
+            (Some(&self.pipes.skin_pipe), |s| (s.skin_first, s.skin_count)),
+            (self.pipes.eye_opaque_pipe.as_ref(), |s| (s.eye_opaque_first, s.eye_opaque_count)),
+            (self.pipes.hair_core_pipe.as_ref(), |s| (s.hair_card_first, s.hair_card_count)),
+        ];
+        for (pipe, range) in ranges {
+            let Some(pipe) = pipe else { continue };
+            pass.set_pipeline(pipe);
+            for (slot, (draw, instance)) in draws.iter().zip(instances.iter()).enumerate() {
+                if calls.color_slots & (1 << slot) == 0 { continue; }
+                let Some(&key) = walkers.get(&(instance.mesh_slice[3] as usize)) else { continue };
+                let (first, count) = range(&draw.split);
+                if count == 0 { continue; }
+                ensure!(draw.dst_base >= 0 && draw.dst_base as u32 == instance.mesh_slice[2],
+                    "hero geometry changed during the camera receipt");
+                pass.begin_occlusion_query(queried.len() as u32);
+                pass.draw_indexed(first..first + count, draw.dst_base, 0..1);
+                pass.end_occlusion_query();
+                queried.push((key, true));
+            }
+        }
+        if let Some(strands) = &self.strands {
+            let keys = instances.iter()
+                .map(|inst| walkers.get(&(inst.mesh_slice[3] as usize)).copied())
+                .collect::<Vec<_>>();
+            strands.replay_cores(pass, &draw_bg, look, calls.strands, &keys, queried)?;
+        }
+        Ok(())
+    }
+
     // Keep target allocation, scissor and mask in agreement. A far
     // portrait must not enlarge the blur for somebody nearer the camera.
     fn diffuses_skin(d: &ActiveHeroDraw, cam_eye: Vec3) -> bool {
@@ -4219,6 +4270,7 @@ impl PeopleHeroGpu {
         if receipt.is_none()
             && strands.draw_stacks(enc, &self.draw_bg.lock().unwrap(), &self.frame_buf, look, color, depth, timestamp_writes.clone())
         {
+            record_strands(|s| s.stacks = true);
             self.portrait_passes.fetch_or(Self::SCALP, Ordering::Relaxed);
             return;
         }
@@ -4639,7 +4691,7 @@ impl PeopleHeroGpu {
 }
 
 /// Direct calls from the hero camera passes, counted where they are encoded.
-/// Dedicated strand, shadow, and depth-only passes have their own draw paths.
+/// The dedicated strand counts are separate from camera indexed draws.
 #[derive(Clone, Copy, Default)]
 pub struct HeroCameraDrawCalls {
     pub forward_indexed: u32,
@@ -4647,6 +4699,7 @@ pub struct HeroCameraDrawCalls {
     pub subsurface_mask_indexed: u32,
     pub subsurface_resolve: u32,
     pub velocity_indexed: u32,
+    pub strands: crate::people_strands::StrandCameraDraws,
     /// Compact hero slots, once each, across all indexed camera colour passes.
     color_slots: u64,
 }
@@ -4684,6 +4737,15 @@ pub fn capture_hero_camera_draws(draw: impl FnOnce()) -> HeroCameraDrawCalls {
 
 fn camera_draw_capture_active() -> bool {
     CAMERA_DRAWS.get().is_some()
+}
+
+pub(super) fn record_strands(record: impl FnOnce(&mut crate::people_strands::StrandCameraDraws)) {
+    CAMERA_DRAWS.with(|cell| {
+        if let Some(mut current) = cell.get() {
+            record(&mut current.strands);
+            cell.set(Some(current));
+        }
+    });
 }
 
 fn record_camera_draws(draws: HeroCameraDrawCalls) {

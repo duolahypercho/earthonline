@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A neutral, open-air sweep and the renderer's unmodified output target.
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use eo_render::{
     GpuContext, Renderer, Targets,
     camera::Camera,
+    people_hero::{HeroCameraDrawCalls, capture_hero_camera_draws},
     read_mapped,
     scene::{GpuObject, ObjectKind, Scene, Vertex, rgba},
     wgpu,
@@ -115,7 +116,10 @@ impl Target {
         }
     }
 
-    pub fn render(&self, ctx: &GpuContext, renderer: &Renderer, cam: &Camera) -> Result<Vec<u8>> {
+    pub fn render(
+        &self, ctx: &GpuContext, renderer: &Renderer, cam: &Camera, measure_depth: bool,
+    ) -> Result<(Vec<u8>, Option<HeroCameraDrawCalls>)> {
+        let mut calls = None;
         let view = self.color.create_view(&Default::default());
         // One local probe face per submission. Once all six are current,
         // recut the history, then accumulate the same eight samples for
@@ -132,7 +136,14 @@ impl Target {
             }
             renderer.update(&ctx.queue, cam);
             let mut enc = ctx.device.create_command_encoder(&Default::default());
-            renderer.encode(&mut enc, &view, None, &self.targets.depth, None);
+            let mut encode = || renderer.encode(&mut enc, &view, None, &self.targets.depth, None);
+            if measure_depth && pass + 1 == FRAMES {
+                renderer.set_keep_depth(true);
+                calls = Some(capture_hero_camera_draws(encode));
+                renderer.set_keep_depth(false);
+            } else {
+                encode();
+            }
             if pass + 1 == FRAMES {
                 enc.copy_texture_to_buffer(
                     self.color.as_image_copy(),
@@ -149,7 +160,57 @@ impl Target {
             }
             ctx.queue.submit([enc.finish()]);
         }
-        read_mapped(ctx, &self.buffer)
+        Ok((read_mapped(ctx, &self.buffer)?, calls))
+    }
+
+    // Positive and negative controls for the benchmark using one real actor.
+    // Reuse the captured commands. The negative control only changes the
+    // depth consumed by the replay, after the beauty pass has been read.
+    pub fn check_depth(
+        &self, ctx: &GpuContext, renderer: &Renderer, cam: &Camera,
+        calls: HeroCameraDrawCalls,
+    ) -> Result<serde_json::Value> {
+        let gpu = renderer.agents.get().context("missing actors")?;
+        let commands = gpu.commands_readback(ctx)?;
+        let opaque = commands.get(..gpu.mesh_count as usize).context("missing camera draws")?;
+        let scatter = gpu.camera_scatter_readback(ctx)?.context("missing camera scatter")?;
+        let replay = |depth: &wgpu::TextureView| {
+            renderer.opaque_walker_coverage(ctx, cam, depth, &[(0, 0)], opaque, &scatter, calls)
+        };
+        let measured = replay(&self.targets.depth)?;
+        ensure!(measured["hero_visible_keys"] == serde_json::json!([0]),
+            "the measured portrait must pass the opaque query, got {measured}");
+        let blocked = ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("opaque query near-plane control"),
+            size: self.size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: eo_render::DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        }).create_view(&Default::default());
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        {
+            let _pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("opaque query near-plane control"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &blocked, stencil_ops: None,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.), store: wgpu::StoreOp::Store,
+                    }),
+                }),
+                timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
+            });
+        }
+        ctx.queue.submit([enc.finish()]);
+        let hidden = replay(&blocked)?;
+        ensure!(hidden["queries"] == measured["queries"]
+            && hidden["tested_walker_keys"] == measured["tested_walker_keys"]
+            && hidden["visible_opaque_walkers"] == 0,
+            "an occluded portrait passed the opaque query, got {hidden}");
+        Ok(serde_json::json!({"captured":measured, "blocked":hidden}))
     }
 
     pub fn write(&self, file: &Path, bytes: &[u8]) -> Result<()> {

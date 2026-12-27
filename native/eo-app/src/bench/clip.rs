@@ -899,7 +899,11 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             }.or_else(|| sample.as_ref().map(|(rec, index)| rec.mark(*index)));
             let mut encode = || io.renderer.encode(&mut enc, io.attach, io.resolve, &io.targets.depth, ts);
             hero_draw_calls = if last_measured_crowd_frame {
-                Some(eo_render::people_hero::capture_hero_camera_draws(encode))
+                // Keep the actual frame's depth until its post-submit receipt.
+                io.renderer.set_keep_depth(true);
+                let calls = eo_render::people_hero::capture_hero_camera_draws(encode);
+                io.renderer.set_keep_depth(false);
+                Some(calls)
             } else {
                 encode();
                 None
@@ -946,7 +950,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 let mut receipt = shots::crowd_receipt(io, &cam, cap, available.context("missing walker feed")?)?;
                 receipt["frame"] = json!(i);
                 receipt["sim_time_s"] = json!(io.agents.sim_time);
-                receipt["gpu"] = shots::crowd_commands(io, hero_draw_calls)?;
+                receipt["gpu"] = shots::crowd_commands(io, hero_draw_calls, Some(&cam))?;
                 last_measured_crowd = Some(receipt);
             } else if i % every == 0 {
                 timed_readbacks += 1;
@@ -972,7 +976,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             if let Some((cap, _)) = c.population {
                 let mut receipt = shots::crowd_receipt(io, &cam, cap, available.context("missing walker feed")?)?;
                 receipt["sim_time_s"] = json!(io.agents.sim_time);
-                receipt["gpu"] = shots::crowd_commands(io, hero_draw_calls)?;
+                receipt["gpu"] = shots::crowd_commands(io, hero_draw_calls, None)?;
                 record["crowd"] = receipt;
             }
             if let Some(tr) = &drs_hitch {

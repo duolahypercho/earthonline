@@ -37,6 +37,7 @@ def capture(n=10):
         hero_camera_direct_draw_calls=dict(forward_indexed=4, post_indexed=1, subsurface_mask_indexed=2,
                                            subsurface_resolve=1, velocity_indexed=2),
         people_camera_color_geometry_draws_excluding_strands=8,
+        strand_color_draw_calls=dict(core=2, fringe=1, resolved=1, stacks=False),
         camera_walker_submissions=dict(indirect_walker_keys=[2, 3], hero_walker_keys=[0, 1],
                                        walker_keys=[0, 1, 2, 3], unique_walkers=4, pixel_visible_walkers=None),
     )
@@ -206,6 +207,31 @@ class Population(unittest.TestCase):
             broken["command_line"].remove(missing)
             self.assertTrue(pop.report(broken, 500, street_only=True)["errors"], missing)
 
+    def test_mesh_decal_omission_requires_an_explicit_matched_profile(self):
+        rows = []
+        omitted = sorted(pop.STREET_ONLY) + ["--no-decals-by-cause"]
+        for n in pop.LOADS:
+            data = capture(n)
+            data["command_line"] += omitted
+            for profile in ({}, {"reduced_world": True}, {"street_only": True}):
+                self.assertTrue(pop.report(data, n, **profile)["errors"])
+            rows.append(pop.report(data, n, street_no_mesh_decals=True))
+        result = pop.compare(rows)
+        self.assertTrue(result["valid"], rows[0]["errors"])
+        self.assertIn("Street without mesh decals", pop.markdown(result))
+        self.assertIn("--no-decals-by-cause", pop.markdown(result))
+        for flag in omitted:
+            bad = copy.deepcopy(data)
+            bad["command_line"].remove(flag)
+            self.assertTrue(pop.report(bad, n, street_no_mesh_decals=True)["errors"])
+        for flag in ("--decals-by-cause", "--no-decals-by-cause", "--no-streets", "--no-people-motion"):
+            bad = copy.deepcopy(data)
+            bad["command_line"].append(flag)
+            self.assertTrue(pop.report(bad, n, street_no_mesh_decals=True)["errors"])
+        data["command_line"].remove("--no-decals-by-cause")
+        rows[-1] = pop.report(data, n, street_only=True)
+        self.assertFalse(pop.compare(rows)["valid"])
+
     def test_portrait_profile_checks_launch_runtime_and_draws(self):
         data = capture()
         self.assertTrue(pop.report(data, 10, require_portrait=True)["errors"])
@@ -232,6 +258,62 @@ class Population(unittest.TestCase):
             self.assertTrue(pop.report(dropped, 10, require_portrait=True)["errors"], flag)
         data["command_line"].append("--npc-behavior")
         self.assertTrue(pop.report(data, 10)["errors"])
+
+    def test_strand_draws_add_to_geometry_only_for_measured_passes(self):
+        data = capture()
+        gpu = data["crowd"]["measured_frame_draw_and_identity_receipt"]["gpu"]
+        row = pop.report(data, 10)
+        self.assertEqual(row["receipt"]["people_color_commands"], 12)
+        self.assertEqual(row["receipt"]["people_color_commands_excluding_strands"], 8)
+        gpu["strand_color_draw_calls"]["stacks"] = True
+        self.assertIsNone(pop.report(data, 10)["receipt"]["people_color_commands"])
+        self.assertTrue(any("strand" in e for e in pop.report(data, 10, require_depth=True)["errors"]))
+        gpu["strand_color_draw_calls"]["resolved"] = -1
+        self.assertTrue(pop.report(data, 10)["errors"])
+        gpu.pop("strand_color_draw_calls")
+        self.assertIsNone(pop.report(data, 10)["receipt"]["people_color_commands"])
+
+    def test_opaque_depth_measurement_distinguishes_missing_hidden_and_untested(self):
+        data = capture()
+        coverage = data["crowd"]["measured_frame_draw_and_identity_receipt"]["gpu"]["camera_walker_submissions"]
+        self.assertIsNone(pop.report(data, 10)["receipt"]["opaque_camera_depth"])
+        self.assertTrue(pop.report(data, 10, require_depth=True)["errors"])
+        evidence = dict(method=pop.DEPTH_METHOD, viewport=[1920, 1080], queries=6, tested_walker_keys=[0, 1, 2],
+                        tested_opaque_walkers=3, ordinary_visible_keys=[], hero_visible_keys=[],
+                        visible_walker_keys=[], visible_opaque_walkers=0)
+        coverage["opaque_depth_visibility"] = evidence
+        row = pop.report(data, 10, require_depth=True)
+        self.assertFalse(row["errors"])
+        self.assertEqual(row["receipt"]["opaque_camera_depth"],
+                         dict(tested=3, visible=0, ordinary=0, hero=0, untested=1, queries=6))
+        evidence.update(ordinary_visible_keys=[2], hero_visible_keys=[1],
+                        visible_walker_keys=[1, 2], visible_opaque_walkers=2)
+        self.assertFalse(pop.report(data, 10, require_depth=True)["errors"])
+        for key, value in (("method", "estimate"), ("viewport", [960, 540]), ("queries", 2),
+                           ("tested_walker_keys", [1, 2, 9]), ("tested_opaque_walkers", 4),
+                           ("hero_visible_keys", [2]), ("ordinary_visible_keys", [2, 2]),
+                           ("visible_walker_keys", [1, 0]), ("visible_opaque_walkers", 3),
+                           ("hero_visible_keys", [True]), ("visible_walker_keys", [1, 2, 2])):
+            coverage["opaque_depth_visibility"] = dict(evidence, **{key: value})
+            self.assertTrue(pop.report(data, 10)["errors"], key)
+        coverage["opaque_depth_visibility"] = dict(evidence, tested_walker_keys=[], tested_opaque_walkers=0,
+                                                   queries=0, visible_opaque_walkers=0, visible_walker_keys=[],
+                                                   ordinary_visible_keys=[], hero_visible_keys=[])
+        self.assertFalse(pop.report(data, 10)["errors"])
+        self.assertTrue(pop.report(data, 10, require_depth=True)["errors"])
+
+    def test_depth_paths_are_a_union_even_when_the_same_key_uses_both(self):
+        data = capture()
+        coverage = data["crowd"]["measured_frame_draw_and_identity_receipt"]["gpu"]["camera_walker_submissions"]
+        coverage["indirect_walker_keys"].append(0)
+        coverage["opaque_depth_visibility"] = dict(
+            method=pop.DEPTH_METHOD, viewport=[1920, 1080], queries=6, tested_walker_keys=[0, 1, 2],
+            tested_opaque_walkers=3, ordinary_visible_keys=[0], hero_visible_keys=[0],
+            visible_walker_keys=[0], visible_opaque_walkers=1)
+        row = pop.report(data, 10, require_depth=True)
+        self.assertFalse(row["errors"])
+        self.assertEqual(row["receipt"]["opaque_camera_depth"]["visible"], 1)
+        self.assertIsNone(row["receipt"]["pixel_visible_walkers"])
 
     def test_pose_uploads_and_camera_walkers_are_separate(self):
         data = capture(50)

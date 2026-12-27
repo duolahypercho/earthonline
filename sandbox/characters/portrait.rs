@@ -2,6 +2,7 @@
 //! Low-cost native lighting and motion studies. No city cook, substitute
 //! meshes, image compositing or separate character shader. See README.md.
 mod cue;
+mod response;
 mod stage;
 mod surface;
 
@@ -39,6 +40,8 @@ struct Session {
     atlas_only: bool,
     #[serde(default)]
     surface_only: bool,
+    #[serde(default)]
+    opaque_check: bool,
     subjects: Vec<Subject>,
     shots: Vec<Shot>,
 }
@@ -56,6 +59,10 @@ struct Subject {
 #[serde(deny_unknown_fields)]
 struct Shot {
     name: String,
+    #[serde(default)]
+    game_camera: bool,
+    #[serde(default)]
+    response_probes: Vec<[u32; 2]>,
     hour: f64,
     side_deg: f32,
     distance_m: f32,
@@ -108,6 +115,9 @@ impl Shot {
     fn sky(&self, mut sky: eo_render::sky::SkyOptions) -> eo_render::sky::SkyOptions {
         // A bare stage starts with both cloud switches off. A weather
         // preset alone leaves coverage zero in the lighting uniform.
+        // The small stage starts with SkyOptions::off(). Choose the
+        // display path on every cut so baseline shots stay reproducible.
+        sky.filmic = self.game_camera;
         sky.clouds = self.overcast;
         sky.cloud_shadows = self.overcast;
         sky.lights = self.street_lamp_m.is_some();
@@ -155,6 +165,7 @@ impl Session {
             "hero_locomotion requires people_motions and bypasses the NPC live-motion layer");
         ensure!(!self.surface_only || !(self.people_motions || self.hero_locomotion),
             "surface_only does not sample motion");
+        ensure!(!self.surface_only || !self.opaque_check, "opaque_check requires the camera");
         ensure!(
             self.width % 64 == 0
                 && (256..=3840).contains(&self.width)
@@ -181,6 +192,14 @@ impl Session {
         ids.clear();
         for shot in &self.shots {
             ensure!(!(shot.follow_eyes && shot.full), "follow_eyes requires a close view");
+            ensure!(
+                shot.response_probes.len() <= 32
+                    && shot.response_probes.iter().all(|&[x, y]| {
+                        (8..=self.width - 8).contains(&x) && (8..=self.height - 8).contains(&y)
+                    })
+                    && (shot.response_probes.is_empty() || eo_render::scene_light::enabled()),
+                "response probes require --scene-light-capture and a 16x16 patch inside the image"
+            );
             if shot.speech.is_some() || shot.speech_path.is_some() {
                 ensure!(
                     self.live_motion && shot.diagnostic_weights.is_none()
@@ -430,6 +449,7 @@ fn main() -> Result<()> {
     let out = PathBuf::from(args.next().context("expected output directory")?);
     ensure!(!out.exists(), "use a fresh session directory");
     let overlays = args
+        .filter(|arg| arg.as_os_str() != std::ffi::OsStr::new(eo_render::scene_light::SWITCH))
         .map(|arg| PathBuf::from(arg).canonicalize())
         .collect::<std::io::Result<Vec<_>>>()?;
     ensure!(
@@ -556,6 +576,10 @@ fn main() -> Result<()> {
                 ensure!(count == lamps.len(), "failed to install street light");
                 let sky = shot.sky(renderer.look.sky.options());
                 renderer.look.set_sky_options(sky);
+                ensure!(
+                    renderer.look.camera_look_active() == shot.game_camera,
+                    "camera look disagrees with shot {}", shot.name
+                );
                 renderer.look.sky.set_clock(0., 0.);
                 renderer.look.sky.lab_recut_shots();
                 renderer.look.invalidate();
@@ -572,7 +596,9 @@ fn main() -> Result<()> {
                 probe.reset();
                 let scene_before = renderer.probe.stats();
                 let local_before = probe.captures();
-                let rgba = target.render(&ctx, &renderer, &cam)?;
+                let (rgba, depth_calls) = target.render(
+                    &ctx, &renderer, &cam, spec.opaque_check && index >= LEAD_IN,
+                )?;
                 let local_after = probe.captures();
                 let scene_after = renderer.probe.stats();
                 ensure!(
@@ -623,6 +649,20 @@ fn main() -> Result<()> {
                     "mesh": actual.mesh_slice, "pose_rows": frame.live_bones.len(),
                     "strand_jobs": frame.strand_instances.len(), "draws": live.portrait_draws(),
                 });
+                if let Some(calls) = depth_calls {
+                    ensure!(actual.mesh_slice[3] == 0, "unexpected portrait upload slot");
+                    receipt["opaque_check"] = target.check_depth(&ctx, &renderer, &cam, calls)?;
+                }
+                if !shot.response_probes.is_empty() {
+                    let scene = eo_render::scene_light::read(&ctx, &renderer)?;
+                    ensure!(
+                        (scene.width, scene.height) == (spec.width, spec.height)
+                            && scene.exposure.is_finite() && scene.exposure > 0.
+                            && scene.rgb.iter().flatten().all(|v| v.is_finite()),
+                        "invalid display input"
+                    );
+                    receipt["response"] = response::responses(&scene, &shot.response_probes);
+                }
                 receipt["probes"] = json!({
                     "scene_captures":[scene_before.captures,scene_after.captures],
                     "scene_faces":scene_after.faces.saturating_sub(scene_before.faces),
@@ -635,6 +675,7 @@ fn main() -> Result<()> {
                     "head_elevation_deg":forward.y.clamp(-1.,1.).asin().to_degrees(),
                 });
                 receipt["lighting"] = json!({
+                    "game_camera":renderer.look.camera_look_active(),
                     "hd_head":!spec.atlas_only,
                     "soft_shadows":renderer.look.options.soft_shadows,
                     "screen_gi":renderer.look.options.screen_gi,
@@ -727,6 +768,12 @@ mod tests {
         })).unwrap();
         let clear = shot.sky(Default::default());
         assert!(!clear.clouds && !clear.cloud_shadows && !clear.lights);
+        assert!(!clear.filmic);
+        shot.game_camera = true;
+        let viewed = shot.sky(clear);
+        assert!(viewed.filmic);
+        shot.game_camera = false;
+        assert_eq!(shot.sky(viewed), clear);
         shot.overcast = true;
         let cloudy = shot.sky(clear);
         assert!(cloudy.clouds && cloudy.cloud_shadows);
