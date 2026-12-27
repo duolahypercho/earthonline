@@ -12,9 +12,13 @@ const SWEEP: f32 = TAU * 2.0 / 3.0;
 const IVORY: Color = theme::hex(0xf8f6f1);
 const GREEN: Color = theme::hex(0x46e07a);
 const BLUE: Color = theme::hex(0x6f9bff);
+/// The marked way: a deep blue in a pale edge, clear of the map's own blue.
+const WAY: Color = theme::hex(0x1f6bff);
 pub(super) const AMBER: Color = theme::hex(0xffa31a);
 /// The map inside its rim, of the instrument's radius.
 const GLASS: f32 = 0.93;
+/// The map's colours are the calm ones of the map on foot; a driver has a glance for them.
+const MAP_GAIN: f32 = 1.55;
 
 /// An instrument's diameter.
 pub(super) fn size(vp: Viewport) -> f32 {
@@ -216,13 +220,13 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, ex:
     shade(p, cx, cy, r);
     p.ellipse(cx, cy, r, r, 0.0, rgba(8, 12, 18, 0.80));
     if let Some(m) = c.map.as_ref() {
-        p.radar(Rect::new(cx - glass, cy - glass, glass * 2.0, glass * 2.0), glass, m.hud_image);
+        p.radar(Rect::new(cx - glass, cy - glass, glass * 2.0, glass * 2.0), glass, m.hud_image, MAP_GAIN);
     }
 
     let (mid, side, z) = ([cx, cy], glass * 2.0, zoom(speed_kph));
     if let Some(route) = c.route {
         let line = minimap_points(&route.points, mid, side, z, hs.player, hs.heading);
-        for (w, col) in [(r * 0.075, rgba(8, 20, 46, 0.85)), (r * 0.045, theme::hex(0x4f9bff))] {
+        for (w, col) in [(r * 0.092, theme::hex(0x0a1c3c)), (r * 0.070, IVORY), (r * 0.046, WAY)] {
             for s in line.windows(2) {
                 let (Some(a), Some(b)) = (s[0], s[1]) else { continue };
                 let Some((a, b)) = inside(a, b, mid, glass - w * 0.5) else { continue };
@@ -249,7 +253,7 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, ex:
         let seen = minimap_points(&[to], mid, side, z, hs.player, hs.heading)[0].filter(|q| (q[0] - cx).hypot(q[1] - cy) < glass * 0.92);
         let a = (to[0] - hs.player[0]).atan2(hs.player[1] - to[1]) - hs.heading;
         let [x, y] = seen.unwrap_or_else(|| at(cx, cy, glass * 0.92, a));
-        for (q, col) in [(0.080, rgba(8, 20, 46, 0.92)), (0.060, theme::hex(0x4f9bff)), (0.026, theme::hex(0xffffff))] {
+        for (q, col) in [(0.092, theme::hex(0x0a1c3c)), (0.078, IVORY), (0.060, WAY), (0.026, IVORY)] {
             p.ellipse(x, y, r * q, r * q, 0.0, col);
         }
     }

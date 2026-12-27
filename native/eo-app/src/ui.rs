@@ -1593,7 +1593,8 @@ fn yaw_of(dir: Vec3) -> f32 {
 /// (`--car-hud`) The driven car for its own HUD set (`HudState::drive`); `None` off the switch
 /// or on foot, and then the HUD is as before. `drawn` is the body the car is drawn as when that
 /// is not its own (`Visual::override_body`); `dusk`: the light or the weather has the cars'
-/// automatic head lamps on.
+/// automatic head lamps on; `away`: the driver is getting in or out.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn drive_hud(
     on: bool,
     player: &eo_player::Player,
@@ -1602,6 +1603,7 @@ pub(crate) fn drive_hud(
     drawn: Option<&str>,
     first_person: bool,
     dusk: bool,
+    away: bool,
 ) -> Option<eo_ui::DriveHud> {
     let eo_player::Mode::Driving(i) = player.mode else { return None };
     let v = player.vehicles.get(i).filter(|_| on)?;
@@ -1638,6 +1640,7 @@ pub(crate) fn drive_hud(
         // (the walker's yaw stays as it was at the door: the car's own nose)
         heading: (std::f64::consts::PI - v.yaw(cw)) as f32,
         first_person,
+        away,
         dials,
         gear: t.gear,
         reverse: t.reverse,
@@ -2455,7 +2458,7 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                         ui.hud.mode = HudMode::Drive { speed_kph };
                         (ui.hud.health, ui.hud.armour) = (health, armour);
                         let heading = ui.hud.heading;
-                        ui.hud.drive = Some(eo_ui::DriveHud { first_person: first > 0.5, dials: true, gear: gear.max(0.0) as u8, reverse: gear < 0.0, rpm, redline_rpm: 6400.0, lamps: lamps as u8, heading });
+                        ui.hud.drive = Some(eo_ui::DriveHud { away: false, first_person: first > 0.5, dials: true, gear: gear.max(0.0) as u8, reverse: gear < 0.0, rpm, redline_rpm: 6400.0, lamps: lamps as u8, heading });
                     }
                 } else {
                     cam_kind = Some("street");
@@ -2566,7 +2569,8 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
             }
         } else if let (Some(b), true) = (&backdrop, name == "hud-play") {
             b.upload(&ctx.queue, &off.color);
-            ui_frames(&ctx, &mut ui, age_t0, 3, cw, ch);
+            // (half a second: a driven car's instruments come in)
+            ui_frames(&ctx, &mut ui, age_t0, if b.drive.is_some() { 30 } else { 3 }, cw, ch);
             ui.set_time(age_t0 + 0.6);
             ui.prepare(&ctx.device, &ctx.queue, &mut enc, cw, ch, &Input::default());
         } else {

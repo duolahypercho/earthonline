@@ -137,6 +137,7 @@ fn ui_color(i: VOut) -> vec4<f32> {
             let d_rad = rrect(i.local, i.half_size, i.radius);
             let cov = clamp(0.5 - d_rad, 0.0, 1.0);
             var col = tex * g.radar1.w * i.color.a;
+            col = vec4<f32>(min(col.rgb * i.q, vec3<f32>(col.a)), col.a);
             if (i.uv.x > 0.5) {
                 let edge = smoothstep(0.0, 16.0, -d_rad);
                 col = vec4<f32>(col.rgb * mix(0.76, 1.0, edge), col.a);

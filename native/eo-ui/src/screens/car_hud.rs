@@ -14,6 +14,12 @@ pub(super) fn fade(since: f64, hold: f64, over: f64, floor: f32) -> f32 {
     1.0 - k * (1.0 - floor)
 }
 
+/// How far the instruments are in, `dt` seconds after they were in by `was`.
+pub(super) fn veil(was: f32, dt: f64, away: bool) -> f32 {
+    let dt = dt.clamp(0.0, 0.1) as f32;
+    if away { (was - dt / 0.25).max(0.0) } else { (was + dt / 0.45).min(1.0) }
+}
+
 /// Which parts a view draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Parts {
@@ -94,6 +100,9 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
         c.mem.car.gear_at = if fresh { f64::NEG_INFINITY } else { now };
     }
     let gear_age = now - c.mem.car.gear_at;
+    // the instruments come in when the driver sits and leave as they get out
+    let shown = if fresh { 0.0 } else { veil(c.mem.car.shown, now - c.mem.car.shown_at, d.away) };
+    (c.mem.car.shown, c.mem.car.shown_at) = (shown, now);
     // the street's name alone: a district's edge is no news to a driver
     let name = street.split(" \u{b7} ").next().unwrap_or(street);
     if fresh {
@@ -218,7 +227,7 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     }
 
     // Minimap bottom left; a low health bar stands alone when the map is not drawn.
-    let map_a = fade(cluster_age, 8.0, 1.5, 0.6);
+    let map_a = fade(cluster_age, 8.0, 1.5, 0.6) * shown;
     if show.map && minimap {
         p.opacity = map_a;
         car_gauge::map(p, c, speed_kph, &shown_street, ex, ey);
@@ -232,7 +241,7 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     }
 
     // Speed, gear and revs bottom right.
-    let cluster_a = fade(cluster_age, HOLD_S, OVER_S, 0.6);
+    let cluster_a = fade(cluster_age, HOLD_S, OVER_S, 0.6) * shown;
     if show.speed_and_gear {
         p.opacity = cluster_a;
         if show.revs {
@@ -245,7 +254,7 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
 
     // A fade under way needs frames though nothing else changes.
     let fading = |age: f64, hold: f64, over: f64| age < hold + over;
-    if !c.mem.car.next_street.is_empty() || gear_age < car_gauge::GEAR_S + 0.05 || engine_age < ENGINE_LINE_S + 0.1 || fading(lamp_age, 3.0, OVER_S) || fading(cluster_age, 8.0, 1.5) || fading(street_age, HOLD_S, OVER_S) || (show.clock && fading(clock_age, HOLD_S, OVER_S)) {
+    if shown != if d.away { 0.0 } else { 1.0 } || !c.mem.car.next_street.is_empty() || gear_age < car_gauge::GEAR_S + 0.05 || engine_age < ENGINE_LINE_S + 0.1 || fading(lamp_age, 3.0, OVER_S) || fading(cluster_age, 8.0, 1.5) || fading(street_age, HOLD_S, OVER_S) || (show.clock && fading(clock_age, HOLD_S, OVER_S)) {
         c.animating = true;
     }
     hud_prompts(p, c, ey);
@@ -393,6 +402,21 @@ mod tests {
         assert_eq!(parts(false, true, false), Parts { speed_and_gear: true, ..Parts::default() });
         assert_eq!(parts(true, false, true), Parts { speed_and_gear: true, revs: true, map: true, clock: true, street_stays: true });
         assert_eq!(parts(false, false, true), Parts { speed_and_gear: true, ..Parts::default() });
+    }
+
+    #[test]
+    fn the_instruments_come_in_with_the_driver_and_go_as_they_get_out() {
+        let mut k = 0.0;
+        for _ in 0..30 {
+            k = veil(k, 1.0 / 60.0, false);
+        }
+        assert_eq!(k, 1.0);
+        assert!(veil(k, 1.0 / 60.0, true) < 1.0);
+        for _ in 0..16 {
+            k = veil(k, 1.0 / 60.0, true);
+        }
+        assert_eq!(k, 0.0);
+        assert!(veil(0.0, 60.0, false) < 0.5, "a pause does not make them jump in");
     }
 
     #[test]

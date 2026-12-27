@@ -207,6 +207,8 @@ pub struct DriveHud {
     pub redline_rpm: f32,
     /// The lamps the driver has on ([`lamp`] bits).
     pub lamps: u8,
+    /// The driver is getting in or out: the instruments are away.
+    pub away: bool,
     /// The car's own heading (0 north, positive east); the host's is the walker's.
     pub heading: f32,
 }
@@ -419,6 +421,9 @@ pub(crate) struct CarHudMemory {
     /// The gear last shown and when it came in.
     pub gear: (u8, bool),
     pub gear_at: f64,
+    /// How far the instruments are in, 0 to 1, and when that was so.
+    pub shown: f32,
+    pub shown_at: f64,
     pub street: String,
     pub street_at: f64,
     /// Whether the car HUD was drawn on the last HUD frame.

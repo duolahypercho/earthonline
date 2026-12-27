@@ -3232,7 +3232,7 @@ fn hud_minimap(p: &mut Painter, c: &mut Ctx, ex: f32, ey: f32) {
     let inner = outer.inset(3.0, 3.0, 3.0, 3.0);
     p.rrect(inner, 13.0, hud::MAP_GROUND);
     if let Some(m) = c.map.as_ref() {
-        p.radar(inner, 13.0, m.hud_image);
+        p.radar(inner, 13.0, m.hud_image, 1.0);
     }
     p.rrect_stroke(outer, 16.0, 1.2, rgba(255, 255, 255, 0.22));
     if let Some(route) = c.route {

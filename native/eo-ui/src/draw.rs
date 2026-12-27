@@ -590,13 +590,14 @@ impl<'a> Painter<'a> {
         self.list.quad(image, q);
     }
 
-    /// The radar plate: every pixel back-projected to the ground with a subtle inner edge vignette.
-    pub fn radar(&mut self, r: Rect, radius: f32, image: ImageId) {
+    /// The radar plate: every pixel back-projected to the ground with a subtle inner edge vignette;
+    /// `gain` brightens the map's colours.
+    pub fn radar(&mut self, r: Rect, radius: f32, image: ImageId, gain: f32) {
         let col = crate::theme::WHITE.premul(self.opacity);
         let (x, y) = (r.x + self.dx, r.y + self.dy);
         let half = [r.w * 0.5, r.h * 0.5];
         let (cx, cy) = (x + half[0], y + half[1]);
-        let mk = |px: f32, py: f32| Vertex { pos: [px, py], local: [px - cx, py - cy], half, color: col, radius, q: 1.0, mode: MODE_RADAR, uv: [1.0, 0.0] };
+        let mk = |px: f32, py: f32| Vertex { pos: [px, py], local: [px - cx, py - cy], half, color: col, radius, q: gain, mode: MODE_RADAR, uv: [1.0, 0.0] };
         self.list.quad(image, [mk(x, y), mk(x + r.w, y), mk(x + r.w, y + r.h), mk(x, y + r.h)]);
     }
 
