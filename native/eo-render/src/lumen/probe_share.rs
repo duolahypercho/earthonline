@@ -24,7 +24,7 @@ const SELECT_SHARED: &str = "        let kept = lg_probe[lg_index(stencil.tile[i
             valid[i] = 1.;
         }
 ";
-const FACED_SHARED: &str = "            valid[i] = pow(max(dot(lg_face[lg_index(stencil.tile[i])].xyz, normal), 0.), 4.);\n";
+const FACED_SHARED: &str = "            valid[i] = max(pow(max(dot(lg_face[lg_index(stencil.tile[i])].xyz, normal), 0.), 4.), 1e-6);\n";
 /// `lp_supported`'s ray to one probe.
 const RAY: &str = "        let normal = normalize(textureLoad(rt_gb_n, p, 0).xyz * 2. - 1.);
         let q = rt_pos(p).xyz;
