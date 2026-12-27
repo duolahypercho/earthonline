@@ -4925,6 +4925,17 @@ fn cv_free(centre: vec2<f32>) -> bool {
     return true;
 }
 
+// A cover's cell on the world grid and its own hash (integer, so a script finds the same covers).
+const CV_CELL_M: f32 = 12.0;
+fn cv_pcg(u: u32) -> u32 {
+    let state = u * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+fn cv_cell_hash(cell: vec2<f32>) -> u32 {
+    return cv_pcg(u32(cell.x + 32768.0) ^ cv_pcg(u32(cell.y + 32768.0)));
+}
+
 fn cv_covers(s: ptr<function, Surface>, world: vec3<f32>, across: f32, g: vec2<f32>, dpx: vec3<f32>, dpy: vec3<f32>, walk: bool) {
     if (across < 0.0 || across > 5.4 || length(g) < 0.3) {
         return;
@@ -4940,16 +4951,23 @@ fn cv_covers(s: ptr<function, Surface>, world: vec3<f32>, across: f32, g: vec2<f
     var metal = (*s).metal;
     let iron = vec3<f32>(0.052, 0.046, 0.040);
     if (!walk) {
-        let k = floor(along / 19.0);
-        let target_at = select(select(1.35, 4.1, st_hash(vec2<f32>(k, 3.0)) < 0.72), 3.45, st_hash(vec2<f32>(k, 8.0)) < 0.2);
-        let q = vec2<f32>(along - (k + 0.2 + 0.6 * st_hash(vec2<f32>(k, 5.0))) * 19.0, across - target_at);
-        // (where this lid's middle lies on the ground)
+        // A cover is decided once, by its own centre on a world grid, so both
+        // halves of the road and both tiles draw the same disc (placed from
+        // each kerb, the far half left it cut at the centre line).
+        let cell = floor(world.xz / CV_CELL_M);
+        let h = cv_cell_hash(cell);
+        let centre = (cell + vec2<f32>(0.2) + 0.6 * vec2<f32>(f32(h & 1023u), f32((h >> 10u) & 1023u)) / 1024.0) * CV_CELL_M;
+        // its distance from the kerb: clear of the gutter and inside what `across` carries
+        let out = across + dot(centre - world.xz, normalize(g));
         let a = round(atan2(g.x, -g.y) * 28.6479) / 28.6479;
-        let free = cv_free(world.xz - vec2<f32>(cos(a), sin(a)) * q.x - normalize(g) * q.y);
+        let ax = vec2<f32>(cos(a), sin(a));
+        let d0 = world.xz - centre;
+        let q = vec2<f32>(dot(d0, ax), dot(d0, vec2<f32>(-ax.y, ax.x)));
+        let free = (h >> 20u) % 10u < 7u && out > 0.7 && out < 4.7 && cv_free(centre);
         let r = length(q);
         // the patch sawn square round it.
         let d = max(abs(q.x), abs(q.y)) - 0.62;
-        let patched = select(0.0, (1.0 - smoothstep(-px, px, d)) * step(st_hash(vec2<f32>(k, 11.0)), 0.7), free);
+        let patched = select(0.0, (1.0 - smoothstep(-px, px, d)) * step(f32((h >> 24u) & 15u), 10.5), free);
         c = mix(c, c * 0.62, patched);
         let lid = select(0.0, 1.0 - smoothstep(0.33 - px, 0.33 + px, r), free);
         let frame_ring = select(0.0, 1.0 - smoothstep(0.012, 0.012 + px, abs(r - 0.37)), free);
@@ -4958,6 +4976,10 @@ fn cv_covers(s: ptr<function, Surface>, world: vec3<f32>, across: f32, g: vec2<f
         c = mix(c, iron * 1.8, frame_ring);
         rough = mix(rough, 0.5, lid);
         metal = mix(metal, 0.6, lid);
+        // the lid's face is flat iron: the asphalt's stones do not show through it
+        var flat_n = normalize(cross(dpx, dpy));
+        flat_n = select(flat_n, -flat_n, flat_n.y < 0.0);
+        (*s).n = normalize(mix((*s).n, flat_n, lid));
         // a kerb drain: a barred grate in the gutter.
         let dk = floor(along / 31.0);
         let e = vec2<f32>(abs(along - (dk + 0.5) * 31.0) - 0.45, abs(across - 0.32) - 0.22);
