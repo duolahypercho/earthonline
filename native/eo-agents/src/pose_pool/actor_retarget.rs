@@ -765,6 +765,51 @@ mod tests {
         (max_ground_error, max_bone_error)
     }
 
+    // A motion delta is relative to the calibrated rest of its own skeleton.
+    // Check the recovered motion, not equality of two bind orientations.
+    fn verify_authored_rotations(bind: [[f32; 3]; N]) {
+        let reference = reference_bind();
+        let rest = ActorRest::from_authored_metres(bind, reference).unwrap();
+        let mut src = BipPose::bind(&reference);
+        let neutral = rest.pose(&src, 0., [0.; 2]).unwrap();
+        let travel = Vec3::new(0.048, -0.025, 0.093);
+        for pos in &mut src.pos {
+            *pos += travel;
+        }
+        for (j, axis, turn) in [
+            (2, Vec3::Y, 0.24), (5, Vec3::X, -0.12), (7, Vec3::Y, -0.18),
+            (10, Vec3::Z, 0.29), (11, Vec3::Y, -0.76), (12, Vec3::X, 0.55),
+            (13, Vec3::Z, 0.24), (21, Vec3::Y, 0.42), (29, Vec3::Z, -0.51),
+            (30, Vec3::X, 0.33), (31, Vec3::Y, -0.65), (37, Vec3::X, -0.32),
+            (49, Vec3::X, 0.08), (53, Vec3::Z, -0.09),
+        ] {
+            src.rotate_subtree(j, Quat::from_axis_angle(axis, turn));
+        }
+        let dst = rest.pose(&src, 0., [0.; 2]).unwrap();
+        for i in 0..N {
+            if let Some(parent) = JOINT_PARENT[i] {
+                let length = Vec3::from(bind[i]).distance(bind[parent].into());
+                assert!((dst.pos[i].distance(dst.pos[parent]) - length).abs() < 1.0e-5, "length {i}");
+            }
+            // These joints are solved to hit the two ankle targets.
+            if matches!(i, 47 | 48 | 51 | 52) {
+                continue;
+            }
+            let motion = dst.dq[i] * neutral.dq[i].inverse();
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                assert!((motion * axis).distance(src.dq[i] * axis) < 2.0e-6, "axis {i}");
+            }
+        }
+        for i in [0, 49, 53] {
+            assert!((dst.pos[i] - neutral.pos[i]).abs_diff_eq(travel, 2.0e-6), "travel {i}");
+        }
+    }
+
+    #[test]
+    fn authored_rig_keeps_roll_and_motion_relative_to_its_own_bind() {
+        verify_authored_rotations(alternate_bind(reference_bind()));
+    }
+
     fn verify_authored_posture(bind: [[f32; 3]; N]) {
         use crate::npc_live_motion::{LiveMotionInput, LiveMotionState, MotionProfile, step_profiled_pose};
         use crate::pose_pool::{J_LEYE, J_PELVIS, J_REYE, posture};
@@ -897,6 +942,7 @@ mod tests {
             let bind: [[f32; 3]; N] = pivots.try_into().unwrap();
             let (ground, bone) = verify_authored_contacts(bind);
             verify_authored_posture(bind);
+            verify_authored_rotations(bind);
             eprintln!("{study}: maximum support-plane error {ground:.4} mm, bone drift {bone:.4} mm");
         }
     }
