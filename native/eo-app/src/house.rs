@@ -1309,7 +1309,7 @@ impl House {
     /// baked with (fitted-room.provenance.json parcel places): 800 lm over the table, two 300 lm
     /// range hood lamps over the counter, 450 lm at the porch; 2900 to 3000 K.
     pub fn lamps(&self) -> Vec<eo_render::shop_lights::GpuShopLight> {
-        use eo_render::shop_lights::{INTERIOR_TUBE_Y_KIND, in_true_lux, interior_practical};
+        use eo_render::shop_lights::{INTERIOR_SHADE_KIND, INTERIOR_TUBE_Y_KIND, in_true_lux, interior_practical};
         const SPHERE: f64 = 4.0 * std::f64::consts::PI;
         const DOWN: [f64; 3] = [0.0, 0.0, -1.0];
         const AIMED: [f64; 3] = [0.0, 1.0, 0.0];
@@ -1333,6 +1333,12 @@ impl House {
                 } else {
                     eo_render::rooms::kelvin_to_linear(kelvin).map(|c| c as f32)
                 };
+                // the pendant hangs in a metal shade: its light leaves downward alone, and it casts
+                // the chairs' shadows
+                if [x, y, z] == pendant {
+                    let shade = in_true_lux(interior_practical(at, [0.0, -1.0, 0.0], colour, 0.0, 8.0, radius, INTERIOR_SHADE_KIND, true));
+                    return eo_render::room_base::fitting(shade, candela * SPHERE * eo_render::room_base::SHADE_OUT);
+                }
                 let light = in_true_lux(interior_practical(at, [0.0, -1.0, 0.0], colour, candela as f32, 8.0, radius, INTERIOR_TUBE_Y_KIND, false));
                 eo_render::bulb_light::bulb(light, aim, radius)
             })

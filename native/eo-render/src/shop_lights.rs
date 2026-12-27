@@ -894,6 +894,9 @@ pub(crate) fn set_census(st: ShopStats) {
 pub const INTERIOR_TUBE_Z_KIND: u32 = 0x8001;
 pub const INTERIOR_TUBE_X_KIND: u32 = 0x8002;
 pub const INTERIOR_TUBE_Y_KIND: u32 = 0x8003;
+/// A lamp in an opaque shade, open below: a cone about its aim (full within 53 degrees, none past
+/// 90), nothing through the shade.
+pub const INTERIOR_SHADE_KIND: u32 = 0x8004;
 /// High flag bit OR'd into `GpuShopLight::kind` to promote a key interior practical to a
 /// cached shadow-map tile (`interior_volumes::INTERIOR_SHADOW_FLAG`, `light_shadow.wgsl::ls_is_lamp`).
 pub use crate::interior_volumes::{INTERIOR_SHADOW_FLAG, INTERIOR_SHADOW_LIGHT_KIND};
@@ -957,7 +960,7 @@ pub(crate) fn gathers_interior(l: &GpuShopLight, source_lighting: bool) -> bool 
         // Mirror lights_shops and lt_powered. Direction sets the emission
         // lobe. Only the optional atlas bit may accompany a tube tag.
         return l.span >= 24.0
-            && matches!(l.kind & !INTERIOR_SHADOW_FLAG, INTERIOR_TUBE_X_KIND | INTERIOR_TUBE_Y_KIND | INTERIOR_TUBE_Z_KIND)
+            && matches!(l.kind & !INTERIOR_SHADOW_FLAG, INTERIOR_TUBE_X_KIND | INTERIOR_TUBE_Y_KIND | INTERIOR_TUBE_Z_KIND | INTERIOR_SHADE_KIND)
             && l.candela > 0.0 && l.range > 0.0 && l.colour.iter().any(|&v| v > 0.0);
     }
     l.span >= 24.0 && l.dir[1] < -0.5 && l.kind != crate::garage_lights::ENTRY_KIND && l.kind != crate::garage_lights::DECK_ENTRY_KIND
@@ -1170,7 +1173,7 @@ mod tests {
     #[test]
     fn the_interior_tube_kinds_are_the_gathers() {
         let src = crate::wgsl!("sky_lights.wgsl");
-        for (name, v) in [("SHOP_INT_TUBE_Z", super::INTERIOR_TUBE_Z_KIND), ("SHOP_INT_TUBE_X", super::INTERIOR_TUBE_X_KIND), ("SHOP_INT_TUBE_Y", super::INTERIOR_TUBE_Y_KIND)] {
+        for (name, v) in [("SHOP_INT_TUBE_Z", super::INTERIOR_TUBE_Z_KIND), ("SHOP_INT_TUBE_X", super::INTERIOR_TUBE_X_KIND), ("SHOP_INT_TUBE_Y", super::INTERIOR_TUBE_Y_KIND), ("SHOP_INT_SHADE", super::INTERIOR_SHADE_KIND)] {
             assert!(src.contains(&format!("const {name}: u32 = {v}u;")), "{name}");
         }
         assert!(src.contains("lt_shops[i].span >= 24.0 && lt_shops[i].dir.y < -0.5"));
