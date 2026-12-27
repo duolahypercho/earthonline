@@ -169,6 +169,9 @@ impl VegGround {
                 } else {
                     (r, h)
                 };
+                // (`--tree-individual`) the gallery's screen as Monterey cypresses: the narrow
+                // stand-ins read as cards with holes beside the hall
+                let base = if base == 6 && eo_render::tree_individual::on() { 0 } else { base };
                 let sp = tree_model(base, hash(x as i64, z as i64, 71));
                 emit(
                     x,

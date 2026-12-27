@@ -1148,6 +1148,7 @@ impl Flags {
                 s if eo_render::lamp_leaves::accepts(s) => {} // read by eo-render (lamp_leaves.rs)
                 s if eo_render::twig_groups::accepts(s) => {} // read by eo-render (twig_groups.rs)
                 s if eo_render::wild_slopes::accepts(s) => {} // read by eo-render (wild_slopes.rs)
+                s if eo_render::tree_individual::accepts(s) => {} // read by eo-render (tree_individual.rs) and props/surveyed.rs
                 s if eo_render::park_soil_tone::accepts(s) => {} // read by eo-render (park_soil_tone.rs)
                 s if crate::props::tree_stature_accepts(s) => {} // read by eo-app (props/surveyed.rs)
                 s if eo_render::scattered_undersides::accepts(s) => {} // read by eo-render (scattered_undersides.rs)
