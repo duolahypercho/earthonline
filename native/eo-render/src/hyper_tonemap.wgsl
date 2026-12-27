@@ -69,6 +69,26 @@ fn cam_night_hue(x0: vec3<f32>, day: f32) -> vec3<f32> {
     return mix(x * (t / peak), vec3<f32>(t), 0.85 * smoothstep(6.0, 40.0, peak));
 }
 
+// (`--sky-rolloff`) 0..1 by the sun's height: from 3 degrees under the horizon to 30 above it.
+fn cam_low_sun_weight(sun_y: f32) -> f32 {
+    let alt = asin(clamp(sun_y, -1.0, 1.0)) * 57.29578;
+    return smoothstep(-3.0, 0.0, alt) * (1.0 - smoothstep(20.0, 30.0, alt));
+}
+
+// (`--sky-rolloff`) Under a low sun the sky and the sunlit haze stood at 0.8-0.9 linear, white,
+// where photographs of such scenes hold the sky near 0.4-0.6 with its colour. Luminance past 0.42
+// bends toward 0.70, the colour's ratios kept; a source many stops over white (the disc, the glare
+// at its edge: `peak`, exposed) keeps its full white.
+fn cam_highlight_rolloff(d: vec3<f32>, peak: f32) -> vec3<f32> {
+    let c = select(pow((d + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), d / 12.92, d <= vec3<f32>(0.04045));
+    let y = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    if (!(y > 0.42)) {
+        return d;
+    }
+    let held = 0.42 + 0.28 * (1.0 - exp(-(y - 0.42) / 0.28));
+    return to_srgb(c * mix(held / y, 1.0, smoothstep(15.0, 60.0, peak)));
+}
+
 fn cam_hyper_tonemap(x0: vec3<f32>, day: f32) -> vec3<f32> {
     if (SF_SCENE_TONEMAP || transport_enabled(16u)) {
         return cam_luminance_curve(x0, day);
@@ -327,6 +347,14 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         x = x + cam_adapt_glare(pos, pos / dims, dims, e_exp) * (wbg * vig);
     }
 
+    // (`--sky-rolloff`, `more2.y`) a low sun: a photographer exposes so that only the disc and a
+    // small glare are lost, more so facing it
+    let low_w = skyu.more2.y * cam_low_sun_weight(skyu.atmo.y);
+    if (low_w > 0.0) {
+        let ahead = smoothstep(-0.2, 0.6, dot(normalize(skyu.cam_fwd.xz + vec2<f32>(1e-5, 0.0)), normalize(skyu.atmo.xz + vec2<f32>(1e-5, 0.0))));
+        x = x * exp2(-(0.2 + 0.6 * ahead) * low_w);
+    }
+
     // 7. Physical ISO-coupled luminance sensor noise (clean in daylight, natural at night).
     let seed = u32(max(look.post2.w, 0.0)) % 4096u;
     x = cam_hyper_sensor_noise(x, pos, seed, e_exp);
@@ -344,6 +372,9 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
 // sf:HYPER_DAYLIGHT_SHOULDER+
     var d = to_srgb(cam_daylight_shoulder(graded, x, g_exp));
 // sf:end
+    if (low_w > 0.0) {
+        d = mix(d, cam_highlight_rolloff(d, max(x.r, max(x.g, x.b))), low_w);
+    }
     if (skyu.fog2.z > 0.0) {
         d = mix(d, to_srgb(cam_night_hue(x, day)), skyu.fog2.z * sky_dark_weight(skyu.atmo.y));
     }
