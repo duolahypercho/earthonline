@@ -31,9 +31,11 @@
 //!   own measured colour.
 //! - `--side-walls` (eo-kit side_walls.rs, which reads it): side and rear faces
 //!   in their own plainer finish.
+//! - `--far-shore-lights` (far_shore_lights.rs, which reads it): lamps on the far
+//!   land outside the city data.
 
 /// The switches, for the parsers and the switch list.
-pub const SWITCHES: [&str; 24] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground", "--bridge-chamfers", "--no-bridge-chamfers", "--road-age", "--no-road-age", "--zip-barrier", "--no-zip-barrier", "--garage-aprons", "--no-garage-aprons", "--kerb-marks", "--no-kerb-marks", "--true-roofs", "--no-true-roofs", "--side-walls", "--no-side-walls"];
+pub const SWITCHES: [&str; 26] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground", "--bridge-chamfers", "--no-bridge-chamfers", "--road-age", "--no-road-age", "--zip-barrier", "--no-zip-barrier", "--garage-aprons", "--no-garage-aprons", "--kerb-marks", "--no-kerb-marks", "--true-roofs", "--no-true-roofs", "--side-walls", "--no-side-walls", "--far-shore-lights", "--no-far-shore-lights"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)

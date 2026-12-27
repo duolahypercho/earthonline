@@ -114,7 +114,9 @@ pub(crate) fn claim_window(near_lenses: bool) -> Option<wgpu::BufferSize> {
 /// This draw's shader: the far city's source, then this file's text with its
 /// switch's blocks in or out.
 pub(crate) fn shader_source() -> String {
-    format!("{}\n{}", crate::look::city_shader_source_far(), crate::look::sf_select(&WGSL))
+    let src = format!("{}\n{}", crate::look::city_shader_source_far(), crate::look::sf_select(&WGSL));
+    // (`--far-shore-lights`) the far shore's records keep their colours and depth
+    if crate::far_shore_lights::on() { crate::far_shore_lights::patch(&src) } else { src }
 }
 
 /// The far lamps' draw, from the WGSL in force (`FarLights::new`, and again in the resident
@@ -178,9 +180,11 @@ impl FarLights {
         // depth eligibility.
         let claims = i.sky.lamp_ownership();
         debug_assert_eq!(claims, crate::look::shader_features().lamp_ownership_active(), "the sky and this draw are compiled for one feature set");
-        let lamps = far_lamps(i.lamps);
+        let mut lamps = far_lamps(i.lamps);
         // The gather may leave a lamp's lens to these sprites only once they exist.
         i.sky.set_far_lamps(lamps.len() as u32);
+        // (`--far-shore-lights`) after the city's, which the ownership bits index
+        crate::far_shore_lights::append_to(&mut lamps);
         let data: Vec<FarLamp> = if lamps.is_empty() { vec![FarLamp::zeroed()] } else { lamps.clone() };
         let buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("hlod-far-lamps"), contents: bytemuck::cast_slice(&data), usage: wgpu::BufferUsages::STORAGE });
         let params = d.create_buffer(&wgpu::BufferDescriptor { label: Some("hlod-far-lamp-params"), size: std::mem::size_of::<Params>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
