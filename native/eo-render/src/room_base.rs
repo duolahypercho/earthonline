@@ -168,6 +168,11 @@ pub(crate) fn landmarks(body: String, on: bool) -> String {
     body.replacen(FERRY_GLOW, &format!("{FERRY_GLOW}    if (true) {{ return; }} // (`--interior-light`)\n"), 1)
 }
 
+/// Where a surface is lit as the inside of a road tunnel. The tunnels' bit in an object's kind
+/// (structures.rs `BORE_BIT`) is the house models' `FLOOR_SCAN_BIT`: the Beaver Street house's
+/// boards were lit by a tunnel's lamps and never reached the room's light, its rays or its shade.
+const BORE: &str = "        if (!st_unified && sx_in_bore(in.object)) {\n";
+
 /// Where the Beaver Street house's floor takes its measured light.
 const FLOOR_LIGHT: &str = "    if (house_bit(objects[in.object].kind, DINING_FLOOR_LIGHT_BIT) && n.y > .7) {\n";
 
@@ -209,6 +214,8 @@ pub(crate) fn draw(body: String, on: bool) -> String {
     if s.contains(FLOOR_LIGHT) && s.contains("fn ivf_room(") {
         s = s.replacen(FLOOR_LIGHT, &FLOOR_LIGHT.replace("&& n.y > .7) {", "&& n.y > .7 && !ivf_room()) {"), 1);
     }
+    assert!(s.contains(BORE), "--interior-light: draw.wgsl has no tunnel test");
+    s = s.replacen(BORE, &BORE.replace("sx_in_bore(in.object)", "sx_in_bore(in.object) && (objects[in.object].kind & 255u) != 4u"), 1);
     assert!(s.contains(LIT), "--interior-light: draw.wgsl has no light call");
     s.replacen(LIT, &format!("    if (ivf_room()) {{ // (`--interior-light`) no baked light in a room
         measured_room = false;
@@ -1012,6 +1019,17 @@ mod face_tests {
         let body = crate::shader_src::live_wgsl!("draw.wgsl").to_string();
         let on = draw(body.clone(), true);
         assert!(on.contains("DINING_FLOOR_LIGHT_BIT) && n.y > .7 && !ivf_room()) {"));
+        assert!(draw(body.clone(), false) == body);
+    }
+
+    /// The two meanings of the kind's bit 9: a model is never a tunnel.
+    #[test]
+    fn a_house_floor_is_not_lit_as_a_tunnel() {
+        use crate::scene::{FLOOR_SCAN_BIT, ObjectKind};
+        assert_eq!(FLOOR_SCAN_BIT, crate::structures::BORE_BIT, "one bit, two meanings");
+        assert_eq!(ObjectKind::Model as u32, 4);
+        let body = crate::shader_src::live_wgsl!("draw.wgsl").to_string();
+        assert!(draw(body.clone(), true).contains("sx_in_bore(in.object) && (objects[in.object].kind & 255u) != 4u) {"));
         assert!(draw(body.clone(), false) == body);
     }
 
