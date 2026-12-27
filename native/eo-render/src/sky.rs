@@ -4281,6 +4281,9 @@ impl SkyGpu {
         } else {
             atmo_g
         };
+        // (`--fog-sea`, `--dusk-clouds`, fog_sea.rs) w's bits 64 and 128
+        let fog_bits = if crate::natural_sky::fog_sea() >= 0.5 { 64.0 } else { 0.0 } + if crate::natural_sky::dusk_clouds() >= 0.5 { 128.0 } else { 0.0 };
+        let atmo_g = [atmo_g[0], atmo_g[1], atmo_g[2], atmo_g[3] + fog_bits];
         let spec_veil_key = if o.atmosphere && w.profile.vis_far < eo_sky::weather::CLEAR.vis_far * 0.97 && w.kind != eo_sky::Kind::Marine { 2.0 } else { 0.0 };
         crate::far_sun_shade::pump(queue, &self.clusters, [m.sun.x as f64, m.sun.y as f64, m.sun.z as f64]);
         let natural = crate::natural_sky::uniform(m.sun.y as f64);
@@ -4582,9 +4585,7 @@ impl SkyGpu {
                     (false, true) => -1.0,
                     (true, true) => 2.0,
                 };
-                // (`--fog-sea`) y carries 10 + its strength; no shader reads the deck's opacity there
-                let sea = crate::natural_sky::fog_sea();
-                [c.alt_m as f32, if sea > 0.0 { 10.0 + sea } else { c.opacity as f32 }, z_flag, w_flag]
+                [c.alt_m as f32, c.opacity as f32, z_flag, w_flag]
             },
             // (`--far-street-light`) the far streets' lamp light: rgb the lamps' colour (unit
             // luminance; SF's LED under the lighting's `led`) x units per lux x lamps on, w on.

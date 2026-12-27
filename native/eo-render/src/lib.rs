@@ -124,6 +124,7 @@ pub mod hlod; // hlod
 pub mod hlod_bake; // hlod
 pub mod hlod_district; // hlod
 pub mod hlod_lights;
+mod surface_age; // the CPU sums of `--paint-weather` and `--stucco-age`
 pub mod light_list; // the frame light list's two keeping rules, mirrored for tests
 pub mod far_shore_lights; // (`--far-shore-lights`) lamps on the far land // hlod
 pub mod people_surface; // (`--people-surface`) cloth that reflects as cloth, wet in rain
@@ -229,6 +230,7 @@ pub mod twig_groups; // (`--twig-groups`) near leaf cards carried on twigs
 pub mod wild_slopes; // (`--wild-slopes`) wild hills seen from far off
 pub mod tree_individual; // (`--tree-individual`) no two street trees alike
 pub mod crown_shade; // (`--crown-shade`) a backlit crown dark inside, its limbs in shade
+pub mod bluff_relief; // (`--bluff-relief`) gullies and bushes with shadows on wild slopes
 pub mod crown_gaps; // (`--crown-gaps`) sky through a crown of clumped leaves
 pub mod props_leaf_glint;
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)

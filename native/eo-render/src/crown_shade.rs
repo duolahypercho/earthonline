@@ -35,8 +35,8 @@ pub(crate) fn source(src: String) -> String {
 fn shaded(src: &str) -> String {
     assert!(src.contains(THROUGH), "crown shade: the leaf's light changed");
     assert_eq!(src.matches(LIMB).count(), 1, "crown shade: the limb's line changed");
-    src.replace(THROUGH, &format!("{THROUGH} * smoothstep(0.08, 0.6, seen.x)"))
-        .replacen(LIMB, &format!("{LIMB}\n        s.albedo *= mix(0.42, 1.0, smoothstep(0.08, 0.6, pr_ll_shares(in.leaf_seen).x)); // (`--crown-shade`)"), 1)
+    src.replace(THROUGH, &format!("{THROUGH} * smoothstep(0.02, 0.32, seen.x)"))
+        .replacen(LIMB, &format!("{LIMB}\n        s.albedo *= mix(0.6, 1.0, smoothstep(0.02, 0.32, pr_ll_shares(in.leaf_seen).x)); // (`--crown-shade`)"), 1)
 }
 
 #[cfg(test)]
@@ -47,7 +47,7 @@ mod tests {
     fn crown_shade_cuts_the_sun_through_deep_leaves_and_the_limbs() {
         let base = format!("{}\n{}", crate::wgsl!("props_draw.wgsl"), crate::wgsl!("props_leaf_lit.wgsl"));
         let on = shaded(&base);
-        assert!(on.contains("ll_forward(dot(-v, l)) * smoothstep(0.08, 0.6, seen.x)"));
+        assert!(on.contains("ll_forward(dot(-v, l)) * smoothstep(0.02, 0.32, seen.x)"));
         assert_eq!(on.matches("// (`--crown-shade`)").count(), 1);
     }
 }

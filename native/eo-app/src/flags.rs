@@ -351,6 +351,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--wild-slopes".into(), "--no-wild-slopes".into()));
     registered.insert(("--tree-individual".into(), "--no-tree-individual".into()));
     registered.insert(("--crown-shade".into(), "--no-crown-shade".into()));
+    registered.insert(("--bluff-relief".into(), "--no-bluff-relief".into()));
+    registered.insert(("--bluff-plants".into(), "--no-bluff-plants".into()));
     registered.insert(("--park-soil-tone".into(), "--no-park-soil-tone".into()));
     registered.insert(("--tree-stature".into(), "--no-tree-stature".into()));
     registered.insert(("--scattered-undersides".into(), "--no-scattered-undersides".into()));
@@ -378,6 +380,9 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--far-shore-lights".into(), "--no-far-shore-lights".into()));
     registered.insert(("--beach-marks".into(), "--no-beach-marks".into()));
     registered.insert(("--iron-covers".into(), "--no-iron-covers".into()));
+    registered.insert(("--paint-weather".into(), "--no-paint-weather".into()));
+    registered.insert(("--stucco-age".into(), "--no-stucco-age".into()));
+    registered.insert(("--palace-tones".into(), "--no-palace-tones".into()));
     registered.insert(("--dry-ground".into(), "--no-dry-ground".into()));
     registered.insert(("--ground-banks".into(), "--no-ground-banks".into()));
     registered.insert(("--film-shutter".into(), "--no-film-shutter".into()));
@@ -450,6 +455,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--natural-twilight".into(), "--no-natural-twilight".into()));
     registered.insert(("--fog-billows".into(), "--no-fog-billows".into()));
     registered.insert(("--fog-sea".into(), "--no-fog-sea".into()));
+    registered.insert(("--dusk-clouds".into(), "--no-dusk-clouds".into()));
     registered.insert(("--low-sun-balance".into(), "--no-low-sun-balance".into()));
     registered.insert(("--station-rider-light".into(), "--no-station-rider-light".into()));
     registered.insert(("--lamp-pool-gaps".into(), "--no-lamp-pool-gaps".into()));

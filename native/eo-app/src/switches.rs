@@ -570,6 +570,12 @@ pub const SWITCHES: &[Switch] = &[
     row("--crown-shade", "--no-crown-shade", C::CommandLine, L::Crate, false, false, "eo-render crown_shade (props_leaf_lit.wgsl, props_draw.wgsl; with --leaf-light)", "a backlit crown dark inside and lit at the rim, its limbs in its shade (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::crown_shade::accepts(a)).is_some_and(|a| a == "--crown-shade")))
         .calls(&["crown_shade::accepts("]),
+    row("--bluff-relief", "--no-bluff-relief", C::CommandLine, L::Crate, false, false, "eo-render bluff_relief (draw.wgsl, bluff_relief.wgsl.inc)", "wild slopes with erosion gullies and bushes that shade and cast (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::bluff_relief::accepts(a)).is_some_and(|a| a == "--bluff-relief")))
+        .calls(&["bluff_relief::accepts("]),
+    row("--bluff-plants", "--no-bluff-plants", C::CommandLine, L::Crate, false, false, "eo-landmarks headland; eo-app props/hill_rock.rs", "the headland bushes to 1.5 km and on unmapped steep coast, with --headland-scrub (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_landmarks::headland::bluffs_accepts(a)).is_some_and(|a| a == "--bluff-plants")))
+        .calls(&["headland::bluffs_accepts("]),
     row("--park-soil-tone", "--no-park-soil-tone", C::CommandLine, L::Crate, false, false, "eo-render park_soil_tone (draw.wgsl)", "a park's earth grey-brown with green patches, never brick red (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::park_soil_tone::accepts(a)).is_some_and(|a| a == "--park-soil-tone")))
         .calls(&["park_soil_tone::accepts("]),

@@ -1435,6 +1435,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::wild_slopes::accepts(s) => {} // read by eo-render (wild_slopes.rs)
             s if eo_render::tree_individual::accepts(s) => {} // read by eo-render (tree_individual.rs) and props/surveyed.rs
             s if eo_render::crown_shade::accepts(s) => {} // read by eo-render (crown_shade.rs)
+            s if eo_render::bluff_relief::accepts(s) => {} // read by eo-render (bluff_relief.rs)
+            s if eo_landmarks::headland::bluffs_accepts(s) => {} // read by eo-landmarks (headland.rs)
             s if eo_render::park_soil_tone::accepts(s) => {} // read by eo-render (park_soil_tone.rs)
             s if crate::props::tree_stature_accepts(s) => {} // read by eo-app (props/surveyed.rs)
             s if eo_render::scattered_undersides::accepts(s) => {} // read by eo-render (scattered_undersides.rs)
@@ -6082,6 +6084,7 @@ mod tests {
             .chain(&eo_render::surface_wear::SWITCHES)
             .chain(eo_render::natural_sky::TWILIGHT.iter().chain(&eo_render::natural_sky::BILLOWS))
             .chain(&eo_render::natural_sky::FOG_SEA)
+            .chain(&eo_render::natural_sky::DUSK_CLOUDS)
             .chain(eo_render::natural_sky::SKY_LEVEL.iter().chain(&eo_render::natural_sky::LAMP_WHITE))
             .chain(&eo_render::natural_sky::DUSK)
             .chain(&eo_render::natural_sky::LOW_BALANCE)

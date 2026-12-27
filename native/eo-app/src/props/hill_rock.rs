@@ -15,6 +15,11 @@ use std::time::Instant;
 pub const MID_LOAD_M: f32 = 900.0;
 pub const MID_DROP_M: f32 = 1000.0;
 
+/// The ring's reach and drop (`--bluff-plants`: the headland's bushes to 1.5 km).
+pub fn mid_reach_m() -> [f32; 2] {
+    if eo_landmarks::headland::bluffs_on() { [1500.0, 1600.0] } else { [MID_LOAD_M, MID_DROP_M] }
+}
+
 /// Whether the props pipeline plants hill rock this run (`--no-hill-rock`,
 /// `--no-gg2-vegetation`: no).
 pub fn props_rock_enabled(veg: &vegetation::VegGround) -> bool {

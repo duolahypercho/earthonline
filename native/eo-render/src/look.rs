@@ -4829,6 +4829,7 @@ pub fn draw_wgsl_with(house: bool, streetscape: bool) -> String {
     };
     let toned = crate::park_soil_tone::source(crate::shader_src::live_wgsl!("draw.wgsl"));
     let toned = crate::wild_slopes::source(toned.to_string());
+    let toned = crate::bluff_relief::source(toned);
     let src = toned.as_str();
     debug_assert_eq!(src.matches(HOUSE_VARYINGS_MARK).count(), 1);
     debug_assert_eq!(src.matches(STREETSCAPE_VARYINGS_MARK).count(), 1);
@@ -6897,6 +6898,7 @@ pub fn street_constants_wgsl() -> String {
     c_("PAVE_WEAR", "bool", crate::surface_wear::pave_wear().to_string()); // (`--pave-wear`, cc0.wgsl `pv_wear`)
     c_("ROAD_AGE", "bool", crate::surface_wear::road_age().to_string()); // (`--road-age`, cc0.wgsl `ra_road`)
     c_("IRON_COVERS", "bool", crate::surface_wear::iron_covers().to_string()); // (`--iron-covers`, cc0.wgsl DK_MANHOLE)
+    c_("STUCCO_AGE", "bool", crate::surface_wear::stucco_age().to_string()); // (`--stucco-age`, cc0.wgsl `sa_stucco`)
     c_("ST_AGG_TILE", "f32", f(g.tile_metres));
     c_("ST_AGG_CONTRAST", "f32", f(g.albedo_contrast));
     c_("ST_AGG_FAR_CONTRAST", "f32", f(g.far_contrast));

@@ -1907,7 +1907,7 @@ fn bridges_wgsl(js: &eo_landmarks::LandmarksJs) -> String {
         let edge = ca.median_edge();
         (edge, (half - edge) / eo_landmarks::data::num(&g.dimensions, "lanesPerDirection"))
     } else { (0.0, 1.0) };
-    s.push_str(&format!("const LM_DECK_WEAR: bool = {};\nconst LM_DW_EDGE: f32 = {dw_edge:.6};\nconst LM_DW_LANE: f32 = {dw_lane:.6};\nconst LM_STEEL_PLATES: bool = {};\nconst LM_BEACH_MARKS: bool = {};\n", crate::surface_wear::deck_wear(), crate::surface_wear::steel_plates(), crate::surface_wear::beach_marks()));
+    s.push_str(&format!("const LM_DECK_WEAR: bool = {};\nconst LM_DW_EDGE: f32 = {dw_edge:.6};\nconst LM_DW_LANE: f32 = {dw_lane:.6};\nconst LM_STEEL_PLATES: bool = {};\nconst LM_BEACH_MARKS: bool = {};\nconst LM_PAINT_WEATHER: bool = {};\n", crate::surface_wear::deck_wear(), crate::surface_wear::steel_plates(), crate::surface_wear::beach_marks(), crate::surface_wear::paint_weather()));
     for (name, key) in [("PAVEMENT", "asphaltSrgb"), ("MEDIAN", "barrierSrgb"), ("STRIPE", "yellowSrgb"), ("WHITE", "whiteSrgb"), ("WALK", "sidewalkSrgb")] {
         let [r,g,b] = eo_landmarks::geometry::srgb_hex(eo_landmarks::data::hex(&g.dimensions, key));
         s.push_str(&format!("const LM_GG_{name}: vec3<f32> = vec3<f32>({r:.8}, {g:.8}, {b:.8});\n"));
