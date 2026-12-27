@@ -1037,6 +1037,7 @@ fn common_source_with_reprojection(cove_detail: bool, bits: ShaderBits, reprojec
         uw_fx_on(UW_FX_CAUSTIC_DETILE),
         crate::look::shader_features().liquid_physics
     ) + &format!("const W_PROFILES: bool = {};\nconst W_REPROJECT: bool = {reproject};\n", bits.features & FEAT_PROFILES != 0)
+        + &format!("const W_FAR_LAMP_WATER: bool = {};\n", crate::far_shore_lights::on())
         + &eo_water::profiles::wgsl_constants()
         + &crate::bay_water::wgsl_constants()
         + &format!("\nconst WC_FILTER: bool = {};\nconst WC_SHORTEST_M: f32 = {:.8};\n", uw_fx_on(UW_FX_CAPILLARY_FILTER), eo_water::waves::CUT_M[eo_water::waves::CASCADES])
@@ -3347,9 +3348,15 @@ fn check_mirror() {
             ("foam_bubbles_on", FEAT_ALL | FEAT_BUBBLES),
             ("foam_lace_off", FEAT_ALL & !FEAT_FOAM_LACE),
             ("aerial_ocean_off", FEAT_ALL & !FEAT_AERIAL_OCEAN),
+            ("far_lamps_lit", FEAT_ALL), // --far-shore-lights on
         ] {
             let bits = ShaderBits { features, parts: eo_water::switches::ALL, debug: 0.0, optics: false };
-            let common = common_source(false, bits);
+            let mut common = common_source(false, bits);
+            if label == "far_lamps_lit" {
+                let off = "const W_FAR_LAMP_WATER: bool = false;";
+                assert!(common.contains(off), "the switch is off by default");
+                common = common.replacen(off, "const W_FAR_LAMP_WATER: bool = true;", 1);
+            }
             let water_src = draw_source(&common, &look::LookOptions::default());
             let wm = naga::front::wgsl::parse_str(&water_src).unwrap_or_else(|e| panic!("water {label}: {}", e.emit_to_string(&water_src)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())

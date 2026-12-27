@@ -1336,7 +1336,22 @@ fn fs_far_mirror(r: vec3<f32>, dome: vec3<f32>) -> vec3<f32> {
     if (dz <= 0.0 || dz >= 1e-12) {
         return dome;
     }
-    return mix(dome, w_mirror_history(uv), 0.65);
+    return mix(dome, w_far_land(uv, dome), 0.65);
+}
+
+// (`--far-shore-lights`) the far land in the mirror at night: a facet tilted
+// below the mirror samples the horizon row, where the far shore's lamps stand,
+// and each screen column repeated its lamp down the whole bay (bars). A lamp's
+// reflection is the facet integral below (w_shade), so here the land is held
+// to twice the sky's light. Day, and the switch off: the frame as it was.
+fn w_far_land(uv: vec2f, dome: vec3f) -> vec3f {
+    let h = w_mirror_history(uv);
+    if (W_FAR_LAMP_WATER && skyu.night.z > 0.05) {
+        let l = dot(h, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let cap = 2.0 * dot(dome, vec3<f32>(0.2126, 0.7152, 0.0722)) + 1e-4;
+        return h * mix(1.0, min(1.0, cap / max(l, 1e-6)), wg_smooth(0.05, 0.4, skyu.night.z));
+    }
+    return h;
 }
 
 // (brdf) the land standing in the mirror past the reflection march: whatever
@@ -1369,7 +1384,7 @@ fn fs_far_mirror2(r: vec3<f32>, dome: vec3<f32>, view_dist: f32) -> vec3<f32> {
         return dome; // sky there
     }
     let beyond = wg_smooth(view_dist * 1.5, view_dist * 3.0, sd);
-    return mix(dome, w_mirror_history(uv), 0.85 * beyond * e);
+    return mix(dome, w_far_land(uv, dome), 0.85 * beyond * e);
 }
 
 // the dome for a direction off the last frame, carried by what the sky
@@ -4907,7 +4922,33 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
             let uv_tap = clamp(vec2<f32>(xw, yy), vec2<f32>(0.001), vec2<f32>(0.999));
             var c = vec3<f32>(0.0);
             var lum = 0.0;
-            if (ae_night_w > 0.005 && yy > yh) {
+            if (W_FAR_LAMP_WATER) {
+                // One rule for all far water with the far shore lit: each tap is
+                // weighted by the share of facets tilted to show it (a Gaussian
+                // that sums to one over the tilt), so a lamp is diluted by its
+                // streak and can never wash the bay. Water is never a source (a
+                // bright reflection re-reflected ran down the whole column).
+                let tap_px = vec2<i32>(clamp(uv_tap * dims_f, vec2<f32>(0.0), dims_f - vec2<f32>(1.0)));
+                if (textureLoad(w_depth, tap_px, 0) <= 0.0) {
+                    continue;
+                }
+                let rel = w_px_world(tap_px) - i.world;
+                if (rel.y + i.world.y <= wu.grid.z + 0.65 || dot(rel.xz, -v_fs.xz) < -25.0) {
+                    continue;
+                }
+                let tau = 0.5 * (alpha_v - atan2(max(rel.y, 0.0), max(length(rel.xz), 5.0)));
+                let p11 = length(vec3<f32>(wu.view_proj[0].y, wu.view_proj[1].y, wu.view_proj[2].y));
+                let dtau = abs(y_bot - y_top) / max(p11, 0.1) / 16.0 * mix(1.0, 2.0 * (1.0 - fk), ae_night_w);
+                // (0.025 rad: INFERRED from dusk photographs of the bay, where a
+                // streak is gone within a third of the way from the far shore)
+                wk = min(exp(-tau * tau / (2.0 * 0.025 * 0.025)) / (0.025 * 2.5066) * dtau, 1.0);
+                let pu = w_prev_uv(uv_tap);
+                if (wk < 0.002 || (W_REPROJECT && !w_uv_valid(pu))) {
+                    continue;
+                }
+                c = w_mirror_history(clamp(pu, vec2<f32>(0.001), vec2<f32>(0.999)));
+                lum = lk_luma(c) * ex;
+            } else if (ae_night_w > 0.005 && yy > yh) {
                 // (`FEAT_AERIAL_OCEAN`) At aerial altitudes bridges, lamps and downtown skylines
                 // project below the geometric horizon `yh`. Sample solid above-water emitters and
                 // blazing cable/deck lights while rejecting water-surface pixels to avoid self-feedback,
@@ -5015,8 +5056,9 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
             brk = mix(brk, brk_ae, ae_night_w);
         }
 // sf:end
-        let col_w = mix(0.4, 0.75, ae_night_w);
-        let twr_w = mix(0.6, 0.30, ae_night_w);
+        // (the normalised sum is the whole reflection: no gains, windows once)
+        let col_w = select(mix(0.4, 0.75, ae_night_w), 1.0, W_FAR_LAMP_WATER);
+        let twr_w = select(mix(0.6, 0.30, ae_night_w), 0.0, W_FAR_LAMP_WATER);
         refl = refl + (col * col_w + twr * twr_w) * (s.dash * skyu.night.z * brk);
     }
     // EO_WATER_DEBUG=3: the water's own light only; 4: the reflection only; 5: the bottom only; 6 the body's light; 7 the glint;
