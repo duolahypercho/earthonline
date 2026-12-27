@@ -23,8 +23,8 @@ const CLOSET_SHOE = array<vec3<f32>, 8>(
     vec3(0.062, 0.075, 0.099), vec3(0.131, 0.136, 0.141)
 );
 
-// (`--people-variety`) a city's clothes: mostly black, grey, navy, blue and
-// white, a few muted colours.
+// (`--people-variety`) a city's clothes: mostly black, grey, navy, blue denim
+// and muted colours; three tops in sixteen are light (white, off-white, grey).
 const CLOSET_CITY: bool = false;
 const CLOSET_CITY_TOP = array<vec3<f32>, 16>(
     vec3(0.018, 0.018, 0.019), vec3(0.022, 0.021, 0.022), // black
@@ -33,7 +33,7 @@ const CLOSET_CITY_TOP = array<vec3<f32>, 16>(
     vec3(0.200, 0.210, 0.218), vec3(0.360, 0.362, 0.365), // grey
     vec3(0.640, 0.640, 0.630), vec3(0.560, 0.550, 0.520), // white, off-white
     vec3(0.155, 0.255, 0.390), vec3(0.070, 0.130, 0.245), // chambray, blue
-    vec3(0.104, 0.120, 0.080), vec3(0.420, 0.370, 0.290), // olive, oatmeal
+    vec3(0.104, 0.120, 0.080), vec3(0.090, 0.075, 0.060), // olive, brown
     vec3(0.200, 0.040, 0.050), vec3(0.020, 0.020, 0.024)  // wine, black
 );
 const CLOSET_CITY_BOTTOM = array<vec3<f32>, 8>(
@@ -43,6 +43,15 @@ const CLOSET_CITY_BOTTOM = array<vec3<f32>, 8>(
     vec3(0.150, 0.150, 0.152), vec3(0.018, 0.018, 0.020)
 );
 
+const CLOSET_CITY_LIGHTEST: f32 = 0.65;
+
+fn city_cloth(c: vec3<f32>) -> vec3<f32> {
+    if (CLOSET_CITY) {
+        return min(c, vec3<f32>(CLOSET_CITY_LIGHTEST));
+    }
+    return c;
+}
+
 fn cloth_line(x: f32, width: f32, aa: f32) -> f32 {
     return 1.0 - smoothstep(width - aa, width + aa, abs(fract(x + 0.5) - 0.5));
 }
@@ -51,17 +60,20 @@ fn cloth_line(x: f32, width: f32, aa: f32) -> f32 {
 // place as arms bend and the torso turns. Fade fine threads before aliasing.
 fn dress_cloth(base: vec3<f32>, code: u32, uv: vec2<f32>, p: vec3<f32>, dist: f32) -> vec3<f32> {
     let lum = dot(base, vec3(0.2126, 0.7152, 0.0722));
-    let value = clamp(sqrt(lum * 5.5), 0.24, 1.42);
+    // (`--people-variety`) the dyes are measured colours: the base cloth's folds
+    // may darken one, never lift it past itself, and no cloth is lighter than
+    // white cotton (`CLOSET_CITY_LIGHTEST`).
+    let value = clamp(sqrt(lum * 5.5), 0.24, select(1.42, 1.0, CLOSET_CITY));
     if (uv.y >= 0.5) {
         let shoe = CLOSET_SHOE[(code >> 15u) & 7u] * (0.72 + 0.17 * f32((code >> 18u) & 3u));
-        return mix(base, shoe * value, 0.78);
+        return city_cloth(mix(base, shoe * value, 0.78));
     }
     if (uv.x >= 0.5) {
         var lower = CLOSET_BOTTOM[(code >> 8u) & 7u] * (0.62 + 0.056 * f32((code >> 11u) & 15u));
         if (CLOSET_CITY) {
             lower = CLOSET_CITY_BOTTOM[(code >> 8u) & 7u] * (0.82 + 0.024 * f32((code >> 11u) & 15u));
         }
-        return mix(base, lower * value, 0.87);
+        return city_cloth(mix(base, lower * value, 0.87));
     }
     var kind = code >> 20u;
     var dye = CLOSET_TOP[code & 15u] * (0.64 + 0.05 * f32((code >> 4u) & 15u));
@@ -98,7 +110,7 @@ fn dress_cloth(base: vec3<f32>, code: u32, uv: vec2<f32>, p: vec3<f32>, dist: f3
         }
     }
     // Preserve the shaded folds and bright trim of the base cloth.
-    return mix(base, dye * value, 0.92 - 0.58 * smoothstep(0.52, 0.86, lum));
+    return city_cloth(mix(base, dye * value, 0.92 - 0.58 * smoothstep(0.52, 0.86, lum)));
 }
 
 // All fine detail is tied to the neutral surface. Limit it to close portraits.

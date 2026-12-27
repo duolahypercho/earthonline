@@ -2490,7 +2490,14 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         g.m.emissive = vec4f(0.);
     }
     lk_no_contact_shadow = ag_is_car && stable_sh;
+    // (`--people-city-light`) past the frame's lamp lights the ground takes the
+    // lamp map's pools (draw.wgsl); so does a person standing on it.
+    var far_pool = vec3<f32>(0.0);
+    if (SF_PEOPLE_CITY_LIGHT && is_person_model) {
+        far_pool = lk_far_street_light(in.world, frame.cam_pos.xyz);
+    }
     var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);
+    c = vec4<f32>(c.rgb + far_pool * g.s.albedo * (1.0 - lk_fog_out), c.a);
     // Reflected alloy is lit by the current sky and key through the
     // wheel opening. Preserve darkness in covered spaces and at night.
     if (ag_rim_weight > 0.) {
@@ -2671,14 +2678,14 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         c = vec4<f32>(c.rgb + pp_person(g, person_class), c.a);
     }
     // (`--people-lamps`) the lamps' skin, cloth and hair terms; compiled out without it.
-    if (SF_PEOPLE_LAMPS && is_person && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
+    if (SF_PEOPLE_LAMPS && !SF_PEOPLE_CITY_LIGHT && is_person && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         c = vec4<f32>(c.rgb + pl_person(g, in.world, person_class), c.a);
     }
     if (SF_NPC_REALISM && is_person_model) {
         c = vec4<f32>(c.rgb + pp_npc_realism_post(g, in, person_class, person_vrole), c.a);
     }
     // (`--people-bounce`) the ground round the feet in place of the rig's ground lobe; compiled out without it.
-    if (SF_PEOPLE_BOUNCE && is_person) {
+    if (SF_PEOPLE_BOUNCE && !SF_PEOPLE_CITY_LIGHT && is_person) {
         c = vec4<f32>(max(c.rgb + pb_person(g, in.world, ag_agents[in.agent].pos) * (1.0 - lk_fog_out), vec3<f32>(0.0)), c.a);
     }
     // Legacy hardcoded Embarcadero Station character fill: strictly gated behind `!ag_iv_active()`
@@ -2707,7 +2714,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
             }
         }
     }
-    if (is_person_model) {
+    if (is_person_model && !SF_PEOPLE_CITY_LIGHT) {
         c = vec4<f32>(ag_station_person(c.rgb, in.world.y), c.a);
     }
 // sf:CAR_DAY_GLASS+

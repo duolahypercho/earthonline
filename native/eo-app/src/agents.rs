@@ -183,6 +183,7 @@ pub fn life_switch(arg: &str) -> bool {
         "--car-street-mix" | "--no-car-street-mix" => eo_agents::car_mix::set_street_mix(arg == "--car-street-mix"),
         "--wheel-travel" | "--no-wheel-travel" => WHEEL_TRAVEL.store(arg == "--wheel-travel", std::sync::atomic::Ordering::Relaxed),
         "--bridge-flow" | "--no-bridge-flow" => BRIDGE_FLOW.store(arg == "--bridge-flow", std::sync::atomic::Ordering::Relaxed),
+        "--people-city-light" | "--no-people-city-light" => {} // read by eo-render agents.rs
         "--platform-riders" | "--no-platform-riders" => {} // read by trains.rs `platform_riders`
         _ => return eo_player::car_fx::switch(arg),
     }
