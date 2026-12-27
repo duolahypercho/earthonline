@@ -362,8 +362,17 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // (`--room-exposure`) the room's measured balance, between its daylight and its lamps,
     // in place of the fixed one
     let room_w = clamp(cine.cam10.x, 0.0, 1.0);
-    if (!SF_CAM_WB && room_w > 0.0 && cam_state.wb_ok > 0.5) {
-        wbg = mix(vec3<f32>(1.0), vec3<f32>(cam_state.wb_r, cam_state.wb_g, cam_state.wb_b), room_w);
+    // After dark it is the room's lamps' (`cam12.zw`, indoor_white.rs): by the picture's own
+    // colours the paint would be taken for the light.
+    let lamps_w = select(0.0, smoothstep(0.0, 6.0, -degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0)))), cine.cam12.z > 0.0);
+    if (!SF_CAM_WB && room_w > 0.0 && (cam_state.wb_ok > 0.5 || lamps_w > 0.0)) {
+        var room_white = select(vec3<f32>(1.0), vec3<f32>(cam_state.wb_r, cam_state.wb_g, cam_state.wb_b), cam_state.wb_ok > 0.5);
+        if (lamps_w > 0.0) {
+            var g = vec3<f32>(1.0, cine.cam12.z, cine.cam12.w);
+            g = g / dot(g, CAM_LW);
+            room_white = mix(room_white, g, lamps_w);
+        }
+        wbg = mix(vec3<f32>(1.0), room_white, room_w);
         c = c * wbg;
     } else if (!SF_CAM_WB && cine.cam7.x > 1.0) {
         wbg = mix(vec3<f32>(1.0), CAM_ROOM_WB, clamp(cine.cam7.x - 1.0, 0.0, 1.0));
@@ -399,9 +408,11 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // 5. Single global physical exposure (no local bilateral shadow lift, no veiling floor),
     //    but for the street through a room's window (`--window-view`).
     var x = c * (e_exp * cam_window_view(pos, c * e0, g_exp));
-    // (`--room-local-exposure`) its share out of doors (0 unless the lab asks)
-    if (cine.cam12.x > 0.0 && cine.cam12.y > 0.0 && room_w < 1.0) {
-        x = x * exp2(cine.cam12.x * cine.cam12.y * (1.0 - room_w) * cam_room_local(pos, c * e0, g_exp));
+    // (`--room-local-exposure`) out of doors at a door, as it does in the room (`cam10.w`: the
+    // wall beside it is held down), else its share (0 unless the lab asks)
+    let local_out = max(cine.cam12.y, clamp(cine.cam10.w, 0.0, 1.0));
+    if (cine.cam12.x > 0.0 && local_out > 0.0 && room_w < 1.0) {
+        x = x * exp2(cine.cam12.x * local_out * (1.0 - room_w) * cam_room_local(pos, c * e0, g_exp));
     }
     // (`--room-exposure`, `cam10.w`) at a door the dark seen through it is lifted, the mirror of
     // `--window-view`: by the light of the neighbourhood (four taps 6 px off), so the contrast
