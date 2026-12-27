@@ -1027,6 +1027,17 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         traced_models.extend(moving_landmark_objects(&world.scene.objects, spans));
         traced_models = merge_non_empty_ranges(traced_models);
     }
+    // (`--interior-light`) window glass lets rays through: the sun and the sky come into a room by
+    // them. Blended panes are not traced as it is; this takes out a model's solid-drawn ones.
+    if eo_render::room_base::asked() {
+        let table = &world.authored.materials;
+        traced_models = eo_render::room_base::without_glass(traced_models, |i| {
+            world.scene.objects.get(i).is_some_and(|o| {
+                let m = o.material as usize;
+                table.names.get(m).is_some_and(|n| n.contains("glass-door@")) || table.gpu.get(m).is_some_and(|g| g.flags & eo_render::authored::F_GLASS != 0)
+            })
+        });
+    }
     eo_render::rt_scene::set_traced_model_ranges(traced_models);
     // (`--refit-moved-ray-vertices`) what is rewritten in place gets ray structures apart.
     eo_render::rt_scene::set_moving_vertices(moving_vertex_ranges(world));

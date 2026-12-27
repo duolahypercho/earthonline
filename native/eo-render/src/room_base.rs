@@ -8,6 +8,7 @@
 
 use crate::enterable::Interior;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::RwLock;
 
 use crate::facade::{given_switch, last_switch};
@@ -140,6 +141,23 @@ fn rb_sky() -> f32 {{
     return 1.0;
 }}
 "));
+}
+
+/// Window glass lets rays through, whatever it is drawn as: as a `fixed` plan's panes (left off
+/// the building's ray range, kit.rs) and every blended pane (rt_scene.rs takes no blended model
+/// object; a prop's glass has a slot of its own). `ranges` of objects to trace, without those
+/// `glass` names: a model's pane drawn as solid.
+pub fn without_glass(ranges: Vec<Range<usize>>, glass: impl Fn(usize) -> bool) -> Vec<Range<usize>> {
+    let mut out = vec![];
+    for r in ranges {
+        let mut from = r.start;
+        for i in r.clone().filter(|&i| glass(i)) {
+            out.extend((from < i).then_some(from..i));
+            from = i + 1;
+        }
+        out.extend((from < r.end).then_some(from..r.end));
+    }
+    out
 }
 
 /// One box of a room, as plain data. A room of several boxes or storeys is several specs
@@ -1156,6 +1174,12 @@ mod tests {
         let l = |candela| GpuShopLight { colour: [1.0; 3], candela, range: 6.0, security: 2.0, ..bytemuck::Zeroable::zeroed() };
         assert_eq!(lamp(l(9.0)).range, 6.0);
         assert!((lamp(l(64.0)).range - 12.0).abs() < 1e-4 && lamp(l(2000.0)).range == 30.0);
+    }
+
+    #[test]
+    fn the_ray_ranges_leave_out_the_panes_and_nothing_else() {
+        let got = without_glass(vec![0..5, 7..9, 9..10], |i| [0, 3, 9].contains(&i));
+        assert_eq!(got, [1..3, 4..5, 7..9]);
     }
 
     /// What a white ceiling takes from one lamp has the lamp record's own ratios, and a warm
