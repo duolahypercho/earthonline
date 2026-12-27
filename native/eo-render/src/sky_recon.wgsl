@@ -136,16 +136,35 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // on every traced pixel, plus zero-ringing contrast refinement bounded inside `[lo, hi]`.
         let cs_on = skyu.cirrus.z > 2.5;
         let blend = select(mix(0.5, 0.8, edge), select(mix(0.02, 0.10, edge), mix(0.012, 0.06, edge), cs_on), vc_on);
-        // (`taa.x` 2: a fast clock) the new samples are filtered over space
-        cur = mix(own_s, spatial, select(blend, 0.85, skyu.taa.x > 1.5));
-        if (vc_on && skyu.taa.x <= 1.5 && nbox > 1.5 && (1.0 - spatial.a) > 0.02) {
+        cur = mix(own_s, spatial, blend);
+        if (vc_on && nbox > 1.5 && (1.0 - spatial.a) > 0.02) {
             let crisp = own_s + (own_s - spatial) * select(0.16, 0.19, cs_on);
             cur = clamp(mix(cur, crisp, 0.85), lo, hi);
         }
     }
 
     var res = cur;
-    if (skyu.taa.y > 0.5) {
+    if (skyu.taa.x > 1.5) {
+        // (a fast clock) clouds move and change too fast for any history: this frame's march
+        // alone, every volume texel its own pixel, resolved over 3 x 3 of them by distance and
+        // depth so neither the march's dither nor the half size's steps show
+        let at = vec2<f32>(p) * 0.5;
+        let mid = vec2<i32>(round(at));
+        var acc3 = vec4<f32>(0.0);
+        var sum3 = 0.0;
+        for (var k = 0; k < 9; k = k + 1) {
+            let q = clamp(mid + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), vd - 1);
+            let z = textureLoad(rc_volz, q, 0).r;
+            let near = select((z < 0.0), ((z >= 0.0) && (abs(z - dist) < (0.1 * dist + 5.0))), geo);
+            if (near) {
+                let dq = vec2<f32>(q) - at;
+                let w = exp(-dot(dq, dq) / 0.8);
+                acc3 = acc3 + textureLoad(rc_vol, q, 0) * w;
+                sum3 = sum3 + w;
+            }
+        }
+        res = select(spatial, acc3 / max(sum3, 1e-6), sum3 > 1e-3);
+    } else if (skyu.taa.y > 0.5) {
         let wp = select(eye + dir * 1e5, eye + dir * min(dist, select(dist, 1e5, skyu.cirrus.z > 2.5)), geo);
         let pc = skyu.prev_vp * vec4<f32>(wp, 1.0);
         if (pc.w > 1e-3) {
@@ -176,7 +195,6 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     var h = textureSampleLevel(rc_prev, rc_lin, drs_clamp_uv(puv, vec2<f32>(hd), vec2<f32>(hd_alloc)), 0.0);
 // sf:end
                     if (all(h == h)) {
-                        let h_raw = h;
                         // how far the history moved on screen (pixels): a still view keeps
                         // averaging its samples instead of being pulled back to this frame's noisy
                         // neighbourhood every frame (that clamp is what left the rims' grain).
@@ -188,7 +206,7 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                             // Under fast pans, gently blend fresh edge pixels toward spatial to suppress
                             // 1-frame blue-noise shimmer while keeping still frames razor-sharp 1080p.
                             let move_blend = mix(mix(0.24, 0.42, edge), mix(0.06, 0.18, edge), still);
-                            cur = mix(own_s, spatial, select(move_blend, max(move_blend, 0.85), skyu.taa.x > 1.5));
+                            cur = mix(own_s, spatial, move_blend);
                         }
                         if (nbox > 0.0) {
                             // The traced samples' range, widened a little (the march's grain); wider
@@ -216,22 +234,6 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                             a = max(a, alpha_jump * 0.72);
                         }
                         res = mix(h, cur, a);
-                        // (`taa.x` over 2.5: a fast clock) a cloud's shape hardly moves in a frame,
-                        // its light does: the history takes this frame's one change of light
-                        // (`taa.x` - 2, from the CPU; never from neighbouring pixels, whose ratio
-                        // fed back with the resampling drew a grid) and is kept; clear sky keeps none
-                        if (skyu.taa.x > 2.5) {
-                            if (spatial.a > 0.98) {
-                                res = cur;
-                            } else {
-                                var kept = vec4<f32>(h_raw.rgb * (skyu.taa.x - 2.0), h_raw.a);
-                                if (nbox > 0.0) {
-                                    let wide = hi - lo + 0.1 * abs(hi);
-                                    kept = clamp(kept, lo - wide, hi + wide);
-                                }
-                                res = mix(kept, cur, select(0.1, 0.3, fresh));
-                            }
-                        }
                     }
                 }
             }

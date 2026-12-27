@@ -308,6 +308,9 @@ fn lm_surface_kind(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: 
                 lm_paint_age(s, world, n, uv, footprint, vertical);
             }
         }
+        if (LM_PAINT_WEATHER) {
+            lm_paint_weather(s, world, n, uv, footprint, vertical);
+        }
         let fs = lm_fade(footprint, LM_PS_PLATE_U);
         let fr2 = lm_fade(footprint, LM_PS_RIVET_PITCH);
         var h0 = vec2<f32>(0.0, 0.0);
@@ -500,7 +503,7 @@ fn lm_steel_plates(s: ptr<function, Surface>, world: vec3<f32>, uv: vec2<f32>, d
     let row = floor(uv.y / LM_PS_PLATE_V);
     let ux = uv.x + LM_PS_PLATE_U * lm_cell_hash(vec3<f32>(row, 3.0, 7.0));
     let plate = lm_cell_hash(vec3<f32>(floor(ux / LM_PS_PLATE_U), row, 29.0)) - 0.5;
-    var c = c0 * (1.0 + 0.15 * plate * lm_fade(footprint, LM_PS_PLATE_U));
+    var c = c0 * (1.0 + select(0.15, 0.06, LM_PAINT_WEATHER) * plate * lm_fade(footprint, LM_PS_PLATE_U));
     // `b`: the height over the joint below, wrapped to +-half a lift.
     let b = fract(world.y / LM_SP_LIFT_M + 0.5) * LM_SP_LIFT_M - 0.5 * LM_SP_LIFT_M;
     let h = 0.5 * LM_SP_BAND_M;
@@ -580,6 +583,51 @@ fn lm_paint_age(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, uv: v
     c = c * (1.0 - 0.28 * lm_ss(-0.2, -0.8, n.y));
     c = mix(vec3<f32>(dot(c, luma)), c, 0.90) * 0.92;
     (*s).albedo = clamp(mix(c0, c, LM_PA_K), vec3<f32>(0.03), vec3<f32>(0.85));
+}
+
+// (`--paint-weather`, surface_age.rs holds the sums) Painted steel out in the salt and sun,
+// on any structure: bleached and chalky where the sun and the wind reach (south, west, the
+// tops), stretches of fresh paint, dark run-off under the joints, rust bleeding from the
+// plate seams, and soot by the Golden Gate's deck. Its brightness is one factor with a
+// mean of 1; the colour changes keep their brightness. Amounts INFERRED from photographs.
+const LM_PAINT_GAIN: f32 = 1.10;
+
+fn lm_paint_weather(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, uv: vec2<f32>, footprint: f32, vertical: f32) {
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let c0 = (*s).albedo;
+    let gg = lm_is_gg(world);
+    let big = lm_noise(world / 17.0);
+    let mid = lm_noise(world / vec3<f32>(3.5, 6.0, 3.5) + vec3<f32>(5.0, 9.0, 2.0)) * lm_fade(footprint, 3.5);
+    let sun = clamp(0.25 + 0.75 * max(dot(n, vec3<f32>(-0.70, 0.0, 0.71)), 0.0) + 0.5 * max(n.y, 0.0), 0.0, 1.0);
+    let fade = clamp(sun * (0.7 + 0.9 * big + 0.7 * mid), 0.0, 1.0);
+    let cell = floor(uv / vec2<f32>(4.0, 6.0));
+    // soft edges, a quarter of a metre wide, along the plate rows
+    let at = fract(uv / vec2<f32>(4.0, 6.0));
+    let edge = lm_ss(0.0, 0.07, at.x) * lm_ss(0.0, 0.07, 1.0 - at.x) * lm_ss(0.0, 0.045, at.y) * lm_ss(0.0, 0.045, 1.0 - at.y);
+    let fresh = select(0.0, 1.0, lm_cell_hash(vec3<f32>(cell.x, cell.y, 211.0)) < 0.16) * edge * lm_fade(footprint, 4.0);
+    // the hue: chalked toward a pale salmon (grey steel toward a pale grey), or newly painted.
+    // a repainted plate is the same paint: its chalk goes on from its neighbours', a shade less,
+    // and only its lightness differs (a few per cent); its hue never does.
+    var hue = mix(c0, vec3<f32>(dot(c0, lw)) * select(vec3<f32>(1.05, 1.02, 1.0), vec3<f32>(1.75, 0.98, 0.82), gg), 0.55 * fade * (1.0 - 0.05 * fresh));
+    // run-off under each joint, longer under some; rust weeping from the plate seams.
+    let lift = floor(world.y / LM_SP_LIFT_M);
+    let under = LM_SP_LIFT_M * fract(-world.y / LM_SP_LIFT_M);
+    let col = lm_noise(vec3<f32>(uv.x / 0.55, lift * 13.0, 141.0));
+    let run = mix(0.2, lm_ss(0.05, 0.65, col), lm_fade(footprint, 0.55)) * exp(-under / 4.5) * vertical;
+    let row = floor(uv.y / LM_PS_PLATE_V);
+    let below = fract(uv.y / LM_PS_PLATE_V);
+    let weep = lm_ss(0.25, 0.7, lm_noise(vec3<f32>(uv.x / 0.3, row * 7.0, 57.0))) * (1.0 - lm_ss(0.0, 0.45, 1.0 - below));
+    let seam = weep * lm_fade(footprint, 0.3) * vertical;
+    hue = mix(hue, vec3<f32>(0.12, 0.045, 0.02), 0.75 * max(seam, 0.4 * run));
+    var soot = 0.0;
+    if (gg) {
+        let deck = lm_gg_deck_top(dot(world.xz - LM_GG_ORIGIN, LM_GG_AXIS));
+        soot = exp(-abs(world.y - deck) / 6.0);
+    }
+    let v = (1.0 + 0.20 * big + 0.16 * mid) * (1.0 + 0.12 * fade) * (1.0 - 0.05 * fresh) * (1.0 - 0.42 * run) * (1.0 - 0.45 * seam) * (1.0 - 0.22 * soot);
+    let tone = hue * (dot(c0, lw) / max(dot(hue, lw), 1e-4));
+    (*s).albedo = clamp(tone * v * LM_PAINT_GAIN, vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = clamp((*s).rough + 0.1 * fade - 0.04 * fresh, 0.45, 0.95);
 }
 
 // The key light's visibility a bridge's surface sets for look_light (1 for

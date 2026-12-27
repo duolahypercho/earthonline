@@ -287,7 +287,7 @@ fn lk_far_lamp(xz: vec2<f32>) -> vec4<f32> {
 // of the street's illuminance on the upright face at the pavement, gone by 12 m up. Radiance
 // per albedo; `up` metres above the building's foot.
 fn lk_far_wall_light(world: vec3<f32>, n: vec3<f32>, up: f32) -> vec3<f32> {
-    if (!CL_ON || skyu.spare.w <= 0.0 || up < -1.0 || up > 12.0) {
+    if (!CL_ON || LK_FL_ON || skyu.spare.w <= 0.0 || up < -1.0 || up > 12.0) {
         return vec3<f32>(0.0);
     }
     let vz = dot(world - skyu.eye.xyz, skyu.cam_fwd.xyz);
@@ -300,6 +300,40 @@ fn lk_far_wall_light(world: vec3<f32>, n: vec3<f32>, up: f32) -> vec3<f32> {
     let lux = max(lk_lamp_texel(uv), mix(CL_LUX_STREET, CL_LUX_ARTERIAL, cl_arterial(at)));
     let lamp = lk_far_lamp(at);
     return lamp.rgb * (lamp.w * 0.6 * lux * (1.0 - smoothstep(2.0, 12.0, up)) * w / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
+}
+
+// (`--far-lamp-light`, far_wear.rs) The lamps' light past the frame's own lamps, on every surface
+// that is not a street (those take `lk_far_street_light`), with no distance of its own: the lamp
+// map's lux, its alpha none, its blue the lux times the lamps' foot height, so a surface knows how
+// high it stands over the street. Ground takes all of it, an upright face 0.6 of the street's in
+// front of it, gone between 2 and 10 m up. Over everything the city's own glow, sent back by haze
+// and cloud: Berlin's inner city measures 0.02-0.07 lux of it clear and 0.14-0.8 lux overcast
+// (Jechow et al. 2022, arXiv 2202.08258, table 1).
+const LK_FL_ON: bool = false;
+const LK_FL_OUT_M: f32 = 6.0;
+const LK_FL_WALL: f32 = 0.6;
+const LK_FL_UP_M: vec2<f32> = vec2<f32>(2.0, 10.0);
+const LK_FL_GLOW_LUX: vec2<f32> = vec2<f32>(0.05, 0.3);
+var<private> lk_far_street_done: bool = false;
+
+/// Outgoing radiance per albedo.
+fn lk_far_lamp_surface(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if (!LK_FL_ON || skyu.spare.w <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let at = world.xz + n.xz * LK_FL_OUT_M;
+    let lamp = lk_far_lamp(at);
+    var lux = mix(LK_FL_GLOW_LUX.x, LK_FL_GLOW_LUX.y, clamp(look.wx.x, 0.0, 1.0)) * (0.5 + 0.5 * n.y);
+    let vz = dot(world - skyu.eye.xyz, skyu.cam_fwd.xyz);
+    let w = lk_pool_share(vz, skyu.cluster.y, frame.copy_step.z > 0.5);
+    if (w > 0.0 && !lk_far_street_done) {
+        let uv = (at - vec2<f32>(LK_LAMP_MAP_ORIGIN_M)) / (LK_LAMP_MAP_TEXEL_M * LK_LAMP_MAP_SIZE);
+        let t = textureSampleLevel(lk_lamp_map, lk_ao_samp, uv, 0.0);
+        let up = world.y - t.b / max(t.r, 1e-3);
+        let face = mix(LK_FL_WALL, 1.0, clamp(n.y, 0.0, 1.0)) * clamp(1.0 + n.y, 0.0, 1.0);
+        lux = lux + lk_lamp_channel(t.rg, skyu.flags.x) * lamp.w * face * (1.0 - smoothstep(LK_FL_UP_M.x, LK_FL_UP_M.y, up)) * w;
+    }
+    return lamp.rgb * (lux / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
 }
 
 // (`--far-street-light`) a street's light from its lamps' pools past the frame's
@@ -327,6 +361,7 @@ fn lk_far_street_light(world: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
         lux = lk_nl_far_pools(world.xz);
     }
 // sf:end
+    lk_far_street_done = true;
     var traffic = vec3<f32>(0.0);
     if (CL_ON) {
         // the street's mean light where the pools fall short of it, and on an arterial the
@@ -3176,6 +3211,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // (draw.wgsl `kitchen_reflection`, `floor_reflected_room`): no screen-space term,
     // ambient volume or environment intensity over it.
     let kitchen = SF_HOUSE && (s.env == ENV_LOCAL_PROBE || s.env == ENV_INTERIOR_FLOOR);
+    // The street's polished-stone coat (street_pbr.wgsl `sg_coat`) comes and goes with the view's
+    // angle. It is its own thin lobe (added where the coat is lit, below): were it to pick the
+    // road's own reflection too (its class, roughness and normal), the whole road would step where
+    // the coat starts, a ring round the camera at 30 degrees below the horizon.
+    let base_coat = coat_on && s.env != ENV_ASPHALT && s.env != ENV_SIDEWALK;
     let lk_vd = dot(world - look.cam_pos.xyz, look.cam_fwd.xyz);
     let lk_rt_near = lk_full_reflection(world, lk_vd);
     // (`--glass-rt`) Within the full-weight hardware RT reflection zone (< 290 m opaque,
@@ -3240,7 +3280,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:INTERIOR_VOLUMES&PHYSICAL_MATERIALS+
         // Inside, transition smoothly from dielectric probe lighting to a
         // conductor's traced lobe. Use the same roughness limit as outdoors.
-        finish_ray_weight = select(smoothstep(0.20, 0.50, s.metal), 1., coat_on);
+        finish_ray_weight = select(smoothstep(0.20, 0.50, s.metal), 1., base_coat);
         lk_iv_skip_rt = finish_ray_weight <= 0.;
 // sf:INTERIOR_VOLUMES&!PHYSICAL_MATERIALS+
         lk_iv_skip_rt = true;
@@ -3260,7 +3300,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     let lk_rt_blend_cov = SF_GLASS_RT && frame.copy_step.z < 0.5 && glass && (m.flags & F_BLEND) != 0u && !kitchen && !(SF_HOUSE && room_enclosure > 0.5) && !lk_blend_rt_skip && rough <= 0.20 && lk_vd > 0.0 && lk_vd < 180.0 && !lk_regional_view();
 // sf:UNIFIED_REFLECT+
-    let ur_cls = lk_refl_class(rough, s.metal, glass, coat_on, sky_streak_w, s.env);
+    let ur_cls = lk_refl_class(rough, s.metal, glass, base_coat, sky_streak_w, s.env);
     var ur_outdoor = (SF_UNIFIED_REFLECT || SF_GLASS_RT) && !kitchen && ur_cls != REFL_NONE && !(SF_HOUSE && room_enclosure > 0.5);
 // sf:UNIFIED_REFLECT&INTERIOR_VOLUMES+
     ur_outdoor = ur_outdoor && iv.seal_sky < 0.999;
@@ -3339,7 +3379,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         sky_sr_glass = glass; // (`--screen-reflect`) panes trace too
         sky_sr_interior = gl_rt_skip;
         sky_sr_brushed = gl_garage_skip && gl_is_bldg && (s.metal > 0.55 || (s.metal < 0.05 && rough < 0.12 && abs(ng.y) < 0.45));
-        var ssr_n = select(specular_n, select(ng, n, lk_no_contact_shadow), coat_on);
+        var ssr_n = select(specular_n, select(ng, n, lk_no_contact_shadow), base_coat);
         if (((gl_rt_skip && !gl_garage_skip) || (gl_garage_skip && gl_is_bldg)) && ng.y > 0.65 && s.metal < 0.55) {
             // Preserve crisp concrete micro-aggregate grain on damp concrete and dry sealed decks while allowing
             // near-mirror flatness (`0.12`) inside standing car-wash tunnel water puddles (`rough < 0.08`).
@@ -3347,10 +3387,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             ssr_n = normalize(mix(ng, n, wet_flat));
         }
 // sf:UNIFIED_REFLECT-
-        ssr = sky_surface_reflection(world, ssr_n, v, select(rough, sky_coat_rough, coat_on), is_water);
+        ssr = sky_surface_reflection(world, ssr_n, v, select(rough, sky_coat_rough, base_coat), is_water);
 // sf:end
 // sf:UNIFIED_REFLECT+
-        let ssr_r = select(select(rough, min(rough, 0.08), glass), sky_coat_rough, coat_on);
+        let ssr_r = select(select(rough, min(rough, 0.08), glass), sky_coat_rough, base_coat);
         ssr = sky_surface_reflection(world, ssr_n, v, ssr_r, is_water);
 // sf:end
         sky_sr_interior = false;
@@ -3361,8 +3401,8 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         sky_sr_glass = false;
         sky_sr_interior = true;
         sky_sr_brushed = gl_is_bldg && (s.metal > 0.55 || (s.metal < 0.05 && rough < 0.12 && abs(ng.y) < 0.45));
-        let ssr_n2 = select(specular_n, select(ng, n, lk_no_contact_shadow), coat_on);
-        ssr = sky_surface_reflection(world, ssr_n2, v, select(rough, sky_coat_rough, coat_on), is_water);
+        let ssr_n2 = select(specular_n, select(ng, n, lk_no_contact_shadow), base_coat);
+        ssr = sky_surface_reflection(world, ssr_n2, v, select(rough, sky_coat_rough, base_coat), is_water);
         sky_sr_interior = false;
         sky_sr_brushed = false;
     }
@@ -4504,6 +4544,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:POOL_RETURN&RESTIR_DI+
     local_lit += pool_back * (diffuse * diffuse_share / LK_PI * di_raster_keep);
 // sf:end
+    local_lit += lk_far_lamp_surface(world, n) * s.albedo;
     if (wet_receiver) {
         // Bound reflected lamp radiance in exposure space. A single scale
         // preserves coloured signals and keeps the toe and diffuse shadows intact.

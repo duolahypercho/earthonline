@@ -12,15 +12,20 @@ const FS_WRAP: f32 = 0.35;
 // The most the top stands over its mean (m): the sum of the relief's upper halves.
 const FS_RELIEF_M: f32 = 75.0;
 // The sun's share of the key that lights the top, and how far its beam's tint is taken to
-// white: the tables' three wavelengths overstate a low sun's colour beside a black body's.
-const FS_SUN_SHARE: f32 = 0.75;
-const FS_SUN_WHITE: f32 = 0.25;
+// white (the tables' three wavelengths overstate a low sun's colour beside a black body's):
+// [at 3 degrees and under, from 7 up]. At sunrise the tops keep their gold and pink.
+const FS_SUN_SHARE: vec2<f32> = vec2<f32>(0.85, 0.75);
+const FS_SUN_WHITE: vec2<f32> = vec2<f32>(0.1, 0.25);
 // The share of the drawn sky's radiance the top gives back.
 const FS_SKY_SHARE: f32 = 0.65;
 // Where the ocean's bank stops inland (world x, m; east is positive): over the outer
 // western districts, 2 to 3 km from the ocean shore.
 const FS_FRONT_X_M: f32 = -5000.0;
+// Extinction of the veil and the shreds ahead of the front (1/m).
+const FS_VEIL_SIGMA: f32 = 0.007;
 const FS_STEPS: i32 = 60;
+// Extinction in a wisp of the thin layer under the top (1/m).
+const FS_WISP_SIGMA: f32 = 0.018;
 const FS_REACH_M: f32 = 30000.0;
 
 struct FsTop {
@@ -47,7 +52,8 @@ fn fs_mean_top() -> f32 {
 // 0 at street level (the layer is left to the march it replaces), 1 for an eye high
 // enough to look down on the top.
 fn fs_weight(eye_y: f32) -> f32 {
-    let s = clamp(skyu.cirrus.y - 10.0, 0.0, 1.0);
+    // (sky.rs: `atmo_g.w` bit 64)
+    let s = select(0.0, 1.0, (u32(max(skyu.atmo_g.w, 0.0) + 0.5) & 64u) != 0u);
     if (s <= 0.0 || !(skyu.cloud3.x > 0.0 || skyu.cloud3.w > 0.0)) {
         return 0.0;
     }
@@ -56,7 +62,7 @@ fn fs_weight(eye_y: f32) -> f32 {
         return 0.0;
     }
     let h0 = fs_mean_top();
-    return s * smoothstep(h0 - 55.0, h0 - 20.0, eye_y);
+    return s * smoothstep(h0 - 70.0, h0 - 35.0, eye_y);
 }
 
 // A rounded dome with a sharp crease round it, from an inverted cell distance, about zero.
@@ -108,10 +114,22 @@ fn fs_top(xz: vec2<f32>, foot: f32) -> FsTop {
     // On a marine day the bank rolls in off the open ocean to a meandering front a few
     // kilometres inland; the layer's own field leaves the western districts a thin haze.
     var ocean = 0.0;
+    var veil = 0.0;
     if (skyu.cam_right.w > 1.5 && skyu.cloud3.x > 0.0) {
-        let front = FS_FRONT_X_M + 2400.0 * (big.r - 0.5) + 500.0 * (m.b - 0.45);
-        ocean = 1.0 - smoothstep(front - 350.0, front + 150.0, xz.x);
+        let reach = FS_FRONT_X_M + 2400.0 * (big.r - 0.5);
+        // tongues of 200 to 800 m, drawn out inland along the west wind
+        var rag = vec4<f32>(0.45);
+        if (abs(xz.x - reach) < 2200.0) {
+            rag = textureSampleLevel(vol_noise, vol_rep, vec3<f32>(q.x / 4800.0, t / 900.0, q.y / 2400.0), clamp(log2(max(foot, 37.5) / 37.5), 0.0, 3.0));
+        }
+        let front = reach + 1400.0 * (rag.g - 0.45) + 800.0 * (rag.b - 0.45) + 350.0 * (rag.a - 0.45);
+        ocean = 1.0 - smoothstep(front - 600.0, front - 100.0, xz.x);
         spatial = max(spatial, ocean);
+        // ahead of the bank a thin veil (optical depth about 0.3 to 1 down to the streets)
+        // and shreds torn off it
+        let thin = (1.0 - smoothstep(front - 100.0, front + 300.0, xz.x)) * (0.4 + 1.2 * rag.b);
+        let shred = smoothstep(0.55, 0.8, m.b) * (1.0 - smoothstep(front + 200.0, front + 1100.0, xz.x));
+        veil = FS_VEIL_SIGMA * max(thin, shred) * (1.0 - ocean);
     }
     // the rim breaks into patches; where the field has no bank (the sunny lee) none is made
     let ragged = smoothstep(0.14, 0.4, spatial) * (0.55 * (m.b - 0.45) + 0.3 * (big.a - 0.45));
@@ -122,9 +140,24 @@ fn fs_top(xz: vec2<f32>, foot: f32) -> FsTop {
     // a thin rain or drizzle haze is not a fog bank
     // (a clear day's offshore bank has no `cloud3.x`: it is a fog bank all the same)
     out.cov = cov * select(1.0, smoothstep(0.3, 0.7, skyu.cloud3.x / 0.00435), skyu.cloud3.x > 0.0);
-    out.base = max(mp.x, 0.6 * skyu.cloud3.x * ocean);
+    out.base = max(max(mp.x, veil), 0.6 * skyu.cloud3.x * ocean);
     out.crown = clamp(0.5 + relief / 80.0 + near / 30.0, 0.0, 1.0);
     return out;
+}
+
+// Wisps in the thin layer under the top: puffs tens of metres across, flatter than wide,
+// that drift with the west wind and change. Without them the layer at deck height was one
+// flat grey. `d` is the depth under the top, `thin` the layer's own extinction there.
+fn fs_wisp(p: vec3<f32>, t: f32, d: f32, thin: f32) -> f32 {
+    let band = smoothstep(10.0, 30.0, d) * (1.0 - smoothstep(90.0, 140.0, d)) * smoothstep(0.0005, 0.0012, thin);
+    let near = 1.0 - smoothstep(900.0, 2000.0, t);
+    if (band * near <= 0.0) {
+        return 0.0;
+    }
+    let time = skyu.eye.w;
+    let q = vec3<f32>(p.x + skyu.cloud4.x - 5.0 * time, p.y * 2.4 + 0.3 * time, p.z + skyu.cloud4.y);
+    let n = textureSampleLevel(vol_noise, vol_rep, q / 260.0, clamp(log2(max(vol_footprint(t), 4.0) / 4.0), 0.0, 3.0));
+    return FS_WISP_SIGMA * band * near * smoothstep(0.5, 0.8, 0.65 * n.b + 0.35 * n.a);
 }
 
 // The sun's light as it reaches the top at `h` m: the rig's key carries the look's warm
@@ -140,7 +173,10 @@ fn fs_sun(h: f32, l: vec3<f32>, key: vec3<f32>) -> vec3<f32> {
     if (y <= 1e-5) {
         return key;
     }
-    return mix(beam / y, vec3<f32>(1.0), FS_SUN_WHITE) * (FS_SUN_SHARE * dot(key, lw));
+    // (sines of 3 and 7 degrees)
+    let high = smoothstep(0.052, 0.122, l.y);
+    let white = mix(FS_SUN_WHITE.x, FS_SUN_WHITE.y, high);
+    return mix(beam / y, vec3<f32>(1.0), white) * (mix(FS_SUN_SHARE.x, FS_SUN_SHARE.y, high) * dot(key, lw));
 }
 
 // The sky over the bank, as it is drawn: mostly the blue overhead, part the paler sky low
@@ -252,9 +288,14 @@ fn fs_march(eye: vec3<f32>, dir: vec3<f32>, dist: f32, jit: f32, cos_sun: f32, l
             let q = p + vec3<f32>(skyu.cloud4.x + 2.5 * skyu.eye.w, -0.4 * skyu.eye.w, skyu.cloud4.y);
             d = d + (textureSampleLevel(vol_noise, vol_rep, q / 260.0, clamp(log2(max(foot, 4.0) / 4.0), 0.0, 3.0)).b - 0.45) * 26.0;
         }
-        let stride = min(clamp(max(3.0 + 0.22 * max(d, 0.0), max(1.5 * foot, 0.04 * t)), 3.0, 600.0), t_end - t);
+        var stride = clamp(max(3.0 + 0.22 * max(d, 0.0), max(1.5 * foot, 0.04 * t)), 3.0, 600.0);
+        // (short enough near by to find the wisps)
+        if (d > 0.0 && t < 600.0) {
+            stride = min(stride, 9.0 + 0.02 * t);
+        }
+        stride = min(stride, t_end - t);
         let cap = FS_TOP_SIGMA * top.cov * smoothstep(0.0, 14.0, d) * (1.0 - smoothstep(70.0, 130.0, d));
-        let sig = max(cap, top.base * smoothstep(0.0, 45.0, d));
+        let sig = max(cap, top.base * smoothstep(0.0, 45.0, d)) + fs_wisp(p, t, d, top.base);
         if (sig > 0.0 && stride > 0.0) {
             if (!shaded || (trans <= next_light && lights < 4 && t < 2500.0)) {
                 let lit = fs_light(vec3<f32>(p.x, top.h, p.z), top, foot, cos_sun, l, sun_in, sky_in, dir);
@@ -291,4 +332,24 @@ fn fs_march(eye: vec3<f32>, dir: vec3<f32>, dist: f32, jit: f32, cos_sun: f32, l
     hit.a = 1.0 - trans;
     hit.t = t_sum / max(hit.a, 1e-4);
     return hit;
+}
+
+// (`--dusk-clouds`, `atmo_g.w` bit 128) The least a cloud shows toward `dir` after sunset:
+// it hangs in the whole twilight sky and over the lit city. Half of the sky overhead and
+// low in its own direction (warm toward the afterglow, blue away from it), and the city's
+// glow from below. The march alone drew dusk clouds black on a glowing sky.
+fn dc_floor(eye: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let flat_len = max(length(dir.xz), 1e-4);
+    let low = normalize(vec3<f32>(dir.x / flat_len, 0.1, dir.z / flat_len));
+    let sky = 0.5 * vol_atmo_sky(vec3<f32>(0.0, 1.0, 0.0)) + 0.5 * vol_atmo_sky(low);
+    let reach = clamp((skyu.cloud0.x - eye.y) / max(dir.y, 0.03), 0.0, 30000.0);
+    return 0.5 * sky + 0.6 * vol_extra_amb(eye + dir * reach, dir);
+}
+
+// 1 once the sun is down, 0 from about 5 degrees up (and without the switch).
+fn dc_weight() -> f32 {
+    if ((u32(max(skyu.atmo_g.w, 0.0) + 0.5) & 128u) == 0u || skyu.atmo2.x <= 0.5) {
+        return 0.0;
+    }
+    return 1.0 - smoothstep(-0.02, 0.08, skyu.atmo.y);
 }

@@ -1870,6 +1870,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         } else if (layer == CC0_L_WHITE_STUCCO || layer == CC0_L_PLASTERED_WALL_02) {
             // (`--stucco-wear`) a worn building's plaster scan keeps the stucco's joints and tooth
 // sf:end
+            // (`--stucco-age`) a painted stucco wall near the eye is never one colour
+            if (STUCCO_AGE && dist < 16.0) {
+                let near = 1.0 - smoothstep(10.0, 16.0, dist);
+                alb = mix(alb, alb * sa_stucco(vec2<f32>(wall_u, max(world.y - bldg_base_y, 0.0)), seed, fw), near);
+            }
             // California sand-float stucco: subtle horizontal floor control-joint reveals (3.15 m) & crisp fine plaster tooth.
             let sv_y = max(world.y - bldg_base_y, 0.0) / 3.15;
             let fsv = fract(sv_y);
@@ -4925,6 +4930,41 @@ fn cv_free(centre: vec2<f32>) -> bool {
     return true;
 }
 
+// (`--stucco-age`, surface_age.rs holds the sums) Faint patching and fading, dirt up from the
+// ground, run-off under each floor's sill line and hairline cracks; `p` metres along the wall
+// and above its foot. One factor on the paint, mean 1. Amounts INFERRED from photographs.
+const SA_GAIN: f32 = 1.09;
+fn sa_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let h = vec4<f32>(
+        f32(cv_cell_hash(i) >> 8u), f32(cv_cell_hash(i + vec2<f32>(1.0, 0.0)) >> 8u),
+        f32(cv_cell_hash(i + vec2<f32>(0.0, 1.0)) >> 8u), f32(cv_cell_hash(i + vec2<f32>(1.0, 1.0)) >> 8u)) / 16777216.0;
+    return mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y) * 2.0 - 1.0;
+}
+fn sa_stucco(p: vec2<f32>, seed: f32, fw: f32) -> f32 {
+    let q = p + vec2<f32>(seed * 37.0, 0.0);
+    let patching = 0.11 * sa_noise(q / 1.4) + 0.07 * sa_noise(q / 0.35);
+    let dirt = (1.0 - smoothstep(0.1, 0.9, p.y + 0.25 * sa_noise(vec2<f32>(q.x / 0.5, 3.0)))) * 0.28;
+    let under = 3.15 * fract(-p.y / 3.15);
+    let run = smoothstep(0.1, 0.7, sa_noise(vec2<f32>(q.x / 0.16, floor(p.y / 3.15) * 9.0))) * exp(-under / 0.9) * 0.20;
+    let ridge = abs(sa_noise(q / 0.7 + vec2<f32>(sa_noise(q / 0.23) * 0.4, 11.0)));
+    let crack = (1.0 - smoothstep(0.012, 0.012 + fw * 1.4, ridge)) * smoothstep(0.15, 0.5, sa_noise(q / 2.6 + vec2<f32>(7.0, 1.0))) * (1.0 - smoothstep(0.004, 0.02, fw)) * 0.35;
+    return (1.0 + patching) * (1.0 - dirt) * (1.0 - run) * (1.0 - crack) * SA_GAIN;
+}
+
+// A cover's cell on the world grid and its own hash (integer, so a script finds the same covers).
+const CV_CELL_M: f32 = 12.0;
+fn cv_pcg(u: u32) -> u32 {
+    let state = u * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+fn cv_cell_hash(cell: vec2<f32>) -> u32 {
+    return cv_pcg(u32(cell.x + 32768.0) ^ cv_pcg(u32(cell.y + 32768.0)));
+}
+
 fn cv_covers(s: ptr<function, Surface>, world: vec3<f32>, across: f32, g: vec2<f32>, dpx: vec3<f32>, dpy: vec3<f32>, walk: bool) {
     if (across < 0.0 || across > 5.4 || length(g) < 0.3) {
         return;
@@ -4940,16 +4980,23 @@ fn cv_covers(s: ptr<function, Surface>, world: vec3<f32>, across: f32, g: vec2<f
     var metal = (*s).metal;
     let iron = vec3<f32>(0.052, 0.046, 0.040);
     if (!walk) {
-        let k = floor(along / 19.0);
-        let target_at = select(select(1.35, 4.1, st_hash(vec2<f32>(k, 3.0)) < 0.72), 3.45, st_hash(vec2<f32>(k, 8.0)) < 0.2);
-        let q = vec2<f32>(along - (k + 0.2 + 0.6 * st_hash(vec2<f32>(k, 5.0))) * 19.0, across - target_at);
-        // (where this lid's middle lies on the ground)
+        // A cover is decided once, by its own centre on a world grid, so both
+        // halves of the road and both tiles draw the same disc (placed from
+        // each kerb, the far half left it cut at the centre line).
+        let cell = floor(world.xz / CV_CELL_M);
+        let h = cv_cell_hash(cell);
+        let centre = (cell + vec2<f32>(0.2) + 0.6 * vec2<f32>(f32(h & 1023u), f32((h >> 10u) & 1023u)) / 1024.0) * CV_CELL_M;
+        // its distance from the kerb: clear of the gutter and inside what `across` carries
+        let out = across + dot(centre - world.xz, normalize(g));
         let a = round(atan2(g.x, -g.y) * 28.6479) / 28.6479;
-        let free = cv_free(world.xz - vec2<f32>(cos(a), sin(a)) * q.x - normalize(g) * q.y);
+        let ax = vec2<f32>(cos(a), sin(a));
+        let d0 = world.xz - centre;
+        let q = vec2<f32>(dot(d0, ax), dot(d0, vec2<f32>(-ax.y, ax.x)));
+        let free = (h >> 20u) % 10u < 7u && out > 0.7 && out < 4.7 && cv_free(centre);
         let r = length(q);
         // the patch sawn square round it.
         let d = max(abs(q.x), abs(q.y)) - 0.62;
-        let patched = select(0.0, (1.0 - smoothstep(-px, px, d)) * step(st_hash(vec2<f32>(k, 11.0)), 0.7), free);
+        let patched = select(0.0, (1.0 - smoothstep(-px, px, d)) * step(f32((h >> 24u) & 15u), 10.5), free);
         c = mix(c, c * 0.62, patched);
         let lid = select(0.0, 1.0 - smoothstep(0.33 - px, 0.33 + px, r), free);
         let frame_ring = select(0.0, 1.0 - smoothstep(0.012, 0.012 + px, abs(r - 0.37)), free);
@@ -4958,6 +5005,10 @@ fn cv_covers(s: ptr<function, Surface>, world: vec3<f32>, across: f32, g: vec2<f
         c = mix(c, iron * 1.8, frame_ring);
         rough = mix(rough, 0.5, lid);
         metal = mix(metal, 0.6, lid);
+        // the lid's face is flat iron: the asphalt's stones do not show through it
+        var flat_n = normalize(cross(dpx, dpy));
+        flat_n = select(flat_n, -flat_n, flat_n.y < 0.0);
+        (*s).n = normalize(mix((*s).n, flat_n, lid));
         // a kerb drain: a barred grate in the gutter.
         let dk = floor(along / 31.0);
         let e = vec2<f32>(abs(along - (dk + 0.5) * 31.0) - 0.45, abs(across - 0.32) - 0.22);

@@ -105,6 +105,10 @@ fn rs_room(hp: vec2i, g: vec4f, p: vec3f, r: vec4f) -> vec4f {{
     // how much of the mean's reach is this pixel's own plane
     var own_plane = 0.;
     var reach = 0.;
+    // and of the row and the column through the pixel: a stair's riser or tread is a strip, a small
+    // share of the disc and the whole of one line
+    var row = vec2f(0.);
+    var column = vec2f(0.);
     for (var dy = -4; dy <= 4; dy++) {{
         for (var dx = -4; dx <= 4; dx++) {{
             let q = hp + vec2i(dx, dy) * step;
@@ -117,6 +121,8 @@ fn rs_room(hp: vec2i, g: vec4f, p: vec3f, r: vec4f) -> vec4f {{
             let light = rt_guide(c, sky);
             let same = exp(-abs(dot(rt_ray_rel(q, gq.w) - p, g.xyz)) / plane) * pow(max(dot(g.xyz, gq.xyz), 0.), rt.fade.z);
             own_plane += spread * same;
+            if (dy == 0) {{ row += vec2f(spread * same, spread); }}
+            if (dx == 0) {{ column += vec2f(spread * same, spread); }}
             let w = spread * same * exp(-abs(light - own) / max(alike * max(own, light), 1e-4));
             sum += c * w;
             wsum += w;
@@ -125,7 +131,9 @@ fn rs_room(hp: vec2i, g: vec4f, p: vec3f, r: vec4f) -> vec4f {{
     if (!(wsum > 1e-4)) {{ return r; }}
     // near furniture, in a niche or on a thin thing much of the reach is other surfaces: what the
     // three passes left stands there, with its contact shade
-    return mix(r, sum / wsum, smoothstep(.35, .85, own_plane / reach));
+    let along = vec2f(row.x / max(row.y, 1e-4), column.x / max(column.y, 1e-4));
+    let strip = smoothstep(.75, .95, max(along.x, along.y)) * (1. - smoothstep(.3, .55, min(along.x, along.y)));
+    return mix(r, sum / wsum, max(smoothstep(.35, .85, own_plane / reach), strip));
 }}
 "));
     s
@@ -134,6 +142,51 @@ fn rs_room(hp: vec2i, g: vec4f, p: vec3f, r: vec4f) -> vec4f {{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The share of the wide mean a pixel takes, as the shader has it: `own(dx, dy)` says whether
+    /// that place lies on the pixel's plane.
+    fn gate(own: &dyn Fn(i32, i32) -> bool) -> (f32, f32) {
+        let smooth = |a: f32, b: f32, x: f32| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let (mut all, mut row, mut column) = ([0.0f32; 2], [0.0f32; 2], [0.0f32; 2]);
+        for dy in -4..=4 {
+            for dx in -4..=4 {
+                let spread = (-((dx * dx + dy * dy) as f32) / 8.0).exp();
+                let on = if own(dx, dy) { spread } else { 0.0 };
+                for (sum, here) in [(&mut all, true), (&mut row, dy == 0), (&mut column, dx == 0)] {
+                    if here {
+                        sum[0] += on;
+                        sum[1] += spread;
+                    }
+                }
+            }
+        }
+        let (share, r, c) = (all[0] / all[1], row[0] / row[1], column[0] / column[1]);
+        let disc = smooth(0.35, 0.85, share);
+        (disc, disc.max(smooth(0.75, 0.95, r.max(c)) * (1.0 - smooth(0.3, 0.55, r.min(c)))))
+    }
+
+    /// A riser of 0.18 m at 4 m is some 15 half-resolution pixels high: one row of the places.
+    #[test]
+    fn room_smooth_reaches_along_a_stair_and_still_holds_back_under_furniture() {
+        let riser = gate(&|_, dy| dy == 0);
+        assert!(riser.0 == 0.0 && riser.1 > 0.95, "{riser:?}");
+        let wall = gate(&|_, _| true);
+        assert_eq!(wall, (1.0, 1.0));
+        // a chair's rail or leg: neither line is whole
+        let rail = gate(&|dx, dy| dx == 0 && dy == 0);
+        assert!(rail.1 < 0.01, "{rail:?}");
+        // a floor among legs: the lines are cut, so the disc's share decides as before
+        let legs = gate(&|dx, dy| !(dx.rem_euclid(3) == 1 || dy.rem_euclid(4) == 2));
+        assert!((legs.1 - legs.0).abs() < 1e-6, "{legs:?}");
+        // the strip's noise: 9 places of one row in place of the pixel's own
+        let weights: Vec<f32> = (-4..=4).map(|dx| (-((dx * dx) as f32) / 8.0).exp()).collect();
+        let narrowed = weights.iter().map(|w| w * w).sum::<f32>().sqrt() / weights.iter().sum::<f32>();
+        println!("a riser's wide mean: share {:.2} -> {:.2}; independent noise along it x {narrowed:.2}", riser.0, riser.1);
+        assert!(narrowed < 0.5);
+    }
 
     #[test]
     fn room_smooth_rides_above_the_frames_word_and_follows_the_last_switch() {

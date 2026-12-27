@@ -7923,17 +7923,24 @@ fn shade(in: VOut) -> vec4<f32> {
             let gp_is_baked = CITY_CLASS == CITY_GENERAL && gp_ob_u.kind == 4u && abs(in.aux.y * 127.0 - 123.0) > 0.5;
             let gp_baked_curv_u = select(0.0, in.aux.y, gp_is_baked);
             var gp_scan_u = GeomScanDetail(vec3<f32>(0.0), 0.0, 1.0, 0.0);
-            if (gp_untex) {
+            let gp_room = ivf_room(); // (`--indoor-finish`) no weather in a room
+            // (an untagged surface takes painted iron's scan out of doors)
+            if (gp_untex && !(gp_room && gp_stag_u == GP_TAG_GENERIC)) {
                 gp_scan_u = geom_scanned_triplanar_detail(
                     in.world, dpx, dpy, n_light,
                     gp_fw_u, gp_dist_u, s.metal, s.rough, false, gp_stag_u,
                 );
             }
-            let gp_u = geom_untextured_pbr(
-                s.n, s.albedo, s.rough, s.metal, s.ao, n_light,
-                in.world, in.world, gp_fw_u, cc0_n_curv, gp_dist_u, false,
-                gp_scan_u, gp_baked_curv_u, gp_stag_u, gp_wear_u, !gp_untex,
-            );
+            var gp_u: GeomUntexturedOut;
+            if (gp_room) {
+                gp_u = geom_indoor_pbr(s.n, s.albedo, s.rough, s.metal, s.ao, in.world, gp_fw_u, gp_dist_u, gp_scan_u);
+            } else {
+                gp_u = geom_untextured_pbr(
+                    s.n, s.albedo, s.rough, s.metal, s.ao, n_light,
+                    in.world, in.world, gp_fw_u, cc0_n_curv, gp_dist_u, false,
+                    gp_scan_u, gp_baked_curv_u, gp_stag_u, gp_wear_u, !gp_untex,
+                );
+            }
             s.n = gp_u.n;
             s.albedo = gp_u.albedo;
             s.rough = gp_u.rough;

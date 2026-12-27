@@ -95,6 +95,7 @@ pub mod lens_streaks; // (`--lens-streaks`) the anamorphic lens's long line thro
 pub mod frontage_walk_tone; // (`--frontage-walk-tone`) one concrete from the kerb to the house
 pub mod lamp_kinds; // (`--lamp-kinds`)
 pub mod natural_sky; // (`--natural-twilight`, `--fog-billows`) the low sun's sky and the marine layer's top
+pub mod edge_history; // (`--edge-history`) silhouettes keep their history under a moving camera
 pub mod fog_sea; // (`--fog-sea`) a fog layer seen from above as a sea of billows
 pub mod lamp_maps_rest; // (`--idle-lamp-maps-rest`)
 pub mod sealed_rooms; // (`--sealed-rooms`)
@@ -124,8 +125,10 @@ pub mod hlod; // hlod
 pub mod hlod_bake; // hlod
 pub mod hlod_district; // hlod
 pub mod hlod_lights;
+mod surface_age; // the CPU sums of `--paint-weather` and `--stucco-age`
 pub mod light_list; // the frame light list's two keeping rules, mirrored for tests
 pub mod far_shore_lights; // (`--far-shore-lights`) lamps on the far land // hlod
+pub mod people_surface; // (`--people-surface`) cloth that reflects as cloth, wet in rain
 pub mod animal_coats; // (`--animal-coats`) matte fur and feathers
 pub mod plate_blur; // (`--plate-blur`) no plate reads
 pub mod far_cars; // (`--far-car-lights`) the far city's moving car lamps
@@ -228,6 +231,7 @@ pub mod twig_groups; // (`--twig-groups`) near leaf cards carried on twigs
 pub mod wild_slopes; // (`--wild-slopes`) wild hills seen from far off
 pub mod tree_individual; // (`--tree-individual`) no two street trees alike
 pub mod crown_shade; // (`--crown-shade`) a backlit crown dark inside, its limbs in shade
+pub mod bluff_relief; // (`--bluff-relief`) gullies and bushes with shadows on wild slopes
 pub mod crown_gaps; // (`--crown-gaps`) sky through a crown of clumped leaves
 pub mod props_leaf_glint;
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)
@@ -251,6 +255,8 @@ pub mod room_base; // (`--interior-light`) one light for every interior, made on
 pub mod ray_true_albedo; // (`--ray-true-albedo`) a ray's street hit has the drawn albedo
 pub mod room_sun_patch; // (`--room-sun-patch`) a room's hit cells look for the sun's patch
 pub mod room_cell_memory; // (`--room-cell-memory`) a room's hit cells hold more samples, sooner
+pub mod room_cell_blend; // (`--room-cell-blend`) a room's hit cells are small and read blended
+pub mod room_lamp_body; // (`--room-lamp-body`) a room lamp's own face is dark to gathering rays
 pub mod room_lamp_limit; // (`--room-lamp-limit`) a gathering ray's one hit on a lamp in a room has a ceiling
 pub mod room_smooth; // (`--room-smooth`) a wall in a room gets one smooth light
 pub mod rooms_traced_light; // (`--rooms-by-traced-light`) a room's light is what the rays bring, with no fixed light added

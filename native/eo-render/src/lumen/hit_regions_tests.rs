@@ -322,8 +322,12 @@ fn room_sun_patch_kernels_validate_and_fit_the_stage() {
 /// The room rules that write in one another's lines, built together as `--interior-light` builds them.
 #[test]
 fn room_rules_build_together() {
-    let seen = std::cell::Cell::new(0);
+    let (seen, moved) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
     let body = || crate::one_light_cache::with_launched(|| each(|kernel, entry, text, _| {
+        if text.contains("lh_key(looked, n, size, face.what ^ rtu_key(") {
+            assert!(validate(text, entry) <= BUFFERS, "{kernel} {entry}");
+            moved.set(moved.get() + 1);
+        }
         if text.contains("fn rsp_patch(") {
             assert!(text.contains("^ rtu_key("), "{kernel} {entry}: the ground's key is lost");
             assert!(validate(text, entry) <= BUFFERS, "{kernel} {entry}");
@@ -331,9 +335,18 @@ fn room_rules_build_together() {
         }
     }));
     let body = || crate::room_lamp_limit::with(true, body);
+    let body = || crate::room_lamp_body::with(true, body);
+    let body = || crate::room_cell_blend::with(true, body);
+    let body = || crate::room_bounce_mean::with(true, body);
     let body = || crate::ray_true_albedo::with(true, body);
     let body = || crate::room_cell_memory::with(true, body);
     let body = || crate::ray_turf::with(true, body);
     crate::room_sun_patch::with(true, body);
+    assert!(moved.get() > 0, "no kernel moves a ray in its cell and keeps the ground apart");
     assert!(seen.get() > 0, "no kernel took the sun's patch");
+}
+
+#[test]
+fn room_cell_blend_kernels_validate() {
+    crate::room_cell_blend::with(true, room_bounce_mean_kernels_validate_and_add_no_buffer);
 }

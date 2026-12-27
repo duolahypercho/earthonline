@@ -1417,6 +1417,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_agents::people_variety::accepts(s) => {} // read by eo-agents (people_variety.rs)
             s if eo_render::plate_blur::accepts(s) => {} // read by eo-render (plate_blur.rs)
             s if eo_render::animal_coats::accepts(s) => {} // read by eo-render (animal_coats.rs)
+            s if eo_render::people_surface::accepts(s) => {} // read by eo-render (people_surface.rs)
+            s if eo_agents::alive::accepts(s) => {} // read by eo-agents (alive.rs)
             s if eo_agents::props::umbrella_hold_accepts(s) => {} // read by eo-agents (props.rs)
             s if eo_render::far_cars::accepts(s) => {} // read by eo-render (far_cars.rs)
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
@@ -1433,6 +1435,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::wild_slopes::accepts(s) => {} // read by eo-render (wild_slopes.rs)
             s if eo_render::tree_individual::accepts(s) => {} // read by eo-render (tree_individual.rs) and props/surveyed.rs
             s if eo_render::crown_shade::accepts(s) => {} // read by eo-render (crown_shade.rs)
+            s if eo_render::bluff_relief::accepts(s) => {} // read by eo-render (bluff_relief.rs)
+            s if eo_landmarks::headland::bluffs_accepts(s) => {} // read by eo-landmarks (headland.rs)
             s if eo_render::park_soil_tone::accepts(s) => {} // read by eo-render (park_soil_tone.rs)
             s if crate::props::tree_stature_accepts(s) => {} // read by eo-app (props/surveyed.rs)
             s if eo_render::scattered_undersides::accepts(s) => {} // read by eo-render (scattered_undersides.rs)
@@ -1471,6 +1475,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::lens_streaks::accepts(s) => {} // read by eo-render (lens_streaks.rs)
             s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
             s if eo_render::natural_sky::accepts(s) => {} // read by eo-render (natural_sky.rs)
+            s if eo_render::edge_history::accepts(s) => {} // read by eo-render (edge_history.rs)
             s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
             s if eo_render::rt_scene::room::accepts(s) => {} // read by eo-render (rt_scene/room.rs)
             s if eo_render::rt_leaf::every_tree::accepts(s) => {} // read by eo-render (rt_leaf/every_tree.rs)
@@ -1489,6 +1494,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::room_smooth::accepts(s) => {} // read by eo-render (room_smooth.rs)
             s if eo_render::room_edge_light::accepts(s) => {} // read by eo-render (room_edge_light.rs)
             s if eo_render::room_lamp_limit::accepts(s) => {} // read by eo-render (room_lamp_limit.rs)
+            s if eo_render::room_lamp_body::accepts(s) => {} // read by eo-render (room_lamp_body.rs)
+            s if eo_render::room_cell_blend::accepts(s) => {} // read by eo-render (room_cell_blend.rs)
             s if eo_render::room_cell_memory::accepts(s) => {} // read by eo-render (room_cell_memory.rs)
             s if eo_render::room_sun_patch::accepts(s) => {} // read by eo-render (room_sun_patch.rs)
             s if eo_render::ray_true_albedo::accepts(s) => {} // read by eo-render (ray_true_albedo.rs)
@@ -2772,6 +2779,8 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--tower-roofs" | "--no-tower-roofs" => eo_kit::sheds_roofs::set_roofs(flag == "--tower-roofs"),
         "--evening-shops" | "--no-evening-shops" => eo_sky::shops::set_evening(flag == "--evening-shops"),
         "--night-balance" | "--no-night-balance" => eo_landmarks::night_balance::set(flag == "--night-balance"),
+        "--tower-variety" | "--no-tower-variety" => eo_kit::archetypes::downtown_tower::set_variety(flag == "--tower-variety"),
+        "--victorian-fronts" | "--no-victorian-fronts" => eo_kit::archetypes::victorian_row::set_fronts(flag == "--victorian-fronts"),
         "--shop-signs-lit" | "--no-shop-signs-lit" => {
             eo_sky::shops::set_signs_lit(flag == "--shop-signs-lit");
             eo_kit::clutter::set_signs_lit(flag == "--shop-signs-lit");
@@ -6055,7 +6064,7 @@ mod tests {
             .chain(eo_render::people_strands::CORE_SKIP_SWITCHES.iter().chain(&eo_render::people_strands::STACKS_SWITCHES))
             .chain(eo_render::people_strands::RECORD_EARLY_SWITCHES.iter().chain(&eo_render::people_strands::SPREAD_SWITCHES))
             // (one link for the five: each link of this chain is one more level of its type, and the compiler has a limit)
-            .chain([&eo_render::room_base::SWITCHES, &eo_render::rooms_traced_light::SWITCHES, &eo_render::room_bounce_mean::SWITCHES, &eo_render::room_light_frames::SWITCHES, &eo_render::room_smooth::SWITCHES, &eo_render::room_edge_light::SWITCHES, &eo_render::room_lamp_limit::SWITCHES, &eo_render::room_cell_memory::SWITCHES, &eo_render::room_sun_patch::SWITCHES, &eo_render::ray_true_albedo::SWITCHES, &eo_render::room_shared_weights::SWITCHES, &eo_render::room_contact_shade::SWITCHES, &eo_render::room_air::SWITCHES, &eo_render::indoor_meter::REACH_SWITCHES, &eo_render::ray_turf::SWITCHES, &eo_render::coat_ledger::SWITCHES, &eo_render::thin_cloth::SWITCHES, &eo_render::room_window_rays::SWITCHES, &eo_render::bulb_light::SWITCHES, &eo_render::lumen_haze::SWITCHES, &eo_render::plain_stucco::SWITCHES].into_iter().flatten())
+            .chain([&eo_render::room_base::SWITCHES, &eo_render::rooms_traced_light::SWITCHES, &eo_render::room_bounce_mean::SWITCHES, &eo_render::room_light_frames::SWITCHES, &eo_render::room_smooth::SWITCHES, &eo_render::room_edge_light::SWITCHES, &eo_render::room_lamp_limit::SWITCHES, &eo_render::room_lamp_body::SWITCHES, &eo_render::room_cell_blend::SWITCHES, &eo_render::room_cell_memory::SWITCHES, &eo_render::room_sun_patch::SWITCHES, &eo_render::ray_true_albedo::SWITCHES, &eo_render::room_shared_weights::SWITCHES, &eo_render::room_contact_shade::SWITCHES, &eo_render::room_air::SWITCHES, &eo_render::indoor_meter::REACH_SWITCHES, &eo_render::ray_turf::SWITCHES, &eo_render::coat_ledger::SWITCHES, &eo_render::thin_cloth::SWITCHES, &eo_render::room_window_rays::SWITCHES, &eo_render::bulb_light::SWITCHES, &eo_render::lumen_haze::SWITCHES, &eo_render::plain_stucco::SWITCHES].into_iter().flatten())
             .chain(&eo_render::city_solid::SWITCHES)
             .chain(&eo_render::city_bins::SWITCHES)
             .chain(&eo_render::city_counts::SWITCHES)
@@ -6064,6 +6073,8 @@ mod tests {
             .chain(&eo_render::far_cars::SWITCHES)
             .chain(&eo_render::plate_blur::SWITCHES)
             .chain(&eo_render::animal_coats::SWITCHES)
+            .chain(&eo_render::people_surface::SWITCHES)
+            .chain(&eo_agents::alive::SWITCHES)
             .chain(&eo_agents::props::UMBRELLA_HOLD_SWITCHES)
             .chain(&eo_agents::people_variety::SWITCHES)
             .chain(&eo_render::still_water::SWITCHES)
@@ -6076,6 +6087,8 @@ mod tests {
             .chain(&eo_render::surface_wear::SWITCHES)
             .chain(eo_render::natural_sky::TWILIGHT.iter().chain(&eo_render::natural_sky::BILLOWS))
             .chain(&eo_render::natural_sky::FOG_SEA)
+            .chain(&eo_render::natural_sky::DUSK_CLOUDS)
+            .chain(&eo_render::edge_history::SWITCHES)
             .chain(eo_render::natural_sky::SKY_LEVEL.iter().chain(&eo_render::natural_sky::LAMP_WHITE))
             .chain(&eo_render::natural_sky::DUSK)
             .chain(&eo_render::natural_sky::LOW_BALANCE)

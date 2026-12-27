@@ -1,4 +1,4 @@
-//! `--room-window-rays` (off; lab toggle `room_window_rays`): in a room, each screen probe sends
+//! `--room-window-rays` (off; lab toggle `room_window_rays`; follows `--interior-light`): in a room, each screen probe sends
 //! one ray more, at a point of a window.
 //!
 //! A probe looks 64 ways, and each stands for a fifth of a steradian. A window at the far end of a
@@ -43,6 +43,31 @@ pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
 }
 
+/// The openings of a home that is no floor plan's, from its box and its own glass (`windows`,
+/// as `RoomSpec::with_openings` takes them): a storey each, one rectangle a side.
+pub fn of_walls(room: &crate::room_base::RoomSpec, windows: &[Vec<[f64; 3]>], storeys: &[[f64; 2]]) -> Vec<Opening> {
+    let (o, u, v, [w, d]) = (room.origin, room.across, room.back, room.size);
+    let at = |s: f64, t: f64| [o[0] + u[0] * s + v[0] * t, o[1] + u[1] * s + v[1] * t];
+    let corners = [at(0.0, 0.0), at(w, 0.0), at(0.0, d), at(w, d)];
+    let mut out = vec![];
+    for &[floor, top] in storeys {
+        let storey = crate::room_base::RoomSpec { floor, top, open: 0, spans: [[0.0; 2]; 4], heights: [0.0; 2], reach: 0.0, ..*room }.with_openings(windows);
+        let [low, high] = storey.heights;
+        for (side, [a, b]) in storey.spans.into_iter().enumerate() {
+            if !(b > a && high > low) { continue; }
+            let mid = (a + b) / 2.0;
+            let (p, inward) = match side {
+                0 => (at(mid, 0.0), v),
+                1 => (at(mid, d), [-v[0], -v[1]]),
+                2 => (at(0.0, mid), u),
+                _ => (at(w, mid), [-u[0], -u[1]]),
+            };
+            out.push(opening([p[0], (low + high) / 2.0, p[1]], (b - a) / 2.0, (high - low) / 2.0, inward, &corners));
+        }
+    }
+    out
+}
+
 /// The openings of the homes about the eye, nearest home first.
 pub fn set(openings: Vec<Opening>) {
     let mut held = OPENINGS.lock().unwrap();
@@ -80,7 +105,7 @@ fn asked() -> bool {
     if let Some(on) = FORCED.get() {
         return on;
     }
-    crate::facade::last_switch(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1])
+    crate::room_base::part(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1])
 }
 
 fn wanted() -> bool {

@@ -386,6 +386,13 @@ impl LitFogGpu {
             lighting::empty_span(enc, ts, lighting::Q_LIT_FOG, "lit fog (off)");
             return;
         }
+        // (measuring only; lab toggle `air_lamps` 0) no light added in the near air, lamps' or
+        // haze's: what a picture loses is what the air gave it
+        if crate::lab::toggle_u32("air_lamps", 1) == 0 {
+            self.stats.lock().unwrap().skipped += 1;
+            lighting::empty_span(enc, ts, lighting::Q_LIT_FOG, "lit fog (lab: left out)");
+            return;
+        }
         let god_rays = sky.god_rays_on();
         let traced = haze.and_then(|(_, source)| source);
         if !chain || (!sky.local_lights_on() && !god_rays && traced.is_none()) {

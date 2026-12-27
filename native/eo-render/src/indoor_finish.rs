@@ -6,7 +6,9 @@
 //! is, so a room got a granite base, rain streaks and a dark joint 0.36 m over its floor. A
 //! surface that faces the inside of an interior volume (interior_volumes.rs) sealed from the sky
 //! takes none of them, nor the run-off and soot of the wall it stands in (facade_age.wgsl
-//! `fw_apply`): no rain falls there. A finish that flattens its scan's relief there fills
+//! `fw_apply`): no rain falls there. Nor does an untextured surface weather there as the city's
+//! untagged iron does (geom_polish.wgsl `geom_indoor_pbr`): plaster, chairs and a stair's rail
+//! had its rain streaks, rust and chalk. A finish that flattens its scan's relief there fills
 //! the scan's pits as much (cc0.wgsl `room_relief`): a room's smooth paint is drawn from the
 //! outdoor stucco's scan and kept its black pits. The volume ends just behind the walls' faces, so
 //! an upright face that looks into it from inside the wall (a door leaf, a sash, a casing) counts
@@ -146,6 +148,50 @@ mod tests {
         for h in [0.02, 0.3, 1.0, 2.9, 4.06, 4.14, 5.4, 6.9] {
             assert_eq!(left(true, h), 1.0, "{h} m up");
         }
+    }
+
+    /// An untextured, untagged surface out of doors ages as painted iron: streaks, rust, chalk
+    /// (`--smooth-uv`). A room's plaster under the same call keeps its paint: its colour within
+    /// 2.5 % each way, its hue, its roughness and no metal.
+    #[test]
+    fn a_rooms_paint_neither_streaks_nor_rusts() {
+        use crate::look::{self, ShaderFeatures};
+        use crate::wgsl_cpu::{Shader, V};
+        use wgpu::naga;
+        FORCED.with(|s| s.set(Some(true)));
+        let f = ShaderFeatures { interior_volumes: true, ..ShaderFeatures::NONE };
+        let src = crate::pbr_pipeline::with_mask(crate::pbr_pipeline::BIT_SMOOTH_UV, || look::with_shader_features(f, || look::city_shader_source_class(look::CITY_GENERAL)));
+        FORCED.with(|s| s.set(None));
+        assert!(src.contains("gp_u = geom_indoor_pbr(") && src.contains("let gp_room = ivf_room();"));
+        let mut shader = Shader::new(naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src))));
+        const LIME: [f32; 3] = [0.77, 0.71, 0.56];
+        let start = shader.mark();
+        // the share of the paint's red and blue left at points of a wall 6 m by 3 m, and its metal
+        let mut wall = |room: bool| {
+            let mut seen = vec![];
+            for k in 0..240 {
+                let at = V::vec(&[0.25 * (k % 24) as f32 + 0.07, 0.3 * (k / 24) as f32 + 0.05, 7.0]);
+                let (n, paint) = (V::vec(&[0.0, 0.0, 1.0]), V::vec(&LIME));
+                let scan = shader.zeros("GeomScanDetail");
+                let out = if room {
+                    shader.call("geom_indoor_pbr", vec![n, paint, V::F(0.62), V::F(0.0), V::F(1.0), at, V::F(0.004), V::F(4.0), scan])
+                } else {
+                    shader.call("geom_untextured_pbr", vec![n.clone(), paint, V::F(0.62), V::F(0.0), V::F(1.0), n, at.clone(), at, V::F(0.004), V::F(0.0), V::F(4.0), V::B(false), scan, V::F(0.0), V::U(0), V::U(0), V::B(false)])
+                }
+                .expect("a surface");
+                let field = |name| out.list()[shader.member("GeomUntexturedOut", name)].clone();
+                let c = field("albedo").floats();
+                seen.push([c[0] / LIME[0], c[2] / LIME[2], field("rough").f(), field("metal").f()]);
+                shader.forget(start);
+            }
+            let of = |i: usize| seen.iter().map(|s| s[i]).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+            [of(0), of(1), of(2), of(3)]
+        };
+        let (street, room) = (wall(false), wall(true));
+        println!("red, blue, roughness and metal left on plaster: street {street:.2?}, room {room:.2?}");
+        assert!(street[0].0 < 0.80, "the streaks this keeps out of rooms");
+        assert!(room[0].0 > 0.97 && room[0].1 < 1.03 && (room[0].0 - room[1].0).abs() < 0.002);
+        assert!(room[2] == (0.62, 0.62) && room[3] == (0.0, 0.0));
     }
 
     /// A mistake in the shader's own text shows only when it is built, and both switches are off

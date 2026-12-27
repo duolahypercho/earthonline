@@ -11,7 +11,7 @@
 //!   windows are darker than the wall, lit windows differ in level and lamp,
 //!   and the walls carry the rain's streaks.
 
-pub const SWITCHES: [&str; 28] = ["--city-lights", "--no-city-lights", "--deep-fins", "--no-deep-fins", "--true-glass", "--no-true-glass", "--wall-variance", "--no-wall-variance", "--open-crown", "--no-open-crown", "--ferry-dark-doors", "--no-ferry-dark-doors", "--wavy-glass", "--no-wavy-glass", "--real-crowns", "--no-real-crowns", "--wall-weather", "--no-wall-weather", "--shop-interiors", "--no-shop-interiors", "--eave-lamps", "--no-eave-lamps", "--far-roofs", "--no-far-roofs", "--far-walls", "--no-far-walls", "--window-rule", "--no-window-rule"];
+pub const SWITCHES: [&str; 30] = ["--far-lamp-light", "--no-far-lamp-light", "--city-lights", "--no-city-lights", "--deep-fins", "--no-deep-fins", "--true-glass", "--no-true-glass", "--wall-variance", "--no-wall-variance", "--open-crown", "--no-open-crown", "--ferry-dark-doors", "--no-ferry-dark-doors", "--wavy-glass", "--no-wavy-glass", "--real-crowns", "--no-real-crowns", "--wall-weather", "--no-wall-weather", "--shop-interiors", "--no-shop-interiors", "--eave-lamps", "--no-eave-lamps", "--far-roofs", "--no-far-roofs", "--far-walls", "--no-far-walls", "--window-rule", "--no-window-rule"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -31,8 +31,18 @@ pub fn city_lights() -> bool {
     from_env("--city-lights", "--no-city-lights")
 }
 
-/// look_light.wgsl with `--city-lights`' constant as this run has it.
-pub(crate) fn city_lights_wgsl(src: String) -> String {
+/// `--far-lamp-light` (off; `--no-far-lamp-light`; lab toggle `far_lamp_light` = 1 at start-up):
+/// past the frame's lamp lights every surface near the ground takes the lamp map's light, and
+/// the city's glow lies on what faces up (look_light.wgsl `lk_far_lamp_surface`, sky.rs's map).
+pub fn far_lamp_light() -> bool {
+    from_env("--far-lamp-light", "--no-far-lamp-light") || crate::lab::toggle_u32("far_lamp_light", 0) == 1
+}
+
+/// look_light.wgsl with `--city-lights`' and `--far-lamp-light`'s constants as this run has them.
+pub(crate) fn city_lights_wgsl(mut src: String) -> String {
+    if far_lamp_light() {
+        src = src.replace("const LK_FL_ON: bool = false;", "const LK_FL_ON: bool = true;");
+    }
     if city_lights() || crate::lab::toggle_u32("city_lights", 0) == 1 {
         return src.replace(CL_OFF, CL_ONWARD);
     }

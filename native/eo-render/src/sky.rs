@@ -120,6 +120,8 @@ fn powered_lamp(l: &LampLight) -> bool {
 struct LampMapLayout {
     side: u32,
     unit_channel: bool,
+    /// (`--far-lamp-light`) four channels: blue the lux times the lamps' foot height.
+    surfaces: bool,
 }
 
 impl LampMapLayout {
@@ -127,15 +129,22 @@ impl LampMapLayout {
         Self {
             side: if enabled { LAMP_MAP_SIZE } else { 1 },
             unit_channel: enabled && source_lighting && lamp_units,
+            surfaces: enabled && crate::far_wear::far_lamp_light(),
         }
     }
 
     fn format(self) -> wgpu::TextureFormat {
-        if self.unit_channel { wgpu::TextureFormat::Rg16Float } else { wgpu::TextureFormat::R16Float }
+        if self.surfaces {
+            wgpu::TextureFormat::Rgba16Float
+        } else if self.unit_channel {
+            wgpu::TextureFormat::Rg16Float
+        } else {
+            wgpu::TextureFormat::R16Float
+        }
     }
 
     fn channels(self) -> u32 {
-        if self.unit_channel { 2 } else { 1 }
+        if self.surfaces { 4 } else if self.unit_channel { 2 } else { 1 }
     }
 
     fn row_bytes(self) -> u32 {
@@ -1291,7 +1300,9 @@ impl SkyGpu {
 /// The resolve's source after the common look source: (`// sf:ESCALATORS`) the running belts'
 /// step motion (escalators.rs `wgsl_motion`), then sky_resolve.wgsl, with the frame's features.
 pub(crate) fn resolve_source(common: &str) -> String {
-    format!("{common}\n{}\n{}", crate::look::sf_select(&crate::escalators::wgsl_motion()), crate::room_air::resolve(crate::lumen_haze::beams::resolve(crate::lumen_haze::resolve(crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl"))))))
+    let text = format!("{common}\n{}\n{}", crate::look::sf_select(&crate::escalators::wgsl_motion()), crate::room_air::resolve(crate::lumen_haze::beams::resolve(crate::lumen_haze::resolve(crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl"))))));
+    // (`--edge-history`) only with the switch or in the lab
+    crate::edge_history::patch(&text, crate::edge_history::compiled()).into_owned()
 }
 
 /// (`--dynamic-res`) Patch `sky_volume.wgsl` with active DRS sub-rectangle dimensions only when
@@ -1673,8 +1684,6 @@ struct State {
     hist_n: u32,
     /// The hour of the last update and the updates left of a fast clock (`CLOCK_FAST_H`).
     clock: (Option<f64>, u8),
-    /// The luminance of the sun's and sky's light at the last update (the clouds' re-light).
-    cloud_light: f64,
     terms: Option<eo_sky::SkyTerms>,
     // The scales actually uploaded to the raster shaders. A dedicated lamp
     // can be outside the camera gather while still illuminating a traced hit.
@@ -1754,6 +1763,8 @@ struct State {
     shops: Option<(wgpu::Buffer, u32)>,
     /// (lab) the lamps as the game last wrote them, for `lab_lamp_off`.
     lab_shops: Vec<crate::shop_lights::GpuShopLight>,
+    /// (`--indoor-white`) each room lamp's place, colour and candela.
+    room_lamps: Vec<([f32; 3], [f32; 3], f32)>,
     /// (`--supermarket`) `shops` holds the market's practicals (a light open all day aimed
     /// down: shop_lights.rs `is_interior`), lit and gathered without `--shop-light`.
     has_interior_shops: bool,
@@ -2811,7 +2822,6 @@ impl SkyGpu {
                 cut_hold: false,
                 hist_n: 0,
                 clock: (None, 0),
-                cloud_light: 0.0,
                 terms: None,
                 transport: None,
                 exposure: 1.0,
@@ -2852,6 +2862,7 @@ impl SkyGpu {
                 photo: 0,
                 shops: None,
                 lab_shops: Vec::new(),
+                room_lamps: Vec::new(),
                 has_interior_shops: false,
                 interior_shadow_lights: InteriorShadowLights::for_features(crate::look::shader_features()),
                 has_garage_lights: false,
@@ -3608,6 +3619,11 @@ impl SkyGpu {
     /// `build`; replaces the set, once their placement is done): gathered each
     /// night frame near the eye (`SkyOptions::shop_light`'s reach), lit by
     /// their hours. An empty set binds the stand-in and gathers nothing.
+    /// (`--indoor-white`) the colour of the lamps about `eye` (indoor_white.rs `lamps_colour`).
+    pub(crate) fn lamps_about(&self, eye: [f32; 3], inside: impl Fn([f32; 3]) -> bool) -> Option<[f32; 3]> {
+        crate::indoor_white::lamps_colour(&self.state.lock().unwrap().room_lamps, eye, inside)
+    }
+
     pub fn set_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
         if crate::lab::enabled() {
             self.state.lock().unwrap().lab_shops = lights.to_vec();
@@ -3645,6 +3661,8 @@ impl SkyGpu {
         let mut s = self.state.lock().unwrap();
         s.has_interior_shops = lights.iter().any(|l| crate::shop_lights::gathers_interior(l, self.source_lighting));
         s.practicals = crate::lamp_maps_rest::practicals(lights);
+        // (`--indoor-white`) the rooms' lamps, for the eye's white at night
+        s.room_lamps = lights.iter().filter(|l| crate::shop_lights::gathers_interior(l, self.source_lighting)).map(|l| (l.pos, l.colour, l.candela)).collect();
         // (`--light-by-cause`) a whole new list: anything can have changed
         crate::light_by_cause::everywhere(crate::light_by_cause::LAMP);
         if s.lamp_records.replace(lights, self.source_lighting) {
@@ -4284,6 +4302,9 @@ impl SkyGpu {
         } else {
             atmo_g
         };
+        // (`--fog-sea`, `--dusk-clouds`, fog_sea.rs) w's bits 64 and 128
+        let fog_bits = if crate::natural_sky::fog_sea() >= 0.5 { 64.0 } else { 0.0 } + if crate::natural_sky::dusk_clouds() >= 0.5 { 128.0 } else { 0.0 };
+        let atmo_g = [atmo_g[0], atmo_g[1], atmo_g[2], atmo_g[3] + fog_bits + crate::edge_history::bit()];
         let spec_veil_key = if o.atmosphere && w.profile.vis_far < eo_sky::weather::CLEAR.vis_far * 0.97 && w.kind != eo_sky::Kind::Marine { 2.0 } else { 0.0 };
         crate::far_sun_shade::pump(queue, &self.clusters, [m.sun.x as f64, m.sun.y as f64, m.sun.z as f64]);
         let natural = crate::natural_sky::uniform(m.sun.y as f64);
@@ -4585,9 +4606,7 @@ impl SkyGpu {
                     (false, true) => -1.0,
                     (true, true) => 2.0,
                 };
-                // (`--fog-sea`) y carries 10 + its strength; no shader reads the deck's opacity there
-                let sea = crate::natural_sky::fog_sea();
-                [c.alt_m as f32, if sea > 0.0 { 10.0 + sea } else { c.opacity as f32 }, z_flag, w_flag]
+                [c.alt_m as f32, c.opacity as f32, z_flag, w_flag]
             },
             // (`--far-street-light`) the far streets' lamp light: rgb the lamps' colour (unit
             // luminance; SF's LED under the lighting's `led`) x units per lux x lamps on, w on.
@@ -4606,15 +4625,6 @@ impl SkyGpu {
             }
         }
         s.terms = Some(*terms);
-        // a fast clock (`taa.x` 2): the clouds' history is kept and scaled by one number a frame,
-        // the change of the sun's and sky's light (`taa.x` 2 + it; lab toggle `cloud_relight` 0:
-        // no history is kept, the march's start stays put instead)
-        let lum = |v: [f32; 4]| 0.2126 * f64::from(v[0]) + 0.7152 * f64::from(v[1]) + 0.0722 * f64::from(v[2]);
-        let light = lum(u.sun_rad) + lum(u.amb_top);
-        if u.taa[0] > 1.5 && crate::lab::toggle_u32("cloud_relight", 1) != 0 {
-            u.taa[0] = 2.0 + relight_ratio(light, s.cloud_light);
-        }
-        s.cloud_light = light;
         s.transport = self.source_lighting.then_some(SourceTransport {
             indoor_units_per_cd: indoor_units as f32,
             sun_transmission: transport_beam(u.cloud0[2], o.deck_sun, u.beam[0], alt),
@@ -6347,39 +6357,20 @@ mod tests {
         assert!((1.0 / deck_law::gradation_zenith() - 0.335).abs() < 0.001);
     }
 
-    /// The fast clock's kept history (sky_recon.wgsl) on the CPU: 250 frames of a drifting
-    /// sub-texel offset under a light 1 % brighter each, against the direct answer.
+    /// (`taa.x` 2, a fast clock) every texel a pixel is drawn from is this frame's: at 600 times
+    /// real time the clock counts as fast, the march stands for the same pixel each frame and
+    /// the reconstruction takes no history.
     #[test]
-    fn a_relit_history_stays_within_two_percent_of_the_direct_answer() {
-        const N: usize = 256;
-        let base = |x: f64| 1.0 + 0.4 * (x * std::f64::consts::TAU / 97.0).sin() + 0.2 * (x * std::f64::consts::TAU / 41.0).cos();
-        let mut light = 1.0;
-        let mut at = 0.0;
-        let mut hist: Vec<f64> = (0..N).map(|i| base(i as f64)).collect();
-        for step in 0..250 {
-            let before = light;
-            light *= 1.01;
-            // the view drifts 0.37 of a texel a frame
-            at += 0.37;
-            let ratio = f64::from(relight_ratio(light, before));
-            let next: Vec<f64> = (0..N)
-                .map(|i| {
-                    let p = (i as f64 + 0.37).rem_euclid(N as f64);
-                    let (a, f) = (p.floor() as usize % N, p.fract());
-                    let kept = (hist[a] * (1.0 - f) + hist[(a + 1) % N] * f) * ratio;
-                    // the new sample is the direct answer here (stale texels take 0.1 of it)
-                    let cur = base(i as f64 + at) * light;
-                    kept + (cur - kept) * if (i + step) % 4 == 0 { 0.3 } else { 0.1 }
-                })
-                .collect();
-            hist = next;
+    fn at_600_times_speed_no_cloud_texel_is_older_than_one_frame() {
+        for fps in [30.0, 60.0] {
+            assert!(600.0 / fps / 3600.0 > CLOCK_FAST_H, "{fps}");
+            assert!(1.0 / fps / 3600.0 < CLOCK_FAST_H, "real time, {fps}");
         }
-        // away from the wrap, where the drift's seam lies
-        for i in 16..N - 16 {
-            let direct = base(i as f64 + at) * light;
-            assert!((hist[i] / direct - 1.0).abs() < 0.02, "{i}: {} of {direct}", hist[i]);
-        }
-        assert_eq!((relight_ratio(2.0, 0.0), relight_ratio(2.0, 1.0), relight_ratio(0.5, 1.0)), (1.0, 1.1, 0.9));
+        let (vol, recon) = (crate::wgsl!("sky_volume.wgsl"), crate::wgsl!("sky_recon.wgsl"));
+        assert!(vol.contains("let off = select(vec2<i32>(0), offs[skyu.flags.y % 4u], sc == 2 && !clock_fast);"));
+        assert!(recon.contains("if (skyu.taa.x > 1.5) {") && recon.contains("} else if (skyu.taa.y > 0.5) {"));
+        let fast = &recon[recon.find("if (skyu.taa.x > 1.5) {").unwrap()..recon.find("} else if (skyu.taa.y > 0.5) {").unwrap()];
+        assert!(!fast.contains("rc_prev"), "no history in the fast branch");
     }
 
     #[test]
@@ -7190,14 +7181,10 @@ pub(crate) mod deck_law {
 
 /// (`--sky-fit`) The fit's level as the fraction of `atmo_g.w`: 0.2 x (level - 0.5), held
 /// under 0.25 (levels 0.5 to 1.75; sky_atmo_luts.wgsl `at_fit_level` reads it back).
-/// The light now over the last frame's, held to 0.9 to 1.1 a frame (1 with none before).
-fn relight_ratio(now: f64, before: f64) -> f32 {
-    if before > 1e-12 && now.is_finite() { (now / before).clamp(0.9, 1.1) as f32 } else { 1.0 }
-}
-
-/// Game hours a frame over which the clock is fast: real time is 0.000005 at 60 fps, a minute
-/// a second 0.0003; a film's time-lapse of 65 minutes in 8 s is 0.0043.
-const CLOCK_FAST_H: f64 = 0.0008;
+/// Game hours a frame over which the clock is fast, about 60 times real time at 30 frames a
+/// second (0.00056): real time is 0.000005 at 60 fps; a film's time-lapse of 65 minutes in 8 s
+/// is 0.0043.
+const CLOCK_FAST_H: f64 = 0.0005;
 
 fn sky_fit_level_code(level: f64) -> f32 {
     (0.2 * (level - 0.5)).clamp(0.0, 0.2499) as f32

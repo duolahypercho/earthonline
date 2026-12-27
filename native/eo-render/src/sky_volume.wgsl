@@ -1616,7 +1616,10 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // sky_recon.wgsl `rc_offset`), traced at its own position; the reconstruction keeps
     // each pixel's samples, so the clouds resolve at full resolution over four frames.
     var offs = array<vec2<i32>, 4>(vec2<i32>(0, 0), vec2<i32>(1, 1), vec2<i32>(1, 0), vec2<i32>(0, 1));
-    let off = select(vec2<i32>(0), offs[skyu.flags.y % 4u], sc == 2);
+    // (`taa.x` 2, a fast clock: the history is no help, so each texel stands for one pixel
+    // and the whole picture is this frame's, sky_recon.wgsl)
+    let clock_fast = skyu.taa.x > 1.5;
+    let off = select(vec2<i32>(0), offs[skyu.flags.y % 4u], sc == 2 && !clock_fast);
     let px = min(hp * sc + off, dd - 1);
     let d = textureLoad(vol_depth, px, 0);
     let uv = (vec2<f32>(px) + 0.5) / vec2<f32>(dd);
@@ -1640,10 +1643,8 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // (Interleaved gradient noise here showed through as a diagonal hatching on the rims.)
     // from a blue-noise tile (clouds.rs) rather than white noise: no clumps of
     // equal offsets across neighbouring pixels (the fringe's salt and pepper), no pattern.
-    // (`taa.x` 2: a fast clock) the march is half as long again; over 2.5 the history is kept and
-    // re-lit (sky_recon.wgsl), else the start stays put from frame to frame
-    let clock_fast = skyu.taa.x > 1.5;
-    let jit = cl_jitter(px, select(skyu.flags.y, 0u, clock_fast && skyu.taa.x <= 2.5));
+    // (a fast clock) the march is half as long again and its start an even dither that stays put
+    let jit = cl_jitter(px, select(skyu.flags.y, 0u, clock_fast));
     // `--smooth-time`: the volume's own light direction (`beam.yzw`, eo-render sky.rs:
     // the sun's while its light is the volume's, the moon's after), not the surfaces' key.
     let vol_l = select(look.key_dir.xyz, skyu.beam.yzw, lk_lx_on(LX_BIT_SMOOTH_TIME));

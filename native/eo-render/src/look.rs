@@ -2019,6 +2019,8 @@ pub struct LookGpu {
     interior_volumes_buf: wgpu::Buffer,
     /// Last explicit interior volumes uploaded via `set_interior_volumes`.
     interior_volumes: Mutex<Vec<crate::interior_volumes::InteriorVolume>>,
+    /// (`--room-exposure`) the last frame's eye and forward, for `eye_jumped`.
+    last_eye: Mutex<Option<([f32; 3], [f32; 3])>>,
     /// Bitmask of explicit `interior_volumes` currently compacted in `interior_volumes_buf`
     /// (`None` until first update or after `set_interior_volumes`).
     interior_volumes_active_mask: Mutex<Option<(u64, crate::interior_volumes::InteriorBounds)>>,
@@ -4827,6 +4829,7 @@ pub fn draw_wgsl_with(house: bool, streetscape: bool) -> String {
     };
     let toned = crate::park_soil_tone::source(crate::shader_src::live_wgsl!("draw.wgsl"));
     let toned = crate::wild_slopes::source(toned.to_string());
+    let toned = crate::bluff_relief::source(toned);
     let src = toned.as_str();
     debug_assert_eq!(src.matches(HOUSE_VARYINGS_MARK).count(), 1);
     debug_assert_eq!(src.matches(STREETSCAPE_VARYINGS_MARK).count(), 1);
@@ -6895,6 +6898,7 @@ pub fn street_constants_wgsl() -> String {
     c_("PAVE_WEAR", "bool", crate::surface_wear::pave_wear().to_string()); // (`--pave-wear`, cc0.wgsl `pv_wear`)
     c_("ROAD_AGE", "bool", crate::surface_wear::road_age().to_string()); // (`--road-age`, cc0.wgsl `ra_road`)
     c_("IRON_COVERS", "bool", crate::surface_wear::iron_covers().to_string()); // (`--iron-covers`, cc0.wgsl DK_MANHOLE)
+    c_("STUCCO_AGE", "bool", crate::surface_wear::stucco_age().to_string()); // (`--stucco-age`, cc0.wgsl `sa_stucco`)
     c_("ST_AGG_TILE", "f32", f(g.tile_metres));
     c_("ST_AGG_CONTRAST", "f32", f(g.albedo_contrast));
     c_("ST_AGG_FAR_CONTRAST", "f32", f(g.far_contrast));
@@ -7352,6 +7356,7 @@ impl LookGpu {
             interior_enclosure: None,
             interior_volumes_buf,
             interior_volumes: Mutex::new(Vec::new()),
+            last_eye: Mutex::new(None),
             interior_volumes_active_mask: Mutex::new(None),
             interior_enclosure_synced: Mutex::new(None),
             dining_lamp: [0.;4],
@@ -9538,6 +9543,24 @@ impl LookGpu {
                     self.portrait_dof_override.lock().unwrap().or(*self.portrait_dof_auto.lock().unwrap())
                 });
             }
+            // (`--room-exposure`) a jump (a film's cut, a teleport, a respawn) by the eye's step
+            // or turn between two frames
+            c.set_jumped({
+                let now = (cam.eye.to_array(), cam.forward().to_array());
+                let mut last = self.last_eye.lock().unwrap();
+                let jumped = last.map_or(2, |l| eye_jumped(l, now));
+                *last = Some(now);
+                jumped
+            });
+            // (`--indoor-white`) the eye's white at night is its room's lamps'
+            c.set_lamp_white(if !regional && crate::indoor_white::on() && crate::natural_sky::room_exposure() > 0.0 {
+                let eye = cam.eye.to_array();
+                let rooms = self.interior_volumes.lock().unwrap();
+                let here: Vec<_> = rooms.iter().filter(|v| v.meter_share(eye) > 0.0).collect();
+                self.sky.lamps_about(eye, |p| here.iter().any(|v| v.contains(p))).map_or([0.0; 2], crate::indoor_white::lamp_balance)
+            } else {
+                [0.0; 2]
+            });
             // (`--room-exposure`) an eye at a door looking in
             c.set_doorway(if !regional && crate::natural_sky::room_exposure() > 0.0 {
                 let (eye, fwd) = (cam.eye.to_array(), cam.forward().to_array());
@@ -10303,6 +10326,19 @@ fn blend_dome_env_sh(dome: &[eo_look::math::Rgb; 9], frame: &[eo_look::math::Rgb
         return *frame;
     }
     std::array::from_fn(|k| [0, 1, 2].map(|ch| dome[k][ch] * (1.0 - w) + frame[k][ch] * w))
+}
+
+/// (`--room-exposure`) a step of over a metre or a turn of over 45 degrees between two frames is
+/// a jump (a film's cut, a teleport, a respawn), not a walk.
+/// 0 a walk, 1 such a jump (it counts in a room), 2 a teleport of over 20 m (it counts anywhere).
+pub(crate) fn eye_jumped(last: ([f32; 3], [f32; 3]), now: ([f32; 3], [f32; 3])) -> u8 {
+    let step: f32 = (0..3).map(|i| (now.0[i] - last.0[i]).powi(2)).sum();
+    let facing: f32 = (0..3).map(|i| now.1[i] * last.1[i]).sum();
+    if step > 400.0 {
+        2
+    } else {
+        u8::from(step > 1.0 || facing < std::f32::consts::FRAC_1_SQRT_2)
+    }
 }
 
 #[cfg(test)]

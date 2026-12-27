@@ -1907,7 +1907,7 @@ fn bridges_wgsl(js: &eo_landmarks::LandmarksJs) -> String {
         let edge = ca.median_edge();
         (edge, (half - edge) / eo_landmarks::data::num(&g.dimensions, "lanesPerDirection"))
     } else { (0.0, 1.0) };
-    s.push_str(&format!("const LM_DECK_WEAR: bool = {};\nconst LM_DW_EDGE: f32 = {dw_edge:.6};\nconst LM_DW_LANE: f32 = {dw_lane:.6};\nconst LM_STEEL_PLATES: bool = {};\nconst LM_BEACH_MARKS: bool = {};\n", crate::surface_wear::deck_wear(), crate::surface_wear::steel_plates(), crate::surface_wear::beach_marks()));
+    s.push_str(&format!("const LM_DECK_WEAR: bool = {};\nconst LM_DW_EDGE: f32 = {dw_edge:.6};\nconst LM_DW_LANE: f32 = {dw_lane:.6};\nconst LM_STEEL_PLATES: bool = {};\nconst LM_BEACH_MARKS: bool = {};\nconst LM_PAINT_WEATHER: bool = {};\n", crate::surface_wear::deck_wear(), crate::surface_wear::steel_plates(), crate::surface_wear::beach_marks(), crate::surface_wear::paint_weather()));
     for (name, key) in [("PAVEMENT", "asphaltSrgb"), ("MEDIAN", "barrierSrgb"), ("STRIPE", "yellowSrgb"), ("WHITE", "whiteSrgb"), ("WALK", "sidewalkSrgb")] {
         let [r,g,b] = eo_landmarks::geometry::srgb_hex(eo_landmarks::data::hex(&g.dimensions, key));
         s.push_str(&format!("const LM_GG_{name}: vec3<f32> = vec3<f32>({r:.8}, {g:.8}, {b:.8});\n"));
@@ -2238,7 +2238,10 @@ fn palace_edge_wgsl(enabled: bool) -> String {
 /// (`shore_surface.wgsl`, which uses the former's helpers).
 pub fn city_wgsl() -> String {
     let garden_scale = if eo_landmarks::palace::garden() { eo_data::groundscale::scale().recip() } else { 0.0 };
-    landmarks_constants_wgsl() + &authored_constants_wgsl() + crate::wgsl!("landmarks_surface.wgsl") + crate::wgsl!("shore_surface.wgsl")
+    landmarks_constants_wgsl() + &authored_constants_wgsl()
+        // (`--interior-light`) no baked glow in the Ferry Building's hall
+        + &crate::room_base::landmarks(crate::wgsl!("landmarks_surface.wgsl").to_string(), crate::room_base::asked())
+        + crate::wgsl!("shore_surface.wgsl")
         + &format!("\nconst PALACE_GARDEN_INV: f32 = {garden_scale:.9};\n")
         + &format!("const PALACE_HALL_INV: f32 = {:.9};\n", if eo_landmarks::palace::event_hall() { eo_data::groundscale::scale().recip() } else { 0.0 })
         + &format!("const PALACE_LAWN_LAYERS: bool = {};\n", palace_lawn_layers())

@@ -2187,6 +2187,10 @@ fn ag_plumage(base: vec3<f32>, uv: vec2<f32>, code: u32) -> vec3<f32> {
     return c * tone;
 }
 
+// (`--people-surface`, people_surface.rs) Rain on the crowd: what faces the
+// sky (shoulders, hat, the top of the head) darkens and takes a gloss.
+const SF_PEOPLE_WET: bool = false;
+
 // (`--animal-coats`, animal_coats.rs) Fur and feathers: never a mirror or a
 // metal (only the eye's and nose's near-black texels keep some gloss), a warm
 // coat toward fawn (its own hue, not the sun's: linear about 0.35 0.22 0.12),
@@ -2490,6 +2494,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:end
     if (SF_NPC_REALISM && is_person_model) {
         pp_npc_realism_prepare(&g, in, ag_agents[in.agent], person_class, person_vrole, ag_npc_fw);
+    }
+    if (SF_PEOPLE_WET && is_person_model && sky_on(skyu.flags.x, SKY_WET)) {
+        let soak = smoothstep(0.1, 0.5, skyu.wet.x) * smoothstep(0.15, 0.85, g.n.y);
+        g.s.albedo *= 1.0 - 0.3 * soak;
+        g.s.rough = mix(g.s.rough, 0.32, soak);
     }
     let person = (SF_PEOPLE_SHADING || SF_NPC_REALISM) && is_person;
     // GENERATED_SKIN_VISIBILITY

@@ -234,6 +234,49 @@ fn cam_window_view(pos: vec2<f32>, c: vec3<f32>, gain: f32) -> f32 {
     return exp2(max(over, 0.0) * (clamp(cam_state.k_high, 0.0, 1.0) - 1.0));
 }
 
+/// (`--room-local-exposure`) an area's print level (a fraction of the frame's median in light), the
+/// stops over it that stay as they are and the share of the rest taken back, the same under it.
+const CAM_LOCAL_ANCHOR: f32 = 0.3;
+const CAM_LOCAL_OVER: vec2<f32> = vec2<f32>(1.5, 0.65);
+const CAM_LOCAL_UNDER: vec2<f32> = vec2<f32>(2.0, 0.25);
+
+/// The stops over 0, rounded over half a stop either side.
+fn cam_local_knee(x: f32) -> f32 {
+    if (x >= 0.5) {
+        return x;
+    }
+    let t = max(x + 0.5, 0.0);
+    return 0.5 * t * t;
+}
+
+/// The stops an area takes: by its own level (the bilateral grid's at the pixel's light and a slice
+/// pair either side, so the two sides of an edge never share a level and a texture keeps its
+/// contrast). `c` at the hour's exposure, `gain` the room's.
+fn cam_room_local(pos: vec2<f32>, c: vec3<f32>, gain: f32) -> f32 {
+    let span = CAM_GRID_HI - CAM_GRID_LO;
+    let own = clamp((log2(max(dot(c, CAM_LW), 1e-12)) - CAM_GRID_LO) / span, 0.0, 1.0);
+    let uv = pos / (f32(CAM_CELL_PX) * vec2<f32>(textureDimensions(cam_grid).xy));
+    var g = vec2<f32>(0.0);
+    for (var k = -1; k <= 1; k = k + 1) {
+        let z = own + f32(k) * 2.0 / f32(CAM_GRID_Z);
+        g = g + textureSampleLevel(cam_grid, ph_lin, vec3<f32>(uv, z), 0.0).xy * select(1.0, 2.0, k == 0);
+    }
+    let region = select(own, g.x / max(g.y, 1e-6), g.y > 1e-5);
+    let over = CAM_GRID_LO + region * span + log2(max(gain, 1e-6) / CAM_LOCAL_ANCHOR);
+    return CAM_LOCAL_UNDER.y * cam_local_knee(-over - CAM_LOCAL_UNDER.x) - CAM_LOCAL_OVER.y * cam_local_knee(over - CAM_LOCAL_OVER.x);
+}
+
+/// (`--night-exposure`) the night's shadow toe: under `CAM_NIGHT_TOE_AT` stops the curve's input
+/// falls at a slope of `1 - toe` (cine_camera.wgsl meters `toe`), 3 stops of lift at most; over it,
+/// lit streets, windows and lamps are untouched. Hue kept.
+fn cam_night_toe(x: vec3<f32>, toe: f32) -> vec3<f32> {
+    let y = dot(x, CAM_LW);
+    if (!(toe > 0.001) || !(y > 0.0) || y >= 0.0625) {
+        return x;
+    }
+    return x * min(pow(y / 0.0625, -toe), 8.0);
+}
+
 /// Complete unified hyper-real camera display pass (`--hyper-tonemap`).
 /// Executes cleanly post-TAA in one pass: optical CA -> non-ringing sharpen ->
 /// energy-conserving bloom (no muddy red film halation) -> daylight-anchored WB ->
@@ -319,8 +362,17 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // (`--room-exposure`) the room's measured balance, between its daylight and its lamps,
     // in place of the fixed one
     let room_w = clamp(cine.cam10.x, 0.0, 1.0);
-    if (!SF_CAM_WB && room_w > 0.0 && cam_state.wb_ok > 0.5) {
-        wbg = mix(vec3<f32>(1.0), vec3<f32>(cam_state.wb_r, cam_state.wb_g, cam_state.wb_b), room_w);
+    // After dark it is the room's lamps' (`cam12.zw`, indoor_white.rs): by the picture's own
+    // colours the paint would be taken for the light.
+    let lamps_w = select(0.0, smoothstep(0.0, 6.0, -degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0)))), cine.cam12.z > 0.0);
+    if (!SF_CAM_WB && room_w > 0.0 && (cam_state.wb_ok > 0.5 || lamps_w > 0.0)) {
+        var room_white = select(vec3<f32>(1.0), vec3<f32>(cam_state.wb_r, cam_state.wb_g, cam_state.wb_b), cam_state.wb_ok > 0.5);
+        if (lamps_w > 0.0) {
+            var g = vec3<f32>(1.0, cine.cam12.z, cine.cam12.w);
+            g = g / dot(g, CAM_LW);
+            room_white = mix(room_white, g, lamps_w);
+        }
+        wbg = mix(vec3<f32>(1.0), room_white, room_w);
         c = c * wbg;
     } else if (!SF_CAM_WB && cine.cam7.x > 1.0) {
         wbg = mix(vec3<f32>(1.0), CAM_ROOM_WB, clamp(cine.cam7.x - 1.0, 0.0, 1.0));
@@ -356,6 +408,12 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // 5. Single global physical exposure (no local bilateral shadow lift, no veiling floor),
     //    but for the street through a room's window (`--window-view`).
     var x = c * (e_exp * cam_window_view(pos, c * e0, g_exp));
+    // (`--room-local-exposure`) out of doors at a door, as it does in the room (`cam10.w`: the
+    // wall beside it is held down), else its share (0 unless the lab asks)
+    let local_out = max(cine.cam12.y, clamp(cine.cam10.w, 0.0, 1.0));
+    if (cine.cam12.x > 0.0 && local_out > 0.0 && room_w < 1.0) {
+        x = x * exp2(cine.cam12.x * local_out * (1.0 - room_w) * cam_room_local(pos, c * e0, g_exp));
+    }
     // (`--room-exposure`, `cam10.w`) at a door the dark seen through it is lifted, the mirror of
     // `--window-view`: by the light of the neighbourhood (four taps 6 px off), so the contrast
     // inside is kept, and only in the middle of the frame
@@ -371,6 +429,10 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         let dark = 1.0 - smoothstep(-4.5, -2.0, log2(max(near * e_exp, 1e-9)));
         let middle = 1.0 - smoothstep(0.7, 1.2, length((pos / dims - vec2<f32>(0.5)) / vec2<f32>(0.3, 0.45)));
         x = x * exp2(cine.cam11.y * clamp(cine.cam10.w, 0.0, 1.0) * dark * middle);
+    }
+
+    if (CAM_NIGHT_EXPOSURE > 0.0 && cam_state.init > 0.5) {
+        x = cam_night_toe(x, clamp(1.0 - cam_state.k_shadow, 0.0, 1.0) * (1.0 - room_w));
     }
 
     // 6. Optical lens flare & full `--anamorphic-lens` cylindrical streaks in exposed HDR pre-tonemap.
@@ -416,13 +478,19 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // mid tones, a poster in the window): four stops over the walls is near white.
     if (room_w > 0.0 && cam_state.init > 0.5 && cam_state.gain > 0.0) {
         var xr = max(c * (e0 * clamp(cam_state.gain, 0.015625, 16384.0)), vec3<f32>(0.0));
+        if (cine.cam12.x > 0.0) {
+            xr = xr * exp2(cine.cam12.x * cam_room_local(pos, c * e0, clamp(cam_state.gain, 0.015625, 16384.0)));
+        }
         // over 1 (about three stops over the walls) the shoulder takes the light at 0.7 of its
         // stops: a sunlit rug keeps its pattern, and only the glass goes near white
         // the view out of a window (well over the walls, past the sun patches) is held down by
         // `cam11.z` stops more: read, and still clearly brighter than the room
         xr = xr * exp2(-cine.cam11.z * smoothstep(3.0, 8.0, dot(xr, vec3<f32>(0.2126, 0.7152, 0.0722))));
         xr = select(xr, pow(xr, vec3<f32>(0.7)), xr > vec3<f32>(1.0));
-        var printed = vec3<f32>(cam_room_curve(xr.r), cam_room_curve(xr.g), cam_room_curve(xr.b));
+        // with a sun patch in the room the print's toe is eased (0.27 to 0.17: at most half a
+        // stop in the deep shadows), so the shade beside the sun keeps its things
+        let toe = mix(0.27, 0.17, clamp(1.0 - cam_state.k_shadow, 0.0, 1.0));
+        var printed = vec3<f32>(cam_room_curve(xr.r, toe), cam_room_curve(xr.g, toe), cam_room_curve(xr.b, toe));
         // near white the colour leaves, as on film
         let py = dot(printed, vec3<f32>(0.2126, 0.7152, 0.0722));
         printed = mix(printed, vec3<f32>(py), 0.4 * smoothstep(0.6, 0.95, py));

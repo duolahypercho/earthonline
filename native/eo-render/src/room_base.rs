@@ -69,17 +69,21 @@ pub const MEMBERS: &[(&str, &str, &[&str])] = &[
     ("room_smooth.rs", "room-smooth", &["interior-volumes", "rt-gi", "lumen"]),
     ("room_edge_light.rs", "room-edge-light", &["interior-volumes", "rt-gi"]),
     ("room_lamp_limit.rs", "room-lamp-limit", &["interior-volumes", "rt-gi"]),
+    ("room_lamp_body.rs", "room-lamp-body", &["interior-volumes", "rt-gi"]),
+    ("room_cell_blend.rs", "room-cell-blend", CELLS),
+    ("room_window_rays.rs", "room-window-rays", &["interior-volumes", "rt-gi", "lumen", "probe-spatial-filter"]),
     ("thin_cloth.rs", "thin-cloth-light", &["rt-gi", "lumen", "lumen-isolated-gather", "physical-materials"]),
     ("ray_true_albedo.rs", "ray-true-albedo", &["rt-gi"]),
     ("ray_turf.rs", "ray-turf-tone", &["interior-volumes", "rt-gi", "one-lawn"]),
     ("coat_ledger.rs", "coat-ledger", &["interior-volumes", "rt-gi"]),
     ("bulb_light.rs", "bulb-light", &["source-lighting", "rt-local-lights"]),
     ("room_air.rs", "room-air", &["interior-volumes"]),
-    ("indoor_finish.rs", "indoor-finish", &["interior-volumes"]),
+    ("indoor_finish.rs", "indoor-finish", &["interior-volumes", "prop-room-light"]),
     ("indoor_meter.rs", "indoor-meter", CAMERA),
     ("indoor_meter.rs", "indoor-reach", CAMERA),
     ("indoor_white.rs", "indoor-white", CAMERA),
     ("natural_sky.rs", "room-exposure", CAMERA),
+    ("natural_sky.rs", "room-local-exposure", CAMERA),
 ];
 /// The hit cells in rooms.
 const CELLS: &[&str] = &["interior-volumes", "rt-gi", "lumen", "light-field", "bounce-by-ray", "lumen-hit-cache"];
@@ -159,6 +163,25 @@ const STATION_BAKE: &str = "            s = st_s;\n            n_light = n;\n   
 /// Where the fragment's light is gathered.
 const LIT: &str = "    let lit = look_light(s, m, v, in.world, n_light, in.object);";
 
+/// What a build without the rooms' finish answers.
+const NO_ROOM: &str = "fn ivf_room() -> bool { return false; }\n";
+
+/// The Ferry Building's authored pendant bounce and evening radiosity (landmarks_surface.wgsl):
+/// light added to the surface itself. By day it drew the crossing's soffit at some 890 cd/m2
+/// from nothing, beside a floor its lamps could not light to a tenth of that; in a room of the
+/// base the lamps and the rays are the light.
+const FERRY_GLOW: &str = "fn lm_ferry_interior_warm(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f32>) {\n";
+
+/// The landmarks' surfaces (landmarks.rs `city_wgsl`: their own text, beside draw.wgsl's) with
+/// the base `on`: the Ferry Building's baked glow goes.
+pub(crate) fn landmarks(body: String, on: bool) -> String {
+    if !on {
+        return body;
+    }
+    assert!(body.contains(FERRY_GLOW), "--interior-light: landmarks_surface.wgsl has no Ferry glow");
+    body.replacen(FERRY_GLOW, &format!("{FERRY_GLOW}    if (true) {{ return; }} // (`--interior-light`)\n"), 1)
+}
+
 /// Where the kit's glazing starts.
 const GLAZING: &str = "    if ((m.flags & F_GLASS) != 0u && room != 0u && kit_object && frame.copy_step.z < 0.5 && (fa_run() & 32u) != 0u) {\n        let ng_out";
 /// One rule for every pane seen from a room: it is clear glass. A kit window that is no part of a
@@ -168,7 +191,9 @@ const GLAZING: &str = "    if ((m.flags & F_GLASS) != 0u && room != 0u && kit_ob
 /// in a room, both faces of the pane alike.
 const PANE_FROM_ROOM: &str = "    if ((m.flags & F_GLASS) != 0u && (m.flags & F_BLEND) == 0u && kit_object && (objects[in.object].kind & 256u) == 0u) { // (`--interior-light`)
         let pane_n = select(face, normalize(n_in), dot(n_in, n_in) > 0.25);
-        if (ivf_look(in.world, select(-pane_n, pane_n, dot(pane_n, v) > 0.0))) { discard; }
+        let pane_in = select(-pane_n, pane_n, dot(pane_n, v) > 0.0);
+        // (a bay's panes stand up to a metre and more out from the room's box)
+        if (ivf_look(in.world, pane_in) || ivf_look(in.world + pane_in * 0.45, pane_in) || ivf_look(in.world + pane_in * 0.9, pane_in)) { discard; }
     }
 ";
 
@@ -187,6 +212,9 @@ pub(crate) fn draw(body: String, on: bool) -> String {
     if s.contains("fn ivf_look(") {
         assert!(s.contains(GLAZING), "--interior-light: draw.wgsl has no kit glazing");
         s = s.replacen(GLAZING, &format!("{PANE_FROM_ROOM}{GLAZING}"), 1);
+        // (a shader without the rooms' finish, such as the lawn's blades, has no room to ask for)
+        assert!(s.contains(NO_ROOM) || !s.contains("// sf:INDOOR_FINISH"), "--interior-light: draw.wgsl has no stand-in for a build without rooms");
+        s = s.replacen(NO_ROOM, &format!("{NO_ROOM}fn ivf_look(world: vec3<f32>, n: vec3<f32>) -> bool {{ return false; }}\n"), 1);
     }
     assert!(s.contains(LIT), "--interior-light: draw.wgsl has no light call");
     s.replacen(LIT, &format!("    if (ivf_room()) {{ // (`--interior-light`) no baked light in a room
@@ -198,8 +226,23 @@ pub(crate) fn draw(body: String, on: bool) -> String {
         measured_wall = 0.0;
         measured_front = 0.0;
         porch_measured = 0.0;
+        // no captured picture of a room either: a waxed board or an enamel door is an ordinary
+        // surface, lit and mirrored like every other
+        if (s.env == ENV_INTERIOR_FLOOR || s.env == ENV_LOCAL_PROBE) {{
+            s.env = 0;
+            room_radiance = vec3<f32>(0.0);
+        }}
     }}
 {LIT}"), 1)
+}
+
+/// The same rule's other half: a pane that is left out from a room must write no depth before
+/// its colour, or the street behind it fails the depth test and nothing is drawn there. What a
+/// depth-only or face-picking draw adds to the materials that can have holes: every solid pane
+/// (`F_GLASS` without `F_BLEND`). Those draws do not ask where the eye is; the colour draw, which
+/// does, writes the pane's depth where it keeps it.
+pub(crate) fn pane_holes() -> &'static str {
+    if asked() { " || (materials[in.material].flags & 12u) == 8u" } else { "" }
 }
 
 /// Under the base no interior has a meter of its own: the camera's `--room-exposure` and its
@@ -393,7 +436,28 @@ impl RoomSpec {
         self.marked(probe, asked())
     }
 
+    /// The spec is the room up to the inner faces of its walls and ceiling; the volume starts
+    /// `FADE_M` behind them. A face on the volume's own side had no weight (the weight rises from
+    /// the side inward), so where a plan gave its faces exactly, the whole wall counted as
+    /// outdoors: no rule of a room touched it (Beaver Street's plaster).
+    fn behind_the_faces(&self) -> RoomSpec {
+        let pad = FADE_M;
+        let along = |v: f64| v + pad;
+        RoomSpec {
+            origin: std::array::from_fn(|i| self.origin[i] - (self.across[i] + self.back[i]) * pad),
+            size: self.size.map(|d| d + 2.0 * pad),
+            top: self.top + pad,
+            doorway: self.doorway.map(along),
+            spans: self.spans.map(|s| s.map(along)),
+            ..*self
+        }
+    }
+
     fn marked(&self, probe: Option<([f32; 3], [f32; 3])>, mark: bool) -> Option<InteriorVolume> {
+        if mark { self.behind_the_faces().boxed(probe, mark) } else { self.boxed(probe, mark) }
+    }
+
+    fn boxed(&self, probe: Option<([f32; 3], [f32; 3])>, mark: bool) -> Option<InteriorVolume> {
         let mut flags = IV_SEAL_SKY | IV_MICRO_AO | IV_PARALLAX_PROBE;
         let shut = mark && self.closed && self.open == 0;
         for (on, bit) in [(self.closed, IV_SEAL_SUN), (self.tubes, IV_TUBE_SPEC), (mark, IV_ROOM_BASE), (shut, IV_ROOM_CLOSED)] {
@@ -900,6 +964,68 @@ pub const INTERIORS: &[(&str, usize, &str, Kind)] = &[
 ];
 
 #[cfg(test)]
+mod face_tests {
+    use super::*;
+
+    /// The Ferry Building's glow is in the landmarks' text, not in draw.wgsl: it goes out there.
+    #[test]
+    fn the_ferry_halls_baked_glow_goes_out_with_the_base() {
+        let text = crate::wgsl!("landmarks_surface.wgsl").to_string();
+        let on = landmarks(text.clone(), true);
+        let from = on.find(FERRY_GLOW).expect("the function") + FERRY_GLOW.len();
+        assert!(on[from..].starts_with("    if (true) { return; }"));
+        assert_eq!(landmarks(text.clone(), false), text);
+    }
+
+    /// Before the one light call, a surface in a room loses both captured-picture classes.
+    #[test]
+    fn a_room_surface_keeps_no_captured_room() {
+        let body = crate::shader_src::live_wgsl!("draw.wgsl").to_string();
+        let on = draw(body.clone(), true);
+        let at = on.find("if (s.env == ENV_INTERIOR_FLOOR || s.env == ENV_LOCAL_PROBE)").expect("the rule");
+        let call = on.find("let lit = look_light(s, m, v, in.world").expect("the light call");
+        assert!(at < call && on[at..call].contains("s.env = 0;"));
+        assert!(!draw(body, false).contains("s.env == ENV_INTERIOR_FLOOR ||"));
+    }
+
+    /// Points on the four walls, the ceiling and the floor a spec declares, and the share of them
+    /// its volume counts as outside (under half weight), with the box as the spec gives it
+    /// (`before`) and as the base makes it. Beaver Street's box, 6.72 x 12.36 m, turned as its lot.
+    #[test]
+    fn a_rooms_own_walls_floor_and_ceiling_are_in_the_room() {
+        let (a, b) = (0.6_f64.cos(), 0.6_f64.sin());
+        for (open, closed) in [(IV_PORTAL_FRONT | IV_PORTAL_BACK, false), (0, true), (IV_PORTAL_FRONT | IV_PORTAL_LEFT, false)] {
+            let spec = RoomSpec { origin: [100.0, -40.0], across: [a, b], back: [-b, a], size: [6.72, 12.36], floor: 20.0, top: 29.8, open, closed, doorway: [0.0, 6.72], reach: 3.5, ..Default::default() };
+            let now = spec.marked(None, true).unwrap();
+            let was = spec.boxed(None, true).unwrap();
+            for enclosed in [false, true] {
+                let out = |v: &InteriorVolume| {
+                    let (mut outside, mut all) = (0usize, 0usize);
+                    let n = 40;
+                    for i in 0..=n {
+                        for j in 0..=n {
+                            let (s, t) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+                            let (x, z, y) = (s * spec.size[0], s * spec.size[1], spec.floor + t * (spec.top - spec.floor));
+                            let faces = [(0.0, z, y), (spec.size[0], z, y), (x, 0.0, y), (x, spec.size[1], y),
+                                (x, t * spec.size[1], spec.top), (x, t * spec.size[1], spec.floor)];
+                            for (x, z, y) in faces {
+                                let at = [(spec.origin[0] + a * x - b * z) as f32, y as f32, (spec.origin[1] + b * x + a * z) as f32];
+                                outside += usize::from(v.weight_for(at, enclosed) < 0.5);
+                                all += 1;
+                            }
+                        }
+                    }
+                    100.0 * outside as f64 / all as f64
+                };
+                let (before, after) = (out(&was), out(&now));
+                println!("open {open:#x} closed {closed} enclosed {enclosed}: faces outside the room {before:.1} % before, {after:.1} % after");
+                assert_eq!(after, 0.0);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::interior_volumes::IV_PORTAL_TRANSLUCENT_ROOF;
@@ -1039,9 +1165,13 @@ mod tests {
         crate::indoor_finish::FORCED.with(|s| s.set(Some(true)));
         for house in [false, true] {
             let f = ShaderFeatures { interior_volumes: true, station: true, escalators: true, station_patina: true, house, aaa_buildings: AAA_ALL, ..ShaderFeatures::ALL };
-            let src = draw(with_shader_features(f, city_shader_source), true);
+            // the two edits the game makes, each on its own text
+            let src = landmarks(draw(with_shader_features(f, city_shader_source), true), true);
             assert!(src.contains("iv_baked_irr = vec3<f32>(0.0); // (`--interior-light`)"), "the station's bake");
             assert!(src.contains("fn ivf_look(") && src.contains("let pane_n"), "a pane from a room is clear");
+            // as far as a bay's glass stands out: the last step, and ivf_look's own reveal past it
+            assert!(src.contains("in.world + pane_in * 0.9") && src.contains("const IVF_REVEAL_M: f32 = 0.35;"));
+            assert!(src.contains("if (true) { return; } // (`--interior-light`)"), "the Ferry hall's authored glow is off");
             use wgpu::naga;
             let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
@@ -1049,6 +1179,31 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         }
         crate::indoor_finish::FORCED.with(|s| s.set(None));
+    }
+
+    /// The lawn's blades and the other shaders cut from the city's text leave out the rooms'
+    /// finish, and with the base on each of them must still build.
+    #[test]
+    fn every_shader_cut_from_the_citys_text_is_valid_with_the_base_on() {
+        use crate::look::{self, AAA_ALL, ShaderFeatures, with_shader_features};
+        use wgpu::naga;
+        crate::indoor_finish::FORCED.with(|s| s.set(Some(true)));
+        FORCED.set(true);
+        let f = ShaderFeatures { interior_volumes: true, house: true, aaa_buildings: AAA_ALL, ..ShaderFeatures::ALL };
+        let sources = with_shader_features(f, || {
+            let mut v: Vec<(String, String)> = (look::CITY_GENERAL..=look::CITY_GLASS).map(|c| (format!("city class {c}"), look::city_shader_source_class(c))).collect();
+            v.push(("lawn blades".into(), crate::lawn_blades::draw_wgsl()));
+            v
+        });
+        crate::indoor_finish::FORCED.with(|s| s.set(None));
+        FORCED.set(false);
+        assert!(sources.last().unwrap().1.contains("bool { return false; }"), "the blades have no rooms' finish");
+        for (name, src) in sources {
+            let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
+        }
     }
 
     /// 21 Beaver Street's room (eo-app house.rs `interior_volume`; its footprint from sf-city, its
@@ -1173,6 +1328,57 @@ mod tests {
         let (words, _) = completion(&args(&["--interior-light", "--no-room-contact-shade"]));
         assert!(!words.contains(&"--rt-contact".to_string()));
         assert!(no_rays().contains("room-sun-patch") && !no_rays().contains("room-air"));
+    }
+
+    /// Every draw of the city that writes a face's depth or picks it for a pixel before the
+    /// colour: with the base on, a solid pane is left out of each.
+    #[test]
+    fn a_pane_writes_no_depth_before_its_colour() {
+        use crate::look::{self, AAA_ALL, ShaderFeatures, with_shader_features};
+        use wgpu::naga;
+        const PANE: &str = "materials[in.material].emissive.w < 0.0 || (materials[in.material].flags & 12u) == 8u;";
+        assert_eq!((crate::authored::F_GLASS, crate::authored::F_BLEND), (8, 4));
+        let f = ShaderFeatures { interior_volumes: true, house: true, aaa_buildings: AAA_ALL, ..ShaderFeatures::ALL };
+        for base in [false, true] {
+            FORCED.set(base);
+            let glass = with_shader_features(f, || look::city_shader_source_class(look::CITY_GLASS));
+            let draws = [
+                ("the depth draw", crate::city_solid::source(glass.clone(), false), 1),
+                ("the bins' faces", crate::city_bins::faces_source(glass.clone(), false), 2),
+            ];
+            FORCED.set(false);
+            for (what, src, holes) in draws {
+                assert_eq!(src.matches(PANE).count(), if base { holes } else { 0 }, "{what}");
+                naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{what}: {}", e.emit_to_string(&src)));
+            }
+        }
+    }
+
+    /// Among more rooms than the table holds, the one the camera stands in is always chosen: a
+    /// garage deck, the gas shop, the Ferry hall, a station level, the market and a kiosk, each
+    /// at its known camera, listed last behind forty others.
+    #[test]
+    fn the_cameras_own_room_is_in_the_table() {
+        let cameras: [(&str, [f32; 3], [f64; 2], f64); 6] = [
+            ("garage deck", [1257.99, 12.83, -593.30], [40.0, 60.0], 3.0),
+            ("gas shop", [-5056.21, 68.21, 1424.58], [10.0, 7.0], 3.2),
+            ("ferry hall", [2278.29, 3.73, -1944.90], [31.0, 50.0], 5.0),
+            ("station", [1900.0, -6.0, -1700.0], [20.0, 120.0], 4.5),
+            ("supermarket", [-200.0, 9.0, 300.0], [30.0, 40.0], 4.0),
+            ("kiosk", [700.0, 2.5, -900.0], [2.5, 2.5], 2.6),
+        ];
+        let at = |eye: [f32; 3], [w, d]: [f64; 2], h: f64| {
+            let origin = [f64::from(eye[0]) - w / 2.0, f64::from(eye[2]) - d / 2.0];
+            let floor = f64::from(eye[1]) - 1.65;
+            RoomSpec { origin, size: [w, d], floor, top: floor + h, ..room(0.0) }.marked(None, true).unwrap()
+        };
+        let others: Vec<Vec<InteriorVolume>> = (0..40).map(|i| vec![at([f32::from(i as u8) * 30.0, 3.0, 5000.0], [6.0, 8.0], 3.0)]).collect();
+        for (what, eye, size, height) in cameras {
+            let mut rooms = others.clone();
+            rooms.push(vec![at(eye, size, height)]);
+            let table = nearest(&rooms, eye, &[]);
+            assert!(table.len() == MAX_INTERIOR_VOLUMES && table.iter().any(|v| v.contains(eye)), "{what}");
+        }
     }
 
     #[test]

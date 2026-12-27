@@ -257,6 +257,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["room_smooth"] = json!(eo_render::room_smooth::step());
     status["room_edge_light"] = json!(eo_render::room_edge_light::on());
     status["room_lamp_limit"] = json!(eo_render::room_lamp_limit::cap());
+    status["room_lamp_body"] = json!(eo_render::room_lamp_body::on());
+    status["room_cell_blend"] = json!(eo_render::room_cell_blend::on());
     status["ray_true_albedo"] = json!(eo_render::ray_true_albedo::on());
     status["room_cell_memory"] = json!(eo_render::room_cell_memory::on());
     status["room_sun_patch"] = json!(eo_render::room_sun_patch::on());
@@ -349,6 +351,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--wild-slopes".into(), "--no-wild-slopes".into()));
     registered.insert(("--tree-individual".into(), "--no-tree-individual".into()));
     registered.insert(("--crown-shade".into(), "--no-crown-shade".into()));
+    registered.insert(("--bluff-relief".into(), "--no-bluff-relief".into()));
+    registered.insert(("--bluff-plants".into(), "--no-bluff-plants".into()));
     registered.insert(("--park-soil-tone".into(), "--no-park-soil-tone".into()));
     registered.insert(("--tree-stature".into(), "--no-tree-stature".into()));
     registered.insert(("--scattered-undersides".into(), "--no-scattered-undersides".into()));
@@ -376,6 +380,9 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--far-shore-lights".into(), "--no-far-shore-lights".into()));
     registered.insert(("--beach-marks".into(), "--no-beach-marks".into()));
     registered.insert(("--iron-covers".into(), "--no-iron-covers".into()));
+    registered.insert(("--paint-weather".into(), "--no-paint-weather".into()));
+    registered.insert(("--stucco-age".into(), "--no-stucco-age".into()));
+    registered.insert(("--palace-tones".into(), "--no-palace-tones".into()));
     registered.insert(("--dry-ground".into(), "--no-dry-ground".into()));
     registered.insert(("--ground-banks".into(), "--no-ground-banks".into()));
     registered.insert(("--film-shutter".into(), "--no-film-shutter".into()));
@@ -392,6 +399,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--house-paints".into(), "--no-house-paints".into()));
     registered.insert(("--evening-shops".into(), "--no-evening-shops".into()));
     registered.insert(("--shop-signs-lit".into(), "--no-shop-signs-lit".into()));
+    registered.insert(("--victorian-fronts".into(), "--no-victorian-fronts".into()));
+    registered.insert(("--tower-variety".into(), "--no-tower-variety".into()));
     registered.insert(("--night-balance".into(), "--no-night-balance".into()));
     registered.insert(("--facade-orders".into(), "--no-facade-orders".into()));
     registered.insert(("--shed-walls".into(), "--no-shed-walls".into()));
@@ -401,6 +410,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--wall-variance".into(), "--no-wall-variance".into()));
     registered.insert(("--true-glass".into(), "--no-true-glass".into()));
     registered.insert(("--city-lights".into(), "--no-city-lights".into()));
+    registered.insert(("--far-lamp-light".into(), "--no-far-lamp-light".into()));
     registered.insert(("--deep-fins".into(), "--no-deep-fins".into()));
     registered.insert(("--tower-roofs".into(), "--no-tower-roofs".into()));
     registered.insert(("--victorian-detail".into(), "--no-victorian-detail".into()));
@@ -415,6 +425,9 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--far-car-lights".into(), "--no-far-car-lights".into()));
     registered.insert(("--plate-blur".into(), "--no-plate-blur".into()));
     registered.insert(("--animal-coats".into(), "--no-animal-coats".into()));
+    registered.insert(("--people-surface".into(), "--no-people-surface".into()));
+    registered.insert(("--people-alive".into(), "--no-people-alive".into()));
+    registered.insert(("--camera-stops-cars".into(), "--no-camera-stops-cars".into()));
     registered.insert(("--umbrella-hold".into(), "--no-umbrella-hold".into()));
     registered.insert(("--busy-streets".into(), "--no-busy-streets".into()));
     registered.insert(("--people-variety".into(), "--no-people-variety".into()));
@@ -445,6 +458,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--natural-twilight".into(), "--no-natural-twilight".into()));
     registered.insert(("--fog-billows".into(), "--no-fog-billows".into()));
     registered.insert(("--fog-sea".into(), "--no-fog-sea".into()));
+    registered.insert(("--dusk-clouds".into(), "--no-dusk-clouds".into()));
+    registered.insert(("--edge-history".into(), "--no-edge-history".into()));
     registered.insert(("--low-sun-balance".into(), "--no-low-sun-balance".into()));
     registered.insert(("--station-rider-light".into(), "--no-station-rider-light".into()));
     registered.insert(("--lamp-pool-gaps".into(), "--no-lamp-pool-gaps".into()));
@@ -458,6 +473,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--night-exposure".into(), "--no-night-exposure".into()));
     registered.insert(("--far-sun-shade".into(), "--no-far-sun-shade".into()));
     registered.insert(("--room-exposure".into(), "--no-room-exposure".into()));
+    registered.insert(("--room-local-exposure".into(), "--no-room-local-exposure".into()));
     registered.insert(("--dusk-contrast".into(), "--no-dusk-contrast".into()));
     registered.insert(("--true-sky-level".into(), "--no-true-sky-level".into()));
     registered.insert(("--lamp-white-balance".into(), "--no-lamp-white-balance".into()));
@@ -1407,5 +1423,60 @@ mod tests {
         assert!(crate::parse_args_from(&["--flags".into(), "sideways".into()]).is_err());
         assert!(crate::parse_args_from(&["--flags-prefix".into(), "nope".into()]).is_err());
         assert!(crate::parse_args_from(&["--flags".into()]).is_err());
+    }
+
+    /// Every switch this file registers, both forms: the names written out, read from this file's
+    /// own text, and the lists it takes from other modules.
+    fn registered_by_name() -> Vec<String> {
+        let source = include_str!("flags.rs");
+        let code = source.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+        let quoted = |line: &str| line.split('"').skip(1).step_by(2).map(str::to_owned).collect::<Vec<_>>();
+        let mut names = Vec::new();
+        let mut listed: Vec<String> = Vec::new();
+        for line in code.lines().map(str::trim) {
+            if line.starts_with("for name in [") {
+                listed = quoted(line);
+            } else if line.starts_with("registered.insert((format!") {
+                assert!(line.contains("\"--{name}\"") && !listed.is_empty(), "a registration this test cannot read: {line}");
+                names.extend(listed.iter().flat_map(|n| [format!("--{n}"), format!("--no-{n}")]));
+            } else if line == "registered.insert((on.into(), off.into()));" {
+                // the indirect draws' three pairs, added below
+                assert!(code.contains("for [on, off] in [eo_render::icb_draws::SWITCHES, eo_render::icb_draws::RAY_SWITCHES, eo_render::icb_draws::COLOUR_SWITCHES] {"), "a registration this test cannot read: {line}");
+            } else if line.starts_with("registered.extend(") {
+                assert!(line.starts_with("registered.extend(lumen::pairs()"), "a registration this test cannot read: {line}");
+            } else if line.starts_with("registered.insert(") {
+                let forms = quoted(line);
+                assert!(forms.len() == 2 && forms.iter().all(|f| f.starts_with("--")), "a registration this test cannot read: {line}");
+                names.extend(forms);
+            }
+        }
+        let icb = [eo_render::icb_draws::SWITCHES, eo_render::icb_draws::RAY_SWITCHES, eo_render::icb_draws::COLOUR_SWITCHES];
+        names.extend(icb.iter().flatten().map(|n| n.to_string()));
+        names.extend(super::lumen::pairs().flatten().map(str::to_owned));
+        names
+    }
+
+    /// Registered switches only `--play` takes: main.rs refuses them on purpose.
+    const PLAY_ONLY: &[&str] = &["--clear-starter-parking", "--no-clear-starter-parking"];
+
+    /// A switch registered here and read by no parser makes the game refuse to start
+    /// (`--far-lamp-light` did). Parsing only: no window, no graphics card.
+    #[test]
+    fn every_registered_switch_is_known_to_the_command_line() {
+        let _house_flags = crate::house_furnishings::house_plan_guard();
+        let names = registered_by_name();
+        assert!(names.len() > 400 && names.iter().any(|n| n == "--far-lamp-light"), "{} names read", names.len());
+        let unknown = |r: anyhow::Result<()>| r.is_err_and(|e| format!("{e:#}").contains("unknown argument"));
+        let mut refused = Vec::new();
+        for name in &names {
+            let main = |args: &[&str]| crate::census_parse_main(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+            if !PLAY_ONLY.contains(&name.as_str()) && unknown(main(&[name])) && unknown(main(&["--play-look", name])) {
+                refused.push(format!("{name} (main.rs)"));
+            }
+            if !crate::switches::PLAY_REFUSES.contains(&name.as_str()) && unknown(crate::play::parse_full_for_test(&["--play".to_string(), name.clone()])) {
+                refused.push(format!("{name} (play.rs)"));
+            }
+        }
+        assert!(refused.is_empty(), "registered in flags.rs and unknown to the command line: {refused:#?}");
     }
 }

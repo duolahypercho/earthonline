@@ -104,7 +104,8 @@ fn ray_turf(c: vec3f) -> vec3f {{
     ));
 }
 
-const FOUND: &str = "let key = lh_key(p, n, size, face.what, 0u);";
+/// The end of the line that names the cell, whether --room-cell-blend has moved its point or not.
+const FOUND: &str = ", n, size, face.what, 0u);";
 const BOUNCED: &str = "br_cell(o + dir * t, nf, dir, t, face.what);";
 const KEY: &str = "
 // (`--ray-turf-tone`) What tells the cells of ground seen from a room from the street's. `id`: a
@@ -118,7 +119,7 @@ fn rtu_key(id: vec2u, o: vec3f, d: vec3f, t: f32) -> u32 {
 /// The kernel that finds each hit's cell (lumen/hit_cache.rs).
 pub(crate) fn find(s: &mut String) {
     if s.contains("fn rtu_room(") {
-        swap(s, FOUND, "let key = lh_key(p, n, size, face.what ^ rtu_key(lh_ids(at).xz, o, d, t), 0u);");
+        swap(s, FOUND, ", n, size, face.what ^ rtu_key(lh_ids(at).xz, o, d, t), 0u);");
         s.push_str(KEY);
     }
 }
