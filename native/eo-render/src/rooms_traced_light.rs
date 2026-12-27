@@ -127,10 +127,6 @@ const FIXED_ENCLOSED: &str = "        let fill = iv_rt.ambient * mix(0.90, 1.08,
 const GAIN: &str = "            l = l * mix(1.0, 1.45, hc_in_iv);\n";
 /// probe_filter.rs: how far the ray went to its hit (0: none).
 const HIT_T: &str = "var<private> lp_hit_t: f32;";
-/// rt_reflect.wgsl `rr_bounced_hit`: a hit with no probe coverage takes the open sky over it,
-/// tried by one ray. In a room that lit the mirrored wall with the sky through the window and
-/// drew a pale patch in a floor's reflection, much brighter than the wall itself.
-const NO_PROBE_SKY: &str = "        fallback = (1.0 - coverage) * rr.params.z * rt_sun_visible(p, sky_dir, rr.fwd.w);\n";
 const MISS: &str = "    if (iv_m.seal_sky > 0.5) {\n";
 const MISS_EDGE: &str = "    if (iv_m.seal_sky > 0.05) {\n";
 const MISS_WALL: &str = "            if (iv_tr.seal_sky > 0.5 && n.y < 0.70) {\n";
@@ -153,10 +149,6 @@ pub(crate) fn module(pass: &mut String, scene: &mut String) {
         let out = if pass.contains(HIT_T) { " && !room_faces_out(world, n) && !room_left(world, d, lp_hit_t)" } else { " && !room_faces_out(world, n)" };
         swap(pass, GAIN, &format!("            l = l * mix(1.0, select(1.45, 1.0, rtl_on(2u){out}), hc_in_iv);\n"));
         scene.push_str(OUT_OF_DOORS);
-    }
-    // (bit 4: a mirror's hit in a volume takes no stand-in light)
-    if pass.contains(NO_PROBE_SKY) {
-        swap(pass, NO_PROBE_SKY, &format!("{NO_PROBE_SKY}        if (rt_iv_eval(p).weight > 0.05 && rtl_on(4u)) {{ fallback = 0.; }}\n"));
     }
     for (at, to) in [
         (MISS, "    if (iv_m.seal_sky > 0.5 && !rtl_on(8u)) {\n"),
