@@ -1662,7 +1662,13 @@ impl LivePosePool {
                 };
                 use crate::npc_live_motion::MotionProfile;
                 let profile = if fitted_portrait {
-                    shift.map_or(MotionProfile::FittedPortrait, MotionProfile::RestingPortrait)
+                    if let Some(shift) = shift {
+                        MotionProfile::RestingPortrait(shift)
+                    } else if free && has_walk && walk && !is_seated && car_transfer.is_none() {
+                        MotionProfile::WalkingPortrait
+                    } else {
+                        MotionProfile::FittedPortrait
+                    }
                 } else {
                     MotionProfile::Standard
                 };
@@ -1854,7 +1860,7 @@ impl LivePosePool {
                 let held = occupied_prop(req.agent_index, req.rich, attached);
                 let vertices = &lib.vertices[mesh.base_vertex as usize..];
                 if relaxed {
-                    rest.clear_forearms(&mut pose);
+                    rest.clear_forearms(&mut pose, vertices);
                 }
                 rest.clear_hands(&mut pose, held, vertices, world_rot);
             }

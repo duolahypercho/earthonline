@@ -1369,7 +1369,9 @@ impl FacialController {
         // 2. Binocular eye gaze (vergence onto look_target_local) + micro-saccades +
         //    (when living_face) conversational eye-contact hold & cognitive gaze aversion.
         const MAX_EYE_YAW_RAD: f32 = 0.175;
-        let (sac_yaw, sac_pitch, gaze_off_want) = if living_face {
+        let (sac_yaw, sac_pitch, gaze_off_want) = if inp.stare_lock {
+            (0., 0., [0., 0.])
+        } else if living_face {
             // Natural fixational micro-saccades every 0.4–1.2 s (mean ~0.78 s).
             let avg_fix_s = 0.62 + hash_unit(seed, 901) as f64 * 0.42;
             let fix_idx = (t / avg_fix_s).floor() as u64;
@@ -1489,9 +1491,15 @@ impl FacialController {
         // so eyes look calm and human rather than startled/wide-eyed; fades smoothly to 0.0 on
         // upward gaze, surprise, intense anger, or explicit `stare_lock`.
         let surprise_f = eff_surprise_in.clamp(0.0, 1.0);
-        // The fitted head already carries its relaxed lid contour. A partial
-        // blink on top of that pose also moves the lashes and wet edge.
-        let rest_lid_base = if portrait || inp.stare_lock || eff_anger_in > 0.72 {
+        // A quiet live portrait needs a little upper lid travel along the
+        // measured closure curve. Keep the authored rest on diagnostic,
+        // conversational and expression controls, and on compact residents.
+        let quiet_portrait = matches!(rig, FacialRig::Portrait) && live_on
+            && !active_speaking_now && !inp.in_conversation && !inp.is_listening
+            && !inp.shouting && !inp.laughing && inp.startle < 0.02
+            && fear_terror < 0.02 && shove_pain < 0.02 && inp.smile < 0.02
+            && eff_valence_in.abs() < 0.02 && eff_anger_in < 0.02;
+        let rest_lid_base = if (portrait && !quiet_portrait) || inp.stare_lock || eff_anger_in > 0.72 {
             0.0
         } else {
             let calm = (1.0 - surprise_f * 1.4).clamp(0.0, 1.0)
@@ -2164,6 +2172,26 @@ mod tests {
                 }
                 assert!(closed, "both lids must meet at {fps} Hz for {id}");
             }
+        }
+    }
+
+    #[test]
+    fn a_locked_stare_preserves_binocular_vergence_without_inventing_a_glance() {
+        let mut controller = FacialController::default();
+        for tick in 0..180 {
+            let f = controller.step_portrait(&FacialInput {
+                citizen_id: 42,
+                time: tick as f64 / 60.,
+                dt: 1. / 60.,
+                stare_lock: true,
+                look_target_local: Some(Vec3::new(0., 0., 1.2)),
+                ..Default::default()
+            });
+            assert_eq!(f.gaze_offset_yaw_pitch, [0.; 2]);
+            assert!(f.eye_left_yaw_pitch[0] < 0. && f.eye_right_yaw_pitch[0] > 0.);
+            assert_eq!(f.eye_left_yaw_pitch[1], 0.);
+            assert_eq!(f.eye_right_yaw_pitch[1], 0.);
+            assert_eq!(f.blink, 0.);
         }
     }
 

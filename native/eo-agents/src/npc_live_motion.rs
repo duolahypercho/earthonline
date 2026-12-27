@@ -2356,6 +2356,7 @@ fn apply_action_choreography(
 pub(crate) enum MotionProfile {
     Standard,
     FittedPortrait,
+    WalkingPortrait,
     RestingPortrait(f32),
 }
 
@@ -3492,10 +3493,19 @@ where
             target_world_chosen = Some((Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32), 0.90));
         }
     }
-    if target_world_chosen.is_none() && matches!(profile, MotionProfile::RestingPortrait(_)) {
+    let walking_glance = target_world_chosen.is_none()
+        && matches!(profile, MotionProfile::WalkingPortrait)
+        && finite_or(cue.glance_back, 0.) <= 0.10;
+    if target_world_chosen.is_none() && (walking_glance || matches!(profile, MotionProfile::RestingPortrait(_))) {
         let eye_mid = 0.5 * (pose.pos[J_LEYE] + pose.pos[J_REYE]);
-        let fixation = posture::fixation(time_s, inp.citizen_key);
-        let local = eye_mid * scale + pose.dq[J_HEAD] * fixation;
+        let mut fixation = posture::fixation(time_s, inp.citizen_key);
+        if walking_glance {
+            fixation.x *= 0.58;
+            fixation.y = 0.55 * fixation.y - 0.06;
+        }
+        // This target is a direction in body space. Feeding the clip's head
+        // rotation back into the head turn would apply its pitch twice.
+        let local = eye_mid * scale + fixation;
         target_world_chosen = Some((world_pos + world_rot * local, 1.0));
     }
     let mut depth_target = None;
@@ -3605,10 +3615,12 @@ where
     //   Eyes:      tau = 0.055 s, clamped strictly to [-34 deg, +34 deg] relative to head!
     let shoulder_share = 0.27 + 0.08 * glance_pulse;
     let ht_damp = action_fx.head_turn_damp.clamp(0.15, 1.0);
-    let want_shoulder_yaw = (want_total_yaw * shoulder_share * ht_damp).clamp(-MAX_SHOULDER_YAW_RAD, MAX_SHOULDER_YAW_RAD);
-    let want_head_rel = ((want_total_yaw * 0.85 * ht_damp) - want_shoulder_yaw).clamp(-MAX_HEAD_REL_YAW_RAD, MAX_HEAD_REL_YAW_RAD);
+    let gaze_turn = if walking_glance { 0. } else { want_total_yaw };
+    let want_shoulder_yaw = (gaze_turn * shoulder_share * ht_damp).clamp(-MAX_SHOULDER_YAW_RAD, MAX_SHOULDER_YAW_RAD);
+    let want_head_rel = ((gaze_turn * 0.85 * ht_damp) - want_shoulder_yaw).clamp(-MAX_HEAD_REL_YAW_RAD, MAX_HEAD_REL_YAW_RAD);
     let want_head_body_yaw = want_shoulder_yaw + want_head_rel;
-    let want_head_body_pitch = (want_total_pitch * 0.78
+    let gaze_pitch = if walking_glance { 0. } else { want_total_pitch };
+    let want_head_body_pitch = (gaze_pitch * 0.78
         + nod_pitch_rad
         + listen_nod_rad
         + speak_head_beat_rad
@@ -4318,6 +4330,60 @@ mod tests {
         assert!(enabled());
         set_enabled(false);
         assert!(!enabled());
+    }
+
+    #[test]
+    fn free_fixation_does_not_turn_the_authored_head_twice() {
+        let bind = canonical_bip_bind();
+        let sample = |pitch: f32| {
+            let mut pose = BipPose::bind(&bind);
+            pose.rotate_subtree(J_HEAD, Quat::from_rotation_x(pitch));
+            let input = LiveMotionInput { citizen_key: 42, time: 1., ..Default::default() };
+            let mut state = LiveMotionState::new(42);
+            let (_, _, _) = step_profiled_pose(
+                &mut state, &pose, &bind, &input, |_, _| 0., MotionProfile::RestingPortrait(0.), false,
+            );
+            (state.eye_body_yaw, state.eye_body_pitch)
+        };
+        let level = sample(0.);
+        let nodded = sample(0.13);
+        assert!((level.0 - nodded.0).abs() < 1e-5 && (level.1 - nodded.1).abs() < 1e-5);
+    }
+
+    #[test]
+    fn walking_glances_preserve_support_and_prioritize_attended_targets() {
+        let bind = canonical_bip_bind();
+        let base = BipPose::bind(&bind);
+        let mut original = LiveMotionState::new(42);
+        let mut tracking = LiveMotionState::new(42);
+        let mut input = LiveMotionInput { citizen_key: 42, speed: 1.4, ..Default::default() };
+        let mut first = Vec3::ZERO;
+        let mut sweep = 0.0_f32;
+        for tick in 0..360 {
+            input.time = tick as f64 / 60.;
+            let a = step_profiled_pose(
+                &mut original, &base, &bind, &input, |_, _| 0., MotionProfile::FittedPortrait, false,
+            ).0;
+            let (b, _, target) = step_profiled_pose(
+                &mut tracking, &base, &bind, &input, |_, _| 0., MotionProfile::WalkingPortrait, false,
+            );
+            for j in 0..LIVE_POSE_JOINTS {
+                if j == J_LEYE || j == J_REYE { continue; }
+                assert_eq!(a.pos[j], b.pos[j]);
+                assert_eq!(a.dq[j], b.dq[j]);
+            }
+            assert!(target.is_some());
+            let ray = (b.dq[J_LEYE] * Vec3::Z + b.dq[J_REYE] * Vec3::Z).normalize();
+            if tick == 0 { first = ray; }
+            sweep = sweep.max(ray.angle_between(first).to_degrees());
+        }
+        assert!(sweep > 3.);
+        let partner = Vec3::new(-0.3, 1.6, 1.5);
+        input.conversation_partner_world = Some(partner);
+        let (_, _, target) = step_profiled_pose(
+            &mut tracking, &base, &bind, &input, |_, _| 0., MotionProfile::WalkingPortrait, false,
+        );
+        assert_eq!(target, Some(partner));
     }
 
     #[test]

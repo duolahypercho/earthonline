@@ -90,13 +90,42 @@ pub fn articulate_portrait(w: &mut [f32]) {
     // onset of a tight U crowds the opposing inner lip.
     let tight_u = w[VI_U].clamp(0., 1.);
     let shrug_lower = 0.64 * spread_o + (0.07 + 0.10 * tight_u) * (cover - spread_o);
-    w[AK_MOUTH_SHRUG_LOWER] = w[AK_MOUTH_SHRUG_LOWER].max(shrug_lower);
+    // On the open vowel, keep the lower rim near its moving incisors
+    // while the upper rim lifts independently to expose the fixed crowns.
+    // A shared rim control cannot follow a strongly one-sided smile.
+    // Let the following rounding or closure take over early in a blend.
+    let balance = (1. - 2. * (left - right).abs()).max(0.);
+    let aa = w[VI_AA].clamp(0., 1.);
+    let release = (1. - 12. * seal).max(0.) * (1. - 4. * vowels).max(0.);
+    let open = aa * balance * release;
+    // Let the funnel carry the lip forward as the smiling corners release.
+    // Limit this addition to the unused part of the rounded shape budget.
+    let rounding = 1.2 * aa * vowels * (1. - vowels) * (pull / 0.4).min(1.);
+    // At full corner pull a partial AA can tuck the inner lip behind
+    // the incisor. Retain the forward component as the jaw takes up.
+    let tension = 0.35 * aa * (1. - aa) * ((pull - 0.8) * 5.).max(0.) * (1. - vowels);
+    let forward = (rounding + tension) * (1. - seal);
+    let room = (1. - w[AK_MOUTH_FUNNEL] - w[AK_MOUTH_PUCKER]).max(0.);
+    let travel = forward.min(room);
+    w[AK_MOUTH_FUNNEL] += travel;
+    // The funnel also opens the lips; retain lower cover during that motion.
+    let lower = shrug_lower.max(0.60 * open) + travel;
+    w[AK_MOUTH_SHRUG_LOWER] = w[AK_MOUTH_SHRUG_LOWER].max(lower.min(1.));
+    w[AK_MOUTH_SHRUG_UPPER] = w[AK_MOUTH_SHRUG_UPPER].max(0.20 * open);
     for i in 0..2 {
         w[AK_MOUTH_STRETCH_L + i] = w[AK_MOUTH_STRETCH_L + i].max(spread);
         w[AK_MOUTH_PRESS_L + i] = w[AK_MOUTH_PRESS_L + i].max(seal);
         w[AK_MOUTH_UPPER_UP_L + i] = w[AK_MOUTH_UPPER_UP_L + i].max(lift) * (1. - seal);
         w[AK_MOUTH_LOWER_DOWN_L + i] = w[AK_MOUTH_LOWER_DOWN_L + i].max(drop) * (1. - seal);
     }
+}
+
+// As the open vowel gives way to rounding, the corner has to travel
+// forward before the lips can close. The eased curve also handles a
+// rounded phone releasing back into AA.
+fn rounded_pull(aa: f32, vowels: f32) -> f32 {
+    let progress = (2. * vowels * (1. + 1.25 * (2. * aa).min(1.))).min(1.);
+    progress * progress * (3. - 2. * progress)
 }
 
 /// Couple a spontaneous smile to the orbital part of the expression. Keep
@@ -110,9 +139,9 @@ pub fn couple_portrait_expression(w: &mut [f32], sparse_lids: bool) {
     if w.len() < HERO_MORPH_COUNT {
         return;
     }
-    let rounded = (2. * (w[VI_O] + w[VI_U])).clamp(0., 1.);
+    let vowels = (w[VI_O] + w[VI_U]).clamp(0., 1.);
     let seal = w[VI_PP].max(w[AK_MOUTH_CLOSE]).clamp(0., 1.);
-    let overlap = rounded * rounded * (3. - 2. * rounded) * (1. - seal);
+    let overlap = rounded_pull(w[VI_AA].clamp(0., 1.), vowels) * (1. - seal);
     for i in 0..2 {
         let smile = w[AK_MOUTH_SMILE_L + i].clamp(0., 1.);
         // Couple the smile after articulation. A stronger lift already
@@ -152,6 +181,101 @@ pub fn couple_portrait_expression(w: &mut [f32], sparse_lids: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounded_transition_shares_lip_travel_without_changing_the_endpoints() {
+        for phone in [VI_O, VI_U] {
+            let pose = |vowel: f32, smile: f32| {
+                let mut w = [0.; HERO_MORPH_WEIGHTS];
+                w[VI_AA] = 1. - vowel;
+                w[phone] = vowel;
+                w[AK_MOUTH_SMILE_L] = smile;
+                w[AK_MOUTH_SMILE_R] = smile;
+                articulate_portrait(&mut w);
+                couple_portrait_expression(&mut w, true);
+                w
+            };
+            let open = pose(0., 0.42);
+            let middle = pose(0.1, 0.42);
+            let rounded = pose(1., 0.42);
+            let unsmiling = pose(0.1, 0.);
+            assert_eq!(open[AK_MOUTH_SMILE_L], 0.42);
+            assert!(open[AK_MOUTH_SMILE_L] > middle[AK_MOUTH_SMILE_L]);
+            assert!(middle[AK_MOUTH_SMILE_L] > rounded[AK_MOUTH_SMILE_L]);
+            assert!(middle[AK_MOUTH_SHRUG_UPPER] > 0.);
+            assert!(middle[AK_MOUTH_SHRUG_UPPER] < open[AK_MOUTH_SHRUG_UPPER]);
+            assert!(middle[AK_MOUTH_FUNNEL] > unsmiling[AK_MOUTH_FUNNEL]);
+            assert!(middle[AK_MOUTH_FUNNEL] + middle[AK_MOUTH_PUCKER] <= 1.);
+            assert_eq!(unsmiling[AK_JAW_OPEN], middle[AK_JAW_OPEN]);
+            assert_eq!(middle[AK_CHEEK_SQUINT_L], open[AK_CHEEK_SQUINT_L]);
+            assert_eq!(middle[AK_EYE_BLINK_L], open[AK_EYE_BLINK_L]);
+            assert_eq!(rounded[AK_MOUTH_SHRUG_UPPER], 0.);
+        }
+    }
+
+    #[test]
+    fn partial_aa_full_smile_uses_available_forward_travel() {
+        let pose = |aa, smile, close| {
+            let mut w = [0.; HERO_MORPH_WEIGHTS];
+            w[VI_AA] = aa;
+            w[AK_MOUTH_SMILE_L] = smile;
+            w[AK_MOUTH_SMILE_R] = smile;
+            w[VI_PP] = close;
+            articulate_portrait(&mut w);
+            w
+        };
+        let plain = pose(0.25, 0., 0.);
+        let stressed = pose(0.25, 1., 0.);
+        assert!(stressed[AK_MOUTH_FUNNEL] > plain[AK_MOUTH_FUNNEL]);
+        assert_eq!(stressed[AK_JAW_OPEN], plain[AK_JAW_OPEN]);
+        assert_eq!(stressed[AK_MOUTH_SMILE_L], 1.);
+        assert_eq!(pose(1., 1., 0.)[AK_MOUTH_FUNNEL], pose(1., 0., 0.)[AK_MOUTH_FUNNEL]);
+        assert_eq!(pose(0.25, 1., 1.)[AK_MOUTH_SHRUG_LOWER], 0.);
+    }
+
+    #[test]
+    fn aa_shrug_tracks_the_vowel_and_releases_at_contact() {
+        let pose = |vowel, seal, authored| {
+            let mut w = [0.; HERO_MORPH_WEIGHTS];
+            w[VI_AA] = vowel;
+            w[VI_PP] = seal;
+            w[AK_MOUTH_SHRUG_LOWER] = authored;
+            w[AK_MOUTH_SHRUG_UPPER] = authored;
+            articulate_portrait(&mut w);
+            w
+        };
+        let full = pose(1., 0., 0.);
+        let half = pose(1., 1. / 24., 0.);
+        let closed = pose(1., 1., 0.);
+        let strong = pose(1., 0., 0.8);
+        for key in [AK_MOUTH_SHRUG_LOWER, AK_MOUTH_SHRUG_UPPER] {
+            assert!(full[key] > 0.);
+            assert_eq!(half[key], full[key] * 0.5);
+            assert_eq!(closed[key], 0.);
+            assert_eq!(strong[key], 0.8);
+        }
+        assert!(full[AK_MOUTH_SHRUG_LOWER] > full[AK_MOUTH_SHRUG_UPPER]);
+        assert_eq!(full[AK_JAW_OPEN], 0.54);
+        assert_eq!(closed[AK_JAW_OPEN], 0.);
+
+        let mut transition = [0.; HERO_MORPH_WEIGHTS];
+        transition[VI_AA] = 0.75;
+        transition[VI_U] = 0.25;
+        let mut rounded = transition;
+        rounded[VI_AA] = 0.;
+        articulate_portrait(&mut transition);
+        articulate_portrait(&mut rounded);
+        for key in [AK_MOUTH_SHRUG_LOWER, AK_MOUTH_SHRUG_UPPER] {
+            assert_eq!(transition[key], rounded[key]);
+        }
+
+        let mut asymmetric = [0.; HERO_MORPH_WEIGHTS];
+        asymmetric[VI_AA] = 1.;
+        asymmetric[AK_MOUTH_SMILE_L] = 0.8;
+        articulate_portrait(&mut asymmetric);
+        assert_eq!(asymmetric[AK_MOUTH_SHRUG_UPPER], 0.);
+        assert_eq!(asymmetric[AK_MOUTH_SHRUG_LOWER], 0.);
+    }
 
     #[test]
     fn rounded_vowel_reserves_lip_travel_without_losing_the_smile() {

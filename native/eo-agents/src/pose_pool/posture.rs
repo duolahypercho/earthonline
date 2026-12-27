@@ -99,16 +99,36 @@ pub(super) fn swing(p: &mut BipPose, weight: f32) {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn collapsed_knuckle_spacing_keeps_the_hand_finite() {
+    use crate::pose_pool::{J_L_HAND, J_L_UARM, LIVE_POSE_JOINTS};
+    let mut p = BipPose::bind(&[[0.; 3]; LIVE_POSE_JOINTS]);
+    fingers(&mut p, J_L_UARM, J_L_HAND, false, 1., 1.);
+    assert!(p.pos.iter().all(|x| x.is_finite()));
+    assert!(p.dq.iter().all(|q| q.is_normalized()));
+}
+
 fn fingers(p: &mut BipPose, arm: usize, wrist: usize, right: bool, side: f32, weight: f32) {
     // A loose wrist is slightly extended and the thumb follows the
-    // outside of the index finger, rather than splaying away from it.
+    // outside of the index finger.
     let down = (p.pos[wrist] - p.pos[arm + 1]).normalize_or(Vec3::NEG_Y);
     p.rotate_subtree(wrist, Quat::from_axis_angle(down, -0.25 * side * weight));
     let thumb = wrist + 1;
     let thumb_ray = (p.pos[thumb + 2] - p.pos[thumb]).normalize_or(Vec3::NEG_Y);
     let toward_index = (p.pos[wrist + 5] - p.pos[thumb]).normalize_or(thumb_ray);
     let across = Quat::from_rotation_arc(thumb_ray, toward_index);
-    p.rotate_subtree(thumb, Quat::IDENTITY.slerp(across, 0.40 * weight));
+    // A fingerless gait starts at the open bind. Measure the remaining
+    // gap in knuckle widths. A captured idle thumb already alongside
+    // the index needs less help than the outstretched walk thumb.
+    let width = p.pos[wrist + 4].distance(p.pos[wrist + 7]);
+    let gap = p.pos[thumb + 2].distance(p.pos[wrist + 5]);
+    let open = if width > 1e-6 {
+        super::smoothstep(2.75 * width, 3.25 * width, gap)
+    } else {
+        0.
+    };
+    p.rotate_subtree(thumb, Quat::IDENTITY.slerp(across, (0.40 + 0.09 * open) * weight));
     // Incremental curl on top of the captured pose. A grip has to
     // retain its own axes, so the caller excludes all occupied hands.
     let (along, lateral, palm) = hand_local_basis(p, right);
@@ -116,6 +136,9 @@ fn fingers(p: &mut BipPose, arm: usize, wrist: usize, right: bool, side: f32, we
     if axis == Vec3::ZERO {
         return;
     }
+    // Use the same load cue as the shoulder. A captured hand can
+    // respond at the fingertips without closing its thumb gap.
+    let gather = 0.18 * (weight - 0.58).max(0.);
     for digit in 0..4 {
         let first = wrist + 4 + digit * 3;
         let d = digit as f32;
@@ -133,7 +156,7 @@ fn fingers(p: &mut BipPose, arm: usize, wrist: usize, right: bool, side: f32, we
         if outward != 0. {
             p.rotate_subtree(first, Quat::from_axis_angle(palm, -side * outward * 0.35 * weight));
         }
-        let bend = (0.49 + 0.097 * d - flex).clamp(0., 0.66);
+        let bend = ((0.49 + 0.097 * d - flex).max(0.) + gather * open).min(0.66);
         for (i, fraction) in [0.53, 0.80].into_iter().enumerate() {
             p.rotate_subtree(
                 first + i,
@@ -151,7 +174,7 @@ fn fingers(p: &mut BipPose, arm: usize, wrist: usize, right: bool, side: f32, we
         let twist = Vec3::new(delta.x, delta.y, delta.z).dot(axis) * delta.w.signum();
         let authored = 2. * twist.atan2(delta.w.abs());
         let missing = (0.55 * middle_flex - authored).clamp(0., 0.22);
-        let pad = missing.max(0.38 * bend);
+        let pad = (missing.max(0.38 * bend) + gather * (1. - open)).min(0.26);
         p.rotate_subtree(end, Quat::from_axis_angle(axis, pad * weight));
     }
 
