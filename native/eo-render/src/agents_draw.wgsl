@@ -2187,6 +2187,28 @@ fn ag_plumage(base: vec3<f32>, uv: vec2<f32>, code: u32) -> vec3<f32> {
     return c * tone;
 }
 
+// (`--animal-coats`, animal_coats.rs) Fur and feathers: never a mirror or a
+// metal (only the eye's and nose's near-black texels keep some gloss), a warm
+// coat toward fawn (its own hue, not the sun's: linear about 0.35 0.22 0.12),
+// blue-grey feathers toward grey and no paler than 0.40, and a weak soft sheen
+// at grazing angles.
+const SF_ANIMAL_COATS: bool = false;
+fn ag_animal_coat(s: ptr<function, Surface>, nv: f32) {
+    let w = vec3<f32>(0.2126, 0.7152, 0.0722);
+    var c = (*s).albedo;
+    let lum = dot(c, w);
+    if (c.r > c.g && c.g > c.b) {
+        c *= mix(vec3<f32>(1.0), vec3<f32>(1.0, 1.17, 1.42), smoothstep(0.01, 0.06, lum));
+    } else if (c.b > c.g && c.g > c.r) {
+        c = mix(c, lum * vec3<f32>(0.955, 1.0, 1.07), 0.7);
+        c *= min(1.0, 0.40 / max(dot(c, w), 0.001));
+    }
+    let graze = 1.0 - clamp(nv, 0.0, 1.0);
+    (*s).albedo = c * (1.0 + 0.3 * graze * graze * graze);
+    (*s).rough = max((*s).rough, mix(0.5, 0.82, smoothstep(0.004, 0.02, lum)));
+    (*s).metal = 0.0;
+}
+
 // Every agent but those in a tunnel's bore: the city's light rig (look_light.wgsl).
 // (`--soft-shadows`, look_light.wgsl `lk_sun_pre`) the sun's visibility at the
 // fragment's geometric normal (as ag_surface takes it), looked up before the shading.
@@ -2547,6 +2569,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     }
     // a rock pigeon's own plumage (eo-agents feed.rs `bird_look`)
     if (ag_models[rail_agent.model].model_class == AG_CREATURE) {
+        if (SF_ANIMAL_COATS) {
+            var coat = g.s;
+            ag_animal_coat(&coat, dot(coat.n, g.v));
+            g.s = coat;
+        }
         g.s.albedo = ag_plumage(g.s.albedo, in.uv, ~rail_agent.color & 0x00ffffffu);
     }
     if ((rail_agent.clip & 0x00ff0000u) == 0x00ab0000u && in.local.y > 0.55) {

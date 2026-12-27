@@ -125,6 +125,7 @@ pub mod hlod_district; // hlod
 pub mod hlod_lights;
 pub mod light_list; // the frame light list's two keeping rules, mirrored for tests
 pub mod far_shore_lights; // (`--far-shore-lights`) lamps on the far land // hlod
+pub mod animal_coats; // (`--animal-coats`) matte fur and feathers
 pub mod plate_blur; // (`--plate-blur`) no plate reads
 pub mod far_cars; // (`--far-car-lights`) the far city's moving car lamps
 mod cove_canopy;

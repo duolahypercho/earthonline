@@ -69,6 +69,8 @@ pub(super) struct Roster {
     gestures: bool,
     lrv4: bool,
     services: Vec<StopTimes>,
+    // (`--platform-riders`) where this camera started (platform_riders.rs)
+    start_clear: eo_agents::platform_riders::StartClear,
 }
 
 // Read the scheduled calls once. Looking up the current stop from absolute
@@ -538,6 +540,7 @@ impl Roster {
             gestures: self.gestures,
             lrv4: self.lrv4,
             services: self.services.clone(),
+            start_clear: Default::default(),
         }
     }
 
@@ -573,6 +576,7 @@ impl Roster {
             gestures,
             lrv4: lrv4::id(lib).is_some(),
             services: vec![],
+            start_clear: Default::default(),
         })
     }
 
@@ -885,6 +889,9 @@ impl Frame<'_> {
         for &spot in self.roster.nearby.iter().chain(self.roster.embarcadero.iter().filter(waits)) {
             let mut place = spot;
             if !self.near(place.pos, RANGE) {
+                continue;
+            }
+            if filled.is_some() && self.roster.start_clear.keeps_empty(self.focus, [place.pos.x, place.pos.z]) {
                 continue;
             }
             if self.roster.gestures && place.walk == 0. {

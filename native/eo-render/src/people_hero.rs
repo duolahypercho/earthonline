@@ -3723,6 +3723,11 @@ impl PeopleHeroGpu {
             if vcount == 0 || cursor + vcount > HERO_VERTEX_POOL_CAP {
                 continue;
             }
+            // (`--platform-riders`) a person the crowd's list left out of the
+            // lens is not drawn live either: the eye would be inside them
+            if eo_agents::platform_riders::on() && left_out(&raw, crowd) {
+                continue;
+            }
             let slot = instances.len() as u32;
             strand_slots[i] = Some(slot);
             let offset = i * HERO_MORPH_WEIGHTS;
@@ -5547,4 +5552,22 @@ mod velocity_tests {
             panic!("Hero velocity GPU validation error: {e}");
         }
     }
+}
+
+/// Whether the crowd row this live person stands for has been given no size
+/// (eo-agents attached.rs: nobody in the lens).
+fn left_out(inst: &HeroInstanceData, crowd: &[eo_agents::GpuAgent]) -> bool {
+    crowd.get(inst.mesh_slice[3] as usize).is_some_and(|a| a.pos == inst.pos_scale[..3] && a.scale <= 0.0)
+}
+
+#[cfg(test)]
+#[test]
+fn a_person_left_out_of_the_crowd_is_not_drawn_live() {
+    let inst = HeroInstanceData { pos_scale: [1.0, 0.0, 2.0, 1.0], ..Default::default() };
+    let mut a = eo_agents::GpuAgent { pos: [1.0, 0.0, 2.0], scale: 1.0, ..Default::default() };
+    assert!(!left_out(&inst, &[a]) && !left_out(&inst, &[]));
+    a.scale = 0.0;
+    assert!(left_out(&inst, &[a]));
+    a.pos = [9.0, 0.0, 2.0];
+    assert!(!left_out(&inst, &[a]));
 }

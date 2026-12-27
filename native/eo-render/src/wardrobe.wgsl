@@ -251,7 +251,17 @@ fn closet_hair(code: u32) -> vec3<f32> {
     if (u < 92u) { return vec3(0.320, 0.230, 0.115); }
     if (u < 97u) { return vec3(0.210, 0.205, 0.200); }
     if (u < 98u) { return vec3(0.480, 0.470, 0.450); }
-    return vec3(0.160, 0.055, 0.022);
+    return vec3(0.200, 0.070, 0.030);
+}
+
+// Tone from strand to strand, about 4 mm apart, gone to its mean once a pixel
+// covers several.
+fn hair_strands(p: vec3<f32>, footprint: f32) -> f32 {
+    let u = (p.x + 0.7 * p.z + 0.15 * p.y) * 240.0;
+    let i = floor(u);
+    let a = fract(sin(i * 12.9898) * 43758.5453);
+    let b = fract(sin((i + 1.0) * 12.9898) * 43758.5453);
+    return 1.0 + (mix(a, b, fract(u)) - 0.5) * 0.6 * (1.0 - smoothstep(0.003, 0.012, footprint));
 }
 
 fn hair_fibres(p: vec3<f32>, footprint: f32) -> f32 {

@@ -63,6 +63,63 @@ const STANDING_MPS: f32 = 0.1;
 /// Walkers give a camera this much room, metres, centre to centre.
 pub const CAMERA_ROOM_M: f64 = 0.8;
 
+/// (`--platform-riders`) No one is left this close about where the eye starts,
+/// metres on the ground.
+pub const START_CLEAR_M: f32 = 1.5;
+/// An eye that moves this far between two frames has been cut to a new start.
+const START_CUT_M: f32 = 30.0;
+
+/// Who stood or walked about the eye where it started, on any path (walkers,
+/// riders, beach people): left out until the eye is cut elsewhere, so no one
+/// vanishes or comes back as it moves. A person is known by body and outfit;
+/// one without an outfit of their own is left to `clear_camera`.
+#[derive(Debug, Default)]
+pub struct EyeStart {
+    last: Option<glam::Vec3>,
+    hidden: std::collections::HashSet<(u32, u32)>,
+}
+
+impl EyeStart {
+    /// Returns how many of `out` it left out.
+    pub fn clear(&mut self, piece: impl Fn(u32) -> Piece, eye: glam::Vec3, out: &mut [GpuAgent]) -> usize {
+        let person = |a: &GpuAgent| piece(a.model) == Piece::Person && a.flags & crate::AGENT_PLAYER == 0;
+        let who = |a: &GpuAgent| (a.color & 0x00ff_ffff != 0x00ff_ffff).then_some((a.model, a.color & 0x00ff_ffff));
+        if self.last.is_none_or(|last| last.distance(eye) > START_CUT_M) {
+            // the first frame that has anybody at all decides the start
+            if !out.iter().any(person) {
+                return 0;
+            }
+            self.hidden = out.iter().filter(|a| person(a) && (a.pos[0] - eye.x).hypot(a.pos[2] - eye.z) < START_CLEAR_M && (a.pos[1] - eye.y).abs() < 3.0).filter_map(who).collect();
+        }
+        self.last = Some(eye);
+        let mut n = 0;
+        for a in out {
+            if a.scale > 0.0 && person(a) && who(a).is_some_and(|w| self.hidden.contains(&w)) {
+                a.scale = 0.0;
+                n += 1;
+            }
+        }
+        n
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_eye_starts_with_room_about_it() {
+    let at = |x: f32, color: u32| GpuAgent { pos: [x, 0.0, 0.0], scale: 1.0, color, ..Default::default() };
+    let eye = glam::Vec3::new(0.0, 1.7, 0.0);
+    let mut start = EyeStart::default();
+    let mut out = [at(1.0, 1), at(2.0, 2)];
+    assert_eq!(start.clear(|_| Piece::Person, eye, &mut out), 1);
+    assert_eq!((out[0].scale, out[1].scale), (0.0, 1.0));
+    // the near one stays out after walking off, the far one stays drawn close by
+    let mut out = [at(9.0, 1), at(0.5, 2)];
+    assert_eq!(start.clear(|_| Piece::Person, eye + glam::Vec3::X, &mut out), 1);
+    assert_eq!((out[0].scale, out[1].scale), (0.0, 1.0));
+    let mut out = [at(100.0, 1)];
+    assert_eq!(start.clear(|_| Piece::Person, eye + glam::Vec3::X * 50.0, &mut out), 0);
+}
+
 /// No person in the lens: anyone whose body holds or touches the camera at
 /// `eye` is not drawn (all of them: one mesh; what they carry and lead goes
 /// with them, `hide_strays`). With `film` (no one is playing: a still, a film

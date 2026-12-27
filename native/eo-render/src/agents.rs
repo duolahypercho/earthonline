@@ -848,6 +848,7 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
     if people_city_light() {
         src = src.replacen("const SF_PEOPLE_CITY_LIGHT: bool = false;", "const SF_PEOPLE_CITY_LIGHT: bool = true;", 1);
     }
+    src = crate::animal_coats::source(src, crate::animal_coats::on());
     if generated {
         // (`--shared-skeleton`, eo-agents `humans::refit`) a generated person
         // refitted onto a crowd skeleton carries its head's move in
@@ -998,7 +999,8 @@ fn generated_face(uv: vec2f) -> bool {
                 // natural colours only: never a lit helmet of blond or ginger
                 s.albedo *= min(1.0, 0.16 / max(dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.001));
                 s.n = normalize(s.n + (vec3<f32>(h, fract(h * 7.0), fract(h * 13.0)) - 0.5) * 0.9);
-                s.rough = clamp(s.rough - 0.2 * h, 0.4, 0.75);
+                s.albedo *= hair_strands(in.local, footprint);
+                s.rough = clamp(0.84 - 0.12 * h, 0.7, 0.85);
             }
         } else if (in.uv.x > 0.25 && in.uv.x < 0.5 && in.uv.y > 0.25 && in.uv.y < 0.5) {
             // The lower tear bead has its own glossy swatch. Only the

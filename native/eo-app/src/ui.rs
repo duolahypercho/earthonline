@@ -1135,6 +1135,8 @@ impl Flags {
                 s if crate::agents::life_switch(s) => {} // `--people-loose`, `--car-street-mix` (agents.rs)
                 s if eo_agents::people_variety::accepts(s) => {} // read by eo-agents (people_variety.rs)
                 s if eo_render::plate_blur::accepts(s) => {} // read by eo-render (plate_blur.rs)
+                s if eo_render::animal_coats::accepts(s) => {} // read by eo-render (animal_coats.rs)
+                s if eo_agents::props::umbrella_hold_accepts(s) => {} // read by eo-agents (props.rs)
                 s if eo_render::far_cars::accepts(s) => {} // read by eo-render (far_cars.rs)
                 s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
                 s if eo_render::lens_detail::accepts(s) => {} // read by eo-render (lens_detail.rs)

@@ -75,9 +75,68 @@ pub fn edge_riders(lo: f64, hi: f64, per_m: f64, seed: u64) -> Vec<Waiting> {
     }
 }
 
+/// (`--platform-riders`) Riders are seen from across the platform, never in the
+/// lens: no place within this of where the eye starts is taken.
+pub const EYE_CLEAR_M: f32 = 5.0;
+/// An eye that moves this far between two frames has been cut to a new start.
+const CUT_M: f32 = 30.0;
+
+/// Where the eye started, and what that start left out. Decided once a start, so
+/// nobody appears or vanishes as the eye moves.
+#[derive(Debug, Default)]
+pub struct StartClear(std::sync::Mutex<Option<Start>>);
+
+#[derive(Debug)]
+struct Start {
+    eye: [f32; 2],
+    last: [f32; 2],
+    hidden: Option<std::sync::Arc<Vec<usize>>>,
+}
+
+fn within(a: [f32; 2], b: [f32; 2], r: f32) -> bool {
+    (a[0] - b[0]).hypot(a[1] - b[1]) < r
+}
+
+impl StartClear {
+    fn with<T>(&self, eye: [f32; 2], f: impl FnOnce(&mut Start) -> T) -> T {
+        let mut slot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.as_ref().is_none_or(|s| !within(s.last, eye, CUT_M)) {
+            *slot = Some(Start { eye, last: eye, hidden: None });
+        }
+        let start = slot.as_mut().expect("just set");
+        start.last = eye;
+        f(start)
+    }
+
+    /// Whether a fixed place `p` stays empty for the eye now at `eye`.
+    pub fn keeps_empty(&self, eye: [f32; 2], p: [f32; 2]) -> bool {
+        self.with(eye, |s| within(s.eye, p, EYE_CLEAR_M))
+    }
+
+    /// Of people who move, those (by index) who were within reach at the start.
+    pub fn hidden(&self, eye: [f32; 2], at_start: impl FnOnce() -> Vec<[f32; 2]>) -> std::sync::Arc<Vec<usize>> {
+        self.with(eye, |s| {
+            let from = s.eye;
+            s.hidden.get_or_insert_with(|| std::sync::Arc::new(at_start().iter().enumerate().filter(|(_, p)| within(from, **p, EYE_CLEAR_M)).map(|(i, _)| i).collect())).clone()
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (`--platform-riders`) Places near the start stay empty as the eye moves
+    /// on, people who were near stay out, and a cut starts again.
+    #[test]
+    fn platform_riders_keep_off_the_starting_eye() {
+        let clear = StartClear::default();
+        assert!(clear.keeps_empty([0.0, 0.0], [3.0, 0.0]) && !clear.keeps_empty([0.0, 0.0], [6.0, 0.0]));
+        assert!(clear.keeps_empty([6.0, 0.0], [3.0, 0.0]) && !clear.keeps_empty([6.0, 0.0], [8.0, 0.0]));
+        assert_eq!(*clear.hidden([7.0, 0.0], || vec![[1.0, 1.0], [20.0, 0.0]]), vec![0]);
+        assert_eq!(*clear.hidden([19.0, 0.0], Vec::new), vec![0]);
+        assert!(!clear.keeps_empty([90.0, 0.0], [3.0, 0.0]) && clear.keeps_empty([90.0, 0.0], [88.0, 0.0]));
+    }
 
     /// (`--platform-riders`) An edge's riders are unevenly spaced, some in
     /// parties of two to four, back from the edge, and none turned to the wall.

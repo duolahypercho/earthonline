@@ -541,7 +541,7 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         let nxy = textureSampleGrad(h_atlas_normal, h_samp_clamp, in.uv, layer, duvx, duvy).xy * 2.0 - 1.0;
         nt = vec3<f32>(nxy, sqrt(max(1.0 - dot(nxy, nxy), 0.04)));
         out.albedo = alb.rgb;
-        if (role == HERO_ROLE_CLOTH) {
+        if (role == HERO_ROLE_CLOTH || role == HERO_ROLE_HAIR) {
             out.albedo = hero_cloth_color(alb.rgb, slot, in.uv,
                 in.head_local_ao.xyz, distance(in.world_thick.xyz, hframe.cam_pos.xyz));
         }
