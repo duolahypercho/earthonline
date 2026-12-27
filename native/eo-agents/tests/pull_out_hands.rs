@@ -37,6 +37,7 @@ fn pull_out_drawn_hands_are_on_what_they_hold() {
         println!("{body}: {car:?}");
         let take = PullOut::new(car, resist);
         let (mut held, mut off, mut worst) = (0, 0, 0.0f32);
+        let (mut bent, mut jump, mut before) = (0.0f32, 0.0f32, Vec3::ZERO);
         let mut t = 0.0;
         while t < take.end_s() {
             let scene = take.at(t);
@@ -60,10 +61,18 @@ fn pull_out_drawn_hands_are_on_what_they_hold() {
                     }
                 }
             }
+            // the eye's way with the bent head: as far as the body bends, and never a jump
+            let lean = po::head_lean(Vec3::new(0.0, 0.08, 0.13));
+            bent = bent.max(lean.length());
+            jump = jump.max(lean.distance(before));
+            before = lean;
             t += 1.0 / 60.0;
         }
         println!("{body} {resist:?}: {off} of {held} holding frames over 3 cm, worst {:.1} cm", worst * 100.0);
         assert!(held > 30, "{body} {resist:?}: the hands held almost nothing");
+        println!("{body} {resist:?}: the reach carries the head {:.0} cm, {:.1} cm a frame at most", bent * 100.0, jump * 100.0);
+        assert!(bent > 0.05 && jump < 0.10, "{body} {resist:?}: the head goes {bent:.2} m, {jump:.3} m in one frame");
+        assert_eq!(po::head_lean(Vec3::ZERO), Vec3::ZERO, "nothing is reached for at the end");
     }
     assert!(faults.is_empty(), "{faults:#?}");
 }

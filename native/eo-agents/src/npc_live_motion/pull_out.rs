@@ -683,6 +683,18 @@ struct Live {
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
 
+/// The head joint before and after the last arm solve (place in the body's frame, world scale,
+/// and turn): reaching in after a driver bends the whole body.
+static LEAN: Mutex<Option<[(Vec3, Quat); 2]>> = Mutex::new(None);
+
+/// How far the drawn reach carried `point` of the head (from its joint, in its frame) since the
+/// body's own pose, in the body's frame (m). Zero while nothing is reached for. The player's eye
+/// rides on it: at the pose alone, one looks down on one's own back.
+pub fn head_lean(point: Vec3) -> Vec3 {
+    let lean = *LEAN.lock().unwrap_or_else(|e| e.into_inner());
+    lean.map_or(Vec3::ZERO, |[(from, before), (to, after)]| (to + after * point) - (from + before * point))
+}
+
 /// The joints of a drawn person in the world, or `None` when not measurable.
 fn joints(lib: &Library, person: &GpuAgent, bind: &[[f32; 3]]) -> Option<BipPose> {
     let mesh = lib.meshes.get(*lib.models.get(person.model as usize)?.meshes.first()? as usize)?;
@@ -696,6 +708,7 @@ fn joints(lib: &Library, person: &GpuAgent, bind: &[[f32; 3]]) -> Option<BipPose
 /// reach for nothing or only part of the way.
 pub fn hands(lib: &Library, person: &mut GpuAgent, driver: Option<(GpuAgent, Posture)>, rows: &mut Vec<[f32; 4]>) -> [Option<f32>; 2] {
     let none = [None; 2];
+    *LEAN.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let Some(live) = LIVE.lock().unwrap_or_else(|e| e.into_inner()).take() else { return none };
     if live.aim.iter().all(Option::is_none) || person.model != lib.meta.player_model {
         return none;
@@ -741,6 +754,8 @@ pub fn hands(lib: &Library, person: &mut GpuAgent, driver: Option<(GpuAgent, Pos
         let (_, _, wrist, middle) = arm(hand == RIGHT);
         Some((pose.pos[wrist].lerp(pose.pos[middle], 0.75).lerp(point, weight), weight))
     });
+    let head = |pose: &BipPose| (pose.pos[pp::J_HEAD] * scale, pose.dq[pp::J_HEAD]);
+    let before = head(&pose);
     let mut faces = [Vec3::NEG_Y; 2];
     // Twice over both: leaning for one arm moves the other's shoulder.
     for _ in 0..2 {
@@ -764,6 +779,7 @@ pub fn hands(lib: &Library, person: &mut GpuAgent, driver: Option<(GpuAgent, Pos
         let palm = pose.pos[wrist].lerp(pose.pos[middle], 0.75) + faces[hand] * wheel_grip::PALM_HALF_M;
         (weight >= 1.0).then(|| palm.distance(goal) * scale)
     });
+    *LEAN.lock().unwrap_or_else(|e| e.into_inner()) = Some([before, head(&pose)]);
     rows.clear();
     crate::hero_locomotion::write_skin_rows_exact(&pose, bind, rig_joints, rows);
     person.model = model;

@@ -37,6 +37,8 @@ pub struct Frame {
     pub walk_metres: f64,
     pub walk_speed: f64,
     pub door: Option<(usize, f32)>,
+    /// The door is somebody else's and stays shut ([`Transfer::try_door`]): no car of the player's.
+    pub trying: bool,
     /// (`--car-openings`) What the body does beside its baked pose ([`pose_body`]).
     pub live: Live,
 }
@@ -572,7 +574,7 @@ pub fn pilot(player: &Player, world: &CollisionWorld) -> Option<Frame> {
     let boat = h.deck_boat(&world.physics, i)?;
     let local = h.interior(i).and_then(|d| d.helm);
     let (position, posture) = pilot_position(&boat, local.unwrap_or(DVec3::Y * boat.hull.freeboard()), local.is_some());
-    Some(Frame { driver: None, position, orientation: boat.rotation, posture: Some(posture), walk_metres: 0.0, walk_speed: 0.0, door: None, live: Live::default() })
+    Some(Frame { driver: None, position, orientation: boat.rotation, posture: Some(posture), walk_metres: 0.0, walk_speed: 0.0, door: None, trying: false, live: Live::default() })
 }
 
 impl Transfer {
@@ -840,11 +842,12 @@ impl Transfer {
     pub fn frame(&self, player: &Player, world: &CollisionWorld) -> Option<Frame> {
         let time = self.elapsed(player).min(self.duration);
         let mut frame = Frame { driver: None, position: DVec3::ZERO, orientation: DQuat::from_rotation_y(self.yaw),
-            posture: None, walk_metres: 0.0, walk_speed: WALK_MPS, door: None, live: Live::default() };
+            posture: None, walk_metres: 0.0, walk_speed: WALK_MPS, door: None, trying: false, live: Live::default() };
         match &self.target {
             Target::Try { route, length, turn } => {
                 let walk_time = length / WALK_MPS;
                 let take = self.pull.as_ref()?;
+                frame.trying = true;
                 if time < walk_time {
                     frame.walk_metres = time * WALK_MPS;
                     let (position, direction) = point_on_path(route, frame.walk_metres);
@@ -852,7 +855,9 @@ impl Transfer {
                     frame.orientation = DQuat::from_rotation_y(yaw_of(direction, self.yaw));
                 } else {
                     let (first, scene) = (take.at(0.0), take.at((time - walk_time) as f32));
-                    let moved = take.roots(&scene)[0] - take.roots(&first)[0];
+                    // (the scene last: the arms are solved for the one `roots` placed last)
+                    let start = take.roots(&first)[0];
+                    let moved = take.roots(&scene)[0] - start;
                     frame.position = *route.last()? + DQuat::from_rotation_y(*turn) * moved.as_dvec3();
                     frame.orientation = DQuat::from_rotation_y(turn + f64::from(scene.player.yaw));
                     frame.posture = Some(Posture::car_entry(scene.player_entry, 0.46));

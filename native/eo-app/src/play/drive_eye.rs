@@ -2,7 +2,7 @@
 //! down the road, with a little give of the head under braking and in turns. Its numbers are the
 //! live settings `car/cockpit` (eo-assets data/settings.json), for every body or one.
 
-use eo_agents::{library::Library, occupants::{self, Posture}};
+use eo_agents::{library::Library, npc_live_motion::pull_out, occupants::{self, Posture}};
 use eo_assets::material_live::scoped_revision;
 use eo_data::{scoped::Here, vehicle_profile::OpeningKind};
 use eo_player::{CameraView, Mode, Player, camera::{DriveCamera, drive, head::{self, HeadPose}}, world::{CollisionWorld, layer}};
@@ -469,6 +469,11 @@ impl DriveEye {
             _ => boarding.and_then(|_| player.nearby_vehicle(cw)),
         };
         let transfer = boarding.filter(|f| head::flow() && matches!(f.posture, None | Some(Posture::Entry(_) | Posture::HighEntry(_))));
+        if let Some(frame) = transfer.filter(|f| f.trying && player.mode == Mode::OnFoot) {
+            self.at_a_door(view, player, lib, frame, dt).show(view, 1.0);
+            view.body_visible = true;
+            return Some(self.numbers.near_m as f32);
+        }
         let Some(i) = car.filter(|_| boarding.is_none() || transfer.is_some()) else {
             self.head = Head::default();
             self.transfer = None;
@@ -514,30 +519,12 @@ impl DriveEye {
         let turn = rotation * DQuat::from_rotation_y(give.yaw) * look(&n, yaw, cam.pitch) * DQuat::from_rotation_x(give.pitch) * DQuat::from_rotation_z(give.roll);
         let mut lens = Lens { eye: datum + rotation * (eye + give.offset), turn, fov: n.fov_deg };
         if let Some(frame) = transfer {
-            let entering = matches!(player.mode, Mode::OnFoot);
-            let age = self.transfer.map_or(0.0, |(age, _)| age + dt);
-            self.transfer = Some((age, entering));
-            let phase = frame.posture.map(|p| match p {
-                Posture::Entry(t) | Posture::HighEntry(t) => t,
-                _ => 0.0,
-            });
-            let body = Body { feet: frame.position, turn: frame.orientation, phase, entering };
-            let street = facing(player.yaw, player.pitch);
-            let street = Lens { eye: lens.eye, turn: street, fov: self.shown.filter(|_| age == 0.0).map_or(view.fov_deg, |s| s.fov) };
+            let (body, street, age) = self.on_the_way(view, player, frame, lens.eye, dt);
             // the seat's eye from the feet of the seated body
             let from_feet = lens.eye - (datum + rotation * seat);
-            let mut to = through(body, from_feet, lens, street, age);
+            let to = through(body, from_feet, lens, street, age);
             // the eye goes with the drawn head (through the door, down, into the seat)
-            let face = face_of(lib, frame.posture, &frame.live, frame.orientation);
-            let last = self.face.unwrap_or_else(|| {
-                self.shown.map(|s| body.turn.inverse() * (s.eye - body.feet)).filter(|l| l.distance(face) < 0.6).unwrap_or(face)
-            });
-            let (local, eye) = head_eye(last, face, body, lens.eye, dt);
-            self.face = Some(local);
-            to.eye = eye;
-            to.turn = self.shown.map_or(to.turn, |s| turned(s.turn, to.turn, dt));
-            lens = to;
-            self.handing = true;
+            lens = self.on_the_head(lib, frame, body, to, lens.eye, dt);
         } else {
             self.transfer = None;
             self.face = None;
@@ -557,6 +544,43 @@ impl DriveEye {
         // the seated body is drawn: its arms on the wheel (the shader leaves out its head)
         view.body_visible = true;
         Some(n.near_m as f32)
+    }
+
+    /// One frame on of the transfer under way: the body of `frame`, the player's own look with the
+    /// eye at `eye`, and the seconds since it began.
+    fn on_the_way(&mut self, view: &CameraView, player: &Player, frame: &crate::boarding::Frame, eye: DVec3, dt: f64) -> (Body, Lens, f64) {
+        let entering = matches!(player.mode, Mode::OnFoot);
+        let age = self.transfer.map_or(0.0, |(age, _)| age + dt);
+        self.transfer = Some((age, entering));
+        let phase = frame.posture.map(|p| match p {
+            Posture::Entry(t) | Posture::HighEntry(t) => t,
+            _ => 0.0,
+        });
+        let fov = self.shown.filter(|_| age == 0.0).map_or(view.fov_deg, |s| s.fov);
+        (Body { feet: frame.position, turn: frame.orientation, phase, entering }, Lens { eye, turn: facing(player.yaw, player.pitch), fov }, age)
+    }
+
+    /// `to` with its eye on the head of `frame`'s drawn body, bent as it reaches in for a driver,
+    /// and its look no faster than a neck.
+    fn on_the_head(&mut self, lib: Option<&Library>, frame: &crate::boarding::Frame, body: Body, to: Lens, seat_eye: DVec3, dt: f64) -> Lens {
+        let lean = pull_out::head_lean(glam::Vec3::new(0.0, FACE_UP_M, FACE_AHEAD_M)).as_dvec3();
+        let face = face_of(lib, frame.posture, &frame.live, frame.orientation) + lean;
+        let last = self.face.unwrap_or_else(|| {
+            self.shown.map(|s| body.turn.inverse() * (s.eye - body.feet)).filter(|l| l.distance(face) < 0.6).unwrap_or(face)
+        });
+        let (local, eye) = head_eye(last, face, body, seat_eye, dt);
+        self.face = Some(local);
+        self.handing = true;
+        Lens { eye, turn: self.shown.map_or(to.turn, |s| turned(s.turn, to.turn, dt)), ..to }
+    }
+
+    /// The eye at a door that is only tried (locked): on the player's own feet all the time.
+    fn at_a_door(&mut self, view: &CameraView, player: &Player, lib: Option<&Library>, frame: &crate::boarding::Frame, dt: f64) -> Lens {
+        let (body, street, age) = self.on_the_way(view, player, frame, frame.position + DVec3::Y * STAND_EYE_M, dt);
+        let to = through(body, DVec3::Y * STAND_EYE_M, street, street, age);
+        let lens = self.on_the_head(lib, frame, body, to, street.eye, dt);
+        self.shown = Some(lens);
+        lens
     }
 }
 
@@ -891,6 +915,42 @@ mod tests {
         let share = leaf.clear(aim, eye);
         assert!(share < 1.0 && aim.lerp(eye, share).z < 0.5 - SKIN_M, "{share}");
         assert_eq!(leaf.clear(aim, DVec3::new(1.4, 1.0, -3.0)), 1.0);
+    }
+
+    /// A locked door tried from the eye: no car of the player's is there, and the view stays with
+    /// the player, from the first frame of the walk to the last yank (it went out behind them).
+    #[test]
+    fn the_eye_stays_at_a_door_that_does_not_open() {
+        use eo_player::world::BuildingSet;
+        struct Flat;
+        impl eo_player::world::GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0.0 }
+            fn surface_tile(&self, _: eo_player::world::TileKey) -> Option<eo_player::world::SurfaceMesh> { None }
+        }
+        let mut world = CollisionWorld::new(std::sync::Arc::new(Flat), std::sync::Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, 60.0);
+        let mut player = Player::new(DVec3::new(0.0, 0.0, 0.0), 0.0);
+        // the chase view, metres behind, is what play.rs hands over during a transfer
+        let behind = player.camera(&world, 1.0 / 60.0, 16.0 / 9.0);
+        let on_foot = Lens { eye: DVec3::Y * STAND_EYE_M, turn: facing(player.yaw, player.pitch), fov: behind.fov_deg };
+        assert!(behind.eye.distance(on_foot.eye) > 1.0);
+        let mut eye = DriveEye { shown: Some(on_foot), ..Default::default() };
+        let mut last = on_foot;
+        for k in 0..180 {
+            let t = f64::from(k) / 60.0;
+            let walk = (t / 0.6).min(1.0);
+            let frame = crate::boarding::Frame {
+                driver: None, position: DVec3::new(0.0, 0.0, walk), orientation: DQuat::from_rotation_y(-1.5 * walk),
+                posture: (walk >= 1.0).then_some(Posture::Entry(0.15)), walk_metres: walk, walk_speed: 0.0, door: None, trying: true, live: Default::default(),
+            };
+            let lens = eye.at_a_door(&behind, &player, None, &frame, 1.0 / 60.0);
+            assert!(lens.eye.distance(frame.position + DVec3::Y * STAND_EYE_M) < 0.3, "frame {k}: the eye is at {}", lens.eye);
+            assert!(lens.eye.distance(last.eye) < 0.08 && lens.turn.angle_between(last.turn) <= TURN_MAX_RAD_S / 60.0 + 1e-9, "frame {k}: a cut");
+            last = lens;
+        }
+        // facing the door, and back to the street's view from there without a cut
+        assert!((last.turn * DVec3::Z).dot(DQuat::from_rotation_y(-1.5) * DVec3::Z) > 0.95);
+        assert!(eye.handing && eye.transfer.is_some());
     }
 
     /// A jam: a car or a bus stands `gap` behind the player's own, which waits.
