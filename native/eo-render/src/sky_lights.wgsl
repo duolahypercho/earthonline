@@ -876,6 +876,7 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
 const SHOP_INT_TUBE_Z: u32 = 32769u;
 const SHOP_INT_TUBE_X: u32 = 32770u;
 const SHOP_INT_TUBE_Y: u32 = 32771u;
+const SHOP_INT_SHADE: u32 = 32772u;
 const SHOP_INT_SHADOW_FLAG: u32 = 65536u;
 const INTERIOR_SHADOW_LIGHT_KIND: u32 = 11u;
 
@@ -919,6 +920,9 @@ fn lt_interior_shop(p: ShopLamp) {
     if (base_kind == SHOP_INT_TUBE_Y) {
         l.cos_outer = -1.10;
         l.cos_inner = -0.40;
+    } else if (base_kind == SHOP_INT_SHADE) {
+        l.cos_outer = -0.01;
+        l.cos_inner = 0.60;
     } else if (base_kind == SHOP_INT_TUBE_X) {
         l.cos_outer = -0.33;
         l.cos_inner = 0.45;
@@ -1058,7 +1062,7 @@ fn lights_shops(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i < min(u32(lt.shops.x), arrayLength(&lt_shops))) {
         let tube = lt_shops[i];
         let kind = tube.kind & ~SHOP_INT_SHADOW_FLAG;
-        if (kind == SHOP_INT_TUBE_X || kind == SHOP_INT_TUBE_Y || kind == SHOP_INT_TUBE_Z) {
+        if (kind == SHOP_INT_TUBE_X || kind == SHOP_INT_TUBE_Y || kind == SHOP_INT_TUBE_Z || kind == SHOP_INT_SHADE) {
             // The tag identifies the fixture. Its direction only shapes the
             // beam. An inactive tagged tube cannot become a shop window.
             if (tube.span >= 24.0) { lt_interior_shop(tube); }
