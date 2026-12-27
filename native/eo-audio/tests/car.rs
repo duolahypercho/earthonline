@@ -292,7 +292,8 @@ fn doors_bumps_shots_and_rumble() {
     println!("rumble small blow {small:.2}, big blow {big:.2}");
     assert!(big > 2.0 * small && big > 0.6);
     r.keep("doors-bumps");
-    assert!(r.out.iter().all(|v| v.is_finite() && v.abs() < 0.89));
+    // (a hard slam reaches the master's limiter: its ceiling)
+    assert!(r.out.iter().all(|v| v.is_finite() && v.abs() <= 0.901));
 }
 
 /// The conditions the reference recordings were made in, one WAV each, for the comparison table

@@ -481,8 +481,9 @@ impl Synth {
             self.in_lp[1] += in_a * (self.in_lp[0] - self.in_lp[1]);
             self.boom += boom_a * (y - self.boom);
             let heard = y + (self.in_lp[1] - y) * muffle + 0.3 * muffle * self.boom;
-            // the bulkhead and the glass take some 8 dB
-            *x = heard * (1.0 - 0.6 * muffle);
+            // the bulkhead and the glass take some 8 dB; the seat keeps more of it, as a driver
+            // hears it who also feels it
+            *x = heard * (1.0 - 0.35 * muffle) * ENGINE_LIFT;
         }
     }
 
@@ -587,7 +588,7 @@ impl Synth {
                 self.horn_lp += horn_a * (h - self.horn_lp);
                 y += 0.11 * self.horn * self.horn_lp * (1.0 - 0.35 * muffle);
             }
-            *x = y;
+            *x = y * ROAD_LIFT;
         }
         for i in 0..SHOTS {
             let Some(shot) = self.shots[i].shot else { continue };
@@ -742,6 +743,13 @@ pub struct CarAudio {
     pub shots: u64,
 }
 
+/// The player's own car in the city's mix, 9 dB up, and what runs on (the engine; the tyres, the wind
+/// and the horn) up again over its doors and blows: at full throttle it lay under the city's own bed,
+/// and it is what one drives by. The master's limiter holds a crash.
+const OWN_CAR_GAIN: f32 = 2.8;
+const ENGINE_LIFT: f32 = 2.3;
+const ROAD_LIFT: f32 = 1.8;
+
 impl CarAudio {
     /// Where the player stands when in no car: a lock tried there is heard there.
     pub fn set_near(&mut self, at: [f32; 3]) {
@@ -835,7 +843,7 @@ impl CarAudio {
             source: Source::Car(part),
             bus: Bus::Effects,
             priority: 7,
-            gain: 1.0,
+            gain: OWN_CAR_GAIN,
             pitch: 1.0,
             pan: 0.0,
             spatial: Some(Spatial { pos, vel, falloff: Falloff::new(4.0, 250.0, 1.0), doppler: 0.0 }),
