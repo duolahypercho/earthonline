@@ -181,7 +181,8 @@ pub struct CineUniform {
     /// (EV; 0 metered); z (`--true-sunset`) the dusk's largest under-correction (EV).
     pub cam10: [f32; 4],
     /// (`--room-exposure`) x the doorway meter's largest move (EV), y the doorway's shadow lift
-    /// (EV), z a room's window hold (EV). `cam10.w` is the doorway's weight.
+    /// (EV), z a room's window hold (EV), w `eye_jumped`'s level this frame (the meter starts at
+    /// its own reading). `cam10.w` is the doorway's weight.
     pub cam11: [f32; 4],
 }
 
@@ -767,7 +768,7 @@ pub const CAM_SHADE_SLOTS: u64 = 8;
 /// (`--room-exposure`) its histogram slots after those: a room's mid-tone red, green, blue
 /// (each over its luminance, x weight) and weight.
 /// Then the frame's block count and the histogram of its near blocks (the sunlit share).
-pub const CAM_ROOM_SLOTS: u64 = 4 + 1 + 32 + 32;
+pub const CAM_ROOM_SLOTS: u64 = 4 + 1 + 32 + 32 + 64;
 /// (`--sunlit-meter`) the meter's histogram buffer's slots after the white balance's
 /// (cine_camera.wgsl `cam_build`): the surfaces' weight, the sunlit weight, and the
 /// sunlit blocks' EV over `CAM_SUNLIT_EV[0]` summed by weight (x 64).
@@ -3009,6 +3010,8 @@ pub struct CineGpu {
     portrait_dof: Mutex<Option<(f32, f32)>>,
     /// (`--room-exposure`) how far the eye looks into a room from outside (0..1).
     doorway: Mutex<f32>,
+    /// (`--room-exposure`) the eye jumped or turned right round since the last frame.
+    jumped: Mutex<u8>,
     /// (eo-app `--clip`) the clip's own lens `(focus_m, f_number)`, None as before.
     clip_lens: Mutex<Option<(f32, f32)>>,
 }
@@ -3323,7 +3326,7 @@ impl CineGpu {
                 .collect()
         };
         let camera = camera_in.then(|| CameraGpu::new(device));
-        Self { pipeline, bgl, uniform, uniform_upstream, photo, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None), doorway: Mutex::new(0.0), clip_lens: Mutex::new(None) }
+        Self { pipeline, bgl, uniform, uniform_upstream, photo, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None), doorway: Mutex::new(0.0), jumped: Mutex::new(0), clip_lens: Mutex::new(None) }
     }
 
     /// One bind group per post source (the HDR scene, the resolved history 0, 1).
@@ -3433,6 +3436,10 @@ impl CineGpu {
     /// (`--npc-hero`) Focus the camera model's depth of field on `(focus_m, f_number)`; None: its own focus.
     pub(crate) fn set_clip_lens(&self, lens: Option<(f32, f32)>) {
         *self.clip_lens.lock().unwrap() = lens;
+    }
+
+    pub(crate) fn set_jumped(&self, jumped: u8) {
+        *self.jumped.lock().unwrap() = jumped;
     }
 
     pub(crate) fn set_doorway(&self, weight: f32) {
@@ -3575,7 +3582,7 @@ impl CineGpu {
             // opening, and how far a room's view out of its windows is held down
             u.cam10[3] = *self.doorway.lock().unwrap() * crate::natural_sky::room_exposure();
             let ev = |name: &str, dflt: u32| crate::lab::toggle_u32(name, dflt).min(300) as f32 / 100.0;
-            u.cam11 = [ev("door_meter_centi", 150), ev("door_lift_centi", 100), ev("window_hold_centi", 40), 0.0];
+            u.cam11 = [ev("door_meter_centi", 150), ev("door_lift_centi", 100), ev("window_hold_centi", 80), f32::from(*self.jumped.lock().unwrap())];
         }
         if camera && crate::look::shader_features().portrait_dof {
             if let Some((focus_m, f_num)) = *self.portrait_dof.lock().unwrap() {
@@ -5377,31 +5384,75 @@ mod clip_lens_tests {
         }
     }
 
-    /// (`--room-exposure`) the sunlit cut against the k1-int stills' linear frames. For each: the
-    /// room's metered mean (EV100 it would be printed at with no cut), the share of it that is
-    /// near, warm and 2.5 EV over that mean (work/LIGHT/room/k2.py on the .scene.pfm), and the
-    /// wanted EV100. Window panes are neutral and do not count.
+    /// (`--room-exposure`) a room's picture median is its target: 0.425 by day (a day room, a
+    /// shop, a station, a garage), 0.35 after dark (a home by its lamps). Against the n1-int
+    /// linear frames (work/LIGHT/room/n3.py) the printed median is on target in every one.
     #[test]
-    fn a_sun_patch_closes_the_room_and_a_window_does_not() {
-        let cut = |share: f64| 1.1 * eo_look::math::smoothstep(0.04, 0.10, share);
-        for (name, uncut_ev, share, want) in [
-            ("13b-home-0000", 6.75, 0.123, 7.6),
-            ("13b-home-0080", 7.47, 0.163, 8.8),
-            ("13b-home-0160", 8.06, 0.161, 9.15),
-            ("11_kitchen_counter_and_window", 7.04, 0.148, 8.15),
-            ("07_living_room_window", 6.28, 0.025, 6.2),
-        ] {
-            let ev: f64 = uncut_ev + cut(share);
-            assert!((ev - want).abs() <= 0.26, "{name}: EV {ev:.2}");
+    fn a_rooms_print_median_is_its_target() {
+        // the window hold (hyper_tonemap) never turns the curve back
+        let hold = |x: f64| {
+            let t = ((x - 3.0) / 5.0).clamp(0.0, 1.0);
+            x * (-0.8 * t * t * (3.0 - 2.0 * t)).exp2()
+        };
+        assert!((0..1000).all(|i| hold(3.0 + i as f64 * 0.005) < hold(3.005 + i as f64 * 0.005)));
+        let srgb = |v: f64| if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        let curve = |x: f64, toe: f64| {
+            let q = x.powf(1.45);
+            let c = q / (1.0 + q);
+            c * (c / (c + 0.039)).powf(toe)
+        };
+        for (target, linear) in [(0.425, 0.151), (0.35, 0.1005)] {
+            for toe in [0.27, 0.17] {
+                let (mut lo, mut hi) = (-12.0f64, 6.0f64);
+                for _ in 0..24 {
+                    let at = 0.5 * (lo + hi);
+                    if curve(at.exp2(), toe) < linear { lo = at } else { hi = at }
+                }
+                assert!((srgb(curve(lo.exp2(), toe)) - target).abs() < 0.005, "{target} {toe}");
+                // in the picture, never over a plain mid-grey reading (18 %) by 0.6 stop
+                assert!((linear / 0.18f64).log2() < 0.6, "{linear}");
+            }
         }
-        // the rooms read dark brown with no sun in them: nothing is taken off
-        assert!(cut(0.000) == 0.0 && cut(0.002) == 0.0);
         let w = crate::wgsl!("cine_camera.wgsl");
-        for part in ["const CAM_ROOM_SUN_SHARE: vec2<f32> = vec2<f32>(0.04, 0.10);", "const CAM_ROOM_SUN_CUT_EV: f32 = 1.1;",
-            "cs.r > CAM_ROOM_SUN_WARM * cs.b",
+        for part in ["const CAM_ROOM_PRINT_DAY: f32 = 0.151;", "const CAM_ROOM_PRINT_NIGHT: f32 = 0.1005;", "cs.r > CAM_ROOM_SUN_WARM * cs.b",
             "room_ev = log2(0.18 * CAM_CD_PER_UNIT / max(look.key.w, 1e-12) * 100.0 / 12.5) - cine.cam10.y;"] {
             assert!(w.contains(part), "{part}");
         }
+    }
+
+    /// (`--room-exposure`) a cut: two readings far apart and a jumped eye, the meter is the
+    /// second at once, and follows its reading while the room's light settles; a walk does not.
+    #[test]
+    fn a_cut_starts_the_meter_at_its_own_reading() {
+        // (cine_camera.wgsl: `cut` or a settling frame takes the target; else the crossing's step)
+        let frame = |ev: f64, target: f64, cut: bool, settle: &mut f64, dt: f64| {
+            if cut {
+                *settle = -1.0;
+                return target;
+            }
+            if *settle < 0.0 {
+                *settle = (*settle + dt).min(0.0);
+                return target;
+            }
+            ev + (target - ev).signum() * (target - ev).abs().min(4.0 * dt)
+        };
+        let (mut settle, dt) = (0.0, 1.0 / 60.0);
+        let (street, room) = (-2.5, -7.9);
+        let first = frame(street, room, true, &mut settle, dt);
+        assert_eq!(first, room);
+        assert_eq!(frame(first, room - 0.7, false, &mut settle, dt), room - 0.7, "the light still settling");
+        let mut no_cut = 0.0;
+        assert!((frame(street, room, false, &mut no_cut, dt) - street).abs() < 0.1, "a walk adapts over time");
+        let w = crate::wgsl!("cine_camera.wgsl");
+        for part in ["let jumped = cine.cam11.w > 1.5 ||", "crossing = -CAM_SETTLE_S;", "} else if (!cut && crossing < 0.0) {"] {
+            assert!(w.contains(part), "{part}");
+        }
+        let at = ([0.0f32, 1.6, 0.0], [1.0f32, 0.0, 0.0]);
+        let level = |eye, fwd| crate::look::eye_jumped(at, (eye, fwd));
+        assert_eq!(level([0.0, 1.6, 1.5], [1.0, 0.0, 0.0]), 1);
+        assert_eq!(level(at.0, [0.0, 0.0, 1.0]), 1);
+        assert_eq!(level([30.0, 1.6, 0.0], [1.0, 0.0, 0.0]), 2);
+        assert_eq!(level([0.05, 1.6, 0.0], [0.99, 0.0, 0.14]), 0);
     }
 
     /// (`--room-exposure`) deep shade by day reads (cine_camera.wgsl), from the c0 frames: the

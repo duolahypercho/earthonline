@@ -87,7 +87,7 @@ const CAM_SHADE_SLOT: u32 = CAM_SUNLIT_SLOT + 3u;
 // the balance goes for a mild and a strong cast (log2 red over blue), its limits, and the
 // meter's range (EV). The curve, the daylit key and the mild balance were fitted to the offline
 // reference of the stucco home's living room (mean error 3 of 255).
-var<workgroup> wg_room: array<atomic<u32>, 69>;
+var<workgroup> wg_room: array<atomic<u32>, 133>;
 // (the sunlit share: blocks nearer than this are the room's, not the window's view; how far over
 // the room's mean a sunlit one stands; the share of the frame at which the key starts to close and
 // has closed, and by how much, EV)
@@ -97,7 +97,6 @@ const CAM_ROOM_SUN_OVER_EV: f32 = 2.5;
 // window's pane, which stand neutral to blue; red over blue at least this)
 const CAM_ROOM_SUN_WARM: f32 = 2.2;
 const CAM_ROOM_SUN_SHARE: vec2<f32> = vec2<f32>(0.04, 0.10);
-const CAM_ROOM_SUN_CUT_EV: f32 = 1.1;
 const CAM_ROOM_SUN_BIN_EV: f32 = (CAM_HIST_HI - CAM_HIST_LO) / 32.0;
 // (the room's meter is slow, 1/s, for a change of under an EV or two: the camera moving in a room
 // does not pump it)
@@ -118,10 +117,15 @@ const CAM_OPEN_EV_S: f32 = 4.0;
 const CAM_CLOSE_EV_S: f32 = 7.0;
 const CAM_ROOM_SLOT: u32 = CAM_SHADE_SLOT + 8u;
 const CAM_ROOM_SCALE: f32 = 256.0;
-const CAM_ROOM_OVER_MEDIAN_EV: f32 = 2.5;
-const CAM_ROOM_WINDOW: vec2<f32> = vec2<f32>(0.2, 0.8);
-const CAM_ROOM_KEY_EV: vec2<f32> = vec2<f32>(-2.0, -1.5);
-const CAM_ROOM_CD: vec2<f32> = vec2<f32>(2.0, 12.0);
+// (the print's median, display-linear, by day and after the sun is 6 deg under: 0.425 and 0.35 in
+// the picture's own values; a day room and a shop sit at the first, a lamplit home at night at the
+// second)
+const CAM_ROOM_PRINT_DAY: f32 = 0.151;
+const CAM_ROOM_PRINT_NIGHT: f32 = 0.1005;
+const CAM_ROOM_MED_BIN_EV: f32 = (CAM_HIST_HI - CAM_HIST_LO) / 64.0;
+// (after a cut or a jump the meter is its own reading, frame by frame, for this long: the room's
+// light settles over the first frames)
+const CAM_SETTLE_S: f32 = 1.0;
 const CAM_ROOM_WB_DEGREE: vec2<f32> = vec2<f32>(0.2, 0.6);
 const CAM_ROOM_WB_CAST: vec2<f32> = vec2<f32>(0.85, 1.6);
 const CAM_ROOM_WB_LIMIT: vec2<f32> = vec2<f32>(0.7, 1.45);
@@ -187,8 +191,8 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
     if (SF_CAM_SHADE_BAL && li < 8u) {
         atomicStore(&wg_shade[li], 0u);
     }
-    if (li < 69u) {
-        atomicStore(&wg_room[li], 0u);
+    for (var i = li; i < 133u; i = i + 64u) {
+        atomicStore(&wg_room[i], 0u);
     }
     if ((SF_CAM_FLARE || SF_CAM_ANAMORPHIC) && li == 0u) {
         atomicStore(&wg_star, 0u);
@@ -304,6 +308,8 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
                 let u = l + log2(max(cam_state.gain, 1e-6)) - log2(0.18);
                 let w = cam_meter_weight(uv) * smoothstep(-4.0, -3.0, u) * (1.0 - smoothstep(2.0, 3.0, u));
                 atomicAdd(&wg_room[4], 1u);
+                // every block's light, unweighted: the picture's own median
+                atomicAdd(&wg_room[69u + u32(clamp((l - CAM_HIST_LO) / CAM_ROOM_MED_BIN_EV, 0.0, 63.0))], 1u);
                 if (am >= 2.0 && am - 2.0 < CAM_ROOM_NEAR_M && cs.r > CAM_ROOM_SUN_WARM * cs.b) {
                     let bin = u32(clamp((l - CAM_HIST_LO) / CAM_ROOM_SUN_BIN_EV, 0.0, 31.0));
                     atomicAdd(&wg_room[5u + bin], 1u);
@@ -365,10 +371,10 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
             atomicAdd(&cam_hist[CAM_SUNLIT_SLOT + li], v);
         }
     }
-    if (li < 69u) {
-        let v = atomicLoad(&wg_room[li]);
+    for (var i = li; i < 133u; i = i + 64u) {
+        let v = atomicLoad(&wg_room[i]);
         if (v > 0u) {
-            atomicAdd(&cam_hist[CAM_ROOM_SLOT + li], v);
+            atomicAdd(&cam_hist[CAM_ROOM_SLOT + i], v);
         }
     }
     if (SF_CAM_SHADE_BAL && li < 8u) {
@@ -869,40 +875,45 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         // takes a fifth of a mild cast of its mid-tones to three fifths of a strong one.
         let room_w = clamp(cine.cam10.x, 0.0, 1.0);
         if (room_w > 0.0 && total > 0.5) {
+            // the median of the frame's blocks, every one counting once
+            let blocks = f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 4u]));
+            var below = 0.0;
             var median = CAM_HIST_HI;
-            for (var b = 0u; b < CAM_HIST_BINS; b = b + 1u) {
-                if (wa_cum[b] >= 0.5 * total) {
-                    median = CAM_HIST_LO + (f32(b) + 0.5) / f32(CAM_HIST_BINS) * (CAM_HIST_HI - CAM_HIST_LO);
+            for (var b = 0u; b < 64u; b = b + 1u) {
+                let v = f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 69u + b]));
+                if (blocks > 0.5 && below + v >= 0.5 * blocks) {
+                    median = CAM_HIST_LO + (f32(b) + (0.5 * blocks - below) / max(v, 1.0)) * CAM_ROOM_MED_BIN_EV;
                     break;
                 }
+                below = below + v;
             }
-            let top = u32(clamp((median + CAM_ROOM_OVER_MEDIAN_EV - CAM_HIST_LO) / (CAM_HIST_HI - CAM_HIST_LO) * f32(CAM_HIST_BINS), 0.0, f32(CAM_HIST_BINS) - 1.0));
-            let kept = wa_cum[top];
-            var num = 0.0;
-            var den = 0.0;
-            var below = 0.0;
-            for (var b = 0u; b <= top; b = b + 1u) {
-                let cum = wa_cum[b];
-                let part = max(min(cum, CAM_ROOM_WINDOW.y * kept) - max(below, CAM_ROOM_WINDOW.x * kept), 0.0);
-                num = num + part * (CAM_HIST_LO + (f32(b) + 0.5) / f32(CAM_HIST_BINS) * (CAM_HIST_HI - CAM_HIST_LO));
-                den = den + part;
-                below = cum;
-            }
-            if (den > 0.5) {
-                let mean = num / den;
-                let cd = exp2(mean) / max(look.key.w, 1e-12) * CAM_CD_PER_UNIT;
-                let day = clamp(log(cd / CAM_ROOM_CD.x) / log(CAM_ROOM_CD.y / CAM_ROOM_CD.x), 0.0, 1.0);
+            if (blocks > 0.5 && median < CAM_HIST_HI) {
                 // direct sun in the room: a photographer closes, so the patch keeps its pattern
                 var sunlit = 0.0;
-                let over = (mean + CAM_ROOM_SUN_OVER_EV - CAM_HIST_LO) / CAM_ROOM_SUN_BIN_EV;
+                let over = (median + CAM_ROOM_SUN_OVER_EV - CAM_HIST_LO) / CAM_ROOM_SUN_BIN_EV;
                 for (var b = 0u; b < 32u; b = b + 1u) {
                     sunlit = sunlit + f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 5u + b])) * clamp(f32(b) + 1.0 - over, 0.0, 1.0);
                 }
                 let share = sunlit / max(f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 4u])), 1.0);
                 let patch_w = smoothstep(CAM_ROOM_SUN_SHARE.x, CAM_ROOM_SUN_SHARE.y, share) * smoothstep(0.0, 0.05, skyu.atmo.y);
-                let cut_ev = CAM_ROOM_SUN_CUT_EV * patch_w;
                 room_sun = patch_w;
-                var room_ev = clamp(mix(CAM_ROOM_KEY_EV.x, CAM_ROOM_KEY_EV.y, day) - cut_ev - mean, -4.0, CAM_ROOM_MOST_EV);
+                // the median is printed at the target on the room's curve (with a sun patch the
+                // toe is eased): a room is as bright in the picture as its kind is printed,
+                // whatever its light
+                let day = smoothstep(-6.0, 0.0, degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0))));
+                let want = mix(CAM_ROOM_PRINT_NIGHT, CAM_ROOM_PRINT_DAY, day);
+                let toe = mix(0.27, 0.17, patch_w);
+                var lo = -12.0;
+                var hi = 6.0;
+                for (var k = 0; k < 24; k = k + 1) {
+                    let at = 0.5 * (lo + hi);
+                    if (cam_room_curve(exp2(at), toe) < want) {
+                        lo = at;
+                    } else {
+                        hi = at;
+                    }
+                }
+                var room_ev = clamp(lo - median, -4.0, CAM_ROOM_MOST_EV);
                 // (lab toggle `room_ev_centi`, `cam10.y`: a shot's EV100 held by hand; the gain
                 // that gives it, from the hour's exposure, ISO 2720's K = 12.5)
                 if (cine.cam10.y > 0.0) {
@@ -919,7 +930,7 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                 var g = clamp(pow(1.0 / max(cast_rgb, vec3<f32>(1e-4)), vec3<f32>(degree)), vec3<f32>(CAM_ROOM_WB_LIMIT.x), vec3<f32>(CAM_ROOM_WB_LIMIT.y));
                 g = g / max(lk_luma(g), 1e-4);
                 var k = 1.0;
-                if (st.wb_ok > 0.5 && st.init > 0.5 && skyu.taa.y >= 0.5) {
+                if (st.wb_ok > 0.5 && st.init > 0.5 && skyu.taa.y >= 0.5 && cine.cam11.w < 0.5) {
                     k = 1.0 - exp(-clamp(skyu.taa.w, 1.0 / 240.0, 0.25) * CAM_ADAPT_RATE);
                 }
                 st.wb_r = mix(select(1.0, st.wb_r, st.wb_ok > 0.5), g.r, k);
@@ -962,7 +973,9 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         }
         let target_ev = ev_hour + corr;
         // a cut (no history), the first frame, or a far jump snaps; else converge.
-        let cut = skyu.taa.y < 0.5 || st.init < 0.5 || !(abs(st.ev - target_ev) < 12.0);
+        // (`cam11.w`: the CPU saw the eye jump or turn right round in a room)
+        let jumped = cine.cam11.w > 1.5 || (cine.cam11.w > 0.5 && (cine.cam10.x > 0.0 || st.room_prev > 0.0));
+        let cut = skyu.taa.y < 0.5 || st.init < 0.5 || jumped || !(abs(st.ev - target_ev) < 12.0);
         var ev = target_ev;
         if (!cut) {
             let dt = clamp(skyu.taa.w, 1.0 / 240.0, 0.25);
@@ -991,14 +1004,22 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         // of over 1.5 stops, the meter is made up in stops a second (no overshoot: a step never
         // passes the target), for long enough to arrive; only within a room is it slow.
         let share_now = clamp(cine.cam10.x, 0.0, 1.0);
+        let in_cut_room = cine.cam11.x > 0.0 && (share_now > 0.0 || st.room_prev > 0.0);
         var crossing = select(st.crossing, 0.0, cut || !(st.crossing == st.crossing));
+        if (cut && (in_cut_room || cine.cam11.w > 1.5)) {
+            crossing = -CAM_SETTLE_S;
+        }
         let in_rooms = cine.cam11.x > 0.0 && (share_now > 0.0 || st.room_prev > 0.0);
-        if (!cut && in_rooms && (abs(share_now - st.room_prev) > 0.01 || abs(target_ev - st.ev) > CAM_JUMP_EV)) {
+        if (!cut && crossing >= 0.0 && in_rooms && (abs(share_now - st.room_prev) > 0.01 || abs(target_ev - st.ev) > CAM_JUMP_EV)) {
             crossing = CAM_CROSSING_S;
         }
         // (a held exposure is the exposure at once)
         if (room_w > 0.0 && cine.cam10.y > 0.0) {
             ev = target_ev;
+        } else if (!cut && crossing < 0.0) {
+            // settling after a cut
+            ev = target_ev;
+            crossing = min(crossing + clamp(skyu.taa.w, 1.0 / 240.0, 0.25), 0.0);
         } else if (!cut && crossing > 0.0) {
             let dt = clamp(skyu.taa.w, 1.0 / 240.0, 0.25);
             let gap = target_ev - st.ev;
