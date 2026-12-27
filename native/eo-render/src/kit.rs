@@ -3027,6 +3027,10 @@ mod pressure_tests {
 
     #[test]
     fn plan_panes_are_an_object_of_their_own_that_starts_painted_and_lets_rays_through() {
+        // (`--interior-light`) an enterable house's other clear glass too, and no other building's
+        let house = PackBuilding { door_count: 2, tier_a_index_count: 9, plan_pane_index_count: 6, ..Default::default() };
+        let shut = PackBuilding { door_count: 0, ..house.clone() };
+        assert_eq!([ray_clear(&house, true), ray_clear(&house, false), ray_clear(&shut, true)], [9, 6, 6]);
         let b = PackBuilding { vertex_count: 3, index_count: 12, tier_a_index_count: 9, plan_pane_index_count: 6, ..Default::default() };
         let pack = Pack {
             rung: RUNG_NEAR,
@@ -4824,6 +4828,11 @@ impl Drop for KitRuntime {
     }
 }
 
+/// The indices at a building's tail that no ray meets.
+fn ray_clear(b: &PackBuilding, base: bool) -> u32 {
+    if base && b.door_count > 0 { b.tier_a_index_count.max(b.plan_pane_index_count) } else { b.plan_pane_index_count }
+}
+
 /// Build RT acceleration-structure geometries for a kit tile pack while excluding
 /// buildings claimed by hand-built landmarks (`GROUP_KIND_CLAIMED`), so cached kit
 /// packs never inject invisible opaque shells into `--rt-shadows`/`--rt-reflect`/`--rt-gi`.
@@ -4854,7 +4863,9 @@ fn build_rt_geoms(
             vertex_count: b.vertex_count,
             first_index: index_base + b.index_start,
             // a `fixed` plan's panes, the last indices, let rays through
-            index_count: b.index_count.saturating_sub(b.plan_pane_index_count) / 3 * 3,
+            // (`--interior-light`) and so do an enterable house's clear windows, or its rooms get
+            // no daylight by the rays; an enterable house is the one with a door of its own
+            index_count: b.index_count.saturating_sub(ray_clear(b, crate::room_base::asked())) / 3 * 3,
             material: palette_base,
             kind: ObjectKind::Kit as u32,
         });

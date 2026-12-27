@@ -322,9 +322,11 @@ fn open_house(e: &KitEntry) -> Vec<InteriorVolume> {
     let d = &e.door;
     let inner = &e.interior;
     let storeys = inner.floors.iter().zip(&inner.ceilings).map(|(f, c)| [f.0, c.0 + 0.1]).collect();
+    // (a plan that is not `fixed` lines no panes: its window openings are its windows)
     let panes = inner
         .panes
         .iter()
+        .chain(&inner.windows)
         .map(|p| {
             let (s, w) = ((p.s0 + p.s1) / 2.0, (p.w0 + p.w1) / 2.0);
             let (x, z) = p.basis.at(s, w);
