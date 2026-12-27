@@ -251,6 +251,7 @@ pub mod room_base; // (`--interior-light`) one light for every interior, made on
 pub mod ray_true_albedo; // (`--ray-true-albedo`) a ray's street hit has the drawn albedo
 pub mod room_sun_patch; // (`--room-sun-patch`) a room's hit cells look for the sun's patch
 pub mod room_cell_memory; // (`--room-cell-memory`) a room's hit cells hold more samples, sooner
+pub mod room_cell_blend; // (`--room-cell-blend`) a room's hit cells are small and read blended
 pub mod room_lamp_body; // (`--room-lamp-body`) a room lamp's own face is dark to gathering rays
 pub mod room_lamp_limit; // (`--room-lamp-limit`) a gathering ray's one hit on a lamp in a room has a ceiling
 pub mod room_smooth; // (`--room-smooth`) a wall in a room gets one smooth light

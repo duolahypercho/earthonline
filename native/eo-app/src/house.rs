@@ -319,7 +319,8 @@ impl Finishes {
         } else {
             None
         };
-        let floor_reflections = if args.house_floor_reflections && args.interior_lighting && photo && furniture && patina {
+        // (a room of traced light holds no captured floor: rooms_traced_light.rs)
+        let floor_reflections = if args.house_floor_reflections && !eo_render::rooms_traced_light::asked() && args.interior_lighting && photo && furniture && patina {
             Some(oak::floor_reflections(root, &dining_dir, &manifest.house_sha256)?)
         } else { None };
         let dining_camera_exposure = if meter_enabled && args.look.blender_camera {
