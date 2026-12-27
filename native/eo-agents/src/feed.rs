@@ -5140,6 +5140,17 @@ mod resident_people_tests {
         assert_eq!(both.portraits[0].walker_id, Some(6));
         assert_eq!(both.portraits[1].walker_id, Some(7));
         assert_eq!(combined[&8].color, first[&8].color);
+
+        // A visible on-foot player, a first-person view and a separately
+        // drawn driver all own the lead. Spectators release it for casting.
+        for visible in [true, false, false, true] {
+            both.context.player = Some(PlayerHeroInput { visible, ..Default::default() });
+            let reserved = draw(&mut both, &frame);
+            assert_eq!(reserved, first, "player visibility changed the resident pool");
+            assert!(reserved.values().all(|a| a.flags & crate::AGENT_PLAYER == 0));
+        }
+        both.context.player = None;
+        assert_eq!(draw(&mut both, &frame), combined);
     }
 
     #[test]

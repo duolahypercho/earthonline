@@ -6636,7 +6636,10 @@ impl AgentRuntime {
         self.dent_extras.clear();
         self.hero_rows.clear();
         self.workshop_pose = None;
-        self.player_hero_input = None;
+        // A call to set_player_entry means play owns the lead. In first
+        // person the body is hidden, and while boarding or driving it comes
+        // from the vehicle extras. Neither case frees it for ambient casting.
+        self.player_hero_input = Some(eo_agents::feed::PlayerHeroInput::default());
         if let Some(lib) = &self.lib {
             let helm = (self.opts.occupants && body_visible).then(|| crate::boarding::pilot(player, cw)).flatten();
             let placement = boarding.or(helm.as_ref());
