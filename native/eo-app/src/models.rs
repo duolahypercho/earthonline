@@ -1687,7 +1687,8 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             market, gas_shop, world.station.as_ref().and_then(|s| s.lights_spec()), world.landmarks.is_some(),
         );
         if let Some(v) = world.stucco_house.as_ref().and_then(|h| h.volume) {
-            if vols.len() >= eo_render::interior_volumes::MAX_INTERIOR_VOLUMES {
+            // (`--interior-light`) the whole list goes on: the table's choice is made by the eye
+            if !eo_render::room_base::asked() && vols.len() >= eo_render::interior_volumes::MAX_INTERIOR_VOLUMES {
                 vols.pop();
             }
             vols.push(v);
@@ -1695,7 +1696,8 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         if eo_render::rooms_traced_light::asked()
             && let Some(v) = world.house.as_ref().and_then(|h| h.interior_volume())
         {
-            if vols.len() >= eo_render::interior_volumes::MAX_INTERIOR_VOLUMES {
+            // (`--interior-light`) the whole list goes on: the table's choice is made by the eye
+            if !eo_render::room_base::asked() && vols.len() >= eo_render::interior_volumes::MAX_INTERIOR_VOLUMES {
                 vols.pop();
             }
             vols.push(v);

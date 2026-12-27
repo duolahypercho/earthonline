@@ -3179,7 +3179,7 @@ impl SkyGpu {
     /// Whether the camera is deep enough inside `StationZone` (`weight >= 1.0`) that the
     /// station supplies a fixed exposure and the GPU `SceneMeter` reading is unused.
     pub fn station_full_exposure(&self, eye: glam::Vec3) -> bool {
-        self.state.lock().unwrap().station.is_some_and(|z| z.weight(eye) >= 1.0)
+        !crate::room_base::one_meter() && self.state.lock().unwrap().station.is_some_and(|z| z.weight(eye) >= 1.0)
     }
 
     /// Smooth `0..1` underground station adaptation weight (`StationZone::weight`, `0.0` outdoors).
@@ -3876,7 +3876,10 @@ impl SkyGpu {
         });
         let mut meter_had_reading = false;
         let station = s.station.filter(|_| !regional);
-        let station_fixed = station.is_some_and(|z| z.weight(cam.eye) >= 1.0);
+        // (`--interior-light`) no interior has a meter of its own: the station, the photographed
+        // house's two and their fixed exposures give way to the camera's (room_base.rs `one_meter`)
+        let one_meter = crate::room_base::one_meter();
+        let station_fixed = !one_meter && station.is_some_and(|z| z.weight(cam.eye) >= 1.0);
         if station_fixed {
             // Deep inside `StationZone`, `z.target()` discards `ordinary` completely:
             // clear any stale cut snap so climbing back up to street level never stalls.
@@ -3975,12 +3978,12 @@ impl SkyGpu {
             // outdoors (a deck's room and the photographed house keep theirs).
             let sky_meter = {
                 use crate::one_exposure_meter as one;
-                let own = one::own_rule(cam.eye, room_dirs.is_some(), s.interior_meter.as_ref().filter(|_| !regional), s.exterior_camera.as_ref().filter(|_| !regional));
+                let own = one::own_rule(cam.eye, room_dirs.is_some(), s.interior_meter.as_ref().filter(|_| !regional && !one_meter), s.exterior_camera.as_ref().filter(|_| !regional && !one_meter));
                 one::estimate(sky_meter, camera_on(&o), own)
             };
             // the playable house's interior meter (eo-app `--house-photo`): the light the
             // view takes in through the house's glazing, while the eye is inside it.
-            let gain = s.interior_meter.as_ref().filter(|_| !regional).map_or(1.0, |m| m.scene_gain(cam, f, &terms.weather, &dirs, sky_meter, terms.exposure_target));
+            let gain = s.interior_meter.as_ref().filter(|_| !regional && !one_meter).map_or(1.0, |m| m.scene_gain(cam, f, &terms.weather, &dirs, sky_meter, terms.exposure_target));
             sky_meter * (1. + (gain - 1.) * (1. - terms.nightness))
         } else {
             1.0
@@ -4000,7 +4003,7 @@ impl SkyGpu {
             }
         }
         // (`--subway-art`) under the street in a station: its own exposure, the meter giving way down the stairs.
-        if let Some(z) = &station {
+        if let Some(z) = station.as_ref().filter(|_| !one_meter) {
             ordinary = z.target(cam.eye, ordinary);
         }
         // inside a lift car: the camera adapts to the car's own light (lift_car.rs; none without a finished car)
@@ -4008,7 +4011,7 @@ impl SkyGpu {
             ordinary = crate::lift_car::exposure_target(cam.eye, ordinary, terms.lamp_units_per_lux);
         }
         // the playable house's site camera (`--house-site-camera`): its registered exposure near the house.
-        let target = s.exterior_camera.as_ref().filter(|_| !regional && o.meter).map_or(ordinary, |camera| {
+        let target = s.exterior_camera.as_ref().filter(|_| !regional && o.meter && !one_meter).map_or(ordinary, |camera| {
             let daylight = (1.-terms.nightness)*(1.-terms.weather.profile.overcast);
             camera.target(cam.eye, ordinary, daylight.clamp(0.,1.))
         });

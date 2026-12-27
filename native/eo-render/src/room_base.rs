@@ -82,6 +82,13 @@ pub(crate) fn draw(body: String, on: bool) -> String {
 {LIT}"), 1)
 }
 
+/// Under the base no interior has a meter of its own: the camera's `--room-exposure` and its
+/// doorway rule expose every one. Where those cannot act (another camera, or one of them refused)
+/// the old meters stay, so nothing is left unexposed.
+pub fn one_meter() -> bool {
+    asked() && crate::natural_sky::room_exposure() > 0.0 && crate::indoor_meter::on() && crate::look::shader_features().hyper_tonemap
+}
+
 /// One box of a room, as plain data. A room of several boxes or storeys is several specs
 /// (`volumes`). Local frame: `x` along `across` from `origin`, `z` along `back`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -458,6 +465,39 @@ mod tests {
                 .validate(&m)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         }
+    }
+
+    /// 21 Beaver Street's room (eo-app house.rs `interior_volume`; its footprint from sf-city, its
+    /// floor from the walk-in clip's eye): on the walk up to the open door the doorway rule acts
+    /// from 3 m before the leaf, and inside the room is the eye's own.
+    #[test]
+    fn the_doorway_rule_reaches_beaver_streets_porch() {
+        let room = RoomSpec {
+            origin: [-1296.1002, 1449.7034],
+            across: [0.996639, -0.081916],
+            back: [0.103912, 0.994586],
+            size: [7.0316, 12.8097],
+            floor: 49.62,
+            top: 59.6,
+            open: IV_PORTAL_FRONT | IV_PORTAL_BACK,
+            doorway: [0.0, 7.0316],
+            reach: 3.5,
+            ..RoomSpec::default()
+        }
+        .marked(None, true)
+        .unwrap();
+        // the clip's eyes 3 m and 0.75 m before the leaf, looking where it looks
+        for (eye, at, least) in [
+            ([-1290.40f32, 51.14, 1445.75], [-1290.02f32, 50.94, 1449.33], 0.7),
+            ([-1290.16, 51.28, 1448.06], [-1289.82, 51.08, 1452.12], 0.99),
+        ] {
+            let to: [f32; 3] = std::array::from_fn(|i| at[i] - eye[i]);
+            let len = to.iter().map(|v| v * v).sum::<f32>().sqrt();
+            let weight = room.doorway_weight(eye, to.map(|v| v / len));
+            assert!(weight > least && room.meter_share(eye) == 0.0, "{eye:?} {weight}");
+        }
+        let inside = [-1290.80, 51.28, 1451.04];
+        assert_eq!((room.meter_share(inside), room.doorway_weight(inside, [0.0, 0.0, 1.0])), (1.0, 0.0));
     }
 
     /// The code of a file without its tests and comments.
