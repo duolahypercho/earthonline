@@ -159,7 +159,7 @@ pub const TWILIGHT_AEROSOL: f64 = 0.43;
 pub const LENS_SPILL: [&str; 2] = ["--lamp-lens-spill", "--no-lamp-lens-spill"];
 
 pub fn accepts(arg: &str) -> bool {
-    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON].iter().any(|p| p.contains(&arg))
+    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS].iter().any(|p| p.contains(&arg))
 }
 
 /// Whether the last form of `pair` in `args` is its on form.
@@ -357,7 +357,7 @@ pub fn fog2(hour: f64) -> [f32; 4] {
     let dflt = if billows { (FOG_TOP_DROP_M as f32 * morning) as u32 } else { 0 };
     let drop = crate::lab::toggle_u32("fog_top_drop_m", dflt).min(200) as f32;
     let share = crate::lab::toggle_u32("fog_morning", (morning * 100.0) as u32).min(100) as f32 / 100.0;
-    [drop, share, 0.0, 0.0]
+    [drop, share, strength("night_colors", night_colors_on()).min(1.0), 0.0]
 }
 
 /// The share of the street haze's clear-day part left past the lit fog's froxels
@@ -402,6 +402,19 @@ pub fn lamp_share(sun_alt_deg: f64, dome: f64, morning: bool) -> f64 {
     let hi = PHOTOCELL_ON_FC[1] * FOOTCANDLE_LX * k / LAMP_DEEPEST_SKY_SHARE;
     let lux = eo_sky::night::twilight_lux(sun_alt_deg.clamp(-18.0, 12.0)) * dome.clamp(1e-3, 1.0);
     ((hi / lux).ln() / (hi / lo).ln()).clamp(0.0, 1.0)
+}
+
+/// `--night-colors`: the city's lights in their sources' own colours, by
+/// building, floor and district, instead of near one warm white.
+pub const NIGHT_COLORS: [&str; 2] = ["--night-colors", "--no-night-colors"];
+
+/// `lamp_white_balance`'s share under `--night-colors` (0.55 without it).
+pub const NIGHT_COLORS_WHITE_SHARE: f64 = 0.2;
+
+/// `--night-colors` on the command line (off).
+pub fn night_colors_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args(), NIGHT_COLORS))
 }
 
 /// `--station-rider-light` on the command line (off).
@@ -480,7 +493,9 @@ pub fn gains(lamp: [f64; 3], k: f64) -> [f32; 4] {
 
 /// `Sky::lamp_wb` for a frame.
 pub fn lamp_gains() -> [f32; 4] {
-    let k = strength("lamp_white", lamp_white_on()).min(1.0) as f64 * LAMP_WHITE_SHARE;
+    // (`--night-colors`) the lamps' colours are the point: the camera goes less of the way to white
+    let share = if night_colors_on() { NIGHT_COLORS_WHITE_SHARE } else { LAMP_WHITE_SHARE };
+    let k = strength("lamp_white", lamp_white_on()).min(1.0) as f64 * share;
     gains(eo_sky::lights::led_street_lamp_color(), k)
 }
 

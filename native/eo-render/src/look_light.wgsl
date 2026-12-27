@@ -254,7 +254,12 @@ fn lk_far_street_light(world: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
         // line shows where the far map takes over; no lift past the night's own strength
         far_gain = sky_dusk_lamp_share(look.sun.y, skyu.lamps.x);
     }
-    let pool = skyu.spare.rgb * (far_gain * lux * w / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
+    var lamp_rgb = skyu.spare.rgb;
+    if (skyu.fog2.z > 0.0) {
+        // (`--night-colors`) the lit road under a district's lamps carries their colour
+        lamp_rgb = sky_district_lamp(world.xz) * dot(lamp_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    }
+    let pool = lamp_rgb * (far_gain * lux * w / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
 // sf:SOURCE_LIGHTING+
     // A lamp's diffuse return belongs with local light. Routing through
     // surface emission would apply the emissive gain a second time.

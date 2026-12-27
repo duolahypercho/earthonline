@@ -4803,6 +4803,61 @@ fn wl_tint(h: f32, office: bool) -> vec3<f32> {
     return vec3<f32>(0.50, 0.66, 1.0);
 }
 
+// (`--night-colors`, natural_sky.rs) A lamp type for the building, another for one tenant floor in
+// four and for one run in eight. Linear colours at one luminance, so no window is brighter for its
+// colour. Offices: cool fluorescent 4000-4100 K with its green cast (above the blackbody locus),
+// 4000 K, 3500 K, 2800 K, 5000-6500 K LED and a few old greenish-yellow tubes; homes 2200-3000 K,
+// a few cool LED and a television's blue. The shares are INFERRED (work/RESEARCH/night-colors.md
+// was not written when these were set); what a fluorescent tube looks like to a camera balanced
+// for warm light is by eye.
+fn nc_type(h: f32, office: bool) -> vec3<f32> {
+    var c: vec3<f32>;
+    if (office) {
+        if (h < 0.22) { c = vec3<f32>(0.66, 1.0, 0.62); }
+        else if (h < 0.46) { c = vec3<f32>(1.0, 0.90, 0.76); }
+        else if (h < 0.64) { c = vec3<f32>(1.0, 0.76, 0.52); }
+        else if (h < 0.80) { c = vec3<f32>(1.0, 0.60, 0.28); }
+        else if (h < 0.97) { c = vec3<f32>(0.74, 0.87, 1.0); }
+        else { c = vec3<f32>(0.90, 1.0, 0.36); }
+    } else {
+        if (h < 0.30) { c = vec3<f32>(1.0, 0.45, 0.13); }
+        else if (h < 0.68) { c = vec3<f32>(1.0, 0.60, 0.28); }
+        else if (h < 0.84) { c = vec3<f32>(1.0, 0.78, 0.55); }
+        else if (h < 0.93) { c = vec3<f32>(0.78, 0.89, 1.0); }
+        else { c = vec3<f32>(0.36, 0.50, 1.0); }
+    }
+    return c / dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+fn nc_tint(group: u32, fl: i32, run: i32, office: bool) -> vec3<f32> {
+    // homes choose by the flat (a run), offices by the building and the tenant's pair of floors
+    var h = wl_h(group, 0, 401u);
+    if (!office) {
+        h = wl_h(group, run, 402u);
+    } else if (wl_h(group, fl >> 1u, 403u) < 0.25) {
+        h = wl_h(group, fl >> 1u, 404u);
+    }
+    if (office && wl_h(group, run, 405u) < 0.12) {
+        h = wl_h(group, run, 406u);
+    }
+    return nc_type(h, office);
+}
+
+// a building's own level: one in eight nearly dark, the rest a stop and a half apart.
+fn nc_level(group: u32) -> f32 {
+    let h = wl_h(group, 0, 407u);
+    return select(exp2(mix(-0.9, 0.6, wl_h(group, 0, 408u))), 0.3, h < 0.125);
+}
+
+// a storey's mean light in the building's own colour, at the light it had.
+fn nc_mean(mean: vec3<f32>, group: u32, fl: i32, office: bool) -> vec3<f32> {
+    if (!(skyu.fog2.z > 0.0)) {
+        return mean;
+    }
+    let lum = vec3<f32>(0.2126, 0.7152, 0.0722);
+    return nc_tint(group, fl, fl * 613, office) * (dot(mean, lum) * nc_level(group));
+}
+
 // the window of the wall at `pos` facing `n`; `up` its height up the pane or storey (0..1).
 fn wl_window(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool, env: vec4<f32>, work: vec4<f32>) -> WlWin {
     let gf = group ^ (wl_face(n) << 24u);
@@ -4828,6 +4883,10 @@ fn wl_window(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool, en
         level = 0.3;
         tint = select(vec3<f32>(1.0, 0.70, 0.43), vec3<f32>(0.90, 0.93, 1.0), office);
     }
+    if (skyu.fog2.z > 0.0) {
+        tint = nc_tint(group, fl, run, office) * dot(tint, vec3<f32>(0.2126, 0.7152, 0.0722));
+        level = level * nc_level(group);
+    }
     var blind = 1.0;
     if (wl_h(gf, key, 311u) < WL_BLIND_SHARE && up > 1.0 - mix(0.2, 0.85, wl_h(gf, key, 312u))) {
         blind = WL_BLIND_PASS;
@@ -4850,13 +4909,29 @@ fn wl_storey_mean(share: f32, office: bool) -> vec3<f32> {
 fn wl_far_light(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32, fy: f32, env: vec4<f32>, work: vec4<f32>) -> vec3<f32> {
     let fl = i32(floor(pos.y / WL_STOREY_M));
     let w = wl_window(group, n, pos, fract(pos.y / WL_STOREY_M), office, env, work);
-    let a1 = smoothstep(0.35, 0.9, fx / WL_BAY_M);
-    let a2 = smoothstep(0.45, 1.0, fy / WL_STOREY_M);
-    var light = mix(w.light * w.on, wl_storey_mean(wl_floor_share(group, fl, office, env, work), office), a1);
+    var a1 = smoothstep(0.35, 0.9, fx / WL_BAY_M);
+    var a2 = smoothstep(0.45, 1.0, fy / WL_STOREY_M);
+    var near = w.light * w.on;
+    if (skyu.fog2.z > 0.0 && a1 + a2 > 0.0) {
+        // (`--night-colors`) a tower 4 km off sparkles: a few windows lit and bright. Up to three
+        // bays or storeys a pixel the pixel is the mean of the windows under it, not of a whole
+        // storey or building (which drew flat tan slabs)
+        let t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0)) * (0.25 * min(fx, 4.0 * WL_BAY_M));
+        let up = 0.25 * min(fy, 4.0 * WL_STOREY_M);
+        near = vec3<f32>(0.0);
+        for (var k = 0; k < 4; k = k + 1) {
+            let q = pos + vec3<f32>(t.x, 0.0, t.y) * select(-1.0, 1.0, (k & 1) == 1) + vec3<f32>(0.0, up * select(-1.0, 1.0, k > 1), 0.0);
+            let s = wl_window(group, n, q, fract(q.y / WL_STOREY_M), office, env, work);
+            near += 0.25 * s.light * s.on;
+        }
+        a1 = smoothstep(3.0, 4.0, fx / WL_BAY_M);
+        a2 = smoothstep(3.0, 4.0, fy / WL_STOREY_M);
+    }
+    var light = mix(near, nc_mean(wl_storey_mean(wl_floor_share(group, fl, office, env, work), office), group, fl, office), a1);
     if (a2 > 0.0) {
         var mean = vec3<f32>(0.0);
         for (var k = 0; k < 4; k = k + 1) {
-            mean = mean + wl_storey_mean(wl_floor_share(group, fl + k - 2, office, env, work), office);
+            mean = mean + nc_mean(wl_storey_mean(wl_floor_share(group, fl + k - 2, office, env, work), office), group, fl + k - 2, office);
         }
         light = mix(light, mean * 0.25, a2);
     }

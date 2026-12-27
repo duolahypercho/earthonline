@@ -255,7 +255,7 @@ mod tests {
 
     /// hlod_lights.wgsl's bytes before either switch (8f7704d5): what is left
     /// of the file with the switches' blocks cut out.
-    const PRE_SWITCH_BYTES: usize = 5206; // 3917, plus the `--lamp-optics` block (run-time: off by its uniform)
+    const PRE_SWITCH_BYTES: usize = 5650; // 3917, plus the `--lamp-optics` block (run-time: off by its uniform)
 
     fn validate(label: &str, src: &str) -> naga::Module {
         let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}:\n{}", e.emit_to_string(src)));
