@@ -378,6 +378,9 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--far-shore-lights".into(), "--no-far-shore-lights".into()));
     registered.insert(("--beach-marks".into(), "--no-beach-marks".into()));
     registered.insert(("--iron-covers".into(), "--no-iron-covers".into()));
+    registered.insert(("--paint-weather".into(), "--no-paint-weather".into()));
+    registered.insert(("--stucco-age".into(), "--no-stucco-age".into()));
+    registered.insert(("--palace-tones".into(), "--no-palace-tones".into()));
     registered.insert(("--dry-ground".into(), "--no-dry-ground".into()));
     registered.insert(("--ground-banks".into(), "--no-ground-banks".into()));
     registered.insert(("--film-shutter".into(), "--no-film-shutter".into()));

@@ -10,6 +10,15 @@ use super::{
     CENTRE, Frame, Palace,
     sculpture::{self, Figure},
 };
+/// `--palace-tones` on the command line (off).
+pub(crate) fn tones() -> bool {
+    std::env::args().fold(false, |on, a| match a.as_str() {
+        "--palace-tones" => true,
+        "--no-palace-tones" => false,
+        _ => on,
+    })
+}
+
 use crate::geometry::{Frozen, MeshArrays, V3, shade, srgb_hex};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
@@ -352,8 +361,10 @@ fn roof(p: &mut Palace, [x, y, z]: V3) {
     let height = APEX - eave;
     let sphere = (rim * rim + height * height) / (2. * height);
     let top = y + APEX;
-    let rose = srgb_hex(0x9e726b);
-    let seam = srgb_hex(0xb58b7e);
+    // (`--palace-tones`) the dome as it was repainted: a dull orange, not rose
+    let toned = tones();
+    let rose = srgb_hex(if toned { 0x9f6546 } else { 0x9e726b });
+    let seam = srgb_hex(if toned { 0xb07a5c } else { 0xb58b7e });
     let point = |a: f64, r: f64, lift: f64| [x + r * a.cos(), top - sphere + (sphere * sphere - r * r).sqrt() + lift, z + r * a.sin()];
     let m = &mut p.dome;
     // Smooth spherical cap in radial sheets. Each sheet has one standing
