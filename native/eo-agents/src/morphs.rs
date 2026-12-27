@@ -245,6 +245,7 @@ pub(crate) fn is_corrective(key: u32) -> bool {
     let a = (key >> 8) & 0x7f;
     let b = key & 0xff;
     is_blink_corrective(key)
+        || crate::library::metahuman::expressions::PAIR_KEYS.contains(&(key as usize))
         || ((0x8000..=0xffff).contains(&key) && a <= b && control(a) && control(b))
 }
 

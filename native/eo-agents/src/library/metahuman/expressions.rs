@@ -40,6 +40,21 @@ pub const ACTIONS: &[usize] = &[
     AK_NOSE_SNEER_R,
 ];
 
+/// Packed codes for funnel × pucker, left × right press, and the
+/// half-strength upper roll. These use the ordinary EOH2 weight rule.
+pub const PAIR_KEYS: [usize; 3] = [0xae34, 0xb233, 0xb737];
+
+fn row_index(key: usize) -> Option<usize> {
+    if key < crate::HERO_MORPH_COUNT {
+        Some(key)
+    } else {
+        PAIR_KEYS
+            .iter()
+            .position(|&k| k == key)
+            .map(|i| crate::HERO_MORPH_COUNT + i)
+    }
+}
+
 fn digest(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
@@ -61,16 +76,35 @@ impl Samples {
         count: usize,
         actions: &[Vec<(u32, Vec3)>],
     ) -> Result<Vec<u8>> {
+        Self::encode_with_pairs(source, head, count, actions, &[])
+    }
+
+    pub fn encode_with_pairs(
+        source: &str,
+        head: &str,
+        count: usize,
+        actions: &[Vec<(u32, Vec3)>],
+        pairs: &[(u16, Vec<(u32, Vec3)>)],
+    ) -> Result<Vec<u8>> {
         ensure!(digest(source) && digest(head), "invalid expression binding");
+        ensure!(
+            pairs.is_empty() || pairs.iter().map(|p| p.0 as usize).eq(PAIR_KEYS),
+            "expected the complete ordered set of speech correctives"
+        );
         ensure!(
             actions.len() == ACTIONS.len() && (3..=1_000_000).contains(&count),
             "expression dimensions"
         );
-        let mut bytes = b"EOA1".to_vec();
+        let mut bytes = if pairs.is_empty() { b"EOA1" } else { b"EOA2" }.to_vec();
         bytes.extend_from_slice(source.as_bytes());
         bytes.extend_from_slice(head.as_bytes());
         bytes.extend_from_slice(&(count as u32).to_le_bytes());
-        for (&key, row) in ACTIONS.iter().zip(actions) {
+        for (key, row) in ACTIONS
+            .iter()
+            .copied()
+            .zip(actions)
+            .chain(pairs.iter().map(|(key, row)| (*key as usize, row)))
+        {
             ensure!(
                 !row.is_empty()
                     && row.len() <= count
@@ -113,7 +147,7 @@ impl Samples {
             "invalid expression binding"
         );
         ensure!(
-            (HEADER..=MAX_BYTES).contains(&bytes.len()) && &bytes[..4] == b"EOA1",
+            (HEADER..=MAX_BYTES).contains(&bytes.len()) && matches!(&bytes[..4], b"EOA1" | b"EOA2"),
             "bad expression header"
         );
         ensure!(
@@ -129,8 +163,13 @@ impl Samples {
             Ok(u32::from_le_bytes(n.try_into()?) as usize)
         }
         ensure!(next(&mut data)? == count, "expression vertex count");
-        let mut records = vec![Vec::new(); crate::HERO_MORPH_COUNT];
-        for &key in ACTIONS {
+        let mut records = vec![Vec::new(); crate::HERO_MORPH_COUNT + PAIR_KEYS.len()];
+        let pairs = if &bytes[..4] == b"EOA2" {
+            PAIR_KEYS.as_slice()
+        } else {
+            &[]
+        };
+        for &key in ACTIONS.iter().chain(pairs) {
             ensure!(next(&mut data)? == key, "unexpected source action");
             let n = next(&mut data)?;
             ensure!((1..=count).contains(&n), "invalid action count");
@@ -138,7 +177,7 @@ impl Samples {
                 .split_at_checked(n * RECORD)
                 .context("truncated source action")?;
             data = rest;
-            let entries = &mut records[key];
+            let entries = &mut records[row_index(key).context("invalid source key")?];
             entries.reserve(n);
             let mut last = None;
             for sample in row.chunks_exact(RECORD) {
@@ -163,7 +202,7 @@ impl Samples {
 
     pub fn get(&self, key: usize) -> Option<&[(u32, Vec3)]> {
         self.records
-            .get(key)
+            .get(row_index(key)?)
             .filter(|r| !r.is_empty())
             .map(Vec::as_slice)
     }
@@ -195,7 +234,12 @@ impl Samples {
         );
         let mut keys = [false; crate::HERO_MORPH_COUNT];
         for d in bytes[start..].chunks_exact(32) {
-            if let Some(v) = keys.get_mut(word(&d[4..])) {
+            let key = word(&d[4..]);
+            ensure!(
+                self.get(key).is_none(),
+                "source key {key} is already present on the head"
+            );
+            if let Some(v) = keys.get_mut(key) {
                 *v = true;
             }
         }
@@ -253,6 +297,31 @@ mod tests {
     }
 
     #[test]
+    fn speech_pairs_require_the_exact_source_order_and_a_complete_payload() {
+        let hash = "4".repeat(64);
+        let rows = vec![vec![(1, Vec3::X * 0.001)]; ACTIONS.len()];
+        let mut pairs = PAIR_KEYS.map(|key| (key as u16, vec![(1, Vec3::Y * 0.002)]));
+        let encode = |data: &[_]| Samples::encode_with_pairs(&hash, &hash, 3, &rows, data);
+        let mut bytes = encode(&pairs).unwrap();
+        let decoded = Samples::decode(&bytes, &hash, &hash, 3).unwrap();
+        assert_eq!(&bytes[..4], b"EOA2");
+        for key in PAIR_KEYS {
+            assert!(decoded.get(key).unwrap()[0].1.distance(Vec3::Y * 0.002) < 0.000001);
+        }
+        assert!(decoded.get(0xae35).is_none());
+        assert!(encode(&pairs[..2]).is_err());
+        pairs.swap(1, 2);
+        assert!(encode(&pairs).is_err());
+        let pair = HEADER + ACTIONS.len() * (8 + RECORD);
+        assert!(Samples::decode(&bytes[..pair], &hash, &hash, 3).is_err());
+        bytes[3] = b'1';
+        assert!(Samples::decode(&bytes, &hash, &hash, 3).is_err());
+        bytes[3] = b'2';
+        bytes[pair] ^= 1;
+        assert!(Samples::decode(&bytes, &hash, &hash, 3).is_err());
+    }
+
+    #[test]
     fn sampled_keys_are_disjoint_from_the_verified_head_at_every_level() {
         let hash = "a".repeat(64);
         let rows = vec![vec![(1, Vec3::X * 0.001)]; ACTIONS.len()];
@@ -270,6 +339,15 @@ mod tests {
         head[delta + 4] = AK_JAW_OPEN as u8;
         head[delta + 36] = AK_EYE_BLINK_L as u8;
         assert!(clip.validate_part(&head).is_ok());
+        let pairs = PAIR_KEYS.map(|k| (k as u16, vec![(0, Vec3::Y * 0.001)]));
+        let encoded = Samples::encode_with_pairs(&hash, &hash, 3, &rows, &pairs).unwrap();
+        let combined = Samples::decode(&encoded, &hash, &hash, 3).unwrap();
+        assert!(combined.validate_part(&head).is_ok());
+        for key in PAIR_KEYS {
+            let mut collision = head.clone();
+            collision[delta + 36..delta + 40].copy_from_slice(&(key as u32).to_le_bytes());
+            assert!(combined.validate_part(&collision).is_err());
+        }
         assert!(clip.validate_part(&head[..head.len() - 1]).is_err());
         head[delta + 36] = ACTIONS[0] as u8;
         assert!(clip.validate_part(&head).is_err());

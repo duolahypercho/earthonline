@@ -6,6 +6,7 @@ mod blink;
 mod face_input;
 mod mapping;
 mod pack;
+mod pairs;
 mod physique;
 mod pigment;
 mod ribbons;
@@ -149,11 +150,13 @@ fn main() -> Result<()> {
     }
     let head = Head::read(&original.head, &model)?;
     let actions = sample(&model, &head)?;
-    let bytes = Samples::encode(
+    let pairs = pairs::sample(&model, &head)?;
+    let bytes = Samples::encode_with_pairs(
         &original.source,
         &original.target,
         head.points.len(),
         &actions,
+        &pairs,
     )?;
     let check = Samples::decode(
         &bytes,
@@ -164,7 +167,12 @@ fn main() -> Result<()> {
     check.validate_head(&head.roles)?;
     let mut count = 0usize;
     let mut peak = 0f32;
-    for (&key, sampled) in ACTIONS.iter().zip(&actions) {
+    for (key, sampled) in ACTIONS
+        .iter()
+        .copied()
+        .zip(&actions)
+        .chain(pairs.iter().map(|(key, row)| (*key as usize, row)))
+    {
         let decoded = check.get(key).context("missing action after encoding")?;
         ensure!(decoded.len() == sampled.len(), "lost samples");
         count += sampled.len();
@@ -175,8 +183,9 @@ fn main() -> Result<()> {
     }
     ensure!(peak < 0.0018, "quantization displacement {peak} mm");
     println!(
-        "actions={} samples={count} bytes={} max_stored_error_mm={peak:.7} sha256={}",
+        "actions={} speech_pairs={} samples={count} bytes={} max_stored_error_mm={peak:.7} sha256={}",
         ACTIONS.len(),
+        pairs.len(),
         bytes.len(),
         pack::sha(&bytes)
     );

@@ -2,7 +2,7 @@
 //! All work here runs once, after integrity, topology and attachment checks.
 //! The rest mesh, verified source shapes and their pair correctives stay intact.
 
-use super::expressions::{ACTIONS, Samples};
+use super::expressions::{ACTIONS, PAIR_KEYS, Samples};
 use super::{Hero, Mesh};
 use crate::HeroMorphDelta;
 use crate::morphs::*;
@@ -22,6 +22,28 @@ fn displacement(row: &[HeroMorphDelta], shape: usize) -> Vec3 {
     row.iter()
         .find(|d| d.shape_and_dx as u16 as usize == shape)
         .map_or(Vec3::ZERO, |d| unpack_morph_delta(*d).1)
+}
+
+// Match the position, normal and compression already contributed by the
+// two GPU rows at the sampled pose. A diagonal stores a half-strength
+// residual. The renderer multiplies it by 4w(1-w), with its peak at 0.5.
+fn linear_part(row: &[HeroMorphDelta], pair: usize) -> (Vec3, Vec3, f32) {
+    let a = (pair >> 8) & 0x7f;
+    let b = pair & 0xff;
+    let mut p = Vec3::ZERO;
+    let mut n = Vec3::ZERO;
+    let mut strain = 0.;
+    for d in row {
+        let k = d.shape_and_dx as u16 as usize;
+        if k == a || k == b {
+            let (_, dp, dn) = unpack_morph_delta(*d);
+            p += dp;
+            n += dn;
+            strain += f16_to_f32((d.dnz_pad >> 16) as u16);
+        }
+    }
+    let w = if a == b { 0.5 } else { 1. };
+    (p * w, n * w, strain * w)
 }
 
 #[derive(Clone, Copy)]
@@ -298,8 +320,14 @@ pub(super) fn add_actions(
             Some(ids)
         })
         .collect();
-    for (key, &present) in authored.iter().enumerate().skip(AK_BROW_DOWN_L) {
-        if !present && !ACTIONS.contains(&key) {
+    let controls = authored.iter().copied().enumerate().skip(AK_BROW_DOWN_L);
+    let pairs = PAIR_KEYS
+        .into_iter()
+        .filter(|&key| source.is_some_and(|s| s.get(key).is_some()))
+        .map(|key| (key, false));
+    for (key, present) in controls.chain(pairs) {
+        let pair = key >= 0x8000;
+        if !pair && !present && !ACTIONS.contains(&key) {
             continue;
         }
         let sample = source.and_then(|s| s.get(key));
@@ -330,6 +358,13 @@ pub(super) fn add_actions(
                 dp[i] = delta;
             }
         }
+        if pair {
+            // Evaluate the area and normal of the simultaneous pose, not
+            // the residual deformed in isolation on a neutral face.
+            for &(i, _) in &points {
+                dp[i] += linear_part(&rows[i], key).0;
+            }
+        }
         for &ids in &tris {
             let [a, b, c] = ids.map(|i| pos[i] + dp[i]);
             let n = (b - a).cross(c - a);
@@ -341,6 +376,11 @@ pub(super) fn add_actions(
         }
         for (i, p) in &points {
             let i = *i;
+            let (prior_p, prior_n, prior_strain) = if pair {
+                linear_part(&rows[i], key)
+            } else {
+                (Vec3::ZERO, Vec3::ZERO, 0.)
+            };
             let d = if present {
                 let Some(d) = rows[i]
                     .iter_mut()
@@ -350,17 +390,20 @@ pub(super) fn add_actions(
                 };
                 d
             } else {
-                let delta = dn[i].normalize_or_zero() - base[i].normalize_or_zero();
-                if dp[i].length_squared() <= 1e-10 && delta.length_squared() <= 0.0001 {
+                let delta = dn[i].normalize_or_zero() - base[i].normalize_or_zero() - prior_n;
+                let motion = dp[i] - prior_p;
+                let threshold = if sample.is_some() { 0. } else { 1e-10 };
+                if motion.length_squared() <= threshold && delta.length_squared() <= 0.0001 {
                     continue;
                 }
-                rows[i].push(pack_morph_delta(key as u16, dp[i], delta));
+                rows[i].push(pack_morph_delta(key as u16, motion, delta));
                 rows[i].last_mut().unwrap()
             };
             if p.tag == 0x11 {
                 // Reuse the spare half-word. The velocity shader still sees
                 // exactly the original xyz deltas, including pair residuals.
-                d.dnz_pad |= u32::from(f32_to_f16(compression(rest_area[i], area[i]))) << 16;
+                let strain = compression(rest_area[i], area[i]) - prior_strain;
+                d.dnz_pad |= u32::from(f32_to_f16(strain)) << 16;
             }
         }
     }
@@ -412,6 +455,26 @@ mod tests {
                 assert_eq!(rigid.action(k), Vec3::ZERO);
             }
         }
+    }
+
+    #[test]
+    fn portrait_pairs_remove_existing_displacement_normal_and_strain_once() {
+        let mut a = pack_morph_delta(AK_MOUTH_PRESS_L as u16, Vec3::X, Vec3::Z);
+        a.dnz_pad |= u32::from(f32_to_f16(0.125)) << 16;
+        let mut b = pack_morph_delta(AK_MOUTH_PRESS_R as u16, Vec3::Y, Vec3::X);
+        b.dnz_pad |= u32::from(f32_to_f16(-0.25)) << 16;
+        let mut roll = pack_morph_delta(AK_MOUTH_ROLL_UPPER as u16, Vec3::Z, -Vec3::X);
+        roll.dnz_pad |= u32::from(f32_to_f16(0.5)) << 16;
+        let row = [a, b, roll];
+        assert_eq!(
+            linear_part(&row, 0xb233),
+            (Vec3::X + Vec3::Y, Vec3::Z + Vec3::X, -0.125)
+        );
+        assert_eq!(
+            linear_part(&row, 0xb737),
+            (Vec3::Z * 0.5, -Vec3::X * 0.5, 0.25)
+        );
+        assert_eq!(linear_part(&row, 0xae34), (Vec3::ZERO, Vec3::ZERO, 0.));
     }
 
     #[test]
