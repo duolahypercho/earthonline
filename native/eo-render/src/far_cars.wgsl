@@ -92,9 +92,10 @@ fn far_car_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
         // third of the cars on their brakes (shares inferred)
         let pick = sky_night_hash(f32(ii >> 1u), 3.0);
         if (!tail) {
-            color = select(vec3<f32>(1.0, 0.72, 0.42), vec3<f32>(0.88, 0.94, 1.0), pick < 0.45);
-        } else if (pick > 0.66) {
-            candela = candela * 4.0;
+            color = select(vec3<f32>(1.0, 0.66, 0.30), vec3<f32>(0.95, 0.93, 0.88), pick < 0.3);
+        } else {
+            // a busy street from a hill is red on the side driving away
+            candela = candela * select(2.5, 6.0, pick > 0.66);
         }
     }
     // a lamp's candela is its luminance: a red lamp is as many candela as a white one.

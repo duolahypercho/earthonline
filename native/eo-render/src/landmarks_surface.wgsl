@@ -6135,7 +6135,10 @@ fn lm_authored3(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         let k = mix(lit * dim, occ * 0.78, lm_ss(0.25, 0.6, max(fu / bay, fv)));
         if (WL_ON) {
             let fw = abs(dpx) + abs(dpy);
-            rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * max(r3.w, 0.1);
+            // (`--night-colors`) the rule's light is a unit diffuser's share: the far layer's 25 lux
+            // (hlod_draw.wgsl), without which these towers stood 8 times dimmer than the mid-rises
+            let unit = select(1.0, 25.0 / LK_PI, skyu.fog2.z > 0.0);
+            rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * unit * max(r3.w, 0.1);
         } else {
             rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1);
         }
@@ -6617,7 +6620,10 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
                 rm_emit = rm_emit + col_acc * glass * level * max(r3.w, 0.1) * acc_gain;
             } else if (WL_ON) {
                 let fw = abs(dpx) + abs(dpy);
-                rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * max(r3.w, 0.1);
+                // (`--night-colors`) the rule's light is a unit diffuser's share: the far layer's 25 lux
+            // (hlod_draw.wgsl), without which these towers stood 8 times dimmer than the mid-rises
+            let unit = select(1.0, 25.0 / LK_PI, skyu.fog2.z > 0.0);
+            rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * unit * max(r3.w, 0.1);
             } else {
                 // Multi-scale irregular office/residential tenant suites surviving at 1.5-4 km:
                 // never collapses to a uniform per-floor neon blind at Bay Bridge distance.

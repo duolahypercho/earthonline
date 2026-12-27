@@ -2491,6 +2491,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         irr *= mix(vec3<f32>(1.0), side, lk_twi * (1.0 - abs(n.y)));
     }
     irr += lk_deck_light(world, n.y, env_i);
+    // (`--night-colors`) after dark the light on what no lamp reaches is the city's glow off the
+    // sky, not the night rig's indigo
+    if (skyu.fog2.z > 0.0) {
+        irr = mix(irr, sky_night_glow(irr), sky_dark_weight(look.sun.y));
+    }
 // sf:GARAGE_LIGHTS+
     // (`--garage-lights`, `--no-garage-enclosure` off) inside a covered garage storey (`gl_e < 0.99`),
     // outdoor daylight enters laterally through the open perimeter bays, mixing horizon sky

@@ -785,8 +785,9 @@ fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f3
         }
         // (`--night-colors`) the air's light over the far land was 8 times the sky behind it (550
         // against 70 in the frame's units): the last hill stood lighter than the sky's foot
-        if (skyu.fog2.z > 0.0 && !is_sky) {
-            out_rgb = out_rgb * mix(1.0, SKY_NIGHT_AIR_SHARE, deep_n);
+        if (skyu.fog2.z > 0.0) {
+            let share = select(SKY_NIGHT_AIR_SHARE, 1.0, is_sky);
+            out_rgb = mix(out_rgb, sky_night_glow(out_rgb) * share, deep_n);
         }
         return vec4<f32>(out_rgb, out_a);
     }
