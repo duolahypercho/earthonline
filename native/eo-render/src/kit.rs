@@ -2741,6 +2741,14 @@ const LIVE_ORDER: usize = 0;
 const SORT_KEYS: usize = 1;
 const LOCK_ADMISSION: usize = 2;
 
+/// Whether a pack the view decides about is wanted: held by the view, and, while
+/// its part of the arena is under pressure, seen. One already refused for room
+/// stays wanted (it waits, deferred): forgotten, it was asked for again as soon
+/// as the pressure it caused was gone, and the frame never settled.
+fn view_wants(held: bool, under: bool, seen: bool, deferred: bool) -> bool {
+    held && (!under || seen || deferred)
+}
+
 /// A live host resumes its previous streaming policy even if a shot unwinds.
 /// A fixed-camera settle can nest inside a clip's sorted-key scope.
 #[must_use]
@@ -2799,6 +2807,8 @@ pub struct KitRuntime {
     /// resident packs the last `update` found no longer wanted (evicted
     /// EVICTIONS_PER_FRAME a frame): what an earlier camera left behind.
     pub stale_resident: usize,
+    /// The one line saying the arena is too small has been written.
+    short_logged: bool,
     /// the near packs' own part of the arena (None: one arena for
     /// both rungs, as before). Reconsider blocked packs after a release or
     /// a new deferral in that part (near, mid).
@@ -3685,6 +3695,7 @@ impl KitRuntime {
             hold: Default::default(),
             near_out_of_view: 0,
             stale_resident: 0,
+            short_logged: false,
             near_pool: None,
             shared: false,
             refill: [false; 2],
@@ -3872,7 +3883,8 @@ impl KitRuntime {
                         if let (true, Some(c)) = (rung == RUNG_NEAR || d > old.mid_drop, cone.as_ref()) {
                             let (mn, mx) = self.set.tile_box(t as usize, &self.tile_y);
                             let held = self.hold.wanted(c, t, mn, mx);
-                            if !held || (under && !c.sees_box(mn, mx)) {
+                            let deferred = matches!(self.slots.get(&(t, rung)), Some(Slot::Deferred(_)));
+                            if !view_wants(held, under, c.sees_box(mn, mx), deferred) {
                                 self.near_out_of_view += usize::from(rung == RUNG_NEAR);
                                 continue;
                             }
@@ -3950,6 +3962,13 @@ impl KitRuntime {
             });
         }
         self.outbox.flush(&self.pending); // try_lock only
+        if !self.short_logged && self.settled() {
+            let waiting = self.slots.values().filter(|s| matches!(s, Slot::Deferred(_))).count();
+            if waiting > 0 {
+                self.short_logged = true;
+                eprintln!("kit: the arena holds less than the view wants: {waiting} packs wait and are drawn coarser");
+            }
+        }
         if locked && !self.collect_capture_wave(cam, cone.as_ref()) {
             return;
         }
@@ -5141,5 +5160,52 @@ mod lined_glass_tests {
         assert_eq!((tri(-8.96, -1.0), tri(-8.94, 1.0)), (Some(true), Some(false)));
         assert_eq!(tri(-0.5, 1.0), None, "glass off the lined panes");
         assert_eq!(lined_glass(&[], middle, [11.5, 4.5, 19.96], [0.0, 0.0, 1.0]), None, "no fixed plan");
+    }
+}
+
+#[cfg(test)]
+mod short_arena_tests {
+    use super::view_wants;
+
+    /// Packs of one size, the view's held ones; `room` of them fit. Frames run as `update`
+    /// does: decide what is wanted, forget the rest, ask for the new, admit or defer.
+    fn frames(room: usize, seen: &[bool], rule: fn(bool, bool, bool, bool) -> bool) -> usize {
+        #[derive(Clone, Copy, PartialEq)]
+        enum S { None, Deferred, Resident }
+        let mut slots = vec![S::None; seen.len()];
+        let mut asked = 0;
+        for frame in 0..60 {
+            let under = slots.contains(&S::Deferred);
+            let wanted: Vec<bool> = (0..seen.len()).map(|k| rule(true, under, seen[k], slots[k] == S::Deferred)).collect();
+            for k in 0..seen.len() {
+                if !wanted[k] {
+                    slots[k] = S::None;
+                }
+            }
+            for k in 0..seen.len() {
+                let free = room - slots.iter().filter(|s| **s == S::Resident).count();
+                if wanted[k] && (slots[k] == S::None || (slots[k] == S::Deferred && free > 0)) {
+                    if slots[k] == S::None && frame >= 30 {
+                        asked += 1;
+                    }
+                    slots[k] = if free > 0 { S::Resident } else { S::Deferred };
+                }
+            }
+        }
+        asked
+    }
+
+    #[test]
+    fn a_wanted_set_larger_than_the_arena_settles() {
+        let seen = [true, true, true, false, false];
+        let before = |held: bool, under: bool, seen: bool, _: bool| held && (!under || seen);
+        assert!(frames(3, &seen, before) > 0, "the old rule asks again for ever");
+        assert_eq!(frames(3, &seen, view_wants), 0);
+        assert_eq!(frames(2, &seen, view_wants), 0, "even the seen ones short of room");
+        assert_eq!(frames(5, &seen, view_wants), 0);
+        // where all fit, the rule is the old one
+        for (u, s) in [(false, false), (false, true), (true, true), (true, false)] {
+            assert_eq!(view_wants(true, u, s, false), before(true, u, s, false));
+        }
     }
 }
