@@ -826,6 +826,30 @@ fn rail_variant(src: String, has_rail: bool) -> String {
     }
 }
 
+/// The mixed draw module used by the game and by offline backend checks.
+/// The flags reflect the loaded library, including whether it contains rails.
+fn mixed_draw_source(draw_features: crate::look::ShaderFeatures, people: bool, has_rail: bool, contact_on: bool, dents_on: bool) -> String {
+    let mut draw_src = crate::look::with_shader_features(draw_features, || format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}{}\n{}\n{}",
+        // the city's full set but the single probe's lookups (their frame never names one; lighting: room for the probe grid)
+        agents_city_source(),
+        people_shading_wgsl(), // (`--people-shading`, `--people-bounce`) compiled out without them
+        car_wgsl(), // (`--car-panels`, `--car-lamps`) the vehicles' generated constants
+        crate::wgsl!("agents_types.wgsl"),
+        crate::wgsl!("agents_common.wgsl"),
+        rail_variant(draw_source(people), has_rail),
+        crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), // sky
+        if contact_on { format!("\n{}", crate::look::sf_select(crate::wgsl!("agents_contact.wgsl"))) } else { String::new() }, // (`--car-contact`) only with it
+        people_contact_wgsl(), // (`--people-contact`) only with it
+        people_depth_contact_wgsl() // (`--people-depth-contact`) only with it
+    ));
+    if npc_fade() {
+        draw_src = draw_src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
+    }
+    draw_src = specialize_npc_realism(draw_src);
+    crate::car_wear::module(crate::agents_dents::splice_if(draw_src, dents_on))
+}
+
 // Only the people and mixed pipelines need the fitted atlas and wardrobe.
 fn draw_source(people: bool) -> String {
     draw_source_of(people, true)
@@ -932,7 +956,9 @@ fn draw_source_of(people: bool, vehicles: bool) -> String {
         // The fitted cornea already has its filtered wet lobe in look_light.
         // Do not add a second sky or sun after the shared visibility tests.
         fitted_eye = role == 4u || role == 5u;
-        ag_fitted_surface(&g.s, role, g.n, g.v, ag_dx, ag_dy, aaa_dn_x, aaa_dn_y);
+        var fitted = g.s;
+        ag_fitted_surface(&fitted, role, g.n, g.v, ag_dx, ag_dy, aaa_dn_x, aaa_dn_y);
+        g.s = fitted;
     }"#);
         src.push_str(crate::wgsl!("wardrobe.wgsl"));
     }
@@ -3436,25 +3462,7 @@ impl AgentsGpu {
             move |compact: bool, scoped: bool| -> Result<LabAgentDraws> {
                 crate::look::with_shader_features(sf, || {
                     let d = &d;
-                    let mut draw_src = crate::look::with_shader_features(draw_features, || format!(
-                        "{}\n{}\n{}\n{}\n{}\n{}\n{}{}\n{}\n{}",
-                        // the city's full set but the single probe's lookups (their frame never names one; lighting: room for the probe grid)
-                        agents_city_source(),
-                        people_shading_wgsl(), // (`--people-shading`, `--people-bounce`) compiled out without them
-                        car_wgsl(), // (`--car-panels`, `--car-lamps`) the vehicles' generated constants
-                        crate::wgsl!("agents_types.wgsl"),
-                        crate::wgsl!("agents_common.wgsl"),
-                        rail_variant(draw_source(people), has_rail),
-                        crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), // sky
-                        if contact_on { format!("\n{}", crate::look::sf_select(crate::wgsl!("agents_contact.wgsl"))) } else { String::new() }, // (`--car-contact`) only with it
-                        people_contact_wgsl(), // (`--people-contact`) only with it
-                        people_depth_contact_wgsl() // (`--people-depth-contact`) only with it
-                    ));
-                    if npc_fade() {
-                        draw_src = draw_src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
-                    }
-                    draw_src = specialize_npc_realism(draw_src);
-                    let draw_src = crate::car_wear::module(crate::agents_dents::splice_if(draw_src, dents_on)); // (`--car-damage`) the dents, then (`--car-wear`) its `enable` first
+                    let draw_src = mixed_draw_source(draw_features, people, has_rail, contact_on, dents_on);
                     let draw_module = crate::pipeline_threads::module(&d, Some(draw_module_label()), &draw_src);
                     let pipes = AgentPipes { device: d.clone(), module: draw_module.clone(), layout: draw_layout.clone(), sample_count, debug_ids, glass_pairs: glass_pairs.clone() };
                     // Cars (`AG_PIPE = 1u`) never enter subway stations or interior-volume buildings (garages
@@ -5516,6 +5524,37 @@ mod tests {
     /// The people's switches (`set_people_contact`, `set_people_capsules`, ...) are process-wide:
     /// the tests that flip them hold this so they do not flip them under one another.
     static PEOPLE_SWITCHES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    // WGSL validation alone accepted references to fields of AgSurf that
+    // failed during Vulkan code generation, before the first character draw.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[test]
+    fn fitted_mixed_draw_translates_both_stages_to_spirv() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use crate::people_hero::{HeroPeopleFeatures, with_hero_features};
+        use wgpu::naga::{ShaderStage, back::{pipeline_constants, spv}, front::wgsl, valid};
+
+        let _guard = PEOPLE_SWITCHES.lock().unwrap();
+        let mut features = ShaderFeatures::NONE;
+        features.npc_hero = true;
+        for full in [false, true] {
+            features.brushed_metal = full;
+            let text = with_shader_features(features, || with_hero_features(HeroPeopleFeatures::ALL, || {
+                super::with_npc_realism(full, || super::mixed_draw_source(features, true, full, full, false))
+            }));
+            assert!(text.contains("ag_fitted_surface("));
+            let module = wgsl::parse_str(&text).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&text)));
+            let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
+                .validate(&module).unwrap();
+            for (stage, name) in [(ShaderStage::Vertex, "agent_vs"), (ShaderStage::Fragment, "agent_fs")] {
+                let (m, i) = pipeline_constants::process_overrides(&module, &info, Some((stage, name)), &Default::default()).unwrap();
+                let opts = spv::Options { lang_version: (1, 3), fake_missing_bindings: true, ..Default::default() };
+                let pipeline = spv::PipelineOptions { shader_stage: stage, entry_point: name.into() };
+                let words = spv::write_vec(&m, &i, &opts, Some(&pipeline)).unwrap();
+                assert_eq!(words[0], 0x0723_0203);
+            }
+        }
+    }
 
     /// The fields of `struct <name> { ... };` in `src`, comments dropped.
     fn wgsl_fields(src: &str, name: &str) -> Vec<String> {

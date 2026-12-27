@@ -3447,7 +3447,11 @@ fn ag_trim_surface(g: ptr<function,AgSurf>, a: AgAgent, p: vec3f, n: vec3f, q: v
     if (close <= 0.) { return; }
     if (fabric || kind == 7u || kind == 6u) {
         let layer = select(select(VEHICLE_BRUSHED,RAIL_RUBBER004,kind==7u),CC0_L_FABRIC030,fabric);
-        ag_vehicle_scan(&(*g).s,a,p,n,layer,close*select(0.34,0.55,fabric));
+        // Pass a function-scope variable to the shader helper. SPIR-V
+        // cannot take a pointer to a subobject as an ordinary argument.
+        var surface = (*g).s;
+        ag_vehicle_scan(&surface,a,p,n,layer,close*select(0.34,0.55,fabric));
+        (*g).s = surface;
     }
     if (kind >= 1u && kind <= 3u) {
         let cell = q/0.0035;
@@ -3483,7 +3487,9 @@ fn ag_trim_surface(g: ptr<function,AgSurf>, a: AgAgent, p: vec3f, n: vec3f, q: v
         (*g).s.rough = clamp((*g).s.rough+close*0.1*(grain-0.5),0.15,0.45);
 // sf:BRUSHED_METAL+
         let axis = select(vec3f(1.,0.,0.),vec3f(0.,0.,1.),abs(n.x)>abs(n.z));
-        brushed_finish(&(*g).s,q,px,ag_rotate(a.rot,axis));
+        var surface = (*g).s;
+        brushed_finish(&surface,q,px,ag_rotate(a.rot,axis));
+        (*g).s = surface;
 // sf:end
     }
 }
@@ -4114,11 +4120,13 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     // Road grime (`--grime`) on the body, its trim and liveries (`--car-wear`: CM3's layer instead).
     let paint = (AG_FAM_PAINT && (base.flags & AG_M_PAINT) != 0u) || (ag_fam_role(AG_ROLE_LIVERY) && role == AG_ROLE_LIVERY);
     if (/* CAR_WEAR_GRIME */ wx_level() != 0u && (paint || role == 0u || role == AG_ROLE_TRIM)) {
+        var surface = (*g).s;
         if (ag_car_finish_on()) {
-            ag_cf_grime(&(*g).s, local, nb, piv, r, arch, dirt, d.px, md); // (`--car-finish`) where the road and the weather put it
+            ag_cf_grime(&surface, local, nb, piv, r, arch, dirt, d.px, md); // (`--car-finish`) where the road and the weather put it
         } else {
-            ag_car_grime(&(*g).s, local, nb, piv, r, arch, dirt, d.px);
+            ag_car_grime(&surface, local, nb, piv, r, arch, dirt, d.px);
         }
+        (*g).s = surface;
     }
     // (`--car-finish`) rain on the lacquer and the glass: one drop field (beads
     // on the paint, drops on the panes), its tilt for the branch below
@@ -4153,7 +4161,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     if (paint) {
         // The base coat (flake in a binder) under the lacquer, at the environment's physical strength.
         if (wet > 0.02) {
-            sky_wet_generic(&(*g).s, (*g).n);
+            var surface = (*g).s;
+            sky_wet_generic(&surface, (*g).n);
+            (*g).s = surface;
         }
         let dry_rough = select(base.params.x, paint_roughness, coupe_paint || custom_paint);
         let grime = clamp(((*g).s.rough - dry_rough) / 0.4, 0.0, 1.0);

@@ -7,10 +7,12 @@ Run from `native/` with an installed actor, its measured fit, and the motion set
 ```sh
 cargo build --release -j 2 -p eo-app --example character_sandbox --features eo-render/disk-shaders
 ./target/release/examples/character_sandbox /private/session.json /private/view-a
-./target/release/examples/character_sandbox /private/session.json /private/view-b /private/shader-overlay
+./target/release/examples/character_sandbox /private/session.json /private/pair /private/overlay-a /private/overlay-b
 ```
 
-The optional overlay uses the same directory convention as the resident renderer lab. Omit both the build feature and the third argument for embedded shaders. Keep the revision and hashes of any overlaid files with the comparison. Check each receipt for the exact paths the renderer read.
+Optional agent shader overlays use the same directory convention as the resident renderer lab. With several overlays, one device and stage serve all comparisons. Each subject is loaded once. Rebinding the character pass picks up the next overlay, with output in `pass-00`, `pass-01` and so on. The camera phase and world clock reset for each shot. Keep a revision and file hashes with each overlay and check each receipt for the exact paths the renderer read. Omit both the build feature and the overlay paths for embedded shaders.
+
+The sandbox honors `WGPU_BACKEND`. On Windows the DirectX path can use `WGPU_BACKEND=dx12` and `WGPU_DX12_COMPILER=dxc` with the Windows SDK compiler directory on the process search path. Record the backend for each comparison.
 
 A minimal session can use a single subject and several views. Paths in a session are relative to the process working directory. A width divisible by 64 keeps texture readback rows aligned.
 

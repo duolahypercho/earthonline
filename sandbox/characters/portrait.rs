@@ -10,7 +10,7 @@ use eo_agents::{
     library::Library,
     pose_pool::{LiveHeroRequest, LivePosePool},
 };
-use eo_render::{GpuContext, GpuOptions, Renderer, camera::Camera, look, people_hero};
+use eo_render::{GpuContext, GpuOptions, Renderer, camera::Camera, look, people_hero, wgpu};
 use glam::Vec3;
 use serde::Deserialize;
 use serde_json::json;
@@ -195,13 +195,17 @@ fn main() -> Result<()> {
             .context("expected session JSON and output directory")?,
     );
     let out = PathBuf::from(args.next().context("expected output directory")?);
-    let overlay = args.next().map(PathBuf::from);
+    ensure!(!out.exists(), "use a fresh session directory");
+    let overlays = args
+        .map(|arg| PathBuf::from(arg).canonicalize())
+        .collect::<std::io::Result<Vec<_>>>()?;
     ensure!(
-        args.next().is_none() && !out.exists(),
-        "use a fresh session directory"
+        overlays.iter().all(|p| p.is_dir()),
+        "expected a shader directory"
     );
-    if let Some(dir) = &overlay {
-        eo_render::shader_src::set_overlay(Some(dir.canonicalize()?))?;
+    let mut passes = overlays.into_iter().map(Some).collect::<Vec<_>>();
+    if passes.is_empty() {
+        passes.push(None);
     }
     let spec: Session = serde_json::from_slice(&fs::read(&file)?)?;
     spec.validate()?;
@@ -217,7 +221,11 @@ fn main() -> Result<()> {
     let mut features = look::ShaderFeatures::NONE;
     features.npc_hero = true;
     look::set_shader_features(features);
-    let opts = GpuOptions::default();
+    eo_render::pipeline_threads::set_reuse(true);
+    let mut opts = GpuOptions::default();
+    if let Some(backends) = wgpu::Backends::from_env() {
+        opts.backends = backends;
+    }
     let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)?;
     eprintln!(
         "character sandbox on {} ({:?})",
@@ -225,6 +233,10 @@ fn main() -> Result<()> {
     );
     let mut renderer = Renderer::new(&ctx, &stage::scene(), stage::FORMAT, 1)?;
     let target = stage::Target::new(&ctx.device, spec.width, spec.height);
+    eprintln!(
+        "shared stage ready after {:.2}s",
+        start.elapsed().as_secs_f64()
+    );
     for person in &spec.subjects {
         let hairstyle = person.hair.parse::<PortraitHair>()?;
         let lib = Library::motion_only(42).with_styled_portrait(
@@ -245,63 +257,89 @@ fn main() -> Result<()> {
             .iter()
             .find(|h| h.model == model)
             .context("no hero data")?;
-        if renderer.agents.get().is_none() {
-            renderer.attach_agents(&ctx, &lib)?;
-        } else {
-            let mut next = renderer.agents_set(&ctx, &lib, 0)?;
-            ensure!(renderer.swap_agents(&mut next), "failed to bind portrait");
-        }
-        let gpu = renderer.agents.get().context("missing people pass")?;
-        let live = gpu.hero().context("missing hero pipeline")?;
-        let directory = out.join(&person.name);
-        fs::create_dir(&directory)?;
-        for shot in &spec.shots {
-            let cam = camera(&lib, model, shot, spec.width as f32 / spec.height as f32)?;
-            let (agent, frame) = pose(&lib, shot, model)?;
-            renderer.look.set_time_of_day(shot.hour);
-            let mut sky = renderer.look.sky.options();
-            sky.weather = eo_render::sky::WeatherMode::Preset(if shot.overcast {
-                eo_sky::Kind::Overcast
-            } else {
-                eo_sky::Kind::Clear
-            });
-            renderer.look.set_sky_options(sky);
-            live.set_selection_camera(&cam);
-            live.set_portrait_view(&cam, None);
-            let (_, uploaded) = gpu.upload_hero_output(&ctx.queue, &[agent], &frame);
-            ensure!(uploaded > 0, "empty upload");
-            let rgba = target.render(&ctx, &renderer, &cam)?;
-            let (_, actual) = live
-                .uploaded_portrait(model, hero.base_vertex)
-                .context("portrait absent from the final GPU upload")?;
-            target.write(&directory.join(format!("{}.png", shot.name)), &rgba)?;
-            let overlay_files = eo_render::shader_src::overlay_read();
-            ensure!(
-                overlay.is_none() || !overlay_files.is_empty(),
-                "no shader loaded from overlay"
-            );
-            let receipt = json!({
-                "shader_overlay": overlay_files,
-                "scope": "native character sandbox", "renderer": "eo-render",
-                "device": ctx.info.name, "subject": person.name, "name": shot.name,
-                "source_head": cast.source_head(0), "fitted_head": cast.fitted_head(0),
-                "manifest": cast.manifest_sha256, "fit": cast.fit_sha256,
-                "hair": cast.portrait_hair_for(model).map(|h| h.as_str()),
-                "scale": agent.scale, "model": model, "camera": cam.eye.to_array(),
-                "yaw": cam.yaw, "pitch": cam.pitch, "time_of_day": renderer.look.time_of_day(),
-                "mesh": actual.mesh_slice, "pose_rows": frame.live_bones.len(),
-                "strand_jobs": frame.strand_instances.len(), "draws": live.portrait_draws(),
-            });
-            fs::write(
-                directory.join(format!("{}.json", shot.name)),
-                serde_json::to_vec_pretty(&receipt)?,
-            )?;
+        for (pass, overlay) in passes.iter().enumerate() {
+            if let Some(dir) = overlay {
+                eo_render::shader_src::set_overlay(Some(dir.clone()))?;
+            }
             eprintln!(
-                "{} {} after {:.2}s",
+                "binding {} pass {} after {:.2}s",
                 person.name,
-                shot.name,
+                pass,
                 start.elapsed().as_secs_f64()
             );
+            if renderer.agents.get().is_none() {
+                renderer.attach_agents(&ctx, &lib)?;
+            } else {
+                let mut next = renderer.agents_set(&ctx, &lib, 0)?;
+                ensure!(renderer.swap_agents(&mut next), "failed to bind portrait");
+            }
+            let gpu = renderer.agents.get().context("missing people pass")?;
+            let live = gpu.hero().context("missing hero pipeline")?;
+            let directory = if passes.len() == 1 {
+                out.join(&person.name)
+            } else {
+                out.join(format!("pass-{pass:02}")).join(&person.name)
+            };
+            fs::create_dir_all(&directory)?;
+            for shot in &spec.shots {
+                let cam = camera(&lib, model, shot, spec.width as f32 / spec.height as f32)?;
+                let (agent, frame) = pose(&lib, shot, model)?;
+                renderer.look.set_time_of_day(shot.hour);
+                let mut sky = renderer.look.sky.options();
+                sky.weather = eo_render::sky::WeatherMode::Preset(if shot.overcast {
+                    eo_sky::Kind::Overcast
+                } else {
+                    eo_sky::Kind::Clear
+                });
+                renderer.look.set_sky_options(sky);
+                renderer.look.sky.set_clock(0., 0.);
+                renderer.look.sky.lab_recut_shots();
+                renderer.look.invalidate();
+                renderer
+                    .look
+                    .align_frame_phase(eo_render::CAPTURE_PHASE_PERIOD);
+                live.set_portrait_view(&cam, None);
+                let (_, uploaded) = gpu.upload_hero_output(&ctx.queue, &[agent], &frame);
+                ensure!(uploaded > 0, "empty upload");
+                let rgba = target.render(&ctx, &renderer, &cam)?;
+                let (_, actual) = live
+                    .uploaded_portrait(model, hero.base_vertex)
+                    .context("portrait absent from the final GPU upload")?;
+                target.write(&directory.join(format!("{}.png", shot.name)), &rgba)?;
+                let overlay_files = eo_render::shader_src::overlay_read();
+                ensure!(
+                    overlay.is_none() || !overlay_files.is_empty(),
+                    "no shader loaded from overlay"
+                );
+                let look = renderer.look.frame();
+                let receipt = json!({
+                    "world_time_s": renderer.look.sky.world_time(),
+                    "sun_altitude_deg": look.model.sun.altitude_deg,
+                    "exposure": look.exposure,
+                    "fov_y_deg": cam.fov_y_deg, "speed_m_s": shot.speed, "tick": shot.tick,
+                    "shader_overlay": overlay_files,
+                    "scope": "native character sandbox", "renderer": "eo-render",
+                    "device": ctx.info.name, "backend": format!("{:?}", ctx.info.backend),
+                    "subject": person.name, "name": shot.name,
+                    "source_head": cast.source_head(0), "fitted_head": cast.fitted_head(0),
+                    "manifest": cast.manifest_sha256, "fit": cast.fit_sha256,
+                    "hair": cast.portrait_hair_for(model).map(|h| h.as_str()),
+                    "scale": agent.scale, "model": model, "camera": cam.eye.to_array(),
+                    "yaw": cam.yaw, "pitch": cam.pitch, "time_of_day": renderer.look.time_of_day(),
+                    "mesh": actual.mesh_slice, "pose_rows": frame.live_bones.len(),
+                    "strand_jobs": frame.strand_instances.len(), "draws": live.portrait_draws(),
+                });
+                fs::write(
+                    directory.join(format!("{}.json", shot.name)),
+                    serde_json::to_vec_pretty(&receipt)?,
+                )?;
+                eprintln!(
+                    "{} {} after {:.2}s",
+                    person.name,
+                    shot.name,
+                    start.elapsed().as_secs_f64()
+                );
+            }
         }
     }
     Ok(())
