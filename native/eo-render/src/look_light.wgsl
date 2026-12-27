@@ -5163,15 +5163,23 @@ fn lk_city_night(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     // the veil: the air two thirds of the way out
     let mid = mix(look.cam_pos.xyz, world, 0.65);
     let lux_mid = lk_lamp_texel((mid.xz - vec2<f32>(LK_LAMP_MAP_ORIGIN_M)) / span);
-    let air = mix(vec3<f32>(1.45, 0.90, 0.45), vec3<f32>(0.70, 1.06, 1.30), smoothstep(30.0, 220.0, mid.y));
-    rm_emit += air * (lamp_l * (0.5 * lux_mid + 0.5 * lux) * (1.0 - exp(-dist / 6000.0)) * 0.008 * dark);
+    let air = mix(vec3<f32>(1.45, 0.90, 0.45), vec3<f32>(0.60, 1.08, 1.40), smoothstep(10.0, 90.0, mid.y));
+    // (growing with the distance; at 0.008 a far tower's veil was too faint to see)
+    rm_emit += air * (lamp_l * (0.5 * lux_mid + 0.5 * lux + 0.4) * (1.0 - exp(-dist / 6000.0)) * 0.025 * dark);
     // (near the eye the frame's own lamps light the walls)
     let wall = (1.0 - smoothstep(0.35, 0.7, abs(n.y))) * smoothstep(120.0, 400.0, dist);
     if (wall <= 0.0) {
         return vec3<f32>(0.0);
     }
-    let e = (0.2 * lux * exp(-max(world.y - 25.0, 0.0) / 90.0) + 0.5 * smoothstep(0.0, 5.0, lux)) * wall * dark;
-    let light = sky_district_lamp(world.xz) * (lamp_l * e);
+    // (measured in the frame with 0.2 and 0.5: walls 75-240 units against a field mean of 1044,
+    // the photograph's darkest quarter at 0.2 of it; these are some 2.3 x)
+    let e = (0.45 * lux * exp(-max(world.y - 25.0, 0.0) / 90.0) + 1.2 * smoothstep(0.0, 2.5, lux) + 1.0 * smoothstep(8.0, 20.0, lux)) * wall * dark;
+    // blue violet away from the lit streets (the sky's and the far city's light), the district's
+    // lamps among them, gold over the brightest avenues
+    let violet = vec3<f32>(0.86, 0.93, 1.55);
+    let gold = vec3<f32>(1.42, 0.95, 0.42);
+    let tint = mix(mix(violet, sky_district_lamp(world.xz), smoothstep(0.8, 6.0, lux)), gold, smoothstep(8.0, 20.0, lux));
+    let light = tint * (lamp_l * e);
     // glass returns a little of it whatever the albedo
     rm_emit += light * 0.012;
     return light;

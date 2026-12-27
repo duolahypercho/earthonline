@@ -703,12 +703,12 @@ fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f3
     let tint = mix(vec3<f32>(1.12, 0.99, 0.86), vec3<f32>(1.02, 0.94, 1.22), after);
     // after sunset the sky round a cloud is what lights it: half its colour is the clear sky's beside it
     let own = tint * (lk_luma(soft.rgb) * mix(0.9, 0.52, after));
-    let beside = rs_sky_colour(clear_rgb) * mix(0.8, 0.62, cover);
+    let beside = rs_sky_colour(clear_rgb, ray.y) * mix(0.8, 0.62, cover);
     let light = mix(own, beside, 0.55 * after * smoothstep(0.0, 0.2, clear_w));
     let thick = mix(1.0, soft_a, 0.75);
     // the thin edge is the clear sky beside it, not the volume's own violet: that stood as a rim
     let edge = after * smoothstep(0.0, 0.06, cover) * smoothstep(0.0, 0.2, clear_w);
-    let under = mix(graded, vec4<f32>(rs_sky_colour(clear_rgb), soft_a), edge);
+    let under = mix(graded, vec4<f32>(rs_sky_colour(clear_rgb, ray.y), soft_a), edge);
     return mix(under, vec4<f32>(light, thick), w);
 }
 
@@ -1037,7 +1037,9 @@ fn rs_scene(p: vec2<i32>, dims: vec2<i32>, vol: vec4<f32>) -> vec3<f32> {
     let out = max(c, vec3<f32>(0.0)) * vol.a + vol.rgb;
     // the sky (no depth): here, so the pixel and the neighbours that clip its history agree
     if (textureLoad(rs_depth, clamp(p, vec2<i32>(0), dims - 1), 0) <= 0.0) {
-        return rs_sky_colour(out);
+        let uv = (vec2<f32>(p) + vec2<f32>(0.5)) / vec2<f32>(dims);
+        let far = look.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0, 1.0);
+        return rs_sky_colour(out, normalize(far.xyz / far.w).y);
     }
     return out;
 }
@@ -1427,7 +1429,7 @@ fn rs_heat_shimmer_cs(
 // real zenith is about 0.24-0.26, 0.24-0.27. A blue past 1.7 of its luminance goes over to the
 // colour that the curve brings to that. After dark under `--night-colors` the sky takes the city's
 // navy violet, and gets back the lift the camera gives up by a lit street (`fog2.w`).
-fn rs_sky_colour(c: vec3<f32>) -> vec3<f32> {
+fn rs_sky_colour(c: vec3<f32>, up: f32) -> vec3<f32> {
     var out = c;
     let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
     let y = dot(c, lw);
@@ -1437,14 +1439,18 @@ fn rs_sky_colour(c: vec3<f32>) -> vec3<f32> {
     let w = skyu.natural.w * (1.0 - smoothstep(0.03, 0.10, skyu.atmo.y));
     if (w > 0.0) {
         // (where the blue meets the rose band the colour is a soft mauve, not a violet)
-        let real = mix(vec3<f32>(0.80, 0.99, 1.65), vec3<f32>(1.16, 0.90, 1.50), smoothstep(0.80, 1.15, c.r / y));
+        let real = mix(vec3<f32>(0.85, 0.99, 1.54), vec3<f32>(1.14, 0.96, 1.34), smoothstep(0.80, 1.15, c.r / y));
         let k = w * smoothstep(1.5, 2.3, c.b / y);
         out = mix(out, real * (y / dot(real, lw)), k);
     }
     let night = skyu.fog2.z * sky_dark_weight(skyu.atmo.y);
     if (night > 0.0) {
-        let navy = vec3<f32>(1.05, 0.95, 1.60);
-        out = mix(out, navy * (dot(out, lw) / dot(navy, lw)), 0.8 * night) * exp2(1.9 * skyu.fog2.w * night);
+        // navy violet above, warmer and brighter toward the horizon over the lit city (two night
+        // photographs: display (36,33,56) and (22,24,36), some 1.5 to 2.5 x what stood here)
+        let foot = exp(-max(up, 0.0) / 0.07);
+        let hue = mix(vec3<f32>(0.84, 0.94, 1.78), vec3<f32>(1.32, 0.94, 1.14), foot);
+        let lift = hue * (dot(out, lw) / dot(hue, lw) * mix(1.5, 2.4, foot));
+        out = mix(out, lift, night) * exp2(1.9 * skyu.fog2.w * night);
     }
     return out;
 }

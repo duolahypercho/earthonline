@@ -621,7 +621,13 @@ fn lights_lamps(@builtin(global_invocation_id) gid: vec3<u32>) {
     l.color = lt_white(l.color);
     if (skyu.fog2.z > 0.0 && l.kind == 0u) {
         // (`--night-colors`) a near street lamp is its district's, as the far ones (sky_common.wgsl)
-        l.color = sky_district_lamp(l.pos.xz) * dot(l.color, vec3<f32>(0.2126, 0.7152, 0.0722));
+        // a third of a district's heads are another lamp (a replaced head, a private one; inferred):
+        // gold and white stand side by side on one street
+        var tint = sky_district_lamp(l.pos.xz);
+        if (lu_u01(seed ^ 977u) < 0.35) {
+            tint = sky_lamp_type(lu_u01(seed ^ 1313u));
+        }
+        l.color = tint * dot(l.color, vec3<f32>(0.2126, 0.7152, 0.0722));
     }
     lt_emit(l, l.pos, l.kind == 0u, false, l.kind == 0u);
     if (LT_LAMP_BOUNCE && l.kind == 0u) {
@@ -734,7 +740,11 @@ fn lights_props(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     // (the modern street heads; a historic globe or banner head keeps its own warm white)
     if (skyu.fog2.z > 0.0 && !tunnel && (p.kind == LT_MODEL_COBRA || p.kind == LT_MODEL_EMBARCADERO)) {
-        l.color = sky_district_lamp(p.pos.xz) * dot(l.color, vec3<f32>(0.2126, 0.7152, 0.0722));
+        var tint = sky_district_lamp(p.pos.xz);
+        if (lu_u01(p.pad1 ^ 977u) < 0.35) {
+            tint = sky_lamp_type(lu_u01(p.pad1 ^ 1313u));
+        }
+        l.color = tint * dot(l.color, vec3<f32>(0.2126, 0.7152, 0.0722));
     }
     // (`--luminaires`: its sprite keeps its core over the fixture drawn with its glass lit:
     // the lamp seen through a lantern's clear panes, a cobra head's lens's glare)
