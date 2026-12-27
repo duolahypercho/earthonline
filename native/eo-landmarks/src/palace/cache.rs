@@ -23,7 +23,7 @@ fn key(lake: Option<&super::WaterBody>, detail: bool) -> String {
         h.update((source.len() as u64).to_le_bytes());
         h.update(source);
     }
-    h.update([detail as u8, lake.is_some() as u8, super::garden() as u8, super::event_hall() as u8, super::verge() as u8]);
+    h.update([detail as u8, lake.is_some() as u8, super::garden() as u8, super::event_hall() as u8, super::verge() as u8, super::rotunda::tones() as u8]);
     if detail {
         // The shared hash and spatial noise determine planting and drift.
         h.update(include_bytes!("../vegetation.rs"));

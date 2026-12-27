@@ -1870,6 +1870,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         } else if (layer == CC0_L_WHITE_STUCCO || layer == CC0_L_PLASTERED_WALL_02) {
             // (`--stucco-wear`) a worn building's plaster scan keeps the stucco's joints and tooth
 // sf:end
+            // (`--stucco-age`) a painted stucco wall near the eye is never one colour
+            if (STUCCO_AGE && dist < 16.0) {
+                let near = 1.0 - smoothstep(10.0, 16.0, dist);
+                alb = mix(alb, alb * sa_stucco(vec2<f32>(wall_u, max(world.y - bldg_base_y, 0.0)), seed, fw), near);
+            }
             // California sand-float stucco: subtle horizontal floor control-joint reveals (3.15 m) & crisp fine plaster tooth.
             let sv_y = max(world.y - bldg_base_y, 0.0) / 3.15;
             let fsv = fract(sv_y);
@@ -4923,6 +4928,30 @@ fn cv_free(centre: vec2<f32>) -> bool {
         }
     }
     return true;
+}
+
+// (`--stucco-age`, surface_age.rs holds the sums) Faint patching and fading, dirt up from the
+// ground, run-off under each floor's sill line and hairline cracks; `p` metres along the wall
+// and above its foot. One factor on the paint, mean 1. Amounts INFERRED from photographs.
+const SA_GAIN: f32 = 1.09;
+fn sa_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let h = vec4<f32>(
+        f32(cv_cell_hash(i) >> 8u), f32(cv_cell_hash(i + vec2<f32>(1.0, 0.0)) >> 8u),
+        f32(cv_cell_hash(i + vec2<f32>(0.0, 1.0)) >> 8u), f32(cv_cell_hash(i + vec2<f32>(1.0, 1.0)) >> 8u)) / 16777216.0;
+    return mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y) * 2.0 - 1.0;
+}
+fn sa_stucco(p: vec2<f32>, seed: f32, fw: f32) -> f32 {
+    let q = p + vec2<f32>(seed * 37.0, 0.0);
+    let patching = 0.11 * sa_noise(q / 1.4) + 0.07 * sa_noise(q / 0.35);
+    let dirt = (1.0 - smoothstep(0.1, 0.9, p.y + 0.25 * sa_noise(vec2<f32>(q.x / 0.5, 3.0)))) * 0.28;
+    let under = 3.15 * fract(-p.y / 3.15);
+    let run = smoothstep(0.1, 0.7, sa_noise(vec2<f32>(q.x / 0.16, floor(p.y / 3.15) * 9.0))) * exp(-under / 0.9) * 0.20;
+    let ridge = abs(sa_noise(q / 0.7 + vec2<f32>(sa_noise(q / 0.23) * 0.4, 11.0)));
+    let crack = (1.0 - smoothstep(0.012, 0.012 + fw * 1.4, ridge)) * smoothstep(0.15, 0.5, sa_noise(q / 2.6 + vec2<f32>(7.0, 1.0))) * (1.0 - smoothstep(0.004, 0.02, fw)) * 0.35;
+    return (1.0 + patching) * (1.0 - dirt) * (1.0 - run) * (1.0 - crack) * SA_GAIN;
 }
 
 // A cover's cell on the world grid and its own hash (integer, so a script finds the same covers).
