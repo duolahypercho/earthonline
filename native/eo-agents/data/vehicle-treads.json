@@ -2968,7 +2968,7 @@
   "/assets/vehicles/fleet-v3/wagon-lod0.glb": {
    "set": "fleet-v3",
    "body": "wagon",
-   "glb_sha256": "b5505c954ec2773a8d079eee99dc4bb6f5b99fe1d73da45c539b6ded1cb0ff49",
+   "glb_sha256": "4317227ab960f3e07d12a7a898a5a3e724936197c722fc4566f20f03094a52e5",
    "type": "passenger",
    "brake": "car/brake/midsize",
    "tread": "ribbed",
@@ -2977,7 +2977,7 @@
    "lods": [
     {
      "url": "/assets/vehicles/fleet-v3/wagon-lod0.glb",
-     "sha256": "b5505c954ec2773a8d079eee99dc4bb6f5b99fe1d73da45c539b6ded1cb0ff49",
+     "sha256": "4317227ab960f3e07d12a7a898a5a3e724936197c722fc4566f20f03094a52e5",
      "wheels": {
       "FL": [
        {
@@ -5180,7 +5180,7 @@
   "/assets/vehicles/studio-cars/deliveryVan-lod0.glb": {
    "set": "studio-cars",
    "body": "deliveryVan",
-   "glb_sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
+   "glb_sha256": "29cfe1d03c71817c6e0c96128bfc962a2cc3a9ff05242066ec47b897a5534c6e",
    "type": "light_truck",
    "brake": "car/brake/van",
    "tread": "ribbed",
@@ -5189,7 +5189,7 @@
    "lods": [
     {
      "url": "/assets/vehicles/studio-cars/deliveryVan-lod0.glb",
-     "sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
+     "sha256": "29cfe1d03c71817c6e0c96128bfc962a2cc3a9ff05242066ec47b897a5534c6e",
      "wheels": {
       "FL": [
        {
@@ -5324,7 +5324,7 @@
   "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": {
    "set": "studio-cars",
    "body": "sedanLuxe",
-   "glb_sha256": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
+   "glb_sha256": "8bbc3a1426de2fad606935c21aec53cea093182341eb078d512f1c64e372c00f",
    "type": "passenger",
    "brake": "car/brake/midsize",
    "tread": "patterned",
@@ -5333,7 +5333,7 @@
    "lods": [
     {
      "url": "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb",
-     "sha256": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
+     "sha256": "8bbc3a1426de2fad606935c21aec53cea093182341eb078d512f1c64e372c00f",
      "wheels": {
       "FL": [
        {

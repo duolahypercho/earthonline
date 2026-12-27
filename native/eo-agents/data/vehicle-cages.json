@@ -474,22 +474,22 @@
   },
   "/assets/vehicles/studio-cars/deliveryVan-lod0.glb": {
    "cage_points": 1426,
-   "cage_sha256": "a8aeb8e0ae131dacc85952969216e75ec040054e0e15a864da334491b428b0f8",
+   "cage_sha256": "963e1ae5cd855ac88ed9bc3b005a259e60c7617002f9e0fca353ec3d6c06981d",
    "lods": [
     {
      "url": "/assets/vehicles/studio-cars/deliveryVan-lod0.glb",
-     "glb_sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
-     "path": "studio-cars/deliveryVan-lod0.cage.bin",
-     "sha256": "885896c6b8f03974719eacc8f734cad00beeeec28d757e1d4e79fdd846a88ecf",
-     "bytes": 5266860,
+     "glb_sha256": "29cfe1d03c71817c6e0c96128bfc962a2cc3a9ff05242066ec47b897a5534c6e",
+     "path": "studio-cars/deliveryVan-lod0.seat.cage.bin",
+     "sha256": "af495fc6cc3531e21f4410be2cccfa38392579b11daf05b3a78ae74f38d24947",
+     "bytes": 5266896,
      "vertices": 163992,
      "rigid_vertices": 33704
     },
     {
      "url": "/assets/vehicles/studio-cars/deliveryVan-lod1.glb",
      "glb_sha256": "a233bf66ef345b8e06a7890c228c70df727237400f253061375912414191988a",
-     "path": "studio-cars/deliveryVan-lod1.cage.bin",
-     "sha256": "3a6d02f4f8cf03fa8eacda0c408c8b75bb8f0fe69394f26f4fc28923b54f73c5",
+     "path": "studio-cars/deliveryVan-lod1.seat.cage.bin",
+     "sha256": "c508047b5a6a571b13bc603bfaf2ad9e357336a703aa1ecf241fb2b3b56df8c3",
      "bytes": 941724,
      "vertices": 28851,
      "rigid_vertices": 5506
@@ -497,8 +497,8 @@
     {
      "url": "/assets/vehicles/studio-cars/deliveryVan-lod2.glb",
      "glb_sha256": "a56b920c5ed9c17621af98510a53268b14060b5fd24163cdb416edeac6942dbf",
-     "path": "studio-cars/deliveryVan-lod2.cage.bin",
-     "sha256": "bd776b6970732a50413fbab9f8fd5f9f9741ec89791636c77ed8b27fba058cca",
+     "path": "studio-cars/deliveryVan-lod2.seat.cage.bin",
+     "sha256": "b46fb7c87659a57ced6089a4150a9515d77b7b35316a86aa03fcae4ffbe91a49",
      "bytes": 320064,
      "vertices": 9438,
      "rigid_vertices": 1470
@@ -506,33 +506,33 @@
    ]
   },
   "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": {
-   "cage_points": 670,
-   "cage_sha256": "d17f3027ab97589a8c187b86515b8b3ea42060972401efa0823e98c07ff50f74",
+   "cage_points": 672,
+   "cage_sha256": "2ae532f0485429cffea3c2d0df0b5737fa9f123c2b38c5e1105f9d7ebd69ece8",
    "lods": [
     {
      "url": "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb",
-     "glb_sha256": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
-     "path": "studio-cars/sedanLuxe-lod0.cage.bin",
-     "sha256": "22c45c477a89765c0670ebabbdca43e64de8bc08a3118ab84bd6d8c48060354b",
-     "bytes": 3131016,
+     "glb_sha256": "8bbc3a1426de2fad606935c21aec53cea093182341eb078d512f1c64e372c00f",
+     "path": "studio-cars/sedanLuxe-lod0.seat.cage.bin",
+     "sha256": "325c3ca466e45259617e7f5872accd15a49d303942374cb0fff6917aa22c0022",
+     "bytes": 3131076,
      "vertices": 97554,
      "rigid_vertices": 19951
     },
     {
      "url": "/assets/vehicles/studio-cars/sedanLuxe-lod1.glb",
      "glb_sha256": "fd4be92afb90d166e89a66bace4a9c53539f2bbf3f11cc70919676c490ec9a30",
-     "path": "studio-cars/sedanLuxe-lod1.cage.bin",
-     "sha256": "c1d57376467b042d74d2734dcfd235f59346bc0908a0b57880da4dc09c7a30de",
-     "bytes": 584012,
+     "path": "studio-cars/sedanLuxe-lod1.seat.cage.bin",
+     "sha256": "e0c431b000a04487b3229c338431fb0a10e0d39f3641143348db3497817a9240",
+     "bytes": 584036,
      "vertices": 17962,
      "rigid_vertices": 3266
     },
     {
      "url": "/assets/vehicles/studio-cars/sedanLuxe-lod2.glb",
      "glb_sha256": "7480b5b5d9d2a81142266f95b78308e6f8599aa08395198f2fea0d0905fe7d74",
-     "path": "studio-cars/sedanLuxe-lod2.cage.bin",
-     "sha256": "0ad051709473a6398d3afb1ad983ecf5afbebf92d93aa6213084e40f19d48127",
-     "bytes": 182516,
+     "path": "studio-cars/sedanLuxe-lod2.seat.cage.bin",
+     "sha256": "03fa9371f3957bfc71acddc912e6b2be9499869e39ade150d399bf867f13dee9",
+     "bytes": 182540,
      "vertices": 5422,
      "rigid_vertices": 608
     }

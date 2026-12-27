@@ -1,7 +1,7 @@
 {
  "asset": "fleet-v3 wagon",
  "made": "2026-12-25",
- "generator": "Tripo H3.5 (AI generated body shape), rebuilt by script in Blender 4.5.3 LTS",
+ "generator": "Tripo H3.5 (AI generated body shape), rebuilt by script in Blender 4.5.3 LTS; driver seat given its own node by scripts/assets/studio-cars/split_seat.py",
  "aiGenerated": true,
  "useConditions": {
   "aiTraining": "not permitted to train AI that competes with Tripo (Tripo terms section 3.2)",
@@ -9,8 +9,8 @@
  },
  "files": {
   "/assets/vehicles/fleet-v3/wagon-lod0.glb": {
-   "sha256": "b5505c954ec2773a8d079eee99dc4bb6f5b99fe1d73da45c539b6ded1cb0ff49",
-   "bytes": 6597712
+   "sha256": "4317227ab960f3e07d12a7a898a5a3e724936197c722fc4566f20f03094a52e5",
+   "bytes": 5183764
   },
   "/assets/vehicles/fleet-v3/wagon-lod1.glb": {
    "sha256": "ef37e98002f715a4185a7102ad1e8339dcdfdc92397b062b29fb2144c74dc518",

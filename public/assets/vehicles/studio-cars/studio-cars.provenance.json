@@ -3,6 +3,7 @@
   "copyrightOwner": "Earth Online contributors",
   "sourcePixels": "none",
   "recipeSha256": {
+    "scripts/assets/studio-cars/split_seat.py": "c299c0389bcd67dced2a14c89e294e479ea6cba972466a2befbd498d47146417",
     "scripts/assets/studio-cars/build.py": "44059a3a39ca1a81e3b47653a1759e7246db17842c1ffcd15763a7d21a8e423c",
     "scripts/assets/studio-cars/extract.py": "603c3a46b1185bd0a06b391b452e4dcbafa6d2354c62512c3089f228808cf054",
     "scripts/assets/studio-cars/model.py": "1783d7e2d0fecd839040139fb8900f466390cdce236115bf02afa02598ddc77f",
@@ -94,8 +95,8 @@
     },
     "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": {
       "triangles": 143851,
-      "sha256": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
-      "bytes": 3428204
+      "sha256": "8bbc3a1426de2fad606935c21aec53cea093182341eb078d512f1c64e372c00f",
+      "bytes": 3434356
     },
     "/assets/vehicles/studio-cars/sedanLuxe-lod1.glb": {
       "triangles": 21354,
@@ -139,8 +140,8 @@
     },
     "/assets/vehicles/studio-cars/deliveryVan-lod0.glb": {
       "triangles": 144972,
-      "sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
-      "bytes": 6257848
+      "sha256": "29cfe1d03c71817c6e0c96128bfc962a2cc3a9ff05242066ec47b897a5534c6e",
+      "bytes": 6260216
     },
     "/assets/vehicles/studio-cars/deliveryVan-lod1.glb": {
       "triangles": 21846,

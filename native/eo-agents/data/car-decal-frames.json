@@ -450,7 +450,7 @@
    "side_left": {"origin": [0.88, 0.9515, -0.4899], "across": [0.0255, -0.0, -0.9997], "up": [-0.4088, 0.9126, -0.0104], "normal": [0.9123, 0.4089, 0.0233], "on": "paint"},
    "side_right": {"origin": [-0.88, 0.9515, -0.4899], "across": [0.0255, 0.0, 0.9997], "up": [0.4088, 0.9126, -0.0104], "normal": [-0.9123, 0.4089, 0.0233], "on": "paint"}
   }},
-  "/assets/vehicles/fleet-v3/wagon-lod0.glb": {"glb_sha256": "b5505c954ec2773a8d079eee99dc4bb6f5b99fe1d73da45c539b6ded1cb0ff49", "bounds": [[-0.9897, 0.0011, -2.3751], [0.9897, 1.5291, 2.3912]], "driver_seat_x": 0.37, "frames": {
+  "/assets/vehicles/fleet-v3/wagon-lod0.glb": {"glb_sha256": "4317227ab960f3e07d12a7a898a5a3e724936197c722fc4566f20f03094a52e5", "bounds": [[-0.9897, 0.0011, -2.3751], [0.9897, 1.5291, 2.3912]], "driver_seat_x": 0.37, "frames": {
    "rear_plate": {"origin": [0.0, 0.7864, -2.3135], "across": [-1.0, 0.0, 0.0], "up": [0.0, 0.9962, 0.0876], "normal": [-0.0, 0.0876, -0.9962], "on": "plate", "size": [0.3044, 0.152]},
    "rear_window_left": {"origin": [0.4382, 1.1007, -2.1489], "across": [-0.9615, 0.0, -0.2747], "up": [-0.2052, 0.6647, 0.7184], "normal": [0.1826, 0.7471, -0.6391], "on": "glass"},
    "windscreen_top": {"origin": [0.0647, 1.333, 0.433], "across": [0.9981, 0.0, -0.0616], "up": [-0.052, 0.5346, -0.8435], "normal": [0.0329, 0.8451, 0.5336], "on": "glass", "inside": true},
@@ -529,7 +529,7 @@
    "side_left": {"origin": [0.87, 0.7197, -0.3634], "across": [-0.0005, 0.0, -1.0], "up": [0.3136, 0.9496, -0.0002], "normal": [0.9496, -0.3136, -0.0005], "on": "paint"},
    "side_right": {"origin": [-0.8699, 0.7197, -0.3634], "across": [-0.0056, -0.0, 1.0], "up": [-0.3102, 0.9507, -0.0017], "normal": [-0.9507, -0.3102, -0.0053], "on": "paint"}
   }},
-  "/assets/vehicles/studio-cars/deliveryVan-lod0.glb": {"glb_sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3", "bounds": [[-1.1854, 0.0001, -2.7488], [1.1854, 2.6568, 2.7653]], "driver_seat_x": 0.46, "frames": {
+  "/assets/vehicles/studio-cars/deliveryVan-lod0.glb": {"glb_sha256": "29cfe1d03c71817c6e0c96128bfc962a2cc3a9ff05242066ec47b897a5534c6e", "bounds": [[-1.1854, 0.0001, -2.7488], [1.1854, 2.6568, 2.7653]], "driver_seat_x": 0.46, "frames": {
    "rear_plate": {"origin": [0.415, 0.813, -2.6624], "across": [-0.9998, 0.0, -0.0176], "up": [0.0003, 0.9998, -0.0174], "normal": [0.0176, -0.0174, -0.9997], "on": "plate", "size": [0.4901, 0.1302]},
    "windscreen_top": {"origin": [-0.0032, 2.0415, 1.384], "across": [1.0, 0.0, -0.0064], "up": [-0.0041, 0.7615, -0.6481], "normal": [0.0048, 0.6481, 0.7615], "on": "glass", "inside": true},
    "windscreen_driver_top": {"origin": [0.7164, 2.0151, 1.3636], "across": [0.978, 0.0, -0.2087], "up": [-0.1342, 0.7659, -0.6288], "normal": [0.1599, 0.643, 0.749], "on": "glass", "inside": true},
@@ -547,7 +547,7 @@
    "cargo_right": {"origin": [-0.8954, 1.7726, -0.9843], "across": [0.006, -0.0, 1.0], "up": [0.129, 0.9916, -0.0008], "normal": [-0.9916, 0.1291, 0.0059], "on": "paint", "size": [3.18, 0.7875]},
    "rear_door_left": {"origin": [0.403, 1.8935, -2.5905], "across": [-0.9998, 0.0, -0.0186], "up": [-0.0026, 0.9898, 0.1425], "normal": [0.0184, 0.1426, -0.9896], "on": "paint", "size": [0.94, 0.88]}
   }},
-  "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": {"glb_sha256": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb", "bounds": [[-0.9803, 0.0009, -2.3608], [0.979, 1.481, 2.3561]], "driver_seat_x": 0.37, "frames": {
+  "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": {"glb_sha256": "8bbc3a1426de2fad606935c21aec53cea093182341eb078d512f1c64e372c00f", "bounds": [[-0.9803, 0.0009, -2.3608], [0.979, 1.481, 2.3561]], "driver_seat_x": 0.37, "frames": {
    "rear_plate": {"origin": [-0.0002, 0.6783, -2.2865], "across": [-1.0, 0.0, 0.0], "up": [0.0, 0.9054, 0.4245], "normal": [0.0, 0.4245, -0.9054], "on": "plate", "size": [0.4752, 0.1325]},
    "rear_window_left": {"origin": [0.5545, 1.1055, -1.7548], "across": [-0.976, 0.0, -0.2178], "up": [-0.1881, 0.504, 0.843], "normal": [0.1098, 0.8637, -0.4919], "on": "glass"},
    "windscreen_top": {"origin": [0.0, 1.389, 0.2183], "across": [1.0, -0.0, 0.0078], "up": [0.0072, 0.3719, -0.9282], "normal": [-0.0029, 0.9283, 0.3719], "on": "glass", "inside": true},
