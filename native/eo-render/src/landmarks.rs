@@ -2238,7 +2238,10 @@ fn palace_edge_wgsl(enabled: bool) -> String {
 /// (`shore_surface.wgsl`, which uses the former's helpers).
 pub fn city_wgsl() -> String {
     let garden_scale = if eo_landmarks::palace::garden() { eo_data::groundscale::scale().recip() } else { 0.0 };
-    landmarks_constants_wgsl() + &authored_constants_wgsl() + crate::wgsl!("landmarks_surface.wgsl") + crate::wgsl!("shore_surface.wgsl")
+    landmarks_constants_wgsl() + &authored_constants_wgsl()
+        // (`--interior-light`) no baked glow in the Ferry Building's hall
+        + &crate::room_base::landmarks(crate::wgsl!("landmarks_surface.wgsl").to_string(), crate::room_base::asked())
+        + crate::wgsl!("shore_surface.wgsl")
         + &format!("\nconst PALACE_GARDEN_INV: f32 = {garden_scale:.9};\n")
         + &format!("const PALACE_HALL_INV: f32 = {:.9};\n", if eo_landmarks::palace::event_hall() { eo_data::groundscale::scale().recip() } else { 0.0 })
         + &format!("const PALACE_LAWN_LAYERS: bool = {};\n", palace_lawn_layers())

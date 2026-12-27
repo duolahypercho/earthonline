@@ -158,6 +158,16 @@ const NO_ROOM: &str = "fn ivf_room() -> bool { return false; }\n";
 /// base the lamps and the rays are the light.
 const FERRY_GLOW: &str = "fn lm_ferry_interior_warm(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f32>) {\n";
 
+/// The landmarks' surfaces (landmarks.rs `city_wgsl`: their own text, beside draw.wgsl's) with
+/// the base `on`: the Ferry Building's baked glow goes.
+pub(crate) fn landmarks(body: String, on: bool) -> String {
+    if !on {
+        return body;
+    }
+    assert!(body.contains(FERRY_GLOW), "--interior-light: landmarks_surface.wgsl has no Ferry glow");
+    body.replacen(FERRY_GLOW, &format!("{FERRY_GLOW}    if (true) {{ return; }} // (`--interior-light`)\n"), 1)
+}
+
 /// Where the kit's glazing starts.
 const GLAZING: &str = "    if ((m.flags & F_GLASS) != 0u && room != 0u && kit_object && frame.copy_step.z < 0.5 && (fa_run() & 32u) != 0u) {\n        let ng_out";
 /// One rule for every pane seen from a room: it is clear glass. A kit window that is no part of a
@@ -183,9 +193,6 @@ pub(crate) fn draw(body: String, on: bool) -> String {
     // (a build without the station or the rooms' rule has neither line's use)
     if s.contains(STATION_BAKE) {
         s = s.replacen(STATION_BAKE, &format!("            iv_baked_irr = vec3<f32>(0.0); // (`--interior-light`)\n{STATION_BAKE}"), 1);
-    }
-    if s.contains(FERRY_GLOW) {
-        s = s.replacen(FERRY_GLOW, &format!("{FERRY_GLOW}    if (true) {{ return; }} // (`--interior-light`)\n"), 1);
     }
     // (only a build with the rooms' finish has the test for a room's side)
     if s.contains("fn ivf_look(") {
@@ -946,6 +953,16 @@ pub const INTERIORS: &[(&str, usize, &str, Kind)] = &[
 mod face_tests {
     use super::*;
 
+    /// The Ferry Building's glow is in the landmarks' text, not in draw.wgsl: it goes out there.
+    #[test]
+    fn the_ferry_halls_baked_glow_goes_out_with_the_base() {
+        let text = crate::wgsl!("landmarks_surface.wgsl").to_string();
+        let on = landmarks(text.clone(), true);
+        let from = on.find(FERRY_GLOW).expect("the function") + FERRY_GLOW.len();
+        assert!(on[from..].starts_with("    if (true) { return; }"));
+        assert_eq!(landmarks(text.clone(), false), text);
+    }
+
     /// Before the one light call, a surface in a room loses both captured-picture classes.
     #[test]
     fn a_room_surface_keeps_no_captured_room() {
@@ -1134,7 +1151,8 @@ mod tests {
         crate::indoor_finish::FORCED.with(|s| s.set(Some(true)));
         for house in [false, true] {
             let f = ShaderFeatures { interior_volumes: true, station: true, escalators: true, station_patina: true, house, aaa_buildings: AAA_ALL, ..ShaderFeatures::ALL };
-            let src = draw(with_shader_features(f, city_shader_source), true);
+            // the two edits the game makes, each on its own text
+            let src = landmarks(draw(with_shader_features(f, city_shader_source), true), true);
             assert!(src.contains("iv_baked_irr = vec3<f32>(0.0); // (`--interior-light`)"), "the station's bake");
             assert!(src.contains("fn ivf_look(") && src.contains("let pane_n"), "a pane from a room is clear");
             // as far as a bay's glass stands out: the last step, and ivf_look's own reveal past it
