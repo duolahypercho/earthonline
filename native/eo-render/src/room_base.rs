@@ -168,6 +168,9 @@ pub(crate) fn landmarks(body: String, on: bool) -> String {
     body.replacen(FERRY_GLOW, &format!("{FERRY_GLOW}    if (true) {{ return; }} // (`--interior-light`)\n"), 1)
 }
 
+/// Where the Beaver Street house's floor takes its measured light.
+const FLOOR_LIGHT: &str = "    if (house_bit(objects[in.object].kind, DINING_FLOOR_LIGHT_BIT) && n.y > .7) {\n";
+
 /// Where the kit's glazing starts.
 const GLAZING: &str = "    if ((m.flags & F_GLASS) != 0u && room != 0u && kit_object && frame.copy_step.z < 0.5 && (fa_run() & 32u) != 0u) {\n        let ng_out";
 /// One rule for every pane seen from a room: it is clear glass. A kit window that is no part of a
@@ -201,6 +204,10 @@ pub(crate) fn draw(body: String, on: bool) -> String {
         // (a shader without the rooms' finish, such as the lawn's blades, has no room to ask for)
         assert!(s.contains(NO_ROOM) || !s.contains("// sf:INDOOR_FINISH"), "--interior-light: draw.wgsl has no stand-in for a build without rooms");
         s = s.replacen(NO_ROOM, &format!("{NO_ROOM}fn ivf_look(world: vec3<f32>, n: vec3<f32>) -> bool {{ return false; }}\n"), 1);
+    }
+    // a house floor in a room reads no measured light: not the floor's own survey either
+    if s.contains(FLOOR_LIGHT) && s.contains("fn ivf_room(") {
+        s = s.replacen(FLOOR_LIGHT, &FLOOR_LIGHT.replace("&& n.y > .7) {", "&& n.y > .7 && !ivf_room()) {"), 1);
     }
     assert!(s.contains(LIT), "--interior-light: draw.wgsl has no light call");
     s.replacen(LIT, &format!("    if (ivf_room()) {{ // (`--interior-light`) no baked light in a room
@@ -966,6 +973,14 @@ mod face_tests {
         let from = on.find(FERRY_GLOW).expect("the function") + FERRY_GLOW.len();
         assert!(on[from..].starts_with("    if (true) { return; }"));
         assert_eq!(landmarks(text.clone(), false), text);
+    }
+
+    #[test]
+    fn a_rooms_floor_reads_no_measured_floor_light() {
+        let body = crate::shader_src::live_wgsl!("draw.wgsl").to_string();
+        let on = draw(body.clone(), true);
+        assert!(on.contains("DINING_FLOOR_LIGHT_BIT) && n.y > .7 && !ivf_room()) {"));
+        assert!(draw(body.clone(), false) == body);
     }
 
     /// Before the one light call, a surface in a room loses both captured-picture classes.
