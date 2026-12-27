@@ -318,3 +318,22 @@ fn room_sun_patch_kernels_validate_and_fit_the_stage() {
     })));
     assert!(seen.get() > 0, "no kernel took the sun's patch");
 }
+
+/// The room rules that write in one another's lines, built together as `--interior-light` builds them.
+#[test]
+fn room_rules_build_together() {
+    let seen = std::cell::Cell::new(0);
+    let body = || crate::one_light_cache::with_launched(|| each(|kernel, entry, text, _| {
+        if text.contains("fn rsp_patch(") {
+            assert!(text.contains("^ rtu_key("), "{kernel} {entry}: the ground's key is lost");
+            assert!(validate(text, entry) <= BUFFERS, "{kernel} {entry}");
+            seen.set(seen.get() + 1);
+        }
+    }));
+    let body = || crate::room_lamp_limit::with(true, body);
+    let body = || crate::ray_true_albedo::with(true, body);
+    let body = || crate::room_cell_memory::with(true, body);
+    let body = || crate::ray_turf::with(true, body);
+    crate::room_sun_patch::with(true, body);
+    assert!(seen.get() > 0, "no kernel took the sun's patch");
+}

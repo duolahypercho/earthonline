@@ -49,7 +49,8 @@ pub fn on() -> bool {
 }
 
 const HEAD: &str = "fn br_incoming(at: u32, p0: vec3f, n: vec3f, t0: f32) -> vec3f {\n";
-const FACED: &str = "        if (dot(nf, dir) > 0.) { nf = -nf; }\n        let slot = br_cell(o + dir * t, nf, dir, t, face.what);\n";
+/// Up to the cell's key, which `--ray-turf-tone` adds to.
+const FACED: &str = "        if (dot(nf, dir) > 0.) { nf = -nf; }\n        let slot = br_cell(o + dir * t, nf, dir, t, face.what";
 
 /// The hit cells' lighting kernel, once `br_incoming` (lumen/bounce_by_ray.wgsl) is in it.
 pub(crate) fn light(s: &mut String) {
