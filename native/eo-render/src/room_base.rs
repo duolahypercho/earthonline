@@ -74,6 +74,19 @@ const STATION_BAKE: &str = "            s = st_s;\n            n_light = n;\n   
 /// Where the fragment's light is gathered.
 const LIT: &str = "    let lit = look_light(s, m, v, in.world, n_light, in.object);";
 
+/// Where the kit's glazing starts.
+const GLAZING: &str = "    if ((m.flags & F_GLASS) != 0u && room != 0u && kit_object && frame.copy_step.z < 0.5 && (fa_run() & 32u) != 0u) {\n        let ng_out";
+/// One rule for every pane seen from a room: it is clear glass. A kit window that is no part of a
+/// Tier A opening or a lined hole is a painted one, drawn solid with a picture of a room behind
+/// it: seen from the room that was a flat sky-lit card by day and the painted room by night,
+/// beside an open sash that showed the street. The face is left out where the eye's side of it is
+/// in a room, both faces of the pane alike.
+const PANE_FROM_ROOM: &str = "    if ((m.flags & F_GLASS) != 0u && (m.flags & F_BLEND) == 0u && kit_object && (objects[in.object].kind & 256u) == 0u) { // (`--interior-light`)
+        let pane_n = select(face, normalize(n_in), dot(n_in, n_in) > 0.25);
+        if (ivf_look(in.world, select(-pane_n, pane_n, dot(pane_n, v) > 0.0))) { discard; }
+    }
+";
+
 /// draw.wgsl with the base's switch `on`: the station's baked light and the Beaver Street house's
 /// baked window, lamp, wall and porch light give way to the lamps and the rays.
 pub(crate) fn draw(body: String, on: bool) -> String {
@@ -84,6 +97,11 @@ pub(crate) fn draw(body: String, on: bool) -> String {
     // (a build without the station or the rooms' rule has neither line's use)
     if s.contains(STATION_BAKE) {
         s = s.replacen(STATION_BAKE, &format!("            iv_baked_irr = vec3<f32>(0.0); // (`--interior-light`)\n{STATION_BAKE}"), 1);
+    }
+    // (only a build with the rooms' finish has the test for a room's side)
+    if s.contains("fn ivf_look(") {
+        assert!(s.contains(GLAZING), "--interior-light: draw.wgsl has no kit glazing");
+        s = s.replacen(GLAZING, &format!("{PANE_FROM_ROOM}{GLAZING}"), 1);
     }
     assert!(s.contains(LIT), "--interior-light: draw.wgsl has no light call");
     s.replacen(LIT, &format!("    if (ivf_room()) {{ // (`--interior-light`) no baked light in a room
@@ -187,6 +205,20 @@ pub struct RoomSpec {
     /// took them from the openings. `--room-sun-patch` samples these.
     pub spans: [[f64; 2]; 4],
     pub heights: [f64; 2],
+}
+
+/// A hall under its own ceiling with more of the building over it: a volume's top is the
+/// ceiling over it, and its glass roof's share is only for where nothing solid lies between.
+/// The rule gave the Ferry Building's crossing, under its plaster soffit, the sky of the glass
+/// 15 m over that soffit: its ceiling read 890 cd/m2 and its floor was black beside it.
+/// `[under the ceiling at `ceiling`, over `upper`]`: the lower one has the doors, the upper
+/// one the glass.
+pub fn under_ceiling(hall: RoomSpec, ceiling: f64, upper: f64) -> [RoomSpec; 2] {
+    let heights = [hall.heights[0], hall.heights[1].min(ceiling - 0.05)];
+    [
+        RoomSpec { top: ceiling + 0.05, glass_roof: 0.0, heights, ..hall },
+        RoomSpec { floor: upper, open: 0, doorway: [0.0; 2], spans: [[0.0; 2]; 4], reach: 0.0, heights: [0.0; 2], ..hall },
+    ]
 }
 
 /// The sides in the order of `IV_PORTAL_*`'s bits.
@@ -616,6 +648,23 @@ fn bulbs(kind: &str, can: bool, u: f64) -> (f64, f64) {
     }
 }
 
+/// How far a ceiling lamp stands from any wall of its room (m).
+const OFF_THE_WALL_M: f64 = 0.8;
+
+/// A lamp `at` (s, w) in the room `rect` [s0, s1, w0, w1], and its lumens: at least
+/// `OFF_THE_WALL_M` from every wall; a room too narrow for that has it in the middle, dimmed so
+/// its walls take no more light than from that far.
+fn off_walls(at: [f64; 2], rect: [f64; 4], lumens: f64) -> ([f64; 2], f64) {
+    let mut near = OFF_THE_WALL_M;
+    let p = std::array::from_fn(|k| {
+        let [lo, hi] = [rect[2 * k], rect[2 * k + 1]];
+        let pad = OFF_THE_WALL_M.min((hi - lo) / 2.0);
+        near = near.min(pad);
+        at[k].clamp(lo + pad, (hi - pad).max(lo + pad))
+    });
+    (p, lumens * (near / OFF_THE_WALL_M).powi(2))
+}
+
 /// The lamps of an open house with no fixed plan: its ceiling fixtures (kit.rs draws them), each
 /// lit by its room's one switch at `hour`, its porch lamp by the porch's.
 pub fn house_lamps(building: u32, inner: &Interior, hour: f64) -> Vec<GpuShopLight> {
@@ -649,7 +698,12 @@ pub fn house_lamps(building: u32, inner: &Interior, hour: f64) -> Vec<GpuShopLig
                 return None;
             }
             let (lumens, kelvin) = bulbs(kind, f.radius < 0.12, chance(building, switch ^ 1 << 31));
-            let pos = [f.pos[0] as f32, (f.pos[1] - 0.12) as f32, f.pos[2] as f32];
+            let (at, lumens) = match room {
+                Some(k) => off_walls(at, inner.rooms[k].rect, lumens),
+                None => (at, lumens),
+            };
+            let (x, z) = bs.at(at[0], at[1]);
+            let pos = [x as f32, (f.pos[1] - 0.12) as f32, z as f32];
             let colour = lamp_colour(kelvin);
             // a flush fitting sends its lumens into the half below it
             let candela = (lumens / std::f64::consts::TAU) as f32;
@@ -763,6 +817,7 @@ pub const INTERIORS: &[(&str, usize, &str, Kind)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interior_volumes::IV_PORTAL_TRANSLUCENT_ROOF;
     use std::path::Path;
 
     fn room(x: f64) -> RoomSpec {
@@ -895,16 +950,20 @@ mod tests {
     #[test]
     fn the_shader_with_the_base_on_is_valid() {
         use crate::look::{AAA_ALL, ShaderFeatures, city_shader_source, with_shader_features};
+        // the rooms' finish as in play: its test for a room's side is what clears a pane
+        crate::indoor_finish::FORCED.with(|s| s.set(Some(true)));
         for house in [false, true] {
             let f = ShaderFeatures { interior_volumes: true, station: true, escalators: true, station_patina: true, house, aaa_buildings: AAA_ALL, ..ShaderFeatures::ALL };
             let src = draw(with_shader_features(f, city_shader_source), true);
             assert!(src.contains("iv_baked_irr = vec3<f32>(0.0); // (`--interior-light`)"), "the station's bake");
+            assert!(src.contains("fn ivf_look(") && src.contains("let pane_n"), "a pane from a room is clear");
             use wgpu::naga;
             let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&m)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         }
+        crate::indoor_finish::FORCED.with(|s| s.set(None));
     }
 
     /// 21 Beaver Street's room (eo-app house.rs `interior_volume`; its footprint from sf-city, its
@@ -986,6 +1045,16 @@ mod tests {
     }
 
     #[test]
+    fn a_ceiling_lamp_stands_off_its_walls() {
+        let wide = [0.0, 4.0, -5.0, 0.0];
+        assert_eq!(off_walls([2.0, -2.5], wide, 800.0), ([2.0, -2.5], 800.0));
+        assert_eq!(off_walls([3.7, -0.1], wide, 800.0), ([3.2, -0.8], 800.0));
+        // a kitchen 1.12 m deep: the middle, 0.56 m from two walls
+        let (p, lm) = off_walls([1.5, 0.56], [0.0, 3.0, 0.0, 1.12], 1600.0);
+        assert!(p == [1.5, 0.56] && (lm - 1600.0 * 0.49).abs() < 1.0, "{p:?} {lm}");
+    }
+
+    #[test]
     fn a_ray_out_of_a_closed_room_finds_no_sky() {
         use crate::look::{ShaderFeatures, with_shader_features};
         use wgpu::naga;
@@ -1010,6 +1079,33 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
             });
         }
+    }
+
+    #[test]
+    fn a_crossing_under_a_ceiling_has_no_sky_overhead() {
+        let hall = RoomSpec { top: 19.4, glass_roof: 0.4, open: IV_PORTAL_FRONT | IV_PORTAL_BACK, ..room(0.0) };
+        let [low, high] = under_ceiling(hall, 4.92, 5.2).map(|s| s.marked(None, true).unwrap());
+        // no sky but through the doors below the soffit, the glass's share above it
+        assert!(low.flags() & IV_SEAL_SKY != 0);
+        assert_eq!(low.portal_rect[2] as u32 & IV_PORTAL_TRANSLUCENT_ROOF, 0);
+        assert!(high.portal_rect[2] as u32 & IV_PORTAL_TRANSLUCENT_ROOF != 0);
+        assert!(low.contains([3.0, 4.92, 4.0]) && low.contains([3.0, 4.35, 4.0]) && !low.contains([3.0, 10.0, 4.0]));
+        assert!(high.contains([3.0, 10.2, 4.0]) && !high.contains([3.0, 4.35, 4.0]));
+    }
+
+    /// The crossing's globe at 4.35 m over its floor, by the shader's own distance rule.
+    #[test]
+    fn a_globe_over_a_floor_lights_it_by_the_inverse_square() {
+        let was = interior_practical([0.0, 4.35, 0.0], [0.0, -1.0, 0.0], lamp_colour(2700.0), 1.0, 20.0, 0.35, crate::shop_lights::INTERIOR_TUBE_Z_KIND, false);
+        let l = lamp(fitting(was, GLOBE_LM));
+        let d = f64::from(4.35_f32 - 0.02);
+        let rule = "max(distance_squared, 0.04) + 0.45 * clamp(size, 0.25, 1.2) + 0.22";
+        assert!(include_str!("look_common.wgsl").contains(rule));
+        let d2 = (d * d).max(0.04) + 0.45 * f64::from(l.area).clamp(0.25, 1.2) + 0.22;
+        let window = (1.0 - (d / f64::from(l.range)).powi(4)).powi(2);
+        let (lux, law) = (f64::from(l.candela) * window / d2, f64::from(l.candela) / (d * d));
+        assert!((lux / law - 1.0).abs() < 0.1, "{lux} lux for {law}");
+        assert!(lux > 15.0 && l.security > 1.5, "{lux} lux, in lux");
     }
 
     #[test]

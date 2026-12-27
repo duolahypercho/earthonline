@@ -385,6 +385,55 @@ fn supermarket_rt_lights(lights: &[eo_render::shop_lights::GpuShopLight]) -> Vec
         .collect()
 }
 
+/// (`--interior-light`) One of the Ferry Building's three lengths of hall.
+fn ferry_hall(spec: &eo_landmarks::lights::InteriorVolumeSpec) -> eo_render::room_base::RoomSpec {
+    use eo_render::interior_volumes::{IV_PORTAL_BACK, IV_PORTAL_FRONT};
+    let crossing = spec.id.ends_with("center");
+    // the crossing's doors front and back; the half-round windows in the hall's two ends
+    let [z0, z1, y0, y1] = eo_landmarks::ferry_interior::end_fanlight();
+    let w = spec.width;
+    let end: Option<usize> = if spec.id.ends_with("north") { Some(2) } else if crossing { None } else { Some(3) };
+    let mut spans = [[0.0; 2]; 4];
+    match end {
+        Some(k) => spans[k] = [z0, z1],
+        None => spans[..2].fill([0.0, w]),
+    }
+    let heights = if crossing { [spec.floor_y, spec.floor_y + 6.0] } else { [spec.floor_y + y0, spec.floor_y + y1] };
+    eo_render::room_base::RoomSpec {
+        spans,
+        heights,
+        origin: spec.origin,
+        across: spec.axis_u,
+        back: spec.axis_v,
+        size: [spec.width, spec.depth],
+        floor: spec.floor_y,
+        top: spec.ceil_y,
+        open: match end {
+            Some(2) => eo_render::interior_volumes::IV_PORTAL_LEFT,
+            Some(_) => eo_render::interior_volumes::IV_PORTAL_RIGHT,
+            None => IV_PORTAL_FRONT | IV_PORTAL_BACK,
+        },
+        doorway: if crossing { [0.0, spec.width] } else { [0.0; 2] },
+        reach: if crossing { 6.0 } else { y1 },
+        glass_roof: eo_landmarks::ferry_interior::NAVE_GLASS_SHARE,
+        ..Default::default()
+    }
+}
+
+/// The hall's middle length: the crossing under its soffit, and what stands over the 2F deck.
+fn ferry_crossing(spec: &eo_landmarks::lights::InteriorVolumeSpec, hall: eo_render::room_base::RoomSpec) -> [eo_render::room_base::RoomSpec; 2] {
+    use eo_landmarks::ferry_interior::{Y_CEIL_1F, Y_FLOOR_2F};
+    // the volumes' floor lies 5 cm under the hall's datum
+    let datum = spec.floor_y + 0.05;
+    eo_render::room_base::under_ceiling(hall, datum + Y_CEIL_1F, datum + Y_FLOOR_2F)
+}
+
+/// (`--interior-light`) The upper crossing's volume; `None` for every other volume.
+fn ferry_over_crossing(spec: &eo_landmarks::lights::InteriorVolumeSpec) -> Option<eo_render::interior_volumes::InteriorVolume> {
+    let crossing = eo_render::room_base::asked() && spec.id.starts_with("ferry_building_nave") && spec.id.ends_with("center");
+    crossing.then(|| ferry_crossing(spec, ferry_hall(spec))[1].volume(None))?
+}
+
 /// Convert a renderer-agnostic `eo_landmarks::lights::InteriorVolumeSpec` (Golden Gate Toll Plaza,
 /// Bay Bridge lower deck, Ferry Building arcades, Conservatory galleries, Dolores Park overhangs)
 /// into a 128-byte GPU `InteriorVolume`.
@@ -428,38 +477,10 @@ fn landmark_volume_to_gpu(spec: &eo_landmarks::lights::InteriorVolumeSpec) -> Op
     // crossing's doors to the city and the bay. Clear air: the authored haze is a radiance
     // on the indoor scale, which beside lamps in lux drew a blue veil
     if eo_render::room_base::asked() && spec.id.starts_with("ferry_building_nave") {
-        use eo_render::interior_volumes::{IV_PORTAL_BACK, IV_PORTAL_FRONT};
-        let crossing = spec.id.ends_with("center");
-        // the crossing's doors front and back; the half-round windows in the hall's two ends
-        let [z0, z1, y0, y1] = eo_landmarks::ferry_interior::end_fanlight();
-        let w = spec.width;
-        let end: Option<usize> = if spec.id.ends_with("north") { Some(2) } else if crossing { None } else { Some(3) };
-        let mut spans = [[0.0; 2]; 4];
-        match end {
-            Some(k) => spans[k] = [z0, z1],
-            None => spans[..2].fill([0.0, w]),
-        }
-        let heights = if crossing { [spec.floor_y, spec.floor_y + 6.0] } else { [spec.floor_y + y0, spec.floor_y + y1] };
-        return eo_render::room_base::RoomSpec {
-            spans,
-            heights,
-            origin: spec.origin,
-            across: spec.axis_u,
-            back: spec.axis_v,
-            size: [spec.width, spec.depth],
-            floor: spec.floor_y,
-            top: spec.ceil_y,
-            open: match end {
-                Some(2) => eo_render::interior_volumes::IV_PORTAL_LEFT,
-                Some(_) => eo_render::interior_volumes::IV_PORTAL_RIGHT,
-                None => IV_PORTAL_FRONT | IV_PORTAL_BACK,
-            },
-            doorway: if crossing { [0.0, spec.width] } else { [0.0; 2] },
-            reach: if crossing { 6.0 } else { y1 },
-            glass_roof: eo_landmarks::ferry_interior::NAVE_GLASS_SHARE,
-            ..Default::default()
-        }
-        .volume(None);
+        let hall = ferry_hall(spec);
+        // the crossing lies under its own soffit (`ferry_over_crossing` is what stands over that)
+        let room = if spec.id.ends_with("center") { ferry_crossing(spec, hall)[0] } else { hall };
+        return room.volume(None);
     }
     let mut vol = InteriorVolume::from_basis(spec.origin, spec.axis_u, spec.axis_v, [spec.width, spec.depth], spec.floor_y, spec.ceil_y, flags)?
         .with_portal_fade(spec.portal_fade_m)
@@ -575,6 +596,7 @@ fn collect_interior_volumes(
             }
             if let Some(v) = landmark_volume_to_gpu(&spec) {
                 vols.push(v);
+                vols.extend(ferry_over_crossing(&spec));
             }
         }
     }
@@ -724,7 +746,8 @@ fn collect_interior_shop_lights(
             let hall: Vec<_> = eo_landmarks::lights::all_landmark_interior_volumes()
                 .iter()
                 .filter(|v| v.id.starts_with("ferry_building_nave"))
-                .filter_map(landmark_volume_to_gpu)
+                .flat_map(|v| [landmark_volume_to_gpu(v), ferry_over_crossing(v)])
+                .flatten()
                 .collect();
             for l in eo_landmarks::lights::all_landmark_interior_lights() {
                 if l.covered_road {
