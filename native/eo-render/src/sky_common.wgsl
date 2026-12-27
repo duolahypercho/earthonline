@@ -106,7 +106,7 @@ struct Sky {
     // natural_sky.rs `more`: x the fog's softened sun shadow, y the bay's lamp columns, z the wet road's film,
     // w the far lamps' pools
     more: vec4<f32>,
-    // natural_sky.rs `more2`: x the lamps' trails on the wet road (-1 paints the wet surfaces), y `--sun-exposure`
+    // natural_sky.rs `more2`: x the lamps' trails on the wet road (-1 paints the wet surfaces), y `--sun-exposure`, z w `--true-sunset`
     more2: vec4<f32>,
     // natural_sky.rs `lamps`: x `--lamp-optics`, y the twilight's aerosol share
     lamps: vec4<f32>,

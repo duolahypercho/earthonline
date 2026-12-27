@@ -159,7 +159,7 @@ pub const TWILIGHT_AEROSOL: f64 = 0.43;
 pub const LENS_SPILL: [&str; 2] = ["--lamp-lens-spill", "--no-lamp-lens-spill"];
 
 pub fn accepts(arg: &str) -> bool {
-    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SUN_EXPOSURE].iter().any(|p| p.contains(&arg))
+    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SUN_EXPOSURE, TRUE_SUNSET].iter().any(|p| p.contains(&arg))
 }
 
 /// Whether the last form of `pair` in `args` is its on form.
@@ -322,8 +322,8 @@ pub fn more() -> [f32; 4] {
 
 /// `Sky::more2`: x (`--standing-water`) the lamps' trails on the wet road (lab toggle
 /// `wet_streaks`, per cent), or -1 with `wet_debug`, which paints each wet ground surface by
-/// its class and tilt; y, z and w are free.
-pub fn more2() -> [f32; 4] {
+/// its class and tilt; y `--sun-exposure`, z (`--true-sunset`) the share of homes lit, w the switch.
+pub fn more2(sun_y: f64) -> [f32; 4] {
     let wet = if !crate::pbr_pipeline::standing_water() {
         0.0
     } else if crate::lab::toggle_u32("wet_debug", 0) == 1 {
@@ -331,7 +331,9 @@ pub fn more2() -> [f32; 4] {
     } else {
         crate::lab::toggle_u32("wet_streaks", 160).min(400) as f32 / 100.0
     };
-    [wet, strength("sun_exposure", sun_exposure_on()).min(1.0), 0.0, 0.0]
+    let sunset = strength("true_sunset", eo_look::phys::true_sunset_on()).min(1.0);
+    let homes = sunset * home_lights_share(sun_y.clamp(-1.0, 1.0).asin().to_degrees()) as f32;
+    [wet, strength("sun_exposure", sun_exposure_on()).min(1.0), homes, sunset]
 }
 
 /// How many times the light of a dim person below ground `--station-rider-light` raises.
@@ -463,6 +465,19 @@ pub const SUN_EXPOSURE: [&str; 2] = ["--sun-exposure", "--no-sun-exposure"];
 pub fn sun_exposure_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| requested(std::env::args(), SUN_EXPOSURE))
+}
+
+/// `--true-sunset`: the direct sun's curve to the horizon (eo-look
+/// `phys::sunset_beam`), the sunset's exposure (eo-sky
+/// `frame::sunset_exposure_limit`), the homes' lights spread over the hour
+/// before and no green in the evening's clouds (sky_resolve.wgsl).
+pub const TRUE_SUNSET: [&str; 2] = ["--true-sunset", "--no-true-sunset"];
+
+/// The share of homes with a light on by the sun's altitude: none at 11 deg,
+/// all at 1.5 (about an hour of a winter evening).
+pub fn home_lights_share(sun_alt_deg: f64) -> f64 {
+    let t = ((11.0 - sun_alt_deg) / 9.5).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// `--station-rider-light` on the command line (off).

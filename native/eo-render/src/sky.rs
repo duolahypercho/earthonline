@@ -4513,7 +4513,7 @@ impl SkyGpu {
             extra: crate::natural_sky::extra(),
             extra2: crate::natural_sky::extra2(m.sun.y as f64),
             more: crate::natural_sky::more(),
-            more2: crate::natural_sky::more2(),
+            more2: crate::natural_sky::more2(m.sun.y),
             lamps: crate::natural_sky::lamps(),
             fog2: crate::natural_sky::fog2(f.hour, [cam.eye.x as f64, cam.eye.y as f64, cam.eye.z as f64]),
             atmo_g,

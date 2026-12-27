@@ -425,6 +425,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--lamps-come-on".into(), "--no-lamps-come-on".into()));
     registered.insert(("--night-colors".into(), "--no-night-colors".into()));
     registered.insert(("--sun-exposure".into(), "--no-sun-exposure".into()));
+    registered.insert(("--true-sunset".into(), "--no-true-sunset".into()));
     registered.insert(("--dusk-contrast".into(), "--no-dusk-contrast".into()));
     registered.insert(("--true-sky-level".into(), "--no-true-sky-level".into()));
     registered.insert(("--lamp-white-balance".into(), "--no-lamp-white-balance".into()));
