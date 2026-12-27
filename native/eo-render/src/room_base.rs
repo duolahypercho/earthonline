@@ -74,6 +74,19 @@ const STATION_BAKE: &str = "            s = st_s;\n            n_light = n;\n   
 /// Where the fragment's light is gathered.
 const LIT: &str = "    let lit = look_light(s, m, v, in.world, n_light, in.object);";
 
+/// Where the kit's glazing starts.
+const GLAZING: &str = "    if ((m.flags & F_GLASS) != 0u && room != 0u && kit_object && frame.copy_step.z < 0.5 && (fa_run() & 32u) != 0u) {\n        let ng_out";
+/// One rule for every pane seen from a room: it is clear glass. A kit window that is no part of a
+/// Tier A opening or a lined hole is a painted one, drawn solid with a picture of a room behind
+/// it: seen from the room that was a flat sky-lit card by day and the painted room by night,
+/// beside an open sash that showed the street. The face is left out where the eye's side of it is
+/// in a room, both faces of the pane alike.
+const PANE_FROM_ROOM: &str = "    if ((m.flags & F_GLASS) != 0u && (m.flags & F_BLEND) == 0u && kit_object && (objects[in.object].kind & 256u) == 0u) { // (`--interior-light`)
+        let pane_n = select(face, normalize(n_in), dot(n_in, n_in) > 0.25);
+        if (ivf_look(in.world, select(-pane_n, pane_n, dot(pane_n, v) > 0.0))) { discard; }
+    }
+";
+
 /// draw.wgsl with the base's switch `on`: the station's baked light and the Beaver Street house's
 /// baked window, lamp, wall and porch light give way to the lamps and the rays.
 pub(crate) fn draw(body: String, on: bool) -> String {
@@ -84,6 +97,11 @@ pub(crate) fn draw(body: String, on: bool) -> String {
     // (a build without the station or the rooms' rule has neither line's use)
     if s.contains(STATION_BAKE) {
         s = s.replacen(STATION_BAKE, &format!("            iv_baked_irr = vec3<f32>(0.0); // (`--interior-light`)\n{STATION_BAKE}"), 1);
+    }
+    // (only a build with the rooms' finish has the test for a room's side)
+    if s.contains("fn ivf_look(") {
+        assert!(s.contains(GLAZING), "--interior-light: draw.wgsl has no kit glazing");
+        s = s.replacen(GLAZING, &format!("{PANE_FROM_ROOM}{GLAZING}"), 1);
     }
     assert!(s.contains(LIT), "--interior-light: draw.wgsl has no light call");
     s.replacen(LIT, &format!("    if (ivf_room()) {{ // (`--interior-light`) no baked light in a room
@@ -910,16 +928,20 @@ mod tests {
     #[test]
     fn the_shader_with_the_base_on_is_valid() {
         use crate::look::{AAA_ALL, ShaderFeatures, city_shader_source, with_shader_features};
+        // the rooms' finish as in play: its test for a room's side is what clears a pane
+        crate::indoor_finish::FORCED.with(|s| s.set(Some(true)));
         for house in [false, true] {
             let f = ShaderFeatures { interior_volumes: true, station: true, escalators: true, station_patina: true, house, aaa_buildings: AAA_ALL, ..ShaderFeatures::ALL };
             let src = draw(with_shader_features(f, city_shader_source), true);
             assert!(src.contains("iv_baked_irr = vec3<f32>(0.0); // (`--interior-light`)"), "the station's bake");
+            assert!(src.contains("fn ivf_look(") && src.contains("let pane_n"), "a pane from a room is clear");
             use wgpu::naga;
             let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&m)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         }
+        crate::indoor_finish::FORCED.with(|s| s.set(None));
     }
 
     /// 21 Beaver Street's room (eo-app house.rs `interior_volume`; its footprint from sf-city, its
