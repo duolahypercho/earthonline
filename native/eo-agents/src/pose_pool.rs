@@ -685,37 +685,37 @@ pub fn normalize_relaxed_hand(pose: &mut BipPose, bind: &[[f32; 3]], right: bool
     } else {
         0.0
     };
-    // Direct sideways forearm wing check (catches horizontal waiter-tray wings pointing further
-    // sideways than forward even when `arm_fwd` has modest +Z, while leaving forward gestures intact).
-    let side_wing_excess = if fa_out0 > 0.50 && fa_out0 > fa_dir0.z.max(0.0) * 1.15 && fa_dir0.y < 0.35 {
-        let ratio = fa_out0 / fa_dir0.z.max(0.05);
-        smoothstep(0.50, 0.72, fa_out0) * smoothstep(1.15, 1.45, ratio)
-    } else {
-        0.0
-    };
+    // Weight the sideways component in the original pose. A bent elbow can
+    // point forward even when the whole arm is hanging out at the side.
+    let taper = 1. - smoothstep(0.10, 0.35, fa_dir0.y);
+    let lateral = smoothstep(0.45, 0.64, fa_out0) * taper;
+    let ratio = fa_out0 / fa_dir0.z.max(0.05);
+    let side = (1. - smoothstep(0.34, 0.58, fa_dir0.z)) * smoothstep(1.15, 1.45, ratio);
+    let side_wing_excess = lateral * fwd_damp.max(side);
     let arm_excess = tpose_excess.max(wing_excess).max(side_wing_excess);
     if arm_excess > 1e-3 {
+        // Keep the captured backward elbow on a low gesture. A shoulder
+        // turn can otherwise throw the lower arm upward and out again.
+        let shoulder = arm_excess * smoothstep(0.32, 0.60, out_abduct);
         let relaxed_u = Vec3::new(-sign * 0.21, -0.965, 0.14).normalize();
         let q_adduct = Quat::IDENTITY
-            .slerp(Quat::from_rotation_arc(u_dir, relaxed_u), 0.65 * arm_excess)
+            .slerp(Quat::from_rotation_arc(u_dir, relaxed_u), 0.65 * shoulder)
             .normalize();
         pose.rotate_subtree(uarm, q_adduct);
+
         let fa_post = (pose.pos[hand] - pose.pos[farm]).normalize_or(Vec3::NEG_Y);
         let fa_post_out = fa_post.x * (-sign);
-        if fa_post_out > 0.34 && (fa_post.z < 0.32 || fa_post_out > fa_post.z.max(0.0) * 1.05) {
-            // Swing sideways-flung forearms smoothly down beside the hip (preserving jacket clearance).
-            let fa_w = smoothstep(0.34, 0.68, fa_post_out) * arm_excess;
-            let relaxed_fa = Vec3::new(-sign * 0.14, -0.96, 0.24).normalize();
-            let q_fa = Quat::IDENTITY
-                .slerp(Quat::from_rotation_arc(fa_post, relaxed_fa), 0.88 * fa_w)
-                .normalize();
-            pose.rotate_subtree(farm, q_fa);
-        } else {
-            // Add subtle natural 14 deg forward-inward elbow flexion so the relaxed arm never looks rigid.
-            let bend_axis = Vec3::new(-1.0, 0.0, sign * 0.20).normalize();
-            let q_elbow = Quat::from_axis_angle(bend_axis, (14.0 * arm_excess).to_radians());
-            pose.rotate_subtree(farm, q_elbow);
-        }
+        let settle = smoothstep(0.34, 0.61, fa_post_out);
+        let lateral = 0.34;
+        let forward = fa_post.z.clamp(-0.50, 0.55);
+        let down = (1. - lateral * lateral - forward * forward).sqrt();
+        let relaxed_fa = Vec3::new(-sign * lateral, -down, forward);
+        let q_fa = Quat::IDENTITY
+            .slerp(Quat::from_rotation_arc(fa_post, relaxed_fa), 0.88 * settle * arm_excess)
+            .normalize();
+        let bend_axis = Vec3::new(-1.0, 0.0, sign * 0.20).normalize();
+        let bend = (14.0 * (1. - settle) * shoulder).to_radians();
+        pose.rotate_subtree(farm, Quat::from_axis_angle(bend_axis, bend) * q_fa);
     }
 
     let fa_dir = (pose.pos[hand] - pose.pos[farm]).normalize_or(Vec3::NEG_Y);

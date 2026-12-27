@@ -446,6 +446,32 @@ impl ActorRest {
         Some(rest)
     }
 
+    /// A low toe pivot does not locate the front of a fitted shoe. Keep
+    /// a little of the source's relative clearance when the other sole
+    /// already bears weight. A heel-to-toe roll still has a low pivot.
+    pub(super) fn preserve_swing(&self, pose: &mut BipPose, source: &BipPose, reference: &[[f32; 3]]) {
+        let lift = ANKLES.map(|j| {
+            let heel = source.pos[j].y - reference[j][1];
+            let toe = source.pos[j + 1].y - reference[j + 1][1];
+            heel.min(toe)
+        });
+        let side = usize::from(lift[1] > lift[0]);
+        let clearance = 0.025 * crate::pose_pool::smoothstep(0.003, 0.028, lift[side] - lift[1 - side]);
+        if clearance == 0. {
+            return;
+        }
+        let low = |i: usize| self.shoes[i].lowest(pose, &self.bind, ANKLES[i]).0;
+        let support = low(1 - side);
+        let swing = low(side);
+        if support > 0. {
+            return;
+        }
+        let raise = (clearance - swing).max(0.);
+        let heel = ANKLES[side];
+        pose.pos[heel].y += raise;
+        pose.pos[heel + 1].y += raise;
+    }
+
     /// Solve once after pose interpolation. Keep the two source rotations
     /// relative to each other, including push-off, while tilting the shoe
     /// onto its support. Never write terrain correction into blend history.
@@ -665,6 +691,30 @@ pub(in crate::pose_pool) fn shoe_fixture(bind: &[[f32; 3]]) -> Vec<AgentVertex> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_swinging_tip_clears_the_measured_floor_without_lifting_its_support() {
+        let bind = crate::npc_live_motion::canonical_bip_bind();
+        let rest = ActorRest::with_footwear(&bind, &shoe_fixture(&bind)).unwrap();
+        let mut source = BipPose::bind(&bind);
+        let mut mapped = source.clone();
+        for joint in [J_L_FOOT, J_L_FOOT + 1] {
+            source.pos[joint].y += 0.020;
+            mapped.pos[joint].y -= 0.008;
+        }
+        rest.preserve_swing(&mut mapped, &source, &bind);
+        let pose = rest.grounded(
+            &mapped, Vec3::ZERO, Quat::IDENTITY, 1., |_, _| 0., None,
+        ).unwrap();
+        assert!(rest.shoes[0].lowest(&pose, &bind, J_L_FOOT).0 > 0.015);
+        assert!(rest.shoes[1].lowest(&pose, &bind, J_R_FOOT).0.abs() < 0.00001);
+        // The raised heel still has a planted toe during a roll.
+        source.pos[J_L_FOOT + 1].y = bind[J_L_FOOT + 1][1];
+        let mut rolling = BipPose::bind(&bind);
+        let old = rolling.pos;
+        rest.preserve_swing(&mut rolling, &source, &bind);
+        assert_eq!(rolling.pos, old);
+    }
 
     #[test]
     fn a_running_tread_keeps_flight_and_anchors_only_the_landing_shoe() {

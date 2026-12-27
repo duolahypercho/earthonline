@@ -596,6 +596,52 @@ fn phone_grip_curls_fingers_and_keeps_ear_clearance() {
     }
 }
 
+// The actor surface is in its measured bind. Pass these exact lounge frames
+// through the same palette transfer used by the renderer. The dormant
+// standing slots contain two neutral frames each. Slot 3 carries two
+// neutral frames and a two-frame sit marker ahead of the lounge samples.
+const LOUNGE_PREFIX: usize = 10;
+
+fn lounge_actor(
+    root: &std::path::Path,
+    sk: &BipSkeleton,
+    female: bool,
+    rows: &[[f32; 4]],
+    counts: &[usize],
+) -> eo_agents::library::Library {
+    let mut lib = eo_agents::library::Library::default();
+    lib.meta.motion.group_bind = vec![sk.pos.iter().map(|p| p.to_array()).collect()];
+    lib.meta.motion.group_female = vec![female];
+    lib.meta.skeletons = 1;
+    lib.meta.people_groups = 1;
+    lib.meta.clip_frames = [2, 2, 2, 4 + counts.iter().sum::<usize>() as u32];
+    lib.meta.clip_base = [0, 2, 4, 6];
+    let loops = &mut lib.meta.motion.loops[3];
+    loops.push(motion::LoopMeta {
+        family: Family::Sit,
+        first: 2,
+        frames: 1,
+        seconds: 1.,
+        ..Default::default()
+    });
+    let mut first = 4;
+    for (role, &n) in motion::LOUNGE_ROLES.iter().zip(counts) {
+        loops.push(motion::LoopMeta {
+            family: role.family,
+            first,
+            frames: n as u32 - 1,
+            seconds: role.seconds,
+            ..Default::default()
+        });
+        first += n as u32;
+    }
+    for _ in 0..LOUNGE_PREFIX * JOINTS.len() {
+        lib.bones.extend([[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
+    }
+    lib.bones.extend_from_slice(rows);
+    crate::hero_rig::attach_actor(lib, root)
+}
+
 /// Comprehensive verification of all 4 park-lounging families (`LieBack`, `LieSide`,
 /// `LieStomach`, `SitLounge`) across both clip sets on the measured bind:
 /// - exact bone-length preservation across all 55 joints & every frame
@@ -605,7 +651,7 @@ fn phone_grip_curls_fingers_and_keeps_ear_clearance() {
 #[test]
 fn lounge_poses_anatomy_grounding_and_loops() {
     let Some(cp) = copies() else { return };
-    let actor = actor_mesh();
+    let root = crate::hero_rig::actor_pack();
     let cm = Manifest::clips().unwrap();
     let lounge_roles: Vec<&motion::Role> = motion::LOUNGE_ROLES.iter().collect();
     assert_eq!(lounge_roles.len(), 4, "expected 4 lounging roles in LOUNGE_ROLES");
@@ -691,7 +737,6 @@ fn lounge_poses_anatomy_grounding_and_loops() {
 
     for (av_id, sk) in &groups() {
         let female = av_id == "female";
-        let verts = actor.as_ref().map(crate::hero_rig::actor_vertices);
 
         let loaded: Vec<motion::RbClip> = lounge_roles
             .iter()
@@ -705,6 +750,8 @@ fn lounge_poses_anatomy_grounding_and_loops() {
             counts.push(n as usize);
         }
         let baked = skeleton::bake_list_on_bind(sk, Some(&cp.source), &srcs, None, true, false, false, false).unwrap();
+        let actor = root.as_ref().map(|root| lounge_actor(root, sk, female, &baked.rows, &counts));
+        let verts = actor.as_ref().map(crate::hero_rig::actor_vertices);
         println!("=== LOUNGE CHECK: {av_id} ===");
 
         let mut f0 = 0usize;
@@ -753,7 +800,10 @@ fn lounge_poses_anatomy_grounding_and_loops() {
                 }
                 // Sample mesh vertex grounding on key frames (0, 25%, 50%, 75%)
                 if let Some(verts) = verts.filter(|_| df == 0 || df == n / 4 || df == n / 2 || df == (3 * n) / 4) {
-                    let (sy0, sy1) = skin_min_max_y(&baked.rows, verts, f);
+                    let lib = actor.as_ref().unwrap();
+                    let model = &lib.models[lib.meta.player_model as usize];
+                    let first = (model.skeleton as usize + LOUNGE_PREFIX * JOINTS.len()) * 3;
+                    let (sy0, sy1) = skin_min_max_y(&lib.bones[first..], verts, f);
                     min_skin_y = min_skin_y.min(sy0);
                     max_skin_y = max_skin_y.max(sy1);
                 }

@@ -5,7 +5,7 @@
 
 use super::{BakeSrc, BipSkeleton, Pose, rotate_subtree, subtree};
 use crate::motion::{Family, GaitKind, hands_occupied_style};
-use crate::pose_pool::{J_L_UARM, J_PELVIS, J_R_UARM, J_SPINE2};
+use crate::pose_pool::{BipPose, J_L_THIGH, J_L_UARM, J_PELVIS, J_R_THIGH, J_R_UARM, J_SPINE2, solve_two_bone_ik};
 use glam::{Quat, Vec3};
 
 /// A side-on cross section through the moving shirt, inflated by the
@@ -52,6 +52,74 @@ fn standing_weight(p: &[Vec3], arm: usize, standing: bool) -> f32 {
     }
     // Keep a raised hand or a deliberate contact with the waist.
     ((p[J_PELVIS].y + 0.02 - p[arm + 2].y) / 0.10).clamp(0., 1.)
+}
+
+/// Settle a consistently wide elbow without moving the captured wrist,
+/// even when the hand touches the hip. Classify each arm over the clip
+/// so a single low gesture cannot switch the elbow plane between frames.
+pub(super) fn resting_elbows(frames: &mut [Pose]) {
+    let smooth = |lo: f32, hi: f32, x: f32| {
+        let t = ((x - lo) / (hi - lo)).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    for (arm, side) in [(J_L_UARM, 1.), (J_R_UARM, -1.)] {
+        let hand = arm + 2;
+        let mut tilt = Vec::new();
+        for (p, _) in frames.iter() {
+            let upper = p[arm + 1] - p[arm];
+            let span = p[hand] - p[arm];
+            let lateral = (p[J_L_THIGH] - p[J_R_THIGH]).normalize_or(Vec3::X) * side;
+            if p[hand].y < p[J_PELVIS].y + 0.04
+                && span.dot(lateral).abs() < 0.21 && span.z.abs() < 0.18
+            {
+                tilt.push(upper.dot(lateral).atan2(-upper.y));
+            }
+        }
+        if tilt.is_empty() || tilt.len() < frames.len() / 2 {
+            continue;
+        }
+        tilt.sort_by(f32::total_cmp);
+        let weight = smooth(0.26, 0.42, tilt[tilt.len() / 2]);
+        if weight == 0. {
+            continue;
+        }
+        for (p, q) in frames.iter_mut() {
+            let u = p[arm + 1] - p[arm];
+            let span = p[hand] - p[arm];
+            let lateral = (p[J_L_THIGH] - p[J_R_THIGH]).normalize_or(Vec3::X) * side;
+            // The elbow lies on a circle about the shoulder-wrist line.
+            // Intersect it with the limiting plane and use its rear branch.
+            let plane = lateral + Vec3::Y * 0.305;
+            let amount = weight * (1. - smooth(0.12, 0.24, p[hand].y - p[J_PELVIS].y))
+                * smooth(0., 0.032, u.dot(plane));
+            if amount == 0. {
+                continue;
+            }
+            let axis = span.normalize_or_zero();
+            let fixed = axis * axis.dot(u);
+            let current = u - fixed;
+            let normal = plane.reject_from(axis);
+            let radius = current.length();
+            let delta = normal.length() * radius;
+            if delta < 1e-6 {
+                continue;
+            }
+            let bound = (-fixed.dot(plane) / delta).clamp(-1., 1.);
+            let normal = normal.normalize();
+            let tangent = axis.cross(normal).normalize_or_zero() * -side;
+            let target = normal * bound + tangent * (1. - bound * bound).sqrt();
+            let pole = current.lerp(target * radius, amount);
+            let mut pose = BipPose::default();
+            pose.pos.copy_from_slice(p);
+            solve_two_bone_ik(&mut pose, arm, arm + 1, hand, p[hand], pole);
+            // Apply only the two world-space rotations. The hand and
+            // its children already have the captured contact transform.
+            for j in arm..=arm + 1 {
+                p[j] = pose.pos[j];
+                q[j] = (pose.dq[j] * q[j]).normalize();
+            }
+        }
+    }
 }
 
 pub(super) fn settle(sk: &BipSkeleton, src: &BakeSrc<'_>, frames: &mut [Pose]) {

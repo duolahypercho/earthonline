@@ -10,6 +10,7 @@ pub(super) use contact::shoe_fixture;
 pub(super) use contact::Footing;
 mod handover;
 mod hands;
+mod lounge;
 
 use super::{BipPose, JOINT_PARENT, LIVE_POSE_JOINTS, sample_baked_frame};
 use crate::{
@@ -433,6 +434,18 @@ impl ActorRest {
                 }
             }
         }
+        // Only the four optional lounge loops use blanket contact. Their
+        // body and shoe supports belong to the fitted mesh, not the shared
+        // reference bind. Leave all other slots on their original path.
+        let lounge = lib.meta.motion.loops[phone]
+            .iter()
+            .filter(|role| lounge::active(role))
+            .map(|role| {
+                let start = starts[phone] + role.first as usize;
+                (start..=start + role.frames as usize, role.family)
+            })
+            .collect::<Vec<_>>();
+        let support = (!lounge.is_empty()).then(|| lounge::Support::measure(mesh, &self.bind));
         let base = u32::try_from(lib.bones.len() / 3)?;
         let mut rows = Vec::with_capacity(total * N * 3);
         let mut cycle = Vec::new();
@@ -446,12 +459,21 @@ impl ActorRest {
                 .pose(frame, seated, clearance[k])
                 .with_context(|| format!("motion transfer at frame {k}"))?;
             if ground {
+                if packed && k < starts[1] {
+                    self.preserve_swing(&mut mapped, frame, canonical);
+                }
                 // The same shoe may have a different heel and ball from the
                 // reference. Close the flat-ground gap before baking so even
                 // the tiers without live contact start from the fitted tread.
                 mapped = self
                     .grounded(&mapped, Vec3::ZERO, Quat::IDENTITY, 1., |_, _| 0., None)
                     .with_context(|| format!("measured sole contact at frame {k}"))?;
+            }
+            if let Some(support) = &support
+                && let Some((_, role)) = lounge.iter().find(|(span, _)| span.contains(&k))
+            {
+                support.settle(self, &mut mapped, *role)
+                    .with_context(|| format!("lounge contact at frame {k}"))?;
             }
             if packed && k < starts[1] {
                 let count = lib.meta.motion.walk_frames as usize + 1;

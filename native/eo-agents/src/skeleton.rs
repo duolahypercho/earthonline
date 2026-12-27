@@ -417,6 +417,29 @@ fn style_frames_opts(sk: &BipSkeleton, c: &StyleCycle, relaxed: Option<&[Quat]>,
         }
         out.push((p, r));
     }
+    if c.name == "Followed" && out.len() >= 2 {
+        // A glance over the shoulder retains the captured heading. Its
+        // deep head roll otherwise turns that glance into a look at the
+        // ground on the upright target bind.
+        let head = crate::pose_pool::J_HEAD;
+        let subtree = subtree(sk, head);
+        let local = |r: &[Quat]| {
+            let rotation = r[head] * sk.rot[head].inverse();
+            let forward = rotation * Vec3::Z;
+            let heading = Quat::from_rotation_y(forward.x.atan2(forward.z));
+            (heading, heading.inverse() * rotation)
+        };
+        let reference = local(&out[0].1).1;
+        let mean = out[..out.len() - 1].iter().fold(Vec4::ZERO, |sum, (_, r)| {
+            let (_, q) = local(r);
+            sum + Vec4::from(if q.dot(reference) < 0. { -q } else { q })
+        });
+        let fix = Quat::from_vec4(mean).normalize().inverse();
+        for (p, r) in &mut out {
+            let (heading, _) = local(r);
+            rotate_subtree(&subtree, p, r, heading * fix * heading.inverse());
+        }
+    }
     if c.kind.is_sloped() || c.kind.is_carry() {
         straighten_heading(&mut out, &c.name);
         scale_stride(sk, &mut out, c.stride_scale);
@@ -972,36 +995,40 @@ fn ground_stance_feet(sk: &BipSkeleton, frames: &mut [Pose], kind: crate::motion
     ];
     let lens: Vec<(f32, f32)> = legs.iter().map(|l| ((sk.pos[l[1]] - sk.pos[l[0]]).length(), (sk.pos[l[2]] - sk.pos[l[1]]).length())).collect();
     let lift0 = lift_of(sk, frames);
-    let stride_est = stride_of(sk, frames, lift0).map(|(s, _)| s).unwrap_or(1.2).max(0.4);
-    let h_thresh = if kind.is_run() { 0.040 } else { 0.044 };
+    let h_thresh = if kind.is_run() { 0.040 } else { 0.055 };
     let z_lim = if kind.is_run() { 0.085 } else { 0.055 };
+    // Estimate travel before grounding from the lower contact. The strict
+    // 25 mm validation band used by stride_of misses much of the raw stance.
+    let mut speeds = Vec::new();
+    let contacts = legs.map(|leg| {
+        let (ankle, toe) = (leg[2], leg[3]);
+        (0..n).map(|k| {
+            let p = &frames[k].0;
+            let ha = p[ankle].y + lift0 - sk.pos[ankle].y;
+            let ht = p[toe].y + lift0 - sk.pos[toe].y;
+            let (joint, height) = if ha <= ht { (ankle, ha) } else { (toe, ht) };
+            let travel = (p[joint].z - frames[k + 1].0[joint].z) * n as f32;
+            if height < h_thresh && travel > 0.0 {
+                speeds.push(travel);
+            }
+            (joint, height.max(0.0))
+        }).collect::<Vec<_>>()
+    });
+    speeds.sort_by(f32::total_cmp);
+    let stride_est = speeds.get(speeds.len() / 2).copied().unwrap_or(1.2).max(0.4);
 
     // Per leg, per frame: target ankle position.
     let mut leg_targets = [vec![Vec3::ZERO; n], vec![Vec3::ZERO; n]];
     for (li, l) in legs.iter().enumerate() {
-        let (ankle, toe) = (l[2], l[3]);
-        let mut clear = vec![0.0f32; n];
+        let ankle = l[2];
         let mut in_stance = vec![false; n];
         for k in 0..n {
-            let p = &frames[k].0;
-            let ha = p[ankle].y + lift0 - sk.pos[ankle].y;
-            let ht = p[toe].y + lift0 - sk.pos[toe].y;
-            clear[k] = ha.min(ht).max(0.0);
-            let dz = -(frames[(k + 1) % n].0[ankle].z - frames[(k + n - 1) % n].0[ankle].z) * 0.5 * n as f32;
-            in_stance[k] = clear[k] < h_thresh && dz > 0.25 * stride_est;
-            leg_targets[li][k] = p[ankle];
-        }
-        // Smooth contact weight (every frame below 0.025 m gets full grounding).
-        let mut w = vec![0.0f32; n];
-        for k in 0..n {
-            if clear[k] >= h_thresh {
-                continue;
-            }
-            let c0 = in_stance[(k + n - 1) % n] as u8 as f32;
-            let c1 = in_stance[k] as u8 as f32;
-            let c2 = in_stance[(k + 1) % n] as u8 as f32;
-            let h_fade = ((h_thresh - clear[k]) / (0.30 * h_thresh)).clamp(0.0, 1.0);
-            w[k] = ((0.20 * c0 + 0.60 * c1 + 0.20 * c2) * h_fade).clamp(0.0, 1.0);
+            let (contact, height) = contacts[li][k];
+            let prev = frames[(k + n - 1) % n].0[contact].z;
+            let next = frames[k + 1].0[contact].z;
+            let dz = (prev - next) * 0.5 * n as f32;
+            in_stance[k] = height < h_thresh && dz > 0.25 * stride_est;
+            leg_targets[li][k] = frames[k].0[ankle];
         }
         // Locate contiguous stance spans (wrapping around n) and equalize backward velocity.
         let mut visited = vec![false; n];
@@ -1024,16 +1051,23 @@ fn ground_stance_feet(sk: &BipSkeleton, frames: &mut [Pose], kind: crate::motion
             if span.len() < 3 {
                 continue;
             }
-            let mid_idx = span.len() / 2;
-            let k_mid = span[mid_idx];
-            let z_mid = frames[k_mid].0[ankle].z;
             let dz_step = stride_est / n as f32;
+            // Integrate travel on each contact, not the absolute positions
+            // of two different points. A heel-to-toe change must not add
+            // the length of the shoe to the correction.
+            let mut offsets = vec![0.0; span.len()];
+            for (i, pair) in span.windows(2).enumerate() {
+                let (a, b) = (pair[0], pair[1]);
+                let joint = contacts[li][a].0;
+                offsets[i + 1] = offsets[i] + frames[a].0[joint].z - frames[b].0[joint].z - dz_step;
+            }
+            let mean = offsets.iter().sum::<f32>() / span.len() as f32;
             for (pos, &k) in span.iter().enumerate() {
                 let a = frames[k].0[ankle];
-                let z_ideal = z_mid - dz_step * (pos as f32 - mid_idx as f32);
-                let z_clamped = a.z + (z_ideal - a.z).clamp(-z_lim, z_lim);
-                let y_ground = a.y - w[k] * clear[k];
-                leg_targets[li][k] = Vec3::new(a.x, y_ground, a.z + (z_clamped - a.z) * (0.95 * w[k]));
+                let height = contacts[li][k].1;
+                let fade = ((h_thresh - height) / (0.25 * h_thresh)).clamp(0.0, 1.0);
+                let correction = (offsets[pos] - mean).clamp(-z_lim, z_lim);
+                leg_targets[li][k] = Vec3::new(a.x, a.y - fade * height, a.z + 0.95 * fade * correction);
             }
         }
     }
@@ -1332,7 +1366,10 @@ pub fn bake_list_on_bind(
                 // bind once. Retargeting them as standing takes scales the seat
                 // height and rotates the already flat feet away from the floor.
                 let absolute = role.edit.is_lounge();
-                if role.edit != crate::motion::Edit::None {
+                // The point edit depends on the destination hand axes.
+                // Wave still takes its raised arm from a source clip.
+                let point = role.edit == crate::motion::Edit::Point;
+                if !point && role.edit != crate::motion::Edit::None {
                     // The edit's other take at its instant (the wave's raised arm).
                     let other = match (layer, role.layer(clip.id.starts_with("f-"))) {
                         (Some(c), Some((_, at))) => Some(clip_pose_at(source, c, at)?.1),
@@ -1346,6 +1383,15 @@ pub fn bake_list_on_bind(
                 }
                 if let Some(source) = standing_source.filter(|_| !absolute) {
                     retarget_standing(source, sk, &mut out)?;
+                }
+                if point {
+                    let n = out.len();
+                    for (i, (p, q)) in out.iter_mut().enumerate() {
+                        crate::pose_edit::apply(sk, &role.edit, p, q, i, n, None);
+                    }
+                }
+                if role.family == crate::motion::Family::Call {
+                    place_call(sk, &mut out);
                 }
                 if phone_grip {
                     match role.family {
@@ -1404,6 +1450,12 @@ pub fn bake_list_on_bind(
         };
         if profile_arms {
             arms::settle(sk, src, &mut frames);
+        }
+        if let BakeSrc::Clip { role, .. } = src
+            && matches!(role.family, crate::motion::Family::Idle | crate::motion::Family::Wait)
+            && role.name != "hips"
+        {
+            arms::resting_elbows(&mut frames);
         }
         let sloped_style = matches!(src, BakeSrc::Style { cycle } if cycle.kind.is_sloped());
         let retain_root = matches!(src, BakeSrc::Vehicle { .. })
@@ -1520,19 +1572,79 @@ pub(crate) fn add_carry_gaits(
     rows.splice(styles * frames * frame_rows..styles * frames * frame_rows, extra);
 }
 
+fn place_call(sk: &BipSkeleton, frames: &mut [Pose]) {
+    use crate::pose_edit::{self, Side};
+    use crate::pose_pool::{J_HEAD, J_LEYE, J_L_HAND, J_REYE, J_R_HAND};
+    use crate::rig::PHONE_M;
+    let Some((first, _)) = frames.first() else { return };
+    let (side, sign) = if first[J_L_HAND].y > first[J_R_HAND].y + 0.10 {
+        (Side::Left, 1.0)
+    } else {
+        (Side::Right, -1.0)
+    };
+    let hand = side.j("Hand");
+    let shoulder = side.j("UpperArm");
+    let elbow = side.j("Forearm");
+    if ![J_HEAD, J_LEYE, J_REYE, shoulder, elbow, hand].iter().all(|&j| sk.present[j]) {
+        return;
+    }
+    let arm_length = sk.pos[shoulder].distance(sk.pos[elbow]) + sk.pos[elbow].distance(sk.pos[hand]);
+    let eyes = 0.5 * (sk.pos[J_LEYE] + sk.pos[J_REYE]);
+    // The ear lies just below and behind the eyes. Leave room outside
+    // the cranium for a tilted receiver and the fingers around it.
+    let ear = eyes - sk.pos[J_HEAD] + Vec3::new(sign * 0.094, -0.020, -0.075);
+    // The same arm motion must work with either head setting. Average the
+    // receiver offset in head space over the cycle to retain hand gestures.
+    let mut level = frames.to_vec();
+    steady_head(sk, &mut level);
+    let mut shift = Vec3::ZERO;
+    let n = frames.len().saturating_sub(1).max(1);
+    for ((p, q), (lp, lq)) in frames[..n].iter().zip(&level) {
+        let (f, normal, _) = pose_edit::hand_frame(p, side);
+        let head = q[J_HEAD] * sk.rot[J_HEAD].inverse();
+        // Same socket as person_held_phone_instance for an upright call.
+        let receiver = p[hand] + f * (0.076 + 0.055) + normal * (0.021 + PHONE_M[2] + 0.012);
+        let level_head = lq[J_HEAD] * sk.rot[J_HEAD].inverse();
+        let center = 0.5 * (p[J_HEAD] + head * ear + lp[J_HEAD] + level_head * ear);
+        shift += head.inverse() * (center - receiver);
+    }
+    shift /= n as f32;
+    for ((p, q), (lp, lq)) in frames.iter_mut().zip(&level) {
+        let rotation = q[hand];
+        let target = p[hand] + (q[J_HEAD] * sk.rot[J_HEAD].inverse()) * shift;
+        let (f, normal, _) = pose_edit::hand_frame(p, side);
+        let reach = target - p[shoulder];
+        // Leave about 30 degrees of elbow opening at full flexion.
+        let mut target = p[shoulder] + reach.normalize_or(Vec3::Y) * reach.length().max(0.26 * arm_length);
+        // Keep the entire screen outside the head for both head poses.
+        for (pos, rot) in [(p[J_HEAD], q[J_HEAD]), (lp[J_HEAD], lq[J_HEAD])] {
+            let out = (rot * sk.rot[J_HEAD].inverse()) * (sign * Vec3::X);
+            let center = target + f * 0.076 + normal * (0.021 + PHONE_M[2]);
+            let support = 0.5 * (PHONE_M[0] * out.dot(f.cross(normal)).abs()
+                + PHONE_M[1] * out.dot(f).abs());
+            target += out * (0.075 + support - out.dot(center - pos)).max(0.0);
+        }
+        let pole = -f - Vec3::Y;
+        pose_edit::reach(sk, p, q, side, target, pole);
+        // Reach rotates the whole chain. Restore the authored handset
+        // orientation and carry all finger joints with the wrist.
+        let wrist = p[hand];
+        let restore = rotation * q[hand].inverse();
+        pose_edit::rotate(sk, p, q, hand, wrist, restore);
+    }
+}
+
 fn retarget_standing(source: &BipSkeleton, target: &BipSkeleton, frames: &mut [Pose]) -> Result<()> {
     let bind: Vec<_> = target.pos.iter().map(|p| p.to_array()).collect();
     let scale = target.pos[0].y / source.pos[0].y;
     let mut align = [Quat::IDENTITY; JOINTS.len()];
-    // A branching joint has one primary direction. The ribcage follows
-    // the neck, the pelvis follows the spine and each palm follows its
-    // middle finger, independently of the other branches.
+    // Keep the target spine and head's rest posture, as in the gait bake.
+    // Align the limbs to their source axes, using the middle finger for
+    // the palm. A jaw offset describes facial proportions, not gaze.
     for (joint, parent) in target.parent.iter().enumerate() {
         let Some(parent) = *parent else { continue };
         match parent {
-            0 if joint != 1 => continue,
-            3 if joint != 4 => continue,
-            5 if joint != 6 => continue,
+            0..=5 => continue,
             12 | 31 if joint != parent + 7 => continue,
             _ => {}
         }
