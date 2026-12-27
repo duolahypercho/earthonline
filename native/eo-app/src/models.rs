@@ -1680,6 +1680,8 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             let far = far_lamps.as_deref().unwrap_or(&lamps);
             let gains = eo_render::natural_sky::lamp_gains();
             let balanced: Option<Vec<_>> = (gains[3] > 0.0).then(|| far.iter().map(|l| eo_sky::lights::LampLight { color: eo_render::natural_sky::balanced(l.color, gains), ..*l }).collect());
+            // (`--far-shore-lights`) the far land's lamps, into the same buffer
+            eo_render::far_shore_lights::prepare(world.farshore.as_deref(), |c| if gains[3] > 0.0 { eo_render::natural_sky::balanced(c, gains) } else { c });
             r.bytes.draws += r.attach_far_lights(ctx, balanced.as_deref().unwrap_or(far)); // stage 3, the same lamps far away
             if eo_render::far_cars::on() {
                 r.bytes.draws += r.attach_far_cars(ctx, &crate::far_traffic::lanes(world)); // (`--far-car-lights`)
