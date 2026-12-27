@@ -275,6 +275,9 @@ pub struct Footprint {
     pub recess: Option<[f64; 3]>,
     /// Each storey's floor and ceiling.
     pub storeys: Vec<[f64; 2]>,
+    /// Each storey's floor outlines in the world's plan (empty: the walls' outline alone). Where one
+    /// stands out past the front wall (a projecting bay) the room goes with it.
+    pub floors: Vec<Vec<[f64; 2]>>,
     /// Each window: its middle in the world, and its half width and half height.
     pub panes: Vec<([f64; 3], [f64; 2])>,
 }
@@ -306,7 +309,7 @@ pub fn footprint(f: &Footprint) -> Vec<InteriorVolume> {
         }
     };
     let mut parts = vec![];
-    for &[floor, top] in &f.storeys {
+    for (k, &[floor, top]) in f.storeys.iter().enumerate() {
         let (mut open, mut head, mut front) = (0, 0.0f64, [f64::MAX, f64::MIN]);
         for &([x, y, z], [half_w, half_h]) in &f.panes {
             if !(floor..top).contains(&y) {
@@ -323,7 +326,11 @@ pub fn footprint(f: &Footprint) -> Vec<InteriorVolume> {
                 front = [front[0].min(s - half_w), front[1].max(s + half_w)];
             }
         }
-        for &[a, b, w] in &boxes {
+        // the bay of this storey: what of its floor lies out past the front wall
+        let bay = f.floors.get(k).into_iter().flatten().map(|&p| along(p)).filter(|p| p[1] > w1 + 2.0 * WALL_M).fold(None, |b: Option<[f64; 3]>, [s, w]| {
+            Some(b.map_or([s, s, w], |[a, z, f]| [a.min(s), z.max(s), f.max(w)]))
+        });
+        for &[a, b, w] in boxes.iter().chain(bay.as_ref().filter(|b| b[1] - b[0] > 0.6)) {
             let (u0, u1) = ((front[0] - a).max(0.0), (front[1] - a).min(b - a));
             parts.push(RoomSpec {
                 origin: [f.origin[0] + f.u[0] * a + f.n[0] * w, f.origin[1] + f.u[1] * a + f.n[1] * w],
@@ -685,10 +692,13 @@ mod tests {
             ring: vec![[0.0, 0.0], [8.0, 0.0], [8.0, -12.0], [0.0, -12.0]],
             recess: Some([1.0, 2.5, -3.0]),
             storeys: vec![[0.0, 2.7], [3.0, 5.7]],
+            floors: vec![vec![], vec![[4.0, 0.0], [4.0, 0.8], [6.0, 0.8], [6.0, 0.0]]],
             panes: vec![([5.0, 4.0, 0.0], [1.0, 0.7]), ([4.0, 1.5, -12.0], [1.0, 0.7])],
         };
         let v = footprint(&f);
-        assert_eq!(v.len(), 6);
+        // three boxes a storey, and the upper storey's bay
+        assert_eq!(v.len(), 7);
+        assert!(v.iter().any(|v| v.contains([5.0, 4.0, 0.5])) && !v.iter().any(|v| v.contains([5.0, 1.0, 0.5])));
         assert_eq!(rooms_of(&v).len(), 1);
         let inside = |p| v.iter().any(|v| v.contains(p));
         assert!(!inside([1.8, 1.0, -1.0]), "the steps");
@@ -696,6 +706,7 @@ mod tests {
         // the upper storey opens to the front, the lower to the back
         assert_eq!(v[0].portal_rect[2] as u32, IV_PORTAL_BACK);
         assert_eq!(v[3].portal_rect[2] as u32, IV_PORTAL_FRONT);
+        assert_eq!(v[6].portal_rect[2] as u32, IV_PORTAL_FRONT);
     }
 
     #[test]

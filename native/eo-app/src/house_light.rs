@@ -322,6 +322,7 @@ fn open_house(e: &KitEntry) -> Vec<InteriorVolume> {
     let d = &e.door;
     let inner = &e.interior;
     let storeys = inner.floors.iter().zip(&inner.ceilings).map(|(f, c)| [f.0, c.0 + 0.1]).collect();
+    let floors = inner.floors.iter().map(|f| f.1.concat()).collect();
     // (a plan that is not `fixed` lines no panes: its window openings are its windows)
     let panes = inner
         .panes
@@ -341,6 +342,7 @@ fn open_house(e: &KitEntry) -> Vec<InteriorVolume> {
         ring: e.ring.clone(),
         recess: Some([d.recess_s0, d.recess_s1, (d.w0 + d.w1) / 2.0]).filter(|r| r[1] - r[0] > 0.5),
         storeys,
+        floors,
         panes,
     })
 }
