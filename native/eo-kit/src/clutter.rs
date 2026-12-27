@@ -111,7 +111,7 @@ pub fn cache_tag() -> String {
     // named here, not in `rules_cache_tag`, so the far layer keeps its bake.
     tag.push_str(&crate::condition::cache_tag());
     if !tag.is_empty() && SIGNS_LIT.load(Ordering::Relaxed) {
-        tag.push_str("-shop-signs-v2");
+        tag.push_str("-shop-signs-v3");
     }
     tag
 }
@@ -2293,6 +2293,10 @@ pub fn plan(planned: &Planned, level: u8) -> ClutterPlan {
             let right_s = if e.n[1] * e.u[0] - e.n[0] * e.u[1] >= 0.0 { 1.0 } else { -1.0 };
             let mut lrng = Rng::new(&format!("{seed}|facade-clutter|letters|{ei}|{tn}"));
             sf.letters = letter_fascia(&faces[fi], &sf, family, ap.paint, sf.glow != 0, key, right_s, &mut lrng);
+            // (`--shop-signs-lit`) a board with no word is not lit
+            if sf.letters.is_none() && SIGNS_LIT.load(Ordering::Relaxed) {
+                sf.glow = 0;
+            }
             out.put(&mut faces[fi], "sign-face", &[Bx::new(sf.s0, sf.s1, sf.y0, sf.y1, sf.w, sf.w + FACE_PANEL_M)]);
             out.census.sign_faces += 1;
             out.census.lettered += sf.letters.is_some() as u32;
@@ -2614,7 +2618,15 @@ pub fn plan(planned: &Planned, level: u8) -> ClutterPlan {
             let family = sign_family(tenancy_text.get(&(t.0, t.1)).map(|s| s.as_str()), t.6.as_str());
             let e = &faces[fi].e;
             let right_s = if e.n[1] * e.u[0] - e.n[0] * e.u[1] >= 0.0 { 1.0 } else { -1.0 };
-            sf.letters = letter_fascia(&faces[fi], &sf, family, ap.paint, true, key, right_s, &mut r).filter(|l| l.code.mode != LETTER_PAINTED);
+            sf.letters = letter_fascia(&faces[fi], &sf, family, ap.paint, true, key, right_s, &mut r).map(|mut l| {
+                if l.code.mode == LETTER_PAINTED {
+                    (l.code.mode, l.glow) = (LETTER_LIT_FACE, sf.glow);
+                }
+                l
+            });
+            if sf.letters.is_none() {
+                continue; // no word fits: a blank lit bar is no sign
+            }
             out.census.sign_faces += 1;
             out.census.lettered += sf.letters.is_some() as u32;
             out.faces_signs.push(sf);
