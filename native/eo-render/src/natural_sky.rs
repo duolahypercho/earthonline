@@ -159,7 +159,7 @@ pub const TWILIGHT_AEROSOL: f64 = 0.43;
 pub const LENS_SPILL: [&str; 2] = ["--lamp-lens-spill", "--no-lamp-lens-spill"];
 
 pub fn accepts(arg: &str) -> bool {
-    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS].iter().any(|p| p.contains(&arg))
+    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SKY_ROLLOFF].iter().any(|p| p.contains(&arg))
 }
 
 /// Whether the last form of `pair` in `args` is its on form.
@@ -259,7 +259,7 @@ pub fn kelvin_gains(kelvin: f64) -> [f64; 3] {
 }
 
 /// `Sky::extra2`: the preset's gains and its share at this sun altitude: all of
-/// it from 3 to 7 degrees up (a low sun's light is warm), 0.3 of it at 12, none
+/// it from 3 to 11 degrees up (a low sun's light is warm), 0.3 of it from 13.5, none
 /// from 22 (the light is daylight and the camera already balances for it: at
 /// full strength all day every shaded face turned blue) or 2 degrees down.
 pub fn surface_balance(sun_alt_deg: f64, strength: f64, kelvin: f64) -> [f32; 4] {
@@ -267,7 +267,7 @@ pub fn surface_balance(sun_alt_deg: f64, strength: f64, kelvin: f64) -> [f32; 4]
         let t = ((sun_alt_deg - e0) / (e1 - e0)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
-    let w = strength * s(-2.0, 3.0) * (1.0 - 0.7 * s(7.0, 12.0)) * (1.0 - s(14.0, 22.0));
+    let w = strength * s(-2.0, 3.0) * (1.0 - 0.7 * s(11.0, 13.5)) * (1.0 - s(14.0, 22.0));
     if !(w > 0.0) {
         return [1.0, 1.0, 1.0, 0.0];
     }
@@ -331,7 +331,7 @@ pub fn more2() -> [f32; 4] {
     } else {
         crate::lab::toggle_u32("wet_streaks", 160).min(400) as f32 / 100.0
     };
-    [wet, 0.0, 0.0, 0.0]
+    [wet, strength("sky_rolloff", sky_rolloff_on()).min(1.0), 0.0, 0.0]
 }
 
 /// How many times the light of a dim person below ground `--station-rider-light` raises.
@@ -453,6 +453,15 @@ pub const NIGHT_COLORS_WHITE_SHARE: f64 = 0.2;
 pub fn night_colors_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| requested(std::env::args(), NIGHT_COLORS))
+}
+
+/// `--sky-rolloff`: a low sun's sky and haze held under white (hyper_tonemap.wgsl).
+pub const SKY_ROLLOFF: [&str; 2] = ["--sky-rolloff", "--no-sky-rolloff"];
+
+/// `--sky-rolloff` on the command line (off).
+pub fn sky_rolloff_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args(), SKY_ROLLOFF))
 }
 
 /// `--station-rider-light` on the command line (off).
