@@ -17,6 +17,9 @@ const FS_SUN_SHARE: f32 = 0.75;
 const FS_SUN_WHITE: f32 = 0.25;
 // The share of the drawn sky's radiance the top gives back.
 const FS_SKY_SHARE: f32 = 0.65;
+// Where the ocean's bank stops inland (world x, m; east is positive): over the outer
+// western districts, 2 to 3 km from the ocean shore.
+const FS_FRONT_X_M: f32 = -5000.0;
 const FS_STEPS: i32 = 48;
 const FS_REACH_M: f32 = 30000.0;
 
@@ -78,16 +81,24 @@ fn fs_top(xz: vec2<f32>, foot: f32) -> FsTop {
     // where the bank is, from the layer's own advection field
     let mp = vol_sf_marine_params(xz, 0.5);
     let full = max(max(skyu.cloud3.x, 0.4 * skyu.cloud3.w), 1e-6);
-    let spatial = mp.x / full;
+    var spatial = mp.x / full;
+    // On a marine day the bank rolls in off the open ocean to a meandering front a few
+    // kilometres inland; the layer's own field leaves the western districts a thin haze.
+    var ocean = 0.0;
+    if (skyu.cam_right.w > 1.5 && skyu.cloud3.x > 0.0) {
+        let front = FS_FRONT_X_M + 2400.0 * (big.r - 0.5) + 500.0 * (m.b - 0.45);
+        ocean = 1.0 - smoothstep(front - 350.0, front + 150.0, xz.x);
+        spatial = max(spatial, ocean);
+    }
     // the rim breaks into patches; where the field has no bank (the sunny lee) none is made
     let ragged = smoothstep(0.14, 0.4, spatial) * (0.55 * (m.b - 0.45) + 0.3 * (big.a - 0.45));
     let cov = smoothstep(0.18, 0.75, spatial + ragged);
     var out: FsTop;
-    out.h = mp.y - 60.0 * skyu.fog2.y + relief - (1.0 - cov) * 35.0;
+    out.h = mp.y + 30.0 * ocean - 60.0 * skyu.fog2.y + relief - (1.0 - cov) * 35.0;
     // a thin rain or drizzle haze is not a fog bank
     // (a clear day's offshore bank has no `cloud3.x`: it is a fog bank all the same)
     out.cov = cov * select(1.0, smoothstep(0.3, 0.7, skyu.cloud3.x / 0.00435), skyu.cloud3.x > 0.0);
-    out.base = mp.x;
+    out.base = max(mp.x, 0.6 * skyu.cloud3.x * ocean);
     out.crown = clamp(0.5 + relief / 80.0, 0.0, 1.0);
     return out;
 }
