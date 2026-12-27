@@ -130,7 +130,19 @@ fn sp_hin(k: u32, m: f32, s: f32) -> f32 {
     let sets = 0.62 + 0.6 * pow(0.5 + 0.5 * sin(m * 0.8976 + 1.3), 1.5) + 0.2 * (sp_hash(m * 1.37 + 0.2) - 0.5);
     let along = 1.0 + 0.22 * sin(s * 0.0150 + m * 1.7) + 0.12 * sin(s * 0.0419 + m * 4.1) + 0.06 * sin(s * 0.11 + m * 2.9);
     let rip = 1.0 - 0.35 * wg_smooth(0.72, 0.95, sin(s * 0.0203 + 0.7 * sin(s * 0.0103)));
-    return info.c.z * su.misc.z * sets * max(along, 0.4) * rip * sp_beach_w(k, s);
+    // (`--break-peel`) no crest stands one height for hundreds of metres:
+    // sections of 100 to 270 m stand up to a quarter taller or lower
+    let part = select(1.0, 1.0 + 0.25 * sin(s * 0.061 + m * 2.9) * sin(s * 0.023 + m * 1.3), W_BREAK_PEEL);
+    return info.c.z * su.misc.z * sets * max(along, 0.4) * rip * sp_beach_w(k, s) * part;
+}
+
+// (`--break-peel`) How late the crest of wave `m` breaks at `s` m along the
+// shore, 0 to 1: sections of 50 to 150 m, one already white while the next
+// still stands green, so the break runs along the crest. Times 0.29 of the
+// period: up to 4 s. INFERRED from photographs of Ocean Beach.
+fn sp_peel(s: f32, m: f32) -> f32 {
+    let v = 0.5 + 0.3 * sin(s * 0.035 + m * 2.4) + 0.2 * sin(s * 0.081 + m * 5.1);
+    return wg_smooth(0.3, 0.7, v);
 }
 
 // Where along the shore the bars stand nearer or further (m, Pacific).
@@ -593,7 +605,9 @@ fn sp_foam(k: u32, s: f32, n: f32, x: f32, phi: f32, lift: f32, footprint: f32, 
     var roll = 0.0;
     var gap_face = 0.0;
     if (cr.brk > 0.0 && cr.h_wave > 0.03) {
-        let a = cr.age / cr.lam;
+        let a = cr.age / cr.lam - select(0.0, 0.29 * sp_peel(s, m), W_BREAK_PEEL);
+        // (1 once this section has broken)
+        let broke = select(1.0, wg_smooth(-0.012, 0.012, a), W_BREAK_PEEL);
         let land = mix(0.0, 0.13, cr.plunge);
         let act = wg_smooth(land * 0.7, land + 0.02, a);
         let wander = sp_tex(vec2<f32>(s * 0.0014, m * 0.137), 2u);
@@ -620,6 +634,13 @@ fn sp_foam(k: u32, s: f32, n: f32, x: f32, phi: f32, lift: f32, footprint: f32, 
         // the lip's own white edge before it lands
         let tip = exp(-pow((u - 0.002) / 0.008, 2.0)) * wg_smooth(0.02, 0.08, a) * (1.0 - act) * cr.plunge * cr.brk;
         roll = max(roll, tip * 0.8);
+        if (W_BREAK_PEEL) {
+            // the face stays dark for about 1.5 s: the foam starts as the lip
+            // and spills down the front only then
+            let down = wg_smooth(0.05, 0.3, -ul / max(cr.h_wave, 0.1));
+            roll = roll * broke * (1.0 - down * (1.0 - wg_smooth(0.03, 0.11, a)));
+            gap_face = max(gap_face, (1.0 - broke) * cr.brk);
+        }
         // the roller's front shades itself: darker toward its toe, its top open to the sky and the sun
         // (on the face only: the water ahead of the toe is open again)
         let front = select(0.0, 1.0, ul < 0.0) * wg_smooth(-ahead - 0.8, -ahead - 0.1, ul) * wg_smooth(0.1, 0.3, a) * cr.brk;
@@ -703,7 +724,14 @@ fn sp_foam(k: u32, s: f32, n: f32, x: f32, phi: f32, lift: f32, footprint: f32, 
     }
     // the roller is solid, its edges torn by its lumps
     let pf = wg_smooth(-0.5, 0.5, lumps) * 0.8 + 0.2 * pa;
-    let vr = wg_smooth(1.0 - roll - 0.1, 1.0 - roll + 0.1, pf);
+    var vr = wg_smooth(1.0 - roll - 0.1, 1.0 - roll + 0.1, pf);
+    if (W_BREAK_PEEL) {
+        // broken water, not a solid cap: holes of decimetres to metres, green
+        // water through them, fewer in the roller's heart
+        let tear = sp_tex(vec2<f32>(s * 0.55, ul * 0.7 + m * 0.21), 2u) * 0.75
+            + sp_tex(vec2<f32>(s * 2.3, ul * 2.7 + m * 0.57), 0u) * 0.45 * fine_res;
+        vr = vr * wg_smooth(-0.32, 0.08, tear + 0.45 * roll - 0.3);
+    }
     vis = max(vis, vr) * (1.0 - 0.85 * backwash);
     o.thick = max(o.thick, vr);
     var fresh = max(roll, wake * 0.8);
@@ -893,7 +921,10 @@ fn fs_surf(i: SurfOut) -> @location(0) vec4<f32> {
     let fog = lk_smooth(look.fog.x, look.fog.y, sky_fog_depth(view_dist, i.world.y - look.cam_pos.y));
     let sky_mean = sp_sky_mean();
     let sun_vis = sp_sun_vis(i.world);
-    let irr = sp_irradiance(nf, sky_mean, sun_vis);
+    // (`--break-peel`) the whitewater's lumps shade each other: the sun reaches
+    // their tops, the hollows are lit by the sky alone and read grey-blue
+    let lump_sun = select(1.0, mix(1.0, mix(0.15, 1.0, wg_smooth(-0.3, 0.45, fo.lump)), fo.fresh), W_BREAK_PEEL);
+    let irr = sp_irradiance(nf, sky_mean, sun_vis * lump_sun);
     // (fresh whitewater has volume: its lumps lighter and darker, the roller's front in its own shade)
     let tone = (0.86 + 0.3 * fo.lump * fo.fresh) * fo.ao * mix(0.7, 1.0, fo.thick) * (0.93 + 0.14 * fo.speck);
     // (thin foam and its bubbles' edges pass the sun forward: toward a low sun the foam
