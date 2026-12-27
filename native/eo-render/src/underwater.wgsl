@@ -781,8 +781,6 @@ fn uw_display(shown: vec3f, pos: vec4f, dims: vec2f) -> vec4f {
 // each a lens showing the picture upside down. No drawn lines. It bends the
 // last finished frame (`sky_prev`, which has no part of this pass in it).
 // INFERRED: every size and time, set from how a dome port clears.
-const UW_DROPS: i32 = 10;
-
 fn uw_drop_hash(n: f32) -> f32 {
     return fract(sin(n) * 43758.5453);
 }
@@ -808,6 +806,69 @@ fn uw_soft(uv: vec2f, radius: f32, aspect: f32) -> vec3f {
     return sum / 9.0;
 }
 
+// The drops left on the port. Each is a wide lens: it shows much of the frame,
+// upside down. They are laid over the drawn frame as a darkening plus added
+// light, never a replacement: this pass tone-maps without the camera's metered
+// gain, so a repainted disc stood out as flat grey once the meter had moved.
+// Darkening is the ratio of what the lens sees to what is behind it, added
+// light only where it sees something brighter (a gold crescent of sky over
+// dark water). A drop goes by draining: it shrinks as it slides.
+const UW_DROPS: i32 = 7;
+
+fn uw_drops(uv: vec2f, pos: vec4f, dims: vec2f, age: f32, aspect: f32) -> vec4f {
+    var out = vec4f(0.0);
+    let come = smoothstep(0.22, 0.4, age);
+    if (come <= 0.0) {
+        return out;
+    }
+    for (var k = 0; k < UW_DROPS; k = k + 1) {
+        let s = f32(k) * 12.9898 + 4.1;
+        let big = uw_drop_hash(s + 2.0) * uw_drop_hash(s + 3.0);
+        // each drains on its own time, the small ones first
+        let left = 1.0 - smoothstep(0.7 + 0.6 * big, 1.5 + 0.9 * big, age);
+        let radius = mix(0.005, 0.021, big) * sqrt(left);
+        if (radius < 0.0015) {
+            continue;
+        }
+        // the heavy ones run, the small ones hold
+        let slide = (0.004 + 0.09 * big * big) * max(age - 0.3, 0.0);
+        let centre = vec2f(uw_drop_hash(s), 0.08 + 0.8 * uw_drop_hash(s + 1.0) + slide);
+        var d = (uv - centre) * vec2f(aspect, 1.0) / radius;
+        // a ragged contact line, and a heavy drop sags: full below, drawn in above
+        let turn = atan2(d.y, d.x);
+        let ragged = 1.0 + 0.12 * sin(turn * 3.0 + s) + 0.07 * sin(turn * 5.0 + s * 1.7);
+        let sag = smoothstep(0.15, 0.6, big);
+        d.x *= 1.0 + sag * 0.45 * clamp(-d.y, 0.0, 1.0);
+        d.y *= 1.0 - sag * 0.2;
+        let r = length(d) / ragged;
+        if (r < 1.0) {
+            let edge = (1.0 - smoothstep(0.82, 1.0, r)) * come;
+            // the lens: the ray through a point of the drop comes from far to
+            // the other side of the frame
+            let from_uv = clamp(centre - (uv - centre) / (radius * 2.2) * 0.8, vec2f(0.001), vec2f(0.999));
+            let seen = uw_finite3(w_mirror_history(from_uv), vec3f(0.0));
+            let behind = uw_finite3(w_mirror_history(uv), vec3f(0.0));
+            let ratio = clamp((lk_luma(seen) + 1e-4) / (lk_luma(behind) + 1e-4), 0.0, 1.0);
+            let added = max(uw_display(seen, pos, dims).rgb - uw_display(behind, pos, dims).rgb, vec3f(0.0));
+            // the steep rim turns the light right out of the lens
+            let rim = smoothstep(0.45, 0.95, r);
+            let keep = mix(0.35, 0.9, ratio) * (1.0 - 0.45 * rim);
+            let cover = (1.0 - keep) * edge;
+            let light = added * edge * (0.55 + 0.45 * smoothstep(-0.2, 0.8, d.y)) * (1.0 - 0.6 * rim);
+            out = vec4f(light + out.rgb * (1.0 - cover), cover + out.a * (1.0 - cover));
+        } else if (sag > 0.3) {
+            // the trail a running drop leaves above it: a thin wet streak
+            let up = (centre.y - uv.y) / radius;
+            let across = abs(uv.x - centre.x + 0.15 * radius * sin(uv.y * 90.0 + s)) * aspect / radius;
+            if (up > 0.6 && up < 2.0 + 40.0 * slide / radius * 0.15 && across < 0.28) {
+                let a = 0.16 * sag * come * left * (1.0 - smoothstep(0.1, 0.28, across)) * (1.0 - smoothstep(1.0, 6.0, up));
+                out = vec4f(out.rgb * (1.0 - a), a + out.a * (1.0 - a));
+            }
+        }
+    }
+    return out;
+}
+
 fn uw_drain(uv: vec2f, pos: vec4f, dims: vec2f, age: f32) -> vec4f {
     if (skyu.flags.x == 0u || skyu.taa.y < 0.5) {
         discard;
@@ -826,27 +887,6 @@ fn uw_drain(uv: vec2f, pos: vec4f, dims: vec2f, age: f32) -> vec4f {
         soft = 0.007 * film;
         cover = film;
     }
-    // the drops: small round lenses, sliding slowly
-    let drops = smoothstep(0.22, 0.4, age) * (1.0 - smoothstep(1.8, 2.4, age));
-    if (drops > 0.0) {
-        for (var k = 0; k < UW_DROPS; k = k + 1) {
-            let s = f32(k) * 12.9898 + 4.1;
-            let radius = mix(0.010, 0.030, uw_drop_hash(s + 2.0) * uw_drop_hash(s + 3.0));
-            let slide = mix(0.006, 0.05, uw_drop_hash(s + 4.0)) * age * radius / 0.02;
-            let centre = vec2f(uw_drop_hash(s), 0.08 + 0.8 * uw_drop_hash(s + 1.0) + slide);
-            // a little taller than wide, as a drop on a wall of glass sits
-            let d = (uv - centre) * vec2f(aspect, 0.85) / radius;
-            let r2 = dot(d, d);
-            if (r2 < 1.0) {
-                let edge = (1.0 - smoothstep(0.55, 1.0, r2)) * drops;
-                from_uv = mix(from_uv, centre - (uv - centre) * 2.6, edge);
-                soft = max(soft, 0.002);
-                // its steep edge turns light out of the lens: darker, softly
-                dim *= 1.0 - 0.35 * smoothstep(0.35, 0.9, r2) * edge;
-                cover = max(cover, edge);
-            }
-        }
-    }
     // the lip: a thick band of water level across the foot of the frame, climbing
     // the port at its sides, sinking out of the frame in a quarter second
     if (age < 0.34) {
@@ -863,12 +903,18 @@ fn uw_drain(uv: vec2f, pos: vec4f, dims: vec2f, age: f32) -> vec4f {
             cover = max(cover, lip);
         }
     }
-    if (cover <= 0.004) {
+    var sheet = vec4f(0.0);
+    if (cover > 0.004) {
+        let seen = uw_soft(clamp(from_uv, vec2f(0.001), vec2f(0.999)), soft, aspect) * dim;
+        sheet = vec4f(uw_display(seen, pos, dims).rgb * cover, cover);
+    }
+    let drop = uw_drops(uv, pos, dims, age, aspect);
+    // the drops over the sheet (both premultiplied)
+    let both = drop + sheet * (1.0 - drop.a);
+    if (max(both.a, max(both.r, max(both.g, both.b))) <= 0.004) {
         discard;
     }
-    let seen = uw_soft(clamp(from_uv, vec2f(0.001), vec2f(0.999)), soft, aspect) * dim;
-    let out = uw_display(seen, pos, dims);
-    return vec4f(out.rgb * cover, cover);
+    return both;
 }
 
 @fragment
