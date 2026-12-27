@@ -1141,8 +1141,8 @@
   ]
  },
  "crate_table_counts": {
-  "tables": 149,
-  "no_notice": 37,
+  "tables": 144,
+  "no_notice": 36,
   "no_licence": 3,
   "no_reader": 14,
   "digest_differs_from_notice": 0
@@ -1155,7 +1155,6 @@
    "native/assets/polo-perimeter-lidar.json",
    "native/assets/roof-colours-v1.bin.gz",
    "native/assets/sf-decks-v1.json",
-   "native/assets/test-characters-manifest.json",
    "native/eo-agents/data/agents-js.json",
    "native/eo-agents/data/fleet-v4.json",
    "native/eo-assets/data/authored-placement.json",
@@ -1214,8 +1213,8 @@
   {
    "layer": "native/assets/100style-manifest.json",
    "files": 1,
-   "bytes": 19268,
-   "sha256": "9113f1e1969503b0dce81d24396f2379e8a712f83ff8ae8689719f860f4e9548",
+   "bytes": 19132,
+   "sha256": "415b38cbdd7e8c9d3b93a8a2e481e13343a13d9a10ee5c5225747510ac8f1ec6",
    "notice": "self",
    "licences": null,
    "recorded_output_sha256": null,
@@ -1473,27 +1472,6 @@
    "known_errors": null
   },
   {
-   "layer": "native/assets/human-dna-manifest.json",
-   "files": 1,
-   "bytes": 6657,
-   "sha256": "010c1227feb55a0778aa7a9b54a7553b160503c8c31ea73087db2e91a4a5eb81",
-   "notice": "self",
-   "licences": [
-    "CC0-1.0"
-   ],
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
-   "retrieved": null,
-   "builder": null,
-   "builder_in_repo": null,
-   "readers": [
-    "eo-data"
-   ],
-   "tier": null,
-   "coverage": null,
-   "known_errors": null
-  },
-  {
    "layer": "native/assets/landmark-viewpoints.json",
    "files": 1,
    "bytes": 2701,
@@ -1699,10 +1677,10 @@
    "known_errors": null
   },
   {
-   "layer": "native/assets/people-manifest.json",
+   "layer": "native/assets/people-motions-manifest.json",
    "files": 1,
-   "bytes": 583170,
-   "sha256": "b61efd153bcdb0c67059426c9ab128138ce153b1baa80d4115d1263dff28d31c",
+   "bytes": 320812,
+   "sha256": "535f550bdac2b117872cdf1d902a2ec9cec85970ac7586cdf14a50bdc5c793b4",
    "notice": "self",
    "licences": [
     "MIT"
@@ -1714,7 +1692,6 @@
    "builder_in_repo": null,
    "readers": [
     "eo-agents",
-    "eo-assets",
     "eo-data"
    ],
    "tier": null,
@@ -1754,28 +1731,6 @@
    "builder_in_repo": null,
    "readers": [
     "eo-audio"
-   ],
-   "tier": null,
-   "coverage": null,
-   "known_errors": null
-  },
-  {
-   "layer": "native/assets/rocketbox-motions-manifest.json",
-   "files": 1,
-   "bytes": 296608,
-   "sha256": "5ac3e5a418cf20b71edd461a1ba7b125bb9a536297c7c42a6e481321efe588d9",
-   "notice": "self",
-   "licences": [
-    "MIT"
-   ],
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
-   "retrieved": null,
-   "builder": null,
-   "builder_in_repo": null,
-   "readers": [
-    "eo-agents",
-    "eo-data"
    ],
    "tier": null,
    "coverage": null,
@@ -1868,25 +1823,6 @@
    "known_errors": null
   },
   {
-   "layer": "native/assets/test-characters-manifest.json",
-   "files": 1,
-   "bytes": 10453,
-   "sha256": "1d5515c6a58c2cd9e6cf12fe03dea8c105b1c76848872e3b03da31f8efe8a3b9",
-   "notice": null,
-   "licences": null,
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
-   "retrieved": null,
-   "builder": null,
-   "builder_in_repo": null,
-   "readers": [
-    "eo-agents"
-   ],
-   "tier": null,
-   "coverage": null,
-   "known_errors": null
-  },
-  {
    "layer": "native/assets/tree-nursery-manifest.json",
    "files": 1,
    "bytes": 1539,
@@ -1902,29 +1838,6 @@
    "builder_in_repo": true,
    "readers": [
     "eo-render"
-   ],
-   "tier": null,
-   "coverage": null,
-   "known_errors": null
-  },
-  {
-   "layer": "native/assets/window-people-manifest.json",
-   "files": 1,
-   "bytes": 14704,
-   "sha256": "e2fa0632c2dc2e015365d89955af349db3a994be62de5773da3f34438668645d",
-   "notice": "self",
-   "licences": [
-    "CC-BY-4.0",
-    "CC0-1.0",
-    "MIT"
-   ],
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
-   "retrieved": null,
-   "builder": null,
-   "builder_in_repo": null,
-   "readers": [
-    "eo-assets"
    ],
    "tier": null,
    "coverage": null,
@@ -4040,27 +3953,6 @@
    "readers": [
     "eo-app",
     "eo-sim"
-   ],
-   "tier": null,
-   "coverage": null,
-   "known_errors": null
-  },
-  {
-   "layer": "public/assets/characters/rowan/skin.provenance.json",
-   "files": 1,
-   "bytes": 512,
-   "sha256": "e6a555be70b758f7dcbb41e48c504cebdfe071a9c7ebfd569e6aa6f869b4311b",
-   "notice": "self",
-   "licences": [
-    "MIT"
-   ],
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
-   "retrieved": null,
-   "builder": null,
-   "builder_in_repo": null,
-   "readers": [
-    "eo-agents"
    ],
    "tier": null,
    "coverage": null,

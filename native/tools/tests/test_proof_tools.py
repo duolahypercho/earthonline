@@ -329,10 +329,10 @@ class LayerManifest(unittest.TestCase):
             (data / "planted.json.gz").write_bytes(b"x")
             (data / "build-kept.py").write_text("")
             (native / "assets").mkdir()
-            (native / "assets" / "people-manifest.json").write_text("{}")
+            (native / "assets" / "people-motions-manifest.json").write_text("{}")
             got = [(Path(n).name, nt is not None) for n, _, nt in layers.crate_tables(native)]
             # round 3: an asset manifest is a table too
-            self.assertEqual(got, [("people-manifest.json", False), ("kept.json", True), ("planted.json.gz", False)])
+            self.assertEqual(got, [("people-motions-manifest.json", False), ("kept.json", True), ("planted.json.gz", False)])
 
     def test_tables_compiled_in_or_planted_under_src_are_tables(self):
         # round 2's critic: scripts/world-data/sources/*.json compiled in, native/assets/dem-manifest.json

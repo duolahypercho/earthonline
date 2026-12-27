@@ -15,18 +15,17 @@
 //!    are created, and zero passes execute.
 //! 3. **Shared crowd and portrait drawing:** Splits every person mesh into
 //!    `(skin, eye_opaque, eye_cornea, hair)` index sub-ranges once at attach
-//!    time using explicit `HERO_ROLE_*` tags (falling back gracefully to
-//!    atlas ORM roughness bands when legacy libraries have role 0).
+//!    time using the authored vertex and material roles.
 
 use crate::camera::Camera;
 use crate::look::{HDR_FORMAT, LookGpu};
 use crate::{DEPTH_FORMAT, GpuContext, IDS_FORMAT};
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use eo_agents::library::Library;
 use glam::Vec3;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use wgpu::util::DeviceExt;
@@ -1324,358 +1323,50 @@ pub struct HeroShaderSources {
     pub velocity: String,
 }
 
-// ---- Hero Detail Pack Loading & Procedural Fallbacks ----
+// These are shipped surface maps shared by verified characters. Never
+// manufacture an iris, hair pattern or skin map when a file fails validation.
+const DETAIL_MAPS: [(&str, &str, bool); 7] = [
+    ("skin-pore-detail", "hero-pore-detail", false),
+    ("face-zones", "hero-face-zones", false),
+    ("iris-atlas", "hero-iris-atlas", true),
+    ("hair-strands-atlas", "hero-hair-strands", false),
+    ("hair-strands-flow", "hero-hair-flow", false),
+    ("cloth-weave-detail", "hero-cloth-weave", false),
+    ("fur-fiber-shells", "hero-fur-shells", false),
+];
 
-/// The bytes of a shipped detail map, refused (None: the procedural stand-in) unless
-/// its `<name>.provenance.json` beside it exists and its `bytes` and `sha256` match.
-fn read_verified_png(path: &Path) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(path).ok()?;
-    let prov: serde_json::Value = serde_json::from_slice(&std::fs::read(path.with_extension("provenance.json")).ok()?).ok()?;
-    let ok = prov.get("bytes").and_then(|v| v.as_u64()) == Some(bytes.len() as u64)
-        && prov.get("sha256").and_then(|v| v.as_str()) == Some(eo_assets::glb::sha256_hex(&bytes).as_str());
-    if !ok {
-        eprintln!("people_hero: {} does not match its provenance; the procedural stand-in instead", path.display());
-    }
-    ok.then_some(bytes)
+fn verified_detail(bytes: &[u8], record: &[u8], iris: bool) -> Result<(u32, u32, Vec<u8>)> {
+    let prov: serde_json::Value = serde_json::from_slice(record)?;
+    ensure!(
+        prov["bytes"].as_u64() == Some(bytes.len() as u64)
+            && prov["sha256"].as_str() == Some(eo_assets::glb::sha256_hex(bytes).as_str()),
+        "detail texture does not match its provenance"
+    );
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info()?;
+    let (w, h) = reader.info().size();
+    ensure!(
+        w <= 8192 && h <= 8192 && w.is_power_of_two() && h.is_power_of_two()
+            && prov["width"] == w && prov["height"] == h
+            && (!iris || (w == 2 * h && prov["grid"] == serde_json::json!([4, 2]))),
+        "invalid detail texture dimensions or iris layout"
+    );
+    ensure!(
+        reader.info().color_type == png::ColorType::Rgba
+            && reader.info().bit_depth == png::BitDepth::Eight && prov["format"] == "RGBA8",
+        "expected an RGBA8 detail texture"
+    );
+    let mut rgba = vec![0; (w * h * 4) as usize];
+    let frame = reader.next_frame(&mut rgba)?;
+    ensure!(frame.buffer_size() == rgba.len(), "incomplete detail texture");
+    Ok((w, h, rgba))
 }
 
-fn decode_png_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
-    let bytes = read_verified_png(path)?;
-    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
-    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = dec.read_info().ok()?;
-    let mut buf = vec![0u8; reader.output_buffer_size()?];
-    let info = reader.next_frame(&mut buf).ok()?;
-    buf.truncate(info.buffer_size());
-    let rgba = match info.color_type {
-        png::ColorType::Rgba => buf,
-        png::ColorType::Rgb => buf.chunks_exact(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
-        png::ColorType::GrayscaleAlpha => buf.chunks_exact(2).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
-        png::ColorType::Grayscale => buf.into_iter().flat_map(|g| [g, g, g, 255]).collect(),
-        _ => return None,
-    };
-    Some((info.width, info.height, rgba))
-}
-
-fn hero_assets_dir() -> Option<PathBuf> {
-    let paths = eo_data::DataPaths::discover().ok()?;
-    let dir = paths.repo_root.join("public/assets/characters/hero");
-    dir.is_dir().then_some(dir)
-}
-
-fn hash2(x: i32, y: i32, seed: u32) -> f32 {
-    let mut h = (x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263)) as u32 ^ seed.wrapping_mul(1_274_126_177);
-    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
-    ((h ^ (h >> 16)) >> 8) as f32 / 16_777_216.0
-}
-
-/// Synthesize a tileable procedural skin pore micro-normal + cavity + oiliness texture (256x256).
-fn synth_pore_detail(res: u32) -> Vec<u8> {
-    let mut height = vec![0.0f32; (res * res) as usize];
-    let cells = 32i32;
-    for y in 0..res {
-        for x in 0..res {
-            let u = x as f32 / res as f32 * cells as f32;
-            let v = y as f32 / res as f32 * cells as f32;
-            let ix = u.floor() as i32;
-            let iy = v.floor() as i32;
-            let mut d1 = 10.0f32;
-            for oy in -1..=1 {
-                for ox in -1..=1 {
-                    let cx = (ix + ox).rem_euclid(cells);
-                    let cy = (iy + oy).rem_euclid(cells);
-                    let px = (ix + ox) as f32 + 0.15 + 0.70 * hash2(cx, cy, 11);
-                    let py = (iy + oy) as f32 + 0.15 + 0.70 * hash2(cx, cy, 29);
-                    let d = ((u - px).powi(2) + (v - py).powi(2)).sqrt();
-                    d1 = d1.min(d);
-                }
-            }
-            // Concave pore dimple + fine dermal grain
-            let pore = (d1 / 0.42).clamp(0.0, 1.0);
-            let dimple = pore * pore * (3.0 - 2.0 * pore);
-            let grain = 0.08 * ((u * 2.3).sin() * (v * 2.1).cos() + 0.5 * ((u + v) * 3.7).sin());
-            height[(y * res + x) as usize] = (dimple * 0.85 + 0.15 + grain).clamp(0.0, 1.0);
-        }
-    }
-    let mut out = vec![0u8; (res * res * 4) as usize];
-    for y in 0..res {
-        let ym = (y + res - 1) % res;
-        let yp = (y + 1) % res;
-        for x in 0..res {
-            let xm = (x + res - 1) % res;
-            let xp = (x + 1) % res;
-            let hx = height[(y * res + xp) as usize] - height[(y * res + xm) as usize];
-            let hy = height[(yp * res + x) as usize] - height[(ym * res + x) as usize];
-            let n = Vec3::new(-hx * 2.2, -hy * 2.2, 1.0).normalize();
-            let h = height[(y * res + x) as usize];
-            let oil = (0.48 + 0.18 * (x as f32 * 0.12).sin() * (y as f32 * 0.14).cos()).clamp(0.0, 1.0);
-            let o = ((y * res + x) * 4) as usize;
-            out[o] = ((n.x * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 1] = ((n.y * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 2] = (h.clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 3] = (oil * 255.0) as u8;
-        }
-    }
-    out
-}
-
-/// Synthesize anatomical facial roughness/thickness/wrinkle zone map (256x256).
-fn synth_face_zones(res: u32) -> Vec<u8> {
-    let mut out = vec![0u8; (res * res * 4) as usize];
-    for y in 0..res {
-        let v = y as f32 / res as f32;
-        for x in 0..res {
-            let u = x as f32 / res as f32;
-            let dx = (u - 0.5).abs();
-            // T-zone oilier (lower R -> rough ~0.32), cheeks/jaw matter (higher R -> rough ~0.52)
-            let nose = (-((dx / 0.10).powi(2) + ((v - 0.48) / 0.22).powi(2))).exp();
-            let forehead = (-((dx / 0.28).powi(2) + ((v - 0.24) / 0.12).powi(2))).exp();
-            let chin = (-((dx / 0.12).powi(2) + ((v - 0.78) / 0.10).powi(2))).exp();
-            let t_zone = (nose + forehead * 0.8 + chin * 0.7).clamp(0.0, 1.0);
-            let zone_r = (0.88 - 0.72 * t_zone).clamp(0.0, 1.0);
-            // Thin features: ears at u edges, nostrils, lips
-            let ear = ((dx - 0.36) / 0.12).clamp(0.0, 1.0);
-            let lip = (-((dx / 0.14).powi(2) + ((v - 0.67) / 0.05).powi(2))).exp();
-            let thick = (0.85 - 0.65 * ear - 0.45 * lip - 0.25 * nose).clamp(0.10, 1.0);
-            // Frown wrinkle mask: forehead + glabella
-            let frown = (forehead + (-((dx / 0.08).powi(2) + ((v - 0.34) / 0.07).powi(2))).exp()).clamp(0.0, 1.0);
-            // Smile wrinkle mask: outer eye crow's-feet + nasolabial
-            let crow = (-(((dx - 0.23) / 0.08).powi(2) + ((v - 0.42) / 0.07).powi(2))).exp();
-            let naso = (-(((dx - 0.14) / 0.06).powi(2) + ((v - 0.60) / 0.11).powi(2))).exp();
-            let smile = (crow + naso).clamp(0.0, 1.0);
-            let o = ((y * res + x) * 4) as usize;
-            out[o] = (zone_r * 255.0) as u8;
-            out[o + 1] = (thick * 255.0) as u8;
-            out[o + 2] = (frown * 255.0) as u8;
-            out[o + 3] = (smile * 255.0) as u8;
-        }
-    }
-    out
-}
-
-/// Synthesize canonical 512x256 4x2 iris atlas (8 realistic eye colors).
-fn synth_iris_atlas_4x2(cell: u32) -> (u32, u32, Vec<u8>) {
-    let w = cell * 4;
-    let h = cell * 2;
-    let palettes: [([f32; 3], [f32; 3]); 8] = [
-        ([0.32, 0.17, 0.07], [0.52, 0.30, 0.12]), // 0 brown
-        ([0.24, 0.26, 0.12], [0.54, 0.40, 0.14]), // 1 hazel
-        ([0.14, 0.30, 0.48], [0.34, 0.56, 0.72]), // 2 blue
-        ([0.15, 0.33, 0.20], [0.40, 0.52, 0.24]), // 3 green
-        ([0.12, 0.06, 0.03], [0.24, 0.12, 0.06]), // 4 dark brown
-        ([0.46, 0.28, 0.07], [0.72, 0.48, 0.14]), // 5 amber
-        ([0.22, 0.32, 0.42], [0.45, 0.55, 0.64]), // 6 steel blue
-        ([0.36, 0.15, 0.06], [0.56, 0.26, 0.11]), // 7 warm chestnut
-    ];
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    for idx in 0..8u32 {
-        let cx0 = (idx % 4) * cell;
-        let cy0 = (idx / 4) * cell;
-        let (outer, inner) = palettes[idx as usize];
-        for ly in 0..cell {
-            let py = (ly as f32 + 0.5) / cell as f32 - 0.5;
-            for lx in 0..cell {
-                let px = (lx as f32 + 0.5) / cell as f32 - 0.5;
-                let r = (px * px + py * py).sqrt() / 0.46;
-                let ang = py.atan2(px);
-                let fib = 0.5 + 0.28 * (ang * 54.0 + r * 6.0).sin() + 0.22 * (ang * 92.0 - r * 11.0).cos();
-                let col_t = (1.0 - r).clamp(0.0, 1.0);
-                let limbus = ((r - 0.80) / 0.20).clamp(0.0, 1.0);
-                let mut rgb = [0.0f32; 3];
-                for c in 0..3 {
-                    let base = outer[c] * (1.0 - col_t * 0.55) + inner[c] * (col_t * 0.55);
-                    let f = base * (0.72 + 0.52 * fib) * (1.0 - 0.78 * limbus);
-                    // sRGB encode for Rgba8UnormSrgb upload
-                    rgb[c] = if f <= 0.003_130_8 { f * 12.92 } else { 1.055 * f.clamp(0.0, 1.0).powf(1.0 / 2.4) - 0.055 };
-                }
-                let o = (((cy0 + ly) * w + (cx0 + lx)) * 4) as usize;
-                out[o] = (rgb[0].clamp(0.0, 1.0) * 255.0) as u8;
-                out[o + 1] = (rgb[1].clamp(0.0, 1.0) * 255.0) as u8;
-                out[o + 2] = (rgb[2].clamp(0.0, 1.0) * 255.0) as u8;
-                out[o + 3] = 255;
-            }
-        }
-    }
-    (w, h, out)
-}
-
-/// Synthesize canonical hair strand alpha/flow_x/root_to_tip/strand_id atlas + flow map (256x256).
-fn synth_hair_strands(res: u32) -> (Vec<u8>, Vec<u8>) {
-    let mut strands = vec![0u8; (res * res * 4) as usize];
-    let mut flow = vec![0u8; (res * res * 4) as usize];
-    let cols = 8.0f32;
-    for y in 0..res {
-        let v = y as f32 / res as f32; // 0 root -> 1 tip
-        for x in 0..res {
-            let u = x as f32 / res as f32;
-            let col_f = u * cols;
-            let col_id = col_f.floor() as i32;
-            let lu = col_f.fract();
-            // Taper clump width smoothly toward tips
-            let half_w = 0.46 * (1.0 - 0.65 * v * v);
-            let center = 0.5 + 0.07 * (v * 5.0 + col_id as f32 * 1.7).sin();
-            let dist = (lu - center).abs();
-            // Fine individual hair strands inside each clump
-            let strand_idx = ((lu * 24.0).floor() as i32) + col_id * 31;
-            let sid = hash2(strand_idx, 7, 131);
-            let tip_len = 0.72 + 0.28 * hash2(strand_idx, 19, 97);
-            let in_len = ((tip_len - v) / 0.14).clamp(0.0, 1.0);
-            let strand_wave = 0.5 + 0.5 * ((lu * 24.0 * std::f32::consts::TAU).sin());
-            let clump_env = ((half_w - dist) / 0.10).clamp(0.0, 1.0);
-            let alpha = (clump_env * in_len * (0.45 + 0.55 * strand_wave)).clamp(0.0, 1.0);
-            let fx = (0.5 + 0.25 * (v * 5.0 + col_id as f32 * 1.7).cos()).clamp(0.0, 1.0);
-            let depth_ao = (0.35 + 0.65 * clump_env * (0.4 + 0.6 * v)).clamp(0.0, 1.0);
-            let o = ((y * res + x) * 4) as usize;
-            // Canonical #19: R=alpha, G=flow_x, B=root_to_tip, A=strand_id
-            strands[o] = (alpha * 255.0) as u8;
-            strands[o + 1] = (fx * 255.0) as u8;
-            strands[o + 2] = (v * 255.0) as u8;
-            strands[o + 3] = (sid * 255.0) as u8;
-            // Flow map: RG=tangentXY, B=curv, A=depthAO
-            flow[o] = (fx * 255.0) as u8;
-            flow[o + 1] = 242;
-            flow[o + 2] = 128;
-            flow[o + 3] = (depth_ao * 255.0) as u8;
-        }
-    }
-    (strands, flow)
-}
-
-/// Synthesize a tileable procedural 2/2 cotton twill weave micro-normal (RG) +
-/// inter-thread cavity AO (B) + raised microfiber fuzz height (A) fallback.
-fn synth_cloth_weave(res: u32) -> Vec<u8> {
-    let mut height = vec![0.0f32; (res * res) as usize];
-    let mut fuzz = vec![0.0f32; (res * res) as usize];
-    let threads = 32.0f32;
-    for y in 0..res {
-        let v = y as f32 / res as f32 * threads;
-        let iy = v.floor() as i32;
-        let fy = v.fract();
-        for x in 0..res {
-            let u = x as f32 / res as f32 * threads;
-            let ix = u.floor() as i32;
-            let fx = u.fract();
-            // 2/2 diagonal twill: warp sits on top when (ix + iy) mod 4 < 2
-            let warp_top = ((ix + iy).rem_euclid(4)) < 2;
-            let wx = (fx * std::f32::consts::PI).sin().max(0.0);
-            let wy = (fy * std::f32::consts::PI).sin().max(0.0);
-            let h = if warp_top { 0.40 + 0.58 * wx * (0.65 + 0.35 * wy) } else { 0.40 + 0.58 * wy * (0.65 + 0.35 * wx) };
-            let jitter = (hash2(ix, iy, 71) - 0.5) * 0.08;
-            let idx = (y * res + x) as usize;
-            height[idx] = (h + jitter).clamp(0.0, 1.0);
-            fuzz[idx] = (0.35 + 0.55 * h + 0.15 * hash2(x as i32, y as i32, 193)).clamp(0.0, 1.0);
-        }
-    }
-    let mut out = vec![0u8; (res * res * 4) as usize];
-    for y in 0..res {
-        let ym = (y + res - 1) % res;
-        let yp = (y + 1) % res;
-        for x in 0..res {
-            let xm = (x + res - 1) % res;
-            let xp = (x + 1) % res;
-            let hx = height[(y * res + xp) as usize] - height[(y * res + xm) as usize];
-            let hy = height[(yp * res + x) as usize] - height[(ym * res + x) as usize];
-            let n = Vec3::new(-hx * 2.6, -hy * 2.6, 1.0).normalize();
-            let idx = (y * res + x) as usize;
-            let o = idx * 4;
-            out[o] = ((n.x * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 1] = ((n.y * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 2] = (height[idx] * 255.0) as u8;
-            out[o + 3] = (fuzz[idx] * 255.0) as u8;
-        }
-    }
-    out
-}
-
-/// Synthesize a tileable procedural 6-shell volumetric fur / stubble / peach-fuzz atlas fallback:
-/// R = tapered strand height, G = periodic clump/curl phase, B = per-fiber AO/shade, A = fine micro-fuzz.
-fn synth_fur_shells(res: u32) -> Vec<u8> {
-    let mut out = vec![0u8; (res * res * 4) as usize];
-    let cells_main = 48i32;
-    let cells_fine = 72i32;
-    let tau = std::f32::consts::TAU;
-    for y in 0..res {
-        let vf = y as f32 / res as f32;
-        for x in 0..res {
-            let uf = x as f32 / res as f32;
-            let sample_layer = |cells: i32, seed: u32| -> (f32, f32) {
-                let u = uf * cells as f32;
-                let v = vf * cells as f32;
-                let ix = u.floor() as i32;
-                let iy = v.floor() as i32;
-                let mut best_h = 0.0f32;
-                let mut best_s = 0.5f32;
-                for oy in -1..=1 {
-                    for ox in -1..=1 {
-                        let cx = (ix + ox).rem_euclid(cells);
-                        let cy = (iy + oy).rem_euclid(cells);
-                        let px = (ix + ox) as f32 + 0.12 + 0.76 * hash2(cx, cy, seed);
-                        let py = (iy + oy) as f32 + 0.12 + 0.76 * hash2(cx, cy, seed + 17);
-                        let d = ((u - px).powi(2) + (v - py).powi(2)).sqrt();
-                        let rad = 0.28 + 0.24 * hash2(cx, cy, seed + 41);
-                        if d < rad {
-                            let max_h = 0.28 + 0.72 * hash2(cx, cy, seed + 73).powf(1.4);
-                            let h = max_h * (1.0 - d / rad).powf(0.85);
-                            if h > best_h {
-                                best_h = h;
-                                best_s = 0.35 + 0.65 * hash2(cx, cy, seed + 97);
-                            }
-                        }
-                    }
-                }
-                (best_h, best_s)
-            };
-            let (h_main, s_main) = sample_layer(cells_main, 211);
-            let (h_fine, _) = sample_layer(cells_fine, 353);
-            let clump = 0.5 + 0.28 * (uf * tau * 4.0 + (vf * tau * 3.0).sin()).sin() + 0.22 * (vf * tau * 6.0 - (uf * tau * 5.0).cos()).cos();
-            let o = ((y * res + x) * 4) as usize;
-            out[o] = (h_main.clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 1] = (clump.clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 2] = (s_main.clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 3] = (h_fine.clamp(0.0, 1.0) * 255.0) as u8;
-        }
-    }
-    out
-}
-
-/// Repack a 2x2 square iris atlas (+ optional dark-brown iris) into canonical 4x2 layout.
-fn repack_iris_2x2_to_4x2(w: u32, h: u32, rgba: &[u8], dark_brown: Option<(u32, u32, Vec<u8>)>) -> (u32, u32, Vec<u8>) {
-    let cell = (w / 2).min(h / 2).max(1);
-    let out_w = cell * 4;
-    let out_h = cell * 2;
-    let mut out = vec![0u8; (out_w * out_h * 4) as usize];
-    let copy_cell = |dst: &mut [u8], dst_idx: u32, src: &[u8], sw: u32, sh: u32, sx0: u32, sy0: u32, scell: u32, mul: [f32; 3]| {
-        let dx0 = (dst_idx % 4) * cell;
-        let dy0 = (dst_idx / 4) * cell;
-        for ly in 0..cell {
-            let sy = (sy0 + (ly * scell / cell)).min(sh - 1);
-            for lx in 0..cell {
-                let sx = (sx0 + (lx * scell / cell)).min(sw - 1);
-                let si = ((sy * sw + sx) * 4) as usize;
-                let di = (((dy0 + ly) * out_w + (dx0 + lx)) * 4) as usize;
-                for c in 0..3 {
-                    dst[di + c] = ((src[si + c] as f32) * mul[c]).clamp(0.0, 255.0) as u8;
-                }
-                dst[di + 3] = 255;
-            }
-        }
-    };
-    // Cells 0..3 straight from 2x2 (brown, hazel, blue, green)
-    copy_cell(&mut out, 0, rgba, w, h, 0, 0, cell, [1.0, 1.0, 1.0]);
-    copy_cell(&mut out, 1, rgba, w, h, cell, 0, cell, [1.0, 1.0, 1.0]);
-    copy_cell(&mut out, 2, rgba, w, h, 0, cell, cell, [1.0, 1.0, 1.0]);
-    copy_cell(&mut out, 3, rgba, w, h, cell, cell, cell, [1.0, 1.0, 1.0]);
-    // Cell 4: dark brown (dedicated file if present, else darkened brown)
-    if let Some((dw, dh, db)) = dark_brown {
-        copy_cell(&mut out, 4, &db, dw, dh, 0, 0, dw.min(dh), [1.0, 1.0, 1.0]);
-    } else {
-        copy_cell(&mut out, 4, rgba, w, h, 0, 0, cell, [0.55, 0.48, 0.44]);
-    }
-    // Cells 5..7: amber, steel-blue, warm chestnut variations
-    copy_cell(&mut out, 5, rgba, w, h, cell, 0, cell, [1.20, 0.96, 0.62]);
-    copy_cell(&mut out, 6, rgba, w, h, 0, cell, cell, [0.82, 0.88, 0.96]);
-    copy_cell(&mut out, 7, rgba, w, h, 0, 0, cell, [1.14, 0.88, 0.76]);
-    (out_w, out_h, out)
+fn load_detail(dir: &Path, name: &str) -> Result<(u32, u32, Vec<u8>)> {
+    let path = dir.join(format!("{name}.png"));
+    let record = path.with_extension("provenance.json");
+    let bytes = std::fs::read(&path).with_context(|| path.display().to_string())?;
+    let record = std::fs::read(&record).with_context(|| record.display().to_string())?;
+    verified_detail(&bytes, &record, name == "iris-atlas").with_context(|| path.display().to_string())
 }
 
 fn upload_rgba_2d(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, w: u32, h: u32, rgba: &[u8], srgb: bool) -> (wgpu::Texture, wgpu::TextureView, u64) {
@@ -2520,54 +2211,19 @@ impl PeopleHeroGpu {
         let ssss_params_buf = empty("hero-ssss-params", std::mem::size_of::<SsssParams>() as u64, U::UNIFORM | U::COPY_DST);
         let ground_bounce_buf = empty("hero-ground-bounce", (HERO_MAX_INSTANCES * 16) as u64, U::STORAGE | U::COPY_DST);
 
-        // Load Hero Detail Pack PNGs from `public/assets/characters/hero/` (with clean procedural fallbacks).
-        let dir = hero_assets_dir();
+        let dir = eo_data::DataPaths::discover()?.repo_root.join("public/assets/characters/hero");
         let mut tex_bytes = 0u64;
-        let (_t_pore, v_pore, b0) = match dir.as_ref().and_then(|p| decode_png_rgba(&p.join("skin-pore-detail.png"))) {
-            Some((w, h, data)) => upload_rgba_2d(d, q, "hero-pore-detail", w, h, &data, false),
-            None => upload_rgba_2d(d, q, "hero-pore-detail-proc", 256, 256, &synth_pore_detail(256), false),
+        let mut detail = |(name, label, srgb): (&str, &str, bool)| -> Result<wgpu::TextureView> {
+            let (w, h, rgba) = load_detail(&dir, name)?;
+            let (_, view, bytes) = upload_rgba_2d(d, q, label, w, h, &rgba, srgb);
+            tex_bytes += bytes;
+            Ok(view)
         };
-        tex_bytes += b0;
-        let (_t_zones, v_zones, b1) = match dir.as_ref().and_then(|p| decode_png_rgba(&p.join("face-zones.png"))) {
-            Some((w, h, data)) => upload_rgba_2d(d, q, "hero-face-zones", w, h, &data, false),
-            None => upload_rgba_2d(d, q, "hero-face-zones-proc", 256, 256, &synth_face_zones(256), false),
-        };
-        tex_bytes += b1;
-        let (_t_iris, v_iris, b2) = match dir.as_ref().and_then(|p| decode_png_rgba(&p.join("iris-atlas.png"))) {
-            Some((w, h, data)) if w == h => {
-                let db = dir.as_ref().and_then(|p| decode_png_rgba(&p.join("iris-dark-brown.png")));
-                let (rw, rh, repacked) = repack_iris_2x2_to_4x2(w, h, &data, db);
-                upload_rgba_2d(d, q, "hero-iris-atlas-repacked", rw, rh, &repacked, true)
-            }
-            Some((w, h, data)) => upload_rgba_2d(d, q, "hero-iris-atlas", w, h, &data, true),
-            None => {
-                let (iw, ih, data) = synth_iris_atlas_4x2(128);
-                upload_rgba_2d(d, q, "hero-iris-atlas-proc", iw, ih, &data, true)
-            }
-        };
-        tex_bytes += b2;
-        let (proc_strands, proc_flow) = synth_hair_strands(256);
-        let (_t_strands, v_strands, b3) = match dir.as_ref().and_then(|p| decode_png_rgba(&p.join("hair-strands-atlas.png"))) {
-            Some((w, h, data)) => upload_rgba_2d(d, q, "hero-hair-strands", w, h, &data, false),
-            None => upload_rgba_2d(d, q, "hero-hair-strands-proc", 256, 256, &proc_strands, false),
-        };
-        tex_bytes += b3;
-        let (_t_flow, v_flow, b4) = match dir.as_ref().and_then(|p| decode_png_rgba(&p.join("hair-strands-flow.png"))) {
-            Some((w, h, data)) => upload_rgba_2d(d, q, "hero-hair-flow", w, h, &data, false),
-            None => upload_rgba_2d(d, q, "hero-hair-flow-proc", 256, 256, &proc_flow, false),
-        };
-        tex_bytes += b4;
-        let (_t_cloth, v_cloth, b5) = match dir.as_ref().and_then(|p| decode_png_rgba(&p.join("cloth-weave-detail.png"))) {
-            Some((w, h, data)) => upload_rgba_2d(d, q, "hero-cloth-weave", w, h, &data, false),
-            None => upload_rgba_2d(d, q, "hero-cloth-weave-proc", 256, 256, &synth_cloth_weave(256), false),
-        };
-        tex_bytes += b5;
-        let (_t_fur, v_fur, b6) = match dir.as_ref().and_then(|p| decode_png_rgba(&p.join("fur-fiber-shells.png"))) {
-            Some((w, h, data)) => upload_rgba_2d(d, q, "hero-fur-shells", w, h, &data, false),
-            None => upload_rgba_2d(d, q, "hero-fur-shells-proc", 256, 256, &synth_fur_shells(256), false),
-        };
-        tex_bytes += b6;
-        let detail_views = [v_pore, v_zones, v_iris, v_strands, v_flow, v_cloth, v_fur];
+        let [pore, zones, iris, strands, flow, cloth, fur] = DETAIL_MAPS;
+        let detail_views = [
+            detail(pore)?, detail(zones)?, detail(iris)?, detail(strands)?,
+            detail(flow)?, detail(cloth)?, detail(fur)?,
+        ];
         let has_any_hd = lib.hd_heads.iter().any(|l| l.res > 0 || !l.head_albedo_bc3.is_empty() || !l.body_albedo_bc3.is_empty());
         let (hd_views, hd_bytes, initial_hd_layers, initial_hd_body_layers) = if features.hd_head && has_any_hd {
             let (views, bytes, head_layers, body_layers) = build_hd_arrays_from_bc(d, q, &lib.hd_heads);

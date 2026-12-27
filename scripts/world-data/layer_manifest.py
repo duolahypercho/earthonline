@@ -311,7 +311,7 @@ def main(argv: list[str]) -> int:
     man = build()
     out = DATA / "sf" / "LAYERS.json"
     if cmd == "build":
-        out.write_text(json.dumps(man, indent=1) + "\n")
+        out.write_text(json.dumps(man, indent=1) + "\n", encoding="utf-8", newline="\n")
         print(json.dumps(man["counts"], indent=1))
         return 0
     if cmd == "check":
