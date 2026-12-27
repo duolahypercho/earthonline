@@ -1,22 +1,23 @@
-//! `--room-cell-blend` (off; lab toggle `room_cell_blend`; follows `--interior-light`): in a room,
-//! the hit cells are small and read blended, not one block at a time.
+//! `--room-cell-blend` (off; lab toggle `room_cell_blend`: 0 off, 1 as launched, else the largest
+//! side of a cell in cm; follows `--interior-light`): in a room the hit cells are read blended, not
+//! one block at a time.
 //!
 //! A hit cell's side grows with the ray's length (a quarter of it, up to a metre and more), and
 //! every ray that ends in it takes its one mean: across a room the light under a lamp or on the
 //! sun's patch came out in blocks, which the probes' rays then carried to the walls.
 //!
-//! With the switch a hit in a room has cells of at most `MOST_M` (or what the distance from the
-//! eye asks, where that is more, so a long hall does not fill the table), and each ray looks up a
-//! point moved in the face by up to half a cell each way, anew every frame. Over the frames a
-//! point then reads the cells round it, weighted by their distance, as an interpolation does, and
-//! each sample is shared the same way, so no light is gained or lost.
+//! With the switch each ray in a room looks up a point moved in the face by up to half a cell each
+//! way, anew every frame. Over the frames a point then reads the cells round it, weighted by their
+//! distance, as an interpolation does.
 //!
-//! The table holds 2,097,152 cells. A house of Beaver Street's or the stucco home's size has some
-//! 900 m2 of faces, 15,000 cells at 0.25 m; in a hall the cap acts within 12.5 m of the eye.
+//! The cells keep the ray's own size. A gathering ray stands for some 0.1 sr, a patch about a
+//! third of its length wide, and the cell is what averages that patch: with cells of 0.25 m at the
+//! end of an 8 m ray, a bright spot beside a lamp filled one ray's share of the floor or none, and
+//! the station's floors came out in clouds. `MOST_M` only keeps a cell inside one room.
 pub const SWITCHES: [&str; 2] = ["--room-cell-blend", "--no-room-cell-blend"];
 const TOGGLE: &str = "room_cell_blend";
-/// The largest side of a room's cell near the eye (hit_cache.wgsl `LH_LEAST` times 8).
-pub const MOST_M: f32 = 0.25;
+/// The largest side of a room's cell near the eye, as launched (hit_cache.wgsl `LH_LEAST` times 128).
+pub const MOST_M: f32 = 4.0;
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -40,12 +41,21 @@ pub(crate) fn with<R>(on: bool, body: impl FnOnce() -> R) -> R {
 
 /// Whether the kernels built now hold the rule.
 pub fn on() -> bool {
+    most_cm() != 0
+}
+
+/// The largest side of a room's cell in the kernels built now, cm; 0 without the rule.
+fn most_cm() -> u32 {
+    const LAUNCHED: u32 = (MOST_M * 100.0) as u32;
     #[cfg(test)]
     if let Some(on) = FORCED.get() {
-        return on;
+        return if on { LAUNCHED } else { 0 };
     }
     let asked = crate::room_base::part(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1]);
-    crate::lab::toggle_bool(TOGGLE, asked)
+    match crate::lab::toggle_u32(TOGGLE, u32::from(asked)) {
+        1 => LAUNCHED,
+        cm => cm.min(LAUNCHED),
+    }
 }
 
 /// Where hit_cache.wgsl `lh_find` names a ray's cell.
@@ -73,7 +83,7 @@ pub(crate) fn find(s: &mut String) {
     s.push_str(&format!(
         "
 // (`--room-cell-blend`; room_cell_blend.rs)
-const RCB_MOST: f32 = {MOST_M:?};
+const RCB_MOST: f32 = {:?};
 const RCB_ALIKE: f32 = {ALIKE:?};
 // `p` moved in its face by up to half a cell each way, anew every frame.
 fn rcb_moved(p: vec3f, n: vec3f, size: f32, ray: u32) -> vec3f {{
@@ -102,7 +112,8 @@ fn rcb_read(at: vec3f, n: vec3f, size: f32, what: u32, own: u32) -> u32 {{
     }}
     return own;
 }}
-"
+",
+        f64::from(most_cm()) / 100.0
     ));
 }
 
@@ -142,8 +153,8 @@ mod tests {
         assert!((read(2, 3) - 42.0).abs() < 1e-3, "like cells still blend");
     }
 
-    /// A wall under a lamp that hangs 0.6 m off it, a ray of 4 m: the cells of a metre the
-    /// launch has, read one at a time, and the cells of `MOST_M` read over 64 frames of moved points (as --room-light-frames holds).
+    /// A wall under a lamp that hangs 0.6 m off it, a ray of 4 m: its cells of a metre read one at
+    /// a time, and read over 64 frames of moved points (as --room-light-frames holds).
     #[test]
     fn room_cell_blend_keeps_the_light_and_takes_the_blocks_away() {
         let light = |x: f64| 0.6f64.powi(3) / (x * x + 0.36).powf(1.5);
@@ -162,7 +173,7 @@ mod tests {
         let at = |i: usize| -4.0 + 8.0 * (i as f64 + 0.5) / n as f64;
         let was: Vec<f64> = (0..n).map(|i| cell(at(i), 1.0)).collect();
         let now: Vec<f64> = (0..n)
-            .map(|i| (0..64).map(|_| cell(at(i) + (random() - 0.5) * f64::from(MOST_M), f64::from(MOST_M))).sum::<f64>() / 64.0)
+            .map(|i| (0..64).map(|_| cell(at(i) + random() - 0.5, 1.0)).sum::<f64>() / 64.0)
             .collect();
         let truth: Vec<f64> = (0..n).map(|i| light(at(i))).collect();
         let sum = |v: &[f64]| v.iter().sum::<f64>();
@@ -174,6 +185,42 @@ mod tests {
             sum(&was) / sum(&truth), sum(&now) / sum(&truth), 100.0 * rms(&was), 100.0 * rms(&now), 100.0 * step(&was), 100.0 * step(&now)
         );
         assert!((sum(&now) / sum(&truth) - 1.0).abs() < 0.03);
-        assert!(rms(&now) < 0.25 * rms(&was) && step(&now) < 0.25 * step(&was));
+        assert!(rms(&now) < rms(&was) && step(&now) < 0.3 * step(&was));
+    }
+
+    /// A floor under a ceiling with a lit spot of 0.3 m beside a lamp, 8 m of ray away: each probe
+    /// has one ray for the patch. The spread between probes with cells of 0.25 m, and with the
+    /// ray's own cells of 2 m.
+    #[test]
+    fn room_cell_blend_keeps_a_lit_spot_from_filling_one_probe_of_many() {
+        let light = |x: f64, y: f64| if x.abs() < 0.15 && y.abs() < 0.15 { 100.0 } else { 1.0 };
+        let cell = |x: f64, y: f64, side: f64| {
+            let (lx, ly) = ((x / side).floor() * side, (y / side).floor() * side);
+            let n = 64;
+            (0..n * n).map(|i| light(lx + ((i % n) as f64 + 0.5) / n as f64 * side, ly + ((i / n) as f64 + 0.5) / n as f64 * side)).sum::<f64>() / (n * n) as f64
+        };
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut spread = |side: f64| {
+            // 500 probes, each the mean of eight frames' rays into its patch of 2.8 m
+            let probes: Vec<f64> = (0..500)
+                .map(|_| (0..8).map(|_| {
+                    let mut go = || (random() - 0.5) * 2.8 + (random() - 0.5) * side;
+                    let (x, y) = (go(), go());
+                    cell(x, y, side)
+                }).sum::<f64>() / 8.0)
+                .collect();
+            let mean = probes.iter().sum::<f64>() / 500.0;
+            ((probes.iter().map(|p| (p - mean).powi(2)).sum::<f64>() / 500.0).sqrt() / mean, mean)
+        };
+        let ((small, a), (whole, b)) = (spread(0.25), spread(2.0));
+        println!("probes' spread {small:.2} with cells of 0.25 m, {whole:.2} with the ray's; means {a:.2} {b:.2}");
+        assert!(whole < 0.4 * small, "{whole} {small}");
+        assert!(f64::from(MOST_M) >= 2.0);
     }
 }
