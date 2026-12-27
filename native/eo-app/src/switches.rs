@@ -567,6 +567,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--tree-individual", "--no-tree-individual", C::CommandLine, L::Crate, false, false, "eo-app props/surveyed.rs, props/vegetation/palace.rs; eo-render tree_individual (props_leaf_lit.wgsl)", "each street tree its own crown size, form and leaf tone; the Palace screen as Monterey cypresses (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::tree_individual::accepts(a)).is_some_and(|a| a == "--tree-individual")))
         .calls(&["tree_individual::accepts("]),
+    row("--crown-shade", "--no-crown-shade", C::CommandLine, L::Crate, false, false, "eo-render crown_shade (props_leaf_lit.wgsl, props_draw.wgsl; with --leaf-light)", "a backlit crown dark inside and lit at the rim, its limbs in its shade (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::crown_shade::accepts(a)).is_some_and(|a| a == "--crown-shade")))
+        .calls(&["crown_shade::accepts("]),
     row("--park-soil-tone", "--no-park-soil-tone", C::CommandLine, L::Crate, false, false, "eo-render park_soil_tone (draw.wgsl)", "a park's earth grey-brown with green patches, never brick red (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::park_soil_tone::accepts(a)).is_some_and(|a| a == "--park-soil-tone")))
         .calls(&["park_soil_tone::accepts("]),
