@@ -2983,7 +2983,10 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         let roof = rail_agent.pos + vec3<f32>(0.0, AG_DG_SEAT_ROOF * rail_agent.scale, 0.0);
         var lit_g = g;
         let away = distance(look.cam_pos.xyz, in.world);
-        if (person_class == PP_SKIN && away < 2.5) {
+        // (the generated body's skin swatches, humans.rs: rougher than pp_class's skin band and
+        // with no role in the material, so they would pass for cloth and be given its weave)
+        let swatch = person_class == PP_NONE && (g.m.flags >> 27u & 15u) == 0u && in.uv.x < 0.25 && ((in.uv.y > 0.25 && in.uv.y < 0.5) || in.uv.y > 0.75);
+        if ((person_class == PP_SKIN || swatch) && away < 2.5) {
             lit_g = ag_dg_skin(g, in.local, away * 0.0008);
         } else if (person_class != PP_HAIR && away < 2.5) {
             lit_g = ag_dg_cloth(g, in.local, away * 0.0008);
@@ -6024,9 +6027,11 @@ fn ag_dg_skin(g: AgSurf, local: vec3<f32>, px: f32) -> AgSurf {
     let fine = 1.0 - smoothstep(0.0008, 0.002, px);
     let pore = ag_dg_noise(local * 520.0) - 0.5;
     let blotch = ag_dg_noise(local * 55.0) - 0.5;
-    out.s.n = ag_dg_bumped(ag_dg_bumped(g.s.n, local * 520.0, 0.5 * fine), local * vec3<f32>(90.0, 260.0, 90.0), 0.35 * fine);
-    out.s.albedo = g.s.albedo * (vec3<f32>(1.0) + blotch * vec3<f32>(0.14, -0.04, -0.06) + vec3<f32>(0.10 * pore * fine));
-    out.s.rough = clamp(g.s.rough + pore * 0.18 * fine + blotch * 0.08, 0.3, 0.9);
+    let mottle = ag_dg_noise(local * 160.0) - 0.5;
+    // the same every way: a stretched noise here reads as knitting
+    out.s.n = ag_dg_bumped(ag_dg_bumped(g.s.n, local * 520.0, 0.35 * fine), local * 230.0, 0.12 * fine);
+    out.s.albedo = g.s.albedo * (vec3<f32>(1.0) + blotch * vec3<f32>(0.16, -0.06, -0.08) + mottle * vec3<f32>(0.05, -0.04, -0.03) + vec3<f32>(0.08 * pore * fine));
+    out.s.rough = clamp(g.s.rough - 0.1 + pore * 0.18 * fine + blotch * 0.08, 0.3, 0.9);
     out.s.ao = g.s.ao * (1.0 + 0.16 * min(pore, 0.0) * fine);
     return out;
 }
