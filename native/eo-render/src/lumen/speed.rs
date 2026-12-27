@@ -194,7 +194,7 @@ pub(crate) fn culled_trace(mut source: String) -> String {
         "fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lp_lane: u32) {\n    lp_cull_mask(gid.xy / 8u, lp_lane);\n");
     swap(&mut source, "    let d = lp_direction(gid.xy % 8u);\n",
         "    if (!lp_cull_read(lp_lane)) { textureStore(rt_out_a, hp, vec4f(0.)); return; }\n    let d = lp_direction(gid.xy % 8u);\n");
-    source.push_str(crate::wgsl!("probe_cull.wgsl"));
+    source.push_str(&crate::thin_cloth::cull(crate::wgsl!("probe_cull.wgsl")));
     super::probe_filter::appended(super::jitter::appended(source))
 }
 

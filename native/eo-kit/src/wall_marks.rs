@@ -8,15 +8,17 @@
 //! that wall's own material with its paint changed. So it is lit, shadowed,
 //! aged and wetted as the wall, with the wall's albedo texture, roughness and
 //! normal, and needs no shader, texture or pass of its own. It is cut to the
-//! drawn wall parts, so none hangs over a window, a door or a garage. A dirt
-//! run's soft edge is three nested polygons, each a step darker.
+//! drawn wall parts, so none hangs over a window, a door or a garage. Where a
+//! thin band (a water table) lies on the wall, the mark lies on the band and
+//! takes the band's paint. A dirt run's soft edge is three nested polygons,
+//! each a step darker.
 //!
 //! The near rung draws all of them; the mid rung the patches, peel and foot
 //! line at `mid_rung_strength` (the runs are under a pixel there); the far box
 //! none. Walls made of other part kinds (bay faces) take no marks yet.
 
 use crate::condition::{Condition, Knobs};
-use crate::elevation::Part;
+use crate::elevation::{Part, Shape};
 use crate::frame::Basis;
 use crate::js::JExt;
 use crate::mesh::Sink;
@@ -87,6 +89,8 @@ const PEEL_M: f64 = 0.0056;
 const FOOT_M: f64 = 0.0068; // two levels
 const RUN_M: f64 = 0.0092; // three levels
 const RUST_M: f64 = 0.0128; // three levels
+/// A band this far off its wall or less (m) lies under the marks' layers.
+const BAND_M: f64 = 0.02;
 /// The pale coat a peel shows (an sRGB multiply, like the kit's paint). INFERRED.
 const PALE: [f64; 3] = [214.0, 209.0, 196.0];
 /// Metal whose lower end fixes it to the wall: the wall below it takes rust.
@@ -336,6 +340,60 @@ fn walls(planned: &Planned, on: &[usize], parts: &[Part]) -> Vec<Wall> {
         .collect()
 }
 
+/// A band so thin that marks laid on the wall behind it would show in front of it.
+#[derive(Clone, Debug)]
+struct Band {
+    /// Its upright street face.
+    face: Wall,
+    /// Where its top runs back into the wall.
+    top: f64,
+}
+
+/// The thin water tables on `walls`, among `parts`.
+fn bands(parts: &[Part], walls: &[Wall]) -> Vec<Band> {
+    let mut out = vec![];
+    for p in parts.iter().filter(|p| p.meta.s("part") == Some("water-table")) {
+        let on = |w: &&Wall| Some(w.edge) == p.edge && w.basis == p.basis && w.s0 < p.s1 && w.s1 > p.s0 && w.y0 < p.y1 && w.y1 > p.y0 && p.w1 > w.w && p.w1 <= w.w + BAND_M;
+        let Some(wall) = walls.iter().find(on) else { continue };
+        let (mut y1, mut top) = (p.y1, p.y1);
+        if let Shape::Profile(points) = &p.shape {
+            y1 = points.iter().filter(|q| q[0] > p.w1 - 5e-4).map(|q| q[1]).fold(p.y0, f64::max);
+            let back = |[a, b]: [[f64; 2]; 2]| (a[0] > wall.w && b[0] <= wall.w && b[1] >= a[1]).then(|| a[1] + (b[1] - a[1]) * (a[0] - wall.w) / (a[0] - b[0]));
+            top = points.windows(2).filter_map(|e| back([e[0], e[1]])).fold(y1, f64::max);
+        }
+        out.push(Band { face: Wall { edge: wall.edge, basis: p.basis, slot: p.slot.clone(), s0: p.s0, s1: p.s1, y0: p.y0, y1, w: p.w1 }, top });
+    }
+    out
+}
+
+/// A mark's polygon on the wall `w`, parted where a band lies over it: what is beside the band
+/// stays on the wall, what is over its upright face lies on that. Its sloped top stays clean.
+fn lay<'a>(poly: Vec<[f64; 2]>, w: &'a Wall, thin: &'a [Band]) -> Vec<(&'a Wall, Vec<[f64; 2]>)> {
+    let mut on_wall = vec![poly];
+    let mut out = vec![];
+    let over = |b: &&Band| b.face.edge == w.edge && b.face.w > w.w && b.face.w <= w.w + BAND_M;
+    let met: Vec<&Band> = thin.iter().filter(over).filter(|b| area(&clip(&on_wall[0], b.face.s0, b.face.s1, b.face.y0, b.top)) > PIECE_M2).collect();
+    for Band { face: b, top } in met {
+        out.extend(on_wall.iter().map(|p| (b, clip(p, b.s0, b.s1, b.y0, b.y1))).filter(|p| area(&p.1) > PIECE_M2));
+        on_wall = on_wall.iter().flat_map(|p| cut_out(p, [b.s0, b.s1, b.y0, *top])).collect();
+    }
+    on_wall.into_iter().map(|p| (w, p)).chain(out).collect()
+}
+
+/// The least a piece of a mark covers (m2): a cut along its own edge leaves pieces of nothing.
+const PIECE_M2: f64 = 1e-6;
+
+/// A polygon's area.
+fn area(p: &[[f64; 2]]) -> f64 {
+    (0..p.len()).map(|i| p[i][0] * p[(i + 1) % p.len()][1] - p[(i + 1) % p.len()][0] * p[i][1]).sum::<f64>().abs() / 2.0
+}
+
+/// `poly` without what lies over the rectangle `s0..s1`, `y0..y1`: the convex pieces round it.
+fn cut_out(poly: &[[f64; 2]], [s0, s1, y0, y1]: [f64; 4]) -> Vec<Vec<[f64; 2]>> {
+    let all = f64::INFINITY;
+    [[-all, s0, -all, all], [s1, all, -all, all], [s0, s1, -all, y0], [s0, s1, y1, all]].iter().map(|r| clip(poly, r[0], r[1], r[2], r[3])).filter(|p| area(p) > PIECE_M2).collect()
+}
+
 /// What a part is to the marks. The close-detail fittings share one kind; their meta names them.
 fn cause_kind(p: &Part) -> String {
     p.meta.s("part").filter(|m| SPOUTS.contains(m)).unwrap_or(&p.kind).to_string()
@@ -368,7 +426,9 @@ pub(crate) fn emit(planned: &Planned, rung: u32, drawn: &DrawnMaterials, out: &m
         })
         .collect();
     let all = marks(&c, &k, front, &causes, &walls(planned, &on, &planned.plan.parts));
-    let here = walls(planned, &on, &rung_parts(planned, rung));
+    let drawn_parts = rung_parts(planned, rung);
+    let here = walls(planned, &on, &drawn_parts);
+    let thin = bands(&drawn_parts, &here);
     let wall_material = drawn.materials.get("wall").cloned().unwrap_or_else(|| "brick-running-bond".into());
     let first = out.groups.len();
     for mark in all.iter().filter(|m| rung == 0 || matches!(m.what, What::Patch | What::Peel | What::Foot)) {
@@ -377,16 +437,18 @@ pub(crate) fn emit(planned: &Planned, rung: u32, drawn: &DrawnMaterials, out: &m
             if poly.len() < 3 {
                 continue;
             }
-            let name = drawn.materials.get(&w.slot).filter(|s| !s.is_empty()).unwrap_or(&wall_material);
-            let tint = Some(paint(drawn.tints.get(name).copied().unwrap_or(0xffffff), mark.tint, strength));
-            let g = match (first..out.groups.len()).find(|&g| out.groups[g].0 == *name && out.groups[g].1 == tint) {
-                Some(g) => g,
-                None => {
-                    out.groups.push((name.clone(), tint, Sink::default()));
-                    out.groups.len() - 1
-                }
-            };
-            face_out(&mut out.groups[g].2, &w.basis, w.w + mark.lift, &poly);
+            for (on, poly) in lay(poly, w, &thin) {
+                let name = drawn.materials.get(&on.slot).filter(|s| !s.is_empty()).unwrap_or(&wall_material);
+                let tint = Some(paint(drawn.tints.get(name).copied().unwrap_or(0xffffff), mark.tint, strength));
+                let g = match (first..out.groups.len()).find(|&g| out.groups[g].0 == *name && out.groups[g].1 == tint) {
+                    Some(g) => g,
+                    None => {
+                        out.groups.push((name.clone(), tint, Sink::default()));
+                        out.groups.len() - 1
+                    }
+                };
+                face_out(&mut out.groups[g].2, &on.basis, on.w + mark.lift, &poly);
+            }
         }
     }
     // the per-group lists, where the clutter made them
@@ -489,6 +551,33 @@ mod tests {
         assert_eq!(paint(0x808080, Tint::Times([1.0, 0.5, 0.25]), 1.0), 0x804020);
         assert_eq!(paint(0x808080, Tint::Times([0.5; 3]), 0.5), 0x606060);
         assert_eq!(paint(0xffffff, Tint::Times([1.25; 3]), 1.0), 0xbfbfbf, "no room above white: darker");
+    }
+
+    /// Dirt over a 6 mm water table lies on the table; none of the wall's paint stands before it.
+    #[test]
+    fn dirt_over_a_thin_band_lies_on_the_band() {
+        let w = wall(0.0, 7.6, 0.0, 6.0);
+        let b = w.basis;
+        let mut plan = crate::elevation::Plan::empty();
+        let table = |s0, s1, out: f64| {
+            crate::elevation::PartArgs::profile("jamb", "trim", s0, s1, vec![[-0.034, 0.0], [out, 0.0], [out, 0.176], [-0.034, 0.32]]).edge(0).meta(serde_json::json!({ "part": "water-table" }))
+        };
+        plan.add_profile(&b, table(1.0, 3.0, 0.006));
+        plan.add_profile(&b, table(5.0, 6.0, 0.05)); // stands clear of the marks by itself
+        let thin = bands(&plan.parts, std::slice::from_ref(&w));
+        assert!(thin.len() == 1 && (thin[0].face.y1 - 0.176).abs() < 1e-9 && (thin[0].top - 0.1976).abs() < 1e-9, "{thin:?}");
+        let foot = vec![[0.5, 0.0], [3.5, 0.0], [3.5, 0.3], [0.5, 0.3]];
+        let laid = lay(foot.clone(), &w, &thin);
+        let sum = |slot: &str| laid.iter().filter(|p| p.0.slot == slot).map(|p| area(&p.1)).sum::<f64>();
+        assert!((sum("trim") - 2.0 * 0.176).abs() < 1e-9 && (sum("wall") - (0.9 - 2.0 * 0.1976)).abs() < 1e-9, "{} {}", sum("trim"), sum("wall"));
+        // on the wall, nothing over the band
+        assert!(laid.iter().filter(|p| p.0.slot == "wall").all(|p| area(&p.1) > PIECE_M2 && area(&clip(&p.1, 1.0, 3.0, 0.0, 0.1976)) < 1e-9));
+        // a mark that meets no band is the polygon it was
+        let high = vec![[1.5, 1.0], [2.5, 1.0], [2.5, 2.0]];
+        let laid = lay(high.clone(), &w, &thin);
+        assert!(laid.len() == 1 && laid[0].1 == high && laid[0].0.slot == "wall");
+        let laid = lay(high.clone(), &w, &[]);
+        assert!(laid.len() == 1 && laid[0].1 == high);
     }
 
     #[test]

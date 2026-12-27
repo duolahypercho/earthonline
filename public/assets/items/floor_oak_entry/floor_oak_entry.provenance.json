@@ -14,17 +14,17 @@
  "pivotAnchor": "centre of the main floor rectangle at floor level; top surface 2 mm above",
  "assets": {
   "floor_oak_entry": {
-   "path": "external/household-items/floor_oak_entry/floor_oak_entry-379010b0.glb",
-   "sha256": "379010b0a598a1388e08e37b8d87996e6c76c886f4a4f4caaf553390860cd22b",
-   "bytes": 11735868,
+   "path": "external/household-items/floor_oak_entry/floor_oak_entry-e8dda15f.glb",
+   "sha256": "e8dda15faf98fe31d64bb22c96d8cb54f560b2b185082bb412ca450a38e0d1e0",
+   "bytes": 11437368,
    "triangles": 774,
    "dimensionsM": [
     1.835,
     0.0022,
     1.16
    ],
-   "sourceSha256": "379010b0a598a1388e08e37b8d87996e6c76c886f4a4f4caaf553390860cd22b",
-   "sourceBytes": 11735868
+   "sourceSha256": "e8dda15faf98fe31d64bb22c96d8cb54f560b2b185082bb412ca450a38e0d1e0",
+   "sourceBytes": 11437368
   }
  },
  "sourceFiles": [
@@ -90,7 +90,7 @@
    "measure.py": "665c2d59699dd6cfad2531e6b514e162a69e534638f3ec322bc8ed0d83c3af18",
    "atlas.py": "5294f7b623a39fa865796d41397bf5a4d571f5ac7c2a1ea3df91db2e409028ee",
    "pieces.py": "3b03020d8d9979c2f90beeb5d2dee0a72fb5489383bb884001f8b458a25cd795",
-   "spec.py": "0aedc6e9c045ade43fb6102f2cd967e6a7f1d7e68dca1b8b2095e6749a2d1e47",
+   "spec.py": "88dbbafd911f36d0fa962a6c3e5101edb434785462ddd49bfda731d980f0ec3a",
    "common.py": "39c7f902f5e3109565f8fb4d879254d143abf1ae54d9133227f2297578d3403e",
    "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
    "uvlib.py": "48ac3c6de8c402eb791f3058e51eeb79fa76baf2e3b263e834ce9d511765322b"

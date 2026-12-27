@@ -46,6 +46,12 @@ fn probe_direction_jitter_switch_is_off_until_named_and_off_changes_no_text() {
     assert_eq!(appended("lp_directions[lane] = lp_direction(coord);".into()), "lp_directions[lane] = lp_direction(coord);");
 }
 
+/// As a running game has them: the lab builds in every edit a toggle may ask for.
+#[test]
+fn room_light_frames_kernels_validate_in_a_lab() {
+    crate::lab::with_lab(probe_direction_jitter_kernels_validate_in_every_form);
+}
+
 /// Every kernel that reads the directions, with the switch, in the main shader
 /// forms: it validates, and its group memory fits in the default 16 KiB.
 #[test]
@@ -92,6 +98,16 @@ fn probe_direction_jitter_kernels_validate_in_every_form() {
                                 validate(&integrate, "rt_trace");
                                 validate(&integrate, "rt_temporal");
                                 validate(&history::source(integrate.clone()), "rt_temporal");
+                                crate::room_light_frames::with(true, || {
+                                    let longer = crate::room_light_frames::temporal(integrate.clone());
+                                    assert_eq!(longer.contains("rlf = rlf_frames(world);"), features.surface_lighting);
+                                    assert_eq!(longer.contains("if (!(rlf > 0.)) { hist = clamp(") && longer.contains("rlf_held(mix("), features.surface_lighting);
+                                    // the guard keeps a room's frames along its walls
+                                    assert_eq!(longer.matches("rlf_same(").count(), 2 * usize::from(features.surface_lighting));
+                                    validate(&longer, "rt_temporal");
+                                    validate(&history::source(longer), "rt_temporal");
+                                });
+                                assert!(crate::room_light_frames::with(false, || crate::room_light_frames::temporal(integrate.clone())) == integrate);
                                 let listing = speed::deferring_integrate(integrate.clone());
                                 validate(&listing, "rt_trace");
                                 validate(&speed::fallback_integrate(integrate.clone()), "rt_fallback");

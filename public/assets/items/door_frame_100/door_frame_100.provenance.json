@@ -1,0 +1,120 @@
+{
+ "version": "frames-door_frame_100-v1",
+ "title": "door_frame_100",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "modelled from scratch: painted wooden door frame (casing both faces, jamb lining, open passage)",
+  "The texture set door_frame_100 is shared by every item that names it; it was painted from all the sources listed for that set."
+ ],
+ "pivotAnchor": "origin at the middle of the doorway width, on the floor, in the plane of the front wall face (GLB z 0); the wall fills GLB z 0 .. +0.120; front casing toward -Z, back casing to z +0.139; the leaf at this origin has its hinge at -X and fills z 0 .. 0.035",
+ "assets": {
+  "door_frame_100": {
+   "path": "external/household-items/door_frame_100/door_frame_100.glb",
+   "sha256": "002076971fa525bb3ccdfd18454fc2f3f1c3552bdca7a6c8add9484cd8137aa0",
+   "bytes": 1299068,
+   "triangles": 2174,
+   "dimensionsM": [
+    1.1284,
+    2.0934,
+    0.1589
+   ],
+   "sourceSha256": "002076971fa525bb3ccdfd18454fc2f3f1c3552bdca7a6c8add9484cd8137aa0",
+   "sourceBytes": 1299068
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "PaintedWood009C_4K-JPG_Color.jpg",
+   "asset": "PaintedWood009C",
+   "page": "https://ambientcg.com/a/PaintedWood009C",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+   "sha256": "ba430f71d88a15078efeb9bbfc21e52515d56c36edd5cfe5858998d9e04b67ac",
+   "source_sha256": "ea050ecd278105ad1096cabfd3aaffdc997e090407e9466795e209f33b909988",
+   "bytes": 1660403
+  },
+  {
+   "file": "PaintedWood009C_4K-JPG_NormalGL.jpg",
+   "asset": "PaintedWood009C",
+   "page": "https://ambientcg.com/a/PaintedWood009C",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+   "sha256": "3830a8ba24a2fb9b748cf870fe6d3d49e2fed93cacafeb188d5d951c85e7beb6",
+   "source_sha256": "11bc940d751734e633b56292d93a46837ff59bc31b1a88db0ca7535ed3d51370",
+   "bytes": 2291394
+  },
+  {
+   "file": "PaintedWood009C_4K-JPG_Roughness.jpg",
+   "asset": "PaintedWood009C",
+   "page": "https://ambientcg.com/a/PaintedWood009C",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+   "sha256": "a8cf1355dc6bdf6407e9518ee3d4be53ef7f538d57858950fbaacb17d09d6676",
+   "source_sha256": "e5a2cb13ede96499d12b987996a921db94976031792f01a63a102f82a7240df8",
+   "bytes": 1253010
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "scripts": {
+   "lib.py": "5434673a3101e2b741b52b12112f947f535be6840f9eaec3ee7966f2d5a2c29c",
+   "common.py": "2afee0aed3f34811ac2dc62ca90c9f5875b13ca3f5a934f6369d631f91f3ce78",
+   "ao.py": "3410423039ac99ea9e37c9ccd6717719ca6b9c0f5244fa68398439876dc2b665",
+   "frames.py": "5bdff889c25017aa685b61749a3307e9c887b9e9853c132c140a366783617c99",
+   "paint.py": "dc859cc20cd55a4ead7dbf084ad71923d53df3983934aec733e7f8d2cddd9b40",
+   "doors.py": "afdf6b3c96e31c9d1e7b780cbc17f242331a23c97aa79a7a19f1cab361670909"
+  }
+ },
+ "sizeSources": [
+  "Bilt-Well catalogue 1937 p.87",
+  "Curtis catalogue No.505 p.188",
+  "USDA Agriculture Handbook 73 p.139",
+  "as given in the task brief; the pages were not re-read by this maker. Strike plate 57 x 25 mm: no source found, chosen."
+ ],
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "PaintedWood009C_4K-JPG_Color.jpg",
+    "asset": "PaintedWood009C",
+    "page": "https://ambientcg.com/a/PaintedWood009C",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+    "sha256": "ba430f71d88a15078efeb9bbfc21e52515d56c36edd5cfe5858998d9e04b67ac",
+    "source_sha256": "ea050ecd278105ad1096cabfd3aaffdc997e090407e9466795e209f33b909988",
+    "bytes": 1660403
+   },
+   {
+    "file": "PaintedWood009C_4K-JPG_NormalGL.jpg",
+    "asset": "PaintedWood009C",
+    "page": "https://ambientcg.com/a/PaintedWood009C",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+    "sha256": "3830a8ba24a2fb9b748cf870fe6d3d49e2fed93cacafeb188d5d951c85e7beb6",
+    "source_sha256": "11bc940d751734e633b56292d93a46837ff59bc31b1a88db0ca7535ed3d51370",
+    "bytes": 2291394
+   },
+   {
+    "file": "PaintedWood009C_4K-JPG_Roughness.jpg",
+    "asset": "PaintedWood009C",
+    "page": "https://ambientcg.com/a/PaintedWood009C",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+    "sha256": "a8cf1355dc6bdf6407e9518ee3d4be53ef7f538d57858950fbaacb17d09d6676",
+    "source_sha256": "e5a2cb13ede96499d12b987996a921db94976031792f01a63a102f82a7240df8",
+    "bytes": 1253010
+   }
+  ]
+ }
+}

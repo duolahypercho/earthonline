@@ -1291,7 +1291,7 @@ impl SkyGpu {
 /// The resolve's source after the common look source: (`// sf:ESCALATORS`) the running belts'
 /// step motion (escalators.rs `wgsl_motion`), then sky_resolve.wgsl, with the frame's features.
 pub(crate) fn resolve_source(common: &str) -> String {
-    format!("{common}\n{}\n{}", crate::look::sf_select(&crate::escalators::wgsl_motion()), crate::lumen_haze::beams::resolve(crate::lumen_haze::resolve(crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl")))))
+    format!("{common}\n{}\n{}", crate::look::sf_select(&crate::escalators::wgsl_motion()), crate::room_air::resolve(crate::lumen_haze::beams::resolve(crate::lumen_haze::resolve(crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl"))))))
 }
 
 /// (`--dynamic-res`) Patch `sky_volume.wgsl` with active DRS sub-rectangle dimensions only when
@@ -1906,6 +1906,8 @@ pub struct SkyGpu {
     recon_bgl: wgpu::BindGroupLayout,
     recon_pipe: wgpu::ComputePipeline,
     resolve_bgl: wgpu::BindGroupLayout,
+    /// (`--room-air`) the rooms about the eye, which the resolve leaves the outdoor air out of.
+    room_air: Option<wgpu::Buffer>,
     resolve_pipe: wgpu::RenderPipeline,
     /// (`--metalfx`, or compiled alongside `--tsr`/`--taa-polish` for live switching) 1-target
     /// pre-AA HDR atmosphere/lighting resolve (`resolve_fs_pre_aa`). `None` on `medium`.
@@ -2535,6 +2537,15 @@ impl SkyGpu {
             // (`--tsr`) previous frame's per-pixel temporal confidence (R) & thin-detail lock (G)
             resolve_entries.push(entry(15, fs, t2(true)));
         }
+        let room_air = crate::room_air::built().then(|| {
+            resolve_entries.push(entry(crate::room_air::BINDING, fs, ubuf));
+            d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("room-air"),
+                size: crate::room_air::BYTES,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
         let resolve_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky-resolve-bgl"),
             entries: &resolve_entries,
@@ -2730,6 +2741,7 @@ impl SkyGpu {
             ap_pipe,
             ap_bg,
             resolve_bgl,
+            room_air,
             resolve_pipe,
             resolve_pre_aa_pipe,
             resolve_post_pipe,
@@ -3754,6 +3766,13 @@ impl SkyGpu {
         let i = s.frame % phases + 1;
         let (w, h) = (active.0.max(1) as f32, active.1.max(1) as f32);
         s.jitter = [(halton(i, 2) - 0.5) * 2.0 / w, (halton(i, 3) - 0.5) * 2.0 / h];
+    }
+
+    /// (`--room-air`) The rooms about the camera, for this frame's resolve.
+    pub(crate) fn set_rooms(&self, queue: &wgpu::Queue, eye: [f32; 3], volumes: &[crate::interior_volumes::InteriorVolume]) {
+        if let Some(rooms) = &self.room_air {
+            queue.write_buffer(rooms, 0, bytemuck::bytes_of(&crate::room_air::about(eye, volumes, crate::room_air::on())));
+        }
     }
 
     /// The weather, the decks and the night for this frame, and the uniform.
@@ -4874,7 +4893,9 @@ impl SkyGpu {
         }
         let mut s = self.state.lock().unwrap();
         let on = s.opts.lights && (s.lights_live || s.shops_live || s.opts.cinematic);
-        enc.clear_buffer(&self.counter, 0, None);
+        // (word 3 carries the last list's length over: sky_lights.wgsl `LT_HOLD`)
+        enc.clear_buffer(&self.counter, 0, Some(12));
+        enc.clear_buffer(&self.counter, 16, None);
         let ncl = CLUSTERS[0] * CLUSTERS[1] * CLUSTERS[2];
         if !on {
             enc.clear_buffer(&self.clusters, 0, Some(ncl as u64 * 4));
@@ -5441,6 +5462,9 @@ impl SkyGpu {
                 ];
                 if let Some(conf) = &t.tsr_conf {
                     entries.push(wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&conf[prev]) });
+                }
+                if let Some(rooms) = &self.room_air {
+                    entries.push(wgpu::BindGroupEntry { binding: crate::room_air::BINDING, resource: rooms.as_entire_binding() });
                 }
                 d.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("sky-resolve-bg"),

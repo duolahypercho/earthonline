@@ -6,31 +6,33 @@
  "licence": "CC0-1.0",
  "aiGenerated": false,
  "front": "+Z",
- "changes": [
-  "2.25 m panel on wooden rings, drawn further across, pulled toward one side",
-  "hung from uneven gathers and settled by a cloth solve, hem crooked",
-  "scanned CC0 linen at true size, sun faded at the free edge and glass-side folds",
-  "curtain_faded_drawn: triangles 17966 to 3568 by an error-bounded edge collapse: 99.9% of the surface within 0.47 mm, all within 0.55 mm, both ways; nodes, materials and pictures unchanged (things/thin/THIN.md)"
- ],
  "pivotAnchor": "bottom centre of the panel; front +Z is the room side",
+ "changes": [
+  "2.25 m linen panel on wooden rings that rest on the 22 mm rod, each with a small eye into the heading",
+  "flat panel about twice the finished width, hung from its rings by the Blender cloth solver (CPU); stiffer double hem; turned hem strips on the foot and free edge",
+  "scanned CC0 linen at true size; slubs, sun fade at the free edge and glass-side folds, dust at the foot, stitched heading and hems, by script"
+ ],
  "assets": {
   "curtain_faded_drawn": {
-   "path": "external/household-items/curtain_faded_drawn/curtain_faded_drawn-d2877c7c.glb",
-   "sha256": "d2877c7c429943b2db62773738985bf03d1404d695e349f1ac00a9e0e2b2f01a",
-   "bytes": 1549204,
-   "triangles": 3568,
+   "path": "external/household-items/curtain_faded_drawn/curtain_faded_drawn-c9b7fa9c.glb",
+   "sha256": "c9b7fa9c5d4197816097bd165898849223e1c4d77a0a8796a86128e0580a4aef",
+   "bytes": 2675180,
+   "triangles": 8386,
    "dimensionsM": [
-    0.9913,
-    2.2778,
-    0.1053
+    0.991,
+    2.2735,
+    0.1026
    ],
    "thinSheet": true,
-   "sourceSha256": "9653b6d0a5030678f6bfc95dbc4f0779c40707ccdb04b7c24825b00ac3645365",
-   "sourceBytes": 7251360,
-   "thinnedFrom": {
-    "sha256": "befbfa0ee5fffb794e8a49cd931d1904966aa12dca251b6465aa899b48d6ca66",
-    "bytes": 1955716,
-    "triangles": 17966
+   "sourceSha256": "c9b7fa9c5d4197816097bd165898849223e1c4d77a0a8796a86128e0580a4aef",
+   "sourceBytes": 2675180,
+   "thinCloth": {
+    "curtain_faded_drawn:fabric:interior": {
+     "through": 0.2,
+     "back": 0.37,
+     "note": "measured on a closed-weave, medium-coloured drapery fabric (sample IIIM, solar-weighted, normal incidence): beam-total transmittance 0.20, reflectance 0.37; this cloth reflects 0.36 (mean luminance of its colour map)",
+     "source": "Collins, Wright, Kotey (University of Waterloo): Off-Normal Solar Optical Property Measurements Using an Integrating Sphere, final draft, table 2; https://uwspace.uwaterloo.ca/handle/10012/11631"
+    }
    }
   }
  },
@@ -74,16 +76,16 @@
  ],
  "generator": {
   "scripts": {
-   "flat.py": "e529d7cf8b5148f403ccf5005c9313d92f90c27aec396daab588c24e26fac4c0",
-   "drape.py": "11af56e44664b784a249c7b09f6792ca511d830654be5c3e4191d884fdb5524d",
-   "cloth.py": "fb84dfb71eb5a6b0241f17f6ef1c79bd105b4a2f3e96fae1186c973e250a707d",
-   "tex.py": "6239e3da4df3fe5bff6e5a054830a00593a4e91beb9dac1d2d76ac23e8fc2c76",
-   "export.py": "d6bfe43922a8b16cb04926da998ed185e9e3ec066c7be34f58bb4a2a28591b0e",
-   "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
-   "items_cfg.py": "b1af6f988c01c636c9ac73ed15d740253871f9c885da7a591945c497277a5ed5"
+   "curtain.py": "21316d831c4459a1e99aba68461d5055729f5399e50f9043775756e06f4997d5",
+   "sim.py": "074267a8d64fa66f11b1c5e059934ea982ddcd5a4b6dd72dfa1149a04169a33d",
+   "tx.py": "ec826d4580e7ee9ada7088ffbd1a5d2f6bc0c0ab1d9599b41d57424c27723db6",
+   "lib.py": "2db3c711f24a6a90f7b9bf341ed0b3fd4d8a7b2273cd7f70f95422374657b73e",
+   "glbw.py": "e288762bff629e2cc90c5ab3eed6e5b14f80eb53c5973984b4512a58f3f0d388",
+   "uvlib.py": "48ac3c6de8c402eb791f3058e51eeb79fa76baf2e3b263e834ce9d511765322b",
+   "clothlib.py": "b1618815520e6d370f2f4fdddccfbb000e120a61656dfc711df6002462676ece"
   },
-  "blender": "5.3.0",
-  "date": "2026-12-23"
+  "blender": "4.5.3 LTS",
+  "date": "2026-12-24"
  },
  "original": {
   "author": "made by script; fabric scan by colormass and Rico Cilliers",
@@ -127,22 +129,5 @@
     "bytes": 12325760
    }
   ]
- },
- "halvedPictures": [
-  {
-   "sourceSha256": "628c57dab54132a1f853b9a843a97aa5cbf5a02b9e77be11c8516503cc97b48f",
-   "sha256": "fa368ec6cbe52d4414dfe0df6a0d9ec66ce0503cdbc2a939cf38fbca20f7c8cd",
-   "medianTexelsPerMetreBefore": 1743
-  },
-  {
-   "sourceSha256": "c905128005c354624f387e9a63dc81053e17bff1a7adde1d0ba53017bbbd4c9c",
-   "sha256": "c5176c0a58edbdbfe5efa9a987eeb03929305fbc6460e94901cb83cdcd7fc879",
-   "medianTexelsPerMetreBefore": 1743
-  },
-  {
-   "sourceSha256": "d3f912eeaaf8569357fe23900b33efc443aa1bbb5a1b858f43310f948e063687",
-   "sha256": "1e4c43b58aecc9f7e649699120dd430701cc60b018cce52f7a89654a7a1eb6e4",
-   "medianTexelsPerMetreBefore": 1743
-  }
- ]
+ }
 }

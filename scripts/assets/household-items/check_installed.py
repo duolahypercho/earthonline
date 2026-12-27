@@ -96,6 +96,8 @@ def needed(repo):
             level = use(name)
             if rule.get('lod', 0):
                 level['lods'].add(rule['lod'])
+            else:
+                level['whole'] = True
     return out
 
 

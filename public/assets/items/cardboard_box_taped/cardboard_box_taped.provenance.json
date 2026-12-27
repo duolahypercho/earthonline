@@ -1,107 +1,168 @@
 {
- "version": "items-cardboard_box_taped-v1",
- "title": "cardboard_box_01",
- "author": "Rahul Chaudhary",
- "page": "https://polyhaven.com/a/cardboard_box_01",
+ "version": "things-cardboard_box_taped-v2",
+ "title": "used corrugated shipping box, front flap standing open, slit brown tape",
+ "author": "this project",
+ "page": "not published: original model",
  "licence": "CC0-1.0",
- "changes": [
-  "turned 90 degrees about +Y so the long-side faces +Z",
-  "origin on the floor at the centre of the body footprint (offset [0.0329, -0.0068, -0.001] m)",
-  "front faces +Z, +Y up; node rotations baked into the vertices",
-  "cardboard_box_01: albedo eased into 0.03-0.85 linear luminance (0.65% of used texels were below, 0.00% above)",
-  "cardboard_box_01: roughness limited to 0.04-0.98 (0.56% of used texels)"
- ],
- "pivotAnchor": "floor mount; front +Z",
  "front": "+Z",
- "front_is": "long-side",
- "bulb": null,
+ "changes": [
+  "modelled by script from 4 mm corrugated board: rounded folds, bellied walls, crushed corner, front flap lifted, flutes on its cut edge, slit and peeling tape",
+  "CC0 scanned cardboard; water mark, wear and marker lettering (OFL font) painted by script"
+ ],
+ "pivotAnchor": "middle of the footprint at the standing height; front +Z",
  "assets": {
   "cardboard_box_taped": {
-   "path": "external/household-items/cardboard_box_taped/cardboard_box_taped.glb",
-   "sha256": "8ccd66a6870826fac88df076b2e7c4c856ba8d4cc82f3a2e2e159f88f094a1b8",
-   "bytes": 5062848,
-   "triangles": 16952,
+   "path": "external/household-items/cardboard_box_taped/cardboard_box_taped-3874d4d1.glb",
+   "sha256": "3874d4d14013d79a7c5af0cb8bc3e59b862a99d2fe19c7c1d26ad0dc84bc98d9",
+   "bytes": 1841316,
+   "triangles": 9600,
    "dimensionsM": [
-    0.5159,
-    0.3418,
-    0.387
+    0.5229,
+    0.35,
+    0.3864
    ],
-   "sourceSha256": "8ccd66a6870826fac88df076b2e7c4c856ba8d4cc82f3a2e2e159f88f094a1b8",
-   "sourceBytes": 5062848
+   "sourceSha256": "3874d4d14013d79a7c5af0cb8bc3e59b862a99d2fe19c7c1d26ad0dc84bc98d9",
+   "sourceBytes": 1841316
   }
  },
  "sourceFiles": [
   {
-   "file": "cardboard_box_01.bin",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/cardboard_box_01/cardboard_box_01.bin",
-   "sha256": "7212d43b4cb56459e46d31ab34dc7c310fcfbe170f4a588416dea07ae5628a4b",
-   "bytes": 381936
+   "file": "Plastic010_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "sha256": "9e966978debc85c05e1e4834e1ac8406d863f9267c396d1580ec2d94fdce9738",
+   "bytes": 638778
   },
   {
-   "file": "cardboard_box_01_2k.gltf",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/cardboard_box_01/cardboard_box_01_2k.gltf",
-   "sha256": "feb1b53fa2edaae3708dc7d4f9f014d13a63e811b8bba334c36d86e75f61a002",
-   "bytes": 2903
+   "file": "Plastic010_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "sha256": "70e36c645d2d6bc9ddc79b86d1275147c52947613fed8ed75dc6aec5d9282187",
+   "bytes": 3220864
   },
   {
-   "file": "textures/cardboard_box_01_arm_2k.jpg",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/cardboard_box_01/cardboard_box_01_arm_2k.jpg",
-   "sha256": "fefb333764dbf17a6679ecd0e04fbe45ae5eb312813796bdb373cb12eb1ffcdd",
-   "bytes": 1309578
+   "file": "Plastic010_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "sha256": "44a1a3eb43252db6c242cd3e777a2e41819e872058e032e3cf8285cc578f35bb",
+   "bytes": 2011305
   },
   {
-   "file": "textures/cardboard_box_01_diff_2k.jpg",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/cardboard_box_01/cardboard_box_01_diff_2k.jpg",
-   "sha256": "5cdf1f747ba3f2fe656ed3258c2b74086f5ad727cbce58a821f34d0940c08053",
-   "bytes": 1987615
+   "file": "Cardboard004_4K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Cardboard004",
+   "author": "ambientCG",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Cardboard004_4K-JPG.zip",
+   "sha256": "49371c404d24dd1e96ed737a4b61e676093e6aa90707dbddf559567a3b3b7e84",
+   "bytes": 22605034
   },
   {
-   "file": "textures/cardboard_box_01_nor_gl_2k.jpg",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/cardboard_box_01/cardboard_box_01_nor_gl_2k.jpg",
-   "sha256": "b3d77c012e93be72547b9476ef83341b8f617e2c9b5ea9c82c9e8ea1132ea8a2",
-   "bytes": 3005768
+   "file": "Cardboard004_4K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Cardboard004",
+   "author": "ambientCG",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Cardboard004_4K-JPG.zip",
+   "sha256": "98ab2615b11a351444903071fc8220376c5bc7d0dd1fa003a480fd634b6e52d8",
+   "bytes": 26621530
+  },
+  {
+   "file": "Cardboard004_4K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Cardboard004",
+   "author": "ambientCG",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Cardboard004_4K-JPG.zip",
+   "sha256": "5d8dce8420894a3fa36ff8d6cb163856106852f51e9f8947b5df13834182a288",
+   "bytes": 9655947
   }
  ],
- "sourceFilesChecked": true,
+ "fonts": [
+  {
+   "id": "reeniebeanie",
+   "file": "ReenieBeanie.ttf",
+   "author": "James Grieshaber",
+   "licence": "OFL-1.1",
+   "page": "https://github.com/google/fonts/tree/main/ofl/reeniebeanie",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/reeniebeanie/ReenieBeanie.ttf",
+   "sha256": "0ea608aa325bf9e11c9590cc0b63dcf7cd215e270784f1ebbe6fad4927b31ff8",
+   "bytes": "147036",
+   "copyright": "Copyright (c) 2010, James Grieshaber (james@typeco.com)"
+  }
+ ],
  "generator": {
-  "script": "items/src-scripts/build.py",
-  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
-  "blender": "4.5.3 LTS"
+  "scripts": {
+   "lib.py": "f49583fc4de1bd940067b8b2c6059849b09f5fb2f0e2927e980437047e6184cf",
+   "kit.py": "521668bcc58ee1905144964f715bc365cff5b9835ce779891cf723e34ccba29d",
+   "build.py": "5ded4132785cc1e160b2d27bbd3e01237ab156ad3693f82e381c0632b0c0d752",
+   "check.py": "76a22788e0bbc57bc395bebe3bcb9e1400e1c9e651f6212d3b8435e07d1871b7",
+   "box.py": "0f97974ecc6f271bed4d94bb5d52855a839ea3eb1f4bdd3310ca58cf8ab2e813"
+  },
+  "blender": "4.5.3 LTS",
+  "date": "2026-12-24"
  },
  "original": {
-  "author": "Rahul Chaudhary",
-  "link": "https://polyhaven.com/a/cardboard_box_01",
+  "author": "this project",
+  "link": "not published: original model",
   "licence": "CC0-1.0",
   "files": [
    {
-    "file": "cardboard_box_01.bin",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/cardboard_box_01/cardboard_box_01.bin",
-    "sha256": "7212d43b4cb56459e46d31ab34dc7c310fcfbe170f4a588416dea07ae5628a4b",
-    "bytes": 381936
+    "file": "Plastic010_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "sha256": "9e966978debc85c05e1e4834e1ac8406d863f9267c396d1580ec2d94fdce9738",
+    "bytes": 638778
    },
    {
-    "file": "cardboard_box_01_2k.gltf",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/cardboard_box_01/cardboard_box_01_2k.gltf",
-    "sha256": "feb1b53fa2edaae3708dc7d4f9f014d13a63e811b8bba334c36d86e75f61a002",
-    "bytes": 2903
+    "file": "Plastic010_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "sha256": "70e36c645d2d6bc9ddc79b86d1275147c52947613fed8ed75dc6aec5d9282187",
+    "bytes": 3220864
    },
    {
-    "file": "textures/cardboard_box_01_arm_2k.jpg",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/cardboard_box_01/cardboard_box_01_arm_2k.jpg",
-    "sha256": "fefb333764dbf17a6679ecd0e04fbe45ae5eb312813796bdb373cb12eb1ffcdd",
-    "bytes": 1309578
+    "file": "Plastic010_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "sha256": "44a1a3eb43252db6c242cd3e777a2e41819e872058e032e3cf8285cc578f35bb",
+    "bytes": 2011305
    },
    {
-    "file": "textures/cardboard_box_01_diff_2k.jpg",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/cardboard_box_01/cardboard_box_01_diff_2k.jpg",
-    "sha256": "5cdf1f747ba3f2fe656ed3258c2b74086f5ad727cbce58a821f34d0940c08053",
-    "bytes": 1987615
+    "file": "Cardboard004_4K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Cardboard004",
+    "author": "ambientCG",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Cardboard004_4K-JPG.zip",
+    "sha256": "49371c404d24dd1e96ed737a4b61e676093e6aa90707dbddf559567a3b3b7e84",
+    "bytes": 22605034
    },
    {
-    "file": "textures/cardboard_box_01_nor_gl_2k.jpg",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/cardboard_box_01/cardboard_box_01_nor_gl_2k.jpg",
-    "sha256": "b3d77c012e93be72547b9476ef83341b8f617e2c9b5ea9c82c9e8ea1132ea8a2",
-    "bytes": 3005768
+    "file": "Cardboard004_4K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Cardboard004",
+    "author": "ambientCG",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Cardboard004_4K-JPG.zip",
+    "sha256": "98ab2615b11a351444903071fc8220376c5bc7d0dd1fa003a480fd634b6e52d8",
+    "bytes": 26621530
+   },
+   {
+    "file": "Cardboard004_4K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Cardboard004",
+    "author": "ambientCG",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Cardboard004_4K-JPG.zip",
+    "sha256": "5d8dce8420894a3fa36ff8d6cb163856106852f51e9f8947b5df13834182a288",
+    "bytes": 9655947
    }
   ]
  }

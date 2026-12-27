@@ -49,6 +49,8 @@ pub enum Plane {
     Wall,
     Front,
     Back,
+    /// Halfway through the anchor's thickness.
+    Middle,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -72,6 +74,20 @@ pub enum RunKind {
     Cap,
     /// Up a downpipe.
     Pipe,
+    /// Over each step of a stair: a length of the item cut to the step's width, from another place
+    /// along it on every step. The item's origin lies on the step's top front edge; its box stays.
+    Step,
+}
+
+/// How far a step's piece runs into the wall beside the step, and how near that wall is (m).
+const STEP_INTO_WALL_M: f64 = 0.01;
+const STEP_WALL_NEAR_M: f64 = 0.008;
+
+/// The gap from a step's end at `s` to a wall that stands over its tread there. None: the end is open.
+fn beside_step(parts: &[Part], step: &Part, s: f64, right: bool) -> Option<f64> {
+    let gap = |p: &Part| if right { p.s0 - s } else { s - p.s1 };
+    let walls = parts.iter().filter(|p| p.edge == step.edge && p.kind != step.kind && p.is_box() && p.y0 < step.y1 + 0.05 && p.y1 > step.y1 + 0.3);
+    walls.filter(|p| p.w0 < step.w1 - 0.02 && p.w1 > step.w1 - 0.1).map(gap).filter(|g| g.abs() <= STEP_WALL_NEAR_M).min_by(|a, b| a.total_cmp(b))
 }
 
 /// How an item follows a planned run. Lengths in the item's GLB frame (m).
@@ -133,6 +149,9 @@ pub struct Rule {
     /// `#rrggbb` multiplied onto the item's colour (none: as made).
     #[serde(default)]
     pub paints: Vec<String>,
+    /// The item's materials that take the paint, by the first word of their names (none: all).
+    #[serde(default)]
+    pub paint_on: Vec<String>,
     #[serde(default)]
     pub tilt_deg: f64,
     #[serde(default)]
@@ -152,6 +171,11 @@ pub struct Rule {
     /// of a wall the item moves onto the wall, or stays off where no wall near it is long enough.
     #[serde(default)]
     pub clear_m: Option<f64>,
+    /// A door's leaf, turned with the front door by the game. The item's origin is its hinge edge,
+    /// from which it runs along +x; over a leaf hung from the other side it is turned round, so
+    /// both its faces are finished. The anchor carries the `hinge`.
+    #[serde(default)]
+    pub swings: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -199,6 +223,16 @@ pub struct Fitted {
     pub cut: Option<Cut>,
     /// The number in its digit field (0: no field).
     pub number: u32,
+    /// Turned half round about its upright: its back is to the street.
+    pub turned: bool,
+}
+
+impl Rule {
+    /// Whether the item's material `name` (`<library path>/<word>:<type>`) takes the rule's paint.
+    pub fn paints_material(&self, name: &str) -> bool {
+        let own = name.rsplit('/').next().unwrap_or(name);
+        self.paint_on.is_empty() || self.paint_on.iter().any(|w| own.split(':').next() == Some(w.as_str()))
+    }
 }
 
 /// The building's own id and a name, mixed.
@@ -338,6 +372,24 @@ fn fit_run(rule: &Rule, run: &Run, building: &str, parts: &[Part], like: Fitted,
                     }
                 }
             }
+            RunKind::Step => {
+                let into = |s: f64, right: bool| beside_step(parts, p, s, right).map_or(0.0, |gap| gap + STEP_INTO_WALL_M);
+                let (a, b) = (p.s0 - into(p.s0, false), p.s1 + into(p.s1, true));
+                let spare = run.piece[1] - run.piece[0] - (b - a);
+                if spare < 0.0 {
+                    continue;
+                }
+                let slid = (seed(building, &format!("{}/{:.2}", rule.id, p.y1)) & 0xffff) as f64 / 65535.0;
+                let lo = run.piece[0] + spare * slid;
+                let cut = Cut { up: false, lo, hi: lo + b - a, shear: 0.0, pivot: 0.0 };
+                out.push(Fitted { basis: p.basis, s: a - lo, w: p.w1, y: p.y1 - sink, cut: Some(cut), ..still });
+                let front = (p.basis.at(p.s0, p.w1), p.basis.at(p.s1, p.w1));
+                for (q, gone) in parts.iter().zip(replaced.iter_mut()) {
+                    if q.edge == p.edge && rule.replaces.takes(q) && near_run(q, front.0, front.1, [p.y1 - 0.1, p.y1 + 0.1], rule.margin_m) {
+                        *gone = true;
+                    }
+                }
+            }
             RunKind::Pipe => {
                 let s = (p.s0 + p.s1) / 2.0;
                 for (r, lo, hi) in lay(p.y1 - p.y0, run.piece, from_end) {
@@ -396,6 +448,12 @@ fn on_wall(parts: &[Part], replaced: &[bool], edge: Option<usize>, s: f64, y: f6
         .min_by(|a, b| (a - s).abs().total_cmp(&(b - s).abs()))
 }
 
+/// Where along the wall the anchor in `rect` has its hinge.
+fn hinge_s(rule: &Rule, parts: &[Part], rect: &Rect) -> Option<f64> {
+    let on = |p: &&Part| p.edge == rect.edge && rule.anchor.takes(p) && p.s0 >= rect.r[0] - 1e-6 && p.s1 <= rect.r[1] + 1e-6;
+    parts.iter().filter(on).find_map(|p| Some(p.meta.get("hinge")?.num("s")))
+}
+
 /// The items that fit `parts`, and which parts they replace. A rule whose items are not loaded
 /// (`has`), or whose rectangle is out of its range, leaves the boxes.
 pub fn fit(table: &Table, has: &dyn Fn(&str) -> bool, archetype: &str, building: &str, parts: &[Part]) -> (Vec<Fitted>, Vec<bool>) {
@@ -412,7 +470,7 @@ pub fn fit(table: &Table, has: &dyn Fn(&str) -> bool, archetype: &str, building:
         let number = rule.digits.as_ref().map_or(0, |d| d.numbers[0] + (seed(building, "number") % u64::from(d.numbers[1].saturating_sub(d.numbers[0]) + 1)) as u32);
         if let Some(run) = &rule.run {
             let basis = Basis { origin: [0.0; 2], u: [1.0, 0.0], n: [0.0, 1.0] };
-            let like = Fitted { rule: k, basis, s: 0.0, y: 0.0, w: 0.0, variant, paint, tilt, drop, cut: None, number };
+            let like = Fitted { rule: k, basis, s: 0.0, y: 0.0, w: 0.0, variant, paint, tilt, drop, cut: None, number, turned: false };
             fit_run(rule, run, building, parts, like, &mut out, &mut replaced);
             continue;
         }
@@ -449,11 +507,15 @@ pub fn fit(table: &Table, has: &dyn Fn(&str) -> bool, archetype: &str, building:
                 Plane::Wall => 0.0,
                 Plane::Front => rect.w[1],
                 Plane::Back => rect.w[0],
+                Plane::Middle => (rect.w[0] + rect.w[1]) / 2.0,
             };
             let y = if rule.at == At::Bottom { y0 } else { (y0 + y1) / 2.0 };
             let middle = (s0 + s1) / 2.0;
             let Some(s) = rule.clear_m.map_or(Some(middle), |clear| on_wall(parts, &replaced, rect.edge, middle, y, clear)) else { continue };
-            out.push(Fitted { rule: k, basis: rect.basis, s, y, w, variant, paint, tilt, drop, cut: None, number });
+            // a leaf hangs at its hinge edge
+            let turned = rule.swings && hinge_s(rule, parts, &rect).is_some_and(|at| at > middle);
+            let s = if rule.swings { if turned { s1 } else { s0 } } else { s };
+            out.push(Fitted { rule: k, basis: rect.basis, s, y, w, variant, paint, tilt, drop, cut: None, number, turned });
         }
     }
     (out, replaced)
@@ -500,6 +562,61 @@ mod tests {
         // a Doelger front's opening, the item's trim still inside its reveals
         let (wide, _) = fit(&table(), &|_| true, "stucco-row", "sf-building-1", &garage(2.7));
         assert_eq!(wide.len(), 1);
+    }
+
+    #[test]
+    fn a_leaf_hangs_at_its_hinge_and_turns_round_when_that_is_on_the_right() {
+        let rule = json!({ "id": "leaf", "anchor": { "kinds": ["door-leaf"] }, "fit_width": [0.92, 0.96], "at": "bottom", "w": "middle",
+            "replaces": { "kinds": ["door-leaf", "door-handle"] }, "margin_m": 0.02, "variants": ["leaf"], "swings": true });
+        let t: Table = serde_json::from_value(json!({ "rules": [rule] })).expect("a rule");
+        let basis = Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        for (hinge, at, turned) in [(0.99, 1.0, false), (1.95, 1.94, true)] {
+            let mut plan = Plan::empty();
+            plan.add_box(&basis, PartArgs::new("door-leaf", "door", 1.0, 1.94, 3.02, 4.97, -0.52, -0.48).edge(0).meta(json!({ "aperture": "a", "leaf": 0, "hinge": { "s": hinge, "w": -0.5 } })));
+            plan.add_box(&basis, PartArgs::new("door-handle", "metal", 1.8, 1.84, 3.9, 4.1, -0.48, -0.44).edge(0).meta(json!({ "close": "door" })));
+            let (items, gone) = fit(&t, &|_| true, "stucco-row", "sf-building-1", &plan.parts);
+            assert_eq!((items.len(), items[0].turned), (1, turned));
+            assert!((items[0].s - at).abs() < 1e-9 && (items[0].w + 0.5).abs() < 1e-9 && (items[0].y - 3.02).abs() < 1e-9);
+            assert_eq!(gone, [true, true]);
+        }
+    }
+
+    #[test]
+    fn a_doors_paint_leaves_its_lock_and_glass() {
+        let rule = |on: serde_json::Value| -> Rule {
+            serde_json::from_value(json!({ "id": "leaf", "anchor": { "kinds": ["door-leaf"] }, "at": "bottom", "w": "middle",
+                "replaces": { "kinds": ["door-leaf"] }, "variants": ["leaf"], "paint_on": on })).expect("a rule")
+        };
+        let names = ["items/leaf/0/paint:wood", "items/leaf/1/hardware:brass", "glass:clear-glass"];
+        assert_eq!(names.map(|n| rule(json!(["paint"])).paints_material(n)), [true, false, false]);
+        assert_eq!(names.map(|n| rule(json!([])).paints_material(n)), [true; 3]);
+    }
+
+    #[test]
+    fn a_step_is_laid_wall_to_wall_from_another_place_on_each() {
+        let rule = json!({ "id": "steps", "anchor": { "kinds": ["stoop-step"] }, "at": "bottom", "w": "front", "replaces": { "parts": ["nosing"] },
+            "margin_m": 0.05, "variants": ["step"], "run": { "kind": "step", "piece": [-1.3, 1.3] } });
+        let t: Table = serde_json::from_value(json!({ "rules": [rule] })).expect("a rule");
+        let basis = Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        let mut plan = Plan::empty();
+        // the left wall stands at 0.35, 4 mm off the steps; the right end is open
+        plan.add_box(&basis, PartArgs::new("recess", "recess", 0.23, 0.35, -0.2, 5.0, -4.0, 0.0).edge(0).meta(json!({})));
+        for k in 0..3 {
+            let (y, w) = (0.185 * f64::from(k + 1), -0.264 * f64::from(k));
+            plan.add_box(&basis, PartArgs::new("stoop-step", "terrazzo", 0.354, 1.866, y - 0.185, y, -4.0, w).edge(0).meta(json!({})));
+            plan.add_box(&basis, PartArgs::new("trim", "terrazzo", 0.354, 1.866, y - 0.035, y, w - 0.01, w + 0.02).edge(0).meta(json!({ "part": "nosing" })));
+        }
+        let (items, gone) = fit(&t, &|_| true, "stucco-row", "sf-building-1", &plan.parts);
+        assert_eq!(items.len(), 3);
+        let mut places = std::collections::BTreeSet::new();
+        for (k, f) in items.iter().enumerate() {
+            let cut = f.cut.expect("a cut piece");
+            assert!((f.s + cut.lo - 0.34).abs() < 1e-9 && (f.s + cut.hi - 1.866).abs() < 1e-9, "{k}: from 1 cm inside the wall to the open end");
+            assert!(cut.lo >= -1.3 - 1e-9 && cut.hi <= 1.3 + 1e-9);
+            places.insert((cut.lo * 1e4) as i64);
+        }
+        assert_eq!(places.len(), 3, "no two steps from the same place");
+        assert_eq!(gone, [false, false, true, false, true, false, true], "the boxes stay, their nosings go");
     }
 
     #[test]
@@ -574,6 +691,54 @@ mod tests {
             let boxes = parts.iter().zip(gone).filter(|(p, g)| **g && t.rules[k].replaces.takes(p)).count();
             assert!(boxes > 0, "{id} replaced nothing");
         }
+    }
+
+    /// Along the avenue a made door takes the whole of the box door: its leaf, panels, lites and lock.
+    #[test]
+    fn a_made_front_door_leaves_nothing_of_the_box_door() {
+        let _flags = crate::house_plans::tests::FLAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::archetypes::stucco_row::{open_bay_windows, set_open_bay_windows};
+        /// Puts the switch back, also when a check below fails.
+        struct Before(bool);
+        impl Drop for Before {
+            fn drop(&mut self) {
+                set_open_bay_windows(self.0);
+            }
+        }
+        let _before = Before(open_bay_windows());
+        set_open_bay_windows(true); // as with `--enterable-houses`, on in play
+        let t = table();
+        let rule = |id: &str| t.rules.iter().position(|r| r.id == id).expect("the rule");
+        let (door, casing, steps) = (rule("front-door"), rule("front-door-casing"), rule("front-steps"));
+        const DOOR: [&str; 11] =
+            ["door-panel", "door-lite", "lite-bar", "plank-joint", "ledger", "grille-frame", "grille-bar", "escutcheon", "lever", "lever-neck", "mail-slot"];
+        let (mut doors, mut cased, mut stepped) = (0, 0, 0);
+        let mut made = std::collections::BTreeSet::new();
+        for (i, parts, items, gone) in &planned_fits(&["front-door"], 60)["front-door"] {
+            for f in items.iter().filter(|f| f.rule == door) {
+                doors += 1;
+                made.insert(f.variant);
+                let leaf = parts.iter().filter(|p| p.kind == "door-leaf" && p.basis == f.basis).min_by(|a, b| {
+                    let off = |p: &Part| ((p.s0 + p.s1) / 2.0 - f.s).abs() + (p.y0 - f.y).abs();
+                    off(a).total_cmp(&off(b))
+                });
+                let leaf = leaf.expect("the leaf it stands for");
+                for (p, g) in parts.iter().zip(gone).filter(|(p, _)| p.edge == leaf.edge) {
+                    let (s, y) = ((p.s0 + p.s1) / 2.0, (p.y0 + p.y1) / 2.0);
+                    let on = s > leaf.s0 && s < leaf.s1 && y > leaf.y0 && y < leaf.y1 && (p.w0 - leaf.w1).abs() < 0.08;
+                    let own = p.kind == "door-leaf" || p.meta.s("part").is_some_and(|k| DOOR.contains(&k));
+                    assert!(*g || !(on && own), "building {i}: {} {:?} stays on the made door", p.kind, p.meta.s("part"));
+                }
+            }
+            for f in items.iter().filter(|f| f.rule == casing) {
+                cased += 1;
+                let left = parts.iter().zip(gone).filter(|(p, g)| !**g && p.basis == f.basis && p.meta.s("part") == Some("door-casing")).count();
+                assert_eq!(left, 0, "building {i}: the kit's casing stands in the made one");
+            }
+            stepped += usize::from(items.iter().any(|f| f.rule == steps));
+        }
+        println!("made front doors: {doors}, with a casing {cased}, with made steps {stepped}");
+        assert!(doors >= 60 && made.len() == 2 && cased > 0 && stepped > 0, "{doors} {made:?} {cased} {stepped}");
     }
 
     /// A plate the kit hangs 9 cm from an opening's edge, on a wall that ends there.
