@@ -11,6 +11,8 @@
 //! steps wide. A place counts only on the pixel's own plane and facing its way, and less the
 //! further its light is from the pixel's, so an edge, a corner and a strong shadow stay. No ray
 //! and no pass more; outside the volumes the text of the pass is the same and the step unread.
+//! Where much of the reach is other surfaces (under furniture, in a shelf, on a chair's rail) the
+//! wide mean fades out: on the lab's off and on pictures it had lifted those shades.
 //!
 //! A surface with few frames behind it (the camera walking) takes a mean half as wide again, with
 //! a looser likeness, so a probe's one bright ray (a lamp met by chance) does not stand as a disc.
@@ -100,22 +102,30 @@ fn rs_room(hp: vec2i, g: vec4f, p: vec3f, r: vec4f) -> vec4f {{
     let plane = .01 + .004 * g.w;
     var sum = vec4f(0.);
     var wsum = 0.;
+    // how much of the mean's reach is this pixel's own plane
+    var own_plane = 0.;
+    var reach = 0.;
     for (var dy = -4; dy <= 4; dy++) {{
         for (var dx = -4; dx <= 4; dx++) {{
             let q = hp + vec2i(dx, dy) * step;
+            let spread = exp(-f32(dx * dx + dy * dy) / 8.);
+            reach += spread;
             if (any(q < vec2i(0)) || any(q >= vec2i(rt.size.xy))) {{ continue; }}
             let gq = textureLoad(rt_in_b, q, 0);
             if (gq.w < 0.) {{ continue; }}
             let c = textureLoad(rt_in_a, q, 0);
             let light = rt_guide(c, sky);
-            let w = exp(-f32(dx * dx + dy * dy) / 8. - abs(dot(rt_ray_rel(q, gq.w) - p, g.xyz)) / plane
-                - abs(light - own) / max(alike * max(own, light), 1e-4)) * pow(max(dot(g.xyz, gq.xyz), 0.), rt.fade.z);
+            let same = exp(-abs(dot(rt_ray_rel(q, gq.w) - p, g.xyz)) / plane) * pow(max(dot(g.xyz, gq.xyz), 0.), rt.fade.z);
+            own_plane += spread * same;
+            let w = spread * same * exp(-abs(light - own) / max(alike * max(own, light), 1e-4));
             sum += c * w;
             wsum += w;
         }}
     }}
     if (!(wsum > 1e-4)) {{ return r; }}
-    return sum / wsum;
+    // near furniture, in a niche or on a thin thing much of the reach is other surfaces: what the
+    // three passes left stands there, with its contact shade
+    return mix(r, sum / wsum, smoothstep(.35, .85, own_plane / reach));
 }}
 "));
     s
