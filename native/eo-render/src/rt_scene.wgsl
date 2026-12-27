@@ -1900,7 +1900,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
             let paint = pow(unpack4x8unorm(colour).rgb, vec3<f32>(2.2));
             let pm = max(max(paint.r, paint.g), max(paint.b, 1e-4));
             let neon_c = pow(paint / pm, vec3<f32>(1.28)) * max(pm, 0.65);
-            r.emissive = rt_sign_light(select(paint * 0.95, neon_c * 2.25, is_neon), select(730.0, 1740.0, is_neon));
+            r.emissive = rt_sign_light(select(paint * 0.95, neon_c * 2.25, is_neon), select(210.0, 250.0, is_neon));
             r.flags = r.flags | RT_HF_NEON_SIGN;
         } else if (vn0.w < -0.003) {
             var sc = u32((i32(round(vn0.y * 127.0)) + 127) * 127 + (-i32(round(vn0.w * 127.0)) - 1));
@@ -1915,13 +1915,13 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
             // Lettered-sign vertex colour carries UV/cell bytes, not RGB albedo; restore dark board albedo.
             r.albedo = select(vec3<f32>(0.08, 0.085, 0.095), vec3<f32>(0.028, 0.032, 0.042), s_mode == 3u || s_field >= 36u);
             if (s_mode == 3u) {
-                r.emissive = rt_sign_light(rt_sgn_neon_col(s_ink, s_cell, s_field) * 2.20, 1780.0);
+                r.emissive = rt_sign_light(rt_sgn_neon_col(s_ink, s_cell, s_field) * 2.20, 36.0);
                 r.flags = r.flags | RT_HF_NEON_SIGN;
             } else if (s_mode == 1u) {
-                r.emissive = rt_sign_light(ink_c * 1.15, 1100.0);
+                r.emissive = rt_sign_light(ink_c * 1.15, 70.0);
                 r.flags = r.flags | RT_HF_NEON_SIGN;
             } else if (s_mode == 2u) {
-                r.emissive = rt_sign_light(mix(vec3<f32>(0.78, 0.74, 0.66), ink_c, 0.45) * 0.95, 730.0);
+                r.emissive = rt_sign_light(mix(vec3<f32>(0.78, 0.74, 0.66), ink_c, 0.45) * 0.95, 200.0);
                 r.flags = r.flags | RT_HF_NEON_SIGN;
             }
         }
