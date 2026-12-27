@@ -1,4 +1,4 @@
-//! `--interior-light` (off; `--no-interior-light`): one light for every interior, the walk-in
+//! `--interior-light` (on in play and bench; `--no-interior-light`): one light for every interior, the walk-in
 //! stucco home's. It brings each of the room's light rules (a rule's own `--no-` form still refuses
 //! it), and it is the one way an interior is made: a `RoomSpec` of plain geometry and openings
 //! becomes the volume, its flags, its probe box and so its camera meter share, and the lamps that
@@ -123,6 +123,20 @@ pub fn completion(raw: &[String]) -> (Vec<String>, Vec<String>) {
         }
     }
     (words, refused)
+}
+
+/// Whether the launcher names the base for a line that does not: play and its captures
+/// (`play`) and `--bench`. Not where the line refuses or names it, not under
+/// `--no-measured-defaults` or `--connect`, and not at `--quality low` or `medium`, which trace
+/// no rays unless asked.
+pub fn by_default(raw: &[String], play: bool) -> bool {
+    let has = |s: &str| raw.iter().any(|a| a == s);
+    let tier = raw.iter().rposition(|a| a == "--quality").and_then(|i| raw.get(i + 1));
+    (play || has("--bench"))
+        && given_switch(raw, SWITCHES[0], SWITCHES[1]).is_none()
+        && !has("--no-measured-defaults")
+        && !has("--connect")
+        && !tier.is_some_and(|q| q == "low" || q == "medium")
 }
 
 /// What to say where the machine traces no rays.
@@ -1663,6 +1677,16 @@ mod tests {
             world.insert(cell(at));
         }
         assert!(own.len() == 1 && world.len() > 1, "own {} world {}", own.len(), world.len());
+    }
+
+    #[test]
+    fn play_and_bench_have_the_base_unless_the_line_says_otherwise() {
+        let d = |a: &[&str], play| by_default(&args(a), play);
+        assert!(d(&["--play"], true) && d(&["--bench"], false) && d(&["--play", "--quality", "hyper"], true));
+        assert!(!d(&["--shots", "x.json"], false) && !d(&["--play", "--no-interior-light"], true) && !d(&["--play", "--interior-light"], true));
+        for no in [&["--quality", "medium"][..], &["--quality", "low"], &["--no-measured-defaults"], &["--connect", "h"]] {
+            assert!(!by_default(&args(&[&["--bench"], no].concat()), false), "{no:?}");
+        }
     }
 
     #[test]

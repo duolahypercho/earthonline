@@ -1285,7 +1285,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-models" => a.models = false,
             "--no-streets" => a.streets = false,
             "--no-pavement-repairs" => {} // main selects the geometry before loading the world
-            "--gutter-pan" => {} // main selects the gutter geometry before loading the world
+            "--gutter-pan" | "--no-gutter-pan" => {} // main selects the gutter geometry before loading the world
             "--no-osm-way-tags" => {} // main turns the OSM road table off before loading the world
             "--no-agents" => a.agents = false, // agents
             "--no-audio" | "--audio-null" => {} // read by audio::AudioRuntime::start
@@ -1451,6 +1451,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             }
             s if eo_render::far_wear::accepts(s) => {} // read by eo-render (far_wear.rs)
             s if eo_render::edge_history::accepts(s) => {} // read by eo-render (edge_history.rs)
+            s if eo_render::history_sharp::accepts(s) => {} // read by eo-render (history_sharp.rs)
             s if eo_render::lamp_air::accepts(s) => {} // read by eo-render (lamp_air.rs)
             s if eo_render::cloud_form::accepts(s) => {} // read by eo-render (cloud_form.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)

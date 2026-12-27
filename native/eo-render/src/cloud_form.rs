@@ -7,6 +7,9 @@
 //! With the switch the same three reads take tiles of 1024, 400 and 128 m at falling strength and
 //! fade by the pixel's size sooner; vapour hangs farther outside a thin body; and by night the
 //! cloud is the sky's level plus its own shading and the city's glow, its thin parts fading.
+//! The weather's 2.56 km field now sets how broad and tall each cloud is, the base is flat at
+//! the condensation level, the lower half tears into curl and the upper boils, the sun's taps
+//! reach 32, 105 and 300 m and a deep base is darker.
 //! No density read is added.
 //!
 //! The volume's text is patched only with the switch on or in the lab. Lab toggle `cloud_form`
@@ -36,7 +39,7 @@ pub(crate) fn bit() -> f32 {
 }
 
 /// sky_clouds.wgsl's lines and what stands in their place.
-const CLOUDS: [(&str, &str); 10] = [
+const CLOUDS: [(&str, &str); 20] = [
     ("let lod1 = clamp(log2(max(fp_full, 1.0) / 9.5), 0.0, 2.5);\n    let u1 = VC_ROT1 * (dq0 / 320.0)",
      "let cf = cf_on();\n    let lod1 = clamp(log2(max(fp_full, 1.0) / select(9.5, 30.4, cf)), 0.0, 2.5);\n    let u1 = VC_ROT1 * (dq0 / select(320.0, 1024.0, cf))"),
     ("var disp = oct1 * 0.56;\n    var cav_acc = (src1 - 0.50) * 0.68;",
@@ -57,9 +60,32 @@ const CLOUDS: [(&str, &str); 10] = [
      "    let cf = cf_on();\n    // how far outside the body vapour still hangs: more where the cloud is thin\n    let thin = 1.0 - smoothstep(0.14, 0.55, dp);\n    let lo = select(-0.016, -mix(0.035, 0.09, thin), cf);\n    if (d <= lo) {\n        return 0.0;\n    }\n    let far_w"),
     ("let k_halo = smoothstep(-0.016, ramp_hi * 1.38, d);",
      "let k_halo = smoothstep(lo, ramp_hi * select(1.38, mix(1.5, 2.4, thin), cf), d);"),
+    ("let ceil_frac = clamp(0.52 * wm.y + 0.24 * tur_plume + 0.14 * breadth + 0.08 * sub_lobe, 0.0, 1.0);",
+     "let ceil_frac = clamp(select(0.52, 0.30, cf_on()) * wm.y + select(0.24, 0.52, cf_on()) * tur_plume + 0.14 * breadth + 0.08 * sub_lobe, 0.0, 1.0);"),
+    ("let cov_w = smoothstep(0.125, 0.80, wm.x);",
+     "let cov_w = clamp(smoothstep(0.125, 0.80, wm.x) * select(1.0, mix(0.45, 1.45, tur_plume), cf_on()), 0.0, 1.0);"),
+    ("let floor_sdf = (hc - 0.015 + base_wave) * 1.28;",
+     "let floor_sdf = (hc - 0.015 + base_wave * select(1.0, 0.35, cf_on())) * select(1.28, 2.6, cf_on());"),
+    ("let billow_h = smoothstep(0.05, 0.26, hc) * (1.0 - 0.48 * iso_puff);",
+     "let billow_h = smoothstep(select(0.05, 0.14, cf_on()), select(0.26, 0.62, cf_on()), hc) * (1.0 - 0.48 * iso_puff);"),
+    ("let pt = p + l * CS_LIGHT_TAP_D[ti];",
+     "let pt = p + l * CS_LIGHT_TAP_D[ti] * select(1.0, 2.3, cf_on());"),
+    ("let tau_near = (8.0 * k0 + 24.0 * k1 + 48.0 * k2) * sig;\n    let tau_local = tau_near + (125.0 * k3) * sig;",
+     "let tau_near = select(8.0 * k0 + 24.0 * k1 + 48.0 * k2, 18.0 * k0 + 55.0 * k1 + 110.0 * k2, cf_on()) * sig;\n    let tau_local = tau_near + (select(125.0, 230.0, cf_on()) * k3) * sig;"),
+    ("cs_rad_uv(p + l * 235.0)",
+     "cs_rad_uv(p + l * select(235.0, 520.0, cf_on()))"),
+    ("let p3 = p + l * 460.0;",
+     "let p3 = p + l * select(460.0, 700.0, cf_on());"),
+    ("let slope_gain = max(0.32, 1.0 + 1.18 * sun_slope * front_w);",
+     "let slope_gain = max(0.32, 1.0 + select(1.18, 0.6, cf_on()) * sun_slope * front_w);"),
+    ("let base_core = mix(1.0, mix(0.86, 0.84, low_sun),",
+     "let base_core = mix(1.0, select(mix(0.86, 0.84, low_sun), 0.62, cf_on()),"),
 ];
 const FUNCTIONS: &str = "\n// (`--cloud-form`, cloud_form.rs; `atmo_g.w` bit 8192)\nfn cf_on() -> bool {\n    return (u32(max(skyu.atmo_g.w, 0.0) + 0.5) & 8192u) != 0u;\n}\n";
 /// The first thing after the clouds in sky_volume.wgsl.
+/// The reach of the city's glow on a night cloud.
+const CITY: &str = "let city_w = skyu.amb_top.w * (1.0 - smoothstep(2600.0, 8200.0, r_city));";
+const CITY_FAR: &str = "let city_w = skyu.amb_top.w * (1.0 - smoothstep(select(2600.0, 5000.0, cf_on()), select(8200.0, 16000.0, cf_on()), r_city));";
 const AFTER_CLOUDS: &str = "    // the city's skyglow, in front of the decks (it is scattered in the";
 const NIGHT: &str = "    // (`--cloud-form`) by night a cloud over a city stands a little over the clear sky: the sky's\n    // own level, what the march gave it (its shading) and the city's glow, its thin parts fading\n    if (cl_a > 0.001 && atmo_on && cf_on()) {\n        let cf_night = 1.0 - smoothstep(-0.14, -0.04, skyu.atmo.y);\n        if (cf_night > 0.0) {\n            let cf_a = mix(cl_a, pow(cl_a, 1.8), cf_night);\n            let cf_col = 1.25 * vol_atmo_sky(dir) + 0.6 * (cl_rad / cl_a) + 0.5 * vol_extra_amb(eye + dir * cl_tm, dir);\n            cl_rad = mix(cl_rad * (cf_a / cl_a), cf_col * cf_a, cf_night);\n            cl_a = cf_a;\n        }\n    }\n";
 
@@ -83,7 +109,7 @@ pub(crate) fn volume(text: &str, on: bool) -> Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     debug_assert!(text.contains(AFTER_CLOUDS), "sky_volume.wgsl lost the cloud-form anchor");
-    Cow::Owned(text.replacen(AFTER_CLOUDS, &format!("{NIGHT}{AFTER_CLOUDS}"), 1))
+    Cow::Owned(text.replace(CITY, CITY_FAR).replacen(AFTER_CLOUDS, &format!("{NIGHT}{AFTER_CLOUDS}"), 1))
 }
 
 #[cfg(test)]

@@ -96,6 +96,7 @@ pub mod frontage_walk_tone; // (`--frontage-walk-tone`) one concrete from the ke
 pub mod lamp_kinds; // (`--lamp-kinds`)
 pub mod natural_sky; // (`--natural-twilight`, `--fog-billows`) the low sun's sky and the marine layer's top
 pub mod edge_history; // (`--edge-history`) silhouettes keep their history under a moving camera
+pub mod history_sharp; // (`--history-sharp`) sharp while the camera moves and after it stops
 pub mod lamp_air; // (`--true-lamp-air`) the lamps light the air that is there
 pub mod cloud_form; // (`--cloud-form`) unequal cloud lobes, soft rims, night clouds
 pub mod fog_sea; // (`--fog-sea`) a fog layer seen from above as a sea of billows

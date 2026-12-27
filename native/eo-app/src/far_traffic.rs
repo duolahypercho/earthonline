@@ -35,7 +35,7 @@ const BRIDGE_MPS: f32 = 20.0;
 
 /// The lanes of one road line (`points` in map order), at `y` (None: not
 /// drawn there, the line is cut).
-fn road_lanes(points: &[[f64; 2]], oneway: &str, lanes: Option<f64>, highway: &str, y: &dyn Fn(f64, f64) -> Option<f64>, out: &mut Vec<FarLane>) {
+fn road_lanes(points: &[[f64; 2]], oneway: &str, lanes: Option<f64>, highway: &str, y: &dyn Fn(f64, f64) -> Option<f64>, deck: bool, out: &mut Vec<FarLane>) {
     let Some((vph, speed, per_way)) = class(highway) else { return };
     if points.len() < 2 {
         return;
@@ -59,17 +59,17 @@ fn road_lanes(points: &[[f64; 2]], oneway: &str, lanes: Option<f64>, highway: &s
                 let p = [line[i][0] - dz / l * off, line[i][1] + dx / l * off];
                 match y(p[0], p[1]) {
                     Some(h) => run.push([p[0], h, p[1]]),
-                    None => flush(&mut run, speed, vph / n as f32, out),
+                    None => flush(&mut run, speed, vph / n as f32, deck, out),
                 }
             }
-            flush(&mut run, speed, vph / n as f32, out);
+            flush(&mut run, speed, vph / n as f32, deck, out);
         }
     }
 }
 
-fn flush(run: &mut Vec<[f64; 3]>, speed_mps: f32, peak_vph: f32, out: &mut Vec<FarLane>) {
+fn flush(run: &mut Vec<[f64; 3]>, speed_mps: f32, peak_vph: f32, deck: bool, out: &mut Vec<FarLane>) {
     if run.len() >= 2 {
-        out.push(FarLane { points: std::mem::take(run), speed_mps, peak_vph });
+        out.push(FarLane { points: std::mem::take(run), speed_mps, peak_vph, deck });
     }
     run.clear();
 }
@@ -98,7 +98,7 @@ fn bridge_lanes(ground: &dyn Fn(f64, f64) -> f64, out: &mut Vec<FarLane>) {
                     [x, plan.deck_top(c), z]
                 };
                 let (from, to) = if side > 0.0 { (plan.c_south, plan.c_north) } else { (plan.c_north, plan.c_south) };
-                out.push(FarLane { points: deck_line(from, to, at), speed_mps: BRIDGE_MPS, peak_vph: GOLDEN_GATE_LANE_VPH });
+                out.push(FarLane { points: deck_line(from, to, at), speed_mps: BRIDGE_MPS, peak_vph: GOLDEN_GATE_LANE_VPH, deck: true });
             }
         }
     }
@@ -118,8 +118,8 @@ fn bridge_lanes(ground: &dyn Fn(f64, f64) -> f64, out: &mut Vec<FarLane>) {
                 let [x, z] = frame.point(c, s);
                 [x, plan.lower_top(c), z]
             };
-            out.push(FarLane { points: deck_line(plan.c_b, plan.c_a, upper), speed_mps: BRIDGE_MPS, peak_vph: BAY_BRIDGE_LANE_VPH });
-            out.push(FarLane { points: deck_line(plan.c_a, plan.c_b, lower), speed_mps: BRIDGE_MPS, peak_vph: BAY_BRIDGE_LANE_VPH });
+            out.push(FarLane { points: deck_line(plan.c_b, plan.c_a, upper), speed_mps: BRIDGE_MPS, peak_vph: BAY_BRIDGE_LANE_VPH, deck: true });
+            out.push(FarLane { points: deck_line(plan.c_a, plan.c_b, lower), speed_mps: BRIDGE_MPS, peak_vph: BAY_BRIDGE_LANE_VPH, deck: true });
         }
     }
 }
@@ -129,22 +129,31 @@ pub fn lanes(world: &crate::World) -> Vec<FarLane> {
     let mut out = vec![];
     let Some(street) = &world.street else { return out };
     let lift = world.city.meta.street_design.as_ref().and_then(|d| d.road_surface_lift).unwrap_or(0.0);
+    // the bridges first: a mapped road over one (I-80 is "Dwight D. Eisenhower Highway") is
+    // left out where the bridge's own decks carry the lanes
+    bridge_lanes(&|x, z| world.elevation.ground(x, z), &mut out);
+    let bridges = out.len();
+    let sea = eo_landmarks::LandmarksJs::get().sea_level_y;
     for g in &street.world.city.segments {
         if BRIDGES.contains(&g.street_name.as_str()) {
             continue;
         }
-        let height = |x: f64, z: f64| {
-            if g.separated {
+        let height = |x: f64, z: f64, over: &[FarLane]| {
+            if eo_render::far_cars::along_any([x, z], over, 30.0) {
+                None
+            } else if g.separated {
                 // on its deck where `--structures` built one; a tunnel or a
                 // bridge not built carries nothing.
                 world.structures.as_ref().and_then(|s| s.deck_at(x, z, 1)).map(|d| d.y)
             } else {
-                Some(world.elevation.ground(x, z) + lift)
+                // no road is drawn on the water: without a deck there, no car
+                Some(world.elevation.ground(x, z)).filter(|h| *h > sea + 0.5).map(|h| h + lift)
             }
         };
-        road_lanes(&g.points, &g.oneway, g.lanes, &g.highway, &height, &mut out);
+        let mut found = vec![];
+        road_lanes(&g.points, &g.oneway, g.lanes, &g.highway, &|x, z| height(x, z, &out[..bridges]), g.separated, &mut found);
+        out.append(&mut found);
     }
-    bridge_lanes(&|x, z| world.elevation.ground(x, z), &mut out);
     eprintln!("far-car-lights: {} lanes", out.len());
     out
 }
@@ -158,7 +167,7 @@ mod tests {
     fn far_traffic_drives_on_the_right() {
         let north = [[0.0, 0.0], [0.0, -100.0]];
         let mut out = vec![];
-        road_lanes(&north, "no", None, "residential", &|_, _| Some(0.0), &mut out);
+        road_lanes(&north, "no", None, "residential", &|_, _| Some(0.0), false, &mut out);
         assert_eq!(out.len(), 2);
         for l in &out {
             let (a, b) = (l.points[0], l.points[1]);
@@ -166,11 +175,11 @@ mod tests {
             assert_eq!(a[0] > 0.0, b[2] < a[2], "{:?}", l.points);
         }
         out.clear();
-        road_lanes(&north, "decreasing", Some(3.0), "secondary", &|_, _| Some(0.0), &mut out);
+        road_lanes(&north, "decreasing", Some(3.0), "secondary", &|_, _| Some(0.0), false, &mut out);
         assert_eq!(out.len(), 3);
         assert!(out.iter().all(|l| l.points[1][2] > l.points[0][2]) && (out.iter().map(|l| l.peak_vph).sum::<f32>() - 600.0).abs() < 0.1);
         out.clear();
-        road_lanes(&north, "no", None, "footway", &|_, _| Some(0.0), &mut out);
+        road_lanes(&north, "no", None, "footway", &|_, _| Some(0.0), false, &mut out);
         assert!(out.is_empty());
     }
 }

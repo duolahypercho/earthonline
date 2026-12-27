@@ -1111,7 +1111,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-terrain-lod" => a.terrain_lod = false,
             "--no-kit" => a.kit = false,
             "--no-pavement-repairs" => {}, // applied before the game or capture constructs its street world
-            "--gutter-pan" => {}, // applied before the game or capture constructs its street world (eo-street `set_gutter_pan`)
+            "--gutter-pan" | "--no-gutter-pan" => {}, // applied before the game or capture constructs its street world (eo-street `set_gutter_pan`)
             "--no-osm-way-tags" => {}, // applied before the city's roads and streets load (eo-data `way_traffic`)
             "--no-surveyed-junction" => {}, // read by StreetOptions::load
             "--no-streets" => a.streets = false,
@@ -1476,6 +1476,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
             s if eo_render::natural_sky::accepts(s) => {} // read by eo-render (natural_sky.rs)
             s if eo_render::edge_history::accepts(s) => {} // read by eo-render (edge_history.rs)
+            s if eo_render::history_sharp::accepts(s) => {} // read by eo-render (history_sharp.rs)
             s if eo_render::lamp_air::accepts(s) => {} // read by eo-render (lamp_air.rs)
             s if eo_render::cloud_form::accepts(s) => {} // read by eo-render (cloud_form.rs)
             s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
@@ -5684,7 +5685,7 @@ fn main() -> Result<()> {
     }
     // `--gutter-pan`: the gutter pan from the standards table (2 ft at 8.33 %)
     // instead of the options file's 0.45 m and 10 mm (eo-street `set_gutter_pan`).
-    if std::env::args_os().any(|a| a == "--gutter-pan") {
+    if last_switch_in(&std::env::args().skip(1).collect::<Vec<_>>(), "gutter-pan") == Some(true) {
         if std::env::args_os().any(|a| a == "--connect") {
             anyhow::bail!("multiplayer uses the standard gutter geometry on both peers");
         }

@@ -388,10 +388,13 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--ground-banks".into(), "--no-ground-banks".into()));
     registered.insert(("--film-shutter".into(), "--no-film-shutter".into()));
     registered.insert(("--true-shutter".into(), "--no-true-shutter".into()));
+    registered.insert(("--blur-even".into(), "--no-blur-even".into()));
     registered.insert(("--far-roofs".into(), "--no-far-roofs".into()));
     registered.insert(("--far-walls".into(), "--no-far-walls".into()));
     registered.insert(("--window-rule".into(), "--no-window-rule".into()));
     registered.insert(("--night-tenants".into(), "--no-night-tenants".into()));
+    registered.insert(("--night-occupancy".into(), "--no-night-occupancy".into()));
+    registered.insert(("--night-steady".into(), "--no-night-steady".into()));
     registered.insert(("--eave-lamps".into(), "--no-eave-lamps".into()));
     registered.insert(("--wall-weather".into(), "--no-wall-weather".into()));
     registered.insert(("--shop-interiors".into(), "--no-shop-interiors".into()));
@@ -463,6 +466,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--fog-sea".into(), "--no-fog-sea".into()));
     registered.insert(("--dusk-clouds".into(), "--no-dusk-clouds".into()));
     registered.insert(("--edge-history".into(), "--no-edge-history".into()));
+    registered.insert(("--history-sharp".into(), "--no-history-sharp".into()));
     registered.insert(("--true-lamp-air".into(), "--no-true-lamp-air".into()));
     registered.insert(("--cloud-form".into(), "--no-cloud-form".into()));
     registered.insert(("--low-sun-balance".into(), "--no-low-sun-balance".into()));

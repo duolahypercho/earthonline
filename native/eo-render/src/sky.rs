@@ -1302,7 +1302,8 @@ impl SkyGpu {
 pub(crate) fn resolve_source(common: &str) -> String {
     let text = format!("{common}\n{}\n{}", crate::look::sf_select(&crate::escalators::wgsl_motion()), crate::room_air::resolve(crate::lumen_haze::beams::resolve(crate::lumen_haze::resolve(crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl"))))));
     // (`--edge-history`) only with the switch or in the lab
-    crate::edge_history::patch(&text, crate::edge_history::compiled()).into_owned()
+    let text = crate::edge_history::patch(&text, crate::edge_history::compiled());
+    crate::history_sharp::patch(&text, crate::history_sharp::compiled()).into_owned()
 }
 
 /// (`--dynamic-res`) Patch `sky_volume.wgsl` with active DRS sub-rectangle dimensions only when
@@ -1942,6 +1943,13 @@ pub struct SkyGpu {
     /// when `--cine-camera` state is not passed to `encode_bloom`.
     dummy_cam_state: wgpu::Buffer,
     fx_bg: wgpu::BindGroup,
+    /// (`--long-reflections`) the far lamps' columns (sky_fx.wgsl `far_column_*`):
+    /// the layout and buffers to bind them with, the draw, and the group and
+    /// count once the far lamps are attached.
+    fx_bgl: wgpu::BindGroupLayout,
+    fx_look: wgpu::Buffer,
+    far_column_pipe: wgpu::RenderPipeline,
+    far_columns: std::sync::OnceLock<(wgpu::BindGroup, u32)>,
     sprite_pipe: wgpu::RenderPipeline,
     /// The waterside luminaires' glitter in the sea (sky_fx.wgsl `glitter_*`).
     glitter_pipe: wgpu::RenderPipeline,
@@ -2605,7 +2613,7 @@ impl SkyGpu {
         let fx_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky-fx-bgl"),
             // 3-5: the ranked frame lights the rain reads (`--lit-rain`); bound either way.
-            entries: &[entry(0, vf, ubuf), entry(1, vf, ubuf), entry(2, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(3, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(4, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(5, wgpu::ShaderStages::VERTEX, sbuf(true))],
+            entries: &[entry(0, vf, ubuf), entry(1, vf, ubuf), entry(2, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(3, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(4, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(5, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(6, wgpu::ShaderStages::VERTEX, sbuf(true))],
         });
         let fx_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sky-fx-bg"),
@@ -2617,6 +2625,7 @@ impl SkyGpu {
                 wgpu::BindGroupEntry { binding: 3, resource: frame_lights.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: light_order.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 5, resource: counter.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: buffer("sky-far-lamps-none", 32, wgpu::BufferUsages::STORAGE).as_entire_binding() },
             ],
         });
         // (`--lamp-ownership` is the file's one switch block: cut out, the text is as it was.)
@@ -2649,6 +2658,7 @@ impl SkyGpu {
         let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
         let sprite_pipe = fx_pipe("sky-sprites", "sprite_vs", "sprite_fs", wgpu::BlendState { color: add, alpha: add });
         let glitter_pipe = fx_pipe("sky-glitter", "glitter_vs", "glitter_fs", wgpu::BlendState { color: add, alpha: add });
+        let far_column_pipe = fx_pipe("sky-far-columns", "far_column_vs", "far_column_fs", wgpu::BlendState { color: add, alpha: add });
         let pre = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
         let rain_pipe = fx_pipe("sky-rain", "rain_vs", "rain_fs", wgpu::BlendState { color: pre, alpha: pre });
         let rain_vel_pipe = crate::look::shader_features().motion_vectors.then(|| {
@@ -2771,6 +2781,10 @@ impl SkyGpu {
             bloom_levels,
             dummy_cam_state,
             fx_bg,
+            fx_bgl,
+            fx_look: init.look_buf.clone(),
+            far_column_pipe,
+            far_columns: std::sync::OnceLock::new(),
             sprite_pipe,
             glitter_pipe,
             glare_pipe,
@@ -3407,6 +3421,29 @@ impl SkyGpu {
     /// (sky_lights.wgsl `lt_far_lens`); with none attached every near lens draws.
     pub fn set_far_lamps(&self, count: u32) {
         self.far_lamp_count.store(count, Ordering::Relaxed);
+    }
+
+    /// (`--long-reflections`) The far lamps' records (hlod_lights.rs
+    /// `FarLights::new`, `count` of them): from now their columns on the water
+    /// are drawn from these, in place of the gathered lamps'.
+    pub(crate) fn set_far_columns(&self, lamps: &wgpu::Buffer, count: u32) {
+        if count == 0 || !crate::long_reflections::on() {
+            return;
+        }
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky-far-columns-bg"),
+            layout: &self.fx_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.fx_look.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: self.uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: self.sprites.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.frame_lights.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: self.light_order.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: self.counter.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: lamps.as_entire_binding() },
+            ],
+        });
+        let _ = self.far_columns.set((bg, count));
     }
 
     /// The props flags' bit 4 (sky_lights.wgsl `LT_FLAG_FAR_LAMPS`): set only
@@ -4307,7 +4344,7 @@ impl SkyGpu {
         };
         // (`--fog-sea`, `--dusk-clouds`, fog_sea.rs) w's bits 64 and 128
         let fog_bits = if crate::natural_sky::fog_sea() >= 0.5 { 64.0 } else { 0.0 } + if crate::natural_sky::dusk_clouds() >= 0.5 { 128.0 } else { 0.0 };
-        let atmo_g = [atmo_g[0], atmo_g[1], atmo_g[2], atmo_g[3] + fog_bits + crate::edge_history::bit() + crate::lamp_air::code(w.profile.vis_far) + crate::cloud_form::bit()];
+        let atmo_g = [atmo_g[0], atmo_g[1], atmo_g[2], atmo_g[3] + fog_bits + crate::edge_history::bit() + crate::history_sharp::bit() + crate::lamp_air::code(w.profile.vis_far) + crate::cloud_form::bit()];
         let spec_veil_key = if o.atmosphere && w.profile.vis_far < eo_sky::weather::CLEAR.vis_far * 0.97 && w.kind != eo_sky::Kind::Marine { 2.0 } else { 0.0 };
         crate::far_sun_shade::pump(queue, &self.clusters, [m.sun.x as f64, m.sun.y as f64, m.sun.z as f64]);
         let natural = crate::natural_sky::uniform(m.sun.y as f64);
@@ -5356,9 +5393,18 @@ impl SkyGpu {
                 // Luminaires and far pools (12 vertices an instance, from the gather).
                 pass.set_pipeline(&self.sprite_pipe);
                 pass.draw_indirect(&self.counter, 16);
-                // The waterside ones' glitter in the sea (the same list; 6 of the 12 vertices).
-                pass.set_pipeline(&self.glitter_pipe);
-                pass.draw_indirect(&self.counter, 16);
+                // The lamps' columns in the sea: with the far set attached, every
+                // static lamp by its place; else the gathered waterside ones
+                // (the same list; 6 of the 12 vertices).
+                if let Some((bg, count)) = self.far_columns.get() {
+                    pass.set_bind_group(0, bg, &[]);
+                    pass.set_pipeline(&self.far_column_pipe);
+                    pass.draw(0..6, 0..*count);
+                    pass.set_bind_group(0, &self.fx_bg, &[]);
+                } else {
+                    pass.set_pipeline(&self.glitter_pipe);
+                    pass.draw_indirect(&self.counter, 16);
+                }
                 // (`--look cinematic`) the brightest lights' glare (the same list; 6 of the 12 vertices).
                 // (`--cine-camera`: none; the camera's bloom and the sun's glare stand in for it)
                 if let (Some(p), true) = (&self.glare_pipe, o.cinematic && frame_bloom && !camera_on(&o)) {
