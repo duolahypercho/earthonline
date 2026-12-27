@@ -225,11 +225,14 @@ const FACE_UP_M: f32 = 0.08;
 const FACE_AHEAD_M: f32 = 0.13;
 /// The eye follows that point in the body's own frame through this time constant: the walk and the
 /// turn carry it, so nothing trails behind the head.
-const FACE_TAU_S: f64 = 0.07;
+const FACE_TAU_S: f64 = 0.045;
 /// The last of the transfer, when the eye eases into the seat's own point; the transfer's length
 /// (boarding.rs `CAR_ENTRY_SECONDS`).
 const SEAT_EASE_S: f64 = 0.4;
 const ENTRY_S: f64 = 2.1;
+/// The eye stays this near the head's point until the last of the way into the seat (m): farther
+/// off, one saw one's own head beside the lens.
+const HEAD_REACH_M: f64 = 0.12;
 /// The look turns no faster than this while the body moves (rad/s): 200 degrees a second.
 const TURN_MAX_RAD_S: f64 = 200.0 * std::f64::consts::PI / 180.0;
 
@@ -253,7 +256,10 @@ fn seat_share(p: f32) -> f64 {
 /// body at `feet`, and eased into `seat_eye`. Returns the followed point and the eye.
 fn head_eye(last: DVec3, face: DVec3, body: Body, seat_eye: DVec3, dt: f64) -> (DVec3, DVec3) {
     let local = last.lerp(face, 1.0 - (-dt / FACE_TAU_S).exp());
-    (local, (body.feet + body.turn * local).lerp(seat_eye, body.phase.map_or(0.0, seat_share)))
+    let head = body.feet + body.turn * local;
+    let p = body.phase.unwrap_or(0.0);
+    let reach = HEAD_REACH_M + f64::from(occupants::smooth(0.88, 1.0, p));
+    (local, head + ((seat_eye - head) * seat_share(p)).clamp_length_max(reach))
 }
 
 /// `from` turned toward `to`, no faster than `TURN_MAX_RAD_S`.
@@ -769,8 +775,9 @@ mod tests {
                 let (local, eye) = head_eye(last, face, body, seat_eye, dt);
                 last = local;
                 let head = body.feet + body.turn * face;
-                if seat_share(p) == 0.0 {
-                    assert!(eye.distance(head) < 0.08, "at {t:.2} s the eye is {:.3} m off the head's point", eye.distance(head));
+                if p <= 0.88 {
+                    let most = if seat_share(p) == 0.0 { 0.08 } else { HEAD_REACH_M + 0.08 };
+                    assert!(eye.distance(head) < most, "at {t:.2} s the eye is {:.3} m off the head's point", eye.distance(head));
                 }
                 // a whip of the wanted look: the eye's turn is still a neck's
                 let want = DQuat::from_rotation_y(if p < 0.5 { 0.0 } else { 2.5 });

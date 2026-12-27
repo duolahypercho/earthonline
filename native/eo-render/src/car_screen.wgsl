@@ -1,6 +1,6 @@
 // (`--car-hud`) The centre screen's navigation picture: the real streets round the car, its nose
-// up, the next street over the top edge, this street and the time along the foot. A dark screen
-// by day and dimmer by night. The rows are written by the host (eo-ui nav.rs) into the last
+// up, the next street over the top edge, this street and the time along the foot. A light map by
+// day and a dark, dimmer one by night, as car screens change by themselves. The rows are written by the host (eo-ui nav.rs) into the last
 // AG_NAV_SLOTS slots of `ag_agents`; without its mark the old picture stays.
 
 const AG_NAV_MAGIC: f32 = 30519.0;
@@ -107,23 +107,24 @@ fn ag_nav_screen(uv: vec2f, f: f32, light: f32) -> vec3f {
     let minor = 1. - smoothstep(3.6, 3.6 + px, near.y);
     let case_ = 1. - smoothstep(7.6, 7.6 + px, near.x);
     let major = 1. - smoothstep(6.0, 6.0 + px, near.x);
-    var col = vec3f(0.010, 0.015, 0.026);
-    col = mix(col, vec3f(0.22, 0.27, 0.35), minor);
-    col = mix(col, vec3f(0.004, 0.006, 0.01), case_);
-    col = mix(col, vec3f(0.62, 0.66, 0.72), major);
-    col = mix(col, vec3f(0.10, 0.45, 0.95), 1. - smoothstep(4.5, 4.5 + px, route));
+    var col = mix(vec3f(0.010, 0.015, 0.026), vec3f(0.56, 0.57, 0.53), light);
+    col = mix(col, mix(vec3f(0.22, 0.27, 0.35), vec3f(0.92, 0.93, 0.94), light), minor);
+    col = mix(col, mix(vec3f(0.004, 0.006, 0.01), vec3f(0.42, 0.36, 0.22), light), case_);
+    col = mix(col, mix(vec3f(0.62, 0.66, 0.72), vec3f(0.95, 0.78, 0.36), light), major);
+    col = mix(col, mix(vec3f(0.10, 0.45, 0.95), vec3f(0.03, 0.22, 0.85), light), 1. - smoothstep(4.5, 4.5 + px, route));
     // the car: an arrow with a soft ring
     let q = (p - car) * 10.;
     let ring = length(q);
     col = mix(col, vec3f(0.55, 0.30, 0.10), (1. - smoothstep(0.55, 1.0, ring)) * 0.55);
     let arrow = step(-0.45, q.y) * step(q.y, 0.65) * step(abs(q.x), (0.65 - q.y) * 0.45) * step(-0.45 + 0.6 * (0.3 - abs(q.x)), q.y);
-    col = mix(col, vec3f(1.), arrow);
+    col = mix(col, mix(vec3f(1.), vec3f(0.02, 0.05, 0.16), light), arrow);
     // the next street in a band along the top, this one and the time along the foot
     let top = aspect - 0.11;
     let foot = -aspect + 0.09;
     let turn = ag_nav_row(8u);
     if (p.y > aspect - 0.22) {
-        col = vec3f(0.018, 0.024, 0.036);
+        // (the band stays dark by day: the turn to take is read at a glance)
+        col = mix(vec3f(0.018, 0.024, 0.036), vec3f(0.02, 0.09, 0.16), light);
         let code = u32(turn.x);
         col = mix(col, vec3f(0.95), ag_nav_word(p, vec2f(select(0., 0.27, code > 0u), top), vec2f(0.028, 0.055), 2u, f));
         // the way to turn: ahead, or the marked way's next turn with its distance
@@ -148,8 +149,8 @@ fn ag_nav_screen(uv: vec2f, f: f32, light: f32) -> vec3f {
         }
     }
     if (p.y < -aspect + 0.18) {
-        col = vec3f(0.012, 0.016, 0.026);
-        col = mix(col, vec3f(0.62, 0.68, 0.76), ag_nav_word(p, vec2f(0.12, foot), vec2f(0.022, 0.045), 5u, f));
+        col = mix(vec3f(0.012, 0.016, 0.026), vec3f(0.86, 0.87, 0.88), light);
+        col = mix(col, mix(vec3f(0.62, 0.68, 0.76), vec3f(0.05, 0.06, 0.08), light), ag_nav_word(p, vec2f(0.12, foot), vec2f(0.022, 0.045), 5u, f));
         let hour = ag_nav_row(1u).x;
         let h = (u32(hour) + 11u) % 12u + 1u;
         let m = u32(fract(hour) * 60.);
@@ -163,7 +164,7 @@ fn ag_nav_screen(uv: vec2f, f: f32, light: f32) -> vec3f {
             + ag_screen_char(p, vec2f(0.83, foot), size, m % 10u, f);
         let dots = vec2f(abs(p.x - 0.715), abs(abs(p.y - foot) - 0.022));
         ink += 1. - smoothstep(0.006, 0.006 + f, max(dots.x, dots.y));
-        col = mix(col, vec3f(0.95), min(ink, 1.));
+        col = mix(col, mix(vec3f(0.95), vec3f(0.02), light), min(ink, 1.));
     }
     return col;
 }
@@ -251,13 +252,13 @@ fn ag_nav_needle(part: u32, at: vec2f) -> vec4f {
     return vec4f(pivot.xyz, select(-1., clamp(share, 0., 1.) * 4.71239, pivot.w > 0.));
 }
 
-// Light levels of the car's displays in cd/m2, day and night, after real cars' (screens 300 to
-// 500 by day, 5 to 30 dimmed at night; a cluster's numerals the brightest part of it, its
+// Light levels of the car's displays in cd/m2, day and night, after real cars' (screens 500 to
+// 1000 by day, 5 to 30 dimmed at night; a cluster's numerals the brightest part of it, its
 // needles a little more). Between the two by the sun's height, in even ratios.
-const AG_SCREEN_NITS: vec2f = vec2f(450., 20.);
-const AG_DIAL_NITS: vec2f = vec2f(250., 30.);
-const AG_NEEDLE_NITS: vec2f = vec2f(350., 45.);
-const AG_TELL_NITS: vec2f = vec2f(400., 40.);
+const AG_SCREEN_NITS: vec2f = vec2f(900., 20.);
+const AG_DIAL_NITS: vec2f = vec2f(600., 30.);
+const AG_NEEDLE_NITS: vec2f = vec2f(800., 45.);
+const AG_TELL_NITS: vec2f = vec2f(900., 40.);
 
 fn ag_display_units(nits: vec2f) -> f32 {
     let light = smoothstep(-0.05, 0.12, look.sun.y);

@@ -416,7 +416,9 @@ fn agent_vs(
     if ((own.flags & AG_PLAYER) != 0u && ag_models[own.model].model_class == AG_PERSON) {
         let off = pose.world - frame.cam_pos.xyz;
         let of_head = dot(weights, vec4<f32>((joints >= vec4<u32>(4u)) & (joints <= vec4<u32>(8u))));
-        if (dot(off.xz, off.xz) < 0.09 && off.y > -0.17 && of_head > 0.35) {
+        // (getting in and out, a little wider: the eye trails the head as it ducks)
+        let moving = (own.flags & AG_CABIN_WIDE) == 0u;
+        if (dot(off.xz, off.xz) < select(0.09, 0.18, moving) && off.y > select(-0.17, -0.30, moving) && of_head > 0.35) {
             out.world = frame.cam_pos.xyz - vec3f(0., 0.32, 0.);
             out.clip = zstab_project(out.world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);
         }
@@ -2936,13 +2938,17 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     if (bounce_in > 0.0) {
         // (car-glass/cabin/light seat_fill) seen from a seat in it, as an eye used to the cabin sees it
         var fill = 1.0;
-        let from_seat = ag_dg_in > 0.0 && car_on && ag_cg_eye_inside(ag_agents[in.agent]);
+        // (and from beside its open door, so nothing goes black as one gets in or out)
+        var from_seat = 0.0;
+        if (ag_dg_in > 0.0 && car_on) {
+            from_seat = ag_cg_eye_near(ag_agents[in.agent]);
+        }
         // (seat_lift) and by day all its other light but the sun's own and a screen's
         let own = cg_fog + cg_direct * cg_sun;
-        let lift = select(0.0, (AG_CG_SEAT_LIFT - 1.0) * smoothstep(-0.05, 0.12, look.sun.y), from_seat);
+        let lift = (AG_CG_SEAT_LIFT - 1.0) * smoothstep(-0.05, 0.12, look.sun.y) * from_seat;
         c = vec4<f32>(c.rgb + max(c.rgb - own, vec3<f32>(0.0)) * lift, c.a);
-        if (from_seat) {
-            fill = ag_dg_seat_fill(g, select(0.8 * AG_CG_SEAT_OPEN, ag_dg_vis, ag_dg_vis > 0.0));
+        if (from_seat > 0.0) {
+            fill = mix(1.0, ag_dg_seat_fill(g, select(0.8 * AG_CG_SEAT_OPEN, ag_dg_vis, ag_dg_vis > 0.0)), from_seat);
         }
         let a = ag_agents[in.agent];
         // (over the roof: the glass's top)
@@ -5862,6 +5868,9 @@ const AG_CG_SEAT_LIFT: f32 = 2.2;
 // The isotropic share of the cabin's bounce on one seated, in bounced lights (`ag_dg_bounce`): the
 // light that has a direction is `ag_dg_openings`'.
 const AG_DG_PERSON_FILL: f32 = 3.0;
+// How many times the sky's and street's light on one seated by day, as `AG_CG_SEAT_LIFT` for the
+// cabin round them: hands about 100 of 255 beside a sunlit road on the same press picture.
+const AG_DG_PERSON_LIFT: f32 = 1.7;
 // The sun's roof over one seated, above the car's ground, m.
 const AG_DG_SEAT_ROOF: f32 = 1.8;
 // The light-through of the glass the seated one's light comes in by: the front's (`AG_CG_T_FRONT`,
@@ -6015,7 +6024,7 @@ fn ag_dg_person(g: AgSurf, c: vec3<f32>, roof: vec3<f32>, share: vec2<f32>, rot:
     let fog = look.fog_color.xyz * lk_fog_out;
     let kept = vec3<f32>(1.0 - lk_fog_out);
     let lit = c - fog;
-    let windows = mix(lit * share.x, ag_dg_openings(g, rot) * kept, smoothstep(-0.05, 0.12, look.sun.y));
+    let windows = mix(lit * share.x, ag_dg_openings(g, rot) * kept * AG_DG_PERSON_LIFT, smoothstep(-0.05, 0.12, look.sun.y));
     let bounce = ag_dg_bounce(g, roof, share.x * AG_CG_OPEN_SHARE / AG_CG_SEAT_OPEN) * kept * AG_DG_PERSON_FILL;
     return fog + ag_dg_direct(g, lit, vec3<f32>(1.0 - lk_fog_out)) * share.y + windows + bounce;
 }
@@ -6063,6 +6072,16 @@ fn ag_cg_eye_inside(a: AgAgent) -> bool {
     let e = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), look.cam_pos.xyz - a.pos) / a.scale;
     return (abs(e.x) < 0.5 * abs(md.wheel[0].x - md.wheel[1].x)) & (e.y > 0.0) & (e.y < fr.y)
         & (e.z < fr.w) & (e.z > min(2.0 * md.center.z - fr.w, md.wheel[2].z));
+}
+
+// How near the camera is to this car's cabin: 1 in it and within 0.7 m of it, 0 from 1.5 m.
+fn ag_cg_eye_near(a: AgAgent) -> f32 {
+    let md = ag_models[a.model];
+    let fr = ag_cg_frame(a.model);
+    let e = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), look.cam_pos.xyz - a.pos) / a.scale;
+    let lo = vec3<f32>(-0.5 * abs(md.wheel[0].x - md.wheel[1].x), 0.0, min(2.0 * md.center.z - fr.w, md.wheel[2].z));
+    let hi = vec3<f32>(-lo.x, fr.y, fr.w);
+    return 1.0 - smoothstep(0.7, 1.5, length(max(max(lo - e, e - hi), vec3<f32>(0.0))));
 }
 
 // The car's glass behind its front doors, head-on: privacy glass on a multipurpose vehicle
