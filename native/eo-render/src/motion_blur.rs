@@ -51,6 +51,16 @@ fn blur_even() -> bool {
     *ON
 }
 
+/// (`--blur-even`) The longest half-streak, px at 1080 lines: a 180 degree shutter's own on a fast
+/// pan (the 20 px cap cut such a streak short, and the rest showed as a doubled edge).
+pub const EVEN_MAX_BLUR_PX: f32 = 64.0;
+
+/// The cap on a pixel's velocity, px at `scale_y` = height / 1080.
+pub(crate) fn max_blur(asked: f32, scale_y: f32, even: bool) -> f32 {
+    let at_1080 = if even { EVEN_MAX_BLUR_PX } else { asked.clamp(2.0, 48.0) };
+    (at_1080 * scale_y).max(2.0)
+}
+
 /// The shutter as a share of the drawn frame's interval.
 pub fn shutter_scale() -> f32 {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::facade::last_switch(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1]));
@@ -257,7 +267,7 @@ impl MotionBlurPass {
         let tw = w.div_ceil(16).max(1);
         let th = h.div_ceil(16).max(1);
         let scale_y = h as f32 / 1080.0;
-        let max_px = (params.max_blur_px.clamp(2.0, 48.0) * scale_y).max(2.0);
+        let max_px = max_blur(params.max_blur_px, scale_y, blur_even());
         let taps = (params.taps.clamp(5, 17) | 1) as f32;
         let u = MotionBlurUniform {
             size: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
@@ -629,6 +639,78 @@ pub(crate) mod tests {
         assert_eq!(gather_share(false), 1.0);
         assert!(accepts("--true-shutter") && accepts("--no-true-shutter"));
         assert!(accepts("--blur-even") && accepts("--no-blur-even"));
+    }
+
+    /// `--blur-even`'s gather on a synthetic velocity field, as motion_blur.wgsl's `mb_even` weighs
+    /// it (the CPU's twin; one depth throughout): ground moving along x keeps a bright pixel above
+    /// it out, a patch moving another way does not smear it, a still pixel stays as it is, and the
+    /// cap lets a fast pan's streak through.
+    #[test]
+    fn the_even_gather_streaks_one_way() {
+        type V = (f32, f32);
+        let along = |v: V, o: V| {
+            let n = (v.0.hypot(v.1)) * (o.0.hypot(o.1));
+            if n < 1e-6 {
+                return 0.0;
+            }
+            let t = (((v.0 * o.0 + v.1 * o.1).abs() / n - 0.707) / (0.95 - 0.707)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let cone = |d: f32, s: f32| if s < 0.5 { 0.0 } else { (1.0 - d / s).clamp(0.0, 1.0) };
+        let cyl = |d: f32, s: f32| {
+            if s < 0.5 {
+                return 0.0;
+            }
+            let t = ((d - 0.95 * s) / (0.1 * s)).clamp(0.0, 1.0);
+            1.0 - t * t * (3.0 - 2.0 * t)
+        };
+        let soft = |a: f32, b: f32| (1.0 - (a - b) / (0.06 * a.min(b)).max(0.15)).clamp(0.0, 1.0);
+        let gather = |p: (i32, i32), vel: &dyn Fn(i32, i32) -> V, col: &dyn Fn(i32, i32) -> f32, tile: V, z: &dyn Fn(i32, i32) -> f32| {
+            let c = vel(p.0, p.1);
+            let (cs, ts) = (c.0.hypot(c.1), tile.0.hypot(tile.1));
+            let n = (ts.max(cs).ceil() as i32).clamp(4, 48);
+            let apart = cs >= 0.5 && ((c.0 * tile.0 + c.1 * tile.1).abs() < 0.97 * cs * ts || cs < 0.7 * ts);
+            let dirs: &[(V, bool)] = if apart { &[(tile, false), (c, true)] } else { &[(tile, true)] };
+            let mut w = (n * dirs.len() as i32) as f32 * 0.5 / cs.max(1.0);
+            let mut acc = col(p.0, p.1) * w;
+            for i in 0..n {
+                let frac = (i as f32 + 0.5) / n as f32;
+                for &(v, own) in dirs {
+                    for side in [-1.0, 1.0] {
+                        let q = (p.0 + (v.0 * frac * side).round() as i32, p.1 + (v.1 * frac * side).round() as i32);
+                        let o = ((q.0 - p.0) as f32, (q.1 - p.1) as f32);
+                        let d = o.0.hypot(o.1);
+                        if d < 0.5 {
+                            continue;
+                        }
+                        let y = vel(q.0, q.1);
+                        let ys = y.0.hypot(y.1);
+                        let (zx, zy) = (z(p.0, p.1), z(q.0, q.1));
+                        let a = soft(zy, zx) * cone(d, ys) * along(y, o) + if own { soft(zx, zy) * cone(d, cs) + 2.0 * cyl(d, ys) * cyl(d, cs) * along(y, o) } else { 0.0 };
+                        acc += col(q.0, q.1) * a;
+                        w += a;
+                    }
+                }
+            }
+            acc / w
+        };
+        let ground = |_: i32, y: i32| if y < -2 { (6.0, 6.0) } else { (10.0, 0.0) };
+        // bright above the ground pixel, where only a patch moving diagonally (the tile's largest) lies
+        let above = |_: i32, y: i32| if y < -2 { 1.0 } else { 0.0 };
+        let flat = |_: i32, _: i32| 8.0;
+        assert!(gather((0, 0), &ground, &above, (12.0, 12.0), &flat) < 0.02, "no sideways smear");
+        // the ground's own streak: a bright column 6 px along x comes in
+        let column = |x: i32, _: i32| if x == 6 { 1.0 } else { 0.0 };
+        assert!(gather((0, 0), &ground, &column, (10.0, 0.0), &flat) > 0.02, "streaks along its motion");
+        // what the lens follows is still: nothing of the streaking ground behind it comes over it
+        let followed = |x: i32, _: i32| if x.abs() < 3 { (0.0, 0.0) } else { (10.0, 0.0) };
+        let lit = |x: i32, _: i32| if x.abs() < 3 { 0.0 } else { 1.0 };
+        // (it stands 1 m before that ground)
+        let near = |x: i32, _: i32| if x.abs() < 3 { 4.0 } else { 5.0 };
+        let kept = gather((0, 0), &followed, &lit, (10.0, 0.0), &near);
+        assert!(kept < 0.01, "the followed thing keeps its own light: {kept}");
+        // a fast pan at 1280x536: 29 px of half-streak goes through, where 20 px at 1080 cut it at 10
+        assert!(max_blur(20.0, 536.0 / 1080.0, true) > 29.0 && max_blur(20.0, 536.0 / 1080.0, false) < 10.0);
     }
 
     /// The pass with `--blur-even`'s gather is valid WGSL (no device needed).
