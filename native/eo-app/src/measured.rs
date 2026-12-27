@@ -438,6 +438,8 @@ const WORLD: &[Row] = &[
     ("cloud-form", &[]),
     ("cable-fittings", &[]),
     ("night-tenants", &[]),
+    ("night-occupancy", &["window-rule"]),
+    ("night-steady", &[]),
     ("lens-detail", &[]),
     ("city-clusters", &["city-bins"]),
 ];
