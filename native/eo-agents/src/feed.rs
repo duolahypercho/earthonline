@@ -680,6 +680,11 @@ const SEPARATE_ITERATIONS: usize = 4;
 /// when a walker first appears (its first `TWIN_DRAWS` keyed draws tried).
 pub const TWIN_RADIUS_M: f64 = 30.0;
 const TWIN_DRAWS: u32 = 8;
+/// (`--people-variety`) Walkers who have come within this of their own double
+/// take another body where nobody sees it happen.
+pub const TWIN_NEAR_M: f64 = 12.0;
+/// Farther than this a body changes unseen even in view.
+const TWIN_UNSEEN_M: f32 = 70.0;
 /// A person's height draw, in units of 4 %: even over +-1, or with
 /// `--people-variety` normal (people_variety.rs).
 fn height_shape(k: &str) -> f64 {
@@ -2304,6 +2309,54 @@ impl Feeder {
         (models[best], best)
     }
 
+    /// (`--people-variety`) Bodies are picked when a walker first appears, and
+    /// walkers then walk into each other: every walker out of the camera's view
+    /// (or too far to tell) who now has a double within `TWIN_NEAR_M` takes the
+    /// body whose nearest wearer is farthest. Nobody changes while seen.
+    fn respace(&mut self, time: f64) {
+        let Some(planes) = self.context.cam_planes else { return };
+        let cam = glam::Vec3::from(self.context.cam_pos);
+        let models = &self.lib.meta.people_models;
+        let mut keys: Vec<(usize, u32)> = self.walkers.iter().filter(|(_, w)| w.seen == time && models.get(w.pool) == Some(&w.model)).map(|(&k, _)| k).collect();
+        keys.sort_unstable();
+        let mut here: Vec<([f64; 2], usize)> = keys.iter().map(|k| (self.walkers[k].at, self.walkers[k].pool)).collect();
+        let mut nearest = vec![0.0f64; models.len()];
+        for (n, key) in keys.iter().enumerate() {
+            let (at, pool) = here[n];
+            let apart = |o: [f64; 2]| (o[0] - at[0]).hypot(o[1] - at[1]);
+            if !here.iter().enumerate().any(|(m, &(o, p))| m != n && p == pool && apart(o) < TWIN_NEAR_M) {
+                continue;
+            }
+            let y = self.walkers[key].support_y.map_or(cam.y - 1.6, |y| y as f32);
+            let body = glam::Vec3::new(at[0] as f32, y + 0.9, at[1] as f32);
+            let seen = body.distance(cam) < TWIN_UNSEEN_M && planes.iter().all(|q| q.truncate().dot(body) + q.w >= -1.5);
+            if seen {
+                continue;
+            }
+            nearest.fill(f64::INFINITY);
+            for (m, &(o, p)) in here.iter().enumerate() {
+                if m != n {
+                    nearest[p] = nearest[p].min(apart(o));
+                }
+            }
+            let everyday = |i: usize| {
+                !self.corridor_life || self.lib.meta.model_names.get(models[i] as usize).is_none_or(|n| crate::corridor_life::is_everyday_sf_avatar(n))
+            };
+            // from a start of this walker's own, so a street does not all turn into one body
+            let start = key.1 as usize % models.len();
+            let Some(best) = (0..models.len()).map(|i| (start + i) % models.len()).filter(|&i| everyday(i)).reduce(|b, i| if nearest[i] > nearest[b] { i } else { b }) else { continue };
+            if nearest[best] <= nearest[pool] {
+                continue;
+            }
+            let (model, was, now) = (models[best], self.lib.meta.person_scale(pool), self.lib.meta.person_scale(best));
+            if let Some(w) = self.walkers.get_mut(key) {
+                (w.model, w.pool, w.motion) = (model, best, Default::default());
+                w.scale *= (now / was) as f32;
+            }
+            here[n].1 = best;
+        }
+    }
+
     /// Where a walker stands at (x, z): the street's drawn surface, or on a
     /// paved plaza (`plazas`, off the street's paving) the plaza's paving.
     fn walker_y(&self, x: f64, z: f64, previous: Option<([f64; 2], f64)>) -> f64 {
@@ -3627,6 +3680,9 @@ impl Feeder {
                 }
             }
         }
+        if crate::people_variety::on() && self.separate && self.lib.meta.people_models.len() > 1 {
+            self.respace(frame.time);
+        }
         // Forget agents not seen for a while (ids are recycled).
         if self.cars.len() > 8 * out.len().max(64) {
             let t = frame.time;
@@ -4431,6 +4487,29 @@ mod crowd_model_tests {
         feeder.build(&residents, &mut Vec::new());
         assert_eq!(feeder.crowd_model(0, [0.0, 0.0], "ambient-123", (1, 1)), (2, 2));
         assert_eq!(feeder.crowd_model(0, [2.0 + TWIN_RADIUS_M, 0.0], "ambient-123", (1, 1)), (1, 1));
+    }
+
+    /// (`--people-variety`) Doubles that have walked together part where the
+    /// camera cannot see them, and only there.
+    #[test]
+    fn walkers_who_meet_their_double_change_only_unseen() {
+        let (mut feeder, frame) = scene(8, &[(0, 1.0), (0, 2.0), (0, 3.0), (1, 4.0)], true);
+        let mut out = vec![];
+        feeder.build(&frame, &mut out);
+        let bodies = |f: &Feeder| {
+            let mut all: Vec<usize> = f.walkers.values().map(|w| w.pool).collect();
+            all.sort_unstable();
+            all
+        };
+        let before = bodies(&feeder);
+        feeder.context.cam_planes = Some([glam::Vec4::new(0., 0., 0., 100.); 6]);
+        feeder.context.cam_pos = [0.0, 1.6, 0.0];
+        feeder.respace(frame.time);
+        assert_eq!(bodies(&feeder), before, "seen walkers keep their bodies");
+        feeder.context.cam_planes = Some([glam::Vec4::new(0., 0., 0., -100.); 6]);
+        feeder.respace(frame.time);
+        let after = bodies(&feeder);
+        assert!(after.windows(2).all(|w| w[0] != w[1]), "{before:?} -> {after:?}");
     }
 
     #[test]
