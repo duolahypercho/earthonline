@@ -647,14 +647,6 @@ These are kept locally, untracked and ignored by Git, and are not part of
 the repository or any release. Without the optional prop and vehicle
 models the game draws simple proxies for those objects.
 
-The optional demo avatars and motions load from a local copy of
-`test/ar_rifle_demo/public`. The four civilian bodies and the motorcycle
-variants use the MakeHuman / MPFB source described above. The Tripo
-avatar is user-supplied for local use. The animation packs are authored in
-the demo projects. Source files and hashes are listed in
-[`native/assets/test-characters-manifest.json`](native/assets/test-characters-manifest.json).
-The demo's `characters/SOURCE.md` records the asset origins.
-
 - 22 street-prop models made with a text-to-3D service, whose output terms
   are not recorded: `bench`, `bikeRack`, `bollard`, `busStopFlag`,
   `cobraArm`, `hydrant`, `lampBanner`, `lampCobra`, `lampHistoric`,
@@ -719,36 +711,16 @@ every file. The aerial imagery and the Golden Gate survey set are not part
 of that setup: the imagery is fetched by its own tool, and the survey set is
 read from the folder `EO_SURVEY_ROOT` names.
 
-- **Microsoft Rocketbox Avatar Library**: MIT License, Copyright (c) 2020
-  Microsoft, https://github.com/microsoft/Microsoft-Rocketbox. The avatars
-  and the in-place motion clips, read from CodePawl's GLB repackaging on
-  Hugging Face. Manifests: `native/assets/people-manifest.json` and
-  `native/assets/rocketbox-motions-manifest.json`.
-- **Unified digital-human inputs** (`--player-dna`; `external/human-dna/`,
-  downloaded by `scripts/setup-assets.py --only human-dna`, never committed;
-  `scripts/blender-humans/build_all.py` builds the pack the game reads from them):
-  - **MakeHuman Community asset packs** (`makehuman_system_assets_cc0.zip`,
-    `skins01_cc0.zip`, `skins02_cc0.zip`, `cheek01_cc0.zip`, `ears01_cc0.zip`,
-    `hands01_cc0.zip`, `nose01_cc0.zip`, `faceunits01.zip`, `visemes01.zip`),
-    https://static.makehumancommunity.org/assets/assetpacks.html: CC0 1.0
-    Universal Public Domain Dedication (each pack's own records say `CC0`).
-  - **Infinite, 3D Head Scan by Lee Perry-Smith** (`scans/lpshead/`): Creative
-    Commons Attribution 3.0 Unported (CC BY 3.0), based on a work at
-    www.triplegangers.com (Infinite-Realities, http://www.ir-ltd.net/), from
-    Morgan McGuire's Computer Graphics Archive and the three.js examples. The
-    licence notice is kept beside the scan as `Infinite-Scan_License.txt`.
-  Manifest: `native/assets/human-dna-manifest.json`.
+- **Microsoft Rocketbox motion tracks** (MIT License, Copyright (c) 2020
+  Microsoft): 326 in-place clips from CodePawl's GLB repackaging. The
+  installer extracts joint transforms and animation channels and verifies
+  both the upstream and installed hashes. The original licence travels
+  with the installed joint tracks. [Microsoft Rocketbox upstream](https://github.com/microsoft/Microsoft-Rocketbox)
+  · [Motion manifest](native/assets/people-motions-manifest.json).
 - **100STYLE dataset**, Ian Mason: Creative Commons Attribution 4.0
   International (CC BY 4.0). Walking and running styles for the street people
   and player, read from a GLB repackaging. Manifest:
   `native/assets/100style-manifest.json`.
-- **Figures in the rooms behind windows** (`--room-people`;
-  `external/window-people/`, never committed): pictures of the Rocketbox
-  avatars above in their own clips (MIT), walking with one cycle of 100STYLE's
-  Neutral walk retargeted to them, the head raised (CC BY 4.0), and seated on
-  Poly Haven's Modern Arm Chair 01, Arm Chair 01 and Dining Chair 02 (CC0 1.0).
-  Made by `scripts/assets/window-people/render.py`. Manifest:
-  `native/assets/window-people-manifest.json`.
 - **HOLD: Humanoid Omniskill Loco-manipulation Dataset** (`--hero-locomotion`;
   `external/hero-motions/hold/`): RAI Institute and Boston Dynamics
   (https://github.com/rai-opensource/hold), licensed under Creative Commons
@@ -842,10 +814,9 @@ trademark or brand logo is drawn on any sign face.
 
 ## Removed material
 
-- The third-party motion-capture pack of the earlier build has been
-  removed, because its terms do not allow redistribution. People animate
-  only from the Rocketbox (MIT) and 100STYLE (CC BY 4.0) motions above;
-  without them there are no street people.
+- An earlier motion-capture pack was removed because its terms prohibit
+  redistribution. The reusable motion sets above animate the verified
+  MetaHuman characters.
 - The NeuroMechFly body and the male CNS connectome tables were part of the
   browser build and are no longer in the repository.
 - The earlier browser build and its JavaScript dependencies have been
