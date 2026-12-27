@@ -56,6 +56,27 @@ The body transfer follows the original skeleton, keeps the neck seam together an
 
 The new directory contains `actor/` and `fit/`. Use both paths together in a [sandbox session](README.md). Read `actor/1/provenance.json` for the calibration, registered parent, resolved measurements and closure errors under `inputs.authored_rest.native_fit` when a recipe is used. The cast manifest binds every emitted part. The fit in turn binds the completed cast.
 
-The cooker matches every imported corner and polygon against the DNA mesh. It preserves the original expression keys and appends 26 independently sampled controls in `expressions.eoa`. Each sorted record carries a vertex index and three signed 2 µm displacements. The file header binds the rig, fitted head and corner count. The loader rejects stale or malformed data. It computes the normal response on the final surface before building the movement tiers.
+The cooker matches every imported corner and polygon against the DNA mesh. It preserves the original expression keys and appends 26 independently sampled controls in `expressions.eoa`. Each sorted record carries a vertex index and three signed 2 µm displacements. The EOA2 cook also samples three combined responses. Funnel with pucker and bilateral press use the product of the two weights. Upper roll uses a midpoint residual weighted by `4w(1-w)`. The normal and strain changes subtract the two individual contributions before packing. EOA1 files with only the 26 actions still load. The file header binds the rig, fitted head and corner count. The loader rejects stale or malformed data. It computes the normal response on the final surface before building the movement tiers.
 
 A fresh eye fit recalibrates the existing blink against the registered closure curve. The cook samples the half-precision motion at 101 strengths per eye. Check the moving lash line, wet edge and any pre-existing overlap in rendered views. A passing rest or blink check alone cannot establish visual quality.
+
+## Mount several measured portraits
+
+Build `cargo build --release -j1 -p eo-agents --example assemble_portraits`. Each input must be a separate, already cooked Creator study with the original texture sizes, a measured scalp and sampled expressions. Use two to eight distinct fitted heads. Keep the private recipe alongside the input directories. For example, the following recipe uses two subdirectories with `actor/` and `fit/` in each.
+
+```json
+[
+  {"root":"audition-a","hair":"lob","outfit":0},
+  {"root":"audition-b","hair":"source","outfit":1}
+]
+```
+
+```sh
+target/release/examples/assemble_portraits "$RECIPE" "$FRESH_DIRECTORY"
+```
+
+The packer copies independent verified parts into a version 2 cast. It produces a version 3 `fit/fit.json` index and one numbered directory per source with a normal, cast-bound fit. Keep the two output directories together. Use `--metahuman-actor <output>/actor --metahuman-fit <output>/fit --people-portrait` on a native gameplay capture. A global hair selection of `source` preserves the fixed cut in each row. An explicit style overrides it. Outfit 0 or 1 selects one of the two already fitted sets. The two sets may have identical geometry.
+
+The registry resolves the source target before assigning its measured rest, live pose, hairstyle and reduced surface maps. The first assembled model remains the player. Each named portrait uses a separate head layer. Reserve this format for close roles. Use the smaller shared maps for residents.
+
+For a private regression check, set `EO_METAHUMAN_ENSEMBLE` to the new directory and run `cargo test --release -j1 -p eo-agents metahuman_ensemble_keeps`. It checks source order, palette isolation, reduced vertex indices, hair, the authored bind and the speech keys of each model.

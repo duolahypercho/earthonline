@@ -64,6 +64,82 @@ fn metahuman_authored_actor_needs_the_matching_bind_and_keeps_measured_size() {
 }
 
 #[test]
+fn metahuman_ensemble_keeps_each_pose_and_vertex_map_on_its_own_model() {
+    use std::collections::BTreeSet;
+    use crate::library::metahuman::expressions::PAIR_KEYS;
+    let Some(root) = std::env::var_os("EO_METAHUMAN_ENSEMBLE").map(PathBuf::from) else {
+        eprintln!("skipping optional assembled portrait studies");
+        return;
+    };
+    let actor = root.join("actor");
+    let fit = root.join("fit");
+    let style = crate::PortraitHair::Source;
+    assert!(base(false).with_styled_portrait(&actor, None, true, style).is_err());
+    assert!(base(false).with_styled_portrait(&actor, Some(&fit.join("1")), true, style).is_err());
+    let lib = base(false).with_styled_portrait(&actor, Some(&fit), true, style).unwrap();
+    let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+    let count = cast.models.len();
+    assert!((2..=8).contains(&count));
+    let index = Ensemble::read(&fit, &cast.manifest_sha256, count).unwrap();
+    assert_eq!(cast.fit_sha256.as_deref(), Some(index.digest.as_str()));
+    assert_eq!(cast.models, lib.meta.people_models);
+    assert_eq!(cast.models[0], lib.meta.player_model);
+    let mut palettes = BTreeSet::new();
+    let mut faces = BTreeSet::new();
+    for (slot, &id) in cast.models.iter().enumerate() {
+        let target = cast.target_index(slot).unwrap();
+        let dir = (target + 1).to_string();
+        let raw = std::fs::read(fit.join(&dir).join("surface.bin")).unwrap();
+        let bind = raw.chunks_exact(12).map(|s| xyz(s).to_array()).collect::<Vec<_>>();
+        assert_eq!(bind.len(), 55);
+        assert_eq!(cast.actor_bind(id).unwrap(), bind);
+        assert_eq!(crate::pose_pool::actor_rest(&lib, id).unwrap().bind.as_slice(), bind);
+        assert_eq!(lib.meta.model_scale(id), eo_data::groundscale::people());
+        assert_eq!(cast.portrait_hair_for(id), Some(index.hair(target)));
+        assert!(faces.insert(cast.fitted_head(slot).unwrap().to_owned()));
+        let model = lib.models[id as usize];
+        assert!(palettes.insert(model.skeleton));
+        for mesh in model.meshes {
+            assert_eq!(lib.meshes[mesh as usize].pad[..2], [model.skeleton, 55]);
+        }
+        let [lod0, lod1, lod2, _] = model.meshes.map(|m| lib.meshes[m as usize].base_vertex as usize);
+        let sources = cast.actor_lod1_sources(id).unwrap();
+        assert_eq!(sources.len(), lod2 - lod1);
+        for (i, &source) in sources.iter().enumerate() {
+            assert!((source as usize) < lod1 - lod0);
+            let original = &lib.vertices[lod0 + source as usize];
+            let reduced = &lib.vertices[lod1 + i];
+            assert_eq!(original.pos, reduced.pos);
+        }
+        let (span, trace) = cast.reduced_trace(id).unwrap();
+        assert_eq!(trace.len(), sources.len());
+        assert!(trace.iter().all(|&j| j < span));
+        let live = cast.portrait_mesh_for(id).unwrap();
+        assert_eq!(lib.meshes[live as usize].pad[..2], [model.skeleton, 55]);
+        assert!(cast.speech_rig_for(id));
+        let expression = std::fs::read(actor.join(dir).join("expressions.eoa")).unwrap();
+        if expression.starts_with(b"EOA2") {
+            let mut found = [0usize; 3];
+            for v in &lib.hero_extra[lod0..lod1] {
+                let Some(header) = lib.morph_headers.get(v.morph_vertex as usize) else { continue };
+                let start = header.delta_offset as usize;
+                for d in &lib.morph_deltas[start..start + header.delta_count as usize] {
+                    let (key, p, n) = crate::morphs::unpack_morph_delta(*d);
+                    if let Some(k) = PAIR_KEYS.iter().position(|&k| k == key as usize) {
+                        assert!(p.is_finite() && n.is_finite());
+                        found[k] += 1;
+                    }
+                }
+            }
+            assert!(found.iter().all(|&n| n > 1000), "missing speech pairs {found:?}");
+        }
+        assert_fitted_distant_surfaces(&lib, model.meshes, &bind);
+    }
+    assert!(cast.actor_bind(u32::MAX).is_none());
+    assert!(cast.reduced_trace(u32::MAX).is_none());
+}
+
+#[test]
 fn metahuman_crowd_fits_one_look_per_head_and_keeps_the_player() {
     use crate::PortraitHair;
     let Some(crowd) = std::env::var_os("EO_METAHUMAN_CROWD").map(PathBuf::from) else {

@@ -11,6 +11,8 @@ use glam::Vec3;
 use serde::Deserialize;
 use std::path::Path;
 
+mod ensemble;
+pub(super) use ensemble::Ensemble;
 #[cfg(test)]
 mod tests;
 

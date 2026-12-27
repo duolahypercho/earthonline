@@ -58,9 +58,15 @@ EOH1 format and mesh packing in `collection/geometry.rs` are original work.
 
 ### MetaHuman collection materials
 
-The standalone cooker and its source locks under `scripts/metahuman/`
-are supplied separately from the native actor integration. Its
-`complexion.py` adapts the low-frequency
+Names beginning with `scripts/metahuman/` below identify the separate authoring
+tools recorded by the original transfer. They identify the provenance of the
+private maps and are absent from the game source tree. The current
+[native workflow](sandbox/characters/NATIVE-AUTHORING.md) uses
+[`cook_expressions`](native/eo-agents/examples/cook_expressions/main.rs)
+and [`assemble_portraits`](native/eo-agents/examples/assemble_portraits.rs)
+with an existing verified cast, its source calibration and its fit.
+
+The transfer's `complexion.py` adapts the low-frequency
 tone projection, grading and cubic resampling in Unreal Engine 5.9.0
 (`3eff67728f3af055923319b71972e86b39cc77bd`).
 The source files under `MetaHumanCoreTechLib/Private/texture_synthesis`
@@ -127,7 +133,7 @@ These adaptations are Modified Code under the
 [Unreal Engine EULA](native/eo-agents/LICENSES/UnrealEngine-5.9.txt).
 Copyright Epic Games, Inc. All Rights Reserved.
 
-The `scripts/metahuman/regions.py` adapts
+The separate `scripts/metahuman/regions.py` adapts
 `MF_skin_regionMasks`, `MF_skin_regionAdjustments`,
 `MF_skin_region_specular`, `MF_skin_region_roughness`,
 `MF_skin_cavity` and `MF_skin_globalAdjustments` from that content revision.

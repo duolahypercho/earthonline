@@ -60,6 +60,13 @@ struct Portrait {
     crown_y: Option<f32>,
 }
 
+#[derive(Debug, Clone)]
+struct FittedModel {
+    rest: Box<crate::pose_pool::actor_retarget::ActorRest>,
+    lod1_sources: Vec<u32>,
+    reduced_trace: Option<(u32, Vec<u32>)>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Installed {
     /// Fingerprint of the exact local cast, including the hashes of its components.
@@ -73,9 +80,7 @@ pub struct Installed {
     pub stature_m: Option<f32>,
     /// Mesh-space crown height. The fitted outsole may sit below the bind origin.
     pub(crate) crown_y: Option<f32>,
-    rest: Option<Box<crate::pose_pool::actor_retarget::ActorRest>>,
-    lod1_sources: Option<Vec<u32>>,
-    reduced_trace: Option<(u32, Vec<u32>)>,
+    fitted: BTreeMap<u32, FittedModel>,
     pub models: Vec<u32>,
     pub names: Vec<String>,
     pub first_pool: usize,
@@ -186,9 +191,9 @@ impl Installed {
         self.portraits.get(&model)?.crown_y
     }
 
-    /// The installed fit is validated against the lead model's exact surfaces.
+    /// Each bind is registered against that model's exact source surfaces.
     pub(crate) fn rest(&self, model: u32) -> Option<&crate::pose_pool::actor_retarget::ActorRest> {
-        self.rest.as_deref().filter(|_| self.models.first() == Some(&model))
+        Some(&self.fitted.get(&model)?.rest)
     }
 
     /// Return a bind only for the explicitly fitted actor. The generator's
@@ -201,14 +206,12 @@ impl Installed {
     /// vertex of the fitted actor, including duplicates created to repair
     /// packed UV charts.
     pub fn actor_lod1_sources(&self, model: u32) -> Option<&[u32]> {
-        self.lod1_sources
-            .as_deref()
-            .filter(|_| self.models.first() == Some(&model))
+        Some(&self.fitted.get(&model)?.lod1_sources)
     }
 
     /// Vertex span and mesh-local LOD1 gather for the smaller live mesh.
     pub fn reduced_trace(&self, model: u32) -> Option<(u32, &[u32])> {
-        self.reduced_trace.as_ref().filter(|_| self.models.first() == Some(&model))
+        self.fitted.get(&model)?.reduced_trace.as_ref()
             .map(|(count, map)| (*count, map.as_slice()))
     }
 
@@ -306,7 +309,11 @@ impl Cast {
     ) -> Result<()> {
         let targets = self.actors.len();
         ensure!(targets == 1 || mode == LocalCast::Styled, "expected one actor");
-        ensure!(targets == 1 || !has_profile, "fit requires one actor");
+        match self.version {
+            1 => ensure!(targets == 1 || !has_profile, "fit requires one actor"),
+            2 => ensure!(targets >= 2 && has_profile, "fitted cast requires its fit index"),
+            _ => anyhow::bail!("unsupported portrait cast"),
+        }
         // The registry already requires every target to be referenced. Equal
         // counts therefore imply exactly one assembled look for each head.
         ensure!(registry.len() == targets, "one assembled look per actor is required");
@@ -1521,7 +1528,8 @@ impl Library {
         let cast: Cast = serde_json::from_slice(&manifest).context("MetaHuman cast.json")?;
         let targets = cast.actors.len();
         ensure!(
-            cast.version == 1 && (1..=MAX_NAMED_ACTORS).contains(&targets),
+            (cast.version == 1 || (cast.version == 2 && mode == LocalCast::Styled))
+                && (1..=MAX_NAMED_ACTORS).contains(&targets),
             "invalid cast version or actor count"
         );
         let portraits = matches!(mode, LocalCast::Single | LocalCast::Styled);
@@ -1624,7 +1632,15 @@ impl Library {
         let detail_source = page.and_then(|_| head_page::DetailSource::read(&builder.lib));
         let mut shared = Vec::with_capacity(targets);
         let mut samples = Vec::with_capacity(targets);
-        let mut fit = None;
+        let ensemble = if cast.version == 2 {
+            let dir = profile.context("missing fitted cast index")?;
+            let index = fit::Ensemble::read(dir, &installed.manifest_sha256, targets)?;
+            installed.fit_sha256 = Some(index.digest.clone());
+            Some(index)
+        } else {
+            None
+        };
+        let mut fits = Vec::with_capacity(targets);
         let mut identities = BTreeSet::new();
         for (slot, actor) in cast.actors.iter().enumerate() {
             ensure!(
@@ -1658,26 +1674,33 @@ impl Library {
             let male = Some(actor.hero.male);
             installed.origins.push(HeadOrigin::new(dna, face.as_ref(), male));
             installed.faces.push(face);
+            let mut fit = None;
             if let Some(dir) = profile {
-                ensure!(portraits && count == 1 && slot == 0, "fit requires one actor");
-                fit = Some(fit::Fit::read(dir, &installed.manifest_sha256, &cast.pivots, &provenance)?);
-                if let Some(fit) = &fit
-                    && fit.rest.is_authored()
-                {
+                let row = if let Some(index) = &ensemble {
+                    index.load(dir, slot, &installed.manifest_sha256, &cast.pivots, &provenance)?
+                } else {
+                    ensure!(portraits && count == 1 && slot == 0, "fit requires one actor");
+                    let row = fit::Fit::read(dir, &installed.manifest_sha256, &cast.pivots, &provenance)?;
+                    installed.fit_sha256 = Some(row.digest.clone());
+                    row
+                };
+                if row.rest.is_authored() {
                     let hero = &actor.hero;
-                    for (eye, pivot) in hero.eyes.iter().zip(&fit.rest.bind[7..9]) {
+                    for (eye, pivot) in hero.eyes.iter().zip(&row.rest.bind[7..9]) {
                         ensure!(
                             Vec3::from_slice(eye).distance(Vec3::from(*pivot)) < 0.0001,
                             "authored eye is off its rotation centre"
                         );
                     }
                 }
+                fit = Some(row);
             } else {
                 ensure!(
                     provenance["inputs"].get("authored_rest").is_none(),
                     "authored actor requires its matching --metahuman-fit"
                 );
             }
+            fits.push(fit);
             let groom = scalp::read(actor, &root, &provenance)?.map(|groom| {
                 let id = builder.lib.strand_grooms.len();
                 builder.lib.strand_grooms.push(groom);
@@ -1722,6 +1745,14 @@ impl Library {
                 "duplicate or empty appearance"
             );
             let (materials, hd_head_layer, groom, eye_overlay) = shared[target];
+            let mut fit = fits[target].take();
+            ensure!(fit.is_some() == profile.is_some(), "missing or reused portrait fit");
+            let hair = match (&ensemble, hair) {
+                (Some(index), crate::PortraitHair::Source) => index.hair(target),
+                _ => hair,
+            };
+            let mut lod1_sources = None;
+            let mut reduced_trace = None;
             let root = root.join((target + 1).to_string());
             let hero = &actor.hero;
             let alternate = paired_outfits && slot >= targets;
@@ -1937,7 +1968,7 @@ impl Library {
                         &[]
                     };
                     let sources = if level == 1 && fit.is_some() {
-                        Some(installed.lod1_sources.insert(Vec::new()))
+                        Some(lod1_sources.insert(Vec::new()))
                     } else {
                         None
                     };
@@ -1953,7 +1984,7 @@ impl Library {
                 if level > 0 {
                     body_len = (lod.vertices.len(), lod.indices.len());
                     if let Some(locks) = &locks {
-                        let sources = if level == 1 { installed.lod1_sources.as_mut() } else { None };
+                        let sources = if level == 1 { lod1_sources.as_mut() } else { None };
                         locks.reduced(&mut lod, level, sources);
                     }
                 }
@@ -2019,13 +2050,13 @@ impl Library {
                     ensure!(!shell.is_empty(), "reduced live head lost its eye overlay");
                 }
                 let base_vertex = builder.lib.meshes[gpu.meshes[0] as usize].base_vertex as usize;
-                if let Some(ray) = installed.lod1_sources.as_deref() {
+                if let Some(ray) = lod1_sources.as_deref() {
                     let count = sources.len();
                     let map = trace_sources(&mut sources, ray, vertex_count as usize)?;
                     for &i in &sources[count..] {
                         tier.vertices.push(builder.lib.vertices[base_vertex + i as usize]);
                     }
-                    installed.reduced_trace = Some((sources.len() as u32, map));
+                    reduced_trace = Some((sources.len() as u32, map));
                 }
                 for (v, &i) in tier.vertices.iter_mut().zip(&sources) {
                     v.tag = builder.lib.vertices[base_vertex + i as usize].tag;
@@ -2105,6 +2136,14 @@ impl Library {
                 }
             }
             lib.meta.hero_models.push(meta);
+            if let Some(fit) = fit {
+                eprintln!("MetaHuman fit {} on {name}. Source spacing, 55 joints", fit.digest);
+                installed.fitted.insert(model, FittedModel {
+                    rest: Box::new(fit.rest),
+                    lod1_sources: lod1_sources.context("missing fitted vertex map")?,
+                    reduced_trace,
+                });
+            }
             eprintln!(
                 "MetaHuman actor: {} model {model}, {vertex_count} vertices, {:?} triangles, {} source deltas",
                 name,
@@ -2120,11 +2159,6 @@ impl Library {
                     && installed.portrait_mesh_for(*id).is_none_or(|m| !installed.eye_overlay(m).is_empty())
             }), "missing optical overlays or measured scalp");
             eprintln!("MetaHuman actor manifest {}", installed.manifest_sha256);
-        }
-        if let Some(fit) = fit {
-            eprintln!("MetaHuman fit {} on {}. Source spacing, 55 joints",fit.digest,installed.names[0]);
-            installed.fit_sha256 = Some(fit.digest);
-            installed.rest = Some(Box::new(fit.rest));
         }
         installed.appearances = Some(assembly);
         if residents {
