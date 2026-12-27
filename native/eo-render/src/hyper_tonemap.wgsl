@@ -316,7 +316,13 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // takes one balance, by the share the eye is in it: what CIECAM02's adaptation leaves of a
     // 3000 K lamp (indoor_white.rs, 0.6 of the cast), eased for the daylight through the windows.
     // A lamp-lit white stands near (1, 0.85, 0.65), a window-lit one a little cool.
-    if (!SF_CAM_WB && cine.cam7.x > 1.0) {
+    // (`--room-exposure`) the room's measured balance, between its daylight and its lamps,
+    // in place of the fixed one
+    let room_w = clamp(cine.cam10.x, 0.0, 1.0);
+    if (!SF_CAM_WB && room_w > 0.0 && cam_state.wb_ok > 0.5) {
+        wbg = mix(vec3<f32>(1.0), vec3<f32>(cam_state.wb_r, cam_state.wb_g, cam_state.wb_b), room_w);
+        c = c * wbg;
+    } else if (!SF_CAM_WB && cine.cam7.x > 1.0) {
         wbg = mix(vec3<f32>(1.0), CAM_ROOM_WB, clamp(cine.cam7.x - 1.0, 0.0, 1.0));
         c = c * wbg;
     }
@@ -386,6 +392,19 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     let hue_w = max(skyu.fog2.z * sky_dark_weight(skyu.atmo.y), night_e);
     if (hue_w > 0.0) {
         d = mix(d, to_srgb(cam_night_hue(x, day, night_e)), hue_w);
+    }
+
+    // (`--room-exposure`) the room as a photographer prints it: the meter's own gain (past the
+    // display's limit: a dim room's walls are read a thousandfold up) on the room's curve, in
+    // place of the whole street camera, `--window-view`'s held street too (it printed the view at
+    // mid tones, a poster in the window): four stops over the walls is near white.
+    if (room_w > 0.0 && cam_state.init > 0.5 && cam_state.gain > 0.0) {
+        let xr = max(c * (e0 * clamp(cam_state.gain, 0.015625, 16384.0)), vec3<f32>(0.0));
+        var printed = vec3<f32>(cam_room_curve(xr.r), cam_room_curve(xr.g), cam_room_curve(xr.b));
+        // near white the colour leaves, as on film
+        let py = dot(printed, vec3<f32>(0.2126, 0.7152, 0.0722));
+        printed = mix(printed, vec3<f32>(py), 0.7 * smoothstep(0.6, 0.95, py));
+        d = mix(d, to_srgb(printed), room_w);
     }
 
     // 9. Triangular display dither (+-1 step of 8-bit) to prevent dark-toe and sky banding.

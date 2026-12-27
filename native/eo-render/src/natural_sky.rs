@@ -159,7 +159,7 @@ pub const TWILIGHT_AEROSOL: f64 = 0.43;
 pub const LENS_SPILL: [&str; 2] = ["--lamp-lens-spill", "--no-lamp-lens-spill"];
 
 pub fn accepts(arg: &str) -> bool {
-    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SUN_EXPOSURE, TRUE_SUNSET, NIGHT_EXPOSURE, crate::far_sun_shade::SWITCHES].iter().any(|p| p.contains(&arg))
+    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SUN_EXPOSURE, TRUE_SUNSET, NIGHT_EXPOSURE, crate::far_sun_shade::SWITCHES, ROOM_EXPOSURE].iter().any(|p| p.contains(&arg))
 }
 
 /// Whether the last form of `pair` in `args` is its on form.
@@ -489,6 +489,17 @@ pub const NIGHT_EXPOSURE: [&str; 2] = ["--night-exposure", "--no-night-exposure"
 pub fn night_exposure() -> f32 {
     static ON: OnceLock<bool> = OnceLock::new();
     strength("night_exposure", *ON.get_or_init(|| requested(std::env::args(), NIGHT_EXPOSURE))).min(1.0)
+}
+
+/// `--room-exposure`: for an eye in a room, a photographer's exposure of the room itself:
+/// its own surfaces metered (not the window), a soft film curve and a balance by the cast of
+/// its light (cine_camera.wgsl, hyper_tonemap.wgsl).
+pub const ROOM_EXPOSURE: [&str; 2] = ["--room-exposure", "--no-room-exposure"];
+
+/// The room exposure's strength (0 without the switch; lab toggle `room_exposure`).
+pub fn room_exposure() -> f32 {
+    static ON: OnceLock<bool> = OnceLock::new();
+    strength("room_exposure", *ON.get_or_init(|| requested(std::env::args(), ROOM_EXPOSURE))).min(1.0)
 }
 
 /// `--station-rider-light` on the command line (off).
