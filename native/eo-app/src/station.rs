@@ -375,9 +375,12 @@ impl StationLights {
                 };
                 let mut lamp = interior_practical(l.pos, l.dir, l.color_rgb, l.candela, l.range_m, l.half_len_m, tube_kind, l.shadow);
                 // (`--interior-light`) a fluorescent row's lumens by its length
+                // and 4,000 K: the list's tubes are cool white (linear blue over green up to 1.09),
+                // which left the grey concrete blue
                 if eo_render::room_base::asked() {
                     let lumens = eo_render::room_base::ROW_LM_PER_M * f64::from(2.0 * l.half_len_m);
                     lamp = eo_render::room_base::fitting(lamp, lumens);
+                    lamp.colour = eo_render::room_base::lamp_colour(4000.0);
                 }
                 // (`--listed-lamps-once`) a lamp made from a face: lit only at value 2
                 // (sky_lights.wgsl reads the mark; the indoor scale is the list's)
