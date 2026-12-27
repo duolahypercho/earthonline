@@ -5709,8 +5709,11 @@ const RT_PASS_GI: bool = false;
                         .unwrap_or_else(|e| panic!("{name} validate ({f:?}): {e:#}"));
                     if name == "rt_shadow_probe" {
                         let (_, ty) = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("RtWaterParams")).expect("RtWaterParams");
-                        let wgpu::naga::TypeInner::Struct { span, .. } = ty.inner else { panic!("RtWaterParams") };
-                        assert_eq!(span as usize, std::mem::size_of::<RtWaterParams>(), "RtWaterParams span");
+                        let wgpu::naga::TypeInner::Struct { span, members } = &ty.inner else { panic!("RtWaterParams") };
+                        // `--room-window-rays` alone adds the rooms' openings at the end (its own tests read those).
+                        let openings = members.iter().any(|m| m.name.as_deref() == Some("openings"));
+                        let whole = if openings { std::mem::size_of::<RtWaterParams>() } else { water_params_layout().0 };
+                        assert_eq!(*span as usize, whole, "RtWaterParams span");
                         let (_, lt_ty) = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("RtLocalLight")).expect("RtLocalLight");
                         let wgpu::naga::TypeInner::Struct { span: lt_span, .. } = lt_ty.inner else { panic!("RtLocalLight") };
                         assert_eq!(lt_span as usize, 64, "RtLocalLight must match SkyLight 64 B layout");
