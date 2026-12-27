@@ -379,12 +379,14 @@ pub struct HouseVolumes {
     exits: Vec<(u32, String)>,
     /// The buildings whose front door stands open.
     fronts: Vec<u32>,
+    /// (`--room-window-rays`) Windows of the homes that are no floor plan's.
+    pub fixed: Vec<eo_render::room_window_rays::Opening>,
 }
 
 impl HouseVolumes {
     /// `base` is the table uploaded at load.
     pub fn new(base: Vec<InteriorVolume>) -> Self {
-        Self { last: base.clone(), base, exits: vec![], fronts: vec![] }
+        Self { last: base.clone(), base, exits: vec![], fronts: vec![], fixed: vec![] }
     }
 
     /// The doors that stand open now; `update` lets light in through them.
@@ -417,6 +419,10 @@ impl HouseVolumes {
         } else {
             with_houses(&self.base, houses, eye)
         };
+        openings.extend_from_slice(&self.fixed);
+        // the table holds a few: the nearest to the eye
+        let far = |o: &eo_render::room_window_rays::Opening| Vec3::new(o[0][0], o[0][1], o[0][2]).distance_squared(eye);
+        openings.sort_by(|a, b| far(a).total_cmp(&far(b)));
         eo_render::room_window_rays::set(openings);
         (table != self.last).then(|| {
             self.last.clone_from(&table);

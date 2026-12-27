@@ -1243,21 +1243,8 @@ impl House {
         let back = self.back / d;
         let width = f64::from(hi.x - lo.x) * w;
         if eo_render::room_base::asked() {
-            return eo_render::room_base::RoomSpec {
-                origin: [o.x, o.z],
-                across: [across.x, across.y],
-                back: [back.x, back.y],
-                size: [width, f64::from(hi.z - lo.z) * d],
-                floor: self.floor + f64::from(lo.y) * self.height_scale,
-                top: self.floor + f64::from(hi.y) * self.height_scale,
-                open: IV_PORTAL_FRONT | IV_PORTAL_BACK,
-                doorway: [0.0, width],
-                reach: 3.5,
-                ..Default::default()
-            }
             // the model's own glass says where its walls are cut
-            .with_openings(&self.glass_triangles())
-            .volume(None);
+            return self.room_spec().with_openings(&self.glass_triangles()).volume(None);
         }
         let volume = InteriorVolume::from_basis(
             [o.x, o.z],
@@ -1269,6 +1256,35 @@ impl House {
             IV_SEAL_SKY | IV_MICRO_AO,
         )?;
         Some(volume.with_portal(0.0, width as f32, IV_PORTAL_FRONT | IV_PORTAL_BACK, 3.5))
+    }
+
+    /// The house as a box of `--interior-light`, before its glass is read.
+    fn room_spec(&self) -> eo_render::room_base::RoomSpec {
+        let (lo, hi) = (Self::ROOM_MIN, Self::ROOM_MAX);
+        let (w, d) = (self.across.length(), self.back.length());
+        let o = self.point(f64::from(lo.x), 0.0, f64::from(lo.z));
+        let across = self.across / w;
+        let back = self.back / d;
+        let width = f64::from(hi.x - lo.x) * w;
+        eo_render::room_base::RoomSpec {
+            origin: [o.x, o.z],
+            across: [across.x, across.y],
+            back: [back.x, back.y],
+            size: [width, f64::from(hi.z - lo.z) * d],
+            floor: self.floor + f64::from(lo.y) * self.height_scale,
+            top: self.floor + f64::from(hi.y) * self.height_scale,
+            open: eo_render::interior_volumes::IV_PORTAL_FRONT | eo_render::interior_volumes::IV_PORTAL_BACK,
+            doorway: [0.0, width],
+            reach: 3.5,
+            ..Default::default()
+        }
+    }
+
+    /// Its windows, a storey each, for the rays aimed at them (`--room-window-rays`).
+    pub fn window_openings(&self) -> Vec<eo_render::room_window_rays::Opening> {
+        let at = |units: f64| self.floor + units * self.height_scale;
+        let storeys = [[at(-0.08), at(10. / 3.)], [at(10. / 3.), at(20. / 3.)], [at(20. / 3.), at(9.88)]];
+        eo_render::room_window_rays::of_walls(&self.room_spec(), &self.glass_triangles(), &storeys)
     }
 
     /// The model's glass, a triangle at a time, in the world.
