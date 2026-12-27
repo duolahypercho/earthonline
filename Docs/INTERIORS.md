@@ -10,3 +10,4 @@
 8. Add the file to `room_base::INTERIORS`; a roofed place open to the sky is `Kind::Open` with the reason.
 9. Run `python3 work/LEAD/tools/cargo.py <you> test --release -p eo-render --lib -- room_base`.
 10. Draw it with `--interior-light` and without, in the same view.
+A new light rule for rooms: `room_base::part`, and a row in `room_base::MEMBERS` with the switches it stands on; naming the base then brings them.

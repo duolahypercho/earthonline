@@ -785,6 +785,9 @@ fn static_rooms(world: &World) -> Vec<eo_render::interior_volumes::InteriorVolum
 
 /// Resolve hardware-dependent passes before profiling uploaded materials.
 fn resolve_ray_features(args: &Args, features: &mut eo_render::look::ShaderFeatures, ray_query: bool) {
+    if !ray_query && eo_render::room_base::asked() {
+        eprintln!("{}", eo_render::room_base::no_rays());
+    }
     features.rt_gi = args.look.lighting.rt_gi && ray_query;
     features.rt_reflect = args.look.lighting.rt_reflect && ray_query;
     features.path_trace = args.look.lighting.path_trace && ray_query;

@@ -54,6 +54,77 @@ pub fn part(args: &[String], on: &str, off: &str) -> bool {
     given_switch(args, on, off).unwrap_or_else(|| requested(args))
 }
 
+/// What each member of the base needs before its switch does anything: `(its file in this crate,
+/// its switch, what it needs)`, every word a switch without its `--`. A member added with
+/// `room_base::part` and no row here fails the test below. The rays among these needs run only
+/// where the machine traces them (`no_rays`).
+pub const MEMBERS: &[(&str, &str, &[&str])] = &[
+    ("rooms_traced_light.rs", "rooms-by-traced-light", CELLS),
+    ("room_bounce_mean.rs", "room-bounce-mean", CELLS),
+    ("room_cell_memory.rs", "room-cell-memory", CELLS),
+    ("room_sun_patch.rs", "room-sun-patch", CELLS),
+    ("room_light_frames.rs", "room-light-frames", &["interior-volumes", "rt-gi", "lumen", "physical-materials"]),
+    ("room_shared_weights.rs", "room-shared-weights", &["interior-volumes", "rt-gi", "lumen", "probe-spatial-filter", "probe-even-classes"]),
+    ("room_contact_shade.rs", "room-contact-shade", &["interior-volumes", "rt-gi", "light-field", "rt-contact"]),
+    ("room_smooth.rs", "room-smooth", &["interior-volumes", "rt-gi", "lumen"]),
+    ("room_edge_light.rs", "room-edge-light", &["interior-volumes", "rt-gi"]),
+    ("room_lamp_limit.rs", "room-lamp-limit", &["interior-volumes", "rt-gi"]),
+    ("thin_cloth.rs", "thin-cloth-light", &["rt-gi", "lumen", "lumen-isolated-gather", "physical-materials"]),
+    ("ray_true_albedo.rs", "ray-true-albedo", &["rt-gi"]),
+    ("ray_turf.rs", "ray-turf-tone", &["interior-volumes", "rt-gi", "one-lawn"]),
+    ("coat_ledger.rs", "coat-ledger", &["interior-volumes", "rt-gi"]),
+    ("bulb_light.rs", "bulb-light", &["source-lighting", "rt-local-lights"]),
+    ("room_air.rs", "room-air", &["interior-volumes"]),
+    ("indoor_finish.rs", "indoor-finish", &["interior-volumes"]),
+    ("indoor_meter.rs", "indoor-meter", CAMERA),
+    ("indoor_meter.rs", "indoor-reach", CAMERA),
+    ("indoor_white.rs", "indoor-white", CAMERA),
+    ("natural_sky.rs", "room-exposure", CAMERA),
+];
+/// The hit cells in rooms.
+const CELLS: &[&str] = &["interior-volumes", "rt-gi", "lumen", "light-field", "bounce-by-ray", "lumen-hit-cache"];
+/// A camera that meters and balances: play's cinematic one (`--quality high` and `hyper`).
+const CAMERA: &[&str] = &["interior-volumes", "hyper-tonemap", "cine-camera"];
+/// What the base's own volumes and lamps need.
+const OWN: &[&str] = &["interior-volumes", "source-lighting", "rt-local-lights"];
+
+/// The words naming the base adds to a command line `raw`, so that its members have what they
+/// stand on, and what to say of those it cannot: a need refused by name, or a tier with no
+/// cinematic camera. Nothing where the line does not ask for the base.
+pub fn completion(raw: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut words, mut refused) = (Vec::new(), Vec::new());
+    if !requested(raw) {
+        return (words, refused);
+    }
+    // the members not refused by name, and who stands on each need
+    let mut needs: BTreeMap<&str, Vec<&str>> = OWN.iter().map(|&n| (n, vec!["the volumes and lamps"])).collect();
+    for &(_, switch, of) in MEMBERS {
+        if part(raw, &format!("--{switch}"), &format!("--no-{switch}")) {
+            of.iter().for_each(|&n| needs.entry(n).or_default().push(switch));
+        }
+    }
+    for (need, by) in &needs {
+        match given_switch(raw, &format!("--{need}"), &format!("--no-{need}")) {
+            None => words.push(format!("--{need}")),
+            Some(true) => {}
+            Some(false) => refused.push(format!("--interior-light: --no-{need} is given, so these do nothing: {}", by.join(", "))),
+        }
+    }
+    let tier = raw.iter().rposition(|a| a == "--quality").and_then(|i| raw.get(i + 1));
+    if let Some(tier) = tier.filter(|q| *q == "low" || *q == "medium") {
+        if let Some(by) = needs.get("cine-camera") {
+            refused.push(format!("--interior-light: --quality {tier} has no cinematic camera, so these do nothing: {}", by.join(", ")));
+        }
+    }
+    (words, refused)
+}
+
+/// What to say where the machine traces no rays.
+pub fn no_rays() -> String {
+    let lost: Vec<&str> = MEMBERS.iter().filter(|m| m.2.contains(&"rt-gi")).map(|m| m.1).collect();
+    format!("--interior-light: this machine traces no rays, so these do nothing: {}", lost.join(", "))
+}
+
 /// Whether this run asked for the base.
 pub fn asked() -> bool {
     #[cfg(test)]
@@ -1042,6 +1113,52 @@ mod tests {
         assert_eq!((l.pos, l.security), ([2.0, 2.58, -2.5], 2.0));
         let lumens = f64::from(l.candela) * std::f64::consts::TAU;
         assert!((799.0..1601.0).contains(&lumens), "{lumens}");
+    }
+
+    /// Every `room_base::part` in this crate has its row, with what it needs.
+    #[test]
+    fn every_member_of_the_base_declares_its_needs() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![src.clone()];
+        let mut found: BTreeMap<String, usize> = BTreeMap::new();
+        while let Some(p) = files.pop() {
+            if p.is_dir() {
+                files.extend(std::fs::read_dir(p).unwrap().map(|e| e.unwrap().path()));
+            } else if p.extension().is_some_and(|e| e == "rs") && !p.ends_with("room_base.rs") {
+                let text = std::fs::read_to_string(&p).unwrap();
+                let n = text.matches("room_base::part(").count();
+                if n > 0 {
+                    let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                    for m in MEMBERS.iter().filter(|m| m.0 == name) {
+                        assert!(!m.2.is_empty() && text.contains(&format!("\"--{}\"", m.1)), "{name}: {}", m.1);
+                    }
+                    found.insert(name, n);
+                }
+            }
+        }
+        let mut declared: BTreeMap<String, usize> = BTreeMap::new();
+        MEMBERS.iter().for_each(|m| *declared.entry(m.0.into()).or_default() += 1);
+        assert_eq!(found, declared, "a member of the base with its needs not declared in MEMBERS");
+    }
+
+    #[test]
+    fn naming_the_base_brings_its_needs_and_says_what_it_cannot() {
+        assert_eq!(completion(&args(&["--play"])), (vec![], vec![]));
+        assert_eq!(completion(&args(&["--interior-light", "--no-interior-light"])), (vec![], vec![]));
+        let (words, refused) = completion(&args(&["--bench", "--interior-light"]));
+        assert!(["--bounce-by-ray", "--rt-gi", "--lumen", "--interior-volumes", "--one-lawn"].iter().all(|w| words.contains(&w.to_string())), "{words:?}");
+        assert!(refused.is_empty());
+        // the completed line asks for nothing more
+        let mut line = args(&["--bench", "--interior-light"]);
+        line.extend(words);
+        assert_eq!(completion(&line), (vec![], vec![]));
+        let (words, refused) = completion(&args(&["--interior-light", "--no-bounce-by-ray", "--quality", "medium"]));
+        assert!(!words.contains(&"--bounce-by-ray".to_string()) && words.contains(&"--rt-gi".to_string()));
+        assert!(refused[0].contains("room-sun-patch") && refused[1].contains("room-exposure"), "{refused:?}");
+        // a member refused by name needs nothing
+        let (words, _) = completion(&args(&["--interior-light", "--no-room-contact-shade"]));
+        assert!(!words.contains(&"--rt-contact".to_string()));
+        assert!(no_rays().contains("room-sun-patch") && !no_rays().contains("room-air"));
     }
 
     #[test]
