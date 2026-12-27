@@ -679,6 +679,17 @@ fn rs_far_pull_back(vol_in: vec4<f32>, w: f32, sunward: f32) -> vec4<f32> {
 
 fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
     var vol_in = volume;
+    // (`--natural-twilight`) a cloud before a low sun or in the blue hour: lit by the whole sky and
+    // many times over in itself, it is a warm grey at sunset and a grey violet after, not the flat
+    // blue-violet of the sky's own light; after dark the city lights its base
+    if (skyu.natural.x > 0.0 && d <= 0.0 && sea_t >= 1e8 && look.sun.y < 0.10) {
+        let w = skyu.natural.x * (1.0 - smoothstep(0.03, 0.10, look.sun.y));
+        let tint = mix(vec3<f32>(1.12, 0.99, 0.86), vec3<f32>(1.06, 0.96, 1.10), smoothstep(0.0, -0.09, look.sun.y));
+        vol_in = vec4<f32>(mix(vol_in.rgb, tint * lk_luma(vol_in.rgb), 0.7 * w), vol_in.a);
+        if (skyu.amb_top.w > 0.0) {
+            vol_in = vec4<f32>(vol_in.rgb + sky_city_glow(ray, skyu.eye.xyz, skyu.amb_top.w) * ((1.0 - vol_in.a) * 0.6 * w), vol_in.a);
+        }
+    }
     if (!SF_AAA_AERIAL) {
         return vol_in;
     }
