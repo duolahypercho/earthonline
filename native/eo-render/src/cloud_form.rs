@@ -10,6 +10,8 @@
 //! The weather's 2.56 km field now sets how broad and tall each cloud is, the base is flat at
 //! the condensation level, the lower half tears into curl and the upper boils, the sun's taps
 //! reach 32, 105 and 300 m and a deep base is darker.
+//! By night the city lights a cloud from below by the street lamps under it (`lamp_grid`,
+//! 500 m cells, built when the lamps are set), not by a circle round downtown.
 //! No density read is added.
 //!
 //! The volume's text is patched only with the switch on or in the lab. Lab toggle `cloud_form`
@@ -37,6 +39,55 @@ pub(crate) fn compiled() -> bool {
 pub(crate) fn bit() -> f32 {
     if crate::lab::toggle_u32("cloud_form", if launched() { 100 } else { 0 }) >= 50 { 8192.0 } else { 0.0 }
 }
+
+/// The lamp grid's side in cells, and a cell's (m): 16 km round the lamps' middle.
+pub const GRID: usize = 32;
+pub const CELL_M: f64 = 500.0;
+/// The share of a street lamp's flux that goes up: the ground sends back about 0.15 of what
+/// falls on it, and some 0.03 leaves the head upward. INFERRED.
+const UP_SHARE: f64 = 0.18;
+/// Windows, signs and floodlights beside the street lamps, in street lamps. INFERRED.
+const OTHER_LIGHTS: f64 = 2.0;
+/// A cloud's reflectance of the light from below.
+const CLOUD_ALBEDO: f64 = 0.7;
+
+/// The night cloud base's luminance over each cell (cd/m2), from the street lamps' places and
+/// candela: the header [x of cell 0, z of cell 0, cell m, side], then the cells row by row in z.
+/// A lamp's flux is taken as pi x its candela; a cell's light reaches the cloud over its
+/// neighbours too (a 1 2 1 spread).
+pub fn lamp_grid(lamps: impl Iterator<Item = ([f64; 3], f64)> + Clone) -> Vec<f32> {
+    let (mut sx, mut sz, mut n) = (0.0, 0.0, 0usize);
+    for (p, _) in lamps.clone() {
+        (sx, sz, n) = (sx + p[0], sz + p[2], n + 1);
+    }
+    let half = GRID as f64 * CELL_M / 2.0;
+    let origin = if n > 0 { [sx / n as f64 - half, sz / n as f64 - half] } else { [0.0; 2] };
+    let mut flux = vec![0.0f64; GRID * GRID];
+    for (p, candela) in lamps {
+        let (i, j) = (((p[0] - origin[0]) / CELL_M).floor(), ((p[2] - origin[1]) / CELL_M).floor());
+        if i >= 0.0 && j >= 0.0 && (i as usize) < GRID && (j as usize) < GRID {
+            flux[j as usize * GRID + i as usize] += std::f64::consts::PI * candela.max(0.0);
+        }
+    }
+    let at = |i: isize, j: isize| if i < 0 || j < 0 || i >= GRID as isize || j >= GRID as isize { 0.0 } else { flux[j as usize * GRID + i as usize] };
+    let mut out = vec![origin[0] as f32, origin[1] as f32, CELL_M as f32, GRID as f32];
+    for j in 0..GRID as isize {
+        for i in 0..GRID as isize {
+            let mut sum = 0.0;
+            for (dj, wj) in [(-1, 0.25), (0, 0.5), (1, 0.25)] {
+                for (di, wi) in [(-1, 0.25), (0, 0.5), (1, 0.25)] {
+                    sum += wi * wj * at(i + di, j + dj);
+                }
+            }
+            let lux = sum * UP_SHARE * (1.0 + OTHER_LIGHTS) / (CELL_M * CELL_M);
+            out.push((CLOUD_ALBEDO * lux / std::f64::consts::PI) as f32);
+        }
+    }
+    out
+}
+
+/// The grid's buffer size (bytes).
+pub(crate) const GRID_BYTES: u64 = ((4 + GRID * GRID) * 4) as u64;
 
 /// sky_clouds.wgsl's lines and what stands in their place.
 const CLOUDS: [(&str, &str); 20] = [
@@ -82,12 +133,13 @@ const CLOUDS: [(&str, &str); 20] = [
      "let base_core = mix(1.0, select(mix(0.86, 0.84, low_sun), 0.62, cf_on()),"),
 ];
 const FUNCTIONS: &str = "\n// (`--cloud-form`, cloud_form.rs; `atmo_g.w` bit 8192)\nfn cf_on() -> bool {\n    return (u32(max(skyu.atmo_g.w, 0.0) + 0.5) & 8192u) != 0u;\n}\n";
+const LAMPS_WGSL: &str = "\n// (`--cloud-form`) the night cloud base's luminance (cd/m2) over each 500 m cell, from the\n// city's street lamps (cloud_form.rs `lamp_grid`)\n@group(0) @binding(29) var<storage, read> cf_lamps: array<f32>;\n\n// The city's light on a cloud over `xz`, in the frame's units, with the lamps as they are lit.\nfn cf_city(xz: vec2<f32>) -> vec3<f32> {\n    let n = i32(cf_lamps[3]);\n    if (n < 2) {\n        return vec3<f32>(0.0);\n    }\n    let g = (xz - vec2<f32>(cf_lamps[0], cf_lamps[1])) / cf_lamps[2] - vec2<f32>(0.5);\n    let i = vec2<i32>(floor(g));\n    let f = fract(g);\n    var v = 0.0;\n    for (var k = 0; k < 4; k = k + 1) {\n        let q = i + vec2<i32>(k & 1, k >> 1);\n        if (all(q >= vec2<i32>(0)) && all(q < vec2<i32>(n))) {\n            let w = select(1.0 - f.x, f.x, (k & 1) == 1) * select(1.0 - f.y, f.y, (k >> 1) == 1);\n            v = v + w * cf_lamps[4 + q.y * n + q.x];\n        }\n    }\n    return vec3<f32>(1.12, 0.98, 0.78) * (v * skyu.bloom_w2.z * skyu.night.x);\n}\n";
 /// The first thing after the clouds in sky_volume.wgsl.
 /// The reach of the city's glow on a night cloud.
 const CITY: &str = "let city_w = skyu.amb_top.w * (1.0 - smoothstep(2600.0, 8200.0, r_city));";
-const CITY_FAR: &str = "let city_w = skyu.amb_top.w * (1.0 - smoothstep(select(2600.0, 5000.0, cf_on()), select(8200.0, 16000.0, cf_on()), r_city));";
+const CITY_FAR: &str = "let city_w = select(skyu.amb_top.w * (1.0 - smoothstep(2600.0, 8200.0, r_city)), dot(cf_city(pc.xz), vec3<f32>(0.2126, 0.7152, 0.0722)) / 0.037, cf_on());";
 const AFTER_CLOUDS: &str = "    // the city's skyglow, in front of the decks (it is scattered in the";
-const NIGHT: &str = "    // (`--cloud-form`) from a low sun to full night the one march answers: a cloud is the\n    // clear sky behind it times 0.55 at dusk (slate under a bright horizon) to 1.2 at night (over a\n    // city it stands above the sky), plus what the march gave it (its shading), the city's glow and,\n    // at dusk, the low sky toward the set sun through its thin parts\n    if (cl_a > 0.001 && atmo_on && cf_on()) {\n        let cf_w = 1.0 - smoothstep(-0.03, 0.06, skyu.atmo.y);\n        if (cf_w > 0.0) {\n            let cf_a = mix(cl_a, pow(cl_a, 1.8), cf_w);\n            let deep = 1.0 - smoothstep(-0.2, -0.05, skyu.atmo.y);\n            let sh = normalize(skyu.atmo.xz + vec2<f32>(1e-5, 0.0));\n            let low = vol_atmo_sky(normalize(vec3<f32>(sh.x, 0.06, sh.y)));\n            let facing = 0.5 + 0.5 * dot(normalize(dir.xz + vec2<f32>(1e-5, 0.0)), sh);\n            let cf_col = mix(0.55, 1.2, deep) * vol_atmo_sky(dir) + 0.6 * (cl_rad / cl_a)\n                + 0.5 * vol_extra_amb(eye + dir * cl_tm, dir)\n                + low * (0.35 * (1.0 - deep) * facing * (1.0 - 0.8 * cl_a));\n            cl_rad = mix(cl_rad * (cf_a / cl_a), cf_col * cf_a, cf_w);\n            cl_a = cf_a;\n        }\n    }\n";
+const NIGHT: &str = "    // (`--cloud-form`) from a low sun to full night the one march answers: a cloud is the\n    // clear sky behind it times 0.55 at dusk (slate under a bright horizon) to 1.2 at night (over a\n    // city it stands above the sky), plus what the march gave it (its shading), the city's glow and,\n    // at dusk, the low sky toward the set sun through its thin parts\n    if (cl_a > 0.001 && atmo_on && cf_on()) {\n        let cf_w = 1.0 - smoothstep(-0.03, 0.06, skyu.atmo.y);\n        if (cf_w > 0.0) {\n            let cf_a = mix(cl_a, pow(cl_a, 1.8), cf_w);\n            let deep = 1.0 - smoothstep(-0.2, -0.05, skyu.atmo.y);\n            let sh = normalize(skyu.atmo.xz + vec2<f32>(1e-5, 0.0));\n            let low = vol_atmo_sky(normalize(vec3<f32>(sh.x, 0.06, sh.y)));\n            let facing = 0.5 + 0.5 * dot(normalize(dir.xz + vec2<f32>(1e-5, 0.0)), sh);\n            let cf_col = mix(0.55, 1.2, deep) * vol_atmo_sky(dir) + 0.6 * (cl_rad / cl_a)\n                + cf_city((eye + dir * cl_tm).xz) + 0.5 * skyu.twi.xyz\n                + low * (0.35 * (1.0 - deep) * facing * (1.0 - 0.8 * cl_a));\n            cl_rad = mix(cl_rad * (cf_a / cl_a), cf_col * cf_a, cf_w);\n            cl_a = cf_a;\n        }\n    }\n";
 
 /// sky_resolve.wgsl's cloud repaints, left out: they filled dusk and night clouds with one flat
 /// blurred tone, darker than the sky round them.
@@ -162,7 +214,9 @@ pub(crate) fn volume(text: &str, on: bool) -> Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     debug_assert!(text.contains(AFTER_CLOUDS), "sky_volume.wgsl lost the cloud-form anchor");
-    Cow::Owned(text.replace(DUSK_CALL, DUSK_OFF).replace(CITY, CITY_FAR).replacen(AFTER_CLOUDS, &format!("{NIGHT}{AFTER_CLOUDS}"), 1))
+    let mut out = text.replace(DUSK_CALL, DUSK_OFF).replace(CITY, CITY_FAR).replacen(AFTER_CLOUDS, &format!("{NIGHT}{AFTER_CLOUDS}"), 1);
+    out.push_str(LAMPS_WGSL);
+    Cow::Owned(out)
 }
 
 #[cfg(test)]
@@ -204,6 +258,22 @@ mod tests {
                 });
             });
         }
+    }
+
+    #[test]
+    fn cloud_form_lamp_grid_lights_the_cloud_over_the_streets() {
+        // 400 lamps of 8,000 cd in one square kilometre, a city block's spacing
+        let lamps = (0..400).map(|i| ([f64::from(i % 20) * 50.0, 8.0, f64::from(i / 20) * 50.0], 8000.0));
+        let g = lamp_grid(lamps);
+        assert_eq!(g.len(), 4 + GRID * GRID);
+        let at = |x: f64, z: f64| {
+            let (i, j) = (((x - f64::from(g[0])) / CELL_M).floor() as usize, ((z - f64::from(g[1])) / CELL_M).floor() as usize);
+            g[4 + j * GRID + i]
+        };
+        // a lit city's cloud base reads a few tenths of a cd/m2 to about one; far out it is dark
+        assert!((0.3..1.5).contains(&at(500.0, 500.0)), "{}", at(500.0, 500.0));
+        assert_eq!(at(5000.0, 5000.0), 0.0);
+        assert_eq!(lamp_grid(std::iter::empty()).len(), 4 + GRID * GRID);
     }
 
     #[test]
