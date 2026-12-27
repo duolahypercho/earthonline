@@ -794,6 +794,23 @@ fn clear_dog_pos(
     None
 }
 
+/// `color`'s outfit (the shader reads `!color`: wardrobe.wgsl `dress_cloth`)
+/// with its trousers dark blue (bits 8..10: 2) and its shoes the darkest
+/// (bits 15..19: 0), whose sole is pale.
+fn in_jeans(color: u32) -> u32 {
+    let code = (!color & 0x00ff_ffff & !(7 << 8 | 31 << 15)) | 2 << 8;
+    !code
+}
+
+#[cfg(test)]
+#[test]
+fn the_staged_walker_wears_jeans_and_dark_shoes() {
+    for color in [0u32, 0xff12_3456, 0xffff_ffff] {
+        let code = !in_jeans(color) & 0x00ff_ffff;
+        assert_eq!(((code >> 8) & 7, (code >> 15) & 31, code & 0xff), (2, 0, !color & 0xff));
+    }
+}
+
 /// (a clip's `dog_walk`) One walker with a leashed bulldog, `speed` m/s from
 /// `from` toward `to` (surveyed x, z), `t` seconds after the clip starts.
 pub(crate) fn dog_walk(lib: &Library, ground: &Ground, decks: Option<&Decks>, focus: [f64; 3], (from, to, speed): ([f64; 2], [f64; 2], f64), t: f64, out: &mut Vec<GpuAgent>) {
@@ -808,6 +825,8 @@ pub(crate) fn dog_walk(lib: &Library, ground: &Ground, decks: Option<&Decks>, fo
     let moving = if travel < len { speed } else { 0.0 };
     let mut placed = Vec::new();
     if let Some(owner) = emit_walker(lib, ground, decks, focus, &casual, 0, "clip-dogwalker", pos, yaw, moving, travel, style, None, false, 0.0, &mut placed, out) {
+        // the staged walker is seen close: dark blue jeans and dark running shoes
+        out[owner].color = in_jeans(out[owner].color);
         emit_leashed_dog(lib, ground, decks, focus, owner, pos, fwd, [-fwd[1], fwd[0]], 0.56, yaw, moving, travel, false, out);
     }
 }
