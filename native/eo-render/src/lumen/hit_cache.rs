@@ -323,6 +323,7 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
             }
             if !misses {
                 crate::room_bounce_mean::light(&mut s, self.at);
+                crate::room_sun_patch::light(&mut s);
             }
             return s;
         }
@@ -331,6 +332,9 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
         swap(&mut s, KEEP, &format!("lr_keep({KEEP})"));
         if by_ray_named {
             by_ray(&mut s);
+        }
+        if !misses {
+            crate::room_sun_patch::light(&mut s);
         }
         if ol_misses {
             s.push_str(crate::wgsl!("one_light_cache.wgsl"));

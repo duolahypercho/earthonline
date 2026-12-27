@@ -306,3 +306,15 @@ fn lumen_hit_regions_take_a_binding_of_their_own() {
     }
     assert!(!include_str!("waves.rs").contains(&format!("@binding({own})")));
 }
+
+#[test]
+fn room_sun_patch_kernels_validate_and_fit_the_stage() {
+    let seen = std::cell::Cell::new(0);
+    crate::room_sun_patch::with(true, || crate::one_light_cache::with_launched(|| each(|kernel, entry, text, _| {
+        if text.contains("fn rsp_patch(") {
+            assert!(validate(text, entry) <= BUFFERS, "{kernel} {entry}");
+            seen.set(seen.get() + 1);
+        }
+    })));
+    assert!(seen.get() > 0, "no kernel took the sun's patch");
+}

@@ -259,6 +259,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["room_lamp_limit"] = json!(eo_render::room_lamp_limit::cap());
     status["ray_true_albedo"] = json!(eo_render::ray_true_albedo::on());
     status["room_cell_memory"] = json!(eo_render::room_cell_memory::on());
+    status["room_sun_patch"] = json!(eo_render::room_sun_patch::on());
     status["bulb_light"] = json!(eo_render::bulb_light::on());
     status["room_contact_shade"] = json!(eo_render::room_contact_shade::percent());
     status["thin_cloth_light"] = json!(eo_render::thin_cloth::percent());
