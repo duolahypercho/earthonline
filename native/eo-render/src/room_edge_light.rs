@@ -62,11 +62,14 @@ pub(crate) fn gather(mut s: String) -> String {
     if !(on() && crate::look::shader_features().interior_volumes_active() && s.contains(VALID) && s.contains(TOTAL)) {
         return s;
     }
-    swap(&mut s, VALID, "            distances[i] = abs(dot(c.xyz - position, normal));\n            valid[i] = pow(max(dot(normalize(textureLoad(rt_gb_n, p, 0).xyz * 2. - 1.), normal), 0.), 4.);\n");
+    swap(&mut s, VALID, &format!("            distances[i] = abs(dot(c.xyz - position, normal));\n{FACED}"));
     swap(&mut s, TOTAL, "    if (total >= SUPPORT) {\n        sample.weights /= total;\n");
     s.push_str(&format!("\nconst SUPPORT: f32 = {SUPPORT:?};\n"));
     s
 }
+
+/// How a probe counts by its facing (`lumen::probe_share` reads the group's own copy of it).
+pub(crate) const FACED: &str = "            valid[i] = pow(max(dot(normalize(textureLoad(rt_gb_n, p, 0).xyz * 2. - 1.), normal), 0.), 4.);\n";
 
 /// The least share of the four probes' weight a pixel accepts.
 pub(crate) const SUPPORT: f32 = 0.35;
@@ -254,6 +257,25 @@ mod tests {
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
         }));
+    }
+
+    /// The pass that reads each probe once a group (`--lumen-probe-share`) edits the same lines: a
+    /// game with both stopped at its start.
+    #[test]
+    fn room_edge_light_gather_shares_its_probes() {
+        use crate::rt_gi::lumen;
+        let features = ShaderFeatures { rt_gi: true, surface_lighting: true, interior_volumes: true, interior_pbr: true, radiance_cache: true, light_field: true, ..ShaderFeatures::NONE };
+        with_shader_features(features, || crate::rt_gi::with_lumen_screen_probes(true, || crate::rt_gi::with_lumen_probe_visibility(true, || {
+            for on in [false, true] {
+                let listing = lumen::speed::deferring_integrate(with(on, || crate::rt_gi::lumen_source(false, false)));
+                assert_eq!(listing.contains(FACED), on);
+                let shared = lumen::probe_share::source(&listing);
+                assert_eq!((shared.contains("lg_face[lane] ="), shared.contains(FACED)), (on, false));
+                for text in [&shared, &lumen::wide::source(&shared, 64)] {
+                    crate::cache_visibility_test::validate(text);
+                }
+            }
+        })));
     }
 
     #[test]
