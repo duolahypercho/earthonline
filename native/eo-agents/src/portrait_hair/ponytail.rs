@@ -143,8 +143,6 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn flyaways_follow_the_inside_of_the_ponytail_bend() {
         for index in [28, 110] {

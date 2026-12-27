@@ -84,6 +84,8 @@ pub struct Installed {
     tiled_heads: bool,
     // Content digests may differ across exports of exactly the same face.
     faces: Vec<Option<FaceKey>>,
+    // One entry per verified source before attaching garments and grooms.
+    origins: Vec<HeadOrigin>,
     // Local indices into the same vertex/morph streams, keyed by mesh ID.
     // These authored translucent surfaces have no opaque crowd material.
     pub(crate) eye_overlays: BTreeMap<u32, Vec<u32>>,
@@ -217,10 +219,27 @@ impl Installed {
         self.appearances.is_some()
     }
 
-    /// The fitted source underlying a registered appearance.
+    /// Base head DNA digest. Several fits can use one source.
+    pub fn source_head(&self, slot: usize) -> Option<&str> {
+        Some(&self.origins.get(self.target_index(slot)?)?.dna)
+    }
+
+    /// Stable across repacking, texture resolutions, hair and clothing.
+    pub fn fitted_head(&self, slot: usize) -> Option<&str> {
+        Some(&self.origins.get(self.target_index(slot)?)?.fit)
+    }
+
+    /// Source body classification, independent of the native fit controls.
+    pub fn source_male(&self, slot: usize) -> Option<bool> {
+        self.origins.get(self.target_index(slot)?)?.male
+    }
+
     /// A resident can share the source identity of a higher detail actor.
     /// Keep its index stable, but never cast that person a second time.
     pub fn shares_face(&self, slot: usize, portraits: &Self) -> bool {
+        if let Some(key) = self.fitted_head(slot) {
+            return portraits.origins.iter().any(|p| p.fit == key);
+        }
         self.target_index(slot)
             .and_then(|i| self.faces.get(i))
             .and_then(Option::as_ref)
@@ -321,6 +340,24 @@ struct FaceKey {
     identity: u64,
 }
 
+#[derive(Clone, Debug)]
+struct HeadOrigin {
+    dna: String,
+    fit: String,
+    male: Option<bool>,
+}
+
+impl HeadOrigin {
+    fn new(dna: &str, face: Option<&FaceKey>, male: Option<bool>) -> Self {
+        // Serialized PCA output can differ between exports of the same fit.
+        // Including the input DNA prevents collisions between source sets.
+        let fit = face.map_or_else(|| dna.to_owned(), |key| {
+            hex_digest(format!("{dna}/{}/{}/{}", key.generator, key.seed, key.identity).as_bytes())
+        });
+        Self { dna: dna.to_owned(), fit, male }
+    }
+}
+
 impl FaceKey {
     fn read(proof: &serde_json::Value) -> Option<Self> {
         let id = &proof["inputs"]["identity"];
@@ -360,13 +397,19 @@ fn profile_cut(hair: crate::PortraitHair, identity: u64, build: crate::humans::B
     }
 }
 
+fn hair_index(face: Option<&FaceKey>, target: usize) -> usize {
+    // Source identities start at one. A solo export has target zero even
+    // when the same head appears second in a resident collection.
+    face.map_or(target, |key| key.identity.saturating_sub(1) as usize)
+}
+
 fn portrait_cut(hair: crate::PortraitHair, target: usize) -> crate::PortraitHair {
-    // The first two heads show the bun and side part. Use the same mix as the
-    // ordinary cast and use target order even when looks are listed out of order.
+    // The first two heads show the bun and side part. Keep the primary cut
+    // through changes to the fitted frame, quality level and wardrobe seed.
     let index = match target {
         1 => 3,
         2 => 2,
-        _ => target + 1,
+        _ => target.saturating_add(1),
     };
     hair.resolve(index)
 }
@@ -1548,13 +1591,21 @@ impl Library {
             }
             verify_licenses(cast_root, &provenance)?;
             let face = FaceKey::read(&provenance);
-            if (portraits || residents) && targets > 1 {
+            if portraits || residents {
+                ensure!(
+                    provenance["inputs"].get("identity").is_none() || face.is_some(),
+                    "invalid fitted identity for {}", actor.name
+                );
                 ensure!(
                     face.is_none() || !installed.faces.contains(&face),
                     "duplicate fitted face in the same collection"
                 );
                 verify_portrait_identity(&provenance, &mut identities)
                     .with_context(|| format!("checking {}", actor.name))?;
+                let dna = provenance["inputs"]["face"]["sha256"].as_str()
+                    .filter(|s| valid_sha256(s)).context("missing source head digest")?;
+                let male = actor.male.or_else(|| actor.hero.as_ref().map(|h| h.male));
+                installed.origins.push(HeadOrigin::new(dna, face.as_ref(), male));
             }
             installed.faces.push(face);
             if let Some(dir) = profile {
@@ -1637,9 +1688,11 @@ impl Library {
             } else {
                 None
             };
-            let cut = match (residents, build, installed.faces[target].as_ref()) {
-                (true, Some(profile), Some(key)) => profile_cut(hair, key.identity.wrapping_add(if alternate { 5 } else { 0 }), profile),
-                _ => portrait_cut(hair, target),
+            let face = installed.faces[target].as_ref();
+            let hair_index = hair_index(face, target);
+            let cut = match (alternate, build, face) {
+                (true, Some(profile), Some(key)) => profile_cut(hair, key.identity.wrapping_add(5), profile),
+                _ => portrait_cut(hair, hair_index),
             };
             let replace_hair = residents && cut != crate::PortraitHair::Source;
             let mut mesh = if let Some(registry) = &assembly {
@@ -1696,10 +1749,10 @@ impl Library {
                 if residents {
                     ensure!(groom.is_none(), "unexpected measured scalp in background collection");
                     let hero = actor.hero.as_ref().context("missing resident head")?;
-                    Some(haircut::bind_crowd(&mut mesh, hero, cut, target)?)
+                    Some(haircut::bind_crowd(&mut mesh, hero, cut, hair_index)?)
                 } else {
                     let id = groom.context("missing scalp for the selected cut")?;
-                    Some(haircut::bind(&mut mesh, &mut builder.lib.strand_grooms[id], cut, target)?)
+                    Some(haircut::bind(&mut mesh, &mut builder.lib.strand_grooms[id], cut, hair_index)?)
                 }
             } else {
                 None
@@ -1989,7 +2042,6 @@ impl Library {
             let male = actor
                 .male
                 .unwrap_or_else(|| actor.hero.as_ref().is_some_and(|h| h.male));
-            let male = build.map_or(male, |p| p.frame < 0.);
             let sex = if male { "male-" } else { "female-" };
             let prefix = if residents { "metahuman-resident" } else { "metahuman" };
             lib.meta.model_names.push(format!("{prefix}-{sex}{name}"));
@@ -2004,7 +2056,9 @@ impl Library {
                     has_morphs: !mesh.morphs.deltas.is_empty(),
                     // Keep the native photometric iris path for faces whose
                     // eyes have independent charts and signed iris coordinates.
-                    is_male: male,
+                    // Animation uses the fitted frame. The model name and
+                    // source inventory describe the authored body.
+                    is_male: build.map_or(male, |p| p.frame < 0.),
                     iris_color_idx: u8::MAX,
                     default_grooms: [u32::MAX; 4],
                     ..Default::default()
@@ -2131,6 +2185,25 @@ mod validation_tests {
                 assert_eq!(portrait_cut(cut, head), cut);
             }
         }
+    }
+
+    #[test]
+    fn primary_cut_and_fit_survive_repacking_and_role_changes() {
+        use crate::PortraitHair::{All, Bun, SidePart, Source, Varied};
+        let mut key = FaceKey { generator: "ca".repeat(32), seed: 42, identity: 2 };
+        for slot in [0, 1, 7] {
+            let head = hair_index(Some(&key), slot);
+            assert_eq!(portrait_cut(Varied, head), SidePart);
+            assert_eq!(portrait_cut(All, head), SidePart);
+            assert_eq!(portrait_cut(Bun, head), Bun);
+        }
+        let dna = "ab".repeat(32);
+        let lead = HeadOrigin::new(&dna, Some(&key), Some(false));
+        assert_eq!(lead.fit, HeadOrigin::new(&dna, Some(&key), None).fit);
+        assert_ne!(lead.fit, HeadOrigin::new(&"ef".repeat(32), Some(&key), None).fit);
+        key.identity = 3;
+        assert_eq!(portrait_cut(Varied, hair_index(Some(&key), 0)), Source);
+        assert_ne!(lead.fit, HeadOrigin::new(&dna, Some(&key), None).fit);
     }
 
     #[test]

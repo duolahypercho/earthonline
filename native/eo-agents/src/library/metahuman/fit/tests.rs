@@ -48,6 +48,15 @@ fn metahuman_crowd_fits_one_look_per_head_and_keeps_the_player() {
         assert_eq!(lib.meta.people_models.len(), lib.meta.family_heights.len());
         assert_eq!(lib.hd_heads.len(), old_layers + if mixed { 1 } else { heads });
         assert_eq!(lib.meta.metahuman_actor.is_some(), mixed);
+        let fitted: std::collections::BTreeSet<_> = (0..heads).map(|slot| cast.fitted_head(slot).unwrap()).collect();
+        assert_eq!(fitted.len(), heads);
+        if let Some(lead) = &lib.meta.metahuman_actor {
+            let matches: Vec<_> = (0..heads).filter(|&slot| cast.shares_face(slot, lead)).collect();
+            assert_eq!(matches.len(), 1);
+            assert_eq!(cast.fitted_head(matches[0]), lead.fitted_head(0));
+            assert_eq!(cast.source_head(matches[0]), lead.source_head(0));
+            assert_eq!(lead.portrait_hair_for(player), Some(PortraitHair::Bun));
+        }
         for (slot, &model) in cast.models.iter().enumerate() {
             assert_eq!(cast.target_index(slot), Some(slot));
             let live = cast.portrait_mesh_for(model);

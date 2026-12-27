@@ -281,6 +281,7 @@ impl Registry {
     // provider, then advances through a prebuilt pool on invalid handles.
     // Derive the fallback cursor from the resident's stable wardrobe code.
     // Mutating a global cursor would change identities on cell reentry.
+    #[cfg(test)]
     pub(super) fn acquire(&self, outfit: u32, provider: usize) -> usize {
         if provider < self.len() {
             provider
