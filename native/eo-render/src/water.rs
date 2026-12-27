@@ -2067,6 +2067,7 @@ impl WaterGpu {
                 None => near_sea && cam.eye.y < sea,
             };
             st.drain_age = st.drain.age(under, cam.eye, time);
+            crate::water_line::set_age(st.drain_age as f32);
         }
         let recent = st.always || near_sea
             || match st.seen {
