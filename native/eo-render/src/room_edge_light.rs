@@ -11,8 +11,10 @@
 //! With the switch such a pixel in an interior volume takes the incident light of places of the
 //! same surface within 15 px: on its plane within 2 cm and facing its way within 10 degrees. Never
 //! of another surface, whose light is another's, and the light only, so its own albedo is applied
-//! once. Where there is none (a slat or spindle thinner than the half-resolution spacing) the pixel
-//! stays as without the switch. The mirror part is not touched: an earlier form put the gathered
+//! once. Where there is none (a slat, leg or spindle thinner than the half-resolution spacing) it
+//! takes the places within 0.25 m of it that face within 60 degrees of its way (the rest of the
+//! chair, the rail's post), by their distance; a wall or floor further off or turned away gives
+//! nothing, and with neither the pixel stays as without the switch. The mirror part is not touched: an earlier form put the gathered
 //! light in place of the drawn environment where the mirror ray had no sample, which turned a
 //! blind over a window red and speckled a glossy fridge front. No ray and no pass more; up to 225
 //! reads for the few pixels that had none.
@@ -88,6 +90,10 @@ fn rc_room_edge(p: vec2i, at: vec3f, n: vec3f) -> RcSample {
     var sum = vec4f(0.);
     var wsum = 0.;
     var directional = 0.;
+    // for a thing too thin to have a place of its own: what is near it and faces its way
+    var near = vec4f(0.);
+    var near_w = 0.;
+    var near_d = 0.;
     for (var dy = -7; dy <= 7; dy++) {
         for (var dx = -7; dx <= 7; dx++) {
             let q = p / 2 + vec2i(dx, dy);
@@ -96,21 +102,32 @@ fn rc_room_edge(p: vec2i, at: vec3f, n: vec3f) -> RcSample {
             if (!(z.r > 0.)) { continue; }
             let full = min(q * 2, fd - 1);
             let g = textureLoad(rc_gb_n, full, 0);
-            if (g.a < .25 || dot(n, normalize(g.xyz * 2. - 1.)) < .985) { continue; }
+            let facing = dot(n, normalize(g.xyz * 2. - 1.));
+            if (g.a < .25 || facing < .5) { continue; }
             let uv = (vec2f(full) + .5) / vec2f(fd);
             let far = look.inv_view_proj * vec4f(uv.x * 2. - 1., 1. - uv.y * 2., 1., 1.);
             let ray = far.xyz / far.w;
             let there = ray * (z.r / max(dot(ray, look.cam_fwd.xyz), 1e-6));
-            if (abs(dot(there - at, n)) > .02) { continue; }
             let light = textureLoad(rc_gi, q, 0);
             if (!(max(light.r, max(light.g, light.b)) > 0.)) { continue; }
+            let off = length(there - at);
+            if (off < .25) {
+                let nw = exp(-off / .06) * facing * facing;
+                near += light * nw;
+                near_d += z.g * nw;
+                near_w += nw;
+            }
+            if (facing < .985 || abs(dot(there - at, n)) > .02) { continue; }
             let w = exp(-f32(dx * dx + dy * dy) / 18.);
             sum += light * w;
             directional += z.g * w;
             wsum += w;
         }
     }
-    if (!(wsum > 0.)) { return rc_value(vec4f(0.), 0.); }
+    if (!(wsum > 0.)) {
+        if (!(near_w > 1e-4)) { return rc_value(vec4f(0.), 0.); }
+        return RcSample(near / near_w, 1., near_d / near_w);
+    }
     return RcSample(sum / wsum, 1., directional / wsum);
 }
 ";
@@ -173,7 +190,27 @@ mod tests {
         }
         assert!(seen.iter().all(|&n| n > 500), "{seen:?}");
         assert!(FILL.contains("dy = -7; dy <= 7") && FILL.contains("> .02) { continue; }") && FILL.contains("< .985"), "the shader's numbers");
+        assert!(FILL.contains("facing < .5") && FILL.contains("off < .25") && FILL.contains("exp(-off / .06) * facing * facing"), "a thin thing's");
         assert_eq!((REACH, PLANE_M, FACING), (7, 0.02, 0.985));
+    }
+
+    /// A chair's spindle no half-resolution place falls on takes the light of its own chair
+    /// beside it, not of the wall 0.8 m behind or the floor turned away.
+    #[test]
+    fn room_edge_light_gives_a_thin_thing_the_light_near_it() {
+        // (place from the spindle's pixel in m, its normal . the spindle's, its light)
+        let places = [([0.08, 0.02, 0.0], 0.9_f32, 40.0_f32), ([-0.12, 0.0, 0.05], 0.8, 50.0), ([0.0, 0.0, 0.8], 1.0, 400.0), ([0.0, -0.1, 0.0], 0.0, 300.0)];
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for (at, facing, light) in places {
+            let off = at.iter().map(|x: &f32| x * x).sum::<f32>().sqrt();
+            if facing >= 0.5 && off < 0.25 {
+                let w = (-off / 0.06).exp() * facing * facing;
+                sum += light * w;
+                weight += w;
+            }
+        }
+        let got = sum / weight;
+        assert!((40.0..50.0).contains(&got), "{got}");
     }
 
     #[test]
