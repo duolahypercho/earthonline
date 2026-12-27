@@ -152,22 +152,25 @@ pub fn strongest(cage: &Cage, v: usize) -> [u32; DENT_WEIGHTS] {
 /// trim and seals of a dented panel stay behind it and not show through as dark specks (their
 /// triangles are longer than the skin's, and chord the dent); and how deep under it counts, m.
 const SINK: f64 = 1.25;
-const UNDER_M: [f32; 2] = [0.004, 0.08];
+const UNDER_M: [f32; 2] = [0.008, 0.09];
 
-/// Weights that add to `SINK` for every vertex of `body` that paint or glass, facing out, covers
-/// (`UNDER_M`): the wheels are left alone. The vertices' count.
+/// Every vertex of `body` that paint facing out covers (`UNDER_M`) moves as that paint does,
+/// `SINK` times as far: the weights of the covering triangle's nearest corner, so that the two
+/// keep their gap whatever the cage says of the sheet itself. Glass covers nothing (a pillar's
+/// trim behind it is seen through it), and the wheels are left alone. The vertices' count.
 pub fn sink_inner(body: &crate::vehicles::CookedBody, words: &mut [[u32; DENT_WEIGHTS]]) -> usize {
     const CELL: f32 = 0.1;
-    let skin: Vec<bool> = body.material_names.iter().map(|n| n.starts_with("VehiclePaint") || n.starts_with("VehicleLivery") || n.starts_with("VehicleGlass")).collect();
+    let skin: Vec<bool> = body.material_names.iter().map(|n| n.starts_with("VehiclePaint") || n.starts_with("VehicleLivery")).collect();
     let (min, max) = (Vec3::from(body.min), Vec3::from(body.max));
     let height = min.y + 0.4 * (max.y - min.y);
     let (rear, front) = (min.z + 1.0, (max.z - 1.0).max(min.z + 1.0));
     // away from the body's long axis, at `p`
     let out = |p: Vec3| (p - Vec3::new(0.0, height, p.z.clamp(rear, front))).normalize_or_zero();
     let cell = |p: Vec3| (p / CELL).floor().as_ivec3();
-    let mut grid: HashMap<glam::IVec3, Vec<[Vec3; 3]>> = HashMap::new();
-    for t in body.opaque.chunks_exact(3).chain(body.glass.chunks_exact(3)) {
-        let v = [0, 1, 2].map(|k| body.vertices[t[k] as usize]);
+    let mut grid: HashMap<glam::IVec3, Vec<([Vec3; 3], [usize; 3])>> = HashMap::new();
+    for t in body.opaque.chunks_exact(3) {
+        let at = [0, 1, 2].map(|k| t[k] as usize);
+        let v = at.map(|i| body.vertices[i]);
         if !skin.get((v[0].tag & 0xffff) as usize).copied().unwrap_or(false) {
             continue;
         }
@@ -180,26 +183,54 @@ pub fn sink_inner(body: &crate::vehicles::CookedBody, words: &mut [[u32; DENT_WE
         for x in a.x..=b.x {
             for y in a.y..=b.y {
                 for z in a.z..=b.z {
-                    grid.entry(glam::IVec3::new(x, y, z)).or_default().push(p);
+                    grid.entry(glam::IVec3::new(x, y, z)).or_default().push((p, at));
                 }
             }
         }
     }
-    let covered = |p: Vec3| {
+    // the corner of the paint over `p`, the nearest one
+    let cover = |p: Vec3| -> Option<usize> {
         let way = out(p);
         let (from, to) = (p + way * UNDER_M[0], p + way * UNDER_M[1]);
         let (a, b) = (cell(from.min(to)), cell(from.max(to)));
-        (a.x..=b.x).any(|x| (a.y..=b.y).any(|y| (a.z..=b.z).any(|z| grid.get(&glam::IVec3::new(x, y, z)).is_some_and(|list| list.iter().any(|&t| crate::vehicles::segment_meets(from, to, t))))))
-    };
-    let mut sunk = 0;
-    for (v, w) in body.vertices.iter().zip(words.iter_mut()) {
-        if (1..=8).contains(&((v.tag >> 16) & 0xff)) || *w == [0; DENT_WEIGHTS] || !covered(Vec3::from(v.pos)) {
-            continue;
+        for x in a.x..=b.x {
+            for y in a.y..=b.y {
+                for z in a.z..=b.z {
+                    for (t, at) in grid.get(&glam::IVec3::new(x, y, z)).into_iter().flatten() {
+                        if segment_meets(from, to, *t) {
+                            return (0..3).min_by(|&i, &j| t[i].distance_squared(p).total_cmp(&t[j].distance_squared(p))).map(|k| at[k]);
+                        }
+                    }
+                }
+            }
         }
-        *w = heavier(*w, SINK);
-        sunk += 1;
+        None
+    };
+    let found: Vec<(usize, usize)> = body.vertices.iter().zip(words.iter()).enumerate()
+        .filter(|(_, (v, _))| !(1..=8).contains(&((v.tag >> 16) & 0xff)))
+        .filter_map(|(i, (v, _))| cover(Vec3::from(v.pos)).map(|c| (i, c)))
+        .filter(|&(_, c)| words[c] != [0; DENT_WEIGHTS])
+        .collect();
+    let sunk: Vec<(usize, [u32; DENT_WEIGHTS])> = found.iter().map(|&(i, c)| (i, heavier(words[c], SINK))).collect();
+    for &(i, w) in &sunk {
+        words[i] = w;
     }
-    sunk
+    sunk.len()
+}
+
+/// Whether the segment meets the triangle, from either side.
+fn segment_meets(from: Vec3, to: Vec3, t: [Vec3; 3]) -> bool {
+    let (d, e1, e2) = (to - from, t[1] - t[0], t[2] - t[0]);
+    let h = d.cross(e2);
+    let det = e1.dot(h);
+    if det.abs() < 1e-12 {
+        return false;
+    }
+    let s = from - t[0];
+    let u = s.dot(h) / det;
+    let q = s.cross(e1);
+    let (v, along) = (d.dot(q) / det, e2.dot(q) / det);
+    u >= -1e-4 && v >= -1e-4 && u + v <= 1.0001 && (0.0..=1.0).contains(&along)
 }
 
 /// `w` with every weight `by` times as much. A weight holds at most `FULL`: what the strongest

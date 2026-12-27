@@ -278,8 +278,8 @@ pub const DRAWN_ENERGY_SHARE: f64 = 0.15;
 pub const DRAWN_ENERGY_J: [f64; 2] = [200_000.0, 450_000.0];
 
 /// A front wheel bends where a hard hit reaches it: not at all under the first drawn depth (m),
-/// fully from the second. Estimates: a wheel's arch starts some 0.15 m behind a front's face.
-pub const WHEEL_BEND_M: [f64; 2] = [0.15, 0.4];
+/// fully from the second. Estimates: at a 0.22 m dent, a town-speed hit, the wheel leans some 9 deg.
+pub const WHEEL_BEND_M: [f64; 2] = [0.08, 0.25];
 
 /// How bent the wheel centred at `wheel` (model frame) is by `dents`, 0 to 1: by the deepest of
 /// those that came at it, from ahead or from its own side.

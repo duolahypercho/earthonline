@@ -534,7 +534,7 @@ pub fn hide_inner_paint(body: &mut CookedBody) -> usize {
 }
 
 /// Whether the segment meets the triangle, from either side.
-pub(crate) fn segment_meets(from: Vec3, to: Vec3, t: [Vec3; 3]) -> bool {
+fn segment_meets(from: Vec3, to: Vec3, t: [Vec3; 3]) -> bool {
     let (d, e1, e2) = (to - from, t[1] - t[0], t[2] - t[0]);
     let h = d.cross(e2);
     let det = e1.dot(h);

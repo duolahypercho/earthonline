@@ -206,3 +206,100 @@ fn a_car_woken_deep_inside_a_standing_one_is_not_thrown() {
     println!("woken at {speed} m/s, 1.5 m inside a standing car: leans {most:.1} deg at most, a body at the end: {body}");
     assert!(most < 15.0 && body, "{most} {body}");
 }
+
+/// The editor is told there is no room where a car is half a metre inside another.
+#[test]
+fn a_place_inside_another_car_is_no_room() {
+    let mut world = CollisionWorld::new(Arc::new(LevelRoad), Arc::new(BuildingSet::empty()), 1);
+    world.load_blocking(DVec3::ZERO, 78.0);
+    let mut player = Player::new(DVec3::new(20.0, 0.0, 0.0), 0.0);
+    player.spawn_config = VehicleConfig { model: VehicleModel::Sedan, ..Default::default() };
+    let spec = TrafficModel::Road(VehicleModel::Sedan).reference();
+    player.spawn_vehicle(&mut world, 0.0, 0.0, 0.0);
+    for _ in 0..60 {
+        player.fixed_step(&mut world, &StepInput::default());
+    }
+    assert!(!world.car_fits(&spec, DVec3::new(spec.width - 0.5, 0.0, 0.0), 0.0), "half a metre in is no room");
+    assert!(world.car_fits(&spec, DVec3::new(spec.width + 0.3, 0.0, 0.0), 0.0), "beside it is room");
+}
+
+/// The launch seen on 35th Avenue (26 Dec): a van set down across two cars parked at the kerb,
+/// the player coming up to them. Printed: the highest it goes and how fast, and what touches it
+/// and what its wheels stand on at the step that throws it.
+#[test]
+fn a_van_set_down_into_parked_cars_stays_on_the_road() {
+    let mut world = CollisionWorld::new(Arc::new(LevelRoad), Arc::new(BuildingSet::empty()), 1);
+    world.load_blocking(DVec3::new(0.0, 0.0, 40.0), 140.0);
+    let mut player = Player::new(DVec3::ZERO, 0.0);
+    player.spawn_config = VehicleConfig { model: VehicleModel::Sedan, ..Default::default() };
+    let ours = player.spawn_vehicle(&mut world, 0.0, 0.0, 0.0);
+    player.enter_vehicle(ours);
+    let (length, width) = (4.85_f32, 1.84_f32);
+    let parked = |id: u64, z: f32| TrafficTarget {
+        model: TrafficModel::Road(VehicleModel::Sedan),
+        speed: 0.0,
+        parked: true,
+        pose: TrafficPose {
+            id,
+            datum: [-6.0, 0.0, z],
+            yaw: 0.0,
+            pitch: 0.0,
+            chassis: TrafficChassis::Mesh {
+                min: Vec3::new(-width / 2.0, 0.20, -length / 2.0),
+                max: Vec3::new(width / 2.0, 1.45, length / 2.0),
+                wheels: [[width * 0.43, length * 0.30], [-width * 0.43, length * 0.30], [width * 0.43, -length * 0.28], [-width * 0.43, -length * 0.28]],
+                wheel_radius: 0.34,
+                cabin: None,
+            },
+        },
+    };
+    let targets = [parked(31, 75.2), parked(32, 80.8)];
+    let mut scripted = TrafficBodies::default();
+    let mut step = |world: &mut CollisionWorld, player: &mut Player, throttle: f64| {
+        let near = player.vehicles[ours].datum(world);
+        ContactTraffic::sync(world, &mut scripted, near, 15.0, Default::default(), targets);
+        player.fixed_step(world, &StepInput { throttle, ..Default::default() });
+    };
+    for _ in 0..30 {
+        step(&mut world, &mut player, 0.0);
+    }
+    // across the lane and into both
+    let van = player.vehicles.len();
+    let spec = TrafficModel::Road(VehicleModel::DeliveryVan).reference();
+    player.vehicles.push(eo_player::vehicle::Vehicle::spawn(&mut world, spec, DVec3::new(-5.0, 0.0, 78.0), std::f64::consts::FRAC_PI_2));
+    let (mut highest, mut fastest, mut told) = (0.0_f64, 0.0_f64, 0);
+    let (rest, mut up) = (player.vehicles[van].datum(&world).y, 0.0_f32);
+    for tick in 0..300 {
+        step(&mut world, &mut player, if tick < 240 { 0.6 } else { 0.0 });
+        let v = &player.vehicles[van];
+        let body = &world.physics.bodies[v.body];
+        let speed = body.linvel();
+        highest = highest.max(v.datum(&world).y - rest);
+        fastest = fastest.max(f64::from(speed.length()));
+        if speed.y - up > 0.3 && told < 6 {
+            told += 1;
+            println!("step {tick}: up {:.2} -> {:.2} m/s, at {:.2} m", up, speed.y, v.datum(&world).y - rest);
+            for &c in body.colliders() {
+                for pair in world.physics.narrow_phase.contact_pairs_with(c) {
+                    if !pair.has_any_active_contact() {
+                        continue;
+                    }
+                    let other = if pair.collider1 == c { pair.collider2 } else { pair.collider1 };
+                    let kind = world.physics.colliders[other].parent().map(|b| world.physics.bodies[b].body_type());
+                    for m in pair.solver_manifolds() {
+                        let (j, deep) = m.points.iter().fold((0.0_f32, 0.0_f32), |(j, d), p| (j + p.data.impulse, d.min(p.dist)));
+                        println!("   against {kind:?}: normal {:?}, impulse {j:.0} N s, deepest {deep:.2} m", m.data.normal);
+                    }
+                }
+            }
+            for (k, w) in v.controller.wheels().iter().enumerate() {
+                let r = w.raycast_info();
+                let ground = r.ground_object.map(|g| world.physics.colliders[g].collision_groups().memberships);
+                println!("   wheel {k}: down {}, on {ground:?}, spring {:.2} m, force {:.0} N", r.is_in_contact, r.suspension_length, w.wheel_suspension_force);
+            }
+        }
+        up = speed.y;
+    }
+    println!("the van: at most {fastest:.2} m/s and {highest:.2} m up");
+    assert!(highest < 1.0, "thrown {highest} m up at {fastest} m/s");
+}

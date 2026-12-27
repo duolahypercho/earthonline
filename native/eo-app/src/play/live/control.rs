@@ -672,7 +672,13 @@ impl Session {
                     continue;
                 }
             };
+            // made inside a car that is there, one of the two would be thrown
+            if !cw.car_fits(&spec, datum, (obj.yaw as f64).to_radians()) {
+                eprintln!("live: {body}: not placed, another car is there");
+                continue;
+            }
             player.vehicles.push(eo_player::vehicle::Vehicle::spawn(cw, spec, datum, (obj.yaw as f64).to_radians()));
+            cw.physics.detect_collisions(&(), &());
             let id = player.vehicles.len() - 1;
             visual.set_vehicle_override(id, body, format!("#{}", obj.color));
             if let Some(p) = obj.paint() {
