@@ -2338,6 +2338,29 @@ fn street_walker_index(slots: &[eo_agents::feed::WalkerSlot], key: u64) -> Resul
     Ok(index)
 }
 
+fn follows_portrait_eyes(spec: &Value) -> Result<bool> {
+    let Some(v) = spec.get("follow_eyes") else { return Ok(false) };
+    let follow = v.as_bool().context("follow_eyes must be a boolean")?;
+    anyhow::ensure!(!follow || (spec["npc"] == "portrait" && spec.get("aim_height_m").is_none()),
+        "follow_eyes requires a portrait without an explicit aim_height_m");
+    Ok(follow)
+}
+
+/// The initial shot promotes the framed person to a nearby live slot.
+/// Use the uploaded skin transforms after that change. Keep the camera
+/// at the unobstructed position selected in the world.
+fn framed_eyes(io: &Io, framed: &Value) -> Result<(Vec3, Vec3)> {
+    let key = framed["walker_id"].as_u64().context("missing portrait subject")?;
+    let model = u32::try_from(framed["model"].as_u64().context("missing fitted model")?)?;
+    let index = street_walker_index(io.agents.capture_walker_slots(), key)?;
+    let lib = io.agents.lib.as_deref().context("missing agent library")?;
+    let base = lib.meta.hero_models.iter().find(|h| h.model == model).context("missing live model")?.base_vertex;
+    let bind = lib.meta.metahuman_actor.as_ref().and_then(|c| c.actor_bind(model)).context("missing actor bind")?;
+    io.renderer.agents.get().and_then(|people| people.hero())
+        .and_then(|hero| hero.uploaded_face_frame(model, base, index, bind))
+        .with_context(|| format!("missing live face for walker {key}, model {model}"))
+}
+
 fn portrait_aim_height(spec: &Value, default: f32, crown_m: f32) -> Result<f32> {
     let Some(aim) = spec.get("aim_height_m") else { return Ok(default) };
     let metres = aim.as_f64().filter(|m| m.is_finite()).context("portrait aim_height_m must be finite")?;
@@ -3277,6 +3300,7 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         io.agents.driver_eye = Some(cam.eye);
     }
     let frame = shot.info.get("input").and_then(|i| i.get("frame"));
+    let follow_eyes = frame.map(follows_portrait_eyes).transpose()?.unwrap_or(false);
     let portrait = frame.is_some_and(|spec| spec["npc"] == "portrait" ||
         (spec["npc"] == "face" && spec.get("walker_id").is_some()));
     let pool = shot.info.get("input").and_then(|i| i["walker_pool"].as_u64()).map(|n| n as usize);
@@ -3338,6 +3362,23 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         if framed.as_ref().is_some_and(|f| f.get("npc").is_some()) {
             // Re-evaluate hero selection around the newly framed camera so the portrait/pair gets full HD hero slots.
             io.agents.repost_feed_for_camera(io.ctx, io.renderer, new_focus, &cam, |_| {});
+            if follow_eyes {
+                let f = framed.as_mut().context("lost portrait subject")?;
+                let (eyes, _) = framed_eyes(io, f)?;
+                let aim = eyes - Vec3::Y * 0.021;
+                let d = (aim - cam.eye).try_normalize().context("camera at eye target")?;
+                cam.yaw = d.x.atan2(-d.z);
+                cam.pitch = d.y.clamp(-1., 1.).asin();
+                f["target"] = json!(aim.to_array());
+                f["follow_eyes"] = json!(true);
+                f["framing_eye_midpoint_m"] = json!(eyes.to_array());
+                f["aim_height_m"] = json!(f64::from(aim.y) - (f64::from(cam.eye.y)
+                    - f["height_m"].as_f64().context("missing frame height")?));
+                // Refresh visibility, gaze and the camera used by portrait shading.
+                let new_focus = crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward());
+                io.agents.keep_focus(new_focus, io.renderer.look.time_of_day());
+                io.agents.repost_feed_for_camera(io.ctx, io.renderer, new_focus, &cam, |_| {});
+            }
         }
     }
     let settle = io.settle_until(&cam, timeout_s, deadline)?;
@@ -3484,6 +3525,16 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     }
     if let Some(subject) = framed.as_ref().filter(|f| f["npc"] == "portrait") {
         check_portrait_upload(subject, rendering.as_ref()).with_context(|| format!("shot \"{}\"", shot.name))?;
+    }
+    if follow_eyes {
+        let f = framed.as_mut().context("missing final framed subject")?;
+        let (eyes, front) = framed_eyes(io, f)?;
+        let aim = eyes - Vec3::Y * 0.021;
+        let offset = aim - cam.eye;
+        anyhow::ensure!(offset.dot(cam.forward()) > 0., "portrait behind the camera");
+        f["eye_midpoint_m"] = json!(eyes.to_array());
+        f["head_forward"] = json!(front.to_array());
+        f["aim_error_mm"] = json!(offset.cross(cam.forward()).length() * 1000.);
     }
     if taa["converged"] != json!(true) {
         notes.push(format!("the temporal resolve did not converge in {} frames (RMS {})", taa["frames"], taa["rms_8bit"]));
@@ -3921,6 +3972,19 @@ mod tests {
         assert!((centre["surface_view_z_m"].as_f64().unwrap() - f64::from(cam.near)).abs() < 1e-5);
         let sky = super::super::depth_probe::Depth::new(3, 3, vec![0.; 9], cam);
         assert!(centre_depth(&sky)["surface_view_z_m"].is_null());
+    }
+
+    #[test]
+    fn shot_portrait_eye_camera_requires_a_single_target() {
+        assert!(!follows_portrait_eyes(&json!({"npc":"portrait"})).unwrap());
+        assert!(follows_portrait_eyes(&json!({"npc":"portrait","follow_eyes":true})).unwrap());
+        for bad in [
+            json!({"npc":"portrait","follow_eyes":1}),
+            json!({"npc":"pair","follow_eyes":true}),
+            json!({"npc":"portrait","follow_eyes":true,"aim_height_m":1.56}),
+        ] {
+            assert!(follows_portrait_eyes(&bad).is_err());
+        }
     }
 
     #[test]

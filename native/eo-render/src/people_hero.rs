@@ -3326,6 +3326,21 @@ impl PeopleHeroGpu {
             && (d.split.lod == 0 || d.split.reduced)).then_some((slot, inst))
     }
 
+    /// Resolve a capture target from a complete live pose. A different
+    /// walker can use the same model after a feed update, so require both.
+    pub fn uploaded_face_frame(
+        &self, model: u32, base: u32, agent: usize, bind: &[[f32; 3]],
+    ) -> Option<(Vec3, Vec3)> {
+        let (slot, inst) = self.uploaded_portrait(model, base)?;
+        if inst.mesh_slice[3] as usize != agent { return None; }
+        // The upload mirror reserves multiple slots. A short submission
+        // must not expose an older pose through the unused end of the buffer.
+        if !self.active_draws.lock().unwrap().get(slot as usize)?.complete_pose { return None; }
+        let state = self.velocity.as_ref()?.state.lock().unwrap();
+        if state.cur_instances.get(slot as usize)? != &inst { return None; }
+        eo_agents::rig::live_face_frame(bind, &inst, &state.cur_live_bones)
+    }
+
     /// Only vertices actually written by this frame's skin dispatch. An
     /// upload alone can survive a held frame, a disabled pass or a cut.
     pub(crate) fn traced_portrait(&self, model: u32, base: u32) -> Option<HeroInstanceData> {
