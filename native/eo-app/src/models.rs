@@ -1831,7 +1831,11 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         );
         // (`--interior-light`) more rooms than the table holds are chosen as the eye moves
         let chosen = eo_render::room_base::asked() && vols.len() > eo_render::interior_volumes::MAX_INTERIOR_VOLUMES;
-        house_volumes = (world.house_items.is_some() || chosen || eo_render::room_base::asked()).then(|| crate::house_light::HouseVolumes::new(vols));
+        house_volumes = (world.house_items.is_some() || chosen || eo_render::room_base::asked()).then(|| {
+            let mut volumes = crate::house_light::HouseVolumes::new(vols);
+            volumes.fixed = world.house.as_ref().map_or_else(Vec::new, |h| h.window_openings());
+            volumes
+        });
     }
     // the street lamps the city is lit by at night. Until the props slice
     // delivers its per-lamp records, the JS fallback placement (eo-sky lights)
