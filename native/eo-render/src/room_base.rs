@@ -340,6 +340,16 @@ pub fn lit_share(kind: &str, windowed: bool, hour: f64) -> f64 {
     }
 }
 
+/// A warm lamp's colour as the engine's records have it: the stucco home's 3,000 K lamp,
+/// [1, 0.76, 0.5] (indoor_white.rs: partly balanced already), moved to `kelvin` by the black
+/// body's ratio. The black body itself (`rooms::kelvin_to_linear`, red over green 2.6 at 2,700 K)
+/// on a warm ceiling read 3.1.
+pub fn lamp_colour(kelvin: f64) -> [f32; 3] {
+    const RECORD: [f64; 3] = [1.0, 0.76, 0.5];
+    let [at, of] = [kelvin, 3000.0].map(crate::rooms::kelvin_to_linear);
+    std::array::from_fn(|i| (RECORD[i] * at[i] / of[i]) as f32)
+}
+
 /// A ceiling fixture's lumens and colour (K) by its room.
 fn bulbs(kind: &str, can: bool, u: f64) -> (f64, f64) {
     match kind {
@@ -387,7 +397,7 @@ pub fn house_lamps(building: u32, inner: &Interior, hour: f64) -> Vec<GpuShopLig
             }
             let (lumens, kelvin) = bulbs(kind, f.radius < 0.12, chance(building, switch ^ 1 << 31));
             let pos = [f.pos[0] as f32, (f.pos[1] - 0.12) as f32, f.pos[2] as f32];
-            let colour = crate::rooms::kelvin_to_linear(kelvin).map(|c| c as f32);
+            let colour = lamp_colour(kelvin);
             // a flush fitting sends its lumens into the half below it
             let candela = (lumens / std::f64::consts::TAU) as f32;
             Some(lamp(interior_practical(pos, [0.0, -1.0, 0.0], colour, candela, 8.0, f.radius as f32, INTERIOR_TUBE_Y_KIND, false)))
@@ -708,6 +718,21 @@ mod tests {
         assert_eq!((l.pos, l.security), ([2.0, 2.58, -2.5], 2.0));
         let lumens = f64::from(l.candela) * std::f64::consts::TAU;
         assert!((799.0..1601.0).contains(&lumens), "{lumens}");
+    }
+
+    /// What a white ceiling takes from one lamp has the lamp record's own ratios, and a warm
+    /// lamp's are the engine's records', not the bare black body's.
+    #[test]
+    fn a_warm_lamp_is_as_orange_as_the_engines_records() {
+        assert!(lamp_colour(3000.0).iter().zip([1.0, 0.76, 0.5]).all(|(a, b)| (a - b).abs() < 1e-6));
+        for k in [2700.0, 2850.0, 3000.0] {
+            let [r, g, b] = lamp_colour(k);
+            assert!((1.3..1.6).contains(&(r / g)) && (0.45..0.68).contains(&(b / g)), "{k}: {} {}", r / g, b / g);
+        }
+        let l = lamp(interior_practical([0.0; 3], [0.0, -1.0, 0.0], lamp_colour(2700.0), 100.0, 8.0, 0.2, INTERIOR_TUBE_Y_KIND, false));
+        let [r, g, b] = l.colour;
+        let [wr, wg, wb] = lamp_colour(2700.0);
+        assert!(((r / g) / (wr / wg) - 1.0).abs() < 1e-5 && ((b / g) / (wb / wg) - 1.0).abs() < 1e-5);
     }
 
     /// Rooms that get no lamp, each with why: a closet or passage under the kit's least for a
