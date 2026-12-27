@@ -4952,7 +4952,25 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
             // Quadratic spacing when aerial packs dense taps right above the water pixel (capturing
             // thin Bay Bridge decks & LED light strands cleanly) while tapering upward to tall towers.
             let fk_u = mix(fk, 1.0 - (1.0 - fk) * (1.0 - fk), ae_night_w);
-            let yy = mix(y_top, y_bot, fk_u);
+            var yy = mix(y_top, y_bot, fk_u);
+            // (`--far-shore-lights`) half the taps in the band just over the
+            // horizon where the far shores' lamps stand, so every shore light
+            // with water before it is found; spread over the whole span, a
+            // 3 pixel row of lamps was missed by most
+            var lamp_span = abs(y_bot - y_top);
+            var lamp_taps = 16.0;
+            if (W_FAR_LAMP_WATER && ae_night_w <= 0.005) {
+                let band = max(yh - 0.025, 0.0);
+                let high = min(y_top, band);
+                if (k < 8) {
+                    yy = mix(band, yh, fk * 2.0);
+                    lamp_span = yh - band;
+                } else {
+                    yy = mix(high, band, fk * 2.0 - 1.0);
+                    lamp_span = band - high;
+                }
+                lamp_taps = 8.0;
+            }
             let dy_s = max(px.y - yy, 0.0);
             let xw = xw_base + select(0.0, s.side * dy_s * 0.075, ae_night_w > 0.005);
             var wk = 0.0;
@@ -4975,12 +4993,12 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
                 }
                 let tau = 0.5 * (alpha_v - atan2(max(rel.y, 0.0), max(length(rel.xz), 5.0)));
                 let p11 = length(vec3<f32>(wu.view_proj[0].y, wu.view_proj[1].y, wu.view_proj[2].y));
-                let dtau = abs(y_bot - y_top) / max(p11, 0.1) / 16.0 * mix(1.0, 2.0 * (1.0 - fk), ae_night_w);
+                let dtau = lamp_span / max(p11, 0.1) / lamp_taps * mix(1.0, 2.0 * (1.0 - fk), ae_night_w);
                 // (0.025 rad: INFERRED from dusk photographs of the bay, where a
                 // streak is gone within a third of the way from the far shore)
-                // (3 x: a lamp's own radiance is far over the pixel it is
-                // drawn into; the same lift the lamp columns carry. INFERRED)
-                wk = 3.0 * min(exp(-tau * tau / (2.0 * 0.025 * 0.025)) / (0.025 * 2.5066) * dtau, 1.0);
+                // (2 x: a lamp's own radiance is far over the pixel it is
+                // drawn into. INFERRED)
+                wk = 2.0 * min(exp(-tau * tau / (2.0 * 0.025 * 0.025)) / (0.025 * 2.5066) * dtau, 1.0);
                 let pu = w_prev_uv(uv_tap);
                 if (wk < 0.002 || (W_REPROJECT && !w_uv_valid(pu))) {
                     continue;
