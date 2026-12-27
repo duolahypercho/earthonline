@@ -1102,7 +1102,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             }
         }
         // Exact sloped-sidewalk contact crevice AO & rising damp via ambient ground plane
-        if (amb_on()) {
+        if (amb_on() && !bd_placed) {
             let h_w = max(world.y - amb_plane(world.xz + fr_s.n.xz * 0.6).z, 0.0);
 // sf:FOOT_ON_GROUND-
             let contact_s = 1.0 - smoothstep(0.0, 0.45, h_w);
@@ -1495,7 +1495,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     // plinth splash & real scanned leaking streaks (`CC0_D_LEAKING001` / `CC0_D_SURFACEIMPERFECTIONS008`).
     // Applies to urban buildings (kit, Blender, procedural & authored downtown towers `lm_kind == 7`),
     // cleanly excluding hero civic monuments/domes, bridges, and palm trunks.
-    var dc_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && abs(n.y) < 0.35;
+    var dc_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && abs(n.y) < 0.35 && !bd_placed;
 // sf:DECALS_BY_CAUSE&INDOOR_FINISH&INTERIOR_VOLUMES+
     dc_urban_bldg = dc_urban_bldg && !ivf_indoors; // (draw.wgsl)
 // sf:DECALS_BY_CAUSE+
@@ -1690,6 +1690,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
                 let pl_y = amb_plane(world.xz + fr.n.xz * 0.6).z;
                 h_walk = max(world.y - pl_y, 0.0);
             }
+            h_walk = select(h_walk, 99.0, bd_placed); // (draw.wgsl)
             let contact_s = 1.0 - smoothstep(0.0, 0.46, h_walk);
             let tight_s = 1.0 - smoothstep(0.0, 0.14, h_walk);
             let damp_h = 0.62 + 0.34 * st_noise(vec2<f32>(wall_u * 0.55, seed * 0.7));
@@ -2987,7 +2988,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
     let levels = vec2f(age_base_y);
 // sf:end
-    var is_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u);
+    var is_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && !bd_placed;
 // sf:INDOOR_FINISH&INTERIOR_VOLUMES+
     is_urban_bldg = is_urban_bldg && !ivf_indoors; // (draw.wgsl)
 // sf:end
@@ -7080,7 +7081,7 @@ fn cc0_global_patina(
         || layer == CC0_L_YELLOW_BRICKS
         || layer == CC0_L_WHITE_STUCCO
         || layer < 0;
-    if (!is_stone_masonry) {
+    if (!is_stone_masonry || bd_placed) {
         return;
     }
 

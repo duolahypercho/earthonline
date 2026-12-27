@@ -1232,6 +1232,28 @@ impl House {
     const ROOM_MIN: Vec3 = Vec3::new(0.14, -0.08, 0.50);
     const ROOM_MAX: Vec3 = Vec3::new(6.86, 9.88, 12.86);
 
+    /// (`--rooms-by-traced-light`) The house as one interior volume, open front and back to the
+    /// sky by its glass, with no fixed light: the room rules of the traced light then hold here.
+    pub fn interior_volume(&self) -> Option<eo_render::interior_volumes::InteriorVolume> {
+        use eo_render::interior_volumes::{IV_MICRO_AO, IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_SEAL_SKY, InteriorVolume};
+        let (lo, hi) = (Self::ROOM_MIN, Self::ROOM_MAX);
+        let (w, d) = (self.across.length(), self.back.length());
+        let o = self.point(f64::from(lo.x), 0.0, f64::from(lo.z));
+        let across = self.across / w;
+        let back = self.back / d;
+        let width = f64::from(hi.x - lo.x) * w;
+        let volume = InteriorVolume::from_basis(
+            [o.x, o.z],
+            [across.x, across.y],
+            [back.x, back.y],
+            [width, f64::from(hi.z - lo.z) * d],
+            self.floor + f64::from(lo.y) * self.height_scale,
+            self.floor + f64::from(hi.y) * self.height_scale,
+            IV_SEAL_SKY | IV_MICRO_AO,
+        )?;
+        Some(volume.with_portal(0.0, width as f32, IV_PORTAL_FRONT | IV_PORTAL_BACK, 3.5))
+    }
+
     pub fn site_camera(&self) -> Option<eo_render::interior_meter::ExteriorCamera> {
         let mut camera = eo_render::interior_meter::ExteriorCamera::new(
             self.parcel_to_world(), Self::ROOM_MIN, Self::ROOM_MAX, self.site_camera_exposure?);
