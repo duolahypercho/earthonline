@@ -3665,6 +3665,6 @@ mod night_balance_front {
         use eo_landmarks::night_balance::{DRAWN_ROAD_ALBEDO, FERRY_STONE_ALBEDO, ROAD_LUX};
         let ratio = lux * FERRY_STONE_ALBEDO / (ROAD_LUX * DRAWN_ROAD_ALBEDO);
         println!("FRONTRATIO {lux:.2} lux {ratio:.1}");
-        assert!(ratio > 4.0 && ratio <= 12.5, "{ratio}");
+        assert!((7.5..=12.5).contains(&ratio), "{ratio}");
     }
 }
