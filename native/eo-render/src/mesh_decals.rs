@@ -69,6 +69,8 @@ pub struct MeshDecalsGpu {
     instance_buf: wgpu::Buffer,
     bg: wgpu::BindGroup,
     count: Mutex<u32>,
+    /// The records before the manholes.
+    others: Mutex<u32>,
 }
 
 impl MeshDecalsGpu {
@@ -181,15 +183,19 @@ impl MeshDecalsGpu {
         })
             })
         };
-        Self { pipeline, lab, uniform_buf, instance_buf, bg, count: Mutex::new(0) }
+        Self { pipeline, lab, uniform_buf, instance_buf, bg, count: Mutex::new(0), others: Mutex::new(0) }
     }
 
     pub fn set_decals(&self, queue: &wgpu::Queue, decals: &[MeshDecal]) {
-        let n = decals.len().min(MAX_MESH_DECALS);
+        // the manholes last, so `--iron-covers` can leave them out of the draw
+        let mut list: Vec<MeshDecal> = decals[..decals.len().min(MAX_MESH_DECALS)].to_vec();
+        list.sort_by_key(|d| d.center_kind[3].to_bits() == DECAL_KIND_MANHOLE);
+        let n = list.len();
         if n > 0 {
-            queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&decals[..n]));
+            queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&list));
         }
         *self.count.lock().unwrap() = n as u32;
+        *self.others.lock().unwrap() = list.iter().filter(|d| d.center_kind[3].to_bits() != DECAL_KIND_MANHOLE).count() as u32;
     }
 
     pub fn count(&self) -> u32 {
@@ -208,7 +214,10 @@ impl MeshDecalsGpu {
     }
 
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        let n = self.count();
+        // (`--iron-covers`) the pavement draws its own covers (cc0.wgsl DK_MANHOLE); these
+        // stood on the centre line, white with the sky's mirror and cut by the paint
+        let iron = crate::lab::toggle_bool("iron_covers", crate::surface_wear::iron_covers());
+        let n = if iron { *self.others.lock().unwrap() } else { self.count() };
         if n == 0 {
             return;
         }

@@ -6596,16 +6596,29 @@ fn cc0_street_decals(f: ptr<function, StTap>, world: vec3<f32>, cls: u32, dpx: v
                     (*f).ao = (*f).ao * (1.0 - 0.4 * a * (1.0 - t.h));
                 }
             } else if (kind == CC0_DK_MANHOLE || kind == CC0_DK_VAULT) {
-                if (asphalt || gutter || walk) {
+                // (`--iron-covers`) the real sizes: a 0.8 m manhole frame round its 0.66 m
+                // cover (the record's 1.6 m drew a cover as wide as a car), a 0.9 m vault lid
+                var half = d1.xy;
+                if (IRON_COVERS) {
+                    half = d1.xy * select(0.5, 0.72, kind == CC0_DK_VAULT);
+                }
+                if ((asphalt || gutter || walk) && (!IRON_COVERS || (abs(along) < half.x && abs(across) < half.y))) {
                     // Two cast-iron sewer patterns by seed; a concrete-filled vault lid beside the kerb.
                     let dl = select(select(CC0_D_MANHOLECOVER001, CC0_D_MANHOLECOVER006, seed > 0.5), CC0_D_MANHOLECOVER003, kind == CC0_DK_VAULT);
-                    let uv = vec2<f32>(along / (2.0 * d1.x) + 0.5, across / (2.0 * d1.y) + 0.5);
-                    let t = cc0_dtap(uv, gxa / (2.0 * d1.x), gya / (2.0 * d1.y), dl);
+                    let uv = vec2<f32>(along / (2.0 * half.x) + 0.5, across / (2.0 * half.y) + 0.5);
+                    let t = cc0_dtap(uv, gxa / (2.0 * half.x), gya / (2.0 * half.y), dl);
                     let a = t.alb.a;
-                    cc0_p_alb = vec4<f32>(t.alb.rgb * 0.8, max(cc0_p_alb.w, a));
-                    cc0_p_rough = vec2<f32>(t.rough, max(cc0_p_rough.y, a));
+                    var iron = t.alb.rgb * 0.8;
+                    var iron_rough = t.rough;
+                    if (IRON_COVERS) {
+                        // tyre-worn cast iron: dark, half polished
+                        iron = clamp(iron, vec3<f32>(0.03), vec3<f32>(0.12));
+                        iron_rough = clamp(iron_rough, 0.45, 0.6);
+                    }
+                    cc0_p_alb = vec4<f32>(iron, max(cc0_p_alb.w, a));
+                    cc0_p_rough = vec2<f32>(iron_rough, max(cc0_p_rough.y, a));
                     cc0_p_n = vec3<f32>((ax * t.n.x - px * t.n.y) * a, a);
-                    cc0_p_metal = max(cc0_p_metal, a * select(0.55, 0.15, kind == CC0_DK_VAULT));
+                    cc0_p_metal = max(cc0_p_metal, a * select(select(0.55, 0.45, IRON_COVERS), 0.15, kind == CC0_DK_VAULT));
                 }
             } else if (kind == CC0_DK_GUM) {
                 if (walk) {
