@@ -1,0 +1,4 @@
+sf-night-lights.json: places, heights and colour sets of lights, compiled by
+hand for --city-lights. No image is included. Each row says its basis: seen in a
+night photograph, or inferred. Positions are from the game's own city data
+(OpenStreetMap, ODbL) and elevation.

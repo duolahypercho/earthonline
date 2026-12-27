@@ -6538,6 +6538,15 @@ fn shade(in: VOut) -> vec4<f32> {
         let ww_ob = objects[in.object];
         s.albedo = s.albedo * ww_wall(ww_ob.lod_group, n, in.world, ww_ob.max.y, ww_fx);
     }
+    if (CL_ON && sky_on(skyu.flags.x, SKY_LIGHTS) && look.rooms_env.x > 0.0 && frame.copy_step.z < 0.5) {
+        // (`--city-lights`, rooms.wgsl `cl_light`): listed lights on anything they stand on,
+        // the unlisted shares and the neon on kit buildings
+        let cl_t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
+        let cl_ob = objects[in.object];
+        rm_emit = rm_emit + cl_light(in.world, n, cl_ob.lod_group, cl_ob.min.y, cl_ob.max.y, kit_object,
+            abs(dot(dpx.xz, cl_t)) + abs(dot(dpy.xz, cl_t)), abs(dpx.y) + abs(dpy.y), skyu.wet.w)
+            * (skyu.bloom_w2.z * look.rooms_env.x / LK_PI);
+    }
     if (WV_ON && (kit_object || ww_landmark) && (m.flags & F_GLASS) == 0u && abs(n.y) < 0.4) {
         // (`--wall-variance`, rooms.wgsl `wv_wall`) as the far wall
         let wv_t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));

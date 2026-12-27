@@ -1919,6 +1919,14 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
         rm_emit = rm_emit * fr_lit;
     }
     // (`--real-crowns`, assets/sf-lit-crowns.json) only the towers with a sourced lit top
+    if (CL_ON && !roofish && sky_on(skyu.flags.x, SKY_LIGHTS) && look.rooms_env.x > 0.0) {
+        // (`--city-lights`, rooms.wgsl `cl_light`)
+        let cl_b = hl_group_top[in.group];
+        let cl_t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
+        let cl_fx = abs(dot(dpx.xz, cl_t)) + abs(dot(dpy.xz, cl_t));
+        rm_emit = rm_emit + cl_light(in.world, n, in.group, cl_b.x, cl_b.y, true, cl_fx, abs(dpx.y) + abs(dpy.y), skyu.wet.w)
+            * (skyu.bloom_w2.z * look.rooms_env.x / LK_PI);
+    }
     if (CROWN_REAL && (in.flags & HL_TOWER) != 0u && !roofish && sky_on(skyu.flags.x, SKY_LIGHTS) && look.rooms_env.x > 0.0) {
         for (var i = 0u; i < CROWN_N; i = i + 1u) {
             var at = CROWN_AT;

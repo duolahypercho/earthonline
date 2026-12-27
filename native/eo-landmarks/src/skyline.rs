@@ -1412,6 +1412,28 @@ fn emit_shaft_span(
 
 /// Emit expressed vertical structural ribs / corner piers along `ring` between `y0` and `y1`.
 fn emit_ribs(ms: &mut TowerMeshes, ring: &[[f64; 2]], y0: f64, y1: f64, r: &Ribs, default_stone: Rgb) {
+    emit_ribs_as(ms, ring, y0, y1, r, default_stone, deep_fins());
+}
+
+/// Fins this deep shade their bays and read as stripes from across the city.
+const DEEP_FIN_M: f64 = 0.6;
+
+/// `--deep-fins` (off by default): a tower whose fins stand `DEEP_FIN_M` or
+/// more proud keeps every one of them, at its own size, in the far mesh too
+/// (the far mesh otherwise keeps about three a face, and the front reads flat).
+pub fn deep_fins() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::args().fold(false, |v, a| match a.as_str() {
+            "--deep-fins" => true,
+            "--no-deep-fins" => false,
+            _ => v,
+        })
+    })
+}
+
+fn emit_ribs_as(ms: &mut TowerMeshes, ring: &[[f64; 2]], y0: f64, y1: f64, r: &Ribs, default_stone: Rgb, deep: bool) {
+    let deep = deep && r.depth_m >= DEEP_FIN_M && !r.corners_only;
     if y1 <= y0 + 1.0 || ring.len() < 3 {
         return;
     }
@@ -1421,7 +1443,8 @@ fn emit_ribs(ms: &mut TowerMeshes, ring: &[[f64; 2]], y0: f64, y1: f64, r: &Ribs
     let push_col = |near: &mut MeshArrays, far: &mut MeshArrays, px: f64, pz: f64, yaw: f64, w: f64, d: f64, to_far: bool| {
         near.box_(px, pz, y0, y1, w * 0.5, d * 0.5, yaw, col, crate::geometry::ALL);
         if to_far {
-            far.box_(px, pz, y0, y1, (w * 0.55).max(0.55), (d * 0.55).max(0.45), yaw, col, crate::geometry::NO_BOTTOM);
+            let (fw, fd) = if deep { (w, d) } else { ((w * 0.55).max(0.55), (d * 0.55).max(0.45)) };
+            far.box_(px, pz, y0, y1, fw * if deep { 0.5 } else { 1.0 }, fd * if deep { 0.5 } else { 1.0 }, yaw, col, crate::geometry::NO_BOTTOM);
         }
     };
     let (near, far) = if r.metal { (&mut ms.metal_near, &mut ms.metal_far) } else { (&mut ms.roof_near, &mut ms.roof_far) };
@@ -1453,7 +1476,7 @@ fn emit_ribs(ms: &mut TowerMeshes, ring: &[[f64; 2]], y0: f64, y1: f64, r: &Ribs
             let px = p[0] + dx * t + nx * (r.depth_m * 0.42);
             let pz = p[1] + dz * t + nz * (r.depth_m * 0.42);
             let is_corner = k == 0 || k == count;
-            let keep_far = r.to_far && (is_corner || (len >= 22.0 && k % far_stride == 0));
+            let keep_far = r.to_far && (deep || is_corner || (len >= 22.0 && k % far_stride == 0));
             push_col(near, far, px, pz, yaw, r.width_m, r.depth_m, keep_far);
         }
     }
@@ -4466,5 +4489,24 @@ mod record_height_tests {
         let drum_pca = PlanFrame::from_ring(&drum_12);
         let drum_aligned = PlanFrame::from_ring_aligned(&drum_12);
         assert!((drum_aligned.yaw() - drum_pca.yaw()).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod deep_fin_tests {
+    use super::*;
+
+    #[test]
+    fn deep_fins_are_all_kept_far_and_shallow_ones_are_as_before() {
+        let ring = [[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]];
+        let far = |depth: f64, deep: bool| {
+            let r: Ribs = serde_json::from_value(serde_json::json!({ "spacingM": 3.6, "widthM": 0.68, "depthM": depth, "toFar": true })).unwrap();
+            let mut ms = TowerMeshes::new("t");
+            emit_ribs_as(&mut ms, &ring, 0.0, 100.0, &r, [0.5; 3], deep);
+            (ms.roof_near.triangles(), ms.roof_far.triangles())
+        };
+        let ((near, few), (same, all)) = (far(0.68, false), far(0.68, true));
+        assert!(near == same && all > 2 * few, "{near} {same} {few} {all}");
+        assert_eq!(far(0.3, false), far(0.3, true));
     }
 }

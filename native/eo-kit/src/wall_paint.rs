@@ -97,7 +97,7 @@ pub fn cache_tag() -> String {
             if period_primer() { "-period-primer" } else { "" },
             if chroma_cap() { format!("-chroma{WALL_CHROMA_MAX}") } else { String::new() },
             if palette_v2() { "-palette-v2" } else { "" },
-            if house_paints() { "-house-paints-v4" } else { "" },
+            if house_paints() { "-house-paints-v5" } else { "" },
             crate::presidio::cache_tag()
         )
     } else {
@@ -305,18 +305,18 @@ pub fn house_paints() -> bool {
 /// INFERRED shares; the hues are read by eye from photographs of the city's
 /// Victorian and Edwardian rows.
 const HOUSE_BODIES: [([u8; 3], f32); 19] = [
-    ([228, 228, 224], 2.4), // aged white
-    ([230, 222, 200], 2.0), // cream
+    ([230, 231, 230], 2.4), // aged white
+    ([232, 230, 219], 2.0), // cream
     ([204, 208, 210], 1.5), // pale grey
-    ([204, 190, 164], 1.4), // buff
-    ([190, 198, 180], 1.2), // pale sage
+    ([204, 196, 183], 1.4), // buff
+    ([188, 197, 188], 1.2), // pale sage
     ([182, 194, 206], 1.2), // soft blue grey
     ([196, 212, 226], 0.9), // pale blue
-    ([234, 222, 178], 1.0), // pale yellow
+    ([234, 225, 191], 0.6), // pale yellow
     ([222, 200, 194], 0.5), // pale rose
-    ([168, 158, 144], 0.8), // taupe
-    ([176, 164, 134], 0.6), // khaki
-    ([140, 154, 132], 0.4), // sage
+    ([166, 161, 153], 0.8), // taupe
+    ([172, 167, 150], 0.3), // khaki
+    ([140, 154, 143], 0.4), // sage
     ([134, 156, 178], 0.4), // dusty blue
     ([120, 126, 134], 0.4), // slate
     ([84, 96, 116], 0.25),  // navy
@@ -329,22 +329,23 @@ const HOUSE_BODIES: [([u8; 3], f32); 19] = [
 /// Trim paints (sRGB, weight); the last, dark, only on a light body.
 const HOUSE_TRIMS: [([u8; 3], f32); 4] = [
     ([230, 229, 223], 6.0), // white
-    ([228, 217, 190], 2.0), // cream
+    ([230, 227, 214], 1.0), // cream
     ([196, 198, 196], 1.0), // pale grey
     ([66, 66, 70], 1.0),    // near black
 ];
 
 /// The Postcard Row, 722 to 710 Steiner (victorian_row.rs `STEINER_ROW`'s
 /// order, north to south): the pale paints of Wikimedia Commons photographs of
-/// 2012 and 2013, read by eye. Each wears white trim.
+/// 2012 and 2013; blue over red set from wall pixels of the CC0 one (its
+/// whites read neutral). Each wears white trim.
 const POSTCARD_PAINTS: [[u8; 3]; 7] = [
-    [150, 162, 136], // 722 sage
-    [190, 182, 168], // 720 buff grey
-    [162, 178, 164], // 718 pale sage
-    [232, 218, 172], // 716 pale yellow
+    [156, 164, 152], // 722 grey sage
+    [188, 182, 174], // 720 warm grey
+    [158, 176, 167], // 718 sage grey
+    [232, 220, 185], // 716 pale yellow
     [224, 227, 234], // 714 white blue
-    [178, 196, 214], // 712 soft blue
-    [198, 180, 148], // 710 buff
+    [188, 196, 208], // 712 soft blue
+    [220, 217, 209], // 710 cream
 ];
 
 fn draw(list: &[([u8; 3], f32)], roll: f32) -> [u8; 3] {
