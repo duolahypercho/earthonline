@@ -452,6 +452,18 @@ pub fn open_crown() -> bool {
     args.iter().rev().find(|a| *a == "--open-crown" || *a == "--no-open-crown").is_some_and(|a| a == "--open-crown")
 }
 
+/// `--true-crowns` (off by default): the Salesforce crown as the photographs
+/// show it by day (CITY/photos downtown-north-aerial.jpg): the shaft's taper
+/// carried on into a darker, open, rounded lantern with the storey lines still
+/// read, no pale solid panels; and no metal members on the shaft thinner than
+/// a pixel from a few hundred metres (20 fins 0.28 m wide and a 0.28 m ring
+/// every third storey, which smeared into broken white bands; the facade's
+/// shader draws fins and sunshades, filtered). Tones INFERRED from the photo.
+pub fn true_crowns() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().rev().find(|a| *a == "--true-crowns" || *a == "--no-true-crowns").is_some_and(|a| a == "--true-crowns")
+}
+
 /// Coit Tower's flute: a rib at the shaft's radius over `COIT_RIB_SHARE` of
 /// the pitch, two cheeks, a hollow `COIT_FLUTE_DEPTH_M` deep (INFERRED).
 pub const COIT_FLUTE_DEPTH_M: f64 = 0.45;
@@ -1095,6 +1107,11 @@ pub fn salesforce4(site: &Value, g: &GroundGrid) -> Out {
 
 /// `salesforce4`, opened for the landmark-access deck with `open` (`salesforce_opened`).
 pub fn salesforce4_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
+    salesforce4_mesh(site, g, open, true_crowns())
+}
+
+/// `salesforce4_opened` with `--true-crowns` as `tc`.
+fn salesforce4_mesh(site: &Value, g: &GroundGrid, open: bool, tc: bool) -> Out {
     use crate::geometry::{scale_ring, srgb_hex};
     let mut o = salesforce_opened(site, g, open);
     let d = &site["dimensions"];
@@ -1115,6 +1132,10 @@ pub fn salesforce4_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
     let at = |y: f64| scale_ring(&ring, c[0], c[1], scale_at(y));
     let bands = 18;
     let ty = |i: usize| top_floor + crown_h * ((i as f64 / bands as f64) * std::f64::consts::FRAC_PI_2).sin();
+    // the crown's metal, seen against its own shade: a share of the pearl paint
+    let tone = |k: f64| if tc { fin_c.map(|v| v * k) } else { fin_c };
+    let (fin_tone, ring_tone) = (tone(0.6), tone(0.8));
+    let fin_reach = if tc { 0.25 } else { CROWN_FIN_DEPTH_M };
     let mut fins = MeshArrays::new("salesforce:crown");
     let mut screen = MeshArrays::new("salesforce:screen");
     // the fins: one a module round the top floor's perimeter, following the crown's profile.
@@ -1132,14 +1153,14 @@ pub fn salesforce4_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
                 let sd = side(nn, s * hw);
                 [pp[0] + nn[0] * out + sd[0], base + y, pp[1] + nn[1] * out + sd[1]]
             };
-            let (r0, r1) = (-0.05, CROWN_FIN_DEPTH_M);
+            let (r0, r1) = (-0.05, fin_reach);
             // the two cheeks and the outer edge.
             for (s, (oa, ob)) in [(1.0, (r0, r1)), (-1.0, (r1, r0))] {
-                fins.quad(corner(p0, n0, oa, s, y0), corner(p0, n0, ob, s, y0), corner(p1, n1, ob, s, y1), corner(p1, n1, oa, s, y1), fin_c);
+                fins.quad(corner(p0, n0, oa, s, y0), corner(p0, n0, ob, s, y0), corner(p1, n1, ob, s, y1), corner(p1, n1, oa, s, y1), fin_tone);
             }
-            fins.quad(corner(p0, n0, r1, 1.0, y0), corner(p0, n0, r1, -1.0, y0), corner(p1, n1, r1, -1.0, y1), corner(p1, n1, r1, 1.0, y1), fin_c);
+            fins.quad(corner(p0, n0, r1, 1.0, y0), corner(p0, n0, r1, -1.0, y0), corner(p1, n1, r1, -1.0, y1), corner(p1, n1, r1, 1.0, y1), fin_tone);
             if i + 1 == bands {
-                fins.quad(corner(p1, n1, r0, 1.0, y1), corner(p1, n1, r1, 1.0, y1), corner(p1, n1, r1, -1.0, y1), corner(p1, n1, r0, -1.0, y1), fin_c);
+                fins.quad(corner(p1, n1, r0, 1.0, y1), corner(p1, n1, r1, 1.0, y1), corner(p1, n1, r1, -1.0, y1), corner(p1, n1, r0, -1.0, y1), fin_tone);
             }
         }
     }
@@ -1177,9 +1198,9 @@ pub fn salesforce4_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
             let mut add = |a: V3, b: V3, cc: V3, dd: V3, want: [f64; 3]| {
                 let nn = cross3(sub3(b, a), sub3(dd, a));
                 if dot3(nn, want) >= 0.0 {
-                    fins.quad(a, b, cc, dd, fin_c);
+                    fins.quad(a, b, cc, dd, ring_tone);
                 } else {
-                    fins.quad(dd, cc, b, a, fin_c);
+                    fins.quad(dd, cc, b, a, ring_tone);
                 }
             };
             add(t0, t1, t2, t3, [0.0, 1.0, 0.0]);
@@ -1196,7 +1217,7 @@ pub fn salesforce4_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
         if y0 >= screen_top {
             break;
         }
-        let tone = if open_crown() { fin_c.map(|v| v * 0.5) } else { fin_c };
+        let tone = if tc { fin_c.map(|v| v * 0.55) } else if open_crown() { fin_c.map(|v| v * 0.5) } else { fin_c };
         screen.loft(&scale_ring(&at(y0), c[0], c[1], 0.997), base + y0, &scale_ring(&at(y1), c[0], c[1], 0.997), base + y1, tone, false);
     }
     // the structure inside, seen over the panels' top: a dark floor at their top, the lip and the well as towers2.
@@ -1211,7 +1232,7 @@ pub fn salesforce4_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
     let k_tf_shaft = n(d, "scaleAtTopFloor");
     let shaft_ring = |y: f64| scale_ring(&ring, c[0], c[1], 1.0 + (k_tf_shaft - 1.0) * (y / top_floor));
     let shaft_fin_c = fin_c.map(|v| (v * 1.08).min(0.95));
-    let n_accent_fins = 20usize;
+    let n_accent_fins = if tc { 0usize } else { 20usize };
     let shaft_segs = 6usize;
     for f in 0..n_accent_fins {
         let t = (f as f64 + 0.5) / n_accent_fins as f64;
@@ -1232,7 +1253,7 @@ pub fn salesforce4_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
     }
     // Horizontal pearl sunshade accent rings every 3 storeys up the shaft.
     let mut sy = storey * 3.0;
-    while sy < top_floor - 1.5 {
+    while !tc && sy < top_floor - 1.5 {
         let inner = shaft_ring(sy);
         let outer = offset_ring(&inner, c, CROWN_FIN_DEPTH_M * 0.85);
         let nr = inner.len();
@@ -1278,18 +1299,20 @@ pub fn salesforce4_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
         let (y0, y1) = (top_floor + crown_h * (t0 * std::f64::consts::FRAC_PI_2).sin(), top_floor + crown_h * (t1 * std::f64::consts::FRAC_PI_2).sin());
         let lift = 1.0 + 0.16 * (0.5 * (t0 + t1));
         let mut band_c = fin_c.map(|v| (v * lift).min(0.96));
-        if open_crown() {
+        if tc {
+            band_c = fin_c.map(|v| v * (0.55 - 0.12 * t0));
+        } else if open_crown() {
             // half open area: darker than the shaft by day, more so where the lattice thins
             band_c = fin_c.map(|v| v * (0.52 - 0.14 * t0));
         }
         far4.loft(&at(y0), base + y0, &at(y1), base + y1, band_c, false);
     }
     // Sculpted silvery-white horizontal crown shoulder rings & open top rim lip (keeps <= 600 far tris!).
-    let joints: &[f64] = if open_crown() { &[0.11, 0.22, 0.33, 0.44, 0.55, 0.66, 0.77, 0.88] } else { &[0.55, 0.85] };
+    let joints: &[f64] = if tc { &[0.25, 0.5, 0.75] } else if open_crown() { &[0.11, 0.22, 0.33, 0.44, 0.55, 0.66, 0.77, 0.88] } else { &[0.55, 0.85] };
     for &f_ring in joints {
         let yr = top_floor + crown_h * f_ring;
-        let r_out = offset_ring(&at(yr), c, 0.72);
-        let ring_c = fin_c.map(|v| (v * 1.15).min(0.96));
+        let r_out = offset_ring(&at(yr), c, if tc { 0.25 } else { 0.72 });
+        let ring_c = if tc { fin_c.map(|v| v * 0.75) } else { fin_c.map(|v| (v * 1.15).min(0.96)) };
         far4.loft(&r_out, base + yr - 0.55, &r_out, base + yr + 0.55, ring_c, false);
     }
     far4.loft(&offset_ring(&top, c, 0.45), base + h_total, &scale_ring(&top, c[0], c[1], 0.9), base + h_total, crown_c, false);
@@ -1304,6 +1327,9 @@ pub fn salesforce4_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
     o.stats["crownFins"] = serde_json::json!(nf);
     if open_crown() {
         o.version.push_str("+open-crown");
+    }
+    if tc {
+        o.version.push_str("+true-crowns");
     }
     o
 }
@@ -1338,4 +1364,19 @@ pub fn city_hall4(site: &Value, g: &GroundGrid) -> Out {
     // (the gilt's metalness and roughness: eo-render landmarks_surface.wgsl `LM_GILT4_*`.)
     o.version = format!("{}+towers4", o.version);
     o
+}
+
+#[test]
+fn true_crowns_drops_the_thin_shaft_metal_and_keeps_the_far_budget() {
+    let js = LandmarksJs::get();
+    let site = &js.buildings["salesforce-tower"];
+    let entry = &js.registry["salesforce-tower"];
+    let ground = entry.ground.sampled(&|_, _| Some(0.0));
+    let old = salesforce4_mesh(site, &ground, false, false);
+    let new = salesforce4_mesh(site, &ground, false, true);
+    let tris = |o: &Out, key: &str| o.groups.iter().find(|(k, _)| k == key).map(|(_, m)| m.triangles()).unwrap_or(0);
+    assert!(tris(&new, "crown") < tris(&old, "crown"));
+    assert_eq!(tris(&new, "screen"), tris(&old, "screen"));
+    assert!(new.far.triangles() <= n(&entry.budget, "farTriangles") as usize, "{}", new.far.triangles());
+    assert_eq!(old.stats["topY"], new.stats["topY"]);
 }
