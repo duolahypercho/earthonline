@@ -183,6 +183,65 @@ class Population(unittest.TestCase):
             self.assertTrue(pop.report(data, 10, reduced_world=True)["errors"], option)
         self.assertTrue(pop.report(capture(), 10, reduced_world=True)["errors"])
 
+    def test_street_only_requires_the_declared_omissions_and_keeps_character_checks(self):
+        rows = []
+        flags = sorted(pop.STREET_ONLY)
+        for n in pop.LOADS:
+            data = capture(n)
+            data["command_line"] += flags + ["--no-structures", "--no-load-tile-hold"]
+            self.assertTrue(pop.report(data, n)["errors"])
+            self.assertTrue(pop.report(data, n, reduced_world=True)["errors"])
+            rows.append(pop.report(data, n, street_only=True))
+        result = pop.compare(rows)
+        self.assertTrue(result["valid"], rows[0]["errors"])
+        self.assertIn("Street only", pop.markdown(result))
+        self.assertTrue(all(f in pop.markdown(result) for f in flags))
+        for option in ("--no-people-motion", "--no-sky", "--no-streets", "--no-ambient-volume",
+                       "--cc0-res", "--models", "--no-water"):
+            broken = copy.deepcopy(data)
+            broken["command_line"].append(option)
+            self.assertTrue(pop.report(broken, 500, street_only=True)["errors"], option)
+        for missing in flags:
+            broken = copy.deepcopy(data)
+            broken["command_line"].remove(missing)
+            self.assertTrue(pop.report(broken, 500, street_only=True)["errors"], missing)
+
+    def test_portrait_profile_checks_launch_runtime_and_draws(self):
+        data = capture()
+        self.assertTrue(pop.report(data, 10, require_portrait=True)["errors"])
+        data["command_line"] += list(pop.PORTRAIT_FLAGS)
+        pipe = data["rendering_at_clip_end"]["agents"]
+        for state in (data["switches"], pipe):
+            state.update(npc_live_motion=True, npc_realism=True)
+        pipe["metahuman_actor"]["hero_feature_bits"] = pop.PORTRAIT_BITS
+        pipe["people_wardrobe_upload"] = {"accepted": 2, "residents": []}
+        row = pop.report(data, 10, require_portrait=True)
+        self.assertFalse(row["errors"], row["errors"])
+        self.assertEqual(row["receipt"]["hero_camera_walkers"], 2)
+        for key in ("npc_live_motion", "npc_realism", "people_wardrobe_upload"):
+            dropped = copy.deepcopy(data)
+            dropped["rendering_at_clip_end"]["agents"].pop(key)
+            self.assertTrue(pop.report(dropped, 10)["errors"], key)
+        for bit in (10, 13, 14, 15, 16, 17):
+            dropped = copy.deepcopy(data)
+            dropped["rendering_at_clip_end"]["agents"]["metahuman_actor"]["hero_feature_bits"] ^= 1 << bit
+            self.assertTrue(pop.report(dropped, 10)["errors"], bit)
+        for flag in ("--human-proportions", "--resident-variants", "--people-portrait"):
+            dropped = copy.deepcopy(data)
+            dropped["command_line"].remove(flag)
+            self.assertTrue(pop.report(dropped, 10, require_portrait=True)["errors"], flag)
+        data["command_line"].append("--npc-behavior")
+        self.assertTrue(pop.report(data, 10)["errors"])
+
+    def test_pose_uploads_and_camera_walkers_are_separate(self):
+        data = capture(50)
+        data["crowd"]["measured_frames"][0]["active_high_detail_poses"] = 13
+        self.assertTrue(pop.report(data, 50)["errors"])
+        data = capture()
+        gpu = data["crowd"]["measured_frame_draw_and_identity_receipt"]["gpu"]
+        gpu["camera_walker_submissions"].update(hero_walker_keys=[], unique_walkers=2, walker_keys=[2, 3])
+        self.assertTrue(pop.report(data, 10)["errors"])
+
 
 if __name__ == "__main__":
     unittest.main()

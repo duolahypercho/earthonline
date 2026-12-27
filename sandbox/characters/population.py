@@ -7,6 +7,7 @@ From the repository root:
 Use --reduced-world for memory-limited street captures. The report names
 the omitted world features and compares only matching runs. Lighting,
 animation, camera, resolution and instrumentation checks still apply.
+Use --require-portrait for the fitted, varied, live-motion crowd profile.
 
 The plan is optional when reading a run. A failed run still produces a report
 with its measured counts and the reasons it cannot support a comparison.
@@ -31,6 +32,16 @@ REQUIRED = (
     "--no-deck-walkers", "--sync-capture", "--capture-lock", "--metahuman-actor",
     "--metahuman-fit", "--metahuman-crowd", *MOTION_FLAGS,
 )
+PORTRAIT_FLAGS = (
+    "--npc-hero", "--npc-live-motion", "--npc-realism", "--people-portrait",
+    "--people-wardrobe", "--human-proportions", "--resident-variants",
+    "--people-hd-head", "--people-sss", "--people-eyes", "--people-eye-chart",
+    "--people-live-pose", "--people-hair-hq", "--strand-hair", "--strand-depth-order",
+    "--people-morphs", "--people-wrinkles", "--people-inset-shadows", "--hero-probe",
+)
+# HeroPeopleFeatures::to_bits: the play mask and the opted-in strand,
+# shadow, optics, wardrobe and portrait features. Portrait DOF is optional.
+PORTRAIT_BITS = 0x3EDBF
 # Keep the normal profile strict. This opt-in list covers city content
 # and its loading schedule only. It cannot remove a character or lighting pass.
 WORLD_FLAGS = frozenset({
@@ -144,12 +155,26 @@ def summary(values, expected=N, integer=False):
     return dict(result, min=ordered[0], max=ordered[-1], n=expected)
 
 
-def world_profile(flags, reduced_world, errors):
+# These changes remove most background geometry for a memory-constrained
+# test. Never admit them under the play or reduced-world profile. All
+# character, street, temporal and lighting gates still apply.
+STREET_ONLY = frozenset({
+    "--no-kit", "--no-models", "--no-landmarks", "--no-landmarks2",
+    "--no-water", "--no-farshore", "--no-cc0-4k",
+})
+
+
+def world_profile(flags, reduced_world, errors, street_only=False):
     other = [flag for flag in flags if flag.startswith("--no-") and flag not in REQUIRED]
     extra = set(other)
-    world = extra & WORLD_FLAGS
-    invalid = (not reduced_world and bool(other)) or (
-        reduced_world and (not world or bool(extra - WORLD_FLAGS - LOADING_FLAGS)))
+    world = extra & (WORLD_FLAGS | STREET_ONLY)
+    if street_only:
+        invalid = (reduced_world or not STREET_ONLY.issubset(world)
+                   or bool(extra - world - LOADING_FLAGS) or "--cc0-res" in flags)
+    elif reduced_world:
+        invalid = not world or bool(extra - WORLD_FLAGS - LOADING_FLAGS)
+    else:
+        invalid = bool(other)
     if invalid or any(flag in flags for flag in ("--crowd", "--npc-life", "--dynamic-res", "--quality")):
         errors.append("conflicting or reduced play-look settings " + " ".join(other))
     if len(extra) != len(other) or any("--" + f[5:] in flags for f in extra):
@@ -165,13 +190,13 @@ def world_profile(flags, reduced_world, errors):
             else:
                 setup[name] = value
     return {
-        "profile": "reduced world" if reduced_world else "play look",
+        "profile": "street only" if street_only else "reduced world" if reduced_world else "play look",
         "omitted": sorted(world), "loading": sorted(extra & LOADING_FLAGS),
         "setup": setup, "switches": [s for s in flags if s.startswith("--")],
     }
 
 
-def controls(data, load, plan, errors, reduced_world=False):
+def controls(data, load, plan, errors, reduced_world=False, require_portrait=False, street_only=False):
     build = data["build"]
     switches = data["switches"]
     agents = data["agents"]
@@ -185,15 +210,28 @@ def controls(data, load, plan, errors, reduced_world=False):
     flags = data["command_line"]
     path = dict(scene(data), sky_state_input=data["sky_state_input"], fov_deg=sequence["fov_deg"],
                 keys=sequence["keys"])
-    missing = [flag for flag in REQUIRED if flags.count(flag) != 1]
+    portrait = require_portrait or "--resident-variants" in flags
+    required = REQUIRED + PORTRAIT_FLAGS if portrait else REQUIRED
+    missing = [flag for flag in required if flags.count(flag) != 1]
     if missing:
         errors.append("missing or repeated launch flags " + " ".join(missing))
     for flag, expected in (("--render-scale", 1), ("--resident-seed", 42)):
         if flags.count(flag) != 1 or float(flags[flags.index(flag) + 1]) != expected:
             errors.append(f"expected {flag} {expected}")
-    world = world_profile(flags, reduced_world, errors)
+    world = world_profile(flags, reduced_world, errors, street_only)
     if "--no-crowd" in flags and any(flags.index(f) < flags.index("--no-crowd") for f in MOTION_FLAGS if f in flags):
         errors.append("restore individual lighting and motion switches after --no-crowd")
+    if portrait:
+        if not all(source.get(key) is True for source in (switches, pipeline)
+                   for key in ("npc_live_motion", "npc_realism")):
+            errors.append("live motion and realism are not confirmed by launch and runtime status")
+        bits = actor.get("hero_feature_bits")
+        if not count(bits) or bits & PORTRAIT_BITS != PORTRAIT_BITS:
+            errors.append("incomplete portrait rendering features")
+        if not isinstance(pipeline.get("people_wardrobe_upload"), dict):
+            errors.append("missing hero wardrobe pass")
+        if any(s in flags for s in ("--npc-living", "--npc-behavior", "--npc-stories", "--npc-llm-mind")):
+            errors.append("scheduled or behavior populations can enter the pedestrian bubble")
     for label, ok in (
         ("wrong clip", data["mode"] == "clip" and data["name"] == name(load)),
         ("wrong resolution", (data["width"], data["height"]) == (1920, 1080)),
@@ -235,6 +273,9 @@ def controls(data, load, plan, errors, reduced_world=False):
         "look_digest": switches["look_digest"], "camera": path, "adapter": adapter,
         "gpu_passes": render["gpu_passes"], "agent_pipeline": pipeline["pipeline"],
         "hero_feature_bits": actor["hero_feature_bits"],
+        "portrait_profile": portrait,
+        "live_motion": pipeline.get("npc_live_motion"),
+        "realism": pipeline.get("npc_realism"),
         "wardrobe_pass_attached": pipeline.get("people_wardrobe_upload") is not None,
         "actor_manifest": actor["manifest_sha256"], "fit_sha256": actor["fit_sha256"],
         "crowd_manifest": residents["manifest_sha256"],
@@ -269,6 +310,8 @@ def timings(crowd, load, errors):
         errors.append("simulation range disagrees with native receipt")
     if not population["active_high_detail_poses"] or not population["active_high_detail_poses"]["max"]:
         errors.append("missing or zero live pose uploads")
+    elif population["active_high_detail_poses"]["max"] > min(12, load):
+        errors.append("high detail pose uploads exceed the play budget or the walker population")
     if stats["frame_service_to_submit_ms"] and stats["delayed_start_ms"]:
         # Only differences within the measured block. Frame 15 is warmup.
         submitted = [r["delayed_start_ms"] + r["frame_service_to_submit_ms"] for r in rows]
@@ -361,6 +404,8 @@ def receipt(crowd, load, errors):
             errors.append("camera walker keys disagree with the upload or drawing paths")
     else:
         errors.append("missing per-walker camera submission receipt")
+    if gpu["hero_instances"] and coverage and not coverage["hero_walker_keys"]:
+        errors.append("active hero uploads without a walker colour submission at frame 47")
     return {
         "frame": sample["frame"], "active": sample["active"], "shortfall": sample["shortfall"],
         "identity_counts": dict(identities, distinct_models=len({m for m, _ in variants}),
@@ -368,17 +413,18 @@ def receipt(crowd, load, errors):
         "camera_submitted_unique_walkers": visible, "pixel_visible_walkers": None,
         "camera_people_instances": gpu["camera_cull_people_instances"],
         "hero_uploads": gpu["hero_instances"], "camera_indirect_draws": indirect,
+        "hero_camera_walkers": len(coverage["hero_walker_keys"]) if coverage else None,
         "hero_direct_draws": direct, "people_color_commands_excluding_strands": total,
     }
 
 
-def report(data, load, plan=None, *, reduced_world=False):
+def report(data, load, plan=None, *, reduced_world=False, require_portrait=False, street_only=False):
     errors = []
     result = {"requested": load, "errors": errors}
     check(isinstance(data, dict), "expected a native sidecar object")
     crowd = data.get("crowd") or {}
     for field, parse in (
-        ("controls", lambda: controls(data, load, plan, errors, reduced_world)),
+        ("controls", lambda: controls(data, load, plan, errors, reduced_world, require_portrait, street_only)),
         ("metrics", lambda: timings(crowd, load, errors)),
         ("receipt", lambda: receipt(crowd, load, errors)),
         ("memory_bytes", lambda: crowd["memory_bytes"]),
@@ -444,8 +490,12 @@ def markdown(result):
     lines = ["# Native resident population", "",
              "Capture checks passed." if result["valid"] else "**Incomplete or mismatched capture.**", ""]
     profiles = [r["controls"]["world"] for r in runs if r.get("controls")]
-    if any(p["profile"] == "reduced world" for p in profiles):
-        lines.extend(["**Reduced world.** These measurements apply only to the listed street configuration.", ""])
+    if any(p["profile"] != "play look" for p in profiles):
+        if any(p["profile"] == "street only" for p in profiles):
+            lines.extend(["**Street only.** This character test omits major scenery and water. "
+                          "The full city budget remains unmeasured.", ""])
+        else:
+            lines.extend(["**Reduced world.** These measurements apply only to the listed street configuration.", ""])
         for p in profiles[:1] if result["matched_controls"] else profiles:
             lines.append("Omitted features " + " ".join(f"`{s}`" for s in p["omitted"]) + ".")
             options = p["loading"] + [f"{k} {v:g}" for k, v in p["setup"].items()]
@@ -465,6 +515,10 @@ def markdown(result):
         wardrobe = "attached" if controls["wardrobe_pass_attached"] else "inactive"
         lines.extend([f"{adapter['name']} ({adapter['backend']}) · {controls['agent_pipeline']} agent pipeline · "
                       f"Hero wardrobe pass {wardrobe} · Resident seed {controls['resident_seed']}", ""])
+        if controls["portrait_profile"]:
+            lines.extend(["Live motion and realism enabled. The play tier selects nearby poses within "
+                          "16 m. The portrait setting defaults to two slots, with a play ceiling of 12. "
+                          "The other walkers use the crowd animation path.", ""])
     rows = []
     for run in runs:
         metrics = run.get("metrics") or {}
@@ -531,8 +585,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", nargs="?", type=Path, help="directory with residents-NNN.json sidecars")
     parser.add_argument("--plan", type=Path, help="controlled clip plan to validate and match")
-    parser.add_argument("--reduced-world", action="store_true",
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument("--street-only", action="store_true",
+                          help="require every documented street-only omission for a character test")
+    profiles.add_argument("--reduced-world", action="store_true",
                         help="report a separately labeled street run with selected world features disabled")
+    parser.add_argument("--require-portrait", action="store_true",
+                        help="require the fitted and varied portrait profile with live motion and realism")
     args = parser.parse_args()
     if not args.run and not args.plan:
         parser.error("provide a run or a clip plan")
@@ -544,7 +603,9 @@ def main():
         rows = []
         for load in LOADS:
             try:
-                rows.append(report(read(args.run / f"{name(load)}.json"), load, plan, reduced_world=args.reduced_world))
+                rows.append(report(read(args.run / f"{name(load)}.json"), load, plan,
+                                   reduced_world=args.reduced_world, require_portrait=args.require_portrait,
+                                   street_only=args.street_only))
             except (OSError, ValueError, TypeError, OverflowError) as exc:
                 rows.append({"requested": load, "errors": [str(exc)]})
         result = compare(rows)

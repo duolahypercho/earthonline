@@ -65,7 +65,8 @@ For walking and light comparisons, add these optional fields to the session or s
 | Session `atlas_only` | Disable the HD head layers for this process and use the fitted 256 atlas, as with `--no-people-hd-head`. |
 | Session `screen_lighting` | Use the game’s screen-space indirect light, albedo-aware occlusion, soft shadow filter and sky environment colour. The sweep has no city probe grid. |
 | Shot `speech` | With `live_motion` on, pass a cue such as `{"viseme":"O","jaw":0.36,"energy":0.65,"rounding":0.4}` to the final 13 fixed ticks. |
-| Shot `diagnostic_weights` | Isolate final face weights on the same animated body, for example `{"eyeBlinkLeft":1,"eyeBlinkRight":1}`. Use an empty object for neutral. This control excludes `speech`. |
+| Shot `speech_path` | With `live_motion` on, interpolate two or more timed speech inputs in order and replay from tick zero through the requested sample. Use just one of `speech_path`, `speech` and `diagnostic_weights`. |
+| Shot `diagnostic_weights` | Isolate final face weights on the same animated body, for example `{"eyeBlinkLeft":1,"eyeBlinkRight":1}`. Use an empty object for neutral. This control excludes both speech inputs. |
 | Shot `follow_eyes` | Centre a close camera 21 mm below the current midpoint of the two eye joints. The camera keeps its requested angle and distance. Omit this field for a fixed camera. Each receipt reports the animated eye position and head direction. |
 | Shot `heading_deg` | Rotate the subject and camera together relative to the world. The camera offset `side_deg` remains relative to the subject. |
 | Shot `speed` and `tick` | Speed from 0 to 3.6 metres per second and a sample at 60 Hz after one second of fixed motion history. |
@@ -78,6 +79,26 @@ Each pass starts with four unsaved shots from the beginning of the list, cycling
 Keep the same shot list for each comparison. A session containing an awning includes its geometry in all shots. When comparing shader directories, repeat the first directory after the last one and check the repeated images. Matching input receipts alone cannot establish that a pixel difference was caused by a shader change.
 
 Each actor loads through the game library. The same bind, pose pool, material inputs and renderer produce the image and the accompanying upload receipt. No image editing is applied. This is a controlled lighting and motion check. Use game simulation and camera draw telemetry for population costs and a street view for final visual review.
+
+### Reproduce a transition
+
+Hold the same path across shots. Vary only the shot’s `tick` to inspect one input sequence. This example moves from an open vowel toward a rounded one over eight simulation ticks.
+
+```json
+{
+  "tick": 4,
+  "speech_path": [
+    {"tick": 0, "cue": {"viseme": "aa", "jaw": 0.38, "energy": 0.58, "rounding": 0.04}},
+    {"tick": 8, "cue": {"viseme": "U", "jaw": 0.22, "energy": 0.68, "rounding": 0.56}}
+  ]
+}
+```
+
+Use increasing ticks starting at zero, with the last no earlier than the sampled tick and no later than 900. The first input runs for 13 ticks including tick zero, as in a single-cue capture. Every subsequent tick uses the live controller with the interpolated viseme weights, energy, jaw, rounding, stress and valence. Compare `motion.speech_sample` to `facial_controls.active_morphs` to distinguish the requested input from the motion actually uploaded.
+
+### Frame a city portrait
+
+In the release game’s `--shots` file, add `"follow_eyes": true` inside the `frame` object for `"npc": "portrait"`. Use a portrait slot to identify the person. The initial camera selects an unobstructed location where available. The second aim uses the accepted walker and the live pose. Check `framed.clear_view` and `framed.aim_error_mm` in the final sidecar. The camera keeps its position. For a full figure, omit this control and set `aim_height_m` around half the fitted stature. The two targets are mutually exclusive.
 
 ## Street population checks
 
@@ -92,10 +113,16 @@ The plan requests independent 10, 50, 100 and 500 walker pools. The checker veri
 
 For a memory-limited street run, pass `--reduced-world` to the checker and keep the scene switches identical for all four clips. It lists omitted scenery and launch settings. Disabling lighting or character features, mixing worlds or changing the executable invalidates that comparison. A reduced-world run does not certify the full-world frame budget.
 
+For the separate `--street-only` checker profile, omit building kits, authored models, both landmark layers, water, the far shore and high-resolution scenery maps. It requires all seven launch switches `--no-kit --no-models --no-landmarks --no-landmarks2 --no-water --no-farshore --no-cc0-4k`. The ordinary and reduced-world profiles reject these omissions. This measures characters on the remaining street. It leaves the full city’s frame cost open.
+
+For the fitted cast, add `--require-portrait`. This verifies live motion, scoped appearance switches, the wardrobe upload, the play pose ceiling and an actual walker colour submission. A pool of 500 still spends its live pose slots on the nearest eligible people. The report records the measured number. A run with no eligible high-detail poses fails this profile.
+
 ## CPU surface check
 
 Use the same subject records, set `"surface_only": true` and `"shots": []`, and omit shader directories. This mode loads the native model and writes a JSON report per person without opening a GPU device. It compares the full and reduced live meshes, which are separate from the three distant crowd tiers.
 
 For each indexed face corner, the report finds a triangle in the reduced high-resolution UV chart and keeps that triangle and its interpolation weights through six poses. A shared UV boundary can have several candidates. The closest neutral position breaks that tie. The report counts corners missed by the reduced chart, including missed moving corners for each pose. The motion statistics include points displaced at least 0.15 mm on the full face. Each motion error compares the two expression offsets. The posed error also includes any difference in the neutral surfaces. The rounded vowel uses the speech controller’s lip and jaw weights. Missing movement is an error.
 
-All distances are in millimetres before joint skinning. Use the [rig study](RIG-STUDY.md) and the rendered motion checks for the rest of the evaluation.
+The neutral report separates the gap along the original surface normal from motion in the tangent plane. A large chart error can slide a mark along the surface while changing its depth very little. Each list of large errors gives the full vertex, UVs, position in metres and signed offset. Positive normal values follow the full mesh’s packed normal. These are measurements at corresponding skin samples, not nearest-surface distances.
+
+All error distances are in millimetres before joint skinning. Use the [rig study](RIG-STUDY.md) and the rendered motion checks for the rest of the evaluation.
