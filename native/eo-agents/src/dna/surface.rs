@@ -73,7 +73,7 @@ pub struct Mesh {
 }
 
 impl Mesh {
-    fn read(mut r: Reader<'_>, index: u16, d: &Definition) -> Result<Self> {
+    pub(super) fn read(mut r: Reader<'_>, index: u16, d: &Definition) -> Result<Self> {
         let positions: Vec<_> = r.points()?.into_iter().map(Vec3::from_array).collect();
         let u = r.numbers()?;
         let v = r.numbers()?;
@@ -145,6 +145,12 @@ impl Mesh {
             weights,
             targets,
         })
+    }
+
+    pub(super) fn targets(&self) -> impl Iterator<Item = (u16, &[(u32, Vec3)])> {
+        self.targets
+            .iter()
+            .map(|t| (t.channel, t.offsets.as_slice()))
     }
 
     pub fn weights(&self, position: usize) -> Option<&[(u16, f32)]> {

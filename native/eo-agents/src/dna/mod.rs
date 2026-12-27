@@ -6,7 +6,9 @@
 //! Load one shared [Rig] per authored source, then allocate an [Instance]
 //! per independent evaluation stream. The evaluator reuses buffers at every
 //! level. Joint attributes remain relative to the authored rest transform.
+pub mod body;
 mod controls;
+pub mod identity;
 mod joints;
 mod rbf;
 mod reader;
@@ -40,14 +42,27 @@ pub struct Definition {
     drivers: Vec<(usize, usize)>,
 }
 
+type Metadata<'a> = Vec<(&'a str, &'a str)>;
+
 impl Definition {
     fn read(layers: &Layers<'_>) -> Result<Self> {
+        Self::read_fields(layers, 1 << 20, &mut Vec::new())
+    }
+
+    // Body calibration stores large dictionaries in its descriptor. The
+    // performance reader retains its tighter limit. No dictionary is copied.
+    fn read_body<'a>(layers: &Layers<'a>) -> Result<(Self, Metadata<'a>)> {
+        let mut values = Vec::new();
+        let definition = Self::read_fields(layers, 48 << 20, &mut values)?;
+        Ok((definition, values))
+    }
+
+    fn read_fields<'a>(layers: &Layers<'a>, cap: usize, values: &mut Metadata<'a>) -> Result<Self> {
         let mut d = layers.get(b"desc")?;
         let name = d.text()?.to_owned();
         let _demographics = d.take(6)?;
         for _ in 0..d.count(u16::MAX.into())? {
-            d.text()?;
-            d.text()?;
+            values.push((d.text()?, d.text_limited(cap)?));
         }
         let unit = d.u16()?;
         let rotation = d.u16()?;

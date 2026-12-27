@@ -165,6 +165,18 @@ The repository contains no grant to redistribute standalone DNA, presets,
 textures, grooms or outfits. Check the source terms of each additional
 Creator export and each item of Fab content separately.
 
+The [native body fitter](native/eo-agents/src/dna/body.rs) and
+[facial identity evaluator](native/eo-agents/src/dna/identity.rs) use
+techniques and data layouts from [Humanoit](https://github.com/azakhary/humanoit/tree/36021fae83065b0112b2a4b4ccc165bb79826857).
+Copyright (c) 2026 Avetis Zakharyan and Humanoit contributors.
+Retain the [MIT notice](native/eo-agents/LICENSES/Humanoit-MIT.txt).
+The body study covers `services/character-body/{archive,dna,geometry,rig}.mjs`
+and `src/epic/{bind,sampling,shape,solve,tapes}.js`. The face study covers
+`services/character-head/convert.py`, `src/conform/face-projection.js`
+and `src/head/{identity,ocular,occlusion,regions}.js`. The Rust versions
+read private source data locally, fit measurement constraints and transfer
+edits to the game’s registered rest surfaces.
+
 The regional PCA calibration reader in `scripts/metahuman/identities.py`
 uses the file layout documented by
 [Humanoit’s converter](https://github.com/azakhary/humanoit/blob/29ef3b4d429ff6211194d36fe369158e784d0e1c/services/character-head/convert.py).

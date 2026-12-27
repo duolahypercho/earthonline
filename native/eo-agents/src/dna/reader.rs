@@ -117,7 +117,11 @@ impl<'a> Reader<'a> {
     }
 
     pub fn text(&mut self) -> Result<&'a str> {
-        let n = self.count(1 << 20)?;
+        self.text_limited(1 << 20)
+    }
+
+    pub fn text_limited(&mut self, cap: usize) -> Result<&'a str> {
+        let n = self.count(cap)?;
         Ok(std::str::from_utf8(self.take(n)?)?)
     }
 
