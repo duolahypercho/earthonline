@@ -5093,7 +5093,9 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
     // lamps' heads are drawn after the water), what is brighter than 0.8 at
     // the exposure, weighted by how likely the chop tilts a facet that far
     // (Gaussian, 0.13 rad), on the facets that face the eye.
-    if (skyu.night.z > 0.05 && s.dash > 0.0 && skyu.taa.y > 0.5) {
+    // (with every far lamp's column drawn from its place, nothing of a lamp is
+    // read off the screen here: no taps, no pattern, no screen edge)
+    if (!W_LAMP_COLUMNS && skyu.night.z > 0.05 && s.dash > 0.0 && skyu.taa.y > 0.5) {
         let dims_f = vec2<f32>(w_active_dims());
         let px = i.clip.xy / dims_f;
         let hc = wu.view_proj * vec4<f32>(normalize(vec3<f32>(wu.fwd.x, 0.0, wu.fwd.z) + vec3<f32>(1e-5, 0.0, 0.0)), 0.0);
