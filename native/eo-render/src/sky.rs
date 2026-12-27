@@ -1350,7 +1350,10 @@ pub(crate) fn fx_source(common: &str) -> String {
 pub(crate) fn volume_source(common: &str, vol_src: &str) -> String {
     let vol = night_sky_volume(vol_src);
     let vol = drs_volume(&vol);
-    format!("{common}\n{vol}\n{}{}", crate::wgsl!("sky_clouds.wgsl"), night_sky_wgsl())
+    // (`--fog-sea`) the fog layer seen from above, only with the switch or in the lab
+    let sea = crate::fog_sea::compiled();
+    let vol = crate::fog_sea::patch(&vol, sea);
+    format!("{common}\n{vol}\n{}{}{}", crate::wgsl!("sky_clouds.wgsl"), night_sky_wgsl(), crate::fog_sea::wgsl(sea))
 }
 
 /// The aerial-perspective volume: texels (azimuth about the sun, elevation, distance) and reach.
@@ -4571,7 +4574,9 @@ impl SkyGpu {
                     (false, true) => -1.0,
                     (true, true) => 2.0,
                 };
-                [c.alt_m as f32, c.opacity as f32, z_flag, w_flag]
+                // (`--fog-sea`) y carries 10 + its strength; no shader reads the deck's opacity there
+                let sea = crate::natural_sky::fog_sea();
+                [c.alt_m as f32, if sea > 0.0 { 10.0 + sea } else { c.opacity as f32 }, z_flag, w_flag]
             },
             // (`--far-street-light`) the far streets' lamp light: rgb the lamps' colour (unit
             // luminance; SF's LED under the lighting's `led`) x units per lux x lamps on, w on.

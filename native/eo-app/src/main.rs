@@ -6071,6 +6071,7 @@ mod tests {
             .chain(&eo_render::rain_beads::SWITCHES)
             .chain(&eo_render::surface_wear::SWITCHES)
             .chain(eo_render::natural_sky::TWILIGHT.iter().chain(&eo_render::natural_sky::BILLOWS))
+            .chain(&eo_render::natural_sky::FOG_SEA)
             .chain(eo_render::natural_sky::SKY_LEVEL.iter().chain(&eo_render::natural_sky::LAMP_WHITE))
             .chain(&eo_render::natural_sky::DUSK)
             .chain(&eo_render::natural_sky::LOW_BALANCE)

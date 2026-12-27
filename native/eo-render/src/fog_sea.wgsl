@@ -1,0 +1,210 @@
+// (`--fog-sea`, fog_sea.rs) A marine fog layer seen from above: a dense bank under a
+// billowed top, ray-marched against that top, lit by the sun with its own shadow and by
+// the sky. Appended to the sky's volume module after sky_clouds.wgsl.
+
+// Droplet extinction just under the top of a summer stratus (1/m): 3 x liquid water /
+// (2 x water density x effective radius) at 0.2 g/m3 and 8 um is 0.0375.
+const FS_TOP_SIGMA: f32 = 0.035;
+// A thick cloud's reflectance of the light that falls on it.
+const FS_ALBEDO: f32 = 0.75;
+// Light scattered many times reaches round a billow: the surface's cosine is wrapped by this.
+const FS_WRAP: f32 = 0.35;
+// The most the top stands over its mean (m): the sum of the relief's upper halves.
+const FS_RELIEF_M: f32 = 75.0;
+const FS_STEPS: i32 = 48;
+const FS_REACH_M: f32 = 30000.0;
+
+struct FsTop {
+    // the top's height here (m), the share of bank here, the thin haze below the top (1/m),
+    // and where this point stands between a crease (0) and a crown (1)
+    h: f32,
+    cov: f32,
+    base: f32,
+    crown: f32,
+};
+
+struct FsHit {
+    // in-scattered radiance (premultiplied), opacity, and the distance it was met at
+    light: vec3<f32>,
+    a: f32,
+    t: f32,
+};
+
+// The mean height of the top (m): the weather's, lower in the morning.
+fn fs_mean_top() -> f32 {
+    return skyu.cloud3.y - 60.0 * skyu.fog2.y;
+}
+
+// 0 at street level (the layer is left to the march it replaces), 1 for an eye high
+// enough to look down on the top.
+fn fs_weight(eye_y: f32) -> f32 {
+    let s = clamp(skyu.cirrus.y - 10.0, 0.0, 1.0);
+    if (s <= 0.0 || !(skyu.cloud3.x > 0.0 || skyu.cloud3.w > 0.0)) {
+        return 0.0;
+    }
+    // (an eye over the low deck would have the fog drawn over the clouds below it)
+    if (skyu.cloud0.z > 0.0 && eye_y > skyu.cloud0.x) {
+        return 0.0;
+    }
+    let h0 = fs_mean_top();
+    return s * smoothstep(h0 - 55.0, h0 - 20.0, eye_y);
+}
+
+// A rounded dome with a sharp crease round it, from an inverted cell distance, about zero.
+fn fs_dome(w: f32) -> f32 {
+    return 1.0 - (1.0 - w) * (1.0 - w) - 0.68;
+}
+
+// The top at `xz` for a pixel `foot` m wide: swells of about 1.8 km, domes of 500, 250
+// and 125 m, drifting with the bank and slowly changing. A size under two pixels gives
+// way to its mean.
+fn fs_top(xz: vec2<f32>, foot: f32) -> FsTop {
+    let q = xz + skyu.cloud4.xy;
+    let t = skyu.eye.w;
+    let big = textureSampleLevel(vol_noise, vol_rep, vec3<f32>(q.x / 5400.0, t / 2400.0, q.y / 5400.0), clamp(log2(max(foot, 84.0) / 84.0), 0.0, 3.0));
+    let w = q + (big.gb - vec2<f32>(0.5)) * 600.0;
+    let r = vec2<f32>(0.8 * w.x - 0.6 * w.y, 0.6 * w.x + 0.8 * w.y) + vec2<f32>(1.6, -0.6) * t;
+    let m = textureSampleLevel(vol_noise, vol_rep, vec3<f32>(r.x / 1500.0, t / 620.0, r.y / 1500.0), clamp(log2(max(foot, 23.4) / 23.4), 0.0, 3.0));
+    let relief = 62.0 * fs_dome(m.g) * (1.0 - smoothstep(150.0, 300.0, foot))
+        + 34.0 * fs_dome(m.b) * (1.0 - smoothstep(75.0, 150.0, foot))
+        + 16.0 * fs_dome(m.a) * (1.0 - smoothstep(38.0, 75.0, foot))
+        + 44.0 * (big.r - 0.5);
+    // where the bank is, from the layer's own advection field
+    let mp = vol_sf_marine_params(xz, 0.5);
+    let full = max(max(skyu.cloud3.x, 0.4 * skyu.cloud3.w), 1e-6);
+    let spatial = mp.x / full;
+    // the rim breaks into patches; where the field has no bank (the sunny lee) none is made
+    let ragged = smoothstep(0.14, 0.4, spatial) * (0.55 * (m.b - 0.45) + 0.3 * (big.a - 0.45));
+    let cov = smoothstep(0.18, 0.75, spatial + ragged);
+    var out: FsTop;
+    out.h = mp.y - 60.0 * skyu.fog2.y + relief - (1.0 - cov) * 35.0;
+    // a thin rain or drizzle haze is not a fog bank
+    // (a clear day's offshore bank has no `cloud3.x`: it is a fog bank all the same)
+    out.cov = cov * select(1.0, smoothstep(0.3, 0.7, skyu.cloud3.x / 0.00435), skyu.cloud3.x > 0.0);
+    out.base = mp.x;
+    out.crown = clamp(0.5 + relief / 80.0, 0.0, 1.0);
+    return out;
+}
+
+// The radiance of the bank at the point `s` of its top, seen at `cos_sun` from the light:
+// [0] what the sun gives (with the neighbouring billows' shadow), [1] the sky.
+fn fs_light(s: vec3<f32>, top: FsTop, foot: f32, cos_sun: f32, l: vec3<f32>, key: vec3<f32>, dir: vec3<f32>) -> array<vec3<f32>, 2> {
+    let e = max(25.0, 1.5 * foot);
+    let hx = fs_top(s.xz + vec2<f32>(e, 0.0), foot).h - top.h;
+    let hz = fs_top(s.xz + vec2<f32>(0.0, e), foot).h - top.h;
+    let n = normalize(vec3<f32>(-hx / e, 1.0, -hz / e));
+    let lambert = clamp((dot(n, l) + FS_WRAP) / (1.0 + FS_WRAP), 0.0, 1.0);
+    // the billows toward the sun: how far the light runs under their tops
+    let flat_len = max(length(l.xz), 1e-4);
+    let toward = l.xz / flat_len;
+    let rise = l.y / flat_len;
+    var tau = 0.0;
+    var reach = array<f32, 3>(45.0, 120.0, 300.0);
+    for (var k = 0; k < 3; k = k + 1) {
+        let d = reach[k];
+        let over = fs_top(s.xz + toward * d, max(foot, 0.2 * d)).h - (top.h - 6.0 + d * rise);
+        tau = tau + max(over, 0.0) * FS_TOP_SIGMA;
+    }
+    // light scattered many times reaches farther than the direct beam (three octaves)
+    let lit = 0.65 * exp(-tau) + 0.25 * exp(-0.25 * tau) + 0.1 * exp(-0.06 * tau);
+    // the creases give less of the scattered light back ("powder")
+    let powder = mix(0.7, 1.0, smoothstep(0.0, 0.75, top.crown));
+    let shade = mix(1.0, skyu.cloud1.w, clamp((skyu.cloud0.z - 0.75) / 0.2, 0.0, 1.0));
+    let mapped = sky_on(skyu.flags.x, SKY_CLOUD_SHADOWS) && look.key_dir.y > 0.06;
+    let up = smoothstep(-0.02, 0.05, l.y) * select(shade, vol_cloud_t(s), mapped);
+    // the bright white of the droplets, plus their forward glow toward a low sun
+    let sun = key * up * lit * (FS_ALBEDO / 3.14159265 * lambert * powder + 0.12 * sky_cloud_phase(cos_sun, 1.0));
+    let sky = skyu.amb_top.xyz * vec3<f32>(0.86, 0.98, 1.16) * (0.85 * mix(0.45, 1.0, top.crown)) + vol_extra_amb(s, dir);
+    return array<vec3<f32>, 2>(sun, sky);
+}
+
+fn fs_march(eye: vec3<f32>, dir: vec3<f32>, dist: f32, jit: f32, cos_sun: f32, l: vec3<f32>, key: vec3<f32>) -> FsHit {
+    var hit = FsHit(vec3<f32>(0.0), 0.0, 0.0);
+    let y_max = fs_mean_top() + 45.0 + FS_RELIEF_M;
+    var t = 0.0;
+    if (eye.y > y_max) {
+        if (dir.y > -1e-4) {
+            return hit;
+        }
+        t = (y_max - eye.y) / dir.y;
+    }
+    let t_end = min(dist, t + FS_REACH_M);
+    var trans = 1.0;
+    var t_sum = 0.0;
+    var t_above = -1.0;
+    var d_above = 0.0;
+    var shaded = false;
+    var sun = vec3<f32>(0.0);
+    var sky = vec3<f32>(0.0);
+    var ran_out = true;
+    for (var i = 0; i < FS_STEPS; i = i + 1) {
+        if (t >= t_end || trans < 0.02) {
+            ran_out = false;
+            break;
+        }
+        let p = eye + dir * t;
+        let foot = vol_footprint(t);
+        let top = fs_top(p.xz, foot);
+        var d = top.h - p.y;
+        // (a ray that only clipped a crest takes its light again from what it meets next)
+        if (d < -3.0 && (!shaded || trans > 0.6)) {
+            // over the bank: stride by the clearance, longer far off, and never past the
+            // surface behind (it may stand inside the bank)
+            if ((dir.y >= 0.0 && p.y > y_max) || t >= t_end - 1.5) {
+                ran_out = false;
+                break;
+            }
+            shaded = false;
+            t_above = t;
+            d_above = -d;
+            t = min(t + max(-d / (max(-dir.y, 0.0) + 0.45), max(10.0, max(2.0 * foot, 0.06 * t))), t_end - 1.0);
+            continue;
+        }
+        if (!shaded && t_above >= 0.0) {
+            // first contact: back to where the ray crossed the top, then a jittered step in
+            t = mix(t_above, t, clamp(d_above / max(d_above + d, 1e-3), 0.0, 1.0));
+            t_above = -1.0;
+            t = t + jit * max(8.0, foot);
+            continue;
+        }
+        // ragged edges and wisps
+        if (d < 30.0 && foot < 30.0) {
+            let q = p + vec3<f32>(skyu.cloud4.x + 2.5 * skyu.eye.w, -0.4 * skyu.eye.w, skyu.cloud4.y);
+            d = d + (textureSampleLevel(vol_noise, vol_rep, q / 260.0, clamp(log2(max(foot, 4.0) / 4.0), 0.0, 3.0)).b - 0.45) * 26.0;
+        }
+        let stride = min(clamp(max(9.0 + 0.3 * max(d, 0.0), max(1.5 * foot, 0.04 * t)), 8.0, 600.0), t_end - t);
+        let cap = FS_TOP_SIGMA * top.cov * smoothstep(0.0, 14.0, d) * (1.0 - smoothstep(70.0, 130.0, d));
+        let sig = max(cap, top.base * smoothstep(0.0, 45.0, d));
+        if (sig > 0.0 && stride > 0.0) {
+            if (!shaded) {
+                let lit = fs_light(vec3<f32>(p.x, top.h, p.z), top, foot, cos_sun, l, key, dir);
+                sun = lit[0];
+                sky = lit[1];
+                shaded = true;
+            }
+            let a = 1.0 - exp(-sig * stride);
+            let rad = sun * exp(-max(d - 10.0, 0.0) * 0.012) + sky * mix(1.0, 0.6, smoothstep(10.0, 100.0, d));
+            hit.light = hit.light + trans * a * rad;
+            t_sum = t_sum + trans * a * t;
+            trans = trans * (1.0 - a);
+        }
+        t = t + max(stride, 1.0);
+    }
+    // a grazing ray that used up its steps meets the far bank at its mean top
+    if (ran_out && trans > 0.5 && dir.y < -1e-4) {
+        let far = max((fs_mean_top() - eye.y) / dir.y, t);
+        if (far < t_end) {
+            let p = eye + dir * far;
+            let foot = vol_footprint(far);
+            let top = fs_top(p.xz, foot);
+            let lit = fs_light(p, top, foot, cos_sun, l, key, dir);
+            let a = top.cov;
+            hit.light = hit.light + trans * a * (lit[0] + lit[1]);
+            t_sum = t_sum + trans * a * far;
+            trans = trans * (1.0 - a);
+        }
+    }
+    hit.a = 1.0 - trans;
+    hit.t = t_sum / max(hit.a, 1e-4);
+    return hit;
+}
