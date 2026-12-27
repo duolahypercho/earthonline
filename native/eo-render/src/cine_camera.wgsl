@@ -60,6 +60,15 @@ var<workgroup> wg_cnt: array<atomic<u32>, CAM_GRID_Z>;
 var<workgroup> wg_wb: array<atomic<u32>, 4>;
 /// (`--white-balance`) the estimate's fixed point (a block of full weight adds this much).
 const CAM_WB_SCALE: f32 = 4096.0;
+// (`--night-exposure`) the night meter: its window (shares of the metered weight), the darkest a
+// block counts as, the exposure in EV (x + y times the window's mean), what a view from high over
+// the city takes off, the most it lifts and its rate (1/s).
+const CAM_NIGHT_WINDOW: vec2<f32> = vec2<f32>(0.2, 0.8);
+const CAM_NIGHT_FLOOR_EV: f32 = -8.0;
+const CAM_NIGHT_KEY: vec2<f32> = vec2<f32>(-3.3, -0.72);
+const CAM_NIGHT_HIGH_EV: f32 = 1.55;
+const CAM_NIGHT_LIFT_EV: f32 = 2.0;
+const CAM_NIGHT_RATE: f32 = 0.8;
 // (`--sunlit-meter`) the workgroup's surface weight, sunlit weight and the sunlit blocks'
 // EV over `CAM_SUNLIT_EV.x` by weight (the histogram buffer's `CAM_SUNLIT_SLOT` ..).
 var<workgroup> wg_sunlit: array<atomic<u32>, 3>;
@@ -626,6 +635,10 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
     }
     if (i == 0u) {
         let ev_hour = log2(max(look.key.w, 1e-12));
+        // (`--night-exposure`) the night rule's share: all of it from 6 deg under the horizon, none
+        // from 2. An indoor meter's window keeps the indoor rule.
+        let night_w = CAM_NIGHT_EXPOSURE * smoothstep(2.0, 6.0, -degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0))))
+            * smoothstep(0.35, 0.55, cine.cam1.x);
         let v2 = cine.cam9.y > 0.5;
         // (`--auto-exposure-v2`) tunnel-bore awareness (`cine.cam9.x` in 0..1) grants extra
         // stop-down headroom when exiting a tunnel into bright sunlight.
@@ -721,6 +734,29 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
             }
 // sf:end
             held_t = max(clamp(raw0, -cut_limit, lift_limit) - corr, 0.0);
+            if (night_w > 0.0 && !SF_ONE_CAMERA && total > 0.5) {
+                // (`--night-exposure`) as a night cinematographer exposes, for the lamplit street: the
+                // mean of the metered weight's 20th to 80th percentile (lit windows, lamps and signs lie
+                // over it and do not count; black stops counting at `CAM_NIGHT_FLOOR_EV`), most of the
+                // scene's own darkness kept, and less from high over the city, whose lights keep colour.
+                var num = 0.0;
+                var den = 0.0;
+                var below = 0.0;
+                for (var b = 0u; b < CAM_HIST_BINS; b = b + 1u) {
+                    let cum = wa_cum[b];
+                    let part = max(min(cum, CAM_NIGHT_WINDOW.y * total) - max(below, CAM_NIGHT_WINDOW.x * total), 0.0);
+                    let at = CAM_HIST_LO + (f32(b) + 0.5) / f32(CAM_HIST_BINS) * (CAM_HIST_HI - CAM_HIST_LO);
+                    num = num + part * max(at, CAM_NIGHT_FLOOR_EV);
+                    den = den + part;
+                    below = cum;
+                }
+                if (den > 0.5) {
+                    let high = smoothstep(60.0, 200.0, skyu.eye.y);
+                    let night = clamp(CAM_NIGHT_KEY.x + CAM_NIGHT_KEY.y * (num / den) - CAM_NIGHT_HIGH_EV * high, -2.5, CAM_NIGHT_LIFT_EV);
+                    corr = mix(corr, night, night_w);
+                    lift_limit = mix(lift_limit, max(lift_limit, CAM_NIGHT_LIFT_EV), night_w);
+                }
+            }
         }
         let target_ev = ev_hour + corr;
         // a cut (no history), the first frame, or a far jump snaps; else converge.
@@ -738,16 +774,18 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
 // sf:HYPER_TONEMAP+
                     rate = select(CAM_ADAPT_RATE_FALL * 1.25, CAM_ADAPT_RATE_RISE * 1.40, diff > 0.0);
 // sf:end
+                    // (`--night-exposure`) about a second either way: a passing car does not pump it
+                    rate = mix(rate, CAM_NIGHT_RATE, night_w);
                     ev = st.ev + eff * (1.0 - exp(-dt * rate));
                 }
             } else {
-                ev = st.ev + (target_ev - st.ev) * (1.0 - exp(-dt * CAM_ADAPT_RATE));
+                ev = st.ev + (target_ev - st.ev) * (1.0 - exp(-dt * mix(CAM_ADAPT_RATE, CAM_NIGHT_RATE, night_w)));
             }
         }
         // Looking away from the opening releases the target immediately. Keep the
         // previous exposure in range while it converges to that darker scene.
         let prev_gain = select(1.0, max(st.gain, 1e-6), st.init > 0.5 && st.gain > 0.0 && st.gain == st.gain);
-        let rel = clamp(ev - ev_hour, -history_limit, lift_limit);
+        let rel = clamp(ev - ev_hour, -max(history_limit, 2.5 * night_w), lift_limit);
         st.ev = ev_hour + rel;
         st.gain = exp2(rel);
         if (SF_CAM_SUNLIT) {

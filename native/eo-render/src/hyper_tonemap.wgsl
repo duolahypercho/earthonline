@@ -66,7 +66,10 @@ fn cam_night_hue(x0: vec3<f32>, day: f32) -> vec3<f32> {
     }
     // a source many stops over white burns out at its core, as a camera sees it; its halo (the
     // lens's bloom) keeps the colour
-    return mix(x * (t / peak), vec3<f32>(t), 0.85 * smoothstep(6.0, 40.0, peak));
+    // (`--night-exposure`) a strongly coloured source keeps its colour further over white: a red
+    // sign stays red, not pink
+    let sat = (peak - min(x.r, min(x.g, x.b))) / peak;
+    return mix(x * (t / peak), vec3<f32>(t), 0.85 * smoothstep(6.0, 40.0, peak) * (1.0 - 0.7 * sat * CAM_NIGHT_EXPOSURE));
 }
 
 fn cam_hyper_tonemap(x0: vec3<f32>, day: f32) -> vec3<f32> {
@@ -356,8 +359,9 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
 // sf:HYPER_DAYLIGHT_SHOULDER+
     var d = to_srgb(cam_daylight_shoulder(graded, x, g_exp));
 // sf:end
-    if (skyu.fog2.z > 0.0) {
-        d = mix(d, to_srgb(cam_night_hue(x, day)), skyu.fog2.z * sky_dark_weight(skyu.atmo.y));
+    let hue_w = max(skyu.fog2.z, CAM_NIGHT_EXPOSURE);
+    if (hue_w > 0.0) {
+        d = mix(d, to_srgb(cam_night_hue(x, day)), hue_w * sky_dark_weight(skyu.atmo.y));
     }
 
     // 9. Triangular display dither (+-1 step of 8-bit) to prevent dark-toe and sky banding.
