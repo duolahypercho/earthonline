@@ -5895,6 +5895,16 @@ fn lm_crown_led(u_m: f32, y_rel: f32, crown_m: f32) -> vec3<f32> {
 
 // (`--window-rule`) a landmark tower's glazing by the one rule (rooms.wgsl `wl_far_light`);
 // its building is told apart by where it stands (the style's `params`).
+// (`--city-lights`) a glowing glass crown (`sf-crown-glow-glass`, its `nightLit` 0.85) falls
+// off up each storey and stands between fins, not one flat slab
+fn lm_crown_glow(world: vec3<f32>, n: vec3<f32>, night_lit: f32, v: f32, fv: f32, fx: f32) -> f32 {
+    if (!CL_ON || night_lit < 0.8 || night_lit > 1.0) {
+        return 1.0;
+    }
+    let fins = mix(wv_pulse(wl_along(world, n) / 1.5, 0.55, fx / 1.5), 0.55, smoothstep(0.6, 1.2, fx / 1.5)) / 0.55;
+    return 0.6 * fins * mix(1.5, 0.3, mix(fract(v), 0.5, smoothstep(0.4, 1.0, fv)));
+}
+
 fn lm_rule_light(m: Material, world: vec3<f32>, n: vec3<f32>, fx: f32, fy: f32) -> vec3<f32> {
     var group = bitcast<u32>(m.params.z) ^ (bitcast<u32>(m.params.w) * 2654435761u);
     if (!CL_ON) {
@@ -6693,7 +6703,7 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
                 rm_emit = rm_emit + col_acc * glass * level * max(r3.w, 0.1) * acc_gain;
             } else if (WL_ON) {
                 let fw = abs(dpx) + abs(dpy);
-                rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * lm_rule_unit(r3.w);
+                rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * lm_rule_unit(r3.w) * lm_crown_glow(world, n, r2.y, v, fv, length(abs(dpx.xz) + abs(dpy.xz)));
             } else {
                 // Multi-scale irregular office/residential tenant suites surviving at 1.5-4 km:
                 // never collapses to a uniform per-floor neon blind at Bay Bridge distance.
@@ -6764,7 +6774,7 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         } else if (WL_ON) {
             // the landmark class folds `SF_AAA_DETAIL` (look.rs `landmark_class_source`), so its towers land here
             let fw = abs(dpx) + abs(dpy);
-            rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * lm_rule_unit(r3.w);
+            rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * lm_rule_unit(r3.w) * lm_crown_glow(world, n, r2.y, v, fv, length(abs(dpx.xz) + abs(dpy.xz)));
         } else {
             let k = mix(lit * dim, occ * 0.78, lm_ss(0.25, 0.6, max(fu / bay, fv)));
             rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1);

@@ -5208,8 +5208,20 @@ fn wv_pulse(x: f32, duty: f32, w: f32) -> f32 {
 // Where its windows are drawn and can be counted, that grid showed as a second, fainter set of
 // windows between and under the real ones. Its weight (and that of every other fixed-grid mark):
 // none under 0.7 m a pixel, all of it from 1.6 m, where the real grid is no longer read.
+// The double grid showed from the street (centimetres a pixel). From the air the floors and
+// panels are all a tower's wall has, so they are on again from about 0.12-0.35 m a pixel.
 fn wv_grid(fw: f32) -> f32 {
-    return smoothstep(0.7, 1.6, fw);
+    return smoothstep(0.12, 0.35, fw);
+}
+
+// smooth value noise, no edge anywhere: stains and uneven weathering at any distance
+fn wv_noise(seed: u32, p: vec2<f32>) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let k = f * f * (3.0 - 2.0 * f);
+    let a = mix(wl_h(seed, i.x * 977 + i.y, 660u), wl_h(seed, (i.x + 1) * 977 + i.y, 660u), k.x);
+    let b = mix(wl_h(seed, i.x * 977 + i.y + 1, 660u), wl_h(seed, (i.x + 1) * 977 + i.y + 1, 660u), k.x);
+    return mix(a, b, k.y) - 0.5;
 }
 
 fn wv_wall(group: u32, n: vec3<f32>, pos: vec3<f32>, base: f32, top: f32, curtain: f32, fx: f32, fy: f32) -> vec3<f32> {
@@ -5223,6 +5235,9 @@ fn wv_wall(group: u32, n: vec3<f32>, pos: vec3<f32>, base: f32, top: f32, curtai
     let grid = wv_grid(max(fx, fy));
     var tone = 1.0 + (storey + block + run + panel) * mix(1.0, 0.45, curtain) * grid;
     tone *= 1.0 - 0.22 * (wv_pulse(pos.y / WV_S, 0.07, fy / WV_S) - 0.07) * grid;
+    // broad uneven weathering (11 x 17 m) and upright stains (1.7 m wide), neither on a grid
+    tone *= 1.0 + 0.22 * wv_noise(gf, vec2<f32>(along / 11.0, pos.y / 17.0)) * wv_fade(max(fx, fy), 11.0)
+        + 0.14 * wv_noise(gf ^ 7919u, vec2<f32>(along / 1.7, pos.y / 23.0)) * wv_fade(fx, 1.7);
     let tall = top - base;
     if (tall > 40.0) {
         let off = floor(wl_h(group, 1, 506u) * 14.0) / 14.0;
@@ -5326,7 +5341,7 @@ const CL_Y = array<vec4<f32>, 30>(
     vec4<f32>(16.800, 44.800, 1.000, 1.000),
     vec4<f32>(16.800, 44.800, 1.000, 1.000),
     vec4<f32>(17.000, 17.100, 0.000, 1.000),
-    vec4<f32>(196.000, 210.000, 0.000, 5.000),
+    vec4<f32>(196.000, 210.000, 0.000, 1.000),
     vec4<f32>(89.900, 155.900, 1.000, 6.000),
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
     vec4<f32>(0.000, 1.000, 0.000, 1.000),
@@ -5377,9 +5392,9 @@ const CL_RGB = array<vec3<f32>, 180>(
     vec3<f32>(1.000, 0.720, 0.450),
     vec3<f32>(1.000, 0.520, 0.090),
     vec3<f32>(1.000, 0.520, 0.090),
-    vec3<f32>(1.000, 0.020, 0.010),
-    vec3<f32>(0.020, 0.070, 1.000),
-    vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.520, 0.090),
     vec3<f32>(1.000, 0.520, 0.090),
     vec3<f32>(1.000, 0.720, 0.450),
     vec3<f32>(0.030, 1.000, 0.220),
@@ -5717,7 +5732,10 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
             // two 0.15 m lines every 7 m
             lit += c * (a.w * inside * wv_pulse(along / 7.0, 0.043, fx / 7.0));
         } else {
-            lit += c * (a.w * inside);
+            // a crown behind fins, its lamps at the foot (mean kept about)
+            let rise = clamp((pos.y - y.x) / max(y.y - y.x, 0.1), 0.0, 1.0);
+            let fins = mix(wv_pulse(along / 1.2, 0.6, fx / 1.2), 0.6, smoothstep(0.6, 1.2, fx / 1.2)) / 0.6;
+            lit += c * (a.w * inside * mix(1.6, 0.35, sqrt(rise)) * fins);
         }
     }
     if (!own || abs(n.y) > 0.55) {
@@ -5743,10 +5761,13 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
             let fins = mix(wv_pulse(along / 1.2, 0.55, fx / 1.2), 0.55, smoothstep(0.6, 1.2, fx / 1.2)) / 0.55;
             let c = cl_accent(v * 0.75); // blue or cyan
             lit += c * (24.0 * fade * fins * cl_band(under, 0.5, tall_band, fy));
-        } else if (r < 0.19) {
+        } else if (r < 0.185) {
+            // vertical lines: one building in forty, thin, white, warm white or blue only
+            var line = vec3<f32>(0.03, 0.12, 1.0);
+            if (v > 0.7) { line = vec3<f32>(1.0, 0.72, 0.45); } else if (v > 0.4) { line = vec3<f32>(0.82, 0.92, 1.0); }
             let pitch = 6.0 + 9.0 * k;
             let reach = (0.25 + 0.55 * wl_h(group, 5, 607u)) * tall;
-            lit += tone * (250.0 * cl_band(under, 0.0, reach, fy) * wv_pulse(along / pitch, 0.1 / pitch, fx / pitch));
+            lit += line * (85.0 * cl_band(under, 0.0, reach, fy) * wv_pulse(along / pitch, 0.1 / pitch, fx / pitch));
         } else if (r >= 0.19 && r < 0.23) {
             let c = select(vec3<f32>(0.82, 0.92, 1.0), vec3<f32>(1.0, 0.72, 0.42), v < 0.5);
             let deep = 4.0 + 5.0 * k;
@@ -5757,7 +5778,8 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
             // behind 0.35 m louvres and past the posts
             let louvre = mix(wv_pulse(pos.y / 0.35, 0.3, fy / 0.35), 0.3, smoothstep(0.2, 0.5, fy));
             let posts = mix(wv_pulse(along / 1.5, 0.85, fx / 1.5), 0.85, smoothstep(0.8, 1.5, fx));
-            lit += tone * (60.0 * louvre * posts * cl_band(under, 7.0, 10.6, fy));
+            let foot = mix(0.35, 1.6, clamp((under - 7.0) / 3.6, 0.0, 1.0));
+            lit += cl_accent(v * 0.75) * (45.0 * louvre * posts * foot * cl_band(under, 7.0, 10.6, fy));
         } else if (r < 0.41) {
             let c = select(vec3<f32>(0.03, 0.12, 1.0), vec3<f32>(0.02, 0.85, 0.9), v < 0.35);
             lit += c * (22.0 * cl_band(pos.y - base, 0.0, 6.5, fy) * mix(wv_pulse(along / 4.0, 0.8, fx / 4.0), 0.8, smoothstep(2.0, 4.0, fx)));
