@@ -200,7 +200,7 @@ pub fn thin_wgsl() -> String {
     let mut s = format!("const PR_VEG_BASE: u32 = {VEG_BASE}u;\nconst PR_VEG_COUNT: u32 = {COUNT}u;\nconst PR_BOAT_COUNT: u32 = {}u;\nconst PR_VEG_TREES: u32 = {}u;\nconst PR_VEG_GRASS: u32 = {}u;\nconst PR_VEG_ROCK: u32 = {}u;\nconst PR_VEG_MEADOW: u32 = {}u;\n", eo_props::boats::BODIES.len(), V_SHRUB - V_TREE, V_GRASS - V_TREE, V_ROCK - V_TREE, V_MEADOW - V_TREE);
     s += &format!("const PR_VEG_FORK: u32 = {V_FORK}u;\nconst PR_VEG_FLOOR: f32 = {THIN_FLOOR:?};\nconst PR_VEG_GRASS_CELL_MEAN: f32 = {GRASS_CELL_MEAN:?};\n");
     s += &format!("const PR_YARD_PLANT: u32 = {YARD_PLANT_BIT}u;\nconst PR_YARD_REACH: f32 = {YARD_REACH:?};\n");
-    s += &format!("const PR_FAR_SCRUB: u32 = {FAR_SCRUB_BIT}u;\nconst PR_FAR_SCRUB_REACH: f32 = {FAR_SCRUB_REACH:?};\n");
+    s += &format!("const PR_FAR_SCRUB: u32 = {FAR_SCRUB_BIT}u;\nconst PR_FAR_SCRUB_REACH: f32 = {:?};\n", if eo_landmarks::headland::bluffs_on() { 0.11 } else { FAR_SCRUB_REACH });
     s += &format!("const PR_PARK_TREE_FORMS: bool = {};\n", crate::park_tree_mesh::wind_forms());
     // the third grass pass's break-up (`--no-meadow-breakup`): props_types.wgsl
     // `pr_lod_dist`, props_draw.wgsl's lobed mat rims.

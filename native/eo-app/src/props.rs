@@ -3180,7 +3180,7 @@ impl PropsRuntime {
         }
         let r = &mut self.rings[ring as usize - 1];
         let c = if fine { vegetation::FINE_CELL_M as f32 } else { eo_street::STREET_TILE_M as f32 };
-        let (load, drop) = if fine { (vegetation::FINE_LOAD_M, vegetation::FINE_DROP_M) } else { (hill_rock::MID_LOAD_M, hill_rock::MID_DROP_M) };
+        let (load, drop) = if fine { (vegetation::FINE_LOAD_M, vegetation::FINE_DROP_M) } else { { let [l, d] = hill_rock::mid_reach_m(); (l, d) } };
         let reach = (drop / c).ceil() as i32 + 1;
         let (cx, cz) = ((eye.x / c).floor() as i32, (eye.z / c).floor() as i32);
         r.wanted_scratch.clear();
