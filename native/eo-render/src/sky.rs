@@ -1300,7 +1300,9 @@ impl SkyGpu {
 /// The resolve's source after the common look source: (`// sf:ESCALATORS`) the running belts'
 /// step motion (escalators.rs `wgsl_motion`), then sky_resolve.wgsl, with the frame's features.
 pub(crate) fn resolve_source(common: &str) -> String {
-    format!("{common}\n{}\n{}", crate::look::sf_select(&crate::escalators::wgsl_motion()), crate::room_air::resolve(crate::lumen_haze::beams::resolve(crate::lumen_haze::resolve(crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl"))))))
+    let text = format!("{common}\n{}\n{}", crate::look::sf_select(&crate::escalators::wgsl_motion()), crate::room_air::resolve(crate::lumen_haze::beams::resolve(crate::lumen_haze::resolve(crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl"))))));
+    // (`--edge-history`) only with the switch or in the lab
+    crate::edge_history::patch(&text, crate::edge_history::compiled()).into_owned()
 }
 
 /// (`--dynamic-res`) Patch `sky_volume.wgsl` with active DRS sub-rectangle dimensions only when
@@ -4302,7 +4304,7 @@ impl SkyGpu {
         };
         // (`--fog-sea`, `--dusk-clouds`, fog_sea.rs) w's bits 64 and 128
         let fog_bits = if crate::natural_sky::fog_sea() >= 0.5 { 64.0 } else { 0.0 } + if crate::natural_sky::dusk_clouds() >= 0.5 { 128.0 } else { 0.0 };
-        let atmo_g = [atmo_g[0], atmo_g[1], atmo_g[2], atmo_g[3] + fog_bits];
+        let atmo_g = [atmo_g[0], atmo_g[1], atmo_g[2], atmo_g[3] + fog_bits + crate::edge_history::bit()];
         let spec_veil_key = if o.atmosphere && w.profile.vis_far < eo_sky::weather::CLEAR.vis_far * 0.97 && w.kind != eo_sky::Kind::Marine { 2.0 } else { 0.0 };
         crate::far_sun_shade::pump(queue, &self.clusters, [m.sun.x as f64, m.sun.y as f64, m.sun.z as f64]);
         let natural = crate::natural_sky::uniform(m.sun.y as f64);

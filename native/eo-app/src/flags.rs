@@ -459,6 +459,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--fog-billows".into(), "--no-fog-billows".into()));
     registered.insert(("--fog-sea".into(), "--no-fog-sea".into()));
     registered.insert(("--dusk-clouds".into(), "--no-dusk-clouds".into()));
+    registered.insert(("--edge-history".into(), "--no-edge-history".into()));
     registered.insert(("--low-sun-balance".into(), "--no-low-sun-balance".into()));
     registered.insert(("--station-rider-light".into(), "--no-station-rider-light".into()));
     registered.insert(("--lamp-pool-gaps".into(), "--no-lamp-pool-gaps".into()));
