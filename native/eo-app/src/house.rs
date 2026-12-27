@@ -1291,7 +1291,12 @@ impl House {
         list.into_iter()
             .map(|([x, y, z], candela, kelvin, radius, aim)| {
                 let at = self.point(x.into(), y.into(), z.into()).as_vec3().to_array();
-                let colour = eo_render::rooms::kelvin_to_linear(kelvin).map(|c| c as f32);
+                // (`--interior-light`) its lamps as the other homes' are coloured
+                let colour = if eo_render::room_base::asked() {
+                    eo_render::room_base::lamp_colour(kelvin)
+                } else {
+                    eo_render::rooms::kelvin_to_linear(kelvin).map(|c| c as f32)
+                };
                 let light = in_true_lux(interior_practical(at, [0.0, -1.0, 0.0], colour, candela as f32, 8.0, radius, INTERIOR_TUBE_Y_KIND, false));
                 eo_render::bulb_light::bulb(light, aim, radius)
             })

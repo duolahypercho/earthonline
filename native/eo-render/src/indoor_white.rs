@@ -8,6 +8,10 @@
 //! reads warm. The engine's records give a 3000 K lamp as [1, 0.76, 0.5], one stop, partly balanced
 //! already, so the camera takes only the rest.
 //!
+//! Beside `--room-exposure` without `--white-balance` it does nothing: the room's measured balance
+//! is applied in its fixed one's place (hyper_tonemap.wgsl), from a fifth to three fifths of the
+//! cast, as far as this one goes.
+//!
 //! The balance itself is the camera's own (`--white-balance`, cine_camera.wgsl): this only says how
 //! much of what it measures it corrects while the eye is in an interior volume. A station keeps the
 //! balance it was given.
@@ -32,6 +36,7 @@ pub fn degree(f: f64, la: f64) -> f64 {
 }
 
 /// Whether `args` turn it on (neither switch: off; the last of the two wins).
+#[cfg(test)]
 fn on_in(args: &[String]) -> bool {
     args.iter().rev().find(|a| SWITCHES.contains(&a.as_str())).is_some_and(|a| a == SWITCHES[0])
 }
@@ -39,7 +44,7 @@ fn on_in(args: &[String]) -> bool {
 /// `--indoor-white`, or a live A/B job's `indoor_white` (lab.rs).
 pub fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let on = *ON.get_or_init(|| on_in(&std::env::args().collect::<Vec<_>>()));
+    let on = *ON.get_or_init(|| crate::room_base::part(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1]));
     crate::lab::toggle_bool("indoor_white", on)
 }
 

@@ -2,7 +2,7 @@
 
 1. Describe each box as a `room_base::RoomSpec`: origin, `across`, `back`, size, floor, top. Geometry only; no light numbers.
 2. Declare `open` (the sides with windows or open doors), the front `doorway` span and `reach` (tallest head above the floor).
-3. Under the ground: `closed: true`. Glass roof: `glass_roof` is its share of the roof. Indoor haze: `haze`.
+3. Under the ground: `closed: true`. Glass roof: `glass_roof` is its share of the roof. No haze: the air is clear.
 4. Make the volume with `RoomSpec::volume`; several boxes or storeys of one room with `room_base::volumes`.
 5. Give each lamp its real candela and colour (`shop_lights::interior_practical`), then `room_base::lamp`, or let `relight` take those standing in the room.
 6. Put the walls in the ray scene and use real glass: daylight comes in by the rays, never as baked window light or a fixed fill.

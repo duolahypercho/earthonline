@@ -12,15 +12,17 @@ use std::sync::RwLock;
 
 use crate::facade::{given_switch, last_switch};
 use crate::interior_volumes::{
-    IV_DEPTH_HAZE, IV_MICRO_AO, IV_PARALLAX_PROBE, IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT,
+    IV_MICRO_AO, IV_PARALLAX_PROBE, IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT,
     IV_SEAL_SKY, IV_SEAL_SUN, IV_TUBE_SPEC, InteriorVolume, MAX_INTERIOR_VOLUMES,
 };
-use crate::shop_lights::{GpuShopLight, INTERIOR_TUBE_Y_KIND, in_true_lux, interior_practical};
+use crate::shop_lights::{GpuShopLight, INTERIOR_TUBE_X_KIND, INTERIOR_TUBE_Y_KIND, in_true_lux, interior_practical};
 
 pub const SWITCHES: [&str; 2] = ["--interior-light", "--no-interior-light"];
 
 /// A volume the base made (a bit the shaders do not read): its lamps go on the lux scale.
 pub const IV_ROOM_BASE: u32 = 1 << 6;
+/// A volume of the base with no opening at all: nothing of the sky reaches in (the shaders read it).
+pub const IV_ROOM_CLOSED: u32 = 1 << 7;
 /// The side fade, the engine's least: how far inside a wall's face a volume starts.
 pub const FADE_M: f64 = 0.05;
 /// The fixed light on faces no ray reached, and on people, props and panes (the traced rays take
@@ -93,6 +95,43 @@ pub fn one_meter() -> bool {
     asked() && crate::natural_sky::room_exposure() > 0.0 && crate::indoor_meter::on() && crate::look::shader_features().hyper_tonemap
 }
 
+/// The traced scene's text with the base `on`: a ray that left a closed room finds nothing
+/// (a gap in its walls showed the sky, which with lamps in lux outshone them). `rb_from` is where
+/// the ray last traced began.
+pub(crate) fn rays(scene: &mut String, on: bool) {
+    const HIT: &str = "fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool, distance_only_before: f32) -> RtHit {\n";
+    const SKY: [&str; 3] = [
+        "    return rt_hemi_radiance(d) + max(e, vec3<f32>(0.0)) * env_i / LK_PI;\n",
+        "    return rt_hemi_radiance(d) + rt_sh(d) * env_i / LK_PI;\n",
+        "    return select(look.hemi_ground.xyz, look.hemi_sky.xyz, d.y >= 0.0) / LK_PI;\n",
+    ];
+    if !on || !scene.contains("fn rt_fetch_interior(") || !scene.contains(HIT) {
+        return;
+    }
+    *scene = scene.replacen(HIT, &format!("{HIT}    rb_from = o;\n"), 1);
+    for at in SKY {
+        if scene.contains(at) {
+            *scene = scene.replacen(at, &at.replacen(";\n", " * rb_sky();\n", 1).replacen("return ", "return (", 1).replacen(" * rb_sky()", ") * rb_sky()", 1), 1);
+        }
+    }
+    scene.push_str(&format!("
+// (`--interior-light`; room_base.rs)
+var<private> rb_from: vec3<f32>;
+fn rb_sky() -> f32 {{
+    let n = min(u32(look.lx[20].w + .5), 32u);
+    for (var i = 0u; i < n; i++) {{
+        let v = rt_fetch_interior(i);
+        if ((u32(v.y_bounds_flags.z + .5) & {IV_ROOM_CLOSED}u) == 0u) {{ continue; }}
+        if (rb_from.y < v.y_bounds_flags.x - .1 || rb_from.y > v.y_bounds_flags.y + .1) {{ continue; }}
+        let dp = rb_from.xz - v.origin_extent.xy;
+        let at = vec2<f32>(dot(dp, v.inv_basis.xy), dot(dp, v.inv_basis.zw));
+        if (all(at >= vec2<f32>(-.05)) && all(at <= v.origin_extent.zw + .05)) {{ return 0.0; }}
+    }}
+    return 1.0;
+}}
+"));
+}
+
 /// One box of a room, as plain data. A room of several boxes or storeys is several specs
 /// (`volumes`). Local frame: `x` along `across` from `origin`, `z` along `back`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -113,8 +152,6 @@ pub struct RoomSpec {
     pub closed: bool,
     /// The share of the roof that is glass (0: a solid roof).
     pub glass_roof: f64,
-    /// The indoor air's tint and density per metre.
-    pub haze: Option<([f32; 3], f32)>,
     /// Its lamps are tubes (their highlight is a line).
     pub tubes: bool,
 }
@@ -127,7 +164,8 @@ impl RoomSpec {
 
     fn marked(&self, probe: Option<([f32; 3], [f32; 3])>, mark: bool) -> Option<InteriorVolume> {
         let mut flags = IV_SEAL_SKY | IV_MICRO_AO | IV_PARALLAX_PROBE;
-        for (on, bit) in [(self.closed, IV_SEAL_SUN), (self.tubes, IV_TUBE_SPEC), (self.haze.is_some(), IV_DEPTH_HAZE), (mark, IV_ROOM_BASE)] {
+        let shut = mark && self.closed && self.open == 0;
+        for (on, bit) in [(self.closed, IV_SEAL_SUN), (self.tubes, IV_TUBE_SPEC), (mark, IV_ROOM_BASE), (shut, IV_ROOM_CLOSED)] {
             if on {
                 flags |= bit;
             }
@@ -145,9 +183,6 @@ impl RoomSpec {
         if glazed {
             let seal = (1.0 - self.glass_roof) as f32;
             v = v.with_roof_sides(seal, seal, self.open);
-        }
-        if let Some((rgb, density)) = self.haze {
-            v = v.with_haze(rgb, density);
         }
         let (lo, hi) = probe.unwrap_or_else(|| bounds(&v));
         let slot = v.probe_box_min[3];
@@ -240,6 +275,9 @@ pub struct Footprint {
     pub recess: Option<[f64; 3]>,
     /// Each storey's floor and ceiling.
     pub storeys: Vec<[f64; 2]>,
+    /// Each storey's floor outlines in the world's plan (empty: the walls' outline alone). Where one
+    /// stands out past the front wall (a projecting bay) the room goes with it.
+    pub floors: Vec<Vec<[f64; 2]>>,
     /// Each window: its middle in the world, and its half width and half height.
     pub panes: Vec<([f64; 3], [f64; 2])>,
 }
@@ -271,7 +309,7 @@ pub fn footprint(f: &Footprint) -> Vec<InteriorVolume> {
         }
     };
     let mut parts = vec![];
-    for &[floor, top] in &f.storeys {
+    for (k, &[floor, top]) in f.storeys.iter().enumerate() {
         let (mut open, mut head, mut front) = (0, 0.0f64, [f64::MAX, f64::MIN]);
         for &([x, y, z], [half_w, half_h]) in &f.panes {
             if !(floor..top).contains(&y) {
@@ -288,7 +326,11 @@ pub fn footprint(f: &Footprint) -> Vec<InteriorVolume> {
                 front = [front[0].min(s - half_w), front[1].max(s + half_w)];
             }
         }
-        for &[a, b, w] in &boxes {
+        // the bay of this storey: what of its floor lies out past the front wall
+        let bay = f.floors.get(k).into_iter().flatten().map(|&p| along(p)).filter(|p| p[1] > w1 + 2.0 * WALL_M).fold(None, |b: Option<[f64; 3]>, [s, w]| {
+            Some(b.map_or([s, s, w], |[a, z, f]| [a.min(s), z.max(s), f.max(w)]))
+        });
+        for &[a, b, w] in boxes.iter().chain(bay.as_ref().filter(|b| b[1] - b[0] > 0.6)) {
             let (u0, u1) = ((front[0] - a).max(0.0), (front[1] - a).min(b - a));
             parts.push(RoomSpec {
                 origin: [f.origin[0] + f.u[0] * a + f.n[0] * w, f.origin[1] + f.u[1] * a + f.n[1] * w],
@@ -340,6 +382,60 @@ pub fn lit_share(kind: &str, windowed: bool, hour: f64) -> f64 {
     }
 }
 
+// The lumens of each kind of fitting, from makers' and programme figures (ENERGY STAR and DOE
+// lamp equivalents; a 4 ft two-lamp T8 luminaire about 5,000 lm; LED troffers about 100 lm/W,
+// the gas shop's are 24 to 36 W). The old numbers were on the indoor scale and mean nothing in lux.
+/// A linear fluorescent row, per metre of its length (two 4 ft lamps: 5,000 lm in 1.22 m).
+pub const ROW_LM_PER_M: f64 = 4100.0;
+/// A ceiling troffer (2 x 4 ft).
+pub const TROFFER_LM: f64 = 4000.0;
+/// An opal globe pendant in a tall hall.
+pub const GLOBE_LM: f64 = 3000.0;
+/// A refrigerated case's LED light.
+pub const CASE_LM: f64 = 2000.0;
+/// A home's kitchen or garage fitting.
+pub const KITCHEN_LM: f64 = 1600.0;
+/// A home lamp (a 60 W incandescent's equivalent), and a light under a shelf.
+pub const HOME_LM: f64 = 800.0;
+/// A porch lantern.
+pub const PORCH_LM: f64 = 450.0;
+
+/// The solid angle a lamp's candela fills (sr): the shader's cone for its shape (sky_lights.wgsl
+/// `lt_interior_shop`: full inside the inner cosine, a smooth step out to the outer one).
+fn solid_angle(l: &GpuShopLight) -> f64 {
+    let (outer, inner) = match l.kind & 0xffff {
+        INTERIOR_TUBE_Y_KIND => (-1.10, -0.40),
+        INTERIOR_TUBE_X_KIND => (-0.33, 0.45),
+        _ => (-0.30, 0.45),
+    };
+    let n = 400;
+    (0..n)
+        .map(|i| {
+            let c = -1.0 + 2.0 * (f64::from(i) + 0.5) / f64::from(n);
+            let t = ((c - outer) / (inner - outer)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        })
+        .sum::<f64>()
+        * 2.0
+        / f64::from(n)
+        * std::f64::consts::TAU
+}
+
+/// `l` giving `lumens`: its candela from its own shape.
+pub fn fitting(l: GpuShopLight, lumens: f64) -> GpuShopLight {
+    GpuShopLight { candela: (lumens / solid_angle(&l)) as f32, ..l }
+}
+
+/// A warm lamp's colour as the engine's records have it: the stucco home's 3,000 K lamp,
+/// [1, 0.76, 0.5] (indoor_white.rs: partly balanced already), moved to `kelvin` by the black
+/// body's ratio. The black body itself (`rooms::kelvin_to_linear`, red over green 2.6 at 2,700 K)
+/// on a warm ceiling read 3.1.
+pub fn lamp_colour(kelvin: f64) -> [f32; 3] {
+    const RECORD: [f64; 3] = [1.0, 0.76, 0.5];
+    let [at, of] = [kelvin, 3000.0].map(crate::rooms::kelvin_to_linear);
+    std::array::from_fn(|i| (RECORD[i] * at[i] / of[i]) as f32)
+}
+
 /// A ceiling fixture's lumens and colour (K) by its room.
 fn bulbs(kind: &str, can: bool, u: f64) -> (f64, f64) {
     match kind {
@@ -387,7 +483,7 @@ pub fn house_lamps(building: u32, inner: &Interior, hour: f64) -> Vec<GpuShopLig
             }
             let (lumens, kelvin) = bulbs(kind, f.radius < 0.12, chance(building, switch ^ 1 << 31));
             let pos = [f.pos[0] as f32, (f.pos[1] - 0.12) as f32, f.pos[2] as f32];
-            let colour = crate::rooms::kelvin_to_linear(kelvin).map(|c| c as f32);
+            let colour = lamp_colour(kelvin);
             // a flush fitting sends its lumens into the half below it
             let candela = (lumens / std::f64::consts::TAU) as f32;
             Some(lamp(interior_practical(pos, [0.0, -1.0, 0.0], colour, candela, 8.0, f.radius as f32, INTERIOR_TUBE_Y_KIND, false)))
@@ -479,7 +575,7 @@ pub enum Kind {
 pub const INTERIORS: &[(&str, usize, &str, Kind)] = &[
     ("eo-app/src/house.rs", 1, "21 Beaver Street", Kind::Base { lamps: "pub fn lamps(" }),
     ("eo-app/src/house_light.rs", 0, "walk-in house plans: the stucco home, the cafe", Kind::Base { lamps: "room_base::footprint" }),
-    ("eo-app/src/house_furnishings.rs", 1, "the furnished stucco house", Kind::Base { lamps: "room_base::lamp" }),
+    ("eo-app/src/house_furnishings.rs", 1, "the furnished stucco house", Kind::Base { lamps: "lights[i] = fitting(" }),
     ("eo-app/src/gas_station.rs", 1, "the gas station shop", Kind::Base { lamps: "" }),
     ("eo-app/src/station.rs", 1, "Embarcadero station, three levels", Kind::Base { lamps: "pub fn shop_lights(" }),
     ("eo-app/src/models.rs", 4, "the Bay Market, and the landmark rooms below", Kind::Base { lamps: "room_base::relight" }),
@@ -596,10 +692,13 @@ mod tests {
             ring: vec![[0.0, 0.0], [8.0, 0.0], [8.0, -12.0], [0.0, -12.0]],
             recess: Some([1.0, 2.5, -3.0]),
             storeys: vec![[0.0, 2.7], [3.0, 5.7]],
+            floors: vec![vec![], vec![[4.0, 0.0], [4.0, 0.8], [6.0, 0.8], [6.0, 0.0]]],
             panes: vec![([5.0, 4.0, 0.0], [1.0, 0.7]), ([4.0, 1.5, -12.0], [1.0, 0.7])],
         };
         let v = footprint(&f);
-        assert_eq!(v.len(), 6);
+        // three boxes a storey, and the upper storey's bay
+        assert_eq!(v.len(), 7);
+        assert!(v.iter().any(|v| v.contains([5.0, 4.0, 0.5])) && !v.iter().any(|v| v.contains([5.0, 1.0, 0.5])));
         assert_eq!(rooms_of(&v).len(), 1);
         let inside = |p| v.iter().any(|v| v.contains(p));
         assert!(!inside([1.8, 1.0, -1.0]), "the steps");
@@ -607,6 +706,7 @@ mod tests {
         // the upper storey opens to the front, the lower to the back
         assert_eq!(v[0].portal_rect[2] as u32, IV_PORTAL_BACK);
         assert_eq!(v[3].portal_rect[2] as u32, IV_PORTAL_FRONT);
+        assert_eq!(v[6].portal_rect[2] as u32, IV_PORTAL_FRONT);
     }
 
     #[test]
@@ -708,6 +808,60 @@ mod tests {
         assert_eq!((l.pos, l.security), ([2.0, 2.58, -2.5], 2.0));
         let lumens = f64::from(l.candela) * std::f64::consts::TAU;
         assert!((799.0..1601.0).contains(&lumens), "{lumens}");
+    }
+
+    #[test]
+    fn a_ray_out_of_a_closed_room_finds_no_sky() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use wgpu::naga;
+        let closed = RoomSpec { open: 0, closed: true, ..room(0.0) }.marked(None, true).unwrap();
+        assert!(closed.flags() & IV_ROOM_CLOSED != 0);
+        assert_eq!(room(0.0).marked(None, true).unwrap().flags() & IV_ROOM_CLOSED, 0);
+        for light_field in [false, true] {
+            let features = ShaderFeatures {
+                rt_gi: true, rt_refine: true, surface_lighting: true, interior_pbr: true, interior_volumes: true,
+                radiance_cache: true, light_field, ..ShaderFeatures::NONE
+            };
+            with_shader_features(features, || {
+                let mut source = crate::rt_gi::shader_source();
+                let was = source.clone();
+                rays(&mut source, false);
+                assert_eq!(source, was);
+                rays(&mut source, true);
+                assert!(source.contains("rb_from = o;") && source.contains(") * rb_sky();"));
+                let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            });
+        }
+    }
+
+    #[test]
+    fn a_fitting_gives_its_lumens_over_its_cone() {
+        let l = |kind| interior_practical([0.0; 3], [0.0, -1.0, 0.0], [1.0; 3], 1.0, 8.0, 1.5, kind, false);
+        // the integral of the shader's smooth step: 5.8 sr for a row, 10.9 for an upright tube
+        for (kind, sr) in [(crate::shop_lights::INTERIOR_TUBE_Z_KIND, 5.81), (INTERIOR_TUBE_Y_KIND, 10.93)] {
+            let c = fitting(l(kind), 1000.0).candela;
+            assert!((f64::from(c) - 1000.0 / sr).abs() < 0.5, "{kind}: {c}");
+        }
+        // an opal globe is some hundreds of candela, not thousands
+        assert!(fitting(l(crate::shop_lights::INTERIOR_TUBE_Z_KIND), GLOBE_LM).candela < 600.0);
+    }
+
+    /// What a white ceiling takes from one lamp has the lamp record's own ratios, and a warm
+    /// lamp's are the engine's records', not the bare black body's.
+    #[test]
+    fn a_warm_lamp_is_as_orange_as_the_engines_records() {
+        assert!(lamp_colour(3000.0).iter().zip([1.0, 0.76, 0.5]).all(|(a, b)| (a - b).abs() < 1e-6));
+        for k in [2700.0, 2850.0, 3000.0] {
+            let [r, g, b] = lamp_colour(k);
+            assert!((1.3..1.6).contains(&(r / g)) && (0.45..0.68).contains(&(b / g)), "{k}: {} {}", r / g, b / g);
+        }
+        let l = lamp(interior_practical([0.0; 3], [0.0, -1.0, 0.0], lamp_colour(2700.0), 100.0, 8.0, 0.2, INTERIOR_TUBE_Y_KIND, false));
+        let [r, g, b] = l.colour;
+        let [wr, wg, wb] = lamp_colour(2700.0);
+        assert!(((r / g) / (wr / wg) - 1.0).abs() < 1e-5 && ((b / g) / (wb / wg) - 1.0).abs() < 1e-5);
     }
 
     /// Rooms that get no lamp, each with why: a closet or passage under the kit's least for a

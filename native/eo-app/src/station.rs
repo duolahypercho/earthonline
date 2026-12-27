@@ -300,7 +300,8 @@ impl StationLights {
         self.volumes
             .iter()
             .filter_map(|v| {
-                // (`--interior-light`) a level under the street: closed, its own air, no fixed fill
+                // (`--interior-light`) a level under the street: closed, clear air (the authored haze is a
+                // radiance on the indoor scale: beside lamps in lux, a blue veil), no fixed fill
                 if eo_render::room_base::asked() && v.seal_sun && v.seal_sky {
                     let room = eo_render::room_base::RoomSpec {
                         origin: v.origin_xz,
@@ -310,7 +311,6 @@ impl StationLights {
                         floor: v.floor_y,
                         top: v.ceil_y,
                         closed: true,
-                        haze: (v.depth_haze && v.haze_density > 0.0).then_some((v.haze_rgb, v.haze_density)),
                         tubes: v.tube_spec,
                         ..Default::default()
                     };
@@ -374,6 +374,11 @@ impl StationLights {
                     _ => INTERIOR_TUBE_Z_KIND,
                 };
                 let mut lamp = interior_practical(l.pos, l.dir, l.color_rgb, l.candela, l.range_m, l.half_len_m, tube_kind, l.shadow);
+                // (`--interior-light`) a fluorescent row's lumens by its length
+                if eo_render::room_base::asked() {
+                    let lumens = eo_render::room_base::ROW_LM_PER_M * f64::from(2.0 * l.half_len_m);
+                    lamp = eo_render::room_base::fitting(lamp, lumens);
+                }
                 // (`--listed-lamps-once`) a lamp made from a face: lit only at value 2
                 // (sky_lights.wgsl reads the mark; the indoor scale is the list's)
                 if l.id.starts_with(ADDED) {
