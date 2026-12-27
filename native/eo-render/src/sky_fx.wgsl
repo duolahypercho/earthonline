@@ -406,6 +406,11 @@ const FX_GLITTER_MSS: f32 = SKY_SEA_MSS * 4.0;
 // a column's length. Across: INFERRED, the calmer harbour water the night
 // photographs show, whose columns stay thin; it sets their width.
 const FX_STREAK_SLOPE: vec2<f32> = vec2<f32>(0.12, 0.05);
+// (the spread along and across the sight line `line`; `--wind-slopes` puts
+// the wind's in: long_reflections.rs `wind_patch`)
+fn fx_slope(line: vec2<f32>) -> vec2<f32> {
+    return FX_STREAK_SLOPE;
+}
 // a tower's red beacon flashes 20 to 40 times a minute (FAA L-864): its share
 // over a long look. A full-cutoff street lantern's share level with itself
 // (INFERRED, a tenth of the peak).
@@ -449,9 +454,10 @@ fn fx_glitter(s: vec3<f32>, lp: vec3<f32>, ci: vec3<f32>) -> vec3<f32> {
         // Beckmann with the two spreads: the facet's slope is -h.xz / h.y
         let along = normalize(lp.xz - skyu.eye.xz + vec2<f32>(1e-4, 0.0));
         let slope = h.xz / max(h.y, 1e-2);
-        let a = dot(slope, along) / FX_STREAK_SLOPE.x;
-        let b = dot(slope, vec2<f32>(-along.y, along.x)) / FX_STREAK_SLOPE.y;
-        dist_d = exp(-0.5 * (a * a + b * b)) / (6.2831853 * FX_STREAK_SLOPE.x * FX_STREAK_SLOPE.y * c2 * c2);
+        let sd = fx_slope(along);
+        let a = dot(slope, along) / sd.x;
+        let b = dot(slope, vec2<f32>(-along.y, along.x)) / sd.y;
+        dist_d = exp(-0.5 * (a * a + b * b)) / (6.2831853 * sd.x * sd.y * c2 * c2);
     }
     let f = 0.02 + 0.98 * pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0);
     let nv = max(v.y, 1e-3);
@@ -459,7 +465,8 @@ fn fx_glitter(s: vec3<f32>, lp: vec3<f32>, ci: vec3<f32>) -> vec3<f32> {
     // masking by the same slopes the lobe uses
     var mg = m2;
     if (SF_LONG_REFLECTIONS && skyu.more.y > 0.0) {
-        mg = dot(FX_STREAK_SLOPE, FX_STREAK_SLOPE);
+        let ms = fx_slope(vec2<f32>(1.0, 0.0));
+        mg = dot(ms, ms);
     }
     let g = fx_smith_beckmann(nv, mg) * fx_smith_beckmann(nl, mg);
     return ci * (f * dist_d * g / (4.0 * nv * d2));
@@ -650,9 +657,16 @@ struct FarRec {
 
 @group(0) @binding(6) var<storage, read> fx_far: array<FarRec>;
 
+// (`--long-reflections`) the columns by wedge of azimuth about the eye
+// (water_columns.rs): records 0..FX_WEDGES are the wedges' heads (pos.x the
+// reach, pos.y the count), then FX_SLOTS records a wedge: up to FX_SLOTS - 1
+// lamps of their own and one (pad > 2.5) for the rest of the wedge's.
+const FX_WEDGES: u32 = 1024u;
+const FX_SLOTS: u32 = 17u;
+
 // one sigma of the column's half width (m) at `x` m from under the eye, the lamp `reach` m off
-fn fx_column_half(x: f32, reach: f32, he: f32) -> f32 {
-    return 2.0 * FX_STREAK_SLOPE.y * atan2(he, x) / (1.0 / x + 1.0 / max(reach - x, 1.0));
+fn fx_column_half(x: f32, reach: f32, he: f32, across: f32) -> f32 {
+    return 2.0 * across * atan2(he, x) / (1.0 / x + 1.0 / max(reach - x, 1.0));
 }
 
 @vertex
@@ -662,73 +676,69 @@ fn far_column_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u3
     if (!(SF_LONG_REFLECTIONS && skyu.more.y > 0.0) || skyu.night.x <= 0.0 || !sky_on(skyu.flags.x, SKY_SPRITES)) {
         return out;
     }
-    let l = fx_far[ii];
-    let eye = skyu.eye.xyz;
-    let he = eye.y - SKY_SEA_Y;
-    let hl = l.pos.y - SKY_SEA_Y;
-    let dxz = l.pos.xz - eye.xz;
-    let dist = length(dxz);
-    if (he < 0.3 || hl < 0.5 || dist < 2.0 || dist > 40000.0) {
+    let head = fx_far[ii];
+    if (head.pos.y < 0.5 || skyu.eye.y - SKY_SEA_Y < 0.3) {
         return out;
     }
-    let dir = dxz / dist;
-    // behind the viewer: its column runs away from the frame
-    let ahead = skyu.cam_fwd.xz;
-    if (length(ahead) > 0.3 && dot(dir, normalize(ahead)) < 0.2) {
-        return out;
-    }
-    // a street lantern throws little level with itself; a high lamp (a bridge's
-    // string, a tower's) shines all ways; a red beacon flashes
-    let cos_nadir = (he + hl) / length(vec2<f32>(dist, he + hl));
-    var toward = mix(max(smoothstep(0.03, 0.34, cos_nadir), FX_LANTERN_SPILL), 1.0, smoothstep(12.0, 20.0, hl));
-    if (l.color.r > 3.0 * max(l.color.g, l.color.b)) {
-        toward = toward * FX_BEACON_SHARE;
-    }
-    let ci = l.color * (l.candela * skyu.bloom_w2.z * skyu.night.x * toward * skyu.more.y);
-    let xs = fx_tilt_at(0.0, dist, he, hl);
-    let peak = fx_glitter(vec3<f32>(eye.x + dir.x * xs, SKY_SEA_Y, eye.z + dir.y * xs), l.pos, ci);
-    if (lk_luma(peak) * look.key.w < 1e-3) {
-        return out;
-    }
-    let k = atan(2.5 * FX_STREAK_SLOPE.x);
-    let x0 = clamp(fx_tilt_at(-k, dist, he, hl), 1.0, dist);
-    let x1 = clamp(fx_tilt_at(k, dist, he, hl), 1.0, dist);
-    // three sigma of the column, and of three pixels at its far end
-    let px = x1 * 2.0 * skyu.cluster.z / 500.0;
-    let w = 3.0 * max(fx_column_half(max(xs, 1.0), dist, he), max(fx_column_half(x1, dist, he), px));
-    let side = vec2<f32>(-dir.y, dir.x);
     let c = fx_corner(vi);
-    let q = eye.xz + dir * mix(x0, x1, c.y * 0.5 + 0.5) + side * (c.x * w);
+    // (the edge two wedges share is the same two points from either)
+    let edge = (ii + select(0u, 1u, c.x > 0.0)) % FX_WEDGES;
+    let az = f32(edge) * (6.2831853 / f32(FX_WEDGES));
+    let q = skyu.eye.xz + vec2<f32>(cos(az), sin(az)) * mix(1.0, head.pos.x, c.y * 0.5 + 0.5);
     out.clip = fx_clip(vec3<f32>(q.x, SKY_SEA_Y + 0.05, q.y));
     out.uv = q;
-    out.color = vec4<f32>(ci, 0.0);
-    out.extra = vec4<f32>(l.pos, 0.0);
+    out.extra = vec4<f32>(f32(ii), 0.0, 0.0, 0.0);
     return out;
 }
 
 @fragment
 fn far_column_fs(in: FxOut) -> @location(0) vec4<f32> {
-    let lp = in.extra.xyz;
-    let to = lp.xz - skyu.eye.xz;
-    let reach = max(length(to), 2.0);
-    let line = to / reach;
-    let perp = vec2<f32>(-line.y, line.x);
+    let wedge = u32(in.extra.x + 0.5);
+    let n = min(u32(fx_far[wedge].pos.y + 0.5), FX_SLOTS);
     let rel = in.uv - skyu.eye.xz;
-    let x = clamp(dot(rel, line), 1.0, reach - 1.0);
-    let off = dot(rel, perp);
-    let fp = abs(dot(dpdx(in.uv), perp)) + abs(dot(dpdy(in.uv), perp));
-    let own = fx_column_half(x, reach, max(skyu.eye.y - SKY_SEA_Y, 0.3));
-    let s = sqrt(own * own + 0.36 * fp * fp);
-    let on_line = skyu.eye.xz + line * x;
-    var lum = fx_glitter(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y), lp, in.color.rgb) * (own / s) * exp(-0.5 * off * off / (s * s));
-    // the waves break it along the sight line: in the sea's own places, mean 1
-    let along = max(length(vec2<f32>(dpdx(in.uv.x), dpdy(in.uv.y))), 0.1);
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    let along = max(length(vec2<f32>(du.x, dv.y)), 0.1);
     let still = 1.0 - smoothstep(0.6, 2.5, along);
-    let seed = fract(sin(dot(floor(lp.xz), vec2<f32>(12.9898, 78.233))) * 43758.5453);
-    lum *= mix(1.0, 0.45 + 1.1 * fx_wave_noise(vec2<f32>(off / 3.0, x / 1.6 - skyu.wet.w * 0.8)), still) * mix(0.7, 1.3, seed);
-    let vd = dot(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y) - skyu.eye.xyz, skyu.cam_fwd.xyz) * sky_path_density(SKY_SEA_Y - skyu.eye.y);
-    lum = lum * (1.0 - lk_smooth(look.fog.x, look.fog.y, vd));
-    return vec4<f32>(lum, 0.0);
+    let he = max(skyu.eye.y - SKY_SEA_Y, 0.3);
+    let gain = skyu.bloom_w2.z * skyu.night.x * skyu.more.y;
+    var sum = vec3<f32>(0.0);
+    for (var k = 0u; k < n; k = k + 1u) {
+        let l = fx_far[FX_WEDGES + wedge * FX_SLOTS + k];
+        let lp = l.pos;
+        let to = lp.xz - skyu.eye.xz;
+        let reach = max(length(to), 2.0);
+        let line = to / reach;
+        let perp = vec2<f32>(-line.y, line.x);
+        let x = dot(rel, line);
+        if (x < 1.0 || x > reach - 1.0) {
+            continue;
+        }
+        let slope = fx_slope(line);
+        // past the lobe's 2.5 sigma along the line
+        if (abs(fx_tilt(x, reach, he, lp.y - SKY_SEA_Y)) > atan(2.5 * slope.x)) {
+            continue;
+        }
+        let off = dot(rel, perp);
+        let fp = abs(dot(du, perp)) + abs(dot(dv, perp));
+        let own = fx_column_half(x, reach, he, slope.y);
+        var s = sqrt(own * own + 0.36 * fp * fp);
+        var cross = own / s * exp(-0.5 * off * off / (s * s));
+        if (l.pad > 2.5) {
+            // the rest of the wedge's lamps: their light even over its width
+            cross = 2.5066 * own / (x * (6.2831853 / f32(FX_WEDGES)));
+        } else if (abs(off) > 3.5 * s) {
+            continue;
+        }
+        let on_line = skyu.eye.xz + line * x;
+        var lum = fx_glitter(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y), lp, l.color * (l.candela * gain)) * cross;
+        // the waves break it along the sight line: in the sea's own places, mean 1
+        let seed = fract(sin(dot(floor(lp.xz), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+        lum *= mix(1.0, 0.45 + 1.1 * fx_wave_noise(vec2<f32>(off / 3.0, x / 1.6 - skyu.wet.w * 0.8)), still) * mix(0.7, 1.3, seed);
+        let vd = dot(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y) - skyu.eye.xyz, skyu.cam_fwd.xyz) * sky_path_density(SKY_SEA_Y - skyu.eye.y);
+        sum += lum * (1.0 - lk_smooth(look.fog.x, look.fog.y, vd));
+    }
+    return vec4<f32>(sum, 0.0);
 }
 
 // ---- rain ----

@@ -1092,8 +1092,24 @@ impl LandmarkSet {
             Vec::new()
         };
         landmarks.extend(railing_landmark);
+        // (`--long-reflections`) lit surfaces and moored boats for the water
+        let mirrored = opts.lights && std::env::args().fold(false, |on, a| match a.as_str() {
+            "--long-reflections" => true,
+            "--no-long-reflections" => false,
+            _ => on,
+        });
+        let (mut mirror, mut anchors) = (Vec::new(), Vec::new());
+        if mirrored {
+            let f = crate::suspension::features();
+            if f.night && f.wires {
+                mirror.extend(crate::lights::bay_led_points(js));
+            }
+            (mirror, anchors) = crate::skyline::reflection_points(&landmarks, mirror);
+        }
+        crate::lights::set_reflection_lights(mirror);
         // the walkable decks (access.rs) on the grounds the landmarks stand on.
         let (mut lights, mut structures) = (lights, structures);
+        lights.extend(anchors);
         let access = if opts.access && opts.buildings {
             let a = crate::access::AccessSet::build(height_at);
             structures.extend(a.structures());

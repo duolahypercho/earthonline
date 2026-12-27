@@ -3373,13 +3373,7 @@ fn check_mirror() {
         for word in ["textureSample", "textureLoad", "flags.y", "sky_ign", "clip.x", "clip.y"] {
             assert!(!body.contains(word), "the far column reads {word}");
         }
-        assert!(body.contains("sqrt(own * own + 0.36 * fp * fp)") && body.contains("dot(dir, normalize(ahead)) < 0.2"));
-        // the only cull by direction is behind the viewer: a lamp just past the
-        // frame's side (half width under 70 degrees) passes as one just inside
-        let passes = |deg: f32| deg.to_radians().cos() >= 0.2;
-        for edge in [22.0_f32, 45.0, 65.0] {
-            assert!(passes(edge - 0.5) && passes(edge + 0.5), "{edge}");
-        }
+        assert!(body.contains("sqrt(own * own + 0.36 * fp * fp)") && !body.contains("skyu.cam_fwd.xz"));
         // the light across the line: the same whatever the pixel's footprint
         let across = |own: f32, fp: f32| {
             let s = (own * own + 0.36 * fp * fp).sqrt();

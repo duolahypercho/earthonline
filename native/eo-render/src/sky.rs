@@ -1357,7 +1357,11 @@ fn rain_vel_fs(in: FxOut) -> @location(0) vec4<f32> {
 
 pub(crate) fn fx_source(common: &str) -> String {
     let mv = if crate::look::shader_features().motion_vectors { RAIN_VEL_FS_WGSL } else { "" };
-    format!("{common}\n{}{mv}", crate::look::sf_select(crate::wgsl!("sky_fx.wgsl")))
+    let mut fx = crate::look::sf_select(crate::wgsl!("sky_fx.wgsl"));
+    if crate::long_reflections::wind() {
+        fx = crate::long_reflections::wind_patch(&fx);
+    }
+    format!("{common}\n{fx}{mv}")
 }
 
 /// The volume's source after the common look source: sky_volume.wgsl up to its noise module,
@@ -1954,7 +1958,7 @@ pub struct SkyGpu {
     fx_bgl: wgpu::BindGroupLayout,
     fx_look: wgpu::Buffer,
     far_column_pipe: wgpu::RenderPipeline,
-    far_columns: std::sync::OnceLock<(wgpu::BindGroup, u32)>,
+    far_columns: std::sync::OnceLock<(wgpu::BindGroup, crate::water_columns::Columns)>,
     sprite_pipe: wgpu::RenderPipeline,
     /// The waterside luminaires' glitter in the sea (sky_fx.wgsl `glitter_*`).
     glitter_pipe: wgpu::RenderPipeline,
@@ -2621,7 +2625,7 @@ impl SkyGpu {
         let fx_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky-fx-bgl"),
             // 3-5: the ranked frame lights the rain reads (`--lit-rain`); bound either way.
-            entries: &[entry(0, vf, ubuf), entry(1, vf, ubuf), entry(2, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(3, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(4, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(5, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(6, wgpu::ShaderStages::VERTEX, sbuf(true))],
+            entries: &[entry(0, vf, ubuf), entry(1, vf, ubuf), entry(2, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(3, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(4, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(5, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(6, vf, sbuf(true))],
         });
         let fx_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sky-fx-bg"),
@@ -3432,13 +3436,14 @@ impl SkyGpu {
         self.far_lamp_count.store(count, Ordering::Relaxed);
     }
 
-    /// (`--long-reflections`) The far lamps' records (hlod_lights.rs
-    /// `FarLights::new`, `count` of them): from now their columns on the water
-    /// are drawn from these, in place of the gathered lamps'.
-    pub(crate) fn set_far_columns(&self, lamps: &wgpu::Buffer, count: u32) {
-        if count == 0 || !crate::long_reflections::on() {
+    /// (`--long-reflections`) The lamps that throw columns on the water (the
+    /// far lamps and the reflection-only ones, hlod_lights.rs): from now their
+    /// columns are drawn from these, by wedge, in place of the gathered lamps'.
+    pub(crate) fn set_far_columns(&self, lamps: Vec<crate::hlod_lights::FarLamp>) {
+        if lamps.is_empty() || !crate::long_reflections::on() {
             return;
         }
+        let columns = crate::water_columns::Columns::new(&self.device, lamps);
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sky-far-columns-bg"),
             layout: &self.fx_bgl,
@@ -3449,10 +3454,10 @@ impl SkyGpu {
                 wgpu::BindGroupEntry { binding: 3, resource: self.frame_lights.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: self.light_order.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 5, resource: self.counter.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 6, resource: lamps.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: columns.buffer.as_entire_binding() },
             ],
         });
-        let _ = self.far_columns.set((bg, count));
+        let _ = self.far_columns.set((bg, columns));
     }
 
     /// The props flags' bit 4 (sky_lights.wgsl `LT_FLAG_FAR_LAMPS`): set only
@@ -4683,6 +4688,9 @@ impl SkyGpu {
         });
         s.reflection_daylight = [u.atmo4, [u.atmo3[0], u.cloud0[2].max(u.prev_eye[3]), u.atmo2[0], u.atmo2[1]]];
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
+        if let Some((_, columns)) = self.far_columns.get() {
+            columns.update(queue, [cam.eye.x, cam.eye.y, cam.eye.z]);
+        }
         crate::uniform_dump::note("sky", bytemuck::bytes_of(&u));
         s.far_lamps_live = u.far_lamps_live();
         s.bloom_terms = [u.bloom[0], u.bloom[1], u.bloom_w2[1], u.bloom[3]];
@@ -5408,10 +5416,10 @@ impl SkyGpu {
                 // The lamps' columns in the sea: with the far set attached, every
                 // static lamp by its place; else the gathered waterside ones
                 // (the same list; 6 of the 12 vertices).
-                if let Some((bg, count)) = self.far_columns.get() {
+                if let Some((bg, _)) = self.far_columns.get() {
                     pass.set_bind_group(0, bg, &[]);
                     pass.set_pipeline(&self.far_column_pipe);
-                    pass.draw(0..6, 0..*count);
+                    pass.draw(0..6, 0..crate::water_columns::WEDGES as u32);
                     pass.set_bind_group(0, &self.fx_bg, &[]);
                 } else {
                     pass.set_pipeline(&self.glitter_pipe);

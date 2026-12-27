@@ -536,6 +536,68 @@ pub fn gg_floodlit(js: &LandmarksJs) -> Floodlit {
 pub const LED_CD: f64 = 1.0;
 pub const LED_PITCH_M: f64 = 0.3;
 
+/// (`--long-reflections`) Lights drawn as lit surfaces, with no lamp record,
+/// that the water still mirrors: set by the landmark build, read for the
+/// columns alone (they light nothing else). `intensity` in candela.
+static REFLECTION: std::sync::Mutex<Vec<LandmarkLight>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_reflection_lights(lights: Vec<LandmarkLight>) {
+    *REFLECTION.lock().unwrap_or_else(|e| e.into_inner()) = lights;
+}
+
+pub fn reflection_lights() -> Vec<LandmarkLight> {
+    REFLECTION.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The mean lit share of the Bay Lights' sequence (landmarks_wire.wgsl
+/// `lm_led_bands`: two trains of bands, broken into runs down the ropes).
+const LED_MEAN_LIT: f64 = 0.24;
+/// The strings are summed a point every so far along each cable plane (m).
+const LED_POINT_M: f64 = 30.0;
+
+/// The west span's suspender LEDs as points for their reflections: each
+/// stands for `LED_POINT_M` of one plane's ropes, at half their height.
+pub fn bay_led_points(js: &LandmarksJs) -> Vec<LandmarkLight> {
+    let b = &crate::bay_bridge::data(js);
+    let p = crate::bay_bridge::plan(js, &|_, _| js.sea_level_y);
+    let f = crate::bay_bridge::frame(b);
+    let hp = crate::data::num(&b.dimensions, "halfPlaneM");
+    let spacing = crate::data::num(&b.dimensions, "suspenderSpacingM");
+    let runs = crate::bay_bridge::main_cable_runs(js, &p);
+    let white = unit_luminance(0xf2f6ff);
+    let mut out = Vec::new();
+    let mut c = p.c_a + LED_POINT_M / 2.0;
+    while c < p.c_b {
+        if let Some(top) = crate::suspension::cable_height_at(&runs, c) {
+            let deck = p.deck_top(c);
+            // LEDs on the ropes of this stretch of one plane
+            let leds = (top - deck).max(0.0) / LED_PITCH_M * LED_POINT_M / spacing;
+            let cd = leds * LED_CD * LED_MEAN_LIT;
+            if cd > 1.0 {
+                for s in [-hp, hp] {
+                    let q = f.point(c, s);
+                    let y = 0.5 * (top + deck);
+                    out.push(light([q[0], y, q[1]], [q[0], deck, q[1]], white, cd, 30.0, PI / 2.0, 0.0));
+                }
+            }
+        }
+        c += LED_POINT_M;
+    }
+    out
+}
+
+/// A lit crown or roofline as one point for its reflection: `area` m2 of
+/// luminance `cd_m2` seen from the side.
+pub(crate) fn crown_point(at: [f64; 3], colour_srgb: u32, cd_m2: f64, area: f64) -> LandmarkLight {
+    light(at, [at[0], at[1] - 1.0, at[2]], unit_luminance(colour_srgb), cd_m2 * area, 30.0, PI / 2.0, 0.0)
+}
+
+/// A moored vessel's all-round anchor light (COLREG Annex I: seen 3 nautical
+/// miles, at least 12 cd), at `at`.
+pub(crate) fn anchor_light(at: [f64; 3]) -> LandmarkLight {
+    light(at, [at[0], at[1] - 1.0, at[2]], unit_luminance(WARM_WHITE_SRGB), 12.0, 12.0, PI / 2.0, 0.0)
+}
+
 /// The west span's frame origin (W2) and axis (for the LEDs' sequence along it).
 pub fn bay_axis(js: &LandmarksJs) -> ([f64; 2], [f64; 2]) {
     let f = crate::bay_bridge::frame(&js.bay_bridge_west);
@@ -942,5 +1004,18 @@ mod tests {
             assert!(l.colour_linear[0] < 3.0 * l.colour_linear[1], "warm amber fill must stay distinct from aviation red");
             assert!(l.intensity > 0.0 && l.pos[1] > l.base[1]);
         }
+    }
+}
+
+#[cfg(test)]
+mod reflection_tests {
+    #[test]
+    fn the_led_strings_are_points_along_both_planes_of_the_west_span() {
+        let js = crate::LandmarksJs::get();
+        let led = super::bay_led_points(js);
+        let total: f64 = led.iter().map(|l| f64::from(l.intensity)).sum();
+        eprintln!("bay LEDs: {} points, {total:.0} in the lights' intensity units", led.len());
+        assert!(led.len() > 80 && led.len() % 2 == 0, "{}", led.len());
+        assert!(led.iter().all(|l| l.pos[1] > js.sea_level_y + 20.0));
     }
 }
