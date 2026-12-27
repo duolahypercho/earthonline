@@ -69,6 +69,7 @@ const CAM_NIGHT_KEY: vec2<f32> = vec2<f32>(-3.3, -0.72);
 const CAM_NIGHT_HIGH_EV: f32 = 1.55;
 const CAM_NIGHT_LIFT_EV: f32 = 2.0;
 const CAM_NIGHT_RATE: f32 = 0.8;
+const CAM_DOOR_CEIL: f32 = 0.6;
 // (the night's shadow toe, hyper_tonemap.wgsl `cam_night_toe`: the metered weight's darkest fifth
 // is brought up to the second level, stops under 1 on the display curve's input, by a slope under
 // the first no less than the third)
@@ -168,7 +169,7 @@ fn cam_columns(dims: vec2<u32>) -> vec2<u32> {
 // global curves still need both histograms, white balance and point sources.
 fn cam_needs_local_grid() -> bool {
     // (`--room-local-exposure`) the display pass reads the grid
-    if (cine.cam12.x > 0.0 && (cine.cam10.x > 0.0 || cine.cam12.y > 0.0)) {
+    if (cine.cam12.x > 0.0 && (cine.cam10.x > 0.0 || cine.cam10.w > 0.0 || cine.cam12.y > 0.0)) {
         return true;
     }
     if (transport_fast() && SF_ONE_CAMERA) {
@@ -977,7 +978,17 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                 }
                 below = below + v;
             }
-            let open_ev = clamp(whole - middle, 0.0, cine.cam11.x) * door_w;
+            // never past what the lit side can take: the metered weight's top 2 % stays at
+            // `CAM_DOOR_CEIL` (log2 of the curve's input, where the picture reads 0.9), so sunlit
+            // paint beside the door keeps its texture until the eye is under the lintel
+            var lit = CAM_HIST_HI;
+            for (var b = 0u; b < CAM_HIST_BINS; b = b + 1u) {
+                if (wa_cum[b] >= 0.98 * total) {
+                    lit = CAM_HIST_LO + (f32(b) + 1.0) / f32(CAM_HIST_BINS) * (CAM_HIST_HI - CAM_HIST_LO);
+                    break;
+                }
+            }
+            let open_ev = min(clamp(whole - middle, 0.0, cine.cam11.x), max(CAM_DOOR_CEIL - lit - corr, 0.0)) * door_w;
             corr = corr + open_ev;
             lift_limit = lift_limit + open_ev;
         }

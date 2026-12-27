@@ -9552,6 +9552,15 @@ impl LookGpu {
                 *last = Some(now);
                 jumped
             });
+            // (`--indoor-white`) the eye's white at night is its room's lamps'
+            c.set_lamp_white(if !regional && crate::indoor_white::on() && crate::natural_sky::room_exposure() > 0.0 {
+                let eye = cam.eye.to_array();
+                let rooms = self.interior_volumes.lock().unwrap();
+                let here: Vec<_> = rooms.iter().filter(|v| v.meter_share(eye) > 0.0).collect();
+                self.sky.lamps_about(eye, |p| here.iter().any(|v| v.contains(p))).map_or([0.0; 2], crate::indoor_white::lamp_balance)
+            } else {
+                [0.0; 2]
+            });
             // (`--room-exposure`) an eye at a door looking in
             c.set_doorway(if !regional && crate::natural_sky::room_exposure() > 0.0 {
                 let (eye, fwd) = (cam.eye.to_array(), cam.forward().to_array());

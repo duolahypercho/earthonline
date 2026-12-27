@@ -1761,6 +1761,8 @@ struct State {
     shops: Option<(wgpu::Buffer, u32)>,
     /// (lab) the lamps as the game last wrote them, for `lab_lamp_off`.
     lab_shops: Vec<crate::shop_lights::GpuShopLight>,
+    /// (`--indoor-white`) each room lamp's place, colour and candela.
+    room_lamps: Vec<([f32; 3], [f32; 3], f32)>,
     /// (`--supermarket`) `shops` holds the market's practicals (a light open all day aimed
     /// down: shop_lights.rs `is_interior`), lit and gathered without `--shop-light`.
     has_interior_shops: bool,
@@ -2858,6 +2860,7 @@ impl SkyGpu {
                 photo: 0,
                 shops: None,
                 lab_shops: Vec::new(),
+                room_lamps: Vec::new(),
                 has_interior_shops: false,
                 interior_shadow_lights: InteriorShadowLights::for_features(crate::look::shader_features()),
                 has_garage_lights: false,
@@ -3614,6 +3617,11 @@ impl SkyGpu {
     /// `build`; replaces the set, once their placement is done): gathered each
     /// night frame near the eye (`SkyOptions::shop_light`'s reach), lit by
     /// their hours. An empty set binds the stand-in and gathers nothing.
+    /// (`--indoor-white`) the colour of the lamps about `eye` (indoor_white.rs `lamps_colour`).
+    pub(crate) fn lamps_about(&self, eye: [f32; 3], inside: impl Fn([f32; 3]) -> bool) -> Option<[f32; 3]> {
+        crate::indoor_white::lamps_colour(&self.state.lock().unwrap().room_lamps, eye, inside)
+    }
+
     pub fn set_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
         if crate::lab::enabled() {
             self.state.lock().unwrap().lab_shops = lights.to_vec();
@@ -3651,6 +3659,8 @@ impl SkyGpu {
         let mut s = self.state.lock().unwrap();
         s.has_interior_shops = lights.iter().any(|l| crate::shop_lights::gathers_interior(l, self.source_lighting));
         s.practicals = crate::lamp_maps_rest::practicals(lights);
+        // (`--indoor-white`) the rooms' lamps, for the eye's white at night
+        s.room_lamps = lights.iter().filter(|l| crate::shop_lights::gathers_interior(l, self.source_lighting)).map(|l| (l.pos, l.colour, l.candela)).collect();
         // (`--light-by-cause`) a whole new list: anything can have changed
         crate::light_by_cause::everywhere(crate::light_by_cause::LAMP);
         if s.lamp_records.replace(lights, self.source_lighting) {
