@@ -530,8 +530,16 @@ fn main() -> Result<()> {
     );
     let out = PathBuf::from(args.next().context("expected output directory")?);
     ensure!(!out.exists(), "use a fresh session directory");
+    // The renderer reads --clip from argv to retain the camera scatter buffer.
+    let mut clip = false;
     let overlays = args
-        .filter(|arg| arg.as_os_str() != std::ffi::OsStr::new(eo_render::scene_light::SWITCH))
+        .filter(|arg| {
+            if arg == "--clip" {
+                clip = true;
+                return false;
+            }
+            arg.as_os_str() != std::ffi::OsStr::new(eo_render::scene_light::SWITCH)
+        })
         .map(|arg| PathBuf::from(arg).canonicalize())
         .collect::<std::io::Result<Vec<_>>>()?;
     ensure!(
@@ -544,6 +552,7 @@ fn main() -> Result<()> {
     }
     let spec: Session = serde_json::from_slice(&fs::read(&file)?)?;
     spec.validate()?;
+    ensure!(!spec.opaque_check || clip, "opaque_check requires --clip after the output directory");
     fs::create_dir_all(&out)?;
     fs::copy(&file, out.join("session.json"))?;
     if spec.surface_only {
