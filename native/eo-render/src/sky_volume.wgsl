@@ -875,13 +875,29 @@ fn vol_exp_height_fog(dir: vec3<f32>, dist: f32, eye_y: f32, sky_col: vec3<f32>,
     return vec4<f32>((fog_amb + fog_sun) * (1.0 - tr), tr);
 }
 
-// The sky's mean light as air near the ground takes it: the zenith and four azimuths 30 deg up.
-fn vol_dusk_air() -> vec3<f32> {
-    let s = 0.5;
-    let c = 0.8660254;
-    return 0.4 * vol_atmo_sky(vec3<f32>(0.0, 1.0, 0.0))
-        + 0.15 * (vol_atmo_sky(vec3<f32>(c, s, 0.0)) + vol_atmo_sky(vec3<f32>(-c, s, 0.0))
-            + vol_atmo_sky(vec3<f32>(0.0, s, c)) + vol_atmo_sky(vec3<f32>(0.0, s, -c)));
+// (`--true-sunset`) the light the low air scatters after sunset, along `dir` (its foot of the
+// sky): from the sky as it is drawn (`sky_twilight_colour`, not the tables' raw blue), the
+// horizon-to-zenith mean in luminance but never over 0.65 of the sky behind the land, linear
+// saturation at most 0.5, and after dark a share of the city's warm light.
+fn vol_dusk_air(dir: vec3<f32>) -> vec3<f32> {
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let behind = sky_twilight_colour(vol_atmo_sky(dir), dir.y, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w);
+    let above = sky_twilight_colour(vol_atmo_sky(vec3<f32>(0.0, 1.0, 0.0)), 1.0, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w);
+    let mean = 0.5 * (behind + above);
+    let y = max(dot(mean, lw), 1e-12);
+    let hi = max(mean.r, max(mean.g, mean.b));
+    let lo = min(mean.r, min(mean.g, mean.b));
+    let sat = (hi - lo) / max(hi, 1e-12);
+    var c = mean;
+    if (sat > 0.5) {
+        // (the grey share that leaves (max - min) / max at 0.5)
+        let k = 0.5 * y / max((hi - lo) - 0.5 * (hi - y), 1e-12);
+        c = vec3<f32>(y) + (mean - vec3<f32>(y)) * clamp(k, 0.0, 1.0);
+    }
+    let night = 1.0 - smoothstep(-0.10, -0.03, skyu.atmo.y);
+    let warm = vec3<f32>(1.0, 0.72, 0.48);
+    c = mix(c, warm * (y / dot(warm, lw)), 0.2 * night);
+    return c * (min(y, 0.65 * dot(behind, lw)) / y);
 }
 
 fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
@@ -1007,7 +1023,7 @@ fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
     // horizon's, so a thin warm haze stays where the land meets the sky.
     let dusk_air = skyu.more2.w * (1.0 - smoothstep(-0.035, 0.02, skyu.atmo.y)) * (1.0 - smoothstep(8000.0, 30000.0, dist));
     if (dusk_air > 0.0 && skyu.atmo2.x > 0.5) {
-        col = mix(col, vol_dusk_air(), dusk_air * skyu.atmo2.y);
+        col = mix(col, vol_dusk_air(dh_dir), dusk_air * skyu.atmo2.y);
     }
     if (cine) {
         // (stage L4) the aerosol's share of the in-scatter, lit by the key through its phase.
@@ -1050,6 +1066,8 @@ fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
     var ins_w = vec3<f32>(1.0 - tl);
     if (spec_air) {
         ins_w = vol_spectral_air_ins(t, tl);
+        // (`--true-sunset`: not after sunset, whose air light has its colour capped already)
+        ins_w = mix(ins_w, vec3<f32>(1.0 - tl), dusk_air);
     }
     if (!has_veil) {
         if (SF_AIR_LENS && air_w > 0.0) {
