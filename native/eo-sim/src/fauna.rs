@@ -618,11 +618,14 @@ pub struct FaunaInput {
     pub player: Option<[f64; 3]>,
     /// Walkers beside the regions' own (other players, say), (x, z).
     pub walkers: Vec<[f64; 2]>,
+    /// (a clip's `flock`) One pigeon flock put down where the caller says, its
+    /// feet (x, y, z) and how many birds, on top of the city's own.
+    pub staged: Option<([f64; 3], u8)>,
 }
 
 impl Default for FaunaInput {
     fn default() -> Self {
-        FaunaInput { hour: 12.0, rain_mm_h: 0.0, player: None, walkers: vec![] }
+        FaunaInput { hour: 12.0, rain_mm_h: 0.0, player: None, walkers: vec![], staged: None }
     }
 }
 
@@ -644,6 +647,10 @@ impl FaunaHandle {
 
     pub fn set_player(&self, feet: Option<[f64; 3]>) {
         self.inner.lock().unwrap().player = feet;
+    }
+
+    pub fn set_staged(&self, staged: Option<([f64; 3], u8)>) {
+        self.inner.lock().unwrap().staged = staged;
     }
 
     pub fn set_walkers(&self, walkers: &[[f64; 2]]) {
@@ -770,6 +777,7 @@ struct Ctx<'a> {
 pub struct Pigeons {
     habitat: Arc<Habitat>,
     pigeons_on: bool,
+    staged: Option<([f64; 3], u8)>,
     crow_habitat: Option<Arc<Habitat>>,
     seed: u32,
     handle: FaunaHandle,
@@ -799,7 +807,7 @@ impl Pigeons {
         let handle = FaunaHandle::default();
         let pigeons_on = pigeon_habitat.is_some();
         let habitat = pigeon_habitat.unwrap_or_else(|| Arc::new(Habitat::default()));
-        Pigeons { habitat, pigeons_on, crow_habitat, seed, input: handle.get(), handle, centre: None, flocks: vec![], steps: 0, time: 0.0, region_walkers: vec![], out: vec![], events: vec![], last_ns: 0 }
+        Pigeons { habitat, pigeons_on, crow_habitat, seed, input: handle.get(), handle, staged: None, centre: None, flocks: vec![], steps: 0, time: 0.0, region_walkers: vec![], out: vec![], events: vec![], last_ns: 0 }
     }
 
     /// The handle the caller writes the hour, rain, player and walkers through.
@@ -841,6 +849,9 @@ impl Pigeons {
     /// caller gives none.
     pub fn begin(&mut self, focus: Option<[f64; 2]>, walkers: impl Iterator<Item = [f64; 2]>) {
         self.input = self.handle.get();
+        if self.input.staged != self.staged {
+            self.stage();
+        }
         self.centre = self.input.player.map(|p| [p[0], p[2]]).or(focus);
         self.region_walkers.clear();
         if let Some(c) = self.centre {
@@ -863,6 +874,31 @@ impl Pigeons {
                 }
             }
         }
+    }
+
+    /// Put the asked flock down (or take the last one away): its own round spot
+    /// of ground where the caller says, the city's perches around it, and every
+    /// bird on the ground.
+    fn stage(&mut self) {
+        self.staged = self.input.staged;
+        self.flocks.retain(|f| f.id != STAGED_FLOCK);
+        let Some((at, birds)) = self.staged else { return };
+        let hab = &self.habitat;
+        let Some(like) = (0..hab.cells()).find(|&c| !hab.spot_range(c).is_empty()) else { return };
+        let n = usize::from(birds).clamp(1, 32);
+        let spot = hab.spots.len();
+        let near: Vec<usize> = hab.cell_at(at[0], at[2]).map_or_else(Vec::new, |c| hab.neighbourhood(c).flat_map(|c| hab.perch_range(c)).collect());
+        Arc::make_mut(&mut self.habitat).spots.push(GroundSpot::disc([at[0], at[2]], STAGED_SPOT_M, at[1], KIND_PLAZA));
+        let mut f = materialise(Species::Pigeon, self.seed, &self.habitat, like, n, 1.0);
+        let top = BIRD_ID_BASE + ((self.habitat.cells() as u32) << 5);
+        (f.id, f.site, f.spot, f.spots, f.perches, f.anchor_t, f.kind_busy) = (STAGED_FLOCK, [at[0], at[2]], spot, vec![spot], near, 0.0, 1.0);
+        for (k, b) in f.birds.iter_mut().enumerate() {
+            let a = k as f64 * 2.4;
+            let r = STAGED_SPOT_M * ((k as f64 + 0.5) / n as f64).sqrt();
+            (b.id, b.x, b.z, b.y, b.ground_y) = (top + k as u32, at[0] + r * a.cos(), at[2] + r * a.sin(), at[1], at[1]);
+            (b.target, b.u_active, b.active) = ([b.x, b.z], 0.0, true);
+        }
+        self.flocks.push(f);
     }
 
     /// One fixed step of `dt` seconds.
@@ -1051,6 +1087,10 @@ impl Pigeons {
 fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
+
+/// A staged flock's id and the radius of its ground, m.
+pub const STAGED_FLOCK: u32 = u32::MAX - 1;
+const STAGED_SPOT_M: f64 = 2.2;
 
 /// 4-30 birds for rock pigeons, 2-7 birds for American crow family groups.
 fn flock_size(species: Species, seed: u32, hab: &Habitat, cell: usize) -> usize {
