@@ -12,6 +12,10 @@
 //! further its light is from the pixel's, so an edge, a corner and a strong shadow stay. No ray
 //! and no pass more; outside the volumes the text of the pass is the same and the step unread.
 //!
+//! A surface with few frames behind it (the camera walking) takes a mean half as wide again, with
+//! a looser likeness, so a probe's one bright ray (a lamp met by chance) does not stand as a disc.
+//! From 48 frames on it is as above, so a still picture is the same.
+//!
 //! In a model on the lab's linear pictures of a closed dining room (8 half-resolution pixels a
 //! step) the patches fall from 7.3 to 4.0 % on the back wall (the offline render of that room has
 //! 1.9 to 2.6 %, the window's own outline), from 1.3 to 0.5 % and from 3.5 to 2.0 % on the sides.
@@ -84,8 +88,13 @@ pub(crate) fn atrous(mut s: String) -> String {
 // (`--room-smooth`; room_smooth.rs) `g` the pixel's normal and depth, `p` it from the eye, `r`
 // what the filter gave it.
 fn rs_room(hp: vec2i, g: vec4f, p: vec3f, r: vec4f) -> vec4f {{
-    let step = i32((u32(rt_water.lamps.w + .5) >> {SHIFT}u) & {MOST}u);
+    var step = i32((u32(rt_water.lamps.w + .5) >> {SHIFT}u) & {MOST}u);
     if (step == 0 || !(rt_iv_eval(p + rt.cam.xyz).seal_sky > .5)) {{ return r; }}
+    // a surface just come into view, or a room just entered, has few frames behind it: its mean is
+    // half as wide again and asks less of the light's likeness, until the history holds 48 frames
+    let young = 1. - smoothstep(8., 48., textureLoad(rt_in_c, hp, 0).x);
+    step = min(step + i32(f32(step) * .5 * young), {MOST});
+    let alike = mix(.6, 2., young);
     let sky = textureLoad(rt_in_sky, hp, 0).x;
     let own = rt_guide(r, sky);
     let plane = .01 + .004 * g.w;
@@ -100,7 +109,7 @@ fn rs_room(hp: vec2i, g: vec4f, p: vec3f, r: vec4f) -> vec4f {{
             let c = textureLoad(rt_in_a, q, 0);
             let light = rt_guide(c, sky);
             let w = exp(-f32(dx * dx + dy * dy) / 8. - abs(dot(rt_ray_rel(q, gq.w) - p, g.xyz)) / plane
-                - abs(light - own) / max(.6 * max(own, light), 1e-4)) * pow(max(dot(g.xyz, gq.xyz), 0.), rt.fade.z);
+                - abs(light - own) / max(alike * max(own, light), 1e-4)) * pow(max(dot(g.xyz, gq.xyz), 0.), rt.fade.z);
             sum += c * w;
             wsum += w;
         }}
