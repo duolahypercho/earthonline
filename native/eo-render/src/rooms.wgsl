@@ -5885,8 +5885,8 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
             let fall = mix(1.3, 0.6, clamp((pos.y - y.x) / max(y.y - y.x, 1.0), 0.0, 1.0));
             // (`--night-balance`) a lit front some ten times the road (3 cd/m2); the Ferry's
             // tower and faces (10 cd/m2 and up) stay the brightest
-            // (the Ferry front's rows, at 7 cd/m2, only fill in beside its own uplights)
-            let level = select(a.w, select(min(a.w, 3.1), 0.5, a.w == 7.0), CL_BALANCE && a.w < 10.0);
+            // (the Ferry front has its own projectors: its rows, at 7 cd/m2, go out)
+            let level = select(a.w, select(min(a.w, 3.1), 0.0, a.w == 7.0), CL_BALANCE && a.w < 10.0);
             lit += c * clamp(albedo * 1.8, vec3<f32>(0.0), vec3<f32>(1.3)) * (level * inside * fall * (0.3 + 0.7 * face));
         } else if (kind == 2u) {
             // two 0.15 m lines every 7 m

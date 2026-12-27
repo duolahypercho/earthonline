@@ -18,6 +18,19 @@ pub const ROAD_LUX: f64 = eo_sky::photometry::LAMP_POOL_PEAK_LUX / 2.5;
 pub const ROAD_ALBEDO: f64 = 0.08;
 /// Neighbouring lamps of one row light the same spot: a lamp gives its share.
 const OVERLAP: f64 = 2.0;
+/// The road as the game draws it on a wet night reflects less than dry asphalt: read back from the
+/// Embarcadero frame of 18:24, where 10 lux of floodlight on the Ferry's stone stood 31 times over it.
+pub const DRAWN_ROAD_ALBEDO: f64 = 0.02;
+/// What the floodlights' own sum is scaled by so stone lit by all of a front's projectors (some
+/// 10 lux as built) holds its ratio to that road.
+pub fn facade_flood_scale() -> f64 {
+    if !on() {
+        return 1.0;
+    }
+    Kind::Stone.ratio() * ROAD_LUX * DRAWN_ROAD_ALBEDO / FERRY_STONE_ALBEDO / FERRY_FRONT_BUILT_LUX
+}
+pub const FERRY_STONE_ALBEDO: f64 = 0.67;
+pub const FERRY_FRONT_BUILT_LUX: f64 = 10.2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -70,6 +83,22 @@ pub fn on() -> bool {
 /// A floodlight's illuminance on pale stone (lux): no more than the stone's.
 pub fn stone_lux(lux: f64) -> f64 {
     if on() { lux.min(Kind::Stone.lux()) } else { lux }
+}
+
+/// Interior practicals are not shadowed in the lamp gather: each reaches no farther than the
+/// nearest outer wall (lines given by their end points), so none lights what stands outside.
+pub fn within_walls(mut lights: Vec<LandmarkLight>, walls: &[([f64; 2], [f64; 2])]) -> Vec<LandmarkLight> {
+    if on() {
+        for l in &mut lights {
+            let near = walls.iter().fold(f64::MAX, |m, (a, b)| {
+                let (e, p) = ([b[0] - a[0], b[1] - a[1]], [l.pos[0] - a[0], l.pos[2] - a[1]]);
+                let t = ((p[0] * e[0] + p[1] * e[1]) / (e[0] * e[0] + e[1] * e[1]).max(1e-9)).clamp(0.0, 1.0);
+                m.min((p[0] - e[0] * t).hypot(p[1] - e[1] * t))
+            });
+            l.range_m = l.range_m.min(near as f32);
+        }
+    }
+    lights
 }
 
 /// `lights` of one kind, each no stronger than gives its kind's illuminance below it.
