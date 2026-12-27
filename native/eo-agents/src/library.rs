@@ -1092,6 +1092,15 @@ pub fn cache_path(cache_dir: &Path, key: &str) -> PathBuf {
 }
 
 impl Library {
+    /// Prepare the shared motion palette without cooking a vehicle fleet.
+    /// No people are drawable until a verified collection is attached.
+    pub fn motion_only(seed: u64) -> Self {
+        let mut lib = Self::default();
+        lib.generator = Some(crate::wardrobe::Generator::new(seed));
+        crate::humans::bake(&mut lib, false);
+        lib
+    }
+
     fn prepare_live_mesh_spans(&mut self) {
         let mut spans = Vec::new();
         for &model in &self.meta.people_models {

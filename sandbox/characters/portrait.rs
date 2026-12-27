@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Low-cost native lighting and motion studies. No city cook, substitute
+//! meshes, image compositing or separate character shader. See README.md.
+mod stage;
+
+use anyhow::{Context, Result, ensure};
+use eo_agents::{
+    GpuAgent, HeroFrameOutput, PortraitHair,
+    feed::player_body,
+    library::Library,
+    pose_pool::{LiveHeroRequest, LivePosePool},
+};
+use eo_render::{GpuContext, GpuOptions, Renderer, camera::Camera, look, people_hero};
+use glam::Vec3;
+use serde::Deserialize;
+use serde_json::json;
+use std::{collections::BTreeSet, fs, path::PathBuf, time::Instant};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Session {
+    width: u32,
+    height: u32,
+    subjects: Vec<Subject>,
+    shots: Vec<Shot>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Subject {
+    name: String,
+    actor: PathBuf,
+    fit: PathBuf,
+    hair: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Shot {
+    name: String,
+    hour: f64,
+    side_deg: f32,
+    distance_m: f32,
+    fov_deg: f32,
+    #[serde(default)]
+    full: bool,
+    #[serde(default)]
+    speed: f64,
+    #[serde(default)]
+    tick: u32,
+    #[serde(default)]
+    overcast: bool,
+}
+
+fn label(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+impl Session {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.width % 64 == 0
+                && (256..=3840).contains(&self.width)
+                && (256..=2160).contains(&self.height),
+            "image dimensions or row stride"
+        );
+        ensure!(
+            !self.subjects.is_empty() && !self.shots.is_empty(),
+            "empty session"
+        );
+        let mut ids = BTreeSet::new();
+        for person in &self.subjects {
+            ensure!(
+                label(&person.name) && ids.insert(&person.name),
+                "duplicate or unsafe subject"
+            );
+            person.hair.parse::<PortraitHair>()?;
+            ensure!(
+                person.actor.join("cast.json").is_file() && person.fit.join("fit.json").is_file(),
+                "missing actor or measured fit for {}",
+                person.name
+            );
+        }
+        ids.clear();
+        for shot in &self.shots {
+            ensure!(
+                label(&shot.name) && ids.insert(&shot.name),
+                "duplicate or unsafe shot"
+            );
+            ensure!(
+                (0.0..24.0).contains(&shot.hour)
+                    && (-135.0..=135.0).contains(&shot.side_deg)
+                    && (0.35..=9.0).contains(&shot.distance_m)
+                    && (8.0..=90.0).contains(&shot.fov_deg)
+                    && (0.0..=3.0).contains(&shot.speed)
+                    && shot.tick <= 900,
+                "bad shot {}",
+                shot.name
+            );
+        }
+        Ok(())
+    }
+}
+
+fn pose(lib: &Library, shot: &Shot, model: u32) -> Result<(GpuAgent, HeroFrameOutput)> {
+    // Run a fixed step history per view. This preserves contact anchors
+    // while making shots independent of readback time and capture order.
+    let mut pool = LivePosePool::new(1);
+    let mut output = None;
+    let end = 60 + shot.tick;
+    for tick in 0..=end {
+        let t = f64::from(tick) / 60.;
+        let distance = t * shot.speed;
+        let mut agent = player_body(
+            lib,
+            [0., 0., distance - f64::from(end) * shot.speed / 60.],
+            0.,
+            shot.speed,
+            distance / 1.43,
+            t,
+        )
+        .context("missing verified body")?;
+        agent.flags = 0;
+        agent.model = model;
+        agent.scale = lib.meta.model_scale(model) as f32;
+        let request = LiveHeroRequest {
+            citizen_key: 42,
+            agent_index: 0,
+            agent: &agent,
+            rich: None,
+            region_origin: [0.; 2],
+            dist_to_cam: shot.distance_m,
+            seated_wheel_local: None,
+            seated_steer_rad: 0.,
+            ev100: if (6.0..18.0).contains(&shot.hour) {
+                if shot.overcast { 10. } else { 14. }
+            } else {
+                3.
+            },
+            cold_fog: 0.,
+            rain_wetness: 0.,
+            wind_world: Vec3::ZERO,
+            emit_strands: true,
+            pose_override: None,
+        };
+        let (frame, _) = pool.evaluate(lib, &[request], t, |_, _| 0.);
+        if tick == end {
+            output = Some((agent, frame));
+        }
+    }
+    let (agent, frame) = output.context("empty pose")?;
+    ensure!(
+        frame.instances.len() == 1 && !frame.live_bones.is_empty(),
+        "no live pose"
+    );
+    Ok((agent, frame))
+}
+
+fn camera(lib: &Library, model: u32, shot: &Shot, aspect: f32) -> Result<Camera> {
+    let cast = lib
+        .meta
+        .metahuman_actor
+        .as_ref()
+        .context("missing portrait")?;
+    let bind = cast.actor_bind(model).context("missing fitted bind")?;
+    let scale = lib.meta.model_scale(model) as f32;
+    let eye_height = (bind[7][1] + bind[8][1]) * 0.5 * scale;
+    let target = if shot.full {
+        cast.stature_for(model).context("missing stature")? * scale * 0.50
+    } else {
+        eye_height - 0.025
+    };
+    let side = shot.side_deg.to_radians();
+    let focus = Vec3::new(0., target, if shot.full { 0. } else { 0.055 });
+    let eye = focus
+        + Vec3::new(
+            side.sin() * shot.distance_m,
+            if shot.full { 0.22 } else { 0.035 },
+            side.cos() * shot.distance_m,
+        );
+    let dir = (focus - eye).normalize();
+    let mut camera = Camera::new(eye, dir.x.atan2(-dir.z), dir.y.asin(), aspect);
+    camera.fov_y_deg = shot.fov_deg;
+    camera.near = 0.035;
+    camera.far = 100.;
+    Ok(camera)
+}
+
+fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let file = PathBuf::from(
+        args.next()
+            .context("expected session JSON and output directory")?,
+    );
+    let out = PathBuf::from(args.next().context("expected output directory")?);
+    let overlay = args.next().map(PathBuf::from);
+    ensure!(
+        args.next().is_none() && !out.exists(),
+        "use a fresh session directory"
+    );
+    if let Some(dir) = &overlay {
+        eo_render::shader_src::set_overlay(Some(dir.canonicalize()?))?;
+    }
+    let spec: Session = serde_json::from_slice(&fs::read(&file)?)?;
+    spec.validate()?;
+    fs::create_dir_all(&out)?;
+    fs::copy(&file, out.join("session.json"))?;
+    let start = Instant::now();
+    people_hero::set_hero_features(people_hero::HeroPeopleFeatures {
+        portrait_dof: false,
+        people_wardrobe: false,
+        ..people_hero::HeroPeopleFeatures::ALL
+    });
+    eo_render::agents::set_npc_realism(true);
+    let mut features = look::ShaderFeatures::NONE;
+    features.npc_hero = true;
+    look::set_shader_features(features);
+    let opts = GpuOptions::default();
+    let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)?;
+    eprintln!(
+        "character sandbox on {} ({:?})",
+        ctx.info.name, ctx.info.backend
+    );
+    let mut renderer = Renderer::new(&ctx, &stage::scene(), stage::FORMAT, 1)?;
+    let target = stage::Target::new(&ctx.device, spec.width, spec.height);
+    for person in &spec.subjects {
+        let hairstyle = person.hair.parse::<PortraitHair>()?;
+        let lib = Library::motion_only(42).with_styled_portrait(
+            &person.actor,
+            Some(&person.fit),
+            true,
+            hairstyle,
+        )?;
+        let cast = lib
+            .meta
+            .metahuman_actor
+            .as_ref()
+            .context("no fitted portrait")?;
+        let model = *cast.models.first().context("empty cast")?;
+        let hero = lib
+            .meta
+            .hero_models
+            .iter()
+            .find(|h| h.model == model)
+            .context("no hero data")?;
+        if renderer.agents.get().is_none() {
+            renderer.attach_agents(&ctx, &lib)?;
+        } else {
+            let mut next = renderer.agents_set(&ctx, &lib, 0)?;
+            ensure!(renderer.swap_agents(&mut next), "failed to bind portrait");
+        }
+        let gpu = renderer.agents.get().context("missing people pass")?;
+        let live = gpu.hero().context("missing hero pipeline")?;
+        let directory = out.join(&person.name);
+        fs::create_dir(&directory)?;
+        for shot in &spec.shots {
+            let cam = camera(&lib, model, shot, spec.width as f32 / spec.height as f32)?;
+            let (agent, frame) = pose(&lib, shot, model)?;
+            renderer.look.set_time_of_day(shot.hour);
+            let mut sky = renderer.look.sky.options();
+            sky.weather = eo_render::sky::WeatherMode::Preset(if shot.overcast {
+                eo_sky::Kind::Overcast
+            } else {
+                eo_sky::Kind::Clear
+            });
+            renderer.look.set_sky_options(sky);
+            live.set_selection_camera(&cam);
+            live.set_portrait_view(&cam, None);
+            let (_, uploaded) = gpu.upload_hero_output(&ctx.queue, &[agent], &frame);
+            ensure!(uploaded > 0, "empty upload");
+            let rgba = target.render(&ctx, &renderer, &cam)?;
+            let (_, actual) = live
+                .uploaded_portrait(model, hero.base_vertex)
+                .context("portrait absent from the final GPU upload")?;
+            target.write(&directory.join(format!("{}.png", shot.name)), &rgba)?;
+            let overlay_files = eo_render::shader_src::overlay_read();
+            ensure!(
+                overlay.is_none() || !overlay_files.is_empty(),
+                "no shader loaded from overlay"
+            );
+            let receipt = json!({
+                "shader_overlay": overlay_files,
+                "scope": "native character sandbox", "renderer": "eo-render",
+                "device": ctx.info.name, "subject": person.name, "name": shot.name,
+                "source_head": cast.source_head(0), "fitted_head": cast.fitted_head(0),
+                "manifest": cast.manifest_sha256, "fit": cast.fit_sha256,
+                "hair": cast.portrait_hair_for(model).map(|h| h.as_str()),
+                "scale": agent.scale, "model": model, "camera": cam.eye.to_array(),
+                "yaw": cam.yaw, "pitch": cam.pitch, "time_of_day": renderer.look.time_of_day(),
+                "mesh": actual.mesh_slice, "pose_rows": frame.live_bones.len(),
+                "strand_jobs": frame.strand_instances.len(), "draws": live.portrait_draws(),
+            });
+            fs::write(
+                directory.join(format!("{}.json", shot.name)),
+                serde_json::to_vec_pretty(&receipt)?,
+            )?;
+            eprintln!(
+                "{} {} after {:.2}s",
+                person.name,
+                shot.name,
+                start.elapsed().as_secs_f64()
+            );
+        }
+    }
+    Ok(())
+}
