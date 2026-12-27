@@ -37,6 +37,9 @@ const KNEE_CLEAR_RAD: [f32; 2] = [0.11, 0.06];
 /// it, the head clear of its restraint.
 const TORSO_KEEP_M: f32 = 0.014;
 const ELBOW_POLE: [f32; 3] = [0.1, -1.0, 0.1];
+/// The share of the elbow's way taken toward where the forearm would run straight into the hand,
+/// which turns the elbow and leaves the hand where it is.
+const ELBOW_FOR_WRIST: f32 = 0.5;
 /// How far the neck draws back, and the head turns forward again (rad).
 const CHIN_BACK_RAD: f32 = 0.3;
 /// The hands lie this far under the profile's places on the rim (rad): at 9 and 3, not above.
@@ -497,12 +500,23 @@ pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, skin: &
         let (upper, fore, hand, middle, _, sign) = arms[side];
         let ((mut fingers, mut palm, mut wrist, length), turn_here) = frames[side];
         // the hand turns on the rim toward the line of its forearm, as a wrist held straight does
-        let pole = Vec3::new(sign * ELBOW_POLE[0], ELBOW_POLE[1], ELBOW_POLE[2]);
+        let low = Vec3::new(sign * ELBOW_POLE[0], ELBOW_POLE[1], ELBOW_POLE[2]).normalize();
+        let shoulder = pose.pos[upper];
+        let forearm = pose.pos[fore].distance(pose.pos[hand]);
+        // (`solve_two_bone_ik`'s pole, turned toward the elbow that lines the forearm up)
+        let pole_for = |wrist: Vec3, fingers: Vec3| {
+            let to = (wrist - shoulder).normalize_or(Vec3::Z);
+            let elbow = wrist - fingers * forearm - shoulder;
+            let straight = (elbow - to * elbow.dot(to)).normalize_or(low);
+            // never a raised elbow
+            let straight = Vec3::new(straight.x, straight.y.min(-0.8), straight.z).normalize();
+            low.lerp(straight, ELBOW_FOR_WRIST).normalize_or(low)
+        };
         let lifted = wrist - place(side, turn_here).2;
         let mut lie = own(side);
         for _ in 0..4 {
             let mut trial = pose.clone();
-            pp::solve_two_bone_ik(&mut trial, upper, fore, hand, wrist, pole);
+            pp::solve_two_bone_ik(&mut trial, upper, fore, hand, wrist, pole_for(wrist, fingers));
             let fore_way = (wrist - trial.pos[fore]).normalize_or(fingers);
             let (_, out_way) = wheel.grip_at(side, turn_here + OWN_PLACE_RAD[side]);
             let up = wheel.axis.cross(out_way) * sign;
@@ -531,7 +545,7 @@ pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, skin: &
         // the arm reaches, the hand turns; then the palm's own skin is set on the rim
         for _ in 0..3 {
             // elbows down and out, clear of the lap
-            pp::solve_two_bone_ik(pose, upper, fore, hand, wrist, pole);
+            pp::solve_two_bone_ik(pose, upper, fore, hand, wrist, pole_for(wrist, fingers));
             pp::reset_fingers_to_bind(pose, Some(bind), side == 1);
             pp::orient_hand_frame(pose, side == 1, fingers, palm);
             if away > 0.0 || lift > 0.0 {

@@ -2986,8 +2986,12 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         // (the generated body's skin swatches, humans.rs: rougher than pp_class's skin band and
         // with no role in the material, so they would pass for cloth and be given its weave)
         let swatch = person_class == PP_NONE && (g.m.flags >> 27u & 15u) == 0u && in.uv.x < 0.25 && ((in.uv.y > 0.25 && in.uv.y < 0.5) || in.uv.y > 0.75);
+        // (the player's own hands: humans/hand_marks.rs, their row of swatches)
+        let hand = person_class == PP_NONE && (g.m.flags >> 27u & 15u) == 0u && in.uv.x < 0.25 && in.uv.y > 0.5 && in.uv.y < 0.75;
         if ((person_class == PP_SKIN || swatch) && away < 2.5) {
             lit_g = ag_dg_skin(g, in.local, away * 0.0008);
+        } else if (hand && away < 2.5) {
+            lit_g = ag_dg_hand(g, ag_dg_skin(g, in.local, away * 0.0008), in.uv);
         } else if (person_class != PP_HAIR && away < 2.5) {
             lit_g = ag_dg_cloth(g, in.local, away * 0.0008);
         }
@@ -6033,6 +6037,23 @@ fn ag_dg_skin(g: AgSurf, local: vec3<f32>, px: f32) -> AgSurf {
     out.s.albedo = g.s.albedo * (vec3<f32>(1.0) + blotch * vec3<f32>(0.16, -0.06, -0.08) + mottle * vec3<f32>(0.05, -0.04, -0.03) + vec3<f32>(0.08 * pore * fine));
     out.s.rough = clamp(g.s.rough - 0.1 + pore * 0.18 * fine + blotch * 0.08, 0.3, 0.9);
     out.s.ao = g.s.ao * (1.0 + 0.16 * min(pore, 0.0) * fine);
+    return out;
+}
+
+// The hand's own marks, carried as a vertex's place in its swatch (hand_marks.rs): a nail with
+// its darker edge, else the redder skin in the folds and the paler, drier skin on the knuckles.
+fn ag_dg_hand(g: AgSurf, skin: AgSurf, uv: vec2<f32>) -> AgSurf {
+    let at = clamp((fract(uv * 64.0) * 4.0 - vec2<f32>(1.0)) * 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+    // (the plate is smoother than any skin: no pores on it)
+    if (g.s.rough < 0.45) {
+        var nail = g;
+        nail.s.albedo = g.s.albedo * mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.47, 0.45), smoothstep(0.4, 1.0, at.y));
+        return nail;
+    }
+    var out = skin;
+    out.s.albedo = skin.s.albedo * mix(vec3<f32>(1.0), vec3<f32>(0.85, 0.68, 0.66), at.x) * mix(vec3<f32>(1.0), vec3<f32>(1.1, 1.05, 1.02), at.y);
+    out.s.rough = clamp(skin.s.rough + 0.14 * at.y, 0.3, 0.9);
+    out.s.ao = skin.s.ao * (1.0 - 0.18 * at.x);
     return out;
 }
 

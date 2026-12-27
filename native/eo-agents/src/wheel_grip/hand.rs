@@ -244,6 +244,18 @@ pub fn thumb(skin: &HandSkin, pose: &mut BipPose, wheel: &Wheel, side: usize, ah
             pose.rotate_subtree(joint, Quat::from_axis_angle(axis, angle));
         }
     }
+    // rolled so its pad faces the rim and its nail the driver: the pad as the body's thumb is
+    // built at rest (toward the palm, and toward the fingers' side)
+    let hand_side = if side == 0 { 1.0 } else { -1.0 };
+    let pad = pose.dq[base + 2] * Vec3::new(-hand_side * 0.733_212, -0.68, -1.05).normalize();
+    let bone = (pose.pos[base + 2] - pose.pos[base + 1]).normalize_or_zero();
+    let tip = end_of(pose);
+    let flat = |v: Vec3| (v - bone * v.dot(bone)).normalize_or_zero();
+    let (from, to) = (flat(pad), flat(wheel.nearest(side, tip) - tip));
+    if from != Vec3::ZERO && to != Vec3::ZERO {
+        let roll = bone.dot(from.cross(to)).atan2(from.dot(to)).clamp(-1.3, 1.3);
+        pose.rotate_subtree(base + 1, Quat::from_axis_angle(bone, roll));
+    }
     // then off the rim where it went in, and down onto it where it stands off
     let axes = [0, 1, 2].map(|i| {
         let at = pose.pos[base + i];

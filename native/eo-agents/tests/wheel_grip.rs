@@ -513,7 +513,18 @@ fn dump_hands_for_a_preview() {
         let res = atlas.res as usize;
         let at = |u: u16| (usize::from(u) * res / 65535).min(res - 1);
         let i = (at(v.uv[1]) * res + at(v.uv[0])) * 4;
-        atlas.maps[0].get(i..i + 3).map_or(Vec3::splat(0.3), |c| Vec3::new(f32::from(c[0]), f32::from(c[1]), f32::from(c[2])) / 255.0)
+        let base = atlas.maps[0].get(i..i + 3).map_or(Vec3::splat(0.3), |c| Vec3::new(f32::from(c[0]), f32::from(c[1]), f32::from(c[2])) / 255.0);
+        // the hands' marks, as agents_draw.wgsl `ag_dg_hand` reads them (linear tints, near enough in sRGB)
+        if v.uv[0] >= 64 << 8 || !(128 << 8..192 << 8).contains(&v.uv[1]) {
+            return base;
+        }
+        let at = [0, 1].map(|c| (f32::from(v.uv[c] % 1024) / 256.0 - 1.0).clamp(0.0, 2.0) * 0.5);
+        let tint = |k: [f32; 3], a: f32| Vec3::ONE.lerp(Vec3::from(k), a).powf(1.0 / 2.2);
+        if atlas.maps[2][i + 1] < 115 {
+            base * tint([0.62, 0.47, 0.45], at[1])
+        } else {
+            base * tint([0.85, 0.68, 0.66], at[0]) * tint([1.1, 1.05, 1.02], at[1])
+        }
     };
     for car_name in ["sedan", "deliveryVan"] {
         let model = lib.meta.vehicle_models[car_name];
