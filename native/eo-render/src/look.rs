@@ -6894,6 +6894,7 @@ pub fn street_constants_wgsl() -> String {
     c_("GARAGE_APRON_TINT", "vec3<f32>", format!("vec3<f32>({:.6}, {:.6}, {:.6})", apron[0], apron[1], apron[2]));
     c_("PAVE_WEAR", "bool", crate::surface_wear::pave_wear().to_string()); // (`--pave-wear`, cc0.wgsl `pv_wear`)
     c_("ROAD_AGE", "bool", crate::surface_wear::road_age().to_string()); // (`--road-age`, cc0.wgsl `ra_road`)
+    c_("IRON_COVERS", "bool", crate::surface_wear::iron_covers().to_string()); // (`--iron-covers`, cc0.wgsl DK_MANHOLE)
     c_("ST_AGG_TILE", "f32", f(g.tile_metres));
     c_("ST_AGG_CONTRAST", "f32", f(g.albedo_contrast));
     c_("ST_AGG_FAR_CONTRAST", "f32", f(g.far_contrast));

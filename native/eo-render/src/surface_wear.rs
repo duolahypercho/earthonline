@@ -33,11 +33,13 @@
 //!   in their own plainer finish.
 //! - `--far-shore-lights` (far_shore_lights.rs, which reads it): lamps on the far
 //!   land outside the city data.
+//! - `--iron-covers` (cc0.wgsl, mesh_decals.rs): manholes at their real size in
+//!   dark worn iron; the centre-line mesh manholes left out.
 //! - `--beach-marks` (shore_surface.wgsl `lm_beach_marks`): wet swash band,
 //!   drier sand above it, strand lines, patches, footprints and tyre tracks.
 
 /// The switches, for the parsers and the switch list.
-pub const SWITCHES: [&str; 28] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground", "--bridge-chamfers", "--no-bridge-chamfers", "--road-age", "--no-road-age", "--zip-barrier", "--no-zip-barrier", "--garage-aprons", "--no-garage-aprons", "--kerb-marks", "--no-kerb-marks", "--true-roofs", "--no-true-roofs", "--side-walls", "--no-side-walls", "--far-shore-lights", "--no-far-shore-lights", "--beach-marks", "--no-beach-marks"];
+pub const SWITCHES: [&str; 30] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground", "--bridge-chamfers", "--no-bridge-chamfers", "--road-age", "--no-road-age", "--zip-barrier", "--no-zip-barrier", "--garage-aprons", "--no-garage-aprons", "--kerb-marks", "--no-kerb-marks", "--true-roofs", "--no-true-roofs", "--side-walls", "--no-side-walls", "--far-shore-lights", "--no-far-shore-lights", "--beach-marks", "--no-beach-marks", "--iron-covers", "--no-iron-covers"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -67,6 +69,12 @@ pub fn steel_plates() -> bool {
 pub fn beach_marks() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| from_command_line("--beach-marks", "--no-beach-marks"))
+}
+
+/// (`--iron-covers`)
+pub fn iron_covers() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| from_command_line("--iron-covers", "--no-iron-covers"))
 }
 
 pub fn station_wear() -> bool {
