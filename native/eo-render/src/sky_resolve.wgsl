@@ -2049,8 +2049,9 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         // A shoe or a door that left a still ground: the velocity here is the ground's, its depth
         // is right and, with the camera still, nothing else asks, so the old picture stayed for a
         // second. Dropped only where no mover is in the 3 x 3 (a standing car's edge keeps its own).
+        // While one is, the mark stays, so a slow shoe's edge is dropped once it has gone.
+        var near_mover = false;
         if (left_by_mover && v.x > 1000.0 && vc_vel.x > 1000.0) {
-            var near_mover = false;
             for (var k = 0; k < 9; k = k + 1) {
                 let q = clamp(p + vec2<i32>(k % 3 - 1, k / 3 - 1) * nb_step, vec2<i32>(0), dims - 1);
                 near_mover = near_mover || textureLoad(rs_vel, q, 0).x <= 1000.0;
@@ -2114,7 +2115,7 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         let lock_break = max(geom_disocc, color_shift);
         let can_lock = still_w * hf * (1.0 - smoothstep(0.05, 0.25, reactive)) * (1.0 - smoothstep(0.15, 0.5, lock_break));
         let new_lock = select(0.0, clamp(prev_lock * 0.92 + 0.18 * can_lock, 0.0, 1.0), can_lock > 0.15);
-        let mover_mark = select(min(new_lock, 0.98), 1.0, vc_vel.x <= 1000.0);
+        let mover_mark = select(min(new_lock, 0.98), 1.0, vc_vel.x <= 1000.0 || near_mover);
         *out_conf = vec2<f32>(new_conf, select(new_lock, mover_mark, uncover_on));
 
         // Confidence- and lock-driven blend weight.
