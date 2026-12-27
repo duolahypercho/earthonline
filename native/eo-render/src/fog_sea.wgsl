@@ -334,20 +334,46 @@ fn fs_march(eye: vec3<f32>, dir: vec3<f32>, dist: f32, jit: f32, cos_sun: f32, l
     return hit;
 }
 
-// (`--dusk-clouds`, `atmo_g.w` bit 128) The least a cloud shows toward `dir` after sunset:
-// it hangs in the whole twilight sky and over the lit city. Half of the sky overhead and
-// low in its own direction (warm toward the afterglow, blue away from it), and the city's
-// glow from below. The march alone drew dusk clouds black on a glowing sky.
-fn dc_floor(eye: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
-    let flat_len = max(length(dir.xz), 1e-4);
-    let low = normalize(vec3<f32>(dir.x / flat_len, 0.1, dir.z / flat_len));
-    let sky = 0.5 * vol_atmo_sky(vec3<f32>(0.0, 1.0, 0.0)) + 0.5 * vol_atmo_sky(low);
-    let reach = clamp((skyu.cloud0.x - eye.y) / max(dir.y, 0.03), 0.0, 30000.0);
-    return 0.5 * sky + 0.6 * vol_extra_amb(eye + dir * reach, dir);
+// (`--dusk-clouds`, `atmo_g.w` bit 128)
+// The light on a twilight cloud where the ray meets it, from its own shape: the blue sky
+// from above (less under more cloud), the bright low sky toward the set sun from below and
+// the side (less behind more cloud), the city from below. `a` is the march's opacity and
+// `t` its depth. Returns the light to add (premultiplied) and the opacity with soft, ragged
+// edges. One flat least value drew a cut-out of a single purple-brown.
+fn dc_shade(eye: vec3<f32>, dir: vec3<f32>, t: f32, a: f32) -> vec4<f32> {
+    let p = eye + dir * t;
+    let fp = max(vol_footprint(t), 90.0);
+    let sig = skyu.cloud1.x * skyu.cloud0.w * CS_DENSITY;
+    let flat_len = max(length(skyu.atmo.xz), 1e-4);
+    let sh = skyu.atmo.xz / flat_len;
+    let low = vec3<f32>(sh.x, -0.45, sh.y) * 0.912;
+    let here = cs_coarse_density(p, fp, 1.0);
+    let up1 = cs_coarse_density(p + vec3<f32>(0.0, 110.0, 0.0), fp, 1.2);
+    let up2 = cs_coarse_density(p + vec3<f32>(0.0, 350.0, 0.0), fp, 1.8);
+    let low1 = cs_coarse_density(p + low * 110.0, fp, 1.2);
+    let low2 = cs_coarse_density(p + low * 380.0, fp, 1.8);
+    let back = cs_coarse_density(p + dir * 160.0, fp, 1.2);
+    let tau_up = sig * (up1 * 180.0 + up2 * 300.0);
+    let tau_low = sig * (low1 * 180.0 + low2 * 320.0);
+    // (two octaves each: light scattered many times reaches farther than the beam)
+    let see_up = 0.6 * exp(-tau_up) + 0.4 * exp(-0.15 * tau_up);
+    let see_low = 0.7 * exp(-tau_low) + 0.3 * exp(-0.15 * tau_low);
+    let above = vol_atmo_sky(vec3<f32>(0.0, 1.0, 0.0));
+    let glow = vol_atmo_sky(normalize(vec3<f32>(sh.x, 0.07, sh.y)));
+    let flat_dir = max(length(dir.xz), 1e-4);
+    let facing = 0.5 + 0.5 * dot(dir.xz / flat_dir, sh);
+    let light = above * (0.55 * see_up)
+        + glow * (0.4 * see_low * mix(0.35, 1.0, facing))
+        + vol_extra_amb(p, dir) * (0.5 * see_low);
+    // thin parts let the sky through, torn by a finer noise
+    let torn = textureSampleLevel(vol_noise, vol_rep, (p + vec3<f32>(skyu.cloud4.x, 0.0, skyu.cloud4.y)) / 900.0, clamp(log2(max(vol_footprint(t), 14.0) / 14.0), 0.0, 3.0)).b;
+    let body = smoothstep(0.0, 0.4, 0.5 * (here + back) + 0.25 * (torn - 0.45));
+    let soft = a * mix(0.3, 1.0, body);
+    return vec4<f32>(light * soft, soft);
 }
 
 // 1 once the sun is down, 0 from about 5 degrees up (and without the switch).
-fn dc_weight() -> f32 {
+fn dk_weight() -> f32 {
     if ((u32(max(skyu.atmo_g.w, 0.0) + 0.5) & 128u) == 0u || skyu.atmo2.x <= 0.5) {
         return 0.0;
     }

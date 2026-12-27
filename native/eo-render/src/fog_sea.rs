@@ -28,8 +28,8 @@ const COMPOSITE: &str = "    if (skyu.amb_top.w > 0.0) {\n        let veil";
 const CLOUDS: &str = "    // (C) clouds: the low deck, marched through its shell over the curved ground with the";
 const AFTER_CLOUDS: &str = "    // the city's skyglow, in front of the decks (it is scattered in the";
 
-const CLOUDS_PATCH: &str = "    let dc_l = L;\n    let dc_t = T;\n";
-const AFTER_CLOUDS_PATCH: &str = "    // (`--dusk-clouds`) a cloud is no darker than the twilight round it lights it\n    let dc_w = dc_weight();\n    if (dc_w > 0.0) {\n        let least = dc_floor(eye, dir) * dc_w;\n        if (cl_a > 0.0) {\n            cl_rad = max(cl_rad, least * cl_a);\n        }\n        let dc_a = 1.0 - T / max(dc_t, 1e-4);\n        if (dc_a > 0.001 && dc_t > 1e-4) {\n            L = dc_l + max(L - dc_l, least * (dc_t * dc_a));\n        }\n    }\n";
+const CLOUDS_PATCH: &str = "";
+const AFTER_CLOUDS_PATCH: &str = "    // (`--dusk-clouds`) the twilight's light on the cloud's own shape\n    let dk_w = dk_weight();\n    if (dk_w > 0.0 && cl_a > 0.001 && cl_cloud_sculpt_on()) {\n        let dk = dc_shade(eye, dir, cl_tm, cl_a);\n        cl_rad = mix(cl_rad, cl_rad * (dk.a / cl_a) + 0.85 * dk.rgb, dk_w);\n        cl_a = mix(cl_a, dk.a, dk_w);\n    }\n";
 
 const MARCH_PATCH: &str = "    let fs_w = fs_weight(eye.y);\n    if (fs_w < 1.0 && sky_on(bits, SKY_FOG) && (skyu.cloud3.x > 0.0 || skyu.cloud3.w > 0.0)) {\n        var t0 = 0.0;";
 const AFTER_PATCH: &str = "    // (`--fog-sea`) the layer seen from above (fog_sea.wgsl), taking the old march's share\n    var fs = FsHit(vec3<f32>(0.0), 0.0, 0.0);\n    if (fs_w > 0.0) {\n        L = L * (1.0 - fs_w);\n        T = 1.0 - (1.0 - T) * (1.0 - fs_w);\n        fs = fs_march(eye, dir, dist, jit, cos_sun, vol_l, key);\n        fs.light = fs.light * fs_w;\n        fs.a = fs.a * fs_w;\n    }\n\n";
