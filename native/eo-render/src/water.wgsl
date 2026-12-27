@@ -170,6 +170,9 @@ fn w_hemi_oct_encode(d: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(p.x + p.y, p.x - p.y) * 0.5 + 0.5;
 }
 
+// the reflected ray's height (sine) over which the cloud dome comes in
+const W_DOME_UP: vec2<f32> = vec2<f32>(0.15, 0.35);
+
 /// Composites the hemispherical off-screen cloud & marine-horizon reflection dome onto `base_dome`
 /// when `--volumetric-clouds` is active (`--no-volumetric-clouds` returns `base_dome` untouched).
 fn w_vc_cloud_dome(d: vec3<f32>, base_dome: vec3<f32>) -> vec3<f32> {
@@ -178,11 +181,20 @@ fn w_vc_cloud_dome(d: vec3<f32>, base_dome: vec3<f32>) -> vec3<f32> {
     if (!sky_vol_clouds_on(skyu.cirrus) || (!has_clouds && !has_marine) || skyu.taa.y < 0.5) {
         return base_dome;
     }
+    // (`--wave-reflections`) Low in the mirror the dome laid a warm light no
+    // drawn cloud had, on one side of a straight vertical line across the sea
+    // (s32, s41; with the dome off the line is gone). Cause inside the dome's
+    // drawing not found; far clouds that low are lost in the haze, so there the
+    // mirror keeps the sky. Fades in from 9 to 20 degrees up.
+    let up = select(1.0, wg_smooth(W_DOME_UP.x, W_DOME_UP.y, d.y), W_WAVE_REFL);
+    if (up <= 0.0) {
+        return base_dome;
+    }
     let cr = textureSampleLevel(w_cloud_refl, w_clamp, w_hemi_oct_encode(d), 0.0);
     var comp = base_dome * (1.0 - clamp(cr.a, 0.0, 1.0)) + max(cr.rgb, vec3<f32>(0.0));
     // Soft ceiling matching `w_drawn_sky` so direct sun-rim cloud peaks never blow out water reflections.
     comp = comp * min(1.0, (lk_luma(base_dome) * 3.0 + 1e-4) / max(lk_luma(comp), 1e-6));
-    return comp;
+    return mix(base_dome, comp, up);
 }
 // sf:UNIFIED_REFLECT_ALL+
 /// (`--unified-reflect`) 4-step heightfield skyline silhouette reflection for water surfaces,

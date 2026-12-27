@@ -3340,6 +3340,29 @@ fn check_mirror() {
     }
 
     #[test]
+    fn the_cloud_dome_stays_off_the_low_mirror_and_its_layout_has_no_seam() {
+        let water = crate::wgsl!("water.wgsl");
+        assert!(water.contains("const W_DOME_UP: vec2<f32> = vec2<f32>(0.15, 0.35);"));
+        // water.wgsl `w_hemi_oct_encode` then sky_clouds.wgsl `vc_hemi_oct_decode`
+        let round = |d: glam::Vec3| {
+            let du = glam::Vec3::new(d.x, d.y.max(0.004), d.z).normalize();
+            let k = (du.x.abs() + du.y.abs() + du.z.abs()).max(1e-5);
+            let (px, pz) = (du.x / k, du.z / k);
+            let uv = (((px + pz) * 0.5 + 0.5), ((px - pz) * 0.5 + 0.5));
+            let (ox, oy) = (uv.0 * 2.0 - 1.0, uv.1 * 2.0 - 1.0);
+            let (x, z) = (0.5 * (ox + oy), 0.5 * (ox - oy));
+            glam::Vec3::new(x, (1.0 - x.abs() - z.abs()).max(0.004), z).normalize()
+        };
+        for el in [0.02_f32, 0.15, 0.35, 0.8] {
+            for step in 0..720 {
+                let a = (step as f32 * 0.5).to_radians();
+                let d = glam::Vec3::new(a.sin() * (1.0 - el * el).sqrt(), el, -a.cos() * (1.0 - el * el).sqrt());
+                assert!(round(d).dot(d) > 0.9999, "az {step} el {el}: {:?} != {d:?}", round(d));
+            }
+        }
+    }
+
+    #[test]
     fn foam_lace_shaders_and_atlas_validate_on_and_off() {
         use wgpu::naga;
         // Validate both water.wgsl and surf.wgsl with FEAT_FOAM_LACE and FEAT_AERIAL_OCEAN on and off.
