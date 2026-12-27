@@ -560,8 +560,19 @@ fn fx_wave_noise(p: vec2<f32>) -> f32 {
     let i = floor(p);
     let f = p - i;
     let u = f * f * (3.0 - 2.0 * f);
-    let h = vec4<f32>(dot(i, vec2<f32>(127.1, 311.7))) + vec4<f32>(0.0, 127.1, 311.7, 438.8);
-    let r = fract(sin(h) * 43758.5453);
+    // an integer hash: fract(sin(x) 43758) loses all its precision at world
+    // cell numbers (thousands), which drew blocks and stair steps
+    let c = vec2<i32>(i);
+    let cx = vec4<u32>(vec4<i32>(c.x, c.x + 1, c.x, c.x + 1));
+    let cy = vec4<u32>(vec4<i32>(c.y, c.y, c.y + 1, c.y + 1));
+    var x = cx * 1664525u + vec4<u32>(1013904223u);
+    var y = cy * 1664525u + vec4<u32>(1013904223u);
+    x = x + y * 1664525u;
+    y = y + x * 1664525u;
+    x = x ^ (x >> vec4<u32>(16u));
+    x = x + (y ^ (y >> vec4<u32>(16u))) * 1664525u;
+    x = x ^ (x >> vec4<u32>(16u));
+    let r = vec4<f32>(x >> vec4<u32>(8u)) / 16777216.0;
     return mix(mix(r.x, r.y, u.x), mix(r.z, r.w, u.x), u.y);
 }
 
