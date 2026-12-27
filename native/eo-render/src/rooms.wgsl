@@ -4972,11 +4972,11 @@ fn wl_window_of(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool,
         } else {
             on = step(wl_h(gf, key, 304u), mix(lit, run_on, 0.45));
             let q = wl_h(gf, key, 305u);
-            // shares 50 / 30 / 20 % at 0.30, 0.8 and 1.9 of the mean; E = their mean
-            if (q < 0.5) { level = 0.30 * exp2(1.2 * z); }
-            else if (q < 0.8) { level = 0.80 * exp2(z); }
+            // shares 50 / 38 / 12 % at 0.22, 0.8 and 1.9 of the mean; E = their mean
+            if (q < 0.5) { level = 0.22 * exp2(1.2 * z); }
+            else if (q < 0.88) { level = 0.80 * exp2(z); }
             else { level = 1.90 * exp2(0.9 * z); }
-            level = level / 0.791;
+            level = level / 0.656;
         }
         level = level * mean_level * 1.09 * was / max(lit, 1e-3);
     }
@@ -4995,10 +4995,19 @@ fn wl_window_of(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool,
         }
         level = level * nc_level(group);
     }
-    // (`--city-lights`) a few rooms in a colour: a screen's blue, a strip's purple or pink, a
-    // sign's red (no more of them than one window in thirty)
-    if (CL_ON && wl_h(gf, key, 640u) < 0.035) {
-        tint = cl_accent(wl_h(gf, key, 641u)) * 1.5;
+    // (`--city-lights`) a few homes' rooms in a colour (a screen's blue, a purple or pink
+    // strip; red and green rare), one window in sixty; an office keeps its building's lamps
+    // but for a rare screen left on
+    if (CL_ON && wl_h(gf, key, 640u) < select(0.0175, 0.003, office)) {
+        let v = wl_h(gf, key, 641u);
+        var room = vec3<f32>(0.03, 0.12, 1.0);
+        if (!office) {
+            if (v > 0.96) { room = select(vec3<f32>(1.0, 0.03, 0.02), vec3<f32>(0.04, 1.0, 0.2), v > 0.98); }
+            else if (v > 0.88) { room = vec3<f32>(0.02, 0.85, 0.9); }
+            else if (v > 0.80) { room = vec3<f32>(1.0, 0.08, 0.4); }
+            else if (v > 0.52) { room = vec3<f32>(0.35, 0.05, 1.0); }
+        }
+        tint = room * 1.5;
         level = max(level, 0.9);
     }
     var blind = 1.0;
@@ -5028,7 +5037,8 @@ fn wl_far_light(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32,
 // spandrels between the points, gone to the mean once a bay (a storey) is under a pixel
 fn wl_piers(n: vec3<f32>, pos: vec3<f32>, fx: f32, fy: f32, front: WlFace) -> f32 {
     let wide = 1.0 - front.pier;
-    let high = select(0.78, 0.62, front.ribbon);
+    // (where the bays are gone to their mean the spandrels are what is left to read)
+    let high = mix(select(0.78, 0.62, front.ribbon), 0.55, smoothstep(0.5, 1.2, fx / front.bay));
     let px = mix(wv_pulse(wl_along(pos, n) / front.bay, wide, fx / front.bay), wide, smoothstep(0.7, 1.3, fx / front.bay));
     let py = mix(wv_pulse(pos.y / front.storey, high, fy / front.storey), high, smoothstep(0.7, 1.3, fy / front.storey));
     return (px / wide) * (py / high);
@@ -5067,6 +5077,11 @@ fn wl_far_light_of(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f
             mean = mean + nc_mean(wl_storey_mean(wl_floor_share(group, fl + k - 2, office, env, work), office), group, fl + k - 2, office);
         }
         light = mix(light, mean * 0.25, a2);
+    }
+    if (CL_ON) {
+        // the storeys keep their own levels after the windows are gone (mean 1)
+        let gone = smoothstep(0.6, 1.4, fx / front.bay) * (1.0 - smoothstep(0.6, 1.2, fy / front.storey));
+        light = light * mix(1.0, exp2(1.4 * (wl_h(group, fl, 650u) - 0.5)) / 1.04, gone);
     }
     if (CL_ON && piers > 0.0) {
         light = light * mix(1.0, wl_piers(n, pos, fx, fy, front), piers);
@@ -5337,36 +5352,36 @@ const CL_Y = array<vec4<f32>, 30>(
     vec4<f32>(68.800, 102.800, 1.000, 1.000),
     vec4<f32>(68.800, 102.800, 1.000, 1.000),
     vec4<f32>(254.000, 266.000, 0.000, 1.000),
-    vec4<f32>(15.500, 76.500, 1.000, 3.000));
+    vec4<f32>(15.500, 76.500, 1.000, 1.000));
 const CL_WHEN = array<u32, 30>(1u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 2u, 2u, 0u, 0u, 1u, 2u, 0u, 1u, 2u, 2u, 0u);
 const CL_MODEL = array<u32, 30>(1u, 1u, 0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 1u, 1u, 0u, 0u, 0u, 0u, 1u, 1u, 1u, 0u, 1u);
 const CL_RIBS = array<u32, 30>(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 32u, 16u, 16u, 0u, 0u);
 const CL_RGB = array<vec3<f32>, 180>(
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
     vec3<f32>(0.030, 1.000, 0.220),
     vec3<f32>(0.030, 1.000, 0.220),
     vec3<f32>(0.030, 1.000, 0.220),
     vec3<f32>(0.030, 1.000, 0.220),
     vec3<f32>(0.030, 1.000, 0.220),
     vec3<f32>(0.030, 1.000, 0.220),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
     vec3<f32>(1.000, 0.520, 0.090),
     vec3<f32>(1.000, 0.520, 0.090),
     vec3<f32>(1.000, 0.020, 0.010),
     vec3<f32>(0.020, 0.070, 1.000),
     vec3<f32>(0.030, 1.000, 0.220),
     vec3<f32>(1.000, 0.520, 0.090),
-    vec3<f32>(1.000, 0.720, 0.420),
+    vec3<f32>(1.000, 0.720, 0.450),
     vec3<f32>(0.030, 1.000, 0.220),
     vec3<f32>(1.000, 0.020, 0.010),
     vec3<f32>(0.020, 0.070, 1.000),
@@ -5492,18 +5507,18 @@ const CL_RGB = array<vec3<f32>, 180>(
     vec3<f32>(0.020, 0.070, 1.000),
     vec3<f32>(0.020, 0.070, 1.000),
     vec3<f32>(0.020, 0.070, 1.000),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
     vec3<f32>(1.000, 0.020, 0.010),
     vec3<f32>(1.000, 0.020, 0.010),
     vec3<f32>(1.000, 0.020, 0.010),
@@ -5516,12 +5531,12 @@ const CL_RGB = array<vec3<f32>, 180>(
     vec3<f32>(0.320, 0.040, 1.000),
     vec3<f32>(0.320, 0.040, 1.000),
     vec3<f32>(0.320, 0.040, 1.000),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.520, 0.090),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.720, 0.420),
-    vec3<f32>(1.000, 0.520, 0.090));
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450));
 const CL_STREETS: u32 = 9u;
 const CL_ST = array<vec4<f32>, 9>(
     vec4<f32>(851.000, -2155.000, 1718.000, -2293.000),
@@ -5721,15 +5736,23 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
         if (r < 0.09) {
             // the roof line, and the corners where the wall ends: 0.6 m with its spill
             lit += tone * (130.0 * cl_band(under, 0.2, 0.8, fy));
-        } else if (r < 0.16) {
-            lit += tone * (30.0 * cl_band(under, 0.5, 4.5 + 3.0 * k, fy));
+        } else if (r < 0.12) {
+            // a crown band behind fins, brightest at its foot where the lamps stand
+            let tall_band = 4.5 + 3.0 * k;
+            let fade = mix(0.3, 1.5, clamp((under - 0.5) / (tall_band - 0.5), 0.0, 1.0));
+            let fins = mix(wv_pulse(along / 1.2, 0.55, fx / 1.2), 0.55, smoothstep(0.6, 1.2, fx / 1.2)) / 0.55;
+            let c = cl_accent(v * 0.75); // blue or cyan
+            lit += c * (24.0 * fade * fins * cl_band(under, 0.5, tall_band, fy));
         } else if (r < 0.19) {
             let pitch = 6.0 + 9.0 * k;
             let reach = (0.25 + 0.55 * wl_h(group, 5, 607u)) * tall;
             lit += tone * (250.0 * cl_band(under, 0.0, reach, fy) * wv_pulse(along / pitch, 0.1 / pitch, fx / pitch));
-        } else if (r < 0.27) {
+        } else if (r >= 0.19 && r < 0.23) {
             let c = select(vec3<f32>(0.82, 0.92, 1.0), vec3<f32>(1.0, 0.72, 0.42), v < 0.5);
-            lit += c * clamp(albedo * 1.8, vec3<f32>(0.0), vec3<f32>(1.3)) * ((6.0 + 8.0 * k) * cl_band(under, 0.0, 4.0 + 5.0 * k, fy));
+            let deep = 4.0 + 5.0 * k;
+            let fade = mix(0.25, 1.6, clamp(under / deep, 0.0, 1.0));
+            let bays = mix(wv_pulse(along / 3.0, 0.5, fx / 3.0), 0.5, smoothstep(0.6, 1.2, fx / 3.0)) * 1.2 + 0.4;
+            lit += c * clamp(albedo * 1.8, vec3<f32>(0.0), vec3<f32>(1.3)) * ((5.0 + 6.0 * k) * fade * bays * cl_band(under, 0.0, deep, fy));
         } else if (r < 0.33) {
             // behind 0.35 m louvres and past the posts
             let louvre = mix(wv_pulse(pos.y / 0.35, 0.3, fy / 0.35), 0.3, smoothstep(0.2, 0.5, fy));
