@@ -135,39 +135,26 @@ fn ui_color(i: VOut) -> vec4<f32> {
         case 3u: {
             // radar: plate pixel back-projected onto the ground under the map camera,
             // with optional subtle inner edge vignette (uv.x > 0.5).
-            let uv = ground_uv(i.local);
-            let tex = textureSampleLevel(image, samp, uv, 0.0);
-            // (the pane's map, uv.x 2: only its upper corners are round)
+            // (the car's solid map, uv.x 2: only its upper corners are round, and its camera's
+            // middle stands uv.y px below the plate's)
             let panel = i.uv.x > 1.5;
+            let at = i.local - vec2<f32>(0.0, select(0.0, i.uv.y, panel));
+            let tex = textureSampleLevel(image, samp, ground_uv(at), 0.0);
             let d_rad = rrect(i.local, i.half_size, select(i.radius, 0.0, panel && i.local.y > 0.0));
             let cov = clamp(0.5 - d_rad, 0.0, 1.0);
             var col = tex * g.radar1.w * i.color.a;
             col = vec4<f32>(min(col.rgb * i.q, vec3<f32>(col.a)), col.a);
             if (panel) {
-                // four taps a pixel: the far, shrunken blocks and roads stay clean, and where
-                // the taps differ a block or a park begins
-                let luma = vec3<f32>(0.299, 0.587, 0.114);
+                // four taps a pixel: the far, shrunken blocks and roads stay clean
                 var sum = vec3<f32>(0.0);
-                var lo = 1.0;
-                var hi = 0.0;
                 for (var k = 0; k < 4; k++) {
-                    let off = vec2<f32>(select(-0.30, 0.30, k == 1 || k == 3), select(-0.30, 0.30, k >= 2));
-                    let one = textureSampleLevel(image, samp, ground_uv(i.local + off * vec2<f32>(1.9, 1.9)), 0.0).rgb;
-                    sum += one;
-                    let l = dot(one, luma);
-                    lo = min(lo, l);
-                    hi = max(hi, l);
+                    let off = vec2<f32>(select(-0.55, 0.55, k == 1 || k == 3), select(-0.55, 0.55, k >= 2));
+                    sum += textureSampleLevel(image, samp, ground_uv(at + off), 0.0).rgb;
                 }
-                var rgb = sum * 0.25;
-                let lum = dot(rgb, luma);
-                // the ground lets the glass through, the bright roads stand on it, and the
-                // far edge fades away
-                let block = mix(0.40, 0.68, smoothstep(0.19, 0.27, lum));
-                let solid = mix(block, 0.92, smoothstep(0.34, 0.46, lum));
-                let edge = smoothstep(0.02, 0.09, hi - lo) * (1.0 - smoothstep(0.34, 0.42, hi));
-                rgb = mix(rgb, vec3<f32>(0.62, 0.72, 0.86), 0.30 * edge);
-                let far = mix(0.18, 1.0, smoothstep(-1.0, -0.30, i.local.y / i.half_size.y));
-                col = vec4<f32>(rgb, 1.0) * (solid * far * i.color.a);
+                // the far edge falls a little into the ground's dark; q is the hour's light
+                let far = mix(0.45, 1.0, smoothstep(-1.0, -0.45, i.local.y / i.half_size.y));
+                let rgb = mix(vec3<f32>(0.145, 0.161, 0.188), sum * 0.25, far) * i.q;
+                col = vec4<f32>(rgb, 1.0) * (0.94 * i.color.a);
             } else if (i.uv.x > 0.5) {
                 let edge = smoothstep(0.0, 16.0, -d_rad);
                 col = vec4<f32>(col.rgb * mix(0.76, 1.0, edge), col.a);

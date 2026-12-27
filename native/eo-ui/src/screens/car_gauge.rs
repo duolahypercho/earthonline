@@ -1,8 +1,8 @@
-//! (`--car-hud`) The driver's two instruments, our own design, both on one glass (ui.wgsl
-//! `MODE_PANE`): bottom left a square map that turns with the car, the street and the next turn
-//! on a strip under it; bottom right a round dial of the same height, the revs as a ring with a
-//! needle round the speed, the gear and the lamps in the ring's opening. Every edge is drawn by
-//! the interface's own smooth shapes, so nothing steps at any size.
+//! (`--car-hud`) The driver's two instruments, our own design, of one height and sharing the
+//! bottom line: bottom left a wide, solid, matte map that turns with the car, the street and the
+//! next turn on a dark strip under it; bottom right a round dial on glass (ui.wgsl `MODE_PANE`),
+//! the revs as a ring with a needle round the speed, the gear and the lamps in the ring's
+//! opening. Every edge is drawn by the interface's own smooth shapes, so nothing steps.
 
 use super::*;
 use crate::{DriveHud, lamp};
@@ -21,13 +21,25 @@ const BLUE: Color = theme::hex(0x8fb4ff);
 const WAY: Color = theme::hex(0x35f2d0);
 const WAY_DARK: Color = theme::hex(0x04201c);
 pub(super) const AMBER: Color = theme::hex(0xffa31a);
-/// The strip under the map and the dial's face: how much darker than the pane's glass.
+/// The map's solid surfaces (its strip, the car HUD's plain labels): nearly opaque, so they
+/// read the same over a sunlit dash, a white wall and at night.
+const PLAIN: (u8, u8, u8, f32) = (18, 21, 27, 0.95);
+/// The dial's face: how much darker than the pane's glass.
 const STRIP: (u8, u8, u8, f32) = (5, 9, 16, 0.40);
 const FACE: f32 = 0.34;
 
-/// An instrument's height: the map's side and the dial's diameter.
+/// An instrument's height: the map panel's and the dial's diameter.
 pub(super) fn size(vp: Viewport) -> f32 {
-    (vp.h * 0.24).min(vp.w * 0.22).max(150.0).round()
+    (vp.h * 0.22).min(vp.w * 0.2).max(150.0).round()
+}
+
+/// The map panel's width over its height. From the seat at 16:9 a wider one would lie over the
+/// driver's left hand.
+const WIDE: f32 = 1.42;
+
+/// The map panel's width for the height `s`.
+fn width(s: f32) -> f32 {
+    (s * WIDE).round()
 }
 
 /// The strip under the map.
@@ -35,15 +47,36 @@ fn strip_h(s: f32) -> f32 {
     (s * 0.180).round()
 }
 
-/// The glass seen round the map.
-fn bezel(s: f32) -> f32 {
-    (s * 0.028).round().max(3.0)
+/// The map inside the panel of height `s` whose left top is `x`, `y`: to its edges.
+fn map_rect(x: f32, y: f32, s: f32) -> Rect {
+    Rect::new(x, y, width(s), s - strip_h(s))
 }
 
-/// The map inside the panel whose left top is `x`, `y`.
-fn map_rect(x: f32, y: f32, s: f32) -> Rect {
-    let b = bezel(s);
-    Rect::new(x + b, y + b, s - b * 2.0, s - strip_h(s) - b)
+/// How far below the map's middle its camera's middle stands, of the map's height: the car
+/// low in the frame, more road ahead.
+const LOW: f32 = 0.06;
+
+/// How much of the night's dimming the map takes at this hour, so that it does not glare.
+fn lit_by(hour: f32) -> f32 {
+    let h = hour.rem_euclid(24.0);
+    let night = ((6.75 - h) / 1.25).max((h - 18.75) / 1.25).clamp(0.0, 1.0);
+    1.0 - 0.26 * night
+}
+
+fn dimmed(c: Color, k: f32) -> Color {
+    let f = |v: u8| (f32::from(v) * k).round() as u8;
+    Color { r: f(c.r), g: f(c.g), b: f(c.b), a: c.a }
+}
+
+/// A plain solid plate with a thin dark edge: the map's look, for the labels that go with it.
+pub(super) fn plate(p: &mut Painter, r: Rect, radius: f32) {
+    p.rrect(r, radius, rgba(PLAIN.0, PLAIN.1, PLAIN.2, PLAIN.3));
+    p.rrect_stroke(r, radius, 1.0, rgba(0, 0, 0, 0.60));
+}
+
+/// The corners of the map and its plates.
+pub(super) fn corner(vp: Viewport) -> f32 {
+    (vp.h / 216.0).round().max(4.0)
 }
 
 /// How much further the map looks than on foot: the next two crossings at rest, and at
@@ -408,49 +441,51 @@ fn foot_plate(p: &mut Painter, r: Rect, radius: f32, col: Color) {
     p.outline(&pts, col);
 }
 
-/// The map: the streets round the car, the marked way, north, and under it on the same glass
+/// The map: the streets round the car, the marked way, north, and under it a dark strip with
 /// the street's name (`place`), the next turn and the driver's health and armour. `shown` is how
-/// far the glass is in. On foot the same panel, at `speed_kph` 0.
+/// far the panel is in. On foot the same panel, at `speed_kph` 0.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph: bool, shown: f32, ex: f32, ey: f32) {
     let hs = c.hud;
     let s = size(c.vp);
+    let wide = width(s);
     let (x, y) = (ex, c.vp.h - ey - s);
-    let radius = (s * 0.08).round();
+    let radius = corner(c.vp);
     let ink = p.opacity;
-    p.opacity = shown;
-    glass(p, Rect::new(x, y, s, s), radius);
-    p.opacity = ink;
+    let dim = lit_by(hs.hour);
     let mr = map_rect(x, y, s);
-    if let Some(m) = c.map.as_ref() {
-        p.radar_pane(mr, radius - bezel(s), m.hud_image);
+    let shift = mr.h * LOW;
+    p.opacity = shown;
+    match c.map.as_ref() {
+        Some(m) => p.radar_solid(mr, radius, m.hud_image, shift, dim),
+        None => p.rrect(mr, radius, rgba(PLAIN.0, PLAIN.1, PLAIN.2, PLAIN.3)),
     }
+    let strip = Rect::new(x, mr.bottom(), wide, y + s - mr.bottom());
+    foot_plate(p, strip, radius, rgba(PLAIN.0, PLAIN.1, PLAIN.2, PLAIN.3));
+    p.opacity = ink;
 
-    let (mid, z) = ([mr.x + mr.w * 0.5, mr.y + mr.h * 0.5], zoom(speed_kph));
-    // the car, where the map's own camera has it
+    // the camera's middle, and the car where that camera has it
+    let (mid, z) = ([mr.x + mr.w * 0.5, mr.y + mr.h * 0.5 + shift], zoom(speed_kph));
     let below = (hud::CAM_HEIGHT_M / hud::CAM_BACK_M).atan() - hud::CAM_PITCH_DEG.to_radians();
     let car_at = [mid[0], mid[1] + hud::FOCAL_RATIO * mr.h * below.tan()];
     if let Some(route) = c.route {
         let line = minimap_points(&route.points, mid, mr.h, z, hs.player, hs.heading);
-        let w = s * 0.044;
+        let w = s * 0.046;
         for run in runs(&line, mr.inset(3.0, 3.0, 3.0, 0.0)) {
             let run = rounded(run, w * 3.2);
-            // the glow, then a dark seat, the way itself and a light along its middle
-            p.ribbon(&run, &[(-w * 2.0, WAY.with_a(0.0)), (-w * 0.6, WAY.alpha(0.42)), (w * 0.6, WAY.alpha(0.42)), (w * 2.0, WAY.with_a(0.0))]);
-            stripe(p, &run, w + 3.0, WAY_DARK);
-            stripe(p, &run, w, WAY);
-            stripe(p, &run, w * 0.30, theme::hex(0xeafffb));
+            // the way, crisp in its dark edge
+            stripe(p, &run, w + 3.5, WAY_DARK);
+            stripe(p, &run, w, dimmed(WAY, dim));
         }
     }
 
-    p.cone_gradient(car_at[0], car_at[1], 0.0, 0.52, s * 0.26, IVORY.alpha(0.30));
-    let k = s * 0.046;
+    let k = s * 0.052;
     let car = |g: f32| [[0.0, -1.0 - g], [0.76 + g, 0.80 + g], [0.0, 0.38 + g * 0.8], [-0.76 - g, 0.80 + g]].map(|q| [car_at[0] + q[0] * k, car_at[1] + q[1] * k]);
-    p.outline(&car(0.26), rgba(5, 9, 15, 0.90));
-    p.outline(&car(0.0), theme::hex(0xfffdf8));
+    p.outline(&car(0.26), rgba(5, 9, 15, 0.95));
+    p.outline(&car(0.0), dimmed(theme::hex(0xffffff), dim.max(0.86)));
 
     // north rides the panel's edge line (under the map, the strip's line)
-    let edge = Rect::new(x, y, s, s - strip_h(s));
+    let edge = mr;
     let nr = (s * 0.043).max(7.5);
     let turned = -hs.heading;
     let north = on_round(mid, edge, radius, turned);
@@ -462,19 +497,17 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
         let seen = minimap_points(&[to], mid, mr.h, z, hs.player, hs.heading)[0].filter(|q| room.contains(*q));
         let a = (to[0] - hs.player[0]).atan2(hs.player[1] - to[1]) - hs.heading;
         let [gx, gy] = seen.unwrap_or_else(|| beside(mid, edge, radius, a, north, gr + nr + 2.0));
-        for (q, col) in [(1.0, WAY_DARK), (0.84, IVORY), (0.64, WAY), (0.28, IVORY)] {
+        for (q, col) in [(1.0, WAY_DARK), (0.84, dimmed(IVORY, dim.max(0.86))), (0.58, dimmed(WAY, dim))] {
             p.ellipse(gx, gy, gr * q, gr * q, 0.0, col);
         }
     }
-    p.ellipse(north[0], north[1], nr, nr, 0.0, rgba(8, 12, 19, 0.96));
-    p.ellipse(north[0], north[1], nr, nr, 1.2, rgba(255, 255, 255, 0.62));
+    p.ellipse(north[0], north[1], nr, nr, 0.0, rgba(PLAIN.0, PLAIN.1, PLAIN.2, 1.0));
+    p.ellipse(north[0], north[1], nr, nr, 1.4, dimmed(rgba(255, 255, 255, 0.85), dim));
     centred(p, north[0], north[1], "N", st(Stack::HudSans, 700, (nr * 1.25).max(9.0)), ds::ACCENT_BRIGHT);
+    // one thin dark line round the whole panel
+    p.rrect_stroke(Rect::new(x, y, wide, s), radius, 1.2, rgba(0, 0, 0, 0.65));
 
-    // the strip under the map, on the same pane
-    let sh = strip_h(s);
-    let strip = Rect::new(x + 1.5, y + s - sh, s - 3.0, sh - 1.5);
-    foot_plate(p, strip, radius - 1.5, rgba(STRIP.0, STRIP.1, STRIP.2, STRIP.3));
-    p.rect(Rect::new(strip.x, strip.y, strip.w, 1.0), rgba(255, 255, 255, 0.20));
+    // the strip's words
     let pad = (s * 0.062).round();
     let bar_h = (s * 0.030).round().max(5.0);
     let bar_y = y + s - bar_h - (s * 0.022).round().max(3.0);
@@ -482,7 +515,7 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
     let t = (s * 0.064).max(12.0);
     let ts = st(Stack::HudSans, 600, t);
     // the next turn, right
-    let mut right = x + s - pad;
+    let mut right = x + wide - pad;
     if let Some(route) = c.route {
         let (turn, metres, _) = route.next_turn(hs.player);
         let (value, unit) = say(metres, mph);
@@ -511,7 +544,7 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
     // health on the left of the bottom edge, armour on the right, each with its sign (a cross,
     // a shield) and only while it says something
     let icon = bar_h * 1.45;
-    let half = (s - pad * 2.0 - pad * 0.6) * 0.5;
+    let half = (wide - pad * 2.0 - pad * 0.6) * 0.5;
     let health = (hs.health < 0.999).then_some((x + pad, hs.health, if hs.health < 0.25 { ds::CAUTION } else { theme::hex(0x6fe3b6) }, false));
     let armour = (hs.armour > 0.0).then_some((x + pad + half + pad * 0.6, hs.armour, ds::ARMOUR, true));
     for (bx, frac, col, shield) in [health, armour].into_iter().flatten() {
@@ -615,9 +648,14 @@ mod tests {
     #[test]
     fn every_ink_keeps_four_and_a_half_to_one_on_the_glass_over_any_picture() {
         let lum = |c: Color| relative_luminance([c.r, c.g, c.b]);
+        // the map's solid strip and labels over anything
+        for bg in [0.0f32, 1.0] {
+            let under = [PLAIN.0, PLAIN.1, PLAIN.2].map(|v| (f32::from(v) * PLAIN.3 + bg * 255.0 * (1.0 - PLAIN.3)).round() as u8);
+            assert!(ratio(lum(IVORY), relative_luminance(under)) >= 4.5);
+        }
         for i in 0..=20 {
             let bg = i as f32 / 20.0;
-            for (name, ink, more) in [("figures", IVORY, FACE), ("unit", PALE, FACE), ("red figures", RED_INK, FACE), ("strip", IVORY, STRIP.3)] {
+            for (name, ink, more) in [("figures", IVORY, FACE), ("unit", PALE, FACE), ("red figures", RED_INK, FACE)] {
                 let got = ratio(lum(ink), relative_luminance(under_ink(bg, more)));
                 assert!(got >= 4.5, "{name} over {bg}: {got:.2}");
             }
@@ -627,17 +665,22 @@ mod tests {
     #[test]
     fn the_map_looks_further_at_speed_and_stays_on_its_picture() {
         assert!(zoom(60.0) > zoom(40.0) && zoom(300.0) == zoom(110.0));
-        // the far corners of the square, against the picture round the car between redraws
+        // the far corners of the wide map, at any heading, against the picture round the car
+        // between redraws (the picture is square: its nearest side is half its width)
         for (w, h) in [(1920.0, 1080.0), (1280.0, 720.0), (3840.0, 2160.0)] {
             let vp = Viewport { w, h };
             let mr = map_rect(0.0, 0.0, size(vp));
             let (s, c) = hud::CAM_PITCH_DEG.to_radians().sin_cos();
             let focal = hud::FOCAL_RATIO * mr.h;
-            let (a, b) = (mr.w * 0.5 / focal, -mr.h * 0.5 / focal);
+            let (a, b) = (mr.w * 0.5 / focal, -mr.h * (0.5 + LOW) / focal);
             let t = hud::CAM_HEIGHT_M / (s + b * c);
-            let reach = zoom(300.0) * (t * a).hypot(t * (c - b * s) - hud::CAM_BACK_M);
-            let picture = crate::HUD_MAP_SIZE as f32 / crate::HUD_MAP_S * 0.5 - crate::HUD_MAP_RECENTRE_DRIVE_M;
-            assert!(reach < picture, "{reach} m to the corner, {picture} m of map");
+            let far = (t * a).hypot(t * (c - b * s) - hud::CAM_BACK_M);
+            let half = crate::HUD_MAP_SIZE as f32 / crate::HUD_MAP_CAR_S * 0.5;
+            // driving at its furthest, and on foot with its longer way between redraws
+            for (speed, moved) in [(300.0, crate::HUD_MAP_RECENTRE_DRIVE_M), (0.0, crate::HUD_MAP_RECENTRE_M)] {
+                let reach = zoom(speed) * far;
+                assert!(reach < half - moved, "{reach} m to the corner, {} m of map", half - moved);
+            }
         }
     }
 
@@ -646,9 +689,14 @@ mod tests {
         for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (1920.0, 1200.0), (3440.0, 1440.0), (3840.0, 2160.0), (1024.0, 768.0), (800.0, 600.0)] {
             let vp = Viewport { w, h };
             let s = size(vp);
-            assert!(s >= 150.0 && s <= h * 0.26 && s * 2.0 < w * 0.45, "{w}x{h}: {s}");
+            assert!(s >= 150.0 && s <= h * 0.26 && width(s) + s < w * 0.62, "{w}x{h}: {s}");
             let mr = map_rect(0.0, 0.0, s);
-            assert!(mr.bottom() <= s - strip_h(s) + 0.5 && mr.h > s * 0.77 && map_side(vp) == mr.h);
+            assert!(mr.bottom() <= s - strip_h(s) + 0.5 && mr.h > s * 0.8 && map_side(vp) == mr.h);
+            assert!(mr.w == width(s) && mr.w > mr.h * 1.6, "{w}x{h}: {mr:?}");
         }
+        // at 1080p the panel ends left of the driver's left hand (x 385 from the seat)
+        let vp = Viewport { w: 1920.0, h: 1080.0 };
+        assert!(super::super::edges(vp).0 + width(size(vp)) <= 382.0);
+        assert!(lit_by(12.0) == 1.0 && lit_by(23.0) < 0.8 && lit_by(2.0) < 0.8);
     }
 }

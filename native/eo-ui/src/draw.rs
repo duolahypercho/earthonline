@@ -381,14 +381,15 @@ impl<'a> Painter<'a> {
         self.scratch.verts = verts;
     }
 
-    /// (`--car-hud`) The driving map filling `r`, on the glass: its ground half clear, its roads
-    /// bright, its far edge fading away. Only the two upper corners are rounded.
-    pub fn radar_pane(&mut self, r: Rect, radius: f32, image: ImageId) {
+    /// (`--car-hud`) The car's solid map filling `r`, a touch see-through, its camera's middle
+    /// `shift` px below the middle of `r`, its colours times `light`. Only the two upper corners
+    /// are rounded.
+    pub fn radar_solid(&mut self, r: Rect, radius: f32, image: ImageId, shift: f32, light: f32) {
         let col = crate::theme::WHITE.premul(self.opacity);
         let (x, y) = (r.x + self.dx, r.y + self.dy);
         let half = [r.w * 0.5, r.h * 0.5];
         let (cx, cy) = (x + half[0], y + half[1]);
-        let mk = |px: f32, py: f32| Vertex { pos: [px, py], local: [px - cx, py - cy], half, color: col, radius, q: 1.0, mode: MODE_RADAR, uv: [2.0, 0.0] };
+        let mk = |px: f32, py: f32| Vertex { pos: [px, py], local: [px - cx, py - cy], half, color: col, radius, q: light, mode: MODE_RADAR, uv: [2.0, shift] };
         self.list.quad(image, [mk(x, y), mk(x + r.w, y), mk(x + r.w, y + r.h), mk(x, y + r.h)]);
     }
 

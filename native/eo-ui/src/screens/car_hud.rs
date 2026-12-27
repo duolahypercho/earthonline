@@ -157,11 +157,7 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
         let line = if d.first_person { street.to_string() } else { format!("{} \u{b7} {street}", cardinal(c.hud.heading)) };
         let w = p.text_width(&line, s);
         let x = c.vp.w * 0.5 - w * 0.5;
-        if c.text_halo {
-            PLAY_TEXT_HALO.draw(p, Rect::new(x, ey, w, size * 1.15), theme::hex(0xf8f6f1), c.hdr);
-        } else {
-            p.shadow(Rect::new(x - 14.0, ey, w + 28.0, size + 4.0), size * 0.6, 1.0, 12.0, rgba(4, 8, 14, 0.62));
-        }
+        car_gauge::plate(p, Rect::new(x - size * 0.7, ey - size * 0.2, w + size * 1.4, size * 1.55), car_gauge::corner(c.vp));
         let b = p.text.baseline(s, ey, 1.15);
         p.text_shadowed(x, b, &line, s, theme::hex(0xf8f6f1), 0.92);
         p.opacity = 1.0;
@@ -289,8 +285,7 @@ fn next_turn(p: &mut Painter, c: &mut Ctx, turn: Turn, metres: f32, into: &str, 
     let tw = p.text_width(&text, s);
     let (h, pad) = (size * 2.0, size * 0.7);
     let r = Rect::new(c.vp.w * 0.5 - (tw + h + pad) * 0.5, ey + size * 2.0, tw + h + pad, h);
-    p.shadow(r, h * 0.3, 4.0, 14.0, rgba(2, 5, 10, 0.44));
-    p.rrect(r, h * 0.3, rgba(13, 17, 24, 0.72));
+    car_gauge::plate(p, r, car_gauge::corner(c.vp));
     car_gauge::way_arrow(p, turn, r.x + h * 0.55, r.y + h * 0.5, size * 0.55, size * 0.14, ds::ACCENT_BRIGHT);
     let b = p.text.baseline(s, r.y + (h - size * 1.15) * 0.5, 1.15);
     p.text(r.x + h, b, &text, s, theme::hex(0xf8f6f1));

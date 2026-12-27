@@ -466,6 +466,9 @@ pub struct HudReadout {
 
 pub(crate) const HUD_MAP_SIZE: u32 = 2048;
 pub(crate) const HUD_MAP_S: f32 = 2.0;
+/// (`--car-hud`) The car HUD's map picture is coarser, so that the wide panel's far corners
+/// stay on it (car_gauge.rs).
+pub(crate) const HUD_MAP_CAR_S: f32 = 1.6;
 /// Focusable items with a hover/focus transition, enough for every screen and
 /// settings category tab; an item past the slots would show no hover.
 pub(crate) const HOVER_SLOTS: usize = 64;
@@ -598,8 +601,8 @@ impl Ui {
             mg.station_icons = m.pois.is_some_and(|p| p.station_icons);
             mg.palette = m.pois.map_or(Default::default(), |p| p.palette);
             // (`--car-hud`) its map is drawn with smooth edges
-            mg.glass = eo_data::drive_next::on("car-hud");
-            let hud = mg.target(device, Style::Hud, HUD_MAP_SIZE, HUD_MAP_SIZE, mg.glass);
+            mg.car = eo_data::drive_next::on("car-hud");
+            let hud = mg.target(device, Style::Hud, HUD_MAP_SIZE, HUD_MAP_SIZE, mg.car);
             let hud_image = gpu.add_image(device, &hud.view_tex);
             MapState {
                 gpu: mg,
@@ -1133,9 +1136,9 @@ impl Ui {
         match self.screen {
             Screen::Hud => {
                 // (`--car-hud`) its own cartography; drawn again when the switch changes
-                let glass = eo_data::drive_next::on("car-hud");
-                if m.gpu.glass != glass {
-                    m.gpu.glass = glass;
+                let car = eo_data::drive_next::on("car-hud");
+                if m.gpu.car != car {
+                    m.gpu.car = car;
                     m.hud.current = None;
                 }
                 let p = self.hud.player;
@@ -1145,7 +1148,7 @@ impl Ui {
                     None => true,
                 };
                 if need {
-                    let v = MapView { cx: p[0].round(), cz: p[1].round(), s: HUD_MAP_S, w: HUD_MAP_SIZE, h: HUD_MAP_SIZE, layers };
+                    let v = MapView { cx: p[0].round(), cz: p[1].round(), s: if car { HUD_MAP_CAR_S } else { HUD_MAP_S }, w: HUD_MAP_SIZE, h: HUD_MAP_SIZE, layers };
                     if m.gpu.render(queue, enc, &mut m.hud, v) {
                         rendered += 1;
                     }
