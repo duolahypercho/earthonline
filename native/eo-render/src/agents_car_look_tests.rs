@@ -439,7 +439,7 @@ fn a_cabin_keeps_its_windows_light_from_the_traced_passes() {
     let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("{what}"));
     assert!(at("ag_dg_in = lit.z;") < at("ag_dg_in = select(ag_dg_in, 1.0, in.glass_pane == 8u);"), "every part marked as in the cabin, whatever it is made of");
     assert!(at("(c.rgb - cg_fog) * car.cg") < at("car.cg = ag_dg_traced(car.cg);") && at("car.cg = ag_dg_traced(car.cg);") < at("// CAR_RECEIVER_KEEP"));
-    assert!(at("ag_dg_person(g, c.rgb") < at("seat = vec3<f32>(0.0, share.x + share.y, 1.0);") && at("seat = vec3<f32>(0.0, share") < at("// SEAT_RECEIVER_KEEP"));
+    assert!(at("ag_dg_person(lit_g, c.rgb") < at("seat = vec3<f32>(0.0, share.x + share.y, 1.0);") && at("seat = vec3<f32>(0.0, share") < at("// SEAT_RECEIVER_KEEP"));
 }
 
 /// Where the shader gives a cabin's materials their look.
