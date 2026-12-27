@@ -791,6 +791,12 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
             }
 // sf:end
             held_t = max(clamp(raw0, -cut_limit, lift_limit) - corr, 0.0);
+            // (`--true-sunset`, `more2.w`) dusk is let be dusk: the meter keeps the frame's mean at
+            // grey however dim it gets; it follows the falling light by two thirds, giving a third
+            // back. The sky's light falls about 0.85 EV for each degree the sun sinks from 4 deg
+            // (the night rule takes over below 2 deg under).
+            let sun_deg = degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0)));
+            corr = corr - skyu.more2.w * (1.0 - clamp(cine.cam10.x, 0.0, 1.0)) * clamp((4.0 - sun_deg) * 0.85, 0.0, 5.5) / 3.0;
             if (night_w > 0.0 && !SF_ONE_CAMERA && total > 0.5) {
                 // (`--night-exposure`) as a night cinematographer exposes, for the lamplit street: the
                 // mean of the metered weight's 20th to 80th percentile (lit windows, lamps and signs lie
