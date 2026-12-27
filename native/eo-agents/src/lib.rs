@@ -1,5 +1,5 @@
 //! Moving things on screen, without the GPU: the JS game's traffic bodies and
-//! the Rocketbox people cooked into one mesh library, the people's motion
+//! verified MetaHuman meshes in one library, the shared character motion
 //! baked into joint matrices, and the per-frame instance records the renderer
 //! (`eo-render/src/agents.rs`) culls, LOD-selects and draws on the GPU.
 //!
@@ -147,9 +147,6 @@ pub const LODS: usize = 4;
 pub struct GpuModel {
     pub meshes: [u32; LODS],
     /// Vehicles: wheel pivots FL, FR, RL, RR in the body frame (xyz).
-    /// Generated people (`--shared-skeleton`): `wheel[0].xyz` is the head's
-    /// move from the generated rest frame onto the crowd skeleton (zero
-    /// otherwise), which the generated shader takes off its rest positions.
     pub wheel: [[f32; 4]; 4],
     /// Bounding sphere in the body frame.
     pub center: [f32; 3],
@@ -175,7 +172,7 @@ pub struct GpuAgent {
     pub model: u32,
     /// Orientation quaternion (x, y, z, w).
     pub rot: [f32; 4],
-    /// Paint on vehicles. Generated people carry the inverted outfit code in the
+    /// Paint on vehicles. Fitted characters carry the inverted outfit code in the
     /// low 24 bits. The high byte remains available for the pedestrian fade.
     pub color: u32,
     /// `eo_sim::output::FLAG_*` in the low 16 bits; `AGENT_*` above.
@@ -532,7 +529,7 @@ pub struct HeroFrameOutput {
     pub morph_weights: Vec<f32>,
     /// Indices into `FeedOutput::agents` that are rendered by `people_hero` this frame.
     pub crowd_dedup_indices: Vec<u32>,
-    /// Active GPU 3D strand hair/brow/lash/beard instances for Unified DNA heroes (empty on Rocketbox/`medium`).
+    /// Active GPU 3D strand hair/brow/lash/beard instances for actors with a verified groom.
     pub strand_instances: Vec<HeroStrandInstance>,
 }
 

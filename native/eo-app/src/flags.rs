@@ -614,7 +614,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     status["launch_switches"]["rt-map-hold"]["specialized"] =
         json!(compiled.rt_map_hold && compiled.rt_shadows && renderer.rt_shadow().is_some());
     status["launch_switches"]["rt-wardrobe"]["requires"] =
-        json!("Original generated people and a ray tracing pass on a ray-query adapter");
+        json!("Installed MetaHuman actors and a ray tracing pass on a ray-query adapter");
     status["launch_switches"]["light-field-receivers"]["requires"] =
         json!(["--light-field", "--lumen-radiance-cache", "--radiance-cache", "--rt-gi", "ray queries"]);
     status["launch_switches"]["light-field-receivers"]["specialized"] =

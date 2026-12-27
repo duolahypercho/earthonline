@@ -13,7 +13,7 @@ use crate::motion::MotionRoots;
 use crate::people::{Atlas, CookedTier, HdHeadLayer, HeroModelMeta};
 use crate::skeleton;
 use crate::vehicles::{CookedBody, FAR_BODY_ERROR_M, FAR_BODY_TRIANGLES, FAR_BODY_VERSION, LampColours, VehicleCabinMeta, box_body, cabin_meta_from_body, contact_shape, contact_words, far_body};
-use crate::{AgentMaterial, AgentVertex, CLASS_PERSON, CLASS_VEHICLE, CLIPS, GpuMesh, GpuModel, HeroMorphDelta, HeroMorphHeader, HeroStrandGroom, HeroVertexExtra, LODS, M_ATLAS, M_HERO_HEAD, NO_MESH};
+use crate::{AgentMaterial, AgentVertex, CLASS_PERSON, CLASS_VEHICLE, CLIPS, GpuMesh, GpuModel, HeroMorphDelta, HeroMorphHeader, HeroStrandGroom, HeroVertexExtra, LODS, M_ATLAS, NO_MESH};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use eo_assets::material_extensions::ExternalImage;
 use serde::{Deserialize, Serialize};
@@ -1847,7 +1847,7 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
     let mut vehicle_notes = vec![];
     // (`--car-wear`) the bodies whose masks are here and verified
     let mut masked = std::collections::BTreeSet::new();
-    let mut unmasked: BTreeMap<String, String> = std::thread::scope(|s| {
+    let unmasked: BTreeMap<String, String> = std::thread::scope(|s| {
         let hs: Vec<_> = js
             .vehicles
             .iter()

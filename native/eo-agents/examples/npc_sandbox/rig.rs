@@ -11,7 +11,7 @@ use eo_agents::npc_live_motion::{
 use eo_agents::pose_pool::{
     BipPose, J_HEAD, J_L_CALF, J_L_CLAV, J_L_FARM, J_L_FOOT, J_L_HAND, J_L_THIGH, J_L_TOE, J_L_UARM,
     J_LEYE, J_NECK, J_PELVIS, J_R_CALF, J_R_CLAV, J_R_FARM, J_R_FOOT, J_R_HAND, J_R_THIGH,
-    J_R_TOE, J_R_UARM, J_REYE, J_SPINE, J_SPINE1, J_SPINE2, LIVE_POSE_JOINTS, apply_foot_slope_ik,
+    J_R_TOE, J_R_UARM, J_REYE, J_SPINE, J_SPINE1, J_SPINE2, JOINT_PARENT, LIVE_POSE_JOINTS, apply_foot_slope_ik,
     apply_prop_upper_body_layer_with_bind, normalize_relaxed_hand,
 };
 use eo_sim::output::{
@@ -20,65 +20,6 @@ use eo_sim::output::{
 };
 use glam::{Quat, Vec3};
 use serde::Serialize;
-
-/// Static parent table mirroring `eo_agents::pose_pool::JOINT_PARENT`.
-pub const JOINT_PARENT: [Option<usize>; LIVE_POSE_JOINTS] = [
-    None,     // 0 Pelvis
-    Some(0),  // 1 Spine
-    Some(1),  // 2 Spine1
-    Some(2),  // 3 Spine2
-    Some(3),  // 4 Neck
-    Some(4),  // 5 Head
-    Some(5),  // 6 MJaw
-    Some(5),  // 7 LEye
-    Some(5),  // 8 REye
-    Some(3),  // 9 L Clavicle
-    Some(9),  // 10 L UpperArm
-    Some(10), // 11 L Forearm
-    Some(11), // 12 L Hand
-    Some(12), // 13 L Finger0
-    Some(13), // 14 L Finger01
-    Some(14), // 15 L Finger02
-    Some(12), // 16 L Finger1
-    Some(16), // 17 L Finger11
-    Some(17), // 18 L Finger12
-    Some(12), // 19 L Finger2
-    Some(19), // 20 L Finger21
-    Some(20), // 21 L Finger22
-    Some(12), // 22 L Finger3
-    Some(22), // 23 L Finger31
-    Some(23), // 24 L Finger32
-    Some(12), // 25 L Finger4
-    Some(25), // 26 L Finger41
-    Some(26), // 27 L Finger42
-    Some(3),  // 28 R Clavicle
-    Some(28), // 29 R UpperArm
-    Some(29), // 30 R Forearm
-    Some(30), // 31 R Hand
-    Some(31), // 32 R Finger0
-    Some(32), // 33 R Finger01
-    Some(33), // 34 R Finger02
-    Some(31), // 35 R Finger1
-    Some(35), // 36 R Finger11
-    Some(36), // 37 R Finger12
-    Some(31), // 38 R Finger2
-    Some(38), // 39 R Finger21
-    Some(39), // 40 R Finger22
-    Some(31), // 41 R Finger3
-    Some(41), // 42 R Finger31
-    Some(42), // 43 R Finger32
-    Some(31), // 44 R Finger4
-    Some(44), // 45 R Finger41
-    Some(45), // 46 R Finger42
-    Some(0),  // 47 L Thigh
-    Some(47), // 48 L Calf
-    Some(48), // 49 L Foot
-    Some(49), // 50 L Toe0
-    Some(0),  // 51 R Thigh
-    Some(51), // 52 R Calf
-    Some(52), // 53 R Foot
-    Some(53), // 54 R Toe0
-];
 
 /// Canonical 55-joint `Bip01` adult rest skeleton shared with `eo_agents::npc_live_motion`.
 pub fn canonical_bip_bind() -> [[f32; 3]; LIVE_POSE_JOINTS] {
@@ -211,36 +152,22 @@ pub fn action_choreography_from_cue(cue: &NpcBehaviorCue, world_rot: Quat) -> Ac
     }
 }
 
-/// Complete rendered snapshot of one character at a captured frame.
-#[derive(Clone, Debug)]
-pub struct RenderedActor {
+/// Per-actor values consumed by the scenario metrics.
+pub struct ActorSample {
     pub tag: String,
     pub citizen_id: u32,
     pub is_player: bool,
-    pub color: [f32; 3],
-    pub world_pos: Vec3,
     pub heading: f32,
-    pub scale: f32,
-    pub pose: BipPose,
     pub facial: FacialOutput,
     pub held_prop: HeldPropKind,
-    pub umbrella_open: f32,
-    pub bag_swing_world: Vec3,
-    pub torso_fwd_world: Vec3,
-    pub head_fwd_world: Vec3,
-    pub eye_gaze_world: Vec3,
     pub telemetry: AgentStepTelemetry,
     pub reaction: NpcReactionKind,
     pub social_state: SocialState,
-    pub is_smoking: bool,
-    pub smoke_phase: f32,
     pub is_dialing_911: bool,
-    pub dial_911_phase: f32,
     pub is_filming: bool,
-    pub fear_level: f32,
 }
 
-/// Optional conversational lip-sync & listener overrides (used by S7 close-up scenario).
+/// Conversational lip-sync and listener overrides for S7.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ConversationStepInput {
     pub speech_viseme: Option<SpeechVisemeInput>,

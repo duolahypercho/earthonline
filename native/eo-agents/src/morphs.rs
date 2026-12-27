@@ -1,6 +1,5 @@
 //! 67-channel facial morph targets (15 speech visemes + 52 ARKit blendshapes)
-//! extracted from Rocketbox GLBs (and Hero Close-Up Cast GLBs), plus the
-//! procedural per-NPC `FacialController` (blinks, micro-saccades, binocular
+//! on the shared facial rig and live `FacialController` (blinks, micro-saccades, binocular
 //! vergence, syllable viseme lip-sync, FACS emotion expressions, pupil
 //! dilation, and physiological flush).
 
@@ -83,7 +82,7 @@ pub const AK_NOSE_SNEER_L: usize = 64;
 pub const AK_NOSE_SNEER_R: usize = 65;
 pub const AK_TONGUE_OUT: usize = 66;
 
-/// Canonical 67 morph names in Rocketbox GLB order (`AA_VI_*` then `AK_*`).
+/// Canonical 67 morph names in source channel order (`AA_VI_*` then `AK_*`).
 pub const CORE_MORPH_NAMES: [&str; HERO_MORPH_COUNT] = [
     "AA_VI_00_Sil",
     "AA_VI_01_PP",
@@ -154,7 +153,7 @@ pub const CORE_MORPH_NAMES: [&str; HERO_MORPH_COUNT] = [
     "AK_52_TongueOut",
 ];
 
-/// Map a GLB target name (Rocketbox `AK_01_BrowDownLeft` / `AA_VI_10_aa`,
+/// Map a GLB target name (`AK_01_BrowDownLeft` / `AA_VI_10_aa`,
 /// or standard camelCase ARKit `browDownLeft` / `jawOpen`) to its canonical `0..67` index.
 pub fn canonical_morph_index(name: &str) -> Option<usize> {
     if let Some(i) = CORE_MORPH_NAMES.iter().position(|&c| c == name) {
@@ -1246,7 +1245,7 @@ fn synthesize_fallback_speech_viseme(
 #[derive(Clone, Copy, PartialEq)]
 enum FacialRig {
     Crowd,
-    GeneratedCloseup,
+    LiveLids,
     Portrait,
     Resident { key: u64, strength: f32 },
 }
@@ -1256,8 +1255,8 @@ impl FacialController {
         self.evaluate(inp, FacialRig::Crowd)
     }
 
-    pub(crate) fn step_generated_closeup(&mut self, inp: &FacialInput) -> FacialOutput {
-        self.evaluate(inp, FacialRig::GeneratedCloseup)
+    pub(crate) fn step_live_lids(&mut self, inp: &FacialInput) -> FacialOutput {
+        self.evaluate(inp, FacialRig::LiveLids)
     }
 
     pub(crate) fn step_portrait(&mut self, inp: &FacialInput) -> FacialOutput {
@@ -2154,11 +2153,11 @@ mod tests {
     }
 
     #[test]
-    fn generated_closeup_preserves_bilateral_closure_without_changing_speech_or_gaze() {
+    fn live_lids_preserve_bilateral_closure_without_changing_speech_or_gaze() {
         for id in [49, 46, 6, 310] {
             for fps in [30, 60, 120] {
                 let mut crowd = FacialController::default();
-                let mut generated = FacialController::default();
+                let mut live_lids = FacialController::default();
                 let mut closed = false;
                 for frame in 0..fps * 12 {
                     let input = FacialInput {
@@ -2169,7 +2168,7 @@ mod tests {
                         ..Default::default()
                     };
                     let base = crowd.step(&input);
-                    let live = generated.step_generated_closeup(&input);
+                    let live = live_lids.step_live_lids(&input);
                     assert_eq!(base.eye_left_yaw_pitch, live.eye_left_yaw_pitch);
                     assert_eq!(base.eye_right_yaw_pitch, live.eye_right_yaw_pitch);
                     assert_eq!(base.pupil_dilation, live.pupil_dilation);
@@ -2234,7 +2233,7 @@ mod tests {
         assert!(out_happy.pupil_dilation < 0.28, "bright sun constricts pupil {}", out_happy.pupil_dilation);
         assert!(out_happy.wrinkles[1] > 0.5, "smile crow's feet wrinkle");
 
-        // Regression for #101: extreme 70-deg off-axis gaze clamps cleanly within Rocketbox's painted
+        // Regression for #101: extreme 70-deg off-axis gaze clamps cleanly within the painted
         // sclera (<= 0.22 rad) and NEVER drives AK_EYE_LOOK_* morphs on top of Bip01 LEye/REye bones!
         let mut fc_side = FacialController::default();
         let out_side = fc_side.step(&FacialInput {

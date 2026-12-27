@@ -1,5 +1,5 @@
 //! Bake-time edits of a standing loop's poses (`motion::Edit`): what the
-//! players' emotes need that no Rocketbox take holds as it is. A pose here
+//! players' emotes need beyond the recorded takes. A pose here
 //! is every `skeleton::JOINTS` entry's position and rotation in the cooked
 //! frame (the avatar facing +Z, feet on y = 0), one frame of a loop, before
 //! it becomes skinning matrices. Every edit is a rigid turn of a joint and
@@ -354,8 +354,7 @@ pub fn apply(sk: &BipSkeleton, edit: &Edit, p: &mut [Vec3], q: &mut [Quat], i: u
 
 // ------------------------------------------------------------------ park lounging
 
-/// True torso forward vector in `sk`'s bind space (Rocketbox bind feet are
-/// slightly duck-footed so `L Foot -> L Toe0` sits ~14 deg off hip symmetry).
+/// Torso forward in `sk`'s bind space, independent of how far the feet turn outward.
 fn bind_forward(sk: &BipSkeleton) -> Vec3 {
     let hl = sk.pos[Side::Left.j("Thigh")] - sk.pos[Side::Right.j("Thigh")];
     let left = Vec3::new(hl.x, 0.0, hl.z).normalize_or(Vec3::X);
@@ -483,7 +482,7 @@ fn curl_relaxed_hand(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], side: Sid
 }
 
 /// Canonical bind spine forward pitch in degrees (`< 0` when the bind neck sits
-/// behind the pelvis, e.g. `-7.3 deg` on Rocketbox female vs `-1.1 deg` on male).
+/// behind the pelvis).
 fn canonical_spine_pitch_deg(p: &[Vec3]) -> f32 {
     let d = p[joint("Bip01 Neck")] - p[joint("Bip01 Pelvis")];
     d.z.atan2(d.y).to_degrees()
@@ -1045,14 +1044,12 @@ fn blend_anatomical(
     (p, q)
 }
 
-/// Ankle height that plants `side`'s shoe sole flat on `y = 0.0` while keeping
-/// both skinned Rocketbox shoe vertices and `sole(sk, pose, side).y` within `< 1 cm` of `y = 0.0`.
+/// Estimate the planted ankle height for the shared clip editor. The fitted
+/// runtime measures the actual sole from the actor's skinned shoe vertices.
 fn grounded_ankle_y(sk: &BipSkeleton, side: Side) -> f32 {
     let foot = side.j("Foot");
     let toe = side.j("Toe0");
-    // Rocketbox avatars place `Toe0` ~2 mm above the cooked shoe sole (`skin_min_y == 0`),
-    // while `sole()` clamps toe clearance to `>= 15 mm`. A capped 5 mm lift keeps the
-    // rendered shoe soles flush on the floor (`+4 mm`, zero sinking/hover) and `|sole.y| <= 8 mm`.
+    // `sole()` clamps toe clearance to 15 mm. Cap this bind-only lift at 5 mm.
     let toe_lift = (0.015 - sk.pos[toe].y).clamp(0.0, 0.005);
     sk.pos[foot].y + toe_lift
 }
@@ -1165,7 +1162,7 @@ fn apply_sit_bench_base(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32
     let avg_l2 = 0.5 * (ll2 + rl2);
     let avg_ankle_y = 0.5 * (grounded_ankle_y(sk, Side::Left) + grounded_ankle_y(sk, Side::Right));
     let natural_knee_y = avg_ankle_y + avg_l2;
-    // Ischial / glute + trouser underside lies ~0.11-0.12 m below Rocketbox pelvis/thigh centers (cf. `occupants.rs`).
+    // Estimate trouser clearance below the seat-supporting pelvis and thigh pivots (cf. `occupants.rs`).
     // Placing hip centers ~0.105 m above the 0.455 m slat top (~0.560 m, softly clamped to vertical-shin
     // knee height + 0.055 m) seats the glutes flush on `0.455 m` with horizontal thighs and flat y = 0 soles.
     let target_hip_y = (BENCH_SEAT_HEIGHT_M + 0.105).clamp(natural_knee_y - 0.025, natural_knee_y + 0.055);
@@ -1669,7 +1666,7 @@ fn apply_phone_browse(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) 
 
 /// `Edit::FaregateTap` — Smooth one-shot (`0.85 s`, `u: 0 -> 1`) commuter Clipper card / phone tap
 /// animation at a Next-Gen BART faregate: subtle forward-right lean toward the right-hand console
-/// (`-X` in Rocketbox `+Z`-forward space), gaze pitched down toward the glowing blue NFC reader,
+/// (`-X` in the shared `+Z`-forward frame), gaze pitched down toward the glowing blue NFC reader,
 /// right arm sweeping cleanly forward & down onto the angled `1.06 m` reader pad (`u ~ 0.36..0.58`),
 /// and smooth arm retraction back into walking stance.
 fn apply_faregate_tap(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {

@@ -1,5 +1,4 @@
-//! Distance cooks for the native cast. Use the same triangle targets, surface
-//! metrics and chart repair for fitted residents and generated walkers.
+//! Shared distance targets, surface metrics and UV repair for fitted characters.
 use super::{AgentVertex, CookedTier};
 use anyhow::{Result, ensure};
 use glam::{DVec2, Vec3};
@@ -13,60 +12,13 @@ pub(super) fn valid_chart(triangle: [[u16; 2]; 3]) -> bool {
     (b - a).perp_dot(c - a) != 0.0
 }
 
-pub(super) enum Surface<'a> {
-    Atlas(Option<&'a mut Vec<u32>>),
-    Swatches,
-}
-
-/// The old generator builds simpler rings at each step but still emits fine
-/// fingers and cloth seams. Simplify each of these tiers in its own bind pose.
-/// Keep the bottom six millimetres of tread and the silhouette height stable.
-pub(super) fn reduce_cast(tiers: &mut [CookedTier; 4]) -> Result<()> {
-    for (tier, target) in tiers[1..].iter_mut().zip(TARGETS) {
-        let locked: Vec<_> = tier
-            .vertices
-            .iter()
-            .map(|v| v.pos[1] - tier.min[1] < 0.006 || tier.max[1] - v.pos[1] < 0.002)
-            .collect();
-        *tier = simplify(tier, &tier.indices, &locked, target, Surface::Swatches)?;
-    }
-    Ok(())
-}
-
-/// A flat colour occupies a 4x4 texel square in the generated 256px atlas.
-/// Give it an oblique projection of the bind pose inside its central 2x2,
-/// so neighbouring triangles share corners and every derivative stays local.
-/// Hair islands and other existing charts keep their own coordinates.
-fn swatch_uv(v: &mut AgentVertex, index: u32) {
-    let [u, w] = v.uv;
-    if v.uv.iter().any(|&p| p % 1024 != 512) || (u >= 49152 && (16384..32768).contains(&w)) {
-        return;
-    }
-    let [x, y, z] = v.pos;
-    let pack = |base: u16, t: f32| base.saturating_add_signed((t * 192.).round().clamp(-224., 224.) as i16);
-    // Sub-millimetre edges quantise to the same packed coordinate.
-    // Offset by less than 1/22 of a texel on a small prime field parabola.
-    // Three distinct residues cannot be collinear. Rare ties share the
-    // general chart repair used for fitted geometry.
-    let n = (index % 23) as i16;
-    v.uv = [
-        pack(u, x + 0.56 * z).saturating_add_signed(n - 11),
-        pack(w, y - 1. - 0.41 * z).saturating_add_signed((n * n % 23) - 11),
-    ];
-}
-
 pub(super) fn simplify(
     src: &CookedTier,
     indices: &[u32],
     locked: &[bool],
     (budget, tolerance): (usize, f32),
-    surface: Surface<'_>,
+    mut sources: Option<&mut Vec<u32>>,
 ) -> Result<CookedTier> {
-    let generated = matches!(surface, Surface::Swatches);
-    let mut sources = match surface {
-        Surface::Atlas(mapping) => mapping,
-        Surface::Swatches => None,
-    };
     let vertices = meshopt::VertexDataAdapter::new(
         bytemuck::cast_slice(&src.vertices),
         std::mem::size_of::<AgentVertex>(),
@@ -100,21 +52,15 @@ pub(super) fn simplify(
     };
     // A collapse can make a sliver exactly collinear at f32 precision.
     for tri in reduced.chunks_exact(3) {
-        if generated {
-            let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(src.vertices[tri[i] as usize].pos));
-            if (b - a).cross(c - a).length_squared() <= 1e-22 {
-                continue;
-            }
+        let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(src.vertices[tri[i] as usize].pos));
+        if (b - a).cross(c - a).length_squared() <= 1e-22 {
+            continue;
         }
         for &index in tri {
             let new = &mut remap[index as usize];
             if *new == u32::MAX {
                 *new = out.vertices.len() as u32;
-                let mut vertex = src.vertices[index as usize];
-                if generated {
-                    swatch_uv(&mut vertex, index);
-                }
-                out.vertices.push(vertex);
+                out.vertices.push(src.vertices[index as usize]);
                 if let Some(sources) = sources.as_deref_mut() {
                     sources.push(index);
                 }

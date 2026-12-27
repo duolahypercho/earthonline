@@ -31,15 +31,6 @@ pub const NORTH_SIDEWALK_Z: f64 = -5.2;
 /// Centerline Z coordinate of south sidewalk (Park, Residential), metres.
 pub const SOUTH_SIDEWALK_Z: f64 = 5.2;
 
-/// Architectural backdrop box rendered in the 3D software scene for spatial grounding.
-#[derive(Clone, Debug)]
-pub struct BackdropBox {
-    pub min: [f32; 3],
-    pub max: [f32; 3],
-    pub color: [f32; 3],
-    pub is_canopy: bool,
-}
-
 /// Complete synthetic multi-block SF neighborhood + elevation profile.
 pub struct SandboxWorld {
     pub network: Network,
@@ -50,7 +41,6 @@ pub struct SandboxWorld {
     pub park_place: PlaceId,
     pub home_places: Vec<PlaceId>,
     pub work_places: Vec<PlaceId>,
-    pub backdrops: Vec<BackdropBox>,
 }
 
 impl SandboxWorld {
@@ -113,63 +103,6 @@ impl SandboxWorld {
 
         let places = Arc::new(PlaceIndex::from_places(places_vec));
 
-        // Subtle architectural backdrop massing for clean 3D perspective depth cues.
-        let mut backdrops = Vec::new();
-        let add_bldg = |out: &mut Vec<BackdropBox>,
-                        x0: f32,
-                        x1: f32,
-                        z0: f32,
-                        z1: f32,
-                        h: f32,
-                        color: [f32; 3]| {
-            let base_y = (0.5 * (x0 + x1) as f64 * hill_slope_x + CURB_HEIGHT_M) as f32;
-            out.push(BackdropBox {
-                min: [x0, base_y, z0],
-                max: [x1, base_y + h, z1],
-                color,
-                is_canopy: false,
-            });
-        };
-        // North facades (z in [-15.5, -7.8])
-        add_bldg(&mut backdrops, 4.0, 32.0, -15.5, -7.8, 7.4, [0.76, 0.72, 0.67]);
-        add_bldg(&mut backdrops, 35.0, 58.0, -15.5, -7.8, 5.8, [0.80, 0.71, 0.60]);
-        // Warm cafe awning canopy extending over sidewalk edge for rain shelter readability
-        {
-            let base_y = (46.5 * hill_slope_x + CURB_HEIGHT_M) as f32;
-            backdrops.push(BackdropBox {
-                min: [39.0, base_y + 2.65, -7.85],
-                max: [53.0, base_y + 2.95, -5.85],
-                color: [0.68, 0.28, 0.22],
-                is_canopy: true,
-            });
-        }
-        add_bldg(&mut backdrops, 60.0, 74.0, -15.5, -7.8, 8.2, [0.68, 0.71, 0.75]);
-        // Bay Market (x: 88..120) with recessed open glass ground-floor storefront bay (x: 97..113, z: -12.8..-7.8)
-        // so S9 Bay Market Checkout Robbery frames both interior checkout counter & street responder outside!
-        add_bldg(&mut backdrops, 88.0, 97.0, -15.5, -7.8, 6.2, [0.73, 0.77, 0.72]);
-        add_bldg(&mut backdrops, 113.0, 120.0, -15.5, -7.8, 6.2, [0.73, 0.77, 0.72]);
-        add_bldg(&mut backdrops, 97.0, 113.0, -15.5, -12.8, 6.2, [0.84, 0.82, 0.76]);
-        {
-            let base_y = (105.0 * hill_slope_x + CURB_HEIGHT_M) as f32;
-            // Upper storefront lintel / second storey above open glass bay
-            backdrops.push(BackdropBox {
-                min: [97.0, base_y + 3.25, -12.8],
-                max: [113.0, base_y + 6.2, -7.8],
-                color: [0.73, 0.77, 0.72],
-                is_canopy: false,
-            });
-            // Emerald Bay Market storefront awning canopy
-            backdrops.push(BackdropBox {
-                min: [96.6, base_y + 2.95, -7.85],
-                max: [113.4, base_y + 3.28, -5.95],
-                color: [0.20, 0.48, 0.34],
-                is_canopy: true,
-            });
-        }
-        // South facades (leave z in [7.8, 16.0], x in [32, 62] open as Pocket Park lawn!)
-        add_bldg(&mut backdrops, 6.0, 30.0, 7.8, 15.5, 6.8, [0.74, 0.72, 0.68]);
-        add_bldg(&mut backdrops, 90.0, 124.0, 7.8, 15.5, 7.5, [0.71, 0.73, 0.76]);
-
         Self {
             network,
             places,
@@ -179,7 +112,6 @@ impl SandboxWorld {
             park_place,
             home_places: vec![home_n1, home_n2, home_s1, home_s2],
             work_places: vec![work_n1, work_s1],
-            backdrops,
         }
     }
 
@@ -218,34 +150,6 @@ impl SandboxWorld {
         base_hill + curb_lift
     }
 
-    /// Surface classification for crisp ground shading.
-    #[inline]
-    pub fn surface_kind(&self, x: f64, z: f64) -> SurfaceKind {
-        let abs_z = z.abs();
-        if abs_z < ROAD_HALF_W - 0.08 {
-            // Check crosswalk zebra stripes near x = 0, 80, 160
-            let d_cross = (x - 0.0).abs().min((x - 80.0).abs()).min((x - 160.0).abs());
-            if d_cross < 1.75 && abs_z < ROAD_HALF_W - 0.35 {
-                let stripe = ((z + 4.0) * 1.45).floor() as i32;
-                if stripe % 2 == 0 {
-                    return SurfaceKind::CrosswalkStripe;
-                }
-            }
-            if abs_z < 0.08 {
-                return SurfaceKind::RoadCenterLine;
-            }
-            SurfaceKind::Asphalt
-        } else if abs_z <= ROAD_HALF_W + 0.14 {
-            SurfaceKind::Curb
-        } else if z <= -7.7 && z >= -12.9 && (96.8..=113.2).contains(&x) {
-            SurfaceKind::MarketTile
-        } else if z > 7.4 && (30.0..=62.0).contains(&x) {
-            SurfaceKind::ParkGrass
-        } else {
-            SurfaceKind::Sidewalk
-        }
-    }
-
     /// Create a realistic parked resident vehicle along the curb for street-incident scenarios.
     pub fn make_curb_car(vehicle_id: u32, x: f64, z: f64, heading: f64) -> OwnedVehicle {
         OwnedVehicle {
@@ -273,17 +177,6 @@ impl SandboxWorld {
             horn_timer_s: 0.0,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SurfaceKind {
-    Asphalt,
-    RoadCenterLine,
-    CrosswalkStripe,
-    Curb,
-    Sidewalk,
-    ParkGrass,
-    MarketTile,
 }
 
 #[inline]

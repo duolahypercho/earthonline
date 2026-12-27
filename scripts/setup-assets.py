@@ -20,13 +20,13 @@ motion clips are verified before and after extraction of joint tracks:
     external/hero-motions    native/assets/hero-motions-manifest.json
 
 The game reads each set from its folder there unless the set's environment
-variable (EO_PEOPLE_ROOT and the others, see native/README.md) names another
+variable (EO_PEOPLE_MOTIONS_ROOT and the others, see native/README.md) names another
 folder. Never commit anything under external/.
 
     python3 scripts/setup-assets.py                    # every set except radio
     python3 scripts/setup-assets.py --only people-motions,dem  # some sets
     python3 scripts/setup-assets.py --only radio       # optional in-car music
-    python3 scripts/setup-assets.py --vehicle-playtest # riders, motion and radio
+    python3 scripts/setup-assets.py --vehicle-playtest # motion and radio
     python3 scripts/setup-assets.py --dry-run          # what is missing; no request is made
     python3 scripts/setup-assets.py --root <folder>    # another folder than <repo>/external
 

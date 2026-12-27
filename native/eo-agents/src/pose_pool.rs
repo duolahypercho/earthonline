@@ -2030,7 +2030,7 @@ impl LivePosePool {
                     slot_state.facial.step_portrait(&facial_in)
                 }
             } else {
-                slot_state.facial.step(&facial_in)
+                slot_state.facial.step_live_lids(&facial_in)
             };
 
             // Apply binocular eye bone rotations + subtle jaw pitch in exact post-IK head-local axes.

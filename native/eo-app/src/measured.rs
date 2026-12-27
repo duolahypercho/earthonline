@@ -207,8 +207,6 @@ const ENGINE: &[Row] = &[
     ("metahuman-trace-pose", &[]),
     ("foliage-velocity", &[]),
     ("material-parallax", &[]),
-    ("human-generator", &[]),
-    ("human-body", &[]),
     ("npc-hero", &[]),
     ("strand-hair", &[]),
     ("strand-depth-order", &[]),

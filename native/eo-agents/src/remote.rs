@@ -2,7 +2,7 @@
 //! position (on the smooth path `eo_net::snapshot::interpolate_smooth`
 //! draws), the facing, the ground speed the server measured, a few state
 //! flags and an emote. Nothing about their limbs crosses the wire; the
-//! locomotion here turns those into a Rocketbox person's walk and standing
+//! locomotion here turns those into a resident's walk and standing
 //! loops the way the street's people are moved (`motion.rs`):
 //!
 //! * the walk: a 100STYLE style drawn per player for its pace (the fastest

@@ -1,32 +1,27 @@
-//! the people's motion: the Rocketbox people's own clips for standing
-//! still, and walk styles from 100STYLE, cooked into baked joint-matrix tables.
+//! Standing and action clips plus 100STYLE walks for the shared joint palette.
 //!
 //! Sources, not in Git (`scripts/setup-assets.py` fetches them into
 //! `<repo>/external/`; each variable below names another folder instead),
 //! each file checked against its manifest (byte length + SHA-256) before it
 //! is parsed; nothing in them runs:
 //!   * `external/people-motions`, or `EO_PEOPLE_MOTIONS_ROOT`:
-//!     CodePawl's `rocketbox-motions-glb`, `objects/` tier, pinned in
-//!     `assets/people-motions-manifest.json`: the 326 in-place clips of the
-//!     Microsoft Rocketbox library (MIT), each on a Rocketbox avatar's own
-//!     80-bone copy of the Bip01 skeleton.
+//!     CodePawl's `rocketbox-motions-glb`, pinned in
+//!     `assets/people-motions-manifest.json`. Setup extracts the 326 MIT
+//!     animation clips from the Microsoft Rocketbox library, retaining
+//!     Bip01 rest transforms, names, timing and joint channels only.
 //!   * `external/people-styles`, or `EO_PEOPLE_STYLES_ROOT`:
 //!     CodePawl's `100style-glb`, `skeleton/` tier, pinned in
 //!     `assets/100style-manifest.json`: the forward walks of the `STYLES`
 //!     below on the 23-joint source skeleton (CC BY 4.0, The 100STYLE Dataset
 //!     - Ian Mason).
 //!
-//! Both are needed: there is no other motion. Either folder missing (or
-//! `--no-rocketbox-motions`) and no people are drawn; the log says why in
-//! one line.
+//! Both sets supply the full shared motion palette. Without them, or with
+//! `--no-people-motions`, the same verified cast uses built-in joint tracks.
+//! A motion set never supplies a visible model.
 //!
-//! WHY NO RETARGET FOR THE ROCKETBOX CLIPS: they were captured on the Bip01
-//! skeleton the avatars are rigged to (same joint names, hierarchy and bone
-//! axes), so a clip's local rotations drive an avatar's own nodes as an
-//! AnimationMixer would bind them; each avatar keeps its bind and bone
-//! lengths, the pelvis's travel is scaled by the root height. Women have no phone call clip of their own: the
-//! men's call clips play on the women's skeleton (same joints; the hand
-//! reaches the ear, checked in the tests).
+//! Standing clips supply local rotations in Bip01 joint order. The native
+//! target retains its own rest lengths and rescales pelvis travel. The
+//! phone pose transfers across builds and is tested against the ear.
 //!
 //! WHY 100STYLE FOR THE WALK (retargeted, at cook time): the Rocketbox walks
 //! carry root motion and are not in the downloaded clip set; 100STYLE has one
@@ -92,7 +87,7 @@ pub const MAX_STRIDE_SCALE: f32 = 1.3;
 
 static OFF: AtomicBool = AtomicBool::new(false);
 
-/// `--no-rocketbox-motions`: the people are not moved (and so not drawn).
+/// Control optional motion-only packs with `--people-motions`.
 pub fn set_enabled(on: bool) {
     OFF.store(!on, Ordering::Relaxed);
 }
@@ -1564,7 +1559,7 @@ pub struct LoopMeta {
 pub struct MotionMeta {
     /// "100style" (the walk slot holds one loop a style); empty without people.
     pub walk: String,
-    /// "rocketbox" (the standing slots hold the `ROLES` loops); empty without people.
+    /// "clips" for the installed standing loops. Empty without the external set.
     pub standing: String,
     /// Frames of one walk loop (`walk_frames + 1` stored a style); 0: one
     /// pack walk cycle of `clip_frames[0]` frames, phased by the sim's gait.

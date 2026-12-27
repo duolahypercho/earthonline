@@ -7,7 +7,7 @@ use super::{
 use crate::morphs::{CookedMorphs, finalize_morphs, pack_morph_delta};
 use crate::{M_ATLAS, M_HERO_HEAD, skeleton};
 use anyhow::{Context, Result, ensure};
-use super::people_lod::{self, Surface, valid_chart};
+use super::people_lod::{self, valid_chart};
 use glam::Vec3;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -1311,7 +1311,7 @@ fn reduce(
                 || (ex.attrs[3] == 0x11 && face.is_some_and(|f| f.contact(vertex.pos)));
         }
     }
-    people_lod::simplify(src, &indices, &locked, (budget, tolerance), Surface::Atlas(sources))
+    people_lod::simplify(src, &indices, &locked, (budget, tolerance), sources)
 }
 
 // Builder installs sparse ranges consecutively. Only look back into the

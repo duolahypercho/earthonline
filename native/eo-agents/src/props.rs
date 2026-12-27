@@ -930,7 +930,7 @@ mod tests {
         let text_up = Quat::from_array(p_text.rot) * Vec3::Y;
         assert!(text_up.y > 0.9, "horizontal-grip texting phone must stand upright along lateral axis (up={text_up:?})");
 
-        // Real Rocketbox palm-up texting hand (fingers pointing forward +Z, palm facing up toward eyes).
+        // Palm-up texting grip, fingers forward in +Z and palm toward the eyes.
         let hands_palm_text = LiveHands {
             left: HandSocketWorld { wrist: Vec3::new(0.20, 0.88, 0.02), fingers: Vec3::NEG_Y, palm_normal: Vec3::NEG_X, lateral: Vec3::Z },
             right: HandSocketWorld { wrist: Vec3::new(-0.13, 1.27, 0.13), fingers: Vec3::new(0.27, 0.17, 0.95).normalize(), palm_normal: Vec3::new(0.32, 0.91, -0.25).normalize(), lateral: Vec3::new(-0.84, 0.39, 0.38).normalize() },
