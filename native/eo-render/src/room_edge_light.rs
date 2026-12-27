@@ -8,12 +8,14 @@
 //! several times a dim room's, so such edges printed rows of bright specks that moved with the
 //! camera.
 //!
-//! The mirror part is the same: with no sample the drawn environment stayed, and with it the volume's
-//! fixed light. With the switch a room's face takes the gathered light there.
-//!
-//! With the switch such a pixel in an interior volume takes the light of the places up to three
-//! half-resolution pixels away, the ones near its depth and facing its way first. No ray and no
-//! pass more; up to 49 reads for the few pixels that had none.
+//! With the switch such a pixel in an interior volume takes the incident light of places of the
+//! same surface within 15 px: on its plane within 2 cm and facing its way within 10 degrees. Never
+//! of another surface, whose light is another's, and the light only, so its own albedo is applied
+//! once. Where there is none (a slat or spindle thinner than the half-resolution spacing) the pixel
+//! stays as without the switch. The mirror part is not touched: an earlier form put the gathered
+//! light in place of the drawn environment where the mirror ray had no sample, which turned a
+//! blind over a window red and speckled a glossy fridge front. No ray and no pass more; up to 225
+//! reads for the few pixels that had none.
 use crate::rt_waves::swap;
 
 pub const SWITCHES: [&str; 2] = ["--room-edge-light", "--no-room-edge-light"];
@@ -68,50 +70,47 @@ pub(crate) fn composite(s: &mut String) {
         Some(call) => swap(s, call, &call.replacen("let s", "var s", 1)),
         None => assert!(s.contains(GUARDED), "--room-edge-light: the composite's upsample of the traced light"),
     }
-    swap(s, USE, &format!("        if (s.w <= 0.0 && in_box > 0.0) {{ s = rc_room_edge(p, vd, n_up); }}\n{USE}"));
-    swap(s, APPLIED, &format!("{NO_MIRROR}{APPLIED}"));
+    swap(s, USE, &format!("        if (s.w <= 0.0 && in_box > 0.0) {{ s = rc_room_edge(p, rel, n_up); }}\n{USE}"));
     s.push_str(FILL);
 }
 
-const APPLIED: &str = "        if (fade > 0.0 && s.w > 0.0) {\n";
-/// A room's face whose mirror ray gave no sample: what the drawn environment would have shown is
-/// replaced by the gathered light times the face's reflectance, as a rough face's is.
-const NO_MIRROR: &str = "        if (s.w <= 0.0 && fade > 0.0 && in_box > 0.0 && !is_glass && !is_person && !rc_skip_refl && broad.a > 0.) {
-            let drawn = textureLoad(rc_gb_c, p, 0);
-            let limit = rc_view.misc.y - 1.;
-            // (the share the block above has not already replaced)
-            var done = 0.;
-            if (limit > 0. && drawn.a >= max(0., limit - 0.10)) { done = (1. - rc_ray_weight(drawn.a, limit)) * clamp(broad.a, 0., 1.); }
-            add += fade * (clamp(broad.a, 0., 1.) - done) * (textureLoad(rc_gb_d, p, 0).rgb * broad.rgb - drawn.rgb);
-            any_term = true;
-        }
-";
+/// Half-resolution places each way (15 px), the plane's tolerance (m) and the cosine of 10 degrees.
+const REACH: i32 = 7;
+const PLANE_M: f32 = 0.02;
+const FACING: f32 = 0.985;
+
 const FILL: &str = "
-// (`--room-edge-light`; room_edge_light.rs) The traced light for a pixel no place round it
-// shares a depth with.
-fn rc_room_edge(p: vec2i, vd: f32, n: vec3f) -> RcSample {
+// (`--room-edge-light`; room_edge_light.rs) The traced light for a pixel no half-resolution place
+// round it shares a depth with: that of the same surface, from a little further. `at` from the eye.
+fn rc_room_edge(p: vec2i, at: vec3f, n: vec3f) -> RcSample {
     let hd = vec2i(rc_view.size.xy);
     let fd = vec2i(rc_view.size.zw);
     var sum = vec4f(0.);
     var wsum = 0.;
     var directional = 0.;
-    // 3 half-resolution pixels each way first; where no place there holds light, 15 and then 75
-    for (var step = 1; step <= 25 && !(wsum > 1e-20); step *= 5) {
-    for (var dy = -3; dy <= 3; dy++) {
-        for (var dx = -3; dx <= 3; dx++) {
-            let q = clamp(p / 2 + vec2i(dx, dy) * step, vec2i(0), hd - 1);
+    for (var dy = -7; dy <= 7; dy++) {
+        for (var dx = -7; dx <= 7; dx++) {
+            let q = p / 2 + vec2i(dx, dy);
+            if (any(q < vec2i(0)) || any(q >= hd)) { continue; }
             let z = textureLoad(rc_gi_z, q, 0);
-            if (z.r < 0.) { continue; }
-            let g = textureLoad(rc_gb_n, min(q * 2, fd - 1), 0);
-            let facing = max(dot(n, normalize(g.xyz * 2. - 1.)), 0.);
-            let w = exp(-min(abs(z.r - vd) / (.02 * vd + .02), 20.) - f32(dx * dx + dy * dy) / 8.) * (facing * facing + .05);
-            sum += textureLoad(rc_gi, q, 0) * w;
+            if (!(z.r > 0.)) { continue; }
+            let full = min(q * 2, fd - 1);
+            let g = textureLoad(rc_gb_n, full, 0);
+            if (g.a < .25 || dot(n, normalize(g.xyz * 2. - 1.)) < .985) { continue; }
+            let uv = (vec2f(full) + .5) / vec2f(fd);
+            let far = look.inv_view_proj * vec4f(uv.x * 2. - 1., 1. - uv.y * 2., 1., 1.);
+            let ray = far.xyz / far.w;
+            let there = ray * (z.r / max(dot(ray, look.cam_fwd.xyz), 1e-6));
+            if (abs(dot(there - at, n)) > .02) { continue; }
+            let light = textureLoad(rc_gi, q, 0);
+            if (!(max(light.r, max(light.g, light.b)) > 0.)) { continue; }
+            let w = exp(-f32(dx * dx + dy * dy) / 18.);
+            sum += light * w;
             directional += z.g * w;
             wsum += w;
         }
     }
-    }
-    if (!(wsum > 1e-20)) { return rc_value(vec4f(0.), 0.); }
+    if (!(wsum > 0.)) { return rc_value(vec4f(0.), 0.); }
     return RcSample(sum / wsum, 1., directional / wsum);
 }
 ";
@@ -121,6 +120,61 @@ mod tests {
     use super::*;
     use crate::look::{ShaderFeatures, with_shader_features};
     use wgpu::naga;
+
+    /// The fill on the processor, a picture of surfaces seen straight on: `surface(x, y)` of each
+    /// pixel, each surface at its own depth and with its own light. The half-resolution place
+    /// `q` holds the light of the pixel `2q`.
+    fn filled(surface: &dyn Fn(i32, i32) -> usize, depth: &[f32], light: &[[f32; 3]], x: i32, y: i32) -> Option<[f32; 3]> {
+        let at = surface(x, y);
+        let (mut sum, mut weight) = ([0.0_f32; 3], 0.0);
+        for dy in -REACH..=REACH {
+            for dx in -REACH..=REACH {
+                let there = surface(2 * (x / 2 + dx), 2 * (y / 2 + dy));
+                if (depth[there] - depth[at]).abs() > PLANE_M {
+                    continue;
+                }
+                let w = (-((dx * dx + dy * dy) as f32) / 18.0).exp();
+                (0..3).for_each(|k| sum[k] += light[there][k] * w);
+                weight += w;
+            }
+        }
+        (weight > 0.0).then(|| sum.map(|c| c / weight))
+    }
+
+    #[test]
+    fn room_edge_light_copies_a_panel_and_a_blind_from_their_own_surfaces_only() {
+        // the wall behind lit red, the blind 8 cm before it in slats 3 px high 7 px apart, a
+        // glossy white panel 60 cm before the wall
+        let light = [[0.9, 0.2, 0.1], [0.5, 0.5, 0.52], [0.4, 0.41, 0.4]];
+        let depth = [3.0, 2.92, 2.4];
+        let surface = |x: i32, y: i32| {
+            if (20..60).contains(&x) && (10..90).contains(&y) {
+                2
+            } else if x >= 70 && y.rem_euclid(7) < 3 {
+                1
+            } else {
+                0
+            }
+        };
+        let mut seen = [0usize; 3];
+        for y in 0..100 {
+            for x in 0..140 {
+                let at = surface(x, y);
+                let Some(got) = filled(&surface, &depth, &light, x, y) else { continue };
+                // brute force: a flat surface under its own light takes exactly that light
+                let want = light[at];
+                for k in 0..3 {
+                    assert!((got[k] / want[k] - 1.0).abs() < 0.10, "surface {at} at {x} {y}: {got:?} for {want:?}");
+                    let ratio = (got[k] / got[1]) / (want[k] / want[1]);
+                    assert!((ratio - 1.0).abs() < 0.05, "surface {at} at {x} {y}: colour {got:?} for {want:?}");
+                }
+                seen[at] += 1;
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 500), "{seen:?}");
+        assert!(FILL.contains("dy = -7; dy <= 7") && FILL.contains("> .02) { continue; }") && FILL.contains("< .985"), "the shader's numbers");
+        assert_eq!((REACH, PLANE_M, FACING), (7, 0.02, 0.985));
+    }
 
     #[test]
     fn room_edge_light_is_off_until_named_and_its_composite_validates() {
@@ -134,7 +188,7 @@ mod tests {
                 let off = with(false, crate::rt_composite::shader_source);
                 assert!(!off.contains("rc_room_edge"));
                 let source = with(true, crate::rt_composite::shader_source);
-                assert!(source.contains("{ s = rc_room_edge(p, vd, n_up); }"));
+                assert!(source.contains("{ s = rc_room_edge(p, rel, n_up); }"));
                 assert_eq!(source.contains("if (lp_owned) {"), guarded);
                 let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
