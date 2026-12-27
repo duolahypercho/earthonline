@@ -362,21 +362,22 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // (`--room-exposure`) the room's measured balance, between its daylight and its lamps,
     // in place of the fixed one
     let room_w = clamp(cine.cam10.x, 0.0, 1.0);
-    // After dark it is the room's lamps' (`cam12.zw`, indoor_white.rs): by the picture's own
-    // colours the paint would be taken for the light.
-    let lamps_w = select(0.0, smoothstep(0.0, 6.0, -degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0)))), cine.cam12.z > 0.0);
-    if (!SF_CAM_WB && room_w > 0.0 && (cam_state.wb_ok > 0.5 || lamps_w > 0.0)) {
-        var room_white = select(vec3<f32>(1.0), vec3<f32>(cam_state.wb_r, cam_state.wb_g, cam_state.wb_b), cam_state.wb_ok > 0.5);
-        if (lamps_w > 0.0) {
-            var g = vec3<f32>(1.0, cine.cam12.z, cine.cam12.w);
-            g = g / dot(g, CAM_LW);
-            room_white = mix(room_white, g, lamps_w);
-        }
-        wbg = mix(vec3<f32>(1.0), room_white, room_w);
+    if (!SF_CAM_WB && room_w > 0.0 && cam_state.wb_ok > 0.5) {
+        wbg = mix(vec3<f32>(1.0), vec3<f32>(cam_state.wb_r, cam_state.wb_g, cam_state.wb_b), room_w);
         c = c * wbg;
     } else if (!SF_CAM_WB && cine.cam7.x > 1.0) {
         wbg = mix(vec3<f32>(1.0), CAM_ROOM_WB, clamp(cine.cam7.x - 1.0, 0.0, 1.0));
         c = c * wbg;
+    }
+    // After dark it is the room's lamps' (`cam12.zw`, indoor_white.rs), in place of whichever
+    // balance ran above: by the picture's own colours the paint would be taken for the light.
+    let lamps_w = select(0.0, room_w * smoothstep(0.0, 6.0, -degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0)))), cine.cam12.z > 0.0);
+    if (lamps_w > 0.0) {
+        var g = vec3<f32>(1.0, cine.cam12.z, cine.cam12.w);
+        g = g / dot(g, CAM_LW);
+        let to = mix(wbg, g, lamps_w);
+        c = c * to / max(wbg, vec3<f32>(1e-4));
+        wbg = to;
     }
     // (`--low-sun-balance`, natural_sky.rs) on surfaces (the sky's alpha is 65504) a camera's
     // preset while the sun is low: this path left a golden hour's cast whole.
@@ -395,7 +396,8 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         // a dark city from above, and takes 1.9 stops less: at the full lift the road was near
         // white where a night street photograph holds it at about 0.01 (sky_resolve.wgsl gives the
         // sky back what this takes)
-        c = c * exp2((2.7 - 1.9 * skyu.fog2.w) * skyu.fog2.z * sky_dark_weight(skyu.atmo.y));
+        // (a room has its own meter: none of the street camera's long exposure there)
+        c = c * exp2((2.7 - 1.9 * skyu.fog2.w) * skyu.fog2.z * sky_dark_weight(skyu.atmo.y) * (1.0 - room_w));
     }
 
     // 4. Restrained coated-prime cos^4 optical falloff (~10% at 16:9 corners).
