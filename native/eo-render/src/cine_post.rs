@@ -1865,6 +1865,22 @@ fn cam_bloom_part(c: vec3<f32>, e: f32) -> vec3<f32> {
     }
     return x * (lc / l) * share / e;
 }
+
+// (`--room-exposure`) In a room the lens spreads a source no brighter than the camera records it
+// (`CAM_ROOM_BLOOM_WHITE` of the curve's input, near white on the print): a window 4000 times a
+// dark room threw a white veil over its frame and wall. `e_street` the bloom's exposure out of
+// doors (its gain held to 16), `e_room` the room's own, `room` the eye's share in it.
+const CAM_ROOM_BLOOM_WHITE: f32 = 8.0;
+
+fn cam_bloom_part_room(c: vec3<f32>, e_street: f32, e_room: f32, room: f32) -> vec3<f32> {
+    let street = cam_bloom_part(c, e_street);
+    if (!(room > 0.0) || !(e_room > 0.0)) {
+        return street;
+    }
+    let l = dot(max(c, vec3<f32>(0.0)) * e_room, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let held = c * min(1.0, CAM_ROOM_BLOOM_WHITE / max(l, 1e-6));
+    return mix(street, cam_bloom_part(held, e_room), clamp(room, 0.0, 1.0));
+}
 ";
 
 /// The meter and the local exposure by the hour (`camera_params`).
@@ -5441,6 +5457,28 @@ mod clip_lens_tests {
             "room_ev = log2(0.18 * CAM_CD_PER_UNIT / max(look.key.w, 1e-12) * 100.0 / 12.5) - cine.cam10.y;"] {
             assert!(w.contains(part), "{part}");
         }
+    }
+
+    /// (`--room-exposure`) a room's window: the lens spreads it as the camera records it, so the
+    /// veil beside it is a few per cent of white and does not grow with how dark the room is.
+    #[test]
+    fn a_dark_rooms_window_keeps_its_frame() {
+        use super::{CAM_BLOOM_CAP, CAM_BLOOM_MIST, CAM_BLOOM_MIST_EV, CAM_BLOOM_VEIL};
+        let share = |x: f64| {
+            let lc = if x > CAM_BLOOM_CAP { CAM_BLOOM_CAP * (1.0 + (x / CAM_BLOOM_CAP).ln()) } else { x };
+            let t = ((lc.log2() - CAM_BLOOM_MIST_EV[0]) / (CAM_BLOOM_MIST_EV[1] - CAM_BLOOM_MIST_EV[0])).clamp(0.0, 1.0);
+            lc * (CAM_BLOOM_VEIL + CAM_BLOOM_MIST * t * t * (3.0 - 2.0 * t))
+        };
+        // short-lot at 13 h: the pane reads 1236 on the room's curve at gain 3736; the pyramid
+        // was built at gain 16 and printed at the room's
+        let (pane, gain) = (1236.0f64, 3736.0);
+        let was = share(pane * 16.0 / gain) * gain / 16.0;
+        let now = share(pane.min(8.0));
+        assert!(was > 20.0 && now < 0.25 && now / 8.0 < 0.03, "{was} {now}");
+        // half of a wide pane's share at its edge lifts a wall at 0.34 by under a third
+        assert!(0.34 + 0.5 * now < 0.34 * 1.34);
+        assert!(crate::wgsl!("sky_bloom.wgsl").contains("bl_cam_state[22]"));
+        assert!(crate::wgsl!("cine_camera.wgsl").contains("st.room_prev = share_now;"));
     }
 
     /// (`--room-exposure`) outside a door the meter opens no further than the lit side can take:
