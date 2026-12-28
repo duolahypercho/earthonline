@@ -5653,6 +5653,7 @@ fn main() -> Result<()> {
     // normal play's proven features, before anything reads the command line (`--no-measured-defaults`)
     measured::start_completed();
     eo_landmarks::features::set_true_sources(eo_render::true_sources::on());
+    eo_kit::archetypes::parking_structure::set_design_lux(eo_render::true_sources::on());
     // the place for code that is swapped in later: first, while the memory near the program is free
     #[cfg(feature = "engine")]
     eo_hot::runtime::reserve();

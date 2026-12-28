@@ -2353,6 +2353,10 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             for t in crate::enterable_plans::fixed_plans().iter().filter_map(|p| crate::shopfront_door::trade(&p.id)) {
                 h.update(format!("walk-in-trade-v1 {t:?}").as_bytes());
             }
+            // (`--true-sources`) the car parks' lamps at their design light
+            if crate::true_sources::on() {
+                h.update(b"garage-design-lux-75");
+            }
             // (`--interior-light`) strip floors, and no glazing against a neighbour
             if crate::room_base::asked() {
                 h.update(b"rooms-strip-floor-lot-glass-v1");
