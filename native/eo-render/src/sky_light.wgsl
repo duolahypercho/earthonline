@@ -283,6 +283,14 @@ const SKY_CINE_STREAK_F0: f32 = 0.02;
 const SKY_CINE_STREAK_ALONG: f32 = 0.14;
 const SKY_CINE_STREAK_ACROSS: f32 = 0.02;
 const SKY_CINE_PUDDLE_ALPHA: f32 = 0.006;
+// (`--true-wet-streaks`, true_streaks.rs) one slope spread both ways, and the
+// water over the asphalt's texture as the share that mirrors
+const SKY_TRUE_STREAK_ALPHA: f32 = 0.05;
+// (on when `skyu.more2.x` is -2: natural_sky.rs `more2`)
+const SKY_ROAD_TEXTURE_MM: f32 = 0.6;
+fn sky_film_cover(w: f32) -> f32 {
+    return clamp(-0.08 * log(1.0 - clamp(w, 0.0, 0.995)) / SKY_ROAD_TEXTURE_MM, 0.0, 1.0);
+}
 const SKY_CINE_STREAK_LENS: f32 = 0.35;
 const SKY_CINE_STREAK_HEAD_LENS: f32 = 0.06;
 const SKY_STREAK_CAP: u32 = 48u;
@@ -506,11 +514,14 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
     let a_pud = select(SKY_CINE_PUDDLE_ALPHA, max(SKY_CINE_PUDDLE_ALPHA, sky_w2_pud_alpha), SKY_W2_FULL);
     // (`--wet-relief`) the film's lobes as smooth as the surface under it (`sky_wr_film_k`; 1 without)
     let a_k = select(1.0, sky_wr_alpha_k, SKY_WR_FULL);
-    let a_along = mix(SKY_CINE_STREAK_ALONG * a_k, a_pud, sky_streak_pud);
-    let a_across = mix(SKY_CINE_STREAK_ACROSS * a_k, a_pud, sky_streak_pud);
+    let true_streaks = skyu.more2.x < -1.5;
+    let film_along = select(SKY_CINE_STREAK_ALONG, SKY_TRUE_STREAK_ALPHA, true_streaks);
+    let film_across = select(SKY_CINE_STREAK_ACROSS, SKY_TRUE_STREAK_ALPHA, true_streaks);
+    let a_along = mix(film_along * a_k, a_pud, sky_streak_pud);
+    let a_across = mix(film_across * a_k, a_pud, sky_streak_pud);
     let ring_w = select(0.0, sky_w2_ring * sky_streak_pud, SKY_W2_FULL);
-    let r_along = mix(SKY_CINE_STREAK_ALONG, SKY_W2_RING_LOBE.y, sky_streak_pud);
-    let r_across = mix(SKY_CINE_STREAK_ACROSS, SKY_W2_RING_LOBE.y, sky_streak_pud);
+    let r_along = mix(film_along, SKY_W2_RING_LOBE.y, sky_streak_pud);
+    let r_across = mix(film_across, SKY_W2_RING_LOBE.y, sky_streak_pud);
     let lobes = select(1, 2, SKY_W2_FULL && ring_w > 0.0);
     // Subtle asphalt micro-aggregate slope breakup on non-puddle wet film so
     // night taillight and streetlamp streaks shimmer organically over coarse road grain.
@@ -604,7 +615,7 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
         let wide = src / (2.0 * dist);
         // (`--wet-surfaces`, in rain) the rings' lobe over their share (one
         // call site: the lit pipelines stand at Apple's compiler's limit)
-        let is_day_tail = SF_PHOTOREAL && li.kind == 64u && skyu.night.z < 0.25;
+        let is_day_tail = SF_PHOTOREAL && !true_streaks && li.kind == 64u && skyu.night.z < 0.25;
         let al_base = select(a_along, max(a_along, 0.15), is_day_tail);
         let ac_base = select(a_across, max(a_across, 0.068), is_day_tail);
         var f = 0.0;
@@ -624,7 +635,7 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
         e *= incident;
 // sf:end
         var hue_gain = 1.0;
-        if (SF_STANDING_WATER) {
+        if (SF_STANDING_WATER && !true_streaks) {
             // (`--standing-water`) signals, signs and lanterns: their coloured
             // trails were lost under the white lamps'
             let top = max(li.color.r, max(li.color.g, li.color.b));
@@ -638,6 +649,9 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
     let streak_up = smoothstep(0.78, 0.96, n.y);
     // (`--standing-water`) the trails' strength, `skyu.more2.x`
     let wet_gain = select(1.0, skyu.more2.x, skyu.more2.x > 0.0);
+    if (true_streaks) {
+        return out * (max(sky_film_cover(sky_streak_w), sky_streak_pud) * streak_up);
+    }
     return out * (sky_streak_w * streak_up * wet_gain);
 }
 
