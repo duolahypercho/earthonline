@@ -1468,6 +1468,11 @@ impl PropLibrary {
         // (`--luminaires`) the lamps' glass split out only when on (off: the key as before).
         if x.luminaires {
             h.update(b"luminaires");
+            // the poles' cobra arms' glass only when given (`--no-pole-lamps`: the key as before)
+            if let Some(m) = x.arm_lamp_m {
+                h.update(b"arm-lamps");
+                h.update(&m.to_le_bytes());
+            }
         }
         // The crown cores (`LibExtras::tree_crowns`) likewise only when on, with the code that
         // builds them from the cooked forms (props_lib2.rs `crown_core`, not in the ez cook's key).
