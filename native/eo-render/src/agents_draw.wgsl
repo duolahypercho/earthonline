@@ -205,7 +205,7 @@ fn agent_vs(
     } else if (SF_CAR_MATERIALS && normal.w != 0.0 && ag.misc.y != 0u) {
         nrm = ag_car_normal(normal);
     }
-    let bind_pos = pos;
+    var bind_pos = pos;
     let pose = ag_pose(ag_visible[inst], bind_pos, nrm, joints, weights, tag);
     var out: AgOut;
     out.clip = zstab_project(pose.world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);

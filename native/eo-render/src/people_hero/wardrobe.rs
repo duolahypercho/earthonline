@@ -58,11 +58,10 @@ pub(super) fn report(draws: &[ActiveHeroDraw], instances: &[HeroInstanceData]) -
 /// Preserve the live pass's own cloth roughness, weave, AO and shell shape.
 pub(super) fn source(on: bool) -> String {
     const SIGNATURE: &str = "fn hero_cloth_color(base: vec3f, slot: u32, uv: vec2f, rest: vec3f, dist: f32, flags: u32) -> vec3f";
-    const DETAIL: &str = "fn hero_cloth_detail(n: vec3f, dpx: vec3f, dpy: vec3f, slot: u32, uv: vec2f, rest: vec3f, dlx: vec3f, dly: vec3f) -> vec4f";
     if !on {
-        return format!("{SIGNATURE} {{ return base; }}\n{DETAIL} {{ return vec4f(n, 1.0); }}");
+        return format!("{SIGNATURE} {{ return base; }}");
     }
-    let shared = crate::cloth_detail::wardrobe(crate::wgsl!("../wardrobe.wgsl").to_string(), crate::cloth_detail::on());
+    let shared = crate::people_surface::wardrobe(crate::wgsl!("../wardrobe.wgsl").to_string(), crate::people_surface::on());
     let (fabric, _) = shared.split_once("// Redistribute the key").expect("wardrobe fabric section");
     let resident = &shared[shared.find("fn resident_dye(").expect("resident fabric section")..];
     let mask = eo_agents::M_RESIDENT_DYE;
@@ -76,18 +75,26 @@ pub(super) fn source(on: bool) -> String {
     }}
     return base;
 }}
-{DETAIL} {{
-    let outfit = hframe.outfits[slot];
-    if (!CLOSET_DETAIL || u32(outfit.w) == 0u || uv.x <= 0.5 || uv.y >= 0.5) {{
-        return vec4f(n, 1.0);
-    }}
-    return cloth_relief(n, dpx, dpy, rest - outfit.xyz, dlx, dly);
-}}
 "#)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn people_wardrobe_composes_with_optics_fur_and_selection_ids() {
+        use super::super::{HeroPeopleFeatures, hero_shader_sources};
+        use wgpu::naga;
+        for on in [false, true] {
+            for debug in [false, true] {
+                let src = hero_shader_sources(HeroPeopleFeatures { people_wardrobe: on, ..HeroPeopleFeatures::ALL }, debug);
+                for code in [src.skin, src.fur, src.morph] {
+                    let m = naga::front::wgsl::parse_str(&code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
+                    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&m).unwrap();
+                }
+            }
+        }
+    }
 
 }

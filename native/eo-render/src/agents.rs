@@ -941,7 +941,7 @@ fn draw_source_of(people: bool, vehicles: bool) -> String {
         fitted_eye = role == 4u || role == 5u;
         ag_fitted_surface(&g.s, role, g.n, g.v, ag_dx, ag_dy, aaa_dn_x, aaa_dn_y);
     }"#);
-        src.push_str(crate::wgsl!("wardrobe.wgsl"));
+        src.push_str(&crate::people_surface::wardrobe(crate::wgsl!("wardrobe.wgsl").to_string(), crate::people_surface::on()));
     }
     src
 }
@@ -951,10 +951,7 @@ pub(crate) fn city_wardrobe(source: String, on: bool) -> String {
     if !on {
         return source;
     }
-    crate::cloth_detail::wardrobe(
-        crate::people_surface::wardrobe(source.replace("CLOSET_CITY: bool = false;", "CLOSET_CITY: bool = true;"), crate::people_surface::on()),
-        crate::cloth_detail::on(),
-    )
+    crate::people_surface::wardrobe(source.replace("CLOSET_CITY: bool = false;", "CLOSET_CITY: bool = true;"), crate::people_surface::on())
 }
 
 /// (`--hair-break`, with `--people-variety`; off by default) the crowd's hair in

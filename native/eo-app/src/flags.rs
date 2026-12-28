@@ -473,7 +473,6 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--plate-blur".into(), "--no-plate-blur".into()));
     registered.insert(("--animal-coats".into(), "--no-animal-coats".into()));
     registered.insert(("--people-surface".into(), "--no-people-surface".into()));
-    registered.insert(("--cloth-detail".into(), "--no-cloth-detail".into()));
     registered.insert(("--people-alive".into(), "--no-people-alive".into()));
     registered.insert(("--train-boarding".into(), "--no-train-boarding".into()));
     registered.insert(("--camera-stops-cars".into(), "--no-camera-stops-cars".into()));

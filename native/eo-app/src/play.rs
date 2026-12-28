@@ -1411,7 +1411,6 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::plate_blur::accepts(s) => {} // read by eo-render (plate_blur.rs)
             s if eo_render::animal_coats::accepts(s) => {} // read by eo-render (animal_coats.rs)
             s if eo_render::people_surface::accepts(s) => {} // read by eo-render (people_surface.rs)
-            s if eo_render::cloth_detail::accepts(s) => {} // read by eo-render (cloth_detail.rs)
             s if eo_agents::alive::accepts(s) => {} // read by eo-agents (alive.rs)
             s if eo_player::train_cab::accepts(s) => {} // read by eo-player (train_cab.rs)
             s if eo_agents::props::umbrella_hold_accepts(s) => {} // read by eo-agents (props.rs)

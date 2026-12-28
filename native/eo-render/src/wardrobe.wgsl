@@ -55,6 +55,11 @@ fn cloth_line_city(c: vec3<f32>) -> vec3<f32> {
     return c;
 }
 
+// (`--people-surface`, people_surface.rs) no dyed cloth reads as a hole in a
+// night frame or as a lamp.
+const PEOPLE_CLOTH_DARKEST: f32 = 0.0;
+const PEOPLE_CLOTH_LIGHTEST: f32 = 8.0;
+
 fn cloth_line(x: f32, width: f32, aa: f32) -> f32 {
     return 1.0 - smoothstep(width - aa, width + aa, abs(fract(x + 0.5) - 0.5));
 }
@@ -263,5 +268,5 @@ fn resident_fabric(base: vec3f, code: u32, uv: vec2f, p: vec3f, dist: f32) -> ve
     let stripe = 1.0 - smoothstep(0.003 - aa, 0.005 + aa, welt);
     let panel = select(raglan, max(stripe, cuff), kind >= 5u);
     let collar = select(0.0, rib, (kind & 1u) == 0u);
-    return mix(dyed, pale, 0.64 * max(collar, panel) * fade);
+    return clamp(mix(dyed, pale, 0.64 * max(collar, panel) * fade), vec3f(PEOPLE_CLOTH_DARKEST), vec3f(PEOPLE_CLOTH_LIGHTEST));
 }
