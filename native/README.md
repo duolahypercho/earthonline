@@ -3322,7 +3322,6 @@ variables count.
 | `EO_DEM_ROOT` | `external/dem` | Elevation tiles for the far shore | The game |
 | `EO_HUMAN_DNA_ROOT` | `external/human-dna` | The digital-human pack's inputs and the pack built from them (`generated/`) | The game with `--player-dna`, `scripts/blender-humans` |
 | `EO_SURVEY_ROOT` | none | Golden Gate survey set: NAIP 0.6 m aerial tiles, USGS 3DEP 1 m DEMs, NOAA CUDEM topobathy, scanned rocks and plants (`assets/survey-manifest.json`) | The game (`eo_farshore::survey`), `tools/survey-manifest.mjs` |
-| `EO_TEST_CHARACTERS_ROOT` | none | Local demo avatars and motion packs (`assets/test-characters-manifest.json`) | The game with `--test-character` |
 | `EO_PARCELS_DIR` | none | DataSF parcels and rear-yard survey tables, one folder per area | `--yard-detail`, `yard_survey`, `tools/fetch-parcels.py` |
 | `EO_LIDAR_DIR` | `external/lidar` | USGS 3DEP lidar point clouds (`tools/fetch-lidar.py`) and optional area `trees.json` tables | `eo-hills` `cook -- trees`, `cook -- cells`, `yard_survey` |
 | `EO_DEM1M_DIR` | `external/dem/1m` | USGS 3DEP 1 m DEM tiles | `eo-hills` `cook -- relief` / `decks` |
@@ -3808,12 +3807,6 @@ shared road contact check. With `--capture --capture-every 1`, the play bench
 writes every fixed simulation frame. `entry_handoff_ticks` in `play.json`
 counts 60 Hz ticks from pressing F until the driver, deck walker or rider
 can move.
-
-The loader verifies byte counts and SHA-256 hashes from
-[`assets/test-characters-manifest.json`](assets/test-characters-manifest.json).
-Regenerate that manifest with
-[`tools/write-test-character-manifest.mjs`](tools/write-test-character-manifest.mjs)
-against the source demo's `public` directory.
 
 ## What is drawn
 
