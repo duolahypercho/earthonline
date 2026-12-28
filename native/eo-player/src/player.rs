@@ -167,8 +167,8 @@ impl CameraProbe for WorldProbe<'_> {
             return None;
         }
         match radius {
-            Some(r) => self.world.sphere_cast(origin, direction, max_distance, r, self.filter, self.exclude).map(|(d, v)| ProbeHit { distance: d, soft: v }),
-            None => self.world.raycast(origin, direction, max_distance, self.filter, self.exclude).map(|h| ProbeHit { distance: h.distance, soft: h.vehicle }),
+            Some(r) => self.world.lens_cast(origin, direction, max_distance, r, self.filter, self.exclude).map(|(d, v)| ProbeHit { distance: d, soft: v }),
+            None => self.world.lens_ray(origin, direction, max_distance, self.filter, self.exclude).map(|h| ProbeHit { distance: h.distance, soft: h.vehicle }),
         }
     }
 }
@@ -241,6 +241,8 @@ pub struct Player {
     pub give_way: DVec3,
     /// The last step could not: a wall, furniture or a drop.
     pub give_way_stuck: bool,
+    /// A film's walker slides round someone it presses against. A player stops at them.
+    pub slides_past_people: bool,
     pub character: Character,
     pub momentum: Momentum,
     /// Camera yaw, the JS convention: forward = (sin yaw, 0, cos yaw).
@@ -384,6 +386,7 @@ impl Player {
             lift: None,
             lift_shafts: Vec::new(),
             active_lift_shaft: None,
+            slides_past_people: false,
             train_cars: Vec::new(),
             aboard: None,
             weather: crate::weather::WeatherPhysics::default(),
@@ -1203,9 +1206,9 @@ impl Player {
             lx /= m;
             lz /= m;
         }
-        // pressed against someone, the walk slides round them instead of sticking
+        // pressed against someone, a film's walk slides round them instead of sticking
         let push = lx.hypot(lz);
-        if push > 0.05 {
+        if self.slides_past_people && push > 0.05 {
             let people = crate::people_contact::people_about(world, self.character.feet(), 1.0);
             let way = crate::people_contact::slide_past(glam::DVec2::new(lx, lz) / push, &people);
             (lx, lz) = (way.x * push, way.y * push);
