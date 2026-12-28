@@ -8938,7 +8938,7 @@ mod tests {
                 let rows = &hero.live_bones[start..start + 55 * 3];
                 assert!(rows.iter().flatten().all(|v| v.is_finite()));
                 if let Some(old) = previous.replace(rows.to_vec()) {
-                    assert_ne!(old.as_slice(), rows, "unanimated body");
+                    assert_ne!(old.as_slice(), rows, "unanimated body at step {step}");
                 }
             }
         }
