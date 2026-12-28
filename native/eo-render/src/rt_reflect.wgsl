@@ -1621,7 +1621,7 @@ fn rr_glass_mirror(gn: vec4f, c: vec4f, gc: vec4f, gd: vec4f, vd: f32) -> vec4f 
         // shade downward/back faces to near-black against bright sky, creating harsh binary
         // cow-spot cutouts on bay windows (`r2_08`). Real leafy canopies filter overhead sky and
         // canopy bounce softly through leaf gaps while staying dark at night (`day_fol == 0`).
-        if (!on_leaf && (hit.flags & RT_HF_FOLIAGE) != 0u) {
+        if (!TRUE_SOURCES && !on_leaf && (hit.flags & RT_HF_FOLIAGE) != 0u) {
             let day_fol = smoothstep(-0.02, 0.14, look.sun.y);
             if (day_fol > 0.001) {
                 let sky_up_f = normalize(vec3<f32>(l.x, max(l.y, 0.12), l.z) + vec3<f32>(1e-5, 0.0, 0.0));
