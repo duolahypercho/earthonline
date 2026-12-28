@@ -165,9 +165,9 @@ const LT_FLAG_RAIL_BEAMS: u32 = 256u;
 const LT_RAIL: u32 = 0x5241494cu; // eo_agents::rail::RAIL
 const LT_STATION_BEAM: f32 = 0.3;
 // A train below ground runs with its lamps on at any hour: 20,000 cd of low beam in the
-// station's units (0.028 to a candela, as its tubes and the lens's face). 512: `lights_out`.
+// units of the lamps in lux (as the lens's face). 512: `lights_out`.
 const LT_FLAG_RAIL_OUT: u32 = 512u;
-const LT_BELOW_BEAM: f32 = 20000.0 * 0.028;
+const LT_BELOW_BEAM: f32 = 20000.0 * 6.2e-5; // 1 / lux_per_unit, as the faces and saloon lamps
 const LT_RAIL_LEAD: u32 = 8388608u; // eo_agents::rail::LEAD
 // (`--true-sources`) only what has lamps gives lamp light: see `lt_carries_lamps`
 const LT_FLAG_LAMP_OWNERS: u32 = 1024u;

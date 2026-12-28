@@ -1075,11 +1075,11 @@ fn ag_vehicle_instance(src: Material, a: AgAgent) -> Material {
 }
 
 // (`--true-sources`) Below ground, a face shows what its lamp sends, in the station's
-// units (0.028 to a candela, as its lamps and tubes):
+// units (lux's, as its lamps in lux):
 // - a saloon diffuser: 12 lamps x 1800 lm over its 6.65 m2, L = flux / (pi area);
 // - a headlamp: 20,000 cd dipped to 0.3 in a station over 0.1 m2 of lens;
 // - a destination sign or screen: its lit pixels at 300 cd/m2 (authored about 1.9 units).
-const AG_UNITS_PER_CD: f32 = 0.028;
+const AG_UNITS_PER_CD: f32 = 6.2e-5; // 1 / lux_per_unit: the lamps' own (room_base `units_per_nit`)
 const AG_SALOON_NITS: f32 = 1030.0;
 const AG_HEADLAMP_NITS: f32 = 60000.0;
 const AG_SIGN_NITS: f32 = 300.0;

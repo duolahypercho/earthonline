@@ -157,6 +157,17 @@ impl StationTextureExtra {
 pub const SIGN_TEX_W: u32 = 1024;
 pub const SIGN_TEX_H: u32 = 2048;
 
+/// The luminance (cd/m2) a sign of each kind is lit to: a backlit poster, a hanging
+/// wayfinding box, an LED board; an enamel plate has no light.
+pub fn sign_nits(kind: SignKind) -> f32 {
+    match kind {
+        SignKind::Poster => 250.0,
+        SignKind::Wayfinding => 300.0,
+        SignKind::Led => 450.0,
+        SignKind::Plaque => 0.0,
+    }
+}
+
 /// Shading category of a UV0-mapped station sign or backlit ad poster (matches draw.wgsl `ST_SIGN_*`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
