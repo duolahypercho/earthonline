@@ -2248,6 +2248,10 @@ mod dark_hall_tests {
         }
         let rays = crate::wgsl!("rt_scene.wgsl");
         assert!(rays.contains("rt_own_light(m_hit) * (1.0 - look.sources.x);") && rays.contains("is_tex_em) * (1.0 - look.sources.x);"));
+        // the black steel fronts in the lit hall: their light was the painted environment alone
+        let lit = crate::wgsl!("look_light.wgsl");
+        assert!(lit.contains("indirect_response += fss * lk_gathered_metal") && lit.contains("indirect_response += fss * lk_gathered_metal(s.metal, rough, lk_room_seal);"));
+        assert!(lit.contains("return metal * smoothstep(0.12, 0.24, rough) * smoothstep(0.5, 0.85, seal);"));
         // the white text at 1,300 cd/m2 with every source out: the signs' baked vertex light
         assert!(crate::wgsl!("draw.wgsl").contains("let baked = light * select(1.0, 0.0, TRUE_SOURCES);"));
     }
