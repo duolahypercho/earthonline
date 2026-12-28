@@ -1773,7 +1773,7 @@ mod tests {
             kind: DECK_ENTRY_KIND, pos: [0., y - 1., -4.], dir: [1., y + 1., 0.],
             colour: [-4., 4., 1.], area: 0., open: 0., ..target
         };
-        let mut lamps: Vec<_> = (0..36).map(|i| tube([i as f32 * 0.01, 5., -2.8], false)).collect();
+        let mut lamps: Vec<_> = (0..CLUSTER_CAP + 4).map(|i| tube([i as f32 * 0.01, 5., -2.8], false)).collect();
         lamps.extend([target, key[0], key[1], garage(6.5), garage(9.5), deck(8.), deck(5.)]);
         lamps.push(GpuShopLight { candela: 0., pos: [0., 8.5, -2.], ..target });
 

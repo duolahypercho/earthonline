@@ -476,6 +476,33 @@ fn should_clear_lens_agent(
 /// side-street cars from saturating the 32-light per-cluster cap and evicting Tier-1 civic plaza
 /// night pools (`harry_bridges_plaza_night_pools`) into blocky cluster-cell dark cutoffs, while
 /// keeping every visible vehicle and nearby forward-shining behind-camera vehicle 100% lit.
+/// (`--interior-light`) How near a bus is a room with its lamps, and how many at once.
+const BUS_LIT_M: f64 = 45.0;
+const BUSES_LIT: usize = 4;
+
+/// The nearest buses' rooms and lamps, each where the bus is drawn (the rail cars' way,
+/// trains.rs `publish_cars`).
+fn publish_buses(lib: &Library, agents: &[GpuAgent], [x, z]: [f64; 2], hour: f64) {
+    let buses: Vec<u32> = lib.meta.vehicle_models.iter().filter(|(name, _)| name.starts_with("cityBus")).map(|(_, &m)| m).collect();
+    let far = |a: &GpuAgent| (f64::from(a.pos[0]) - x).hypot(f64::from(a.pos[2]) - z);
+    let mut near: Vec<&GpuAgent> = agents.iter().filter(|a| buses.contains(&a.model) && far(a) < BUS_LIT_M).collect();
+    near.sort_by(|a, b| far(a).total_cmp(&far(b)));
+    let (mut rooms, mut lamps) = (vec![], vec![]);
+    for bus in near.into_iter().take(BUSES_LIT) {
+        let Some((min, max)) = lib.vehicle_chassis_bounds(bus.model) else { continue };
+        let [min, max] = [min, max].map(|v| (v * bus.scale).as_dvec3().to_array());
+        let (at, rot) = (glam::DVec3::from(bus.pos.map(f64::from)), glam::Quat::from_array(bus.rot));
+        let world = |p: [f64; 3]| (at + (rot * glam::DVec3::from(p).as_vec3()).as_dvec3()).to_array();
+        rooms.extend(eo_render::room_base::bus_rooms(min, max, world));
+        // a parked bus is dark; `lights_out` puts out every saloon
+        if bus.flags & eo_render::agents::FLAG_PARKED == 0 && !eo_render::true_sources::lights_out() {
+            lamps.extend(eo_render::room_base::bus_lamps(min, max, hour, world));
+        }
+    }
+    eo_render::room_base::set_moving("buses", rooms);
+    eo_render::room_base::set_moving_lamps("buses", lamps);
+}
+
 fn suppress_offscreen_vehicle_headlights(agents: &mut [GpuAgent], focus: [f64; 3], lib: Option<&Library>) {
     let Some(l) = lib else { return };
     let (cam_fx, cam_fz) = focus[2].sin_cos();
@@ -6428,6 +6455,12 @@ impl AgentRuntime {
                     }
                     &self.scratch
                 };
+                // (`--interior-light`) the buses' saloons are rooms, so the street's lamps stop at them
+                if eo_render::room_base::asked() || eo_render::true_sources::on() {
+                    if let Some(lib) = self.lib.as_deref() {
+                        publish_buses(lib, list, [focus[0], focus[1]], renderer.look.time_of_day());
+                    }
+                }
                 let list = self.lib.as_deref().and_then(|lib| self.bus_livery.dress(list, lib, |row, rows| g.bus_livery_table(&ctx.queue, row, rows))).unwrap_or(list);
                 let list = self.lib.as_deref().and_then(|lib| self.live_paint.repaint(list, lib)).unwrap_or(list);
                 let marked = self.lib.as_deref().and_then(|lib| self.one_car.mark(list, self.dent_cars.found(), lib));

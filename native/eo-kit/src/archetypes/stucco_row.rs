@@ -160,7 +160,7 @@ pub fn cache_tag() -> String {
         (variety(), "stucco-variety-v1"),
         (storey_heights(), "stucco-storeys-v1"),
         (ground_level_storeys(), "ground-level-storeys-v1"),
-        (open_bay_windows(), "open-bay-windows-v4"),
+        (open_bay_windows(), "open-bay-windows-v7"),
         (open_bay_windows() && full_bay_openings(), "full-bay-openings-v1"),
         (crate::house_plans::doelger_active(), "doelger-blueprint-v5"),
     ]
@@ -178,6 +178,12 @@ static OPEN_BAY_WINDOWS: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 /// two-way glazing lets daylight in and lets viewers see out/in through the bay window.
 pub fn set_open_bay_windows(on: bool) {
     OPEN_BAY_WINDOWS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A shut leaf's clearance in its frame each side: a centimetre, none for a walk-in house,
+/// where the slot let the street and its light into the hall.
+fn leaf_gap() -> f64 {
+    if open_bay_windows() { 0.0 } else { 0.01 }
 }
 
 pub fn open_bay_windows() -> bool {
@@ -1766,7 +1772,7 @@ fn add_stair_porch(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, en
     }
     plan.add_box(
         &basis,
-        PartArgs::new("door-leaf", "door", entry.s0 + fw + 0.01, entry.s1 - fw - 0.01, top + 0.02, top + door - fw - 0.01, w_leaf - 0.02, w_leaf + 0.02)
+        PartArgs::new("door-leaf", "door", entry.s0 + fw + leaf_gap(), entry.s1 - fw - leaf_gap(), top + 0.02, top + door - fw - 0.01, w_leaf - 0.02, w_leaf + 0.02)
             .edge(ei)
             .storey(0)
             .bay(entry_bay)
@@ -2414,7 +2420,7 @@ fn add_doelger_tunnel_stair(
     }
     plan.add_box(
         &basis,
-        PartArgs::new("door-leaf", "door", leaf_s0 + 0.01, leaf_s1 - 0.01, top + 0.02, top + door - fw - 0.01, w_leaf - 0.02, w_leaf + 0.02)
+        PartArgs::new("door-leaf", "door", leaf_s0 + leaf_gap(), leaf_s1 - leaf_gap(), top + 0.02, top + door - fw - 0.01, w_leaf - 0.02, w_leaf + 0.02)
             .edge(ei)
             .storey(0)
             .bay(entry_bay)
@@ -2838,10 +2844,13 @@ fn add_doelger_barrel_bay(
             continue;
         }
         let fw = 0.052;
+        // (a walk-in's open bay) the pane runs under the mullions, sill and head: inset from them
+        // it left slots 2 cm wide that the eye and the street's light came through
+        let (g0, g1, gy0, gy1) = if open_bay_windows() { (p0 - 0.006, p1 + 0.006, y_sill, y_head) } else { (p0 + fw * 0.5, p1 - fw * 0.5, y_sill + fw * 0.5, y_head - fw * 0.5) };
         // Clear planar glass pane (harvested by `enterable_plans.rs` `bay_glass_facets`)
         plan.add_box(
             &basis,
-            PartArgs::new("glass", "glass", p0 + fw * 0.5, p1 - fw * 0.5, y_sill + fw * 0.5, y_head - fw * 0.5, -0.022, -0.010)
+            PartArgs::new("glass", "glass", g0, g1, gy0, gy1, -0.022, -0.010)
                 .edge(front.index)
                 .storey(1)
                 .bay(garage_bay)
@@ -3248,7 +3257,7 @@ fn add_sunset_open_stair_alcove(
     }
     plan.add_box(
         &basis,
-        PartArgs::new("door-leaf", "door", leaf_s0 + 0.01, leaf_s1 - 0.01, top + 0.02, top + door - fw - 0.01, w_leaf - 0.02, w_leaf + 0.02)
+        PartArgs::new("door-leaf", "door", leaf_s0 + leaf_gap(), leaf_s1 - leaf_gap(), top + 0.02, top + door - fw - 0.01, w_leaf - 0.02, w_leaf + 0.02)
             .edge(ei)
             .storey(0)
             .bay(entry_bay)

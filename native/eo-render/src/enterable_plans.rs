@@ -1854,12 +1854,40 @@ fn fit(planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: 
 /// `hp` fitted to a planned building with its front door, or why it does not fit.
 pub fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: &[[f64; 2]], seed: u32) -> Result<Interior, String> {
     let mut inner = fit_rooms(hp, planned, door, floor, ring, seed)?;
+    open_doorway_front(&mut inner.walls, &planned.plan, door);
     // (a `fixed` plan closes itself: its own shell and test)
     if !hp.fixed {
         let skins = party_skins(&inner.rooms, &planned.plan, door);
         inner.walls.extend(skins);
+        let lines = lot_sides(&inner.rooms, &planned.plan, door, ring);
+        inner.walls.extend(lines);
     }
     Ok(inner)
+}
+
+/// No wall of the rooms stands before a door's transom: behind the facade's line but before a
+/// recessed shop door, it ran across the porch, and the street saw its plaster through nothing.
+fn open_doorway_front(walls: &mut Vec<BasisBox>, plan: &eo_kit::elevation::Plan, door: &FrontDoor) {
+    let (a, b) = (door.s0 - 0.09, door.s1 + 0.09);
+    let transom = plan.parts.iter().filter(|p| p.kind == "transom-glass" && p.is_box() && p.basis.origin == door.basis.origin && p.basis.u == door.basis.u && p.s1 > door.s0 && p.s0 < door.s1 && p.y0 < door.y1 + 0.5);
+    let Some(head) = transom.map(|p| p.y1 + 0.08).reduce(f64::max) else { return };
+    let mut pieces = vec![];
+    walls.retain(|w| {
+        let before = w.basis.origin == door.basis.origin && w.basis.u == door.basis.u && (w.w0 > door.w1 + 0.02 || w.y1 - w.y0 < 0.1 && w.w1 > door.w1 + 0.1) && w.s1 > a && w.s0 < b && w.y0 < head;
+        if before {
+            if w.s0 < a {
+                pieces.push(BasisBox { s1: a, ..*w });
+            }
+            if w.s1 > b {
+                pieces.push(BasisBox { s0: b, ..*w });
+            }
+            if w.y1 > head {
+                pieces.push(BasisBox { s0: w.s0.max(a), s1: w.s1.min(b), y0: head, ..*w });
+            }
+        }
+        !before
+    });
+    walls.extend(pieces);
 }
 
 /// The party walls of the rooms: a row house's sides are the neighbours' and its kit draws
@@ -1892,6 +1920,51 @@ fn party_skins(rooms: &[crate::enterable::PlanRoom], plan: &eo_kit::elevation::P
                 out.push(BasisBox { basis: bs, s0: a, s1: b, y0, y1, w0, w1: front });
             }
         }
+    }
+    out
+}
+
+/// The party walls on the lot's own lines, and the ground under the front: where a front stands
+/// oblique to the street door, the wedge between the front rooms and the facade had neither.
+/// A side line with glass on it (a detached house's side window) gets none.
+fn lot_sides(rooms: &[crate::enterable::PlanRoom], plan: &eo_kit::elevation::Plan, door: &FrontDoor, ring: &[[f64; 2]]) -> Vec<BasisBox> {
+    const THICK: f64 = 0.03;
+    let bs = door.basis;
+    let Some(ground) = rooms.iter().filter(|r| r.storey == 0).map(|r| r.floor_y).reduce(f64::min) else { return vec![] };
+    let top = rooms.iter().map(|r| r.ceiling_y).fold(ground, f64::max);
+    let inward = |mid: [f64; 2], n: [f64; 2]| {
+        let c = ring.iter().fold([0.0; 2], |a, p| [a[0] + p[0] / ring.len() as f64, a[1] + p[1] / ring.len() as f64]);
+        if (c[0] - mid[0]) * n[0] + (c[1] - mid[1]) * n[1] >= 0.0 { 1.0 } else { -1.0 }
+    };
+    let mut out = vec![];
+    for (i, &a) in ring.iter().enumerate() {
+        let b = ring[(i + 1) % ring.len()];
+        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if len < 0.3 {
+            continue;
+        }
+        let u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+        // the lot's sides run from the street back
+        if (u[0] * bs.n[0] + u[1] * bs.n[1]).abs() < 0.8 {
+            continue;
+        }
+        let n = [-u[1], u[0]];
+        let side = inward([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], n);
+        let glazed = plan.parts.iter().filter(|p| p.kind.contains("glass") && p.y1 > ground && p.y0 < top).any(|p| {
+            let (x, z) = p.basis.at((p.s0 + p.s1) / 2.0, (p.w0 + p.w1) / 2.0);
+            let (along, off) = ((x - a[0]) * u[0] + (z - a[1]) * u[1], (x - a[0]) * n[0] + (z - a[1]) * n[1]);
+            along > 0.0 && along < len && off.abs() < 0.2
+        });
+        if !glazed {
+            let basis = eo_kit::frame::Basis { origin: a, u, n };
+            let (w0, w1) = if side > 0.0 { (0.0, THICK) } else { (-THICK, 0.0) };
+            out.push(BasisBox { basis, s0: 0.0, s1: len, y0: ground - 0.3, y1: top + 0.3, w0, w1 });
+        }
+    }
+    // the slab under the front rooms, on to the front of the lot
+    let front = ring.iter().map(|p| (p[0] - bs.origin[0]) * bs.n[0] + (p[1] - bs.origin[1]) * bs.n[1]).fold(0.0, f64::max);
+    for r in rooms.iter().filter(|r| r.storey == 0 && r.rect[3] > -0.45) {
+        out.push(BasisBox { basis: bs, s0: r.rect[0], s1: r.rect[1], y0: ground - 0.3, y1: ground - 0.02, w0: r.rect[3] - 0.05, w1: front });
     }
     out
 }

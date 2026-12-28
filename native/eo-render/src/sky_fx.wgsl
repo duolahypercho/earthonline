@@ -785,15 +785,14 @@ fn far_column_fs(in: FxOut) -> @location(0) vec4<f32> {
     let f = clamp(turns - f32(wedge) - 0.5, -0.5, 0.5);
     let next = (wedge + select(FX_WEDGES - 1u, 1u, f > 0.0)) % FX_WEDGES;
     let rest = mix(fx_column_rest(wedge, rel, he), fx_column_rest(next, rel, he), abs(f));
-    // (cells a few pixels wide, shorter along the sea than across the view, so
-    // it is patchy and nowhere a bar from shore to viewer)
-    sum += rest * mix(0.6, 1.4, fx_wave_noise(vec2<f32>(turns * 0.8, log(max(length(rel), 1.0)) * 14.0 - skyu.wet.w * 0.7)));
+    // (smooth: its own noise drew a woven block)
+    sum += rest;
     // the waves break every column along its length, in the sea's own places
     // (two sizes, turned from the world's axes; mean 1)
     let q = vec2<f32>(0.8 * rel.x + 0.6 * rel.y, 0.8 * rel.y - 0.6 * rel.x) + skyu.eye.xz;
     let drift = vec2<f32>(skyu.wet.w * 0.6, skyu.wet.w * 0.25);
     let ripple = 0.65 * fx_wave_noise(q / 1.3 - drift) + 0.35 * fx_wave_noise(q.yx / 0.45 + drift);
-    return vec4<f32>(sum * mix(1.0, 0.4 + 1.2 * ripple, still), 0.0);
+    return vec4<f32>(sum * mix(1.0, 0.55 + 0.9 * ripple, still), 0.0);
 }
 
 // ---- rain ----
