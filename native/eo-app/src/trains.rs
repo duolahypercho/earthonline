@@ -1046,6 +1046,25 @@ impl Network {
         out
     }
 
+    /// The one car `id` (as `cars_about` numbers them) at `time`, wherever it then is.
+    pub fn car_by_id(&self, id: u64, time: f64) -> Option<eo_player::train_cab::CarPose> {
+        let (route, trip, i) = ((id >> 48) as usize, (id >> 8) & 0xff_ffff_ffff, (id & 0xff) as usize);
+        let line = self.lines.get(route)?;
+        let (_, s) = line.service.trips(time).find(|(t, _)| (*t as u64 & 0xff_ffff_ffff) == trip)?;
+        if i >= line.cars.len() {
+            return None;
+        }
+        let car = line.car(s, i);
+        Some(eo_player::train_cab::CarPose {
+            id,
+            shell: self.shells.get(&car.model)?.clone(),
+            origin: Vec3::from(car.pos).as_dvec3(),
+            rotation: Quat::from_array(car.rot).as_dquat().normalize(),
+            doors: car.clip_phase,
+            speed: car.speed,
+        })
+    }
+
     /// Use the ride camera's departure and the same truck chord as the
     /// rendered car, including the reversed cab at the rear. A clip cannot
     /// switch to the next departure as its train reaches the terminal.

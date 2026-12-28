@@ -54,8 +54,14 @@ pub mod on_foot {
     pub const RUN_DISTANCE: f64 = 4.83;
     // At 50° vertical and 16:9, half a metre of shoulders fills 14% of the width.
     // Keep the same rest pitch. Running gives the player a view of the ground again.
-    pub const CLOSE_WALK_M: f64 = 2.15;
-    pub const CLOSE_RUN_M: f64 = 3.05;
+    pub const CLOSE_WALK_M: f64 = 2.9;
+    pub const CLOSE_RUN_M: f64 = 3.3;
+    /// The close camera outdoors: the lens about at the shoulders (its elevation over the pivot,
+    /// rad), this far to the side (m) and aimed this much over the line to the pivot (m), so the
+    /// body stands on the left third, low in the picture.
+    pub const CLOSE_ELEVATION: f64 = 0.04;
+    pub const CLOSE_SHOULDER: f64 = 0.9;
+    pub const CLOSE_AIM_UP: f64 = 0.22;
     pub const AIM_DISTANCE: f64 = 2.2;
     pub const COVER_DISTANCE: f64 = 3.0;
     pub const WALK_FOV: f64 = 50.0;
@@ -358,6 +364,33 @@ impl CameraEnclosure {
     }
 }
 
+/// The head of a walking person: up and down twice a stride, side to side once, in metres.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HeadBob {
+    /// Steps taken (a whole one a footfall).
+    steps: f64,
+    /// How much of the movement is on, 0..1: none standing, less on stairs.
+    on: f64,
+}
+
+/// A step's length (m), and the head's rise and sway either side of rest (m).
+const STEP_M: f64 = 0.72;
+const BOB_UP_M: f64 = 0.01;
+const BOB_SIDE_M: f64 = 0.01;
+
+impl HeadBob {
+    /// The frame's (up, right) offset of the eye for a body covering `speed` m/s across the
+    /// ground and `climb` m/s up or down.
+    pub fn step(&mut self, speed: f64, climb: f64, dt: f64) -> (f64, f64) {
+        let walking = if speed > 0.25 { 1.0 } else { 0.0 };
+        let want = walking * if climb.abs() > 0.25 { 0.45 } else { 1.0 };
+        self.on += (want - self.on) * (1.0 - (-6.0 * dt).exp());
+        self.steps += speed.min(3.0) * dt / STEP_M;
+        let turn = std::f64::consts::PI * self.steps;
+        (-BOB_UP_M * (2.0 * turn).cos() * self.on, BOB_SIDE_M * turn.sin() * self.on)
+    }
+}
+
 /// How long the lens takes between the chase view and the eye (s).
 pub const VIEW_BLEND_S: f64 = 0.55;
 
@@ -604,7 +637,8 @@ impl OnFootCamera {
         self.follow = (damp(self.follow.0, feet.x, follow_rate, dt), damp(self.follow.1, feet.z, follow_rate, dt));
         let right = DVec3::new(-yaw.cos(), 0.0, yaw.sin());
         let side_sign = if shoulder_side < 0.0 { -1.0 } else { 1.0 };
-        let shoulder = (base_shoulder + self.aim * c::AIM_SHOULDER + side_sign * self.turn_shift * close) * shoulder_side.abs();
+        let out = base_shoulder + (c::CLOSE_SHOULDER - base_shoulder) * close;
+        let shoulder = (out + self.aim * c::AIM_SHOULDER + side_sign * self.turn_shift * close) * shoulder_side.abs();
         let lateral = right * side_sign;
         let sealed_cab = active_enc.is_some_and(|enc| enc.door_open <= 0.65);
         let mut pivot = DVec3::new(self.follow.0, self.height, self.follow.1);
@@ -629,6 +663,8 @@ impl OnFootCamera {
         if let Some(enc) = active_enc {
             pivot = enc.clamp_pivot(pivot);
         }
+        // (the close camera outdoors rides at the shoulders)
+        let base_rest_elev = base_rest_elev + (c::CLOSE_ELEVATION - base_rest_elev) * close;
         let rest = clamp(i.pitch + base_rest_elev * (1.0 - self.aim), c::ELEVATION_MIN, c::ELEVATION_MAX);
         let walk_distance = base_walk_dist + (c::COVER_DISTANCE.min(base_walk_dist) - base_walk_dist) * cover;
         let free_distance = walk_distance + (base_run_dist - walk_distance) * self.run + c::SPRINT_DISTANCE_ADD * sprint * (1.0 - 0.5 * interior) * (1.0 - enc_blend);
@@ -816,6 +852,8 @@ impl OnFootCamera {
         self.boom = Some(boom);
         let mut position = pivot + back * boom;
         let mut target = pivot - back * 8.0;
+        // (the close camera looks over the body, not at it: the aim is 8 m on)
+        target.y += c::CLOSE_AIM_UP * 8.0 / free_distance.max(1.0) * close;
         let whisker_weight = if active_enc.is_some() || enc_blend > 0.25 {
             0.0
         } else {
@@ -1588,11 +1626,12 @@ mod tests {
             let walk = camera.update(&input, &mut ground);
             let forward = (walk.target - walk.position).normalize();
             let width = 0.5 / (2.0 * walk.boom * (walk.fov_deg * 0.5).to_radians().tan() * 16.0 / 9.0);
-            assert!((0.135..0.145).contains(&width) && walk.body_visible && walk.fov_deg == 50.0);
-            assert!((walk.position.y - 1.70).abs() < 0.02);
-            assert!((forward.y + on_foot::rest_elevation().sin()).abs() < 1e-6);
+            assert!((0.095..0.115).contains(&width) && walk.body_visible && walk.fov_deg == 50.0, "{width}");
+            // the lens at the shoulders, looking about level
+            assert!((walk.position.y - (on_foot::PIVOT_HEIGHT + on_foot::CLOSE_WALK_M * on_foot::CLOSE_ELEVATION.sin())).abs() < 0.02, "{}", walk.position.y);
+            assert!(forward.y.abs() < 0.05, "{forward}");
             let mut last = walk;
-            for (speed, distance) in [(5.6, 3.05), (7.2, 3.45), (0.0, 2.15)] {
+            for (speed, distance) in [(5.6, 3.3), (7.2, 3.7), (0.0, 2.9)] {
                 for _ in 0..hz * 3 {
                     input.speed = speed;
                     input.feet.z += speed * input.delta;
@@ -1617,17 +1656,17 @@ mod tests {
             let pose = camera.update(&input, &mut ground);
             let forward = pose.target - pose.position;
             assert!(wrap_angle(forward.x.atan2(forward.z) - input.yaw).abs() < 1e-6);
-            assert!((0.389..0.5).contains(&pose.pivot.with_y(0.0).length()));
+            assert!((0.789..0.9).contains(&pose.pivot.with_y(0.0).length()));
         }
         for _ in 0..60 {
             camera.update(&input, &mut ground);
         }
         let settled = camera.update(&input, &mut ground);
-        assert!((settled.pivot.with_y(0.0).length() - 0.5).abs() < 0.001);
+        assert!((settled.pivot.with_y(0.0).length() - on_foot::CLOSE_SHOULDER).abs() < 0.001);
         input.yaw = 0.0;
         input.feet.x = 20.0;
         let cut = camera.update(&input, &mut ground);
-        assert!((cut.pivot.x - 19.5).abs() < 1e-6);
+        assert!((cut.pivot.x - (20.0 - on_foot::CLOSE_SHOULDER)).abs() < 1e-6);
         ground.wall_z = Some(-1.5);
         let blocked = camera.update(&input, &mut ground);
         assert!(blocked.position.z > -1.5, "{blocked:?}");

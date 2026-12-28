@@ -315,6 +315,11 @@ pub struct Player {
     pub camera_feel: camera::feel::FeelSwitches,
     /// Where the lens is between the chase view and the eye (`camera::view_blend`); the host's.
     pub view_blend: Option<f64>,
+    /// The walking head in first person, and where the feet were for it (the host's).
+    pub head_bob: camera::HeadBob,
+    pub head_bob_feet: Option<DVec3>,
+    /// The head moves with the steps in first person (play; `--no-head-bob`).
+    pub head_bob_on: bool,
     drive_feel: camera::feel::DriveFeel,
     drive_feel_body: Option<RigidBodyHandle>,
     shake: camera::feel::Shake,
@@ -348,6 +353,12 @@ struct StepPoses {
 /// driven (a teleport, a reset, entering or leaving a car): it is drawn where it is now.
 const BLEND_JUMP_M: f64 = 3.0;
 const BLEND_JUMP_RAD: f64 = 0.6;
+
+/// Metres to the right at which the road steps up onto a kerb (`height`: the surface that
+/// far to the right), found within 12 m.
+fn kerb_right(height: impl Fn(f64) -> f64) -> Option<f64> {
+    (6..240).map(|k| f64::from(k) * 0.05).find(|&s| (0.06..0.35).contains(&(height(s) - height(s - 0.1))))
+}
 
 impl Player {
     pub fn new(feet: DVec3, yaw: f64) -> Self {
@@ -399,6 +410,9 @@ impl Player {
             on_foot_trial: None,
             camera_feel: Default::default(),
             view_blend: None,
+            head_bob: Default::default(),
+            head_bob_feet: None,
+            head_bob_on: false,
             drive_feel: Default::default(),
             drive_feel_body: None,
             shake: Default::default(),
@@ -618,8 +632,20 @@ impl Player {
         let half_y = ((spec.height - UNDER_M) * 0.5).max(0.2);
         let body = Cuboid::new(Vector::new((spec.width * 0.5 + 0.15) as f32, half_y as f32, (spec.length * 0.5 + 0.25) as f32));
         let filter = QueryFilter::default().groups(InteractionGroups::new(Group::ALL, layer::WORLD | layer::VEHICLE, InteractionTestMode::And));
+        // parked: the right-hand wheels a hand's width from the right-hand kerb, where there is one
+        let right = (-yaw.cos(), yaw.sin());
+        let kerb_at = |px: f64, pz: f64| kerb_right(|s| world.surface_beside(from, px + right.0 * s, pz + right.1 * s));
+        /// Tyre's outer half width past the wheel's middle, and the gap kept to the kerb, m.
+        const TYRE_M: f64 = 0.11;
+        const KERB_GAP_M: f64 = 0.22;
         (0..=24).flat_map(|k| if k == 0 { vec![0.0] } else { vec![f64::from(k), -f64::from(k)] }).find_map(|along| {
-            let (px, pz) = (x + yaw.sin() * along, z + yaw.cos() * along);
+            let (mut px, mut pz) = (x + yaw.sin() * along, z + yaw.cos() * along);
+            if let Some(kerb) = kerb_at(px, pz) {
+                // (the step is found 0.05 to 0.1 m past the kerb's face)
+                let over = kerb - 0.07 - (spec.track_front * 0.5 + TYRE_M + KERB_GAP_M);
+                px += right.0 * over;
+                pz += right.1 * over;
+            }
             let y = world.surface_beside(from, px, pz);
             if !y.is_finite() || (y - from.y).abs() > 4.0 {
                 return None;
@@ -2122,6 +2148,15 @@ mod tests {
         fn surface_tile(&self, _key: TileKey) -> Option<SurfaceMesh> {
             None
         }
+    }
+
+    #[test]
+    fn a_car_is_put_along_the_right_hand_kerb() {
+        // the road at 0, the walk 15 cm up from 3.2 m to the right; a ramp is no kerb
+        let kerb = kerb_right(|s| if s >= 3.2 { 0.15 } else { 0.0 }).expect("a kerb");
+        assert!((3.2..3.31).contains(&kerb), "{kerb}");
+        assert_eq!(kerb_right(|s| s * 0.05), None);
+        assert_eq!(kerb_right(|s| if s >= 3.2 { 1.0 } else { 0.0 }), None, "a wall is no kerb");
     }
 
     #[test]

@@ -74,18 +74,27 @@ struct Parked {
     speed_kmh: f64,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum View {
+    First,
+    Third,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 enum Step {
     Wait { s: f64 },
     Turn { heading: f64, #[serde(default)] pitch: f64, s: f64 },
-    Walk { to: [f64; 2], #[serde(default = "pace")] pace: f64 },
+    Walk { to: [f64; 2], #[serde(default = "pace")] pace: f64, view: Option<View>, #[serde(default)] jog: bool },
     Use {},
     Car {},
     Ticket {},
     View { third: bool },
     Drive { path: Vec<[f64; 2]>, #[serde(default = "kmh")] kmh: f64 },
     Ride { stops: u32 },
+    /// The rail clock put this much ahead: a join, made in the tunnel's dark.
+    Cut { ahead_s: f64 },
 }
 
 fn pace() -> f64 {
@@ -105,7 +114,7 @@ pub(super) fn parse(c: &Value) -> Result<Option<Spec>> {
             Step::Wait { s } | Step::Turn { s, .. } => ensure!((0.0..=600.0).contains(s), "player: s is 0 to 600"),
             Step::Walk { pace, .. } => ensure!((0.1..=1.0).contains(pace), "player: pace is 0.1 to 1"),
             Step::Drive { path, kmh } => ensure!(path.len() >= 2 && (1.0..=200.0).contains(kmh), "player: a drive needs two points and 1 to 200 km/h"),
-            Step::Use {} | Step::Car {} | Step::Ticket {} | Step::View { .. } => {}
+            Step::Use {} | Step::Car {} | Step::Ticket {} | Step::View { .. } | Step::Cut { .. } => {}
             Step::Ride { stops } => ensure!((1..=10).contains(stops), "player: stops is 1 to 10"),
         }
     }
@@ -210,6 +219,8 @@ pub(super) struct Foot {
     lanes: std::collections::HashMap<usize, super::clip_lane::LaneRoute>,
     /// The stop sign stood at and for how long.
     waited: (usize, f64),
+    /// (`cut`) How far the rail clock has been put ahead.
+    skip_s: f64,
     /// The clip's `rail_time_s` at this frame.
     pub(super) rail_s: Option<f64>,
     pilot: Option<DrivePilot>,
@@ -303,6 +314,7 @@ impl Foot {
         let mut player = Player::new(start, yaw);
         // play's own camera settings: the close third-person camera, the weighted drive camera
         player.on_foot_cam.close_follow = true;
+        player.head_bob_on = true;
         player.camera_feel = eo_player::camera::feel::FeelSwitches { on: true, no_shake: true };
         player.step_blend = crate::agents::PLAYER_INTERP.load(std::sync::atomic::Ordering::Relaxed);
         if let Some(car) = &spec.car {
@@ -326,7 +338,7 @@ impl Foot {
         let pitch = -spec.pitch.to_radians();
         player.pitch = pitch;
         let view = CameraView { eye: start + DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M), forward: DVec3::new(yaw.sin(), 0.0, yaw.cos()), fov_deg: f64::from(eo_render::camera::GAME_FOV_Y_DEG), body_visible: false, roll: 0.0 };
-        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), prompt: None, troubles: vec![], third: false, gap: None, lanes: Default::default(), waited: (usize::MAX, 0.0), ridden: (0, false), pressed: false, keys: Default::default(), rail_s: None, pilot: None, view, ray: None, step: 0, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
+        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), prompt: None, troubles: vec![], third: false, skip_s: 0.0, gap: None, lanes: Default::default(), waited: (usize::MAX, 0.0), ridden: (0, false), pressed: false, keys: Default::default(), rail_s: None, pilot: None, view, ray: None, step: 0, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
     }
 
     /// The body held at its start while the houses round it open (a seated one stays seated).
@@ -464,14 +476,23 @@ impl Foot {
             let cars = match io.as_deref_mut() {
                 Some(io) => {
                     let (time, cars) = match self.rail_s {
-                        Some(t) => (t, io.agents.trains.as_ref().map_or_else(Vec::new, |n| n.cars_about(near, t))),
+                        Some(t) => (t + self.skip_s, io.agents.trains.as_ref().map_or_else(Vec::new, |n| n.cars_about(near, t + self.skip_s))),
                         None => io.agents.train_cars(near),
                     };
                     io.agents.rail_view_time = Some(time);
                     cars
                 }
-                None => rail.zip(self.rail_s).map_or_else(Vec::new, |(n, t)| n.cars_about(near, t)),
+                None => rail.zip(self.rail_s).map_or_else(Vec::new, |(n, t)| n.cars_about(near, t + self.skip_s)),
             };
+            // the car ridden is followed wherever it is (a `cut` moves it far down the line)
+            let mut cars = cars;
+            if let Some(id) = self.player.aboard.as_ref().map(|a| a.car.id)
+                && !cars.iter().any(|c| c.id == id)
+                && let Some(t) = self.rail_s
+                && let Some(car) = io.as_deref().map_or(rail, |io| io.agents.trains.as_ref()).and_then(|n| n.car_by_id(id, t + self.skip_s))
+            {
+                cars.push(car);
+            }
             self.player.set_train_cars(cars);
             // the look goes with the car through its curves
             let turned_by = self.player.yaw - yaw;
@@ -572,7 +593,11 @@ impl Foot {
                 done = self.step_s >= *s;
                 input.handbrake = driving;
             }
-            Some(Step::Walk { to, pace }) => {
+            Some(Step::Walk { to, pace, view, jog }) => {
+                input.sprint = *jog;
+                if let Some(view) = view {
+                    self.third = matches!(view, View::Third);
+                }
                 let (dx, dz) = (to[0] - feet.x, to[1] - feet.z);
                 let left = dx.hypot(dz);
                 if left > THERE_M {
@@ -606,6 +631,10 @@ impl Foot {
             }
             Some(Step::View { third }) => {
                 self.third = *third;
+                done = true;
+            }
+            Some(Step::Cut { ahead_s }) => {
+                self.skip_s += *ahead_s;
                 done = true;
             }
             Some(Step::Ticket {}) => {
@@ -1134,7 +1163,8 @@ mod tests {
             }
         }
         // the dwells at the Muni platform: every car there with its doors open
-        let near = DVec3::new(1960.0, built.level_y[&-2], -1625.0);
+        let near: Vec<f64> = std::env::var("F4_NEAR").map_or(vec![1960.0, -1625.0], |v| v.split(',').map(|x| x.parse().unwrap()).collect());
+        let near = DVec3::new(near[0], built.level_y[&-2], near[1]);
         let mut last = 0u64;
         for k in 0..2400 {
             let t = f64::from(k) * 0.5;
