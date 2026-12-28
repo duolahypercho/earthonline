@@ -3284,6 +3284,11 @@ impl SkyGpu {
         !crate::room_base::one_meter() && self.state.lock().unwrap().station.is_some_and(|z| z.weight(eye) >= 1.0)
     }
 
+    /// The street's height over an eye inside a station's plan.
+    pub(crate) fn street_over(&self, eye: [f32; 3]) -> Option<f32> {
+        self.state.lock().unwrap().station.filter(|z| (z.min[0]..=z.max[0]).contains(&eye[0]) && (z.min[1]..=z.max[1]).contains(&eye[2])).map(|z| z.datum_y)
+    }
+
     /// Smooth `0..1` underground station adaptation weight (`StationZone::weight`, `0.0` outdoors).
     pub fn station_weight(&self, eye: glam::Vec3) -> f64 {
         self.state.lock().unwrap().station.map_or(0.0, |z| z.weight(eye))

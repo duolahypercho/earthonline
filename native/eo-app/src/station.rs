@@ -1419,6 +1419,37 @@ mod tests {
         }
     }
 
+    /// From the street down the stair to the lowest platform, and at every step between: what follows
+    /// the camera indoors comes on by and by. It came on in one picture at the concourse's ceiling,
+    /// and the shadows on the stair went black.
+    #[test]
+    fn the_way_down_from_the_street_is_no_step() {
+        let spec: StationLights = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../public/assets/stations/embarcadero/embarcadero-lights.json")).unwrap()).unwrap();
+        let rooms: Vec<_> = spec.volumes.iter().map(|v| eo_render::room_base::RoomSpec {
+            origin: v.origin_xz, across: v.across_xz, back: v.back_xz, size: v.extent_xz, floor: v.floor_y, top: spec.top_of(v), closed: true, ..Default::default()
+        }.volume(None).unwrap()).collect();
+        let c = &spec.volumes[0];
+        // (the middle of the plan, inside every level's)
+        let mid = |k: usize| (c.origin_xz[k] + c.across_xz[k] * c.extent_xz[0] / 2.0 + c.back_xz[k] * c.extent_xz[1] / 2.0) as f32;
+        // (the concourse lies 5.8 m under the street, `subway_deck`)
+        let street = Some((c.floor_y + 5.8) as f32);
+        let share = |y: f64| eo_render::interior_volumes::eye_share(&rooms, [mid(0), y as f32, mid(1)], street);
+        let (top, bottom) = (c.ceil_y + 2.5, spec.volumes[2].floor_y + 1.0);
+        let steps = ((top - bottom) / 0.01) as usize;
+        let mut last = 0.0;
+        for i in 0..=steps {
+            let y = top - i as f64 * 0.01;
+            let s = share(y);
+            // (a stair is walked down at under 1 cm a picture)
+            assert!(s >= last && s - last < 0.02, "at {y:.2}: {last} to {s}");
+            last = s;
+        }
+        assert_eq!((share(top), share(c.floor_y + 1.7), last), (0.0, 1.0, 1.0));
+        // a room on the street has no way in through its ceiling: the lens under it is in the room
+        let high = [mid(0), (c.ceil_y - 0.1) as f32, mid(1)];
+        assert_eq!(eo_render::interior_volumes::eye_share(&rooms, high, None), 1.0);
+    }
+
     #[test]
     fn a_baked_vertex_carries_its_mark_and_its_code() {
         let n = eo_assets::glb::pack_normal(glam::Vec3::Y);

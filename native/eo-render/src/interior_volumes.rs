@@ -132,6 +132,25 @@ pub(crate) fn interior_bounds(active: &[InteriorVolume]) -> InteriorBounds {
     rows
 }
 
+/// The height over a floor that every standing eye is under, m.
+const UNDER_CEILING_M: f32 = 2.2;
+
+/// How far inside the rooms the eye stands, for all that follows the camera indoors (the meter, the
+/// shadows' lift, the white): 0 in none. No step on any way in: a step in from an open side, and
+/// where the eye is under a street (`street`: its height there) down from the top of the highest
+/// room, which the stairs come in by.
+pub fn eye_share(rooms: &[InteriorVolume], eye: [f32; 3], street: Option<f32>) -> f32 {
+    let from_above = |v: &InteriorVolume| street.is_some_and(|y| v.y_bounds_flags[1] < y) && ![0.1, 0.6].iter().any(|up| {
+        let p = [eye[0], v.y_bounds_flags[1] + up, eye[2]];
+        rooms.iter().any(|r| r.contains(p))
+    });
+    let share = |v: &InteriorVolume| match v.meter_share(eye) {
+        s if s > 0.0 && from_above(v) => s * v.from_above(eye),
+        s => s,
+    };
+    rooms.iter().map(share).fold(0.0, f32::max)
+}
+
 impl InteriorVolume {
     /// Build an oriented interior volume from a ground-floor origin and basis vectors
     /// (`across_xz`, `back_xz`: world XZ per local metre), local extent `[width_x, depth_z]`,
@@ -339,6 +358,14 @@ impl InteriorVolume {
             .fold(1.0, f32::min)
     }
 
+    /// How far down from its top an eye has come in, 0..1: by a stair through the ceiling one is in
+    /// the room only by and by. All of it at a standing eye's height, however low the room.
+    fn from_above(&self, eye: [f32; 3]) -> f32 {
+        let [floor, top, ..] = self.y_bounds_flags;
+        let way = (top - floor - UNDER_CEILING_M).max(0.05);
+        eo_look::math::smoothstep(0.0, f64::from(way), f64::from(top - eye[1])) as f32
+    }
+
     /// (`--room-exposure`) 0..1: how far an eye outside is looking into this room: its nearest
     /// wall within reach (all of it at 2.5 m, none from 6 m) and in the middle of the frame (all
     /// within 12 deg of `forward`, none past 35). Inside the box it is the eye's share that counts.
@@ -349,6 +376,10 @@ impl InteriorVolume {
         }
         let [x, z] = self.world_to_local([eye[0], eye[2]]);
         let [.., w, d] = self.origin_extent;
+        // over its ceiling there is no door to look in at
+        if eye[1] > self.y_bounds_flags[1] && (0.0..=w).contains(&x) && (0.0..=d).contains(&z) {
+            return 0.0;
+        }
         // local to world: the inverse of `inv_basis`
         let [a, b, c, e] = self.inv_basis;
         let det = a * e - b * c;
