@@ -51,6 +51,10 @@ const SHOP: &[(&str, &str)] = &[
 fn apply(mut source: String, table: &[(&str, &str)]) -> String {
     if on() {
         for (old, new) in table {
+            // (a build whose rooms draw no people of their own has neither of their lines)
+            if old.starts_with("who.") && !source.contains("who.night") {
+                continue;
+            }
             assert!(source.contains(old), "--true-sources: {old}");
             source = source.replace(old, new);
         }

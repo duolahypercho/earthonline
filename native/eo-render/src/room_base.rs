@@ -219,8 +219,8 @@ const PANE_FROM_ROOM: &str = "    if ((m.flags & F_GLASS) != 0u && (m.flags & F_
 /// The bounce off the grass and the sky that landmarks' faces take outdoors (draw.wgsl): 4 to 5
 /// percent of the sun on the ground, with no look at whether the face is in a room. It was the
 /// Ferry hall's ceiling and walls at 400 to 900 cd/m2 over a black floor.
-const OUTDOOR_BOUNCE: &str = "            if (dp_tag != -2 && (m.flags & F_GLASS) == 0u) {\n                let day_f";
-const OUTDOOR_BOUNCE_OUT: &str = "            if (dp_tag != -2 && (m.flags & F_GLASS) == 0u && !ivf_room()) { // (`--interior-light`)\n                let day_f";
+const OUTDOOR_BOUNCE: &str = "            if (!TRUE_SOURCES && dp_tag != -2 && (m.flags & F_GLASS) == 0u) {\n                let day_f";
+const OUTDOOR_BOUNCE_OUT: &str = "            if (!TRUE_SOURCES && dp_tag != -2 && (m.flags & F_GLASS) == 0u && !ivf_room()) { // (`--interior-light`)\n                let day_f";
 
 /// draw.wgsl with the base's switch `on`: the station's baked light and the Beaver Street house's
 /// baked window, lamp, wall and porch light give way to the lamps and the rays.
