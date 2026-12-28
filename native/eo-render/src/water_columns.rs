@@ -15,17 +15,28 @@ use bytemuck::Zeroable;
 use std::sync::{Arc, Mutex};
 
 pub const WEDGES: usize = 1024;
-pub const KEPT: usize = 16;
-/// The kept lamps and the rest's one record (sky_fx.wgsl `FX_SLOTS`).
-pub const SLOTS: usize = KEPT + 1;
+pub const KEPT: usize = 14;
+/// The kept lamps and the rest's records (sky_fx.wgsl `FX_SLOTS`): one for
+/// each range of distances, so no sum of a near and a far shore stands for a
+/// place between them, over open water.
+pub const SLOTS: usize = KEPT + BANDS;
+const BANDS: usize = 3;
+const BAND_M: [f32; BANDS - 1] = [1500.0, 5000.0];
+
+fn band(dist: f32) -> usize {
+    BAND_M.iter().filter(|&&edge| dist > edge).count()
+}
 /// `FarLamp::pad` of a light that shines all ways (no lantern's cut-off).
 pub const ALL_ROUND: f32 = 2.0;
-/// `FarLamp::pad` of a wedge's summed record. A kept lamp's `pad` is the
+/// A summed record's `pad` is negative: -(1 + its mirror points' spread in
+/// depression, rad). A kept lamp's `pad` is the
 /// half angle (rad) it is listed over: its column is drawn no wider, so no
 /// wedge's edge can cut it.
-const REST: f32 = -1.0;
 /// The widest a listed column spreads either side of its lamp's bearing (rad).
-const WIDEST: f32 = 0.02;
+const WIDEST: f32 = 0.04;
+/// The summed rest thins sideways over at least this either side (rad), so a
+/// field of lamps ends with its last lamps' fall-off and at no line.
+const REST_SPREAD: f32 = 0.035;
 /// The eye moves this far (m) before the lists are made again.
 const MOVED_M: f32 = 3.0;
 
@@ -53,6 +64,11 @@ impl Lists {
 fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// sky_fx.wgsl `fx_column_width`: one sigma of a column's half width (rad).
+pub fn column_width(across: f32, h: f32, dist: f32) -> f32 {
+    (2.0 * across * h / dist.max(1.0)).max(0.0012)
 }
 
 /// The lists for an eye at `eye` over a sea at `sea_y`; `wind`: the wind's
@@ -97,28 +113,27 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
             continue;
         }
         let slope = crate::long_reflections::slopes([dx / dist, dz / dist], wind);
-        // three sigma of the column as an angle at the eye, a quarter of the
-        // way to its mirror point: a column widens toward the viewer
-        let xn = (0.25 * xs).max((3.0 * he).min(xs));
-        let half = 2.0 * slope[1] * he.atan2(xn) / (1.0 / xn + 1.0 / (dist - xn).max(1.0));
-        let angle = (3.0 * half / xn).clamp(step, WIDEST);
+        // the column's angular half width: the slopes across the view turn the
+        // image by 2 sigma h / dist, nearly the same all the way to the eye
+        let angle = (4.5 * column_width(slope[1], hl, dist)).clamp(step, WIDEST);
         let az = dz.atan2(dx).rem_euclid(std::f32::consts::TAU);
-        let first = ((az - angle) / step).floor() as i64;
-        let last = ((az + angle) / step).floor() as i64;
+        let spread = angle.max(REST_SPREAD);
+        let first = ((az - spread) / step).floor() as i64;
+        let last = ((az + spread) / step).floor() as i64;
         // its light's shares over those wedges: a tent about its bearing
-        let tent = |n: i64| (1.0 - ((n as f32 + 0.5) * step - az).abs() / (angle + step)).max(0.0);
+        let tent = |n: i64| (1.0 - ((n as f32 + 0.5) * step - az).abs() / (spread + step)).max(0.0);
         let whole: f32 = (first..=last).map(tent).sum();
         columns.push(Column { lamp: i as u32, cd, strength, angle, az, first, last, whole, dist, hl });
     }
     let wrap = |n: i64| n.rem_euclid(WEDGES as i64) as usize;
-    let tent = |c: &Column, n: i64| (1.0 - ((n as f32 + 0.5) * step - c.az).abs() / (c.angle + step)).max(0.0) / c.whole;
+    let tent = |c: &Column, n: i64| (1.0 - ((n as f32 + 0.5) * step - c.az).abs() / (c.angle.max(REST_SPREAD) + step)).max(0.0) / c.whole;
     // the columns: in every [`CELL`] wedges the [`PER_CELL`] lamps that lay the
     // most light, chosen by the lamp and not by the wedge, so a column is
     // whole over its width (a choice that differs between neighbouring wedges
     // is a hard edge)
-    let mut cells = vec![(0f32, 0u32, [(0f32, usize::MAX); PER_CELL]); WEDGES / CELL];
+    let mut cells = vec![(0f32, 0u32, [(0f32, usize::MAX); PER_CELL]); WEDGES.div_ceil(CELL)];
     for (i, c) in columns.iter().enumerate() {
-        let cell = &mut cells[(c.az / step) as usize % WEDGES / CELL];
+        let cell = &mut cells[(c.az / step) as usize % WEDGES.div_ceil(CELL)];
         cell.0 += c.strength;
         cell.1 += 1;
         let low = (0..PER_CELL).min_by(|&a, &b| cell.2[a].0.total_cmp(&cell.2[b].0)).unwrap_or(0);
@@ -139,8 +154,9 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
     }
     // per wedge: the kept (score, lamp, its candela toward the eye, angle)
     let mut kept: Vec<Vec<(f32, u32, f32, f32)>> = vec![Vec::with_capacity(KEPT); WEDGES];
-    // per wedge, the rest: summed colour x candela, weight, distance, height
-    let mut rest = vec![[0f32; 6]; WEDGES];
+    // per wedge and range, the rest: summed colour x candela, weight, the
+    // mirror point's depression and its square, height
+    let mut rest = vec![[0f32; 7]; WEDGES * BANDS];
     for (c, &own) in columns.iter().zip(&owns) {
         let l = &lamps[c.lamp as usize];
         for n in c.first..=c.last {
@@ -148,20 +164,22 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
             crossing[w] += 1;
             let share = tent(c, n);
             let mut add_rest = |part: f32, cd: f32, lamp: &FarLamp, strength: f32, dist: f32, hl: f32| {
-                let r = &mut rest[w];
+                let r = &mut rest[w * BANDS + band(dist)];
+                let seen = (he + hl).atan2(dist);
                 for k in 0..3 {
                     r[k] += lamp.color[k] * cd * part;
                 }
                 let weight = strength * part;
                 r[3] += weight;
-                r[4] += weight * dist;
-                r[5] += weight * hl;
+                r[4] += weight * seen;
+                r[5] += weight * seen * seen;
+                r[6] += weight * hl;
             };
             add_rest(share * (1.0 - own), c.cd, l, c.strength, c.dist, c.hl);
-            if own <= 0.0 {
+            let off = ((n as f32 + 0.5) * step - c.az).abs();
+            if own <= 0.0 || n < ((c.az - c.angle) / step).floor() as i64 || n > ((c.az + c.angle) / step).floor() as i64 {
                 continue;
             }
-            let off = ((n as f32 + 0.5) * step - c.az).abs();
             let score = c.strength * own * (-0.5 * (off / (c.angle / 3.0)).powi(2)).exp();
             let mine = (score, c.lamp, c.cd * own, c.angle);
             let list = &mut kept[w];
@@ -200,16 +218,23 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
             reach = reach.max((l.pos[0] - eye[0]).hypot(l.pos[2] - eye[2]));
             n += 1;
         }
-        let r = rest[w];
-        let has_rest = r[3] > 0.0;
-        if has_rest {
-            let (d, h) = (r[4] / r[3], r[5] / r[3]);
+        let mut rests = 0;
+        for r in &rest[w * BANDS..(w + 1) * BANDS] {
+            if r[3] <= 0.0 {
+                continue;
+            }
+            // at the distance whose mirror point lies where the sum's do, and
+            // as deep in the view as they are spread
+            let (seen, h) = (r[4] / r[3], r[6] / r[3]);
+            let spread = (r[5] / r[3] - seen * seen).max(0.0).sqrt();
+            let d = (he + h) / seen.tan().max(1e-6);
             let az = (w as f32 + 0.5) * step;
-            records[base + n] = FarLamp { pos: [eye[0] + d * az.cos(), sea_y + h, eye[2] + d * az.sin()], candela: 1.0, color: [r[0], r[1], r[2]], pad: REST };
+            records[base + n] = FarLamp { pos: [eye[0] + d * az.cos(), sea_y + h, eye[2] + d * az.sin()], candela: 1.0, color: [r[0], r[1], r[2]], pad: -(1.0 + spread) };
             reach = reach.max(d);
             n += 1;
+            rests += 1;
         }
-        records[w].pos = [reach, n as f32, f32::from(u8::from(has_rest))];
+        records[w].pos = [reach, n as f32, rests as f32];
         if let Some([u, c, x, z]) = wind {
             records[w].color = [u, c, 0.0];
             records[w].candela = x;
@@ -230,7 +255,7 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
 }
 
 /// Columns are chosen by cells of this many wedges (0.7 deg), this many a cell.
-const CELL: usize = 2;
+const CELL: usize = 3;
 const PER_CELL: usize = 2;
 
 struct Column {
@@ -332,7 +357,7 @@ mod tests {
         eprintln!("columns: reads uncapped {b}/{bm}, capped {a}/{am}");
         assert!(bm > 100 && am <= SLOTS as u32 && a > 0);
         // the summed records carry the colour x candela of what they stand for
-        let rest: f32 = (0..WEDGES).flat_map(|w| (0..SLOTS).map(move |k| WEDGES + w * SLOTS + k)).map(|i| lists.records[i]).filter(|r| r.pad == REST).map(|r| r.color[0]).sum();
+        let rest: f32 = (0..WEDGES).flat_map(|w| (0..SLOTS).map(move |k| WEDGES + w * SLOTS + k)).map(|i| lists.records[i]).filter(|r| r.pad < 0.0).map(|r| r.color[0]).sum();
         let all: f32 = lamps.iter().map(|l| l.candela).sum();
         assert!(rest > 0.2 * all && rest <= all, "{rest} of {all}");
     }
@@ -353,17 +378,30 @@ mod tests {
         }
     }
 
-    /// The bridge view's fault: a high lamp near the eye, its column five times
-    /// wider than at its mirror point where it nears the viewer.
+    /// A column keeps one angular width down its length (no point at its
+    /// start), and the lists hold the lamps' light whole: what is kept and
+    /// what is summed add to what the lamps give.
     #[test]
-    fn a_column_widens_toward_the_viewer_within_what_is_listed() {
-        let (he, dist, hl, across) = (9.0f32, 800.0f32, 60.0f32, 0.05f32);
-        let half = |x: f32| 2.0 * across * he.atan2(x) / (1.0 / x + 1.0 / (dist - x));
-        let xs = dist * he / (he + hl);
-        let lists = build(&[FarLamp { pos: [dist, hl - 0.55, 0.0], candela: 600.0, color: [1.0; 3], pad: 0.0 }], [0.0, he - 0.55, 0.0], -0.55, None);
-        let angle = lists.records[WEDGES].pad;
-        assert!(half(0.25 * xs) / (0.25 * xs) > 3.0 * half(xs) / xs);
-        assert!(angle >= (3.0 * half(0.25 * xs) / (0.25 * xs)).min(WIDEST) - 1e-4, "{angle}");
+    fn a_column_is_listed_wide_enough_and_no_light_is_made_or_lost() {
+        let lamps: Vec<FarLamp> = (-8..=8).map(|i| FarLamp { pos: [800.0, 70.0, 20.0 * i as f32], candela: 600.0, color: [1.0; 3], pad: ALL_ROUND }).collect();
+        let lists = build(&lamps, [0.0, 9.0, 0.0], -0.55, None);
+        let mut kept: Vec<FarLamp> = Vec::new();
+        let mut summed = 0.0;
+        for w in 0..WEDGES {
+            let (n, rests) = (lists.records[w].pos[1] as usize, lists.records[w].pos[2] as usize);
+            for k in 0..n {
+                let r = lists.records[WEDGES + w * SLOTS + k];
+                if k >= n - rests {
+                    summed += r.color[0] * r.candela;
+                } else if !kept.iter().any(|o| o.pos == r.pos) {
+                    assert!(r.pad >= 4.5 * column_width(0.05, 70.55, 800.0) - 1e-3, "{}", r.pad);
+                    kept.push(r);
+                }
+            }
+        }
+        let total = kept.iter().map(|r| r.candela).sum::<f32>() + summed;
+        let want = 600.0 * lamps.len() as f32;
+        assert!((total / want - 1.0).abs() < 0.02, "{total} of {want}");
     }
 
     /// A crowded far shore: the brightest lamps of each cell stand as their own
@@ -466,6 +504,134 @@ mod tests {
         for src in [crate::sky::fx_source(&crate::look::look_common_source()), crate::look::city_shader_source()] {
             let m = wgpu::naga::front::wgsl::parse_str(&on(src)).unwrap();
             wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&m).unwrap();
+        }
+    }
+
+    /// sky_fx.wgsl `fx_column_light`, down a bearing: the light a record lays
+    /// at the depression `a` (rad) below the horizon.
+    fn glow(r: &FarLamp, he: f32, sea_y: f32, a: f32) -> f32 {
+        let (d, h) = (r.pos[0].hypot(r.pos[2]), r.pos[1] - sea_y);
+        let a0 = (he + h).atan2(d);
+        let extra = if r.pad < 0.0 { -r.pad - 1.0 } else { 0.0 };
+        let mut sig = (2.0 * crate::long_reflections::SET_SLOPE[0] * h / (he + h)).hypot(extra).max(0.0015);
+        if a < a0 {
+            sig *= 0.5;
+        }
+        let x0 = d * he / (he + h);
+        let near = (d - x0).powi(2) + h * h;
+        // (sky_fx.wgsl `fx_smith_beckmann`, of the view and of the lamp: most of
+        // a grazing sea is hidden behind its own waves)
+        let smith = |c: f32| {
+            let m = crate::long_reflections::SET_SLOPE[0].hypot(crate::long_reflections::SET_SLOPE[1]);
+            let k = c / (m * (1.0 - c * c).max(1e-8).sqrt());
+            if k >= 1.6 { 1.0 } else { (3.535 * k + 2.181 * k * k) / (1.0 + 2.276 * k + 2.577 * k * k) }
+        };
+        let (nv, nl) = (a0.sin().max(1e-3), a0.sin().max(1e-3));
+        let peak = r.candela * r.color[0] * (0.02 + 0.98 * (1.0 - a0.sin()).powi(5)) * smith(nv) * smith(nl) / (near * nv);
+        peak * (-0.5 * ((a - a0) / sig).powi(2)).exp()
+    }
+
+    #[test]
+    fn the_summed_glow_is_brightest_at_the_mirror_point_from_every_height() {
+        let sea = -0.55f32;
+        // a far shore 6 km off and our own waterfront 900 m off, on one bearing
+        let group = |d: f32, n: u64| {
+            (0..n).map(move |i| {
+                let u = |k: u32| (i.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(k * 17) >> 40) as f32 / (1 << 24) as f32;
+                let (az, d) = ((u(1) - 0.5) * 0.3, d + 60.0 * (u(2) - 0.5));
+                FarLamp { pos: [d * az.cos(), sea + 9.0, d * az.sin()], candela: 1000.0, color: [1.0; 3], pad: crate::far_shore_lights::MARK }
+            })
+        };
+        for he in [2.0f32, 30.0, 120.0, 270.0] {
+            for shores in [&[6000.0f32][..], &[900.0, 6000.0]] {
+                let lamps: Vec<FarLamp> = shores.iter().flat_map(|&d| group(d, 4000)).collect();
+                let lists = build(&lamps, [0.0, he + sea, 0.0], sea, None);
+                let records: Vec<FarLamp> = (0..lists.records[0].pos[1] as usize).map(|k| lists.records[WEDGES + k]).collect();
+                let step = 2e-5f32;
+                let top = (he + 9.0).atan2(shores[0]) * 1.6;
+                let profile: Vec<f32> = (1..(top / step) as usize).map(|i| records.iter().map(|r| glow(r, he, sea, i as f32 * step)).sum()).collect();
+                let best = profile.iter().cloned().fold(0.0, f32::max);
+                let peaks: Vec<f32> = (1..profile.len() - 1).filter(|&i| profile[i] > profile[i - 1] && profile[i] >= profile[i + 1] && profile[i] > 0.01 * best).map(|i| (i + 1) as f32 * step).collect();
+                assert!(best > 0.0 && !peaks.is_empty(), "{he}: {peaks:?}");
+                for a in &peaks {
+                    // within 30 m of a shore's mirror point, as an angle there,
+                    // or no brighter than at that point (from a low eye the
+                    // spread is so wide the top is flat to the last bit)
+                    let near = shores.iter().any(|&d| {
+                        let mirror = (he + 9.0).atan2(d);
+                        let at = ((mirror / step) as usize).saturating_sub(1).min(profile.len() - 1);
+                        (a - mirror).abs() <= 30.0 / d * mirror + 2.0 * step || profile[(a / step) as usize - 1] <= 1.001 * profile[at]
+                    });
+                    assert!(near, "eye {he}: a peak at {a} rad, shores {shores:?}");
+                }
+                // and the top is at a mirror point: nothing anywhere is brighter
+                let at_mirrors = shores.iter().map(|&d| profile[(((he + 9.0).atan2(d) / step) as usize).saturating_sub(1)]).fold(0.0, f32::max);
+                assert!(best <= 1.03 * at_mirrors, "eye {he}: {best} against {at_mirrors} at the mirror points");
+            }
+        }
+    }
+
+    /// The columns drawn on the CPU (sky_fx.wgsl `far_column_fs` without its
+    /// glints) to `$WATER_DRAW/columns-<eye>.pgm`: a row of bridge lamps and a
+    /// far shore.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn draw_the_columns_from_two_heights() {
+        let sea = -0.55f32;
+        let mut lamps: Vec<FarLamp> = (0..24).map(|i| FarLamp { pos: [500.0 + 60.0 * i as f32, sea + 70.0, -330.0 + 28.0 * i as f32], candela: 600.0, color: [1.0; 3], pad: ALL_ROUND }).collect();
+        for i in 0..6000u64 {
+            let u = |k: u32| (i.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(k * 17) >> 40) as f32 / (1 << 24) as f32;
+            let (az, d) = (0.05 + 0.6 * u(1), 7000.0 + 2000.0 * u(2));
+            lamps.push(FarLamp { pos: [d * az.cos(), sea + 9.0, d * az.sin()], candela: 2000.0 * u(3), color: [1.0; 3], pad: crate::far_shore_lights::MARK });
+        }
+        let dir = std::env::var("WATER_DRAW").expect("WATER_DRAW: the folder to write to");
+        let step = std::f32::consts::TAU / WEDGES as f32;
+        for (he, top, low) in [(2.0f32, 0.0002f32, 0.16f32), (270.0, 0.02, 0.13)] {
+            let lists = build(&lamps, [0.0, he + sea, 0.0], sea, None);
+            let (wide, tall) = (960usize, 400usize);
+            let mut img = vec![0f32; wide * tall];
+            for py in 0..tall {
+                let a = top + (low - top) * py as f32 / tall as f32;
+                let x = he / a.tan();
+                for px in 0..wide {
+                    let az = -0.5 + 1.1 * px as f32 / wide as f32;
+                    let rel = [x * az.cos(), x * az.sin()];
+                    let turns = az.rem_euclid(std::f32::consts::TAU) / step;
+                    let w = turns as usize % WEDGES;
+                    let f = (turns - w as f32 - 0.5).clamp(-0.5, 0.5);
+                    let next = (w + if f > 0.0 { 1 } else { WEDGES - 1 }) % WEDGES;
+                    let mut sum = 0.0;
+                    for (j, share) in [(w, 1.0 - f.abs()), (next, f.abs())] {
+                        let (n, rests) = (lists.records[j].pos[1] as usize, lists.records[j].pos[2] as usize);
+                        for r in (n - rests..n).map(|k| lists.records[WEDGES + j * SLOTS + k]) {
+                            let d = r.pos[0].hypot(r.pos[2]);
+                            if x < d - 1.0 {
+                                sum += share * glow(&r, he, sea, a) * 2.5066 * column_width(0.05, r.pos[1] - sea, d) / step;
+                            }
+                        }
+                    }
+                    let (n, rests) = (lists.records[w].pos[1] as usize, lists.records[w].pos[2] as usize);
+                    for r in (0..n - rests).map(|k| lists.records[WEDGES + w * SLOTS + k]) {
+                        let d = r.pos[0].hypot(r.pos[2]);
+                        let line = [r.pos[0] / d, r.pos[2] / d];
+                        let along = rel[0] * line[0] + rel[1] * line[1];
+                        if along < 1.0 || along > d - 1.0 {
+                            continue;
+                        }
+                        let base = column_width(0.05, r.pos[1] - sea, d) * along;
+                        let wide_m = base.min(r.pad * along / 3.0);
+                        let off = -rel[0] * line[1] + rel[1] * line[0];
+                        sum += glow(&r, he, sea, (he / along).atan()) * (-0.5 * (off / wide_m).powi(2)).exp();
+                    }
+                    img[py * wide + px] = sum;
+                }
+            }
+            let mut sorted = img.clone();
+            sorted.sort_by(f32::total_cmp);
+            let white = sorted[(sorted.len() - 1) * 997 / 1000].max(1e-20);
+            let mut out = format!("P5\n{wide} {tall}\n255\n").into_bytes();
+            out.extend(img.iter().map(|v| ((v / white).min(1.0).powf(0.45) * 255.0) as u8));
+            std::fs::write(format!("{dir}/columns-{he:.0}.pgm"), out).unwrap();
         }
     }
 }

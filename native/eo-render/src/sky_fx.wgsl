@@ -679,9 +679,21 @@ struct FarRec {
 const FX_WEDGES: u32 = 1024u;
 const FX_SLOTS: u32 = 17u;
 
-// one sigma of the column's half width (m) at `x` m from under the eye, the lamp `reach` m off
-fn fx_column_half(x: f32, reach: f32, he: f32, across: f32) -> f32 {
-    return 2.0 * across * atan2(he, x) / (1.0 / x + 1.0 / max(reach - x, 1.0));
+// one sigma of a column's half width (rad): the slopes across the view turn a
+// lamp `h` up and `d` off by 2 sigma h / d (water_columns.rs `column_width`)
+fn fx_column_width(across: f32, h: f32, d: f32) -> f32 {
+    return max(2.0 * across * h / max(d, 1.0), 0.0012);
+}
+
+// the waves' glints, in the view's own angles so they stay ragged dashes near
+// and far: x across a column's edge (-0.5..0.5), y the light (mean 1)
+fn fx_glints(rel: vec2<f32>, he: f32) -> vec2<f32> {
+    let az = atan2(rel.y, rel.x);
+    let a = atan2(he, length(rel));
+    let t = skyu.wet.w;
+    let edge = fx_wave_noise(vec2<f32>(az / 0.011 + 17.0, a / 0.004 - t * 1.3)) - 0.5;
+    let body = 0.65 * fx_wave_noise(vec2<f32>(az / 0.007, a / 0.003 - t * 1.7)) + 0.35 * fx_wave_noise(vec2<f32>(az / 0.0031 + 5.0, a / 0.0014 + t * 2.3));
+    return vec2<f32>(edge, mix(1.0, 2.0 * smoothstep(0.3, 0.7, body), 0.75));
 }
 
 @vertex
@@ -706,39 +718,53 @@ fn far_column_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u3
     return out;
 }
 
-// one record's light at `x` m along its line at unit cross profile, faded
-// past the lobe's two sigma along the line and into the fog
-fn fx_column_light(l: FarRec, x: f32, line: vec2<f32>, he: f32, slope: vec2<f32>) -> vec3<f32> {
+// one record's light at `x` m along its line at unit cross profile: brightest
+// at the record's mirror point as the geometry gives it, falling in the view's
+// own angle by the slope's spread (2 sigma h / (he + h), narrower beyond the
+// point, toward the lamp) and by the spread of a sum's own mirror points
+// (`extra`, rad). Not the point lamp's light on the water under it: a sum
+// stands for lamps on land, and that drew a line of its own off the shore.
+fn fx_column_light(l: FarRec, x: f32, line: vec2<f32>, he: f32, slope: vec2<f32>, extra: f32) -> vec4<f32> {
     let lp = l.pos;
-    let k = atan(2.5 * slope.x);
-    let within = 1.0 - smoothstep(0.7 * k, k, abs(fx_tilt(x, max(length(lp.xz - skyu.eye.xz), 2.0), he, lp.y - SKY_SEA_Y)));
-    if (within <= 0.0) {
-        return vec3<f32>(0.0);
+    let d = max(length(lp.xz - skyu.eye.xz), 2.0);
+    let h = max(lp.y - SKY_SEA_Y, 0.5);
+    let a0 = atan2(he + h, d);
+    let a = atan2(he, x);
+    var sig = max(length(vec2<f32>(2.0 * slope.x * h / (he + h), extra)), 0.0015);
+    if (a < a0) {
+        sig = 0.5 * sig;
     }
+    let q = (a - a0) / sig;
+    if (abs(q) > 3.5) {
+        return vec4<f32>(0.0);
+    }
+    let at = skyu.eye.xz + line * (d * he / (he + h));
+    let lum = fx_glitter(vec3<f32>(at.x, SKY_SEA_Y, at.y), lp, l.color * (l.candela * skyu.bloom_w2.z * skyu.night.x * skyu.more.y * (1.0 - look.sources.x)));
     let on_line = skyu.eye.xz + line * x;
-    let lum = fx_glitter(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y), lp, l.color * (l.candela * skyu.bloom_w2.z * skyu.night.x * skyu.more.y * (1.0 - look.sources.x)));
     let vd = dot(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y) - skyu.eye.xyz, skyu.cam_fwd.xyz) * sky_path_density(SKY_SEA_Y - skyu.eye.y);
-    return lum * (within * (1.0 - lk_smooth(look.fog.x, look.fog.y, vd)));
+    return vec4<f32>(lum * (exp(-0.5 * q * q) * (1.0 - lk_smooth(look.fog.x, look.fog.y, vd))), 1.0 + 0.35 * clamp(q, 0.0, 2.0));
 }
 
-// the summed rest of wedge `w` at this pixel: the light of its lamps even over
-// the wedge's width
+// the summed rests of wedge `w` at this pixel: the light of their lamps even
+// over the wedge's width
 fn fx_column_rest(w: u32, rel: vec2<f32>, he: f32) -> vec3<f32> {
     let head = fx_far[w];
-    if (head.pos.z < 0.5) {
-        return vec3<f32>(0.0);
+    let count = u32(head.pos.y + 0.5);
+    var sum = vec3<f32>(0.0);
+    for (var k = count - min(u32(head.pos.z + 0.5), count); k < count; k = k + 1u) {
+        let l = fx_far[FX_WEDGES + w * FX_SLOTS + k];
+        let to = l.pos.xz - skyu.eye.xz;
+        let reach = max(length(to), 2.0);
+        let line = to / reach;
+        let x = length(rel);
+        if (x < 1.0 || x > reach - 1.0) {
+            continue;
+        }
+        let slope = fx_slope(line);
+        let own = fx_column_width(slope.y, max(l.pos.y - SKY_SEA_Y, 0.5), reach);
+        sum += fx_column_light(l, x, line, he, slope, -l.pad - 1.0).rgb * (2.5066 * own / (6.2831853 / f32(FX_WEDGES)));
     }
-    let l = fx_far[FX_WEDGES + w * FX_SLOTS + u32(head.pos.y + 0.5) - 1u];
-    let to = l.pos.xz - skyu.eye.xz;
-    let reach = max(length(to), 2.0);
-    let line = to / reach;
-    let x = length(rel);
-    if (x < 1.0 || x > reach - 1.0) {
-        return vec3<f32>(0.0);
-    }
-    let slope = fx_slope(line);
-    let own = fx_column_half(x, reach, he, slope.y);
-    return fx_column_light(l, x, line, he, slope) * (2.5066 * own / (x * (6.2831853 / f32(FX_WEDGES))));
+    return sum;
 }
 
 @fragment
@@ -750,13 +776,13 @@ fn far_column_fs(in: FxOut) -> @location(0) vec4<f32> {
     let rel = in.uv - skyu.eye.xz;
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
-    let still = 1.0 - smoothstep(0.6, 2.5, max(length(du), length(dv)));
     let he = max(skyu.eye.y - SKY_SEA_Y, 0.3);
     var sum = vec3<f32>(0.0);
+    let glint = fx_glints(rel, he);
     for (var k = 0u; k < n; k = k + 1u) {
         let l = fx_far[FX_WEDGES + wedge * FX_SLOTS + k];
         if (l.pad < 0.0) {
-            continue; // the rest's record, below
+            continue; // a summed record, below
         }
         let to = l.pos.xz - skyu.eye.xz;
         let reach = max(length(to), 2.0);
@@ -767,17 +793,22 @@ fn far_column_fs(in: FxOut) -> @location(0) vec4<f32> {
             continue;
         }
         let slope = fx_slope(line);
-        let off = dot(rel, perp);
+        let light = fx_column_light(l, x, line, he, slope, 0.0);
+        if (light.w <= 0.0) {
+            continue;
+        }
         let fp = abs(dot(du, perp)) + abs(dot(dv, perp));
         // no wider than the angle it is listed over (water_columns.rs)
         let widest = l.pad * x / 3.0;
-        let own = min(fx_column_half(x, reach, he, slope.y), widest);
+        let base = fx_column_width(slope.y, max(l.pos.y - SKY_SEA_Y, 0.5), reach) * x;
+        let own = min(base * light.w, widest);
         let s = max(min(sqrt(own * own + 0.36 * fp * fp), widest), own);
+        let off = dot(rel, perp) + glint.x * 1.6 * s;
         if (abs(off) > 3.0 * s) {
             continue;
         }
         let edge = 1.0 - smoothstep(2.2 * s, 3.0 * s, abs(off));
-        sum += fx_column_light(l, x, line, he, slope) * (own / s * exp(-0.5 * off * off / (s * s)) * edge);
+        sum += light.rgb * (min(base, own) / s * exp(-0.5 * off * off / (s * s)) * edge);
     }
     // the shimmer of the rest, blended with the nearer neighbour's so no
     // wedge shows its edges
@@ -787,12 +818,9 @@ fn far_column_fs(in: FxOut) -> @location(0) vec4<f32> {
     let rest = mix(fx_column_rest(wedge, rel, he), fx_column_rest(next, rel, he), abs(f));
     // (smooth: its own noise drew a woven block)
     sum += rest;
-    // the waves break every column along its length, in the sea's own places
-    // (two sizes, turned from the world's axes; mean 1)
-    let q = vec2<f32>(0.8 * rel.x + 0.6 * rel.y, 0.8 * rel.y - 0.6 * rel.x) + skyu.eye.xz;
-    let drift = vec2<f32>(skyu.wet.w * 0.6, skyu.wet.w * 0.25);
-    let ripple = 0.65 * fx_wave_noise(q / 1.3 - drift) + 0.35 * fx_wave_noise(q.yx / 0.45 + drift);
-    return vec4<f32>(sum * mix(1.0, 0.55 + 0.9 * ripple, still), 0.0);
+    // (the glints are a pattern of the sea's angles, not the drawn wave
+    // normals: this pass does not read them)
+    return vec4<f32>(sum * glint.y, 0.0);
 }
 
 // ---- rain ----
