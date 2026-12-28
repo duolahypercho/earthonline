@@ -25,7 +25,7 @@ pub const ALL_ROUND: f32 = 2.0;
 /// wedge's edge can cut it.
 const REST: f32 = -1.0;
 /// The widest a listed column spreads either side of its lamp's bearing (rad).
-const WIDEST: f32 = 0.05;
+const WIDEST: f32 = 0.02;
 /// The eye moves this far (m) before the lists are made again.
 const MOVED_M: f32 = 3.0;
 
@@ -110,26 +110,37 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
     }
     let wrap = |n: i64| n.rem_euclid(WEDGES as i64) as usize;
     let tent = |c: &Column, n: i64| (1.0 - ((n as f32 + 0.5) * step - c.az).abs() / (c.angle + step)).max(0.0) / c.whole;
-    // the light lying in each wedge, all columns together
-    let mut lying = vec![0f32; WEDGES];
-    for c in &columns {
-        for n in c.first..=c.last {
-            lying[wrap(n)] += c.strength * tent(c, n);
+    // the columns: in every [`CELL`] wedges the [`PER_CELL`] lamps that lay the
+    // most light, chosen by the lamp and not by the wedge, so a column is
+    // whole over its width (a choice that differs between neighbouring wedges
+    // is a hard edge)
+    let mut cells = vec![(0f32, 0u32, [(0f32, usize::MAX); PER_CELL]); WEDGES / CELL];
+    for (i, c) in columns.iter().enumerate() {
+        let cell = &mut cells[(c.az / step) as usize % WEDGES / CELL];
+        cell.0 += c.strength;
+        cell.1 += 1;
+        let low = (0..PER_CELL).min_by(|&a, &b| cell.2[a].0.total_cmp(&cell.2[b].0)).unwrap_or(0);
+        if c.strength > cell.2[low].0 {
+            cell.2[low] = (c.strength, i);
+        }
+    }
+    // a chosen lamp's column takes what stands out of its cell's crowd: all of
+    // it where the cell holds few, its excess over the mean among many
+    let mut owns = vec![0f32; columns.len()];
+    for &(total, n, top) in &cells {
+        for (strength, i) in top {
+            if i != usize::MAX {
+                let crowd = smooth(PER_CELL as f32, 8.0 * PER_CELL as f32, n as f32);
+                owns[i] = (1.0 - crowd * (total / n as f32 / strength).min(1.0)).max(0.0);
+            }
         }
     }
     // per wedge: the kept (score, lamp, its candela toward the eye, angle)
     let mut kept: Vec<Vec<(f32, u32, f32, f32)>> = vec![Vec::with_capacity(KEPT); WEDGES];
     // per wedge, the rest: summed colour x candela, weight, distance, height
     let mut rest = vec![[0f32; 6]; WEDGES];
-    for c in &columns {
+    for (c, &own) in columns.iter().zip(&owns) {
         let l = &lamps[c.lamp as usize];
-        // a column of its own only as far as it stands out of those that
-        // overlap it; in a crowd every lamp goes into the shimmer. (At most
-        // about 16 can each be a sixteenth of the light over one width, so the
-        // cap seldom has to choose, and no wedge's choice differs from its
-        // neighbour's: that difference is a hard edge.)
-        let over: f32 = (c.first..=c.last).map(|n| lying[wrap(n)]).sum();
-        let own = smooth(OWN_FROM, OWN_WHOLE, c.strength / over.max(1e-30));
         for n in c.first..=c.last {
             let w = wrap(n);
             crossing[w] += 1;
@@ -216,10 +227,9 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
     Lists { records, crossing }
 }
 
-/// A lamp's share of the light over its column's width under which it has no
-/// column of its own, and at which its own column carries all of it.
-const OWN_FROM: f32 = 1.0 / 32.0;
-const OWN_WHOLE: f32 = 1.0 / 12.0;
+/// Columns are chosen by cells of this many wedges (0.7 deg), this many a cell.
+const CELL: usize = 2;
+const PER_CELL: usize = 2;
 
 struct Column {
     lamp: u32,
@@ -354,25 +364,39 @@ mod tests {
         assert!(angle >= (3.0 * half(0.25 * xs) / (0.25 * xs)).min(WIDEST) - 1e-4, "{angle}");
     }
 
-    /// The far shore from Twin Peaks: thousands of columns over one another
-    /// must be one shimmer, no lamp's own and no step between wedges.
+    /// A crowded far shore: the brightest lamps of each cell stand as their own
+    /// columns, each whole over its width, over one shimmer of all the rest.
     #[test]
-    fn a_crowded_shore_is_one_shimmer_with_no_wedge_standing_out() {
-        let mut lamps = shore(20_000);
-        let eye = [0.0, 280.0, 0.0];
-        let lists = build(&lamps, eye, -0.55, None);
-        let light = |l: &Lists, w: usize| (0..l.records[w].pos[1] as usize).map(|k| l.records[WEDGES + w * SLOTS + k]).map(|r| r.color[0] * r.candela).sum::<f32>();
-        // the middle of the shore, away from its ends
-        let middle: Vec<usize> = (0..60).chain(WEDGES - 60..WEDGES).collect();
-        let kept: usize = middle.iter().map(|&w| lists.records[w].pos[1] as usize - lists.records[w].pos[2] as usize).sum();
-        assert_eq!(kept, 0, "a lamp among thousands has no column of its own");
-        let mean = middle.iter().map(|&w| light(&lists, w)).sum::<f32>() / middle.len() as f32;
-        let worst = middle.iter().map(|&w| (light(&lists, w) - light(&lists, (w + 1) % WEDGES)).abs()).fold(0.0, f32::max);
-        assert!(worst < 0.06 * mean, "a step of {worst} on {mean}");
-        // one far brighter lamp among them keeps its column, listed as on its own
-        lamps.push(FarLamp { pos: [2300.0, 20.0, 0.0], candela: 2.0e6, color: [1.0; 3], pad: 0.0 });
-        let lists = build(&lamps, eye, -0.55, None);
-        assert!(lists.records[0].pos[1] - lists.records[0].pos[2] >= 1.0);
+    fn a_crowded_shore_has_whole_columns_over_its_shimmer() {
+        let step = std::f32::consts::TAU / WEDGES as f32;
+        for eye in [[0.0f32, 9.0, 0.0], [0.0, 280.0, 0.0]] {
+            let lists = build(&shore(20_000), eye, -0.55, None);
+            let records = &lists.records;
+            let kept = move |w: usize| (0..records[w].pos[1] as usize - records[w].pos[2] as usize).map(move |k| records[WEDGES + w * SLOTS + k]);
+            // away from the shore's ends: columns there, never cut by the cap
+            for w in (20..60).chain(WEDGES - 60..WEDGES - 20) {
+                assert!(kept(w).count() >= 2 && lists.records[w].pos[2] > 0.0, "{w}");
+                for r in kept(w) {
+                    let az = (r.pos[2] - eye[2]).atan2(r.pos[0] - eye[0]).rem_euclid(std::f32::consts::TAU);
+                    let (first, last) = (((az - r.pad) / step).floor() as i64, ((az + r.pad) / step).floor() as i64);
+                    for n in first..=last {
+                        let v = n.rem_euclid(WEDGES as i64) as usize;
+                        assert!(kept(v).any(|o| o.pos == r.pos), "column cut at wedge {v} (from {w})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_of_bridge_lamps_has_a_column_each() {
+        // lamps 50 m apart, 800 m off, 70 m up: the deck of a lit bridge
+        let lamps: Vec<FarLamp> = (-8..=8).map(|i| FarLamp { pos: [800.0, 70.0, 50.0 * i as f32], candela: 600.0, color: [1.0; 3], pad: 0.0 }).collect();
+        let lists = build(&lamps, [0.0, 9.0, 0.0], -0.55, None);
+        for l in &lamps {
+            let w = ((l.pos[2].atan2(l.pos[0]).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU) * WEDGES as f32) as usize % WEDGES;
+            assert!((0..lists.records[w].pos[1] as usize).any(|k| lists.records[WEDGES + w * SLOTS + k].pos == l.pos), "{:?}", l.pos);
+        }
     }
 
     #[test]
