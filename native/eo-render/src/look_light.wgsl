@@ -316,6 +316,24 @@ const LK_FL_UP_M: vec2<f32> = vec2<f32>(2.0, 10.0);
 const LK_FL_GLOW_LUX: vec2<f32> = vec2<f32>(0.05, 0.3);
 var<private> lk_far_street_done: bool = false;
 
+// (`--far-lamp-light`) the lower storeys of the fronts, near as far: the street lamps wash them with
+// about a fifth of the street's own lux (1 to 5 lx), gone by 12 m over the lamps' feet
+const LK_FL_FRONT: f32 = 0.2;
+const LK_FL_FRONT_M: vec2<f32> = vec2<f32>(7.0, 12.0);
+
+fn lk_lamp_front(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if (!LK_FL_ON || skyu.spare.w <= 0.0 || abs(n.y) > 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let at = world.xz + n.xz * LK_FL_OUT_M;
+    let uv = (at - vec2<f32>(LK_LAMP_MAP_ORIGIN_M)) / (LK_LAMP_MAP_TEXEL_M * LK_LAMP_MAP_SIZE);
+    let t = textureSampleLevel(lk_lamp_map, lk_ao_samp, uv, 0.0);
+    let up = world.y - t.b / max(t.r, 1e-3);
+    let lamp = lk_far_lamp(at);
+    let lux = lk_lamp_channel(t.rg, skyu.flags.x) * lamp.w * LK_FL_FRONT * (1.0 - smoothstep(LK_FL_FRONT_M.x, LK_FL_FRONT_M.y, up));
+    return lamp.rgb * (lux / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
+}
+
 /// Outgoing radiance per albedo.
 fn lk_far_lamp_surface(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     if (!LK_FL_ON || skyu.spare.w <= 0.0) {
@@ -4618,6 +4636,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     local_lit += pool_back * (diffuse * diffuse_share / LK_PI * di_raster_keep);
 // sf:end
     local_lit += lk_far_lamp_surface(world, n) * s.albedo;
+// sf:INTERIOR_VOLUMES+
+    local_lit += lk_lamp_front(world, n) * s.albedo * (1.0 - iv.seal_sky);
+// sf:INTERIOR_VOLUMES-
+    local_lit += lk_lamp_front(world, n) * s.albedo;
+// sf:end
     if (wet_receiver) {
         // Bound reflected lamp radiance in exposure space. A single scale
         // preserves coloured signals and keeps the toe and diffuse shadows intact.

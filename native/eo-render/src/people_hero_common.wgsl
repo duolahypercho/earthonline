@@ -124,7 +124,7 @@ struct HeroSkyLight {
     pad: f32,
 };
 
-const HERO_CLUSTER_CAP: u32 = 32u;
+const HERO_CLUSTER_CAP: u32 = 64u;
 
 // Group 0: Hero character resources.
 @group(0) @binding(0) var<uniform> hframe: HeroFrame;

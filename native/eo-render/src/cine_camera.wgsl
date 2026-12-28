@@ -69,6 +69,11 @@ const CAM_NIGHT_KEY: vec2<f32> = vec2<f32>(-3.3, -0.72);
 const CAM_NIGHT_HIGH_EV: f32 = 1.55;
 const CAM_NIGHT_LIFT_EV: f32 = 2.0;
 const CAM_NIGHT_RATE: f32 = 0.8;
+// (`--night-exposure`, by a lit street) the lamp-lit ground: the median of the surfaces under this
+// height of the frame, put here on the display curve's input (log2): in the picture about 0.2 to 0.28,
+// 1.5 stops under middle grey, as night photographs have a lit pavement
+const CAM_NIGHT_GROUND_V: f32 = 0.55;
+const CAM_NIGHT_GROUND_X: f32 = -5.2;
 // (a room's white at night, `cam12.zw` > 0) the median red over blue (log2) of its mid-tones,
 // after the lamps' balance, over the warmth a room keeps: that share of the excess is taken too,
 // this many stops at most. Light that came by bounces or through a door is redder than its lamp.
@@ -99,7 +104,7 @@ const CAM_SHADE_SLOT: u32 = CAM_SUNLIT_SLOT + 3u;
 // the balance goes for a mild and a strong cast (log2 red over blue), its limits, and the
 // meter's range (EV). The curve, the daylit key and the mild balance were fitted to the offline
 // reference of the stucco home's living room (mean error 3 of 255).
-var<workgroup> wg_room: array<atomic<u32>, 165>;
+var<workgroup> wg_room: array<atomic<u32>, 229>;
 // (the sunlit share: blocks nearer than this are the room's, not the window's view; how far over
 // the room's mean a sunlit one stands; the share of the frame at which the key starts to close and
 // has closed, and by how much, EV)
@@ -207,7 +212,7 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
     if (SF_CAM_SHADE_BAL && li < 8u) {
         atomicStore(&wg_shade[li], 0u);
     }
-    for (var i = li; i < 165u; i = i + 64u) {
+    for (var i = li; i < 229u; i = i + 64u) {
         atomicStore(&wg_room[i], 0u);
     }
     if ((SF_CAM_FLARE || SF_CAM_ANAMORPHIC) && li == 0u) {
@@ -316,6 +321,10 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
                     atomicAdd(&wg_sunlit[2], mw * u32((r - CAM_SUNLIT_EV.x) * CAM_SUNLIT_EV_SCALE + 0.5));
                 }
             }
+            // (the lamp-lit ground's own histogram, for the night meter)
+            if (CAM_NIGHT_EXPOSURE > 0.0 && !sky && am >= 2.0 && uv.y > CAM_NIGHT_GROUND_V) {
+                atomicAdd(&wg_room[165u + u32(clamp((l - CAM_HIST_LO) / CAM_ROOM_MED_BIN_EV, 0.0, 63.0))], 1u);
+            }
             if (cine.cam10.x > 0.0) {
                 // (`--room-exposure`) the room's mid-tones at the last frame's exposure: the light
                 // on them, lamp and daylight by their shares, for the balance.
@@ -390,7 +399,7 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
             atomicAdd(&cam_hist[CAM_SUNLIT_SLOT + li], v);
         }
     }
-    for (var i = li; i < 165u; i = i + 64u) {
+    for (var i = li; i < 229u; i = i + 64u) {
         let v = atomicLoad(&wg_room[i]);
         if (v > 0u) {
             atomicAdd(&cam_hist[CAM_ROOM_SLOT + i], v);
@@ -881,7 +890,23 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                 }
                 if (den > 0.5) {
                     let high = smoothstep(60.0, 200.0, skyu.eye.y);
-                    let night = clamp(CAM_NIGHT_KEY.x + CAM_NIGHT_KEY.y * (num / den) - CAM_NIGHT_HIGH_EV * high, -2.5, CAM_NIGHT_LIFT_EV);
+                    var night = clamp(CAM_NIGHT_KEY.x + CAM_NIGHT_KEY.y * (num / den) - CAM_NIGHT_HIGH_EV * high, -2.5, CAM_NIGHT_LIFT_EV);
+                    // by a lit street the camera reads the ground the lamps light, not the sky and
+                    // the dark walls; a median, so a passing car does not move it
+                    var on_ground = 0.0;
+                    for (var b = 0u; b < 64u; b = b + 1u) {
+                        on_ground = on_ground + f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 165u + b]));
+                    }
+                    var under = 0.0;
+                    for (var b = 0u; b < 64u; b = b + 1u) {
+                        let v = f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 165u + b]));
+                        if (on_ground > 64.0 && under + v >= 0.5 * on_ground) {
+                            let ground = CAM_HIST_LO + (f32(b) + (0.5 * on_ground - under) / max(v, 1.0)) * CAM_ROOM_MED_BIN_EV;
+                            night = mix(night, clamp(CAM_NIGHT_GROUND_X - ground, -4.0, CAM_NIGHT_LIFT_EV), clamp(skyu.fog2.w, 0.0, 1.0));
+                            break;
+                        }
+                        under = under + v;
+                    }
                     corr = mix(corr, night, night_w);
                     lift_limit = mix(lift_limit, max(lift_limit, CAM_NIGHT_LIFT_EV), night_w);
                 }
@@ -1061,7 +1086,7 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         // Looking away from the opening releases the target immediately. Keep the
         // previous exposure in range while it converges to that darker scene.
         let prev_gain = select(1.0, max(st.gain, 1e-6), st.init > 0.5 && st.gain > 0.0 && st.gain == st.gain);
-        let rel = clamp(ev - ev_hour, -max(history_limit, max(2.5 * night_w, 4.0 * room_w)), lift_limit);
+        let rel = clamp(ev - ev_hour, -max(history_limit, max(4.0 * night_w, 4.0 * room_w)), lift_limit);
         st.ev = ev_hour + rel;
         st.gain = exp2(rel);
         if (SF_CAM_SUNLIT) {

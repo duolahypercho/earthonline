@@ -777,7 +777,7 @@ pub const CAM_SHADE_SLOTS: u64 = 8;
 /// (`--room-exposure`) its histogram slots after those: a room's mid-tone red, green, blue
 /// (each over its luminance, x weight) and weight.
 /// Then the frame's block count and the histogram of its near blocks (the sunlit share).
-pub const CAM_ROOM_SLOTS: u64 = 4 + 1 + 32 + 32 + 64 + 32;
+pub const CAM_ROOM_SLOTS: u64 = 4 + 1 + 32 + 32 + 64 + 32 + 64;
 /// (`--sunlit-meter`) the meter's histogram buffer's slots after the white balance's
 /// (cine_camera.wgsl `cam_build`): the surfaces' weight, the sunlit weight, and the
 /// sunlit blocks' EV over `CAM_SUNLIT_EV[0]` summed by weight (x 64).
@@ -5526,6 +5526,23 @@ mod clip_lens_tests {
         assert!(w.contains("const LK_POOL_RETURN_RHO: f32 = 0.15;") && w.contains("let ground = clamp(0.5 - 0.5 * n.y, 0.0, 1.0);"));
         let f = crate::look::ShaderFeatures { source_lighting: true, pool_return: true, ..crate::look::ShaderFeatures::NONE };
         assert!(f.pool_return_active() && !crate::look::ShaderFeatures { source_lighting: false, ..f }.pool_return_active());
+    }
+
+    /// (`--night-exposure`, by a lit street) the ground's median lands 1.5 stops under middle grey
+    /// with no second lift: on the z-city-ground 20 h frames (ground 0.32 and 1.23 cd/m2 at the
+    /// lamps' 800 x) the old exposure stood 1.7 to 3 stops over.
+    #[test]
+    fn a_lit_street_is_exposed_for_its_ground() {
+        let key = 1.608f64 / 16121.0;
+        for (cd, old_gain) in [(0.32f64, 1.197f64), (1.23, 0.801)] {
+            let l = (cd * 800.0 * key).log2();
+            let gain = (-5.2 - l).clamp(-4.0, 2.0);
+            let over = old_gain.log2() + 0.8 - gain;
+            assert!((0.9..3.5).contains(&over), "{cd}: {over}");
+        }
+        let (meter, show) = (crate::wgsl!("cine_camera.wgsl"), crate::wgsl!("hyper_tonemap.wgsl"));
+        assert!(meter.contains("const CAM_NIGHT_GROUND_X: f32 = -5.2;") && show.contains("* (1.0 - lit_street));"));
+        assert!(crate::wgsl!("look_light.wgsl").contains("const LK_FL_FRONT: f32 = 0.2;"));
     }
 
     /// (`--night-exposure`) the night toe: a mirror of the meter's slope and `cam_night_toe`. A dim

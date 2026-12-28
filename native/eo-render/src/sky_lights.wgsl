@@ -143,7 +143,7 @@ const LT_TILE_WORDS: u32 = 2048u;
 const LT_SPRITE_REACH: f32 = 4000.0;
 const LT_SPRITE_CAP: u32 = 32768u;
 
-const LT_CAP: u32 = 32u;
+const LT_CAP: u32 = 64u;
 const LT_VEHICLE: u32 = 0u;
 const LT_PERSON: u32 = 1u;
 
@@ -160,6 +160,10 @@ const LT_FLAG_ADDED_LAMPS: u32 = 32u;
 const LT_FLAG_ALL_INDOORS: u32 = 64u;
 // (`--lamps-stay-on-their-storey`; storey_lamps.rs)
 const LT_FLAG_STOREYS: u32 = 128u;
+// (`--interior-light`) the rail's lamps: see `lights_agents`
+const LT_FLAG_RAIL_BEAMS: u32 = 256u;
+const LT_RAIL: u32 = 0x5241494cu; // eo_agents::rail::RAIL
+const LT_STATION_BEAM: f32 = 0.3;
 
 fn lt_props_flags() -> u32 {
     return u32(max(lt.props.y, 0.0) + 0.5);
@@ -853,6 +857,15 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (m.model_class != LT_VEHICLE) {
         return;
     }
+    // (`--interior-light`) The track, tunnel and station pieces are rail models of the
+    // vehicles' class, and each threw two headlamps along the wall and the bed: only
+    // rolling stock (`pad.x` 1) has lamps. In a station (`anim` 1 to 2, the platform
+    // ramp) a train dips them.
+    let beams = (lt_props_flags() & LT_FLAG_RAIL_BEAMS) != 0u && m.skeleton == LT_RAIL;
+    if (beams && m.pad.x != 1u) {
+        return;
+    }
+    let dip = select(1.0, mix(1.0, LT_STATION_BEAM, clamp(a.anim - 1.0, 0.0, 1.0)), beams);
     // A parked car (explicit LT_FLAG_PARKED, or legacy stopped/zero-speed)
     // has its driving lamps off, while emergency strobes & dual hazards still emit ground spill.
     let parked = ((a.flags & LT_FLAG_PARKED) != 0u) || (a.flags == 2u && a.speed == 0.0 && a.anim == 0.0);
@@ -882,7 +895,7 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         let side = select(-1.0, 1.0, s == 0);
         var l: SkyLight;
         l.pos = a.pos + lt_rotate(a.rot, vec3<f32>(side * lat, up, fwd) * a.scale);
-        l.intensity = lt.scale.y * (1.0 - skyu.extra.z); // (`--real-low-beam`, natural_sky.rs)
+        l.intensity = lt.scale.y * (1.0 - skyu.extra.z) * dip; // (`--real-low-beam`, natural_sky.rs)
         l.color = vec3<f32>(1.0, 0.96, 0.88) / 0.9667;
         l.range = lt.scale.w;
         l.dir = axis;
@@ -1450,8 +1463,8 @@ var<workgroup> ltc_hits: array<u32, 64>;
 // Overflow only. Merge the best 32 with at most one 64-light batch.
 // Each candidate refers to a rank in lt_order. The atlas keeps its
 // original priority and shadow cache keys whatever this cell chooses.
-var<workgroup> ltc_candidates: array<u32, 96>;
-var<workgroup> ltc_keys: array<u32, 96>;
+var<workgroup> ltc_candidates: array<u32, 128>;
+var<workgroup> ltc_keys: array<u32, 128>;
 
 fn lt_cell_key(k: u32, lo: vec3f, hi: vec3f) -> u32 {
     let l = lt_frame[lt_order[k]];

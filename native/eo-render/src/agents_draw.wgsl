@@ -5922,6 +5922,22 @@ fn ag_rail_lit() -> bool {
     return (ag.misc.z & 128u) != 0u;
 }
 
+// (`--interior-light`) The rail path lights itself, at about 1 of the renderer's
+// units, while the station round it is lit at a fifth of that: white paint stood
+// at 0.87 beside a floor at 0.05, the track wall burnt out. Inside a station
+// (`hall`, 0 in the bore, ramping over 16 m at each platform end) what it lights
+// itself is brought to the station's level; a car's saloon, behind its own
+// lamps, stays somewhat brighter. Lamps and signs keep their own glow.
+const AG_RAIL_HALL_LEVEL: f32 = 0.2;
+const AG_RAIL_CABIN_LEVEL: f32 = 0.32;
+
+fn ag_rail_covered(hall: f32, cabin: bool) -> f32 {
+    if ((ag.misc.z & 65536u) == 0u) {
+        return 1.;
+    }
+    return mix(1., select(AG_RAIL_HALL_LEVEL, AG_RAIL_CABIN_LEVEL, cabin), saturate(hall));
+}
+
 fn ag_rail_layered() -> bool {
     return (ag.misc.z & 256u) != 0u;
 }
@@ -6766,7 +6782,10 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
                 rear = ceilingLight*ghost*smoothstep(.035,.17,r.y)*panel*lights*exposure;
             }
             let reflected = (scene+bankRad*4.35+rear*2.45)*f;
-            rgb = reflected/max(alpha,0.04)+g.s.albedo*exposure*lights+emission;
+            // (`--interior-light`) a pane has no colour of its own to speak of:
+            // its albedo lit as paint veiled the cab and the riders in milk
+            let veil = select(1., 0.05, (ag.misc.z & 65536u) != 0u);
+            rgb = reflected/max(alpha,0.04)+g.s.albedo*exposure*lights*veil+emission;
         } else {
             let reflected = (scene+bankRad*mix(8.2,4.7,g.s.metal))*fresnel;
             let gloss = select(0.,0.041+0.959*pow(1.-nv,5.),paint);
@@ -6774,6 +6793,8 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
             rgb = (body*(1.-gloss)+(scene+bankRad*5.3)*gloss)*ao+emission;
         }
     }
+    let covered = ag_rail_covered(hall, cabin);
+    rgb = (rgb - emission) * covered + emission;
     if (ag_rail_layered() && cabin) {
         // Both rows of seats occlude the side spill near the floor. The
         // white overhead diffusers pick up warmer bounce at their edges.
@@ -6787,7 +6808,7 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
         }
     }
     let haze = min(0.13,length(world-frame.cam_pos.xyz)*0.0012);
-    return vec4f(mix(rgb,vec3f(0.084,0.096,0.112)*lights,haze),alpha);
+    return vec4f(mix(rgb,vec3f(0.084,0.096,0.112)*lights*covered,haze),alpha);
 }
 
 fn ag_rail_rider(g: AgSurf, a: AgAgent, world: vec3f, cls: u32) -> vec4f {
@@ -6816,7 +6837,9 @@ fn ag_rail_rider(g: AgSurf, a: AgAgent, world: vec3f, cls: u32) -> vec4f {
         radiance /= 1.+max(0.,lk_luma(radiance)-0.29)*0.68;
     }
     let rgb = radiance*g.s.ao*contact;
-    return vec4f(rgb*select(1.,0.91,cabin)*ag_rail_exposure()+g.m.emissive.rgb,g.s.alpha);
+    // (riders exist in stations and between them alike: below ground, their station's level)
+    let covered = ag_rail_covered(select(0., 1., world.y < -2.5), cabin);
+    return vec4f(rgb*select(1.,0.91,cabin)*ag_rail_exposure()*covered+g.m.emissive.rgb,g.s.alpha);
 }
 
 // The original, uniform ceiling approximation for --no-rail-lighting.
@@ -6849,7 +6872,7 @@ fn ag_rail_indoor(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance: f
     let diffuse = base*(bounce+lamps*nl*0.89)*max(level,select(0.,0.68,cabin));
     let sheen = lk_ggx(n,v,light,f0,max(rough,0.20))*nl*level*0.28;
     let shade = mix(0.40,1.,smoothstep(-0.20,0.94,local.y));
-    let rgb = (diffuse+sheen+env*fresnel)*g.s.ao*shade+g.m.emissive.rgb;
+    let rgb = (diffuse+sheen+env*fresnel)*g.s.ao*shade*ag_rail_covered(hall, cabin)+g.m.emissive.rgb;
     let glass = ag_fam_glass(g.m.flags);
     let opacity = select(1.0,mix(g.s.alpha,0.92,fresnel.x),glass);
     return vec4f(rgb,opacity);

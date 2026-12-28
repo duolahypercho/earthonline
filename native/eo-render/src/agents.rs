@@ -5005,6 +5005,8 @@ impl AgentsGpu {
                     | (look.options.wheel_finish as u32) << 13
                     | (look.options.rotor_pbr as u32) << 14
                     | (look.options.caliper_pbr as u32) << 15
+                    // bit 16 (`--interior-light`): the rail's own light at its station's level
+                    | (crate::room_base::asked() as u32) << 16
                     | self.dents.as_ref().map_or(0, |g| crate::agents_dents::MISC_DENTS_LIVE * g.live() as u32), // bit 24 (`--car-damage`): a drawn car is dented
                 1 | self.player_caster(),
             ],

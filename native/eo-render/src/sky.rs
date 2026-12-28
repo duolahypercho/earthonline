@@ -173,7 +173,7 @@ pub const FRAME_LIGHT_CAP: u32 = 1024;
 /// Luminaires drawn a frame (near and far; sky_lights.wgsl LT_SPRITE_CAP).
 pub const SPRITE_CAP: u32 = 32_768;
 pub const CLUSTERS: [u32; 3] = [16, 9, 24];
-pub const CLUSTER_CAP: u32 = 32;
+pub const CLUSTER_CAP: u32 = 64;
 /// (`--look cinematic`, stage L3) The streak lights a frame (sky_streaks.wgsl
 /// `LT_STREAK_CAP`, sky_light.wgsl `SKY_STREAK_CAP`): their list's words
 /// (count + indices) follow the clusters' only with SF_CINEMATIC compiled in.
@@ -1307,6 +1307,7 @@ pub(crate) fn resolve_source(common: &str) -> String {
     // (`--edge-history`) only with the switch or in the lab
     let text = crate::edge_history::patch(&text, crate::edge_history::compiled());
     let text = crate::history_sharp::patch(&text, crate::history_sharp::compiled()).into_owned();
+    let text = crate::carried_history::patch(&text, crate::carried_history::compiled()).into_owned();
     // (`--cloud-form`) no repaint of the march's clouds
     crate::cloud_form::resolve(text, crate::cloud_form::compiled())
 }
@@ -4381,7 +4382,7 @@ impl SkyGpu {
         };
         // (`--fog-sea`, `--dusk-clouds`, fog_sea.rs) w's bits 64 and 128
         let fog_bits = if crate::natural_sky::fog_sea() >= 0.5 { 64.0 } else { 0.0 } + if crate::natural_sky::dusk_clouds() >= 0.5 { 128.0 } else { 0.0 };
-        let atmo_g = [atmo_g[0], atmo_g[1], atmo_g[2], atmo_g[3] + fog_bits + crate::edge_history::bit() + crate::history_sharp::bit() + crate::lamp_air::code(w.profile.vis_far) + crate::cloud_form::bit()];
+        let atmo_g = [atmo_g[0], atmo_g[1], atmo_g[2], atmo_g[3] + fog_bits + crate::edge_history::bit() + crate::history_sharp::bit() + crate::carried_history::bit() + crate::lamp_air::code(w.profile.vis_far) + crate::cloud_form::bit()];
         let spec_veil_key = if o.atmosphere && w.profile.vis_far < eo_sky::weather::CLEAR.vis_far * 0.97 && w.kind != eo_sky::Kind::Marine { 2.0 } else { 0.0 };
         crate::far_sun_shade::pump(queue, &self.clusters, [m.sun.x as f64, m.sun.y as f64, m.sun.z as f64]);
         let natural = crate::natural_sky::uniform(m.sun.y as f64);
@@ -4767,7 +4768,9 @@ impl SkyGpu {
             // lamp underground is in the list, so no dark face is without its lamp
             | ((u32::from(crate::lamps_once::value() == 2)) << 5) | ((u32::from(crate::lamps_once::value() >= 1)) << 6)
             // (`--lamps-stay-on-their-storey`) 128
-            | (u32::from(crate::storey_lamps::active()) << 7);
+            | (u32::from(crate::storey_lamps::active()) << 7)
+            // (`--interior-light`) 256: no beams from the track, low beams dipped to a third in a station
+            | (u32::from(crate::room_base::asked()) << 8);
         let tail_streak_k = if o.lamp_streaks {
             let night_tail = lamp_k * veh * lamps_on;
             // (`--photoreal` / `--streetscape-look`) In daytime overcast/drizzle/rain (`u.wet[0] > 0.12`,

@@ -434,6 +434,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--true-layers".into(), "--no-true-layers".into()));
     registered.insert(("--thin-fade".into(), "--no-thin-fade".into()));
     registered.insert(("--ground-floors".into(), "--no-ground-floors".into()));
+    registered.insert(("--office-panes".into(), "--no-office-panes".into()));
     registered.insert(("--eave-lamps".into(), "--no-eave-lamps".into()));
     registered.insert(("--wall-weather".into(), "--no-wall-weather".into()));
     registered.insert(("--shop-interiors".into(), "--no-shop-interiors".into()));
@@ -509,6 +510,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--dusk-clouds".into(), "--no-dusk-clouds".into()));
     registered.insert(("--edge-history".into(), "--no-edge-history".into()));
     registered.insert(("--history-sharp".into(), "--no-history-sharp".into()));
+    registered.insert(("--carried-history".into(), "--no-carried-history".into()));
     registered.insert(("--true-lamp-air".into(), "--no-true-lamp-air".into()));
     registered.insert(("--cloud-form".into(), "--no-cloud-form".into()));
     registered.insert(("--low-sun-balance".into(), "--no-low-sun-balance".into()));
