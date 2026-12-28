@@ -800,9 +800,10 @@ fn hero_env_radiance(r: vec3<f32>, rough: f32, physical: bool) -> vec3<f32> {
     let horiz_band = exp(-pow(r.y / 0.24, 2.0));
     let night_glow = (look.hemi_sky.xyz * (0.28 + 0.42 * smoothstep(-0.1, 0.6, r.y))
         + look.hemi_ground.xyz * (0.35 * horiz_band)) / HERO_PI;
-    env = max(env, night_glow);
+    // (`--true-sources`) no night glow for eyes and hair to reflect
+    env = max(env, select(night_glow, vec3<f32>(0.0), TRUE_SOURCES));
     env = mix(env, max(look.hemi_ground.xyz * 0.48, sh_rad), below * 0.70);
-    let env_i = max(look.ambient.w, 0.34);
+    let env_i = max(look.ambient.w, select(0.34, 0.0, TRUE_SOURCES));
     var reflected = env * env_i;
     // The collection uses the same atmosphere table and radiometric
     // scale as look_light::lk_phys_sky. The painted rig's intensity
@@ -843,7 +844,8 @@ fn hero_surface_env_iv(world: vec3<f32>, r: vec3<f32>, rough: f32, iv: IvEval, p
                 let sky_ref = look.hemi_sky.xyz + look.ambient.xyz + hero_sh(vec3<f32>(0.0, 1.0, 0.0)) * env_i;
                 iv_base = max(lk_luma(sky_ref) * 0.18, 0.030 / max(look.key.w, 0.25));
             }
-            let iv_fb = iv_env_fallback(r, iv.ambient_floor.rgb, max(iv_base, 0.08));
+            // (`--true-sources`) no painted room to reflect where no probe answers
+            let iv_fb = iv_env_fallback(r, iv.ambient_floor.rgb, max(iv_base, 0.08)) * select(1.0, 0.0, TRUE_SOURCES);
             var iv_env = iv_fb;
             if ((iv.flags & IV_PARALLAX_PROBE) != 0u) {
                 let pg_iv = hero_pg_sample_interior(world, r, rough, iv.probe_box_min.xyz, iv.probe_box_max.xyz, iv.probe_box_min.w);
@@ -862,7 +864,7 @@ fn hero_surface_env_iv(world: vec3<f32>, r: vec3<f32>, rough: f32, iv: IvEval, p
     if (sm_enc > 0.001) {
         let env_i = look.ambient.w * max(look.env_class.x, 0.45);
         let sky_ref = look.hemi_sky.xyz + look.ambient.xyz + hero_sh(vec3<f32>(0.0, 1.0, 0.0)) * env_i;
-        let sm_base = max(lk_luma(sky_ref) * 0.034, 0.018 / max(look.key.w, 0.25));
+        let sm_base = max(lk_luma(sky_ref) * 0.034, 0.018 / max(look.key.w, 0.25)) * select(1.0, 0.0, TRUE_SOURCES);
         env = mix(env, hero_sm_env_rad(r, sm_base), sm_enc);
     }
     return max(env, vec3<f32>(0.0));
@@ -919,7 +921,9 @@ fn hero_indirect_irradiance_iv(world: vec3<f32>, n: vec3<f32>, dist: f32, iv: Iv
                 iv.ambient_floor.w,
                 iv.ambient_floor.w > 0.0,
             );
-            let iv_floor_col = mix(iv.ambient_floor.rgb * 0.90, iv.ambient_floor.rgb * 1.08, n.y * 0.5 + 0.5) * iv_base;
+            // (`--true-sources`) a sealed room has no constant light of its own:
+            // lamps and bounce only
+            let iv_floor_col = mix(iv.ambient_floor.rgb * 0.90, iv.ambient_floor.rgb * 1.08, n.y * 0.5 + 0.5) * iv_base * select(1.0, 0.0, TRUE_SOURCES);
             irr = mix(irr, iv_floor_col, sky_seal);
         }
     } else {
@@ -933,7 +937,7 @@ fn hero_indirect_irradiance_iv(world: vec3<f32>, n: vec3<f32>, dist: f32, iv: Iv
         }
         irr = irr_raw;
         if (sky_seal > 0.001) {
-            let sm_base = max(lk_luma(irr_raw) * 0.034, 0.018 / max(look.key.w, 0.25));
+            let sm_base = max(lk_luma(irr_raw) * 0.034, 0.018 / max(look.key.w, 0.25)) * select(1.0, 0.0, TRUE_SOURCES);
             let sm_bounce = mix(vec3<f32>(0.99, 0.96, 0.91), vec3<f32>(1.03, 1.01, 0.97), n.y * 0.5 + 0.5) * sm_base;
             irr = mix(irr, sm_bounce, sky_seal);
         }

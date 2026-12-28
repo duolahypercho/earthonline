@@ -938,7 +938,7 @@ fn hhair_shade(in: HeroVertOut, s: HeroHairSample) -> vec3<f32> {
     // with cohesive streetlamp highlights (NEVER blowing into a silver-blue cardboard helmet under ×15 night EV!).
     let l_sky = normalize(vec3<f32>(0.0, 0.90, 0.0) + n_shade * 0.36);
     let sky_field = look.hemi_sky.xyz * 0.48 + look.ambient.xyz * 0.32;
-    let sky_e = select(max(sky_field, vec3<f32>(0.0025, 0.0030, 0.0040)), sky_field, hero_is_portrait(inst.rig_info.y));
+    let sky_e = select(max(sky_field, vec3<f32>(0.0025, 0.0030, 0.0040)), sky_field, TRUE_SOURCES || hero_is_portrait(inst.rig_info.y));
     let sky_ibl_gain = select(
         mix(0.22, 0.16, day_w),
         select(0.18, 0.08, s.groom_kind == HERO_GROOM_EYELASH || s.groom_kind == HERO_GROOM_EYEBROW),
