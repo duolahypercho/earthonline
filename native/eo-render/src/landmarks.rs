@@ -2242,11 +2242,28 @@ fn palace_edge_wgsl(enabled: bool) -> String {
 /// The landmarks' WGSL appended to the city shader (look.rs `city_shader_source`):
 /// the landmark surfaces, then the shore's ground and wall surfaces
 /// (`shore_surface.wgsl`, which uses the former's helpers).
+/// `--true-floods` (off; `--no-true-floods`; lab toggle `true_floods` at start-up): floodlit stone
+/// at its measured level (landmarks_surface.wgsl `lm_flood_level`).
+pub const FLOOD_SWITCHES: [&str; 2] = ["--true-floods", "--no-true-floods"];
+
+pub fn accepts_flood(arg: &str) -> bool {
+    FLOOD_SWITCHES.contains(&arg)
+}
+
+pub fn true_floods() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let launched = *ON.get_or_init(|| std::env::args().filter(|a| accepts_flood(a)).last().is_some_and(|a| a == FLOOD_SWITCHES[0]));
+    crate::lab::toggle_bool("true_floods", launched)
+}
+
 pub fn city_wgsl() -> String {
     let garden_scale = if eo_landmarks::palace::garden() { eo_data::groundscale::scale().recip() } else { 0.0 };
     landmarks_constants_wgsl() + &authored_constants_wgsl()
         // (`--interior-light`) no baked glow in the Ferry Building's hall
-        + &crate::room_base::landmarks(crate::wgsl!("landmarks_surface.wgsl").to_string(), crate::room_base::asked())
+        + &{
+            let s = crate::room_base::landmarks(crate::wgsl!("landmarks_surface.wgsl").to_string(), crate::room_base::asked());
+            if true_floods() { s.replace("const LM_TRUE_FLOODS: bool = false;", "const LM_TRUE_FLOODS: bool = true;") } else { s }
+        }
         + crate::wgsl!("shore_surface.wgsl")
         + &format!("\nconst PALACE_GARDEN_INV: f32 = {garden_scale:.9};\n")
         + &format!("const PALACE_HALL_INV: f32 = {:.9};\n", if eo_landmarks::palace::event_hall() { eo_data::groundscale::scale().recip() } else { 0.0 })
@@ -3627,6 +3644,29 @@ mod bridge_pavement_tests {
             }
             crate::cache_visibility_test::validate(&src);
         });
+    }
+}
+
+#[cfg(test)]
+mod true_floods_tests {
+    /// Floodlit stone: under the knee as thrown, over it rolled toward 12 cd/m2; the Ferry
+    /// tower's 22 to 63 land in the measured 5 to 12, and brighter stays brighter.
+    #[test]
+    fn floodlit_stone_stays_within_its_measured_level() {
+        let level = |y: f64| if y <= 5.0 { y } else { 5.0 + 7.0 * (y - 5.0) / (y - 5.0 + 7.0) };
+        let mut last = 0.0;
+        for i in 0..1000 {
+            let out = level(i as f64 * 0.1);
+            assert!(out >= last && out < 12.0, "{out}");
+            last = out;
+        }
+        for y in [22.0, 28.0, 53.0, 63.0] {
+            assert!((5.0..12.0).contains(&level(y)), "{y}");
+        }
+        let w = crate::wgsl!("landmarks_surface.wgsl");
+        for part in ["const LM_FLOOD_KNEE_NITS: f32 = 5.0;", "const LM_FLOOD_MOST_NITS: f32 = 12.0;", "lm_flood_level(lo) + lit"] {
+            assert!(w.contains(part), "{part}");
+        }
     }
 }
 
