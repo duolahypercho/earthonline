@@ -1112,7 +1112,9 @@ fn restir_bilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
     // `max(3x3_neighbor_mean * 3.5, 0.5)` before bilateral weighting and output.
     let l0_raw = lk_luma(c0.rgb);
     let nb_mean_luma = select(l0_raw, nb_luma_sum / nb_luma_count, nb_luma_count > 0.0);
-    let luma_cap = max(nb_mean_luma * 3.5, 0.5);
+    // (`--true-sources`) no cap and no brightness stop: both throw light away. The 5x5
+    // over matching geometry spreads a spike among its neighbours and keeps the mean.
+    let luma_cap = select(max(nb_mean_luma * 3.5, 0.5), 3.0e38, TRUE_SOURCES);
     let c0_scale = select(1.0, luma_cap / max(l0_raw, 1e-6), l0_raw > luma_cap);
     let c0_clamped = vec4<f32>(c0.rgb * c0_scale, c0.a);
 
@@ -1147,7 +1149,7 @@ fn restir_bilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
             let w_spatial = kern5[dx + 2] * kern5[dy + 2];
             let w_norm = pow(ndot, 32.0);
             let w_depth = exp(-rel_depth / max(rdi.tuning.y * 0.5, 1e-4));
-            let w_luma = exp(-abs(lq - nb_mean_luma) / luma_sigma);
+            let w_luma = select(exp(-abs(lq - nb_mean_luma) / luma_sigma), 1.0, TRUE_SOURCES);
             let w = w_spatial * w_norm * w_depth * w_luma;
             sum_rgb = sum_rgb + cq.rgb * w;
             sum_a = sum_a + cq.a * w;

@@ -1314,6 +1314,38 @@ mod bench;
 mod tests {
     use super::*;
 
+    /// (`--true-sources`) a 5x5 binomial pass with no brightness stop (the first a-trous pass) over
+    /// a field with one spike keeps the mean; the old trace cap (18 at exposure key 1) lost it.
+    #[test]
+    fn the_true_first_pass_keeps_a_spikes_light() {
+        const N: i32 = 17;
+        let field = |h: i32, y: i32| if (h, y) == (N / 2, N / 2) { 500.0f64 } else { 0.1 };
+        let k = [0.0625, 0.25, 0.375, 0.25, 0.0625];
+        let mut total = 0.0;
+        for y in 0..N {
+            for h in 0..N {
+                let (mut sum, mut w_sum) = (0.0, 0.0);
+                for dy in -2..=2i32 {
+                    for dx in -2..=2i32 {
+                        if (0..N).contains(&(h + dx)) && (0..N).contains(&(y + dy)) {
+                            let w = k[(dx + 2) as usize] * k[(dy + 2) as usize];
+                            sum += field(h + dx, y + dy) * w;
+                            w_sum += w;
+                        }
+                    }
+                }
+                total += sum / w_sum;
+            }
+        }
+        let rest = (N * N - 1) as f64 * 0.1;
+        let (kept, capped) = (total / (rest + 500.0), (rest + 18.0) / (rest + 500.0));
+        println!("kept: {kept:.4} under --true-sources, {capped:.4} with the old trace cap");
+        assert!((kept - 1.0).abs() < 1e-3 && capped < 0.1);
+        let shader = crate::wgsl!("rt_gi.wgsl");
+        assert_eq!(shader.matches("1.0, TRUE_SOURCES && step == 1)").count(), 2);
+        assert_eq!(shader.matches("!TRUE_SOURCES && ").count(), 3);
+    }
+
     #[test]
     fn uniforms_match_their_wgsl_structs() {
         let span = |src: &str, name: &str| {

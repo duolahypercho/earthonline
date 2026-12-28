@@ -44,7 +44,8 @@ pub const MEAN_REACH_M: f32 = 7.5;
 pub fn launched() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     // (part of the interior base: a tube a ray meets by chance is a soft cloud on the floor)
-    *ON.get_or_init(|| crate::room_base::part(&std::env::args().collect::<Vec<_>>(), SWITCHES[0], SWITCHES[1]))
+    // (`--true-sources` too: a tube that shines must light the room)
+    *ON.get_or_init(|| crate::true_sources::on() || crate::room_base::part(&std::env::args().collect::<Vec<_>>(), SWITCHES[0], SWITCHES[1]))
 }
 
 /// What is in force this frame: 0 as without; 1 the faces under a lamp of the list are dark
