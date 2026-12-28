@@ -311,6 +311,27 @@ mod tests {
     use crate::rt_gi::{self, with_lumen_radiosity, with_lumen_surface_cache};
     use wgpu::naga;
 
+    /// The frame's order on one probe set: the motion guard revokes the probes a moving thing
+    /// touched, `radiance_holes.rs` traces at most its room of them again, then the irradiance is
+    /// read. With revoked probes left out the field's coverage falls for that frame; read, not.
+    #[test]
+    fn a_revoked_probe_is_still_read_by_the_irradiance_field() {
+        const ROOM: usize = 256;
+        let coverage = |revoked: usize, read_revoked: bool| {
+            let mut state = vec![3.0f32; 1000];
+            state[..revoked].iter_mut().for_each(|w| *w = -1.0); // the guard
+            state.iter_mut().filter(|w| **w == -1.0).take(ROOM).for_each(|w| *w = 1.0); // traced again
+            state.iter().filter(|&&w| w >= 0.5 || (read_revoked && w == -1.0)).count() as f32 / 1000.0
+        };
+        assert_eq!((coverage(200, false), coverage(700, false), coverage(700, true)), (1.0, 0.556, 1.0));
+        let sampler = crate::wgsl!("radiance_interpolation.wgsl");
+        assert!(sampler.contains("if(state.w<.5 && state.w!=-1.){continue;}"));
+        let guard = crate::wgsl!("radiance_visibility.wgsl");
+        assert!(guard.contains("var revoked=probe;") && !guard.contains("var revoked=RcProbe();"));
+        // the reflection rays' directional reuse still refuses it
+        assert!(crate::wgsl!("radiance_resolve.wgsl").contains("if(state.w == -1.){"));
+    }
+
     fn validate(label: &str, src: &str) {
         let m = naga::front::wgsl::parse_str(src)
             .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
