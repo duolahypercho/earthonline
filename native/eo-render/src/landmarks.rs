@@ -2292,9 +2292,11 @@ pub fn true_floods() -> bool {
     crate::lab::toggle_bool("true_floods", launched)
 }
 
-/// What floodlit pale stone is lit to (cd/m2; photographs and measurements put it at 5 to 12) and
-/// the reflectance it is reckoned with.
-const FLOOD_STONE_NITS: f64 = 8.0;
+/// What floodlit pale stone is lit to (cd/m2; photographs and measurements put it at 5 to 12, and
+/// ASCE J. Archit. Eng. 10.1061/(ASCE)AE.1943-5568.0000559 finds 4.4 enough against a sky of 0.5)
+/// and the reflectance it is reckoned with. At 8 the Ferry's front was the one thing too bright on
+/// the night film (`look-check.py night`).
+const FLOOD_STONE_NITS: f64 = 6.0;
 const FLOOD_STONE_RHO: f64 = 0.7;
 
 /// The lux that puts the stone at its level (L = E rho / pi).

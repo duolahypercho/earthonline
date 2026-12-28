@@ -24,9 +24,7 @@ pub(super) fn scene_lamps() -> Vec<FarLamp> {
     let mut out = far_lamps(&lamps);
     let mean = out[..streets].iter().map(|l| f64::from(l.candela)).sum::<f64>() / streets as f64;
     let marked = out.len();
-    for l in &mut out[streets..marked] {
-        l.pad = ALL_ROUND;
-    }
+    crate::hlod_lights::mark_all_round(&mut out, &lamps);
     let t = eo_farshore::load_or_bake(&paths.repo_root, Some(&paths.repo_root.join("native/cache"))).unwrap().expect("no far terrain");
     let far = crate::far_shore_lights::generate(&t, eo_data::groundscale::scale(), eo_data::groundscale::height_scale());
     out.extend(far.into_iter().map(|l| FarLamp { candela: (f64::from(l.candela) * mean) as f32, ..l }));
@@ -205,8 +203,7 @@ fn pose_of_the_bridge_drawn() {
                 let cos = (he + h) / d.hypot(he + h);
                 let lantern = 0.1 + 0.9 * ((cos - 0.03) / 0.31).clamp(0.0, 1.0).powi(2) * (3.0 - 2.0 * ((cos - 0.03) / 0.31).clamp(0.0, 1.0));
                 let whole = o.pad == ALL_ROUND || o.pad == crate::far_shore_lights::MARK;
-                let high = ((h - 12.0) / 8.0).clamp(0.0, 1.0);
-                let toward = if whole { 1.0 } else { lantern + (1.0 - lantern) * high * high * (3.0 - 2.0 * high) };
+                let toward = if whole { 1.0 } else { lantern };
                 let g = glint(v, nv, [0.0; 2], [var_u; 2], dir, mss, to_l, o.candela * toward);
                 b += o.color.iter().map(|&c| f64::from(g * c)).sum::<f64>() * area;
             }
@@ -232,9 +229,8 @@ fn pose_of_the_bridge_drawn() {
                 let cos = (he + h) / d.hypot(he + h);
                 let t = ((cos - 0.03) / 0.31).clamp(0.0, 1.0);
                 let lantern = 0.1 + 0.9 * t * t * (3.0 - 2.0 * t);
-                let q = ((h - 12.0) / 8.0).clamp(0.0, 1.0);
                 let whole = o.pad == ALL_ROUND || o.pad == crate::far_shore_lights::MARK;
-                let toward = if whole { 1.0 } else { lantern + (1.0 - lantern) * q * q * (3.0 - 2.0 * q) };
+                let toward = if whole { 1.0 } else { lantern };
                 b += glint(v, nv, [0.0; 2], [var_u; 2], dir, mss, to_l, o.candela * toward) * o.color[0];
             }
         }

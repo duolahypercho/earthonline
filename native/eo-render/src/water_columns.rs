@@ -90,14 +90,15 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
         if hl < 0.5 || !(2.0..=40_000.0).contains(&dist) || l.candela <= 0.0 {
             continue;
         }
-        // a street lantern throws little level with itself; a high lamp (a
-        // bridge's string, a tower's) shines all ways; a red beacon flashes
+        // a street lantern throws little level with itself, on a hill or a
+        // bridge deck as on the shore; a landmark's lamp shines all ways and
+        // says so (`ALL_ROUND`); a red beacon flashes
         let up = he + hl;
         let cos_nadir = up / dist.hypot(up);
         let lantern = smooth(0.03, 0.34, cos_nadir).max(0.1);
         // (the far shore's records are drawn at their whole candela: their
         // columns take the same)
-        let mut toward = if l.pad == ALL_ROUND || l.pad == crate::far_shore_lights::MARK { 1.0 } else { lantern + (1.0 - lantern) * smooth(12.0, 20.0, hl) };
+        let mut toward = if l.pad == ALL_ROUND || l.pad == crate::far_shore_lights::MARK { 1.0 } else { lantern };
         if l.color[0] > 3.0 * l.color[1].max(l.color[2]) {
             toward *= 0.15;
         }
@@ -439,7 +440,9 @@ mod tests {
 
     #[test]
     fn a_pixel_reads_at_most_the_kept_and_one_and_no_light_is_lost_from_the_rest() {
-        let lamps = shore(20_000);
+        // (lamps that shine all ways, so the lists hold their whole light)
+        let mut lamps = shore(20_000);
+        lamps.iter_mut().for_each(|l| l.pad = ALL_ROUND);
         let lists = build(&lamps, [0.0, 5.0, 0.0], -0.55, None);
         let [b, bm, a, am] = lists.reads();
         eprintln!("columns: reads uncapped {b}/{bm}, capped {a}/{am}");
@@ -525,6 +528,25 @@ mod tests {
             let w = ((l.pos[2].atan2(l.pos[0]).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU) * WEDGES as f32) as usize % WEDGES;
             assert!((0..lists.records[w].pos[1] as usize).any(|k| lists.records[WEDGES + w * SLOTS + k].pos == l.pos), "{:?}", l.pos);
         }
+    }
+
+    /// A lamp's strength toward the sea goes by what it is, not by how high it
+    /// stands: a street lantern on a bridge deck or a hill keeps its cutoff.
+    #[test]
+    fn a_high_street_lantern_throws_no_more_to_the_sea_than_a_low_one() {
+        let kept = |h: f32, pad: f32| {
+            let lists = build(&[FarLamp { pos: [1500.0, h, 0.0], candela: 1000.0, color: [1.0; 3], pad }], [0.0, 9.0, 0.0], 0.0, None);
+            (0..WEDGES).filter(|&w| lists.records[w].pos[1] > 0.0).map(|w| lists.records[WEDGES + w * SLOTS].candela).fold(0.0, f32::max)
+        };
+        for h in [9.0, 25.0, 70.0] {
+            assert!((kept(h, 0.0) - 100.0).abs() < 25.0, "{h} m: {}", kept(h, 0.0));
+        }
+        assert_eq!(kept(70.0, ALL_ROUND), 1000.0);
+        let lamp = |kind| eo_sky::lights::LampLight { pos: [0.0; 3], candela: 1.0, color: [1.0; 3], range: 1.0, dir: [0.0, -1.0, 0.0], cos_outer: 0.0, cos_inner: 0.0, kind };
+        let lamps = [lamp(eo_sky::lights::LampKind::Street), lamp(eo_sky::lights::LampKind::Point)];
+        let mut list = crate::hlod_lights::far_lamps(&lamps);
+        crate::hlod_lights::mark_all_round(&mut list, &lamps);
+        assert_eq!([list[0].pad, list[1].pad], [0.0, ALL_ROUND]);
     }
 
     #[test]
