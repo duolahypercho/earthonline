@@ -107,21 +107,80 @@ fn iv_room_at(p: vec3<f32>) -> i32 {
     return -1;
 }
 
-// A surface in a sealed room takes only the lamps of a volume it is in. Outside every one, a
-// room's own fitting (`practical`) does not come through its walls; other lamps pass.
+// Parts of one room mirror one reflection box (room_base.rs `rooms_of`).
+fn iv_same_room(i: u32, j: u32, y: f32) -> bool {
+    let a = i + iv_nu(y);
+    let b = j + iv_nu(y);
+    return all(lx_interiors[a].probe_box_min.xyz == lx_interiors[b].probe_box_min.xyz)
+        && all(lx_interiors[a].probe_box_max.xyz == lx_interiors[b].probe_box_max.xyz);
+}
+
+const IV_OPENINGS_BIT: u32 = 64u; // room_base.rs `IV_ROOM_BASE`: the spans are packed
+
+// Does the way from `a`, in volume `i`, to `b`, outside it, leave through a declared opening?
+// The side's span along it and the openings' heights, as room_base.rs packs them.
+fn iv_through_opening(i: u32, a: vec3<f32>, b: vec3<f32>) -> bool {
+    let idx = i + iv_nu(a.y);
+    let yb = lx_interiors[idx].y_bounds_flags;
+    if ((u32(max(yb.z, 0.0) + 0.5) & IV_OPENINGS_BIT) == 0u) {
+        return false;
+    }
+    let oe = lx_interiors[idx].origin_extent;
+    let ib = lx_interiors[idx].inv_basis;
+    let da = a.xz - oe.xy;
+    let db = b.xz - oe.xy;
+    let p = vec3<f32>(dot(da, ib.xy), a.y, dot(da, ib.zw));
+    let d = vec3<f32>(dot(db, ib.xy), b.y, dot(db, ib.zw)) - p;
+    let lo = vec3<f32>(0.0, yb.x, 0.0);
+    let hi = vec3<f32>(oe.z, yb.y, oe.w);
+    var t = vec3<f32>(2.0);
+    for (var k = 0; k < 3; k++) {
+        if (abs(d[k]) > 1e-6) { t[k] = (select(lo[k], hi[k], d[k] > 0.0) - p[k]) / d[k]; }
+    }
+    let out = min(t.x, min(t.y, t.z));
+    if (out > 1.0 || t.y <= min(t.x, t.z)) {
+        return false; // never leaves, or by the floor or the ceiling
+    }
+    // 0 front (z 0), 1 back, 2 left (x 0), 3 right
+    var side = select(2u, 3u, d.x > 0.0);
+    if (t.z < t.x) { side = select(0u, 1u, d.z > 0.0); }
+    let pr = lx_interiors[idx].portal_rect;
+    if ((u32(max(pr.z, 0.0) + 0.5) & (1u << side)) == 0u) {
+        return false;
+    }
+    let hit = p + d * max(out, 0.0);
+    let span = u32(lx_interiors[idx].haze_params[side]);
+    let tall = u32(lx_interiors[idx].probe_box_max.w);
+    var along = hit.x / oe.z;
+    if (side >= 2u) { along = hit.z / oe.w; }
+    let up = (hit.y - yb.x) / max(yb.y - yb.x, 0.01);
+    return along >= f32(span >> 12u) / 4095.0 && along <= f32(span & 4095u) / 4095.0
+        && up >= f32(tall >> 12u) / 4095.0 && up <= f32(tall & 4095u) / 4095.0;
+}
+
+// A surface in a sealed room takes its room's lamps, and another's only through the openings.
+// Outside every room, a room's own fitting (`practical`) comes out through the openings only;
+// other lamps pass.
 fn iv_lamp_shares(room: i32, p: vec3<f32>, lamp: vec3<f32>, practical: bool) -> bool {
     if (room < 0) {
-        return !practical || iv_room_at(lamp) < 0;
+        if (!practical) { return true; }
+        let home = iv_room_at(lamp);
+        return home < 0 || iv_through_opening(u32(home), lamp, p);
     }
-    if (iv_sealed_holds(u32(room), lamp, 0.1)) {
+    let r = u32(room);
+    if (iv_sealed_holds(r, lamp, 0.1)) {
         return true;
     }
-    for (var i = u32(room) + 1u; i < iv_count(); i = i + 1u) {
-        if (iv_sealed_holds(i, p, 0.05) && iv_sealed_holds(i, lamp, 0.1)) {
+    for (var i = 0u; i < iv_count(); i = i + 1u) {
+        if (i != r && iv_sealed_holds(i, lamp, 0.1) && (iv_same_room(r, i, p.y) || iv_sealed_holds(i, p, 0.05))) {
             return true;
         }
     }
-    return false;
+    if (!iv_through_opening(r, p, lamp)) {
+        return false;
+    }
+    let home = iv_room_at(lamp);
+    return home < 0 || iv_through_opening(u32(home), lamp, p);
 }
 
 // Evaluate all active `lx_interiors` at `world` with lazy SSBO field loads (1 vec4 Y-cull
