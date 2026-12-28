@@ -3540,6 +3540,41 @@ fn traced_static_model_ranges(
 
 #[cfg(test)]
 mod supermarket_light_tests {
+    /// Out of every covered place of the landmarks and back in, by every side, and along its middle:
+    /// what follows the camera indoors never steps. The arcades, the canopies and the bridge's lower
+    /// deck declared no open side, so at their edges the exposure jumped in one picture.
+    #[test]
+    fn no_way_out_of_a_landmark_is_a_step_for_the_camera() {
+        let specs = eo_landmarks::lights::all_landmark_interior_volumes();
+        let rooms: Vec<_> = specs.iter().flat_map(|s| [super::landmark_volume_to_gpu(s), super::ferry_over_crossing(s)]).flatten().collect();
+        assert!(specs.len() > 8, "{} places", specs.len());
+        let mut steps = vec![];
+        for s in &specs {
+            let y = s.floor_y.max(s.ceil_y - 3.0) + 1.7;
+            for (along, across, way) in [(s.width, s.depth, 0), (s.depth, s.width, 1)] {
+                let (mut last, mut most, mut least) = (None, 0f32, 1f32);
+                // 3 cm a picture is a fast walk
+                for i in 0..=((along + 4.0) / 0.03) as usize {
+                    let (a, b) = (i as f64 * 0.03 - 2.0, across / 2.0);
+                    let (u, v) = if way == 0 { (a, b) } else { (b, a) };
+                    let eye = [0, 1].map(|k| (s.origin[k] + s.axis_u[k] * u + s.axis_v[k] * v) as f32);
+                    let now = eo_render::interior_volumes::eye_share(&rooms, [eye[0], y as f32, eye[1]], None);
+                    if last.is_some_and(|l: f32| (now - l).abs() > 0.11) {
+                        steps.push(format!("{} way {way} at {a:.2} m: {} to {now}", s.id, last.unwrap()));
+                    }
+                    last = Some(now);
+                    most = most.max(now);
+                    if a > 4.0 && a < along - 4.0 {
+                        least = least.min(now);
+                    }
+                }
+                assert!(most > 0.99, "{} way {way}: never inside", s.id);
+                assert!(least > 0.99, "{} way {way}: {least} in its middle", s.id);
+            }
+        }
+        assert!(steps.is_empty(), "{steps:#?}");
+    }
+
     #[test]
     fn trace_authored_isolates_every_moving_landmark_chunk_without_spanning_other_draws() {
         use eo_render::scene::{GpuObject, ObjectKind};
