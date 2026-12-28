@@ -1163,6 +1163,9 @@ mod tests {
                 let mut step = 0;
                 let mut met: Vec<(DVec3, std::collections::BTreeSet<String>)> = vec![];
                 let mut looked = DVec3::ZERO;
+                // half a second of the player's back gone from the picture
+                const IN_HEAD_FRAMES: usize = 30;
+                let mut in_head = 0;
                 for i in 0..(seconds * 60.0) as usize {
                     foot.rail_s = clip["rail_time_s"].as_f64().map(|t| t + i as f64 / 60.0);
                     if !stand.is_empty() {
@@ -1178,6 +1181,17 @@ mod tests {
                         std::thread::sleep(std::time::Duration::from_millis(2)); // a frame being written
                     }
                     let f = foot.player.position(&foot.cw);
+                    // (what stands behind pushes the lens into the head)
+                    let crushed = matches!(foot.player.mode, Mode::OnFoot) && foot.player.aboard.is_none() && {
+                        let ceiling = foot.subway.as_ref().and_then(|s| s.ceiling_y_at(f));
+                        let inside = foot.cw.is_underground(f.x, f.z, f.y);
+                        foot.view = foot.player.camera_with_bounds(&foot.cw, DT, foot.aspect, inside, ceiling.filter(|_| inside));
+                        !foot.view.body_visible
+                    };
+                    in_head = if crushed { in_head + 1 } else { 0 };
+                    if in_head == IN_HEAD_FRAMES {
+                        troubles.push(format!("{name}: the lens stays in the head at {:.1} s, ({:.2}, {:.2}, {:.2})", i as f64 / 60.0, f.x, f.y, f.z));
+                    }
                     if matches!(foot.player.mode, Mode::OnFoot) && foot.player.aboard.is_none() && f.distance(looked) > 0.12 {
                         looked = f;
                         let names = through(f);
