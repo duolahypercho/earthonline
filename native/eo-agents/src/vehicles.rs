@@ -74,6 +74,8 @@ pub struct CookedBody {
     /// How far the seat is drawn forward to the wheel (seat_slide.rs), m; `driver_seat` stays the
     /// file's place.
     pub seat_slide: Vec3,
+    /// How far the floor lies under the seated driver's shoes (seat_slide.rs `floor_drop`), m.
+    pub floor_drop: f32,
     pub driver_handle: Option<[f32; 3]>,
     pub passenger_seat: Option<[f32; 3]>,
     /// Steering wheel center in body space.
@@ -713,7 +715,9 @@ fn cook_model(
     let mut normals_f: Vec<Vec3> = vec![];
     // the driver's seat comes up to the wheel (seat_slide.rs); only its mesh, not its anchor
     if parts.is_empty() && !bicycle && doc.nodes().any(|n| n.name() == Some("Seat_FL")) {
-        out.seat_slide = crate::seat_slide::of(&crate::vehicle_rig::Model::read(bytes)?);
+        let model = crate::vehicle_rig::Model::read(bytes)?;
+        out.seat_slide = crate::seat_slide::of(&model);
+        out.floor_drop = crate::seat_slide::floor_drop(&model, out.seat_slide);
     }
     // (CM8) each primitive's first corner in the masks' order, and where its indices go
     let corner_bases = crate::automotive::masks::corner_bases(doc);

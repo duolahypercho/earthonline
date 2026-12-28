@@ -212,7 +212,8 @@ fn every_body_type_seats_a_driver_and_a_parked_one_when_asked() {
     for (name, &model) in models {
         assert!(lib.meta.driver_cabins.contains_key(&model), "{name} has no driver seat");
         let car = GpuAgent { model, rot: glam::Quat::IDENTITY.to_array(), scale: 1.0, ..Default::default() };
-        let seat = Vec3::from(lib.meta.driver_cabins[&model].seat);
+        // the seat where it is drawn for its driver (seat_slide.rs)
+        let seat = Vec3::from(lib.meta.driver_cabins[&model].seat) + Vec3::from(lib.meta.seat_slides.get(&model).copied().unwrap_or_default());
         let body = eo_agents::feed::parked_occupant(&lib, &car, 7).unwrap_or_else(|| panic!("{name} seats nobody"));
         assert_eq!(body.clip, CABIN_CLIP);
         let hips = rig::joint_at(&lib, &body, joint("Bip01 Pelvis")).unwrap();

@@ -221,8 +221,8 @@ pub(crate) fn bake(sk: &BipSkeleton, mut standing: Pose, mut seated: Pose) -> Ve
         pose_edit::rotate(sk, &mut seated.0, &mut seated.1, shoulder, at, Quat::from_rotation_y(-sign * 0.86));
     }
     hands(sk, &mut seated, 0.15, 0.37, 0.34);
-    for (side, sign, z) in [(Side::Left, 1.0, 0.65), (Side::Right, -1.0, 0.78)] {
-        pose_edit::plant_shoe(sk, &mut seated, side, Vec3::new(sign * 0.12, -0.16, z), sign);
+    for (side, sign, [aside, ahead]) in [(Side::Left, 1.0, crate::seat_slide::SHOES_M[0]), (Side::Right, -1.0, crate::seat_slide::SHOES_M[1])] {
+        pose_edit::plant_shoe(sk, &mut seated, side, Vec3::new(aside, -crate::seat_slide::SOLE_M, ahead), sign);
         pose_edit::plant_shoe(sk, &mut saddle, side, Vec3::new(sign * 0.265, -0.32, 0.24), sign);
     }
     let mut frames = Vec::with_capacity(FRAMES as usize);

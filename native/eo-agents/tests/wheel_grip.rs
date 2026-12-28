@@ -491,6 +491,9 @@ fn the_slid_seat_fits_the_driver_it_holds() {
         }).fold(f32::MAX, f32::min);
         let knees: Vec<Vec3> = legs.iter().copied().filter(|v| v.z - origin.z > 0.3 && v.y - origin.y > 0.0).collect();
         let (lo, hi) = knees.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &k| (lo.min(k), hi.max(k)));
+        let rear = |set: &mut dyn Iterator<Item = &Vec3>| set.filter(|v| near(v) && band(v, 0.3, 0.6) && v.z < origin.z).map(|v| v.z).collect::<Vec<_>>();
+        let seat_rear = rear(&mut seat.iter()).into_iter().fold(f32::MAX, f32::min);
+        let behind = rear(&mut other.iter().map(|(v, _)| v)).into_iter().fold(-9.0, f32::max);
         other.retain(|(v, _)| v.cmpge(lo - 0.1).all() && v.cmple(hi + 0.1).all());
         let (dash, ahead) = knees.iter().flat_map(|k| other.iter().filter(|(v, _)| v.z > k.z - 0.02 && v.y > anchor.y - 0.05).map(|(v, n)| (v.distance(*k), *n)))
             .fold((0.1, "nothing within 10 cm"), |a, b| if b.0 < a.0 { b } else { a });
@@ -498,6 +501,14 @@ fn the_slid_seat_fits_the_driver_it_holds() {
         let restraint = seat.iter().filter(|v| near(v) && band(v, 0.55, 0.8)).map(|v| v.z).fold(f32::MIN, f32::max);
         let skull = head.iter().filter(|v| band(v, 0.55, 0.8)).map(|v| v.z).fold(f32::MAX, f32::min);
         eprintln!("{body}: seat slid {slide:.3} m, back to seat back {gap:.3}, legs from rim {thigh:.3}, knees from dash {dash:.3}, head before restraint {:.3}; nearest the knees: {ahead}, seat moved {slide:.3}", skull - restraint);
+        // the shoes on the floor, and the seat's own back clear of what stands behind it
+        if let Some(floor) = eo_agents::seat_slide::floor(&shape, slide) {
+            let sole = joints(&["Bip01 L Foot", "Bip01 R Foot", "Bip01 L Toe0", "Bip01 R Toe0"]).iter().map(|v| v.y).fold(f32::MAX, f32::min) - floor;
+            eprintln!("{body}: shoes {sole:.3} over the floor, {:.3} free behind the seat", seat_rear - behind);
+            if !(-0.03..=0.04).contains(&sole) { faults.push(format!("{body}: the shoes {:.1} cm over the floor", sole * 100.0)); }
+            // known: the van's bulkhead stands 5 cm behind its seat, which slides 15 cm back
+            if own_seat && body != "deliveryVan" && seat_rear - behind < 0.05 { faults.push(format!("{body}: {:.1} cm free behind the seat", (seat_rear - behind) * 100.0)); }
+        }
         if own_seat && !(-0.03..=0.03).contains(&gap) { faults.push(format!("{body}: {:.0} cm between back and seat back", gap * 100.0)); }
         if thigh < 0.03 { faults.push(format!("{body}: a leg {:.1} cm from the rim", thigh * 100.0)); }
         if dash < 0.02 { faults.push(format!("{body}: a knee {:.1} cm from the dash", dash * 100.0)); }

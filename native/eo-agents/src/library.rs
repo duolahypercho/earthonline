@@ -87,6 +87,9 @@ pub struct Meta {
     /// How each body's driver's seat is drawn from its anchor (seat_slide.rs), m.
     #[serde(default)]
     pub seat_slides: BTreeMap<u32, [f32; 3]>,
+    /// How far each body's floor lies under its driver's planted shoes (seat_slide.rs), m.
+    #[serde(default)]
+    pub floor_drops: BTreeMap<u32, f32>,
     pub vehicle_poses: bool,
     pub clip_frames: [u32; CLIPS],
     pub clip_base: [u32; CLIPS],
@@ -588,6 +591,7 @@ impl Builder {
             self.lib.meta.driver_cabins.insert(self.lib.models.len() as u32, DriverCabin { seat, handle, min, max });
             let slide = lods.iter().flatten().next().map_or([0.0; 3], |c| c.seat_slide.to_array());
             self.lib.meta.seat_slides.insert(self.lib.models.len() as u32, slide);
+            self.lib.meta.floor_drops.insert(self.lib.models.len() as u32, lods.iter().flatten().next().map_or(0.0, |c| c.floor_drop));
         }
         let driver_door = lods.iter().flatten().find_map(|lod| lod.driver_door).map_or([0.0; 4], |door| door.pivot_and_angle);
         // (`--npc-hero`) the cabin the live poses get in and out of and the seated drivers sit in.
