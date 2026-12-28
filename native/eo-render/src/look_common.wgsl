@@ -711,7 +711,8 @@ fn lk_sky_dome(dir: vec3<f32>) -> vec3<f32> {
     let b = 1.0 - clamp(abs(d.y) / bw, 0.0, 1.0);
     let band = b * b * bp;
     let below = lk_smooth(0.035, -0.02, d.y);
-    return mix(base, haze, clamp(band + below * 0.94, 0.0, 1.0));
+    // (`lights_out`) the dome is a real source
+    return mix(base, haze, clamp(band + below * 0.94, 0.0, 1.0)) * (1.0 - look.sources.x);
 }
 // ---- Glass optics: the one place for the glass maths every pipeline shares ----
 // Building panes, city glass, car and rail glass, far facades and the traced

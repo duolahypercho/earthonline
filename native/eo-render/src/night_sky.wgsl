@@ -42,7 +42,7 @@ fn ns_airmass(sin_el: f32) -> f32 {
 fn ns_natural(d: vec3<f32>) -> vec3<f32> {
     let s = max(d.y, 0.0);
     let rise = min(NS_AIRGLOW_MAX, inverseSqrt(max(1.0 - NS_AIRGLOW_K2 * (1.0 - s * s), 1e-6)));
-    return vec3<f32>(NS_NATURAL_CD * rise * skyu.bloom_w2.z);
+    return vec3<f32>(NS_NATURAL_CD * rise * skyu.bloom_w2.z) * (1.0 - look.sources.x);
 }
 
 /// The moon's light scattered by the air: Krisciunas and Schaefer 1991 (PASP 103:1033) eqs. 3 and
@@ -71,7 +71,7 @@ fn ns_moonlit(d: vec3<f32>) -> vec3<f32> {
     let l_v = (f_r + f_m) * i_star * pow(10.0, -0.4 * k_v * x_m) * (1.0 - pow(10.0, -0.4 * k_v * x_d)) * 3.1831e-6;
     let lobes = (f_r * tau_r / max(tau_r.g, 1e-6) + f_m * tau_a / max(tau_a.g, 1e-6)) / (f_r + f_m);
     let col = NS_MOON_COLOR * lobes * ((1.0 - exp(-tau * ns_airmass(d.y))) / max(tau, vec3<f32>(1e-6))) * exp(-tau * ns_airmass(m.y));
-    return col * (l_v * skyu.bloom_w2.z / max(lk_luma(col), 1e-9));
+    return (col * (l_v * skyu.bloom_w2.z / max(lk_luma(col), 1e-9))) * (1.0 - look.sources.x);
 }
 
 /// The city's zenith glow over a ground point, over its value at the lamps' centre (`glow_c`: the
