@@ -168,6 +168,7 @@ const LT_STATION_BEAM: f32 = 0.3;
 // station's units (0.028 to a candela, as its tubes and the lens's face). 512: `lights_out`.
 const LT_FLAG_RAIL_OUT: u32 = 512u;
 const LT_BELOW_BEAM: f32 = 20000.0 * 0.028;
+const LT_RAIL_LEAD: u32 = 8388608u; // eo_agents::rail::LEAD
 
 fn lt_props_flags() -> u32 {
     return u32(max(lt.props.y, 0.0) + 0.5);
@@ -868,7 +869,8 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     // rolling stock (`pad.x` 1) has lamps. In a station (`anim` 1 to 2, the platform
     // ramp) a train dips them.
     let beams = (lt_props_flags() & LT_FLAG_RAIL_BEAMS) != 0u && m.skeleton == LT_RAIL;
-    if (beams && m.pad.x != 1u) {
+    // and of a train only the leading cab: the end that faces its travel
+    if (beams && (m.pad.x != 1u || (a.clip & LT_RAIL_LEAD) == 0u)) {
         return;
     }
     let dip = select(1.0, mix(1.0, LT_STATION_BEAM, clamp(a.anim - 1.0, 0.0, 1.0)), beams);

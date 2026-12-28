@@ -29,6 +29,9 @@ pub const ENTRANCE: u32 = 4;
 pub const GANTRY: u32 = 5;
 /// Bit nine is free on cars. Station modules use it for their platform fit.
 pub const CABIN_LIGHT: u32 = 1 << 9;
+/// The first car of a train in its travel: the only one whose headlamps are on.
+/// (Bit 23: clear of the car's stop and progress in bits 12..22.)
+pub const LEAD: u32 = 1 << 23;
 pub const ENTRANCE_LENGTH: f32 = 10.;
 
 #[derive(Clone, Copy)]

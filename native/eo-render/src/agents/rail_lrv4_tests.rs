@@ -323,3 +323,11 @@ fn a_train_below_ground_has_its_beam_on_by_day() {
     assert!(src.contains("const LT_BELOW_BEAM: f32 = 20000.0 * 0.028;"));
     assert_eq!(eo_sky::photometry::LOW_BEAM_PEAK_CD, 20_000.0);
 }
+
+/// Only the leading cab has headlamps: its beam, and its lens alone shines white.
+#[test]
+fn only_the_leading_car_has_headlamps() {
+    assert_eq!(eo_agents::rail::LEAD, 8_388_608);
+    assert!(crate::wgsl!("../sky_lights.wgsl").contains("(a.clip & LT_RAIL_LEAD) == 0u"));
+    assert!(crate::wgsl!("../agents_draw.wgsl").contains("if ((a.clip & 8388608u) == 0u) { front = vec3f(0.); }"));
+}
