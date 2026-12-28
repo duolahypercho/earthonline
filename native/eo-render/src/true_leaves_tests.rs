@@ -36,7 +36,30 @@ fn true_leaves_guard_is_in_every_foliage_shader() {
         ("lawn_blades_draw", crate::wgsl!("lawn_blades_draw.wgsl")),
         ("lawn_blades_sward_draw", crate::wgsl!("lawn_blades_sward_draw.wgsl")),
         ("lawn_blades_clump_draw", crate::wgsl!("lawn_blades_clump_draw.wgsl")),
+        ("rt_scene", crate::wgsl!("rt_scene.wgsl")),
+        ("rt_reflect", crate::wgsl!("rt_reflect.wgsl")),
     ] {
         assert!(text.contains("TRUE_SOURCES"), "{name}");
     }
+}
+
+/// Open shade and shade under a crown against sunlit grass, clear sky at 13:00 (sun 52 degrees up:
+/// 709 W/m2 of beam on the ground, 100 of sky; typical clear-sky values), with `--canopy-shade`'s
+/// measured crown (canopy.rs: Konarska et al. 2014, checked there against Takacs et al. 2016).
+#[test]
+fn true_leaves_shade_sums_match_the_published_ranges() {
+    use crate::canopy as c;
+    let (beam, sky) = (709.0f64, 100.0f64);
+    let sunlit = beam + sky;
+    let open_shade = sky / sunlit;
+    assert!((0.08..=0.125).contains(&open_shade), "open shade {open_shade:.3}");
+    // a dense street tree: 6 m crown from 3 m, the point 2 m off the trunk, in its shade
+    let seen = c::view_factor(3.0, 2.0, 6.0);
+    let tau = 1.0 - c::opacity_of(true);
+    let under = beam * tau + sky * (1.0 - seen * c::opacity_of(true));
+    let passed = 0.7152 * beam * seen * c::scattered_down(52.0)[1];
+    let shade = (under + passed) / sunlit;
+    let [lo, hi] = c::GLOBAL_TRANSMISSIVITY_UNDER_CROWN;
+    eprintln!("SHADE open {:.3} under {:.3} (no crown map {:.3}) seen {seen:.2}", open_shade, shade, (beam * tau + sky) / sunlit);
+    assert!(shade > lo && shade < hi && shade < open_shade, "under a crown {shade:.3}");
 }
