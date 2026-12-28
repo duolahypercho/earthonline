@@ -31,10 +31,13 @@ fn ls_light_visibility(tile: u32, p: vec3<f32>, n: vec3<f32>) -> f32 {
     if (dd.z < 0.5) {
         return 1.0;
     }
-    // the receiver moved off its surface by a share of a texel's width at its depth (no acne
-    // where the light grazes it), and its depth pulled toward the light by a constant.
+    // the receiver moved off its surface by a share of a texel's width at its depth, the more the
+    // steeper it stands to the map's image (there the stored depths across a texel differ: acne),
+    // little where it lies flat to it (a gap under a car or a kerb stays dark); and its depth
+    // pulled toward the light by a constant.
     let z0 = dot(r2.xyz, p) + r2.w;
-    let q = p + n * (LS_NORMAL_OFFSET_TEXELS * dd.w * max(z0, dd.x));
+    let slope = length(cross(n, r2.xyz));
+    let q = p + n * ((LS_NORMAL_OFFSET_FLAT_TEXELS + LS_NORMAL_OFFSET_TEXELS * slope) * dd.w * max(z0, dd.x));
     let v = vec3<f32>(dot(r0.xyz, q) + r0.w, dot(r1.xyz, q) + r1.w, dot(r2.xyz, q) + r2.w);
     if (v.z <= dd.x) {
         return 1.0;
