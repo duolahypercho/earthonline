@@ -56,6 +56,9 @@ pub static SHADER_SETS: &[(&str, fn() -> &'static str)] = &[
     ("car-age.json", || super::wear::CAR_AGE),
     // (CM4, `--car-paint-master`) the layered paint's AG_CP_ constants
     ("car-paint.json", crate::car_paint::text),
+    // the rain drops on paint (`AG_BEAD_*`), and the trains' station light levels (`AG_RAIL_*`, not car paint)
+    ("car-beads.json", || include_str!("../../data/car-beads.json")),
+    ("rail-levels.json", || include_str!("../../data/rail-levels.json")),
 ];
 
 /// A checked table: its text, its records and the instances they give.

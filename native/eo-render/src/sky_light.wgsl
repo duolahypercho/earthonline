@@ -672,6 +672,21 @@ fn sky_source_diffuse(d: vec3<f32>, l: vec3<f32>, v: vec3<f32>, direct: bool) ->
     return d * (31.0 / 32.0 + (257.0 / 32.0) * retro);
 }
 // sf:end
+// (street_retro.rs) The coefficient per lux square to the beam at the observation angle
+// (|v - l| radians): sheeting and plates cd/lx/m2, paint its R_L in cd/m2/lx.
+fn sky_retro_ra(d: vec3<f32>, cos_ent: f32, kind: f32) -> f32 {
+    let a2 = dot(d, d);
+    let cut = 1.0 - smoothstep(0.07, 0.14, sqrt(a2));
+    let ent = pow(clamp(cos_ent, 0.0, 1.0), 5.0);
+    if (kind > 2.5) {
+        return 95.0 / (1.0 + a2 / 3.36e-5) * ent * cut;
+    }
+    if (kind > 1.5) {
+        return 0.224 / (1.0 + a2 / 6.76e-4) * cut;
+    }
+    return 490.0 / (1.0 + a2 / 3.36e-5) * ent * cut;
+}
+
 fn sky_local_lights(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
     return sky_local_lights_ao(world, n, v, diffuse, f0, rough, 1.0);
 }
@@ -1081,7 +1096,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             shape = max(ca, 0.0);
             d2_eff = d2 + area / LK_PI;
 // sf:end
-            if (rated) {
+            if (rated || TRUE_SOURCES) {
                 // Candela = luminance times area. The projected factor
                 // already includes both cosines and the inverse square.
                 d2_eff = max(li.size, 1e-4) / LK_PI;
@@ -1475,6 +1490,12 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:PHOTOREAL_CITY&!SOURCE_LIGHTING+
             out = out + ph_col * ph_e * (diffuse / LK_PI + ph_spec);
 // sf:end
+            // (`--true-sources`, street_retro.rs) sheeting and beads send this lamp's light back
+            // toward it (the light square to the beam is e / nl), and that share not diffusely
+            if (TRUE_SOURCES && sky_retro.w > 0.0) {
+                out = out + li_col * e * sky_retro.rgb * (sky_retro_ra(v - l, nl, sky_retro.w) / (max(nl, 0.1) * max(nl, 0.3))
+                    - select(0.0, 0.3, sky_retro.w < 1.5) * diffuse / LK_PI);
+            }
 // sf:GARAGE_LIGHTS&REF_LOOKDEV_CITY+
             if (GL_CINEMATIC && li.kind == GL_KIND && !gl_soffit_wash) {
                 let gl_perp = vec2<f32>(-gl_aisle_dir.y, gl_aisle_dir.x);
