@@ -430,4 +430,16 @@ mod tests {
             assert!(text.contains(gated), "{gated}");
         }
     }
+
+    #[test]
+    fn the_columns_and_the_wet_road_validate_with_true_sources_on() {
+        let on = |src: String| {
+            assert!(src.contains("const TRUE_SOURCES: bool = false;"));
+            src.replace("const TRUE_SOURCES: bool = false;", "const TRUE_SOURCES: bool = true;")
+        };
+        for src in [crate::sky::fx_source(&crate::look::look_common_source()), crate::look::city_shader_source()] {
+            let m = wgpu::naga::front::wgsl::parse_str(&on(src)).unwrap();
+            wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&m).unwrap();
+        }
+    }
 }
