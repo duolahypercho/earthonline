@@ -24,6 +24,7 @@ fn push(name: &str, on: bool) {
         "car-eye-flow" => eo_player::camera::head::set_flow(on),
         "car-cabin-shadows" => eo_look::shadow::set_cabin_shadows(on),
         "near-shadows" => eo_look::shadow::set_near_shadows(on),
+        "car-flake-paint" => eo_render::agents::set_car_paint_master(on),
         // car-hud and car-lights are read where they are drawn (drive_next::on)
         _ => {}
     }

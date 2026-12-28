@@ -22,7 +22,7 @@ const fn at_launch(name: &'static str) -> Switch {
     Switch { name, live: false }
 }
 
-pub const SWITCHES: [Switch; 20] = [
+pub const SWITCHES: [Switch; 21] = [
     live("car-drive-feel"),
     live("car-wreck-cleanup"), // a wreck out of sight and far off goes
     live("vehicle-check"),
@@ -43,6 +43,7 @@ pub const SWITCHES: [Switch; 20] = [
     at_launch("newest-cars"), // only cars with a `street` share in their profile drive and park
     at_launch("skin-real"), // generated people's skin colour, shine and relief, and their cuffs
     live("near-shadows"), // fine sun shadows on the player and their car (eo-look shadow.rs)
+    at_launch("car-flake-paint"), // metallic paint as flakes under the lacquer (agents_car_paint.wgsl), the fleet's colours as they are
 ];
 
 /// Whether `arg` is one of these flags, or the umbrella.
