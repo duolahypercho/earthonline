@@ -1759,6 +1759,66 @@ mod tests {
         }
     }
 
+    /// The pressure test's low bank: inside a ceiling practical's narrowed sphere for its cell,
+    /// and far enough under the cell that the source-lit cone refuses it.
+    const PRESSURE_BANK_Y: f32 = 5.6;
+
+    /// `source_lighting_cluster_pressure`'s first bank without source lighting, lamp by lamp, by
+    /// the rule both passes hold (sky_lights.wgsl `lt_cluster_hit` and the garage tests;
+    /// light_shadow.wgsl `ls_cluster`): the cell fills, the far practical is left out.
+    #[test]
+    fn the_pressure_banks_cell_fills_without_the_card() {
+        use crate::sky::{CLUSTER_CAP, CLUSTERS, CLUSTER_FAR_M, CLUSTER_NEAR_M};
+        let cap = CLUSTER_CAP as usize;
+        // cell (8, 4, 7) of the camera at (0, 8, 0) looking down -z
+        let sy = (0.5 * crate::camera::GAME_FOV_Y_DEG.to_radians()).tan();
+        let sx = sy * 16.0 / 9.0;
+        let z = |k: u32| CLUSTER_NEAR_M * (CLUSTER_FAR_M / CLUSTER_NEAR_M).powf(k as f32 / CLUSTERS[2] as f32);
+        let (z0, z1) = (z(7), z(8));
+        let (x0, x1) = (-1.0 + 2.0 * 8.0 / CLUSTERS[0] as f32, -1.0 + 2.0 * 9.0 / CLUSTERS[0] as f32);
+        let (y1, y0) = (1.0 - 2.0 * 4.0 / CLUSTERS[1] as f32, 1.0 - 2.0 * 5.0 / CLUSTERS[1] as f32);
+        let lo = [(x0 * z0).min(x0 * z1) * sx, (y0 * z0).min(y0 * z1) * sy, z0];
+        let hi = [(x1 * z0).max(x1 * z1) * sx, (y1 * z0).max(y1 * z1) * sy, z1];
+        let view = |p: [f32; 3]| [p[0], p[1] - 8.0, -p[2]];
+        let in_sphere = |c: [f32; 3], r: f32| {
+            let v = view(c);
+            (0..3).map(|k| (v[k] - v[k].clamp(lo[k], hi[k])).powi(2)).sum::<f32>() <= r * r
+        };
+        // a ceiling practical: the narrowed sphere
+        let practical = |p: [f32; 3]| in_sphere([p[0], p[1] - 1.0, p[2]], 0.88 * 4.0);
+        // a garage luminaire: full sphere, its lens's storey down `size` (2 m) meeting the cell
+        let garage = |p: [f32; 3]| in_sphere(p, 4.0) && 8.0 + hi[1] >= p[1] - 2.0 && 8.0 + lo[1] <= p[1];
+        // a deck piece spanning heights y - 1 to y + 1 about the cell's ground
+        let deck = |y: f32| (8.0 + 0.5 * (lo[1] + hi[1]) - y).abs() <= 1.06 + 0.5 * (hi[1] - lo[1]);
+        let bank = |i: u32| [i as f32 * 0.01, PRESSURE_BANK_Y, -2.8];
+        // (name, position, kept, ranked with the shops)
+        let mut lamps: Vec<(String, [f32; 3], bool, bool)> = (0..CLUSTER_CAP + 4).map(|i| (format!("bank {i}"), bank(i), practical(bank(i)), false)).collect();
+        for (name, p) in [("far practical", [0.05, 11.0, -4.2]), ("key +", [0.5, 9.5, -4.0]), ("key -", [-0.5, 9.5, -4.0]), ("unlit", [0.0, 8.5, -2.0])] {
+            lamps.push((name.into(), p, practical(p), false));
+        }
+        for y in [6.5, 9.5] {
+            lamps.push((format!("garage {y}"), [0.1, y, -3.0], garage([0.1, y, -3.0]), true));
+        }
+        for y in [8.0, 5.0] {
+            lamps.push((format!("deck {y}"), [0.0, y, -4.0], deck(y), true));
+        }
+        assert_eq!(lamps.len(), cap + 4 + 8, "76 records");
+        let out: Vec<&str> = lamps.iter().filter(|l| !l.2).map(|l| l.0.as_str()).collect();
+        assert_eq!(out, ["garage 6.5", "deck 5"], "every other lamp belongs to the cell");
+        let mut kept: Vec<_> = lamps.iter().filter(|l| l.2).collect();
+        let d2 = |p: [f32; 3]| p[0] * p[0] + (p[1] - 8.0).powi(2) + p[2] * p[2];
+        kept.sort_by(|a, b| (a.3, d2(a.1)).partial_cmp(&(b.3, d2(b.1))).unwrap());
+        kept.truncate(cap);
+        assert_eq!(kept.len(), cap);
+        assert!(!kept.iter().any(|l| l.0 == "far practical"), "the negative control saturates");
+        // source lit, the tube's cone (cos -0.33 over its 4 m) refuses the whole bank
+        assert!(-(8.0 + lo[1] - PRESSURE_BANK_Y) < -0.33 * 4.0);
+        let (gather, relist) = (crate::wgsl!("sky_lights.wgsl"), crate::wgsl!("light_shadow.wgsl"));
+        for rule in ["yc + yh < s0 || yc - yh > s1", "dot(q, q) - dy * dy <= GL_HAND_FAR_M * GL_HAND_FAR_M", "return dot(d, d) <= cr * cr;"] {
+            assert!(gather.contains(rule) && relist.contains(rule), "{rule}");
+        }
+    }
+
     #[test]
     fn source_lighting_cluster_pressure() {
         use crate::camera::Camera;
@@ -1783,7 +1843,7 @@ mod tests {
             kind: DECK_ENTRY_KIND, pos: [0., y - 1., -4.], dir: [1., y + 1., 0.],
             colour: [-4., 4., 1.], area: 0., open: 0., ..target
         };
-        let mut lamps: Vec<_> = (0..CLUSTER_CAP + 4).map(|i| tube([i as f32 * 0.01, 5., -2.8], false)).collect();
+        let mut lamps: Vec<_> = (0..CLUSTER_CAP + 4).map(|i| tube([i as f32 * 0.01, PRESSURE_BANK_Y, -2.8], false)).collect();
         lamps.extend([target, key[0], key[1], garage(6.5), garage(9.5), deck(8.), deck(5.)]);
         lamps.push(GpuShopLight { candela: 0., pos: [0., 8.5, -2.], ..target });
 
@@ -1869,7 +1929,12 @@ mod tests {
                     eprintln!("source_lighting={source_lighting} frame={frame} records={} first={} final={} retained={}",
                         lights.len(), first.len(), ids.len(), ids.contains(&practical));
                     assert_eq!(lights.len(), lamps.len() - usize::from(source_lighting));
-                    assert!(first.contains(&practical));
+                    // one rule in both passes: without source lighting the gather's own list is full
+                    // and has left the far practical out, and the shadow pass lists the same
+                    assert_eq!(first.contains(&practical), source_lighting);
+                    if !source_lighting {
+                        assert_eq!(&first, ids, "the two passes' lists");
+                    }
                     if source_lighting {
                         assert_eq!(first.len(), 5, "two keys, a tube, one garage fixture and one deck");
                         assert!(ids.contains(&at(garage(9.5).pos)) && !ids.contains(&at(garage(6.5).pos)));

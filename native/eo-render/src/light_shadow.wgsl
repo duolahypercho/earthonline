@@ -322,6 +322,42 @@ fn ls_rank(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocat
     }
 }
 
+// sf:GARAGE_LIGHTS+
+// sky_lights.wgsl `lt_deck_meets`, `lt_garage_meets`: a deck piece by its box, a garage's
+// luminaire on its own storey near the eye.
+fn ls_deck_meets(l: LsLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    let cv = 0.5 * (lo + hi);
+    let cr = 0.5 * length(hi - lo);
+    let c = skyu.eye.xyz + skyu.cam_right.xyz * cv.x + skyu.cam_up.xyz * cv.y + skyu.cam_fwd.xyz * cv.z;
+    let q = c - l.pos;
+    let u = vec2<f32>(l.dir.x, l.dir.z);
+    let s = dot(q.xz, u);
+    let w = dot(q.xz, vec2<f32>(-u.y, u.x));
+    let hw = l.color.z;
+    let s0 = l.color.x - abs(l.cos_outer) * hw;
+    let s1 = l.color.y + abs(l.cos_inner) * hw;
+    let d = vec3<f32>(s - clamp(s, s0, s1), w - clamp(w, -hw, hw), q.y - clamp(q.y, -(l.dir.y + 0.06), l.dir.y + 0.06));
+    return dot(d, d) <= cr * cr;
+}
+
+fn ls_garage_meets(l: LsLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    let ay = vec3<f32>(skyu.cam_right.y, skyu.cam_up.y, skyu.cam_fwd.y);
+    let yc = skyu.eye.y + dot(ay, 0.5 * (lo + hi));
+    let yh = dot(abs(ay), 0.5 * (hi - lo));
+    let s0 = l.pos.y - l.size;
+    let s1 = l.pos.y;
+    if (yc + yh < s0 || yc - yh > s1) {
+        return false;
+    }
+    if (!GL_DECK_ON) {
+        return true;
+    }
+    let q = clamp(vec3<f32>(0.0), lo, hi);
+    let dy = max(abs(s0 - skyu.eye.y), abs(s1 - skyu.eye.y));
+    return dot(q, q) - dy * dy <= GL_HAND_FAR_M * GL_HAND_FAR_M;
+}
+// sf:end
+
 var<workgroup> lsc_hits: array<u32, 64>;
 
 /// sky_lights.wgsl `lights_cluster` with the lights taken in rank order and
@@ -376,7 +412,12 @@ fn ls_cluster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
             let dd = v - clamp(v, lo, hi);
             // (`--signal-spill`) a signal's lens stays out of the clusters (sky_lights.wgsl
             // `lights_cluster`: its beam has no shadow); its light shows in the wet streaks only.
-            hit = select(0u, 1u, !under && dot(dd, dd) <= rad * rad && l.kind != NT_SIGNAL_KIND);
+            var meets = !under && dot(dd, dd) <= rad * rad && l.kind != NT_SIGNAL_KIND;
+// sf:GARAGE_LIGHTS+
+            meets = meets && (l.kind != GL_DECK_KIND || ls_deck_meets(l, lo, hi));
+            meets = meets && (l.kind != GL_KIND || ls_garage_meets(l, lo, hi));
+// sf:end
+            hit = select(0u, 1u, meets);
         }
         lsc_hits[lid] = hit;
         workgroupBarrier();
