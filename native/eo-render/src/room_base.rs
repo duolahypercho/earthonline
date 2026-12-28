@@ -990,6 +990,42 @@ pub fn rail_car_lamps(world: impl Fn([f64; 3]) -> [f64; 3]) -> Vec<GpuShopLight>
         .collect()
 }
 
+/// A city bus's saloon, from its body's box (`min`, `max` in its own frame, +Z ahead, the road
+/// at y 0): from the low floor to under the roof units, windows and doors all round, in two
+/// lengths so a slope bends it little. `world` takes a point of the bus's frame to the world.
+pub fn bus_rooms(min: [f64; 3], max: [f64; 3], world: impl Fn([f64; 3]) -> [f64; 3]) -> Vec<InteriorVolume> {
+    let (floor, head) = (min[1].max(0.0) + 0.36, max[1] - 0.25);
+    let (back, front) = (min[2] + 0.15, max[2] - 0.15);
+    let half = (front - back) / 2.0;
+    [0.0, 1.0]
+        .into_iter()
+        .filter_map(|k| {
+            let middle = back + half * (k + 0.5);
+            let (at, ahead) = (world([(min[0] + max[0]) / 2.0, 0.0, middle]), world([(min[0] + max[0]) / 2.0, 0.0, middle + 1.0]));
+            let yaw = (ahead[0] - at[0]).atan2(ahead[2] - at[2]);
+            let wide = (max[0] - min[0]) / 2.0 - 0.04;
+            let room = carried(at, yaw, [[-wide, wide], [floor - 0.05, head], [-half / 2.0, half / 2.0]]);
+            let [w, d] = room.size;
+            let all = IV_PORTAL_FRONT | IV_PORTAL_BACK | IV_PORTAL_LEFT | IV_PORTAL_RIGHT;
+            let heights = [room.floor + 0.75, room.floor + 2.05];
+            RoomSpec { open: all, doorway: [0.0, w], reach: 1.3, spans: [[0.0, w], [0.0, w], [0.0, d], [0.0, d]], heights, ..room }.volume(None)
+        })
+        .collect()
+}
+
+/// The saloon's ceiling lamps, on in service in the dark hours. Inferred: six of 1,600 lm, some
+/// 200 lx on the floor; the model draws no strip.
+pub fn bus_lamps(min: [f64; 3], max: [f64; 3], hour: f64, world: impl Fn([f64; 3]) -> [f64; 3]) -> Vec<GpuShopLight> {
+    if !(17.0..24.0).contains(&hour) && !(0.0..7.5).contains(&hour) {
+        return vec![];
+    }
+    let length = max[2] - min[2];
+    (0..3)
+        .flat_map(|k| [-0.6, 0.6].map(|x| [x, max[1] - 0.45, min[2] + length * (f64::from(k) + 0.5) / 3.0]))
+        .map(|p| inside_lamp(world(p), 1600.0, 4000.0, 4.0))
+        .collect()
+}
+
 /// A box in something that stands at `at` turned `yaw` (its +z toward (sin, cos), +x to the left
 /// of that): `x`, `y`, `z` its bounds there.
 fn carried(at: [f64; 3], yaw: f64, [x, y, z]: [[f64; 2]; 3]) -> RoomSpec {
@@ -2150,5 +2186,23 @@ mod tests {
                 assert!(made || code.contains("open:") || code.contains("closed:"), "{what}: {file} declares no openings");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod bus_tests {
+    /// A 12 m bus heading east: its lamps are inside its rooms, the rooms have windows, and by
+    /// day the lamps are off.
+    #[test]
+    fn a_bus_is_a_room_with_its_lamps_inside() {
+        let (min, max) = ([-1.28, 0.0, -6.0], [1.28, 3.1, 6.0]);
+        let world = |p: [f64; 3]| [100.0 + p[2], 5.0 + p[1], 40.0 - p[0]];
+        let rooms = super::bus_rooms(min, max, world);
+        let lamps = super::bus_lamps(min, max, 20.0, world);
+        assert_eq!((rooms.len(), lamps.len()), (2, 6));
+        assert!(lamps.iter().all(|l| rooms.iter().any(|r| r.contains(l.pos))));
+        // the roof is over the saloon: a street lamp above it is in no room
+        assert!(!rooms.iter().any(|r| r.contains([100.0, 9.0, 40.0])));
+        assert!(super::bus_lamps(min, max, 13.0, world).is_empty());
     }
 }
