@@ -378,7 +378,7 @@ fn di_eval_light(
         let c_out = max(li.cos_outer, 0.72);
         let c_in = max(li.cos_inner, c_out + 0.14);
         shape = rt_headlight_shape(l, li.dir, c_out, c_in, dist);
-    } else if (li.kind == 2u) {
+    } else if (li.kind == 2u && li.cos_outer < 0.0) {
         shape = smoothstep(-0.35, 0.65, ca);
     } else if (li.kind == 3u && li.size > 0.0 && li.dir.y < -0.99) {
         // Hanging streetlamp cone penumbra softening matching `sky_light.wgsl` (`--night-light`).

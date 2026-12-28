@@ -330,7 +330,7 @@ fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3
     } else if (li.kind == 1u) {
         // UN ECE R112 / FMVSS 108 low-beam headlight angular shaping.
         shape = rt_headlight_shape(l, li.dir, li.cos_outer, li.cos_inner, dist);
-    } else if (li.kind == 2u) {
+    } else if (li.kind == 2u && li.cos_outer < 0.0) {
         // Vehicle roof strobes, blinkers & reverse lamps.
         shape = smoothstep(-0.35, 0.65, ca);
     } else if (is_shop) {

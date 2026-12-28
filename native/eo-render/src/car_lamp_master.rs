@@ -671,6 +671,25 @@ mod tests {
     /// The measured colours are J578's and outside Rec. 709 (plan 6.2's figures); the
     /// colours drawn keep today's luminance, have no negative part, sit on Rec. 709's edge
     /// at the measured colour's Oklab hue, and are the records' `chromaticity_xy_rec709`.
+    /// A turn or reversing lamp lights the road, never the body it is set in: its light has a cone
+    /// that opens away from the car, and everything that shapes a frame light takes that cone.
+    #[test]
+    fn signal_lamps_light_away_from_their_car() {
+        let lamps = include_str!("agents_lamps.wgsl");
+        let spill = include_str!("sky_lights.wgsl");
+        let spill = &spill[spill.find("fn lt_car_signal_spill(").unwrap()..];
+        assert_eq!(lamps.matches("l.cos_outer = 0.0;").count(), 2, "the turn and the reversing lamps");
+        assert!(spill.contains("l.cos_outer = 0.0;"));
+        for (name, text) in [
+            ("agents_draw", include_str!("agents_draw.wgsl")),
+            ("agents_contact", include_str!("agents_contact.wgsl")),
+            ("people_hero_common", include_str!("people_hero_common.wgsl")),
+            ("sky_light", include_str!("sky_light.wgsl")),
+        ] {
+            assert!(text.contains("if (li.kind >= 2u) {"), "{name}.wgsl: kind 2 by its cone");
+        }
+    }
+
     #[test]
     fn car_lamp_master_colours_come_from_the_records() {
         use eo_agents::car_lamps::{REC709, oklab, oklab_hue};

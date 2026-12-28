@@ -256,7 +256,7 @@ fn ag_ct_lamp_shape(li: SkyLight, l: vec3<f32>, dist: f32, cine: bool) -> vec2<f
     if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {
         return vec2<f32>(sf_rear_lamp_shape(-l, li.dir), 0.5 * sqrt(max(li.size, 0.0))); // (`--car-lamps`) a rear lamp's field
     }
-    if (li.kind >= 3u) {
+    if (li.kind >= 2u) {
         return vec2<f32>(smoothstep(li.cos_outer, li.cos_inner, ca), select(SKY_CINE_SRC_STREET, 0.5 * sqrt(max(li.size, 0.0)), li.kind >= 4u));
     }
     return vec2<f32>(1.0, SKY_CINE_SRC_STREET);

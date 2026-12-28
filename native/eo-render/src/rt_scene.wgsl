@@ -2425,7 +2425,7 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
             shape = (1.0 + 1.5 * max(1.0 - ca * ca, 0.0)) * shape;
         } else if (li.kind == 1u) {
             shape = rt_headlight_shape(l, li.dir, li.cos_outer, li.cos_inner, dist);
-        } else if (li.kind == 2u) {
+        } else if (li.kind == 2u && li.cos_outer < 0.0) {
             // Vehicle roof strobes, turn blinkers & reverse lamps: gentle downward street/curb spill.
             shape = smoothstep(-0.35, 0.65, ca);
         } else if (is_shop) {

@@ -2134,7 +2134,7 @@ fn pl_shape(li: SkyLight, l: vec3<f32>, dist: f32, cine: bool) -> f32 {
         }
         shape = vert * side * near * near;
         // car-beam-site: shape = car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, dist);
-    } else if (li.kind >= 3u) {
+    } else if (li.kind >= 2u) {
         shape = smoothstep(li.cos_outer, li.cos_inner, ca);
     }
     return li.intensity * shape * w * w / d2;

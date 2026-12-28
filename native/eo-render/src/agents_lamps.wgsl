@@ -168,8 +168,8 @@ fn lt_signal_lights(a: LtAgent, m: LtModel, parked: bool) {
             l.color = col;
             l.range = 15.0;
             l.dir = vec3<f32>(0.0, -1.0, 0.0);
-            l.cos_outer = -1.0;
-            l.cos_inner = 1.0;
+            l.cos_outer = -2.0; // all round
+            l.cos_inner = -1.5;
             l.kind = 2u;
             l.size = 0.04;
             l.pad = 0.0;
