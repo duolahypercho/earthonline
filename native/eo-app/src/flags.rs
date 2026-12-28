@@ -248,6 +248,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::active());
     status["far_shade_by_ray"] = json!(eo_render::far_shade_by_ray::on());
     status["sun_footprint"] = json!(eo_render::sun_rule::footprint_on());
+    status["sun_clipmap"] = json!(eo_render::sun_rule::clipmap_on());
     status["sun_one_answer"] = json!(eo_render::sun_rule::one_answer_on());
     status["rays_leave_stand_ins"] = json!(eo_render::rays_leave_stand_ins::on());
     status["probe_share_rest"] = json!(eo_render::probe_rest::mode());
@@ -486,6 +487,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--night-exposure".into(), "--no-night-exposure".into()));
     registered.insert(("--far-sun-shade".into(), "--no-far-sun-shade".into()));
     registered.insert(("--sun-footprint".into(), "--no-sun-footprint".into()));
+    registered.insert(("--sun-clipmap".into(), "--no-sun-clipmap".into()));
     registered.insert(("--sun-one-answer".into(), "--no-sun-one-answer".into()));
     registered.insert(("--room-exposure".into(), "--no-room-exposure".into()));
     registered.insert(("--room-local-exposure".into(), "--no-room-local-exposure".into()));

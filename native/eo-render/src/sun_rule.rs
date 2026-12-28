@@ -27,8 +27,25 @@ pub const MIN_REACH_M: f32 = 180.0;
 /// Share of the reach where the traced answer starts to hand over to the map.
 pub const FADE_SHARE: f32 = 0.85;
 
+/// `--sun-clipmap`: the sun's pages (`--virtual-shadow-maps`) in levels chosen by the pixel's size.
+pub const CLIPMAP_SWITCHES: [&str; 2] = ["--sun-clipmap", "--no-sun-clipmap"];
+
+pub fn clipmap_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = CLIP_SCOPED.get() {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::lab::toggle_bool("sun_clipmap", *ON.get_or_init(|| requested(CLIPMAP_SWITCHES, std::env::args())))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CLIP_SCOPED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn accepts(arg: &str) -> bool {
-    FOOTPRINT_SWITCHES.contains(&arg) || ONE_ANSWER_SWITCHES.contains(&arg)
+    CLIPMAP_SWITCHES.contains(&arg) || FOOTPRINT_SWITCHES.contains(&arg) || ONE_ANSWER_SWITCHES.contains(&arg)
 }
 
 fn requested<S: AsRef<str>>(switches: [&str; 2], args: impl Iterator<Item = S>) -> bool {
@@ -47,6 +64,14 @@ pub fn one_answer_on() -> bool {
     }
     static ON: OnceLock<bool> = OnceLock::new();
     crate::lab::toggle_bool("sun_one_answer", *ON.get_or_init(|| requested(ONE_ANSWER_SWITCHES, std::env::args())))
+}
+
+/// The clipmap level whose page texel is one pixel: page spans are 1.5 m doubling over
+/// `LEVELS` levels, a page `interior` texels across (look_light.wgsl `lk_clip_shadow`).
+/// None past the last level: the cascade answers.
+pub fn clip_level(distance_m: f32, rad_per_px: f32, interior: u32) -> Option<u32> {
+    let t = (distance_m * rad_per_px * interior as f32 / 1.5).max(1e-6).log2().max(0.0);
+    (t < 5.999).then(|| t.ceil() as u32)
 }
 
 /// The penumbra's width in pixels: the sun's disc from a blocker `blocker_m` off, seen at
@@ -115,6 +140,39 @@ mod choice_tests {
         assert!(!requested(FOOTPRINT_SWITCHES, ["--sun-one-answer"].into_iter()));
         assert!(requested(FOOTPRINT_SWITCHES, ["--sun-footprint"].into_iter()));
         assert!(!requested(FOOTPRINT_SWITCHES, ["--sun-footprint", "--no-sun-footprint"].into_iter()));
+    }
+
+    #[test]
+    fn the_level_follows_the_pixel_not_the_distance() {
+        let rad = |fov_deg: f32, rows: f32| 2.0 * (0.5 * fov_deg.to_radians()).tan() / rows;
+        // a near pixel is finer than the finest page: level 0
+        assert_eq!(clip_level(1.0, rad(60.0, 1080.0), 1016), Some(0));
+        // farther or wider asks coarser; a longer lens or 4K asks finer
+        let wide = clip_level(20.0, rad(60.0, 1080.0), 1016).unwrap();
+        assert!(clip_level(40.0, rad(60.0, 1080.0), 1016).unwrap() == wide + 1);
+        assert!(clip_level(20.0, rad(15.0, 1080.0), 1016).unwrap() < wide);
+        assert!(clip_level(20.0, rad(60.0, 2160.0), 1016).unwrap() < wide);
+        assert_eq!(clip_level(2000.0, rad(60.0, 1080.0), 1016), None);
+    }
+
+    /// The city shader reads the clipmap's levels only with the switch, and both forms validate.
+    #[test]
+    fn validate_the_clipmap_receivers() {
+        use wgpu::naga;
+        assert_eq!(crate::look::LX_CLIP, 85, "look_light.wgsl and virtual_shadow.wgsl read these rows by number");
+        for on in [false, true] {
+            CLIP_SCOPED.set(Some(on));
+            let f = crate::look::ShaderFeatures { virtual_shadow_maps: true, lx_bits: u32::MAX, ..crate::look::ShaderFeatures::NONE };
+            let src = crate::look::with_shader_features(f, crate::look::city_shader_source);
+            CLIP_SCOPED.set(None);
+            assert_eq!(src.contains("fn lk_clip_shadow("), on);
+            assert_eq!(src.contains("look.lx[88u + i / 16u]"), on);
+            assert!(!src.contains("// sf:"));
+            let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        }
     }
 
     #[test]

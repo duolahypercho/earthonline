@@ -910,7 +910,11 @@ var<private> lk_far_vertex: f32 = 1.0;
 // insufficient caster coverage leaves the existing cascade authoritative.
 fn lk_virtual_page(world: vec3f, ng: vec3f, soft: bool, level: u32) -> f32 {
     let layout_v = look.lx[59];
+// sf:VIRTUAL_SHADOW_MAPS&!SUN_CLIPMAP+
     let span = layout_v[2u + level];
+// sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP+
+    let span = 1.5 * f32(1u << level);
+// sf:VIRTUAL_SHADOW_MAPS+
     let interior = layout_v.x - 8.;
     let texel = span / interior;
     let b = look.cascade_bias[0];
@@ -924,10 +928,19 @@ fn lk_virtual_page(world: vec3f, ng: vec3f, soft: bool, level: u32) -> f32 {
         return -1.;
     }
     let grid = vec2f(dot(p, look.lx[60].xyz), dot(p, look.lx[61].xyz)) / span;
+// sf:VIRTUAL_SHADOW_MAPS&!SUN_CLIPMAP+
     let cell = floor(grid) - select(look.lx[62].xy, look.lx[62].zw, level != 0u);
+// sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP+
+    let origin = look.lx[85u + level / 2u];
+    let cell = floor(grid) - select(origin.xy, origin.zw, (level & 1u) != 0u);
+// sf:VIRTUAL_SHADOW_MAPS+
     if (any(cell < vec2f(0.)) || any(cell >= vec2f(8.))) { return -1.; }
     let i = level * 64u + u32(cell.y) * 8u + u32(cell.x);
+// sf:VIRTUAL_SHADOW_MAPS&!SUN_CLIPMAP+
     let word = u32(look.lx[63u + i / 16u][i / 4u % 4u]);
+// sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP+
+    let word = u32(look.lx[88u + i / 16u][i / 4u % 4u]);
+// sf:VIRTUAL_SHADOW_MAPS+
     let address = (word >> ((i % 4u) * 4u)) & 15u;
     if (address == 0u) { return -1.; }
 
@@ -962,6 +975,34 @@ fn lk_virtual_page(world: vec3f, ng: vec3f, soft: bool, level: u32) -> f32 {
 }
 // sf:end
 
+// sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP+
+// The finest resident page from `level` up, or -1: the cascade answers.
+fn lk_clip_from(world: vec3f, ng: vec3f, soft: bool, level: u32) -> vec2f {
+    for (var l = level; l < 6u; l++) {
+        let v = lk_virtual_page(world, ng, soft, l);
+        if (v >= 0.) { return vec2f(v, f32(l)); }
+    }
+    return vec2f(-1., 6.);
+}
+
+// The level whose texel is one pixel of this receiver (sun_rule.rs `clip_level`), with the
+// last quarter of a level blended into the next.
+fn lk_clip_shadow(world: vec3f, ng: vec3f, soft: bool, fallback: f32) -> f32 {
+    let px = distance(world, look.cam_pos.xyz) * look.ao_params.y;
+    let t = max(log2(max(px * (look.lx[59].x - 8.) / 1.5, 1e-6)), 0.);
+    if (t >= 5.999) { return fallback; }
+    let level = u32(ceil(t));
+    let fine = lk_clip_from(world, ng, soft, level);
+    var v = select(fallback, fine.x, fine.x >= 0.);
+    let blend = lk_smooth(-0.25, 0., t - f32(level));
+    if (blend > 0.) {
+        let next = lk_clip_from(world, ng, soft, max(level + 1u, u32(fine.y)));
+        v = mix(v, select(fallback, next.x, next.x >= 0.), blend);
+    }
+    return v;
+}
+// sf:end
+
 fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
     var vd = dot(world - look.cam_pos.xyz, look.cam_fwd.xyz);
     let probe = frame.copy_step.z > 0.5;
@@ -992,7 +1033,7 @@ fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
         c = 2;
     }
     var vis = 0.0;
-// sf:VSM_PAGE_FIRST+
+// sf:VSM_PAGE_FIRST&!SUN_CLIPMAP+
     // Keep the original cascade value wherever either mix can use it.
     // In particular, a coarse-only mix with weight one can still round
     // differently if the compiler lowers it to a + (b - a) * t.
@@ -1032,7 +1073,7 @@ fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
             }
         }
     }
-// sf:VSM_PAGE_FIRST+
+// sf:VSM_PAGE_FIRST&!SUN_CLIPMAP+
     }
     if (distance_m < 18.) {
         let a = select(vis, fine, fine >= 0.);
@@ -1041,7 +1082,7 @@ fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
         vis = mix(pages, vis, lk_smooth(16., 18., distance_m));
     }
 // sf:end
-// sf:VSM_COMPACT_RECEIVERS+
+// sf:VSM_COMPACT_RECEIVERS&!SUN_CLIPMAP+
     // A single level keeps the object shaders small. Hand off to the
     // ordinary cascade over the full fine/coarse transition band.
     if (!probe && c == 0 && look.lx[59].x > 0. && vd >= 0.) {
@@ -1054,7 +1095,11 @@ fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
         }
     }
 // sf:end
-// sf:VIRTUAL_SHADOW_MAPS&!VSM_PAGE_FIRST&!VSM_COMPACT_RECEIVERS+
+// sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP&!VSM_PAGE_FIRST&!VSM_COMPACT_RECEIVERS+
+    if (!probe && c == 0 && look.lx[59].x > 0. && vd >= 0.) {
+        vis = lk_clip_shadow(world, ng, soft, vis);
+    }
+// sf:VIRTUAL_SHADOW_MAPS&!SUN_CLIPMAP&!VSM_PAGE_FIRST&!VSM_COMPACT_RECEIVERS+
     if (!probe && c == 0 && look.lx[59].x > 0.) {
         let distance_m = distance(world, look.cam_pos.xyz);
         if (distance_m < 18. && vd >= 0.) {

@@ -1440,7 +1440,9 @@ pub(crate) const LX_VSM: usize = 59;
 const LX_GLASS: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
 /// (`--open-windows`, `--insect-screens`) How many windows stand open and wear a screen (window_openings.rs).
 pub(crate) const LX_OPENINGS: usize = LX_GLASS + crate::glass_types::ROWS;
-pub const LX_LEN: usize = LX_OPENINGS + crate::window_openings::ROWS;
+/// (`--sun-clipmap`) the clipmap's origins and page table, past every other row.
+pub(crate) const LX_CLIP: usize = LX_OPENINGS + crate::window_openings::ROWS;
+pub const LX_LEN: usize = LX_CLIP + crate::virtual_shadow::CLIP_ROWS;
 /// Six rows of conservative bounds for active interior volumes.
 const LX_INTERIOR_BOUNDS: usize = 53;
 /// The existing sea field's origin and span in metres. Zero when the field is absent.
@@ -4310,6 +4312,7 @@ fn sf_select_receiver(
         "SHADE_FIX" => crate::shade_fix::enabled(),
         "FAR_SHADE_BY_RAY" => crate::far_shade_by_ray::on(),
         "SUN_ONE_ANSWER" => crate::sun_rule::one_answer_on(),
+        "SUN_CLIPMAP" => crate::sun_rule::clipmap_on(),
         "RAYS_LEAVE_STAND_INS" => crate::rays_leave_stand_ins::on(),
         // (`--turf-sward`) the lawn sward's material, with the turf (`--no-turf` drops it as it drops the blades)
         "TURF_SWARD" => f.turf_sward && f.nature & NATURE_TURF != 0,

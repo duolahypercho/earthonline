@@ -6084,6 +6084,7 @@ mod tests {
             .chain(&eo_render::quiet_probe_faces::SWITCHES)
             .chain(eo_render::far_shade_by_ray::SWITCHES.iter().chain(&eo_render::rays_leave_stand_ins::SWITCHES))
             .chain(eo_render::sun_rule::FOOTPRINT_SWITCHES.iter().chain(&eo_render::sun_rule::ONE_ANSWER_SWITCHES))
+            .chain(&eo_render::sun_rule::CLIPMAP_SWITCHES)
             .chain(eo_render::probe_rest::SWITCHES.iter().chain(&eo_render::rooms_reflect_rooms::SWITCHES))
             .chain(eo_render::small_tiles::SWITCHES.iter().chain(&eo_render::people_hero::station_lamps::SWITCHES))
             .chain(eo_render::people_hero::bounce_light::SWITCHES.iter().chain(&eo_render::rooms::STEADY_SWITCHES))
