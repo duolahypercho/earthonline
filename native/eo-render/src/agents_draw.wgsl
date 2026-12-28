@@ -6862,7 +6862,7 @@ fn ag_rail_indoor(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance: f
     let diffuse = base*(bounce+lamps*nl*0.89)*max(level,select(0.,0.68,cabin));
     let sheen = lk_ggx(n,v,light,f0,max(rough,0.20))*nl*level*0.28;
     let shade = mix(0.40,1.,smoothstep(-0.20,0.94,local.y));
-    let rgb = (diffuse+sheen+env*fresnel)*g.s.ao*shade+g.m.emissive.rgb;
+    let rgb = (diffuse+sheen+env*fresnel)*g.s.ao*shade*ag_rail_covered(hall, cabin)+g.m.emissive.rgb;
     let glass = ag_fam_glass(g.m.flags);
     let opacity = select(1.0,mix(g.s.alpha,0.92,fresnel.x),glass);
     return vec4f(rgb,opacity);
