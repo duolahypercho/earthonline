@@ -2036,6 +2036,8 @@ pub struct SkyGpu {
     glass_reproject_stand_in: wgpu::TextureView,
     targets: Mutex<Option<Targets>>,
     state: Mutex<State>,
+    /// The exposure was asked to begin afresh (`snap_adaptation`), not yet told to the camera.
+    snapped: std::sync::atomic::AtomicBool,
     pub bytes: u64,
     /// (`--screen-reflect`) the histories' mip chain's pipelines (sky_reflect.rs), with SF_SCREEN_REFLECT compiled in.
     reflect: Option<crate::sky_reflect::ReflectPyramid>,
@@ -2855,6 +2857,7 @@ impl SkyGpu {
             glass_reproject_bind: Mutex::new((0, (None, None))),
             glass_reproject_stand_in: tex(d, "sky-glass-reproject-stand-in", (1, 1), wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::TEXTURE_BINDING),
             targets: Mutex::new(None),
+            snapped: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(State {
                 opts: SkyOptions::off(),
                 regional: false,
@@ -3122,6 +3125,14 @@ impl SkyGpu {
         let next = s.frame.wrapping_add(1);
         s.meter_snap_after = Some(next);
         s.meter_floor = next;
+        drop(s);
+        self.snapped.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the exposure was asked to begin afresh since the last call: a cut for the camera
+    /// (cine_camera.wgsl `cam11.w`), also where the eye stands as it stood.
+    pub(crate) fn take_snapped(&self) -> bool {
+        self.snapped.swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 
     /// the exposure the last frame was drawn with (the target, metered and adapted), None before the first.

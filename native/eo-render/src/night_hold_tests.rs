@@ -52,7 +52,7 @@ fn at(bins: &[u32; 28], share: f64) -> f64 {
     3.0
 }
 
-const HOLD: [(f64, f64); 4] = [(0.5, -4.1), (0.9, -2.05), (0.96, -0.6), (0.985, 1.0)];
+const HOLD: [(f64, f64); 4] = [(0.5, -4.1), (0.9, -2.15), (0.96, -0.7), (0.985, 0.9)];
 const FLOOR_X: f64 = -5.8;
 
 /// `cam_night_hold`, mirrored.
@@ -99,7 +99,7 @@ fn no_night_frame_burns_under_the_hold() {
     let shader = crate::wgsl!("cine_camera.wgsl");
     for line in [
         "const CAM_NIGHT_HOLD_AT: vec4<f32> = vec4<f32>(0.5, 0.9, 0.96, 0.985);",
-        "const CAM_NIGHT_HOLD_X: vec4<f32> = vec4<f32>(-4.1, -2.05, -0.6, 1.0);",
+        "const CAM_NIGHT_HOLD_X: vec4<f32> = vec4<f32>(-4.1, -2.15, -0.7, 0.9);",
         "const CAM_NIGHT_HOLD_FLOOR_X: f32 = -5.8;",
         "let held = cam_night_hold(corr + long_ev);",
     ] {

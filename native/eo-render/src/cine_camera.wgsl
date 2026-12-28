@@ -77,9 +77,10 @@ const CAM_NIGHT_GROUND_X: f32 = -5.2;
 // (`--night-exposure`) what a night picture may not exceed, whatever a rule above asks: this share of
 // the whole frame's blocks (by area, sky and all) stays at or under this value of the curve's input
 // (log2, after the gain). On the measured curve: the median 0.22 of display white at most, the 90th
-// percentile 0.56, the 96th 0.78, and the 98.3rd short of white (night photographs: night_hold_tests.rs).
+// percentile 0.55, the 96th 0.77, and the 98.5th short of white: the limits (night photographs:
+// night_hold_tests.rs) less a tenth of a stop, for what moves between two readings.
 const CAM_NIGHT_HOLD_AT: vec4<f32> = vec4<f32>(0.5, 0.9, 0.96, 0.985);
-const CAM_NIGHT_HOLD_X: vec4<f32> = vec4<f32>(-4.1, -2.05, -0.6, 1.0);
+const CAM_NIGHT_HOLD_X: vec4<f32> = vec4<f32>(-4.1, -2.15, -0.7, 0.9);
 // and the median is not taken under this (0.08), unless the lit surfaces above need it
 const CAM_NIGHT_HOLD_FLOOR_X: f32 = -5.8;
 // (a room's white at night, `cam12.zw` > 0) the median red over blue (log2) of its mid-tones,
