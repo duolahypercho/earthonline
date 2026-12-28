@@ -371,7 +371,8 @@ fn ls_cluster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
     let tz = c / (g.x * g.y);
     let near = skyu.cluster.x;
     let far = skyu.cluster.y;
-    let z0 = near * pow(far / near, f32(tz) / f32(g.z));
+    // (the first slice reaches back to the lens: a hand or a head nearer than `near` is lit too)
+    let z0 = select(near * pow(far / near, f32(tz) / f32(g.z)), 0.0, tz == 0u);
     let z1 = near * pow(far / near, f32(tz + 1u) / f32(g.z));
     let x0 = -1.0 + 2.0 * f32(tx) / f32(g.x);
     let x1 = -1.0 + 2.0 * f32(tx + 1u) / f32(g.x);

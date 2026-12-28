@@ -3236,7 +3236,7 @@ fn rm_room(local_in: vec2<f32>, size: vec2<f32>, dir: vec3<f32>, seed_kind: vec4
 fn rm_shop_light(world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     let rel = world - skyu.eye.xyz;
     let vz = dot(rel, skyu.cam_fwd.xyz);
-    if (vz < skyu.cluster.x || vz > skyu.cluster.y) {
+    if (vz <= 0.0 || vz > skyu.cluster.y) {
         return vec4<f32>(0.0);
     }
     let vx = dot(rel, skyu.cam_right.xyz);

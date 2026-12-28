@@ -7621,7 +7621,7 @@ impl LookGpu {
 
     /// (`--indoor-meter`) How far inside an interior volume the camera stands (0 in none).
     fn eye_in_volumes(&self, eye: [f32; 3]) -> f32 {
-        let share = self.interior_volumes.lock().unwrap().iter().map(|v| v.meter_share(eye)).fold(0.0, f32::max);
+        let share = crate::interior_volumes::eye_share(&self.interior_volumes.lock().unwrap(), eye, self.sky.street_over(eye));
         share.max(self.interior_enclosure.map_or(0.0, |e| e.to_interior_volume().meter_share(eye)))
     }
 
@@ -9034,7 +9034,8 @@ impl LookGpu {
             up: to(up),
             fov_y_deg: cam.fov_y_deg as f64,
             aspect: cam.aspect as f64,
-            near: cam.near as f64,
+            // (the lens may cut nearer than the game's half metre: the rings stay where they are)
+            near: f64::from(cam.near.max(crate::camera::GAME_NEAR_M)),
             far: cam.far as f64,
         };
         let fitted = shadow::fit_cascades(&cc, f.key_dir, self.options.shadow_map);

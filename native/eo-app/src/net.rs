@@ -2110,7 +2110,7 @@ fn to_camera(v: &CameraView, aspect: f32, far: f32) -> Camera {
     let f = v.forward.normalize_or(DVec3::Z);
     let yaw = f.x.atan2(-f.z) as f32;
     let pitch = f.y.clamp(-1.0, 1.0).asin() as f32;
-    Camera { fov_y_deg: v.fov_deg as f32, far, ..Camera::new(Vec3::new(v.eye.x as f32, v.eye.y as f32, v.eye.z as f32), yaw, pitch, aspect) }
+    Camera { fov_y_deg: v.fov_deg as f32, near: eo_render::camera::INDOOR_NEAR_M, far, ..Camera::new(Vec3::new(v.eye.x as f32, v.eye.y as f32, v.eye.z as f32), yaw, pitch, aspect) }
 }
 
 fn client_config(addr: std::net::SocketAddr, name: &str, o: &NetOpts, spawn: [f64; 3], seed: u64) -> ClientConfig {
