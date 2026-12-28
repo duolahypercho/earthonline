@@ -36,6 +36,8 @@ const FASTER: &[Row] = &[
     ("receivers-first", &[]),
     ("indoor-lamp-table", &[]),
     ("frame-order", &[]),
+    // 27 Dec 2026, the 2026 cars on 35th Avenue: 3.6 ms of 35 on foot, 4.2 of 37.5 at the wheel
+    ("agents-depth-first", &[]),
 ];
 
 /// The windows (their session's hand-over).
