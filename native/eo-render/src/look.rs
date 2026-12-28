@@ -11905,8 +11905,6 @@ mod rt_shadows_tests {
                     let fx = crate::sky::fx_source(&common);
                     assert_eq!(fx.contains("fn rain_vel_fs("), motion_vectors, "sky_fx mv={motion_vectors}");
                     validate_msl(&format!("sky_fx(mv={motion_vectors})"), &fx);
-                    // (`--wind-slopes`) the far columns with the wind's spread
-                    validate_msl("sky_fx(wind slopes)", &crate::long_reflections::wind_patch(&fx));
                 });
             }
         }

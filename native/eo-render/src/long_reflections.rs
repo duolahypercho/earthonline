@@ -2,62 +2,64 @@
 //! broken column, bridge lamps and necklace lights included. Read by
 //! `glitter_vs` / `glitter_fs` (sky_fx.wgsl) through `SF_LONG_REFLECTIONS`.
 //!
-//! `--wind-slopes` (off by default, with the above): the columns' slope spread
-//! from a published law for the Bay's usual evening wind, in place of the two
-//! hand-set numbers. Law: Cox and Munk 1954, J. Opt. Soc. Am. 44, 838, clean
-//! sea, wind U (m/s): mean square slope along the wind 3.16e-3 U, across it
-//! 0.003 + 1.92e-3 U. Wind: the mean of 18:00-22:00, all months 2022-2024, at
-//! NOAA CO-OPS 9414290 (eo-water `data/golden-gate-climate.json`): 3.3 m/s,
-//! from the west (258 degrees).
+//! `--wind-slopes` (off by default, with the above; the lab's `wind_slopes`
+//! toggle): the columns' slope spread follows the wind the scene's own bay sea
+//! is drawn with (eo-water `SeaState::bay`), in place of the two hand-set
+//! numbers.
+//! - At [`LAW_U`] m/s and above: Cox and Munk 1954, J. Opt. Soc. Am. 44, 838,
+//!   clean sea, wind U (m/s): mean square slope along the wind 3.16e-3 U,
+//!   across it 0.003 + 1.92e-3 U.
+//! - At [`CALM_U`] (the sea state's least wind): 0.028 / 0.030, the spread a
+//!   near-calm night photograph of the Bay Bridge implies (column 0.75 deg wide
+//!   and 11 times as long, eye 5 m, lamps 70 m, 760 m off).
+//! - Between: blended by wind speed. INFERRED: no published law found reaches
+//!   0.03 near calm (Cox and Munk's offset is 0.055 across the wind with no
+//!   wind, their slick-surface fit's 0.055 too; no fetch-limited mean square
+//!   slope law with a zero at calm was found).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 pub const SWITCHES: [&str; 4] = ["--long-reflections", "--no-long-reflections", "--wind-slopes", "--no-wind-slopes"];
 
-/// The usual evening wind: speed (m/s) and the direction the air moves (x east, z south).
-pub const EVENING_WIND: f32 = 3.3;
-pub const EVENING_WIND_DIR: [f32; 2] = [0.978, 0.208];
 /// The hand-set spread (rms) along and across the sight line.
 pub const SET_SLOPE: [f32; 2] = [0.12, 0.05];
+/// The photograph's spread at near calm, along and across the wind.
+pub const PHOTO_SLOPE: [f32; 2] = [0.028, 0.030];
+/// The wind (m/s) of the photograph's end of the blend, and of the law's.
+pub const CALM_U: f32 = 0.5;
+pub const LAW_U: f32 = 5.0;
 
 /// Cox and Munk's rms slopes at wind `u`: along the wind, across it.
 pub fn cox_munk(u: f32) -> [f32; 2] {
     [(3.16e-3 * u).sqrt(), (0.003 + 1.92e-3 * u).sqrt()]
 }
 
-/// The rms slopes along and across the sight line `line` (unit, x z).
-pub fn slopes(line: [f32; 2], wind: bool) -> [f32; 2] {
-    if !wind {
+/// The wind's spread at `u` m/s, the air moving toward `dir` (radians from x
+/// (east) toward z (south)): rms along the wind, across it, the wind's x and z.
+pub fn spread(u: f32, dir: f32) -> [f32; 4] {
+    let t = ((u - CALM_U) / (LAW_U - CALM_U)).clamp(0.0, 1.0);
+    let law = cox_munk(u.max(LAW_U));
+    let mix = |k: usize| PHOTO_SLOPE[k] + (law[k] - PHOTO_SLOPE[k]) * t;
+    [mix(0), mix(1), dir.cos(), dir.sin()]
+}
+
+/// The rms slopes along and across the sight line `line` (unit, x z) with the
+/// wind's `spread`, or the hand-set pair (sky_fx.wgsl `fx_slope`).
+pub fn slopes(line: [f32; 2], wind: Option<[f32; 4]>) -> [f32; 2] {
+    let Some([u, c, x, z]) = wind else {
         return SET_SLOPE;
-    }
-    let [u, c] = cox_munk(EVENING_WIND);
-    let co = line[0] * EVENING_WIND_DIR[0] + line[1] * EVENING_WIND_DIR[1];
+    };
+    let co = line[0] * x + line[1] * z;
     let si2 = (1.0 - co * co).max(0.0);
     [(u * u * co * co + c * c * si2).sqrt(), (u * u * si2 + c * c * co * co).sqrt()]
 }
 
-/// sky_fx.wgsl with `fx_slope` giving the wind's spread.
-pub fn wind_patch(src: &str) -> String {
-    let set = "fn fx_slope(line: vec2<f32>) -> vec2<f32> {\n    return FX_STREAK_SLOPE;\n}";
-    assert!(src.contains(set), "sky_fx.wgsl changed under --wind-slopes");
-    let [u, c] = cox_munk(EVENING_WIND);
-    src.replace(
-        set,
-        &format!(
-            "fn fx_slope(line: vec2<f32>) -> vec2<f32> {{\n    let co = dot(line, vec2<f32>({:.3}, {:.3}));\n    let c2 = co * co;\n    let si2 = max(1.0 - c2, 0.0);\n    return sqrt(vec2<f32>({uu:.6} * c2 + {cc:.6} * si2, {uu:.6} * si2 + {cc:.6} * c2));\n}}",
-            EVENING_WIND_DIR[0],
-            EVENING_WIND_DIR[1],
-            uu = u * u,
-            cc = c * c,
-        ),
-    )
-}
-
-/// Whether shaders built from now on take the wind's spread.
+/// Whether the columns take the wind's spread now.
 pub fn wind() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::facade::last_switch(&std::env::args().collect::<Vec<_>>(), SWITCHES[2], SWITCHES[3]))
+    let asked = *ON.get_or_init(|| crate::facade::last_switch(&std::env::args().collect::<Vec<_>>(), SWITCHES[2], SWITCHES[3]));
+    crate::lab::toggle_u32("wind_slopes", asked as u32) != 0
 }
 
 pub fn accepts(arg: &str) -> bool {
@@ -95,13 +97,21 @@ mod tests {
     }
 
     #[test]
-    fn the_winds_spread_is_cox_and_munks() {
-        let [u, c] = cox_munk(EVENING_WIND);
-        assert!((u - 0.102).abs() < 0.001 && (c - 0.097).abs() < 0.001, "{u} {c}");
+    fn the_winds_spread_runs_from_the_photograph_to_cox_and_munk() {
+        let [u, c, ..] = spread(CALM_U, 0.0);
+        assert_eq!([u, c], PHOTO_SLOPE);
+        for wind in [LAW_U, 9.0] {
+            let [u, c, ..] = spread(wind, 0.0);
+            let law = cox_munk(wind);
+            assert!((u - law[0]).abs() < 1e-6 && (c - law[1]).abs() < 1e-6, "{wind}: {u} {c}");
+        }
+        // rising with the wind all the way
+        let widths: Vec<f32> = (0..20).map(|i| spread(i as f32 * 0.5, 0.0)[1]).collect();
+        assert!(widths.windows(2).all(|w| w[1] >= w[0]), "{widths:?}");
         // along the wind the sight line takes the wind's own spread, across it they trade
-        let a = slopes(EVENING_WIND_DIR, true);
-        let b = slopes([-EVENING_WIND_DIR[1], EVENING_WIND_DIR[0]], true);
-        assert!((a[0] - u).abs() < 0.002 && (a[1] - c).abs() < 0.002 && (b[0] - c).abs() < 0.002, "{a:?} {b:?}");
-        assert_eq!(slopes([1.0, 0.0], false), SET_SLOPE);
+        let w = spread(5.0, 0.0);
+        let (a, b) = (slopes([1.0, 0.0], Some(w)), slopes([0.0, 1.0], Some(w)));
+        assert!((a[0] - w[0]).abs() < 1e-6 && (a[1] - w[1]).abs() < 1e-6 && (b[0] - w[1]).abs() < 1e-6, "{a:?} {b:?}");
+        assert_eq!(slopes([1.0, 0.0], None), SET_SLOPE);
     }
 }

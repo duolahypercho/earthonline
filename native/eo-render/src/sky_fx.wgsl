@@ -406,10 +406,21 @@ const FX_GLITTER_MSS: f32 = SKY_SEA_MSS * 4.0;
 // a column's length. Across: INFERRED, the calmer harbour water the night
 // photographs show, whose columns stay thin; it sets their width.
 const FX_STREAK_SLOPE: vec2<f32> = vec2<f32>(0.12, 0.05);
-// (the spread along and across the sight line `line`; `--wind-slopes` puts
-// the wind's in: long_reflections.rs `wind_patch`)
+// (`--wind-slopes`) the wind's rms slopes along and across itself (xy) and
+// its direction (zw), from the column lists' heads; zero: the set pair
+var<private> fx_wind_spread: vec4<f32>;
+
+// the spread along and across the sight line `line` (long_reflections.rs `slopes`)
 fn fx_slope(line: vec2<f32>) -> vec2<f32> {
-    return FX_STREAK_SLOPE;
+    if (fx_wind_spread.x <= 0.0) {
+        return FX_STREAK_SLOPE;
+    }
+    let co = dot(line, fx_wind_spread.zw);
+    let c2 = co * co;
+    let si2 = max(1.0 - c2, 0.0);
+    let u2 = fx_wind_spread.x * fx_wind_spread.x;
+    let a2 = fx_wind_spread.y * fx_wind_spread.y;
+    return sqrt(vec2<f32>(u2 * c2 + a2 * si2, u2 * si2 + a2 * c2));
 }
 // a tower's red beacon flashes 20 to 40 times a minute (FAA L-864): its share
 // over a long look. A full-cutoff street lantern's share level with itself
@@ -659,7 +670,7 @@ struct FarRec {
 
 // (`--long-reflections`) the columns by wedge of azimuth about the eye
 // (water_columns.rs): records 0..FX_WEDGES are the wedges' heads (pos.x the
-// reach, pos.y the count), then FX_SLOTS records a wedge: up to FX_SLOTS - 1
+// reach, pos.y the count; color.xy, candela, pad the wind's spread), then FX_SLOTS records a wedge: up to FX_SLOTS - 1
 // lamps of their own and one (pad > 2.5) for the rest of the wedge's.
 const FX_WEDGES: u32 = 1024u;
 const FX_SLOTS: u32 = 17u;
@@ -694,7 +705,9 @@ fn far_column_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u3
 @fragment
 fn far_column_fs(in: FxOut) -> @location(0) vec4<f32> {
     let wedge = u32(in.extra.x + 0.5);
-    let n = min(u32(fx_far[wedge].pos.y + 0.5), FX_SLOTS);
+    let head = fx_far[wedge];
+    let n = min(u32(head.pos.y + 0.5), FX_SLOTS);
+    fx_wind_spread = vec4<f32>(head.color.xy, head.candela, head.pad);
     let rel = in.uv - skyu.eye.xz;
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
