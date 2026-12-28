@@ -5,9 +5,9 @@
 //!
 //! FMVSS 108 (49 CFR 571.108) Table XIX lower beam, maxima over the horizontal: 1,000 cd at
 //! 0.5U 1.5L to L, 700 at 1U 1.5L to L, 2,700 at 0.5U 1R to 3R, 1,400 at 1.5U 1R, 125 from
-//! 10U up; 10,000 cd at least at 0.6D 1.3R. NOT checked against the rule's text (the pages
-//! reached did not carry the table); they are the brief's figures. Under each limit, the
-//! beam's peak at 1.5D 2R and its spread of some 27 degrees each way are a model lamp.
+//! 10U up; at least 10,000 cd at 0.6D 1.3R and 15,000 cd at 1.5D 2R. Read from the table's own
+//! images (Federal Register ER08AU11.167 and .168, 2026-12-28). Under each limit, the beam's
+//! peak at 1.5D 2R and its spread of some 27 degrees each way are a model lamp, not a measured one.
 //! Angles are from the car's own level: the lamp's aim carries the car's pitch.
 
 /// Degrees below the car's level, and the candela there: at the hot spot's azimuth under

@@ -1,0 +1,13 @@
+[
+ {"name": "w-28-reveal-100", "eye": [2271.01123046875, 4.218813419342041, -1868.95068359375], "yaw": -39.035951785970234, "pitch": -3.366460649908123, "fov": 34.0, "time_of_day": 18.4, "weather": "damp", "day_of_year": 355.0},
+ {"name": "w-30-overlook-50", "eye": [-2298.27392578125, 236.7379913330078, 2610.428955078125], "yaw": 45.07148259699785, "pitch": -1.2365067114878434, "fov": 26.51, "time_of_day": 18.2, "sky": "fair_cumulus", "weather": "clear", "day_of_year": 355.0},
+ {"weather": "clear", "sky": "fair_cumulus", "day_of_year": 355, "name": "homes-37th-20h", "time_of_day": 20.0, "eye": [-6656.5, 42.4, 4012.0], "look_at": [-6649.0, 41.6, 3940.0], "fov": 50},
+ {"weather": "clear", "sky": "fair_cumulus", "day_of_year": 355, "name": "homes-row-20h", "time_of_day": 20.0, "eye": [-1236.1903, 75.2438, 218.4669], "look_at": [-1171.9976, 73.3007, 185.9964], "fov": 19.02},
+ {"weather": "clear", "sky": "fair_cumulus", "day_of_year": 355, "name": "mission-20h", "time_of_day": 20.0, "eye": [-200.961, 12.948, 1792.626], "look_at": [-204.089, 12.599, 1772.875], "fov": 50},
+ {"weather": "clear", "sky": "cloudless", "day_of_year": 355, "time_of_day": 20.8, "fov": 50, "name": "pole-guerrero", "eye": [-326.315, 32.217, 2684.018], "look_at": [-318.775, 37.451, 2783.596]},
+ {"name": "50-cal-200", "eye": [1945, 3.5, -1836], "look_at": [1935, 4.5, -1808], "fov": 55.0, "time_of_day": 20.0, "weather": "clear", "sky": "cirrus", "world_time_s": 1340.0},
+ {"name": "night-pyramid", "eye": [1130.0, 268.0, -2470.0], "look_at": [1461.0, 128.0, -1900.0], "fov": 42, "time_of_day": 20.6, "weather": "clear", "sky": "cirrus", "far": 60000, "world_time_s": 920.0},
+ {"name": "night-cityhall", "eye": [390.0, 75.0, 20.0], "look_at": [4.0, 55.0, -140.0], "fov": 38, "time_of_day": 20.6, "weather": "clear", "sky": "cirrus", "far": 60000, "world_time_s": 1543.66},
+ {"name": "night-northbeach", "eye": [1096.0, 21.735, -2178.0], "look_at": [1091.857, 23.478, -2197.489], "fov": 51.0, "time_of_day": 20.6, "weather": "clear", "sky": "cirrus", "far": 60000, "world_time_s": 940.0, "water_clock": 20.0},
+ {"name": "s38-grant-rain", "eye": [1208.3, 25.76, -1427.6], "look_at": [1201.5, 30.53, -1446.8], "fov": 26.51, "time_of_day": 18.3, "weather": "rain", "far": 60000, "world_time_s": 1340.0, "water_clock": 22.0, "_part": 7, "_group": "A", "_lens_mm": 32, "_note": "low on Grant, close under the shop signs: red and gold in the wet road", "day_of_year": 355}
+]
