@@ -915,11 +915,20 @@ fn ag_ray_box(p: vec3<f32>, d: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> bool 
 /// renderer's units) is left as it is.
 fn ag_station_person(c: vec3<f32>, y: f32) -> vec3<f32> {
     let gain = skyu.extra.x;
-    if (gain <= 1.0 || y > -2.5) {
+    // (`--true-sources`) a lift of the dim is a glow
+    if (gain <= 1.0 || y > -2.5 || ag_true_sources()) {
         return c;
     }
     let lum = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
     return c * mix(gain, 1.0, smoothstep(0.02, 0.1, lum));
+}
+
+// (`--true-sources`) The rail and its riders are lit as everything else is: the
+// station's tubes, the car's lamps, headlamps, what reaches in and its bounce
+// (`look_light`), and between stations the bore's lamps (`sx_bore_light_at`).
+// Their own authored light is not used; with the lamps off they are black.
+fn ag_true_sources() -> bool {
+    return (ag.misc.z & 131072u) != 0u;
 }
 
 fn ag_iv_active() -> bool {
@@ -2310,8 +2319,13 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:end
     let rail_agent = ag_agents[in.agent];
     let rail = AG_HAS_RAIL && ag_models[rail_agent.model].skeleton == AG_RAIL;
+    // (`--true-sources`) the share of the bore's light: 1 between stations, 0 in one
+    var ts_bore = 0.0;
+    if (rail && ag_true_sources() && rail_agent.anim > 0.0) {
+        ts_bore = 1.0 - saturate(rail_agent.anim - 1.0);
+    }
     if (rail) {
-        if (rail_agent.anim > 0.0) {
+        if (rail_agent.anim > 0.0 && !ag_true_sources()) {
             if (ag_rail_lit()) {
                 return ag_rail_platform(g,rail_agent,in.local,in.world,aaa_dn);
             }
@@ -2345,8 +2359,10 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
                     // of letting full outdoor sun reach a seat through the roof.
                     return ag_rail_platform(g,rail_agent,in.local,in.world,aaa_dn);
                 }
-                g.s.albedo *= 0.54;
-                g.m.emissive = vec4f(g.m.emissive.rgb+g.s.ao*g.s.albedo*vec3f(0.18,0.17,0.15),0.);
+                if (!ag_true_sources()) {
+                    g.s.albedo *= 0.54;
+                    g.m.emissive = vec4f(g.m.emissive.rgb+g.s.ao*g.s.albedo*vec3f(0.18,0.17,0.15),0.);
+                }
             }
         }
     }
@@ -2470,7 +2486,16 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     }
     // Subway riders outside Embarcadero's light volume, or in a moving
     // carriage, travel under the fittings of their own bay.
-    if (AG_HAS_RAIL && is_person_model && (rail_agent.steer == -3. || rail_agent.steer == -4.)) {
+    let subway_rider = AG_HAS_RAIL && is_person_model && (rail_agent.steer == -3. || rail_agent.steer == -4.);
+    if (subway_rider && ag_true_sources() && in.world.y < -2.5) {
+        ts_bore = 1.0;
+// sf:INTERIOR_VOLUMES_AGENTS+
+        if (ag_iv_active()) {
+            ts_bore = 1.0 - saturate(iv_eval(in.world).weight);
+        }
+// sf:end
+    }
+    if (subway_rider && !ag_true_sources()) {
         // (`--station-rider-light`, natural_sky.rs) a rider waiting inside a station's light
         // volume is lit by it, as anyone else standing there
         var in_hall = false;
@@ -2589,6 +2614,10 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         g.s.albedo = ag_canopy(rail_agent.clip & 31u, in.local, g.s.albedo);
     }
     var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);
+    if (ts_bore > 0.0) {
+        let bore = sx_bore_light_at(g.s, g.m, g.v, in.world, 0u, -1.0).rgb + g.m.emissive.rgb;
+        c = vec4<f32>(mix(c.rgb, bore, ts_bore), c.a);
+    }
     c = vec4<f32>(c.rgb + far_pool * g.s.albedo * (1.0 - lk_fog_out), c.a);
     // Reflected alloy is lit by the current sky and key through the
     // wheel opening. Preserve darkness in covered spaces and at night.
@@ -2783,7 +2812,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     // Legacy hardcoded Embarcadero Station character fill: strictly gated behind `!ag_iv_active()`
     // (`--no-interior-volumes` kill-switch). When `--interior-volumes` is active, characters shade
     // directly through unified `look_light()` + `InteriorVolume` + clustered practicals + `foot_ao`.
-    if (!ag_iv_active() && SF_LANDMARK_ACCESS && is_person_model) {
+    if (!ag_iv_active() && !ag_true_sources() && SF_LANDMARK_ACCESS && is_person_model) {
         let ap = ag_agents[in.agent].pos;
         if (ap.x > 1870.0 && ap.x < 2095.0 && ap.z > -1755.0 && ap.z < -1530.0 && ap.y < 1.2) {
             let sub_w = smoothstep(0.8, -1.6, ap.y);

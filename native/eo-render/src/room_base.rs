@@ -146,6 +146,20 @@ pub fn no_rays() -> String {
     format!("--interior-light: this machine traces no rays, so these do nothing: {}", lost.join(", "))
 }
 
+/// (`--true-sources`, LIGHT's switch) Nothing is lit but by a real source. Read from the
+/// command line here until LIGHT's own constant is joined.
+pub fn true_sources() -> bool {
+    crate::rt_gi::process_args().iter().any(|a| a == "--true-sources")
+}
+
+/// (`--true-sources`) A room's volume without its floor of light. The irradiance stays a
+/// hair over zero, since the shaders make one up where it is zero; the colour is black, so
+/// what they multiply is exactly nothing.
+pub(crate) fn sources_only(mut v: InteriorVolume) -> InteriorVolume {
+    v.ambient_floor = [0.0, 0.0, 0.0, 1e-9];
+    v
+}
+
 /// Whether this run asked for the base.
 pub fn asked() -> bool {
     #[cfg(test)]
