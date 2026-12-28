@@ -1177,6 +1177,13 @@ impl Player {
             lx /= m;
             lz /= m;
         }
+        // pressed against someone, the walk slides round them instead of sticking
+        let push = lx.hypot(lz);
+        if push > 0.05 {
+            let people = crate::people_contact::people_about(world, self.character.feet(), 1.0);
+            let way = crate::people_contact::slide_past(glam::DVec2::new(lx, lz) / push, &people);
+            (lx, lz) = (way.x * push, way.y * push);
+        }
         let _ = self.character.set_crouched(world, input.crouch);
         let crouched = self.character.crouched;
         let sprint_forward = lx * self.yaw.sin() + lz * self.yaw.cos();
