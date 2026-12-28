@@ -90,7 +90,7 @@ def benchmark(home, actor, name, args):
     return result
 
 
-def request(home, actor, name, args):
+def request(home, actor, name, args, *, timeout=10):
     op = name.removeprefix("earth_")
     command = dict(args)
     preview_image = op == "preview_frame"
@@ -118,7 +118,7 @@ def request(home, actor, name, args):
     if len(line) > 65536:
         raise ValueError("Game request exceeds 64 KiB")
     with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(10)
+        sock.settimeout(timeout)
         try:
             sock.connect(str(home / "game.sock"))
         except (FileNotFoundError, ConnectionRefusedError):

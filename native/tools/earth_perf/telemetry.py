@@ -141,18 +141,23 @@ def unpack(row):
     return dict(id=row["id"], elapsed_s=row["elapsed"], tag=row["tag"], **json.loads(row["data"]))
 
 
-def read(db, home, tool, args):
+def read(db, home, tool, args, *, recent=None):
     if not refresh(db, home / "play.log"):
         return {"state": "unavailable", "reason": "No play.log. Enable --perf-log on the game to share samples."}
     with db:
         db.execute("BEGIN")
         feed = db.execute("SELECT * FROM feed").fetchone()
-        age = max(0, time.time() - feed["modified"] / 1e9)
+        now = time.time()
+        age = max(0, now - feed["modified"] / 1e9)
+
+        def sample_age(row):
+            # A partial line or an unrelated shader message cannot refresh old FPS.
+            return round(max(now - row["seen"], age + feed["elapsed"] - row["elapsed"], 0), 3)
+
         latest = {}
         for row in db.execute("SELECT * FROM samples WHERE id IN (SELECT max(id) FROM samples GROUP BY tag)"):
             sample = unpack(row)
-            # A partial line or an unrelated shader message cannot refresh old FPS.
-            sample["age_s"] = round(max(time.time() - row["seen"], age + feed["elapsed"] - row["elapsed"], 0), 3)
+            sample["age_s"] = sample_age(row)
             latest[row["tag"]] = sample
         state = "waiting"
         tags = {"performance.cpu_timings": ("cpu",), "performance.gpu_passes": ("gpu",)}
@@ -163,6 +168,12 @@ def read(db, home, tool, args):
         if tool == "performance.live":
             fresh = [tag for tag in ("cpu", "gpu") if tag in latest and latest[tag]["age_s"] <= STALE_S]
             result["fresh_intervals"] = fresh
+            if recent is not None and fresh:
+                rows = db.execute("SELECT * FROM samples WHERE tag IN ('cpu','gpu') ORDER BY id DESC")
+                for row in rows:
+                    if sample_age(row) > STALE_S:
+                        break
+                    recent.append(unpack(row))
             if "cpu" in fresh and "gpu" not in fresh:
                 result["warning"] = ("CPU frame pacing only. No recent GPU timings. Check earth_logs and "
                                      "earth_frame before reporting rendered FPS.")
