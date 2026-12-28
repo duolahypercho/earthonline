@@ -277,11 +277,7 @@ impl KitDoors {
         let (Some(kc), Some(sw)) = (kit.kit_city(), kit.set.streets.clone()) else { return };
         // the houses round the player (kit tiles of 128 m)
         let (tx, tz) = ((feet.x / eo_render::kit::KIT_TILE_M).floor() as i32, (feet.z / eo_render::kit::KIT_TILE_M).floor() as i32);
-        let round: Vec<u32> = (-1..=1)
-            .flat_map(|dz| (-1..=1).map(move |dx| (tx + dx, tz + dz)))
-            .filter_map(|key| kit.set.tile_of_key.get(&key))
-            .flat_map(|&t| kit.set.tiles[t as usize].buildings.iter().copied())
-            .collect();
+        let round = kit.set.houses_in((-1..=1).flat_map(|dz| (-1..=1).map(move |dx| (tx + dx, tz + dz))));
         self.update_round(dt, feet, cw, &kc, &sw, &round);
     }
 

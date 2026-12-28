@@ -2367,6 +2367,44 @@ impl CollisionWorld {
         })
     }
 
+    /// What stands within a metre of a body's feet the way it goes (`way`, unit, level), at five
+    /// heights: how far off, its layer and mark, the side met and its box; and the people near.
+    /// In words, for a walk that is held.
+    pub fn in_the_way(&self, feet: DVec3, way: DVec3) -> String {
+        let solid = Group::ALL & !(layer::CHARACTER | layer::PEDESTRIAN);
+        let mut out: Vec<String> = [0.08, 0.3, 0.6, 1.1, 1.6]
+            .into_iter()
+            .filter_map(|h| {
+                let hit = self.raycast(feet + DVec3::Y * h, way, 1.0, solid, None)?;
+                let c = self.physics.colliders.get(hit.collider)?;
+                let (b, n) = (c.compute_aabb(), hit.normal);
+                Some(format!(
+                    "{h:.2} m up: {:.2} m off, layer {:#x}, mark {:#x}, facing ({:.1}, {:.1}, {:.1}), box ({:.1}, {:.1}, {:.1}) to ({:.1}, {:.1}, {:.1})",
+                    hit.distance, c.collision_groups().memberships.bits(), c.user_data, n.x, n.y, n.z,
+                    b.mins.x, b.mins.y, b.mins.z, b.maxs.x, b.maxs.y, b.maxs.z
+                ))
+            })
+            .collect();
+        // a level surface across the body, which a level ray passes over and under
+        for (dx, dz) in [(0.0, 0.0), (0.3, 0.0), (-0.3, 0.0), (0.0, 0.3), (0.0, -0.3)] {
+            let Some(hit) = self.raycast(feet + DVec3::new(dx, 1.75, dz), DVec3::NEG_Y, 1.72, solid, None) else { continue };
+            let Some(c) = self.physics.colliders.get(hit.collider) else { continue };
+            let b = c.compute_aabb();
+            out.push(format!(
+                "a surface {:.2} m above the feet at ({dx}, {dz}), layer {:#x}, mark {:#x}, facing up {:.2}, box ({:.1}, {:.1}, {:.1}) to ({:.1}, {:.1}, {:.1})",
+                hit.point.y - feet.y, c.collision_groups().memberships.bits(), c.user_data, hit.normal.y, b.mins.x, b.mins.y, b.mins.z, b.maxs.x, b.maxs.y, b.maxs.z
+            ));
+        }
+        let people = crate::people_contact::people_about(self, feet, 1.5);
+        if !people.is_empty() {
+            out.push(format!("people at {people:.2?}"));
+        }
+        if let Some(b) = self.open_at(feet.x, feet.z) {
+            out.push(format!("inside the open building {}", b.0));
+        }
+        if out.is_empty() { "nothing a ray meets".into() } else { out.join("; ") }
+    }
+
     /// A sphere swept along a ray (the camera's ball probe).
     pub fn sphere_cast(&self, origin: DVec3, dir: DVec3, max: f64, radius: f64, filter: Group, exclude: Option<RigidBodyHandle>) -> Option<(f64, bool)> {
         let ball = Ball::new(radius as f32);

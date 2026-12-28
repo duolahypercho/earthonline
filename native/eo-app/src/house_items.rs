@@ -1225,8 +1225,7 @@ impl ItemStream {
         self.open_round.clear();
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let Some(&t) = kit.set.tile_of_key.get(&(tx + dx, tz + dz)) else { continue };
-                for &b in &kit.set.tiles[t as usize].buildings {
+                for b in kit.set.houses_in(std::iter::once((tx + dx, tz + dz))) {
                     let poly = &kc.records[b as usize].polygon;
                     let n = poly.len().max(1) as f64;
                     let (cx, cz) = poly.iter().fold((0.0, 0.0), |a, p| (a.0 + p.x / n, a.1 + p.z / n));

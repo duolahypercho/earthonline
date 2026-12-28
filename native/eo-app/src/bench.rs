@@ -1,7 +1,7 @@
 //! Offscreen benchmark: fixed camera paths, no window, no vsync.
 
 use crate::models::{ModelRuntime, make_renderer};
-use crate::{Args, World, load_world};
+use crate::{Args, World};
 use anyhow::{Context, Result, anyhow};
 use eo_render::camera::Camera;
 use eo_render::{COUNTER_WORDS, GpuContext, GpuOptions, QUERIES_PER_FRAME, Renderer, Targets, hitch, read_mapped, wgpu};
@@ -897,7 +897,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         args
     };
     eprintln!("hitch: render thread priority {} (raised: {raised}); thread cycles per ms {:.0}", hitch::thread_priority(), hitch::cycles_per_ms());
-    let mut world = load_world(args)?;
+    // (with play's own solids: a clip's player walks among the walls the game has)
+    let mut world = crate::load_world_with_footways(args, crate::agents::crowd_on(), true)?;
     if let Some(s) = &world.street {
         let _ = CAPTURE_BUILDINGS.set(s.world.clone()); // say when a camera stands inside a building
     }

@@ -98,7 +98,8 @@ pub(super) fn route(net: Network, intent: &[[f64; 2]]) -> Result<LaneRoute> {
     let length: f64 = intent.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
     // the right-most lane at the start that goes the drive's way
     let way = unit(intent[0], intent[1]);
-    let start = net
+    // the lanes at the start that go the drive's way, the right-most first
+    let mut starts: Vec<(usize, f64)> = net
         .lanes
         .iter()
         .enumerate()
@@ -108,14 +109,29 @@ pub(super) fn route(net: Network, intent: &[[f64; 2]]) -> Result<LaneRoute> {
             let (.., right) = nearest(intent, l.pts[l.pts.len() / 2]);
             (d < STREET_M && dir[0] * way[0] + dir[1] * way[1] > 0.85 && at < l.length - 1.0).then_some((i, right))
         })
-        .max_by(|a, b| a.1.total_cmp(&b.1));
-    let Some((mut lane, _)) = start else { anyhow::bail!("drive: no lane of the traffic goes this way from {:?}", intent[0]) };
+        .collect();
+    starts.sort_by(|a, b| b.1.total_cmp(&a.1));
+    ensure!(!starts.is_empty(), "drive: no lane of the traffic goes this way from {:?}", intent[0]);
+    // the first of them that goes on to the drive's end (a kerb lane may only turn off at the
+    // next corner), else the one that goes on farthest
+    let mut lanes: Vec<usize> = vec![];
+    let mut best = 0.0;
+    for (lane, _) in starts {
+        let from = nearest(&net.lanes[lane].pts, intent[0]).1;
+        let (chain, run) = onward(&net, intent, lane, net.lanes[lane].length - from, length);
+        if run > best + 0.5 {
+            (lanes, best) = (chain, run);
+        }
+        if best >= length {
+            break;
+        }
+    }
     let mut path: Vec<[f64; 2]> = vec![];
     let mut lines = vec![];
     let mut run = 0.0;
     // (the first lane from the drive's start on)
-    let mut from = nearest(&net.lanes[lane].pts, intent[0]).1;
-    for _ in 0..200 {
+    let mut from = nearest(&net.lanes[lanes[0]].pts, intent[0]).1;
+    for lane in lanes {
         let l = &net.lanes[lane];
         for p in from_station(&l.pts, from) {
             let gap = path.last().map_or(0.0, |q: &[f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]));
@@ -137,8 +153,29 @@ pub(super) fn route(net: Network, intent: &[[f64; 2]]) -> Result<LaneRoute> {
         if run >= length {
             break;
         }
-        // on into the lane that keeps to the drive's line, the right-most of those alike
-        let next = l
+    }
+    ensure!(run >= length.min(30.0), "drive: the lanes end {run:.0} m along a {length:.0} m drive");
+    // the drive ends where its points do, not where the lane's last block does
+    cut_at(&mut path, length);
+    Ok(LaneRoute { path, lines, net })
+}
+
+/// The lanes on from `lane` along `intent` till `length` metres are run (`run` of them to the
+/// end of `lane`), and how far they get: at each end the lane that keeps to the drive's line,
+/// the right-most of those alike, and the next best where that one does not go on.
+fn onward(net: &Network, intent: &[[f64; 2]], lane: usize, run: f64, length: f64) -> (Vec<usize>, f64) {
+    const MOST_LANES: usize = 2000;
+    let mut best = (vec![lane], run);
+    let mut open = vec![(vec![lane], run)];
+    let mut met = std::collections::HashSet::from([lane]);
+    while let Some((chain, run)) = open.pop() {
+        if run > best.1 {
+            best = (chain.clone(), run);
+        }
+        if run >= length || met.len() > MOST_LANES {
+            break;
+        }
+        let mut next: Vec<(usize, f64)> = net.lanes[*chain.last().unwrap()]
             .links
             .iter()
             .filter(|k| k.drivable && k.legal)
@@ -149,21 +186,24 @@ pub(super) fn route(net: Network, intent: &[[f64; 2]]) -> Result<LaneRoute> {
                 }
                 // (judged by where it starts: a long block runs on past the drive's end)
                 let (off, _, dir, _) = nearest(intent, n.pts[0]);
-                let far = n.pts[n.pts.len() - 1];
-                let go = unit(n.pts[0], far);
+                let go = unit(n.pts[0], n.pts[n.pts.len() - 1]);
                 let right = nearest(intent, n.pts[n.pts.len() / 2]).3;
                 // (never off the drive's way: a turn only where the drive's own line turns)
                 let along = go[0] * dir[0] + go[1] * dir[1];
                 (off < STREET_M * 2.0 && along > 0.7).then_some((k.to as usize, along * 100.0 + right.clamp(-8.0, 8.0)))
             })
-            .max_by(|a, b| a.1.total_cmp(&b.1));
-        let Some((to, _)) = next else { break };
-        lane = to;
+            .collect();
+        // (the best is taken first: last on the stack)
+        next.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (to, _) in next {
+            if met.insert(to) {
+                let mut on = chain.clone();
+                on.push(to);
+                open.push((on, run + net.lanes[to].length));
+            }
+        }
     }
-    ensure!(run >= length.min(30.0), "drive: the lanes end {run:.0} m along a {length:.0} m drive");
-    // the drive ends where its points do, not where the lane's last block does
-    cut_at(&mut path, length);
-    Ok(LaneRoute { path, lines, net })
+    best
 }
 
 impl LaneRoute {

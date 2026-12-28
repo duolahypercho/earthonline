@@ -367,6 +367,9 @@ pub struct KitSolids {
     pub claimed: Arc<HashSet<usize>>,
     pub prisms: bool,
     pub parts: bool,
+    /// The city was built when this source was made: then nothing of it comes later, and a
+    /// lockstep world (a film clip's, made long after the load) takes it from its first tile.
+    whole: bool,
     /// The last `KIT_MEMO_TILES` tiles planned, oldest first.
     memo: std::sync::Mutex<std::collections::VecDeque<(TileKey, Arc<TileSolids>)>>,
 }
@@ -377,7 +380,7 @@ impl SolidSource for KitSolids {
     }
 
     fn late(&self) -> bool {
-        true
+        !self.whole
     }
 
     fn name(&self) -> &'static str {
@@ -401,7 +404,8 @@ impl SolidSource for KitSolids {
 
 impl KitSolids {
     pub fn new(city: Arc<OnceLock<Arc<eo_kit::city::KitCity>>>, streets: Arc<eo_street::StreetWorld>, claimed: Arc<HashSet<usize>>, prisms: bool, parts: bool) -> Self {
-        Self { city, streets, claimed, prisms, parts, memo: Default::default() }
+        let whole = city.get().is_some();
+        Self { city, streets, claimed, prisms, parts, whole, memo: Default::default() }
     }
 
     /// Tile `key`'s prism spans and part boxes from the planner's city `kc`.
