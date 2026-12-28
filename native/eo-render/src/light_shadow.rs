@@ -2068,7 +2068,8 @@ mod tests {
                             if retained {
                                 assert!(fraction > 0.999, "strong emitter lost");
                             } else {
-                                assert!(fraction < 0.15, "legacy pressure did not lose the main source");
+                                // (0.15 with 32 places in a cell; twice as many small lamps stay now)
+                                assert!(fraction < 0.25, "legacy pressure did not lose the main source");
                             }
                             if reversed {
                                 assert!((fraction - reference[eye]).abs() < 1e-6, "gather order changed energy");
