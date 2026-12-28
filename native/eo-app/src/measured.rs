@@ -294,6 +294,19 @@ const ENGINE: &[Row] = &[
 /// water, clouds, plants, streets and people. Together, as the film's pictures were judged.
 /// (Not here: what takes a value or a scene of its own, and what only a written film needs.)
 const WORLD: &[Row] = &[
+    ("cc0-4k", &[]),
+    ("cinematic-reflections", &[]),
+    ("water-waves", &[]),
+    ("water-profiles", &[]),
+    ("clear-water", &[]),
+    ("wave-optics", &[]),
+    ("night-sky", &[]),
+    ("palace-cinematic", &[]),
+    ("muni-lrv4", &[]),
+    ("rail-riders", &[]),
+    ("rail-finish", &[]),
+    ("rail-lighting", &[]),
+    ("vehicle-occupants", &[]),
     ("still-water", &[]),
     ("lit-rain", &[]),
     ("standing-water", &[]),
