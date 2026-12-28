@@ -7242,6 +7242,7 @@ mod window {
             } else if ui_cues != 0 {
                 audio_in.ui = ui_cues;
             }
+            audio_in.contacts = Some(g.visual.foot_contacts());
             audio_in.radio_audible = !frozen && !self.car_access.is_active() && matches!(self.player.mode, Mode::Driving(_));
             g.audio.frame(audio_in); // audio
             #[cfg(unix)]

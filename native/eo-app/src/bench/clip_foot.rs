@@ -723,6 +723,10 @@ impl Foot {
     }
 
     /// Play's camera for this frame.
+    pub(super) fn contacts(&self) -> [bool; 2] {
+        self.visual.foot_contacts()
+    }
+
     /// (a clip's sound) the body and the world it walks, and this step's knocks given to it.
     pub(super) fn heard(&mut self, audio: &mut crate::audio::AudioRuntime) -> (&Player, &CollisionWorld) {
         audio.note_impacts(&self.impacts);

@@ -310,7 +310,7 @@ pub fn player_audio(p: &eo_player::Player, cw: &eo_player::world::CollisionWorld
         Mode::Boating(_) | Mode::Cycling(_) => PlayerAudio::None,
         Mode::OnFoot => {
             let f = p.character.feet();
-            PlayerAudio::OnFoot(city::Foot { feet: [f.x as f32, f.y as f32, f.z as f32], speed: p.ground_speed as f32, grounded: p.character.grounded, crouched: p.character.crouched, surface })
+            PlayerAudio::OnFoot(city::Foot { feet: [f.x as f32, f.y as f32, f.z as f32], speed: p.ground_speed as f32, grounded: p.character.grounded, crouched: p.character.crouched, surface, contacts: None })
         }
         Mode::Driving(i) => {
             let v = &p.vehicles[i];
@@ -396,19 +396,21 @@ pub struct FrameIn<'a> {
     pub ui: u32,
     pub menu: Menu,
     pub radio_audible: bool,
+    /// The drawn body's feet on the ground (`PlayerVisual::foot_contacts`).
+    pub contacts: Option<[bool; 2]>,
 }
 
 impl<'a> FrameIn<'a> {
     /// The free camera with the simulation (the fly-through and the bench).
     pub fn camera(cam: &eo_render::camera::Camera, dt: f64, agents: &'a mut crate::agents::AgentRuntime, renderer: &'a eo_render::Renderer, elevation: &'a eo_data::ElevationGrid) -> Self {
-        FrameIn { dt, eye: cam.eye.to_array(), forward: cam.forward().to_array(), player: None, agents: Some(agents), renderer: Some(renderer), elevation, ui: 0, menu: Menu::None, radio_audible: false }
+        FrameIn { dt, eye: cam.eye.to_array(), forward: cam.forward().to_array(), player: None, agents: Some(agents), renderer: Some(renderer), elevation, ui: 0, menu: Menu::None, radio_audible: false, contacts: None }
     }
 
     /// `--play`: the player's camera, the player, the simulation.
     #[allow(clippy::too_many_arguments)]
     pub fn player(view: &eo_player::CameraView, dt: f64, player: &'a eo_player::Player, cw: &'a eo_player::world::CollisionWorld, agents: &'a mut crate::agents::AgentRuntime, renderer: &'a eo_render::Renderer, elevation: &'a eo_data::ElevationGrid) -> Self {
         let f = view.forward.normalize_or(glam::DVec3::Z);
-        FrameIn { dt, eye: [view.eye.x as f32, view.eye.y as f32, view.eye.z as f32], forward: [f.x as f32, f.y as f32, f.z as f32], player: Some((player, cw)), agents: Some(agents), renderer: Some(renderer), elevation, ui: 0, menu: Menu::None, radio_audible: false }
+        FrameIn { dt, eye: [view.eye.x as f32, view.eye.y as f32, view.eye.z as f32], forward: [f.x as f32, f.y as f32, f.z as f32], player: Some((player, cw)), agents: Some(agents), renderer: Some(renderer), elevation, ui: 0, menu: Menu::None, radio_audible: false, contacts: None }
     }
 
     /// `--ui`: the interface over the fly camera (no simulation there).
@@ -418,7 +420,7 @@ impl<'a> FrameIn<'a> {
             eo_ui::Screen::Pause => Menu::Paused,
             eo_ui::Screen::Title | eo_ui::Screen::Loading => Menu::Title,
         };
-        FrameIn { dt, eye: cam.eye.to_array(), forward: cam.forward().to_array(), player: None, agents: None, renderer: Some(renderer), elevation, ui, menu, radio_audible: false }
+        FrameIn { dt, eye: cam.eye.to_array(), forward: cam.forward().to_array(), player: None, agents: None, renderer: Some(renderer), elevation, ui, menu, radio_audible: false, contacts: None }
     }
 }
 
@@ -1092,7 +1094,10 @@ impl AudioRuntime {
             Some(r) => (weather_of(&r.look.sky.weather()), r.look.time_of_day() as f32),
             None => (Weather::default(), 12.0),
         };
-        let player = f.player.map(|(p, cw)| player_audio(p, cw, surface)).unwrap_or_default();
+        let mut player = f.player.map(|(p, cw)| player_audio(p, cw, surface)).unwrap_or_default();
+        if let PlayerAudio::OnFoot(foot) = &mut player {
+            foot.contacts = f.contacts;
+        }
         let input = CityInput {
             dt: f.dt as f32,
             listener,

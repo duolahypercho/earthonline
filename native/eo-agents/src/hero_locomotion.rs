@@ -696,6 +696,11 @@ impl Default for HeroLocomotionController {
 }
 
 impl HeroLocomotionController {
+    /// Which feet (left, right) the clip being played has on the ground.
+    pub fn contacts(&self) -> [bool; 2] {
+        [self.feet[0].was_contact, self.feet[1].was_contact]
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }
