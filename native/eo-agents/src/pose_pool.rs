@@ -4,29 +4,29 @@
 //! - Head + neck + binocular eye look-at IK + rigid jaw assist
 //! - 2-bone analytical foot-locking IK on San Francisco slopes and curbs
 //! - Seated-driver steering wheel IK poses inside fleet vehicles
-//! - Synchronized car-enter / car-exit door-aligned poses retargeted onto Rocketbox Bip01
+//! - Synchronized car-enter / car-exit door-aligned poses retargeted onto the 55-joint bind
 //! - Live `FacialController` morph weight & physiological flush / hair inertia output
 //!
 //! Distant NPCs (>22 m) remain on the zero-CPU-cost baked joint table.
 
 pub(crate) mod actor_retarget;
 mod carry;
+pub(crate) mod posture;
 pub mod struck; // (`--struck-joints`) a person whom a car knocked down, from the physics' parts
 
-use crate::human_dna::CitizenDna;
 use crate::library::Library;
 use crate::morphs::{FacialController, FacialInput, FacialOutput, SpeechVisemeInput};
-use crate::rocketbox::JOINTS;
+use crate::skeleton::JOINTS;
 use crate::{
     CLASS_PERSON, GpuAgent, HERO_AGE_SHIFT, HERO_CLOTH_KIND_SHIFT, HERO_EYE_COLOR_SHIFT,
-    HERO_FLAG_FRECKLES, HERO_FLAG_HAS_HD_BODY, HERO_FLAG_HD_HEAD, HERO_FLAG_HERO_CAST,
-    HERO_FLAG_HUMAN_DNA, HERO_FLAG_IN_BORE, HERO_FLAG_IS_MALE, HERO_FLAG_MORPHS,
+    HERO_FLAG_FRECKLES, HERO_FLAG_HAS_HD_BODY, HERO_FLAG_HD_HEAD,
+    HERO_FLAG_IN_BORE, HERO_FLAG_IS_MALE, HERO_FLAG_MORPHS,
     HERO_FLAG_SEATED, HERO_FLAG_STUBBLE, HERO_MAX_JOINTS, HERO_MAX_SLOTS, HERO_MELANIN_SHIFT,
     HeroFrameOutput, HeroInstanceData, HeroStrandInstance,
 };
 use eo_sim::output::{CarAccessPhase, HeldPropKind, NpcActivityHint, NpcRichState, SocialState};
 use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const LIVE_POSE_JOINTS: usize = 55;
 pub const LIVE_POSE_RADIUS_M: f32 = 22.0;
@@ -42,15 +42,16 @@ pub fn hero_view_distance(eye: Vec3, planes: Option<&[Vec4; 6]>, feet: Vec3, sca
     let s = scale.max(0.25);
     let c = Vec3::new(feet.x, feet.y + TORSO_M * s, feet.z);
     let d = c.distance(eye);
-    let seen = planes.is_none_or(|pl| pl.iter().all(|q| q.truncate().dot(c) + q.w >= -HERO_VIEW_SPHERE_M * s));
-    (d <= radius && seen).then_some(d)
+    (d <= radius && planes.is_none_or(|pl| pl.iter().all(|q| {
+        q.truncate().dot(c) + q.w >= -HERO_VIEW_SPHERE_M * s
+    }))).then_some(d)
 }
 
 /// A talking hero's lip motion is whole within `LIPS_NEAR_M` of the eye and gone past `LIPS_FAR_M`.
 pub const LIPS_NEAR_M: f32 = 3.0;
 pub const LIPS_FAR_M: f32 = 6.0;
 
-// Key Bip01 joint indices in `rocketbox::JOINTS`.
+// Key Bip01 joint indices in `skeleton::JOINTS`.
 pub const J_PELVIS: usize = 0;
 pub const J_SPINE: usize = 1;
 pub const J_SPINE1: usize = 2;
@@ -85,7 +86,7 @@ pub const J_R_CALF: usize = 52;
 pub const J_R_FOOT: usize = 53;
 pub const J_R_TOE: usize = 54;
 
-/// Static parent table for the 55 Bip01 joints (matches `rocketbox::JOINTS`, parents always < child).
+/// Static parent table for the 55 Bip01 joints (matches `skeleton::JOINTS`, parents always < child).
 pub const JOINT_PARENT: [Option<usize>; LIVE_POSE_JOINTS] = [
     None,     // 0 Pelvis
     Some(0),  // 1 Spine
@@ -366,33 +367,27 @@ fn sample_baked_frame(lib: &Library, base: usize, joints: usize, frame: usize, b
     out
 }
 
-/// Each row table has one matching rest. A generator bind cannot be
+/// Each row table has one matching rest. A reference bind cannot be
 /// multiplied by a different actor's matrices, even at identical phase.
 fn actor_rest(lib: &Library, model: u32) -> Option<&actor_retarget::ActorRest> {
     lib.meta.metahuman_actor.as_ref()?.rest(model)
 }
 
+/// An articulated jaw owns its geometric aperture. The crowd's mouth
+/// occlusion estimate should not also drive this model's jaw.
+pub fn portrait_speech_rig(lib: &Library, model: u32) -> bool {
+    lib.meta.metahuman_actor.iter().chain(&lib.meta.metahuman_crowd)
+        .any(|c| c.speech_rig_for(model))
+}
+
 /// The bind pose that a person's live bones turn from.
 pub fn live_bind(lib: &Library, model: u32) -> Option<&[[f32; 3]]> {
-    let person = lib
-        .meta
-        .people_models
-        .iter()
-        .position(|&pm| pm == model)
-        // The fitted actor copies the first generator model's skeleton
-        // after verifying all pivots, without joining the avatar pool.
-        .or_else(|| lib.meta.metahuman_actor.as_ref().filter(|c| c.models.contains(&model)).map(|_| 0))
-        .or_else(|| {
-            lib.meta
-                .child_models
-                .iter()
-                .position(|&cm| cm == model)
-                .and_then(|ci| lib.meta.child_pools.get(ci).copied())
-        });
-    let group = person.and_then(|pi| lib.meta.motion.person_group.get(pi).copied()).unwrap_or(0) as usize;
-    actor_rest(lib, model)
-        .map(|r| r.bind.as_slice())
-        .or_else(|| lib.meta.motion.group_bind.get(group).map(Vec::as_slice))
+    if let Some(rest) = actor_rest(lib, model) {
+        return Some(&rest.bind);
+    }
+    let person = crate::rig::adult_pool(lib, model)?;
+    let group = *lib.meta.motion.person_group.get(person)? as usize;
+    lib.meta.motion.group_bind.get(group).map(Vec::as_slice)
         .filter(|b| b.len() >= LIVE_POSE_JOINTS)
 }
 
@@ -411,7 +406,8 @@ fn blend_sample(p: &mut BipPose, b: &BipPose, t: f32, bind: &[[f32; 3]], rest: O
 /// Sample a fractional phase inside clip slot `slot` (0=walk, 1..3=standing) from `Library::bones`.
 pub fn sample_baked_slot(lib: &Library, base: usize, joints: usize, slot: usize, phase: f32, bind: &[[f32; 3]]) -> BipPose {
     let rest = lib.meta.metahuman_actor.as_ref().and_then(|c| {
-        let id = *c.models.first()?;
+        // Only an explicit singleton fit owns a separate baked skeleton.
+        let &[id] = c.models.as_slice() else { return None };
         let model = lib.models.get(id as usize)?;
         c.rest(id).filter(|_| model.skeleton as usize == base)
     });
@@ -673,7 +669,7 @@ pub(crate) fn orient_hand_frame(pose: &mut BipPose, right: bool, want_fdir: Vec3
 }
 
 /// Reset the 15 finger joints of left (`right=false`) or right (`right=true`) hand cleanly to
-/// their bind-relative open hand pose under `pose.dq[hand]` (wiping out Rocketbox clip finger
+/// their bind-relative open hand pose under `pose.dq[hand]` (wiping out baked clip finger
 /// splay/twist/hyper-extension).
 pub(crate) fn reset_fingers_to_bind(pose: &mut BipPose, bind: Option<&[[f32; 3]]>, right: bool) {
     let base_idx = if right { J_R_FINGER0 } else { J_L_FINGER0 };
@@ -692,7 +688,7 @@ pub(crate) fn reset_fingers_to_bind(pose: &mut BipPose, bind: Option<&[[f32; 3]]
     }
 }
 
-/// Normalize a relaxed free hand (`HeldPropKind::None` or non-prop free hand) so Rocketbox
+/// Normalize a relaxed free hand (`HeldPropKind::None` or non-prop free hand) so baked
 /// standing/idle/talk clips NEVER twist hanging wrists backward, splay fingers into spider claws,
 /// or freeze standing arms in stiff outstretched T-pose angles:
 /// - Softly adducts stiff straight outstretched arms (`> 34°` lateral abduction with straight elbow)
@@ -965,7 +961,7 @@ pub fn apply_prop_upper_body_layer_with_bind(pose: &mut BipPose, bind: Option<&[
 /// the top of a tall adult's scalp/hair crown in `build_seated_driver_pose`.
 pub const SEATED_CROWN_ABOVE_SEAT_M: f32 = 0.78;
 
-/// Construct an anatomically grounded seated-driver pose on Rocketbox Bip01,
+/// Construct an anatomically grounded seated-driver pose on the 55-joint bind,
 /// with hands gripping the steering wheel rim at 10-and-2 rotated by `steer_rad`.
 pub fn build_seated_driver_pose(bind: &[[f32; 3]], steer_rad: f32, wheel_local: Vec3) -> BipPose {
     let mut pose = BipPose::bind(bind);
@@ -1091,7 +1087,9 @@ pub fn build_car_transfer_pose(
 /// Persistent per-NPC animation/facial/IK state held inside `LivePosePool`.
 #[derive(Clone, Debug)]
 struct LiveSlotState {
-    fitted: bool,
+    portrait_model: Option<u32>,
+    tread: Option<Box<actor_retarget::Footing>>,
+    standing: f32,
     carry: Option<Box<carry::Transition>>,
     last_pose: BipPose,
     blend_from: BipPose,
@@ -1124,8 +1122,6 @@ pub struct LiveHeroRequest<'a> {
     pub cold_fog: f32,
     pub rain_wetness: f32,
     pub wind_world: Vec3,
-    /// Optional explicit Unified Digital-Human DNA override (identical for Player & NPCs).
-    pub dna: Option<CitizenDna>,
     /// Emit `.eohair` GPU 3D strand instances when `Library::strand_grooms` is loaded (`--strand-hair`).
     pub emit_strands: bool,
     /// (`--hero-locomotion`) Optional pre-evaluated 55-joint locomotion pose (already
@@ -1155,7 +1151,6 @@ pub struct EvaluatedHero {
     pub right_hand: HandSocketWorld,
     pub(crate) carry_origin: Option<crate::props::GripContact>,
     pub pelvis_world: Vec3,
-    pub dna: Option<CitizenDna>,
 }
 
 impl EvaluatedHero {
@@ -1184,13 +1179,42 @@ pub struct LiveCitizenSpeechCue {
     pub sweat_exertion: f32,
 }
 
+#[derive(Default)]
+struct FootwearCache {
+    source: Option<(crate::library::LiveMeshSpans, usize, usize)>,
+    models: HashMap<u32, Option<actor_retarget::ActorRest>>,
+}
+
+impl FootwearCache {
+    fn get(&mut self, lib: &Library, model: u32, bind: &[[f32; 3]]) -> Option<&actor_retarget::ActorRest> {
+        let spans = &lib.meta.live_mesh_spans;
+        let vertices = lib.vertices.as_ptr() as usize;
+        let skeleton = bind.as_ptr() as usize;
+        if !self.source.as_ref().is_some_and(|(old, v, b)| {
+            old.same_source(spans) && *v == vertices && *b == skeleton
+        }) {
+            self.models.clear();
+            self.source = Some((spans.clone(), vertices, skeleton));
+        }
+        self.models.entry(model).or_insert_with(|| {
+            let id = lib.models.get(model as usize)?.meshes[0];
+            let mesh = lib.meshes.get(id as usize)?;
+            let start = mesh.base_vertex as usize;
+            let count = lib.live_vertex_count(id, mesh) as usize;
+            let vertices = lib.vertices.get(start..start + count)?;
+            actor_retarget::ActorRest::with_footwear(bind, vertices)
+        }).as_ref()
+    }
+}
+
 /// 64-slot near-field dynamic pose & facial animation pool.
 #[derive(Default)]
 pub struct LivePosePool {
     states: HashMap<u64, LiveSlotState>,
     live_cues: HashMap<u64, LiveCitizenSpeechCue>,
     action_cues: HashMap<u64, crate::npc_live_motion::ActionChoreography>,
-    portrait_interrupted: bool,
+    interrupted_portraits: HashSet<u32>,
+    shoes: FootwearCache,
     pub max_slots: usize,
     /// (`--struck-joints`) The agents that get a slot before anyone nearer: only a live pose shows
     /// that they fell.
@@ -1203,7 +1227,8 @@ impl LivePosePool {
             states: HashMap::new(),
             live_cues: HashMap::new(),
             action_cues: HashMap::new(),
-            portrait_interrupted: false,
+            interrupted_portraits: HashSet::new(),
+            shoes: FootwearCache::default(),
             max_slots: max_slots.clamp(1, HERO_MAX_SLOTS),
             first: Vec::new(),
         }
@@ -1246,8 +1271,8 @@ impl LivePosePool {
         self.action_cues.clear();
     }
 
-    pub(crate) fn interrupt_portrait(&mut self) {
-        self.portrait_interrupted = true;
+    pub(crate) fn interrupt_portrait(&mut self, model: u32) {
+        self.interrupted_portraits.insert(model);
     }
 
     /// Remove stale slot states not seen for > 4 s.
@@ -1292,20 +1317,50 @@ impl LivePosePool {
     where
         F: Fn(f64, f64) -> f64,
     {
+        self.evaluate_with_feed(lib, requests, time, attached, live_radius, None, ground_fn)
+    }
+
+    pub(crate) fn evaluate_with_feed<F>(
+        &mut self,
+        lib: &Library,
+        requests: &[LiveHeroRequest<'_>],
+        time: f64,
+        attached: &[(usize, HeldPropKind, usize)],
+        live_radius: f32,
+        speech: Option<&HashMap<u32, LiveCitizenSpeechCue>>,
+        ground_fn: F,
+    ) -> (HeroFrameOutput, Vec<EvaluatedHero>)
+    where
+        F: Fn(f64, f64) -> f64,
+    {
         let mut order: Vec<usize> = (0..requests.len()).collect();
         order.sort_by(|&a, &b| requests[a].dist_to_cam.total_cmp(&requests[b].dist_to_cam));
-        if !self.first.is_empty() {
-            order.sort_by_key(|&i| !self.first.contains(&requests[i].agent_index));
-        }
-        // Reserve one existing slot for the visible inspection subject.
-        // Otherwise nearer walkers behind the camera can exhaust the pose
-        // budget before the renderer even sees the selected character.
-        // Keep real distances for speech/LOD and all other requests in order.
-        let portrait_model = lib.meta.metahuman_actor.as_ref().and_then(|c| c.models.first().copied());
-        if let Some(model) = portrait_model
-            && let Some(i) = order.iter().position(|&i| requests[i].agent.model == model)
-        {
-            order[..=i].rotate_right(1);
+        let cast = lib.meta.metahuman_actor.as_ref();
+        // Keep the existing singleton reservation. A larger cast shares
+        // the remaining slots after struck walkers, with the primary
+        // subject first and the other actors nearest first.
+        if let Some(cast) = cast.filter(|c| c.models.len() > 1) {
+            order.sort_by_key(|&i| {
+                let req = &requests[i];
+                if self.first.contains(&req.agent_index) {
+                    0
+                } else if cast.models.first() == Some(&req.agent.model) {
+                    1
+                } else if cast.models.contains(&req.agent.model) {
+                    2
+                } else {
+                    3
+                }
+            });
+        } else {
+            if !self.first.is_empty() {
+                order.sort_by_key(|&i| !self.first.contains(&requests[i].agent_index));
+            }
+            if let Some(model) = cast.and_then(|c| c.models.first().copied())
+                && let Some(i) = order.iter().position(|&i| requests[i].agent.model == model)
+            {
+                order[..=i].rotate_right(1);
+            }
         }
         let cap = self.max_slots.min(HERO_MAX_SLOTS);
         let first_excluded = order.get(cap).map(|&i| requests[i].dist_to_cam);
@@ -1354,7 +1409,72 @@ impl LivePosePool {
                     && crate::props::prop_slot(kind).is_some_and(|i| lib.meta.carry_grip[i])
             });
             let live_motion_on = crate::npc_live_motion::enabled() && req.pose_override.is_none();
-            let portrait = portrait_model == Some(req.agent.model);
+            let portrait_model = cast.filter(|c| c.models.contains(&req.agent.model)).map(|_| req.agent.model);
+            let portrait = portrait_model.is_some();
+            let fitted_portrait = portrait && walker && rest.is_some()
+                && cast.is_some_and(|c| c.portrait_mesh_for(req.agent.model).is_some());
+            let free = fitted_portrait && carry.is_none()
+                && occupied_prop(req.agent_index, req.rich, attached) == HeldPropKind::None;
+            let action_cue = if live_motion_on {
+                let explicit = if !self.action_cues.is_empty() {
+                    self.action_cues
+                        .get(&req.citizen_key)
+                        .copied()
+                        .or_else(|| {
+                            req.rich
+                                .filter(|r| r.citizen_id != eo_sim::output::ID_NONE)
+                                .and_then(|r| self.action_cues.get(&u64::from(r.citizen_id)).copied())
+                        })
+                        .filter(|a| a.is_active())
+                } else {
+                    None
+                };
+                explicit.unwrap_or_else(|| {
+                    req.rich.map_or(crate::npc_live_motion::ActionChoreography::None, |r| {
+                        action_choreography_from_behavior(&r.behavior, world_rot, time)
+                    })
+                })
+            } else {
+                crate::npc_live_motion::ActionChoreography::None
+            };
+            let walk = req.agent.speed < 2.6 && !action_cue.is_active();
+            // A fitted actor owns its measured rest. Residents on the shared
+            // bind can measure the imported footwear once per mesh instead.
+            let shared_bind = live_motion_on && walker && walk && rest.is_none()
+                && mesh.pad[0] == lib.meta.reference_palette
+                && req.agent.flags & crate::AGENT_PLAYER == 0
+                && lib.meta.people_models.contains(&req.agent.model)
+                && lib.meta.motion.group_bind.len() == 1
+                && (lib.meta.motion.styled()
+                    || occupied_prop(req.agent_index, req.rich, attached) == HeldPropKind::None);
+            // Measure the active model's shoe once, including missing soles.
+            let shoes = if shared_bind {
+                self.shoes.get(lib, req.agent.model, bind)
+            } else {
+                None
+            };
+            let track_tread = walk && (free || shoes.is_some());
+            let forward = world_rot * Vec3::Z;
+            let yaw = forward.x.atan2(forward.z);
+            // Choose the step length before sampling, using the last valid
+            // support only. A cut, a turn or a new actor starts on the input phase.
+            let previous = self.states.get_mut(&req.citizen_key).filter(|state|
+                track_tread && state.portrait_model == portrait_model
+                    && (0.0..=0.1).contains(&(time - state.last_time))
+                    && world_pos.distance_squared(state.prev_world_pos) <= (0.3 * scale).powi(2)
+                    && (yaw - state.prev_yaw).cos() >= 0.35f32.cos()
+                    && !(portrait && self.interrupted_portraits.contains(&req.agent.model))
+            );
+            let (mut tread, travel) = previous.map_or((None, Vec3::ZERO), |state| {
+                (state.tread.take(), world_pos - state.prev_world_pos)
+            });
+            let mut gait = *req.agent;
+            if live_motion_on && track_tread && !lib.meta.motion.styled() {
+                gait.anim = tread.get_or_insert_with(Default::default).cadence(req.agent, bind, travel);
+            }
+            let req = &LiveHeroRequest { agent: &gait, ..*req };
+            let idle = matches!(req.agent.clip, crate::CLIP_IDLE | crate::CLIP_TALK);
+            let relaxed = free && idle && req.agent.speed < 0.15;
             let mut baked = None;
             let mut pose = if let Some(ov) = req.pose_override {
                 ov.clone()
@@ -1394,7 +1514,7 @@ impl LivePosePool {
                         }
                     }
                     // Normalize every free hand (both hands when `HeldPropKind::None`, or the free hand
-                    // opposite a single-handed prop) so Rocketbox clips never splay fingers like claws
+                    // opposite a single-handed prop) so the baked clips never splay fingers like claws
                     // or twist hanging wrists backward.
                     // A retargeted hand carries its own measured finger axes
                     // and free-arm clearance through the clip.
@@ -1426,24 +1546,34 @@ impl LivePosePool {
                 base
             };
 
+            let shift = relaxed.then(|| posture::support(time, req.citizen_key));
+            if let Some(shift) = shift {
+                posture::upper(&mut pose, shift);
+                if !live_motion_on {
+                    posture::relax_hands(&mut pose, shift, [0.; 2]);
+                }
+            } else if free && req.agent.speed > 0.15 {
+                let weight = smoothstep(0.15, 0.60, req.agent.speed);
+                posture::swing(&mut pose, weight);
+            }
             // 2. Smooth clip/activity crossfading per persistent citizen key.
             let state_key = {
                 let social = req.rich.map_or(0u64, |r| r.social_state as u64);
                 let act = req.rich.map_or(0u64, |r| r.activity_hint as u64);
                 let car = req.rich.map_or(0u64, |r| r.car_access as u64);
                 let moving = (req.agent.speed > 0.25) as u64;
-                ((req.agent.clip as u64) & 0xf) | (social << 4) | (act << 10) | (car << 16) | (moving << 22)
+                ((req.agent.clip as u64) & 0xf) | (social << 4) | (act << 10) | (car << 16) | (moving << 22) | ((relaxed as u64) << 23)
             };
-            let forward = world_rot * Vec3::Z;
-            let yaw = forward.x.atan2(forward.z);
             // Honour the same expiry as prune even for small pools.
-            if self.states.get(&req.citizen_key).is_some_and(|s| s.fitted != rest.is_some()
+            if self.states.get(&req.citizen_key).is_some_and(|s| s.portrait_model != portrait_model
                 || portrait && !(0.0..4.0).contains(&(time - s.last_time))) {
                 self.states.remove(&req.citizen_key);
             }
             let is_new_slot = !self.states.contains_key(&req.citizen_key);
             let slot_state = self.states.entry(req.citizen_key).or_insert_with(|| LiveSlotState {
-                fitted: rest.is_some(),
+                portrait_model,
+                tread: None,
+                standing: f32::from(relaxed),
                 carry: None,
                 last_pose: pose.clone(),
                 blend_from: pose.clone(),
@@ -1464,49 +1594,32 @@ impl LivePosePool {
             if portrait {
                 // Match the feed's 0.5 s reappearance boundary even when
                 // mailbox coalescing skipped every intervening frame.
-                if std::mem::take(&mut self.portrait_interrupted) || elapsed > 0.5 {
+                if self.interrupted_portraits.remove(&req.agent.model) || elapsed > 0.5 {
                     slot_state.prev_world_pos = world_pos;
                     slot_state.prev_yaw = yaw;
                     slot_state.hair_inertia = Vec3::ZERO;
+                    slot_state.tread = None;
                 }
                 if elapsed > 0.5 {
                     slot_state.blend_elapsed = slot_state.blend_duration;
                     slot_state.last_state_key = state_key;
                 }
             }
+            slot_state.tread = tread;
             let dt = elapsed.clamp(1e-4, 0.1) as f32;
-            let live_cue = if live_motion_on && !self.live_cues.is_empty() {
+            let live_cue = if !live_motion_on {
+                None
+            } else if let Some(speech) = speech {
+                speech.get(&req.agent_index).copied()
+            } else {
                 self.live_cues.get(&req.citizen_key).copied().or_else(|| {
                     req.rich
                         .filter(|r| r.citizen_id != eo_sim::output::ID_NONE)
                         .and_then(|r| self.live_cues.get(&u64::from(r.citizen_id)).copied())
                 })
-            } else {
-                None
-            };
-            let action_cue = if live_motion_on {
-                let explicit = if !self.action_cues.is_empty() {
-                    self.action_cues
-                        .get(&req.citizen_key)
-                        .copied()
-                        .or_else(|| {
-                            req.rich
-                                .filter(|r| r.citizen_id != eo_sim::output::ID_NONE)
-                                .and_then(|r| self.action_cues.get(&u64::from(r.citizen_id)).copied())
-                        })
-                        .filter(|a| a.is_active())
-                } else {
-                    None
-                };
-                explicit.unwrap_or_else(|| {
-                    req.rich.map_or(crate::npc_live_motion::ActionChoreography::None, |r| {
-                        action_choreography_from_behavior(&r.behavior, world_rot, time)
-                    })
-                })
-            } else {
-                crate::npc_live_motion::ActionChoreography::None
             };
             let mut live_telemetry: Option<crate::npc_live_motion::NpcPoseTelemetry> = None;
+            let mut live_target = None;
             let mut action_facial = crate::npc_live_motion::ActionFacialDrives::default();
             if live_motion_on {
                 let lm_dt = if is_new_slot { 1.0 / 60.0 } else { dt };
@@ -1568,7 +1681,26 @@ impl LivePosePool {
                     personality_sociability: Some(derive_personality_sociability(req.citizen_key, req.rich)),
                     action: action_cue,
                 };
-                let (live_pose, tel) = crate::npc_live_motion::step_npc_pose(lm_state, &pose, bind, &lm_inp, &ground_fn);
+                use crate::npc_live_motion::MotionProfile;
+                let profile = if fitted_portrait {
+                    shift.map_or(MotionProfile::FittedPortrait, MotionProfile::RestingPortrait)
+                } else {
+                    MotionProfile::Standard
+                };
+                let (mut live_pose, tel, target) = crate::npc_live_motion::step_profiled_pose(
+                    lm_state, &pose, bind, &lm_inp, &ground_fn, profile, track_tread,
+                );
+                live_target = target;
+                // The tread solver needs the authored heel roll and toe lift.
+                // It owns the lower body, including the first reach correction.
+                if track_tread {
+                    for foot in [J_L_FOOT, J_R_FOOT] {
+                        for j in [foot, foot + 1] {
+                            live_pose.pos[j] = pose.pos[j];
+                            live_pose.dq[j] = pose.dq[j];
+                        }
+                    }
+                }
                 pose = live_pose;
                 live_telemetry = Some(tel);
                 action_facial = lm_state.last_action_facial_drives();
@@ -1595,18 +1727,54 @@ impl LivePosePool {
             }
             slot_state.last_pose = pose.clone();
 
-            // The fitted sole must meet the ground in the final blended pose.
+            let goal = f32::from(relaxed);
+            if elapsed > 0.5 || !walker {
+                slot_state.standing = goal;
+            } else if slot_state.standing != goal {
+                let step = dt / slot_state.blend_duration;
+                slot_state.standing += (goal - slot_state.standing).clamp(-step, step);
+            }
+
+            let tracks = track_tread.then(|| {
+                let track = slot_state.tread.get_or_insert_with(Default::default);
+                // Shared-bind walkers step when the heading changes.
+                let standing = idle && req.agent.speed < 0.05;
+                if shoes.is_some() {
+                    track.shared_bind_turn(yaw, dt, standing);
+                } else {
+                    track.turn(yaw, dt, standing && free);
+                }
+                if !lib.meta.motion.styled() {
+                    track.stride(&mut pose, req.agent, yaw, slot_state.prev_yaw, world_pos - slot_state.prev_world_pos, dt);
+                }
+                if live_motion_on {
+                    actor_retarget::Footing::preserve_levers(&mut pose, bind);
+                }
+                track.as_mut()
+            });
+            // The measured sole must meet the ground in the final blended pose.
             // Its toe roll is independent of the shin, even on a flat floor.
-            if let Some(rest) = rest
+            if let Some(rest) = rest.or(shoes)
                 && req.pose_override.is_none() && !is_seated && car_transfer.is_none()
             {
                 let interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
                 let floor = |x, z| if interior { f64::from(world_pos.y) } else { ground_fn(x, z) };
-                match rest.grounded(&pose, world_pos, world_rot, scale, floor) {
-                    Ok(aligned) => pose = aligned,
+                let loaded = (slot_state.standing > 0.).then(|| {
+                    posture::transfer(&pose, slot_state.standing * shift.unwrap_or_else(|| posture::support(time, req.citizen_key)))
+                });
+                match rest.grounded(loaded.as_ref().unwrap_or(&pose), world_pos, world_rot, scale, floor, tracks) {
+                    Ok(aligned) => {
+                        pose = aligned;
+                        if live_motion_on && let Some(track) = &slot_state.tread
+                            && let Some(state) = &mut slot_state.live_motion
+                        {
+                            state.finish_tread(&pose, bind, track.planted(bind, scale), floor, is_new_slot);
+                        }
+                    }
                     Err(error) => {
+                        slot_state.tread = None;
                         static WARN: std::sync::Once = std::sync::Once::new();
-                        WARN.call_once(|| eprintln!("MetaHuman: keeping authored pose for unreachable foot contact: {error}"));
+                        WARN.call_once(|| eprintln!("Keeping authored pose for unreachable foot contact: {error}"));
                     }
                 }
             }
@@ -1615,7 +1783,10 @@ impl LivePosePool {
             let mut look_local_for_eyes: Option<Vec3> = None;
             let mut want_head_yaw = 0.0f32;
             let mut want_head_pitch = 0.0f32;
-            if let Some(rich) = req.rich {
+            if live_motion_on && fitted_portrait && let Some(state) = &slot_state.live_motion {
+                state.ground_gaze(&slot_state.last_pose, &mut pose, scale);
+            }
+            if let Some(rich) = req.rich && !(live_motion_on && fitted_portrait) {
                 let (raw_tgt, raw_w) = if live_motion_on
                     && rich.behavior.alert_weight > 0.02
                     && rich.behavior.alert_target[0].is_finite()
@@ -1698,6 +1869,9 @@ impl LivePosePool {
             {
                 let held = occupied_prop(req.agent_index, req.rich, attached);
                 let vertices = &lib.vertices[mesh.base_vertex as usize..];
+                if relaxed {
+                    rest.clear_forearms(&mut pose);
+                }
                 rest.clear_hands(&mut pose, held, vertices, world_rot);
             }
             // Keep the constrained arm out of clip history. The emitted item
@@ -1768,7 +1942,16 @@ impl LivePosePool {
                 None
             };
             // Transform eye target into exact post-clip + post-IK head-local space for binocular vergence.
-            let head_local_target = look_local_for_eyes.map(|v| pose.dq[J_HEAD].inverse() * v);
+            let head_local_target = if live_motion_on && fitted_portrait {
+                live_target.map(|target| {
+                    let mid = 0.5 * (pose.pos[J_LEYE] + pose.pos[J_REYE]);
+                    let delta = world_rot.inverse() * (target - world_pos) - mid * scale;
+                    pose.dq[J_HEAD].inverse() * delta
+                })
+            } else {
+                look_local_for_eyes.map(|v| pose.dq[J_HEAD].inverse() * v)
+                    .or_else(|| relaxed.then(|| posture::fixation(time, req.citizen_key)))
+            };
 
             // 4. Procedural FacialController (67 morph weights + slot 67 SCM tension, binocular eyes,
             //    corneal-bulge eyelid tracking, asymmetric micro-blinks/twitches, pupil, flush, wrinkles).
@@ -1869,7 +2052,21 @@ impl LivePosePool {
                 let t = ((req.dist_to_cam - LIPS_NEAR_M) / (LIPS_FAR_M - LIPS_NEAR_M)).clamp(0.0, 1.0);
                 facial_in.speaking *= 1.0 - t * t * (3.0 - 2.0 * t);
             }
-            let facial = slot_state.facial.step(&facial_in);
+            let articulated = portrait_speech_rig(lib, req.agent.model);
+            let facial = if articulated {
+                let resident = req.dist_to_cam < LIPS_FAR_M && walker && req.agent.flags & crate::AGENT_PLAYER == 0
+                    && lib.meta.metahuman_crowd.as_ref().is_some_and(|c| c.speech_rig_for(req.agent.model));
+                if resident {
+                    let strength = if action_cue.is_active() { 0. } else {
+                        1. - smoothstep(LIPS_NEAR_M, LIPS_FAR_M, req.dist_to_cam)
+                    };
+                    slot_state.facial.step_resident(&facial_in, req.citizen_key, strength)
+                } else {
+                    slot_state.facial.step_portrait(&facial_in)
+                }
+            } else {
+                slot_state.facial.step(&facial_in)
+            };
 
             // Apply binocular eye bone rotations + subtle jaw pitch in exact post-IK head-local axes.
             // When `--npc-live-motion` is active, `step_npc_pose` already posed macro eye anticipation on
@@ -1921,51 +2118,27 @@ impl LivePosePool {
             // 6. Emit GPU live bones, morph weights, and HeroInstanceData.
             pose.write_skin_rows(bind, &mut out.live_bones);
             out.morph_weights.extend_from_slice(&facial.weights);
-            if live_motion_on && facial.mouth_open_ao.is_finite() && facial.mouth_open_ao > 0.0 {
+            // The articulated head's jaw follows its speech controls. A cavity
+            // shadow can be stronger than the corresponding jaw opening.
+            if live_motion_on && !articulated && facial.mouth_open_ao.is_finite() && facial.mouth_open_ao > 0.0 {
                 let jaw_idx = out.morph_weights.len() - crate::HERO_MORPH_WEIGHTS + crate::morphs::AK_JAW_OPEN;
                 out.morph_weights[jaw_idx] = out.morph_weights[jaw_idx].max(facial.mouth_open_ao.clamp(0.0, 1.0));
             }
 
             let hero_meta = lib.meta.hero_models.iter().find(|h| h.model == req.agent.model);
-            let is_dna = hero_meta.is_some_and(|h| h.is_human_dna) || req.dna.is_some();
-            let resolved_dna = if is_dna {
-                req.dna.or_else(|| {
-                    lib.human_dna
-                        .as_ref()
-                        .and_then(|cat| cat.resolve_for_model(req.agent.model, req.citizen_key))
-                })
-            } else {
-                None
-            };
-            let vert_count = hero_meta.map(|h| h.vertex_count).unwrap_or_else(|| {
-                // Fallback vertex count derived from mesh indices if meta lacks hero_models.
-                let base = mesh.base_vertex as usize;
-                let first = mesh.first_index as usize;
-                let count = mesh.index_count as usize;
-                lib.indices
-                    .get(first..first + count)
-                    .and_then(|ix| ix.iter().copied().max())
-                    .map(|mx| (mx + 1).min((lib.vertices.len().saturating_sub(base)) as u32))
-                    .unwrap_or(0)
-            });
-            let hd_layer = resolved_dna
-                .map(|d| d.hd_head_layer)
-                .or_else(|| hero_meta.map(|h| h.hd_head_layer))
-                .unwrap_or(u32::MAX);
-            let iris_idx = resolved_dna
-                .filter(|d| d.iris_color_idx < 8)
-                .map(|d| d.iris_color_idx as u32)
-                .or_else(|| hero_meta.filter(|h| h.iris_color_idx < 8).map(|h| h.iris_color_idx as u32))
-                .unwrap_or(facial.eye_color_idx);
-            let mut flags = (iris_idx & 0xf) << HERO_EYE_COLOR_SHIFT;
+            let vert_count = hero_meta.map_or_else(
+                || lib.live_vertex_count(m.meshes[0], mesh),
+                |h| h.vertex_count,
+            );
+            let hd_layer = hero_meta.map_or(u32::MAX, |h| h.hd_head_layer);
+            let iris_idx = hero_meta.filter(|h| h.iris_color_idx < 8)
+                .map_or(facial.eye_color_idx, |h| h.iris_color_idx as u32);
+            let mut flags = (iris_idx << HERO_EYE_COLOR_SHIFT) & crate::HERO_EYE_COLOR_MASK;
             if hero_meta.is_some_and(|h| h.has_morphs) {
                 flags |= HERO_FLAG_MORPHS;
             }
             if hd_layer != u32::MAX {
                 flags |= HERO_FLAG_HD_HEAD;
-            }
-            if hero_meta.is_some_and(|h| h.is_hero_cast) {
-                flags |= HERO_FLAG_HERO_CAST;
             }
             if is_seated {
                 flags |= HERO_FLAG_SEATED;
@@ -1973,27 +2146,8 @@ impl LivePosePool {
             if req.agent.flags & crate::AGENT_IN_BORE != 0 {
                 flags |= HERO_FLAG_IN_BORE;
             }
-            if is_dna {
-                flags |= HERO_FLAG_HUMAN_DNA;
-            }
             let mut hair_rgb = [0.22f32, 0.16, 0.12];
-            if let Some(dna) = resolved_dna {
-                if dna.is_male {
-                    flags |= HERO_FLAG_IS_MALE;
-                }
-                flags |= ((dna.cloth_kind as u32) & 0x3) << HERO_CLOTH_KIND_SHIFT;
-                flags |= ((dna.age_wrinkle as u32) & 0x3) << HERO_AGE_SHIFT;
-                if dna.grooms[3] != u32::MAX {
-                    flags |= HERO_FLAG_STUBBLE;
-                }
-                if dna.has_freckles {
-                    flags |= HERO_FLAG_FRECKLES;
-                }
-                flags |= ((dna.skin_melanin as u32) & 0xff) << HERO_MELANIN_SHIFT;
-                if dna.hair_color_grad[0] + dna.hair_color_grad[1] + dna.hair_color_grad[2] > 0.005 {
-                    hair_rgb = [dna.hair_color_grad[0], dna.hair_color_grad[1], dna.hair_color_grad[2]];
-                }
-            } else if let Some(hm) = hero_meta {
+            if let Some(hm) = hero_meta {
                 if hm.is_male {
                     flags |= HERO_FLAG_IS_MALE;
                 }
@@ -2010,7 +2164,8 @@ impl LivePosePool {
                     hair_rgb = hm.hair_rgb;
                 }
             }
-            if hd_layer != u32::MAX && lib.hd_heads.get(hd_layer as usize).is_some_and(|h| !h.body_albedo_bc3.is_empty()) {
+            let (_, body_layer) = crate::people::unpack_hd_layer(hd_layer);
+            if lib.hd_heads.get(body_layer as usize).is_some_and(|h| !h.body_albedo_bc3.is_empty()) {
                 flags |= HERO_FLAG_HAS_HD_BODY;
             }
 
@@ -2064,13 +2219,8 @@ impl LivePosePool {
             // Emit `.eohair` GPU 3D strand instances identically for Player and every nearby NPC!
             if req.emit_strands && !lib.strand_grooms.is_empty() {
                 let face_first = hero_meta.map_or(mesh.first_index, |h| h.face_first_index);
-                let grooms = resolved_dna
-                    .map(|d| d.grooms)
-                    .or_else(|| hero_meta.map(|h| h.default_grooms))
-                    .unwrap_or([u32::MAX; 4]);
-                let color_tint = resolved_dna
-                    .map(|d| d.hair_color_grad)
-                    .unwrap_or([hair_rgb[0], hair_rgb[1], hair_rgb[2], 0.25]);
+                let grooms = hero_meta.map_or([u32::MAX; 4], |h| h.default_grooms);
+                let color_tint = [hair_rgb[0], hair_rgb[1], hair_rgb[2], 0.25];
                 for &gid in &grooms {
                     if let Some(gm) = lib.strand_grooms.get(gid as usize) {
                         out.strand_instances.push(HeroStrandInstance {
@@ -2094,7 +2244,6 @@ impl LivePosePool {
                 right_hand,
                 carry_origin,
                 pelvis_world,
-                dna: resolved_dna,
             });
         }
         (out, evaluated)
@@ -2221,6 +2370,185 @@ pub fn is_expressive_social(s: SocialState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sole_cache_tracks_replaced_libraries_and_missing_shoes() {
+        let mut lib = Library::default();
+        crate::humans::bake(&mut lib, false);
+        lib.vertices = actor_retarget::shoe_fixture(&lib.meta.motion.group_bind[0]);
+        lib.indices = (0..lib.vertices.len() as u32).collect();
+        lib.models.push(crate::GpuModel { class: CLASS_PERSON, ..Default::default() });
+        lib.meshes.push(crate::GpuMesh { index_count: lib.indices.len() as u32, ..Default::default() });
+        let mut next = lib.clone();
+        for v in &mut next.vertices {
+            if v.joints[0] >= J_L_FOOT as u8 {
+                v.pos[1] -= 0.02;
+            }
+        }
+        let mut missing = lib.clone();
+        missing.vertices.clear();
+        let mut shoes = FootwearCache::default();
+        let ankle = |cache: &mut FootwearCache, source: &Library| {
+            let bind = &source.meta.motion.group_bind[0];
+            let rest = cache.get(source, 0, bind)?;
+            let pose = BipPose::bind(bind);
+            let pose = rest.grounded(&pose, Vec3::ZERO, Quat::IDENTITY, 1., |_, _| 0., None).unwrap();
+            Some(pose.pos[J_L_FOOT].y)
+        };
+        let base = ankle(&mut shoes, &lib).unwrap();
+        let adjusted = ankle(&mut shoes, &next).unwrap();
+        assert!((adjusted - base - 0.02).abs() < 1e-5);
+        assert!(ankle(&mut shoes, &missing).is_none());
+        assert_eq!(ankle(&mut shoes, &lib), Some(base));
+    }
+
+    #[test]
+    fn baked_portraits_keep_their_own_crowns_and_share_the_verified_bind() {
+        let mut lib = Library::default();
+        lib.meta.people_models.extend([73, 81]);
+        lib.meta.motion.person_group.extend([1, 1]);
+        lib.meta.motion.group_bind = vec![vec![], synthetic_bind()];
+        lib.meta.metahuman_actor = Some(crate::library::metahuman::Installed::test_portraits([73, 81]));
+        lib.models.resize(83, crate::GpuModel {
+            class: CLASS_PERSON, joints: 55, meshes: [0; 4], ..Default::default()
+        });
+        lib.meshes.push(crate::GpuMesh { pad: [0, 55, 0], ..Default::default() });
+        lib.bones = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]].repeat(55);
+
+        for (model, crown) in [(73, 1.71), (81, 1.87)] {
+            let agent = GpuAgent { model, scale: 1., rot: Quat::IDENTITY.to_array(), ..Default::default() };
+            let bind = live_bind(&lib, model).unwrap();
+            let head = crate::rig::head(&lib, &agent).unwrap();
+            assert!((head.crown.y - (crown - 0.005)).abs() < 1e-5);
+            assert_eq!(crate::rig::left_hand(&lib, &agent).unwrap().0, Vec3::from(bind[J_L_HAND]));
+            assert_eq!(crate::rig::right_hand(&lib, &agent).unwrap().0, Vec3::from(bind[J_R_HAND]));
+            assert!(!crate::rig::contacts(&lib, &agent, 0.).unwrap().is_empty());
+        }
+        assert!(crate::rig::head(&lib, &GpuAgent { model: 82, ..Default::default() }).is_none());
+    }
+
+    #[test]
+    fn portrait_cast_keeps_per_model_rigs_and_bounded_live_slots() {
+        let mut lib = Library::default();
+        lib.meta.people_models.extend([0, 1, 2]);
+        lib.meta.motion.person_group.extend([0, 0, 0]);
+        lib.meta.motion.group_bind.push(synthetic_bind());
+        // Cast order differs from the library's mesh order.
+        lib.meta.metahuman_actor = Some(crate::library::metahuman::Installed::test_portraits([2, 1]));
+        assert!(portrait_speech_rig(&lib, 2));
+        assert!(!portrait_speech_rig(&lib, 1));
+        assert!(!portrait_speech_rig(&lib, 0));
+        for model in 0..3 {
+            lib.models.push(crate::GpuModel {
+                class: CLASS_PERSON, joints: 55, meshes: [model; 4], ..Default::default()
+            });
+            lib.meshes.push(crate::GpuMesh {
+                base_vertex: model as i32 * 100, pad: [0, 55, 0], ..Default::default()
+            });
+            lib.meta.hero_models.push(crate::people::HeroModelMeta {
+                model, lod0_mesh: model, base_vertex: model * 100, vertex_count: 20 + model,
+                has_morphs: model == 2, hd_head_layer: model, ..Default::default()
+            });
+        }
+        let pose = BipPose::bind(&synthetic_bind());
+        let agents = [0, 1, 2, 0].map(|model| GpuAgent {
+            model, rot: Quat::IDENTITY.to_array(), scale: 1., ..Default::default()
+        });
+        let mut requests: Vec<_> = agents.iter().enumerate().map(|(i, agent)| LiveHeroRequest {
+            citizen_key: i as u64, agent_index: i as u32, agent, rich: None, region_origin: [0.; 2],
+            dist_to_cam: i as f32 + 1., seated_wheel_local: None, seated_steer_rad: 0.,
+            ev100: 10., cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO,
+            emit_strands: false, pose_override: Some(&pose),
+        }).collect();
+        let mut pool = LivePosePool::new(2);
+        pool.first.push(3);
+        let (frame, _) = pool.evaluate(&lib, &requests, 0., |_, _| 0.);
+        assert_eq!(frame.crowd_dedup_indices, [3, 2]);
+        pool.first.clear();
+        requests.reverse();
+        let (frame, _) = pool.evaluate(&lib, &requests, 0.1, |_, _| 0.);
+        assert_eq!(frame.crowd_dedup_indices, [2, 1]);
+        assert_eq!(frame.instances[0].mesh_slice, [200, 22, 0, 2]);
+        assert_eq!(frame.instances[1].mesh_slice, [100, 21, 22, 1]);
+        assert_eq!(frame.instances[0].rig_info[2], 2);
+        assert_eq!(frame.instances[1].rig_info[2], 1);
+        assert_ne!(frame.instances[0].rig_info[3] & HERO_FLAG_MORPHS, 0);
+        assert_eq!(frame.instances[1].rig_info[3] & HERO_FLAG_MORPHS, 0);
+        assert_eq!(frame.morph_weights.len(), 2 * crate::HERO_MORPH_WEIGHTS);
+        // Only the actor returning from a missed frame resets inertia.
+        pool.interrupt_portrait(1);
+        pool.evaluate(&lib, &requests[..2], 0.2, |_, _| 0.);
+        let moved = requests.iter().map(|r| GpuAgent {
+            pos: [1., 0., 0.], ..*r.agent
+        }).collect::<Vec<_>>();
+        let resumed = requests.iter().zip(&moved).map(|(r, agent)| LiveHeroRequest {
+            agent, ..*r
+        }).collect::<Vec<_>>();
+        let (frame, _) = pool.evaluate(&lib, &resumed, 0.3, |_, _| 0.);
+        assert!(frame.instances[0].hair_dynamics[0] < 0.);
+        assert_eq!(frame.instances[1].hair_dynamics[0], 0.);
+    }
+
+    #[test]
+    fn portrait_rest_motion_keeps_the_foot_targets_and_hand_lengths() {
+        let p = BipPose::bind(&synthetic_bind());
+        let mut q = p.clone();
+        posture::upper(&mut q, 0.85);
+        posture::relax_hands(&mut q, 0.85, [0.; 2]);
+        let q = posture::transfer(&q, 0.85);
+        assert!(q.pos[J_PELVIS].x > p.pos[J_PELVIS].x);
+        for foot in [J_L_FOOT, J_L_TOE, J_R_FOOT, J_R_TOE] {
+            assert_eq!(q.pos[foot], p.pos[foot]);
+            assert_eq!(q.dq[foot], p.dq[foot]);
+        }
+        for wrist in [J_L_HAND, J_R_HAND] {
+            for digit in 0..4 {
+                let base = wrist + 4 + digit * 3;
+                for i in base..base + 2 {
+                    let length = |p: &BipPose| (p.pos[i + 1] - p.pos[i]).length();
+                    assert!((length(&q) - length(&p)).abs() < 1e-5);
+                    assert!(q.dq[i].is_normalized());
+                }
+            }
+        }
+        assert!(posture::fixation(2., 5).distance(posture::fixation(2.001, 5)) < 0.01);
+    }
+
+    #[test]
+    fn portrait_relaxes_only_the_hanging_ungestured_hand() {
+        let mut pose = BipPose::bind(&synthetic_bind());
+        pose.rotate_subtree(J_L_FARM, Quat::from_rotation_x(-1.5));
+        let mut resting = pose.clone();
+        posture::relax_hands(&mut resting, 0.4, [0.; 2]);
+        for j in J_L_UARM..J_R_CLAV {
+            assert_eq!(resting.dq[j], pose.dq[j]);
+            assert_eq!(resting.pos[j], pose.pos[j]);
+        }
+        assert!(resting.dq[J_R_HAND].angle_between(pose.dq[J_R_HAND]) > 0.1);
+
+        let mut speaking = pose.clone();
+        posture::relax_hands(&mut speaking, 0.4, [0., 1.]);
+        for j in J_R_UARM..J_L_THIGH {
+            assert_eq!(speaking.dq[j], pose.dq[j]);
+            assert_eq!(speaking.pos[j], pose.pos[j]);
+        }
+    }
+
+    #[test]
+    fn portrait_walk_retains_stride_and_wrist_swing() {
+        let p = BipPose::bind(&synthetic_bind());
+        let mut q = p.clone();
+        posture::swing(&mut q, 1.);
+        for j in [J_L_HAND, J_R_HAND] {
+            let span = |p: &BipPose| p.pos[j].distance(p.pos[j - 2]);
+            assert!((span(&q) - span(&p)).abs() < 1e-5);
+            assert!((q.pos[j].z - p.pos[j].z).abs() < 1e-5);
+        }
+        for i in J_L_THIGH..LIVE_POSE_JOINTS {
+            assert_eq!(q.pos[i], p.pos[i]);
+            assert_eq!(q.dq[i], p.dq[i]);
+        }
+    }
 
     fn synthetic_bind() -> Vec<[f32; 3]> {
         let mut b = vec![[0.0f32; 3]; LIVE_POSE_JOINTS];

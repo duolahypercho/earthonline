@@ -21,6 +21,7 @@ on:
       - "public/**"
       - "scripts/release/**"
       - "scripts/setup-assets.py"
+      - "scripts/motion_only.py"
       - "scripts/world-data/sources/**"
       - "Docs/PLAYING.md"
       - ".github/workflows/release.yml"

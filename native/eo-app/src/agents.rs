@@ -58,7 +58,7 @@ pub(crate) mod headlamps;
 
 use crate::{Args, World};
 use anyhow::Result;
-use eo_agents::GpuAgent;
+use eo_agents::{GpuAgent, PortraitHair};
 use eo_agents::catalog::AgentsJs;
 use eo_agents::feed::{FeedThread, Feeder, Ground, car_half_base};
 use eo_agents::library::Library;
@@ -766,7 +766,7 @@ pub struct AgentOpts {
     /// `--crowd` (false as before): the population by place and hour, cuts settled.
     pub crowd: bool,
     /// `--npc-life` (all off as before): resident routines, cars, social encounters, props;
-    /// `--npc-hero`, `--player-dna`: the near-field hero (all off as before).
+    /// `--npc-hero` enables near-field poses and surface detail.
     pub npc: crate::quality::NpcLifeOptions,
     /// `--pigeons` (off as before): rock-pigeon flocks where rock pigeons live (eo-sim `fauna`).
     pub pigeons: bool,
@@ -783,30 +783,6 @@ impl Default for AgentOpts {
     }
 }
 
-/// (`--player-dna [preset|seed]`) The player's identity as `(preset, seed)` in the pack's
-/// catalog: a preset's name or index, a seed (decimal or 0x hex), a spec the catalog
-/// resolves; no spec (or no pack) the default preset.
-pub fn resolve_player_dna_input(lib: &Library, spec: Option<&str>, default_preset: usize) -> (Option<usize>, u64) {
-    let Some(raw) = spec.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default")) else {
-        return (Some(default_preset), 0);
-    };
-    let Some(cat) = lib.human_dna.as_ref() else {
-        return (Some(default_preset), 0);
-    };
-    if let Some(idx) = cat.identities.iter().position(|id| id.id.eq_ignore_ascii_case(raw)) {
-        return (Some(idx), 0);
-    }
-    if let Some(seed) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")).and_then(|h| u64::from_str_radix(h, 16).ok()) {
-        return (None, seed);
-    }
-    if let Ok(n) = raw.parse::<u64>() {
-        return if (n as usize) < cat.identities.len() { (Some(n as usize), 0) } else { (None, n) };
-    }
-    match cat.resolve_spec(raw) {
-        Some(dna) => (None, dna.seed),
-        None => (Some(default_preset), 0),
-    }
-}
 
 #[derive(Clone, Copy)]
 pub(crate) enum AgentView<'a> {
@@ -827,7 +803,7 @@ fn portrait_camera(view: AgentView<'_>, drawn: Option<(glam::Mat4, Vec3, Vec3, f
         .map(|(vp, eye, ..)| (vp, eye))
 }
 
-fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, player: Option<eo_agents::feed::PlayerHeroInput>, collection: bool, view: AgentView<'_>) -> eo_agents::feed::FeedContext {
+fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, player: Option<eo_agents::feed::PlayerHeroInput>, collection: bool, live_pose_limit: Option<usize>, view: AgentView<'_>) -> eo_agents::feed::FeedContext {
     let w = renderer.look.sky.weather();
     let camera = portrait_camera(view, renderer.look.current_camera(), focus);
     let eye = camera.map(|(_, eye)| eye);
@@ -836,7 +812,9 @@ fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, playe
     let sun = if (6.5..19.0).contains(&last_hour) { (w.profile.brightness as f32).clamp(0.2, 1.0) } else { 0.05 };
     eo_agents::feed::FeedContext {
         cam_pos,
-        cam_planes: camera.filter(|_| collection).map(|(vp, ..)| eo_render::camera::frustum_planes(vp)),
+        cam_planes: camera.filter(|_| collection || live_pose_limit.is_some()).map(|(vp, ..)| eo_render::camera::frustum_planes(vp)),
+        live_pose_limit,
+        local_cast: None,
         ev100: 4.0 + 9.5 * sun,
         cold_fog: (w.profile.marine / eo_sky::weather::MARINE_FOG_SIGMA).clamp(0.0, 1.0) as f32,
         rain_wetness: w.wetness.clamp(0.0, 1.0) as f32,
@@ -3292,6 +3270,10 @@ pub struct AgentRuntime {
     pub dent_extras: Vec<(u64, usize, u32)>,
     traffic_observations: Option<Vec<eo_sim::vehicles::TrafficObservation>>,
     model_footprints: Arc<FootprintSlot>,
+    pub(crate) walker_selection: Option<WalkerSelection>,
+    /// Explicit portrait shots use the camera-driven gallery.
+    portrait_gallery: bool,
+    local_cast: Option<Arc<[u64]>>,
     walker_slots: Vec<eo_agents::feed::WalkerSlot>,
     dog_slots: Vec<eo_agents::feed::DogSlot>,
     /// (`--npc-life` dogs) the dogs the feed drew last, with their clips (audio.rs plays their sounds).
@@ -3315,13 +3297,13 @@ pub struct AgentRuntime {
     interp_drawn: Vec<GpuAgent>,
     /// (`--npc-hero`) the feed's latest near-field hero output (None without it).
     last_hero: Option<Arc<eo_agents::HeroFrameOutput>>,
+    portrait_budget: PortraitBudget,
     last_portrait_log: Option<(f64, PortraitLogState)>,
     /// (`--npc-hero`) the hero renderer holds `last_hero`'s frame: a pump with no new one
     /// writes only the list (the heroes' bones and weights are as they were).
     hero_on_gpu: bool,
-    /// (`--player-dna`) the player posed with the people this frame, and its identity spec.
+    /// Pose the player with other visible characters.
     player_hero_input: Option<eo_agents::feed::PlayerHeroInput>,
-    player_dna: Option<String>,
     last_steps: u64,
     last_corridor_steps: u64,
     scratch: Vec<GpuAgent>,
@@ -3334,7 +3316,6 @@ pub struct AgentRuntime {
     extra_people: Vec<GpuAgent>,
     /// (a clip) its own people and animals, drawn whatever the simulation does.
     clip_extras: Vec<GpuAgent>,
-    pub(super) test_rows: Vec<[f32; 4]>,
     pub(super) hero_rows: Vec<[f32; 4]>,
     workshop_pose: Option<eo_agents::library::local_coupe::instruments::Pose>,
     /// the parked cars near the camera (static instances, set each frame).
@@ -3503,6 +3484,15 @@ fn region_config(density: u32, crowd: Option<f64>, traffic: Option<f64>, npc: cr
     cfg
 }
 
+fn set_shot_walker_pool(cfg: &mut RegionConfig, limit: usize) {
+    if let People::Bubble(b) = &mut cfg.people {
+        b.max_bodies = limit;
+    }
+    if let Some(crowd) = &mut cfg.crowd {
+        crowd.max_bodies = limit;
+    }
+}
+
 // A parked slot's authored coordinates survive ring sorting and tile recooks.
 // The upper bits separate parking slots, regional traffic and corridor traffic.
 pub(crate) fn parked_id(instance: &GpuAgent) -> u64 {
@@ -3576,7 +3566,8 @@ fn portrait_hand_rows(
 ) -> Result<PortraitHandRows, &'static str> {
     use serde_json::json;
     let row = row.ok_or("missing_draw_row")?;
-    if row["slot"] != slot || row["model"] != model || row["lod"] != 0
+    let live_tier = row["lod"] == 0 || (row["lod"] == 1 && row["reduced_live_mesh"] == true);
+    if row["slot"] != slot || row["model"] != model || !live_tier
         || row["agent_index"] != inst.mesh_slice[3] || row["pose_slot"] != inst.rig_info[0]
         || row["joints"] != inst.rig_info[1] || row["mesh_slice"] != json!(inst.mesh_slice)
         || row["position_scale"] != json!(inst.pos_scale)
@@ -3953,7 +3944,191 @@ fn greeting_target(slots: &[eo_agents::feed::WalkerSlot], feet: glam::DVec3, yaw
     }).min_by(|a,b|a.1.total_cmp(&b.1)).map(|(id,_)|id)
 }
 
+/// The capture's selection through a simulation tick and its feed catch-up.
+/// It never changes which walkers the simulation or observers receive.
+pub(crate) struct WalkerSelection {
+    pub eye: glam::Vec3,
+    pub cap: usize,
+    pub available: Option<usize>,
+}
+
+/// Limit the held feed copy before the normal pose, prop and hero selection.
+/// Rank in world metres on the ground plane. Preserve feed order for vehicle
+/// and walker slots. Corridor walkers have their own high-bit ID namespace.
+pub(crate) fn cap_walkers(frame: &mut eo_sim::world::Frame, eye: glam::Vec3, cap: usize) -> usize {
+    use eo_sim::output::KIND_WALKER_BASE;
+    let mut ranked = Vec::new();
+    let mut rank = |id, pos: [f32; 3], origin: [f64; 2]| {
+        let dx = origin[0] + f64::from(pos[0]) - f64::from(eye.x);
+        let dz = origin[1] + f64::from(pos[2]) - f64::from(eye.z);
+        ranked.push((dx.hypot(dz), id));
+    };
+    for (i, region) in frame.regions.iter().enumerate() {
+        // Companions travel in walker records but the feed assigns them
+        // creature geometry. They cannot fill a pedestrian slot.
+        let companions: std::collections::HashSet<_> = region.npc_rich.iter()
+            .filter(|p| p.body_kind == eo_sim::output::NpcBodyKind::CompanionDog)
+            .map(|p| p.walker_id)
+            .collect();
+        for w in &region.walkers {
+            if !companions.contains(&w.id) {
+                rank((i as u64) << 32 | u64::from(w.id), w.pos, region.origin);
+            }
+        }
+    }
+    for w in &frame.corridor {
+        if w.kind >= KIND_WALKER_BASE {
+            rank(1 << 63 | u64::from(w.id), w.pos, [0.; 2]);
+        }
+    }
+    let available = ranked.len();
+    ranked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let keep: std::collections::HashSet<_> =
+        ranked.into_iter().take(cap).map(|(_, id)| id).collect();
+    for (i, region) in frame.regions.iter_mut().enumerate() {
+        let selected = |id| keep.contains(&((i as u64) << 32 | u64::from(id)));
+        region.walkers.retain(|w| selected(w.id));
+        region.walker_looks.retain(|look| selected(look.id));
+    }
+    frame
+        .corridor
+        .retain(|w| w.kind < KIND_WALKER_BASE || keep.contains(&(1 << 63 | u64::from(w.id))));
+    available
+}
+
 type Loaded = (Library, TrafficModels, Option<String>, Option<crate::trains::Network>);
+
+/// Read scoped limits once per edit. The feed applies the active tier's
+/// ceiling and only changes who gets a live pose, never who is simulated.
+#[derive(Default)]
+struct PortraitBudget {
+    revision: Option<u64>,
+    poses: usize,
+    lip_tint: f32,
+}
+
+impl PortraitBudget {
+    fn limit(&mut self, enabled: bool) -> Option<usize> {
+        if !enabled { return None; }
+        let revision = crate::house_settings::revision();
+        if self.revision != Some(revision) {
+            (self.poses, self.lip_tint) = crate::house_settings::read(|s| {
+                let here = crate::scoped_settings::in_city(s);
+                let slots = s.resolve_number("npc/portrait.live_poses", &here, 2.).unwrap_or(2.);
+                let tint = s.resolve_number("npc/portrait.actor_lip_tint", &here, 1.).unwrap_or(1.);
+                (slots as usize, tint as f32)
+            }).unwrap_or((2, 1.));
+            self.revision = Some(revision);
+        }
+        Some(self.poses.clamp(1, eo_agents::HERO_MAX_SLOTS))
+    }
+
+    fn resolve(&mut self, npc: crate::quality::NpcLifeOptions) -> (Option<usize>, f32) {
+        let budget = npc.people_portrait;
+        let pigment = npc.people_portrait && npc.portrait_tint;
+        let limit = self.limit(budget || pigment);
+        (limit.filter(|_| budget), if pigment { self.lip_tint } else { 0. })
+    }
+}
+
+/// A launch can retain the source groom while the live pose and pigment
+/// settings are still in use. Hair and contour themselves apply at restart.
+pub(crate) fn portrait_options(
+    s: &mut eo_assets::material_live::LiveRecords,
+    npc: crate::quality::NpcLifeOptions,
+    actor_installed: bool,
+) -> Result<(PortraitHair, eo_agents::library::metahuman::PortraitStyle, Option<eo_agents::humans::Build>)> {
+    if npc.people_portrait {
+        s.set_drawn("npc/portrait");
+    }
+    let (hair, actor) = portrait_hair(s, npc.portrait_hair, npc.portrait_hair_all)?;
+    let sculpt = npc.people_portrait && npc.portrait_sculpt && actor_installed;
+    let profile = (npc.people_portrait && npc.human_proportions && actor_installed)
+        .then(|| portrait_build(s)).transpose()?;
+    Ok((hair, portrait_style(s, actor, sculpt)?, profile))
+}
+
+/// Resolve actor overrides before cooking. A previous settings table still
+/// gives a complete starting profile during a rolling engine update.
+fn portrait_build(s: &mut eo_assets::material_live::LiveRecords) -> Result<eo_agents::humans::Build> {
+    use eo_agents::humans::Build;
+    let base = Build::starting(true);
+    let here = crate::scoped_settings::in_city(s);
+    let read = |key, value: f32| -> Result<f32> {
+        if s.setting(key).is_none() {
+            return Ok(value);
+        }
+        Ok(s.resolve_number(key, &here, f64::from(value))? as f32)
+    };
+    Build {
+        height_m: read("npc/portrait.actor_height_m", base.height_m)?,
+        frame: read("npc/portrait.actor_frame", base.frame)?,
+        chest: read("npc/portrait.actor_chest", base.chest)?,
+        waist: read("npc/portrait.actor_waist", base.waist)?,
+        hips: read("npc/portrait.actor_hips", base.hips)?,
+        seat: read("npc/portrait.actor_seat", base.seat)?,
+        shoe: read("npc/portrait.actor_shoe", base.shoe)?,
+        fat: read("npc/portrait.actor_fat", base.fat)?,
+        muscle: read("npc/portrait.actor_muscle", base.muscle)?,
+        definition: read("npc/portrait.actor_definition", base.definition)?,
+    }.checked()
+}
+
+/// Read once before the cook so library reloads keep the same cast and walker.
+fn portrait_hair(
+    s: &mut eo_assets::material_live::LiveRecords,
+    request: Option<bool>,
+    all: Option<bool>,
+) -> Result<(PortraitHair, PortraitHair)> {
+    use eo_assets::material_record::Value;
+    use PortraitHair::*;
+
+    if request == Some(false) {
+        return Ok((Source, Source));
+    }
+    // The launch preset is useful even with an older settings table.
+    // A city's or world's explicit style always takes precedence over it.
+    let preset = match (request, all) {
+        (_, Some(true)) => All,
+        (Some(true), _) => Varied,
+        _ => Source,
+    };
+    if s.setting("npc/portrait.hair").is_none() {
+        return Ok((preset, preset));
+    }
+    let here = crate::scoped_settings::in_city(s);
+    let mut hair = s.resolve("npc/portrait.hair", &here, &Value::Text(preset.as_str().into()))?;
+    if hair.from.is_none() && (request.is_some() || all == Some(true)) {
+        hair.value = Value::Text(preset.as_str().into());
+    }
+    let actor = s.resolve("npc/portrait.actor_hair", &here, &hair.value)?.value;
+    let style = |value: Value| {
+        let Value::Text(name) = value else { anyhow::bail!("expected a portrait hair style") };
+        let cut = name.parse::<PortraitHair>()?;
+        Ok(if cut == All && all == Some(false) { Varied } else { cut })
+    };
+    Ok((style(hair.value)?, style(actor)?))
+}
+
+fn portrait_style(
+    s: &mut eo_assets::material_live::LiveRecords,
+    hair: PortraitHair,
+    sculpt: bool,
+) -> Result<eo_agents::library::metahuman::PortraitStyle> {
+    let mut style = eo_agents::library::metahuman::PortraitStyle::from(hair);
+    if sculpt {
+        let here = crate::scoped_settings::in_city(s);
+        let read = |key, preset| {
+            if s.setting(key).is_none() {
+                return Ok(preset);
+            }
+            s.resolve_number(key, &here, preset)
+        };
+        style.contour = read("npc/portrait.actor_contour", 1.)? as f32;
+        style.brow_width = read("npc/portrait.actor_brow_width", 0.60)? as f32;
+    }
+    Ok(style)
+}
 
 /// What the agent library was loaded from at start: the same cook again (the live A/B's second
 /// set, bench/lab/library.rs) gives the same models in the same order.
@@ -3964,10 +4139,12 @@ pub(crate) struct LibraryRecipe {
     people: eo_agents::library::PeopleSource,
     cook: eo_agents::library::CookOptions,
     opts: AgentOpts,
-    player_spec: Option<String>,
+    portrait_hair: PortraitHair,
     metahuman_actor: Option<crate::quality::ActorSource>,
     metahuman_fit: Option<crate::quality::ActorSource>,
-    test_character: Option<eo_agents::test_characters::Selection>,
+    metahuman_crowd: Option<crate::quality::ActorSource>,
+    actor_style: eo_agents::library::metahuman::PortraitStyle,
+    actor_build: Option<eo_agents::humans::Build>,
     coupe: Option<eo_agents::library::local_coupe::LocalCoupe>,
     rail_ground: Ground,
 }
@@ -3984,27 +4161,40 @@ impl LibraryRecipe {
         // (`--people-contact`) the people's contact anchors, made at load (never cached);
         // (`--people-capsules`) their body capsules in their place.
         anyhow::ensure!(self.metahuman_fit.is_none() || self.metahuman_actor.is_some(), "--metahuman-fit requires --metahuman-actor");
+        let crowd = self.metahuman_crowd.as_ref()
+            .map(|source| source.crowd_root(&self.repo))
+            .transpose()?;
         Library::load_replacing(&self.repo, self.cache.as_deref(), &self.people, self.cook, replaced).and_then(|mut lib| {
-            if let Some(seed) = self.opts.npc.human_generator {
-                let preset = self.player_spec.as_deref().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
-                if let Some(&model) = lib.meta.people_models.get(preset) {
-                    lib.meta.player_model = model;
-                }
+            let seed = self.opts.npc.resident_seed;
+            if self.metahuman_actor.is_some() || crowd.is_some() {
                 lib.generator = Some(eo_agents::wardrobe::Generator::new(seed));
-                eprintln!("startup: human generator {} {:.1} ms, {} original models, seed {seed}",
-                    if lib.from_cache { "warm" } else { "cold" }, lib.load_ms, lib.meta.people_models.len());
             }
             if let Some(source) = &self.metahuman_actor {
-                anyhow::ensure!(lib.generator.is_some(),
-                    "--metahuman-actor needs the fitted 55-joint library. Supply --human-generator --human-body.");
                 let root = source.checked_root(&self.repo)?;
                 lib = if let Some(profile) = &self.metahuman_fit {
                     let dir = profile.fit_root(&self.repo)?;
-                    lib.with_metahuman_fit(&root, &dir)
+                    lib.with_portrait_build(&root, Some(&dir), self.opts.npc.people_portrait, self.actor_style, self.actor_build)
                         .map_err(|err| anyhow::anyhow!("--metahuman-fit {} for {}: {err:#}", dir.display(), root.display()))?
                 } else {
-                    lib.with_metahuman_actor(&root).map_err(|err| anyhow::anyhow!("--metahuman-actor {}: {err:#}", root.display()))?
+                    lib.with_portrait_build(&root, None, self.opts.npc.people_portrait, self.actor_style, self.actor_build)
+                        .map_err(|err| anyhow::anyhow!("--metahuman-actor {}: {err:#}", root.display()))?
                 };
+            }
+            if let Some(root) = crowd {
+                let hair = self.portrait_hair;
+                lib = if self.opts.npc.resident_variants {
+                    lib.with_resident_profiles(&root, hair, seed)
+                } else {
+                    lib.with_local_crowd(&root, hair, self.opts.npc.people_portrait,
+                        self.opts.npc.human_proportions.then_some(seed))
+                }
+                .map_err(|err| anyhow::anyhow!("--metahuman-crowd {}: {err:#}", root.display()))?;
+            }
+            if lib.meta.people_models.is_empty() {
+                eprintln!("agents: no installed or enabled MetaHuman packs. Human roles are hidden.");
+            } else {
+                eprintln!("agents: {} verified MetaHuman models, {} ambient choices, player model {}, seed {seed}",
+                    lib.meta.people_models.len(), lib.meta.resident_count(), lib.meta.player_model);
             }
             let traffic_models = TrafficModels::load(&lib)?;
             let report = match scale_report_from_library(&lib, &traffic_models.catalog) {
@@ -4032,9 +4222,7 @@ impl LibraryRecipe {
             if eo_agents::bus_livery::chosen().is_some() && eo_agents::bus_livery::install(&mut lib) == 0 {
                 eprintln!("agents: --bus-livery paints the new city bus (--sf-city-bus) only; the buses keep their paint");
             }
-            let mut issue = self.test_character.as_ref().and_then(|selection| {
-                lib.install_test_player(selection).err().map(|e| format!("test character {}: {e:#}", selection.id))
-            });
+            let mut issue = None;
             if eo_agents::hero_locomotion::enabled() {
                 match lib.install_hero_locomotion(self.cache.as_deref()) {
                     Ok(true) => {}
@@ -4047,9 +4235,7 @@ impl LibraryRecipe {
                     Err(e) => {
                         let msg = format!("hero locomotion: {e:#}");
                         eprintln!("agents: {msg}");
-                        if issue.is_none() {
-                            issue = Some(msg);
-                        }
+                    issue = Some(msg);
                     }
                 }
             }
@@ -4223,6 +4409,9 @@ impl AgentRuntime {
             traffic_observations: None,
             model_footprints: Arc::new(FootprintSlot::default()),
             remote_traffic: Default::default(),
+            walker_selection: None,
+            portrait_gallery: false,
+            local_cast: None,
             walker_slots: Vec::new(),
             dog_slots: Vec::new(),
             dog_sounds: Vec::new(),
@@ -4241,10 +4430,10 @@ impl AgentRuntime {
             interp: Default::default(),
             interp_drawn: Vec::new(),
             last_hero: None,
+            portrait_budget: PortraitBudget::default(),
             last_portrait_log: None,
             hero_on_gpu: false,
             player_hero_input: None,
-            player_dna: None,
             last_steps: 0,
             last_corridor_steps: 0,
             scratch: vec![],
@@ -4253,7 +4442,6 @@ impl AgentRuntime {
             extras: vec![],
             extra_people: vec![],
             clip_extras: vec![],
-            test_rows: vec![],
             hero_rows: vec![],
             workshop_pose: None,
             parked: vec![], // props
@@ -4330,7 +4518,6 @@ impl AgentRuntime {
                 }
             }
         }
-        rt.player_dna = args.player_dna.clone(); // (`--player-dna`)
         rt
     }
 
@@ -4344,11 +4531,13 @@ impl AgentRuntime {
             return rt;
         }
         let repo = world.paths.repo_root.clone();
-        let cache = crate::cache_dir(args).filter(|_| !(opts.npc.human_generator.is_some() && opts.npc.no_human_cache));
-        let player_spec = args.player_dna.clone();
-        let test_character = args.test_character.clone();
-        // the Rocketbox people unless `--no-rocketbox` (or no copy in the people folder: external/people or EO_PEOPLE_ROOT): then none.
-        let people = if args.rocketbox && opts.npc.human_generator.is_none() { eo_agents::library::PeopleSource::from_env() } else { eo_agents::library::PeopleSource::Off };
+        let cache = crate::cache_dir(args);
+        let has_people = args.metahuman_actor.is_some() || args.metahuman_crowd.is_some();
+        let people = if has_people {
+            eo_agents::library::PeopleSource::MetaHuman
+        } else {
+            eo_agents::library::PeopleSource::Off
+        };
         // (`--car-detail`) each body's far slot its own simplified body instead of three boxes.
         // (`--car-materials`) each vehicle material's role and the plates' own coordinates;
         // (`--car-contact`) the bodies' occluder boxes, cooked with them (nothing of the
@@ -4357,7 +4546,16 @@ impl AgentRuntime {
         // (`--car-panels`) the panels' filter and the badges, cooked with the cars' materials.
         // (`--fleet-v4`) the bodies fleet-v4 holds, cooked from its files instead of fleet-v3's.
         let car_materials = args.look.car_materials > 0 || args.look.car_contact > 0;
-        // (`--npc-life`) the residents' clips and walk, the child avatars, the handheld props and the dog.
+        let (portrait_hair, actor_style, actor_build) = if has_people {
+            crate::scoped_settings::store()
+                .and_then(|mut s| portrait_options(&mut s, opts.npc, args.metahuman_actor.is_some()))
+                .unwrap_or_else(|err| {
+                    eprintln!("agents: using source face and hair: {err:#}");
+                    (PortraitHair::Source, PortraitHair::Source.into(), None)
+                })
+        } else {
+            (PortraitHair::Source, PortraitHair::Source.into(), None)
+        };
         let cook = eo_agents::library::CookOptions {
             gltf_materials: args.look.pbr.materials(),
             gltf_factors_only: !args.look.pbr.maps(),
@@ -4375,15 +4573,8 @@ impl AgentRuntime {
             bicycle: args.bicycle,
             handheld_props: opts.npc.props || eo_landmarks::features::subway(),
             carry_grip: opts.npc.carry_grip,
-            // (`--npc-hero`) the HD heads, the morphs and the close-up cast; (`--player-dna`) the digital-human pack.
-            hd_head: opts.npc.hd_head,
-            hd_head_2k: opts.npc.hd_head && opts.hero_hyper,
-            morphs: opts.npc.morphs,
-            hero_cast: opts.npc.hero_cast,
-            human_dna: opts.npc.human_dna && opts.npc.human_generator.is_none(),
-            generate_outfits: opts.npc.human_generator.is_some(),
-            human_body: opts.npc.human_body,
-            shared_skeleton: opts.npc.human_skeleton,
+            vehicle_cabins: opts.npc.any_hero(),
+            profile_arms: opts.npc.human_proportions || opts.npc.resident_variants,
             sf_patrol_sedan: args.sf_patrol_sedan,
             fleet_v4: args.fleet_v4,
             studio_cars: args.studio_cars,
@@ -4400,7 +4591,13 @@ impl AgentRuntime {
             car_damage: eo_player::damage::car_damage(),
             high_stop: eo_render::car_lamp_master::car_lamp_master(),
         };
-        let recipe = LibraryRecipe { repo, cache, people, cook, opts, player_spec, metahuman_actor: args.metahuman_actor.clone(), metahuman_fit: args.metahuman_fit.clone(), test_character, coupe, rail_ground: rt.ground.clone() };
+        let recipe = LibraryRecipe {
+            repo, cache, people, cook, opts, portrait_hair,
+            metahuman_actor: args.metahuman_actor.clone(),
+            metahuman_fit: args.metahuman_fit.clone(),
+            metahuman_crowd: args.metahuman_crowd.clone(),
+            actor_style, actor_build, coupe, rail_ground: rt.ground.clone(),
+        };
         rt.recipe = Some(recipe.clone());
         let footprints_slot = rt.model_footprints.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -4512,18 +4709,26 @@ impl AgentRuntime {
 
     /// (`--shots`) Force a single fresh feed evaluation at `cam` (after `frame_npc` moves the eye)
     /// so newly framed near-field pedestrians are promoted to full HD Hero slots in frustum.
-    pub(crate) fn repost_feed_for_camera(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], cam: &eo_render::camera::Camera) {
+    pub(crate) fn repost_feed_for_camera(
+        &mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], cam: &eo_render::camera::Camera,
+        select: impl FnOnce(&mut eo_sim::world::Frame),
+    ) {
         let Some(sim) = &mut self.sim else { return };
-        let fr = sim.latest().clone();
+        let mut fr = sim.latest().clone();
+        select(&mut fr);
         self.refresh_npc_caches(&fr);
         let live_speech = self.opts.npc.live_motion.then(|| self.build_live_speech_cues(&fr));
         let collection = self.lib.as_ref().and_then(|l| l.meta.metahuman_actor.as_ref()).is_some_and(|c| c.uses_collection());
         let needs_context = self.opts.npc.any_hero() || collection;
+        let (live_pose_limit, tint) = self.portrait_budget.resolve(self.opts.npc);
         let view = AgentView::City(Some(cam));
         if let Some(hero) = renderer.agents.get().and_then(|g| g.hero()) {
-            hero.set_selection_camera(cam);
+            hero.set_portrait_view(cam, Some(tint));
         }
-        let feed_ctx = needs_context.then(|| hero_feed_context(renderer, focus, self.last_hour, self.player_hero_input.clone(), collection, view));
+        let feed_ctx = needs_context.then(|| eo_agents::feed::FeedContext {
+            local_cast: self.local_cast.clone(),
+            ..hero_feed_context(renderer, focus, self.last_hour, self.player_hero_input.clone(), collection, live_pose_limit, view)
+        });
         if let Some(feed) = &self.feed {
             let mut post_fr = fr;
             deflect_frame_around_subway_openings(&mut post_fr, &self.ground, self.open_arcades.as_deref());
@@ -4807,6 +5012,17 @@ impl AgentRuntime {
 
     /// (Re)build the simulation around `focus` at a population density.
     pub fn restart_sim(&mut self, world: &World, focus: [f64; 3], density: u32) {
+        self.restart_with_walker_pool(world, focus, density, None, false);
+    }
+
+    /// A fixed-step capture may need more pedestrians than the gameplay
+    /// preset, without multiplying traffic or changing the next camera.
+    pub(crate) fn restart_with_walker_pool(
+        &mut self, world: &World, focus: [f64; 3], density: u32, walker_pool: Option<usize>,
+        portrait_gallery: bool,
+    ) {
+        self.portrait_gallery = portrait_gallery;
+        self.local_cast = None;
         retire_sim(self.sim.take());
         self.feed = None;
         self.feed_failed = false;
@@ -4980,7 +5196,11 @@ impl AgentRuntime {
                         source = source.with_model_footprints(report);
                     }
                     let source = Arc::new(source);
-                    let mut w = build_sim(&source, focus, density, crowd, traffic_density, corridors, WARMUP_STEPS, &life_ctx);
+                    let mut cfg = region_config(density, crowd, traffic_density, life_ctx.npc);
+                    if let Some(limit) = walker_pool {
+                        set_shot_walker_pool(&mut cfg, limit);
+                    }
+                    let mut w = build_sim_with(&source, focus, density, crowd, cfg, corridors, WARMUP_STEPS, &life_ctx);
                     if let Some(src) = habitat_src {
                         let pigeon_hab = if want_pigeons {
                             Some(habitat_in.unwrap_or_else(|| {
@@ -5123,6 +5343,23 @@ impl AgentRuntime {
         }
     }
 
+    fn start_local_sim(&mut self, world: SimWorld, src: Arc<eo_sim::native::NativeSource>) -> AsyncSim {
+        self.local_cast = if !self.portrait_gallery
+            && self.recipe.as_ref().is_some_and(|recipe| recipe.metahuman_actor.is_some())
+            && let Some(region) = world.regions.first()
+        {
+            // The population has already warmed up. Blocked births leave gaps,
+            // and the first delivered frame can omit some of these walkers.
+            let mut ids: Vec<_> = region.crowd.walkers.iter().map(|w| u64::from(w.key)).collect();
+            ids.sort_unstable();
+            ids.truncate(eo_agents::library::metahuman::MAX_NAMED_ACTORS);
+            Some(ids.into())
+        } else {
+            None
+        };
+        start_async(world, src, self.life_shared.clone(), self.opts.npc.vehicles)
+    }
+
     pub(super) fn make_feeder(&self, lib: Arc<Library>) -> anyhow::Result<Feeder> {
         let mut feeder = Feeder::new(lib, self.ground.clone(), self.structures.clone(), SEED_INT)?;
         feeder.walk_map = self.walk_map.clone();
@@ -5139,9 +5376,7 @@ impl AgentRuntime {
         feeder.life.npc_fade = eo_render::agents::npc_fade(); // (`--npc-fade`)
         feeder.corridor_life = eo_agents::corridor_life::enabled(); // (`--no-corridor-life`)
         if self.opts.npc.any_hero() {
-            // (`--npc-hero`, `--player-dna`) live poses near the camera: 12 slots within 16 m on
-            // non-hyper (keeps every foreground face < 15 m 100% hero while trimming mid-distance
-            // crowd cost), 64 slots within 22 m on hyper.
+            // Near-field poses share a bounded palette across the cast.
             let n = &self.opts.npc;
             feeder.hero = eo_agents::feed::FeedHeroConfig {
                 live_pose: true,
@@ -5151,9 +5386,7 @@ impl AgentRuntime {
                 } else {
                     eo_render::people_hero::HERO_PLAY_DRAW_RADIUS_M
                 },
-                hero_cast: n.hero_cast,
                 seated_drivers: n.vehicles && !(n.daily && self.opts.occupants),
-                human_dna: n.human_dna,
                 strand_hair: n.strand_hair,
             };
         }
@@ -5597,9 +5830,6 @@ impl AgentRuntime {
                                 eprintln!("agents: {issue}");
                                 self.errors.push(issue);
                             }
-                            if let Some(body) = &lib.test_player {
-                                eprintln!("agents: loaded test character {} with {} clips", lib.meta.model_names[body.model as usize], body.rig.clip_count());
-                            }
                             if let Some(id) = &lib.meta.workshop_id {
                                 eprintln!("agents: registered workshop vehicle {id}, texture maps enabled: {}", library_features(&lib).pbr.maps());
                             }
@@ -5655,7 +5885,7 @@ impl AgentRuntime {
                             if self.opts.crowd {
                                 self.source = Some(src.clone()); // `--crowd`: a cut builds from it
                             }
-                            self.sim = Some(start_async(w, src, self.life_shared.clone(), self.opts.npc.vehicles));
+                            self.sim = Some(self.start_local_sim(w, src));
                             self.sim_ready_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
                         }
                         Err(e) => {
@@ -5724,17 +5954,22 @@ impl AgentRuntime {
         // Use the same view for the pose request and the upload's draw
         // selection. Frozen shots can reuse a pose without a new feed frame.
         let view = match view {
-            AgentView::City(_) if !collection => AgentView::City(None),
+            AgentView::City(_) if !collection && !self.opts.npc.people_portrait => AgentView::City(None),
             view => view,
         };
+        let (live_pose_limit, tint) = self.portrait_budget.resolve(self.opts.npc);
         if let AgentView::City(Some(cam)) = view && let Some(hero) = gpu.and_then(|g| g.hero()) {
-            hero.set_selection_camera(cam);
+            hero.set_portrait_view(cam, Some(tint));
         }
         let needs_context = self.opts.npc.any_hero() || collection;
         let (last_hour, player) = (self.last_hour, self.player_hero_input.clone());
         let mut struck: Vec<u64> = self.struck.poses.keys().copied().collect();
         struck.sort_unstable();
-        let feed_ctx = || needs_context.then(|| eo_agents::feed::FeedContext { struck: struck.clone(), ..hero_feed_context(renderer, focus, last_hour, player.clone(), collection, view) });
+        let local_cast = self.local_cast.clone();
+        let feed_ctx = || needs_context.then(|| eo_agents::feed::FeedContext {
+            struck: struck.clone(), local_cast: local_cast.clone(),
+            ..hero_feed_context(renderer, focus, last_hour, player.clone(), collection, live_pose_limit, view)
+        });
         if let Some(sim) = &mut self.sim {
             if let Some(obs) = self.traffic_observations.take() {
                 sim.set_traffic_observations(obs);
@@ -5777,7 +6012,10 @@ impl AgentRuntime {
                         }
                     });
                 }
-                let post_fr_snap = fr.clone();
+                let mut post_fr_snap = fr.clone();
+                if let Some(selected) = &mut self.walker_selection {
+                    selected.available = Some(cap_walkers(&mut post_fr_snap, selected.eye, selected.cap));
+                }
                 self.refresh_npc_caches(&post_fr_snap);
                 let live_speech = self.opts.npc.live_motion.then(|| self.build_live_speech_cues(&post_fr_snap));
                 if let Some(feed) = &self.feed {
@@ -5838,6 +6076,14 @@ impl AgentRuntime {
                             let agent_idx = inst.mesh_slice[3] as usize;
                             if let Some(&key) = idx_to_key.get(&agent_idx) {
                                 if let Some(&snap) = self.npc_realism_cache.get(&key) {
+                                    // Cavity occlusion estimates viseme area. The articulated jaw
+                                    // already supplies its own aperture and temporal limit.
+                                    let mut snap = snap;
+                                    if let Some(a) = agents_mut.get(agent_idx)
+                                        && self.lib.as_deref().is_some_and(|lib| eo_agents::pose_pool::portrait_speech_rig(lib, a.model))
+                                    {
+                                        snap.mouth_open_ao = 0.;
+                                    }
                                     apply_npc_realism_ext(snap, None, Some((inst, &mut hero_mut.morph_weights)));
                                 }
                             }
@@ -6237,7 +6483,7 @@ impl AgentRuntime {
                     let city = city && g.enabled();
                     let posed = self.last_hero.as_ref().is_some_and(|h| h.instances.iter().any(|i|
                         i.mesh_slice[0] == actor.base_vertex && Some(i.mesh_slice[3] as usize) == p.agent_index));
-                    let upload = g.hero().filter(|_| city && posed).and_then(|h| h.uploaded_mesh(actor.base_vertex))
+                    let upload = g.hero().filter(|_| city && posed).and_then(|h| h.uploaded_portrait(actor.model, actor.base_vertex))
                         .filter(|(_, i)| Some(i.mesh_slice[3] as usize) == p.agent_index);
                     let draws = upload.and_then(|_| g.hero().map(|h| h.portrait_draws()));
                     let row = upload.and_then(|(slot, _)| draws.as_ref()?.as_array()?.iter().find(|r| r["slot"] == slot));
@@ -6302,7 +6548,6 @@ impl AgentRuntime {
                     g.set_dents(&ctx.queue, &self.dent_cars.draws(dents, &list[..st.uploaded], focus));
                 }
                 st.upload_bytes = st.uploaded * std::mem::size_of::<GpuAgent>()
-                    + g.upload_test_player(&ctx.queue, &self.test_rows)
                     + g.upload_hero_player(&ctx.queue, &self.hero_rows)
                     + self.workshop_pose.as_ref().map_or(0, |pose| g.upload_instruments(&ctx.queue, pose));
             }
@@ -6336,7 +6581,8 @@ impl AgentRuntime {
                     if !stale {
                         if let Some(src) = self.source.clone() {
                             self.fauna = w.fauna.as_ref().map(|p| p.handle());
-                            retire_sim(self.sim.replace(start_async(w, src, self.life_shared.clone(), self.opts.npc.vehicles)));
+                            let sim = self.start_local_sim(w, src);
+                            retire_sim(self.sim.replace(sim));
                             self.retire_publication();
                             self.cut_post = Some(0); // the next post is the cut's first frame
                             self.cuts += 1;
@@ -6555,17 +6801,12 @@ impl AgentRuntime {
 
     /// The player's body and cars as this frame's extra instances (`--play`).
     pub fn set_player(&mut self, visual: &mut PlayerVisual, player: &eo_player::Player, cw: &eo_player::world::CollisionWorld, body_visible: bool, dt: f64) {
-        self.set_player_with_car_access(visual, player, cw, body_visible, dt, None);
+        self.set_player_entry(visual, player, cw, body_visible, dt, None);
     }
 
-    pub fn set_player_with_car_access(&mut self, visual: &mut PlayerVisual, player: &eo_player::Player, cw: &eo_player::world::CollisionWorld, body_visible: bool, dt: f64, transfer: Option<&crate::car_access::Frame>) {
-        self.set_player_entry(visual, player, cw, body_visible, dt, transfer, None);
-    }
-
-    pub fn set_player_entry(&mut self, visual: &mut PlayerVisual, player: &eo_player::Player, cw: &eo_player::CollisionWorld, body_visible: bool, dt: f64, transfer: Option<&crate::car_access::Frame>, boarding: Option<&crate::boarding::Frame>) {
+    pub fn set_player_entry(&mut self, visual: &mut PlayerVisual, player: &eo_player::Player, cw: &eo_player::CollisionWorld, body_visible: bool, dt: f64, boarding: Option<&crate::boarding::Frame>) {
         self.extras.clear();
         self.dent_extras.clear();
-        self.test_rows.clear();
         self.hero_rows.clear();
         self.workshop_pose = None;
         self.player_hero_input = None;
@@ -6586,38 +6827,12 @@ impl AgentRuntime {
                 *age += dt;
                 if *age > 1.0 { self.driver_pose = None; }
             }
-            let mut test_drawn = None;
-            if let Some(body) = &lib.test_player {
-                let seat = if self.opts.occupants && let eo_player::Mode::Driving(i) = player.mode {
-                    let car = &player.vehicles[i];
-                    lib.model(visual.override_body(i).unwrap_or(car.spec.config.model.body()))
-                        .and_then(|model| lib.meta.driver_cabins.get(&model))
-                        .map(|c| player.drawn_vehicle_datum(i, cw) + player.drawn_vehicle_pose(i, cw).1 * (glam::DVec3::from(c.seat.map(f64::from)) * eo_data::groundscale::vehicles()))
-                } else { None };
-                let posed = match (transfer, placement) {
-                    (Some(frame), _) => Some(visual.test.car_frame(body, frame)),
-                    (_, Some(frame)) => Some(visual.test.boarding_frame(body, frame)),
-                    _ => visual.test.frame(body, player, cw, body_visible, dt as f32, seat),
-                };
-                if let Some((rows, instance)) = posed {
-                    self.test_rows.extend_from_slice(rows);
-                    self.extras.push(instance);
-                    if player.mode == eo_player::Mode::OnFoot {
-                        test_drawn = Some((instance.pos.map(f64::from), f64::from(body.height)));
-                    }
-                }
-            }
-            let door = transfer.map(|frame| (frame.vehicle, frame.door)).or_else(|| boarding.and_then(|f| f.door));
-            // (`--player-dna`) the player one of the digital humans: its identity, and on foot its
-            // body posed by the people's own live pool (the feed draws it then, not the extras).
-            let (dna_preset, dna_seed) = resolve_player_dna_input(lib, self.player_dna.as_deref(), 0);
-            visual.dna = lib.human_dna.as_ref().and_then(|cat| match dna_preset {
-                Some(i) => cat.resolve_preset(i),
-                None => cat.resolve_seed(dna_seed),
-            });
-            let unified = self.opts.npc.human_dna && lib.human_dna.is_some() && lib.test_player.is_none() && self.feed.is_some() && player.mode == eo_player::Mode::OnFoot && body_visible && placement.is_none();
+            let door = boarding.and_then(|f| f.door);
+            let unified = self.opts.npc.any_hero() && self.feed.is_some()
+                && !lib.meta.people_models.is_empty() && player.mode == eo_player::Mode::OnFoot
+                && body_visible && placement.is_none();
             let feed_has_player = self.last.as_deref().is_some_and(|l| l.iter().any(|a| a.flags & eo_agents::AGENT_PLAYER != 0));
-            let draw_body = body_visible && lib.test_player.is_none() && placement.is_none() && !(unified && feed_has_player);
+            let draw_body = body_visible && placement.is_none() && !(unified && feed_has_player);
             visual.instances_with_door(lib, player, cw, draw_body, dt, &mut self.extras, door);
             // (`--car-damage`) the player's own cars' records: `PLAYER_KEY` and the index
             self.one_car.publish(player.own_car(cw), &cw.damage);
@@ -6634,10 +6849,10 @@ impl AgentRuntime {
             if !visual.hero_rows.is_empty() {
                 self.hero_rows.extend_from_slice(&visual.hero_rows);
             }
-            if lib.test_player.is_none() {
+            if !lib.meta.people_models.is_empty() {
                 if let Some(frame) = placement {
                     let phase = frame.walk_metres / f64::from(lib.meta.motion.walk_of(0, 0)[0].max(0.3));
-                    if let Some(mut person) = eo_agents::feed::player_body_with_dna(lib, visual.dna.as_ref(), frame.position.to_array(), 0.0, frame.walk_speed, phase, visual.time) {
+                    if let Some(mut person) = eo_agents::feed::player_body(lib, frame.position.to_array(), 0.0, frame.walk_speed, phase, visual.time) {
                         person.rot = frame.orientation.as_quat().to_array();
                         if let Some(posture) = frame.posture { posture.apply(lib, &mut person); }
                         self.extras.push(person);
@@ -6649,8 +6864,8 @@ impl AgentRuntime {
                     let datum = player.drawn_vehicle_datum(index, cw).as_vec3().to_array();
                     if let Some(id) = lib.model(body)
                         && let Some(c) = self.extras.iter().find(|a| a.model == id && a.pos == datum)
-                        && let Some(mut person) = eo_agents::occupants::seated(lib, c, visual.dna.map_or(lib.meta.player_model, |d| d.model),
-                            eo_data::groundscale::people() as f32 * visual.dna.map_or(1.0, |d| d.height_scale)) {
+                        && let Some(mut person) = eo_agents::occupants::seated(lib, c, lib.meta.player_model,
+                            lib.meta.model_scale(lib.meta.player_model) as f32) {
                         if let Some(g) = lib.generator { person.color = g.player(); }
                         person.flags = eo_agents::AGENT_PLAYER;
                         self.extras.push(person);
@@ -6667,15 +6882,13 @@ impl AgentRuntime {
                     let _ = visual.eval_hero_locomotion(lib, player, cw, dt);
                 }
                 let f = player.drawn_feet();
-                let height = lib.meta.family_heights.first().copied().unwrap_or(1.75) as f64 * f64::from(visual.dna.map_or(1.0, |d| d.height_scale));
+                let height = lib.meta.drawn_height(0);
                 self.player_hero_input = Some(eo_agents::feed::PlayerHeroInput {
                     feet: [f.x, f.y, f.z],
                     yaw: player.facing_yaw,
                     speed: player.ground_speed,
                     walk_phase: visual.phase,
                     time: visual.time,
-                    dna_seed,
-                    dna_preset,
                     look_target_world: None,
                     speaking: 0.0,
                     visible: true,
@@ -6688,10 +6901,6 @@ impl AgentRuntime {
             if visual.last_hero_pose.is_none() && visual.hero_loco_active {
                 visual.hero_loco.reset();
                 visual.hero_loco_active = false;
-            }
-            if test_drawn.is_some() {
-                // the demo avatar stands in for the pool body on a landmark deck too (eo-render deck_rooms.rs).
-                eo_render::deck_rooms::set_player(test_drawn);
             }
         }
         self.mark_bores();
@@ -7000,28 +7209,9 @@ impl AgentRuntime {
     }
 
     pub fn capture_player(&mut self, feet: [f64; 3], yaw: f64, time: f32) -> Result<GpuAgent> {
-        self.test_rows.clear();
         let lib = self.lib.as_ref().ok_or_else(|| anyhow::anyhow!("player scale reference requires the agent library"))?;
-        if let Some(body) = &lib.test_player {
-            let mut pose = eo_agents::test_characters::Pose::default();
-            let clip = body.preview.unwrap_or_else(|| body.rig.idle());
-            pose.sample(&body.rig, clip, time.clamp(0.0, body.rig.seconds(clip)), body.preview.is_some(), 1.0);
-            self.test_rows = pose.rows;
-            Ok(body.instance(feet.map(|v| v as f32), glam::Quat::from_rotation_y(yaw as f32)))
-        } else {
-            // (`--player-dna`) its identity's body; the first pool person without it.
-            let (preset, seed) = resolve_player_dna_input(lib, self.player_dna.as_deref(), 0);
-            let dna = lib.human_dna.as_ref().and_then(|cat| match preset {
-                Some(i) => cat.resolve_preset(i),
-                None => cat.resolve_seed(seed),
-            });
-            eo_agents::feed::player_body_with_dna(lib, dna.as_ref(), feet, yaw, 0.0, 0.0, f64::from(time))
-                .ok_or_else(|| anyhow::anyhow!("no verified player avatar available for scale reference"))
-        }
-    }
-
-    pub fn clear_test_pose(&mut self) {
-        self.test_rows.clear();
+        eo_agents::feed::player_body(lib, feet, yaw, 0.0, 0.0, f64::from(time))
+            .ok_or_else(|| anyhow::anyhow!("a verified MetaHuman is required for player scale reference"))
     }
 
     /// (`--car-traffic`, captures) The simulation built again round `eye`
@@ -7412,7 +7602,7 @@ pub struct PlayerVisual {
     pub(crate) hero_loco_active: bool,
     /// (`--hero-locomotion`) This frame's live 55-joint skinning rows (2.6 KB) for `upload_hero_player`.
     pub hero_rows: Vec<[f32; 4]>,
-    /// (`--hero-locomotion` + `--player-dna`) Latest evaluated 55-joint pose for `LivePosePool`.
+    /// Latest evaluated 55-joint pose for the shared live pool.
     pub last_hero_pose: Option<Arc<eo_agents::pose_pool::BipPose>>,
     /// Live 55-joint procedural & IK controller for stairs, door/button reach, and house seating.
     pub rig_state: eo_agents::player_rig::PlayerRigState,
@@ -7436,23 +7626,21 @@ pub struct PlayerVisual {
     vehicle_overrides: Vec<Option<(String, String)>>,
     /// Body name whose mirror-trimmed mesh chassis bounds were applied to each vehicle slot.
     fitted_chassis: Vec<Option<String>>,
-    /// (`--player-dna`) the player's identity (None: the first pool person, as before).
-    pub dna: Option<eo_agents::human_dna::CitizenDna>,
-    test: crate::test_characters::Playback,
+    /// A checkpoint belongs to the library that supplied the skinning palette.
+    appearance: eo_agents::library::LiveMeshSpans,
 }
 
 /// A local-only, one-use avatar animation checkpoint. The caller retains it
 /// alongside the on-foot controller checkpoint, never across a game restart.
 #[must_use]
 pub(crate) struct OnFootAnimationAnchor {
-    identity: Option<eo_agents::human_dna::CitizenDna>,
+    appearance: eo_agents::library::LiveMeshSpans,
     phase: f64,
     time: f64,
     loco: eo_agents::locomotion::LocomotionState,
     hero_loco: eo_agents::hero_locomotion::HeroLocomotionController,
     hero_loco_active: bool,
     rig_state: eo_agents::player_rig::PlayerRigState,
-    test: crate::test_characters::Playback,
     emote_started: f64,
     hero_rows: Vec<[f32; 4]>,
     last_hero_pose: Option<Arc<eo_agents::pose_pool::BipPose>>,
@@ -7720,20 +7908,19 @@ impl PlayerVisual {
     /// The paused local controller has already been armed by the caller.
     /// Establish the same avatar-relative animation origin on each arm;
     /// subsequent ordinary instances() calls consume the accepted step dt.
-    /// Vehicle visuals and the installed phenotype remain live and untouched.
+    /// Vehicle visuals and the installed model remain live and untouched.
     pub(crate) fn arm_on_foot_animation_trial(&mut self) -> Option<OnFootAnimationAnchor> {
         if !self.can_anchor_on_foot_animation() || !self.time.is_finite() || !self.phase.is_finite() {
             return None;
         }
         let anchor = OnFootAnimationAnchor {
-            identity: self.dna,
+            appearance: self.appearance.clone(),
             phase: std::mem::take(&mut self.phase),
             time: std::mem::take(&mut self.time),
             loco: std::mem::take(&mut self.loco),
             hero_loco: std::mem::take(&mut self.hero_loco),
             hero_loco_active: std::mem::take(&mut self.hero_loco_active),
             rig_state: std::mem::take(&mut self.rig_state),
-            test: std::mem::take(&mut self.test),
             emote_started: std::mem::take(&mut self.emote_started),
             hero_rows: std::mem::take(&mut self.hero_rows),
             last_hero_pose: self.last_hero_pose.take(),
@@ -7742,7 +7929,7 @@ impl PlayerVisual {
     }
 
     pub(crate) fn can_restore_on_foot_animation_trial(&self, anchor: &OnFootAnimationAnchor) -> bool {
-        self.dna == anchor.identity && self.can_anchor_on_foot_animation()
+        self.appearance.same_source(&anchor.appearance) && self.can_anchor_on_foot_animation()
     }
 
     /// Called only after the same local player's anchor was restored. A new
@@ -7758,7 +7945,6 @@ impl PlayerVisual {
         self.hero_loco = anchor.hero_loco;
         self.hero_loco_active = anchor.hero_loco_active;
         self.rig_state = anchor.rig_state;
-        self.test = anchor.test;
         self.emote_started = anchor.emote_started;
         self.hero_rows = anchor.hero_rows;
         self.last_hero_pose = anchor.last_hero_pose;
@@ -7769,14 +7955,10 @@ impl PlayerVisual {
     /// step, even if the player has a different bind skeleton from the base rig.
     fn swimmer(&mut self, lib: &Library, player: &eo_player::Player) -> Option<GpuAgent> {
         let hero = lib.hero_locomotion.as_ref();
-        let model = self.dna.map_or(lib.meta.player_model, |d| d.model);
-        let bind = lib.meta.people_models.iter().position(|&m| m == model)
-            .and_then(|i| lib.meta.motion.person_group.get(i))
-            .and_then(|g| lib.meta.motion.group_bind.get(*g as usize))
-            .or_else(|| hero.map(|h| &h.bind))?;
+        let model = lib.meta.player_model;
+        let bind = lib.meta.model_bind(model).or_else(|| hero.map(|h| h.bind.as_slice()))?;
         if bind.len() < eo_agents::pose_pool::LIVE_POSE_JOINTS { return None; }
-        let scale = self.dna.map_or_else(|| lib.meta.model_scale(model) as f32,
-            |d| eo_data::groundscale::people() as f32 * d.height_scale);
+        let scale = lib.meta.model_scale(model) as f32;
         let s = player.swim;
         let vertical = if s.floating { 0.0 } else { -s.stroke.y };
         let pose = eo_agents::swim::pose(bind, &eo_agents::swim::Stroke {
@@ -7813,28 +7995,14 @@ impl PlayerVisual {
     ) -> Option<GpuAgent> {
         let hl = lib.hero_locomotion.as_ref()?;
         let f = player.drawn_feet();
-        let active_model = self.dna.map_or(lib.meta.player_model, |d| d.model);
-        let target_bind: &[[f32; 3]] = self
-            .dna
-            .as_ref()
-            .and_then(|d| lib.meta.people_models.iter().position(|&m| m == d.model))
-            .and_then(|pi| lib.meta.motion.person_group.get(pi).copied())
-            .and_then(|g| lib.meta.motion.group_bind.get(g as usize))
-            .filter(|b| b.len() >= eo_agents::pose_pool::LIVE_POSE_JOINTS)
-            .map(Vec::as_slice)
-            .unwrap_or(&hl.bind);
+        let active_model = lib.meta.player_model;
+        let target_bind = hl.bind.as_slice();
         let pelvis_y_scale = if hl.bind[0][1] > 0.25 && target_bind[0][1] > 0.25 {
             (target_bind[0][1] / hl.bind[0][1]).clamp(0.75, 1.35)
         } else {
             1.0
         };
-        let scale = if let Some(d) = self.dna.as_ref() {
-            lib.meta.model_scale(d.model) as f32 * d.height_scale
-        } else if lib.generator.is_some() {
-            lib.meta.model_scale(lib.meta.player_model) as f32
-        } else {
-            lib.meta.person_scale(0) as f32
-        };
+        let scale = lib.meta.model_scale(active_model) as f32;
         let idle_pose = lib
             .models
             .get(active_model as usize)
@@ -7897,9 +8065,7 @@ impl PlayerVisual {
             self.loco.stance_walking = walking;
         }
         self.hero_rows.clear();
-        if self.dna.is_none() || active_model == lib.meta.player_model {
-            eo_agents::hero_locomotion::write_skin_rows_exact(&pose, target_bind, hl.joints as usize, &mut self.hero_rows);
-        }
+        eo_agents::hero_locomotion::write_skin_rows_exact(&pose, target_bind, hl.joints as usize, &mut self.hero_rows);
         self.hero_loco_active = true;
         self.last_hero_pose = Some(Arc::new(pose));
         Some(GpuAgent {
@@ -7924,6 +8090,13 @@ impl PlayerVisual {
     fn instances_with_door(&mut self, lib: &Library, player: &eo_player::Player, cw: &eo_player::world::CollisionWorld, body_visible: bool, dt: f64, out: &mut Vec<GpuAgent>, door: Option<(usize, f32)>) {
         use eo_net::presence::Emote;
         use eo_player::Mode;
+        if !self.appearance.same_source(&lib.meta.live_mesh_spans) {
+            self.appearance = lib.meta.live_mesh_spans.clone();
+            self.last_hero_pose = None;
+            self.hero_loco.reset();
+            self.hero_loco_active = false;
+            self.rig_state = Default::default();
+        }
         self.time += dt;
         self.hero_rows.clear();
         self.last_hero_pose = None;
@@ -7948,8 +8121,7 @@ impl PlayerVisual {
             let f = player.drawn_feet(); // (`--no-player-interp`: the feet at the newest step)
             // a held pose (an emote, a platform bench sit) steps the gait at rest.
             let held = self.is_holding_pose();
-            let dna_differs = self.dna.is_some_and(|d| d.model != lib.meta.player_model);
-            let use_hero_loco = !held && !player.is_swimming(cw) && !dna_differs && lib.hero_locomotion.is_some();
+            let use_hero_loco = !held && !player.is_swimming(cw) && lib.hero_locomotion.is_some();
             let body = if player.swim_options.motion && player.is_swimming(cw) {
                 self.swimmer(lib, player)
             } else if use_hero_loco {
@@ -7967,16 +8139,9 @@ impl PlayerVisual {
                     dt,
                 );
                 self.phase = self.loco.phase;
-                // (`--player-dna`) the identity's model and height on the gait path too.
-                b.map(|mut b| {
-                    if let Some(d) = self.dna.as_ref() {
-                        b.model = d.model;
-                        b.scale = lib.meta.model_scale(d.model) as f32 * d.height_scale;
-                    }
-                    b
-                })
+                b
             } else {
-                eo_agents::feed::player_body_with_dna(lib, self.dna.as_ref(), [f.x, f.y, f.z], player.facing_yaw, player.ground_speed, self.phase, self.time)
+                eo_agents::feed::player_body(lib, [f.x, f.y, f.z], player.facing_yaw, player.ground_speed, self.phase, self.time)
             };
             if let Some(mut b) = body {
                 // (`--subway`) the platform bench's sit, seated and stand poses on whichever body was built.
@@ -8020,7 +8185,7 @@ impl PlayerVisual {
                     {
                         out.push(ph);
                     }
-                } else if !held && !player.is_swimming(cw) && !dna_differs && !use_hero_loco {
+                } else if !held && !player.is_swimming(cw) && !use_hero_loco {
                     // Live 55-joint procedural + analytical IK for stairs (up/down tread planting,
                     // high knee lift, climb lean, handrail poise) and interactive house actions
                     // (door handles, garage wall button, light switches, fireplace, seating).
@@ -8341,14 +8506,228 @@ mod tests {
 
     #[test]
     fn metahuman_actor_play_preserves_the_cast_and_binds_one_walker() {
+        exercise_fitted_walker(false);
+    }
+
+    #[test]
+    fn portrait_play_preserves_the_cast_and_binds_one_fitted_walker() {
+        if std::env::var_os("EO_METAHUMAN_FIT").is_none()
+            || std::env::var_os("EO_METAHUMAN_ACTOR").is_none()
+        {
+            eprintln!("skipping the optional matched actor and rest measurements");
+            return;
+        }
+        exercise_fitted_walker(true);
+    }
+
+    fn verify_fitted_arm_swing(lib: &eo_agents::library::Library, model: u32) {
+        use eo_agents::pose_pool::{J_L_HAND, J_R_HAND, LiveHeroRequest, LivePosePool};
+        let bind = lib.meta.metahuman_actor.as_ref().unwrap().actor_bind(model).unwrap();
+        let mut pool = LivePosePool::new(1);
+        let mut samples = Vec::new();
+        for frame in 0..150 {
+            let t = frame as f64 / 60.;
+            let phase = (t / f64::from(lib.meta.clip_seconds[eo_agents::CLIP_WALK as usize])).fract();
+            let actor = eo_agents::GpuAgent {
+                model, speed: 1.28, clip: eo_agents::CLIP_WALK, anim: phase as f32,
+                pos: [0., 0., 1.28 * t as f32], rot: glam::Quat::IDENTITY.to_array(), scale: 1.,
+                color: u32::MAX, ..Default::default()
+            };
+            let request = LiveHeroRequest {
+                citizen_key: 7, agent_index: 0, agent: &actor, rich: None, region_origin: [0.; 2],
+                dist_to_cam: 1.25, seated_wheel_local: None, seated_steer_rad: 0.,
+                ev100: 11.7, cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO,
+                emit_strands: false, pose_override: None,
+            };
+            let (pose, _) = pool.evaluate(lib, &[request], t, |_, _| 0.);
+            samples.push([J_L_HAND, J_R_HAND].map(|j| {
+                let p = Vec3::from(bind[j]).extend(1.);
+                Vec3::from_array(std::array::from_fn(|i| glam::Vec4::from(pose.live_bones[j * 3 + i]).dot(p)))
+            }));
+        }
+        for hand in 0..2 {
+            let (lo, hi) = samples.iter().map(|s| s[hand].z)
+                .fold((f32::MAX, f32::MIN), |(a, b), z| (a.min(z), b.max(z)));
+            assert!(hi - lo > 0.22, "wrist stopped swinging");
+            for span in samples.windows(3) {
+                // A sudden change of separating plane at the hip used to
+                // shift the palm 38 mm further in one frame at 60 Hz.
+                let change = span[2][hand] - 2. * span[1][hand] + span[0][hand];
+                assert!(change.length() < 0.012, "wrist jumped at the hip {change:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn portrait_budget_follows_city_and_world_edits_only_when_enabled() {
+        let mut budget = PortraitBudget::default();
+        crate::house_settings::test_edit("{}");
+        assert_eq!(budget.limit(false), None);
+        assert_eq!(budget.limit(true), Some(2));
+        let mut npc = crate::quality::NpcLifeOptions::OFF;
+        npc.people_portrait = true;
+        npc.portrait_tint = true;
+        assert_eq!(budget.resolve(npc), (Some(2), 1.));
+        let tint = |flags: &[&str]| {
+            let raw = flags.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+            crate::parse_args_from(&raw).unwrap().npc.portrait_tint
+        };
+        assert!(!tint(&[]));
+        assert!(tint(&["--portrait-tint"]));
+        assert!(!tint(&["--portrait-tint", "--no-portrait-tint"]));
+        crate::house_settings::test_edit(r#"{"world":{"npc/portrait.actor_lip_tint":0.1},"city/sf":{"npc/portrait.actor_lip_tint":0.7}}"#);
+        assert_eq!(budget.limit(true), Some(2));
+        npc.people_portrait = false;
+        assert_eq!(budget.resolve(npc), (None, 0.));
+        npc.people_portrait = true;
+        assert_eq!(budget.resolve(npc), (Some(2), 0.7));
+        npc.portrait_tint = false;
+        assert_eq!(budget.resolve(npc), (Some(2), 0.));
+        crate::house_settings::test_edit(r#"{"world":{"npc/portrait.live_poses":5.75}}"#);
+        assert_eq!(budget.limit(true), Some(5));
+        crate::house_settings::test_edit(r#"{"world":{"npc/portrait.live_poses":5},"city/sf":{"npc/portrait.live_poses":1}}"#);
+        assert_eq!(budget.limit(true), Some(1));
+        assert_eq!(budget.limit(false), None);
+        crate::house_settings::test_edit("{}");
+        assert_eq!(budget.limit(true), Some(2));
+    }
+
+    #[test]
+    fn shot_walker_pool_keeps_the_traffic_and_next_region_unchanged() {
+        for hour in [None, Some(12.0)] {
+            let original = || region_config(1, hour, None, crate::quality::NpcLifeOptions::OFF);
+            let mut cfg = original();
+            let vehicles = cfg.vehicle_pool;
+            let max = |c: &RegionConfig| match &c.people {
+                People::Bubble(b) => b.max_bodies,
+                _ => panic!("expected a pedestrian bubble"),
+            };
+            let prior = max(&cfg);
+            set_shot_walker_pool(&mut cfg, 640);
+            assert_eq!(max(&cfg), 640);
+            assert_eq!(cfg.crowd.map(|x| x.max_bodies), hour.map(|_| 640));
+            assert_eq!(cfg.vehicle_pool, vehicles);
+            assert_eq!(max(&original()), prior);
+        }
+    }
+
+    #[test]
+    fn portrait_build_follows_the_city_layer_only_on_the_installed_actor() {
+        use eo_assets::material_live::LiveRecords;
+        use eo_data::scoped::Layer;
+        use eo_agents::humans::Build;
+        let raw = ["--resident-seed", "37", "--human-proportions",
+            "--npc-hero", "--people-portrait"].map(String::from);
+        let mut npc = crate::parse_args_from(&raw).unwrap().npc;
+        let mut s = LiveRecords::default();
+        let profile = |s: &mut LiveRecords, npc, installed| portrait_options(s, npc, installed).unwrap().2;
+        assert_eq!(profile(&mut s, npc, true), Some(Build::starting(true)));
+        s.add_settings().unwrap();
+        assert_eq!(profile(&mut s, npc, true), Some(Build::starting(true)));
+        let layer = |at: &str| Layer { at: serde_json::from_str(at).unwrap(), ..Layer::default() };
+        s.set_layer(layer(r#"{
+            "world":{"npc/portrait.actor_frame":-0.65,"npc/portrait.actor_height_m":1.89,
+                     "npc/portrait.actor_muscle":0.76,"npc/portrait.actor_shoe":0.1},
+            "city/sf":{"npc/portrait.actor_height_m":1.81,"npc/portrait.actor_hips":-0.22}
+        }"#)).unwrap();
+        let expected = Build { height_m: 1.81, frame: -0.65, muscle: 0.76,
+            hips: -0.22, shoe: 0.1, ..Build::starting(true) };
+        assert_eq!(profile(&mut s, npc, true), Some(expected));
+        assert!(profile(&mut s, npc, false).is_none());
+        npc.human_proportions = false;
+        assert!(profile(&mut s, npc, true).is_none());
+        assert!(s.set_layer(layer(r#"{"world":{"npc/portrait.actor_fat":1.15}}"#)).is_err());
+    }
+
+    #[test]
+    fn portrait_sculpt_preserves_the_cut_and_respects_the_launch_switch() {
+        use eo_assets::material_live::LiveRecords;
+        use eo_data::scoped::Layer;
+        let mut settings = LiveRecords::default();
+        settings.add_settings().unwrap();
+        let read = |s: &mut LiveRecords, flags: &[&str]| {
+            let raw = flags.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+            let args = crate::parse_args_from(&raw).unwrap();
+            let style = portrait_style(s, PortraitHair::SidePart, args.npc.portrait_sculpt).unwrap();
+            assert_eq!(style.hair, PortraitHair::SidePart);
+            (style.contour, style.brow_width)
+        };
+        let on = ["--portrait-sculpt"];
+        assert_eq!(read(&mut settings, &[]), (0., 1.));
+        assert_eq!(read(&mut settings, &on), (1., 0.60));
+        assert_eq!(read(&mut LiveRecords::default(), &on), (1., 0.60));
+        let layer = |at: &str| Layer { at: serde_json::from_str(at).unwrap(), ..Layer::default() };
+        settings.set_layer(layer(r#"{
+            "world":{"npc/portrait.actor_contour":0.25,"npc/portrait.actor_brow_width":0.75},
+            "city/sf":{"npc/portrait.actor_contour":0.5}
+        }"#)).unwrap();
+        assert_eq!(read(&mut settings, &on), (0.5, 0.75));
+        assert_eq!(read(&mut settings, &["--portrait-sculpt", "--no-portrait-sculpt"]), (0., 1.));
+        assert!(settings.set_layer(layer(r#"{"world":{"npc/portrait.actor_brow_width":0.12}}"#)).is_err());
+    }
+
+    #[test]
+    fn portrait_hair_resolves_the_cast_and_one_walker_before_cooking() {
+        use eo_assets::material_live::LiveRecords;
+        use eo_data::scoped::Layer;
+        use PortraitHair::*;
+
+        let mut s = LiveRecords::default();
+        s.add_settings().unwrap();
+        let read = |s: &mut LiveRecords, flags: &[&str]| {
+            let raw = flags.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+            let args = crate::parse_args_from(&raw).unwrap();
+            portrait_hair(s, args.npc.portrait_hair, args.npc.portrait_hair_all).unwrap()
+        };
+        assert!(matches!(read(&mut s, &[]), (Source, Source)));
+        assert!(matches!(read(&mut s, &["--portrait-hair"]), (Varied, Varied)));
+        assert!(matches!(read(&mut s, &["--portrait-hair", "--no-portrait-hair"]), (Source, Source)));
+        assert_eq!(read(&mut s, &["--portrait-hair-all"]), (All, All));
+        assert_eq!(read(&mut s, &["--portrait-hair-all", "--no-portrait-hair"]), (Source, Source));
+        assert_eq!(read(&mut s, &["--portrait-hair", "--no-portrait-hair-all"]), (Varied, Varied));
+        let mut older = LiveRecords::default();
+        assert!(matches!(read(&mut older, &[]), (Source, Source)));
+        assert!(matches!(read(&mut older, &["--portrait-hair"]), (Varied, Varied)));
+        let layer = |at: &str| Layer { at: serde_json::from_str(at).unwrap(), ..Layer::default() };
+        s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"varied"}}"#)).unwrap();
+        assert!(matches!(read(&mut s, &[]), (Varied, Varied)));
+        s.set_layer(layer(r#"{
+            "world":{"npc/portrait.hair":"varied","npc/portrait.actor_hair":"source"},
+            "city/sf":{"npc/portrait.hair":"bun","npc/portrait.actor_hair":"side-part"}
+        }"#)).unwrap();
+        assert!(matches!(read(&mut s, &[]), (Bun, SidePart)));
+        assert!(matches!(read(&mut s, &["--no-portrait-hair"]), (Source, Source)));
+        assert!(matches!(read(&mut s, &["--no-portrait-hair", "--portrait-hair"]), (Bun, SidePart)));
+        s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"all","npc/portrait.actor_hair":"lob"}}"#)).unwrap();
+        assert_eq!(read(&mut s, &[]), (All, Lob));
+        assert_eq!(read(&mut s, &["--no-portrait-hair-all"]), (Varied, Lob));
+        s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"crop"}}"#)).unwrap();
+        assert_eq!(read(&mut s, &["--portrait-hair-all"]), (Crop, Crop));
+        assert!(matches!(read(&mut s, &[]), (Crop, Crop)));
+        s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"ponytail"}}"#)).unwrap();
+        assert!(matches!(read(&mut s, &[]), (Ponytail, Ponytail)));
+        s.set_layer(layer(r#"{"world":{"npc/portrait.actor_hair":"waves"}}"#)).unwrap();
+        assert!(matches!(read(&mut s, &[]), (Source, Waves)));
+        s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"waves","npc/portrait.actor_hair":"lob"}}"#)).unwrap();
+        assert!(matches!(read(&mut s, &[]), (Waves, Lob)));
+        assert!(matches!(read(&mut s, &["--no-portrait-hair"]), (Source, Source)));
+        s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"varied","npc/portrait.actor_hair":"ponytail"}}"#)).unwrap();
+        assert!(matches!(read(&mut s, &[]), (Varied, Ponytail)));
+        assert!(s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"unknown"}}"#)).is_err());
+    }
+
+    fn exercise_fitted_walker(portrait: bool) {
         let set = eo_data::external::METAHUMAN_ACTOR;
         let Some(dir) = set.root().filter(|p| set.from_env() || p.exists()) else {
             eprintln!("skipping the optional single-actor pack");
             return;
         };
-        let mut raw = ["--play", "--human-generator", "--human-body", "--metahuman-actor",
+        let mut raw = ["--play", "--metahuman-actor", "--no-metahuman-crowd",
             "--people-eye-chart", "--strand-hair", "--people-inset-shadows", "--strand-depth-order"]
             .into_iter().map(str::to_owned).collect::<Vec<_>>();
+        if portrait {
+            raw.extend(["--people-portrait".to_owned(), "--metahuman-fit".to_owned()]);
+        }
         if set.from_env() {
             raw.push("--no-external".into());
         }
@@ -8360,42 +8739,50 @@ mod tests {
         let recipe = LibraryRecipe {
             repo: eo_data::DataPaths::discover().unwrap().repo_root,
             cache: Some(eo_assets::default_cache_dir()),
-            people: eo_agents::library::PeopleSource::Off,
+            people: eo_agents::library::PeopleSource::MetaHuman,
             cook: eo_agents::library::CookOptions {
-                generate_outfits: npc.human_generator.is_some(),
-                human_body: npc.human_body,
-                shared_skeleton: npc.human_skeleton,
-                vehicle_poses: true,
-                hd_head: npc.hd_head,
-                hd_head_2k: npc.hd_head && args.quality == crate::quality::Quality::Hyper,
-                morphs: npc.morphs,
-                hero_cast: npc.hero_cast,
+                vehicle_poses: true, vehicle_cabins: true,
                 ..Default::default()
             },
             opts: AgentOpts { npc, ..Default::default() },
-            player_spec: args.player_dna,
+            portrait_hair: PortraitHair::Source,
             metahuman_actor: args.metahuman_actor,
             metahuman_fit: args.metahuman_fit,
-            test_character: None,
+            metahuman_crowd: args.metahuman_crowd,
+            actor_style: PortraitHair::Source.into(),
+            actor_build: None,
             coupe: None,
             rail_ground: Ground::Flat,
         };
         assert_eq!(recipe.metahuman_actor.as_ref().unwrap().checked_root(&recipe.repo).unwrap(), dir);
         assert!(npc.strand_depth_order && npc.eye_chart && npc.inset_shadows && npc.live_pose);
+        assert_eq!(npc.people_portrait, portrait);
         let mut ordinary = recipe.clone();
         ordinary.metahuman_actor = None;
+        ordinary.metahuman_fit = None;
+        ordinary.metahuman_crowd = None;
         let base = ordinary.library(&Default::default()).unwrap();
         let library = recipe.library(&Default::default()).unwrap();
         let cast = library.meta.metahuman_actor.as_ref().expect("requested portrait missing");
         let [model] = cast.models[..] else { panic!("expected exactly one portrait") };
         assert!(cast.uses_collection());
-        assert_eq!(library.meta.people_models, base.meta.people_models);
-        assert_eq!(library.meta.family_heights, base.meta.family_heights);
-        assert_eq!(library.meta.player_model, base.meta.player_model);
+        assert!(base.meta.people_models.is_empty());
+        assert_eq!(library.meta.people_models, [model]);
+        assert_eq!(library.meta.family_heights.len(), 1);
+        assert_eq!(library.meta.player_model, model);
+        assert_eq!(library.meta.resident_count(), 0);
         assert_eq!(library.meta.motion.group_bind, base.meta.motion.group_bind);
-        assert_eq!(library.meta.motion.person_group, base.meta.motion.person_group);
-        assert_eq!(library.meshes.len(), base.meshes.len() + 4);
-        assert!(!library.meta.people_models.contains(&model));
+        assert_eq!(library.meta.motion.person_group, [0]);
+        let palette_clones = usize::from(library.hero_locomotion.is_some() || library.player_live_rig.is_some()) * 4;
+        if portrait {
+            assert_eq!(library.meshes.len(), base.meshes.len() + 5 + palette_clones);
+            assert!(cast.portrait_mesh.is_some() && cast.speech_rig);
+            assert!(cast.actor_bind(model).is_some());
+            verify_fitted_arm_swing(&library, model);
+        } else {
+            assert_eq!(library.meshes.len(), base.meshes.len() + 4 + palette_clones);
+            assert!(cast.portrait_mesh.is_none() && !cast.speech_rig);
+        }
         let m = library.models[model as usize];
         assert_eq!(m.joints, 55);
         assert!(!cast.eye_overlay(m.meshes[0]).is_empty());
@@ -8414,7 +8801,24 @@ mod tests {
             f.context.cam_pos = [0., 1.65, 0.];
             f
         };
-        let mut off = make(base);
+        let Some(crowd) = eo_data::external::METAHUMAN_CROWD.root().filter(|p| p.join("cast.json").is_file()) else {
+            let mut only = make(library);
+            only.context.local_cast = Some(Arc::from([]));
+            let mut out = Vec::new();
+            let mut frame = eo_sim::world::Frame::default();
+            frame.regions.push(Default::default());
+            frame.regions[0].walkers.push(eo_sim::output::AgentInstance {
+                id: 1, kind: eo_sim::output::KIND_WALKER_BASE, ..Default::default()
+            });
+            only.build(&frame, &mut out);
+            assert!(out.is_empty(), "a private lead must never fill ambient roles");
+            return;
+        };
+        let library = library.with_local_crowd(&crowd, PortraitHair::Source, false, None).unwrap();
+        let mut control = library.clone();
+        control.meta.metahuman_actor = None;
+        let mut off = make(control);
+        let fitted_scale = library.meta.metahuman_actor.as_ref().unwrap().scale_for(model);
         let mut on = make(library);
         use eo_sim::output::{AgentBuffer, AgentInstance, KIND_WALKER_BASE, NpcBodyKind, NpcRichState};
         let walkers = [2., -2.5, -3., -4., -6.].into_iter().enumerate().map(|(i, z)| AgentInstance {
@@ -8498,6 +8902,10 @@ mod tests {
                 }
                 b[i].model = a[i].model;
                 b[i].color = a[i].color;
+                if let Some(scale) = fitted_scale {
+                    assert_eq!(b[i].scale, scale);
+                }
+                b[i].scale = a[i].scale;
             }
             assert_eq!(a, b, "pose, placement or another resident changed at step {step}");
             let hero = &on.hero_output;
@@ -8990,6 +9398,12 @@ mod tests {
         let check = |row: Option<&serde_json::Value>| portrait_hand_rows(row, 1, &inst, 58);
         assert_eq!(check(Some(&row)), Ok(rows));
         assert_eq!(check(None), Err("missing_draw_row"));
+        let mut live = row.clone();
+        live["lod"] = json!(1);
+        live["reduced_live_mesh"] = json!(true);
+        assert_eq!(check(Some(&live)), Ok(rows));
+        live["mesh_slice"] = json!([42, 572, 0, 7]);
+        assert_eq!(check(Some(&live)), Err("draw_row_mismatch"));
         for (key, value, reason) in [
             ("model", json!(51), "draw_row_mismatch"), ("pose_slot", json!(0), "draw_row_mismatch"),
             ("agent_index", json!(8), "draw_row_mismatch"), ("lod", json!(1), "draw_row_mismatch"),
@@ -9192,6 +9606,9 @@ mod tests {
             traffic_observations: None,
             model_footprints: Arc::new(FootprintSlot::default()),
             remote_traffic: Default::default(),
+            walker_selection: None,
+            portrait_gallery: false,
+            local_cast: None,
             walker_slots: Vec::new(),
             dog_slots: Vec::new(),
             dog_sounds: Vec::new(),
@@ -9210,10 +9627,10 @@ mod tests {
             interp: Default::default(),
             interp_drawn: Vec::new(),
             last_hero: None,
+            portrait_budget: PortraitBudget::default(),
             last_portrait_log: None,
             hero_on_gpu: false,
             player_hero_input: None,
-            player_dna: None,
             last_steps: 0,
             last_corridor_steps: 0,
             scratch: vec![],
@@ -9222,7 +9639,6 @@ mod tests {
             extras: vec![],
             extra_people: vec![],
             clip_extras: vec![],
-            test_rows: vec![],
             hero_rows: vec![],
             workshop_pose: None,
             parked: vec![],
@@ -9895,11 +10311,11 @@ mod tests {
     fn the_feed_runs_the_play_looks_residents() {
         let _world = crate::play::world_lock();
         let paths = eo_data::DataPaths::discover().unwrap();
-        let people = eo_agents::library::PeopleSource::from_env();
-        if matches!(people, eo_agents::library::PeopleSource::Off) {
-            eprintln!("no Rocketbox people in this checkout; skipped");
+        let people = eo_agents::library::PeopleSource::MetaHuman;
+        let Some(crowd) = eo_data::external::METAHUMAN_CROWD.root().filter(|p| p.join("cast.json").is_file()) else {
+            eprintln!("optional MetaHuman residents not installed");
             return;
-        }
+        };
         let city = eo_data::City::load(&paths).unwrap();
         let elev = eo_data::ElevationGrid::load(&paths).unwrap();
         let o = eo_street::StreetOptions::load().unwrap();
@@ -9942,9 +10358,10 @@ mod tests {
             realistic_gait: false,
             lounge_motions: false,
             creatures: false,
-            ..Default::default() // (`--npc-hero`, `--player-dna` off)
+            ..Default::default() // (`--npc-hero` off)
         };
-        let mut lib = Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &people, cook).unwrap();
+        let mut lib = Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &people, cook).unwrap()
+            .with_local_crowd(&crowd, PortraitHair::Source, false, None).unwrap();
         eo_agents::people::add_capsule_anchors(&mut lib); // (`--people-capsules`, with `--crowd`)
         let lib = Arc::new(lib);
         assert_eq!(lib.meta.handheld_prop_models.len(), eo_agents::props::HANDHELD_PROP_COUNT);
@@ -9995,11 +10412,11 @@ mod tests {
         use std::hash::{Hash, Hasher};
         let _world = crate::play::world_lock();
         let paths = eo_data::DataPaths::discover().unwrap();
-        let people = eo_agents::library::PeopleSource::from_env();
-        if matches!(people, eo_agents::library::PeopleSource::Off) {
-            eprintln!("no Rocketbox people in this checkout; skipped");
+        let people = eo_agents::library::PeopleSource::MetaHuman;
+        let Some(crowd) = eo_data::external::METAHUMAN_CROWD.root().filter(|p| p.join("cast.json").is_file()) else {
+            eprintln!("optional MetaHuman residents not installed");
             return;
-        }
+        };
         let city = eo_data::City::load(&paths).unwrap();
         let elev = eo_data::ElevationGrid::load(&paths).unwrap();
         let o = eo_street::StreetOptions::load().unwrap();
@@ -10034,7 +10451,8 @@ mod tests {
         }
         // the play look's cook: the far bodies, the cars' materials and panels, the steady heads, the wider idles.
         let cook = eo_agents::library::CookOptions { far_body: true, car_materials: true, car_panels: true, steady_heads: true, more_idles: true, ..Default::default() };
-        let lib = Arc::new(Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &people, cook).unwrap());
+        let lib = Arc::new(Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &people, cook).unwrap()
+            .with_local_crowd(&crowd, PortraitHair::Source, false, None).unwrap());
         let mut feeder = Feeder::new(lib, Ground::Street(sw.clone()), None, SEED_INT).unwrap();
         feeder.separate = true;
         feeder.plazas = Some(Arc::new(eo_agents::feed::Plazas::new(prings.into_iter().map(|(_, r)| r).collect())));
@@ -10077,18 +10495,11 @@ mod tests {
 
     #[test]
     fn onfoot_animation_trial_normalizes_gait_and_restores_local_pose_without_identity_or_car_changes() {
-        let identity = eo_agents::human_dna::CitizenDna {
-            seed: 42, identity_idx: 1, archetype_idx: 2, model: 3, skin_idx: 4,
-            hd_head_layer: 5, outfit_idx: 6, cloth_kind: 7, grooms: [8, 9, 10, 11],
-            hair_color_grad: [0.2, 0.1, 0.05, 0.4],
-            garment_dye_rgb: [0.33, 0.2, 0.1], skin_melanin: 120, age_wrinkle: 12,
-            is_male: true, has_freckles: false, iris_color_idx: 2, height_scale: 1.0,
-            asymmetry: [0.0; 4],
-        };
+        let appearance = eo_agents::library::LiveMeshSpans::default();
         let mut a = PlayerVisual::default();
         let mut b = PlayerVisual::default();
-        a.dna = Some(identity);
-        b.dna = Some(identity);
+        a.appearance = appearance.clone();
+        b.appearance = appearance.clone();
         a.time = 120.125;
         b.time = 10.75;
         a.phase = 0.61;
@@ -10108,7 +10519,7 @@ mod tests {
         assert_eq!(a.loco.shown_speed, 0.0);
         assert_eq!(b.loco.phase, 0.0);
         assert!(!a.hero_loco_active && a.hero_rows.is_empty());
-        assert_eq!(a.dna, Some(identity));
+        assert!(a.appearance.same_source(&appearance));
         // Exercise the actual shared gait function at the agreed controller
         // speeds; neither prior pose's phase may leak into the walk trial.
         for speed in [0.0, 0.35, 0.75, 1.3, 1.2, 0.9, 0.0] {
@@ -10127,15 +10538,14 @@ mod tests {
         assert_eq!(a.loco.phase, 0.9);
         assert!(a.hero_loco_active);
         assert_eq!(a.hero_rows, [[1., 2., 3., 4.]]);
-        assert_eq!(a.dna, Some(identity));
+        assert!(a.appearance.same_source(&appearance));
         assert_eq!(a.spins, [0.8, 0.5]);
         assert_eq!(a.steers, [Some(0.17)]);
-        let mut changed = identity;
-        changed.grooms[0] = 33;
-        b.dna = Some(changed);
+        let changed = eo_agents::library::LiveMeshSpans::default();
+        b.appearance = changed.clone();
         assert!(!b.can_restore_on_foot_animation_trial(&anchor_b));
         assert!(!b.restore_on_foot_animation_trial(anchor_b));
-        assert_eq!(b.dna, Some(changed));
+        assert!(b.appearance.same_source(&changed));
         assert_ne!(b.phase, 0.27);
     }
 

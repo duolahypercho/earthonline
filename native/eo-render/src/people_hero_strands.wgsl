@@ -10,7 +10,7 @@
 // compact and compiles cleanly on Apple Metal without IR pressure:
 //   1. `sim`  (`strand_sim_cs`): skins every strand's root from live morphed/skinned LOD0
 //      `hero_out` triangle `(p0, p1, p2)` + barycentrics `(bary_u, bary_v)` (inheriting 100%
-//      of DNA identity morphs, 67 ARKit expressions & 4-bone live joint skinning!), integrates
+//      of the facial rig, 67 ARKit expressions & 4-bone live joint skinning!), integrates
 //      damped spring inertia + SF breeze sway with teleport-snap & head-sphere collision guard.
 //   2. `dom`  (`strand_dom_depth_vs`, `strand_dom_accum_vs/fs`): renders a compact `256x256`
 //      4-layer Deep Opacity Map from the key/sun light for soft volumetric hair-on-hair and
@@ -205,7 +205,7 @@ fn strand_sim_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         let t = select(clamp(cv.w, 0.0, 1.0), f32(k) / f32(vps - 1u), measured);
         let rest = root + scale * (cv.x * t_tri + cv.y * b_tri + cv.z * n_tri);
         let rad = select(max(mix(st.root_radius, st.tip_radius, pow(t, 1.25)) * rad_scale, 1.5e-5),
-                         cv.w * 0.001 * scale, measured);
+                         cv.w * 0.001 * scale * max(-job.color_tint.w, 1.0), measured);
         cur_r[k] = rad;
         cur_t[k] = t;
 
@@ -587,7 +587,7 @@ fn strand_hdr(rgb: vec3<f32>) -> vec3<f32> {
 }
 
 fn strand_measured_radiance(world: vec3<f32>, t: vec3<f32>, v: vec3<f32>,
-                            color: vec3<f32>, optics: vec2<f32>) -> vec3<f32> {
+                            color: vec3<f32>, optics: vec2<f32>, portrait: bool) -> vec3<f32> {
     let r = optics.x;
     let specular = optics.y;
     let iv = hero_eval_iv(world);
@@ -603,8 +603,11 @@ fn strand_measured_radiance(world: vec3<f32>, t: vec3<f32>, v: vec3<f32>,
     let visibility = hero_sun_vis_iv(world, l_env, dist, iv) * hero_strand_dom_vis(world);
     var radiance = look.key.xyz * visibility
         * collection_strand(t, v, look.key_dir.xyz, color, r, specular, 1.0, 0.0);
-    let rim = look.rim.xyz * (1.0 - hero_sm_enclosure_iv(world, iv));
-    if (any(rim > vec3<f32>(0.0))) {
+    let open = 1.0 - hero_sm_enclosure_iv(world, iv);
+    let rim = look.rim.xyz * open;
+    if (portrait) {
+        radiance += hero_sky_fill(l_env, open) * color;
+    } else if (any(rim > vec3<f32>(0.0))) {
         radiance += rim * collection_strand(t, v, look.rim_dir.xyz, color, r, specular, 1.0, 0.0);
     }
     let cl = hero_light_cluster(world);
@@ -630,40 +633,43 @@ fn strand_measured_radiance(world: vec3<f32>, t: vec3<f32>, v: vec3<f32>,
     return hero_apply_fog_iv(world, strand_hdr(max(radiance, vec3<f32>(0.0))), iv);
 }
 
-fn strand_shade(in: StrandVertOut) -> vec4<f32> {
-    let world = in.world_t.xyz;
-    let t_along = in.world_t.w;
-    let tan = normalize(in.tan_edge.xyz);
-    let edge_x = in.tan_edge.w;
-    let kind = in.smeta.y;
-    let slot = in.smeta.x;
-    let inst = h_instances[slot];
+fn strand_is_measured(in: StrandVertOut) -> bool {
+    return in.smeta.y == 0u && h_strand_dom_u.params.z == 2.0 + f32(in.smeta.x);
+}
 
-    // Smooth cylindrical fiber edge + root/tip taper alpha
-    let edge_d = abs(edge_x);
-    let cyl_z = sqrt(max(1.0 - edge_x * edge_x, 0.12));
-    let aa_edge = 1.0 - smoothstep(0.52, 1.0, edge_d);
+fn strand_measured_coverage(in: StrandVertOut) -> f32 {
+    // The knots already describe the taper. Integrate the shaft across one pixel.
+    let radius = in.color_cov.a;
+    let dx = abs(in.tan_edge.w) * (radius + 0.5);
+    return max(0.0, min(0.5, dx + radius) - max(-0.5, dx - radius));
+}
+
+fn strand_coverage(in: StrandVertOut, measured: bool) -> f32 {
+    if (measured) {
+        return strand_measured_coverage(in);
+    }
+    let t_along = in.world_t.w;
+    let kind = in.smeta.y;
+    let aa_edge = 1.0 - smoothstep(0.52, 1.0, abs(in.tan_edge.w));
     let tip_fade = 1.0 - smoothstep(0.84, 1.0, t_along);
     let root_fade = select(1.0, smoothstep(0.0, 0.10, t_along), kind == 1u || kind == 3u);
     let kind_alpha = select(select(0.94, 0.74, kind == 1u || kind == 3u), 0.84, kind == 2u);
-    var alpha = clamp(aa_edge * tip_fade * root_fade * in.color_cov.a * kind_alpha, 0.0, 1.0);
-    let measured = kind == 0u && h_strand_dom_u.params.z == 2.0 + f32(slot);
-    if (measured) {
-        // Integrate the measured shaft across the pixel. Its own knots
-        // already describe the taper, so no second tip fade or alpha floor.
-        let radius = in.color_cov.a;
-        let dx = edge_d * (radius + 0.5);
-        alpha = max(0.0, min(0.5, dx + radius) - max(-0.5, dx - radius));
-    }
-    if (alpha <= 0.0 || (!measured && alpha < 0.04)) {
-        return vec4<f32>(0.0);
-    }
+    return clamp(aa_edge * tip_fade * root_fade * in.color_cov.a * kind_alpha, 0.0, 1.0);
+}
 
+fn strand_shade(in: StrandVertOut, measured: bool) -> vec3<f32> {
+    let world = in.world_t.xyz;
+    let tan = normalize(in.tan_edge.xyz);
     let v = normalize(hframe.cam_pos.xyz - world);
+    let inst = h_instances[in.smeta.x];
     if (measured) {
         let optics = unpack2x16unorm(in.smeta.z);
-        return vec4<f32>(strand_measured_radiance(world, tan, v, in.color_cov.rgb, optics), alpha);
+        return strand_measured_radiance(world, tan, v, in.color_cov.rgb, optics, hero_is_portrait(inst.rig_info.y));
     }
+    let t_along = in.world_t.w;
+    let edge_x = in.tan_edge.w;
+    let kind = in.smeta.y;
+    let cyl_z = sqrt(max(1.0 - edge_x * edge_x, 0.12));
     let side_raw = cross(v, tan);
     let side = select(vec3<f32>(1.0, 0.0, 0.0), normalize(side_raw), dot(side_raw, side_raw) > 1e-8);
     let n_cyl = normalize(cross(tan, side) * cyl_z + side * (edge_x * 0.68));
@@ -696,14 +702,18 @@ fn strand_shade(in: StrandVertOut) -> vec4<f32> {
     // Direct sun/key light attenuated by BOTH city shadow cascade AND 4-layer DOM volumetric hair self-shadow!
     let l_key = look.key_dir.xyz;
     let vis_city = hero_sun_vis(world, n_shade);
-    let vis_dom = select(hero_strand_dom_vis(world), 1.0, measured && look.key_dir.w <= 0.0);
+    let vis_dom = hero_strand_dom_vis(world);
     let vis_tot = vis_city * vis_dom;
     let e_key = look.key.xyz * mix(select(0.10, 0.06, is_facial), 1.0, vis_tot) * out_w;
 
     var acc = e_key * sdr_marschner(tan, n_shade, v, l_key, albedo, beta_r, shift, tt_scale);
 
     let l_rim = look.rim_dir.xyz;
-    acc = acc + look.rim.xyz * sdr_marschner(tan, n_shade, v, l_rim, albedo, beta_r, shift, tt_scale) * (0.32 * mix(0.10, 1.0, day_w) * out_w);
+    if (hero_is_portrait(inst.rig_info.y)) {
+        acc += hero_sky_fill(n_shade, out_w) * albedo;
+    } else {
+        acc = acc + look.rim.xyz * sdr_marschner(tan, n_shade, v, l_rim, albedo, beta_r, shift, tt_scale) * (0.32 * mix(0.10, 1.0, day_w) * out_w);
+    }
 
     // Local clustered lights (SF streetlamps, shop windows, Bay Market LEDs):
     // Melanin-tinted silky ribbon sheen (kills frosty silver-grey night helmets on dark hair!).
@@ -733,7 +743,7 @@ fn strand_shade(in: StrandVertOut) -> vec4<f32> {
         acc = acc + rad * (bsdf_l + lamp_sheen);
     }
     // Cap summed multi-troffer indoor ceiling radiance so 16+ Bay Market troffers never wash
-    // jet-black hair/afros into chalky grey (`dna-lineup-market.png`).
+    // jet-black hair/afros into chalky grey.
     if (sm_enc > 0.05) {
         let al = lk_luma(acc);
         let int_cap = mix(0.28, 1.35, smoothstep(0.02, 0.35, c_lum));
@@ -764,17 +774,18 @@ fn strand_shade(in: StrandVertOut) -> vec4<f32> {
     let root_ao = mix(0.56, 1.0, smoothstep(0.0, 0.50, t_along)) * mix(0.70, 1.0, cyl_z);
     let dom_amb = mix(0.68, 1.0, vis_dom);
     let rgb = strand_hdr((acc + (ind_diff + sky_spec + ind_spec) * dom_amb) * root_ao);
-    return vec4<f32>(hero_apply_fog(world, max(rgb, vec3<f32>(0.0))), alpha);
+    return hero_apply_fog(world, max(rgb, vec3<f32>(0.0)));
 }
 
-// Pass C1: Opaque core width (`alpha >= STRAND_CORE_CUT`) writing exact front-to-back hair depth!
+// Reject the other pass’s fragments before lighting. Both paths use explicit
+// texture levels, so rejecting a neighbour cannot affect a surviving sample.
 fn strand_core_eval(in: StrandVertOut) -> vec4<f32> {
-    let r = strand_shade(in);
-    let measured = in.smeta.y == 0u && h_strand_dom_u.params.z == 2.0 + f32(in.smeta.x);
-    if (r.a < select(STRAND_CORE_CUT, 0.99, measured)) {
+    let measured = strand_is_measured(in);
+    let alpha = strand_coverage(in, measured);
+    if (alpha < select(STRAND_CORE_CUT, 0.99, measured)) {
         discard;
     }
-    return vec4<f32>(r.rgb, 1.0);
+    return vec4<f32>(strand_shade(in, measured), 1.0);
 }
 
 @fragment
@@ -785,16 +796,17 @@ fn strand_core_fs(in: StrandVertOut) -> @location(0) vec4<f32> {
 // Pass C2: Feathered antialiased strand edges & gossamer tips (`0.04 <= alpha < STRAND_CORE_CUT`),
 // drawn with hardware ALPHA_BLENDING AFTER `ssss_v_fs` (zero SSSS bleed over forehead hairlines!).
 fn strand_fringe_eval(in: StrandVertOut) -> vec4<f32> {
-    let r = strand_shade(in);
-    if (in.smeta.y == 0u && h_strand_dom_u.params.z == 2.0 + f32(in.smeta.x)) {
-        if (r.a >= 0.99 || r.a <= 0.0) { discard; }
-        return r;
+    let measured = strand_is_measured(in);
+    let alpha = strand_coverage(in, measured);
+    if (measured) {
+        if (alpha >= 0.99 || alpha <= 0.0) { discard; }
+        return vec4<f32>(strand_shade(in, measured), alpha);
     }
-    if (r.a >= STRAND_CORE_CUT || r.a < 0.04) {
+    if (alpha >= STRAND_CORE_CUT || alpha < 0.04) {
         discard;
     }
-    let cov = smoothstep(0.04, STRAND_CORE_CUT, r.a);
-    return vec4<f32>(r.rgb, cov);
+    let cov = smoothstep(0.04, STRAND_CORE_CUT, alpha);
+    return vec4<f32>(strand_shade(in, measured), cov);
 }
 
 @fragment

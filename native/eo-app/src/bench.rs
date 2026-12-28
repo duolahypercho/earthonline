@@ -765,7 +765,7 @@ fn optics_json(look: &eo_render::look::LookOptions, rt_live: bool, photo_dof: Op
     optics
 }
 
-const CAVEAT: &str = "Slice renderer only: the game's Blender-built building exteriors (hash-verified GLBs, kit materials baked as the JS bakes them), the kit (archetype) buildings planned by a Rust port of the JS planner (near rung 0, mid rung 2, footprint boxes far), extruded footprints for anything not yet streamed, (slice 4) the street surface ported from the JS street-surface-v2 (carriageway, gutters, kerbs, kerb ramps, footways, frontage, banks, junction pads, corner returns, lane paint, crosswalks, limit lines) near and flat strips far, buildings on their street-front floor with a foundation skirt, 8 m terrain with a coarse far level, a sea plane; the JS game's light rig, analytic sky, distance fog, 3 sun shadow cascades, HDR + ACES + grade (eo-look). No AO, bloom, clouds, interiors, landmarks, pedestrian-only paths and plazas, street furniture, vegetation or physics; (agents) the simulated cars and people (eo-sim, the JS game's traffic bodies and the Rocketbox people) are drawn unless --no-agents. This is NOT the game's frame time.";
+const CAVEAT: &str = "Slice renderer only: the game's Blender-built building exteriors (hash-verified GLBs, kit materials baked as the JS bakes them), the kit (archetype) buildings planned by a Rust port of the JS planner (near rung 0, mid rung 2, footprint boxes far), extruded footprints for anything not yet streamed, (slice 4) the street surface ported from the JS street-surface-v2 (carriageway, gutters, kerbs, kerb ramps, footways, frontage, banks, junction pads, corner returns, lane paint, crosswalks, limit lines) near and flat strips far, buildings on their street-front floor with a foundation skirt, 8 m terrain with a coarse far level, a sea plane; the JS game's light rig, analytic sky, distance fog, 3 sun shadow cascades, HDR + ACES + grade (eo-look). No AO, bloom, clouds, interiors, landmarks, pedestrian-only paths and plazas, street furniture, vegetation or physics; (agents) the simulated cars and people (eo-sim, the JS game's traffic bodies and the MetaHuman residents) are drawn unless --no-agents. This is NOT the game's frame time.";
 
 /// Stream around `cam` until everything it wants is resident (or `timeout_s`).
 fn settle(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &mut ModelRuntime, cam: &Camera, timeout_s: f64) -> Result<f64> {
@@ -1108,15 +1108,11 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         for crate::props::CapturePose { name, camera: cam, player, vehicles } in poses {
             let refresh_player = player.is_some() || !agents.extras.is_empty() || previous_staged;
             agents.extras.clear();
-            agents.clear_test_pose();
             if let Some(p) = player {
-                if args.test_character.is_some() {
-                    anyhow::ensure!(agents.lib.as_ref().is_some_and(|lib| lib.test_player.is_some()),
-                        "requested test character failed to load: {:?}", agents.errors);
-                }
                 let body = agents.capture_player(p.feet, p.yaw, p.time)?;
                 let lib = agents.lib.as_ref().expect("capture has an agent library");
-                let height = lib.test_player.as_ref().map(|p| p.height).or_else(|| lib.meta.family_heights.first().copied());
+                let height = lib.meta.people_models.iter().position(|&model| model == body.model)
+                    .and_then(|pool| lib.meta.family_heights.get(pool).copied());
                 agents.extras.push(body);
                 println!("scale reference {name}: {} at {:?}, model height {height:?} m, drawn scale {} (drawn height {:?} m)", lib.meta.model_names[body.model as usize], p.feet, body.scale, height.map(|h| h * body.scale));
             }
@@ -2868,7 +2864,6 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["photo_finish"] = crate::quality::photo_finish_json(args); // the camera, the air, the lens (`--photo-finish`)
     out["facade_clutter"] = crate::quality::facade_clutter_json(args); // fire escapes, awnings, signs (`--facade-clutter`)
     out["shop_light"] = crate::quality::shop_light_json(args, eo_render::shop_lights::census().as_ref()); // lit shop windows (`--shop-light`)
-    out["shop_patrons"] = serde_json::json!(eo_render::look::shader_features().shop_patrons); // the shop rooms' people by the hour (`--shop-patrons`, with `--shop-light`)
     out["look_profile"] = crate::quality::look_profile_json(args); // the look profile (`--look cinematic`)
     out["grade_retune"] = serde_json::json!(eo_render::look::shader_features().grade_retune); // the cinematic grade's retuned day and golden hours (`--grade-retune`)
     let photo_dof = renderer.photo_mode.params().map(|p| p.dof.is_some() && renderer.photo_mode.options.dof);

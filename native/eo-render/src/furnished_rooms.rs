@@ -151,7 +151,7 @@ mod tests {
         let hybrid = ShaderFeatures { hybrid_rooms: true, window_sunlight: true, ..ShaderFeatures::ALL };
         for (glass, f) in [("plain", ShaderFeatures { window_glass: false, ..hybrid }), ("window glass", ShaderFeatures { window_glass: true, ..hybrid })] {
             for lived_in in [false, true] {
-                let off = crate::room_people::with(lived_in, || crate::window_habits::with(lived_in, || look::with_shader_features(f, look::city_shader_source)));
+                let off = crate::window_habits::with(lived_in, || look::with_shader_features(f, look::city_shader_source));
                 assert_eq!(off.matches(&text(None)).count(), 1, "{glass}");
                 assert!(off.contains("RM_FURNISHED: bool = false;") && off.contains("RM_HYB_WALL_PX: f32 = 256.0;") && off.contains("RM_HYB_LOD: f32 = 5.5;"));
                 for src in [off.replace(&text(None), &furnished), off.replace(&text(None), &furnished).replace("const RM_REAL_WIN: bool = false;", "const RM_REAL_WIN: bool = true;")] {

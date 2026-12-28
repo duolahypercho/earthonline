@@ -1,6 +1,6 @@
 use super::smooth;
 use crate::pose_edit::{self, Side};
-use crate::rocketbox::{BipSkeleton, Pose};
+use crate::skeleton::{BipSkeleton, Pose};
 use glam::{Quat, Vec3};
 
 pub const BOARDING_GRIP_DEPTH: f32 = 0.40;

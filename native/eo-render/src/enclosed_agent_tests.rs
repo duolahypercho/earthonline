@@ -24,7 +24,7 @@ fn enclosed_light_validates_combined_people_and_stripped_car_shaders() {
         ("disabled", 0, off),
         ("combined", 0, indoor),
         ("cars", 1, cars),
-        ("generated people", 2, indoor),
+        ("fitted people", 2, indoor),
     ] {
         let src = with_shader_features(features, || {
             let draw = super::draw_source(pipe == 2).replacen(

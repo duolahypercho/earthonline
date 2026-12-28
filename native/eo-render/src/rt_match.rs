@@ -196,6 +196,7 @@ impl SkinKey {
 pub struct SkinSources {
     pub(crate) player: Option<player::Source>,
     pub(crate) portrait: Option<PortraitMap>,
+    pub(crate) reduced_portrait: Option<PortraitMap>,
     /// `(model, lod)` -> the level's range.
     pub keys: HashMap<(u32, u32), SkinKey>,
     pub colors: Vec<u32>,
@@ -215,30 +216,38 @@ pub(crate) struct PortraitMap {
 
 impl SkinSources {
     pub(crate) fn map_fitted_actor(&mut self, model: u32, base: u32, vertices: u32, local: &[u32]) {
-        let Some(key) = self.keys.get(&(model, 1)) else { return };
+        self.portrait = self.append_portrait_map(model, base, vertices, local);
+    }
+
+    pub(crate) fn map_reduced_actor(&mut self, model: u32, base: u32, vertices: u32, local: &[u32]) {
+        if self.portrait.is_some_and(|p| p.model == model && p.base != base) {
+            self.reduced_portrait = self.append_portrait_map(model, base, vertices, local);
+        }
+    }
+
+    fn append_portrait_map(&mut self, model: u32, base: u32, vertices: u32, local: &[u32]) -> Option<PortraitMap> {
+        let key = self.keys.get(&(model, 1))?;
         // A skin slot starts at the smallest referenced vertex, which
         // need not be the beginning of the authored mesh.
-        let Some(start) = key.index_shift.checked_neg().and_then(|n| usize::try_from(n).ok()) else { return };
-        let Some(map) = local.get(start..start + key.vcount as usize) else { return };
-        let Some(&last) = map.iter().max() else { return };
+        let start = usize::try_from(key.index_shift.checked_neg()?).ok()?;
+        let map = local.get(start..start + key.vcount as usize)?;
+        let &last = map.iter().max()?;
         if last >= vertices || key.vcount > SKIN_MAX_VERTS {
-            return;
+            return None;
         }
-        let Ok(offset) = u32::try_from(self.colors.len()) else { return };
-        if offset.checked_add(key.vcount).is_none() {
-            return;
-        }
+        let offset = u32::try_from(self.colors.len()).ok()?;
+        offset.checked_add(key.vcount)?;
         // The static colour stream also holds the local source indices,
         // after every model's baked colours. No per-frame map upload.
         self.colors.extend_from_slice(map);
-        self.portrait = Some(PortraitMap { model, base, offset, required: last + 1 });
+        Some(PortraitMap { model, base, offset, required: last + 1 })
     }
 }
 
 /// One agent this frame that the slots could pose (agents.rs `upload`, only with the part on).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkinCand {
-    /// Camera tier origin for a generated player on its dedicated live palette.
+    /// Camera tier origin for a player on its dedicated live palette.
     pub player_center: Option<[f32; 3]>,
     /// Its index in this frame's agent buffer (the entry `ag_pose` takes).
     pub agent: u32,
@@ -589,10 +598,12 @@ impl RtSkinGpu {
     pub(crate) fn gather_portrait(&self, agents: &crate::agents::AgentsGpu, picks: &mut [SkinPick]) {
         let Some(bound) = self.hero_vertices.as_ref() else { return };
         let Some(hero) = agents.hero().filter(|h| agents.enabled() && h.skinned_vertex_buffer() == bound) else { return };
-        let Some(map) = agents.rt_skin_inputs().and_then(|i| i.sources.portrait) else { return };
-        let Some(inst) = hero.traced_portrait(map.model, map.base) else { return };
-        for pick in picks {
-            pick.use_live_mesh(map, inst);
+        let Some(inputs) = agents.rt_skin_inputs() else { return };
+        for map in [inputs.sources.portrait, inputs.sources.reduced_portrait].into_iter().flatten() {
+            let Some(inst) = hero.traced_portrait(map.model, map.base) else { continue };
+            for pick in picks.iter_mut() {
+                pick.use_live_mesh(map, inst);
+            }
         }
     }
 
@@ -724,7 +735,7 @@ mod tests {
         keys.insert((0, 2), k(900, 1000));
         keys.insert((1, 0), k(2500, 3000)); // a dog
         keys.insert((2, 1), k(200_000, 300_000)); // too large for a slot
-        SkinSources { player: None, portrait: None, keys, colors: vec![], radius: vec![0.9, 0.4, 0.9], creature: vec![false, true, false] }
+        SkinSources { player: None, portrait: None, reduced_portrait: None, keys, colors: vec![], radius: vec![0.9, 0.4, 0.9], creature: vec![false, true, false] }
     }
 
     #[test]
@@ -799,6 +810,20 @@ mod tests {
         assert_eq!(job.live, 1);
         assert_eq!(src.colors[start..start + 3].iter().map(|v| v + job.hero_base).collect::<Vec<_>>(), [1014, 1072, 1014]);
         assert_eq!(&src.colors[..3], &[10, 20, 30]);
+
+        // The compact mesh has a different ordering. Its map must neither
+        // replace the original nor claim vertices from a previous upload.
+        src.map_reduced_actor(0, 340, 23, &[7, 2, 4, 22, 4]);
+        let near = src.reduced_portrait.unwrap();
+        let mut compact = pick;
+        compact.use_live_mesh(near, inst);
+        assert_eq!(compact.live_vertex_count(), 0);
+        compact.use_live_mesh(near, eo_agents::HeroInstanceData { mesh_slice: [340, 23, 7, walker.agent], ..inst });
+        let job = SkJobGpu::new(&compact, &layout);
+        let at = job.map_offset as usize;
+        assert_eq!(job.live, 1);
+        assert_eq!(src.colors[at..at + 3].iter().map(|v| v + job.hero_base).collect::<Vec<_>>(), [11, 29, 11]);
+        assert_eq!(src.portrait.unwrap().offset, map.offset);
 
         // A stale selection, a truncated upload or a corrupt destination
         // must retain the original baked job with no access to hero data.

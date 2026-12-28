@@ -18,7 +18,6 @@ mod stockton_tunnel; // Stockton Tunnel South Portal & Sutter-Stockton Garage 1:
 mod fillmore_geary; // Fillmore St Bridge & Geary Blvd Underpass 1:1 detail (`--no-fillmore-geary-detail`)
 mod water_life;
 mod beach_life;
-mod test_characters;
 mod car_access;
 mod live_surfaces; // the shared material table on the world's own surfaces, by name
 mod scoped_settings; // `--settings-layer`: settings for one thing, material, place or the world
@@ -279,10 +278,8 @@ pub struct Args {
     pub bicycle: bool,
     pub vehicle_occupants: bool,
     pub vehicle_entry: bool,
-    /// the Rocketbox people walk the streets when the people folder (external/people, or EO_PEOPLE_ROOT) holds a copy; `--no-rocketbox` draws no people.
-    pub rocketbox: bool,
     /// Apply the motion switch when launching. Registry probes also use the parser.
-    pub rocketbox_motions: bool,
+    pub people_motions: bool,
     /// (`--fleet-v4`; off in plain runs, on in the play look) the bodies public/assets/vehicles/fleet-v4
     /// holds draw from its files instead of fleet-v3's (eo-agents
     /// `CookOptions::fleet_v4`); `--no-fleet-v4`: fleet-v3's, as before.
@@ -298,7 +295,6 @@ pub struct Args {
     /// `CookOptions::lounge_motions`) and player lounging controls (`L`, `5..8`); `--no-lounge`
     /// restores the pre-lounge cook/cache key and upright visitor fallback.
     pub lounge_motions: bool,
-    pub test_character: Option<eo_agents::test_characters::Selection>,
     /// street props, trees and parked cars (`--no-props` turns them off).
     pub props: bool,
     /// the furniture kinds, ez-tree trees, overhead, wires and their shading (`--no-props2` etc.).
@@ -365,13 +361,10 @@ pub struct Args {
     /// sounds; wings, coos. Only with the animals drawn (`--npc-life` dogs,
     /// `--pigeons`); without them the bank and the mix are as before.
     pub animal_sounds: bool,
-    /// (`--player-dna [preset|seed]`; with it the people come from the unified
-    /// digital-human pack) the playable character's identity: a preset's name or
-    /// index, or a seed (decimal or 0x hex); None the pack's first preset.
-    pub player_dna: Option<String>,
     /// One private fitted adult attached to an existing walker at startup.
     pub metahuman_actor: Option<quality::ActorSource>,
     pub metahuman_fit: Option<quality::ActorSource>,
+    pub metahuman_crowd: Option<quality::ActorSource>,
     /// (`--supermarket`; off by default: no tier, `--play` or `--play-look` turns it on) the
     /// walkable Bay Market at 182 2nd Street (supermarket.rs): its shell, fixtures and goods
     /// with UV0-mapped maps, its practicals, sliding doors and collision, the street props
@@ -666,7 +659,6 @@ pub(crate) fn census_parse_main(raw: &[String]) -> Result<()> {
 
 /// `parse_args` over the given arguments (the program name left out).
 fn parse_args_from(raw: &[String]) -> Result<Args> {
-    let mut test_character = test_characters::Options::default();
     let mut a = Args {
         lighting_launch: Default::default(),
         game: Default::default(),
@@ -794,15 +786,13 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         bicycle: false,
         vehicle_occupants: false,
         vehicle_entry: false,
-        rocketbox: true, // people
-        rocketbox_motions: true,
+        people_motions: true,
         sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
         fleet_v5: false,
         sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
-        test_character: None,
         props: true, // props
         palm_leaflets: false,
         boat_interiors: raw.iter().any(|s| s == "--boat-interiors")
@@ -820,13 +810,13 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         car_detail: 0, // `--car-detail` (quality::Switches)
         play_globals: None, // `--play-look`, below
         geometry: cluster_scene::Geometry::from_args(raw, false),
-        npc: quality::NpcLifeOptions::OFF, // `--npc-life`, `--npc-hero`, `--player-dna`
+        npc: quality::NpcLifeOptions::OFF, // `--npc-life`, `--npc-hero`
         pigeons: false, // `--pigeons`
         crows: false, // `--crows`
         animal_sounds: true, // `--no-animal-sounds`
         metahuman_actor: None,
         metahuman_fit: None,
-        player_dna: None, // `--player-dna`
+        metahuman_crowd: None,
         supermarket: false, // `--supermarket`
         gas_station: false, // `--gas-station`
         aged_signs: true, // `--aged-signs` / `--no-aged-signs` (gated on `--gas-station`)
@@ -1268,8 +1258,6 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // Phase 4A opt-in render switches (`--structure-weather`, `--car-signals`, `--injury-fx`/`--no-injury-fx`).
             "--structure-weather" | "--no-structure-weather" => a.look.structure_weather = s == "--structure-weather",
             "--car-signals" | "--no-car-signals" => a.look.car_signals = s == "--car-signals",
-            // the shop rooms' people by the hour (opt-in, with `--shop-light`; eo-render `LookOptions::shop_patrons`)
-            "--shop-patrons" | "--no-shop-patrons" => a.look.shop_patrons = s == "--shop-patrons",
             // the cinematic grade's retuned day and golden hours (opt-in, under `--look cinematic`; eo-render `LookOptions::grade_retune`)
             "--grade-retune" | "--no-grade-retune" => a.look.grade_retune = s == "--grade-retune",
             // the air and the lens (opt-in, under `--look cinematic`; eo-render `LookOptions::air_lens`)
@@ -1726,7 +1714,6 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-audio" | "--audio-null" => {} // read by audio::AudioRuntime::start
             "--no-photo-mode" | "--photo-bench" => {} // read by photo.rs (and the bench, `--photo-bench`; `--no-dof` is handled by quality::Switches + photo.rs)
             s if a.props2.parse_flag(s) => {}
-            "--no-rocketbox" => a.rocketbox = false, // people
             // the fleet-v4 car bodies (`--fleet-v4`; off in plain runs and tiers, on in the play look)
             // (`--sf-patrol-sedan`; off by default, in every tier and the play look) the new patrol sedan
             "--sf-patrol-sedan" | "--no-sf-patrol-sedan" => a.sf_patrol_sedan = s == "--sf-patrol-sedan",
@@ -1740,7 +1727,6 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)),
             "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge",
-            "--no-rocketbox-motions" => a.rocketbox_motions = false,
             // (`--npc-interact`; off by default) interactive play's bumps and car theft (play.rs); nothing here.
             "--npc-interact" | "--no-npc-interact" | "--npc-daily" | "--no-npc-daily" => {}
             // (`--npc-life`; off by default) resident NPC life: routines, cars, stalls, social, props.
@@ -2109,7 +2095,6 @@ Modes:\n\
   eo-app --ui-bench                      UI frame-time benchmark (HUD <= 0.3 ms, menus <= 1.0 ms)\n\
   eo-app --audio-render all --out DIR    Offline audio mix renderer (no GPU or audio device)\n\
   eo-app --photo-bench                   Photo mode pass timing benchmark\n\
-  eo-app --list-test-clips               List demo avatars and animation clips\n\
 \n\
 Quality tiers (--quality low|medium|high|hyper; default medium, explicit switches override the tier):\n\
   low     8.0 ms budget  (--shadow-map 2048, --no-ssr, --no-contact-shadows, --sky-quality low, --no-ao, --no-shafts, --no-bloom)\n\
@@ -2162,7 +2147,6 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --cafe-life          A cafe's guests meet, talk, look at a phone and look up (off everywhere; --no-cafe-life)\n\
     --window-view        Keep the street behind a window visible from a room by day (off everywhere; --no-window-view)\n\
     --lamp-glow          A lamp's face glows at night and shows in mirrors (on everywhere; --no-lamp-glow)\n\
-    --room-people        People in the rooms behind windows, by the hour (off everywhere; --no-room-people)\n\
     --window-habits      Lamps, blinds and screens behind windows by the hour (off everywhere; --no-window-habits)\n\
     --furnished-rooms    the lived-in rooms behind windows: homes at their own size, lit by their own lamps, at twice the detail (off everywhere; --no-furnished-rooms)\n\
     --room-glass         small glass in a room with windows mirrors the room by a ray, not the open sky (off everywhere; --no-room-glass)\n\
@@ -2352,16 +2336,21 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --npc-realism        Opt-in photorealistic character skin/flush/sweat/eye/wetness/cloth/grounding shaders (off in all presets)\n\
     --npc-stories        Opt-in autonomous street stories, corner hangouts, humane unhoused routines, escalating shove-to-brawl, occupied carjacking, store robbery & witness 911 police dispatch (off in all presets; included in --npc-living)\n\
     --npc-raw-dialogue   Opt-in gritty street dialogue register for heated confrontations (explicit opt-in only; off in all presets even under --npc-living)\n\
-    --portrait-dof       With --npc-hero or --player-dna, under the camera model: depth of field focused on the nearest hero's eyes (off in all presets)\n\
-    --human-closeup / --no-human-closeup  Refine eyes, hairline, skin and hands with --human-sculpt.\n\
-    --human-sculpt / --no-human-sculpt      Use the revised anatomy on fitted or training figures.\n\
-    --human-training / --no-human-training  Show the fitted cast in training gear or everyday clothing.\n\
-    --human-body / --no-human-body  Use fitted proportions and clothing with --human-generator. Off by default.\n\
-    --shared-skeleton / --no-shared-skeleton  Put the --human-generator cast on the crowd's own skeletons and move it with the crowd's clips and walks (needs external/people, people-motions and people-styles). Off by default.\n\
-    --metahuman-fit [DIR]     Apply matching rest measurements to --metahuman-actor (DIR or EO_METAHUMAN_FIT). Off by default.\n\
-    --metahuman-actor [DIR]   One fitted walker with --human-generator --human-body. DIR defaults to EO_METAHUMAN_ACTOR or external/metahuman-actor.\n\
-    --human-generator [SEED]    Generate a cast with individual outfits (default seed 42). --no-human-generator restores the previous cast. --no-human-generator-cache forces a fresh cook.\n\
-    --player-dna [ID]    People from the digital-human pack (external/human-dna), the player one of them; ID a preset or seed (off in all presets)\n\
+    --portrait-dof       With --npc-hero under the camera model, focus on the nearest hero's eyes (off in all presets)\n\
+    --metahumans / --no-metahumans  Discover installed actors and crowds or disable all human characters.\n\
+    --metahuman-actor [DIR]  Use a measured actor from DIR, EO_METAHUMAN_ACTOR or external/metahuman-actor.\n\
+    --metahuman-fit [DIR]  Apply matching rest measurements from DIR, EO_METAHUMAN_FIT or external/metahuman-fit.\n\
+    --metahuman-crowd [DIR]  Use residents from DIR, EO_METAHUMAN_CROWD or external/metahuman-crowd.\n\
+    --no-metahuman-actor / --no-metahuman-fit / --no-metahuman-crowd  Disable individual sources.\n\
+    --resident-seed N     Stable unsigned 64-bit appearance seed (default 42).\n\
+    --people-motions / --no-people-motions  Use installed movement and idle clips (on by default).\n\
+    --people-portrait / --no-people-portrait  Select detail by projected head size and enable live eye and speech controls where available (off by default).\n\
+    --human-proportions / --no-human-proportions  Fit varied adult faces, builds, clothing and heights. Off by default.\n\
+    --resident-variants / --no-resident-variants  Cook a second look per fitted head with a crowd, portrait rendering and proportions. Off by default.\n\
+    --portrait-sculpt / --no-portrait-sculpt  Use scoped cheek and jaw contours and brow diameter on compatible --people-portrait actors. Off by default.\n\
+    --portrait-tint / --no-portrait-tint    Enable a live lip stain on measured portrait actors. Off by default.\n\
+    --portrait-hair-all / --no-portrait-hair-all  Mix every fitted cut, including waves and long bobs. Off by default.\n\
+    --portrait-hair / --no-portrait-hair  Use varied cuts unless a scoped npc/portrait.hair or npc/portrait.actor_hair is set. Negative switch restores source.\n\
     --supermarket        Walkable Bay Market at 2nd & Howard: UV0 PBR fixtures & goods, practicals, sliding doors (off in all presets; --interior-pbr: its interior shading)\n\
     --gas-station        Hand-built fuel station on 19th Avenue: canopy, islands, dispensers, shop, interior, pylon, collision (off in all presets; --no-site-driveways: disable Lincoln Way curb cut)\n\
     --audio-cues         Synthesised sound cues: residents' voices & car doors (--npc-life), the market's doors, checkout & room tone (--supermarket) (off in all presets)\n\
@@ -2511,7 +2500,7 @@ Display, world, capture, streaming & hardware:\n\
   --ground-scale F --height-scale F --people-scale F --vehicle-scale F --low-camera|--default-camera\n\
   --no-models --no-kit --no-streets --no-props --no-agents --no-landmarks --no-water --no-farshore --no-sky --no-shadows --stable-car-shadows|--no-stable-car-shadows --virtual-shadow-maps|--no-virtual-shadow-maps --vsm-compact-receivers|--no-vsm-compact-receivers --no-audio --audio-null\n\
   --no-occlusion --occlusion-check --no-view-detail --no-upload-ring --no-submit-pacing --no-thread-priority --no-indirect-count --no-count-emulation --bounded-draws|--no-bounded-draws\n\
-  --play --test-character ID [--test-clip NAME] [--car-door-animation] [--no-test-character]"
+  --play --metahuman-actor [DIR] --metahuman-crowd [DIR] --resident-seed N"
                 );
                 std::process::exit(0);
             }
@@ -2543,7 +2532,6 @@ Display, world, capture, streaming & hardware:\n\
             "--furnished-rooms" | "--no-furnished-rooms" => {} // read by eo_render::furnished_rooms
             "--window-habits" | "--no-window-habits" | "--covering-relief" | "--no-covering-relief" => {} // read by eo_render::window_habits
             "--coated-aluminium" | "--no-coated-aluminium" => {} // read by eo_render::finish
-            "--room-people" | "--no-room-people" => {} // read by eo_render::room_people
             "--lamp-glow" | "--no-lamp-glow" => {} // read by eo_render::lamp_glow
             "--window-view" | "--no-window-view" => {} // read by eo_render::window_view::on
             "--cafe-life" | "--no-cafe-life" => {} // read by crate::shops::life
@@ -2572,7 +2560,6 @@ Display, world, capture, streaming & hardware:\n\
             // (`--light-balance`, eo-render light_balance.rs) read from `raw` below
             flag if eo_render::light_balance::is_switch(flag) => {}
             flag if eo_render::transport::is_switch(flag) => {}
-            flag if test_character.parse(flag, &mut val)? => {}
             s if crate::flags::lumen::recognizes(s) => {}
             s if crate::flags::parse_switch(s).is_some() => {}
             other => anyhow::bail!("unknown argument {other} (try --help)"),
@@ -2666,7 +2653,6 @@ Display, world, capture, streaming & hardware:\n\
             );
         }
     }
-    a.test_character = test_character.selection(a.agents)?;
     // (`--npc-fade`) smooth screen-space dither fade for live `--npc-life` spawns & building portal transitions
     // (gated on `NPC_LIFE_SIM_MASK` rather than `a.npc.any()` so `--npc-hero` in `--play-look` does not alter crowd shaders).
     eo_render::agents::set_npc_fade(npc_fade.unwrap_or(a.npc.mask() & quality::NPC_LIFE_SIM_MASK != 0));
@@ -5662,9 +5648,6 @@ fn main() -> Result<()> {
     unsafe { environment::load()? };
     perf_log::init_from_cli_and_env();
     devlog::init_from_cli_and_env();
-    if std::env::args().nth(1).as_deref() == Some("--list-test-clips") {
-        return test_characters::list();
-    }
     // `--switch-census IN OUT`: ask the parsers about each name and exit (switch_census.rs).
     {
         let raw: Vec<String> = std::env::args().skip(1).collect();
@@ -5820,9 +5803,7 @@ fn main() -> Result<()> {
     }
     // ---- end eo-ui ----
     let args = parse_args()?;
-    if !args.rocketbox_motions {
-        eo_agents::motion::set_enabled(false);
-    }
+    eo_agents::motion::set_enabled(args.people_motions);
     args.lighting_launch.lumen.apply();
     // Validate optional tree assets at startup, after parsing, as in play::intercept.
     configure_survey_foliage(&args)?;
@@ -5848,9 +5829,10 @@ mod tests {
     #[test]
     fn npc_motion_probe_leaves_the_live_crowd_alone() {
         let before = eo_agents::motion::enabled();
-        let off = super::parse_args_from(&["--no-rocketbox-motions".into()]).unwrap();
-        assert!(!off.rocketbox_motions);
-        assert!(super::parse_args_from(&[]).unwrap().rocketbox_motions);
+        let off = super::parse_args_from(&["--no-people-motions".into()]).unwrap();
+        assert!(!off.people_motions);
+        assert!(super::parse_args_from(&[]).unwrap().people_motions);
+        assert!(super::parse_args_from(&["--no-people-motions".into(), "--people-motions".into()]).unwrap().people_motions);
         assert_eq!(eo_agents::motion::enabled(), before);
     }
 

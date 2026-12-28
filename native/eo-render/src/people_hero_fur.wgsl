@@ -1,7 +1,7 @@
 // Dedicated LOD0 Hero Standalone 6-Shell Volumetric Vellus Peach-Fuzz & Fuzzy Wool Shader (`people_hero.rs`).
 //
 // Prepended with `look_common.wgsl`, `sky_common.wgsl`, feature constants
-// (`HF_HD_HEAD`, `HF_SSS`, `HF_EYES`, `HF_HAIR_HQ`, `HF_HERO_CAST`, `HF_WRINKLES`, `HF_FUR`),
+// (`HF_HD_HEAD`, `HF_SSS`, `HF_EYES`, `HF_HAIR_HQ`, `HF_WRINKLES`, `HF_FUR`),
 // and `people_hero_common.wgsl`.
 //
 // Architecture (v4):
@@ -111,19 +111,15 @@ fn hero_fur_vs(
             comb_dir = vec3<f32>(0.0, -0.26, 0.0);
         }
     } else if (role == HERO_ROLE_CLOTH) {
-        // Volumetric fur shells STRICTLY for fuzzy knit sweaters & Rocketbox tweed/wool jackets!
-        // Smooth tailored Unified DNA jackets/blazers/shirts (`cloth_kind != 1`) stay shell-free
-        // (eliminating giant speckled polka dots on DNA shoulders/lapels!), while DNA chunky knits
-        // (`cloth_kind == 1`) get a delicate micro-fine rim-only halo (`1.8 mm`, upper body only).
+        // Reserve shells for fuzzy knit sweaters and wool jackets.
         let local_y = world.y - inst.pos_scale.y;
-        let is_dna = HF_HUMAN_DNA && (iflags & HERO_IFLAG_HUMAN_DNA) != 0u;
-        let zone_w = select(smoothstep(0.14, 0.24, local_y), smoothstep(0.92, 1.04, local_y), is_dna);
+        let zone_w = smoothstep(0.14, 0.24, local_y);
         let cloth_kind = (iflags >> HERO_CLOTH_KIND_SHIFT) & 3u;
-        let allow_cloth_fur = select(cloth_kind == 1u || cloth_kind == 3u, cloth_kind == 1u, is_dna);
+        let allow_cloth_fur = cloth_kind == 1u || cloth_kind == 3u;
         if (allow_cloth_fur) {
             let cloth_dist_w = 1.0 - smoothstep(4.5, HFUR_MAX_DIST, dist);
             wool_w = zone_w * cloth_dist_w;
-            fur_len = select(select(0.0028, 0.0034, cloth_kind == 3u), 0.0018, is_dna) * wool_w;
+            fur_len = select(0.0028, 0.0034, cloth_kind == 3u) * wool_w;
             comb_dir = vec3<f32>(0.0, -0.45, 0.0);
         }
     }
@@ -216,7 +212,7 @@ fn hero_fur_eval(in: HeroFurVertOut) -> vec4<f32> {
             discard;
         }
         var skin_tone = vec3<f32>(0.62, 0.44, 0.35);
-        if ((HF_HD_HEAD || HF_HUMAN_DNA) && (vflags & HERO_VF_HD_UV) != 0u && hd_layer < textureNumLayers(h_hd_albedo) && textureDimensions(h_hd_albedo).x > 1u) {
+        if (HF_HD_HEAD && (vflags & HERO_VF_HD_UV) != 0u && hd_layer < textureNumLayers(h_hd_albedo) && textureDimensions(h_hd_albedo).x > 1u) {
             skin_tone = textureSampleGrad(h_hd_albedo, h_samp_clamp, uv, i32(hd_layer), duvx, duvy).rgb;
         }
         let fuzz_col = mix(skin_tone, vec3<f32>(1.0, 0.88, 0.72), 0.72);
@@ -237,10 +233,8 @@ fn hero_fur_eval(in: HeroFurVertOut) -> vec4<f32> {
         }
 
         let slot = hero_slot(in.hero_aux);
-        let inst = h_instances[slot];
-        let is_dna = HF_HUMAN_DNA && (inst.rig_info.w & HERO_IFLAG_HUMAN_DNA) != 0u;
-        let rim = pow(1.0 - nv, select(select(2.6, 1.85, is_wool_knit), 2.6, is_dna));
-        let angle_w = select(select(rim * 0.20, 0.14 + 0.86 * rim, is_wool_knit), rim * 0.55, is_dna);
+        let rim = pow(1.0 - nv, select(2.6, 1.85, is_wool_knit));
+        let angle_w = select(rim * 0.20, 0.14 + 0.86 * rim, is_wool_knit);
         let max_a = angle_w * cloth_fade * mix(0.42, 0.20, shell_t);
         if (max_a < 0.008) {
             discard;
@@ -248,7 +242,7 @@ fn hero_fur_eval(in: HeroFurVertOut) -> vec4<f32> {
 
         // Read actual 2K body/atlas garment color AND strictly discard bare exposed skin (`body_albedo.a > 0.40`)!
         var base_col = mat.base.rgb;
-        let use_hd_body = (HF_HD_HEAD || HF_HUMAN_DNA) && (vflags & HERO_VF_HD_BODY) != 0u
+        let use_hd_body = HF_HD_HEAD && (vflags & HERO_VF_HD_BODY) != 0u
             && hd_layer < textureNumLayers(h_hd_body_albedo)
             && textureDimensions(h_hd_body_albedo).x > 1u;
         if (use_hd_body) {
@@ -263,9 +257,8 @@ fn hero_fur_eval(in: HeroFurVertOut) -> vec4<f32> {
         }
 
         // Calibrated to `fur-fiber-shells.png`'s 128x128 strand density:
-        // on Unified DNA chunky knits use micro-fine `w_scale = 32.0` + rim-only silhouette so
         // garments NEVER show giant leopard-spot polka dots!
-        let w_scale = select(select(11.5, 7.5, is_wool_knit), 32.0, is_dna);
+        let w_scale = select(11.5, 7.5, is_wool_knit);
         let fur0 = textureSampleGrad(h_fur_shells, h_samp_repeat, uv * w_scale, duvx * (w_scale * 0.75), duvy * (w_scale * 0.75));
         let curl_off = vec2<f32>(fur0.g - 0.5, fur0.b - 0.5) * (0.018 * shell_t);
         let fur = textureSampleGrad(h_fur_shells, h_samp_repeat, uv * w_scale + curl_off, duvx * (w_scale * 0.75), duvy * (w_scale * 0.75));

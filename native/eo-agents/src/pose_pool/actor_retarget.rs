@@ -2,9 +2,12 @@
 //! Actor-local rest and constrained transfer of Earth Online's 55-joint motion.
 //! The source character supplies the rest positions, existing Bip01 order,
 //! in metres. The motion library retains its original group and skin table.
-//! Do not pass the actor bind to a sampler reading the generator's rows.
+//! Do not pass the actor bind to a sampler reading the reference palette.
 
 mod contact;
+#[cfg(test)]
+pub(super) use contact::shoe_fixture;
+pub(super) use contact::Footing;
 mod handover;
 mod hands;
 
@@ -271,7 +274,7 @@ impl ActorRest {
     }
 }
 
-/// The starting frame and row count of the original generator are left
+/// The starting frame and row count of the reference palette are left
 /// unchanged. The new table uses the exact same clip offsets and phases.
 impl ActorRest {
     pub(crate) fn bake(
@@ -311,68 +314,80 @@ impl ActorRest {
             .collect();
         let mut clearance = vec![[0.; 2]; total];
         self.hands = hands::Contacts::measure(mesh, self.bind[0][1])?;
-        let regress = |prefix: usize| -> Result<_> {
-            (0..prefix)
-                .map(|k| {
-                    let p = self
-                        .pose(&inputs[k], 0., [0.; 2])
-                        .with_context(|| format!("initial arm fit on frame {k}"))?;
-                    let skin = |&index: &u32| {
-                        let v = &mesh[index as usize];
-                        let mut point = Vec3::ZERO;
-                        for (joint, weight) in v.joints.into_iter().zip(v.weights) {
-                            if weight > 0 {
-                                let j = joint as usize;
-                                let offset = Vec3::from(v.pos) - Vec3::from(self.bind[j]);
-                                point += (p.pos[j] + p.dq[j] * offset) * (weight as f32 / 255.);
+        // A packed slot can mix free swings, crossed arms and gestures.
+        // A single lateral support fitted over that whole range is not
+        // valid for a turning body. Use the per-pose hand tests below.
+        let packed = lib.meta.motion.styled();
+        if !packed {
+            let regress = |prefix: usize| -> Result<_> {
+                (0..prefix)
+                    .map(|k| {
+                        let p = self
+                            .pose(&inputs[k], 0., [0.; 2])
+                            .with_context(|| format!("initial arm fit on frame {k}"))?;
+                        let skin = |&index: &u32| {
+                            let v = &mesh[index as usize];
+                            let mut point = Vec3::ZERO;
+                            for (joint, weight) in v.joints.into_iter().zip(v.weights) {
+                                if weight > 0 {
+                                    let j = joint as usize;
+                                    let offset = Vec3::from(v.pos) - Vec3::from(self.bind[j]);
+                                    point += (p.pos[j] + p.dq[j] * offset) * (weight as f32 / 255.);
+                                }
                             }
-                        }
-                        point
-                    };
-                    let palms = self.hands.palms
-                        .each_ref()
-                        .map(|hand| hand.iter().map(skin).collect::<Vec<_>>());
-                    let cloth = self.hands.lower.iter().map(skin).collect::<Vec<_>>();
-                    Ok((palms, cloth, p.dq[0] * Vec3::X))
-                })
-                .collect::<Result<Vec<_>>>()
-        };
-        let samples = regress(first_seat)?;
-        let supports = samples
-            .iter()
-            .map(|(h, c, axis)| Support {
-                hands: [&h[0], &h[1]],
-                lower_garment: c,
-                lateral: *axis,
-            })
-            .collect::<Vec<_>>();
-        // One shared separating direction handles all phases of the free
-        // arms. A raised hand already clear of the waist needs no correction.
-        let gap = hands::GAP;
-        let slopes = Support::fit_slopes(&supports[..starts[2]], gap)?;
-        self.hands.slopes = slopes;
-        for (slot, &start) in starts.iter().enumerate() {
-            let count = if slot == phone { seat } else { counts[slot] };
-            let closed = slot != CLIP_WALK as usize;
-            let len = count - usize::from(closed);
-            ensure!(len > 0, "empty motion cycle");
-            let required = supports[start..start + len]
+                            point
+                        };
+                        let palms = self.hands.palms
+                            .each_ref()
+                            .map(|hand| hand.iter().map(skin).collect::<Vec<_>>());
+                        let cloth = self.hands.lower.iter().map(skin).collect::<Vec<_>>();
+                        Ok((palms, cloth, p.dq[0] * Vec3::X))
+                    })
+                    .collect::<Result<Vec<_>>>()
+            };
+            let samples = regress(first_seat)?;
+            let supports = samples
                 .iter()
-                .map(|s| s.wrist_shift(slopes, gap))
-                .collect::<Result<Vec<_>>>()?;
-            let curve = loop_clearance(&required);
-            clearance[start..start + len].copy_from_slice(&curve);
-            if closed {
-                clearance[start + len] = curve[0];
+                .map(|(h, c, axis)| Support {
+                    hands: [&h[0], &h[1]],
+                    lower_garment: c,
+                    lateral: *axis,
+                })
+                .collect::<Vec<_>>();
+            // One shared separating direction handles all phases of the free
+            // arms. A raised hand already clear of the waist needs no correction.
+            let gap = hands::GAP;
+            let slopes = Support::fit_slopes(&supports[..starts[2]], gap)?;
+            self.hands.slopes = slopes;
+            for (slot, &start) in starts.iter().enumerate() {
+                let count = if slot == phone { seat } else { counts[slot] };
+                let closed = slot != CLIP_WALK as usize;
+                let len = count - usize::from(closed);
+                ensure!(len > 0, "empty motion cycle");
+                let required = supports[start..start + len]
+                    .iter()
+                    .map(|s| s.wrist_shift(slopes, gap))
+                    .collect::<Result<Vec<_>>>()?;
+                let curve = loop_clearance(&required);
+                clearance[start..start + len].copy_from_slice(&curve);
+                if closed {
+                    clearance[start + len] = curve[0];
+                }
             }
         }
         let base = u32::try_from(lib.bones.len() / 3)?;
         let mut rows = Vec::with_capacity(total * N * 3);
         for (k, frame) in inputs.iter().enumerate() {
             let seated = if k >= first_seat { 1. } else { 0. };
-            let mapped = self
+            let mut mapped = self
                 .pose(frame, seated, clearance[k])
                 .with_context(|| format!("motion transfer at frame {k}"))?;
+            if packed && k < starts[1] {
+                let style = k / (lib.meta.motion.walk_frames as usize + 1);
+                if !lib.meta.motion.styles[style].phone && !lib.meta.motion.is_hands_occupied_style(style) {
+                    self.clear_hands(&mut mapped, eo_sim::output::HeldPropKind::None, mesh, Quat::IDENTITY);
+                }
+            }
             mapped.write_skin_rows(&self.bind, &mut rows);
             rows.truncate((k + 1) * N * 3);
         }

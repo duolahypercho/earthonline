@@ -98,7 +98,7 @@ use std::time::Instant;
 /// The water's clock for every still (as the sky and ocean cards).
 pub const WATER_CLOCK_S: f64 = 20.0;
 /// Frames of 1/60 s the rebuilt traffic is stepped before a still (it moves, its lights are on).
-const AGENT_STEPS: usize = 120;
+pub(super) const AGENT_STEPS: usize = 120;
 // At most ten seconds of extra simulation after the seeded warm-up.
 const MAX_AGENT_STEPS: u64 = 600;
 const FRAME_S: f64 = 1.0 / 60.0;
@@ -429,7 +429,7 @@ pub struct Spec {
     pub input: Value,
 }
 
-const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "near", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "bay_wind_mps", "photo", "subject", "person", "vehicles", "frame", "agent_steps", "agent_sim_time_s", "lift_pose", "transport_only", "walker", "open"];
+const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "near", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "bay_wind_mps", "photo", "subject", "person", "vehicles", "frame", "agent_steps", "walker_cap", "walker_pool", "agent_sim_time_s", "lift_pose", "transport_only", "walker", "open"];
 
 // ---------------------------------------------------------------------------
 // Photo mode's shots.
@@ -809,6 +809,12 @@ pub fn parse_specs(v: &Value) -> Result<Vec<Spec>> {
                 .map(|n| n as usize)
                 .ok_or_else(|| anyhow!("shot {name}: agent_steps must be an integer from 1 to {MAX_AGENT_STEPS}"))
         }).transpose()?;
+        if walker_limits(o, &format!("shot {name}"))?.is_some() {
+            anyhow::ensure!(agent_steps.is_some(), "shot {name}: walker_cap requires agent_steps");
+            for field in ["frame", "walker", "agent_sim_time_s", "subject", "person", "vehicles"] {
+                anyhow::ensure!(!o.contains_key(field), "shot {name}: walker_cap conflicts with {field}");
+            }
+        }
         let water_clock = num(o, "water_clock")?;
         if water_clock.is_some_and(|c| !(0.0..=1.0e6).contains(&c)) {
             bail!("shot \"{name}\": water_clock {water_clock:?} is not 0 to 1e6 s");
@@ -1202,6 +1208,15 @@ fn people_submitted(io: &Io) -> Option<u64> {
     Some(commands[..meshes].iter().enumerate().filter(|(k, _)| people.contains(&(*k as u32))).map(|(_, c)| u64::from(c[1])).sum())
 }
 
+/// A moving crowd also waits for each published tick. Only a portrait
+/// explicitly asks the camera to pick who plays the named roles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Subject {
+    Street,
+    Portrait,
+    MovingCrowd,
+}
+
 impl Io<'_> {
     pub fn aspect(&self) -> f32 {
         self.color.width() as f32 / self.color.height() as f32
@@ -1229,10 +1244,13 @@ impl Io<'_> {
     /// frames, then held until the instance list stops changing.
     pub fn place_agents(&mut self, focus: [f64; 3], cam: &Camera) -> Value {
         self.agents.shot_crowd = None; // a still: the path is the one camera
-        self.place_agents_after(focus, cam, AGENT_STEPS, None)
+        self.place_agents_after(focus, cam, AGENT_STEPS, None, Subject::Street, None)
     }
 
-    fn place_agents_after(&mut self, focus: [f64; 3], cam: &Camera, steps: usize, deadline: Option<Instant>) -> Value {
+    pub(super) fn place_agents_after(
+        &mut self, focus: [f64; 3], cam: &Camera, steps: usize, deadline: Option<Instant>, subject: Subject,
+        walker_pool: Option<usize>,
+    ) -> Value {
         if !self.agents.opts.on {
             return json!({ "on": false });
         }
@@ -1243,7 +1261,7 @@ impl Io<'_> {
             self.agents.set_life_rain(rain);
         }
         self.agents.set_start_hour(self.renderer.look.time_of_day());
-        self.agents.restart_sim(self.world, focus, self.agents.opts.density);
+        self.agents.restart_with_walker_pool(self.world, focus, self.agents.opts.density, walker_pool, subject == Subject::Portrait);
         while !self.agents.ready() && t.elapsed().as_secs_f64() < 300.0 {
             if deadline.is_some_and(|d| self.agents.startup_failed() || Instant::now() >= d) {
                 break;
@@ -1255,14 +1273,16 @@ impl Io<'_> {
             return json!({ "on": true, "ready": false, "errors": self.agents.errors });
         }
         // (an A/B job's two sides start from one traffic: every step waited for)
-        let sync = crate::last_switch("sync-capture").unwrap_or_else(super::lab::Host::requested);
+        let sync = crate::last_switch("sync-capture").unwrap_or_else(|| subject != Subject::Street || super::lab::Host::requested());
         if let Some(sim) = &mut self.agents.sim {
             sim.set_sync_capture(sync);
         }
         // (`--capture-lock`) the feed builds every step. It builds only the newest frame posted,
         // and it starts each walker's stride at the first frame it built of them (eo-agents
         // motion `walk_step`), so steps it skipped on a busy machine left another gait pose.
-        let lock = capture_lock();
+        // A coalesced feed can first see the actor on the held frame, leaving a
+        // spawn fade frozen there. Wait for the feed without flushing city packs.
+        let lock = subject != Subject::Street || capture_lock();
         let mut feed_late = 0;
         for _ in 0..steps {
             if deadline.is_some_and(|d| Instant::now() >= d || feed_late != 0) {
@@ -1312,7 +1332,7 @@ impl Io<'_> {
 
     /// (`--capture-lock`) Pump with dt 0 until the feed has built the step just posted and its
     /// build is taken. False when it has not within `LOCK_FEED_WAIT_S`.
-    fn feed_step(&mut self, focus: [f64; 3], cam: &Camera) -> bool {
+    pub(super) fn feed_step(&mut self, focus: [f64; 3], cam: &Camera) -> bool {
         let t = Instant::now();
         while !self.agents.feed_caught_up() {
             if t.elapsed().as_secs_f64() > LOCK_FEED_WAIT_S {
@@ -1380,7 +1400,7 @@ impl Io<'_> {
 
     /// The agent library has people models (the optional people assets are present).
     pub fn people_drawable(&self) -> bool {
-        self.agents.lib.as_ref().is_some_and(|l| !l.meta.people_models.is_empty())
+        self.agents.lib.as_ref().is_some_and(|l| l.meta.resident_count() > 0)
     }
 
     /// Stream until the view is resident (the upload queue empty, every
@@ -1471,7 +1491,7 @@ impl Io<'_> {
 
     /// Draw until the temporal resolve has converged under the static camera, then write the PNG.
     fn converge_and_write(
-        &self, cam: &Camera, png: &Path, capture_fig: bool, deadline: Option<Instant>,
+        &self, cam: &Camera, png: &Path, capture_fig: bool, crowd: bool, face_depth: bool, deadline: Option<Instant>,
     ) -> Result<(Value, Option<Value>, Option<Value>)> {
         // the frames start at one fixed frame phase (the TAA jitter, the frame-seeded
         // noise), as bench.rs's captures do: the settle before them draws as many
@@ -1495,6 +1515,8 @@ impl Io<'_> {
                 && self.renderer.planet_scene().is_none(),
                 "shot_cold_camera_banks requires a fixed, locked, recut city still");
         }
+        let mut crowd_gpu = None;
+        let mut samples = (crowd && self.ctx.timestamps).then(|| CrowdSamples::new(self.ctx));
         let mut cold_reset = None;
         let mut cold_fences = Vec::new();
         let mut cold_reset_ms = 0.;
@@ -1527,6 +1549,9 @@ impl Io<'_> {
         let mut people_receipt = None;
         let mut skin_receipt = None;
         let mut sample = None;
+        if face_depth {
+            self.renderer.set_keep_depth(true);
+        }
         let res = (|| -> Result<(crate::display::Frame, usize, Option<&'static str>, (f64, f64), Vec<(usize, f64, f64)>, Option<f64>, Value)> {
             let mut cold_previous = None;
             if cold_requested {
@@ -1588,7 +1613,13 @@ impl Io<'_> {
                     }
                     let mut render = || {
                         let mut scene = || {
-                            let submit = || draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
+                            let mut submit = || {
+                                if let (Some(recorder), Some(index)) = (&mut samples, CrowdSamples::slot(frames)) {
+                                    recorder.draw(self, cam, index);
+                                } else {
+                                    draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
+                                }
+                            };
                             if observe_lumen && candidate {
                                 lumen_sample = Some(eo_render::rt_scene::lumen_evidence::Candidate::sample(
                                     self.renderer, frames + 1, submit,
@@ -1692,6 +1723,14 @@ impl Io<'_> {
             };
             // Read only after the saved image drained the queue, under
             // the same GPU lease and before any other camera can cull.
+            if crowd {
+                let mut commands = crowd_commands(self)?;
+                commands["timing"] = match samples.take() {
+                    Some(samples) => samples.read(self.ctx)?,
+                    None => json!({"unavailable":"device has no timestamps"}),
+                };
+                crowd_gpu = Some(commands);
+            }
             if observe_atlas {
                 let atlas = atlas_sample.ok_or_else(|| anyhow!("no local atlas candidate for frame {frames}"))?;
                 atlas_receipt = Some(atlas.read(self.ctx, frames)?);
@@ -1749,6 +1788,15 @@ impl Io<'_> {
         })();
         // Keep the final counter and candidate copies on the same GPU turn as the shot.
         let fig = (res.is_ok() && capture_fig).then(|| fig_shot_json(self));
+        let lens_depth = (res.is_ok() && face_depth).then(|| {
+            match super::depth_probe::read(self.ctx, self.renderer, &self.targets.depth, cam) {
+                Ok(depth) => centre_depth(&depth),
+                Err(e) => json!({"unavailable":e.to_string()}),
+            }
+        });
+        if face_depth {
+            self.renderer.set_keep_depth(false);
+        }
         let rel = eo_render::gpu_turn::release_shared(&self.ctx.device);
         let (img, frames, converged, last, trace, meter_gap, scene_light) = res?;
         rel?;
@@ -1761,6 +1809,9 @@ impl Io<'_> {
             "trace_frame_rms_share": trace.iter().map(|t| json!([t.0, (t.1 * 1e3).round() / 1e3, (t.2 * 1e6).round() / 1e6])).collect::<Vec<_>>(),
             "rule": format!("two frames {TAA_STEP} apart (one jitter cycle) under {TAA_RMS} RMS (8-bit), or the last three such differences within {} % of their mean RMS and half of their mean share of channels more than 8 levels apart; at least {TAA_MIN_FRAMES} and at most {TAA_MAX_FRAMES} frames, the camera still", TAA_STATIONARY * 100.0),
         });
+        if let Some(depth) = lens_depth {
+            receipt["face_centre_depth"] = depth;
+        }
         if let Some(field) = water_gi {
             receipt["water_gi"] = field;
         }
@@ -1785,6 +1836,9 @@ impl Io<'_> {
                 "reset_ms": cold_reset_ms,
                 "feedback_wait_ms": cold_fence_ms,
             });
+        }
+        if let Some(gpu) = crowd_gpu {
+            receipt["crowd_gpu"] = gpu;
         }
         if let Some(atlas) = atlas_receipt {
             receipt["local_shadow_atlas"] = atlas;
@@ -1913,7 +1967,7 @@ pub fn switches_json(args: &Args) -> Value {
         "height_scale": gs::height_scale(), "height_scale_source": gs::height_source(),
         "low_camera": gs::low_camera(), "people_scale": gs::people(), "vehicle_scale": gs::vehicles(),
         "models": args.models, "kit": args.kit, "streets": args.streets, "terrain_lod": args.terrain_lod,
-        "props": args.props, "agents": args.agents, "water_life": args.water_life, "beach_life": args.beach_life, "agent_density": args.agent_density, "rocketbox": args.rocketbox,
+        "props": args.props, "agents": args.agents, "water_life": args.water_life, "beach_life": args.beach_life, "agent_density": args.agent_density, "people_motions": args.people_motions,
         "landmarks": args.landmarks, "landmarks2": args.landmarks2, "msaa": args.msaa, "far_m": args.far,
         "play_look": args.play_globals.is_some(),
         "look_digest": look_digest(args),
@@ -2326,16 +2380,125 @@ fn daylight_json(hour: f64, eye: Vec3, renderer: &eo_render::Renderer) -> Value 
     v
 }
 
-/// `"frame": {"npc": "face" | "conversation", "distance_m", "height_m", "side_deg", "within_m"}`:
-/// frames a real simulated street pedestrian (or conversing pair) cleanly after placement while
-/// keeping `ordered == true` (zero `hide_near`) so near-field Hero HD heads, SSSS, wet cornea
-/// eyes, co-articulated lip-sync, and `--npc-realism` remain active.
-fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Value {
+/// Sample the final scene depth at the camera aim. The nearest surface may
+/// belong to a prop, a vehicle or another walker. Depth alone gives no ID.
+fn centre_depth(depth: &super::depth_probe::Depth) -> Value {
+    let x = i64::from(depth.w / 2);
+    let y = i64::from(depth.h / 2);
+    let metres = depth.view_z(x, y).filter(|z| z.is_finite());
+    json!({"pixel":[x,y],"size":[depth.w,depth.h],"surface_view_z_m":metres})
+}
+
+/// Only the installed model's current walker can be the portrait subject.
+/// An extra instance of the model without a simulation owner is ineligible.
+fn portrait_walker(
+    model: Option<u32>,
+    people: &mut Vec<(usize, &GpuAgent, Option<crate::agents::CaptureNpcMeta>)>,
+    slots: &[eo_agents::feed::WalkerSlot],
+    within: f32,
+) -> Result<u64> {
+    let model = model.context("portrait framing requires an installed actor")?;
+    people.retain(|(index, a, _)| a.model == model && slots.iter().any(|s| s.index == *index));
+    anyhow::ensure!(!people.is_empty(), "no outdoor portrait walker within {within} m");
+    anyhow::ensure!(people.len() == 1, "multiple walkers use the installed portrait model");
+    let mut owners = slots.iter().filter(|s| s.index == people[0].0);
+    let owner = owners.next().context("missing portrait walker slot")?;
+    anyhow::ensure!(owners.next().is_none(), "ambiguous portrait walker slot");
+    Ok(owner.id)
+}
+
+/// Match the simulation key, including the region. An instance index can
+/// change on the camera repost and several walkers may wear the same mesh.
+fn street_walker_index(slots: &[eo_agents::feed::WalkerSlot], key: u64) -> Result<usize> {
+    let mut matches = slots.iter().filter(|s| s.id == key);
+    let index = matches.next().with_context(|| format!("missing street walker {key}"))?.index;
+    anyhow::ensure!(matches.next().is_none() && slots.iter().filter(|s| s.index == index).count() == 1,
+        "ambiguous street walker {key}");
+    Ok(index)
+}
+
+fn portrait_aim_height(spec: &Value, default: f32, crown_m: f32) -> Result<f32> {
+    let Some(aim) = spec.get("aim_height_m") else { return Ok(default) };
+    let metres = aim.as_f64().filter(|m| m.is_finite()).context("portrait aim_height_m must be finite")?;
+    Ok(metres.clamp(0.0, f64::from(crown_m)) as f32)
+}
+
+/// Test the finite, eye-to-face segment in the local frame of a nearby
+/// obstacle. A ray can start inside a body or run parallel to a box face.
+fn face_segment_hits(eye: Vec3, aim: Vec3, lo: Vec3, hi: Vec3) -> bool {
+    let mut enter = 0.0f32;
+    let mut leave = 1.0f32;
+    for axis in 0..3 {
+        let delta = aim[axis] - eye[axis];
+        if delta.abs() < f32::EPSILON {
+            if eye[axis] < lo[axis] || eye[axis] > hi[axis] {
+                return false;
+            }
+            continue;
+        }
+        let a = (lo[axis] - eye[axis]) / delta;
+        let b = (hi[axis] - eye[axis]) / delta;
+        enter = enter.max(a.min(b));
+        leave = leave.min(a.max(b));
+    }
+    enter <= leave
+}
+
+/// An explicit face shot keeps its walker and tries the next camera angle
+/// when another body fills the lens. Keep every instance in the simulation.
+fn face_path_clear(
+    lib: &eo_agents::library::Library,
+    others: impl Iterator<Item = GpuAgent>,
+    eye: Vec3,
+    aim: Vec3,
+    chassis: &mut std::collections::HashMap<u32, Option<(Vec3, Vec3)>>,
+) -> bool {
+    let reach = eye.distance(aim);
+    for a in others {
+        let Some(model) = lib.models.get(a.model as usize) else { continue };
+        if a.scale <= 0.0 {
+            continue;
+        }
+        let origin = Vec3::from(a.pos);
+        let inverse = glam::Quat::from_array(a.rot).conjugate();
+        let local = inverse * (eye - origin) / a.scale;
+        if local.distance(Vec3::from(model.center)) > model.radius + reach / a.scale {
+            continue;
+        }
+        let target = inverse * (aim - origin) / a.scale;
+        let (lo, hi) = match model.class {
+            eo_agents::CLASS_PERSON => {
+                let radius = eo_agents::feed::BODY_RADIUS_M as f32;
+                let top = eo_agents::rig::head(lib, &a)
+                    .map_or(2.0 * model.center[1], |head| (head.crown.y - origin.y) / a.scale);
+                (Vec3::new(-radius, 0.0, -radius), Vec3::new(radius, top, radius))
+            }
+            eo_agents::CLASS_VEHICLE => {
+                let Some(bounds) = *chassis.entry(a.model)
+                    .or_insert_with(|| lib.vehicle_chassis_bounds(a.model)) else { continue };
+                bounds
+            }
+            _ => continue,
+        };
+        if face_segment_hits(local, target, lo, hi) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Frame a simulated pedestrian or pair after placement. A portrait follows
+/// the installed actor. A face can name the walker ID from a crowd capture.
+/// Both accept an aim height independent of the camera's own height.
+fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
     use eo_sim::output::SocialState;
-    let Some(lib) = io.agents.lib.clone() else {
-        return json!({ "found": false, "why": "no agent library" });
-    };
     let mode = spec.get("npc").and_then(Value::as_str).unwrap_or("face");
+    let requested = spec.get("walker_id").map(|v| v.as_u64().context("walker_id must be unsigned")).transpose()?;
+    anyhow::ensure!(requested.is_none() || mode == "face", "walker_id requires npc face");
+    let Some(lib) = io.agents.lib.clone() else {
+        anyhow::ensure!(mode != "portrait" && requested.is_none(), "portrait framing requires an agent library");
+        return Ok(json!({ "found": false, "why": "no agent library" }));
+    };
     let num = |k: &str, d: f32| spec.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32);
     let within = num("within_m", 60.0);
     let snap = io.agents.snapshot();
@@ -2363,7 +2526,7 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Value {
             | SocialState::ArgueListen
     );
 
-    let people: Vec<(usize, &GpuAgent, Option<crate::agents::CaptureNpcMeta>)> = snap
+    let mut people: Vec<(usize, &GpuAgent, Option<crate::agents::CaptureNpcMeta>)> = snap
         .iter()
         .enumerate()
         .filter(|(_, a)| is_person(a) && a.scale > 0.1 && away(Vec3::from(a.pos)) <= within)
@@ -2371,8 +2534,19 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Value {
         .map(|(idx, a)| (idx, a, by_index.get(&idx).copied()))
         .collect();
 
+    let portrait_id = if mode == "portrait" {
+        let model = lib.meta.metahuman_actor.as_ref().and_then(|cast| cast.models.first().copied());
+        Some(portrait_walker(model, &mut people, &slots, within)?)
+    } else if let Some(key) = requested {
+        let index = street_walker_index(&slots, key)?;
+        people.retain(|(i, _, _)| *i == index);
+        anyhow::ensure!(people.len() == 1, "walker {key} is not an outdoor subject within {within} m");
+        Some(key)
+    } else {
+        None
+    };
     if people.is_empty() {
-        return json!({ "npc": mode, "found": false, "why": format!("no outdoor pedestrian within {within} m") });
+        return Ok(json!({ "npc": mode, "found": false, "why": format!("no outdoor pedestrian within {within} m") }));
     }
 
     let turns = [0.0f32, 20.0, -20.0, 45.0, -45.0, 75.0, -75.0, 110.0, -110.0, 150.0, -150.0, 180.0];
@@ -2435,11 +2609,11 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Value {
             cam.eye = eye;
             cam.yaw = d.x.atan2(-d.z);
             cam.pitch = d.y.clamp(-1.0, 1.0).asin();
-            return json!({
+            return Ok(json!({
                 "npc": "conversation", "found": true, "pair_tier": chosen_tier,
                 "target": [target.x, target.y, target.z], "distance_m": ds, "height_m": height,
                 "side_deg": sd.to_degrees(), "clear_view": clear, "tried": tried, "candidates": pairs.len()
-            });
+            }));
         }
     }
 
@@ -2462,6 +2636,7 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Value {
         .collect();
     ranked.sort_by(|u, v| u.0.cmp(&v.0).then(u.1.total_cmp(&v.1)));
 
+    let mut chassis = std::collections::HashMap::new();
     let mut pick = None;
     let mut tried = 0;
     'people: for (rank, &(tier, _, a)) in ranked.iter().take(16).enumerate() {
@@ -2474,10 +2649,25 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Value {
                 tried += 1;
                 let sd = side + t.to_radians();
                 let eye = feet + glam::Quat::from_rotation_y(sd) * nose * (dist * k) + Vec3::Y * height.min(head_h + 0.08);
-                if crate::bench::eye_inside_building(eye).is_none() && crate::bench::ground_line_clear(eye, feet + Vec3::Y * 0.5) {
-                    pick = Some((rank, tier, feet, head_h, eye, sd, dist * k, a.model));
-                    break 'people;
+                if crate::bench::eye_inside_building(eye).is_some() || !crate::bench::ground_line_clear(eye, feet + Vec3::Y * 0.5) {
+                    continue;
                 }
+                if requested.is_some() {
+                    if inside_building(io.world, eye).is_some() {
+                        continue;
+                    }
+                    let aim = eo_agents::rig::head(&lib, a)
+                        .map_or(feet + Vec3::Y * (head_h - 0.05), |head| head.centre);
+                    let parked = io.props.parked_agents(Some(&lib), eye);
+                    let others = snap.iter().filter(|other| !std::ptr::eq(*other, a))
+                        .chain(parked.iter().filter(|car| !io.agents.hide_parked.iter()
+                            .any(|p| Vec3::from(car.pos).distance(Vec3::from(*p)) < 0.05)));
+                    if !face_path_clear(&lib, others.copied(), eye, aim, &mut chassis) {
+                        continue;
+                    }
+                }
+                pick = Some((rank, tier, feet, head_h, eye, sd, dist * k, a.model));
+                break 'people;
             }
         }
     }
@@ -2491,17 +2681,37 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Value {
         let eye = feet + glam::Quat::from_rotation_y(side) * nose * dist + Vec3::Y * height.min(head_h + 0.08);
         (0, tier, feet, head_h, eye, side, dist, a.model)
     });
-    let aim = feet + Vec3::Y * (head_h - 0.05);
+    let mut aim_height = head_h - 0.05;
+    if portrait_id.is_some() {
+        let a = people[0].1;
+        let head = eo_agents::rig::head(&lib, a);
+        if requested.is_some() && let Some(h) = &head {
+            aim_height = h.centre.y - feet.y;
+        }
+        let crown = head
+            .map(|head| head.crown.y - feet.y)
+            .filter(|height| height.is_finite() && *height > 0.0)
+            .or_else(|| lib.meta.metahuman_actor.as_ref()?.stature_for(a.model).map(|h| h * a.scale))
+            .unwrap_or_else(|| lib.meta.drawn_height(model as usize) as f32);
+        aim_height = portrait_aim_height(spec, aim_height, crown)?;
+    }
+    let aim = feet + Vec3::Y * aim_height;
     let d = (aim - eye).normalize();
     cam.eye = eye;
     cam.yaw = d.x.atan2(-d.z);
     cam.pitch = d.y.clamp(-1.0, 1.0).asin();
-    json!({
+    let mut framed = json!({
         "npc": mode, "found": true, "speaker_tier": tier, "model": model,
         "target": [feet.x, feet.y + head_h, feet.z], "distance_m": ds, "height_m": eye.y - feet.y,
         "side_deg": sd.to_degrees(), "clear_view": clear, "tried": tried, "nearest_rank": rank,
         "candidates": ranked.len()
-    })
+    });
+    if let Some(id) = portrait_id {
+        framed["walker_id"] = json!(id);
+        framed["aim_height_m"] = json!(aim_height);
+        framed["target"] = json!(aim.to_array());
+    }
+    Ok(framed)
 }
 
 /// `"frame": {"creature": "bulldog" | "pigeon" | "crow" | "crow-closed" | "crow-open",
@@ -2608,6 +2818,232 @@ fn frame_creature(io: &Io, spec: &Value, cam: &mut Camera) -> Value {
     json!({ "creature": which, "found": true, "drawn": count, "flock": flock, "near": near_list, "target": [target.x, target.y, target.z], "distance_m": ds, "height_m": height, "side_deg": sd.to_degrees(), "clear_view": clear, "tried": tried, "nearest_rank": rank, "candidates": near.len().min(CANDIDATES) })
 }
 
+/// Accept the same population limits for stills and moving cameras.
+pub(super) fn walker_limits(
+    fields: &serde_json::Map<String, Value>, label: &str,
+) -> Result<Option<(usize, Option<usize>)>> {
+    let max = u64::from(eo_render::agents::AGENT_CAPACITY);
+    let Some(value) = fields.get("walker_cap") else {
+        anyhow::ensure!(!fields.contains_key("walker_pool"), "{label}: walker_pool requires walker_cap");
+        return Ok(None);
+    };
+    let cap = value.as_u64().filter(|&n| n <= max)
+        .with_context(|| format!("{label}: walker_cap must be an integer from 0 to {max}"))?;
+    let pool = fields.get("walker_pool").map(|p| {
+        p.as_u64().filter(|&n| (cap.max(1)..=max).contains(&n)).map(|n| n as usize)
+            .with_context(|| format!("{label}: walker_pool must be a positive integer from walker_cap to {max}"))
+    }).transpose()?;
+    Ok(Some((cap as usize, pool)))
+}
+
+pub(super) use crate::agents::cap_walkers;
+
+/// Frame rows in one resolved timestamp set, shared with the swim capture.
+pub(crate) const TIMESTAMP_BATCH_FRAMES: usize = super::TS_FRAMES;
+
+// Compare the same 32 settled frames in every held population shot.
+// Do not run extra frames, step simulation, or change the convergence rule.
+const CROWD_SAMPLES: usize = 32;
+const _: () = assert!(CROWD_SAMPLES <= TIMESTAMP_BATCH_FRAMES && CROWD_SAMPLES < TAA_MIN_FRAMES);
+
+pub(super) struct CrowdSamples {
+    set: wgpu::QuerySet,
+    cpu: [f64; CROWD_SAMPLES],
+}
+
+impl CrowdSamples {
+    pub(super) fn new(ctx: &GpuContext) -> Self {
+        let set = ctx.device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("held walker capture"),
+            ty: wgpu::QueryType::Timestamp,
+            count: eo_render::QUERIES_PER_FRAME * CROWD_SAMPLES as u32,
+        });
+        Self { set, cpu: [0.; CROWD_SAMPLES] }
+    }
+
+    // The live logger recycles its query slots before the clip finishes.
+    // Resolve each measured row on the same encoder, before the slot is reused.
+    const ROW_BYTES: u64 = (eo_render::QUERIES_PER_FRAME as u64 * 8).div_ceil(256) * 256;
+
+    pub(super) fn live_target(ctx: &GpuContext) -> wgpu::Buffer {
+        ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("moving walker timestamps"),
+            size: TIMESTAMP_BATCH_FRAMES as u64 * Self::ROW_BYTES,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        })
+    }
+
+    pub(super) fn copy_live(enc: &mut wgpu::CommandEncoder, target: &wgpu::Buffer, index: usize, mark: (&wgpu::QuerySet, u32)) {
+        let (set, first) = mark;
+        enc.resolve_query_set(set, first..first + eo_render::QUERIES_PER_FRAME, target, index as u64 * Self::ROW_BYTES);
+    }
+
+    fn live_rows(batch: &[u64]) -> Vec<u64> {
+        batch.chunks_exact(Self::ROW_BYTES as usize / 8).take(CROWD_SAMPLES)
+            .flat_map(|row| row[..eo_render::QUERIES_PER_FRAME as usize].iter().copied()).collect()
+    }
+
+    pub(super) fn read_live(self, ctx: &GpuContext, target: &wgpu::Buffer) -> Result<Value> {
+        // The common bench reader maps one full batch at once. Here each
+        // frame also has alignment padding after its final timestamp.
+        let words = (Self::ROW_BYTES / 8) as u32;
+        let batch = super::read_resolved(ctx, target, 1, words, super::ts_chunk_stride(words))?;
+        let times = Self::live_rows(&batch);
+        Self::receipt(&self.cpu, &times, f64::from(ctx.queue.get_timestamp_period()) / 1e6)
+    }
+
+    pub(super) fn complete(count: usize) -> bool {
+        count >= TAA_MIN_FRAMES
+    }
+
+    pub(super) fn slot(frame: usize) -> Option<usize> {
+        let warm = TAA_MIN_FRAMES - CROWD_SAMPLES;
+        frame.checked_sub(warm).filter(|&i| i < CROWD_SAMPLES)
+    }
+
+    pub(super) fn mark(&self, index: usize) -> (&wgpu::QuerySet, u32) {
+        (&self.set, index as u32 * eo_render::QUERIES_PER_FRAME)
+    }
+
+    pub(super) fn submitted(&mut self, index: usize, start: Instant) {
+        self.cpu[index] = start.elapsed().as_secs_f64() * 1e3;
+    }
+
+    fn draw(&mut self, io: &Io, cam: &Camera, index: usize) {
+        // The same offscreen frame as bench::draw, with the usual query set.
+        // The CPU interval includes update through submit, excluding readback.
+        let start = Instant::now();
+        io.renderer.update(&io.ctx.queue, cam);
+        let mut enc = io.ctx.device.create_command_encoder(&Default::default());
+        io.renderer.arm_split_finish();
+        let mark = self.mark(index);
+        io.renderer.encode(&mut enc, io.attach, io.resolve, &io.targets.depth, Some(mark));
+        eo_render::pace::submit(&io.ctx.queue, io.renderer.finish_frame(enc));
+        self.submitted(index, start);
+    }
+
+    pub(super) fn read(self, ctx: &GpuContext) -> Result<Value> {
+        let stride = super::ts_chunk_stride(eo_render::QUERIES_PER_FRAME);
+        let target = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("held walker timestamps"),
+            size: stride,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        let n = CROWD_SAMPLES as u32 * eo_render::QUERIES_PER_FRAME;
+        enc.resolve_query_set(&self.set, 0..n, &target, 0);
+        eo_render::pace::submit(&ctx.queue, [enc.finish()]);
+        let times = super::read_resolved(ctx, &target, 1, eo_render::QUERIES_PER_FRAME, stride)?;
+        Self::receipt(&self.cpu, &times[..n as usize], f64::from(ctx.queue.get_timestamp_period()) / 1e6)
+    }
+
+    fn receipt(cpu: &[f64; CROWD_SAMPLES], times: &[u64], tick_ms: f64) -> Result<Value> {
+        let mut gpu = Vec::new();
+        let mut shares = Vec::new();
+        for ts in times.chunks_exact(eo_render::QUERIES_PER_FRAME as usize) {
+            let begin = ts[0];
+            let end = ts[eo_render::look::Q_POST as usize + 1];
+            anyhow::ensure!(begin != 0 && end > begin, "missing held frame timestamps");
+            gpu.push((end - begin) as f64 * tick_ms);
+            let mut previous = begin;
+            let row = super::SERIAL.map(|(_, q)| {
+                let finish = ts[q as usize + 1];
+                let value = finish.saturating_sub(previous) as f64 * tick_ms;
+                previous = previous.max(finish);
+                value
+            });
+            shares.push(row);
+        }
+        anyhow::ensure!(gpu.len() == CROWD_SAMPLES, "incomplete held frame sample");
+        Ok(json!({
+            "mode":"fixed camera and held simulation during temporal convergence",
+            "warmup":TAA_MIN_FRAMES-CROWD_SAMPLES, "samples":gpu.len(),
+            "cpu_update_to_submit_ms":cpu, "gpu_ms":gpu,
+            "pass_names":super::SERIAL.map(|(name,_)| name), "gpu_serial_ms":shares,
+        }))
+    }
+}
+
+pub(super) fn crowd_commands(io: &Io) -> Result<Value> {
+    let gpu = io.renderer.agents.get().context("missing agent renderer")?;
+    let lib = io.agents.lib.as_ref().context("missing agent library")?;
+    let stats = gpu.stats_readback(io.ctx)?;
+    let commands = gpu.commands_readback(io.ctx)?;
+    let mut tiers = vec![0u8; gpu.mesh_count as usize];
+    for model in lib
+        .models
+        .iter()
+        .filter(|m| m.class == eo_agents::CLASS_PERSON)
+    {
+        for (tier, mesh) in model.meshes.iter().enumerate() {
+            if let Some(mask) = tiers.get_mut(*mesh as usize) {
+                *mask |= 1 << tier;
+            }
+        }
+    }
+    let mut people = [0u32; eo_agents::LODS];
+    let mut shared = 0;
+    for (mask, command) in tiers.into_iter().zip(&commands) {
+        if mask.is_power_of_two() {
+            people[mask.trailing_zeros() as usize] += command[1];
+        } else if mask != 0 {
+            shared += command[1];
+        }
+    }
+    Ok(json!({
+        "camera_instances_all_classes":stats.first(), "camera_triangles_all_classes":stats.get(1),
+        "opaque_person_mesh_instances_by_tier":people, "shared_tier_instances":shared,
+        "hero_instances":gpu.hero().map_or(0, |h|h.active_count())
+    }))
+}
+
+pub(super) fn crowd_receipt(io: &Io, cam: &Camera, cap: usize, available: usize) -> Result<Value> {
+    let gpu = io
+        .renderer
+        .agents
+        .get()
+        .context("walker_cap requires the agent renderer")?;
+    let lib = io
+        .agents
+        .lib
+        .as_ref()
+        .context("walker_cap requires the agent library")?;
+    let snap = io.agents.snapshot();
+    let slots = io.agents.capture_walker_slots();
+    let uploaded = gpu.count() as usize;
+    let mut active = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for slot in slots {
+        anyhow::ensure!(seen.insert(slot.id), "duplicate walker ID in the held feed");
+        let a = snap
+            .get(slot.index)
+            .context("walker slot outside the held feed")?;
+        if slot.index < uploaded
+            && a.scale > 0.0
+            && lib
+                .models
+                .get(a.model as usize)
+                .is_some_and(|m| m.class == eo_agents::CLASS_PERSON)
+        {
+            active.push(json!({
+                "id":slot.id, "model":a.model, "distance_m":cam.eye.distance(Vec3::from(a.pos)),
+                "position_m":a.pos, "scale":a.scale, "color":a.color, "clip":a.clip, "phase":a.anim,
+            }));
+        }
+    }
+    let tiers = gpu.tiers();
+    Ok(json!({
+        "requested":cap, "available":available, "selected":available.min(cap),
+        "truncated":available.saturating_sub(cap), "walker_slots":slots.len(),
+        "active":active.len(), "shortfall":cap.saturating_sub(active.len()), "exact":active.len()==cap,
+        "walkers":active, "feed_instances":snap.len(), "uploaded_instances":uploaded,
+        "pedestrian_radii_m":tiers.ped_radius, "pedestrian_caps":tiers.ped_cap,
+        "pose_digest":digest(bytemuck::cast_slice::<GpuAgent,u8>(&snap))
+    }))
+}
+
 fn still_steps(request: Option<usize>, sync: bool, lock: bool) -> Result<usize> {
     if request.is_some() && !(sync && lock) {
         bail!("agent_steps requires --sync-capture and --capture-lock");
@@ -2658,6 +3094,37 @@ fn replace_rail(io: &mut Io, time: Option<f64>) -> Option<f64> {
         );
     }
     old
+}
+
+/// Join only the final upload to the held feed. The original target may
+/// have left the frustum or lost its live slot since the warm-up.
+fn shot_rendering_receipt(
+    actor_requested: bool,
+    diagnostics: bool,
+    status: impl FnOnce() -> Value,
+    walker_id: impl FnOnce(u32, usize, [f32; 4]) -> Option<u64>,
+) -> Option<Value> {
+    let mut status = (actor_requested || diagnostics).then(status)?;
+    if let Some(actor) = status.pointer_mut("/agents/metahuman_actor")
+        && let Some(model) = actor["model"].as_u64().and_then(|x| u32::try_from(x).ok())
+        && let Some(index) = actor["uploaded"]["agent_index"].as_u64().and_then(|x| usize::try_from(x).ok())
+        && let Ok(placement) = serde_json::from_value(actor["uploaded"]["position_scale"].clone())
+    {
+        actor["uploaded"]["walker_id"] = json!(walker_id(model, index, placement));
+    }
+    Some(status)
+}
+
+/// Framing selects a simulated walker. Only the final hero upload can
+/// confirm that the renderer accepted that walker for this still.
+fn check_portrait_upload(framed: &Value, rendering: Option<&Value>) -> Result<()> {
+    let actor = rendering.and_then(|s| s.pointer("/agents/metahuman_actor"));
+    let walker = framed["walker_id"].as_u64().context("missing framed portrait walker")?;
+    let model = framed["model"].as_u64().context("missing framed portrait model")?;
+    anyhow::ensure!(actor.is_some_and(|a| {
+        a["model"] == model && a["uploaded"]["walker_id"] == walker
+    }), "portrait model {model}, walker {walker} missing from the final hero upload");
+    Ok(())
 }
 
 /// Take one still: look, traffic, settle, converge, PNG and manifest.
@@ -2727,7 +3194,12 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         // The live player's eye can be kilometres away from this still.
         io.agents.driver_eye = Some(cam.eye);
     }
-    let mut agents = io.place_agents_after(shot.focus, &cam, steps, deadline);
+    let frame = shot.info.get("input").and_then(|i| i.get("frame"));
+    let portrait = frame.is_some_and(|spec| spec["npc"] == "portrait" ||
+        (spec["npc"] == "face" && spec.get("walker_id").is_some()));
+    let pool = shot.info.get("input").and_then(|i| i["walker_pool"].as_u64()).map(|n| n as usize);
+    let subject = if portrait { Subject::Portrait } else { Subject::Street };
+    let mut agents = io.place_agents_after(shot.focus, &cam, steps, deadline, subject, pool);
     if let Some(end) = deadline {
         anyhow::ensure!(agents["ready"] == true && Instant::now() < end,
             "shot_agents: failed to place agents in time: {agents}");
@@ -2769,13 +3241,13 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     }
     io.agents.extras = shot.extras.clone();
     // (`"frame"`) the camera turned on the nearest creature or pedestrian the simulation placed.
-    let framed = shot.info.get("input").and_then(|i| i.get("frame")).map(|spec| {
+    let mut framed = frame.map(|spec| {
         if spec.get("npc").is_some() {
             frame_npc(io, spec, &mut cam)
         } else {
-            frame_creature(io, spec, &mut cam)
+            Ok(frame_creature(io, spec, &mut cam))
         }
-    });
+    }).transpose().with_context(|| format!("shot \"{}\"", shot.name))?;
     if framed.as_ref().is_some_and(|f| f["found"] == json!(true)) {
         // the street just placed is the one the framed subject is in: a `--crowd` cut round the
         // moved camera would build another population, and the framed subject would not be in it.
@@ -2783,7 +3255,7 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         io.agents.keep_focus(new_focus, io.renderer.look.time_of_day());
         if framed.as_ref().is_some_and(|f| f.get("npc").is_some()) {
             // Re-evaluate hero selection around the newly framed camera so the portrait/pair gets full HD hero slots.
-            io.agents.repost_feed_for_camera(io.ctx, io.renderer, new_focus, &cam);
+            io.agents.repost_feed_for_camera(io.ctx, io.renderer, new_focus, &cam, |_| {});
         }
     }
     let settle = io.settle_until(&cam, timeout_s, deadline)?;
@@ -2792,14 +3264,32 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         w.stand(io, &cam, open, timeout_s.min(120.0))?;
         // (`--walk-in-shops`) the residents were placed before the shop round this eye was planned
         if io.agents.shops_open() > shops {
-            agents = io.place_agents_after(shot.focus, &cam, steps, deadline);
+            agents = io.place_agents_after(shot.focus, &cam, steps, deadline, subject, pool);
         }
         settle_p(io.ctx, io.renderer, io.world, io.models, Some(&mut *io.props), &cam, timeout_s)?;
+    }
+    if portrait {
+        anyhow::ensure!(agents["ready"] == true && agents["sync_capture"] == true
+            && agents["feed_late_steps"] == 0 && io.agents.feed_caught_up(),
+            "shot \"{}\": portrait requires a synchronized agent feed: {agents}", shot.name);
     }
     if cold_camera_banks_requested() {
         anyhow::ensure!(settle["settled"] == true && settle["stale_left"] == 0
             && settle["lock"]["locked"] == true && settle["lock"]["flushed"] == true,
             "cold camera bank capture requires a fully settled locked pack state: {settle}");
+    }
+    let cap = shot.info.get("input").and_then(|i| i["walker_cap"].as_u64()).map(|n| n as usize);
+    if let Some(limit) = cap {
+        let mut available = None;
+        anyhow::ensure!(agents["ready"] == true && io.people_drawable() && !io.agents.cut_pending()
+            && io.agents.feed_caught_up(), "shot {}: walker_cap needs a settled people feed", shot.name);
+        io.agents.repost_feed_for_camera(io.ctx, io.renderer, shot.focus, &cam, |fr| {
+            available = Some(cap_walkers(fr, cam.eye, limit));
+        });
+        anyhow::ensure!(io.agents.feed_caught_up() && !io.agents.cut_pending(),
+            "shot {}: capped feed did not publish", shot.name);
+        agents["crowd"] = crowd_receipt(io, &cam, limit, available.context("missing held simulation")?)?;
+        agents["crowd"]["walker_pool"] = json!(pool);
     }
     let mut traffic = None;
     if shot.agent_steps.is_some() || deadline.is_some() {
@@ -2871,7 +3361,8 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     io.renderer.photo_mode.set(shot.photo); // photo mode's pipeline (None: as before)
     let rt_before = rt_frame_counts(io.renderer); // the traced passes' counters before the shot's own frames
     let capture_fig = io.args.props2.fig_assembly && shot.info.contains_key("shots_file");
-    let result = io.converge_and_write(&cam, &png, capture_fig, deadline);
+    let face_depth = framed.as_ref().is_some_and(|f| f["npc"] == "face" && f["walker_id"].is_u64());
+    let result = io.converge_and_write(&cam, &png, capture_fig, cap.is_some(), face_depth, deadline);
     io.renderer.photo_mode.set(None);
     let (mut taa, fig, kit_sources) = result?;
     let winning_frame = taa["frames"].as_u64();
@@ -2889,8 +3380,29 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     }
     // Read the same pass/actor counters as play before restoring the scene.
     // This records attachment and uploads, not pixel visibility or frame time.
-    let rendering = (std::env::var_os("EO_METAL_FRAME_TIMES").as_deref() == Some(std::ffi::OsStr::new("1")))
-        .then(|| crate::flags::rendering_status(io.renderer));
+    let rendering = shot_rendering_receipt(
+        io.args.metahuman_actor.is_some() || framed.as_ref().is_some_and(|f| f["npc"] == "portrait"),
+        std::env::var_os("EO_METAL_FRAME_TIMES").as_deref() == Some(std::ffi::OsStr::new("1")),
+        || crate::flags::rendering_status(io.renderer),
+        |model, index, placement| io.agents.capture_walker_id(model, index, placement),
+    );
+    if let Some(face) = framed.as_mut().filter(|f| f["npc"] == "face")
+        && let Some(id) = face["walker_id"].as_u64()
+    {
+        let index = street_walker_index(io.agents.capture_walker_slots(), id)?;
+        let gpu = io.renderer.agents.get().context("walker framing requires the agent renderer")?;
+        let feed = io.agents.snapshot();
+        let person = feed.get(index).context("walker outside final feed")?;
+        anyhow::ensure!(index < gpu.count() as usize && face["model"] == person.model
+            && person.scale > 0.0, "walker {id} missing or changed after camera selection");
+        face["agent_index"] = json!(index);
+        face["scale"] = json!(person.scale);
+        face["outfit"] = json!(person.color);
+        face["live_pose"] = json!(gpu.hero().is_some_and(|hero| hero.claimed_agent_indices().contains(&(index as u32))));
+    }
+    if let Some(subject) = framed.as_ref().filter(|f| f["npc"] == "portrait") {
+        check_portrait_upload(subject, rendering.as_ref()).with_context(|| format!("shot \"{}\"", shot.name))?;
+    }
     if taa["converged"] != json!(true) {
         notes.push(format!("the temporal resolve did not converge in {} frames (RMS {})", taa["frames"], taa["rms_8bit"]));
     }
@@ -2997,16 +3509,7 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     if let Some(rows) = kit_sources {
         m.insert("kit_sources".into(), rows);
     }
-    if let Some(mut status) = rendering {
-        // Join to the final upload only. The target chosen at the start of
-        // the warm-up may since have left the frustum or lost its live slot.
-        if let Some(actor) = status.pointer_mut("/agents/metahuman_actor")
-            && let Some(model) = actor["model"].as_u64().and_then(|x| u32::try_from(x).ok())
-            && let Some(index) = actor["uploaded"]["agent_index"].as_u64().and_then(|x| usize::try_from(x).ok())
-            && let Ok(placement) = serde_json::from_value(actor["uploaded"]["position_scale"].clone())
-        {
-            actor["uploaded"]["walker_id"] = json!(io.agents.capture_walker_id(model, index, placement));
-        }
+    if let Some(status) = rendering {
         m.insert("rendering_at_shot_end".into(), status);
     }
     m.insert("blocked_view".into(), json!(blocked));
@@ -3106,6 +3609,7 @@ fn stage_subject(io: &mut Io, spec_name: &str, shot: &mut Shot) {
     }
     let (speed, phase) = if s.walking { (eo_player::tuning::speed::WALK_MPS, 0.3) } else { (0.0, 0.0) };
     let spacing = 0.85 * eo_data::groundscale::people();
+    let mut staged = std::collections::HashSet::new();
     for i in 0..s.lineup {
         let offset = (i as f64 - (s.lineup - 1) as f64 * 0.5) * spacing;
         let feet = if offset == 0.0 {
@@ -3118,22 +3622,19 @@ fn stage_subject(io: &mut Io, spec_name: &str, shot: &mut Shot) {
         io.agents.hide_near.push((feet.map(|v| v as f32), 0.9));
         let Some(lib) = io.agents.lib.as_deref() else { break };
         let Some(mut a) = eo_agents::feed::player_body(lib, feet, yaw, speed, phase, 0.0) else { break };
-        let models = &lib.meta.people_models;
         let pool = if i == 0 {
             s.model
         } else {
             a.flags &= !eo_agents::AGENT_PLAYER;
-            Some(if let Some(g) = lib.generator {
-                a.color = g.walker(0, i as u32);
-                g.model(a.color, models.len())
-            } else {
-                i % models.len()
-            })
+            let Some(pool) = lib.meta.resident_pool(i - 1) else { break };
+            Some(pool)
         };
-        if let Some(&model) = pool.and_then(|k| models.get(k)) {
+        if let Some(pool) = pool {
+            let Some(&model) = lib.meta.people_models.get(pool) else { continue };
             a.model = model;
             a.scale = lib.meta.model_scale(model) as f32;
         }
+        if !staged.insert(a.model) { continue; }
         if i == 0 {
             shot.info.insert("subject_stance".into(), stance_json(Some(lib), &a));
             if std::env::var("EO_RT_PLAYER_WITNESS").is_ok_and(|s| s == "1") {
@@ -3290,6 +3791,110 @@ mod tests {
     use eo_data::groundscale;
     use eo_data::roof_colours::PlanFrame;
     use eo_landmarks::data::LandmarksJs;
+
+    #[test]
+    fn shot_portrait_selects_only_the_installed_walkers_slot() {
+        let ordinary = GpuAgent { model: 5, scale: 1.0, ..Default::default() };
+        let actor = GpuAgent { model: 42, scale: 1.0, ..Default::default() };
+        let candidates = vec![(0, &ordinary, None), (1, &actor, None), (2, &actor, None)];
+        let slot = |index, id| eo_agents::feed::WalkerSlot {
+            index, id, held: None, action: None, feet: [0.0; 3], style: 0, phase: 0.0, stride_m: 0.0,
+        };
+        let slots = [slot(0, 71), slot(2, 99)];
+        let mut people = candidates.clone();
+        assert_eq!(portrait_walker(Some(42), &mut people, &slots, 60.0).unwrap(), 99);
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[0].0, 2);
+
+        assert!(portrait_walker(None, &mut candidates.clone(), &slots, 60.0).unwrap_err().to_string().contains("installed actor"));
+        assert!(portrait_walker(Some(42), &mut candidates.clone(), &slots[..1], 60.0).unwrap_err().to_string().contains("no outdoor portrait walker"));
+        assert!(portrait_walker(Some(42), &mut candidates.clone(), &[slot(1, 8), slot(2, 9)], 60.0).is_err());
+        assert!(portrait_walker(Some(42), &mut candidates.clone(), &[slot(2, 8), slot(2, 9)], 60.0).is_err());
+    }
+
+    #[test]
+    fn shot_portrait_follows_the_region_and_walker_after_reposting() {
+        let slot = |index, id| eo_agents::feed::WalkerSlot {
+            index, id, held: None, action: None, feet: [0.0; 3], style: 0, phase: 0.0, stride_m: 0.0,
+        };
+        let key = (3u64 << 32) | 7;
+        assert_eq!(street_walker_index(&[slot(4, 7), slot(5, key)], key).unwrap(), 5);
+        assert_eq!(street_walker_index(&[slot(1, key), slot(7, 7)], key).unwrap(), 1);
+        assert!(street_walker_index(&[slot(1, 7)], key).is_err());
+        assert!(street_walker_index(&[slot(1, key), slot(1, 7)], key).is_err());
+        assert!(street_walker_index(&[slot(1, key), slot(2, key)], key).is_err());
+    }
+
+    #[test]
+    fn shot_face_rejects_a_body_at_the_lens_and_a_vehicle_between_eye_and_face() {
+        let eye = Vec3::new(0.0, 1.56, 1.42);
+        let aim = Vec3::new(0.0, 1.5, 0.0);
+        let radius = eo_agents::feed::BODY_RADIUS_M as f32;
+        let lo = Vec3::new(-radius, 0.0, -radius);
+        let hi = Vec3::new(radius, 1.75, radius);
+        assert!(face_segment_hits(eye - eye, aim - eye, lo, hi));
+        assert!(!face_segment_hits(eye + Vec3::X, aim + Vec3::X, lo, hi));
+        assert!(face_segment_hits(eye, aim, Vec3::new(-1.0, 0.2, 0.6), Vec3::new(1.0, 1.7, 1.2)));
+        assert!(!face_segment_hits(eye, aim, Vec3::new(-1.0, 0.2, -2.0), Vec3::new(1.0, 1.7, -0.5)));
+        assert!(!face_segment_hits(eye, aim, Vec3::new(-1.0, 0.2, 0.6), Vec3::new(1.0, 1.2, 1.2)));
+    }
+
+    #[test]
+    fn shot_face_depth_reports_the_surface_on_the_aim_axis() {
+        let cam = camera(DVec3::ZERO, 0., 0., 26., 20000., 1.);
+        let mut d = vec![0.; 9];
+        d[4] = 1.;
+        let depth = super::super::depth_probe::Depth::new(3, 3, d, cam);
+        let centre = centre_depth(&depth);
+        assert_eq!(centre["pixel"], json!([1, 1]));
+        assert!((centre["surface_view_z_m"].as_f64().unwrap() - f64::from(cam.near)).abs() < 1e-5);
+        let sky = super::super::depth_probe::Depth::new(3, 3, vec![0.; 9], cam);
+        assert!(centre_depth(&sky)["surface_view_z_m"].is_null());
+    }
+
+    #[test]
+    fn shot_portrait_aim_defaults_to_the_face_and_clamps_to_the_crown() {
+        let aim = |spec| portrait_aim_height(&spec, 1.52, 1.83);
+        assert_eq!(aim(json!({})).unwrap(), 1.52);
+        assert_eq!(aim(json!({"aim_height_m":0.88})).unwrap(), 0.88);
+        assert_eq!(aim(json!({"aim_height_m":-0.3})).unwrap(), 0.0);
+        assert_eq!(aim(json!({"aim_height_m":1e100})).unwrap(), 1.83);
+        assert!(aim(json!({"aim_height_m":"NaN"})).is_err());
+    }
+
+    #[test]
+    fn shot_portrait_requires_the_framed_walker_in_the_final_upload() {
+        let framed = json!({"npc":"portrait","model":42,"walker_id":99});
+        let receipt = |model, upload: Value| json!({"agents":{"metahuman_actor":{"model":model,"uploaded":upload}}});
+        let matching = json!({"walker_id":99});
+        assert!(check_portrait_upload(&framed, Some(&receipt(42, matching.clone()))).is_ok());
+        assert!(check_portrait_upload(&framed, None).is_err());
+        assert!(check_portrait_upload(&framed, Some(&receipt(42, Value::Null))).is_err());
+        assert!(check_portrait_upload(&framed, Some(&receipt(42, json!({"walker_id":null})))).is_err());
+        assert!(check_portrait_upload(&framed, Some(&receipt(42, json!({"walker_id":98})))).is_err());
+        assert!(check_portrait_upload(&framed, Some(&receipt(43, matching))).is_err());
+    }
+
+    #[test]
+    fn shot_portrait_receipt_uses_only_the_final_upload() {
+        let status = || json!({"agents":{"metahuman_actor":{"model":42,"uploaded":{
+            "agent_index":2,"position_scale":[1.0, 2.0, 3.0, 1.0]
+        }}}});
+        let walker = |model, index, placement| {
+            assert_eq!((model, index, placement), (42, 2, [1.0, 2.0, 3.0, 1.0]));
+            Some(99)
+        };
+        let path = "/agents/metahuman_actor/uploaded/walker_id";
+        for (actor, diagnostics) in [(true, false), (false, true)] {
+            let report = shot_rendering_receipt(actor, diagnostics, status, walker).unwrap();
+            assert_eq!(report.pointer(path), Some(&json!(99)));
+        }
+        assert!(shot_rendering_receipt(false, false, || panic!(), walker).is_none());
+        let stale = shot_rendering_receipt(true, false, status, |_, _, _| None).unwrap();
+        assert_eq!(stale.pointer(path), Some(&Value::Null));
+        let missing = shot_rendering_receipt(true, false, || json!({"agents":{"metahuman_actor":{"model":42,"uploaded":null}}}), |_, _, _| panic!()).unwrap();
+        assert_eq!(missing.pointer("/agents/metahuman_actor/uploaded"), Some(&Value::Null));
+    }
 
     #[test]
     fn people_receiver_receipt_tracks_original_commands_and_rejects_bad_partitions() {
@@ -3711,6 +4316,137 @@ mod tests {
             {"name":"again","eye":[0,3,0],"yaw":0,"pitch":0}
         ])).unwrap();
         assert_eq!(shots.iter().map(|s| s.agent_steps).collect::<Vec<_>>(), [Some(1), None, Some(600), None]);
+    }
+
+    #[test]
+    fn shot_walker_cap_ignores_padding_between_logged_frames() {
+        let stride = CrowdSamples::ROW_BYTES as usize / 8;
+        let width = eo_render::QUERIES_PER_FRAME as usize;
+        let expected: Vec<_> = (1..=CROWD_SAMPLES as u64 * width as u64).collect();
+        let mut batch = vec![u64::MAX; stride * super::super::TS_FRAMES];
+        for (row, ticks) in batch.chunks_exact_mut(stride).zip(expected.chunks_exact(width)) {
+            row[..width].copy_from_slice(ticks);
+        }
+        assert_eq!(CrowdSamples::live_rows(&batch), expected);
+    }
+
+    #[test]
+    fn shot_walker_cap_times_one_window_and_rejects_missing_frames() {
+        let slots: Vec<_> = (0..TAA_MAX_FRAMES).filter_map(CrowdSamples::slot).collect();
+        assert_eq!(slots, (0..CROWD_SAMPLES).collect::<Vec<_>>());
+        let mut frame = vec![0; eo_render::QUERIES_PER_FRAME as usize];
+        frame[0] = 100;
+        frame[1] = 102;
+        frame[eo_render::Q_LATE_DRAW as usize + 1] = 107;
+        frame[eo_render::look::Q_POST as usize + 1] = 110;
+        let cpu = [1.; CROWD_SAMPLES];
+        let mut data = frame.repeat(CROWD_SAMPLES);
+        let result = CrowdSamples::receipt(&cpu, &data, 0.5).unwrap();
+        assert_eq!(result["gpu_ms"][0], 5.);
+        let serial = result["gpu_serial_ms"][0].as_array().unwrap();
+        assert_eq!(serial.iter().map(|v| v.as_f64().unwrap()).sum::<f64>(), 5.);
+        data[0] = 0;
+        assert!(CrowdSamples::receipt(&cpu, &data, 0.5).is_err());
+        assert!(CrowdSamples::receipt(&cpu, &frame, 0.5).is_err());
+    }
+
+    #[test]
+    fn shot_walker_cap_requires_a_fixed_step_and_a_fixed_camera() {
+        let mut input = json!([{"name":"eye", "eye":[0,3,0], "yaw":0, "pitch":0, "walker_cap":0}]);
+        assert!(parse_specs(&input).is_err());
+        input[0]["agent_steps"] = json!(120);
+        for cap in [0, 10, 50, 100, 500] {
+            input[0]["walker_cap"] = json!(cap);
+            assert!(parse_specs(&input).is_ok());
+        }
+        for invalid in [
+            json!(null),
+            json!(false),
+            json!(-1),
+            json!(1.5),
+            json!("10"),
+            json!(u64::MAX),
+        ] {
+            input[0]["walker_cap"] = invalid;
+            assert!(parse_specs(&input).is_err());
+        }
+        input[0]["walker_cap"] = json!(10);
+        input[0]["frame"] = json!({"npc":"portrait"});
+        assert!(parse_specs(&input).is_err());
+    }
+
+    #[test]
+    fn shot_walker_pool_bounds_the_requested_count_and_is_local_to_one_view() {
+        let mut input = json!([{"name":"eye","eye":[0,3,0],"yaw":0,"pitch":0,"agent_steps":120,
+            "walker_pool":640},{"name":"next","eye":[1,3,0],"yaw":0,"pitch":0}]);
+        assert!(parse_specs(&input).is_err());
+        input[0]["walker_cap"] = json!(500);
+        let shots = parse_specs(&input).unwrap();
+        assert_eq!(shots[0].input["walker_pool"], 640);
+        assert!(shots[1].input.get("walker_pool").is_none());
+        for n in [json!(499), json!(0), json!(-1), json!(500.1), json!(u64::MAX)] {
+            input[0]["walker_pool"] = n;
+            assert!(parse_specs(&input).is_err());
+        }
+    }
+
+    #[test]
+    fn shot_walker_cap_reserves_human_slots_and_keeps_their_birth_keys() {
+        use eo_sim::output::{AgentBuffer, AgentInstance, NpcBodyKind, NpcRichState, WalkerLook};
+        let mut frame = eo_sim::world::Frame::default();
+        frame.regions.push(AgentBuffer {
+            walkers: [9, 5, 7].map(|id| AgentInstance {
+                id, pos: [id as f32, 0., 0.], ..Default::default()
+            }).to_vec(),
+            walker_looks: [9, 5, 7].map(|id| WalkerLook {
+                id, birth: id + 40, cast_page: true,
+            }).to_vec(),
+            npc_rich: vec![NpcRichState {
+                walker_id: 5, body_kind: NpcBodyKind::CompanionDog, ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert_eq!(cap_walkers(&mut frame, Vec3::ZERO, 1), 2);
+        let row = &frame.regions[0];
+        assert_eq!(row.walkers.len(), 1);
+        assert_eq!(row.walkers[0].id, 7);
+        assert_eq!(row.walker_looks, [WalkerLook { id: 7, birth: 47, cast_page: true }]);
+    }
+
+    #[test]
+    fn shot_walker_cap_preserves_order_and_traffic_across_origins_and_ties() {
+        use eo_sim::output::{AgentBuffer, AgentInstance, CorridorInstance, KIND_WALKER_BASE};
+        let walker = |id, x| AgentInstance {
+            id,
+            pos: [x, 0., 0.],
+            kind: KIND_WALKER_BASE,
+            ..Default::default()
+        };
+        let mut frame = eo_sim::world::Frame::default();
+        frame.regions.push(AgentBuffer {
+            origin: [100., 0.],
+            walkers: vec![walker(8, 3.), walker(4, 1.), walker(3, -1.)],
+            vehicles: vec![AgentInstance::default()],
+            ..Default::default()
+        });
+        frame.corridor.push(CorridorInstance::default());
+        frame.corridor.push(CorridorInstance {
+            pos: [100., 0., 0.],
+            kind: KIND_WALKER_BASE,
+            ..Default::default()
+        });
+        let eye = Vec3::new(100., 2., 0.);
+        let mut two = frame.clone();
+        assert_eq!(cap_walkers(&mut two, eye, 2), 4);
+        assert_eq!(two.regions[0].walkers, [walker(3, -1.)]);
+        assert_eq!(two.corridor.len(), 2);
+        let mut three = frame.clone();
+        assert_eq!(cap_walkers(&mut three, eye, 3), 4);
+        assert_eq!(three.regions[0].walkers, [walker(4, 1.), walker(3, -1.)]);
+        assert_eq!(cap_walkers(&mut frame, eye, 0), 4);
+        assert!(frame.regions[0].walkers.is_empty());
+        assert_eq!(frame.regions[0].vehicles.len(), 1);
+        assert_eq!(frame.corridor.len(), 1);
     }
 
     #[test]
