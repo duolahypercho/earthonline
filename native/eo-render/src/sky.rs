@@ -3928,7 +3928,9 @@ impl SkyGpu {
         // (`lights_out`, true_sources.rs) no lamp of any list, near or far, and no cached lamp light
         if crate::true_sources::lights_out() {
             o.lights = false;
-            crate::light_by_cause::everywhere(crate::light_by_cause::LAMP);
+            for cause in [crate::light_by_cause::LAMP, crate::light_by_cause::SUN, crate::light_by_cause::STATIC] {
+                crate::light_by_cause::everywhere(cause);
+            }
         }
         s.regional = regional;
         if regional {
@@ -4728,6 +4730,14 @@ impl SkyGpu {
                 v[..3].fill(0.0);
             }
             u.spare[3] = 0.0;
+            // the sky's own scale (its tables are per unit sun), the moon, stars and the city's glow
+            u.atmo[3] = 0.0;
+            u.glow_c = [0.0; 4];
+            u.glow_l = [0.0; 4];
+            u.amb_top[3] = 0.0;
+            for v in [&mut u.moon, &mut u.stars, &mut u.night, &mut u.sun_glint] {
+                v[..3].fill(0.0);
+            }
         }
         if bore_open_loop.is_some() || s.portal_meter.lift_ev > 0.0 {
             if camera_on(&o) && crate::structures::portal_exposure_enabled() {
