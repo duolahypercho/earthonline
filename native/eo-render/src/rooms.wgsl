@@ -4955,6 +4955,22 @@ fn nt_tenant(group: u32, fl: i32, office: bool) -> vec3<f32> {
     }
     let size = 1 + i32(wl_h(group, 1, 701u) * 2.99);
     let tenant = (fl + i32(wl_h(group, 0, 702u) * 3.0)) / size;
+    if (OW_ON) {
+        // (`--one-window-rule`) warm (about 2800 K), neutral (4000 K) or cool (6000 K) lamps: a
+        // tower has its own (45, 30, 25 %), and two tenants in five fit their own. One balance
+        // round a 4000 K mean drew most far towers one grey white (INFERRED shares and colours).
+        var roll = wl_h(group, 0, 703u);
+        if (wl_h(group, tenant, 704u) < 0.4) {
+            roll = wl_h(group, tenant, 708u);
+        }
+        var c = vec3<f32>(1.0, 0.62, 0.30);
+        if (roll > 0.75) {
+            c = vec3<f32>(0.62, 0.82, 1.0);
+        } else if (roll > 0.45) {
+            c = vec3<f32>(1.0, 0.93, 0.82);
+        }
+        return c / dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)) * (0.75 + 0.5 * wl_h(group, tenant, 707u));
+    }
     let k = clamp(2900.0 + 1700.0 * wl_h(group, 0, 703u) + 1800.0 * (wl_h(group, tenant, 704u) - 0.5), 2700.0, 5000.0);
     let r = wl_h(group, tenant, 705u);
     var level = 0.7 + 0.6 * wl_h(group, tenant, 707u);
