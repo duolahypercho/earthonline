@@ -3,7 +3,7 @@
 //!
 //! ```json
 //! "player": {"at": [x, z], "y": 42.9, "heading": 90, "pitch": -4,
-//!   "car": {"at": [x, z], "heading": 0, "model": "sedan"},
+//!   "car": {"at": [x, z], "heading": 0, "model": "sedan", "seated": false, "speed_kmh": 0},
 //!   "steps": [
 //!     {"do": "wait", "s": 1.5},
 //!     {"do": "turn", "heading": 180, "pitch": -2, "s": 2},
@@ -61,6 +61,12 @@ struct Parked {
     at: [f64; 2],
     heading: f64,
     model: Option<String>,
+    /// The take starts in its driver's seat (a take that goes on from a drive).
+    #[serde(default)]
+    seated: bool,
+    /// Its speed at the first frame, when seated.
+    #[serde(default)]
+    speed_kmh: f64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -199,12 +205,28 @@ impl Foot {
             let at = DVec3::new(car.at[0], cw.surface_beside(start, car.at[0], car.at[1]), car.at[1]);
             cw.load_blocking(at, 96.0);
             player.spawn_config = config;
-            player.spawn_vehicle_with_config(&mut cw, config, at, yaw_of(car.heading));
+            let slot = player.spawn_vehicle_with_config(&mut cw, config, at, yaw_of(car.heading));
+            if car.seated {
+                player.enter_vehicle(slot);
+                for _ in 0..60 {
+                    player.fixed_step(&mut cw, &StepInput { handbrake: true, ..Default::default() });
+                }
+                if car.speed_kmh > 0.0 {
+                    player.vehicles[slot].launch(&mut cw, car.speed_kmh / 3.6);
+                }
+            }
         }
         let pitch = -spec.pitch.to_radians();
         player.pitch = pitch;
         let view = CameraView { eye: start + DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M), forward: DVec3::new(yaw.sin(), 0.0, yaw.cos()), fov_deg: f64::from(eo_render::camera::GAME_FOV_Y_DEG), body_visible: false, roll: 0.0 };
         Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), prompt: None, troubles: vec![], ridden: (0, false), rail_s: None, pilot: None, view, ray: None, step: 0, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
+    }
+
+    /// The body held at its start while the houses round it open (a seated one stays seated).
+    fn stand_at(&mut self, at: DVec3) {
+        if self.player.mode == Mode::OnFoot {
+            self.player.character.teleport_feet(at);
+        }
     }
 
     /// Before the first frame: the house the body stands in opened and its floor solid, the
@@ -214,7 +236,7 @@ impl Foot {
         let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(timeout_s);
         let mut at_rest = 0;
         while at_rest < 30 {
-            self.player.character.teleport_feet(at);
+            self.stand_at(at);
             let cam = self.camera(io.args.far);
             let arrived = io.models.furniture_in().is_none_or(|there| there);
             self.before_pump(io, &cam);
@@ -231,9 +253,9 @@ impl Foot {
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        self.player.character.teleport_feet(at);
+        self.stand_at(at);
         for _ in 0..30 {
-            self.player.fixed_step(&mut self.cw, &StepInput::default());
+            self.player.fixed_step(&mut self.cw, &StepInput { handbrake: true, ..Default::default() });
         }
         let feet = self.player.position(&self.cw);
         ensure!((feet.y - at.y).abs() < 1.0, "player: nothing to stand on at {at:?} (fell to {:.2})", feet.y);
@@ -682,6 +704,7 @@ mod tests {
         let ferry = eo_landmarks::ferry_interior::build_structures(crate::city_heroes::ferry_building_base_y(&level));
         let paving = crate::agents::footway_decks(&ferry);
         // the trains as the game loads them, where a clip has a rail clock
+        crate::subway_life::init_capture_layout(&cpu.elevation);
         let mut lib = eo_agents::library::Library::default();
         let rail = eo_player::train_cab::on().then(|| crate::trains::Network::load(&mut lib, &cpu.paths.repo_root, None, eo_agents::feed::Ground::Flat).unwrap());
         let mut troubles = vec![];
@@ -719,7 +742,7 @@ mod tests {
                 // the houses round the start open before the body is let go
                 let at = DVec3::new(ax, foot.player.position(&foot.cw).y, az);
                 for _ in 0..90 {
-                    foot.player.character.teleport_feet(at);
+                    foot.stand_at(at);
                     open(&mut foot.doors, at, &mut foot.cw);
                 }
                 let seconds = clip["seconds"].as_f64().unwrap();
@@ -730,6 +753,12 @@ mod tests {
                     foot.rail_s = clip["rail_time_s"].as_f64().map(|t| t + i as f64 / 60.0);
                     foot.step(None, None, Some(&mut open), rail.as_ref());
                     let f = foot.player.position(&foot.cw);
+                    if let Some(a) = foot.player.aboard.as_ref().filter(|_| foot.step != step) {
+                        // the doorways as they stand now, 1.2 m outside: where a walk out goes
+                        let side = a.car.open_side();
+                        let outs: Vec<String> = a.car.shell.doors.iter().filter(|d| d.side == side).map(|d| { let p = a.car.to_world(DVec3::new(side * (a.car.shell.half_width + 1.2), a.car.shell.floor, d.middle())); let q = a.car.to_world(DVec3::new(0.0, a.car.shell.floor, d.middle())); format!("in ({:.2}, {:.2}) out ({:.2}, {:.2}, {:.2})", q.x, q.z, p.x, p.y, p.z) }).collect();
+                        eprintln!("{name}    at step {} aboard, doors: {}", foot.step, outs.join("; "));
+                    }
                     if foot.step != step || i % 120 == 0 {
                         step = foot.step;
                         eprintln!("{name} {:6.2} s step {step:2} at ({:.2}, {:.2}, {:.2}) {}{}", i as f64 / 60.0, f.x, f.y, f.z, foot.record()["mode"], foot.prompt().map_or(String::new(), |p| format!(" [{} {}]", p.0, p.1)));
@@ -807,6 +836,7 @@ mod tests {
         let gates: Vec<String> = roster.concourse.fare_lines.iter().flat_map(|l| &l.gates).map(|g| format!("{} ({:.1}, {:.1}) paid ({:.2}, {:.2})", g.id, g.center[0], g.center[1], g.paid_dir[0], g.paid_dir[1])).collect();
         eprintln!("gates: {}", gates.join("; "));
         let _life = crate::subway_life::SubwayLife::from_parts(roster, Vec::new(), &mut cw);
+        crate::subway_life::init_capture_layout(&elevation);
         let mut lib = eo_agents::library::Library::default();
         let rail = crate::trains::Network::load(&mut lib, &paths.repo_root, None, eo_agents::feed::Ground::Flat).unwrap();
         for r in eo_landmarks::trains::routes().unwrap().iter().filter(|r| r.line == "N" || r.line == "T") {
