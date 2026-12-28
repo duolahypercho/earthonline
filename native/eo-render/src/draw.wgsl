@@ -2170,6 +2170,11 @@ fn street_paint_surface(in: VOut, m: Material, n: vec3<f32>, dpx_raw: vec3<f32>,
                 ssl_paint(&s, in, in.aux.y * 6.35, dpx, dpy);
             }
 // sf:end
+            // (`--true-sources`, street_retro.rs) the beads in white and yellow lane paint, where
+            // it is not worn to the asphalt; the coloured resin surfacing carries none
+            if (TRUE_SOURCES && paint_kind == 7u && !post && !is_colored_lane) {
+                sky_retro = vec4<f32>(clamp((s.albedo - vec3<f32>(0.10)) / 0.55, vec3<f32>(0.0), vec3<f32>(1.0)), 2.0);
+            }
 // sf:PROCEDURAL_AA+
             if (paint_kind == 7u && !post && !area && gg > 0.0025) {
                 let an_p = in.aux.y * 6.35;

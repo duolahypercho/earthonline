@@ -2436,6 +2436,10 @@ fn pr_aged_sign_front(
     //    (headlights & streetlamps reveal aged patches cleanly against glowing intact sheeting).
     let retro_viewer = paint_bolts && fa < 1.0 && (pr.mode.z & PR_F_RETRO_VIEWER) != 0u;
     // (`--true-sources`) sheeting only returns a lamp that reaches it: no kick of its own
+    if (TRUE_SOURCES) {
+        let wear_r = clamp(edge_peel * 0.96 + rust_vis * 1.10 + grime * 0.75 + chalk_patch * 0.52 + craze * 0.88 + max(sticker, bird) * 0.95 + scuff * 0.42, 0.0, 1.0);
+        sky_retro = vec4<f32>(clamp(alb / 0.75, vec3<f32>(0.0), vec3<f32>(1.0)) * (1.0 - clamp(wear_r * 0.90, 0.0, 0.93)), 1.0);
+    }
     if (!TRUE_SOURCES && skyu.night.x > 0.05 && !retro_viewer) {
         let wear_tot = clamp(
             edge_peel * 0.96 + rust_vis * 1.10 + grime * 0.75 + chalk_patch * 0.52 + craze * 0.88

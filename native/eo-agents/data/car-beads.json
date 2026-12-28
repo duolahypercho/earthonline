@@ -1,0 +1,16 @@
+{
+ "schema": "eo-material-records/1",
+ "set": "car-beads",
+ "about": "(--rain-beads) The drops standing on car paint: values agents_draw.wgsl draws with, recorded as they are.",
+ "records": [
+  {
+   "id": "car/rain/beads",
+   "master": "paint",
+   "note": "Drops on a parked or slow car's lacquer: one in most cells of this size, faded out before a drop is under a pixel",
+   "params": {
+    "cell_m": {"value": 0.014, "unit": "m", "wgsl": "AG_BEAD_CELL_M", "source": "estimate: drops of 2 to 5 mm radius, one in most 14 mm cells"},
+    "fade_m": {"value": [3.5, 9.0], "unit": "m", "wgsl": "AG_BEAD_FADE_M", "source": "estimate: the distances a drop fades between, before it is smaller than a pixel"}
+   }
+  }
+ ]
+}
