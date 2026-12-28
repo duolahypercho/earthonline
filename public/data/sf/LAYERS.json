@@ -1142,10 +1142,10 @@
  },
  "crate_table_counts": {
   "tables": 157,
-  "no_notice": 44,
-  "no_licence": 4,
+  "no_notice": 36,
+  "no_licence": 3,
   "no_reader": 15,
-  "digest_differs_from_notice": 15
+  "digest_differs_from_notice": 0
  },
  "crate_table_gaps": {
   "no_notice": [
@@ -1155,14 +1155,8 @@
    "native/assets/polo-perimeter-lidar.json",
    "native/assets/roof-colours-v1.bin.gz",
    "native/assets/sf-decks-v1.json",
-   "native/assets/sf-night-lights.json",
-   "native/assets/sf-tower-outlines.json",
-   "native/assets/sf-tower-records.json",
    "native/eo-agents/data/agents-js.json",
-   "native/eo-agents/data/car-beads.json",
    "native/eo-agents/data/fleet-v4.json",
-   "native/eo-agents/data/fleet-v5.json",
-   "native/eo-agents/data/rail-levels.json",
    "native/eo-assets/data/authored-placement.json",
    "native/eo-assets/data/kit-material-specs.json",
    "native/eo-kit/data/district-era-prior.data.js",
@@ -1182,8 +1176,6 @@
    "native/eo-props/data/veg-budget.json",
    "native/eo-render/data/facade-oracle.json",
    "native/eo-render/data/turf-presets.json",
-   "native/eo-render/src/bluff_relief.wgsl.inc",
-   "native/eo-render/src/wild_slopes.wgsl.inc",
    "native/eo-sim/data/sf-window-oracle.json.gz",
    "native/eo-street/data/street-city.json.gz",
    "native/eo-street/data/street-material.json",
@@ -1197,7 +1189,6 @@
   "no_licence": [
    "native/assets/100style-manifest.json",
    "native/assets/animal-sounds-owner.json",
-   "native/assets/sf-lit-crowns.json",
    "native/eo-landmarks/data/plaza-surveys.json"
   ],
   "no_reader": [
@@ -1217,23 +1208,7 @@
    "native/eo-water/data/tide-level-check.txt",
    "scripts/world-data/sources/sf-frontage-area-traits.json"
   ],
-  "digest_differs_from_notice": [
-   "native/eo-agents/data/car-age.json",
-   "native/eo-agents/data/car-decal-frames.json",
-   "native/eo-agents/data/car-decals-atlas.json",
-   "native/eo-agents/data/car-decals-atlas.provenance.json",
-   "native/eo-agents/data/car-decals.json",
-   "native/eo-agents/data/car-finishes.json",
-   "native/eo-agents/data/car-glass.json",
-   "native/eo-agents/data/car-lamps.json",
-   "native/eo-agents/data/studio-cars.json",
-   "native/eo-agents/data/vehicle-cages.json",
-   "native/eo-agents/data/vehicle-cages.provenance.json",
-   "native/eo-agents/data/vehicle-masks.json",
-   "native/eo-agents/data/vehicle-masks.provenance.json",
-   "native/eo-agents/data/vehicle-treads.json",
-   "native/eo-agents/data/vehicle-treads.provenance.json"
-  ]
+  "digest_differs_from_notice": []
  },
  "crate_tables": [
   {
@@ -1807,9 +1782,11 @@
    "bytes": 1459,
    "sha256": "adbd4780137cd2a5030674b984a54cd893561664610c0f44438d379182eb519d",
    "notice": "native/assets/sf-lit-crowns.NOTICE.txt",
-   "licences": null,
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "adbd4780137cd2a5030674b984a54cd893561664610c0f44438d379182eb519d",
+   "digest_matches_notice": true,
    "retrieved": [
     "2026-12-26"
    ],
@@ -1852,10 +1829,13 @@
    "files": 1,
    "bytes": 15307,
    "sha256": "cba48d893a446e1a46589fc189c67566b718178ce20eae98108d290ab1d198cb",
-   "notice": null,
-   "licences": null,
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
+   "notice": "native/assets/sf-night-lights.NOTICE.txt",
+   "licences": [
+    "ODbL-1.0",
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "cba48d893a446e1a46589fc189c67566b718178ce20eae98108d290ab1d198cb",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -1869,13 +1849,15 @@
    "files": 1,
    "bytes": 5932,
    "sha256": "4175a9a4eafc3841e65732f2991c0864a67d3cac59c4b6c3b476269c4f0ee6c8",
-   "notice": null,
-   "licences": null,
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
+   "notice": "native/assets/sf-tower-outlines.NOTICE.txt",
+   "licences": [
+    "ODbL-1.0"
+   ],
+   "recorded_output_sha256": "4175a9a4eafc3841e65732f2991c0864a67d3cac59c4b6c3b476269c4f0ee6c8",
+   "digest_matches_notice": true,
    "retrieved": null,
-   "builder": null,
-   "builder_in_repo": null,
+   "builder": "native/tools/tower_outlines.py",
+   "builder_in_repo": true,
    "readers": [
     "eo-data"
    ],
@@ -1888,13 +1870,16 @@
    "files": 1,
    "bytes": 45806,
    "sha256": "d252d2d2cab273cea2c9b0bc34b7b8f3c3ad6e76d943c6d40aa5f579d4aa9119",
-   "notice": null,
-   "licences": null,
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
+   "notice": "native/assets/sf-tower-records.NOTICE.txt",
+   "licences": [
+    "ODbL-1.0",
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "d252d2d2cab273cea2c9b0bc34b7b8f3c3ad6e76d943c6d40aa5f579d4aa9119",
+   "digest_matches_notice": true,
    "retrieved": null,
-   "builder": null,
-   "builder_in_repo": null,
+   "builder": "native/tools/towers_table.py",
+   "builder_in_repo": true,
    "readers": [
     "eo-data",
     "eo-kit"
@@ -1997,8 +1982,8 @@
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "e1031b8511125549817bdcec620bc8310fa77bb889656f18343c4fecae1bf2f6",
-   "digest_matches_notice": false,
+   "recorded_output_sha256": "140de12c7171f2aa8555b02aac887b10b7df3488e57b19e1813aba8a1cd6caff",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -2015,10 +2000,12 @@
    "files": 1,
    "bytes": 715,
    "sha256": "0f9c2c6afdf3ea0c18d402fb4696881d6e86fdcf39e61de12ee9804bef165e37",
-   "notice": null,
-   "licences": null,
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
+   "notice": "native/eo-agents/data/car-beads.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "0f9c2c6afdf3ea0c18d402fb4696881d6e86fdcf39e61de12ee9804bef165e37",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -2062,8 +2049,8 @@
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "9ffae469e3da9fbbfcce3c08c3585a5e5df4ca981ba2632335f4fba241ac5302",
-   "digest_matches_notice": false,
+   "recorded_output_sha256": "f8da5a304874e15870dcba761436a2a9756df25aa14c5beb2d59f87c143ffe40",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -2084,8 +2071,8 @@
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "29e9324fd31c546a0f4d0fcc9303b715082e9ce69321613c5da68bd589042d8f",
-   "digest_matches_notice": false,
+   "recorded_output_sha256": "44c8d487400c45bc714d16c11588bbc9020be3978d419c6b75262469d598fff3",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -2107,8 +2094,8 @@
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "b146de6e649c88e537e8389ef7051be9bb7a23f0d6d9a882aca896c42d49c8c6",
-   "digest_matches_notice": false,
+   "recorded_output_sha256": "e95310c7ca014f38970f51e34fb83ea75552423c4786da2587475f5688c16f65",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -2126,8 +2113,8 @@
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "4a7f610970f6cf5756fcb5b6c1d24483430aa5da6e8602eec45bd4dc563a2c61",
-   "digest_matches_notice": false,
+   "recorded_output_sha256": "2b2058a5607395b4f1399495ec7579cfe5fee9031b46b95de799fedd8ce567e3",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -2148,8 +2135,8 @@
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "f6714fca87f7b9066119d5088da7180614d30aaa55b00d174e2bcfabfe40ec41",
-   "digest_matches_notice": false,
+   "recorded_output_sha256": "5371ddaab3f01120b153d53089937fc24cca66fb082fcd65c99473973f78a1c8",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -2172,8 +2159,8 @@
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "a2a0b34c1933820324a36189a38ff75762543c208997ebcf8f9654d714becc0b",
-   "digest_matches_notice": false,
+   "recorded_output_sha256": "5c97b999ac755a228fe65d3bdcba667e9cf3615f686dc8d56ac0e3b47e432d6c",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -2194,8 +2181,8 @@
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "64335c6b41ea1d1c47529a863ac432c0327677b97c3faac3770de431ff863b1d",
-   "digest_matches_notice": false,
+   "recorded_output_sha256": "133b199852e187dc0e6a5ac9e2bfa9b3753517807ad0065b68e872862c024a99",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -2299,13 +2286,15 @@
    "files": 1,
    "bytes": 1341,
    "sha256": "1001f302552d809cea67ca8c0381397fa3082ef4f81841eea6a711236e8d5a10",
-   "notice": null,
-   "licences": null,
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
+   "notice": "native/eo-agents/data/fleet-v5.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "1001f302552d809cea67ca8c0381397fa3082ef4f81841eea6a711236e8d5a10",
+   "digest_matches_notice": true,
    "retrieved": null,
-   "builder": null,
-   "builder_in_repo": null,
+   "builder": "scripts/assets/pin-fleet-v5.py",
+   "builder_in_repo": true,
    "readers": [
     "eo-agents",
     "eo-builtin"
@@ -2340,10 +2329,12 @@
    "files": 1,
    "bytes": 1864,
    "sha256": "396c744339c3b5b20cc4984a9e0a9e28a1cf01292db8ff3a21664c9837737e8d",
-   "notice": null,
-   "licences": null,
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
+   "notice": "native/eo-agents/data/rail-levels.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "396c744339c3b5b20cc4984a9e0a9e28a1cf01292db8ff3a21664c9837737e8d",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -2363,8 +2354,8 @@
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "a6e0433cedecff8e18f59e3b7ef2ceb56caf294a8c547917e02716d23cfde946",
-   "digest_matches_notice": false,
+   "recorded_output_sha256": "6c8c21c0330a7eac65d59e5a62677b9cd9ed1375a3ff5d703816d686625c9452",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": "scripts/assets/studio-cars/build.py",
    "builder_in_repo": true,
@@ -2384,8 +2375,8 @@
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "4e7398f249be90afb2188273a6eab6a2f9412f24ace2b2cb51ec2437293641f2",
-   "digest_matches_notice": false,
+   "recorded_output_sha256": "8f2959238847fe334018f62129d3c2a015151685273393bbd4efd872eaa1bd30",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -2406,8 +2397,8 @@
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "55656dba81cc3e64cc3afd50afd88ae77a647c2e49fee2ba84e5930d8fa2fa2c",
-   "digest_matches_notice": false,
+   "recorded_output_sha256": "248f0fbfad31ff1f778f2300a9acb45814076d80c12aa6219404b460840aa46f",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -2425,8 +2416,8 @@
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "0afdd7e137d0dae6c13d1d941be1933a0dd46ad56066f7601a9429808e3ac40b",
-   "digest_matches_notice": false,
+   "recorded_output_sha256": "dc0daac25acc99b78cdccfa7edfe7f7d8c7bdd58a87a2b4a686e985aca882fe5",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -2448,8 +2439,8 @@
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "658c5957ccff3c675039003f6f83fe2d8481469e5c8d81a8dc107dbfca0312c8",
-   "digest_matches_notice": false,
+   "recorded_output_sha256": "9c617cc54d287af14b0496d727f9ceadc588a307e4d63a7e9038f7633d1c4c4e",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -2467,8 +2458,8 @@
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "ce8ef806f80b2131d293649f8a09e10787cab05073e5ad95166024d684420848",
-   "digest_matches_notice": false,
+   "recorded_output_sha256": "0d77398e8b67d51d0f7e71ee6a7bd639652e0d06d21ac3c5b4e3eb5bcf815db9",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -2490,8 +2481,8 @@
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "010bbdaa64b27ea6b7468fa5e37c162b5d256138326caf1cb7429abe8b3adda0",
-   "digest_matches_notice": false,
+   "recorded_output_sha256": "f0d5bd965fa6a9a0c593f67e15ed3cf21b8a0edb2c552f65fa2fbf2ad4fe58f6",
+   "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
@@ -3956,8 +3947,10 @@
    "files": 1,
    "bytes": 6558,
    "sha256": "b2dfcd4c96133aaaa7bd5ae8ae14f7eb16128dae31eada66f4f0eab56cde3d24",
-   "notice": null,
-   "licences": null,
+   "notice": "native/eo-render/src/bluff_relief.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
    "recorded_output_sha256": null,
    "digest_matches_notice": null,
    "retrieved": null,
@@ -4018,8 +4011,10 @@
    "files": 1,
    "bytes": 4669,
    "sha256": "f41ab7fd6880907c9424d6e83d9d10f9ea9ec92e3e0ea4a09d90b32184cef8c5",
-   "notice": null,
-   "licences": null,
+   "notice": "native/eo-render/src/wild_slopes.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
    "recorded_output_sha256": null,
    "digest_matches_notice": null,
    "retrieved": null,

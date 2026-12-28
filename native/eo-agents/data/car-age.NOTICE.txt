@@ -2,4 +2,4 @@ Age and wear records for the cars (eo-agents automotive/wear.rs). Original work 
 
 Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
 
-Output sha256: e1031b8511125549817bdcec620bc8310fa77bb889656f18343c4fecae1bf2f6 (car-age.json)
+Output sha256: 140de12c7171f2aa8555b02aac887b10b7df3488e57b19e1813aba8a1cd6caff (car-age.json)

@@ -1,0 +1,4 @@
+rail-levels.json: the light levels of the trains' own lamps and of the halls round them (eo-agents automotive/records.rs, the rail part of agents_draw.wgsl). Every value names its basis in its record; those marked estimate have no source.
+
+Licence: Apache-2.0 (original work of Earth Online contributors).
+Output sha256: 396c744339c3b5b20cc4984a9e0a9e28a1cf01292db8ff3a21664c9837737e8d (rail-levels.json)

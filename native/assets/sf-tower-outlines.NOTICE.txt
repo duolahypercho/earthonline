@@ -3,3 +3,6 @@ OpenStreetMap extract by tools/tower_outlines.py.
 Map data (c) OpenStreetMap contributors, Open Database License (ODbL) 1.0,
 https://www.openstreetmap.org/copyright. Heights are from the tower table
 (sf-tower-records.json and its notice).
+
+Built by native/tools/tower_outlines.py
+Output sha256: 4175a9a4eafc3841e65732f2991c0864a67d3cac59c4b6c3b476269c4f0ee6c8 (sf-tower-outlines.json)

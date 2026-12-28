@@ -2,4 +2,4 @@ The cars' finish and master look records (eo-agents automotive/records.rs; Docs/
 
 Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
 
-Output sha256: f6714fca87f7b9066119d5088da7180614d30aaa55b00d174e2bcfabfe40ec41 (car-finishes.json)
+Output sha256: 5371ddaab3f01120b153d53089937fc24cca66fb082fcd65c99473973f78a1c8 (car-finishes.json)

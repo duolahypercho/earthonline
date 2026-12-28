@@ -2,5 +2,7 @@ Pin and provenance of the baked wear masks (eo-agents automotive/masks.rs; Docs/
 
 Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
 
-Output sha256: 0afdd7e137d0dae6c13d1d941be1933a0dd46ad56066f7601a9429808e3ac40b (vehicle-masks.json)
-Output sha256: 658c5957ccff3c675039003f6f83fe2d8481469e5c8d81a8dc107dbfca0312c8 (vehicle-masks.provenance.json)
+Output sha256: dc0daac25acc99b78cdccfa7edfe7f7d8c7bdd58a87a2b4a686e985aca882fe5 (vehicle-masks.json)
+Output sha256: 9c617cc54d287af14b0496d727f9ceadc588a307e4d63a7e9038f7633d1c4c4e (vehicle-masks.provenance.json)
+
+Measured from or baked on the bodies' own meshes. The body shape of deliveryVan comes from an AI model (see studio-cars.NOTICE.txt): AI-generated; not to be used for training AI.

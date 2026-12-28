@@ -1,0 +1,4 @@
+car-beads.json: the size and fade distances of the rain drops drawn standing on car paint (--rain-beads; eo-agents automotive/records.rs, agents_draw.wgsl). Every value is marked estimate in its record; none is taken from a source.
+
+Licence: Apache-2.0 (original work of Earth Online contributors).
+Output sha256: 0f9c2c6afdf3ea0c18d402fb4696881d6e86fdcf39e61de12ee9804bef165e37 (car-beads.json)
