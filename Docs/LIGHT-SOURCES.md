@@ -1,0 +1,28 @@
+# Light sources: how a thing may shine
+
+**The rule.** Light leaving a surface is what it reflects of the light that reaches it, plus its own light only if it is a real light source.
+
+Real sources: the sun, moon, stars and sky; lamps and tubes (the glowing part, not the housing); signal, vehicle and plate lamps that are on; lit signs and screens; flames.
+
+Not allowed: a constant ambient, a floor or fill, a lift of dark colours, day colour kept at night, a painted glow, a raised albedo to look lit, emission on a thing that is not a lamp. A window is lit because there is a lit room behind it. If a place is too dark, the answer is a lamp, more bounce or the camera's exposure.
+
+**Where the rule stands.** It is behind `--true-sources`, off by default. Parts of the engine still add light without a source (the street ground shaders have no term for the switch yet). The tests below have no recorded pass.
+
+## Adding a lamp
+
+- **In a room.** Build it with `shop_lights::interior_practical` (place, direction, colour), give it its lumens with `room_base::fitting`, put it on the daylight scale with `room_base::lamp` (or let `room_base::relight` take the lamps standing in the room). Colour from `room_base::lamp_colour(kelvin)`. See [INTERIORS.md](INTERIORS.md).
+- **On a street or a structure.** Add it to the lamp records that the frame's light lists are built from, with its real candela and colour, at the place of the glowing part.
+- **The glowing part.** Its emission is its own light. Multiply it by `1.0 - look.sources.x`, once, where the source is defined.
+- **Never** multiply a floor or a fill by that factor: it would hide what the test is looking for. Remove it, or replace it by a real source, under `TRUE_SOURCES` (WGSL) or `eo_render::true_sources::on()` (Rust).
+- Add a CPU test: with every source at zero, your light function returns exactly zero.
+
+## The lights-out test
+
+1. Start with `--true-sources` (the shader constant is set at start) and `--scene-light-capture`, which writes a linear picture, `<name>.scene.pfm`, in cd/m2, beside each PNG.
+2. Set the lab value `lights_out` to 1. It is read every frame and needs no shader rebuild. It puts out sun, moon, sky, sky glow, every lamp list, every emissive source and the light caches. A lab job takes it as a toggle: `"toggles": {"lights_out": "1"}`.
+3. Every pixel of the linear picture must be black. A pixel over 1e-5 is a thing that shines by itself; its surface kind names the shader.
+4. Run the places that differ: a street by day and night, a house from outside, a room, a shop, a station with a train, a large hall, downtown from above, a park, water, a driving car.
+
+With `--true-sources` off, the same test shows the old terms glowing. That is expected.
+
+A second test compares the game's picture with the engine's path tracer at the same exposure: the mean difference should be under 0.3 stop for each region (floor, wall, ceiling, facade, road, person, car).
