@@ -33,6 +33,7 @@ pub mod npc_voice; // (`--npc-voice`) real-time spatialized neural NPC voice & v
 pub mod radio;
 pub mod spatial;
 pub mod stream;
+pub mod track; // a clip's sound on the clip's own clock
 pub mod synth; // (`--audio-cues`) the procedural cues
 
 pub use bank::{Bank, ClipId};
@@ -105,6 +106,7 @@ pub struct Engine {
     next: u32,
     pub stats: Arc<Stats>,
     bank: Arc<OnceLock<Arc<Bank>>>,
+    heard: Option<std::collections::BTreeSet<ClipId>>,
     pub output: Output,
     stop: Arc<AtomicBool>,
     threads: Vec<std::thread::JoinHandle<()>>,
@@ -155,6 +157,7 @@ impl Engine {
             next: 1,
             stats: stats.clone(),
             bank: bank.clone(),
+            heard: None,
             output,
             stop: stop.clone(),
             threads: vec![],
@@ -177,17 +180,7 @@ impl Engine {
                     .name("eo-audio-load".into())
                     .spawn(move || {
                         worker_started();
-                        let mut b = match (root, bank::Manifest::embedded()) {
-                            (Some(r), Ok(m)) => Bank::load(&m, &r),
-                            (_, Err(err)) => Bank { errors: vec![format!("{err:#}")], ..Bank::empty() },
-                            (None, _) => Bank::empty(),
-                        };
-                        if procedural_cues {
-                            b.attach_procedural_cues(); // (`--audio-cues`)
-                        }
-                        for (m, r) in &extra {
-                            b.attach(m, r);
-                        }
+                        let mut b = Bank::assemble(root, procedural_cues, &extra);
                         if radio {
                             b.attach_radio();
                         }
@@ -245,6 +238,7 @@ impl Engine {
             next: 1,
             stats,
             bank: cell,
+            heard: None,
             output: Output::Null,
             stop: Arc::new(AtomicBool::new(false)),
             threads: vec![],
@@ -253,6 +247,15 @@ impl Engine {
             device_error: Arc::new(OnceLock::new()),
         };
         (e, Offline { mixer, worker })
+    }
+
+    /// Keep the clips played from now on ([`Engine::heard`]).
+    pub fn keep_heard(&mut self) {
+        self.heard = Some(Default::default());
+    }
+
+    pub fn heard(&self) -> Option<&std::collections::BTreeSet<ClipId>> {
+        self.heard.as_ref()
     }
 
     /// The bank once loaded.
@@ -284,6 +287,9 @@ impl Engine {
         }
         let id = self.next;
         self.next = self.next.wrapping_add(1).max(1);
+        if let (Some(heard), Source::Clip { clip, .. }) = (&mut self.heard, &p.source) {
+            heard.insert(*clip);
+        }
         if self.send(Cmd::Play { id, p }) { Handle(id) } else { Handle(0) }
     }
 
