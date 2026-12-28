@@ -3384,7 +3384,7 @@ fn check_mirror() {
         for word in ["textureSample", "textureLoad", "flags.y", "sky_ign", "clip.x", "clip.y"] {
             assert!(!body.contains(word), "the far column reads {word}");
         }
-        assert!(body.contains("sqrt(own * own + 0.36 * fp * fp)") && !body.contains("skyu.cam_fwd.xz"));
+        assert!(body.contains("sqrt(own * own + 0.36 * fp * fp)") && body.contains("fx_column_width(") && !body.contains("skyu.cam_fwd.xz"));
         // no column wider than its listed angle, and no wedge-shaped edge in the rest
         assert!(body.contains("let widest = l.pad * x / 3.0;") && body.contains("fx_column_rest(next, rel, he)"));
         // the light across the line: the same whatever the pixel's footprint
