@@ -459,6 +459,22 @@ const WORLD: &[Row] = &[
     ("true-crowns", &[]),
     ("lens-detail", &[]),
     ("city-clusters", &["city-bins"]),
+    // The repairs of 2026-12-28, judged together in the running game against the same shots before
+    // them. (`--history-sharp` is not here: with it fine detail flashes, README.)
+    ("true-sources", &[]),
+    ("true-floods", &[]),
+    ("carried-history", &[]),
+    ("canopy-shade", &[]),
+    ("true-layers", &[]),
+    ("thin-fade", &[]),
+    ("filtered-joints", &[]),
+    ("shop-depth", &[]),
+    ("ground-floors", &["shop-depth"]),
+    ("office-panes", &["window-rule"]),
+    ("home-evenings", &["window-rule"]),
+    ("one-window-rule", &["window-rule"]),
+    ("porch-lamps", &[]),
+    ("true-wet-streaks", &[]),
 ];
 
 /// What a tier without ray tracing leaves alone.
