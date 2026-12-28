@@ -174,6 +174,24 @@ mod tests {
         assert!(mean.abs() < 0.15, "{mean}");
     }
 
+    /// Grass under a clear high sun, a share of the sunlit grass: a sky that is 12 % of the light
+    /// on open level ground (ASSUMED, a clear noon's diffuse share), the crown's measured share of
+    /// sun and sky through it, and the sky round it. In a building's shade that hides a fifth of
+    /// the sky, and under one dense street crown that hides 60 % of it (both ASSUMED).
+    #[test]
+    fn true_sources_a_crown_passes_its_measured_share_of_the_sky() {
+        let [a, b] = crate::canopy::BEAM_TRANSMISSIVITY_IN_LEAF;
+        let t = 0.033f64;
+        assert!((t - 0.5 * (a + b)).abs() < 1e-9);
+        assert!(crate::wgsl!("rt_scene.wgsl").contains("const RT_CROWN_SKY: f32 = 0.033;"));
+        let (sky, sun) = (0.12, 0.88);
+        let open_shade = 0.8 * sky;
+        let cover = 0.6;
+        let under = (1.0 - cover) * sky + cover * t * sky + t * sun;
+        println!("open shade {:.1} %, under a crown {:.1} % of sunlit grass", 100.0 * open_shade, 100.0 * under);
+        assert!((0.08..=0.12).contains(&open_shade) && (0.05..=0.10).contains(&under));
+    }
+
     #[test]
     fn true_sources_city_shader_validates() {
         for on in [false, true] {

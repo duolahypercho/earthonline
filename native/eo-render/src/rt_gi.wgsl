@@ -402,6 +402,10 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
 // sf:end
 // lp:lc-radio-hit-end
+            // (`--true-sources`) the sky through a crown (rt_scene.wgsl `rt_crown_sky`)
+// sf:LIGHT_FIELD+
+            l = l + rt_sky_radiance(d) * rt_crown_sky(o, d, rt.fwd.w, h.flags);
+// sf:end
             open = 0.0;
 // sf:ENCLOSED_LIGHT+
         } else {
