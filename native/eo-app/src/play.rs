@@ -183,7 +183,7 @@ pub struct PlayGlobals {
     real_paving: Option<bool>,
     switchback_streets: Option<bool>,
     market_brick: Option<bool>,
-    people_motions: Option<bool>,
+    pub(crate) people_motions: Option<bool>,
     palm_detail: Option<bool>,
     mown_grass: Option<bool>,
     lawn_mix: Option<bool>,

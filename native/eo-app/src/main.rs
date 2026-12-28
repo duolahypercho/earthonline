@@ -2585,6 +2585,7 @@ Display, world, capture, streaming & hardware:\n\
     if play_look {
         let mut g = play::PlayGlobals::default();
         play::play_look_defaults(raw, &mut a, &mut g);
+        g.people_motions = Some(a.people_motions); // as `--play` sets it
         a.play_globals = Some(g);
     }
     play::daily_life_options(raw, &mut a);
