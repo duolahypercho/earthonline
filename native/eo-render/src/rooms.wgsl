@@ -4955,6 +4955,22 @@ fn nt_tenant(group: u32, fl: i32, office: bool) -> vec3<f32> {
     }
     let size = 1 + i32(wl_h(group, 1, 701u) * 2.99);
     let tenant = (fl + i32(wl_h(group, 0, 702u) * 3.0)) / size;
+    if (OW_ON) {
+        // (`--one-window-rule`) warm (about 2800 K), neutral (4000 K) or cool (6000 K) lamps: a
+        // tower has its own (45, 30, 25 %), and two tenants in five fit their own. One balance
+        // round a 4000 K mean drew most far towers one grey white (INFERRED shares and colours).
+        var roll = wl_h(group, 0, 703u);
+        if (wl_h(group, tenant, 704u) < 0.4) {
+            roll = wl_h(group, tenant, 708u);
+        }
+        var c = vec3<f32>(1.0, 0.62, 0.30);
+        if (roll > 0.75) {
+            c = vec3<f32>(0.62, 0.82, 1.0);
+        } else if (roll > 0.45) {
+            c = vec3<f32>(1.0, 0.93, 0.82);
+        }
+        return c / dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)) * (0.75 + 0.5 * wl_h(group, tenant, 707u));
+    }
     let k = clamp(2900.0 + 1700.0 * wl_h(group, 0, 703u) + 1800.0 * (wl_h(group, tenant, 704u) - 0.5), 2700.0, 5000.0);
     let r = wl_h(group, tenant, 705u);
     var level = 0.7 + 0.6 * wl_h(group, tenant, 707u);
@@ -5122,7 +5138,7 @@ fn wl_window_of(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool,
         // (`--one-window-rule`) lit or dark by the one rule; a lit window's level keeps the
         // storey mean `wl_storey_mean` draws far off
         on = select(0.0, 1.0, ow_lit(gf, fl, bay, office, work.w / 3600.0));
-        level = select(0.459, 0.508, office) * (0.6 + 0.8 * wl_h(gf, key, 913u)) / 0.9;
+        level = select(0.459, 0.508, office) * exp2(mix(-1.2, 0.9, wl_h(gf, key, 913u))) / (0.983 * 0.9);
     }
     var blind = 1.0;
     if (wl_h(gf, key, 311u) < WL_BLIND_SHARE && up > 1.0 - mix(0.2, 0.85, wl_h(gf, key, 312u))) {
@@ -5181,12 +5197,14 @@ fn wl_floor_light(group: u32, fl: i32, along: f32, office: bool, env: vec4<f32>,
 // their floor's mean, floors under one and a half pixels to the mean of four.
 fn wl_far_steady(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32, fy: f32, env: vec4<f32>, work: vec4<f32>, front: WlFace) -> vec3<f32> {
     let along = wl_along(pos, n);
-    let wide = clamp(3.0 * fx, 0.05, front.bay);
-    let high = clamp(3.0 * fy, 0.05, front.storey);
+    // (`--one-window-rule`) every window keeps its own state until it is about a pixel: under the
+    // storey's mean a tower's drawn panes all lit at one brightness, a full grid
+    let wide = clamp(select(3.0, 1.2, OW_ON) * fx, 0.05, front.bay);
+    let high = clamp(select(3.0, 1.2, OW_ON) * fy, 0.05, front.storey);
     // single windows while a bay is six pixels, all gone to their floor's light at three
     // (a window of 1.5 to 2 px)
-    let gone_x = smoothstep(front.bay / 6.0, front.bay / 3.0, fx);
-    let gone_y = smoothstep(front.storey / 8.0, front.storey / 3.5, fy);
+    let gone_x = smoothstep(front.bay * select(1.0 / 6.0, 0.7, OW_ON), front.bay * select(1.0 / 3.0, 1.4, OW_ON), fx);
+    let gone_y = smoothstep(front.storey * select(1.0 / 8.0, 0.7, OW_ON), front.storey * select(1.0 / 3.5, 1.4, OW_ON), fy);
     var light = vec3<f32>(0.0);
     if (gone_x < 1.0 && gone_y < 1.0) {
         let x = (along - 0.5 * wide) / front.bay;
