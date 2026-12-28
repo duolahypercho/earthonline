@@ -91,7 +91,8 @@ impl RtPathTraceConfig {
         cfg.pt_specular = sf.pt_specular;
         cfg.pt_reference = sf.pt_reference;
         if sf.pt_reference {
-            cfg.max_bounces = 4;
+            // (`--true-sources`) the reference keeps its bounces: nothing closes the sum for it
+            cfg.max_bounces = if crate::true_sources::on() { 8 } else { 4 };
             cfg.max_frames_stationary = 1024.0;
         }
         cfg

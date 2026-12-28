@@ -379,7 +379,10 @@ fn probe_state_bytes() -> u64 {
 pub fn sample_wgsl_at(group: u32) -> String {
     // read through `wgsl!` so a disk-shaders build takes the file from EO_SHADER_DIR
     let source = crate::look::sf_select(crate::wgsl!("radiance_cache_sample.wgsl"));
-    let source = native::sample(source);
+    let mut source = native::sample(source);
+    if crate::true_sources::on() {
+        source = crate::probe_seal::seal(source);
+    }
     if group == 3 { source } else { source.replace("@group(3)", &format!("@group({group})")) }
 }
 
