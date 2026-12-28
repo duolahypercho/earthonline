@@ -2678,7 +2678,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:SOURCE_LIGHTING+
         var nr_v = vec3<f32>(0.0);
 // sf:SOURCE_LIGHTING-
-        var nr_v = select(vec3<f32>(0.0), ag_aaa_night_refl(refl_v, in.world, night_w), night_w > 0.01);
+        var nr_v = select(vec3<f32>(0.0), ag_aaa_night_refl(refl_v, in.world, night_w), night_w > 0.01 && !TRUE_SOURCES);
 // sf:end
 // sf:ENCLOSED_LIGHT+
         nr_v = nr_v * lk_outdoor_visibility;
@@ -2703,11 +2703,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:ENCLOSED_LIGHT+
                 // The dome already includes sky visibility. Keep the local reflection in the
                 // covered fraction, and add the actual lamp glint once, even in a sealed room.
-                let tint_body = vec3<f32>(0.008, 0.015, 0.014) * max(lk_luma(live_env), 0.015 * lk_outdoor_visibility);
+                let tint_body = vec3<f32>(0.008, 0.015, 0.014) * max(lk_luma(live_env), select(0.015 * lk_outdoor_visibility, 0.0, TRUE_SOURCES));
                 let reflected = live_env * fv_v * g.s.ao + base_spec * (1.0 - lk_outdoor_visibility);
                 let refl_col = mix(base_spec, reflected, 0.88) + tint_body * (1.0 - fv_v) + l_glint * (1.0 - fog_w);
 // sf:ENCLOSED_LIGHT-
-                let tint_body = vec3<f32>(0.008, 0.015, 0.014) * max(lk_luma(live_env), 0.015);
+                let tint_body = vec3<f32>(0.008, 0.015, 0.014) * max(lk_luma(live_env), select(0.015, 0.0, TRUE_SOURCES));
                 let refl_col = mix(base_spec, live_env * fv_v * g.s.ao, 0.88) + tint_body * (1.0 - fv_v) + l_glint * (1.0 - fog_w);
 // sf:end
                 let a_g = select(clamp(max(c.a, 0.35), 0.35, 0.98), clamp(c.a, 0.04, 0.98), materials[in.material].thin_absorption > 0.0);
@@ -4680,7 +4680,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             if (rear && !parked) {
                 // the plate lamp, lit with the tail lamps.
                 let tail = mix(ag.lamp_tail.x, ag.lamp_tail.y, ag_lamp_night());
-                (*g).m.emissive = vec4<f32>(p.rgb * tail * AG_CAR_PLATE_LAMP, 0.0);
+                (*g).m.emissive = vec4<f32>(p.rgb * tail * AG_CAR_PLATE_LAMP * select(1.0, ag_lamp_night(), TRUE_SOURCES), 0.0);
 // sf:CAR_LAMP_MASTER+
                 // (`--car-lamp-master`, item 8) the plate under its lamp's illuminance (the
                 // record's design, `AG_CAR_PLATE_LX`: twice FMVSS 108 S7.7.13.2's 8 lx), a diffuse
