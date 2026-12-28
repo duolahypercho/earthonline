@@ -373,7 +373,12 @@ impl StationLights {
                     "tube_y" => INTERIOR_TUBE_Y_KIND,
                     _ => INTERIOR_TUBE_Z_KIND,
                 };
-                let mut lamp = interior_practical(l.pos, l.dir, l.color_rgb, l.candela, l.range_m, l.half_len_m, tube_kind, l.shadow);
+                // (`--lamps-stay-on-their-storey`) out of the trough of the storey above it
+                let mut pos = l.pos;
+                if eo_render::storey_lamps::launched() {
+                    pos[1] = eo_render::storey_lamps::under_floor(pos[1], self.volumes.iter().map(|v| v.floor_y as f32));
+                }
+                let mut lamp = interior_practical(pos, l.dir, l.color_rgb, l.candela, l.range_m, l.half_len_m, tube_kind, l.shadow);
                 // (`--interior-light`) a fluorescent row's lumens by its length
                 // and 4,000 K: the list's tubes are cool white (linear blue over green up to 1.09),
                 // which left the grey concrete blue
@@ -390,7 +395,7 @@ impl StationLights {
                 // (`--lamps-stay-on-their-storey`) `open`: where its light stops below
                 if eo_render::storey_lamps::launched() {
                     let floors = self.volumes.iter().map(|v| v.floor_y as f32);
-                    lamp.open = eo_render::storey_lamps::cut_height(l.pos[1], floors);
+                    lamp.open = eo_render::storey_lamps::cut_height(pos[1], floors);
                 }
                 lamp
             })
