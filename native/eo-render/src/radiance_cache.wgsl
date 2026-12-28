@@ -201,7 +201,8 @@ fn rc_eval_interior_practicals(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) ->
         if (vis < 0.5) {
             // Drop occluded dominant fixture and damp residual sum so probes behind solid
             // walls/slabs never leak practical light across rooms or station levels.
-            sum = max(sum - dom_rgb, vec3<f32>(0.0)) * 0.35;
+            // (`--true-sources`) the rest were not traced: none of them through that wall
+            sum = select(max(sum - dom_rgb, vec3<f32>(0.0)) * 0.35, vec3<f32>(0.0), TRUE_SOURCES);
         }
     }
     return (clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0)) / LK_PI) * sum;

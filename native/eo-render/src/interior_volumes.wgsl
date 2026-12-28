@@ -78,6 +78,52 @@ fn iv_empty() -> IvEval {
     );
 }
 
+// (`--true-sources`) Which space a lamp and a surface are in: the sky-sealed volumes' own
+// boxes, no fades (interior_volumes.rs `lamp_shares_space`, its mirror).
+fn iv_sealed_holds(i: u32, p: vec3<f32>, m: f32) -> bool {
+    let idx = i + iv_nu(p.y);
+    let yb = lx_interiors[idx].y_bounds_flags;
+    if (p.y < yb.x - max(m, 0.05) || p.y > yb.y + m + 0.1 || (u32(max(yb.z, 0.0) + 0.5) & IV_SEAL_SKY) == 0u) {
+        return false;
+    }
+    let oe = lx_interiors[idx].origin_extent;
+    let ib = lx_interiors[idx].inv_basis;
+    let dp = p.xz - oe.xy;
+    let q = vec2<f32>(dot(dp, ib.xy), dot(dp, ib.zw));
+    return oe.z > 0.0 && oe.w > 0.0 && all(q >= vec2<f32>(-m)) && all(q <= oe.zw + vec2<f32>(m));
+}
+
+// the first sealed volume holding `p`, or -1
+fn iv_room_at(p: vec3<f32>) -> i32 {
+    let n = iv_count();
+    if (n == 0u || !iv_possible(p, look.lx[53], look.lx[54], look.lx[55], look.lx[56], look.lx[57], look.lx[58])) {
+        return -1;
+    }
+    for (var i = 0u; i < n; i = i + 1u) {
+        if (iv_sealed_holds(i, p, 0.05)) {
+            return i32(i);
+        }
+    }
+    return -1;
+}
+
+// A surface in a sealed room takes only the lamps of a volume it is in. Outside every one, a
+// room's own fitting (`practical`) does not come through its walls; other lamps pass.
+fn iv_lamp_shares(room: i32, p: vec3<f32>, lamp: vec3<f32>, practical: bool) -> bool {
+    if (room < 0) {
+        return !practical || iv_room_at(lamp) < 0;
+    }
+    if (iv_sealed_holds(u32(room), lamp, 0.1)) {
+        return true;
+    }
+    for (var i = u32(room) + 1u; i < iv_count(); i = i + 1u) {
+        if (iv_sealed_holds(i, p, 0.05) && iv_sealed_holds(i, lamp, 0.1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Evaluate all active `lx_interiors` at `world` with lazy SSBO field loads (1 vec4 Y-cull
 // before XZ/payload reads) and early exit once a volume reaches full containment (`w >= 0.999`).
 // Zero storage reads when `iv_count() == 0u` (bit-identical outdoor `medium`).
