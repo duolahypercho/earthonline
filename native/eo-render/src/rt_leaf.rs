@@ -225,6 +225,8 @@ enum MaskKey {
     Albedo { layer: u32, mip: u32 },
     /// The big array's layer at mip 1.
     Big { layer: u32 },
+    /// (`--canopy-shade`) The vegetation atlas under a form's cover, hundredths (canopy/sprig_cover.rs).
+    Sprig { cover: i8 },
     /// No alpha (a plate, a layer that is not there): every texel passes.
     Opaque,
 }
@@ -236,7 +238,9 @@ fn mask_key(lib: &PropLibrary, material: u32) -> Option<MaskKey> {
     }
     // a negative layer reads layer 0, as the texture array clamps it
     let layer = m.layer.max(0) as u32;
-    Some(if (m.flags & P_BIG) != 0 {
+    Some(if crate::canopy::measured() && (m.flags & P_BIG) != 0 && m.layer == 0 && m.rough_flatten != 0.0 && lib.big_layers.first().is_some_and(|l| l.len() == (crate::props_lib::BIG_RES as usize).pow(2) * 4) {
+        MaskKey::Sprig { cover: (m.rough_flatten / crate::canopy::sprig_cover::STORE * 100.0).round() as i8 }
+    } else if (m.flags & P_BIG) != 0 {
         let big_ok = !lib.big_layers.is_empty() && lib.big_layers.iter().all(|l| l.len() == (crate::props_lib::BIG_RES as usize).pow(2) * 4);
         if big_ok && (layer as usize) < lib.big_layers.len() { MaskKey::Big { layer } } else { MaskKey::Opaque }
     } else if (m.flags & P_PLATE) != 0 || (layer as usize) >= lib.layers.len() {
@@ -395,6 +399,7 @@ fn cut_model(
                                 // (`--canopy-shade`) the cascades' cut of a sprig (props_shadow.wgsl)
                                 MaskKey::Big { layer: 0 } if crate::canopy::measured() => crate::canopy::shut_mask(alpha_mip(&lib.big_layers[0], crate::props_lib::BIG_RES as usize, crate::canopy::SPRIG_MIP, true, lib.alpha_test), lib.alpha_test),
                                 MaskKey::Big { layer } => alpha_mip(&lib.big_layers[layer as usize], crate::props_lib::BIG_RES as usize, 1, layer == 0 || (layer as usize == crate::props_lib2::survey_models::SPRAY_LAYER && crate::props_lib2::survey_models::has_sprays(&lib.big_layers, &lib.materials)), lib.alpha_test),
+                                MaskKey::Sprig { cover } => crate::canopy::sprig_cover::covered(&crate::canopy::shut_mask(alpha_mip(&lib.big_layers[0], crate::props_lib::BIG_RES as usize, crate::canopy::SPRIG_MIP, true, lib.alpha_test), lib.alpha_test), f32::from(cover) / 100.0),
                                 MaskKey::Opaque => unreachable!(),
                             };
                             let res = (alpha.len() as f64).sqrt() as u32;
