@@ -617,6 +617,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         Ok(cam)
     };
     // (`player`) the game played: settled where it starts, its camera the clip's
+    // (`player`: the walkers react to a body that bumps them, as in play; put back after)
+    let npc_interact = io.agents.npc_interact;
+    io.agents.npc_interact |= c.foot.is_some();
     let mut foot = c.foot.clone().map(|spec| clip_foot::Foot::start(world, io.args, spec, f64::from(aspect))).transpose().with_context(|| format!("clip {}", c.name))?;
     let cam0 = held(cam_at(0, io.agents.trains.as_ref())?, &drive);
     let cam0 = match &mut foot {
@@ -777,7 +780,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         let mut cam = held(cam_at(i, io.agents.trains.as_ref())?, &drive);
         if let Some(f) = &mut foot {
             if i > 0 {
-                f.step(io)?;
+                f.step(Some(io), Some(world), None);
             }
             f.draw(&mut io.agents);
             cam = f.camera(far);
@@ -976,11 +979,12 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             let rgba = match &mut hud {
                 Some(hud) => {
                     let car = drive.as_ref().map(|d| d.state());
-                    let (at, heading, kmh) = match car {
-                        Some((at, heading, kmh)) => (at, heading, Some(kmh)),
-                        None => ([f64::from(cam.eye.x), f64::from(cam.eye.z)], f64::from(cam.yaw), None),
+                    let (at, heading, kmh) = match (&foot, car) {
+                        (Some(f), _) => f.hud(),
+                        (None, Some((at, heading, kmh))) => (at, heading, Some(kmh)),
+                        (None, None) => ([f64::from(cam.eye.x), f64::from(cam.eye.z)], f64::from(cam.yaw), None),
                     };
-                    hud.over(io.ctx, &rgba, at, heading, io.renderer.look.time_of_day(), kmh)?
+                    hud.over(io.ctx, &rgba, at, heading, io.renderer.look.time_of_day(), kmh, foot.as_ref().and_then(|f| f.prompt()))?
                 }
                 None => rgba,
             };
@@ -1053,6 +1057,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         io.models.set_open_doors(None, None);
         crate::house_items::forget_walker(io.models.items.as_mut());
     }
+    io.agents.npc_interact = npc_interact;
     if drive.is_some() {
         io.agents.hide_near.clear();
         io.renderer.look.sky.car_fx.set(&io.ctx.device, glam::Mat4::IDENTITY, &[]);

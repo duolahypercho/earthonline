@@ -248,16 +248,26 @@ impl KitDoors {
     pub fn update(&mut self, dt: f64, feet: DVec3, cw: &mut CollisionWorld, kit: &KitRuntime) {
         self.started = false;
         let (Some(kc), Some(sw)) = (kit.kit_city(), kit.set.streets.clone()) else { return };
-        // the houses round the player (kit tiles of 128 m), their entries planned once
+        // the houses round the player (kit tiles of 128 m)
         let (tx, tz) = ((feet.x / eo_render::kit::KIT_TILE_M).floor() as i32, (feet.z / eo_render::kit::KIT_TILE_M).floor() as i32);
+        let round: Vec<u32> = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| (tx + dx, tz + dz)))
+            .filter_map(|key| kit.set.tile_of_key.get(&key))
+            .flat_map(|&t| kit.set.tiles[t as usize].buildings.iter().copied())
+            .collect();
+        self.update_round(dt, feet, cw, &kc, &sw, &round);
+    }
+
+    /// `update` for the buildings `round` the player: what a walk without the renderer calls.
+    pub(crate) fn update_round(&mut self, dt: f64, feet: DVec3, cw: &mut CollisionWorld, kc: &eo_kit::city::KitCity, sw: &eo_street::StreetWorld, round: &[u32]) {
+        self.started = false;
         let mut near: Vec<Arc<KitEntry>> = vec![];
-        // at most one house's entry planned a frame (a template's fit is ~1.5 ms; a block coming
-        // into range would plan a dozen in one frame): the rest wait for the frames after
+        // the houses' entries planned once, at most one a frame (a template's fit is ~1.5 ms; a
+        // block coming into range would plan a dozen in one frame): the rest wait for the frames after
         let mut planned_now = 0;
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let Some(&t) = kit.set.tile_of_key.get(&(tx + dx, tz + dz)) else { continue };
-                for &b in &kit.set.tiles[t as usize].buildings {
+        {
+            {
+                for &b in round {
                     let poly = &kc.records[b as usize].polygon;
                     if poly.is_empty() {
                         continue;
@@ -278,7 +288,7 @@ impl KitDoors {
                             continue;
                         }
                         planned_now += 1;
-                        let e = eo_render::enterable::kit_entry(&kc, &sw, b).map(Arc::new);
+                        let e = eo_render::enterable::kit_entry(kc, sw, b).map(Arc::new);
                         self.new_shops.extend(e.iter().filter(|e| crate::shops::is_shop(e)).cloned());
                         self.entries.insert(b, e);
                     }

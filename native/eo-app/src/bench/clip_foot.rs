@@ -17,7 +17,10 @@
 //! second and a half, which is printed), `turn` when its time is up, `use` is the E key,
 //! `car` the F key (ends when the body is in or out of the car), `drive` when the car is
 //! at the path's end. `heading` is a compass bearing (0 north, 90 east), `pitch` in
-//! degrees, up positive. After the last step the player stands.
+//! degrees, up positive. After the last step the player stands. The body meets traffic,
+//! people and trains, and the prompts are play's (on the frame with `"hud": true`).
+//! (A `ride` step, to stay in a train to the next stop and walk out, comes with
+//! `--train-boarding`.)
 
 use anyhow::{Context, Result, anyhow, ensure};
 use eo_player::routes::DrivePilot;
@@ -120,6 +123,15 @@ pub(super) struct Foot {
     hands: Option<crate::house_interact::HouseInteraction>,
     subway: Option<crate::subway_life::SubwayLife>,
     access: crate::car_access::CarAccess,
+    /// The traffic, people and moving solids the body meets, as play holds them.
+    traffic: eo_player::traffic::TrafficBodies,
+    people: eo_player::people_contact::PeopleBodies,
+    solids: eo_player::moving_solids::MovingSolids,
+    impacts: eo_player::impacts::Impacts,
+    /// The prompt play would show this frame (key, words).
+    prompt: Option<(String, String)>,
+    /// Walks that stood still and steps that could not be played.
+    troubles: Vec<String>,
     pilot: Option<DrivePilot>,
     view: CameraView,
     ray: Option<(DVec3, DVec3)>,
@@ -143,27 +155,6 @@ impl Foot {
         } else {
             None
         };
-        let y = spec.y.unwrap_or_else(|| world.elevation.ground(spec.at[0], spec.at[1]));
-        let mut start = DVec3::new(spec.at[0], y, spec.at[1]);
-        cw.load_blocking(start, pworld::LOAD_RADIUS_M);
-        if spec.y.is_none() {
-            start.y = cw.arrival_y(start.x, start.z);
-        }
-        let yaw = yaw_of(spec.heading);
-        let mut player = Player::new(start, yaw);
-        // play's own camera settings: the close third-person camera, the weighted drive camera
-        player.on_foot_cam.close_follow = true;
-        player.camera_feel = eo_player::camera::feel::FeelSwitches { on: true, no_shake: true };
-        player.step_blend = crate::agents::PLAYER_INTERP.load(std::sync::atomic::Ordering::Relaxed);
-        if let Some(car) = &spec.car {
-            let config = VehicleConfig { model: super::clip_drive::model(car.model.as_deref())?, ..Default::default() };
-            let at = DVec3::new(car.at[0], cw.surface_beside(start, car.at[0], car.at[1]), car.at[1]);
-            cw.load_blocking(at, 96.0);
-            player.spawn_config = config;
-            player.spawn_vehicle_with_config(&mut cw, config, at, yaw_of(car.heading));
-        } else {
-            player.spawn_config = VehicleConfig { model: VehicleModel::Sedan, ..Default::default() };
-        }
         let mut hands = crate::house_interact::for_world(world.stucco_house_dynamic.clone());
         let mut doors = crate::kit_doors::KitDoors::default();
         doors.items = world.house_items.clone();
@@ -176,11 +167,37 @@ impl Foot {
         if !eo_render::kit::enterable_houses() {
             hands = None;
         }
+        let visual = crate::agents::PlayerVisual::with_paint(&args.game);
+        Ok(Self::new(spec, cw, &world.elevation, subway, hands, doors, visual, aspect))
+    }
+
+    /// The player put where the clip says, in a collision world already made.
+    #[allow(clippy::too_many_arguments)]
+    fn new(spec: Spec, mut cw: CollisionWorld, elevation: &eo_data::ElevationGrid, subway: Option<crate::subway_life::SubwayLife>, hands: Option<crate::house_interact::HouseInteraction>, doors: crate::kit_doors::KitDoors, visual: crate::agents::PlayerVisual, aspect: f64) -> Self {
+        let y = spec.y.unwrap_or_else(|| elevation.ground(spec.at[0], spec.at[1]));
+        let mut start = DVec3::new(spec.at[0], y, spec.at[1]);
+        cw.load_blocking(start, pworld::LOAD_RADIUS_M);
+        if spec.y.is_none() {
+            start.y = cw.arrival_y(start.x, start.z);
+        }
+        let yaw = yaw_of(spec.heading);
+        let mut player = Player::new(start, yaw);
+        // play's own camera settings: the close third-person camera, the weighted drive camera
+        player.on_foot_cam.close_follow = true;
+        player.camera_feel = eo_player::camera::feel::FeelSwitches { on: true, no_shake: true };
+        player.step_blend = crate::agents::PLAYER_INTERP.load(std::sync::atomic::Ordering::Relaxed);
+        if let Some(car) = &spec.car {
+            let model = super::clip_drive::model(car.model.as_deref()).unwrap_or(VehicleModel::Sedan);
+            let config = VehicleConfig { model, ..Default::default() };
+            let at = DVec3::new(car.at[0], cw.surface_beside(start, car.at[0], car.at[1]), car.at[1]);
+            cw.load_blocking(at, 96.0);
+            player.spawn_config = config;
+            player.spawn_vehicle_with_config(&mut cw, config, at, yaw_of(car.heading));
+        }
         let pitch = -spec.pitch.to_radians();
         player.pitch = pitch;
         let view = CameraView { eye: start + DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M), forward: DVec3::new(yaw.sin(), 0.0, yaw.cos()), fov_deg: f64::from(eo_render::camera::GAME_FOV_Y_DEG), body_visible: false, roll: 0.0 };
-        let visual = crate::agents::PlayerVisual::with_paint(&args.game);
-        Ok(Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), pilot: None, view, ray: None, step: 0, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect })
+        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), prompt: None, troubles: vec![], pilot: None, view, ray: None, step: 0, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
     }
 
     /// Before the first frame: the house the body stands in opened and its floor solid, the
@@ -219,18 +236,24 @@ impl Foot {
         Ok(())
     }
 
-    /// One frame of play: the step's input, the doors and hands, the body or the car, the camera.
-    pub(super) fn step(&mut self, io: &mut Io) -> Result<()> {
+    /// One frame of play, in the order play takes it: the doors and hands, the station, the
+    /// bodies met, the body or the car, the camera and the prompt. `io` is the game's; a test
+    /// has none and opens its houses itself (`houses`).
+    pub(super) fn step(&mut self, mut io: Option<&mut Io>, world: Option<&World>, houses: Option<&mut dyn FnMut(&mut crate::kit_doors::KitDoors, DVec3, &mut CollisionWorld)>) {
         self.cw.ensure_step_tiles(self.player.position(&self.cw));
         let input = self.input();
         let mut interact = input.interact;
         let feet = self.player.position(&self.cw);
-        if let Some(kit) = io.models.kit.as_ref() {
-            if self.player.mode == Mode::OnFoot {
-                self.doors.update(DT, feet, &mut self.cw, kit);
-                for e in self.doors.take_shops() {
-                    io.agents.open_shop(&e);
+        if self.player.mode == Mode::OnFoot {
+            if let Some(io) = io.as_deref_mut() {
+                if let Some(kit) = io.models.kit.as_ref() {
+                    self.doors.update(DT, feet, &mut self.cw, kit);
+                    for e in self.doors.take_shops() {
+                        io.agents.open_shop(&e);
+                    }
                 }
+            } else if let Some(open) = houses {
+                open(&mut self.doors, feet, &mut self.cw);
             }
         }
         if let Some(hi) = &mut self.hands {
@@ -247,26 +270,50 @@ impl Foot {
         }
         if let Some(subway) = &mut self.subway {
             let on_foot = self.player.mode == Mode::OnFoot && !self.access.is_active();
-            subway.set_walkers(io.agents.daily_walkers());
+            subway.set_walkers(io.as_deref().and_then(|io| io.agents.daily_walkers()));
             let done = subway.step(DT, feet, on_foot, interact && on_foot, &mut self.cw);
             interact &= !done.consumed_interact;
-            for (at, verts) in done.door_writes {
-                io.renderer.write_vertices(&io.ctx.queue, at, &verts);
+            if let Some(io) = io.as_deref_mut() {
+                for (at, verts) in done.door_writes {
+                    io.renderer.write_vertices(&io.ctx.queue, at, &verts);
+                }
             }
         }
         let mut input = StepInput { interact, ..input };
         if self.doors.swinging() || self.hands.as_ref().is_some_and(|h| h.is_seated()) {
             (input.move_x, input.move_y) = (0.0, 0.0);
         }
-        if io.args.vehicle_entry {
-            self.access.advance_all(&mut self.player, &mut self.cw, io.agents.lib.as_deref(), &self.visual, input, DT);
-        } else {
-            self.player.advance(&mut self.cw, &input, DT);
+        // traffic, people, dogs and trains are solid to the body, as in play
+        if let Some(io) = io.as_deref_mut() {
+            let props = io.props.on.then_some(&*io.props);
+            io.agents.sync_local_bodies(&mut self.traffic, &mut self.people, &self.player, &mut self.cw, true, true, true, props);
+            let near = self.player.position(&self.cw);
+            io.agents.sync_moving_solids(&mut self.solids, &mut self.cw, near, DT);
+        }
+        let lib = io.as_deref().and_then(|io| io.agents.lib.as_deref());
+        let entry = io.as_deref().is_none_or(|io| io.args.vehicle_entry);
+        let (access, visual) = (&mut self.access, &self.visual);
+        self.impacts.advance(&mut self.player, &mut self.cw, input, DT, |player, cw, input, dt| {
+            if entry {
+                access.advance_all(player, cw, lib, visual, input, dt);
+            } else {
+                player.advance(cw, &input, dt);
+            }
+        });
+        if let Some(io) = io.as_deref_mut() {
+            io.agents.publish_physical_poses(&self.cw, self.player.step_alpha());
+            io.agents.publish_cyclists(&self.solids, &self.cw);
+            let at = self.player.position(&self.cw);
+            io.agents.drain_player_bumps(&mut self.cw, at);
         }
         self.cw.pump(self.player.position(&self.cw));
         self.step_s += DT;
-        self.frame_camera(io.world);
-        Ok(())
+        if let Some(world) = world {
+            self.frame_camera(world);
+        }
+        let feet = self.player.position(&self.cw);
+        let house = self.ray.filter(|_| self.player.mode == Mode::OnFoot).and_then(|(eye, forward)| self.hands.as_ref()?.hud_prompt(eye, forward, feet));
+        self.prompt = crate::play::compute_hud_prompt(&self.player, &self.cw, self.subway.as_ref(), None, false, false).or(house);
     }
 
     /// The step's keys, moving on when a step is done.
@@ -306,7 +353,9 @@ impl Foot {
                 }
                 if self.step_s - self.mark.0 > 1.5 {
                     if feet.distance(self.mark.1) < 0.1 {
-                        eprintln!("player: step {} stuck at ({:.2}, {:.2}, {:.2}), {left:.2} m short", self.step, feet.x, feet.y, feet.z);
+                        let trouble = format!("step {} stuck at ({:.2}, {:.2}, {:.2}), {left:.2} m short", self.step, feet.x, feet.y, feet.z);
+                        eprintln!("player: {trouble}");
+                        self.troubles.push(trouble);
                         done = true;
                     }
                     self.mark = (self.step_s, feet);
@@ -326,7 +375,7 @@ impl Foot {
                 let end = path[path.len() - 1];
                 done = !driving || (end[0] - feet.x).hypot(end[1] - feet.z) < 6.0 || self.step_s > 600.0;
                 if !driving {
-                    eprintln!("player: step {}: drive without a car", self.step);
+                    self.troubles.push(format!("step {}: drive without a car", self.step));
                 }
             }
         }
@@ -417,7 +466,22 @@ impl Foot {
             Mode::Cycling(_) => "bicycle",
             Mode::Boating(_) => "boat",
         };
-        json!({ "feet": feet.to_array(), "step": self.step, "mode": mode, "body": self.view.body_visible })
+        json!({ "feet": feet.to_array(), "step": self.step, "mode": mode, "body": self.view.body_visible, "prompt": self.prompt })
+    }
+
+    /// The HUD's prompt this frame.
+    pub(super) fn prompt(&self) -> Option<(String, String)> {
+        self.prompt.clone()
+    }
+
+    /// Where the HUD stands: (x, z), heading (compass rad) and the car's speed (km/h).
+    pub(super) fn hud(&self) -> ([f64; 2], f64, Option<f64>) {
+        let p = self.player.position(&self.cw);
+        let kmh = match self.player.mode {
+            Mode::Driving(i) => Some(self.player.vehicles[i].forward_speed(&self.cw).abs() * 3.6),
+            _ => None,
+        };
+        ([p.x, p.z], std::f64::consts::PI - self.player.yaw, kmh)
     }
 
     /// Every step the clip asked for is done.
@@ -455,5 +519,240 @@ mod tests {
             assert!(at <= goal + 1e-3, "passed the goal: {at}");
         }
         assert!((at - goal).abs() < 0.01, "not there after 4 s: {at}");
+    }
+
+    /// The city as a walk needs it, without the renderer: the kit's buildings and the streets.
+    pub(super) struct Cpu {
+        pub paths: eo_data::DataPaths,
+        pub city: std::sync::Arc<eo_data::City>,
+        pub elevation: eo_data::ElevationGrid,
+        pub kc: std::sync::Arc<eo_kit::city::KitCity>,
+        pub sw: std::sync::Arc<eo_street::StreetWorld>,
+    }
+
+    /// The play look's houses, the walk-in home asked for.
+    pub(super) fn play_houses() {
+        eo_kit::archetypes::stucco_row::set_variety(false);
+        eo_kit::archetypes::stucco_row::set_storey_heights(true);
+        eo_kit::elevation::set_real_doors(true);
+        eo_street::grounding::set_front_walk_floor(true);
+        eo_street::grounding::set_front_yards(true);
+        eo_kit::pipeline::set_row_front_floor(true);
+        eo_render::enterable::set_house_plans(true);
+        eo_render::enterable::set_house_interior_detail(true);
+        eo_kit::house_plans::set_doelger_blueprint(true);
+        eo_render::kit::set_enterable_houses(true);
+        eo_kit::house_plans::set_asked_plan(Some(HOME));
+    }
+
+    pub(super) const HOME: &str = "walk-in-stucco-home";
+
+    impl Cpu {
+        pub(super) fn load() -> Cpu {
+            use std::sync::Arc;
+            play_houses();
+            let paths = eo_data::DataPaths::discover().unwrap();
+            let city = Arc::new(eo_data::City::load(&paths).unwrap());
+            let elevation = eo_data::ElevationGrid::load(&paths).unwrap();
+            let tenancy = eo_kit::tenancy::Tenancy::load(&paths.repo_root).unwrap();
+            let kc = Arc::new(eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions()));
+            let o = eo_street::StreetOptions::load().unwrap();
+            let lift = o.open_ground_lift;
+            let rings: Vec<Vec<[f64; 2]>> = city.buildings.iter().map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect()).collect();
+            let sw = Arc::new(eo_street::StreetWorld::build(o, eo_street::StreetCity::load().unwrap(), eo_street::Terrain { grid: Arc::new(elevation.clone()), carpet_lift: lift }, eo_street::BuildingIndex::new(rings)));
+            Cpu { paths, city, elevation, kc, sw }
+        }
+    }
+
+    /// Where the walk-in home stands near downtown: `-- --ignored --nocapture f4_scan_homes`.
+    #[test]
+    #[ignore = "a survey, run by hand"]
+    fn f4_scan_homes() {
+        let cpu = Cpu::load();
+        let near = |b: usize| {
+            let p = &cpu.kc.records[b].polygon;
+            let n = p.len().max(1) as f64;
+            let c = p.iter().fold([0.0, 0.0], |a, q| [a[0] + q.x / n, a[1] + q.z / n]);
+            ((c[0] - 900.0).hypot(c[1] + 1550.0), c)
+        };
+        let mut list: Vec<(f64, usize, [f64; 2])> = (0..cpu.kc.records.len())
+            .filter(|&b| !cpu.kc.excluded.contains(&b) && (90.0..220.0).contains(&cpu.kc.records[b].footprint_area))
+            .map(|b| (near(b).0, b, near(b).1))
+            .filter(|h| h.0 < 4500.0)
+            .collect();
+        list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        eprintln!("{} footprints within 4.5 km", list.len());
+        let began = std::time::Instant::now();
+        let found = std::sync::Mutex::new(vec![]);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= list.len() || began.elapsed().as_secs() > 25 || found.lock().unwrap().len() >= 40 {
+                        break;
+                    }
+                    let (far, b, _) = list[i];
+                    let Some(e) = eo_render::enterable::kit_entry(&cpu.kc, &cpu.sw, b as u32) else { continue };
+                    if e.interior.template.is_some_and(|t| t.starts_with(HOME)) {
+                        let d = &e.door;
+                        let out = d.basis.n;
+                        let compass = out[0].atan2(-out[1]).to_degrees().rem_euclid(360.0);
+                        found.lock().unwrap().push((far, cpu.kc.records[b].id.clone(), e.mouth, compass, e.floor, e.sill));
+                    }
+                });
+            }
+        });
+        let mut found = found.into_inner().unwrap();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        eprintln!("looked at {} in {} s", next.load(std::sync::atomic::Ordering::Relaxed), began.elapsed().as_secs());
+        for f in found.iter().take(40) {
+            eprintln!("{:6.0} m {} mouth ({:.1}, {:.1}) front {:.0} deg floor {:.2} sill {:.2}", f.0, f.1, f.2[0], f.2[1], f.3, f.4, f.5);
+        }
+    }
+
+    /// Every `player` clip of the files in `F4_CLIPS` (`:` between them) played with the real
+    /// body and collision, no renderer: `-- --ignored f4_walk`. Fails on a stuck walk or a
+    /// step the clip ended before. Not in it: traffic, people, parked cars, landmark walls.
+    #[test]
+    #[ignore = "walks the files in F4_CLIPS"]
+    fn f4_walk() {
+        use eo_player::world::{BuildingSet, GroundProvider};
+        use std::sync::Arc;
+        let files = std::env::var("F4_CLIPS").expect("F4_CLIPS");
+        eo_landmarks::features::set_subway(true);
+        eo_landmarks::features::set_ferry_architecture(true);
+        eo_landmarks::features::set_ferry_interior(true);
+        let cpu = Cpu::load();
+        let lift = eo_assets::placement::PlacementConstants::load().unwrap().construction_lift_m;
+        let mut materials = eo_render::authored::MaterialTable::new();
+        let items = crate::house_items::HouseItems::load(&cpu.paths.repo_root, eo_kit::house_plans::all(), Some(HOME), &mut materials).map(Arc::new);
+        // the Ferry Building's walk deck, as play takes it from the landmarks
+        let level = |x: f64, z: f64| cpu.elevation.ground(x, z);
+        let ferry = eo_landmarks::ferry_interior::build_structures(crate::city_heroes::ferry_building_base_y(&level));
+        let paving = crate::agents::footway_decks(&ferry);
+        let mut troubles = vec![];
+        for file in files.split(':') {
+            let clips: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+            for clip in &clips {
+                let Some(spec) = parse(clip).unwrap() else { continue };
+                let mut decks = eo_net::game::landmark_decks(&cpu.elevation);
+                decks.parts.push(eo_player::world::DeckPart { name: "landmark paving".into(), walk: paving.iter().map(|t| t.map(|p| p.map(f64::from))).collect(), ..Default::default() });
+                let buildings = Arc::new(BuildingSet::from_city(&cpu.city, lift).with_separate_prisms(true).with_decks(decks));
+                let ground: Arc<dyn GroundProvider> = Arc::new(eo_player::street_ground::StreetGround::new(cpu.sw.clone(), None));
+                let mut cw = CollisionWorld::new(ground, buildings, 2);
+                cw.lockstep = true;
+                cw.buildings.late_gate.store(false, std::sync::atomic::Ordering::Relaxed);
+                let subway = {
+                    let built = eo_landmarks::subway_deck::build(
+                        eo_landmarks::subway::station(crate::station::STATION).unwrap(),
+                        eo_landmarks::subway::dimensions().unwrap(),
+                        &|x, z| cpu.elevation.sample(x, z).unwrap_or(0.0),
+                    )
+                    .unwrap();
+                    let roster = crate::subway_life::build_roster_from_station(&built, eo_landmarks::subway::dimensions().unwrap());
+                    crate::subway_life::SubwayLife::from_parts(roster, Vec::new(), &mut cw)
+                };
+                let mut doors = crate::kit_doors::KitDoors::default();
+                doors.items = items.clone();
+                let hands = crate::house_interact::for_world(None);
+                let visual = crate::agents::PlayerVisual::with_paint(&Default::default());
+                let (ax, az) = (spec.at[0], spec.at[1]);
+                let round: Vec<u32> = (0..cpu.kc.records.len() as u32)
+                    .filter(|&b| cpu.kc.records[b as usize].polygon.first().is_some_and(|p| (p.x - ax).hypot(p.z - az) < 250.0))
+                    .collect();
+                let mut foot = Foot::new(spec, cw, &cpu.elevation, Some(subway), hands, doors, visual, 2.39);
+                let mut open = |doors: &mut crate::kit_doors::KitDoors, feet: DVec3, cw: &mut CollisionWorld| doors.update_round(DT, feet, cw, &cpu.kc, &cpu.sw, &round);
+                // the houses round the start open before the body is let go
+                let at = DVec3::new(ax, foot.player.position(&foot.cw).y, az);
+                for _ in 0..90 {
+                    foot.player.character.teleport_feet(at);
+                    open(&mut foot.doors, at, &mut foot.cw);
+                }
+                let seconds = clip["seconds"].as_f64().unwrap();
+                let name = clip["name"].as_str().unwrap();
+                let began = std::time::Instant::now();
+                let mut step = 0;
+                for i in 0..(seconds * 60.0) as usize {
+                    foot.step(None, None, Some(&mut open));
+                    let f = foot.player.position(&foot.cw);
+                    if foot.step != step || i % 120 == 0 {
+                        step = foot.step;
+                        eprintln!("{name} {:6.2} s step {step:2} at ({:.2}, {:.2}, {:.2}) {}{}", i as f64 / 60.0, f.x, f.y, f.z, foot.record()["mode"], foot.prompt().map_or(String::new(), |p| format!(" [{} {}]", p.0, p.1)));
+                    }
+                }
+                troubles.extend(foot.troubles.iter().map(|t| format!("{name}: {t}")));
+                if let Err(e) = foot.finished() {
+                    troubles.push(format!("{name}: {e}"));
+                }
+                eprintln!("{name}: walked in {:.0} s", began.elapsed().as_secs_f64());
+            }
+        }
+        assert!(troubles.is_empty(), "{troubles:#?}");
+    }
+
+    /// The walked surface along lines: `F4_PROBE="x0,z0,x1,z1;..."`, `-- --ignored f4_probe`.
+    #[test]
+    #[ignore = "a survey, run by hand"]
+    fn f4_probe() {
+        use eo_player::world::{BuildingSet, GroundProvider};
+        use std::sync::Arc;
+        let cpu = Cpu::load();
+        let lift = eo_assets::placement::PlacementConstants::load().unwrap().construction_lift_m;
+        let ground: Arc<dyn GroundProvider> = Arc::new(eo_player::street_ground::StreetGround::new(cpu.sw.clone(), None));
+        let mut cw = CollisionWorld::new(ground, Arc::new(BuildingSet::from_city(&cpu.city, lift).with_separate_prisms(true)), 2);
+        for line in std::env::var("F4_PROBE").expect("F4_PROBE").split(';') {
+            let v: Vec<f64> = line.split(',').map(|x| x.parse().unwrap()).collect();
+            let (a, b) = (glam::DVec2::new(v[0], v[1]), glam::DVec2::new(v[2], v[3]));
+            cw.load_blocking(DVec3::new(a.x, 0.0, a.y), 160.0);
+            let n = (a.distance(b) / 0.5).ceil() as usize;
+            let row: Vec<String> = (0..=n).map(|i| { let p = a.lerp(b, i as f64 / n as f64); format!("({:.1},{:.1}) {:.2}{}", p.x, p.y, cw.arrival_y(p.x, p.y), if cpu.sw.paved_heights(p.x, p.y).is_empty() { "" } else { "p" }) }).collect();
+            eprintln!("probe {line}: {}", row.join(" | "));
+        }
+    }
+
+    /// Where the plan of the home `F4_HOME` stands: `-- --ignored f4_home`.
+    #[test]
+    #[ignore = "a survey, run by hand"]
+    fn f4_home() {
+        let cpu = Cpu::load();
+        let want = std::env::var("F4_HOME").expect("F4_HOME");
+        for id in want.split(',') {
+            let b = cpu.kc.records.iter().position(|r| r.id == id).unwrap();
+            let e = eo_render::enterable::kit_entry(&cpu.kc, &cpu.sw, b as u32).unwrap();
+            let pose = e.interior.plan_pose.as_ref().unwrap();
+            let at = |x: f64, y: f64| { let q = pose.to_world(1, [x, y, 0.0]); format!("({:.3}, {:.3}, {:.3})", q[0], q[1], q[2]) };
+            eprintln!("home {id} template {:?} mirror {} floor {:.2} sill {:.2}: O {} X {} Y {} mouth ({:.2}, {:.2})", e.interior.template, pose.mirror, e.floor, e.sill, at(0.0, 0.0), at(10.0, 0.0), at(0.0, 10.0), e.mouth[0], e.mouth[1]);
+        }
+    }
+
+    /// Where Embarcadero's stairs, escalators, lifts and gates are: `-- --ignored f4_station`.
+    #[test]
+    #[ignore = "a survey, run by hand"]
+    fn f4_station() {
+        eo_landmarks::features::set_subway(true);
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let elevation = eo_data::ElevationGrid::load(&paths).unwrap();
+        let (spawn, yaw) = crate::play::embarcadero_spawn(&elevation).unwrap();
+        let dims = eo_landmarks::subway::dimensions().unwrap();
+        let built = eo_landmarks::subway_deck::build(eo_landmarks::subway::station(crate::station::STATION).unwrap(), dims, &|x, z| elevation.sample(x, z).unwrap_or(0.0)).unwrap();
+        eprintln!("spawn ({:.2}, {:.2}, {:.2}) yaw {:.3}; levels {:?}", spawn.x, spawn.y, spawn.z, yaw, built.level_y);
+        for w in &built.wells {
+            eprintln!("well at ({:.1}, {:.1}) down ({:.3}, {:.3}) top {:.2}", w.p[0], w.p[1], w.u[0], w.u[1], w.top_y);
+        }
+        for c in &built.deck.conveyors {
+            let at = |s: f64| (c.p[0] + c.u[0] * s - c.u[1] * c.x, c.p[1] + c.u[1] * s + c.u[0] * c.x);
+            eprintln!("escalator top {:.1?} {:.2} foot {:.1?} {:.2}", at(c.s_top), c.top_y, at(c.s_foot), c.floor_y);
+        }
+        let roster = crate::subway_life::build_roster_from_station(&built, dims);
+        let mut cw = CollisionWorld::new(std::sync::Arc::new(eo_player::ElevationGround(std::sync::Arc::new(elevation.clone()))), std::sync::Arc::new(eo_player::BuildingSet::empty().with_decks(eo_net::game::decks_of(&eo_landmarks::access::AccessSet { decks: vec![built.deck.clone()] }))), 1);
+        let gates: Vec<String> = roster.concourse.fare_lines.iter().flat_map(|l| &l.gates).map(|g| format!("{} ({:.1}, {:.1}) paid ({:.2}, {:.2})", g.id, g.center[0], g.center[1], g.paid_dir[0], g.paid_dir[1])).collect();
+        eprintln!("gates: {}", gates.join("; "));
+        let _life = crate::subway_life::SubwayLife::from_parts(roster, Vec::new(), &mut cw);
+        for (i, shaft) in cw.buildings.decks.shafts().iter().enumerate() {
+            for (k, st) in shaft.stops.iter().enumerate() {
+                eprintln!("lift {i} stop {k} feet ({:.2}, {:.2}, {:.2}) yaw {:.3}", st.feet.x, st.feet.y, st.feet.z, st.yaw);
+            }
+        }
     }
 }
