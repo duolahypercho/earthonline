@@ -1212,7 +1212,7 @@ impl RtGi {
             }
             // (`--room-window-rays`) into the rows below the probes, which the filter leaves alone
             if let Some((aimed, group)) = pipeline.windows.as_ref().zip(lp.windows.as_ref()).filter(|_| scene.openings() > 0) {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("Lumen window rays"), timestamp_writes: None });
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("Lumen window rays"), timestamp_writes: crate::pass_stamps::stamp("Lumen window rays").compute() });
                 pass.set_bind_group(0, scene.bind_group(), &[]);
                 pass.set_bind_group(1, frame, &[]);
                 if let Some(bg) = cache {

@@ -5,8 +5,8 @@
  "counts": {
   "sites": 180,
   "timed": 17,
-  "conditional": 130,
-  "untimed": 32,
+  "conditional": 131,
+  "untimed": 31,
   "unknown": 1
  },
  "by_file": {
@@ -115,12 +115,6 @@
   "native/eo-render/src/rt_contact.rs": {
    "timed": 0,
    "conditional": 0,
-   "untimed": 1,
-   "unknown": 0
-  },
-  "native/eo-render/src/rt_gi.rs": {
-   "timed": 0,
-   "conditional": 4,
    "untimed": 1,
    "unknown": 0
   },
@@ -403,6 +397,12 @@
   "native/eo-render/src/rt_dynamic_lights.rs": {
    "timed": 0,
    "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/rt_gi.rs": {
+   "timed": 0,
+   "conditional": 5,
    "untimed": 0,
    "unknown": 0
   },
@@ -1433,7 +1433,7 @@
    "n": 3,
    "kind": "compute",
    "label": "Lumen window rays",
-   "timer": "untimed"
+   "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/rt_gi.rs",
