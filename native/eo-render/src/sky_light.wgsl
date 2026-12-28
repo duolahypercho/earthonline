@@ -850,7 +850,8 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:end
 // sf:INTERIOR_VOLUMES+
     var lamp_room = -1; // (`--true-sources`) the sealed room this surface is in
-    if (TRUE_SOURCES) { lamp_room = iv_room_at(world); }
+    let lamp_air = iv_air(world, n);
+    if (TRUE_SOURCES) { lamp_room = iv_room_at(lamp_air); }
 // sf:end
 // sf:PT_RESTIR_DI+
     let di_loop_count = select(count, 0u, sky_restir_direct_scale <= 0.001);
@@ -867,7 +868,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:end
 // sf:INTERIOR_VOLUMES+
         // (`--true-sources`) a lamp lights its own space: no light through a wall
-        if (TRUE_SOURCES && !iv_lamp_shares(lamp_room, world, li.pos, (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.0)) {
+        if (TRUE_SOURCES && !iv_lamp_shares(lamp_room, lamp_air, li.pos, (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.0)) {
             continue;
         }
 // sf:end

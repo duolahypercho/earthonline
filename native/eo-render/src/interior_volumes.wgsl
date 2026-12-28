@@ -93,6 +93,14 @@ fn iv_sealed_holds(i: u32, p: vec3<f32>, m: f32) -> bool {
     return oe.z > 0.0 && oe.w > 0.0 && all(q >= vec2<f32>(-m)) && all(q <= oe.zw + vec2<f32>(m));
 }
 
+// Where a surface is: the air before it. A point of a wall stands on the edge of the rooms' boxes,
+// so rounding put its pixels now in the room, now in the next one or outside: another space's lamp
+// came through as speckles.
+const IV_AIR_M: f32 = 0.1;
+fn iv_air(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    return p + n * IV_AIR_M;
+}
+
 // the first sealed volume holding `p`, or -1
 fn iv_room_at(p: vec3<f32>) -> i32 {
     let n = iv_count();
