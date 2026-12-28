@@ -845,6 +845,10 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:GARAGE_LIGHTS+
     var gl_deck = 0.0; // (`--garage-lights`) the deck fill's light here (the most of its pieces')
 // sf:end
+// sf:INTERIOR_VOLUMES+
+    var lamp_room = -1; // (`--true-sources`) the sealed room this surface is in
+    if (TRUE_SOURCES) { lamp_room = iv_room_at(world); }
+// sf:end
 // sf:PT_RESTIR_DI+
     let di_loop_count = select(count, 0u, sky_restir_direct_scale <= 0.001);
     for (var k = 0u; k < di_loop_count; k = k + 1u) {
@@ -855,6 +859,12 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:GARAGE_LIGHTS+
         if (li.kind == GL_DECK_KIND) {
             gl_deck = max(gl_deck, gl_deck_e(li, world, n));
+            continue;
+        }
+// sf:end
+// sf:INTERIOR_VOLUMES+
+        // (`--true-sources`) a lamp lights its own space: no light through a wall
+        if (TRUE_SOURCES && !iv_lamp_shares(lamp_room, world, li.pos, (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.0)) {
             continue;
         }
 // sf:end
