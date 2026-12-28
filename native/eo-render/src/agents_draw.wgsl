@@ -12,6 +12,7 @@ const AG_M_INDICATOR: u32 = 2048u;
 const AG_M_HEAD: u32 = 4096u;
 const AG_M_DRL: u32 = 8192u;
 const AG_M_REVERSE: u32 = 16384u;
+const AG_M_REFLEX: u32 = 262144u;
 const AG_M_ATLAS: u32 = 32768u;
 // eo_agents AGENT_IN_BORE, BORE_DEPTH_SHIFT, BORE_DEPTH_QUANT (agents.rs tests them):
 // a car in a tunnel's bore and how far in from its portal.
@@ -1351,6 +1352,11 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
             em = em * ag_lm_cover(a);
         }
 // sf:end
+        // (`--true-sources`) a reflex reflector is no lamp: a real lamp's light sent back to it
+        if (TRUE_SOURCES && (m.flags & AG_M_REFLEX) != 0u) {
+            em = vec3<f32>(0.0);
+            sky_retro = vec4<f32>(clamp(m.base.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+        }
         // (`lights_out`) real sources only: the vehicle's lamps
         m.emissive = vec4<f32>(em * (1.0 - look.sources.x), 0.0);
     } else {
