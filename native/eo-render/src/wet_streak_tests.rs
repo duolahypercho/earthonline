@@ -22,13 +22,14 @@ fn source_wet_streak_gpu_respects_visible_lamp_power_and_atlas_coverage() {
 var<private> lx_light_shadow_table: array<vec4f, 6>;
 struct Rig { lights: vec4u, night: vec4f, eye: vec4f, cluster: vec4f, res: vec4f, more2: vec4f }
 var<private> skyu: Rig;
-var<private> sky_clusters: array<u32, 35>;
+var<private> sky_clusters: array<u32, 67>;
 var<private> sky_lights: array<SkyLight, 1>;
 const SKY_CLUSTER_CAP = 64u;
 const LK_PI = 3.14159265359;
 const SF_PHOTOREAL = true;
 const SF_WET_OPTICS = true;
 const SF_STANDING_WATER = false;
+const TRUE_SOURCES = false;
 const SKY_TRUE_STREAK_ALPHA = 0.05;
 fn sky_film_cover(w: f32) -> f32 { return w; }
 const SKY_W2_FULL = false;
@@ -94,7 +95,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     skyu.res = vec4f(vec2f(textureDimensions(lk_ao)),0.,0.);
     skyu.lights = vec4u(1u);
     skyu.night = vec4f(select(0.,1.,i==10u));
-    sky_clusters[33] = 1u;
+    sky_clusters[65] = 1u;
     var li: SkyLight;
     li.pos = vec3f(0.,3.,4.);
     li.dir = vec3f(0.,-0.6,-0.8);

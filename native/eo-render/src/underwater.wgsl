@@ -1506,8 +1506,8 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
         grains = uw_grains(origin, ray, path, lk_luma(ext), select(select(0.0, cove, look.cove.x > 0.0), 1., UW_DIVE_DAYLIGHT), pixel_cone, silt);
     }
     let vol_fb = select(
-        max(ambient * (scatter * 0.25 + ext * multiple) * exp(-ext * down0), vec3<f32>(1e-4)),
-        max((ambient + direct * max(sun.y, 0.0)) * uw_field(water, clamp(ray.y, -1.0, 1.0)) * exp(-kd * down0), vec3<f32>(1e-4)),
+        max(ambient * (scatter * 0.25 + ext * multiple) * exp(-ext * down0), vec3<f32>(select(1e-4, 0.0, TRUE_SOURCES))),
+        max((ambient + direct * max(sun.y, 0.0)) * uw_field(water, clamp(ray.y, -1.0, 1.0)) * exp(-kd * down0), vec3<f32>(select(1e-4, 0.0, TRUE_SOURCES))),
         UW_RADIANCE,
     );
     let safe_vol = max(uw_finite3(vol, vol_fb), vec3<f32>(0.0));
