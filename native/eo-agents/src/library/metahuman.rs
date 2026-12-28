@@ -162,7 +162,7 @@ impl Installed {
         self.portraits.get(&model)?.build
     }
 
-    pub(crate) fn scale_for(&self, model: u32) -> Option<f32> {
+    pub fn scale_for(&self, model: u32) -> Option<f32> {
         let portrait = self.portraits.get(&model)?;
         let height = portrait.build?.height_m;
         eo_data::stature::real().then_some(height * eo_data::groundscale::people() as f32 / portrait.stature_m?)
