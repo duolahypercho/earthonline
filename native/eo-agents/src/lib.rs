@@ -313,8 +313,9 @@ pub const M_RIM: u32 = 1 << 16;
 pub const M_WINDOW_FRAME: u32 = 1 << 17;
 /// A seeded resident's authored cloth may use the walker's outfit code.
 pub const M_RESIDENT_DYE: u32 = 1 << 18;
-/// A reflex reflector in a lamp's slot (vehicles.rs `reflex_flag`).
-pub const M_REFLEX: u32 = 1 << 18;
+/// A reflex reflector in a lamp's slot (vehicles.rs `reflex_flag`). Bit 18 is the residents'
+/// dyed cloth (`M_RESIDENT_DYE`), bit 19 a house material's in look_light.wgsl.
+pub const M_REFLEX: u32 = 1 << 7;
 /// A ground-contact patch (`rig::contact_body`): the glass pass darkens the
 /// ground under it by the share of its light one box of a body takes away
 /// (eo-render `agents_draw.wgsl` `ag_contact`). Above `vehicles::M_ROLE_MASK` (bits 20..23).

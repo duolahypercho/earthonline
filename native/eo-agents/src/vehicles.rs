@@ -331,7 +331,7 @@ pub const ROLE_LIVERY: u32 = 13;
 pub const ROLE_BADGE: u32 = 14;
 /// Bump when `role_of`, the plates' coordinates, the normals' refinement or
 /// the contact shapes change (part of the library's cache key).
-pub const CAR_MATERIALS_VERSION: u32 = 4;
+pub const CAR_MATERIALS_VERSION: u32 = 5;
 /// Bump when the panels' normal filter or the badges change (`--car-panels`;
 /// part of the library's cache key with it).
 pub const CAR_PANELS_VERSION: u32 = 1;
