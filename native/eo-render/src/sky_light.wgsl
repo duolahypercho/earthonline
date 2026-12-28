@@ -1081,7 +1081,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             shape = max(ca, 0.0);
             d2_eff = d2 + area / LK_PI;
 // sf:end
-            if (rated) {
+            if (rated || TRUE_SOURCES) {
                 // Candela = luminance times area. The projected factor
                 // already includes both cosines and the inverse square.
                 d2_eff = max(li.size, 1e-4) / LK_PI;
