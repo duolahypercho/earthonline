@@ -30,6 +30,7 @@ pub mod street_ground;
 pub mod swim; // the swimmer: floating on the drawn sea, the tidal current, the surf (`--swim-*`)
 pub mod traffic;
 pub mod traffic_contact;
+pub mod train_cab; // (`--train-boarding`) a train walked into and ridden
 pub mod people_contact;
 pub mod people_joints; // a person whom a car knocks down, as parts on joints (`--struck-joints`)
 pub mod tuning;

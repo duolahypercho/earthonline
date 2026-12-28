@@ -1,6 +1,8 @@
 //! Directional virtual shadows inside the normal frame. The near cascade
 //! still defines the conservative caster volume and the fallback. Screen
 //! depth votes asynchronously; an old vote can waste work, never supply depth.
+#[allow(dead_code)] // not drawn yet
+mod clipmap;
 mod residency;
 
 use crate::{Renderer, bounds, lighting, look};

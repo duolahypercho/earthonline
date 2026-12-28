@@ -400,6 +400,23 @@ pub fn plaza_rings(root: &std::path::Path, sw: &eo_street::StreetWorld) -> Vec<(
 /// fills the frame or hijacks autofocus DoF (matching `PEOPLE_NEAR_CLEAR_M = 4.0`).
 pub const SHOT_LENS_PERSON_CLEAR_M: f32 = 5.8;
 
+/// (`--train-boarding`) Whoever stands within a step of the player aboard moves
+/// aside to the edge of that step.
+fn riders_give_way(lib: &Library, at: glam::Vec3, agents: &mut [GpuAgent]) {
+    const ROOM_M: f32 = 0.55;
+    for a in agents {
+        if a.flags & eo_agents::AGENT_PLAYER != 0 || lib.models.get(a.model as usize).is_none_or(|m| m.class != eo_agents::CLASS_PERSON) {
+            continue;
+        }
+        let (dx, dz) = (a.pos[0] - at.x, a.pos[2] - at.z);
+        let d = dx.hypot(dz);
+        if d < ROOM_M && (a.pos[1] - at.y).abs() < 1.0 {
+            let (ux, uz) = if d > 1e-3 { (dx / d, dz / d) } else { (1.0, 0.0) };
+            (a.pos[0], a.pos[2]) = (at.x + ux * ROOM_M, at.z + uz * ROOM_M);
+        }
+    }
+}
+
 fn should_clear_lens_agent(
     a: &GpuAgent,
     focus: [f64; 3],
@@ -2848,6 +2865,15 @@ impl AgentRuntime {
         solids.sync_cyclists(cw, dt as f32, regional.chain(corridors));
     }
 
+    /// (`--train-boarding`) The time the trains are about to be drawn at, and
+    /// their cars about `near`. The caller pins `rail_view_time` to that time, so
+    /// the body aboard and the car it stands in are of one moment.
+    pub fn train_cars(&self, near: glam::DVec3) -> (f64, Vec<eo_player::train_cab::CarPose>) {
+        let clock = if self.interp_on() { self.interp.clock() } else { None };
+        let time = clock.unwrap_or(self.sim_time);
+        (time, self.trains.as_ref().map_or_else(Vec::new, |t| t.cars_about(near, time)))
+    }
+
     /// (`--solid-traffic`) Draw the cyclists that left their route where their bodies are.
     /// After `publish_physical_poses`, which starts the list anew.
     pub fn publish_cyclists(&mut self, solids: &eo_player::moving_solids::MovingSolids, cw: &eo_player::CollisionWorld) {
@@ -3215,6 +3241,8 @@ impl RemoteVisits {
 pub struct AgentRuntime {
     /// (a clip) who the whole camera path leaves out; None for stills and play.
     pub(crate) shot_crowd: Option<eo_agents::attached::ShotCrowd>,
+    /// (`--train-boarding`) where the player stands aboard a train: riders give way.
+    pub(crate) give_way_at: Option<glam::Vec3>,
     /// (`--platform-riders`) who was about the eye where it started
     eye_start: eo_agents::attached::EyeStart,
     remote_visits: Option<RemoteVisits>,
@@ -4168,6 +4196,7 @@ impl AgentRuntime {
             traffic_obstacle: None,
             on_foot_player: None,
             shot_crowd: None,
+            give_way_at: None,
             eye_start: Default::default(),
             lib: None,
             traffic_models: None,
@@ -6141,6 +6170,9 @@ impl AgentRuntime {
                         let cars: Vec<[f32; 2]> = self.scratch.iter().filter(|a| a.clip & 255 == 1 && class(a).is_some_and(|c| c.1 == eo_agents::rail::RAIL)).map(|a| [a.pos[0], a.pos[2]]).collect();
                         let held: Vec<[f32; 2]> = self.scratch.iter().filter(|a| eo_agents::attached::piece_of(lib, a.model) == eo_agents::attached::Piece::Held).map(|a| [a.pos[0], a.pos[2]]).collect();
                         eo_agents::alive::turn_to(|a| a.clip == eo_agents::CLIP_IDLE && a.speed < 0.1 && a.flags & eo_agents::AGENT_PLAYER == 0 && class(a).is_some_and(|c| c.0 == eo_agents::CLASS_PERSON), &cars, &held, &mut self.scratch);
+                    }
+                    if let (Some(lib), Some(at)) = (self.lib.as_deref(), self.give_way_at) {
+                        riders_give_way(lib, at, &mut self.scratch);
                     }
                     if let Some(lib) = self.lib.as_deref() {
                         eo_agents::attached::hide_strays(|m| eo_agents::attached::piece_of(lib, m), &mut self.scratch);
@@ -9133,6 +9165,7 @@ mod tests {
             traffic_obstacle: None,
             on_foot_player: None,
             shot_crowd: None,
+            give_way_at: None,
             eye_start: Default::default(),
             lib: None,
             traffic_models: None,

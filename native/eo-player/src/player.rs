@@ -265,6 +265,10 @@ pub struct Player {
     pub lift_shafts: Vec<crate::lift::ShaftState>,
     /// Interactive shaft index whose cab/threshold currently supports the player (`None` when outside).
     pub active_lift_shaft: Option<u8>,
+    /// Interactive shaft index whose cab/threshold currently supports the player (`None` when outside).
+    /// (`--train-boarding`) the train cars about, as drawn this frame, and the one the body is in.
+    train_cars: Vec<crate::train_cab::CarPose>,
+    pub aboard: Option<crate::train_cab::Aboard>,
     /// Active weather physics conditions (default dry & calm).
     pub weather: crate::weather::WeatherPhysics,
     /// The swimming switches (`--swim-*`; all off: the swim as before) and
@@ -369,6 +373,8 @@ impl Player {
             lift: None,
             lift_shafts: Vec::new(),
             active_lift_shaft: None,
+            train_cars: Vec::new(),
+            aboard: None,
             weather: crate::weather::WeatherPhysics::default(),
             swim_options: Default::default(),
             swim_water: None,
@@ -495,8 +501,48 @@ impl Player {
         self.step_alpha().filter(|_| self.blend.feet.is_some() && self.ticks == self.blend.tick.wrapping_add(1))
     }
 
+    /// (`--train-boarding`) The cars about the body, posed as this frame draws
+    /// them. Once a frame, before the steps. A body aboard goes with its car,
+    /// and turns as it turns; a car not in the list keeps its last pose.
+    pub fn set_train_cars(&mut self, cars: Vec<crate::train_cab::CarPose>) {
+        if let Some(a) = &mut self.aboard
+            && let Some(car) = cars.iter().find(|c| c.id == a.car.id)
+        {
+            let turn = (car.heading() - a.car.heading() + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+            a.car = car.clone();
+            self.yaw += turn;
+            self.facing_yaw += turn;
+            let (s, c) = turn.sin_cos();
+            (self.momentum.vx, self.momentum.vz) = (self.momentum.vx * c + self.momentum.vz * s, self.momentum.vz * c - self.momentum.vx * s);
+            let feet = a.feet();
+            self.character.teleport_feet(feet);
+        }
+        self.train_cars = cars;
+    }
+
+    /// (`--train-boarding`) The walk of a body aboard, in its car's frame.
+    fn walk_in_train(&mut self, lx: f64, lz: f64, m: f64, dx: f64, dz: f64, aim: bool, dt: f64) -> Option<crate::character::FloorStep> {
+        let a = self.aboard.as_mut()?;
+        let on = a.step(DVec3::new(dx, 0.0, dz), dt);
+        let (feet, relative) = (a.feet(), a.car.rotation * (a.local - a.before));
+        if !on {
+            self.aboard = None;
+        }
+        self.character.teleport_feet(feet);
+        self.character.vertical_velocity = 0.0;
+        self.character.support_velocity = DVec3::ZERO;
+        self.character.grounded = true;
+        self.finish_walk_locomotion(relative, feet, lx, lz, m, dx, dz, false, aim, dt);
+        None
+    }
+
     /// The feet drawn at the frame's time (`step_blend`; off: the feet).
     pub fn drawn_feet(&self) -> DVec3 {
+        // aboard, between the steps' places in the car, on the car as drawn
+        if let Some(a) = &self.aboard {
+            let t = self.step_alpha().unwrap_or(1.0);
+            return a.car.to_world(a.before.lerp(a.local, t));
+        }
         let now = self.character.feet();
         // The trial presents one exact fixed-step pose per accepted frame.
         // Keep the ordinary shared interpolation clock for the vehicles.
@@ -1197,6 +1243,13 @@ impl Player {
             dx = clamped.x - before.x;
             dz = clamped.z - before.z;
         }
+        // (`--train-boarding`) aboard the walk is the car's; an open doorway walked into takes a body in
+        if self.aboard.is_none() && !self.train_cars.is_empty() {
+            self.aboard = crate::train_cab::board(&self.train_cars, before, DVec3::new(dx, 0.0, dz));
+        }
+        if self.aboard.is_some() {
+            return self.walk_in_train(lx, lz, m, dx, dz, input.aim, dt);
+        }
         // a running escalator under a grounded body carries it along its belt, up or down the incline with it;
         // the walker's own stride on it is what is left
         let belt = if self.character.grounded { self.character.ride(world, world.buildings.decks.belt_velocity(before) * dt) } else { DVec3::ZERO };
@@ -1227,6 +1280,13 @@ impl Player {
             if (safe - cur).length_squared() > 1e-10 {
                 self.character.position.x += safe.x - cur.x;
                 self.character.position.z += safe.z - cur.z;
+            }
+        }
+        if !self.train_cars.is_empty() {
+            let at = self.character.feet();
+            let clear = crate::train_cab::keep_out(&self.train_cars, at, tuning::capsule::RADIUS_M);
+            if (clear - at).length_squared() > 1e-10 {
+                self.character.position += clear - at;
             }
         }
         let after = self.character.feet();
