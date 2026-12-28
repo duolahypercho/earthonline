@@ -298,6 +298,10 @@ impl Foot {
                     input.move_y = pace * off.cos().max(0.0).powi(2);
                 }
                 done = left <= THERE_M;
+                // (a swinging door holds the body still: not stuck)
+                if self.doors.swinging() {
+                    self.mark = (self.step_s, feet);
+                }
                 if self.step_s - self.mark.0 > 1.5 {
                     if feet.distance(self.mark.1) < 0.1 {
                         eprintln!("player: step {} stuck at ({:.2}, {:.2}, {:.2}), {left:.2} m short", self.step, feet.x, feet.y, feet.z);
