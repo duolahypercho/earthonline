@@ -3469,6 +3469,8 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
                         let (sh, seg) = crate::shopfront::split(r.ground.lobby.as_deref(), r.ground.units, r.ground.frontage_m, r.use_.use_.as_deref());
                         (sh, seg, format!("lobby {}, {} units, use {}", r.ground.lobby.as_deref().unwrap_or("none"), r.ground.units, r.use_.use_.as_deref().unwrap_or("none")))
                     }
+                    // (`--ground-floors`) a shop only where the record says one
+                    None if ground_floors() => (0.0, 0.0, "no record: a lobby".to_string()),
                     None => (1.0, 0.0, "no record: a shop".to_string()),
                 };
                 b.landmark.draws.retain(|dr| dr.key != "shop-glass" && dr.key != "lobby-glass");
@@ -4722,6 +4724,12 @@ pub fn split_thin(lm: &mut Landmark) {
         fine.push(part);
     }
     lm.draws.extend(fine);
+}
+
+/// `--ground-floors` (eo-render far_wear.rs): an arcade with no record is a lobby, not a shop.
+fn ground_floors() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().rev().find(|a| *a == "--ground-floors" || *a == "--no-ground-floors").is_some_and(|a| a == "--ground-floors")
 }
 
 /// (still-camera crawl, 12-27) Which tower meshes can change from frame to

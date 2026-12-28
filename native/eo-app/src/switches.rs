@@ -900,6 +900,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-true-layers", "as --true-layers"),
     ("--thin-fade", "tower members under 0.3 m are drawn only while that covers a pixel (eo-landmarks skyline.rs thin_parts, eo-render cull.wgsl)"),
     ("--no-thin-fade", "as --thin-fade"),
+    ("--ground-floors", "tower ground floors after dark: dim stone lobbies, shops shut by the hour (eo-render landmarks_surface.wgsl lm_shopfront), with --shop-depth"),
+    ("--no-ground-floors", "as --ground-floors"),
     ("--eave-lamps", "lamps under landmark eaves after dusk (eo-landmarks lights.rs eave_lamps): landmark lights"),
     ("--no-eave-lamps", "as --eave-lamps"),
     ("--wall-weather", "one wear rule for walls near and far (eo-render rooms.wgsl ww_wall): buildings"),
