@@ -103,6 +103,20 @@ pub(super) fn sample(source: String) -> String {
     result
 }
 
+/// Seconds in which a held probe covers 63 % of a change.
+const EASE_S: f32 = 0.25;
+/// The frame's length, seconds, as bits (the world clock's step).
+pub(super) static FRAME_S: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The share of a change one frame of `dt` seconds takes; 1 with the lab toggle `lrc_ease` off.
+pub(super) fn ease(dt: f32) -> f32 {
+    if !crate::lab::toggle_bool("lrc_ease", true) {
+        return 1.0;
+    }
+    let dt = if dt > 0.0 { dt } else { 1.0 / 60.0 };
+    1.0 - (-dt / EASE_S).exp()
+}
+
 pub(super) fn updater(source: &str) -> String {
     if !active() {
         return source.to_owned();
@@ -113,6 +127,10 @@ pub(super) fn updater(source: &str) -> String {
     let (_, tail) = source
         .split_once("fn rc_commit_irr(")
         .expect("probe commit");
+    // (a kept probe's atlas tiles stay as they are)
+    const KEPT: &str = "if (rc_state_rw[rc_probe_flat_idx_u(rc_stage_u, cascade, tcoord)].published.w == -4.) { return; }\n    ";
+    let tail = tail.replace("textureStore(rc_vis_out, px, i32(cascade), val);", &format!("{KEPT}textureStore(rc_vis_out, px, i32(cascade), val);"));
+    let tail = tail.replace("textureStore(rc_irr_out, px, i32(cascade), val);", &format!("{KEPT}textureStore(rc_irr_out, px, i32(cascade), val);"));
     let tail=tail.replace("slot * RC_IRR_PIXELS + src.y","slot * 128u + src.y").replace(
         "textureStore(rc_irr_out, px, i32(cascade), val);",
         "textureStore(rc_irr_out, px, i32(cascade), val);\n    textureStore(rc_irr_out, px, i32(cascade+RC_CASCADES), rc_irr_scratch_in[slot*128u+64u+src.y*8u+src.x]);"
@@ -325,11 +343,54 @@ mod tests {
         };
         assert_eq!((coverage(200, false), coverage(700, false), coverage(700, true)), (1.0, 0.556, 1.0));
         let sampler = crate::wgsl!("radiance_interpolation.wgsl");
-        assert!(sampler.contains("if(state.w<.5 && state.w!=-1.){continue;}"));
+        assert!(sampler.contains("if(state.w<.5 && state.w!=-1. && state.w!=-4.){continue;}"));
         let guard = crate::wgsl!("radiance_visibility.wgsl");
         assert!(guard.contains("var revoked=probe;") && !guard.contains("var revoked=RcProbe();"));
         // the reflection rays' directional reuse still refuses it
         assert!(crate::wgsl!("radiance_resolve.wgsl").contains("if(state.w == -1.){"));
+    }
+
+    /// A held probe's way to a new value, mirrored from `lrc_ease`: the same after a quarter
+    /// second at 30 and at 120 frames a second, revoked every frame or traced in turn.
+    #[test]
+    fn a_probe_eases_in_by_the_second_at_any_frame_rate() {
+        let after = |fps: f32, every: u32, seconds: f32| {
+            let one = ease(1.0 / fps);
+            let a = 1.0 - (1.0 - one).powf(every as f32);
+            (0..(seconds * fps / every as f32).round() as u32).fold(0.0, |v, _| v + (1.0 - v) * a)
+        };
+        for every in [1, 15] {
+            let (slow, fast) = (after(30.0, every, 0.5), after(120.0, every, 0.5));
+            assert!((slow - fast).abs() < 0.01 && (slow - 0.865).abs() < 0.01, "{every}: {slow} {fast}");
+        }
+        assert!(after(30.0, 1, 1.0 / 30.0) < 0.13, "no step in one frame");
+        assert_eq!(super::super::TOTAL_PROBES, 16128, "lrc_ease's count");
+        assert!(crate::wgsl!("radiance_update.wgsl").contains("ceil(16128./"));
+    }
+
+    /// The state the probe is left in (`rc_blend_vis`): under a mover it keeps what it had.
+    #[test]
+    fn a_probe_under_a_car_keeps_its_last_clear_value() {
+        let next = |w: f32, valid: bool, moved: u32| {
+            let held = w >= 0.5 || w == -1.0 || w == -4.0;
+            if held && (moved >= 24 || (!valid && moved > 0)) { -4.0 } else if valid { w.max(0.0) + 1.0 } else { -2.0 }
+        };
+        // covered while traced, then clear; a fresh cell has nothing to keep; a wall keeps none
+        assert_eq!((next(3.0, false, 40), next(-4.0, true, 30), next(-4.0, true, 2)), (-4.0, -4.0, 1.0));
+        assert_eq!((next(0.0, false, 40), next(3.0, false, 0)), (-2.0, -2.0));
+        let update = crate::wgsl!("radiance_update.wgsl");
+        assert!(update.contains("if(lrc_held(probe.published.w)&&(moved>=24u||(!valid&&moved>0u))){"));
+        assert!(update.contains("if(h.hit&&!h.lrc_dynamic)"), "a mover does not move a probe");
+    }
+
+    /// The level: eight corners of one light, two of them (by the road, where movers are) darker.
+    /// Left out as revoked, the rest renormalize brighter; all read, it is the field's own mean.
+    #[test]
+    fn leaving_revoked_probes_out_raised_the_level() {
+        let corners = [0.6f32, 0.6, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+        let (all, without) = (mean(&corners), mean(&corners[2..]));
+        assert!(without > 1.1 * all, "{without} {all}");
     }
 
     fn validate(label: &str, src: &str) {
