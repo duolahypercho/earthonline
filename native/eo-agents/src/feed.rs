@@ -1287,6 +1287,8 @@ struct Walker {
     offset: f32,
     /// its place in the people pool, its walk.
     pool: usize,
+    /// (`--people-unique`) the code it is drawn with, where `outfit` has a twin about.
+    look: u32,
     motion: crate::motion::WalkerMotion,
     /// (`--people-gait`) unified biomechanical locomotion state.
     loco: crate::locomotion::LocomotionState,
@@ -2502,10 +2504,43 @@ impl Feeder {
             }
             let (model, was, now) = (models[best], self.lib.meta.person_scale(pool), self.lib.meta.person_scale(best));
             if let Some(w) = self.walkers.get_mut(key) {
-                (w.model, w.pool, w.motion) = (model, best, Default::default());
+                (w.model, w.pool, w.motion, w.look) = (model, best, Default::default(), 0);
                 w.scale *= (now / was) as f32;
             }
             here[n].1 = best;
+        }
+    }
+
+    /// (`--people-unique`) Give the walkers not yet dressed their own height and
+    /// a code no walker of the same face within `TWIN_M` shares a top with.
+    fn dress(&mut self) {
+        if !crate::unique::on() {
+            return;
+        }
+        let mut new: Vec<(usize, u32)> = self.walkers.iter().filter(|(_, w)| w.look == 0 && w.outfit != u32::MAX).map(|(&k, _)| k).collect();
+        if new.is_empty() {
+            return;
+        }
+        new.sort_unstable();
+        let face = |pool: usize| self.outfit_slots.get(pool).copied().unwrap_or(pool);
+        let mut worn: Vec<([f64; 2], usize, u32)> = self.walkers.values().filter(|w| w.look != 0).map(|w| (w.at, face(w.pool), w.look)).collect();
+        for key in new {
+            let (at, pool, outfit) = { let w = &self.walkers[&key]; (w.at, w.pool, w.outfit) };
+            let f = face(pool);
+            let mut code = outfit;
+            for _ in 0..24 {
+                if !worn.iter().any(|&(o, g, c)| crate::unique::alike(f, code, g, c) && (o[0] - at[0]).hypot(o[1] - at[1]) < crate::unique::TWIN_M) {
+                    break;
+                }
+                code = crate::unique::redraw(code);
+            }
+            worn.push((at, f, code));
+            let female = self.lib.meta.person_female(pool).unwrap_or(false);
+            let grown = f64::from(crate::unique::height_m(female, code)) / self.lib.meta.drawn_height(pool).max(0.1);
+            if let Some(w) = self.walkers.get_mut(&key) {
+                w.look = code;
+                w.scale = (self.lib.meta.person_scale(pool) * grown) as f32;
+            }
         }
     }
 
@@ -2729,9 +2764,10 @@ impl Feeder {
         let mut loco = crate::locomotion::LocomotionState::default();
         let offset = eo_sim::rng::keyed_random(&k, "civilian-clip") as f32;
         loco.seed_phase(offset as f64);
-        let w = Walker { model, outfit, scale: ((1.0 + 0.04 * shape) * lib.meta.person_scale(f)) as f32, offset, pool: f, motion: Default::default(), loco, at: [0.0; 2], support_y: None, seen: 0.0, first_seen: -10.0, vis_yaw: None, vis_speed: None, vis_bank: 0.0 }; // * person_scale: the mean stature of its sex, times the trial's people scale
+        let w = Walker { look: 0, model, outfit, scale: ((1.0 + 0.04 * shape) * lib.meta.person_scale(f)) as f32, offset, pool: f, motion: Default::default(), loco, at: [0.0; 2], support_y: None, seen: 0.0, first_seen: -10.0, vis_yaw: None, vis_speed: None, vis_bank: 0.0 }; // * person_scale: the mean stature of its sex, times the trial's people scale
         self.walkers.insert(key, w);
-        Some(w)
+        self.dress();
+        self.walkers.get(&key).copied()
     }
 
     fn remember_walker(&mut self, key: (usize, u32), id: u64, index: usize, feet: [f32; 3], speed: f32, anim: f32, active: Option<(usize, f32, f32)>) {
@@ -2868,7 +2904,7 @@ impl Feeder {
                     pos: [x, y, z],
                     model: w.model,
                     rot,
-                    color: w.outfit,
+                    color: if w.look != 0 { w.look } else { w.outfit },
                     flags: a.flags as u32 | crate::AGENT_CORRIDOR,
                     anim,
                     steer,
@@ -3196,7 +3232,7 @@ impl Feeder {
                         let scale = ((1.0 + 0.04 * shape) * lib.meta.person_scale(pool)) as f32;
                         let mut loco = crate::locomotion::LocomotionState::default();
                         loco.seed_phase(offset as f64);
-                        let w = Walker { model, outfit: person.outfit, scale, offset, pool, motion: Default::default(), loco, at: [sx, sz], support_y: None, seen: frame.time, first_seen: spawn_first_seen, vis_yaw: None, vis_speed: None, vis_bank: 0.0 };
+                        let w = Walker { look: 0, model, outfit: person.outfit, scale, offset, pool, motion: Default::default(), loco, at: [sx, sz], support_y: None, seen: frame.time, first_seen: spawn_first_seen, vis_yaw: None, vis_speed: None, vis_bank: 0.0 };
                         self.walkers.insert(key, w);
                     }
                 }
@@ -3219,9 +3255,10 @@ impl Feeder {
                     let mut loco = crate::locomotion::LocomotionState::default();
                     let offset = eo_sim::rng::keyed_random(&k, "civilian-clip") as f32;
                     loco.seed_phase(offset as f64);
-                    let w = Walker { model: fams[f], outfit, scale: ((1.0 + 0.04 * shape) * lib.meta.person_scale(f)) as f32, offset, pool: f, motion: Default::default(), loco, at: [sx, sz], support_y: None, seen: frame.time, first_seen: spawn_first_seen, vis_yaw: None, vis_speed: None, vis_bank: 0.0 }; // * person_scale: the mean stature of its sex, times the trial's people scale
+                    let w = Walker { look: 0, model: fams[f], outfit, scale: ((1.0 + 0.04 * shape) * lib.meta.person_scale(f)) as f32, offset, pool: f, motion: Default::default(), loco, at: [sx, sz], support_y: None, seen: frame.time, first_seen: spawn_first_seen, vis_yaw: None, vis_speed: None, vis_bank: 0.0 }; // * person_scale: the mean stature of its sex, times the trial's people scale
                     self.walkers.insert(key, w);
                 }
+                self.dress(); // (`--people-unique`) before the walker is read
                 let smooth_motion = self.life.handheld_props || self.life.npc_fade;
                 let (w, walker_first_seen, out_yaw, out_bank, out_speed) = {
                     let e = self.walkers.get_mut(&key).expect("inserted above");
@@ -3657,15 +3694,16 @@ impl Feeder {
                         owners.insert((ri, nr.citizen_id), (agent_index, ((ri as u64) << 32) | u64::from(a.id)));
                     }
                 }
+                let worn = if w.look != 0 { w.look } else { w.outfit };
                 let walker_color = if self.life.npc_fade {
                     let t = ((frame.time - walker_first_seen).max(0.0) / NPC_FADE_IN_S).clamp(0.0, 1.0) as f32;
                     // The departing driver was visible throughout the transfer.
                     let exiting = r.former_drivers.iter().any(|(id,_)| *id == a.id);
                     let fade_in = if exiting { 1.0 } else { t * t * (3.0 - 2.0 * t) };
                     let portal = rich.map_or(1.0, |nr| nr.visibility.clamp(0.0, 1.0));
-                    w.outfit & pack_npc_fade_color(fade_in * portal)
+                    worn & pack_npc_fade_color(fade_in * portal)
                 } else {
-                    w.outfit
+                    worn
                 };
                 set_down.extend(rich.and_then(|nr| crate::props::set_down_cup(&lib, nr, [ox, oz], out_yaw, walker_color)));
                 if live && action.is_none() {
@@ -3884,6 +3922,7 @@ impl Feeder {
         }
         if crate::people_variety::on() && self.separate && self.lib.meta.people_models.len() > 1 {
             self.respace(frame.time);
+            self.dress();
         }
         // Generated walkers can churn even in a pedestrian-only world. Use
         // their own high-water mark and sweep at most once per simulation

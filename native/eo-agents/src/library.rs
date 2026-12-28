@@ -1533,6 +1533,12 @@ impl Library {
         if let Some(a) = self.atlases.first() {
             anyhow::ensure!(atlas.res == self.meta.atlas_res && atlas.bc_levels == a.bc_levels, "its atlas ({} px, {} levels) is not the library's ({} px, {} levels)", atlas.res, atlas.bc_levels, self.meta.atlas_res, a.bc_levels);
         } else {
+            // the MetaHuman cook fixes the size before any body joins (the
+            // resident packs require it): a first animal comes to it too
+            if self.meta.atlas_res != 0 && atlas.res != self.meta.atlas_res {
+                atlas = plain_atlas(atlas, self.meta.atlas_res);
+                anyhow::ensure!(atlas.res == self.meta.atlas_res, "its atlas has no {} px mip", self.meta.atlas_res);
+            }
             self.meta.atlas_res = atlas.res;
         }
         self.atlases.push(atlas);

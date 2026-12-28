@@ -258,7 +258,9 @@ mod tests {
         lib.meta.model_names = vec!["body".into(), "original".into()];
         lib.meta.player_model = 1;
         lib.meta.people_models.push(1);
-        lib.meta.motion.group_bind.push(vec![[0.; 3]; 55]);
+        // a pool's bind is found through its group (`Meta::model_bind`)
+        lib.meta.motion.person_group = vec![0; lib.meta.people_models.len()];
+        lib.meta.motion.group_bind = vec![vec![[0.; 3]; 55]];
         lib.meta.clip_frames = [1; 4];
         for _ in 0..55 {
             lib.bones.extend([[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
