@@ -497,8 +497,8 @@ the junction; a clear body-overlap counter alone is insufficient.
   axis. A null chassis means the mesh supplied no contact bounds.
   `simulation_footprints` records the class footprints used by the traffic
   controller and the weighted catalogue list for each class. Add
-  `--car-detail` for the detailed far mesh or
-  `--test-character <id>` for the same local avatar selection used in play.
+  `--car-detail` for the detailed far mesh. Install the same verified MetaHuman
+  actor pack used in play to supply the standing height reference.
 
   Pass the report to a map replay with `--vehicle-scale-report <scale.json>`.
   The dashed footprint follows the near model the game selects for each ID.

@@ -40,7 +40,7 @@ Paths are under `native/` unless they start with `Docs/`.
 | Easing curves | HAVE | player.rs:566; occupants.rs:53; camera damps | Ease fly start/stop and teleports |
 | Root motion | PARTIAL | rate-scaled clips test_characters.rs:211-215 | Run-clip tier to stop foot sliding at clamps |
 | Motion matching | MISSING | none | Long-term: starts, stops, turns |
-| IK / foot planting | PARTIAL | two-bone foot lock for NPCs behind `--npc-hero`/`--player-dna` (eo-agents/src/pose_pool.rs:419-464); player body has none | Foot lock on the player body on slopes and stairs |
+| IK / foot planting | PARTIAL | Live poses and foot locking use the shared pose pool in `eo-agents/src/pose_pool.rs` | Verify foot lock on slopes and stairs |
 | Procedural animation | PARTIAL | bike lean bicycle.rs:270; head look-at pose_pool.rs:1160 | Player head look-at toward POIs, lean into turns |
 | Ragdoll | MISSING | struck walkers only set a flag (people_contact.rs:151) | Simple active ragdoll for struck pedestrians, under `--injury-fx` |
 | Juice | PARTIAL | sprint/speed FOV camera.rs:59,541; footsteps, landing, tyre squeal eo-audio/src/city.rs:326,749 | Kerb thumps, gear jolts, wind rush, A/B switch |
