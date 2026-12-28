@@ -869,7 +869,7 @@
     {
       "id": "car/finish/walnut",
       "master": "opaque",
-      "source": "estimate; paler than veneer itself, as the view deepens colour: on the screen its red was 5.5 to 6.7 times its green, walnut in photographs has about 2",
+      "source": "estimate: paler than veneer itself, as the view deepens colour: on the screen its red was 5.5 to 6.7 times its green, walnut in photographs has about 2",
       "params": {"color": "#614C40", "roughness": 0.39, "metalness": 0.0, "grain": 0.13, "surface": {"value": "wood-open-pore", "kind": "name", "scopes": ["material"]}}
     },
     {
