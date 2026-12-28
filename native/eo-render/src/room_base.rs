@@ -154,6 +154,19 @@ pub(crate) fn sources_only(mut v: InteriorVolume) -> InteriorVolume {
     v
 }
 
+/// The run's rooms respect the daylight that cannot reach them (`ENCLOSED_LIGHT`): as
+/// `--enclosed-light` or its `--no-` says, else on with the base. Without it a ray that left a
+/// station by a seam, or by its open end under the street, found the whole sky.
+pub fn enclosed_light(named: Option<bool>) -> bool {
+    named.unwrap_or_else(asked)
+}
+
+/// Radiance units to a cd/m2 (and irradiance units to a lux) of a room lamp in lux's scale:
+/// one for a lamp, its face and a sign.
+pub fn units_per_nit() -> f32 {
+    (1.0 / eo_look::phys::lux_per_unit()) as f32
+}
+
 /// Whether this run asked for the base.
 pub fn asked() -> bool {
     #[cfg(test)]
@@ -2204,5 +2217,27 @@ mod bus_tests {
         // the roof is over the saloon: a street lamp above it is in no room
         assert!(!rooms.iter().any(|r| r.contains([100.0, 9.0, 40.0])));
         assert!(super::bus_lamps(min, max, 13.0, world).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod dark_hall_tests {
+    /// What kept a station hall lit with every source out: rays that left it found the sky
+    /// (no enclosed light with the base), the sky worked out in the shader did not go out,
+    /// signs lit from their own table did not either, and a sign stood at thousands of cd/m2.
+    #[test]
+    fn a_hall_under_the_street_has_no_light_of_its_own() {
+        super::FORCED.set(true);
+        assert!(super::enclosed_light(None) && !super::enclosed_light(Some(false)));
+        super::FORCED.set(false);
+        let sky = crate::wgsl!("look_common.wgsl");
+        assert!(sky.contains("let sky = lk_sky_upper(d) * (1.0 - look.sources.x);"));
+        assert!(sky.contains("lk_smooth(0.0, 0.0157074, -d.y)) * (1.0 - look.sources.x);"));
+        assert!(crate::wgsl!("draw.wgsl").contains("emit_c = emit_c * (1.0 - look.sources.x);"));
+        use crate::station::{SignKind, sign_nits};
+        for kind in [SignKind::Poster, SignKind::Wayfinding, SignKind::Led] {
+            assert!((100.0..=600.0).contains(&sign_nits(kind)));
+        }
+        assert_eq!(sign_nits(SignKind::Plaque), 0.0);
     }
 }

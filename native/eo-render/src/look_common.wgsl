@@ -614,19 +614,21 @@ fn lk_ground_field(d: vec3<f32>) -> vec3<f32> {
 
 // `sampleSkyRadiance`: the dome, and below the horizon the street field.
 fn lk_sky_sample(d: vec3<f32>) -> vec3<f32> {
-    let sky = lk_sky_upper(d);
+    // (`lights_out`) the dome is worked out here from the atmosphere, not read from a light that
+    // goes out with the others: it is a source, and goes out here
+    let sky = lk_sky_upper(d) * (1.0 - look.sources.x);
     if (d.y >= 0.0) {
         return sky;
     }
     let t = lk_smooth(0.0, 0.0157074, -d.y);
-    return mix(sky, lk_ground_field(d), t);
+    return mix(sky, lk_ground_field(d) * (1.0 - look.sources.x), t);
 }
 
 // `lk_sky_sample` without its branch, for use deep inside a very long shader. Apple's compiler lost
 // values kept since the shader's start in the few pixels that took the branch below the horizon:
 // black specks on the cars' clear coats. Above the horizon the weight is 0 and the sky unchanged.
 fn lk_sky_sample_flat(d: vec3<f32>) -> vec3<f32> {
-    return mix(lk_sky_upper(d), lk_ground_field(d), lk_smooth(0.0, 0.0157074, -d.y));
+    return mix(lk_sky_upper(d), lk_ground_field(d), lk_smooth(0.0, 0.0157074, -d.y)) * (1.0 - look.sources.x);
 }
 
 fn lk_grade_dome(rgb: vec3<f32>, to_horizon: f32, horizon_desat: f32) -> vec3<f32> {

@@ -3639,6 +3639,8 @@ fn st_sign_light(
         frame_ao = mix(0.86, 1.0, smoothstep(0.0, 0.025, edge_d));
         emit_c = tex_c * sg.emissive;
     }
+    // (`lights_out`) a sign, poster or board is a source: its own table's light goes out too
+    emit_c = emit_c * (1.0 - look.sources.x);
     let dfg = lk_dfg(nv, glass_r);
     let fss = vec3<f32>(0.04) * dfg.x + vec3<f32>(dfg.y);
     var env_c: vec3<f32>;
