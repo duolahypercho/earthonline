@@ -179,7 +179,7 @@ fn fg_kelvin(kelvin: f32) -> vec3<f32> {
 // a lamp at `kelvin` as the night-adapted eye sees it (FG_NIGHT_WHITE_K white), its brightest channel 1.
 fn fg_lamp(kelvin: f32) -> vec3<f32> {
     let c = fg_kelvin(kelvin) / fg_kelvin(FG_NIGHT_WHITE_K);
-    return c / max(c.r, max(c.g, c.b));
+    return c / max(c.r, max(c.g, c.b)) * (1.0 - look.sources.x); // a lamp: out with the lights
 }
 
 // (`--steady-rooms`) A draw in [0, 1) from two whole numbers. The sine draws below turn over with the
@@ -323,7 +323,11 @@ fn rm_double_fresnel(cos_t: f32) -> f32 {
 // 4200-4800 K corporate white, 2800-3200 K warm executive suites), residential homes
 // (2300-2700 K golden lamps, 3200 K warm cream, 5500 K cool kitchens, cool-blue TV rooms),
 // tower lobbies (grand warm gold vs cool glass-tower), and retail storefronts.
+// a room's lamp: its colour, and nothing with the lights out (`lights_out`)
 fn rm_atlas_lamp_tint(seed: f32, office: f32, shop: f32, lobby: bool) -> vec3<f32> {
+    return rm_lamp_hue(seed, office, shop, lobby) * (1.0 - look.sources.x);
+}
+fn rm_lamp_hue(seed: f32, office: f32, shop: f32, lobby: bool) -> vec3<f32> {
     let roll = rm_h(seed, 54.0);
     let sub = rm_h(seed, 55.0);
 // sf:WINDOW_GLASS+
@@ -1087,6 +1091,7 @@ fn rm_atlas_room(
         // Architectural ambient bounce inside grand banking halls & illuminated display windows
         night_base = max(night_col, day_alb * 0.34 + vec3<f32>(0.08));
     }
+    light_rad = light_rad * (1.0 - look.sources.x); // every lamp of the room, whatever set it
     var radiance = night_base * light_rad;
     // Physically realistic interior cavity reflectance seen through double glazing: stays deep & dark in direct
     // sunlight so glass Fresnel sky/cloud reflections read crisply instead of blowing out to flat matte chalk.
@@ -2007,6 +2012,7 @@ fn rm_hybrid_room(
     if (SF_AAA_DETAIL && (lobby || (shop > 0.5 && !use_shop_light))) {
         night_base = max(night_col, day_alb * 0.34 + vec3<f32>(0.08));
     }
+    light_rad = light_rad * (1.0 - look.sources.x); // every lamp of the room, whatever set it
     var radiance = night_base * light_rad;
     var day_room = (day_alb * 0.56 + lamp_tint * day_self * 0.38) * RM_DAY_DEPTH;
 
@@ -3109,7 +3115,7 @@ fn rm_room(local_in: vec2<f32>, size: vec2<f32>, dir: vec3<f32>, seed_kind: vec4
         flicker = 0.7 + 0.3 * sin(ph * 2.3) * sin(ph * 0.71 + 1.3);
         screen_color = mix(RM_SCREEN, mix(vec3<f32>(0.55, 0.75, 1.0), vec3<f32>(1.0, 0.8, 0.62), 0.5 + 0.5 * sin(ph * 0.37)), 0.45);
     }
-    lamp_color = mix(lamp_color, screen_color, tv * 0.85);
+    lamp_color = mix(lamp_color, screen_color * (1.0 - look.sources.x), tv * 0.85);
     glow = glow * (1.0 - tv) + screen * tv * 2.4 * flicker;
     if (cine) {
         illum = mix(illum, illum * flicker, tv);
@@ -3834,7 +3840,7 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
         let dusk = env.x;
         let lantern_on = select(0.0, 1.0, rm_h(seed, 91.0) < 0.86);
         lo.day = vec4<f32>(mix(vec3<f32>(0.18, 0.16, 0.13), warm_glass * 0.45, dusk * lantern_on), 0.92);
-        lo.night = warm_glass * (0.45 + 1.45 * core) * dusk * lantern_on * lk_practical_gain() * 1.4;
+        lo.night = warm_glass * (0.45 + 1.45 * core) * dusk * lantern_on * lk_practical_gain() * 1.4 * (1.0 - look.sources.x);
 // sf:WINDOW_SUNLIGHT+
         if (SF_WINDOW_SUNLIGHT && rm_ws_active) {
             rm_ws_day_rad = (lo.day.rgb / LK_PI) * rm_ws_sky_irr * 0.55;
@@ -5254,7 +5260,7 @@ const WL_ROOM_GONE: vec2<f32> = vec2<f32>(0.35, 0.90);
 
 // the rule's lit window as a plain diffuser: the far layer's unit (25 lux, hlod_draw.wgsl).
 fn wl_plain(w: WlWin, dusk: f32) -> vec3<f32> {
-    return w.light * (w.on * skyu.bloom_w2.z * 25.0 / LK_PI * dusk * WL_PANE_LOSS);
+    return w.light * (w.on * skyu.bloom_w2.z * 25.0 / LK_PI * dusk * WL_PANE_LOSS) * (1.0 - look.sources.x);
 }
 
 // a near room's night radiance under the rule: the rule's lamp colour over the room's own picture.
@@ -5262,7 +5268,7 @@ fn wl_near_night(night: vec3<f32>, w: WlWin) -> vec3<f32> {
     let lum = vec3<f32>(0.2126, 0.7152, 0.0722);
     let mine = w.light / max(dot(w.light, lum), 1e-4);
     let painted = mix(night, mine * dot(night, lum), WL_NEAR_TINT);
-    return painted * (w.on * dot(w.light, lum) * 1.6);
+    return painted * (w.on * dot(w.light, lum) * 1.6) * (1.0 - look.sources.x);
 }
 
 // ---- (`--wall-weather`, far_wear.rs) one wear rule for a wall at every distance ----
