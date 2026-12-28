@@ -24,7 +24,7 @@ struct Rig { lights: vec4u, night: vec4f, eye: vec4f, cluster: vec4f, res: vec4f
 var<private> skyu: Rig;
 var<private> sky_clusters: array<u32, 35>;
 var<private> sky_lights: array<SkyLight, 1>;
-const SKY_CLUSTER_CAP = 32u;
+const SKY_CLUSTER_CAP = 64u;
 const LK_PI = 3.14159265359;
 const SF_PHOTOREAL = true;
 const SF_WET_OPTICS = true;

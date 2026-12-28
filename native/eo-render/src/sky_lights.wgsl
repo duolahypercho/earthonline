@@ -143,7 +143,7 @@ const LT_TILE_WORDS: u32 = 2048u;
 const LT_SPRITE_REACH: f32 = 4000.0;
 const LT_SPRITE_CAP: u32 = 32768u;
 
-const LT_CAP: u32 = 32u;
+const LT_CAP: u32 = 64u;
 const LT_VEHICLE: u32 = 0u;
 const LT_PERSON: u32 = 1u;
 
@@ -1463,8 +1463,8 @@ var<workgroup> ltc_hits: array<u32, 64>;
 // Overflow only. Merge the best 32 with at most one 64-light batch.
 // Each candidate refers to a rank in lt_order. The atlas keeps its
 // original priority and shadow cache keys whatever this cell chooses.
-var<workgroup> ltc_candidates: array<u32, 96>;
-var<workgroup> ltc_keys: array<u32, 96>;
+var<workgroup> ltc_candidates: array<u32, 128>;
+var<workgroup> ltc_keys: array<u32, 128>;
 
 fn lt_cell_key(k: u32, lo: vec3f, hi: vec3f) -> u32 {
     let l = lt_frame[lt_order[k]];

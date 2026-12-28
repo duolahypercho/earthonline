@@ -220,6 +220,45 @@ mod tests {
         assert!(include_str!("look_light.wgsl").contains("w = max(w, smoothstep(0.85 * reach, reach, distance(world, skyu.eye.xyz)));"));
     }
 
+    /// A street at night: pole lamps 30 to 45 m apart both sides, parked cars and lit windows,
+    /// more lights at a shared tile edge than a tile holds. Each tile keeps the brightest
+    /// `CLUSTER_CAP` for itself, so a lamp one tile drops and its neighbour keeps gives under 2 %
+    /// of the light on their edge.
+    #[test]
+    fn neighbouring_tiles_agree_on_every_lamp_that_shows() {
+        let cap = crate::sky::CLUSTER_CAP as usize;
+        let mut lights = Vec::new();
+        let mut at = -150.0f32;
+        for i in 0..10 {
+            at += 30.0 + 15.0 * ((i * 7) % 10) as f32 / 10.0;
+            lights.push(([at, 8.0, -7.0], 1900.0f32));
+            lights.push(([at + 16.0, 8.0, 7.0], 1900.0));
+        }
+        lights.extend((0..90).map(|i| ([-40.0 + i as f32 * 0.9, 3.0 + 3.0 * (i % 3) as f32, if i % 2 == 0 { -11.0 } else { 11.0 }], 25.0)));
+        lights.extend((0..12).map(|i| ([-20.0 + i as f32 * 5.5, 0.7, 4.0], 40.0)));
+        let power = |l: &([f32; 3], f32), p: [f32; 3]| l.1 / (0..3).map(|k| (l.0[k] - p[k]).powi(2)).sum::<f32>().max(0.04);
+        for e in 0..60 {
+            let edge = -30.0 + e as f32;
+            // the two tiles' middles, 2 m either side of the edge
+            let keep = |mid: f32| {
+                let mut v: Vec<usize> = (0..lights.len()).collect();
+                v.sort_by(|&a, &b| power(&lights[b], [mid, 0.0, 0.0]).total_cmp(&power(&lights[a], [mid, 0.0, 0.0])));
+                v.truncate(cap);
+                v
+            };
+            let (a, b) = (keep(edge - 2.0), keep(edge + 2.0));
+            let total: f32 = lights.iter().map(|l| power(l, [edge, 0.0, 0.0])).sum();
+            for i in 0..lights.len() {
+                if a.contains(&i) != b.contains(&i) {
+                    let share = power(&lights[i], [edge, 0.0, 0.0]) / total;
+                    assert!(share < 0.02, "edge {edge}: light {i} gives {share}");
+                }
+            }
+        }
+        assert!(include_str!("sky_lights.wgsl").contains(&format!("const LT_CAP: u32 = {cap}u;")));
+        assert!(include_str!("restir_di.wgsl").contains("rdi_tile_step(li, tile_mid) < sub_cut"));
+    }
+
     #[test]
     fn light_list_holds_one_empty_frame_only() {
         let (h, word) = hold(300, 0);

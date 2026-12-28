@@ -59,6 +59,16 @@ var<workgroup> rdi_tile_count: atomic<u32>;
 // (light_list.rs `ranked`) a tile's candidates by their light at its middle, in half stops
 var<workgroup> rdi_tile_hist: array<atomic<u32>, 64>;
 var<workgroup> rdi_tile_cut: u32;
+// the cut bin's own light in 32 steps, and the first step left out: a whole half stop dropped at
+// once left neighbouring tiles with different lamps, drawn as square blocks
+var<workgroup> rdi_tile_sub: array<atomic<u32>, 32>;
+var<workgroup> rdi_tile_sub_cut: u32;
+
+fn rdi_tile_step(li: RtLocalLight, mid: vec3<f32>) -> u32 {
+    let d = li.pos - mid;
+    let e = li.intensity / (dot(d, d) + 1.0);
+    return min(u32(fract(clamp((16.0 - log2(max(e, 1e-9))) * 2.0, 0.0, 63.0)) * 32.0), 31u);
+}
 
 fn rdi_tile_bin(li: RtLocalLight, mid: vec3<f32>) -> u32 {
     let d = li.pos - mid;
@@ -575,6 +585,7 @@ fn restir_initial(
         atomicStore(&rdi_tile_count, 0u);
     }
     atomicStore(&rdi_tile_hist[tid], 0u);
+    if (tid < 32u) { atomicStore(&rdi_tile_sub[tid], 0u); }
     workgroupBarrier();
 
     // 64-thread parallel tree reduction to `rdi_tile_min[0]` / `rdi_tile_max[0]`.
@@ -627,7 +638,38 @@ fn restir_initial(
                 continue;
             }
             let d = li.pos - clamp(li.pos, tile_min, tile_max);
-            if (dot(d, d) < li.range * li.range && rdi_tile_bin(li, tile_mid) < cut) {
+            if (dot(d, d) < li.range * li.range && rdi_tile_bin(li, tile_mid) == cut) {
+                atomicAdd(&rdi_tile_sub[rdi_tile_step(li, tile_mid)], 1u);
+            }
+        }
+    }
+    workgroupBarrier();
+    if (tid == 0u) {
+        var cum = 0u;
+        for (var b = 0u; b < min(cut, 64u); b = b + 1u) {
+            cum = cum + atomicLoad(&rdi_tile_hist[b]);
+        }
+        var sub = 0u;
+        for (var k = 0u; k < 32u; k = k + 1u) {
+            let v = atomicLoad(&rdi_tile_sub[k]);
+            if (cum + v > RDI_TILE_MAX_LIGHTS) {
+                break;
+            }
+            cum = cum + v;
+            sub = k + 1u;
+        }
+        rdi_tile_sub_cut = sub;
+    }
+    let sub_cut = workgroupUniformLoad(&rdi_tile_sub_cut);
+    if (tile_has_surf && n_lights > 0u) {
+        for (var l_idx = tid; l_idx < n_lights; l_idx = l_idx + 64u) {
+            let li = rdi_light_at(l_idx);
+            if (!rdi_light_eligible(li)) {
+                continue;
+            }
+            let d = li.pos - clamp(li.pos, tile_min, tile_max);
+            let bin = rdi_tile_bin(li, tile_mid);
+            if (dot(d, d) < li.range * li.range && (bin < cut || (bin == cut && rdi_tile_step(li, tile_mid) < sub_cut))) {
                 let slot = atomicAdd(&rdi_tile_count, 1u);
                 if (slot < RDI_TILE_MAX_LIGHTS) {
                     rdi_tile_lights[slot] = l_idx;

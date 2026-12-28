@@ -173,7 +173,7 @@ pub const FRAME_LIGHT_CAP: u32 = 1024;
 /// Luminaires drawn a frame (near and far; sky_lights.wgsl LT_SPRITE_CAP).
 pub const SPRITE_CAP: u32 = 32_768;
 pub const CLUSTERS: [u32; 3] = [16, 9, 24];
-pub const CLUSTER_CAP: u32 = 32;
+pub const CLUSTER_CAP: u32 = 64;
 /// (`--look cinematic`, stage L3) The streak lights a frame (sky_streaks.wgsl
 /// `LT_STREAK_CAP`, sky_light.wgsl `SKY_STREAK_CAP`): their list's words
 /// (count + indices) follow the clusters' only with SF_CINEMATIC compiled in.

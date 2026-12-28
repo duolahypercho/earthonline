@@ -902,6 +902,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-thin-fade", "as --thin-fade"),
     ("--ground-floors", "tower ground floors after dark: dim stone lobbies, shops shut by the hour (eo-render landmarks_surface.wgsl lm_shopfront), with --shop-depth"),
     ("--no-ground-floors", "as --ground-floors"),
+    ("--office-panes", "a lit tower window shows its ceiling lamps, back wall, monitors and blind; no window white, the stair column dim (eo-render landmarks_surface.wgsl lm_office_pane)"),
+    ("--no-office-panes", "as --office-panes"),
     ("--eave-lamps", "lamps under landmark eaves after dusk (eo-landmarks lights.rs eave_lamps): landmark lights"),
     ("--no-eave-lamps", "as --eave-lamps"),
     ("--wall-weather", "one wear rule for walls near and far (eo-render rooms.wgsl ww_wall): buildings"),

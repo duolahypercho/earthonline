@@ -5042,8 +5042,12 @@ fn wl_window_of(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool,
     // the stair or lift core: one column in nine, lit on every floor.
     if (wl_h(gf, 0, 309u) < 0.45 && ((bay + i32(wl_h(gf, 0, 310u) * 9.0)) % 9) == 0) {
         on = 1.0;
-        level = 0.3;
+        // (`--office-panes`) a stair seen through glass is dim, or it reads as a column of lit windows
+        level = select(0.3, 0.06, PN_ON);
         tint = select(vec3<f32>(1.0, 0.70, 0.43), vec3<f32>(0.90, 0.93, 1.0), office);
+    }
+    if (PN_ON) {
+        level = min(level, 1.35);
     }
     if (skyu.fog2.z > 0.0) {
         if (NT_ON) {
@@ -5461,6 +5465,7 @@ const NT_ON: bool = false; // (`--night-tenants`; far_wear.rs)
 const NO_ON: bool = false; // (`--night-occupancy`; far_wear.rs)
 const NS_ON: bool = false; // (`--night-steady`; far_wear.rs)
 const GF_ON: bool = false; // (`--ground-floors`; far_wear.rs)
+const PN_ON: bool = false; // (`--office-panes`; far_wear.rs)
 const CL_HOLIDAY: bool = false; // the light calendar (far_wear.rs): late November to 11 January
 // city-lights table: begin (tools/night_lights.py)
 const CL_N: u32 = 39u;
