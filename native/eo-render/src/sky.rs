@@ -4770,7 +4770,7 @@ impl SkyGpu {
             // (`--lamps-stay-on-their-storey`) 128
             | (u32::from(crate::storey_lamps::active()) << 7)
             // (`--interior-light`) 256: no beams from the track, low beams dipped to a third in a station
-            | (u32::from(crate::room_base::asked() || crate::room_base::true_sources()) << 8);
+            | (u32::from(crate::room_base::asked() || crate::true_sources::on()) << 8);
         let tail_streak_k = if o.lamp_streaks {
             let night_tail = lamp_k * veh * lamps_on;
             // (`--photoreal` / `--streetscape-look`) In daytime overcast/drizzle/rain (`u.wet[0] > 0.12`,
@@ -4794,7 +4794,7 @@ impl SkyGpu {
             // (z: `--lamp-streaks`, the cars' rear lamps' units per candela; under `--photoreal`
             // also active in daytime rain/drizzle via calibrated `day_k` so wet asphalt reflects
             // moving traffic's crimson brake/tail lamps)
-            scale: [(lamp_k * lamps_on) as f32, (veh_k * eo_sky::photometry::LOW_BEAM_PEAK_CD * veh) as f32, tail_streak_k, 45.0],
+            scale: [(lamp_k * lamps_on) as f32, (veh_k * eo_sky::photometry::LOW_BEAM_PEAK_CD * veh * f64::from(u8::from(!crate::true_sources::lights_out()))) as f32, tail_streak_k, 45.0],
             props: [(props_k * lamps_on) as f32, props_flags as f32, (eo_sky::photometry::LAMP_POOL_PEAK_LUX * lamp_k * lamps_on) as f32, tunnel_pool as f32],
             // (`--look cinematic`, stage L2) w the lamp palette's cell (0: none or the look off),
             // the waterside's z, w its columns and rows (both unread by the gather without the look).

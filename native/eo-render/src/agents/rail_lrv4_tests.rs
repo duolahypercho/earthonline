@@ -298,13 +298,15 @@ fn rail_in_a_station_stands_at_the_stations_level() {
 fn true_sources_leave_no_light_of_their_own() {
     let src = crate::wgsl!("../agents_draw.wgsl");
     for gate in [
-        "if (rail_agent.anim > 0.0 && !ag_true_sources()) {",
-        "if (subway_rider && !ag_true_sources()) {",
-        "y > -2.5 || ag_true_sources()",
-        "if (!ag_true_sources()) {\n                    g.s.albedo *= 0.54;",
+        "if (rail_agent.anim > 0.0 && !TRUE_SOURCES) {",
+        "if (subway_rider && !TRUE_SOURCES) {",
+        "y > -2.5 || TRUE_SOURCES",
+        "if (!TRUE_SOURCES) {\n                    g.s.albedo *= 0.54;",
     ] {
         assert!(src.contains(gate), "{gate}");
     }
+    let bore = crate::wgsl!("../structures.wgsl");
+    assert!(bore.contains("select(0.0, skyu.twi.w, on) * (1.0 - look.sources.x);"));
     let room = crate::interior_volumes::InteriorVolume::from_basis([0.0; 2], [1.0, 0.0], [0.0, 1.0], [10.0; 2], 0.0, 4.0, 0)
         .unwrap()
         .with_ambient_floor([1.0; 3], 0.2);
