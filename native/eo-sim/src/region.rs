@@ -64,6 +64,11 @@ pub enum People {
 /// and stop for the camera's places (`Region::camera`) as for a person on foot.
 pub static CAMERA_STOPS_CARS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// (eo-app `--people-alive`; false as before) walkers behave as people do
+/// indoors: nobody jogs on a platform, a market or a gallery, and a market
+/// hall holds the people of its hour (`consts::hall_footfall`).
+pub static WALKER_MANNERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[derive(Clone, Copy, Debug)]
 pub struct RegionConfig {
     pub seed_int: u32,
@@ -1164,7 +1169,9 @@ impl Region {
             let s = js_clamp(base + (m as f64 - (members - 1) as f64 / 2.0) * 0.9, lo, hi);
             let key = self.crowd.next_key;
             self.crowd.next_key += 1;
-            if self.cfg.joggers && !as_group && !on_mezzanine {
+            let may_jog = !WALKER_MANNERS.load(std::sync::atomic::Ordering::Relaxed)
+                || matches!(role, WalkwayRole::Standard | WalkwayRole::ScenicWaterfront) && !f.activity.hall;
+            if self.cfg.joggers && !as_group && !on_mezzanine && may_jog {
                 let jr = crate::rng::keyed_random(&format!("ambient-{key}"), "jogger");
                 if jr < 0.06 {
                     walker_speed = 2.55 + (jr / 0.06) * 0.70;

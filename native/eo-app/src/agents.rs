@@ -3480,6 +3480,7 @@ fn region_config(density: u32, crowd: Option<f64>, traffic: Option<f64>, npc: cr
     cfg.npc_behavior = npc.behavior;
     cfg.npc_stories = npc.stories;
     cfg.npc_raw_dialogue = npc.raw_dialogue;
+    eo_sim::region::WALKER_MANNERS.store(eo_agents::alive::on(), std::sync::atomic::Ordering::Relaxed);
     cfg.joggers = eo_agents::motion::realistic_gait() || eo_agents::npc_gait::enabled();
     cfg
 }

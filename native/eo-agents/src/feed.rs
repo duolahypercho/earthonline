@@ -1675,6 +1675,21 @@ pub struct Feeder {
 
 /// Where a walker stands at (x, z) (`Feeder::walker_y`), from the parts it reads
 /// (so the live poses and post-feed clamps can ask while the feeder is borrowed).
+/// The grade a walker leans and picks its walk by: only a real street's. A
+/// step, a kerb, a floor's edge or the ground under a hall's floor makes the
+/// three heights bend or too steep for any street (the steepest are 32 %), and
+/// the walker stays upright.
+fn street_grade(behind: f64, here: f64, ahead: f64, grade: f32) -> f32 {
+    if (behind + ahead - 2.0 * here).abs() > 0.03 || grade.abs() > 0.33 { 0.0 } else { grade }
+}
+
+#[test]
+fn people_alive_walkers_lean_only_to_a_real_slope() {
+    assert_eq!(street_grade(9.89, 10.0, 10.11, 0.2), 0.2);
+    assert_eq!(street_grade(10.0, 10.0, 10.3, 0.27), 0.0); // a step ahead
+    assert_eq!(street_grade(9.45, 10.0, 10.55, 0.65), 0.0); // no street is this steep
+}
+
 pub fn walker_y_parts(ground: &Ground, plazas: Option<&Plazas>, decks: Option<&Decks>, bridge_walk: Option<&Decks>, x: f64, z: f64, previous: Option<([f64; 2], f64)>) -> f64 {
     // Under `--streetscape`, tucked `Layer::Verge` skirts slope beneath plazas and
     // waterfront quay aprons; only true street paving (carriageway, sidewalk, curb top,
@@ -3370,6 +3385,7 @@ impl Feeder {
                     let y_ahead = self.walker_y(x + 0.55 * sy, z + 0.55 * cy, Some(([x, z], y)));
                     let y_behind = self.walker_y(x - 0.55 * sy, z - 0.55 * cy, Some(([x, z], y)));
                     let grade = (((y_ahead - y_behind) / 1.10) as f32).clamp(-0.65, 0.65);
+                    let grade = if crate::alive::on() { street_grade(y_behind, y, y_ahead, grade) } else { grade };
                     (grade, crate::corridor_life::slope_pace_factor(grade))
                 } else {
                     (0.0, 1.0)
