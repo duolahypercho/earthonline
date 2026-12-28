@@ -392,6 +392,8 @@ fn cut_model(
                                     let res = crate::props_lib::ALBEDO_RES as usize;
                                     alpha_mip(&lib.layers[layer as usize][0], res, mip, cov.contains(&(layer as usize)), lib.alpha_test)
                                 }
+                                // (`--canopy-shade`) the cascades' cut of a sprig (props_shadow.wgsl)
+                                MaskKey::Big { layer: 0 } if crate::canopy::measured() => crate::canopy::shut_mask(alpha_mip(&lib.big_layers[0], crate::props_lib::BIG_RES as usize, crate::canopy::SPRIG_MIP, true, lib.alpha_test), lib.alpha_test),
                                 MaskKey::Big { layer } => alpha_mip(&lib.big_layers[layer as usize], crate::props_lib::BIG_RES as usize, 1, layer == 0 || (layer as usize == crate::props_lib2::survey_models::SPRAY_LAYER && crate::props_lib2::survey_models::has_sprays(&lib.big_layers, &lib.materials)), lib.alpha_test),
                                 MaskKey::Opaque => unreachable!(),
                             };

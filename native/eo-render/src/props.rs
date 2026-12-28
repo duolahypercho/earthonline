@@ -3705,7 +3705,7 @@ impl PropsGpu {
         let lay_c = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("prop-cull-hzb-layout"), bind_group_layouts: &[Some(&cull_bgl), Some(late_bgl)], immediate_size: 0 });
         let cull_s = [compute(&plain_mod, &lay_s, "classify"), compute(&plain_mod, &lay_s, offsets), compute(&plain_mod, &lay_s, "scatter")];
         let cull_c = [compute(&hzb_mod, &lay_c, "classify"), compute(&hzb_mod, &lay_c, offsets), compute(&hzb_mod, &lay_c, "scatter")];
-        let shadow_src = format!("{}\n{}", prop_types, crate::wgsl!("props_shadow.wgsl"));
+        let shadow_src = crate::canopy::shut_sprigs(format!("{}\n{}", prop_types, crate::wgsl!("props_shadow.wgsl")));
         let shadow_mod = crate::pipeline_threads::module(&d, Some("props_shadow.wgsl"), &shadow_src);
         let shadow_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("prop-shadow-layout"), bind_group_layouts: &[Some(&view_bgl), None, Some(&data_bgl)], immediate_size: 0 });
         let shadow_attrs = [attrs[0], attrs[2], attrs[4], attrs[5]];

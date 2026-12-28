@@ -867,6 +867,28 @@ mod tests {
     }
 }
 
+/// (`--canopy-shade`) The atlas mip the sun's cut reads for a sprig's card, and the alpha it takes
+/// there: a sprig in the atlas is three quarters open inside its card (73 to 84 %), so crowns passed
+/// 8 to 31 % of the beam against a measured 1.3 to 5.3 %. At this mip and cut 53 to 67 % is open.
+pub const SPRIG_MIP: u32 = 5;
+pub const SPRIG_CUT: f32 = 0.04;
+
+/// props_shadow.wgsl with the rule in force (`measured`).
+pub(crate) fn shut_sprigs(source: String) -> String {
+    if !measured() {
+        return source;
+    }
+    source.replacen("const PR_S_SPRIG_SHUT: bool = false;", "const PR_S_SPRIG_SHUT: bool = true;", 1)
+}
+
+/// The traced card's mask under the same cut: scaled so that the cascades' `test` falls at `SPRIG_CUT`.
+pub(crate) fn shut_mask(mut alpha: Vec<u8>, test: f32) -> Vec<u8> {
+    for a in &mut alpha {
+        *a = (f32::from(*a) * test / SPRIG_CUT).round().min(255.0) as u8;
+    }
+    alpha
+}
+
 #[cfg(test)]
 mod crown_ray_tests {
     use super::BEAM_TRANSMISSIVITY_IN_LEAF;
@@ -902,6 +924,16 @@ mod crown_ray_tests {
     /// The beam through one face and through a crown's two, and the ground's light under a
     /// street tree, a closed park canopy and a bare tree as a share of sunlit ground (a clear
     /// noon whose sky is 12 % of it, ASSUMED; the sky hidden 60 %, 92 % and 60 %).
+    #[test]
+    fn the_sprig_cut_is_the_same_on_the_card_and_in_the_traced_mask() {
+        let shader = crate::wgsl!("props_shadow.wgsl");
+        assert!(shader.contains("in.uv, m.layer, 5.0).a * 10.5;") && super::SPRIG_MIP == 5);
+        assert!((0.42 / super::SPRIG_CUT - 10.5).abs() < 1e-4);
+        // alpha under the cut stays open, at or over it stops the sun
+        let shut = super::shut_mask(vec![0, 9, 11, 200], 0.42);
+        assert_eq!(shut.iter().map(|&a| f32::from(a) / 255.0 >= 0.42).collect::<Vec<_>>(), [false, false, true, true]);
+    }
+
     #[test]
     fn a_crown_passes_the_measured_beam_in_flecks() {
         let (mut one, mut two, mut open, mut count) = (0.0f64, 0.0f64, 0usize, 0usize);
