@@ -331,3 +331,10 @@ fn only_the_leading_car_has_headlamps() {
     assert!(crate::wgsl!("../sky_lights.wgsl").contains("(a.clip & LT_RAIL_LEAD) == 0u"));
     assert!(crate::wgsl!("../agents_draw.wgsl").contains("if ((a.clip & 8388608u) == 0u) { front = vec3f(0.); }"));
 }
+
+/// A boat's single shell seen from its cabin is its liner, not its outside paint.
+#[test]
+fn a_boats_hull_seen_from_its_cabin_is_its_liner() {
+    let src = crate::wgsl!("../props_draw.wgsl");
+    assert!(src.contains("inst.model < PR_BOAT_END && pr_indoors(frame.cam_pos.xyz)"));
+}
