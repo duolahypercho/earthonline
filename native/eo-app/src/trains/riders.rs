@@ -1338,6 +1338,7 @@ mod tests {
         let mut lib = library();
         lib.meta.people_models.truncate(2);
         lib.meta.player_model = 1;
+        lib.meta.resident_slots = Some(vec![0]); // the other person is the lead
         lib.meta.phone_model = Some(76);
         lib.meta.motion.person_group.push(0);
         lib.meta.clip_frames = [1; 4];
@@ -1929,8 +1930,9 @@ mod tests {
         let mut lib = Library::default();
         assert!(Roster::cast(&lib).is_none());
         lib.meta.people_models.push(0);
+        lib.meta.resident_slots = Some(vec![]); // as an install with a lead and no residents
         assert!(Roster::cast(&lib).is_none(), "a lead alone cannot fill passenger seats");
-        lib.meta.player_model = u32::MAX;
+        lib.meta.resident_slots = Some(vec![0]);
         let roster = Roster::cast(&lib).unwrap();
         let mut out = vec![];
         let car = GpuAgent {
