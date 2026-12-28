@@ -942,6 +942,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         }
         if let Some((audio, track)) = &mut sound {
             // the camera listens, as in play; the body is the clip's own
+            let contacts = foot.as_ref().map(|f| f.contacts());
             let body = match (&mut foot, &mut drive) {
                 (Some(f), _) => Some(f.heard(audio)),
                 (None, Some(d)) => Some(d.heard(audio)),
@@ -949,6 +950,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             };
             let mut input = crate::audio::FrameIn::camera(&cam, 1.0 / 60.0, &mut io.agents, io.renderer, &world.elevation);
             input.player = body;
+            input.contacts = contacts;
             audio.frame(input);
             track.tick();
         }

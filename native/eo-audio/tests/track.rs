@@ -33,7 +33,7 @@ fn walk() -> (Vec<usize>, Vec<f32>) {
         let input = CityInput {
             dt: 1.0 / 60.0,
             listener: Listener { pos: [feet[0], 1.7, feet[2]], forward: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0], vel: [0.0; 3] },
-            player: PlayerAudio::OnFoot(Foot { feet, speed: 1.44, grounded: true, crouched: false, surface: Surface::Concrete }),
+            player: PlayerAudio::OnFoot(Foot { feet, speed: 1.44, grounded: true, crouched: false, surface: Surface::Concrete, contacts: None }),
             cars: &[],
             walkers_near: 0.0,
             weather: Weather::default(),
@@ -72,4 +72,40 @@ fn a_step_sounds_on_its_tick() {
         assert!(onset - from <= TICK_FRAMES, "tick {tick}: {} samples late", onset - from);
     }
     assert!(a[..2 * steps[0] * TICK_FRAMES].iter().all(|s| s.abs() <= 0.01), "silent before the first step");
+}
+
+/// With a drawn body, a step falls on the tick its foot comes down, and nowhere else.
+#[test]
+fn a_step_falls_as_the_drawn_foot_comes_down() {
+    let walk = |cycle: Option<usize>| {
+        let (mut engine, _offline) = Engine::offline(bank(), 48_000);
+        let mut director = Director::new(1);
+        let mut steps = vec![];
+        for i in 0..128usize {
+            let before = director.stats.steps;
+            // a gait cycle of `cycle` ticks: left down in its first half, right in its second
+            let left = cycle.map_or(true, |c| i % c < c / 2);
+            let input = CityInput {
+                dt: 1.0 / 60.0,
+                listener: Listener { pos: [0.0, 1.7, 0.0], forward: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0], vel: [0.0; 3] },
+                player: PlayerAudio::OnFoot(Foot { feet: [0.0; 3], speed: 1.44, grounded: true, crouched: false, surface: Surface::Concrete, contacts: Some([left, cycle.map_or(true, |_| !left)]) }),
+                cars: &[],
+                walkers_near: 0.0,
+                weather: Weather::default(),
+                hour: 12.0,
+                place: Place { density: 0.0, water: 0.0, green: 0.0 },
+                ui: 0,
+                menu: Menu::None,
+                volume: 1.0,
+            };
+            director.frame(&mut engine, &input);
+            if director.stats.steps > before {
+                steps.push(i);
+            }
+        }
+        steps
+    };
+    assert_eq!(walk(Some(64)), [32, 64, 96]);
+    // feet that never leave the ground make no step, whatever the distance
+    assert_eq!(walk(None), Vec::<usize>::new());
 }

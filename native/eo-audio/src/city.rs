@@ -55,6 +55,9 @@ pub struct Foot {
     pub grounded: bool,
     pub crouched: bool,
     pub surface: Surface,
+    /// Which of the drawn body's feet (left, right) are on the ground: a step sounds as
+    /// one comes down. None where no body is drawn: steps by the distance walked.
+    pub contacts: Option<[bool; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -450,6 +453,8 @@ pub struct Director {
     drive: DriveVoices,
     was_driving: Option<bool>,
     step_dist: f32,
+    /// The drawn feet on the ground last frame.
+    foot_down: [bool; 2],
     air_s: f32,
     was_grounded: bool,
     foot_side: f32,
@@ -498,6 +503,7 @@ impl Director {
             drive: DriveVoices::default(),
             was_driving: None,
             step_dist: 0.0,
+            foot_down: [true; 2],
             air_s: 0.0,
             was_grounded: true,
             foot_side: 1.0,
@@ -794,24 +800,33 @@ impl Director {
         } else {
             self.step_dist += f.speed * dt;
         }
-        let mut n = 0;
-        if landed {
-            n = 2;
+        // the feet that strike now: the drawn body's own, else one a stride
+        let mut sides = [None; 2];
+        if let Some(down) = f.contacts {
+            if f.speed >= 0.25 {
+                for (side, at) in [-1.0f32, 1.0].into_iter().enumerate() {
+                    sides[side] = (down[side] && !self.foot_down[side]).then_some(at);
+                }
+            }
+            self.foot_down = down;
         } else if self.step_dist >= stride {
             self.step_dist -= stride;
-            n = 1;
+            self.foot_side = -self.foot_side;
+            sides[0] = Some(self.foot_side);
         }
-        for k in 0..n {
+        if landed {
+            sides = [Some(-1.0), Some(1.0)];
+        }
+        for side in sides.into_iter().flatten() {
             let gain = if f.crouched { 0.7 } else if running { 1.9 } else { 1.2 } * if landed { 1.25 } else { 1.0 };
             let surface = role::FOOT[f.surface as usize];
             let pool = [surface, role::FOOT_GENERIC, role::FOOT[0]].into_iter().find(|r| !bank.role(r).is_empty());
             let Some(pool) = pool else { return };
-            self.foot_side = -self.foot_side;
             let right = spatial::normalize(spatial::cross(inp.listener.forward, inp.listener.up));
-            let off = 0.12 * self.foot_side;
+            let off = 0.12 * side;
             let pos = [f.feet[0] + right[0] * off, f.feet[1] + 0.05, f.feet[2] + right[2] * off];
             let pitch = self.rng.range(0.95, 1.05) * if running { 1.03 } else { 1.0 };
-            self.slice(e, bank, pool, gain, pitch, pos, k as f32 * 0.0);
+            self.slice(e, bank, pool, gain, pitch, pos, 0.0);
             if inp.weather.wetness > 0.25 && !self.indoors && !bank.role(role::FOOT_WET).is_empty() {
                 self.slice(e, bank, role::FOOT_WET, gain * inp.weather.wetness * 0.7, pitch, pos, 0.0);
             }
