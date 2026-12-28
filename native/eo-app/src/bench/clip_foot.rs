@@ -241,37 +241,59 @@ impl Foot {
     /// Before the first frame: the house the body stands in opened and its floor solid, the
     /// body stood on it, the camera at rest behind or in it.
     pub(super) fn settle(&mut self, io: &mut Io, timeout_s: f64) -> Result<()> {
+        self.settle_frames(timeout_s.min(180.0), |foot, at| {
+            let cam = foot.camera(io.args.far);
+            foot.before_pump(io, &cam);
+            // play's own doors open the house; until its kit city is in there is none to open
+            if let Some(kit) = io.models.kit.as_ref() {
+                foot.doors.update(DT, at, &mut foot.cw, kit);
+            }
+            io.models.pump(io.ctx, io.renderer, io.world, &cam)?;
+            foot.after_pump(io);
+            io.renderer.update(&io.ctx.queue, &cam);
+            eo_render::pace::submit_tick(&io.ctx.device, &io.ctx.queue);
+            let _ = io.ctx.device.poll(eo_render::wgpu::PollType::Poll);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            Ok(io.models.kit.is_some() && io.models.furniture_in().is_none_or(|there| there))
+        })?;
+        for _ in 0..120 {
+            self.frame_camera(io.world);
+        }
+        Ok(())
+    }
+
+    /// The wait itself, a frame of loading at a time (`frame`: false until what it loads is
+    /// in), with the body held: done when the floor under the start is solid and the doors
+    /// rest, then the body is let onto it. Refuses, saying what never came.
+    fn settle_frames(&mut self, timeout_s: f64, mut frame: impl FnMut(&mut Self, DVec3) -> Result<bool>) -> Result<()> {
         let at = DVec3::new(self.spec.at[0], self.player.position(&self.cw).y + 0.05, self.spec.at[1]);
+        // on foot over the ground: a house's floor, a deck
+        let raised = self.player.mode == Mode::OnFoot && at.y > self.ground_at(at) + 0.6;
         let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(timeout_s);
         let mut at_rest = 0;
         while at_rest < 30 {
             self.stand_at(at);
-            let cam = self.camera(io.args.far);
-            let arrived = io.models.furniture_in().is_none_or(|there| there);
-            self.before_pump(io, &cam);
-            io.models.pump(io.ctx, io.renderer, io.world, &cam)?;
-            self.after_pump(io);
-            io.renderer.update(&io.ctx.queue, &cam);
-            eo_render::pace::submit_tick(&io.ctx.device, &io.ctx.queue);
-            let _ = io.ctx.device.poll(eo_render::wgpu::PollType::Poll);
+            let loaded = frame(self, at)?;
             let moving = self.doors.moving() || self.hands.as_ref().is_some_and(|h| h.parts_moving());
-            at_rest = if io.models.kit.is_some() && arrived && !moving { at_rest + 1 } else { 0 };
+            let floor = !raised || self.doors.floor_ready;
+            at_rest = if loaded && floor && !moving { at_rest + 1 } else { 0 };
             if std::time::Instant::now() > end {
-                eprintln!("player: the start not at rest after {timeout_s:.0} s (houses open: {}, furniture in: {:?})", self.doors.open_entries().len(), io.models.furniture_in());
+                ensure!(floor, "player: the floor under {at:?} never came in {timeout_s:.0} s (houses open: {}, kit loaded: {loaded})", self.doors.open_entries().len());
+                eprintln!("player: the start not at rest after {timeout_s:.0} s (houses open: {}, loaded: {loaded}, a door moving: {moving})", self.doors.open_entries().len());
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(2));
         }
         self.stand_at(at);
         for _ in 0..30 {
             self.player.fixed_step(&mut self.cw, &StepInput { handbrake: true, ..Default::default() });
         }
         let feet = self.player.position(&self.cw);
-        ensure!((feet.y - at.y).abs() < 1.0, "player: nothing to stand on at {at:?} (fell to {:.2})", feet.y);
-        for _ in 0..120 {
-            self.frame_camera(io.world);
-        }
+        ensure!((feet.y - at.y).abs() < 1.0, "player: nothing to stand on at {at:?} (fell to {:.2}; houses open: {})", feet.y, self.doors.open_entries().len());
         Ok(())
+    }
+
+    fn ground_at(&self, at: DVec3) -> f64 {
+        self.cw.ground.ground_y(at.x, at.z)
     }
 
     /// One frame of play, in the order play takes it: the doors and hands, the station, the
@@ -770,12 +792,21 @@ mod tests {
                     .collect();
                 let mut foot = Foot::new(spec, cw, &cpu.elevation, Some(subway), hands, doors, visual, 2.39);
                 let mut open = |doors: &mut crate::kit_doors::KitDoors, feet: DVec3, cw: &mut CollisionWorld| doors.update_round(DT, feet, cw, &cpu.kc, &cpu.sw, &round);
-                // the houses round the start open before the body is let go
-                let at = DVec3::new(ax, foot.player.position(&foot.cw).y + 0.05, az);
-                for _ in 0..90 {
-                    foot.stand_at(at);
-                    open(&mut foot.doors, at, &mut foot.cw);
+                // as the lab loads: the kit city is not there at first, then the doors plan and
+                // open the houses a frame at a time; the clip's own wait holds the body meanwhile
+                let mut frames = 0;
+                let waited = foot.settle_frames(180.0, |foot, at| {
+                    frames += 1;
+                    if frames > 40 {
+                        open(&mut foot.doors, at, &mut foot.cw);
+                    }
+                    Ok(frames > 40)
+                });
+                if let Err(e) = waited {
+                    troubles.push(format!("{}: {e}", clip["name"].as_str().unwrap()));
+                    continue;
                 }
+                eprintln!("{}: settled in {frames} frames", clip["name"].as_str().unwrap());
                 let seconds = clip["seconds"].as_f64().unwrap();
                 let name = clip["name"].as_str().unwrap();
                 let began = std::time::Instant::now();

@@ -6464,7 +6464,11 @@ mod window {
                     }
                 }
                 self.player.step_blend = crate::agents::PLAYER_INTERP.load(std::sync::atomic::Ordering::Relaxed); // (`--no-player-interp`)
-                if self.start_boat.is_none() && !bench_step.controls_locked && !self.clipper_kiosk_open {
+                // (`--enterable-houses`) a start or a saved place on a house's floor waits for it
+                let feet = self.player.position(&self.cw);
+                let raised = self.player.mode == Mode::OnFoot && feet.y > self.cw.ground.ground_y(feet.x, feet.z) + 0.6;
+                let held = self.kit_doors.as_mut().is_some_and(|d| d.holds_start(dt, raised));
+                if !held && self.start_boat.is_none() && !bench_step.controls_locked && !self.clipper_kiosk_open {
                     #[cfg(unix)]
                     let before_advance = self.player.ticks;
                     // (one call with the whole frame, unless `--crash-sound` reads the contacts)
