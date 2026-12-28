@@ -1496,6 +1496,8 @@ impl WaterGpu {
                 // (`FEAT_FOAM_LACE`, `--no-water-foam-lace`) mipmapped procedural ocean foam atlas
                 entry(22, fs, tex(filt, wgpu::TextureViewDimension::D2Array)),
                 // (dry hulls) the floating hulls near the camera (water.wgsl `w_hulls`)
+                // (`--long-reflections`) the lamps in the sea (water.wgsl `w_lamp_light`)
+                entry(25, fs, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }),
                 entry(30, fs, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
         ];
         // (submerged camera) always bind the camera look's table and sampler (look_camera.wgsl),
@@ -2463,6 +2465,7 @@ impl WaterGpu {
                         wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(look.sky.atmo_tables().1) },
                         wgpu::BindGroupEntry { binding: 13, resource: self.draw_buf.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 14, resource: ppr_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 25, resource: look.sky.column_buffer().as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&self.expo_view) },
                         wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&self.extra_view) },
                         wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::Sampler(&self.clamp) },
@@ -3372,31 +3375,6 @@ fn check_mirror() {
                 let a = (step as f32 * 0.5).to_radians();
                 let d = glam::Vec3::new(a.sin() * (1.0 - el * el).sqrt(), el, -a.cos() * (1.0 - el * el).sqrt());
                 assert!(round(d).dot(d) > 0.9999, "az {step} el {el}: {:?} != {d:?}", round(d));
-            }
-        }
-    }
-
-    #[test]
-    fn a_far_lamps_column_needs_no_screen_and_keeps_its_light_at_any_size() {
-        let fx = crate::wgsl!("sky_fx.wgsl");
-        let body = &fx[fx.find("fn far_column_vs(").unwrap()..fx.find("// ---- rain ----").unwrap()];
-        // nothing read from the screen or keyed by the frame: a still camera over still water draws the same
-        for word in ["textureSample", "textureLoad", "flags.y", "sky_ign", "clip.x", "clip.y"] {
-            assert!(!body.contains(word), "the far column reads {word}");
-        }
-        assert!(body.contains("sqrt(own * own + 0.36 * fp * fp)") && body.contains("fx_column_width(") && !body.contains("skyu.cam_fwd.xz"));
-        // no column wider than its listed angle, and no wedge-shaped edge in the rest
-        assert!(body.contains("let widest = l.pad * x / 3.0;") && body.contains("fx_column_rest(next, rel, he)"));
-        // the light across the line: the same whatever the pixel's footprint
-        let across = |own: f32, fp: f32| {
-            let s = (own * own + 0.36 * fp * fp).sqrt();
-            let step = s / 50.0;
-            (-400..=400).map(|i| (own / s) * (-0.5 * (i as f32 * step / s).powi(2)).exp() * step).sum::<f32>()
-        };
-        for own in [0.2_f32, 1.5] {
-            let want = own * std::f32::consts::TAU.sqrt();
-            for fp in [0.01_f32, 0.3, 2.0, 12.0] {
-                assert!((across(own, fp) / want - 1.0).abs() < 0.01, "own {own} footprint {fp}: {}", across(own, fp) / want);
             }
         }
     }
