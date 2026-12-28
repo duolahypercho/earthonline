@@ -244,7 +244,7 @@ fn lm_surface_kind(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: 
                         let raw_hdr = face_cd * skyu.bloom_w2.z * 0.22;
                         let bloom_hdr = clamp(raw_hdr, select(0.85, 1.85, n.y < -0.45), select(1.80, 3.80, n.y < -0.45));
                         let lens_rgb = select(vec3<f32>(1.04, 0.98, 0.86), LM_GG_LENS_RGB, is_amber_lens);
-                        rm_emit = rm_emit + lens_rgb * (bloom_hdr * lamps);
+                        rm_emit = rm_emit + lens_rgb * (bloom_hdr * lamps) * src_on();
                     }
                     return;
                 }
@@ -260,7 +260,7 @@ fn lm_surface_kind(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: 
                     (*s).env = 0;
                     let cov_on = max(skyu.night.x, 0.70);
                     let hdr = clamp(LM_BAY_LOWER_LENS_CD * skyu.bloom_w2.z * 0.30, 1.85, 3.60);
-                    rm_emit = rm_emit + LM_BAY_LOWER_LENS_RGB * (hdr * cov_on);
+                    rm_emit = rm_emit + LM_BAY_LOWER_LENS_RGB * (hdr * cov_on) * src_on();
                     return;
                 }
             }
@@ -429,7 +429,7 @@ fn lm_floodlit(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
     let h = clamp((p.y - LM_GG_DECK_Y) / max(LM_GG_TOP_Y - LM_GG_DECK_Y, 1.0), 0.0, 1.0);
     let facing = max(1.0 - abs(n.y), -n.y);
     let e = LM_FLOOD_LUX * (1.4 - 0.8 * h) * facing;
-    return albedo * (e / 3.14159265) * skyu.bloom_w2.z * lamps * LM_FLOOD_RGB;
+    return albedo * (e / 3.14159265) * skyu.bloom_w2.z * lamps * LM_FLOOD_RGB * src_on();
 }
 
 // The box-filtered share of [x - f/2, x + f/2] that lines `w` wide at a
@@ -1023,7 +1023,7 @@ fn lm_floodlit2(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
         lux0 = LM_FLOOD_LUX_B;
     }
     let lux = lux0 * (LM_FLOOD_PROFILE.x + LM_FLOOD_PROFILE.y * h) * 0.5 * e;
-    return albedo * (lux / 3.14159265) * skyu.bloom_w2.z * lamps * LM_FLOOD_RGB;
+    return albedo * (lux / 3.14159265) * skyu.bloom_w2.z * lamps * LM_FLOOD_RGB * src_on();
 }
 
 // sf:AAA_BUILDINGS+
@@ -4344,7 +4344,7 @@ fn lm_conservatory_botanical(
         let sss_sky = look.hemi_sky.xyz * (dome_trans * 0.135);
         let thickness = select(0.85 + 0.30 * frond_age, 0.58, is_pad);
         var ci_sun = 1.0;
-        if (CI_TS) {
+        if (TRUE_SOURCES) {
             ci_sun = lk_shadow(world, n);
         }
         rm_emit = rm_emit + leaf_c * chloro_tint * (sss_sun * ci_sun + sss_sky * ci_fill()) * (thickness * (*s).ao * env_i / LK_PI);
@@ -4397,7 +4397,7 @@ fn lm_conservatory_botanical(
             let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
             let back_p = pow(clamp(dot(v_p, normalize(-l_p - n * 0.35)), 0.0, 1.0), 2.2) * lm_ss(0.02, 0.35, l_p.y);
             var ci_sun = 1.0;
-            if (CI_TS) {
+            if (TRUE_SOURCES) {
                 ci_sun = lk_shadow(world, n);
             }
             rm_emit = rm_emit + petal_c * vec3<f32>(1.10, 0.98, 0.90) * (look.hemi_sky.xyz * 0.14 * ci_fill() + look.key.xyz * (back_p * 0.16 * ci_sun)) * (env_i / LK_PI);
@@ -4799,7 +4799,7 @@ fn lm_bridge_brick(
 // The pane itself reflects as a dielectric of F0 0.043 (look_light's glazing lobe).
 fn lm_shop_units() -> f32 {
     let w = clamp(max(skyu.night.x, skyu.night.z), 0.0, 1.0);
-    return LM_SHOP_DAY_UNITS * pow(max(skyu.bloom_w2.z / LM_SHOP_DAY_UNITS, 1.0), w);
+    return LM_SHOP_DAY_UNITS * pow(max(skyu.bloom_w2.z / LM_SHOP_DAY_UNITS, 1.0), w) * src_on();
 }
 
 fn lm_shop_stock(i: f32) -> vec3<f32> {
@@ -5525,7 +5525,7 @@ fn lm_ferry_pendant_opal(s: ptr<function, Surface>, m: Material, world: vec3<f32
         let day_sky = mix(sky_base, vec3<f32>(0.96, 0.98, 1.00), lm_ss(0.48, 0.82, cloud_n) * (0.28 + 0.22 * (1.0 - grad)));
         let night_sky = vec3<f32>(0.024, 0.042, 0.082);
         // the skylight shows the sky's own radiance, nothing when there is none
-        rm_emit = rm_emit + select(mix(day_sky, night_sky, lamps), look.hemi_sky.xyz / LK_PI, CI_TS);
+        rm_emit = rm_emit + select(mix(day_sky, night_sky, lamps), look.hemi_sky.xyz / LK_PI, TRUE_SOURCES);
         return;
     }
     (*s).rough = 0.28;
@@ -5537,7 +5537,7 @@ fn lm_ferry_pendant_opal(s: ptr<function, Surface>, m: Material, world: vec3<f32
     let bottom_core = clamp(0.5 - 0.5 * n.y, 0.0, 1.0);
     let day_opal = mix(vec3<f32>(1.55, 1.05, 0.42), vec3<f32>(2.10, 1.48, 0.68), bottom_core);
     let night_opal = mix(vec3<f32>(2.35, 1.08, 0.24), vec3<f32>(3.15, 1.72, 0.52), bottom_core);
-    rm_emit = rm_emit + mix(day_opal, night_opal, lamps);
+    rm_emit = rm_emit + mix(day_opal, night_opal, lamps) * src_on();
 }
 
 // Ferry Building Great Nave Interior Brick & Vaulted Plaster Indirect Warmth (`LM_FERRY_INTERIOR_WARM`):
@@ -5737,7 +5737,7 @@ fn lm_conservatory_surface(
         (*s).metal = 0.0;
         let lamps = skyu.night.x;
         if (lamps > 0.001 && abs(n.y) < 0.35 && world.y < floor_y) {
-            rm_emit = rm_emit + vec3<f32>(2.35, 2.18, 1.82) * lamps;
+            rm_emit = rm_emit + vec3<f32>(2.35, 2.18, 1.82) * lamps * src_on();
         }
         return;
     }
@@ -5759,7 +5759,7 @@ fn lm_conservatory_surface(
             vert_glow = lamp * (select(0.1, mix(0.3, 0.95, wl_h(0x46455252u, arch, 315u)), h > 0.2) * WL_LEVEL);
         }
         let roof_glow = vec3<f32>(0.34, 0.25, 0.14);
-        rm_emit = rm_emit + mix(roof_glow * ci_fill(), vert_glow, is_vert) * lamps_cl;
+        rm_emit = rm_emit + mix(roof_glow * ci_fill(), vert_glow * src_on(), is_vert) * lamps_cl;
     }
 }
 
@@ -6019,7 +6019,7 @@ const LM_LED_CROWN_M: f32 = 45.72;
 // (`--true-sources`) the weight of a term that added light no source gives: a fill from the
 // sun and sky that nothing checks reaches the point, or a painted glow. 0 under the switch.
 fn ci_fill() -> f32 {
-    return select(1.0, 0.0, CI_TS);
+    return select(1.0, 0.0, TRUE_SOURCES);
 }
 
 fn lm_crown_led(u_m: f32, y_rel: f32, crown_m: f32) -> vec3<f32> {
@@ -6029,7 +6029,7 @@ fn lm_crown_led(u_m: f32, y_rel: f32, crown_m: f32) -> vec3<f32> {
         * (0.55 + 0.45 * lm_ss(-0.2, 0.4, lm_noise(vec3<f32>(px.x * 0.5, px.y * 0.5, 9.1))));
     let white = vec3<f32>(0.93, 0.96, 1.0) * (2.0 + 12.0 * figure);
     let wash = vec3<f32>(0.42, 0.55, 1.0) * 4.0;
-    return mix(wash, white, top);
+    return mix(wash, white, top) * src_on();
 }
 
 // (`--window-rule`) a landmark tower's glazing by the one rule (rooms.wgsl `wl_far_light`);
@@ -6199,7 +6199,7 @@ fn lm_authored(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3
             let fw = abs(dpx) + abs(dpy);
             rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * 25.0 / LK_PI;
         } else {
-            rm_emit = rm_emit + col * (k * pane_mod0) * glass * level * 25.0 / LK_PI;
+            rm_emit = rm_emit + col * (k * pane_mod0) * glass * level * 25.0 / LK_PI * src_on();
         }
     }
 }
@@ -6224,7 +6224,7 @@ fn lm_flood(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f3
     let band = lm_ss(y1 + 2.0, y1 - 1.0, world.y) * lm_ss(y0 - 1.0, y0 + 0.5, world.y);
     let facing = clamp(1.0 - abs(n.y), 0.0, 1.0) + max(n.y, 0.0) * 0.35;
     let e = m.base.x * mix(1.0, 0.25, pow(t, 0.7)) * band * facing;
-    rm_emit = rm_emit + (*s).albedo * (1.0 - 0.6 * (*s).metal) * LM_TOWER_FLOOD_RGB * e * skyu.bloom_w2.z * dusk / LK_PI;
+    rm_emit = rm_emit + (*s).albedo * (1.0 - 0.6 * (*s).metal) * LM_TOWER_FLOOD_RGB * e * skyu.bloom_w2.z * dusk * src_on() / LK_PI;
 }
 
 
@@ -6424,7 +6424,7 @@ fn lm_authored3(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
             let fw = abs(dpx) + abs(dpy);
             rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * lm_rule_unit(r3.w);
         } else {
-            rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1);
+            rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1) * src_on();
         }
     }
 }
@@ -6893,7 +6893,7 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         let col = select(warm_c, cool_c, cool > 0.5);
 // sf:AAA_BUILDINGS-
         let k = mix(lit * dim, occ * 0.78, lm_ss(0.25, 0.6, max(fu / bay, fv)));
-        rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1);
+        rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1) * src_on();
 // sf:end
 // sf:AAA_BUILDINGS+
         if (SF_AAA_DETAIL) {
@@ -6904,7 +6904,7 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
             if (r2.x >= 0.5 || accent_code > 0u) {
                 let col_acc = lm_aaa_night_accent(accent_code);
                 let acc_gain = select(1.0, 1.45, accent_code == 1u);
-                rm_emit = rm_emit + col_acc * glass * level * max(r3.w, 0.1) * acc_gain;
+                rm_emit = rm_emit + col_acc * glass * level * max(r3.w, 0.1) * acc_gain * src_on();
             } else if (WL_ON) {
                 let fw = abs(dpx) + abs(dpy);
                 rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * lm_rule_unit(r3.w) * lm_crown_glow(world, n, r2.y, v, fv, length(abs(dpx.xz) + abs(dpy.xz)));
@@ -6973,7 +6973,7 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
                     let a_p4 = max(a_bay, a_fl);
                     pane_mod4 = mix(1.0, clamp(mix(cg4 * vb4, cg4 * 0.46 * vs4, ib4) * desk4, 0.24, 1.24), 1.0 - a_p4);
                 }
-                rm_emit = rm_emit + col_a * (ka * pane_mod4) * lit_glazing * level * max(r3.w, 0.1) * 0.92;
+                rm_emit = rm_emit + col_a * (ka * pane_mod4) * lit_glazing * level * max(r3.w, 0.1) * 0.92 * src_on();
             }
         } else if (WL_ON) {
             // the landmark class folds `SF_AAA_DETAIL` (look.rs `landmark_class_source`), so its towers land here
@@ -6981,7 +6981,7 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
             rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * lm_rule_unit(r3.w) * lm_crown_glow(world, n, r2.y, v, fv, length(abs(dpx.xz) + abs(dpy.xz)));
         } else {
             let k = mix(lit * dim, occ * 0.78, lm_ss(0.25, 0.6, max(fu / bay, fv)));
-            rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1);
+            rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1) * src_on();
         }
 // sf:end
     }
@@ -7059,7 +7059,7 @@ fn lm_flood3(s: ptr<function, Surface>, m: Material, world: vec3<f32>) {
         lo = lo + e * nl * (diffuse / LK_PI + lk_ggx(nn, v, l, f0, rough)) * rgb;
     }
     let ao = ao_multi_bounce(ao_fetch(world).a);
-    rm_emit = rm_emit + lo * ao * skyu.bloom_w2.z * dusk;
+    rm_emit = rm_emit + lo * ao * skyu.bloom_w2.z * dusk * src_on();
 }
 
 fn lm_precast_height(uv: vec2<f32>, cellm: vec2<f32>) -> f32 {

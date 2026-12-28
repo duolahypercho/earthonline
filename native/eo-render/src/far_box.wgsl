@@ -285,7 +285,7 @@ fn fb_night(object: u32, cell: vec2<i32>, cov: f32, office: bool, a: f32) -> vec
             }
             let mean_col = select(vec3<f32>(1.00, 0.84, 0.66), vec3<f32>(0.78, 0.92, 1.12), bld_t < 0.45);
             let level = mix(0.32 + 0.78 * fb_h(object, vec2<i32>(run_id, cell.y), 10u), 0.62, a_run) * 0.72;
-            return mix(col, mean_col, a_run) * (cov * k * level * skyu.bloom_w2.z * 25.0 / LK_PI * dusk);
+            return mix(col, mean_col, a_run) * (cov * k * level * skyu.bloom_w2.z * 25.0 / LK_PI * dusk) * (1.0 - look.sources.x);
         }
 // sf:end
         // whole floors lit by the office share, a few late windows on a dark floor.
@@ -310,7 +310,7 @@ fn fb_night(object: u32, cell: vec2<i32>, cov: f32, office: bool, a: f32) -> vec
 // sf:end
     let k = mix(lit, occ, a);
     let level = mix(0.6 + 0.8 * fb_h(object, cell, 10u), 1.0, a);
-    return mix(col, mean_col, a) * (cov * k * level * skyu.bloom_w2.z * 25.0 / LK_PI * dusk);
+    return mix(col, mean_col, a) * (cov * k * level * skyu.bloom_w2.z * 25.0 / LK_PI * dusk) * (1.0 - look.sources.x);
 }
 
 // Draw the facade on a far box's wall or roof. `n` faces the camera, `du`
