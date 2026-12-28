@@ -825,6 +825,11 @@ impl Foot {
         ([p.x, p.z], f64::from(self.camera(1000.0).yaw), kmh)
     }
 
+    /// The rail car the body is in, and where it takes it to be.
+    pub(super) fn rides(&self) -> Option<(u64, DVec3)> {
+        self.player.aboard.as_ref().map(|a| (a.car.id, a.car.origin))
+    }
+
     /// The first walk that stood still or step that could not be played.
     pub(super) fn trouble(&self) -> Option<&str> {
         self.troubles.first().map(String::as_str)

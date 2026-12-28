@@ -857,7 +857,15 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             cam = f.camera(far);
         }
         if c.rail_time.is_some() {
-            io.agents.rail_view_time = Some(rail_at(i));
+            // On foot the body's step has set the trains' clock, with what a `cut` put it ahead. Set
+            // again here without that, the train ridden was drawn a minute behind the body in it.
+            if i == 0 || foot.is_none() || !eo_player::train_cab::on() {
+                io.agents.rail_view_time = Some(rail_at(i));
+            }
+            if let Some((id, at)) = foot.as_ref().and_then(|f| f.rides()) {
+                let drawn = io.agents.trains.as_ref().zip(io.agents.rail_view_time).and_then(|(n, t)| n.car_by_id(id, t));
+                anyhow::ensure!(drawn.is_some_and(|car| car.origin.distance(at) < 0.5), "clip {}: at {clip_t:.1} s the train ridden is not where it is drawn", c.name);
+            }
             crate::subway_life::sync_capture_faregates(
                 &io.ctx.queue, io.renderer, &world.hero_faregate_leaves, &world.hero_faregate_beacons, io.agents.rail_view_time,
             io.agents.daily_walkers(),
