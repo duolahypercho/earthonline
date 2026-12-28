@@ -82,6 +82,18 @@ pub fn window_lit(group: u32, face: u32, floor: i32, bay: i32, office: bool, hou
     draw(gf, room, 912) < share(false, hour) * if living { 1.5 } else { 0.39 }
 }
 
+/// (`--porch-lamps`) About a third of households leave the lamp by the door on
+/// (rooms.wgsl's porch sconce draws the same; INFERRED share).
+pub fn porch_lamp_on(group: u32) -> bool {
+    draw(group, 0, 920) < 0.34
+}
+
+/// `--porch-lamps` (off by default): a third of the porch sconces lit, each a lamp on its steps.
+pub fn porch_lamps() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().rev().find(|a| *a == "--porch-lamps" || *a == "--no-porch-lamps").is_some_and(|a| a == "--porch-lamps")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

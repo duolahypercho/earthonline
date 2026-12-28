@@ -997,6 +997,11 @@ fn lm_floodlit2(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
         let d = length(to);
         let l = to / max(d, 1e-3);
         let facing = dot(nl, l);
+        // (`--true-sources`) this flood's own lens (set.rs `gg_fittings`): a 400 W sodium
+        // flood, about 60,000 cd (INFERRED beam) over its 0.03 m2
+        if (TRUE_SOURCES && d < 0.2 && dot(nl, LM_GG_FLOOD_AIM[i]) > 0.8) {
+            return vec3<f32>(60000.0 / 0.03) * skyu.bloom_w2.z * lamps * LM_FLOOD_RGB * src_on();
+        }
         let beam = lm_ss(LM_FLOOD_COS_OUT, LM_FLOOD_COS_IN, dot(-l, LM_GG_FLOOD_AIM[i]));
         if (facing <= 0.0 || beam <= 0.0) {
             continue;

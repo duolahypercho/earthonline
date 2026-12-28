@@ -694,6 +694,12 @@ fn build_landmark_at(js: &LandmarksJs, id: &str, ground: &GroundGrid, ca: &DeckS
     if std::env::args().any(|a| a == "--true-sources") {
         let anchor = [def.anchor["x"].as_f64().unwrap_or(0.0), def.anchor["z"].as_f64().unwrap_or(0.0)];
         flood_fittings(&mut draws, anchor);
+        // the bridge's own floods, on a painted-steel draw (whose shader throws their light and draws their lens)
+        if id == "golden-gate-bridge" {
+            if let Some(d) = draws.iter_mut().find(|d| d.key == "orange" && !matches!(d.role, Role::Far)) {
+                d.mesh = merge(&d.mesh.name.clone(), &[&d.mesh, &gg_fittings(js).0]);
+            }
+        }
     }
     let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
     for d in &draws {
@@ -2197,6 +2203,51 @@ impl LandmarkSet {
     }
 }
 
+/// A floodlight's fitting at `p` aimed along the unit `a`: a dark housing 0.3 m
+/// across behind the lamp and a 0.17 m lens facing the aim.
+pub fn fitting(m: &mut crate::geometry::MeshArrays, p: [f64; 3], a: [f64; 3]) {
+    // across and up of the lens's face
+    let side = if a[1].abs() > 0.99 { [1.0, 0.0, 0.0] } else { let l = a[0].hypot(a[2]); [-a[2] / l, 0.0, a[0] / l] };
+    let up = [a[1] * side[2] - a[2] * side[1], a[2] * side[0] - a[0] * side[2], a[0] * side[1] - a[1] * side[0]];
+    let at = |s: f64, u: f64, f: f64| [0, 1, 2].map(|k| p[k] + side[k] * s + up[k] * u + a[k] * f);
+    let quad = |m: &mut crate::geometry::MeshArrays, q: [[f64; 3]; 4], want: [f64; 3], c: [f64; 3]| {
+        let e = [0, 1, 2].map(|k| q[1][k] - q[0][k]);
+        let g = [0, 1, 2].map(|k| q[3][k] - q[0][k]);
+        let nn = [e[1] * g[2] - e[2] * g[1], e[2] * g[0] - e[0] * g[2], e[0] * g[1] - e[1] * g[0]];
+        if nn[0] * want[0] + nn[1] * want[1] + nn[2] * want[2] >= 0.0 {
+            m.quad(q[0], q[1], q[2], q[3], c);
+        } else {
+            m.quad(q[3], q[2], q[1], q[0], c);
+        }
+    };
+    let h = 0.085;
+    quad(m, [at(-h, -h, 0.01), at(h, -h, 0.01), at(h, h, 0.01), at(-h, h, 0.01)], a, [0.8, 0.8, 0.8]);
+    let w = 0.15;
+    let dark = [0.03, 0.03, 0.03];
+    quad(m, [at(-w, -w, -0.22), at(w, -w, -0.22), at(w, w, -0.22), at(-w, w, -0.22)], a.map(|v| -v), dark);
+    for (s0, u0, s1, u1) in [(-w, -w, w, -w), (w, -w, w, w), (w, w, -w, w), (-w, w, -w, -w)] {
+        let out = [0, 1, 2].map(|k| side[k] * (s0 + s1) + up[k] * (u0 + u1));
+        quad(m, [at(s0, u0, -0.22), at(s1, u1, -0.22), at(s1, u1, 0.0), at(s0, u0, 0.0)], out, dark);
+    }
+}
+
+/// The Golden Gate's tower floods (lights.rs `gg_tower_floods`: 24 at the
+/// sidewalk and below the roadway, at both towers), as fittings.
+fn gg_fittings(js: &LandmarksJs) -> (crate::geometry::Frozen, usize) {
+    let (floods, fl) = crate::lights::gg_tower_floods(js);
+    let across = [-fl.axis[1], fl.axis[0]];
+    let mut m = crate::geometry::MeshArrays::new("flood-fitting");
+    let world = |c: f64, s: f64| [fl.origin[0] + fl.axis[0] * c + across[0] * s, fl.origin[1] + fl.axis[1] * c + across[1] * s];
+    for ct in [0.0, fl.span] {
+        for f in &floods {
+            let p = world(f.pos[0] + ct, f.pos[1]);
+            let a = [fl.axis[0] * f.aim[0] + across[0] * f.aim[1], f.aim[2], fl.axis[1] * f.aim[0] + across[1] * f.aim[1]];
+            fitting(&mut m, [p[0], f.pos[2], p[1]], a);
+        }
+    }
+    (m.freeze(), 2 * floods.len())
+}
+
 /// (`--true-sources`) Each floodlight a rig names (towers3.rs `with_rig`)
 /// gets the fitting it shines from: a dark housing 0.3 m across behind the
 /// lamp's place and a 0.17 m lens facing its aim, on the first draw of the rig
@@ -2217,30 +2268,7 @@ pub(crate) fn flood_fittings(draws: &mut [Draw], anchor: [f64; 2]) -> usize {
         let mut m = crate::geometry::MeshArrays::new("flood-fitting");
         for r in rows.iter().skip(first as usize).take(n as usize) {
             let p = [anchor[0] + r[0] as f64, origin_y + r[1] as f64, anchor[1] + r[2] as f64];
-            let a = [r[4] as f64, r[5] as f64, r[6] as f64];
-            // across and up of the lens's face
-            let side = if a[1].abs() > 0.99 { [1.0, 0.0, 0.0] } else { let l = a[0].hypot(a[2]); [-a[2] / l, 0.0, a[0] / l] };
-            let up = [a[1] * side[2] - a[2] * side[1], a[2] * side[0] - a[0] * side[2], a[0] * side[1] - a[1] * side[0]];
-            let at = |s: f64, u: f64, f: f64| [0, 1, 2].map(|k| p[k] + side[k] * s + up[k] * u + a[k] * f);
-            let quad = |m: &mut crate::geometry::MeshArrays, q: [[f64; 3]; 4], want: [f64; 3], c: [f64; 3]| {
-                let e = [0, 1, 2].map(|k| q[1][k] - q[0][k]);
-                let g = [0, 1, 2].map(|k| q[3][k] - q[0][k]);
-                let nn = [e[1] * g[2] - e[2] * g[1], e[2] * g[0] - e[0] * g[2], e[0] * g[1] - e[1] * g[0]];
-                if nn[0] * want[0] + nn[1] * want[1] + nn[2] * want[2] >= 0.0 {
-                    m.quad(q[0], q[1], q[2], q[3], c);
-                } else {
-                    m.quad(q[3], q[2], q[1], q[0], c);
-                }
-            };
-            let h = 0.085;
-            quad(&mut m, [at(-h, -h, 0.01), at(h, -h, 0.01), at(h, h, 0.01), at(-h, h, 0.01)], a, [0.8, 0.8, 0.8]);
-            let w = 0.15;
-            let dark = [0.03, 0.03, 0.03];
-            quad(&mut m, [at(-w, -w, -0.22), at(w, -w, -0.22), at(w, w, -0.22), at(-w, w, -0.22)], a.map(|v| -v), dark);
-            for (s0, u0, s1, u1) in [(-w, -w, w, -w), (w, -w, w, w), (w, w, -w, w), (-w, w, -w, -w)] {
-                let out = [0, 1, 2].map(|k| side[k] * (s0 + s1) + up[k] * (u0 + u1));
-                quad(&mut m, [at(s0, u0, -0.22), at(s1, u1, -0.22), at(s1, u1, 0.0), at(s0, u0, 0.0)], out, dark);
-            }
+            fitting(&mut m, p, [r[4] as f64, r[5] as f64, r[6] as f64]);
             count += 1;
         }
         d.mesh = merge(&d.mesh.name.clone(), &[&d.mesh, &m.freeze()]);
@@ -2267,4 +2295,13 @@ mod flood_fitting_tests {
         let near = draws[0].mesh.positions.chunks_exact(3).any(|p| (0..3).map(|k| (p[k] - want[k]).powi(2)).sum::<f32>() < 0.04);
         assert!(near, "no lens at {want:?}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn the_golden_gate_floods_have_one_fitting_a_lamp_a_tower() {
+    let js = LandmarksJs::get();
+    let (mesh, n) = gg_fittings(js);
+    assert_eq!(n, 2 * crate::lights::gg_tower_floods(js).0.len());
+    assert_eq!(mesh.indices.len() / 3, 12 * n);
 }
