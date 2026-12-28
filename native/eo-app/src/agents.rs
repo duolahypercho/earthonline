@@ -3301,6 +3301,10 @@ pub struct AgentRuntime {
     rail_anchors: Arc<Vec<eo_sim::activities::Attachment>>,
     traffic_obstacle: Option<TrafficObstacle>,
     on_foot_player: Option<TrafficObstacle>,
+    /// Someone plays: the crowd meets a player, wherever they stand (a station, an upper floor),
+    /// and no one is left out of the picture but who is in the lens. False for a still or a film
+    /// camera, before which no one stands.
+    played: bool,
     pub lib: Option<Arc<Library>>,
     /// What `lib` was loaded from (None until the load starts; remote and test runtimes too).
     pub(crate) recipe: Option<LibraryRecipe>,
@@ -4446,6 +4450,7 @@ impl AgentRuntime {
             driver_eye: None,
             traffic_obstacle: None,
             on_foot_player: None,
+            played: false,
             shot_crowd: None,
             give_way_at: None,
             eye_start: Default::default(),
@@ -5758,7 +5763,13 @@ impl AgentRuntime {
         }
     }
 
+    /// No player any more (a still or a camera's own flight after a played clip).
+    pub fn leave_player(&mut self) {
+        (self.played, self.on_foot_player, self.traffic_obstacle) = (false, None, None);
+    }
+
     pub fn set_traffic_obstacle(&mut self, player: &eo_player::Player, cw: &eo_player::CollisionWorld) {
+        self.played = true;
         let i = match player.mode {
             eo_player::Mode::Driving(i) => i,
             eo_player::Mode::OnFoot | eo_player::Mode::Boating(_) | eo_player::Mode::Cycling(_) => 0,
@@ -6005,7 +6016,7 @@ impl AgentRuntime {
                 sim.set_traffic_observations(obs);
             }
             // walkers go round a film or free camera near the ground.
-            let film = self.on_foot_player.is_none() && self.traffic_obstacle.is_none();
+            let film = !self.played;
             // a clip: round its whole path from the first frame, not only where
             // the camera is now.
             let eyes = match &self.shot_crowd {
@@ -6428,7 +6439,7 @@ impl AgentRuntime {
                     // and what the filters left without its person (eo-agents attached.rs).
                     if let (Some(lib), Some(cam)) = (self.lib.as_deref(), incoming) {
                         // no person in the lens, then nothing left without its person.
-                        let film = self.on_foot_player.is_none() && self.traffic_obstacle.is_none();
+                        let film = !self.played;
                         let piece = |m| eo_agents::attached::piece_of(lib, m);
                         match self.shot_crowd.as_mut() {
                             Some(shot) => shot.clear(piece, &mut self.scratch),
@@ -9611,6 +9622,25 @@ mod tests {
         assert!(edges.iter().all(|e| e.storeys >= 1.0 && !(e.shops && e.night)));
     }
 
+    /// A player in a station or on an upper floor is a player: no one before them is left out as
+    /// before a film camera, who would then stand in their way unseen.
+    #[test]
+    fn a_player_below_the_street_is_no_film_camera() {
+        struct Flat;
+        impl eo_player::GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0.0 }
+        }
+        let cw = eo_player::CollisionWorld::new(Arc::new(Flat), Arc::new(eo_player::BuildingSet::empty()), 1);
+        let mut rt = make_rt(true, false);
+        assert!(!rt.played);
+        for depth in [0.0, -6.0, 5.0] {
+            rt.set_traffic_obstacle(&eo_player::Player::new(glam::DVec3::new(0.0, depth, 0.0), 0.0), &cw);
+            assert!(rt.played, "{depth} m from the street");
+            rt.leave_player();
+            assert!(!rt.played && rt.on_foot_player.is_none() && rt.traffic_obstacle.is_none());
+        }
+    }
+
     fn make_rt(on: bool, remote_mode: bool) -> AgentRuntime {
         AgentRuntime {
             opts: AgentOpts { on, ..Default::default() },
@@ -9623,6 +9653,7 @@ mod tests {
             driver_eye: None,
             traffic_obstacle: None,
             on_foot_player: None,
+            played: false,
             shot_crowd: None,
             give_way_at: None,
             eye_start: Default::default(),

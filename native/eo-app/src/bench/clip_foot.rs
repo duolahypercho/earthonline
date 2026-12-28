@@ -521,6 +521,7 @@ impl Foot {
         if let Some(io) = io.as_deref_mut() {
             io.agents.publish_physical_poses(&self.cw, self.player.step_alpha());
             io.agents.publish_cyclists(&self.solids, &self.cw);
+            io.agents.set_traffic_obstacle(&self.player, &self.cw); // (the crowd and the traffic meet them, as in play)
             let at = self.player.position(&self.cw);
             io.agents.drain_player_bumps(&mut self.cw, at);
         }

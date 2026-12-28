@@ -1185,6 +1185,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         eprintln!("clip: {}: sound.wav {:.3} s, peak {peak:.3}", c.name, ticks as f64 / 60.0);
     }
     eo_render::motion_blur::set_drawn_per_written(1);
+    io.agents.leave_player();
     io.agents.set_fauna_player(None);
     io.agents.set_fauna_staged(None);
     io.agents.set_clip_dog(None, 0.0, focus);
