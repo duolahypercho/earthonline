@@ -53,9 +53,10 @@ fn finite(a: &GpuAgent) -> bool {
     a.pos.iter().chain(&a.rot).all(|v| v.is_finite()) && a.scale.is_finite() && a.steer.is_finite()
 }
 
-/// A person's body about the lens: this far out on the ground, metres (the
-/// capsule's radius and the near plane).
-const LENS_RADIUS_M: f32 = 0.6;
+/// A person's body about the lens: this far out on the ground, metres (the reach of a head
+/// bent over a phone or of an elbow, and the near plane: at the capsule's radius alone the
+/// picture went through an open neck).
+const LENS_RADIUS_M: f32 = 0.85;
 /// A film camera shows no one standing still nearer than this ahead of it.
 const CLOSE_UP_M: f32 = 4.0;
 /// Half the cone "ahead" spans (cosine of 50 degrees).
@@ -340,7 +341,7 @@ mod tests {
         let eye = glam::Vec3::new(0.0, 1.6, 0.0);
         let fwd = glam::Vec3::new(0.0, 0.0, -1.0);
         let mut out = vec![
-            person(0.2, -0.2, 0.0, 1.3), // around the lens
+            person(0.55, -0.55, 0.0, 1.3), // around the lens, their head bent toward it
             person(0.3, -2.5, 0.0, 0.0), // standing ahead
             person(0.3, -3.0, 0.0, 1.3), // walking past ahead
             person(0.0, 2.0, 0.0, 0.0),  // behind
