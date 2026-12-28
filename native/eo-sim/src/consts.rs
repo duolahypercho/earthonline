@@ -510,6 +510,28 @@ pub struct FootActivity {
     /// Elevated floor height offset above local ground/1F datum in metres (`0.0` at grade —
     /// bit-for-bit baseline; `> 0.0` for multi-level mezzanines and viewing balconies).
     pub deck_height_m: f32,
+    /// The walk is inside a market hall (its people follow its shops' hours).
+    pub hall: bool,
+}
+
+/// How full a market hall of food shops and counters is (0..1), by the hour:
+/// open from about 7:00, busiest at lunch, most shops shutting 18:00 to 19:00,
+/// a few restaurants after that (the Ferry Building's posted hours, rounded).
+pub fn hall_footfall(hour: f64) -> f64 {
+    const TABLE: [f64; 24] = [
+        0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.03, 0.20, 0.45, 0.60, 0.80, 1.00, 1.00, 1.00, 1.00, 0.80, 0.80, 0.85, 0.55,
+        0.28, 0.12, 0.05, 0.03, 0.02,
+    ];
+    let h = hour.rem_euclid(24.0);
+    let (i, k) = (h as usize % 24, h.fract());
+    TABLE[i] * (1.0 - k) + TABLE[(i + 1) % 24] * k
+}
+
+#[test]
+fn people_alive_a_hall_empties_as_its_shops_shut() {
+    assert_eq!(hall_footfall(12.0), 1.0);
+    assert!(hall_footfall(18.75) < 0.4 && hall_footfall(18.75) > hall_footfall(21.0));
+    assert!(hall_footfall(3.0) < 0.05);
 }
 
 /// The stretches `FootActivity::shop_fronts` divides a walking line into.
@@ -571,6 +593,9 @@ pub fn footway_density_with(class_weight: f64, a: FootActivity, hour: f64, eveni
             let weight = (a.place as f64).clamp(0.05, 1.0);
             flow += (CROWD_FLOW_MEZZANINE_PPH * gallery + CROWD_FLOW_MEZZANINE_EVENING_PPH * night_footfall(hour)) * weight;
         }
+    }
+    if a.hall && crate::region::WALKER_MANNERS.load(std::sync::atomic::Ordering::Relaxed) {
+        flow *= hall_footfall(hour);
     }
     flow / (3600.0 * PED_CRUISE_MODE)
 }

@@ -9,8 +9,8 @@
 //! switch the agents' position is `@invariant` in both: far from the city's origin a rounding of the position is
 //! more than the bias.
 //!
-//! The people have few hidden layers: drawing their depth first costs what it saves, so the switch leaves
-//! them alone. Lab toggle `agent_solid`: 0 off, 1 the cars, 2 the people, 3 both. Any of them turns it on
+//! A mixed list also includes verified opaque layers of fitted people.
+//! With a fitted crowd, do the same for its separate receiver pass. Lab toggle `agent_solid`: 0 off, 1 the cars, 2 the people, 3 both. Any of them turns it on
 //! for a list that holds both (a library whose cars and people do not lie apart).
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,8 +40,15 @@ pub fn set_on(on: bool) {
 }
 
 /// Whose solid depth this frame draws first (`CARS` | `PEOPLE`).
-pub(super) fn whose() -> u32 {
-    crate::lab::toggle_u32("agent_solid", if cell().load(Ordering::Relaxed) { CARS } else { 0 })
+pub(super) fn whose(fitted_crowd: bool) -> u32 {
+    let default = if !cell().load(Ordering::Relaxed) {
+        0
+    } else if fitted_crowd {
+        CARS | PEOPLE
+    } else {
+        CARS
+    };
+    crate::lab::toggle_u32("agent_solid", default)
 }
 
 /// Whether the pipelines are built: asked for, or a lab may ask.
@@ -70,6 +77,39 @@ pub(super) fn source(src: &str) -> String {
     src.replacen(ALL, "const AG_SOLID: bool = true;", 1)
 }
 
+// A fitted model shares one albedo layer between roles. Verify the actual
+// uncompressed texels once per layer. The box filter used to make the mip
+// chain preserves a constant alpha. A cut-out, missing or BC layer is unknown.
+#[derive(Default)]
+pub(super) struct FittedLayers(Vec<Option<bool>>);
+
+impl FittedLayers {
+    pub(super) fn layer(&mut self, lib: &eo_agents::library::Library, mesh: u32) -> Option<u32> {
+        let m = lib.meshes.get(mesh as usize)?;
+        if m.index_count == 0 || !lib.atlases.first()?.bc[0].is_empty() {
+            return None;
+        }
+        // The first indexed vertex proposes a layer, never a property of
+        // the whole mesh. The vertex stage checks every material against it.
+        let index = *lib.indices.get(m.first_index as usize)? as usize;
+        let base = usize::try_from(m.base_vertex).ok()?;
+        let v = lib.vertices.get(base.checked_add(index)?)?;
+        let mat = lib.materials.get((v.tag & 0xffff) as usize)?;
+        let layer = u32::try_from(mat.layer).ok()?;
+        let atlas = lib.atlases.get(layer as usize)?;
+        if self.0.is_empty() {
+            self.0.resize(lib.atlases.len(), None);
+        }
+        let solid = self.0.get_mut(layer as usize)?.get_or_insert_with(|| {
+            let side = atlas.res as usize;
+            side > 0 && atlas.res == lib.meta.atlas_res && atlas.bc[0].is_empty()
+                && side.checked_mul(side).and_then(|n| n.checked_mul(4)) == Some(atlas.maps[0].len())
+                && atlas.maps[0].chunks_exact(4).all(|rgba| rgba[3] == 255)
+        });
+        solid.then_some(layer)
+    }
+}
+
 /// The same targets with nothing written to them: the depth is drawn inside the colour pass.
 pub(super) fn unwritten(targets: &[Option<wgpu::ColorTargetState>]) -> Vec<Option<wgpu::ColorTargetState>> {
     targets.iter().map(|t| t.clone().map(|t| wgpu::ColorTargetState { blend: None, write_mask: wgpu::ColorWrites::empty(), ..t })).collect()
@@ -91,6 +131,37 @@ pub(super) fn check(receiver: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitted_depth_accepts_only_complete_opaque_atlas_layers() {
+        use eo_agents::{AgentMaterial, AgentVertex, GpuMesh, library::Library, people::Atlas};
+        let mut lib = Library::default();
+        lib.meta.atlas_res = 2;
+        lib.indices = vec![0, 1, 0, 1];
+        lib.vertices = vec![AgentVertex::default(); 3];
+        lib.vertices[2].tag = (3 << 16) | 1;
+        lib.meshes.push(GpuMesh {
+            first_index: 1, base_vertex: 1, index_count: 3, ..Default::default()
+        });
+        lib.materials = vec![AgentMaterial::default(), AgentMaterial { layer: 1, ..Default::default() }];
+        lib.atlases = vec![Atlas::default(), Atlas {
+            res: 2, maps: [[0, 6, 25, 255].repeat(4), vec![], vec![]], ..Default::default()
+        }];
+        let read = |lib: &Library| FittedLayers::default().layer(lib, 0);
+        assert_eq!(read(&lib), Some(1));
+        lib.atlases[1].maps[0][15] = 0;
+        assert_eq!(read(&lib), None);
+        lib.atlases[1].maps[0][15] = 255;
+        lib.atlases[0].bc[0].push(1);
+        assert_eq!(read(&lib), None);
+        lib.atlases[0].bc[0].clear();
+        lib.atlases[1].maps[0].pop();
+        assert_eq!(read(&lib), None);
+        lib.materials[1].layer = -1;
+        assert_eq!(read(&lib), None);
+        lib.meshes[0].base_vertex = -4;
+        assert_eq!(read(&lib), None);
+    }
 
     #[test]
     fn agents_depth_first_is_off_until_named() {

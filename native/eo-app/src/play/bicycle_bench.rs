@@ -92,7 +92,6 @@ impl Ride {
         &mut self,
         lib: &Library,
         instances: &[GpuAgent],
-        test_rows: &[[f32; 4]],
     ) -> Result<()> {
         let model = lib
             .meta
@@ -103,10 +102,7 @@ impl Ride {
             .iter()
             .find(|a| a.model == model.index)
             .context("bicycle mesh is missing")?;
-        let id = lib
-            .test_player
-            .as_ref()
-            .map_or(lib.meta.player_model, |body| body.model);
+        let id = lib.meta.player_model;
         let rider = instances
             .iter()
             .find(|a| a.model == id && a.flags & eo_agents::AGENT_PLAYER != 0)
@@ -118,11 +114,7 @@ impl Ride {
         let headset = Vec3::from(anchors.steer_lower);
         let axis = (Vec3::from(anchors.steer_upper) - headset).normalize();
         let steer = |p: Vec3, angle| headset + Quat::from_axis_angle(axis, angle) * (p - headset);
-        let contact = if let Some(body) = &lib.test_player {
-            body.rig
-                .bicycle_contacts(test_rows)
-                .context("selected rider has no bicycle skin contacts")?
-        } else {
+        let contact = {
             let neutral = GpuAgent {
                 pos: [0.0; 3],
                 rot: Quat::IDENTITY.to_array(),

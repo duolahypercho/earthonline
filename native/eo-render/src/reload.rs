@@ -103,7 +103,7 @@ pub struct Compiler {
     city: [BindGroupLayout; 2],
     classes: Vec<(Pipe, Option<u32>, bool)>,
     glass: bool,
-    agents: Option<([BindGroupLayout; 3], bool, bool, bool)>, // (layouts, generated, cars only, `--car-damage` dents)
+    agents: Option<([BindGroupLayout; 3], bool, bool, bool)>, // (layouts, people, cars only, `--car-damage` dents)
     props: Option<([BindGroupLayout; 3], String)>,
     material: BindGroupLayout,
     programs: HashMap<Key, Weak<Programs>>,
@@ -374,11 +374,11 @@ impl Compiler {
             rebuilt.push("model shader");
         }
         if mask & AGENTS != 0 {
-            let (layouts, generated, cars, dents) = self
+            let (layouts, people, cars, dents) = self
                 .agents
                 .as_ref()
                 .context("agent library still loading or unavailable")?;
-            let src = fixed_layout(|| crate::agents_dents::splice_if(crate::agents::compact_agent_source(*generated, *cars), *dents))?;
+            let src = fixed_layout(|| crate::agents_dents::splice_if(crate::agents::compact_agent_source(*people, *cars), *dents))?;
             let buffer = wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<eo_agents::AgentVertex>() as u64,
                 attributes: &crate::agents::AgentPipes::ATTRS,
