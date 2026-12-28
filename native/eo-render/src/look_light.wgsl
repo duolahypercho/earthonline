@@ -2729,6 +2729,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         // irradiance instead of unoccluded outdoor sky, preventing bright self-glow in darkness.
         gl_irr = gl_open_sky * (gl_e * mix(0.16, 0.88, clamp(n.y * 0.5 + 0.5, 0.0, 1.0)));
     }
+    // (`--true-sources`) no share of the sky painted inside a storey: its own lamps light it,
+    // and what enters by the open sides comes with the traced light
+    if (TRUE_SOURCES) {
+        gl_irr = vec3<f32>(0.0);
+    }
     irr = mix(irr, gl_irr, select(0.0, 1.0, (GL_ENCLOSURE || (SF_REF_LOOKDEV && GL_ENCLOSURE_EYE)) && gl_e < 0.99));
 // sf:end
     // the playable house (`--house-*`, SF_HOUSE): inside, the room's daylight transfer
