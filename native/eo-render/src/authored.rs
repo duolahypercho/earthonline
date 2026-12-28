@@ -156,6 +156,12 @@ impl GpuMaterial {
     }
 }
 
+/// (`--true-sources`) Model materials with emission that are no lamp, sign or screen: drums of
+/// chemicals, a painted portal legend, a sprinkler's red glass, a strobe with no alarm.
+pub fn glows_by_mistake(name: &str) -> bool {
+    name.starts_with("gas-chem-drum") || matches!(name, "portal_signage" | "ruby_bulb" | "strobe_lens")
+}
+
 /// Every material the static world and the models draw, and the kit map
 /// sources (texture array layers) they sample.
 pub struct MaterialTable {
@@ -224,6 +230,9 @@ impl MaterialTable {
     /// The two extra rows are addressed from the parent, never by geometry.
     pub fn gltf(&mut self, key: &str, mut g: GpuMaterial, m: &CookedMaterial) -> u32 {
         g.flags = uv0_sign_flags(g.flags, &m.name);
+        if crate::true_sources::on() && glows_by_mistake(&m.name) {
+            g.emissive[..3].fill(0.0);
+        }
         if !self.gltf_materials || (m.extensions == Default::default() && (self.gltf_factors_only || m.extension_maps.is_empty())) {
             return self.named(key, g);
         }
@@ -1645,6 +1654,7 @@ impl Uv0HeroLibrary {
         let nits = semantic_material_tag(&mat.name) == Some("nits");
         let lit = if nits { F_TRUE_NITS } else { 0 };
         let s = if nits { mat.emissive_strength / eo_look::phys::lux_per_unit() as f32 } else { mat.emissive_strength };
+        let s = if crate::true_sources::on() && glows_by_mistake(&mat.name) { 0.0 } else { s };
         let emissive = [mat.emissive[0] * s, mat.emissive[1] * s, mat.emissive[2] * s, 0.0];
         let glass_like = is_glass_material_name(&mat.name, mat.alpha_mode);
         let metallic = if mat.orm.is_none() && is_bare_metallic_tag(&mat.name) && mat.metallic < 0.5 {
