@@ -336,7 +336,7 @@ fn night_fixture_source(source_lighting: bool) -> String {
         for (text, names) in [
             (&city, &["LK_DEG", "LK_PI", "SF_SOURCE_LIGHTING", "SF_UNIFIED_REFLECT", "SF_PHYS_SKY",
                 "SF_AAA_CLOUD_REFL", "SF_GLASS_RT", "SF_AAA_SKYLINE_FIELD", "SF_CINEMATIC_SHADERS", "SF_TRUE_DARK",
-                "SKY_CLOUDS", "SKY_CINEMATIC"][..]),
+                "SKY_CLOUDS", "SKY_CINEMATIC", "TRUE_SOURCES"][..]),
             (&rays, &["RT_F_GLASS", "RT_HF_FACADE", "WG_HIT_NEAR", "WG_HIT_FAR", "WG_STOREY_M",
                 "WG_ROOM_M", "WG_NIGHT_ROOM", "WG_NIGHT_SHOP"][..]),
         ] {
@@ -847,6 +847,10 @@ fn lk_lamp_texel(uv: vec2f) -> f32 { return lk_lamp_channel(vec2f(1.,0.), skyu.f
     for name in ["CL_ON", "CL_LUX_STREET", "CL_LUX_ARTERIAL", "CL_ART_N", "CL_ART ="] {
         src.push_str(constant(name));
     }
+    // (the switch of the painted light is look_common.wgsl's)
+    let common = crate::wgsl!("look_common.wgsl");
+    src.push_str(common.lines().find(|l| l.starts_with("const TRUE_SOURCES:")).unwrap());
+    src.push(char::from(10));
     src.push_str(light_function(&city, "cl_arterial"));
     src.push('\n');
     src.push_str("var<private> lk_far_street_done: bool = false;\n");
