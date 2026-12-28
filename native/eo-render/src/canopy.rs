@@ -889,6 +889,9 @@ pub(crate) fn shut_mask(mut alpha: Vec<u8>, test: f32) -> Vec<u8> {
     alpha
 }
 
+#[path = "canopy/sprig_cover.rs"]
+pub(crate) mod sprig_cover;
+
 #[cfg(test)]
 mod crown_ray_tests {
     use super::BEAM_TRANSMISSIVITY_IN_LEAF;

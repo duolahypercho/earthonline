@@ -1480,6 +1480,12 @@ impl PropLibrary {
         if x.species_lod {
             h.update(b"species-lod");
         }
+        // (`--canopy-shade`) the street trees' forms carry their covers
+        if crate::canopy::measured() {
+            h.update(b"sprig-cover");
+            h.update(include_bytes!("canopy.rs"));
+            h.update(include_bytes!("canopy/sprig_cover.rs"));
+        }
         if eo_props::survey_models::natural_leaves() {
             h.update(b"natural-leaves-v1");
             h.update(include_bytes!("../../eo-props/src/eztree/sprigs.rs"));
