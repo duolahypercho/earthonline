@@ -1095,6 +1095,9 @@ fn hero_local_light_e(li: HeroSkyLight, l: vec3<f32>, dist: f32) -> f32 {
             vert = hero_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
         }
         shape = vert * side * near * near;
+        if (TRUE_SOURCES) {
+            shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
+        }
     } else if (li.kind >= 3u) {
         shape = smoothstep(li.cos_outer, li.cos_inner, ca);
         if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {

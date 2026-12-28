@@ -1256,7 +1256,7 @@ pub fn rear_lamp_shape_fn(prefix: &str) -> String {
 /// appends it to every set, as the penumbra's constants: declared either way,
 /// read only behind `SF_CAR_LAMPS`): the rear lamps' kind and their shape.
 pub fn rear_lamp_look_wgsl() -> String {
-    format!("const SF_REAR_LAMP_KIND: u32 = {REAR_LAMP_KIND}u;\n{}", rear_lamp_shape_fn("sf"))
+    format!("const SF_REAR_LAMP_KIND: u32 = {REAR_LAMP_KIND}u;\n{}{}", rear_lamp_shape_fn("sf"), crate::head_lamp::wgsl())
 }
 
 /// Locked live vehicle signal & incident flag bits in `GpuAgent::flags` (coordinated with `eo-sim` / `eo-agents`).

@@ -549,6 +549,29 @@ pub struct Probe {
     pub wanted: bool,
     /// The clock bucket and sky irradiance `cur` was captured under (None: redo).
     captured: Option<(i64, f64)>,
+    /// The output of the lamps that reached it then.
+    lamps: f32,
+}
+
+/// A lamp as a cube's staleness counts it: where it is, how far it reaches, its candela by its
+/// colour's luminance.
+#[derive(Clone, Copy, Debug)]
+pub struct LampPoint {
+    pub pos: Vec3,
+    pub range: f32,
+    pub output: f32,
+}
+
+impl LampPoint {
+    pub fn of(l: &crate::shop_lights::GpuShopLight) -> Self {
+        let [r, g, b] = l.colour;
+        Self { pos: Vec3::from(l.pos), range: l.range, output: l.candela * (0.2126 * r + 0.7152 * g + 0.0722 * b) }
+    }
+}
+
+/// The summed output of the lamps that reach `at`.
+fn lamps_at(lamps: &[LampPoint], at: Vec3) -> f32 {
+    lamps.iter().filter(|l| l.pos.distance_squared(at) < l.range * l.range).map(|l| l.output).sum()
 }
 
 /// A capture under way: the probe, the slot it fills, the next face.
@@ -581,6 +604,8 @@ pub struct GridStats {
 /// The grid's state, without the GPU (probe_grid.rs `ProbeGridGpu` drives it).
 #[derive(Clone, Debug)]
 pub struct Grid {
+    /// The lamps as the renderer last wrote them.
+    pub lamps: std::sync::Arc<Vec<LampPoint>>,
     pub level: Level,
     anchors: Anchors,
     probes: Vec<Probe>,
@@ -601,7 +626,7 @@ fn bucket_of(hour: f64) -> i64 {
 
 impl Grid {
     pub fn new(level: Level, anchors: Anchors) -> Self {
-        Self { level, anchors, probes: vec![], capture: None, this_frame: None, frame: 0, bucket: i64::MIN, sky_up: f64::NAN, defer_run: 0, stats: GridStats::default() }
+        Self { lamps: Default::default(), level, anchors, probes: vec![], capture: None, this_frame: None, frame: 0, bucket: i64::MIN, sky_up: f64::NAN, defer_run: 0, stats: GridStats::default() }
     }
 
     pub fn anchors(&self) -> &Anchors {
@@ -627,9 +652,11 @@ impl Grid {
     }
 
     fn stale(&self, p: &Probe) -> bool {
+        // (a station's lamps switched, dimmed or put out; a tenth of them)
+        let lamps = lamps_at(&self.lamps, p.pos);
         match p.captured {
             None => true,
-            Some((b, s)) => b != self.bucket || (self.sky_up - s).abs() > 0.1 * s.abs().max(1e-9),
+            Some((b, s)) => b != self.bucket || (self.sky_up - s).abs() > 0.1 * s.abs().max(1e-9) || (lamps - p.lamps).abs() > 0.1 * p.lamps.max(1.0),
         }
     }
 
@@ -693,7 +720,7 @@ impl Grid {
         }
         for &a in &want {
             if !self.probes.iter().any(|p| p.anchor == a) {
-                self.probes.push(Probe { anchor: a, pos: self.anchors.point(a), cur: None, prev: None, blend: 1.0, presence: 0.0, wanted: true, captured: None });
+                self.probes.push(Probe { anchor: a, pos: self.anchors.point(a), cur: None, prev: None, blend: 1.0, presence: 0.0, wanted: true, captured: None, lamps: 0.0 });
             }
         }
         // a capture for a probe that left the set is dropped (its slot is free again).
@@ -766,6 +793,7 @@ impl Grid {
         }
         p.cur = Some(c.slot);
         p.captured = Some((bucket, sky_up));
+        p.lamps = lamps_at(&self.lamps, p.pos);
         self.stats.captures += 1;
         crate::cache_log::note("probe_cubes", "captured", 6);
         let frames = (frame - c.started + 1) as u32;
@@ -1253,6 +1281,7 @@ impl ProbeGridGpu {
         } else {
             let dt = r.look.sky.frame_dt();
             let dt = if dt > 0.0 { dt } else { FALLBACK_DT_S };
+            grid.lamps = r.look.sky.lamp_points();
             grid.update(dt, cam.eye, cam.forward(), r.look.time_of_day(), r.look.frame().sky_irradiance_up, cut)
         };
         let mut rows = grid.table();
@@ -1774,6 +1803,31 @@ mod lights_out_key_tests {
             let (lit, out) = (super::capture_key(hour, sky, false), super::capture_key(hour, sky, true));
             assert_ne!(lit.0, out.0);
             assert_eq!(out.1, 0.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod lamp_key_tests {
+    use super::{LampPoint, lamps_at};
+    use glam::Vec3;
+
+    /// A cube is stale when the lamps that reach it change by over a tenth, and only then.
+    #[test]
+    fn a_change_of_lamp_output_makes_a_station_cube_stale() {
+        let lamp = |x: f32, output: f32| LampPoint { pos: Vec3::new(x, 0.0, 0.0), range: 8.0, output };
+        let mut g = super::Grid::new(super::interior_level(), Default::default());
+        g.lamps = std::sync::Arc::new(vec![lamp(1.0, 600.0), lamp(3.0, 400.0), lamp(90.0, 5000.0)]);
+        assert_eq!(lamps_at(&g.lamps, Vec3::ZERO), 1000.0);
+        (g.bucket, g.sky_up) = (7, 0.0);
+        let p = super::Probe { anchor: 0, pos: Vec3::ZERO, cur: None, prev: None, blend: 1.0, presence: 0.0, wanted: true, captured: Some((7, 0.0)), lamps: 1000.0 };
+        assert!(!g.stale(&p));
+        // the same lamps, and one far off switched off: nothing to redraw
+        g.lamps = std::sync::Arc::new(vec![lamp(1.0, 600.0), lamp(3.0, 400.0)]);
+        assert!(!g.stale(&p));
+        for near in [vec![lamp(1.0, 600.0)], vec![lamp(1.0, 180.0), lamp(3.0, 120.0)], vec![]] {
+            g.lamps = std::sync::Arc::new(near);
+            assert!(g.stale(&p));
         }
     }
 }

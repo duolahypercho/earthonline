@@ -490,6 +490,9 @@ fn lf_light(index: u32, li: LfLight, p: vec3<f32>, to_eye: vec3<f32>, t_eye: f32
         let hl = normalize(vec2<f32>(lt.x, lt.z) + vec2<f32>(1e-6, 0.0));
         let ha = normalize(vec2<f32>(li.dir.x, li.dir.z) + vec2<f32>(1e-6, 0.0));
         shape = vert * smoothstep(li.cos_outer, li.cos_inner, dot(hl, ha));
+        if (TRUE_SOURCES) {
+            shape = sf_head_lamp_shape(-lt, li.dir); // (head_lamp.rs) the rule's beam
+        }
     } else if (li.kind == LF_SHOP_KIND) {
         // Storefront window (`cos_outer >= 0`): outward hemisphere cone projects warm mist glow
         // onto the sidewalk without bleeding 360 deg behind solid walls; finite-area softening
