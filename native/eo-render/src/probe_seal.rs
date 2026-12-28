@@ -129,3 +129,41 @@ mod tests {
         }
     }
 }
+
+/// (`--true-sources`) The path tracer as a reference: emission once, no escape term, no
+/// rig standing in for the sky (rt_path_trace.wgsl, all behind `TRUE_SOURCES`).
+#[cfg(test)]
+mod reference_tests {
+    #[test]
+    fn validate_the_reference_adds_no_light_of_its_own() {
+        let text = include_str!("rt_path_trace.wgsl");
+        for line in text.lines().map(str::trim) {
+            if line.contains("escape.rgb") && line.contains('=') {
+                assert!(line.starts_with("if (!TRUE_SOURCES)"), "{line}");
+            }
+            if line.contains("rt_hit_emissive(hit") {
+                assert!(line.contains("vec3f(0.), TRUE_SOURCES)"), "emission twice: {line}");
+            }
+            if line.starts_with("irr") || line.starts_with("rad +=") {
+                assert!(!line.contains("rt_rig_irradiance") || line.contains("TRUE_SOURCES"), "a fill: {line}");
+            }
+        }
+        use wgpu::naga;
+        for on in [false, true] {
+            for f in [
+                crate::look::ShaderFeatures { path_trace: true, ..crate::look::ShaderFeatures::NONE },
+                crate::look::ShaderFeatures { path_trace: true, pt_reference: true, pt_specular: true, enclosed_light: true, source_lighting: true, ..crate::look::ShaderFeatures::NONE },
+            ] {
+                let mut src = crate::look::with_shader_features(f, crate::rt_path_trace::shader_source);
+                if on {
+                    src = src.replacen("const TRUE_SOURCES: bool = false;", "const TRUE_SOURCES: bool = true;", 1);
+                    assert!(src.contains("const TRUE_SOURCES: bool = true;"));
+                }
+                let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            }
+        }
+    }
+}
