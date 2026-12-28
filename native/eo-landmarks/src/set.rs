@@ -691,6 +691,10 @@ fn build_landmark_at(js: &LandmarksJs, id: &str, ground: &GroundGrid, ca: &DeckS
         crate::suspension::finish_material(id, &target, &mut material); // the bridges' paint as a dielectric film
         draws.push(Draw { key: target, role: Role::Near, material, mesh });
     }
+    if std::env::args().any(|a| a == "--true-sources") {
+        let anchor = [def.anchor["x"].as_f64().unwrap_or(0.0), def.anchor["z"].as_f64().unwrap_or(0.0)];
+        flood_fittings(&mut draws, anchor);
+    }
     let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
     for d in &draws {
         for p in d.mesh.positions.chunks_exact(3) {
@@ -2190,5 +2194,77 @@ impl LandmarkSet {
 
     pub fn triangles(&self, role: Role) -> usize {
         self.landmarks.iter().flat_map(|l| &l.draws).filter(|d| d.role == role).map(|d| d.mesh.triangles()).sum()
+    }
+}
+
+/// (`--true-sources`) Each floodlight a rig names (towers3.rs `with_rig`)
+/// gets the fitting it shines from: a dark housing 0.3 m across behind the
+/// lamp's place and a 0.17 m lens facing its aim, on the first draw of the rig
+/// (so the shader that throws its light draws its lens). Returns the count.
+pub(crate) fn flood_fittings(draws: &mut [Draw], anchor: [f64; 2]) -> usize {
+    let (rows, _) = crate::towers3::projector_rows();
+    let mut done: Vec<(u64, u64)> = Vec::new();
+    let mut count = 0;
+    for d in draws {
+        let Some(rig) = d.material.surface_options.as_ref().and_then(|o| o["rig"].as_array()).filter(|r| r.len() == 3) else {
+            continue;
+        };
+        let (first, origin_y, n) = (rig[0].as_u64().unwrap_or(0), rig[1].as_f64().unwrap_or(0.0), rig[2].as_u64().unwrap_or(0));
+        if n == 0 || done.contains(&(first, n)) {
+            continue;
+        }
+        done.push((first, n));
+        let mut m = crate::geometry::MeshArrays::new("flood-fitting");
+        for r in rows.iter().skip(first as usize).take(n as usize) {
+            let p = [anchor[0] + r[0] as f64, origin_y + r[1] as f64, anchor[1] + r[2] as f64];
+            let a = [r[4] as f64, r[5] as f64, r[6] as f64];
+            // across and up of the lens's face
+            let side = if a[1].abs() > 0.99 { [1.0, 0.0, 0.0] } else { let l = a[0].hypot(a[2]); [-a[2] / l, 0.0, a[0] / l] };
+            let up = [a[1] * side[2] - a[2] * side[1], a[2] * side[0] - a[0] * side[2], a[0] * side[1] - a[1] * side[0]];
+            let at = |s: f64, u: f64, f: f64| [0, 1, 2].map(|k| p[k] + side[k] * s + up[k] * u + a[k] * f);
+            let quad = |m: &mut crate::geometry::MeshArrays, q: [[f64; 3]; 4], want: [f64; 3], c: [f64; 3]| {
+                let e = [0, 1, 2].map(|k| q[1][k] - q[0][k]);
+                let g = [0, 1, 2].map(|k| q[3][k] - q[0][k]);
+                let nn = [e[1] * g[2] - e[2] * g[1], e[2] * g[0] - e[0] * g[2], e[0] * g[1] - e[1] * g[0]];
+                if nn[0] * want[0] + nn[1] * want[1] + nn[2] * want[2] >= 0.0 {
+                    m.quad(q[0], q[1], q[2], q[3], c);
+                } else {
+                    m.quad(q[3], q[2], q[1], q[0], c);
+                }
+            };
+            let h = 0.085;
+            quad(&mut m, [at(-h, -h, 0.01), at(h, -h, 0.01), at(h, h, 0.01), at(-h, h, 0.01)], a, [0.8, 0.8, 0.8]);
+            let w = 0.15;
+            let dark = [0.03, 0.03, 0.03];
+            quad(&mut m, [at(-w, -w, -0.22), at(w, -w, -0.22), at(w, w, -0.22), at(-w, w, -0.22)], a.map(|v| -v), dark);
+            for (s0, u0, s1, u1) in [(-w, -w, w, -w), (w, -w, w, w), (w, w, -w, w), (-w, w, -w, -w)] {
+                let out = [0, 1, 2].map(|k| side[k] * (s0 + s1) + up[k] * (u0 + u1));
+                quad(&mut m, [at(s0, u0, -0.22), at(s1, u1, -0.22), at(s1, u1, 0.0), at(s0, u0, 0.0)], out, dark);
+            }
+            count += 1;
+        }
+        d.mesh = merge(&d.mesh.name.clone(), &[&d.mesh, &m.freeze()]);
+    }
+    count
+}
+
+#[cfg(test)]
+mod flood_fitting_tests {
+    #[test]
+    fn every_projector_of_a_rig_gets_a_fitting() {
+        let (rows, ranges) = crate::towers3::projector_rows();
+        let (id, first, n) = ranges[0];
+        assert!(n > 0, "{id}");
+        let m = crate::data::Material { roughness: 0.5, metalness: 0.0, env_class: "facade-masonry".into(), surface: None, draw: None, wire: false,
+            surface_options: Some(serde_json::json!({ "rig": [first, 10.0, n] })) };
+        let mut mesh = crate::geometry::MeshArrays::new("wall");
+        mesh.quad([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.5; 3]);
+        let mut draws = vec![super::Draw { key: "stone".into(), role: super::Role::Near, material: m, mesh: mesh.freeze() }];
+        assert_eq!(super::flood_fittings(&mut draws, [100.0, 200.0]), n as usize);
+        assert_eq!(draws[0].mesh.indices.len() / 3, 2 + 12 * n as usize);
+        let r = rows[first as usize];
+        let want = [100.0 + r[0], 10.0 + r[1], 200.0 + r[2]];
+        let near = draws[0].mesh.positions.chunks_exact(3).any(|p| (0..3).map(|k| (p[k] - want[k]).powi(2)).sum::<f32>() < 0.04);
+        assert!(near, "no lens at {want:?}");
     }
 }
