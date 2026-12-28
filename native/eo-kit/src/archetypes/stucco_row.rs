@@ -2838,10 +2838,13 @@ fn add_doelger_barrel_bay(
             continue;
         }
         let fw = 0.052;
+        // (a walk-in's open bay) the pane runs under the mullions, sill and head: inset from them
+        // it left slots 2 cm wide that the eye and the street's light came through
+        let (g0, g1, gy0, gy1) = if open_bay_windows() { (p0 - 0.006, p1 + 0.006, y_sill, y_head) } else { (p0 + fw * 0.5, p1 - fw * 0.5, y_sill + fw * 0.5, y_head - fw * 0.5) };
         // Clear planar glass pane (harvested by `enterable_plans.rs` `bay_glass_facets`)
         plan.add_box(
             &basis,
-            PartArgs::new("glass", "glass", p0 + fw * 0.5, p1 - fw * 0.5, y_sill + fw * 0.5, y_head - fw * 0.5, -0.022, -0.010)
+            PartArgs::new("glass", "glass", g0, g1, gy0, gy1, -0.022, -0.010)
                 .edge(front.index)
                 .storey(1)
                 .bay(garage_bay)

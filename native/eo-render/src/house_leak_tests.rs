@@ -60,6 +60,13 @@ fn triangles(planned: &eo_kit::pipeline::Planned, inner: &Interior, door: &crate
         emit_part(&mut sink, part, &mut clamp);
     }
     let mut tris: Vec<[V; 3]> = sink.indices.chunks_exact(3).map(|t| [0, 1, 2].map(|k| sink.positions[t[k] as usize].map(f64::from))).collect();
+    // the declared openings, glazed: the fit's windows and panes and a bay's glass facets
+    for b in inner.windows.iter().chain(&inner.panes) {
+        boxed(&mut tris, b);
+    }
+    for f in &inner.bay_glass_facets {
+        quad(&mut tris, [[f.p0[0], f.y0, f.p0[1]], [f.p1[0], f.y0, f.p1[1]], [f.p1[0], f.y1, f.p1[1]], [f.p0[0], f.y1, f.p0[1]]]);
+    }
     let coloured = [&inner.trim_boxes, &inner.wood_trim, &inner.stair_treads, &inner.stair_risers];
     for b in inner.walls.iter().chain(&inner.leaves).chain(coloured.into_iter().flatten().map(|c| &c.bx)) {
         boxed(&mut tris, b);
@@ -91,8 +98,9 @@ struct Count {
 #[test]
 fn no_ray_gets_out_of_any_plan_type() {
     eo_kit::house_plans::set_doelger_blueprint(true);
-    crate::kit::set_enterable_houses(true);
+    // (detail first: the walk-in switch opens the bays by it, as in play)
     crate::enterable::set_house_interior_detail(true);
+    crate::kit::set_enterable_houses(true);
     crate::enterable::set_house_plans(true);
     let root = eo_kit::repo_root().unwrap();
     let (_, kc) = eo_kit::city::KitCity::load(&root).unwrap();
@@ -120,7 +128,9 @@ fn no_ray_gets_out_of_any_plan_type() {
             continue;
         }
         let frame = BasisBox { basis: door.basis, s0: 0.0, s1: 0.0, y0: 0.0, y1: 0.0, w0: 0.0, w1: 0.0 };
-        let tris = triangles(&planned, &inner, &frame);
+        let mut tris = triangles(&planned, &inner, &frame);
+        // the front door, shut: a declared opening
+        boxed(&mut tris, &BasisBox { s0: door.s0, s1: door.s1, y0: 39.9, y1: door.y1, w0: door.w0 - 0.01, w1: door.w1 + 0.01, ..frame });
         // only what lies about the rooms can stop a ray before the walls of the house
         let mut count = Count::default();
         // (a tunnel entry stands open to the street behind its iron gate: a declared opening)
@@ -172,16 +182,8 @@ fn no_ray_gets_out_of_any_plan_type() {
         eprintln!("leak {id}: {} rays, {} out, {:?}", c.rays, c.leaks, c.at);
     }
     eprintln!("leak not found: {:?}", all.iter().filter(|id| !seen.contains_key(*id)).collect::<Vec<_>>());
-    // Still open, and counted so it cannot grow: a front that stands oblique to the street door
-    // leaves a wedge between the front rooms and the facade with no sides.
-    let open = |id: &str| match id {
-        "sunset-short-lot" => 20,
-        "sunset-doelger-master" => 8,
-        "sunset-open-remodel" => 1,
-        _ => 0,
-    };
     assert!(seen.len() >= 15, "only {} plan types found in time", seen.len());
     for (id, c) in &seen {
-        assert!(c.leaks <= open(id), "{id}: {} rays get out", c.leaks);
+        assert!(c.leaks == 0, "{id}: {} rays get out", c.leaks);
     }
 }
