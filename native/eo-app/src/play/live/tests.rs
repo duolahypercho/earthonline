@@ -861,6 +861,8 @@ fn npc_realism_live_flag_toggles_and_reverts_cleanly_for_f2_panel_and_apply() {
 /// scene holds the values; the store takes them from `send`.
 #[test]
 fn material_fields_edit_undo_and_refuse_like_other_fields() {
+    // (the switch is the process's: a test that reads every switch leaves it on)
+    eo_render::car_records::set_live_look(false);
     let key = "material.car/finish/windscreen";
     let mut s = scene();
     let rev = s.revision();
