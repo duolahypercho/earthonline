@@ -102,7 +102,8 @@ pub fn shader_source() -> String {
 pub(crate) fn sky_source() -> String {
     let text = crate::wgsl!("light_field.wgsl");
     let from = text.find("struct LfFeed").expect("light field bindings");
-    let to = text.find("@compute @workgroup_size(8, 8, 1)\nfn lf_feed(").expect("the feed");
+    // up to the feed's own room helper: that one reads the world probes, which this pass has not
+    let to = text.find("// (`--true-sources`) A surface in a room takes the cache's light").expect("the feed's room helper");
     let pass = format!("{}\n{}\n@compute @workgroup_size(8, 8, 1)
 fn lf_feed_sky(@builtin(global_invocation_id) gid: vec3<u32>) {{
     if (gid.x >= lf.size.x || gid.y >= lf.size.y) {{ return; }}
@@ -809,7 +810,8 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
                 let gi = with_shader_features(f, crate::rt_gi::shader_source);
                 validate(&gi, &format!("rt_gi dl={dl} refine={refine}"));
                 assert!(gi.contains("l = rt_sky_radiance(d);") && !gi.contains("l = rt_hemi_radiance(d);"));
-                assert!(gi.contains("if (lf_hit && gi_lum > gi_cap)"));
+                // (`--true-sources` lifts the cap: a constant, so the line is the same in every variant)
+                assert!(gi.contains("if (!TRUE_SOURCES && lf_hit && gi_lum > gi_cap)"));
                 let rc = with_shader_features(f, crate::radiance_cache::shader_source);
                 validate(&rc, &format!("radiance_cache dl={dl} refine={refine}"));
                 assert!(rc.contains("var sky_rad = rt_sky_radiance(d);") && !rc.contains("var sky_rad = rt_open_radiance(d);"));
