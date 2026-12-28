@@ -12047,7 +12047,7 @@ mod agent_interior_volume_tests {
                 assert_eq!(ag_full.contains("fn iv_eval("), expect_ag_iv, "{name}: iv_eval");
                 assert_eq!(ag_full.contains("let iv_pl = iv_eval(world);"), expect_ag_iv, "{name}: pl_person iv_eval");
                 assert_eq!(ag_full.contains("let iv_c = iv_eval(in.world);"), expect_ag_iv, "{name}: ag_contact iv_eval");
-                assert!(ag_full.contains("if (!ag_iv_active() && SF_LANDMARK_ACCESS && is_person_model)"), "{name}: Embarcadero AABB gated on !ag_iv_active()");
+                assert!(ag_full.contains("if (!ag_iv_active() && !TRUE_SOURCES && SF_LANDMARK_ACCESS && is_person_model)"), "{name}: Embarcadero AABB gated on !ag_iv_active()");
                 assert!(ag_full.contains("mix(0.58, 1.0, smoothstep(0.0, 0.22, h_foot))"), "{name}: universal foot_ao");
 
                 // Also validate Plane/Near agent variant (used under heavy car_finish + car_signals + tunnels).
