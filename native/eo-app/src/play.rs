@@ -3146,8 +3146,31 @@ pub(crate) fn player_view_ext(
     aspect: f64,
 ) -> CameraView {
     let feet = player.character.feet();
-    let underground = cw.is_underground(feet.x, feet.z, feet.y);
+    // Forced first-person only in tight spaces where a trailing boom has no room (park, house, boat);
+    // underground subway concourses, elevator cabs, and Bay Market use bounded interior third-person
+    // unless the user toggles first-person (F5).
+    let forced_eye = world.park.as_ref().is_some_and(|p| p.contains(feet.x, feet.z))
+        || (eye_camera && (world.house.as_ref().is_some_and(|h| h.contains_feet(feet)) || player.aboard_boat(cw).is_some()))
+        || kit_room;
     let supermarket_ceil = world.supermarket.as_ref().and_then(|sm| sm.contains_feet(feet).then_some(sm.layout.ceiling_y));
+    walk_view(player, cw, forced_eye, first_person, subway_ceiling_y, supermarket_ceil, dt, aspect)
+}
+
+/// `player_view_ext` with what it asks the world answered: whether the place is seen by the body's
+/// own eye (`forced_eye`), and the ceiling over a market's hall.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn walk_view(
+    player: &mut Player,
+    cw: &CollisionWorld,
+    forced_eye: bool,
+    first_person: bool,
+    subway_ceiling_y: Option<f64>,
+    supermarket_ceil: Option<f64>,
+    dt: f64,
+    aspect: f64,
+) -> CameraView {
+    let feet = player.character.feet();
+    let underground = cw.is_underground(feet.x, feet.z, feet.y);
     let interior = underground || supermarket_ceil.is_some();
     let ceiling_y = underground.then_some(subway_ceiling_y).flatten().or(supermarket_ceil);
     let swimming = player.is_swimming(cw);
@@ -3155,21 +3178,16 @@ pub(crate) fn player_view_ext(
     player.on_foot_cam.close_follow = close && !swimming;
     let view = player.camera_with_bounds(cw, dt, aspect, interior, ceiling_y);
     player.on_foot_cam.close_follow = close;
-    // Forced first-person only in tight spaces where a trailing boom has no room (park, house, boat);
-    // underground subway concourses, elevator cabs, and Bay Market use bounded interior third-person
-    // unless the user toggles first-person (F5).
-    let forced_eye = world.park.as_ref().is_some_and(|p| p.contains(feet.x, feet.z))
-        || (eye_camera && (world.house.as_ref().is_some_and(|h| h.contains_feet(feet)) || player.aboard_boat(cw).is_some()))
-        // (`--train-boarding`) in a car the chase boom would go through its wall
-        || player.aboard.is_some()
-        || kit_room;
-    let eye = forced_eye || first_person;
+    // (`--train-boarding`) in a car the chase boom would go through its wall
+    let eye = forced_eye || first_person || player.aboard.is_some();
     if swimming || player.mode != Mode::OnFoot {
         player.view_blend = None;
         return if swimming && eye { eo_player::swim::view(player) } else { on_foot_eye_view(player, eye, view) };
     }
-    // a room's threshold (and the first-person key) moves the lens between the two, no cut
-    let s = eo_player::camera::view_blend(&mut player.view_blend, eye, dt);
+    // a room's threshold (and the first-person key) moves the lens between the two, no cut; out of
+    // the eye once the lens behind has room for the body, not while a door frame crushes it
+    let leaves = view.body_visible || player.view_blend.is_none_or(|at| at <= 0.0);
+    let s = eo_player::camera::view_blend(&mut player.view_blend, eye || !leaves, dt);
     if s <= 0.0 {
         return view;
     }
@@ -3183,15 +3201,7 @@ pub(crate) fn player_view_ext(
         let right = DVec3::new(-player.yaw.cos(), 0.0, player.yaw.sin());
         seen.eye += DVec3::Y * up + right * side;
     }
-    if s >= 1.0 {
-        return seen;
-    }
-    CameraView {
-        eye: view.eye.lerp(seen.eye, s),
-        forward: view.forward.lerp(seen.forward, s).normalize_or(seen.forward),
-        body_visible: view.body_visible && s < 0.65,
-        ..view
-    }
+    view.toward_eye(seen, s, cw)
 }
 
 fn on_foot_eye_view(player: &Player, eye: bool, view: CameraView) -> CameraView {

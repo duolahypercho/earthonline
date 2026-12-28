@@ -1163,9 +1163,10 @@ mod tests {
                 let mut step = 0;
                 let mut met: Vec<(DVec3, std::collections::BTreeSet<String>)> = vec![];
                 let mut looked = DVec3::ZERO;
-                // half a second of the player's back gone from the picture
-                const IN_HEAD_FRAMES: usize = 30;
+                // a third of a second of the player's back gone from the picture (a pole passed takes less)
+                const IN_HEAD_FRAMES: usize = 20;
                 let mut in_head = 0;
+                let mut in_wall = 0;
                 for i in 0..(seconds * 60.0) as usize {
                     foot.rail_s = clip["rail_time_s"].as_f64().map(|t| t + i as f64 / 60.0);
                     if !stand.is_empty() {
@@ -1181,13 +1182,28 @@ mod tests {
                         std::thread::sleep(std::time::Duration::from_millis(2)); // a frame being written
                     }
                     let f = foot.player.position(&foot.cw);
+                    // the view as the clip draws it
+                    let ceiling = foot.subway.as_ref().and_then(|s| s.ceiling_y_at(f));
+                    let kit_room = foot.doors.room_at(foot.player.character.feet());
+                    foot.view = crate::play::walk_view(&mut foot.player, &foot.cw, kit_room, !foot.third, ceiling, None, DT, foot.aspect);
+                    let on_foot = matches!(foot.player.mode, Mode::OnFoot);
+                    // (0: the walk's camera; a home, a train and the way through their doors are seen by the body's own eye)
+                    let own_eye = foot.player.view_blend.unwrap_or(0.0);
+                    // (from behind the body the lens may look past a post: the rig's own rays keep it out of
+                    // walls there. Close in, with no body drawn, nothing solid belongs before the head)
+                    if on_foot && (own_eye > 0.0 || !foot.view.body_visible) {
+                        let head = foot.player.drawn_feet() + DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M);
+                        let way = foot.view.eye - head;
+                        let solid = pworld::layer::WORLD | pworld::layer::STREET;
+                        if way.length() > 0.05 && foot.cw.lens_ray(head, way.normalize(), way.length(), solid, None).is_some() {
+                            in_wall += 1;
+                            if in_wall == 1 {
+                                troubles.push(format!("{name}: the lens is in a wall at {:.1} s, ({:.2}, {:.2}, {:.2})", i as f64 / 60.0, foot.view.eye.x, foot.view.eye.y, foot.view.eye.z));
+                            }
+                        }
+                    }
                     // (what stands behind pushes the lens into the head)
-                    let crushed = matches!(foot.player.mode, Mode::OnFoot) && foot.player.aboard.is_none() && {
-                        let ceiling = foot.subway.as_ref().and_then(|s| s.ceiling_y_at(f));
-                        let inside = foot.cw.is_underground(f.x, f.z, f.y);
-                        foot.view = foot.player.camera_with_bounds(&foot.cw, DT, foot.aspect, inside, ceiling.filter(|_| inside));
-                        !foot.view.body_visible
-                    };
+                    let crushed = on_foot && own_eye <= 0.0 && !foot.view.body_visible;
                     in_head = if crushed { in_head + 1 } else { 0 };
                     if in_head == IN_HEAD_FRAMES {
                         troubles.push(format!("{name}: the lens stays in the head at {:.1} s, ({:.2}, {:.2}, {:.2})", i as f64 / 60.0, f.x, f.y, f.z));

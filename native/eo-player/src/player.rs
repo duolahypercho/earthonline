@@ -154,6 +154,33 @@ pub struct CameraView {
     pub roll: f64,
 }
 
+/// What the walk's lens may not pass through.
+const LENS_MEETS: rapier3d::geometry::Group = layer::WORLD.union(layer::STREET).union(layer::VEHICLE).union(layer::BOAT);
+
+impl CameraView {
+    /// From this view, the walk's, to the body's own eye at `s` (0 to 1), as a threshold or the
+    /// first-person key moves the lens. It never leaves the head's side of a wall: the straight way
+    /// between the two went through the frame beside a door, and the picture was the wall's inside.
+    pub fn toward_eye(self, own: CameraView, s: f64, world: &CollisionWorld) -> CameraView {
+        if s >= 1.0 {
+            return own;
+        }
+        let way = self.eye.lerp(own.eye, s) - own.eye;
+        let far = way.length();
+        let clear = if far < 1e-3 {
+            0.0
+        } else {
+            world.lens_cast(own.eye, way / far, far, crate::camera::on_foot::SWEEP_RADIUS, LENS_MEETS, None).map_or(far, |(t, _)| t.min(far))
+        };
+        CameraView {
+            eye: own.eye + way.normalize_or_zero() * clear,
+            forward: self.forward.lerp(own.forward, s).normalize_or(own.forward),
+            body_visible: self.body_visible && s < 0.65 && clear > crate::camera::on_foot::MIN_VISIBLE_DISTANCE,
+            ..self
+        }
+    }
+}
+
 /// The camera probe against the collision world.
 pub struct WorldProbe<'a> {
     pub world: &'a CollisionWorld,
@@ -2075,7 +2102,7 @@ impl Player {
             (cy, _) => cy,
         };
         let mut probe = LiftDoorwayProbe {
-            inner: WorldProbe { world, exclude: None, filter: layer::WORLD | layer::STREET | layer::VEHICLE | layer::BOAT },
+            inner: WorldProbe { world, exclude: None, filter: LENS_MEETS },
             enclosure,
         };
         let pose: CameraPose = self.on_foot_cam.update(
@@ -2151,6 +2178,37 @@ mod tests {
         fn surface_tile(&self, _key: TileKey) -> Option<SurfaceMesh> {
             None
         }
+    }
+
+    /// Out of a room by a door 0.9 m wide, the walk's lens round the corner behind the wall: on the
+    /// whole way from the eye to it the lens stays on the head's side, with no wall within its own
+    /// size. It went straight through the frame, and the picture was the inside of the wall.
+    #[test]
+    fn the_lens_leaves_the_eye_without_a_wall_in_the_way() {
+        let mut cw = CollisionWorld::new(Arc::new(FlatGround), Arc::new(BuildingSet::empty()), 1);
+        cw.load_blocking(DVec3::ZERO, 40.0);
+        // the wall the door is in, along x at z 0, 0.2 m thick; the opening is x -0.45 to 0.45
+        for side in [-1.0, 1.0] {
+            let jamb = ColliderBuilder::cuboid(1.5, 1.5, 0.1).translation(Vector::new(side * 1.95, 1.5, 0.0)).collision_groups(InteractionGroups::new(layer::WORLD, Group::ALL, InteractionTestMode::And));
+            cw.physics.insert_collider(jamb, None);
+        }
+        cw.step_physics();
+        let own = CameraView { eye: DVec3::new(0.0, 1.62, 0.15), forward: DVec3::Z, fov_deg: 60.0, body_visible: false, roll: 0.0 };
+        let walk = CameraView { eye: DVec3::new(-1.4, 1.7, -1.0), body_visible: true, ..own };
+        let in_wall = |p: DVec3| p.z.abs() < 0.1 + 0.1 && p.x.abs() > 0.45 - 0.1;
+        assert!((0..=100).any(|k| in_wall(walk.eye.lerp(own.eye, k as f64 / 100.0))), "the straight way meets the frame");
+        let mut out = 0f64;
+        for k in 0..=100 {
+            let v = walk.toward_eye(own, k as f64 / 100.0, &cw);
+            assert!(!in_wall(v.eye), "at {k}: {}", v.eye);
+            assert!(!v.body_visible || v.eye.distance(own.eye) > camera::on_foot::MIN_VISIBLE_DISTANCE, "at {k}: inside the head");
+            out = out.max(v.eye.distance(own.eye));
+        }
+        assert!(out > 0.2, "and it does leave: {out}");
+        // with nothing in the way it goes the whole way
+        let free = CameraView { eye: DVec3::new(0.0, 1.7, 2.4), ..walk };
+        assert!((free.toward_eye(own, 0.0, &cw).eye - free.eye).length() < 1e-9);
+        assert_eq!(free.toward_eye(own, 1.0, &cw).eye, own.eye);
     }
 
     #[test]
