@@ -1518,7 +1518,6 @@ mod npc_live_motion_suite {
             cold_fog: 0.0,
             rain_wetness: 0.0,
             wind_world: Vec3::ZERO,
-            dna: None,
             emit_strands: false,
             pose_override: None,
         };
@@ -2837,7 +2836,6 @@ mod npc_live_motion_suite {
             cold_fog: 0.0,
             rain_wetness: 0.0,
             wind_world: Vec3::ZERO,
-            dna: None,
             emit_strands: false,
             pose_override: None,
         };
@@ -3017,7 +3015,6 @@ mod npc_live_motion_suite {
             cold_fog: 0.0,
             rain_wetness: 0.0,
             wind_world: Vec3::ZERO,
-            dna: None,
             emit_strands: false,
             pose_override: None,
         };
@@ -3076,7 +3073,6 @@ mod npc_live_motion_suite {
                 cold_fog: 0.0,
                 rain_wetness: 0.0,
                 wind_world: Vec3::ZERO,
-                dna: None,
                 emit_strands: false,
                 pose_override: None,
             };
@@ -3402,7 +3398,6 @@ mod npc_live_motion_suite {
                 cold_fog: 0.0,
                 rain_wetness: 0.0,
                 wind_world: Vec3::ZERO,
-                dna: None,
                 emit_strands: false,
                 pose_override: None,
             };

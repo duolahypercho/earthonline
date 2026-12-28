@@ -392,7 +392,6 @@ fn feeder_live_pose_pool_facial_props_doors_and_seated_drivers() {
         live_pose: true,
         max_live_slots: 64,
         live_radius_m: 22.0,
-        hero_cast: false,
         seated_drivers: true,
         ..Default::default()
     };
