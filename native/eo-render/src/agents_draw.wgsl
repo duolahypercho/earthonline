@@ -1967,6 +1967,9 @@ fn pl_shape(li: SkyLight, l: vec3<f32>, dist: f32, cine: bool) -> f32 {
             vert = sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
         }
         shape = vert * side * near * near;
+        if (TRUE_SOURCES) {
+            shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
+        }
     } else if (li.kind >= 3u) {
         shape = smoothstep(li.cos_outer, li.cos_inner, ca);
     }
@@ -5153,6 +5156,9 @@ fn ag_car_far_lights(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, f0: vec3<f32>
             let hr = vec2<f32>(-ha.y, ha.x);
             let side = smoothstep(li.cos_outer, li.cos_inner, dot(hl, ha));
             shape = max(sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578) * side, SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha)));
+            if (TRUE_SOURCES) {
+                shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
+            }
         } else if (li.kind >= 4u) {
             shape = smoothstep(li.cos_outer, li.cos_inner, ca);
             if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {

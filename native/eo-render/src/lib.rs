@@ -140,7 +140,8 @@ pub mod animal_coats; // (`--animal-coats`) matte fur and feathers
 pub mod plate_blur; // (`--plate-blur`) no plate reads
 #[cfg(test)]
 mod street_sources_tests;
-mod street_retro; // (`--true-sources`) signs, plates and lane paint send a lamp's light back to it // (`--true-sources`) the street's and the cars' own light
+mod street_retro;
+mod head_lamp; // (`--true-sources`) the low beam as the rule shapes it // (`--true-sources`) signs, plates and lane paint send a lamp's light back to it // (`--true-sources`) the street's and the cars' own light
 pub mod carried_history; // (`--carried-history`) what moves with the camera keeps its history
 pub mod far_cars; // (`--far-car-lights`) the far city's moving car lamps
 pub mod far_traffic; // the lanes `far_cars` draws, from the world's roads
