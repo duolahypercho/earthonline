@@ -3069,6 +3069,13 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     s.ao = 1.0;
     s.n = n;
     s.alpha = 1.0;
+    // (`--interior-light`) a boat's hull is one shell: seen from its cabin, its back is the
+    // liner and the sole underfoot, not the gelcoat and bottom paint of its outside
+    // rl+ if (!front && inst.model >= PR_BOAT_START && inst.model < PR_BOAT_END && pr_indoors(frame.cam_pos.xyz)) {
+    // rl+     s.albedo = select(vec3<f32>(0.62, 0.60, 0.55), vec3<f32>(0.17, 0.10, 0.055), n.y > 0.7);
+    // rl+     s.rough = 0.6;
+    // rl+     s.metal = 0.0;
+    // rl+ }
 // pc:on+
 // lsh:on+
     if (allow_cut && pr_lsh.x > 0.0) {
