@@ -911,7 +911,7 @@ impl Palette {
     fn measured() -> Self {
         // (`--true-sources`) a concrete floor in concrete's own range (linear 0.22), where the
         // photo-matched near-black (0.07) left nothing to bounce
-        let real = std::env::args().any(|a| a == "--true-sources");
+        let real = crate::features::true_sources();
         Self {
             // 1F authentic dark charcoal-slate honed concrete (`sheet_05 #01, #02`, `sheet_07 #25-30`)
             // + flush dark charcoal walk-off entrance mats (`#232629`, `sheet_05 #10`)

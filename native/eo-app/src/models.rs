@@ -748,7 +748,7 @@ fn collect_interior_shop_lights(
             out.extend(ls.shop_lights());
             if rail_lighting {
                 // (`--true-sources`) the spill from train doors stood there with no train
-                if !eo_render::room_base::true_sources() {
+                if !eo_render::true_sources::on() {
                     out.extend(bart_doorway_spill_lights(ls));
                 }
             }
@@ -771,7 +771,7 @@ fn collect_interior_shop_lights(
                     }
                     // (`--true-sources`) the hall's eight fills aimed up into the roof have no
                     // fitting: left out; its lamps are 3000 K
-                    if eo_render::room_base::true_sources() && hall.iter().any(|v| v.contains(lamp.pos)) {
+                    if eo_render::true_sources::on() && hall.iter().any(|v| v.contains(lamp.pos)) {
                         if l.base[1] > l.pos[1] + 1.0 {
                             covered_idx += 1;
                             continue;

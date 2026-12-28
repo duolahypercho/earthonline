@@ -5651,6 +5651,7 @@ fn palace_walk_width(sw: &eo_street::StreetWorld) -> Option<f64> {
 fn main() -> Result<()> {
     // normal play's proven features, before anything reads the command line (`--no-measured-defaults`)
     measured::start_completed();
+    eo_landmarks::features::set_true_sources(eo_render::true_sources::on());
     // the place for code that is swapped in later: first, while the memory near the program is free
     #[cfg(feature = "engine")]
     eo_hot::runtime::reserve();
