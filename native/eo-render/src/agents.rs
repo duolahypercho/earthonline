@@ -1730,6 +1730,12 @@ struct LivePaletteHistory {
 
 impl LivePaletteHistory {
     fn record_hero(&mut self, rows: &[[f32; 4]]) -> &[[f32; 4]] {
+        // (a second upload before a frame is drawn: the previous pose stays the drawn one)
+        if self.hero_uploaded_this_frame {
+            self.cur_hero.clear();
+            self.cur_hero.extend_from_slice(rows);
+            return &self.prev_hero;
+        }
         if self.cur_hero.is_empty() {
             // Frame 0: mirror current pose into prev so newly spawned player emits zero limb smear.
             self.prev_hero.clear();
@@ -1762,7 +1768,12 @@ impl LivePaletteHistory {
 /// same-index fast path plus an 8 m XZ spatial hash fallback keyed by `(model, cell_x, cell_z)`.
 #[derive(Default)]
 struct PrevAgentTracker {
+    /// The agents of the last frame drawn: what a motion vector is measured from, however
+    /// many times the list is uploaded before the next one.
     prev: Vec<GpuAgent>,
+    /// The newest upload; `frame_drawn` makes it `prev`.
+    next: Vec<GpuAgent>,
+    pending: bool,
     out: Vec<AgPrevAgent>,
     claimed: Vec<bool>,
     grid: std::collections::HashMap<(u32, i32, i32), Vec<usize>>,
@@ -1798,7 +1809,11 @@ impl PrevAgentTracker {
         let n = cur.len();
         self.out.clear();
         self.out.resize(n, AgPrevAgent::default());
+        self.next.clear();
+        self.next.extend_from_slice(cur);
+        self.pending = true;
         if self.prev.is_empty() || n == 0 {
+            // nothing to move from: the first list, or one retired
             self.prev.clear();
             self.prev.extend_from_slice(cur);
             return &mut self.out;
@@ -1854,9 +1869,14 @@ impl PrevAgentTracker {
                 }
             }
         }
-        self.prev.clear();
-        self.prev.extend_from_slice(cur);
         &mut self.out
+    }
+
+    /// Once a drawn frame.
+    fn frame_drawn(&mut self) {
+        if std::mem::take(&mut self.pending) {
+            std::mem::swap(&mut self.prev, &mut self.next);
+        }
     }
 }
 
@@ -5034,6 +5054,7 @@ impl AgentsGpu {
             copy_step: [0.0, crate::facade::grime_bits(look.options.grime) as f32, 0.0, self.cc0_run.load(Ordering::Relaxed) as f32],
         };
         queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&f));
+        self.prev_tracker.lock().unwrap().frame_drawn();
         if let Some(prev_buf) = &self.vel_prev_live_bones_buf {
             let mut hist = self.live_palette_hist.lock().unwrap();
             if hist.sync_held() {
@@ -7153,6 +7174,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         assert_eq!(p0.len(), 2);
         assert_eq!(p0[0].valid, 0);
         assert_eq!(p0[1].valid, 0);
+        tracker.frame_drawn();
 
         // Second frame: agents reorder (b before a), a turns & advances, plus a newly spawned agent c.
         let b1 = mk([50.3, 0.0, -9.8], [0.0, 0.35, 0.0, 0.9367], 5, 0xff445566, 0.55, 0.0, 1.4);
@@ -7168,6 +7190,13 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         assert_eq!(p1[1].rot, a0.rot);
         assert_eq!(p1[1].steer, a0.steer);
         assert_eq!(p1[2].valid, 0, "newly spawned agent far away must fall back cleanly");
+        // the same list uploaded again before the frame is drawn: the motion is still from
+        // the last drawn frame, not from the upload a moment ago (a ridden car would have
+        // none through the world, and so streak with the street)
+        let p2 = tracker.update(&[b1, a1, c1]);
+        assert_eq!((p2[1].valid, p2[1].pos), (1, a0.pos));
+        tracker.frame_drawn();
+        assert_eq!(tracker.update(&[b1, a1, c1])[1].pos, a1.pos);
     }
 
     #[test]
