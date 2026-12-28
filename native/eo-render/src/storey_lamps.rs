@@ -46,6 +46,14 @@ pub fn cut_height(y: f32, floors: impl Iterator<Item = f32>) -> f32 {
     if own > f32::MIN && cut < 0.0 { cut } else { 0.0 }
 }
 
+/// The height a lamp at `y` hangs at. One less than `OVER_FLOOR_M` above a storey's floor is no
+/// lamp of that storey (it stands in its floor or track trough: a ceiling fitting of the storey
+/// below, drawn through the slab) and goes just under that floor, so its light stays below: left
+/// there it lit the trough's walls and ledges from beneath, through the slab.
+pub fn under_floor(y: f32, floors: impl Iterator<Item = f32>) -> f32 {
+    floors.filter(|&f| y > f - UNDER_FLOOR_M && y < f + OVER_FLOOR_M).fold(y, |at, f| at.min(f - UNDER_FLOOR_M - 0.05))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,6 +61,19 @@ mod tests {
     // The Embarcadero's three volumes' floors, its lamps' heights and its lowest walking
     // surfaces (station model): concourse, Muni trackbed, BART trackbed.
     const FLOORS: [f32; 3] = [-3.414, -9.76, -15.146];
+
+    /// The BART platform's ceiling lamps at -9.52 stood 0.24 m over the Muni track floor.
+    #[test]
+    fn lamps_stay_on_their_storey_a_ceiling_lamp_drawn_through_the_slab_goes_under_it() {
+        let at = |y| under_floor(y, FLOORS.into_iter());
+        assert!((at(-9.519) - -10.01).abs() < 1e-3, "{}", at(-9.519));
+        // lamps of their own storeys stay, and so does one well under a floor
+        for y in [1.191, -1.064, -4.236, -10.3] {
+            assert_eq!(at(y), y);
+        }
+        // moved, it belongs to the storey below and stops under its floor
+        assert!((cut_height(at(-9.519), FLOORS.into_iter()) - (-15.146 - UNDER_FLOOR_M)).abs() < 1e-3);
+    }
 
     #[test]
     fn lamps_stay_on_their_storey_is_off_until_named() {
