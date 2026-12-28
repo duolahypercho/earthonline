@@ -3577,6 +3577,10 @@ fn planner_city_job(city: Arc<City>, repo_root: std::path::PathBuf) -> std::thre
 }
 
 fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool) -> Result<World> {
+    // the last load's floor and lot cuts are not this one's: the house takes its floor from the
+    // street as built, before any cut (a second load in one process read the first's clipped
+    // paving and stood 6 um lower, at a clipped corner's f32 height)
+    eo_street::set_site_openings(vec![]);
     let mut laps = startup::Laps::new();
     let launch = std::env::args().skip(1).collect::<Vec<_>>();
     eo_render::rigid_vegetation::set_foliage_enabled(cluster_scene::foliage_requested(args, &launch));
