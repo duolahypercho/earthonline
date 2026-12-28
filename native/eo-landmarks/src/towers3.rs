@@ -1111,7 +1111,7 @@ pub fn salesforce4_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
 }
 
 /// `salesforce4_opened` with `--true-crowns` as `tc`.
-fn salesforce4_mesh(site: &Value, g: &GroundGrid, open: bool, tc: bool) -> Out {
+pub(crate) fn salesforce4_mesh(site: &Value, g: &GroundGrid, open: bool, tc: bool) -> Out {
     use crate::geometry::{scale_ring, srgb_hex};
     let mut o = salesforce_opened(site, g, open);
     let d = &site["dimensions"];
@@ -1141,7 +1141,10 @@ fn salesforce4_mesh(site: &Value, g: &GroundGrid, open: bool, tc: bool) -> Out {
     // the fins: one a module round the top floor's perimeter, following the crown's profile.
     let module = crate::skyline::data().facades.get("salesforce-curtain").map(|f| f.module_m).unwrap_or(1.524);
     let nf = (ring_length(&at(top_floor)) / module).round().max(8.0) as usize;
-    for f in 0..nf {
+    // (`--true-crowns`) no members thinner than a pixel: at 700 m a 0.12 m fin
+    // or a 0.15 m ring is hit or missed by the frame's jitter and crawls across
+    // the lit screen as a dark stroke
+    for f in 0..if tc { 0 } else { nf } {
         let t = (f as f64 + 0.5) / nf as f64;
         for i in 0..bands {
             let (y0, y1) = (ty(i), ty(i + 1));
@@ -1184,7 +1187,7 @@ fn salesforce4_mesh(site: &Value, g: &GroundGrid, open: bool, tc: bool) -> Out {
         let thick = if k == upper_steps { 0.46 } else { 0.24 };
         ring_ys.push((ry, depth, thick));
     }
-    for (ry, rdepth, rthick) in ring_ys {
+    for (ry, rdepth, rthick) in ring_ys.into_iter().filter(|_| !tc) {
         let inner = at(ry);
         let outer = offset_ring(&inner, c, rdepth);
         let nr = inner.len();
@@ -1211,6 +1214,7 @@ fn salesforce4_mesh(site: &Value, g: &GroundGrid, open: bool, tc: bool) -> Out {
             add([oa[0], ya, oa[1]], [ob[0], ya, ob[1]], [ob[0], yb, ob[1]], [oa[0], yb, oa[1]], mid);
         }
     }
+    let screen_top = if tc { h_total - 1.2 } else { screen_top };
     // the perforated panels, a hair inside the fins' roots, up to the screen's top.
     for i in 0..bands {
         let (y0, y1) = (ty(i), ty(i + 1).min(screen_top));
@@ -1219,6 +1223,15 @@ fn salesforce4_mesh(site: &Value, g: &GroundGrid, open: bool, tc: bool) -> Out {
         }
         let tone = if tc { fin_c.map(|v| v * 0.55) } else if open_crown() { fin_c.map(|v| v * 0.5) } else { fin_c };
         screen.loft(&scale_ring(&at(y0), c[0], c[1], 0.997), base + y0, &scale_ring(&at(y1), c[0], c[1], 0.997), base + y1, tone, false);
+    }
+    if tc {
+        // the sunshades as a metre of paler panel each storey, 3 cm proud; the lip 1.2 m tall
+        let mut y = top_floor + storey;
+        while y + 1.0 < screen_top {
+            screen.loft(&at(y), base + y, &at(y + 1.0), base + y + 1.0, ring_tone, false);
+            y += storey;
+        }
+        fins.loft(&offset_ring(&at(screen_top), c, 0.05), base + screen_top, &offset_ring(&at(h_total), c, 0.34), base + h_total, ring_tone, false);
     }
     // the structure inside, seen over the panels' top: a dark floor at their top, the lip and the well as towers2.
     crate::skyline::cap(&mut screen, &scale_ring(&at(screen_top), c[0], c[1], 0.99), base + screen_top, well_c);
@@ -1376,7 +1389,9 @@ fn true_crowns_drops_the_thin_shaft_metal_and_keeps_the_far_budget() {
     let new = salesforce4_mesh(site, &ground, false, true);
     let tris = |o: &Out, key: &str| o.groups.iter().find(|(k, _)| k == key).map(|(_, m)| m.triangles()).unwrap_or(0);
     assert!(tris(&new, "crown") < tris(&old, "crown"));
-    assert_eq!(tris(&new, "screen"), tris(&old, "screen"));
+    // no crown member is left thinner than a pixel: the storey lines are the screen's own bands
+    assert!(tris(&new, "screen") > tris(&old, "screen"));
+    assert!(tris(&new, "crown") < 2 * 64 + 4);
     assert!(new.far.triangles() <= n(&entry.budget, "farTriangles") as usize, "{}", new.far.triangles());
     assert_eq!(old.stats["topY"], new.stats["topY"]);
 }
