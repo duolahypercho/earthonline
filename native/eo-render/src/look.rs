@@ -9525,7 +9525,7 @@ impl LookGpu {
             u.lx[LX_GLASS..LX_OPENINGS].copy_from_slice(&crate::glass_types::rows(regional));
         }
         if crate::window_openings::on() {
-            u.lx[LX_OPENINGS..].copy_from_slice(&crate::window_openings::rows_now(self.time_of_day()));
+            u.lx[LX_OPENINGS..LX_CLIP].copy_from_slice(&crate::window_openings::rows_now(self.time_of_day()));
         }
         if let Some(maps) = self.virtual_maps.as_ref().filter(|_| !regional) {
             maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,
