@@ -605,19 +605,25 @@ impl Foot {
                 }
                 let (dx, dz) = (to[0] - feet.x, to[1] - feet.z);
                 let left = dx.hypot(dz);
+                let mut boxed = false;
                 if left > THERE_M {
                     // round people as a person goes: a look 3.5 m ahead (never past the point)
                     let way = glam::DVec2::new(dx, dz) / left;
                     let people = eo_player::people_contact::people_about(&self.cw, feet, 4.0);
                     let (bend, slow) = eo_player::people_contact::steer_round(way, &people, left.min(3.5));
+                    // (a step aside only where the body fits: between a fare gate's cabinets it goes on
+                    // straight, or it is pushed into one and held there)
+                    boxed = bend != 0.0 && !room_ahead(&self.cw, feet, dx.atan2(dz) - bend);
+                    let bend = if boxed { 0.0 } else { bend };
                     // (yaw counts x toward z backwards: a bend to the right is a smaller yaw)
                     self.goal = (dx.atan2(dz) - bend, self.goal.1);
                     let off = turned(self.player.yaw, self.goal.0);
                     input.move_y = pace * slow * off.cos().max(0.0).powi(2);
                 }
                 done = left <= THERE_M;
-                // (a swinging door holds the body still, and so does turning round: not stuck)
-                if self.doors.swinging() || turned(self.player.yaw, self.goal.0).abs() > 1.0 {
+                // (a swinging door holds the body still, and so does turning round, or someone in the
+                // only way through, for whom one waits a little: not stuck)
+                if self.doors.swinging() || turned(self.player.yaw, self.goal.0).abs() > 1.0 || boxed && self.step_s < 20.0 {
                     self.mark = (self.step_s, feet);
                 }
                 if self.step_s - self.mark.0 > 1.5 {
@@ -809,7 +815,8 @@ impl Foot {
             Mode::Driving(i) => Some(self.player.vehicles[i].forward_speed(&self.cw).abs() * 3.6),
             _ => None,
         };
-        ([p.x, p.z], std::f64::consts::PI - self.player.yaw, kmh)
+        // (the compass turns with the picture: in a car the body's own look stands still)
+        ([p.x, p.z], f64::from(self.camera(1000.0).yaw), kmh)
     }
 
     /// The first walk that stood still or step that could not be played.
@@ -832,6 +839,14 @@ impl Foot {
         }
         Ok(())
     }
+}
+
+/// Is there a clear metre for a body at `feet` that goes at `yaw`: nothing solid at its hips or
+/// its chest, people aside.
+fn room_ahead(cw: &CollisionWorld, feet: DVec3, yaw: f64) -> bool {
+    use eo_player::world::layer;
+    let way = DVec3::new(yaw.sin(), 0.0, yaw.cos());
+    [0.6, 1.1].into_iter().all(|h| cw.sphere_cast(feet + DVec3::Y * h, way, 1.0, 0.24, layer::WORLD | layer::STREET | layer::VEHICLE, None).is_none())
 }
 
 #[cfg(test)]
@@ -971,7 +986,8 @@ mod tests {
 
     /// Every `player` clip of the files in `F4_CLIPS` (`:` between them) played with the real
     /// body and collision, no renderer: `-- --ignored f4_walk`. Fails on a stuck walk or a
-    /// step the clip ended before. Not in it: traffic, people, parked cars, poles.
+    /// step the clip ended before. Not in it: traffic, parked cars, poles, and people but for
+    /// those `F4_PEOPLE` names.
     #[test]
     #[ignore = "walks the files in F4_CLIPS"]
     fn f4_walk() {
@@ -986,10 +1002,6 @@ mod tests {
         let lift = eo_assets::placement::PlacementConstants::load().unwrap().construction_lift_m;
         let mut materials = eo_render::authored::MaterialTable::new();
         let items = crate::house_items::HouseItems::load(&cpu.paths.repo_root, eo_kit::house_plans::all(), Some(HOME), &mut materials).map(Arc::new);
-        // the Ferry Building's walk deck, as play takes it from the landmarks
-        let level = |x: f64, z: f64| cpu.elevation.ground(x, z);
-        let ferry = eo_landmarks::ferry_interior::build_structures(crate::city_heroes::ferry_building_base_y(&level));
-        let paving = crate::agents::footway_decks(&ferry);
         // the trains as the game loads them, where a clip has a rail clock
         crate::subway_life::init_capture_layout(&cpu.elevation);
         let mut lib = eo_agents::library::Library::default();
@@ -1003,6 +1015,8 @@ mod tests {
             let _ = set.add_ferry_building_stitched(&|x, z| sw.ground(x, z) + walk, &|x, z| sw.paved_hard_at(x, z), &|x0, z0, x1, z1| sw.sidewalk_clip_segments_in_bbox(x0, z0, x1, z1), &|x, z| sw.carpet_y(x, z));
             set
         };
+        // the landmarks' own floors and paving, as play takes them (the hall, the arcade, the quays)
+        let paving = crate::agents::footway_decks(&drawn.structures);
         // every drawn face of the landmarks, and whose: a body that goes through one is walking
         // through a thing the camera sees, solid or not
         let faces: Vec<(String, [[f64; 3]; 3])> = {
@@ -1053,8 +1067,25 @@ mod tests {
                 eprintln!("MAP {:8.2} {}", v[1] + i as f64 * 0.25, row.iter().collect::<String>());
             }
         }
+        // (`F4_FACES="x,z,reach,y0,y1"`) the landmarks' faces about a point between two heights:
+        // what holds a body there, by name
+        if let Ok(q) = std::env::var("F4_FACES") {
+            let v: Vec<f64> = q.split(',').map(|x| x.parse().unwrap()).collect();
+            for (name, t) in &faces {
+                let [a, b, c] = t.map(DVec3::from_array);
+                let (lo, hi) = (a.min(b).min(c), a.max(b).max(c));
+                if lo.x < v[0] + v[2] && hi.x > v[0] - v[2] && lo.z < v[1] + v[2] && hi.z > v[1] - v[2] && lo.y < v[4] && hi.y > v[3] {
+                    let n = (b - a).cross(c - a).normalize_or_zero();
+                    eprintln!("FACE {name} facing ({:.2}, {:.2}, {:.2}): {a:.2} {b:.2} {c:.2}", n.x, n.y, n.z);
+                }
+            }
+        }
         let walls = Arc::new(crate::solids::landmark_solids(&drawn, &Default::default()));
         let mut troubles = vec![];
+        // (`F4_PEOPLE="x,z;x,z"`) people who stand there, whom the walk goes round
+        let stand: Vec<glam::DVec2> = std::env::var("F4_PEOPLE").map_or_else(|_| vec![], |p| {
+            p.split(';').map(|q| { let (x, z) = q.split_once(',').unwrap(); glam::DVec2::new(x.parse().unwrap(), z.parse().unwrap()) }).collect()
+        });
         for f in &eo_landmarks::subway_deck::build(eo_landmarks::subway::station(crate::station::STATION).unwrap(), eo_landmarks::subway::dimensions().unwrap(), &|x, z| cpu.elevation.sample(x, z).unwrap_or(0.0)).map(|b| crate::subway_life::build_roster_from_station(&b, eo_landmarks::subway::dimensions().unwrap())).unwrap().concourse.fare_lines {
             eprintln!("tvms {}: {:?}", f.id, f.tvms.iter().map(|t| (t.center, t.front_dir)).collect::<Vec<_>>());
         }
@@ -1132,6 +1163,14 @@ mod tests {
                 let mut looked = DVec3::ZERO;
                 for i in 0..(seconds * 60.0) as usize {
                     foot.rail_s = clip["rail_time_s"].as_f64().map(|t| t + i as f64 / 60.0);
+                    if !stand.is_empty() {
+                        let feet = foot.player.position(&foot.cw);
+                        let people = stand.iter().zip(1..).map(|(p, id)| {
+                            let at = [p.x as f32, feet.y as f32, p.y as f32];
+                            eo_player::people_contact::WalkerTarget { id, model: 1, feet: at, drawn: at, scale: 1.0, heading: 0.0, phase: 0.0, stride_m: 1.2, speed: 0.0 }
+                        });
+                        eo_player::people_contact::WalkingBodies::sync_with_focus(&mut foot.cw, people, Some(feet));
+                    }
                     foot.step(None, None, Some(&mut open), rail.as_ref());
                     if rate.is_some() && i % every == 0 {
                         std::thread::sleep(std::time::Duration::from_millis(2)); // a frame being written
@@ -1211,7 +1250,7 @@ mod tests {
                         let levels = structures.map(|s| s.way_levels().clone()).unwrap_or_default();
                         let source = crate::agents::street_traffic_source(&cpu.paths, Some(&cpu.sw), structures, levels).unwrap();
                         match super::super::clip_lane::route(lanes_round(&source, path), path) {
-                            Ok(r) => eprintln!("{} step {k}, {name}: {} points to {:.1?}, lines {:.0?}", clip["name"], r.path.len(), r.path[r.path.len() - 1], r.lines),
+                            Ok(r) => eprintln!("{} step {k}, {name}: {} points to {:.1?}, lines {:.0?}: {:.1?}", clip["name"], r.path.len(), r.path[r.path.len() - 1], r.lines, r.path),
                             Err(e) => troubles.push(format!("{} step {k}, {name}: {e:#}", clip["name"])),
                         }
                     }
