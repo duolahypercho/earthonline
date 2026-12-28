@@ -274,7 +274,9 @@ impl InteriorVolume {
     }
 
     pub fn with_ambient_floor(mut self, rgb: [f32; 3], base_irrad: f32) -> Self {
-        self.ambient_floor = [rgb[0], rgb[1], rgb[2], base_irrad];
+        // (`--true-sources`) no light under the lamps': true_sources_rooms.rs
+        let base = if crate::true_sources_rooms::on() { 0.0 } else { base_irrad };
+        self.ambient_floor = [rgb[0], rgb[1], rgb[2], base];
         self
     }
 
