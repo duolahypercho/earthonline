@@ -2719,6 +2719,13 @@ impl RangeAlloc {
         }
         Self { free, capacity, used: 0, peak: 0 }
     }
+    /// Where `alloc` would put `n`, without taking it.
+    pub fn first_fit(&self, n: u32) -> Option<u32> {
+        if n == 0 {
+            return Some(0);
+        }
+        self.free.iter().find(|(_, len)| **len >= n).map(|(&at, _)| at)
+    }
     pub fn alloc(&mut self, n: u32) -> Option<u32> {
         if n == 0 {
             return Some(0);
@@ -3617,7 +3624,7 @@ impl KitRuntime {
     /// (`--shared-kit-room`) Room for a waiting pack of `size` by putting out
     /// resident mid packs that are farther from the eye than it and ranked
     /// below it, the lowest ranked first. Near packs are never put out, and
-    /// nothing is unless the free space and all such mids together can hold it.
+    /// nothing is unless it opens a place the pack fits in.
     /// `victims`: (rank, distance, tile, ranges), lowest ranked first; a taken
     /// one leaves the list. At most `left` are taken a frame: a pack that needs
     /// more waits for the next, and `Trade::Gathering` keeps the freed room for it.
@@ -3631,36 +3638,43 @@ impl KitRuntime {
         evict: &mut impl FnMut(&mut Self, (u32, u8), Alloc),
     ) -> Trade {
         let may = |v: &(f32, f32, u32, Alloc)| v.0 > rank && v.1 > distance;
-        let free = [self.vtx.capacity - self.vtx.used, self.idx.capacity - self.idx.used, self.obj.capacity - self.obj.used];
-        let mut could = free.map(u64::from);
-        for v in victims.iter().filter(|v| may(v)) {
-            for (sum, have) in could.iter_mut().zip(v.3.size()) {
-                *sum += u64::from(have);
+        // Nothing is put out unless it really makes room. The free ranges have to lie
+        // together, so that is tried on a copy of the lists, lowest ranked first: put out
+        // for a pack that then did not fit, they came back into their own places and were
+        // put out again, and the city loaded them for ever at a still camera.
+        let mut room = [self.vtx.clone(), self.idx.clone(), self.obj.clone()];
+        let ranges = |a: &Alloc| [(a.vertex, a.vertices), (a.index, a.indices), (a.object, a.objects)];
+        let mut tried = Vec::new();
+        let mut at = None;
+        for (k, v) in victims.iter().enumerate().filter(|(_, v)| may(v)) {
+            for (list, (start, n)) in room.iter_mut().zip(ranges(&v.3)) {
+                list.free(start, n);
+            }
+            tried.push(k);
+            if let [Some(v), Some(i), Some(o)] = std::array::from_fn(|p| room[p].first_fit(size[p])) {
+                at = Some([v, i, o]);
+                break;
             }
         }
-        if could.iter().zip(size).any(|(&have, need)| have < u64::from(need)) {
-            return Trade::No;
-        }
-        let mut at = 0;
-        while at < victims.len() {
-            if !may(&victims[at]) {
-                at += 1;
-                continue;
-            }
+        let Some(at) = at else { return Trade::No };
+        // only those lying in the place found
+        tried.retain(|&k| ranges(&victims[k].3).iter().zip(at.iter().zip(size)).any(|(&(s, n), (&to, need))| s < to + need && to < s + n));
+        // (lowest ranked first; each one taken moves the later ones down the list)
+        for (taken, &k) in tried.iter().enumerate() {
             if *left == 0 {
                 return Trade::Gathering;
             }
-            let (_, _, tile, a) = victims.remove(at);
+            let (_, _, tile, a) = victims.remove(k - taken);
             self.slots.insert((tile, RUNG_MID), Slot::Deferred(a.size()));
             evict(self, (tile, RUNG_MID), a);
             self.stats.packs_evicted += 1;
             *left -= 1;
-            // (free ranges have to lie together)
             if let Some(ranges) = self.alloc_ranges(false, size) {
                 return Trade::Room(ranges);
             }
         }
-        Trade::No
+        // the place found was already free in part and held by none of these
+        self.alloc_ranges(false, size).map_or(Trade::No, Trade::Room)
     }
 
     /// give the near packs (rung 0) their own part of the arena,
@@ -3964,24 +3978,8 @@ impl KitRuntime {
         self.capture_ready.pop().or_else(|| if locked { None } else { self.rx.try_recv().ok() })
     }
 
-    /// Requests and evictions for the camera, then arrivals into upload jobs.
-    /// Per-tile work only (the tiles around the camera).
-    pub fn update(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, uploads: &mut UploadQueue, cam: Vec3) {
-        self.updates += 1;
-        if let Some(config) = renderer.cluster_draw.as_ref().and_then(|c| c.kit_config.as_ref()) {
-            self.cluster_config.get_or_init(|| config.clone());
-        }
-        crate::hitch::try_set(&self.camera, cam); // never wait for a worker's lock
-        // the mid packs stay radial; a near pack is wanted only while
-        // its tile is in the widened view (or was, within the hold).
-        let cone = renderer.view_cone();
-        let order = self.capture_order.load(Ordering::Acquire);
-        let locked = order == LOCK_ADMISSION;
-        if locked {
-            *self.view.lock().unwrap() = cone;
-        } else {
-            crate::hitch::try_set(&self.view, cone);
-        }
+    /// The packs this camera wants (`wanted_scratch`); no GPU, no workers.
+    fn want(&mut self, cam: Vec3, cone: Option<&crate::view_detail::ViewCone>, r: KitRadii, old_mid_drop: f32) -> [bool; 2] {
         self.near_out_of_view = 0;
         // While a pack waits, that part of the arena is under pressure:
         // near packs out of view are not held, and mid packs
@@ -3998,11 +3996,6 @@ impl KitRuntime {
                 });
             }
         }
-        // (`--lens-detail`) the bands the level pass draws with stand `out` metres farther
-        // out; the load and drop margins stay.
-        let far = renderer.reach.now();
-        let (old, out) = (self.radii, [0, 2].map(|k| crate::lens_detail::farther(renderer.kit_radii[k], far)));
-        let r = KitRadii { near_load: old.near_load + out[0], near_drop: old.near_drop + out[0], mid_load: old.mid_load + out[1], mid_drop: old.mid_drop + out[1] };
         let reach = (r.mid_drop as f64 / KIT_TILE_M).ceil() as i32 + 1;
         let (cx, cz) = tile_key(cam.x as f64, cam.z as f64);
         self.wanted_scratch.clear();
@@ -4036,7 +4029,7 @@ impl KitRuntime {
                     if d <= load || (d <= drop && !(under && rung == RUNG_MID) && self.slots.contains_key(&(t, rung))) {
                         // Past the old distance a mid pack too is wanted only in view: turning toward
                         // it shows its cell of the far layer until it is in.
-                        if let (true, Some(c)) = (rung == RUNG_NEAR || d > old.mid_drop, cone.as_ref()) {
+                        if let (true, Some(c)) = (rung == RUNG_NEAR || d > old_mid_drop, cone) {
                             let (mn, mx) = self.set.tile_box(t as usize, &self.tile_y);
                             let held = self.hold.wanted(c, t, mn, mx);
                             let deferred = matches!(self.slots.get(&(t, rung)), Some(Slot::Deferred(_)));
@@ -4050,11 +4043,15 @@ impl KitRuntime {
                 }
             }
         }
-        if let Some(c) = cone.as_ref() {
+        if let Some(c) = cone {
             self.hold.prune(c);
         }
-        // Evict and cancel what is no longer wanted (resident packs: at most
-        // EVICTIONS_PER_FRAME a frame, the rest stay drawn one more frame).
+        pressure
+    }
+
+    /// The slots no longer wanted (resident ones at most `EVICTIONS_PER_FRAME`, the rest
+    /// stay drawn one more frame), and how many resident ones are stale.
+    fn unwanted(&mut self, order: usize) -> (Vec<(u32, u8)>, usize) {
         let mut evictable = 0;
         let mut gone = Vec::new();
         let stale = self.slots.keys().filter(|k| !self.wanted_scratch.contains(*k)).copied();
@@ -4068,6 +4065,37 @@ impl KitRuntime {
             gone.push(k);
         });
         self.stale_resident = evictable;
+        (gone, evictable)
+    }
+
+    /// Requests and evictions for the camera, then arrivals into upload jobs.
+    /// Per-tile work only (the tiles around the camera).
+    pub fn update(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, uploads: &mut UploadQueue, cam: Vec3) {
+        self.updates += 1;
+        if let Some(config) = renderer.cluster_draw.as_ref().and_then(|c| c.kit_config.as_ref()) {
+            self.cluster_config.get_or_init(|| config.clone());
+        }
+        crate::hitch::try_set(&self.camera, cam); // never wait for a worker's lock
+        // the mid packs stay radial; a near pack is wanted only while
+        // its tile is in the widened view (or was, within the hold).
+        let cone = renderer.view_cone();
+        let order = self.capture_order.load(Ordering::Acquire);
+        let locked = order == LOCK_ADMISSION;
+        if locked {
+            *self.view.lock().unwrap() = cone;
+        } else {
+            crate::hitch::try_set(&self.view, cone);
+        }
+        // (`--lens-detail`) the bands the level pass draws with stand `out` metres farther
+        // out; the load and drop margins stay.
+        let far = renderer.reach.now();
+        let (old, out) = (self.radii, [0, 2].map(|k| crate::lens_detail::farther(renderer.kit_radii[k], far)));
+        let r = KitRadii { near_load: old.near_load + out[0], near_drop: old.near_drop + out[0], mid_load: old.mid_load + out[1], mid_drop: old.mid_drop + out[1] };
+        let pressure = self.want(cam, cone.as_ref(), r, old.mid_drop);
+        let split = self.near_pool.is_some();
+        // Evict and cancel what is no longer wanted (resident packs: at most
+        // EVICTIONS_PER_FRAME a frame, the rest stay drawn one more frame).
+        let (gone, evictable) = self.unwanted(order);
         if !gone.is_empty() {
             self.gone_scratch.clear();
             self.gone_scratch.extend(gone.iter().copied());
@@ -5364,6 +5392,9 @@ mod lined_glass_tests {
         assert_eq!(lined_glass(&[], middle, [11.5, 4.5, 19.96], [0.0, 0.0, 1.0]), None, "no fixed plan");
     }
 }
+
+#[cfg(test)]
+mod still_camera_tests;
 
 #[cfg(test)]
 mod short_arena_tests {
