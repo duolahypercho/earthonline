@@ -8,6 +8,9 @@
 
 // (`--true-sources`, true_sources.rs) set where this file is composed
 const TRUE_SOURCES: bool = false;
+// (street_retro.rs) the fragment's retroreflective cover: rgb its tint (0 to 1), w its class
+// (1 sign sheeting, 2 beaded lane paint, 3 plate; 0 none)
+var<private> sky_retro: vec4<f32>;
 
 struct Look {
     // xyz toward the key light, w shadow strength (0..1)
