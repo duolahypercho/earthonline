@@ -1083,7 +1083,8 @@ fn ag_rail_face(src: Material, m: Material) -> vec3<f32> {
     if (src.params.w == 0.0 && white && !ag_fam_glass(src.flags)) {
         return e / lum * (AG_SALOON_NITS * AG_UNITS_PER_CD);
     }
-    if (src.params.w == 6.0 && white) {
+    // (the red of a tail lamp stays as the finish set it)
+    if (src.params.w == 6.0 && white && m.emissive.b > 0.5 * m.emissive.r) {
         // (dark at the trailing end, as the finish left it)
         return select(vec3<f32>(0.0), e / lum * (AG_HEADLAMP_NITS * AG_UNITS_PER_CD), any(m.emissive.rgb > vec3<f32>(0.0)));
     }
@@ -6367,6 +6368,8 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         // lamps with their own amber (eo_agents::rail::lrv4 `LEADING` ...).
         if (leaf == 4.) { rear = vec3f(0.); }
         if (leaf == -4.) { front = vec3f(0.); }
+        // (eo_agents::rail `LEAD`) behind the leading cab no headlamp is on
+        if ((a.clip & 8388608u) == 0u) { front = vec3f(0.); }
         if (leaf == 5.) { front = (*m).emissive.rgb; }
         (*m).emissive = vec4f(select(rear,front,lead),0.0);
     }
