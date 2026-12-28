@@ -92,6 +92,8 @@ fn prop_shadow_vs(
     return out;
 }
 
+const PR_S_SPRIG_SHUT: bool = false;
+
 @fragment
 fn prop_shadow_cut_fs(in: PrShadowOut) {
     let m = pr_materials[in.material];
@@ -103,7 +105,11 @@ fn prop_shadow_cut_fs(in: PrShadowOut) {
         return;
     }
     var a = 1.0;
-    if ((m.flags & PR_S_BIG) != 0u) {
+    if (PR_S_SPRIG_SHUT && (m.flags & PR_S_BIG) != 0u && m.layer == 0 && (m.flags & PR_LEAF) != 0u) {
+        // (`--canopy-shade`; canopy.rs `SPRIG_MIP`, `SPRIG_CUT`) a sprig's card stops the sun
+        // inside its outline: the atlas's fifth mip, cut low. The drawn leaf is as it was.
+        a = textureSampleLevel(pr_big, pr_sampler, in.uv, m.layer, 5.0).a * 10.5;
+    } else if ((m.flags & PR_S_BIG) != 0u) {
         a = textureSampleLevel(pr_big, pr_sampler, in.uv, m.layer, 1.0).a;
     } else if ((m.flags & 8192u) == 0u) {
         // Sample full 512px mip 0 on park botanical cutouts for razor-sharp lacy palm/shrub shadows.
