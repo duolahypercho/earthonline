@@ -866,3 +866,63 @@ mod tests {
         assert!(ShaderFeatures { canopy_light: true, ..ShaderFeatures::ALL }.limit(&on).canopy_light);
     }
 }
+
+#[cfg(test)]
+mod crown_ray_tests {
+    use super::BEAM_TRANSMISSIVITY_IN_LEAF;
+    use glam::{IVec3, Vec3};
+
+    /// rt_scene.wgsl `rt_hash31`, `rt_vnoise3` and `rt_crown_transmission` mirrored.
+    fn hash(p: IVec3) -> f32 {
+        let mut h = (p.x as u32).wrapping_mul(374761393)
+            .wrapping_add((p.y as u32).wrapping_mul(668265263))
+            .wrapping_add((p.z as u32).wrapping_mul(2147483647));
+        h = (h ^ (h >> 13)).wrapping_mul(1274126177);
+        h ^= h >> 16;
+        (h & 0x00ff_ffff) as f32 / 16777216.0
+    }
+
+    fn noise(p: Vec3) -> f32 {
+        let i = p.floor().as_ivec3();
+        let f = p - p.floor();
+        let u = f * f * (Vec3::splat(3.0) - 2.0 * f);
+        let c = |x, y, z| hash(i + IVec3::new(x, y, z));
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let near = mix(mix(c(0, 0, 0), c(1, 0, 0), u.x), mix(c(0, 1, 0), c(1, 1, 0), u.x), u.y);
+        let far = mix(mix(c(0, 0, 1), c(1, 0, 1), u.x), mix(c(0, 1, 1), c(1, 1, 1), u.x), u.y);
+        mix(near, far, u.z)
+    }
+
+    fn through(p: Vec3) -> f32 {
+        let density = 0.60 * noise(p * 2.4) + 0.40 * noise(p * 6.8 + Vec3::new(13.7, 29.1, 7.3));
+        let t = ((density - 0.364) / 0.04).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+
+    /// The beam through one face and through a crown's two, and the ground's light under a
+    /// street tree, a closed park canopy and a bare tree as a share of sunlit ground (a clear
+    /// noon whose sky is 12 % of it, ASSUMED; the sky hidden 60 %, 92 % and 60 %).
+    #[test]
+    fn a_crown_passes_the_measured_beam_in_flecks() {
+        let (mut one, mut two, mut open, mut count) = (0.0f64, 0.0f64, 0usize, 0usize);
+        for i in 0..60_000u32 {
+            let p = Vec3::new((i % 40) as f32 * 1.37, (i / 40 % 40) as f32 * 1.91, (i / 1600) as f32 * 1.63);
+            let a = through(p);
+            one += f64::from(a);
+            two += f64::from(a * through(p + Vec3::new(0.9, 2.1, 0.7)));
+            open += usize::from(a == 0.0 || a == 1.0);
+            count += 1;
+        }
+        let (one, two) = (one / count as f64, two / count as f64);
+        let [lo, hi] = BEAM_TRANSMISSIVITY_IN_LEAF;
+        assert!((lo..=hi).contains(&two), "{two}");
+        assert!(open as f64 > 0.8 * count as f64, "flecks, not a veil: {open}");
+        let ground = |beam: f64, hidden: f64| beam * 0.88 + (1.0 - hidden + hidden * beam) * 0.12;
+        // (bare: the leafless beam 40 to 52 %, Konarska et al. 2014, as recalled, not re-read)
+        let (street, park, bare) = (ground(two, 0.6), ground(lo, 0.92), ground(0.46, 0.6));
+        println!("one face {:.1} %, two {:.1} %; ground: street tree {:.1} %, park {:.1} %, bare {:.0} %",
+            100.0 * one, 100.0 * two, 100.0 * street, 100.0 * park, 100.0 * bare);
+        assert!((0.02..=0.15).contains(&street) && park < street && bare > 0.4);
+        assert!(crate::wgsl!("rt_scene.wgsl").contains("smoothstep(0.364, 0.404, density)"));
+    }
+}

@@ -1744,6 +1744,9 @@ pub fn module_source(pass: &str) -> String {
     };
     let lamp_faces_fallback = if pass_sel.contains("const RT_LAMP_FACES") { "" } else { "const RT_LAMP_FACES: bool = false;\n" };
     let mut scene = crate::rt_gi::lumen::scene::shader(selected_scene(), &pass_sel);
+    if crate::canopy::measured() {
+        scene = scene.replacen("const RT_CROWN_MEASURED: bool = false;", "const RT_CROWN_MEASURED: bool = true;", 1);
+    }
     if eo_sky::shops::signs_lit() {
         scene = scene.replacen("const RT_SIGNS_LIT: bool = false;", "const RT_SIGNS_LIT: bool = true;", 1).replacen(
             "const RT_SIGN_DAY_UNITS: f32 = 0.0;",

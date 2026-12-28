@@ -946,8 +946,13 @@ fn rt_leaf_face(custom: u32, geo: u32, tri: u32) -> bool {
     return (rt_dyn[RT_DYN_VERT_BASE_W + i0 * 5u + 4u] >> 24u) == RT_DYN_VTAG_FOLIAGE;
 }
 
+// (`--canopy-shade`; set by `rt_scene.rs module_source`) A leaf face is a gap or a leaf, not an
+// even veil: 18 % of it is open (the threshold, on this noise), so a ray through a crown's two faces
+// keeps 3.3 % on average, the measured beam (canopy.rs `BEAM_TRANSMISSIVITY_IN_LEAF`).
+const RT_CROWN_MEASURED: bool = false;
 fn rt_crown_transmission(p: vec3f) -> f32 {
     let density = 0.60 * rt_vnoise3(p * 2.4) + 0.40 * rt_vnoise3(p * 6.8 + vec3f(13.7, 29.1, 7.3));
+    if (RT_CROWN_MEASURED) { return 1.0 - smoothstep(0.364, 0.404, density); }
     return mix(0.18, 0.56, smoothstep(0.28, 0.78, density));
 }
 
