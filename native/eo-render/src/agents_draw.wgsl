@@ -4781,7 +4781,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         // (`--car-paint-master`) the base coat as pigment and flakes, under the layers to come
         // (`ag_cp_settle` ends it after them; the fleet's metallic
         // share is AG_CAR_FLAKE_METAL x its flakes; a custom, coupe or livery finish's is its coverage)
-        ag_cp_paint(g, &k, a, local, nb, d, select((*g).s.metal / AG_CAR_FLAKE_METAL, (*g).s.metal, (custom_paint && !muni) || coupe_paint || role == AG_ROLE_LIVERY), !works && !custom_paint && !coupe_paint && (base.flags & AG_M_PAINT) != 0u);
+        ag_cp_paint(g, &k, a, local, nb, d, select((*g).s.metal / AG_CAR_FLAKE_METAL, (*g).s.metal, (custom_paint && !muni) || coupe_paint || role == AG_ROLE_LIVERY), grime, !works && !custom_paint && !coupe_paint && (base.flags & AG_M_PAINT) != 0u);
 // sf:end
         return k;
     }
@@ -5838,10 +5838,11 @@ fn ag_cf_glass(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, local: vec3<f3
 // AG_CP_GLINT_PX. The lacquer's
 // orange peel (AG_CP_PEEL_M across, AG_CP_PEEL_SLOPE its rms tilt) is drawn where a
 // pixel resolves it; further out the lacquer's wider lobe (`ag_cf_paint`) is its mean.
-const AG_CP_FLAKE_SHARE: f32 = 0.7;
-const AG_CP_FLAKE_ALBEDO: f32 = 0.76;
-const AG_CP_FLAKE_ROUGH: f32 = 0.42;
-const AG_CP_FLAKE_SLOPE: f32 = 0.18;
+const AG_CP_FLAKE_SHARE: f32 = 0.9;
+const AG_CP_FLAKE_ALBEDO: f32 = 0.85;
+const AG_CP_FLAKE_ROUGH: f32 = 0.25;
+const AG_CP_FLAKE_PALE: f32 = 0.06;
+const AG_CP_FLAKE_SLOPE: f32 = 0.0625;
 const AG_CP_FLAKE_DENSITY: f32 = 2.2e9;
 const AG_CP_FLAKE_CONE: f32 = 0.1;
 const AG_CP_FLAKE_MIRROR: f32 = 0.0033;
@@ -5858,7 +5859,7 @@ const AG_CP_BARE_F0: f32 = 0.04;
 // `s.metal` holds the paint's share of the surface from here (1: all paint) until
 // `ag_cp_settle`: each layer over the paint (CM3's dirt and wear, CM9's stickers, CM11's
 // marks) already takes its own cover out of it.
-fn ag_cp_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, a: AgAgent, local: vec3<f32>, nb: vec3<f32>, d: AgCarD, cov: f32, coated: bool) {
+fn ag_cp_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, a: AgAgent, local: vec3<f32>, nb: vec3<f32>, d: AgCarD, cov: f32, film: f32, coated: bool) {
     let c = saturate(cov);
     let share = c * AG_CP_FLAKE_SHARE;
     lk_cp_on = true;
@@ -5868,7 +5869,9 @@ fn ag_cp_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, a: AgAgent, lo
     let back = select(1.0, 1.0 / mix(1.0, AG_CAR_BASE_COAT, c), coated);
     lk_cp_flake = vec2<f32>(share / AG_CP_FLAKE_ALBEDO, 1.0 - share) * back;
     (*g).s.metal = 1.0;
-    (*g).s.rough = max((*g).s.rough, ag_car_aa(AG_CP_FLAKE_ROUGH, d.dn));
+    // the flakes' own lobe: only the film of grime over them (`film`) and a solid colour keep the finish's roughness
+    let flaked = ag_car_aa(AG_CP_FLAKE_ROUGH, d.dn);
+    (*g).s.rough = mix(flaked, max((*g).s.rough, flaked), max(film, 1.0 - c));
     lk_cp_spark = vec4<f32>(d.px, AG_CP_FLAKE_DENSITY * c, AG_CP_FLAKE_SLOPE, AG_CP_GLINT_PX);
     lk_cp_pos = local;
     lk_cp_gain = AG_CP_GLINT_GAIN;
@@ -5904,9 +5907,13 @@ fn ag_cp_settle(g: ptr<function, AgSurf>) {
     lk_cp_flake = select(lk_cp_flake, vec2<f32>(lk_cp_flake.x * left, 1.0 - (1.0 - lk_cp_flake.y) * left), part);
     lk_cp_spark.y = lk_cp_spark.y * left;
     lk_cp_bare = AG_CP_BARE_F0 * (1.0 - left);
+    // the flakes nearest the lacquer show their metal's own grey (AG_CP_FLAKE_PALE of the lobe), the rest the paint's colour
+    let pale = AG_CP_FLAKE_PALE * max((*g).s.albedo.x, max((*g).s.albedo.y, (*g).s.albedo.z)) * lk_cp_flake.x;
+    lk_cp_flake.x = lk_cp_flake.x * (1.0 - AG_CP_FLAKE_PALE);
     // the flakes' part of the base's F0: what the glints scale
-    let y = dot((*g).s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)) * lk_cp_flake.x;
+    let y = dot((*g).s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)) * lk_cp_flake.x + pale;
     lk_cp_part = y / max(y + lk_cp_bare, 1e-6);
+    lk_cp_bare = lk_cp_bare + pale;
 }
 // sf:end
 
