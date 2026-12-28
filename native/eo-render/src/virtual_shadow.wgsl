@@ -3,11 +3,27 @@
 @group(0) @binding(0) var<uniform> receiver: Look;
 @group(0) @binding(1) var camera_depth: texture_depth_2d;
 struct Requests {
-    votes: array<atomic<u32>, 128>,
+    votes: array<atomic<u32>, 384>,
     samples: array<atomic<u32>, 32>,
 }
 @group(0) @binding(2) var<storage, read_write> requests: Requests;
 @group(0) @binding(3) var page_depth: texture_depth_2d;
+
+// (`--sun-clipmap`) a vote for the page over `xy` at the first level from `level` whose 8x8
+// window holds it and whose texel is finer than cascade 0's.
+fn vote(xy: vec2f, level: u32) {
+    for (var l = level; l < 6u; l++) {
+        let span = 1.5 * f32(1u << l);
+        if (span / (receiver.lx[59].x - 8.) >= receiver.cascade_bias[0].z) { return; }
+        let row = receiver.lx[85u + l / 2u];
+        let origin = select(row.xy, row.zw, (l & 1u) != 0u);
+        let cell = floor(xy / span) - origin;
+        if (all(cell >= vec2f(0.)) && all(cell < vec2f(8.))) {
+            atomicAdd(&requests.votes[l * 64u + u32(cell.x) + 8u * u32(cell.y)], 1u);
+            return;
+        }
+    }
+}
 
 @compute @workgroup_size(8, 8)
 fn request_pages(@builtin(global_invocation_id) tid: vec3u) {
@@ -20,7 +36,9 @@ fn request_pages(@builtin(global_invocation_id) tid: vec3u) {
     let h = receiver.inv_view_proj * vec4f(ndc, depth, 1.);
     let rel = h.xyz / h.w;
     let dist = length(rel);
-    if (dist > 18.) { return; }
+    // (`--sun-clipmap`) its first span is under 2 m
+    let clip_on = receiver.lx[59].z < 2.;
+    if (!clip_on && dist > 18.) { return; }
     let p = rel + receiver.cam_pos.xyz;
     let xy = vec2f(dot(p, receiver.lx[60].xyz), dot(p, receiver.lx[61].xyz));
     // Check the table that was actually drawn in this submission. This
@@ -30,10 +48,21 @@ fn request_pages(@builtin(global_invocation_id) tid: vec3u) {
     let clip = receiver.cascade_vp[0] * vec4f(p, 1.);
     let guard = 8. / f32(textureDimensions(page_depth).x);
     let candidate = receiver.key_dir.w > 0. && vd >= 0. && vd <= receiver.cascade_split.x
-        && dist < 18. && all(abs(clip.xy) <= vec2f(1. - guard)) && clip.z > 0. && clip.z < 1.;
+        && (clip_on || dist < 18.) && all(abs(clip.xy) <= vec2f(1. - guard)) && clip.z > 0. && clip.z < 1.;
     let tile_px = receiver.lx[59].x;
     let interior = tile_px - 8.;
     var sample_mask = 0u;
+    if (clip_on) {
+        if (!candidate) { return; }
+        // the level one pixel asks for, and the next in the blend band (look_light.wgsl `lk_clip_shadow`)
+        let t = max(log2(max(dist * receiver.ao_params.y * interior / 1.5, 1e-6)), 0.);
+        if (t >= 5.999) { return; }
+        let level = u32(ceil(t));
+        vote(xy, level);
+        if (t - f32(level) > -0.25) { vote(xy, level + 1u); }
+        atomicAdd(&requests.samples[0], 1u);
+        return;
+    }
     for (var level = 0u; level < 2u; level++) {
         let far = level == 1u;
         if ((far && dist < 7.) || (!far && dist >= 9.)) { continue; }

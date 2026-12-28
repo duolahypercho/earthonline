@@ -4,7 +4,9 @@
 mod residency;
 
 use crate::{Renderer, bounds, lighting, look};
-use residency::{CELLS, Cache, Frame, SLOTS};
+#[cfg(test)]
+use residency::CELLS;
+use residency::{ALL_CELLS, Cache, Frame, SLOTS};
 use std::sync::{
     Mutex,
     atomic::{AtomicU64, Ordering},
@@ -15,10 +17,12 @@ const BIN_BYTES: u64 = 48;
 // Receiver histogram indexed by fine, coarse, static depth, posed depth,
 // and overflow bits. The same 8x8 sample can qualify at both levels.
 const SAMPLE_BINS: usize = 32;
-const REQUEST_WORDS: usize = CELLS + SAMPLE_BINS;
+const REQUEST_WORDS: usize = ALL_CELLS + SAMPLE_BINS;
 const REQUEST_BYTES: u64 = REQUEST_WORDS as u64 * 4;
 pub(crate) const VIEW_COUNT: u64 = SLOTS as u64;
 pub(crate) const TABLE_ROWS: usize = residency::ROWS;
+pub(crate) const CLIP_ROWS: usize = residency::CLIP_ROWS;
+const CLIP_OFFSET: u64 = (look::LOOK_LX_OFFSET + 16 * look::LX_CLIP) as u64;
 const TABLE_OFFSET: u64 = (look::LOOK_LX_OFFSET + 16 * look::LX_VSM) as u64;
 
 pub(crate) fn supported(options: &look::LookOptions) -> bool {
@@ -42,7 +46,7 @@ fn source() -> String {
 #[derive(Clone, Copy)]
 struct Ticket {
     frame: u64,
-    origin: [[i32; 2]; 2],
+    origin: residency::Origin,
     // Only a completed submission can confirm a cached depth write.
     written: [u64; SLOTS],
 }
@@ -50,7 +54,7 @@ struct Ticket {
 #[derive(Clone, Copy)]
 struct Receipt {
     ticket: Ticket,
-    votes: [u32; CELLS],
+    votes: [u32; ALL_CELLS],
     samples: [u32; SAMPLE_BINS],
 }
 
@@ -196,8 +200,8 @@ impl State {
         }
         self.last = Some(Receipt {
             ticket,
-            votes: words[..CELLS].try_into().unwrap(),
-            samples: words[CELLS..REQUEST_WORDS].try_into().unwrap(),
+            votes: words[..ALL_CELLS].try_into().unwrap(),
+            samples: words[ALL_CELLS..REQUEST_WORDS].try_into().unwrap(),
         });
     }
 
@@ -212,7 +216,7 @@ impl State {
             return None;
         }
         let origin = frame.origin();
-        if origin.iter().flatten().enumerate().any(|(i, &v)| encoded.table[3][i] != v as f32) {
+        if origin.iter().take(2).flatten().enumerate().any(|(i, &v)| encoded.table[3][i] != v as f32) {
             return None;
         }
         let pairs = encoded.pairs()?;
@@ -227,7 +231,7 @@ impl State {
         Some(serde_json::json!({
             "owner":owner, "serial":encoded.serial, "source_epoch":epoch,
             "eye":frame.eye, "forward":frame.forward, "view_proj_columns":frame.vp,
-            "axes":frame.axes, "origin":origin, "span_m":residency::SPANS,
+            "axes":frame.axes, "origin":&origin[..frame.spans().len()], "span_m":frame.spans(),
             "cell_slots":pairs, "static_redraw_mask":redraw,
             "overflow_mask":(redraw == 0).then_some(0u32),
             "feedback_recorded":recorded,
@@ -418,6 +422,7 @@ impl Maps {
             forward,
             copy_step,
             sloped,
+            clip: crate::sun_rule::clipmap_on(),
         });
     }
 }
@@ -497,7 +502,7 @@ impl Renderer {
         let hints = st.hints();
         let (origin, mut counts) = hints
             .map(|r| (r.ticket.origin, r.votes))
-            .unwrap_or((frame.origin(), [0; CELLS]));
+            .unwrap_or((frame.origin(), [0; ALL_CELLS]));
         // Filter only this submission. Keep voting through a fully blocked
         // frame so leaving the swept crop does not require another warmup.
         let excluded = rect.map(|area| {
@@ -568,7 +573,11 @@ impl Renderer {
             TABLE_OFFSET,
             bytemuck::cast_slice(&plan.table),
         );
-        st.encoded = (!plan.pages.is_empty()).then(|| EncodedTable::new(serial, source_epoch, &plan));
+        if frame.clip {
+            self.queue.write_buffer(self.look.look_buffer(), CLIP_OFFSET, bytemuck::cast_slice(&plan.clip));
+        }
+        // (the lab's page status reads the two-level rows)
+        st.encoded = (!plan.pages.is_empty() && !frame.clip).then(|| EncodedTable::new(serial, source_epoch, &plan));
         let redraws = plan.pages.iter().filter(|p| p.redraw).count();
         if redraws > 0 {
             crate::cache_log::note("sun_pages", "drawn", redraws as u64);
@@ -821,6 +830,7 @@ mod tests {
             forward: [0., 0., -1.],
             copy_step: 0.,
             sloped: false,
+            clip: false,
         }
     }
 
@@ -877,7 +887,7 @@ mod tests {
         state.encoded = Some(table);
         let now = state.table_status(21, 8).unwrap();
         assert_eq!(now["serial"], b);
-        assert_eq!(now["origin"], serde_json::json!(next.origin()));
+        assert_eq!(now["origin"], serde_json::json!(&next.origin()[..2]));
         assert_eq!(now["cell_slots"], serde_json::json!([[35, slot]]));
         assert_eq!(now["feedback_recorded"], false);
         assert!(now["overflow_mask"].is_null());
@@ -1106,10 +1116,10 @@ mod tests {
         let receipt = Receipt {
             ticket: Ticket {
                 frame: 3,
-                origin: [[0; 2]; 2],
+                origin: [[0; 2]; residency::LEVELS],
                 written: [0; SLOTS],
             },
-            votes: [0; CELLS],
+            votes: [0; ALL_CELLS],
             samples,
         };
         let stats = receipt.depth_samples();
