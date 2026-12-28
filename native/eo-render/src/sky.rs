@@ -57,7 +57,8 @@ pub const LAMP_CAP: u32 = 65_536;
 // `look::ShaderFeatures::lamp_ownership_active`) appends a bit per static
 // light, cleared together with the counts before each dispatch, even if
 // gathering is disabled. Without it the counter is the eight words alone.
-pub(crate) const LIGHT_COUNTER_BYTES: u64 = 32;
+// Eight count words, the two lists' reaches and their distance bins (sky_lights.wgsl `LT_STABLE`).
+pub(crate) const LIGHT_COUNTER_BYTES: u64 = 4 * (8 + 2 + 2 * 64);
 pub(crate) const fn light_counter_bytes(lamp_ownership: bool) -> u64 {
     LIGHT_COUNTER_BYTES + if lamp_ownership { (LAMP_CAP / 8) as u64 } else { 0 }
 }
@@ -1122,7 +1123,7 @@ impl PortalMeter {
 /// lamps', the night photometry's, the lamp bounce's and the lamp units' parts.
 fn lights_source() -> String {
     let sky_only = crate::wgsl!("sky_common.wgsl");
-    format!("{sky_only}\n{}\nconst LT_TILE_M: f32 = {:.1};\n{}{}{}", sea_wgsl(), eo_street::STREET_TILE_M, crate::shop_lights::wgsl(), cine_lamps_wgsl(crate::look::shader_features().cinematic) + &night_photometry_wgsl() + &lamp_bounce_wgsl() + &lamp_units_wgsl(), crate::look::sf_select(crate::wgsl!("sky_lights.wgsl")))
+    format!("{sky_only}\n{}\nconst LT_TILE_M: f32 = {:.1};\n{}{}{}", sea_wgsl(), eo_street::STREET_TILE_M, crate::shop_lights::wgsl(), cine_lamps_wgsl(crate::look::shader_features().cinematic) + &night_photometry_wgsl() + &lamp_bounce_wgsl() + &lamp_units_wgsl(), crate::look::sf_select(&crate::light_list::source(crate::wgsl!("sky_lights.wgsl"))))
 }
 
 /// sky_recon.wgsl over the common look source.
@@ -4999,9 +5000,11 @@ impl SkyGpu {
         }
         let mut s = self.state.lock().unwrap();
         let on = s.opts.lights && (s.lights_live || s.shops_live || s.opts.cinematic);
-        // (word 3 carries the last list's length over: sky_lights.wgsl `LT_HOLD`)
+        // (word 3 carries the last list's length over: sky_lights.wgsl `LT_HOLD`; words 8 and 9
+        // the lists' reaches)
         enc.clear_buffer(&self.counter, 0, Some(12));
-        enc.clear_buffer(&self.counter, 16, None);
+        enc.clear_buffer(&self.counter, 16, Some(16));
+        enc.clear_buffer(&self.counter, 40, None);
         let ncl = CLUSTERS[0] * CLUSTERS[1] * CLUSTERS[2];
         if !on {
             enc.clear_buffer(&self.clusters, 0, Some(ncl as u64 * 4));
@@ -6210,13 +6213,13 @@ mod market_lights_tests {
     fn the_light_params_are_the_gathers() {
         let f = crate::look::ShaderFeatures { supermarket: true, ..crate::look::ShaderFeatures::ALL };
         let src = crate::look::with_shader_features(f, || {
-            format!("{}\n{}\nconst LT_TILE_M: f32 = 1.0;\n{}{}", crate::wgsl!("sky_common.wgsl"), super::sea_wgsl(), crate::shop_lights::wgsl() + &super::cine_lamps_wgsl(true) + &super::night_photometry_wgsl() + &super::lamp_bounce_wgsl() + &super::lamp_units_wgsl(), crate::look::sf_select(crate::wgsl!("sky_lights.wgsl")))
+            format!("{}\n{}\nconst LT_TILE_M: f32 = 1.0;\n{}{}", crate::wgsl!("sky_common.wgsl"), super::sea_wgsl(), crate::shop_lights::wgsl() + &super::cine_lamps_wgsl(true) + &super::night_photometry_wgsl() + &super::lamp_bounce_wgsl() + &super::lamp_units_wgsl(), crate::look::sf_select(&crate::light_list::source(crate::wgsl!("sky_lights.wgsl"))))
         });
         let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         let (_, ty) = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("LtParams")).expect("LtParams");
         let naga::TypeInner::Struct { span, .. } = ty.inner else { panic!() };
         assert_eq!(span as usize, std::mem::size_of::<super::LtParams>());
-        let off = crate::look::with_shader_features(crate::look::ShaderFeatures::ALL, || crate::look::sf_select(crate::wgsl!("sky_lights.wgsl")));
+        let off = crate::look::with_shader_features(crate::look::ShaderFeatures::ALL, || crate::look::sf_select(&crate::light_list::source(crate::wgsl!("sky_lights.wgsl"))));
         assert!(!off.contains("interior: vec4<f32>"));
         assert_eq!(std::mem::offset_of!(super::LtParams, interior) + 16, std::mem::size_of::<super::LtParams>(), "the row is last");
     }
@@ -6256,7 +6259,7 @@ mod night_lights_core_tests {
                     + &night_photometry_wgsl()
                     + &lamp_bounce_wgsl()
                     + &lamp_units_wgsl(),
-                crate::look::sf_select(crate::wgsl!("sky_lights.wgsl"))
+                crate::look::sf_select(&crate::light_list::source(crate::wgsl!("sky_lights.wgsl")))
             )
         });
         let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));

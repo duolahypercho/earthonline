@@ -208,7 +208,55 @@ fn lt_powered(l: SkyLight) -> bool {
 }
 // sf:end
 
-fn lt_push(l: SkyLight) {
+// (`--stable-light-list`, light_list.rs; on) Which lights are kept when a list is full must not
+// depend on the order the GPU's threads arrive in (it changes every frame, and the pools flashed).
+// Every asking light is counted by its distance from the eye; `lights_rank` finds the reach at
+// which the list is full and eases it; the next gather keeps what lies inside it, fading over the
+// last 15 %. Words of the counter: 8 and 9 the frame's and the sprites' reach (kept over frames;
+// 0: all), then 64 bins of each.
+const LT_STABLE: bool = true;
+const LT_REACH_WORD: u32 = 8u;
+const LT_HIST_WORD: u32 = 10u;
+const LT_BINS: u32 = 64u;
+const LT_BINS_PER_OCTAVE: f32 = 6.0;
+const LT_BIN_FROM_M: f32 = 8.0;
+const LT_FRAME_MARGIN: u32 = 64u;
+const LT_SPRITE_MARGIN: u32 = 1024u;
+const LT_FADE_FROM: f32 = 0.85;
+
+/// Counts a light `d` metres off in list `which` and returns its share: 1 inside the reach, fading
+/// to 0 (left out) at it.
+fn lt_reach_share(which: u32, d: f32) -> f32 {
+    let bin = u32(clamp(log2(max(d, LT_BIN_FROM_M) / LT_BIN_FROM_M) * LT_BINS_PER_OCTAVE, 0.0, f32(LT_BINS - 1u)));
+    atomicAdd(&lt_count[LT_HIST_WORD + which * LT_BINS + bin], 1u);
+    let r = bitcast<f32>(atomicLoad(&lt_count[LT_REACH_WORD + which]));
+    if (!(r > 0.0)) {
+        return 1.0;
+    }
+    return 1.0 - smoothstep(LT_FADE_FROM * r, r, d);
+}
+
+/// The next frame's reach of list `which`, holding `cap` lights: in at once, out by 2 % a frame.
+fn lt_reach_update(which: u32, cap: u32) {
+    var cum = 0u;
+    var target_m = 65536.0;
+    for (var b = 0u; b < LT_BINS; b = b + 1u) {
+        let v = atomicLoad(&lt_count[LT_HIST_WORD + which * LT_BINS + b]);
+        if (cum + v > cap) {
+            let part = f32(cap - cum) / f32(v);
+            target_m = LT_BIN_FROM_M * exp2((f32(b) + part) / LT_BINS_PER_OCTAVE);
+            break;
+        }
+        cum = cum + v;
+    }
+    let was = bitcast<f32>(atomicLoad(&lt_count[LT_REACH_WORD + which]));
+    let prev = select(65536.0, was, was > 0.0);
+    let next = select(min(target_m, prev * 1.02 + 0.5), target_m, target_m < prev);
+    atomicStore(&lt_count[LT_REACH_WORD + which], bitcast<u32>(select(next, 0.0, next >= 65000.0)));
+}
+
+fn lt_push(light: SkyLight) {
+    var l = light;
 // sf:SOURCE_LIGHTING&GARAGE_LIGHTS+
     // Deck volumes carry a precomputed irradiance density in size and
     // geometry in color. Their zero intensity is intentional.
@@ -219,7 +267,13 @@ fn lt_push(l: SkyLight) {
     // Past the cap a light is lost in arrival order, so the far ones take a ticket
     // (word 2) and stop at the cap less `LT_NEAR_KEEP`: the last places are the near
     // lights', whatever order the dispatches run in (eo-render `light_list`).
-    if (distance(l.pos, skyu.eye.xyz) > LT_NEAR_M) {
+    if (LT_STABLE) {
+        let share = lt_reach_share(0u, distance(l.pos, skyu.eye.xyz));
+        if (share <= 0.0) {
+            return;
+        }
+        l.intensity = l.intensity * share;
+    } else if (distance(l.pos, skyu.eye.xyz) > LT_NEAR_M) {
         if (atomicAdd(&lt_count[2], 1u) >= lt.counts.z - LT_NEAR_KEEP) {
             return;
         }
@@ -413,7 +467,7 @@ var<private> lt_static_id: u32;
 fn lt_claim_core() {
     if (lt_static_id == 0u) { return; }
     let index = lt_static_id - 1u;
-    let word = 8u + (index >> 5u);
+    let word = LT_HIST_WORD + 2u * LT_BINS + (index >> 5u);
     if (word < arrayLength(&lt_count)) {
         atomicOr(&lt_count[word], 1u << (index & 31u));
     }
@@ -483,10 +537,16 @@ fn lt_emit(l: SkyLight, head: vec3<f32>, cutoff: bool, lantern: bool, in_map: bo
             let m = lt_view(vec3<f32>(head.x, 2.0 * SKY_SEA_Y - head.y, head.z));
             shown = m.z > 0.3 && abs(m.x) <= m.z * skyu.cluster.z * skyu.cluster.w + l.range && abs(m.y) <= m.z * skyu.cluster.z + l.range;
         }
+        var sprite_share = 1.0;
+        if (shown && LT_STABLE) {
+            sprite_share = lt_reach_share(1u, distance(l.pos, skyu.eye.xyz));
+            shown = sprite_share > 0.0;
+        }
         if (shown) {
             let k = atomicAdd(&lt_count[1], 1u);
             if (k < LT_SPRITE_CAP) {
                 var s = l;
+                s.intensity = s.intensity * sprite_share;
                 // bit 0: shaded by the clusters (no pool decal); bit 1: by the water (its glitter in the sea).
                 var pooled = near && v.z - reach <= skyu.cluster.y;
 // sf:SOURCE_LIGHTING+
@@ -1342,6 +1402,10 @@ fn lights_rank(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
         let last = atomicLoad(&lt_count[3]);
         let hold = ltr_n == 0u && last != LT_HOLD && last > LT_HOLD_OVER;
         atomicStore(&lt_count[3], select(ltr_n, LT_HOLD, hold));
+        if (LT_STABLE) {
+            lt_reach_update(0u, lt.counts.z - LT_FRAME_MARGIN);
+            lt_reach_update(1u, LT_SPRITE_CAP - LT_SPRITE_MARGIN);
+        }
     }
     let n = workgroupUniformLoad(&ltr_n);
     if (n == 0u) {
