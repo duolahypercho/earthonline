@@ -95,38 +95,8 @@ struct Count {
     at: BTreeMap<&'static str, usize>,
 }
 
-#[test]
-fn no_ray_gets_out_of_any_plan_type() {
-    eo_kit::house_plans::set_doelger_blueprint(true);
-    // (detail first: the walk-in switch opens the bays by it, as in play)
-    crate::enterable::set_house_interior_detail(true);
-    crate::kit::set_enterable_houses(true);
-    crate::enterable::set_house_plans(true);
-    let root = eo_kit::repo_root().unwrap();
-    let (_, kc) = eo_kit::city::KitCity::load(&root).unwrap();
-    let all: BTreeSet<&str> = eo_kit::house_plans::all().iter().map(|p| p.id.as_str()).collect();
-    let mut seen: BTreeMap<&str, Count> = BTreeMap::new();
-    let dirs: Vec<V> = (0..160)
-        .map(|i| {
-            let y = 1.0 - 2.0 * (f64::from(i) + 0.5) / 160.0;
-            let a = f64::from(i) * 2.399_963;
-            let r = (1.0 - y * y).sqrt();
-            [r * a.cos(), y, r * a.sin()]
-        })
-        .collect();
-    let started = std::time::Instant::now();
-    for (b, rec) in kc.records.iter().enumerate() {
-        if seen.len() == all.len() || started.elapsed().as_secs() > 35 {
-            break;
-        }
-        let Some(planned) = eo_kit::pipeline::plan_building(rec, &kc.world, b as u32, 40.0) else { continue };
-        let Some(door) = crate::shopfront_door::street_door(&planned) else { continue };
-        let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&rec.polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
-        let Some(inner) = crate::enterable_plans::plan_interior(&planned, &door, 40.0, &ring, b as u32) else { continue };
-        let Some(id) = inner.template else { continue };
-        if seen.contains_key(id) {
-            continue;
-        }
+/// The rays of every room of one fitted house, and those that leave it.
+fn rays(planned: &eo_kit::pipeline::Planned, inner: &Interior, door: &eo_kit::doors::FrontDoor, dirs: &[V]) -> Count {
         let frame = BasisBox { basis: door.basis, s0: 0.0, s1: 0.0, y0: 0.0, y1: 0.0, w0: 0.0, w1: 0.0 };
         let mut tris = triangles(&planned, &inner, &frame);
         // the front door, shut: a declared opening
@@ -142,7 +112,7 @@ fn no_ray_gets_out_of_any_plan_type() {
             for (fs, fw, h) in [(0.3, 0.3, 0.5), (0.7, 0.3, 1.6), (0.3, 0.7, 1.6), (0.7, 0.7, 0.5)] {
                 let (x, z) = door.basis.at(s0 + (s1 - s0) * fs, w0 + (w1 - w0) * fw);
                 let o = [x, room.floor_y + h, z];
-                for &d in &dirs {
+                for &d in dirs {
                     count.rays += 1;
                     if tris.iter().any(|t| met(t, o, d)) {
                         continue;
@@ -176,7 +146,71 @@ fn no_ray_gets_out_of_any_plan_type() {
                 }
             }
         }
+        count
+}
+
+#[test]
+fn no_ray_gets_out_of_any_plan_type() {
+    eo_kit::house_plans::set_doelger_blueprint(true);
+    // (detail first: the walk-in switch opens the bays by it, as in play)
+    crate::enterable::set_house_interior_detail(true);
+    crate::kit::set_enterable_houses(true);
+    crate::enterable::set_house_plans(true);
+    let root = eo_kit::repo_root().unwrap();
+    let (_, kc) = eo_kit::city::KitCity::load(&root).unwrap();
+    let all: BTreeSet<&str> = eo_kit::house_plans::all().iter().map(|p| p.id.as_str()).collect();
+    let mut seen: BTreeMap<&str, Count> = BTreeMap::new();
+    let dirs: Vec<V> = (0..160)
+        .map(|i| {
+            let y = 1.0 - 2.0 * (f64::from(i) + 0.5) / 160.0;
+            let a = f64::from(i) * 2.399_963;
+            let r = (1.0 - y * y).sqrt();
+            [r * a.cos(), y, r * a.sin()]
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    for (b, rec) in kc.records.iter().enumerate() {
+        if seen.len() == all.len() - 3 || started.elapsed().as_secs() > 30 {
+            break;
+        }
+        let Some(planned) = eo_kit::pipeline::plan_building(rec, &kc.world, b as u32, 40.0) else { continue };
+        let Some(door) = crate::shopfront_door::street_door(&planned) else { continue };
+        let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&rec.polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
+        let Some(inner) = crate::enterable_plans::plan_interior(&planned, &door, 40.0, &ring, b as u32) else { continue };
+        let Some(id) = inner.template else { continue };
+        if seen.contains_key(id) {
+            continue;
+        }
+        let count = rays(&planned, &inner, &door, &dirs);
         seen.insert(id, count);
+    }
+    // the plans asked for by name (the two walk-in homes, fitted as in their own test round
+    // their street) and the cafe (the first shop front that takes it)
+    crate::kit::set_enterable_houses(true);
+    let (city, _) = eo_kit::city::KitCity::load(&root).unwrap();
+    let frame = eo_data::roof_colours::PlanFrame::from_meta(&city.meta);
+    let (cx, cz) = frame.to_plan(-122.495155, 37.741850);
+    let [cx, cz] = eo_data::groundscale::plan([cx, cz]);
+    let away = |r: usize| kc.records[r].polygon.iter().map(|p| (p.x - cx).hypot(p.z - cz)).fold(f64::MAX, f64::min);
+    let mut near: Vec<(f64, usize)> = (0..kc.records.len()).map(|r| (away(r), r)).collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for id in ["walk-in-stucco-home", "walk-in-stucco-home-tunnel", "cafe-01"] {
+        let hp = eo_kit::house_plans::all().iter().find(|p| p.id == id).unwrap();
+        let tried = std::time::Instant::now();
+        for &(_, b) in &near {
+            if tried.elapsed().as_secs() > 6 {
+                break;
+            }
+            let Some(mut planned) = eo_kit::pipeline::plan_building(&kc.records[b], &kc.world, b as u32, 40.0) else { continue };
+            let door = if id == "cafe-01" { crate::shopfront_door::walk_in_door(&planned).or_else(|| crate::shopfront_door::shopfront_door(&planned.plan)) } else { crate::shopfront_door::street_door(&planned) };
+            let Some(door) = door else { continue };
+            let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[b].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
+            let Ok(inner) = crate::enterable_plans::fit_template(hp, &planned, &door, 40.0, &ring, 1) else { continue };
+            crate::enterable_plans::clear_rooms(&mut planned.plan, &inner);
+            eprintln!("leak {id} on {}", kc.records[b].key);
+            seen.insert(hp.id.as_str(), rays(&planned, &inner, &door, &dirs));
+            break;
+        }
     }
     for (id, c) in &seen {
         eprintln!("leak {id}: {} rays, {} out, {:?}", c.rays, c.leaks, c.at);

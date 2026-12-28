@@ -160,7 +160,7 @@ pub fn cache_tag() -> String {
         (variety(), "stucco-variety-v1"),
         (storey_heights(), "stucco-storeys-v1"),
         (ground_level_storeys(), "ground-level-storeys-v1"),
-        (open_bay_windows(), "open-bay-windows-v4"),
+        (open_bay_windows(), "open-bay-windows-v5"),
         (open_bay_windows() && full_bay_openings(), "full-bay-openings-v1"),
         (crate::house_plans::doelger_active(), "doelger-blueprint-v5"),
     ]
