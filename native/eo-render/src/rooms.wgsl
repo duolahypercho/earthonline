@@ -4778,6 +4778,10 @@ fn wl_along(pos: vec3<f32>, n: vec3<f32>) -> f32 {
 
 // a storey's share of rooms lit: an office floor is full, part or dark.
 fn wl_floor_share(group: u32, fl: i32, office: bool, env: vec4<f32>, work: vec4<f32>) -> f32 {
+    if (OW_ON) {
+        // (the far mean's `* 0.88` for offices taken back)
+        return ow_floor_share(group, fl, office, work.w / 3600.0) / select(1.0, 0.88, office);
+    }
     let hb = wl_h(group, 0, 301u);
     // the drives fade both shares with the dusk: the hour's own part, against the early evening's
     let dusk = max(env.x, 0.2);
@@ -4890,6 +4894,9 @@ fn nc_tint(group: u32, fl: i32, run: i32, office: bool) -> vec3<f32> {
 
 // a building's own level: one in eight nearly dark, the rest a stop and a half apart.
 fn nc_level(group: u32) -> f32 {
+    if (OW_ON) {
+        return 1.0; // one share for every building: no tower's own dimming the CPU cannot see
+    }
     let h = wl_h(group, 0, 407u);
     let level = select(exp2(mix(-0.9, 0.6, wl_h(group, 0, 408u))), 0.3, h < 0.125);
     if (CL_ON) {
@@ -5110,6 +5117,12 @@ fn wl_window_of(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool,
         }
         tint = room * 1.5;
         level = max(level, 0.9);
+    }
+    if (OW_ON) {
+        // (`--one-window-rule`) lit or dark by the one rule; a lit window's level keeps the
+        // storey mean `wl_storey_mean` draws far off
+        on = select(0.0, 1.0, ow_lit(gf, fl, bay, office, work.w / 3600.0));
+        level = select(0.459, 0.508, office) * (0.6 + 0.8 * wl_h(gf, key, 913u)) / 0.9;
     }
     var blind = 1.0;
     if (wl_h(gf, key, 311u) < WL_BLIND_SHARE && up > 1.0 - mix(0.2, 0.85, wl_h(gf, key, 312u))) {
@@ -5507,6 +5520,46 @@ fn src_on() -> f32 {
 }
 const HE_ON: bool = false; // (`--home-evenings`; far_wear.rs)
 const FJ_ON: bool = false; // (`--filtered-joints`; far_wear.rs)
+const OW_ON: bool = false; // (`--one-window-rule`; far_wear.rs)
+// (`--one-window-rule`) the one table: the share of windows lit at each hour from 00:00.
+// Offices: counted on dated photographs for the evening (18:00 0.44, 20:00 0.26, midnight
+// 0.11), a working day's lamps after. Homes: 0.56 of those at home and awake (window_lit.rs
+// checks it against building_hours.rs's published hours), never under 0.05.
+const OW_OFFICE: array<f32, 24> = array<f32, 24>(0.11, 0.10, 0.09, 0.09, 0.09, 0.09, 0.15, 0.30, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.60, 0.44, 0.33, 0.26, 0.20, 0.15, 0.13);
+const OW_HOME: array<f32, 24> = array<f32, 24>(0.1131, 0.0582, 0.0500, 0.0500, 0.0500, 0.0680, 0.1394, 0.2145, 0.1582, 0.1036, 0.1218, 0.1296, 0.1322, 0.1341, 0.1347, 0.1380, 0.1492, 0.2078, 0.3716, 0.4693, 0.4561, 0.4432, 0.3690, 0.2243);
+
+fn ow_share(office: bool, hour: f32) -> f32 {
+    let q = hour - 24.0 * floor(hour / 24.0);
+    let i = i32(floor(q)) % 24;
+    var t = OW_HOME;
+    if (office) {
+        t = OW_OFFICE;
+    }
+    return mix(t[i], t[(i + 1) % 24], fract(q));
+}
+
+// a storey's share: an office's storeys lean up or down about the hour's share.
+fn ow_floor_share(gf: u32, fl: i32, office: bool, hour: f32) -> f32 {
+    let s = ow_share(office, hour);
+    if (!office) {
+        return s;
+    }
+    // (the storey's lean is the building's, not the face's: the far mean has no face)
+    let side = select(-1.0, 1.0, wl_h(gf & 0x00ffffffu, fl, 910u) < 0.5);
+    return s + side * 0.6 * min(s, 1.0 - s);
+}
+
+// is the window lit: the one answer for every layer, mirrored by window_lit.rs.
+// `gf`: the building's group with its facing's octant in the top bits.
+fn ow_lit(gf: u32, fl: i32, bay: i32, office: bool, hour: f32) -> bool {
+    if (office) {
+        return wl_h(gf, fl * 977 + bay, 912u) < ow_floor_share(gf, fl, true, hour);
+    }
+    let room = fl * 977 + (bay >> 1u);
+    let living = wl_h(gf, room, 911u) < 0.55;
+    return wl_h(gf, room, 912u) < ow_share(false, hour) * select(0.39, 1.5, living);
+}
+
 const CL_HOLIDAY: bool = false; // the light calendar (far_wear.rs): late November to 11 January
 // city-lights table: begin (tools/night_lights.py)
 const CL_N: u32 = 39u;
