@@ -292,6 +292,15 @@ impl StationLights {
         self
     }
 
+    /// Where a level's space ends: at the floor of the level above it where only the slab lies
+    /// between (its edge stands open to the escalators' well). In the gap the slab's edge belonged to
+    /// no level: the sky lit it, and below the concourse, where the sun casts no shadows, the sun.
+    fn top_of(&self, level: &StationVolumeSpec) -> f64 {
+        const SLAB_M: f64 = 1.5;
+        let over = self.volumes.iter().map(|v| v.floor_y).filter(|f| (0.0..SLAB_M).contains(&(f - level.ceil_y)));
+        over.fold(None, |a: Option<f64>, f| Some(a.map_or(f, |a| a.min(f)))).unwrap_or(level.ceil_y)
+    }
+
     /// Convert the 3 station level descriptors (Concourse `-1`, Muni `-2`, BART `-3`) into GPU `InteriorVolume`s.
     pub fn interior_volumes(&self) -> Vec<eo_render::interior_volumes::InteriorVolume> {
         use eo_render::interior_volumes::{
@@ -309,7 +318,7 @@ impl StationLights {
                         back: v.back_xz,
                         size: v.extent_xz,
                         floor: v.floor_y,
-                        top: v.ceil_y,
+                        top: self.top_of(v),
                         closed: true,
                         tubes: v.tube_spec,
                         ..Default::default()
@@ -1394,6 +1403,21 @@ impl Station {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Between two levels lies only the slab, and its edge stands open to the escalators' well: every
+    /// height from the lowest floor to the concourse's ceiling belongs to a level.
+    #[test]
+    fn no_height_between_the_levels_belongs_to_the_street() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../public/assets/stations/embarcadero/embarcadero-lights.json");
+        let lights: StationLights = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let levels: Vec<_> = lights.volumes.iter().map(|v| (v.floor_y, lights.top_of(v))).collect();
+        let (lo, hi) = levels.iter().fold((f64::MAX, f64::MIN), |a, l| (a.0.min(l.0), a.1.max(l.1)));
+        let mut y = lo;
+        while y < hi {
+            assert!(levels.iter().any(|l| (l.0..=l.1).contains(&y)), "{y} m lies in no level of {levels:?}");
+            y += 0.02;
+        }
+    }
 
     #[test]
     fn a_baked_vertex_carries_its_mark_and_its_code() {

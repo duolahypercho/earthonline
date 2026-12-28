@@ -4160,6 +4160,25 @@ fn vogel_wgsl(name: &str, n: u32) -> String {
     format!("const {name}: array<vec2<f32>, {n}> = array<vec2<f32>, {n}>({taps});\n")
 }
 
+/// The sun's light this frame. Enclosed under the street its shadow maps are off, and a sun
+/// without shadows lights every face that no indoor volume claims, through the ground.
+fn sun_of_frame(key: [f64; 3], enclosed: bool) -> [f64; 3] {
+    if enclosed { [0.0; 3] } else { key }
+}
+
+#[cfg(test)]
+mod sun_of_frame_tests {
+    #[test]
+    fn a_frame_without_sun_shadows_has_no_sun() {
+        assert_eq!(super::sun_of_frame([2.6, 2.4, 2.1], true), [0.0; 3]);
+        assert_eq!(super::sun_of_frame([2.6, 2.4, 2.1], false), [2.6, 2.4, 2.1]);
+        // the frame that turns the shadows off is the one that gets no sun
+        let (look, lib) = (include_str!("look.rs"), include_str!("lib.rs"));
+        assert!(lib.contains("self.look.set_shadows_suppressed(ug.deep_enclosed || self.planet.is_some());"));
+        assert!(look.contains("key: v4(sun_of_frame(f.key, self.sky.underground_frame().deep_enclosed), exposure),"));
+    }
+}
+
 /// (`--night-photometry`) the look uniform's `fog.z`: the practicals' gain
 /// at the frame's sun, 0 with the switch off (the uniform as before).
 fn night_gain(on: bool, f: &LookFrame) -> f32 {
@@ -9255,7 +9274,9 @@ impl LookGpu {
             // The parked city's depth maps are suppressed in other frames.
             // Keep the strength for a sun ray in a resident regional TLAS.
             key_dir: v4(f.key_dir, if shadows_on || regional && self.options.shadows { f.shadow_strength } else { 0.0 }),
-            key: v4(f.key, exposure), // adapted (f.exposure with every sky stage off)
+            // adapted (f.exposure with every sky stage off). An eye enclosed under the street has no
+            // shadow maps (`set_shadows_suppressed`): there is no sun either, or it lights through the ground
+            key: v4(sun_of_frame(f.key, self.sky.underground_frame().deep_enclosed), exposure),
             rim_dir: v4(f.rim_dir, enc_lanes[7] as f64), // w: (`--interior-pbr`) the enclosure's inverse back, x
             rim: v4(f.rim, enc_lanes[8] as f64), // w: (`--interior-pbr`) its inverse back, z
             // w: the physical daylight's weight (look_light.wgsl: the environment at its own intensity)
