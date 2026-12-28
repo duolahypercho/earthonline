@@ -251,3 +251,66 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod true_sources_tests {
+    /// (NOGLOW) Every landmark term that added light from no source is weighed
+    /// by `ci_fill()` (0 under `--true-sources`) or gated on `TRUE_SOURCES`. The terms
+    /// left are lamps, lit rooms, screens, and reflections of sun and sky, each
+    /// a product of a source's value.
+    #[test]
+    fn painted_terms_are_gated_by_the_true_sources_switch() {
+        let src = include_str!("landmarks_surface.wgsl");
+        for painted in [
+            "(sky_irr * 0.16 + floor_rad)",
+            "vec3<f32>(0.64, 0.38, 0.19) * irr",
+            "vec3<f32>(0.66, 0.39, 0.19) * irr",
+            "vec3<f32>(0.74, 0.52, 0.31) * irr",
+            "vec3<f32>(0.34, 0.54, 0.46) * irr",
+            "vec3<f32>(0.36, 0.56, 0.46) * irr",
+            "moss_col * (look.hemi_sky.xyz",
+            "day_cross_refl + night_amber_refl)",
+            "vec3<f32>(0.16, 0.19, 0.23) * (fres_m",
+            "vec3<f32>(0.52, 0.31, 0.105) * (in_cross",
+            "rm_emit + spill",
+            "rm_emit + gold_emit",
+            "mix(roof_glow",
+            "sky_l = max(lk_luma(sky_raw)",
+        ] {
+            let lines: Vec<&str> = src.lines().filter(|l| l.contains(painted)).collect();
+            assert!(!lines.is_empty(), "{painted}: gone");
+            assert!(lines.iter().all(|l| l.contains("ci_fill()")), "{painted}: {lines:?}");
+            // a fill is never hidden by lights_out: the test must find it with the switch off
+            assert!(lines.iter().all(|l| !l.contains("src_on()") || painted == "mix(roof_glow"), "{painted}: {lines:?}");
+        }
+    }
+
+    /// With every source out (`src_on` 0) each light function of these files
+    /// ends in that factor, so it returns exactly zero.
+    #[test]
+    fn every_real_source_is_weighed_by_lights_out() {
+        let rooms = include_str!("rooms.wgsl");
+        let landmarks = include_str!("landmarks_surface.wgsl");
+        assert!(rooms.contains("return 1.0 - look.sources.x;"));
+        for (src, source) in [
+            (rooms, "w.light = tint * (level * blind * WL_LEVEL)"),
+            (rooms, "+ select(select(0.025, 0.006, NO_ON), 0.0, TRUE_SOURCES)) * WL_LEVEL)"),
+            (rooms, "return pal * (level * 0.6"),
+            (rooms, "return lit * src"),
+            (landmarks, "return mix(wash, white, top)"),
+            (landmarks, "lamps * LM_FLOOD_RGB"),
+            (landmarks, "rm_emit + lo * ao * skyu.bloom_w2.z"),
+            (landmarks, "LM_TOWER_FLOOD_RGB * e"),
+            (landmarks, "lens_rgb * (bloom_hdr"),
+            (landmarks, "LM_BAY_LOWER_LENS_RGB * (hdr"),
+            (landmarks, "vec3<f32>(2.35, 2.18, 1.82)"),
+            (landmarks, "mix(day_opal, night_opal"),
+            (landmarks, "vert_glow * src"),
+            (landmarks, "pow(max(skyu.bloom_w2.z / LM_SHOP_DAY_UNITS"),
+        ] {
+            let lines: Vec<&str> = src.lines().filter(|l| l.contains(source)).collect();
+            assert!(!lines.is_empty(), "{source}: gone");
+            assert!(lines.iter().all(|l| l.contains("src_on()")), "{source}: {lines:?}");
+        }
+    }
+}

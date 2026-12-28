@@ -1778,7 +1778,7 @@ fn sky_far_windows(world: vec3<f32>, n: vec3<f32>, object: u32, dpx: vec3<f32>, 
     let mean = occ * 0.33;
     let k = mix(pane * lit, mean, smoothstep(0.25, 0.6, px));
     let level = skyu.bloom_w2.z * 25.0 / LK_PI * dusk * (0.6 + 0.8 * st_hash(cell + 5.1));
-    return col * k * level;
+    return col * k * level * (1.0 - look.sources.x);
 }
 
 // ---- wet ground (wet-surface-reflection.js puddleMaskNode, environment-ibl.js

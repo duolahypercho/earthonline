@@ -5082,7 +5082,7 @@ fn wl_window_of(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool,
         blind = WL_BLIND_PASS;
     }
     w.on = on;
-    w.light = tint * (level * blind * WL_LEVEL);
+    w.light = tint * (level * blind * WL_LEVEL) * src_on();
     return w;
 }
 
@@ -5090,7 +5090,7 @@ fn wl_window_of(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool,
 fn wl_storey_mean(share: f32, office: bool) -> vec3<f32> {
     let tint = select(vec3<f32>(0.97, 0.66, 0.39), vec3<f32>(1.0, 0.78, 0.57), office);
     let lit = select(share, share * 0.88, office);
-    return tint * ((lit * select(0.56, 0.62, office) * 0.82 + select(0.025, 0.006, NO_ON)) * WL_LEVEL);
+    return tint * ((lit * select(0.56, 0.62, office) * 0.82 + select(select(0.025, 0.006, NO_ON), 0.0, TRUE_SOURCES)) * WL_LEVEL) * src_on();
 }
 
 // the rule's light off a far wall (rgb, a unit diffuser's share): window by window, then the
@@ -5466,6 +5466,11 @@ const NO_ON: bool = false; // (`--night-occupancy`; far_wear.rs)
 const NS_ON: bool = false; // (`--night-steady`; far_wear.rs)
 const GF_ON: bool = false; // (`--ground-floors`; far_wear.rs)
 const PN_ON: bool = false; // (`--office-panes`; far_wear.rs)
+// (`--true-sources`, `lights_out`; true_sources.rs) x 1, or 0 with every source out: on each
+// real source of this file and the landmarks' (lit windows, lamps, floods, screens, crowns)
+fn src_on() -> f32 {
+    return 1.0 - look.sources.x;
+}
 const CL_HOLIDAY: bool = false; // the light calendar (far_wear.rs): late November to 11 January
 // city-lights table: begin (tools/night_lights.py)
 const CL_N: u32 = 39u;
@@ -5925,7 +5930,7 @@ fn cl_led(picture: vec3<f32>, y_rel: f32, crown_m: f32) -> vec3<f32> {
     }
     let w = vec3<f32>(0.2126, 0.7152, 0.0722);
     let level = clamp(dot(picture, w) * 16.0, 8.0, 150.0) * mix(0.35, 1.0, smoothstep(0.02, -0.14, look.sun.y));
-    return pal * (level * 0.6 / max(dot(pal, w), 0.35));
+    return pal * (level * 0.6 / max(dot(pal, w), 0.35)) * src_on();
 }
 
 // Luminance (cd/m2, as colour) a wall point shows from outside lights. `base`,
@@ -5985,7 +5990,7 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
         }
     }
     if (!own || abs(n.y) > 0.55) {
-        return lit;
+        return lit * src_on();
     }
     let tall = top - base;
     let under = top - pos.y;
@@ -6061,5 +6066,5 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
             }
         }
     }
-    return lit;
+    return lit * src_on();
 }
