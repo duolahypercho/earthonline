@@ -55,6 +55,8 @@ const NT_SIGNAL_V = 1.;
 const NT_SIGNAL_H = 1.;
 fn nt_lobe(l: vec3f, d: vec3f, a: f32, b: f32) -> f32 { return 0.; }
 fn sf_rear_lamp_shape(l: vec3f, d: vec3f) -> f32 { return 0.; }
+// (only with TRUE_SOURCES, off here; head_lamp.rs has its own tests)
+fn sf_head_lamp_shape(l: vec3f, d: vec3f) -> f32 { return 0.; }
 "#;
         src += crate::light_shadow::use_wgsl(atlas).split_once("fn ls_led(").unwrap().0;
         for line in sky.lines().filter(|s| [
