@@ -2992,7 +2992,10 @@ mod tests {
         let car = lib.model("patrolSedan").expect("the new patrol sedan is in the library") as usize;
         let tris: Vec<u32> = lib.models[car].meshes.iter().map(|&slot| lib.triangles(slot)).collect();
         assert!(tris[0] > 100_000 && tris[1] < tris[0] / 5 && tris[2] < tris[1] / 2 && tris[2] > 1_000, "{tris:?}");
-        assert!(lib.meta.vehicle_masks.contains_key("patrolSedan"));
+        // (the masks are not in the repository: a checkout without them draws the car unmasked)
+        let masks = eo_data::external::VEHICLE_MASKS;
+        let installed = masks.installed(std::env::var_os(masks.env), Some(&root)).is_some();
+        assert_eq!(lib.meta.vehicle_masks.contains_key("patrolSedan"), installed);
     }
 
     #[test]

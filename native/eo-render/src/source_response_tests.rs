@@ -31,6 +31,7 @@ fn source_response_gpu_passive_surfaces_respond_to_incident_light_only() {
         }
         // the sign's fill reads the aged-signs switch (`--aged-signs`), a feature constant.
         src += f.wgsl().lines().find(|line| line.starts_with("const SF_AGED_SIGNS:")).unwrap();
+        src += "\nconst TRUE_SOURCES = false;\n";
         src += "\n";
         src += prop_types.lines().find(|line| line.starts_with("const PR_SIGN_PLATE:")).unwrap();
         src += "\nfn pr_rot(";
@@ -275,6 +276,7 @@ fn source_response_gpu_unlit_vehicle_has_no_night_stripe_emission() {
         assert!(agent.contains("c = ag_car_finish("));
         assert!(agent.contains("var c = look_light("));
         let mut src = String::from(r#"
+const TRUE_SOURCES = false;
 struct Rig { night: vec4f, key: vec4f, world: vec3f }
 var<private> look: Rig;
 var<private> skyu: Rig;

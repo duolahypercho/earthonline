@@ -1674,7 +1674,9 @@ pub(crate) mod tests {
     #[test]
     fn the_cast_stands_flat_and_looks_ahead() {
         use crate::motion::{Manifest, ROLES, clip_file, load_rb_clip, rest_nodes};
-        let Some(root) = eo_data::external::PEOPLE_MOTIONS.root() else {
+        let set = eo_data::external::PEOPLE_MOTIONS;
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let Some(root) = set.installed(std::env::var_os(set.env), Some(&repo)) else {
             eprintln!("no motion clips here, nothing checked");
             return;
         };

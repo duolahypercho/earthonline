@@ -588,7 +588,11 @@ fn ssss_kernel_conserves_energy_and_matches_shader_constants() {
     assert!(on.contains("let hero_claimed = ag_hero_claimed(a, cls);") && on.contains("(hero_claimed && c == 0u)"), "the claim compiled in with it");
     let cam = include_str!("../src/look_cine_camera.wgsl");
     let off = with_shader_features(ShaderFeatures { camera: true, ..ShaderFeatures::NONE }, || sf_select(cam));
-    assert!(!off.contains("cine.bloom.z") && !off.contains("// sf:"), "the portrait focus compiled out without the hero");
+    // (a clip's own lens, eo-app --clip, has the same slots with a negative f-number)
+    assert!(
+        !off.contains("cine.bloom.w > 0.0") && !off.contains("deadzone_d") && !off.contains("// sf:"),
+        "the portrait focus compiled out without the hero"
+    );
     let on = with_shader_features(ShaderFeatures { camera: true, portrait_dof: true, ..ShaderFeatures::NONE }, || sf_select(cam));
     assert!(on.contains("cine.bloom.z > 0.0 && cine.bloom.w > 0.0"), "the portrait focus compiled in with it");
 }

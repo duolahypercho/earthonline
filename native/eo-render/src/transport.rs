@@ -190,6 +190,7 @@ struct Frame { size: vec4u, fade: vec4f, fwd: vec4f }
 const rt = Frame(vec4u(43, 39, 86, 78), vec4f(0.,0.,32.,0.25), vec4f(0.,0.,1.,0.));
 struct Camera { inv_view_proj: mat4x4f }
 const look = Camera(mat4x4f(vec4f(1.,0.,0.,0.), vec4f(0.,1.,0.,0.), vec4f(0.,0.,1.,0.), vec4f(0.,0.,0.,1.)));
+const TRUE_SOURCES = false;
 const RT_NONE = -1.;
 const RT_LUMA_SIGMA = 4.;
 const RT_LUMA_FLOOR = 0.1;
