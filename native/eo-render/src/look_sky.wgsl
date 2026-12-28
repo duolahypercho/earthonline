@@ -418,6 +418,8 @@ fn sky_color(ndc: vec2<f32>) -> vec4<f32> {
     // table's airglow and glow rows above are replaced, not regraded.
     rgb = mix(rgb, ns_natural(d) + ns_moonlit(d), ns_weight());
 // sf:end
+    // (the dome's own light; the stars and the moon are added after it, ungraded)
+    rgb = sky_night_clear(rgb, d.y, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w);
     if (dot(d, look.sun.xyz) > look.disc.w) {
         rgb = rgb + look.disc.xyz * smoothstep(0.15, 0.6, skyu.cloud1.w); // not through a rain deck
     }

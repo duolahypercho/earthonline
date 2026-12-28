@@ -152,6 +152,7 @@ pub(crate) use depth_probe::{read as fig_scene_depth, read_view as fig_layer_dep
 mod clip; // moving clips along camera paths (`--clip FILE.json`)
 mod clip_drive; // (`player_car`) the player's own car in a clip
 mod clip_foot; // (`player`) one person playing: walk, doors, car, camera as in play
+mod clip_lane; // (`drive`) the right-hand lane and its lights, from the traffic's own lanes
 mod clip_hud; // (`hud`) the game's HUD on a clip's frames
 pub(crate) mod lab; // A/B jobs in one loaded world: the shared live game (`EO_LIVE_AB=1`) or a bench (`EO_LAB_DIR`)
 pub(crate) mod shots; // offscreen geo-referenced shots (`--shots FILE.json`); play.rs's tests read `look_digest`

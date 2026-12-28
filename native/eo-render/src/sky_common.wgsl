@@ -303,6 +303,18 @@ fn sky_twilight_colour(c: vec3<f32>, up: f32, natural_w: f32, sun_y: f32, night_
     return out;
 }
 
+// (`--night-colors`) the night's navy violet and its lift are the clear sky's alone, so they are
+// taken where its light is made (look_sky.wgsl's dome, sky_volume.wgsl's table sky and skyglow):
+// clouds, lamp glows, air light, stars and the moon keep their colour and get no lift, and a
+// cloud's transmittance dims the graded sky behind it. Linear in `c` once the night is in.
+fn sky_night_clear(c: vec3<f32>, up: f32, natural_w: f32, sun_y: f32, night_colors: f32, lit_lift: f32) -> vec3<f32> {
+    let night = night_colors * sky_dark_weight(sun_y);
+    if (!(night > 0.0)) {
+        return c;
+    }
+    return sky_twilight_colour(c, up, natural_w * night, sun_y, night_colors, lit_lift);
+}
+
 fn sky_above_bank(eye_y: f32, dh: f32, lid: f32, on: f32) -> f32 {
     if (!(on > 0.0)) {
         return 1.0;

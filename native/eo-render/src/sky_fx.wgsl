@@ -234,7 +234,11 @@ fn sprite_fs(in: FxOut) -> @location(0) vec4<f32> {
         let glow = 0.07 * exp(-r * r / (6.0 * core * core));
         spread = mix(c, 1.5 * tight + glow, in.extra.w);
     }
-    let lum = in.color.rgb * spread + in.color.rgb / max(lk_luma(in.color.rgb), 1e-6) * a;
+    // nothing reaches the quad's edge (half size `edge`): the lens's soft glow is bright enough
+    // beside a lamp to draw the square round it
+    let edge = max(core, halo);
+    let inside = 1.0 - smoothstep(0.6 * edge, edge, r);
+    let lum = (in.color.rgb * spread + in.color.rgb / max(lk_luma(in.color.rgb), 1e-6) * a) * inside;
     return vec4<f32>(lum, 0.0);
 }
 
@@ -363,7 +367,7 @@ fn glare_fs(in: FxOut) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
     if (SF_NIGHT_LIGHT) {
-        return vec4<f32>(in.color.rgb * fx_nl_glare(r, len), 0.0); // (`--night-light`) a soft core and a faint halo, no rays
+        return vec4<f32>(in.color.rgb * fx_nl_glare(r, len) * (1.0 - smoothstep(0.7 * len, len, r)), 0.0); // (`--night-light`) a soft core and a faint halo, no rays
     }
     var rays = 0.0;
     for (var k = 0; k < 3; k = k + 1) {
