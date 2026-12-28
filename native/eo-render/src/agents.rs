@@ -1172,7 +1172,8 @@ fn generated_face(uv: vec2f) -> bool {
 }
 
 /// (`--skin-real`, at launch) every generated person's skin as skin (wardrobe.wgsl `skin_real`):
-/// a measured colour, its shine and relief broken up, arms and hands lit as the face is. Off,
+/// a measured colour, its shine and relief broken up, arms and hands lit as the face is, and
+/// hair in locks and strands (`skin_real_hair`). Off,
 /// the text is as before. The cabin's lines are there only with `--seated-light`.
 fn specialize_skin_real(mut src: String) -> String {
     src = src.replacen(
@@ -1189,6 +1190,9 @@ fn specialize_skin_real(mut src: String) -> String {
                 s.albedo = skin_real_lips(s.albedo);
             }
         }"#, 1);
+    src = src.replacen("let fibres = hair_fibres(in.local, footprint);
+            s.albedo *= fibres;
+            s.rough = clamp(0.76 - 0.115 * fibres, 0.61, 0.74);", "s = skin_real_hair(s, in.local, footprint);", 1);
     // the player's hands keep their nails and knuckles (`ag_dg_hand`), now that they are skin
     src = src.replacen("let hand = person_class == PP_NONE &&", "let hand = (person_class == PP_NONE || person_class == PP_SKIN) &&", 1);
     src.replacen("if ((person_class == PP_SKIN || swatch) && away < 2.5)", "if ((person_class == PP_SKIN || swatch) && !hand && away < 2.5)", 1)
@@ -6167,7 +6171,7 @@ mod tests {
                 let off = super::draw_source(true);
                 assert!(!off.contains("s = skin_real("));
                 let on = super::specialize_skin_real(off.clone());
-                for call in ["return PP_SKIN; }\n             if ((generated_face", "s = skin_real(s, in.local"] {
+                for call in ["return PP_SKIN; }\n             if ((generated_face", "s = skin_real(s, in.local", "s = skin_real_hair(s, in.local"] {
                     assert!(on.contains(call), "{call}");
                 }
                 for call in ["&& !hand && away < 2.5", "(person_class == PP_NONE || person_class == PP_SKIN) &&"] {

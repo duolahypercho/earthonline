@@ -282,3 +282,46 @@ fn skin_real_lips(albedo: vec3<f32>) -> vec3<f32> {
     let y = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
     return mix(albedo, vec3<f32>(1.55, 0.84, 0.77) * y, 0.6);
 }
+
+// Hair as strands: they run from the crown's whorl down and round the head, in locks, strands and
+// single hairs, each leaving before it would shimmer (`footprint`, metres a pixel). `hair_fibres`
+// drew one smooth line pattern over the whole head, close by the grain of a turned wooden ball.
+// `p` the bind pose's place (m).
+fn skin_real_strands(round: vec2<f32>, down: f32) -> vec3<f32> {
+    return vec3<f32>(
+        pp_real_vnoise(vec3<f32>(round.x * 13.0, down * 42.0, round.y * 13.0)),
+        pp_real_vnoise(vec3<f32>(round.x * 48.0, down * 85.0 + 5.0, round.y * 48.0)),
+        pp_real_vnoise(vec3<f32>(round.x * 150.0, down * 120.0 + 9.0, round.y * 150.0)),
+    ) - vec3<f32>(0.5);
+}
+
+fn skin_real_hair(given: Surface, p: vec3<f32>, footprint: f32) -> Surface {
+    var s = given;
+    // The view's contrast curve deepens a colour: an auburn six times as red as green came out so.
+    let y = max(dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
+    let paler = pow(max(s.albedo / y, vec3<f32>(1e-3)), vec3<f32>(0.55));
+    s.albedo = paler * (y / dot(paler, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    let fade = vec3<f32>(1.0 - smoothstep(0.003, 0.009, footprint), 1.0 - smoothstep(0.0009, 0.0025, footprint), 1.0 - smoothstep(0.0003, 0.0009, footprint));
+    if (fade.x <= 0.0) {
+        return s;
+    }
+    let d = p - vec3<f32>(0.0, 1.66, -0.02);
+    let r = length(d.xz);
+    let down = r - d.y;
+    let turn = 6.0 * (0.12 - min(down + 0.10, 0.12)) + 0.16 * (pp_real_vnoise(p * 30.0) - 0.5);
+    let c = cos(turn);
+    let q = sin(turn);
+    let away = d.xz / max(r, 1e-3);
+    let round = vec2<f32>(away.x * c - away.y * q, away.x * q + away.y * c);
+    let here = skin_real_strands(round, down) * fade;
+    let beside = skin_real_strands(round + vec2<f32>(-round.y, round.x) * 0.006, down) * fade;
+    s.albedo *= max(0.3, 1.0 + dot(here, vec3<f32>(0.55, 0.75, 0.9)));
+    s.rough = clamp(0.645 - 0.10 * (here.x + here.y), 0.56, 0.74);
+    // each lock and strand is round across its run
+    let across = cross(s.n, vec3<f32>(0.0, 1.0, 0.0));
+    let slope = dot(beside - here, vec3<f32>(2.2, 1.1, 0.45));
+    s.n = normalize(s.n - across / max(length(across), 1e-3) * slope);
+    // between the locks it is darker
+    s.ao *= 1.0 + 0.5 * min(here.x, 0.0) + 0.4 * min(here.y, 0.0);
+    return s;
+}
