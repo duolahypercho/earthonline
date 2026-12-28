@@ -157,6 +157,8 @@ pub mod kit_weld; // (`--weld-kit-vertices`)
 pub mod shopfront_door; // (`--enterable-houses`) a shop's street door
 pub mod enterable; // (`--enterable-houses`) a kit house's door and walk-in shell
 pub mod enterable_plans; // (`--house-plans`) a walk-in house's rooms from a floor-plan template
+#[cfg(test)]
+mod house_leak_tests;
 pub mod landmarks; // landmarks
 pub mod deck_rooms; // the landmark decks' rooms: the camera meter's room and the player on a deck (look uniform)
 pub mod light_shadow; // the lamp and headlight shadow hook (lighting)

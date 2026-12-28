@@ -1853,6 +1853,50 @@ fn fit(planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: 
 
 /// `hp` fitted to a planned building with its front door, or why it does not fit.
 pub fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: &[[f64; 2]], seed: u32) -> Result<Interior, String> {
+    let mut inner = fit_rooms(hp, planned, door, floor, ring, seed)?;
+    // (a `fixed` plan closes itself: its own shell and test)
+    if !hp.fixed {
+        let skins = party_skins(&inner.rooms, &planned.plan, door);
+        inner.walls.extend(skins);
+    }
+    Ok(inner)
+}
+
+/// The party walls of the rooms: a row house's sides are the neighbours' and its kit draws
+/// nothing there, so a room's outermost side was open to the street past every reveal (rays,
+/// daylight and the eye at a window's edge). A thin wall just outside each outermost room
+/// side, from under its floor to over its ceiling, to the front face where the room is at the
+/// front; none where the house has glass there.
+fn party_skins(rooms: &[crate::enterable::PlanRoom], plan: &eo_kit::elevation::Plan, door: &FrontDoor) -> Vec<BasisBox> {
+    const THICK: f64 = 0.04;
+    let bs = door.basis;
+    let glass: Vec<([f64; 2], [f64; 2], [f64; 2])> = plan.parts.iter().filter(|p| p.kind.contains("glass")).map(|p| {
+        let points: Vec<(f64, f64)> = match &p.shape {
+            eo_kit::elevation::Shape::Prism(q) => q.iter().map(|q| (q.x, q.z)).collect(),
+            _ => vec![p.basis.at(p.s0, p.w0), p.basis.at(p.s1, p.w1), p.basis.at(p.s0, p.w1), p.basis.at(p.s1, p.w0)],
+        };
+        let along = |axis: [f64; 2]| points.iter().map(|&(x, z)| (x - bs.origin[0]) * axis[0] + (z - bs.origin[1]) * axis[1]).fold([f64::MAX, f64::MIN], |m, v| [m[0].min(v), m[1].max(v)]);
+        (along(bs.u), along(bs.n), [p.y0, p.y1])
+    }).collect();
+    let mut out = vec![];
+    for room in rooms {
+        let [s0, s1, w0, w1] = room.rect;
+        let level = || rooms.iter().filter(|r| r.storey == room.storey);
+        let least = level().map(|r| r.rect[0]).fold(f64::MAX, f64::min);
+        let most = level().map(|r| r.rect[1]).fold(f64::MIN, f64::max);
+        let front = if w1 > -0.45 { -0.02 } else { w1 };
+        let (y0, y1) = (room.floor_y - 0.3, room.ceiling_y + 0.3);
+        for (at_edge, a, b) in [(s0 - least < 0.05, s0 - THICK, s0), (most - s1 < 0.05, s1, s1 + THICK)] {
+            let glazed = glass.iter().any(|(s, w, y)| s[1] > a - 0.1 && s[0] < b + 0.1 && w[1] > w0 && w[0] < front && y[1] > room.floor_y && y[0] < room.ceiling_y);
+            if at_edge && !glazed {
+                out.push(BasisBox { basis: bs, s0: a, s1: b, y0, y1, w0, w1: front });
+            }
+        }
+    }
+    out
+}
+
+fn fit_rooms(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: &[[f64; 2]], seed: u32) -> Result<Interior, String> {
     let plan = &planned.plan;
     let bs = door.basis;
     let s_of = |p: [f64; 2]| (p[0] - bs.origin[0]) * bs.u[0] + (p[1] - bs.origin[1]) * bs.u[1];
