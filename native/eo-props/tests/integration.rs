@@ -25,6 +25,7 @@ mod inventory_trees;
 mod kerb_stalls;
 mod lot_cars;
 mod off_fingerprint;
+mod pole_lamps;
 mod props_v2;
 mod shared_poles;
 mod sign_art;

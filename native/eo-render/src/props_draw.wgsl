@@ -1569,7 +1569,7 @@ fn pr_lamp_glass(c: vec4<f32>, inst: PrInstance, local: vec3<f32>, v: vec3<f32>)
             l = i * share / (max(g.y, 1e-3) * max(c, 0.05));
         }
     }
-    let col = select(LUM_COLOR_WARM, LUM_COLOR_LED, inst.model == LUM_MODEL_COBRA);
+    let col = select(LUM_COLOR_WARM, LUM_COLOR_LED, inst.model == LUM_MODEL_COBRA || inst.model == LUM_MODEL_ARM);
     return col * lu_tint(inst.pad, units) * l;
 }
 

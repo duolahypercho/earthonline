@@ -407,6 +407,51 @@ fn props2_luminaire_sockets_stand_in_their_glass() {
     assert_eq!(glow(&lib_on), sockets.len(), "on: one glass material per district light GLB");
 }
 
+/// (eo-app `--no-pole-lamps` off) The utility poles' cobra arm: its light stands in its lens
+/// (`overhead::COBRA_LENS_M`, read back from the GLB here), and its glass is lit at the lens's
+/// height over the ground, not over the arm's own mount.
+#[test]
+fn props2_the_pole_arms_lens_is_lit_at_its_height() {
+    let paths = eo_data::DataPaths::discover().expect("repo data");
+    let mut js = eo_props::JsProps::load().unwrap();
+    // the v2 files, eo-app's default (put in the list here: its switch is the whole process's)
+    let v2 = eo_props::props_v2::load(&paths.repo_root).unwrap();
+    let arm = v2.props["cobraArm"].clone();
+    let there = paths.repo_root.join(&arm.path).is_file();
+    js.street_props.insert("cobraArm".into(), arm);
+    let ca = eo_data::CaStandards::load(&paths).unwrap();
+    let lens = ca.metric_key("signal-lens-size", "circularNewFaces").unwrap();
+    let mount = ca.metric_key("streetlight-sf-residential-pole", "shaftHeight").unwrap() as f32;
+    let dome = lib2::dome_standards(&ca).unwrap();
+    let oh = eo_props::overhead::OverheadJs::load().unwrap();
+    let off = LibExtras { overhead: Some(&oh), luminaires: true, ..Default::default() };
+    let on = LibExtras { arm_lamp_m: Some(mount), ..off };
+    use eo_render::props_lib::{P_LAMP_GLOW, PropLibrary};
+    assert_ne!(PropLibrary::key_with(&js, &off, dome), PropLibrary::key_with(&js, &on, dome), "on and off cook different libraries");
+    let glass = |x: &LibExtras| -> Option<Vec<([f32; 3], [f32; 4])>> {
+        let l = PropLibrary::cook_full(&paths.repo_root, &js, lens, x, dome).unwrap();
+        let m = l.meshes.get(l.models[lib2::OH_COBRA_ARM as usize].meshes[0] as usize)?;
+        let ix = &l.indices[m.first as usize..(m.first + m.count) as usize];
+        let v = ix.iter().map(|&i| l.vertices[(m.base_vertex + i as i32) as usize]);
+        Some(v.filter(|v| l.materials[v.material as usize].flags & P_LAMP_GLOW != 0).map(|v| (v.pos, l.materials[v.material as usize].emissive)).collect())
+    };
+    if !there {
+        eprintln!("SKIP: no cobra arm GLB in this checkout");
+        return;
+    }
+    let (dark, lit) = (glass(&off).unwrap(), glass(&on).unwrap());
+    assert!(dark.is_empty(), "off: the arm's glass as before");
+    assert!(!lit.is_empty(), "on: the lens is lit");
+    for a in 0..2 {
+        let (lo, hi) = lit.iter().fold((f32::MAX, f32::MIN), |(lo, hi), (p, _)| (lo.min(p[a]), hi.max(p[a])));
+        let want = eo_props::overhead::COBRA_LENS_M[a] as f32;
+        assert!(((lo + hi) * 0.5 - want).abs() < 0.005, "axis {a}: the glass {lo}..{hi}, the light at {want}");
+    }
+    let [kind, _, height, share] = lit[0].1;
+    assert_eq!((kind, share), (2.0, 1.0), "one flat lens");
+    assert!((height - mount - 0.203).abs() < 0.005, "the lens's height over the ground: {height}");
+}
+
 /// The species' own distant forms (`--species-lod`, `LibExtras::species_lod`):
 /// off, every street species' window and far forms are one tree (street-ash, the
 /// export's silhouette 0) as before; on, they are as varied as the near forms

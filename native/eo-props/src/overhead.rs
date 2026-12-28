@@ -227,6 +227,10 @@ pub struct PoleArm {
     pub yaw: f64,
 }
 
+/// The arm's lens: the centre of `cobraArm-v2.glb`'s lit glass from the arm's mount, metres
+/// out along the arm and up (eo-render `tests/props.rs` reads it back from the GLB).
+pub const COBRA_LENS_M: [f64; 2] = [1.45, 0.203];
+
 #[derive(Clone, Debug)]
 pub struct OverheadPole {
     pub kind: PoleKind,
@@ -245,6 +249,21 @@ pub struct OverheadPole {
     pub lamp_standard: bool,
     /// The JS id (`overhead-pole:<segment>:support:<k>:<side>`, `overhead-pole:<node>:<corner>`, `distribution-pole:...`).
     pub id: String,
+}
+
+impl OverheadPole {
+    /// The street light on the pole's arm, at its lens (None without an arm). The walk stands
+    /// no lamps on a distribution way because its timber poles carry them
+    /// (`furniture::Furniture::lamp_spacing`), so these are that street's only lights: the
+    /// district lights' own record, with the cobra head's optics from this lens's height.
+    pub fn lamp(&self, f: &crate::furniture::Furniture) -> Option<crate::furniture::LampLight> {
+        let a = self.arm?;
+        let (sin, cos) = a.yaw.sin_cos();
+        let [out, up] = COBRA_LENS_M;
+        // three.js rotation.y of the arm's +X: (cos, 0, -sin)
+        let lens = [a.pos[0] + out * cos, a.pos[1] + up, a.pos[2] - out * sin];
+        Some(f.luminaire(lens, self.pos, lens[1] - self.pos[1], Model::LampCobra))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
