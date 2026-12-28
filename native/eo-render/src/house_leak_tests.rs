@@ -90,6 +90,8 @@ fn triangles(planned: &eo_kit::pipeline::Planned, inner: &Interior, door: &crate
 
 #[derive(Default)]
 struct Count {
+    /// Rays from the street whose first hit is a wall of the rooms', with no pane or leaf before.
+    seen_from_street: usize,
     rays: usize,
     leaks: usize,
     at: BTreeMap<&'static str, usize>,
@@ -146,7 +148,52 @@ fn rays(planned: &eo_kit::pipeline::Planned, inner: &Interior, door: &eo_kit::do
                 }
             }
         }
-        count
+    // from the street: straight in and 25 degrees to each side, over the whole front
+    let at = |s: f64, w: f64, y: f64| {
+        let (x, z) = door.basis.at(s, w);
+        [x, y, z]
+    };
+    let dir = |ds: f64, dw: f64| [door.basis.u[0] * ds + door.basis.n[0] * dw, 0.0, door.basis.u[1] * ds + door.basis.n[1] * dw];
+    let rooms: Vec<_> = inner.rooms.iter().filter(|r| r.storey == 0 || r.storey == 1).collect();
+    let (lo, hi) = rooms.iter().fold((f64::MAX, f64::MIN), |m, r| (m.0.min(r.rect[0]), m.1.max(r.rect[1])));
+    let floor = rooms.iter().map(|r| r.floor_y).fold(f64::MAX, f64::min);
+    let top = rooms.iter().map(|r| r.ceiling_y).fold(floor, f64::max);
+    let mut walls = vec![];
+    for b in &inner.walls {
+        boxed(&mut walls, b);
+    }
+    let near = |t: &[V; 3], o: V, d: V| -> Option<f64> {
+        if !met(t, o, d) {
+            return None;
+        }
+        let (e1, e2) = (sub(t[1], t[0]), sub(t[2], t[0]));
+        let det = dot(e1, cross(d, e2));
+        Some(dot(e2, cross(sub(o, t[0]), e1)) / det)
+    };
+    let first = |set: &[[V; 3]], o: V, d: V| set.iter().filter_map(|t| near(t, o, d)).fold(f64::MAX, f64::min);
+    for slant in [-0.47_f64, 0.0, 0.47] {
+        let mut s = lo + 0.03;
+        while s < hi {
+            let mut y = floor + 0.05;
+            while y < top {
+                let (o, d) = (at(s - slant * 8.0, 8.0, y), dir(slant, -1.0));
+                let wall = first(&walls, o, d);
+                if wall < f64::MAX && wall <= first(&tris, o, d) + 1e-6 {
+                    // (the tunnel entry's plaster behind its open gate is the entry's own)
+                    let (x, z) = (o[0] + d[0] * wall, o[2] + d[2] * wall);
+                    let q = [(x - door.basis.origin[0]) * door.basis.u[0] + (z - door.basis.origin[1]) * door.basis.u[1], (x - door.basis.origin[0]) * door.basis.n[0] + (z - door.basis.origin[1]) * door.basis.n[1]];
+                    let entry = inner.template == Some("walk-in-stucco-home-tunnel") && y < floor + 2.7 && q[0] < inner.rooms.iter().filter(|r| r.kind == "garage").map(|r| r.rect[0]).fold(f64::MIN, f64::max) || inner.rooms.iter().any(|r| r.id == "tunnel_vestibule" && q[0] > r.rect[0] - 0.1 && q[0] < r.rect[1] + 0.1 && q[1] > r.rect[2] - 0.1 && y < r.ceiling_y + 0.3);
+                    // the front only: a ray that came in over the lot's side met the neighbour in play
+                    let front = q[0] + slant * q[1];
+                    let side = q[0] < lo + 0.12 || q[0] > hi - 0.12 || front < lo || front > hi;
+                    count.seen_from_street += usize::from(!entry && !side);
+                }
+                y += 0.11;
+            }
+            s += 0.11;
+        }
+    }
+    count
 }
 
 #[test]
@@ -197,13 +244,18 @@ fn no_ray_gets_out_of_any_plan_type() {
     for id in ["walk-in-stucco-home", "walk-in-stucco-home-tunnel", "cafe-01"] {
         let hp = eo_kit::house_plans::all().iter().find(|p| p.id == id).unwrap();
         let tried = std::time::Instant::now();
-        for &(_, b) in &near {
+        // (a plan that names its buildings is fitted on one of them)
+        let named: Vec<usize> = hp.needs.as_ref().map_or_else(Vec::new, |n| (0..kc.records.len()).filter(|&b| n.records.iter().any(|r| r.ends_with(&format!("-{}", kc.records[b].key)))).collect());
+        for b in named.iter().copied().chain(near.iter().filter(|_| named.is_empty()).map(|n| n.1)) {
             if tried.elapsed().as_secs() > 6 {
                 break;
             }
             let Some(mut planned) = eo_kit::pipeline::plan_building(&kc.records[b], &kc.world, b as u32, 40.0) else { continue };
             let door = if id == "cafe-01" { crate::shopfront_door::walk_in_door(&planned).or_else(|| crate::shopfront_door::shopfront_door(&planned.plan)) } else { crate::shopfront_door::street_door(&planned) };
             let Some(door) = door else { continue };
+            if !hp.goes_into(planned.classified.archetype, &planned.classified.record_id) {
+                continue;
+            }
             let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[b].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
             let Ok(inner) = crate::enterable_plans::fit_template(hp, &planned, &door, 40.0, &ring, 1) else { continue };
             crate::enterable_plans::clear_rooms(&mut planned.plan, &inner);
@@ -213,11 +265,12 @@ fn no_ray_gets_out_of_any_plan_type() {
         }
     }
     for (id, c) in &seen {
-        eprintln!("leak {id}: {} rays, {} out, {:?}", c.rays, c.leaks, c.at);
+        eprintln!("leak {id}: {} rays, {} out, {:?}, plaster from street {}", c.rays, c.leaks, c.at, c.seen_from_street);
     }
     eprintln!("leak not found: {:?}", all.iter().filter(|id| !seen.contains_key(*id)).collect::<Vec<_>>());
     assert!(seen.len() >= 15, "only {} plan types found in time", seen.len());
     for (id, c) in &seen {
         assert!(c.leaks == 0, "{id}: {} rays get out", c.leaks);
+        assert!(c.seen_from_street == 0, "{id}: {} street rays meet a room's wall", c.seen_from_street);
     }
 }
