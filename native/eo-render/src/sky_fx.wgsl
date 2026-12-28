@@ -775,13 +775,15 @@ fn far_column_fs(in: FxOut) -> @location(0) vec4<f32> {
         let edge = 1.0 - smoothstep(2.2 * s, 3.0 * s, abs(off));
         sum += fx_column_light(l, x, line, he, slope) * (own / s * exp(-0.5 * off * off / (s * s)) * edge);
     }
-    // the rest, blended with the nearer neighbour's so no wedge shows its
-    // edges, and broken by bearing as the many columns it stands for are
+    // the shimmer of the rest, blended with the nearer neighbour's so no
+    // wedge shows its edges
     let turns = fract(atan2(rel.y, rel.x) / 6.2831853 + 1.0) * f32(FX_WEDGES);
     let f = clamp(turns - f32(wedge) - 0.5, -0.5, 0.5);
     let next = (wedge + select(FX_WEDGES - 1u, 1u, f > 0.0)) % FX_WEDGES;
     let rest = mix(fx_column_rest(wedge, rel, he), fx_column_rest(next, rel, he), abs(f));
-    sum += rest * mix(0.2, 1.8, fx_wave_noise(vec2<f32>(turns * 1.7, 0.5)));
+    // (cells a few pixels wide, shorter along the sea than across the view, so
+    // it is patchy and nowhere a bar from shore to viewer)
+    sum += rest * mix(0.6, 1.4, fx_wave_noise(vec2<f32>(turns * 0.8, log(max(length(rel), 1.0)) * 14.0 - skyu.wet.w * 0.7)));
     // the waves break every column along its length, in the sea's own places
     // (two sizes, turned from the world's axes; mean 1)
     let q = vec2<f32>(0.8 * rel.x + 0.6 * rel.y, 0.8 * rel.y - 0.6 * rel.x) + skyu.eye.xz;
