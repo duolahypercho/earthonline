@@ -1138,6 +1138,10 @@ pub fn first_camera(world: &World, args: &Args, aspect: f32) -> Result<Option<Ca
 // ---------------------------------------------------------------------------
 
 /// What a shot draws with.
+/// A clip is being made: its traffic takes every step posted (so 12, 30 and 60 written frames a
+/// second are one same run).
+pub(super) static CLIP_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub struct Io<'a> {
     pub ctx: &'a GpuContext,
     pub renderer: &'a Renderer,
@@ -1255,7 +1259,7 @@ impl Io<'_> {
             return json!({ "on": true, "ready": false, "errors": self.agents.errors });
         }
         // (an A/B job's two sides start from one traffic: every step waited for)
-        let sync = crate::last_switch("sync-capture").unwrap_or_else(super::lab::Host::requested);
+        let sync = CLIP_SYNC.load(std::sync::atomic::Ordering::Relaxed) || crate::last_switch("sync-capture").unwrap_or_else(super::lab::Host::requested);
         if let Some(sim) = &mut self.agents.sim {
             sim.set_sync_capture(sync);
         }
@@ -1312,7 +1316,7 @@ impl Io<'_> {
 
     /// (`--capture-lock`) Pump with dt 0 until the feed has built the step just posted and its
     /// build is taken. False when it has not within `LOCK_FEED_WAIT_S`.
-    fn feed_step(&mut self, focus: [f64; 3], cam: &Camera) -> bool {
+    pub(super) fn feed_step(&mut self, focus: [f64; 3], cam: &Camera) -> bool {
         let t = Instant::now();
         while !self.agents.feed_caught_up() {
             if t.elapsed().as_secs_f64() > LOCK_FEED_WAIT_S {
