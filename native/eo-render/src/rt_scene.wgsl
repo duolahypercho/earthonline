@@ -1917,7 +1917,9 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
     r.flags = m_hit.flags & 0x00ffffffu;
     r.flags = r.flags & (~(RT_HF_PERSON | RT_HF_NEON_SIGN | RT_HF_BACKFACE));
 // sf:RT_REFINE+
-    r.emissive = rt_own_light(m_hit);
+    // (`lights_out`) a material's light is a lamp's, a sign's or a screen's: out for the
+        // rays as for the drawn picture
+        r.emissive = rt_own_light(m_hit) * (1.0 - look.sources.x);
 // sf:end
     // Decode kit facade neon & backlit signs (`draw.wgsl` `fc_glow` / `sgn_sign`) from packed
     // vertex normal word 3 so glowing neon blade/fascia signs reflect vividly on wet streets and glass.
@@ -1991,7 +1993,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
 // sf:UV0_MAPS-
         let is_tex_em = (m_hit.flags & RT_F_TEXTURED) != 0u;
 // sf:end
-        r.emissive = rt_extract_material_emissive(m_hit, r.albedo, n.y, is_tex_em);
+        r.emissive = rt_extract_material_emissive(m_hit, r.albedo, n.y, is_tex_em) * (1.0 - look.sources.x);
     }
     // Modelled panes keep their painted tint and glass response. Neither
     // they nor their masonry and trim receive a synthetic office grid at night.
