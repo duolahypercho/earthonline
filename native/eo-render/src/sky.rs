@@ -1778,6 +1778,7 @@ struct State {
     /// Whether any local light is lit this frame (street lamps, vehicle lamps or
     /// a bore's lamps, with the lights on): the lit fog has nothing to scatter otherwise.
     lights_live: bool,
+    lamp_points: std::sync::Arc<Vec<crate::probe_grid::LampPoint>>,
     /// (`--idle-lamp-maps-rest`) this frame's gather numbers, and the shop records that get maps.
     map_sources: Option<crate::lamp_maps_rest::Sources>,
     practicals: Vec<crate::lamp_maps_rest::Practical>,
@@ -2915,6 +2916,7 @@ impl SkyGpu {
                 cpu_meter_read: false,
                 dive: false,
                 lights_live: false,
+                lamp_points: Default::default(),
                 map_sources: None,
                 practicals: Vec::new(),
                 sprites_live: false,
@@ -3755,8 +3757,14 @@ impl SkyGpu {
         Some(place)
     }
 
+    /// The lamps as last written, for what is lit by them (probe_grid.rs `LampPoint`).
+    pub(crate) fn lamp_points(&self) -> std::sync::Arc<Vec<crate::probe_grid::LampPoint>> {
+        self.state.lock().unwrap().lamp_points.clone()
+    }
+
     fn write_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
         let mut s = self.state.lock().unwrap();
+        s.lamp_points = std::sync::Arc::new(lights.iter().map(crate::probe_grid::LampPoint::of).collect());
         s.has_interior_shops = lights.iter().any(|l| crate::shop_lights::gathers_interior(l, self.source_lighting));
         s.practicals = crate::lamp_maps_rest::practicals(lights);
         // (`--indoor-white`) the rooms' lamps, for the eye's white at night
