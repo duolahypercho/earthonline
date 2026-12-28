@@ -400,7 +400,10 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         // white where a night street photograph holds it at about 0.01 (sky_resolve.wgsl gives the
         // sky back what this takes)
         // (a room has its own meter: none of the street camera's long exposure there)
-        c = c * exp2((2.7 - 1.9 * skyu.fog2.w) * skyu.fog2.z * sky_dark_weight(skyu.atmo.y) * (1.0 - room_w));
+        // (`--night-exposure`) a street that is already lit takes no second lift: the meter has
+        // exposed for its ground
+        let lit_street = clamp(skyu.fog2.w, 0.0, 1.0) * CAM_NIGHT_EXPOSURE * smoothstep(2.0, 6.0, -degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0))));
+        c = c * exp2((2.7 - 1.9 * skyu.fog2.w) * skyu.fog2.z * sky_dark_weight(skyu.atmo.y) * (1.0 - room_w) * (1.0 - lit_street));
     }
 
     // 4. Restrained coated-prime cos^4 optical falloff (~10% at 16:9 corners).
