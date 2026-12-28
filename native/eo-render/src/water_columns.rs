@@ -65,10 +65,8 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
         return Lists { records, crossing };
     }
     let step = std::f32::consts::TAU / WEDGES as f32;
-    // per wedge: the kept (score, lamp, its candela toward the eye)
-    let mut kept: Vec<Vec<(f32, u32, f32, f32)>> = vec![Vec::with_capacity(KEPT); WEDGES];
-    // per wedge, the rest: summed colour x candela, weight, distance, height
-    let mut rest = vec![[0f32; 6]; WEDGES];
+    // every lamp's column as seen from this eye
+    let mut columns = Vec::with_capacity(lamps.len());
     for (i, l) in lamps.iter().enumerate() {
         let hl = l.pos[1] - sea_y;
         let (dx, dz) = (l.pos[0] - eye[0], l.pos[2] - eye[2]);
@@ -103,18 +101,60 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
         let half = 2.0 * slope[1] * he.atan2(xn) / (1.0 / xn + 1.0 / (dist - xn).max(1.0));
         let angle = (3.0 * half / xn).clamp(step, WIDEST);
         let az = dz.atan2(dx).rem_euclid(std::f32::consts::TAU);
-        let home = (az / step) as usize % WEDGES;
         let first = ((az - angle) / step).floor() as i64;
         let last = ((az + angle) / step).floor() as i64;
-        for n in first..=last {
-            let w = n.rem_euclid(WEDGES as i64) as usize;
+        // its light's shares over those wedges: a tent about its bearing
+        let tent = |n: i64| (1.0 - ((n as f32 + 0.5) * step - az).abs() / (angle + step)).max(0.0);
+        let whole: f32 = (first..=last).map(tent).sum();
+        columns.push(Column { lamp: i as u32, cd, strength, angle, az, first, last, whole, dist, hl });
+    }
+    let wrap = |n: i64| n.rem_euclid(WEDGES as i64) as usize;
+    let tent = |c: &Column, n: i64| (1.0 - ((n as f32 + 0.5) * step - c.az).abs() / (c.angle + step)).max(0.0) / c.whole;
+    // the light lying in each wedge, all columns together
+    let mut lying = vec![0f32; WEDGES];
+    for c in &columns {
+        for n in c.first..=c.last {
+            lying[wrap(n)] += c.strength * tent(c, n);
+        }
+    }
+    // per wedge: the kept (score, lamp, its candela toward the eye, angle)
+    let mut kept: Vec<Vec<(f32, u32, f32, f32)>> = vec![Vec::with_capacity(KEPT); WEDGES];
+    // per wedge, the rest: summed colour x candela, weight, distance, height
+    let mut rest = vec![[0f32; 6]; WEDGES];
+    for c in &columns {
+        let l = &lamps[c.lamp as usize];
+        // a column of its own only as far as it stands out of those that
+        // overlap it; in a crowd every lamp goes into the shimmer. (At most
+        // about 16 can each be a sixteenth of the light over one width, so the
+        // cap seldom has to choose, and no wedge's choice differs from its
+        // neighbour's: that difference is a hard edge.)
+        let over: f32 = (c.first..=c.last).map(|n| lying[wrap(n)]).sum();
+        let own = smooth(OWN_FROM, OWN_WHOLE, c.strength / over.max(1e-30));
+        for n in c.first..=c.last {
+            let w = wrap(n);
             crossing[w] += 1;
-            let off = if w == home { 0.0 } else { ((n as f32 + 0.5) * step - az).abs() };
-            let score = strength * (-0.5 * (off / (angle / 3.0)).powi(2)).exp();
+            let share = tent(c, n);
+            let mut add_rest = |part: f32, cd: f32, lamp: &FarLamp, strength: f32, dist: f32, hl: f32| {
+                let r = &mut rest[w];
+                for k in 0..3 {
+                    r[k] += lamp.color[k] * cd * part;
+                }
+                let weight = strength * part;
+                r[3] += weight;
+                r[4] += weight * dist;
+                r[5] += weight * hl;
+            };
+            add_rest(share * (1.0 - own), c.cd, l, c.strength, c.dist, c.hl);
+            if own <= 0.0 {
+                continue;
+            }
+            let off = ((n as f32 + 0.5) * step - c.az).abs();
+            let score = c.strength * own * (-0.5 * (off / (c.angle / 3.0)).powi(2)).exp();
+            let mine = (score, c.lamp, c.cd * own, c.angle);
             let list = &mut kept[w];
             let mut out = None;
             if list.len() < KEPT {
-                list.push((score, i as u32, cd, angle));
+                list.push(mine);
             } else {
                 let mut low = 0;
                 for k in 1..KEPT {
@@ -123,24 +163,17 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
                     }
                 }
                 if score > list[low].0 {
-                    out = Some(std::mem::replace(&mut list[low], (score, i as u32, cd, angle)));
+                    out = Some(std::mem::replace(&mut list[low], mine));
                 } else {
-                    out = Some((score, i as u32, cd, angle));
+                    out = Some(mine);
                 }
             }
-            // what drops out is summed once, in the wedge it stands in
-            if let Some((score, j, cd, _)) = out {
+            // what the cap turns away joins the shimmer where it was turned away
+            if let Some((_, j, cd, angle)) = out {
                 let o = &lamps[j as usize];
                 let (ox, oz) = (o.pos[0] - eye[0], o.pos[2] - eye[2]);
-                if (oz.atan2(ox).rem_euclid(std::f32::consts::TAU) / step) as usize % WEDGES == w {
-                    let r = &mut rest[w];
-                    for c in 0..3 {
-                        r[c] += o.color[c] * cd;
-                    }
-                    r[3] += score;
-                    r[4] += score * ox.hypot(oz);
-                    r[5] += score * (o.pos[1] - sea_y);
-                }
+                let part = step / (2.0 * angle);
+                add_rest(part.min(1.0), cd, o, c.strength, ox.hypot(oz), o.pos[1] - sea_y);
             }
         }
     }
@@ -181,6 +214,24 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
         }
     }
     Lists { records, crossing }
+}
+
+/// A lamp's share of the light over its column's width under which it has no
+/// column of its own, and at which its own column carries all of it.
+const OWN_FROM: f32 = 1.0 / 32.0;
+const OWN_WHOLE: f32 = 1.0 / 12.0;
+
+struct Column {
+    lamp: u32,
+    cd: f32,
+    strength: f32,
+    angle: f32,
+    az: f32,
+    first: i64,
+    last: i64,
+    whole: f32,
+    dist: f32,
+    hl: f32,
 }
 
 struct State {
@@ -301,6 +352,27 @@ mod tests {
         let angle = lists.records[WEDGES].pad;
         assert!(half(0.25 * xs) / (0.25 * xs) > 3.0 * half(xs) / xs);
         assert!(angle >= (3.0 * half(0.25 * xs) / (0.25 * xs)).min(WIDEST) - 1e-4, "{angle}");
+    }
+
+    /// The far shore from Twin Peaks: thousands of columns over one another
+    /// must be one shimmer, no lamp's own and no step between wedges.
+    #[test]
+    fn a_crowded_shore_is_one_shimmer_with_no_wedge_standing_out() {
+        let mut lamps = shore(20_000);
+        let eye = [0.0, 280.0, 0.0];
+        let lists = build(&lamps, eye, -0.55, None);
+        let light = |l: &Lists, w: usize| (0..l.records[w].pos[1] as usize).map(|k| l.records[WEDGES + w * SLOTS + k]).map(|r| r.color[0] * r.candela).sum::<f32>();
+        // the middle of the shore, away from its ends
+        let middle: Vec<usize> = (0..60).chain(WEDGES - 60..WEDGES).collect();
+        let kept: usize = middle.iter().map(|&w| lists.records[w].pos[1] as usize - lists.records[w].pos[2] as usize).sum();
+        assert_eq!(kept, 0, "a lamp among thousands has no column of its own");
+        let mean = middle.iter().map(|&w| light(&lists, w)).sum::<f32>() / middle.len() as f32;
+        let worst = middle.iter().map(|&w| (light(&lists, w) - light(&lists, (w + 1) % WEDGES)).abs()).fold(0.0, f32::max);
+        assert!(worst < 0.06 * mean, "a step of {worst} on {mean}");
+        // one far brighter lamp among them keeps its column, listed as on its own
+        lamps.push(FarLamp { pos: [2300.0, 20.0, 0.0], candela: 2.0e6, color: [1.0; 3], pad: 0.0 });
+        let lists = build(&lamps, eye, -0.55, None);
+        assert!(lists.records[0].pos[1] - lists.records[0].pos[2] >= 1.0);
     }
 
     #[test]
