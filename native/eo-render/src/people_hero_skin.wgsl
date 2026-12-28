@@ -357,6 +357,11 @@ struct HeroSkinSample {
 
 fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bool, for_sss_mask: bool, sky_seal: f32) -> HeroSkinSample {
     let pixel_span = vec2<f32>(length(dpdx(in.world_thick.xyz)), length(dpdy(in.world_thick.xyz)));
+    // (`--cloth-detail`) the screen steps, taken before any branch
+    let cloth_dpx = dpdx(in.world_thick.xyz);
+    let cloth_dpy = dpdy(in.world_thick.xyz);
+    let cloth_dlx = dpdx(in.head_local_ao.xyz);
+    let cloth_dly = dpdy(in.head_local_ao.xyz);
     let mat = h_materials[hero_mat_id(in.packed_tag)];
     let vflags = hero_vflags(in.packed_tag);
     let hd_layer = hero_hd_layer(in.hero_aux);
@@ -1538,6 +1543,13 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
     // `HERO_SSS_FAR_M`, where the pass (people_hero.rs `encode_ssss`) is left out and the skin
     // carries its own specular again.
     out.sss_strength = out.sss_strength * (1.0 - smoothstep(HERO_SSS_FAR_M - 2.0, HERO_SSS_FAR_M, dist));
+    if (out.is_cloth && (mat.flags & HERO_M_ATLAS) != 0u) {
+        let n0 = out.n_diff;
+        let relief = hero_cloth_detail(n0, cloth_dpx, cloth_dpy, slot, in.uv, in.head_local_ao.xyz, cloth_dlx, cloth_dly);
+        out.n_diff = relief.xyz;
+        out.n_spec = normalize(out.n_spec + (relief.xyz - n0));
+        out.albedo *= relief.w;
+    }
     return out;
 }
 

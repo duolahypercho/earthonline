@@ -982,6 +982,12 @@ fn generated_face(uv: vec2f) -> bool {
             let cloth_uv = (in.uv - vec2(0.5, 0.0)) * 2.0;
             s.albedo = dress_cloth(alb.rgb, code, cloth_uv, in.local, dist);
             s.albedo *= fabric_thread(in.local, footprint);
+            if (CLOSET_DETAIL) {
+                let relief = cloth_relief(s.n, dpx, dpy, in.local, rail_dx, rail_dy);
+                s.n = relief.xyz;
+                s.albedo *= relief.w;
+                s.rough = max(s.rough, 0.84);
+            }
         } else if (code != 0u && in.uv.x > 0.25 && in.uv.x < 0.5 && in.uv.y < 0.25) {
             let tone = f32((code >> 12u) & 7u) / 7.0;
             s.albedo *= mix(vec3(0.81, 0.68, 0.64), vec3(1.93, 1.48, 1.23), tone);
@@ -1136,7 +1142,10 @@ pub(crate) fn city_wardrobe(source: String, on: bool) -> String {
     if !on {
         return source;
     }
-    crate::people_surface::wardrobe(source.replace("CLOSET_CITY: bool = false;", "CLOSET_CITY: bool = true;"), crate::people_surface::on())
+    crate::cloth_detail::wardrobe(
+        crate::people_surface::wardrobe(source.replace("CLOSET_CITY: bool = false;", "CLOSET_CITY: bool = true;"), crate::people_surface::on()),
+        crate::cloth_detail::on(),
+    )
 }
 
 /// (`--hair-break`, with `--people-variety`; off by default) the crowd's hair in

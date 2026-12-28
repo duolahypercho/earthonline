@@ -60,8 +60,9 @@ pub(super) fn source(on: bool) -> String {
 
 fn source_with(on: bool, city: bool) -> String {
     const SIGNATURE: &str = "fn hero_cloth_color(base: vec3f, slot: u32, uv: vec2f, rest: vec3f, dist: f32) -> vec3f";
+    const DETAIL: &str = "fn hero_cloth_detail(n: vec3f, dpx: vec3f, dpy: vec3f, slot: u32, uv: vec2f, rest: vec3f, dlx: vec3f, dly: vec3f) -> vec4f";
     if !on {
-        return format!("{SIGNATURE} {{ return base; }}");
+        return format!("{SIGNATURE} {{ return base; }}\n{DETAIL} {{ return vec4f(n, 1.0); }}");
     }
     // (`--people-variety`) the crowd's city colours here too, and its hair
     let wardrobe = crate::agents::city_wardrobe(crate::wgsl!("../wardrobe.wgsl").to_string(), city);
@@ -81,6 +82,13 @@ fn closet_hair({hair}
     }}
     return dress_cloth(base, code, (uv - vec2f(0.5, 0.0)) * 2.0, rest - outfit.xyz, dist);
 }}
+{DETAIL} {{
+    let outfit = hframe.outfits[slot];
+    if (!CLOSET_DETAIL || u32(outfit.w) == 0u || uv.x <= 0.5 || uv.y >= 0.5) {{
+        return vec4f(n, 1.0);
+    }}
+    return cloth_relief(n, dpx, dpy, rest - outfit.xyz, dlx, dly);
+}}
 "#)
 }
 
@@ -92,7 +100,7 @@ mod tests {
     /// clothes and hair is valid WGSL.
     #[test]
     fn people_wardrobe_city_colors_validate() {
-        let text = format!("struct H {{ outfits: array<vec4f, 64> }}\nvar<private> hframe: H;\n{}", source_with(true, true));
+        let text = format!("struct H {{ outfits: array<vec4f, 64> }}\nvar<private> hframe: H;\n{}", crate::cloth_detail::wardrobe(source_with(true, true), true));
         assert!(text.contains("CLOSET_CITY: bool = true;") && text.contains("return closet_hair(code)"));
         let module = wgpu::naga::front::wgsl::parse_str(&text).expect("parses");
         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).expect("validates");

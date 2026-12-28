@@ -132,6 +132,68 @@ fn dress_cloth(base: vec3<f32>, code: u32, uv: vec2<f32>, p: vec3<f32>, dist: f3
 }
 
 // All fine detail is tied to the neutral surface. Limit it to close portraits.
+// (`--cloth-detail`, cloth_detail.rs) What the generated clothes' geometry
+// lacks, over the bind pose (metres, A-pose): folds at the elbows, waist, knees
+// and ankles, a collar, a waistband, cuffs and a soft drape.
+const CLOSET_DETAIL: bool = false;
+fn cloth_grain(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let h = vec4<f32>(dot(i, vec3<f32>(1.0, 57.0, 113.0))) + vec4<f32>(0.0, 1.0, 57.0, 58.0);
+    let a = fract(sin(h) * 43758.5453);
+    let b = fract(sin(h + 113.0) * 43758.5453);
+    return mix(mix(mix(a.x, a.y, u.x), mix(a.z, a.w, u.x), u.y), mix(mix(b.x, b.y, u.x), mix(b.z, b.w, u.x), u.y), u.z);
+}
+
+fn cloth_bell(x: f32, at: f32, half: f32) -> f32 {
+    let t = (x - at) / half;
+    return exp(-t * t);
+}
+
+// x: height off the body (m). y: how much a seam or edge darkens.
+fn cloth_height(p: vec3<f32>) -> vec2<f32> {
+    let shoulder = vec2<f32>(0.185, 1.435);
+    let along = vec2<f32>(0.603, 1.061) - shoulder;
+    let q = vec2<f32>(abs(p.x), p.y) - shoulder;
+    let u = clamp(dot(q, along) / dot(along, along), 0.0, 1.0);
+    let arm = (1.0 - smoothstep(0.06, 0.09, length(q - along * u))) * smoothstep(0.16, 0.20, abs(p.x));
+    let body = 1.0 - arm;
+    let wobble = cloth_grain(p * 23.0) * 4.0;
+    var h = (cloth_grain(p * vec3<f32>(19.0, 8.0, 19.0)) - 0.5) * 0.006;
+    var dark = 0.0;
+    h += arm * cloth_bell(u, 0.52, 0.12) * 0.005 * sin(u * 150.0 + wobble);
+    h += arm * smoothstep(0.90, 0.93, u) * 0.003;
+    dark += arm * cloth_bell(u, 0.90, 0.010) * 0.25;
+    h += body * cloth_bell(p.y, 1.07, 0.06) * 0.0045 * sin(p.y * 180.0 + 11.0 * p.x + wobble);
+    h += body * cloth_bell(p.y, 0.995, 0.012) * 0.004;
+    dark += body * cloth_bell(p.y, 0.972, 0.006) * 0.3;
+    h += body * cloth_bell(p.y, 0.50, 0.08) * 0.005 * sin(p.y * 165.0 + 14.0 * p.x + wobble);
+    h += body * cloth_bell(p.y, 0.14, 0.05) * 0.005 * sin(p.y * 220.0 + wobble);
+    let neck = 1.0 - smoothstep(0.085, 0.11, length(p.xz));
+    h += neck * cloth_bell(p.y, 1.452, 0.012) * 0.005;
+    dark += neck * cloth_bell(p.y, 1.434, 0.006) * 0.25;
+    return vec2<f32>(h, dark);
+}
+
+// The normal `n` bumped by the folds: `dpx`, `dpy` the surface's screen steps,
+// `dlx`, `dly` the bind position's; w: what the albedo is to be multiplied by.
+fn cloth_relief(n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, p: vec3<f32>, dlx: vec3<f32>, dly: vec3<f32>) -> vec4<f32> {
+    // folds about 3.5 cm apart go to their mean once a pixel is near a third of that
+    let resolved = 1.0 - smoothstep(0.006, 0.016, max(length(dpx), length(dpy)));
+    let h0 = cloth_height(p);
+    let mottle = 0.93 + 0.14 * cloth_grain(p * 95.0);
+    let shade = mix(1.0, (1.0 + clamp(h0.x * 28.0, -0.14, 0.08)) * (1.0 - h0.y) * mottle, resolved);
+    let r1 = cross(dpy, n);
+    let r2 = cross(n, dpx);
+    let det = dot(dpx, r1);
+    if (abs(det) < 1e-14 || resolved <= 0.0) {
+        return vec4<f32>(n, shade);
+    }
+    let grad = sign(det) * ((cloth_height(p + dlx).x - h0.x) * r1 + (cloth_height(p + dly).x - h0.x) * r2);
+    return vec4<f32>(normalize(abs(det) * n - grad * resolved), shade);
+}
+
 fn skin_grain(p: vec3<f32>) -> f32 {
     var q = fract(floor(p * 950.0) * vec3(0.1031, 0.1030, 0.0973));
     q += dot(q, q.yzx + 33.33);
