@@ -3,10 +3,10 @@
  "rule": 2,
  "note": "static: a site is one place in code that begins a pass; a site may run many times a frame or not at all.",
  "counts": {
-  "sites": 179,
+  "sites": 180,
   "timed": 17,
   "conditional": 130,
-  "untimed": 31,
+  "untimed": 32,
   "unknown": 1
  },
  "by_file": {
@@ -115,6 +115,12 @@
   "native/eo-render/src/rt_contact.rs": {
    "timed": 0,
    "conditional": 0,
+   "untimed": 1,
+   "unknown": 0
+  },
+  "native/eo-render/src/rt_gi.rs": {
+   "timed": 0,
+   "conditional": 4,
    "untimed": 1,
    "unknown": 0
   },
@@ -397,12 +403,6 @@
   "native/eo-render/src/rt_dynamic_lights.rs": {
    "timed": 0,
    "conditional": 1,
-   "untimed": 0,
-   "unknown": 0
-  },
-  "native/eo-render/src/rt_gi.rs": {
-   "timed": 0,
-   "conditional": 4,
    "untimed": 0,
    "unknown": 0
   },
@@ -1432,12 +1432,19 @@
    "file": "native/eo-render/src/rt_gi.rs",
    "n": 3,
    "kind": "compute",
+   "label": "Lumen window rays",
+   "timer": "untimed"
+  },
+  {
+   "file": "native/eo-render/src/rt_gi.rs",
+   "n": 4,
+   "kind": "compute",
    "label": "Lumen probe integrate",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/rt_gi.rs",
-   "n": 4,
+   "n": 5,
    "kind": "compute",
    "label": "rt-gi",
    "timer": "conditional"
