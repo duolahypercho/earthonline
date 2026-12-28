@@ -1627,7 +1627,7 @@ mod tests {
     fn source_lighting_cluster_bound() {
         use crate::look::{ShaderFeatures, sf_select, with_shader_features};
         use crate::sky;
-        assert_eq!((sky::CLUSTER_CAP, sky::FRAME_LIGHT_CAP), (32, 1024));
+        assert_eq!((sky::CLUSTER_CAP, sky::FRAME_LIGHT_CAP), (64, 1024));
         for source_lighting in [false, true] {
             for photoreal in [false, true] {
                 let f = ShaderFeatures { source_lighting, photoreal, garage_lights: photoreal, ..ShaderFeatures::NONE };
