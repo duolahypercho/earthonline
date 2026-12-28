@@ -1920,7 +1920,7 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
     }
     // (`--night-colors`) a lit street lights the fronts beside it: the far lamp map's light on the
     // ground just out from the wall, a share of it up the first two or three storeys (INFERRED)
-    if (!LK_FL_ON && skyu.fog2.z > 0.0 && abs(n.y) < 0.4 && skyu.spare.w > 0.0) {
+    if (!LK_FL_ON && !TRUE_SOURCES && skyu.fog2.z > 0.0 && abs(n.y) < 0.4 && skyu.spare.w > 0.0) {
         let dark = sky_dark_weight(look.sun.y);
         if (dark > 0.0) {
             let street = in.world.xz + n.xz * 7.0;

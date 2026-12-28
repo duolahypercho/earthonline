@@ -3905,6 +3905,11 @@ impl SkyGpu {
         // Lamp tables and the vehicle gather belong to the parked city.
         // Preserve authored options so returning restores the next frame.
         let mut o = s.opts;
+        // (`lights_out`, true_sources.rs) no lamp of any list, near or far, and no cached lamp light
+        if crate::true_sources::lights_out() {
+            o.lights = false;
+            crate::light_by_cause::everywhere(crate::light_by_cause::LAMP);
+        }
         s.regional = regional;
         if regional {
             o.lights = false;
@@ -4695,6 +4700,13 @@ impl SkyGpu {
             glow_l,
             drs,
         };
+        // (`lights_out`) the sun, the moon, the sky's light and the far lamps' map at zero
+        if crate::true_sources::lights_out() {
+            for v in [&mut u.sun_rad, &mut u.amb_top, &mut u.amb_base, &mut u.twi, &mut u.spare] {
+                v[..3].fill(0.0);
+            }
+            u.spare[3] = 0.0;
+        }
         if bore_open_loop.is_some() || s.portal_meter.lift_ev > 0.0 {
             if camera_on(&o) && crate::structures::portal_exposure_enabled() {
                 s.portal_meter.update(&mut u, bore_open_loop.is_some(), exposure, terms.exposure_target, target, alt);

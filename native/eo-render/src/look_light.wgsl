@@ -287,7 +287,7 @@ fn lk_far_lamp(xz: vec2<f32>) -> vec4<f32> {
 // of the street's illuminance on the upright face at the pavement, gone by 12 m up. Radiance
 // per albedo; `up` metres above the building's foot.
 fn lk_far_wall_light(world: vec3<f32>, n: vec3<f32>, up: f32) -> vec3<f32> {
-    if (!CL_ON || LK_FL_ON || skyu.spare.w <= 0.0 || up < -1.0 || up > 12.0) {
+    if (!CL_ON || TRUE_SOURCES || LK_FL_ON || skyu.spare.w <= 0.0 || up < -1.0 || up > 12.0) {
         return vec3<f32>(0.0);
     }
     let vz = dot(world - skyu.eye.xyz, skyu.cam_fwd.xyz);
@@ -322,7 +322,7 @@ const LK_FL_FRONT: f32 = 0.2;
 const LK_FL_FRONT_M: vec2<f32> = vec2<f32>(7.0, 12.0);
 
 fn lk_lamp_front(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    if (!LK_FL_ON || skyu.spare.w <= 0.0 || abs(n.y) > 0.5) {
+    if (!LK_FL_ON || TRUE_SOURCES || skyu.spare.w <= 0.0 || abs(n.y) > 0.5) {
         return vec3<f32>(0.0);
     }
     let at = world.xz + n.xz * LK_FL_OUT_M;
@@ -392,7 +392,7 @@ fn lk_far_street_light(world: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
 // sf:end
     lk_far_street_done = true;
     var traffic = vec3<f32>(0.0);
-    if (CL_ON) {
+    if (CL_ON && !TRUE_SOURCES) {
         // the street's mean light where the pools fall short of it, and on an arterial the
         // traffic's head lamps (white, 6 lux over the carriageway) and tail lamps (red)
         let art = cl_arterial(world.xz);
@@ -2734,7 +2734,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // the playable house (`--house-*`, SF_HOUSE): inside, the room's daylight transfer
     // or its measured irradiance; outside, the measured site irradiance.
     // LIGHT-LEDGER(house-room-floor): a room never under 30 % of the outdoor light.
-    let hr_floor = select(0.30, 0.0, SF_TRUE_DARK);
+    let hr_floor = select(0.30, 0.0, SF_TRUE_DARK || TRUE_SOURCES);
     let indoor_field = (hr_floor + (1.0 - hr_floor) * sqrt(room_daylight)) * vec3<f32>(1.0, 0.92, 0.80);
     if (SF_HOUSE && (measured_room || room_enclosure > 0.0 || measured_front > 0.0)) {
         irr = select(irr * mix(vec3<f32>(1.0), indoor_field, room_enclosure), room_diffuse * LK_PI, measured_room);
@@ -2766,6 +2766,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:INTERIOR_VOLUMES&!ENCLOSED_LIGHT+
         iv_base = select(max(lk_luma(irr) * 0.18, 0.030 / max(look.key.w, 0.25)), iv_ambient_floor_of(iv, world.y).w, iv_ambient_floor_of(iv, world.y).w > 0.0);
 // sf:INTERIOR_VOLUMES+
+        // (`--true-sources`) no authored ambient: a room has what reaches it
+        if (TRUE_SOURCES) {
+            iv_base = 0.0;
+        }
         var iv_floor_col = mix(iv_ambient_floor_of(iv, world.y).rgb * 0.90, iv_ambient_floor_of(iv, world.y).rgb * 1.08, n.y * 0.5 + 0.5) * iv_base;
         if (SF_STATION_PATINA && world.y < 1.8) {
             // Strip flat room-filling ambient wash: warm-neutral stone shadow bounce on concourse

@@ -6308,7 +6308,7 @@ fn shade(in: VOut) -> vec4<f32> {
     // (splash and runoff are outdoors: none on a room's plaster under `--rooms-by-traced-light`)
     if (house_bit(objects[in.object].kind, LIMEWASH_BIT) && !(HS_ROOM_TRACED && ivf_room())) {
         let exposure = clamp((in.color.b * 255.0 - 3.0) / 55.0, 0.0, 1.0);
-        if (house_bit(objects[in.object].kind, COURTYARD_BOUNCE_BIT)) {
+        if (!TRUE_SOURCES && house_bit(objects[in.object].kind, COURTYARD_BOUNCE_BIT)) {
             let stain = exposure * st_noise(in.world.xy*5.5);
             s.albedo *= mix(vec3<f32>(1.),vec3<f32>(.45,.35,.22),stain);
         } else {
@@ -6462,7 +6462,7 @@ fn shade(in: VOut) -> vec4<f32> {
         s.albedo *= 0.97 + 0.057 * st_noise(plane * 2.8) + 0.025 * st_noise(plane * 62.0);
     }
 // sf:SOURCE_LIGHTING-
-    if (house_bit(objects[in.object].kind, COURTYARD_BOUNCE_BIT)) {
+    if (!TRUE_SOURCES && house_bit(objects[in.object].kind, COURTYARD_BOUNCE_BIT)) {
         let upward = max(0.,n.y);
         let fill = (.033 + .039 * upward) * s.ao;
         rm_emit += s.albedo * fill * (look.hemi_sky.rgb + look.key.rgb*max(look.key_dir.y,0.));
@@ -6584,7 +6584,7 @@ fn shade(in: VOut) -> vec4<f32> {
             beam = look.key.rgb * back * lk_shadow(in.world, -n) * sky_cloud_transmittance(in.world);
         }
         let sky = look.hemi_sky.rgb + lk_sh(-n) * look.ambient.w;
-        rm_emit += s.albedo * (0.19 * beam + 0.21 * sky) / PI;
+        rm_emit += s.albedo * (0.19 * beam + 0.21 * sky) / PI * select(1.0, 0.0, TRUE_SOURCES);
         s.rough = max(s.rough, 0.87);
     }
     if (house_bit(objects[in.object].kind, QUILT_FIBRE_BIT)) {
@@ -7212,7 +7212,7 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:PHOTOREAL_CITY&!SOURCE_LIGHTING+
                 // Grazing night city-light rail glint so F-Market rails read cleanly into the foreground (card6 Pin 5)
                 let night_r = smoothstep(0.35, 0.75, skyu.night.z);
-                if (night_r > 0.01) {
+                if (night_r > 0.01 && !TRUE_SOURCES) {
                     let gr_r = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 3.2);
                     let r_var = 0.72 + 0.28 * st_noise(in.world.xz * 2.4 + vec2<f32>(3.1, 7.7));
                     rm_emit += vec3<f32>(0.96, 0.78, 0.54) * (0.068 * gr_r * r_var * night_r / max(look.key.w, 0.22));

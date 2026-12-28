@@ -658,8 +658,8 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             let day_out = smoothstep(0.02, 0.16, look.sun.y) * (1.0 - inside);
             let cool_sh = mix(vec3<f32>(1.0), mix(vec3<f32>(0.90, 0.97, 1.12), vec3<f32>(1.0), sky_vis), day_out);
             let hemi = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n.y * 0.5 + 0.5);
-            let hemi_floor = hemi * cool_sh * (select(0.24, 0.0, SF_PHOTOREAL || rc_live) * (1.0 - sky_vis) * (1.0 - inside));
-            let sh_floor = select(select(0.26, 0.08, SF_PHOTOREAL), 0.06, rc_live);
+            let hemi_floor = hemi * cool_sh * (select(0.24, 0.0, SF_PHOTOREAL || rc_live || TRUE_SOURCES) * (1.0 - sky_vis) * (1.0 - inside));
+            let sh_floor = select(select(select(0.26, 0.08, SF_PHOTOREAL), 0.06, rc_live), 0.0, TRUE_SOURCES);
             let e = s.v.rgb + hemi_floor + look.ambient.xyz * amb_scale + rc_sh(n) * cool_sh * ga.a * mix(sh_floor * (1.0 - inside), 1.0, sky_vis);
 // sf:end
 // sf:!INTERIOR_PBR&!INTERIOR_VOLUMES_ALL&!LIGHT_FIELD+
