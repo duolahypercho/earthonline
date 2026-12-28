@@ -271,7 +271,9 @@ mod tests {
         lib.meshes.push(GpuMesh { base_vertex: start as i32, first_index: first as u32,
             index_count: (lib.indices.len() - first) as u32, ..Default::default() });
         for seeded in [true, false] {
-            lib.materials[2] = if seeded { cloth } else { lib.materials[1] };
+            // the fixture's own dyed cloth (material 0) goes too when unseeded
+            lib.materials[0] = if seeded { cloth } else { lib.materials[1] };
+            lib.materials[2] = lib.materials[0];
             for people_wardrobe in [true, false] {
                 let features = HeroPeopleFeatures { people_wardrobe, ..HeroPeopleFeatures::NONE };
                 with_hero_features(features, || {
