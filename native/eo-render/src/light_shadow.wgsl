@@ -464,6 +464,9 @@ fn ls_vehicles(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!ls_in_clusters(h[0] + h[2] * r * 0.5, r * 0.6) && !ls_in_clusters(h[1] + h[2] * r * 0.5, r * 0.6)) {
         return;
     }
+    // (light_list.rs) a beam's shadow is asked for within this of the eye: the list holds every
+    // such car, so which of them it holds does not depend on arrival
+    if (d >= LS_CAND_NEAR_M) { return; }
     let k = atomicAdd(&ls_lists[LS_CAND_WORD], 1u);
     if (k < LS_CAND_CAP) {
         ls_cand[k] = vec2<u32>(bitcast<u32>(d * d), i);
@@ -523,6 +526,8 @@ fn ls_planes(r: u32, t: u32) {
 fn ls_pair_less(a: vec2<u32>, b: vec2<u32>) -> bool {
     return a.x < b.x || (a.x == b.x && a.y < b.y);
 }
+
+const LS_CAND_NEAR_M: f32 = 150.0;
 
 @compute @workgroup_size(1)
 fn ls_select() {

@@ -56,6 +56,15 @@ var<workgroup> rdi_tile_min: array<vec3<f32>, 64>;
 var<workgroup> rdi_tile_max: array<vec3<f32>, 64>;
 var<workgroup> rdi_tile_lights: array<u32, 64>;
 var<workgroup> rdi_tile_count: atomic<u32>;
+// (light_list.rs `ranked`) a tile's candidates by their light at its middle, in half stops
+var<workgroup> rdi_tile_hist: array<atomic<u32>, 64>;
+var<workgroup> rdi_tile_cut: u32;
+
+fn rdi_tile_bin(li: RtLocalLight, mid: vec3<f32>) -> u32 {
+    let d = li.pos - mid;
+    let e = li.intensity / (dot(d, d) + 1.0);
+    return u32(clamp((16.0 - log2(max(e, 1e-9))) * 2.0, 0.0, 63.0));
+}
 
 // Group 1: per-frame inputs (uniform + full-res G-buffer & depth).
 @group(1) @binding(0) var<uniform> rdi: RestirUniform;
@@ -565,6 +574,7 @@ fn restir_initial(
     if (tid == 0u) {
         atomicStore(&rdi_tile_count, 0u);
     }
+    atomicStore(&rdi_tile_hist[tid], 0u);
     workgroupBarrier();
 
     // 64-thread parallel tree reduction to `rdi_tile_min[0]` / `rdi_tile_max[0]`.
@@ -581,15 +591,43 @@ fn restir_initial(
     let tile_max = rdi_tile_max[0];
     let tile_has_surf = tile_min.x <= tile_max.x;
     let n_lights = rdi_light_count();
+    let tile_mid = 0.5 * (tile_min + tile_max);
     if (tile_has_surf && n_lights > 0u) {
         for (var l_idx = tid; l_idx < n_lights; l_idx = l_idx + 64u) {
             let li = rdi_light_at(l_idx);
             if (!rdi_light_eligible(li)) {
                 continue;
             }
-            let closest = clamp(li.pos, tile_min, tile_max);
-            let d = li.pos - closest;
+            let d = li.pos - clamp(li.pos, tile_min, tile_max);
             if (dot(d, d) < li.range * li.range) {
+                atomicAdd(&rdi_tile_hist[rdi_tile_bin(li, tile_mid)], 1u);
+            }
+        }
+    }
+    workgroupBarrier();
+    if (tid == 0u) {
+        var cum = 0u;
+        var cut = 64u;
+        for (var b = 0u; b < 64u; b = b + 1u) {
+            let v = atomicLoad(&rdi_tile_hist[b]);
+            if (cum + v > RDI_TILE_MAX_LIGHTS) {
+                cut = b;
+                break;
+            }
+            cum = cum + v;
+        }
+        // a first bin larger than the list keeps what it can
+        rdi_tile_cut = select(cut, 64u, cum == 0u);
+    }
+    let cut = workgroupUniformLoad(&rdi_tile_cut);
+    if (tile_has_surf && n_lights > 0u) {
+        for (var l_idx = tid; l_idx < n_lights; l_idx = l_idx + 64u) {
+            let li = rdi_light_at(l_idx);
+            if (!rdi_light_eligible(li)) {
+                continue;
+            }
+            let d = li.pos - clamp(li.pos, tile_min, tile_max);
+            if (dot(d, d) < li.range * li.range && rdi_tile_bin(li, tile_mid) < cut) {
                 let slot = atomicAdd(&rdi_tile_count, 1u);
                 if (slot < RDI_TILE_MAX_LIGHTS) {
                     rdi_tile_lights[slot] = l_idx;

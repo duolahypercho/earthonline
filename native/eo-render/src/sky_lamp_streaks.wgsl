@@ -82,6 +82,11 @@ fn ls_bin(q: f32, qmax: f32) -> u32 {
     return min(u32(max(log2(qmax / q), 0.0) * 4.0), LS_BINS - 1u);
 }
 
+/// Where in its bin a car's brightness stands (0 the brightest).
+fn ls_step(q: f32, qmax: f32) -> u32 {
+    return min(u32(fract(max(log2(qmax / q), 0.0) * 4.0) * 32.0), 31u);
+}
+
 /// Car `i`'s two rear lamps as the `k`th car picked: their records past the
 /// frame list's cap, their indices at the streak list's word `at` on.
 fn ls_write(k: u32, i: u32, at: u32) {
@@ -106,10 +111,14 @@ fn ls_write(k: u32, i: u32, at: u32) {
     }
 }
 
+var<workgroup> ls_sub: array<atomic<u32>, 32>;
+var<workgroup> ls_sub_cut: u32;
+
 @compute @workgroup_size(256)
 fn lights_lamp_streaks(@builtin(local_invocation_index) lid: u32) {
     if (lid < LS_BINS) {
         atomicStore(&ls_hist[lid], 0u);
+        atomicStore(&ls_sub[lid % 32u], 0u);
     }
     if (lid == 0u) {
         atomicStore(&ls_qmax, 0u);
@@ -134,18 +143,43 @@ fn lights_lamp_streaks(@builtin(local_invocation_index) lid: u32) {
     workgroupBarrier();
     if (lid == 0u) {
         var cum = 0u;
-        var cut = LS_BINS - 1u;
+        var cut = LS_BINS;
         for (var b = 0u; b < LS_BINS; b = b + 1u) {
-            cum = cum + atomicLoad(&ls_hist[b]);
-            if (cum >= LS_CARS) {
+            let v = atomicLoad(&ls_hist[b]);
+            if (cum + v > LS_CARS) {
                 cut = b;
                 break;
             }
+            cum = cum + v;
         }
-        // every car fits: all of them
-        ls_cut = select(cut, LS_BINS, cum < LS_CARS);
+        ls_cut = cut;
     }
     let cut = workgroupUniformLoad(&ls_cut);
+    // (light_list.rs `ranked`) the cut bin's cars by where in it they stand: whole steps that fit
+    for (var i = lid; i < n; i = i + 256u) {
+        let q = ls_q(i);
+        if (q > 0.0 && ls_bin(q, qmax) == cut) {
+            atomicAdd(&ls_sub[ls_step(q, qmax)], 1u);
+        }
+    }
+    workgroupBarrier();
+    if (lid == 0u) {
+        var cum = 0u;
+        for (var b = 0u; b < min(cut, LS_BINS); b = b + 1u) {
+            cum = cum + atomicLoad(&ls_hist[b]);
+        }
+        var sub = 0u;
+        for (var k = 0u; k < 32u; k = k + 1u) {
+            let v = atomicLoad(&ls_sub[k]);
+            if (cum + v > LS_CARS) {
+                break;
+            }
+            cum = cum + v;
+            sub = k + 1u;
+        }
+        ls_sub_cut = sub;
+    }
+    let sub_cut = workgroupUniformLoad(&ls_sub_cut);
     // the streak list (sky_streaks.wgsl, the dispatch before): its count, the rear lamps after its entries
     let g = skyu.lights.yzw;
     let list = g.x * g.y * g.z * (1u + LT_CAP);
@@ -153,7 +187,7 @@ fn lights_lamp_streaks(@builtin(local_invocation_index) lid: u32) {
     for (var i = lid; i < n; i = i + 256u) {
         let q = ls_q(i);
         let b = ls_bin(q, qmax);
-        if (q > 0.0 && (b < cut || (cut == 0u && b == 0u))) {
+        if (q > 0.0 && (b < cut || (b == cut && ls_step(q, qmax) < sub_cut))) {
             let k = atomicAdd(&ls_n, 1u);
             if (k < LS_CARS) {
                 ls_write(k, i, list + 1u + n0);
