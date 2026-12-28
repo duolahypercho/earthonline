@@ -63,6 +63,8 @@ pub struct Projector {
     pub spill: f64,
     /// A light inside a translucent skin (it reaches the skin's inner face: no N.L sign, no specular).
     pub interior: bool,
+    /// Where it aims on the stone and the face's outward normal there (an exterior flood).
+    pub face: Option<(V3, V3)>,
 }
 
 fn sub3(a: V3, b: V3) -> V3 {
@@ -92,7 +94,7 @@ fn aimed(at: V3, target: V3, surface_n: V3, lux: f64, inner_deg: f64, outer_deg:
     let d2 = dot3(d, d);
     let aim = unit3(d);
     let cos_i = (-dot3(aim, unit3(surface_n))).max(0.15);
-    Projector { at, aim, candela: lux * d2 / cos_i, inner_deg, outer_deg, spill, interior: false }
+    Projector { at, aim, candela: lux * d2 / cos_i, inner_deg, outer_deg, spill, interior: false, face: Some((target, unit3(surface_n))) }
 }
 
 /// Coit Tower's rig, about its shaft's foot (the base building's roof):
@@ -198,7 +200,7 @@ fn transamerica_rig(js: &LandmarksJs) -> Vec<Projector> {
             let y = spire * f;
             let r = half_at(y).max(0.5);
             let lux = SPIRE_GLOW_CD * PI / rho.max(0.05);
-            Projector { at: [cx, y, cz], aim: [0.0, 1.0, 0.0], candela: lux * r * r / 3.0, inner_deg: 80.0, outer_deg: 90.0, spill: 1.0, interior: true }
+            Projector { at: [cx, y, cz], aim: [0.0, 1.0, 0.0], candela: lux * r * r / 3.0, inner_deg: 80.0, outer_deg: 90.0, spill: 1.0, interior: true, face: None }
         })
         .collect()
 }
@@ -242,6 +244,11 @@ fn drum4(js: &LandmarksJs, rig: &mut [Projector]) {
         let target = [cx + dx * drum_r, drum_top - DRUM4_AIM_DOWN_M, cz + dz * drum_r];
         *p = aimed(p.at, target, [dx, 0.0, dz], AIM_LUX_BRIGHT * DRUM4_LUX_SHARE, 18.0, 36.0, 0.03);
     }
+}
+
+/// Each row of `projector_rows`' aim point and face normal (None: not an exterior flood).
+pub fn faces() -> Vec<Option<(V3, V3)>> {
+    rigs().into_iter().flat_map(|(_, rig)| rig.into_iter().map(|p| p.face)).collect()
 }
 
 /// The projectors as three rows each of the WGSL table (eo-render

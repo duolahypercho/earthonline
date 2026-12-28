@@ -409,7 +409,10 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32, u32, u32, u32) 
     let dial_y_rel = shaft_top - inf.dial_centre_below_shaft_top_m;
 
     let mut rows: Vec<[f32; 12]> = Vec::with_capacity(81);
+    // each row's aim point and face (`level_floods`)
+    let faces = std::cell::RefCell::new(Vec::new());
     let make_proj = |at: [f64; 3], target: [f64; 3], surf_n: [f64; 3], lux: f64, inner_deg: f64, outer_deg: f64, spill: f64, two_sided: f32, cct_mode: f32| -> [f32; 12] {
+        faces.borrow_mut().push((two_sided < 0.5).then_some((target, surf_n)));
         let dv = [target[0] - at[0], target[1] - at[1], target[2] - at[2]];
         let d2 = (dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]).max(0.25);
         let d = d2.sqrt();
@@ -586,6 +589,11 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32, u32, u32, u32) 
         rows.push(make_proj(at_frame(nu, sign_v + 18.0, neon_y_mid), at_frame(nu, sign_v + 0.22, neon_y_mid), west_n, lux_w, 38.0, 68.0, 0.03, 1.0, CCT_NEUTRAL_RGB));
     }
     let neon_count = rows.len() as u32 - body_count - dial_count - belfry_count - cove_count;
+    // (`--true-floods`) the stone's floods by the one rule; clock dials, lit glass and lamps as built
+    if true_floods() {
+        let body = body_count as usize;
+        level_floods(&mut rows[..body], &faces.borrow()[..body]);
+    }
     (rows, body_count, dial_count, belfry_count, cove_count, neon_count)
 }
 
@@ -682,7 +690,9 @@ pub fn material(m: &eo_landmarks::data::Material, anchor: [f64; 2], landmark: bo
     }
     if let Some(f) = o.and_then(|o| o["flood"].as_array()).filter(|f| f.len() == 3) {
         let v = |i: usize| f[i].as_f64().unwrap_or(0.0) as f32;
-        g.base = [v(0), v(1), v(2), 1.0];
+        // (`--true-floods`) a lit band's lux at its foot, by the same level
+        let lux = if true_floods() { flood_lux() as f32 } else { v(0) };
+        g.base = [lux, v(1), v(2), 1.0];
         g.flags |= F_LM_FLOOD;
     }
     // the third pass's projector rig (eo-landmarks towers3.rs `with_rig`):
@@ -748,6 +758,9 @@ pub fn authored_constants_wgsl() -> String {
     };
     s.push_str(&format!("const LM_TOWER_FLOOD_RGB: vec3<f32> = vec3<f32>({:.6}, {:.6}, {:.6});\n", c[0], c[1], c[2]));
     let (mut proj, _) = eo_landmarks::towers3::projector_rows();
+    if true_floods() {
+        level_floods(&mut proj, &eo_landmarks::towers3::faces());
+    }
     if v3 && eo_landmarks::features::ferry_architecture() {
         let (fb_rows, _, _, _, _, _) = ferry_building_projector_rows();
         proj.extend(fb_rows);
@@ -2242,6 +2255,63 @@ fn palace_edge_wgsl(enabled: bool) -> String {
 /// The landmarks' WGSL appended to the city shader (look.rs `city_shader_source`):
 /// the landmark surfaces, then the shore's ground and wall surfaces
 /// (`shore_surface.wgsl`, which uses the former's helpers).
+/// `--true-floods` (off; `--no-true-floods`; lab toggle `true_floods` at start-up): floodlit stone
+/// powered for its measured level (`level_floods`).
+pub const FLOOD_SWITCHES: [&str; 2] = ["--true-floods", "--no-true-floods"];
+
+pub fn accepts_flood(arg: &str) -> bool {
+    FLOOD_SWITCHES.contains(&arg)
+}
+
+pub fn true_floods() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let launched = *ON.get_or_init(|| std::env::args().filter(|a| accepts_flood(a)).last().is_some_and(|a| a == FLOOD_SWITCHES[0]));
+    crate::lab::toggle_bool("true_floods", launched)
+}
+
+/// What floodlit pale stone is lit to (cd/m2; photographs and measurements put it at 5 to 12) and
+/// the reflectance it is reckoned with.
+const FLOOD_STONE_NITS: f64 = 8.0;
+const FLOOD_STONE_RHO: f64 = 0.7;
+
+/// The lux that puts the stone at its level (L = E rho / pi).
+fn flood_lux() -> f64 {
+    FLOOD_STONE_NITS * std::f64::consts::PI / FLOOD_STONE_RHO
+}
+
+/// `lm_flood3`'s light (lux) from a projector row on a face at `p` with normal `n`.
+fn flood_row_lux(r: &[f32; 12], p: [f64; 3], n: [f64; 3]) -> f64 {
+    let d: [f64; 3] = std::array::from_fn(|k| f64::from(r[k]) - p[k]);
+    let d2 = d.iter().map(|v| v * v).sum::<f64>().max(0.25);
+    let l = d.map(|v| v / d2.sqrt());
+    let ct = -(0..3).map(|k| l[k] * f64::from(r[4 + k])).sum::<f64>();
+    let (co, ci) = (f64::from(r[7]), f64::from(r[8]));
+    let t = ((ct - co) / (ci - co).max(1e-6)).clamp(0.0, 1.0);
+    let beam = t * t * (3.0 - 2.0 * t) + if ct >= 0.0 { f64::from(r[9]) } else { 0.0 };
+    let nl = (0..3).map(|k| n[k] * l[k]).sum::<f64>().max(0.0);
+    f64::from(r[3]) * beam * nl / d2.max(25.0)
+}
+
+/// (`--true-floods`) One rule for every floodlit landmark: each flood's candela (INFERRED, from
+/// the level wanted, its distance and its beam) is such that the stone where it aims takes
+/// `flood_lux` from all the floods of that face together. Off the aim the geometry says: the
+/// inverse square makes the fall-off.
+fn level_floods(rows: &mut [[f32; 12]], faces: &[Option<([f64; 3], [f64; 3])>]) {
+    let want = flood_lux();
+    for _ in 0..40 {
+        let gain: Vec<f64> = faces
+            .iter()
+            .map(|f| {
+                let Some((p, n)) = f else { return 1.0 };
+                // the floods that light this face: those aimed at a face turned the same way
+                let got: f64 = rows.iter().zip(faces).filter(|(_, o)| o.is_some_and(|o| (0..3).map(|k| o.1[k] * n[k]).sum::<f64>() > 0.5)).map(|(r, _)| flood_row_lux(r, *p, *n)).sum();
+                if got > 1e-9 { (want / got).sqrt() } else { 1.0 }
+            })
+            .collect();
+        rows.iter_mut().zip(gain).for_each(|(r, g)| r[3] = (f64::from(r[3]) * g) as f32);
+    }
+}
+
 pub fn city_wgsl() -> String {
     let garden_scale = if eo_landmarks::palace::garden() { eo_data::groundscale::scale().recip() } else { 0.0 };
     landmarks_constants_wgsl() + &authored_constants_wgsl()
@@ -3627,6 +3697,33 @@ mod bridge_pavement_tests {
             }
             crate::cache_visibility_test::validate(&src);
         });
+    }
+}
+
+#[cfg(test)]
+mod true_floods_tests {
+    use super::*;
+
+    /// Three floods on one face with powers 15 to 1 apart: after the rule every aim point takes
+    /// the stone's level, so the brightest is within 1.5 of the dimmest; a face turned another
+    /// way is levelled on its own, and a far flood gets the candela its distance needs.
+    #[test]
+    fn every_flood_aims_for_the_same_level_on_the_stone() {
+        let row = |at: [f64; 3], to: [f64; 3], cd: f32| {
+            let d: [f64; 3] = std::array::from_fn(|k| to[k] - at[k]);
+            let l = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let (ci, co) = (24f64.to_radians().cos() as f32, 48f64.to_radians().cos() as f32);
+            [at[0] as f32, at[1] as f32, at[2] as f32, cd, (d[0] / l) as f32, (d[1] / l) as f32, (d[2] / l) as f32, co, ci, 0.02, 0.0, 0.0]
+        };
+        let n = [0.0, 0.0, 1.0];
+        let aims = [([0.0, 10.0, 0.0], n), ([0.0, 35.0, 0.0], n), ([0.0, 55.0, 0.0], n), ([60.0, 10.0, -30.0], [1.0, 0.0, 0.0])];
+        let mut rows = vec![row([0.0, 2.0, 14.0], aims[0].0, 1_000.0), row([0.0, 21.0, 14.0], aims[1].0, 500.0), row([0.0, 41.0, 13.0], aims[2].0, 15_000.0), row([100.0, 2.0, -30.0], aims[3].0, 10.0)];
+        level_floods(&mut rows, &aims.map(Some));
+        let nits: Vec<f64> = aims.iter().map(|&(p, n)| rows.iter().map(|r| flood_row_lux(r, p, n)).sum::<f64>() * FLOOD_STONE_RHO / std::f64::consts::PI).collect();
+        assert!(nits.iter().all(|&l| (5.0..=12.0).contains(&l)), "{nits:?}");
+        let (hi, lo) = nits.iter().fold((0.0f64, f64::MAX), |(h, l), &v| (h.max(v), l.min(v)));
+        assert!(hi / lo <= 1.5, "{nits:?}");
+        assert!(rows[3][3] > rows[0][3], "farther takes more candela");
     }
 }
 
