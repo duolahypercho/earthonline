@@ -4767,7 +4767,9 @@ impl SkyGpu {
             // lamp underground is in the list, so no dark face is without its lamp
             | ((u32::from(crate::lamps_once::value() == 2)) << 5) | ((u32::from(crate::lamps_once::value() >= 1)) << 6)
             // (`--lamps-stay-on-their-storey`) 128
-            | (u32::from(crate::storey_lamps::active()) << 7);
+            | (u32::from(crate::storey_lamps::active()) << 7)
+            // (`--interior-light`) 256: no beams from the track, low beams dipped to a third in a station
+            | (u32::from(crate::room_base::asked()) << 8);
         let tail_streak_k = if o.lamp_streaks {
             let night_tail = lamp_k * veh * lamps_on;
             // (`--photoreal` / `--streetscape-look`) In daytime overcast/drizzle/rain (`u.wet[0] > 0.12`,

@@ -273,3 +273,20 @@ fn rail_lrv4_rays_leave_by_its_windows() {
         assert!((0.06..0.45).contains(&out) && by_pane * 10 > by_wall * 6, "{z}: {out}, {by_pane} of {by_wall}");
     }
 }
+
+/// (`--interior-light`) Measured in the station before it: the car's white side at 0.87 linear
+/// beside a platform floor at 0.05. White paint beside concrete in one light is about 3 times it.
+#[test]
+fn rail_in_a_station_stands_at_the_stations_level() {
+    let src = crate::wgsl!("../agents_draw.wgsl");
+    let level = |name: &str| -> f64 {
+        let (_, rest) = src.split_once(&format!("const {name}: f32 = ")).unwrap();
+        rest.split_once(';').unwrap().0.parse().unwrap()
+    };
+    let (hall, cabin) = (level("AG_RAIL_HALL_LEVEL"), level("AG_RAIL_CABIN_LEVEL"));
+    let ratio = 0.87 * hall / 0.05;
+    assert!(ratio > 2.5 && ratio < 4.0, "{ratio}");
+    assert!(cabin > hall && cabin < 2.0 * hall, "the saloon a little brighter, not glaring");
+    assert!((20_000.0..=40_000.0).contains(&eo_sky::photometry::LOW_BEAM_PEAK_CD));
+    assert_eq!(eo_agents::rail::CAR, 1, "sky_lights.wgsl reads pad.x 1 as rolling stock");
+}
