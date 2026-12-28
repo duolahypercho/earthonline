@@ -217,6 +217,7 @@ fn the_table_sounds_as_it_did() {
         scrape_reach_m: 200.0,
         grain_m: 0.005,
         // heard with `--car-sound` only
+        crash_near_m: 10.0,
         duck: 0.68,
         duck_hold_s: 0.28,
         duck_back_s: 0.9,
@@ -273,6 +274,8 @@ fn an_edit_is_heard_and_clearing_it_restores_the_sound() {
     // (a JSON map keeps its keys sorted, or as written once eo-kit's `preserve_order` is in the build)
     let mut all: Vec<String> = store.settings().filter_map(|(n, ..)| n.strip_prefix("crash/sound.").map(str::to_owned)).collect();
     let mut tried: Vec<String> = edits.as_object().unwrap().keys().cloned().collect();
+    // (`--car-sound` alone reads these: tests/crash_over_engine.rs hears them)
+    tried.extend(["crash_near_m", "duck", "duck_hold_s", "duck_back_s", "punch"].map(String::from));
     all.sort();
     tried.sort();
     assert_eq!(all, tried, "every setting of the record is tried");

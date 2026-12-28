@@ -50,6 +50,9 @@ const FAINT: f32 = 0.004;
 const DUCK_FROM: f32 = 0.25;
 const DUCK_FULL: f32 = 0.75;
 
+/// `Settings::crash_near_m` without `--car-sound`. Estimate: about a car's length.
+const PLAIN_NEAR_M: f32 = 5.0;
+
 /// The settings' record.
 pub const RECORD: &str = "crash/sound";
 
@@ -60,6 +63,8 @@ pub struct Settings {
     pub scrape_level: f32,
     pub full_energy_j: f32,
     pub full_power_w: f32,
+    /// Full level inside this of a blow.
+    pub crash_near_m: f32,
     pub crash_reach_m: f32,
     pub scrape_reach_m: f32,
     pub grain_m: f32,
@@ -99,6 +104,7 @@ impl Settings {
             scrape_level: one("scrape_level")?,
             full_energy_j: one("full_energy_j")?,
             full_power_w: one("full_power_w")?,
+            crash_near_m: one("crash_near_m")?,
             crash_reach_m: one("crash_reach_m")?,
             scrape_reach_m: one("scrape_reach_m")?,
             grain_m: one("grain_m")?,
@@ -118,11 +124,11 @@ impl Settings {
         })
     }
 
-    /// Full level inside 5 m of a blow and 4 m of a scrape. Estimates: about a car's length.
     fn crash_falloff(&self) -> Falloff {
-        Falloff::new(5.0, self.crash_reach_m, 1.0)
+        Falloff::new(self.crash_near_m, self.crash_reach_m, 1.0)
     }
 
+    /// Full level inside 4 m of a scrape. Estimate: about a car's length.
     fn scrape_falloff(&self) -> Falloff {
         Falloff::new(4.0, self.scrape_reach_m, 1.0)
     }
@@ -261,7 +267,7 @@ impl CrashSounds {
     pub fn frame(&mut self, e: &mut Engine, listener: &Listener, dt: f32) {
         let mut s = *self.settings.get_or_insert_with(Settings::default);
         if !crate::car::car_sound() {
-            (s.duck, s.tone.punch) = (0.0, 0.0);
+            (s.duck, s.tone.punch, s.crash_near_m) = (0.0, 0.0, PLAIN_NEAR_M);
         }
         self.time += f64::from(dt.max(0.0));
         let now = self.time;
