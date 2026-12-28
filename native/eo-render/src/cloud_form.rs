@@ -153,7 +153,7 @@ const FUNCTIONS: &str = "\n// (`--cloud-form`, cloud_form.rs; `atmo_g.w` bit 819
 /// The line that opens the clouds in sky_volume.wgsl: the light and cover before them are kept.
 const CLOUDS_AT: &str = "    // (C) clouds: the low deck, marched through its shell over the curved ground with the";
 const KEEP: &str = "    let cf_l0 = L;\n    let cf_t0 = T;\n";
-const LAMPS_WGSL: &str = "\n// (`--cloud-form`) the night cloud base's luminance (cd/m2) over each 500 m cell, from the\n// city's street lamps (cloud_form.rs `lamp_grid`)\n@group(0) @binding(29) var<storage, read> cf_lamps: array<f32>;\n\n// The lamps' share of the cloud base's luminance over `xz` (cd/m2, all lamps lit).\nfn cf_near(xz: vec2<f32>) -> f32 {\n    let n = i32(cf_lamps[3]);\n    if (n < 2) {\n        return 0.0;\n    }\n    let g = (xz - vec2<f32>(cf_lamps[0], cf_lamps[1])) / cf_lamps[2] - vec2<f32>(0.5);\n    let i = vec2<i32>(floor(g));\n    let f = fract(g);\n    var v = 0.0;\n    for (var k = 0; k < 4; k = k + 1) {\n        let q = i + vec2<i32>(k & 1, k >> 1);\n        if (all(q >= vec2<i32>(0)) && all(q < vec2<i32>(n))) {\n            let w = select(1.0 - f.x, f.x, (k & 1) == 1) * select(1.0 - f.y, f.y, (k >> 1) == 1);\n            v = v + w * cf_lamps[4 + q.y * n + q.x];\n        }\n    }\n    return v;\n}\n\n// The city's light on a cloud over `xz`, in the frame's units, with the lamps as they are lit.\nfn cf_city(xz: vec2<f32>) -> vec3<f32> {\n    return vec3<f32>(1.25, 0.95, 0.65) * (cf_near(xz) * skyu.bloom_w2.z * skyu.night.x);\n}\n\n// The clear sky's luminance along `dir` as drawn at night: the dome (under `--photoreal` darkened\n// as below), the city's skyglow and the night's grade. No cloud.\nfn vol_night_clear_y(dir: vec3<f32>, eye: vec3<f32>) -> f32 {\n    let dn = select(0.0, smoothstep(0.45, 0.85, skyu.night.z) * (1.0 - clamp(skyu.atmo3.x * 2.0, 0.0, 1.0)) * (1.0 - smoothstep(-0.20, -0.12, skyu.atmo.y)), SF_PHOTOREAL);\n    let dome = lk_sky_dome(dir) * (1.0 - 0.94 * dn);\n    var glow = vec3<f32>(0.0);\n    if (skyu.amb_top.w > 0.0) {\n        glow = sky_city_glow(dir, eye, skyu.amb_top.w) * select(0.4, mix(1.0, 0.02, dn), SF_PHOTOREAL);\n    }\n    return dot(sky_night_clear(dome + glow, dir.y, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w), vec3<f32>(0.2126, 0.7152, 0.0722));\n}\n";
+const LAMPS_WGSL: &str = "\n// (`--cloud-form`) the night cloud base's luminance (cd/m2) over each 500 m cell, from the\n// city's street lamps (cloud_form.rs `lamp_grid`)\n@group(0) @binding(29) var<storage, read> cf_lamps: array<f32>;\n\n// The lamps' share of the cloud base's luminance over `xz` (cd/m2, all lamps lit).\nfn cf_near(xz: vec2<f32>) -> f32 {\n    let n = i32(cf_lamps[3]);\n    if (n < 2) {\n        return 0.0;\n    }\n    let g = (xz - vec2<f32>(cf_lamps[0], cf_lamps[1])) / cf_lamps[2] - vec2<f32>(0.5);\n    let i = vec2<i32>(floor(g));\n    let f = fract(g);\n    var v = 0.0;\n    for (var k = 0; k < 4; k = k + 1) {\n        let q = i + vec2<i32>(k & 1, k >> 1);\n        if (all(q >= vec2<i32>(0)) && all(q < vec2<i32>(n))) {\n            let w = select(1.0 - f.x, f.x, (k & 1) == 1) * select(1.0 - f.y, f.y, (k >> 1) == 1);\n            v = v + w * cf_lamps[4 + q.y * n + q.x];\n        }\n    }\n    // (`lights_out`) the lamps are real sources\n    return v * (1.0 - look.sources.x);\n}\n\n// The city's light on a cloud over `xz`, in the frame's units, with the lamps as they are lit.\nfn cf_city(xz: vec2<f32>) -> vec3<f32> {\n    return vec3<f32>(1.25, 0.95, 0.65) * (cf_near(xz) * skyu.bloom_w2.z * skyu.night.x);\n}\n\n// The clear sky's luminance along `dir` as drawn at night: the dome (under `--photoreal` darkened\n// as below), the city's skyglow and the night's grade. No cloud.\nfn vol_night_clear_y(dir: vec3<f32>, eye: vec3<f32>) -> f32 {\n    let dn = select(0.0, smoothstep(0.45, 0.85, skyu.night.z) * (1.0 - clamp(skyu.atmo3.x * 2.0, 0.0, 1.0)) * (1.0 - smoothstep(-0.20, -0.12, skyu.atmo.y)), SF_PHOTOREAL);\n    let dome = lk_sky_dome(dir) * (1.0 - 0.94 * dn);\n    var glow = vec3<f32>(0.0);\n    if (skyu.amb_top.w > 0.0) {\n        glow = sky_city_glow(dir, eye, skyu.amb_top.w) * select(0.4, mix(1.0, 0.02, dn), SF_PHOTOREAL);\n    }\n    return dot(sky_night_clear(dome + glow, dir.y, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w), vec3<f32>(0.2126, 0.7152, 0.0722));\n}\n";
 /// The first thing after the clouds in sky_volume.wgsl.
 /// The reach of the city's glow on a night cloud.
 const CITY: &str = "let city_w = skyu.amb_top.w * (1.0 - smoothstep(2600.0, 8200.0, r_city));";
@@ -361,6 +361,36 @@ mod tests {
             assert_eq!(inside(edge), 0.0);
             assert_eq!(inside(1.42 * edge), 0.0);
             assert_eq!(inside(0.6 * edge), 1.0);
+        }
+    }
+
+    /// (NOGLOW.md) with every source out the sky gives the frame exactly nothing: its uniform
+    /// carries no light, its sources in the shaders are multiplied by zero, and under
+    /// `--true-sources` no floor or fill is left. A floor is never multiplied: with the switch off
+    /// `lights_out` must still show it.
+    #[test]
+    fn with_every_source_out_the_sky_gives_exactly_nothing() {
+        let out = "(1.0 - look.sources.x)";
+        for (name, text, sites) in [
+            ("look_common", crate::wgsl!("look_common.wgsl"), 1),
+            ("sky_volume", crate::wgsl!("sky_volume.wgsl"), 1),
+            ("sky_resolve", crate::wgsl!("sky_resolve.wgsl"), 1),
+            ("look_sky", crate::wgsl!("look_sky.wgsl"), 1),
+            ("night_sky", crate::wgsl!("night_sky.wgsl"), 2),
+            ("sky_fx", crate::wgsl!("sky_fx.wgsl"), 5), // (the fifth: the lamp columns on water)
+        ] {
+            assert_eq!(text.matches(out).count(), sites, "{name}");
+        }
+        assert!(LAMPS_WGSL.contains(out));
+        for (file, floor, times) in [
+            (crate::wgsl!("sky_volume.wgsl"), "select(0.035, 0.0, TRUE_SOURCES)", 2),
+            (crate::wgsl!("sky_volume.wgsl"), "select(0.28, 0.0, TRUE_SOURCES)", 1),
+            (crate::wgsl!("sky_resolve.wgsl"), "select(0.0011, 0.0, TRUE_SOURCES)", 1),
+            (crate::wgsl!("sky_resolve.wgsl"), "select(0.0012, 0.0, TRUE_SOURCES)", 1),
+            (crate::wgsl!("sky_resolve.wgsl"), "select(0.034, 0.0, TRUE_SOURCES)", 1),
+            (crate::wgsl!("look_sky.wgsl"), "select(0.0010, 0.0, TRUE_SOURCES)", 1),
+        ] {
+            assert_eq!(file.matches(floor).count(), times, "{floor}");
         }
     }
 

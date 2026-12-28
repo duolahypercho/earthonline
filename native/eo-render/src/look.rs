@@ -7569,6 +7569,7 @@ impl LookGpu {
     pub fn set_interior_volumes(&self, queue: &wgpu::Queue, volumes: &[crate::interior_volumes::InteriorVolume]) {
         let clamped: Vec<_> = volumes.iter().take(crate::interior_volumes::MAX_INTERIOR_VOLUMES)
             .map(|v| v.for_lighting(self.compiled.enclosed_light))
+            .map(|v| if crate::true_sources::on() { crate::room_base::sources_only(v) } else { v })
             .collect();
         // Keep the table and the selection used for draw limits in sync.
         let mut rooms = self.interior_volumes.lock().unwrap();
@@ -9428,6 +9429,8 @@ impl LookGpu {
             lx: self.lighting_params(), // zeros while every lighting addition is off
         };
         let mut u = u;
+        crate::true_sources::apply(&mut u.ambient, [&mut u.key, &mut u.hemi_sky, &mut u.hemi_ground, &mut u.dome_zenith, &mut u.fog_color], &mut u.sh);
+        let mut u = u;
         let l_len2 = u.key_dir[0] * u.key_dir[0] + u.key_dir[1] * u.key_dir[1] + u.key_dir[2] * u.key_dir[2];
         self.key_sine.store((u.key_dir[1] / l_len2.max(1e-12).sqrt()).to_bits(), std::sync::atomic::Ordering::Relaxed);
         self.sun_shadow_active.store(
@@ -9455,7 +9458,10 @@ impl LookGpu {
             && let (Some(d), Some(t)) = (daylight.as_deref(), terms)
         {
             let profile = t.weather.profile;
-            write_ground_daylight(&mut u, ground_daylight(d, profile.tint.map(|x| x * profile.brightness)));
+            // (`lights_out`) no daylight off the ground either
+            if !crate::true_sources::lights_out() {
+                write_ground_daylight(&mut u, ground_daylight(d, profile.tint.map(|x| x * profile.brightness)));
+            }
         }
         // (`--garage-enclosure`) covered-storey eye indoor share (`0..1`, `0` outdoors or off) for
         // `sky_resolve.wgsl` so outdoor atmospheric haze never fills an enclosed garage deck.

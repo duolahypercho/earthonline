@@ -185,7 +185,8 @@ fn vol_atmo_sky(d: vec3<f32>) -> vec3<f32> {
             c = mix(c, l * vec3<f32>(0.62, 0.72, 0.95), shadow * wa * smoothstep(1.5, -1.0, alt) * 0.75);
         }
     }
-    return c;
+    // (`lights_out`) the tables' sky is a real source
+    return c * (1.0 - look.sources.x);
 }
 
 // (`--look cinematic`, the cinematic look plan's stage L4; SKY_CINEMATIC, compiled out with
@@ -2464,7 +2465,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // (`02`, `07`): prevents crushed charcoal-black undersides while keeping storm (`strat=1`)
                 // grounded near muted pewter-slate ambient when seen from below.
                 let cs_back_gold = low_sun * smoothstep(-0.015, 0.06, skyu.atmo.y) * (1.0 - strat * 0.90) * (1.0 - night_w) * (0.35 + 0.65 * back_w);
-                let cs_bot_fill = mix(sk_amb, vc_side, 0.45) * vec3<f32>(0.88, 0.94, 1.14) * (0.28 * cs_back_gold);
+                let cs_bot_fill = mix(sk_amb, vc_side, 0.45) * vec3<f32>(0.88, 0.94, 1.14) * (select(0.28, 0.0, TRUE_SOURCES) * cs_back_gold);
                 let st_under = select(0.0, cs_storm, !above);
                 let st_amb_cap = vc_bot * vec3<f32>(0.88, 0.94, 1.06);
                 let cs_vc_top = mix(vc_top * mix(1.0, 1.06, day_hi * (1.0 - strat)), st_amb_cap, st_under * 0.65);
@@ -2905,7 +2906,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (cl_cloud_sculpt_on() && cs_storm > 0.001) {
                         // Replace unveiled clear-sky solar glare behind distant storm clouds with
                         // brooding coastal pewter-slate horizon radiance matching the 3D storm ceiling.
-                        let st_lum = max(lk_luma(mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.45)), 0.035);
+                        let st_lum = max(lk_luma(mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.45)), select(0.035, 0.0, TRUE_SOURCES));
                         let st_hz = vec3<f32>(st_lum) * mix(vec3<f32>(0.26, 0.30, 0.38), vec3<f32>(0.18, 0.21, 0.29), smoothstep(0.02, 0.28, dir.y));
                         behind = mix(behind, st_hz, cs_storm);
                     }
@@ -3636,7 +3637,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (cl_cloud_sculpt_on() && cs_storm > 0.001) {
                 // Keep any thin storm break / far storm horizon strictly muted coastal pewter-slate
                 // (100% glare-free, never bright paper-white `rs_hdr` dome), matching `06_storm_sf.jpg`.
-                let st_lum = max(lk_luma(mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.45)), 0.035);
+                let st_lum = max(lk_luma(mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.45)), select(0.035, 0.0, TRUE_SOURCES));
                 let st_sky = vec3<f32>(st_lum) * mix(vec3<f32>(0.26, 0.30, 0.38), vec3<f32>(0.18, 0.21, 0.29), smoothstep(0.03, 0.24, dir.y));
                 a = mix(a, st_sky, cs_storm);
             }

@@ -77,6 +77,12 @@ pub fn far_street_light_enabled() -> bool {
     *ON.get_or_init(|| !std::env::args().any(|a| a == "--no-far-street-light"))
 }
 
+/// The city's skyglow level `glow` by its lamps (NOGLOW.md): under `--true-sources` none
+/// without them.
+fn city_glow_of(glow: f64, lamps: bool, true_sources: bool) -> f64 {
+    if true_sources && !lamps { 0.0 } else { glow }
+}
+
 /// A lamp face's light this hour over its light by day: its emission is written in the daylight's
 /// units, and its lamp shines in the emitters' own once they are on (draw.wgsl `shade`, F_TRUE_NITS).
 fn lamp_face_gain(lamp_k: f64, lamps_on: f64, nightness: f64) -> f32 {
@@ -1068,6 +1074,20 @@ const _: () = assert!(std::mem::offset_of!(SkyUniform, drs) == std::mem::offset_
 const _: () = assert!(std::mem::size_of::<SkyUniform>() == std::mem::offset_of!(SkyUniform, drs) + 16);
 
 impl SkyUniform {
+    /// (`lights_out`, NOGLOW.md) every source this uniform carries out: the sun's and the moon's
+    /// light on the clouds, the sky's on clouds and fog, the skyglow, the moon, the stars and
+    /// lightning. The other words of those rows (counts, shares) stay.
+    pub(crate) fn sources_out(&mut self) {
+        for row in [&mut self.sun_rad, &mut self.amb_top, &mut self.amb_base, &mut self.twi, &mut self.glow_l] {
+            row[..3].fill(0.0);
+        }
+        self.amb_top[3] = 0.0; // the skyglow's level
+        self.atmo2[3] = 0.0; // the sun through the tables on the clouds
+        self.moon[3] = 0.0;
+        self.stars[0] = 0.0;
+        self.wind[3] = 0.0; // the lightning flash
+    }
+
     // The frame-wide tests in hlod_lights.wgsl's far_lamp_vs. Tunnel
     // lamps can keep the near sprites live even with no street lamps.
     fn far_lamps_live(&self) -> bool {
@@ -3905,6 +3925,13 @@ impl SkyGpu {
         // Lamp tables and the vehicle gather belong to the parked city.
         // Preserve authored options so returning restores the next frame.
         let mut o = s.opts;
+        // (`lights_out`, true_sources.rs) no lamp of any list, near or far, and no cached lamp light
+        if crate::true_sources::lights_out() {
+            o.lights = false;
+            for cause in [crate::light_by_cause::LAMP, crate::light_by_cause::SUN, crate::light_by_cause::STATIC] {
+                crate::light_by_cause::everywhere(cause);
+            }
+        }
         s.regional = regional;
         if regional {
             o.lights = false;
@@ -4187,6 +4214,8 @@ impl SkyGpu {
         };
         // (`--night-sky`) the glow's ramp and weather without the practical gain below: the
         // switch's glow is the lamps' own flux, already on their photometric scale.
+        // (`--true-sources`) no lamps, no skyglow
+        let glow = city_glow_of(glow, o.lights, crate::true_sources::on());
         let ns_glow = glow;
         // (`--urban-sky`) the skyglow is the street lamps' light scattered back by the air over the
         // city: on their photometric scale (`--night-photometry`'s practical gain; 1 without it).
@@ -4695,6 +4724,21 @@ impl SkyGpu {
             glow_l,
             drs,
         };
+        // (`lights_out`) the sun, the moon, the sky's light and the far lamps' map at zero
+        if crate::true_sources::lights_out() {
+            for v in [&mut u.sun_rad, &mut u.amb_top, &mut u.amb_base, &mut u.twi, &mut u.spare] {
+                v[..3].fill(0.0);
+            }
+            u.spare[3] = 0.0;
+            // the sky's own scale (its tables are per unit sun), the moon, stars and the city's glow
+            u.atmo[3] = 0.0;
+            u.glow_c = [0.0; 4];
+            u.glow_l = [0.0; 4];
+            u.amb_top[3] = 0.0;
+            for v in [&mut u.moon, &mut u.stars, &mut u.night, &mut u.sun_glint] {
+                v[..3].fill(0.0);
+            }
+        }
         if bore_open_loop.is_some() || s.portal_meter.lift_ev > 0.0 {
             if camera_on(&o) && crate::structures::portal_exposure_enabled() {
                 s.portal_meter.update(&mut u, bore_open_loop.is_some(), exposure, terms.exposure_target, target, alt);
@@ -4708,6 +4752,9 @@ impl SkyGpu {
             sun_transmission: transport_beam(u.cloud0[2], o.deck_sun, u.beam[0], alt),
         });
         s.reflection_daylight = [u.atmo4, [u.atmo3[0], u.cloud0[2].max(u.prev_eye[3]), u.atmo2[0], u.atmo2[1]]];
+        if crate::true_sources::lights_out() {
+            u.sources_out();
+        }
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         if let Some((_, columns)) = self.far_columns.get() {
             columns.update(queue, [cam.eye.x, cam.eye.y, cam.eye.z]);
@@ -4770,7 +4817,7 @@ impl SkyGpu {
             // (`--lamps-stay-on-their-storey`) 128
             | (u32::from(crate::storey_lamps::active()) << 7)
             // (`--interior-light`) 256: no beams from the track, low beams dipped to a third in a station
-            | (u32::from(crate::room_base::asked()) << 8);
+            | (u32::from(crate::room_base::asked() || crate::true_sources::on()) << 8);
         let tail_streak_k = if o.lamp_streaks {
             let night_tail = lamp_k * veh * lamps_on;
             // (`--photoreal` / `--streetscape-look`) In daytime overcast/drizzle/rain (`u.wet[0] > 0.12`,
@@ -4794,7 +4841,7 @@ impl SkyGpu {
             // (z: `--lamp-streaks`, the cars' rear lamps' units per candela; under `--photoreal`
             // also active in daytime rain/drizzle via calibrated `day_k` so wet asphalt reflects
             // moving traffic's crimson brake/tail lamps)
-            scale: [(lamp_k * lamps_on) as f32, (veh_k * eo_sky::photometry::LOW_BEAM_PEAK_CD * veh) as f32, tail_streak_k, 45.0],
+            scale: [(lamp_k * lamps_on) as f32, (veh_k * eo_sky::photometry::LOW_BEAM_PEAK_CD * veh * f64::from(u8::from(!crate::true_sources::lights_out()))) as f32, tail_streak_k, 45.0],
             props: [(props_k * lamps_on) as f32, props_flags as f32, (eo_sky::photometry::LAMP_POOL_PEAK_LUX * lamp_k * lamps_on) as f32, tunnel_pool as f32],
             // (`--look cinematic`, stage L2) w the lamp palette's cell (0: none or the look off),
             // the waterside's z, w its columns and rows (both unread by the gather without the look).
@@ -7493,5 +7540,24 @@ mod source_lighting_interior_shadows {
         index.replace(&[GpuShopLight { pos: [0., 4., -159.], ..l }]);
         assert!(!index.visible(&camera, 0., 0.));
         assert!(index.visible(&camera, 0.02, 0.));
+    }
+}
+
+#[cfg(test)]
+mod sources_out_tests {
+    /// (NOGLOW.md) with every source out the sky's uniform carries exactly no light.
+    #[test]
+    fn with_every_source_out_the_sky_uniform_carries_no_light() {
+        assert_eq!(super::city_glow_of(0.8, false, true), 0.0);
+        assert_eq!(super::city_glow_of(0.8, true, true), 0.8);
+        assert_eq!(super::city_glow_of(0.8, false, false), 0.8);
+        let mut u: super::SkyUniform = bytemuck::Zeroable::zeroed();
+        let lit: &mut [f32] = bytemuck::cast_slice_mut(std::slice::from_mut(&mut u));
+        lit.fill(1.0);
+        u.sources_out();
+        for row in [u.sun_rad, u.amb_top, u.amb_base, u.twi, u.glow_l] {
+            assert_eq!(row[..3], [0.0; 3]);
+        }
+        assert_eq!([u.amb_top[3], u.atmo2[3], u.moon[3], u.stars[0], u.wind[3]], [0.0; 5]);
     }
 }

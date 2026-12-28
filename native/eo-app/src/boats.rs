@@ -276,7 +276,7 @@ impl BoatMotion {
             }
         }
         self.send_hulls(ctx, renderer, eye);
-        if eo_render::room_base::asked() {
+        if eo_render::room_base::asked() || eo_render::true_sources::on() {
             eo_render::room_base::set_moving("boats", self.cabins(eye));
             eo_render::room_base::set_moving_lamps("boats", self.cabin_lamps(eye, renderer.look.time_of_day()));
         }

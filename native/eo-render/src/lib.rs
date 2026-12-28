@@ -137,6 +137,8 @@ pub mod far_shore_lights; // (`--far-shore-lights`) lamps on the far land // hlo
 pub mod people_surface; // (`--people-surface`) cloth that reflects as cloth, wet in rain
 pub mod animal_coats; // (`--animal-coats`) matte fur and feathers
 pub mod plate_blur; // (`--plate-blur`) no plate reads
+#[cfg(test)]
+mod street_sources_tests; // (`--true-sources`) the street's and the cars' own light
 pub mod carried_history; // (`--carried-history`) what moves with the camera keeps its history
 pub mod far_cars; // (`--far-car-lights`) the far city's moving car lamps
 pub mod far_traffic; // the lanes `far_cars` draws, from the world's roads
@@ -240,6 +242,8 @@ pub mod wild_slopes; // (`--wild-slopes`) wild hills seen from far off
 pub mod tree_individual; // (`--tree-individual`) no two street trees alike
 pub mod crown_shade; // (`--crown-shade`) a backlit crown dark inside, its limbs in shade
 pub mod bluff_relief; // (`--bluff-relief`) gullies and bushes with shadows on wild slopes
+#[cfg(test)]
+mod true_leaves_tests; // (`--true-sources`) no leaf returns more than it gets
 pub mod crown_gaps; // (`--crown-gaps`) sky through a crown of clumped leaves
 pub mod props_leaf_glint;
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)

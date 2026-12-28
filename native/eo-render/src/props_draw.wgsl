@@ -1487,7 +1487,8 @@ fn pr_palm(s: ptr<function, Surface>, inst: PrInstance, local: vec3<f32>, uv: ve
         // deep rich coastal olive-green in dry daylight (never neon lemon-yellow), exact
         // calibrated night tone (card6), and deep dark rain-soaked coastal olive in drizzle (card5).
         let wet_p = select(0.0, smoothstep(0.08, 0.45, skyu.wet.x), sky_on(skyu.flags.x, SKY_WET));
-        let day_p = smoothstep(0.04, 0.22, look.sun.y) * (1.0 - wet_p);
+        // (`--true-sources`) one albedo day and night: the raised night tones stood for light
+        let day_p = select(smoothstep(0.04, 0.22, look.sun.y) * (1.0 - wet_p), 1.0, TRUE_SOURCES);
         let outer_p = smoothstep(0.55, 3.1, rh) * smoothstep(-2.4, 0.9, rel.y);
         if (leaflet) {
             let night_palm = mix(vec3<f32>(1.72, 1.54, 0.84), vec3<f32>(2.42, 2.00, 0.78), outer_p);
@@ -2434,7 +2435,8 @@ fn pr_aged_sign_front(
     // 9. Night retroreflection attenuated inversely by wear, crazing, edge peel, rust, chalk & grime
     //    (headlights & streetlamps reveal aged patches cleanly against glowing intact sheeting).
     let retro_viewer = paint_bolts && fa < 1.0 && (pr.mode.z & PR_F_RETRO_VIEWER) != 0u;
-    if (skyu.night.x > 0.05 && !retro_viewer) {
+    // (`--true-sources`) sheeting only returns a lamp that reaches it: no kick of its own
+    if (!TRUE_SOURCES && skyu.night.x > 0.05 && !retro_viewer) {
         let wear_tot = clamp(
             edge_peel * 0.96 + rust_vis * 1.10 + grime * 0.75 + chalk_patch * 0.52 + craze * 0.88
                 + lower_salt * 0.34 + max(sticker, bird) * 0.95 + tape_res * 0.52 + scuff * 0.42,
@@ -3378,7 +3380,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             let unlit = textureSampleGrad(kit_albedo, kit_sampler, pr_signal_cell(in.uv, cell), m.layer, duvx * PR_SIGNAL_CELL, duvy * PR_SIGNAL_CELL).rgb;
             s.albedo = PR_SL_UNLIT[k] * select(PR_SL_UNLIT_LOOK, 1.0, SF_CAMERA) * (dot(unlit, vec3<f32>(0.2126, 0.7152, 0.0722)) / PR_SL_UNLIT_LUM[k] * (0.7 + 0.3 * leds));
         }
-        sl_hot_c = in.color * hot;
+        sl_hot_c = in.color * hot * (1.0 - look.sources.x);
         sl_hot_f = hot;
         sl_hot_mix = 1.0;
         sl_do_glass = true;
@@ -3389,14 +3391,15 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // v x ACES scale / exposure, lit or dark glass.
         let k = (m.flags >> 24u) & 3u;
         let lit = pr_lamps[inst.lamp] == k;
-        let tone = select(pr_lens[3u + k].rgb, pr_lens[k].rgb, lit);
+        // (`--true-sources`) a dark lens sends out nothing: tinted glass under the scene's light
+        let tone = select(select(pr_lens[3u + k].rgb, vec3<f32>(0.0), TRUE_SOURCES), pr_lens[k].rgb * (1.0 - look.sources.x), lit);
         m.emissive = vec4<f32>(tone * pr.lens.x, 0.0);
         if (SF_SIGNAL_SPILL && (skyu.flags.x & NT_SIGNAL_BIT) != 0u) {
             // (`--signal-spill`) as the night comes, the lens its own light's (`pr_signal_lens`,
             // in the vertex stage: its radiance rides the colour).
-            m.emissive = vec4<f32>(mix(m.emissive.rgb, in.color, skyu.night.z), 0.0);
+            m.emissive = vec4<f32>(mix(m.emissive.rgb, in.color * select(1.0, (1.0 - look.sources.x), lit), skyu.night.z), 0.0);
         }
-        s.albedo = vec3<f32>(0.0);
+        s.albedo = vec3<f32>(select(0.0, 0.02, TRUE_SOURCES));
         if ((m.flags & PR_TEX) != 0u) {
             // (signal models, eo_props::signal_models) the LED module: its radiance through the lit
             // modules' pattern (its mean over the lit area 0.5: the mean radiance kept), and unlit,
@@ -3425,7 +3428,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             // (`--signal-light`) a lit symbol its luminance (eo-sky `PED_SIGNAL_NIT`) through its
             // LEDs, x the units and the lobe (`pr_sl_vertex`), under the face's glass and hood.
             let lum = vec2<f32>(select(0.0, PR_SL_PED_NIT.x, (state & 1u) != 0u), select(0.0, PR_SL_PED_NIT.y, (state & 2u) != 0u)) * mask.rg;
-            sl_hot_c = (PR_SL_PED_RGB[0] * lum.x + PR_SL_PED_RGB[1] * lum.y) * (PR_SIGNAL_MASK_GAIN * in.color.x);
+            sl_hot_c = (PR_SL_PED_RGB[0] * lum.x + PR_SL_PED_RGB[1] * lum.y) * (PR_SIGNAL_MASK_GAIN * in.color.x * (1.0 - look.sources.x));
             sl_hot_f = 1.0;
             sl_hot_mix = 1.0;
             sl_do_glass = true;
@@ -3435,8 +3438,8 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // sl:off+
         let hand_hue = pr_lens[1].rgb * 0.6;
         let walk_hue = vec3<f32>(0.85, 0.85, 0.8);
-        let hand = select(hand_hue * 0.04, hand_hue, (state & 1u) != 0u) * mask.r;
-        let walk = select(walk_hue * 0.04, walk_hue, (state & 2u) != 0u) * mask.g;
+        let hand = select(hand_hue * select(0.04, 0.0, TRUE_SOURCES), hand_hue * (1.0 - look.sources.x), (state & 1u) != 0u) * mask.r;
+        let walk = select(walk_hue * select(0.04, 0.0, TRUE_SOURCES), walk_hue * (1.0 - look.sources.x), (state & 2u) != 0u) * mask.g;
         m.emissive = vec4<f32>((hand + walk) * PR_SIGNAL_MASK_GAIN * pr.lens.x, 0.0);
         s.albedo = face.rgb * PR_SIGNAL_OFF_ALBEDO;
 // sl:end
@@ -3446,7 +3449,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let lit = select((state & 2u) != 0u, (state & 1u) != 0u, hand);
         // Portland orange hand, lunar white person: the lit amber / a white at the same scale.
         let hue = select(vec3<f32>(0.85, 0.85, 0.8), pr_lens[1].rgb * 0.6, hand);
-        m.emissive = vec4<f32>(select(hue * 0.04, hue, lit) * pr.lens.x, 0.0);
+        m.emissive = vec4<f32>(select(hue * select(0.04, 0.0, TRUE_SOURCES), hue * (1.0 - look.sources.x), lit) * pr.lens.x, 0.0);
         s.albedo = vec3<f32>(0.02);
     }
 // sl:on+
@@ -3459,12 +3462,12 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         if (PR_SL_CHROMA && !SF_CAMERA) {
             let mx = max(vc.r, max(vc.g, vc.b));
             let mid = vc.r + vc.g + vc.b - mx - min(vc.r, min(vc.g, vc.b));
-            sl_hot_c = vc;
+            sl_hot_c = vc * (1.0 - look.sources.x);
             sl_hot_f = 1.0;
             sl_hot_mix = 1.0 - smoothstep(PR_SL_VISOR_HOLD.z, 2.0 * PR_SL_VISOR_HOLD.z, mid / max(mx, 1e-12));
             sl_do_emit = true;
         } else {
-            m.emissive = vec4<f32>(m.emissive.rgb + pr_sl_visor_hold(vc, pr_lamps[inst.lamp]), m.emissive.w);
+            m.emissive = vec4<f32>(m.emissive.rgb + pr_sl_visor_hold(vc, pr_lamps[inst.lamp]) * (1.0 - look.sources.x), m.emissive.w);
         }
     }
     if (PR_SIGNAL_LIGHT && (sl_do_glass || sl_do_emit)) {
@@ -3490,7 +3493,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             let mu = abs(dot(normalize(s.n), normalize(look.cam_pos.xyz - in.world)));
             glass = mix(in.color, glass * (0.12 + 0.88 * mu * mu * mu), skyu.lamps.x);
         }
-        m.emissive = vec4<f32>(glass, 0.0); // (the division below takes look_light's gain back off)
+        m.emissive = vec4<f32>(glass * (1.0 - look.sources.x), 0.0); // (the division below takes look_light's gain back off)
         s.albedo = m.base.rgb * albedo_tex.rgb * 0.3;
     }
     } // !allow_cut (opaque-only signals, visors, luminaires)
@@ -4381,7 +4384,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                     // When `SF_AGED_SIGNS` is on, wear-modulated retroreflection runs in `pr_aged_sign_front`.
 // sf:AAA_DETAIL&!SOURCE_LIGHTING+
                     let retro_viewer = fa < 1.0 && (pr.mode.z & PR_F_RETRO_VIEWER) != 0u;
-                    if (!SF_AGED_SIGNS && skyu.night.x > 0.05 && !retro_viewer) {
+                    if (!TRUE_SOURCES && !SF_AGED_SIGNS && skyu.night.x > 0.05 && !retro_viewer) {
                         let retro = pow(max(dot(s.n, v), 0.0), 5.0) * smoothstep(55.0, 6.0, distance(in.world, frame.cam_pos.xyz)) * (1.0 - 0.72 * wear_retro);
                         m.emissive = vec4<f32>(m.emissive.rgb + s.albedo * (retro * 0.24 * skyu.night.x / max(lk_practical_gain(), 1e-4)), m.emissive.w);
                     }
@@ -4977,7 +4980,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // Rescue low shrubs/hedges from `crown_h`/`root_bushes` double-AO crush while keeping
         // deep grounded inner-canopy depth on tall street trees.
         let fp_ao_floor = mix(0.34, 0.52, fp_low_shrub);
-        s.ao = mix(fp_ao_floor, 1.0, clamp(s.ao, 0.0, 1.0));
+        s.ao = mix(select(fp_ao_floor, 0.0, TRUE_SOURCES), 1.0, clamp(s.ao, 0.0, 1.0));
 // sf:end
 // sf:FOLIAGE&CLUMP_SWARD+
         // (`--clump-sward`) Harmonize palm fronds & park tree canopies into the same DSLR
@@ -4998,6 +5001,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // (the light through the leaf rides on the emission, which look_light takes at the
         // practicals' gain with `--night-photometry`: it is light, not a practical, so it
         // is carried over that gain, as the lenses' radiance is above)
+        if (TRUE_SOURCES) { s.albedo *= min(1.0, 0.1 / max(dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5)); } // (`--true-sources`)
         let leaf_g = leaf * leaf_through / lk_practical_gain();
         let leaf_tr = pr_foliage(s.albedo, n, v, in.world, leaf_sh) * leaf_g;
         let tr_w = select(1.0, bot_trans, is_park_leaf);
@@ -5035,8 +5039,10 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                 leaf_tr_col = leaf_tr_col + sky_canyon * palm_t_ind * ((0.85 + 1.20 * palm_crown_open) * palm_day_k / LK_PI) * leaf_g;
             }
         }
+        // (`--true-sources`) only what passes through the leaf: no boost over its own spectrum, no rim
+        if (TRUE_SOURCES) { leaf_tr_col = leaf_tr * tr_w; }
         m.emissive = vec4<f32>(m.emissive.rgb + leaf_tr_col, m.emissive.w);
-        if (SF_PHOTO_TONEMAP && !box_leaf && ((m.flags & PR_LEAF) != 0u || is_park_leaf)) {
+        if (!TRUE_SOURCES && SF_PHOTO_TONEMAP && !box_leaf && ((m.flags & PR_LEAF) != 0u || is_park_leaf)) {
             // (`--photo-tonemap`) Warm golden-olive midday sunlit street-tree crown transmission
             // and canopy bounce on direct-sun outer leaves (0 in cast shadows, overcast, golden
             // hour, and low ground shrubs so shaded interiors retain crisp dark contrast).
@@ -5069,7 +5075,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // sky-blue waxy cuticle Fresnel sheen (F0 = 0.035) on upper leaf surfaces.
         // The folded blade receives its own specular and transmission
         // lobes. Reserve the additional sky sheen for aggregate foliage.
-        if (!(PR_BOX_GROWTH && box_leaf)) {
+        if (!TRUE_SOURCES && !(PR_BOX_GROWTH && box_leaf)) {
         let fp_day = smoothstep(-0.04, 0.10, look.sun.y);
         let fp_l = look.key_dir.xyz;
         let fp_cloud = sky_cloud_transmittance(in.world);

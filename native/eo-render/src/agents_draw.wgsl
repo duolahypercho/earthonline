@@ -717,9 +717,10 @@ fn ag_sig_emissive(world_n: vec3<f32>, local: vec3<f32>, agent_idx: u32) -> vec3
         let wash_w = (1.0 - smoothstep(0.15, 2.2, d_bar)) * smoothstep(-0.15, 0.45, nb.y) * (0.35 + 0.65 * night_w);
         let side_l = smoothstep(-0.4, 0.5, local.x);
         let spill_c = col_l * (pulse.x * side_l) + col_r * (pulse.y * (1.0 - side_l));
-        add = add + emit_bar + spill_c * (wash_w * 0.14 * hdr_gain);
+        // (`--true-sources`) no wash painted on the body round the bar
+        add = add + emit_bar + spill_c * (select(wash_w, 0.0, TRUE_SOURCES) * 0.14 * hdr_gain);
     }
-    return add;
+    return add * (1.0 - look.sources.x);
 }
 
 // sf:CAR_SIGNALS&CAR_LAMP_MASTER+
@@ -741,7 +742,7 @@ fn ag_lm_warn(agent_idx: u32, mflags: u32, local: vec3<f32>, v: vec3<f32>) -> ve
     let along = abs(e.z);
     let lamp = ag_lm_warning((a.flags >> AG_FLAG_STROBE_KIND_SHIFT) & 3u, right);
     let cd = lamp.w * ag_lm_cd(6u, degrees(atan2(e.x, max(along, 1e-4))), degrees(asin(clamp(e.y, -1.0, 1.0))));
-    return lamp.rgb * (cd * ag_lm_units() / (max(along, 0.2) * area));
+    return lamp.rgb * (cd * ag_lm_units() / (max(along, 0.2) * area)) * (1.0 - look.sources.x);
 }
 // sf:CAR_SIGNALS+
 
@@ -915,13 +916,18 @@ fn ag_ray_box(p: vec3<f32>, d: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> bool 
 /// renderer's units) is left as it is.
 fn ag_station_person(c: vec3<f32>, y: f32) -> vec3<f32> {
     let gain = skyu.extra.x;
-    if (gain <= 1.0 || y > -2.5) {
+    // (`--true-sources`) a lift of the dim is a glow
+    if (gain <= 1.0 || y > -2.5 || TRUE_SOURCES) {
         return c;
     }
     let lum = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
     return c * mix(gain, 1.0, smoothstep(0.02, 0.1, lum));
 }
 
+// (`--true-sources`) The rail and its riders are lit as everything else is: the
+// station's tubes, the car's lamps, headlamps, what reaches in and its bounce
+// (`look_light`), and between stations the bore's lamps (`sx_bore_light_at`).
+// Their own authored light is not used; with the lamps off they are black.
 fn ag_iv_active() -> bool {
 // sf:INTERIOR_VOLUMES_AGENTS+
     return SF_INTERIOR_VOLUMES && iv_enabled();
@@ -1313,7 +1319,11 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
             em = em * ag_lm_cover(a);
         }
 // sf:end
-        m.emissive = vec4<f32>(em, 0.0);
+        // (`lights_out`) real sources only: the vehicle's lamps
+        m.emissive = vec4<f32>(em * (1.0 - look.sources.x), 0.0);
+    } else {
+        // its screens and signs
+        m.emissive = vec4<f32>(m.emissive.rgb * (1.0 - look.sources.x), m.emissive.w);
     }
 // sf:BRUSHED_METAL+
     if (brushed_tag(m.thin_absorption) && (m.flags & (F_GLASS | F_BLEND | AG_M_PAINT)) == 0u) {
@@ -2310,8 +2320,13 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:end
     let rail_agent = ag_agents[in.agent];
     let rail = AG_HAS_RAIL && ag_models[rail_agent.model].skeleton == AG_RAIL;
+    // (`--true-sources`) the share of the bore's light: 1 between stations, 0 in one
+    var ts_bore = 0.0;
+    if (rail && TRUE_SOURCES && rail_agent.anim > 0.0) {
+        ts_bore = 1.0 - saturate(rail_agent.anim - 1.0);
+    }
     if (rail) {
-        if (rail_agent.anim > 0.0) {
+        if (rail_agent.anim > 0.0 && !TRUE_SOURCES) {
             if (ag_rail_lit()) {
                 return ag_rail_platform(g,rail_agent,in.local,in.world,aaa_dn);
             }
@@ -2345,8 +2360,10 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
                     // of letting full outdoor sun reach a seat through the roof.
                     return ag_rail_platform(g,rail_agent,in.local,in.world,aaa_dn);
                 }
-                g.s.albedo *= 0.54;
-                g.m.emissive = vec4f(g.m.emissive.rgb+g.s.ao*g.s.albedo*vec3f(0.18,0.17,0.15),0.);
+                if (!TRUE_SOURCES) {
+                    g.s.albedo *= 0.54;
+                    g.m.emissive = vec4f(g.m.emissive.rgb+g.s.ao*g.s.albedo*vec3f(0.18,0.17,0.15),0.);
+                }
             }
         }
     }
@@ -2470,7 +2487,16 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     }
     // Subway riders outside Embarcadero's light volume, or in a moving
     // carriage, travel under the fittings of their own bay.
-    if (AG_HAS_RAIL && is_person_model && (rail_agent.steer == -3. || rail_agent.steer == -4.)) {
+    let subway_rider = AG_HAS_RAIL && is_person_model && (rail_agent.steer == -3. || rail_agent.steer == -4.);
+    if (subway_rider && TRUE_SOURCES && in.world.y < -2.5) {
+        ts_bore = 1.0;
+// sf:INTERIOR_VOLUMES_AGENTS+
+        if (ag_iv_active()) {
+            ts_bore = 1.0 - saturate(iv_eval(in.world).weight);
+        }
+// sf:end
+    }
+    if (subway_rider && !TRUE_SOURCES) {
         // (`--station-rider-light`, natural_sky.rs) a rider waiting inside a station's light
         // volume is lit by it, as anyone else standing there
         var in_hall = false;
@@ -2589,6 +2615,10 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         g.s.albedo = ag_canopy(rail_agent.clip & 31u, in.local, g.s.albedo);
     }
     var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);
+    if (ts_bore > 0.0) {
+        let bore = sx_bore_light_at(g.s, g.m, g.v, in.world, 0u, -1.0).rgb + g.m.emissive.rgb * (1.0 - look.sources.x);
+        c = vec4<f32>(mix(c.rgb, bore, ts_bore), c.a);
+    }
     c = vec4<f32>(c.rgb + far_pool * g.s.albedo * (1.0 - lk_fog_out), c.a);
     // Reflected alloy is lit by the current sky and key through the
     // wheel opening. Preserve darkness in covered spaces and at night.
@@ -2678,7 +2708,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:SOURCE_LIGHTING+
         var nr_v = vec3<f32>(0.0);
 // sf:SOURCE_LIGHTING-
-        var nr_v = select(vec3<f32>(0.0), ag_aaa_night_refl(refl_v, in.world, night_w), night_w > 0.01);
+        var nr_v = select(vec3<f32>(0.0), ag_aaa_night_refl(refl_v, in.world, night_w), night_w > 0.01 && !TRUE_SOURCES);
 // sf:end
 // sf:ENCLOSED_LIGHT+
         nr_v = nr_v * lk_outdoor_visibility;
@@ -2703,11 +2733,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:ENCLOSED_LIGHT+
                 // The dome already includes sky visibility. Keep the local reflection in the
                 // covered fraction, and add the actual lamp glint once, even in a sealed room.
-                let tint_body = vec3<f32>(0.008, 0.015, 0.014) * max(lk_luma(live_env), 0.015 * lk_outdoor_visibility);
+                let tint_body = vec3<f32>(0.008, 0.015, 0.014) * max(lk_luma(live_env), select(0.015 * lk_outdoor_visibility, 0.0, TRUE_SOURCES));
                 let reflected = live_env * fv_v * g.s.ao + base_spec * (1.0 - lk_outdoor_visibility);
                 let refl_col = mix(base_spec, reflected, 0.88) + tint_body * (1.0 - fv_v) + l_glint * (1.0 - fog_w);
 // sf:ENCLOSED_LIGHT-
-                let tint_body = vec3<f32>(0.008, 0.015, 0.014) * max(lk_luma(live_env), 0.015);
+                let tint_body = vec3<f32>(0.008, 0.015, 0.014) * max(lk_luma(live_env), select(0.015, 0.0, TRUE_SOURCES));
                 let refl_col = mix(base_spec, live_env * fv_v * g.s.ao, 0.88) + tint_body * (1.0 - fv_v) + l_glint * (1.0 - fog_w);
 // sf:end
                 let a_g = select(clamp(max(c.a, 0.35), 0.35, 0.98), clamp(c.a, 0.04, 0.98), materials[in.material].thin_absorption > 0.0);
@@ -2783,7 +2813,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     // Legacy hardcoded Embarcadero Station character fill: strictly gated behind `!ag_iv_active()`
     // (`--no-interior-volumes` kill-switch). When `--interior-volumes` is active, characters shade
     // directly through unified `look_light()` + `InteriorVolume` + clustered practicals + `foot_ao`.
-    if (!ag_iv_active() && SF_LANDMARK_ACCESS && is_person_model) {
+    if (!ag_iv_active() && !TRUE_SOURCES && SF_LANDMARK_ACCESS && is_person_model) {
         let ap = ag_agents[in.agent].pos;
         if (ap.x > 1870.0 && ap.x < 2095.0 && ap.z > -1755.0 && ap.z < -1530.0 && ap.y < 1.2) {
             let sub_w = smoothstep(0.8, -1.6, ap.y);
@@ -4202,7 +4232,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     if (ag_bus_sign_on(a.model) && (base.flags & (F_GLASS | AG_M_PAINT)) == 0u && role != AG_ROLE_TRIM
         && local.z > 5.50 && local.y > 2.43 && local.y < 2.86 && abs(local.x) < 1.19 && nb.z > 0.5) {
         (*g).s.albedo = AG_SIGN_BOARD; // the model's own board (VehicleSign); its lettering's amber with it
-        (*g).m.emissive = vec4<f32>(ag_bus_sign(local.xy, d.px, in.agent & 1u), 0.0);
+        (*g).m.emissive = vec4<f32>(ag_bus_sign(local.xy, d.px, in.agent & 1u) * (1.0 - look.sources.x), 0.0);
         return k;
     }
     // The base coat under the lacquer: the paint's colour as its pigment
@@ -4524,7 +4554,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
                     (*g).s.rough = ag_car_aa(0.35, d.dn);
                     (*g).s.alpha = absorb;
                     (*g).m.flags = (*g).m.flags | F_GLASS;
-                    (*g).m.emissive = vec4<f32>(fill * facets / absorb, 0.0);
+                    (*g).m.emissive = vec4<f32>(fill * facets / absorb * (1.0 - look.sources.x), 0.0);
                     sky_coat = 1.0;
                     sky_coat_rough = ag_car_aa(AG_CAR_GLASS_COAT_ROUGH + 0.04 * dirt * age, d.dn);
                     k.far = 1u;
@@ -4680,12 +4710,12 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             if (rear && !parked) {
                 // the plate lamp, lit with the tail lamps.
                 let tail = mix(ag.lamp_tail.x, ag.lamp_tail.y, ag_lamp_night());
-                (*g).m.emissive = vec4<f32>(p.rgb * tail * AG_CAR_PLATE_LAMP, 0.0);
+                (*g).m.emissive = vec4<f32>(p.rgb * tail * AG_CAR_PLATE_LAMP * select(1.0, ag_lamp_night(), TRUE_SOURCES) * (1.0 - look.sources.x), 0.0);
 // sf:CAR_LAMP_MASTER+
                 // (`--car-lamp-master`, item 8) the plate under its lamp's illuminance (the
                 // record's design, `AG_CAR_PLATE_LX`: twice FMVSS 108 S7.7.13.2's 8 lx), a diffuse
                 // face's luminance E rho / pi, lit with the tail lamps
-                (*g).m.emissive = vec4<f32>(p.rgb * (ag_lamp_night() * AG_CAR_PLATE_LX / 3.14159265 * ag_lm_units()), 0.0);
+                (*g).m.emissive = vec4<f32>(p.rgb * (ag_lamp_night() * AG_CAR_PLATE_LX / 3.14159265 * ag_lm_units() * (1.0 - look.sources.x)), 0.0);
 // sf:end
             }
         }
@@ -4704,7 +4734,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
                 let i = ag_lamp(a.flags, select(AG_M_TAIL, select(AG_M_HEAD | AG_M_DRL, AG_M_HEAD, ag_car_lamps_on()), front), local.x);
                 let col = select(AG_CAR_LED_RED, select(vec3<f32>(1.0, 0.97, 0.92), vec3<f32>(0.90, 0.97, 1.16), SF_AAA_BRDF), front);
                 let ring = 0.6 + 0.4 * sin(length(local.xy - vec2<f32>(sign(local.x) * abs(piv.x) * 0.75, piv.y + 0.28)) / AG_CAR_LED_PITCH * 3.14159);
-                (*g).m.emissive = vec4<f32>(col * i * 0.3 * mix(1.0, ring, 1.0 - smoothstep(0.004, 0.012, d.px)), 0.0);
+                (*g).m.emissive = vec4<f32>(col * i * 0.3 * mix(1.0, ring, 1.0 - smoothstep(0.004, 0.012, d.px)) * (1.0 - look.sources.x), 0.0);
             }
         }
         case 7u: {
@@ -4770,7 +4800,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             let answering = !parked && a.speed > 0.5 && h < 0.33;
             let on = answering && ((fract(ag.lamp_misc.z * 1.5) < 0.5) == (local.x > 0.0));
             (*g).s.albedo = (*g).s.albedo * 0.4;
-            (*g).m.emissive = vec4<f32>(select(vec3<f32>(0.0), base.emissive.rgb * 6.0, on), 0.0);
+            (*g).m.emissive = vec4<f32>(select(vec3<f32>(0.0), base.emissive.rgb * 6.0 * (1.0 - look.sources.x), on), 0.0);
         }
         case 14u: {
             if (!ag_fam_role(14u)) {
@@ -5864,7 +5894,8 @@ fn ag_shade_bore_all(in: AgOut) -> vec4<f32> {
     if (channel == 24) { return vec4f(c.rgb + vec3f(0., lk_luma(g.m.emissive.rgb), 0.), c.a); }
     if (channel >= 18 && channel <= 25) { return c; }
 // sf:end
-    return vec4<f32>(c.rgb + g.m.emissive.rgb, c.a);
+    // (`lights_out`) lamps and lit signs are sources
+    return vec4<f32>(c.rgb + g.m.emissive.rgb * (1.0 - look.sources.x), c.a);
 }
 
 @fragment

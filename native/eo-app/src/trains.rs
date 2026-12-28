@@ -914,7 +914,7 @@ impl Network {
     ) {
         let [x, z, _] = focus;
         self.refresh(cell(x, z));
-        if eo_render::room_base::asked() {
+        if eo_render::room_base::asked() || eo_render::true_sources::on() {
             eo_render::room_base::set_moving("trains", vec![]);
             eo_render::room_base::set_moving_lamps("trains", vec![]);
         }
@@ -972,7 +972,7 @@ impl Network {
                 }
             }
         }
-        if eo_render::room_base::asked() {
+        if eo_render::room_base::asked() || eo_render::true_sources::on() {
             publish_cars(&cars);
         }
     }
@@ -1561,5 +1561,9 @@ fn publish_cars(cars: &[GpuAgent]) {
         lamps.extend(eo_render::room_base::rail_car_lamps(world));
     }
     eo_render::room_base::set_moving("trains", rooms);
+    // (`lights_out`) the saloon lamps are sources
+    if eo_render::true_sources::lights_out() {
+        lamps.clear();
+    }
     eo_render::room_base::set_moving_lamps("trains", lamps);
 }

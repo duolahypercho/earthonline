@@ -400,7 +400,7 @@ fn sky_color(ndc: vec2<f32>) -> vec4<f32> {
         let dusk_n = smoothstep(0.45, 0.88, skyu.night.z) * (1.0 - smoothstep(-0.08, 0.01, look.sun.y)) * (1.0 - deep_n);
         let clear_w = 1.0 - clamp(look.wx.x, 0.0, 1.0) * 0.75;
         if (deep_n > 0.001) {
-            let nl_d = max(lk_luma(rgb), 0.0010);
+            let nl_d = max(lk_luma(rgb), select(0.0010, 0.0, TRUE_SOURCES));
             let ind_d = mix(vec3<f32>(0.38, 0.52, 1.18), vec3<f32>(0.22, 0.42, 1.38), smoothstep(0.02, 0.48, max(d.y, 0.0)));
             let ind_n = ind_d / max(lk_luma(ind_d), 1e-4);
             rgb = mix(rgb, ind_n * (nl_d * 0.86), deep_n * clear_w * 0.86);
@@ -421,7 +421,7 @@ fn sky_color(ndc: vec2<f32>) -> vec4<f32> {
     // (the dome's own light; the stars and the moon are added after it, ungraded)
     rgb = sky_night_clear(rgb, d.y, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w);
     if (dot(d, look.sun.xyz) > look.disc.w) {
-        rgb = rgb + look.disc.xyz * smoothstep(0.15, 0.6, skyu.cloud1.w); // not through a rain deck
+        rgb = rgb + look.disc.xyz * (1.0 - look.sources.x) * smoothstep(0.15, 0.6, skyu.cloud1.w); // not through a rain deck
     }
     // the stars where the sky is dark enough, and the moon.
     let cs_night_on = skyu.cirrus.z > 2.5;

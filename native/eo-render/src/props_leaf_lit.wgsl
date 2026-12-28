@@ -63,8 +63,10 @@ fn pr_leaf_lit(in: PrOut, s0: Surface, m0: Material, n: vec3<f32>, v: vec3<f32>,
     if (nv < PR_LL_NV_MIN) {
         s.n = normalize(s.n + v * (PR_LL_NV_MIN - nv));
     }
+    if (TRUE_SOURCES) { s.albedo *= min(1.0, 0.1 / max(dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5)); } // (`--true-sources`)
     let r = clamp(s.albedo, vec3<f32>(0.0), vec3<f32>(1.0));
-    let t = min(ll_transmittance(r) * through, vec3<f32>(1.0) - r);
+    var t = min(ll_transmittance(r) * through, vec3<f32>(1.0) - r);
+    if (TRUE_SOURCES) { t *= min(1.0, 0.1 / max(dot(t, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5)); } // (`--true-sources`)
     let seen = pr_ll_shares(in.leaf_seen);
     var screen = 1.0;
     if (frame.copy_step.z < 0.5) {

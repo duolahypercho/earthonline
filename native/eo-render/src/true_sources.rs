@@ -31,6 +31,19 @@ pub fn uniform() -> [f32; 4] {
     [f32::from(u8::from(lights_out())), f32::from(u8::from(on())), 0.0, 0.0]
 }
 
+/// The frame's look as the switch and the test take it. The constant ambient is no source: the
+/// switch removes it and the test must show it. With `lights_out` the sun or moon, the sky's two
+/// hemispheres, its dome and its harmonics are zero (real sources alone).
+pub(crate) fn apply<const N: usize>(ambient: &mut [f32; 4], sources: [&mut [f32; 4]; N], sh: &mut [[f32; 4]]) {
+    if on() {
+        ambient[..3].fill(0.0);
+    }
+    if lights_out() {
+        sources.into_iter().for_each(|v| v[..3].fill(0.0));
+        sh.iter_mut().for_each(|v| v[..3].fill(0.0));
+    }
+}
+
 /// The line look_common.wgsl declares the constant with.
 const OFF: &str = "const TRUE_SOURCES: bool = false;";
 
@@ -55,5 +68,9 @@ mod tests {
         assert!(patched(text, true).contains("const TRUE_SOURCES: bool = true;"));
         assert!(!accepts("--true-source") && accepts("--no-true-sources"));
         assert_eq!(uniform(), [0.0; 4]);
+        let mut all = [[1.0f32; 4]; 6];
+        let [a, k, s, g, r, sh] = &mut all;
+        apply(a, [k, s, g, r], std::slice::from_mut(sh));
+        assert_eq!(all, [[1.0; 4]; 6], "as built: nothing is touched");
     }
 }

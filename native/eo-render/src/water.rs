@@ -3411,7 +3411,9 @@ fn check_mirror() {
             ("foam_lace_off", FEAT_ALL & !FEAT_FOAM_LACE),
             ("aerial_ocean_off", FEAT_ALL & !FEAT_AERIAL_OCEAN),
             ("far_lamps_lit", FEAT_ALL), // --far-shore-lights on
+            ("true_sources", FEAT_ALL),  // --true-sources on
         ] {
+            let true_on = |src: String| if label == "true_sources" { src.replace("const TRUE_SOURCES: bool = false;", "const TRUE_SOURCES: bool = true;") } else { src };
             let bits = ShaderBits { features, parts: eo_water::switches::ALL, debug: 0.0, optics: false };
             let mut common = common_source(false, bits);
             if label == "far_lamps_lit" {
@@ -3419,7 +3421,7 @@ fn check_mirror() {
                 assert!(common.contains(off), "the switch is off by default");
                 common = common.replacen(off, "const W_FAR_LAMP_WATER: bool = true;", 1);
             }
-            let water_src = draw_source(&common, &look::LookOptions::default());
+            let water_src = true_on(draw_source(&common, &look::LookOptions::default()));
             let wm = naga::front::wgsl::parse_str(&water_src).unwrap_or_else(|e| panic!("water {label}: {}", e.emit_to_string(&water_src)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&wm)
@@ -3435,6 +3437,8 @@ fn check_mirror() {
                 crate::far_shadow::WGSL,
                 crate::probe_grid::wgsl(true),
             );
+            let surf_src = true_on(surf_src);
+            assert_eq!(surf_src.contains("const TRUE_SOURCES: bool = true;"), label == "true_sources");
             let sm = naga::front::wgsl::parse_str(&surf_src).unwrap_or_else(|e| panic!("surf {label}: {}", e.emit_to_string(&surf_src)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&sm)

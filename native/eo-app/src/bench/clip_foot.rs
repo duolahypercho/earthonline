@@ -46,7 +46,7 @@ const DT: f64 = 1.0 / 60.0;
 const THERE_M: f64 = 0.28;
 /// The turn of the look: a critically damped spring of this rate (1/s), no faster than this (rad/s).
 const TURN_K: f64 = 4.5;
-const TURN_MAX: f64 = 1.9;
+const TURN_MAX: f64 = 1.0; // about 60 degrees a second: faster smears the picture
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -576,13 +576,18 @@ impl Foot {
                 let (dx, dz) = (to[0] - feet.x, to[1] - feet.z);
                 let left = dx.hypot(dz);
                 if left > THERE_M {
-                    self.goal = (dx.atan2(dz), 0.0);
+                    // round people as a person goes: a look 3.5 m ahead (never past the point)
+                    let way = glam::DVec2::new(dx, dz) / left;
+                    let people = eo_player::people_contact::people_about(&self.cw, feet, 4.0);
+                    let (bend, slow) = eo_player::people_contact::steer_round(way, &people, left.min(3.5));
+                    // (yaw counts x toward z backwards: a bend to the right is a smaller yaw)
+                    self.goal = (dx.atan2(dz) - bend, self.goal.1);
                     let off = turned(self.player.yaw, self.goal.0);
-                    input.move_y = pace * off.cos().max(0.0).powi(2);
+                    input.move_y = pace * slow * off.cos().max(0.0).powi(2);
                 }
                 done = left <= THERE_M;
-                // (a swinging door holds the body still: not stuck)
-                if self.doors.swinging() {
+                // (a swinging door holds the body still, and so does turning round: not stuck)
+                if self.doors.swinging() || turned(self.player.yaw, self.goal.0).abs() > 1.0 {
                     self.mark = (self.step_s, feet);
                 }
                 if self.step_s - self.mark.0 > 1.5 {

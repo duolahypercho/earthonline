@@ -121,7 +121,8 @@ fn rdi_flat_idx(hp: vec2<u32>) -> u32 {
 
 fn rdi_light_count() -> u32 {
     let max_l = min(u32(rt_water.lights.z + 0.5), 1024u);
-    return min(rt_local_count[0], max_l);
+    // (`lights_out`, true_sources.rs) no listed lamp: the reservoirs find none and empty
+    return select(min(rt_local_count[0], max_l), 0u, look.sources.x > 0.5);
 }
 
 // rdi:ordered-begin

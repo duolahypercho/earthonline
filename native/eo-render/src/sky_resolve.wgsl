@@ -742,7 +742,7 @@ fn rs_aaa_vol_sky(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d
         if (deep_n > 0.001) {
             let hz_w = exp(-el / 0.11);
             let indigo_grad = mix(vec3<f32>(0.24, 0.44, 1.36), vec3<f32>(0.54, 0.56, 1.08), hz_w * 0.55);
-            let target_l = select(vl * mix(0.48, 0.64, hz_w), max(vl * mix(0.56, 0.74, hz_w), 0.0011 / max(look.key.w, 0.25)), is_sky);
+            let target_l = select(vl * mix(0.48, 0.64, hz_w), max(vl * mix(0.56, 0.74, hz_w), select(0.0011, 0.0, TRUE_SOURCES) / max(look.key.w, 0.25)), is_sky);
             let ind_rgb = indigo_grad * (target_l / max(lk_luma(indigo_grad), 1e-4));
             let blend_n = deep_n * select(smoothstep(180.0, 1400.0, dist) * 0.80, 0.88, is_sky);
             let dark_veil = 1.0 - smoothstep(0.06, 0.22, vl * max(look.key.w, 0.25));
@@ -819,7 +819,7 @@ fn rs_aaa_vol_sky(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d
                 let base_c = mix(out_rgb, sv.rgb, blur_w);
                 // Continuous twilight sky anchor: matches physical twilight gradient smoothly across large clouds.
                 let twi_grad = mix(vec3<f32>(0.50, 0.42, 0.56), vec3<f32>(0.18, 0.30, 0.64), smoothstep(0.04, 0.44, el));
-                let sv_l = max(lk_luma(sv.rgb), 0.0012 / max(look.key.w, 0.25));
+                let sv_l = max(lk_luma(sv.rgb), select(0.0012, 0.0, TRUE_SOURCES) / max(look.key.w, 0.25));
                 let fb_l = sv_l * mix(1.52, 1.38, smoothstep(0.06, 0.45, el));
                 let fallback_sky = twi_grad * (fb_l / max(lk_luma(twi_grad), 1e-4));
                 let sky_est = mix(fallback_sky, clear_sky, smoothstep(0.0, 0.45, clear_w));
@@ -1548,7 +1548,7 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
                 // (`--garage-cinematic`) subtle midground depth separation across long covered aisles
                 // (16..120 m, zero foreground black lift < 16 m, auto-scaled to camera exposure).
                 let gl_haze = smoothstep(16.0, 120.0, dist) * (1.0 - smoothstep(180.0, 360.0, dist)) * gl_in * 0.075;
-                let gl_haze_col = vec3<f32>(0.92, 0.96, 1.03) * (0.034 / max(look.key.w, 1e-4));
+                let gl_haze_col = vec3<f32>(0.92, 0.96, 1.03) * (select(0.034, 0.0, TRUE_SOURCES) / max(look.key.w, 1e-4));
                 vol = vec4<f32>(vol.rgb + gl_haze_col * gl_haze, vol.a * (1.0 - gl_haze));
             }
         }
@@ -1841,7 +1841,7 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             }
             let floor_td = select(0.35 * (1.0 - smoothstep(0.75, 0.9, skyu.cloud0.z)), 0.0, vol_clouds);
             let td = max(raw_td, floor_td) * beam_vis;
-            let tr = at_sun(rs_trans, rs_lin, skyu.eye.y, max(sin(el_s), 0.0005)) * 230.0;
+            let tr = at_sun(rs_trans, rs_lin, skyu.eye.y, max(sin(el_s), 0.0005)) * (230.0 * (1.0 - look.sources.x)); // (the sun's disc, a real source)
             let dc = mix(tr, vec3<f32>(lk_luma(tr)), 0.75 * smoothstep(0.0, 0.08, look.sun.y)) * smoothstep(-0.0075, -0.002, el_s);
             let dl = lk_luma(dc);
             if (ang < r + px) {
