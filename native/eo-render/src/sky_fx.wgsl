@@ -688,7 +688,7 @@ fn far_column_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u3
         return out;
     }
     let head = fx_far[ii];
-    if (head.pos.y < 0.5 || skyu.eye.y - SKY_SEA_Y < 0.3) {
+    if (head.pos.x < 1.0 || skyu.eye.y - SKY_SEA_Y < 0.3) {
         return out;
     }
     let c = fx_corner(vi);
@@ -702,6 +702,41 @@ fn far_column_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u3
     return out;
 }
 
+// one record's light at `x` m along its line at unit cross profile, faded
+// past the lobe's two sigma along the line and into the fog
+fn fx_column_light(l: FarRec, x: f32, line: vec2<f32>, he: f32, slope: vec2<f32>) -> vec3<f32> {
+    let lp = l.pos;
+    let k = atan(2.5 * slope.x);
+    let within = 1.0 - smoothstep(0.7 * k, k, abs(fx_tilt(x, max(length(lp.xz - skyu.eye.xz), 2.0), he, lp.y - SKY_SEA_Y)));
+    if (within <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let on_line = skyu.eye.xz + line * x;
+    let lum = fx_glitter(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y), lp, l.color * (l.candela * skyu.bloom_w2.z * skyu.night.x * skyu.more.y));
+    let vd = dot(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y) - skyu.eye.xyz, skyu.cam_fwd.xyz) * sky_path_density(SKY_SEA_Y - skyu.eye.y);
+    return lum * (within * (1.0 - lk_smooth(look.fog.x, look.fog.y, vd)));
+}
+
+// the summed rest of wedge `w` at this pixel: the light of its lamps even over
+// the wedge's width
+fn fx_column_rest(w: u32, rel: vec2<f32>, he: f32) -> vec3<f32> {
+    let head = fx_far[w];
+    if (head.pos.z < 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let l = fx_far[FX_WEDGES + w * FX_SLOTS + u32(head.pos.y + 0.5) - 1u];
+    let to = l.pos.xz - skyu.eye.xz;
+    let reach = max(length(to), 2.0);
+    let line = to / reach;
+    let x = length(rel);
+    if (x < 1.0 || x > reach - 1.0) {
+        return vec3<f32>(0.0);
+    }
+    let slope = fx_slope(line);
+    let own = fx_column_half(x, reach, he, slope.y);
+    return fx_column_light(l, x, line, he, slope) * (2.5066 * own / (x * (6.2831853 / f32(FX_WEDGES))));
+}
+
 @fragment
 fn far_column_fs(in: FxOut) -> @location(0) vec4<f32> {
     let wedge = u32(in.extra.x + 0.5);
@@ -711,15 +746,15 @@ fn far_column_fs(in: FxOut) -> @location(0) vec4<f32> {
     let rel = in.uv - skyu.eye.xz;
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
-    let along = max(length(vec2<f32>(du.x, dv.y)), 0.1);
-    let still = 1.0 - smoothstep(0.6, 2.5, along);
+    let still = 1.0 - smoothstep(0.6, 2.5, max(length(du), length(dv)));
     let he = max(skyu.eye.y - SKY_SEA_Y, 0.3);
-    let gain = skyu.bloom_w2.z * skyu.night.x * skyu.more.y;
     var sum = vec3<f32>(0.0);
     for (var k = 0u; k < n; k = k + 1u) {
         let l = fx_far[FX_WEDGES + wedge * FX_SLOTS + k];
-        let lp = l.pos;
-        let to = lp.xz - skyu.eye.xz;
+        if (l.pad < 0.0) {
+            continue; // the rest's record, below
+        }
+        let to = l.pos.xz - skyu.eye.xz;
         let reach = max(length(to), 2.0);
         let line = to / reach;
         let perp = vec2<f32>(-line.y, line.x);
@@ -728,30 +763,31 @@ fn far_column_fs(in: FxOut) -> @location(0) vec4<f32> {
             continue;
         }
         let slope = fx_slope(line);
-        // past the lobe's 2.5 sigma along the line
-        if (abs(fx_tilt(x, reach, he, lp.y - SKY_SEA_Y)) > atan(2.5 * slope.x)) {
-            continue;
-        }
         let off = dot(rel, perp);
         let fp = abs(dot(du, perp)) + abs(dot(dv, perp));
-        let own = fx_column_half(x, reach, he, slope.y);
-        var s = sqrt(own * own + 0.36 * fp * fp);
-        var cross = own / s * exp(-0.5 * off * off / (s * s));
-        if (l.pad > 2.5) {
-            // the rest of the wedge's lamps: their light even over its width
-            cross = 2.5066 * own / (x * (6.2831853 / f32(FX_WEDGES)));
-        } else if (abs(off) > 3.5 * s) {
+        // no wider than the angle it is listed over (water_columns.rs)
+        let widest = l.pad * x / 3.0;
+        let own = min(fx_column_half(x, reach, he, slope.y), widest);
+        let s = max(min(sqrt(own * own + 0.36 * fp * fp), widest), own);
+        if (abs(off) > 3.0 * s) {
             continue;
         }
-        let on_line = skyu.eye.xz + line * x;
-        var lum = fx_glitter(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y), lp, l.color * (l.candela * gain)) * cross;
-        // the waves break it along the sight line: in the sea's own places, mean 1
-        let seed = fract(sin(dot(floor(lp.xz), vec2<f32>(12.9898, 78.233))) * 43758.5453);
-        lum *= mix(1.0, 0.45 + 1.1 * fx_wave_noise(vec2<f32>(off / 3.0, x / 1.6 - skyu.wet.w * 0.8)), still) * mix(0.7, 1.3, seed);
-        let vd = dot(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y) - skyu.eye.xyz, skyu.cam_fwd.xyz) * sky_path_density(SKY_SEA_Y - skyu.eye.y);
-        sum += lum * (1.0 - lk_smooth(look.fog.x, look.fog.y, vd));
+        let edge = 1.0 - smoothstep(2.2 * s, 3.0 * s, abs(off));
+        sum += fx_column_light(l, x, line, he, slope) * (own / s * exp(-0.5 * off * off / (s * s)) * edge);
     }
-    return vec4<f32>(sum, 0.0);
+    // the rest, blended with the nearer neighbour's so no wedge shows its
+    // edges, and broken by bearing as the many columns it stands for are
+    let turns = fract(atan2(rel.y, rel.x) / 6.2831853 + 1.0) * f32(FX_WEDGES);
+    let f = clamp(turns - f32(wedge) - 0.5, -0.5, 0.5);
+    let next = (wedge + select(FX_WEDGES - 1u, 1u, f > 0.0)) % FX_WEDGES;
+    let rest = mix(fx_column_rest(wedge, rel, he), fx_column_rest(next, rel, he), abs(f));
+    sum += rest * mix(0.2, 1.8, fx_wave_noise(vec2<f32>(turns * 1.7, 0.5)));
+    // the waves break every column along its length, in the sea's own places
+    // (two sizes, turned from the world's axes; mean 1)
+    let q = vec2<f32>(0.8 * rel.x + 0.6 * rel.y, 0.8 * rel.y - 0.6 * rel.x) + skyu.eye.xz;
+    let drift = vec2<f32>(skyu.wet.w * 0.6, skyu.wet.w * 0.25);
+    let ripple = 0.65 * fx_wave_noise(q / 1.3 - drift) + 0.35 * fx_wave_noise(q.yx / 0.45 + drift);
+    return vec4<f32>(sum * mix(1.0, 0.4 + 1.2 * ripple, still), 0.0);
 }
 
 // ---- rain ----

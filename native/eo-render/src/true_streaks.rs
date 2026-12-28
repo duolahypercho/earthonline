@@ -11,6 +11,9 @@
 //! - the mirroring share is the water over the asphalt's texture:
 //!   film / [`ROAD_TEXTURE_MM`], and puddles whole. The film is the
 //!   weather's own (wetness = 1 - exp(-film / 0.08 mm), eo-sky weather.rs).
+//! - the road's own gloss (what the traced reflection and the puddle mirror
+//!   draw) by the same share: film roughness in patches over that share of
+//!   the road, its dry roughness elsewhere.
 //!   INFERRED: 0.6 mm, the low end of dense asphalt's mean texture depth,
 //!   and [`ALPHA`], the geometric mean of the two it replaces.
 
@@ -89,6 +92,43 @@ mod tests {
         let after_tail = streak(tail, film_cover(w(0.11)), ALPHA, ALPHA);
         eprintln!("stop lamp {stop} cd, damp: {:.1} cd/m2, {:.1} m -> {:.2} cd/m2, {:.1} m; tail {after_tail:?}", before.0, before.1, after.0, after.1);
         assert!(after.0 < before.0 / 10.0 && after.1 < 0.75 * before.1, "{before:?} {after:?}");
+    }
+
+    /// sky_light.wgsl `st_noise`'s kind: value noise on a unit grid.
+    fn noise(x: f32, y: f32) -> f32 {
+        let h = |i: i32, j: i32| {
+            let mut v = (i as u32).wrapping_mul(0x9E37_79B9) ^ (j as u32).wrapping_mul(0x85EB_CA6B);
+            v ^= v >> 15;
+            v = v.wrapping_mul(0x2C1B_3C6D);
+            (v ^ (v >> 13)) as f32 / u32::MAX as f32
+        };
+        let (i, j) = (x.floor() as i32, y.floor() as i32);
+        let s = |t: f32| t * t * (3.0 - 2.0 * t);
+        let (u, v) = (s(x - x.floor()), s(y - y.floor()));
+        let a = h(i, j) + (h(i + 1, j) - h(i, j)) * u;
+        let b = h(i, j + 1) + (h(i + 1, j + 1) - h(i, j + 1)) * u;
+        a + (b - a) * v
+    }
+
+    /// sky_light.wgsl `SKY_MIRROR_AT`: the patches cover about the share asked.
+    #[test]
+    fn the_mirroring_patches_cover_the_films_share_of_the_road() {
+        for share in [0.18f32, 0.32, 0.57] {
+            let at = 0.76 - 0.53 * share;
+            let n = 400;
+            let mut covered = 0.0;
+            for i in 0..n {
+                for j in 0..n {
+                    let (x, z) = (i as f32 * 0.31, j as f32 * 0.31);
+                    let t = noise(x * 0.45 + 3.1, z * 0.45 + 7.7) * 0.65 + noise(x * 2.3, z * 2.3) * 0.35;
+                    let k = ((t - at + 0.05) / 0.1).clamp(0.0, 1.0);
+                    covered += k * k * (3.0 - 2.0 * k);
+                }
+            }
+            let got = covered / (n * n) as f32;
+            eprintln!("share {share}: patches cover {got:.2}");
+            assert!((got - share).abs() < 0.08, "{share}: {got}");
+        }
     }
 
     #[test]

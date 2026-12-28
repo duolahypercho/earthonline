@@ -288,6 +288,8 @@ const SKY_CINE_PUDDLE_ALPHA: f32 = 0.006;
 const SKY_TRUE_STREAK_ALPHA: f32 = 0.05;
 // (on when `skyu.more2.x` is -2: natural_sky.rs `more2`)
 const SKY_ROAD_TEXTURE_MM: f32 = 0.6;
+// the patch noise's level above which a share x of a road mirrors: a - b x
+const SKY_MIRROR_AT: vec2<f32> = vec2<f32>(0.76, 0.53);
 fn sky_film_cover(w: f32) -> f32 {
     return clamp(-0.08 * log(1.0 - clamp(w, 0.0, 0.995)) / SKY_ROAD_TEXTURE_MM, 0.0, 1.0);
 }
@@ -2184,7 +2186,7 @@ fn sky_wet_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>
     let graze = smoothstep(select(0.28, 0.38, asphalt), 0.05, abs(dot(n_geom, v))) * select(0.0, 1.0, n_geom.y > 0.95);
     let film = mix(wet_rough, select(0.16, 0.06, asphalt), graze * select(0.68, 0.92, asphalt));
     let pud_rough = select(0.04, mix(0.042, 0.018, pud_depth), fx);
-    (*s).rough = mix(mix((*s).rough, film, w), pud_rough, pud);
+    (*s).rough = mix(mix((*s).rough, film, select(w, sky_film_cover(w), skyu.more2.x < -1.5)), pud_rough, pud);
     // Gravity-level puddle normals and smooth flat-road quad facet jumps so triangle diagonals
     // never slice nighttime headlight streaks or daytime puddle reflections in half.
     let detail_n = (*s).n - n_geom;
@@ -3007,7 +3009,20 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
         film = mix(film, mix(0.32, 0.16, riv_k), hill_k * 0.85);
         (*s).albedo = (*s).albedo * mix(1.0, mix(0.82, 0.68, riv_k), hill_k * soak);
     }
-    let soak_r = pow(clamp(soak, 0.0, 1.0), select(0.78, 0.62, SF_PHOTOREAL));
+    var soak_r = pow(clamp(soak, 0.0, 1.0), select(0.78, 0.62, SF_PHOTOREAL));
+    if (skyu.more2.x < -1.5) {
+        // (`--true-wet-streaks`) only where the water stands over the texture does
+        // the road mirror the traced scene: that share of it, in patches (their
+        // mean share once a pixel is as wide as a patch), the rest as dry
+        let share = sky_film_cover(soak);
+        let patch_t = st_noise(world.xz * 0.45 + vec2<f32>(3.1, 7.7)) * 0.65 + st_noise(world.xz * 2.3) * 0.35;
+        let at = SKY_MIRROR_AT.x - SKY_MIRROR_AT.y * share;
+        let patched = smoothstep(at - 0.05, at + 0.05, patch_t);
+        soak_r = mix(patched, share, smoothstep(0.2, 0.8, fp));
+        road_share = road_share * share;
+        sky_streak_pud = max(pud * select(0.0, 1.0, n_geom.y > 0.92), select(0.35, 0.6, asphalt) * road_share);
+        sky_w2_water = max(soak_r * soak, pud);
+    }
     (*s).rough = mix(mix((*s).rough, film, soak_r), min(film, max(SKY_W2_WATER_ROUGH * 4.5, 0.095)), ph.y * 0.65);
     if (SF_PHOTOREAL) {
         (*s).rough = max((*s).rough, 0.088);
