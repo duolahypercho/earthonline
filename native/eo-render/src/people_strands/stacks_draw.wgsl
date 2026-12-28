@@ -342,5 +342,8 @@ fn strand_texel_early_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<
 fn strand_record_radiance(r: StrandRecord) -> vec4<f32> {
     let tan = normalize(r.tan);
     let v = normalize(hframe.cam_pos.xyz - r.world);
-    return vec4<f32>(strand_measured_radiance(r.world, tan, v, r.color, unpack2x16unorm(r.optics)), r.alpha);
+    // Only the measured draw matching the live DOM slot can record a stack.
+    let dom = h_strand_dom_u.params.z;
+    let portrait = dom >= 2.0 && hero_is_portrait(h_instances[u32(dom) - 2u].rig_info.y);
+    return vec4<f32>(strand_measured_radiance(r.world, tan, v, r.color, unpack2x16unorm(r.optics), portrait), r.alpha);
 }

@@ -1,16 +1,16 @@
 //! Grounded, rigged Mission Dolores Park visitors using the existing skinned
-//! Rocketbox avatar library (`eo-agents`) and 100STYLE / Rocketbox motions.
+//! MetaHuman resident library and native motions.
 //!
 //! Spawns casual San Francisco park visitors only when `eo_landmarks::dolores_life::enabled()`
 //! is active (`--no-dolores-life` disables them cleanly) and the camera/sim focus
 //! is near Mission Dolores Park (`ACTIVE_RADIUS_M`), adding zero CPU or GPU work
 //! elsewhere in San Francisco.
 //!
-//! Every visitor uses authentic casual adult Rocketbox avatars (`female-adult-*`,
-//! `male-adult-*`), is grounded onto the exact drawn terrain (`detail_ground` /
+//! Every resident is grounded onto the exact drawn terrain (`detail_ground` /
 //! `Ground`) or walkable deck surface (`Decks::top` for the Red Footbridge and
 //! curving concrete walkways), and casts true directional sun shadows through
-//! the agent shadow cascades (never opaque contact-patch quads).
+//! the agent shadow cascades.
+
 
 use eo_agents::feed::{Decks, Ground};
 use eo_agents::library::Library;
@@ -63,59 +63,8 @@ fn deck_or_ground_y(ground: &Ground, decks: Option<&Decks>, wx: f64, wz: f64, fa
     decks.and_then(|d| d.top(wx, wz)).unwrap_or(base + fallback_lift)
 }
 
-/// Verified casual everyday San Francisco park attire from the Rocketbox street pool
-/// (jeans, tees, hoodies, casual sweaters, track jackets, sneakers — strictly excluding
-/// formal office skirt-suits, blazers, and traditional formal robes/headscarves).
-/// Ordered with alternating natural muted SF tones first so nearby groups never share
-/// loud accent colours or cloned outfits.
-const CASUAL_PARK_AVATARS: &[&str] = &[
-    "female-adult-08", // heather grey tee + blue jeans
-    "male-adult-07",   // dark casual jacket + blue jeans
-    "female-adult-04", // brown cardigan/jacket + olive pants
-    "male-adult-09",   // black tee + blue jeans + sneakers
-    "female-adult-15", // slate-blue shirt + dark pants
-    "male-adult-11",   // olive casual shirt + blue jeans
-    "female-adult-07", // warm brown jacket + blue jeans
-    "male-adult-13",   // grey sweater + blue jeans
-    "female-adult-12", // dark hoodie + jeans + sneakers
-    "male-adult-02",   // warm beige polo + dark pants
-    "female-adult-13", // charcoal knit top + blue jeans
-    "male-adult-16",   // slate-blue tee + blue jeans
-    "female-adult-05", // soft blush top + blue jeans
-    "male-adult-05",   // tan jacket + olive shirt + dark pants
-    "female-adult-17", // sage-green tee + light jeans
-    "male-adult-20",   // brown casual tee + dark jeans
-    "female-adult-01", // muted coral top + blue jeans
-    "male-adult-10",   // burgundy track jacket + dark pants
-    "male-adult-14",   // olive jacket + khaki pants
-    "male-adult-08",   // light blue shirt + dark jeans
-    "male-adult-12",   // denim casual + sneakers
-    "male-adult-06",   // red casual tee + black jeans
-    "male-adult-01",   // striped tee + khaki shorts
-    "male-adult-17",   // blue/white sporty hoodie + jeans
-    "female-adult-03", // purple casual top + dark pants
-];
-
-/// Pick the subset of `lib.meta.people_models` wearing verified casual everyday park clothes,
-/// ordered deterministically to match `CASUAL_PARK_AVATARS` (falling back to the full street
-/// pool only if none match).
 pub(super) fn casual_pool(lib: &Library) -> Vec<(usize, u32)> {
-    let mut out: Vec<(usize, u32)> = Vec::with_capacity(CASUAL_PARK_AVATARS.len());
-    for &wanted in CASUAL_PARK_AVATARS {
-        if let Some((pool_idx, &model_id)) = lib
-            .meta
-            .people_models
-            .iter()
-            .enumerate()
-            .find(|&(_, &m)| lib.meta.model_names.get(m as usize).map(String::as_str) == Some(wanted))
-        {
-            out.push((pool_idx, model_id));
-        }
-    }
-    if out.is_empty() {
-        out = lib.meta.people_models.iter().copied().enumerate().collect();
-    }
-    out
+    crate::subway_life::commuter_pool(lib)
 }
 
 /// Deterministic collision-free slot-to-pool index (strictly bijective over every
@@ -221,7 +170,7 @@ pub(super) fn make_visitor(
     scale_jitter: f32,
 ) -> GpuAgent {
     let mo = &lib.meta.motion;
-    let base_scale = lib.meta.person_scale(pool_idx) as f32;
+    let base_scale = lib.meta.model_scale(model_id) as f32;
     let scale = base_scale * scale_jitter;
     let (clip, clip_phase) = standing_pose(lib, family, key, time_s, phase_off);
     let anim = if speed_mps > 0.1 {
@@ -550,7 +499,7 @@ pub fn append_visitors(
     time_s: f64,
     out: &mut Vec<GpuAgent>,
 ) -> usize {
-    if !active_near(focus) || lib.meta.people_models.is_empty() {
+    if !active_near(focus) || lib.meta.resident_count() == 0 {
         return 0;
     }
     let pool = casual_pool(lib);
@@ -572,7 +521,6 @@ pub fn append_visitors(
         if dist_focus < EYE_CLEAR_M {
             return;
         }
-        // Per-zone disjoint bijection over all 25 verified casual avatars: zero clones within any shot
         let (pool_idx, model_id) = pool[unique_pool_slot(slot, pool.len())];
         let scale_jitter = 0.96 + ((slot * 17) % 9) as f32 * 0.01; // 0.96..1.04 natural adult height variety
         let mut agent = make_visitor(lib, pool_idx, model_id, wx, y, wz, rot, family, speed, key, time_s, phase_off, scale_jitter);
@@ -679,9 +627,15 @@ mod tests {
 
     #[test]
     fn avatar_assignment_uses_every_casual_model_without_clones() {
-        let n = CASUAL_PARK_AVATARS.len();
-        let uniq: std::collections::HashSet<&str> = CASUAL_PARK_AVATARS.iter().copied().collect();
-        assert_eq!(uniq.len(), n, "CASUAL_PARK_AVATARS must have no duplicate names");
+        let mut lib = Library::default();
+        lib.meta.people_models.extend(0..26);
+        lib.meta.player_model = 0;
+        let residents = casual_pool(&lib);
+        let n = residents.len();
+        assert_eq!(n, 25);
+        let uniq: std::collections::HashSet<_> = residents.iter().map(|&(_, model)| model).collect();
+        assert_eq!(uniq.len(), n);
+        assert!(!uniq.contains(&lib.meta.player_model));
         let picked: std::collections::HashSet<usize> = (0..n).map(|s| unique_pool_slot(s, n)).collect();
         assert_eq!(picked.len(), n, "every slot in 0..{n} must resolve to a distinct casual avatar");
 

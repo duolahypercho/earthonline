@@ -57,14 +57,14 @@ pub fn joint_rows(lib: &Library, a: &GpuAgent, j: usize) -> Option<[Vec4; 3]> {
     Some(out)
 }
 
+// The model's position in the imported library indexes its motion group.
+pub(crate) fn adult_pool(lib: &Library, model: u32) -> Option<usize> {
+    lib.meta.people_models.iter().position(|&m| m == model)
+}
+
 /// The bind positions of `a`'s skeleton (`MotionMeta::group_bind`).
 fn bind_of<'a>(lib: &'a Library, a: &GpuAgent) -> Option<&'a [[f32; 3]]> {
-    if let Some(bind) = lib.meta.metahuman_actor.as_ref().and_then(|c| c.actor_bind(a.model)) {
-        return Some(bind);
-    }
-    let person = lib.meta.people_models.iter().position(|&m| m == a.model)?;
-    let g = *lib.meta.motion.person_group.get(person)? as usize;
-    lib.meta.motion.group_bind.get(g).map(|v| v.as_slice())
+    lib.meta.model_bind(a.model)
 }
 
 /// A point fixed to joint `j` (at `bind`, in the bind's cooked frame), in the world.
@@ -100,7 +100,8 @@ pub fn head(lib: &Library, a: &GpuAgent) -> Option<Head> {
     let eyes = (Vec3::from(*bind.get(joint("Bip01 LEye"))?) + Vec3::from(*bind.get(joint("Bip01 REye"))?)) * 0.5;
     let height = lib.meta.people_models.iter().position(|&m| m == a.model)
         .and_then(|i| lib.meta.family_heights.get(i).copied())
-        .or_else(|| lib.meta.metahuman_actor.as_ref().filter(|c| c.actor_bind(a.model).is_some())?.crown_y)
+        .or_else(|| lib.meta.metahuman_actor.as_ref()?.crown_for(a.model))
+        .or_else(|| lib.meta.metahuman_crowd.as_ref()?.crown_for(a.model))
         .unwrap_or(h.y + 0.2).max(h.y + 0.12);
     Some(Head {
         centre: point(lib, a, hj, Vec3::new(eyes.x, eyes.y + 0.015, eyes.z - 0.075))?,
@@ -444,7 +445,7 @@ mod tests {
     #[test]
     fn rows_blend_as_the_shader() {
         let mut lib = Library::default();
-        let j = crate::rocketbox::JOINTS.len();
+        let j = crate::skeleton::JOINTS.len();
         lib.meta.clip_frames = [2, 2, 0, 0];
         lib.meta.clip_base = [0, 2, 4, 4];
         // Four frames of one joint table (2 walk, 2 standing), each joint's rows a translation by the frame number.

@@ -25,12 +25,10 @@ const HERO_ROLE_GEAR: u32 = 10u;
 const HERO_VF_HD_UV: u32 = 1u;
 const HERO_VF_CORNEA_SHELL: u32 = 2u;
 const HERO_VF_HD_BODY: u32 = 4u;
-const HERO_VF_HERO_CAST: u32 = 8u;
 
 // HeroInstance::rig_info.w flags (locked with eo-agents #92, #116, #155).
 const HERO_IFLAG_MORPHS: u32 = 1u;
 const HERO_IFLAG_HD_HEAD: u32 = 2u;
-const HERO_IFLAG_HERO_CAST: u32 = 4u;
 const HERO_IFLAG_SEATED: u32 = 8u;
 const HERO_IFLAG_IN_BORE: u32 = 256u;
 const HERO_IFLAG_IS_MALE: u32 = 512u;
@@ -39,12 +37,27 @@ const HERO_IFLAG_HAS_HD_BODY: u32 = 4096u;
 const HERO_AGE_SHIFT: u32 = 13u;
 const HERO_IFLAG_STUBBLE: u32 = 32768u;
 const HERO_IFLAG_FRECKLES: u32 = 65536u;
-const HERO_IFLAG_HUMAN_DNA: u32 = 131072u;
 // (`--npc-realism`; packed in unused bits 18..23 of HeroInstance::rig_info.w, zero extra bytes)
 const HERO_IFLAG_SWEAT_SHIFT: u32 = 18u;
 const HERO_IFLAG_SWEAT_MASK: u32 = 0x3c0000u;
 const HERO_IFLAG_SHELTERED: u32 = 4194304u;
 const HERO_IFLAG_EXPLICIT_WETNESS: u32 = 8388608u;
+// Renderer-only bits of rig_info.y alongside the joint count.
+const HERO_JOB_REDUCED: u32 = 1u << 31u;
+const HERO_JOB_PORTRAIT: u32 = 1u << 30u;
+
+fn hero_is_portrait(flags: u32) -> bool {
+    return HF_PORTRAIT && (flags & HERO_JOB_PORTRAIT) != 0u;
+}
+
+// The legacy rig represents opposite-sky fill by a second direction.
+// Use the projected irradiance of that sky, as in source_light_frame.
+// When the global rig has already folded it into the sky, rim is zero.
+fn hero_sky_fill(n: vec3<f32>, open: f32) -> vec3<f32> {
+    let up = max(look.rim_dir.y, 0.0);
+    let sky = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+    return look.rim.xyz * (up * sky * open / HERO_PI);
+}
 const HERO_MELANIN_SHIFT: u32 = 24u;
 
 // Procedural 3D Micro-Groom kinds encoded as `world_thick.w = 2.0 + kind` (locked #117, #155, #209).
@@ -54,7 +67,6 @@ const HERO_GROOM_EYELASH: u32 = 3u;
 const HERO_GROOM_STUBBLE: u32 = 4u;
 const HERO_GROOM_SCALP_CARD: u32 = 5u;
 const HERO_GROOM_TEAR_MENISCUS: u32 = 6u;
-const HERO_GROOM_DNA_CARD_LOD: u32 = 7u;
 
 const HERO_MORPH_WEIGHT_VECS: u32 = 17u;
 
@@ -118,7 +130,7 @@ const HERO_CLUSTER_CAP: u32 = 64u;
 @group(0) @binding(0) var<uniform> hframe: HeroFrame;
 @group(0) @binding(1) var<storage, read> h_instances: array<HeroInstance>;
 @group(0) @binding(2) var<storage, read> h_materials: array<HeroMaterial>;
-// Standard Rocketbox/crowd atlas fallback (always bound)
+// Standard crowd atlas fallback (always bound)
 @group(0) @binding(3) var h_atlas_albedo: texture_2d_array<f32>;
 @group(0) @binding(4) var h_atlas_normal: texture_2d_array<f32>;
 @group(0) @binding(5) var h_atlas_orm: texture_2d_array<f32>;
@@ -149,9 +161,9 @@ struct HeroStrandDomUniform {
 @group(0) @binding(18) var h_hd_body_normal: texture_2d_array<f32>;
 @group(0) @binding(19) var h_cloth_weave: texture_2d<f32>;
 @group(0) @binding(20) var h_fur_shells: texture_2d<f32>;
-// Phase 1 Unified Digital-Human DNA, Local 64x64 SF Street Probe & GPU 3D Strand DOM (1x1 stand-ins when off)
-@group(0) @binding(21) var h_dna_skin_aux: texture_2d_array<f32>;
-@group(0) @binding(22) var h_dna_wrinkle_normal: texture_2d_array<f32>;
+// Skin detail, local street probe and strand DOM (1x1 stand-ins when off)
+@group(0) @binding(21) var h_skin_aux: texture_2d_array<f32>;
+@group(0) @binding(22) var h_wrinkle_normal: texture_2d_array<f32>;
 @group(0) @binding(23) var<storage, read> h_morph_weights: array<vec4<f32>>;
 @group(0) @binding(24) var h_probe_cube: texture_2d_array<f32>;
 @group(0) @binding(25) var<storage, read> h_probe_sh: array<vec4<f32>>;
@@ -1172,7 +1184,7 @@ fn hero_hash21(p: vec2<f32>) -> f32 {
     return fract((p3.x + p3.y) * p3.z);
 }
 
-// Classify legacy Rocketbox ORM roughness when vertex carries HERO_ROLE_UNKNOWN.
+// Classify atlas roughness when vertex carries HERO_ROLE_UNKNOWN.
 fn hero_fallback_role(rough: f32) -> u32 {
     if (rough >= 0.47 && rough < 0.53) {
         return HERO_ROLE_FACE_SKIN;

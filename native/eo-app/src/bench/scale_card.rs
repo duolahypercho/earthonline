@@ -387,12 +387,16 @@ struct Pose {
 
 /// The drawn body of people pool person `pool` at `feet` facing `toward`: the
 /// player's body for person 0, else that person's model at its stature.
+fn lead_pool(lib: &Library) -> usize {
+    lib.meta.people_models.iter().position(|&m| m == lib.meta.player_model).unwrap_or(usize::MAX)
+}
+
 fn body(lib: &Library, p: &Person, toward: DVec3) -> Option<GpuAgent> {
     let yaw = (toward.x - p.feet.x).atan2(toward.z - p.feet.z);
     let mut a = eo_agents::feed::player_body(lib, p.feet.to_array(), yaw, 0.0, 0.0, 0.0)?;
-    if p.pool != 0 {
+    if p.pool != lead_pool(lib) {
         a.model = *lib.meta.people_models.get(p.pool)?;
-        a.scale = lib.meta.person_scale(p.pool) as f32;
+        a.scale = lib.meta.model_scale(a.model) as f32;
     }
     Some(a)
 }
@@ -402,7 +406,7 @@ fn who(lib: &Library, p: &Person) -> (&'static str, &'static str, Option<f64>, f
     let m = &lib.meta;
     let authored = m.family_heights.get(p.pool).copied().unwrap_or(1.75) as f64;
     let name = m.people_models.get(p.pool).and_then(|&k| m.model_names.get(k as usize)).cloned().unwrap_or_default();
-    let full = authored * m.person_scale(p.pool);
+    let full = authored * m.people_models.get(p.pool).map_or(1.0, |&model| m.model_scale(model));
     match m.person_female(p.pool) {
         Some(true) => ("woman", "a woman", Some(WOMAN_M), full, name),
         Some(false) => ("man", "a man", Some(MAN_M), full, name),
@@ -415,7 +419,7 @@ fn who(lib: &Library, p: &Person) -> (&'static str, &'static str, Option<f64>, f
 fn person_item(lib: &Library, p: &Person) -> Item {
     let m = &lib.meta;
     let authored = m.family_heights.get(p.pool).copied().unwrap_or(1.75) as f64;
-    let scale = m.person_scale(p.pool);
+    let scale = m.people_models.get(p.pool).map_or(1.0, |&model| m.model_scale(model));
     let (stem, noun, _, full, name) = who(lib, p);
     let key = match stem {
         "woman" => "woman_metadata",
@@ -802,7 +806,7 @@ fn garage(kit: &Kit, order: &[usize], lib: &Library, aspect: f64, far: f32) -> R
             continue;
         };
         let feet = DVec3::new(f2.x, kit.ground(f2), f2.y);
-        let me = Person { feet, pool: 0 };
+        let me = Person { feet, pool: lead_pool(lib) };
         let b = &edge.basis;
         let right_of_person = if s_p > mid { -1.0 } else { 1.0 };
         let mut items = vec![];
@@ -912,7 +916,7 @@ fn front_door(kit: &Kit, order: &[usize], lib: &Library, aspect: f64, far: f32, 
             continue;
         }
         let feet = DVec3::new(f2.x, kit.ground(f2), f2.y);
-        let me = Person { feet, pool: 0 };
+        let me = Person { feet, pool: lead_pool(lib) };
         let b = &l.basis;
         let s_r = if s_p > mid { l.s0 - 0.04 } else { l.s1 + 0.04 };
         let mut items = vec![
@@ -989,7 +993,7 @@ fn stoop(kit: &Kit, order: &[usize], lib: &Library, aspect: f64, far: f32) -> Re
         let s_f = ((l.s0 + l.s1) * 0.5).clamp(st.s0 + 0.3, st.s1 - 0.3);
         let fb = &st.basis;
         let feet = at3(fb, s_f, w_f, top);
-        let me = Person { feet, pool: 0 };
+        let me = Person { feet, pool: lead_pool(lib) };
         let steps = (pts.len() - 3) / 2;
         let walk = kit.ground(foot);
         let b = &l.basis;
@@ -1039,7 +1043,8 @@ fn parked_car(io: &mut Io, near: DVec3, timeout: f64, aspect: f64, far: f32) -> 
     let name = |a: &GpuAgent| lib.meta.model_names.get(a.model as usize).cloned().unwrap_or_default();
     let flat = |p: DVec3| DVec2::new(p.x, p.z);
     cars.sort_by(|a, b| (!sedan(&name(a)), flat(Vec3::from(a.pos).as_dvec3()).distance(flat(near))).partial_cmp(&(!sedan(&name(b)), flat(Vec3::from(b.pos).as_dvec3()).distance(flat(near)))).unwrap_or(std::cmp::Ordering::Equal));
-    let man = (0..lib.meta.people_models.len()).find(|&k| lib.meta.person_female(k) == Some(false) && !lib.meta.child_pools.contains(&k));
+    let man = (0..lib.meta.resident_count()).filter_map(|key| lib.meta.resident_pool(key))
+        .find(|&pool| lib.meta.person_female(pool) == Some(false));
     for a in cars.iter().take(40) {
         let Some((mn, mx)) = lib.vehicle_chassis_bounds(a.model) else { continue };
         let q = glam::DQuat::from_array(a.rot.map(f64::from));
@@ -1082,7 +1087,7 @@ fn parked_car(io: &mut Io, near: DVec3, timeout: f64, aspect: f64, far: f32) -> 
             if !walkway(&sw, flat(e2)) || !line_clear(&sw, flat(e2), flat(her)) {
                 continue;
             }
-            let mut people = vec![Person { feet: ground(her), pool: 0 }];
+            let mut people = vec![Person { feet: ground(her), pool: lead_pool(&lib) }];
             if let Some(m) = man.filter(|_| walkway(&sw, flat(him))) {
                 people.push(Person { feet: ground(him), pool: m });
             }
@@ -1159,7 +1164,7 @@ fn bedroom(world: &World, lib: &Library, aspect: f64, far: f32) -> Result<Pose, 
     let toward = if wdir.dot(door_mid - centre) >= 0.0 { wdir } else { -wdir };
     let f2 = centre + toward * (width * 0.5 + 0.40);
     let feet = f2.with_y(house.floor_below(f2.x, f2.z, floor + 0.3).unwrap_or(floor));
-    let me = Person { feet, pool: 0 };
+    let me = Person { feet, pool: lead_pool(lib) };
     let bed_side = door.normal.dot(centre - door.jambs[0]).signum();
     let head = (door.jambs[0] + door.jambs[1]) * 0.5 + DVec3::Y * door.height_m;
     let mut targets = vec![feet, feet + DVec3::Y * 1.85, door.jambs[0], door.jambs[1], door.jambs[0] + DVec3::Y * door.height_m, door.jambs[1] + DVec3::Y * door.height_m];
@@ -1649,7 +1654,7 @@ fn station(points: &[[f64; 2]], s: f64) -> Option<(DVec2, DVec2)> {
 
 /// f) The street in front of pose a's stucco row: kerb to kerb, the sidewalks,
 /// the right of way and facade to facade, drawn against surveyed.
-fn street(kit: &Kit, survey: &Survey, front: &Front, aspect: f64, far: f32) -> Result<Pose, String> {
+fn street(lib: &Library, kit: &Kit, survey: &Survey, front: &Front, aspect: f64, far: f32) -> Result<Pose, String> {
     let sw = &kit.sw;
     let mid = (front.start + front.end) * 0.5;
     // the section: the plain station nearest the front's middle (`find_section`)
@@ -1781,7 +1786,7 @@ fn street(kit: &Kit, survey: &Survey, front: &Front, aspect: f64, far: f32) -> R
         }
     }
     let (cam, d, feet) = pick.ok_or("no clear spot on the centreline 22 to 30 m down the street frames the section")?;
-    let me = Person { feet, pool: 0 };
+    let me = Person { feet, pool: lead_pool(lib) };
     let rec = &kit.kc.records[front.rec];
     let sights: Vec<DVec3> = vec![pt(here.kerb, ry), pt(-there.kerb, ry), pt(here.back, wy), pt(-there.back, wy2), pt(fa, wy + 1.0), pt(-fb, wy2 + 1.0)];
     let place = json!({
@@ -1976,7 +1981,7 @@ pub fn run(io: &mut Io, dir: &Path, timeout: f64) -> Result<()> {
     let at = anchor_xz(io.world)?;
     let common = shots::common_json(io, "scale-card");
     let mut ts = TextSystem::new(Some(&io.world.paths.repo_root));
-    let lib = io.agents.lib.clone();
+    let lib = io.agents.lib.clone().filter(|l| l.meta.people_models.contains(&l.meta.player_model));
     let kit = Kit::of(io.world);
     let order = kit.as_ref().map(|k| k.order(at)).unwrap_or_default();
     let mut cards: Vec<Value> = vec![];
@@ -2003,8 +2008,8 @@ pub fn run(io: &mut Io, dir: &Path, timeout: f64) -> Result<()> {
                 ("a-garage-door", Some(l), Ok(k)) => garage(k, &order, l, aspect, far),
                 ("b-front-door", Some(l), Ok(k)) => front_door(k, &order, l, aspect, far, &skip_b),
                 ("c-stoop", Some(l), Ok(k)) => stoop(k, &order, l, aspect, far),
-                (_, Some(_), Ok(k)) => match (&front, &survey) {
-                    (Some(f), Some(Ok(s))) => street(k, s, f, aspect, far),
+                (_, Some(l), Ok(k)) => match (&front, &survey) {
+                    (Some(f), Some(Ok(s))) => street(l, k, s, f, aspect, far),
                     (None, _) => Err("pose a placed no stucco row to stand the street in front of".into()),
                     (_, Some(Err(e))) => Err(format!("no survey: {e}")),
                     (_, None) => Err("no survey".into()),

@@ -722,9 +722,8 @@ impl Foot {
     /// The body and the cars handed to the renderer.
     pub(super) fn draw(&mut self, agents: &mut crate::agents::AgentRuntime) {
         agents.fit_player_vehicles(&mut self.visual, &mut self.player, &mut self.cw);
-        let transfer = agents.lib.as_ref().and_then(|lib| lib.test_player.as_ref()).and_then(|body| self.access.frame(&self.player, &self.cw, body));
         let boarding = self.access.boarding.as_ref().and_then(|entry| entry.frame(&self.player, &self.cw));
-        agents.set_player_entry(&mut self.visual, &self.player, &self.cw, self.view.body_visible, DT, transfer.as_ref(), boarding.as_ref());
+        agents.set_player_entry(&mut self.visual, &self.player, &self.cw, self.view.body_visible, DT, boarding.as_ref());
         agents.publish_damage(&self.cw.damage.book);
     }
 

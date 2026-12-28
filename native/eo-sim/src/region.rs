@@ -64,6 +64,11 @@ pub enum People {
 /// and stop for the camera's places (`Region::camera`) as for a person on foot.
 pub static CAMERA_STOPS_CARS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// (eo-app `--people-alive`; false as before) walkers behave as people do
+/// indoors: nobody jogs on a platform, a market or a gallery, and a market
+/// hall holds the people of its hour (`consts::hall_footfall`).
+pub static WALKER_MANNERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[derive(Clone, Copy, Debug)]
 pub struct RegionConfig {
     pub seed_int: u32,
@@ -606,6 +611,8 @@ pub struct Region {
     pub emergency_director: crate::emergency::EmergencyDirector,
     car_rng: Mulberry32,
     walker_rng: Mulberry32,
+    /// Exclusive limit of the server's current walker block. Local pools are unbounded.
+    walker_key_end: Option<u32>,
     local_timer: f64,
     local_focus: Option<[f64; 2]>,
     scan_timer: f64,
@@ -664,6 +671,7 @@ impl Region {
             emergency_director: crate::emergency::EmergencyDirector::new(cfg.incidents.emergencies),
             car_rng: Mulberry32::new(car_seed),
             walker_rng: Mulberry32::new(car_seed ^ 0x5bd1_e995),
+            walker_key_end: None,
             local_timer: 0.0,
             local_focus: None,
             scan_timer: 0.0,
@@ -1074,6 +1082,13 @@ impl Region {
         }
     }
 
+    /// Assign disjoint keys for future births. Existing walkers keep their keys on handoff.
+    pub fn set_walker_key_range(&mut self, keys: std::ops::Range<u32>) {
+        assert!(!keys.is_empty());
+        self.crowd.next_key = keys.start;
+        self.walker_key_end = Some(keys.end);
+    }
+
     /// One group of ambient walkers (`spawnAmbientCrowd`'s inner body).
     fn spawn_group(&mut self, net: &Network, footway: FootwayId, base_arc: Option<f64>) -> usize {
         self.spawn_group_directed(net, footway, base_arc, None)
@@ -1099,6 +1114,14 @@ impl Region {
         } else {
             1
         };
+        // Even a blocked placement consumes keys. Check the entire party before
+        // creating its first walker, and retire any tail too short for it.
+        if let Some(end) = self.walker_key_end
+            && members > end.saturating_sub(self.crowd.next_key)
+        {
+            self.crowd.next_key = end;
+            return 0;
+        }
         let dir_roll = rng.next_f64();
         let dir: i8 = match dir_bias {
             Some(prefer) if prefer != 0 => if dir_roll < 0.82 { prefer } else { -prefer },
@@ -1146,7 +1169,9 @@ impl Region {
             let s = js_clamp(base + (m as f64 - (members - 1) as f64 / 2.0) * 0.9, lo, hi);
             let key = self.crowd.next_key;
             self.crowd.next_key += 1;
-            if self.cfg.joggers && !as_group && !on_mezzanine {
+            let may_jog = !WALKER_MANNERS.load(std::sync::atomic::Ordering::Relaxed)
+                || matches!(role, WalkwayRole::Standard | WalkwayRole::ScenicWaterfront) && !f.activity.hall;
+            if self.cfg.joggers && !as_group && !on_mezzanine && may_jog {
                 let jr = crate::rng::keyed_random(&format!("ambient-{key}"), "jogger");
                 if jr < 0.06 {
                     walker_speed = 2.55 + (jr / 0.06) * 0.70;
@@ -1891,7 +1916,7 @@ impl Region {
         self.scan_timer = 0.0;
         let cos_cone = IN_SHOT_HALF_ANGLE_RAD.cos();
         let r2 = bubble.radius_m * bubble.radius_m;
-        for f in vs.iter() {
+        'viewers: for f in vs.iter() {
             let focus = [f.x, f.z];
             let share = self.claim.map_or(1.0, |c| c.disc_share(f.x, f.z, bubble.radius_m));
             let want = (bubble.max_bodies as f64 * share).round() as usize;
@@ -1949,6 +1974,11 @@ impl Region {
                     };
                     self.crowd.x[w] = x;
                     self.crowd.z[w] = z;
+                }
+                if self.walker_key_end == Some(self.crowd.next_key) {
+                    // The server assigns a fresh block before the next step.
+                    self.scan_timer = SCAN_INTERVAL_S;
+                    break 'viewers;
                 }
             }
         }

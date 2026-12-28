@@ -4,6 +4,9 @@
 //! vergence, syllable viseme lip-sync, FACS emotion expressions, pupil
 //! dilation, and physiological flush).
 
+mod articulation;
+pub use articulation::{articulate_portrait, couple_expression, couple_portrait_expression};
+
 use crate::packed_glb::Glb;
 use crate::{HERO_MORPH_COUNT, HERO_MORPH_WEIGHTS, HeroMorphDelta, HeroMorphHeader};
 use anyhow::Result;
@@ -1078,6 +1081,7 @@ impl Default for FacialOutput {
 #[derive(Clone, Debug)]
 pub struct FacialController {
     smoothed: [f32; HERO_MORPH_WEIGHTS],
+    resting: f32,
     eye_left: [f32; 2],
     eye_right: [f32; 2],
     pupil: f32,
@@ -1098,6 +1102,7 @@ impl Default for FacialController {
         viseme_env[VI_SIL] = 1.0;
         Self {
             smoothed: [0.0; HERO_MORPH_WEIGHTS],
+            resting: 0.0,
             eye_left: [0.0; 2],
             eye_right: [0.0; 2],
             pupil: 0.32,
@@ -1238,8 +1243,38 @@ fn synthesize_fallback_speech_viseme(
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum FacialRig {
+    Crowd,
+    GeneratedCloseup,
+    Portrait,
+    Resident { key: u64, strength: f32 },
+}
+
 impl FacialController {
     pub fn step(&mut self, inp: &FacialInput) -> FacialOutput {
+        self.evaluate(inp, FacialRig::Crowd)
+    }
+
+    pub(crate) fn step_generated_closeup(&mut self, inp: &FacialInput) -> FacialOutput {
+        self.evaluate(inp, FacialRig::GeneratedCloseup)
+    }
+
+    pub(crate) fn step_portrait(&mut self, inp: &FacialInput) -> FacialOutput {
+        self.evaluate(inp, FacialRig::Portrait)
+    }
+
+    pub(crate) fn step_resident(
+        &mut self,
+        inp: &FacialInput,
+        key: u64,
+        strength: f32,
+    ) -> FacialOutput {
+        self.evaluate(inp, FacialRig::Resident { key, strength })
+    }
+
+    fn evaluate(&mut self, inp: &FacialInput, rig: FacialRig) -> FacialOutput {
+        let portrait = matches!(rig, FacialRig::Portrait | FacialRig::Resident { .. });
         let mut target = [0.0f32; HERO_MORPH_WEIGHTS];
         let seed = inp.citizen_id;
         let t = inp.time;
@@ -1472,7 +1507,9 @@ impl FacialController {
         // so eyes look calm and human rather than startled/wide-eyed; fades smoothly to 0.0 on
         // upward gaze, surprise, intense anger, or explicit `stare_lock`.
         let surprise_f = eff_surprise_in.clamp(0.0, 1.0);
-        let rest_lid_base = if inp.stare_lock || eff_anger_in > 0.72 {
+        // The fitted head already carries its relaxed lid contour. A partial
+        // blink on top of that pose also moves the lashes and wet edge.
+        let rest_lid_base = if portrait || inp.stare_lock || eff_anger_in > 0.72 {
             0.0
         } else {
             let calm = (1.0 - surprise_f * 1.4).clamp(0.0, 1.0)
@@ -1752,6 +1789,16 @@ impl FacialController {
             target[VI_AA] = 0.45 * laugh_osc;
             target[AK_CHEEK_SQUINT_L] = (target[AK_CHEEK_SQUINT_L] + 0.25).min(1.0);
             target[AK_CHEEK_SQUINT_R] = (target[AK_CHEEK_SQUINT_R] + 0.25).min(1.0);
+            if portrait {
+                // Let the expression filter ease the laugh in and out. The jaw
+                // can oscillate with each breath while the cheeks stay raised.
+                for i in 0..2 {
+                    let strength = smile * (1.0 - target[AK_EYE_WIDE_L + i]);
+                    target[AK_EYE_SQUINT_L + i] = target[AK_EYE_SQUINT_L + i].max(0.53 * strength);
+                    target[AK_NOSE_SNEER_L + i] = target[AK_NOSE_SNEER_L + i].max(0.19 * strength);
+                    target[AK_MOUTH_UPPER_UP_L + i] = target[AK_MOUTH_UPPER_UP_L + i].max(0.13 * strength);
+                }
+            }
         } else if living_face {
             let raw_sv = if let Some(sv) = inp.speech_viseme {
                 sv
@@ -1953,8 +2000,24 @@ impl FacialController {
                             | AK_MOUTH_LOWER_DOWN_L
                             | AK_MOUTH_LOWER_DOWN_R
                     ));
-            let a = if is_fast { fast_a } else { slow_a };
-            self.smoothed[i] = (self.smoothed[i] + (target[i] - self.smoothed[i]) * a).clamp(0.0, 1.0);
+            let mut a = if is_fast { fast_a } else { slow_a };
+            let delta = target[i] - self.smoothed[i];
+            if rig != FacialRig::Crowd && self.initialized {
+                if portrait && i == AK_JAW_OPEN {
+                    // A social event can switch off during a wide vowel.
+                    // Limit the fitted jaw's travel to five ranges per
+                    // second, keeping the rapid tongue and lip response.
+                    a = a.min((5.0 * dt) / delta.abs().max(1e-4));
+                } else if matches!(i, AK_EYE_BLINK_L | AK_EYE_BLINK_R) {
+                    // The blink curve already eases to a 25 ms closure.
+                    // A second 45 ms filter would never let the lids meet.
+                    let blink = if i == AK_EYE_BLINK_L { blink_l } else { blink_r };
+                    if blink > 0. || self.smoothed[i] > 0.4 {
+                        a = if delta > 0. { 1. } else { 1. - (-dt / 0.018).exp() };
+                    }
+                }
+            }
+            self.smoothed[i] = (self.smoothed[i] + delta * a).clamp(0.0, 1.0);
         }
         // 4b. Sternocleidomastoid (SCM) contralateral neck-tendon tension coupled to head yaw.
         //     Stored in `weights[67]` (the unused 68th float of `HERO_MORPH_WEIGHTS`) for GPU skin relief.
@@ -1981,12 +2044,44 @@ impl FacialController {
 
         self.initialized = true;
 
-        let brow_furrow = 0.5 * (self.smoothed[AK_BROW_DOWN_L] + self.smoothed[AK_BROW_DOWN_R]);
-        let smile_crows = (0.5 * (self.smoothed[AK_MOUTH_SMILE_L] + self.smoothed[AK_MOUTH_SMILE_R]))
-            .max(0.5 * (self.smoothed[AK_CHEEK_SQUINT_L] + self.smoothed[AK_CHEEK_SQUINT_R]));
-        let nose_sneer = 0.5 * (self.smoothed[AK_NOSE_SNEER_L] + self.smoothed[AK_NOSE_SNEER_R]);
-        let forehead_raise = self.smoothed[AK_BROW_INNER_UP]
-            .max(0.5 * (self.smoothed[AK_BROW_OUTER_UP_L] + self.smoothed[AK_BROW_OUTER_UP_R]));
+        let mut weights = self.smoothed;
+        // Keep the resting contribution separate from the authored smile.
+        // Bilabial contact can then suppress only the former.
+        if let FacialRig::Resident { key, strength } = rig {
+            let expression = smile.max(anger).max(sadness).max(surprise).max(sneer)
+                .max(inp.startle).max(inp.tension).max(fear_terror).max(shove_pain);
+            let quiet = !inp.stare_lock && !inp.laughing && !inp.shouting
+                && !inp.in_conversation && !inp.is_listening
+                && !active_speaking_now && !has_viseme_in;
+            let rest = if quiet { (1. - 8. * expression).clamp(0., 1.) } else { 0. };
+            self.resting += (rest - self.resting) * slow_a;
+            let tone = strength * self.resting;
+            if tone > 0. {
+                // The compact heads lack outer brow and isolated squint shapes.
+                let brow = 0.19 * hash_unit(key, 0xB2E3) * tone;
+                let lids = (0.026 + 0.11 * hash_unit(key, 0xB2E4)) * tone;
+                let contact = weights[VI_PP].max(weights[AK_MOUTH_CLOSE]);
+                let lift = hash_unit(key, 0xB2E1);
+                let side = hash_unit(key, 0xB2E2) - 0.5;
+                let corners = 0.12 * lift * lift * tone * (1. - 2. * contact).max(0.);
+                weights[AK_BROW_INNER_UP] = weights[AK_BROW_INNER_UP].max(brow);
+                for (i, sign) in [1., -1.].into_iter().enumerate() {
+                    let corner = corners * (1. + 0.60 * sign * side);
+                    weights[AK_MOUTH_SMILE_L + i] = weights[AK_MOUTH_SMILE_L + i].max(corner);
+                    let blink = &mut weights[AK_EYE_BLINK_L + i];
+                    *blink += (1. - *blink) * lids;
+                }
+            }
+        } else {
+            self.resting = 0.;
+        }
+
+        let brow_furrow = 0.5 * (weights[AK_BROW_DOWN_L] + weights[AK_BROW_DOWN_R]);
+        let smile_crows = (0.5 * (weights[AK_MOUTH_SMILE_L] + weights[AK_MOUTH_SMILE_R]))
+            .max(0.5 * (weights[AK_CHEEK_SQUINT_L] + weights[AK_CHEEK_SQUINT_R]));
+        let nose_sneer = 0.5 * (weights[AK_NOSE_SNEER_L] + weights[AK_NOSE_SNEER_R]);
+        let forehead_raise = weights[AK_BROW_INNER_UP]
+            .max(0.5 * (weights[AK_BROW_OUTER_UP_L] + weights[AK_BROW_OUTER_UP_R]));
 
         // Subtle rigid jaw bone assist complements the morph targets (clamped <= 14 deg).
         let jaw_open_rad = self.smoothed[AK_JAW_OPEN] * 0.22;
@@ -2011,14 +2106,14 @@ impl FacialController {
         };
 
         FacialOutput {
-            weights: self.smoothed,
+            weights,
             eye_left_yaw_pitch: self.eye_left,
             eye_right_yaw_pitch: self.eye_right,
             gaze_offset_yaw_pitch: self.gaze_offset,
             eyelid_cornea_track,
             scm_neck_tension: self.scm_tension,
             jaw_open_rad,
-            blink: self.smoothed[AK_EYE_BLINK_L].max(self.smoothed[AK_EYE_BLINK_R]),
+            blink: weights[AK_EYE_BLINK_L].max(weights[AK_EYE_BLINK_R]),
             pupil_dilation: self.pupil,
             flush: self.flush,
             wrinkles: [brow_furrow, smile_crows, nose_sneer, forehead_raise],
@@ -2056,6 +2151,39 @@ mod tests {
         assert_eq!(canonical_morph_index("browDownLeft"), Some(AK_BROW_DOWN_L));
         assert_eq!(canonical_morph_index("jawOpen"), Some(AK_JAW_OPEN));
         assert_eq!(canonical_morph_index("mouthSmileRight"), Some(AK_MOUTH_SMILE_R));
+    }
+
+    #[test]
+    fn generated_closeup_preserves_bilateral_closure_without_changing_speech_or_gaze() {
+        for id in [49, 46, 6, 310] {
+            for fps in [30, 60, 120] {
+                let mut crowd = FacialController::default();
+                let mut generated = FacialController::default();
+                let mut closed = false;
+                for frame in 0..fps * 12 {
+                    let input = FacialInput {
+                        citizen_id: id,
+                        time: frame as f64 / fps as f64,
+                        dt: 1.0 / fps as f32,
+                        look_target_local: Some(Vec3::new(0.13, -0.09, 1.12)),
+                        ..Default::default()
+                    };
+                    let base = crowd.step(&input);
+                    let live = generated.step_generated_closeup(&input);
+                    assert_eq!(base.eye_left_yaw_pitch, live.eye_left_yaw_pitch);
+                    assert_eq!(base.eye_right_yaw_pitch, live.eye_right_yaw_pitch);
+                    assert_eq!(base.pupil_dilation, live.pupil_dilation);
+                    assert_eq!(base.jaw_open_rad, live.jaw_open_rad);
+                    for i in 0..HERO_MORPH_WEIGHTS {
+                        if i != AK_EYE_BLINK_L && i != AK_EYE_BLINK_R {
+                            assert_eq!(base.weights[i], live.weights[i]);
+                        }
+                    }
+                    closed |= live.weights[AK_EYE_BLINK_L].min(live.weights[AK_EYE_BLINK_R]) > 0.95;
+                }
+                assert!(closed, "both lids must meet at {fps} Hz for {id}");
+            }
+        }
     }
 
     #[test]

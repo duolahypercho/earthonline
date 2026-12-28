@@ -316,7 +316,8 @@ struct SwimTimer {
 
 impl SwimTimer {
     const COUNT: u32 = eo_render::QUERIES_PER_FRAME;
-    const CHUNK: usize = (4096 / Self::COUNT) as usize;
+    // The shared resolve stride and reader use the busiest timestamp set.
+    const CHUNK: usize = crate::bench::shots::TIMESTAMP_BATCH_FRAMES;
 
     fn new(ctx: &eo_render::GpuContext, frames: usize) -> Option<Self> {
         use eo_render::wgpu;
@@ -664,7 +665,7 @@ pub(super) fn run(
                 rt.parked = p.parked_agents(rt.lib.as_deref(), cam.eye).to_vec();
             }
             if let Some(rt) = agents_rt.as_mut() {
-                rt.set_player_with_car_access(visual, &player, &cw, view.body_visible, dt, None);
+                rt.set_player(visual, &player, &cw, view.body_visible, dt);
                 let d = cam.forward();
                 rt.pump(ctx, renderer, [pos.x, pos.z, f64::from(d.x.atan2(d.z))], dt);
             }

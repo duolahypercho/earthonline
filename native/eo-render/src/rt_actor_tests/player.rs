@@ -5,7 +5,6 @@ use eo_agents::{AGENT_PLAYER, AgentMaterial, AgentVertex, CLASS_PERSON, GpuMesh,
 
 fn library() -> Library {
     let mut lib = Library::default();
-    lib.generator = Some(eo_agents::wardrobe::Generator::new(42));
     lib.meta.clip_frames = [1; 4];
     lib.meta.atlas_res = 4;
     let mut atlas = eo_agents::people::Atlas { res: 4, ..Default::default() };
@@ -249,10 +248,9 @@ fn probe() {{
 
 // A one-person library with an unambiguous vehicle-prefix/person-suffix
 // split. All LODs use the same four authored vertices. There are no other
-// opaque dynamic objects at the test pixel and no generated hero overlay.
+// opaque dynamic objects at the test pixel and no hero overlay.
 fn people_receiver_library() -> Library {
     let mut lib = Library::default();
-    lib.generator = Some(eo_agents::wardrobe::Generator::new(42));
     lib.meta.clip_frames = [1; 4];
     lib.meta.atlas_res = 4;
     lib.atlases.push(eo_agents::people::Atlas {

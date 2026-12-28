@@ -14,7 +14,7 @@ use crate::pose_pool::{
     J_R_FINGER0, J_R_FOOT, J_R_HAND, J_R_THIGH, J_R_TOE, J_R_UARM, J_REYE, J_SPINE, J_SPINE1,
     J_SPINE2, JOINT_PARENT, LIVE_POSE_JOINTS, apply_grip_fingers, mask_left_arm, mask_right_arm,
     mask_upper_body, normalize_relaxed_hand, orient_hand_frame, reset_fingers_to_bind,
-    solve_two_bone_ik,
+    posture, solve_two_bone_ik,
 };
 use eo_sim::output::{HeldPropKind, NpcBehaviorCue, NpcReactionKind, NpcRichState, SocialState};
 use glam::{Quat, Vec3};
@@ -1378,6 +1378,7 @@ pub struct LiveMotionState {
     // Layer 2: Eyes -> Head -> Shoulders anticipation chain
     eye_body_yaw: f32,
     eye_body_pitch: f32,
+    eye_inverse_distance: f32,
     head_body_yaw: f32,
     head_body_pitch: f32,
     shoulder_yaw: f32,
@@ -1467,6 +1468,7 @@ impl LiveMotionState {
             prev_base_loc: [Quat::IDENTITY; LIVE_POSE_JOINTS],
             eye_body_yaw: 0.0,
             eye_body_pitch: 0.0,
+            eye_inverse_distance: 0.0,
             head_body_yaw: 0.0,
             head_body_pitch: 0.0,
             shoulder_yaw: 0.0,
@@ -1516,6 +1518,59 @@ impl LiveMotionState {
         }
     }
 
+    pub(crate) fn finish_tread(
+        &mut self,
+        pose: &BipPose,
+        bind: &[[f32; 3]],
+        planted: [Option<(Vec3, Vec3)>; 2],
+        ground: impl Fn(f64, f64) -> f64,
+        first: bool,
+    ) {
+        let tel = &mut self.last_telemetry;
+        tel.l_contact = planted[0].is_some();
+        tel.r_contact = planted[1].is_some();
+        for (idx, point) in planted.into_iter().enumerate() {
+            let Some((point, actual)) = point else { continue };
+            if idx == 0 {
+                tel.l_foot_world = point.to_array();
+            } else {
+                tel.r_foot_world = point.to_array();
+            }
+            // The reported anchor follows slip through a rolling contact.
+            // Test height at the current physical point, especially on a bank.
+            let floor = ground(actual.x.into(), actual.z.into()) as f32;
+            tel.ground_err_cm = tel.ground_err_cm.max((actual.y - floor).abs() * 100.);
+        }
+        tel.max_bone_drift_mm = max_bone_length_drift_mm(pose, bind);
+        tel.hyper_ext_count = count_hyper_extensions(pose);
+        let local = pose_to_local_quats(pose);
+        if !first {
+            for j in J_L_THIGH..LIVE_POSE_JOINTS {
+                let speed = self.prev_final_loc[j].angle_between(local[j]).to_degrees() / tel.dt_s;
+                tel.max_joint_vel_deg_s = tel.max_joint_vel_deg_s.max(speed);
+            }
+        }
+        // The next upper-body slew runs before the standing weight transfer.
+        // Keep its pre-transfer history and record only the solved legs here.
+        self.prev_final_loc[J_L_THIGH..].copy_from_slice(&local[J_L_THIGH..]);
+    }
+
+    // Grounding transfers the fitted upper body with the supporting leg.
+    // Preserve the smoothed fixation through that translation.
+    pub(crate) fn ground_gaze(&self, before: &BipPose, after: &mut BipPose, scale: f32) {
+        let depth = self.eye_inverse_distance * scale;
+        if depth > 0. {
+            let mid = 0.5 * (after.pos[J_LEYE] + after.pos[J_REYE]);
+            let old_mid = 0.5 * (before.pos[J_LEYE] + before.pos[J_REYE]);
+            let axis = 0.5 * (after.dq[J_LEYE] * Vec3::Z + after.dq[J_REYE] * Vec3::Z);
+            let direction = axis.normalize_or(Vec3::Z) + (old_mid - mid) * depth;
+            for eye in [J_LEYE, J_REYE] {
+                let ray = direction + (mid - after.pos[eye]) * depth;
+                after.rotate_subtree(eye, safe_rotation_arc(after.dq[eye] * Vec3::Z, ray));
+            }
+        }
+    }
+
     pub fn reset(&mut self) {
         *self = Self::new(self.citizen_key);
     }
@@ -1552,6 +1607,7 @@ impl LiveMotionState {
         self.yaw_rate = finite_or(self.yaw_rate, 0.0);
         self.eye_body_yaw = finite_or(self.eye_body_yaw, 0.0);
         self.eye_body_pitch = finite_or(self.eye_body_pitch, 0.0);
+        self.eye_inverse_distance = finite_or(self.eye_inverse_distance, 0.0);
         self.head_body_yaw = finite_or(self.head_body_yaw, 0.0);
         self.head_body_pitch = finite_or(self.head_body_pitch, 0.0);
         self.shoulder_yaw = finite_or(self.shoulder_yaw, 0.0);
@@ -2296,6 +2352,13 @@ fn apply_action_choreography(
 
 // ------------------------------------------------------------------ Core Live-Motion Pipeline
 
+#[derive(Clone, Copy)]
+pub(crate) enum MotionProfile {
+    Standard,
+    FittedPortrait,
+    RestingPortrait(f32),
+}
+
 /// Step one near-field NPC through all 6 live-motion layers on the CPU:
 /// 1. Critically-damped spring-damper inertialization across clip/reaction/prop switches & pose jumps
 /// 2. Eyes -> Head -> Shoulders anticipation chain + `glance_back` shoulder-check + sky-glance
@@ -2316,6 +2379,27 @@ pub fn step_npc_pose<F>(
 where
     F: Fn(f64, f64) -> f64,
 {
+    let (pose, telemetry, _) = step_profiled_pose(
+        state, base_pose, bind, inp, ground_fn, MotionProfile::Standard, false,
+    );
+    (pose, telemetry)
+}
+
+/// Return the chosen world-space target for eyelid tracking after final IK.
+pub(crate) fn step_profiled_pose<F>(
+    state: &mut LiveMotionState,
+    base_pose: &BipPose,
+    bind: &[[f32; 3]],
+    inp: &LiveMotionInput<'_>,
+    ground_fn: F,
+    profile: MotionProfile,
+    // The pose pool supplies the measured tread solve after the live layers.
+    defer_tread: bool,
+) -> (BipPose, NpcPoseTelemetry, Option<Vec3>)
+where
+    F: Fn(f64, f64) -> f64,
+{
+    let fitted = !matches!(profile, MotionProfile::Standard);
     let dt = finite_or(inp.dt, 1.0 / 60.0).clamp(1e-4, 0.10);
     let scale = finite_or(inp.scale, 1.0).clamp(0.5, 2.0);
     let speed = finite_or(inp.speed, 0.0).max(0.0);
@@ -2831,6 +2915,7 @@ where
 
     // ------------------------------------------------------------------ 4. Composable Posture, Gesture & Prop Layers
     let mut action_fx = ActionPoseEffects::default();
+    let mut hand_gesture = [0.0; 2];
     if !inp.is_seated && !inp.in_car_transfer {
         let phase_seed = hash01(inp.citizen_key, 0xA11E) * std::f32::consts::TAU;
 
@@ -3265,6 +3350,7 @@ where
                 for m in &mut mask {
                     *m *= conv_eff;
                 }
+                hand_gesture = [mask[J_L_HAND], mask[J_R_HAND]];
                 pose.blend_masked(&conv, bind, &mask, 0.0);
                 // Subtle engaged torso emphasis on vocal stress peaks.
                 pose.rotate_subtree(
@@ -3406,6 +3492,13 @@ where
             target_world_chosen = Some((Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32), 0.90));
         }
     }
+    if target_world_chosen.is_none() && matches!(profile, MotionProfile::RestingPortrait(_)) {
+        let eye_mid = 0.5 * (pose.pos[J_LEYE] + pose.pos[J_REYE]);
+        let fixation = posture::fixation(time_s, inp.citizen_key);
+        let local = eye_mid * scale + pose.dq[J_HEAD] * fixation;
+        target_world_chosen = Some((world_pos + world_rot * local, 1.0));
+    }
+    let mut depth_target = None;
     if let Some((world_tgt, raw_w)) = target_world_chosen {
         let eye_mid_body = 0.5 * (pose.pos[J_LEYE] + pose.pos[J_REYE]);
         let eye_mid_world = world_pos + world_rot * (eye_mid_body * scale);
@@ -3419,6 +3512,7 @@ where
             let w = raw_w.clamp(0.0, 1.0);
             let max_total = MAX_SHOULDER_YAW_RAD + MAX_HEAD_REL_YAW_RAD + MAX_EYE_REL_YAW_RAD;
             if raw_yaw.abs() <= 2.35 {
+                depth_target = Some((world_tgt, w));
                 want_total_yaw = (raw_yaw * w).clamp(-max_total, max_total);
                 want_total_pitch = (raw_pitch * w).clamp(-0.42, 0.38);
             } else if inp.rich.is_some_and(|r| finite_or(r.behavior.glance_back, 0.0) > 0.1) {
@@ -3533,6 +3627,8 @@ where
         + action_fx.covert_eye_pitch_add)
         .clamp(-0.48, 0.50);
 
+    // Record the centre before rotating the spine, neck or head.
+    let eye_mid_body = 0.5 * (pose.pos[J_LEYE] + pose.pos[J_REYE]);
     // 1. Shoulders follow slowest (tau = 0.36 s)
     let sh_step = wrap_angle(want_shoulder_yaw - state.shoulder_yaw) * exp_alpha(dt, TAU_SHOULDER_S);
     state.shoulder_yaw = (state.shoulder_yaw + sh_step).clamp(-MAX_SHOULDER_YAW_RAD, MAX_SHOULDER_YAW_RAD);
@@ -3580,16 +3676,43 @@ where
         pose.rotate_subtree(J_NECK, q_neck);
         pose.rotate_subtree(J_HEAD, q_head);
     }
-    // Apply VOR eye rotation directly onto `J_LEYE` / `J_REYE` in exact post-IK head-local axes.
-    if eye_in_head_yaw.abs() > 1e-4 || eye_in_head_pitch.abs() > 1e-4 {
+    // Depth follows the same response as the common gaze. Project the target
+    // along that moving axis so vergence never bypasses the anticipation chain.
+    if fitted {
+        // The tracked direction is body-relative. The clip, neck counter-roll
+        // and breathing can all turn the actual head beyond the tracked yaw.
+        let mid = 0.5 * (pose.pos[J_LEYE] + pose.pos[J_REYE]);
+        let inverse_distance = depth_target.map_or(0., |(target, weight)| {
+            let origin = world_pos + world_rot * (mid * scale);
+            weight / target.distance(origin).max(0.18)
+        });
+        state.eye_inverse_distance += (inverse_distance - state.eye_inverse_distance)
+            * exp_alpha(dt, TAU_EYE_S);
+        let depth = scale * state.eye_inverse_distance;
+        let axis = Quat::from_rotation_y(state.eye_body_yaw)
+            * Quat::from_rotation_x(-state.eye_body_pitch) * Vec3::Z;
+        let head = pose.dq[J_HEAD];
+        let local = head.inverse() * (axis + (eye_mid_body - mid) * depth);
+        let yaw = local.x.atan2(local.z).clamp(-MAX_EYE_REL_YAW_RAD, MAX_EYE_REL_YAW_RAD);
+        let pitch = local.y.atan2(local.x.hypot(local.z))
+            .clamp(-MAX_EYE_REL_PITCH_RAD, MAX_EYE_REL_PITCH_RAD);
+        let axis = head * Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch) * Vec3::Z;
+        for eye in [J_LEYE, J_REYE] {
+            let ray = axis + (mid - pose.pos[eye]) * depth;
+            pose.rotate_subtree(eye, safe_rotation_arc(pose.dq[eye] * Vec3::Z, ray));
+        }
+    } else if eye_in_head_yaw.abs() > 1e-4 || eye_in_head_pitch.abs() > 1e-4 {
         let q_h = safe_quat(pose.dq[J_HEAD]);
-        let q_h_inv = q_h.inverse();
         let q_eye_loc = safe_quat(
             Quat::from_rotation_y(eye_in_head_yaw) * Quat::from_rotation_x(-eye_in_head_pitch),
         );
-        let q_eye_world = safe_quat(q_h * q_eye_loc * q_h_inv);
+        let q_eye_world = safe_quat(q_h * q_eye_loc * q_h.inverse());
         pose.rotate_subtree(J_LEYE, q_eye_world);
         pose.rotate_subtree(J_REYE, q_eye_world);
+    }
+
+    if let MotionProfile::RestingPortrait(shift) = profile {
+        posture::relax_hands(&mut pose, shift, hand_gesture);
     }
 
     // Realized body-relative yaws guaranteed strictly inside anatomical parent-relative bounds!
@@ -3638,7 +3761,7 @@ where
         }
     };
 
-    if !inp.is_seated && !inp.in_car_transfer {
+    if !defer_tread && !inp.is_seated && !inp.in_car_transfer {
         let intrinsic_lift = [
             (pose.pos[J_L_FOOT].y - bind[J_L_FOOT][1]).max(0.0),
             (pose.pos[J_R_FOOT].y - bind[J_R_FOOT][1]).max(0.0),
@@ -3887,7 +4010,9 @@ where
             let world_tgt = Vec3::new(lock_x, world_ankle_y, lock_z);
             target_local[idx] = world_rot_inv * ((world_tgt - world_pos) / scale);
 
-            if st.slope_weight > 0.01 && !inp.flat_interior {
+            // Fitted shoes use their measured tread in the final ground solve.
+            // Keep the live ankle lock, including the swing clearance, here.
+            if !fitted && st.slope_weight > 0.01 && !inp.flat_interior {
                 let foot_to_toe = pose.pos[toe] - pose.pos[foot];
                 let fwd_f = (world_rot * Vec3::new(foot_to_toe.x, 0.0, foot_to_toe.z)).normalize_or(forward_w);
                 let lat_f = Vec3::Y.cross(fwd_f).normalize_or(Vec3::X);
@@ -3988,6 +4113,9 @@ where
             let is_l_leg = (J_L_THIGH..=J_L_TOE).contains(&k);
             let is_r_leg = (J_R_THIGH..=J_R_TOE).contains(&k);
             let is_leg = is_l_leg || is_r_leg;
+            if defer_tread && is_leg {
+                continue;
+            }
             let is_planted_leg = (is_l_leg && l_contact) || (is_r_leg && r_contact);
             let limit = if is_planted_leg {
                 max_planted_leg_rad
@@ -4014,7 +4142,8 @@ where
             sanitize_pose_finite(&mut pose, bind);
             final_loc = pose_to_local_quats(&pose);
         }
-        for k in 0..LIVE_POSE_JOINTS {
+        let count = if defer_tread { J_L_THIGH } else { LIVE_POSE_JOINTS };
+        for k in 0..count {
             let prev_q = safe_quat(state.prev_final_loc[k]);
             let d = safe_quat(prev_q.inverse() * final_loc[k]);
             let ang_deg = (2.0 * d.w.abs().min(1.0).acos()).to_degrees();
@@ -4148,13 +4277,17 @@ where
         inertialized,
     };
 
-    state.prev_final_loc = final_loc;
+    if defer_tread {
+        state.prev_final_loc[..J_L_THIGH].copy_from_slice(&final_loc[..J_L_THIGH]);
+    } else {
+        state.prev_final_loc = final_loc;
+    }
     state.last_dt = dt;
     state.last_world_pos = world_pos;
     state.last_yaw = yaw;
     state.last_telemetry = telemetry;
 
-    (pose, telemetry)
+    (pose, telemetry, target_world_chosen.map(|(target, _)| target))
 }
 
 #[cfg(test)]
@@ -4185,6 +4318,123 @@ mod tests {
         assert!(enabled());
         set_enabled(false);
         assert!(!enabled());
+    }
+
+    #[test]
+    fn portrait_live_gaze_uses_alert_then_look_then_partner_then_free_fixation() {
+        let bind = canonical_bip_bind();
+        let base = BipPose::bind(&bind);
+        let mut rich = NpcRichState::default();
+        rich.behavior.alert_target = [0.6, 1.63, 1.5];
+        rich.behavior.alert_weight = 1.;
+        rich.look_at = [-0.5, 1.63, 1.5];
+        rich.look_at_weight = 1.;
+        let partner = Vec3::new(0.3, 1.63, 1.5);
+        let step = |rich: &NpcRichState, partner, profile| {
+            let inp = LiveMotionInput {
+                time: 2.,
+                rich: Some(rich),
+                conversation_partner_world: partner,
+                ..Default::default()
+            };
+            let mut state = LiveMotionState::new(0);
+            let (pose, telemetry, target) = step_profiled_pose(
+                &mut state, &base, &bind, &inp, |_, _| 0., profile, false,
+            );
+            let eye = (pose.dq[J_LEYE] * Vec3::Z + pose.dq[J_REYE] * Vec3::Z).normalize();
+            assert!((eye.x > 0.) == (telemetry.eye_yaw_deg > 0.) || target.is_none());
+            (telemetry.eye_yaw_deg, target)
+        };
+        let resting = MotionProfile::RestingPortrait(0.);
+        let (yaw, target) = step(&rich, Some(partner), resting);
+        assert!(yaw > 0. && target == Some(Vec3::from_array(rich.behavior.alert_target)));
+        rich.behavior.alert_weight = 0.;
+        let (yaw, target) = step(&rich, Some(partner), resting);
+        assert!(yaw < 0. && target == Some(Vec3::from_array(rich.look_at)));
+        rich.look_at_weight = 0.;
+        let (yaw, target) = step(&rich, Some(partner), resting);
+        assert!(yaw > 0. && target == Some(partner));
+        let (yaw, target) = step(&rich, None, resting);
+        assert!(yaw > 0. && target.is_some());
+        assert_eq!(step(&rich, None, MotionProfile::Standard), (0., None));
+    }
+
+    #[test]
+    fn fitted_eyes_track_a_partner_when_the_clip_turns_the_head() {
+        let bind = canonical_bip_bind();
+        let mut rich = NpcRichState::default();
+        rich.look_at = [0.45, 1.57, 1.35];
+        rich.look_at_weight = 1.;
+        let mut inp = LiveMotionInput { rich: Some(&rich), ..Default::default() };
+        let mut state = LiveMotionState::new(7);
+        for frame in 0..120 {
+            inp.time = frame as f64 / 60.;
+            let t = inp.time as f32;
+            let mut base = BipPose::bind(&bind);
+            base.rotate_subtree(J_NECK, Quat::from_rotation_y(0.16 * (3. * t).cos()));
+            base.rotate_subtree(J_HEAD, Quat::from_rotation_x(0.10 * (4. * t).sin()));
+            let (pose, _, _) = step_profiled_pose(
+                &mut state, &base, &bind, &inp, |_, _| 0., MotionProfile::FittedPortrait, true,
+            );
+            if frame > 40 {
+                for eye in [J_LEYE, J_REYE] {
+                    let ray = pose.dq[eye] * Vec3::Z;
+                    let target = Vec3::from(rich.look_at) - pose.pos[eye];
+                    let error = ray.angle_between(target).to_degrees();
+                    assert!(error < 1., "frame {frame} eye {eye}: {error} degrees");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn portrait_live_eyes_converge_at_the_selected_depth_for_scaled_actors() {
+        let bind = canonical_bip_bind();
+        let base = BipPose::bind(&bind);
+        for (scale, depth) in [(0.85, 1.2), (1.3, 4.)] {
+            let mut rich = NpcRichState::default();
+            rich.look_at = [0., scale * bind[J_LEYE][1], depth + scale * bind[J_LEYE][2]];
+            rich.look_at_weight = 1.;
+            let mut inp = LiveMotionInput { scale, rich: Some(&rich), ..Default::default() };
+            let mut state = LiveMotionState::new(0);
+            let mut pose = base.clone();
+            for frame in 0..60 {
+                inp.time = frame as f64 / 60.;
+                pose = step_profiled_pose(
+                    &mut state, &base, &bind, &inp, |_, _| 0., MotionProfile::FittedPortrait, false,
+                ).0;
+            }
+            let point = |eye: usize| scale * pose.pos[eye] + depth * (pose.dq[eye] * Vec3::Z);
+            let separation = point(J_LEYE).distance(point(J_REYE));
+            assert!(separation < 0.003, "separation at {depth} m: {separation} m");
+        }
+    }
+
+    #[test]
+    fn portrait_live_ankles_keep_the_lock_and_leave_tilt_to_the_fitted_sole() {
+        let bind = canonical_bip_bind();
+        let base = BipPose::bind(&bind);
+        let run = |profile, grade: f64| {
+            let mut state = LiveMotionState::new(0);
+            let mut inp = LiveMotionInput::default();
+            let mut pose = base.clone();
+            for frame in 0..60 {
+                inp.time = frame as f64 / 60.;
+                pose = step_profiled_pose(
+                    &mut state, &base, &bind, &inp, |_, z| grade * z, profile, false,
+                ).0;
+            }
+            pose
+        };
+        let flat = run(MotionProfile::FittedPortrait, 0.);
+        let fitted = run(MotionProfile::FittedPortrait, 0.2);
+        let standard = run(MotionProfile::Standard, 0.2);
+        for ankle in [J_L_FOOT, J_R_FOOT] {
+            assert!(flat.dq[ankle].angle_between(fitted.dq[ankle]) < 0.001);
+            assert!(standard.dq[ankle].angle_between(fitted.dq[ankle]) > 0.1);
+            let xz = |p: &BipPose| Vec3::new(p.pos[ankle].x, 0., p.pos[ankle].z);
+            assert!(xz(&fitted).distance(xz(&standard)) < 1e-5);
+        }
     }
 
     #[test]

@@ -26,7 +26,7 @@ use crate::pose_pool::{
     BipPose, J_L_CALF, J_L_FOOT, J_L_HAND, J_L_THIGH, J_L_TOE, J_L_UARM, J_PELVIS, J_R_CALF,
     J_R_FOOT, J_R_HAND, J_R_THIGH, J_R_TOE, J_R_UARM, J_SPINE2, LIVE_POSE_JOINTS,
 };
-use crate::rocketbox::{BipSkeleton, JOINTS, Pose};
+use crate::skeleton::{BipSkeleton, JOINTS, Pose};
 use anyhow::{Context, Result, bail};
 use glam::{Quat, Vec3};
 use std::collections::HashMap;
@@ -1260,13 +1260,13 @@ mod tests {
             // Exact closed loop after baking & IK!
             let p_gap = (baked[0].0[J_PELVIS] - baked[WALK_FRAMES as usize].0[J_PELVIS]).length();
             assert!(p_gap < 1e-5, "{}: baked loop gap {p_gap}", c.name);
-            // Measure stride via rocketbox::stride_of to confirm planted feet move cleanly backwards!
+            // Measure stride via skeleton::stride_of to confirm planted feet move cleanly backwards!
             let min_foot_y = baked
                 .iter()
                 .flat_map(|(p, _)| [p[J_L_FOOT].y - bind[J_L_FOOT][1], p[J_R_FOOT].y - bind[J_R_FOOT][1], p[J_L_TOE].y - bind[J_L_TOE][1], p[J_R_TOE].y - bind[J_R_TOE][1]])
                 .fold(f32::MAX, f32::min);
             let lift = -min_foot_y;
-            let measured = crate::rocketbox::stride_of(&sk, &baked, lift);
+            let measured = crate::skeleton::stride_of(&sk, &baked, lift);
             assert!(
                 measured.is_some(),
                 "{}: stride_of could not measure planted foot stride (lift={lift:.3})",

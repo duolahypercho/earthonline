@@ -1,4 +1,4 @@
-//! Original people's wardrobe in the quantized and current ray scenes.
+//! Fitted resident clothing in the quantized and current ray scenes.
 //! Both paths share a compact atlas sample. The fourth instance lane is free
 //! for people and represents every 24-bit wardrobe code exactly.
 
@@ -6,9 +6,14 @@ use super::{AgentVertex, Library};
 use crate::rt_scene::RT_DYN_VTAG_PERSON;
 
 // 8..=247 encode proxy finishes. 248..=250 are emissive, blades and grove wood.
-const TOP: u8 = 251;
-const BOTTOM: u8 = 252;
-const SHOE: u8 = 253;
+const RESIDENT_TOP: u8 = 254;
+const RESIDENT_BOTTOM: u8 = 255;
+
+fn resident_cloth(mat: &eo_agents::AgentMaterial) -> bool {
+    let mask = eo_agents::M_ATLAS | eo_agents::M_RESIDENT_DYE | eo_agents::M_PERSON_ROLE_MASK;
+    let cloth = eo_agents::M_ROLE_CLOTH << eo_agents::M_PERSON_ROLE_SHIFT;
+    mat.layer >= 0 && mat.flags & mask == (eo_agents::M_ATLAS | eo_agents::M_RESIDENT_DYE | cloth)
+}
 
 #[derive(Default)]
 pub(crate) struct Wardrobe {
@@ -18,39 +23,28 @@ pub(crate) struct Wardrobe {
 
 impl Wardrobe {
     pub(super) fn new(lib: &Library) -> Self {
-        if !crate::pbr_pipeline::rt_wardrobe() {
+        if !crate::pbr_pipeline::rt_wardrobe() || !crate::people_hero::hero_features().people_wardrobe {
             return Self::default();
         }
-        Self::original(lib)
-    }
-
-    pub(crate) fn original(lib: &Library) -> Self {
-        if lib.generator.is_none() || lib.meta.people_source != "original" {
-            return Self::default();
-        }
-        // A fitted collection appends its own models to the same people pool.
-        let count = lib.meta.metahuman_actor.as_ref().map_or(lib.meta.people_models.len(), |cast| cast.first_pool);
         let mut models = vec![false; lib.models.len()];
-        let original = |id: u32| lib.models.get(id as usize).is_some_and(|m| m.class == eo_agents::CLASS_PERSON)
+        let eligible = |id: u32| lib.models.get(id as usize).is_some_and(|m| m.class == eo_agents::CLASS_PERSON)
             && !lib.meta.metahuman_actor.as_ref().is_some_and(|cast| cast.models.contains(&id));
-        for &id in lib.meta.people_models.iter().take(count) {
-            if original(id) {
-                models[id as usize] = true;
-            }
-        }
-        // Both live rigs clone player_model's mesh and use its original dye tiles.
-        if models.get(lib.meta.player_model as usize) == Some(&true) {
-            let live = lib.hero_locomotion.as_ref().map(|h| h.model)
-                .or_else(|| lib.player_live_rig.as_ref().map(|r| r.model));
-            if let Some(id) = live.filter(|&id| original(id)) {
-                models[id as usize] = true;
+        // The installer applies the seed flag to every resident cloth material
+        // in this cast. Its models are separate from the fitted actor's slots.
+        if let Some(cast) = &lib.meta.metahuman_crowd
+            && lib.materials.iter().any(resident_cloth)
+        {
+            for &id in &cast.models {
+                if eligible(id) {
+                    models[id as usize] = true;
+                }
             }
         }
         // Keep one vertex colour stream per mesh, even if different models share it.
         // The instance's code decides whether these tags can actually apply dye.
         let mut meshes = vec![false; lib.meshes.len()];
-        for (m, &generated) in lib.models.iter().zip(&models) {
-            if generated {
+        for (m, &dye) in lib.models.iter().zip(&models) {
+            if dye {
                 for id in m.meshes {
                     if let Some(slot) = meshes.get_mut(id as usize) {
                         *slot = true;
@@ -61,7 +55,7 @@ impl Wardrobe {
         Self { models, meshes }
     }
 
-    pub(crate) fn contains(&self, model: u32) -> bool {
+    pub(super) fn uses_tiles(&self, model: u32) -> bool {
         self.models.get(model as usize).copied().unwrap_or(false)
     }
 
@@ -70,7 +64,7 @@ impl Wardrobe {
     }
 
     pub(super) fn color_flags(&self, color: u32, model: u32, portrait: Option<u32>) -> [f32; 4] {
-        if self.contains(model) && portrait != Some(model) {
+        if self.uses_tiles(model) && color != 0 {
             return [1., 1., 1., (!color & 0x00ff_ffff) as f32];
         }
         let [r, g, b] = super::rt_person_tint(color, model, portrait);
@@ -78,52 +72,64 @@ impl Wardrobe {
     }
 }
 
-/// Match WARDROBE_FRAGMENT's atlas region and dress_cloth's 2x2 subtiles.
-/// UNORM16 crosses 1/4, 1/2 and 3/4 at 16384, 32768 and 49152 respectively.
-pub(super) fn vertex_tag(lib: &Library, v: &AgentVertex, generated: bool) -> u8 {
-    let [u, t] = v.uv;
-    if !generated || eo_agents::vertex_role(v.tag) != eo_agents::M_ROLE_CLOTH || u < 32768 || t >= 32768 {
+/// Classify the same atlas regions as the raster resident_dye.
+/// UNORM16 reaches n/8 at n * 8192 for the interior tile boundaries.
+pub(super) fn vertex_tag(lib: &Library, v: &AgentVertex, uses_tiles: bool) -> u8 {
+    if !uses_tiles || eo_agents::vertex_role(v.tag) != eo_agents::M_ROLE_CLOTH {
         return RT_DYN_VTAG_PERSON;
     }
     let Some(mat) = lib.materials.get((v.tag & 0xffff) as usize) else { return RT_DYN_VTAG_PERSON };
-    if mat.flags & (eo_agents::M_ATLAS | eo_agents::M_PERSON_ROLE_MASK) != eo_agents::M_ATLAS || mat.layer < 0 {
+    let [u, t] = v.uv;
+    if !resident_cloth(mat) {
         return RT_DYN_VTAG_PERSON;
     }
-    if t >= 16384 { SHOE } else if u >= 49152 { BOTTOM } else { TOP }
+    match (u, t) {
+        (32768..=49151, 0..=16383) | (57344.., 49152..=57343) => RESIDENT_TOP,
+        (49152.., 0..=16383) => RESIDENT_BOTTOM,
+        _ => RT_DYN_VTAG_PERSON,
+    }
 }
 
-// The inline vehicle reflection path and the generated raster path can share
+// Inline vehicle reflections and the raster path can share
 // a module. Give the ray copy of the same dye functions a separate namespace.
-fn shader() -> String {
-    let (cloth, _) = crate::wgsl!("wardrobe.wgsl").split_once("fn skin_grain(").expect("wardrobe fabric section");
-    let mut src = cloth.replace("CLOSET_", "RT_CLOSET_")
-        .replace("cloth_line", "rt_cloth_line")
-        .replace("dress_cloth", "rt_dress_cloth");
-    src.push_str(&format!("\nconst RT_TOP: u32 = {TOP}u;\nconst RT_BOTTOM: u32 = {BOTTOM}u;\nconst RT_SHOE: u32 = {SHOE}u;\n"));
+fn shader(residents: bool) -> String {
+    let shared = crate::wgsl!("wardrobe.wgsl");
+    let mut src = String::new();
+    if residents {
+        let palette = shared.split_once("fn cloth_line(").expect("wardrobe palette").0;
+        src.push_str(&palette.replace("CLOSET_", "RT_CLOSET_"));
+        let resident = &shared[shared.find("fn resident_dye(").expect("resident fabric section")..];
+        // Rays have the base dye but lack neutral surface coordinates.
+        let dye = resident.split_once("fn resident_fabric(").expect("raster pattern section").0;
+        src.push_str(&dye.replace("CLOSET_", "RT_CLOSET_").replace("resident_dye", "rt_resident_dye"));
+        src.push_str(&format!("\nconst RT_RESIDENT_TOP: u32 = {RESIDENT_TOP}u;\nconst RT_RESIDENT_BOTTOM: u32 = {RESIDENT_BOTTOM}u;\n"));
+    }
     src.push_str(r#"
 fn rt_wardrobe_hit(base: vec3f, tint: vec3f, wardrobe: f32, tags: vec3u) -> vec3f {
     if (wardrobe == 0.) { return base * tint; }
     let tag = tags.x;
-    if (tag < RT_TOP || tag > RT_SHOE || any(tags != vec3u(tag))) { return base; }
-    let tile = vec2f(select(0.25, 0.75, tag == RT_BOTTOM), select(0.25, 0.75, tag == RT_SHOE));
-    // A ray has no bind-space position. Keep the base dye of patterned
-    // shirts using the neutral wash (3), never pin stripes to world space.
-    let code = u32(wardrobe);
-    let swatch = select(code, (code & 0xfffffu) | (3u << 20u), (code >> 20u) >= 7u);
-    return rt_dress_cloth(base, swatch, tile, vec3f(0.), 17.);
-}
 "#);
+    if residents {
+        src.push_str(r#"    if (tag == RT_RESIDENT_TOP || tag == RT_RESIDENT_BOTTOM) {
+        if (any(tags != vec3u(tag))) { return base; }
+        // These are the centres of the two garment tiles. The sleeve has
+        // the same dye as the top. Preserve the interpolated atlas colour.
+        let garment = vec2f(select(0.625, 0.875, tag == RT_RESIDENT_BOTTOM), 0.125);
+        return rt_resident_dye(base, u32(wardrobe), garment);
+    }
+"#);
+    }
+    src.push_str("    return base;\n}\n");
     src
 }
 
 pub(crate) fn specialize(source: &mut String) {
-    let shader = || super::city_wardrobe(shader(), eo_agents::people_variety::on());
     // Reuse the hit's existing three colour words. Mixed-role triangles
     // keep the undyed atlas sample across the entire seam.
     let old = "skin_cloth * inst_col";
     assert_eq!(source.matches(old).count(), 1, "expected one dynamic person hit");
     *source = source.replacen(old, "rt_wardrobe_hit(skin_cloth, inst_col, inst_flag, vec3u(vtag, person1 >> 24u, person2 >> 24u))", 1);
-    source.push_str(&shader());
+    source.push_str(&shader(crate::people_hero::hero_features().people_wardrobe));
 }
 
 #[cfg(test)]
@@ -135,10 +141,11 @@ mod tests {
 
     fn library() -> Library {
         let mut lib = Library::default();
-        lib.generator = Some(eo_agents::wardrobe::Generator::new(42));
-        lib.meta.people_source = "original".into();
+        let mut crowd = eo_agents::library::metahuman::Installed::default();
+        crowd.models = vec![0];
+        lib.meta.metahuman_crowd = Some(crowd);
         lib.meta.people_models = vec![0];
-        lib.materials.push(AgentMaterial { flags: M_ATLAS, layer: 0, base: [0.2; 4], ..Default::default() });
+        lib.materials.push(AgentMaterial { flags: M_ATLAS | eo_agents::M_RESIDENT_DYE | (M_ROLE_CLOTH << eo_agents::M_PERSON_ROLE_SHIFT), layer: 0, base: [0.2; 4], ..Default::default() });
         lib.materials.push(AgentMaterial { flags: M_ATLAS | (M_ROLE_CLOTH << eo_agents::M_PERSON_ROLE_SHIFT),
             layer: 0, base: [0.2; 4], ..Default::default() });
         for (material, role, uv) in [
@@ -156,23 +163,29 @@ mod tests {
         }
         lib.meshes.push(GpuMesh { index_count: lib.indices.len() as u32, ..Default::default() });
         // Share the mesh with an authored model and an animal. The colour
-        // stream stays deduplicated and only the generator supplies a code.
+        // stream stays deduplicated and only the resident supplies a code.
         for class in [CLASS_PERSON, CLASS_PERSON, CLASS_CREATURE] {
             lib.models.push(GpuModel { class, meshes: [0, 0, NO_MESH, NO_MESH], ..Default::default() });
         }
         lib
     }
+    fn wardrobe(lib: &Library, mask: u32) -> Wardrobe {
+        crate::people_hero::with_hero_features(crate::people_hero::HeroPeopleFeatures::ALL, || {
+            with_mask(mask, || Wardrobe::new(lib))
+        })
+    }
 
     #[test]
-    fn rt_wardrobe_keeps_generated_code_out_of_rgb() {
+    fn rt_wardrobe_keeps_resident_code_out_of_rgb() {
         let mut lib = library();
-        let on = with_mask(BIT_RT_WARDROBE, || Wardrobe::new(&lib));
-        let off = with_mask(0, || Wardrobe::new(&lib));
+        let on = wardrobe(&lib, BIT_RT_WARDROBE);
+        let off = wardrobe(&lib, 0);
         for code in [0u32, 1, 0x800001, 0xffffff] {
             for fade in [0u32, 128, 255] {
                 let color = (fade << 24) | (!code & 0xffffff);
-                assert_eq!(on.color_flags(color, 0, None), [1., 1., 1., code as f32]);
-                assert_eq!(on.color_flags(color, 0, Some(0)), [1., 1., 1., 0.]);
+                let expected = if color == 0 { 0. } else { code as f32 };
+                assert_eq!(on.color_flags(color, 0, None), [1., 1., 1., expected]);
+                assert_eq!(on.color_flags(color, 0, Some(0)), [1., 1., 1., expected]);
                 for model in [1, 2, 999] {
                     assert_eq!(on.color_flags(color, model, None), off.color_flags(color, model, None));
                 }
@@ -180,18 +193,18 @@ mod tests {
         }
         let [r,g,b] = super::super::rt_person_tint(0xff010203, 0, None);
         assert_eq!(off.color_flags(0xff010203, 0, None), [r,g,b,0.]);
-        lib.meta.people_source = "human-dna".into();
-        assert!(!with_mask(BIT_RT_WARDROBE, || Wardrobe::new(&lib)).contains(0));
+        lib.meta.metahuman_crowd = None;
+        assert!(!wardrobe(&lib, BIT_RT_WARDROBE).uses_tiles(0));
     }
 
     #[test]
     fn rt_wardrobe_tags_agree_for_all_baked_and_skinned_poses() {
         let lib = library();
         for mask in [0, BIT_RT_WARDROBE] {
-            let colors = with_mask(mask, || Wardrobe::new(&lib));
+            let colors = wardrobe(&lib, mask);
             let (baked, _) = super::super::build_person_rt_library(&lib, &colors);
             let skin = super::super::build_skin_sources(&lib, &colors).unwrap();
-            let expected = [RT_DYN_VTAG_PERSON, RT_DYN_VTAG_PERSON, TOP, BOTTOM, SHOE,
+            let expected = [RT_DYN_VTAG_PERSON, RT_DYN_VTAG_PERSON, RESIDENT_TOP, RESIDENT_BOTTOM, RT_DYN_VTAG_PERSON,
                 RT_DYN_VTAG_PERSON, RT_DYN_VTAG_PERSON, RT_DYN_VTAG_PERSON];
             let tag = |model: u32, i: usize| if mask != 0 && model == 0 { expected[i/3] } else { RT_DYN_VTAG_PERSON };
             let baked = baked.unwrap();
@@ -215,6 +228,125 @@ mod tests {
     }
 
     #[test]
+    fn rt_wardrobe_resident_baked_then_current_require_both_switches_and_seeded_cloth() {
+        use crate::people_hero::{HeroPeopleFeatures, with_hero_features};
+        use eo_agents::library::metahuman::Installed;
+
+        let mut lib = library();
+        let mut actor = Installed::default();
+        actor.models = vec![1];
+        actor.first_pool = 1;
+        lib.meta.metahuman_actor = Some(actor);
+        let mut crowd = Installed::default();
+        crowd.models = vec![3];
+        lib.meta.metahuman_crowd = Some(crowd);
+        lib.models.push(GpuModel { class: CLASS_PERSON, meshes: [1, 1, 1, 1], ..Default::default() });
+        let mut cloth = lib.materials[1];
+        cloth.flags |= eo_agents::M_RESIDENT_DYE;
+        lib.materials.push(cloth);
+        let start = lib.vertices.len();
+        let first = lib.indices.len();
+        let cases = [
+            (2, M_ROLE_CLOTH, [32768, 16383], RESIDENT_TOP),
+            (2, M_ROLE_CLOTH, [49151, 0], RESIDENT_TOP),
+            (2, M_ROLE_CLOTH, [49152, 0], RESIDENT_BOTTOM),
+            (2, M_ROLE_CLOTH, [65535, 16383], RESIDENT_BOTTOM),
+            (2, M_ROLE_CLOTH, [57344, 49152], RESIDENT_TOP),
+            (2, M_ROLE_CLOTH, [65535, 57343], RESIDENT_TOP),
+            (2, M_ROLE_CLOTH, [32767, 0], RT_DYN_VTAG_PERSON),
+            (2, M_ROLE_CLOTH, [49152, 16384], RT_DYN_VTAG_PERSON),
+            (2, M_ROLE_CLOTH, [57343, 49152], RT_DYN_VTAG_PERSON),
+            (2, M_ROLE_CLOTH, [57344, 49151], RT_DYN_VTAG_PERSON),
+            (2, M_ROLE_CLOTH, [57344, 57344], RT_DYN_VTAG_PERSON),
+            (2, M_ROLE_FACE_SKIN, [32768, 0], RT_DYN_VTAG_PERSON),
+            (2, M_ROLE_HAIR, [49152, 0], RT_DYN_VTAG_PERSON),
+            (1, M_ROLE_CLOTH, [32768, 0], RT_DYN_VTAG_PERSON),
+        ];
+        for (mat, role, uv, _) in cases {
+            let v = AgentVertex { tag: tag_with_role(mat, 0, role), uv, ..Default::default() };
+            let n = (lib.vertices.len() - start) as u32;
+            lib.vertices.extend([v; 3]);
+            lib.indices.extend([n, n+1, n+2]);
+        }
+        lib.meshes.push(GpuMesh { base_vertex: start as i32, first_index: first as u32,
+            index_count: (lib.indices.len() - first) as u32, ..Default::default() });
+        for seeded in [true, false] {
+            lib.materials[2] = if seeded { cloth } else { lib.materials[1] };
+            for people_wardrobe in [true, false] {
+                let features = HeroPeopleFeatures { people_wardrobe, ..HeroPeopleFeatures::NONE };
+                with_hero_features(features, || {
+                    for mask in [BIT_RT_WARDROBE, 0] {
+                        let wardrobe = with_mask(mask, || Wardrobe::new(&lib));
+                        let active = seeded && people_wardrobe && mask != 0;
+                        assert_eq!(wardrobe.uses_tiles(3), active);
+                        for code in [0, 1, 0x806f0a, 0xffffff] {
+                            for fade in [0, 128, 255] {
+                                let color = (fade << 24) | (!code & 0xffffff);
+                                let expected = if active && color != 0 { code as f32 } else { 0. };
+                                assert_eq!(wardrobe.color_flags(color, 3, Some(3)), [1., 1., 1., expected]);
+                                assert_eq!(wardrobe.color_flags(color, 1, Some(1)), [1., 1., 1., 0.]);
+                                assert_eq!(wardrobe.color_flags(color, 0, None)[3], 0.);
+                            }
+                        }
+                        let check = |i: usize, color: u32| {
+                            let tag = if active { cases[i/3].3 } else { RT_DYN_VTAG_PERSON };
+                            assert_eq!(color.to_le_bytes()[3], tag, "resident vertex {i}");
+                        };
+                        let (baked, _) = super::super::build_person_rt_library(&lib, &wardrobe);
+                        let baked = baked.unwrap();
+                        let poses = baked.models.iter().filter(|m| m.model_id / crate::rt_scene::RT_PERSON_POSES == 3);
+                        assert_eq!(poses.clone().count(), crate::rt_scene::RT_PERSON_POSES as usize);
+                        for pose in poses {
+                            for (i, v) in pose.vertices.iter().enumerate() { check(i, v.color); }
+                        }
+                        let skin = super::super::build_skin_sources(&lib, &wardrobe).unwrap();
+                        for lod in 0..2 {
+                            let key = skin.keys[&(3, lod)];
+                            for i in 0..key.vcount as usize { check(i, skin.colors[key.col_off as usize + i]); }
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn rt_wardrobe_resident_gpu_matches_raster_cloth_and_preserves_authored_seams() {
+        let shared = crate::wgsl!("wardrobe.wgsl");
+        let mut src = shader(true);
+        src.push_str(shared.split_once("// Redistribute the key").unwrap().0);
+        src.push_str(&shared[shared.find("fn resident_dye(").unwrap()..]);
+        src.push_str(r#"
+@group(0) @binding(0) var<storage,read_write> meter: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let base = array<vec3f,3>(vec3f(0.01),vec3f(0.25,0.11,0.47),vec3f(0.8))[id.y % 3u];
+    let code = array<u32,4>(0u,1u,0x8e4324u,0xffffffu)[id.y / 3u];
+    let uv = array<vec2f,6>(vec2f(.5,0.),vec2f(.75,0.),vec2f(.875,.75),
+        vec2f(.75,.25),vec2f(.875,.875),vec2f(.625,.125))[id.x];
+    let tag = array<u32,6>(RT_RESIDENT_TOP,RT_RESIDENT_BOTTOM,RT_RESIDENT_TOP,7u,7u,RT_RESIDENT_TOP)[id.x];
+    let tags = vec3u(tag,tag,select(tag,7u,id.x == 5u));
+    let actual = rt_wardrobe_hit(base,vec3f(1.),f32(code),tags);
+    let expected = select(resident_dye(base,code,uv),base,id.x == 5u);
+    let i = 2u*(id.y*6u + id.x);
+    meter[i] = vec4f(actual,1.);
+    meter[i+1u] = vec4f(expected,1.);
+}
+"#);
+        crate::cache_visibility_test::validate(&src);
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 6, 12) else {
+            eprintln!("rt_wardrobe resident GPU swatches unavailable without an adapter");
+            return;
+        };
+        for (i, row) in rows.iter().enumerate() {
+            for c in 0..3 {
+                assert!((row[c] - row[c+4]).abs() < 1e-5, "sample {i} {row:?}");
+            }
+        }
+        assert_ne!(rows[18][..3], rows[21][..3]);
+    }
+
+    #[test]
     fn rt_wardrobe_scene_permutations() {
         use crate::look::{ShaderFeatures, with_shader_features};
         with_mask(BIT_RT_WARDROBE, || {
@@ -232,15 +364,17 @@ mod tests {
 
     #[test]
     fn rt_wardrobe_gpu_matches_raster_dyes_and_untinted_seams() {
-        let raster = crate::wgsl!("wardrobe.wgsl").split_once("fn skin_grain(").unwrap().0;
-        let mut src = shader();
-        src.push_str(raster);
+        let shared = crate::wgsl!("wardrobe.wgsl");
+        let raster = format!("{}{}", shared.split_once("fn cloth_line(").unwrap().0,
+            &shared[shared.find("fn resident_dye(").unwrap()..shared.find("fn resident_fabric(").unwrap()]);
+        let mut src = shader(true);
+        src.push_str(&raster);
         src.push_str(r#"
 @group(0) @binding(0) var<storage,read_write> meter: array<vec4f>;
 @compute @workgroup_size(1)
 fn furnace(@builtin(global_invocation_id) id: vec3u) {
     let base = vec3f(0.28,0.17,0.44);
-    let tag = array<u32,6>(7u,RT_TOP,RT_BOTTOM,RT_SHOE,RT_TOP,RT_SHOE)[id.x];
+    let tag = array<u32,6>(7u,RT_RESIDENT_TOP,RT_RESIDENT_BOTTOM,RT_RESIDENT_TOP,RT_RESIDENT_TOP,RT_RESIDENT_BOTTOM)[id.x];
     let code = array<u32,5>(0u,1u,0x6fbf88u,0x8e4324u,0xffffffu)[id.y];
     let mixed = id.x == 4u;
     let authored = id.x == 5u;
@@ -249,9 +383,8 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     let actual = rt_wardrobe_hit(base, tint, select(f32(code),0.,authored),tags);
     var expected = base * tint;
     if (id.x >= 1u && id.x <= 3u && code != 0u) {
-        let uv = array<vec2f,3>(vec2f(.1,.1),vec2f(.9,.1),vec2f(.4,.8))[id.x-1u];
-        let plain = select(code,0x300000u | (code & 0xfffffu),id.y >= 3u);
-        expected = dress_cloth(base,plain,uv,vec3f(0.),24.);
+        let uv = array<vec2f,3>(vec2f(.625,.125),vec2f(.875,.125),vec2f(.9375,.8125))[id.x-1u];
+        expected = resident_dye(base,code,uv);
     }
     let i = 2u*(id.y*6u + id.x);
     meter[i] = vec4f(actual,1.);
@@ -287,14 +420,14 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
                         ..ShaderFeatures::NONE
                     };
                     with_shader_features(f, || {
-                        for generated in [false, true] {
+                        for people in [false, true] {
                             let cars = [
                                 agents_city_source(),
                                 people_shading_wgsl(),
                                 car_wgsl(),
                                 crate::wgsl!("agents_types.wgsl").to_string(),
                                 crate::wgsl!("agents_common.wgsl").to_string(),
-                                rail_variant(draw_source(generated), true),
+                                rail_variant(draw_source(people), true),
                                 look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
                             ].join("\n").replacen("const AG_PIPE: u32 = 0u;",
                                 "const AG_PIPE: u32 = 1u;", 1);
@@ -367,7 +500,9 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
         with_shader_features(features, || {
             rt_match::with_enabled(true, || {
                 rt_scene::with_test_ray_queries(|| {
-                    with_mask(BIT_RT_WARDROBE, || exercise(&ctx));
+                    crate::people_hero::with_hero_features(crate::people_hero::HeroPeopleFeatures { people_wardrobe: true, ..Default::default() }, || {
+                        with_mask(BIT_RT_WARDROBE, || exercise(&ctx));
+                    });
                 });
             });
         });
@@ -392,7 +527,9 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
 
             // Trace separated copies: dyed, zero-code neutral, ordinary
             // authored tint. Check person flag, distance and final albedo.
-            let raster = crate::wgsl!("wardrobe.wgsl").split_once("fn skin_grain(").unwrap().0;
+            let shared = crate::wgsl!("wardrobe.wgsl");
+            let raster = format!("{}{}", shared.split_once("fn cloth_line(").unwrap().0,
+                &shared[shared.find("fn resident_dye(").unwrap()..shared.find("fn resident_fabric(").unwrap()]);
             let probe = r#"
 @group(1) @binding(0) var<storage, read_write> result: array<vec4f>;
 @compute @workgroup_size(1)
@@ -405,9 +542,9 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     var expected = base;
     if (person == 2u) {
         expected *= rt_srgb(vec3f(160., 200., 128.) / 255.);
-    } else if (person == 0u && tile >= 2u && tile <= 4u) {
-        let uv = array(vec2f(.1,.1), vec2f(.9,.1), vec2f(.4,.8))[tile - 2u];
-        expected = dress_cloth(base, 0x6fbf88u, uv, vec3f(0.), 24.);
+    } else if (person == 0u && (tile == 2u || tile == 3u)) {
+        let uv = vec2f(select(0.625, 0.875, tile == 3u), 0.125);
+        expected = resident_dye(base, 0x6fbf88u, uv);
     }
     let at = 2u * (8u * person + tile);
     result[at] = vec4f(h.albedo, select(-1., h.t, h.hit && (h.flags & RT_HF_PERSON) != 0u));
