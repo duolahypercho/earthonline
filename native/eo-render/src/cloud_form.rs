@@ -401,7 +401,7 @@ mod tests {
     fn with_every_source_out_the_sky_gives_exactly_nothing() {
         let out = "(1.0 - look.sources.x)";
         for (name, text, sites) in [
-            ("look_common", crate::wgsl!("look_common.wgsl"), 1),
+            ("look_common", crate::wgsl!("look_common.wgsl"), 4), // (the night glow, and the dome worked out per ray)
             ("sky_volume", crate::wgsl!("sky_volume.wgsl"), 1),
             ("sky_resolve", crate::wgsl!("sky_resolve.wgsl"), 1),
             ("look_sky", crate::wgsl!("look_sky.wgsl"), 1),

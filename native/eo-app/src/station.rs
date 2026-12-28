@@ -694,24 +694,6 @@ fn transmission(bytes: &[u8]) -> Result<BTreeMap<String, f32>> {
     Ok(out)
 }
 
-/// (`--true-sources`) What a glowing material of the station is, by its name: its luminance in
-/// cd/m2 as a lamp, sign or screen of that kind publishes it (0: none of them, so it does not
-/// glow; None: a small indicator, as authored).
-fn glow_nits(name: &str) -> Option<f32> {
-    match name {
-        // the ceiling troughs' prismatic diffusers: what the lamps made from faces carry
-        "tube0" | "tube1" => Some(2500.0),
-        "tunnel_lamp" => Some(3000.0),
-        // backlit sign boxes, LED matrices, screens
-        "sign_face" => Some(250.0),
-        "sign_led_bart" | "sign_led_muni" | "sign_booth_monitor" | "ui_amber" | "ui_cyan" => Some(300.0),
-        n if n.starts_with("sign_exit") => Some(100.0),
-        "led" | "indicator" | "arrow_go" => None,
-        // posters, painted sign faces, the shaft's glow
-        _ => Some(0.0),
-    }
-}
-
 /// The units a lit face is drawn in: the lamps' own, which under `--interior-light` are
 /// lux's (0.028 to a candela without it).
 fn face_units() -> f32 {
@@ -725,9 +707,10 @@ fn at_true_level(m: &mut eo_assets::glb::CookedMaterial) {
     if m.emissive_strength <= 0.0 || luminance <= 0.0 {
         return;
     }
-    if let Some(nits) = glow_nits(&m.name) {
-        m.emissive_strength = nits * face_units() / luminance;
-    }
+    // the one table (eo-render authored.rs); the station's other glows are painted: posters,
+    // sign faces with no lamp, the shaft
+    let nits = eo_render::authored::lit_face_nits(&m.name).unwrap_or(0.0);
+    m.emissive_strength = nits * face_units() / luminance;
 }
 
 /// A glTF material as the station's own entry (never a kit or city material of the same

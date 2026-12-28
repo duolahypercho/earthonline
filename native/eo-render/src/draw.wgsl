@@ -3551,8 +3551,11 @@ fn st_sign_light(
 ) -> vec4<f32> {
     let sg = st_sign(mi);
     let dims_u = textureDimensions(st_signs).xy;
+    // (`--true-sources`) the vertex bake is the lamps' light painted on once: a sign has its own
+    // light and what the listed lamps give it now
+    let baked = light * select(1.0, 0.0, TRUE_SOURCES);
     if (sg.slice < 0 || dims_u.x <= 1u) {
-        return vec4<f32>(s_in.albedo * light + m.emissive.rgb, s_in.alpha);
+        return vec4<f32>(s_in.albedo * baked + m.emissive.rgb, s_in.alpha);
     }
     let half_tx = vec2<f32>(0.5) / max(vec2<f32>(dims_u), vec2<f32>(2.0));
     let uv_raw = select(uv, uv.yx, sg.rot90 != 0u);
@@ -3647,8 +3650,8 @@ fn st_sign_light(
     if (iv_enabled()) {
         // Unified multi-volume path: parallax-corrected local interior probe + smooth fallback.
         let iv_s = iv_eval(world);
-        let iv_b = select(max(dot(light, vec3<f32>(0.2126, 0.7152, 0.0722)) * 0.45, 0.16), iv_s.ambient_floor.w, iv_s.ambient_floor.w > 0.0);
-        let iv_col = select(vec3<f32>(0.96, 0.94, 0.90), iv_s.ambient_floor.rgb, iv_s.weight > 0.01);
+        let iv_b = select(max(dot(baked, vec3<f32>(0.2126, 0.7152, 0.0722)) * 0.45, 0.16), iv_s.ambient_floor.w, iv_s.ambient_floor.w > 0.0);
+        let iv_col = select(select(vec3<f32>(0.96, 0.94, 0.90), iv_s.ambient_floor.rgb, iv_s.weight > 0.01), vec3<f32>(0.0), TRUE_SOURCES);
         let iv_fb = iv_env_fallback(refl, iv_col, iv_b);
         var iv_p = vec4<f32>(0.0);
         if (frame.copy_step.z < 0.5 && iv_s.weight > 0.01 && (iv_s.flags & IV_PARALLAX_PROBE) != 0u) {
@@ -3668,12 +3671,12 @@ fn st_sign_light(
             env_c = mix(env_c, env_glaze * cool_tint, clamp(acrylic_w * (0.45 + 1.35 * fres_graz), 0.0, 0.85));
         }
     } else {
-        env_c = st_ceiling_env(world, refl, light, along_st, across_st, lvl_ceil, half_w, glass_r, nv, 0.0);
+        env_c = st_ceiling_env(world, refl, baked, along_st, across_st, lvl_ceil, half_w, glass_r, nv, 0.0);
         // Front acrylic glazing grazing Fresnel reflection (F0 = 0.04, roughness 0.08): reflects cool overhead
         // fluorescent ceiling light troughs across vertical posters, TVM screens, and glass-fronted wayfinding.
         if (acrylic_w > 0.01) {
             let refl_glaze = normalize(vec3<f32>(refl.x, max(refl.y, 0.16 + 0.26 * (1.0 - uv.y)), refl.z));
-            let env_glaze = st_ceiling_env(world, refl_glaze, max(light, vec3<f32>(0.85)), along_st, across_st, lvl_ceil, half_w, 0.08, nv, 0.0);
+            let env_glaze = st_ceiling_env(world, refl_glaze, max(baked, vec3<f32>(0.85)), along_st, across_st, lvl_ceil, half_w, 0.08, nv, 0.0);
             let fres_graz = 0.04 + 0.96 * pow(1.0 - nv, 5.0);
             let cool_tint = vec3<f32>(0.94, 0.98, 1.05);
             env_c = mix(env_c, env_glaze * cool_tint, clamp(acrylic_w * (0.45 + 1.35 * fres_graz), 0.0, 0.85));
@@ -3682,14 +3685,14 @@ fn st_sign_light(
     var ssr = vec4<f32>(0.0);
     if (ssr_scale > 0.01) {
         let s = sky_ssr(world, n, v, glass_r);
-        ssr = vec4<f32>(min(s.rgb, light * 3.0 + vec3<f32>(1.6)), s.a * ssr_scale);
+        ssr = vec4<f32>(min(s.rgb, baked * 3.0 + vec3<f32>(1.6)), s.a * ssr_scale);
     }
     let spec_c = sky_sr_spec(env_c, ssr, fss, 1.0) * spec_scale;
     var loc_sign = vec3<f32>(0.0);
     if (iv_enabled() && diff_scale > 0.5) {
         loc_sign = sky_local_lights_ao(world, n, v, tex_c * (diff_scale * frame_ao), vec3<f32>(0.04), glass_r, 1.0);
     }
-    let lit = tex_c * light * (diff_scale * frame_ao * (vec3<f32>(1.0) - fss)) + loc_sign + emit_c + spec_c;
+    let lit = tex_c * baked * (diff_scale * frame_ao * (vec3<f32>(1.0) - fss)) + loc_sign + emit_c + spec_c;
     return vec4<f32>(lit, 1.0);
 }
 

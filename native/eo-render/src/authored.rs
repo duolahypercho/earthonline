@@ -156,6 +156,36 @@ impl GpuMaterial {
     }
 }
 
+/// The one table of an interior's lit faces, cd/m2, by material name: what the eye and the rays
+/// read alike. The models' own factors are a look (0.4 to 7 units, thousands of cd/m2 and
+/// more in the lamps' unit). None: not an interior lit face by its name.
+pub fn lit_face_nits(name: &str) -> Option<f32> {
+    Some(match name {
+        // ceiling troughs' diffusers, bulkheads and bare downlights
+        "tube0" | "tube1" => 2500.0,
+        "tunnel_lamp" | "led_task_white" | "led_warm_downlight" => 3000.0,
+        // screens
+        "tvm_screen" | "tvm_graphics_emit" | "faregate_emit" | "elevator_emit" | "street_pavilion_emit" | "sign_booth_monitor" | "ui_amber" | "ui_cyan" => 350.0,
+        // backlit sign boxes and LED boards
+        "sign_face" => 250.0,
+        "sign_led_bart" | "sign_led_muni" | "arrow_go" => 300.0,
+        n if n.starts_with("sign_exit") => 100.0,
+        // indicator lamps and light strips
+        "led" | "indicator" | "led_cyan_glow" | "led_beacon_green" | "led_green_bar" => 200.0,
+        "led_button_halo" | "led_button_emerg" | "call_up_glow" | "call_dn_glow" | "status_led" | "fire_jewel" => 100.0,
+        _ => return None,
+    })
+}
+
+/// (`--true-sources` under `--interior-light`) `rgb` at its face's published luminance.
+pub fn at_face_level(name: &str, rgb: [f32; 3]) -> [f32; 3] {
+    let luminance = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    match lit_face_nits(name) {
+        Some(nits) if luminance > 0.0 => rgb.map(|c| c * nits * crate::room_base::units_per_nit() / luminance),
+        _ => rgb,
+    }
+}
+
 /// (`--true-sources`) Model materials with emission that are no lamp, sign or screen: drums of
 /// chemicals, a painted portal legend, a sprinkler's red glass, a strobe with no alarm.
 pub fn glows_by_mistake(name: &str) -> bool {
@@ -232,6 +262,10 @@ impl MaterialTable {
         g.flags = uv0_sign_flags(g.flags, &m.name);
         if crate::true_sources::on() && glows_by_mistake(&m.name) {
             g.emissive[..3].fill(0.0);
+        }
+        if crate::true_sources::on() && crate::room_base::asked() {
+            let lit = at_face_level(&m.name, [g.emissive[0], g.emissive[1], g.emissive[2]]);
+            g.emissive[..3].copy_from_slice(&lit);
         }
         if !self.gltf_materials || (m.extensions == Default::default() && (self.gltf_factors_only || m.extension_maps.is_empty())) {
             return self.named(key, g);
@@ -1655,7 +1689,11 @@ impl Uv0HeroLibrary {
         let lit = if nits { F_TRUE_NITS } else { 0 };
         let s = if nits { mat.emissive_strength / eo_look::phys::lux_per_unit() as f32 } else { mat.emissive_strength };
         let s = if crate::true_sources::on() && glows_by_mistake(&mat.name) { 0.0 } else { s };
-        let emissive = [mat.emissive[0] * s, mat.emissive[1] * s, mat.emissive[2] * s, 0.0];
+        let mut emissive = [mat.emissive[0] * s, mat.emissive[1] * s, mat.emissive[2] * s, 0.0];
+        if crate::true_sources::on() && crate::room_base::asked() {
+            let lit = at_face_level(&mat.name, [emissive[0], emissive[1], emissive[2]]);
+            emissive[..3].copy_from_slice(&lit);
+        }
         let glass_like = is_glass_material_name(&mat.name, mat.alpha_mode);
         let metallic = if mat.orm.is_none() && is_bare_metallic_tag(&mat.name) && mat.metallic < 0.5 {
             0.85

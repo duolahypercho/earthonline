@@ -2239,5 +2239,30 @@ mod dark_hall_tests {
             assert!((100.0..=600.0).contains(&sign_nits(kind)));
         }
         assert_eq!(sign_nits(SignKind::Plaque), 0.0);
+        // the blue hall: the gates' screens stood at 2.35 units, tens of thousands of cd/m2,
+        // in the picture and in the rays; one table now, and the rays' read goes out too
+        let gate = crate::authored::at_face_level("faregate_emit", [2.35; 3]);
+        assert!((300.0..=500.0).contains(&(gate[0] / super::units_per_nit())), "{gate:?}");
+        for name in ["tvm_screen", "sign_face", "sign_led_muni", "elevator_emit"] {
+            assert!((100.0..=600.0).contains(&crate::authored::lit_face_nits(name).unwrap()));
+        }
+        let rays = crate::wgsl!("rt_scene.wgsl");
+        assert!(rays.contains("rt_own_light(m_hit) * (1.0 - look.sources.x);") && rays.contains("is_tex_em) * (1.0 - look.sources.x);"));
+        // the white text at 1,300 cd/m2 with every source out: the signs' baked vertex light
+        assert!(crate::wgsl!("draw.wgsl").contains("let baked = light * select(1.0, 0.0, TRUE_SOURCES);"));
+    }
+
+    /// One unit for a lamp and for a lit face, in every table: the train's faces stood at 451
+    /// times their lamps because the shader's number and the rail's record were their own.
+    #[test]
+    fn a_trains_lit_faces_use_the_lamps_unit() {
+        let want = super::units_per_nit();
+        let shader = crate::wgsl!("agents_draw.wgsl");
+        let v = shader.lines().find_map(|l| l.strip_prefix("const AG_UNITS_PER_CD: f32 = ")).unwrap();
+        let v: f32 = v.split(';').next().unwrap().parse().unwrap();
+        assert!((v / want - 1.0).abs() < 0.01, "shader {v}, lamps {want}");
+        let record = include_str!("../../eo-agents/data/rail-levels.json");
+        let r = record.split("\"units_per_cd\": {\"value\": ").nth(1).unwrap().split(',').next().unwrap();
+        assert_eq!(r.parse::<f32>().unwrap(), v, "the record is what the game draws with");
     }
 }
