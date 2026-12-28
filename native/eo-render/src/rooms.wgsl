@@ -5460,6 +5460,7 @@ const CL_BALANCE: bool = false; // (`--night-balance`; far_wear.rs)
 const NT_ON: bool = false; // (`--night-tenants`; far_wear.rs)
 const NO_ON: bool = false; // (`--night-occupancy`; far_wear.rs)
 const NS_ON: bool = false; // (`--night-steady`; far_wear.rs)
+const GF_ON: bool = false; // (`--ground-floors`; far_wear.rs)
 const CL_HOLIDAY: bool = false; // the light calendar (far_wear.rs): late November to 11 January
 // city-lights table: begin (tools/night_lights.py)
 const CL_N: u32 = 39u;

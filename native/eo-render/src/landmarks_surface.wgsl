@@ -4837,6 +4837,53 @@ fn lm_shop_byte(c: f32) -> f32 {
     return round(pow(max(c, 0.0), 1.0 / 2.2) * 255.0);
 }
 
+// (`--ground-floors`) a tower lobby after dark at the ray's hit, luminance in cd/m2 before the
+// lamps' colour: stone at a few cd/m2, a lift wall (three steel doors in lit jambs, two warm
+// washes) on the back wall every 14 m, a reception desk halfway in with a lit top and a guard
+// behind it. All sizes and levels INFERRED (EN 12464-1 gives an entrance hall 100 lx; a lobby
+// after hours is lit well under that).
+fn lm_lobby_night(hit: u32, hp: vec3<f32>, hy: f32, world: vec3<f32>, d: vec3<f32>, t: f32, depth: f32, dz: f32, tt: vec2<f32>, floor_y: f32, fp: f32) -> vec3<f32> {
+    let far = lm_ss(0.12, 0.6, fp);
+    let along = dot(hp.xz, tt);
+    let q = fract(along / 14.0) * 14.0 - 7.0;
+    var lum = vec3<f32>(0.45 * 25.0 / LK_PI);
+    if (hit == 1u) {
+        lum = vec3<f32>(0.25 * 45.0 / LK_PI);
+    } else if (hit == 2u) {
+        // small downlights every 3.6 m, their mean from far off
+        let c = fract(vec2<f32>(along, dot(hp.xz, vec2<f32>(-tt.y, tt.x))) / 3.6) * 3.6 - 1.8;
+        let lens = mix(1.0 - lm_ss(0.07, 0.07 + max(fp, 0.01), length(c)), 0.0016, far);
+        lum = vec3<f32>(0.7 * 12.0 / LK_PI + 1500.0 * lens);
+    } else {
+        // the washes' pools on the stone, and the lift doors
+        let w = exp(-pow(abs(q) - 4.6, 2.0) / 0.7) * exp(-pow(hy - 2.3, 2.0) / 1.6);
+        lum = vec3<f32>(0.45 * (25.0 + 160.0 * w) / LK_PI);
+        let door = abs(fract((q + 3.3) / 2.2) * 2.2 - 1.1);
+        if (hit == 0u && abs(q) < 3.3 && hy < 2.45) {
+            var lift = vec3<f32>(0.18 * 40.0 / LK_PI);
+            if (door > 0.55 && door < 0.68 || hy > 2.3) { lift = vec3<f32>(0.6 * 70.0 / LK_PI); }
+            if (door < 0.012) { lift = vec3<f32>(0.3); }
+            lum = mix(lift, vec3<f32>(0.3 * 45.0 / LK_PI), far);
+        }
+    }
+    // the desk and its guard, a plane 45 % of the way in
+    let td = depth * 0.45 / dz;
+    if (td < t) {
+        let y = world.y + d.y * td - floor_y;
+        let x = fract((dot(world.xz + d.xz * td, tt) - 1.5) / 14.0) * 14.0 - 7.0;
+        if (abs(x) < 1.7 && y > 0.0 && y < 1.15) {
+            lum = vec3<f32>(select(0.09 * 30.0 / LK_PI, 18.0, y > 1.07));
+        }
+        let g = vec2<f32>(x - 0.5, y);
+        let head = length((g - vec2<f32>(0.0, 1.62)) / vec2<f32>(0.11, 0.14)) < 1.0;
+        let body = abs(g.x) < 0.27 - 0.25 * max(g.y - 1.38, 0.0) && g.y >= 1.15 && g.y < 1.48;
+        if (head || body) {
+            lum = vec3<f32>(select(0.04, 0.14, head) * 30.0 / LK_PI);
+        }
+    }
+    return lum;
+}
+
 fn lm_shopfront(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
     let floor_y = m.thin_absorption;
     let ceil_y = max(m.base.x, floor_y + 2.0);
@@ -4937,7 +4984,26 @@ fn lm_shopfront(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         lum = vec3<f32>(LM_SHOP_RHO_W * LM_SHOP_E_VERT * e_k / LK_PI);
     }
     // the tenancy's lamps' colour (luminance 1: shopfront.rs `cct_rgb`)
-    lum = lum * cct;
+    var lamp = cct;
+    if (GF_ON && look.rooms_env.x > 0.0) {
+        // (`--ground-floors`) after dark by the hour. A shop closes at its trade's time (a third
+        // dine, 22:00 +/- 1.25; the rest retail, 19:30 +/- 2: eo-sky shops.rs's rows) and then
+        // half keep a night light at a fifth, half go out; a lobby is the dim stone hall.
+        let h = look.rooms_work.w / 3600.0;
+        let late = select(h, h + 24.0, h < 5.0);
+        if (shop) {
+            let dine = st_hash(tid + vec2<f32>(11.7, 3.1)) < 0.33;
+            let roll = st_hash(tid + vec2<f32>(2.2, 9.4)) - 0.5;
+            let close = select(19.5 + 4.0 * roll, 22.0 + 2.5 * roll, dine);
+            if (late >= close || (h >= 5.0 && h < 9.0)) {
+                lum = lum * select(0.012, 0.1, st_hash(tid + vec2<f32>(7.9, 1.3)) < 0.5);
+            }
+        } else {
+            lum = lm_lobby_night(hit, hp, hy, world, d, t, depth, dz, tt, floor_y, fp) * select(1.0, 0.6, late >= 21.0);
+            lamp = vec3<f32>(1.27, 0.955, 0.637);
+        }
+    }
+    lum = lum * lamp;
     // through the pane: Schlick's Fresnel at the view's incidence, the glass's transmittance
     let f = LM_SHOP_F0 + (1.0 - LM_SHOP_F0) * pow(1.0 - dz, 5.0);
     let through = LM_SHOP_TV * (1.0 - f) / (1.0 - LM_SHOP_F0);

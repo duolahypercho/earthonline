@@ -381,6 +381,10 @@ fn lod_select(i: u32, o: Object) -> vec3<u32> {
         if (o.lod_role == LOD_LANDMARK_NEAR && o.far_first_index == 2u) {
             visible = false;
         }
+    } else if (o.lod_role == 13u) {
+        // (`--thin-fade`) thin members: 0.3 m covering a pixel of 1080 lines
+        let far = distance(params.cam.xyz, clamp(params.cam.xyz, o.min, o.max));
+        visible = groups[o.lod_group].detailed == 1u && 0.3 * abs(params.view_proj[1][1]) > 0.00185 * far;
     } else if (o.lod_role == 12u) {
         if (distance(params.cam.xyz, clamp(params.cam.xyz, o.min, o.max)) > 120.) {
             first = o.far_first_index;

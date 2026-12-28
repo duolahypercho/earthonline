@@ -3469,6 +3469,8 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
                         let (sh, seg) = crate::shopfront::split(r.ground.lobby.as_deref(), r.ground.units, r.ground.frontage_m, r.use_.use_.as_deref());
                         (sh, seg, format!("lobby {}, {} units, use {}", r.ground.lobby.as_deref().unwrap_or("none"), r.ground.units, r.use_.use_.as_deref().unwrap_or("none")))
                     }
+                    // (`--ground-floors`) a shop only where the record says one
+                    None if ground_floors() => (0.0, 0.0, "no record: a lobby".to_string()),
                     None => (1.0, 0.0, "no record: a shop".to_string()),
                 };
                 b.landmark.draws.retain(|dr| dr.key != "shop-glass" && dr.key != "lobby-glass");
@@ -3528,6 +3530,9 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
     }
     if true_layers() {
         out.iter_mut().for_each(separate_layers);
+    }
+    if thin_fade() {
+        out.iter_mut().for_each(split_thin);
     }
     Ok((out, lights))
 }
@@ -4634,6 +4639,99 @@ pub fn separate_layers(lm: &mut Landmark) {
     }
 }
 
+/// `--thin-fade` (off by default): a tower's members narrower than
+/// `FINE_WIDTH_M` are drawn only while that width covers a pixel; past it they
+/// are left out, so the tone behind stands instead of a line the frame's jitter
+/// hits or misses. The rule is by geometry, for every skyline tower: a part
+/// (triangles joined by edges) whose every triangle is narrower than the width
+/// is a member; a thin face of a thicker part stays, so no hole opens.
+pub fn thin_fade() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().rev().find(|a| *a == "--thin-fade" || *a == "--no-thin-fade").is_some_and(|a| a == "--thin-fade")
+}
+
+/// The width under which a part is a thin member (m); eo-render cull.wgsl
+/// draws such parts to the distance where this covers a pixel.
+pub const FINE_WIDTH_M: f64 = 0.3;
+
+/// Per triangle of `m`: it belongs to a thin member.
+pub fn thin_parts(m: &crate::geometry::Frozen) -> Vec<bool> {
+    let n = m.indices.len() / 3;
+    let pos = |v: u32| [0, 1, 2].map(|a| m.positions[v as usize * 3 + a] as f64);
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let mut up: Vec<usize> = (0..n).collect();
+    let mut edges: std::collections::HashMap<([i64; 3], [i64; 3]), usize> = Default::default();
+    let mut wide = vec![false; n];
+    for (i, t) in m.indices.chunks_exact(3).enumerate() {
+        let p = [pos(t[0]), pos(t[1]), pos(t[2])];
+        let x = cr3(d3(p[1], p[0]), d3(p[2], p[0]));
+        let longest = [(0, 1), (1, 2), (2, 0)].iter().map(|&(a, b)| dt3(d3(p[a], p[b]), d3(p[a], p[b])).sqrt()).fold(0.0, f64::max);
+        wide[i] = longest > 0.0 && dt3(x, x).sqrt() / longest >= FINE_WIDTH_M;
+        let q = p.map(|v| v.map(|c| (c * 200.0).round() as i64));
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let key = if q[a] <= q[b] { (q[a], q[b]) } else { (q[b], q[a]) };
+            match edges.entry(key) {
+                std::collections::hash_map::Entry::Occupied(o) => {
+                    let (r, s) = (root(&mut up, i), root(&mut up, *o.get()));
+                    up[r] = s;
+                }
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(i);
+                }
+            }
+        }
+    }
+    let mut part_wide = vec![false; n];
+    for i in 0..n {
+        if wide[i] {
+            let r = root(&mut up, i);
+            part_wide[r] = true;
+        }
+    }
+    (0..n).map(|i| !part_wide[root(&mut up, i)]).collect()
+}
+
+/// `--thin-fade`'s split: each opaque near draw's thin members into a draw of
+/// its own, its key ending `-fine` (eo-render landmarks.rs gives it the fine role).
+pub fn split_thin(lm: &mut Landmark) {
+    let mut fine = Vec::new();
+    for d in &mut lm.draws {
+        if matches!(d.role, crate::set::Role::Far) || d.key.contains("glass") || d.material.env_class.contains("glass") || d.material.env_class.contains("emissive") {
+            continue;
+        }
+        let thin = thin_parts(&d.mesh);
+        if !thin.contains(&true) {
+            continue;
+        }
+        if !thin.contains(&false) {
+            d.key = format!("{}-fine", d.key);
+            continue;
+        }
+        let (mut keep, mut out) = (Vec::new(), Vec::new());
+        for (i, t) in d.mesh.indices.chunks_exact(3).enumerate() {
+            if thin[i] { out.extend_from_slice(t) } else { keep.extend_from_slice(t) }
+        }
+        let mut part = d.clone();
+        part.key = format!("{}-fine", d.key);
+        part.mesh.indices = out;
+        d.mesh.indices = keep;
+        fine.push(part);
+    }
+    lm.draws.extend(fine);
+}
+
+/// `--ground-floors` (eo-render far_wear.rs): an arcade with no record is a lobby, not a shop.
+fn ground_floors() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().rev().find(|a| *a == "--ground-floors" || *a == "--no-ground-floors").is_some_and(|a| a == "--ground-floors")
+}
+
 /// (still-camera crawl, 12-27) Which tower meshes can change from frame to
 /// frame under the jitter: surfaces of unlike colour closer than 5 mm (the
 /// reversed-Z float depth and f32 positions step under 1 mm at 4000 m), and
@@ -4693,6 +4791,23 @@ mod tower_layer_audit {
         }
         println!("AUDIT skyline towers over 60 m: {towers}; unlike surfaces within 5 mm: {} {layered:?}; over 100 m of members under 0.3 m: {} {thin:?}", layered.len(), thin.len());
         println!("AUDIT with --true-layers: {after} towers left, {left:.0} m2");
+        let (mut towers_left, mut before, mut remain) = (0, 0.0, 0.0);
+        for lm in &all {
+            if lm.box_max[1] - lm.box_min[1] < 60.0 {
+                continue;
+            }
+            let above = lm.box_min[1] as f64 + 40.0;
+            let mut cut = lm.clone();
+            split_thin(&mut cut);
+            let near = |l: &Landmark| l.draws.iter().filter(|d| !matches!(d.role, crate::set::Role::Far) && !d.key.ends_with("-fine")).map(|d| d.mesh.clone()).collect::<Vec<_>>();
+            let (a, b) = (near(lm), near(&cut));
+            let (_, ta) = measure(&a.iter().collect::<Vec<_>>(), above);
+            let (_, tb) = measure(&b.iter().collect::<Vec<_>>(), above);
+            before += ta;
+            remain += tb;
+            towers_left += usize::from(tb > 100.0);
+        }
+        println!("AUDIT with --thin-fade: thin edge {before:.0} m before, {remain:.0} m after, {towers_left} towers over 100 m");
         let js = crate::data::LandmarksJs::get();
         for id in crate::towers::BUILDING_IDS {
             let entry = &js.registry[id];
@@ -4708,5 +4823,21 @@ mod tower_layer_audit {
                 println!("AUDIT {id} with --true-crowns: close {c:.0} m2, thin {t:.0} m");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod thin_part_tests {
+    #[test]
+    fn a_rod_is_a_thin_member_and_a_beam_keeps_its_narrow_faces() {
+        let mut m = crate::geometry::MeshArrays::new("t");
+        // a 0.1 m rod and a 0.1 x 2 m fin, 10 m tall
+        for (x, w, d) in [(0.0, 0.1, 0.1), (5.0, 0.1, 2.0)] {
+            m.box_(x, 0.0, 0.0, 10.0, w, d, 0.0, [0.5; 3], crate::geometry::Faces { top: false, bottom: false });
+        }
+        let f = m.freeze();
+        let thin = super::thin_parts(&f);
+        assert_eq!(thin.iter().filter(|&&t| t).count(), 8, "{thin:?}");
+        assert!(thin[..8].iter().all(|&t| t));
     }
 }
