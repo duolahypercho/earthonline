@@ -8167,6 +8167,7 @@ mod house_tests {
         let mut samples = 0usize;
         let mut misses = 0usize;
         let mut worst = 0.0_f64;
+        let mut missed = String::new(); // each point with nothing solid under it, for the message
         for cut in open {
             let centre = DVec3::new((cut.min[0] + cut.max[0]) * 0.5, cut.floor, (cut.min[1] + cut.max[1]) * 0.5);
             let diagonal = (cut.max[0] - cut.min[0]).hypot(cut.max[1] - cut.min[1]);
@@ -8191,6 +8192,14 @@ mod house_tests {
                         worst = worst.max((hit.point.y - p.y).abs());
                     } else {
                         misses += 1;
+                        {
+                            use std::fmt::Write as _;
+                            let near = collision.raycast(p + DVec3::Y * 20.0, DVec3::NEG_Y, 60.0, pworld::layer::WORLD, None);
+                            let _ = write!(missed, "\n  x {:.3} z {:.3} drawn y {:.4}, nearest solid {}, analytic {:.4}; object {} '{}' x {:.0}..{:.0} z {:.0}..{:.0}; cut floor {:.3} x {:.0}..{:.0} z {:.0}..{:.0}",
+                                p.x, p.z, p.y, near.map_or("none".to_owned(), |h| format!("{:.4}", h.point.y)), collision.floor_y(p.x, p.z),
+                                obj.first_index, world.authored.materials.names.get(obj.material as usize).map_or("?", String::as_str),
+                                obj.min[0], obj.max[0], obj.min[2], obj.max[2], cut.floor, cut.min[0], cut.max[0], cut.min[1], cut.max[1]);
+                        }
                         if misses <= 8 {
                             let near = collision.raycast(p + DVec3::Y * 2.0, DVec3::NEG_Y, 4.0, pworld::layer::WORLD, None);
                             eprintln!("drawn terrain miss at {p:?}, analytic {:.4}, nearby physical height {:?}, cut {:.3}, canopies {}",
@@ -8203,7 +8212,7 @@ mod house_tests {
                 }
             }
         }
-        assert_eq!(misses, 0, "{misses}/{samples} drawn terrain centres lack support");
+        assert_eq!(misses, 0, "{misses}/{samples} drawn terrain centres lack support{missed}");
         assert!(samples > 10, "expected drawn triangles in the open cuts, found {samples}");
         let area = if citywide { "Citywide" } else { "Presidio" };
         println!("{area} drawn terrain: {samples} supported triangle centres, maximum {worst:.4} m height error");
