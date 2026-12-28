@@ -1165,6 +1165,7 @@ impl Flags {
                 s if eo_render::edge_history::accepts(s) => {} // read by eo-render (edge_history.rs)
                 s if eo_render::history_sharp::accepts(s) => {} // read by eo-render (history_sharp.rs)
                 s if eo_render::light_list::accepts(s) => {} // read by eo-render (light_list.rs)
+                s if eo_render::true_sources::accepts(s) => {} // read by eo-render (true_sources.rs)
                 s if eo_render::landmarks::accepts_flood(s) => {} // read by eo-render (landmarks.rs)
                 s if eo_render::lamp_air::accepts(s) => {} // read by eo-render (lamp_air.rs)
                 s if eo_render::cloud_form::accepts(s) => {} // read by eo-render (cloud_form.rs)
