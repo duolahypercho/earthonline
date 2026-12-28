@@ -1791,16 +1791,18 @@ mod tests {
         // a deck piece spanning heights y - 1 to y + 1 about the cell's ground
         let deck = |y: f32| (8.0 + 0.5 * (lo[1] + hi[1]) - y).abs() <= 1.06 + 0.5 * (hi[1] - lo[1]);
         let bank = |i: u32| [i as f32 * 0.01, PRESSURE_BANK_Y, -2.8];
-        // (name, position, kept, ranked with the shops)
-        let mut lamps: Vec<(String, [f32; 3], bool, bool)> = (0..CLUSTER_CAP + 4).map(|i| (format!("bank {i}"), bank(i), practical(bank(i)), false)).collect();
+        // (name, position, kept, ranked with the shops). Both passes rank by the same key
+        // (`lt_rank_key`, `ls_key`): a tube without a map is a shop-kind light and goes after the
+        // mapped tubes and the garage's lamps and decks.
+        let mut lamps: Vec<(String, [f32; 3], bool, bool)> = (0..CLUSTER_CAP + 4).map(|i| (format!("bank {i}"), bank(i), practical(bank(i)), true)).collect();
         for (name, p) in [("far practical", [0.05, 11.0, -4.2]), ("key +", [0.5, 9.5, -4.0]), ("key -", [-0.5, 9.5, -4.0]), ("unlit", [0.0, 8.5, -2.0])] {
-            lamps.push((name.into(), p, practical(p), false));
+            lamps.push((name.into(), p, practical(p), !name.starts_with("key")));
         }
         for y in [6.5, 9.5] {
-            lamps.push((format!("garage {y}"), [0.1, y, -3.0], garage([0.1, y, -3.0]), true));
+            lamps.push((format!("garage {y}"), [0.1, y, -3.0], garage([0.1, y, -3.0]), false));
         }
         for y in [8.0, 5.0] {
-            lamps.push((format!("deck {y}"), [0.0, y, -4.0], deck(y), true));
+            lamps.push((format!("deck {y}"), [0.0, y, -4.0], deck(y), false));
         }
         assert_eq!(lamps.len(), cap + 4 + 8, "76 records");
         let out: Vec<&str> = lamps.iter().filter(|l| !l.2).map(|l| l.0.as_str()).collect();
@@ -1811,6 +1813,15 @@ mod tests {
         kept.truncate(cap);
         assert_eq!(kept.len(), cap);
         assert!(!kept.iter().any(|l| l.0 == "far practical"), "the negative control saturates");
+        for name in ["garage 9.5", "deck 8", "key +", "key -"] {
+            assert!(kept.iter().any(|l| l.0 == name), "{name} holds its place in both lists");
+        }
+        // the shadow pass's key has no rank of its own for a garage's lights
+        let key = |src: &str, from: &str| src.split(from).nth(1).and_then(|s| s.split("return").next()).unwrap_or("").to_string();
+        let relist_text = crate::wgsl!("light_shadow.wgsl");
+        assert!(!key(&relist_text, "fn ls_key(").contains("GL_KIND"));
+        let gather_text = crate::wgsl!("sky_lights.wgsl");
+        assert!(!key(&gather_text, "fn lt_shop_tier(").contains("GL_KIND"));
         // source lit, the tube's cone (cos -0.33 over its 4 m) refuses the whole bank
         assert!(-(8.0 + lo[1] - PRESSURE_BANK_Y) < -0.33 * 4.0);
         let (gather, relist) = (crate::wgsl!("sky_lights.wgsl"), crate::wgsl!("light_shadow.wgsl"));

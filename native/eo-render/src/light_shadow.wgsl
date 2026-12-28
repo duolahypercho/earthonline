@@ -247,9 +247,8 @@ fn ls_key(l: LsLight) -> vec4<u32> {
     // secondary/accent local lights rank after streetlamps and headlights, nearest first among them.
     let tier1 = l.kind == SHOP_KIND || l.kind == NEON_KIND || l.kind == NT_SIGNAL_KIND || l.kind == NT_REAR_KIND || l.kind == 8u || l.kind == 2u;
     var d2 = select(dot(d, d), dot(d, d) + LS_SHOP_RANK_M2, tier1);
-// sf:GARAGE_LIGHTS+
-    d2 = select(d2, dot(d, d) + LS_SHOP_RANK_M2, l.kind == GL_KIND || l.kind == GL_DECK_KIND); // (`--garage-lights`) ranked as the shops: no lamp's map for them
-// sf:end
+    // (`--garage-lights`) a garage's luminaires and decks rank as the gather ranks them, nearest
+    // first with the street lamps (no map is theirs: `ls_is_lamp`), or a full cell keeps others
     if (LT_LAMP_BOUNCE && l.kind == LT_BOUNCE_KIND) {
         d2 = dot(d, d) + 2.0 * LS_SHOP_RANK_M2;
     }

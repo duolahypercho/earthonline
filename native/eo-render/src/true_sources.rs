@@ -62,9 +62,42 @@ pub fn patched(text: &'static str, on: bool) -> &'static str {
     ON_TEXT.get_or_init(|| text.replace(OFF, "const TRUE_SOURCES: bool = true;"))
 }
 
+/// The text every world, prop, ray and post shader begins with, with the constant as the switch
+/// says, whichever way it was loaded (a live edit, a lab's overlay). A text that does not declare
+/// it stops the game: a shader without the constant would light things by itself unseen.
+pub fn enforced(text: String, on: bool) -> String {
+    let want = format!("const TRUE_SOURCES: bool = {on};");
+    let text = text.replace(if on { OFF } else { "const TRUE_SOURCES: bool = true;" }, &want);
+    assert_eq!(text.matches("const TRUE_SOURCES:").count(), 1, "the shared shader text declares TRUE_SOURCES once");
+    assert!(text.contains(&want), "the shared shader text has TRUE_SOURCES {on}");
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The world's shaders were built with the constant false for as long as the switch existed:
+    /// the loader's macro handed the name on as a `literal`, which `wgsl!`'s own arm never matches.
+    #[test]
+    fn the_worlds_shared_text_takes_the_switch() {
+        let text = crate::look::look_common_source();
+        for on in [true, false] {
+            assert!(enforced(text.clone(), on).contains(&format!("const TRUE_SOURCES: bool = {on};")));
+        }
+        assert!(include_str!("look.rs").contains("let mut s = crate::true_sources::enforced("));
+        let loader = include_str!("shader_src.rs");
+        let live = &loader[loader.find("macro_rules! live_wgsl").unwrap()..];
+        assert!(live[..live.find("pub(crate) use").unwrap()].contains("($name:tt) =>"));
+        // no other macro of the renderer hands a shader's name on as a `literal`
+        for (file, src) in [("shader_src.rs", loader), ("look.rs", include_str!("look.rs")), ("agents.rs", include_str!("agents.rs"))] {
+            for (i, _) in src.match_indices("wgsl!($") {
+                let arm = &src[..i];
+                let head = &arm[arm.rfind(") =>").map_or(0, |k| arm[..k].rfind('(').unwrap_or(0))..];
+                assert!(!head.starts_with("($name:literal)"), "{file}: a shader's name handed on as a literal");
+            }
+        }
+    }
 
     #[test]
     fn the_switch_is_opt_in_and_the_constant_follows_it() {
