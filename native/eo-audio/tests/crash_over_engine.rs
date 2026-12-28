@@ -15,11 +15,12 @@ fn db(v: &[f32]) -> f32 {
     10.0 * (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).log10()
 }
 
-/// The levels with a steady bed at an engine's: before the blow, over its first half second, and
+/// The levels with a steady bed as loud as the sedan at full throttle, recorded in the game (27 Dec:
+/// -25 dBFS from outside, where a 50 km/h crash stood 6 dB over it): before the blow, over its first half second, and
 /// three seconds on.
 fn heard(mps: f32) -> [f32; 3] {
     let (mut e, mut off) = Engine::offline(Arc::new(Bank::empty()), RATE);
-    e.play(Play { source: Source::Noise { seed: 5 }, bus: Bus::Effects, priority: 9, gain: 0.5, pitch: 1.0, pan: 0.0, spatial: None, fade_in_s: 0.0, lowpass_hz: 2_000.0 });
+    e.play(Play { source: Source::Noise { seed: 5 }, bus: Bus::Effects, priority: 9, gain: 1.26, pitch: 1.0, pan: 0.0, spatial: None, fade_in_s: 0.0, lowpass_hz: 2_000.0 });
     let (mut sounds, mut out) = (CrashSounds::default(), vec![]);
     for k in 0..300 {
         if k == 60 {
@@ -39,7 +40,8 @@ fn a_hard_blow_stands_clear_of_the_engine_and_a_tap_leaves_it() {
     let (hard, tap) = (heard(14.0), heard(0.9));
     println!("bed, blow, after (dBFS): plain {plain:.1?}, with --car-sound {hard:.1?}, a tap {tap:.1?}");
     assert!(hard[1] > plain[1] + 3.0, "fuller than the plain blow");
-    assert!(hard[1] > -12.0, "a crash is the loudest thing there is");
+    assert!((hard[0] + 25.0).abs() < 1.5, "the bed is the engine's: {}", hard[0]);
+    assert!(hard[1] > hard[0] + 10.0, "twice as loud as the engine at least, over half a second");
     assert!((hard[2] - hard[0]).abs() < 0.5, "the bed is back");
     assert!((tap[0] - plain[0]).abs() < 0.1 && (tap[1] - tap[0]).abs() < 3.0, "a tap takes nothing away");
 }

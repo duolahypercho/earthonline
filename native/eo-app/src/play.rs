@@ -4902,6 +4902,8 @@ mod window {
         tap_script: Option<tap_script::TapScript>,
         script_t0: Option<Instant>,
         grab_frame: bool,
+        /// The last frame an offscreen game sent, still on the card while the next one is made.
+        offscreen_sent: Option<wgpu::SubmissionIndex>,
         /// (`--tap-script`) The saved play frame and the clock's line box drawn in it
         /// (`HudReadout::clock_box`), for the clock's contrast in `play-counters.json`.
         grabbed: Option<(std::path::PathBuf, [f32; 4])>,
@@ -5149,6 +5151,7 @@ mod window {
             tap_script: (args.game.tap_script > 0).then(|| tap_script::TapScript::new(args.game.tap_script)),
             script_t0: None,
             grab_frame: false,
+            offscreen_sent: None,
             grabbed: None,
             looking: false,
             last: Instant::now(),
@@ -7296,10 +7299,12 @@ mod window {
                 g.window.pre_present_notify();
                 g.ctx.queue.present(surface);
             } else {
-                // No swapchain to bound queued frames. Retire the submission
-                // before reusing this output and service map callbacks.
+                // No swapchain to bound queued frames: two at most, as in the window. The
+                // frame before this one is done here (one queue: they share the output in
+                // order), which also services the map callbacks.
                 detail!("offscreen_gpu_wait");
-                if let Err(e) = g.ctx.device.poll(wgpu::PollType::Wait { submission_index: Some(submitted), timeout: None }) {
+                let before = self.offscreen_sent.replace(submitted);
+                if let Some(before) = before && let Err(e) = g.ctx.device.poll(wgpu::PollType::Wait { submission_index: Some(before), timeout: None }) {
                     eprintln!("offscreen GPU submission failed: {e}");
                     el.exit();
                     return;
