@@ -79,7 +79,9 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
         let up = he + hl;
         let cos_nadir = up / dist.hypot(up);
         let lantern = smooth(0.03, 0.34, cos_nadir).max(0.1);
-        let mut toward = if l.pad == ALL_ROUND { 1.0 } else { lantern + (1.0 - lantern) * smooth(12.0, 20.0, hl) };
+        // (the far shore's records are drawn at their whole candela: their
+        // columns take the same)
+        let mut toward = if l.pad == ALL_ROUND || l.pad == crate::far_shore_lights::MARK { 1.0 } else { lantern + (1.0 - lantern) * smooth(12.0, 20.0, hl) };
         if l.color[0] > 3.0 * l.color[1].max(l.color[2]) {
             toward *= 0.15;
         }

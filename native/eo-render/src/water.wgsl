@@ -2294,6 +2294,14 @@ fn w_ppr_colour(uv: vec2<f32>) -> vec3<f32> {
 }
 
 const W_PPR_SMEAR_WEIGHTS = array<f32, 4>(0.4, 0.27, 0.2, 0.13);
+
+// a number in 0..1 that differs pixel by pixel and frame by frame (interleaved
+// gradient noise, Jimenez 2014): where a mirror tap falls between its
+// neighbours, so no source repeats as a stripe or ends on one row
+fn w_ppr_ign(frag: vec2<f32>) -> f32 {
+    let p = floor(frag) + skyu.jitter.xy * 977.0;
+    return fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y));
+}
 // What the mirror shows of the frame's geometry along the reflected ray r
 // from the water at `world` (this fragment at `frag`): the flat mirror's
 // source here gives the distance to what stands in the mirror; the wave-tilted
@@ -2319,16 +2327,13 @@ fn w_ppr_reflect(world: vec3<f32>, r: vec3<f32>, frag: vec2<f32>, smear: f32) ->
     var col = vec3<f32>(0.0);
     var hits = 0.0;
     for (var k = 0; k < 4; k = k + 1) {
-        let uk = uvq + vec2<f32>(0.0, smear * f32(k) * 0.5);
+        let uk = uvq + vec2<f32>(0.0, smear * max(f32(k) + w_ppr_ign(frag) - 0.5, 0.0) * 0.5);
         let sk = w_ppr_src3(vec2<i32>(floor(uk * dims)));
         if (sk.x >= 0) {
             let su = (vec2<f32>(sk) + 0.5) / dims;
             let tap = w_ppr_colour(su);
             col = col + tap * W_PPR_SMEAR_WEIGHTS[k];
             hits = hits + W_PPR_SMEAR_WEIGHTS[k];
-        } else if (SF_LIQUID_PHYSICS && k == 0 && s0.x < 0) {
-            // Early-out on open-sky pixels when both flat PPR and primary reflected ray miss.
-            return vec4<f32>(0.0);
         }
     }
     if (hits <= 0.0) {
@@ -3994,6 +3999,9 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         // stands there on some facet: look for it up and down the frame by that
         // much, and read with the whole of the slopes' spread. Without this the
         // image ended in the flat mirror's straight edge.
+        // how far from the image's own rows its source was found (1: here), so
+        // the image thins toward the search's reach and ends on no row
+        var ppr_fade = 1.0;
         if (W_WAVE_REFL && ppr_blur) {
             let sig = clamp(sqrt(max(wv_var_all, m2)), 0.03, 0.18);
             if (t0 < 0.0) {
@@ -4010,6 +4018,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
                         let s1 = w_ppr_src3(vec2<i32>(frag.xy + vec2<f32>(0.0, step_px * away)));
                         if (s1.x >= 0) {
                             t0 = length(w_px_world(s1) - world);
+                            ppr_fade = 1.0 - f32(j / 2) * 0.25;
                             break;
                         }
                     }
@@ -4023,7 +4032,10 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         let crs = vec2<f32>(-vh.y, vh.x);
         // the unresolved spread across the view: half the isotropic part (under the spectrum's cut, foam, rain) and the cascades' own
         for (var k = 0; k < 6; k = k + 1) {
-            let a = W_FACET_NODES[k] * spread.x;
+            // (under a mirror tap each node is spread over its share of the
+            // slopes, so six points do not draw six copies)
+            let jit = w_ppr_ign(frag.xy + vec2<f32>(f32(k) * 17.0, f32(k) * 29.0));
+            let a = (W_FACET_NODES[k] + select(0.0, (jit - 0.5) * 0.9, ppr_blur && t0 > 0.0)) * spread.x;
             let nk = normalize(vec3<f32>(n.x + vh.x * a * n.y, n.y, n.z + vh.y * a * n.y));
             let cv = dot(nk, v);
             if (cv <= 0.0) {
@@ -4047,12 +4059,12 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             let ppr_rk_min = select(-0.02, -0.06, SF_LIQUID_PHYSICS);
             if (ppr_blur && t0 > 0.0 && rk.y > ppr_rk_min) {
                 // (ppr blur) the sideways turn: + and - the spread across the view on alternate tilts
-                let jl = select(-spread.y, spread.y, (k & 1) == 0);
+                let jl = spread.y * (2.0 * w_ppr_ign(frag.xy + vec2<f32>(f32(k) * 41.0, 7.0)) - 1.0) * 1.4;
                 let nj = normalize(vec3<f32>(nk.x + crs.x * jl * nk.y, nk.y, nk.z + crs.y * jl * nk.y));
                 let tap = w_ppr_tap(world, reflect(-v, nj), t0);
                 if (tap.w > 0.0) {
-                    lk = mix(lk, min(tap.rgb, max(lk * WS_SCENE_CEIL, vec3<f32>(WS_SCENE_CEIL_FLOOR))), tap.w);
-                    acc_ppr_w = acc_ppr_w + tap.w * wk * fk;
+                    lk = mix(lk, min(tap.rgb, max(lk * WS_SCENE_CEIL, vec3<f32>(WS_SCENE_CEIL_FLOOR))), tap.w * ppr_fade);
+                    acc_ppr_w = acc_ppr_w + tap.w * ppr_fade * wk * fk;
                 }
                 w_dbg_ppr = w_dbg_ppr + vec2<f32>(tap.w * wk * fk, select(0.0, 1.0, t0 > 0.0));
             }
