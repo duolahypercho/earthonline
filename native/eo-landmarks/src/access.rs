@@ -242,6 +242,8 @@ pub struct Deck {
     pub walk: Vec<Tri>,
     /// Railings, glazing, parapets, cores (its WORLD layer).
     pub barrier: Vec<Tri>,
+    /// The guards' part over what is drawn of them: it stops a body, and nothing sees it.
+    pub guard: Vec<Tri>,
     pub lifts: Vec<Lift>,
     pub cuts: Vec<Cut>,
     pub structures: Vec<Structure>,
@@ -419,6 +421,7 @@ pub(crate) struct B {
     parts: Vec<Part>,
     walk: Vec<Tri>,
     barrier: Vec<Tri>,
+    pub(crate) guard: Vec<Tri>,
     lights: Vec<LandmarkLight>,
     /// The enclosed deck's openings and cores (None: an open-air deck).
     room: Option<Room>,
@@ -522,7 +525,7 @@ fn finish(key: &str) -> (Material, bool) {
 
 impl B {
     pub(crate) fn new(id: &'static str) -> Self {
-        Self { id, parts: vec![], walk: vec![], barrier: vec![], lights: vec![], room: None, vantage: None, bounds: None }
+        Self { id, parts: vec![], walk: vec![], barrier: vec![], guard: vec![], lights: vec![], room: None, vantage: None, bounds: None }
     }
 
     pub(crate) fn part(&mut self, key: &'static str, bake: bool) -> &mut MeshArrays {
@@ -589,6 +592,20 @@ impl B {
         self.barrier.push([a0, b1, a1]);
     }
 
+    /// A railing's collision over a run: solid from `lo` below the walking height to its top rail,
+    /// `drawn` over it, and on to `GUARD_COLLIDE_M` for a body alone (the camera looks over a rail).
+    pub(crate) fn guard_over(&mut self, a: V3, b: V3, lo: f64, drawn: f64) {
+        self.wall_over(a, b, lo, drawn);
+        self.unseen_over(a, b, drawn, GUARD_COLLIDE_M);
+    }
+
+    /// The part of a run's collision that nothing is drawn for, `lo` to `hi` over the walking height.
+    pub(crate) fn unseen_over(&mut self, a: V3, b: V3, lo: f64, hi: f64) {
+        let up = |p: V3, h: f64| [p[0], p[1] + h, p[2]];
+        let (a0, a1, b0, b1) = (up(a, lo), up(a, hi), up(b, lo), up(b, hi));
+        self.guard.extend([[a0, b0, b1], [a0, b1, a1]]);
+    }
+
     fn wall_ring(&mut self, ring: &[[f64; 2]], y0: f64, y1: f64) {
         for i in 0..ring.len() {
             self.wall(ring[i], ring[(i + 1) % ring.len()], y0, y1);
@@ -606,7 +623,7 @@ impl B {
     fn guardrail(&mut self, key: &'static str, a: V3, b: V3, colour: Rgb, toe: bool) {
         let m = self.m(key);
         rail_mesh(m, a, b, GUARD_M, colour, toe);
-        self.wall_over(a, b, 0.2, GUARD_COLLIDE_M);
+        self.guard_over(a, b, 0.2, GUARD_M);
     }
 
     /// A guardrail along a polyline (closed when `closed`).
@@ -684,6 +701,7 @@ impl B {
             landmark: landmark.to_string(),
             walk: self.walk.iter().map(|t| t.map(mv)).collect(),
             barrier: self.barrier.iter().map(|t| t.map(mv)).collect(),
+            guard: self.guard.iter().map(|t| t.map(mv)).collect(),
             lifts,
             cuts: cuts.into_iter().map(|c| Cut { centre: [c.centre[0] + shift[0], c.centre[1] + shift[1]], ..c }).collect(),
             structures,
@@ -1715,15 +1733,15 @@ fn build_gate_sidewalk(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<
         let (s0, s1) = if in_leg(m) { (leg_outer, walk_outer) } else if in_zone(m) { (curb, walk_outer) } else { (curb, half_w) };
         b.walk_quad(pt(a, s0), pt(a, s1), pt(c1, s1), pt(c1, s0));
         // the traffic barrier and the outer railing.
-        b.wall_over(pt(a, curb + 0.15), pt(c1, curb + 0.15), 0.4, GUARD_COLLIDE_M);
+        b.guard_over(pt(a, curb + 0.15), pt(c1, curb + 0.15), 0.4, GUARD_M);
         let outer = if in_zone(m) { walk_outer - 0.15 } else { half_w - 0.15 };
         if !parapet.is_some_and(|[lo,hi]| m >= lo && m <= hi) {
-            b.wall_over(pt(a, outer), pt(c1, outer), 0.4, GUARD_COLLIDE_M);
+            b.guard_over(pt(a, outer), pt(c1, outer), 0.4, GUARD_M);
         }
     }
     for t in towers {
         for e in [t - zone, t + zone] {
-            b.wall_over(pt(e, half_w - 0.15), pt(e, walk_outer - 0.15), 0.4, GUARD_COLLIDE_M);
+            b.guard_over(pt(e, half_w - 0.15), pt(e, walk_outer - 0.15), 0.4, GUARD_M);
         }
         // The leg itself.
         let lo = side(t) - 1.0;
@@ -2378,7 +2396,10 @@ fn city_hall(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64>) -> D
         b.lamp([cx + a.cos() * (r_in + 0.1), floor + 2.4, cz - a.sin() * (r_in + 0.1)], 400.0, 6.0);
     }
     b.walk_annulus(cx, cz, r_in, r_out, floor, 48);
-    b.wall_cylinder(cx, cz, r_rail, floor - 0.2, floor + GUARD_COLLIDE_M, 48);
+    let rail: Vec<V3> = (0..=48).map(|k| k as f64 / 48.0 * TAU).map(|a| [cx + a.cos() * r_rail, floor, cz - a.sin() * r_rail]).collect();
+    for w in rail.windows(2) {
+        b.guard_over(w[0], w[1], 0.2, GUARD_M);
+    }
     b.wall_cylinder(cx, cz, r_in, floor - 0.2, y(lantern_top), 24);
     // The lantern's eight columns (towers.rs: radius 0.35 at the lantern radius).
     for k in 0..8 {

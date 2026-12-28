@@ -55,7 +55,7 @@ fn every_deck_is_walkable_at_its_view_and_fenced() {
         let under = d.walk.iter().filter_map(|t| on_triangle(t, x, z)).fold(f64::NEG_INFINITY, f64::max);
         assert!((under - y).abs() < 0.02, "{}: the view's feet ({y:.3}) are not on the deck's floor ({under:.3})", d.id);
         // Every barrier reaches the collision guard over the floor near it.
-        let tops = d.barrier.iter().map(|t| t.iter().map(|p| p[1]).fold(f64::MIN, f64::max)).fold(f64::MIN, f64::max);
+        let tops = d.barrier.iter().chain(&d.guard).map(|t| t.iter().map(|p| p[1]).fold(f64::MIN, f64::max)).fold(f64::MIN, f64::max);
         assert!(tops >= d.floor_y + GUARD_COLLIDE_M - 0.25, "{}: the barriers top out at {tops:.2}, the floor is {:.2}", d.id, d.floor_y);
         let tris: usize = d.structures.iter().map(|s| s.mesh.triangles()).sum();
         println!("{}: {tris} drawn triangles, {} walkable and {} barrier collision triangles, {} lifts, {} lamps", d.id, d.walk.len(), d.barrier.len(), d.lifts.len(), d.lights.len());
@@ -113,6 +113,7 @@ fn decks_are_the_same_bit_for_bit_when_built_again() {
     for (x, y) in a.decks.iter().zip(&b.decks) {
         assert_eq!(x.walk, y.walk, "{}", x.id);
         assert_eq!(x.barrier, y.barrier, "{}", x.id);
+        assert_eq!(x.guard, y.guard, "{}", x.id);
         assert_eq!(x.lifts, y.lifts, "{}", x.id);
         assert_eq!(x.cuts, y.cuts, "{}", x.id);
     }
@@ -260,4 +261,30 @@ fn interior_surfaces_carry_their_baked_sky_and_coit_is_glazed_but_its_view_arch(
         (0.0..=1.0).contains(&u) && w >= 0.0 && u + w <= 1.0 && t > 0.0 && t < 3.0
     });
     assert!(!hit, "a pane stands in the view's arch");
+}
+
+/// The camera meets `barrier` and not `guard`: a wall as high as a body's guard and drawn lower
+/// pushes the lens into the head of whoever walks along it.
+#[test]
+fn no_wall_the_camera_meets_goes_on_over_its_drawn_rail() {
+    for d in &access().decks {
+        assert_eq!(unseen_walls(&d.walk, &d.barrier), 0, "{}: walls {GUARD_COLLIDE_M} m high for the camera too", d.id);
+    }
+    let js = eo_landmarks::subway::station("Embarcadero").unwrap();
+    let w = world();
+    let station = eo_landmarks::subway_deck::build(js, eo_landmarks::subway::dimensions().unwrap(), &|x, z| w.elevation.sample(x, z).unwrap_or(0.0)).unwrap();
+    assert!(!station.deck.guard.is_empty());
+    assert_eq!(unseen_walls(&station.deck.walk, &station.deck.barrier), 0, "the station: walls {GUARD_COLLIDE_M} m high for the camera too");
+}
+
+/// The upright triangles that top out at the body's guard over a floor below them.
+fn unseen_walls(walk: &[Tri], barrier: &[Tri]) -> usize {
+    let floor = |p: [f64; 3]| walk.iter().filter_map(|t| on_triangle(t, p[0], p[2])).any(|y| (p[1] - y - GUARD_COLLIDE_M).abs() < 0.01);
+    barrier
+        .iter()
+        .filter(|t| {
+            let top = t.iter().copied().max_by(|a, b| a[1].total_cmp(&b[1])).unwrap();
+            floor(top)
+        })
+        .count()
 }
