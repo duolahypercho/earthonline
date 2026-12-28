@@ -1591,6 +1591,15 @@ fn yaw_of(dir: Vec3) -> f32 {
     dir.x.atan2(-dir.z)
 }
 
+/// How fast a tread has to slide over the road, m/s, before the dial says so.
+const SLIP_MPS: f64 = 1.5;
+
+/// A pedal for the dial, 0 to 1 (reverse's throttle counts too), in steps of less than a pixel
+/// of its arc.
+fn pedal(v: f64) -> f32 {
+    (v.abs().min(1.0) * 40.0).round() as f32 / 40.0
+}
+
 /// (`--car-hud`) The driven car for its own HUD set (`HudState::drive`); `None` off the switch
 /// or on foot, and then the HUD is as before. `drawn` is the body the car is drawn as when that
 /// is not its own (`Visual::override_body`); `dusk`: the light or the weather has the cars'
@@ -1649,6 +1658,10 @@ pub(crate) fn drive_hud(
         reverse: t.reverse,
         // in steps of less than a pixel of the ring, so a steady engine redraws nothing
         rpm: ((t.engine_rpm / 10.0).round() * 10.0) as f32,
+        throttle: pedal(v.controls.throttle),
+        brake: pedal(v.controls.brake),
+        handbrake: v.controls.handbrake,
+        slip: t.wheels.iter().any(|w| w.on_ground && w.slip_mps.abs() > SLIP_MPS),
         redline_rpm: eo_agents::cockpit::redline_rpm(body),
         dial_full_rpm: if rev_dial { eo_agents::cockpit::RPM_FULL } else { 0.0 },
     })
@@ -2469,7 +2482,7 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                         ui.hud.mode = HudMode::Drive { speed_kph };
                         (ui.hud.health, ui.hud.armour) = (health, armour);
                         let heading = ui.hud.heading;
-                        ui.hud.drive = Some(eo_ui::DriveHud { away: false, first_person: first > 0.5, dials: true, gear: gear.max(0.0) as u8, reverse: gear < 0.0, rpm, redline_rpm, dial_full_rpm: eo_agents::cockpit::RPM_FULL, lamps: lamps as u8, heading });
+                        ui.hud.drive = Some(eo_ui::DriveHud { away: false, first_person: first > 0.5, dials: true, gear: gear.max(0.0) as u8, reverse: gear < 0.0, rpm, throttle: 0.0, brake: 0.0, handbrake: false, slip: false, redline_rpm, dial_full_rpm: eo_agents::cockpit::RPM_FULL, lamps: lamps as u8, heading });
                     }
                 } else {
                     cam_kind = Some("street");

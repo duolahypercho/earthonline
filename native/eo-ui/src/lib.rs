@@ -203,6 +203,12 @@ pub struct DriveHud {
     pub gear: u8,
     pub reverse: bool,
     pub rpm: f32,
+    /// How far the two pedals are down, 0 to 1.
+    pub throttle: f32,
+    pub brake: f32,
+    pub handbrake: bool,
+    /// A tyre on the road spins or drags toward a lock.
+    pub slip: bool,
     /// Where the engine's red band starts (the car's driving record).
     pub redline_rpm: f32,
     /// The full scale of the car's own engine dial, 0 where it has none.
@@ -441,6 +447,9 @@ pub(crate) struct CarHudMemory {
     pub needle: f32,
     pub needle_v: f32,
     pub needle_at: f64,
+    /// The highest revs lately and when they were reached (car_gauge.rs `peak`).
+    pub peak: f32,
+    pub peak_at: f64,
 }
 
 /// What the HUD drew (`Ui::hud_readout`): counted by eo-app's play window (`play-counters.json`)

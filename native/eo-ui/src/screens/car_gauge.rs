@@ -1,8 +1,9 @@
 //! (`--car-hud`) The driver's two instruments, our own design, of one height and sharing the
 //! bottom line: bottom left a wide, solid, matte map that turns with the car, the street and the
-//! next turn on a dark strip under it; bottom right a round dial on glass (ui.wgsl `MODE_PANE`),
-//! the revs as a ring with a needle round the speed, the gear and the lamps in the ring's
-//! opening. Every edge is drawn by the interface's own smooth shapes, so nothing steps.
+//! next turn on a dark strip under it; bottom right a round dial on glass (ui.wgsl `MODE_PANE`):
+//! a machined rim, the revs as a lit sweep with a needle, shift lights over a large leaning
+//! speed, the gear, the pedals and the lamps in the ring's opening. Every edge is drawn by the
+//! interface's own smooth shapes, so nothing steps.
 
 use super::*;
 use crate::{DriveHud, lamp};
@@ -24,9 +25,11 @@ pub(super) const AMBER: Color = theme::hex(0xffa31a);
 /// The map's solid surfaces (its strip, the car HUD's plain labels): nearly opaque, so they
 /// read the same over a sunlit dash, a white wall and at night.
 const PLAIN: (u8, u8, u8, f32) = (18, 21, 27, 0.95);
-/// The dial's face: how much darker than the pane's glass.
 const STRIP: (u8, u8, u8, f32) = (5, 9, 16, 0.40);
-const FACE: f32 = 0.34;
+/// The dial's face: how much darker than the pane's glass, where ink stands on it at its least
+/// and in its middle.
+const FACE: f32 = 0.46;
+const FACE_DEEP: f32 = 0.58;
 
 /// An instrument's height: the map panel's and the dial's diameter.
 pub(super) fn size(vp: Viewport) -> f32 {
@@ -140,16 +143,57 @@ fn centred(p: &mut Painter, cx: f32, cy: f32, text: &str, s: TextStyle, col: Col
     p.text_shadowed(cx - w * 0.5, b, text, s, col, 0.6);
 }
 
-/// Digits each in a cell of the widest digit's width, so a changing speed does not shake.
-fn digits(p: &mut Painter, cx: f32, baseline: f32, text: &str, s: TextStyle, col: Color) {
-    let cell = ["0", "4", "8"].iter().map(|d| p.text_width(d, s)).fold(0.0, f32::max) * 0.97;
-    let mut x = cx - cell * text.len() as f32 * 0.5;
-    for i in 0..text.len() {
-        let d = &text[i..i + 1];
-        let w = p.text_width(d, s);
-        p.text_shadowed(x + (cell - w) * 0.5, baseline, d, s, col, 0.7);
-        x += cell;
+/// The speed's three figures, and how many leading ones are only ghosted zeros.
+pub(super) fn speed_cells(speed: i32) -> ([u8; 3], usize) {
+    let v = speed.clamp(0, 999);
+    let cells = [v / 100, v / 10 % 10, v % 10].map(|d| b'0' + d as u8);
+    (cells, if v >= 100 { 0 } else if v >= 10 { 1 } else { 2 })
+}
+
+/// The speed in three fixed cells of the widest figure's width, so it never moves sideways.
+fn figures(p: &mut Painter, cx: f32, baseline: f32, speed: i32, s: TextStyle, col: Color) {
+    let cell = ["0", "4", "8"].iter().map(|d| p.text_width(d, s)).fold(0.0, f32::max) * 0.985;
+    let (cells, ghosts) = speed_cells(speed);
+    for (i, d) in cells.iter().enumerate() {
+        let d = std::str::from_utf8(std::slice::from_ref(d)).unwrap_or("0");
+        let x = cx + (i as f32 - 1.0) * cell - p.text_width(d, s) * 0.5;
+        let (ink, shadow) = if i < ghosts { (col.alpha(0.085), 0.0) } else { (col, 0.75) };
+        p.text_leaning(x, baseline, d, s, ink, shadow, LEAN);
     }
+}
+
+/// How far the dial's large figures lean forward.
+const LEAN: f32 = 0.12;
+
+/// `text` leaning, its middle at `cx`.
+fn leaning(p: &mut Painter, cx: f32, baseline: f32, text: &str, s: TextStyle, col: Color, shadow: f32) {
+    let w = p.text_width(text, s);
+    p.text_leaning(cx - w * 0.5, baseline, text, s, col, shadow, LEAN);
+}
+
+/// How many shift lights stand over the speed.
+pub(super) const SHIFT_LIGHTS: usize = 7;
+
+/// The shift lights: none at all in calm driving, else how many are lit, filling toward the
+/// shift point and all of them there.
+pub(super) fn shift_lights(rpm: f32, redline: f32) -> Option<usize> {
+    let k = rpm / redline.max(1.0);
+    if shift_now(rpm, redline) {
+        Some(SHIFT_LIGHTS)
+    } else if k < 0.70 {
+        None
+    } else {
+        let n = (k - 0.78) / (0.97 - 0.78) * SHIFT_LIGHTS as f32 + 1.0;
+        Some((n.max(0.0) as usize).min(SHIFT_LIGHTS - 1))
+    }
+}
+
+/// The peak marker's revs, `age` seconds after `held` was reached: it lingers, then falls,
+/// never under the revs now.
+pub(super) fn peak(held: f32, age: f64, rpm: f32) -> f32 {
+    const LINGER_S: f64 = 1.0;
+    const FALL_RPM_S: f32 = 3500.0;
+    (held - (age - LINGER_S).max(0.0) as f32 * FALL_RPM_S).max(rpm)
 }
 
 /// What the revs' ring is coloured by: calm, near the red line, or in it.
@@ -162,101 +206,170 @@ pub(super) fn ring_colour(rpm: f32, redline: f32) -> Color {
     }
 }
 
+/// A machined rim: a lit chamfer (key light from the upper left, a bounce from the lower
+/// right), a bright edge, and a dark groove with a fine line inside it.
+fn rim(p: &mut Painter, cx: f32, cy: f32, r: f32) {
+    let lit = |t: f32| {
+        let a = -PI + TAU * t;
+        (a + 0.66).cos().max(0.0).powi(3) + 0.55 * (a - 2.48).cos().max(0.0).powi(4)
+    };
+    p.sector(cx, cy, &[(r * 0.945, 1.0), (r * 0.990, 1.0)], -PI, PI, |t| theme::hex(0xd6e2f0).alpha(0.07 + 0.34 * lit(t)));
+    p.sector(cx, cy, &[(r * 0.986, 1.0), (r * 0.998, 1.0)], -PI, PI, |t| rgba(255, 255, 255, 0.18 + 0.60 * lit(t)));
+    p.arc(cx, cy, r * 0.947, r * 0.931, 0.0, TAU, false, rgba(2, 4, 9, 0.62));
+    p.arc(cx, cy, r * 0.931, r * 0.922, 0.0, TAU, false, rgba(255, 255, 255, 0.09));
+}
+
+/// The pedals as two short arcs in the ring's opening, throttle right and brake left, each
+/// filling upward from the bottom.
+fn pedals(p: &mut Painter, cx: f32, cy: f32, r: f32, throttle: f32, brake: f32, ink: Color, red: Color) {
+    let span = 28f32.to_radians();
+    let (right, left) = (154f32.to_radians(), 206f32.to_radians());
+    let track = rgba(210, 222, 240, 0.13);
+    let (r1, r0) = (r * 0.900, r * 0.864);
+    p.arc(cx, cy, r1, r0, right - span, span, false, track);
+    p.arc(cx, cy, r1, r0, left, span, false, track);
+    let t = span * throttle.clamp(0.0, 1.0);
+    p.arc(cx, cy, r1, r0, right - t, t, false, ink);
+    p.arc(cx, cy, r1, r0, left, span * brake.clamp(0.0, 1.0), false, red);
+}
+
 /// The revs, speed, gear and lamps. `gear_age` is the time since the gear changed, s, `needle`
-/// the needle's angle, `shown` how far the glass is in.
+/// the needle's angle, `peak` the marker's revs, `shown` how far the glass is in.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn dial(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: bool, gear: &str, gear_age: f64, engine: bool, needle: f32, shown: f32, ex: f32, ey: f32) {
+pub(super) fn dial(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: bool, gear: &str, gear_age: f64, engine: bool, needle: f32, peak: f32, shown: f32, ex: f32, ey: f32) {
     let side = size(c.vp);
     let r = side * 0.5;
     let (cx, cy) = (c.vp.w - ex - r, c.vp.h - ey - r);
-    let ink = p.opacity;
+    let opacity = p.opacity;
     p.opacity = shown;
     glass(p, Rect::new(cx - r, cy - r, side, side), r);
-    p.opacity = ink;
-    // a face a shade darker than the pane, so the figures keep their contrast over white
+    p.opacity = opacity;
+    // a dish darker than the pane, deepest in the middle, so the figures keep their contrast
     let k = |a: f32| rgba(STRIP.0, STRIP.1, STRIP.2, a);
-    p.radial(cx, cy, r * 0.93, r * 0.93, &[(0.0, k(FACE)), (0.88, k(FACE)), (1.0, k(0.0))]);
+    p.radial(cx, cy, r * 0.945, r * 0.945, &[(0.0, k(FACE_DEEP)), (0.72, k(0.52)), (0.96, k(FACE)), (1.0, k(0.20))]);
+    rim(p, cx, cy, r);
 
     let red = d.redline_rpm.max(1000.0);
     let full = full_scale(d, red);
     let red_a = ring_angle(red, full);
     let end = START + SWEEP;
-    let hot = ring_colour(d.rpm, red);
-    // near the red line the glass takes a slight red glow round its rim
+    // at night the light inks come down a little, so that the dial does not glare
+    let night = lit_by(c.hud.hour).max(NIGHT_LEAST);
+    let dim = |col: Color| dimmed(col, night);
+    let (ink, amber, coral) = (dim(IVORY), dim(ds::ACCENT_BRIGHT), dim(ds::CAUTION));
+    let hot = dim(ring_colour(d.rpm, red));
     let shifting = shift_now(d.rpm, red);
+    let lit = !shifting || (c.now * 8.0) as i64 % 2 == 0;
+    // at the limiter the needle trembles faintly
+    let needle = needle + if shifting { 0.009 * (c.now * 145.0).sin() as f32 } else { 0.0 };
+    // near the red line the glass takes a slight red glow round its rim
     if shifting {
         p.radial(cx, cy, r * 0.99, r * 0.99, &[(0.0, ds::CAUTION.alpha(0.0)), (0.66, ds::CAUTION.alpha(0.0)), (0.93, ds::CAUTION.alpha(0.22)), (1.0, ds::CAUTION.alpha(0.0))]);
     }
-    let lit = !shifting || (c.now * 8.0) as i64 % 2 == 0;
-    // the track, and the red zone: a fine dim line until the revs come near it
-    let (k1, k0) = (r * 0.895, r * 0.845);
+
+    // the track: a sunk channel with a lit lower lip; the red zone in segments of 250 revs,
+    // thin until the revs come near
+    p.arc(cx, cy, r * 0.915, r * 0.825, START, SWEEP, false, rgba(1, 3, 8, 0.55));
+    p.arc(cx, cy, r * 0.826, r * 0.817, START, SWEEP, false, rgba(255, 255, 255, 0.16));
     let near = ((d.rpm / red - 0.60) / 0.30).clamp(0.0, 1.0);
-    p.arc(cx, cy, k1, k0, START, end - START, false, rgba(226, 232, 240, 0.20));
-    p.arc(cx, cy, k0 + r * (0.012 + 0.038 * near), k0, red_a, end - red_a, false, ds::CAUTION.alpha(0.55 + 0.20 * near));
-    // the revs, up to the needle: the one ring that flashes to shift
-    let swept = needle - START;
-    if swept > 0.005 {
-        p.arc(cx, cy, k1 + r * 0.028, k0 - r * 0.028, START, swept, false, hot.alpha(0.14));
-        p.arc(cx, cy, k1, k0, START, swept, false, hot.alpha(if lit { 0.95 } else { 0.40 }));
+    let mut v = red;
+    while v < full - 1.0 {
+        let (a, b) = (ring_angle(v, full) + 0.009, ring_angle((v + 250.0).min(full), full) - 0.009);
+        p.arc(cx, cy, r * (0.845 + 0.062 * near), r * 0.825, a, b - a, false, coral.alpha(0.55 + 0.30 * near));
+        v += 250.0;
     }
-    // a mark each thousand with its figure, a short one between
-    let ns = st(Stack::HudSans, 700, (r * 0.108).max(10.0));
+    p.arc(cx, cy, r * 0.915, r * 0.905, red_a, end - red_a, false, coral.alpha(0.9));
+
+    // the revs up to the needle: dimmer at the tail, white at the head, and the light they
+    // throw on the ticks and the rim, more with the throttle
+    let throttle = d.throttle.clamp(0.0, 1.0);
+    if needle - START > 0.005 {
+        let tail = (needle - 1.22).max(START);
+        let g = 0.22 + 0.36 * throttle;
+        p.sector(cx, cy, &[(r * 0.66, 0.0), (r * 0.825, 1.0)], tail, needle, |t| hot.alpha(g * t * t));
+        p.sector(cx, cy, &[(r * 0.915, 1.0), (r * 0.990, 0.0)], tail, needle, |t| hot.alpha((g + 0.18) * t * t));
+        let on = if lit { 1.0 } else { 0.40 };
+        p.sector(cx, cy, &[(r * 0.838, 1.0), (r * 0.902, 1.0)], START, needle, |t| hot.alpha((0.84 + 0.16 * t) * on));
+        p.sector(cx, cy, &[(r * 0.886, 1.0), (r * 0.902, 1.0)], START, needle, |t| rgba(255, 255, 255, 0.55 * t * t * on));
+    }
+    // a tick every 200 revs and a figure each thousand; those by the needle are lit
+    let ns = st(Stack::HudSans, 760, (r * 0.124).max(10.0)).stretch(86);
     const N: [&str; 13] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"];
-    for half in 0..=(full / 500.0) as usize {
-        let v = half as f32 * 500.0;
+    for i in 0..=(full / 200.0) as usize {
+        let v = i as f32 * 200.0;
         let a = ring_angle(v, full);
-        let col = if v >= red { RED_INK } else { IVORY.alpha(0.94) };
-        if half % 2 == 1 {
-            mark(p, cx, cy, r * 0.790, r * 0.825, a, r * 0.012, col.alpha(0.6));
+        let by = (1.0 - (a - needle).abs() / 0.70).max(0.0);
+        let col = if v >= red { dim(RED_INK) } else { ink };
+        if i % 5 != 0 {
+            mark(p, cx, cy, r * 0.778, r * 0.802, a, r * 0.008, col.alpha(0.45 + 0.50 * by));
             continue;
         }
-        mark(p, cx, cy, r * 0.760, r * 0.825, a, r * 0.018, col);
+        mark(p, cx, cy, r * 0.746, r * 0.802, a, r * 0.016, col);
         let [x, y] = at(cx, cy, r * 0.655, a);
-        centred(p, x, y, N[(half / 2).min(N.len() - 1)], ns, col);
+        leaning(p, x, y + r * 0.044, N[(i / 5).min(N.len() - 1)], ns, col.alpha(0.94 + 0.06 * by), 0.6);
+    }
+    // where the revs were a moment ago
+    if peak > d.rpm + 150.0 {
+        p.arc(cx, cy, r * 0.925, r * 0.818, ring_angle(peak, full) - 0.012, 0.024, false, amber);
     }
 
-    // the needle: seated broad on the ring and tapering inward, never as far as a figure,
-    // a soft light at its head
-    let head = at(cx, cy, r * 0.905, needle);
-    let glow = r * 0.11;
-    let tint = if shifting { ds::CAUTION } else { hot };
-    p.radial(head[0], head[1], glow, glow, &[(0.0, tint.alpha(0.55)), (0.45, tint.alpha(0.18)), (1.0, tint.alpha(0.0))]);
+    // the needle: a short broad blade over the ticks, a light at its head
+    let head = at(cx, cy, r * 0.870, needle);
+    let glow = r * 0.17;
+    let tint = if shifting { coral } else { hot };
+    p.radial(head[0], head[1], glow, glow, &[(0.0, tint.alpha(0.55 + 0.20 * throttle)), (0.35, tint.alpha(0.22)), (1.0, tint.alpha(0.0))]);
     let blade = |grow: f32| {
-        let (from, to) = (r * 0.718 - grow, r * 0.930 + grow);
-        let (fine, wide) = (r * 0.004 + grow, r * 0.026 + grow);
+        let (from, to) = (r * 0.735 - grow, r * 0.945 + grow);
+        let (fine, wide) = (r * 0.006 + grow, r * 0.022 + grow);
         let (s, c) = needle.sin_cos();
         let q = |along: f32, over: f32| [cx + s * along + c * over, cy - c * along + s * over];
         [q(from, -fine), q(to, -wide), q(to, wide), q(from, fine)]
     };
-    p.outline(&blade(r * 0.011), rgba(4, 7, 12, 0.70));
-    p.outline(&blade(0.0), if shifting { RED_INK } else { theme::hex(0xffffff) });
-    p.ellipse(head[0], head[1], r * 0.030, r * 0.030, 0.0, if shifting { RED_INK } else { theme::hex(0xffffff) });
+    p.outline(&blade(r * 0.012), rgba(4, 7, 12, 0.75));
+    p.outline(&blade(0.0), dim(if shifting { RED_INK } else { theme::hex(0xffffff) }));
 
-    // the speed
-    let big = st(Stack::HudDisplay, 700, r * 0.56).stretch(84);
-    c.fmt.clear();
-    let _ = write!(c.fmt, "{speed}");
-    let value = std::mem::take(c.fmt);
-    digits(p, cx, cy + r * 0.165, &value, big, IVORY);
-    *c.fmt = value;
-    let us = st(Stack::HudSans, 600, (r * 0.108).max(10.0)).tracking(0.14);
-    centred(p, cx, cy + r * 0.325, if mph { "MPH" } else { "KM/H" }, us, PALE);
+    // the shift lights, an arc of slashes over the speed: only near the red line
+    if let Some(n) = shift_lights(d.rpm, red) {
+        for i in 0..SHIFT_LIGHTS {
+            let a = (-36.0 + 12.0 * i as f32).to_radians();
+            let col = match i {
+                _ if shifting => coral,
+                0..=2 => ink,
+                3..=4 => amber,
+                _ => coral,
+            };
+            let on = i < n && lit;
+            if on {
+                let q = at(cx, cy, r * 0.475, a);
+                p.radial(q[0], q[1], r * 0.085, r * 0.085, &[(0.0, col.alpha(0.5)), (1.0, col.alpha(0.0))]);
+            }
+            p.arc(cx, cy, r * 0.508, r * 0.442, a - 0.063, 0.126, false, if on { col } else { rgba(150, 165, 190, 0.24) });
+        }
+    }
 
-    // the gear in its own small glass key: it flashes copper on the frame it changes
+    // the speed, large, heavy and leaning; the unit small under it
+    let big = st(Stack::HudDisplay, 830, r * 0.60).stretch(76);
+    figures(p, cx, cy + r * 0.185, speed, big, ink);
+    let us = st(Stack::HudSans, 700, (r * 0.100).max(10.0)).tracking(0.16);
+    centred(p, cx, cy + r * 0.310, if mph { "MPH" } else { "KM/H" }, us, dim(PALE));
+
+    // the gear in a cut key: on the frame it changes it jumps larger and flashes copper
     let k = (1.0 - gear_age as f32 / GEAR_S as f32).clamp(0.0, 1.0);
-    let (gy, key) = (cy + r * 0.610, r * (0.27 + 0.03 * k));
-    let g = Rect::new(cx - key * 0.5, gy - key * 0.5, key, key);
-    p.shadow(g, key * 0.28, key * 0.08, key * 0.12, rgba(2, 4, 9, 0.40));
-    p.rrect(g, key * 0.28, lerp_c(rgba(255, 255, 255, 0.10), ds::ACCENT_BRIGHT.alpha(0.95), k));
-    p.rrect_stroke(g, key * 0.28, 1.2, lerp_c(rgba(255, 255, 255, 0.42), ds::ACCENT_BRIGHT, k));
-    p.rect(Rect::new(g.x + key * 0.26, g.y + 1.2, key * 0.48, 1.0), rgba(255, 255, 255, 0.55));
-    centred(p, cx, gy, gear, st(Stack::HudDisplay, 700, key * 0.70), gear_ink(k, d.reverse));
+    let gy = cy + r * 0.600;
+    let snap = 1.0 + 0.22 * k;
+    let (hw, hh, cut) = (r * 0.160 * snap, r * 0.180 * snap, r * 0.065 * snap);
+    let key = [[cx - hw + cut, gy - hh], [cx + hw, gy - hh], [cx + hw, gy + hh - cut], [cx + hw - cut, gy + hh], [cx - hw, gy + hh], [cx - hw, gy - hh + cut]];
+    p.outline(&key, lerp_c(rgba(235, 242, 252, 0.13), amber.alpha(0.95), k));
+    p.polyline(&key, 1.3, true, lerp_c(rgba(210, 222, 240, 0.60), amber, k));
+    let gs = st(Stack::HudDisplay, 850, r * 0.37 * snap).stretch(90);
+    let gc = dim(gear_ink(k, d.reverse));
+    leaning(p, cx, gy + r * 0.130 * snap, gear, gs, gc, if k > 0.6 { 0.0 } else { 0.6 });
 
-    // one row under the ring's opening, evenly spaced: head lamps, left, gear, right, engine
+    // one row beside the gear: head lamps, left, right, engine
     let flash = d.lamps & lamp::FLASH != 0;
     for (bit, dir) in [(lamp::LEFT, -1.0f32), (lamp::RIGHT, 1.0)] {
-        let col = if d.lamps & bit != 0 && flash { GREEN } else { IVORY.alpha(0.24) };
-        turn_arrow(p, cx + dir * r * 0.29, gy, r * 0.082, dir, col);
+        let col = if d.lamps & bit != 0 && flash { GREEN } else { IVORY.alpha(0.22) };
+        turn_arrow(p, cx + dir * r * 0.305, gy, r * 0.078, dir, col);
     }
     let beam = match d.lamps {
         l if l & lamp::HIGH != 0 => Some((BLUE, 0.0)),
@@ -264,13 +377,28 @@ pub(super) fn dial(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: 
         _ => None,
     };
     if let Some((col, slant)) = beam {
-        beam_sign(p, cx - r * 0.50, gy, r * 0.065, slant, col);
+        beam_sign(p, cx - r * 0.465, gy - r * 0.02, r * 0.062, slant, col);
     }
     if engine {
-        let e = r * 0.115;
-        engine_icon(p, cx + r * 0.50 - e * 0.76, gy - e * 0.55, e, AMBER);
+        let e = r * 0.110;
+        engine_icon(p, cx + r * 0.465 - e * 0.76, gy - e * 0.55, e, AMBER);
+    }
+
+    pedals(p, cx, cy, r, throttle, d.brake, ink, coral);
+    // at the dial's foot, only while it is so: the handbrake, else a sliding tyre
+    let fy = cy + r * 0.862;
+    if d.handbrake {
+        p.ellipse(cx, fy, r * 0.068, r * 0.068, 1.6, coral);
+        let s = st(Stack::HudSans, 850, (r * 0.095).max(8.0));
+        let w = p.text_width("P", s);
+        p.text(cx - w * 0.5, fy + r * 0.034, "P", s, coral);
+    } else if d.slip {
+        leaning(p, cx, fy + r * 0.036, "SLIP", st(Stack::HudSans, 850, (r * 0.108).max(9.0)), dim(AMBER), 0.6);
     }
 }
+
+/// The least the night leaves of the dial's light inks.
+const NIGHT_LEAST: f32 = 0.86;
 
 /// How long the gear's box glows after a change, s.
 pub(super) const GEAR_S: f64 = 0.35;
@@ -614,6 +742,37 @@ mod tests {
     }
 
     #[test]
+    fn the_shift_lights_stay_away_until_near_the_red_line_then_fill_to_the_shift() {
+        assert_eq!(shift_lights(3000.0, 6000.0), None);
+        assert_eq!(shift_lights(4300.0, 6000.0), Some(0), "the dark sockets first");
+        let mut before = 0;
+        for rpm in (4200..5820).step_by(20) {
+            let n = shift_lights(rpm as f32, 6000.0).unwrap();
+            assert!(n >= before && n < SHIFT_LIGHTS, "{rpm}: {n}");
+            before = n;
+        }
+        assert_eq!(before, SHIFT_LIGHTS - 1);
+        assert_eq!(shift_lights(5830.0, 6000.0), Some(SHIFT_LIGHTS));
+    }
+
+    #[test]
+    fn the_peak_marker_lingers_then_falls_to_the_revs() {
+        assert_eq!(peak(6000.0, 0.5, 2000.0), 6000.0);
+        let falling = peak(6000.0, 1.5, 2000.0);
+        assert!(falling < 6000.0 && falling > 2000.0, "{falling}");
+        assert_eq!(peak(6000.0, 9.0, 2000.0), 2000.0);
+        assert_eq!(peak(3000.0, 0.1, 4000.0), 4000.0);
+    }
+
+    #[test]
+    fn the_speed_keeps_three_cells_and_ghosts_its_leading_zeros() {
+        assert_eq!(speed_cells(0), (*b"000", 2));
+        assert_eq!(speed_cells(36), (*b"036", 1));
+        assert_eq!(speed_cells(104), (*b"104", 0));
+        assert_eq!(speed_cells(4000), (*b"999", 0));
+    }
+
+    #[test]
     fn a_way_across_the_square_map_ends_at_its_edges() {
         let r = Rect::new(0.0, 0.0, 100.0, 80.0);
         assert_eq!(clip([-50.0, 40.0], [150.0, 40.0], r), Some(([0.0, 40.0], [100.0, 40.0])));
@@ -656,8 +815,11 @@ mod tests {
         for i in 0..=20 {
             let bg = i as f32 / 20.0;
             for (name, ink, more) in [("figures", IVORY, FACE), ("unit", PALE, FACE), ("red figures", RED_INK, FACE)] {
-                let got = ratio(lum(ink), relative_luminance(under_ink(bg, more)));
-                assert!(got >= 4.5, "{name} over {bg}: {got:.2}");
+                // by day and dimmed for the night
+                for night in [1.0, NIGHT_LEAST] {
+                    let got = ratio(lum(dimmed(ink, night)), relative_luminance(under_ink(bg, more)));
+                    assert!(got >= 4.5, "{name} at {night} over {bg}: {got:.2}");
+                }
             }
         }
     }

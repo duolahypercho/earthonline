@@ -381,6 +381,64 @@ impl<'a> Painter<'a> {
         self.scratch.verts = verts;
     }
 
+    /// (`--car-hud`) A ring sector from angle `a0` to `a1` (0 is 12 o'clock, clockwise) whose
+    /// colour changes along it: `colour(t)`, `t` from 0 at `a0` to 1 at `a1`. `rows` are radii
+    /// from the inside out, each with a share of that colour's alpha. Its ends fade over a
+    /// pixel; so do its two rims.
+    pub fn sector(&mut self, cx: f32, cy: f32, rows: &[(f32, f32)], a0: f32, a1: f32, colour: impl Fn(f32) -> Color) {
+        let n = rows.len();
+        if n < 2 || a1 - a0 <= 1e-3 || self.opacity <= 0.0 {
+            return;
+        }
+        let (cx, cy) = (cx + self.dx, cy + self.dy);
+        let (first, last) = (rows[0], rows[n - 1]);
+        let soft = std::iter::once((first.0 - 0.5, 0.0))
+            .chain(rows.iter().enumerate().map(|(i, &(r, k))| (r + if i == 0 { 0.5 } else if i == n - 1 { -0.5 } else { 0.0 }, k)))
+            .chain(std::iter::once((last.0 + 0.5, 0.0)));
+        // the columns: a step about every 2.5 degrees, and a clear one half a pixel past each end
+        let steps = ((a1 - a0) / 0.044).ceil().max(1.0) as u32;
+        let end = if a1 - a0 < std::f32::consts::TAU - 1e-3 { 0.7 / last.0.max(1.0) } else { 0.0 };
+        let column = |i: u32| match i {
+            0 => (a0 - end, 0.0, 0.0),
+            i if i == steps + 2 => (a1 + end, 1.0, 0.0),
+            i => {
+                let t = (i - 1) as f32 / steps as f32;
+                (a0 + (a1 - a0) * t, t, 1.0)
+            }
+        };
+        let mut verts = std::mem::take(&mut self.scratch.verts);
+        verts.clear();
+        for i in 0..steps + 3 {
+            let (a, t, fade) = column(i);
+            let (s, c) = a.sin_cos();
+            let col = colour(t);
+            for (r, k) in soft.clone() {
+                verts.push(v([cx + s * r, cy - c * r], self.c(col.alpha(k * fade))));
+            }
+        }
+        let k = n as u32 + 2;
+        let idx = (0..steps + 2).flat_map(move |i| {
+            (0..k - 1).flat_map(move |j| {
+                let a = i * k + j;
+                [a, a + 1, a + k + 1, a, a + k + 1, a + k]
+            })
+        });
+        self.list.tris(0, &verts, idx);
+        self.scratch.verts = verts;
+    }
+
+    /// (`--car-hud`) Shadowed text leaning forward: each point of it moved right by `lean` of
+    /// its height over the baseline.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_leaning(&mut self, x: f32, baseline: f32, s: &str, style: TextStyle, color: Color, shadow_alpha: f32, lean: f32) {
+        let from = self.list.verts.len();
+        self.text_shadowed(x, baseline, s, style, color, shadow_alpha);
+        let base = (baseline + self.dy).round();
+        for v in &mut self.list.verts[from..] {
+            v.pos[0] += (base - v.pos[1]) * lean;
+        }
+    }
+
     /// (`--car-hud`) The car's solid map filling `r`, a touch see-through, its camera's middle
     /// `shift` px below the middle of `r`, its colours times `light`. Only the two upper corners
     /// are rounded.

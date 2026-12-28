@@ -258,8 +258,13 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
             let dt = now - c.mem.car.needle_at;
             let (needle, turning) = if fresh || !(0.0..0.25).contains(&dt) { (target, 0.0) } else { car_gauge::swing(c.mem.car.needle, c.mem.car.needle_v, target, dt as f32) };
             (c.mem.car.needle, c.mem.car.needle_v, c.mem.car.needle_at) = (needle, turning, now);
-            c.animating |= (needle - target).abs() > 0.002 || car_gauge::shift_now(d.rpm, red);
-            car_gauge::dial(p, c, &d, speed, mph, gear_label(&d, speed), gear_age, damaged, needle, shown, ex, ey);
+            // the highest revs lately stay marked for a moment, then fall back
+            let peak = if fresh { d.rpm } else { car_gauge::peak(c.mem.car.peak, now - c.mem.car.peak_at, d.rpm) };
+            if fresh || d.rpm >= peak {
+                (c.mem.car.peak, c.mem.car.peak_at) = (d.rpm, now);
+            }
+            c.animating |= (needle - target).abs() > 0.002 || car_gauge::shift_now(d.rpm, red) || peak > d.rpm;
+            car_gauge::dial(p, c, &d, speed, mph, gear_label(&d, speed), gear_age, damaged, needle, peak, shown, ex, ey);
         } else {
             cluster(p, c, &d, speed, mph, ex, ey);
         }
