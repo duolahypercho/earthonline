@@ -323,8 +323,12 @@ mod tests {
     }
 
     /// hlod_lights.wgsl `fl_has_core` over the counter words bound as the bits.
+    /// The first claim word: eight counts, two reaches and 2 x 64 distance bins come before it
+    /// (sky_lights.wgsl `LT_HIST_WORD + 2 * LT_BINS`).
+    const CLAIM_WORD: usize = 8 + 2 + 2 * 64;
+
     fn owned(words: &[u32], index: u32) -> bool {
-        let word = 8 + (index >> 5) as usize;
+        let word = CLAIM_WORD + (index >> 5) as usize;
         word < words.len() && words[word] & (1 << (index & 31)) != 0
     }
 
@@ -387,7 +391,11 @@ mod tests {
                     .validate(&fx_module)
                     .unwrap_or_else(|e| panic!("near lenses, {name}: {e:?}"));
                 let counter = crate::sky::light_counter_bytes(ownership);
-                assert_eq!(counter, if ownership { 32 + 8192 } else { 32 }, "{name}: the counter");
+                assert_eq!(counter, if ownership { 552 + 8192 } else { 552 }, "{name}: the counter");
+                assert_eq!(crate::sky::LIGHT_COUNTER_BYTES as usize, 4 * CLAIM_WORD, "the claims follow the counts, reaches and bins");
+                // The gather writes a claim where the far draw reads it.
+                assert!(gather.contains("const LT_HIST_WORD: u32 = 10u;") && gather.contains("const LT_BINS: u32 = 64u;"), "{name}: the bins' place");
+                assert_eq!(sf_select(&WGSL).contains(&format!("let word = {CLAIM_WORD}u + (index >> 5u);")), ownership, "{name}: the claims' first word");
 
                 for samples in [1u32, 4] {
                     // The city pass's depth: single-sample and bindable (the fx pass
@@ -431,7 +439,7 @@ mod tests {
                     for word in ["lt_far_lens", "lt_lens_eye", "LT_FLAG_FAR_LAMPS", "LT_LENS_DISC", "+ 8.0"] {
                         assert!(!gather.contains(word), "{name}: {word} in the gather without the switch");
                     }
-                    assert_eq!(crate::sky::light_counter_bytes(f.lamp_ownership_active()), 32, "{name}: the counter is its eight words");
+                    assert_eq!(crate::sky::light_counter_bytes(f.lamp_ownership_active()), 552, "{name}: the counter is its counts, reaches and bins");
                 }
             });
         }

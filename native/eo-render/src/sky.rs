@@ -56,7 +56,7 @@ pub const LAMP_CAP: u32 = 65_536;
 // source-lighting gather with lamp ownership (`--lamp-ownership`;
 // `look::ShaderFeatures::lamp_ownership_active`) appends a bit per static
 // light, cleared together with the counts before each dispatch, even if
-// gathering is disabled. Without it the counter is the eight words alone.
+// gathering is disabled. The bits follow everything below.
 // Eight count words, the two lists' reaches and their distance bins (sky_lights.wgsl `LT_STABLE`).
 pub(crate) const LIGHT_COUNTER_BYTES: u64 = 4 * (8 + 2 + 2 * 64);
 pub(crate) const fn light_counter_bytes(lamp_ownership: bool) -> u64 {

@@ -33,9 +33,9 @@ struct FlParams {
 @group(2) @binding(2) var<storage, read> fl_claims: array<u32>;
 
 // The near gather marks individual source indices, not a distance band.
-// The short binding has only the indirect header when FX cannot run.
+// The short binding has only the counts, reaches and bins when FX cannot run.
 fn fl_has_core(index: u32) -> bool {
-    let word = 8u + (index >> 5u);
+    let word = 138u + (index >> 5u); // after sky_lights.wgsl LT_HIST_WORD + 2 LT_BINS
     return word < arrayLength(&fl_claims) && (fl_claims[word] & (1u << (index & 31u))) != 0u;
 }
 
