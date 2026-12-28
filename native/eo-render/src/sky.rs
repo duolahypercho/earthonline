@@ -4817,7 +4817,9 @@ impl SkyGpu {
             // (`--lamps-stay-on-their-storey`) 128
             | (u32::from(crate::storey_lamps::active()) << 7)
             // (`--interior-light`) 256: no beams from the track, low beams dipped to a third in a station
-            | (u32::from(crate::room_base::asked() || crate::true_sources::on()) << 8);
+            | (u32::from(crate::room_base::asked() || crate::true_sources::on()) << 8)
+            // 512: `lights_out`, for the lamps the shader itself sets (a train below ground)
+            | (u32::from(crate::true_sources::lights_out()) << 9);
         let tail_streak_k = if o.lamp_streaks {
             let night_tail = lamp_k * veh * lamps_on;
             // (`--photoreal` / `--streetscape-look`) In daytime overcast/drizzle/rain (`u.wet[0] > 0.12`,

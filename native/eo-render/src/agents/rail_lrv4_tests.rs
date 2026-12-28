@@ -314,3 +314,12 @@ fn true_sources_leave_no_light_of_their_own() {
     assert_eq!([r * base, g * base, b * base], [0.0; 3]);
     assert!(base > 0.0);
 }
+
+/// A train below ground has its low beam on at any hour, in the station's units.
+#[test]
+fn a_train_below_ground_has_its_beam_on_by_day() {
+    let src = crate::wgsl!("../sky_lights.wgsl");
+    assert!(src.contains("let below = beams && a.anim > 0.0;"));
+    assert!(src.contains("const LT_BELOW_BEAM: f32 = 20000.0 * 0.028;"));
+    assert_eq!(eo_sky::photometry::LOW_BEAM_PEAK_CD, 20_000.0);
+}
