@@ -2362,7 +2362,7 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
                 h.update(b"rooms-strip-floor-lot-glass-v1");
             }
             if crate::enterable::house_interior_detail() {
-                h.update(b"house-interior-detail-v12");
+                h.update(b"house-interior-detail-v13");
                 if let Some(fb) = crate::enterable::furnished_building() {
                     h.update(&fb.to_le_bytes());
                 }

@@ -1488,9 +1488,15 @@ fn emit_opening(plan: &mut Plan, ctx: &Ctx, edge: &Edge, op: &Opening, storey: &
             let clear0 = op.s0 + fw;
             let clear1 = op.s1 - fw;
             let leaf_width = (clear1 - clear0) / leaves as f64;
+            // (a walk-in house) a shut leaf fills its frame: slots of 1 to 3 cm beside and over
+            // it showed the hall's plaster to the street and let the street's light in
+            let walk_in = crate::archetypes::stucco_row::open_bay_windows();
+            let gap = if walk_in { 0.0 } else { 0.01 };
+            let transom = op.y1 - door_top > fw + 0.15;
+            let leaf_top = if !walk_in { door_top - 0.01 } else if transom { door_top } else { op.y1 - fw };
             for i in 0..leaves {
-                let ls0 = clear0 + leaf_width * i as f64 + 0.01;
-                let ls1 = clear0 + leaf_width * (i + 1) as f64 - 0.01;
+                let ls0 = clear0 + leaf_width * i as f64 + gap;
+                let ls1 = clear0 + leaf_width * (i + 1) as f64 - gap;
                 let hinge_s = if i == 0 { clear0 } else { clear1 };
                 let leaf_meta = |g: bool| {
                     let mut m = common.meta.clone().unwrap_or(json!({}));
@@ -1502,7 +1508,7 @@ fn emit_opening(plan: &mut Plan, ctx: &Ctx, edge: &Edge, op: &Opening, storey: &
                 };
                 plan.add_box(
                     &basis,
-                    PartArgs::new("door-leaf", if glazed { "doorGlass" } else { "door" }, ls0, ls1, op.y0 + 0.02, door_top - 0.01, w_leaf - 0.02, w_leaf + 0.02)
+                    PartArgs::new("door-leaf", if glazed { "doorGlass" } else { "door" }, ls0, ls1, op.y0 + 0.02, leaf_top, w_leaf - 0.02, w_leaf + 0.02)
                         .common(&common)
                         .shadow(!glazed)
                         .meta(leaf_meta(glazed)),
