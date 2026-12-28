@@ -556,7 +556,7 @@ fn lf_light(index: u32, li: LfLight, p: vec3<f32>, to_eye: vec3<f32>, t_eye: f32
 
 /// The clustered lights at a fog point (`sky_local_lights`' lookup).
 fn lf_lights_at(p: vec3<f32>, vz: f32, ndc: vec2<f32>, to_eye: vec3<f32>, t_eye: f32, sigma: f32, rmin: f32) -> vec3<f32> {
-    if (!sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || vz < skyu.cluster.x || vz > skyu.cluster.y) {
+    if (!sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || vz <= 0.0 || vz > skyu.cluster.y) {
         return vec3<f32>(0.0);
     }
     let g = skyu.lights.yzw;

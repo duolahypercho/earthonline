@@ -279,7 +279,7 @@ fn ag_ct_lamps(world: vec3<f32>, n: vec3<f32>, p: vec3<f32>, a: AgAgent, b: arra
     }
     let rel = world - skyu.eye.xyz;
     let vz = dot(rel, skyu.cam_fwd.xyz);
-    if (vz < skyu.cluster.x || vz > skyu.cluster.y) {
+    if (vz <= 0.0 || vz > skyu.cluster.y) {
         return r;
     }
     let vx = dot(rel, skyu.cam_right.xyz);
@@ -620,7 +620,7 @@ fn ag_ct_prev_luma(p: vec3<f32>, lod: f32) -> f32 {
 fn ag_ct_wet_lamps(world: vec3<f32>, n: vec3<f32>) -> f32 {
     let rel = world - skyu.eye.xyz;
     let vz = dot(rel, skyu.cam_fwd.xyz);
-    if (vz < skyu.cluster.x || vz > skyu.cluster.y) {
+    if (vz <= 0.0 || vz > skyu.cluster.y) {
         return 0.0;
     }
     let vx = dot(rel, skyu.cam_right.xyz);

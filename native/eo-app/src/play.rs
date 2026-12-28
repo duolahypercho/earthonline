@@ -3255,12 +3255,13 @@ fn workshop_view(view: &mut CameraView, player: &Player, cw: &CollisionWorld, li
     true
 }
 
-/// The player's view as the renderer's camera.
+/// The player's view as the renderer's camera. It sees from an arm's length everywhere, not indoors
+/// alone: at the city camera's half metre a passer-by's face was cut open, and a wall beside the lens.
 pub(crate) fn to_camera(v: &CameraView, aspect: f32, far: f32) -> Camera {
     let f = v.forward.normalize_or(DVec3::Z);
     let yaw = f.x.atan2(-f.z) as f32;
     let pitch = f.y.clamp(-1.0, 1.0).asin() as f32;
-    Camera { fov_y_deg: v.fov_deg as f32, far, roll: v.roll as f32, ..Camera::new(Vec3::new(v.eye.x as f32, v.eye.y as f32, v.eye.z as f32), yaw, pitch, aspect) }
+    Camera { fov_y_deg: v.fov_deg as f32, near: eo_render::camera::INDOOR_NEAR_M, far, roll: v.roll as f32, ..Camera::new(Vec3::new(v.eye.x as f32, v.eye.y as f32, v.eye.z as f32), yaw, pitch, aspect) }
 }
 
 fn percentile(v: &[f64], p: f64) -> f64 {
@@ -4323,8 +4324,6 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                 } else if fixed_view { first.clone() } else { to_camera(&view, aspect, args.far) };
                 let cam = if cockpit {
                     Camera { near: 0.035, ..cam }
-                } else if walk_in && kit_doors.as_ref().is_some_and(|d| d.close_quarters(pos)) {
-                    Camera { near: eo_render::camera::INDOOR_NEAR_M, ..cam }
                 } else {
                     cam
                 };
@@ -6555,15 +6554,6 @@ mod window {
             let mut cam = to_camera(&view, aspect as f32, self.args.far);
             if cockpit { cam.near = 0.035; }
             crate::ocean_habitat::swim_lens(&mut cam, self.player.swim_options.waves && self.player.is_swimming(&self.cw));
-            if self.player.aboard_boat(&self.cw).is_some()
-                || self.player.lift.is_some()
-                || self.player.in_lift_cab(&self.cw)
-                || self.cw.is_underground(pos.x, pos.z, pos.y)
-                || self.world.supermarket.as_ref().is_some_and(|sm| sm.contains_feet(pos))
-                || self.kit_doors.as_ref().is_some_and(|d| d.close_quarters(pos))
-            {
-                cam.near = eo_render::camera::INDOOR_NEAR_M;
-            }
             if let (Some(ph), true) = (self.photo.as_mut(), photo_on) {
                 let mouse = [std::mem::take(&mut self.raw.mouse_dx), std::mem::take(&mut self.raw.mouse_dy)];
                 ph.step(&crate::photo::Feed { held: &self.raw.held, mouse, dt, aspect, anchor: crate::photo::anchor_of(pos), cw: Some(&self.cw) });
@@ -9317,6 +9307,17 @@ mod play_defaults_tests {
 
     fn raw(flags: &[&str]) -> Vec<String> {
         flags.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// Against a wall, a rail or in a crowd the lens comes within a hand's width of a head: at half a
+    /// metre it cut it open and showed the eyes from behind.
+    #[test]
+    fn the_players_lens_cuts_nothing_open() {
+        let view = CameraView { eye: DVec3::ZERO, forward: DVec3::X, fov_deg: 50.0, body_visible: true, roll: 0.0 };
+        let near = f64::from(to_camera(&view, 16.0 / 9.0, 4200.0).near);
+        // (the corner of the picture lies further off than its middle)
+        let corner = near * (1.0 + (25f64.to_radians().tan()).powi(2) * (1.0 + (16f64 / 9.0).powi(2))).sqrt();
+        assert!(corner < eo_player::camera::on_foot::MIN_DISTANCE, "{corner}");
     }
 
     #[test]

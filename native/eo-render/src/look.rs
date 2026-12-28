@@ -4160,6 +4160,25 @@ fn vogel_wgsl(name: &str, n: u32) -> String {
     format!("const {name}: array<vec2<f32>, {n}> = array<vec2<f32>, {n}>({taps});\n")
 }
 
+/// The sun's light this frame. Enclosed under the street its shadow maps are off, and a sun
+/// without shadows lights every face that no indoor volume claims, through the ground.
+fn sun_of_frame(key: [f64; 3], enclosed: bool) -> [f64; 3] {
+    if enclosed { [0.0; 3] } else { key }
+}
+
+#[cfg(test)]
+mod sun_of_frame_tests {
+    #[test]
+    fn a_frame_without_sun_shadows_has_no_sun() {
+        assert_eq!(super::sun_of_frame([2.6, 2.4, 2.1], true), [0.0; 3]);
+        assert_eq!(super::sun_of_frame([2.6, 2.4, 2.1], false), [2.6, 2.4, 2.1]);
+        // the frame that turns the shadows off is the one that gets no sun
+        let (look, lib) = (include_str!("look.rs"), include_str!("lib.rs"));
+        assert!(lib.contains("self.look.set_shadows_suppressed(ug.deep_enclosed || self.planet.is_some());"));
+        assert!(look.contains("key: v4(sun_of_frame(f.key, self.sky.underground_frame().deep_enclosed), exposure),"));
+    }
+}
+
 /// (`--night-photometry`) the look uniform's `fog.z`: the practicals' gain
 /// at the frame's sun, 0 with the switch off (the uniform as before).
 fn night_gain(on: bool, f: &LookFrame) -> f32 {
@@ -7602,7 +7621,7 @@ impl LookGpu {
 
     /// (`--indoor-meter`) How far inside an interior volume the camera stands (0 in none).
     fn eye_in_volumes(&self, eye: [f32; 3]) -> f32 {
-        let share = self.interior_volumes.lock().unwrap().iter().map(|v| v.meter_share(eye)).fold(0.0, f32::max);
+        let share = crate::interior_volumes::eye_share(&self.interior_volumes.lock().unwrap(), eye, self.sky.street_over(eye));
         share.max(self.interior_enclosure.map_or(0.0, |e| e.to_interior_volume().meter_share(eye)))
     }
 
@@ -9015,7 +9034,8 @@ impl LookGpu {
             up: to(up),
             fov_y_deg: cam.fov_y_deg as f64,
             aspect: cam.aspect as f64,
-            near: cam.near as f64,
+            // (the lens may cut nearer than the game's half metre: the rings stay where they are)
+            near: f64::from(cam.near.max(crate::camera::GAME_NEAR_M)),
             far: cam.far as f64,
         };
         let fitted = shadow::fit_cascades(&cc, f.key_dir, self.options.shadow_map);
@@ -9255,7 +9275,9 @@ impl LookGpu {
             // The parked city's depth maps are suppressed in other frames.
             // Keep the strength for a sun ray in a resident regional TLAS.
             key_dir: v4(f.key_dir, if shadows_on || regional && self.options.shadows { f.shadow_strength } else { 0.0 }),
-            key: v4(f.key, exposure), // adapted (f.exposure with every sky stage off)
+            // adapted (f.exposure with every sky stage off). An eye enclosed under the street has no
+            // shadow maps (`set_shadows_suppressed`): there is no sun either, or it lights through the ground
+            key: v4(sun_of_frame(f.key, self.sky.underground_frame().deep_enclosed), exposure),
             rim_dir: v4(f.rim_dir, enc_lanes[7] as f64), // w: (`--interior-pbr`) the enclosure's inverse back, x
             rim: v4(f.rim, enc_lanes[8] as f64), // w: (`--interior-pbr`) its inverse back, z
             // w: the physical daylight's weight (look_light.wgsl: the environment at its own intensity)

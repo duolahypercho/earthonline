@@ -806,7 +806,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
     }
     let rel = world - skyu.eye.xyz;
     let vz = dot(rel, skyu.cam_fwd.xyz);
-    if (vz < skyu.cluster.x || vz > skyu.cluster.y) {
+    if (vz <= 0.0 || vz > skyu.cluster.y) {
         return vec3<f32>(0.0);
     }
     let vx = dot(rel, skyu.cam_right.xyz);
@@ -1726,7 +1726,7 @@ fn gl_enclosure(world: vec3<f32>) -> f32 {
     }
     let rel = world - skyu.eye.xyz;
     let vz = dot(rel, skyu.cam_fwd.xyz);
-    if (vz < skyu.cluster.x || vz > skyu.cluster.y) {
+    if (vz <= 0.0 || vz > skyu.cluster.y) {
         return 1.0;
     }
     let vx = dot(rel, skyu.cam_right.xyz);

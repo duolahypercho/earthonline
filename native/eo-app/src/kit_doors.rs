@@ -29,8 +29,6 @@ const TOUCH_M: f64 = 1.0;
 /// From inside, where the leaf swings to, it starts this far off, clear of its sweep.
 const TOUCH_INSIDE_M: f64 = 1.35;
 const TOUCH_RISE_M: f64 = 0.9;
-/// This near a door of an open house the camera is as close to walls as indoors (m).
-const DOORWAY_M: f64 = 2.5;
 /// A leaf shut by hand opens by itself again once the player has been this far from it (m).
 const AWAY_M: f64 = 2.4;
 /// The swing's length (s), as the Beaver Street door's.
@@ -432,11 +430,6 @@ impl KitDoors {
             let top = e.interior.floors.last().map_or(e.sill, |f| f.0) + ROOM_ABOVE_TOP_FLOOR_M;
             inside(&e.ring, feet.x, feet.z) && depth_inside(e, feet) > ROOM_PAST_LEAF_M && feet.y > bottom && feet.y < top
         })
-    }
-
-    /// Whether `feet` stand in an open house or at one of its doors: the walls are close there.
-    pub fn close_quarters(&self, feet: DVec3) -> bool {
-        self.open.values().any(|h| inside(&h.entry.ring, feet.x, feet.z) || door_distance(&h.entry, feet) < DOORWAY_M)
     }
 
     /// Whether a leaf is swinging now (the player waits for it, playing the door clip).

@@ -1980,7 +1980,7 @@ fn pl_shape(li: SkyLight, l: vec3<f32>, dist: f32, cine: bool) -> f32 {
 fn pl_cluster(world: vec3<f32>) -> vec2<u32> {
     let rel = world - skyu.eye.xyz;
     let vz = dot(rel, skyu.cam_fwd.xyz);
-    if (vz < skyu.cluster.x || vz > skyu.cluster.y) {
+    if (vz <= 0.0 || vz > skyu.cluster.y) {
         return vec2<u32>(0u, 0u);
     }
     let vx = dot(rel, skyu.cam_right.xyz);

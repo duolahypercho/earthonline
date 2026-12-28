@@ -3693,25 +3693,13 @@ impl GateRuntime {
     }
 }
 
-/// Compact street stairwell soffit descriptor for third-person ceiling clearance checks.
-#[derive(Clone, Copy, Debug)]
-struct WellSoffit {
-    p: [f64; 2],
-    u: [f64; 2],
-    r: [f64; 2],
-    half: f64,
-    open: f64,
-    s_end: f64,
-    head_y: f64,
-}
-
 /// Live `--play` controller owning Embarcadero commuters, Clipper balance & kiosk trigger,
 /// automatic walk-up ticketed faregates, smooth Hold-W/S bench sitting, Rapier door
 /// colliders, vertex-animated polycarbonate door leaves, and HUD prompts.
 pub struct SubwayLife {
     live: Option<Vec<GateSample>>,
     roster: SubwayRoster,
-    wells: Vec<WellSoffit>,
+    wells: Vec<eo_landmarks::subway_well::Well>,
     gates: Vec<GateRuntime>,
     sim_clock_s: f64,
     pub has_clipper_card: bool,
@@ -3768,14 +3756,7 @@ impl SubwayLife {
                 Vec::new(),
             )
         };
-        let wells: Vec<WellSoffit> = built
-            .wells
-            .iter()
-            .map(|w| WellSoffit { p: w.p, u: w.u, r: w.r, half: w.half, open: w.open, s_end: w.s_end, head_y: w.head_y })
-            .collect();
-        let mut life = Self::from_parts_with_beacons(roster, leaves, beacons, cw);
-        life.wells = wells;
-        Ok(life)
+        Ok(Self::from_parts_with_beacons(roster, leaves, beacons, cw))
     }
 
     /// Construct from prebuilt roster & door leaves (used both by `new` and unit/integration tests).
@@ -3833,8 +3814,8 @@ impl SubwayLife {
             }
         }
         Self {
+            wells: roster.rail_wells.clone(),
             roster,
-            wells: Vec::new(),
             gates,
             sim_clock_s: 0.0,
             live: None,
@@ -3900,12 +3881,11 @@ impl SubwayLife {
         // Street stairwell wells: open sky over the outdoor stair run, covered soffit past `open`.
         if pos.y > c.level_y + 0.25 {
             for w in &self.wells {
-                let dx = pos.x - w.p[0];
-                let dz = pos.z - w.p[1];
-                let s = dx * w.u[0] + dz * w.u[1];
-                let across = (dx * w.r[0] + dz * w.r[1]).abs();
-                if across <= w.half + 0.85 && s >= -1.0 && s <= w.s_end + 0.75 {
-                    return (s >= w.open - 0.60).then_some(w.head_y);
+                let (s, across) = w.local([pos.x, pos.z]);
+                if across.abs() <= w.half + 0.85 && s >= -1.0 && s <= w.s_end + 0.75 {
+                    // the soffit over this step: the covered run's lowest one lies under the feet of
+                    // whoever has just come in, and the lens went down there with it
+                    return (s >= w.open - 0.60).then(|| w.head_at(s));
                 }
             }
         }
