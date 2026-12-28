@@ -3017,8 +3017,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         let turn = select(q, vec4<f32>(-q.z, q.w, q.x, -q.y), reaching > 0.0);
         c = vec4<f32>(mix(c.rgb, ag_dg_person(lit_g, c.rgb, roof, share, turn), in_cabin), c.a);
         if (skyu.spare.r > 0.0 && distance(look.cam_pos.xyz, in.world) < 2.0) {
-            // (2 lux: the cluster's and screen's light at arm's length)
-            c = vec4<f32>(c.rgb + g.s.albedo * (1.0 - g.s.metal) / LK_PI * (2.0 * in_cabin * dot(skyu.spare.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))) * g.s.ao, c.a);
+            // (the cluster's and screen's light at arm's length: 2 lux on what faces them, ahead of one seated and a
+            // little below. The backs of the hands on the wheel look at the driver, away from it, and take the 6 %
+            // the cabin throws back: lit from every side they glowed in a black car.)
+            let from_dash = 0.06 + 0.94 * max(dot(ag_rotate(vec4<f32>(-q.xyz, q.w), g.s.n), vec3<f32>(0.0, -0.2, 0.98)), 0.0);
+            c = vec4<f32>(c.rgb + g.s.albedo * (1.0 - g.s.metal) / LK_PI * (2.0 * in_cabin * from_dash * dot(skyu.spare.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))) * g.s.ao, c.a);
         }
         seat = vec3<f32>(1.0 - in_cabin, in_cabin * (share.x + share.y), 1.0); // (the traced passes keep out)
     }
