@@ -1177,6 +1177,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
     let lobe = trace_rough;
 // sf:end
+    rt_mirror_rough = rough;
     if (/* lr:legacy */ lobe >= RR_MIRROR) {
         var sample_uv = rt_rand2(gid.xy, u32(rr.cam.w), 0x5bd1e995u);
 // sf:SURFACE_LIGHTING+
@@ -1220,7 +1221,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     // lr:screen         let jitter = lr_noise(gid.xy, u32(rr.cam.w));
     // lr:screen         // lp:observe inspection_route(17u, gid.xy, 1u);
     // lr:screen         let screen = lumen_trace_screen(origin, l, rr.fwd.w, jitter);
-    // lr:screen         if (screen.reason == 1u) {
+    // lr:screen         if (screen.reason == 1u && !rt_lamp_glint(screen.radiance)) {
     // lr:screen             let rgb = lr_limit_ray(max(vec3f(0.), screen.radiance), max(look.key.w, 0.));
     // lr:screen             // lp:observe inspection_route(18u, gid.xy, 1u);
     // lr:screen             // INSPECTOR_REFLECT inspection_path |= 524288u; inspection_result(rgb);
@@ -1351,7 +1352,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cap = max(select(exp_cap * 3.0, rough_cap, rough >= RR_MIRROR), smooth_em * (24.0 * inv_exp));
 // sf:RT_REFINE&INTERIOR_PBR+
     // (`--interior-pbr`) the honed floor's coherent mirror lobe on a lit fixture: its full contrast
-    let floor_em = select(0.0, 1.0 - smoothstep(RR_MIRROR, 0.12, trace_rough), in_int_floor && em_hit);
+    let floor_em = select(0.0, 1.0 - smoothstep(RR_MIRROR, 0.12, trace_rough), in_int_floor && em_hit && fract(rt_water.lamps.y) < 0.1);
     if (floor_em > 0.001) {
         rad = rad * mix(1.0, 5.5, floor_em);
     }
@@ -1852,7 +1853,10 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                         let still = all(abs(f - vec2f(hp)) <= vec2f(0.5));
                         let delta = lk_luma(mean) - mom.y;
                         let consistent = delta * delta <= 4. * spread + 0.01 * mom.y * mom.y;
-                        let keep = select(7., rr.params.w - 1., still && consistent);
+                        // (`--still-settle`, four times the frames) on a still pixel one bright
+                        // ray does not cut the history it is to be averaged into.
+                        let held = consistent || (rr.params.w > 20. && delta > 0.);
+                        let keep = select(7., rr.params.w - 1., still && held);
                         let limit = select(keep, select(3., 0., mom.y <= 1e-6), edited);
 // sf:SURFACE_LIGHTING&!STABLE_REFLECTIONS+
                         let limit = select(7., select(3., 0., mom.y <= 1e-6), edited);

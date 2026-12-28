@@ -11,8 +11,19 @@ pub const SWITCHES: [&str; 2] = ["--listed-lamps-once", "--no-listed-lamps-once"
 /// How far a face's middle may lie from a lamp's tube and be that lamp's face.
 pub const REACH_M: f32 = 0.3;
 
+/// (`--lamps-once-mirrors`, part of the base; lab toggle `lamps_once_mirrors`) The same for the
+/// reflections: off a rough surface a lamp's face is not seen (rt_scene.wgsl `rt_lamp_seen`).
+pub const MIRROR_SWITCHES: [&str; 2] = ["--lamps-once-mirrors", "--no-lamps-once-mirrors"];
+
 pub fn accepts(arg: &str) -> bool {
-    SWITCHES.contains(&arg)
+    SWITCHES.contains(&arg) || MIRROR_SWITCHES.contains(&arg)
+}
+
+/// The card's word: `value`, and a quarter more while the mirrors' rule is in force.
+pub(crate) fn card_word() -> f32 {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| crate::room_base::part(&std::env::args().collect::<Vec<_>>(), MIRROR_SWITCHES[0], MIRROR_SWITCHES[1]));
+    value() as f32 + if crate::lab::toggle_bool("lamps_once_mirrors", asked) { 0.25 } else { 0.0 }
 }
 
 fn requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
@@ -323,6 +334,34 @@ mod tests {
     /// What a gathering ray gets from a face: nothing from a listed one with the switch, so
     /// what reaches a point is its lamp's light alone; a sign keeps its light; a mirror sees
     /// both.
+    /// `rt_lamp_seen` mirrored, and a floor's reflection ray that meets a tube of 30 units once in
+    /// thirty frames against a room of 1: how far the 7 frame history steps.
+    #[test]
+    fn lamps_once_mirrors_leave_a_rough_floor_no_spots() {
+        let seen = |rough: f32| {
+            let t = ((rough - 0.05) / 0.10).clamp(0.0, 1.0);
+            1.0 - t * t * (3.0 - 2.0 * t)
+        };
+        assert_eq!((seen(0.02), seen(0.3)), (1.0, 0.0));
+        let step = |face: f32| {
+            let (mut held, mut most) = (1.0f32, 0.0f32);
+            for frame in 0..600 {
+                let now = if frame % 30 == 0 { face.max(1.0) } else { 1.0 };
+                let next = held + (now - held) / 8.0;
+                if frame >= 300 {
+                    most = most.max((next - held).abs());
+                }
+                held = next;
+            }
+            most
+        };
+        let (before, after) = (step(30.0), step(30.0 * seen(0.2)));
+        println!("a rough floor's largest step: {before:.2} -> {after:.2} of the room's light");
+        assert!(before > 3.0 && after < 0.01);
+        assert!(crate::wgsl!("rt_scene.wgsl").contains("return 1.0 - smoothstep(0.05, 0.15, rt_mirror_rough);"));
+        assert!(accepts("--no-lamps-once-mirrors"));
+    }
+
     #[test]
     fn listed_lamps_once_face_is_dark_to_gathering_rays_alone() {
         let scene = crate::wgsl!("rt_scene.wgsl");
@@ -334,6 +373,7 @@ mod tests {
 const RT_F_LISTED_LAMP: u32 = 2147483648u;
 const RT_F_ADDED_LAMP: u32 = 67108864u;
 const RT_LAMP_FACES: bool = {mirror};
+fn rt_lamp_seen() -> f32 {{ return 1.; }}
 struct RtMat {{ emissive: vec4f, flags: u32 }}
 struct Water {{ lamps: vec4f }}
 var<private> rt_water: Water;

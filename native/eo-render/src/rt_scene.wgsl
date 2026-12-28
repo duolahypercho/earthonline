@@ -2658,13 +2658,30 @@ fn rt_sign_light(e: vec3<f32>, k: f32) -> vec3<f32> {
     return e;
 }
 
+// (`--lamps-once-mirrors`, lamps_once.rs) The roughness of the surface whose reflection ray is out;
+// 0 for a pane, paint and every other mirror.
+var<private> rt_mirror_rough: f32 = 0.0;
+
+// How much of a lamp's face that ray sees: all of it off a mirror, none off a rough surface, whose
+// highlight the lamp of the list draws itself. A rare ray on a small bright face was both a second
+// count of that lamp and a white spot that came and went.
+fn rt_lamp_seen() -> f32 {
+    if (fract(rt_water.lamps.y) < 0.1) { return 1.0; }
+    return 1.0 - smoothstep(0.05, 0.15, rt_mirror_rough);
+}
+
+// A screen hit cannot say whether it is a lamp: a bright one seen by a rough surface asks the ray.
+fn rt_lamp_glint(rgb: vec3<f32>) -> bool {
+    return rt_lamp_seen() < 1.0 && dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * max(look.key.w, 0.15) > 4.0;
+}
+
 fn rt_own_light(m: RtMat) -> vec3<f32> {
     let own = max(m.emissive.rgb, vec3<f32>(0.0));
     // (`--listed-lamps-once`) lamps_once.rs: its lamp is in the list
     if (((m.flags & RT_F_LISTED_LAMP) != 0u && rt_water.lamps.y > .5)
-        || ((m.flags & RT_F_ADDED_LAMP) != 0u && rt_water.lamps.y > 1.5)) { return select(vec3<f32>(0.0), own, RT_LAMP_FACES); }
+        || ((m.flags & RT_F_ADDED_LAMP) != 0u && rt_water.lamps.y > 1.5)) { return select(vec3<f32>(0.0), own * rt_lamp_seen(), RT_LAMP_FACES); }
     if ((m.flags & RT_F_TRUE_NITS) == 0u) { return own; }
-    return select(vec3<f32>(0.0), own * rt_water.lamps.x, RT_LAMP_FACES);
+    return select(vec3<f32>(0.0), own * (rt_water.lamps.x * rt_lamp_seen()), RT_LAMP_FACES);
 }
 
 // (`--rt-emissive-bounce`) Extract physical linear HDR emissive radiance from a static
