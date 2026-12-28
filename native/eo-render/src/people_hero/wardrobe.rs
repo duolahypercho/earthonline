@@ -58,8 +58,9 @@ pub(super) fn report(draws: &[ActiveHeroDraw], instances: &[HeroInstanceData]) -
 /// Preserve the live pass's own cloth roughness, weave, AO and shell shape.
 pub(super) fn source(on: bool) -> String {
     const SIGNATURE: &str = "fn hero_cloth_color(base: vec3f, slot: u32, uv: vec2f, rest: vec3f, dist: f32, flags: u32) -> vec3f";
+    const OWN: &str = "fn hero_unique(base: vec3f, slot: u32, hair: bool, skin: bool) -> vec3f";
     if !on {
-        return format!("{SIGNATURE} {{ return base; }}");
+        return format!("{SIGNATURE} {{ return base; }}\n{OWN} {{ return base; }}");
     }
     let shared = crate::people_surface::wardrobe(crate::wgsl!("../wardrobe.wgsl").to_string(), crate::people_surface::on());
     let (fabric, _) = shared.split_once("// Redistribute the key").expect("wardrobe fabric section");
@@ -72,6 +73,14 @@ pub(super) fn source(on: bool) -> String {
     let code = u32(outfit.w);
     if ((flags & {mask}u) != 0u) {{
         return resident_fabric(base, code, uv, rest - outfit.xyz, dist);
+    }}
+    return base;
+}}
+{OWN} {{
+    let code = u32(hframe.outfits[slot].w);
+    if (UNIQUE_PEOPLE && code != 0u) {{
+        if (hair) {{ return unique_hair(base, code); }}
+        if (skin) {{ return unique_skin(base, code); }}
     }}
     return base;
 }}

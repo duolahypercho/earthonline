@@ -866,6 +866,11 @@ fn draw_source_of(people: bool, vehicles: bool) -> String {
         if (role != 0u) {
             s.albedo = alb.rgb;
             // RESIDENT_CLOTH_DYE
+            // (`--people-unique`) this person's own hair colour and skin tone
+            if (UNIQUE_PEOPLE && a.color != 0u) {
+                if (role == 6u || role == 7u) { s.albedo = unique_hair(alb.rgb, code); }
+                else if (role >= 1u && role <= 3u) { s.albedo = unique_skin(s.albedo, code); }
+            }
             if (AG_PORTRAIT_PIGMENT && (m.flags & AG_FITTED_HEAD) != 0u && (role == 6u || role == 7u)) {
                 if (role == 7u) {
                     // The thin brow and lash ribbons share the scalp swatch.

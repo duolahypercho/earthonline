@@ -270,3 +270,46 @@ fn resident_fabric(base: vec3f, code: u32, uv: vec2f, p: vec3f, dist: f32) -> ve
     let collar = select(0.0, rib, (kind & 1u) == 0u);
     return clamp(mix(dyed, pale, 0.64 * max(collar, panel) * fade), vec3f(PEOPLE_CLOTH_DARKEST), vec3f(PEOPLE_CLOTH_LIGHTEST));
 }
+
+// (`--people-unique`, eo-agents unique.rs) Each person's own hair colour and
+// skin tone, from the clothing code. Ages: San Francisco adults, about 34 %
+// 18-34, 27 % 35-49, 21 % 50-64, 18 % over 64 (US Census ACS, rounded). Grey:
+// Panhard, Lozano and Loussouarn, British Journal of Dermatology 167 (2012):
+// some grey in 74 % of people 45 to 65, about a quarter of the head on average.
+// The natural colours' shares go with how dark the face's own groom is, so no
+// dark face turns blond; those shares are a model, not a count.
+const UNIQUE_PEOPLE: bool = false;
+
+fn unique_draw(code: u32, salt: u32) -> f32 {
+    var x = (code ^ (salt * 0x9e3779u)) * 0x2c1b3c6du;
+    x = (x ^ (x >> 12u)) * 0x297a2d39u;
+    return f32((x ^ (x >> 15u)) >> 8u) / 16777216.0;
+}
+
+fn unique_hair(base: vec3f, code: u32) -> vec3f {
+    let own = dot(base, vec3f(0.2126, 0.7152, 0.0722));
+    let c = unique_draw(code, 1u);
+    // black, dark brown, brown, light brown, auburn, blond
+    var colour = vec3f(0.006, 0.005, 0.004);
+    let cut = select(select(vec3f(0.20, 0.48, 0.77), vec3f(0.30, 0.75, 0.93), own < 0.045), vec3f(0.62, 0.92, 1.0), own < 0.022);
+    if (c >= cut.z) { colour = select(vec3f(0.11, 0.070, 0.038), vec3f(0.30, 0.21, 0.10), own >= 0.045 && c >= 0.83); }
+    else if (c >= cut.y) { colour = vec3f(0.050, 0.030, 0.018); }
+    else if (c >= cut.x) { colour = vec3f(0.018, 0.012, 0.008); }
+    if (own >= 0.045 && c >= 0.77 && c < 0.83) { colour = vec3f(0.090, 0.030, 0.015); }
+    let age = unique_draw(code, 2u);
+    var share = 0.02;
+    var most = 0.2;
+    if (age >= 0.82) { share = 0.90; most = 1.0; }
+    else if (age >= 0.61) { share = 0.70; most = 0.7; }
+    else if (age >= 0.34) { share = 0.25; most = 0.35; }
+    if (unique_draw(code, 3u) < share) {
+        colour = mix(colour, vec3f(0.36, 0.35, 0.33), most * (0.25 + 0.75 * unique_draw(code, 4u)));
+    }
+    return colour;
+}
+
+// A tenth lighter to an eighth darker than the face's own skin.
+fn unique_skin(skin: vec3f, code: u32) -> vec3f {
+    let t = unique_draw(code, 5u) - 0.55;
+    return clamp(skin * (vec3f(1.0) + t * vec3f(0.22, 0.25, 0.27)), vec3f(0.0), vec3f(0.6));
+}

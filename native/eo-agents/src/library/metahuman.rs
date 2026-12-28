@@ -275,7 +275,9 @@ impl LocalCast {
         if hero {
             flags |= M_HERO_HEAD;
         }
-        if matches!(self, Self::Residents(Some(_)) | Self::Profiles(_)) && role == crate::M_ROLE_CLOTH {
+        if (matches!(self, Self::Residents(Some(_)) | Self::Profiles(_)) || crate::unique::on() && matches!(self, Self::Residents(_)))
+            && role == crate::M_ROLE_CLOTH
+        {
             flags |= crate::M_RESIDENT_DYE;
         }
         flags

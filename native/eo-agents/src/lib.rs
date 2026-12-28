@@ -26,6 +26,7 @@ pub mod feed;
 pub mod gait;
 pub mod hero_locomotion; // (`--hero-locomotion`) 6-layer motion matching, inertialization, stride/orientation warping, world foot-lock & spine inertia
 pub mod interp; // (eo-app `--no-agent-interp`) the movers drawn at the display time between the feed's builds
+pub mod unique;
 pub mod wardrobe;
 pub mod humans;
 mod portrait_hair;

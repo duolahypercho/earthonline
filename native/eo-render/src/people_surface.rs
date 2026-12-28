@@ -31,6 +31,7 @@ pub(crate) fn contact(source: String, on: bool) -> String {
 
 /// The wardrobe's text with the cloth's range narrowed or left.
 pub(crate) fn wardrobe(source: String, on: bool) -> String {
+    let source = eo_agents::unique::wardrobe(source); // (`--people-unique`)
     if !on {
         return source;
     }

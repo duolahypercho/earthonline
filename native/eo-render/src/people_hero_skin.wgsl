@@ -581,6 +581,9 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         }
     }
 
+    // (`--people-unique`)
+    out.albedo = hero_unique(out.albedo, slot, role == HERO_ROLE_HAIR || role == HERO_ROLE_BROW_LASH,
+        role >= HERO_ROLE_FACE_SKIN && role <= HERO_ROLE_LIPS);
     let is_face_or_lip = role == HERO_ROLE_FACE_SKIN || role == HERO_ROLE_LIPS;
     let baked_cav = hskin_fill_visibility(in.head_local_ao.w, is_face_or_lip);
     out.ao = clamp(out.ao * baked_cav * collar_ao, select(0.42, 0.36, is_face_or_lip), 1.0);
