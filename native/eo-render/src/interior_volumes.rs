@@ -522,14 +522,47 @@ fn sealed_holds(v: &InteriorVolume, p: [f32; 3], m: f32) -> bool {
     oe[2] > 0.0 && oe[3] > 0.0 && q[0] >= -m && q[1] >= -m && q[0] <= oe[2] + m && q[1] <= oe[3] + m
 }
 
+/// `iv_through_opening`, mirrored (`IV_ROOM_BASE` is room_base.rs's).
+#[cfg(test)]
+fn through_opening(v: &InteriorVolume, a: [f32; 3], b: [f32; 3]) -> bool {
+    let (yb, oe, ib) = (v.y_bounds_flags, v.origin_extent, v.inv_basis);
+    if yb[2].max(0.0).round() as u32 & crate::room_base::IV_ROOM_BASE == 0 {
+        return false;
+    }
+    let local = |p: [f32; 3]| {
+        let d = [p[0] - oe[0], p[2] - oe[1]];
+        [d[0] * ib[0] + d[1] * ib[1], p[1], d[0] * ib[2] + d[1] * ib[3]]
+    };
+    let (p, q) = (local(a), local(b));
+    let d: [f32; 3] = std::array::from_fn(|k| q[k] - p[k]);
+    let (lo, hi) = ([0.0, yb[0], 0.0], [oe[2], yb[1], oe[3]]);
+    let t: [f32; 3] = std::array::from_fn(|k| if d[k].abs() > 1e-6 { ((if d[k] > 0.0 { hi[k] } else { lo[k] }) - p[k]) / d[k] } else { 2.0 });
+    let out = t[0].min(t[1]).min(t[2]);
+    if out > 1.0 || t[1] <= t[0].min(t[2]) {
+        return false;
+    }
+    let side = if t[2] < t[0] { usize::from(d[2] > 0.0) } else { 2 + usize::from(d[0] > 0.0) };
+    if v.portal_rect[2].max(0.0).round() as u32 & (1 << side) == 0 {
+        return false;
+    }
+    let hit: [f32; 3] = std::array::from_fn(|k| p[k] + d[k] * out.max(0.0));
+    let (span, tall) = (v.haze_params[side] as u32, v.probe_box_max[3] as u32);
+    let along = if side >= 2 { hit[2] / oe[3] } else { hit[0] / oe[2] };
+    let up = (hit[1] - yb[0]) / (yb[1] - yb[0]).max(0.01);
+    along >= (span >> 12) as f32 / 4095.0 && along <= (span & 4095) as f32 / 4095.0
+        && up >= (tall >> 12) as f32 / 4095.0 && up <= (tall & 4095) as f32 / 4095.0
+}
+
 /// `iv_lamp_shares`, mirrored: does `lamp` light a surface at `p`?
 #[cfg(test)]
-fn lamp_shares_space(all: &[InteriorVolume], p: [f32; 3], lamp: [f32; 3], practical: bool) -> bool {
-    if all.iter().any(|v| sealed_holds(v, p, 0.05)) {
-        all.iter().any(|v| sealed_holds(v, p, 0.05) && sealed_holds(v, lamp, 0.1))
-    } else {
-        !practical || !all.iter().any(|v| sealed_holds(v, lamp, 0.05))
-    }
+pub(crate) fn lamp_shares_space(all: &[InteriorVolume], p: [f32; 3], lamp: [f32; 3], practical: bool) -> bool {
+    let at = |q| all.iter().find(|v| sealed_holds(v, q, 0.05));
+    let same = |a: &InteriorVolume, b: &InteriorVolume| a.probe_box_min[..3] == b.probe_box_min[..3] && a.probe_box_max[..3] == b.probe_box_max[..3];
+    let Some(room) = at(p) else {
+        return !practical || at(lamp).is_none_or(|from| through_opening(from, lamp, p));
+    };
+    all.iter().any(|v| sealed_holds(v, lamp, 0.1) && (same(room, v) || sealed_holds(v, p, 0.05)))
+        || (through_opening(room, p, lamp) && at(lamp).is_none_or(|from| through_opening(from, lamp, p)))
 }
 
 #[cfg(test)]
@@ -544,6 +577,7 @@ mod tests {
             origin_extent: [x, 0.0, 4.0, 4.0],
             inv_basis: [1.0, 0.0, 0.0, 1.0],
             y_bounds_flags: [0.0, 2.6, (IV_SEAL_SUN | IV_SEAL_SKY) as f32, 0.5],
+            probe_box_min: [x, 0.0, 0.0, -1.0],
             ..bytemuck::Zeroable::zeroed()
         };
         let all = [room(0.0), room(4.6)];

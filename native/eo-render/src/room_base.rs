@@ -2033,6 +2033,48 @@ mod tests {
         assert!(unlit.is_empty(), "rooms with no lamp: {unlit:#?}");
     }
 
+    /// (`--true-sources`) Which lamp lights what, for one 4 x 4 x 2.6 m room with a door
+    /// (front, x 1.0-1.9, to 2.1 m) and, in the second, a window (front, x 1.5-2.5, 0.9-2.1 m).
+    #[test]
+    fn a_lamp_passes_a_wall_only_by_its_openings() {
+        use crate::interior_volumes::lamp_shares_space;
+        let rect = |x0: f64, x1: f64, y0: f64, y1: f64| vec![[x0, y0, 0.0], [x1, y0, 0.0], [x0, y1, 0.0], [x1, y1, 0.0]];
+        let base = RoomSpec { across: [1.0, 0.0], back: [0.0, 1.0], size: [4.0, 4.0], floor: 0.0, top: 2.6, ..RoomSpec::default() };
+        let make = |holes: &[Vec<[f64; 3]>]| vec![base.with_openings(holes).marked(None, true).unwrap()];
+        let sealed = make(&[]);
+        let door = make(&[rect(1.0, 1.9, 0.0, 2.1)]);
+        let window = make(&[rect(1.5, 2.5, 0.9, 2.1)]);
+        let own = [2.0, 2.4, 2.0];
+        let porch = [1.45, 2.0, -0.5];
+        let street = [2.0, 1.5, -2.0];
+        let (hall, side, mid, step, far_step) = ([1.45, 0.0, 0.8], [3.5, 0.0, 0.8], [2.0, 1.5, 2.0], [1.45, 0.0, -0.8], [3.8, 0.0, -0.3]);
+        // (room, surface, lamp, a room's fitting, lit)
+        let table: [(&str, &[InteriorVolume], [f32; 3], [f32; 3], bool, bool); 12] = [
+            ("sealed, street lamp on the floor", &sealed, hall, street, false, false),
+            ("sealed, room lamp on the doorstep", &sealed, step, own, true, false),
+            ("door, porch lamp on the hall floor", &door, hall, porch, true, true),
+            ("door, porch lamp past the jamb", &door, side, porch, true, false),
+            ("door, room lamp on the doorstep", &door, step, own, true, true),
+            ("door, room lamp beside the door", &door, far_step, own, true, false),
+            ("window, street lamp at sill height", &window, mid, street, false, true),
+            ("window, street lamp under the sill", &window, [2.0, 0.0, 0.3], street, false, false),
+            ("window, room lamp on the far pavement", &window, [2.0, 0.0, -8.0], own, true, true),
+            ("window, room lamp under the sill", &window, [2.0, 0.0, -0.4], own, true, false),
+            ("its own lamp", &sealed, side, own, true, true),
+            ("next room in the same volume (not told apart)", &sealed, [0.3, 1.0, 3.7], [3.7, 2.4, 0.3], true, true),
+        ];
+        for (name, room, p, lamp, fitting, lit) in table {
+            assert_eq!(lamp_shares_space(room, p, lamp, fitting), lit, "{name}");
+        }
+        // two boxes of one room share its reflection box and its lamps
+        let probe = Some(([0.0; 3], [8.0, 2.6, 4.0]));
+        let east = RoomSpec { origin: [4.0, 0.0], ..base };
+        let two = [base.marked(probe, true).unwrap(), east.marked(probe, true).unwrap()];
+        assert!(lamp_shares_space(&two, [1.0, 0.0, 2.0], [6.0, 2.4, 2.0], true));
+        let apart = [base.marked(None, true).unwrap(), east.marked(None, true).unwrap()];
+        assert!(!lamp_shares_space(&apart, [1.0, 0.0, 2.0], [6.0, 2.4, 2.0], true), "the neighbour's");
+    }
+
     #[test]
     fn moving_rooms_stand_where_their_carriers_do() {
         // a fishing boat heading east (+x): the bow that way, the wheelhouse forward of the middle
