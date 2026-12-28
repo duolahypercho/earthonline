@@ -141,7 +141,7 @@ pub(super) fn parse(c: &Value) -> Result<Option<Spec>> {
     Ok(Some(Spec { car, mount, track }))
 }
 
-fn model(name: Option<&str>) -> Result<VehicleModel> {
+pub(super) fn model(name: Option<&str>) -> Result<VehicleModel> {
     Ok(match name.unwrap_or("sedan") {
         "sedan" => VehicleModel::Sedan,
         "hatchback" => VehicleModel::Hatchback,

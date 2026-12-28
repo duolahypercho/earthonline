@@ -32,6 +32,8 @@
 //! `water_clock` sets the sea's clock at the first frame (s; a still's `water_clock`), so that a chosen
 //! wave passes in the shot.
 //! `house_door_at_s` opens the furnished house's front door (`--beaver-house`) that many seconds in.
+//! `"player"` plays the game itself and films it with play's camera (clip_foot.rs; the keys
+//! then give only the lens and where the bench streams in).
 //! `near` is the near plane (m), for a camera indoors. With `"walker": true`
 //! the eye is a person's on foot (or the eye's height in metres, 1.7 without one): walk-in houses open round them and the front
 //! door swings as they reach it, as in play. `"moves": [{"at_s": 40.8, "part":
@@ -42,7 +44,7 @@
 //! looking toward its nose (+Z), +Y up. Cars count from the front at zero.
 
 use super::shots::{self, Io, WATER_CLOCK_S};
-use super::{clip_drive, clip_hud};
+use super::{clip_drive, clip_foot, clip_hud};
 use super::{read_color, write_png};
 use anyhow::{Context, Result, anyhow, bail};
 use eo_render::camera::Camera;
@@ -84,6 +86,8 @@ struct Clip {
     dog_walk: Option<([f64; 2], [f64; 2], f64)>,
     /// (`player_car`, `mount`, `track`) The player's own car (clip_drive.rs).
     drive: Option<clip_drive::Spec>,
+    /// (`player`) One person playing (clip_foot.rs).
+    foot: Option<clip_foot::Spec>,
     /// (`hud`) The game's HUD over the written frames.
     hud: bool,
     /// (`water_clock`) The sea's clock at the first frame, s.
@@ -470,6 +474,10 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
         if drive.is_some() && (ride.is_some() || anchor.is_some() || train_car.is_some() || walker.is_some() || track_creature.is_some()) {
             bail!("clip {name}: player_car cannot be combined with ride, anchor, train_car, walker or track_creature");
         }
+        let foot = clip_foot::parse(&c).with_context(|| format!("clip {name}"))?;
+        if foot.is_some() && (drive.is_some() || ride.is_some() || anchor.is_some() || train_car.is_some() || walker.is_some() || track_creature.is_some()) {
+            bail!("clip {name}: player cannot be combined with player_car, ride, anchor, train_car, walker or track_creature");
+        }
         let hud = match c.get("hud") {
             None | Some(Value::Null) => false,
             Some(v) => v.as_bool().ok_or_else(|| anyhow!("clip {name}: hud is true or false"))?,
@@ -482,7 +490,7 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
             None => None,
             Some(t) => Some(t.as_f64().filter(|t| t.is_finite() && *t >= 0.0).ok_or_else(|| anyhow!("clip {name}: water_clock is not 0 or more"))?),
         };
-        out.push(Clip { water_clock, flock, dog_walk, house_door, hour_end, drive, hud, name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
+        out.push(Clip { water_clock, flock, dog_walk, house_door, hour_end, drive, foot, hud, name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
     }
     Ok(out)
 }
@@ -608,7 +616,17 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         crate::ocean_habitat::dive_lens(world, &mut cam);
         Ok(cam)
     };
+    // (`player`) the game played: settled where it starts, its camera the clip's
+    let mut foot = c.foot.clone().map(|spec| clip_foot::Foot::start(world, io.args, spec, f64::from(aspect))).transpose().with_context(|| format!("clip {}", c.name))?;
     let cam0 = held(cam_at(0, io.agents.trains.as_ref())?, &drive);
+    let cam0 = match &mut foot {
+        Some(f) => {
+            io.settle(&f.camera(far), timeout)?;
+            f.settle(io, timeout).with_context(|| format!("clip {}", c.name))?;
+            f.camera(far)
+        }
+        None => cam0,
+    };
     io.renderer.look.sky.car_fx.set(&io.ctx.device, glam::Mat4::IDENTITY, &[]); // none left from a clip that failed
     // (`focus_m`, `f_number`) the clip's lens; a key without a distance focuses the car, or the aim
     let marks: Vec<(f64, Option<f64>, f64)> = c.keys.iter().filter_map(|k| k.stop.map(|f| (k.t, k.focus, f))).collect();
@@ -619,8 +637,13 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         };
         eo_render::cine_post::lens_at(&marks, t, aim)
     };
+    // (`player`) the same lens, focused on the body seen or on what is ahead
+    let foot_lens = |t: f64, f: &clip_foot::Foot, cam: &Camera| eo_render::cine_post::lens_at(&marks, t, f.distance(cam.eye.as_dvec3()));
     let narrow = |l: Option<(f64, f64)>| l.map(|(m, f)| (m as f32, f as f32));
-    io.renderer.look.set_clip_lens(narrow(lens_at(t0k, &cam0, &drive)));
+    io.renderer.look.set_clip_lens(narrow(match &foot {
+        Some(f) => foot_lens(t0k, f, &cam0),
+        None => lens_at(t0k, &cam0, &drive),
+    }));
     let seq = dir.join(&c.name);
     std::fs::create_dir_all(&seq)?;
     eprintln!("clip: {}: {frames} frames at 60 Hz, writing every {every}", c.name);
@@ -639,6 +662,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     if let Some(d) = &mut drive {
         d.draw(&mut io.agents);
         io.agents.hide_near = d.clear.clone();
+    }
+    if let Some(f) = &mut foot {
+        f.draw(&mut io.agents);
     }
     let agents = io.place_agents(focus, &cam0);
     io.agents.set_fauna_player(None);
@@ -724,7 +750,8 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     };
     // who the camera path walks into or right up to is left out for the whole clip
     let path = (0..=frames).map(|i| cam_at(i, io.agents.trains.as_ref()).map(|cam| (cam.eye, cam.forward()))).collect::<Result<Vec<_>>>()?;
-    io.agents.shot_crowd = Some(eo_agents::attached::ShotCrowd::new(path));
+    // (`player`: nobody is left out; the player meets whoever is there)
+    io.agents.shot_crowd = foot.is_none().then(|| eo_agents::attached::ShotCrowd::new(path));
     for i in 0..=frames {
         let due = t0 + Duration::from_secs_f64(i as f64 / 60.0);
         let now = Instant::now();
@@ -748,6 +775,13 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             io.renderer.look.set_time_of_day_smooth(eo_render::smooth_time::eased_hour(c.hour, end, clip_t, c.seconds));
         }
         let mut cam = held(cam_at(i, io.agents.trains.as_ref())?, &drive);
+        if let Some(f) = &mut foot {
+            if i > 0 {
+                f.step(io)?;
+            }
+            f.draw(&mut io.agents);
+            cam = f.camera(far);
+        }
         if c.rail_time.is_some() {
             io.agents.rail_view_time = Some(rail_at(i));
             crate::subway_life::sync_capture_faregates(
@@ -836,7 +870,10 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         {
             io.renderer.write_vertices(&io.ctx.queue, at, &v);
         }
-        let lens = lens_at(t0k + clip_t, &cam, &drive);
+        let lens = match &foot {
+            Some(f) => foot_lens(t0k + clip_t, f, &cam),
+            None => lens_at(t0k + clip_t, &cam, &drive),
+        };
         io.renderer.look.set_clip_lens(narrow(lens));
         if let Some((at, door, cw)) = &mut house_door {
             door.swing(clip_t >= *at);
@@ -852,9 +889,15 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         if let Some(w) = &mut walker {
             w.before(io, &cam, clip_t, &c.moves);
         }
+        if let Some(f) = &mut foot {
+            f.before_pump(io, &cam);
+        }
         let pf = io.models.pump(io.ctx, io.renderer, io.world, &cam)?;
         if let Some(w) = &mut walker {
             w.after(io);
+        }
+        if let Some(f) = &mut foot {
+            f.after_pump(io);
         }
         if io.props.on {
             io.props.pump(io.ctx, io.renderer, &mut io.models.uploads, cam.eye, Some(io.agents.sim_time), 1.0 / 60.0);
@@ -956,6 +999,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             if let Some((at, heading, kmh)) = drive.as_ref().map(|d| d.state()) {
                 record["player_car"] = json!({ "at": at, "heading_deg": heading.to_degrees().rem_euclid(360.0), "kmh": kmh });
             }
+            if let Some(f) = &foot {
+                record["player"] = f.record();
+            }
             if let Some(tr) = &drs_hitch {
                 let st = io.renderer.drs_stats();
                 let act = io.renderer.drs_active_size();
@@ -1000,6 +1046,13 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     io.agents.set_fauna_staged(None);
     io.agents.set_clip_dog(None, 0.0, focus);
     io.agents.rail_view_time = None;
+    if let Some(f) = &foot {
+        if let Err(e) = f.finished() {
+            eprintln!("clip {}: {e}", c.name);
+        }
+        io.models.set_open_doors(None, None);
+        crate::house_items::forget_walker(io.models.items.as_mut());
+    }
     if drive.is_some() {
         io.agents.hide_near.clear();
         io.renderer.look.sky.car_fx.set(&io.ctx.device, glam::Mat4::IDENTITY, &[]);

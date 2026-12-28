@@ -3139,7 +3139,7 @@ fn player_view(player: &mut Player, cw: &CollisionWorld, world: &World, eye_came
     player_view_ext(player, cw, world, eye_camera, false, None, false, dt, aspect)
 }
 
-fn player_view_ext(
+pub(crate) fn player_view_ext(
     player: &mut Player,
     cw: &CollisionWorld,
     world: &World,
@@ -3234,7 +3234,7 @@ fn workshop_view(view: &mut CameraView, player: &Player, cw: &CollisionWorld, li
 }
 
 /// The player's view as the renderer's camera.
-fn to_camera(v: &CameraView, aspect: f32, far: f32) -> Camera {
+pub(crate) fn to_camera(v: &CameraView, aspect: f32, far: f32) -> Camera {
     let f = v.forward.normalize_or(DVec3::Z);
     let yaw = f.x.atan2(-f.z) as f32;
     let pitch = f.y.clamp(-1.0, 1.0).asin() as f32;
