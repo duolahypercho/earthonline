@@ -4721,7 +4721,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     // (lab `wet_debug`) wet ground by class: red asphalt, green sidewalk, blue
     // wet film, yellow other; the bands step with each triangle's own tilt
-    if (SF_STANDING_WATER && skyu.more2.x < 0.0 && ng.y > 0.9) {
+    if (SF_STANDING_WATER && skyu.more2.x < 0.0 && skyu.more2.x > -1.5 && ng.y > 0.9) {
         var tag = vec3<f32>(1.0, 0.9, 0.0);
         if (s.env == ENV_ASPHALT) { tag = vec3<f32>(1.0, 0.0, 0.0); }
         if (s.env == ENV_SIDEWALK) { tag = vec3<f32>(0.0, 1.0, 0.0); }

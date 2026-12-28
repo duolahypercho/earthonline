@@ -359,6 +359,8 @@ pub fn more2(sun_y: f64) -> [f32; 4] {
     } else {
         crate::lab::toggle_u32("wet_streaks", 160).min(400) as f32 / 100.0
     };
+    // (`--true-wet-streaks`, true_streaks.rs) -2: no gain, its own rule
+    let wet = if wet >= 0.0 && crate::true_streaks::on() { -2.0 } else { wet };
     let sunset = strength("true_sunset", eo_look::phys::true_sunset_on()).min(1.0);
     let homes = sunset * home_lights_share(sun_y.clamp(-1.0, 1.0).asin().to_degrees()) as f32;
     [wet, strength("sun_exposure", sun_exposure_on()).min(1.0), homes, sunset]
