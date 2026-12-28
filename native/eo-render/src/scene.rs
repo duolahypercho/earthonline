@@ -74,6 +74,9 @@ pub const LOD_LANDMARK_NEAR: u32 = 10;
 pub const LOD_LANDMARK_FAR: u32 = 11;
 /// The full material part within 120 m of its bounds, then the coarse mesh.
 pub const LOD_AUTHORED_DETAIL: u32 = 12;
+/// (`--thin-fade`) a landmark's members narrower than eo-landmarks
+/// `FINE_WIDTH_M`: near, and only while that width covers a pixel.
+pub const LOD_LANDMARK_FINE: u32 = 13;
 /// Batched 4x4 street super-tile far strips: selected while its super-group is at level 1.
 pub const LOD_STREET_SUPER_FAR: u32 = 13;
 /// Batched 4x4 street super-tile coarse strips: selected while its super-group is at level 2.

@@ -925,6 +925,8 @@ pub fn append_with_water_profiles(
                 continue;
             }
             let (kind, role) = match d.role {
+                // (`--thin-fade`) thin members: drawn while their width covers a pixel
+                Role::Near if d.key.ends_with("-fine") => (ObjectKind::Landmark, crate::scene::LOD_LANDMARK_FINE),
                 Role::Near if d.key != "skirt" => (ObjectKind::Landmark, crate::scene::LOD_LANDMARK_NEAR),
                 Role::Near => (ObjectKind::LandmarkNoShadow, crate::scene::LOD_LANDMARK_NEAR),
                 Role::Far => (ObjectKind::LandmarkNoShadow, crate::scene::LOD_LANDMARK_FAR),

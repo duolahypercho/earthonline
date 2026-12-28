@@ -1836,7 +1836,7 @@ pub fn static_object_traced(o: &GpuObject) -> bool {
     match o.kind & 255 {
         1 => true,
         6 | 7 | 11 | 12 => role == LOD_STREET_FAR || role == LOD_ALWAYS,
-        9 | 10 => role == LOD_LANDMARK_NEAR || role == LOD_ALWAYS,
+        9 | 10 => role == LOD_LANDMARK_NEAR || role == LOD_ALWAYS || role == crate::scene::LOD_LANDMARK_FINE,
         0 => role == LOD_ALWAYS,
         _ => false,
     }
