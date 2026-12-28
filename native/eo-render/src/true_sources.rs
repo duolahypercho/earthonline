@@ -67,6 +67,10 @@ mod tests {
         assert_eq!(patched(text, false), text);
         assert!(patched(text, true).contains("const TRUE_SOURCES: bool = true;"));
         assert!(!accepts("--true-source") && accepts("--no-true-sources"));
+        // a lamp's face past the old clamps (6 diffuse, 16 specular) reaches the ray whole
+        let rt = include_str!("rt_scene.wgsl");
+        let (lamp, clamp) = (rt.find("    if (TRUE_SOURCES) {\n        return em;").unwrap(), rt.find("return rt_emissive_soft_clamp(em * gain").unwrap());
+        assert!(lamp < clamp);
         assert_eq!(uniform(), [0.0; 4]);
         let mut all = [[1.0f32; 4]; 6];
         let [a, k, s, g, r, sh] = &mut all;
