@@ -323,3 +323,19 @@ mod true_sources_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod wall_takeover_tests {
+    /// (`--true-sources`) A front past the frame list's reach takes the map's lamp light; the
+    /// ground's rule (look_light.wgsl `lk_far_street_light`) and the wall's are one.
+    #[test]
+    fn fronts_past_the_lists_reach_take_the_maps_lamps() {
+        let share = |d: f32, reach: f32| {
+            let x = ((d - 0.85 * reach) / (0.15 * reach)).clamp(0.0, 1.0);
+            x * x * (3.0 - 2.0 * x)
+        };
+        assert_eq!((share(100.0, 400.0), share(400.0, 400.0), share(900.0, 400.0)), (0.0, 1.0, 1.0));
+        let shader = crate::wgsl!("look_light.wgsl");
+        assert_eq!(shader.matches("smoothstep(0.85 * reach, reach, distance(world, skyu.eye.xyz))").count(), 2);
+    }
+}
