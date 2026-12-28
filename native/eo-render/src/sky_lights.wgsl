@@ -875,9 +875,10 @@ fn lt_car_signal_spill(a: LtAgent, m: LtModel, head: vec3<f32>) {
         l.intensity = 0.5 * cd * lt.scale.y / RL_LOW_BEAM_PEAK_CD;
         l.color = select(vec3<f32>(2.1, 0.77, 0.0), vec3<f32>(0.98, 1.0, 1.02), k >= 4u);
         l.range = 9.0;
-        l.dir = vec3<f32>(0.0, -1.0, 0.0);
-        l.cos_outer = -1.0;
-        l.cos_inner = 1.0;
+        // that half space, tipped to the road: none of it falls back on the car's own body
+        l.dir = normalize(lt_rotate(a.rot, vec3<f32>(0.0, -0.18, select(-1.0, 1.0, front))));
+        l.cos_outer = 0.0;
+        l.cos_inner = 0.6;
         l.kind = 2u;
         l.size = 0.01;
         l.pad = 0.0;

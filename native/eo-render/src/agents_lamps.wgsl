@@ -199,9 +199,10 @@ fn lt_signal_lights(a: LtAgent, m: LtModel, parked: bool) {
             l.intensity = scale_cd * select(160.0, 240.0, hazards) * blink;
             l.color = LT_STROBE_AMBER;
             l.range = select(5.2, 6.5, hazards);
-            l.dir = vec3<f32>(0.0, -1.0, 0.0);
-            l.cos_outer = -1.0;
-            l.cos_inner = 1.0;
+            // away from the car, tipped to the road: none of it falls back on its own body
+            l.dir = normalize(lt_rotate(a.rot, vec3<f32>(0.0, -0.18, -1.0)));
+            l.cos_outer = 0.0;
+            l.cos_inner = 0.6;
             l.kind = 2u;
             l.size = 0.015;
             l.pad = 0.0;
@@ -224,8 +225,8 @@ fn lt_signal_lights(a: LtAgent, m: LtModel, parked: bool) {
         l.color = LT_STROBE_WHITE;
         l.range = 7.0;
         l.dir = normalize(lt_rotate(a.rot, vec3<f32>(0.0, -0.18, -1.0)));
-        l.cos_outer = -1.0;
-        l.cos_inner = 1.0;
+        l.cos_outer = 0.0;
+        l.cos_inner = 0.6;
         l.kind = 2u;
         l.size = 0.015;
         l.pad = 0.0;
