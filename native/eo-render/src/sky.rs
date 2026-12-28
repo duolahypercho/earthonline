@@ -1353,11 +1353,7 @@ fn rain_vel_fs(in: FxOut) -> @location(0) vec4<f32> {
 
 pub(crate) fn fx_source(common: &str) -> String {
     let mv = if crate::look::shader_features().motion_vectors { RAIN_VEL_FS_WGSL } else { "" };
-    let mut fx = crate::look::sf_select(crate::wgsl!("sky_fx.wgsl"));
-    if crate::long_reflections::wind() {
-        fx = crate::long_reflections::wind_patch(&fx);
-    }
-    format!("{common}\n{fx}{mv}")
+    format!("{common}\n{}{mv}", crate::look::sf_select(crate::wgsl!("sky_fx.wgsl")))
 }
 
 /// The volume's source after the common look source: sky_volume.wgsl up to its noise module,

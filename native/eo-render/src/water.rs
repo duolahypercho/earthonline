@@ -726,6 +726,15 @@ fn spray_on() -> bool {
     SPRAY_ON.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+static BAY_WIND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The wind the bay's sea is drawn with: speed (m/s) and the direction the air
+/// moves (radians, x toward z). Calm until a sea state is in force.
+pub(crate) fn bay_wind() -> [f32; 2] {
+    let v = BAY_WIND.load(std::sync::atomic::Ordering::Relaxed);
+    [f32::from_bits((v >> 32) as u32), f32::from_bits(v as u32)]
+}
+
 fn sea_override() -> Option<eo_water::waves::SeaState> {
     None
 }
@@ -1853,6 +1862,8 @@ impl WaterGpu {
         st.h0_behind = true;
         st.sea_key = Some(key);
         st.plan_gpu = Some(PlanGpu::of(&plan));
+        let bay = &plan.state.bay;
+        BAY_WIND.store(u64::from((bay.u10 as f32).to_bits()) << 32 | u64::from((bay.dir as f32).to_bits()), std::sync::atomic::Ordering::Relaxed);
         st.plan = Some(plan);
         st.init = true;
         st.plan_moved = true;

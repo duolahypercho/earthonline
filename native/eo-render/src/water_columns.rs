@@ -51,8 +51,9 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The lists for an eye at `eye` over a sea at `sea_y`; `wind` as `--wind-slopes`.
-pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: bool) -> Lists {
+/// The lists for an eye at `eye` over a sea at `sea_y`; `wind`: the wind's
+/// spread with `--wind-slopes` (long_reflections.rs `spread`).
+pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]>) -> Lists {
     let mut records = vec![FarLamp::zeroed(); WEDGES * (1 + SLOTS)];
     let mut crossing = vec![0u32; WEDGES];
     let he = eye[1] - sea_y;
@@ -156,6 +157,11 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: bool) -> Lists 
             n += 1;
         }
         records[w].pos = [reach, n as f32, 0.0];
+        if let Some([u, c, x, z]) = wind {
+            records[w].color = [u, c, 0.0];
+            records[w].candela = x;
+            records[w].pad = z;
+        }
     }
     Lists { records, crossing }
 }
@@ -163,6 +169,7 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: bool) -> Lists 
 struct State {
     /// The eye the lists in the buffer (or in the making) are for.
     eye: Option<[f32; 3]>,
+    wind: Option<[f32; 4]>,
     job: Option<std::thread::JoinHandle<Lists>>,
     told: bool,
 }
@@ -177,7 +184,7 @@ impl Columns {
     pub fn new(device: &wgpu::Device, lamps: Vec<FarLamp>) -> Self {
         let bytes = (WEDGES * (1 + SLOTS) * std::mem::size_of::<FarLamp>()) as u64;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("sky-far-column-lists"), size: bytes, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        Self { lamps: Arc::new(lamps), buffer, state: Mutex::new(State { eye: None, job: None, told: false }) }
+        Self { lamps: Arc::new(lamps), buffer, state: Mutex::new(State { eye: None, wind: None, job: None, told: false }) }
     }
 
     /// Once a frame. The first lists are made at once (a still shot has them
@@ -191,13 +198,22 @@ impl Columns {
         }
         let sea_y = eo_landmarks::LandmarksJs::get().sea_level_y as f32;
         let moved = |from: [f32; 3]| (eye[0] - from[0]).hypot(eye[2] - from[2]) > MOVED_M || (eye[1] - from[1]).abs() > 0.1 * (from[1] - sea_y).abs().max(1.0);
-        if s.job.is_some() || !s.eye.is_none_or(moved) {
+        let wind = crate::long_reflections::wind().then(|| {
+            let [u, dir] = crate::water::bay_wind();
+            crate::long_reflections::spread(u, dir)
+        });
+        // a turn of the switch, or of the wind by enough to see
+        let turned = match (wind, s.wind) {
+            (Some(a), Some(b)) => (0..4).any(|k| (a[k] - b[k]).abs() > [0.003, 0.003, 0.15, 0.15][k]),
+            (a, b) => a.is_some() != b.is_some(),
+        };
+        if s.job.is_some() || (!turned && !s.eye.is_none_or(moved)) {
             return;
         }
-        let wind = crate::long_reflections::wind();
-        // a jump (a new shot, a teleport) does not wait for a thread
-        let jumped = s.eye.is_none_or(|from| (eye[0] - from[0]).hypot(eye[2] - from[2]) > 50.0);
+        // a jump (a new shot, a teleport, the wind) does not wait for a thread
+        let jumped = turned || s.eye.is_none_or(|from| (eye[0] - from[0]).hypot(eye[2] - from[2]) > 50.0);
         s.eye = Some(eye);
+        s.wind = wind;
         if jumped {
             let lists = build(&self.lamps, eye, sea_y, wind);
             if !s.told && eye[1] > sea_y {
@@ -231,7 +247,7 @@ mod tests {
     #[test]
     fn a_pixel_reads_at_most_the_kept_and_one_and_no_light_is_lost_from_the_rest() {
         let lamps = shore(20_000);
-        let lists = build(&lamps, [0.0, 5.0, 0.0], -0.55, false);
+        let lists = build(&lamps, [0.0, 5.0, 0.0], -0.55, None);
         let [b, bm, a, am] = lists.reads();
         eprintln!("columns: reads uncapped {b}/{bm}, capped {a}/{am}");
         assert!(bm > 100 && am <= SLOTS as u32 && a > 0);
@@ -244,7 +260,7 @@ mod tests {
     #[test]
     fn a_lone_lamp_is_in_the_wedges_about_its_own_bearing_and_no_other() {
         let lamp = FarLamp { pos: [0.0, 60.0, -800.0], candela: 600.0, color: [1.0; 3], pad: 0.0 };
-        let lists = build(&[lamp], [0.0, 5.0, 0.0], -0.55, false);
+        let lists = build(&[lamp], [0.0, 5.0, 0.0], -0.55, None);
         let held: Vec<usize> = (0..WEDGES).filter(|&w| lists.records[w].pos[1] > 0.0).collect();
         // due north is three quarters of the way round from east through south
         let home = WEDGES * 3 / 4;
@@ -254,7 +270,7 @@ mod tests {
 
     #[test]
     fn an_eye_under_the_sea_reads_nothing() {
-        let lists = build(&shore(100), [0.0, -3.0, 0.0], -0.55, false);
+        let lists = build(&shore(100), [0.0, -3.0, 0.0], -0.55, None);
         assert!((0..WEDGES).all(|w| lists.records[w].pos[1] == 0.0));
     }
 
@@ -273,7 +289,7 @@ mod tests {
         let (x, z) = eo_data::Frame::sf().to_plan(-122.3905, 37.7935);
         let s = eo_data::groundscale::scale();
         let t0 = std::time::Instant::now();
-        let lists = build(&lamps, [(x * s) as f32, 4.45, (z * s) as f32], -0.55, false);
+        let lists = build(&lamps, [(x * s) as f32, 4.45, (z * s) as f32], -0.55, None);
         let [b, bm, a, am] = lists.reads();
         eprintln!("columns: {} far-shore lamps, reads uncapped {b}/{bm}, by wedge {a}/{am}, built in {:.1} ms", lamps.len(), t0.elapsed().as_secs_f64() * 1e3);
     }
