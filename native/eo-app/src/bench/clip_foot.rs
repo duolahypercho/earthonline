@@ -143,6 +143,8 @@ pub(super) struct Foot {
     troubles: Vec<String>,
     /// (`ride`) The stops the car has made under this step, and whether it has left the last.
     ridden: (u32, bool),
+    /// (`car`) F was pressed in this step.
+    pressed: bool,
     /// The clip's `rail_time_s` at this frame.
     pub(super) rail_s: Option<f64>,
     pilot: Option<DrivePilot>,
@@ -193,6 +195,8 @@ impl Foot {
         if spec.y.is_none() {
             start.y = cw.arrival_y(start.x, start.z);
         }
+        // a finger over the floor: feet set exactly on it stick in it
+        start.y += 0.05;
         let yaw = yaw_of(spec.heading);
         let mut player = Player::new(start, yaw);
         // play's own camera settings: the close third-person camera, the weighted drive camera
@@ -219,7 +223,7 @@ impl Foot {
         let pitch = -spec.pitch.to_radians();
         player.pitch = pitch;
         let view = CameraView { eye: start + DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M), forward: DVec3::new(yaw.sin(), 0.0, yaw.cos()), fov_deg: f64::from(eo_render::camera::GAME_FOV_Y_DEG), body_visible: false, roll: 0.0 };
-        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), prompt: None, troubles: vec![], ridden: (0, false), rail_s: None, pilot: None, view, ray: None, step: 0, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
+        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), prompt: None, troubles: vec![], ridden: (0, false), pressed: false, rail_s: None, pilot: None, view, ray: None, step: 0, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
     }
 
     /// The body held at its start while the houses round it open (a seated one stays seated).
@@ -232,7 +236,7 @@ impl Foot {
     /// Before the first frame: the house the body stands in opened and its floor solid, the
     /// body stood on it, the camera at rest behind or in it.
     pub(super) fn settle(&mut self, io: &mut Io, timeout_s: f64) -> Result<()> {
-        let at = DVec3::new(self.spec.at[0], self.player.position(&self.cw).y, self.spec.at[1]);
+        let at = DVec3::new(self.spec.at[0], self.player.position(&self.cw).y + 0.05, self.spec.at[1]);
         let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(timeout_s);
         let mut at_rest = 0;
         while at_rest < 30 {
@@ -418,7 +422,7 @@ impl Foot {
                 done = true;
             }
             Some(Step::Car {}) => {
-                input.vehicle_toggle = self.step_s == 0.0;
+                input.vehicle_toggle = !std::mem::replace(&mut self.pressed, true);
                 done = self.step_s > 0.5 && !self.access.is_active();
             }
             Some(Step::Ride { stops }) => match &self.player.aboard {
@@ -455,6 +459,7 @@ impl Foot {
             self.mark = (0.0, feet);
             self.pilot = None;
             self.ridden = (0, false);
+            self.pressed = false;
         }
         // the look: the body's own yaw on foot; the car has its own camera
         if !matches!(self.player.mode, Mode::Driving(_)) && !self.access.is_active() {
@@ -740,7 +745,7 @@ mod tests {
                 let mut foot = Foot::new(spec, cw, &cpu.elevation, Some(subway), hands, doors, visual, 2.39);
                 let mut open = |doors: &mut crate::kit_doors::KitDoors, feet: DVec3, cw: &mut CollisionWorld| doors.update_round(DT, feet, cw, &cpu.kc, &cpu.sw, &round);
                 // the houses round the start open before the body is let go
-                let at = DVec3::new(ax, foot.player.position(&foot.cw).y, az);
+                let at = DVec3::new(ax, foot.player.position(&foot.cw).y + 0.05, az);
                 for _ in 0..90 {
                     foot.stand_at(at);
                     open(&mut foot.doors, at, &mut foot.cw);
@@ -759,9 +764,18 @@ mod tests {
                         let outs: Vec<String> = a.car.shell.doors.iter().filter(|d| d.side == side).map(|d| { let p = a.car.to_world(DVec3::new(side * (a.car.shell.half_width + 1.2), a.car.shell.floor, d.middle())); let q = a.car.to_world(DVec3::new(0.0, a.car.shell.floor, d.middle())); format!("in ({:.2}, {:.2}) out ({:.2}, {:.2}, {:.2})", q.x, q.z, p.x, p.y, p.z) }).collect();
                         eprintln!("{name}    at step {} aboard, doors: {}", foot.step, outs.join("; "));
                     }
+                    if i == 100 {
+                        let at = foot.player.position(&foot.cw);
+                        let round: Vec<String> = (0..8).map(|k| { let a = f64::from(k) * std::f64::consts::FRAC_PI_4; let d = DVec3::new(a.sin(), 0.0, a.cos()); let far = foot.cw.sphere_cast(at + DVec3::Y * 1.0, d, 5.0, 0.3, eo_player::character::Character::filter(), None).map_or(5.0, |(h, _)| h); format!("{:.0}:{far:.2}", a.to_degrees()) }).collect();
+                        eprintln!("{name}    dbg yaw {:.0} goal {:.0} grounded {} resident {} swimming {} underground {} speed {:.2} step_s {:.2} ticks {} clear {}", foot.player.yaw.to_degrees(), foot.goal.0.to_degrees(), foot.player.character.grounded, foot.cw.is_resident(at.x, at.z), foot.player.is_swimming(&foot.cw), foot.cw.is_underground(at.x, at.z, at.y), foot.player.ground_speed, foot.step_s, foot.player.ticks, round.join(" "));
+                    }
                     if foot.step != step || i % 120 == 0 {
                         step = foot.step;
                         eprintln!("{name} {:6.2} s step {step:2} at ({:.2}, {:.2}, {:.2}) {}{}", i as f64 / 60.0, f.x, f.y, f.z, foot.record()["mode"], foot.prompt().map_or(String::new(), |p| format!(" [{} {}]", p.0, p.1)));
+                        if let Some(car) = foot.player.vehicles.first().filter(|_| !matches!(foot.player.mode, Mode::Driving(_))) {
+                            let p = car.datum(&foot.cw);
+                            eprintln!("    car at ({:.2}, {:.2}, {:.2})", p.x, p.y, p.z);
+                        }
                         if let Some(a) = &foot.player.aboard {
                             eprintln!("    aboard, car speed {:.1} doors {:.2} at car ({:.2}, {:.2})", a.car.speed, a.car.doors, a.local.x, a.local.z);
                         }
