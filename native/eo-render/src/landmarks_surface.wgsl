@@ -4985,6 +4985,7 @@ fn lm_shopfront(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
     }
     // the tenancy's lamps' colour (luminance 1: shopfront.rs `cct_rgb`)
     var lamp = cct;
+    var deep = 1.0;
     if (GF_ON && look.rooms_env.x > 0.0) {
         // (`--ground-floors`) after dark by the hour. A shop closes at its trade's time (a third
         // dine, 22:00 +/- 1.25; the rest retail, 19:30 +/- 2: eo-sky shops.rs's rows) and then
@@ -5002,13 +5003,22 @@ fn lm_shopfront(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
             lum = lm_lobby_night(hit, hp, hy, world, d, t, depth, dz, tt, floor_y, fp) * select(1.0, 0.6, late >= 21.0);
             lamp = vec3<f32>(1.27, 0.955, 0.637);
         }
+        // the room falls off toward its back and by bays of 5 m, and columns 6 m apart stand
+        // 60 % of the way in, darker than what they hide (INFERRED); its lamps stay
+        let tc = depth * 0.6 / dz;
+        if (tc < t && fract(dot(world.xz + d.xz * tc, tt) / 6.0) < 0.1) {
+            lum = vec3<f32>(0.35 * 40.0 / LK_PI);
+        } else if (hit != 2u) {
+            let bay = st_hash(vec2<f32>(floor(dot(hp.xz, tt) / 5.0), 17.3) + tid);
+            deep = mix(1.25, 0.35, clamp(hz / depth, 0.0, 1.0)) * mix(0.3, 1.1, bay);
+        }
     }
-    lum = lum * lamp;
+    lum = lum * lamp * deep;
     // through the pane: Schlick's Fresnel at the view's incidence, the glass's transmittance
     let f = LM_SHOP_F0 + (1.0 - LM_SHOP_F0) * pow(1.0 - dz, 5.0);
     let through = LM_SHOP_TV * (1.0 - f) / (1.0 - LM_SHOP_F0);
     var shop_light = lum * lm_shop_units() * through;
-    if (SI_ON && look.rooms_env.x > 0.0) {
+    if (SI_ON && look.rooms_env.x > 0.0 && !GF_ON) {
         // (`--shop-interiors`, rooms.wgsl `si_shade`) the same pools, shade and cap as the city's shop rooms
         let group = bitcast<u32>(m.params.z) ^ (bitcast<u32>(m.params.w) * 2654435761u);
         shop_light = si_shade(shop_light, group, n, world, clamp((world.y - floor_y) / max(ceil_y - floor_y, 0.5), 0.0, 1.0));
@@ -6019,6 +6029,56 @@ fn lm_crown_glow(world: vec3<f32>, n: vec3<f32>, night_lit: f32, v: f32, fv: f32
     return 0.6 * fins * mix(1.5, 0.3, mix(fract(v), 0.5, smoothstep(0.4, 1.0, fv)));
 }
 
+// (`--office-panes`) what a lit office window shows from the street: the view ray followed 5 m
+// into the storey to its ceiling (strip lamps in rows 2.4 m apart), back wall or floor, a
+// monitor or two, and a blind drawn to its own height; a factor of mean about 1 on the rule's
+// light, gone to 1 as a pane's detail falls under a pixel. All sizes and levels INFERRED.
+// `across`: metres along the pane; `up`: 0..1 up the glass of height `high`; `fp`: metres a pixel.
+fn lm_office_pane(world: vec3<f32>, n: vec3<f32>, across: f32, up: f32, high: f32, fp: f32, key: vec2<f32>) -> vec3<f32> {
+    let gone = lm_ss(0.2, 0.6, fp);
+    if (gone >= 1.0) {
+        return vec3<f32>(1.0);
+    }
+    let d = normalize(world - frame.cam_pos.xyz);
+    let nh = normalize(n.xz + vec2<f32>(1e-5, 0.0));
+    let dz = max(dot(d.xz, -nh), 0.08);
+    let dx = dot(d.xz, vec2<f32>(-nh.y, nh.x));
+    let py = 0.8 + up * high;
+    let ceil_h = max(2.75, 0.85 + high);
+    var t = 5.0 / dz;
+    var hit = 0u;
+    if (d.y > 0.0 && (ceil_h - py) / d.y < t) {
+        t = (ceil_h - py) / d.y;
+        hit = 2u;
+    }
+    if (d.y < 0.0 && py / -d.y < t) {
+        t = py / -d.y;
+        hit = 1u;
+    }
+    let x = across + dx * t;
+    let y = py + d.y * t;
+    let z = dz * t;
+    var v = vec3<f32>(0.62);
+    if (hit == 2u) {
+        let row = wv_pulse(z / 2.4 + 0.4, 0.16, max(fp, 0.02) / 2.4);
+        let run = wv_pulse(x / 1.5, 0.82, max(fp, 0.02) / 1.5);
+        v = vec3<f32>(0.75 + 2.4 * row * run);
+    } else if (hit == 1u) {
+        v = vec3<f32>(0.22);
+    } else {
+        v = vec3<f32>(select(0.34, 0.66, y > 1.15) * mix(1.0, 0.75, lm_ss(1.8, 2.7, y)));
+        let mx = fract(x / 1.8 + st_hash(key + 4.7)) * 1.8;
+        if (st_hash(vec2<f32>(floor(x / 1.8), 3.1) + key) < 0.45 && mx < 0.55 && y > 0.9 && y < 1.3) {
+            v = vec3<f32>(1.1, 1.5, 2.2);
+        }
+    }
+    let drop = select(0.0, 0.12 + 0.68 * st_hash(key + 9.3), st_hash(key + 1.9) < 0.6);
+    if (up > 1.0 - drop) {
+        v = vec3<f32>(0.66, 0.6, 0.5) * (0.92 + 0.08 * sin(py * 90.0) * (1.0 - lm_ss(0.02, 0.05, fp)));
+    }
+    return mix(v / 0.8, vec3<f32>(1.0), gone);
+}
+
 fn lm_rule_light(m: Material, world: vec3<f32>, n: vec3<f32>, fx: f32, fy: f32) -> vec3<f32> {
     var group = bitcast<u32>(m.params.z) ^ (bitcast<u32>(m.params.w) * 2654435761u);
     if (!CL_ON) {
@@ -6033,7 +6093,16 @@ fn lm_rule_light(m: Material, world: vec3<f32>, n: vec3<f32>, fx: f32, fy: f32) 
     let bay = module_m * max(1.0, round(2.2 / module_m));
     let front = WlFace(bay, clamp(r0.y, 2.8, 6.0), clamp(1.0 - r0.z, 0.12, 0.5), false);
     // (the caller's glass mask draws the piers itself while a module is over two pixels)
-    return wl_far_light_of(group, n, world, true, fx, fy, look.rooms_env, look.rooms_work, front, smoothstep(0.4, 0.8, fx / module_m));
+    let rule = wl_far_light_of(group, n, world, true, fx, fy, look.rooms_env, look.rooms_work, front, smoothstep(0.4, 0.8, fx / module_m));
+    if (!PN_ON) {
+        return rule;
+    }
+    let tw = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
+    let u = dot(world.xz, tw) / module_m;
+    let storey = max(r0.y, 0.05);
+    let v = (world.y - m.thin_absorption) / storey;
+    let gy = clamp(r0.w, 0.2, 1.0);
+    return rule * lm_office_pane(world, n, fract(u) * module_m + floor(u) * module_m, clamp(fract(v) / gy, 0.0, 1.0), gy * storey, max(fx, fy), floor(vec2<f32>(u, v)) + m.params.zw * 0.013);
 }
 
 // The rule's light is a unit diffuser's share. With `--night-colors` it takes the far layer's 25 lux

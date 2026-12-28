@@ -404,6 +404,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--true-layers".into(), "--no-true-layers".into()));
     registered.insert(("--thin-fade".into(), "--no-thin-fade".into()));
     registered.insert(("--ground-floors".into(), "--no-ground-floors".into()));
+    registered.insert(("--office-panes".into(), "--no-office-panes".into()));
     registered.insert(("--eave-lamps".into(), "--no-eave-lamps".into()));
     registered.insert(("--wall-weather".into(), "--no-wall-weather".into()));
     registered.insert(("--shop-interiors".into(), "--no-shop-interiors".into()));
