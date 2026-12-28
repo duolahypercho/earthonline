@@ -6290,9 +6290,9 @@ fn shade(in: VOut) -> vec4<f32> {
         fc_on = sgn.mode != 0u;
     }
     if (fc_on && SS_SIGNS_LIT) {
-        rm_emit = rm_emit + fc.emit * (SS_CD_PER_GAIN * skyu.bloom_w2.z) * fc_lit(fc.q, fc.n, fc.roll);
+        rm_emit = rm_emit + fc.emit * (SS_CD_PER_GAIN * skyu.bloom_w2.z) * fc_lit(fc.q, fc.n, fc.roll) * (1.0 - look.sources.x);
     } else if (fc_on) {
-        rm_emit = rm_emit + fc.emit * fc_lit(fc.q, fc.n, fc.roll) * select(1.0, FC_CINE_SIGN_GAIN, SF_CINEMATIC && sky_on(skyu.flags.x, SKY_CINEMATIC)) * lk_practical_gain(); // (`--night-photometry`: the signs' gain)
+        rm_emit = rm_emit + fc.emit * fc_lit(fc.q, fc.n, fc.roll) * select(1.0, FC_CINE_SIGN_GAIN, SF_CINEMATIC && sky_on(skyu.flags.x, SKY_CINEMATIC)) * lk_practical_gain() * (1.0 - look.sources.x); // (`--night-photometry`: the signs' gain)
     }
 // sf:GARAGE_LIGHTS+
     // (`--garage-lights`) a garage luminaire's lens (code `GL_CODE` in the normal's w byte,
