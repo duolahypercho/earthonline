@@ -6673,7 +6673,8 @@ impl AgentRuntime {
             if lib.test_player.is_none() {
                 if let Some(frame) = placement {
                     let phase = frame.walk_metres / f64::from(lib.meta.motion.walk_of(0, 0)[0].max(0.3));
-                    if let Some(mut person) = eo_agents::feed::player_body_with_dna(lib, visual.dna.as_ref(), frame.position.to_array(), 0.0, frame.walk_speed, phase, visual.time) {
+                    if let Some(mut person) = visual.on_the_way(lib, frame, dt)
+                        .or_else(|| eo_agents::feed::player_body_with_dna(lib, visual.dna.as_ref(), frame.position.to_array(), 0.0, frame.walk_speed, phase, visual.time)) {
                         person.rot = frame.orientation.as_quat().to_array();
                         if let Some(posture) = frame.posture { posture.apply(lib, &mut person); }
                         // (`--car-openings`) the hand on the part, and the passenger's side mirrored
@@ -7972,6 +7973,28 @@ impl PlayerVisual {
 
     pub fn instances(&mut self, lib: &Library, player: &eo_player::Player, cw: &eo_player::world::CollisionWorld, body_visible: bool, dt: f64, out: &mut Vec<GpuAgent>) {
         self.instances_with_door(lib, player, cw, body_visible, dt, out, None);
+    }
+
+    /// The walker of a way to a car or its trunk in the gait of its pace, a walk or a jog; None once
+    /// they stand at it, and with a library that has no such gaits.
+    fn on_the_way(&mut self, lib: &Library, frame: &crate::boarding::Frame, dt: f64) -> Option<GpuAgent> {
+        let mo = &lib.meta.motion;
+        if frame.posture.is_some() || frame.walk_speed <= 0.0 || !(mo.realistic_gait || mo.npc_hero_gait) || !mo.styled() {
+            return None;
+        }
+        // a way begins: from the stand, whatever the last one ended with
+        if frame.walk_metres <= frame.walk_speed * dt * 1.5 {
+            let stance = self.loco.stance_walking;
+            self.loco.reset();
+            self.loco.stance_walking = stance;
+        }
+        let (forward, feet) = (frame.orientation * glam::DVec3::Z, frame.position.to_array());
+        let mut b = eo_agents::feed::player_body_loco(lib, &mut self.loco, feet, forward.x.atan2(forward.z), frame.walk_speed, false, false, self.time, dt)?;
+        if let Some(d) = self.dna.as_ref() {
+            b.model = d.model;
+            b.scale = lib.meta.model_scale(d.model) as f32 * d.height_scale;
+        }
+        Some(b)
     }
 
     fn instances_with_door(&mut self, lib: &Library, player: &eo_player::Player, cw: &eo_player::world::CollisionWorld, body_visible: bool, dt: f64, out: &mut Vec<GpuAgent>, door: Option<(usize, f32)>) {

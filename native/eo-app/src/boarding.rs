@@ -9,8 +9,11 @@ use eo_agents::npc_live_motion::pull_out::PullOut;
 use eo_player::{BoardingTarget, CollisionWorld, Mode, Player, StepInput, character::Character, harbour::{DeckPose, Motor}};
 use glam::{DQuat, DVec3};
 
+/// The pace at a car's side; from some steps off the walker jogs and slows over the last `SLOW_M`.
 const WALK_MPS: f64 = 1.65;
-const CAR_ENTRY_SECONDS: f64 = 2.1;
+const JOG_MPS: f64 = 3.0;
+const SLOW_M: f64 = 0.8;
+pub(crate) const CAR_ENTRY_SECONDS: f64 = 1.8;
 /// The share of the get-in after which the first foot is in and it is no longer given up.
 const FOOT_IN: f64 = 0.52;
 /// The pulled door swings the last of the way by itself.
@@ -517,6 +520,29 @@ fn yaw_of(d: DVec3, fallback: f64) -> f64 {
 /// How far from a door's own spot its handle can still be tried, m (an arm's length).
 const TRY_REACH_M: f64 = 0.9;
 
+/// The pace over a way of `length` m, and how much of its end it slows over.
+fn pace(length: f64) -> (f64, f64) {
+    let jog = f64::from(occupants::smooth(0.8, 2.5, length as f32));
+    (WALK_MPS + (JOG_MPS - WALK_MPS) * jog, SLOW_M * jog)
+}
+
+/// The time a way of `length` m takes.
+fn walk_s(length: f64) -> f64 {
+    let (v, slow) = pace(length);
+    (length - slow) / v + 2.0 * slow / (v + WALK_MPS)
+}
+
+/// How far along a way of `length` m the walker is after `time` s, and how fast they go.
+fn walked(time: f64, length: f64) -> (f64, f64) {
+    let (v, slow) = pace(length);
+    let (even, last) = ((length - slow) / v, 2.0 * slow / (v + WALK_MPS));
+    if time <= even || last <= 0.0 {
+        return ((time * v).min(length), v);
+    }
+    let u = ((time - even) / last).min(1.0);
+    (length - slow + last * u * (v - 0.5 * (v - WALK_MPS) * u), v - (v - WALK_MPS) * u)
+}
+
 fn point_on_path(points: &[DVec3], mut metres: f64) -> (DVec3, DVec3) {
     for pair in points.windows(2) {
         let d = pair[1] - pair[0];
@@ -719,7 +745,7 @@ impl Transfer {
             c.keep_clear(&Way { library, seat_height: cabin.seat[1], car, world, station, at, side, across });
         }
         let target = Target::Car { index, entering, seat, seat_height: cabin.seat[1], station, side, route, length, across, cabin: cabin_parts, by_driver };
-        Some(Self { driver: None, pull: None, cancelled: false, backed: None, target, started, duration: length / WALK_MPS + action_time, yaw })
+        Some(Self { driver: None, pull: None, cancelled: false, backed: None, target, started, duration: walk_s(length) + action_time, yaw })
     }
 
     /// (`--car-openings`) The walk to `station` on car `index` and the hand's work there, facing
@@ -731,7 +757,7 @@ impl Transfer {
         let route = if clear_walk(world, from, station) { vec![from, station] }
             else { approach(player, world, index, station, local_side, min, max)? };
         let length: f64 = route.windows(2).map(|p| p[0].distance(p[1])).sum();
-        let walk = length / WALK_MPS;
+        let walk = walk_s(length);
         let target = Target::Part { index, part: Box::new(part.clone()), route, length, face: yaw_of(look, player.facing_yaw), crouch };
         let duration = walk + f64::from(openings::HAND_S) + PULL_SECONDS + RELEASE_SECONDS;
         Some((Self { driver: None, pull: None, cancelled: false, backed: None, target, started: player.ticks, duration, yaw: player.facing_yaw }, walk))
@@ -750,7 +776,7 @@ impl Transfer {
         let length = from.distance(station);
         // the car's own turn, from where the script's walker faces at its start
         let turn = yaw_of(look, player.facing_yaw) - f64::from(take.at(0.0).player.yaw);
-        let duration = length / WALK_MPS + f64::from(take.end_s());
+        let duration = walk_s(length) + f64::from(take.end_s());
         Some(Self { driver: None, pull: Some(take), cancelled: false, backed: None, target: Target::Try { route: vec![from, station], length, turn },
             started: player.ticks, duration, yaw: player.facing_yaw })
     }
@@ -759,7 +785,7 @@ impl Transfer {
     /// clip runs back, until the first foot is in.
     fn back_out(&mut self, player: &Player) -> bool {
         let Target::Car { length, entering: true, .. } = &self.target else { return false };
-        let (walk, t) = (length / WALK_MPS, self.elapsed(player));
+        let (walk, t) = (walk_s(*length), self.elapsed(player));
         if self.cancelled || self.driver.is_some() || t < SAME_PRESS_SECONDS || (t - walk) / CAR_ENTRY_SECONDS >= FOOT_IN {
             return false;
         }
@@ -783,10 +809,10 @@ impl Transfer {
             Target::Car { length, entering: true, .. } | Target::Try { length, .. } => *length,
             _ => return false,
         };
-        let t = (self.elapsed(player) - length / WALK_MPS) as f32;
+        let t = (self.elapsed(player) - walk_s(length)) as f32;
         let Some(take) = self.pull.as_mut().filter(|take| !self.cancelled && t > 0.0 && t < take.commit_s()) else { return false };
         take.cancel(t);
-        self.duration = length / WALK_MPS + f64::from(take.end_s());
+        self.duration = walk_s(length) + f64::from(take.end_s());
         self.cancelled = true;
         true
     }
@@ -799,7 +825,7 @@ impl Transfer {
         if let Target::Car { entering: true, station, side, route, length, across: across @ true, cabin, by_driver, .. } = &mut self.target {
             let (mark, way) = by_driver.take()?;
             let walked: f64 = way.windows(2).map(|p| p[0].distance(p[1])).sum();
-            self.duration = walked / WALK_MPS + CAR_ENTRY_SECONDS;
+            self.duration = walk_s(walked) + CAR_ENTRY_SECONDS;
             (*station, *side, *route, *length, *across) = (mark, -*side, way, walked, false);
             // the far door's parts are not this side's
             *cabin = None;
@@ -823,7 +849,7 @@ impl Transfer {
         if let (Some(driver), Target::Car { length, station, .. }) = (&mut self.driver, &self.target) {
             let (datum, rotation) = driver.car;
             driver.landing = (datum + rotation * take.landing().as_dvec3()).with_y(station.y);
-            self.duration = length / WALK_MPS + f64::from(take.end_s());
+            self.duration = walk_s(*length) + f64::from(take.end_s());
             self.pull = Some(take);
         }
         self
@@ -835,7 +861,7 @@ impl Transfer {
     /// vehicle, slot, how far open.
     pub fn scripted(&self, player: &Player) -> Option<(usize, usize, f32)> {
         let Target::Car { index, entering, length, across: true, cabin: Some(c), .. } = &self.target else { return None };
-        let since = self.elapsed(player).min(self.duration) - length / WALK_MPS;
+        let since = self.elapsed(player).min(self.duration) - walk_s(*length);
         let clip = if *entering { CAR_ENTRY_SECONDS } else { CAR_EXIT_SECONDS };
         let t = if *entering { since / clip } else { 1.0 - (since - PARK_SECONDS - SLIDE_SECONDS) / clip };
         Some((*index, c.door.slot, c.swing.door(t.clamp(0.0, 1.0) as f32)))
@@ -850,11 +876,11 @@ impl Transfer {
             posture: None, walk_metres: 0.0, walk_speed: WALK_MPS, door: None, trying: false, part: false, side: 0.0, live: Live::default() };
         match &self.target {
             Target::Try { route, length, turn } => {
-                let walk_time = length / WALK_MPS;
+                let walk_time = walk_s(*length);
                 let take = self.pull.as_ref()?;
                 frame.trying = true;
                 if time < walk_time {
-                    frame.walk_metres = time * WALK_MPS;
+                    (frame.walk_metres, frame.walk_speed) = walked(time, *length);
                     let (position, direction) = point_on_path(route, frame.walk_metres);
                     frame.position = position;
                     frame.orientation = DQuat::from_rotation_y(yaw_of(direction, self.yaw));
@@ -871,10 +897,10 @@ impl Transfer {
             }
             Target::Part { index, part, route, length, face, crouch } => {
                 frame.part = true;
-                let walk_time = length / WALK_MPS;
+                let walk_time = walk_s(*length);
                 let facing = DQuat::from_rotation_y(*face);
                 if time < walk_time {
-                    frame.walk_metres = time * WALK_MPS;
+                    (frame.walk_metres, frame.walk_speed) = walked(time, *length);
                     let (position, direction) = point_on_path(route, frame.walk_metres);
                     frame.position = position;
                     let look = DQuat::from_rotation_y(yaw_of(direction, self.yaw));
@@ -904,7 +930,7 @@ impl Transfer {
                 let wheel = car.datum(world) + rotation * *seat;
                 // the seat on the side the player uses
                 let at = if *across { car.datum(world) + rotation * (*seat * DVec3::new(-1.0, 1.0, 1.0)) } else { wheel };
-                let walk_time = length / WALK_MPS;
+                let walk_time = walk_s(*length);
                 let door_facing = rotation * DQuat::from_rotation_y(-side * std::f64::consts::FRAC_PI_2);
                 let approach_facing = |time: f64, remaining: f64, direction: DVec3| {
                     let look = DQuat::from_rotation_y(self.yaw).slerp(DQuat::from_rotation_y(yaw_of(direction, self.yaw)),
@@ -913,7 +939,7 @@ impl Transfer {
                     look.slerp(door_facing, f64::from(turn))
                 };
                 if time < walk_time {
-                    frame.walk_metres = time * WALK_MPS;
+                    (frame.walk_metres, frame.walk_speed) = walked(time, *length);
                     let (position, direction) = point_on_path(route, frame.walk_metres);
                     frame.position = position;
                     frame.orientation = approach_facing(time, length - frame.walk_metres, direction);
@@ -1164,6 +1190,22 @@ mod tests {
         assert!(url.contains(folder), "{body} is {url:?}, not from {folder}");
     }
 
+    /// The way to a door: near it a walk, from some steps off a jog that slows before the door; the
+    /// walker is at the end when its time is up, and never goes back.
+    #[test]
+    fn the_way_to_a_door_is_jogged_from_some_steps_off() {
+        for length in [0.05, 0.6, 1.0, 1.8, 2.5, 4.0, 9.0] {
+            let (end, mut last) = (walk_s(length), 0.0);
+            for k in 0..=200 {
+                let (at, speed) = walked(end * f64::from(k) / 200.0, length);
+                assert!(at >= last - 1e-9 && (WALK_MPS - 1e-9..=JOG_MPS + 1e-9).contains(&speed), "{length}: {at} at {speed}");
+                last = at;
+            }
+            assert!((last - length).abs() < 1e-6, "{length}: ends at {last}");
+        }
+        assert!((walk_s(0.6) - 0.6 / WALK_MPS).abs() < 1e-9 && walk_s(4.0) < 1.6);
+    }
+
     /// The openings' switch is the process's: the tests that walk up to a car take turns.
     static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -1191,7 +1233,7 @@ mod tests {
             assert!(cabin.is_some());
             let (mut farthest_door, mut handle_held) = (0.0_f32, false);
             let rig = lib.player_live_rig.as_ref().unwrap();
-            let walk = length / WALK_MPS;
+            let walk = walk_s(length);
             while !entry.expired(&player) {
                 player.fixed_step(&mut world, &hold());
                 if let Some((_, _, t)) = entry.scripted(&player) { farthest_door = farthest_door.max(t); }
@@ -1278,7 +1320,7 @@ mod tests {
                 let start_x = format!("{start_x}{}", if out { " and out" } else { "" });
                 let Some(entry) = Transfer::start(&player, &world, &lib, Some(body)) else { eprintln!("MEASURE {body} from x {start_x}: NO WAY IN"); continue };
                 let Target::Car { length, .. } = entry.target else { panic!() };
-                let walk = length / WALK_MPS;
+                let walk = walk_s(length);
                 let (mut first_door, mut touched, mut open, mut shut) = (None, None, None, None);
                 let (mut peak, mut close_start, mut open_seen) = (0.0_f32, None, false);
                 // the least room between the body and the leaf and its rear jamb, hips and shoulders
@@ -1450,7 +1492,7 @@ mod tests {
             for _ in 0..75 { player.fixed_step(&mut world, &StepInput::default()); }
             let mut entry = Transfer::start(&player, &world, &lib, None).unwrap();
             let Target::Car { length, station, .. } = entry.target else { panic!() };
-            while entry.elapsed(&player) < length / WALK_MPS + after * CAR_ENTRY_SECONDS { player.fixed_step(&mut world, &hold()); }
+            while entry.elapsed(&player) < walk_s(length) + after * CAR_ENTRY_SECONDS { player.fixed_step(&mut world, &hold()); }
             assert_eq!(entry.cancel(&player), gives_up, "at {after}");
             while !entry.expired(&player) { player.fixed_step(&mut world, &hold()); }
             entry.finish(&mut player, &mut world);

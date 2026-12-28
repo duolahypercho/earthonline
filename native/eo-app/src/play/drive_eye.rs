@@ -228,8 +228,8 @@ const FACE_AHEAD_M: f32 = 0.13;
 const FACE_TAU_S: f64 = 0.045;
 /// The last of the transfer, when the eye eases into the seat's own point; the transfer's length
 /// (boarding.rs `CAR_ENTRY_SECONDS`).
-const SEAT_EASE_S: f64 = 0.4;
-const ENTRY_S: f64 = 2.1;
+const SEAT_EASE_S: f64 = 0.34;
+const ENTRY_S: f64 = crate::boarding::CAR_ENTRY_SECONDS;
 /// The eye stays this near the head's point until the last of the way into the seat (m): farther
 /// off, one saw one's own head beside the lens.
 const HEAD_REACH_M: f64 = 0.12;
