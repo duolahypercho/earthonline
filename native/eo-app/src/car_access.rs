@@ -20,6 +20,14 @@ use glam::{DQuat, DVec3};
 /// Room to align one short step to the clip's authored standing position.
 const ALIGN_REACH_M: f64 = 0.9;
 const STATIONARY_MPS: f64 = 0.3;
+/// How far (m) someone who has just got out may shift and still be the one who gets back in with F.
+const BACK_IN_M: f64 = 0.6;
+
+/// The car whose door the player has just got out of, still standing where that put them: F is for its
+/// seat again, not for the door or lid they happen to stand nearest to.
+fn back_in(left: Option<(usize, DVec3)>, feet: DVec3) -> Option<usize> {
+    left.filter(|(_, at)| feet.distance(*at) < BACK_IN_M).map(|(i, _)| i)
+}
 
 pub fn sedan_frame(car: &Vehicle, world: &CollisionWorld) -> (DVec3, DQuat) {
     let (_, orientation) = car.pose(world);
@@ -55,6 +63,8 @@ pub struct CarAccess {
     speeds: std::collections::BTreeMap<usize, DVec3>,
     /// (`--car-openings`) The driver is braking to get out; whether the throttle has been down since.
     leaving: Option<bool>,
+    /// The car just got out of, and where that put the player (`back_in`).
+    left: Option<(usize, DVec3)>,
 }
 
 /// Above this the doors of a car that moves off swing shut, m/s.
@@ -131,6 +141,7 @@ impl CarAccess {
         self.active = None;
         self.boarding = None;
         self.leaving = None;
+        self.left = None;
     }
 
     /// (`--car-openings`) The parts move with the player's fixed ticks; F by a part that is not
@@ -187,6 +198,13 @@ impl CarAccess {
         }
         let scale = eo_data::groundscale::vehicles();
         let feet = player.character.feet();
+        if back_in(self.left, feet).is_some_and(|i| player.vehicles.get(i).is_some_and(|car| car.forward_speed(world).abs() <= STATIONARY_MPS)) {
+            if input.vehicle_toggle {
+                self.left = None; // with no way to the seat, the next F is for the doors
+            }
+            return;
+        }
+        self.left = None;
         let mut near = None;
         for (i, car) in player.vehicles.iter().enumerate() {
             let datum = car.datum(world);
@@ -313,7 +331,12 @@ impl CarAccess {
         player.clear_pending_taps();
         let steps = player.advance(world, &crate::boarding::hold(), dt);
         if transfer.expired(player) {
+            let seat = match player.mode {
+                Mode::Driving(i) => Some(i),
+                _ => None,
+            };
             transfer.finish(player, world);
+            self.left = seat.filter(|_| player.mode == Mode::OnFoot).map(|i| (i, player.character.feet()));
             self.boarding = None;
         }
         steps
@@ -477,6 +500,15 @@ fn clip_transform(origin: DVec3, car_basis: DQuat, sample: CarSample) -> (DVec3,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f_right_after_getting_out_is_for_the_seat() {
+        let at = DVec3::new(4.0, 1.0, -7.0);
+        assert_eq!(back_in(Some((2, at)), at), Some(2));
+        assert_eq!(back_in(Some((2, at)), at + DVec3::X * 0.3), Some(2));
+        assert_eq!(back_in(Some((2, at)), at + DVec3::X), None, "a step away, the doors are the player's again");
+        assert_eq!(back_in(None, at), None);
+    }
 
     #[test]
     fn f_in_a_rolling_car_brakes_then_gets_out() {
