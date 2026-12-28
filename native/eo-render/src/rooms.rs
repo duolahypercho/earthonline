@@ -616,7 +616,7 @@ pub fn drive_look(sun_altitude_deg: f64, hour: f64, smooth: bool, cinematic: boo
     if crate::window_habits::on() {
         crate::window_habits::drive(&mut env, &mut work, hour);
     }
-    if crate::window_habits::on() || crate::room_people::on() || crate::far_wear::ground_floors() {
+    if crate::window_habits::on() || crate::room_people::on() || crate::far_wear::ground_floors() || crate::far_wear::one_window_rule() {
         work[3] = (hour.rem_euclid(24.0) * 3600.0) as f32;
     }
     (env, work)

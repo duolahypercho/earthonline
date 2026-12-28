@@ -1804,6 +1804,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
             let leaf_n = normalize(n + vec3<f32>((n_leaf - 0.5) * 0.68 + (n_gap - 0.5) * 0.36, (n_cluster - 0.5) * 0.44, (n_j - 0.5) * 0.68 + (n_gap - 0.5) * 0.36));
             r.n = select(leaf_n, -leaf_n, dot(leaf_n, d) > 0.0);
             r.albedo = clamp(grad_rgb * inst_col * dapple_mul, vec3<f32>(0.008), vec3<f32>(0.22));
+            if (TRUE_SOURCES) { r.albedo = grad_rgb * inst_col * dapple_mul; r.albedo *= min(1.0, 0.1 / max(dot(r.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5)); } // (`--true-sources`)
 // sf:end
             r.flags = RT_HF_FOLIAGE;
         } else if (vtag == RT_DYN_VTAG_VEHICLE_PAINT) {
@@ -2858,9 +2859,9 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
     // lc:before-direct
     let nl_raw = dot(h.n, l);
 // sf:PHOTOREAL-
-    let nl = select(max(nl_raw, 0.0), max(nl_raw * 0.58 + 0.42, 0.0), is_foliage);
+    let nl = select(max(nl_raw, 0.0), max(nl_raw * 0.58 + 0.42, 0.0), is_foliage && !TRUE_SOURCES);
 // sf:PHOTOREAL+
-    let nl = select(max(nl_raw, 0.0), max(nl_raw * 0.84 + 0.16, 0.0), is_foliage);
+    let nl = select(max(nl_raw, 0.0), max(nl_raw * 0.84 + 0.16, 0.0), is_foliage && !TRUE_SOURCES);
 // sf:end
     var sun_keep = 1.0;
     var sun_vis = 0.0;
@@ -2872,7 +2873,7 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
                 // Soft porous canopy transmission: crowns transmit scattered sunlight instead of
                 // collapsing to black when a neighbouring lobe clips the shadow ray.
 // sf:!PHOTOREAL&!SOURCE_LIGHTING&!ENCLOSED_LIGHT+
-                sun_vis = mix(0.32, 1.0, sun_vis);
+                sun_vis = mix(select(0.32, 0.0, TRUE_SOURCES), 1.0, sun_vis);
 // sf:PHOTOREAL|SOURCE_LIGHTING|ENCLOSED_LIGHT+
                 sun_vis = mix(0.0, 1.0, sun_vis);
 // sf:end
@@ -2899,7 +2900,7 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
 // sf:!PHOTOREAL&!SOURCE_LIGHTING&!ENCLOSED_LIGHT+
         let trans = pow(max(dot(d, l), 0.0), 3.0) * 0.14 + 0.03;
         e = e + look.key.xyz * (trans * max(sun_vis, 0.30) * day_sun) * vec3<f32>(1.00, 1.04, 0.88);
-        e = e + rt_rig_irradiance(vec3<f32>(0.0, 1.0, 0.0)) * (0.08 * day_sun);
+        e = e + rt_rig_irradiance(vec3<f32>(0.0, 1.0, 0.0)) * (select(0.08, 0.0, TRUE_SOURCES) * day_sun);
 // sf:PHOTOREAL|SOURCE_LIGHTING|ENCLOSED_LIGHT+
         // Gate chlorophyll translucency strictly on real `sun_vis` (zero glow in
         // canyon shadow) and zero extra upper-sky lift so reflected canopies stay deep forest-olive.

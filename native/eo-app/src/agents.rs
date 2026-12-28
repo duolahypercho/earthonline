@@ -7803,6 +7803,15 @@ impl PlayerVisual {
         })
     }
 
+    /// The drawn body's feet (left, right) on the ground, for their sound: the motion
+    /// matcher's where it drives, else the gait cycle's two halves.
+    pub fn foot_contacts(&self) -> [bool; 2] {
+        if self.hero_loco_active {
+            return self.hero_loco.contacts();
+        }
+        [self.phase < 0.5, self.phase >= 0.5]
+    }
+
     /// (`--hero-locomotion`) Evaluate one frame of the 6-layer continuous motion-matching
     /// locomotion controller, writing 55 live skinning rows into `self.hero_rows` and
     /// storing the posed `BipPose` in `self.last_hero_pose`.

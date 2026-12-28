@@ -586,7 +586,7 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
     // a Lambertian downlight of peak I0 at height h lights the floor I0 h^2 / d^4, so
     // 4 I0 h^2 / (h^2 + r^2)^2 >= E at the cell's middle, r its half-diagonal.
     let mut lights = J::Null;
-    let lux = crate::garages::registry().map(|r| r.egress_lux).filter(|_| crate::garages::lights());
+    let lux = crate::garages::registry().map(|r| sized_lux(r.egress_lux)).filter(|_| crate::garages::lights());
     if let (Some(front), Some(lux), true) = (front, lux, spacing > 1.0 && module > 1.0 && !storeys.is_empty()) {
         let (u, n) = (front.basis.u, front.basis.n);
         let (mut s0, mut s1, mut w0, mut w1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
@@ -1802,12 +1802,27 @@ pub struct Photometry {
     pub lux: f64,
 }
 
+/// (`--true-sources`) What a car park's lamps are designed to give its floor, lux: they alone
+/// light it, and the egress minimum is what is left when they fail.
+pub const DESIGN_LUX: f64 = 75.0;
+static BY_DESIGN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set once at start-up, before any deck is cooked.
+pub fn set_design_lux(on: bool) {
+    BY_DESIGN.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn sized_lux(egress: f64) -> f64 {
+    if BY_DESIGN.load(std::sync::atomic::Ordering::Relaxed) { egress.max(DESIGN_LUX) } else { egress }
+}
+
 /// (`--garage-lights`) The luminaires' photometry (None without the switch or the registry).
 pub fn luminaire_photometry() -> Option<Photometry> {
     let r = crate::garages::registry().filter(|_| crate::garages::lights())?;
     let mount = r.floor_to_floor - SLAB_M - LUMINAIRE_HOUSING_M - LUMINAIRE_LENS_M;
     let pitch = [r.column_spacing, r.module_width / 2.0];
-    Some(Photometry { candela: candela_for(r.egress_lux, mount, pitch), lens_area: LENS_AREA_M2, mount, pitch, lux: r.egress_lux })
+    let lux = sized_lux(r.egress_lux);
+    Some(Photometry { candela: candela_for(lux, mount, pitch), lens_area: LENS_AREA_M2, mount, pitch, lux })
 }
 
 /// The lens's lit area: the fixture less its housing's rim each way.

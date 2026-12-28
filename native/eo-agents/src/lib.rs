@@ -315,6 +315,9 @@ pub const M_RIM: u32 = 1 << 16;
 /// A bus's window frame (`VehicleBrushed | window frame`): some of its paint schemes
 /// (`bus_livery`) paint it. Nothing else reads the bit.
 pub const M_WINDOW_FRAME: u32 = 1 << 17;
+/// A reflex reflector in a lamp's slot (vehicles.rs `reflex_flag`). Bit 18 is the residents'
+/// dyed cloth (`M_RESIDENT_DYE`), bit 19 a house material's in look_light.wgsl.
+pub const M_REFLEX: u32 = 1 << 7;
 /// A ground-contact patch (`rig::contact_body`): the glass pass darkens the
 /// ground under it by the share of its light one box of a body takes away
 /// (eo-render `agents_draw.wgsl` `ag_contact`). Above `vehicles::M_ROLE_MASK` (bits 20..23).

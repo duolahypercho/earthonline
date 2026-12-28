@@ -405,6 +405,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--thin-fade".into(), "--no-thin-fade".into()));
     registered.insert(("--ground-floors".into(), "--no-ground-floors".into()));
     registered.insert(("--office-panes".into(), "--no-office-panes".into()));
+    registered.insert(("--home-evenings".into(), "--no-home-evenings".into()));
+    registered.insert(("--one-window-rule".into(), "--no-one-window-rule".into()));
+    registered.insert(("--porch-lamps".into(), "--no-porch-lamps".into()));
+    registered.insert(("--filtered-joints".into(), "--no-filtered-joints".into()));
     registered.insert(("--eave-lamps".into(), "--no-eave-lamps".into()));
     registered.insert(("--wall-weather".into(), "--no-wall-weather".into()));
     registered.insert(("--shop-interiors".into(), "--no-shop-interiors".into()));

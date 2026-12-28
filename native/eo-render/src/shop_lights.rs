@@ -495,6 +495,47 @@ pub fn build(kc: &KitCity, set: &KitSet, level: u8, threads: usize) -> (Vec<GpuS
     (lights, st)
 }
 
+/// (`--porch-lamps`) The lamps by the doors of the households that leave one on
+/// (window_lit.rs `porch_lamp_on`), under the plan's porch lanterns: a 2700 K
+/// bulb of about 50 cd (a 60 W lamp's equivalent, INFERRED) shining down on the
+/// steps, from dusk to 07:00, in the shop lamps' list.
+fn porch_lamps(kc: &KitCity, set: &KitSet, b: u32) -> Vec<GpuShopLight> {
+    let rec = &kc.records[b as usize];
+    let group = set.building_group.get(b as usize).copied().unwrap_or(NO_GROUP);
+    if group == NO_GROUP || !crate::window_lit::porch_lamp_on(group) {
+        return vec![];
+    }
+    if !eo_kit::pipeline::classify_loaded(rec).is_some_and(|c| c.archetype == eo_kit::classify::EDWARDIAN_FLATS && !c.has_retail_ground) {
+        return vec![];
+    }
+    let Some(planned) = eo_kit::pipeline::plan_building(rec, &kc.world, b, 0.0) else { return vec![] };
+    let base = set.base_y[b as usize] as f64;
+    let mut at: Vec<(Option<usize>, [f64; 3], [f64; 2])> = vec![];
+    for p in planned.plan.parts.iter().filter(|p| p.kind == "porch-lantern") {
+        let (x, z) = p.basis.at(0.5 * (p.s0 + p.s1), 0.5 * (p.w0 + p.w1));
+        let y = base + p.y0 - 0.05;
+        // one lamp a porch: the lantern's lowest part
+        match at.iter_mut().find(|(e, q, _)| *e == p.edge && (q[0] - x).hypot(q[2] - z) < 0.5) {
+            Some(l) => l.1[1] = l.1[1].min(y),
+            None => at.push((p.edge, [x, y, z], p.basis.n)),
+        }
+    }
+    at.into_iter()
+        .map(|(_, q, n)| GpuShopLight {
+            pos: q.map(|v| v as f32),
+            range: 9.0,
+            colour: [1.45, 0.90, 0.45],
+            candela: 50.0,
+            dir: [(0.3 * n[0]) as f32, -0.95, (0.3 * n[1]) as f32],
+            area: 0.02,
+            open: 17.0,
+            span: 14.0,
+            security: 0.0,
+            kind: ShopKind::Retail as u32,
+        })
+        .collect()
+}
+
 /// `build`, and (stage N2) every shop's front for the rooms shader
 /// (`fronts_table`): one per shop, its vacancy the lights' own (eo-sky
 /// `shops::vacant`), a front the facade clutter boards up (`--facade-clutter
@@ -598,6 +639,11 @@ fn build_with_fronts_inner(kc: &KitCity, set: &KitSet, level: u8, neon: bool, th
     }
     st.neon_lights = neon_all.len();
     lights.extend(neon_all);
+    if level > 0 && crate::window_lit::porch_lamps() {
+        for &b in &candidates {
+            lights.extend(porch_lamps(kc, set, b));
+        }
+    }
     let fronts = if level > 0 { fronts_of(&all, |b| set.building_group[b as usize]) } else { vec![] };
     st.with_bays = buildings.len();
     st.shops = shops_seen.len();

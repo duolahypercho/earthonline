@@ -279,6 +279,8 @@ impl Line {
             scale: 1.,
             // Bits 10..11 select the car's ceiling and lamp arrangement.
             clip: rail::CAR
+                // a line runs one way (the way back is another line), so car 0 leads
+                | if i == 0 { rail::LEAD } else { 0 }
                 | self.display_position(state)
                 | (u32::from(self.glazing) << 20)
                 | if self.cabin_light {

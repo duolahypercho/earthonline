@@ -997,6 +997,11 @@ fn lm_floodlit2(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
         let d = length(to);
         let l = to / max(d, 1e-3);
         let facing = dot(nl, l);
+        // (`--true-sources`) this flood's own lens (set.rs `gg_fittings`): a 400 W sodium
+        // flood, about 60,000 cd (INFERRED beam) over its 0.03 m2
+        if (TRUE_SOURCES && d < 0.2 && dot(nl, LM_GG_FLOOD_AIM[i]) > 0.8) {
+            return vec3<f32>(60000.0 / 0.03) * skyu.bloom_w2.z * lamps * LM_FLOOD_RGB * src_on();
+        }
         let beam = lm_ss(LM_FLOOD_COS_OUT, LM_FLOOD_COS_IN, dot(-l, LM_GG_FLOOD_AIM[i]));
         if (facing <= 0.0 || beam <= 0.0) {
             continue;
@@ -1157,7 +1162,12 @@ fn lm_aaa_masonry(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx
     let dv_b = lm_line(v, bh);
     let j_w = select(0.014, 0.008, is_brick);
     let j_str = select(select(0.24, 0.16, is_trim), 0.30, is_brick) * select(1.0, 0.32, is_polished);
-    let joint = max(1.0 - lm_ss(0.003, j_w, du_b), 1.0 - lm_ss(0.003, j_w, dv_b)) * keep_block * j_str;
+    var joint = max(1.0 - lm_ss(0.003, j_w, du_b), 1.0 - lm_ss(0.003, j_w, dv_b)) * keep_block * j_str;
+    if (FJ_ON) {
+        // (`--filtered-joints`) the joint's share of the pixel: a 14 mm line sampled at a
+        // point on a 10 cm pixel drew dashes and speckle
+        joint = max(lm_lines(u + stagger, fp, bw, 2.0 * j_w), lm_lines(v, fp, bh, 2.0 * j_w)) * j_str;
+    }
 
     // Subtle vertical rain-drip streaks under cornices, stringcourses & storey window sills,
     // plus beveled architectural stringcourse ledge highlights & honed/polished ground plinths.
@@ -1187,7 +1197,7 @@ fn lm_aaa_masonry(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx
     if (ledge_top > 0.01 || ledge_under > 0.01) {
         (*s).n = normalize((*s).n + vec3<f32>(0.0, 0.34 * ledge_top - 0.28 * ledge_under, 0.0));
     }
-    if (keep_fine > 0.02 && !is_polished) {
+    if (keep_fine > 0.02 && !is_polished && !(FJ_ON && fp > 2.0 * j_w)) {
         let j_amp = select(0.009, 0.005, is_brick) * keep_block * select(1.0, 0.65, is_trim);
         let g_amp = 0.0035 * keep_fine;
         let h0 = -j_amp * joint + g_amp * fine;
@@ -6211,7 +6221,8 @@ fn lm_authored(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3
 // down); the lit surface's diffuse radiance, E x albedo / pi, in the
 // floodlights' colour, in the night lighting's units (lamp_k a lux).
 fn lm_flood(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f32>) {
-    if ((m.flags & LM_F_FLOOD) == 0u) {
+    // (`--true-sources`) a band of light with no fitting anywhere: no flood
+    if (TRUE_SOURCES || (m.flags & LM_F_FLOOD) == 0u) {
         return;
     }
     let dusk = look.rooms_env.x;
@@ -6337,7 +6348,13 @@ fn lm_authored3(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         lm_glaze = polish * vertical;
         let curtain_w = lm_ss(0.35, 0.68, r0.z * r0.w);
         if (SF_AAA_DETAIL && curtain_w < 0.58) {
+            let n_flat = (*s).n;
             lm_aaa_masonry(s, world, n, dpx, dpy, seed, storey_m, false);
+            if (FJ_ON) {
+                // the stone's relief is the wall's, not the pane's: a ray off the glass
+                // from a joint's tilted normal drew noise in the reflection
+                (*s).n = normalize(mix((*s).n, n_flat, glass));
+            }
         }
         // Crisp anodized metallic mullions on glass curtain walls vs honed stone piers.
         if (curtain_w > 0.42) {
@@ -6705,7 +6722,13 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         lm_glaze = polish * vertical;
         let curtain_w = lm_ss(0.35, 0.68, r0.z * r0.w);
         if (SF_AAA_DETAIL && curtain_w < 0.58) {
+            let n_flat = (*s).n;
             lm_aaa_masonry(s, world, n, dpx, dpy, seed, storey_m, false);
+            if (FJ_ON) {
+                // the stone's relief is the wall's, not the pane's: a ray off the glass
+                // from a joint's tilted normal drew noise in the reflection
+                (*s).n = normalize(mix((*s).n, n_flat, glass));
+            }
         }
         if (curtain_w > 0.42) {
             (*s).rough = mix((*s).rough, 0.22, curtain_w * 0.85);
@@ -7017,11 +7040,18 @@ fn lm_flood3(s: ptr<function, Surface>, m: Material, world: vec3<f32>) {
     let f0 = mix(vec3<f32>(0.04), (*s).albedo, (*s).metal);
     let rough = clamp((*s).rough, 0.05, 1.0);
     var lo = vec3<f32>(0.0);
+    var lens = vec3<f32>(0.0);
     for (var k = first; k < min(first + count, LM_PROJ_COUNT); k = k + 1u) {
         let a = LM_PROJ[3u * k];
         let b = LM_PROJ[3u * k + 1u];
         let c = LM_PROJ[3u * k + 2u];
         let d = origin + a.xyz - world;
+        // (`--true-sources`) this lamp's own lens (eo-landmarks set.rs `flood_fittings`):
+        // its candela over 0.03 m2
+        if (TRUE_SOURCES && dot(d, d) < 0.03 && dot(nn, b.xyz) > 0.8) {
+            lens = LM_TOWER_FLOOD_RGB * (a.w / 0.03);
+            continue;
+        }
         // (`--night-balance`) a floodlight has a size and stands off its wall: nearer than some
         // 5 m its light no longer grows, and it throws none on a face turned up (the ground, a step)
         let own_flood = LM_CUTOFF && c.z < 0.5;
@@ -7059,7 +7089,7 @@ fn lm_flood3(s: ptr<function, Surface>, m: Material, world: vec3<f32>) {
         lo = lo + e * nl * (diffuse / LK_PI + lk_ggx(nn, v, l, f0, rough)) * rgb;
     }
     let ao = ao_multi_bounce(ao_fetch(world).a);
-    rm_emit = rm_emit + lo * ao * skyu.bloom_w2.z * dusk * src_on();
+    rm_emit = rm_emit + (lo * ao + lens) * skyu.bloom_w2.z * dusk * src_on();
 }
 
 fn lm_precast_height(uv: vec2<f32>, cellm: vec2<f32>) -> f32 {

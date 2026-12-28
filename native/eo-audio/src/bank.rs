@@ -169,6 +169,23 @@ impl Bank {
 
     /// Load (verify, decode the short clips) every clip of `m` under `root`.
     /// A clip that fails its check is left out and named in `errors`.
+    /// The game's bank: the world manifest under `root`, the procedural cues where asked,
+    /// then each extra manifest from its own folder.
+    pub fn assemble(root: Option<PathBuf>, procedural_cues: bool, extra: &[(Manifest, PathBuf)]) -> Bank {
+        let mut b = match (root, Manifest::embedded()) {
+            (Some(r), Ok(m)) => Bank::load(&m, &r),
+            (_, Err(err)) => Bank { errors: vec![format!("{err:#}")], ..Bank::empty() },
+            (None, _) => Bank::empty(),
+        };
+        if procedural_cues {
+            b.attach_procedural_cues(); // (`--audio-cues`)
+        }
+        for (m, r) in extra {
+            b.attach(m, r);
+        }
+        b
+    }
+
     pub fn load(m: &Manifest, root: &Path) -> Bank {
         let t = std::time::Instant::now();
         let mut b = Bank { root: Some(root.to_path_buf()), ..Default::default() };

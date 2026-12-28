@@ -486,14 +486,17 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32, u32, u32, u32) 
     //     (all 4 faces, `cct = 3.0`, `lux = 11.5`, `src y = 41.0 -> tgt y = 55.0`, also grazing
     //     the upper shaft cornice around the 5 recessed dark clerestory vents at `y = 41.2..42.2 m`).
     for (nd, wn) in face_ns {
-        let src = at_frame(tc[0] + nd[0] * (h0 + 13.0), tc[1] + nd[1] * (h0 + 13.0), 41.0);
+        // (`--true-sources`) every exterior flood of the tower stands on the roof round its foot
+        let foot = crate::true_sources::on();
+        let src = at_frame(tc[0] + nd[0] * (h0 + 13.0), tc[1] + nd[1] * (h0 + 13.0), if foot { 21.5 } else { 41.0 });
         let tgt = at_frame(tc[0] + nd[0] * (h0 * 0.65), tc[1] + nd[1] * (h0 * 0.65), 55.0);
         rows.push(make_proj(src, tgt, wn, 11.5, 28.0, 58.0, 0.02, 0.0, CCT_5200K_WHITE));
     }
     // 6b. Four 5200K upper round tholos cupola & dome crown floodlights (all 4 faces,
     //     `cct = 3.0`, `lux = 14.5`, `src y = 58.5 -> tgt y = 67.5`, `Y95 ~ 254` pure white crown).
     for (nd, wn) in face_ns {
-        let src = at_frame(tc[0] + nd[0] * (drum_r + 10.5), tc[1] + nd[1] * (drum_r + 10.5), 58.5);
+        let r = if crate::true_sources::on() { (h0 + 12.0, 21.5) } else { (drum_r + 10.5, 58.5) };
+        let src = at_frame(tc[0] + nd[0] * r.0, tc[1] + nd[1] * r.0, r.1);
         let tgt = at_frame(tc[0] + nd[0] * drum_r, tc[1] + nd[1] * drum_r, 67.5);
         rows.push(make_proj(src, tgt, wn, 14.5, 24.0, 48.0, 0.01, 0.0, CCT_5200K_WHITE));
     }
@@ -1005,6 +1008,22 @@ pub fn append_with_water_profiles(
         set.structures.iter().find(|s| s.name == "palace-of-fine-arts:plaza")
             .and_then(|s| s.mesh.positions.get(1).copied())
     }).flatten();
+    // (`--true-sources`) the Ferry's facade and tower floods get their fittings, on the
+    // stone (whose material runs their rig and draws their lens)
+    let fitted = (crate::true_sources::on() && ferry_projector_layout().is_some()).then(|| {
+        let flag = eo_landmarks::ferry_building::spec().tower.flagstaff_top_m;
+        let stone = set.structures.iter().find(|s| s.name == "ferry-building:stone")?;
+        let top = set.structures.iter().filter(|s| s.name.starts_with("ferry-building:")).map(|s| s.mesh.max_y).fold(f64::NEG_INFINITY, |a, b| a.max(b as f64));
+        let base = top - flag;
+        let (rows, body, ..) = ferry_building_projector_rows();
+        let mut m = eo_landmarks::MeshArrays::new("flood-fitting");
+        for r in rows.iter().take(body as usize) {
+            eo_landmarks::set::fitting(&mut m, [r[0] as f64, base + r[1] as f64, r[2] as f64], [r[4] as f64, r[5] as f64, r[6] as f64]);
+        }
+        let mut s = stone.clone();
+        s.mesh = eo_landmarks::set::merge(&s.mesh.name.clone(), &[&s.mesh, &m.freeze()]);
+        Some(s)
+    }).flatten();
     let ordered: Vec<&eo_landmarks::set::Structure> = set
         .structures
         .iter()
@@ -1012,6 +1031,10 @@ pub fn append_with_water_profiles(
         .filter(|s| !is_blended(s))
         .chain(set.structures.iter().filter(|s| !s.mesh.is_empty()).filter(is_blended))
         .chain(toll_glass.as_ref().filter(|s| !s.mesh.is_empty()))
+        .map(|s| match &fitted {
+            Some(f) if f.name == s.name => f,
+            _ => s,
+        })
         .collect();
     let ferry_flood_rig = ferry_projector_layout();
     let ferry_base_y = ordered
