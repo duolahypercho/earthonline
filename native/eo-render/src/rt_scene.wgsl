@@ -2301,7 +2301,8 @@ fn rt_mark_practical(li: RtLocalLight, count: u32, seen: ptr<function,vec2u>) {
 // a physical source. Signal streaks and pavement bounce are not emitters.
 fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<function,vec3f>) -> vec4f {
     let max_l = min(u32(rt_water.lights.z + 0.5), 1024u);
-    let frame_count = min(rt_local_count[0], max_l);
+    // (`lights_out`, true_sources.rs) no listed lamp
+    let frame_count = select(min(rt_local_count[0], max_l), 0u, look.sources.x > 0.5);
 // sf:SOURCE_LIGHTING&INTERIOR_PBR+
     let interior_weight = rt_in_interior_lights(p);
     let extra = select(0u, min(u32(rt_int.light_scale.w + 0.5), 64u), interior_weight > 0.);

@@ -148,7 +148,8 @@ fn rc_eval_interior_practicals(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) ->
     }
 // sf:SOURCE_LIGHTING-
     let max_l = min(u32(rt_water.lights.z + 0.5), 1024u);
-    let frame_count = min(rt_local_count[0], max_l);
+    // (`lights_out`, true_sources.rs) no listed lamp
+    let frame_count = select(min(rt_local_count[0], max_l), 0u, look.sources.x > 0.5);
     if (frame_count == 0u) {
         return vec3<f32>(0.0);
     }

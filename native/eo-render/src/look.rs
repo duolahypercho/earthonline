@@ -9408,7 +9408,7 @@ impl LookGpu {
             lx: self.lighting_params(), // zeros while every lighting addition is off
         };
         let mut u = u;
-        crate::true_sources::apply(&mut u.ambient, [&mut u.key, &mut u.hemi_sky, &mut u.hemi_ground, &mut u.dome_zenith], &mut u.sh);
+        crate::true_sources::apply(&mut u.ambient, [&mut u.key, &mut u.hemi_sky, &mut u.hemi_ground, &mut u.dome_zenith, &mut u.fog_color], &mut u.sh);
         let mut u = u;
         let l_len2 = u.key_dir[0] * u.key_dir[0] + u.key_dir[1] * u.key_dir[1] + u.key_dir[2] * u.key_dir[2];
         self.key_sine.store((u.key_dir[1] / l_len2.max(1e-12).sqrt()).to_bits(), std::sync::atomic::Ordering::Relaxed);
@@ -9437,7 +9437,10 @@ impl LookGpu {
             && let (Some(d), Some(t)) = (daylight.as_deref(), terms)
         {
             let profile = t.weather.profile;
-            write_ground_daylight(&mut u, ground_daylight(d, profile.tint.map(|x| x * profile.brightness)));
+            // (`lights_out`) no daylight off the ground either
+            if !crate::true_sources::lights_out() {
+                write_ground_daylight(&mut u, ground_daylight(d, profile.tint.map(|x| x * profile.brightness)));
+            }
         }
         // (`--garage-enclosure`) covered-storey eye indoor share (`0..1`, `0` outdoors or off) for
         // `sky_resolve.wgsl` so outdoor atmospheric haze never fills an enclosed garage deck.

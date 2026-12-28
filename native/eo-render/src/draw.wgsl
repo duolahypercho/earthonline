@@ -7180,7 +7180,7 @@ fn shade(in: VOut) -> vec4<f32> {
                 m.flags = m.flags | F_GLASS;
                 m.emissive.w = 0.45;
             }
-            if (dp_tag != -2 && (m.flags & F_GLASS) == 0u) {
+            if (!TRUE_SOURCES && dp_tag != -2 && (m.flags & F_GLASS) == 0u) {
                 let day_f = smoothstep(0.10, 0.28, look.sun.y) * (1.0 - clamp(look.wx.x, 0.0, 1.0) * 0.72);
                 if (day_f > 0.001) {
                     let sky_up = lk_sh(vec3<f32>(0.0, 1.0, 0.0));

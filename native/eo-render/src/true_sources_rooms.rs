@@ -4,21 +4,19 @@
 //! takes out the flat fill under the lamps, the floors under dark colours, the day colour emitted
 //! as light, the painted sky on the glass at dusk, the glow of a closed shop and the painted
 //! glints; indoors it takes out the volumes' ambient floor. Without the switch every text is as
-//! before. (The switch and its shader constant are the light branch's; this file reads the same
-//! command line and can call theirs once it is in.)
-pub const SWITCHES: [&str; 2] = ["--true-sources", "--no-true-sources"];
-
+//! before.
+//! `lights_out` is on the rooms' real lamps in the shaders themselves (`look.sources.x`), never on
+//! a term this file takes out: with the switch off those still show in that test.
 #[cfg(test)]
 thread_local! { static FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) }; }
 
+/// The light branch's switch (true_sources.rs).
 pub(crate) fn on() -> bool {
     #[cfg(test)]
     if let Some(on) = FORCED.get() {
         return on;
     }
-    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let asked = *ASKED.get_or_init(|| crate::facade::last_switch(std::env::args().collect::<Vec<_>>().as_slice(), SWITCHES[0], SWITCHES[1]));
-    crate::lab::toggle_bool("true_sources", asked)
+    crate::true_sources::on()
 }
 
 /// Each old term of rooms.wgsl and what stands in its place: the lamps' own part stays.
@@ -96,6 +94,18 @@ mod tests {
             let shop = shop_rooms(crate::wgsl!("shop_rooms.wgsl").to_string());
             assert!(!shop.contains("SR_GLINT *") && !shop.contains("SR_GLINT)") && !shop.contains("+ 0.02;"));
         });
+    }
+
+    /// With `lights_out` 1 every lamp of these rooms is zero: the factor is where each is made.
+    #[test]
+    fn true_sources_lights_out_reaches_every_room_lamp() {
+        let rooms = crate::wgsl!("rooms.wgsl");
+        assert_eq!(rooms.matches("light_rad = light_rad * (1.0 - look.sources.x);").count(), 2);
+        assert!(rooms.contains("return rm_lamp_hue(seed, office, shop, lobby) * (1.0 - look.sources.x);"));
+        assert!(rooms.contains("return c / max(c.r, max(c.g, c.b)) * (1.0 - look.sources.x);"));
+        // (the two sums, the two lamp colours, the two window-rule rooms, the lantern, the screen)
+        assert_eq!(rooms.matches("(1.0 - look.sources.x)").count(), 8);
+        assert_eq!(crate::wgsl!("shop_rooms.wgsl").matches("(1.0 - look.sources.x)").count(), 4);
     }
 
     #[test]

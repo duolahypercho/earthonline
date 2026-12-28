@@ -377,7 +377,7 @@ mod tests {
             ("sky_resolve", crate::wgsl!("sky_resolve.wgsl"), 1),
             ("look_sky", crate::wgsl!("look_sky.wgsl"), 1),
             ("night_sky", crate::wgsl!("night_sky.wgsl"), 2),
-            ("sky_fx", crate::wgsl!("sky_fx.wgsl"), 4),
+            ("sky_fx", crate::wgsl!("sky_fx.wgsl"), 5), // (the fifth: the lamp columns on water)
         ] {
             assert_eq!(text.matches(out).count(), sites, "{name}");
         }
