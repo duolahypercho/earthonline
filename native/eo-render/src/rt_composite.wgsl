@@ -726,7 +726,18 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                     } else {
                         ddgi = rc_sample_irradiance(rel + look.cam_pos.xyz, n_up, normalize(-rel + vec3<f32>(1e-6, 0.0, 0.0)));
                     }
-                    if (ddgi.a > 0.001) {
+                    // (`--true-sources`) inside the probes' volume their answer stands, black
+                    // too: the raster sky underneath would pass through walls. Only past
+                    // the coarsest cascade's edge does the raster estimate come back.
+                    var cover = 0.0;
+                    if (TRUE_SOURCES && rc.origin_spacing[2].w > 0.0) {
+                        let os = rc.origin_spacing[2];
+                        let g = (rel + look.cam_pos.xyz - os.xyz) / os.w;
+                        let top = vec3f(rc.dims_pad[2].xyz) - 1.0 - g;
+                        cover = smoothstep(0.0, 1.0, min(min(min(g.x, g.y), g.z), min(min(top.x, top.y), top.z)));
+                    }
+                    let held = max(ddgi.a, cover);
+                    if (held > 0.001) {
                         let ga = textureLoad(rc_gb_a, p, 0);
                         var ga_rgb = ga.rgb;
                         if (rc_view.shadow_dbg.z > 1.5) {
@@ -737,7 +748,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                         // The probe integral already includes escaping sky rays. Replace
                         // the raster estimate as confidence rises, including when black.
                         let ddgi_e = ddgi.rgb;
-                        let blend_w = ddgi.a * dist_fade;
+                        let blend_w = held * dist_fade;
 // sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING+
                         let inside_rc = smoothstep(0.05, 0.35, in_box);
                         var amb_scale = mix(1.0, 0.22, inside_rc);
@@ -745,13 +756,13 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                         amb_scale = mix(1.0, 0.06, inside_rc);
 // sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING+
                         let ddgi_e = ddgi.rgb + look.ambient.xyz * amb_scale;
-                        let blend_w = mix(0.65, 0.45, inside_rc) * ddgi.a * dist_fade;
+                        let blend_w = select(mix(0.65, 0.45, inside_rc) * ddgi.a, held, TRUE_SOURCES) * dist_fade;
 // sf:RADIANCE_CACHE+
                         var ddgi_e_eff = ddgi_e;
 // sf:RADIANCE_CACHE&UNDERWATER_GI_ATTEN+
                         ddgi_e_eff = rc_underwater_gi_atten(rel + look.cam_pos.xyz, n_up, ddgi_e_eff, in_box);
 // sf:RADIANCE_CACHE&SURFACE_LIGHTING+
-                        broad = vec4f(ddgi_e_eff / LK_PI, clamp(ddgi.a * dist_fade, 0., 1.));
+                        broad = vec4f(ddgi_e_eff / LK_PI, clamp(held * dist_fade, 0., 1.));
 // sf:RADIANCE_CACHE+
                         let traced_rc = gb_rgb * ddgi_e_eff * ao_rc;
                         add = add + blend_w * (traced_rc - ga_rgb);
