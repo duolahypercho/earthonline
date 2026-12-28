@@ -584,7 +584,8 @@ mod tests {
         let rows = bind_table();
         let digest: String = Sha256::digest(bytemuck::cast_slice::<_, u8>(&rows)).iter().map(|b| format!("{b:02x}")).collect();
         println!("bind table: {} rows, sha256 {digest}", rows.len());
-        assert_eq!(digest, "b403905913d2804e88938d0d8b59dbd40c7a312eee3ce084d484e958398dd4e6", "the bound rows changed");
+        // (b4039059... until the underbody became a dirty grey, `car-finishes.json`: nothing else moved)
+        assert_eq!(digest, "3775f1ec65109f779a9a9d8e74cb4f2810196d95011165f175bc708f16598968", "the bound rows changed");
     }
 
     #[test]
