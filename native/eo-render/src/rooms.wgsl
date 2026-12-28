@@ -3747,7 +3747,7 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
         let core = exp(-rad * rad * 2.8);
         let warm_glass = mix(vec3<f32>(1.0, 0.54, 0.16), vec3<f32>(1.0, 0.88, 0.58), core);
         let dusk = env.x;
-        let lantern_on = select(0.0, 1.0, rm_h(seed, 91.0) < 0.86);
+        let lantern_on = select(0.0, 1.0, select(rm_h(seed, 91.0) < 0.86, wl_h(group, 0, 920u) < 0.34, PL_ON));
         lo.day = vec4<f32>(mix(vec3<f32>(0.18, 0.16, 0.13), warm_glass * 0.45, dusk * lantern_on), 0.92);
         lo.night = warm_glass * (0.45 + 1.45 * core) * dusk * lantern_on * lk_practical_gain() * 1.4 * (1.0 - look.sources.x);
 // sf:WINDOW_SUNLIGHT+
@@ -4687,9 +4687,18 @@ fn wl_along(pos: vec3<f32>, n: vec3<f32>) -> f32 {
 
 // a storey's share of rooms lit: an office floor is full, part or dark.
 fn wl_floor_share(group: u32, fl: i32, office: bool, env: vec4<f32>, work: vec4<f32>) -> f32 {
+    if (OW_ON) {
+        // (the far mean's `* 0.88` for offices taken back)
+        return ow_floor_share(group, fl, office, work.w / 3600.0) / select(1.0, 0.88, office);
+    }
     let hb = wl_h(group, 0, 301u);
     // the drives fade both shares with the dusk: the hour's own part, against the early evening's
     let dusk = max(env.x, 0.2);
+    if (HE_ON && !office) {
+        // (`--home-evenings`) the mean of `wl_window_of`'s rooms: 55 % living rooms and
+        // kitchens at 0.85, 45 % bedrooms at 0.2, of the homes with someone up
+        return clamp(env.y / dusk / 0.74, 0.0, 1.0) * 0.56;
+    }
     if (!office) {
         let hour = clamp(env.y / dusk / 0.55, 0.0, 1.4);
         return clamp(WL_HOME_LIT * hour * (0.55 + 0.9 * hb), 0.0, 0.7);
@@ -4794,6 +4803,9 @@ fn nc_tint(group: u32, fl: i32, run: i32, office: bool) -> vec3<f32> {
 
 // a building's own level: one in eight nearly dark, the rest a stop and a half apart.
 fn nc_level(group: u32) -> f32 {
+    if (OW_ON) {
+        return 1.0; // one share for every building: no tower's own dimming the CPU cannot see
+    }
     let h = wl_h(group, 0, 407u);
     let level = select(exp2(mix(-0.9, 0.6, wl_h(group, 0, 408u))), 0.3, h < 0.125);
     if (CL_ON) {
@@ -4977,6 +4989,29 @@ fn wl_window_of(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool,
             level = level * nt_blind(gf, key, up);
         }
     }
+    if (HE_ON && !office) {
+        // (`--home-evenings`) a household's rooms. `env.y` is 0.74 of the homes with someone
+        // awake (window_habits.rs, published hours). On the street front 55 % of rooms are
+        // living rooms or kitchens, lit in 0.85 of those homes; bedrooms 0.2; a third curtained;
+        // a television in 0.35 of living rooms (all shares INFERRED).
+        let awake = clamp(env.y / max(env.x, 0.2) / 0.74, 0.0, 1.0);
+        let room = fl * 977 + (bay >> 1u);
+        let living = wl_h(gf, room, 801u) < 0.55;
+        on = step(wl_h(gf, room, 802u), select(0.2, 0.85, living) * awake);
+        level = 0.45 + 0.4 * wl_h(gf, key, 803u);
+        tint = wl_tint(wl_h(gf, room, 804u), false);
+        if (wl_h(gf, key, 805u) < 0.35) {
+            level = level * 0.4; // drawn curtains
+            tint = tint * vec3<f32>(1.08, 0.95, 0.78);
+        }
+        if (living && on > 0.0 && wl_h(gf, room, 806u) < 0.35) {
+            // the set's picture changes the room's light every few seconds
+            let t = skyu.wet.w + 40.0 * wl_h(gf, room, 807u);
+            let cut = wl_h(gf, i32(floor(t / 2.3)), 808u);
+            tint = vec3<f32>(0.45, 0.62, 1.0) * (0.7 + 0.6 * cut);
+            level = 0.55;
+        }
+    }
     // (`--city-lights`) a few homes' rooms in a colour (a screen's blue, a purple or pink
     // strip; red and green rare), one window in sixty; an office keeps its building's lamps
     // but for a rare screen left on
@@ -4991,6 +5026,12 @@ fn wl_window_of(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool,
         }
         tint = room * 1.5;
         level = max(level, 0.9);
+    }
+    if (OW_ON) {
+        // (`--one-window-rule`) lit or dark by the one rule; a lit window's level keeps the
+        // storey mean `wl_storey_mean` draws far off
+        on = select(0.0, 1.0, ow_lit(gf, fl, bay, office, work.w / 3600.0));
+        level = select(0.459, 0.508, office) * (0.6 + 0.8 * wl_h(gf, key, 913u)) / 0.9;
     }
     var blind = 1.0;
     if (wl_h(gf, key, 311u) < WL_BLIND_SHARE && up > 1.0 - mix(0.2, 0.85, wl_h(gf, key, 312u))) {
@@ -5386,6 +5427,49 @@ const PN_ON: bool = false; // (`--office-panes`; far_wear.rs)
 fn src_on() -> f32 {
     return 1.0 - look.sources.x;
 }
+const HE_ON: bool = false; // (`--home-evenings`; far_wear.rs)
+const FJ_ON: bool = false; // (`--filtered-joints`; far_wear.rs)
+const PL_ON: bool = false; // (`--porch-lamps`; far_wear.rs)
+const OW_ON: bool = false; // (`--one-window-rule`; far_wear.rs)
+// (`--one-window-rule`) the one table: the share of windows lit at each hour from 00:00.
+// Offices: counted on dated photographs for the evening (18:00 0.44, 20:00 0.26, midnight
+// 0.11), a working day's lamps after. Homes: 0.56 of those at home and awake (window_lit.rs
+// checks it against building_hours.rs's published hours), never under 0.05.
+const OW_OFFICE: array<f32, 24> = array<f32, 24>(0.11, 0.10, 0.09, 0.09, 0.09, 0.09, 0.15, 0.30, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.60, 0.44, 0.33, 0.26, 0.20, 0.15, 0.13);
+const OW_HOME: array<f32, 24> = array<f32, 24>(0.1131, 0.0582, 0.0500, 0.0500, 0.0500, 0.0680, 0.1394, 0.2145, 0.1582, 0.1036, 0.1218, 0.1296, 0.1322, 0.1341, 0.1347, 0.1380, 0.1492, 0.2078, 0.3716, 0.4693, 0.4561, 0.4432, 0.3690, 0.2243);
+
+fn ow_share(office: bool, hour: f32) -> f32 {
+    let q = hour - 24.0 * floor(hour / 24.0);
+    let i = i32(floor(q)) % 24;
+    var t = OW_HOME;
+    if (office) {
+        t = OW_OFFICE;
+    }
+    return mix(t[i], t[(i + 1) % 24], fract(q));
+}
+
+// a storey's share: an office's storeys lean up or down about the hour's share.
+fn ow_floor_share(gf: u32, fl: i32, office: bool, hour: f32) -> f32 {
+    let s = ow_share(office, hour);
+    if (!office) {
+        return s;
+    }
+    // (the storey's lean is the building's, not the face's: the far mean has no face)
+    let side = select(-1.0, 1.0, wl_h(gf & 0x00ffffffu, fl, 910u) < 0.5);
+    return s + side * 0.6 * min(s, 1.0 - s);
+}
+
+// is the window lit: the one answer for every layer, mirrored by window_lit.rs.
+// `gf`: the building's group with its facing's octant in the top bits.
+fn ow_lit(gf: u32, fl: i32, bay: i32, office: bool, hour: f32) -> bool {
+    if (office) {
+        return wl_h(gf, fl * 977 + bay, 912u) < ow_floor_share(gf, fl, true, hour);
+    }
+    let room = fl * 977 + (bay >> 1u);
+    let living = wl_h(gf, room, 911u) < 0.55;
+    return wl_h(gf, room, 912u) < ow_share(false, hour) * select(0.39, 1.5, living);
+}
+
 const CL_HOLIDAY: bool = false; // the light calendar (far_wear.rs): late November to 11 January
 // city-lights table: begin (tools/night_lights.py)
 const CL_N: u32 = 39u;
@@ -5883,6 +5967,9 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
         let c = rgb[i * 6u + (CL_DAY + i) % max(u32(y.w), 1u)];
         let kind = u32(y.z);
         let inside = cl_band(pos.y, y.x, y.y, fy);
+        if (kind == 1u && TRUE_SOURCES) {
+            continue; // (`--true-sources`) floods at the foot with no fitting drawn
+        }
         if (kind == 1u) {
             // floodlights at the foot, aimed in: brightest low and on faces turned out,
             // so recesses and column flanks fall off
@@ -5936,7 +6023,7 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
             let pitch = 6.0 + 9.0 * k;
             let reach = (0.25 + 0.55 * wl_h(group, 5, 607u)) * tall;
             lit += line * (85.0 * cl_band(under, 0.0, reach, fy) * wv_pulse(along / pitch, 0.1 / pitch, fx / pitch));
-        } else if (r >= 0.19 && r < 0.23) {
+        } else if (r >= 0.19 && r < 0.23 && !TRUE_SOURCES) {
             let c = select(vec3<f32>(0.82, 0.92, 1.0), vec3<f32>(1.0, 0.72, 0.42), v < 0.5);
             let deep = 4.0 + 5.0 * k;
             let fade = mix(0.25, 1.6, clamp(under / deep, 0.0, 1.0));
@@ -5948,7 +6035,7 @@ fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: 
             let posts = mix(wv_pulse(along / 1.5, 0.85, fx / 1.5), 0.85, smoothstep(0.8, 1.5, fx));
             let foot = mix(0.35, 1.6, clamp((under - 7.0) / 3.6, 0.0, 1.0));
             lit += cl_accent(v * 0.75) * (45.0 * louvre * posts * foot * cl_band(under, 7.0, 10.6, fy));
-        } else if (r < 0.41) {
+        } else if (r < 0.41 && !TRUE_SOURCES) {
             let c = select(vec3<f32>(0.03, 0.12, 1.0), vec3<f32>(0.02, 0.85, 0.9), v < 0.35);
             lit += c * (22.0 * cl_band(pos.y - base, 0.0, 6.5, fy) * mix(wv_pulse(along / 4.0, 0.8, fx / 4.0), 0.8, smoothstep(2.0, 4.0, fx)));
         } else if (r < 0.43) {

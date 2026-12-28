@@ -307,6 +307,7 @@ pub mod room_glass; // (`--room-glass`) a clock's glass mirrors its room, not th
 pub mod room_pixels; // (`--room-pixels`) rooms behind glass filtered for this frame's pixels
 pub mod lamp_glow; // (`--no-lamp-glow`) a lamp's face at night and in mirrors
 pub mod indoor_white; // (`--indoor-white`) the camera's white in a room
+pub mod window_lit; // (`--one-window-rule`) the one lit-window rule, mirrored for the CPU
 pub mod building_hours; // who is where and which lamps are on by the hour, from published schedules
 pub mod window_habits; // (`--window-habits`) lamps, coverings and televisions as people keep them
 pub mod furnished_rooms; // (`--furnished-rooms`) the lived-in rooms behind the windows

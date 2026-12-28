@@ -3715,7 +3715,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                         }
                     }
                     // Calibrated backlit chlorophyll translucency so sunlit & backlit shrubs glow warmly.
-                    blade_t = max(s.albedo, vec3<f32>(0.028, 0.042, 0.016)) * vec3<f32>(1.10, 1.24, 0.38) * mix(0.50, 1.08, porous_open);
+                    blade_t = select(max(s.albedo, vec3<f32>(0.028, 0.042, 0.016)), s.albedo, TRUE_SOURCES) * vec3<f32>(1.10, 1.24, 0.38) * mix(0.50, 1.08, porous_open);
                     blade_velvet = vec3<f32>(0.18, 0.24, 0.09) * (0.35 + 0.65 * porous_open);
                 }
 // sf:end
@@ -3882,7 +3882,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // sf:FOLIAGE_PHOTOREAL+
                     // Keep switchback hedge cores airy & backlit rather than crushed black mass.
                     s.ao = max(s.ao, mix(0.46, 0.82, smoothstep(-0.05, 0.42, in.local.y)));
-                    blade_t = max(blade_t, max(s.albedo, vec3<f32>(0.028, 0.042, 0.016)) * vec3<f32>(1.04, 1.18, 0.36) * 0.72);
+                    blade_t = max(blade_t, select(max(s.albedo, vec3<f32>(0.028, 0.042, 0.016)), s.albedo, TRUE_SOURCES) * vec3<f32>(1.04, 1.18, 0.36) * 0.72);
 // sf:end
                 }
                 if (sb_wet > 0.03) {
@@ -5332,7 +5332,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             let up_wrap_b = 0.42 + 0.58 * clamp(sh_n.y * 0.5 + 0.5, 0.0, 1.0);
             let b_grain = 0.68 + 0.56 * pr_noise3(in.world * 13.5 + vec3<f32>(2.1, 6.3, 4.7));
             let wrap_gain = mix(0.28, 0.74, in_sh_b);
-            let sky_leaf = max(blade_t, vec3<f32>(0.036, 0.052, 0.022));
+            let sky_leaf = select(max(blade_t, vec3<f32>(0.036, 0.052, 0.022)), blade_t, TRUE_SOURCES);
             let fp_sky_t = sky_leaf * sky_wrap_dome * (wrap_gain * up_wrap_b * b_grain * max(s.ao, 0.48) * blade_day / LK_PI);
             sky_trans = max(sky_trans, fp_sky_t);
         }

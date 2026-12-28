@@ -4390,6 +4390,9 @@ fn shade(in: VOut) -> vec4<f32> {
         m.emissive = vec4<f32>(m.emissive.rgb * (gl_units() / GL_DAY_UNITS), m.emissive.w);
     }
 // sf:end
+    // (`lights_out`, true_sources.rs) a material's own emission is a lamp's, a sign's or a
+    // screen's (the rest is zeroed where the material is made, under `--true-sources`)
+    m.emissive = vec4<f32>(m.emissive.rgb * (1.0 - look.sources.x), m.emissive.w);
     let ft_du = vec2<f32>(dpdx(in.ft.x), dpdy(in.ft.x));
     let ft_dv = vec2<f32>(dpdx(in.ft.y), dpdy(in.ft.y)); // a structure's formwork v (structures.wgsl)
     // Derivatives first, in uniform control flow.
@@ -7753,7 +7756,7 @@ fn shade(in: VOut) -> vec4<f32> {
                 let trans_v = mix(0.74, 1.0 - 0.88 * rib_v, keep_v);
                 let open_cell = trans_u * trans_v * (1.0 - 0.36 * seam);
                 let louver_glow = (0.065 + 2.28 * plenum * view_up) * open_cell;
-                m.emissive = vec4<f32>(vec3<f32>(1.00, 0.99, 0.96) * louver_glow, m.emissive.w);
+                m.emissive = vec4<f32>(vec3<f32>(1.00, 0.99, 0.96) * louver_glow * (1.0 - look.sources.x), m.emissive.w);
                 let rib_vis = max(rib, seam * 0.75);
                 st_s.albedo = mix(vec3<f32>(0.52, 0.53, 0.55), vec3<f32>(0.22, 0.23, 0.25), rib_vis);
                 st_s.rough = clamp(mix(0.28, 0.13, rib_vis), 0.11, 0.36);

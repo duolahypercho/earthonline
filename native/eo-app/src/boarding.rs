@@ -197,6 +197,10 @@ impl Transfer {
         } else {
             (edge + side * 0.46, if side * seat.x < 0.0 { f64::from(hinge[2]) * scale - 0.4 } else { seat.z + 0.10 })
         };
+        // never so near that the body overlaps the car's own side (a box truck's cab handle sits
+        // inboard of its box): the driver could get in and not out
+        let clear = car.spec.width * 0.5 + eo_player::tuning::capsule::RADIUS_M + 0.03;
+        let station_x = if station_x * side > 0.0 { side * station_x.abs().max(clear) } else { station_x };
         let estimate = car.datum(world) + car.pose(world).1 * DVec3::new(station_x, 0.0, station_z);
         let station = player.vehicle_footing(world, index, estimate)?;
         let route = if entering { approach(player, world, index, station, side, lo, hi)? } else { vec![station] };

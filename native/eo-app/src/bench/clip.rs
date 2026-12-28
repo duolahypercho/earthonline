@@ -27,6 +27,8 @@
 //! ends, so dusk falls and the lamps come on in one move; past 24 wraps to the next morning.
 //! `"player_car"`, `"mount"` and `"track"` film the player's own car under the game's physics
 //! (clip_drive.rs); `"hud": true` draws the game's HUD on the written frames (clip_hud.rs).
+//! `"sound": true` writes `sound.wav` (48 kHz stereo float, as long as the frames) and
+//! `sound.json` (each bank file heard, its source and licence) beside them.
 //! A key may carry `f_number`, with `focus_m` (m) or without (the camera's aim, or the car): the
 //! clip's own lens under the camera model, pulled between the keys (cine_post `lens_at`).
 //! `water_clock` sets the sea's clock at the first frame (s; a still's `water_clock`), so that a chosen
@@ -90,6 +92,8 @@ struct Clip {
     foot: Option<clip_foot::Spec>,
     /// (`hud`) The game's HUD over the written frames.
     hud: bool,
+    /// (`sound`) `sound.wav` beside the frames: play's own audio on the clip's ticks.
+    sound: bool,
     /// (`water_clock`) The sea's clock at the first frame, s.
     water_clock: Option<f64>,
     /// (`house_door_at_s`) When the furnished house's front door starts to open.
@@ -492,7 +496,7 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
             None => None,
             Some(t) => Some(t.as_f64().filter(|t| t.is_finite() && *t >= 0.0).ok_or_else(|| anyhow!("clip {name}: water_clock is not 0 or more"))?),
         };
-        out.push(Clip { water_clock, flock, dog_walk, house_door, hour_end, drive, foot, hud, name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, population, moves });
+        out.push(Clip { water_clock, flock, dog_walk, house_door, hour_end, drive, foot, hud, name, population, sound: c.get("sound").and_then(Value::as_bool).unwrap_or(false), seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
     }
     Ok(out)
 }
@@ -776,6 +780,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         .collect();
     let mut hud = if c.hud { Some(clip_hud::Hud::start(io.ctx, world, io.args, w, h)?) } else { None };
     io.renderer.look.sky.set_clock(base, 1.0 / 60.0);
+    let mut sound = c.sound.then(|| crate::audio::AudioRuntime::for_clip(world, io.args)).transpose().with_context(|| format!("clip {}", c.name))?;
     // under a schedule the sea is re-planned as the weather moves: the water
     // as play runs it then (a new plan eased in, no foam rebuilt from nothing;
     // a still's `set_always`, put back after). A fixed weather's clip is never
@@ -998,6 +1003,20 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 }
             }
         }
+        if let Some((audio, track)) = &mut sound {
+            // the camera listens, as in play; the body is the clip's own
+            let contacts = foot.as_ref().map(|f| f.contacts());
+            let body = match (&mut foot, &mut drive) {
+                (Some(f), _) => Some(f.heard(audio)),
+                (None, Some(d)) => Some(d.heard(audio)),
+                _ => None,
+            };
+            let mut input = crate::audio::FrameIn::camera(&cam, 1.0 / 60.0, &mut io.agents, io.renderer, &world.elevation);
+            input.player = body;
+            input.contacts = contacts;
+            audio.frame(input);
+            track.tick();
+        }
         if let Some(wt) = io.renderer.water.get() {
             wt.set_time(c.water_clock.unwrap_or(WATER_CLOCK_S) + i as f64 / 60.0);
         }
@@ -1155,6 +1174,15 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     drop(tx);
     for wr in writers {
         wr.join().map_err(|_| anyhow!("a PNG writer panicked"))??;
+    }
+    if let Some((audio, track)) = sound {
+        // as long as the written frames play: each stands for `every` ticks
+        let ticks = (frames / every + 1) * every;
+        let samples = track.finish(ticks);
+        eo_audio::track::write_wav(&seq.join("sound.wav"), &samples)?;
+        std::fs::write(seq.join("sound.json"), serde_json::to_vec_pretty(&audio.heard())?)?;
+        let peak = samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+        eprintln!("clip: {}: sound.wav {:.3} s, peak {peak:.3}", c.name, ticks as f64 / 60.0);
     }
     eo_render::motion_blur::set_drawn_per_written(1);
     io.agents.set_fauna_player(None);

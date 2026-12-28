@@ -112,6 +112,68 @@ mod tests {
         assert_eq!(crate::wgsl!("shop_rooms.wgsl").matches("(1.0 - look.sources.x)").count(), 4);
     }
 
+    /// The irradiance on a floor or wall point from a window in the far wall (x = 0): a sum over
+    /// 40 x 40 patches of it, the sky behind it of radiance 1.
+    fn through_window(at: glam::Vec3, normal: glam::Vec3) -> f32 {
+        let mut sum = 0.0;
+        for i in 0..40 {
+            for j in 0..40 {
+                let p = glam::Vec3::new(0.0, 0.9 + 1.4 * (j as f32 + 0.5) / 40.0, 1.0 + 2.0 * (i as f32 + 0.5) / 40.0);
+                let d = p - at;
+                let r2 = d.length_squared();
+                let w = d / r2.sqrt();
+                sum += normal.dot(w).max(0.0) * (-w.x).max(0.0) / r2 * (1.4 / 40.0) * (2.0 / 40.0);
+            }
+        }
+        sum
+    }
+
+    /// `lf_inside` mirrored on eight probes round a point: the valid ones' own light, weighted
+    /// trilinearly and made whole again, and never the ambient the target held before.
+    fn feed(at: glam::Vec3, spacing: f32, valid: impl Fn(usize) -> bool, light: impl Fn(glam::Vec3) -> f32) -> (f32, f32) {
+        let base = (at / spacing).floor();
+        let f = at / spacing - base;
+        let (mut sum, mut known) = (0.0, 0.0);
+        for k in 0..8usize {
+            let c = glam::Vec3::new((k & 1) as f32, (k >> 1 & 1) as f32, (k >> 2) as f32);
+            let w = glam::Vec3::select(c.cmpgt(glam::Vec3::ZERO), f, 1.0 - f);
+            let w = w.x * w.y * w.z;
+            if valid(k) {
+                sum += w * light((base + c) * spacing);
+                known += w;
+            }
+        }
+        (if known > 0.0 { sum / known } else { 0.0 }, known)
+    }
+
+    #[test]
+    fn true_sources_a_closed_room_without_a_lamp_is_exactly_black() {
+        let at = glam::Vec3::new(2.3, 0.0, 1.7);
+        for missing in [0, 3, 8] {
+            let (light, known) = feed(at, 1.0, |k| k >= missing, |_| 0.0);
+            assert_eq!(light, 0.0);
+            // what the old rule put there: the sky-derived ambient over the share not known
+            let old = 0.4 * (1.0 - known);
+            assert_eq!(old > 0.0, missing > 0);
+        }
+    }
+
+    #[test]
+    fn true_sources_a_window_room_averages_within_15_percent_of_the_reference_sum() {
+        let up = glam::Vec3::Y;
+        // (with half-metre probes; the far point is 17 % low, and coarser probes are worse)
+        let mut mean = 0.0;
+        for at in [glam::Vec3::new(2.2, 0.05, 1.6), glam::Vec3::new(2.8, 0.05, 2.4), glam::Vec3::new(3.4, 0.05, 1.2)] {
+            let truth = through_window(at, up);
+            // half-metre probes, the two below the floor unknown
+            let (light, _) = feed(at, 0.5, |k| k >> 1 & 1 == 1, |p| through_window(p.max(glam::Vec3::splat(0.05)), up));
+            println!("at {at}: the sum {truth:.4}, the feed {light:.4}, {:+.0} %", 100.0 * (light / truth - 1.0));
+            assert!((light / truth - 1.0).abs() < 0.2, "{light} {truth}");
+            mean += (light / truth - 1.0) / 3.0;
+        }
+        assert!(mean.abs() < 0.15, "{mean}");
+    }
+
     #[test]
     fn true_sources_city_shader_validates() {
         for on in [false, true] {

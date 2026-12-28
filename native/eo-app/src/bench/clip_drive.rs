@@ -298,6 +298,13 @@ impl Drive {
         }
     }
 
+    /// (a clip's sound) the driver and the world, and this step's knocks given to it.
+    pub(super) fn heard(&mut self, audio: &mut crate::audio::AudioRuntime) -> (&Player, &CollisionWorld) {
+        audio.note_impacts(&self.impacts);
+        audio.note_breaks(&self.cw.breakaway.take_events());
+        (&self.player, &self.cw)
+    }
+
     /// The camera's eye and aim where the clip's car says, from the keys' own (`eye`, `at`).
     pub(super) fn camera(&self, eye: DVec3, at: DVec3) -> (DVec3, DVec3) {
         let car = self.player.drawn_vehicle_datum(self.car, &self.cw);

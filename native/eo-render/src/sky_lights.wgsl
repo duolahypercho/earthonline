@@ -164,6 +164,11 @@ const LT_FLAG_STOREYS: u32 = 128u;
 const LT_FLAG_RAIL_BEAMS: u32 = 256u;
 const LT_RAIL: u32 = 0x5241494cu; // eo_agents::rail::RAIL
 const LT_STATION_BEAM: f32 = 0.3;
+// A train below ground runs with its lamps on at any hour: 20,000 cd of low beam in the
+// station's units (0.028 to a candela, as its tubes and the lens's face). 512: `lights_out`.
+const LT_FLAG_RAIL_OUT: u32 = 512u;
+const LT_BELOW_BEAM: f32 = 20000.0 * 0.028;
+const LT_RAIL_LEAD: u32 = 8388608u; // eo_agents::rail::LEAD
 
 fn lt_props_flags() -> u32 {
     return u32(max(lt.props.y, 0.0) + 0.5);
@@ -849,7 +854,9 @@ fn lights_props(@builtin(global_invocation_id) gid: vec3<u32>) {
 @compute @workgroup_size(64)
 fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
-    if (lt.counts.w == 0u || i >= lt.counts.y || lt.scale.y <= 0.0) {
+    let rail_on = (lt_props_flags() & LT_FLAG_RAIL_BEAMS) != 0u;
+    // (by day only the trains below ground have lamps on)
+    if (lt.counts.w == 0u || i >= lt.counts.y || (lt.scale.y <= 0.0 && !rail_on)) {
         return;
     }
     let a = lt_agents[i];
@@ -862,10 +869,16 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     // rolling stock (`pad.x` 1) has lamps. In a station (`anim` 1 to 2, the platform
     // ramp) a train dips them.
     let beams = (lt_props_flags() & LT_FLAG_RAIL_BEAMS) != 0u && m.skeleton == LT_RAIL;
-    if (beams && m.pad.x != 1u) {
+    // and of a train only the leading cab: the end that faces its travel
+    if (beams && (m.pad.x != 1u || (a.clip & LT_RAIL_LEAD) == 0u)) {
         return;
     }
     let dip = select(1.0, mix(1.0, LT_STATION_BEAM, clamp(a.anim - 1.0, 0.0, 1.0)), beams);
+    // `anim` is over 0 exactly where the car is below ground, in a bore or a station
+    let below = beams && a.anim > 0.0;
+    if (lt.scale.y <= 0.0 && !below) {
+        return;
+    }
     // A parked car (explicit LT_FLAG_PARKED, or legacy stopped/zero-speed)
     // has its driving lamps off, while emergency strobes & dual hazards still emit ground spill.
     let parked = ((a.flags & LT_FLAG_PARKED) != 0u) || (a.flags == 2u && a.speed == 0.0 && a.anim == 0.0);
@@ -876,7 +889,9 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         lt_signal_lights(a, m, true);
         return;
     }
-    lt_signal_lights(a, m, false);
+    if (lt.scale.y > 0.0) {
+        lt_signal_lights(a, m, false);
+    }
     // The headlamps: above the front wheels' pivots, at the nose; aimed 14 m
     // ahead and 1.15 m down (vehicle-presentation.js VEHICLE_LIGHTS), cone
     // 0.42 rad, penumbra 0.55.
@@ -896,6 +911,9 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         var l: SkyLight;
         l.pos = a.pos + lt_rotate(a.rot, vec3<f32>(side * lat, up, fwd) * a.scale);
         l.intensity = lt.scale.y * (1.0 - skyu.extra.z) * dip; // (`--real-low-beam`, natural_sky.rs)
+        if (below) {
+            l.intensity = select(LT_BELOW_BEAM * dip, 0.0, (lt_props_flags() & LT_FLAG_RAIL_OUT) != 0u);
+        }
         l.color = vec3<f32>(1.0, 0.96, 0.88) / 0.9667;
         l.range = lt.scale.w;
         l.dir = axis;
@@ -907,6 +925,9 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (lt_visible(l.pos + axis * l.range * 0.5, l.range * 0.6)) {
             lt_push(l);
         }
+    }
+    if (lt.scale.y <= 0.0) {
+        return;
     }
     lt_rear_lamps(a, m); // (`--car-lamps`, agents_lamps.wgsl; nothing without it)
     // (round 2 integration) a car's rear lamps are lit once: by `--car-lamps` (each body's own

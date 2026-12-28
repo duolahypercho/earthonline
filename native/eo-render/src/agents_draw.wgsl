@@ -1073,6 +1073,34 @@ fn ag_vehicle_instance(src: Material, a: AgAgent) -> Material {
     return m;
 }
 
+// (`--true-sources`) Below ground, a face shows what its lamp sends, in the station's
+// units (0.028 to a candela, as its lamps and tubes):
+// - a saloon diffuser: 12 lamps x 1800 lm over its 6.65 m2, L = flux / (pi area);
+// - a headlamp: 20,000 cd dipped to 0.3 in a station over 0.1 m2 of lens;
+// - a destination sign or screen: its lit pixels at 300 cd/m2 (authored about 1.9 units).
+const AG_UNITS_PER_CD: f32 = 0.028;
+const AG_SALOON_NITS: f32 = 1030.0;
+const AG_HEADLAMP_NITS: f32 = 60000.0;
+const AG_SIGN_NITS: f32 = 300.0;
+
+fn ag_rail_face(src: Material, m: Material) -> vec3<f32> {
+    let e = src.emissive.rgb;
+    let lum = dot(e, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let white = e.b > 0.65 * e.r && lum > 0.0;
+    if (src.params.w == 0.0 && white && !ag_fam_glass(src.flags)) {
+        return e / lum * (AG_SALOON_NITS * AG_UNITS_PER_CD);
+    }
+    // (the red of a tail lamp stays as the finish set it)
+    if (src.params.w == 6.0 && white && m.emissive.b > 0.5 * m.emissive.r) {
+        // (dark at the trailing end, as the finish left it)
+        return select(vec3<f32>(0.0), e / lum * (AG_HEADLAMP_NITS * AG_UNITS_PER_CD), any(m.emissive.rgb > vec3<f32>(0.0)));
+    }
+    if (src.params.w == 13.0) {
+        return m.emissive.rgb * (AG_SIGN_NITS * AG_UNITS_PER_CD / 1.9);
+    }
+    return m.emissive.rgb;
+}
+
 fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     var m = materials[in.material];
     let a = ag_agents[in.agent];
@@ -1237,6 +1265,11 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         ag_rail_finish(&s,&m,a,select(in.world,in.local,moving),in.uv,
                        select(dpx,rail_dx,moving),select(dpy,rail_dy,moving),select(n,local_n,moving));
         s.rough = clamp(s.rough,0.035,1.0);
+        if (TRUE_SOURCES && a.anim > 0.0) {
+            m.emissive = vec4f(ag_rail_face(materials[in.material], m), m.emissive.w);
+        }
+        // (`lights_out`) lamps, signs and screens are sources
+        m.emissive = vec4f(m.emissive.rgb * (1.0 - look.sources.x), m.emissive.w);
         return AgSurf(s,m,v,s.n,ng);
     }
 // sf:PBR_MAPS+
@@ -6345,6 +6378,8 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         // lamps with their own amber (eo_agents::rail::lrv4 `LEADING` ...).
         if (leaf == 4.) { rear = vec3f(0.); }
         if (leaf == -4.) { front = vec3f(0.); }
+        // (eo_agents::rail `LEAD`) behind the leading cab no headlamp is on
+        if ((a.clip & 8388608u) == 0u) { front = vec3f(0.); }
         if (leaf == 5.) { front = (*m).emissive.rgb; }
         (*m).emissive = vec4f(select(rear,front,lead),0.0);
     }

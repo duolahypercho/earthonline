@@ -1283,6 +1283,18 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else {
 // sf:PHYSICAL_MATERIALS&INTERIOR_VOLUMES_ALL+
             // A ray escaping the simplified interior BVH cannot establish outdoor visibility.
+            // (`--true-sources`) in a room it brings the cache's light from that way, or nothing:
+            // never the raster environment or the sky.
+            if (TRUE_SOURCES && iv_tr.seal_sky > 0.5) {
+                var inside = vec3<f32>(0.0);
+// sf:PHYSICAL_MATERIALS&INTERIOR_VOLUMES_ALL&DYNAMIC_LIGHTING+
+                let known = rc_sample_irradiance(o, l, -l);
+                if (known.a > 0.0) { inside = known.rgb / LK_PI; }
+// sf:PHYSICAL_MATERIALS&INTERIOR_VOLUMES_ALL+
+                textureStore(rr_out_a, hp, vec4<f32>(inside, rr.fwd.w));
+                textureStore(rr_out_b, hp, vec4<f32>(n, vd));
+                return;
+            }
             if (iv_tr.seal_sky > 0.5 && n.y < 0.70) {
 // sf:INTERIOR_VOLUMES_ALL&STABLE_REFLECTIONS+
                 // A missed glossy sample is still on the same receiver. Recover
@@ -1352,7 +1364,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cap = max(select(exp_cap * 3.0, rough_cap, rough >= RR_MIRROR), smooth_em * (24.0 * inv_exp));
 // sf:RT_REFINE&INTERIOR_PBR+
     // (`--interior-pbr`) the honed floor's coherent mirror lobe on a lit fixture: its full contrast
-    let floor_em = select(0.0, 1.0 - smoothstep(RR_MIRROR, 0.12, trace_rough), in_int_floor && em_hit && fract(rt_water.lamps.y) < 0.1);
+    let floor_em = select(0.0, 1.0 - smoothstep(RR_MIRROR, 0.12, trace_rough), in_int_floor && em_hit && !TRUE_SOURCES && fract(rt_water.lamps.y) < 0.1);
     if (floor_em > 0.001) {
         rad = rad * mix(1.0, 5.5, floor_em);
     }
@@ -1621,7 +1633,7 @@ fn rr_glass_mirror(gn: vec4f, c: vec4f, gc: vec4f, gd: vec4f, vd: f32) -> vec4f 
         // shade downward/back faces to near-black against bright sky, creating harsh binary
         // cow-spot cutouts on bay windows (`r2_08`). Real leafy canopies filter overhead sky and
         // canopy bounce softly through leaf gaps while staying dark at night (`day_fol == 0`).
-        if (!on_leaf && (hit.flags & RT_HF_FOLIAGE) != 0u) {
+        if (!TRUE_SOURCES && !on_leaf && (hit.flags & RT_HF_FOLIAGE) != 0u) {
             let day_fol = smoothstep(-0.02, 0.14, look.sun.y);
             if (day_fol > 0.001) {
                 let sky_up_f = normalize(vec3<f32>(l.x, max(l.y, 0.12), l.z) + vec3<f32>(1e-5, 0.0, 0.0));

@@ -673,6 +673,36 @@ fn transmission(bytes: &[u8]) -> Result<BTreeMap<String, f32>> {
     Ok(out)
 }
 
+/// (`--true-sources`) What a glowing material of the station is, by its name: its luminance in
+/// cd/m2 as a lamp, sign or screen of that kind publishes it (0: none of them, so it does not
+/// glow; None: a small indicator, as authored).
+fn glow_nits(name: &str) -> Option<f32> {
+    match name {
+        // the ceiling troughs' prismatic diffusers: what the lamps made from faces carry
+        "tube0" | "tube1" => Some(2500.0),
+        "tunnel_lamp" => Some(3000.0),
+        // backlit sign boxes, LED matrices, screens
+        "sign_face" => Some(250.0),
+        "sign_led_bart" | "sign_led_muni" | "sign_booth_monitor" | "ui_amber" | "ui_cyan" => Some(300.0),
+        n if n.starts_with("sign_exit") => Some(100.0),
+        "led" | "indicator" | "arrow_go" => None,
+        // posters, painted sign faces, the shaft's glow
+        _ => Some(0.0),
+    }
+}
+
+/// (`--true-sources`) `m` glowing at its kind's luminance, in its own colour.
+fn at_true_level(m: &mut eo_assets::glb::CookedMaterial) {
+    let [r, g, b] = m.emissive;
+    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if m.emissive_strength <= 0.0 || luminance <= 0.0 {
+        return;
+    }
+    if let Some(nits) = glow_nits(&m.name) {
+        m.emissive_strength = nits * UNITS_PER_CD / luminance;
+    }
+}
+
 /// A glTF material as the station's own entry (never a kit or city material of the same
 /// name): its factors, its emission x strength, and transmitting glass panes configured
 /// as physical thin architectural glass (`F_GLASS | F_BLEND | F_THIN_GLASS`) with low
@@ -1019,6 +1049,10 @@ impl Station {
             .enumerate()
             .filter_map(|(i, m)| is_moving_esc_material(&m.name).then_some(i as u32))
             .collect();
+        // (`--true-sources`) before the materials and the lamps of faces are made from them
+        if eo_render::true_sources::on() {
+            model.materials.iter_mut().for_each(at_true_level);
+        }
         let tr = transmission(&bytes)?;
         let resolved: Vec<u32> = model
             .materials
