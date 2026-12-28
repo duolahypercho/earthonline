@@ -351,7 +351,8 @@ impl RtDynamicLightsExtractor {
         });
         let tail_col = [rear.red[0] as f32, rear.red[1] as f32, rear.red[2] as f32];
         let tail_lens = rear.lens_m2 as f32;
-        let low_beam_cd = eo_sky::photometry::LOW_BEAM_PEAK_CD as f32;
+        // the drawn headlamps' own peak (`--real-low-beam`)
+        let low_beam_cd = crate::natural_sky::low_beam_cd(eo_sky::photometry::LOW_BEAM_PEAK_CD) as f32;
 
         for idx in 0..self.ranked_len {
             let v = self.ranked[idx].1;

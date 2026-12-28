@@ -169,9 +169,18 @@ const LT_STATION_BEAM: f32 = 0.3;
 const LT_FLAG_RAIL_OUT: u32 = 512u;
 const LT_BELOW_BEAM: f32 = 20000.0 * 0.028;
 const LT_RAIL_LEAD: u32 = 8388608u; // eo_agents::rail::LEAD
+// (`--true-sources`) only what has lamps gives lamp light: see `lt_carries_lamps`
+const LT_FLAG_LAMP_OWNERS: u32 = 1024u;
 
 fn lt_props_flags() -> u32 {
     return u32(max(lt.props.y, 0.0) + 0.5);
+}
+
+/// eo_agents `GpuModel::carries_lamps`, of a model of the vehicles' class: a road vehicle on its
+/// wheels, or a rail car. The class is every rigid body: a phone, a bag or a contact patch under
+/// someone's feet each threw two headlamps and two tail lamps.
+fn lt_carries_lamps(m: LtModel) -> bool {
+    return (lt_props_flags() & LT_FLAG_LAMP_OWNERS) == 0u || m.wheel_radius > 0.05 || (m.skeleton == LT_RAIL && m.pad.x == 1u);
 }
 
 fn lt_neon_on() -> bool {
@@ -861,7 +870,7 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let a = lt_agents[i];
     let m = lt_models[a.model];
-    if (m.model_class != LT_VEHICLE) {
+    if (m.model_class != LT_VEHICLE || !lt_carries_lamps(m)) {
         return;
     }
     // (`--interior-light`) The track, tunnel and station pieces are rail models of the

@@ -219,6 +219,8 @@ struct LsAgMesh {
 const LS_NONE: u32 = 0xffffffffu;
 const LS_VEHICLE: u32 = 0u;
 const LS_PERSON: u32 = 1u;
+const LS_RAIL: u32 = 0x5241494cu; // eo_agents::rail::RAIL
+const LS_FLAG_LAMP_OWNERS: u32 = 1024u; // sky_lights.wgsl LT_FLAG_LAMP_OWNERS
 const LS_MODE_LAMP: u32 = 0u;
 const LS_MODE_MOVING: u32 = 1u;
 const LS_MODE_HEAD: u32 = 2u;
@@ -440,6 +442,11 @@ fn ls_in_clusters(p: vec3<f32>, r: f32) -> bool {
     return abs(v.x) <= hx && abs(v.y) <= hy;
 }
 
+/// sky_lights.wgsl `lt_carries_lamps`: a thing without lamps takes no car's place among the maps.
+fn ls_carries_lamps(m: LsAgModel) -> bool {
+    return (u32(max(lt.props.y, 0.0) + 0.5) & LS_FLAG_LAMP_OWNERS) == 0u || m.wheel_radius > 0.05 || (m.skeleton == LS_RAIL && m.pad.x == 1u);
+}
+
 /// The vehicles whose low beams the gather put in the frame list (lights_agents' tests).
 @compute @workgroup_size(64)
 fn ls_vehicles(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -452,7 +459,7 @@ fn ls_vehicles(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let m = ls_ag_models[a.model];
-    if (m.model_class != LS_VEHICLE || (a.flags & 16384u) != 0u || (a.flags == 2u && a.speed == 0.0 && a.anim == 0.0)) {
+    if (m.model_class != LS_VEHICLE || !ls_carries_lamps(m) || (a.flags & 16384u) != 0u || (a.flags == 2u && a.speed == 0.0 && a.anim == 0.0)) {
         return;
     }
     let d = distance(a.pos, skyu.eye.xyz);

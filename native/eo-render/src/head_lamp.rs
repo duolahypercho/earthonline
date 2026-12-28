@@ -129,4 +129,27 @@ mod tests {
         }
         assert!(wgsl().contains("fn sf_head_lamp_shape("));
     }
+
+    /// The rule's beam stands in no other feature's block. It once stood in `--night-light`'s,
+    /// which play leaves off, so the shaders were built without it and nothing said so.
+    #[test]
+    fn head_lamp_shape_needs_no_other_switch() {
+        let count = |t: &str| t.matches("sf_head_lamp_shape(").count();
+        for (name, text) in [
+            ("sky_light", include_str!("sky_light.wgsl")),
+            ("lit_fog", include_str!("lit_fog.wgsl")),
+            ("rt_scene", include_str!("rt_scene.wgsl")),
+            ("people_hero_common", include_str!("people_hero_common.wgsl")),
+            ("agents_draw", include_str!("agents_draw.wgsl")),
+            ("agents_contact", include_str!("agents_contact.wgsl")),
+            ("sky_fx", include_str!("sky_fx.wgsl")),
+        ] {
+            // every headlamp the build keeps is shaped by the rule: with no feature at all, and
+            // with all of them, no branch that places the old beam is left without the new one
+            for f in [crate::look::ShaderFeatures::NONE, crate::look::ShaderFeatures::ALL] {
+                let built = crate::look::with_shader_features(f, || crate::look::sf_select(text));
+                assert_eq!(count(&built), count(text), "{name}: a block took the headlamp's beam out");
+            }
+        }
+    }
 }

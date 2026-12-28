@@ -1142,7 +1142,7 @@ impl PortalMeter {
 
 /// sky_lights.wgsl over sky_common.wgsl: the sea's, the street tile's, the shops', the cinematic
 /// lamps', the night photometry's, the lamp bounce's and the lamp units' parts.
-fn lights_source() -> String {
+pub(crate) fn lights_source() -> String {
     let sky_only = crate::wgsl!("sky_common.wgsl");
     format!("{sky_only}\n{}\nconst LT_TILE_M: f32 = {:.1};\n{}{}{}", sea_wgsl(), eo_street::STREET_TILE_M, crate::shop_lights::wgsl(), cine_lamps_wgsl(crate::look::shader_features().cinematic) + &night_photometry_wgsl() + &lamp_bounce_wgsl() + &lamp_units_wgsl(), crate::look::sf_select(&crate::light_list::source(crate::wgsl!("sky_lights.wgsl"))))
 }
@@ -4827,7 +4827,9 @@ impl SkyGpu {
             // (`--interior-light`) 256: no beams from the track, low beams dipped to a third in a station
             | (u32::from(crate::room_base::asked() || crate::true_sources::on()) << 8)
             // 512: `lights_out`, for the lamps the shader itself sets (a train below ground)
-            | (u32::from(crate::true_sources::lights_out()) << 9);
+            | (u32::from(crate::true_sources::lights_out()) << 9)
+            // 1024: only what carries lamps gives lamp light (`GpuModel::carries_lamps`)
+            | (u32::from(crate::true_sources::lamp_owners()) << 10);
         let tail_streak_k = if o.lamp_streaks {
             let night_tail = lamp_k * veh * lamps_on;
             // (`--photoreal` / `--streetscape-look`) In daytime overcast/drizzle/rain (`u.wet[0] > 0.12`,

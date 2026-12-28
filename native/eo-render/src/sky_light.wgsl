@@ -987,10 +987,10 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             shape = vert * side * near * near;
 // sf:NIGHT_LIGHT+
             }
+// sf:end
             if (TRUE_SOURCES) {
                 shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
             }
-// sf:end
         } else if (li.kind >= 3u) {
             // A props street light: the JS lamp practical's spot (three.js
             // SpotLight: smoothstep(cos angle, cos (angle (1 - penumbra))));
