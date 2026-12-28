@@ -9428,6 +9428,8 @@ impl LookGpu {
             lx: self.lighting_params(), // zeros while every lighting addition is off
         };
         let mut u = u;
+        crate::true_sources::apply(&mut u.ambient, [&mut u.key, &mut u.hemi_sky, &mut u.hemi_ground, &mut u.dome_zenith], &mut u.sh);
+        let mut u = u;
         let l_len2 = u.key_dir[0] * u.key_dir[0] + u.key_dir[1] * u.key_dir[1] + u.key_dir[2] * u.key_dir[2];
         self.key_sine.store((u.key_dir[1] / l_len2.max(1e-12).sqrt()).to_bits(), std::sync::atomic::Ordering::Relaxed);
         self.sun_shadow_active.store(
