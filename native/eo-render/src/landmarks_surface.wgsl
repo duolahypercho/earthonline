@@ -6126,23 +6126,6 @@ fn lm_authored(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3
 // floodlights aim up: a third on faces turned up, none on faces turned
 // down); the lit surface's diffuse radiance, E x albedo / pi, in the
 // floodlights' colour, in the night lighting's units (lamp_k a lux).
-// (`--true-floods`, landmarks.rs) Floodlit stone as it is measured: 5 to 12 cd/m2 for pale stone.
-// What a floodlight throws is in cd/m2 (lux x albedo / pi); over the knee it rolls toward the most.
-// Lit glass, clock dials and lamps (two-sided projectors) are not floodlit stone.
-const LM_TRUE_FLOODS: bool = false;
-const LM_FLOOD_KNEE_NITS: f32 = 5.0;
-const LM_FLOOD_MOST_NITS: f32 = 12.0;
-
-fn lm_flood_level(lo: vec3<f32>) -> vec3<f32> {
-    let y = dot(lo, vec3<f32>(0.2126, 0.7152, 0.0722));
-    if (!LM_TRUE_FLOODS || y <= LM_FLOOD_KNEE_NITS) {
-        return lo;
-    }
-    let over = y - LM_FLOOD_KNEE_NITS;
-    let room = LM_FLOOD_MOST_NITS - LM_FLOOD_KNEE_NITS;
-    return lo * ((LM_FLOOD_KNEE_NITS + room * over / (over + room)) / y);
-}
-
 fn lm_flood(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f32>) {
     if ((m.flags & LM_F_FLOOD) == 0u) {
         return;
@@ -6157,7 +6140,7 @@ fn lm_flood(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f3
     let band = lm_ss(y1 + 2.0, y1 - 1.0, world.y) * lm_ss(y0 - 1.0, y0 + 0.5, world.y);
     let facing = clamp(1.0 - abs(n.y), 0.0, 1.0) + max(n.y, 0.0) * 0.35;
     let e = m.base.x * mix(1.0, 0.25, pow(t, 0.7)) * band * facing;
-    rm_emit = rm_emit + lm_flood_level((*s).albedo * (1.0 - 0.6 * (*s).metal) * LM_TOWER_FLOOD_RGB * e / LK_PI) * skyu.bloom_w2.z * dusk;
+    rm_emit = rm_emit + (*s).albedo * (1.0 - 0.6 * (*s).metal) * LM_TOWER_FLOOD_RGB * e * skyu.bloom_w2.z * dusk / LK_PI;
 }
 
 
@@ -6950,7 +6933,6 @@ fn lm_flood3(s: ptr<function, Surface>, m: Material, world: vec3<f32>) {
     let f0 = mix(vec3<f32>(0.04), (*s).albedo, (*s).metal);
     let rough = clamp((*s).rough, 0.05, 1.0);
     var lo = vec3<f32>(0.0);
-    var lit = vec3<f32>(0.0);
     for (var k = first; k < min(first + count, LM_PROJ_COUNT); k = k + 1u) {
         let a = LM_PROJ[3u * k];
         let b = LM_PROJ[3u * k + 1u];
@@ -6983,7 +6965,7 @@ fn lm_flood3(s: ptr<function, Surface>, m: Material, world: vec3<f32>) {
             }
         }
         if (c.z > 0.5) {
-            lit = lit + e * abs(dot(nn, l)) * (*s).albedo * rgb / LK_PI;
+            lo = lo + e * abs(dot(nn, l)) * (*s).albedo * rgb / LK_PI;
             continue;
         }
         let nl = dot(nn, l);
@@ -6993,7 +6975,7 @@ fn lm_flood3(s: ptr<function, Surface>, m: Material, world: vec3<f32>) {
         lo = lo + e * nl * (diffuse / LK_PI + lk_ggx(nn, v, l, f0, rough)) * rgb;
     }
     let ao = ao_multi_bounce(ao_fetch(world).a);
-    rm_emit = rm_emit + (lm_flood_level(lo) + lit) * ao * skyu.bloom_w2.z * dusk;
+    rm_emit = rm_emit + lo * ao * skyu.bloom_w2.z * dusk;
 }
 
 fn lm_precast_height(uv: vec2<f32>, cellm: vec2<f32>) -> f32 {
