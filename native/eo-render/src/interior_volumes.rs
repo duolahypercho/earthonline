@@ -510,10 +510,56 @@ pub fn create_buffer(device: &wgpu::Device) -> wgpu::Buffer {
     })
 }
 
+/// `interior_volumes.wgsl` `iv_sealed_holds`, mirrored.
+#[cfg(test)]
+fn sealed_holds(v: &InteriorVolume, p: [f32; 3], m: f32) -> bool {
+    let (yb, oe, ib) = (v.y_bounds_flags, v.origin_extent, v.inv_basis);
+    if p[1] < yb[0] - m.max(0.05) || p[1] > yb[1] + m + 0.1 || (yb[2].max(0.0).round() as u32 & IV_SEAL_SKY) == 0 {
+        return false;
+    }
+    let d = [p[0] - oe[0], p[2] - oe[1]];
+    let q = [d[0] * ib[0] + d[1] * ib[1], d[0] * ib[2] + d[1] * ib[3]];
+    oe[2] > 0.0 && oe[3] > 0.0 && q[0] >= -m && q[1] >= -m && q[0] <= oe[2] + m && q[1] <= oe[3] + m
+}
+
+/// `iv_lamp_shares`, mirrored: does `lamp` light a surface at `p`?
+#[cfg(test)]
+fn lamp_shares_space(all: &[InteriorVolume], p: [f32; 3], lamp: [f32; 3], practical: bool) -> bool {
+    if all.iter().any(|v| sealed_holds(v, p, 0.05)) {
+        all.iter().any(|v| sealed_holds(v, p, 0.05) && sealed_holds(v, lamp, 0.1))
+    } else {
+        !practical || !all.iter().any(|v| sealed_holds(v, lamp, 0.05))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use wgpu::naga;
+
+    /// Two sealed 4 x 4 x 2.6 m rooms with a 0.6 m party wall: no lamp crosses a wall.
+    #[test]
+    fn a_lamp_lights_only_its_own_space_through_walls() {
+        let room = |x: f32| InteriorVolume {
+            origin_extent: [x, 0.0, 4.0, 4.0],
+            inv_basis: [1.0, 0.0, 0.0, 1.0],
+            y_bounds_flags: [0.0, 2.6, (IV_SEAL_SUN | IV_SEAL_SKY) as f32, 0.5],
+            ..bytemuck::Zeroable::zeroed()
+        };
+        let all = [room(0.0), room(4.6)];
+        let floor = [2.0, 0.0, 2.0];
+        let (street, own, porch) = ([2.0, 2.0, -2.0], [2.0, 2.5, 2.0], [2.0, 2.2, -0.15]);
+        assert!(!lamp_shares_space(&all, floor, street, false), "a street lamp 2 m outside gives 0");
+        assert!(!lamp_shares_space(&all, floor, porch, true), "nor a porch lamp");
+        assert!(lamp_shares_space(&all, floor, own, true));
+        assert!(!lamp_shares_space(&all, [4.6, 1.2, 2.0], own, true), "0 on the neighbour's wall");
+        let pavement = [2.0, 0.0, -1.0];
+        assert!(!lamp_shares_space(&all, pavement, own, true), "a room fitting stays in");
+        assert!(lamp_shares_space(&all, pavement, porch, true));
+        assert!(lamp_shares_space(&all, pavement, street, false));
+        let shader = crate::wgsl!("sky_light.wgsl");
+        assert!(shader.contains("!iv_lamp_shares(lamp_room, world, li.pos,"));
+    }
 
     #[test]
     fn interior_bounds_cover_rotated_rooms_and_fade_at_every_active_count() {
