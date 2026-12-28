@@ -77,6 +77,12 @@ pub fn far_street_light_enabled() -> bool {
     *ON.get_or_init(|| !std::env::args().any(|a| a == "--no-far-street-light"))
 }
 
+/// The city's skyglow level `glow` by its lamps (NOGLOW.md): under `--true-sources` none
+/// without them.
+fn city_glow_of(glow: f64, lamps: bool, true_sources: bool) -> f64 {
+    if true_sources && !lamps { 0.0 } else { glow }
+}
+
 /// A lamp face's light this hour over its light by day: its emission is written in the daylight's
 /// units, and its lamp shines in the emitters' own once they are on (draw.wgsl `shade`, F_TRUE_NITS).
 fn lamp_face_gain(lamp_k: f64, lamps_on: f64, nightness: f64) -> f32 {
@@ -4201,6 +4207,8 @@ impl SkyGpu {
         };
         // (`--night-sky`) the glow's ramp and weather without the practical gain below: the
         // switch's glow is the lamps' own flux, already on their photometric scale.
+        // (`--true-sources`) no lamps, no skyglow
+        let glow = city_glow_of(glow, o.lights, crate::true_sources::on());
         let ns_glow = glow;
         // (`--urban-sky`) the skyglow is the street lamps' light scattered back by the air over the
         // city: on their photometric scale (`--night-photometry`'s practical gain; 1 without it).
@@ -7518,6 +7526,9 @@ mod sources_out_tests {
     /// (NOGLOW.md) with every source out the sky's uniform carries exactly no light.
     #[test]
     fn with_every_source_out_the_sky_uniform_carries_no_light() {
+        assert_eq!(super::city_glow_of(0.8, false, true), 0.0);
+        assert_eq!(super::city_glow_of(0.8, true, true), 0.8);
+        assert_eq!(super::city_glow_of(0.8, false, false), 0.8);
         let mut u: super::SkyUniform = bytemuck::Zeroable::zeroed();
         let lit: &mut [f32] = bytemuck::cast_slice_mut(std::slice::from_mut(&mut u));
         lit.fill(1.0);
