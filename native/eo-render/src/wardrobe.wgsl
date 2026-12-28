@@ -210,3 +210,73 @@ fn skin_diffusion(lit: vec3<f32>, s: Surface, visibility: f32) -> vec3<f32> {
     let redistributed = (wrap - vec3(max(nl, 0.0))) * key;
     return lit + max(-0.24*lit, 0.83*redistributed);
 }
+
+// ---- (`--skin-real`, at launch; agents.rs `specialize_skin_real`) a generated person's skin ----
+// Skin's reflectance (linear), its colour at luminance 1: the colour chart's two skin patches
+// (ColorChecker 1 and 2, sRGB 115 82 68 and 194 150 130), whose red is 2.0 and 1.8 times their
+// green; the cast's swatches ran to 3.4, which drew orange.
+const SKIN_CHROMA_DEEP = vec3<f32>(1.70, 0.835, 0.577);
+const SKIN_CHROMA_FAIR = vec3<f32>(1.545, 0.874, 0.639);
+
+// The head's, hands' and arms' swatches (eo-agents humans.rs); nothing else is stored there.
+fn skin_real_swatch(uv: vec2f) -> bool {
+    return uv.x < 0.25 && uv.y > 0.25;
+}
+
+fn skin_real_tone(c: vec3<f32>) -> vec3<f32> {
+    let raw = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    // no skin reflects much over 0.42
+    let y = select(raw, 0.3 + 0.12 * (1.0 - exp(-(raw - 0.3) / 0.12)), raw > 0.3);
+    return mix(SKIN_CHROMA_DEEP, SKIN_CHROMA_FAIR, clamp((y - 0.10) / 0.25, 0.0, 1.0)) * y; // (the patches' own luminances)
+}
+
+fn skin_real_bump(n: vec3<f32>, q: vec3<f32>, strength: f32) -> vec3<f32> {
+    let t = normalize(cross(n, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1e-4, 0.0, 0.0));
+    let b = cross(n, t);
+    let h = pp_real_vnoise(q);
+    let slope = vec2<f32>(pp_real_vnoise(q + t * 0.35), pp_real_vnoise(q + b * 0.35)) - vec2<f32>(h);
+    return normalize(n - (t * slope.x + b * slope.y) * strength);
+}
+
+// Colour, shine and relief that change from place to place, all from the bind pose's place
+// (metres). `footprint` the pixel's size on it (m): each size of detail leaves before it
+// would shimmer. `cooked` the swatch's roughness: a nail keeps its own shine.
+fn skin_real(given: Surface, p: vec3<f32>, footprint: f32, cooked: f32) -> Surface {
+    var s = given;
+    let fine = 1.0 - smoothstep(0.0007, 0.002, footprint);
+    let middle = 1.0 - smoothstep(0.002, 0.006, footprint);
+    let broad = 1.0 - smoothstep(0.008, 0.03, footprint);
+    let blood = (pp_real_vnoise(p * 55.0) - 0.5) * broad;
+    let freckle = (pp_real_vnoise(p * 190.0 + vec3<f32>(7.1, 3.3, 9.7)) - 0.5) * middle;
+    s.albedo *= vec3<f32>(1.0) + blood * vec3<f32>(0.12, -0.03, -0.04) + freckle * vec3<f32>(0.10);
+    if (cooked < 0.45) {
+        return s;
+    }
+    let head = smoothstep(1.50, 1.54, p.y);
+    let front = head * smoothstep(0.05, 0.09, p.z);
+    let cheek = front * max(0.0, 1.0 - length((vec2<f32>(abs(p.x), p.y) - vec2<f32>(0.048, 1.622)) * vec2<f32>(36.0, 44.0)));
+    let nose = front * max(0.0, 1.0 - length((p.xy - vec2<f32>(0.0, 1.628)) * vec2<f32>(55.0, 36.0)));
+    let forehead = front * max(0.0, 1.0 - length((p.xy - vec2<f32>(0.0, 1.697)) * vec2<f32>(20.0, 30.0)));
+    let ear = head * smoothstep(0.064, 0.074, abs(p.x)) * smoothstep(1.595, 1.615, p.y) * smoothstep(1.69, 1.665, p.y);
+    // the hands, held out low in the bind pose
+    let hand = smoothstep(0.50, 0.58, abs(p.x)) * (1.0 - head);
+    let red = clamp(cheek + nose + ear + 0.6 * hand, 0.0, 1.0);
+    s.albedo *= mix(vec3<f32>(1.0), vec3<f32>(1.07, 0.91, 0.92), red);
+
+    // Smoother where it is oily (nose, forehead), rougher on the cheek, broken up pore by pore.
+    let pore = pp_real_vnoise(p * 430.0) - 0.5;
+    let oil = pp_real_vnoise(p * 120.0 + vec3<f32>(2.9, 8.3, 1.7)) - 0.5;
+    let base = mix(0.53, 0.50, head) + 0.04 * cheek - 0.09 * nose - 0.07 * forehead;
+    s.rough = clamp(base + oil * 0.12 * middle + pore * 0.16 * fine, mix(0.40, 0.47, hand), 0.62);
+    s.n = skin_real_bump(s.n, p * 430.0, 0.12 * fine);
+    s.n = skin_real_bump(s.n, p * 150.0, 0.07 * middle);
+    // pores and creases hold their own shade
+    s.ao *= 1.0 + 0.28 * min(pore, 0.0) * fine + 0.08 * min(oil, 0.0) * middle;
+    return s;
+}
+
+// The lips a little nearer the skin round them: the cast's ran to a painted red-orange.
+fn skin_real_lips(albedo: vec3<f32>) -> vec3<f32> {
+    let y = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return mix(albedo, vec3<f32>(1.55, 0.84, 0.77) * y, 0.6);
+}

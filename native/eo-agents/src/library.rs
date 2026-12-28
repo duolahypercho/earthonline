@@ -1020,6 +1020,9 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update(include_bytes!("humans/atlas.rs"));
         crate::humans::atlas::fingerprint(&mut h, opts.human_body);
         h.update(include_bytes!("humans/tops.rs"));
+        if eo_data::drive_next::on("skin-real") {
+            h.update(b"skin-real"); // the snug cuff
+        }
         if opts.human_body != crate::humans::BodyStyle::Original {
             h.update([u8::from(opts.human_body.training()), u8::from(opts.human_body.sculpt())]);
             if opts.human_body.closeup() {

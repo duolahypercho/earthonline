@@ -1138,7 +1138,8 @@ fn generated_face(uv: vec2f) -> bool {
                                    dpx, dpy, rail_dx, rail_dy);
             s.n = skin.xyz;
             s.rough += skin.w;
-        }"#);
+        }
+        // SKIN_REAL_FRAGMENT"#);
         src = src.replace("// GENERATED_SKIN_VISIBILITY", r#"
     let person_role = person_material_role(g.m.flags);
     let soft_skin = is_person && select((generated_atlas(in.uv) || (in.local.y > 1.42 &&
@@ -1163,8 +1164,34 @@ fn generated_face(uv: vec2f) -> bool {
         c = vec4(mix(c.rgb, film, 0.30 * exposed * fresnel), c.a);
     }"#);
         src.push_str(crate::wgsl!("wardrobe.wgsl"));
+        if eo_data::drive_next::on("skin-real") {
+            src = specialize_skin_real(src);
+        }
     }
     src
+}
+
+/// (`--skin-real`, at launch) every generated person's skin as skin (wardrobe.wgsl `skin_real`):
+/// a measured colour, its shine and relief broken up, arms and hands lit as the face is. Off,
+/// the text is as before. The cabin's lines are there only with `--seated-light`.
+fn specialize_skin_real(mut src: String) -> String {
+    src = src.replacen(
+        "if ((generated_face(uv) && bind_y > 1.53)",
+        "if (skin_real_swatch(uv)) { return PP_SKIN; }\n             if ((generated_face(uv) && bind_y > 1.53)",
+        1,
+    );
+    src = src.replacen("// SKIN_REAL_FRAGMENT", r#"
+        if (!coupe && ag_pipe_people() && role == 0u && ag_models[a.model].model_class == AG_PERSON) {
+            if (skin_real_swatch(in.uv)) {
+                s.albedo = skin_real_tone(s.albedo);
+                s = skin_real(s, in.local, footprint, orm.g);
+            } else if (in.uv.x > 0.25 && in.uv.x < 0.5 && in.uv.y > 0.5 && in.uv.y < 0.75 && orm.g < 0.6 && in.local.y > 1.55 && in.local.y < 1.62) {
+                s.albedo = skin_real_lips(s.albedo);
+            }
+        }"#, 1);
+    // the player's hands keep their nails and knuckles (`ag_dg_hand`), now that they are skin
+    src = src.replacen("let hand = person_class == PP_NONE &&", "let hand = (person_class == PP_NONE || person_class == PP_SKIN) &&", 1);
+    src.replacen("if ((person_class == PP_SKIN || swatch) && away < 2.5)", "if ((person_class == PP_SKIN || swatch) && !hand && away < 2.5)", 1)
 }
 
 /// The generated constants agents_draw.wgsl reads (`SF_PEOPLE_SHADING`,
@@ -6130,6 +6157,33 @@ mod tests {
         ].join("\n");
         let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap();
+    }
+
+    /// (`--skin-real`) every one of its places is found, and the module validates with it.
+    #[test]
+    fn the_real_skin_compiles_in() {
+        for seated in [false, true] {
+            super::with_seated_light(seated, || {
+                let off = super::draw_source(true);
+                assert!(!off.contains("s = skin_real("));
+                let on = super::specialize_skin_real(off.clone());
+                for call in ["return PP_SKIN; }\n             if ((generated_face", "s = skin_real(s, in.local"] {
+                    assert!(on.contains(call), "{call}");
+                }
+                for call in ["&& !hand && away < 2.5", "(person_class == PP_NONE || person_class == PP_SKIN) &&"] {
+                    assert_eq!(on.contains(call), seated, "{call}");
+                }
+                let src = [
+                    super::agents_city_source(), super::people_shading_wgsl(), super::car_wgsl(),
+                    crate::wgsl!("agents_types.wgsl").into(), crate::wgsl!("agents_common.wgsl").into(),
+                    on, crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), super::people_contact_wgsl(),
+                ].join("\n");
+                let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{e:?}"));
+            });
+        }
     }
 
     #[test]
