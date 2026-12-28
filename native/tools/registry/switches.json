@@ -14,7 +14,7 @@
   "other_program": 25,
   "accepted_unread": 28,
   "read_by_index": 0,
-  "documented_refused": 55
+  "documented_refused": 24
  },
  "by_stream": {
   "AU": 9,
@@ -106,58 +106,27 @@
   "documented_refused": [
    "--area-paint",
    "--brake",
-   "--car-door-animation",
    "--check",
    "--frontage",
    "--glb",
-   "--human-body",
-   "--human-closeup",
-   "--human-generator",
-   "--human-recipes",
-   "--human-sculpt",
-   "--human-training",
    "--install",
    "--lawn-blades",
    "--measured-aerosol",
-   "--no-car-door-animation",
    "--no-frontage-datum",
    "--no-frontage-drives",
    "--no-frontage-planting",
    "--no-frontage-plinth",
    "--no-frontage-stoops",
    "--no-frontage-walls",
-   "--no-human-body",
-   "--no-human-closeup",
-   "--no-human-generator",
-   "--no-human-generator-cache",
-   "--no-human-motions",
-   "--no-human-recipes",
-   "--no-human-sculpt",
-   "--no-human-training",
    "--no-overlap",
-   "--no-people-hero-cast",
-   "--no-player-dna",
-   "--no-rocketbox",
-   "--no-rocketbox-motions",
-   "--no-room-people",
-   "--no-shared-skeleton",
-   "--no-shop-patrons",
-   "--no-test-character",
    "--no-victorian-clad-basement",
    "--no-victorian-post-fix",
    "--offline",
-   "--player-dna",
    "--rear",
    "--record",
    "--reference-key",
-   "--room-people",
    "--root",
    "--runtime",
-   "--shared-skeleton",
-   "--shop-patrons",
-   "--test-character",
-   "--test-clip",
-   "--tower-crowns",
    "--tyre-type"
   ]
  },
@@ -64274,19 +64243,6 @@
    }
   },
   {
-   "name": "--car-door-animation",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
    "name": "--check",
    "docs": [
     "native/README.md"
@@ -64469,84 +64425,6 @@
    }
   },
   {
-   "name": "--human-body",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--human-closeup",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--human-generator",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--human-recipes",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--human-sculpt",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--human-training",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
    "name": "--install",
    "docs": [
     "native/README.md"
@@ -64600,19 +64478,6 @@
   },
   {
    "name": "--lawn-blades",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--list-test-clips",
    "docs": [
     "native/README.md"
    ],
@@ -64699,19 +64564,6 @@
     "main_play_look": "accepted",
     "play": "accepted",
     "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-car-door-animation",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
     "ui": "unknown"
    }
   },
@@ -64950,110 +64802,6 @@
    }
   },
   {
-   "name": "--no-human-body",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-human-closeup",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-human-generator",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-human-generator-cache",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-human-motions",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-human-recipes",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-human-sculpt",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-human-training",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
    "name": "--no-integrated-skylight",
    "docs": [
     "native/README.md"
@@ -65210,32 +64958,6 @@
    }
   },
   {
-   "name": "--no-people-hero-cast",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-player-dna",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
    "name": "--no-reef-life",
    "docs": [
     "native/README.md"
@@ -65275,45 +64997,6 @@
    }
   },
   {
-   "name": "--no-rocketbox",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-rocketbox-motions",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-room-people",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
    "name": "--no-rough-diffuse",
    "docs": [
     "native/README.md"
@@ -65336,32 +65019,6 @@
     "main_play_look": "accepted",
     "play": "accepted",
     "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-shared-skeleton",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-shop-patrons",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
     "ui": "unknown"
    }
   },
@@ -65402,19 +65059,6 @@
     "play": "accepted",
     "net": "unknown",
     "ui": "accepted"
-   }
-  },
-  {
-   "name": "--no-test-character",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
    }
   },
   {
@@ -65665,19 +65309,6 @@
    }
   },
   {
-   "name": "--player-dna",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
    "name": "--rear",
    "docs": [
     "native/README.md"
@@ -65743,19 +65374,6 @@
    }
   },
   {
-   "name": "--room-people",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
    "name": "--root",
    "docs": [
     "native/README.md"
@@ -65795,32 +65413,6 @@
    }
   },
   {
-   "name": "--shared-skeleton",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--shop-patrons",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
    "name": "--street-relief",
    "docs": [
     "native/README.md"
@@ -65831,45 +65423,6 @@
     "play": "accepted",
     "net": "unknown",
     "ui": "accepted"
-   }
-  },
-  {
-   "name": "--test-character",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--test-clip",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--tower-crowns",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
    }
   },
   {
