@@ -146,6 +146,10 @@ pub mod on_foot {
     pub const INTERIOR_BODY_CULL_DISTANCE: f64 = 0.48;
     pub const INTERIOR_BODY_REVEAL_DISTANCE: f64 = 0.58;
     pub const CEILING_CLEARANCE_M: f64 = 0.34;
+    /// How long before a rail stands behind a sinking rider the lens starts to lift over it, s (the
+    /// lift is nearly up in two of `RISE_RATE`'s time constants), and the most it looks ahead, m.
+    pub const STEP_OVER_AHEAD_S: f64 = 0.4;
+    pub const STEP_OVER_AHEAD_M: f64 = 0.8;
     pub fn interior_rest_elevation() -> f64 {
         ((INTERIOR_LENS_HEIGHT_M - PIVOT_HEIGHT_M) / INTERIOR_WALK_DISTANCE).asin()
     }
@@ -420,6 +424,8 @@ pub struct OnFootCamera {
     enclosure: f64,
     height: f64,
     follow: (f64, f64),
+    /// The way the feet go, m/s, smoothed over the steps of a stair.
+    drift: DVec3,
     rise: f64,
     boom: Option<f64>,
     handover: f64,
@@ -622,6 +628,8 @@ impl OnFootCamera {
             self.height += dy;
         }
         self.height = clamp(damp(self.height, feet.y + pivot_height, 14.0, dt), feet.y + pivot_height - c::PIVOT_SLACK, feet.y + pivot_height + c::PIVOT_SLACK);
+        let velocity = prev_feet.filter(|_| !teleported && dt > 0.0).map_or(DVec3::ZERO, |f| (feet - f) / dt);
+        self.drift = if teleported { DVec3::ZERO } else { self.drift.lerp(velocity, 1.0 - (-8.0 * dt).exp()) };
         // Move the pivot a little into the turn before probing walls. Mouse look still
         // controls the view direction immediately. A hard cut never carries the old turn.
         let close = if self.close_follow { (1.0 - interior) * (1.0 - enc_blend) * (1.0 - self.aim) * (1.0 - cover) } else { 0.0 };
@@ -672,10 +680,10 @@ impl OnFootCamera {
         let max_eye_y = i.ceiling_y.map(|ceil| ceil - c::CEILING_CLEARANCE_M);
         let min_dist = if active_enc.is_some() { c::CAB_MIN_DISTANCE } else { c::MIN_DISTANCE };
         let arm_for = |angle: f64, swing: f64| DVec3::new(-(yaw + swing).sin() * angle.cos(), angle.sin(), -(yaw + swing).cos() * angle.cos());
-        let mut reach = |arm: DVec3| -> Reach {
+        let mut reach = |arm: DVec3, from: DVec3| -> Reach {
             let mut r = Reach { allowed: desired, blocked: false, soft_blocked: false, hard_blocked: false };
             if let Some(enc) = active_enc {
-                if let Some(t_enc) = enc.ray_limit(pivot, arm, r.allowed) {
+                if let Some(t_enc) = enc.ray_limit(from, arm, r.allowed) {
                     let clamped = t_enc.max(min_dist);
                     if clamped < r.allowed {
                         r.allowed = clamped;
@@ -686,7 +694,7 @@ impl OnFootCamera {
             }
             if let Some(ceil_cap) = max_eye_y {
                 if arm.y > 1e-4 {
-                    let t_ceil = ((ceil_cap - pivot.y) / arm.y).max(min_dist);
+                    let t_ceil = ((ceil_cap - from.y) / arm.y).max(min_dist);
                     if t_ceil < r.allowed {
                         r.allowed = t_ceil;
                         r.blocked = true;
@@ -704,7 +712,7 @@ impl OnFootCamera {
             let flat = if flat == 0.0 { 1.0 } else { flat };
             let (rail_x, rail_z) = (-arm.z / flat, arm.x / flat);
             for (lat, vert) in [(0.0, 0.0), (-c::RADIUS, 0.0), (c::RADIUS, 0.0), (0.0, -c::RADIUS), (0.0, c::RADIUS)] {
-                let origin = DVec3::new(pivot.x + rail_x * lat, pivot.y + vert, pivot.z + rail_z * lat);
+                let origin = DVec3::new(from.x + rail_x * lat, from.y + vert, from.z + rail_z * lat);
                 let Some(h) = probe.probe(origin, arm, desired + c::CLEARANCE, None) else { continue };
                 if !h.distance.is_finite() || h.distance >= desired + c::CLEARANCE {
                     continue;
@@ -724,7 +732,7 @@ impl OnFootCamera {
                 r.blocked = true;
                 r.hard_blocked = true;
             }
-            if let Some(s) = probe.probe(pivot, arm, desired + c::CLEARANCE, Some(c::SWEEP_RADIUS)) {
+            if let Some(s) = probe.probe(from, arm, desired + c::CLEARANCE, Some(c::SWEEP_RADIUS)) {
                 if s.distance.is_finite() && s.distance < desired + c::CLEARANCE && !s.soft {
                     r.allowed = r.allowed.min(min_dist.max(s.distance + c::SWEEP_RADIUS - c::CLEARANCE));
                     r.blocked = true;
@@ -733,7 +741,7 @@ impl OnFootCamera {
             }
             r
         };
-        let mut best = reach(arm_for(rest, 0.0));
+        let mut best = reach(arm_for(rest, 0.0), pivot);
         let mut rise = 0.0;
         let aiming_against_car = self.aim >= 0.5 && best.soft_blocked && !best.hard_blocked;
         // When the player intentionally tilts up to look at the sky, sun or tall
@@ -748,12 +756,36 @@ impl OnFootCamera {
         };
         let ground_hit = looking_up && best.allowed >= ground_clear - 0.35;
         let allow_rise = interior < 0.5 && max_eye_y.is_none() && active_enc.is_none() && enc_blend < 0.25;
+        // Indoors the lens lifts only over what it can clear, a stair's or an escalator's rail that
+        // climbs behind the shoulder, and only under the ceiling (`reach`); a wall behind gains nothing.
+        let allow_step_over = !allow_rise && active_enc.is_none() && enc_blend < 0.25;
+        // On a way down it lifts before the rail stands in the way: it looks from where the rider
+        // will be by the time the lens is up.
+        let ahead = if self.drift.y < -0.05 { (self.drift * c::STEP_OVER_AHEAD_S).clamp_length_max(c::STEP_OVER_AHEAD_M) } else { DVec3::ZERO };
+        if allow_step_over && !looking_up && self.aim < 0.5 {
+            let from = pivot + ahead;
+            let level = reach(arm_for(rest, 0.0), from).allowed;
+            let mut most = level;
+            for step in c::RISE_STEPS {
+                if most >= desired * c::RISE_TARGET {
+                    break;
+                }
+                let angle = clamp(rest + step, c::ELEVATION_MIN, c::ELEVATION_MAX);
+                let lifted = reach(arm_for(angle, 0.0), from).allowed;
+                if lifted > most && lifted - level >= c::RISE_MIN_GAIN_M {
+                    (most, rise) = (lifted, angle - rest);
+                }
+            }
+            if rise > 0.0 {
+                best = reach(arm_for(rest + rise, 0.0), pivot);
+            }
+        }
         if best.blocked && best.allowed < desired * c::RISE_TARGET && !aiming_against_car && !looking_up && allow_rise {
             let at_eye = best.allowed;
             let gain_needed = if at_eye >= c::BODY_REVEAL_DISTANCE { c::RISE_MIN_GAIN_M } else { 0.0 };
             for step in c::RISE_STEPS {
                 let angle = clamp(rest + step, c::ELEVATION_MIN, c::ELEVATION_MAX);
-                let lifted = reach(arm_for(angle, 0.0));
+                let lifted = reach(arm_for(angle, 0.0), pivot);
                 if lifted.allowed > best.allowed && lifted.allowed - at_eye >= gain_needed {
                     best = lifted;
                     rise = angle - rest;
@@ -775,7 +807,7 @@ impl OnFootCamera {
                     let offset = sign * step;
                     for &lift in lifts {
                         let angle = clamp(rest + lift, c::ELEVATION_MIN, c::ELEVATION_MAX);
-                        let trial = reach(arm_for(angle, offset));
+                        let trial = reach(arm_for(angle, offset), pivot);
                         if trial.allowed < desired * c::RISE_TARGET {
                             continue;
                         }
@@ -797,7 +829,7 @@ impl OnFootCamera {
                 for step in c::WALL_SWING_STEPS {
                     for sign in [preferred, -preferred] {
                         let offset = sign * step;
-                        let trial = reach(arm_for(rest, offset));
+                        let trial = reach(arm_for(rest, offset), pivot);
                         if trial.allowed < desired * c::WALL_SWING_REACH {
                             continue;
                         }
@@ -828,7 +860,7 @@ impl OnFootCamera {
         self.rise = damp(self.rise, rise, c::RISE_RATE, dt);
         let elevation = clamp(rest + self.rise, c::ELEVATION_MIN, c::ELEVATION_MAX);
         let back = arm_for(elevation, self.swing);
-        let r = if self.rise == rise && self.swing == swing { best } else { reach(back) };
+        let r = if self.rise == rise && self.swing == swing { best } else { reach(back, pivot) };
         let (allowed, blocked, soft_blocked) = (r.allowed, r.blocked, r.soft_blocked);
         let handover = (self.handover - dt).max(0.0);
         self.handover = handover;
@@ -1886,6 +1918,45 @@ mod tests {
             on_foot::INTERIOR_WALK_DISTANCE,
             pose.boom
         );
+    }
+
+    /// Down a 30-degree escalator between its handrails, from the landing on: the rail that climbs
+    /// behind the rider's shoulder blocks a level boom, and the lens fell into the head for it.
+    #[test]
+    fn the_lens_stays_behind_a_rider_on_an_escalator() {
+        const RAIL_M: f64 = 1.05;
+        fn flight(z: f64) -> f64 {
+            -z.clamp(0.0, 9.0) * 30f64.to_radians().tan()
+        }
+        struct Escalator;
+        impl CameraProbe for Escalator {
+            fn probe(&mut self, o: DVec3, d: DVec3, max: f64, radius: Option<f64>) -> Option<ProbeHit> {
+                let pad = radius.unwrap_or(0.0);
+                let solid = |p: DVec3| {
+                    let f = flight(p.z);
+                    let rail = (-0.5..9.5).contains(&p.z) && (0.5 - pad..=0.75 + pad).contains(&p.x.abs()) && p.y < f + RAIL_M + pad;
+                    p.y < f + pad || rail
+                };
+                (0..=(max / 0.01) as usize).map(|k| k as f64 * 0.01).find(|t| solid(o + d * *t)).map(|distance| ProbeHit { distance, soft: false })
+            }
+        }
+        let ceiling = 3.0;
+        for off in [-0.12, 0.0, 0.12] {
+            let mut cam = OnFootCamera::default();
+            let (mut shortest, mut last, mut quickest) = (f64::MAX, None::<f64>, 0f64);
+            for frame in 0..60 * 9 {
+                let z = -2.5 + frame as f64 / 60.0 * 1.3;
+                let input = OnFootInput { feet: DVec3::new(off, flight(z), z), pitch: 0.05, speed: 1.3, shoulder_side: 1.0, interior: true, ceiling_y: Some(ceiling), delta: 1.0 / 60.0, ..Default::default() };
+                let pose = cam.update(&input, &mut Escalator);
+                assert!(pose.body_visible, "{off} m off the middle at {z:.2}: the lens is in the head, boom {:.2}", pose.boom);
+                assert!(pose.position.y <= ceiling - on_foot::CEILING_CLEARANCE_M + 1e-6);
+                shortest = shortest.min(pose.boom);
+                quickest = quickest.max(last.map_or(0.0, |b| b - pose.boom));
+                last = Some(pose.boom);
+            }
+            assert!(shortest > 0.95, "{off} m off the middle: the boom falls to {shortest:.2} m");
+            assert!(quickest < 0.35, "{off} m off the middle: the boom jumps by {quickest:.2} m");
+        }
     }
 
     #[test]
