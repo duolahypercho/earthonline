@@ -234,6 +234,25 @@ fn pull_out_hands_really_take_hold() {
     }
 }
 
+/// The arms take the cabin's light while they hold a driver who sits in it: not at the handle,
+/// nor once that driver stands on the road.
+#[test]
+fn pull_out_arms_are_in_the_car_only_while_the_driver_is() {
+    for car in cars() {
+        let take = PullOut::new(car, Resist::HoldOn);
+        let mut most = 0.0f32;
+        for (t, s) in frames(&take) {
+            let share = reaching_in(&s.player.aim, Posture::Entry(s.driver_entry).within());
+            assert!((0.0..1.0).contains(&share), "{share} at {t:.2}: from 1 up it would be a walk's blend");
+            if s.driver_entry < 0.3 || s.player.aim.iter().flatten().all(|(a, _)| matches!(a, Aim::Point(_))) {
+                assert_eq!(share, 0.0, "at {t:.2}");
+            }
+            most = most.max(share);
+        }
+        assert!(most > 0.9, "{most}");
+    }
+}
+
 /// What the game draws: the two roots must not jump either.
 #[test]
 fn pull_out_drawn_roots_are_continuous() {

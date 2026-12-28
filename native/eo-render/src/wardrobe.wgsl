@@ -212,11 +212,13 @@ fn skin_diffusion(lit: vec3<f32>, s: Surface, visibility: f32) -> vec3<f32> {
 }
 
 // ---- (`--skin-real`, at launch; agents.rs `specialize_skin_real`) a generated person's skin ----
-// Skin's reflectance (linear), its colour at luminance 1: the colour chart's two skin patches
-// (ColorChecker 1 and 2, sRGB 115 82 68 and 194 150 130), whose red is 2.0 and 1.8 times their
-// green; the cast's swatches ran to 3.4, which drew orange.
-const SKIN_CHROMA_DEEP = vec3<f32>(1.70, 0.835, 0.577);
-const SKIN_CHROMA_FAIR = vec3<f32>(1.545, 0.874, 0.639);
+// Skin's reflectance (linear), its colour at luminance 1. On the screen it has to come out as the
+// colour chart's two skin patches (ColorChecker 1 and 2, sRGB 115 82 68 and 194 150 130), whose red
+// is 2.0 and 1.8 times their green. The view's contrast curve deepens a colour, the darker the more
+// (measured in the game, 27 Dec 2026: those very ratios came out as 2.4 in the sun and 3.6 to 4.1
+// in a car's shade, a sunburn), so these are paler: 2.1 in the sun, 2.0 to 2.6 in the shade.
+const SKIN_CHROMA_DEEP = vec3<f32>(1.471, 0.892, 0.686);
+const SKIN_CHROMA_FAIR = vec3<f32>(1.374, 0.916, 0.733);
 
 // The head's, hands' and arms' swatches (eo-agents humans.rs); nothing else is stored there.
 fn skin_real_swatch(uv: vec2f) -> bool {
@@ -261,7 +263,7 @@ fn skin_real(given: Surface, p: vec3<f32>, footprint: f32, cooked: f32) -> Surfa
     // the hands, held out low in the bind pose
     let hand = smoothstep(0.50, 0.58, abs(p.x)) * (1.0 - head);
     let red = clamp(cheek + nose + ear + 0.6 * hand, 0.0, 1.0);
-    s.albedo *= mix(vec3<f32>(1.0), vec3<f32>(1.07, 0.91, 0.92), red);
+    s.albedo *= mix(vec3<f32>(1.0), vec3<f32>(1.035, 0.965, 0.965), red);
 
     // Smoother where it is oily (nose, forehead), rougher on the cheek, broken up pore by pore.
     let pore = pp_real_vnoise(p * 430.0) - 0.5;

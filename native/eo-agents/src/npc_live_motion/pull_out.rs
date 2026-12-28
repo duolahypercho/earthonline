@@ -744,6 +744,13 @@ fn joints(lib: &Library, person: &GpuAgent, bind: &[[f32; 3]]) -> Option<BipPose
     Some(pp::sample_baked_slot(lib, mesh.pad[0] as usize, mesh.pad[1] as usize, person.clip as usize, person.clip_phase, bind))
 }
 
+/// How far into a car the player's arms are, 0 to under 1: on a driver, as far as that driver
+/// (`within`) still sits in it. The person carries it below 0 in `steer` (agents_draw.wgsl `ag_reaching`).
+fn reaching_in(aim: &[Option<(Aim, f32)>; 2], within: f32) -> f32 {
+    let held = aim.iter().flatten().filter(|(a, _)| matches!(a, Aim::Arm | Aim::Collar)).map(|&(_, weight)| weight);
+    held.fold(0.0f32, f32::max).clamp(0.0, 1.0) * within.clamp(0.0, 0.999)
+}
+
 /// Solves the drawn player's arms to what they hold in the frame last placed by
 /// [`PullOut::roots`]: `person` (drawn, posed) becomes the live rig's body and
 /// `rows` its palette; `driver` is the drawn driver with their posture. Returns
@@ -764,6 +771,7 @@ pub fn hands(lib: &Library, person: &mut GpuAgent, driver: Option<(GpuAgent, Pos
     // The car's place follows from where the player was put in it.
     let car = turn * Quat::from_rotation_y(-live.yaw);
     let datum = at - car * live.player;
+    person.steer = -reaching_in(&live.aim, driver.map_or(0.0, |(_, posture)| posture.within()));
     let driver = driver.and_then(|(mut body, posture)| {
         posture.apply(lib, &mut body);
         let bind = pp::live_bind(lib, body.model)?;

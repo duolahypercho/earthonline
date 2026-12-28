@@ -2637,7 +2637,8 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     }
 // sf:CAR_DAY_GLASS|SEATED_LIGHT+
     // (`--car-day-glass`, `--seated-light`) lit at the end, by how far inside a car they are
-    let in_cabin = select(0.0, ag_within(rail_agent), is_person_model);
+    let reaching = ag_reaching(rail_agent, in.local);
+    let in_cabin = select(0.0, max(ag_within(rail_agent), reaching), is_person_model);
 // sf:end
     if (SF_NPC_REALISM && is_person_model) {
         pp_npc_realism_prepare(&g, in, ag_agents[in.agent], person_class, person_vrole, ag_npc_fw);
@@ -3011,7 +3012,10 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         } else if (person_class != PP_HAIR && away < 2.5) {
             lit_g = ag_dg_cloth(g, in.local, away * 0.0008);
         }
-        c = vec4<f32>(mix(c.rgb, ag_dg_person(lit_g, c.rgb, roof, share, rail_agent.rot), in_cabin), c.a);
+        // (one reaching in has the open doorway, the widest of the openings, behind them)
+        let q = rail_agent.rot;
+        let turn = select(q, vec4<f32>(-q.z, q.w, q.x, -q.y), reaching > 0.0);
+        c = vec4<f32>(mix(c.rgb, ag_dg_person(lit_g, c.rgb, roof, share, turn), in_cabin), c.a);
         if (skyu.spare.r > 0.0 && distance(look.cam_pos.xyz, in.world) < 2.0) {
             // (2 lux: the cluster's and screen's light at arm's length)
             c = vec4<f32>(c.rgb + g.s.albedo * (1.0 - g.s.metal) / LK_PI * (2.0 * in_cabin * dot(skyu.spare.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))) * g.s.ao, c.a);
@@ -3600,6 +3604,16 @@ fn ag_in_car(a: AgAgent) -> bool {
 // share in `steer` (eo-agents occupants.rs `Posture::within`), which nobody else on those poses uses.
 fn ag_within(a: AgAgent) -> f32 {
     return select(select(0.0, clamp(a.steer, 0.0, 1.0), a.clip == 3u), 1.0, ag_in_car(a));
+}
+
+// How far inside a car the arm at `local` (the bind pose's metres) of someone standing outside is:
+// theirs who take a driver out (eo-agents pull_out.rs `reaching_in`), carried below 0 in `steer`. The
+// traced light finds a sealed box in there, which left a sleeve beside a lit driver black.
+fn ag_reaching(a: AgAgent, local: vec3<f32>) -> f32 {
+    if (a.clip != 3u || a.steer >= 0.0 || a.steer <= -1.0) {
+        return 0.0;
+    }
+    return -a.steer * smoothstep(0.16, 0.34, abs(local.x));
 }
 
 fn ag_car_parked(a: AgAgent) -> bool {
