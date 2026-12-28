@@ -6,7 +6,7 @@
 //! smeared sideways. With the switch the blur knows the turning wheels in view, each a disc with
 //! its tyre's radius and width (measured on the car's mesh), and gathers along the arc its points
 //! run while the shutter is open, with the car's own travel (wheel_blur.wgsl). The body in front
-//! of a wheel and the ground beside it keep the blur they had. The shutter is the blur's.
+//! of a wheel, the road under it and the ground beside it keep the blur they had. The shutter is the blur's.
 //!
 //! It works on any vehicle model with wheel pivots, wherever it drives; it adds no pass and no
 //! texture. Every change to motion_blur.wgsl is spliced in here, so without the switch the text
@@ -71,7 +71,7 @@ const STORE_NEW: &str = "        var wb_bits = pack2x16float(v_px);
             // the last bit of the speed's y says whether a turning wheel is here
             wb_bits = wb_bits & ~WB_FLAG;
             let hit = wb_find(vec2<f32>(p) + 0.5, mb_view_depth(p));
-            if (hit.wheel >= 0) {
+            if (hit.wheel >= 0 && !wb_road(p, hit.wheel)) {
                 v_px = wb_hub_px(hit.wheel);
                 wb_bits = pack2x16float(v_px) | WB_FLAG;
             }

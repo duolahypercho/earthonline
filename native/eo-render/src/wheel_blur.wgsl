@@ -15,6 +15,11 @@ const WB_TREAD_SLACK_M: f32 = 0.02;
 // The lowest of a wheel that is blurred stands this far off the road: the road and the wheel's
 // shadow at the contact patch are inside the tread slack and would smear with the tyre.
 const WB_ROAD_M: f32 = 0.015;
+// A car that squats under power sinks its hub some centimetres, so the road under the tyre rises
+// into the tyre's measured circle. This low over the tyre's foot a surface that faces the car's up
+// is the road: a tyre's side faces out there and its tread down.
+const WB_FOOT_M: f32 = 0.1;
+const WB_FACES_UP: f32 = 0.6;
 // Inside this share of the radius a rim is open, and what shows through it belongs to the wheel.
 const WB_OPEN: f32 = 0.75;
 // What hides the wheel from no further in front of it is the car's own body.
@@ -155,6 +160,38 @@ fn wb_find(px: vec2<f32>, z: f32) -> WbHit {
         }
     }
     return best;
+}
+
+// How far the surface at `here` faces `up` (a cosine), from its neighbours' points (from the eye) to the left,
+// right, above and below: of each pair the one nearer in depth, so an edge does not tilt it.
+fn wb_faces_up(here: vec3<f32>, left: vec3<f32>, right: vec3<f32>, above: vec3<f32>, below: vec3<f32>, up: vec3<f32>) -> f32 {
+    let l = here - left;
+    let r = right - here;
+    let a = here - above;
+    let b = below - here;
+    let x = select(r, l, dot(l, l) < dot(r, r));
+    let y = select(b, a, dot(a, a) < dot(b, b));
+    let n = cross(y, x);
+    // toward the eye, whichever way the pair turned
+    let facing = n * select(1.0, -1.0, dot(n, here) > 0.0);
+    return dot(facing, up) / max(length(n), 1e-12);
+}
+
+// Whether pixel `p` shows the road at the foot of wheel `i`.
+fn wb_road(p: vec2<i32>, i: i32) -> bool {
+    let w = wb.list[i];
+    let px = vec2<f32>(p) + 0.5;
+    let here = wb_ray(px) * mb_view_depth(p);
+    let up = normalize(cross(w.pace.yzw, w.axle.xyz)) * sign(w.pace.x);
+    if (dot(here - w.hub.xyz, up) > WB_FOOT_M - w.hub.w) {
+        return false;
+    }
+    // one texel of the depth, whatever the picture is drawn at
+    let k = max(vec2<i32>(ceil(mb.size.xy / vec2<f32>(textureDimensions(mb_depth)))), vec2<i32>(1));
+    let x = vec2<i32>(k.x, 0);
+    let y = vec2<i32>(0, k.y);
+    return wb_faces_up(here, wb_ray(px - vec2<f32>(x)) * mb_view_depth(p - x), wb_ray(px + vec2<f32>(x)) * mb_view_depth(p + x),
+        wb_ray(px - vec2<f32>(y)) * mb_view_depth(p - y), wb_ray(px + vec2<f32>(y)) * mb_view_depth(p + y), up) > WB_FACES_UP;
 }
 
 // The hub's move on the screen while the shutter is open, held to the blur's longest.

@@ -108,6 +108,32 @@ fn wheel_blur_tells_the_wheel_from_what_is_in_front_of_it() {
     assert_eq!(tread(0.4, 3.0 - R), 0.0, "the road beside the tread");
 }
 
+/// A car under power sinks its hub 3 cm: the road then lies inside the tyre's circle and is still the
+/// road (it was drawn as a black plate that ran along under the wheel); the tyre down there is not.
+#[test]
+fn wheel_blur_leaves_the_road_under_a_squatting_tyre() {
+    let s = shader();
+    let up = [0.0, 1.0, 0.0];
+    // the eye 1.4 m over the road, 4 m beside the wheel; neighbours 2 mm apart
+    let (eye, d) = (Vec3::new(4.0, 1.4, 0.0), 0.002);
+    let faces = |at: &dyn Fn(f32, f32) -> Vec3| {
+        let q = |a: f32, b: f32| V::vec(&(at(a, b) - eye).to_array());
+        s.call("wb_faces_up", vec![q(0.0, 0.0), q(-d, 0.0), q(d, 0.0), q(0.0, d), q(0.0, -d), V::vec(&up)]).unwrap().f() > 0.6
+    };
+    assert!(faces(&|a, b| Vec3::new(-b, 0.0, a)), "the road, seen from the side");
+    assert!(faces(&|a, b| Vec3::new(-b, 0.0, a + if a > 0.0 { 0.4 } else { 0.0 })), "the road at an edge");
+    assert!(!faces(&|a, b| Vec3::new(0.11, 0.05 + b, a)), "the tyre's side");
+    // the tread 20 degrees off its foot, from behind the car
+    let tread = |a: f32, b: f32| {
+        let t = 20f32.to_radians() + b / R;
+        Vec3::new(a, R - R * t.cos(), -R * t.sin())
+    };
+    let from = Vec3::new(0.0, 1.4, -4.0);
+    let q = |a: f32, b: f32| V::vec(&(tread(a, b) - from).to_array());
+    let up_there = s.call("wb_faces_up", vec![q(0.0, 0.0), q(-d, 0.0), q(d, 0.0), q(0.0, d), q(0.0, -d), V::vec(&up)]).unwrap().f();
+    assert!(up_there < 0.0, "the tyre's tread faces down: {up_there}");
+}
+
 fn car(pos: [f32; 3], speed: f32) -> GpuAgent {
     GpuAgent { pos, rot: [0.0, 0.0, 0.0, 1.0], speed, scale: 1.0, ..Default::default() }
 }
