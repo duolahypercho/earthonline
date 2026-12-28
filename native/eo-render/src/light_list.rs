@@ -94,6 +94,36 @@ pub fn gather(distances: &[f32], order: &[usize], reach_m: f32, cap: u32, margin
     (kept, reach(&hist, cap - margin, reach_m))
 }
 
+/// The two streak passes' and the tile list's cut: `cap` of the lights' brightnesses, whole bins
+/// of half a stop and then whole 32nds of the cut bin. What is kept depends on brightness alone.
+pub fn ranked(q: &[f32], order: &[usize], cap: usize) -> Vec<usize> {
+    let qmax = q.iter().copied().fold(0.0f32, f32::max);
+    let at = |v: f32| {
+        let s = (qmax / v).log2().max(0.0) * 2.0;
+        ((s as usize).min(31), ((s.fract() * 32.0) as usize).min(31))
+    };
+    let (mut bins, mut subs) = ([0usize; 32], [0usize; 32]);
+    order.iter().filter(|&&i| q[i] > 0.0).for_each(|&i| bins[at(q[i]).0] += 1);
+    let (mut cum, mut cut) = (0, 32);
+    for (b, &v) in bins.iter().enumerate() {
+        if cum + v > cap {
+            cut = b;
+            break;
+        }
+        cum += v;
+    }
+    order.iter().filter(|&&i| q[i] > 0.0 && at(q[i]).0 == cut).for_each(|&i| subs[at(q[i]).1] += 1);
+    let mut sub = 0;
+    for (k, &v) in subs.iter().enumerate() {
+        if cum + v > cap {
+            break;
+        }
+        cum += v;
+        sub = k + 1;
+    }
+    order.iter().copied().filter(|&i| q[i] > 0.0 && { let (b, s) = at(q[i]); b < cut || (b == cut && s < sub) }).collect()
+}
+
 /// `lights_rank`'s word 3: (hold this frame's cells, the word for the next).
 pub fn hold(count: u32, last: u32) -> (bool, u32) {
     let h = count == 0 && last != u32::MAX && last > HOLD_OVER;
@@ -148,6 +178,46 @@ mod tests {
         }
         // under the cap nothing is left out
         assert_eq!(gather(&d[..700], &forward[..700], 0.0, 1024, 64).1, 0.0);
+    }
+
+    /// The wet streaks (48), the car streaks and a ReSTIR tile (64): shuffled arrival, the same
+    /// lights, the brightest, and the list nearly full.
+    #[test]
+    fn the_ranked_lists_do_not_depend_on_arrival_order() {
+        let q: Vec<f32> = (0..900).map(|i| 0.01 + ((i * 7919) % 900) as f32 * 0.013).collect();
+        let forward: Vec<usize> = (0..q.len()).collect();
+        let mut shuffled = forward.clone();
+        shuffled.sort_by_key(|i| (i * 2_654_435_761) % 911);
+        for cap in [48usize, 64, 24] {
+            let sorted = |mut v: Vec<usize>| {
+                v.sort_unstable();
+                v
+            };
+            let a = sorted(ranked(&q, &forward, cap));
+            assert_eq!(a, sorted(ranked(&q, &shuffled, cap)));
+            assert!(a.len() <= cap && a.len() * 4 >= cap * 3, "{cap} {}", a.len());
+            let least = a.iter().map(|&i| q[i]).fold(f32::MAX, f32::min);
+            assert!((0..q.len()).all(|i| q[i] <= least || a.contains(&i)), "the brightest");
+        }
+        assert_eq!(ranked(&q[..20], &forward[..20], 48).len(), 20);
+        for (file, part) in [("streaks", include_str!("sky_streaks.wgsl")), ("cars", include_str!("sky_lamp_streaks.wgsl")), ("tile", include_str!("restir_di.wgsl"))] {
+            assert!(["sub_cut", "rdi_tile_cut"].iter().any(|s| part.contains(s)), "{file}");
+        }
+        assert!(include_str!("light_shadow.wgsl").contains("if (d >= LS_CAND_NEAR_M) { return; }"));
+    }
+
+    /// A lamp the full list leaves out keeps its ground: the lamp's share and the far pool's sum
+    /// to one at every distance about the reach.
+    #[test]
+    fn the_far_pool_starts_where_the_lists_reach_ends() {
+        let reach = 180.0f32;
+        for i in 0..200 {
+            let d = 100.0 + i as f32 * 0.6;
+            let lamp = gather(&[d], &[0], reach, 4, 0).0.first().map_or(0.0, |v| v.1);
+            let t = ((d - 0.85 * reach) / (0.15 * reach)).clamp(0.0, 1.0);
+            assert!((lamp + t * t * (3.0 - 2.0 * t) - 1.0).abs() < 1e-5, "{d}");
+        }
+        assert!(include_str!("look_light.wgsl").contains("w = max(w, smoothstep(0.85 * reach, reach, distance(world, skyu.eye.xyz)));"));
     }
 
     #[test]

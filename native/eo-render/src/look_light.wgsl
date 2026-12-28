@@ -336,6 +336,11 @@ fn lk_far_lamp_surface(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return lamp.rgb * (lux / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
 }
 
+// (light_list.rs) the frame list's reach, the clusters' last word (sky_lights.wgsl; 0: all kept)
+fn lk_list_reach() -> f32 {
+    return bitcast<f32>(sky_clusters[arrayLength(&sky_clusters) - 1u]);
+}
+
 // (`--far-street-light`) a street's light from its lamps' pools past the frame's
 // lamp lights: the map's lux at the point, as outgoing Lambert radiance per albedo,
 // where the clustered lights stop (sky_light.wgsl `sky_local_lights_ao`: past the
@@ -345,7 +350,13 @@ fn lk_far_street_light(world: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     let vz = dot(world - skyu.eye.xyz, skyu.cam_fwd.xyz);
-    let w = lk_pool_share(vz, skyu.cluster.y, frame.copy_step.z > 0.5);
+    var w = lk_pool_share(vz, skyu.cluster.y, frame.copy_step.z > 0.5);
+    // (light_list.rs) a full light list leaves out the lamps past its reach, fading over the last
+    // 15 %: the pool takes exactly that over, so the ground's light has no gap
+    let reach = lk_list_reach();
+    if (reach > 0.0) {
+        w = max(w, smoothstep(0.85 * reach, reach, distance(world, skyu.eye.xyz)));
+    }
     if (w <= 0.0) {
         return vec3<f32>(0.0);
     }

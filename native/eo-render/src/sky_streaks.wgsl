@@ -17,6 +17,9 @@ var<workgroup> lt_smax: atomic<u32>;
 var<workgroup> lt_shist: array<atomic<u32>, 32>;
 var<workgroup> lt_scut: u32;
 var<workgroup> lt_sn: atomic<u32>;
+// (light_list.rs `ranked`) the cut bin's own brightness in 32 steps, and the first step left out
+var<workgroup> lt_ssub: array<atomic<u32>, 32>;
+var<workgroup> lt_ssub_cut: u32;
 
 /// How bright a light's reflection can be toward the eye (0: none: behind the eye).
 fn lt_streak_q(l: SkyLight) -> f32 {
@@ -63,10 +66,16 @@ fn lt_streak_bin(q: f32, qmax: f32) -> u32 {
     return min(u32(max(log2(qmax / q), 0.0) * 2.0), LT_STREAK_BINS - 1u);
 }
 
+/// Where in its half stop a brightness stands (0 the brightest).
+fn lt_streak_sub(q: f32, qmax: f32) -> u32 {
+    return min(u32(fract(max(log2(qmax / q), 0.0) * 2.0) * 32.0), 31u);
+}
+
 @compute @workgroup_size(256)
 fn lights_streaks(@builtin(local_invocation_index) lid: u32) {
     if (lid < LT_STREAK_BINS) {
         atomicStore(&lt_shist[lid], 0u);
+        atomicStore(&lt_ssub[lid], 0u);
     }
     if (lid == 0u) {
         atomicStore(&lt_smax, 0u);
@@ -93,33 +102,49 @@ fn lights_streaks(@builtin(local_invocation_index) lid: u32) {
         var cum = 0u;
         var cut = LT_STREAK_BINS;
         for (var b = 0u; b < LT_STREAK_BINS; b = b + 1u) {
-            cum = cum + atomicLoad(&lt_shist[b]);
-            if (cum >= LT_STREAK_CAP) {
+            let v = atomicLoad(&lt_shist[b]);
+            if (cum + v > LT_STREAK_CAP) {
                 cut = b;
                 break;
             }
+            cum = cum + v;
         }
         lt_scut = cut;
     }
     let cut = workgroupUniformLoad(&lt_scut);
-    let g = skyu.lights.yzw;
-    let base = g.x * g.y * g.z * (1u + LT_CAP);
-    // Pass 1: every light strictly above the cutoff bin (all lights when cum < LT_STREAK_CAP).
+    // the lights of the cut bin, by where in it they stand
     for (var i = lid; i < n; i = i + 256u) {
         let q = lt_streak_q(lt_frame[i]);
-        if (q > 0.0 && lt_streak_bin(q, qmax) < cut) {
-            let k = atomicAdd(&lt_sn, 1u);
-            if (k < LT_STREAK_CAP) {
-                lt_clusters[base + 1u + k] = i;
-            }
+        if (q > 0.0 && lt_streak_bin(q, qmax) == cut) {
+            atomicAdd(&lt_ssub[lt_streak_sub(q, qmax)], 1u);
         }
     }
     workgroupBarrier();
-    // Pass 2: fill any remaining slots from the cutoff bin itself so all `LT_STREAK_CAP` slots are used.
-    if (cut < LT_STREAK_BINS) {
-        for (var i = lid; i < n; i = i + 256u) {
-            let q = lt_streak_q(lt_frame[i]);
-            if (q > 0.0 && lt_streak_bin(q, qmax) == cut) {
+    if (lid == 0u) {
+        var cum = 0u;
+        for (var b = 0u; b < min(cut, LT_STREAK_BINS); b = b + 1u) {
+            cum = cum + atomicLoad(&lt_shist[b]);
+        }
+        var sub = 0u;
+        for (var k = 0u; k < 32u; k = k + 1u) {
+            let v = atomicLoad(&lt_ssub[k]);
+            if (cum + v > LT_STREAK_CAP) {
+                break;
+            }
+            cum = cum + v;
+            sub = k + 1u;
+        }
+        lt_ssub_cut = sub;
+    }
+    let sub_cut = workgroupUniformLoad(&lt_ssub_cut);
+    let g = skyu.lights.yzw;
+    let base = g.x * g.y * g.z * (1u + LT_CAP);
+    // every light above the cut: whole bins, then the cut bin's whole steps (they all fit)
+    for (var i = lid; i < n; i = i + 256u) {
+        let q = lt_streak_q(lt_frame[i]);
+        if (q > 0.0) {
+            let bin = lt_streak_bin(q, qmax);
+            if (bin < cut || (bin == cut && lt_streak_sub(q, qmax) < sub_cut)) {
                 let k = atomicAdd(&lt_sn, 1u);
                 if (k < LT_STREAK_CAP) {
                     lt_clusters[base + 1u + k] = i;

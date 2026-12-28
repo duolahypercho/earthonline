@@ -1405,6 +1405,8 @@ fn lights_rank(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
         if (LT_STABLE) {
             lt_reach_update(0u, lt.counts.z - LT_FRAME_MARGIN);
             lt_reach_update(1u, LT_SPRITE_CAP - LT_SPRITE_MARGIN);
+            // for the surfaces: the far pool takes over from this reach (look_light.wgsl)
+            lt_clusters[arrayLength(&lt_clusters) - 1u] = atomicLoad(&lt_count[LT_REACH_WORD]);
         }
     }
     let n = workgroupUniformLoad(&ltr_n);

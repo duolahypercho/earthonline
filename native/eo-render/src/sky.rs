@@ -2209,7 +2209,7 @@ impl SkyGpu {
         let streak_words = if streaks_compiled { 1 + STREAK_CAP as u64 } else { 0 };
         // (`--lamp-streaks`) the cars' rear lamps' indices after them, only with both compiled in.
         let streak_words = streak_words + rear;
-        let clusters = buffer("sky-clusters", (ncl * (1 + CLUSTER_CAP as u64) + streak_words + crate::far_sun_shade::extra_words()) * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
+        let clusters = buffer("sky-clusters", (ncl * (1 + CLUSTER_CAP as u64) + streak_words + crate::far_sun_shade::extra_words() + 1) * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
         // The optional shadow atlas reuses this permutation, including its diagnostic readback.
         // Capture the feature here. The atlas can be created later, outside the shader scope.
         let share_shadow_order = sf_now.source_lighting;
