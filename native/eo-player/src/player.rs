@@ -309,6 +309,8 @@ pub struct Player {
     /// The drive camera's heading lag, lens spring and look-ahead (`DriveCamera::pose_feel`),
     /// and trauma shake on every camera, fed by the steps' hard landings and vehicle impacts.
     pub camera_feel: camera::feel::FeelSwitches,
+    /// Where the lens is between the chase view and the eye (`camera::view_blend`); the host's.
+    pub view_blend: Option<f64>,
     drive_feel: camera::feel::DriveFeel,
     drive_feel_body: Option<RigidBodyHandle>,
     shake: camera::feel::Shake,
@@ -390,6 +392,7 @@ impl Player {
             blend: StepPoses::default(),
             on_foot_trial: None,
             camera_feel: Default::default(),
+            view_blend: None,
             drive_feel: Default::default(),
             drive_feel_body: None,
             shake: Default::default(),

@@ -2189,7 +2189,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --street-relief      With --one-ground: the measured ground behind a walk cut into a hill (the survey and the cooked 2 m relief of the 1 m DEM), not the inferred 1V:1.5H cut slope (opt-in; --no-street-relief: as before)\n\
     --smooth-curb-step   Smooth angled pedestrian curb traversal without jumping (opt-in; --no-smooth-curb-step)\n\
     --jump-assist        In --play: coyote time and a jump buffer on foot, a Jump still starting just after walking off a kerb or ledge and a Jump pressed just before landing starting on landing (opt-in; --no-jump-assist: as before; no effect with --connect)\n\
-    --camera-feel        In --play: the car, bicycle and boat camera trails turns, rides a spring over bumps and stops, and aims ahead by speed and steering; trauma screen shake from hard landings and vehicle impacts (opt-in; --no-camera-feel: the camera as before)\n\
+    --camera-feel        In --play: the car, bicycle and boat camera trails turns, rides a spring over bumps and stops, and aims ahead by speed and steering; trauma screen shake from hard landings and vehicle impacts (the play look has the trail and springs without the shake; --camera-feel adds it; --no-camera-feel: the camera as before)\n\
     --no-camera-shake    With --camera-feel: no screen shake (a comfort choice); the lag and look-ahead stay (--camera-shake restores)\n\
     --no-real-time-clock In --play: the world clock (water, clouds, escalator steps) advances 1/60 s a frame as before, not by the real frame time\n\
     --sidewalk-blend     Automatic walkable sidewalk-to-ground blending & urban plaza stitching (opt-in; --no-sidewalk-blend)\n\
