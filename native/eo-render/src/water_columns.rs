@@ -20,8 +20,8 @@ pub const KEPT: usize = 14;
 /// each range of distances, so no sum of a near and a far shore stands for a
 /// place between them, over open water.
 pub const SLOTS: usize = KEPT + BANDS;
-const BANDS: usize = 3;
-const BAND_M: [f32; BANDS - 1] = [1500.0, 5000.0];
+const BANDS: usize = 5;
+const BAND_M: [f32; BANDS - 1] = [800.0, 2000.0, 4500.0, 9000.0];
 
 fn band(dist: f32) -> usize {
     BAND_M.iter().filter(|&&edge| dist > edge).count()
@@ -598,6 +598,23 @@ mod tests {
     /// The tests' sea: its whole mean square slope.
     const MSS: f32 = 0.02;
 
+    /// The shader reads the records where the lists put them: a wedge of
+    /// another size read other wedges' records (six bars over the bridge view).
+    #[test]
+    fn the_shader_reads_the_lists_as_they_are_laid_out() {
+        let w = crate::wgsl!("water.wgsl");
+        for line in [format!("const W_WEDGES: u32 = {WEDGES}u;"), format!("const W_SLOTS: u32 = {SLOTS}u;")] {
+            assert!(w.contains(&line), "{line}");
+        }
+        let m = wgpu::naga::front::wgsl::parse_str("struct WLampRec { pos: vec3<f32>, candela: f32, color: vec3<f32>, pad: f32 }; @group(0) @binding(0) var<storage, read> a: array<WLampRec>;").unwrap();
+        let stride = m.types.iter().find_map(|(_, t)| match t.inner {
+            wgpu::naga::TypeInner::Array { stride, .. } => Some(stride),
+            _ => None,
+        });
+        assert_eq!(stride, Some(std::mem::size_of::<FarLamp>() as u32));
+        assert_eq!(BYTES, (WEDGES * (1 + SLOTS) * std::mem::size_of::<FarLamp>()) as u64);
+    }
+
     #[test]
     fn the_shaders_masking_is_the_cpus() {
         let w = crate::wgsl!("water.wgsl");
@@ -622,8 +639,7 @@ mod tests {
             let l = (dist * dist + he * he).sqrt();
             [-p[0] / l, he / l, -p[1] / l]
         };
-        let n = 1.0 / (1.0 + s_d[0] * s_d[0] + s_d[1] * s_d[1]).sqrt();
-        let nv = (n * (v[1] - s_d[0] * v[0] - s_d[1] * v[2])).max(0.5 * var_u.sqrt());
+        let nv = v[1].max(1e-4);
         let step = std::f32::consts::TAU / WEDGES as f32;
         let turns = p[1].atan2(p[0]).rem_euclid(std::f32::consts::TAU) / step;
         let w = turns as usize % WEDGES;
@@ -659,7 +675,7 @@ mod tests {
         let dist = p[0].hypot(p[1]);
         let l = (dist * dist + he * he).sqrt();
         let v = [-p[0] / l, he / l, -p[1] / l];
-        let nv = v[1].max(0.5 * var_u.sqrt());
+        let nv = v[1].max(1e-4);
         lamps.iter().filter(|o| o.pos[0].hypot(o.pos[2]) > dist + 1.0).map(|o| glint(v, nv, [0.0; 2], [var_u; 2], [p[0] / dist, p[1] / dist], MSS, [o.pos[0] - p[0], o.pos[1], o.pos[2] - p[1]], o.candela)).sum()
     }
 

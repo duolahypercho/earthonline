@@ -141,7 +141,7 @@ struct WLampRec {
 };
 @group(0) @binding(25) var<storage, read> w_lamps: array<WLampRec>;
 const W_WEDGES: u32 = 1024u;
-const W_SLOTS: u32 = 20u;
+const W_SLOTS: u32 = 19u;
 
 // Smith's Lambda for a ray `c` (cosine from the vertical) over a sea of whole
 // mean square slope `mss` (Walter et al. 2007's fit; water_columns.rs `smith_lambda`)
@@ -255,8 +255,9 @@ fn w_lamp_light(p: vec3<f32>, n: vec3<f32>, m2: f32, mss: f32) -> vec3<f32> {
     }
     let v = normalize(wu.cam.xyz - p);
     let var_u = max(0.5 * m2, 1e-4);
-    // a grazing view shows no less of the sea than its own waves leave to see
-    let nv = max(dot(n, v), 0.5 * sqrt(var_u));
+    // the facets' share is per area of the mean sea (Cox and Munk): what the
+    // waves hide at a grazing view is the masking's (`w_lamp_lambda`)
+    let nv = max(v.y, 1e-4);
     let s_d = -n.xz / max(n.y, 0.2);
     let turns = fract(atan2(rel.y, rel.x) / 6.2831853 + 1.0) * f32(W_WEDGES);
     let wedge = u32(turns) % W_WEDGES;
