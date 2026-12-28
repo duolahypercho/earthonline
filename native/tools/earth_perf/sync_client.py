@@ -2,11 +2,22 @@
 import json
 import os
 
-from . import worker
+from . import health, worker
 
 
 def status(home):
-    return worker.status(home, _live_status(home))
+    return worker.status(home, live_status(home))
+
+
+def live_status(home):
+    report = _live_status(home)
+    if report["state"] == "offline":
+        report.pop("health", None)
+    elif "sessions" in report:
+        # Readers can upgrade independently of the long-running watcher.
+        summary = report.pop("health", None) or health.worktrees(report)
+        return dict(health=summary, **report)
+    return report
 
 
 def _live_status(home):

@@ -240,6 +240,33 @@ reapply their watch lists on their next game request. Check for
 To recover the last saved scene after a stopped launch, use
 `tools/one_engine.sh --resume`.
 
+**Find a slowdown.** From `native/`, run `tools/one_engine.sh health` or call
+`earth_health` for the same findings as JSON. Neither starts a game or a
+benchmark. The watcher writes `health` into each status and completed
+revision report. An updated adapter can also read older watcher reports.
+
+- `earth_status.health` highlights renderer fallbacks, omitted ray models,
+  the largest group of issues and up to three measured regressions. An
+  expensive last GPU frame is a single observation and may be old.
+- `performance_live.health` separates wall time, CPU work and GPU time.
+  It counts consecutive intervals above the 10 ms reference for 1080p
+  within the five seconds of fresh data. Lighting times can overlap other
+  passes. Never add them together. A slow interval alone cannot identify a
+  worktree.
+- `earth_sync_status.health` groups rejected saves and failed comparisons
+  by file. A retained layer means an earlier save still runs. A live editor
+  has changes to that file, which may be unrelated to the conflict.
+  Each regression cites the job, path and repeat noise. An isolated result
+  compares one worktree to the pin. A result with other sessions compares
+  the live combination with and without that worktree and can include
+  interactions. A combined result describes the entire set. Shared GPU
+  warnings, partial jobs and absolute timings leave attribution open.
+- Only the combined health command samples process CPU. It groups recognized
+  builds, test binaries, Blender and game processes by the closest known
+  checkout working directory. The shared game is separate. 100% represents
+  one core. A partial snapshot can miss processes that exited or denied
+  access. CPU usage alone cannot establish the cause of GPU lag.
+
 **Read the cost.** Use `earth_sync_status` or `tools/one_engine.sh status`.
 After five quiet seconds, the watcher runs the combined result and each
 worktree alone against the same pinned sources, using the live engine's

@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from earth_perf import ab, game, inventory, store, telemetry  # noqa: E402
+from earth_perf import ab, game, health, inventory, store, telemetry  # noqa: E402
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 ID = {"type": "string", "maxLength": 64, "minLength": 1}
@@ -87,7 +87,8 @@ TOOLS = {t["name"]: t for t in (
          capture_frames={"type": "integer", "minimum": 8, "maximum": 600},
          null_test={"type": "boolean", "description": "Allow two equal sides, to see the engine's own noise"}, wait_s=AB_WAIT),
     tool("earth_ab_status", "State or answer of an earth_ab job.", ("wait_s",), job=ID, wait_s=AB_WAIT),
-    tool("earth_sync_status", "Read the shared engine's pinned commit, live worktrees, conflicts, skipped files, live comparisons and PR and nightly release checks."),
+    tool("earth_health", "Diagnose lag, blocked worktrees, CPU use by checkout, renderer fallbacks and measured regressions. No rebuild or new benchmark."),
+    tool("earth_sync_status", "Read the shared engine's pinned commit, live worktrees, health, conflicts, skipped files, live comparisons and PR and nightly release checks."),
     tool("earth_sync_retry", "Ask the running shared engine to retry blocked changes and repeat the worktree comparisons."),
     tool("earth_benchmark_inventory", "Instant GLB scene counts, material modes and preview buffer estimate. No game or launch slot required. Relative file in the adapter's checkout. Use earth_watch and earth_benchmark_asset for GPU timings.", file=FILE),
     trial("asset", "Time one watched GLB or texture card against an empty pass in the live game. Zero-based model defaults to 0.", model=MODEL),
@@ -120,7 +121,7 @@ TOOLS = {t["name"]: t for t in (
          ("generation",), generation=SEQ),
     tool("earth_hide_preview", "Return the shared window to play. Only the owner of the visible preview can hide it over MCP."),
     tool("earth_unwatch", "Release your watch, GPU resources and any window preview you own."),
-    tool("earth_status", "Read this session, shared scene, revision, placement point, camera and latest presented CPU and GPU frame."),
+    tool("earth_status", "Read this session, shared scene, revision, placement point, camera, renderer health and latest presented CPU and GPU frame."),
     tool("earth_restart", "Restart and restore the shared game. Optional render_flags set advertised launch or live rendering options by field name. require_full refuses compact agent pipelines. Check earth_features.rendering first and earth_status.rendering_change for the result.", ("render_flags", "require_full"),
          render_flags={"type": "object", "minProperties": 1, "maxProperties": 64},
          require_full={"type": "boolean"}),
@@ -163,7 +164,7 @@ TOOLS = {t["name"]: t for t in (
                          ("preview", "Validate changes and detect conflicts without modifying the scene.")]),
     *(tool("earth_" + verb, verb.title() + " your own edit. Optional original change id. Use a fresh request ID and current revision.",
            ("id",), revision=ID, request=ID, id=SEQ) for verb in ("undo", "redo")),
-    tool("performance.live", "Latest shared game FPS, CPU and GPU intervals, hitch and settings. Check state and age_s."),
+    tool("performance.live", "Latest shared game FPS, CPU and GPU intervals, costly passes, hitch and settings. Check state and age_s."),
     tool("performance.history", "Page retained telemetry using next as the next after cursor.", ("after", "limit"),
          after=SEQ, limit={"type": "integer", "minimum": 1, "maximum": 64}),
     tool("performance.cpu_timings", "Latest CPU work, present wait, wall time, hitch count and phase timings."),
@@ -209,6 +210,8 @@ def call(db, home, actor, name, args):
     props = schema["properties"]
     if not isinstance(args, dict) or args.keys() - props.keys() or set(schema["required"]) - args.keys():
         raise ValueError("Use only the arguments in the tool schema")
+    if name == "earth_health":
+        return health.diagnose(db, home, actor)
     if name in ("earth_sync_status", "earth_sync_retry"):
         from earth_perf import sync_client
         return sync_client.status(home) if name == "earth_sync_status" else sync_client.retry(home)
@@ -257,6 +260,8 @@ def call(db, home, actor, name, args):
             except (OSError, ValueError) as exc:
                 watch_error = str(exc)
         value = call_game(db, home, actor, name, args)
+        if name == "earth_status" and value.get("rendering"):
+            value = {"health": health.status_alerts(home, value), **value}
         if name == "earth_watch":
             WATCHES[actor] = (launch, args)
         elif name == "earth_unwatch":
@@ -314,6 +319,8 @@ def call_other(db, home, actor, name, args):
         return dict(job=args["job"], state=data["state"], vram_bytes=(data["result"] or {}).get("vram_bytes"))
     if name.startswith("benchmark."):
         return store.status(db, args["job"], results=name == "benchmark.results")
+    if name == "performance.live":
+        return health.live_timings(db, home)
     return telemetry.read(db, home, name, args)
 
 
@@ -413,6 +420,7 @@ def main():
     parser.add_argument("--home", type=Path, default=Path.home() / ".cache/earth-online/performance",
                         help="Private state shared across worktrees. Default mode is MCP over stdio.")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--health", action="store_true", help="Show worktree and renderer health without launching or benchmarking")
     mode.add_argument("--status", action="store_true", help="Print live and release status without starting the game")
     mode.add_argument("--play", nargs=argparse.REMAINDER, help="Start a shared game. Place eo-app switches last.")
     parser.add_argument("--read-only", action="store_true", help="Disable remote edits for --play")
@@ -442,6 +450,10 @@ def main():
         return 0
     db = store.connect(home)
     try:
+        if opts.health:
+            result = call(db, home, secrets.token_hex(16), "earth_health", {})
+            print("\n".join(health.lines(result)))
+            return 0
         if opts.play is not None:
             db.close()
             if opts.rebuild_on_change and opts.live_restart is None:
