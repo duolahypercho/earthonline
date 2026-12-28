@@ -4874,6 +4874,8 @@ mod window {
         #[cfg(unix)]
         live: Option<live::Session>,
         starter_parking: Option<starter_parking::Reservation>,
+        /// The player's cars whose places the parked cars have left (`props.stand_down`).
+        cars_placed: usize,
         original_starter: Option<(usize, (u32, u32))>,
         contact_physics: bool,
         pedestrian_physics: bool,
@@ -5088,7 +5090,10 @@ mod window {
                 {
                     starter_parking = starter_parking::spawn(&world, &mut player, &mut cw, feet, yaw, &args);
                 } else {
-                    let slot = player.spawn_vehicle(&mut cw, feet.x - yaw.cos() * 4.0, feet.z + yaw.sin() * 4.0, yaw);
+                    cw.step_physics(); // what was just loaded is met by the placing
+                    let (x, z) = (feet.x - yaw.cos() * 4.0, feet.z + yaw.sin() * 4.0);
+                    let at = player.free_car_spot(&cw, player.spawn_config, x, z, yaw).map_or((x, z), |p| (p.x, p.z));
+                    let slot = player.spawn_vehicle(&mut cw, at.0, at.1, yaw);
                     original_starter = Some((slot, player.vehicles[slot].body.into_raw_parts()));
                 }
             }
@@ -5139,6 +5144,7 @@ mod window {
             #[cfg(unix)]
             live,
             starter_parking,
+            cars_placed: 0,
             original_starter,
             contact_physics: opts.contact_physics,
             pedestrian_physics: opts.pedestrian_physics,
@@ -6771,6 +6777,13 @@ mod window {
             });
             detail!("agents_prepare");
             g.props.set_occupied_stalls(g.agents.occupied_stalls()); // (`--npc-life`; empty without it)
+            // no parked car stands where one of the player's cars was put
+            self.cars_placed = self.cars_placed.min(self.player.vehicles.len());
+            for car in &self.player.vehicles[self.cars_placed..] {
+                let p = car.datum(&self.cw);
+                g.props.stand_down(p.x, p.z, car.yaw(&self.cw), car.spec.length, car.spec.width);
+            }
+            self.cars_placed = self.player.vehicles.len();
             g.agents.parked = eo_render::hitch::timed(eo_render::hitch::Phase::ParkedAgents, || {
                 g.props.parked_agents(g.agents.lib.as_deref(), cam.eye).to_vec()
             });
@@ -7637,6 +7650,7 @@ mod window {
             let f = self.player.character.feet();
             let y = self.player.yaw;
             let (x, z) = (f.x + y.sin() * 6.0, f.z + y.cos() * 6.0);
+            let (x, z) = self.player.free_car_spot(&self.cw, self.player.spawn_config, x, z, y).map_or((x, z), |p| (p.x, p.z));
             if let Some(g) = &mut self.gfx {
                 g.agents.spawn_player_vehicle(&mut self.player, &mut self.cw, &mut g.visual, x, z, y);
             } else {

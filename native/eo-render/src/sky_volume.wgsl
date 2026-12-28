@@ -3643,7 +3643,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         let w_eff = select(w, mix(w, 1.0, cs_storm), cl_cloud_sculpt_on() && cs_storm > 0.001);
         tdisc = T * w_eff;
-        L = L + T * w_eff * a;
+        L = L + T * w_eff * sky_night_clear(a, dir.y, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w);
         T = T * (1.0 - w_eff);
         if (cl_cloud_sculpt_on() && skyu.cloud3.x > 0.0005 && cs_storm < 0.01) {
             // Seamless infinite-path closed-form exponential height fog over horizon sky (`09-bay-exp-fog`),
@@ -3659,6 +3659,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // integrated Beer-Lambert transmittance from the eye, matching `rs_lit_fog`).
         L = L + far_shaft_L;
     }
+    let before_glow = L;
     if (skyu.amb_top.w > 0.0) {
         let veil = select(1.0 - exp(-dist / 9000.0), 1.0, dist > 1e8);
         // x 0.4 over the ground and the water (the city's glow scattered in over the
@@ -3666,6 +3667,10 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let dn_g = select(0.0, smoothstep(0.45, 0.85, skyu.night.z) * (1.0 - clamp(skyu.atmo3.x * 2.0, 0.0, 1.0)) * (1.0 - smoothstep(-0.20, -0.10, skyu.atmo.y)), SF_PHOTOREAL);
         let glow_k = select(select(0.4, 1.0, dist > 1e8), select(mix(0.4, 0.14, dn_g), mix(1.0, 0.02, dn_g), dist > 1e8), SF_PHOTOREAL);
         L = L + sky_city_glow(dir, eye, skyu.amb_top.w) * veil * glow_k * mix(1.0, T, 0.5);
+    }
+    // (the city's skyglow is the clear sky's own light, over the sky alone)
+    if (d <= 0.0 && dist > 1e8) {
+        L = before_glow + sky_night_clear(L - before_glow, dir.y, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w);
     }
     if (SF_PHOTOREAL && d <= 0.0 && dist > 1e8) {
         // (`--photoreal`) Keep clear deep-night sky authentic obsidian-navy rather than bright slate-blue.

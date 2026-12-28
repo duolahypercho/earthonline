@@ -904,6 +904,63 @@ impl WalkingBodies {
     }
 }
 
+/// The ways from `at` to the people within `reach` m, across the ground (those on this floor).
+pub fn people_about(world: &CollisionWorld, at: glam::DVec3, reach: f64) -> Vec<glam::DVec2> {
+    let filter = QueryFilter::default().groups(InteractionGroups::new(Group::ALL, layer::PEDESTRIAN, InteractionTestMode::And));
+    let middle = Vector::new(at.x as f32, at.y as f32 + 0.9, at.z as f32);
+    let bounds = Aabb::from_half_extents(middle, Vector::new(reach as f32, 0.6, reach as f32));
+    world
+        .physics
+        .intersect_aabb_conservative(bounds, filter)
+        .filter_map(|(_, c)| {
+            let p = c.translation();
+            let off = glam::DVec2::new(f64::from(p.x) - at.x, f64::from(p.z) - at.z);
+            (off.length() < reach && (f64::from(p.y) - at.y - 0.9).abs() < 1.0).then_some(off)
+        })
+        .collect()
+}
+
+/// Walking `way` (unit, across the ground) pressed against someone: the way bends round them,
+/// to the side the walker is already on (the right when dead on), so it slides past.
+pub fn slide_past(way: glam::DVec2, people: &[glam::DVec2]) -> glam::DVec2 {
+    const CLOSE_M: f64 = 1.0;
+    let Some(p) = people
+        .iter()
+        .filter(|p| p.length() < CLOSE_M && p.dot(way) > 0.5 * p.length())
+        .min_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+    else {
+        return way;
+    };
+    // across the way, turned from the person (x east, z south: right of (x, z) is (-z, x))
+    let right = glam::DVec2::new(-way.y, way.x);
+    let side = if p.dot(right) > 0.02 { -1.0 } else { 1.0 };
+    let how_near = ((CLOSE_M - p.length()) / 0.3).clamp(0.0, 1.0);
+    (way * (1.0 - 0.7 * how_near) + right * side * (0.4 + 0.6 * how_near)).normalize_or(way)
+}
+
+/// A walker looking `look` m ahead: the bend from `way` (rad, positive to the right) to the
+/// nearest free side, and the pace (1 none in the way, less the nearer they are).
+pub fn steer_round(way: glam::DVec2, people: &[glam::DVec2], look: f64) -> (f64, f64) {
+    const ROOM_M: f64 = 0.75;
+    let blocked = |d: glam::DVec2| {
+        let right = glam::DVec2::new(-d.y, d.x);
+        people.iter().filter(|p| p.dot(d) > 0.0 && p.dot(d) < look && p.dot(right).abs() < ROOM_M).map(|p| p.dot(d)).min_by(f64::total_cmp)
+    };
+    let Some(ahead) = blocked(way) else { return (0.0, 1.0) };
+    let pace = (ahead / 2.5).clamp(0.35, 1.0);
+    for k in 1..=6 {
+        for side in [1.0, -1.0] {
+            let bend = side * f64::from(k) * 0.22;
+            let (s, c) = bend.sin_cos();
+            let d = glam::DVec2::new(way.x * c - way.y * s, way.x * s + way.y * c);
+            if blocked(d).is_none() {
+                return (bend, pace.max(0.6));
+            }
+        }
+    }
+    (0.0, pace)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -970,6 +1027,22 @@ mod tests {
 
     /// A car that drives on, gently or hard, after it has struck someone. They stood up before its
     /// bumper once 1.5 s had gone by, and slid along the road like that at up to 60 km/h.
+    #[test]
+    fn a_walker_goes_round_a_person_and_slides_off_one() {
+        use glam::DVec2;
+        let east = DVec2::X;
+        assert_eq!(steer_round(east, &[], 3.5), (0.0, 1.0));
+        assert_eq!(steer_round(east, &[DVec2::new(-2.0, 0.0), DVec2::new(3.0, 2.0)], 3.5), (0.0, 1.0), "behind or aside");
+        let (bend, pace) = steer_round(east, &[DVec2::new(2.0, 0.0)], 3.5);
+        assert!(bend.abs() > 0.3 && bend.abs() < 0.9 && pace >= 0.6, "{bend} {pace}");
+        // someone a little to the right (+z): round them on the left
+        assert!(steer_round(east, &[DVec2::new(2.0, 0.5)], 3.5).0 < 0.0);
+        assert_eq!(slide_past(east, &[DVec2::new(2.0, 0.0)]), east);
+        let off = slide_past(east, &[DVec2::new(0.7, 0.1)]);
+        assert!(off.y < -0.5 && off.x > 0.0, "left of one on the right: {off}");
+        assert!(slide_past(east, &[DVec2::new(0.6, 0.0)]).y > 0.5, "dead on: to the right");
+    }
+
     #[test]
     fn nobody_stands_before_a_car_that_pushes_them() {
         let mut wrong = Vec::new();
