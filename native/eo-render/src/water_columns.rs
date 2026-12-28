@@ -400,4 +400,34 @@ mod tests {
         let [b, bm, a, am] = lists.reads();
         eprintln!("columns: {} far-shore lamps, reads uncapped {b}/{bm}, by wedge {a}/{am}, built in {:.1} ms", lamps.len(), t0.elapsed().as_secs_f64() * 1e3);
     }
+
+    /// (`--true-sources`, NOGLOW.md) no lamp alight, no column: not a record.
+    #[test]
+    fn with_every_lamp_at_zero_the_columns_are_exactly_nothing() {
+        let mut lamps = shore(5_000);
+        for l in &mut lamps {
+            l.candela = 0.0;
+        }
+        for eye in [[0.0, 5.0, 0.0], [0.0, 280.0, 0.0]] {
+            let lists = build(&lamps, eye, -0.55, None);
+            assert!(lists.records.iter().all(|r| bytemuck::bytes_of(r).iter().all(|&b| b == 0)));
+        }
+    }
+
+    /// The terms of the water's shaders that added light of their own, each
+    /// behind `TRUE_SOURCES`, and the columns out with `lights_out`.
+    #[test]
+    fn the_waters_fixed_terms_are_behind_true_sources() {
+        for (text, gated) in [
+            (crate::wgsl!("sky_fx.wgsl"), "skyu.more.y * (1.0 - look.sources.x)"),
+            (crate::wgsl!("water.wgsl"), "skyu.night.x * select(0.32, 0.0, TRUE_SOURCES)"),
+            (crate::wgsl!("water.wgsl"), "let night_floor_on = !TRUE_SOURCES &&"),
+            (crate::wgsl!("water.wgsl"), "exp(-d * 0.1) * select(1.0, 0.0, TRUE_SOURCES)"),
+            (crate::wgsl!("underwater.wgsl"), "vec3<f32>(select(1e-4, 0.0, TRUE_SOURCES))"),
+            (crate::wgsl!("sky_light.wgsl"), "!true_streaks && !TRUE_SOURCES"),
+            (crate::wgsl!("sky_light.wgsl"), "skyu.more2.x > 0.0 && !TRUE_SOURCES"),
+        ] {
+            assert!(text.contains(gated), "{gated}");
+        }
+    }
 }

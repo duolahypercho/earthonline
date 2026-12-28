@@ -712,7 +712,7 @@ fn fx_column_light(l: FarRec, x: f32, line: vec2<f32>, he: f32, slope: vec2<f32>
         return vec3<f32>(0.0);
     }
     let on_line = skyu.eye.xz + line * x;
-    let lum = fx_glitter(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y), lp, l.color * (l.candela * skyu.bloom_w2.z * skyu.night.x * skyu.more.y));
+    let lum = fx_glitter(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y), lp, l.color * (l.candela * skyu.bloom_w2.z * skyu.night.x * skyu.more.y * (1.0 - look.sources.x)));
     let vd = dot(vec3<f32>(on_line.x, SKY_SEA_Y, on_line.y) - skyu.eye.xyz, skyu.cam_fwd.xyz) * sky_path_density(SKY_SEA_Y - skyu.eye.y);
     return lum * (within * (1.0 - lk_smooth(look.fog.x, look.fog.y, vd)));
 }

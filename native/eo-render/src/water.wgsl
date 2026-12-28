@@ -1873,7 +1873,7 @@ fn wo_underwater(depth: f32, l: vec3<f32>) -> vec3<f32> {
     let mu = max(-ls.y, 0.15);
     let d = max(depth, 0.0);
     let direct = mix(vec3<f32>(1.0), exp(-sig_t * d / mu), wg_smooth(0.0, 0.08, d));
-    let amb = mix(vec3<f32>(1.0), exp(-sig_t * d * 1.2) * 0.85 + vec3<f32>(0.0, 0.02, 0.04) * exp(-d * 0.1), wg_smooth(0.0, 0.1, d));
+    let amb = mix(vec3<f32>(1.0), exp(-sig_t * d * 1.2) * 0.85 + vec3<f32>(0.0, 0.02, 0.04) * exp(-d * 0.1) * select(1.0, 0.0, TRUE_SOURCES), wg_smooth(0.0, 0.1, d));
     return mix(amb, direct, 0.6);
 }
 
@@ -4141,7 +4141,8 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     }
     // at night the city's glow on the low sky stands in the water
     // between the lamp columns (never darker than half the horizon's glow)
-    let night_floor_on = skyu.night.z > 0.6 && (!at_spectral_sky_on(skyu.atmo_g.w) || skyu.atmo.y < -0.105);
+    // (`--true-sources`: the sky the water mirrors, never raised)
+    let night_floor_on = !TRUE_SOURCES && skyu.night.z > 0.6 && (!at_spectral_sky_on(skyu.atmo_g.w) || skyu.atmo.y < -0.105);
     if (night_floor_on) {
         // (night only: at blue hour the pink horizon band floored the bay magenta)
         let hg = w_atmo_dome(normalize(vec3<f32>(r.x, 0.03, r.z)));
@@ -4816,7 +4817,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     let k_t = (1.0 - fres) * water;
     var rain_splash_rad = vec3<f32>(0.0);
     if (rain_spark > 0.001) {
-        let sky_s = max(dome, look.horizon.xyz) * 0.95 + look.key.xyz * ndl * shadow * 0.75 + vec3<f32>(1.0, 0.78, 0.52) * skyu.night.x * 0.32;
+        let sky_s = max(dome, look.horizon.xyz) * 0.95 + look.key.xyz * ndl * shadow * 0.75 + vec3<f32>(1.0, 0.78, 0.52) * skyu.night.x * select(0.32, 0.0, TRUE_SOURCES);
         rain_splash_rad = sky_s * min(rain_spark, 1.1) * water;
     }
     s.own = ((vol.inscatter + sss) * k_t + foam_rad * foam_w + glint + rain_splash_rad) * (1.0 - fog) + look.fog_color.xyz * fog;

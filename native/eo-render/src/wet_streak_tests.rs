@@ -29,6 +29,7 @@ const LK_PI = 3.14159265359;
 const SF_PHOTOREAL = true;
 const SF_WET_OPTICS = true;
 const SF_STANDING_WATER = false;
+const TRUE_SOURCES = false;
 const SKY_TRUE_STREAK_ALPHA = 0.05;
 fn sky_film_cover(w: f32) -> f32 { return w; }
 const SKY_W2_FULL = false;

@@ -617,7 +617,7 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
         let wide = src / (2.0 * dist);
         // (`--wet-surfaces`, in rain) the rings' lobe over their share (one
         // call site: the lit pipelines stand at Apple's compiler's limit)
-        let is_day_tail = SF_PHOTOREAL && !true_streaks && li.kind == 64u && skyu.night.z < 0.25;
+        let is_day_tail = SF_PHOTOREAL && !true_streaks && !TRUE_SOURCES && li.kind == 64u && skyu.night.z < 0.25;
         let al_base = select(a_along, max(a_along, 0.15), is_day_tail);
         let ac_base = select(a_across, max(a_across, 0.068), is_day_tail);
         var f = 0.0;
@@ -637,7 +637,7 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
         e *= incident;
 // sf:end
         var hue_gain = 1.0;
-        if (SF_STANDING_WATER && !true_streaks) {
+        if (SF_STANDING_WATER && !true_streaks && !TRUE_SOURCES) {
             // (`--standing-water`) signals, signs and lanterns: their coloured
             // trails were lost under the white lamps'
             let top = max(li.color.r, max(li.color.g, li.color.b));
@@ -650,7 +650,8 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
     // (`n.y < 0.90`) while keeping 100% full headlight/streetlamp streaks on wet streets & puddles.
     let streak_up = smoothstep(0.78, 0.96, n.y);
     // (`--standing-water`) the trails' strength, `skyu.more2.x`
-    let wet_gain = select(1.0, skyu.more2.x, skyu.more2.x > 0.0);
+    // (`--true-sources`: a road returns no more of a lamp than the lamp sends)
+    let wet_gain = select(1.0, skyu.more2.x, skyu.more2.x > 0.0 && !TRUE_SOURCES);
     if (true_streaks) {
         return out * (max(sky_film_cover(sky_streak_w), sky_streak_pud) * streak_up);
     }
