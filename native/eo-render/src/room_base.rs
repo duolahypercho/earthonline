@@ -2240,4 +2240,18 @@ mod dark_hall_tests {
         }
         assert_eq!(sign_nits(SignKind::Plaque), 0.0);
     }
+
+    /// One unit for a lamp and for a lit face, in every table: the train's faces stood at 451
+    /// times their lamps because the shader's number and the rail's record were their own.
+    #[test]
+    fn a_trains_lit_faces_use_the_lamps_unit() {
+        let want = super::units_per_nit();
+        let shader = crate::wgsl!("agents_draw.wgsl");
+        let v = shader.lines().find_map(|l| l.strip_prefix("const AG_UNITS_PER_CD: f32 = ")).unwrap();
+        let v: f32 = v.split(';').next().unwrap().parse().unwrap();
+        assert!((v / want - 1.0).abs() < 0.01, "shader {v}, lamps {want}");
+        let record = include_str!("../../eo-agents/data/rail-levels.json");
+        let r = record.split("\"units_per_cd\": {\"value\": ").nth(1).unwrap().split(',').next().unwrap();
+        assert_eq!(r.parse::<f32>().unwrap(), v, "the record is what the game draws with");
+    }
 }
