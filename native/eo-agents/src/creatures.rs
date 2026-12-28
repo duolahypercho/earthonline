@@ -521,6 +521,11 @@ mod tests {
         let compressed = cook_in(&dir, &TINY)?.atlas;
         let plain = |res: u32| Atlas { res, maps: std::array::from_fn(|_| vec![255; (res * res * 4) as usize]), ..Atlas::default() };
 
+        // a size already set (the MetaHuman cook) holds for a first animal
+        let mut fixed = crate::library::Library::default();
+        fixed.meta.atlas_res = 256;
+        fixed.join_atlas(compressed.clone())?;
+        assert_eq!((fixed.meta.atlas_res, fixed.atlases[0].res), (256, 256));
         let mut lib = crate::library::Library::default();
         assert_eq!(lib.join_atlas(plain(256))?, 0);
         assert_eq!(lib.meta.atlas_res, 256, "the first atlas sets the size");
