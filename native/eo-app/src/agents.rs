@@ -10943,6 +10943,7 @@ mod tests {
         lib.meshes.push(GpuMesh { first_index: 0, index_count: joints.len() as u32, base_vertex: 0, ..Default::default() });
         lib.models.push(GpuModel { class: CLASS_PERSON, meshes: [0, 0, NO_MESH, NO_MESH], radius: 0.9, ..Default::default() });
         lib.meta.people_models.push(0);
+        lib.meta.player_model = u32::MAX;
         lib.meta.family_heights.push(1.72);
         eo_agents::people::add_contact_anchors(&mut lib);
 
