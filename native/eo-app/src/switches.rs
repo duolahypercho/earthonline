@@ -908,6 +908,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-home-evenings", "as --home-evenings"),
     ("--one-window-rule", "one rule for which window is lit, near, far and on the CPU (eo-render window_lit.rs, rooms.wgsl ow_lit)"),
     ("--no-one-window-rule", "as --one-window-rule"),
+    ("--porch-lamps", "a third of the porch sconces lit, each a lamp on its steps (eo-render shop_lights.rs porch_lamps), the lamp with --shop-light"),
+    ("--no-porch-lamps", "as --porch-lamps"),
     ("--filtered-joints", "tower stone joints filtered over the pixel, no stone relief on the glass (eo-render landmarks_surface.wgsl)"),
     ("--no-filtered-joints", "as --filtered-joints"),
     ("--eave-lamps", "lamps under landmark eaves after dusk (eo-landmarks lights.rs eave_lamps): landmark lights"),

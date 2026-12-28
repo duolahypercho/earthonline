@@ -3838,7 +3838,7 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
         let core = exp(-rad * rad * 2.8);
         let warm_glass = mix(vec3<f32>(1.0, 0.54, 0.16), vec3<f32>(1.0, 0.88, 0.58), core);
         let dusk = env.x;
-        let lantern_on = select(0.0, 1.0, rm_h(seed, 91.0) < 0.86);
+        let lantern_on = select(0.0, 1.0, select(rm_h(seed, 91.0) < 0.86, wl_h(group, 0, 920u) < 0.34, PL_ON));
         lo.day = vec4<f32>(mix(vec3<f32>(0.18, 0.16, 0.13), warm_glass * 0.45, dusk * lantern_on), 0.92);
         lo.night = warm_glass * (0.45 + 1.45 * core) * dusk * lantern_on * lk_practical_gain() * 1.4 * (1.0 - look.sources.x);
 // sf:WINDOW_SUNLIGHT+
@@ -5520,6 +5520,7 @@ fn src_on() -> f32 {
 }
 const HE_ON: bool = false; // (`--home-evenings`; far_wear.rs)
 const FJ_ON: bool = false; // (`--filtered-joints`; far_wear.rs)
+const PL_ON: bool = false; // (`--porch-lamps`; far_wear.rs)
 const OW_ON: bool = false; // (`--one-window-rule`; far_wear.rs)
 // (`--one-window-rule`) the one table: the share of windows lit at each hour from 00:00.
 // Offices: counted on dated photographs for the evening (18:00 0.44, 20:00 0.26, midnight
