@@ -225,7 +225,7 @@ fn pt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ray_d0 = ray_d;
     var throughput = vec3<f32>(LK_PI);
 
-    let max_bounces = clamp(u32(pt.params.z + 0.5), 1u, 6u);
+    let max_bounces = clamp(u32(pt.params.z + 0.5), 1u, select(6u, 8u, TRUE_SOURCES));
     var irr = vec3<f32>(0.0);
     var sky_vis = 0.0;
     let sun_dir = look.key_dir.xyz;
@@ -252,14 +252,14 @@ fn pt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             // secondary escape evaluate the rig at the scattering surface.
             var sky = rt_hemi_radiance(ray_d);
             if (bounce > 0u) {
-                sky = select(rt_rig_irradiance(prev_n) / LK_PI, rt_open_radiance(ray_d), prev_was_metal);
+                sky = select(rt_rig_irradiance(prev_n) / LK_PI, rt_open_radiance(ray_d), prev_was_metal || TRUE_SOURCES);
             }
 // sf:SURFACE_LIGHTING-
             var sky = rt_hemi_radiance(ray_d);
 // sf:ENCLOSED_LIGHT+
             let escape = rt_escape(ray_o);
-            sky_vis *= escape.a;
-            sky = escape.rgb + sky * escape.a;
+            if (!TRUE_SOURCES) { sky_vis *= escape.a; }
+            if (!TRUE_SOURCES) { sky = escape.rgb + sky * escape.a; }
 // sf:end
             irr = irr + throughput * sky;
 // sf:end
@@ -296,15 +296,15 @@ fn pt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let practical = rt_eval_local_lights(hp_w, hit.n, hit, -ray_d, &reflected);
             irr += throughput * (hit.albedo * practical.rgb / LK_PI + reflected);
         }
-        irr += throughput * (rt_emitted(hit) + rt_hit_emissive(hit, true));
+        irr += throughput * (rt_emitted(hit) + select(rt_hit_emissive(hit, true), vec3f(0.), TRUE_SOURCES));
 // sf:!SURFACE_LIGHTING&!SOURCE_LIGHTING&!SHARC&!RESTIR_GI&!PT_REFERENCE+
         // Rim fill for consistency with the city rig.
         let n_rim = max(dot(hit.n, look.rim_dir.xyz), 0.0);
         if (n_rim > 0.0) {
-            irr = irr + throughput * (hit.albedo / LK_PI) * look.rim.xyz * n_rim;
+            irr = irr + throughput * (hit.albedo / LK_PI) * look.rim.xyz * f32(!TRUE_SOURCES) * n_rim;
         }
 // sf:RT_REFINE&!SOURCE_LIGHTING&!SHARC&!RESTIR_GI&!PT_REFERENCE+
-        irr = irr + throughput * hit.emissive;
+        if (!TRUE_SOURCES) { irr = irr + throughput * hit.emissive; }
 // sf:end
 
 // sf:SHARC&!PT_REFERENCE+
@@ -318,10 +318,10 @@ fn pt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             } else {
                 let sky_dir = rt_cosine(hit.n, rt_rand2(gid.xy, frame, 0x85ebca6bu + bounce * 0xc2b2ae35u));
                 let vis = rt_sun_visible(hp_w, sky_dir, pt.fwd.w);
-                var sky = rt_hemi_radiance(sky_dir);
+                var sky = select(rt_hemi_radiance(sky_dir), rt_open_radiance(sky_dir), TRUE_SOURCES);
 // sf:SHARC&!PT_REFERENCE&ENCLOSED_LIGHT+
                 let escape = rt_escape(hp_w);
-                sky = escape.rgb + sky * escape.a;
+                if (!TRUE_SOURCES) { sky = escape.rgb + sky * escape.a; }
 // sf:SHARC&!PT_REFERENCE+
                 irr = irr + throughput * hit.albedo * sky * vis;
             }
@@ -347,10 +347,10 @@ fn pt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (bounce + 1u >= max_bounces) {
             let sky_dir = step.dir;
             let vis = rt_sun_visible(hp_w, sky_dir, pt.fwd.w);
-            var sky = select(rt_rig_irradiance(hit.n) / LK_PI, rt_open_radiance(sky_dir), prev_was_metal);
+            var sky = select(rt_rig_irradiance(hit.n) / LK_PI, rt_open_radiance(sky_dir), prev_was_metal || TRUE_SOURCES);
 // sf:SURFACE_LIGHTING&ENCLOSED_LIGHT+
             let escape = rt_escape(hp_w);
-            sky = escape.rgb + sky * escape.a;
+            if (!TRUE_SOURCES) { sky = escape.rgb + sky * escape.a; }
 // sf:SURFACE_LIGHTING+
             irr += throughput * step.weight * sky * vis;
             break;
@@ -364,14 +364,14 @@ fn pt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:!SURFACE_LIGHTING&!PT_REFERENCE&SOURCE_LIGHTING|!SURFACE_LIGHTING&!PT_REFERENCE&ENCLOSED_LIGHT|!SURFACE_LIGHTING&!PT_REFERENCE&RESTIR_GI+
             let exit_dir = rt_cosine(hit.n, rt_rand2(gid.xy, frame, 0x85ebca6bu + bounce * 0xc2b2ae35u));
             let visibility = rt_sun_visible(hp_w, exit_dir, pt.fwd.w);
-            var sky = rt_rig_irradiance(hit.n) / LK_PI;
+            var sky = select(rt_rig_irradiance(hit.n) / LK_PI, rt_open_radiance(exit_dir), TRUE_SOURCES);
 // sf:!SURFACE_LIGHTING&!PT_REFERENCE&ENCLOSED_LIGHT+
             let escape = rt_escape(hp_w);
-            sky = escape.rgb + sky * escape.a;
+            if (!TRUE_SOURCES) { sky = escape.rgb + sky * escape.a; }
 // sf:!SURFACE_LIGHTING&!PT_REFERENCE&SOURCE_LIGHTING|!SURFACE_LIGHTING&!PT_REFERENCE&ENCLOSED_LIGHT|!SURFACE_LIGHTING&!PT_REFERENCE&RESTIR_GI+
             irr += throughput * hit.albedo * sky * visibility;
 // sf:!SURFACE_LIGHTING&!PT_REFERENCE&!SOURCE_LIGHTING&!ENCLOSED_LIGHT&!RESTIR_GI+
-            irr = irr + throughput * (hit.albedo / LK_PI) * rt_rig_irradiance(hit.n) * 0.65;
+            if (!TRUE_SOURCES) { irr = irr + throughput * (hit.albedo / LK_PI) * rt_rig_irradiance(hit.n) * 0.65; }
 // sf:SURFACE_LIGHTING-
             break;
         }
@@ -382,7 +382,7 @@ fn pt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let p_survive = clamp(max(throughput.r, max(throughput.g, throughput.b)) / LK_PI, 0.05, 0.85);
             if (u_rr > p_survive) {
 // sf:!SURFACE_LIGHTING&!SOURCE_LIGHTING&!ENCLOSED_LIGHT&!SHARC&!RESTIR_GI&!PT_REFERENCE+
-                irr = irr + throughput * (hit.albedo / LK_PI) * rt_rig_irradiance(hit.n) * 0.50;
+                if (!TRUE_SOURCES) { irr = irr + throughput * (hit.albedo / LK_PI) * rt_rig_irradiance(hit.n) * 0.50; }
 // sf:end
                 break;
             }
@@ -397,7 +397,7 @@ fn pt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         ray_d = rt_cosine(hit.n, u_next);
         throughput = throughput * hit.albedo;
 // sf:end
-        if (lk_luma(throughput) < 0.06) {
+        if (lk_luma(throughput) < 0.06 && !TRUE_SOURCES) {
             break;
         }
         ray_o = hp_w;
@@ -898,7 +898,7 @@ fn pt_ggx_vndf(n: vec3<f32>, v: vec3<f32>, rough: f32, u: vec2<f32>) -> vec3<f32
 }
 
 fn pt_spec_shade_hit(hit: RtHit, hp_w: vec3<f32>, v_dir: vec3<f32>, shadow_reach: f32, u_sh: vec2<f32>) -> vec3<f32> {
-    var rad = rt_emitted(hit) + rt_hit_emissive(hit, false);
+    var rad = rt_emitted(hit) + select(rt_hit_emissive(hit, false), vec3f(0.), TRUE_SOURCES);
     let sun_dir = look.key_dir.xyz;
     let nl = dot(hit.n, sun_dir);
     if (nl > 0.0) {
@@ -922,10 +922,10 @@ fn pt_spec_shade_hit(hit: RtHit, hp_w: vec3<f32>, v_dir: vec3<f32>, shadow_reach
     if (cached.a > 0.05) {
         rad += (hit.albedo / LK_PI) * cached.rgb;
     } else {
-        rad += (hit.albedo / LK_PI) * rt_rig_irradiance(hit.n) * 0.60;
+        rad += (hit.albedo / LK_PI) * rt_rig_irradiance(hit.n) * f32(!TRUE_SOURCES) * 0.60;
     }
 // sf:PT_SPECULAR&!SHARC+
-    rad += (hit.albedo / LK_PI) * rt_rig_irradiance(hit.n) * 0.65;
+    rad += (hit.albedo / LK_PI) * rt_rig_irradiance(hit.n) * f32(!TRUE_SOURCES) * 0.65;
 // sf:PT_SPECULAR+
     return rad;
 }

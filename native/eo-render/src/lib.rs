@@ -118,6 +118,7 @@ pub mod drs; // (`--dynamic-res`) zero-allocation closed-loop dynamic resolution
 pub mod facade; // facade
 pub mod far_box; // the far box's facade
 pub mod far_shadow; // the far sun shadow hook (lighting)
+mod probe_seal; // (`--true-sources`) probe reads with no floor
 pub mod sun_rule; // (`--sun-footprint`, `--sun-one-answer`)
 pub mod far_sun_shade; // (`--far-sun-shade`) hills' and buildings' shade past the cascades
 pub mod far_city; // the far layer's fallback draw path and the built city's switches
@@ -138,7 +139,8 @@ pub mod people_surface; // (`--people-surface`) cloth that reflects as cloth, we
 pub mod animal_coats; // (`--animal-coats`) matte fur and feathers
 pub mod plate_blur; // (`--plate-blur`) no plate reads
 #[cfg(test)]
-mod street_sources_tests; // (`--true-sources`) the street's and the cars' own light
+mod street_sources_tests;
+mod street_retro; // (`--true-sources`) signs, plates and lane paint send a lamp's light back to it // (`--true-sources`) the street's and the cars' own light
 pub mod carried_history; // (`--carried-history`) what moves with the camera keeps its history
 pub mod far_cars; // (`--far-car-lights`) the far city's moving car lamps
 pub mod far_traffic; // the lanes `far_cars` draws, from the world's roads

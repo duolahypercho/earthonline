@@ -135,6 +135,8 @@ struct PlayOpts {
     /// camera's heading lag, anchor spring and look-ahead, and trauma shake (eo-player
     /// `Player::camera_feel`); off by default: the cameras as before.
     camera_feel: eo_player::camera::feel::FeelSwitches,
+    /// (`--head-bob`, `--no-head-bob`) the walking head in first person; the play look's on.
+    head_bob: Option<bool>,
     /// (`--no-real-time-clock`) The world clock (water, clouds, the escalators' steps) advances by the
     /// real frame time the player's physics runs on; without it, 1/60 s a frame as before.
     real_time_clock: bool,
@@ -872,7 +874,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     // (so the walk/drive bench can time the frame the player sees).
     let look_defaults = (interactive_play && !raw.iter().any(|s| s == "--no-play-look"))
         || raw.iter().any(|s| s == "--play-look");
-    let mut o = PlayOpts { planet: Default::default(), walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, clear_starter_parking: false, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, camera_feel: Default::default(), real_time_clock: true, prefetch_materials: false };
+    let mut o = PlayOpts { planet: Default::default(), walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, clear_starter_parking: false, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, camera_feel: Default::default(), head_bob: None, real_time_clock: true, prefetch_materials: false };
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     if look_defaults {
         play_tier(&mut tier)?;
@@ -1621,6 +1623,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--streetscape-traffic-laws" | "--no-streetscape-traffic-laws" => g.streetscape_traffic_laws = Some(s == "--streetscape-traffic-laws"),
             "--smooth-curb-step" | "--no-smooth-curb-step" => o.smooth_curb_step = s == "--smooth-curb-step",
             "--camera-feel" | "--no-camera-feel" => o.camera_feel.on = s == "--camera-feel",
+            "--head-bob" | "--no-head-bob" => o.head_bob = Some(s == "--head-bob"),
             "--camera-shake" | "--no-camera-shake" => o.camera_feel.no_shake = s == "--no-camera-shake",
             "--real-time-clock" | "--no-real-time-clock" => o.real_time_clock = s == "--real-time-clock",
             "--no-live-editor" | "--no-hot-reload" => {} // checked before opening the local play socket
@@ -2139,6 +2142,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     if look_defaults && !raw.iter().any(asked) {
         o.camera_feel = eo_player::camera::feel::FeelSwitches { on: true, no_shake: true };
     }
+    o.head_bob = o.head_bob.or(Some(look_defaults));
     Ok((a, o, g))
 }
 
@@ -3188,7 +3192,16 @@ pub(crate) fn player_view_ext(
     if s <= 0.0 {
         return view;
     }
-    let seen = on_foot_eye_view(player, true, view);
+    let mut seen = on_foot_eye_view(player, true, view);
+    // the walking head: what the feet covered since the last frame moves the eye
+    if player.head_bob_on && dt > 0.0 {
+        let feet = player.drawn_feet();
+        let moved = player.head_bob_feet.replace(feet).map_or(DVec3::ZERO, |was| feet - was);
+        let moved = if moved.length() > 1.0 { DVec3::ZERO } else { moved / dt };
+        let (up, side) = player.head_bob.step(moved.x.hypot(moved.z), moved.y, dt);
+        let right = DVec3::new(-player.yaw.cos(), 0.0, player.yaw.sin());
+        seen.eye += DVec3::Y * up + right * side;
+    }
     if s >= 1.0 {
         return seen;
     }
@@ -5103,6 +5116,7 @@ mod window {
         player.on_foot_cam.close_follow = opts.walking_lens.close;
         player.character.smooth_curb_step = opts.smooth_curb_step;
         player.camera_feel = opts.camera_feel; // (`--camera-feel`, `--no-camera-shake`)
+        player.head_bob_on = opts.head_bob == Some(true);
         player.latch_taps = args.game.latch_taps; // (`--latch-taps`, game_lane.rs)
         player.character.jump_assist = args.game.jump_assist; // (`--jump-assist`, game_lane.rs)
         let mut event_loop = EventLoop::builder();

@@ -2728,8 +2728,13 @@ fn rt_hit_emissive(h: RtHit, diffuse_bounce: bool) -> vec3<f32> {
     }
     let em = max(h.emissive, vec3<f32>(0.0));
     let max_c = max(em.r, max(em.g, em.b));
-    if (max_c <= 0.001) {
-        return vec3<f32>(0.0);
+    if (max_c <= 0.001 || look.sources.x > 0.5) {
+        return vec3<f32>(0.0); // (`lights_out`: a lamp's face sends nothing)
+    }
+    // (`--true-sources`) a lamp sends a ray what its face shows: no clamp and no gain. A face the
+    // lamp list stands for gives the ray nothing already (lamps_once, room_lamp_body).
+    if (TRUE_SOURCES) {
+        return em;
     }
     if (diffuse_bounce) {
         var gain = RT_EMISSIVE_BOUNCE_GAIN;

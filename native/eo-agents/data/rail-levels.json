@@ -1,0 +1,16 @@
+{
+ "schema": "eo-material-records/1",
+ "set": "rail-levels",
+ "about": "Trains, not car paint: the fixed levels the rail's own lighting is brought to inside a station (--interior-light). They stand for light and are INTERIORS' to replace under --true-sources.",
+ "records": [
+  {
+   "id": "rail/light/station-levels",
+   "master": "emissive",
+   "note": "The share of the rail path's own light kept inside a station's hall and a car's saloon there",
+   "params": {
+    "hall_level": {"value": 0.2, "wgsl": "AG_RAIL_HALL_LEVEL", "source": "estimate: the station round the train is lit at about a fifth of the rail path's level"},
+    "cabin_level": {"value": 0.32, "wgsl": "AG_RAIL_CABIN_LEVEL", "source": "estimate: a saloon behind its own lamps stays somewhat brighter than its hall"}
+   }
+  }
+ ]
+}

@@ -4707,6 +4707,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             (*g).s.albedo = p.rgb;
             (*g).s.rough = p.a;
             (*g).s.metal = 0.0;
+            if (TRUE_SOURCES) {
+                sky_retro = vec4<f32>(p.rgb, 3.0); // (street_retro.rs) a plate's sheeting
+            }
             if (rear && !parked) {
                 // the plate lamp, lit with the tail lamps.
                 let tail = mix(ag.lamp_tail.x, ag.lamp_tail.y, ag_lamp_night());

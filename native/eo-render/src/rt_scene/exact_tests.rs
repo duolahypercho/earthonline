@@ -396,6 +396,8 @@ fn local_light_bits(table: bool) {
             compilation_options: Default::default(), cache: None,
         });
         let mut entries = vec![
+            // (every variant's lamps read `lights_out`)
+            wgpu::BindGroupEntry { binding: 0, resource: look.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: acc.as_binding() },
             wgpu::BindGroupEntry { binding: 15, resource: water.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 16, resource: merge.merged_lights.as_entire_binding() },
@@ -403,7 +405,6 @@ fn local_light_bits(table: bool) {
         ];
         // The layout holds only what the variant reads.
         if f.source_lighting {
-            entries.push(wgpu::BindGroupEntry { binding: 0, resource: look.as_entire_binding() });
             entries.push(wgpu::BindGroupEntry { binding: 7, resource: params.as_entire_binding() });
             entries.push(wgpu::BindGroupEntry { binding: 8, resource: fixtures.as_entire_binding() });
         }
