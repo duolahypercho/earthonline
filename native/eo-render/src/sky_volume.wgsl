@@ -185,7 +185,8 @@ fn vol_atmo_sky(d: vec3<f32>) -> vec3<f32> {
             c = mix(c, l * vec3<f32>(0.62, 0.72, 0.95), shadow * wa * smoothstep(1.5, -1.0, alt) * 0.75);
         }
     }
-    return c;
+    // (`lights_out`) the tables' sky is a real source
+    return c * (1.0 - look.sources.x);
 }
 
 // (`--look cinematic`, the cinematic look plan's stage L4; SKY_CINEMATIC, compiled out with
@@ -2464,7 +2465,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // (`02`, `07`): prevents crushed charcoal-black undersides while keeping storm (`strat=1`)
                 // grounded near muted pewter-slate ambient when seen from below.
                 let cs_back_gold = low_sun * smoothstep(-0.015, 0.06, skyu.atmo.y) * (1.0 - strat * 0.90) * (1.0 - night_w) * (0.35 + 0.65 * back_w);
-                let cs_bot_fill = mix(sk_amb, vc_side, 0.45) * vec3<f32>(0.88, 0.94, 1.14) * (0.28 * cs_back_gold);
+                let cs_bot_fill = mix(sk_amb, vc_side, 0.45) * vec3<f32>(0.88, 0.94, 1.14) * (select(0.28, 0.0, TRUE_SOURCES) * cs_back_gold);
                 let st_under = select(0.0, cs_storm, !above);
                 let st_amb_cap = vc_bot * vec3<f32>(0.88, 0.94, 1.06);
                 let cs_vc_top = mix(vc_top * mix(1.0, 1.06, day_hi * (1.0 - strat)), st_amb_cap, st_under * 0.65);
@@ -2905,7 +2906,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (cl_cloud_sculpt_on() && cs_storm > 0.001) {
                         // Replace unveiled clear-sky solar glare behind distant storm clouds with
                         // brooding coastal pewter-slate horizon radiance matching the 3D storm ceiling.
-                        let st_lum = max(lk_luma(mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.45)), 0.035);
+                        let st_lum = max(lk_luma(mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.45)), select(0.035, 0.0, TRUE_SOURCES));
                         let st_hz = vec3<f32>(st_lum) * mix(vec3<f32>(0.26, 0.30, 0.38), vec3<f32>(0.18, 0.21, 0.29), smoothstep(0.02, 0.28, dir.y));
                         behind = mix(behind, st_hz, cs_storm);
                     }
@@ -3636,14 +3637,14 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (cl_cloud_sculpt_on() && cs_storm > 0.001) {
                 // Keep any thin storm break / far storm horizon strictly muted coastal pewter-slate
                 // (100% glare-free, never bright paper-white `rs_hdr` dome), matching `06_storm_sf.jpg`.
-                let st_lum = max(lk_luma(mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.45)), 0.035);
+                let st_lum = max(lk_luma(mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.45)), select(0.035, 0.0, TRUE_SOURCES));
                 let st_sky = vec3<f32>(st_lum) * mix(vec3<f32>(0.26, 0.30, 0.38), vec3<f32>(0.18, 0.21, 0.29), smoothstep(0.03, 0.24, dir.y));
                 a = mix(a, st_sky, cs_storm);
             }
         }
         let w_eff = select(w, mix(w, 1.0, cs_storm), cl_cloud_sculpt_on() && cs_storm > 0.001);
         tdisc = T * w_eff;
-        L = L + T * w_eff * a;
+        L = L + T * w_eff * sky_night_clear(a, dir.y, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w);
         T = T * (1.0 - w_eff);
         if (cl_cloud_sculpt_on() && skyu.cloud3.x > 0.0005 && cs_storm < 0.01) {
             // Seamless infinite-path closed-form exponential height fog over horizon sky (`09-bay-exp-fog`),
@@ -3659,6 +3660,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // integrated Beer-Lambert transmittance from the eye, matching `rs_lit_fog`).
         L = L + far_shaft_L;
     }
+    let before_glow = L;
     if (skyu.amb_top.w > 0.0) {
         let veil = select(1.0 - exp(-dist / 9000.0), 1.0, dist > 1e8);
         // x 0.4 over the ground and the water (the city's glow scattered in over the
@@ -3666,6 +3668,10 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let dn_g = select(0.0, smoothstep(0.45, 0.85, skyu.night.z) * (1.0 - clamp(skyu.atmo3.x * 2.0, 0.0, 1.0)) * (1.0 - smoothstep(-0.20, -0.10, skyu.atmo.y)), SF_PHOTOREAL);
         let glow_k = select(select(0.4, 1.0, dist > 1e8), select(mix(0.4, 0.14, dn_g), mix(1.0, 0.02, dn_g), dist > 1e8), SF_PHOTOREAL);
         L = L + sky_city_glow(dir, eye, skyu.amb_top.w) * veil * glow_k * mix(1.0, T, 0.5);
+    }
+    // (the city's skyglow is the clear sky's own light, over the sky alone)
+    if (d <= 0.0 && dist > 1e8) {
+        L = before_glow + sky_night_clear(L - before_glow, dir.y, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w);
     }
     if (SF_PHOTOREAL && d <= 0.0 && dist > 1e8) {
         // (`--photoreal`) Keep clear deep-night sky authentic obsidian-navy rather than bright slate-blue.

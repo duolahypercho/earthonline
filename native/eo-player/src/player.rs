@@ -605,6 +605,33 @@ impl Player {
         self.spawn_vehicle_on(world, DVec3::new(x, y, z), yaw)
     }
 
+    /// Where a car of `config` put at (x, z) heading `yaw` can stand: the first spot along that
+    /// heading, from the one asked outward to 24 m each way, whose body, tilted with the road,
+    /// meets no wall, tree or car. None: no such spot; the caller keeps the one asked.
+    /// (Parked cars of the streets stand down for the player's car and are not looked at.)
+    /// What was just loaded is met only after a physics step (`step_physics`).
+    pub fn free_car_spot(&self, world: &CollisionWorld, config: VehicleConfig, x: f64, z: f64, yaw: f64) -> Option<DVec3> {
+        let spec = config.spec();
+        let from = self.character.feet();
+        // over the kerbs and the road's own roll
+        const UNDER_M: f64 = 0.45;
+        let half_y = ((spec.height - UNDER_M) * 0.5).max(0.2);
+        let body = Cuboid::new(Vector::new((spec.width * 0.5 + 0.15) as f32, half_y as f32, (spec.length * 0.5 + 0.25) as f32));
+        let filter = QueryFilter::default().groups(InteractionGroups::new(Group::ALL, layer::WORLD | layer::VEHICLE, InteractionTestMode::And));
+        (0..=24).flat_map(|k| if k == 0 { vec![0.0] } else { vec![f64::from(k), -f64::from(k)] }).find_map(|along| {
+            let (px, pz) = (x + yaw.sin() * along, z + yaw.cos() * along);
+            let y = world.surface_beside(from, px, pz);
+            if !y.is_finite() || (y - from.y).abs() > 4.0 {
+                return None;
+            }
+            let datum = DVec3::new(px, y, pz);
+            let (_, rot) = spec.ground_pose(world, datum, yaw);
+            let centre = datum + rot * DVec3::new(0.0, UNDER_M + half_y, 0.0);
+            let pose = Pose::from_parts(Vector::new(centre.x as f32, centre.y as f32, centre.z as f32), rapier3d::math::Rotation::from_array(rot.as_quat().to_array()));
+            world.physics.intersect_shape(pose, &body, filter).next().is_none().then_some(datum)
+        })
+    }
+
     /// Place a sedan on the surface nearest below `from` (x, reference
     /// height, z): `CollisionWorld::surface_below` (`surface_y` on one level).
     pub fn spawn_vehicle_below(&mut self, world: &mut CollisionWorld, from: DVec3, yaw: f64) -> usize {
@@ -1149,6 +1176,13 @@ impl Player {
         if m > 1.0 {
             lx /= m;
             lz /= m;
+        }
+        // pressed against someone, the walk slides round them instead of sticking
+        let push = lx.hypot(lz);
+        if push > 0.05 {
+            let people = crate::people_contact::people_about(world, self.character.feet(), 1.0);
+            let way = crate::people_contact::slide_past(glam::DVec2::new(lx, lz) / push, &people);
+            (lx, lz) = (way.x * push, way.y * push);
         }
         let _ = self.character.set_crouched(world, input.crouch);
         let crouched = self.character.crouched;
@@ -2058,7 +2092,8 @@ impl Player {
         } else {
             self.drive_cam.pose(vehicle.datum, yaw, speed, Some(&vehicle), aspect)
         };
-        let mut probe = WorldProbe { world, exclude: Some(body), filter: layer::WORLD | layer::STREET | layer::BOAT };
+        // (other cars too: the lens pulls in front of one behind, never into it)
+        let mut probe = WorldProbe { world, exclude: Some(body), filter: layer::WORLD | layer::STREET | layer::BOAT | layer::VEHICLE };
         let lens = camera::resolve_camera_collision(&mut probe, pose.pivot, pose.position, camera::drive::MIN_STANDOFF, true);
         let full = (pose.position - pose.pivot).length();
         if full > 0.0 {
@@ -2087,6 +2122,29 @@ mod tests {
         fn surface_tile(&self, _key: TileKey) -> Option<SurfaceMesh> {
             None
         }
+    }
+
+    #[test]
+    fn a_car_is_put_clear_of_a_wall_along_its_heading() {
+        use crate::world::{BuildingSet, CollisionWorld, GroundProvider};
+        struct Flat;
+        impl GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 {
+                0.0
+            }
+        }
+        let mut cw = CollisionWorld::new(std::sync::Arc::new(Flat), std::sync::Arc::new(BuildingSet::empty()), 1);
+        cw.load_blocking(DVec3::ZERO, 64.0);
+        let p = Player::new(DVec3::ZERO, 0.0);
+        let config = VehicleConfig::default();
+        let open = p.free_car_spot(&cw, config, 4.0, 0.0, 0.0).expect("open ground");
+        assert!((open - DVec3::new(4.0, 0.0, 0.0)).length() < 0.05, "kept where asked: {open}");
+        let wall = ColliderBuilder::cuboid(2.0, 2.0, 1.0).translation(Vector::new(4.0, 2.0, 0.0)).collision_groups(InteractionGroups::new(layer::WORLD, Group::ALL, InteractionTestMode::And));
+        cw.physics.insert_collider(wall, None);
+        cw.step_physics();
+        let moved = p.free_car_spot(&cw, config, 4.0, 0.0, 0.0).expect("room along the road");
+        let half = config.spec().length * 0.5;
+        assert!((moved.x - 4.0).abs() < 1e-6 && moved.z.abs() > 1.0 + half, "still on the line, off the wall: {moved}");
     }
 
     #[test]

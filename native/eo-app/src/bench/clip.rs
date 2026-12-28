@@ -669,7 +669,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     if let Some(f) = &mut foot {
         f.draw(&mut io.agents);
     }
+    shots::CLIP_SYNC.store(true, std::sync::atomic::Ordering::Relaxed);
     let agents = io.place_agents(focus, &cam0);
+    shots::CLIP_SYNC.store(false, std::sync::atomic::Ordering::Relaxed);
     io.agents.set_fauna_player(None);
     let settle = io.settle(&cam0, timeout)?;
     // (`flock`, `dog_walk`) put down, and a moment for them to reach the drawn list
@@ -782,6 +784,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             if i > 0 {
                 f.rail_s = c.rail_time.is_some().then(|| rail_at(i));
                 f.step(Some(io), Some(world), None, None);
+                if let Some(trouble) = f.trouble() {
+                    bail!("clip {}: the take failed: {trouble}", c.name);
+                }
             }
             f.draw(&mut io.agents);
             cam = f.camera(far);
@@ -911,6 +916,25 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             }
         }
         io.agents.pump_for_view(io.ctx, io.renderer, crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), 1.0 / 60.0, Some(&cam));
+        // what the body and the car meet must not depend on how long a frame took to write:
+        // the feed's build of this step is taken, and the streets' parked cars are all in
+        if drive.is_some() || foot.is_some() {
+            if !io.feed_step(crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), &cam) {
+                bail!("clip {}: the traffic's feed did not keep up at {clip_t:.2} s", c.name);
+            }
+            let wait = Instant::now();
+            while io.props.on && !io.props.settled() && wait.elapsed().as_secs_f64() < 60.0 {
+                io.props.pump(io.ctx, io.renderer, &mut io.models.uploads, cam.eye, Some(io.agents.sim_time), 0.0);
+                io.models.pump(io.ctx, io.renderer, io.world, &cam)?;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if io.props.on {
+                io.agents.parked = io.props.parked_agents(io.agents.lib.as_deref(), cam.eye).to_vec();
+                if let Some(d) = &drive {
+                    d.unpark(&mut io.agents.parked);
+                }
+            }
+        }
         if let Some(wt) = io.renderer.water.get() {
             wt.set_time(c.water_clock.unwrap_or(WATER_CLOCK_S) + i as f64 / 60.0);
         }

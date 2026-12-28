@@ -626,7 +626,7 @@ fn ft_survey_post_light(
     let interior_fill = albedo * sky_bounce * (0.38 + 0.62 * shade_w) / LK_PI;
 
     let clear = 1.0 - lk_fog_out;
-    var col = lit + (sun_scatter + interior_fill) * clear;
+    var col = lit + (sun_scatter + interior_fill) * clear * select(1.0, 0.0, TRUE_SOURCES); // (`--true-sources`)
 
     // Airy San Francisco coastal marine-air atmospheric depth fade & soft optical edge
     // feathering so distant treelines read like 35mm cinema photography rather than CG cards

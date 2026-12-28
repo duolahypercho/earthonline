@@ -18,8 +18,11 @@
 //! `car` the F key (ends when the body is in or out of the car), `ticket` what finishing
 //! the station's ticket machine does (a Clipper card with $20; the machine's own screen is
 //! not drawn), `drive` when the car is
-//! at the path's end. `heading` is a compass bearing (0 north, 90 east), `pitch` in
-//! degrees, up positive. After the last step the player stands. The body meets traffic,
+//! at the path's end. A drive keeps to the traffic's right-hand lane along its points, behind
+//! the car ahead and behind the stop line at a light that is not green; touching a car fails. `heading` is a compass bearing (0 north, 90 east), `pitch` in
+//! degrees, up positive. On foot the view is play's first person (F5); `{"do": "view",
+//! "third": true}` takes the chase view for what follows (the car's camera is its own).
+//! A walk that stands still fails the job. After the last step the player stands. The body meets traffic,
 //! people and trains, and the prompts are play's (on the frame with `"hud": true`).
 //! With `--train-boarding` a `walk` through an open door boards, `{"do": "ride",
 //! "stops": 1}` stays until the car stands with its doors open that many stops on, and
@@ -43,7 +46,7 @@ const DT: f64 = 1.0 / 60.0;
 const THERE_M: f64 = 0.28;
 /// The turn of the look: a critically damped spring of this rate (1/s), no faster than this (rad/s).
 const TURN_K: f64 = 4.5;
-const TURN_MAX: f64 = 1.9;
+const TURN_MAX: f64 = 1.0; // about 60 degrees a second: faster smears the picture
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,6 +83,7 @@ enum Step {
     Use {},
     Car {},
     Ticket {},
+    View { third: bool },
     Drive { path: Vec<[f64; 2]>, #[serde(default = "kmh")] kmh: f64 },
     Ride { stops: u32 },
 }
@@ -101,7 +105,7 @@ pub(super) fn parse(c: &Value) -> Result<Option<Spec>> {
             Step::Wait { s } | Step::Turn { s, .. } => ensure!((0.0..=600.0).contains(s), "player: s is 0 to 600"),
             Step::Walk { pace, .. } => ensure!((0.1..=1.0).contains(pace), "player: pace is 0.1 to 1"),
             Step::Drive { path, kmh } => ensure!(path.len() >= 2 && (1.0..=200.0).contains(kmh), "player: a drive needs two points and 1 to 200 km/h"),
-            Step::Use {} | Step::Car {} | Step::Ticket {} => {}
+            Step::Use {} | Step::Car {} | Step::Ticket {} | Step::View { .. } => {}
             Step::Ride { stops } => ensure!((1..=10).contains(stops), "player: stops is 1 to 10"),
         }
     }
@@ -109,6 +113,54 @@ pub(super) fn parse(c: &Value) -> Result<Option<Spec>> {
         super::clip_drive::model(car.model.as_deref())?;
     }
     Ok(Some(spec))
+}
+
+/// The most a calm driver brakes, m/s2, and the room left standing behind a car or a line, m.
+const EASE_BRAKE: f64 = 1.8;
+const STAND_M: f64 = 1.5;
+
+/// The pilot's keys held back for what is `gap` metres ahead of the bumper at `speed` m/s.
+fn hold_back(input: &mut StepInput, speed: f64, gap: f64) {
+    let allowed = (2.0 * EASE_BRAKE * (gap - STAND_M).max(0.0)).sqrt();
+    if speed > allowed - 0.5 {
+        input.throttle = 0.0;
+        input.keyboard_forward = false;
+        input.brake = if gap <= STAND_M { 1.0 } else { ((speed - allowed + 0.5) / 2.5).clamp(0.05, 1.0) };
+        input.handbrake = gap <= STAND_M && speed.abs() < 0.3;
+    }
+}
+
+/// How far the path `ahead_m` on bends from the car's heading `yaw` (rad, positive left as
+/// the yaw counts).
+fn bend_ahead(path: &[[f64; 2]], from: [f64; 2], yaw: f64, ahead_m: f64) -> f64 {
+    let Some(&far) = path.iter().find(|p| along_path(path, from, **p).is_some_and(|(a, _)| a >= ahead_m)) else { return 0.0 };
+    let (dx, dz) = (far[0] - from[0], far[1] - from[1]);
+    turned(yaw, dx.atan2(dz))
+}
+
+/// Where `at` lies from a car at `from` following `path`: (metres ahead along it, metres off it).
+fn along_path(path: &[[f64; 2]], from: [f64; 2], at: [f64; 2]) -> Option<(f64, f64)> {
+    let station = |p: [f64; 2]| {
+        let (mut best, mut run) = ((f64::INFINITY, 0.0), 0.0);
+        for (k, w) in path.windows(2).enumerate() {
+            let (dx, dz) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+            let len = dx.hypot(dz);
+            if len > 1e-6 {
+                // the first and last legs run on past their ends
+                let lo = if k == 0 { f64::NEG_INFINITY } else { 0.0 };
+                let hi = if k + 2 == path.len() { f64::INFINITY } else { 1.0 };
+                let u = (((p[0] - w[0][0]) * dx + (p[1] - w[0][1]) * dz) / (len * len)).clamp(lo, hi);
+                let off = (w[0][0] + u * dx - p[0]).hypot(w[0][1] + u * dz - p[1]);
+                if off < best.0 {
+                    best = (off, run + u * len);
+                }
+            }
+            run += len;
+        }
+        best.0.is_finite().then_some(best)
+    };
+    let (mine, theirs) = (station(from)?, station(at)?);
+    Some((theirs.1 - mine.1, theirs.0))
 }
 
 /// Compass heading (deg) to the player's yaw (forward = (sin yaw, cos yaw)).
@@ -144,12 +196,20 @@ pub(super) struct Foot {
     prompt: Option<(String, String)>,
     /// Walks that stood still and steps that could not be played.
     troubles: Vec<String>,
+    /// On foot: the chase view instead of the eye.
+    third: bool,
     /// (`ride`) The stops the car has made under this step, and whether it has left the last.
     ridden: (u32, bool),
     /// (`car`) F was pressed in this step.
     pressed: bool,
     /// The keys the last frame played.
     keys: StepInput,
+    /// The room ahead of the car, m: to the car in front or to a red light's line.
+    gap: Option<f64>,
+    /// Each drive step's lane route, by the step's place.
+    lanes: std::collections::HashMap<usize, super::clip_lane::LaneRoute>,
+    /// The stop sign stood at and for how long.
+    waited: (usize, f64),
     /// The clip's `rail_time_s` at this frame.
     pub(super) rail_s: Option<f64>,
     pilot: Option<DrivePilot>,
@@ -168,8 +228,9 @@ pub(super) struct Foot {
 impl Foot {
     pub(super) fn start(world: &World, args: &Args, spec: Spec, aspect: f64) -> Result<Self> {
         let (mut cw, _door) = crate::play::collision_world(world, 2, args.landmark_access)?;
+        // (lockstep: tiles arrive in the same step every run; the late solids, poles among them,
+        // stay in, as in play, and the clip waits for them each frame)
         cw.lockstep = true;
-        cw.buildings.late_gate.store(false, std::sync::atomic::Ordering::Relaxed);
         let subway = if eo_landmarks::features::subway() {
             Some(crate::subway_life::SubwayLife::new(world, &mut cw).context("player: the station")?)
         } else {
@@ -188,7 +249,43 @@ impl Foot {
             hands = None;
         }
         let visual = crate::agents::PlayerVisual::with_paint(&args.game);
-        Ok(Self::new(spec, cw, &world.elevation, subway, hands, doors, visual, aspect))
+        let street = world.street.as_ref().map(|s| s.world.clone());
+        let mut foot = Self::new(spec, cw, &world.elevation, subway, hands, doors, visual, aspect);
+        foot.take_lanes(&world.paths, street.as_ref(), world.structures.as_ref())?;
+        Ok(foot)
+    }
+
+    /// Each drive step's points made the traffic's right-hand lane along them.
+    fn take_lanes(&mut self, paths: &eo_data::DataPaths, street: Option<&std::sync::Arc<eo_street::StreetWorld>>, structures: Option<&std::sync::Arc<eo_structures::StructureWorld>>) -> Result<()> {
+        let drives: Vec<(usize, Vec<[f64; 2]>)> = self.spec.steps.iter().enumerate().filter_map(|(k, s)| match s {
+            Step::Drive { path, .. } => Some((k, path.clone())),
+            _ => None,
+        }).collect();
+        if drives.is_empty() {
+            return Ok(());
+        }
+        let levels = structures.map(|s| s.way_levels().clone()).unwrap_or_default();
+        let source = crate::agents::street_traffic_source(paths, street, structures, levels)?;
+        for (k, intent) in drives {
+            let mut tiles: Vec<eo_sim::TileKey> = intent.windows(2).flat_map(|w| {
+                let n = ((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) / 100.0).ceil().max(1.0) as usize;
+                let source = &source;
+                (0..=n).flat_map(move |i| {
+                    let u = i as f64 / n as f64;
+                    source.resident_tiles(w[0][0] + (w[1][0] - w[0][0]) * u, w[0][1] + (w[1][1] - w[0][1]) * u, 120.0)
+                })
+            }).collect();
+            tiles.sort();
+            tiles.dedup();
+            let mut net = source.new_network();
+            eo_sim::native::add_tiles(&mut net, &source, &tiles);
+            let route = super::clip_lane::route(net, &intent).with_context(|| format!("player: step {k}"))?;
+            if let Some(Step::Drive { path, .. }) = self.spec.steps.get_mut(k) {
+                *path = route.path.clone();
+            }
+            self.lanes.insert(k, route);
+        }
+        Ok(())
     }
 
     /// The player put where the clip says, in a collision world already made.
@@ -211,8 +308,9 @@ impl Foot {
         if let Some(car) = &spec.car {
             let model = super::clip_drive::model(car.model.as_deref()).unwrap_or(VehicleModel::Sedan);
             let config = VehicleConfig { model, ..Default::default() };
-            let at = DVec3::new(car.at[0], cw.surface_beside(start, car.at[0], car.at[1]), car.at[1]);
-            cw.load_blocking(at, 96.0);
+            cw.load_blocking(DVec3::new(car.at[0], start.y, car.at[1]), 96.0);
+            cw.step_physics(); // what was just loaded is met by the placing
+            let at = player.free_car_spot(&cw, config, car.at[0], car.at[1], yaw_of(car.heading)).unwrap_or_else(|| DVec3::new(car.at[0], cw.surface_beside(start, car.at[0], car.at[1]), car.at[1]));
             player.spawn_config = config;
             let slot = player.spawn_vehicle_with_config(&mut cw, config, at, yaw_of(car.heading));
             if car.seated {
@@ -228,7 +326,7 @@ impl Foot {
         let pitch = -spec.pitch.to_radians();
         player.pitch = pitch;
         let view = CameraView { eye: start + DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M), forward: DVec3::new(yaw.sin(), 0.0, yaw.cos()), fov_deg: f64::from(eo_render::camera::GAME_FOV_Y_DEG), body_visible: false, roll: 0.0 };
-        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), prompt: None, troubles: vec![], ridden: (0, false), pressed: false, keys: Default::default(), rail_s: None, pilot: None, view, ray: None, step: 0, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
+        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), prompt: None, troubles: vec![], third: false, gap: None, lanes: Default::default(), waited: (usize::MAX, 0.0), ridden: (0, false), pressed: false, keys: Default::default(), rail_s: None, pilot: None, view, ray: None, step: 0, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
     }
 
     /// The body held at its start while the houses round it open (a seated one stays seated).
@@ -241,6 +339,11 @@ impl Foot {
     /// Before the first frame: the house the body stands in opened and its floor solid, the
     /// body stood on it, the camera at rest behind or in it.
     pub(super) fn settle(&mut self, io: &mut Io, timeout_s: f64) -> Result<()> {
+        // the streets' parked cars stand down where the player's car is put
+        for car in &self.player.vehicles {
+            let p = car.datum(&self.cw);
+            io.props.stand_down(p.x, p.z, car.yaw(&self.cw), car.spec.length, car.spec.width);
+        }
         self.settle_frames(timeout_s.min(180.0), |foot, at| {
             let cam = foot.camera(io.args.far);
             foot.before_pump(io, &cam);
@@ -301,6 +404,10 @@ impl Foot {
     /// has none and opens its houses itself (`houses`).
     pub(super) fn step(&mut self, mut io: Option<&mut Io>, world: Option<&World>, houses: Option<&mut dyn FnMut(&mut crate::kit_doors::KitDoors, DVec3, &mut CollisionWorld)>, rail: Option<&crate::trains::Network>) {
         self.cw.ensure_step_tiles(self.player.position(&self.cw));
+        self.gap = None;
+        if let Some(io) = io.as_deref() {
+            self.look_ahead(io);
+        }
         let input = self.input();
         let mut interact = input.interact;
         let feet = self.player.position(&self.cw);
@@ -400,6 +507,49 @@ impl Foot {
         self.prompt = crate::play::compute_hud_prompt(&self.player, &self.cw, self.subway.as_ref(), None, false, false).or(house);
     }
 
+    /// (`drive`) The room ahead: to the nearest car in the way (moving or standing) and to the
+    /// line of a red light. A car overlapping the player's is a touch, and fails the take.
+    fn look_ahead(&mut self, io: &Io) {
+        let (Mode::Driving(i), Some(Step::Drive { path, .. })) = (self.player.mode, self.spec.steps.get(self.step)) else { return };
+        let car = &self.player.vehicles[i];
+        let me = car.datum(&self.cw);
+        let yaw = car.yaw(&self.cw);
+        let (len, wide) = (car.spec.length, car.spec.width);
+        let own = eo_props::parking_rules::vehicle_footprint(len, wide, me.x, me.z, yaw, -0.05);
+        let Some(lib) = io.agents.lib.as_deref() else { return };
+        let mut room = f64::INFINITY;
+        let moving = io.agents.snapshot();
+        for a in moving.iter().chain(io.agents.parked.iter()) {
+            if lib.models.get(a.model as usize).is_none_or(|m| m.class != eo_agents::CLASS_VEHICLE) {
+                continue;
+            }
+            let at = [f64::from(a.pos[0]), f64::from(a.pos[2])];
+            if (at[0] - me.x).hypot(at[1] - me.z) > 60.0 || (f64::from(a.pos[1]) - me.y).abs() > 4.0 {
+                continue;
+            }
+            let q = glam::Quat::from_array(a.rot) * glam::Vec3::Z;
+            let theirs = eo_props::parking_rules::vehicle_footprint(4.6, 1.85, at[0], at[1], f64::from(q.x).atan2(f64::from(q.z)), -0.1);
+            if eo_props::parking_rules::quads_overlap(&own, &theirs) {
+                self.troubles.push(format!("step {}: the car touched another at ({:.1}, {:.1})", self.step, at[0], at[1]));
+            }
+            if let Some((ahead, off)) = along_path(path, [me.x, me.z], at)
+                && ahead > 0.0
+                && off < wide * 0.5 + 1.1
+            {
+                room = room.min(ahead - len * 0.5 - 2.4);
+            }
+        }
+        // the next light or stop sign of the lane
+        let speed = car.forward_speed(&self.cw).max(0.0);
+        if let Some(route) = self.lanes.get(&self.step)
+            && let Some((at, _)) = along_path(&route.path, route.path[0], [me.x, me.z])
+            && let Some(stop) = route.room(at, len, speed, io.agents.sim_time, &mut self.waited, DT)
+        {
+            room = room.min(stop.max(0.0) + STAND_M);
+        }
+        self.gap = room.is_finite().then_some(room);
+    }
+
     /// The step's keys, moving on when a step is done.
     fn input(&mut self) -> StepInput {
         let mut input = StepInput::default();
@@ -426,13 +576,18 @@ impl Foot {
                 let (dx, dz) = (to[0] - feet.x, to[1] - feet.z);
                 let left = dx.hypot(dz);
                 if left > THERE_M {
-                    self.goal = (dx.atan2(dz), 0.0);
+                    // round people as a person goes: a look 3.5 m ahead (never past the point)
+                    let way = glam::DVec2::new(dx, dz) / left;
+                    let people = eo_player::people_contact::people_about(&self.cw, feet, 4.0);
+                    let (bend, slow) = eo_player::people_contact::steer_round(way, &people, left.min(3.5));
+                    // (yaw counts x toward z backwards: a bend to the right is a smaller yaw)
+                    self.goal = (dx.atan2(dz) - bend, self.goal.1);
                     let off = turned(self.player.yaw, self.goal.0);
-                    input.move_y = pace * off.cos().max(0.0).powi(2);
+                    input.move_y = pace * slow * off.cos().max(0.0).powi(2);
                 }
                 done = left <= THERE_M;
-                // (a swinging door holds the body still: not stuck)
-                if self.doors.swinging() {
+                // (a swinging door holds the body still, and so does turning round: not stuck)
+                if self.doors.swinging() || turned(self.player.yaw, self.goal.0).abs() > 1.0 {
                     self.mark = (self.step_s, feet);
                 }
                 if self.step_s - self.mark.0 > 1.5 {
@@ -447,6 +602,10 @@ impl Foot {
             }
             Some(Step::Use {}) => {
                 input.interact = true;
+                done = true;
+            }
+            Some(Step::View { third }) => {
+                self.third = *third;
                 done = true;
             }
             Some(Step::Ticket {}) => {
@@ -481,6 +640,17 @@ impl Foot {
             Some(Step::Drive { path, kmh }) => {
                 let pilot = self.pilot.get_or_insert_with(|| DrivePilot::new(path.clone(), kmh / 3.6));
                 input = pilot.input(&self.player, &self.cw);
+                if let (Mode::Driving(i), Some(gap)) = (self.player.mode, self.gap) {
+                    hold_back(&mut input, self.player.vehicles[i].forward_speed(&self.cw), gap);
+                }
+                if let Mode::Driving(i) = self.player.mode {
+                    let car = &self.player.vehicles[i];
+                    let me = car.datum(&self.cw);
+                    let turn = bend_ahead(path, [me.x, me.z], car.yaw(&self.cw), 28.0);
+                    let want = if turn.abs() > 0.5 { turn.signum() * 0.32 } else { 0.0 };
+                    let at = self.player.drive_cam.orbit_yaw;
+                    self.player.drive_cam.orbit_yaw = at + (want - at) * (1.0 - (-2.0 * DT).exp());
+                }
                 let end = path[path.len() - 1];
                 done = !driving || (end[0] - feet.x).hypot(end[1] - feet.z) < 6.0 || self.step_s > 600.0;
                 if !driving {
@@ -514,7 +684,7 @@ impl Foot {
         let feet = self.player.position(&self.cw);
         let kit_room = self.doors.room_at(self.player.character.feet());
         let ceiling = self.subway.as_ref().and_then(|s| s.ceiling_y_at(feet));
-        self.view = crate::play::player_view_ext(&mut self.player, &self.cw, world, true, false, ceiling, kit_room, DT, self.aspect);
+        self.view = crate::play::player_view_ext(&mut self.player, &self.cw, world, true, !self.third, ceiling, kit_room, DT, self.aspect);
         if let Some(hi) = &self.hands {
             let drop = hi.camera_drop_m();
             if drop > 1e-4 {
@@ -595,6 +765,11 @@ impl Foot {
         ([p.x, p.z], std::f64::consts::PI - self.player.yaw, kmh)
     }
 
+    /// The first walk that stood still or step that could not be played.
+    pub(super) fn trouble(&self) -> Option<&str> {
+        self.troubles.first().map(String::as_str)
+    }
+
     /// Every step the clip asked for is done.
     pub(super) fn finished(&self) -> Result<()> {
         if self.step < self.spec.steps.len() {
@@ -618,6 +793,23 @@ mod tests {
         for bad in [json!([]), json!([{"do": "fly"}]), json!([{"do": "walk", "to": [0, 0], "pace": 3}])] {
             assert!(parse(&json!({"player": {"at": [0, 0], "heading": 0, "steps": bad}})).is_err());
         }
+    }
+
+    #[test]
+    fn f4_the_driver_stops_short_of_what_is_ahead() {
+        let path = [[0.0, 0.0], [100.0, 0.0]];
+        let (ahead, off) = along_path(&path, [10.0, 0.5], [40.0, -1.0]).unwrap();
+        assert!((ahead - 30.0).abs() < 1e-9 && (off - 1.0).abs() < 1e-9);
+        assert!(along_path(&path, [10.0, 0.0], [2.0, 0.0]).unwrap().0 < 0.0, "behind");
+        // a car that obeys the held-back keys comes to rest short of a wall 40 m on
+        let (mut x, mut v) = (0.0_f64, 12.5_f64);
+        for _ in 0..1200 {
+            let mut input = StepInput { throttle: 0.6, ..Default::default() };
+            hold_back(&mut input, v, 40.0 - x);
+            v = (v + (input.throttle * 3.0 - input.brake * 8.0) * DT).max(0.0);
+            x += v * DT;
+        }
+        assert!(x < 40.0 - 0.3 && x > 34.0 && v < 0.3, "at {x:.1} m, {v:.2} m/s");
     }
 
     #[test]
@@ -753,7 +945,12 @@ mod tests {
         }
         for file in files.split(':') {
             let clips: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
-            for clip in &clips {
+            // (`F4_FPS=12,30`) each clip once a rate, writing every 60/fps-th frame as the lab does:
+            // the same take must end in the same place
+            let rates: Vec<Option<f64>> = std::env::var("F4_FPS").map_or_else(|_| vec![None], |r| r.split(',').map(|x| x.parse().ok()).collect());
+            let mut ends: std::collections::HashMap<String, DVec3> = Default::default();
+            for (clip, rate) in clips.iter().flat_map(|c| rates.iter().map(move |r| (c, *r))) {
+                let every = (60.0 / rate.unwrap_or(60.0)).round() as usize;
                 let Some(spec) = parse(clip).unwrap() else { continue };
                 let mut decks = eo_net::game::landmark_decks(&cpu.elevation);
                 decks.parts.push(eo_player::world::DeckPart { name: "landmark paving".into(), walk: paving.iter().map(|t| t.map(|p| p.map(f64::from))).collect(), ..Default::default() });
@@ -791,6 +988,13 @@ mod tests {
                     .filter(|&b| cpu.kc.records[b as usize].polygon.first().is_some_and(|p| (p.x - ax).hypot(p.z - az) < 250.0))
                     .collect();
                 let mut foot = Foot::new(spec, cw, &cpu.elevation, Some(subway), hands, doors, visual, 2.39);
+                if let Err(e) = foot.take_lanes(&cpu.paths, Some(&cpu.sw), None) {
+                    troubles.push(format!("{}: {e:#}", clip["name"].as_str().unwrap()));
+                    continue;
+                }
+                for (k, r) in &foot.lanes {
+                    eprintln!("lane step {k}: {} points from {:.1?} to {:.1?}, lines {:.1?}", r.path.len(), r.path[0], r.path[r.path.len() - 1], r.lines);
+                }
                 let mut open = |doors: &mut crate::kit_doors::KitDoors, feet: DVec3, cw: &mut CollisionWorld| doors.update_round(DT, feet, cw, &cpu.kc, &cpu.sw, &round);
                 // as the lab loads: the kit city is not there at first, then the doors plan and
                 // open the houses a frame at a time; the clip's own wait holds the body meanwhile
@@ -814,6 +1018,9 @@ mod tests {
                 for i in 0..(seconds * 60.0) as usize {
                     foot.rail_s = clip["rail_time_s"].as_f64().map(|t| t + i as f64 / 60.0);
                     foot.step(None, None, Some(&mut open), rail.as_ref());
+                    if rate.is_some() && i % every == 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(2)); // a frame being written
+                    }
                     let f = foot.player.position(&foot.cw);
                     if let Some(a) = foot.player.aboard.as_ref().filter(|_| foot.step != step) {
                         // the doorways as they stand now, 1.2 m outside: where a walk out goes
@@ -842,6 +1049,15 @@ mod tests {
                 troubles.extend(foot.troubles.iter().map(|t| format!("{name}: {t}")));
                 if let Err(e) = foot.finished() {
                     troubles.push(format!("{name}: {e}"));
+                }
+                let end = foot.player.position(&foot.cw);
+                if let Some(rate) = rate {
+                    eprintln!("{name}: at {rate} frames a second ends at ({:.4}, {:.4}, {:.4})", end.x, end.y, end.z);
+                    if let Some(first) = ends.insert(name.to_string(), end)
+                        && first.distance(end) > 1e-6
+                    {
+                        troubles.push(format!("{name}: {rate} frames a second ends {:.4} m from the first rate", first.distance(end)));
+                    }
                 }
                 eprintln!("{name}: walked in {:.0} s", began.elapsed().as_secs_f64());
             }
