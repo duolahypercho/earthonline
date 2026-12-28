@@ -2,13 +2,14 @@
 //! light out with no source reaching it is behind the switch's constant.
 
 /// Each guarded term, by its shader.
-const GUARDED: [(&str, &str); 7] = [
+const GUARDED: [(&str, &str); 8] = [
     ("props", "if (!TRUE_SOURCES && skyu.night.x > 0.05 && !retro_viewer) {"),
     ("props", "if (!TRUE_SOURCES && !SF_AGED_SIGNS && skyu.night.x > 0.05 && !retro_viewer) {"),
     ("props", "select(pr_lens[3u + k].rgb, vec3<f32>(0.0), TRUE_SOURCES)"),
-    ("props", "select(hue * select(0.04, 0.0, TRUE_SOURCES), hue, lit)"),
+    ("props", "select(hue * select(0.04, 0.0, TRUE_SOURCES), hue * (1.0 - look.sources.x), lit)"),
     ("props", "1.0, TRUE_SOURCES);\n        let outer_p"),
     ("agents", "night_w > 0.01 && !TRUE_SOURCES);"),
+    ("agents", "select(wash_w, 0.0, TRUE_SOURCES)"),
     ("agents", "max(lk_luma(live_env), select(0.015, 0.0, TRUE_SOURCES));"),
 ];
 

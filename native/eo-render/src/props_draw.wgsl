@@ -3380,7 +3380,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             let unlit = textureSampleGrad(kit_albedo, kit_sampler, pr_signal_cell(in.uv, cell), m.layer, duvx * PR_SIGNAL_CELL, duvy * PR_SIGNAL_CELL).rgb;
             s.albedo = PR_SL_UNLIT[k] * select(PR_SL_UNLIT_LOOK, 1.0, SF_CAMERA) * (dot(unlit, vec3<f32>(0.2126, 0.7152, 0.0722)) / PR_SL_UNLIT_LUM[k] * (0.7 + 0.3 * leds));
         }
-        sl_hot_c = in.color * hot;
+        sl_hot_c = in.color * hot * (1.0 - look.sources.x);
         sl_hot_f = hot;
         sl_hot_mix = 1.0;
         sl_do_glass = true;
@@ -3392,12 +3392,12 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let k = (m.flags >> 24u) & 3u;
         let lit = pr_lamps[inst.lamp] == k;
         // (`--true-sources`) a dark lens sends out nothing: tinted glass under the scene's light
-        let tone = select(select(pr_lens[3u + k].rgb, vec3<f32>(0.0), TRUE_SOURCES), pr_lens[k].rgb, lit);
+        let tone = select(select(pr_lens[3u + k].rgb, vec3<f32>(0.0), TRUE_SOURCES), pr_lens[k].rgb * (1.0 - look.sources.x), lit);
         m.emissive = vec4<f32>(tone * pr.lens.x, 0.0);
         if (SF_SIGNAL_SPILL && (skyu.flags.x & NT_SIGNAL_BIT) != 0u) {
             // (`--signal-spill`) as the night comes, the lens its own light's (`pr_signal_lens`,
             // in the vertex stage: its radiance rides the colour).
-            m.emissive = vec4<f32>(mix(m.emissive.rgb, in.color, skyu.night.z), 0.0);
+            m.emissive = vec4<f32>(mix(m.emissive.rgb, in.color * select(1.0, (1.0 - look.sources.x), lit), skyu.night.z), 0.0);
         }
         s.albedo = vec3<f32>(select(0.0, 0.02, TRUE_SOURCES));
         if ((m.flags & PR_TEX) != 0u) {
@@ -3428,7 +3428,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             // (`--signal-light`) a lit symbol its luminance (eo-sky `PED_SIGNAL_NIT`) through its
             // LEDs, x the units and the lobe (`pr_sl_vertex`), under the face's glass and hood.
             let lum = vec2<f32>(select(0.0, PR_SL_PED_NIT.x, (state & 1u) != 0u), select(0.0, PR_SL_PED_NIT.y, (state & 2u) != 0u)) * mask.rg;
-            sl_hot_c = (PR_SL_PED_RGB[0] * lum.x + PR_SL_PED_RGB[1] * lum.y) * (PR_SIGNAL_MASK_GAIN * in.color.x);
+            sl_hot_c = (PR_SL_PED_RGB[0] * lum.x + PR_SL_PED_RGB[1] * lum.y) * (PR_SIGNAL_MASK_GAIN * in.color.x * (1.0 - look.sources.x));
             sl_hot_f = 1.0;
             sl_hot_mix = 1.0;
             sl_do_glass = true;
@@ -3438,8 +3438,8 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // sl:off+
         let hand_hue = pr_lens[1].rgb * 0.6;
         let walk_hue = vec3<f32>(0.85, 0.85, 0.8);
-        let hand = select(hand_hue * select(0.04, 0.0, TRUE_SOURCES), hand_hue, (state & 1u) != 0u) * mask.r;
-        let walk = select(walk_hue * select(0.04, 0.0, TRUE_SOURCES), walk_hue, (state & 2u) != 0u) * mask.g;
+        let hand = select(hand_hue * select(0.04, 0.0, TRUE_SOURCES), hand_hue * (1.0 - look.sources.x), (state & 1u) != 0u) * mask.r;
+        let walk = select(walk_hue * select(0.04, 0.0, TRUE_SOURCES), walk_hue * (1.0 - look.sources.x), (state & 2u) != 0u) * mask.g;
         m.emissive = vec4<f32>((hand + walk) * PR_SIGNAL_MASK_GAIN * pr.lens.x, 0.0);
         s.albedo = face.rgb * PR_SIGNAL_OFF_ALBEDO;
 // sl:end
@@ -3449,7 +3449,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let lit = select((state & 2u) != 0u, (state & 1u) != 0u, hand);
         // Portland orange hand, lunar white person: the lit amber / a white at the same scale.
         let hue = select(vec3<f32>(0.85, 0.85, 0.8), pr_lens[1].rgb * 0.6, hand);
-        m.emissive = vec4<f32>(select(hue * select(0.04, 0.0, TRUE_SOURCES), hue, lit) * pr.lens.x, 0.0);
+        m.emissive = vec4<f32>(select(hue * select(0.04, 0.0, TRUE_SOURCES), hue * (1.0 - look.sources.x), lit) * pr.lens.x, 0.0);
         s.albedo = vec3<f32>(0.02);
     }
 // sl:on+
@@ -3462,12 +3462,12 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         if (PR_SL_CHROMA && !SF_CAMERA) {
             let mx = max(vc.r, max(vc.g, vc.b));
             let mid = vc.r + vc.g + vc.b - mx - min(vc.r, min(vc.g, vc.b));
-            sl_hot_c = vc;
+            sl_hot_c = vc * (1.0 - look.sources.x);
             sl_hot_f = 1.0;
             sl_hot_mix = 1.0 - smoothstep(PR_SL_VISOR_HOLD.z, 2.0 * PR_SL_VISOR_HOLD.z, mid / max(mx, 1e-12));
             sl_do_emit = true;
         } else {
-            m.emissive = vec4<f32>(m.emissive.rgb + pr_sl_visor_hold(vc, pr_lamps[inst.lamp]), m.emissive.w);
+            m.emissive = vec4<f32>(m.emissive.rgb + pr_sl_visor_hold(vc, pr_lamps[inst.lamp]) * (1.0 - look.sources.x), m.emissive.w);
         }
     }
     if (PR_SIGNAL_LIGHT && (sl_do_glass || sl_do_emit)) {
@@ -3493,7 +3493,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             let mu = abs(dot(normalize(s.n), normalize(look.cam_pos.xyz - in.world)));
             glass = mix(in.color, glass * (0.12 + 0.88 * mu * mu * mu), skyu.lamps.x);
         }
-        m.emissive = vec4<f32>(glass, 0.0); // (the division below takes look_light's gain back off)
+        m.emissive = vec4<f32>(glass * (1.0 - look.sources.x), 0.0); // (the division below takes look_light's gain back off)
         s.albedo = m.base.rgb * albedo_tex.rgb * 0.3;
     }
     } // !allow_cut (opaque-only signals, visors, luminaires)
