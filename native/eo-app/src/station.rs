@@ -373,7 +373,12 @@ impl StationLights {
                     "tube_y" => INTERIOR_TUBE_Y_KIND,
                     _ => INTERIOR_TUBE_Z_KIND,
                 };
-                let mut lamp = interior_practical(l.pos, l.dir, l.color_rgb, l.candela, l.range_m, l.half_len_m, tube_kind, l.shadow);
+                // (`--lamps-stay-on-their-storey`) out of the trough of the storey above it
+                let mut pos = l.pos;
+                if eo_render::storey_lamps::launched() {
+                    pos[1] = eo_render::storey_lamps::under_floor(pos[1], self.volumes.iter().map(|v| v.floor_y as f32));
+                }
+                let mut lamp = interior_practical(pos, l.dir, l.color_rgb, l.candela, l.range_m, l.half_len_m, tube_kind, l.shadow);
                 // (`--interior-light`) a fluorescent row's lumens by its length
                 // and 4,000 K: the list's tubes are cool white (linear blue over green up to 1.09),
                 // which left the grey concrete blue
@@ -390,7 +395,7 @@ impl StationLights {
                 // (`--lamps-stay-on-their-storey`) `open`: where its light stops below
                 if eo_render::storey_lamps::launched() {
                     let floors = self.volumes.iter().map(|v| v.floor_y as f32);
-                    lamp.open = eo_render::storey_lamps::cut_height(l.pos[1], floors);
+                    lamp.open = eo_render::storey_lamps::cut_height(pos[1], floors);
                 }
                 lamp
             })
@@ -617,6 +622,11 @@ fn build_layout(
         7.62
     };
     let half_w = [conc_half_w, plat_half_w];
+    // each platform's deck across the box from its centre line: past it no floor is painted, only the bed's
+    let shipped = eo_render::station::StationLayout::default().deck;
+    let [muni, bart] = [(-2, shipped[0]), (-3, shipped[1])].map(|(l, or)| {
+        b.platform_across(l, [across[0] as f64, across[1] as f64]).map_or(or, |(lo, hi)| [(lo - v_mid) as f32, (hi - v_mid) as f32])
+    });
     let lvl = |k: i32, fallback: f32| b.level_y.get(&k).map_or(fallback, |&y| y as f32);
     let y_conc = lvl(-1, (b.datum_y - 5.8) as f32);
     let y_muni = lvl(-2, y_conc - 5.28);
@@ -633,6 +643,7 @@ fn build_layout(
         level_y: [y_conc, y_muni, y_bart],
         ceil_y: [c_conc, c_muni, c_bart],
         trackbed_y: [tb_muni, tb_bart],
+        deck: [muni, bart],
     };
     let mut o_lo = [f32::MAX; 2];
     let mut o_hi = [f32::MIN; 2];

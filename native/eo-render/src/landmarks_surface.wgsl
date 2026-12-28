@@ -1278,7 +1278,7 @@ fn lm_conservatory_glass(
         let view_dir = normalize(world - frame.cam_pos.xyz);
         let sky_dir = normalize(vec3<f32>(view_dir.x, max(view_dir.y, 0.06), view_dir.z));
         let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
-        let sky_raw = lk_sky_sample(sky_dir) * env_i;
+        let sky_raw = lk_sky_sample(sky_dir) * env_i * (1.0 - look.sources.x); // (the sky: a source)
         let sky_l = max(lk_luma(sky_raw), 0.35 * ci_fill());
         // Authentic 1879 San Francisco Conservatory translucent whitewashed / humid greenhouse glass:
         // bright misty cream-silver daylight glowing overhead while preserving soft sky blue tint.
@@ -1723,7 +1723,7 @@ fn park_bridge_water_level(world: vec3<f32>, floor_y: f32) -> vec2<f32> {
 fn lm_conservatory_vault_refl(world: vec3<f32>, r_dir: vec3<f32>) -> vec3<f32> {
     let r_up = normalize(vec3<f32>(r_dir.x, max(r_dir.y, 0.04), r_dir.z));
     let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
-    let sky_raw = lk_sky_sample(r_up) * env_i;
+    let sky_raw = lk_sky_sample(r_up) * env_i * (1.0 - look.sources.x); // (the sky: a source)
     let sky_l = max(lk_luma(sky_raw), 0.28 * ci_fill());
 
     // Deep atmospheric glassy vault panes (rich translucent slate-emerald reflection, never milky grey),

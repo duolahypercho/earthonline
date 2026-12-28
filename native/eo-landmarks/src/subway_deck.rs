@@ -339,6 +339,17 @@ pub struct StreetLiftShaft {
     pub top_y: f64,
 }
 
+impl StationBuild {
+    /// A platform level's deck across `across` (a unit plan direction, x z): the lowest and highest of its
+    /// boarding edges. Past them lies only the track bed, out to the track walls.
+    pub fn platform_across(&self, level: i32, across: [f64; 2]) -> Option<(f64, f64)> {
+        let at = |x: f64, z: f64| x * across[0] + z * across[1];
+        self.track_edges.get(&level)?.iter().flat_map(|e| [at(e[0], e[1]), at(e[2], e[3])]).fold(None, |r, v| {
+            Some(r.map_or((v, v), |(lo, hi): (f64, f64)| (lo.min(v), hi.max(v))))
+        })
+    }
+}
+
 pub struct StationBuild {
     pub deck: Deck,
     pub openings: Vec<Opening>,

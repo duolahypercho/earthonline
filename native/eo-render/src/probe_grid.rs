@@ -655,8 +655,7 @@ impl Grid {
             self.defer_run = 0;
         }
         self.this_frame = None;
-        self.bucket = bucket_of(hour);
-        self.sky_up = sky_up;
+        (self.bucket, self.sky_up) = capture_key(hour, sky_up, crate::true_sources::lights_out());
         if cut {
             if let Some(c) = &mut self.capture {
                 if c.face > 0 {
@@ -1758,5 +1757,23 @@ mod tests {
         }
         assert_eq!(g.stats.faces, faces_after_warmup);
         assert_eq!(g.stats.captures, 5);
+    }
+}
+
+/// What a cube is captured under: the clock's bucket and the sky's irradiance. With the lights
+/// out (`lights_out`) a key of its own, so every cube holding lit sources is drawn again.
+fn capture_key(hour: f64, sky_up: f64, lights_out: bool) -> (i64, f64) {
+    if lights_out { (i64::MAX, 0.0) } else { (bucket_of(hour), sky_up) }
+}
+
+#[cfg(test)]
+mod lights_out_key_tests {
+    #[test]
+    fn lights_out_makes_every_cube_stale_and_back() {
+        for (hour, sky) in [(13.0, 90.0), (20.0, 0.0)] {
+            let (lit, out) = (super::capture_key(hour, sky, false), super::capture_key(hour, sky, true));
+            assert_ne!(lit.0, out.0);
+            assert_eq!(out.1, 0.0);
+        }
     }
 }

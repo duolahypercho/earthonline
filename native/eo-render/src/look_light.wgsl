@@ -343,7 +343,14 @@ fn lk_far_lamp_surface(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let lamp = lk_far_lamp(at);
     var lux = mix(LK_FL_GLOW_LUX.x, LK_FL_GLOW_LUX.y, clamp(look.wx.x, 0.0, 1.0)) * (0.5 + 0.5 * n.y);
     let vz = dot(world - skyu.eye.xyz, skyu.cam_fwd.xyz);
-    let w = lk_pool_share(vz, skyu.cluster.y, frame.copy_step.z > 0.5);
+    var w = lk_pool_share(vz, skyu.cluster.y, frame.copy_step.z > 0.5);
+    // (`--true-sources`) a lamp the full list leaves out lights its walls from the map, as it
+    // does the ground (`lk_far_street_light`): without this a hill's fronts are black from the
+    // list's reach to the clusters' far plane
+    if (TRUE_SOURCES) {
+        let reach = lk_list_reach();
+        if (reach > 0.0) { w = max(w, smoothstep(0.85 * reach, reach, distance(world, skyu.eye.xyz))); }
+    }
     if (w > 0.0 && !lk_far_street_done) {
         let uv = (at - vec2<f32>(LK_LAMP_MAP_ORIGIN_M)) / (LK_LAMP_MAP_TEXEL_M * LK_LAMP_MAP_SIZE);
         let t = textureSampleLevel(lk_lamp_map, lk_ao_samp, uv, 0.0);

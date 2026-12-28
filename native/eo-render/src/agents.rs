@@ -7199,6 +7199,34 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         assert_eq!(tracker.update(&[b1, a1, c1])[1].pos, a1.pos);
     }
 
+    /// A clip pumps twice for one drawn frame (the feed's step is waited for): the previous
+    /// pose stays the last drawn frame's, for whatever moves.
+    #[test]
+    fn prev_agent_tracker_two_uploads_in_one_frame_keep_last_frames_pose() {
+        // a car, a person, a train car, a bus: (model, m/s)
+        let kinds = [(2u32, 11.0f32), (5, 1.4), (7, 14.0), (9, 8.0)];
+        let at = |t: f32| -> Vec<super::GpuAgent> {
+            kinds
+                .iter()
+                .enumerate()
+                .map(|(i, &(model, speed))| super::GpuAgent { pos: [40.0 * i as f32 + speed * t, 0.0, 0.0], rot: [0.0, 0.0, 0.0, 1.0], model, speed, scale: 1.0, ..bytemuck::Zeroable::zeroed() })
+                .collect()
+        };
+        let mut tracker = super::PrevAgentTracker::default();
+        tracker.update(&at(0.0));
+        tracker.frame_drawn();
+        for frame in 1..4 {
+            let (now, last) = (at(frame as f32 / 60.0), at((frame - 1) as f32 / 60.0));
+            for _upload in 0..2 {
+                let prev = tracker.update(&now);
+                for (p, l) in prev.iter().zip(&last) {
+                    assert_eq!((p.valid, p.pos), (1, l.pos), "frame {frame}");
+                }
+            }
+            tracker.frame_drawn();
+        }
+    }
+
     #[test]
     fn previous_pedestrian_pose_replays_explicit_gait_across_lods() {
         use crate::wgsl_cpu::{Shader, V};

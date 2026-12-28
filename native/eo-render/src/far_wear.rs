@@ -323,3 +323,38 @@ mod true_sources_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod wall_takeover_tests {
+    /// (`--true-sources`) A front past the frame list's reach takes the map's lamp light; the
+    /// ground's rule (look_light.wgsl `lk_far_street_light`) and the wall's are one.
+    #[test]
+    fn fronts_past_the_lists_reach_take_the_maps_lamps() {
+        let share = |d: f32, reach: f32| {
+            let x = ((d - 0.85 * reach) / (0.15 * reach)).clamp(0.0, 1.0);
+            x * x * (3.0 - 2.0 * x)
+        };
+        assert_eq!((share(100.0, 400.0), share(400.0, 400.0), share(900.0, 400.0)), (0.0, 1.0, 1.0));
+        let shader = crate::wgsl!("look_light.wgsl");
+        assert_eq!(shader.matches("smoothstep(0.85 * reach, reach, distance(world, skyu.eye.xyz))").count(), 2);
+    }
+}
+
+#[cfg(test)]
+mod lights_out_tests {
+    /// (NOGLOW, lab67 lights-out) Every far-cell, sign and shop-lamp emitter
+    /// found glowing with the sources out ends in the `lights_out` weight, so
+    /// it returns exactly zero then; the painted floors go under the switch.
+    #[test]
+    fn far_windows_crowns_signs_and_shop_lamps_go_out() {
+        let far = include_str!("hlod_draw.wgsl");
+        for source in ["let base = skyu.bloom_w2.z * 25.0", "let level = skyu.bloom_w2.z * 25.0", "return light * (glass * slab", "rgb[i] * (skyu.bloom_w2.z * 60.0", "let crown_base ="] {
+            let lines: Vec<&str> = far.lines().filter(|l| l.contains(source)).collect();
+            assert!(!lines.is_empty() && lines.iter().all(|l| l.contains("look.sources.x")), "{source}: {lines:?}");
+        }
+        assert!(far.contains("foot < 6.0 && !TRUE_SOURCES") && far.contains("* 0.048) * select(1.0, 0.0, TRUE_SOURCES)"));
+        let draw = include_str!("draw.wgsl");
+        assert!(draw.lines().filter(|l| l.contains("rm_emit = rm_emit + fc.emit")).all(|l| l.contains("look.sources.x")));
+        assert!(include_str!("sky.rs").contains("if crate::true_sources::lights_out() { 0.0 } else { shop_k as f32 }"));
+    }
+}

@@ -2684,8 +2684,8 @@ fn rt_emitted(h: RtHit) -> vec3f {
 const RT_SIGNS_LIT: bool = false;
 const RT_SIGN_DAY_UNITS: f32 = 0.0;
 fn rt_sign_light(e: vec3<f32>, k: f32) -> vec3<f32> {
-    if (RT_SIGNS_LIT) { return e * (k * RT_SIGN_DAY_UNITS * rt_water.lamps.x); }
-    return e;
+    if (RT_SIGNS_LIT) { return e * (k * RT_SIGN_DAY_UNITS * rt_water.lamps.x * (1.0 - look.sources.x)); }
+    return e * (1.0 - look.sources.x);
 }
 
 // (`--lamps-once-mirrors`, lamps_once.rs) The roughness of the surface whose reflection ray is out;

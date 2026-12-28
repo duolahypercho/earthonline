@@ -6,7 +6,7 @@ Real sources: the sun, moon, stars and sky; lamps and tubes (the glowing part, n
 
 Not allowed: a constant ambient, a floor or fill, a lift of dark colours, day colour kept at night, a painted glow, a raised albedo to look lit, emission on a thing that is not a lamp. A window is lit because there is a lit room behind it. If a place is too dark, the answer is a lamp, more bounce or the camera's exposure.
 
-**Where the rule stands.** It is behind `--true-sources`, off by default. Parts of the engine still add light without a source (the street ground shaders have no term for the switch yet). The tests below have no recorded pass.
+**Where the rule stands.** It is behind `--true-sources`: on in play (measured defaults), off in plain runs. Parts of the engine still add light without a source (the street ground shaders have no term for the switch yet). The tests below have no recorded pass.
 
 ## Adding a lamp
 

@@ -4838,7 +4838,7 @@ impl SkyGpu {
         } else {
             0.0
         };
-        let p = LtParams {
+        let mut p = LtParams {
             counts: [self.lamp_count.load(Ordering::Relaxed) + self.signal_count.load(Ordering::Relaxed), agents, FRAME_LIGHT_CAP, s.agents_bg.count.is_some() as u32],
             // (z: `--lamp-streaks`, the cars' rear lamps' units per candela; under `--photoreal`
             // also active in daytime rain/drizzle via calibrated `day_k` so wet asphalt reflects
@@ -4851,7 +4851,8 @@ impl SkyGpu {
             water_n: [s.water.1[0], s.water.1[1], s.palette.1, s.palette.2],
             led: if s.led { led_params().0 } else { [0.0; 4] },
             led_key: if s.led { led_params().1 } else { [0.0; 4] },
-            shops: [shop_n as f32, shop_k as f32, f.hour.rem_euclid(24.0) as f32, crate::shop_lights::reach_m(o.shop_light) as f32],
+            shops: [shop_n as f32, if crate::true_sources::lights_out() { 0.0 } else { shop_k as f32 }, // (`lights_out`) no shop, sign or porch lamp
+                 f.hour.rem_euclid(24.0) as f32, crate::shop_lights::reach_m(o.shop_light) as f32],
             // (`--walk-in-shops`) w: a walk-in shop's lamps in the daylight's own lux while the sun is up
             // (ledger row `lamp-night-scale`; the market's x is about 900 times that by day).
             interior: [
@@ -4861,6 +4862,11 @@ impl SkyGpu {
                 if gather_interior { eo_sky::night_photometry::emitter_units_per_lux(terms.lamp_units_per_lux, terms.lamps_on) as f32 } else { 0.0 },
             ],
         };
+        // (`lights_out`) every lamp list is a real source and goes out with the rest: the
+        // station's tubes, rooms', shops', street, prop and vehicle lamps
+        if crate::true_sources::lights_out() {
+            lamps_out(&mut p.scale, &mut p.props, &mut p.shops, &mut p.interior);
+        }
         queue.write_buffer(&self.lt_params, 0, &bytemuck::bytes_of(&p)[..self.lt_params_len]);
         s.map_sources = Some(crate::lamp_maps_rest::Sources {
             lamps: p.scale[0],
@@ -7561,5 +7567,29 @@ mod sources_out_tests {
             assert_eq!(row[..3], [0.0; 3]);
         }
         assert_eq!([u.amb_top[3], u.atmo2[3], u.moon[3], u.stars[0], u.wind[3]], [0.0; 5]);
+    }
+}
+
+/// The units per candela (or lux) of every lamp list in the gather's uniform, to nothing;
+/// reaches, counts and flags stand.
+fn lamps_out(scale: &mut [f32; 4], props: &mut [f32; 4], shops: &mut [f32; 4], interior: &mut [f32; 4]) {
+    scale[..3].fill(0.0); // street lamps, low beams, rear lamps (w: their reach)
+    [props[0], props[2], props[3]] = [0.0; 3]; // prop lamps, the lamp map's pools, the bores'
+    shops[1] = 0.0; // shop windows
+    [interior[0], interior[2], interior[3]] = [0.0; 3]; // rooms' and stations' lamps (y: reach)
+}
+
+#[cfg(test)]
+mod lamps_out_tests {
+    /// With all sources at zero no lamp list has any light left: a station's and the Ferry
+    /// hall's lamps are in `interior`, and a room's painted environment has no tint of its own.
+    #[test]
+    fn lights_out_leaves_no_lamp_list_lit() {
+        let (mut scale, mut props, mut shops, mut interior) = ([1.0; 4], [1.0; 4], [1.0; 4], [1.0; 4]);
+        super::lamps_out(&mut scale, &mut props, &mut shops, &mut interior);
+        assert_eq!(([scale[0], scale[1], scale[2]], [interior[0], interior[2], interior[3]]), ([0.0; 3], [0.0; 3]));
+        assert_eq!((props, shops[1], interior[1], scale[3]), ([0.0, 1.0, 0.0, 0.0], 0.0, 1.0, 1.0));
+        let src = crate::wgsl!("interior_volumes.wgsl");
+        assert_eq!(src.matches("tint, TRUE_SOURCES);").count(), 2);
     }
 }
