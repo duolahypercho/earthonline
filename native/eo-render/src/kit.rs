@@ -231,6 +231,24 @@ impl KitSet {
         Self { tiles, tile_of_key, building_group, group_base, groups, base_y, palette_base, palette, palette_index, palette_glass, buildings, excluded: n_excluded, streets: None }
     }
 
+    /// A landmark draws building `b` in the kit's place: its plot stays in the tiles (cached
+    /// packs keep their groups), but nothing of the kit's stands there.
+    pub fn a_landmark_draws(&self, b: u32) -> bool {
+        self.building_group
+            .get(b as usize)
+            .filter(|&&g| g != NO_GROUP)
+            .and_then(|g| self.groups.get((g - self.group_base) as usize))
+            .is_some_and(|g| g.kind == GROUP_KIND_CLAIMED)
+    }
+
+    /// The houses the kit draws in the tiles `keys`: what doors open and rooms are planned for.
+    pub fn houses_in(&self, keys: impl Iterator<Item = (i32, i32)>) -> Vec<u32> {
+        keys.filter_map(|key| self.tile_of_key.get(&key))
+            .flat_map(|&t| self.tiles[t as usize].buildings.iter().copied())
+            .filter(|&b| !self.a_landmark_draws(b))
+            .collect()
+    }
+
     /// Camera to the tile's footprint rectangle, in the ground plane.
     pub fn tile_distance(&self, t: usize, cam: Vec3) -> f32 {
         let tile = &self.tiles[t];
@@ -1623,8 +1641,7 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
         // Never plan or emit Tier A rooms for landmark-claimed buildings (skyline towers,
         // 21 Beaver St., Bay Market, etc. marked `GROUP_KIND_CLAIMED`): `cull.wgsl` never
         // draws their kit mesh, so emitting kit rooms would float boxes through the landmark.
-        let is_claimed = g != NO_GROUP
-            && set.groups.get((g - set.group_base) as usize).is_some_and(|gr| gr.kind == GROUP_KIND_CLAIMED);
+        let is_claimed = set.a_landmark_draws(b);
         let hybrid = crate::hybrid_rooms::enabled() && !is_claimed;
         let mut planned = planned;
         // (`--walk-in-shops`) the sign over a walk-in shop's door says what is inside
@@ -3075,6 +3092,22 @@ mod pressure_tests {
             half_h: 0.6, t: 0., hold_s: 0., blind: false,
         };
         (rt, cone)
+    }
+
+    /// A landmark's plot opened as a house lost the landmark's own walls: in an open house only
+    /// that house's shell meets a body, and it walked through the Ferry Building's desk and piers.
+    #[test]
+    fn a_plot_a_landmark_draws_is_no_house_to_open() {
+        let (rt, _) = fixture_with(&[0.0], |set| {
+            set.tile_of_key.insert((0, 0), 0);
+            set.tiles[0].buildings = vec![0, 1, 2];
+            set.group_base = 100;
+            set.building_group = vec![100, 101, 102];
+            let group = |kind| GpuLodGroup { center: [0.0; 3], radius: 10.0, ready: 0, detailed: 0, kind, level: 0 };
+            set.groups = vec![group(GROUP_KIND_KIT), group(GROUP_KIND_CLAIMED), group(GROUP_KIND_KIT)];
+        });
+        assert_eq!(rt.set.houses_in([(0, 0), (5, 5)].into_iter()), [0, 2]);
+        assert!(rt.set.a_landmark_draws(1) && !rt.set.a_landmark_draws(0));
     }
 
     #[test]
@@ -4548,10 +4581,7 @@ impl KitRuntime {
                 if b.room_count == 0 {
                     continue;
                 }
-                let g = self.set.building_group[b.building as usize];
-                let claimed = g != NO_GROUP
-                    && self.set.groups.get((g - self.set.group_base) as usize).is_some_and(|gr| gr.kind == GROUP_KIND_CLAIMED);
-                if claimed {
+                if self.set.a_landmark_draws(b.building) {
                     continue;
                 }
                 let s = b.room_start as usize;
