@@ -154,8 +154,8 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
     }
     // per wedge: the kept (score, lamp, its candela toward the eye, angle)
     let mut kept: Vec<Vec<(f32, u32, f32, f32)>> = vec![Vec::with_capacity(KEPT); WEDGES];
-    // per wedge and range, the rest: summed colour x candela, weight, the
-    // mirror point's depression and its square, height
+    // per wedge and range, the rest: summed colour x candela, weight, distance
+    // and its square, height
     let mut rest = vec![[0f32; 7]; WEDGES * BANDS];
     for (c, &own) in columns.iter().zip(&owns) {
         let l = &lamps[c.lamp as usize];
@@ -165,14 +165,14 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
             let share = tent(c, n);
             let mut add_rest = |part: f32, cd: f32, lamp: &FarLamp, strength: f32, dist: f32, hl: f32| {
                 let r = &mut rest[w * BANDS + band(dist)];
-                let seen = (he + hl).atan2(dist);
                 for k in 0..3 {
                     r[k] += lamp.color[k] * cd * part;
                 }
-                let weight = strength * part;
+                // (by its light: where the sum's light stands, and how deep)
+                let weight = cd * part * (lamp.color[0] + lamp.color[1] + lamp.color[2]);
                 r[3] += weight;
-                r[4] += weight * seen;
-                r[5] += weight * seen * seen;
+                r[4] += weight * dist;
+                r[5] += weight * dist * dist;
                 r[6] += weight * hl;
             };
             add_rest(share * (1.0 - own), c.cd, l, c.strength, c.dist, c.hl);
@@ -223,14 +223,13 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
             if r[3] <= 0.0 {
                 continue;
             }
-            // at the distance whose mirror point lies where the sum's do, and
-            // as deep in the view as they are spread
-            let (seen, h) = (r[4] / r[3], r[6] / r[3]);
-            let spread = (r[5] / r[3] - seen * seen).max(0.0).sqrt();
-            let d = (he + h) / seen.tan().max(1e-6);
+            // one record a sum: the middle of its lamps' distances and half the
+            // range an even spread of the same variance would cover
+            let (mean, h) = (r[4] / r[3], r[6] / r[3]);
+            let half = (3.0 * (r[5] / r[3] - mean * mean)).max(0.0).sqrt();
             let az = (w as f32 + 0.5) * step;
-            records[base + n] = FarLamp { pos: [eye[0] + d * az.cos(), sea_y + h, eye[2] + d * az.sin()], candela: 1.0, color: [r[0], r[1], r[2]], pad: -(1.0 + spread) };
-            reach = reach.max(d);
+            records[base + n] = FarLamp { pos: [eye[0] + mean * az.cos(), sea_y + h, eye[2] + mean * az.sin()], candela: 1.0, color: [r[0], r[1], r[2]], pad: -(1.0 + half) };
+            reach = reach.max(mean + half);
             n += 1;
             rests += 1;
         }
@@ -282,20 +281,92 @@ struct State {
 /// The lists' buffer (bytes).
 pub const BYTES: u64 = (WEDGES * (1 + SLOTS) * 32) as u64;
 
+/// water.wgsl `w_lamp_lambda`: Smith's Lambda for a ray `c` (the cosine from
+/// the vertical) over a sea of whole mean square slope `mss` (drawn waves and
+/// not), by Walter et al. 2007's fit to the Gaussian slopes.
+pub fn smith_lambda(c: f32, mss: f32) -> f32 {
+    let c = c.clamp(1e-4, 1.0);
+    let a = c / (mss * (1.0 - c * c)).max(1e-12).sqrt();
+    if a >= 1.6 {
+        0.0
+    } else {
+        (1.0 - 1.259 * a + 0.396 * a * a) / (3.535 * a + 2.181 * a * a)
+    }
+}
+
+/// water.wgsl `w_erf`.
+fn erf(x: f32) -> f32 {
+    let y = x * x;
+    x.signum() * (1.0 - (-y * (1.273_239_5 + 0.147 * y) / (1.0 + 0.147 * y)).exp()).max(0.0).sqrt()
+}
+
+/// water.wgsl `w_lamp_sums`, one record, one channel: a point `x` m from under
+/// the eye (depression `th_v` to it), `v` toward the eye, `s_a` the drawn slope
+/// along the sight line; the record's lamps `up_h` over the point, spread
+/// evenly from `mid - half` to `mid + half` m and over `step` of bearing.
+#[allow(clippy::too_many_arguments)]
+pub fn sum_light(x: f32, th_v: f32, v: [f32; 3], nv: f32, s_a: f32, var_u: f32, mss: f32, up_h: f32, mid: f32, half: f32, candela: f32, step: f32) -> f32 {
+    let half = half.max(0.01 * mid);
+    let (lo, hi) = ((mid - half).max(x + 1.0), mid + half);
+    if hi <= lo {
+        return 0.0;
+    }
+    let e_at = |d: f32| (0.5 * (up_h.atan2(d - x) - th_v)).tan();
+    let z = 1.0 / (2.0 * var_u).sqrt();
+    let (near, far) = (lo, hi);
+    let share = 0.5 * (erf((e_at(near) - s_a) * z) - erf((e_at(far) - s_a) * z));
+    if share <= 1e-6 {
+        return 0.0;
+    }
+    // the rest of the rule at the range's own mean slope under that Gaussian
+    let (za, zb) = ((e_at(near) - s_a) * z, (e_at(far) - s_a) * z);
+    let mean = s_a + ((-zb * zb).exp() - (-za * za).exp()) * var_u.sqrt() / (std::f32::consts::TAU.sqrt() * share);
+    let th = th_v + 2.0 * mean.atan();
+    let d = if th > 0.0 { (x + up_h / th.tan()).clamp(near, far) } else { far };
+    let len = (d - x).hypot(up_h);
+    let ly = up_h / len;
+    // toward the lamp lies away from the eye
+    let vh = v[0].hypot(v[2]);
+    let l = [(d - x) / len, ly];
+    let h = [l[0] - vh, v[1] + l[1]];
+    let hl = h[0].hypot(h[1]).max(1e-9);
+    let hy = (h[1] / hl).max(0.05);
+    let cos = ((-vh * h[0] + v[1] * h[1]) / hl).clamp(0.0, 1.0);
+    let f = 0.02 + 0.98 * (1.0 - cos).powi(5);
+    let g2 = 1.0 / (1.0 + smith_lambda(v[1], mss) + smith_lambda(ly, mss));
+    let e = e_at(d);
+    let dist = 2.0 * share / (up_h * (1.0 + e * e));
+    let across = (v[1] + ly) * (d - x).max(0.0) / d;
+    candela * f * g2 * dist * across / (4.0 * hy.powi(4) * nv * (2.0 * half) * step)
+}
+
+/// water.wgsl `w_lamp_var`: the slope variance along and across the sight line
+/// for a lamp: the unresolved waves', and across as much more as three pixels
+/// (`pix` rad each) span there. `up` is `v.y + l.y`, `short` the share of the
+/// way from the eye to the lamp still to go.
+pub fn lamp_var(var_u: f32, up: f32, short: f32, pix: f32) -> [f32; 2] {
+    let least = 3.0 * pix / (up * short).max(1e-6);
+    [var_u, var_u + (least * least).min(0.25)]
+}
+
 /// water.wgsl `w_lamp_glint`, one channel: toward the eye `v` (unit) from a
 /// point with drawn slope `s_d` and unresolved variance `var_u` an axis; `to_l`
 /// to the lamp of `candela`.
-pub fn glint(v: [f32; 3], nv: f32, s_d: [f32; 2], var_u: f32, to_l: [f32; 3], candela: f32) -> f32 {
+pub fn glint(v: [f32; 3], nv: f32, s_d: [f32; 2], var: [f32; 2], axis: [f32; 2], mss: f32, to_l: [f32; 3], candela: f32) -> f32 {
     let d2 = (to_l[0] * to_l[0] + to_l[1] * to_l[1] + to_l[2] * to_l[2]).max(1.0);
     let mut h = [v[0] + to_l[0] / d2.sqrt(), v[1] + to_l[1] / d2.sqrt(), v[2] + to_l[2] / d2.sqrt()];
     let len = (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt().max(1e-9);
     h = h.map(|c| c / len);
     let hy = h[1].max(0.05);
     let e = [-h[0] / hy - s_d[0], -h[2] / hy - s_d[1]];
-    let prob = (-(e[0] * e[0] + e[1] * e[1]) / (2.0 * var_u)).exp() / (std::f32::consts::TAU * var_u);
+    // (along the sight line and across it)
+    let (ea, ec) = (e[0] * axis[0] + e[1] * axis[1], e[1] * axis[0] - e[0] * axis[1]);
+    let prob = (-0.5 * (ea * ea / var[0] + ec * ec / var[1])).exp() / (std::f32::consts::TAU * (var[0] * var[1]).sqrt());
     let vh = (v[0] * h[0] + v[1] * h[1] + v[2] * h[2]).clamp(0.0, 1.0);
     let f = 0.02 + 0.98 * (1.0 - vh).powi(5);
-    candela * f * prob / (4.0 * hy.powi(4) * nv * d2)
+    // Smith's masking and shadowing, G2 = 1 / (1 + L(v) + L(l))
+    let g2 = 1.0 / (1.0 + smith_lambda(v[1], mss) + smith_lambda(to_l[1] / d2.sqrt(), mss));
+    candela * f * prob * g2 / (4.0 * hy.powi(4) * nv * d2)
 }
 
 pub struct Columns {
@@ -374,7 +445,7 @@ mod tests {
         eprintln!("columns: reads uncapped {b}/{bm}, capped {a}/{am}");
         assert!(bm > 100 && am <= SLOTS as u32 && a > 0);
         // the summed records carry the colour x candela of what they stand for
-        let rest: f32 = (0..WEDGES).flat_map(|w| (0..SLOTS).map(move |k| WEDGES + w * SLOTS + k)).map(|i| lists.records[i]).filter(|r| r.pad < 0.0).map(|r| r.color[0]).sum();
+        let rest: f32 = (0..WEDGES).flat_map(|w| (0..SLOTS).map(move |k| WEDGES + w * SLOTS + k)).map(|i| lists.records[i]).filter(|r| r.pad < 0.0).map(|r| r.color[0] * r.candela).sum();
         let all: f32 = lamps.iter().map(|l| l.candela).sum();
         assert!(rest > 0.2 * all && rest <= all, "{rest} of {all}");
     }
@@ -524,9 +595,28 @@ mod tests {
         }
     }
 
+    /// The tests' sea: its whole mean square slope.
+    const MSS: f32 = 0.02;
+
+    #[test]
+    fn the_shaders_masking_is_the_cpus() {
+        let w = crate::wgsl!("water.wgsl");
+        for line in [
+            "let a = x / sqrt(max(mss * (1.0 - x * x), 1e-12));",
+            "return (1.0 - 1.259 * a + 0.396 * a * a) / (3.535 * a + 2.181 * a * a);",
+            "let g2 = 1.0 / (1.0 + w_lamp_lambda(v.y, mss) + w_lamp_lambda(to_l.y * inverseSqrt(d2), mss));",
+            "return vec2<f32>(var_u, var_u + min(least * least, 0.25));",
+        ] {
+            assert!(w.contains(line), "{line}");
+        }
+        // none looking down, much at a grazing ray, and never a gain
+        assert_eq!(smith_lambda(1.0, MSS), 0.0);
+        assert!((smith_lambda(0.001, MSS) - 39.0).abs() < 2.0, "{}", smith_lambda(0.001, MSS));
+    }
+
     /// water.wgsl `w_lamp_light` at `p` (flat water at y 0 but for the slope
     /// `s_d`), the eye `he` over it, from the lists.
-    fn water(lists: &Lists, he: f32, p: [f32; 2], s_d: [f32; 2], var_u: f32) -> f32 {
+    fn water(lists: &Lists, he: f32, p: [f32; 2], s_d: [f32; 2], var_u: f32, pix: f32) -> f32 {
         let dist = p[0].hypot(p[1]);
         let v = {
             let l = (dist * dist + he * he).sqrt();
@@ -547,21 +637,18 @@ mod tests {
             }
             let off = (p[0] * l.pos[2] - p[1] * l.pos[0]).atan2(p[0] * l.pos[0] + p[1] * l.pos[2]).abs();
             if off < l.pad {
-                sum += glint(v, nv, s_d, var_u, [l.pos[0] - p[0], l.pos[1], l.pos[2] - p[1]], l.candela * l.color[0]) * (1.0 - smooth(0.7 * l.pad, l.pad, off));
+                let to_l = [l.pos[0] - p[0], l.pos[1], l.pos[2] - p[1]];
+                let ly = to_l[1] / (to_l[0] * to_l[0] + to_l[1] * to_l[1] + to_l[2] * to_l[2]).sqrt();
+                let var = lamp_var(var_u, v[1] + ly, to_l[0].hypot(to_l[2]) / l.pos[0].hypot(l.pos[2]), pix);
+                sum += glint(v, nv, s_d, var, [p[0] / dist, p[1] / dist], MSS, to_l, l.candela * l.color[0]) * (1.0 - smooth(0.7 * l.pad, l.pad, off));
             }
         }
         for (j, share) in [(w, 1.0 - f.abs()), (next, f.abs())] {
             let (count, rests) = (lists.records[j].pos[1] as usize, lists.records[j].pos[2] as usize);
             for k in count - rests..count {
                 let l = lists.records[WEDGES + j * SLOTS + k];
-                let d = l.pos[0].hypot(l.pos[2]);
-                if d > dist + 1.0 {
-                    let at = [p[0] / dist * d, p[1] / dist * d];
-                    let to_l = [at[0] - p[0], l.pos[1], at[1] - p[1]];
-                    let ly = to_l[1] / (to_l[0] * to_l[0] + to_l[1] * to_l[1] + to_l[2] * to_l[2]).sqrt();
-                    let across = (var_u.sqrt() * (v[1] + ly) * to_l[0].hypot(to_l[2]) / d).max(2e-4);
-                    sum += share * glint(v, nv, s_d, var_u, [at[0] - p[0], l.pos[1], at[1] - p[1]], l.candela * l.color[0]) * (2.5066 * across / step);
-                }
+                let mid = l.pos[0].hypot(l.pos[2]);
+                sum += share * sum_light(dist, he.atan2(dist), v, nv, s_d[0] * p[0] / dist + s_d[1] * p[1] / dist, var_u, MSS, l.pos[1].max(0.5), mid, -l.pad - 1.0, l.candela * l.color[0], step);
             }
         }
         sum
@@ -573,7 +660,7 @@ mod tests {
         let l = (dist * dist + he * he).sqrt();
         let v = [-p[0] / l, he / l, -p[1] / l];
         let nv = v[1].max(0.5 * var_u.sqrt());
-        lamps.iter().filter(|o| o.pos[0].hypot(o.pos[2]) > dist + 1.0).map(|o| glint(v, nv, [0.0; 2], var_u, [o.pos[0] - p[0], o.pos[1], o.pos[2] - p[1]], o.candela)).sum()
+        lamps.iter().filter(|o| o.pos[0].hypot(o.pos[2]) > dist + 1.0).map(|o| glint(v, nv, [0.0; 2], [var_u; 2], [p[0] / dist, p[1] / dist], MSS, [o.pos[0] - p[0], o.pos[1], o.pos[2] - p[1]], o.candela)).sum()
     }
 
     /// A row of bridge lamps 500 to 1900 m off and a shore 3 to 4 km off
@@ -591,23 +678,22 @@ mod tests {
     /// The light over the whole sea (W/sr-like: radiance times ground area),
     /// by the lists against every lamp on its own.
     #[test]
-    #[ignore = "fails: the lists reflect 1.75 x at an eye of 2 m and 1.50 x at 30 m"]
     fn the_lists_reflect_within_15_per_cent_of_every_lamp_on_its_own() {
         let lamps = scene();
         let var_u = 0.006;
         for he in [2.0f32, 30.0, 120.0, 270.0] {
             let lists = build(&lamps, [0.0, he, 0.0], 0.0, None);
             let (mut a, mut b) = (0.0f64, 0.0f64);
-            for i in 0..1400 {
+            for i in 0..500 {
                 // bearings across the field and past it; depressions from near the horizon down, even in their log
-                let az = -0.8 + 1.6 * (i as f32 + 0.37) / 1400.0;
-                for j in 0..90 {
-                    let dep = 0.0008 * (600.0f32).powf((j as f32 + 0.5) / 90.0);
+                let az = -0.8 + 1.6 * (i as f32 + 0.37) / 500.0;
+                for j in 0..700 {
+                    let dep = 0.0008 * (600.0f32).powf((j as f32 + 0.5) / 700.0);
                     let x = he / dep.tan();
                     // ground area of the cell: x dx daz, dx = he / sin^2(dep) * ddep, ddep = dep dln
                     let area = f64::from(x * he / dep.sin().powi(2) * dep);
                     let p = [x * az.cos(), x * az.sin()];
-                    a += f64::from(water(&lists, he, p, [0.0; 2], var_u)) * area;
+                    a += f64::from(water(&lists, he, p, [0.0; 2], var_u, 0.0)) * area;
                     b += f64::from(direct(&lamps, he, p, var_u)) * area;
                 }
             }
@@ -655,7 +741,7 @@ mod tests {
     fn draw_the_lamps_on_wind_rippled_water() {
         let lamps = scene();
         let dir = std::env::var("WATER_DRAW").expect("WATER_DRAW: the folder to write to");
-        for (he, low) in [(2.0f32, 0.12f32), (270.0, 0.14)] {
+        for (he, low) in [(2.0f32, 0.12f32), (30.0, 0.14), (270.0, 0.14)] {
             let lists = build(&lamps, [0.0, he, 0.0], 0.0, None);
             let (wide, tall) = (640usize, 300usize);
             let pix = (low / tall as f32).max(0.8 / wide as f32);
@@ -679,7 +765,7 @@ mod tests {
                         s = [s[0] + c * turn.cos(), s[1] + c * turn.sin()];
                         lost += 0.5 * amp * amp * (1.0 - keep * keep);
                     }
-                    img[py * wide + px] = water(&lists, he, p, s, (0.0006 + 0.5 * lost).max(1e-4));
+                    img[py * wide + px] = water(&lists, he, p, s, (0.5 * (MSS - (24.0 * 0.5 * 0.022 * 0.022 - lost))).max(1e-4), 0.9 / wide as f32);
                 }
             }
             let mut sorted = img.clone();
@@ -688,6 +774,23 @@ mod tests {
             let mut out = format!("P5\n{wide} {tall}\n255\n").into_bytes();
             out.extend(img.iter().map(|v| ((v / white).min(1.0).powf(0.45) * 255.0) as u8));
             std::fs::write(format!("{dir}/lamps-{he:.0}.pgm"), out).unwrap();
+            // as shown (the picture's own tone): in the far third (top rows)
+            // the mean step between neighbours along a row against the row's
+            // mean; and every column against the 8 about it
+            let shown: Vec<f32> = img.iter().map(|v| (v / white).min(1.0).powf(0.45)).collect();
+            let (mut steps, mut all) = (0.0f32, 0.0f32);
+            for row in shown.chunks(wide).take(tall / 3) {
+                steps = steps.max({
+                    let lit: Vec<(f32, f32)> = row.windows(2).filter(|p| p[0] + p[1] > 0.02).map(|p| (p[0], p[1])).collect();
+                    let mean = lit.iter().map(|p| p.0).sum::<f32>() / lit.len().max(1) as f32;
+                    if lit.len() < 40 { 0.0 } else { lit.iter().map(|p| (p.1 - p.0).abs()).sum::<f32>() / lit.len() as f32 / mean.max(1e-6) }
+                });
+                all += row.iter().sum::<f32>();
+            }
+            let columns: Vec<f32> = (0..wide).map(|x| (0..tall).map(|y| img[y * wide + x]).sum()).collect();
+            let top = columns.iter().cloned().fold(0.0, f32::max);
+            let spike = (4..wide - 4).filter(|&x| columns[x] > 0.05 * top).map(|x| columns[x] / (((x - 4..x).chain(x + 1..x + 5)).map(|i| columns[i]).sum::<f32>() / 8.0).max(1e-20)).fold(0.0, f32::max);
+            eprintln!("eye {he}: far third's worst row step {steps:.3}, worst column against its neighbours {spike:.2}, lit {all:.0}");
         }
     }
 }
