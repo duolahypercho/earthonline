@@ -546,12 +546,23 @@ pub struct Network {
     patina: bool,
     riders: Option<riders::Roster>,
     bodies: Arc<HashMap<u32, (Vec3, Vec3)>>,
+    /// (`--train-boarding`) each car model's inside, for the body that walks in.
+    shells: Arc<HashMap<u32, Arc<eo_player::train_cab::CarShell>>>,
 }
 
 /// (`--solid-traffic`) The low and high corners over the rail of each model a train's car is
 /// drawn with, m, from its own mesh: the box a road vehicle hits.
 fn bodies(lib: &Library, models: &[Models]) -> HashMap<u32, (Vec3, Vec3)> {
     models.iter().flat_map(|m| [m.cab, m.coach]).filter_map(|m| Some((m, lib.vehicle_chassis_bounds(m)?))).collect()
+}
+
+/// (`--train-boarding`) Each car model's inside, read off its own near mesh.
+fn shells(lib: &Library, models: &[Models]) -> HashMap<u32, Arc<eo_player::train_cab::CarShell>> {
+    models
+        .iter()
+        .flat_map(|m| [m.cab, m.coach])
+        .filter_map(|m| Some((m, Arc::new(eo_player::train_cab::CarShell::from_triangles(rail::car_triangles(lib, m))?))))
+        .collect()
 }
 
 impl Network {
@@ -631,6 +642,7 @@ impl Network {
         let mut seen = HashSet::new();
         let mut labels = HashMap::new();
         let bodies = bodies(lib, &models);
+        let shells = if eo_player::train_cab::on() { shells(lib, &models) } else { HashMap::new() };
         let mut print = signs::Print::new(cache, !switch("trains-cache"));
         let destinations = switch("rail-destinations");
         let cabin_light = switch("rail-cabin");
@@ -802,6 +814,7 @@ impl Network {
             patina: switch("train-patina"),
             riders,
             bodies: Arc::new(bodies),
+            shells: Arc::new(shells),
         })
     }
 
@@ -820,6 +833,7 @@ impl Network {
             patina: self.patina,
             riders: self.riders.as_ref().map(riders::Roster::for_shot),
             bodies: self.bodies.clone(),
+            shells: self.shells.clone(),
         }
     }
 
@@ -996,6 +1010,40 @@ impl Network {
                     })
                 })
         })
+    }
+
+    /// (`--train-boarding`) The cars about `focus` as they are drawn at `time`,
+    /// with their insides and doors (`eo_player::train_cab`).
+    pub fn cars_about(&self, focus: DVec3, time: f64) -> Vec<eo_player::train_cab::CarPose> {
+        const REACH: f64 = 40.0;
+        let mut out = vec![];
+        for (route, line) in self.lines.iter().enumerate() {
+            let half_train = line.cars.iter().sum::<f64>() * 0.5;
+            let near = |x: f64, z: f64, reach: f64| (x - focus.x).hypot(z - focus.z) < reach;
+            for (trip, s) in line.service.trips(time) {
+                let [x, z] = line.path.xz_at(s.distance);
+                if !near(x, z, REACH + half_train) {
+                    continue;
+                }
+                for i in 0..line.cars.len() {
+                    let car = line.car(s, i);
+                    let rail = Vec3::from(car.pos);
+                    let Some(shell) = self.shells.get(&car.model) else { continue };
+                    if !near(rail.x.into(), rail.z.into(), REACH) || (f64::from(rail.y) - focus.y).abs() > LEVEL_M {
+                        continue;
+                    }
+                    out.push(eo_player::train_cab::CarPose {
+                        id: (route as u64) << 48 | (trip as u64 & 0xff_ffff_ffff) << 8 | i as u64,
+                        shell: shell.clone(),
+                        origin: rail.as_dvec3(),
+                        rotation: Quat::from_array(car.rot).as_dquat().normalize(),
+                        doors: car.clip_phase,
+                        speed: car.speed,
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// Use the ride camera's departure and the same truck chord as the

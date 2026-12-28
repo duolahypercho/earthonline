@@ -1421,6 +1421,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::animal_coats::accepts(s) => {} // read by eo-render (animal_coats.rs)
             s if eo_render::people_surface::accepts(s) => {} // read by eo-render (people_surface.rs)
             s if eo_agents::alive::accepts(s) => {} // read by eo-agents (alive.rs)
+            s if eo_player::train_cab::accepts(s) => {} // read by eo-player (train_cab.rs)
             s if eo_agents::props::umbrella_hold_accepts(s) => {} // read by eo-agents (props.rs)
             s if eo_render::far_cars::accepts(s) => {} // read by eo-render (far_cars.rs)
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
@@ -4917,6 +4918,8 @@ mod window {
         car_fx: eo_player::car_fx::CarFx,
         /// (`--solid-traffic`) the trains and cyclists near the player as bodies.
         moving_solids: eo_player::moving_solids::MovingSolids,
+        /// (`--train-boarding`) the time this frame's trains are pinned to.
+        train_time: Option<f64>,
         door: Option<crate::house::Door>,
         /// (`--enterable-houses`) the kit houses opened round the player and their front doors.
         kit_doors: Option<crate::kit_doors::KitDoors>,
@@ -5173,6 +5176,7 @@ mod window {
             impacts: Default::default(),
             car_fx: Default::default(),
             moving_solids: Default::default(),
+            train_time: None,
             door,
             kit_doors,
             house_interact,
@@ -6419,6 +6423,12 @@ mod window {
                     }
                     let near = self.player.position(&self.cw);
                     g.agents.sync_moving_solids(&mut self.moving_solids, &mut self.cw, near, dt);
+                    if eo_player::train_cab::on() {
+                        let (time, cars) = g.agents.train_cars(near);
+                        self.player.set_train_cars(cars);
+                        self.train_time = Some(time);
+                        g.agents.give_way_at = self.player.aboard.as_ref().map(|a| a.feet().as_vec3());
+                    }
                     // Keep normal vehicle, bicycle and boat interaction ahead of a new handoff.
                     if self.car_theft
                         && self.player.lift.is_none()
@@ -6646,7 +6656,7 @@ mod window {
             }
             // pump can advance the simulation after this point. The vehicle
             // instance and the camera must use exactly the same sample.
-            g.agents.rail_view_time = None;
+            g.agents.rail_view_time = self.train_time.take();
             if self.ride.active && !remote_visible {
                 let mouse = [std::mem::take(&mut self.raw.mouse_dx), std::mem::take(&mut self.raw.mouse_dy)];
                 let time = g.agents.sim_time;

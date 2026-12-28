@@ -604,6 +604,20 @@ pub fn install(
     Ok(models)
 }
 
+/// A car model's near triangles and, for each, whether it is a door leaf (parts
+/// 15 to 20; `rail/lrv4.rs`): what a body aboard is kept in by
+/// (eo-player `train_cab::CarShell`).
+pub fn car_triangles(lib: &Library, model: u32) -> Vec<([glam::Vec3; 3], bool)> {
+    let Some(mesh) = lib.models.get(model as usize).and_then(|m| lib.meshes.get(m.meshes[0] as usize)) else { return Vec::new() };
+    let run = |first: u32, count: u32| &lib.indices[first as usize..(first + count) as usize];
+    let corner = |i: u32| &lib.vertices[(i as i32 + mesh.base_vertex) as usize];
+    run(mesh.first_index, mesh.index_count)
+        .chunks_exact(3)
+        .chain(run(mesh.glass_first, mesh.glass_count).chunks_exact(3))
+        .map(|t| ([0, 1, 2].map(|k| glam::Vec3::from(corner(t[k]).pos)), (15..=20).contains(&((corner(t[0]).tag >> 16) & 255))))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
