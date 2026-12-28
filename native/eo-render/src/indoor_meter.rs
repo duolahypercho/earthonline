@@ -142,6 +142,38 @@ mod tests {
         assert_eq!((at(2.5, 1.0, 5.0), at(2.5, 1.0, 10.0), at(5.1, 1.0, 7.6)), (0.0, 0.0, 0.0));
     }
 
+    /// Through a door, in and out, a centimetre at a time: what the camera takes for the room (its
+    /// share, and the doorway's for the rest) has no step, and an eye that looks out at the street
+    /// never takes the room's. For 30 cm outside any door it did, and the picture was eight times
+    /// brighter from one frame to the next.
+    #[test]
+    fn a_door_is_no_step_whichever_way_one_looks() {
+        // across is +z, in from the front is +x; the door may be hard by the side wall
+        let v = InteriorVolume::from_basis([10.0, 20.0], [0.0, 1.0], [1.0, 0.0], [5.0, 7.0], 6.0, 9.7, IV_SEAL_SKY)
+            .unwrap()
+            .with_portal(0.0, 5.0, IV_PORTAL_FRONT, 2.4);
+        for across in [0.3, 2.5] {
+            for (turn, looks_in) in [(0.0f32, true), (0.3, true), (180.0, false), (150.0, false), (100.0, false)] {
+                let forward = [turn.to_radians().cos(), 0.0, turn.to_radians().sin()];
+                let at = |inward: f32| {
+                    let eye = [10.0 + inward, 7.6, 20.0 + across];
+                    let share = v.meter_share(eye);
+                    (share, v.doorway_weight(eye, forward) * (1.0 - share))
+                };
+                let mut last = at(-7.0);
+                for cm in -699..200 {
+                    let now = at(cm as f32 / 100.0);
+                    assert!((now.0 - last.0).abs() < 0.05 && (now.1 - last.1).abs() < 0.05, "across {across} turn {turn} at {cm} cm: {last:?} then {now:?}");
+                    assert!(looks_in || now.1 == 0.0, "across {across} turn {turn} at {cm} cm: {now:?} looking away");
+                    if looks_in && (-200..=0).contains(&cm) {
+                        assert!(now.0 + now.1 > 0.95, "across {across} at {cm} cm: {now:?} looking in");
+                    }
+                    last = now;
+                }
+            }
+        }
+    }
+
     /// An eye at a door looking in takes the doorway's weight; looking away, far off or inside, none.
     #[test]
     fn an_eye_at_a_door_looks_into_the_room() {

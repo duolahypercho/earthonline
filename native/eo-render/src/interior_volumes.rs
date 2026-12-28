@@ -366,17 +366,24 @@ impl InteriorVolume {
         if !on(x, w) || !on(z, d) || !(floor..=top).contains(&eye[1]) {
             return 0.0;
         }
-        let declared = self.portal_rect[2].max(0.0).round() as u32 & IV_SIDES;
-        // An arcade, a canopy, a deck under a deck: no wall and no door, so every side is a way out,
-        // and one is in it as far as its light is (`weight_for`'s fade).
-        let bare = declared == 0 && !self.walled();
-        let step = if bare { self.y_bounds_flags[3].max(crate::indoor_meter::STEP_M).min(w.min(d) * 0.25) } else { crate::indoor_meter::STEP_M };
-        let open = if bare { IV_SIDES } else { declared };
+        let (open, step) = self.ways_out();
         [(IV_PORTAL_FRONT, z, [x, -PAST_M]), (IV_PORTAL_BACK, d - z, [x, d + PAST_M]), (IV_PORTAL_LEFT, x, [-PAST_M, z]), (IV_PORTAL_RIGHT, w - x, [w + PAST_M, z])]
             .into_iter()
             .filter(|(side, m, past)| open & side != 0 && *m < step && !self.to_world(*past).is_some_and(|[x, z]| goes_on([x, eye[1], z])))
             .map(|(_, m, _)| eo_look::math::smoothstep(0.0, f64::from(step), f64::from(m)) as f32)
             .fold(1.0, f32::min)
+    }
+
+    /// The open sides, and over how many metres in from one the street turns into the room.
+    fn ways_out(&self) -> (u32, f32) {
+        let declared = self.portal_rect[2].max(0.0).round() as u32 & IV_SIDES;
+        if declared != 0 || self.walled() {
+            return (declared, crate::indoor_meter::STEP_M);
+        }
+        // An arcade, a canopy, a deck under a deck: no wall and no door, so every side is a way out,
+        // and one is in it as far as its light is (`weight_for`'s fade).
+        let [.., w, d] = self.origin_extent;
+        (IV_SIDES, self.y_bounds_flags[3].max(crate::indoor_meter::STEP_M).min(w.min(d) * 0.25))
     }
 
     /// Local `(lx, lz)` to world XZ: the inverse of `inv_basis`.
@@ -401,33 +408,52 @@ impl InteriorVolume {
         eo_look::math::smoothstep(0.0, f64::from(way), f64::from(top - eye[1])) as f32
     }
 
-    /// (`--room-exposure`) 0..1: how far an eye outside is looking into this room: its nearest
+    /// (`--room-exposure`) 0..1: how far an eye at a door is looking into this room: its nearest
     /// wall within reach (all of it at 2.5 m, none from 6 m) and in the middle of the frame (all
-    /// within 12 deg of `forward`, none past 35). Inside the box it is the eye's share that counts.
+    /// within 12 deg of `forward`, none past 35). In the room the eye's share counts (the caller takes
+    /// this for what is left of it), so inside an open side it goes on without a step, and past that
+    /// it is none.
     pub fn doorway_weight(&self, eye: [f32; 3], forward: [f32; 3]) -> f32 {
         use eo_look::math::smoothstep;
-        if self.contains(eye) {
-            return 0.0;
-        }
         let [x, z] = self.world_to_local([eye[0], eye[2]]);
         let [.., w, d] = self.origin_extent;
+        let [floor, top, ..] = self.y_bounds_flags;
         // over its ceiling there is no door to look in at
-        if eye[1] > self.y_bounds_flags[1] && (0.0..=w).contains(&x) && (0.0..=d).contains(&z) {
+        if w <= 0.0 || d <= 0.0 || (eye[1] > top && (0.0..=w).contains(&x) && (0.0..=d).contains(&z)) {
             return 0.0;
         }
-        if w <= 0.0 || d <= 0.0 {
-            return 0.0;
-        }
-        let Some([px, pz]) = self.to_world([x.clamp(0.0, w), z.clamp(0.0, d)]) else {
-            return 0.0;
+        let (open, step) = self.ways_out();
+        // how the way in goes, across and back: off the wall one stands before, or in from the open
+        // side one has come through
+        let off = [x.clamp(0.0, w) - x, z.clamp(0.0, d) - z];
+        let gap = off[0].hypot(off[1]);
+        let way = if gap > 0.0 {
+            [off[0] / gap, off[1] / gap]
+        } else {
+            let came = [(IV_PORTAL_FRONT, z, [0.0, 1.0]), (IV_PORTAL_BACK, d - z, [0.0, -1.0]), (IV_PORTAL_LEFT, x, [1.0, 0.0]), (IV_PORTAL_RIGHT, w - x, [-1.0, 0.0])]
+                .into_iter()
+                .filter(|(side, m, _)| open & side != 0 && *m < step)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            match came {
+                Some((_, _, way)) => way,
+                None => return 0.0,
+            }
         };
-        let p = [px, eye[1].clamp(self.y_bounds_flags[0], self.y_bounds_flags[1]), pz];
-        let to = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
-        let dist = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+        let up = eye[1].clamp(floor, top) - eye[1];
+        let dist = gap.hypot(up);
         if dist >= 6.0 {
             return 0.0;
         }
-        let facing = if dist < 0.3 { 1.0 } else { (to[0] * forward[0] + to[1] * forward[1] + to[2] * forward[2]) / dist };
+        // From afar one looks at the wall's nearest point. At the door that point says nothing (it was
+        // taken for "looking in" whichever way one looked, so the picture jumped on the way out): there
+        // it is the room beyond it.
+        let deep = (step + 1.0) * (1.0 - smoothstep(0.5, 2.0, f64::from(dist)) as f32);
+        let Some([px, pz]) = self.to_world([x + off[0] + way[0] * deep, z + off[1] + way[1] * deep]) else {
+            return 0.0;
+        };
+        let to = [px - eye[0], up, pz - eye[2]];
+        let len = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt().max(1e-6);
+        let facing = (to[0] * forward[0] + to[1] * forward[1] + to[2] * forward[2]) / len;
         let near = 1.0 - smoothstep(2.5, 6.0, f64::from(dist));
         (near * smoothstep(35f64.to_radians().cos(), 12f64.to_radians().cos(), f64::from(facing))) as f32
     }
