@@ -607,7 +607,7 @@ pub fn walk_on_slope(
         pose.rotate_subtree(foot, turn.normalize());
     }
     let climb = grade(world_pos, 0.55).atan();
-    let lean = (if climb > 0.0 { 0.55 * climb } else { 0.25 * climb }).clamp(-0.06, 0.06);
+    let lean = (if climb > 0.0 { 0.55 * climb } else { 0.25 * climb }).clamp(-0.06, 0.14);
     pose.rotate_subtree(J_SPINE, Quat::from_rotation_x(lean));
     pose.rotate_subtree(J_NECK, Quat::from_rotation_x(-0.7 * lean));
 }
