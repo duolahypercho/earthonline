@@ -102,8 +102,7 @@ pub fn shader_source() -> String {
 pub(crate) fn sky_source() -> String {
     let text = crate::wgsl!("light_field.wgsl");
     let from = text.find("struct LfFeed").expect("light field bindings");
-    // up to the feed's own room helper: that one reads the world probes, which this pass has not
-    let to = text.find("// (`--true-sources`) A surface in a room takes the cache's light").expect("the feed's room helper");
+    let to = text.find("@compute @workgroup_size(8, 8, 1)\nfn lf_feed(").expect("the feed");
     let pass = format!("{}\n{}\n@compute @workgroup_size(8, 8, 1)
 fn lf_feed_sky(@builtin(global_invocation_id) gid: vec3<u32>) {{
     if (gid.x >= lf.size.x || gid.y >= lf.size.y) {{ return; }}

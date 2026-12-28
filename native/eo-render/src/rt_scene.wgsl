@@ -910,6 +910,29 @@ fn rt_covered_hit(o: vec3f, d: vec3f, tmin: f32, tmax: f32, flags: u32) -> RayIn
     return rayQueryGetCommittedIntersection(&rq);
 }
 
+// sf:end
+// sf:end
+// sf:end
+// (`--true-sources`) The share of the sky a ray keeps through a single street tree's crown in leaf:
+// the mean of the measured beam's 1.3 to 5.3 % (canopy.rs `BEAM_TRANSMISSIVITY_IN_LEAF`, Konarska
+// et al. 2014). A ray that hit a crown (`flags`) and passes over every leaf face to the sky brings it.
+const RT_CROWN_SKY: f32 = 0.033;
+fn rt_crown_sky(o: vec3<f32>, d: vec3<f32>, reach: f32, flags: u32) -> f32 {
+    if (!TRUE_SOURCES || (flags & RT_HF_FOLIAGE) == 0u) { return 0.0; }
+// sf:SOURCE_LIGHTING+
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, RT_MASK_SCENE, 0.0, reach, o, d));
+    while (rayQueryProceed(&rq)) {
+        let c = rayQueryGetCandidateIntersection(&rq);
+        if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE && !rt_leaf_face(c.instance_custom_data, c.geometry_index, c.primitive_index)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    if (rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_TRIANGLE) { return RT_CROWN_SKY; }
+// sf:end
+    return 0.0;
+}
+
 // sf:SOURCE_LIGHTING+
 fn rt_leaf_face(custom: u32, geo: u32, tri: u32) -> bool {
     if ((custom & RT_DYN_BIT) == 0u) { return false; }

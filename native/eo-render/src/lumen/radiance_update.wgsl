@@ -125,7 +125,16 @@ fn rc_trace(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) i:
         return;
     }
     if(!h.hit){lrc_observe(33u);}
-    let lighting=rc_sanitize_rgb(lrc_radiance(h,o,d));
+    var lighting=rc_sanitize_rgb(lrc_radiance(h,o,d));
+    // (`--true-sources`) the sky through a crown: what a miss along the ray brings, its share.
+    if(h.hit){
+        let through=rt_crown_sky(o,d,rc.frame_rot.w,h.flags);
+        if(through>0.){
+            var sky=h;
+            sky.hit=false;
+            lighting+=through*rc_sanitize_rgb(lrc_radiance(sky,o,d));
+        }
+    }
     // Finite sentinel for the visibility class in RGBA16F. Occlusion
     // moments use the actual world-space horizon.
     rc_ray_scratch[out]=vec4f(lighting,select(65504.,h.t,h.hit));
