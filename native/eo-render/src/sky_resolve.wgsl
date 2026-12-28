@@ -1435,10 +1435,11 @@ fn rs_heat_shimmer_cs(
     return (sh_hdr - base_hdr) * vol_a;
 }
 
-// The drawn sky's colour grade (sky_common.wgsl `sky_twilight_colour`); the water's
-// reflected sky takes the same one (water.wgsl `w_atmo_dome`). `up`: the ray's rise.
+// The drawn sky's low-sun colour (sky_common.wgsl `sky_twilight_colour`). `up`: the ray's rise.
+// Not the night's: `c` holds clouds, glows and stars too (`sky_night_clear`).
 fn rs_sky_colour(c: vec3<f32>, up: f32) -> vec3<f32> {
-    let graded = sky_twilight_colour(c, up, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w);
+    let night = skyu.fog2.z * sky_dark_weight(skyu.atmo.y);
+    let graded = sky_twilight_colour(c, up, skyu.natural.w * (1.0 - night), skyu.atmo.y, 0.0, 0.0);
     return rs_twilight_chroma(graded, max(skyu.more2.w, skyu.fog2.z));
 }
 

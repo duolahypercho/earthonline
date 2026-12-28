@@ -373,6 +373,43 @@ fn live_model_footprints_wanted() -> bool {
         && std::env::var_os("EO_TRAFFIC_MODEL_FOOTPRINTS").is_none_or(|p| p.is_empty())
 }
 
+/// The road network the traffic drives, read as the simulation reads it: the drawn street's
+/// lanes, laws and signals, the structures' levels.
+pub(crate) fn street_traffic_source(paths: &eo_data::DataPaths, street: Option<&Arc<eo_street::StreetWorld>>, structures: Option<&Arc<eo_structures::StructureWorld>>, levels: std::collections::HashMap<String, i8>) -> Result<eo_sim::native::NativeSource> {
+    let mut source = eo_server::configure_traffic_previews(eo_sim::native::load(paths)?.with_levels(levels))?;
+    let streetscape_on = street.is_some_and(|sw| sw.o.streetscape);
+    if let Some(sw) = street {
+        if sw.switchbacks_active() {
+            source.remap_road_points(|r| sw.smooth_switchback_road_points(&r.points, &r.highway));
+        }
+    }
+    if let Some(sw) = street.filter(|_| traffic_street_plan_on() || streetscape_on) {
+        source = source.with_traffic_plan(sw.traffic_plan()).with_passing(traffic_passing_on());
+        if sw.o.streetscape && sw.o.streetscape_traffic_laws {
+            let sw_c = sw.clone();
+            source = source.with_contract_provider(Arc::new(move |(tx, tz)| {
+                // Each 256 m eo-sim tile covers 2x2 of eo-street's 128 m tiles, merged without loss.
+                let mut merged: Option<eo_sim::contract::StreetContract> = None;
+                for dz in 0..=1 {
+                    for dx in 0..=1 {
+                        let Some(json) = sw_c.streetscape_contract_json((tx * 2 + dx, tz * 2 + dz)) else { continue };
+                        let Ok(c) = serde_json::from_str::<eo_sim::contract::StreetContract>(&json) else { continue };
+                        match &mut merged {
+                            Some(dst) => dst.merge_from(c),
+                            None => merged = Some(c),
+                        }
+                    }
+                }
+                merged
+            }));
+        }
+        if let Some(decks) = structures {
+            source = source.with_deck_surfaces(decks.traffic_surfaces());
+        }
+    }
+    Ok(source)
+}
+
 pub fn traffic_passing_on() -> bool {
     !std::env::args().any(|arg| arg == "--no-traffic-passing")
 }
@@ -4851,42 +4888,7 @@ impl AgentRuntime {
             .name("eo-agents-sim-build".into())
             .spawn(move || {
                 let r = (|| -> Result<(SimWorld, Arc<eo_sim::native::NativeSource>)> {
-                    let mut source = eo_server::configure_traffic_previews(eo_sim::native::load(&paths)?.with_levels(levels))?;
-                    let streetscape_on = street.as_ref().is_some_and(|sw| sw.o.streetscape);
-                    if let Some(sw) = street.as_ref() {
-                        if sw.switchbacks_active() {
-                            source.remap_road_points(|r| {
-                                sw.smooth_switchback_road_points(&r.points, &r.highway)
-                            });
-                        }
-                    }
-                    if let Some(sw) = street.as_ref().filter(|_| traffic_street_plan_on() || streetscape_on) {
-                        source = source.with_traffic_plan(sw.traffic_plan()).with_passing(traffic_passing_on());
-                        if sw.o.streetscape && sw.o.streetscape_traffic_laws {
-                            let sw_c = sw.clone();
-                            source = source.with_contract_provider(Arc::new(move |(tx, tz)| {
-                                // Each 256 m eo-sim tile covers 2x2 of eo-street's 128 m tiles.
-                                // Losslessly merge every traffic-law, sign, signal-head, rail,
-                                // keep-clear, ramp-meter, queue-loop, crossbike, emergency, plaza,
-                                // and stairway field via `StreetContract::merge_from`.
-                                let mut merged: Option<eo_sim::contract::StreetContract> = None;
-                                for dz in 0..=1 {
-                                    for dx in 0..=1 {
-                                        let Some(json) = sw_c.streetscape_contract_json((tx * 2 + dx, tz * 2 + dz)) else { continue };
-                                        let Ok(c) = serde_json::from_str::<eo_sim::contract::StreetContract>(&json) else { continue };
-                                        match &mut merged {
-                                            Some(dst) => dst.merge_from(c),
-                                            None => merged = Some(c),
-                                        }
-                                    }
-                                }
-                                merged
-                            }));
-                        }
-                        if let Some(decks) = &structures {
-                            source = source.with_deck_surfaces(decks.traffic_surfaces());
-                        }
-                    }
+                    let mut source = street_traffic_source(&paths, street.as_ref(), structures.as_ref(), levels)?;
                     // (`--busy-streets`) the city's surveyed bikeways as lanes, for the
                     // riders in them.
                     if BUSY_STREETS.load(Ordering::Relaxed) {

@@ -207,6 +207,7 @@ struct LookUniform {
     //   14     smooth time params
     //   15     spare
     // Rows 1-15 are what the features set (`LookGpu::set_lighting_params`); row 0 x is written from the options.
+    sources: [f32; 4],
     lx: [[f32; 4]; LX_LEN],
 }
 
@@ -9376,6 +9377,7 @@ impl LookGpu {
             dome_zenith: v4(m.zenith_radiance, drs_ao_h as f64),
             // (`--look cinematic`, stage L2: more lit homes, the screens' share and flicker; rooms.rs `drive_look`)
             // (`--lit-windows`: the occupancy as lit rooms, rooms.rs `lit_windows_env`; off, the drive's own)
+            sources: crate::true_sources::uniform(),
             rooms_env: crate::rooms::lit_windows_env(crate::rooms::drive_look(m.sun.altitude_deg, self.time_of_day(), smooth, self.options.look.is_cinematic()).0, self.options.lit_windows),
             rooms_work: crate::room_pixels::drive(
                 crate::rooms::drive_look(m.sun.altitude_deg, self.time_of_day(), smooth, self.options.look.is_cinematic()).1,

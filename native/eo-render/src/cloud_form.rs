@@ -142,17 +142,24 @@ const CLOUDS: [(&str, &str); 25] = [
     ("    return (direct_sun + amb) * relief_headroom;",
      "    let bounce = e_sun * (CS_SUN_GAIN * 0.15 * 0.5 / 3.14159265 * max(l.y, 0.0) * (1.0 - smoothstep(0.0, 0.45, hc)) * (0.5 + cavity) * (1.0 - strat * 0.6) * select(0.0, 1.0, cf_on()));\n    return (direct_sun + amb + bounce) * relief_headroom;"),
 ];
+/// The clear sky under `--night-sky`: its own dome and the lamps' skyglow (night_sky.wgsl).
+const CLEAR_DOME: &str = "    let dome = lk_sky_dome(dir) * (1.0 - 0.94 * dn);";
+const CLEAR_DOME_NS: &str = "    let dome = mix(lk_sky_dome(dir), ns_natural(dir) + ns_moonlit(dir), ns_weight()) * (1.0 - 0.94 * dn * (1.0 - ns_weight()));";
+const CLEAR_GLOW: &str = "        glow = sky_city_glow(dir, eye, skyu.amb_top.w) * select(0.4, mix(1.0, 0.02, dn), SF_PHOTOREAL);";
+const CLEAR_GLOW_NS: &str = "        glow = ns_city(dir, eye, 1e9);";
+/// The line `night_sky_volume` leaves in sky_volume.wgsl under `--night-sky`.
+const NS_IN: &str = "ns_city(dir, eye, min(dist, 1e9))";
 const FUNCTIONS: &str = "\n// (`--cloud-form`, cloud_form.rs; `atmo_g.w` bit 8192)\nfn cf_on() -> bool {\n    return (u32(max(skyu.atmo_g.w, 0.0) + 0.5) & 8192u) != 0u;\n}\n";
 /// The line that opens the clouds in sky_volume.wgsl: the light and cover before them are kept.
 const CLOUDS_AT: &str = "    // (C) clouds: the low deck, marched through its shell over the curved ground with the";
 const KEEP: &str = "    let cf_l0 = L;\n    let cf_t0 = T;\n";
-const LAMPS_WGSL: &str = "\n// (`--cloud-form`) the night cloud base's luminance (cd/m2) over each 500 m cell, from the\n// city's street lamps (cloud_form.rs `lamp_grid`)\n@group(0) @binding(29) var<storage, read> cf_lamps: array<f32>;\n\n// The lamps' share of the cloud base's luminance over `xz` (cd/m2, all lamps lit).\nfn cf_near(xz: vec2<f32>) -> f32 {\n    let n = i32(cf_lamps[3]);\n    if (n < 2) {\n        return 0.0;\n    }\n    let g = (xz - vec2<f32>(cf_lamps[0], cf_lamps[1])) / cf_lamps[2] - vec2<f32>(0.5);\n    let i = vec2<i32>(floor(g));\n    let f = fract(g);\n    var v = 0.0;\n    for (var k = 0; k < 4; k = k + 1) {\n        let q = i + vec2<i32>(k & 1, k >> 1);\n        if (all(q >= vec2<i32>(0)) && all(q < vec2<i32>(n))) {\n            let w = select(1.0 - f.x, f.x, (k & 1) == 1) * select(1.0 - f.y, f.y, (k >> 1) == 1);\n            v = v + w * cf_lamps[4 + q.y * n + q.x];\n        }\n    }\n    return v;\n}\n\n// The city's light on a cloud over `xz`, in the frame's units, with the lamps as they are lit.\nfn cf_city(xz: vec2<f32>) -> vec3<f32> {\n    return vec3<f32>(1.25, 0.95, 0.65) * (cf_near(xz) * skyu.bloom_w2.z * skyu.night.x);\n}\n";
+const LAMPS_WGSL: &str = "\n// (`--cloud-form`) the night cloud base's luminance (cd/m2) over each 500 m cell, from the\n// city's street lamps (cloud_form.rs `lamp_grid`)\n@group(0) @binding(29) var<storage, read> cf_lamps: array<f32>;\n\n// The lamps' share of the cloud base's luminance over `xz` (cd/m2, all lamps lit).\nfn cf_near(xz: vec2<f32>) -> f32 {\n    let n = i32(cf_lamps[3]);\n    if (n < 2) {\n        return 0.0;\n    }\n    let g = (xz - vec2<f32>(cf_lamps[0], cf_lamps[1])) / cf_lamps[2] - vec2<f32>(0.5);\n    let i = vec2<i32>(floor(g));\n    let f = fract(g);\n    var v = 0.0;\n    for (var k = 0; k < 4; k = k + 1) {\n        let q = i + vec2<i32>(k & 1, k >> 1);\n        if (all(q >= vec2<i32>(0)) && all(q < vec2<i32>(n))) {\n            let w = select(1.0 - f.x, f.x, (k & 1) == 1) * select(1.0 - f.y, f.y, (k >> 1) == 1);\n            v = v + w * cf_lamps[4 + q.y * n + q.x];\n        }\n    }\n    return v;\n}\n\n// The city's light on a cloud over `xz`, in the frame's units, with the lamps as they are lit.\nfn cf_city(xz: vec2<f32>) -> vec3<f32> {\n    return vec3<f32>(1.25, 0.95, 0.65) * (cf_near(xz) * skyu.bloom_w2.z * skyu.night.x);\n}\n\n// The clear sky's luminance along `dir` as drawn at night: the dome (under `--photoreal` darkened\n// as below), the city's skyglow and the night's grade. No cloud.\nfn vol_night_clear_y(dir: vec3<f32>, eye: vec3<f32>) -> f32 {\n    let dn = select(0.0, smoothstep(0.45, 0.85, skyu.night.z) * (1.0 - clamp(skyu.atmo3.x * 2.0, 0.0, 1.0)) * (1.0 - smoothstep(-0.20, -0.12, skyu.atmo.y)), SF_PHOTOREAL);\n    let dome = lk_sky_dome(dir) * (1.0 - 0.94 * dn);\n    var glow = vec3<f32>(0.0);\n    if (skyu.amb_top.w > 0.0) {\n        glow = sky_city_glow(dir, eye, skyu.amb_top.w) * select(0.4, mix(1.0, 0.02, dn), SF_PHOTOREAL);\n    }\n    return dot(sky_night_clear(dome + glow, dir.y, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w), vec3<f32>(0.2126, 0.7152, 0.0722));\n}\n";
 /// The first thing after the clouds in sky_volume.wgsl.
 /// The reach of the city's glow on a night cloud.
 const CITY: &str = "let city_w = skyu.amb_top.w * (1.0 - smoothstep(2600.0, 8200.0, r_city));";
 const CITY_FAR: &str = "let city_w = select(skyu.amb_top.w * (1.0 - smoothstep(2600.0, 8200.0, r_city)), min(dot(cf_city(pc.xz), vec3<f32>(0.2126, 0.7152, 0.0722)) / 0.037, 1.0), cf_on());";
 const AFTER_CLOUDS: &str = "    // the city's skyglow, in front of the decks (it is scattered in the";
-const NIGHT: &str = "    // (`--cloud-form`) from a low sun to dawn. A cloud against the sky has its light and cover in\n    // `L` and `T` (only one in front of the land is held in `cl_rad`, `cl_a`): the rule takes\n    // either. At dusk it is slate under the bright horizon; by night half the drawn sky's level,\n    // greyed, plus a warm light from the lamps under it, so it is a little over the sky above a lit\n    // city and darker than the sky where no city lies; mottled, its rim fading out\n    if (cf_on()) {\n        let cf_w = 1.0 - smoothstep(-0.03, 0.06, skyu.atmo.y);\n        let held = cl_a > 0.001;\n        var c_a = cl_a;\n        var c_rad = cl_rad;\n        if (!held) {\n            c_a = clamp(1.0 - T / max(cf_t0, 1e-4), 0.0, 1.0);\n            c_rad = max(L - cf_l0, vec3<f32>(0.0)) / max(cf_t0, 1e-4);\n        }\n        if (cf_w > 0.0 && c_a > 0.001 && (held || cf_t0 > 1e-3)) {\n            let lw = vec3<f32>(0.2126, 0.7152, 0.0722);\n            let deep = 1.0 - smoothstep(-0.2, -0.05, skyu.atmo.y);\n            var far = cl_tm;\n            if (!held) {\n                far = clamp((skyu.cloud0.x - eye.y) / max(dir.y, 0.02), 0.0, 40000.0);\n            }\n            let at = eye + dir * far;\n            let q = at + vec3<f32>(skyu.cloud2.x, 0.0, skyu.cloud2.y);\n            let n1 = textureSampleLevel(vol_noise, vol_rep, q / 2600.0, 1.0).r;\n            let n2 = textureSampleLevel(vol_noise, vol_rep, q / 700.0, 1.0).b;\n            let mott = smoothstep(0.2, 0.8, 0.55 * n1 + 0.45 * n2);\n            let thick = c_a * c_a * mix(0.3, 0.95, mott);\n            let new_a = mix(c_a, thick, cf_w * mix(0.6, 1.0, deep));\n            let sky = vol_air_cine_sky(dir);\n            let sky_y = dot(sky, lw);\n            let march = c_rad / c_a;\n            // how much city lies under this part of the cloud (0 none, 1 dense streets), lamps lit\n            let city = clamp(cf_near(at.xz) / 0.4, 0.0, 1.0) * skyu.night.x;\n            let warm = vec3<f32>(1.3, 0.93, 0.62);\n            let night = mix(sky, vec3<f32>(sky_y), 0.7) * 0.6 + warm * (sky_y * 0.75 * city * mix(0.6, 1.3, mott));\n            let sh = normalize(skyu.atmo.xz + vec2<f32>(1e-5, 0.0));\n            let low = vol_atmo_sky(normalize(vec3<f32>(sh.x, 0.06, sh.y)));\n            let facing = 0.5 + 0.5 * dot(normalize(dir.xz + vec2<f32>(1e-5, 0.0)), sh);\n            let dusk = 0.55 * sky + 0.6 * march + 0.5 * skyu.twi.xyz + low * (0.35 * facing * (1.0 - 0.8 * c_a));\n            let col = mix(dusk, night, deep);\n            let out_a = mix(c_a, new_a, cf_w);\n            let out_rad = mix(c_rad * (out_a / c_a), col * out_a, cf_w);\n            if (held) {\n                cl_rad = out_rad;\n                cl_a = out_a;\n            } else {\n                L = cf_l0 + cf_t0 * out_rad;\n                T = cf_t0 * (1.0 - out_a);\n            }\n        }\n    }\n";
+const NIGHT: &str = "    // (`--cloud-form`) from a low sun to dawn. A cloud against the sky has its light and cover in\n    // `L` and `T` (only one in front of the land is held in `cl_rad`, `cl_a`): the rule takes\n    // either. At dusk it is slate under the bright horizon; by night half the drawn sky's level,\n    // greyed, plus a warm light from the lamps under it, so it is a little over the sky above a lit\n    // city and darker than the sky where no city lies; mottled, its rim fading out\n    if (cf_on()) {\n        let cf_w = 1.0 - smoothstep(-0.03, 0.06, skyu.atmo.y);\n        let held = cl_a > 0.001;\n        var c_a = cl_a;\n        var c_rad = cl_rad;\n        if (!held) {\n            c_a = clamp(1.0 - T / max(cf_t0, 1e-4), 0.0, 1.0);\n            c_rad = max(L - cf_l0, vec3<f32>(0.0)) / max(cf_t0, 1e-4);\n        }\n        if (cf_w > 0.0 && c_a > 0.001 && (held || cf_t0 > 1e-3)) {\n            let lw = vec3<f32>(0.2126, 0.7152, 0.0722);\n            let deep = 1.0 - smoothstep(-0.2, -0.05, skyu.atmo.y);\n            var far = cl_tm;\n            if (!held) {\n                far = clamp((skyu.cloud0.x - eye.y) / max(dir.y, 0.02), 0.0, 40000.0);\n            }\n            let at = eye + dir * far;\n            let q = at + vec3<f32>(skyu.cloud2.x, 0.0, skyu.cloud2.y);\n            let n1 = textureSampleLevel(vol_noise, vol_rep, q / 2600.0, 1.0).r;\n            let n2 = textureSampleLevel(vol_noise, vol_rep, q / 700.0, 1.0).b;\n            let mott = smoothstep(0.2, 0.8, 0.55 * n1 + 0.45 * n2);\n            let thick = c_a * c_a * mix(0.3, 0.95, mott);\n            let new_a = mix(c_a, thick, cf_w * mix(0.6, 1.0, deep));\n            let sky = vol_air_cine_sky(dir);\n            let march = c_rad / c_a;\n            // how much city lies under this part of the cloud (0 none, 1 dense streets), lamps lit\n            let city = clamp(cf_near(at.xz) / 0.4, 0.0, 1.0) * skyu.night.x;\n            // against the clear sky as drawn: dull orange-grey, some times it over a lit city,\n            // a tenth of it where no city lies (the skyglow in front of the cloud adds to both)\n            let warm = vec3<f32>(1.25, 0.95, 0.66);\n            let gain = mix(0.1, mix(2.2, 4.8, mott), city);\n            let night = warm * (vol_night_clear_y(dir, eye) * gain / dot(warm, lw));\n            let sh = normalize(skyu.atmo.xz + vec2<f32>(1e-5, 0.0));\n            let low = vol_atmo_sky(normalize(vec3<f32>(sh.x, 0.06, sh.y)));\n            let facing = 0.5 + 0.5 * dot(normalize(dir.xz + vec2<f32>(1e-5, 0.0)), sh);\n            let dusk = 0.55 * sky + 0.6 * march + 0.5 * skyu.twi.xyz + low * (0.35 * facing * (1.0 - 0.8 * c_a));\n            let col = mix(dusk, night, deep);\n            let out_a = mix(c_a, new_a, cf_w);\n            let out_rad = mix(c_rad * (out_a / c_a), col * out_a, cf_w);\n            if (held) {\n                cl_rad = out_rad;\n                cl_a = out_a;\n            } else {\n                L = cf_l0 + cf_t0 * out_rad;\n                T = cf_t0 * (1.0 - out_a);\n            }\n        }\n    }\n";
 
 /// sky_resolve.wgsl's cloud repaints, left out: they filled dusk and night clouds with one flat
 /// blurred tone, darker than the sky round them.
@@ -233,7 +240,9 @@ pub(crate) fn volume(text: &str, on: bool) -> Cow<'_, str> {
     debug_assert!(text.contains(AFTER_CLOUDS), "sky_volume.wgsl lost the cloud-form anchor");
     debug_assert!(text.contains(CLOUDS_AT), "sky_volume.wgsl lost the cloud-form opening");
     let mut out = text.replace(DUSK_CALL, DUSK_OFF).replace(CITY, CITY_FAR).replacen(AFTER_CLOUDS, &format!("{NIGHT}{AFTER_CLOUDS}"), 1).replacen(CLOUDS_AT, &format!("{KEEP}{CLOUDS_AT}"), 1);
-    out.push_str(LAMPS_WGSL);
+    let night_sky = out.contains(NS_IN);
+    let tail = if night_sky { LAMPS_WGSL.replacen(CLEAR_DOME, CLEAR_DOME_NS, 1).replacen(CLEAR_GLOW, CLEAR_GLOW_NS, 1) } else { LAMPS_WGSL.to_string() };
+    out.push_str(&tail);
     Cow::Owned(out)
 }
 
@@ -304,6 +313,55 @@ mod tests {
         let (keep, clouds, rule) = (out.find(KEEP).expect("kept"), out.find(CLOUDS_AT).expect("clouds"), out.find("L = cf_l0 + cf_t0 * out_rad;").expect("written back"));
         assert!(keep < clouds && clouds < rule);
         assert!(out.contains("T = cf_t0 * (1.0 - out_a);"));
+    }
+
+    /// The night grade is the clear sky's: the resolve (which sees clouds, glows and stars in the
+    /// same pixel) does not take it, the dome and the volume's own sky do, and the clear sky under
+    /// `--night-sky` is read from that switch's sources.
+    #[test]
+    fn the_night_grade_is_taken_where_the_clear_sky_is_made() {
+        let resolve = crate::wgsl!("sky_resolve.wgsl");
+        assert!(resolve.contains("skyu.natural.w * (1.0 - night), skyu.atmo.y, 0.0, 0.0)"));
+        assert!(crate::wgsl!("look_sky.wgsl").contains("rgb = sky_night_clear(rgb, d.y,"));
+        let vol = crate::wgsl!("sky_volume.wgsl");
+        assert!(vol.contains("T * w_eff * sky_night_clear(a,") && vol.contains("L = before_glow + sky_night_clear(L - before_glow,"));
+        assert!(LAMPS_WGSL.contains(CLEAR_DOME) && LAMPS_WGSL.contains(CLEAR_GLOW));
+    }
+
+    /// A night cloud over a lit city shows 2 to 5 times the clear sky beside it, warm; over dark
+    /// land or water it is darker than the sky. `gain` is the rule's own colour over the clear
+    /// sky; the skyglow in front of the cloud (the whole clear sky to none of it) and the dome
+    /// behind it add to what is seen.
+    #[test]
+    fn a_night_cloud_is_warm_and_a_few_times_the_clear_sky_over_a_city() {
+        assert!(NIGHT.contains("vec3<f32>(1.25, 0.95, 0.66)") && NIGHT.contains("mix(0.1, mix(2.2, 4.8, mott), city)"));
+        let (lit, bare) = (0.5 * (2.2 + 4.8), 0.1);
+        for cover in [0.5f64, 0.7, 0.9] {
+            for glow in [0.0, 0.5, 1.0] {
+                let seen = |gain: f64| gain * cover + glow * (1.0 - 0.5 * cover) + (1.0 - glow) * (1.0 - cover);
+                assert!((1.9..=5.0).contains(&seen(lit)), "{cover} {glow}: {}", seen(lit));
+                assert!(seen(bare) < 1.0, "{cover} {glow}: {}", seen(bare));
+            }
+        }
+    }
+
+    /// The lamp sprite (sky_fx.wgsl `sprite_fs`) at a far and a near lamp: its glow is nothing at
+    /// its quad's edge, and as it was out to 0.6 of the way.
+    #[test]
+    fn a_lamp_glow_is_zero_at_its_quad_edge() {
+        let fx = crate::wgsl!("sky_fx.wgsl");
+        assert!(fx.contains("let edge = max(core, halo);") && fx.contains("let inside = 1.0 - smoothstep(0.6 * edge, edge, r);"));
+        let step = |a: f64, b: f64, x: f64| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        for (core, halo) in [(0.16, 0.72), (0.16, 0.16), (2.0, 9.0)] {
+            let edge = f64::max(core, halo);
+            let inside = |r: f64| 1.0 - step(0.6 * edge, edge, r);
+            assert_eq!(inside(edge), 0.0);
+            assert_eq!(inside(1.42 * edge), 0.0);
+            assert_eq!(inside(0.6 * edge), 1.0);
+        }
     }
 
     #[test]
