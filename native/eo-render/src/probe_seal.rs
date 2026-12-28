@@ -17,7 +17,8 @@ const LUMEN: [(&str, &str); 4] = [
     ("var weight=wrap*wrap+.2;", "var weight=wrap*wrap;"),
     ("weight *= max(p*p*p,.05);", "weight *= saturate((p*p*p-.05)/.95);"),
     ("return max(weight,.0001);", "return weight;"),
-    ("valid+=tri;", "valid+=select(0.,tri,weight>0.);"),
+    // (the line itself stays: light_field/posed.rs adds to it)
+    ("valid+=tri;", "if(!(weight>0.)){continue;}\n        valid+=tri;"),
 ];
 
 /// The probe sampler's text without its floors.
@@ -120,7 +121,7 @@ mod tests {
             }
             let sealed = seal(src);
             for (from, to) in table {
-                assert!(!sealed.contains(from) && sealed.contains(to));
+                assert!((to.contains(from) || !sealed.contains(from)) && sealed.contains(to));
             }
             let module = naga::front::wgsl::parse_str(&sealed).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&sealed)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())

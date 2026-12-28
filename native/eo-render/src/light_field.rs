@@ -632,6 +632,28 @@ mod tests {
         });
     }
 
+    /// (`--true-sources`) The sealed probe reads take every later patch: posed receivers,
+    /// their coverage and the link history.
+    #[test]
+    fn light_field_sealed_reads_take_the_posed_and_history_patches() {
+        crate::radiance_cache::with_lumen_radiance_cache(true, || {
+            with_shader_features(ShaderFeatures {
+                source_lighting: true, interior_pbr: true, physical_materials: true,
+                rt_reflect: true, rt_interior_emitters: true, ..on(true, true)
+            }, || {
+                let plain = compose(true);
+                let sealed = crate::probe_seal::seal(plain.clone());
+                assert_ne!(plain, sealed);
+                let posed = posed::specialize(sealed.clone());
+                let covered = posed::with_coverage(posed.clone());
+                for base in [sealed, posed, covered] {
+                    validate(&base, "sealed light field");
+                    validate(&history::specialize(base.clone()), "sealed light field with history");
+                }
+            });
+        });
+    }
+
     #[test]
     fn light_field_receiver_guard_requires_explicit_request() {
         let [a,b] = RECEIVER_SWITCHES;
