@@ -592,7 +592,51 @@ mod tests {
         assert!(lamp_shares_space(&all, pavement, porch, true));
         assert!(lamp_shares_space(&all, pavement, street, false));
         let shader = crate::wgsl!("sky_light.wgsl");
-        assert!(shader.contains("!iv_lamp_shares(lamp_room, world, li.pos,"));
+        assert!(shader.contains("!iv_lamp_shares(lamp_room, lamp_parts, lamp_air, li.pos,"));
+    }
+
+    /// The rooms' boxes are read after a lamp's cheap tests, and a surface asks for its room's parts
+    /// once, not once a lamp: 30 boxes and 64 lamps a pixel took a station hall to 260 ms a frame.
+    #[test]
+    fn a_lamp_loop_reads_the_rooms_boxes_last_and_the_parts_once() {
+        const { assert!(MAX_INTERIOR_VOLUMES <= 32) }; // a bit each
+        let s = crate::wgsl!("sky_light.wgsl");
+        let at = |t: &str| s.find(t).unwrap_or_else(|| panic!("{t}"));
+        let gate = at("!iv_lamp_shares(lamp_room, lamp_parts,");
+        assert!(at("if (d2_raw >= r_max * r_max) {") < gate && at("if (!is_neon && dot(n, d) <= 0.0) {") < gate);
+        assert_eq!(s.matches("iv_room_parts(").count(), 1);
+        let shader = crate::wgsl!("interior_volumes.wgsl");
+        let body = shader.split("fn iv_lamp_shares(").nth(1).unwrap().split("\n}").next().unwrap();
+        assert!(!body.contains("iv_count()") && !body.contains("iv_same_room("), "no walk over every box a lamp");
+    }
+
+    /// A wall on the edge of its room's box: rounding alone (a tenth of a millimetre) must not decide
+    /// whose lamp lights a pixel. The air before the wall has one answer, the wall itself has two.
+    #[test]
+    fn a_wall_on_a_rooms_edge_has_one_answer_for_every_pixel() {
+        let shader = crate::wgsl!("interior_volumes.wgsl");
+        let step: f32 = shader.split("const IV_AIR_M: f32 = ").nth(1).unwrap().split(';').next().unwrap().parse().unwrap();
+        assert!(crate::wgsl!("sky_light.wgsl").contains("let lamp_air = iv_air(world, n);"));
+        let room = |x: f32| InteriorVolume {
+            origin_extent: [x, 0.0, 4.0, 4.0],
+            inv_basis: [1.0, 0.0, 0.0, 1.0],
+            y_bounds_flags: [0.0, 2.6, (IV_SEAL_SUN | IV_SEAL_SKY) as f32, 0.5],
+            probe_box_min: [x, 0.0, 0.0, -1.0],
+            ..bytemuck::Zeroable::zeroed()
+        };
+        // two homes with a 0.1 m party wall: the second's side of it, and its outer wall's inner side
+        let all = [room(0.0), room(4.1)];
+        let (next, street) = ([2.0, 2.4, 2.0], [12.0, 6.0, 2.0]);
+        let answers = |x: f32, n: f32, off: f32, lamp| {
+            (-20..=20).map(|k| lamp_shares_space(&all, [x + k as f32 * 1e-4 + n * off, 1.2, 2.0], lamp, false)).collect::<Vec<_>>()
+        };
+        // the drawn wall stands up to the box's margin off the box
+        for drawn in [-0.05f32, 0.0, 0.05] {
+            assert!(answers(4.1 + drawn, 1.0, step, next).iter().all(|&lit| !lit), "party wall {drawn}");
+            assert!(answers(8.1 + drawn, -1.0, step, street).iter().all(|&lit| !lit), "outer wall {drawn}");
+        }
+        let bare = answers(8.15, -1.0, 0.0, street);
+        assert!(bare.contains(&true) && bare.contains(&false), "the fault, without the step");
     }
 
     #[test]

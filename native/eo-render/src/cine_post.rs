@@ -3010,6 +3010,26 @@ fn lut_bytes(lut: &[[f32; 3]]) -> Vec<u8> {
     out
 }
 
+/// A cut of the eye (`look::eye_jumped`'s level) as the exposure pass sees it: the highest since the
+/// last frame that was drawn.
+#[derive(Default)]
+struct Cut(Mutex<(u8, bool)>);
+
+impl Cut {
+    fn set(&self, level: u8) {
+        let mut c = self.0.lock().unwrap();
+        *c = (if c.1 { level } else { c.0.max(level) }, false);
+    }
+
+    fn level(&self) -> u8 {
+        self.0.lock().unwrap().0
+    }
+
+    fn drawn(&self) {
+        self.0.lock().unwrap().1 = true;
+    }
+}
+
 /// The pipeline, its layout, its uniforms and the grade's table.
 pub struct CineGpu {
     pub(crate) pipeline: wgpu::RenderPipeline,
@@ -3040,7 +3060,7 @@ pub struct CineGpu {
     /// (`--room-exposure`) how far the eye looks into a room from outside (0..1).
     doorway: Mutex<f32>,
     /// (`--room-exposure`) the eye jumped or turned right round since the last frame.
-    jumped: Mutex<u8>,
+    jumped: Cut,
     /// (`--indoor-white`) the balance toward the room's lamps: green's and blue's gain over red's
     /// (0: none).
     lamp_white: Mutex<[f32; 2]>,
@@ -3358,7 +3378,7 @@ impl CineGpu {
                 .collect()
         };
         let camera = camera_in.then(|| CameraGpu::new(device));
-        Self { pipeline, bgl, uniform, uniform_upstream, photo, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None), doorway: Mutex::new(0.0), jumped: Mutex::new(0), lamp_white: Mutex::new([0.0; 2]), clip_lens: Mutex::new(None) }
+        Self { pipeline, bgl, uniform, uniform_upstream, photo, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None), doorway: Mutex::new(0.0), jumped: Cut::default(), lamp_white: Mutex::new([0.0; 2]), clip_lens: Mutex::new(None) }
     }
 
     /// One bind group per post source (the HDR scene, the resolved history 0, 1).
@@ -3430,6 +3450,7 @@ impl CineGpu {
 
     /// (`--cine-camera`) as `encode_camera`, recording `lighting::Q_CINE_CAMERA` (or an empty span when off).
     pub(crate) fn encode_camera_timed(&self, enc: &mut wgpu::CommandEncoder, src: usize, lts: crate::lighting::Ts<'_>) {
+        self.jumped.drawn();
         if let Some(c) = &self.camera {
             c.encode_timed(enc, src, lts);
         } else {
@@ -3451,6 +3472,7 @@ impl CineGpu {
         sampler: &wgpu::Sampler,
         lts: crate::lighting::Ts<'_>,
     ) {
+        self.jumped.drawn();
         if let Some(c) = &self.camera {
             c.encode_view(enc, device, look, src, sky, sampler, &self.uniform, lts);
         } else {
@@ -3471,7 +3493,7 @@ impl CineGpu {
     }
 
     pub(crate) fn set_jumped(&self, jumped: u8) {
-        *self.jumped.lock().unwrap() = jumped;
+        self.jumped.set(jumped);
     }
 
     pub(crate) fn set_lamp_white(&self, gains: [f32; 2]) {
@@ -3618,7 +3640,7 @@ impl CineGpu {
             // opening, and how far a room's view out of its windows is held down
             u.cam10[3] = *self.doorway.lock().unwrap() * crate::natural_sky::room_exposure();
             let ev = |name: &str, dflt: u32| crate::lab::toggle_u32(name, dflt).min(300) as f32 / 100.0;
-            u.cam11 = [ev("door_meter_centi", 150), ev("door_lift_centi", 100), ev("window_hold_centi", 80), f32::from(*self.jumped.lock().unwrap())];
+            u.cam11 = [ev("door_meter_centi", 150), ev("door_lift_centi", 100), ev("window_hold_centi", 80), f32::from(self.jumped.level())];
             let [wg, wb] = *self.lamp_white.lock().unwrap();
             u.cam12 = [crate::natural_sky::room_local_exposure(), ev("local_out_centi", 0), wg, wb];
         }
@@ -5643,6 +5665,27 @@ mod clip_lens_tests {
             "const CAM_LOCAL_UNDER: vec2<f32> = vec2<f32>(2.0, 0.25);", "let z = own + f32(k) * 2.0 / f32(CAM_GRID_Z);"] {
             assert!(w.contains(part), "{part}");
         }
+    }
+
+    /// The cut reaches the frame that is drawn: updates that draw nothing (a view that settles, a
+    /// teleport's first pump) used to wipe it, and the exposure of the last place stayed.
+    #[test]
+    fn a_cut_lasts_until_a_frame_is_drawn() {
+        let cut = crate::cine_post::Cut::default();
+        cut.set(2);
+        for _ in 0..3 {
+            cut.set(0);
+            assert_eq!(cut.level(), 2, "nothing drawn yet");
+        }
+        cut.drawn();
+        assert_eq!(cut.level(), 2, "the frame that was drawn had it");
+        cut.set(0);
+        assert_eq!(cut.level(), 0, "one frame only");
+        cut.set(1);
+        cut.set(2);
+        assert_eq!(cut.level(), 2);
+        let src = include_str!("cine_post.rs");
+        assert_eq!(src.matches("\n        self.jumped.drawn();\n").count(), 2, "both ways the meter is drawn");
     }
 
     /// (`--room-exposure`) a cut: two readings far apart and a jumped eye, the meter is the

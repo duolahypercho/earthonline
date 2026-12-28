@@ -1832,6 +1832,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     let iv_eff_seal_sun = iv.seal_sun * (1.0 - iv_well_open);
 // sf:INTERIOR_VOLUMES&ENCLOSED_LIGHT+
     lk_outdoor_visibility = 1.0 - iv.seal_sky * (1.0 - iv_well_open);
+    lk_room_seal = iv.seal_sky;
 // sf:INTERIOR_VOLUMES+
     if (iv_has_deck_sky) {
         // Outside sky-sealed volumes (Coit, Salesforce, Transamerica, upper street well rim):
@@ -2984,6 +2985,12 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             scatter = mix(scatter, lk_rough_scatter(f0, dfg, rough), smoothstep(0.50, 0.52, rough));
         }
         indirect_response += s.metal * scatter;
+    }
+    // (`--true-sources`) In a shut room a rough metal mirrored a painted environment, and black
+    // once that was gone: it mirrors what stands round it, which the gather has (its irradiance
+    // over pi is a broad lobe's radiance). Nothing where nothing is gathered.
+    if (TRUE_SOURCES) {
+        indirect_response += fss * lk_gathered_metal(s.metal, rough, lk_room_seal);
     }
     var indirect_d = (irr / LK_PI) * indirect_response * ao_d;
 // sf:SURFACE_LIGHTING-
@@ -5432,4 +5439,13 @@ fn lk_city_night(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     // glass returns a little of it whatever the albedo
     rm_emit += light * 0.012;
     return light;
+}
+
+// How much of this point's sky the room round it shuts out (0 out of doors).
+var<private> lk_room_seal: f32 = 0.0;
+
+// The share of a surface's mirrored lobe taken from the gathered light: metals, from where the
+// lobe is broad (none of a mirror), in rooms the sky does not reach.
+fn lk_gathered_metal(metal: f32, rough: f32, seal: f32) -> f32 {
+    return metal * smoothstep(0.12, 0.24, rough) * smoothstep(0.5, 0.85, seal);
 }

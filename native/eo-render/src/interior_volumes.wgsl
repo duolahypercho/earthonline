@@ -93,6 +93,14 @@ fn iv_sealed_holds(i: u32, p: vec3<f32>, m: f32) -> bool {
     return oe.z > 0.0 && oe.w > 0.0 && all(q >= vec2<f32>(-m)) && all(q <= oe.zw + vec2<f32>(m));
 }
 
+// Where a surface is: the air before it. A point of a wall stands on the edge of the rooms' boxes,
+// so rounding can put its pixels now in the room, now in the next one or outside, each with that
+// space's lamps.
+const IV_AIR_M: f32 = 0.1;
+fn iv_air(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    return p + n * IV_AIR_M;
+}
+
 // the first sealed volume holding `p`, or -1
 fn iv_room_at(p: vec3<f32>) -> i32 {
     let n = iv_count();
@@ -158,25 +166,41 @@ fn iv_through_opening(i: u32, a: vec3<f32>, b: vec3<f32>) -> bool {
         && up >= f32(tall >> 12u) / 4095.0 && up <= f32(tall & 4095u) / 4095.0;
 }
 
+// The volumes whose lamps light a surface at `p` in `room` with no opening between, a bit each
+// (at most 32, interior_volumes.rs `MAX_INTERIOR_VOLUMES`): the room, its other parts, what else holds `p`.
+fn iv_room_parts(room: i32, p: vec3<f32>) -> u32 {
+    if (room < 0) {
+        return 0u;
+    }
+    let r = u32(room);
+    var parts = 1u << r;
+    for (var i = 0u; i < iv_count(); i = i + 1u) {
+        if (i != r && (iv_same_room(r, i, p.y) || iv_sealed_holds(i, p, 0.05))) {
+            parts = parts | (1u << i);
+        }
+    }
+    return parts;
+}
+
 // A surface in a sealed room takes its room's lamps, and another's only through the openings.
 // Outside every room, a room's own fitting (`practical`) comes out through the openings only;
 // other lamps pass.
-fn iv_lamp_shares(room: i32, p: vec3<f32>, lamp: vec3<f32>, practical: bool) -> bool {
+// `parts` is `iv_room_parts(room, p)`, asked once a surface: a station hall of 30 boxes under 64
+// lamps read every box for every lamp of every pixel.
+fn iv_lamp_shares(room: i32, parts: u32, p: vec3<f32>, lamp: vec3<f32>, practical: bool) -> bool {
     if (room < 0) {
         if (!practical) { return true; }
         let home = iv_room_at(lamp);
         return home < 0 || iv_through_opening(u32(home), lamp, p);
     }
-    let r = u32(room);
-    if (iv_sealed_holds(r, lamp, 0.1)) {
-        return true;
-    }
-    for (var i = 0u; i < iv_count(); i = i + 1u) {
-        if (i != r && iv_sealed_holds(i, lamp, 0.1) && (iv_same_room(r, i, p.y) || iv_sealed_holds(i, p, 0.05))) {
+    var left = parts;
+    while (left != 0u) {
+        if (iv_sealed_holds(firstTrailingBit(left), lamp, 0.1)) {
             return true;
         }
+        left = left & (left - 1u);
     }
-    if (!iv_through_opening(r, p, lamp)) {
+    if (!iv_through_opening(u32(room), p, lamp)) {
         return false;
     }
     let home = iv_room_at(lamp);
