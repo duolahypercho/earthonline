@@ -1700,7 +1700,8 @@ fn apply_faregate_tap(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) 
         * ((0.015 - sk.pos[Side::Left.j("Toe0")].y).clamp(0.0, 0.005)
             + (0.015 - sk.pos[Side::Right.j("Toe0")].y).clamp(0.0, 0.005));
     // Slight forward + right weight transfer onto the lead foot as the commuter reaches to tap.
-    let target_pelv = Vec3::new(-0.024 * tap, sk.pos[pelv].y + toe_lift - 0.012 * tap, 0.045 * tap);
+    // (and 1 cm down for the stride's stance: at the bind's height the front leg is too short)
+    let target_pelv = Vec3::new(-0.024 * tap, sk.pos[pelv].y + toe_lift - 0.010 - 0.006 * tap, 0.045 * tap);
     translate_all(p, target_pelv - p[pelv]);
     rotate_deg(sk, p, q, pelv, Vec3::Y, -4.0 * tap);
 
