@@ -10476,9 +10476,10 @@ mod tests {
     /// staggered lines and evening footfall, the traffic by street class, 600
     /// warm-up steps, then 900 steps fed through the feed (the drawn street as the
     /// ground, the bodies kept apart) with the play look's cooked library. Every 150
-    /// steps the simulation's records and the feed's instances are hashed; the
-    /// expected fingerprints come from clean main `cf1c3826`, which includes
-    /// the intersection, lane and trapped-walker corrections in `d59a616d`.
+    /// steps the simulation's records and the feed's instances are hashed. The
+    /// simulation's expected fingerprints are those of main `7dcb22fa`, run on its
+    /// own. The feed's are of the MetaHuman residents: the people main drew before
+    /// them are gone, so there is no older picture to hold them to.
     /// The traffic corrections are off here too, as with `--no-osm-way-tags`,
     /// `--no-traffic-lane-openings` and `--no-traffic-recycle-spread`: they are
     /// passed to the loaders and the region rather than set process-wide, so the
@@ -10559,12 +10560,12 @@ mod tests {
             }
         }
         let want: [(usize, u64, u64); 6] = [
-            (150, 0x295f0cf9c4538901, 0xefbb85602ca17a13),
-            (300, 0x863701cb140d6422, 0x681e7c85a2cf0bfe),
-            (450, 0x813ad9c0adbb12a5, 0x54a7b490c08a4de0),
-            (600, 0x3e99aeee56f5a82f, 0x6d5a5d34cced8838),
-            (750, 0xfd7db3d1bb766d68, 0x704f4f295e9b8ee4),
-            (900, 0x607656628eea44cf, 0x0ff6c5c7cd44cf19),
+            (150, 0x44f7bf2913b3ae57, 0x448d7e0ca0f33ab3),
+            (300, 0x07b508439fef081b, 0x06c4661c34d3fb9a),
+            (450, 0xdeb901433b7b2474, 0x3c6c580329f2910c),
+            (600, 0xdf595afa4c8b2486, 0x5b2dcfdb4f580c55),
+            (750, 0xde647215a5e490bd, 0x2fa427c2d8a3381e),
+            (900, 0x8613b4e94075ecce, 0xdf9768db169bd5fd),
         ];
         assert_eq!(got, want, "with the switches off the play look's population runs and draws as on main");
     }
