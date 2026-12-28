@@ -35,7 +35,7 @@ pub const REALISTIC_GAIT_COOK_VERSION: u32 = 1;
 /// (`--no-corridor-life`) Bump when SF corridor human atlas calibration or slope/stair/carry gaits change.
 pub const CORRIDOR_LIFE_COOK_VERSION: u32 = 2;
 /// Bump when the cooked layout or the cook changes.
-pub const COOK_VERSION: u32 = 10; // Only the neutral animation rig is cached. Private meshes load afterwards.
+pub const COOK_VERSION: u32 = 11; // (11: soles flat, heads level on the cast.) Only the neutral animation rig is cached. Private meshes load afterwards.
 const MAGIC: &[u8; 4] = b"EOAL";
 /// People tiers in LOD slot order.
 pub const PERSON_TIERS: [&str; LODS] = ["hero", "near", "mid", "far"];

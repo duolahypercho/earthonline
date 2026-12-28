@@ -10,7 +10,11 @@
 //! disocclusion; the neighbourhood clip still bounds what the history adds.
 //! Only at an edge that stands still in the world (`moving`, the resolve's own measure):
 //! behind a walker or a car the background is newly seen, and its old texel is the walker.
-//! Kept there, a passing head left its outlines on the night sky for two seconds.
+//!
+//! And sky that something has just left starts afresh, also under a still camera: the
+//! resolve knew a new class only by the camera's speed, so behind a passing head the sky
+//! began at the noise's dark end (`h = mu - 1.65 sigma`) and took two seconds to clear. A wire
+//! the jitter misses for a frame is no such thing: it holds the thin-detail lock (`--tsr`).
 //!
 //! The resolve's text is patched only with the switch on or in the lab. Lab
 //! toggle `edge_history` (percent, on from 50).
@@ -43,6 +47,9 @@ const CLASS: &str = "if (prev_sky != cur_sky) {";
 const DIST_ARM: &str = "} else if (!cur_sky) {";
 const DIST_TEST: &str = "smoothstep(0.14, 0.35, rel_err) * smoothstep(0.25, 1.2, speed)";
 
+/// (the `--tsr` path's line for a texel of another class)
+const LEFT: &str = "geom_disocc = max(geom_disocc, smoothstep(0.35, 1.5, speed));";
+
 /// sky_resolve.wgsl with the edges' rule (`on`), or as it is.
 pub(crate) fn patch(resolve: &str, on: bool) -> Cow<'_, str> {
     if !on {
@@ -52,6 +59,7 @@ pub(crate) fn patch(resolve: &str, on: bool) -> Cow<'_, str> {
     let kept = [CLASS, DIST_ARM, DIST_TEST].iter().filter(|a| resolve.contains(**a)).count();
     debug_assert!(kept == 3 || kept == 0, "sky_resolve.wgsl lost an edge-history anchor");
     let text = resolve
+        .replace(LEFT, "geom_disocc = max(geom_disocc, max(smoothstep(0.35, 1.5, speed), eh_left(ha, dist, best_d, prev_lock)));")
         .replace(CLASS, "if (prev_sky != cur_sky && !eh_class(prev_sky, best_d, d_min, moving)) {")
         .replace(DIST_ARM, "} else if (!cur_sky && !prev_sky) {")
         .replace(DIST_TEST, "smoothstep(0.14, 0.35, rel_err) * smoothstep(0.25, 1.2, speed) * eh_far(prev_dist, dist, d, best_d, d_min, moving)");
@@ -70,6 +78,13 @@ const EH_STILL: f32 = 0.01;
 // Whether a neighbour holds the history's class (reverse depth: 0 is sky).
 fn eh_class(prev_sky: bool, best_d: f32, d_min: f32, moving: f32) -> bool {
     return eh_on() && moving <= EH_STILL && select(best_d > 0.0, d_min <= 0.0, prev_sky);
+}
+
+// 1 for sky whose old texel was a surface that is gone from the whole neighbourhood, unless
+// that texel was a still thin detail (its lock, 0..1), which the jitter may miss for a frame.
+const EH_LOCKED: f32 = 0.02;
+fn eh_left(old: f32, dist: f32, best_d: f32, lock: f32) -> f32 {
+    return select(0.0, 1.0, eh_on() && dist < 0.0 && best_d <= 0.0 && old >= 2.0 && old <= 60000.0 && lock < EH_LOCKED);
 }
 
 // 0 where the history's distance lies between the nearest and farthest surfaces of an edge
@@ -112,11 +127,39 @@ mod tests {
         }
     }
 
+    /// A still camera, and a head that has just left this pixel: how dark the sky is after so
+    /// many frames, in standard deviations of its noise (the `--tsr` path's own numbers).
+    #[test]
+    fn sky_a_head_has_left_is_clear_at_once() {
+        let on = patch(crate::wgsl!("sky_resolve.wgsl"), true).into_owned();
+        assert_eq!(on.matches("eh_left(ha, dist, best_d, prev_lock)").count(), 1);
+        let ramp = |a: f32, b: f32, x: f32| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let after = |left: f32, frames: usize| {
+            // (the head's own pixels: `moving` 1, so 0.75 of the confidence and a tenth a frame)
+            let (mut conf, mut dark) = (0.4f32, f32::MAX);
+            for k in 0..frames {
+                let gone = if k == 0 { left } else { 0.0 };
+                conf *= 1.0 - gone;
+                let gamma = 1.65 + (0.72 - 1.65) * gone;
+                let fresh = 1.0 / (conf * 10.0 + 1.0) * (1.0 - ramp(0.35, 0.85, conf));
+                let a = 0.06f32.max(fresh.min(0.85));
+                dark = dark.min(gamma) * (1.0 - (a + (0.85 - a) * gone));
+                conf = (conf + 0.1).min(1.0);
+            }
+            dark
+        };
+        assert!(after(0.0, 15) > 0.45, "without the rule half a second shows it: {}", after(0.0, 15));
+        assert!(after(1.0, 1) < 0.15 && after(1.0, 3) < 0.05, "{} {}", after(1.0, 1), after(1.0, 3));
+    }
+
     #[test]
     fn edge_history_off_is_as_it_was_and_on_validates() {
         let raw = crate::wgsl!("sky_resolve.wgsl");
         assert_eq!(patch(raw, false), raw);
-        for anchor in [CLASS, DIST_ARM, DIST_TEST] {
+        for anchor in [CLASS, DIST_ARM, DIST_TEST, LEFT] {
             assert!(raw.contains(anchor), "{anchor}");
         }
         assert_eq!(raw.matches(CLASS).count(), raw.matches(DIST_ARM).count());

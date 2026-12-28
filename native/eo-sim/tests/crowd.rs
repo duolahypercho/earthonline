@@ -1202,7 +1202,7 @@ fn transit_platform_riders_wait_facing_track_and_stay_inside_curb() {
 #[test]
 fn scenic_waterfront_strollers_pause_facing_view_and_civic_marketplace_boosts_footfall() {
     use eo_sim::consts::{FootActivity, WalkwayRole, footway_density_with};
-    let std_act = FootActivity { shops: 0.0, night: 0.0, storeys: 0.0, place: 1.0, shop_fronts: 0, role: WalkwayRole::Standard, view_side: 0, deck_height_m: 0.0 };
+    let std_act = FootActivity { shops: 0.0, night: 0.0, storeys: 0.0, place: 1.0, shop_fronts: 0, role: WalkwayRole::Standard, view_side: 0, deck_height_m: 0.0, hall: false };
     let wf_act = FootActivity { role: WalkwayRole::ScenicWaterfront, view_side: 1, ..std_act };
     let mk_act = FootActivity { shops: 0.9, shop_fronts: u64::MAX, role: WalkwayRole::CivicMarketplace, view_side: 1, ..std_act };
     let pf_act = FootActivity { role: WalkwayRole::TransitPlatform, view_side: 1, ..std_act };
@@ -1259,7 +1259,7 @@ fn scenic_waterfront_strollers_pause_facing_view_and_civic_marketplace_boosts_fo
 #[test]
 fn market_counter_shoppers_browse_facing_stalls_and_parties_do_not_clone_phone_calls() {
     use eo_sim::consts::{Activity, FootActivity, MARKET_COUNTER_LATERAL_LIMIT_M, WalkwayRole, footway_density_with};
-    let std_act = FootActivity { shops: 0.0, night: 0.0, storeys: 0.0, place: 1.0, shop_fronts: 0, role: WalkwayRole::Standard, view_side: 0, deck_height_m: 0.0 };
+    let std_act = FootActivity { shops: 0.0, night: 0.0, storeys: 0.0, place: 1.0, shop_fronts: 0, role: WalkwayRole::Standard, view_side: 0, deck_height_m: 0.0, hall: false };
     let ctr_act = FootActivity { shops: 1.0, shop_fronts: u64::MAX, role: WalkwayRole::MarketCounter, view_side: -1, ..std_act };
     assert!(footway_density_with(1.15, ctr_act, 13.0, true) > footway_density_with(1.15, std_act, 13.0, true) * 2.0);
 

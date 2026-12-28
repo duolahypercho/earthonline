@@ -1529,12 +1529,20 @@ fn retarget_standing(source: &BipSkeleton, target: &BipSkeleton, frames: &mut [P
         match parent {
             0 if joint != 1 => continue,
             3 if joint != 4 => continue,
-            5 if joint != 6 => continue,
+            // (the head's children are its features, set elsewhere in every rig: it keeps the
+            // clip's own turn, or everybody looks 35 degrees down)
+            5 => continue,
             12 | 31 if joint != parent + 7 => continue,
             _ => {}
         }
-        let from = target.pos[joint] - target.pos[parent];
-        let to = source.pos[joint] - source.pos[parent];
+        let mut from = target.pos[joint] - target.pos[parent];
+        let mut to = source.pos[joint] - source.pos[parent];
+        if FEET[..2].contains(&JOINTS[parent].0) {
+            // Both binds stand flat on their soles, whatever the height of the ball joint in
+            // the shoe (2 mm in the clips, 43 mm in the cast): match the heading alone, or
+            // everybody who stands or sits is on tiptoe.
+            (from.y, to.y) = (0.0, 0.0);
+        }
         if let (Some(a), Some(b)) = (from.try_normalize(), to.try_normalize()) {
             align[parent] = Quat::from_rotation_arc(a, b);
         }
@@ -1546,9 +1554,20 @@ fn retarget_standing(source: &BipSkeleton, target: &BipSkeleton, frames: &mut [P
             pose.dq[j] = (q[j] * source.rot[j].inverse() * align[j]).normalize();
         }
         pose.solve_fk(&bind);
-        for hip in [47, 51] {
+        let feet = [47usize, 51].map(|hip| (hip, target.pos[hip + 2] + (p[hip + 2] - source.pos[hip + 2]) * scale));
+        // Shorter legs reach the clip's own footing from a lower hip, or the sole floats
+        // (somebody who leans on a wall with both feet out in front).
+        let drop = feet.map(|(hip, foot)| {
+            let leg = target.pos[hip].distance(target.pos[hip + 1]) + target.pos[hip + 1].distance(target.pos[hip + 2]);
+            let to = pose.pos[hip] - foot;
+            to.y - ((leg * 0.994).powi(2) - to.x * to.x - to.z * to.z).max(0.0).sqrt()
+        });
+        let drop = drop[0].max(drop[1]).clamp(0.0, 0.04);
+        for at in &mut pose.pos {
+            at.y -= drop;
+        }
+        for (hip, foot) in feet {
             let ankle = hip + 2;
-            let foot = target.pos[ankle] + (p[ankle] - source.pos[ankle]) * scale;
             let pole = p[hip + 1] - p[hip];
             let rotation = pose.dq[ankle];
             crate::pose_pool::solve_two_bone_ik(&mut pose, hip, hip + 1, ankle, foot, pole);
@@ -1628,6 +1647,55 @@ pub(crate) mod tests {
         let finger = J_L_HAND + 7;
         assert!(rotations[J_L_HAND].angle_between(frame.dq[J_L_HAND]) < 1e-4);
         assert!(positions[finger].distance(positions[J_L_HAND]) > 0.05);
+    }
+
+    /// The clips' ball joint lies at the sole, the cast's in the shoe: a flat foot stays flat.
+    #[test]
+    fn a_flat_foot_is_flat_on_the_other_bind() {
+        use crate::pose_pool::{BipPose, J_L_FOOT, J_R_FOOT};
+        let target = test_bind();
+        let mut source = target.clone();
+        for ankle in [J_L_FOOT, J_R_FOOT] {
+            source.pos[ankle + 1].y = 0.002;
+        }
+        let bind: Vec<_> = source.pos.iter().map(|v| v.to_array()).collect();
+        let stand = BipPose::bind(&bind);
+        let mut frames = [(stand.pos.to_vec(), stand.dq.iter().zip(&source.rot).map(|(d, r)| *d * *r).collect::<Vec<_>>())];
+        retarget_standing(&source, &target, &mut frames).unwrap();
+        for ankle in [J_L_FOOT, J_R_FOOT] {
+            let (toe, want) = (frames[0].0[ankle + 1].y, target.pos[ankle + 1].y);
+            assert!((toe - want).abs() < 0.005, "the ball of the foot at {toe:.3} m, flat it is {want:.3}");
+        }
+        assert!(lift_of(&target, &frames).abs() < 0.005, "nobody is lifted onto the toes");
+    }
+
+    /// The cast's own clips on the cast's own bind: who stands looks where the clip looks and
+    /// has both heels on the floor.
+    #[test]
+    fn the_cast_stands_flat_and_looks_ahead() {
+        use crate::motion::{Manifest, ROLES, clip_file, load_rb_clip, rest_nodes};
+        let Some(root) = eo_data::external::PEOPLE_MOTIONS.root() else {
+            eprintln!("no motion clips here, nothing checked");
+            return;
+        };
+        let clips = Manifest::clips().unwrap();
+        let rest = clips.read(&root, &clip_file("f-idle-neutral-01")).unwrap();
+        let source = BipSkeleton::from_motion_nodes(rest_nodes(&crate::packed_glb::Glb::parse(&rest).unwrap())).unwrap();
+        let cast = crate::humans::bind();
+        let head = JOINTS.iter().position(|(b, _)| *b == "Bip01 Head").unwrap();
+        let down = |frames: &[Pose], sk: &BipSkeleton| {
+            let ahead = frames[4].1[head] * sk.rot[head].inverse() * Vec3::Z;
+            (-ahead.y).asin().to_degrees()
+        };
+        for role in ROLES.iter().filter(|r| r.name != "sit") {
+            let clip = load_rb_clip(&root, &clips, role.female).unwrap();
+            let own = clip_frames(&source, &clip, role, 9).unwrap();
+            let mut on_cast = own.clone();
+            retarget_standing(&source, &cast, &mut on_cast).unwrap();
+            let (want, got, lift) = (down(&own, &source), down(&on_cast, &cast), lift_of(&cast, &on_cast));
+            assert!((got - want).abs() < 2.0, "{}: looks {got:.0} degrees down, the clip {want:.0}", role.name);
+            assert!(lift.abs() < 0.012, "{}: stands {lift:.3} m up on its toes", role.name);
+        }
     }
 
     pub(crate) fn test_bind() -> BipSkeleton {
