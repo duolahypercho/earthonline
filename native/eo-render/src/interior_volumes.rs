@@ -132,6 +132,11 @@ pub(crate) fn interior_bounds(active: &[InteriorVolume]) -> InteriorBounds {
     rows
 }
 
+/// How far past a room's side to look for what stands there, m.
+const PAST_M: f32 = 0.3;
+/// What rounding leaves between two pieces that meet, m.
+const SEAM_M: f32 = 0.005;
+
 /// The height over a floor that every standing eye is under, m.
 const UNDER_CEILING_M: f32 = 2.2;
 
@@ -144,11 +149,14 @@ pub fn eye_share(rooms: &[InteriorVolume], eye: [f32; 3], street: Option<f32>) -
         let p = [eye[0], v.y_bounds_flags[1] + up, eye[2]];
         rooms.iter().any(|r| r.contains(p))
     });
-    let share = |v: &InteriorVolume| match v.meter_share(eye) {
-        s if s > 0.0 && from_above(v) => s * v.from_above(eye),
-        s => s,
+    // (pieces of one deck end to end: from one into the next is no way out)
+    let share = |(i, v): (usize, &InteriorVolume)| {
+        match v.share_by(eye, |p| rooms.iter().enumerate().any(|(k, r)| k != i && r.contains(p))) {
+            s if s > 0.0 && from_above(v) => s * v.from_above(eye),
+            s => s,
+        }
     };
-    rooms.iter().map(share).fold(0.0, f32::max)
+    rooms.iter().enumerate().map(share).fold(0.0, f32::max)
 }
 
 impl InteriorVolume {
@@ -345,17 +353,44 @@ impl InteriorVolume {
     /// (`--indoor-meter`) How far the camera's meter takes the light in here for the street's: 0
     /// outside, 1 from a step in from every open side.
     pub fn meter_share(&self, eye: [f32; 3]) -> f32 {
-        if !self.contains(eye) {
+        self.share_by(eye, |_| false)
+    }
+
+    /// The same, where `goes_on` says of a point past one of the open sides whether it is covered too.
+    fn share_by(&self, eye: [f32; 3], goes_on: impl Fn([f32; 3]) -> bool) -> f32 {
+        let [x, z] = self.world_to_local([eye[0], eye[2]]);
+        let [floor, top, ..] = self.y_bounds_flags;
+        let [.., w, d] = self.origin_extent;
+        // (a hair over the sides: two pieces end to end leave no gap between them)
+        let on = |at: f32, end: f32| (-SEAM_M..=end + SEAM_M).contains(&at);
+        if !on(x, w) || !on(z, d) || !(floor..=top).contains(&eye[1]) {
             return 0.0;
         }
-        let [x, z] = self.world_to_local([eye[0], eye[2]]);
-        let [.., w, d] = self.origin_extent;
-        let open = self.portal_rect[2].max(0.0).round() as u32;
-        [(IV_PORTAL_FRONT, z), (IV_PORTAL_BACK, d - z), (IV_PORTAL_LEFT, x), (IV_PORTAL_RIGHT, w - x)]
+        let declared = self.portal_rect[2].max(0.0).round() as u32 & IV_SIDES;
+        // An arcade, a canopy, a deck under a deck: no wall and no door, so every side is a way out,
+        // and one is in it as far as its light is (`weight_for`'s fade).
+        let bare = declared == 0 && !self.walled();
+        let step = if bare { self.y_bounds_flags[3].max(crate::indoor_meter::STEP_M).min(w.min(d) * 0.25) } else { crate::indoor_meter::STEP_M };
+        let open = if bare { IV_SIDES } else { declared };
+        [(IV_PORTAL_FRONT, z, [x, -PAST_M]), (IV_PORTAL_BACK, d - z, [x, d + PAST_M]), (IV_PORTAL_LEFT, x, [-PAST_M, z]), (IV_PORTAL_RIGHT, w - x, [w + PAST_M, z])]
             .into_iter()
-            .filter(|(side, _)| open & side != 0)
-            .map(|(_, m)| eo_look::math::smoothstep(0.0, f64::from(crate::indoor_meter::STEP_M), f64::from(m)) as f32)
+            .filter(|(side, m, past)| open & side != 0 && *m < step && !self.to_world(*past).is_some_and(|[x, z]| goes_on([x, eye[1], z])))
+            .map(|(_, m, _)| eo_look::math::smoothstep(0.0, f64::from(step), f64::from(m)) as f32)
             .fold(1.0, f32::min)
+    }
+
+    /// Local `(lx, lz)` to world XZ: the inverse of `inv_basis`.
+    fn to_world(&self, [lx, lz]: [f32; 2]) -> Option<[f32; 2]> {
+        let [a, b, c, e] = self.inv_basis;
+        let det = a * e - b * c;
+        (det.abs() >= 1e-9).then(|| [self.origin_extent[0] + (e * lx - b * lz) / det, self.origin_extent[1] + (a * lz - c * lx) / det])
+    }
+
+    /// Whether walls close it all round and light and eye leave it by none: both seals whole, no side
+    /// declared open, no roof that lets light in (a station's level).
+    fn walled(&self) -> bool {
+        let both = IV_SEAL_SUN | IV_SEAL_SKY;
+        self.portal_rect[2].max(0.0).round() as u32 == 0 && self.flags() & both == both
     }
 
     /// How far down from its top an eye has come in, 0..1: by a stair through the ceiling one is in
@@ -380,18 +415,13 @@ impl InteriorVolume {
         if eye[1] > self.y_bounds_flags[1] && (0.0..=w).contains(&x) && (0.0..=d).contains(&z) {
             return 0.0;
         }
-        // local to world: the inverse of `inv_basis`
-        let [a, b, c, e] = self.inv_basis;
-        let det = a * e - b * c;
-        if det.abs() < 1e-9 || w <= 0.0 || d <= 0.0 {
+        if w <= 0.0 || d <= 0.0 {
             return 0.0;
         }
-        let (lx, lz) = (x.clamp(0.0, w), z.clamp(0.0, d));
-        let p = [
-            self.origin_extent[0] + (e * lx - b * lz) / det,
-            eye[1].clamp(self.y_bounds_flags[0], self.y_bounds_flags[1]),
-            self.origin_extent[1] + (a * lz - c * lx) / det,
-        ];
+        let Some([px, pz]) = self.to_world([x.clamp(0.0, w), z.clamp(0.0, d)]) else {
+            return 0.0;
+        };
+        let p = [px, eye[1].clamp(self.y_bounds_flags[0], self.y_bounds_flags[1]), pz];
         let to = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
         let dist = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
         if dist >= 6.0 {

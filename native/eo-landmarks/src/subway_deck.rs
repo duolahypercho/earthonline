@@ -54,9 +54,9 @@ use std::collections::BTreeMap;
 
 /// The blockout's grid cell, game metres (a resolution, not a measured value).
 pub const CELL_M: f64 = 0.5;
-/// The collision guard along platform edges, open stairwells and ramp sides, m over the walking surface
-/// (the decks' `GUARD_COLLIDE_M`: more than a jump plus the auto-step).
-const GUARD_M: f64 = 1.6;
+/// The top rail along open stairwells and ramp sides, m over the walking surface. Their collision goes on
+/// over it for a body alone, and along a platform's edge, where nothing is drawn, it is all of it (`B::guard_over`).
+const GUARD_M: f64 = crate::access::GUARD_M;
 /// A ramp's end landing when no floor meets it within `REACH_M`, m along the ramp's run.
 const LANDING_M: f64 = 1.5;
 /// How far a ramp end steps straight on to meet a floor (a passage), m: the
@@ -1515,13 +1515,14 @@ pub fn build(station: &Station, dims: &Dimensions, street_y: &dyn Fn(f64, f64) -
             if bed[o] {
                 let ty = trackbed_y[&l];
                 b.m("interior").quad([a[0], ty, a[1]], [c[0], ty, c[1]], [c[0], y, c[1]], [a[0], y, a[1]], WALL);
-                b.wall_over([a[0], y, a[1]], [c[0], y, c[1]], 0.2, GUARD_M);
+                b.guard_over([a[0], y, a[1]], [c[0], y, c[1]], 0.2, 0.0);
                 tracks.push([a[0], a[1], c[0], c[1]]);
             } else if open[o] && !at_mouth(l, a, c) {
                 if idx + 1 < levels.len() {
                     b.m("interior").quad([a[0], under, a[1]], [c[0], under, c[1]], [c[0], y, c[1]], [a[0], y, a[1]], WALL);
+                    b.wall(a, c, under, y);
                 }
-                b.wall_over([a[0], y, a[1]], [c[0], y, c[1]], 0.2, GUARD_M);
+                b.guard_over([a[0], y, a[1]], [c[0], y, c[1]], 0.2, GUARD_M);
                 wells.push([a[0], a[1], c[0], c[1]]);
             }
         }
@@ -1851,8 +1852,8 @@ pub fn build(station: &Station, dims: &Dimensions, street_y: &dyn Fn(f64, f64) -
             let (pl, pr) = ([p[0] + n[0], p[1], p[2] + n[1]], [p[0] - n[0], p[1], p[2] - n[1]]);
             let (ql, qr) = ([q[0] + n[0], q[1], q[2] + n[1]], [q[0] - n[0], q[1], q[2] - n[1]]);
             b.walk_quad(pl, pr, qr, ql);
-            b.wall_over(pl, ql, 0.2, GUARD_M);
-            b.wall_over(pr, qr, 0.2, GUARD_M);
+            b.guard_over(pl, ql, 0.2, GUARD_M);
+            b.guard_over(pr, qr, 0.2, GUARD_M);
             if r.upper < 0 {
                 flight(&mut b, p, q, half, r.kind == "escalator", dims.get("stairHandrailHeight")?);
             }
@@ -2363,11 +2364,22 @@ fn add_concourse_infra_collision(b: &mut B, infra: &ConcourseInfra) {
     let y0 = infra.level_y - 0.2;
     let y1 = infra.level_y + 2.2;
     let booth_y1 = infra.level_y + 2.6;
-    let wall_box = |b: &mut B, c: [f64; 2], ax_u: [f64; 2], ax_v: [f64; 2], hu: f64, hv: f64, bot: f64, top: f64| {
+    let ring_of = |c: [f64; 2], ax_u: [f64; 2], ax_v: [f64; 2], hu: f64, hv: f64| {
         let pt = |su: f64, sv: f64| [c[0] + ax_u[0] * su + ax_v[0] * sv, c[1] + ax_u[1] * su + ax_v[1] * sv];
-        let ring = [pt(-hu, -hv), pt(hu, -hv), pt(hu, hv), pt(-hu, hv)];
+        [pt(-hu, -hv), pt(hu, -hv), pt(hu, hv), pt(-hu, hv)]
+    };
+    let wall_box = |b: &mut B, c: [f64; 2], ax_u: [f64; 2], ax_v: [f64; 2], hu: f64, hv: f64, bot: f64, top: f64| {
+        let ring = ring_of(c, ax_u, ax_v, hu, hv);
         for k in 0..4 {
             b.wall(ring[k], ring[(k + 1) % 4], bot, top);
+        }
+    };
+    // a gate's cabinet, and over it what keeps a jump from clearing it
+    let cabinet = |b: &mut B, c: [f64; 2], g: &FareGate, hu: f64, hv: f64| {
+        let ring = ring_of(c, g.paid_dir, g.across_dir, hu, hv).map(|p| [p[0], infra.level_y, p[1]]);
+        for k in 0..4 {
+            b.wall_over(ring[k], ring[(k + 1) % 4], infra.level_y - y0, GUARD_M);
+            b.unseen_over(ring[k], ring[(k + 1) % 4], GUARD_M, y1 - infra.level_y);
         }
     };
     for fl in &infra.fare_lines {
@@ -2383,11 +2395,11 @@ fn add_concourse_infra_collision(b: &mut B, infra: &ConcourseInfra) {
         for (idx, g) in fl.gates.iter().enumerate() {
             let off_lo = -(g.lane_w * 0.5 + hc_w);
             let c_lo = [g.center[0] + g.across_dir[0] * off_lo, g.center[1] + g.across_dir[1] * off_lo];
-            wall_box(b, c_lo, g.paid_dir, g.across_dir, hc_d, hc_w, y0, y1);
+            cabinet(b, c_lo, g, hc_d, hc_w);
             if idx + 1 == fl.gates.len() {
                 let off_hi = g.lane_w * 0.5 + hc_w;
                 let c_hi = [g.center[0] + g.across_dir[0] * off_hi, g.center[1] + g.across_dir[1] * off_hi];
-                wall_box(b, c_hi, g.paid_dir, g.across_dir, hc_d, hc_w, y0, y1);
+                cabinet(b, c_hi, g, hc_d, hc_w);
             }
         }
         // 4. Clipper Ticket Vending Machines (solid 4-wall cabinets on the unpaid side)

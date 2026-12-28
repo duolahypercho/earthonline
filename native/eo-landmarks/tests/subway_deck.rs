@@ -156,7 +156,7 @@ fn crosses(p: [f64; 3], q: [f64; 3], t: &[[f64; 3]; 3]) -> bool {
 }
 
 fn blocked(b: &StationBuild, p: [f64; 3], q: [f64; 3]) -> bool {
-    b.deck.barrier.iter().any(|t| crosses(p, q, t))
+    b.deck.barrier.iter().chain(&b.deck.guard).any(|t| crosses(p, q, t))
 }
 
 #[test]
@@ -723,12 +723,12 @@ fn concourse_infra_seals_paid_zone_with_zero_bypass_around_faregates() {
     let to_xz = |qu: f64, qv: f64| [o[0] + qu * u[0] + qv * v[0], o[1] + qu * u[1] + qv * v[1]];
     let to_uv = |p: [f64; 2]| [(p[0] - o[0]) * u[0] + (p[1] - o[1]) * u[1], (p[0] - o[0]) * v[0] + (p[1] - o[1]) * v[1]];
 
-    // Extract 2D wall segments from b.deck.barrier that span concourse walking height (y + 0.5 .. y + 1.5)
+    // Extract 2D wall segments from what holds a body (b.deck.barrier and guard) that span y + 0.5 .. y + 1.0 (a rail's drawn part stands to 1.067, its guard on it)
     let mut static_walls: Vec<([f64; 2], [f64; 2])> = vec![];
-    for t in &b.deck.barrier {
+    for t in b.deck.barrier.iter().chain(&b.deck.guard) {
         let lo = t[0][1].min(t[1][1]).min(t[2][1]);
         let hi = t[0][1].max(t[1][1]).max(t[2][1]);
-        if lo > y + 0.5 || hi < y + 1.5 {
+        if lo > y + 0.5 || hi < y + 1.0 {
             continue;
         }
         // Horizontal span of this vertical wall triangle

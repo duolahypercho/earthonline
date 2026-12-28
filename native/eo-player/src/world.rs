@@ -256,6 +256,8 @@ pub struct DeckPart {
     pub building_floor: bool,
     pub walk: Vec<[[f64; 3]; 3]>,
     pub barrier: Vec<[[f64; 3]; 3]>,
+    /// The guards over the drawn rails: solid to a body, and nothing to the camera (`GUARD_USER_DATA`).
+    pub guard: Vec<[[f64; 3]; 3]>,
 }
 
 impl From<&eo_landmarks::promenade::Surfaces> for DeckPart {
@@ -1182,6 +1184,12 @@ pub struct CollisionWorld {
 const MOVABLE_USER_DATA: u128 = 0x4d4f_5645; // "MOVE"
 /// A movable box a camera sees through: a fare gate's clear leaf.
 const CLEAR_USER_DATA: u128 = 0x434c_4541; // "CLEA"
+const GUARD_USER_DATA: u128 = 0x4755_5244; // "GURD"
+
+/// The camera looks through it: a clear leaf, and a guard over its drawn rail.
+fn unseen(c: &Collider) -> bool {
+    c.user_data == CLEAR_USER_DATA || c.user_data == GUARD_USER_DATA
+}
 
 /// The pace at which a body steps out of the way of a leaf it asked for (m/s).
 pub const GIVE_WAY_MPS: f64 = 0.8;
@@ -1340,20 +1348,24 @@ pub(crate) fn wheel_supports_contact(_: ColliderHandle, collider: &Collider) -> 
     !collider.collision_groups().memberships.contains(layer::VERTICAL_FACE)
 }
 
-/// The decks' colliders: per part a walkable trimesh (STREET) and a barrier
-/// trimesh (WORLD), each about its own centre (f32 holds the city to a millimetre).
+/// The decks' colliders: per part a walkable trimesh (STREET), a barrier
+/// trimesh and a guard's (WORLD), each about its own centre (f32 holds the city to a millimetre).
 pub fn deck_colliders(decks: &Decks) -> Vec<Collider> {
     let mut out = vec![];
     for part in &decks.parts {
         let floors = if part.building_floor { layer::WORLD | layer::STREET } else { layer::STREET };
-        for (list, group) in [(&part.walk, floors), (&part.barrier, layer::WORLD)] {
+        for (list, group) in [(&part.walk, floors), (&part.barrier, layer::WORLD), (&part.guard, layer::WORLD)] {
             if list.is_empty() {
                 continue;
             }
+            let first = out.len();
             let n = (list.len() * 3) as f64;
             let cx = list.iter().flatten().map(|p| p[0]).sum::<f64>() / n;
             let cz = list.iter().flatten().map(|p| p[2]).sum::<f64>() / n;
             add_surface_colliders(&mut out, list, [cx, cz], group);
+            if std::ptr::eq(list, &part.guard) {
+                out[first..].iter_mut().for_each(|c| c.user_data = GUARD_USER_DATA);
+            }
         }
     }
     out
@@ -2333,6 +2345,16 @@ impl CollisionWorld {
 
     /// A ray against the given layers. `exclude` skips a body (the driven car).
     pub fn raycast(&self, origin: DVec3, dir: DVec3, max: f64, filter: Group, exclude: Option<RigidBodyHandle>) -> Option<RayHit> {
+        self.ray_meeting(origin, dir, max, filter, exclude, |_| true)
+    }
+
+    /// `raycast` for the camera, on through what is not seen (`unseen`).
+    pub fn lens_ray(&self, origin: DVec3, dir: DVec3, max: f64, filter: Group, exclude: Option<RigidBodyHandle>) -> Option<RayHit> {
+        self.ray_meeting(origin, dir, max, filter, exclude, |c| !unseen(c))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ray_meeting(&self, origin: DVec3, dir: DVec3, max: f64, filter: Group, exclude: Option<RigidBodyHandle>, meets: impl Fn(&Collider) -> bool) -> Option<RayHit> {
         let ray = Ray::new(Vector::new(origin.x as f32, origin.y as f32, origin.z as f32), Vector::new(dir.x as f32, dir.y as f32, dir.z as f32));
         let mut f = QueryFilter::default().groups(InteractionGroups::new(Group::ALL, filter, InteractionTestMode::And));
         if let Some(b) = exclude {
@@ -2340,10 +2362,8 @@ impl CollisionWorld {
         }
         // in an open building its own shell is all the fixed world there is (`meets_inside`)
         let inside = self.open_at(origin.x, origin.z).map(|e| e.0);
-        let own = |h: ColliderHandle, c: &Collider| inside.is_none_or(|b| self.meets_inside(b, h, c));
-        if inside.is_some() {
-            f = f.predicate(&own);
-        }
+        let own = |h: ColliderHandle, c: &Collider| meets(c) && inside.is_none_or(|b| self.meets_inside(b, h, c));
+        f = f.predicate(&own);
         let (h, hit) = if dir == DVec3::NEG_Y && filter.intersects(layer::WORLD | layer::STREET) {
             // Rounding a city coordinate to f32 before subtracting the tile
             // origin can move a ray across a road seam or a cut terrain edge.
@@ -2420,24 +2440,9 @@ impl CollisionWorld {
         self.ball_cast(origin, dir, max, radius, filter, exclude, |_| true)
     }
 
-    /// `sphere_cast` for the camera, which looks through a clear leaf (`MovableBox::clear`).
+    /// `sphere_cast` for the camera, on through what is not seen (`unseen`).
     pub fn lens_cast(&self, origin: DVec3, dir: DVec3, max: f64, radius: f64, filter: Group, exclude: Option<RigidBodyHandle>) -> Option<(f64, bool)> {
-        self.ball_cast(origin, dir, max, radius, filter, exclude, |c| c.user_data != CLEAR_USER_DATA)
-    }
-
-    /// `raycast` for the camera, on through a clear leaf.
-    pub fn lens_ray(&self, origin: DVec3, dir: DVec3, max: f64, filter: Group, exclude: Option<RigidBodyHandle>) -> Option<RayHit> {
-        const LEAF_M: f64 = 0.2; // past the thickest leaf
-        let mut gone = 0.0;
-        while gone < max {
-            let mut hit = self.raycast(origin + dir * gone, dir, max - gone, filter, exclude)?;
-            hit.distance += gone;
-            if self.physics.colliders.get(hit.collider).is_none_or(|c| c.user_data != CLEAR_USER_DATA) {
-                return Some(hit);
-            }
-            gone = hit.distance + LEAF_M;
-        }
-        None
+        self.ball_cast(origin, dir, max, radius, filter, exclude, |c| !unseen(c))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2528,6 +2533,29 @@ mod movable_tests {
             assert_eq!(cw.lens_ray(eye, back, 3.0, layer::WORLD, None).is_none(), clear);
             leaf.remove(&mut cw);
         }
+    }
+
+    /// The guard goes on over a drawn rail so that no jump clears it. The camera behind a rider on an
+    /// escalator met that unseen wall and jumped into the head.
+    #[test]
+    fn a_guard_over_a_rail_holds_a_body_and_not_the_camera() {
+        let wall = |y0: f64, y1: f64| vec![[[-2.0, y0, 0.0], [2.0, y0, 0.0], [2.0, y1, 0.0]], [[-2.0, y0, 0.0], [2.0, y1, 0.0], [-2.0, y1, 0.0]]];
+        let part = DeckPart { barrier: wall(-0.2, 1.067), guard: wall(1.067, 1.6), ..Default::default() };
+        let decks = Decks { parts: vec![part], ..Default::default() };
+        let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty().with_decks(decks)), 1);
+        cw.load_blocking(DVec3::ZERO, 78.0);
+        cw.step_physics();
+        for (y, rail) in [(0.8, true), (1.4, false)] {
+            let eye = DVec3::new(0.0, y, 1.0);
+            assert!(cw.raycast(eye, DVec3::NEG_Z, 3.0, layer::WORLD, None).is_some() && cw.sphere_cast(eye, DVec3::NEG_Z, 3.0, 0.1, layer::WORLD, None).is_some(), "a body at {y} m is held");
+            assert_eq!(cw.lens_ray(eye, DVec3::NEG_Z, 3.0, layer::WORLD, None).is_some(), rail, "the lens at {y} m");
+            assert_eq!(cw.lens_cast(eye, DVec3::NEG_Z, 3.0, 0.1, layer::WORLD, None).is_some(), rail, "the lens at {y} m");
+        }
+        let mut p = Player::new(DVec3::new(0.0, 0.05, 2.0), std::f64::consts::PI);
+        for k in 0..240 {
+            p.fixed_step(&mut cw, &StepInput { move_y: 1.0, sprint: true, jump: k % 20 == 0, ..Default::default() });
+        }
+        assert!(p.character.feet().z > 0.2, "over the rail: {:?}", p.character.feet());
     }
 
     #[test]

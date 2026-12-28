@@ -105,6 +105,9 @@ pub mod on_foot {
     pub const RISE_RATE: f64 = 6.0;
     pub const RISE_MIN_GAIN_M: f64 = 0.6;
     pub const MIN_DISTANCE: f64 = 0.35;
+    /// The lens stays this far off a wall nearer than `MIN_DISTANCE`: more than the picture's near
+    /// plane (0.075 m), so the wall is never cut open.
+    pub const WALL_KEEP_M: f64 = 0.1;
     pub const BODY_CULL_DISTANCE: f64 = 0.95;
     pub const BODY_REVEAL_DISTANCE: f64 = 1.18;
     pub const SOFT_IGNORE_DISTANCE: f64 = 0.34;
@@ -407,6 +410,19 @@ pub fn view_blend(state: &mut Option<f64>, eye: bool, dt: f64) -> f64 {
     at * at * (3.0 - 2.0 * at)
 }
 
+/// `to`, or the last place on the way there from `from` that is `keep` metres short of a wall.
+fn short_of_wall(probe: &mut dyn CameraProbe, from: DVec3, to: DVec3, keep: f64) -> DVec3 {
+    let way = to - from;
+    let far = way.length();
+    if far < 1e-3 {
+        return to;
+    }
+    match probe.probe(from, way / far, far, None) {
+        Some(h) if h.distance.is_finite() && !h.soft && h.distance < far => from + way / far * (h.distance - keep).max(0.0),
+        _ => to,
+    }
+}
+
 /// Persistent filter state of the on-foot rig (the JS `state` object).
 #[derive(Clone, Debug, Default)]
 pub struct OnFootCamera {
@@ -668,6 +684,8 @@ impl OnFootCamera {
         pivot.x += lateral.x * side_distance;
         pivot.z += lateral.z * side_distance;
         pivot.y += self.aim * c::AIM_RISE;
+        // `follow` trails the body: round a corner the shoulder was still behind the wall
+        pivot = short_of_wall(probe, DVec3::new(feet.x, pivot.y, feet.z), pivot, c::RADIUS);
         if let Some(enc) = active_enc {
             pivot = enc.clamp_pivot(pivot);
         }
@@ -729,6 +747,10 @@ impl OnFootCamera {
                     continue;
                 }
                 r.allowed = r.allowed.min(min_dist.max(h.distance - c::CLEARANCE));
+                if lat == 0.0 && vert == 0.0 {
+                    // the least distance is no reason to go through the wall
+                    r.allowed = r.allowed.min((h.distance - c::WALL_KEEP_M).max(0.0));
+                }
                 r.blocked = true;
                 r.hard_blocked = true;
             }
@@ -1733,6 +1755,55 @@ mod tests {
         assert!(pose.position.y > 0.25, "camera lens stays cleanly above the ground: y={}", pose.position.y);
         // Noon sun in SF (~52 deg) must lie well inside the camera's upward gaze.
         assert!(look_up_deg > 65.0, "expected upward look > 65 deg, got {look_up_deg:.1} deg");
+    }
+
+    /// Through a door in a wall, at every slant and with a turn just past the frame, the lens is
+    /// never on the other side of the wall from the body: neither the shoulder, which trails round
+    /// the corner, nor the least distance behind it goes through (it did: the picture was the brown
+    /// face of the wall beside a home's front door, then its black inside).
+    #[test]
+    fn no_wall_comes_between_the_body_and_the_lens_at_a_door() {
+        /// Boxes, low and high corners.
+        struct Boxes(Vec<(DVec3, DVec3)>);
+        impl CameraProbe for Boxes {
+            fn probe(&mut self, from: DVec3, dir: DVec3, max: f64, radius: Option<f64>) -> Option<ProbeHit> {
+                let grow = DVec3::splat(radius.unwrap_or(0.0));
+                let met = self.0.iter().filter_map(|(lo, hi)| {
+                    let (a, b) = ((*lo - grow - from) / dir, (*hi + grow - from) / dir);
+                    let (enter, leave) = (a.min(b).max_element(), a.max(b).min_element());
+                    (leave >= enter.max(0.0) && enter <= max).then_some(enter.max(0.0))
+                });
+                met.min_by(f64::total_cmp).map(|distance| ProbeHit { distance, soft: false })
+            }
+        }
+        // the wall is 0.2 m thick, along x at z 0, the opening 1 m wide
+        let wall = |x0: f64, x1: f64| (DVec3::new(x0, 0.0, -0.1), DVec3::new(x1, 3.0, 0.1));
+        let mut probe = Boxes(vec![wall(-4.0, -0.5), wall(0.5, 4.0)]);
+        let dt = 1.0 / 60.0;
+        let mut steps = 0;
+        for slant in [-0.5, -0.25, 0.0, 0.25, 0.5] {
+            for (turn, close) in [(-1.2, true), (0.0, true), (1.2, true), (-1.2, false), (0.0, false), (1.2, false)] {
+                let mut camera = OnFootCamera { close_follow: close, ..Default::default() };
+                let way = DVec3::new(f64::sin(slant), 0.0, f64::cos(slant));
+                for k in -90..90 {
+                    // (0.3 m clear of the frame, as the body's own size keeps it)
+                    let mut feet = way * (f64::from(k) * dt * 1.4);
+                    if feet.z.abs() < 0.4 {
+                        feet.x = feet.x.clamp(-0.2, 0.2);
+                    }
+                    let input = OnFootInput { feet, yaw: slant + if k > 12 { turn * (f64::from(k - 12) / 20.0).min(1.0) } else { 0.0 }, speed: 1.4, delta: dt, ..Default::default() };
+                    let pose = camera.update(&input, &mut probe);
+                    let head = DVec3::new(feet.x, pose.pivot.y, feet.z);
+                    for (what, from, to) in [("shoulder", head, pose.pivot), ("lens", pose.pivot, pose.position)] {
+                        let far = (to - from).length();
+                        let hit = (far > 1e-6).then(|| probe.probe(from, (to - from) / far, far, None)).flatten();
+                        assert!(hit.is_none(), "slant {slant} turn {turn} close {close} step {k}: the {what} is behind the wall, {from:.2} to {to:.2}");
+                    }
+                    steps += 1;
+                }
+            }
+        }
+        assert_eq!(steps, 5 * 6 * 180);
     }
 
     #[test]

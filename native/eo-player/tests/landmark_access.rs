@@ -136,7 +136,7 @@ fn real() -> &'static RealCity {
         let access = eo_landmarks::access::AccessSet::build(&|x, z| elevation.sample(x, z));
         let yaw = |h: f64| yaw_of_heading(h);
         let decks = Decks {
-            parts: access.decks.iter().map(|d| DeckPart { name: d.id.clone(), walk: d.walk.clone(), barrier: d.barrier.clone(), ..Default::default() }).collect(),
+            parts: access.decks.iter().map(|d| DeckPart { name: d.id.clone(), walk: d.walk.clone(), barrier: d.barrier.clone(), guard: d.guard.clone(), ..Default::default() }).collect(),
             cuts: access.decks.iter().flat_map(|d| d.cuts.iter()).map(|c| PrismCut { centre: c.centre, radius_m: c.radius_m, y0: c.y0, y1: c.y1 }).collect(),
             lifts: access.lifts().map(|l| LiftDef { id: l.id.clone(), name: l.name.clone(), bottom_name: l.bottom_name.clone(), bottom: DVec3::from_array(l.bottom.feet), bottom_yaw: yaw(l.bottom.heading_deg), top: DVec3::from_array(l.top.feet), top_yaw: yaw(l.top.heading_deg), speed: l.speed, accel: l.accel }).collect(),
             ..Default::default()
