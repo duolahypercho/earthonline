@@ -102,6 +102,9 @@ impl JsProps {
     /// The export compiled into the crate.
     pub fn load() -> Result<Self> {
         let mut p = Self::from_gz(PROPS_JS_GZ)?;
+        if let Some(fleet) = eo_data::vehicle_profile::street_fleet() {
+            p.parking_weight = fleet.kerb.iter().map(|(id, w)| (id.clone(), *w)).collect(); // (`--newest-cars`)
+        }
         crate::props_v2::apply(&mut p.street_props); // street props v2 (eo-app `--no-street-props-v2`)
         crate::signal_models::apply(&mut p.street_props); // the signal heads (eo-app `--no-signal-models`)
         // (`--inventory-trees`) the current inventory's trees the export lacks, after its own and

@@ -2429,7 +2429,7 @@ impl Feeder {
             let rig = &bike.anchors;
             (bike.index, hex_packed(&paint.hex), f64::from(bike.wheel_radius), f64::from(rig.front_axle[2] - rig.rear_axle[2]) * 0.5)
         } else {
-            let (body, model) = body_hint.body_name()
+            let (body, model) = AgentsJs::hinted(body_hint.body_name())
                 .and_then(|name| lib.model(name).map(|m| (name, m)))
                 .or_else(|| lib.traffic_model(&self.js, self.seed_int, id, kind))?;
             let paint = self.js.pick_paint(self.seed_int, id, body);

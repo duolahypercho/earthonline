@@ -132,6 +132,17 @@ pub struct Looks {
     pub bed_behind_cab_m: Option<f32>,
 }
 
+/// How often the car is met in the streets. With `--newest-cars` only the cars that say so here
+/// drive and park (`StreetFleet`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Street {
+    /// Its share of the traffic of each kind (`sedan`, `taxi`, `truck`, `bus`, `police`).
+    pub traffic: BTreeMap<String, u8>,
+    /// Its share of the parked cars in each of the kerbs' four street classes (eo-props `class_band`).
+    pub kerb: Option<[f64; 4]>,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
@@ -151,6 +162,8 @@ pub struct Profile {
     pub openings: BTreeMap<String, OpeningSpec>,
     #[serde(default)]
     pub looks: Looks,
+    #[serde(default)]
+    pub street: Street,
 }
 
 impl Profile {
@@ -165,6 +178,41 @@ impl Profile {
 }
 
 pub type Profiles = BTreeMap<String, Arc<Profile>>;
+
+/// The cars that make up the streets' traffic and kerbs, by their profiles' `street` shares.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StreetFleet {
+    /// By traffic kind: each body named as often as its share.
+    pub traffic: BTreeMap<String, Vec<String>>,
+    pub kerb: BTreeMap<String, [f64; 4]>,
+}
+
+impl StreetFleet {
+    pub fn of(profiles: &Profiles) -> Self {
+        let mut fleet = Self::default();
+        for (body, p) in profiles {
+            for (kind, share) in &p.street.traffic {
+                fleet.traffic.entry(kind.clone()).or_default().extend((0..*share).map(|_| body.clone()));
+            }
+            if let Some(kerb) = p.street.kerb {
+                fleet.kerb.insert(body.clone(), kerb);
+            }
+        }
+        fleet
+    }
+
+    /// Whether `body` is met in the streets at all.
+    pub fn has(&self, body: &str) -> bool {
+        self.kerb.contains_key(body) || self.traffic.values().flatten().any(|b| b == body)
+    }
+}
+
+/// (`--newest-cars`) The streets' fleet as read once at the first call; None with the switch off:
+/// every body of the catalogue as before.
+pub fn street_fleet() -> Option<&'static StreetFleet> {
+    static FLEET: OnceLock<StreetFleet> = OnceLock::new();
+    crate::drive_next::on("newest-cars").then(|| FLEET.get_or_init(|| StreetFleet::of(&refreshed().0)))
+}
 
 struct State {
     profiles: Arc<Profiles>,
@@ -283,6 +331,21 @@ mod tests {
         for (file, text) in BUILTIN {
             Profile::parse(file.trim_end_matches(".json"), text).unwrap();
         }
+    }
+
+    /// `--newest-cars`: every kind of traffic has a car, a share counts, and a car without one is out.
+    #[test]
+    fn newest_cars_fill_every_kind_and_leave_the_rest_off_the_streets() {
+        let fleet = StreetFleet::of(&built_in());
+        for kind in ["sedan", "taxi", "truck", "bus", "police"] {
+            assert!(fleet.traffic.get(kind).is_some_and(|p| !p.is_empty()), "{kind}");
+        }
+        assert_eq!(fleet.traffic["sedan"].iter().filter(|b| *b == "sedan").count(), 4);
+        assert!(fleet.kerb.values().all(|w| w.iter().all(|w| *w >= 0.0)) && fleet.kerb.values().map(|w| w[1]).sum::<f64>() > 10.0);
+        for off in ["pickup", "compactSuv", "taxi", "coupe", "compactHatch"] {
+            assert!(!fleet.has(off), "{off}");
+        }
+        assert!(fleet.has("cityBus") && !fleet.kerb.contains_key("cityBus"));
     }
 
     /// The numbers moved here from code keep their values.

@@ -2429,6 +2429,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --drive-next        Every DRIVE switch on; --no-<name> turns one off again\n\
     --car-openings      Doors, trunk and bonnet as things that open (opt-in)\n\
     --car-pull-out      The scripted pull-out of a driver (opt-in)\n\
+    --newest-cars       Only cars whose profile gives them a street share drive and park (opt-in)\n\
     --car-head-motion   The driver's head moves with the car (opt-in)\n\
     --car-eye-flow      First person goes through the door into the seat (opt-in)\n\
     --car-hud           The HUD while driving (with --play-hud; opt-in)\n\

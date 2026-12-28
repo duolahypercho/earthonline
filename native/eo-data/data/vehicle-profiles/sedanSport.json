@@ -16,5 +16,9 @@
   },
   "looks": {
     "wear": "private"
+  },
+  "street": {
+    "traffic": {"sedan": 3},
+    "kerb": [2, 5, 5, 5]
   }
 }

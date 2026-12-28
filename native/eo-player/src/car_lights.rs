@@ -159,16 +159,18 @@ impl CarLights {
         }
     }
 
-    /// The flag bits of a car at `now`. `occupied`: somebody sits at the wheel.
+    /// The flag bits of a car at `now`. `occupied`: somebody sits at the wheel; in an empty car only
+    /// the hazards work.
     pub fn flags(&self, now: f64, occupied: bool, reversing: bool) -> u32 {
         let mut f = match self.head {
-            Head::Auto if occupied => DRIVEN | AUTO,
-            Head::Auto | Head::Off => DRIVEN,
+            _ if !occupied => DRIVEN,
+            Head::Auto => DRIVEN | AUTO,
+            Head::Off => DRIVEN,
             Head::Side => DRIVEN | SIDE,
             Head::Low => DRIVEN | SIDE | LOW,
             Head::High => DRIVEN | SIDE | HIGH,
         };
-        let (left, right) = (self.hazards || self.turn == Turn::Left, self.hazards || self.turn == Turn::Right);
+        let (left, right) = (self.hazards || occupied && self.turn == Turn::Left, self.hazards || occupied && self.turn == Turn::Right);
         if left {
             f |= TURN_LEFT;
         }
@@ -306,6 +308,10 @@ mod tests {
         let mut c = CarLights::default();
         assert_eq!(c.flags(0.0, true, false), DRIVEN | AUTO, "auto with a driver: the night decides");
         assert_eq!(c.flags(0.0, false, false), DRIVEN, "auto, nobody in it: dark");
+        for head in [Head::Side, Head::Low, Head::High] {
+            let left = CarLights { head, turn: Turn::Left, ..Default::default() };
+            assert_eq!(left.flags(0.0, false, false) & !BLINK_ON, DRIVEN, "{head:?} on, nobody in it: dark");
+        }
         let mut seen = vec![];
         for _ in 0..5 {
             c.head = c.head.next();

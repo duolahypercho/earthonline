@@ -16,5 +16,8 @@
   },
   "looks": {
     "wear": "fleet"
+  },
+  "street": {
+    "traffic": {"bus": 1}
   }
 }

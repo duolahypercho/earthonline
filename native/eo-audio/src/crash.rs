@@ -45,6 +45,11 @@ const KNOCK_S: f32 = 0.007;
 /// it. Estimate.
 const FAINT: f32 = 0.004;
 
+/// Blows heard at these levels start to push the other sounds back, and do so in full. Estimates:
+/// about a 10 km/h bump and a 40 km/h crash of the player's own car.
+const DUCK_FROM: f32 = 0.25;
+const DUCK_FULL: f32 = 0.75;
+
 /// The settings' record.
 pub const RECORD: &str = "crash/sound";
 
@@ -58,12 +63,20 @@ pub struct Settings {
     pub crash_reach_m: f32,
     pub scrape_reach_m: f32,
     pub grain_m: f32,
+    /// (`--car-sound`) The share of every other sound a full blow at the ear takes away, how long
+    /// it stays away and how long it takes to come back.
+    pub duck: f32,
+    pub duck_hold_s: f32,
+    pub duck_back_s: f32,
     pub tone: Tone,
 }
 
 /// Those of them the mixer makes the sound from.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tone {
+    /// (`--car-sound`; 0 without) How dense a blow is: a longer crunch, a heavier thump, its body
+    /// lifted toward its peak.
+    pub punch: f32,
     pub glass_mps: f32,
     pub fold_s: f32,
     pub shell_loss: f32,
@@ -89,7 +102,11 @@ impl Settings {
             crash_reach_m: one("crash_reach_m")?,
             scrape_reach_m: one("scrape_reach_m")?,
             grain_m: one("grain_m")?,
+            duck: one("duck")?,
+            duck_hold_s: one("duck_hold_s")?,
+            duck_back_s: one("duck_back_s")?,
             tone: Tone {
+                punch: one("punch")?,
                 glass_mps: one("glass_mps")?,
                 fold_s: one("fold_s")?,
                 shell_loss: one("shell_loss")?,
@@ -242,7 +259,10 @@ impl CrashSounds {
 
     /// Once a frame, `dt` s after the last.
     pub fn frame(&mut self, e: &mut Engine, listener: &Listener, dt: f32) {
-        let s = *self.settings.get_or_insert_with(Settings::default);
+        let mut s = *self.settings.get_or_insert_with(Settings::default);
+        if !crate::car::car_sound() {
+            (s.duck, s.tone.punch) = (0.0, 0.0);
+        }
         self.time += f64::from(dt.max(0.0));
         let now = self.time;
         self.ringing.retain(|r| r.until > now);
@@ -283,6 +303,11 @@ impl CrashSounds {
                     fade_in_s: 0.0,
                     lowpass_hz: 20_000.0,
                 });
+                // a hard one near by takes the ear: everything else steps back for a moment
+                let to = 1.0 - s.duck * smooth(DUCK_FROM, DUCK_FULL, heard);
+                if to < 1.0 {
+                    e.send(Cmd::Duck { to, hold_s: s.duck_hold_s, back_s: s.duck_back_s });
+                }
                 self.ringing.push(Ringing { handle, until: now + f64::from(blow.lasts_s(&s.tone)), heard });
             }
             false
@@ -363,7 +388,7 @@ impl Blow {
     }
 
     fn lasts_s(&self, tone: &Tone) -> f32 {
-        if self.breaks_glass(tone) { 1.4 } else { 0.9 }
+        (if self.breaks_glass(tone) { 1.4 } else { 0.9 }) + if tone.punch > 0.0 { 0.3 } else { 0.0 }
     }
 }
 
@@ -413,6 +438,7 @@ pub(crate) struct Voice {
     pub(crate) owner: u32,
     blow: Option<Blow>,
     fold_s: f32,
+    punch: f32,
     /// How much of the glass goes; 0: it holds.
     shards: f32,
     shell: [Mode; SHELL],
@@ -461,7 +487,7 @@ impl Voice {
         // all of it from 11 m/s over the speed it breaks at (estimate)
         let shards = if blow.breaks_glass(tone) { smooth(tone.glass_mps, tone.glass_mps + 11.0, blow.closing_mps) * 0.7 + 0.3 } else { 0.0 };
         let end = (blow.lasts_s(tone) * rate) as u32;
-        Self { owner, blow: Some(blow), fold_s: tone.fold_s, shards, shell, panels, glass, rng, t: 0, end, edge_a: one_pole_coeff(edge, rate), ..Self::default() }
+        Self { owner, blow: Some(blow), fold_s: tone.fold_s, punch: tone.punch, shards, shell, panels, glass, rng, t: 0, end, edge_a: one_pole_coeff(edge, rate), ..Self::default() }
     }
 
     pub(crate) fn scrape(owner: u32, seed: u32, tone: &Tone, rate: f32) -> Self {
@@ -490,7 +516,11 @@ impl Voice {
         for (i, x) in out.iter_mut().enumerate() {
             let t = (self.t + i as u32) as f32 * per;
             let knock = if t < KNOCK_S { (PI * t / KNOCK_S).sin() } else { 0.0 };
-            let fold = (t / 0.002).min(1.0) * (-t / self.fold_s).exp();
+            let mut fold = (t / 0.002).min(1.0) * (-t / self.fold_s).exp();
+            if self.punch > 0.0 {
+                // the rest of the front goes on folding after the first blow
+                fold += 0.30 * self.punch * (t / 0.03).min(1.0) * (-t / (4.0 * self.fold_s)).exp();
+            }
             // the buckles: noise with sharp cracks in it
             let u = xorshift_f32(&mut self.rng);
             let crack = xorshift_f32(&mut self.rng);
@@ -503,7 +533,7 @@ impl Voice {
             let crunch = self.lp[1];
             let shell: f32 = self.shell.iter_mut().map(|m| m.tick(0.12 * knock + 0.3 * crunch)).sum();
             let panels: f32 = self.panels.iter_mut().map(|m| m.tick(crunch)).sum();
-            let mut y = SHELL_OUT * shell + PANEL_OUT * panels + CRUNCH_OUT * crunch * if soft { 0.3 } else { 1.0 };
+            let mut y = SHELL_OUT * (1.0 + 0.8 * self.punch) * shell + PANEL_OUT * panels + CRUNCH_OUT * crunch * if soft { 0.3 } else { 1.0 };
             if self.shards > 0.0 {
                 // the panes go a moment later and fall for a while: taps that grow rare
                 let late = t - 0.012;
@@ -517,7 +547,9 @@ impl Voice {
                 }
                 y += GLASS_OUT * self.shards * shard;
             }
-            *x = y;
+            // (no louder than full scale, but fuller under it)
+            let full = y * (1.0 + 1.6 * self.punch);
+            *x = if self.punch > 0.0 { full / (1.0 + full * full).sqrt() } else { y };
         }
         // ring out to nothing by the end
         let left = self.end.saturating_sub(self.t) as f32 * per;

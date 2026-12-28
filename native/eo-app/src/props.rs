@@ -1599,7 +1599,9 @@ impl LooseProps {
 
 /// Resolve the actual body shown at a parking spot even in a partial asset checkout.
 pub(crate) fn parked_model(lib: &eo_agents::library::Library, spec: &str) -> Option<u32> {
-    lib.model(spec).or_else(|| lib.model("sedan"))
+    // (`--newest-cars`) a place that names a car kept off the streets shows the everyday one
+    let shown = eo_data::vehicle_profile::street_fleet().is_none_or(|f| f.has(spec));
+    shown.then(|| lib.model(spec)).flatten().or_else(|| lib.model("sedan"))
 }
 
 impl PropsRuntime {
@@ -3375,7 +3377,7 @@ impl PropsRuntime {
                 model,
                 rot: g.rot,
                 color: (c.paint >> 16 & 255) | ((c.paint >> 8 & 255) << 8) | ((c.paint & 255) << 16) | (255 << 24),
-                flags: eo_sim::output::FLAG_STOPPED as u32,
+                flags: eo_agents::CAR_EMPTY,
                 anim: 0.0,
                 steer: 0.0,
                 speed: 0.0,
@@ -3402,7 +3404,7 @@ impl PropsRuntime {
                 model,
                 rot: g.rot,
                 color: (c.paint >> 16 & 255) | ((c.paint >> 8 & 255) << 8) | ((c.paint & 255) << 16) | (255 << 24),
-                flags: eo_sim::output::FLAG_STOPPED as u32,
+                flags: eo_agents::CAR_EMPTY,
                 anim: 0.0,
                 steer: 0.0,
                 speed: 0.0,

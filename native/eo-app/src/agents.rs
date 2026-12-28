@@ -2710,8 +2710,7 @@ impl TrafficModels {
         // This contact fleet only simulates motor vehicles. An exposed bicycle
         // must never be promoted to a full-size car at close distance.
         if kind == eo_sim::output::KIND_BICYCLE && lib.meta.bicycle.is_some() { return None; }
-        let (body, model) = hint
-            .body_name()
+        let (body, model) = AgentsJs::hinted(hint.body_name())
             .and_then(|name| lib.model(name).map(|m| (name, m)))
             .or_else(|| lib.traffic_model(&self.catalog, SEED_INT, entity, kind))?;
         let chassis = match self.chassis.get(model as usize).copied().flatten() {
@@ -8167,7 +8166,9 @@ impl PlayerVisual {
             } else {
                 raw_steer
             };
-            let braking = v.controls.brake > 0.0 || v.controls.handbrake;
+            // (a car left with its handbrake on burns no stop lamps)
+            let occupied = player.mode == eo_player::Mode::Driving(k);
+            let braking = occupied && (v.controls.brake > 0.0 || v.controls.handbrake);
             let model = v.spec.config.model;
             self.bind_garage_car(player, k, lib.meta.workshop_id.as_deref());
             let (body, paint) = self.vehicle_overrides.get(k).and_then(|o| o.as_ref())
@@ -8192,7 +8193,8 @@ impl PlayerVisual {
                 if v.wrecked() { c.flags |= hazard_flags(self.time) }
                 // (`--car-lights`) the driver's lamp switch and indicators (0 without the switch)
                 eo_player::car_lights::damage(k, cw.damage.book.get(eo_player::damage::PLAYER_KEY | k as u64));
-                c.flags |= eo_player::car_lights::drive(k, f64::from(self.time), player.mode == eo_player::Mode::Driving(k), v.telemetry(cw).reverse, raw_steer);
+                c.flags |= eo_player::car_lights::drive(k, f64::from(self.time), occupied, v.telemetry(cw).reverse, raw_steer);
+                if !occupied { c.flags |= eo_agents::CAR_EMPTY }
                 if let Some((i, fraction)) = door && i == k {
                     c.clip_phase = fraction;
                 }

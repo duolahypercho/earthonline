@@ -463,8 +463,10 @@ impl DriveEye {
             changed = true;
         }
         let bodies = [bodies, low].concat();
-        // up and over at once, down again slowly
-        let need = bodies.iter().chain(&leaves).map(|s| s.lift(eye)).fold(0.0, f64::max);
+        // up and over at once, down again slowly; from a driven car well over, so that a parked
+        // car's roof never fills the picture
+        let over = if matches!(player.mode, Mode::Driving(_)) { ROOF_M } else { SKIN_M };
+        let need = bodies.iter().chain(&leaves).map(|s| s.lift(eye, over)).fold(0.0, f64::max);
         self.lift += (need - self.lift) * ease(if need > self.lift { 14.0 } else { 3.0 });
         // never a frame inside bodywork, however fast the view came there (a turned look, a take)
         self.lift = self.lift.max(bodies.iter().chain(&leaves).map(|s| s.must_lift(eye)).fold(0.0, f64::max));
@@ -633,6 +635,8 @@ struct Solid {
 const SKIN_M: f64 = 0.2;
 /// How far out from a car's side the lens starts to rise over it.
 const RISE_M: f64 = 0.7;
+/// How far over a car's roof the view of a driven car passes.
+const ROOF_M: f64 = 0.7;
 /// Taller than this (a van, a truck, a bus) the lens stays before a body, as before a wall: the
 /// boom passes over a car, and over a van it would look down on the roofs.
 const OVER_M: f64 = 1.75;
@@ -648,10 +652,11 @@ impl Solid {
     }
 
     /// How far the lens at `eye` should rise for the top: all the way where it is inside, less
-    /// the farther out from the sides (from `RISE_M`), so the lens is up before it arrives.
-    fn lift(&self, eye: DVec3) -> f64 {
+    /// the farther out from the sides (from `RISE_M`), so the lens is up before it arrives. `over`:
+    /// how far above the top it goes, m.
+    fn lift(&self, eye: DVec3, over: f64) -> f64 {
         let q = self.local(eye);
-        let half = self.half + DVec3::splat(SKIN_M);
+        let half = self.half + DVec3::new(SKIN_M, over, SKIN_M);
         if q.y.abs() >= half.y {
             return 0.0;
         }
@@ -952,16 +957,17 @@ mod tests {
         let van = Solid { at: DVec3::new(2.0, 1.25, 0.0), turn: DQuat::IDENTITY, half: DVec3::new(1.0, 1.25, 2.7) };
         // inside the van: lifted clear of its top
         let eye = DVec3::new(1.6, 1.7, 0.4);
-        assert!(eye.y + van.lift(eye) >= 2.5 + SKIN_M - 1e-9);
-        assert_eq!(van.lift(DVec3::new(-1.0, 1.7, 0.0)), 0.0);
+        assert!(eye.y + van.lift(eye, SKIN_M) >= 2.5 + SKIN_M - 1e-9);
+        assert_eq!(van.lift(DVec3::new(-1.0, 1.7, 0.0), SKIN_M), 0.0);
         // rising before it arrives, and no rise owed while still outside
         let beside = DVec3::new(0.5, 1.7, 0.4);
-        assert!(van.lift(beside) > 0.1 && van.lift(beside) < van.lift(eye) && van.must_lift(beside) == 0.0);
-        assert!((van.must_lift(eye) - van.lift(eye)).abs() < 1e-9);
+        assert!(van.lift(beside, SKIN_M) > 0.1 && van.lift(beside, SKIN_M) < van.lift(eye, SKIN_M) && van.must_lift(beside) == 0.0);
+        assert!((van.must_lift(eye) - van.lift(eye, SKIN_M)).abs() < 1e-9);
+        assert!(eye.y + van.lift(eye, ROOF_M) >= 2.5 + ROOF_M - 1e-9, "well over it from a driven car");
         // pulled in among the rear head rests of its own car
         let car = Solid { at: DVec3::new(0.0, 0.73, 0.0), turn: DQuat::from_rotation_y(0.7), half: DVec3::new(0.92, 0.73, 2.4) };
         let seat = car.at + car.turn * DVec3::new(0.3, 0.45, -0.9);
-        assert!(seat.y + car.lift(seat) >= 1.46 + SKIN_M - 1e-9);
+        assert!(seat.y + car.lift(seat, SKIN_M) >= 1.46 + SKIN_M - 1e-9);
         // a door open between the lens and the seat
         let leaf = Solid { at: DVec3::new(1.4, 0.8, 0.5), turn: DQuat::IDENTITY, half: DVec3::new(0.5, 0.6, 0.05) };
         let (aim, eye) = (DVec3::new(1.4, 0.9, 0.0), DVec3::new(1.4, 1.0, 3.0));
@@ -1077,7 +1083,8 @@ mod tests {
                     lowest = lowest.min(view.eye.y);
                 }
                 let at = last.unwrap();
-                assert!(at.y < 2.0 && lowest > 1.2, "{model:?} {gap}: {at}");
+                // over a car it stands clear of the roof, but never looks down from high up
+                assert!(at.y < 1.5 + ROOF_M + 0.05 && lowest > 1.2, "{model:?} {gap}: {at}");
             }
         }
     }
@@ -1090,7 +1097,7 @@ mod tests {
             // the sedan's front leaf open 65 degrees from its hinge at x 0.88, z 0.96: its free
             // edge at x 1.8, z 0.54
             let leaf = Solid { at: DVec3::new(1.34 * side, 0.85, 0.75), turn: DQuat::IDENTITY, half: DVec3::new(0.46, 0.6, 0.21) };
-            assert!(body.lift(eye) == 0.0 && leaf.lift(eye) == 0.0 && leaf.clear(aim, eye) == 1.0);
+            assert!(body.lift(eye, SKIN_M) == 0.0 && leaf.lift(eye, SKIN_M) == 0.0 && leaf.clear(aim, eye) == 1.0);
             assert!(eye.x * side > 2.5 && eye.z < aim.z);
         }
     }

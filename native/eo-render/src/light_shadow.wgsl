@@ -979,7 +979,8 @@ fn ls_cull_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     // a parked car (AG_FLAG_PARKED, or eo-app props: stopped, speed 0, wheels never turned) is part of
     // the street a lamp's map keeps; moving things only in the maps drawn every frame.
-    let parked = ((a.flags & 16384u) != 0u) || (a.flags == 2u && a.speed == 0.0 && a.anim == 0.0);
+    // (one that is being pushed moves: a body at rest near the player still has a trace of speed)
+    let parked = ((a.flags & 16384u) != 0u && abs(a.speed) < 0.1) || (a.flags == 2u && a.speed == 0.0 && a.anim == 0.0);
     let c = a.pos + ls_rotate(a.rot, m.center * a.scale);
     let rad = m.radius * a.scale;
     for (var r = 0u; r < LS_REDRAWS; r = r + 1u) {

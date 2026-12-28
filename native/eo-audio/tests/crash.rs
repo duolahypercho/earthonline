@@ -216,7 +216,12 @@ fn the_table_sounds_as_it_did() {
         crash_reach_m: 700.0,
         scrape_reach_m: 200.0,
         grain_m: 0.005,
+        // heard with `--car-sound` only
+        duck: 0.68,
+        duck_hold_s: 0.28,
+        duck_back_s: 0.9,
         tone: Tone {
+            punch: 1.0,
             glass_mps: 9.0,
             fold_s: 0.045,
             shell_loss: 0.10,

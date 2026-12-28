@@ -125,6 +125,8 @@ pub enum Cmd {
     StopAllExcept { bus: Bus, fade_s: f32 },
     /// What the crashes and scrapes played after it are made from.
     Tone(crash::Tone),
+    /// (`--car-sound`) Everything but the crashes at `to` of its level for `hold_s`, then back over `back_s`.
+    Duck { to: f32, hold_s: f32, back_s: f32 },
     /// (`--car-sound`) What the player's car is doing, what kind it is, and what just happened.
     Car(car::CarState),
     CarSet(car::SoundSet),
@@ -333,6 +335,10 @@ pub struct Mixer {
     /// The crash and scrape voices (an emitter of one holds its index in `lo`).
     crashes: Vec<crash::Voice>,
     tone: crash::Tone,
+    /// What a crash leaves of the other sounds, how many frames it stays so, its way back a frame.
+    duck_g: f32,
+    duck_hold: u32,
+    duck_back: f32,
     car: Box<car::Synth>,
     map: Vec<u16>,
     listener: Listener,
@@ -465,6 +471,9 @@ impl Mixer {
             comb_bufs: vec![[0.0; COMB_LEN]; MAX_EMITTERS],
             crashes: vec![Default::default(); crash::VOICES],
             tone: crash::Tone::default(),
+            duck_g: 1.0,
+            duck_hold: 0,
+            duck_back: 0.0,
             car: Box::default(),
             map: vec![NO_SLOT; MAP],
             listener: Listener::default(),
@@ -960,6 +969,12 @@ impl Mixer {
             Cmd::StopAll { fade_s } => self.stop_voices(fade_s, None),
             Cmd::StopAllExcept { bus, fade_s } => self.stop_voices(fade_s, Some(bus)),
             Cmd::Tone(t) => self.tone = t,
+            Cmd::Duck { to, hold_s, back_s } => {
+                // (a fainter second blow does not let up on the first)
+                self.duck_g = self.duck_g.min(to.clamp(0.0, 1.0));
+                self.duck_hold = self.duck_hold.max((hold_s.max(0.0) * self.rate) as u32);
+                self.duck_back = 1.0 / (back_s.max(0.01) * self.rate);
+            }
             Cmd::Car(s) => self.car.state(s),
             Cmd::CarSet(s) => self.car.set(s),
             Cmd::CarShot(s) => self.car.shot(s, self.rate),
@@ -1105,6 +1120,10 @@ impl Mixer {
             self.bus_g[b] += (self.bus_t[b] - self.bus_g[b]) * k;
         }
         self.master_g += (self.master_t - self.master_g) * k;
+        match self.duck_hold {
+            0 => self.duck_g = (self.duck_g + self.duck_back * n as f32).min(1.0),
+            hold => self.duck_hold = hold.saturating_sub(n as u32),
+        }
         let bank = self.bank.clone();
         if bank.is_none() && self.voice_active_mask == 0 {
             return;
@@ -1147,7 +1166,10 @@ impl Mixer {
                 },
                 Source::Noise { .. } | Source::Crash(_) | Source::Scrape { .. } | Source::Car(_) => None,
             };
-            let [tl, tr, trate, cut, dist] = e.t;
+            let [mut tl, mut tr, trate, cut, dist] = e.t;
+            if self.duck_g < 1.0 && !matches!(e.p.source, Source::Crash(_) | Source::Scrape { .. }) && !matches!(e.p.bus, Bus::Radio | Bus::Ui) {
+                (tl, tr) = (tl * self.duck_g, tr * self.duck_g);
+            }
             // Voice fade toward chosen / not chosen.
             let vt = if e.chosen { 1.0 } else { 0.0 };
             let v0 = if e.fresh && e.chosen { 1.0 } else { e.vgain };

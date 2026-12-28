@@ -16,5 +16,9 @@
   },
   "looks": {
     "wear": "fleet"
+  },
+  "street": {
+    "traffic": {"police": 1},
+    "kerb": [0, 0.15, 0.15, 0.15]
   }
 }

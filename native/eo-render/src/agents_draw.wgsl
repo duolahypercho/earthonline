@@ -701,10 +701,17 @@ fn ag_lamp_night() -> f32 {
     return ag.lamp_misc.x;
 }
 
+// Nobody sits in the car (eo_agents::CAR_EMPTY).
+fn ag_car_empty(flags: u32) -> bool {
+    return (flags & AG_CAR_EMPTY) == AG_CAR_EMPTY;
+}
+
 // The lamp channels (`heroLampState` with `HERO_LAMP`): intensity for the
 // agent's state between the day and night values (`--car-lamps`: none on a
 // parked car).
-fn ag_lamp(flags: u32, mflags: u32, local_x: f32) -> f32 {
+fn ag_lamp(flags: u32, lamps: u32, local_x: f32) -> f32 {
+    // (with nobody in it the hazards alone)
+    let mflags = select(lamps, lamps & AG_M_INDICATOR, ag_car_empty(flags));
     if (SF_CAR_LAMPS && ag_lamps_off) {
         return 0.0;
     }
@@ -3385,7 +3392,7 @@ fn ag_lm_led(p: vec2<f32>, px: f32) -> f32 {
 // How far each signal is lit (0 to 1) as `ag_lamp` works them: x the tail lamps (with the
 // night), y the stop, z this side's indicator, w the reversing lamps; none on a parked car.
 fn ag_lm_state(a: AgAgent, local_x: f32) -> vec4<f32> {
-    if (SF_CAR_LAMPS && ag_lamps_off) {
+    if ((SF_CAR_LAMPS && ag_lamps_off) || ag_car_empty(a.flags)) {
         return vec4<f32>(0.0);
     }
     let left = local_x > 0.0; // +x is the body's left flank
@@ -3596,7 +3603,7 @@ fn ag_within(a: AgAgent) -> f32 {
 }
 
 fn ag_car_parked(a: AgAgent) -> bool {
-    return a.flags == 2u && a.speed == 0.0 && a.anim == 0.0;
+    return ag_car_empty(a.flags) || (a.flags == 2u && a.speed == 0.0 && a.anim == 0.0);
 }
 
 // LEDs (or a reflector's facets) on a pitch, their mean where the pixel is wider.

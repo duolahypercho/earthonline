@@ -41,5 +41,9 @@
   "looks": {
     "wear": "fleet",
     "livery": "parcel"
+  },
+  "street": {
+    "traffic": {"truck": 1},
+    "kerb": [0, 2, 3, 2]
   }
 }

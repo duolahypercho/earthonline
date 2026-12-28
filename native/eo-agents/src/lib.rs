@@ -235,6 +235,10 @@ pub const AGENT_PLAYER: u32 = 1 << 16;
 /// their near bodies, not just 32 m. On the player's own driver (clip 3) it says that they sit in a
 /// car, for the cabin's light. (On a vehicle this bit is its cornering lamp.)
 pub const AGENT_CABIN_WIDE: u32 = 1 << 7;
+/// A car nobody sits in (`eo_sim::output` `FLAG_PARKED` with `FLAG_STOPPED`): all its lamps, dials
+/// and screens are dark, however near it is and whatever its body does (a parked car near the
+/// player is a physical one, whose speed is never quite 0).
+pub const CAR_EMPTY: u32 = (eo_sim::output::FLAG_PARKED | eo_sim::output::FLAG_STOPPED) as u32;
 /// Turn signal lamps lit this frame (the blink is decided on the CPU clock).
 pub const AGENT_BLINK_ON: u32 = 1 << 17;
 /// In a tunnel's bore (`--structures --tunnels`; the feed's `bore_at` for a

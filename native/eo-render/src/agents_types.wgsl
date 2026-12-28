@@ -106,6 +106,7 @@ const AG_FLAG_INCIDENT_SMOKE: u32 = 2048u;
 const AG_FLAG_INCIDENT_DEBRIS: u32 = 4096u;
 const AG_FLAG_EMERGENCY_STROBE: u32 = 8192u;
 const AG_FLAG_PARKED: u32 = 16384u;
+const AG_CAR_EMPTY: u32 = 16386u; // eo_agents::CAR_EMPTY: nobody in it, its lamps and displays dark
 const AG_FLAG_HORN: u32 = 32768u;
 const AG_CABIN_CLIP: u32 = 259u;
 const AG_RIDING_CLIP: u32 = 515u;
