@@ -1452,6 +1452,93 @@ fn append_stoop_plinths(
     }
 }
 
+/// Strip oak's face width, 2 1/4 in, and a fir floor's.
+const OAK_STRIP_M: f64 = 0.057;
+const FIR_STRIP_M: f64 = 0.080;
+
+/// A building near a pane: its index, footprint and top.
+type Hood = (u32, Vec<[f64; 2]>, f64);
+/// How near a neighbour's wall (or the bay that stands out from it) makes a pane a lot-line one.
+const LOT_LINE_M: f64 = 0.45;
+
+/// (`--interior-light`) Whether the glazing at `center` facing `normal` looks into a neighbour
+/// right beside it: no window stands there, on a lot line or behind the next house's bay. Kept
+/// as glass it showed, from the room, the other house's painted window at a hand's width: a
+/// mosaic of squares. Only a neighbour ahead of the pane counts, not one beside it (a front
+/// window at the corner of its own house looks past its neighbour's front).
+fn abuts(center: [f64; 3], normal: [f32; 3], own: u32, hoods: &[Hood]) -> bool {
+    let (nx, nz) = (f64::from(normal[0]), f64::from(normal[2]));
+    let len = nx.hypot(nz);
+    if len < 0.8 {
+        return false;
+    }
+    let (nx, nz) = (nx / len, nz / len);
+    let c = [center[0], center[2]];
+    [0.2, 0.5, 0.8].iter().any(|d| {
+        let p = [c[0] + nx * d, c[1] + nz * d];
+        hoods.iter().any(|(b, ring, top)| {
+            if *b == own || center[1] > *top {
+                return false;
+            }
+            let (mut near, mut at, mut inside) = (f64::MAX, p, false);
+            for (i, a) in ring.iter().enumerate() {
+                let e = ring[(i + 1) % ring.len()];
+                let (dx, dz) = (e[0] - a[0], e[1] - a[1]);
+                let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz).max(1e-12)).clamp(0.0, 1.0);
+                let q = [a[0] + t * dx, a[1] + t * dz];
+                let far = (p[0] - q[0]).hypot(p[1] - q[1]);
+                if far < near {
+                    (near, at) = (far, q);
+                }
+                if (a[1] > p[1]) != (e[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / dz * dx {
+                    inside = !inside;
+                }
+            }
+            let to = [at[0] - c[0], at[1] - c[1]];
+            inside || near <= LOT_LINE_M && to[0] * nx + to[1] * nz > 0.5 * to[0].hypot(to[1])
+        })
+    })
+}
+
+/// (`--interior-light`) A strip floor over `[s0, s1, w0, w1]`, the boards along `w` (from the
+/// street to the back, as these houses lay them): 2 1/4 inch strip oak, the city's common floor,
+/// or fir at 80 mm, in boards of 0.4 to 1.8 m with joints under a millimetre and no gap. Each
+/// piece `[s0, s1, w0, w1]` with its tint; they cover the floor once.
+fn strip_floor([s0, s1, w0, w1]: [f64; 4], width: f64, tint: u32) -> Vec<([f64; 4], u32)> {
+    const JOINT_M: f64 = 0.0008;
+    let shade = |k: f64| {
+        let c = |shift: u32| ((f64::from((tint >> shift) & 255) * k).round() as u32).min(255) << shift;
+        c(16) | c(8) | c(0)
+    };
+    let hash = |a: u64, b: u64| {
+        let mut x = a.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ b.wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+        x ^= x >> 29;
+        x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        ((x >> 11) & 0xffff) as f64 / 65536.0
+    };
+    let joint = shade(0.55);
+    let mut out = Vec::new();
+    let strips = ((s1 - s0) / width).ceil().max(1.0) as u64;
+    for i in 0..strips {
+        let a = s0 + i as f64 * width;
+        let b = (a + width).min(s1);
+        let edge = (a + JOINT_M).min(b);
+        out.push(([a, edge, w0, w1], joint));
+        let (mut at, mut board) = (w0, 0u64);
+        // the first board starts where the strip's last one was cut
+        let mut long = 0.4 + 1.4 * hash(i, 0);
+        while at < w1 - 1e-9 {
+            let end = (at + long).min(w1);
+            let seam = (end - JOINT_M).max(at);
+            out.push(([edge, b, at, seam], shade(0.9 + 0.18 * hash(i, board + 1))));
+            out.push(([edge, b, seam, end], joint));
+            (at, board) = (end, board + 1);
+            long = 0.4 + 1.4 * hash(i, board + 101);
+        }
+    }
+    out
+}
+
 /// A glass triangle against a `fixed` plan's lined panes (boxes on the door's basis): `None`
 /// outside them all, else whether it is the pane's face turned away from the plan's `middle` (s, w).
 fn lined_glass(panes: &[crate::enterable::BasisBox], middle: [f64; 2], center: [f64; 3], normal: [f32; 3]) -> Option<bool> {
@@ -1483,6 +1570,15 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
     let mut st = CookStats::default();
     let fallback = *set.palette_index.get("painted-stucco").unwrap_or(&0);
     let skirt_pal = *set.palette_index.get("concrete-precast").unwrap_or(&fallback);
+    // (`--interior-light`) the tile's footprints, for the lot-line panes
+    let hoods: Vec<Hood> = if crate::room_base::asked() {
+        t.buildings.iter().map(|&b| {
+            let r = &kc.records[b as usize];
+            (b, r.polygon.iter().map(|p| [p.x, p.z]).collect(), f64::from(set.base_y[b as usize]) + r.height)
+        }).collect()
+    } else {
+        vec![]
+    };
     for &b in &t.buildings {
         let i = b as usize;
         let (base_y, skirt, apron) = match &set.streets {
@@ -1682,6 +1778,11 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             let mut matched_rooms = vec![false; interior_plan.as_ref().map_or(0, |p| p.rooms.len())];
             let mut tier_a_indices: Vec<u32> = Vec::new();
             let mut plan_pane_indices: Vec<u32> = Vec::new();
+            // (`--interior-light`) the panes against a neighbour, drawn as this building's wall
+            let mut blind: Vec<u32> = Vec::new();
+            let wall = planned.plan.material("wall").map(str::to_owned);
+            let wall_pal = wall.as_deref().and_then(|w| set.palette_index.get(eo_kit::pipeline::base_material_name(w))).copied().unwrap_or(skirt_pal);
+            let wall_rgb = wall.as_deref().and_then(eo_kit::pipeline::material_tint).unwrap_or(0xd8d2c4);
             // (a `fixed` plan, near rung) the panes with a lined hole, and the plan's middle (s, w).
             // Without `--hybrid-rooms` there is no clear kit glass, and they stay as they are.
             let lined = exit_inner.as_ref().filter(|_| hybrid && k == 0).and_then(|inner| {
@@ -1791,12 +1892,34 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                         ft_top = Some(ft_top.map_or(t, |a| a.max(t)));
                     }
                 }
+                // (`--interior-light`) no glazing against a neighbour: those faces become wall
+                let glazed = crate::rooms::kit_glass_room(base) != 0 || base.starts_with("glass-");
+                let mut indices = std::borrow::Cow::Borrowed(&sink.indices);
+                if glazed && !hoods.is_empty() {
+                    let mut kept = Vec::with_capacity(sink.indices.len());
+                    for tri in sink.indices.chunks_exact(3) {
+                        let at = [0, 1, 2].map(|k| sink.positions[tri[k] as usize]);
+                        let center: [f64; 3] = std::array::from_fn(|a| (at[0][a] + at[1][a] + at[2][a]) / 3.0);
+                        if !abuts(center, sink.normals[tri[0] as usize], b, &hoods) {
+                            kept.extend_from_slice(tri);
+                            continue;
+                        }
+                        for &ix in tri {
+                            let mut v = pack.vertices[(vertex_start + first_vertex + ix) as usize];
+                            v.color = pack_palette_color(wall_rgb, wall_pal);
+                            v.normal &= 0x00ff_ffff;
+                            blind.push(pack.vertices.len() as u32 - vertex_start);
+                            pack.vertices.push(v);
+                        }
+                    }
+                    indices = std::borrow::Cow::Owned(kept);
+                }
                 let is_tier_a_glass = !tier_a_openings.is_empty() && (crate::rooms::kit_glass_room(base) != 0 || base.starts_with("glass-"));
                 let is_lined_glass = lined.is_some() && (crate::rooms::kit_glass_room(base) != 0 || base.starts_with("glass-"));
                 if !is_tier_a_glass && !is_lined_glass {
-                    pack.indices.extend(sink.indices.iter().map(|ix| ix + first_vertex));
+                    pack.indices.extend(indices.iter().map(|ix| ix + first_vertex));
                 } else {
-                    for tri in sink.indices.chunks_exact(3) {
+                    for tri in indices.chunks_exact(3) {
                         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
                         let (p0, p1, p2) = (sink.positions[i0], sink.positions[i1], sink.positions[i2]);
                         let center = [
@@ -1859,6 +1982,10 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                 if count > 0 {
                     splits.push((split_start, count, pal));
                 }
+                if !blind.is_empty() {
+                    splits.push((pack.indices.len() as u32, blind.len() as u32, wall_pal));
+                    pack.indices.append(&mut blind);
+                }
             }
             // (`--enterable-houses`) the door's groups end right after `mesh.groups`, BEFORE
             // any interior geometry is appended — otherwise swinging the front door rotates the
@@ -1898,12 +2025,14 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     };
                     if detail {
                         // Structural subfloor top on upper storeys (covered by per-room finishes where rooms sit).
-                        let subfloor_col = pack_palette_color(0xcfa87e, pal_oak);
+                        // (`--interior-light`) no siding's boards on a floor
+                        let pal_sub = if crate::room_base::asked() { pal_plaster } else { pal_oak };
+                        let subfloor_col = pack_palette_color(0xcfa87e, pal_sub);
                         for (fk, (y, polys)) in inner.floors.iter().enumerate() {
                             if fk == 0 {
                                 continue;
                             }
-                            let idx = by_pal.entry(pal_oak).or_default();
+                            let idx = by_pal.entry(pal_sub).or_default();
                             for poly in polys {
                                 flat_face(poly, *y as f32, true, subfloor_col, &mut iv, idx);
                             }
@@ -1932,6 +2061,20 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                                 crate::enterable::FloorMaterial::SealedConcrete => (pal_concrete, 0xbcb8b0),
                             };
                             let lift = if r.storey == 0 { 0.004 } else { 0.003 };
+                            // (`--interior-light`) wood floors are laid in strips: the wall's
+                            // siding, which they borrowed, is a deck of wide boards with gaps
+                            let width = match r.floor_mat {
+                                crate::enterable::FloorMaterial::OakHardwood => Some(OAK_STRIP_M),
+                                crate::enterable::FloorMaterial::FirHardwood => Some(FIR_STRIP_M),
+                                _ => None,
+                            };
+                            if let Some(width) = width.filter(|_| crate::room_base::asked()) {
+                                for ([a, b, e, f], tint) in strip_floor(r.rect, width, rgb) {
+                                    let quad = [c(a, e), c(b, e), c(b, f), c(a, f)];
+                                    flat_face(&quad, (r.floor_y + lift) as f32, true, pack_palette_color(tint, pal_plaster), &mut iv, by_pal.entry(pal_plaster).or_default());
+                                }
+                                continue;
+                            }
                             let col = pack_palette_color(rgb, pal);
                             flat_face(&quad, (r.floor_y + lift) as f32, true, col, &mut iv, by_pal.entry(pal).or_default());
                         }
@@ -2209,6 +2352,10 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             // a walk-in shop's own door and sign, by its trade (bump with `shopfront_door`'s rule)
             for t in crate::enterable_plans::fixed_plans().iter().filter_map(|p| crate::shopfront_door::trade(&p.id)) {
                 h.update(format!("walk-in-trade-v1 {t:?}").as_bytes());
+            }
+            // (`--interior-light`) strip floors, and no glazing against a neighbour
+            if crate::room_base::asked() {
+                h.update(b"rooms-strip-floor-lot-glass-v1");
             }
             if crate::enterable::house_interior_detail() {
                 h.update(b"house-interior-detail-v10");
@@ -5279,5 +5426,46 @@ mod split_glass_ray_tests {
         assert_eq!(runs_without_glass(&b, &[false; 3]), None, "no glass: the one run as before");
         let short = PackBuilding { splits: vec![(100, 6, 1)], ..b };
         assert_eq!(runs_without_glass(&short, &glass), None, "runs that do not make the whole are left alone");
+    }
+}
+
+#[cfg(test)]
+mod lot_line_tests {
+    use super::{FIR_STRIP_M, OAK_STRIP_M, abuts, strip_floor};
+
+    /// 37th Avenue's short lot: the end of its bay stands at x -6701.6, the neighbour's front
+    /// wall 0.3 m behind the glass and its corner just past the lot line.
+    #[test]
+    fn a_pane_against_the_neighbour_is_wall_and_a_front_window_is_not() {
+        let neighbour = vec![[-6701.8, 3973.3], [-6701.1, 3985.6], [-6708.6, 3985.9], [-6709.3, 3972.9], [-6705.3, 3972.7], [-6705.2, 3973.4]];
+        let hoods = [(7, neighbour, 47.0)];
+        assert!(abuts([-6701.62, 43.8, 3973.0], [-1.0, 0.0, 0.0], 3, &hoods));
+        // a front window right at the corner looks past the neighbour's front, and one above its roof sees sky
+        assert!(!abuts([-6701.4, 43.8, 3972.45], [0.07, 0.0, -0.997], 3, &hoods));
+        assert!(!abuts([-6699.0, 43.8, 3972.5], [0.07, 0.0, -0.997], 3, &hoods));
+        assert!(!abuts([-6701.62, 48.0, 3973.0], [-1.0, 0.0, 0.0], 3, &hoods));
+        // its own footprint is no neighbour
+        assert!(!abuts([-6701.62, 43.8, 3973.0], [-1.0, 0.0, 0.0], 7, &hoods));
+    }
+
+    #[test]
+    fn a_floor_is_laid_in_narrow_strips_with_hairline_joints() {
+        for width in [OAK_STRIP_M, FIR_STRIP_M] {
+            let rect = [0.28, 3.55, 0.28, 4.01];
+            let pieces = strip_floor(rect, width, 0xd4ae82);
+            // the pieces cover the floor once: no gap for the dark under it
+            let area: f64 = pieces.iter().map(|(p, _)| (p[1] - p[0]) * (p[3] - p[2])).sum();
+            assert!((area - (rect[1] - rect[0]) * (rect[3] - rect[2])).abs() < 1e-6, "{area}");
+            let joint = pieces[0].1;
+            for (p, tint) in &pieces {
+                let (across, along) = (p[1] - p[0], p[3] - p[2]);
+                assert!(across <= width + 1e-9 && (*tint == joint || along <= 1.8 + 1e-9));
+                if *tint == joint {
+                    assert!(across.min(along) <= 0.0008 + 1e-9, "a joint under a millimetre");
+                }
+            }
+            let strips = ((rect[1] - rect[0]) / width).ceil() as usize;
+            assert!(pieces.len() > strips * 4 && pieces.len() < strips * 24, "{}", pieces.len());
+        }
     }
 }
