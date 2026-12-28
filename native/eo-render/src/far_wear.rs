@@ -11,7 +11,7 @@
 //!   windows are darker than the wall, lit windows differ in level and lamp,
 //!   and the walls carry the rain's streaks.
 
-pub const SWITCHES: [&str; 46] = ["--office-panes", "--no-office-panes", "--ground-floors", "--no-ground-floors", "--thin-fade", "--no-thin-fade", "--true-layers", "--no-true-layers", "--true-crowns", "--no-true-crowns", "--night-occupancy", "--no-night-occupancy", "--night-steady", "--no-night-steady", "--night-tenants", "--no-night-tenants", "--far-lamp-light", "--no-far-lamp-light", "--city-lights", "--no-city-lights", "--deep-fins", "--no-deep-fins", "--true-glass", "--no-true-glass", "--wall-variance", "--no-wall-variance", "--open-crown", "--no-open-crown", "--ferry-dark-doors", "--no-ferry-dark-doors", "--wavy-glass", "--no-wavy-glass", "--real-crowns", "--no-real-crowns", "--wall-weather", "--no-wall-weather", "--shop-interiors", "--no-shop-interiors", "--eave-lamps", "--no-eave-lamps", "--far-roofs", "--no-far-roofs", "--far-walls", "--no-far-walls", "--window-rule", "--no-window-rule"];
+pub const SWITCHES: [&str; 48] = ["--true-sources", "--no-true-sources", "--office-panes", "--no-office-panes", "--ground-floors", "--no-ground-floors", "--thin-fade", "--no-thin-fade", "--true-layers", "--no-true-layers", "--true-crowns", "--no-true-crowns", "--night-occupancy", "--no-night-occupancy", "--night-steady", "--no-night-steady", "--night-tenants", "--no-night-tenants", "--far-lamp-light", "--no-far-lamp-light", "--city-lights", "--no-city-lights", "--deep-fins", "--no-deep-fins", "--true-glass", "--no-true-glass", "--wall-variance", "--no-wall-variance", "--open-crown", "--no-open-crown", "--ferry-dark-doors", "--no-ferry-dark-doors", "--wavy-glass", "--no-wavy-glass", "--real-crowns", "--no-real-crowns", "--wall-weather", "--no-wall-weather", "--shop-interiors", "--no-shop-interiors", "--eave-lamps", "--no-eave-lamps", "--far-roofs", "--no-far-roofs", "--far-walls", "--no-far-walls", "--window-rule", "--no-window-rule"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -104,6 +104,7 @@ pub fn rooms_wgsl(src: &str) -> String {
         (crate::lab::toggle_u32("night_steady", from_env("--night-steady", "--no-night-steady") as u32) == 1, "const NS_ON: bool = false;", "const NS_ON: bool = true;"),
         (crate::lab::toggle_u32("ground_floors", ground_floors() as u32) == 1, "const GF_ON: bool = false;", "const GF_ON: bool = true;"),
         (crate::lab::toggle_u32("office_panes", from_env("--office-panes", "--no-office-panes") as u32) == 1, "const PN_ON: bool = false;", "const PN_ON: bool = true;"),
+        (crate::lab::toggle_u32("true_sources", from_env("--true-sources", "--no-true-sources") as u32) == 1, "const CI_TS: bool = false;", "const CI_TS: bool = true;"),
         (crate::lab::toggle_u32("night_tenants", from_env("--night-tenants", "--no-night-tenants") as u32) == 1, "const NT_ON: bool = false;", "const NT_ON: bool = true;"),
         (crate::lab::toggle_u32("true_glass", from_env("--true-glass", "--no-true-glass") as u32) == 1, TG_OFF, TG_ONWARD),
         (crate::lab::toggle_u32("wall_variance", from_env("--wall-variance", "--no-wall-variance") as u32) == 1, WV_OFF, WV_ONWARD),
@@ -224,7 +225,7 @@ mod tests {
             let on = off.replace("const FL_ROOF_TOPS: bool = false;", "const FL_ROOF_TOPS: bool = true;").replace("const FL_WALL_LIFE: bool = false;", "const FL_WALL_LIFE: bool = true;");
             assert!(off.contains(WL_OFF), "{label}: the far shader holds rooms.wgsl");
             assert!(off.contains(WW_OFF) && off.contains(SI_OFF));
-            let all = |s: &str| s.replace(WL_OFF, WL_ONWARD).replace(WW_OFF, WW_ONWARD).replace(SI_OFF, SI_ONWARD).replace(GW_OFF, GW_ONWARD).replace(WV_OFF, WV_ONWARD).replace(TG_OFF, TG_ONWARD).replace(CL_OFF, CL_ONWARD).replace("const NT_ON: bool = false;", "const NT_ON: bool = true;").replace("const NO_ON: bool = false;", "const NO_ON: bool = true;").replace("const NS_ON: bool = false;", "const NS_ON: bool = true;").replace("const GF_ON: bool = false;", "const GF_ON: bool = true;").replace("const PN_ON: bool = false;", "const PN_ON: bool = true;")
+            let all = |s: &str| s.replace(WL_OFF, WL_ONWARD).replace(WW_OFF, WW_ONWARD).replace(SI_OFF, SI_ONWARD).replace(GW_OFF, GW_ONWARD).replace(WV_OFF, WV_ONWARD).replace(TG_OFF, TG_ONWARD).replace(CL_OFF, CL_ONWARD).replace("const NT_ON: bool = false;", "const NT_ON: bool = true;").replace("const NO_ON: bool = false;", "const NO_ON: bool = true;").replace("const NS_ON: bool = false;", "const NS_ON: bool = true;").replace("const GF_ON: bool = false;", "const GF_ON: bool = true;").replace("const PN_ON: bool = false;", "const PN_ON: bool = true;").replace("const CI_TS: bool = false;", "const CI_TS: bool = true;")
         .replace("const CL_DAY: u32 = 0u;", &format!("const CL_DAY: u32 = {}u;", today()))
         .replace("const CL_HOLIDAY: bool = false;", &format!("const CL_HOLIDAY: bool = {};", holiday()))
         .replace("const CL_BALANCE: bool = false;", &format!("const CL_BALANCE: bool = {};", eo_landmarks::night_balance::on())).replace("const CROWN_REAL: bool = false;", "const CROWN_REAL: bool = true;");
@@ -248,6 +249,38 @@ mod tests {
                     .validate(&m)
                     .unwrap_or_else(|e| panic!("{label} {side}: {}", e.emit_to_string(src)));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod true_sources_tests {
+    /// (NOGLOW) Every landmark term that added light from no source is weighed
+    /// by `ci_fill()` (0 under `--true-sources`) or gated on `CI_TS`. The terms
+    /// left are lamps, lit rooms, screens, and reflections of sun and sky, each
+    /// a product of a source's value.
+    #[test]
+    fn painted_terms_are_gated_by_the_true_sources_switch() {
+        let src = include_str!("landmarks_surface.wgsl");
+        for painted in [
+            "(sky_irr * 0.16 + floor_rad)",
+            "vec3<f32>(0.64, 0.38, 0.19) * irr",
+            "vec3<f32>(0.66, 0.39, 0.19) * irr",
+            "vec3<f32>(0.74, 0.52, 0.31) * irr",
+            "vec3<f32>(0.34, 0.54, 0.46) * irr",
+            "vec3<f32>(0.36, 0.56, 0.46) * irr",
+            "moss_col * (look.hemi_sky.xyz",
+            "day_cross_refl + night_amber_refl)",
+            "vec3<f32>(0.16, 0.19, 0.23) * (fres_m",
+            "vec3<f32>(0.52, 0.31, 0.105) * (in_cross",
+            "rm_emit + spill",
+            "rm_emit + gold_emit",
+            "mix(roof_glow",
+            "sky_l = max(lk_luma(sky_raw)",
+        ] {
+            let lines: Vec<&str> = src.lines().filter(|l| l.contains(painted)).collect();
+            assert!(!lines.is_empty(), "{painted}: gone");
+            assert!(lines.iter().all(|l| l.contains("ci_fill()")), "{painted}: {lines:?}");
         }
     }
 }

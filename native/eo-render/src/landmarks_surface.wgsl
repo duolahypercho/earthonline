@@ -1269,7 +1269,7 @@ fn lm_conservatory_glass(
         let sky_dir = normalize(vec3<f32>(view_dir.x, max(view_dir.y, 0.06), view_dir.z));
         let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
         let sky_raw = lk_sky_sample(sky_dir) * env_i;
-        let sky_l = max(lk_luma(sky_raw), 0.35);
+        let sky_l = max(lk_luma(sky_raw), 0.35 * ci_fill());
         // Authentic 1879 San Francisco Conservatory translucent whitewashed / humid greenhouse glass:
         // bright misty cream-silver daylight glowing overhead while preserving soft sky blue tint.
         let mist_col = vec3<f32>(sky_l * 1.48) * vec3<f32>(1.02, 1.01, 0.97);
@@ -1714,7 +1714,7 @@ fn lm_conservatory_vault_refl(world: vec3<f32>, r_dir: vec3<f32>) -> vec3<f32> {
     let r_up = normalize(vec3<f32>(r_dir.x, max(r_dir.y, 0.04), r_dir.z));
     let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
     let sky_raw = lk_sky_sample(r_up) * env_i;
-    let sky_l = max(lk_luma(sky_raw), 0.28);
+    let sky_l = max(lk_luma(sky_raw), 0.28 * ci_fill());
 
     // Deep atmospheric glassy vault panes (rich translucent slate-emerald reflection, never milky grey),
     // so sunlit white Victorian arch ribs pop crisply with high photographic contrast at noon & golden hour.
@@ -2489,7 +2489,7 @@ fn lm_victorian_woodwork(
             floor_rad = (vec3<f32>(0.68, 0.34, 0.20) * (brick_w * 0.14)
                 + vec3<f32>(0.20, 0.38, 0.16) * (flora_w * 0.045)) * (sky_irr + sun_irr);
         }
-        rm_emit = rm_emit + (*s).albedo * (sky_irr * 0.16 + floor_rad) * (env_i / LK_PI);
+        rm_emit = rm_emit + (*s).albedo * (sky_irr * 0.16 + floor_rad) * (env_i / LK_PI) * ci_fill();
     }
 // sf:AAA_BUILDINGS+
     aaa_bldg_on = true;
@@ -2847,7 +2847,7 @@ fn lm_oak_vertical(
             let bounce_w = clamp(low_w * 0.55 + under_w * 0.75, 0.0, 1.0);
             let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
             let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.24;
-            rm_emit = rm_emit + alb * vec3<f32>(0.64, 0.38, 0.19) * irr * (0.11 * bounce_w * (*s).ao * env_i / LK_PI);
+            rm_emit = rm_emit + alb * vec3<f32>(0.64, 0.38, 0.19) * irr * (0.11 * bounce_w * (*s).ao * env_i / LK_PI) * ci_fill();
         }
 // sf:AAA_BUILDINGS+
         aaa_bldg_on = true;
@@ -2989,7 +2989,7 @@ fn lm_oak_vertical(
         let bounce_w = clamp(low_w * 0.55 + under_w * 0.75, 0.0, 1.0);
         let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
         let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.24;
-        rm_emit = rm_emit + alb * vec3<f32>(0.64, 0.38, 0.19) * irr * (0.11 * bounce_w * (*s).ao * env_i / LK_PI);
+        rm_emit = rm_emit + alb * vec3<f32>(0.64, 0.38, 0.19) * irr * (0.11 * bounce_w * (*s).ao * env_i / LK_PI) * ci_fill();
     }
 // sf:AAA_BUILDINGS+
     aaa_bldg_on = true;
@@ -3112,7 +3112,7 @@ fn lm_timber_plank(
             let under_w = lm_ss(0.25, -0.78, bn.y);
             let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
             let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.24;
-            rm_emit = rm_emit + alb * vec3<f32>(0.66, 0.39, 0.19) * irr * (0.12 * under_w * (*s).ao * env_i / LK_PI);
+            rm_emit = rm_emit + alb * vec3<f32>(0.66, 0.39, 0.19) * irr * (0.12 * under_w * (*s).ao * env_i / LK_PI) * ci_fill();
         }
 // sf:AAA_BUILDINGS+
         aaa_bldg_on = true;
@@ -3256,7 +3256,7 @@ fn lm_timber_plank(
         let under_w = lm_ss(0.25, -0.78, bn.y);
         let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
         let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.24;
-        rm_emit = rm_emit + alb * vec3<f32>(0.66, 0.39, 0.19) * irr * (0.12 * under_w * (*s).ao * env_i / LK_PI);
+        rm_emit = rm_emit + alb * vec3<f32>(0.66, 0.39, 0.19) * irr * (0.12 * under_w * (*s).ao * env_i / LK_PI) * ci_fill();
     }
 // sf:AAA_BUILDINGS+
     aaa_bldg_on = true;
@@ -3347,7 +3347,7 @@ fn lm_lime_plaster(
         let warm_reach = 1.0 - lm_ss(0.8, 5.2, h_rel);
         let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
         let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.22;
-        rm_emit = rm_emit + alb * vec3<f32>(0.74, 0.52, 0.31) * irr * (0.085 * (0.35 + 0.65 * warm_reach) * (*s).ao * env_i / LK_PI);
+        rm_emit = rm_emit + alb * vec3<f32>(0.74, 0.52, 0.31) * irr * (0.085 * (0.35 + 0.65 * warm_reach) * (*s).ao * env_i / LK_PI) * ci_fill();
     }
 // sf:AAA_BUILDINGS+
     aaa_bldg_on = true;
@@ -3573,7 +3573,7 @@ fn lm_basalt_rockery(
 
         if (moss_mask > 0.05) {
             let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
-            rm_emit = rm_emit + moss_col * (look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.12) * (0.055 * moss_mask * ao * env_i / LK_PI);
+            rm_emit = rm_emit + moss_col * (look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.12) * (0.055 * moss_mask * ao * env_i / LK_PI) * ci_fill();
         }
 // sf:AAA_BUILDINGS+
         aaa_bldg_on = true;
@@ -3704,7 +3704,7 @@ fn lm_basalt_rockery(
     // Subtle skylight wrap sheen on velvety moss cushions so rockery stays lush inside fern shade.
     if (moss_mask > 0.05) {
         let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
-        rm_emit = rm_emit + moss_col * (look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.12) * (0.055 * moss_mask * (*s).ao * env_i / LK_PI);
+        rm_emit = rm_emit + moss_col * (look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.12) * (0.055 * moss_mask * (*s).ao * env_i / LK_PI) * ci_fill();
     }
 // sf:AAA_BUILDINGS+
     aaa_bldg_on = true;
@@ -4343,7 +4343,11 @@ fn lm_conservatory_botanical(
         let sss_sun = look.key.xyz * (back_lobe * 0.22 + wrap_trans * 0.095);
         let sss_sky = look.hemi_sky.xyz * (dome_trans * 0.135);
         let thickness = select(0.85 + 0.30 * frond_age, 0.58, is_pad);
-        rm_emit = rm_emit + leaf_c * chloro_tint * (sss_sun + sss_sky) * (thickness * (*s).ao * env_i / LK_PI);
+        var ci_sun = 1.0;
+        if (CI_TS) {
+            ci_sun = lk_shadow(world, n);
+        }
+        rm_emit = rm_emit + leaf_c * chloro_tint * (sss_sun * ci_sun + sss_sky * ci_fill()) * (thickness * (*s).ao * env_i / LK_PI);
     } else if (is_palm_trunk) {
         // Dedicated 4K fibrous ringed tropical palm-trunk bark (horizontal leaf-base scars, vertical shredded fibers & warm organic bark).
         let fp = max(length(du), length(dv));
@@ -4392,7 +4396,11 @@ fn lm_conservatory_botanical(
             let l_p = look.key_dir.xyz;
             let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
             let back_p = pow(clamp(dot(v_p, normalize(-l_p - n * 0.35)), 0.0, 1.0), 2.2) * lm_ss(0.02, 0.35, l_p.y);
-            rm_emit = rm_emit + petal_c * vec3<f32>(1.10, 0.98, 0.90) * (look.hemi_sky.xyz * 0.14 + look.key.xyz * (back_p * 0.16)) * (env_i / LK_PI);
+            var ci_sun = 1.0;
+            if (CI_TS) {
+                ci_sun = lk_shadow(world, n);
+            }
+            rm_emit = rm_emit + petal_c * vec3<f32>(1.10, 0.98, 0.90) * (look.hemi_sky.xyz * 0.14 * ci_fill() + look.key.xyz * (back_p * 0.16 * ci_sun)) * (env_i / LK_PI);
         } else {
             let is_terra = col.r > col.g * 1.45 && col.r > 0.14;
             if (is_terra) {
@@ -4623,7 +4631,7 @@ fn lm_bridge_roman(
         let under_w = lm_ss(-0.15, -0.78, p4.n.y);
         let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
         let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.24;
-        rm_emit = rm_emit + (*s).albedo * vec3<f32>(0.34, 0.54, 0.46) * irr * (0.11 * under_w * (*s).ao * env_i / LK_PI);
+        rm_emit = rm_emit + (*s).albedo * vec3<f32>(0.34, 0.54, 0.46) * irr * (0.11 * under_w * (*s).ao * env_i / LK_PI) * ci_fill();
     }
 // sf:AAA_BUILDINGS+
     aaa_bldg_on = true;
@@ -4774,7 +4782,7 @@ fn lm_bridge_brick(
         let under_w = lm_ss(-0.10, -0.78, p4.n.y);
         let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
         let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.26;
-        rm_emit = rm_emit + (*s).albedo * vec3<f32>(0.36, 0.56, 0.46) * irr * (0.14 * under_w * (*s).ao * env_i / LK_PI);
+        rm_emit = rm_emit + (*s).albedo * vec3<f32>(0.36, 0.56, 0.46) * irr * (0.14 * under_w * (*s).ao * env_i / LK_PI) * ci_fill();
     }
 // sf:AAA_BUILDINGS+
     aaa_bldg_on = true;
@@ -5325,7 +5333,7 @@ fn lm_ferry_concrete_floor(
     let day_sky_refl = vec3<f32>(0.26, 0.37, 0.50) * (fres * sky_band * day_w * gloss_w * wear_mod);
     let day_cross_refl = vec3<f32>(0.68, 0.44, 0.18) * (fres_warm * (shop_flank * bay_spec * 0.35 + cross_warm * 0.92) * day_w * gloss_w * wear_mod);
     let night_amber_refl = vec3<f32>(1.45, 0.74, 0.21) * (fres_warm * (0.14 + 0.95 * shop_flank * bay_spec + 0.88 * aisle_pend + 0.85 * cross_warm) * night_w * gloss_w * wear_mod);
-    rm_emit = rm_emit + day_sky_refl + day_cross_refl + night_amber_refl;
+    rm_emit = rm_emit + (day_sky_refl + day_cross_refl + night_amber_refl) * ci_fill();
 }
 
 // 2F 1898 Hand-Laid Speckled Venetian Marble Tesserae Mosaic Floor (`LM_FERRY_MOSAIC_FLOOR`):
@@ -5466,7 +5474,7 @@ fn lm_ferry_mosaic_floor(
         let fres_m = 0.04 + 0.96 * pow(1.0 - nv_m, 4.0);
         let day_m = 1.0 - clamp(skyu.night.x, 0.0, 1.0);
         let pol_m = 1.0 - lm_ss(0.14, 0.42, (*s).rough);
-        rm_emit = rm_emit + vec3<f32>(0.16, 0.19, 0.23) * (fres_m * pol_m * day_m * (0.85 + 0.30 * patina));
+        rm_emit = rm_emit + vec3<f32>(0.16, 0.19, 0.23) * (fres_m * pol_m * day_m * (0.85 + 0.30 * patina)) * ci_fill();
         return;
     }
 
@@ -5516,7 +5524,8 @@ fn lm_ferry_pendant_opal(s: ptr<function, Surface>, m: Material, world: vec3<f32
         let sky_base = mix(vec3<f32>(0.76, 0.85, 0.94), vec3<f32>(0.48, 0.72, 1.04), pow(grad, 0.85));
         let day_sky = mix(sky_base, vec3<f32>(0.96, 0.98, 1.00), lm_ss(0.48, 0.82, cloud_n) * (0.28 + 0.22 * (1.0 - grad)));
         let night_sky = vec3<f32>(0.024, 0.042, 0.082);
-        rm_emit = rm_emit + mix(day_sky, night_sky, lamps);
+        // the skylight shows the sky's own radiance, nothing when there is none
+        rm_emit = rm_emit + select(mix(day_sky, night_sky, lamps), look.hemi_sky.xyz / LK_PI, CI_TS);
         return;
     }
     (*s).rough = 0.28;
@@ -5548,7 +5557,7 @@ fn lm_ferry_interior_warm(s: ptr<function, Surface>, m: Material, world: vec3<f3
     if (day_w > 0.001 && n.y < -0.45 && h_rel > 4.2 && h_rel < 5.15) {
         let in_cross = 1.0 - lm_ss(13.5, 18.5, abs(p_uv.x));
         let pend_pool = 0.65 + 0.55 * pow(clamp(0.5 + 0.5 * cos(p_uv.x * 0.8526) * cos(p_uv.y * 0.54), 0.0, 1.0), 1.6);
-        rm_emit = rm_emit + (*s).albedo * vec3<f32>(0.52, 0.31, 0.105) * (in_cross * pend_pool * day_w);
+        rm_emit = rm_emit + (*s).albedo * vec3<f32>(0.52, 0.31, 0.105) * (in_cross * pend_pool * day_w) * ci_fill();
     }
 
     // Warm ~2700K architectural evening radiosity across 1F buff brick arches, crossing walls, vaulted
@@ -5567,7 +5576,7 @@ fn lm_ferry_interior_warm(s: ptr<function, Surface>, m: Material, world: vec3<f3
             let alcove = si_shade(spill, 0x46455252u, n, world, clamp(h_rel / 4.4, 0.0, 1.0));
             spill = mix(spill, alcove, in_shop_bay);
         }
-        rm_emit = rm_emit + spill;
+        rm_emit = rm_emit + spill * ci_fill(); // the hall's own lamps light it
     }
 }
 
@@ -5750,7 +5759,7 @@ fn lm_conservatory_surface(
             vert_glow = lamp * (select(0.1, mix(0.3, 0.95, wl_h(0x46455252u, arch, 315u)), h > 0.2) * WL_LEVEL);
         }
         let roof_glow = vec3<f32>(0.34, 0.25, 0.14);
-        rm_emit = rm_emit + mix(roof_glow, vert_glow, is_vert) * lamps_cl;
+        rm_emit = rm_emit + mix(roof_glow * ci_fill(), vert_glow, is_vert) * lamps_cl;
     }
 }
 
@@ -6006,6 +6015,12 @@ const LM_ZONE_M: f32 = 6.0;
 // The crown's height over the top floor: 'the top 150 feet (46 m) above the
 // 61st floor' (Wikipedia, Salesforce Tower).
 const LM_LED_CROWN_M: f32 = 45.72;
+
+// (`--true-sources`) the weight of a term that added light no source gives: a fill from the
+// sun and sky that nothing checks reaches the point, or a painted glow. 0 under the switch.
+fn ci_fill() -> f32 {
+    return select(1.0, 0.0, CI_TS);
+}
 
 fn lm_crown_led(u_m: f32, y_rel: f32, crown_m: f32) -> vec3<f32> {
     let px = floor(vec2<f32>(u_m, y_rel) / 1.2);
@@ -8477,7 +8492,7 @@ fn nt_turf(s: ptr<function, Surface>, w: vec2<f32>, world: vec3<f32>, n: vec3<f3
         // (strictly gated to daylight under `SF_PHOTOREAL` so night grass verges stay grounded).
         moist_k = (1.0 - smoothstep(0.56, 0.90, sky_v)) * w.x * smoothstep(0.15, 0.65, share);
         let wall_crush = 1.0 - smoothstep(0.15, 0.72, sky_v);
-        wall_lift = 1.0 + 0.95 * wall_crush * (1.0 - share) * w.x * day_turf;
+        wall_lift = 1.0 + 0.95 * wall_crush * (1.0 - share) * w.x * day_turf * ci_fill();
     }
     let canopy_tint = mix(vec3<f32>(1.0), select(vec3<f32>(0.76, 0.90, 0.80), vec3<f32>(0.88, 0.92, 0.76), LB_LAWN_MIX || LB_LAWN_PHOTOREAL), moist_k * 0.55);
     var shade_base_t = select(vec3<f32>(0.84, 1.05, 1.14), vec3<f32>(1.06, 1.01, 0.82), LB_LAWN_MIX);
@@ -8647,7 +8662,7 @@ fn nt_turf(s: ptr<function, Surface>, w: vec2<f32>, world: vec3<f32>, n: vec3<f3
             let mid_sh_lift = mix(vec3<f32>(1.38, 1.56, 1.12), vec3<f32>(1.36, 1.66, 1.54), high_sun_t);
             let floor_sh_lift = mix(vec3<f32>(1.14, 1.16, 0.82), vec3<f32>(0.68, 0.66, 0.54), high_sun_t);
             let target_lift = mix(mid_sh_lift, floor_sh_lift, soil_floor_w);
-            let cast_lift = mix(vec3<f32>(1.0), target_lift, cast_sh);
+            let cast_lift = mix(vec3<f32>(1.0), target_lift, cast_sh * ci_fill());
             shade_base_t = shade_base_t * cast_lift;
         }
         let ao_mid_sun = mix(0.72, 0.68, high_sun_t);
@@ -8671,7 +8686,7 @@ fn nt_turf(s: ptr<function, Surface>, w: vec2<f32>, world: vec3<f32>, n: vec3<f3
             let gold_graz_t = 0.80 + 0.42 * graz;
             let gold_base = mix(alb * canopy_eff, (*s).albedo, clamp(pr_wear.y * 0.75, 0.0, 0.75));
             let gold_emit = gold_base * look.key.xyz * vec3<f32>(0.132, 0.128, 0.056) * (pr_gold_cast * gold_graz_t * (1.0 - pr_collar.x) / 3.14159265);
-            rm_emit = rm_emit + gold_emit;
+            rm_emit = rm_emit + gold_emit * ci_fill();
         }
     }
 // sf:end
