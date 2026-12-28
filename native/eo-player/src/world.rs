@@ -1180,6 +1180,8 @@ pub struct CollisionWorld {
 /// The `user_data` of a `MovableBox`'s collider: it moves, so a body inside an open
 /// building meets it (`meets_inside`). Clear of the drawn solids' mark and source bits.
 const MOVABLE_USER_DATA: u128 = 0x4d4f_5645; // "MOVE"
+/// A movable box a camera sees through: a fare gate's clear leaf.
+const CLEAR_USER_DATA: u128 = 0x434c_4541; // "CLEA"
 
 /// The pace at which a body steps out of the way of a leaf it asked for (m/s).
 pub const GIVE_WAY_MPS: f64 = 0.8;
@@ -1242,6 +1244,14 @@ impl MovableBox {
             .user_data(MOVABLE_USER_DATA)
             .build();
         Self(world.physics.insert_collider(shape, None))
+    }
+
+    /// Of clear glass: solid to a body, and nothing to the camera behind it.
+    pub fn clear(self, world: &mut CollisionWorld) -> Self {
+        if let Some(c) = world.physics.colliders.get_mut(self.0) {
+            c.user_data = CLEAR_USER_DATA;
+        }
+        self
     }
 
     fn pose(center: DVec3, yaw: f64) -> Pose {
@@ -2203,7 +2213,7 @@ impl CollisionWorld {
     /// moves (its door leaf, people, cars); not the fixed world under and round it (the terrain,
     /// a yard's paving and its edge faces run on into the outline): the house owns its inside.
     pub fn meets_inside(&self, b: u32, h: ColliderHandle, c: &Collider) -> bool {
-        c.parent().is_some() || c.user_data == MOVABLE_USER_DATA || self.open.get(&b).is_some_and(|shell| shell.contains(&h))
+        c.parent().is_some() || c.user_data == MOVABLE_USER_DATA || c.user_data == CLEAR_USER_DATA || self.open.get(&b).is_some_and(|shell| shell.contains(&h))
     }
 
     /// Building `b` closed again: its shell removed and its prism back.
@@ -2405,14 +2415,41 @@ impl CollisionWorld {
         if out.is_empty() { "nothing a ray meets".into() } else { out.join("; ") }
     }
 
-    /// A sphere swept along a ray (the camera's ball probe).
+    /// A sphere swept along a ray.
     pub fn sphere_cast(&self, origin: DVec3, dir: DVec3, max: f64, radius: f64, filter: Group, exclude: Option<RigidBodyHandle>) -> Option<(f64, bool)> {
+        self.ball_cast(origin, dir, max, radius, filter, exclude, |_| true)
+    }
+
+    /// `sphere_cast` for the camera, which looks through a clear leaf (`MovableBox::clear`).
+    pub fn lens_cast(&self, origin: DVec3, dir: DVec3, max: f64, radius: f64, filter: Group, exclude: Option<RigidBodyHandle>) -> Option<(f64, bool)> {
+        self.ball_cast(origin, dir, max, radius, filter, exclude, |c| c.user_data != CLEAR_USER_DATA)
+    }
+
+    /// `raycast` for the camera, on through a clear leaf.
+    pub fn lens_ray(&self, origin: DVec3, dir: DVec3, max: f64, filter: Group, exclude: Option<RigidBodyHandle>) -> Option<RayHit> {
+        const LEAF_M: f64 = 0.2; // past the thickest leaf
+        let mut gone = 0.0;
+        while gone < max {
+            let mut hit = self.raycast(origin + dir * gone, dir, max - gone, filter, exclude)?;
+            hit.distance += gone;
+            if self.physics.colliders.get(hit.collider).is_none_or(|c| c.user_data != CLEAR_USER_DATA) {
+                return Some(hit);
+            }
+            gone = hit.distance + LEAF_M;
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ball_cast(&self, origin: DVec3, dir: DVec3, max: f64, radius: f64, filter: Group, exclude: Option<RigidBodyHandle>, meets: impl Fn(&Collider) -> bool) -> Option<(f64, bool)> {
         let ball = Ball::new(radius as f32);
         let pos = Pose::from_translation(Vector::new(origin.x as f32, origin.y as f32, origin.z as f32));
         let mut f = QueryFilter::default().groups(InteractionGroups::new(Group::ALL, filter, InteractionTestMode::And));
         if let Some(b) = exclude {
             f = f.exclude_rigid_body(b);
         }
+        let meets = |_: ColliderHandle, c: &Collider| meets(c);
+        f = f.predicate(&meets);
         let opts = ShapeCastOptions { max_time_of_impact: max as f32, target_distance: 0.0, stop_at_penetration: true, compute_impact_geometry_on_penetration: false };
         let (h, hit) = self.physics.cast_shape(&pos, Vector::new(dir.x as f32, dir.y as f32, dir.z as f32), &ball, opts, f)?;
         let vehicle = self.physics.colliders.get(h).map(|c| c.collision_groups().memberships.contains(layer::VEHICLE)).unwrap_or(false);
@@ -2471,6 +2508,25 @@ mod movable_tests {
     impl GroundProvider for Flat {
         fn ground_y(&self, _: f64, _: f64) -> f64 {
             0.0
+        }
+    }
+
+    /// A fare gate that has closed behind the player holds a body and not the camera, which
+    /// jumped from over the shoulder into the head at every gate.
+    #[test]
+    fn a_clear_leaf_holds_a_body_and_not_the_camera() {
+        let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        cw.load_blocking(DVec3::ZERO, 78.0);
+        let (half, at) = (DVec3::new(0.5, 1.1, 0.08), DVec3::new(0.0, 1.1, 0.0));
+        let (eye, back) = (DVec3::new(0.0, 1.5, 1.0), DVec3::NEG_Z);
+        for clear in [false, true] {
+            let leaf = MovableBox::new(&mut cw, half, at, 0.0);
+            let leaf = if clear { leaf.clear(&mut cw) } else { leaf };
+            cw.step_physics();
+            assert!(cw.sphere_cast(eye, back, 3.0, 0.2, layer::WORLD, None).is_some());
+            assert_eq!(cw.lens_cast(eye, back, 3.0, 0.2, layer::WORLD, None).is_none(), clear);
+            assert_eq!(cw.lens_ray(eye, back, 3.0, layer::WORLD, None).is_none(), clear);
+            leaf.remove(&mut cw);
         }
     }
 

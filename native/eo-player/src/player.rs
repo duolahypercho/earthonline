@@ -167,8 +167,8 @@ impl CameraProbe for WorldProbe<'_> {
             return None;
         }
         match radius {
-            Some(r) => self.world.sphere_cast(origin, direction, max_distance, r, self.filter, self.exclude).map(|(d, v)| ProbeHit { distance: d, soft: v }),
-            None => self.world.raycast(origin, direction, max_distance, self.filter, self.exclude).map(|h| ProbeHit { distance: h.distance, soft: h.vehicle }),
+            Some(r) => self.world.lens_cast(origin, direction, max_distance, r, self.filter, self.exclude).map(|(d, v)| ProbeHit { distance: d, soft: v }),
+            None => self.world.lens_ray(origin, direction, max_distance, self.filter, self.exclude).map(|h| ProbeHit { distance: h.distance, soft: h.vehicle }),
         }
     }
 }

@@ -3798,7 +3798,7 @@ impl SubwayLife {
                 let yaw = (-g.across_dir[1]).atan2(g.across_dir[0]);
                 let half = DVec3::new(g.lane_w * 0.5 + 0.04, GATE_COLLIDER_HEIGHT_M * 0.5, 0.08);
                 let center = DVec3::new(g.center[0], level_y + GATE_COLLIDER_HEIGHT_M * 0.5, g.center[1]);
-                let collider = MovableBox::new(cw, half, center, yaw);
+                let collider = MovableBox::new(cw, half, center, yaw).clear(cw); // (its leaves are clear glass)
                 let mut gate_leaves = Vec::new();
                 let mut i = 0;
                 while i < leaves.len() {
