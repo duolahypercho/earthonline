@@ -1936,6 +1936,22 @@ fn lot_sides(rooms: &[crate::enterable::PlanRoom], plan: &eo_kit::elevation::Pla
         let c = ring.iter().fold([0.0; 2], |a, p| [a[0] + p[0] / ring.len() as f64, a[1] + p[1] / ring.len() as f64]);
         if (c[0] - mid[0]) * n[0] + (c[1] - mid[1]) * n[1] >= 0.0 { 1.0 } else { -1.0 }
     };
+    // the share of a line a..b in the entry recess, from the leaf out to the street
+    let in_recess = |a: [f64; 2], b: [f64; 2]| -> Option<(f64, f64)> {
+        let along = |p: [f64; 2], v: [f64; 2]| (p[0] - bs.origin[0]) * v[0] + (p[1] - bs.origin[1]) * v[1];
+        let (sa, sb, wa, wb) = (along(a, bs.u), along(b, bs.u), along(a, bs.n), along(b, bs.n));
+        let (mut t0, mut t1) = (0.0f64, 1.0f64);
+        for (from, to) in [(sa - door.recess_s0, sb - door.recess_s0), (door.recess_s1 - sa, door.recess_s1 - sb), (wa - door.w0, wb - door.w0)] {
+            match (from >= 0.0, to >= 0.0) {
+                (true, true) => {}
+                (false, false) => return None,
+                (false, true) => t0 = t0.max(from / (from - to)),
+                (true, false) => t1 = t1.min(from / (from - to)),
+            }
+        }
+        (t1 > t0).then_some((t0, t1))
+    };
+    let over_recess = rooms.iter().map(|r| r.floor_y).filter(|y| *y > door.y0 + 1.0).fold(f64::MAX, f64::min);
     let mut out = vec![];
     for (i, &a) in ring.iter().enumerate() {
         let b = ring[(i + 1) % ring.len()];
@@ -1958,7 +1974,21 @@ fn lot_sides(rooms: &[crate::enterable::PlanRoom], plan: &eo_kit::elevation::Pla
         if !glazed {
             let basis = eo_kit::frame::Basis { origin: a, u, n };
             let (w0, w1) = if side > 0.0 { (0.0, THICK) } else { (-THICK, 0.0) };
-            out.push(BasisBox { basis, s0: 0.0, s1: len, y0: ground - 0.3, y1: top + 0.3, w0, w1 });
+            let mut wall = |s0: f64, s1: f64, y0: f64| {
+                if s1 - s0 > 0.01 && y0 < top {
+                    out.push(BasisBox { basis, s0, s1, y0, y1: top + 0.3, w0, w1 });
+                }
+            };
+            // a lot that steps back beside its door has a side line down the middle of the
+            // recess: the way in stays open, and the wall stands on the storey over it
+            match in_recess(a, b) {
+                Some((t0, t1)) => {
+                    wall(0.0, t0 * len, ground - 0.3);
+                    wall(t0 * len, t1 * len, over_recess);
+                    wall(t1 * len, len, ground - 0.3);
+                }
+                None => wall(0.0, len, ground - 0.3),
+            }
         }
     }
     // the slab under the front rooms, on to the front of the lot
