@@ -8,6 +8,9 @@
 //! hill against the sky or the fog, from a flying camera). With the switch a
 //! class or distance that one of the pixel's 3 x 3 neighbours holds is no
 //! disocclusion; the neighbourhood clip still bounds what the history adds.
+//! Only at an edge that stands still in the world (`moving`, the resolve's own measure):
+//! behind a walker or a car the background is newly seen, and its old texel is the walker.
+//! Kept there, a passing head left its outlines on the night sky for two seconds.
 //!
 //! The resolve's text is patched only with the switch on or in the lab. Lab
 //! toggle `edge_history` (percent, on from 50).
@@ -49,9 +52,9 @@ pub(crate) fn patch(resolve: &str, on: bool) -> Cow<'_, str> {
     let kept = [CLASS, DIST_ARM, DIST_TEST].iter().filter(|a| resolve.contains(**a)).count();
     debug_assert!(kept == 3 || kept == 0, "sky_resolve.wgsl lost an edge-history anchor");
     let text = resolve
-        .replace(CLASS, "if (prev_sky != cur_sky && !eh_class(prev_sky, best_d, d_min)) {")
+        .replace(CLASS, "if (prev_sky != cur_sky && !eh_class(prev_sky, best_d, d_min, moving)) {")
         .replace(DIST_ARM, "} else if (!cur_sky && !prev_sky) {")
-        .replace(DIST_TEST, "smoothstep(0.14, 0.35, rel_err) * smoothstep(0.25, 1.2, speed) * eh_far(prev_dist, dist, d, best_d, d_min)");
+        .replace(DIST_TEST, "smoothstep(0.14, 0.35, rel_err) * smoothstep(0.25, 1.2, speed) * eh_far(prev_dist, dist, d, best_d, d_min, moving)");
     Cow::Owned(text + FUNCTIONS)
 }
 
@@ -61,15 +64,18 @@ fn eh_on() -> bool {
     return (u32(max(skyu.atmo_g.w, 0.0) + 0.5) & 256u) != 0u;
 }
 
+// `moving` up to which an edge stands still: about a sixth of a pixel a frame.
+const EH_STILL: f32 = 0.01;
+
 // Whether a neighbour holds the history's class (reverse depth: 0 is sky).
-fn eh_class(prev_sky: bool, best_d: f32, d_min: f32) -> bool {
-    return eh_on() && select(best_d > 0.0, d_min <= 0.0, prev_sky);
+fn eh_class(prev_sky: bool, best_d: f32, d_min: f32, moving: f32) -> bool {
+    return eh_on() && moving <= EH_STILL && select(best_d > 0.0, d_min <= 0.0, prev_sky);
 }
 
 // 0 where the history's distance lies between the nearest and farthest surfaces of an edge
 // round this pixel (`dist` at depth `d`), else 1.
-fn eh_far(prev_dist: f32, dist: f32, d: f32, best_d: f32, d_min: f32) -> f32 {
-    if (!eh_on() || d <= 0.0) {
+fn eh_far(prev_dist: f32, dist: f32, d: f32, best_d: f32, d_min: f32, moving: f32) -> f32 {
+    if (!eh_on() || d <= 0.0 || moving > EH_STILL) {
         return 1.0;
     }
     let near = dist * d / max(best_d, d);
@@ -86,6 +92,25 @@ mod tests {
     use super::*;
     use crate::look::{ShaderFeatures, with_shader_features};
     use wgpu::naga;
+
+    /// The rule in the text and the resolve's `moving`: a tower's edge from a flying camera keeps
+    /// its history, the sky a passer-by has just left does not keep the passer-by.
+    #[test]
+    fn the_sky_behind_a_walker_does_not_keep_the_walker() {
+        let on = patch(crate::wgsl!("sky_resolve.wgsl"), true).into_owned();
+        assert_eq!(on.matches("d_min, moving)").count(), 2 * on.matches("&& !eh_class(").count());
+        let still: f32 = on.split("const EH_STILL: f32 = ").nth(1).unwrap().split(';').next().unwrap().parse().unwrap();
+        // (536 lines over 50 degrees, 60 frames a second; what the camera's own motion does not explain)
+        let moving = |speed_mps: f32, off_m: f32| {
+            let px = speed_mps / 60.0 / off_m * 268.0 / 25f32.to_radians().tan();
+            let t = ((px - 0.15) / 0.6).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        assert!(moving(0.0, 300.0) <= still, "a tower, however the camera flies");
+        for (speed, off) in [(1.2, 1.5), (1.2, 6.0), (0.9, 20.0), (12.0, 80.0)] {
+            assert!(moving(speed, off) > still, "{speed} m/s at {off} m");
+        }
+    }
 
     #[test]
     fn edge_history_off_is_as_it_was_and_on_validates() {
