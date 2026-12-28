@@ -1,6 +1,6 @@
 # Interiors (`--interior-light`, `native/eo-render/src/room_base.rs`)
 
-`--interior-light` is off by default. It is the one way an interior is made: a `RoomSpec` of plain geometry and openings becomes the volume, and lamps standing in that room shine on the daylight's lux scale. Nothing is set per house. With the switch off each interior keeps its own volume and lamps.
+`--interior-light` is on in play, its captures and `--bench` (`room_base::by_default`); `--no-interior-light` refuses it. It is off in plain runs, with `--connect` or `--no-measured-defaults`, and at `--quality low` or `medium`. It is the one way an interior is made: a `RoomSpec` of plain geometry and openings becomes the volume, and lamps standing in that room shine on the daylight's lux scale. Nothing is set per house. With the switch off each interior keeps its own volume and lamps.
 
 ## What the switch brings
 
@@ -9,9 +9,9 @@ Each rule below is on with `--interior-light`. Its own `--no-` form still refuse
 | Area | Switches |
 | --- | --- |
 | Camera and colour | `--room-exposure`, `--room-local-exposure`, `--indoor-meter`, `--indoor-reach`, `--indoor-white` |
-| Lamps | `--bulb-light`, `--room-lamp-limit`, `--room-lamp-body` |
+| Lamps | `--bulb-light`, `--room-lamp-limit`, `--room-lamp-body`, `--listed-lamps-once` |
 | Traced light | `--rooms-by-traced-light`, `--room-bounce-mean`, `--room-cell-memory`, `--room-sun-patch`, `--ray-true-albedo`, `--ray-turf-tone`, `--room-cell-blend`, `--room-window-rays` |
-| Steadiness and edges | `--room-light-frames`, `--room-shared-weights`, `--room-smooth`, `--room-edge-light` |
+| Steadiness and edges | `--room-light-frames`, `--room-shared-weights`, `--room-smooth`, `--room-edge-light`, `--still-settle` |
 | Surfaces and air | `--indoor-finish`, `--coat-ledger`, `--thin-cloth-light`, `--room-contact-shade`, `--room-air` |
 
 The members stand on other switches, and `--interior-light` adds them to the command line (`room_base::completion`): `--interior-volumes`, `--rt-gi`, `--lumen`, `--lumen-hit-cache`, `--bounce-by-ray`, `--light-field`, `--rt-contact`, `--probe-spatial-filter`, `--probe-even-classes`, `--lumen-isolated-gather`, `--physical-materials`, `--source-lighting`, `--rt-local-lights`, `--prop-room-light`, `--one-lawn`, `--hyper-tonemap`, `--cine-camera`. A `--no-` form of one of these still wins, and the game says which members then do nothing. `--quality low` and `medium` have no cinematic camera, so the camera members do nothing there.
