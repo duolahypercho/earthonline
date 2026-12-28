@@ -46,7 +46,7 @@
 pub const SWITCHES: [&str; 36] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground", "--bridge-chamfers", "--no-bridge-chamfers", "--road-age", "--no-road-age", "--zip-barrier", "--no-zip-barrier", "--garage-aprons", "--no-garage-aprons", "--kerb-marks", "--no-kerb-marks", "--true-roofs", "--no-true-roofs", "--side-walls", "--no-side-walls", "--far-shore-lights", "--no-far-shore-lights", "--beach-marks", "--no-beach-marks", "--iron-covers", "--no-iron-covers", "--paint-weather", "--no-paint-weather", "--stucco-age", "--no-stucco-age", "--palace-tones", "--no-palace-tones"];
 
 pub fn accepts(arg: &str) -> bool {
-    SWITCHES.contains(&arg)
+    SWITCHES.contains(&arg) || crate::carried_history::accepts(arg)
 }
 
 /// The last of the two forms on the command line wins; neither: off.
