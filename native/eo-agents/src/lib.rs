@@ -173,6 +173,26 @@ pub struct GpuModel {
 }
 const _: () = assert!(std::mem::size_of::<GpuModel>() == 144);
 
+/// A model that rolls has wheels at least this big, metres.
+pub const LAMP_WHEEL_LEAST_M: f32 = 0.05;
+
+impl GpuModel {
+    /// Whether this model carries vehicle lamps (headlamps, tail lamps, signals) that light what is
+    /// round it: a road vehicle on its wheels, or a rail car. `CLASS_VEHICLE` alone does not say so:
+    /// it is every rigid body the agents draw, so also what people hold (phones, bags, cups,
+    /// umbrellas), the contact patches under them, leads, bicycles, and the rail's track and
+    /// stations. Every reader that hands out lamps asks this (the shaders their copy of it:
+    /// sky_lights.wgsl `lt_carries_lamps`, light_shadow.wgsl `ls_carries_lamps`).
+    pub fn carries_lamps(&self) -> bool {
+        self.is_road_vehicle() || (self.class == CLASS_VEHICLE && rail::is_rolling_stock(self))
+    }
+
+    /// A car, van, bus or truck: of the rigid bodies, the one that rolls on its own wheels.
+    pub fn is_road_vehicle(&self) -> bool {
+        self.class == CLASS_VEHICLE && self.skeleton != rail::RAIL && self.wheel_radius > LAMP_WHEEL_LEAST_M
+    }
+}
+
 /// One agent instance as the GPU reads it (64 bytes), world space.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable, PartialEq)]

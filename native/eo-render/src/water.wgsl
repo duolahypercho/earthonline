@@ -130,6 +130,160 @@ struct WHulls {
 };
 @group(0) @binding(30) var<uniform> w_hulls: WHulls;
 
+// (`--long-reflections`) the lamps that reflect here, by wedge of azimuth
+// about the eye (water_columns.rs): 0..W_WEDGES are the wedges' heads (pos.y
+// the count, pos.z how many of them are sums), then W_SLOTS records a wedge.
+struct WLampRec {
+    pos: vec3<f32>,
+    candela: f32,
+    color: vec3<f32>,
+    pad: f32,
+};
+@group(0) @binding(25) var<storage, read> w_lamps: array<WLampRec>;
+const W_WEDGES: u32 = 1024u;
+const W_SLOTS: u32 = 20u;
+
+// Smith's Lambda for a ray `c` (cosine from the vertical) over a sea of whole
+// mean square slope `mss` (Walter et al. 2007's fit; water_columns.rs `smith_lambda`)
+fn w_lamp_lambda(c: f32, mss: f32) -> f32 {
+    let x = clamp(c, 1e-4, 1.0);
+    let a = x / sqrt(max(mss * (1.0 - x * x), 1e-12));
+    if (a >= 1.6) {
+        return 0.0;
+    }
+    return (1.0 - 1.259 * a + 0.396 * a * a) / (3.535 * a + 2.181 * a * a);
+}
+
+// the slope variance along and across the sight line for a lamp: the
+// unresolved waves', and across as much more as the pixel's own footprint
+// spans (three pixels of `pix` rad, so a lamp draws no needle); the light
+// over the sea is the same (water_columns.rs `lamp_var`)
+fn w_lamp_var(var_u: f32, up: f32, short: f32, pix: f32) -> vec2<f32> {
+    let least = 3.0 * pix / max(up * short, 1e-6);
+    return vec2<f32>(var_u, var_u + min(least * least, 0.25));
+}
+
+// One lamp in the sea (Cox and Munk 1954): the radiance toward the eye of the
+// facets at `p` that turn it there. The slope those need, s_h, is met by the
+// drawn wave's slope `s_d` and the slopes the pixel does not resolve
+// (variance `var_u` an axis). `to_l` runs from `p` to the lamp; `ci` is its
+// colour x candela. (water_columns.rs `glint`)
+fn w_lamp_glint(v: vec3<f32>, nv: f32, s_d: vec2<f32>, va: vec2<f32>, axis: vec2<f32>, mss: f32, to_l: vec3<f32>, ci: vec3<f32>) -> vec3<f32> {
+    let d2 = max(dot(to_l, to_l), 1.0);
+    let h = normalize(v + to_l * inverseSqrt(d2));
+    let hy = max(h.y, 0.05);
+    let e = -h.xz / hy - s_d;
+    let ea = dot(e, axis);
+    let ec = e.y * axis.x - e.x * axis.y;
+    let prob = exp(-0.5 * (ea * ea / va.x + ec * ec / va.y)) / (6.2831853 * sqrt(va.x * va.y));
+    let f = 0.02 + 0.98 * pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0);
+    // masked and shadowed by the waves: without it a grazing view grows without limit
+    let g2 = 1.0 / (1.0 + w_lamp_lambda(v.y, mss) + w_lamp_lambda(to_l.y * inverseSqrt(d2), mss));
+    return ci * (f * prob * g2 / (4.0 * hy * hy * hy * hy * nv * d2));
+}
+
+fn w_erf(x: f32) -> f32 {
+    let y = x * x;
+    return sign(x) * sqrt(1.0 - exp(-y * (1.2732395 + 0.147 * y) / (1.0 + 0.147 * y)));
+}
+
+// the summed records of wedge `j`: their lamps stand evenly over its width and
+// evenly over a range of distance (pos at the middle, pad -(1 + half the
+// range)). Over the bearings the across slope integrates out; along, the
+// needed slope tan((th_l - th_v) / 2) runs with the distance, and
+// dd / |to|^2 = d th_l / h, so the range's light is the Gaussian's share between
+// the slopes its two ends need: no lamp stands at any one place
+// (water_columns.rs `sum_light`)
+fn w_lamp_sums(j: u32, p: vec3<f32>, bearing: vec2<f32>, v: vec3<f32>, nv: f32, s_d: vec2<f32>, var_u: f32, mss: f32) -> vec3<f32> {
+    let head = w_lamps[j];
+    let count = u32(head.pos.y + 0.5);
+    let x = length(p.xz - wu.cam.xz);
+    let th_v = atan2(wu.cam.y - p.y, x);
+    let s_a = dot(s_d, bearing);
+    var sum = vec3<f32>(0.0);
+    for (var k = count - min(u32(head.pos.z + 0.5), count); k < count; k = k + 1u) {
+        let l = w_lamps[W_WEDGES + j * W_SLOTS + k];
+        let mid = length(l.pos.xz - wu.cam.xz);
+        let half = max(-l.pad - 1.0, 0.01 * mid);
+        let lo = max(mid - half, x + 1.0);
+        let hi = mid + half;
+        if (hi <= lo) {
+            continue;
+        }
+        let up_h = max(l.pos.y - p.y, 0.5);
+        let near = lo;
+        let far = hi;
+        let e_near = tan(0.5 * (atan2(up_h, near - x) - th_v)) - s_a;
+        let e_far = tan(0.5 * (atan2(up_h, far - x) - th_v)) - s_a;
+        let z = 1.0 / sqrt(2.0 * var_u);
+        let share = 0.5 * (w_erf(e_near * z) - w_erf(e_far * z));
+        if (share <= 1e-6) {
+            continue;
+        }
+        // the rest of the rule at the range's own mean slope under that Gaussian
+        let za = (e_near - s_a) * z;
+        let zb = (e_far - s_a) * z;
+        let mean = s_a + (exp(-zb * zb) - exp(-za * za)) * sqrt(var_u) / (2.5066 * share);
+        let th = th_v + 2.0 * atan(mean);
+        var d = far;
+        if (th > 0.0) {
+            d = clamp(x + up_h / tan(th), near, far);
+        }
+        let at = wu.cam.xz + bearing * d;
+        let to_l = vec3<f32>(at.x, l.pos.y, at.y) - p;
+        let l_dir = normalize(to_l);
+        let h = normalize(v + l_dir);
+        let hy = max(h.y, 0.05);
+        let f = 0.02 + 0.98 * pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0);
+        let g2 = 1.0 / (1.0 + w_lamp_lambda(v.y, mss) + w_lamp_lambda(l_dir.y, mss));
+        let e = tan(0.5 * (atan2(up_h, d - x) - th_v));
+        let dist = 2.0 * share / (up_h * (1.0 + e * e));
+        let across = (v.y + l_dir.y) * max(d - x, 0.0) / d;
+        sum += l.color * (l.candela * f * g2 * dist * across / (4.0 * hy * hy * hy * hy * nv * (2.0 * half) * (6.2831853 / f32(W_WEDGES))));
+    }
+    return sum;
+}
+
+// every lamp's light in the water at `p` with the drawn normal `n`; `m2` the
+// mean square slope the pixel does not resolve
+fn w_lamp_light(p: vec3<f32>, n: vec3<f32>, m2: f32, mss: f32) -> vec3<f32> {
+    let gain = skyu.bloom_w2.z * skyu.night.x * skyu.more.y * (1.0 - look.sources.x);
+    let rel = p.xz - wu.cam.xz;
+    let dist = length(rel);
+    if (!(gain > 0.0) || wu.cam.y - wu.grid.z < 0.3 || dist < 1.0) {
+        return vec3<f32>(0.0);
+    }
+    let v = normalize(wu.cam.xyz - p);
+    let var_u = max(0.5 * m2, 1e-4);
+    // a grazing view shows no less of the sea than its own waves leave to see
+    let nv = max(dot(n, v), 0.5 * sqrt(var_u));
+    let s_d = -n.xz / max(n.y, 0.2);
+    let turns = fract(atan2(rel.y, rel.x) / 6.2831853 + 1.0) * f32(W_WEDGES);
+    let wedge = u32(turns) % W_WEDGES;
+    let count = min(u32(w_lamps[wedge].pos.y + 0.5), W_SLOTS);
+    var sum = vec3<f32>(0.0);
+    for (var k = 0u; k < count; k = k + 1u) {
+        let l = w_lamps[W_WEDGES + wedge * W_SLOTS + k];
+        if (l.pad < 0.0) {
+            continue;
+        }
+        // (faded out inside the angle it is listed over, so no wedge cuts it)
+        let to = l.pos.xz - wu.cam.xz;
+        let off = abs(atan2(rel.x * to.y - rel.y * to.x, dot(rel, to)));
+        if (off >= l.pad) {
+            continue;
+        }
+        let to_l = l.pos - p;
+        let va = w_lamp_var(var_u, v.y + normalize(to_l).y, length(to_l.xz) / max(length(to), 1.0), 2.0 * skyu.cluster.z * skyu.res.w);
+        sum += w_lamp_glint(v, nv, s_d, va, rel / dist, mss, to_l, l.color * l.candela) * (1.0 - wg_smooth(0.7 * l.pad, l.pad, off));
+    }
+    let f = clamp(turns - f32(wedge) - 0.5, -0.5, 0.5);
+    let next = (wedge + select(W_WEDGES - 1u, 1u, f > 0.0)) % W_WEDGES;
+    let bearing = rel / dist;
+    sum += mix(w_lamp_sums(wedge, p, bearing, v, nv, s_d, var_u, mss), w_lamp_sums(next, p, bearing, v, nv, s_d, var_u, mss), abs(f));
+    return sum * gain;
+}
+
 // (dry hulls) the waterline's half-beam of hull k at body z (between its stations; none past its ends)
 fn w_hull_beam(k: u32, z: f32) -> f32 {
     let e = w_hulls.h[k].ends;
@@ -4832,7 +4986,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         let sky_s = max(dome, look.horizon.xyz) * 0.95 + look.key.xyz * ndl * shadow * 0.75 + vec3<f32>(1.0, 0.78, 0.52) * skyu.night.x * select(0.32, 0.0, TRUE_SOURCES);
         rain_splash_rad = sky_s * min(rain_spark, 1.1) * water;
     }
-    s.own = ((vol.inscatter + sss) * k_t + foam_rad * foam_w + glint + rain_splash_rad) * (1.0 - fog) + look.fog_color.xyz * fog;
+    s.own = ((vol.inscatter + sss) * k_t + foam_rad * foam_w + glint + rain_splash_rad + w_lamp_light(world, n, m2, max(0.003 + 0.00512 * wv_u10(p.x), m2)) * water) * (1.0 - fog) + look.fog_color.xyz * fog;
     s.body = (vol.inscatter + sss) * k_t;
     s.gl = glint;
     s.terms = vec3<f32>(fres, fres * water * (1.0 - fog), fog);

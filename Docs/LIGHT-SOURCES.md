@@ -6,7 +6,7 @@ Real sources: the sun, moon, stars and sky; lamps and tubes (the glowing part, n
 
 Not allowed: a constant ambient, a floor or fill, a lift of dark colours, day colour kept at night, a painted glow, a raised albedo to look lit, emission on a thing that is not a lamp. A window is lit because there is a lit room behind it. If a place is too dark, the answer is a lamp, more bounce or the camera's exposure.
 
-**Where the rule stands.** It is behind `--true-sources`: on in play (measured defaults), off in plain runs. Parts of the engine still add light without a source (the street ground shaders have no term for the switch yet). The tests below have no recorded pass.
+**Where the rule stands.** It is behind `--true-sources`: on in play (measured defaults), off in plain runs. Parts of the engine still add light without a source (the street ground shaders have no term for the switch yet). The lights-out test ran on 2026-12-28 and did not pass everywhere yet (a station hall and a glass house kept a tenth of their light and more).
 
 ## Adding a lamp
 
@@ -26,3 +26,17 @@ Not allowed: a constant ambient, a floor or fill, a lift of dark colours, day co
 With `--true-sources` off, the same test shows the old terms glowing. That is expected.
 
 A second test compares the game's picture with the engine's path tracer at the same exposure: the mean difference should be under 0.3 stop for each region (floor, wall, ceiling, facade, road, person, car).
+
+## The three picture checks
+
+`scripts/verify/look-check.py` measures captures, so that a fault once found does not come back somewhere else. It names its limits and where they come from.
+
+| Check | Places | What it looks for |
+| --- | --- | --- |
+| `night` | `scripts/verify/look-check/night.json`, stills | A night picture brighter than any of the real night photographs of the city |
+| `flash` | `scripts/verify/look-check/moves.json`, clips (`keys`) | Light that is in one frame and in neither neighbour, with the camera's own move taken out |
+| `dark` | `scripts/verify/look-check/dark.json`, stills with `lights_out` 0 and 1 | A surface that keeps over a tenth of its light with every source out |
+
+The causes found with them, each repaired once for the whole engine: exposure that opened up at night with no lower stop, a car's low beam without its legal cut-off (FMVSS 108, Table XIX), and reflection cubes that kept the lit city after its lamps had changed.
+
+The largest one at night was not a lamp's strength but whose lamp it was. `CLASS_VEHICLE` is every rigid body the agents draw, so phones, bags, contact patches, leads, bicycles and track modules each threw two headlamps of 12,000 cd at knee height and two tail lamps, and took the places of real cars among the shadow maps. `GpuModel::carries_lamps` (eo-agents) is the one rule for who has lamps; the light list, the wet street's streaks, the lamps' shadow maps and the rays all ask it, and `only_what_carries_lamps_gives_lamp_light` fails when a reader does not. A repair also has to be in the build: `head_lamp_shape_needs_no_other_switch` fails when the headlamp's beam stands inside another feature's `// sf:` block, where it once was and was compiled out of play.

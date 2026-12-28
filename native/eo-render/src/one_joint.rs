@@ -28,6 +28,10 @@ static ASKED: AtomicU8 = AtomicU8::new(0);
 
 /// Whether the switch is on the command line: the shaders then hold the path.
 pub fn asked() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST.get() {
+        return on;
+    }
     match ASKED.load(Ordering::Relaxed) {
         0 => {
             let args: Vec<String> = std::env::args().collect();
@@ -42,8 +46,13 @@ pub fn asked() -> bool {
 /// Overrides the command line, for tests (`None`: read it again).
 #[cfg(test)]
 pub(crate) fn set(on: Option<bool>) {
-    ASKED.store(on.map_or(0, |on| 1 + u8::from(on)), Ordering::Relaxed);
+    TEST.set(on);
 }
+
+/// A test's switch is its own thread's: a build reads it in two places (`source`, `street`), and another
+/// test turning it on between them left the street's path in without its constant.
+#[cfg(test)]
+thread_local!(static TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) });
 
 /// The frame's bit.
 pub(crate) fn run_bit() -> u32 {

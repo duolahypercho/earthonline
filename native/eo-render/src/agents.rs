@@ -2098,6 +2098,8 @@ pub struct AgentsGpu {
     pub(crate) turning: Option<crate::wheel_blur::Turning>,
     rt_lib: Option<crate::rt_scene::RtDynLibrary>,
     rt_vehicle_models: Vec<bool>,
+    /// By model: it carries vehicle lamps (`GpuModel::carries_lamps`).
+    rt_lamp_models: Vec<bool>,
     rt_rail_doors: Vec<Option<[Option<u32>; 4]>>,
     rt_vehicles: Mutex<Vec<crate::rt_scene::RtAgentInstance>>,
     /// (`--rt-reflect`, `--rt-gi`, `--rt-shadows`, `--glass-rt`) pre-skinned pedestrian models for `RtScene::set_person_library` (None when RT off).
@@ -4120,6 +4122,7 @@ impl AgentsGpu {
             turning: crate::wheel_blur::enabled().then(|| crate::wheel_blur::Turning::new(lib)),
             rt_lib,
             rt_vehicle_models,
+            rt_lamp_models: lib.models.iter().map(eo_agents::GpuModel::carries_lamps).collect(),
             rt_rail_doors,
             rt_vehicles: Mutex::new(Vec::new()),
             rt_person_lib,
@@ -4542,6 +4545,7 @@ impl AgentsGpu {
             // (`--dented-car-rays`) which agent each traced vehicle is
             let mut rt_of = self.dented_rays.as_ref().map(|_| Vec::new());
             let has_v = self.rt_lib.is_some();
+            let lamp_owners = crate::true_sources::lamp_owners();
             let has_p = self.rt_person_lib.is_some();
             for (agent_i, a) in agents[..n].iter().enumerate() {
                 if a.scale <= 0.0 {
@@ -4556,6 +4560,10 @@ impl AgentsGpu {
                     // Normalize kerb-parked cars (`flags == FLAG_STOPPED && speed == 0 && anim == 0`) to `FLAG_PARKED`
                     // matching `agents_draw.wgsl::ag_sig_parked` so parked vehicles never glow lamps in RT.
                     if !rail && ((a.flags & FLAG_PARKED) != 0 || ((a.flags & !eo_agents::AGENT_IN_BORE) == FLAG_STOPPED && a.speed == 0.0 && a.anim == 0.0)) {
+                        rt_flags |= FLAG_PARKED;
+                    }
+                    // a bicycle is traced as a vehicle and has no headlamps (`GpuModel::carries_lamps`)
+                    if lamp_owners && !self.rt_lamp_models.get(a.model as usize).copied().unwrap_or(false) {
                         rt_flags |= FLAG_PARKED;
                     }
                     let instance = crate::rt_scene::RtAgentInstance {
@@ -4574,6 +4582,8 @@ impl AgentsGpu {
                             rt_v.push(crate::rt_scene::RtAgentInstance {
                                 model,
                                 pos: (glam::Vec3::from(a.pos) + offset).to_array(),
+                                // the car's lamps are the car's: each door leaf threw its own pair
+                                flags: instance.flags | if lamp_owners { FLAG_PARKED } else { 0 },
                                 ..instance
                             });
                         }
