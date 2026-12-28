@@ -74,6 +74,14 @@ const CAM_NIGHT_RATE: f32 = 0.8;
 // 1.5 stops under middle grey, as night photographs have a lit pavement
 const CAM_NIGHT_GROUND_V: f32 = 0.55;
 const CAM_NIGHT_GROUND_X: f32 = -5.2;
+// (`--night-exposure`) what a night picture may not exceed, whatever a rule above asks: this share of
+// the whole frame's blocks (by area, sky and all) stays at or under this value of the curve's input
+// (log2, after the gain). On the measured curve: the median 0.22 of display white at most, the 90th
+// percentile 0.56, the 96th 0.78, and the 98.3rd short of white (night photographs: night_hold_tests.rs).
+const CAM_NIGHT_HOLD_AT: vec4<f32> = vec4<f32>(0.5, 0.9, 0.96, 0.985);
+const CAM_NIGHT_HOLD_X: vec4<f32> = vec4<f32>(-4.1, -2.05, -0.6, 1.0);
+// and the median is not taken under this (0.08), unless the lit surfaces above need it
+const CAM_NIGHT_HOLD_FLOOR_X: f32 = -5.8;
 // (a room's white at night, `cam12.zw` > 0) the median red over blue (log2) of its mid-tones,
 // after the lamps' balance, over the warmth a room keeps: that share of the excess is taken too,
 // this many stops at most. Light that came by bounces or through a door is redder than its lamp.
@@ -325,6 +333,10 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
             if (CAM_NIGHT_EXPOSURE > 0.0 && !sky && am >= 2.0 && uv.y > CAM_NIGHT_GROUND_V) {
                 atomicAdd(&wg_room[165u + u32(clamp((l - CAM_HIST_LO) / CAM_ROOM_MED_BIN_EV, 0.0, 63.0))], 1u);
             }
+            // (every block's light, unweighted: the room meter's median, the night meter's hold)
+            if (cine.cam10.x > 0.0 || skyu.atmo.y < 0.0) {
+                atomicAdd(&wg_room[69u + u32(clamp((l - CAM_HIST_LO) / CAM_ROOM_MED_BIN_EV, 0.0, 63.0))], 1u);
+            }
             if (cine.cam10.x > 0.0) {
                 // (`--room-exposure`) the room's mid-tones at the last frame's exposure: the light
                 // on them, lamp and daylight by their shares, for the balance.
@@ -333,8 +345,6 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
                 let u = l + log2(max(cam_state.gain, 1e-6)) - log2(0.18);
                 let w = cam_meter_weight(uv) * smoothstep(-4.0, -3.0, u) * (1.0 - smoothstep(2.0, 3.0, u));
                 atomicAdd(&wg_room[4], 1u);
-                // every block's light, unweighted: the picture's own median
-                atomicAdd(&wg_room[69u + u32(clamp((l - CAM_HIST_LO) / CAM_ROOM_MED_BIN_EV, 0.0, 63.0))], 1u);
                 if (am >= 2.0 && am - 2.0 < CAM_ROOM_NEAR_M && cs.r > CAM_ROOM_SUN_WARM * cs.b) {
                     let bin = u32(clamp((l - CAM_HIST_LO) / CAM_ROOM_SUN_BIN_EV, 0.0, 31.0));
                     atomicAdd(&wg_room[5u + bin], 1u);
@@ -633,6 +643,38 @@ var<workgroup> wa_af: array<vec2<f32>, 64>;
 // of the whole frame), its brightest sources (`CAM_TOP_SHARE`), and its 99.98% peak (`GLARE_PEAK_SHARE`).
 var<workgroup> wa_range: array<f32, 4>;
 
+// The night rule's share: 0 with the sun less than 2 deg under the horizon, 1 from 6 deg.
+fn cam_night_share() -> f32 {
+    return smoothstep(2.0, 6.0, -degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0))));
+}
+
+// The exposure correction `corr` held to `CAM_NIGHT_HOLD_*` by the frame's blocks of the last
+// meter pass (their light before the gain, so nothing feeds back). Night_hold_tests.rs mirrors it.
+fn cam_night_hold(corr: f32) -> f32 {
+    var total = 0.0;
+    for (var b = 0u; b < 64u; b = b + 1u) {
+        total = total + f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 69u + b]));
+    }
+    if (total <= 64.0) {
+        return corr;
+    }
+    var at = vec4<f32>(CAM_HIST_HI);
+    var under = 0.0;
+    for (var b = 0u; b < 64u; b = b + 1u) {
+        let v = f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 69u + b]));
+        for (var k = 0u; k < 4u; k = k + 1u) {
+            let want = CAM_NIGHT_HOLD_AT[k] * total;
+            if (under < want && under + v >= want) {
+                at[k] = CAM_HIST_LO + (f32(b) + (want - under) / max(v, 1.0)) * CAM_ROOM_MED_BIN_EV;
+            }
+        }
+        under = under + v;
+    }
+    let cap = CAM_NIGHT_HOLD_X - at;
+    let lit = min(cap.y, min(cap.z, cap.w));
+    return max(min(corr, min(cap.x, lit)), min(CAM_NIGHT_HOLD_FLOOR_X - at.x, lit));
+}
+
 // sf:HYPER_TONEMAP+
 // --exposure-rolloff. Protect broad highlights measured by the unweighted
 // 99th percentile, leaving isolated glints out of the exposure decision.
@@ -911,6 +953,17 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                     lift_limit = mix(lift_limit, max(lift_limit, CAM_NIGHT_LIFT_EV), night_w);
                 }
             }
+        }
+        // no night answer above burns the picture, with or without `--night-exposure`
+        let hold_w = cam_night_share();
+        if (hold_w > 0.0 && total > 0.5) {
+            // the night camera's long exposure, which the display took after the meter, is now
+            // the meter's own, so it is held with the rest (hyper_tonemap.wgsl takes none)
+            let long_ev = (2.7 - 1.9 * skyu.fog2.w) * skyu.fog2.z * sky_dark_weight(skyu.atmo.y)
+                * (1.0 - clamp(skyu.fog2.w, 0.0, 1.0) * CAM_NIGHT_EXPOSURE);
+            let held = cam_night_hold(corr + long_ev);
+            corr = mix(corr, held, hold_w);
+            lift_limit = mix(lift_limit, max(lift_limit, held), hold_w);
         }
         // (`--room-exposure`) for an eye in a room, by its share: the mean of the room's own
         // surfaces (the metered weight's 20th to 80th percentile of what lies under 2.5 EV over
@@ -1228,7 +1281,7 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                     break;
                 }
             }
-            let long_ev = (2.7 - 1.9 * skyu.fog2.w) * skyu.fog2.z * sky_dark_weight(skyu.atmo.y);
+            let long_ev = (2.7 - 1.9 * skyu.fog2.w) * skyu.fog2.z * sky_dark_weight(skyu.atmo.y) * (1.0 - cam_night_share());
             let at = dim + log2(max(st.gain, 1e-6)) + long_ev;
             let slope = clamp((CAM_NIGHT_TOE_AT - CAM_NIGHT_TOE_WANT) / max(CAM_NIGHT_TOE_AT - at, 1e-3), CAM_NIGHT_TOE_SLOPE, 1.0);
             night_toe = (1.0 - slope) * night_on;

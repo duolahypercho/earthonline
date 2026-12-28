@@ -168,6 +168,8 @@ mod pass_stamps; // timestamp pairs for the passes without a slot (`gpu_frame_de
 mod lazy_command_buffers;
 #[cfg(all(test, target_vendor = "apple"))]
 mod kept_residency_tests;
+#[cfg(test)]
+mod night_hold_tests; // (`--night-exposure`) no night frame burns
 #[cfg(all(test, unix))]
 mod finish_cost;
 pub mod car_fx; // skid marks, smoke, dust, sparks and glass round a driven car
