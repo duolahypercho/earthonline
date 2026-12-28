@@ -82,6 +82,28 @@ pub(super) fn source(on: bool) -> String {
 mod tests {
     use super::*;
 
+    /// (`--true-sources`) Every floor a person's skin, eyes and hair had under
+    /// their light is out with the switch, and the shaders still compile.
+    #[test]
+    fn true_sources_leaves_no_floor_under_a_person() {
+        use super::super::{HeroPeopleFeatures, hero_shader_sources};
+        use wgpu::naga;
+        let common = include_str!("../people_hero_common.wgsl");
+        for gated in ["select(night_glow, vec3<f32>(0.0), TRUE_SOURCES)", "select(0.34, 0.0, TRUE_SOURCES)"] {
+            assert!(common.contains(gated), "{gated}");
+        }
+        assert_eq!(common.matches("select(1.0, 0.0, TRUE_SOURCES)").count(), 4);
+        assert!(include_str!("../people_hero_hair.wgsl").contains("TRUE_SOURCES || hero_is_portrait"));
+        assert!(include_str!("../people_hero_strands.wgsl").contains("vec3<f32>(0.0), TRUE_SOURCES)"));
+        let src = hero_shader_sources(HeroPeopleFeatures::ALL, false);
+        assert!(src.skin.contains("const TRUE_SOURCES: bool ="));
+        for code in [src.skin, src.fur, src.morph] {
+            let code = code.replace("const TRUE_SOURCES: bool = false;", "const TRUE_SOURCES: bool = true;");
+            let m = naga::front::wgsl::parse_str(&code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&m).unwrap();
+        }
+    }
+
     #[test]
     fn people_wardrobe_composes_with_optics_fur_and_selection_ids() {
         use super::super::{HeroPeopleFeatures, hero_shader_sources};

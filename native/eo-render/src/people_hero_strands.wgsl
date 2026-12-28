@@ -759,7 +759,7 @@ fn strand_shade(in: StrandVertOut, measured: bool) -> vec3<f32> {
     let ind_diff = ind_irr * (albedo * k_ms_ind / HERO_PI);
 
     let l_sky = normalize(vec3<f32>(0.0, 0.90, 0.0) + n_shade * 0.36);
-    let sky_e = max(look.hemi_sky.xyz * 0.45 + look.ambient.xyz * 0.30, vec3<f32>(0.0020, 0.0025, 0.0035));
+    let sky_e = max(look.hemi_sky.xyz * 0.45 + look.ambient.xyz * 0.30, select(vec3<f32>(0.0020, 0.0025, 0.0035), vec3<f32>(0.0), TRUE_SOURCES));
     let sky_gain = select(mix(0.055, 0.15, day_w), 0.035, is_facial) * out_w;
     let sky_spec = sky_e * sdr_marschner(tan, n_shade, v, l_sky, albedo, max(beta_r * 1.30, 0.14), shift, tt_scale) * sky_gain;
 
