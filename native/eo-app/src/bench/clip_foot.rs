@@ -19,8 +19,9 @@
 //! at the path's end. `heading` is a compass bearing (0 north, 90 east), `pitch` in
 //! degrees, up positive. After the last step the player stands. The body meets traffic,
 //! people and trains, and the prompts are play's (on the frame with `"hud": true`).
-//! (A `ride` step, to stay in a train to the next stop and walk out, comes with
-//! `--train-boarding`.)
+//! With `--train-boarding` a `walk` through an open door boards, `{"do": "ride",
+//! "stops": 1}` stays until the car stands with its doors open that many stops on, and
+//! a `walk` gets out. `rail_time_s` on the clip fixes the timetable's clock.
 
 use anyhow::{Context, Result, anyhow, ensure};
 use eo_player::routes::DrivePilot;
@@ -71,6 +72,7 @@ enum Step {
     Use {},
     Car {},
     Drive { path: Vec<[f64; 2]>, #[serde(default = "kmh")] kmh: f64 },
+    Ride { stops: u32 },
 }
 
 fn pace() -> f64 {
@@ -91,6 +93,7 @@ pub(super) fn parse(c: &Value) -> Result<Option<Spec>> {
             Step::Walk { pace, .. } => ensure!((0.1..=1.0).contains(pace), "player: pace is 0.1 to 1"),
             Step::Drive { path, kmh } => ensure!(path.len() >= 2 && (1.0..=200.0).contains(kmh), "player: a drive needs two points and 1 to 200 km/h"),
             Step::Use {} | Step::Car {} => {}
+            Step::Ride { stops } => ensure!((1..=10).contains(stops), "player: stops is 1 to 10"),
         }
     }
     if let Some(car) = &spec.car {
@@ -132,6 +135,10 @@ pub(super) struct Foot {
     prompt: Option<(String, String)>,
     /// Walks that stood still and steps that could not be played.
     troubles: Vec<String>,
+    /// (`ride`) The stops the car has made under this step, and whether it has left the last.
+    ridden: (u32, bool),
+    /// The clip's `rail_time_s` at this frame.
+    pub(super) rail_s: Option<f64>,
     pilot: Option<DrivePilot>,
     view: CameraView,
     ray: Option<(DVec3, DVec3)>,
@@ -197,7 +204,7 @@ impl Foot {
         let pitch = -spec.pitch.to_radians();
         player.pitch = pitch;
         let view = CameraView { eye: start + DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M), forward: DVec3::new(yaw.sin(), 0.0, yaw.cos()), fov_deg: f64::from(eo_render::camera::GAME_FOV_Y_DEG), body_visible: false, roll: 0.0 };
-        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), prompt: None, troubles: vec![], pilot: None, view, ray: None, step: 0, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
+        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), prompt: None, troubles: vec![], ridden: (0, false), rail_s: None, pilot: None, view, ray: None, step: 0, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
     }
 
     /// Before the first frame: the house the body stands in opened and its floor solid, the
@@ -239,7 +246,7 @@ impl Foot {
     /// One frame of play, in the order play takes it: the doors and hands, the station, the
     /// bodies met, the body or the car, the camera and the prompt. `io` is the game's; a test
     /// has none and opens its houses itself (`houses`).
-    pub(super) fn step(&mut self, mut io: Option<&mut Io>, world: Option<&World>, houses: Option<&mut dyn FnMut(&mut crate::kit_doors::KitDoors, DVec3, &mut CollisionWorld)>) {
+    pub(super) fn step(&mut self, mut io: Option<&mut Io>, world: Option<&World>, houses: Option<&mut dyn FnMut(&mut crate::kit_doors::KitDoors, DVec3, &mut CollisionWorld)>, rail: Option<&crate::trains::Network>) {
         self.cw.ensure_step_tiles(self.player.position(&self.cw));
         let input = self.input();
         let mut interact = input.interact;
@@ -289,6 +296,29 @@ impl Foot {
             io.agents.sync_local_bodies(&mut self.traffic, &mut self.people, &self.player, &mut self.cw, true, true, true, props);
             let near = self.player.position(&self.cw);
             io.agents.sync_moving_solids(&mut self.solids, &mut self.cw, near, DT);
+        }
+        // (`--train-boarding`) the cars where this frame draws them; the body aboard goes along
+        if eo_player::train_cab::on() {
+            let near = self.player.position(&self.cw);
+            let yaw = self.player.yaw;
+            let cars = match io.as_deref_mut() {
+                Some(io) => {
+                    let (time, cars) = match self.rail_s {
+                        Some(t) => (t, io.agents.trains.as_ref().map_or_else(Vec::new, |n| n.cars_about(near, t))),
+                        None => io.agents.train_cars(near),
+                    };
+                    io.agents.rail_view_time = Some(time);
+                    cars
+                }
+                None => rail.zip(self.rail_s).map_or_else(Vec::new, |(n, t)| n.cars_about(near, t)),
+            };
+            self.player.set_train_cars(cars);
+            // the look goes with the car through its curves
+            let turned_by = self.player.yaw - yaw;
+            self.goal.0 += turned_by;
+            if let Some(io) = io.as_deref_mut() {
+                io.agents.give_way_at = self.player.aboard.as_ref().map(|a| a.feet().as_vec3());
+            }
         }
         let lib = io.as_deref().and_then(|io| io.agents.lib.as_deref());
         let entry = io.as_deref().is_none_or(|io| io.args.vehicle_entry);
@@ -369,6 +399,24 @@ impl Foot {
                 input.vehicle_toggle = self.step_s == 0.0;
                 done = self.step_s > 0.5 && !self.access.is_active();
             }
+            Some(Step::Ride { stops }) => match &self.player.aboard {
+                Some(a) => {
+                    if a.car.speed.abs() > 0.5 {
+                        self.ridden.1 = true;
+                    } else if self.ridden.1 && a.car.open_side() != 0.0 {
+                        self.ridden = (self.ridden.0 + 1, false);
+                    }
+                    done = self.ridden.0 >= *stops;
+                    if self.step_s > 600.0 {
+                        self.troubles.push(format!("step {}: no stop in ten minutes", self.step));
+                        done = true;
+                    }
+                }
+                None => {
+                    self.troubles.push(format!("step {}: ride without being aboard", self.step));
+                    done = true;
+                }
+            },
             Some(Step::Drive { path, kmh }) => {
                 let pilot = self.pilot.get_or_insert_with(|| DrivePilot::new(path.clone(), kmh / 3.6));
                 input = pilot.input(&self.player, &self.cw);
@@ -384,6 +432,7 @@ impl Foot {
             self.step_s = 0.0;
             self.mark = (0.0, feet);
             self.pilot = None;
+            self.ridden = (0, false);
         }
         // the look: the body's own yaw on foot; the car has its own camera
         if !matches!(self.player.mode, Mode::Driving(_)) && !self.access.is_active() {
@@ -466,7 +515,7 @@ impl Foot {
             Mode::Cycling(_) => "bicycle",
             Mode::Boating(_) => "boat",
         };
-        json!({ "feet": feet.to_array(), "step": self.step, "mode": mode, "body": self.view.body_visible, "prompt": self.prompt })
+        json!({ "feet": feet.to_array(), "step": self.step, "mode": mode, "body": self.view.body_visible, "prompt": self.prompt, "aboard": self.player.aboard.is_some() })
     }
 
     /// The HUD's prompt this frame.
@@ -623,6 +672,7 @@ mod tests {
         eo_landmarks::features::set_subway(true);
         eo_landmarks::features::set_ferry_architecture(true);
         eo_landmarks::features::set_ferry_interior(true);
+        eo_player::train_cab::accepts("--train-boarding");
         let cpu = Cpu::load();
         let lift = eo_assets::placement::PlacementConstants::load().unwrap().construction_lift_m;
         let mut materials = eo_render::authored::MaterialTable::new();
@@ -631,6 +681,9 @@ mod tests {
         let level = |x: f64, z: f64| cpu.elevation.ground(x, z);
         let ferry = eo_landmarks::ferry_interior::build_structures(crate::city_heroes::ferry_building_base_y(&level));
         let paving = crate::agents::footway_decks(&ferry);
+        // the trains as the game loads them, where a clip has a rail clock
+        let mut lib = eo_agents::library::Library::default();
+        let rail = eo_player::train_cab::on().then(|| crate::trains::Network::load(&mut lib, &cpu.paths.repo_root, None, eo_agents::feed::Ground::Flat).unwrap());
         let mut troubles = vec![];
         for file in files.split(':') {
             let clips: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
@@ -674,11 +727,15 @@ mod tests {
                 let began = std::time::Instant::now();
                 let mut step = 0;
                 for i in 0..(seconds * 60.0) as usize {
-                    foot.step(None, None, Some(&mut open));
+                    foot.rail_s = clip["rail_time_s"].as_f64().map(|t| t + i as f64 / 60.0);
+                    foot.step(None, None, Some(&mut open), rail.as_ref());
                     let f = foot.player.position(&foot.cw);
                     if foot.step != step || i % 120 == 0 {
                         step = foot.step;
                         eprintln!("{name} {:6.2} s step {step:2} at ({:.2}, {:.2}, {:.2}) {}{}", i as f64 / 60.0, f.x, f.y, f.z, foot.record()["mode"], foot.prompt().map_or(String::new(), |p| format!(" [{} {}]", p.0, p.1)));
+                        if let Some(a) = &foot.player.aboard {
+                            eprintln!("    aboard, car speed {:.1} doors {:.2} at car ({:.2}, {:.2})", a.car.speed, a.car.doors, a.local.x, a.local.z);
+                        }
                     }
                 }
                 troubles.extend(foot.troubles.iter().map(|t| format!("{name}: {t}")));
@@ -731,6 +788,7 @@ mod tests {
     #[ignore = "a survey, run by hand"]
     fn f4_station() {
         eo_landmarks::features::set_subway(true);
+        eo_player::train_cab::accepts("--train-boarding");
         let paths = eo_data::DataPaths::discover().unwrap();
         let elevation = eo_data::ElevationGrid::load(&paths).unwrap();
         let (spawn, yaw) = crate::play::embarcadero_spawn(&elevation).unwrap();
@@ -749,6 +807,30 @@ mod tests {
         let gates: Vec<String> = roster.concourse.fare_lines.iter().flat_map(|l| &l.gates).map(|g| format!("{} ({:.1}, {:.1}) paid ({:.2}, {:.2})", g.id, g.center[0], g.center[1], g.paid_dir[0], g.paid_dir[1])).collect();
         eprintln!("gates: {}", gates.join("; "));
         let _life = crate::subway_life::SubwayLife::from_parts(roster, Vec::new(), &mut cw);
+        let mut lib = eo_agents::library::Library::default();
+        let rail = crate::trains::Network::load(&mut lib, &paths.repo_root, None, eo_agents::feed::Ground::Flat).unwrap();
+        for r in eo_landmarks::trains::routes().unwrap().iter().filter(|r| r.line == "N" || r.line == "T") {
+            let names: Vec<&str> = r.stops.iter().map(|s| s.name.as_str()).collect();
+            if let Some(i) = names.iter().position(|n| *n == "Embarcadero") {
+                eprintln!("route {} {}: ..{:?}", r.line, r.direction, &names[i..(i + 4).min(names.len())]);
+            }
+        }
+        // the dwells at the Muni platform: every car there with its doors open
+        let near = DVec3::new(1960.0, built.level_y[&-2], -1625.0);
+        let mut last = 0u64;
+        for k in 0..2400 {
+            let t = f64::from(k) * 0.5;
+            let cars = rail.cars_about(near, t);
+            let open: Vec<_> = cars.iter().filter(|c| c.open_side() != 0.0 && c.speed == 0.0).collect();
+            if let Some(c) = open.first().filter(|c| c.id >> 8 != last) {
+                last = c.id >> 8;
+                for c in &open {
+                    let side = c.open_side();
+                    let doors: Vec<String> = c.shell.doors.iter().filter(|d| d.side == side).map(|d| { let p = c.to_world(DVec3::new(side * (c.shell.half_width + 0.8), c.shell.floor, d.middle())); let q = c.to_world(DVec3::new(0.0, c.shell.floor, d.middle())); format!("out ({:.2}, {:.2}, {:.2}) in ({:.2}, {:.2})", p.x, p.y, p.z, q.x, q.z) }).collect();
+                    eprintln!("dwell t {t:.1} car {:x} route {} origin ({:.1}, {:.1}, {:.1}) heading {:.2}: {}", c.id, c.id >> 48, c.origin.x, c.origin.y, c.origin.z, c.heading(), doors.join("; "));
+                }
+            }
+        }
         for (i, shaft) in cw.buildings.decks.shafts().iter().enumerate() {
             for (k, st) in shaft.stops.iter().enumerate() {
                 eprintln!("lift {i} stop {k} feet ({:.2}, {:.2}, {:.2}) yaw {:.3}", st.feet.x, st.feet.y, st.feet.z, st.yaw);

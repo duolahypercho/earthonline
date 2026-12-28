@@ -780,7 +780,8 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         let mut cam = held(cam_at(i, io.agents.trains.as_ref())?, &drive);
         if let Some(f) = &mut foot {
             if i > 0 {
-                f.step(Some(io), Some(world), None);
+                f.rail_s = c.rail_time.is_some().then(|| rail_at(i));
+                f.step(Some(io), Some(world), None, None);
             }
             f.draw(&mut io.agents);
             cam = f.camera(far);
