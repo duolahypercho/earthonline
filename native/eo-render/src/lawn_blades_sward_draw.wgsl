@@ -468,7 +468,7 @@ fn sw_shade(in: SwOut, front: bool) -> vec4<f32> {
             let warm_floor = sky_irr * vec3<f32>(1.08, 0.98, 0.62) * leaf * (0.20 * lower_w / LK_PI);
             let cool_gain = select(0.78, select(0.48, 0.18, kind_id == 2u), is_dry);
             let cool_top = sky_irr * vec3<f32>(0.74, 1.16, 0.98) * leaf * (cool_gain * upper_k / LK_PI);
-            trans = trans + (warm_floor + cool_top) * (shade_w * (1.0 - fade_far * 0.34));
+            trans = trans + (warm_floor + cool_top) * (shade_w * (1.0 - fade_far * 0.34)) * select(1.0, 0.0, TRUE_SOURCES);
         }
     } else {
         // warm canopy-floor indirect bounce in sunny-day cast shade (normalized by LK_PI and gated
@@ -480,7 +480,7 @@ fn sw_shade(in: SwOut, front: bool) -> vec4<f32> {
             let warm_tint = select(vec3<f32>(1.04, 1.02, 0.80), vec3<f32>(1.08, 1.03, 0.76), TS_LAWN_MIX);
             let sky_fill = (look.hemi_sky.xyz + look.ambient.xyz) * warm_tint;
             let bounce_scale = select(0.26 * mix(0.82, 1.08, t), 0.22, is_floor) / LK_PI;
-            trans = trans + sky_fill * leaf * (bounce_scale * shade_w * sun_contrast);
+            trans = trans + sky_fill * leaf * (bounce_scale * shade_w * sun_contrast) * select(1.0, 0.0, TRUE_SOURCES);
         }
     }
 

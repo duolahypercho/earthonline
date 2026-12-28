@@ -4977,7 +4977,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // Rescue low shrubs/hedges from `crown_h`/`root_bushes` double-AO crush while keeping
         // deep grounded inner-canopy depth on tall street trees.
         let fp_ao_floor = mix(0.34, 0.52, fp_low_shrub);
-        s.ao = mix(fp_ao_floor, 1.0, clamp(s.ao, 0.0, 1.0));
+        s.ao = mix(select(fp_ao_floor, 0.0, TRUE_SOURCES), 1.0, clamp(s.ao, 0.0, 1.0));
 // sf:end
 // sf:FOLIAGE&CLUMP_SWARD+
         // (`--clump-sward`) Harmonize palm fronds & park tree canopies into the same DSLR
@@ -4998,6 +4998,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // (the light through the leaf rides on the emission, which look_light takes at the
         // practicals' gain with `--night-photometry`: it is light, not a practical, so it
         // is carried over that gain, as the lenses' radiance is above)
+        if (TRUE_SOURCES) { s.albedo *= min(1.0, 0.1 / max(dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5)); } // (`--true-sources`)
         let leaf_g = leaf * leaf_through / lk_practical_gain();
         let leaf_tr = pr_foliage(s.albedo, n, v, in.world, leaf_sh) * leaf_g;
         let tr_w = select(1.0, bot_trans, is_park_leaf);
@@ -5035,8 +5036,10 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                 leaf_tr_col = leaf_tr_col + sky_canyon * palm_t_ind * ((0.85 + 1.20 * palm_crown_open) * palm_day_k / LK_PI) * leaf_g;
             }
         }
+        // (`--true-sources`) only what passes through the leaf: no boost over its own spectrum, no rim
+        if (TRUE_SOURCES) { leaf_tr_col = leaf_tr * tr_w; }
         m.emissive = vec4<f32>(m.emissive.rgb + leaf_tr_col, m.emissive.w);
-        if (SF_PHOTO_TONEMAP && !box_leaf && ((m.flags & PR_LEAF) != 0u || is_park_leaf)) {
+        if (!TRUE_SOURCES && SF_PHOTO_TONEMAP && !box_leaf && ((m.flags & PR_LEAF) != 0u || is_park_leaf)) {
             // (`--photo-tonemap`) Warm golden-olive midday sunlit street-tree crown transmission
             // and canopy bounce on direct-sun outer leaves (0 in cast shadows, overcast, golden
             // hour, and low ground shrubs so shaded interiors retain crisp dark contrast).
@@ -5069,7 +5072,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // sky-blue waxy cuticle Fresnel sheen (F0 = 0.035) on upper leaf surfaces.
         // The folded blade receives its own specular and transmission
         // lobes. Reserve the additional sky sheen for aggregate foliage.
-        if (!(PR_BOX_GROWTH && box_leaf)) {
+        if (!TRUE_SOURCES && !(PR_BOX_GROWTH && box_leaf)) {
         let fp_day = smoothstep(-0.04, 0.10, look.sun.y);
         let fp_l = look.key_dir.xyz;
         let fp_cloud = sky_cloud_transmittance(in.world);
