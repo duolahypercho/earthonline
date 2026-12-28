@@ -848,8 +848,8 @@
     {
       "id": "car/finish/underbody",
       "master": "opaque",
-      "source": "estimate, measured in CM4",
-      "params": {"color": "#2A2C2D", "roughness": 0.81, "metalness": 0.0, "grain": 0.22}
+      "source": "estimate: a dirty dark grey, albedo 0.06 (never a black hole under a car)",
+      "params": {"color": "#47433D", "roughness": 0.81, "metalness": 0.0, "grain": 0.22}
     },
     {
       "id": "car/finish/rubber-seal",

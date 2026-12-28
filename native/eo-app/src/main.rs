@@ -1674,7 +1674,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--streetscape-paint-over" | "--no-streetscape-paint-over"
             | "--smooth-curb-step" | "--no-smooth-curb-step"
             // (`--camera-feel`, `--no-camera-shake`; opt-in) play.rs reads them into eo-player `Player::camera_feel`
-            | "--camera-feel" | "--no-camera-feel" | "--camera-shake" | "--no-camera-shake"
+            | "--camera-feel" | "--no-camera-feel" | "--camera-shake" | "--no-camera-shake" | "--head-bob" | "--no-head-bob"
             | "--real-time-clock" | "--no-real-time-clock"
             | "--no-live-editor"
             | "--no-hot-reload"
@@ -2194,6 +2194,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --smooth-curb-step   Smooth angled pedestrian curb traversal without jumping (opt-in; --no-smooth-curb-step)\n\
     --jump-assist        In --play: coyote time and a jump buffer on foot, a Jump still starting just after walking off a kerb or ledge and a Jump pressed just before landing starting on landing (opt-in; --no-jump-assist: as before; no effect with --connect)\n\
     --camera-feel        In --play: the car, bicycle and boat camera trails turns, rides a spring over bumps and stops, and aims ahead by speed and steering; trauma screen shake from hard landings and vehicle impacts (the play look has the trail and springs without the shake; --camera-feel adds it; --no-camera-feel: the camera as before)\n\
+    --no-head-bob        In --play first person: the head stays still as you walk (the play look moves it with the steps; --head-bob restores)\n\
     --no-camera-shake    With --camera-feel: no screen shake (a comfort choice); the lag and look-ahead stay (--camera-shake restores)\n\
     --no-real-time-clock In --play: the world clock (water, clouds, escalator steps) advances 1/60 s a frame as before, not by the real frame time\n\
     --sidewalk-blend     Automatic walkable sidewalk-to-ground blending & urban plaza stitching (opt-in; --no-sidewalk-blend)\n\
