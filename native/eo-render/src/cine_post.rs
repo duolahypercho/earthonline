@@ -5541,7 +5541,7 @@ mod clip_lens_tests {
             assert!((0.9..3.5).contains(&over), "{cd}: {over}");
         }
         let (meter, show) = (crate::wgsl!("cine_camera.wgsl"), crate::wgsl!("hyper_tonemap.wgsl"));
-        assert!(meter.contains("const CAM_NIGHT_GROUND_X: f32 = -5.2;") && show.contains("* (1.0 - lit_street));"));
+        assert!(meter.contains("const CAM_NIGHT_GROUND_X: f32 = -5.2;") && show.contains("* (1.0 - held_night));"));
         assert!(crate::wgsl!("look_light.wgsl").contains("const LK_FL_FRONT: f32 = 0.2;"));
     }
 
