@@ -3526,6 +3526,9 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
             out.push(fb_night);
         }
     }
+    if true_layers() {
+        out.iter_mut().for_each(separate_layers);
+    }
     Ok((out, lights))
 }
 
@@ -4542,5 +4545,168 @@ mod deep_fin_tests {
         let ((near, few), (same, all)) = (far(0.68, false), far(0.68, true));
         assert!(near == same && all > 2 * few, "{near} {same} {few} {all}");
         assert_eq!(far(0.3, false), far(0.3, true));
+    }
+}
+
+/// `--true-layers` (off by default): where two tower surfaces of unlike colour
+/// face the same way within 5 mm of one plane, the later one is moved 12 mm out,
+/// so which of them shows no longer changes with the frame's jitter.
+pub fn true_layers() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().rev().find(|a| *a == "--true-layers" || *a == "--no-true-layers").is_some_and(|a| a == "--true-layers")
+}
+
+type P3 = [f64; 3];
+fn d3(a: P3, b: P3) -> P3 { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+fn dt3(a: P3, b: P3) -> f64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+fn cr3(a: P3, b: P3) -> P3 { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
+
+/// The triangles of `meshes` reaching over `above` that lie on an earlier one of
+/// unlike colour or mesh (same facing, within 5 mm, centre inside it):
+/// (mesh, triangle, unit normal, area m²).
+pub fn close_faces(meshes: &[&crate::geometry::Frozen], above: f64) -> Vec<(usize, usize, P3, f64)> {
+    struct Tri { p: [P3; 3], n: P3, c: [f32; 3], mesh: usize, tri: usize, area: f64 }
+    let mut tris = Vec::new();
+    for (mesh, m) in meshes.iter().enumerate() {
+        for (tri, t) in m.indices.chunks_exact(3).enumerate() {
+            let p = [0, 1, 2].map(|k| [0, 1, 2].map(|a| m.positions[t[k] as usize * 3 + a] as f64));
+            let x = cr3(d3(p[1], p[0]), d3(p[2], p[0]));
+            let l = dt3(x, x).sqrt();
+            if l < 1e-6 || p.iter().all(|v| v[1] < above) {
+                continue;
+            }
+            let c = [0, 1, 2].map(|a| m.colors.get(t[0] as usize * 3 + a).copied().unwrap_or(0.0));
+            tris.push(Tri { p, n: x.map(|v| v / l), c, mesh, tri, area: 0.5 * l });
+        }
+    }
+    let key = |v: P3| v.map(|a| (a / 8.0).floor() as i64);
+    let mut grid: std::collections::HashMap<[i64; 3], Vec<usize>> = Default::default();
+    for (i, t) in tris.iter().enumerate() {
+        let lo = key([0, 1, 2].map(|a| t.p.iter().map(|v| v[a]).fold(f64::MAX, f64::min)));
+        let hi = key([0, 1, 2].map(|a| t.p.iter().map(|v| v[a]).fold(f64::MIN, f64::max)));
+        if (0..3).map(|a| hi[a] - lo[a] + 1).product::<i64>() > 4000 {
+            continue;
+        }
+        for x in lo[0]..=hi[0] {
+            for y in lo[1]..=hi[1] {
+                for z in lo[2]..=hi[2] {
+                    grid.entry([x, y, z]).or_default().push(i);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (i, a) in tris.iter().enumerate() {
+        let q = [0, 1, 2].map(|k| (a.p[0][k] + a.p[1][k] + a.p[2][k]) / 3.0);
+        let hit = grid.get(&key(q)).is_some_and(|near| {
+            near.iter().any(|&j| {
+                let b = &tris[j];
+                let unlike = a.mesh != b.mesh || (0..3).any(|k| (a.c[k] - b.c[k]).abs() > 0.02);
+                // the larger of the pair stays where it is
+                if j == i || !unlike || (a.area, i) > (b.area, j) || dt3(a.n, b.n) < 0.999 || dt3(d3(q, b.p[0]), b.n).abs() > 0.005 {
+                    return false;
+                }
+                (0..3).all(|k| dt3(cr3(d3(b.p[(k + 1) % 3], b.p[k]), d3(q, b.p[k])), b.n) >= -1e-6)
+            })
+        });
+        if hit {
+            out.push((a.mesh, a.tri, a.n, a.area));
+        }
+    }
+    out
+}
+
+/// `--true-layers`' rule over a tower's near meshes.
+pub fn separate_layers(lm: &mut Landmark) {
+    let near: Vec<usize> = (0..lm.draws.len()).filter(|&i| !matches!(lm.draws[i].role, crate::set::Role::Far)).collect();
+    let found = close_faces(&near.iter().map(|&i| &lm.draws[i].mesh).collect::<Vec<_>>(), f64::MIN);
+    let mut moved = std::collections::HashSet::new();
+    for (mesh, tri, n, _) in found {
+        let m = &mut lm.draws[near[mesh]].mesh;
+        for k in 0..3 {
+            let v = m.indices[tri * 3 + k] as usize;
+            if moved.insert((mesh, v)) {
+                for a in 0..3 {
+                    m.positions[v * 3 + a] += (n[a] * 0.012) as f32;
+                }
+            }
+        }
+    }
+}
+
+/// (still-camera crawl, 12-27) Which tower meshes can change from frame to
+/// frame under the jitter: surfaces of unlike colour closer than 5 mm (the
+/// reversed-Z float depth and f32 positions step under 1 mm at 4000 m), and
+/// metal members narrower than 0.3 m (under a pixel from about 400 m), which a
+/// jittered pixel centre hits or misses. Prints the counts over every tower
+/// record; `cargo test -- --nocapture tower_layers`.
+#[cfg(test)]
+mod tower_layer_audit {
+    use super::*;
+
+    /// (area of surfaces lying on one another, m²; length of thin members, m)
+    fn measure(meshes: &[&crate::geometry::Frozen], above: f64) -> (f64, f64) {
+        let mut thin = 0.0;
+        for m in meshes {
+            for t in m.indices.chunks_exact(3) {
+                let p = [0, 1, 2].map(|k| [0, 1, 2].map(|a| m.positions[t[k] as usize * 3 + a] as f64));
+                let x = cr3(d3(p[1], p[0]), d3(p[2], p[0]));
+                let l = dt3(x, x).sqrt();
+                let longest = [(0, 1), (1, 2), (2, 0)].iter().map(|&(a, b)| dt3(d3(p[a], p[b]), d3(p[a], p[b])).sqrt()).fold(0.0, f64::max);
+                if p.iter().any(|v| v[1] >= above) && l > 1e-6 && l / longest < 0.3 {
+                    thin += longest / 2.0; // two triangles a strip
+                }
+            }
+        }
+        (close_faces(meshes, above).iter().map(|f| f.3).sum(), thin)
+    }
+
+    #[test]
+    fn tower_layers_at_risk_over_all_tower_records() {
+        eo_data::groundscale::pin(1.0);
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let g = eo_data::ElevationGrid::load(&paths).unwrap();
+        let (all, _) = build_all(&paths.repo_root, &|x, z| g.sample(x, z)).unwrap();
+        let (mut towers, mut layered, mut thin) = (0, Vec::new(), Vec::new());
+        let (mut after, mut left) = (0, 0.0);
+        for lm in &all {
+            if lm.box_max[1] - lm.box_min[1] < 60.0 {
+                continue;
+            }
+            towers += 1;
+            let near: Vec<_> = lm.draws.iter().filter(|d| !matches!(d.role, crate::set::Role::Far)).map(|d| &d.mesh).collect();
+            let (c, t) = measure(&near, lm.box_min[1] as f64 + 40.0);
+            let mut fixed = lm.clone();
+            separate_layers(&mut fixed);
+            let near: Vec<_> = fixed.draws.iter().filter(|d| !matches!(d.role, crate::set::Role::Far)).map(|d| &d.mesh).collect();
+            let (c2, _) = measure(&near, lm.box_min[1] as f64 + 40.0);
+            if c2 > 2.0 {
+                after += 1;
+                left += c2;
+            }
+            if c > 2.0 {
+                layered.push((lm.id.clone(), c.round()));
+            }
+            if t > 100.0 {
+                thin.push((lm.id.clone(), t.round()));
+            }
+        }
+        println!("AUDIT skyline towers over 60 m: {towers}; unlike surfaces within 5 mm: {} {layered:?}; over 100 m of members under 0.3 m: {} {thin:?}", layered.len(), thin.len());
+        println!("AUDIT with --true-layers: {after} towers left, {left:.0} m2");
+        let js = crate::data::LandmarksJs::get();
+        for id in crate::towers::BUILDING_IDS {
+            let entry = &js.registry[id];
+            let ground = entry.ground.sampled(&|_, _| Some(0.0));
+            let o = crate::towers2::build_opened(id, &js.buildings[id], &ground, false).unwrap();
+            let near: Vec<_> = o.groups.iter().map(|(_, m)| m).collect();
+            let (c, t) = measure(&near, 40.0);
+            println!("AUDIT {id}: close {c:.0} m2, thin {t:.0} m");
+            if id == "salesforce-tower" {
+                let o = crate::towers3::salesforce4_mesh(&js.buildings[id], &ground, false, true);
+                let near: Vec<_> = o.groups.iter().map(|(_, m)| m).collect();
+                let (c, t) = measure(&near, 40.0);
+                println!("AUDIT {id} with --true-crowns: close {c:.0} m2, thin {t:.0} m");
+            }
+        }
     }
 }
