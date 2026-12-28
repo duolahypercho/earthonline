@@ -100,6 +100,9 @@ impl WalkerTarget {
     }
 }
 
+/// How a person's clothes and shoes grip what they lie or stand on.
+const GRIP: f32 = 0.32;
+
 #[derive(Clone, Copy)]
 pub struct WalkerPose {
     pub model: u32,
@@ -478,6 +481,17 @@ impl WalkingBody {
         };
         if body.soft_ccd_prediction() != foreseen {
             body.set_soft_ccd_prediction(foreseen);
+        }
+        // Legs carry who walks: the gait below is all that moves them, and a floor that dragged at
+        // the capsule's foot meanwhile bent them 21 degrees over it at any pace. The grip is there
+        // for who stands, falls or lies.
+        let walks = self.target.speed > 0.0 && self.off_feet == 0 && ground_normal.y > 0.55;
+        let (grip, rule) = if walks { (0.0, CoefficientCombineRule::Min) } else { (GRIP, CoefficientCombineRule::Average) };
+        if let Some(collider) = world.physics.colliders.get_mut(self.collider)
+            && collider.friction() != grip
+        {
+            collider.set_friction(grip);
+            collider.set_friction_combine_rule(rule);
         }
         let physics = &world.physics;
         self.walking_speed = 0.0;
@@ -862,7 +876,7 @@ impl WalkingBodies {
                 capsule::RADIUS_M as f32 * target.scale,
             )
             .mass(75.0 * target.scale.powi(3))
-            .friction(0.32)
+            .friction(GRIP)
             .restitution(0.0)
             .collision_groups(InteractionGroups::new(
                 if walkers.jointed_falls() { layer::PEDESTRIAN | layer::WALKER } else { layer::PEDESTRIAN },
@@ -1169,6 +1183,44 @@ mod tests {
         let pushed_z = cw.walking_bodies.poses(&cw.physics).next().unwrap().1.feet[2];
         assert!(got_bump, "sprinting into the walker's body reports a bump");
         assert!(pushed_z > initial_z + 0.05, "the walker's body moves when shoved ({initial_z:.3} -> {pushed_z:.3})");
+    }
+
+    /// People who walk are carried by their legs: the floor does not drag at their feet, or they
+    /// lean into every step like someone who pushes a cart. Walked for 4 s on a street and on a
+    /// landmark's floor, which is a drawn mesh.
+    #[test]
+    fn a_person_who_walks_stands_straight() {
+        use std::sync::Arc;
+        let mesh = || {
+            let mut m = crate::solids::MeshSolids::new();
+            let (p, i): (Vec<f32>, Vec<u32>) = (vec![-20.0, 0.008, -20.0, -20.0, 0.008, 20.0, 20.0, 0.008, 20.0, 20.0, 0.008, -20.0], vec![0, 1, 2, 0, 2, 3]);
+            m.push(&p, &i);
+            m
+        };
+        let mut out = vec![];
+        for (floor, drawn) in [("street", false), ("drawn floor", true)] {
+            for speed in [0.0f32, 0.8, 1.4, 1.9, 3.0] {
+                let buildings = if drawn { BuildingSet::empty().with_solids(vec![Arc::new(mesh())]) } else { BuildingSet::empty() };
+                let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(buildings), 1);
+                world.load_blocking(DVec3::ZERO, 90.0);
+                let mut player = Player::new(DVec3::new(0.0, 0.0, -6.0), 0.0);
+                let (mut most, mut off) = (0f32, 0f32);
+                for step in 0..240 {
+                    let at = [2.0, 0.0, -4.0 + speed * step as f32 / 60.0];
+                    let target = WalkerTarget { id: 7, model: 1, feet: at, drawn: at, scale: 1.0, heading: 0.0, phase: 0.0, stride_m: 1.2, speed };
+                    WalkingBodies::sync_with_focus(&mut world, [target], Some(player.character.feet()));
+                    player.fixed_step(&mut world, &StepInput::default());
+                    let Some(w) = world.walking_bodies.bodies.get(&7) else { continue };
+                    let b = &world.physics.bodies[w.handle];
+                    if step > 60 {
+                        most = most.max((*b.rotation() * Vector::Y).y.clamp(-1.0, 1.0).acos().to_degrees());
+                        off = off.max((w.root(&world.physics).0 - Vector::from_array(at)).length());
+                    }
+                }
+                out.push((floor, speed, most, off));
+            }
+        }
+        assert!(out.iter().all(|o| o.2 < 5.0 && o.3 < 0.25), "floor, m/s, most degrees off upright, most metres off the route: {out:.2?}");
     }
 
     /// A collider removed between physics steps keeps its contact pair until the
