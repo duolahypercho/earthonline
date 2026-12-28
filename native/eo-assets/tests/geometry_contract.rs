@@ -255,11 +255,11 @@ fn installed_optional_geometry() -> Result<()> {
     if root.try_exists()? {
         collect(&root, &mut files)?;
     }
-    let mut packed_dirs = vec![root.join(external::PEOPLE.dir), root.join(external::PEOPLE_MOTIONS.dir)];
+    let mut packed_dirs = vec![root.join(external::PEOPLE_MOTIONS.dir)];
     for set in external::ALL {
         if set.from_env() && let Some(path) = set.root() {
             collect(&path, &mut files)?;
-            if set == external::PEOPLE || set == external::PEOPLE_MOTIONS {
+            if set == external::PEOPLE_MOTIONS {
                 packed_dirs.push(path);
             }
         }

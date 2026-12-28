@@ -3694,6 +3694,29 @@ fn st_sign_light(
 // A station surface lit by its bake alone, as a bore by its lamps (structures.wgsl `sx_bore_light_at`):
 // no sun, sky, probes or screen GI reach it underground. `light` is the pass in the rig's units (the
 // house's bakes' too): Cycles' diffuse pass is the light a white diffuser sends, so albedo x light.
+// The floors under a point of the station: x over the nearest deck, y over the nearest track bed (99: none).
+// A platform is a floor only where its deck is (`StationLayout::floor_dy`); past its edges the track bed is.
+fn st_floor_dy(y: f32, across: f32) -> vec2<f32> {
+    let on = vec3<bool>(
+        true,
+        across >= ST_DECK.x - ST_DECK_LIP && across <= ST_DECK.y + ST_DECK_LIP,
+        across >= ST_DECK.z - ST_DECK_LIP && across <= ST_DECK.w + ST_DECK_LIP,
+    );
+    let d = vec3<f32>(y) - ST_LEVEL_Y;
+    let floor = select(vec3<f32>(99.0), max(d, vec3<f32>(0.0)), on & (d >= vec3<f32>(-0.04)));
+    let t = vec2<f32>(y) - ST_TRACKBED_Y;
+    let bed = select(vec2<f32>(99.0), max(t, vec2<f32>(0.0)), t >= vec2<f32>(-0.04));
+    return vec2<f32>(min(floor.x, min(floor.y, floor.z)), min(bed.x, bed.y));
+}
+
+// The ceiling over a point of the station: its storey's, or the one above where the storey is open there
+// (`StationLayout::ceil_at`), so no cove shade lies on a wall that runs up through a void.
+fn st_ceil_at(y: f32, along: f32, across: f32) -> f32 {
+    if (y >= ST_LEVEL_Y.x - 0.35) { return ST_CEIL_Y.x; }
+    if (y >= ST_TRACKBED_Y.x - 0.5) { return select(ST_CEIL_Y.y, ST_CEIL_Y.x, st_open_0(along, across)); }
+    return select(ST_CEIL_Y.z, ST_CEIL_Y.y, st_open_1(along, across));
+}
+
 fn st_baked_light(
     s_in: Surface,
     m: Material,
@@ -3716,27 +3739,13 @@ fn st_baked_light(
     let along_st = dot(rel_xz, ST_AXIS);
     let across_st = dot(rel_xz, vec2<f32>(-ST_AXIS.y, ST_AXIS.x));
     let fw = length(dpx) + length(dpy);
-    // Dynamic level heights from eo-landmarks `subway_deck::build` (ST_LEVEL_Y, ST_CEIL_Y, ST_TRACKBED_Y):
-    // signed height above the nearest floor directly below (never creates false dark bands below slabs/stairs).
-    let d_l0 = world.y - ST_LEVEL_Y.x;
-    let d_l1 = world.y - ST_LEVEL_Y.y;
-    let d_l2 = world.y - ST_LEVEL_Y.z;
-    var dy_floor = 99.0;
-    if (d_l0 >= -0.03) { dy_floor = min(dy_floor, max(d_l0, 0.0)); }
-    if (d_l1 >= -0.03) { dy_floor = min(dy_floor, max(d_l1, 0.0)); }
-    if (d_l2 >= -0.03) { dy_floor = min(dy_floor, max(d_l2, 0.0)); }
-    let d_tb1 = world.y - ST_TRACKBED_Y.x;
-    let d_tb2 = world.y - ST_TRACKBED_Y.y;
-    var dy_bed = 99.0;
-    if (d_tb1 >= -0.03 && d_l1 < 0.25) { dy_bed = min(dy_bed, max(d_tb1, 0.0)); }
-    if (d_tb2 >= -0.03 && d_l2 < 0.25) { dy_bed = min(dy_bed, max(d_tb2, 0.0)); }
-    let dy_lvl = min(dy_floor, dy_bed);
+    // Heights over the floors under the point, from eo-landmarks `subway_deck::build`: a deck counts only
+    // where it is, so no floor shade lies in the middle of a track wall.
+    let under = st_floor_dy(world.y, across_st);
+    let dy_floor = under.x;
+    let dy_lvl = min(under.x, under.y);
     let on_concourse = world.y >= ST_LEVEL_Y.x - 0.35;
-    let lvl_ceil = select(
-        select(ST_CEIL_Y.z, ST_CEIL_Y.y, world.y >= ST_TRACKBED_Y.x - 0.5),
-        ST_CEIL_Y.x,
-        on_concourse
-    );
+    let lvl_ceil = st_ceil_at(world.y, along_st, across_st);
     let half_w = select(ST_HALF_W.y, ST_HALF_W.x, on_concourse);
     let dy_ceil = max(lvl_ceil - world.y, 0.0);
     // C-infinity smooth overhead fluorescent luminaire attraction (zero bay/row discontinuity seams).
@@ -6285,9 +6294,9 @@ fn shade(in: VOut) -> vec4<f32> {
         fc_on = sgn.mode != 0u;
     }
     if (fc_on && SS_SIGNS_LIT) {
-        rm_emit = rm_emit + fc.emit * (SS_CD_PER_GAIN * skyu.bloom_w2.z) * fc_lit(fc.q, fc.n, fc.roll);
+        rm_emit = rm_emit + fc.emit * (SS_CD_PER_GAIN * skyu.bloom_w2.z) * fc_lit(fc.q, fc.n, fc.roll) * (1.0 - look.sources.x);
     } else if (fc_on) {
-        rm_emit = rm_emit + fc.emit * fc_lit(fc.q, fc.n, fc.roll) * select(1.0, FC_CINE_SIGN_GAIN, SF_CINEMATIC && sky_on(skyu.flags.x, SKY_CINEMATIC)) * lk_practical_gain(); // (`--night-photometry`: the signs' gain)
+        rm_emit = rm_emit + fc.emit * fc_lit(fc.q, fc.n, fc.roll) * select(1.0, FC_CINE_SIGN_GAIN, SF_CINEMATIC && sky_on(skyu.flags.x, SKY_CINEMATIC)) * lk_practical_gain() * (1.0 - look.sources.x); // (`--night-photometry`: the signs' gain)
     }
 // sf:GARAGE_LIGHTS+
     // (`--garage-lights`) a garage luminaire's lens (code `GL_CODE` in the normal's w byte,
@@ -6954,6 +6963,7 @@ fn shade(in: VOut) -> vec4<f32> {
                     var w_esc_x = -0.85;
                     var w_top_y = 2.0;
                     var w_floor_y = -3.4;
+                    var w_found = false; // no escalator by this wall: it has no stair foot
 // sf:ESCALATORS+
                     var best_ed = 1.0e9;
                     for (var ei = 0u; ei < ESC_N; ei = ei + 1u) {
@@ -6969,6 +6979,7 @@ fn shade(in: VOut) -> vec4<f32> {
                             w_esc_x = eb.x;
                             w_top_y = eb.top_y;
                             w_floor_y = eb.floor_y;
+                            w_found = true;
                         }
                     }
 // sf:end
@@ -7053,7 +7064,7 @@ fn shade(in: VOut) -> vec4<f32> {
                                 let damp_n0 = st_noise(vec2<f32>(s_w * 0.48 + 4.3, x_w * 0.52 + 1.7));
                                 let damp_n1 = st_noise(vec2<f32>(s_w * 1.35 + 9.1, x_w * 1.42 + 3.4));
                                 let near_wall = smoothstep(0.55, 1.45, abs(x_w));
-                                let near_foot = 1.0 - smoothstep(0.6, 3.2, abs(in.world.y - w_floor_y));
+                                let near_foot = select(0.0, 1.0 - smoothstep(0.6, 3.2, abs(in.world.y - w_floor_y)), w_found);
                                 let damp_raw = (0.68 * damp_n0 + 0.32 * damp_n1) + 0.16 * near_wall + 0.08 * joint;
                                 let damp_m = select(0.0, smoothstep(0.46, 0.74, damp_raw) * near_foot, SF_STATION_PATINA);
                                 let scuff_k = (0.55 * wear_macro + 0.45 * wear_mid) * land_path;
@@ -7444,25 +7455,11 @@ fn shade(in: VOut) -> vec4<f32> {
             let st_on_conc = in.world.y >= ST_LEVEL_Y.x - 0.35;
             let st_half_w = select(ST_HALF_W.y, ST_HALF_W.x, st_on_conc);
             let st_fw = length(dpx) + length(dpy);
-            // Dynamic level heights above nearest deck floor / trackbed & below ceiling.
-            let st_dl0 = in.world.y - ST_LEVEL_Y.x;
-            let st_dl1 = in.world.y - ST_LEVEL_Y.y;
-            let st_dl2 = in.world.y - ST_LEVEL_Y.z;
-            var st_dy_floor = 99.0;
-            if (st_dl0 >= -0.04) { st_dy_floor = min(st_dy_floor, max(st_dl0, 0.0)); }
-            if (st_dl1 >= -0.04) { st_dy_floor = min(st_dy_floor, max(st_dl1, 0.0)); }
-            if (st_dl2 >= -0.04) { st_dy_floor = min(st_dy_floor, max(st_dl2, 0.0)); }
-            let st_dtb1 = in.world.y - ST_TRACKBED_Y.x;
-            let st_dtb2 = in.world.y - ST_TRACKBED_Y.y;
-            var st_dy_bed = 99.0;
-            if (st_dtb1 >= -0.04 && st_dl1 < 0.25) { st_dy_bed = min(st_dy_bed, max(st_dtb1, 0.0)); }
-            if (st_dtb2 >= -0.04 && st_dl2 < 0.25) { st_dy_bed = min(st_dy_bed, max(st_dtb2, 0.0)); }
-            let st_dy_lvl = min(st_dy_floor, st_dy_bed);
-            let st_lvl_ceil = select(
-                select(ST_CEIL_Y.z, ST_CEIL_Y.y, in.world.y >= ST_TRACKBED_Y.x - 0.5),
-                ST_CEIL_Y.x,
-                st_on_conc
-            );
+            // Heights over the floors under the point (`st_floor_dy`) & below the ceiling.
+            let st_under = st_floor_dy(in.world.y, st_across);
+            let st_dy_floor = st_under.x;
+            let st_dy_lvl = min(st_under.x, st_under.y);
+            let st_lvl_ceil = st_ceil_at(in.world.y, st_along, st_across);
             let st_dy_ceil = max(st_lvl_ceil - in.world.y, 0.0);
             let st_keep_fine = 1.0 - smoothstep(0.0025, 0.018, st_fw);
             // Distance from concourse level -1 floor/ceiling midpoint (`v_mid_fl = -0.477` vs
@@ -7679,7 +7676,8 @@ fn shade(in: VOut) -> vec4<f32> {
                         st_s.rough = clamp(st_s.rough - 0.04 + gran.w + louver_rough_add, 0.24, 0.48);
                     }
                     // Subtle waist/hand-height human rub patina (0.85..1.38 m) on granite & concrete columns/walls.
-                    let hand_band = smoothstep(0.75, 1.05, st_dy_lvl) * (1.0 - smoothstep(1.18, 1.48, st_dy_lvl));
+                    // (hands reach from a floor, not from the track bed)
+                    let hand_band = smoothstep(0.75, 1.05, st_dy_floor) * (1.0 - smoothstep(1.18, 1.48, st_dy_floor));
                     if (hand_band > 0.01) {
                         let rub_n = smoothstep(0.38, 0.80, st_noise(vec2<f32>((st_along + st_across) * 1.4, st_dy_lvl * 3.1)));
                         st_s.rough = clamp(st_s.rough - 0.14 * hand_band * rub_n, 0.22, 0.96);

@@ -54,6 +54,55 @@ pub struct StationLayout {
     pub ceil_y: [f32; 3],
     /// Trackbed heights (world y, metres) for Muni (-2), BART (-3).
     pub trackbed_y: [f32; 2],
+    /// The platform decks across the box from its centre line, `[lo, hi]` for Muni (-2) and BART (-3).
+    pub deck: [[f32; 2]; 2],
+    /// The openings in the ceilings of Muni (-2) and BART (-3), `[along lo, along hi, across lo, across hi]`
+    /// from `origin`; a box with no size is unused.
+    pub open: [[[f32; 4]; OPENINGS]; 2],
+}
+
+/// The most ceiling openings a platform storey holds.
+pub const OPENINGS: usize = 16;
+
+/// An opening's edge takes the walls that stand on it, m.
+const OPEN_EDGE_M: f32 = 0.3;
+
+/// A platform's floor reaches this far past its boarding edge, m.
+const DECK_LIP_M: f32 = 0.05;
+
+impl StationLayout {
+    /// The ceiling over a point: its storey's, or the one above where its storey is open there. The shader's
+    /// `st_ceil_at` is this rule.
+    pub fn ceil_at(&self, y: f32, along: f32, across: f32) -> f32 {
+        if y >= self.level_y[0] - 0.35 {
+            return self.ceil_y[0];
+        }
+        let i = usize::from(y < self.trackbed_y[0] - 0.5);
+        let open = self.open[i].iter().any(|o| {
+            o[1] > o[0] && along >= o[0] - OPEN_EDGE_M && along <= o[1] + OPEN_EDGE_M && across >= o[2] - OPEN_EDGE_M && across <= o[3] + OPEN_EDGE_M
+        });
+        self.ceil_y[if open { i } else { i + 1 }]
+    }
+
+    /// The floors under a point at height `y`, `across` metres off the centre line: how far over the nearest
+    /// deck and the nearest track bed it stands (99 where there is none). A platform is a floor only where its
+    /// deck is; past its edges the track bed is. The shader's `st_floor_dy` is this rule.
+    pub fn floor_dy(&self, y: f32, across: f32) -> [f32; 2] {
+        let over = |dy: &mut f32, d: f32| {
+            if d >= -0.04 {
+                *dy = dy.min(d.max(0.0));
+            }
+        };
+        let (mut floor, mut bed) = (99.0f32, 99.0f32);
+        over(&mut floor, y - self.level_y[0]);
+        for (i, e) in self.deck.iter().enumerate() {
+            if across >= e[0] - DECK_LIP_M && across <= e[1] + DECK_LIP_M {
+                over(&mut floor, y - self.level_y[i + 1]);
+            }
+            over(&mut bed, y - self.trackbed_y[i]);
+        }
+        [floor, bed]
+    }
 }
 
 impl Default for StationLayout {
@@ -66,6 +115,8 @@ impl Default for StationLayout {
             level_y: [-3.957, -9.240, -14.498],
             ceil_y: [0.193, -4.857, -10.138],
             trackbed_y: [-10.304, -15.689],
+            deck: [[-5.58, 4.92], [-5.58, 4.42]],
+            open: [[[0.0; 4]; OPENINGS]; 2],
         }
     }
 }
@@ -430,6 +481,17 @@ fn format_wgsl(state: &State) -> String {
     s += &format!("const ST_LEVEL_Y: vec3<f32> = {};\n", v3(layout.level_y));
     s += &format!("const ST_CEIL_Y: vec3<f32> = {};\n", v3(layout.ceil_y));
     s += &format!("const ST_TRACKBED_Y: vec2<f32> = {};\n", v2(layout.trackbed_y));
+    let [muni, bart] = layout.deck;
+    s += &format!("const ST_DECK: vec4<f32> = vec4<f32>({:.6}, {:.6}, {:.6}, {:.6});\n", muni[0], muni[1], bart[0], bart[1]);
+    s += &format!("const ST_DECK_LIP: f32 = {DECK_LIP_M:.6};\n");
+    for (i, boxes) in layout.open.iter().enumerate() {
+        s += &format!("fn st_open_{i}(along: f32, across: f32) -> bool {{\n    return false");
+        for o in boxes.iter().filter(|o| o[1] > o[0]) {
+            let e = OPEN_EDGE_M;
+            s += &format!("\n        || (along >= {:.3} && along <= {:.3} && across >= {:.3} && across <= {:.3})", o[0] - e, o[1] + e, o[2] - e, o[3] + e);
+        }
+        s += ";\n}\n";
+    }
     s += "struct StTex {\n    layer: i32,\n    inv_m: f32,\n    albedo: vec3<f32>,\n    flatten: f32,\n    saturation: f32,\n    tone: vec3<f32>,\n    shift: vec2<f32>,\n    joints: vec3<f32>,\n    joint_colour: vec3<f32>,\n    rough: vec2<f32>,\n    normal: f32,\n    extra0: vec4<f32>,\n    rough_scuff: f32,\n}\n";
     let lit = |x: &StationTexture| {
         let ex = extras.iter().find(|e| e.material == x.material).copied().unwrap_or(StationTextureExtra::DEFAULT);
@@ -481,6 +543,105 @@ pub fn wgsl() -> String {
 mod tests {
     use super::*;
 
+    /// A painted floor shade needs a floor: over the shipped station's vertical walls, wherever the rule
+    /// shades a point as standing on a deck, a level surface is in front of the wall at that height.
+    #[test]
+    fn floor_shade_on_a_wall_has_a_floor_under_it() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../public/assets/stations/embarcadero/embarcadero-station.glb");
+        let (model, _) = eo_assets::glb::cook_glb_with_colors(&std::fs::read(path).unwrap()).unwrap();
+        // the station art's own frame: the deck of `subway_deck::build` before the street's datum drop
+        let layout = StationLayout {
+            axis: [-0.710_185_4, 0.704_014_7],
+            origin: [2065.095, -1726.329],
+            level_y: [-3.264, -8.547, -13.805],
+            trackbed_y: [-9.607, -14.995],
+            ..StationLayout::default()
+        };
+        let anywhere = StationLayout { deck: [[-1e9, 1e9]; 2], ..layout };
+        let across = [-layout.axis[1], layout.axis[0]];
+        let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let mut level: std::collections::HashMap<(i32, i32), Vec<[[f32; 3]; 3]>> = Default::default();
+        let mut walls = vec![];
+        for t in model.indices.chunks_exact(3) {
+            let v = [0, 1, 2].map(|k| model.positions[t[k] as usize]);
+            let (e, f) = (sub(v[1], v[0]), sub(v[2], v[0]));
+            let n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            if len < 1e-8 {
+                continue;
+            }
+            if (n[1] / len).abs() > 0.7 {
+                let lo = |k: usize| v.iter().fold(f32::MAX, |m, p| m.min(p[k]));
+                let hi = |k: usize| v.iter().fold(f32::MIN, |m, p| m.max(p[k]));
+                for x in lo(0).floor() as i32..=hi(0).floor() as i32 {
+                    for z in lo(2).floor() as i32..=hi(2).floor() as i32 {
+                        level.entry((x, z)).or_default().push(v);
+                    }
+                }
+            } else if (n[1] / len).abs() < 0.15 && len > 0.02 {
+                walls.push((v, [n[0] / len, n[2] / len]));
+            }
+        }
+        let holds = |x: f32, y: f32, z: f32| {
+            level.get(&(x.floor() as i32, z.floor() as i32)).is_some_and(|tris| {
+                tris.iter().any(|v| {
+                    let d = (v[1][2] - v[2][2]) * (v[0][0] - v[2][0]) + (v[2][0] - v[1][0]) * (v[0][2] - v[2][2]);
+                    let a = ((v[1][2] - v[2][2]) * (x - v[2][0]) + (v[2][0] - v[1][0]) * (z - v[2][2])) / d;
+                    let b = ((v[2][2] - v[0][2]) * (x - v[2][0]) + (v[0][0] - v[2][0]) * (z - v[2][2])) / d;
+                    let c = 1.0 - a - b;
+                    a >= -0.01 && b >= -0.01 && c >= -0.01 && (a * v[0][1] + b * v[1][1] + c * v[2][1] - y).abs() < 0.12
+                })
+            })
+        };
+        // (samples shaded, shaded with nothing there) on the walls past the platform's edges
+        let mut count = [[0u32; 2]; 2];
+        for (v, n) in &walls {
+            for w in [[0.34f32, 0.33, 0.33], [0.8, 0.1, 0.1], [0.1, 0.8, 0.1], [0.1, 0.1, 0.8]] {
+                let p: [f32; 3] = std::array::from_fn(|k| w[0] * v[0][k] + w[1] * v[1][k] + w[2] * v[2][k]);
+                let at = (p[0] - layout.origin[0]) * across[0] + (p[2] - layout.origin[1]) * across[1];
+                if p[1] > layout.level_y[0] - 0.4 || (at > layout.deck[0][0] - 0.3 && at < layout.deck[0][1] + 0.3) {
+                    continue;
+                }
+                for (rule, c) in [anywhere, layout].iter().zip(&mut count) {
+                    let [floor, bed] = rule.floor_dy(p[1], at);
+                    let dy = floor.min(bed);
+                    if dy >= 0.42 {
+                        continue;
+                    }
+                    c[0] += 1;
+                    // (the track bed is a slab of the deck, not of the art: past the edges it lies at its own height)
+                    let on_bed = bed <= floor;
+                    let under = on_bed || [0.05f32, 0.2, 0.35].iter().any(|d| {
+                        [-1.0f32, 1.0].iter().any(|side| holds(p[0] + n[0] * d * side, p[1] - dy, p[2] + n[1] * d * side))
+                    });
+                    c[1] += u32::from(!under);
+                }
+            }
+        }
+        let [old, new] = count;
+        println!("walls past the platform edges, shaded / with no floor: deck anywhere {old:?}, deck where it is {new:?}");
+        assert!(old[1] > 100, "the old rule's band must show: {old:?}");
+        assert!(new[1] == 0 && new[0] > 1000, "floor shade over nothing: {new:?} (old {old:?})");
+    }
+
+    /// No cove where there is no ceiling: a point under an opening takes the ceiling above, so a wall that
+    /// runs up through the void is not shaded at the lower storey's soffit height.
+    #[test]
+    fn a_void_has_no_ceiling_of_its_own() {
+        let mut layout = StationLayout::default();
+        layout.open[0][0] = [101.0, 137.5, 0.4, 5.4];
+        let [conc, muni, bart] = layout.ceil_y;
+        // by the void's edge, just over the platform storey's soffit height
+        let y = muni + 0.2;
+        assert_eq!(layout.ceil_at(y, 110.0, 5.5), conc);
+        assert_eq!(layout.ceil_at(y, 90.0, 5.5), muni);
+        assert_eq!(layout.ceil_at(layout.trackbed_y[0] - 1.0, 110.0, 3.0), bart);
+        // the old rule shaded it as touching a ceiling (no room left over it)
+        assert!(muni - y <= 0.0 && layout.ceil_at(y, 110.0, 3.0) - y > 0.42);
+        let s = format_wgsl(&State { table: None, layout: Some(layout), extras: Vec::new(), signs: Vec::new() });
+        assert!(s.contains("fn st_open_0") && s.contains("along >= 100.700 && along <= 137.800"), "{s}");
+    }
+
     #[test]
     fn the_table_is_one_case_a_material_inside_its_markers() {
         let x = StationTexture {
@@ -507,6 +668,8 @@ mod tests {
                 level_y: [-3.96, -9.24, -14.50],
                 ceil_y: [-0.36, -4.86, -11.20],
                 trackbed_y: [-10.30, -15.69],
+                deck: [[-5.5, 4.9], [-5.5, 4.4]],
+                open: [[[0.0; 4]; OPENINGS]; 2],
             }),
             extras: vec![StationTextureExtra {
                 material: 7,
@@ -540,6 +703,8 @@ mod tests {
                 level_y: [-3.95, -9.23, -14.49],
                 ceil_y: [-0.35, -4.85, -11.19],
                 trackbed_y: [-10.29, -15.68],
+                deck: [[-5.5, 4.9], [-5.5, 4.4]],
+                open: [[[0.0; 4]; OPENINGS]; 2],
             }),
             extras: Vec::new(),
             signs: Vec::new(),

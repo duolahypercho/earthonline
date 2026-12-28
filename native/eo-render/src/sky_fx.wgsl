@@ -330,6 +330,9 @@ fn glare_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
     if (l.kind == 1u) {
         // a headlamp only from within its beam.
         inten = inten * smoothstep(l.cos_outer, l.cos_inner, dot(l.dir, -normalize(rel)));
+        if (TRUE_SOURCES) {
+            inten = l.intensity * sf_head_lamp_shape(-normalize(rel), l.dir); // (head_lamp.rs)
+        }
     }
     let px = fx_pixel_m(z);
     let th = max(skyu.bloom.x, 1e-20);

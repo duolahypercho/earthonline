@@ -249,6 +249,9 @@ fn ag_ct_lamp_shape(li: SkyLight, l: vec3<f32>, dist: f32, cine: bool) -> vec2<f
             let hr = vec2<f32>(-ha.y, ha.x);
             vert = sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
         }
+        if (TRUE_SOURCES) {
+            return vec2<f32>(sf_head_lamp_shape(l, li.dir), SKY_CINE_SRC_HEADLAMP); // (head_lamp.rs)
+        }
         return vec2<f32>(vert * side * near * near, SKY_CINE_SRC_HEADLAMP);
     }
     if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {
@@ -507,6 +510,9 @@ fn ag_ct_streak_shape(li: SkyLight, l: vec3<f32>) -> vec2<f32> {
         let ha = normalize(vec2<f32>(li.dir.x, li.dir.z) + vec2<f32>(1e-6, 0.0));
         let hr = vec2<f32>(-ha.y, ha.x);
         let side = smoothstep(li.cos_outer, li.cos_inner, dot(hl, ha));
+        if (TRUE_SOURCES) {
+            return vec2<f32>(sf_head_lamp_shape(l, li.dir), SKY_CINE_SRC_HEADLAMP); // (head_lamp.rs)
+        }
         return vec2<f32>(max(sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578) * side, SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha))), SKY_CINE_SRC_HEADLAMP);
     }
     if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {

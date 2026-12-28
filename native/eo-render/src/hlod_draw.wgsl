@@ -378,7 +378,7 @@ fn hl_night_windows(in: HlOut, world: vec3<f32>, n: vec3<f32>, glass: f32, dpx: 
     let gf = g ^ (hl_face(n) << 24u);
     let cell = i32(floor(along / bay));
     let hb = hl_h3(g, 0, 11u);
-    let base = skyu.bloom_w2.z * 25.0 / LK_PI * dusk;
+    let base = skyu.bloom_w2.z * 25.0 / LK_PI * dusk * (1.0 - look.sources.x); // every far lit window (`lights_out`)
 // sf:LIT_WINDOWS+
     // (`--lit-windows`) homes light by the room, offices by the floor: a low building or a residential tower
     if (!tower || (in.flags & HL_RESIDENTIAL) != 0u) {
@@ -821,7 +821,7 @@ fn hl_windows(in: HlOut, world: vec3<f32>, n: vec3<f32>, glass: f32, dpx: vec3<f
     let col = select(vec3<f32>(1.0, 0.62, 0.34), vec3<f32>(0.86, 0.93, 1.0), cool > 0.5);
     let px = max(length(dpx), length(dpy)) / 2.6;
     let k = mix(lit, occ, smoothstep(0.25, 0.6, px));
-    let level = skyu.bloom_w2.z * 25.0 / LK_PI * dusk * (0.6 + 0.8 * st_hash(cell + 5.1));
+    let level = skyu.bloom_w2.z * 25.0 / LK_PI * dusk * (0.6 + 0.8 * st_hash(cell + 5.1)) * (1.0 - look.sources.x);
     return col * (glass * k * level);
 }
 
@@ -1043,10 +1043,10 @@ fn hl_rule_night(in: HlOut, world: vec3<f32>, n: vec3<f32>, glass: f32, dpx: vec
     let slab = mix(1.0 - smoothstep(0.78, 0.86, up) * 0.9, 0.82, smoothstep(0.45, 1.0, fy / WL_STOREY_M));
     // a lit lobby and entrance at a tower's foot
     let foot = in.world.y - hl_group_top[in.group].x;
-    if (tower && foot < 6.0) {
+    if (tower && foot < 6.0 && !TRUE_SOURCES) { // (a floor under the lobby's storeys: `--true-sources` drops it)
         light = max(light, vec3<f32>(0.7, 0.52, 0.32) * (WL_LEVEL * (1.0 - 0.5 * a1)));
     }
-    return light * (glass * slab * skyu.bloom_w2.z * 25.0 / LK_PI * dusk);
+    return light * (glass * slab * skyu.bloom_w2.z * 25.0 / LK_PI * dusk) * (1.0 - look.sources.x);
 }
 
 // ---- (`--far-facades`, facade_age.wgsl `ff_on()`) the far roofs and glass ----
@@ -1945,13 +1945,13 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
             var at = CROWN_AT;
             var rgb = CROWN_RGB;
             if (distance(in.world.xz, at[i].xy) < at[i].z && hl_group_top[in.group].y - in.world.y < at[i].w) {
-                rm_emit = rm_emit + rgb[i] * (skyu.bloom_w2.z * 60.0 / LK_PI * look.rooms_env.x);
+                rm_emit = rm_emit + rgb[i] * (skyu.bloom_w2.z * 60.0 / LK_PI * look.rooms_env.x) * (1.0 - look.sources.x);
             }
         }
     }
     // (`--tower-crowns`) a tall tower's crown, on its glass and its opaque wall alike.
     if (!CROWN_REAL && FL_TOWER_CROWNS && (in.flags & HL_TOWER) != 0u && !roofish && sky_on(skyu.flags.x, SKY_LIGHTS) && look.rooms_env.x > 0.0) {
-        let crown_base = skyu.bloom_w2.z * 25.0 / LK_PI * look.rooms_env.x;
+        let crown_base = skyu.bloom_w2.z * 25.0 / LK_PI * look.rooms_env.x * (1.0 - look.sources.x);
         rm_emit = rm_emit + hl_tower_crown(in, in.world, n, abs(dpx.y) + abs(dpy.y), crown_base);
     }
 // sf:AAA_BUILDINGS-
@@ -2305,7 +2305,7 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
                 let bay_run = i32(floor(along_m / mix(12.0, 22.0, hl_h3(in.group, s_idx, 48u))));
                 let lit_suite = smoothstep(0.38, 0.78, s_val) * (0.40 + 0.60 * hl_h3(gf, s_idx * 97 + bay_run, 49u));
                 let o_col = mix(vec3<f32>(1.0, 0.80, 0.55), vec3<f32>(0.86, 0.93, 1.0), step(0.58, hl_h3(gf, s_idx, 50u)));
-                rm_emit = rm_emit + o_col * (glass_cov * lit_suite * late_day * shaded * 0.048);
+                rm_emit = rm_emit + o_col * (glass_cov * lit_suite * late_day * shaded * 0.048) * select(1.0, 0.0, TRUE_SOURCES); // (a painted day glow)
             }
         }
 

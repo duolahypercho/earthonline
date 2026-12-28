@@ -92,7 +92,7 @@ fn ag_prev_world(
         let cf0 = cb + u32(floor(cf)) % cn;
         let cf1 = cb + (u32(floor(cf)) + 1u) % cn;
         let ct = fract(cf);
-        let ww = smoothstep(0.15, 0.60, pa.speed);
+        let ww = ag_walk_weight(pa.clip, pa.steer, pa.speed);
         let base = mesh.skeleton;
         let wb = ag.clip_base.x;
         var sp = vec3<f32>(0.0);

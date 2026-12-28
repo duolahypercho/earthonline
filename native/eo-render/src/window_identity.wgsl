@@ -1,6 +1,6 @@
-// (`--room-people`, `--window-habits`) One window is one window, from across the street and from the
+// (`--window-habits`) One window is one window, from across the street and from the
 // pavement (window_identity.rs). The painted room behind a pane (rooms.wgsl `rm_kit_pane`) and the
-// near 3D one (hybrid_rooms_draw.wgsl) both ask `wi_find` what lies behind the glass, so its people,
+// near 3D one (hybrid_rooms_draw.wgsl) both ask `wi_find` what lies behind the glass, so its
 // lamps, covering and television stay as they are where the one gives way to the other.
 
 struct WiWin {
@@ -18,9 +18,7 @@ struct WiWin {
 // the window of the pane being drawn
 var<private> wi: WiWin;
 
-// How deep the people's room is by kind, metres: the painted rooms' usual depth (rooms.wgsl
-// `rm_hybrid_room`). In a home nobody stands past 2.2 m of it, which the near rooms have too (3.6 m
-// for most of them, as cooked); a shallower one draws them nearer. estimate
+// The painted rooms' usual depth by kind, in metres, for television placement.
 const WI_DEPTH = array<f32, 4>(4.1, 4.8, 7.5, 5.8);
 
 // whole numbers from places, below zero too

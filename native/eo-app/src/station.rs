@@ -622,6 +622,20 @@ fn build_layout(
         7.62
     };
     let half_w = [conc_half_w, plat_half_w];
+    // the openings over each platform storey (the wells and voids of the floor above), from the box's corner
+    let open = [-1, -2].map(|l| {
+        let mut out = [[0.0f32; 4]; eo_render::station::OPENINGS];
+        let boxes = b.openings_in_floor(l, [axis[0] as f64, axis[1] as f64], [across[0] as f64, across[1] as f64]);
+        for (o, r) in out.iter_mut().zip(boxes) {
+            *o = [(r[0] - u_min) as f32, (r[1] - u_min) as f32, (r[2] - v_mid) as f32, (r[3] - v_mid) as f32];
+        }
+        out
+    });
+    // each platform's deck across the box from its centre line: past it no floor is painted, only the bed's
+    let shipped = eo_render::station::StationLayout::default().deck;
+    let [muni, bart] = [(-2, shipped[0]), (-3, shipped[1])].map(|(l, or)| {
+        b.platform_across(l, [across[0] as f64, across[1] as f64]).map_or(or, |(lo, hi)| [(lo - v_mid) as f32, (hi - v_mid) as f32])
+    });
     let lvl = |k: i32, fallback: f32| b.level_y.get(&k).map_or(fallback, |&y| y as f32);
     let y_conc = lvl(-1, (b.datum_y - 5.8) as f32);
     let y_muni = lvl(-2, y_conc - 5.28);
@@ -638,6 +652,8 @@ fn build_layout(
         level_y: [y_conc, y_muni, y_bart],
         ceil_y: [c_conc, c_muni, c_bart],
         trackbed_y: [tb_muni, tb_bart],
+        deck: [muni, bart],
+        open,
     };
     let mut o_lo = [f32::MAX; 2];
     let mut o_hi = [f32::MIN; 2];

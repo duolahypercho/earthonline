@@ -408,9 +408,8 @@ pub fn wgsl_constants() -> String {
     s.push_str(&crate::reflected_city::wgsl_constants());
     s.push_str(&crate::facade_sun::wgsl());
     s.push_str(&crate::furnished_rooms::wgsl());
-    // (`--room-people`, `--window-habits`) the people in the rooms, their lamps and coverings (nothing without them)
+    // (`--window-habits`) Lamps, screens and coverings.
     s.push_str(crate::building_hours::wgsl());
-    s.push_str(&crate::room_people::wgsl());
     s.push_str(&crate::window_habits::wgsl());
     s.push_str(&crate::window_identity::wgsl());
     s
@@ -612,11 +611,11 @@ pub fn drive_look(sun_altitude_deg: f64, hour: f64, smooth: bool, cinematic: boo
         work[2] = CINE_TV_SHARE as f32;
         work[3] = (hour.rem_euclid(24.0) * 3600.0) as f32;
     }
-    // (`--window-habits`) the lit shares from published hours; its tables and `--room-people`'s need the clock
+    // (`--window-habits`) The lit shares from published hours and the clock they follow.
     if crate::window_habits::on() {
         crate::window_habits::drive(&mut env, &mut work, hour);
     }
-    if crate::window_habits::on() || crate::room_people::on() || crate::far_wear::ground_floors() || crate::far_wear::one_window_rule() {
+    if crate::window_habits::on() || crate::far_wear::ground_floors() || crate::far_wear::one_window_rule() {
         work[3] = (hour.rem_euclid(24.0) * 3600.0) as f32;
     }
     (env, work)
@@ -872,8 +871,7 @@ impl RoomsGpu {
                             if a.from_cache { "loaded from cache" } else { "cooked" },
                             a.ms
                         );
-                        let people = crate::room_people::sheet(a.res, a.mips, a.bc7);
-                        return Self::upload_hybrid(device, queue, &a, people.as_ref());
+                        return Self::upload_hybrid(device, queue, &a);
                     }
                     Ok(None) => {
                         eprintln!("rooms hybrid atlas: {} not present; falling back to legacy room atlas", eo_assets::interiors::PROVENANCE_REL);
@@ -930,10 +928,9 @@ impl RoomsGpu {
         Self { texture, view, nrd_texture, nrd_view, bytes: 0, layers: 1, is_hybrid: false }
     }
 
-    /// Upload a verified Stage 2 dual hybrid interior atlas (`rm_atlas` sRGB + `rm_atlas_nrd` linear),
-    /// and after its rooms the layers of the `people` in them (`--room-people`).
-    pub fn upload_hybrid(device: &wgpu::Device, queue: &wgpu::Queue, a: &eo_assets::interiors::HybridRoomAtlas, people: Option<&eo_assets::window_people::Sheet>) -> Self {
-        let layers = a.layers + people.map_or(0, |p| p.color_layers.len() as u32);
+    /// Upload a verified Stage 2 dual hybrid interior atlas (`rm_atlas` sRGB + `rm_atlas_nrd` linear).
+    pub fn upload_hybrid(device: &wgpu::Device, queue: &wgpu::Queue, a: &eo_assets::interiors::HybridRoomAtlas) -> Self {
+        let layers = a.layers;
         let (color_fmt, nrd_fmt) = if a.bc7 {
             (wgpu::TextureFormat::Bc7RgbaUnormSrgb, wgpu::TextureFormat::Bc7RgbaUnorm)
         } else {
@@ -951,8 +948,8 @@ impl RoomsGpu {
                 view_formats: &[],
             })
         };
-        let write_arr = |tex: &wgpu::Texture, rooms: &[Vec<Vec<u8>>], people: Option<&Vec<Vec<Vec<u8>>>>| {
-            for (layer, mips) in rooms.iter().chain(people.into_iter().flatten()).enumerate() {
+        let write_arr = |tex: &wgpu::Texture, rooms: &[Vec<Vec<u8>>]| {
+            for (layer, mips) in rooms.iter().enumerate() {
                 for (mip, bytes) in mips.iter().enumerate() {
                     let side = (a.res >> mip).max(1);
                     let (bpr, rpi, w, h) = if a.bc7 {
@@ -978,11 +975,11 @@ impl RoomsGpu {
         };
         let texture = make_arr("rooms-hybrid-atlas-color", color_fmt);
         let nrd_texture = make_arr("rooms-hybrid-atlas-nrd", nrd_fmt);
-        write_arr(&texture, &a.color_layers, people.map(|p| &p.color_layers));
-        write_arr(&nrd_texture, &a.nrd_layers, people.map(|p| &p.nrd_layers));
+        write_arr(&texture, &a.color_layers);
+        write_arr(&nrd_texture, &a.nrd_layers);
         let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let nrd_view = nrd_texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-        let bytes = a.total_bytes() + people.map_or(0, |p| p.color_layers.iter().chain(&p.nrd_layers).flatten().map(Vec::len).sum());
+        let bytes = a.total_bytes();
         Self { texture, view, nrd_texture, nrd_view, bytes: bytes as u64, layers, is_hybrid: true }
     }
 
@@ -2798,7 +2795,7 @@ mod tests {
                 ms: 0.0,
                 manifest_sha256: String::new(),
             };
-            let gpu = RoomsGpu::upload_hybrid(&ctx.device, &ctx.queue, &atlas, None);
+            let gpu = RoomsGpu::upload_hybrid(&ctx.device, &ctx.queue, &atlas);
             assert!(gpu.is_hybrid && gpu.layers == 2 && gpu.bytes == atlas.total_bytes() as u64 && gpu.bytes > 0);
             let _ = gpu.nrd_view();
         }

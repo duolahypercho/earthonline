@@ -3,7 +3,7 @@
 //!
 //! The people's receiver draws the early ranges of the camera's opaque list
 //! (people_ranges.rs): meshes owned by person models alone, no rail skeleton, no helper,
-//! atlas materials with no flag but the hero head's and the person's role, no negative
+//! atlas materials with only the hero head, person role and optional cloth dye flags, no negative
 //! `emissive.w`. The car receiver draws the meshes before the first person mesh. A fragment
 //! branches on facts the compiler cannot see (the material's flags, the model's skeleton),
 //! and Apple's compiler sizes a shader's registers and stack by its largest path. So each

@@ -511,7 +511,7 @@ impl Roster {
         self.embarcadero.retain(free);
     }
     pub(super) fn new(lib: &Library) -> Option<Self> {
-        if !super::riders_enabled() || lib.meta.people_models.is_empty() {
+        if !super::riders_enabled() || lib.meta.resident_count() == 0 {
             return None;
         }
         let mut roster = Self::cast(lib)?;
@@ -550,7 +550,6 @@ impl Roster {
         // Resolve the available styles and loop slots once per avatar.
         let cast: Vec<_> = subway_life::commuter_pool(lib)
             .into_iter()
-            .filter(|(i, _)| !lib.meta.child_pools.contains(i))
             .map(|(i, model)| {
                 let key = format!("rail-{model}");
                 let scale = subway_life::npc_adult_scale(lib, i, i);
@@ -1275,6 +1274,7 @@ mod tests {
     fn library() -> Library {
         let mut lib = Library::default();
         lib.meta.people_models.extend(0..12);
+        lib.meta.player_model = u32::MAX;
         lib.meta.family_heights = vec![1.75; 12];
         let mo = &mut lib.meta.motion;
         mo.slot_frames[1] = (POSES.len() as u32 + 1) * 11;
@@ -1334,10 +1334,10 @@ mod tests {
 
     #[test]
     fn train_phone_tasks_need_a_hand_socket_and_an_adult_pose() {
-        use eo_agents::{GpuMesh, GpuModel, pose_edit::Side, rocketbox::JOINTS};
+        use eo_agents::{GpuMesh, GpuModel, pose_edit::Side, skeleton::JOINTS};
         let mut lib = library();
         lib.meta.people_models.truncate(2);
-        lib.meta.child_pools.push(1);
+        lib.meta.player_model = 1;
         lib.meta.phone_model = Some(76);
         lib.meta.motion.person_group.push(0);
         lib.meta.clip_frames = [1; 4];
@@ -1929,6 +1929,8 @@ mod tests {
         let mut lib = Library::default();
         assert!(Roster::cast(&lib).is_none());
         lib.meta.people_models.push(0);
+        assert!(Roster::cast(&lib).is_none(), "a lead alone cannot fill passenger seats");
+        lib.meta.player_model = u32::MAX;
         let roster = Roster::cast(&lib).unwrap();
         let mut out = vec![];
         let car = GpuAgent {

@@ -10,11 +10,7 @@
 //!     (wheel rig `Wheel_XX` / `Wheel_XX_Spin`, lamp channels by material name,
 //!     `HERO_LAMP`, the hero tiers' radii and caps), `src/citygen/traffic.js`
 //!     (`spawnCar`'s keyed catalogue pick);
-//!   * people: the Microsoft Rocketbox avatars (`rocketbox.rs`) moved by their
-//!     own clips and the 100STYLE walks (`motion.rs`), all read from outside
-//!     the repository and checked against the manifests in `native/assets/`;
-//!     the crowd bands, caps and gait come from the earlier browser version
-//!     (`pedestrian-presentation.js`).
+//!   * people: verified local MetaHuman assemblies sharing one animation palette.
 //!
 //! The numbers the JS computes are exported by the earlier browser version's exporter
 //! into `data/agents-js.json`.
@@ -30,9 +26,11 @@ pub mod feed;
 pub mod gait;
 pub mod hero_locomotion; // (`--hero-locomotion`) 6-layer motion matching, inertialization, stride/orientation warping, world foot-lock & spine inertia
 pub mod interp; // (eo-app `--no-agent-interp`) the movers drawn at the display time between the feed's builds
+pub mod unique;
 pub mod wardrobe;
 pub mod humans;
-pub mod human_dna; // (`--npc-hero`, `--player-dna`) the unified digital-human pack: identities, skins, wardrobe, strand grooms
+mod portrait_hair;
+pub use portrait_hair::PortraitHair;
 pub mod library;
 pub mod morphs; // (`--npc-hero`) the 67 facial blendshapes (ARKit + visemes) and the facial controller
 pub mod locomotion;
@@ -55,8 +53,7 @@ pub mod rail;
 pub mod rail_geometry;
 pub mod remote; // other players' bodies (online)
 pub mod rig; // where a drawn body's head and hands are (name tags, the selfie's phone)
-pub mod rocketbox; // people
-pub mod test_characters;
+pub mod skeleton;
 pub mod automotive;
 pub mod bus_livery; // (`--bus-livery`) the city bus's paint schemes and how a bus carries one
 pub mod car_mix; // (`--car-street-mix`) counted colours and uneven dirt
@@ -315,6 +312,8 @@ pub const M_RIM: u32 = 1 << 16;
 /// A bus's window frame (`VehicleBrushed | window frame`): some of its paint schemes
 /// (`bus_livery`) paint it. Nothing else reads the bit.
 pub const M_WINDOW_FRAME: u32 = 1 << 17;
+/// A seeded resident's authored cloth may use the walker's outfit code.
+pub const M_RESIDENT_DYE: u32 = 1 << 18;
 /// A reflex reflector in a lamp's slot (vehicles.rs `reflex_flag`). Bit 18 is the residents'
 /// dyed cloth (`M_RESIDENT_DYE`), bit 19 a house material's in look_light.wgsl.
 pub const M_REFLEX: u32 = 1 << 7;
@@ -324,8 +323,6 @@ pub const M_REFLEX: u32 = 1 << 7;
 pub const M_CONTACT: u32 = 1 << 24;
 /// Person material has a dedicated 1K/2K HD head & hair layer in `Library::hd_heads`.
 pub const M_HERO_HEAD: u32 = 1 << 25;
-/// Person material belongs to a dedicated Hero Close-Up Cast mesh (`--people-hero-cast`).
-pub const M_HERO_CAST: u32 = 1 << 26;
 /// Explicit character material role (`M_ROLE_*`) stored in `AgentMaterial::flags` bits 27..30.
 pub const M_PERSON_ROLE_SHIFT: u32 = 27;
 pub const M_PERSON_ROLE_MASK: u32 = 0xf << M_PERSON_ROLE_SHIFT;
@@ -361,16 +358,16 @@ pub const HERO_GROOM_STUBBLE: u8 = 4;
 pub const HERO_GROOM_SCALP_CARD: u8 = 5;
 /// Wet lower-eyelid tear meniscus & inner lacrimal caruncle ribbon (`M_ROLE_CORNEA_IRIS | HERO_ATTR_IS_CORNEA`).
 pub const HERO_GROOM_TEAR_MENISCUS: u8 = 6;
-/// Baked hair-card fallback on Unified DNA LOD0 (`M_ROLE_HAIR`); hidden `< 15.5 m` when GPU 3D strands are active.
-pub const HERO_GROOM_DNA_CARD_LOD: u8 = 7;
+/// A scalp-bound lock covering the same hair volume through all detail levels.
+pub const HERO_GROOM_LOCK: u8 = 8;
 
 /// `HeroInstanceData::rig_info[3]` bit flags.
 pub const HERO_FLAG_MORPHS: u32 = 1 << 0;
 pub const HERO_FLAG_HD_HEAD: u32 = 1 << 1;
-pub const HERO_FLAG_HERO_CAST: u32 = 1 << 2;
 pub const HERO_FLAG_SEATED: u32 = 1 << 3;
 pub const HERO_EYE_COLOR_SHIFT: u32 = 4;
-pub const HERO_EYE_COLOR_MASK: u32 = 0xf << HERO_EYE_COLOR_SHIFT;
+/// Eight iris tiles, identical to the three-bit lookup in the eye shader.
+pub const HERO_EYE_COLOR_MASK: u32 = 0x7 << HERO_EYE_COLOR_SHIFT;
 pub const HERO_FLAG_IN_BORE: u32 = 1 << 8;
 /// Male avatar flag for subtle lower-jaw/upper-lip cool chromophore & stubble micro-relief.
 pub const HERO_FLAG_IS_MALE: u32 = 1 << 9;
@@ -390,11 +387,10 @@ pub const HERO_AGE_MASK: u32 = 0x3 << HERO_AGE_SHIFT;
 pub const HERO_FLAG_STUBBLE: u32 = 1 << 15;
 /// Enables subtle organic nose-bridge & upper-cheek sun-freckles in `people_hero_skin.wgsl`.
 pub const HERO_FLAG_FRECKLES: u32 = 1 << 16;
-/// Set on Unified Digital-Human DNA citizens (Player == every NPC; 4K skin/wrinkle maps, cloth sway, GPU 3D strands).
-pub const HERO_FLAG_HUMAN_DNA: u32 = 1 << 17;
 /// (`--struck-joints`) Drawn before anyone nearer, as far as `pose_pool::STRUCK_RADIUS_M`: a person
 /// whom a car knocked down, whose fall the crowd's baked poses cannot show.
-pub const HERO_FLAG_STRUCK: u32 = 1 << 18;
+pub const HERO_FLAG_STRUCK: u32 = 1 << 7;
+const _: () = assert!(HERO_FLAG_STRUCK & HERO_EYE_COLOR_MASK == 0);
 /// Sampled cheek skin melanin index in bits `24..31` (`0` = fairest pale .. `255` = deepest melanin).
 pub const HERO_MELANIN_SHIFT: u32 = 24;
 pub const HERO_MELANIN_MASK: u32 = 0xff << HERO_MELANIN_SHIFT;
@@ -473,7 +469,8 @@ pub struct HeroVertexExtra {
     /// Smooth orthonormal MikkTSpace-style vertex tangent: snorm8 xyz + handedness sign w (+127 or -127).
     pub tangent: [i8; 4],
     /// `[0]`: baked local skin thickness 0..255 (thin ears/nostrils/lips near 0, cranium near 255).
-    /// `[1]`: hair root-to-tip (0=root, 255=tip) or facial zone oiliness (0..255).
+    /// `[1]`: hair root-to-tip, facial oiliness or fitted portrait body
+    /// hinge radius in half millimetres (zero off a bending joint).
     /// `[2]`: hair strand ID (0..255) or vertex cavity/AO (0..255).
     /// `[3]`: low 4 bits = `M_ROLE_*` (0..15) | `0x10` has_hd_uv | `0x20` is_cornea_shell.
     pub attrs: [u8; 4],
@@ -497,7 +494,8 @@ const _: () = assert!(std::mem::size_of::<HeroMorphHeader>() == 8);
 /// - `shape_and_dx`: low 16 bits = shape index (`0..66`) or EOH2 corrective key, high 16 bits = fp16 `dx`
 /// - `dy_dz`: low 16 bits = fp16 `dy`, high 16 bits = fp16 `dz`
 /// - `dnx_dny`: low 16 bits = fp16 `dnx`, high 16 bits = fp16 `dny`
-/// - `dnz_pad`: low 16 bits = fp16 `dnz`, high 16 bits = 0
+/// - `dnz_pad`: low 16 bits = fp16 `dnz`, high 16 bits = signed fp16
+///   area compression on fitted portrait skin (zero on all other meshes)
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable, PartialEq)]
 pub struct HeroMorphDelta {

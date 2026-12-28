@@ -25,12 +25,10 @@ const HERO_ROLE_GEAR: u32 = 10u;
 const HERO_VF_HD_UV: u32 = 1u;
 const HERO_VF_CORNEA_SHELL: u32 = 2u;
 const HERO_VF_HD_BODY: u32 = 4u;
-const HERO_VF_HERO_CAST: u32 = 8u;
 
 // HeroInstance::rig_info.w flags (locked with eo-agents #92, #116, #155).
 const HERO_IFLAG_MORPHS: u32 = 1u;
 const HERO_IFLAG_HD_HEAD: u32 = 2u;
-const HERO_IFLAG_HERO_CAST: u32 = 4u;
 const HERO_IFLAG_SEATED: u32 = 8u;
 const HERO_IFLAG_IN_BORE: u32 = 256u;
 const HERO_IFLAG_IS_MALE: u32 = 512u;
@@ -39,12 +37,27 @@ const HERO_IFLAG_HAS_HD_BODY: u32 = 4096u;
 const HERO_AGE_SHIFT: u32 = 13u;
 const HERO_IFLAG_STUBBLE: u32 = 32768u;
 const HERO_IFLAG_FRECKLES: u32 = 65536u;
-const HERO_IFLAG_HUMAN_DNA: u32 = 131072u;
 // (`--npc-realism`; packed in unused bits 18..23 of HeroInstance::rig_info.w, zero extra bytes)
 const HERO_IFLAG_SWEAT_SHIFT: u32 = 18u;
 const HERO_IFLAG_SWEAT_MASK: u32 = 0x3c0000u;
 const HERO_IFLAG_SHELTERED: u32 = 4194304u;
 const HERO_IFLAG_EXPLICIT_WETNESS: u32 = 8388608u;
+// Renderer-only bits of rig_info.y alongside the joint count.
+const HERO_JOB_REDUCED: u32 = 1u << 31u;
+const HERO_JOB_PORTRAIT: u32 = 1u << 30u;
+
+fn hero_is_portrait(flags: u32) -> bool {
+    return HF_PORTRAIT && (flags & HERO_JOB_PORTRAIT) != 0u;
+}
+
+// The legacy rig represents opposite-sky fill by a second direction.
+// Use the projected irradiance of that sky, as in source_light_frame.
+// When the global rig has already folded it into the sky, rim is zero.
+fn hero_sky_fill(n: vec3<f32>, open: f32) -> vec3<f32> {
+    let up = max(look.rim_dir.y, 0.0);
+    let sky = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+    return look.rim.xyz * (up * sky * open / HERO_PI);
+}
 const HERO_MELANIN_SHIFT: u32 = 24u;
 
 // Procedural 3D Micro-Groom kinds encoded as `world_thick.w = 2.0 + kind` (locked #117, #155, #209).
@@ -54,7 +67,6 @@ const HERO_GROOM_EYELASH: u32 = 3u;
 const HERO_GROOM_STUBBLE: u32 = 4u;
 const HERO_GROOM_SCALP_CARD: u32 = 5u;
 const HERO_GROOM_TEAR_MENISCUS: u32 = 6u;
-const HERO_GROOM_DNA_CARD_LOD: u32 = 7u;
 
 const HERO_MORPH_WEIGHT_VECS: u32 = 17u;
 
@@ -118,7 +130,7 @@ const HERO_CLUSTER_CAP: u32 = 64u;
 @group(0) @binding(0) var<uniform> hframe: HeroFrame;
 @group(0) @binding(1) var<storage, read> h_instances: array<HeroInstance>;
 @group(0) @binding(2) var<storage, read> h_materials: array<HeroMaterial>;
-// Standard Rocketbox/crowd atlas fallback (always bound)
+// Standard crowd atlas fallback (always bound)
 @group(0) @binding(3) var h_atlas_albedo: texture_2d_array<f32>;
 @group(0) @binding(4) var h_atlas_normal: texture_2d_array<f32>;
 @group(0) @binding(5) var h_atlas_orm: texture_2d_array<f32>;
@@ -149,9 +161,9 @@ struct HeroStrandDomUniform {
 @group(0) @binding(18) var h_hd_body_normal: texture_2d_array<f32>;
 @group(0) @binding(19) var h_cloth_weave: texture_2d<f32>;
 @group(0) @binding(20) var h_fur_shells: texture_2d<f32>;
-// Phase 1 Unified Digital-Human DNA, Local 64x64 SF Street Probe & GPU 3D Strand DOM (1x1 stand-ins when off)
-@group(0) @binding(21) var h_dna_skin_aux: texture_2d_array<f32>;
-@group(0) @binding(22) var h_dna_wrinkle_normal: texture_2d_array<f32>;
+// Skin detail, local street probe and strand DOM (1x1 stand-ins when off)
+@group(0) @binding(21) var h_skin_aux: texture_2d_array<f32>;
+@group(0) @binding(22) var h_wrinkle_normal: texture_2d_array<f32>;
 @group(0) @binding(23) var<storage, read> h_morph_weights: array<vec4<f32>>;
 @group(0) @binding(24) var h_probe_cube: texture_2d_array<f32>;
 @group(0) @binding(25) var<storage, read> h_probe_sh: array<vec4<f32>>;
@@ -788,9 +800,10 @@ fn hero_env_radiance(r: vec3<f32>, rough: f32, physical: bool) -> vec3<f32> {
     let horiz_band = exp(-pow(r.y / 0.24, 2.0));
     let night_glow = (look.hemi_sky.xyz * (0.28 + 0.42 * smoothstep(-0.1, 0.6, r.y))
         + look.hemi_ground.xyz * (0.35 * horiz_band)) / HERO_PI;
-    env = max(env, night_glow);
+    // (`--true-sources`) no night glow for eyes and hair to reflect
+    env = max(env, select(night_glow, vec3<f32>(0.0), TRUE_SOURCES));
     env = mix(env, max(look.hemi_ground.xyz * 0.48, sh_rad), below * 0.70);
-    let env_i = max(look.ambient.w, 0.34);
+    let env_i = max(look.ambient.w, select(0.34, 0.0, TRUE_SOURCES));
     var reflected = env * env_i;
     // The collection uses the same atmosphere table and radiometric
     // scale as look_light::lk_phys_sky. The painted rig's intensity
@@ -831,7 +844,8 @@ fn hero_surface_env_iv(world: vec3<f32>, r: vec3<f32>, rough: f32, iv: IvEval, p
                 let sky_ref = look.hemi_sky.xyz + look.ambient.xyz + hero_sh(vec3<f32>(0.0, 1.0, 0.0)) * env_i;
                 iv_base = max(lk_luma(sky_ref) * 0.18, 0.030 / max(look.key.w, 0.25));
             }
-            let iv_fb = iv_env_fallback(r, iv.ambient_floor.rgb, max(iv_base, 0.08));
+            // (`--true-sources`) no painted room to reflect where no probe answers
+            let iv_fb = iv_env_fallback(r, iv.ambient_floor.rgb, max(iv_base, 0.08)) * select(1.0, 0.0, TRUE_SOURCES);
             var iv_env = iv_fb;
             if ((iv.flags & IV_PARALLAX_PROBE) != 0u) {
                 let pg_iv = hero_pg_sample_interior(world, r, rough, iv.probe_box_min.xyz, iv.probe_box_max.xyz, iv.probe_box_min.w);
@@ -850,7 +864,7 @@ fn hero_surface_env_iv(world: vec3<f32>, r: vec3<f32>, rough: f32, iv: IvEval, p
     if (sm_enc > 0.001) {
         let env_i = look.ambient.w * max(look.env_class.x, 0.45);
         let sky_ref = look.hemi_sky.xyz + look.ambient.xyz + hero_sh(vec3<f32>(0.0, 1.0, 0.0)) * env_i;
-        let sm_base = max(lk_luma(sky_ref) * 0.034, 0.018 / max(look.key.w, 0.25));
+        let sm_base = max(lk_luma(sky_ref) * 0.034, 0.018 / max(look.key.w, 0.25)) * select(1.0, 0.0, TRUE_SOURCES);
         env = mix(env, hero_sm_env_rad(r, sm_base), sm_enc);
     }
     return max(env, vec3<f32>(0.0));
@@ -907,7 +921,9 @@ fn hero_indirect_irradiance_iv(world: vec3<f32>, n: vec3<f32>, dist: f32, iv: Iv
                 iv.ambient_floor.w,
                 iv.ambient_floor.w > 0.0,
             );
-            let iv_floor_col = mix(iv.ambient_floor.rgb * 0.90, iv.ambient_floor.rgb * 1.08, n.y * 0.5 + 0.5) * iv_base;
+            // (`--true-sources`) a sealed room has no constant light of its own:
+            // lamps and bounce only
+            let iv_floor_col = mix(iv.ambient_floor.rgb * 0.90, iv.ambient_floor.rgb * 1.08, n.y * 0.5 + 0.5) * iv_base * select(1.0, 0.0, TRUE_SOURCES);
             irr = mix(irr, iv_floor_col, sky_seal);
         }
     } else {
@@ -921,7 +937,7 @@ fn hero_indirect_irradiance_iv(world: vec3<f32>, n: vec3<f32>, dist: f32, iv: Iv
         }
         irr = irr_raw;
         if (sky_seal > 0.001) {
-            let sm_base = max(lk_luma(irr_raw) * 0.034, 0.018 / max(look.key.w, 0.25));
+            let sm_base = max(lk_luma(irr_raw) * 0.034, 0.018 / max(look.key.w, 0.25)) * select(1.0, 0.0, TRUE_SOURCES);
             let sm_bounce = mix(vec3<f32>(0.99, 0.96, 0.91), vec3<f32>(1.03, 1.01, 0.97), n.y * 0.5 + 0.5) * sm_base;
             irr = mix(irr, sm_bounce, sky_seal);
         }
@@ -1079,6 +1095,9 @@ fn hero_local_light_e(li: HeroSkyLight, l: vec3<f32>, dist: f32) -> f32 {
             vert = hero_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
         }
         shape = vert * side * near * near;
+        if (TRUE_SOURCES) {
+            shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
+        }
     } else if (li.kind >= 3u) {
         shape = smoothstep(li.cos_outer, li.cos_inner, ca);
         if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {
@@ -1172,7 +1191,7 @@ fn hero_hash21(p: vec2<f32>) -> f32 {
     return fract((p3.x + p3.y) * p3.z);
 }
 
-// Classify legacy Rocketbox ORM roughness when vertex carries HERO_ROLE_UNKNOWN.
+// Classify atlas roughness when vertex carries HERO_ROLE_UNKNOWN.
 fn hero_fallback_role(rough: f32) -> u32 {
     if (rough >= 0.47 && rough < 0.53) {
         return HERO_ROLE_FACE_SKIN;

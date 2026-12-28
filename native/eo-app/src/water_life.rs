@@ -243,7 +243,7 @@ impl WaterLife {
         hour: f64,
     ) -> bool {
         self.drawn.clear();
-        let Some(lib) = lib.filter(|l| !l.meta.people_models.is_empty()) else {
+        let Some(lib) = lib.filter(|l| l.meta.resident_count() != 0) else {
             return false;
         };
         if !(5.5..20.5).contains(&hour) {
@@ -297,7 +297,7 @@ impl WaterLife {
                 s.style = lib.meta.motion.pick_style(
                     pool,
                     s.pace,
-                    lib.meta.person_scale(pool) as f32,
+                    lib.meta.model_scale(lib.meta.people_models[pool]) as f32,
                     false,
                     &v.key,
                 );
@@ -306,7 +306,7 @@ impl WaterLife {
                     other.style = lib.meta.motion.pick_style(
                         friend,
                         s.pace,
-                        lib.meta.person_scale(friend) as f32,
+                        lib.meta.model_scale(lib.meta.people_models[friend]) as f32,
                         false,
                         &other.key,
                     );
@@ -741,27 +741,17 @@ mod tests {
 
     #[test]
     fn beach_life_emits_grounded_groups_on_the_golden_gate_shore() {
-        use eo_agents::library::{CookOptions, PeopleSource};
+        use eo_agents::library::CookOptions;
 
-        let people = PeopleSource::from_env();
-        if matches!(people, PeopleSource::Off) {
-            eprintln!("beach life needs the optional people library, skipped");
-            return;
-        }
         let paths = eo_data::DataPaths::discover().unwrap();
-        let lib = Library::load_opts(
-            &paths.repo_root,
-            Some(&eo_assets::default_cache_dir()),
-            &people,
+        let Some(lib) = crate::corridor_life::test_residents(&paths.repo_root,
             CookOptions {
                 more_idles: true,
                 realistic_gait: true,
                 lounge_motions: true,
                 creatures: true,
                 ..Default::default()
-            },
-        )
-        .unwrap();
+            }) else { return };
         let water = Arc::new(eo_water::load(&paths.repo_root, None).unwrap());
         let ground = Ground::Elevation(Arc::new(eo_data::ElevationGrid::load(&paths).unwrap()));
         let mut life = coast();

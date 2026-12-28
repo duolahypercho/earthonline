@@ -2173,6 +2173,9 @@ fn rt_local_vis(o: vec3<f32>, l: vec3<f32>, max_t: f32) -> f32 {
 // above horizontal so trees, walls, and upper car panels stay dark night), with (2.5 / dep)^2
 // foreground carpet roll-off and (dist / 6.5)^2 near-field clamp.
 fn rt_headlight_shape(l: vec3<f32>, dir: vec3<f32>, cos_outer: f32, cos_inner: f32, dist: f32) -> f32 {
+    if (TRUE_SOURCES) {
+        return sf_head_lamp_shape(l, dir); // (head_lamp.rs) the rule's beam
+    }
     let dep = asin(clamp(l.y, -1.0, 1.0)) * 57.29578;
     var vert = 1.0;
     if (dep < 0.6) {
@@ -2684,8 +2687,8 @@ fn rt_emitted(h: RtHit) -> vec3f {
 const RT_SIGNS_LIT: bool = false;
 const RT_SIGN_DAY_UNITS: f32 = 0.0;
 fn rt_sign_light(e: vec3<f32>, k: f32) -> vec3<f32> {
-    if (RT_SIGNS_LIT) { return e * (k * RT_SIGN_DAY_UNITS * rt_water.lamps.x); }
-    return e;
+    if (RT_SIGNS_LIT) { return e * (k * RT_SIGN_DAY_UNITS * rt_water.lamps.x * (1.0 - look.sources.x)); }
+    return e * (1.0 - look.sources.x);
 }
 
 // (`--lamps-once-mirrors`, lamps_once.rs) The roughness of the surface whose reflection ray is out;

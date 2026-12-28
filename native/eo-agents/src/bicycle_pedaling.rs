@@ -1,7 +1,7 @@
 //! Bake the player's cycling poses into the street avatar's existing palette.
 //! Targets are in metres relative to the commuter's saddle (see its Blender rig).
 use crate::pose_edit::{self, Side};
-use crate::rocketbox::{BipSkeleton, Pose};
+use crate::skeleton::{BipSkeleton, Pose};
 use glam::{Quat, Vec3};
 
 pub(crate) const STEPS: u32 = 24;
@@ -162,39 +162,35 @@ pub(crate) fn mount(sk: &BipSkeleton, standing: &Pose, pedal_zero: &Pose, side: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{motion, rocketbox};
+    use crate::{motion, skeleton};
     use glam::Vec4;
 
-    /// Exercise the exact GPU palette for one woman and one man from the installed roster.
+    /// Exercise the GPU palette for both sets of chair and standing tracks.
     #[test]
     fn soles_follow_opposite_pedals_and_wrists_reach_their_grips() {
-        let Some(people) = rocketbox::root_from_env() else {
+        let Some(clips) = motion::MotionRoots::from_env().clips else {
+            eprintln!("no motion clips, skipping pedal palette check");
             return;
         };
-        let Some(clips) = eo_data::external::PEOPLE_MOTIONS
-            .root()
-            .filter(|p| p.is_dir())
-        else {
-            return;
-        };
-        let people_manifest = rocketbox::Manifest::load().unwrap();
         let motion_manifest = motion::Manifest::clips().unwrap();
-        let pool = rocketbox::pool(&people_manifest, 200);
-        for (prefix, id) in [("f", "female-adult-01"), ("m", "male-adult-01")] {
-            let avatar = pool.iter().find(|a| a.id == id).unwrap();
-            let sk = rocketbox::skeleton_only(&people, &people_manifest, avatar).unwrap();
+        let bytes = motion_manifest.read(&clips, &motion::clip_file("f-idle-neutral-01")).unwrap();
+        let glb = crate::packed_glb::Glb::parse(&bytes).unwrap();
+        let source = BipSkeleton::from_motion_nodes(motion::rest_nodes(&glb)).unwrap();
+        let sk = crate::humans::bind();
+        for prefix in ["f", "m"] {
             let take = |name: &str| {
                 motion::load_rb_clip(&clips, &motion_manifest, &format!("{prefix}-{name}")).unwrap()
             };
             let standing = take("idle-neutral-01");
             let seated = take("sit-chair-idle-neutral-01");
-            let table = rocketbox::bake_list(
+            let table = skeleton::bake_list_on_bind(
                 &sk,
-                &[rocketbox::BakeSrc::Vehicle {
+                Some(&source),
+                &[skeleton::BakeSrc::Vehicle {
                     standing: &standing,
                     seated: &seated,
                 }],
-                None,
+                None, false, false, false, false,
             )
             .unwrap();
             let at = |i: u32, j: usize| {
@@ -217,14 +213,14 @@ mod tests {
                     assert!(
                         hand.distance(grip(sign)) < 0.043,
                         "{} phase {i}: grip offset {:?}, wrist offset {:?}",
-                        avatar.id,
+                        prefix,
                         hand - grip(sign),
                         wrist - grip(sign)
                     );
                     assert!(
                         sole.distance(pedal(sign, theta)) < 0.025,
                         "{} phase {i}: pedal offset {:?}",
-                        avatar.id,
+                        prefix,
                         sole - pedal(sign, theta)
                     );
                 }
