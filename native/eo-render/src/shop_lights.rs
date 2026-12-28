@@ -326,6 +326,14 @@ fn trade_spill_colour(kind: ShopKind, key: u32, base: [f64; 3]) -> [f64; 3] {
 /// `lights_of`, (stage N2) for a front the facade clutter boards up when
 /// `boarded`: placed (so every bay keeps its lights) but never lit.
 pub fn lights_of_front(bay: &Bay, key: u32, level: u8, boarded: bool) -> Vec<GpuShopLight> {
+    pane_lights(bay, key, level, boarded, crate::true_sources::on())
+}
+
+/// `truth` (`--true-sources`): the window is its own pane, as a source. Its
+/// pieces are no wider than it is high (the shader takes each as a disc of its
+/// area, sky_light.wgsl `sky_bay_factor`), stand at the glass, face straight
+/// out, and give luminance times area with no cap.
+fn pane_lights(bay: &Bay, key: u32, level: u8, boarded: bool, truth: bool) -> Vec<GpuShopLight> {
     let h = if boarded { shops::Hours { open: 0.0, span: 0.0, security: 0.0 } } else { shops::hours(bay.kind, key) };
     let mut col = trade_spill_colour(bay.kind, key, shops::colour(bay.kind, key));
     if crate::far_wear::city_lights() {
@@ -336,10 +344,11 @@ pub fn lights_of_front(bay: &Bay, key: u32, level: u8, boarded: bool) -> Vec<Gpu
     }
     let lum = shops::luminance(bay.kind, key);
     let n = if level >= 2 { ((bay.width / BAY_SPLIT_M).ceil() as usize).max(2) } else { 1 };
+    let n = if truth { n.max((bay.width / bay.height).ceil() as usize) } else { n };
     let area = bay.width * bay.height / n as f64;
     let mut candela = lum * area;
     let mut range = shops::reach_m(candela, FLOOR_LUX).clamp(RANGE_M[0], RANGE_M[1]);
-    if crate::far_wear::city_lights() {
+    if crate::far_wear::city_lights() && !truth {
         // (`--city-lights`) a window, not a flood: at most 200 lux 2 m in front of
         // it, nothing past 14 m
         candela = candela.min(SHOP_CANDELA_MAX);
@@ -349,11 +358,12 @@ pub fn lights_of_front(bay: &Bay, key: u32, level: u8, boarded: bool) -> Vec<Gpu
     let len = nx.hypot(nz).max(1e-9);
     let (nx, nz) = (nx / len, nz / len);
     let (tx, tz) = (-nz, nx);
-    let (c, s) = (DOWN_TILT.cos(), DOWN_TILT.sin());
+    let (tilt, setback) = if truth { (0.0, 0.0) } else { (DOWN_TILT, SETBACK_M) };
+    let (c, s) = (tilt.cos(), tilt.sin());
     (0..n)
         .map(|k| {
             let along = (k as f64 + 0.5) / n as f64 - 0.5;
-            let p = [bay.centre[0] + tx * along * bay.width - nx * SETBACK_M, bay.centre[1], bay.centre[2] + tz * along * bay.width - nz * SETBACK_M];
+            let p = [bay.centre[0] + tx * along * bay.width - nx * setback, bay.centre[1], bay.centre[2] + tz * along * bay.width - nz * setback];
             GpuShopLight {
                 pos: p.map(|v| v as f32),
                 range: range as f32,
@@ -1194,6 +1204,57 @@ mod tests {
 
     fn bay(kind: ShopKind, width: f64) -> Bay {
         Bay { building: 1, tenancy: 0, centre: [10.0, 1.8, 5.0], normal: [0.0, 1.0], width, height: 2.4, kind, edge: 0, span: [8.5, 8.5 + width], floor: 0.2, fit: Fit::Racks, goods: 0 }
+    }
+
+    /// (`--true-sources`) A 6 x 2.5 m front at 300 cd/m2: the pieces' disc
+    /// factors (a port of sky_light.wgsl `sky_bay_factor` and its cluster
+    /// window) give the pavement 2 m in front the analytic rectangle's lux.
+    #[test]
+    fn a_true_shop_front_lights_the_pavement_as_its_rectangle_does() {
+        let (w, h, sill, lum) = (6.0f64, 2.5f64, 0.4f64, 300.0f64);
+        let mut b = bay(ShopKind::Retail, w);
+        (b.centre, b.height) = ([0.0, sill + 0.5 * h, 0.0], h);
+        let at = [0.0, 0.0, 2.0];
+        // Lambert's polygon formula, receiver normal +y
+        let v = [[-0.5 * w, sill], [0.5 * w, sill], [0.5 * w, sill + h], [-0.5 * w, sill + h]].map(|[x, y]| {
+            let d: [f64; 3] = [x - at[0], y - at[1], -at[2]];
+            let l = d.iter().map(|a| a * a).sum::<f64>().sqrt();
+            d.map(|a| a / l)
+        });
+        let mut sum = 0.0;
+        for i in 0..4 {
+            let (a, c) = (v[i], v[(i + 1) % 4]);
+            let cr = [a[1] * c[2] - a[2] * c[1], a[2] * c[0] - a[0] * c[2], a[0] * c[1] - a[1] * c[0]];
+            let s = cr.iter().map(|a| a * a).sum::<f64>().sqrt();
+            let dot: f64 = (0..3).map(|k| a[k] * c[k]).sum();
+            sum += s.atan2(dot) * cr[1] / s;
+        }
+        let exact = 0.5 * lum * sum.abs();
+        for level in [1, 2] {
+            let lights = pane_lights(&b, shops::shop_key("b1", 0), level, false, true);
+            let got: f64 = lights
+                .iter()
+                .map(|l| {
+                    let d: [f64; 3] = std::array::from_fn(|k| l.pos[k] as f64 - at[k]);
+                    let axis: [f64; 3] = l.dir.map(|a| a as f64);
+                    let r2 = l.area as f64 / std::f64::consts::PI;
+                    let hh = -(0..3).map(|k| d[k] * axis[k]).sum::<f64>();
+                    let d2: f64 = d.iter().map(|a| a * a).sum();
+                    let k = d2 - r2;
+                    let q = (k * k + 4.0 * hh * hh * r2).sqrt();
+                    let axial = if k >= 0.0 { 2.0 * hh * hh * r2 / (q * (q + k)) } else { 0.5 * (1.0 - k / q) };
+                    let radial = 2.0 * hh * r2 / (q * (q + d2 + r2));
+                    let f = radial * (d[1] + hh * axis[1]) - axial * axis[1];
+                    let window = (1.0 - (d2 / (l.range as f64).powi(2)).powi(2)).max(0.0).powi(2);
+                    let cd = lum * l.area as f64; // the light's own luminance is candela / area
+                    cd * f.clamp(0.0, 1.0) * window / r2
+                })
+                .sum();
+            println!("level {level}: {} pieces, {got:.1} lux, rectangle {exact:.1} lux", lights.len());
+            assert!((got / exact - 1.0).abs() < 0.1, "level {level}: {got} against {exact}");
+            let own = shops::luminance(ShopKind::Retail, shops::shop_key("b1", 0));
+            assert!(lights.iter().all(|l| (l.candela as f64 / l.area as f64 / own - 1.0).abs() < 1e-5));
+        }
     }
 
     /// A window's lights stand behind its glass across it, aimed out and
