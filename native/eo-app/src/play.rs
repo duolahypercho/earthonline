@@ -3172,6 +3172,8 @@ pub(crate) fn player_view_ext(
     // unless the user toggles first-person (F5).
     let forced_eye = world.park.as_ref().is_some_and(|p| p.contains(feet.x, feet.z))
         || (eye_camera && (world.house.as_ref().is_some_and(|h| h.contains_feet(feet)) || player.aboard_boat(cw).is_some()))
+        // (`--train-boarding`) in a car the chase boom would go through its wall
+        || player.aboard.is_some()
         || kit_room;
     let eye = forced_eye || first_person;
     if swimming || player.mode != Mode::OnFoot {
