@@ -70,6 +70,39 @@ pub const SHADOW_GUARD_MOVE_M: f32 = 16.0;
 /// Default hour when nobody asks: noon.
 pub const DEFAULT_HOUR: f64 = 12.0;
 
+/// What a regional view takes out of the frame's rows: SF's light grids, probes and liquids.
+fn regional_rows(lx: &mut [[f32; 4]; LX_LEN]) {
+    lx[LX_FLAGS] = [f32::from_bits(0x3f80_0000 | LX_BIT_REGIONAL), 0., 0., 0.];
+    lx[LX_FAR_SHADOW_VP..=LX_FAR_SHADOW_PARAMS].fill([0.; 4]);
+    lx[LX_SPARE] = [0.; 4];
+    lx[LX_LIQUID_0] = [0.; 4];
+    lx[LX_LIQUID_1] = [0.; 4];
+    lx[17][3] = 0.;
+    lx[28][0] = 0.;
+}
+
+/// The frame's rows from `LX_VSM` on: the sun pages' (empty until their pass writes them), the
+/// glass types and the window openings, each in its own rows. No GPU, so a test can fill them.
+pub(crate) fn frame_tail_rows(lx: &mut [[f32; 4]; LX_LEN], regional: bool, real_windows: bool, openings: Option<crate::window_openings::Rows>) {
+    // A missing page pass (including a cold frame) must see only cascades.
+    lx[LX_VSM..].fill([0.; 4]);
+    if real_windows {
+        lx[LX_GLASS..LX_OPENINGS].copy_from_slice(&crate::glass_types::rows(regional));
+    }
+    if let Some(rows) = openings {
+        lx[LX_OPENINGS..LX_CLIP].copy_from_slice(&rows);
+    }
+}
+
+/// The whole of `lx` for one frame over `lx` as the features and passes left it.
+#[cfg(test)]
+pub(crate) fn test_frame_rows(lx: &mut [[f32; 4]; LX_LEN], regional: bool, real_windows: bool, openings: Option<crate::window_openings::Rows>) {
+    if regional {
+        regional_rows(lx);
+    }
+    frame_tail_rows(lx, regional, real_windows, openings);
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct LookUniform {
@@ -9509,24 +9542,11 @@ impl LookGpu {
         if regional {
             // Light grids, probes and liquid simulations belong to SF.
             // Preserve daylight and weather in the regional tangent frame.
-            u.lx[LX_FLAGS] = [f32::from_bits(0x3f80_0000 | LX_BIT_REGIONAL), 0., 0., 0.];
-            u.lx[LX_FAR_SHADOW_VP..=LX_FAR_SHADOW_PARAMS].fill([0.; 4]);
-            u.lx[LX_SPARE] = [0.; 4];
-            u.lx[LX_LIQUID_0] = [0.; 4];
-            u.lx[LX_LIQUID_1] = [0.; 4];
-            u.lx[17][3] = 0.;
-            u.lx[28][0] = 0.;
+            regional_rows(&mut u.lx);
             u.deck_room_min = [0.; 4];
             u.deck_room_max = [0.; 4];
         }
-        // A missing page pass (including a cold frame) must see only cascades.
-        u.lx[LX_VSM..].fill([0.; 4]);
-        if crate::rooms::real_windows() {
-            u.lx[LX_GLASS..LX_OPENINGS].copy_from_slice(&crate::glass_types::rows(regional));
-        }
-        if crate::window_openings::on() {
-            u.lx[LX_OPENINGS..LX_CLIP].copy_from_slice(&crate::window_openings::rows_now(self.time_of_day()));
-        }
+        frame_tail_rows(&mut u.lx, regional, crate::rooms::real_windows(), crate::window_openings::on().then(|| crate::window_openings::rows_now(self.time_of_day())));
         if let Some(maps) = self.virtual_maps.as_ref().filter(|_| !regional) {
             maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,
                 self.options.shadow_slope_bias || self.options.z_stabilize);

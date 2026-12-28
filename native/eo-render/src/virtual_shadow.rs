@@ -24,8 +24,12 @@ const REQUEST_BYTES: u64 = REQUEST_WORDS as u64 * 4;
 pub(crate) const VIEW_COUNT: u64 = SLOTS as u64;
 pub(crate) const TABLE_ROWS: usize = residency::ROWS;
 pub(crate) const CLIP_ROWS: usize = residency::CLIP_ROWS;
-const CLIP_OFFSET: u64 = (look::LOOK_LX_OFFSET + 16 * look::LX_CLIP) as u64;
 const TABLE_OFFSET: u64 = (look::LOOK_LX_OFFSET + 16 * look::LX_VSM) as u64;
+
+/// The rows of the look a plan writes: (first row, rows).
+fn page_rows(plan: &residency::Plan, clip: bool) -> impl Iterator<Item = (usize, &[[f32; 4]])> {
+    [Some((look::LX_VSM, &plan.table[..])), clip.then_some((look::LX_CLIP, &plan.clip[..]))].into_iter().flatten()
+}
 
 pub(crate) fn supported(options: &look::LookOptions) -> bool {
     options.virtual_shadow_maps && options.shadows && options.shadow_map >= 2048
@@ -570,13 +574,8 @@ impl Renderer {
         }
         views[0][18] = u32::from(self.compact) as f32;
         st.pending = Some(ticket);
-        self.queue.write_buffer(
-            self.look.look_buffer(),
-            TABLE_OFFSET,
-            bytemuck::cast_slice(&plan.table),
-        );
-        if frame.clip {
-            self.queue.write_buffer(self.look.look_buffer(), CLIP_OFFSET, bytemuck::cast_slice(&plan.clip));
+        for (row, rows) in page_rows(&plan, frame.clip) {
+            self.queue.write_buffer(self.look.look_buffer(), (look::LOOK_LX_OFFSET + 16 * row) as u64, bytemuck::cast_slice(rows));
         }
         // (the lab's page status reads the two-level rows)
         st.encoded = (!plan.pages.is_empty() && !frame.clip).then(|| EncodedTable::new(serial, source_epoch, &plan));
@@ -849,6 +848,57 @@ mod tests {
         words[36] = count;
         words[REQUEST_WORDS + SLOTS] = overflow;
         words
+    }
+
+    /// Every write of rows into one frame's `look.lx`, with no GPU: a slice of the wrong
+    /// length panics here and not at the game's first frame.
+    #[test]
+    fn a_frame_fills_every_row_of_the_look_in_its_own_place() {
+        const KEPT: [f32; 4] = [7.; 4];
+        let (glass, openings) = (crate::glass_types::rows(false), crate::window_openings::rows_now(9.0));
+        for regional in [false, true] {
+            for (real_windows, open) in [(false, None), (true, None), (false, Some(openings)), (true, Some(openings))] {
+                for clip in [false, true] {
+                    let frame = Frame { clip, ..view() };
+                    let mut counts = [0; ALL_CELLS];
+                    counts[36] = 10;
+                    let plan = Cache::default().plan(frame, 1, 1024, frame.origin(), &counts);
+                    let mut lx = [KEPT; look::LX_LEN];
+                    look::test_frame_rows(&mut lx, regional, real_windows, open);
+                    // a regional view draws no pages
+                    if !regional {
+                        for (row, rows) in page_rows(&plan, clip) {
+                            assert!(look::LOOK_LX_OFFSET + 16 * (row + rows.len()) <= look::LOOK_UNIFORM_BYTES);
+                            lx[row..row + rows.len()].copy_from_slice(rows);
+                        }
+                    }
+                    let empty = |rows: &[[f32; 4]]| rows.iter().all(|r| *r == [0.; 4]);
+                    let table = look::LX_VSM..look::LX_VSM + TABLE_ROWS;
+                    let glass_at = table.end..table.end + glass.len();
+                    let open_at = glass_at.end..glass_at.end + openings.len();
+                    assert_eq!((open_at.end, open_at.end + CLIP_ROWS), (look::LX_CLIP, look::LX_LEN));
+                    assert_eq!(lx[table.clone()], if regional { [[0.; 4]; TABLE_ROWS] } else { plan.table });
+                    if real_windows && !regional {
+                        assert_eq!(lx[glass_at.clone()], glass);
+                    } else if !real_windows {
+                        assert!(empty(&lx[glass_at.clone()]));
+                    }
+                    match open {
+                        Some(_) => assert_eq!(lx[open_at.clone()], openings),
+                        None => assert!(empty(&lx[open_at.clone()])),
+                    }
+                    let pages = &lx[look::LX_CLIP..];
+                    if clip && !regional {
+                        assert_eq!(pages, &plan.clip[..]);
+                    } else {
+                        assert!(empty(pages));
+                    }
+                    // below the pages' rows only a regional view takes anything out
+                    let touched = (0..look::LX_VSM).filter(|&i| lx[i] != KEPT).count();
+                    assert_eq!(touched > 0, regional);
+                }
+            }
+        }
     }
 
     #[test]
