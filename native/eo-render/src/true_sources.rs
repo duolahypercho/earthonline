@@ -34,7 +34,7 @@ pub fn uniform() -> [f32; 4] {
 /// The frame's look as the switch and the test take it. The constant ambient is no source: the
 /// switch removes it and the test must show it. With `lights_out` the sun or moon, the sky's two
 /// hemispheres, its dome and its harmonics are zero (real sources alone).
-pub(crate) fn apply(ambient: &mut [f32; 4], sources: [&mut [f32; 4]; 4], sh: &mut [[f32; 4]]) {
+pub(crate) fn apply<const N: usize>(ambient: &mut [f32; 4], sources: [&mut [f32; 4]; N], sh: &mut [[f32; 4]]) {
     if on() {
         ambient[..3].fill(0.0);
     }

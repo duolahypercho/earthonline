@@ -4639,7 +4639,12 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:POOL_RETURN&RESTIR_DI+
     local_lit += pool_back * (diffuse * diffuse_share / LK_PI * di_raster_keep);
 // sf:end
+// sf:INTERIOR_VOLUMES+
+    // (`--true-sources`) the sky's glow and the street's map reach a room only through its openings
+    local_lit += lk_far_lamp_surface(world, n) * s.albedo * select(1.0, 1.0 - iv.seal_sky, TRUE_SOURCES);
+// sf:INTERIOR_VOLUMES-
     local_lit += lk_far_lamp_surface(world, n) * s.albedo;
+// sf:end
 // sf:INTERIOR_VOLUMES+
     local_lit += lk_lamp_front(world, n) * s.albedo * (1.0 - iv.seal_sky);
 // sf:INTERIOR_VOLUMES-
