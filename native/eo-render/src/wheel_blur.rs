@@ -23,8 +23,8 @@ use glam::{Quat, Vec3};
 use std::sync::Mutex;
 
 pub const SWITCHES: [&str; 2] = ["--wheel-blur", "--no-wheel-blur"];
-/// (`--no-wheel-disc`: fast wheels smear over the camera's shutter alone, as before).
-const DISC_SWITCHES: [&str; 2] = ["--wheel-disc", "--no-wheel-disc"];
+/// `--no-wheel-disc`: fast wheels smear over the camera's shutter alone, as before.
+pub const DISC_SWITCHES: [&str; 2] = ["--wheel-disc", "--no-wheel-disc"];
 
 fn disc() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::facade::given_switch(crate::rt_gi::process_args(), DISC_SWITCHES[0], DISC_SWITCHES[1]).unwrap_or(true));
