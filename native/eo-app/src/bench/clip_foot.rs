@@ -723,6 +723,13 @@ impl Foot {
     }
 
     /// Play's camera for this frame.
+    /// (a clip's sound) the body and the world it walks, and this step's knocks given to it.
+    pub(super) fn heard(&mut self, audio: &mut crate::audio::AudioRuntime) -> (&Player, &CollisionWorld) {
+        audio.note_impacts(&self.impacts);
+        audio.note_breaks(&self.cw.breakaway.take_events());
+        (&self.player, &self.cw)
+    }
+
     pub(super) fn camera(&self, far: f32) -> Camera {
         crate::play::to_camera(&self.view, self.aspect as f32, far)
     }
