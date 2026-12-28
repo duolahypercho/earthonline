@@ -317,6 +317,7 @@ impl Foot {
         start.y += 0.05;
         let yaw = yaw_of(spec.heading);
         let mut player = Player::new(start, yaw);
+        player.slides_past_people = true;
         // play's own camera settings: the close third-person camera, the weighted drive camera
         player.on_foot_cam.close_follow = true;
         player.head_bob_on = true;
