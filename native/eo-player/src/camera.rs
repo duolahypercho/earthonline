@@ -358,6 +358,18 @@ impl CameraEnclosure {
     }
 }
 
+/// How long the lens takes between the chase view and the eye (s).
+pub const VIEW_BLEND_S: f64 = 0.55;
+
+/// The way from the chase view (0) to the eye (1), eased: a room's threshold moves the lens
+/// there instead of cutting. `state` is None until the first call, which is at its view at once.
+pub fn view_blend(state: &mut Option<f64>, eye: bool, dt: f64) -> f64 {
+    let want = f64::from(u8::from(eye));
+    let at = state.map_or(want, |at| at + (want - at).clamp(-dt / VIEW_BLEND_S, dt / VIEW_BLEND_S));
+    *state = Some(at);
+    at * at * (3.0 - 2.0 * at)
+}
+
 /// Persistent filter state of the on-foot rig (the JS `state` object).
 #[derive(Clone, Debug, Default)]
 pub struct OnFootCamera {
@@ -2074,6 +2086,21 @@ mod tests {
 
     /// The camera with `--camera-feel` off is the port's `driveCameraPose`, bit for bit, over
     /// headings, speeds, look offsets, pull-ins and vehicles of every height.
+    #[test]
+    fn the_view_blend_starts_at_its_view_and_moves_without_a_cut() {
+        let mut state = None;
+        assert_eq!(view_blend(&mut state, false, 1.0 / 60.0), 0.0, "the first frame is at its view");
+        let mut last = 0.0;
+        for _ in 0..40 {
+            let at = view_blend(&mut state, true, 1.0 / 60.0);
+            assert!(at >= last && at - last < 0.06, "a jump: {last} to {at}");
+            last = at;
+        }
+        assert_eq!(last, 1.0);
+        assert_eq!(view_blend(&mut state, false, 0.0), 1.0, "no time, no move");
+        assert_eq!(view_blend(&mut None, true, 0.0), 1.0);
+    }
+
     #[test]
     fn camera_feel_off_drive_pose_is_the_legacy_pose_bit_for_bit() {
         let mut n = 0;

@@ -2129,6 +2129,12 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     o.vehicle.validated()?;
     crate::flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
+    // The play look drives with the weighted camera (the boom trails, the lens rides its
+    // spring, the aim leads), unshaken; any of the feel's own switches decides instead.
+    let asked = |s: &String| matches!(s.as_str(), "--camera-feel" | "--no-camera-feel" | "--camera-shake" | "--no-camera-shake");
+    if look_defaults && !raw.iter().any(asked) {
+        o.camera_feel = eo_player::camera::feel::FeelSwitches { on: true, no_shake: true };
+    }
     Ok((a, o, g))
 }
 
@@ -3166,10 +3172,26 @@ pub(crate) fn player_view_ext(
     let forced_eye = world.park.as_ref().is_some_and(|p| p.contains(feet.x, feet.z))
         || (eye_camera && (world.house.as_ref().is_some_and(|h| h.contains_feet(feet)) || player.aboard_boat(cw).is_some()))
         || kit_room;
-    if swimming && (forced_eye || first_person) {
-        return eo_player::swim::view(player);
+    let eye = forced_eye || first_person;
+    if swimming || player.mode != Mode::OnFoot {
+        player.view_blend = None;
+        return if swimming && eye { eo_player::swim::view(player) } else { on_foot_eye_view(player, eye, view) };
     }
-    on_foot_eye_view(player, forced_eye || first_person, view)
+    // a room's threshold (and the first-person key) moves the lens between the two, no cut
+    let s = eo_player::camera::view_blend(&mut player.view_blend, eye, dt);
+    if s <= 0.0 {
+        return view;
+    }
+    let seen = on_foot_eye_view(player, true, view);
+    if s >= 1.0 {
+        return seen;
+    }
+    CameraView {
+        eye: view.eye.lerp(seen.eye, s),
+        forward: view.forward.lerp(seen.forward, s).normalize_or(seen.forward),
+        body_visible: view.body_visible && s < 0.65,
+        ..view
+    }
 }
 
 fn on_foot_eye_view(player: &Player, eye: bool, view: CameraView) -> CameraView {
@@ -9322,8 +9344,10 @@ mod play_defaults_tests {
     fn camera_feel_switches_reach_the_player_options() {
         use eo_player::camera::feel::FeelSwitches;
         let o = |v: &[&str]| parse_full(&raw(v)).unwrap().1.camera_feel;
-        assert_eq!(o(&["--play"]), FeelSwitches::default(), "off unless given");
-        assert_eq!(o(&["--play", "--play-look"]), FeelSwitches::default(), "not part of the play look");
+        let play = FeelSwitches { on: true, no_shake: true };
+        assert_eq!(o(&["--play"]), play, "play drives with the weighted camera, unshaken");
+        assert_eq!(o(&["--play", "--no-play-look"]), FeelSwitches::default());
+        assert_eq!(o(&["--play", "--bench"]), FeelSwitches::default(), "a bench is as before");
         assert_eq!(o(&["--play", "--camera-feel"]), FeelSwitches { on: true, no_shake: false });
         assert!(o(&["--play", "--camera-feel"]).shaking());
         assert_eq!(o(&["--play", "--camera-feel", "--no-camera-shake"]), FeelSwitches { on: true, no_shake: true });

@@ -151,8 +151,10 @@ impl Foot {
         }
         let yaw = yaw_of(spec.heading);
         let mut player = Player::new(start, yaw);
-        // play's own camera settings (walk_lens: the close third-person camera)
+        // play's own camera settings: the close third-person camera, the weighted drive camera
         player.on_foot_cam.close_follow = true;
+        player.camera_feel = eo_player::camera::feel::FeelSwitches { on: true, no_shake: true };
+        player.step_blend = crate::agents::PLAYER_INTERP.load(std::sync::atomic::Ordering::Relaxed);
         if let Some(car) = &spec.car {
             let config = VehicleConfig { model: super::clip_drive::model(car.model.as_deref())?, ..Default::default() };
             let at = DVec3::new(car.at[0], cw.surface_beside(start, car.at[0], car.at[1]), car.at[1]);
