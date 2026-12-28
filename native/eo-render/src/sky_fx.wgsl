@@ -914,9 +914,9 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         out.uv = c_s;
         // Cool overcast/dusk skylight + warm spatial streetlamp pools catching drifting flakes.
         let sky_cool = mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.65) * vec3<f32>(0.92, 0.96, 1.06) * 0.85
-            + look.fog_color.xyz * 0.45;
+            + look.fog_color.xyz * (0.45 * (1.0 - look.sources.x));
         let pool_w = 0.42 + 0.58 * smoothstep(0.15, 0.85, sin(dot(world_s.xz, vec2<f32>(0.09, 0.07)) + h1 * 2.0) * 0.5 + 0.5);
-        let lamp_warm = vec3<f32>(1.0, 0.78, 0.50) * skyu.night.x * skyu.bloom_w2.z * (7.5 / 3.14159) * pool_w;
+        let lamp_warm = vec3<f32>(1.0, 0.78, 0.50) * skyu.night.x * skyu.bloom_w2.z * (7.5 / 3.14159) * pool_w * (1.0 - look.sources.x);
         let flake_col = (sky_cool + lamp_warm) * (0.78 + 0.42 * h1);
         let alpha_s = min(fade_s * mix(0.24, 0.42, h3) * energy_keep * select(0.82, 1.0, near), select(0.24, 0.34, near));
         out.color = vec4<f32>(flake_col, alpha_s);
@@ -999,7 +999,7 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let lamp_gain = select(select(10.0, 12.0, vc_on), 17.5, cs_rain);
     let lamp_pool = select(1.0, 0.65 + 0.65 * smoothstep(0.15, 0.85, sin(dot(world.xz, vec2<f32>(0.09, 0.07)) + h1 * 2.0) * 0.5 + 0.5), cs_rain);
     let lamp_col = select(vec3<f32>(1.0, 0.72, 0.42), vec3<f32>(1.0, 0.74, 0.45), cs_rain);
-    let lamp_lit = lamp_col * skyu.night.x * skyu.bloom_w2.z * (lamp_gain / 3.14159) * lamp_pool;
+    let lamp_lit = lamp_col * skyu.night.x * skyu.bloom_w2.z * (lamp_gain / 3.14159) * lamp_pool * (1.0 - look.sources.x);
     // (`--weather-fx` / `--volumetric-clouds`) Sunshower sparkle kept subtle so drops inside
     // building shadows do not glow like solid white/peach sticks.
     let sun_shower = select(0.0, smoothstep(0.35, 0.72, skyu.beam.x) * smoothstep(0.03, 0.14, skyu.atmo.y), weather_fx);
@@ -1009,7 +1009,7 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let flash_tint = vec3<f32>(1.0) + vec3<f32>(2.4, 3.0, 4.4) * skyu.wind.w;
     var drop_light = lamp_lit;
     var glint = 0.0;
-    var fog_tint = look.fog_color.xyz;
+    var fog_tint = look.fog_color.xyz * (1.0 - look.sources.x); // (the sky's light on the drop)
     if (SF_LIT_RAIN) {
         let lit = fx_rain_light(0.5 * (a + b));
         drop_light = lit;

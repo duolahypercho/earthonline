@@ -1068,6 +1068,20 @@ const _: () = assert!(std::mem::offset_of!(SkyUniform, drs) == std::mem::offset_
 const _: () = assert!(std::mem::size_of::<SkyUniform>() == std::mem::offset_of!(SkyUniform, drs) + 16);
 
 impl SkyUniform {
+    /// (`lights_out`, NOGLOW.md) every source this uniform carries out: the sun's and the moon's
+    /// light on the clouds, the sky's on clouds and fog, the skyglow, the moon, the stars and
+    /// lightning. The other words of those rows (counts, shares) stay.
+    pub(crate) fn sources_out(&mut self) {
+        for row in [&mut self.sun_rad, &mut self.amb_top, &mut self.amb_base, &mut self.twi, &mut self.glow_l] {
+            row[..3].fill(0.0);
+        }
+        self.amb_top[3] = 0.0; // the skyglow's level
+        self.atmo2[3] = 0.0; // the sun through the tables on the clouds
+        self.moon[3] = 0.0;
+        self.stars[0] = 0.0;
+        self.wind[3] = 0.0; // the lightning flash
+    }
+
     // The frame-wide tests in hlod_lights.wgsl's far_lamp_vs. Tunnel
     // lamps can keep the near sprites live even with no street lamps.
     fn far_lamps_live(&self) -> bool {
@@ -4708,6 +4722,9 @@ impl SkyGpu {
             sun_transmission: transport_beam(u.cloud0[2], o.deck_sun, u.beam[0], alt),
         });
         s.reflection_daylight = [u.atmo4, [u.atmo3[0], u.cloud0[2].max(u.prev_eye[3]), u.atmo2[0], u.atmo2[1]]];
+        if crate::true_sources::lights_out() {
+            u.sources_out();
+        }
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         if let Some((_, columns)) = self.far_columns.get() {
             columns.update(queue, [cam.eye.x, cam.eye.y, cam.eye.z]);
@@ -7493,5 +7510,21 @@ mod source_lighting_interior_shadows {
         index.replace(&[GpuShopLight { pos: [0., 4., -159.], ..l }]);
         assert!(!index.visible(&camera, 0., 0.));
         assert!(index.visible(&camera, 0.02, 0.));
+    }
+}
+
+#[cfg(test)]
+mod sources_out_tests {
+    /// (NOGLOW.md) with every source out the sky's uniform carries exactly no light.
+    #[test]
+    fn with_every_source_out_the_sky_uniform_carries_no_light() {
+        let mut u: super::SkyUniform = bytemuck::Zeroable::zeroed();
+        let lit: &mut [f32] = bytemuck::cast_slice_mut(std::slice::from_mut(&mut u));
+        lit.fill(1.0);
+        u.sources_out();
+        for row in [u.sun_rad, u.amb_top, u.amb_base, u.twi, u.glow_l] {
+            assert_eq!(row[..3], [0.0; 3]);
+        }
+        assert_eq!([u.amb_top[3], u.atmo2[3], u.moon[3], u.stars[0], u.wind[3]], [0.0; 5]);
     }
 }
