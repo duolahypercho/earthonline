@@ -358,13 +358,25 @@ fn ls_cluster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
             // Tighten headlight cluster culling to forward bounding sphere (`center = pos + dir * 0.5 * r`,
             // `radius = 0.55 * r`), matching `sky_lights.wgsl::lt_cluster_hit` and cutting behind-car overlap ~4x.
             let is_head = l.kind == 1u;
-            let center = select(l.pos, l.pos + l.dir * (0.5 * l.range), is_head);
-            let rad = select(l.range, 0.55 * l.range, is_head);
+            var center = select(l.pos, l.pos + l.dir * (0.5 * l.range), is_head);
+            var rad = select(l.range, 0.55 * l.range, is_head);
+            // the gather's own rule (`lt_cluster_hit`, without source lighting, the only case this
+            // pass lists in): a ceiling practical's sphere, or the two lists differ at its edge
+            if ((l.kind == 4u || l.kind == 11u) && l.cos_outer < 0.0 && l.dir.y < -0.7) {
+                center = l.pos + l.dir * (0.25 * l.range);
+                rad = 0.88 * l.range;
+            }
+            // (`--lamps-stay-on-their-storey`) no cell that lies wholly under the lamp's floor
+            var under = false;
+            if (l.pad < -500.0) {
+                let up = vec3<f32>(skyu.cam_right.y, skyu.cam_up.y, skyu.cam_fwd.y);
+                under = skyu.eye.y + dot(up, select(lo, hi, up >= vec3<f32>(0.0))) < l.pad + 1000.0;
+            }
             let v = ls_view(center);
             let dd = v - clamp(v, lo, hi);
             // (`--signal-spill`) a signal's lens stays out of the clusters (sky_lights.wgsl
             // `lights_cluster`: its beam has no shadow); its light shows in the wet streaks only.
-            hit = select(0u, 1u, dot(dd, dd) <= rad * rad && l.kind != NT_SIGNAL_KIND);
+            hit = select(0u, 1u, !under && dot(dd, dd) <= rad * rad && l.kind != NT_SIGNAL_KIND);
         }
         lsc_hits[lid] = hit;
         workgroupBarrier();

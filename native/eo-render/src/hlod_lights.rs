@@ -84,6 +84,16 @@ pub(crate) fn far_lamps(lamps: &[eo_sky::lights::LampLight]) -> Vec<FarLamp> {
         .collect()
 }
 
+/// In the water's list a point lamp (a bridge's string, a tower's) says that it
+/// shines all ways; a street lantern does not, however high its street stands.
+pub(crate) fn mark_all_round(columns: &mut [FarLamp], lamps: &[eo_sky::lights::LampLight]) {
+    for (c, l) in columns.iter_mut().zip(lamps) {
+        if l.kind == eo_sky::lights::LampKind::Point {
+            c.pad = crate::water_columns::ALL_ROUND;
+        }
+    }
+}
+
 /// Group 2's layout: the lamp records and the frame's parameters, and with
 /// lamp ownership the sky's light counter (the vertex stage reads its bits).
 pub(crate) fn layout_entries(lamp_ownership: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
@@ -191,6 +201,7 @@ impl FarLights {
         // the lights drawn as surfaces that have no lamp of their own
         if crate::long_reflections::on() {
             let mut columns = lamps.clone();
+            mark_all_round(&mut columns, i.lamps);
             let gains = crate::natural_sky::lamp_gains();
             let mut extra = far_lamps(&crate::landmarks::sky_lamps(&eo_landmarks::lights::reflection_lights()));
             for l in &mut extra {

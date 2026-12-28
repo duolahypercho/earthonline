@@ -20,8 +20,8 @@ pub const KEPT: usize = 14;
 /// each range of distances, so no sum of a near and a far shore stands for a
 /// place between them, over open water.
 pub const SLOTS: usize = KEPT + BANDS;
-const BANDS: usize = 3;
-const BAND_M: [f32; BANDS - 1] = [1500.0, 5000.0];
+const BANDS: usize = 5;
+const BAND_M: [f32; BANDS - 1] = [800.0, 2000.0, 4500.0, 9000.0];
 
 fn band(dist: f32) -> usize {
     BAND_M.iter().filter(|&&edge| dist > edge).count()
@@ -90,14 +90,15 @@ pub fn build(lamps: &[FarLamp], eye: [f32; 3], sea_y: f32, wind: Option<[f32; 4]
         if hl < 0.5 || !(2.0..=40_000.0).contains(&dist) || l.candela <= 0.0 {
             continue;
         }
-        // a street lantern throws little level with itself; a high lamp (a
-        // bridge's string, a tower's) shines all ways; a red beacon flashes
+        // a street lantern throws little level with itself, on a hill or a
+        // bridge deck as on the shore; a landmark's lamp shines all ways and
+        // says so (`ALL_ROUND`); a red beacon flashes
         let up = he + hl;
         let cos_nadir = up / dist.hypot(up);
         let lantern = smooth(0.03, 0.34, cos_nadir).max(0.1);
         // (the far shore's records are drawn at their whole candela: their
         // columns take the same)
-        let mut toward = if l.pad == ALL_ROUND || l.pad == crate::far_shore_lights::MARK { 1.0 } else { lantern + (1.0 - lantern) * smooth(12.0, 20.0, hl) };
+        let mut toward = if l.pad == ALL_ROUND || l.pad == crate::far_shore_lights::MARK { 1.0 } else { lantern };
         if l.color[0] > 3.0 * l.color[1].max(l.color[2]) {
             toward *= 0.15;
         }
@@ -439,7 +440,9 @@ mod tests {
 
     #[test]
     fn a_pixel_reads_at_most_the_kept_and_one_and_no_light_is_lost_from_the_rest() {
-        let lamps = shore(20_000);
+        // (lamps that shine all ways, so the lists hold their whole light)
+        let mut lamps = shore(20_000);
+        lamps.iter_mut().for_each(|l| l.pad = ALL_ROUND);
         let lists = build(&lamps, [0.0, 5.0, 0.0], -0.55, None);
         let [b, bm, a, am] = lists.reads();
         eprintln!("columns: reads uncapped {b}/{bm}, capped {a}/{am}");
@@ -527,6 +530,25 @@ mod tests {
         }
     }
 
+    /// A lamp's strength toward the sea goes by what it is, not by how high it
+    /// stands: a street lantern on a bridge deck or a hill keeps its cutoff.
+    #[test]
+    fn a_high_street_lantern_throws_no_more_to_the_sea_than_a_low_one() {
+        let kept = |h: f32, pad: f32| {
+            let lists = build(&[FarLamp { pos: [1500.0, h, 0.0], candela: 1000.0, color: [1.0; 3], pad }], [0.0, 9.0, 0.0], 0.0, None);
+            (0..WEDGES).filter(|&w| lists.records[w].pos[1] > 0.0).map(|w| lists.records[WEDGES + w * SLOTS].candela).fold(0.0, f32::max)
+        };
+        for h in [9.0, 25.0, 70.0] {
+            assert!((kept(h, 0.0) - 100.0).abs() < 25.0, "{h} m: {}", kept(h, 0.0));
+        }
+        assert_eq!(kept(70.0, ALL_ROUND), 1000.0);
+        let lamp = |kind| eo_sky::lights::LampLight { pos: [0.0; 3], candela: 1.0, color: [1.0; 3], range: 1.0, dir: [0.0, -1.0, 0.0], cos_outer: 0.0, cos_inner: 0.0, kind };
+        let lamps = [lamp(eo_sky::lights::LampKind::Street), lamp(eo_sky::lights::LampKind::Point)];
+        let mut list = crate::hlod_lights::far_lamps(&lamps);
+        crate::hlod_lights::mark_all_round(&mut list, &lamps);
+        assert_eq!([list[0].pad, list[1].pad], [0.0, ALL_ROUND]);
+    }
+
     #[test]
     fn an_eye_under_the_sea_reads_nothing() {
         let lists = build(&shore(100), [0.0, -3.0, 0.0], -0.55, None);
@@ -598,6 +620,23 @@ mod tests {
     /// The tests' sea: its whole mean square slope.
     const MSS: f32 = 0.02;
 
+    /// The shader reads the records where the lists put them: a wedge of
+    /// another size read other wedges' records (six bars over the bridge view).
+    #[test]
+    fn the_shader_reads_the_lists_as_they_are_laid_out() {
+        let w = crate::wgsl!("water.wgsl");
+        for line in [format!("const W_WEDGES: u32 = {WEDGES}u;"), format!("const W_SLOTS: u32 = {SLOTS}u;")] {
+            assert!(w.contains(&line), "{line}");
+        }
+        let m = wgpu::naga::front::wgsl::parse_str("struct WLampRec { pos: vec3<f32>, candela: f32, color: vec3<f32>, pad: f32 }; @group(0) @binding(0) var<storage, read> a: array<WLampRec>;").unwrap();
+        let stride = m.types.iter().find_map(|(_, t)| match t.inner {
+            wgpu::naga::TypeInner::Array { stride, .. } => Some(stride),
+            _ => None,
+        });
+        assert_eq!(stride, Some(std::mem::size_of::<FarLamp>() as u32));
+        assert_eq!(BYTES, (WEDGES * (1 + SLOTS) * std::mem::size_of::<FarLamp>()) as u64);
+    }
+
     #[test]
     fn the_shaders_masking_is_the_cpus() {
         let w = crate::wgsl!("water.wgsl");
@@ -622,8 +661,7 @@ mod tests {
             let l = (dist * dist + he * he).sqrt();
             [-p[0] / l, he / l, -p[1] / l]
         };
-        let n = 1.0 / (1.0 + s_d[0] * s_d[0] + s_d[1] * s_d[1]).sqrt();
-        let nv = (n * (v[1] - s_d[0] * v[0] - s_d[1] * v[2])).max(0.5 * var_u.sqrt());
+        let nv = v[1].max(1e-4);
         let step = std::f32::consts::TAU / WEDGES as f32;
         let turns = p[1].atan2(p[0]).rem_euclid(std::f32::consts::TAU) / step;
         let w = turns as usize % WEDGES;
@@ -659,7 +697,7 @@ mod tests {
         let dist = p[0].hypot(p[1]);
         let l = (dist * dist + he * he).sqrt();
         let v = [-p[0] / l, he / l, -p[1] / l];
-        let nv = v[1].max(0.5 * var_u.sqrt());
+        let nv = v[1].max(1e-4);
         lamps.iter().filter(|o| o.pos[0].hypot(o.pos[2]) > dist + 1.0).map(|o| glint(v, nv, [0.0; 2], [var_u; 2], [p[0] / dist, p[1] / dist], MSS, [o.pos[0] - p[0], o.pos[1], o.pos[2] - p[1]], o.candela)).sum()
     }
 

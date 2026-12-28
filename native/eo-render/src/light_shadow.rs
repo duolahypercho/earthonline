@@ -1749,6 +1749,16 @@ mod tests {
     // Inspect both production compute passes in one encoder. The receiver is
     // 4 m ahead, at eye height. Its cell spans y=7.77..8.23. A lower tube at
     // y=5 with r=4 overlaps by sphere, but its downward beam cannot reach it.
+    /// The shadow pass relists the cells without source lighting; it holds the gather's rule for a
+    /// ceiling practical and for a lamp's storey (sky_lights.wgsl `lt_cluster_hit`).
+    #[test]
+    fn the_shadow_list_holds_the_gathers_cluster_rule() {
+        let (gather, relist) = (crate::wgsl!("sky_lights.wgsl"), crate::wgsl!("light_shadow.wgsl"));
+        for rule in ["center = l.pos + l.dir * (0.25 * l.range);", "rad = 0.88 * l.range;", "< l.pad + 1000.0"] {
+            assert!(gather.contains(rule) && relist.contains(rule), "{rule}");
+        }
+    }
+
     #[test]
     fn source_lighting_cluster_pressure() {
         use crate::camera::Camera;
@@ -1914,15 +1924,17 @@ mod tests {
                 // A valid edge of a tube's lobe and an entire bank facing
                 // away. No hit goes away when pressure drops below capacity.
                 let grazing = tube([-3.86, 8.35, -4.], false);
-                let mut away: Vec<_> = (0..36).map(|i| GpuShopLight {
-                    dir: [0., -0.6, 0.8], ..tube([0.01 * i as f32, 8.2, -1.05], false)
+                let mut away: Vec<_> = (0..CLUSTER_CAP + 4).map(|i| GpuShopLight {
+                    dir: [0., -0.6, 0.8], ..tube([0.005 * i as f32, 8.2, -1.05], false)
                 }).collect();
                 away.extend([target, grazing]);
                 let seen = selected(&away, 0.);
+                // under capacity too the two passes list the same lamps (`records_at`)
+                selected(&[target, grazing], 0.);
                 if source_lighting {
                     assert_eq!(seen, [target.pos, grazing.pos]);
                 } else {
-                    assert_eq!(seen.len(), 32);
+                    assert_eq!(seen.len(), CLUSTER_CAP as usize);
                     assert!(!seen.contains(&grazing.pos) && !seen.contains(&target.pos));
                 }
 
@@ -1933,10 +1945,11 @@ mod tests {
                 // also the rounding boundary after adding the shop tier.
                 let bright = lamp(0.5, 2000.);
                 let dim = lamp(-0.5, 1.);
-                let mut bank: Vec<_> = (-15..=15).map(|i| lamp(i as f32 * 0.01, 8.)).collect();
+                let half = CLUSTER_CAP as i32 / 2 - 1;
+                let mut bank: Vec<_> = (-half..=half).map(|i| lamp(i as f32 * 0.01, 8.)).collect();
                 let core = bank.clone();
                 bank.push(dim);
-                assert_eq!(selected(&bank, 0.).len(), 32, "exact capacity");
+                assert_eq!(selected(&bank, 0.).len(), CLUSTER_CAP as usize, "exact capacity");
                 bank.push(bright);
                 let left = selected(&bank, -0.02);
                 bank.reverse();
@@ -1962,12 +1975,12 @@ mod tests {
                         for (eye, dx) in [-0.02, 0.02].into_iter().enumerate() {
                             let (ids, records) = records_at(&group, dx);
                             assert_eq!(ids.len(), CLUSTER_CAP as usize);
-                            assert_eq!(records.iter().filter(|l| l.kind == 11).count(), if mixed { 32 } else { 0 });
+                            assert_eq!(records.iter().filter(|l| l.kind == 11).count(), if mixed { CLUSTER_CAP as usize } else { 0 });
                             assert!(records.iter().any(|l| l.kind == 4 && l.pos == bright.pos));
                             if mixed {
                                 let atlas = r.light_shadow.order_readback(&ctx, sky).unwrap();
-                                assert!(atlas[..32].iter().all(|l| l.1 == 11));
-                                assert_eq!(atlas[32].0, bright.pos, "atlas priority changed");
+                                assert!(atlas[..CLUSTER_CAP as usize].iter().all(|l| l.1 == 11));
+                                assert_eq!(atlas[CLUSTER_CAP as usize].0, bright.pos, "atlas priority changed");
                             }
                             let total = records.iter().map(tube_irradiance).sum::<f64>();
                             let kept = records.iter().filter(|l| ids.contains(&l.pos)).map(tube_irradiance).sum::<f64>();
@@ -2005,7 +2018,7 @@ mod tests {
                     }));
                     let late = selected(&bank, -0.02);
                     for ids in [&left, &right, &late] {
-                        assert_eq!(ids.len(), 32);
+                        assert_eq!(ids.len(), CLUSTER_CAP as usize);
                         assert!(ids.contains(&bright.pos) && core.iter().all(|p| ids.contains(&p.pos)));
                     }
                     assert_eq!(selected(&[dim], 0.), [dim.pos]);

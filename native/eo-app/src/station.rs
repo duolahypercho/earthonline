@@ -712,6 +712,12 @@ fn glow_nits(name: &str) -> Option<f32> {
     }
 }
 
+/// The units a lit face is drawn in: the lamps' own, which under `--interior-light` are
+/// lux's (0.028 to a candela without it).
+fn face_units() -> f32 {
+    if eo_render::room_base::asked() { eo_render::room_base::units_per_nit() } else { UNITS_PER_CD }
+}
+
 /// (`--true-sources`) `m` glowing at its kind's luminance, in its own colour.
 fn at_true_level(m: &mut eo_assets::glb::CookedMaterial) {
     let [r, g, b] = m.emissive;
@@ -720,7 +726,7 @@ fn at_true_level(m: &mut eo_assets::glb::CookedMaterial) {
         return;
     }
     if let Some(nits) = glow_nits(&m.name) {
-        m.emissive_strength = nits * UNITS_PER_CD / luminance;
+        m.emissive_strength = nits * face_units() / luminance;
     }
 }
 
@@ -832,7 +838,8 @@ fn mark_listed_faces(model: &mut CookedModel, resolved: &mut Vec<u32>, ls: &mut 
         // a lamp's face by its radiance: what no lamp stands for gets one (value 2)
         let m = &model.materials[part.material as usize];
         let radiance = (0.2126 * m.emissive[0] + 0.7152 * m.emissive[1] + 0.0722 * m.emissive[2]) * m.emissive_strength;
-        let lamp_face = radiance >= LAMP_RADIANCE;
+        let units = if eo_render::true_sources::on() { face_units() } else { UNITS_PER_CD };
+        let lamp_face = radiance >= LAMP_RADIANCE * units / UNITS_PER_CD;
         let emissive = Vec3::from(m.emissive);
         let mut give = |flag: u32, suffix: &str, first: u32, count: u32, parts: &mut Vec<eo_assets::glb::CookedPart>| {
             if count == 0 {
@@ -894,7 +901,8 @@ fn add_lamps(model: &CookedModel, faces: &[([Vec3; 3], f32, bool)], chroma: Vec3
     let Some(volume) = ls.volumes.first() else { return };
     let flat = |a: [f64; 2]| Vec3::new(a[0] as f32, 0.0, a[1] as f32).normalize_or_zero();
     let (across, back) = (flat(volume.across_xz), flat(volume.back_xz));
-    let listed: f32 = ls.lights.iter().map(|l| l.candela * UNITS_PER_CD * TUBE_SR).sum();
+    let units = if eo_render::true_sources::on() { face_units() } else { UNITS_PER_CD };
+    let listed: f32 = ls.lights.iter().map(|l| l.candela * units * TUBE_SR).sum();
     let mean = listed / ls.lights.len().max(1) as f32;
     let found = fixtures(&open, across, back);
     let added: f32 = found.iter().map(|f| f.flux).sum();
@@ -915,7 +923,7 @@ fn add_lamps(model: &CookedModel, faces: &[([Vec3; 3], f32, bool)], chroma: Vec3
             half_len_m: f.half_len,
             range_m: f.reach(mean),
             color_rgb: chroma.to_array(),
-            candela: f.flux / (TUBE_SR * UNITS_PER_CD),
+            candela: f.flux / (TUBE_SR * units),
             shadow: false,
         });
     }
@@ -1121,6 +1129,11 @@ impl Station {
                 let mut emissive = entry.emissive.unwrap_or_else(|| kind.default_emissive());
                 if kind == eo_render::station::SignKind::Led {
                     emissive = emissive.max(LED_SIGN_HDR_MIN_EMISSIVE);
+                }
+                // (`--true-sources`) the manifest's numbers are a look, not a luminance: an
+                // internally lit transit sign is 100 to 600 cd/m2
+                if eo_render::true_sources::on() {
+                    emissive = eo_render::station::sign_nits(kind) * eo_render::room_base::units_per_nit();
                 }
                 ensure!(emissive >= 0.0 && emissive <= 20.0, "{}: '{}' bad emissive {emissive}", signs_manifest.display(), entry.material);
                 let Some(mat_idx) = model.materials.iter().position(|m| m.name == entry.material) else {

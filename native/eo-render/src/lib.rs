@@ -368,6 +368,8 @@ mod sky_reflect; // (`--screen-reflect`) the histories' mip chain (the reflect t
 pub mod smooth_time; // the drawn hour following the clock (`--smooth-time`)
 pub mod still_water; // (`--still-water`) ponds and lagoons reflect as still water
 pub mod lit_rain; // (`--lit-rain`) rain lit by the lamps and headlamps beside it
+#[cfg(test)]
+mod water_pose_tests;
 pub mod water_columns; // (`--long-reflections`) the columns' lamps by wedge about the eye
 pub mod true_streaks; // (`--true-wet-streaks`) the lamps' streaks on a wet road
 pub mod long_reflections; // (`--long-reflections`) every lamp over water throws its column
