@@ -180,8 +180,11 @@ impl CarProbes {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&lo_view) },
             ],
         });
+        // (`--true-sources`) cars alone: phones, bags and contact patches near the lens are rigid
+        // bodies of the same class and took the cars' maps
+        let cars_only = crate::true_sources::on();
         let vehicle = lib_models.iter()
-            .map(|m| (m.class == eo_agents::CLASS_VEHICLE).then(|| [m.center[0], m.center[1], m.center[2], m.radius]))
+            .map(|m| (if cars_only { m.is_road_vehicle() } else { m.class == eo_agents::CLASS_VEHICLE }).then(|| [m.center[0], m.center[1], m.center[2], m.radius]))
             .collect();
         CarProbes {
             params, slots, slots_view, hi_view, lo_view, bgl, bg, vehicle,

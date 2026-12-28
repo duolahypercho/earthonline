@@ -106,6 +106,9 @@ mod tests {
             assert_eq!(m.carries_lamps(), *lamps, "{what}");
         }
         assert!(!GpuModel { class: CLASS_PERSON, wheel_radius: 1.0, ..Default::default() }.carries_lamps());
+        // a rail car has lamps and is no road vehicle: it takes no car's reflection map
+        assert_eq!(models.iter().filter(|(_, m, _)| m.is_road_vehicle()).count(), 2);
+        assert!(include_str!("agents_car_rt.rs").contains("if cars_only { m.is_road_vehicle() }"));
 
         let parse = |text: &str| Shader::new(wgpu::naga::front::wgsl::parse_str(text).unwrap_or_else(|e| panic!("{}", e.emit_to_string(text))));
         let set = |s: &Shader, of: &str, v: V, name: &str, to: V| {

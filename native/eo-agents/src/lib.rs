@@ -184,7 +184,12 @@ impl GpuModel {
     /// stations. Every reader that hands out lamps asks this (the shaders their copy of it:
     /// sky_lights.wgsl `lt_carries_lamps`, light_shadow.wgsl `ls_carries_lamps`).
     pub fn carries_lamps(&self) -> bool {
-        self.class == CLASS_VEHICLE && (self.wheel_radius > LAMP_WHEEL_LEAST_M || rail::is_rolling_stock(self))
+        self.is_road_vehicle() || (self.class == CLASS_VEHICLE && rail::is_rolling_stock(self))
+    }
+
+    /// A car, van, bus or truck: of the rigid bodies, the one that rolls on its own wheels.
+    pub fn is_road_vehicle(&self) -> bool {
+        self.class == CLASS_VEHICLE && self.skeleton != rail::RAIL && self.wheel_radius > LAMP_WHEEL_LEAST_M
     }
 }
 
