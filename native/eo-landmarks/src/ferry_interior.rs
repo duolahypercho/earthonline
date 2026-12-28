@@ -909,12 +909,15 @@ struct Palette {
 
 impl Palette {
     fn measured() -> Self {
+        // (`--true-sources`) a concrete floor in concrete's own range (linear 0.22), where the
+        // photo-matched near-black (0.07) left nothing to bounce
+        let real = std::env::args().any(|a| a == "--true-sources");
         Self {
             // 1F authentic dark charcoal-slate honed concrete (`sheet_05 #01, #02`, `sheet_07 #25-30`)
             // + flush dark charcoal walk-off entrance mats (`#232629`, `sheet_05 #10`)
-            conc_field: srgb_hex(0x464e54),
-            conc_sheen_lane: srgb_hex(0x4d565d),
-            conc_joint: srgb_hex(0x31363a),
+            conc_field: srgb_hex(if real { 0x808386 } else { 0x464e54 }),
+            conc_sheen_lane: srgb_hex(if real { 0x878b8e } else { 0x4d565d }),
+            conc_joint: srgb_hex(if real { 0x5f6265 } else { 0x31363a }),
             walk_off_mat: srgb_hex(0x232629),
             stair_marble: srgb_hex(0xc8bda8),
             stair_bullnose: srgb_hex(0xd6ccb9),

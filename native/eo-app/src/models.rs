@@ -747,7 +747,10 @@ fn collect_interior_shop_lights(
         {
             out.extend(ls.shop_lights());
             if rail_lighting {
-                out.extend(bart_doorway_spill_lights(ls));
+                // (`--true-sources`) the spill from train doors stood there with no train
+                if !eo_render::room_base::true_sources() {
+                    out.extend(bart_doorway_spill_lights(ls));
+                }
             }
         }
         if world.landmarks.is_some() {
@@ -765,6 +768,15 @@ fn collect_interior_shop_lights(
                     // (`--interior-light`) a globe in the Ferry Building's hall
                     if eo_render::room_base::asked() && hall.iter().any(|v| v.contains(lamp.pos)) {
                         lamp = eo_render::room_base::fitting(lamp, eo_render::room_base::GLOBE_LM);
+                    }
+                    // (`--true-sources`) the hall's eight fills aimed up into the roof have no
+                    // fitting: left out; its lamps are 3000 K
+                    if eo_render::room_base::true_sources() && hall.iter().any(|v| v.contains(lamp.pos)) {
+                        if l.base[1] > l.pos[1] + 1.0 {
+                            covered_idx += 1;
+                            continue;
+                        }
+                        lamp.colour = eo_render::room_base::lamp_colour(3000.0);
                     }
                     out.push(lamp);
                     covered_idx += 1;

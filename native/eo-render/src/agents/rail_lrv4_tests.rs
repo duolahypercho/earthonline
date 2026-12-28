@@ -290,3 +290,25 @@ fn rail_in_a_station_stands_at_the_stations_level() {
     assert!((20_000.0..=40_000.0).contains(&eo_sky::photometry::LOW_BEAM_PEAK_CD));
     assert_eq!(eo_agents::rail::CAR, 1, "sky_lights.wgsl reads pad.x 1 as rolling stock");
 }
+
+/// (`--true-sources`) With every source at zero nothing of the rail's, a rider's or a
+/// station's own stands: the authored rail light, the dim riders' lift and the saloon's
+/// painted glow are passed by, and a room has no floor of light.
+#[test]
+fn true_sources_leave_no_light_of_their_own() {
+    let src = crate::wgsl!("../agents_draw.wgsl");
+    for gate in [
+        "if (rail_agent.anim > 0.0 && !ag_true_sources()) {",
+        "if (subway_rider && !ag_true_sources()) {",
+        "y > -2.5 || ag_true_sources()",
+        "if (!ag_true_sources()) {\n                    g.s.albedo *= 0.54;",
+    ] {
+        assert!(src.contains(gate), "{gate}");
+    }
+    let room = crate::interior_volumes::InteriorVolume::from_basis([0.0; 2], [1.0, 0.0], [0.0, 1.0], [10.0; 2], 0.0, 4.0, 0)
+        .unwrap()
+        .with_ambient_floor([1.0; 3], 0.2);
+    let [r, g, b, base] = crate::room_base::sources_only(room).ambient_floor;
+    assert_eq!([r * base, g * base, b * base], [0.0; 3]);
+    assert!(base > 0.0);
+}

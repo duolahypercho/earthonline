@@ -914,7 +914,7 @@ impl Network {
     ) {
         let [x, z, _] = focus;
         self.refresh(cell(x, z));
-        if eo_render::room_base::asked() {
+        if eo_render::room_base::asked() || eo_render::room_base::true_sources() {
             eo_render::room_base::set_moving("trains", vec![]);
             eo_render::room_base::set_moving_lamps("trains", vec![]);
         }
@@ -972,7 +972,7 @@ impl Network {
                 }
             }
         }
-        if eo_render::room_base::asked() {
+        if eo_render::room_base::asked() || eo_render::room_base::true_sources() {
             publish_cars(&cars);
         }
     }

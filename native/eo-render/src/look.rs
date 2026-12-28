@@ -7569,6 +7569,7 @@ impl LookGpu {
     pub fn set_interior_volumes(&self, queue: &wgpu::Queue, volumes: &[crate::interior_volumes::InteriorVolume]) {
         let clamped: Vec<_> = volumes.iter().take(crate::interior_volumes::MAX_INTERIOR_VOLUMES)
             .map(|v| v.for_lighting(self.compiled.enclosed_light))
+            .map(|v| if crate::room_base::true_sources() { crate::room_base::sources_only(v) } else { v })
             .collect();
         // Keep the table and the selection used for draw limits in sync.
         let mut rooms = self.interior_volumes.lock().unwrap();
