@@ -417,7 +417,7 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     // return (1.45x on surface hits inside active InteriorVolumes; firefly-clamped by `gi_cap`
     // below) so sunlit oak floors and warm fireplace/under-cabinet practicals visibly bounce
     // warm indirect light onto white plaster walls and ceilings.
-    if (open < 0.5) {
+    if (!TRUE_SOURCES && open < 0.5) {
         let hc_in_iv = smoothstep(0.05, 0.35, rt_iv_eval(world).weight);
         if (hc_in_iv > 0.001) {
             l = l * mix(1.0, 1.45, hc_in_iv);
@@ -446,10 +446,10 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
     let gi_lum = lk_luma(irr);
 // sf:LIGHT_FIELD-
-    if (gi_lum > gi_cap) {
+    if (!TRUE_SOURCES && gi_lum > gi_cap) {
 // sf:LIGHT_FIELD+
     // (`--light-field`) the cap is for a hit's firefly: an escaping ray's sky is bounded and stays whole
-    if (lf_hit && gi_lum > gi_cap) {
+    if (!TRUE_SOURCES && lf_hit && gi_lum > gi_cap) {
 // sf:end
         irr = irr * (gi_cap / max(gi_lum, 1e-5));
     }
@@ -830,11 +830,11 @@ fn rt_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             let dist = abs(dot(pq - p0, g0.xyz));
             let wp = exp(-dist / tol_eff);
 // sf:SURFACE_LIGHTING-
-            let wl = exp(-abs(iq - i0) / lstop);
+            let wl = select(exp(-abs(iq - i0) / lstop), 1.0, TRUE_SOURCES && step == 1);
 // sf:SURFACE_LIGHTING+
             // After disocclusion or a lighting edit, a single dark sample
             // has zero variance. Do not let it reject all of its lit peers.
-            let wl = exp(-abs(iq - i0) / max(lstop, young * 4. * max(i0, iq)));
+            let wl = select(exp(-abs(iq - i0) / max(lstop, young * 4. * max(i0, iq))), 1.0, TRUE_SOURCES && step == 1);
 // sf:end
             let w = kern[dx + 2] * kern[dy + 2] * wn * wp * wl;
             sum = sum + cq * w;

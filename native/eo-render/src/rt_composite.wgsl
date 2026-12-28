@@ -735,6 +735,12 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                         let g = (rel + look.cam_pos.xyz - os.xyz) / os.w;
                         let top = vec3f(rc.dims_pad[2].xyz) - 1.0 - g;
                         cover = smoothstep(0.0, 1.0, min(min(min(g.x, g.y), g.z), min(min(top.x, top.y), top.z)));
+                        // a probe not traced yet (just after a jump or a scroll) has refused nothing:
+                        // the raster estimate holds until it answers
+                        let dims = rc.dims_pad[2].xyz;
+                        let cell = clamp(vec3i(round(g)), vec3i(0), vec3i(dims) - 1);
+                        let slot = rc_toroidal_coord(cell + rc.scroll_offset[2].xyz, dims);
+                        if (rc_probe_state[rc_probe_flat_idx(2u, slot)].published.w == 0.0) { cover = 0.0; }
                     }
                     let held = max(ddgi.a, cover);
                     if (held > 0.001) {
