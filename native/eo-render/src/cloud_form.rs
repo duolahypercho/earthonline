@@ -90,7 +90,7 @@ pub fn lamp_grid(lamps: impl Iterator<Item = ([f64; 3], f64)> + Clone) -> Vec<f3
 pub(crate) const GRID_BYTES: u64 = ((4 + GRID * GRID) * 4) as u64;
 
 /// sky_clouds.wgsl's lines and what stands in their place.
-const CLOUDS: [(&str, &str); 20] = [
+const CLOUDS: [(&str, &str); 25] = [
     ("let lod1 = clamp(log2(max(fp_full, 1.0) / 9.5), 0.0, 2.5);\n    let u1 = VC_ROT1 * (dq0 / 320.0)",
      "let cf = cf_on();\n    let lod1 = clamp(log2(max(fp_full, 1.0) / select(9.5, 30.4, cf)), 0.0, 2.5);\n    let u1 = VC_ROT1 * (dq0 / select(320.0, 1024.0, cf))"),
     ("var disp = oct1 * 0.56;\n    var cav_acc = (src1 - 0.50) * 0.68;",
@@ -108,9 +108,9 @@ const CLOUDS: [(&str, &str); 20] = [
     ("disp = disp + oct3 * mix(0.28, 0.38, iso_puff) * micro_fade;\n                    cav_acc = cav_acc + (m3_src - 0.50) * mix(0.28, 0.18, under_w) * micro_fade;",
      "disp = disp + oct3 * mix(0.28, 0.38, iso_puff) * micro_fade * select(1.0, 0.45, cf);\n                    cav_acc = cav_acc + (m3_src - 0.50) * mix(0.28, 0.18, under_w) * micro_fade * select(1.0, 0.4, cf);"),
     ("    if (d <= -0.016) {\n        return 0.0;\n    }\n    let far_w",
-     "    let cf = cf_on();\n    // how far outside the body vapour still hangs: more where the cloud is thin\n    let thin = 1.0 - smoothstep(0.14, 0.55, dp);\n    let lo = select(-0.016, -mix(0.035, 0.09, thin), cf);\n    if (d <= lo) {\n        return 0.0;\n    }\n    let far_w"),
+     "    let cf = cf_on();\n    // how far outside the body vapour still hangs: more where the cloud is thin\n    let thin = 1.0 - smoothstep(0.14, 0.55, dp);\n    let lo = select(-0.016, -mix(0.05, 0.11, thin), cf);\n    if (d <= lo) {\n        return 0.0;\n    }\n    let far_w"),
     ("let k_halo = smoothstep(-0.016, ramp_hi * 1.38, d);",
-     "let k_halo = smoothstep(lo, ramp_hi * select(1.38, mix(1.5, 2.4, thin), cf), d);"),
+     "let k_halo = smoothstep(lo, ramp_hi * select(1.38, mix(2.6, 3.6, thin), cf), d);"),
     ("let ceil_frac = clamp(0.52 * wm.y + 0.24 * tur_plume + 0.14 * breadth + 0.08 * sub_lobe, 0.0, 1.0);",
      "let ceil_frac = clamp(select(0.52, 0.30, cf_on()) * wm.y + select(0.24, 0.52, cf_on()) * tur_plume + 0.14 * breadth + 0.08 * sub_lobe, 0.0, 1.0);"),
     ("let cov_w = smoothstep(0.125, 0.80, wm.x);",
@@ -131,15 +131,25 @@ const CLOUDS: [(&str, &str); 20] = [
      "let slope_gain = max(0.32, 1.0 + select(1.18, 0.6, cf_on()) * sun_slope * front_w);"),
     ("let base_core = mix(1.0, mix(0.86, 0.84, low_sun),",
      "let base_core = mix(1.0, select(mix(0.86, 0.84, low_sun), 0.62, cf_on()),"),
+    ("var rho = k * adiabatic * moisture;",
+     "var rho = k * adiabatic * moisture * select(1.0, k, cf_on());"),
+    ("let q = vec3<f32>(wxz.x, p.y * mix(0.56, 0.78, st), wxz.y) + vec3<f32>(cv.x, 0.0, cv.y) * mix(40.0, 18.0, hc_clamp);",
+     "let q = vec3<f32>(wxz.x, p.y * select(mix(0.56, 0.78, st), 1.0, cf_on()), wxz.y) + vec3<f32>(cv.x, 0.0, cv.y) * mix(40.0, 18.0, hc_clamp) * select(1.0, 3.0, cf_on());"),
+    ("let dq0 = vec3<f32>(wxz.x, p.y, wxz.y) + vec3<f32>(cv_h.x, 0.38 * (cv.x - cv.y), cv_h.y) * mix(46.0, 24.0, hc);",
+     "let dq0 = vec3<f32>(wxz.x, p.y, wxz.y) + vec3<f32>(cv_h.x, 0.38 * (cv.x - cv.y), cv_h.y) * mix(46.0, 24.0, hc) * select(1.0, 3.0, cf_on());"),
+    ("let cav_direct = mix(1.0, 0.34 + 0.88 * cavity, cu_w);",
+     "let cav_direct = mix(1.0, select(0.34 + 0.88 * cavity, 0.68 + 0.46 * cavity, cf_on()), cu_w);"),
+    ("    return (direct_sun + amb) * relief_headroom;",
+     "    let bounce = e_sun * (CS_SUN_GAIN * 0.15 * 0.5 / 3.14159265 * max(l.y, 0.0) * (1.0 - smoothstep(0.0, 0.45, hc)) * (0.5 + cavity) * (1.0 - strat * 0.6) * select(0.0, 1.0, cf_on()));\n    return (direct_sun + amb + bounce) * relief_headroom;"),
 ];
 const FUNCTIONS: &str = "\n// (`--cloud-form`, cloud_form.rs; `atmo_g.w` bit 8192)\nfn cf_on() -> bool {\n    return (u32(max(skyu.atmo_g.w, 0.0) + 0.5) & 8192u) != 0u;\n}\n";
-const LAMPS_WGSL: &str = "\n// (`--cloud-form`) the night cloud base's luminance (cd/m2) over each 500 m cell, from the\n// city's street lamps (cloud_form.rs `lamp_grid`)\n@group(0) @binding(29) var<storage, read> cf_lamps: array<f32>;\n\n// The city's light on a cloud over `xz`, in the frame's units, with the lamps as they are lit.\nfn cf_city(xz: vec2<f32>) -> vec3<f32> {\n    let n = i32(cf_lamps[3]);\n    if (n < 2) {\n        return vec3<f32>(0.0);\n    }\n    let g = (xz - vec2<f32>(cf_lamps[0], cf_lamps[1])) / cf_lamps[2] - vec2<f32>(0.5);\n    let i = vec2<i32>(floor(g));\n    let f = fract(g);\n    var v = 0.0;\n    for (var k = 0; k < 4; k = k + 1) {\n        let q = i + vec2<i32>(k & 1, k >> 1);\n        if (all(q >= vec2<i32>(0)) && all(q < vec2<i32>(n))) {\n            let w = select(1.0 - f.x, f.x, (k & 1) == 1) * select(1.0 - f.y, f.y, (k >> 1) == 1);\n            v = v + w * cf_lamps[4 + q.y * n + q.x];\n        }\n    }\n    return vec3<f32>(1.12, 0.98, 0.78) * (v * skyu.bloom_w2.z * skyu.night.x);\n}\n";
+const LAMPS_WGSL: &str = "\n// (`--cloud-form`) the night cloud base's luminance (cd/m2) over each 500 m cell, from the\n// city's street lamps (cloud_form.rs `lamp_grid`)\n@group(0) @binding(29) var<storage, read> cf_lamps: array<f32>;\n\n// The city's light on a cloud over `xz`, in the frame's units, with the lamps as they are lit.\nfn cf_city(xz: vec2<f32>) -> vec3<f32> {\n    let n = i32(cf_lamps[3]);\n    if (n < 2) {\n        return vec3<f32>(0.0);\n    }\n    let g = (xz - vec2<f32>(cf_lamps[0], cf_lamps[1])) / cf_lamps[2] - vec2<f32>(0.5);\n    let i = vec2<i32>(floor(g));\n    let f = fract(g);\n    var v = 0.0;\n    for (var k = 0; k < 4; k = k + 1) {\n        let q = i + vec2<i32>(k & 1, k >> 1);\n        if (all(q >= vec2<i32>(0)) && all(q < vec2<i32>(n))) {\n            let w = select(1.0 - f.x, f.x, (k & 1) == 1) * select(1.0 - f.y, f.y, (k >> 1) == 1);\n            v = v + w * cf_lamps[4 + q.y * n + q.x];\n        }\n    }\n    return vec3<f32>(1.25, 0.95, 0.65) * (v * skyu.bloom_w2.z * skyu.night.x);\n}\n";
 /// The first thing after the clouds in sky_volume.wgsl.
 /// The reach of the city's glow on a night cloud.
 const CITY: &str = "let city_w = skyu.amb_top.w * (1.0 - smoothstep(2600.0, 8200.0, r_city));";
-const CITY_FAR: &str = "let city_w = select(skyu.amb_top.w * (1.0 - smoothstep(2600.0, 8200.0, r_city)), dot(cf_city(pc.xz), vec3<f32>(0.2126, 0.7152, 0.0722)) / 0.037, cf_on());";
+const CITY_FAR: &str = "let city_w = select(skyu.amb_top.w * (1.0 - smoothstep(2600.0, 8200.0, r_city)), min(dot(cf_city(pc.xz), vec3<f32>(0.2126, 0.7152, 0.0722)) / 0.037, 1.0), cf_on());";
 const AFTER_CLOUDS: &str = "    // the city's skyglow, in front of the decks (it is scattered in the";
-const NIGHT: &str = "    // (`--cloud-form`) from a low sun to full night the one march answers: a cloud is the\n    // clear sky behind it times 0.55 at dusk (slate under a bright horizon) to 1.2 at night (over a\n    // city it stands above the sky), plus what the march gave it (its shading), the city's glow and,\n    // at dusk, the low sky toward the set sun through its thin parts\n    if (cl_a > 0.001 && atmo_on && cf_on()) {\n        let cf_w = 1.0 - smoothstep(-0.03, 0.06, skyu.atmo.y);\n        if (cf_w > 0.0) {\n            let cf_a = mix(cl_a, pow(cl_a, 1.8), cf_w);\n            let deep = 1.0 - smoothstep(-0.2, -0.05, skyu.atmo.y);\n            let sh = normalize(skyu.atmo.xz + vec2<f32>(1e-5, 0.0));\n            let low = vol_atmo_sky(normalize(vec3<f32>(sh.x, 0.06, sh.y)));\n            let facing = 0.5 + 0.5 * dot(normalize(dir.xz + vec2<f32>(1e-5, 0.0)), sh);\n            let cf_col = mix(0.55, 1.2, deep) * vol_atmo_sky(dir) + 0.6 * (cl_rad / cl_a)\n                + cf_city((eye + dir * cl_tm).xz) + 0.5 * skyu.twi.xyz\n                + low * (0.35 * (1.0 - deep) * facing * (1.0 - 0.8 * cl_a));\n            cl_rad = mix(cl_rad * (cf_a / cl_a), cf_col * cf_a, cf_w);\n            cl_a = cf_a;\n        }\n    }\n";
+const NIGHT: &str = "    // (`--cloud-form`) from a low sun to full night. The sky here is the one the frame draws\n    // (`vol_air_cine_sky`: by night the dome, not the sun's tables, which drew clouds lilac and four\n    // times the sky). At dusk slate under a bright horizon; by night a soft mass a little over the\n    // sky, warm from the lamps below, mottled, its rim fading out\n    if (cl_a > 0.001 && atmo_on && cf_on()) {\n        let cf_w = 1.0 - smoothstep(-0.03, 0.06, skyu.atmo.y);\n        if (cf_w > 0.0) {\n            let lw = vec3<f32>(0.2126, 0.7152, 0.0722);\n            let deep = 1.0 - smoothstep(-0.2, -0.05, skyu.atmo.y);\n            let at = eye + dir * cl_tm;\n            let q = at + vec3<f32>(skyu.cloud2.x, 0.0, skyu.cloud2.y);\n            let n1 = textureSampleLevel(vol_noise, vol_rep, q / 2600.0, 1.0).r;\n            let n2 = textureSampleLevel(vol_noise, vol_rep, q / 700.0, 1.0).b;\n            let mott = smoothstep(0.2, 0.8, 0.55 * n1 + 0.45 * n2);\n            let thick = cl_a * cl_a * mix(0.3, 0.95, mott);\n            let cf_a = mix(cl_a, thick, cf_w * mix(0.6, 1.0, deep));\n            let sky = vol_air_cine_sky(dir);\n            let march = cl_rad / cl_a;\n            var glow = cf_city(at.xz) * mix(0.55, 1.45, mott);\n            glow = glow * min(1.3 * dot(sky, lw) / max(dot(glow, lw), 1e-9), 1.0);\n            let sh = normalize(skyu.atmo.xz + vec2<f32>(1e-5, 0.0));\n            let low = vol_atmo_sky(normalize(vec3<f32>(sh.x, 0.06, sh.y)));\n            let facing = 0.5 + 0.5 * dot(normalize(dir.xz + vec2<f32>(1e-5, 0.0)), sh);\n            let dusk = 0.55 * sky + 0.6 * march + 0.5 * skyu.twi.xyz + low * (0.35 * facing * (1.0 - 0.8 * cl_a));\n            let night = 0.9 * sky + glow + 0.12 * min(march, sky * 2.0);\n            let cf_col = mix(dusk, night, deep);\n            cl_rad = mix(cl_rad * (cf_a / cl_a), cf_col * cf_a, cf_w);\n            cl_a = cf_a;\n        }\n    }\n";
 
 /// sky_resolve.wgsl's cloud repaints, left out: they filled dusk and night clouds with one flat
 /// blurred tone, darker than the sky round them.
@@ -154,13 +164,17 @@ const RESOLVE: [(&str, &str); 4] = [
      "out_rgb = mix(out_rgb, ind_rgb, blend_n * dark_veil * select(1.0, smoothstep(0.5, 0.95, vol_in.a), cf_on() && is_sky));"),
 ];
 /// sky_recon.wgsl: beside thin things, and how fast a view settles.
-const RECON: [(&str, &str); 3] = [
+const RECON: [(&str, &str); 5] = [
     ("    var spatial = acc / max(wsum, 1e-6);",
      "    if (cf_on() && nbox < 0.5) {\n        var best = select(1.0, 0.25 * dist + 5.0, geo);\n        for (var k = 0; k < 16; k = k + 1) {\n            let q = clamp(b + vec2<i32>(k % 4 - 1, k / 4 - 1), vec2<i32>(0), vd - 1);\n            let z = textureLoad(rc_volz, q, 0).r;\n            var err = 1e30;\n            if (geo && z >= 0.0) {\n                err = abs(z - dist);\n            } else if (!geo && z < 0.0) {\n                err = 0.0;\n            }\n            if (err < best) {\n                best = err;\n                acc = textureLoad(rc_vol, q, 0);\n                wsum = 1.0;\n            }\n        }\n    }\n    var spatial = acc / max(wsum, 1e-6);"),
     ("var a = select(stale_a, max(mix(fresh_move, 0.08, still), 1.0 / (n + 1.0)), fresh);",
      "var a = select(stale_a, max(mix(fresh_move, select(0.08, 0.03, cf_on()), still), 1.0 / (n + 1.0)), fresh);"),
     ("let move_blend = mix(mix(0.24, 0.42, edge), mix(0.06, 0.18, edge), still);",
      "let move_blend = mix(mix(select(0.24, 0.45, cf_on()), select(0.42, 0.6, cf_on()), edge), mix(0.06, 0.18, edge), still);"),
+    ("let m = mix(m_lo, 0.5, still) * (hi - lo) + mix(m_rel, 0.06, still) * abs(hi);",
+     "let m = mix(m_lo, select(0.5, 4.0, cf_on()), still) * (hi - lo) + mix(m_rel, select(0.06, 0.4, cf_on()), still) * abs(hi);"),
+    ("if (vc_on && nbox > 1.5 && (1.0 - spatial.a) > 0.02) {",
+     "if (vc_on && !cf_on() && nbox > 1.5 && (1.0 - spatial.a) > 0.02) {"),
 ];
 /// The dusk light `--dusk-clouds` put on top of the march: the march answers alone.
 const DUSK_CALL: &str = "if (dk_w > 0.0 && cl_a";
