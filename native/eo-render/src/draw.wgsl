@@ -3709,6 +3709,14 @@ fn st_floor_dy(y: f32, across: f32) -> vec2<f32> {
     return vec2<f32>(min(floor.x, min(floor.y, floor.z)), min(bed.x, bed.y));
 }
 
+// The ceiling over a point of the station: its storey's, or the one above where the storey is open there
+// (`StationLayout::ceil_at`), so no cove shade lies on a wall that runs up through a void.
+fn st_ceil_at(y: f32, along: f32, across: f32) -> f32 {
+    if (y >= ST_LEVEL_Y.x - 0.35) { return ST_CEIL_Y.x; }
+    if (y >= ST_TRACKBED_Y.x - 0.5) { return select(ST_CEIL_Y.y, ST_CEIL_Y.x, st_open_0(along, across)); }
+    return select(ST_CEIL_Y.z, ST_CEIL_Y.y, st_open_1(along, across));
+}
+
 fn st_baked_light(
     s_in: Surface,
     m: Material,
@@ -3737,11 +3745,7 @@ fn st_baked_light(
     let dy_floor = under.x;
     let dy_lvl = min(under.x, under.y);
     let on_concourse = world.y >= ST_LEVEL_Y.x - 0.35;
-    let lvl_ceil = select(
-        select(ST_CEIL_Y.z, ST_CEIL_Y.y, world.y >= ST_TRACKBED_Y.x - 0.5),
-        ST_CEIL_Y.x,
-        on_concourse
-    );
+    let lvl_ceil = st_ceil_at(world.y, along_st, across_st);
     let half_w = select(ST_HALF_W.y, ST_HALF_W.x, on_concourse);
     let dy_ceil = max(lvl_ceil - world.y, 0.0);
     // C-infinity smooth overhead fluorescent luminaire attraction (zero bay/row discontinuity seams).
@@ -6959,6 +6963,7 @@ fn shade(in: VOut) -> vec4<f32> {
                     var w_esc_x = -0.85;
                     var w_top_y = 2.0;
                     var w_floor_y = -3.4;
+                    var w_found = false; // no escalator by this wall: it has no stair foot
 // sf:ESCALATORS+
                     var best_ed = 1.0e9;
                     for (var ei = 0u; ei < ESC_N; ei = ei + 1u) {
@@ -6974,6 +6979,7 @@ fn shade(in: VOut) -> vec4<f32> {
                             w_esc_x = eb.x;
                             w_top_y = eb.top_y;
                             w_floor_y = eb.floor_y;
+                            w_found = true;
                         }
                     }
 // sf:end
@@ -7058,7 +7064,7 @@ fn shade(in: VOut) -> vec4<f32> {
                                 let damp_n0 = st_noise(vec2<f32>(s_w * 0.48 + 4.3, x_w * 0.52 + 1.7));
                                 let damp_n1 = st_noise(vec2<f32>(s_w * 1.35 + 9.1, x_w * 1.42 + 3.4));
                                 let near_wall = smoothstep(0.55, 1.45, abs(x_w));
-                                let near_foot = 1.0 - smoothstep(0.6, 3.2, abs(in.world.y - w_floor_y));
+                                let near_foot = select(0.0, 1.0 - smoothstep(0.6, 3.2, abs(in.world.y - w_floor_y)), w_found);
                                 let damp_raw = (0.68 * damp_n0 + 0.32 * damp_n1) + 0.16 * near_wall + 0.08 * joint;
                                 let damp_m = select(0.0, smoothstep(0.46, 0.74, damp_raw) * near_foot, SF_STATION_PATINA);
                                 let scuff_k = (0.55 * wear_macro + 0.45 * wear_mid) * land_path;
@@ -7453,11 +7459,7 @@ fn shade(in: VOut) -> vec4<f32> {
             let st_under = st_floor_dy(in.world.y, st_across);
             let st_dy_floor = st_under.x;
             let st_dy_lvl = min(st_under.x, st_under.y);
-            let st_lvl_ceil = select(
-                select(ST_CEIL_Y.z, ST_CEIL_Y.y, in.world.y >= ST_TRACKBED_Y.x - 0.5),
-                ST_CEIL_Y.x,
-                st_on_conc
-            );
+            let st_lvl_ceil = st_ceil_at(in.world.y, st_along, st_across);
             let st_dy_ceil = max(st_lvl_ceil - in.world.y, 0.0);
             let st_keep_fine = 1.0 - smoothstep(0.0025, 0.018, st_fw);
             // Distance from concourse level -1 floor/ceiling midpoint (`v_mid_fl = -0.477` vs

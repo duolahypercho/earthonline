@@ -340,6 +340,27 @@ pub struct StreetLiftShaft {
 }
 
 impl StationBuild {
+    /// The openings in a level's floor (its wells and voids), each a box in the plan frame of `axis` and
+    /// `across` (unit directions, x z): `[along lo, along hi, across lo, across hi]`. Under them the storey
+    /// below has no ceiling.
+    pub fn openings_in_floor(&self, level: i32, axis: [f64; 2], across: [f64; 2]) -> Vec<[f64; 4]> {
+        let at = |x: f64, z: f64| [x * axis[0] + z * axis[1], x * across[0] + z * across[1]];
+        let touch = |a: &[f64; 4], b: &[f64; 4]| a[0] <= b[1] + 0.05 && b[0] <= a[1] + 0.05 && a[2] <= b[3] + 0.05 && b[2] <= a[3] + 0.05;
+        let mut boxes: Vec<[f64; 4]> = vec![];
+        for e in self.well_edges.get(&level).into_iter().flatten() {
+            let (p, q) = (at(e[0], e[1]), at(e[2], e[3]));
+            let mut new = [p[0].min(q[0]), p[0].max(q[0]), p[1].min(q[1]), p[1].max(q[1])];
+            while let Some(i) = boxes.iter().position(|b| touch(b, &new)) {
+                let b = boxes.swap_remove(i);
+                new = [new[0].min(b[0]), new[1].max(b[1]), new[2].min(b[2]), new[3].max(b[3])];
+            }
+            boxes.push(new);
+        }
+        boxes.retain(|b| b[1] - b[0] > 0.6 && b[3] - b[2] > 0.6);
+        boxes.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[2].total_cmp(&b[2])));
+        boxes
+    }
+
     /// A platform level's deck across `across` (a unit plan direction, x z): the lowest and highest of its
     /// boarding edges. Past them lies only the track bed, out to the track walls.
     pub fn platform_across(&self, level: i32, across: [f64; 2]) -> Option<(f64, f64)> {
