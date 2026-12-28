@@ -580,6 +580,9 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
                 let beam = sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
                 shape = max(beam, SKY_CINE_STREAK_HEAD_LENS) * side * near * near;
             }
+            if (TRUE_SOURCES) {
+                shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
+            }
             src = SKY_CINE_SRC_HEADLAMP;
         } else if (li.kind == SKY_NEON_KIND) {
             // Neon fascia/blade/window sign: soft broad area lobe reflected down wet
@@ -983,6 +986,9 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:end
             shape = vert * side * near * near;
 // sf:NIGHT_LIGHT+
+            }
+            if (TRUE_SOURCES) {
+                shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
             }
 // sf:end
         } else if (li.kind >= 3u) {

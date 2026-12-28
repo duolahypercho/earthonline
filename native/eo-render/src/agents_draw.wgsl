@@ -109,7 +109,16 @@ fn ag_holes(mi: u32, a: AgAgent) -> bool {
         return true; // the dithered fade
     }
     if (ag_pipe_people() && (m.flags & AG_M_ATLAS) != 0u) {
-        return true; // the atlas' cut-outs
+        // A fitted model's pad.z is zero or one plus a verified opaque
+        // albedo layer. Another layer or an alpha mask still needs cut-outs.
+        let model = ag_models[a.model];
+        let role = (m.flags >> 27u) & 15u;
+        let fitted = model.model_class == AG_PERSON && model.pad.w == 0x31484f45u
+            && m.layer >= 0 && model.pad.z == u32(m.layer) + 1u
+            && (m.flags & 0x02000000u) != 0u && role >= 1u && role <= 9u
+            && (m.flags & (F_BLEND | F_GLASS | F_THIN_GLASS)) == 0u
+            && m.params.w == 0.0 && m.emissive.w >= 0.0;
+        if (!fitted) { return true; }
     }
     if (ag_pipe_cars() && m.layer != -2) {
         // the perforated trim (family 9), the material's own or the player's finish over it (`ag_vehicle_instance`)
@@ -198,7 +207,6 @@ fn agent_vs(
         nrm = ag_car_normal(normal);
     }
     var bind_pos = pos;
-    // GENERATED_EXPRESSION
     let pose = ag_pose(ag_visible[inst], bind_pos, nrm, joints, weights, tag);
     var out: AgOut;
     out.clip = zstab_project(pose.world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);
@@ -218,7 +226,6 @@ fn agent_vs(
 // sf:CAR_WHEEL_MASTER+
     out.wheel_lod = ag_visible[inst] >> 28u;
 // sf:end
-    // WARDROBE_VERTEX
     out.material = tag & 0xffffu;
     out.agent = pose.agent;
 // sf:CAR_GLASS+
@@ -1177,7 +1184,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         var alb: vec4f;
         var orm: vec4f;
         var nxy: vec2f;
-        var normal_gain = m.params.z;
+        let normal_gain = m.params.z;
         var uv_pbr = in.uv;
 // sf:MATERIAL_PARALLAX+
         if (coupe && (m.flags & (0x80000000u | F_GLASS | F_BLEND)) == 0x80000000u) {
@@ -1191,7 +1198,6 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
             nxy = textureSampleGrad(ag_coupe, kit_sampler, uv_pbr, 1, duvx, duvy).xy * 2. - 1.;
             orm = textureSampleGrad(ag_coupe, kit_sampler, uv_pbr, 2, duvx, duvy);
         } else {
-        // GENERATED_ATLAS_BEGIN
         let layer = m.layer;
 // sf:MIP_BIAS-
         alb = textureSampleGrad(kit_albedo, kit_sampler, uv_pbr, layer, duvx, duvy);
@@ -1208,7 +1214,6 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         if (alb.a < 0.5) {
             ag_hole = true;
         }
-        // GENERATED_ATLAS_END
         }
         // z rebuilt from xy (the BC5 normal maps carry only xy; for the
         // RGBA8 maps it is the stored z of a unit normal).
@@ -1250,7 +1255,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
             }
             s.n = nm;
         }
-        // WARDROBE_FRAGMENT
+        // FITTED_MATERIAL
     }
     if (AG_HAS_RAIL && ag_models[a.model].skeleton == AG_RAIL) {
         let moving = (a.clip & 255u) == 1u;
@@ -1419,8 +1424,8 @@ fn ag_rain_bead(local: vec3<f32>, n: vec3<f32>, dist: f32, wet: f32) -> vec4<f32
 }
 
 // ---- the people's materials (`--people-shading`; agents.rs `SF_PEOPLE_SHADING`) ----
-// The Rocketbox atlases carry colour, a normal map and the roughness the cook
-// sets per material class (eo-agents rocketbox.rs `ROUGH_*`: skin 0.5 on the
+// The person atlases carry colour, a normal map and the roughness the cook
+// sets per material class (eo-agents skeleton.rs `ROUGH_*`: skin 0.5 on the
 // head and 0.55 on the body, hair 0.45, cloth 0.85, gear 0.6, glasses 0.15;
 // agents.rs tests that each lands in its band). The ORM atlas is BC1, 6 bits
 // of green, so a texel's class is read back from the band its roughness falls
@@ -1435,7 +1440,7 @@ const PP_SKIN_BAND: vec2<f32> = vec2<f32>(0.47, 0.58);
 const PP_CLOTH_BAND: vec2<f32> = vec2<f32>(0.75, 0.95);
 
 fn pp_class(rough: f32, uv: vec2f, bind_y: f32, flags: u32) -> u32 {
-    // GENERATED_SKIN_CLASS
+    // FITTED_SKIN_CLASS
     if (rough >= PP_SKIN_BAND.x && rough < PP_SKIN_BAND.y) {
         return PP_SKIN;
     }
@@ -1895,6 +1900,7 @@ fn pp_lobes(g: AgSurf, cls: u32, l: vec3<f32>, nl: f32, key: vec3<f32>) -> vec3<
             out = out + key * nl * lk_ggx(n, v, l, vec3<f32>(0.022), 0.22) * (pp_real_wet * 0.28);
         }
     } else {
+        // FITTED_HAIR_LOBES
         let down = vec3<f32>(0.0, -1.0, 0.0);
         let t0 = down - n * dot(n, down);
         let t_len = length(t0);
@@ -1961,6 +1967,9 @@ fn pl_shape(li: SkyLight, l: vec3<f32>, dist: f32, cine: bool) -> f32 {
             vert = sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
         }
         shape = vert * side * near * near;
+        if (TRUE_SOURCES) {
+            shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
+        }
     } else if (li.kind >= 3u) {
         shape = smoothstep(li.cos_outer, li.cos_inner, ca);
     }
@@ -2318,7 +2327,7 @@ fn ag_aaa_glass_env(r: vec3<f32>, rough: f32) -> vec3<f32> {
     let env_i = sky_w2_env(mix(look.ambient.w * look.env_class.y, 1.0, lk_phys()));
     let below = look.hemi_ground.xyz * (0.28 / LK_PI);
 // sf:ENCLOSED_LIGHT+
-    // Car and train glazing and generated eyes all sample this dome after look_light.
+    // Car and train glazing and eyes all sample this dome after look_light.
     return mix(below, sky, smoothstep(-0.04, 0.04, r.y)) * env_i * lk_outdoor_visibility;
 // sf:ENCLOSED_LIGHT-
     return mix(below, sky, smoothstep(-0.04, 0.04, r.y)) * env_i;
@@ -2350,9 +2359,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let aaa_dn_x = dpdx(g.n);
     let aaa_dn_y = dpdy(g.n);
     let aaa_dn = dot(aaa_dn_x, aaa_dn_x) + dot(aaa_dn_y, aaa_dn_y);
+    let ag_dx = dpdx(in.world);
+    let ag_dy = dpdy(in.world);
     var ag_npc_fw = 0.0;
     if (SF_NPC_REALISM) {
-        ag_npc_fw = max(length(dpdx(in.world)), length(dpdy(in.world)));
+        ag_npc_fw = max(length(ag_dx), length(ag_dy));
     }
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
     let gp_ag_fw = max(length(dpdx(in.world)), length(dpdy(in.world)));
@@ -2566,7 +2577,9 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         g.s.rough = mix(g.s.rough, 0.32, soak);
     }
     let person = (SF_PEOPLE_SHADING || SF_NPC_REALISM) && is_person;
-    // GENERATED_SKIN_VISIBILITY
+    // FITTED_SKIN_VISIBILITY
+    var fitted_eye = false;
+    // FITTED_SURFACE
     if (person && person_class == PP_SKIN && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         lk_vis_wrap = PP_SKIN_WRAP_REACH; // the key's visibility past the terminator, for the band's tail
     }
@@ -2718,7 +2731,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         let film = g.s.albedo*(0.19+0.33*day)*(1.-lk_fog_out);
         c = vec4f(sheen/max(cover,0.04)+film+fog,cover);
     }
-    // GENERATED_SKIN_LIGHT
+    // FITTED_SKIN_LIGHT
     if (car_on) {
         c = ag_car_finish(c, car, in.world, g, in.local, cd.px); // (a person comes back as it went: `ag_car_prepare` leaves them out)
     }
@@ -2842,7 +2855,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     if (SF_PEOPLE_LAMPS && !SF_PEOPLE_CITY_LIGHT && is_person && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         c = vec4<f32>(c.rgb + pl_person(g, in.world, person_class), c.a);
     }
-    if (SF_NPC_REALISM && is_person_model) {
+    if (SF_NPC_REALISM && is_person_model && !fitted_eye) {
         c = vec4<f32>(c.rgb + pp_npc_realism_post(g, in, person_class, person_vrole), c.a);
     }
     // (`--people-bounce`) the ground round the feet in place of the rig's ground lobe; compiled out without it.
@@ -5143,6 +5156,9 @@ fn ag_car_far_lights(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, f0: vec3<f32>
             let hr = vec2<f32>(-ha.y, ha.x);
             let side = smoothstep(li.cos_outer, li.cos_inner, dot(hl, ha));
             shape = max(sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578) * side, SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha)));
+            if (TRUE_SOURCES) {
+                shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
+            }
         } else if (li.kind >= 4u) {
             shape = smoothstep(li.cos_outer, li.cos_inner, ca);
             if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {

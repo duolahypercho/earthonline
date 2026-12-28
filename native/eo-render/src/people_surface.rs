@@ -31,12 +31,13 @@ pub(crate) fn contact(source: String, on: bool) -> String {
 
 /// The wardrobe's text with the cloth's range narrowed or left.
 pub(crate) fn wardrobe(source: String, on: bool) -> String {
+    let source = eo_agents::unique::wardrobe(source); // (`--people-unique`)
     if !on {
         return source;
     }
     source
-        .replace("const CLOSET_CITY_DARKEST: f32 = 0.0;", "const CLOSET_CITY_DARKEST: f32 = 0.035;")
-        .replace("const CLOSET_CITY_LIGHTEST: f32 = 0.65;", "const CLOSET_CITY_LIGHTEST: f32 = 0.50;")
+        .replace("const PEOPLE_CLOTH_DARKEST: f32 = 0.0;", "const PEOPLE_CLOTH_DARKEST: f32 = 0.035;")
+        .replace("const PEOPLE_CLOTH_LIGHTEST: f32 = 8.0;", "const PEOPLE_CLOTH_LIGHTEST: f32 = 0.50;")
 }
 
 #[cfg(test)]
@@ -52,6 +53,6 @@ mod tests {
         let cloth = include_str!("wardrobe.wgsl");
         assert_eq!(super::wardrobe(cloth.into(), false), cloth);
         let on = super::wardrobe(cloth.into(), true);
-        assert!(on.contains("CLOSET_CITY_DARKEST: f32 = 0.035;") && on.contains("CLOSET_CITY_LIGHTEST: f32 = 0.50;"));
+        assert!(on.contains("PEOPLE_CLOTH_DARKEST: f32 = 0.035;") && on.contains("PEOPLE_CLOTH_LIGHTEST: f32 = 0.50;"));
     }
 }

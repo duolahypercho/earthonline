@@ -1,6 +1,6 @@
 //! (`--subway`) Underground Embarcadero Station life:
 //!
-//! 1. **Underground Commuters & Station Agents**: ~36–40 rigged Rocketbox adult
+//! 1. **Underground Commuters & Station Agents**: ~36–40 rigged MetaHuman adult
 //!    characters (`eo_agents::library::Library`) active only when `--subway` is
 //!    enabled and the camera/player is within `ACTIVE_RADIUS_M` (160 m) of
 //!    Embarcadero Station (zero overhead elsewhere in San Francisco). Covers:
@@ -365,7 +365,7 @@ pub fn append_capture_commuters(
     sim_time: f64,
     out: &mut Vec<GpuAgent>,
 ) {
-    if !active_near(focus) || lib.meta.people_models.is_empty() {
+    if !active_near(focus) || lib.meta.resident_count() == 0 {
         return;
     }
     let lock = CAPTURE_ROSTER.get_or_init(|| RwLock::new(None));
@@ -1328,78 +1328,12 @@ pub struct SubwayRoster {
     start_clear: eo_agents::platform_riders::StartClear,
 }
 
-/// Diverse San Francisco BART / Muni commuter Rocketbox avatars (everyday smart-casual,
-/// office commuters, jackets, sweaters, jeans).
-const COMMUTER_AVATARS: &[&str] = &[
-    "business-female-01",
-    "male-adult-07",
-    "female-adult-08",
-    "business-male-02",
-    "female-adult-12",
-    "male-adult-09",
-    "business-female-02",
-    "male-adult-11",
-    "female-adult-04",
-    "business-male-03",
-    "female-adult-15",
-    "male-adult-13",
-    "business-female-03",
-    "male-adult-02",
-    "female-adult-07",
-    "business-male-04",
-    "female-adult-13",
-    "male-adult-16",
-    "business-female-04",
-    "male-adult-05",
-    "female-adult-05",
-    "business-male-05",
-    "female-adult-17",
-    "male-adult-20",
-    "female-adult-01",
-    "business-male-06",
-    "male-adult-10",
-    "female-adult-02",
-    "male-adult-14",
-    "business-male-07",
-    "female-adult-09",
-    "male-adult-08",
-    "female-adult-06",
-    "male-adult-12",
-    "female-adult-11",
-    "male-adult-17",
-];
-
-/// Preferred avatars for the uniformed/professional Station Agents inside booths.
-const AGENT_AVATARS: &[&str] = &[
-    "security-female-01",
-    "security-male-01",
-    "business-female-01",
-    "business-male-01",
-    "male-adult-02",
-    "female-adult-15",
-];
-
+/// The same verified resident roster serves commuters and station staff.
 pub(crate) fn commuter_pool(lib: &Library) -> Vec<(usize, u32)> {
-    resolve_pool(lib, COMMUTER_AVATARS)
-}
-
-fn resolve_pool(lib: &Library, preferred: &[&str]) -> Vec<(usize, u32)> {
-    let mut out = Vec::with_capacity(preferred.len());
-    for &wanted in preferred {
-        if let Some((pool_idx, &model_id)) = lib
-            .meta
-            .people_models
-            .iter()
-            .enumerate()
-            .find(|&(_, &m)| lib.meta.model_names.get(m as usize).map(String::as_str) == Some(wanted))
-        {
-            out.push((pool_idx, model_id));
-        }
-    }
-    if out.is_empty() {
-        out = lib.meta.people_models.iter().copied().enumerate().collect();
-    }
-    out
+    (0..lib.meta.resident_count())
+        .filter_map(|key| lib.meta.resident_pool(key))
+        .map(|pool| (pool, lib.meta.people_models[pool]))
+        .collect()
 }
 
 #[inline]
@@ -1463,7 +1397,7 @@ pub fn npc_adult_scale(lib: &Library, pool_idx: usize, avatar_slot: usize) -> f3
             return ((target_h / authored) * people) as f32;
         }
     }
-    let base = lib.meta.person_scale(pool_idx);
+    let base = lib.meta.model_scale(lib.meta.people_models[pool_idx]);
     let drawn = lib.meta.drawn_height(pool_idx);
     if drawn.is_finite() && drawn > 0.5 {
         (base * (target_h / drawn).max(1.0)) as f32
@@ -1613,11 +1547,10 @@ impl SubwayRoster {
                 }).collect()
             })
         });
-        if lib.meta.people_models.is_empty() {
+        if lib.meta.resident_count() == 0 {
             return;
         }
-        let commuters = commuter_pool(lib);
-        let agents = resolve_pool(lib, AGENT_AVATARS);
+        let pool = commuter_pool(lib);
         let mo = &lib.meta.motion;
         out.reserve(self.routes.len() + 12);
 
@@ -1633,7 +1566,6 @@ impl SubwayRoster {
             if s.speed_mps <= 0.1 && cannot_sit(mo, s.pose) {
                 continue; // no one is better than one standing in a bench
             }
-            let pool = if route.is_agent { &agents } else { &commuters };
             let (pool_idx, model_id) = pool[route.avatar_slot % pool.len()];
             let scale = npc_adult_scale(lib, pool_idx, route.avatar_slot);
             let phase_off = fract(route.avatar_slot as f64 * 0.3719);
@@ -4058,7 +3990,7 @@ impl SubwayLife {
     /// Emit live animated underground commuter & station-agent `GpuAgent` instances.
     /// Returns empty Vec outside `ACTIVE_RADIUS_M` (zero GPU/CPU cost elsewhere in SF).
     pub fn commuter_agents(&self, lib: &Library, focus_xz: [f64; 2]) -> Vec<GpuAgent> {
-        if !self.is_near(focus_xz) || lib.meta.people_models.is_empty() {
+        if !self.is_near(focus_xz) || lib.meta.resident_count() == 0 {
             return Vec::new();
         }
         let mut out = Vec::with_capacity(self.roster.commuter_count() + 12);

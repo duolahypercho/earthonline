@@ -378,12 +378,10 @@ mod tests {
         let scale = eo_data::groundscale::people();
         let climb = Climb { edge, outward, brace: edge + outward * (f64::from(occupants::climb::BOARDING_GRIP_DEPTH) * scale) };
         let from = (gate + outward * 1.20).with_y(-0.40);
-        let source = PeopleSource::from_env();
-        if matches!(source, PeopleSource::Off) { return; }
-        let lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &source,
-            CookOptions { vehicle_poses: true, ..Default::default() }).unwrap();
+        let Some(lib) = crate::corridor_life::test_residents(&repo,
+            CookOptions { vehicle_poses: true, ..Default::default() }) else { return };
         let yaw = yaw_of(-outward, 0.0);
-        let mut person = GpuAgent { model: lib.meta.player_model, rot: glam::Quat::from_rotation_y(yaw as f32).to_array(), scale: scale as f32, ..Default::default() };
+        let mut person = GpuAgent { model: lib.meta.player_model, rot: glam::Quat::from_rotation_y(yaw as f32).to_array(), scale: lib.meta.model_scale(lib.meta.player_model) as f32, ..Default::default() };
         let mut lowest_crossing = (f64::INFINITY, 0, "");
         let (mut supported, mut longest_support) = (0, 0);
         for tick in 0..=103 {

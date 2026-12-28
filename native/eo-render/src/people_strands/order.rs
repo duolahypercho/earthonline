@@ -10,8 +10,12 @@ pub(super) const SECTIONS: u32 = 4;
 const LANES: u32 = 256;
 const BUCKETS: u32 = 128;
 pub(super) const MAX_SECTIONS: u32 = STRAND_SIM_VERT_CAP / KNOTS * SECTIONS;
-const MAX_ROWS: u32 = MAX_SECTIONS.div_ceil(LANES);
-const SCRATCH_WORDS: u32 = (MAX_ROWS + 1) * BUCKETS + MAX_ROWS * (LANES / 4);
+const fn scratch_words(sections: u32) -> u32 {
+    let rows = sections.div_ceil(LANES);
+    (rows + 1) * BUCKETS + rows * (LANES / 4)
+}
+#[cfg(test)]
+const SCRATCH_WORDS: u32 = scratch_words(MAX_SECTIONS);
 const _: () = assert!(STRAND_MAX_JOBS <= 256 && MAX_SECTIONS < 1 << 24);
 
 #[repr(C)]
@@ -62,10 +66,11 @@ impl Order {
             size_of::<Params>() as u32 / 4,
             U::UNIFORM | U::COPY_DST,
         );
-        let scratch = buffer("groom-order-prefix", SCRATCH_WORDS, U::STORAGE);
+        let sections = ((live.size() / 32) as u32 / KNOTS * SECTIONS).clamp(SECTIONS, MAX_SECTIONS);
+        let scratch = buffer("groom-order-prefix", scratch_words(sections), U::STORAGE);
         let stream = buffer(
             "groom-order-stream",
-            MAX_SECTIONS,
+            sections,
             U::STORAGE | U::VERTEX | U::COPY_SRC,
         );
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -125,7 +130,7 @@ impl Order {
     }
 
     pub(super) fn bytes(&self) -> u64 {
-        self.stream.size() + self.params.size() + u64::from(SCRATCH_WORDS) * 4
+        self.stream.size() + self.params.size() + u64::from(scratch_words((self.stream.size() / 4) as u32)) * 4
     }
 
     pub(super) fn prepare(
