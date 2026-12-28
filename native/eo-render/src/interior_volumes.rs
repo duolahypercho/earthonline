@@ -592,7 +592,22 @@ mod tests {
         assert!(lamp_shares_space(&all, pavement, porch, true));
         assert!(lamp_shares_space(&all, pavement, street, false));
         let shader = crate::wgsl!("sky_light.wgsl");
-        assert!(shader.contains("!iv_lamp_shares(lamp_room, lamp_air, li.pos,"));
+        assert!(shader.contains("!iv_lamp_shares(lamp_room, lamp_parts, lamp_air, li.pos,"));
+    }
+
+    /// The rooms' boxes are read after a lamp's cheap tests, and a surface asks for its room's parts
+    /// once, not once a lamp: 30 boxes and 64 lamps a pixel took a station hall to 260 ms a frame.
+    #[test]
+    fn a_lamp_loop_reads_the_rooms_boxes_last_and_the_parts_once() {
+        const { assert!(MAX_INTERIOR_VOLUMES <= 32) }; // a bit each
+        let s = crate::wgsl!("sky_light.wgsl");
+        let at = |t: &str| s.find(t).unwrap_or_else(|| panic!("{t}"));
+        let gate = at("!iv_lamp_shares(lamp_room, lamp_parts,");
+        assert!(at("if (d2_raw >= r_max * r_max) {") < gate && at("if (!is_neon && dot(n, d) <= 0.0) {") < gate);
+        assert_eq!(s.matches("iv_room_parts(").count(), 1);
+        let shader = crate::wgsl!("interior_volumes.wgsl");
+        let body = shader.split("fn iv_lamp_shares(").nth(1).unwrap().split("\n}").next().unwrap();
+        assert!(!body.contains("iv_count()") && !body.contains("iv_same_room("), "no walk over every box a lamp");
     }
 
     /// A wall on the edge of its room's box: rounding alone (a tenth of a millimetre) must not decide

@@ -851,7 +851,11 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:INTERIOR_VOLUMES+
     var lamp_room = -1; // (`--true-sources`) the sealed room this surface is in
     let lamp_air = iv_air(world, n);
-    if (TRUE_SOURCES) { lamp_room = iv_room_at(lamp_air); }
+    var lamp_parts = 0u;
+    if (TRUE_SOURCES) {
+        lamp_room = iv_room_at(lamp_air);
+        lamp_parts = iv_room_parts(lamp_room, lamp_air);
+    }
 // sf:end
 // sf:PT_RESTIR_DI+
     let di_loop_count = select(count, 0u, sky_restir_direct_scale <= 0.001);
@@ -863,12 +867,6 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:GARAGE_LIGHTS+
         if (li.kind == GL_DECK_KIND) {
             gl_deck = max(gl_deck, gl_deck_e(li, world, n));
-            continue;
-        }
-// sf:end
-// sf:INTERIOR_VOLUMES+
-        // (`--true-sources`) a lamp lights its own space: no light through a wall
-        if (TRUE_SOURCES && !iv_lamp_shares(lamp_room, lamp_air, li.pos, (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.0)) {
             continue;
         }
 // sf:end
@@ -922,6 +920,13 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
         let ca = dot(-l, li.dir);
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
         if ((li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.0 && ca <= li.cos_outer) {
+            continue;
+        }
+// sf:end
+// sf:INTERIOR_VOLUMES+
+        // (`--true-sources`) a lamp lights its own space: no light through a wall
+        // (after the cheap tests: this one reads the rooms' boxes)
+        if (TRUE_SOURCES && !iv_lamp_shares(lamp_room, lamp_parts, lamp_air, li.pos, (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.0)) {
             continue;
         }
 // sf:end
