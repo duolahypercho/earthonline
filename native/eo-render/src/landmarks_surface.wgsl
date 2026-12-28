@@ -6118,7 +6118,9 @@ fn lm_rule_light(m: Material, world: vec3<f32>, n: vec3<f32>, fx: f32, fy: f32) 
     let bay = module_m * max(1.0, round(2.2 / module_m));
     let front = WlFace(bay, clamp(r0.y, 2.8, 6.0), clamp(1.0 - r0.z, 0.12, 0.5), false);
     // (the caller's glass mask draws the piers itself while a module is over two pixels)
-    let rule = wl_far_light_of(group, n, world, true, fx, fy, look.rooms_env, look.rooms_work, front, smoothstep(0.4, 0.8, fx / module_m));
+    // (`--one-window-rule`) storeys counted from the facade's own foot, as its glass is drawn
+    let at = world - vec3<f32>(0.0, select(0.0, m.thin_absorption, OW_ON), 0.0);
+    let rule = wl_far_light_of(group, n, at, true, fx, fy, look.rooms_env, look.rooms_work, front, smoothstep(0.4, 0.8, fx / module_m));
     if (!PN_ON) {
         return rule;
     }
