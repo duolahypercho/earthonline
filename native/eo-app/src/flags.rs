@@ -427,6 +427,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--true-glass".into(), "--no-true-glass".into()));
     registered.insert(("--city-lights".into(), "--no-city-lights".into()));
     registered.insert(("--stable-light-list".into(), "--no-stable-light-list".into()));
+    registered.insert(("--true-sources".into(), "--no-true-sources".into()));
     registered.insert(("--true-floods".into(), "--no-true-floods".into()));
     registered.insert(("--far-lamp-light".into(), "--no-far-lamp-light".into()));
     registered.insert(("--deep-fins".into(), "--no-deep-fins".into()));

@@ -1450,6 +1450,8 @@ pub struct PropsRuntime {
     /// (`--npc-life`) The legal kerb stalls residents' cars hold: the parked cars
     /// planned in them are left out, so live and static cars never overlap. Empty without it.
     occupied_stalls: HashSet<u64>,
+    /// Where the player's cars were put (corners in plan): no parked car stands there.
+    stand_down: Vec<[[f64; 2]; 4]>,
     /// Slots emptied by the player, retained across tile eviction and camera cuts.
     taken_parked: HashSet<u64>,
     /// (`--gas-station`) Grounded fueling/charging station vehicles (empty unless `--gas-station`).
@@ -1683,6 +1685,7 @@ impl PropsRuntime {
             parked_cam: None,
             parked_dirty: true,
             occupied_stalls: HashSet::new(),
+            stand_down: Vec::new(),
             taken_parked: HashSet::new(),
             gas_station_cars: vec![],
             parked: vec![],
@@ -3316,6 +3319,13 @@ impl PropsRuntime {
 
     /// (`--npc-life`) The legal kerb stalls residents' cars hold now; the parked
     /// cars are rebuilt only when the set changes (never without the switch).
+    /// The player's car is put at (x, z) heading `yaw`, `length` by `width` m: the parked cars in
+    /// that place stand down, drawn and solid, for the run.
+    pub fn stand_down(&mut self, x: f64, z: f64, yaw: f64, length: f64, width: f64) {
+        self.stand_down.push(eo_props::parking_rules::vehicle_footprint(length, width, x, z, yaw, 0.4));
+        self.parked_dirty = true;
+    }
+
     pub fn set_occupied_stalls(&mut self, stalls: &HashSet<u64>) {
         if self.occupied_stalls != *stalls {
             self.occupied_stalls.clone_from(stalls);
@@ -3370,6 +3380,13 @@ impl PropsRuntime {
                     let c = &g.car;
                     if !self.occupied_stalls.is_empty() && self.occupied_stalls.contains(&c.stall_id) {
                         continue; // (`--npc-life`) a resident's car holds this stall
+                    }
+                    if !self.stand_down.is_empty() {
+                        // (a parked car's size, taken generously)
+                        let there = eo_props::parking_rules::vehicle_footprint(4.9, 2.0, c.pos[0], c.pos[2], c.yaw, 0.0);
+                        if self.stand_down.iter().any(|put| eo_props::parking_rules::quads_overlap(put, &there)) {
+                            continue;
+                        }
                     }
                     let d = ((c.pos[0] - eye.x as f64).powi(2) + (c.pos[2] - eye.z as f64).powi(2)).sqrt();
                     if d <= far {

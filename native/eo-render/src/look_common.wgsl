@@ -6,6 +6,9 @@
 // coastal-heat dome grade); every sun-only term is computed on the CPU
 // (eo-look) and arrives in `look`.
 
+// (`--true-sources`, true_sources.rs) set where this file is composed
+const TRUE_SOURCES: bool = false;
+
 struct Look {
     // xyz toward the key light, w shadow strength (0..1)
     key_dir: vec4<f32>,
@@ -142,6 +145,8 @@ struct Look {
     // 59-62 sun tile size, axes and clip origins. 63-70 packed page addresses.
     // 71-82 (`--real-windows`) the kinds of window glass (glass_types.rs), two rows each.
     // 83-84 (`--open-windows`, `--insect-screens`) the shares that are open and screened (window_openings.rs).
+    // (`--true-sources`, true_sources.rs) x 1 with every source out (`lights_out`), y the switch
+    sources: vec4<f32>,
     lx: array<vec4<f32>, 112>,
 };
 
