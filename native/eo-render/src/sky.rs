@@ -1568,6 +1568,28 @@ fn shadow_sources_on(lights: bool, ordinary: bool, lamp_maps: bool, interior: Op
     lights && (ordinary || (lamp_maps && interior.is_some_and(|s| s.live)))
 }
 
+/// The agents as the light gather has them: how many the last frame had, and the bind group with
+/// their buffers. The frame's numbers are written before the group is, so a group that waits to be
+/// built again must leave the count standing: with both gone, every car's lights went out for a
+/// frame each time a street tile brought its windows' lights.
+struct AgentsBound<G> {
+    count: Option<u32>,
+    group: Option<G>,
+}
+
+impl<G> Default for AgentsBound<G> {
+    fn default() -> Self {
+        Self { count: None, group: None }
+    }
+}
+
+impl<G> AgentsBound<G> {
+    /// Another buffer of the group changed: built again when the agents are bound next.
+    fn stale(&mut self) {
+        self.group = None;
+    }
+}
+
 struct State {
     opts: SkyOptions,
     /// Regional water reads this frame's sky before the volume pass.
@@ -1642,7 +1664,7 @@ struct State {
     // can be outside the camera gather while still illuminating a traced hit.
     transport: Option<SourceTransport>,
     exposure: f64,
-    agents_bg: Option<(u32, wgpu::BindGroup)>,
+    agents_bg: AgentsBound<wgpu::BindGroup>,
     /// The depth texture usable by the passes after the city (single-sample, bindable).
     depth_ok: bool,
     weather_cache: Option<(f64, eo_sky::WeatherState)>,
@@ -2756,7 +2778,7 @@ impl SkyGpu {
                 terms: None,
                 transport: None,
                 exposure: 1.0,
-                agents_bg: None,
+                agents_bg: AgentsBound::default(),
                 depth_ok: false,
                 weather_cache: None,
                 continuous: None,
@@ -3539,7 +3561,7 @@ impl SkyGpu {
             s.props = props.map(|(a, b)| (a.clone(), b.clone()));
             // The light bind groups carry them: built again.
             s.lights_bg0 = None;
-            s.agents_bg = None;
+            s.agents_bg.stale();
         }
     }
 
@@ -3605,7 +3627,7 @@ impl SkyGpu {
         });
         // The light bind groups carry them: built again.
         s.lights_bg0 = None;
-        s.agents_bg = None;
+        s.agents_bg.stale();
     }
 
     /// (`--lamp-kinds`) whether a resident props tile holds a bore's lamp; a frame late at most.
@@ -4521,7 +4543,7 @@ impl SkyGpu {
             [u.lights[1], u.lights[2], u.lights[3], if o.lights { CLUSTER_CAP } else { 0 }],
         );
         // The lights' scales: candela -> irradiance units, on with the lamps.
-        let agents = s.agents_bg.as_ref().map(|a| a.0).unwrap_or(0);
+        let agents = s.agents_bg.count.unwrap_or(0);
         // The props lamps carry the JS practical's intensity in the JS's light
         // units, which are this rig's (only the lamps' clock and the twilight
         // scale, `lamp_k` over the night's units per lux, apply); their pools
@@ -4587,7 +4609,7 @@ impl SkyGpu {
             0.0
         };
         let p = LtParams {
-            counts: [self.lamp_count.load(Ordering::Relaxed) + self.signal_count.load(Ordering::Relaxed), agents, FRAME_LIGHT_CAP, (s.agents_bg.is_some()) as u32],
+            counts: [self.lamp_count.load(Ordering::Relaxed) + self.signal_count.load(Ordering::Relaxed), agents, FRAME_LIGHT_CAP, s.agents_bg.count.is_some() as u32],
             // (z: `--lamp-streaks`, the cars' rear lamps' units per candela; under `--photoreal`
             // also active in daytime rain/drizzle via calibrated `day_k` so wet asphalt reflects
             // moving traffic's crimson brake/tail lamps)
@@ -4667,14 +4689,13 @@ impl SkyGpu {
     pub(crate) fn bind_agents(&self, agents: Option<(&wgpu::Buffer, &wgpu::Buffer, u32)>) {
         let mut s = self.state.lock().unwrap();
         match agents {
-            Some((ab, mb, n)) => match s.agents_bg.as_mut() {
-                Some(a) => a.0 = n,
-                None => {
-                    let bg = self.lights_bg(Some((ab, mb)), s.props.as_ref(), s.shops.as_ref().map(|x| &x.0));
-                    s.agents_bg = Some((n, bg));
+            Some((ab, mb, n)) => {
+                if s.agents_bg.group.is_none() {
+                    s.agents_bg.group = Some(self.lights_bg(Some((ab, mb)), s.props.as_ref(), s.shops.as_ref().map(|x| &x.0)));
                 }
-            },
-            None => s.agents_bg = None,
+                s.agents_bg.count = Some(n);
+            }
+            None => s.agents_bg = AgentsBound::default(),
         }
     }
 
@@ -4839,14 +4860,13 @@ impl SkyGpu {
         if !on {
             return;
         }
-        if s.agents_bg.is_none() && s.lights_bg0.is_none() {
+        if s.agents_bg.group.is_none() && s.lights_bg0.is_none() {
             s.lights_bg0 = Some(self.lights_bg(None, s.props.as_ref(), s.shops.as_ref().map(|x| &x.0)));
         }
-        let bg = match &s.agents_bg {
-            Some((_, bg)) => bg,
-            None => s.lights_bg0.as_ref().unwrap(),
+        let (bg, agents) = match &s.agents_bg.group {
+            Some(bg) => (bg, s.agents_bg.count.unwrap_or(0)),
+            None => (s.lights_bg0.as_ref().unwrap(), 0),
         };
-        let agents = s.agents_bg.as_ref().map(|a| a.0).unwrap_or(0);
         pass.set_bind_group(0, bg, &[]);
         let lamps = self.lamp_count.load(Ordering::Relaxed) + self.signal_count.load(Ordering::Relaxed); // (`--signal-spill`: its lenses after the lamps)
         if lamps > 0 {
@@ -5836,6 +5856,19 @@ pub fn glare_params(out_h: u32) -> [f32; 4] {
 
 pub fn weather_key(w: &eo_sky::WeatherState) -> (i64, i64, i64) {
     ((w.severity * 50.0).round() as i64, (w.wetness * 50.0).round() as i64, w.kind as i64)
+}
+
+#[cfg(test)]
+mod agents_bound_tests {
+    /// New window lights or a new props tile leave the cars in the frame's light numbers.
+    #[test]
+    fn a_group_to_be_built_again_keeps_the_agents_count() {
+        let mut b = super::AgentsBound { count: Some(212), group: Some(()) };
+        b.stale();
+        assert_eq!((b.count, b.group), (Some(212), None));
+        let sky = include_str!("sky.rs");
+        assert!(!sky.contains(concat!("agents_bg", " = None")), "nothing but the agents' own absence takes the count away");
+    }
 }
 
 #[cfg(test)]
