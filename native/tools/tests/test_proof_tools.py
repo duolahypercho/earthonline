@@ -483,6 +483,15 @@ pub fn read(arg: &str) -> bool {
             self.assertIn("inactive", registry.launch_changes(base, rebuilt)["qa-module"])
             self.assertIn("inactive", registry.launch_changes(rebuilt, base)["qa-module"])
             del rebuilt["launch"]["inactive"]
+            for key, value in [
+                ("mode_requirements", {"net": {"inactive_reason": "The server owns this action."}}),
+                ("implied_by", ["qa-apron"]),
+            ]:
+                rebuilt["launch"][key] = {"qa-module": value}
+                for before, after in ((base, rebuilt), (rebuilt, base)):
+                    self.assertEqual(registry.launch_changes(before, after)["qa-module"], {key})
+                    self.assertTrue(any("qa-module" in error for error in registry.review_errors(before, after, [], [])))
+                del rebuilt["launch"][key]
             rebuilt["launch"]["profiles"]["play"]["resolved"]["qa-module"] = False
             self.assertIn("play", registry.launch_changes(base, rebuilt)["qa-module"])
             invalid = [{"features": ["qa-module"], "owner": "eo-app", "decision": "experimental"}]

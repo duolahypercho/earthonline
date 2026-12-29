@@ -282,7 +282,7 @@
     ],
     "owner": "eo-audio",
     "decision": "conditional",
-    "condition": "The sound bank and a nearby animal are available and audio is enabled.",
+    "condition": "The sound bank and a nearby animal are available and audio is enabled. Connected play opens only the car radio.",
     "reason": "The mixer follows animal motion and avoids duplicate takeoff sounds.",
     "test": "native/eo-audio/src/animals.rs#a_flock_going_up_claps_once_and_whirrs_while_it_flies"
   },
@@ -404,7 +404,7 @@
     ],
     "owner": "eo-app",
     "decision": "optional",
-    "condition": "",
+    "condition": "Local play supports audio guidance. The connected client opens only the car radio.",
     "reason": "Audio guidance is a player choice and has its own mixer settings.",
     "test": "native/eo-app/src/play.rs#audio_cues_are_off_in_play_and_every_tier_until_asked_for"
   },
@@ -613,7 +613,6 @@
     "features": [
       "beach-marks",
       "deck-wear",
-      "garage-aprons",
       "iron-covers",
       "kerb-marks",
       "pave-wear",
@@ -1365,7 +1364,6 @@
   {
     "features": [
       "canopy-light",
-      "canopy-shade",
       "crown-shade"
     ],
     "owner": "eo-render",
@@ -1373,6 +1371,16 @@
     "condition": "Compare a thick crown with an isolated tree and a covered walkway.",
     "reason": "Leaf transmission affects both tree light and ground shadows.",
     "test": "native/eo-render/src/crown_shade.rs#crown_shade_cuts_the_sun_through_deep_leaves_and_the_limbs"
+  },
+  {
+    "features": [
+      "canopy-shade"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Check shade under both a thick crown and an isolated tree with measured optics disabled and enabled.",
+    "reason": "Measured crown optics can be disabled independently of the tree lighting pass.",
+    "test": "native/eo-app/src/switch_census/activation.rs#launch_overrides_separate_the_shared_look_and_tree_occlusion_layers"
   },
   {
     "features": [
@@ -2019,7 +2027,7 @@
     "decision": "conditional",
     "condition": "Requires the corresponding camera postprocessing path.",
     "reason": "The camera profile supplies the combined lens settings.",
-    "test": "native/eo-app/src/main.rs#all_26_canonical_feature_groups_parse_and_expand"
+    "test": "native/eo-app/src/switch_census/activation.rs#each_launch_builds_the_camera_mask_and_obeys_its_disable_switch"
   },
   {
     "features": [
@@ -2860,7 +2868,7 @@
     ],
     "owner": "eo-sim",
     "decision": "experimental",
-    "condition": "Observe roosting, takeoff and travel across streamed cells.",
+    "condition": "Observe roosting, takeoff and travel across streamed cells. The connected server has no flock simulation.",
     "reason": "The population depends on suitable habitat.",
     "test": "native/eo-sim/tests/fauna.rs#crows_spawn_only_in_crow_habitat_roost_in_trees_and_fly_patrols"
   },
@@ -3123,7 +3131,7 @@
     ],
     "owner": "eo-app",
     "decision": "conditional",
-    "condition": "A resident is walking a dog.",
+    "condition": "A resident is walking a dog. Dog contacts require local play.",
     "reason": "Dogs use contact and lead tension during play.",
     "test": "native/eo-app/src/play.rs#dog_physics_is_on_by_default_in_play_with_kill_switch"
   },
@@ -3540,7 +3548,7 @@
     ],
     "owner": "eo-render",
     "decision": "conditional",
-    "condition": "Requires distant land with hill cover and canopy data.",
+    "condition": "Requires distant land with hill cover and canopy data. The bare launch also needs foliage lighting.",
     "reason": "The far tree layer follows the distant terrain and vegetation controls.",
     "test": "native/eo-app/src/switch_census/activation.rs#sky_scans_and_terrain_stay_disabled_after_presets_and_saved_settings"
   },
@@ -4168,6 +4176,16 @@
   },
   {
     "features": [
+      "garage-aprons"
+    ],
+    "owner": "eo-street",
+    "decision": "experimental",
+    "condition": "Check driveway alignment, the access path and the parking exclusion with cuts both requested and implied.",
+    "reason": "The poured apron follows the garage opening and requires its matching street cut.",
+    "test": "native/eo-app/src/switch_census/activation.rs#the_report_distinguishes_connected_authority_from_selectable_render_layers"
+  },
+  {
+    "features": [
       "garage-arrows",
       "garage-bays",
       "garage-ceiling",
@@ -4288,7 +4306,7 @@
     ],
     "owner": "eo-app",
     "decision": "conditional",
-    "condition": "The map supplies a station site.",
+    "condition": "The map supplies a station site. The station is available in local play.",
     "reason": "The native fuel station has a site plan with collision inside its lot.",
     "test": "native/eo-app/src/gas_station.rs#the_collision_boxes_stand_inside_the_lot"
   },
@@ -4799,7 +4817,7 @@
     ],
     "owner": "eo-app",
     "decision": "conditional",
-    "condition": "Requires a nearby actor, its registered resources and the matching renderer path.",
+    "condition": "Requires a nearby actor, its registered resources and the matching renderer path. Connected play requires a fitted actor or crowd pack with live poses, detailed heads, high quality hair and portraits.",
     "reason": "The hero preset selects poses, facial movement, skin, eyes, hair, cloth and the lighting probe. Each part retains its override.",
     "test": "native/eo-app/src/play/play_look_tests.rs#play_look_enables_npc_hero_by_default_with_kill_switches"
   },
@@ -5408,7 +5426,7 @@
     ],
     "owner": "eo-player",
     "decision": "optional",
-    "condition": "",
+    "condition": "The connected server applies jump input directly.",
     "reason": "Buffered jumps change movement timing. Keep them under player control.",
     "test": "native/eo-player/tests/jump_assist.rs#jump_assist_buffer_jumps_on_landing_100_ms_early_and_not_250_ms"
   },
@@ -7134,15 +7152,13 @@
   },
   {
     "features": [
-      "npc-behavior",
-      "npc-live-motion",
-      "npc-realism"
+      "npc-behavior"
     ],
     "owner": "eo-app",
     "decision": "experimental",
-    "condition": "Check identity, scene transitions and contacts with both optional services off.",
-    "reason": "Resident routines and motion need to stay consistent across loaded districts.",
-    "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
+    "condition": "Check identity, scene transitions and contacts with both optional services off. Keep local decisions off when following server snapshots.",
+    "reason": "Resident decisions apply to the local simulation. The server supplies movement and actions in connected play.",
+    "test": "native/eo-app/src/switch_census/activation.rs#the_report_distinguishes_connected_authority_from_selectable_render_layers"
   },
   {
     "features": [
@@ -7150,7 +7166,7 @@
     ],
     "owner": "eo-app",
     "decision": "conditional",
-    "condition": "Requires a live pose with a carried object.",
+    "condition": "Requires a live pose with a carried object. Connected play requires a fitted actor or crowd pack with live poses, detailed heads, high quality hair and portraits.",
     "reason": "A carried item follows its hand through the shared pose stream.",
     "test": "native/eo-app/src/quality.rs#npc_carry_grip_requires_live_poses_and_rolls_back"
   },
@@ -7171,7 +7187,7 @@
     ],
     "owner": "eo-app",
     "decision": "normal",
-    "condition": "",
+    "condition": "Connected play requires daily routines for residents and an active resident population for dogs.",
     "reason": "The resident simulation and dog population follow the normal play profile. Actor counts depend on the scene.",
     "test": "native/eo-app/src/switch_census/activation.rs#resident_reports_follow_actor_inputs_and_camera_overrides"
   },
@@ -7201,9 +7217,20 @@
     ],
     "owner": "eo-app",
     "decision": "normal",
-    "condition": "",
+    "condition": "The connected server controls traffic and walkers.",
     "reason": "Daily life enables interactions with pedestrians in local play. The explicit disable wins.",
     "test": "native/eo-app/src/play.rs#daily_walk_enables_interactions_without_changing_other_presets"
+  },
+  {
+    "features": [
+      "npc-live-motion",
+      "npc-realism"
+    ],
+    "owner": "eo-app",
+    "decision": "experimental",
+    "condition": "Check identity, scene transitions and contacts with both optional services off. Connected play requires a fitted actor or crowd pack with live poses, detailed heads, high quality hair and portraits.",
+    "reason": "Resident routines and motion need to stay consistent across loaded districts.",
+    "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
   },
   {
     "features": [
@@ -7213,7 +7240,7 @@
     ],
     "owner": "eo-app",
     "decision": "optional",
-    "condition": "",
+    "condition": "Local play can run stories and dialogue. Connected clients can use the portrait motion and realism layers only.",
     "reason": "Resident stories and dialogue are separate selections. The bundle also requests voice so keep it explicit.",
     "test": "native/eo-app/src/agents.rs#npc_living_region_config_wires_stories_and_raw_dialogue"
   },
@@ -7223,7 +7250,7 @@
     ],
     "owner": "eo-app",
     "decision": "optional",
-    "condition": "",
+    "condition": "Requires the selected model in local play. The connected client takes resident decisions from the server.",
     "reason": "Inference requires an explicit request. Neither a new profile nor installing a model should start it.",
     "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
   },
@@ -7233,7 +7260,7 @@
     ],
     "owner": "eo-app",
     "decision": "optional",
-    "condition": "",
+    "condition": "Requires a local voice service. A connected client takes resident actions from the server.",
     "reason": "Keep speech output explicit and preserve the silent path when a voice pack is absent.",
     "test": "native/eo-app/src/audio.rs#npc_living_voice_feed_streams_live_place_density_to_runtime"
   },
@@ -8104,7 +8131,7 @@
     ],
     "owner": "eo-app",
     "decision": "conditional",
-    "condition": "Both require a live head. The eye chart also requires eye shading.",
+    "condition": "Both require a live head. The eye chart also requires eye shading. Connected play requires a fitted actor or crowd pack with live poses, detailed heads, high quality hair and portraits.",
     "reason": "The near face receives detailed eye shading and local shadows.",
     "test": "native/eo-app/src/switch_census/activation.rs#resident_reports_follow_actor_inputs_and_camera_overrides"
   },
@@ -8174,7 +8201,7 @@
     ],
     "owner": "eo-app",
     "decision": "conditional",
-    "condition": "Requires live poses, the detailed head and hair. A missing fitted asset leaves the reference face available.",
+    "condition": "Requires live poses, the detailed head and hair. A missing fitted asset leaves the reference face available. Connected play requires a fitted actor or crowd pack with live poses, detailed heads, high quality hair and portraits.",
     "reason": "A fitted face uses the same head and hair in the street and in close views.",
     "test": "native/eo-app/src/quality.rs#people_portrait_preserves_the_play_look_and_needs_live_head_and_hair"
   },
@@ -8224,7 +8251,7 @@
     ],
     "owner": "eo-app",
     "decision": "conditional",
-    "condition": "Requires a compatible outfit and live pose.",
+    "condition": "Requires a compatible outfit and live pose. Connected play requires a fitted actor or crowd pack with live poses, detailed heads, high quality hair and portraits.",
     "reason": "Fitted clothing follows live joints.",
     "test": "native/eo-app/src/quality.rs#people_wardrobe_requires_live_pose_and_keeps_normal_hero_masks"
   },
@@ -8398,7 +8425,7 @@
     ],
     "owner": "eo-app",
     "decision": "experimental",
-    "condition": "Check feeding sites, escape and returning to the same block.",
+    "condition": "Check feeding sites, escape and returning to the same block. The connected server has no flock simulation.",
     "reason": "Resident birds need suitable surfaces and separation from walkers.",
     "test": "native/eo-app/src/fauna.rs#the_habitat_scores_where_pigeons_live_and_not_in_woodland"
   },
@@ -8781,7 +8808,7 @@
     ],
     "owner": "eo-render",
     "decision": "optional",
-    "condition": "",
+    "condition": "Connected play requires a fitted actor or crowd pack with live poses, detailed heads, high quality hair and portraits.",
     "reason": "The portrait camera can select a shallow focus plane independently of the play camera.",
     "test": "native/eo-render/tests/people_hero.rs#phase1_gpu_strands_probe_and_portrait_dof_run_cleanly_on_metal"
   },
@@ -9449,7 +9476,7 @@
     "decision": "conditional",
     "condition": "Ocean life, reef and coastal habitat are active.",
     "reason": "The rocky reef group controls its rocks, kelp, materials and canopy lighting together.",
-    "test": "native/eo-app/src/switch_census/activation.rs#coastal_controls_follow_local_terrain_and_the_shared_water_mask"
+    "test": "native/eo-app/src/switch_census/activation.rs#the_title_and_play_build_the_same_reef_with_the_same_layer_exclusions"
   },
   {
     "features": [
@@ -10234,7 +10261,7 @@
     ],
     "owner": "eo-street",
     "decision": "conditional",
-    "condition": "Requires the station forecourt and its surveyed approaches.",
+    "condition": "Requires the station forecourt and its surveyed approaches. The forecourt is available in local play.",
     "reason": "Surveyed commercial openings supply kerb cuts and exclusions to both the city and starter parking.",
     "test": "native/eo-street/src/driveway/tests.rs#site_driveway_cuts_standard_two_way_opening_and_yields_overlapping_service_stub"
   },
@@ -10588,7 +10615,7 @@
     ],
     "owner": "eo-app",
     "decision": "conditional",
-    "condition": "Requires live poses, a detailed head, hair shading and a strand asset.",
+    "condition": "Requires live poses, a detailed head, hair shading and a strand asset. Connected play requires a fitted actor or crowd pack with live poses, detailed heads, high quality hair and portraits.",
     "reason": "The portrait path can order individual strands relative to the camera.",
     "test": "native/eo-app/src/quality.rs#portrait_order_needs_live_hair_and_restores_unsorted_draw"
   },
@@ -11014,7 +11041,7 @@
     ],
     "owner": "eo-app",
     "decision": "conditional",
-    "condition": "Requires the mapped store and its verified interior manifest.",
+    "condition": "Requires the mapped store and its verified interior manifest. The store is available in local play.",
     "reason": "The furnished store loads its verified interior through the shared asset path.",
     "test": "native/eo-app/src/supermarket.rs#supermarket_load_verifies_on_disk_manifest_and_append"
   },
@@ -11536,7 +11563,7 @@
     "decision": "conditional",
     "condition": "Requires tree shadows and an eligible view.",
     "reason": "Near shadow cascades can use a middle level of tree detail.",
-    "test": "native/eo-app/src/flags.rs#rendering_inventory_includes_live_rail_and_launch_indirect_lighting"
+    "test": "native/eo-app/src/switch_census/activation.rs#room_and_tree_choices_reach_the_title_and_connected_renderers"
   },
   {
     "features": [
@@ -11929,7 +11956,7 @@
     ],
     "owner": "eo-agents",
     "decision": "conditional",
-    "condition": "Requires agents and an occupied seat. Empty seats and missing actors remain empty.",
+    "condition": "Requires agents and an occupied seat. Empty seats and missing actors remain empty. In connected play, enable daily routines to receive the resident cast.",
     "reason": "An occupant keeps the identity of the pedestrian entering the vehicle.",
     "test": "native/eo-agents/tests/vehicle_occupants.rs#the_same_resident_walks_reaches_and_sits_in_the_authored_seat"
   },

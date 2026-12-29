@@ -1088,6 +1088,19 @@ mod tests {
                 assert_eq!(client["resolved"][name], false, "{name}");
                 assert!(client["controls"][name]["inactive_reason"].as_str().is_some_and(|reason| !reason.is_empty()));
             }
+            // Check each request alone. A preset could otherwise turn another
+            // request back off and conceal a client-side simulation.
+            for name in [
+                "animal-sounds", "audio-cues", "crows", "gas-station", "jump-assist",
+                "npc-behavior", "npc-living", "npc-llm-mind", "npc-raw-dialogue",
+                "npc-stories", "npc-voice", "pigeons", "site-driveways", "supermarket",
+            ] {
+                let single = read(&format!("--connect local --{name}"));
+                assert_eq!(single["resolved"][name], false, "{name}");
+                assert!(single["controls"][name]["inactive_reason"]
+                    .as_str()
+                    .is_some_and(|reason| !reason.is_empty()), "{name}");
+            }
             assert_eq!(client["controls"]["vehicle-occupants"]["requires"], json!(["npc-daily"]));
             assert_eq!(client["controls"]["people-portrait"]["requires_any"], json!(["metahuman-actor", "metahuman-crowd"]));
             let play = read("--play --world-defaults --no-street-dress");

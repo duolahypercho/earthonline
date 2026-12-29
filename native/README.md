@@ -1289,6 +1289,17 @@ An absent value means the engine has no launch reading for it. A false
 value means the selected mode turned it off. The renderer and simulation
 report what actually ran through `earth_features`.
 
+In the launch report, `controls` shows which forms the selected parser
+accepts. A control can have an `inactive_reason` in that mode. For example,
+the server controls jumping in connected play. A client's jump assist
+cannot change the server's movement rules. The control's `requires`
+and `requires_any` add mode requirements to the shared prerequisites.
+Connected portraits need a live pose, a detailed head and hair, and an
+installed actor or crowd pack. The `implied_by` list explains settings
+that another feature keeps on. Garage aprons, for example, need a street
+cut even when `--no-street-dress` is set. To test the street without the
+cuts, also pass `--no-garage-aprons`.
+
 Put the mode first and include the switches you want to check. For example,
 `python3 tools/switch_registry.py inspect -- --play --no-boats`
 also turns off boat motion.

@@ -569,6 +569,7 @@
      "ground-transport": false,
      "grove-ovate": false,
      "grove-transmission": false,
+     "grove-trees": false,
      "grown-palms": false,
      "grown-trees": false,
      "gutter-pan": false,
@@ -1677,6 +1678,7 @@
      "workshop-instruments": false,
      "world-decals": true,
      "world-defaults": false,
+     "yard-detail": false,
      "yard-lidar-trees": false,
      "yard-objects": false,
      "yard-plants": false,
@@ -3679,7 +3681,7 @@
      "anamorphic": false,
      "anamorphic-lens": false,
      "animal-coats": false,
-     "animal-sounds": true,
+     "animal-sounds": false,
      "aniso-16x": false,
      "ao": true,
      "ao-albedo": false,
@@ -4216,6 +4218,7 @@
      "ground-transport": false,
      "grove-ovate": false,
      "grove-transmission": false,
+     "grove-trees": false,
      "grown-palms": false,
      "grown-trees": false,
      "gutter-pan": false,
@@ -5331,6 +5334,7 @@
      "workshop-instruments": false,
      "world-decals": true,
      "world-defaults": false,
+     "yard-detail": false,
      "yard-lidar-trees": false,
      "yard-objects": false,
      "yard-plants": false,
@@ -17762,6 +17766,7 @@
      "ground-transport": false,
      "grove-ovate": false,
      "grove-transmission": false,
+     "grove-trees": false,
      "grown-palms": false,
      "grown-trees": false,
      "gutter-pan": false,
@@ -18873,6 +18878,7 @@
      "workshop-instruments": false,
      "world-decals": true,
      "world-defaults": false,
+     "yard-detail": false,
      "yard-lidar-trees": false,
      "yard-objects": false,
      "yard-plants": false,
@@ -21140,6 +21146,7 @@
   },
   "prerequisites": {
    "adapt-glare": [
+    "look",
     "cine-camera"
    ],
    "adaptive-glass": [
@@ -21150,11 +21157,15 @@
     "street-aggregate"
    ],
    "anamorphic-lens": [
+    "look",
     "cine-camera"
    ],
    "arbor-fit": [
     "arbor",
     "arbor2"
+   ],
+   "audio-null": [
+    "audio"
    ],
    "bay-linear-lenses": [
     "bay-lower-lighting"
@@ -21208,27 +21219,33 @@
     "walk-in-shops"
    ],
    "camera-chroma": [
+    "look",
     "cine-camera"
    ],
    "camera-hue": [
+    "look",
     "cine-camera"
    ],
    "camera-look": [
     "gg2-camera"
    ],
    "camera-print": [
+    "look",
     "cine-camera"
    ],
    "camera-resolve": [
+    "look",
     "cine-camera"
    ],
    "camera-shake": [
     "camera-feel"
    ],
    "camera-sharpen": [
+    "look",
     "cine-camera"
    ],
    "camera-tone": [
+    "look",
     "cine-camera"
    ],
    "car-live-look": [
@@ -21275,6 +21292,9 @@
    "cluster-cache": [
     "cache"
    ],
+   "coastal-habitat": [
+    "ocean-reef"
+   ],
    "coastal-trees": [
     "gg2-vegetation"
    ],
@@ -21295,6 +21315,7 @@
     "window-habits"
    ],
    "daylight-shoulder": [
+    "look",
     "cine-camera"
    ],
    "deck-walkers": [
@@ -21303,6 +21324,10 @@
    ],
    "devlogs-hud": [
     "devlogs"
+   ],
+   "dive-daylight": [
+    "coastal-habitat",
+    "water-optics"
    ],
    "dive-site": [
     "water"
@@ -21374,7 +21399,8 @@
     "front-walk-floor"
    ],
    "full-crowns": [
-    "tree-forms"
+    "tree-forms",
+    "measured-leaves"
    ],
    "full-far-crowns": [
     "tree-forms"
@@ -21481,6 +21507,13 @@
     "ambient-volume",
     "ground-bounce",
     "sky-transport"
+   ],
+   "grove-ovate": [
+    "nanite-groves"
+   ],
+   "grove-transmission": [
+    "nanite-groves",
+    "foliage-light"
    ],
    "hair-break": [
     "people-variety"
@@ -21633,9 +21666,11 @@
     "bridge-finish"
    ],
    "lens-flare": [
+    "look",
     "cine-camera"
    ],
    "lens-halation": [
+    "look",
     "cine-camera"
    ],
    "lens-streaks": [
@@ -21759,6 +21794,10 @@
    "nanite-foliage": [
     "nanite-lod"
    ],
+   "nanite-groves": [
+    "nanite-foliage",
+    "grove-trees"
+   ],
    "nanite-lod": [
     "nanite-pages"
    ],
@@ -21774,11 +21813,17 @@
    "npc-carry-grip": [
     "people-live-pose"
    ],
+   "npc-dogs": [
+    "npc-life"
+   ],
    "occluder-light": [
     "ambient-volume"
    ],
    "occlusion-check": [
     "bench"
+   ],
+   "ocean-reef": [
+    "ocean-life"
    ],
    "office-panes": [
     "window-rule"
@@ -21928,6 +21973,9 @@
    "park-verge-life": [
     "golden-gate-park"
    ],
+   "park-widths": [
+    "golden-gate-park"
+   ],
    "pbr-compression": [
     "pbr-maps"
    ],
@@ -21970,6 +22018,7 @@
     "bench"
    ],
    "photo-meter": [
+    "look",
     "cine-camera"
    ],
    "photo-season": [
@@ -22138,6 +22187,19 @@
    "record-physics": [
     "bench"
    ],
+   "reef-canopy-light": [
+    "rocky-reef",
+    "water-optics"
+   ],
+   "reef-kelp": [
+    "rocky-reef"
+   ],
+   "reef-materials": [
+    "rocky-reef"
+   ],
+   "reef-rocks": [
+    "rocky-reef"
+   ],
    "reflected-city": [
     "tower-glass"
    ],
@@ -22163,6 +22225,9 @@
    ],
    "rocks": [
     "gg2-ground"
+   ],
+   "rocky-reef": [
+    "coastal-habitat"
    ],
    "room-air": [
     "interior-volumes"
@@ -22317,9 +22382,11 @@
     "bench"
    ],
    "shade-balance": [
+    "look",
     "cine-camera"
    ],
    "shade-exposure": [
+    "look",
     "cine-camera"
    ],
    "shared-geometry": [
@@ -22416,7 +22483,11 @@
    "structures-cache": [
     "cache"
    ],
+   "sun-bounce": [
+    "far-shadows"
+   ],
    "sunlit-meter": [
+    "look",
     "cine-camera"
    ],
    "surf-rocks": [
@@ -22504,12 +22575,14 @@
     "wall-palette-v2"
    ],
    "wb-luma-weight": [
+    "look",
     "cine-camera"
    ],
    "well-daylight": [
     "subway"
    ],
    "white-balance": [
+    "look",
     "cine-camera"
    ],
    "whole-panes": [
@@ -22576,12 +22649,23 @@
     "water-waves"
    ],
    "park-turf-fibres": [
-    "park-cycle-verge",
-    "park-upper-wear"
+    "park-upper-wear",
+    "park-cycle-verge"
    ],
    "park-widths": [
     "streets",
     "park-trails"
+   ],
+   "portrait-dof": [
+    "people-live-pose",
+    "people-hd-head",
+    "people-morphs",
+    "people-sss",
+    "people-eyes",
+    "people-hair-hq",
+    "people-wrinkles",
+    "people-fur",
+    "hero-probe"
    ],
    "cluster-cache": [
     "cluster-geometry",
@@ -22674,6 +22758,390 @@
    "tree-taxa": "No active vegetation effect in this build",
    "trunk-base": "No active vegetation effect in this build",
    "veg-baseline": "No active vegetation effect in this build"
+  },
+  "mode_requirements": {
+   "jump-assist": {
+    "net": {
+     "inactive_reason": "The server steps every jump without local assistance."
+    }
+   },
+   "npc-interact": {
+    "net": {
+     "inactive_reason": "The server retains control of traffic and walkers."
+    }
+   },
+   "dog-physics": {
+    "net": {
+     "inactive_reason": "Contacts with dogs use local play physics only."
+    }
+   },
+   "pigeons": {
+    "net": {
+     "inactive_reason": "The server does not simulate flocks."
+    }
+   },
+   "crows": {
+    "net": {
+     "inactive_reason": "The server does not simulate flocks."
+    }
+   },
+   "audio-cues": {
+    "net": {
+     "inactive_reason": "Connected play opens only the car radio."
+    }
+   },
+   "animal-sounds": {
+    "net": {
+     "inactive_reason": "Connected play opens only the car radio."
+    }
+   },
+   "supermarket": {
+    "net": {
+     "inactive_reason": "These venues and their entrances run in the local world only."
+    }
+   },
+   "gas-station": {
+    "net": {
+     "inactive_reason": "These venues and their entrances run in the local world only."
+    }
+   },
+   "site-driveways": {
+    "net": {
+     "inactive_reason": "These venues and their entrances run in the local world only."
+    }
+   },
+   "npc-behavior": {
+    "net": {
+     "inactive_reason": "The client uses server snapshots without local decisions, dialogue or voice."
+    }
+   },
+   "npc-stories": {
+    "net": {
+     "inactive_reason": "The client uses server snapshots without local decisions, dialogue or voice."
+    }
+   },
+   "npc-raw-dialogue": {
+    "net": {
+     "inactive_reason": "The client uses server snapshots without local decisions, dialogue or voice."
+    }
+   },
+   "npc-voice": {
+    "net": {
+     "inactive_reason": "The client uses server snapshots without local decisions, dialogue or voice."
+    }
+   },
+   "npc-llm-mind": {
+    "net": {
+     "inactive_reason": "The client uses server snapshots without local decisions, dialogue or voice."
+    }
+   },
+   "npc-living": {
+    "net": {
+     "inactive_reason": "Only the motion and realism layers can run with connected portrait rendering."
+    }
+   },
+   "npc-life": {
+    "net": {
+     "requires": [
+      "npc-daily"
+     ]
+    }
+   },
+   "vehicle-occupants": {
+    "net": {
+     "requires": [
+      "npc-daily"
+     ]
+    }
+   },
+   "people-live-pose": {
+    "net": {
+     "requires": [
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "people-hd-head": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "people-hair-hq": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "people-portrait": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "npc-hero": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "people-morphs": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "people-sss": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "people-eyes": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "people-wrinkles": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "people-fur": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "hero-probe": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "people-inset-shadows": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "people-wardrobe": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "people-eye-chart": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "strand-hair": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "strand-depth-order": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "portrait-dof": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "npc-carry-grip": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "npc-live-motion": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "npc-realism": {
+    "net": {
+     "requires": [
+      "people-live-pose",
+      "people-hd-head",
+      "people-hair-hq",
+      "people-portrait"
+     ],
+     "requires_any": [
+      "metahuman-actor",
+      "metahuman-crowd"
+     ]
+    }
+   },
+   "far-canopy": {
+    "main": {
+     "requires": [
+      "foliage-light"
+     ]
+    }
+   }
+  },
+  "implied_by": {
+   "street-dress": [
+    "garage-aprons"
+   ]
   },
   "aliases": {
    "car-door-animation": "vehicle-entry",
@@ -36993,7 +37461,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/quality.rs"
+    "native/eo-app/src/quality.rs",
+    "native/eo-app/src/ui.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -37006,14 +37475,14 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     },
     "--no-dynamic-lighting": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -52674,7 +53143,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/quality.rs"
+    "native/eo-app/src/quality.rs",
+    "native/eo-app/src/ui.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -52687,14 +53157,14 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     },
     "--no-light-field": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -59568,8 +60038,10 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/switches.rs",
+    "native/eo-app/src/ui.rs",
     "native/eo-render/src/one_lawn.rs"
    ],
    "read": true,
@@ -59582,15 +60054,15 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-one-lawn": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -66742,7 +67214,6 @@
    "files": [
     "native/eo-app/src/flags.rs",
     "native/eo-app/src/main.rs",
-    "native/eo-app/src/measured.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/switch_census.rs",
     "native/eo-data/src/drive_next.rs",
@@ -68335,6 +68806,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/net.rs",
     "native/eo-app/src/props.rs"
    ],
    "read": true,
@@ -68347,14 +68819,14 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     },
     "--no-prop-room-light": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
@@ -72841,7 +73313,9 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-app/src/play.rs"
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -72853,15 +73327,15 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-rt-contact": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -84507,6 +84981,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/net.rs",
     "native/eo-app/src/props.rs"
    ],
    "read": true,
@@ -91278,6 +91753,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/ui.rs",
     "native/eo-ui/src/settings.rs"
@@ -91292,14 +91768,14 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     },
     "--no-yard-detail": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
