@@ -13,6 +13,7 @@ pub(crate) const SWITCHES: &[&str] = &[
     "--no-roof-plant", "--no-wall-paint", "--no-ground-green", "--no-ground-hills",
     "--no-ground-contact", "--yard-lidar-trees", "--no-yard-lidar-trees", "--no-yard-plants",
     "--no-yard-objects", "--no-yard-stairs", "--no-yard-wood",
+    eo_landmarks::features::PLAZA_SURVEYS_SWITCH,
 ];
 
 pub(crate) fn apply(raw: &[String]) {
@@ -31,9 +32,13 @@ pub(crate) fn apply(raw: &[String]) {
     yards::set_items_enabled(!has("--no-yard-objects"));
     yards::set_backs_enabled(!has("--no-yard-stairs"));
     yards::set_wood_enabled(!has("--no-yard-wood"));
+    eo_landmarks::features::set_plaza_surveys(!has(eo_landmarks::features::PLAZA_SURVEYS_SWITCH));
+    let corridor = crate::last_switch_in(raw, "market-corridor-look") == Some(true);
+    eo_landmarks::features::set_market_corridor_look(corridor);
+    eo_render::street_pbr::set_market_corridor_look(corridor);
 }
 
-pub(crate) fn values() -> [(&'static str, bool); 14] {
+pub(crate) fn values() -> [(&'static str, bool); 15] {
     [
         ("roof-colours", roof_colours::enabled()),
         ("roof-contrast", roof_colours::feature_on("contrast")),
@@ -49,5 +54,6 @@ pub(crate) fn values() -> [(&'static str, bool); 14] {
         ("yard-objects", yards::items_enabled()),
         ("yard-stairs", yards::backs_enabled()),
         ("yard-wood", yards::wood_enabled()),
+        ("plaza-surveys", eo_landmarks::features::plaza_surveys()),
     ]
 }

@@ -63,7 +63,7 @@ pub const CLAIMS: &[&str] = &CLAIMED_RECORDS;
 /// Process override: -1 = read CLI args (`--no-dolores-landmarks`), 0 = off, 1 = on.
 static ENABLED_OVERRIDE: AtomicI8 = AtomicI8::new(-1);
 
-fn enabled_in_args(args: &[String]) -> bool {
+pub fn enabled_in_args(args: &[String]) -> bool {
     !args.iter().any(|a| a == "--no-dolores-landmarks")
 }
 

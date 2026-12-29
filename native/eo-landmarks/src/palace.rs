@@ -50,8 +50,12 @@ pub const NO_VERGE: &str = "--no-palace-verge";
 /// The east walk uses the garden's PBR, plant and lagoon layers.
 pub fn verge() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| garden() && approach_enabled() && std::env::args().any(|s| s == VERGE)
-        && !std::env::args().any(|s| s == NO_VERGE))
+    *ON.get_or_init(|| verge_args(&std::env::args().collect::<Vec<_>>()))
+}
+
+pub fn verge_args(args: &[String]) -> bool {
+    garden_args(args) && approach_args(args) && args.iter().any(|s| s == VERGE)
+        && !args.iter().any(|s| s == NO_VERGE)
 }
 
 pub use approach::verge_edges;
@@ -64,8 +68,12 @@ pub const APPROACH_NAME: &str = "palace-of-fine-arts:approach:asphalt";
 
 pub fn approach_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !std::env::args().any(|arg| matches!(arg.as_str(),
-        SWITCH | NO_APPROACH | "--no-landmarks" | "--no-landmarks2")))
+    *ON.get_or_init(|| approach_args(&std::env::args().collect::<Vec<_>>()))
+}
+
+pub fn approach_args(args: &[String]) -> bool {
+    !args.iter().any(|arg| matches!(arg.as_str(),
+        SWITCH | NO_APPROACH | "--no-landmarks" | "--no-landmarks2"))
 }
 
 pub fn approach_paved(x: f64, z: f64, width_m: f64) -> bool {
@@ -86,7 +94,7 @@ pub fn event_hall() -> bool {
     *ON.get_or_init(|| hall_args(std::env::args()))
 }
 
-fn hall_args(args: impl Iterator<Item = String>) -> bool {
+pub fn hall_args(args: impl Iterator<Item = String>) -> bool {
     let mut on = false;
     for arg in args {
         match arg.as_str() {

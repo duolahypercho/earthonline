@@ -514,6 +514,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
                 eo_landmarks::features::set_market_corridor_look(on);
                 eo_render::street_pbr::set_market_corridor_look(on);
             }
+            s if s == eo_landmarks::features::PLAZA_SURVEYS_SWITCH => {}
             "--photo-tonemap" => a.look.photo_tonemap = true,
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
             "--hyper-tonemap" => a.look.hyper_tonemap = true,

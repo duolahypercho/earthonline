@@ -127,7 +127,7 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
 }
 
 pub(super) fn ground(args: &Args, raw: &[String], values: &mut Values) {
-    use eo_landmarks::{features, filbert_steps, fillmore_geary_detail, palace, russian_hill_detail};
+    use eo_landmarks::{features, filbert_steps, fillmore_geary_detail, market_street_detail, palace, russian_hill_detail};
     let allows = |off: &str| !raw.iter().any(|s| s == off);
     let second = args.landmarks && args.landmarks2;
     let streets = second && args.streets;
@@ -135,6 +135,7 @@ pub(super) fn ground(args: &Args, raw: &[String], values: &mut Values) {
     let hill = streets && russian_hill_detail::enabled_in_args(raw);
     let site = streets && last_switch_in(raw, "fillmore-geary-detail") != Some(false);
     let dome = second && allows(palace::SWITCH);
+    let market = streets && last_switch_in(raw, "market-street-detail") != Some(false);
     let rock = second && values.get("scan-rocks") == Some(&true) && allows("--no-hill-outcrops");
     let cache = crate::cache_dir(args).is_some();
     let furniture = args.props && args.props2.furniture;
@@ -147,6 +148,16 @@ pub(super) fn ground(args: &Args, raw: &[String], values: &mut Values) {
         ("fillmore-geary-detail-cache", site && cache && allows(fillmore_geary_detail::NO_CACHE_SWITCH)),
         ("palace-of-fine-arts", dome),
         ("palace-cache", dome && cache && allows(palace::CACHE_SWITCH)),
+        ("palace-approach", dome && palace::approach_args(raw)),
+        ("palace-event-hall", dome && palace::hall_args(raw.iter().cloned())),
+        ("palace-verge", dome && palace::verge_args(raw)),
+        ("dolores-park", second && allows(eo_landmarks::dolores_park::SWITCH)),
+        ("dolores-landmarks", second && eo_landmarks::dolores_landmarks::enabled_in_args(raw)),
+        ("dolores-life", second && allows(eo_landmarks::dolores_life::SWITCH)),
+        ("embarcadero-detail", second && allows(eo_landmarks::embarcadero_detail::SWITCH)),
+        ("market-street-detail", market),
+        ("market-street-detail-cache", market && cache && allows(market_street_detail::NO_CACHE_SWITCH)),
+        ("market-corridor-look", features::market_corridor_look()),
         ("hill-outcrops", rock),
         ("outcrop-cache", rock && cache && allows("--no-outcrop-cache")),
         ("gg2-ground", allows("--no-gg2-ground")),

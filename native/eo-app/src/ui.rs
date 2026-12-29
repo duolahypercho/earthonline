@@ -1145,6 +1145,7 @@ impl Flags {
                 "--low-camera" | "--default-camera" => {}
                 "--no-real-stature" => {} // read by eo-data (stature.rs)
                 s if crate::site_options::SWITCHES.contains(&s) => {}
+                "--market-corridor-look" | "--no-market-corridor-look" => {}
                 s if crate::agents::launch::VISUAL.contains(&s) => {}
                 "--people-capsules" | "--no-people-capsules" => {}
                 "--yard-detail" | "--no-yard-detail" | "--tree-crowns" | "--no-tree-crowns" | "--species-lod" | "--no-species-lod" => {} // main's `roofs_flags`

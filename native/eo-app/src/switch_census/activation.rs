@@ -832,6 +832,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn site_reports_preserve_landmark_dependencies_and_corridor_overrides() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::site_reports_preserve_landmark_dependencies_and_corridor_overrides", || {
+            for mode in ["--play", "--play-look"] {
+                let read = |flags: &[&str]| {
+                    let mut args = vec![mode.to_owned()];
+                    args.extend(flags.iter().map(|s| s.to_string()));
+                    profile(&args).unwrap()["resolved"].take()
+                };
+                let defaults = read(&[]);
+                let bare = read(&["--no-landmarks2"]);
+                for name in ["palace-approach", "palace-event-hall", "dolores-landmarks", "dolores-park",
+                    "dolores-life", "embarcadero-detail", "market-street-detail", "market-street-detail-cache"] {
+                    assert_eq!(defaults[name], true, "{mode} {name}");
+                    assert_eq!(bare[name], false, "{mode} {name}");
+                    assert_eq!(read(&[&format!("--no-{name}")])[name], false, "{mode} {name}");
+                }
+                assert_eq!(read(&["--no-dolores-park"])["dolores-landmarks"], true);
+                assert_eq!(read(&["--no-park-materials"])["dolores-life"], true);
+                assert_eq!(defaults["palace-verge"], false);
+                let approach = read(&["--palace-verge"]);
+                for layer in ["palace-approach", "palace-cinematic", "palace-garden", "palace-verge"] {
+                    assert_eq!(approach[layer], true, "{mode} {layer}");
+                    assert_eq!(read(&[&format!("--no-{layer}"), "--palace-verge"])["palace-verge"], false);
+                }
+                for off in ["--no-cache", "--no-market-street-detail", "--no-streets"] {
+                    assert_eq!(read(&[off])["market-street-detail-cache"], false);
+                }
+                assert_eq!(read(&["--no-market-street-detail", "--market-street-detail"])["market-street-detail"], true);
+            }
+            for start in ["--play", "--play-look", "--ui", "--connect local"] {
+                for (flags, on) in [("--market-corridor-look --no-plaza-surveys", true),
+                    ("--market-corridor-look --no-market-corridor-look", false), ("", false)] {
+                    let args = format!("{start} {flags}").split_whitespace().map(String::from).collect::<Vec<_>>();
+                    let result = profile(&args).unwrap();
+                    assert_eq!(result["resolved"]["plaza-surveys"], !on);
+                    assert_eq!(eo_landmarks::features::plaza_surveys(), !on);
+                    assert_eq!(result["resolved"]["market-corridor-look"], on);
+                    assert_eq!(eo_render::street_pbr::market_corridor_look(), on);
+                }
+            }
+        });
+    }
+
+    #[test]
     fn home_finishes_require_a_loaded_model_and_keep_independent_glazing() {
         crate::switch_census::isolated_test("switch_census::activation::tests::home_finishes_require_a_loaded_model_and_keep_independent_glazing", || {
             let read = |words: &str| {
