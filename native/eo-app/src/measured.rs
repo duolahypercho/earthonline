@@ -475,6 +475,42 @@ const WORLD: &[Row] = &[
     ("one-window-rule", &["window-rule"]),
     ("porch-lamps", &[]),
     ("true-wet-streaks", &[]),
+    ("aerial-ocean", &[]),
+    ("dive-motes", &[]),
+    ("dive-radiance", &[]),
+    ("swim-current", &[]),
+    ("swim-entry", &[]),
+    ("swim-rocks", &[]),
+    ("swim-surge", &[]),
+    ("swim-waves", &[]),
+    ("underwater-gi-atten", &[]),
+    ("water-bubbles", &[]),
+    ("water-detail", &[]),
+    ("water-lean", &[]),
+    ("water-physics", &[]),
+    ("water-wind-texture", &[]),
+    ("arbor-fit", &[]),
+    ("canopy-light", &[]),
+    ("grown-trees", &[]),
+    ("leaf-litter", &[]),
+    ("leaf-palette", &[]),
+    ("leaf-sky-wrap", &[]),
+    ("leaf-tint", &[]),
+    ("leaf-venation", &[]),
+    ("natural-grass", &[]),
+    ("palace-lawn-layers", &[]),
+    ("palace-turf-cover", &[]),
+    ("palm-leaf-albedo", &[]),
+    ("palm-leaf-light", &[]),
+    ("pane-leaf-depth", &[]),
+    ("plant-cast-rule", &[]),
+    ("street-tree-pack", &[]),
+    ("street-trees", &[]),
+    ("sward-light", &[]),
+    ("tree-basins", &[]),
+    ("tree-tone", &[]),
+    ("tree-walk-room", &[]),
+    ("verge-bark", &[]),
 ];
 
 /// What a tier without ray tracing leaves alone.
@@ -619,6 +655,9 @@ mod tests {
         assert_eq!(trial.len(), rows().count() + 3);
         for (name, _) in rows() {
             assert!(trial.contains(&format!("--{name}")), "{name} missing from the trial");
+        }
+        for independent in ["tree-collection", "tree-nursery", "veg-baseline", "leaf-query-cards-only", "lawn-depth-first"] {
+            assert!(!trial.contains(&format!("--{independent}")));
         }
         assert!(completed(&trial).is_none());
         let off = completed(&line("--play --world-defaults --no-world-defaults")).unwrap();
