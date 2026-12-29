@@ -2643,6 +2643,7 @@ struct Sample {
     prepare_ms: Vec<f64>,
     encode_ms: Vec<f64>,
     gpu_ui_ms: Vec<f64>,
+    gpu_panes_ms: Vec<f64>,
     frame_ms: Vec<f64>,
 }
 
@@ -2666,12 +2667,13 @@ fn measure(
     far: f32,
     step: &mut dyn FnMut(&mut Ui, usize, &mut Input),
 ) -> Result<(Sample, eo_ui::UiStats, eo_ui::UiStats)> {
-    let per = QUERIES_PER_FRAME + 2;
+    let per = QUERIES_PER_FRAME + 4;
     // One query set holds at most 4096 queries.
     let frames = frames.min(4096 / per as usize - warmup);
     let total = frames + warmup;
     let qs = ctx.timestamps.then(|| ctx.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("ui ts"), ty: wgpu::QueryType::Timestamp, count: per * total as u32 }));
-    let mut s = Sample { prepare_ms: vec![], encode_ms: vec![], gpu_ui_ms: vec![], frame_ms: vec![] };
+    let mut s = Sample { prepare_ms: vec![], encode_ms: vec![], gpu_ui_ms: vec![], gpu_panes_ms: vec![], frame_ms: vec![] };
+    let mut panes_timed = Vec::with_capacity(total);
     let (width, height) = (off.color.width(), off.color.height());
     let mut cpu3d = vec![];
     let mut subs: Vec<wgpu::SubmissionIndex> = vec![];
@@ -2701,9 +2703,9 @@ fn measure(
         let t1 = Instant::now();
         ui.prepare(&ctx.device, &ctx.queue, &mut enc, width, height, &input);
         // the frame under the HUD's glass, read as the window reads it
-        if ui.screen == Screen::Hud && ui.needs_backdrop_blur() && !SKIP_BLUR.load(std::sync::atomic::Ordering::Relaxed) {
-            ui.update_backdrop_from_texture(&ctx.device, &ctx.queue, &mut enc, &off.color, None);
-        }
+        panes_timed.push(ui.screen == Screen::Hud && !SKIP_BLUR.load(std::sync::atomic::Ordering::Relaxed)
+            && ui.update_backdrop_timed(&ctx.device, &ctx.queue, &mut enc, &off.color, None,
+                qs.as_ref().map(|q| (q, per * i as u32 + QUERIES_PER_FRAME + 2))));
         let t2 = Instant::now();
         ui.draw(&ctx.device, &mut enc, &off.ui, off.ui_format, qs.as_ref().map(|q| (q, per * i as u32 + QUERIES_PER_FRAME)));
         let t3 = Instant::now();
@@ -2737,6 +2739,11 @@ fn measure(
             let end3d = b + eo_render::look::Q_POST as usize + 1; // post is the last pass executed, not the last slot
             let ui_gpu = if street.is_some() { ms(ts[end3d], ui_end) } else { ms(ts[b], ui_end) };
             s.gpu_ui_ms.push(ui_gpu);
+            if panes_timed[i] {
+                // This interval is already part of ui_gpu above.
+                let p = b + QUERIES_PER_FRAME as usize + 2;
+                s.gpu_panes_ms.push(ms(ts[p], ts[p + 1]));
+            }
             let gpu3d = if street.is_some() { ms(ts[b], ts[end3d]) } else { 0.0 };
             s.frame_ms.push(cpu3d[k] + s.prepare_ms[k] + s.encode_ms[k] + gpu3d + ui_gpu);
         }
@@ -2770,6 +2777,7 @@ fn report(name: &str, s: &Sample, a: eo_ui::UiStats, b: eo_ui::UiStats, budget: 
         "name": name, "budget_ms": budget, "verdict": verdict(med, budget),
         "ui_total_ms": { "median": med, "p95": p95, "max": pct(&ui_total, 100.0) },
         "cpu_prepare_ms_median": pct(&s.prepare_ms, 50.0), "cpu_encode_ms_median": pct(&s.encode_ms, 50.0), "gpu_ui_pass_ms_median": pct(&s.gpu_ui_ms, 50.0),
+        "gpu_panes_ms_median": (!s.gpu_panes_ms.is_empty()).then(|| pct(&s.gpu_panes_ms, 50.0)),
         "rebuilds": b.rebuilds - a.rebuilds, "frames": frames, "shaped_runs": b.shaped_runs - a.shaped_runs, "map_renders": b.map_renders - a.map_renders,
         "vertices": b.vertices, "draw_calls": b.draw_calls,
         "frame_with_hud_ms": if frame { serde_json::json!({ "median": pct(&s.frame_ms, 50.0), "p95": pct(&s.frame_ms, 95.0) }) } else { serde_json::Value::Null },

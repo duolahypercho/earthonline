@@ -1077,7 +1077,11 @@ impl BackdropBlur {
     }
 
     /// `run_pass` over `cuts` alone (the rest of the target is left black and unused).
-    fn run_cut(enc: &mut wgpu::CommandEncoder, label: &str, target: &wgpu::TextureView, pipe: &wgpu::RenderPipeline, bg: &wgpu::BindGroup, cuts: &[[u32; 4]]) {
+    fn run_cut(
+        enc: &mut wgpu::CommandEncoder, label: &str, target: &wgpu::TextureView,
+        pipe: &wgpu::RenderPipeline, bg: &wgpu::BindGroup, cuts: &[[u32; 4]],
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1087,7 +1091,7 @@ impl BackdropBlur {
                 ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes,
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -1383,7 +1387,10 @@ impl UiGpu {
     /// Blur only what lies under `panes` (x, y, w, h, px) into the backdrop: the same quarter
     /// size, scissored, twice down and up for a frosted look. The frame's other parts are not
     /// read. `false` where the frame cannot be read.
-    pub fn blur_panes(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, src: &wgpu::Texture, panes: &[[f32; 4]]) -> bool {
+    pub fn blur_panes(
+        &mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder,
+        src: &wgpu::Texture, panes: &[[f32; 4]], timestamps: Option<(&wgpu::QuerySet, u32)>,
+    ) -> bool {
         let (w, h) = (src.width(), src.height());
         if w < 16 || h < 16 || panes.is_empty() || !src.usage().contains(wgpu::TextureUsages::COPY_SRC) {
             return false;
@@ -1421,10 +1428,17 @@ impl UiGpu {
         let (_, v1) = self.blur.mip1.as_ref().unwrap();
         let (_, v2) = self.blur.mip2.as_ref().unwrap();
         let b = &self.blur;
-        BackdropBlur::run_cut(enc, "eo-ui pane down1", v1, &b.down_pipe, b.bg_down1_copy.as_ref().unwrap(), &first);
-        for _ in 0..2 {
-            BackdropBlur::run_cut(enc, "eo-ui pane down2", v2, &b.down_pipe, b.bg_down2.as_ref().unwrap(), &half);
-            BackdropBlur::run_cut(enc, "eo-ui pane up", v1, &b.up_pipe, b.bg_up.as_ref().unwrap(), &last);
+        // One interval covers all five passes, including both trips through mip2.
+        let begin = timestamps.map(|(query_set, i)| wgpu::RenderPassTimestampWrites {
+            query_set, beginning_of_pass_write_index: Some(i), end_of_pass_write_index: None,
+        });
+        let end = timestamps.map(|(query_set, i)| wgpu::RenderPassTimestampWrites {
+            query_set, beginning_of_pass_write_index: None, end_of_pass_write_index: Some(i + 1),
+        });
+        BackdropBlur::run_cut(enc, "eo-ui pane down1", v1, &b.down_pipe, b.bg_down1_copy.as_ref().unwrap(), &first, begin);
+        for stop in [None, end] {
+            BackdropBlur::run_cut(enc, "eo-ui pane down2", v2, &b.down_pipe, b.bg_down2.as_ref().unwrap(), &half, None);
+            BackdropBlur::run_cut(enc, "eo-ui pane up", v1, &b.up_pipe, b.bg_up.as_ref().unwrap(), &last, stop);
         }
         true
     }

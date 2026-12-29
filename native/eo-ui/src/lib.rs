@@ -1086,12 +1086,20 @@ impl Ui {
         src: &wgpu::Texture,
         src_view: Option<&wgpu::TextureView>,
     ) {
+        self.update_backdrop_timed(device, queue, enc, src, src_view, None);
+    }
+
+    /// Returns whether the instrument glass pass wrote the optional pair of GPU timestamps.
+    pub fn update_backdrop_timed(
+        &mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder,
+        src: &wgpu::Texture, src_view: Option<&wgpu::TextureView>, timestamps: Option<(&wgpu::QuerySet, u32)>,
+    ) -> bool {
         if !self.needs_backdrop_blur() || (!self.clipper.is_open() && self.screen == Screen::Pause && self.pause_tab == PauseTab::Map) {
-            return;
+            return false;
         }
         let glass = self.instrument_glass();
         let ok = if glass {
-            self.gpu.blur_panes(device, queue, enc, src, &self.gpu.panes.clone())
+            self.gpu.blur_panes(device, queue, enc, src, &self.gpu.panes.clone(), timestamps)
         } else {
             self.gpu.blur_from_texture(device, queue, enc, src, src_view)
         };
@@ -1102,6 +1110,7 @@ impl Ui {
         }
         self.gpu.globals.screen[3] = if ok { 1.0 } else { 0.0 };
         self.gpu.write_globals(queue);
+        glass && ok && timestamps.is_some()
     }
 
     /// Record the UI pass over `view` (the 3D frame already in it).
@@ -1892,6 +1901,51 @@ mod tests {
         let inst = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = block_on_ready(inst.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
         block_on_ready(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    }
+
+    #[test]
+    fn instrument_blur_writes_a_gpu_interval() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = block_on_ready(instance.request_adapter(&Default::default())) else {
+            eprintln!("skipping instrument timestamps, no GPU adapter");
+            return;
+        };
+        let features = wgpu::Features::TIMESTAMP_QUERY;
+        if !adapter.features().contains(features) {
+            eprintln!("skipping instrument timestamps, unsupported adapter");
+            return;
+        }
+        let (device, queue) = block_on_ready(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: features, ..Default::default()
+        })).unwrap();
+        let mut gpu = draw::UiGpu::new(&device, &queue);
+        let source = device.create_texture(&wgpu::TextureDescriptor {
+            label: None, size: wgpu::Extent3d { width: 640, height: 360, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8UnormSrgb, usage: wgpu::TextureUsages::COPY_SRC, view_formats: &[],
+        });
+        let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: None, ty: wgpu::QueryType::Timestamp, count: 4,
+        });
+        let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: 16, usage, mapped_at_creation: false,
+        });
+        let resolve = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
+        let result = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+        let mut enc = device.create_command_encoder(&Default::default());
+        let timer = Some((&queries, 2));
+        assert!(!gpu.blur_panes(&device, &queue, &mut enc, &source, &[], timer));
+        assert!(gpu.blur_panes(&device, &queue, &mut enc, &source, &[[5., 24., 260., 245.]], timer));
+        enc.resolve_query_set(&queries, 2..4, &resolve, 0);
+        enc.copy_buffer_to_buffer(&resolve, 0, &result, 0, 16);
+        queue.submit([enc.finish()]);
+        result.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let bytes = result.slice(..).get_mapped_range().unwrap();
+        let start = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+        let end = u64::from_le_bytes(bytes[8..].try_into().unwrap());
+        assert!(end >= start && end != 0, "instrument GPU timestamps {start} and {end}");
+        eprintln!("instrument GPU timestamps {start} and {end}");
     }
 
     #[test]
