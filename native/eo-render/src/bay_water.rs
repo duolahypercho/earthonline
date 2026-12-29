@@ -21,6 +21,11 @@ pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
 }
 
+/// Values selected by the launch arguments, before live edits.
+pub fn launch_options(args: &[String]) -> impl Iterator<Item = (&'static str, bool)> + '_ {
+    SWITCHES.chunks_exact(2).zip(from_args(args)).map(|(p, on)| (&p[0][2..], on))
+}
+
 fn from_args(args: &[String]) -> [bool; 5] {
     [0, 2, 4, 6, 8].map(|i| crate::facade::last_switch(args, SWITCHES[i], SWITCHES[i + 1]))
 }

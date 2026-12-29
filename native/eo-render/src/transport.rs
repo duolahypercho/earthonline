@@ -50,15 +50,16 @@ impl Selection {
 }
 
 fn switch(arg: &str) -> Option<(u32, bool)> {
+    match arg {
+        "--light-transport" => return Some((ALL, true)),
+        "--no-light-transport" => return Some((ALL, false)),
+        _ => {}
+    }
     let name = arg.strip_prefix("--")?;
     let (name, on) = name
         .strip_prefix("no-")
         .map_or((name, true), |n| (n, false));
-    let bits = if name == "light-transport" {
-        ALL
-    } else {
-        1 << FEATURES.iter().position(|&f| f == name)?
-    };
+    let bits = 1 << FEATURES.iter().position(|&f| f == name)?;
     Some((bits, on))
 }
 
@@ -82,6 +83,13 @@ pub(crate) struct Plan {
     mask: u32,
     fast: bool,
     per_view: bool,
+}
+
+/// Read the same per-feature mask that specializes the light transport shader.
+pub fn launch_options(args: &[String]) -> impl Iterator<Item = (&'static str, bool)> {
+    let plan = Plan::parse(args);
+    FEATURES.into_iter().enumerate().map(move |(i, name)| (name, plan.mask & (1 << i) != 0))
+        .chain([("light-transport", plan.mask == ALL), ("transport-fast", plan.fast)])
 }
 
 impl Plan {

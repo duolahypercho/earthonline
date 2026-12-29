@@ -5,9 +5,12 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+mod runtime;
+pub(crate) use runtime::{attach, record};
+
 type Values = BTreeMap<String, bool>;
 
-fn values(args: &Args, raw: &[String]) -> Values {
+pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     let mut result = flags::launch_options(&args.look);
     for (name, read) in flags::APP_OPTIONS {
         result.entry((*name).to_owned()).or_insert_with(|| read(args));
@@ -29,6 +32,12 @@ fn values(args: &Args, raw: &[String]) -> Values {
         let on = crate::drive_switches::resolve(raw, row.name);
         result.insert(row.name.to_owned(), on);
     }
+    result.extend(eo_render::natural_sky::launch_options(raw)
+        .chain(eo_render::far_wear::launch_options(raw))
+        .chain(eo_render::surface_wear::launch_options(raw))
+        .chain(eo_render::bay_water::launch_options(raw))
+        .chain(eo_render::transport::launch_options(raw))
+        .map(|(name, on)| (name.to_owned(), on)));
     let plants = eo_landmarks::vegetation::PlantDetail::from_args(raw);
     for (name, on) in [
         ("vehicle-entry", args.vehicle_entry), ("vehicle-occupants", args.vehicle_occupants),
@@ -47,6 +56,7 @@ fn values(args: &Args, raw: &[String]) -> Values {
         ("verge-bark", plants.verge_bark),
         ("world-defaults", last_switch_in(raw, "world-defaults") == Some(true)),
         ("interior-light", eo_render::room_base::requested(raw)),
+        ("mirrored-windows", eo_render::mirrored_windows::asked(raw)),
     ] {
         result.insert(name.to_owned(), on);
     }
@@ -89,6 +99,8 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("arbor-fit", &["arbor", "arbor2"]);
     needs.insert("wire-gauge", &["wires"]);
     needs.insert("wire-junctions", &["wires"]);
+    needs.insert("mirrored-windows", &["real-windows", "window-joinery", "window-habits", "source-lighting", "hybrid-rooms", "window-glass"]);
+    needs.insert("cloud-lab", &["clouds", "volumetric-clouds", "cloud-sculpt"]);
     Ok(json!({"profiles": profiles, "prerequisites": needs, "aliases": {"car-door-animation": "vehicle-entry"}}))
 }
 
@@ -134,6 +146,16 @@ mod tests {
             let mut args = trial.to_vec();
             args.push(format!("--no-{name}"));
             assert_eq!(profile(&args).unwrap()["resolved"][name], false, "{name}");
+        }
+        let explicit = ["--play", "--world-defaults", "--no-lamp-optics", "--no-far-walls",
+            "--no-bridge-chamfers", "--no-foam-lace"].map(String::from);
+        let disabled = profile(&explicit).unwrap();
+        for flag in &explicit[2..] {
+            let name = &flag[5..];
+            assert_eq!(disabled["resolved"][name], false, "{name}");
+            let mut words = explicit.to_vec();
+            words.push(format!("--{name}"));
+            assert_eq!(profile(&words).unwrap()["resolved"][name], true, "{name}");
         }
         let daily = ["--play", "--npc-living", "--no-npc-voice", "--no-npc-llm-mind"].map(String::from);
         let life = profile(&daily).unwrap();

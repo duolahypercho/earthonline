@@ -582,6 +582,7 @@ fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
         if args.npc.daily {eo_render::agents::set_npc_fade(true);}
         eo_water::tide::set_on(opts.real_tide);
         eo_water::tide::set_clock(eo_look::sun::day_of_year(), args.time_of_day);
+        let before_settings = crate::switch_census::activation::values(&args, raw);
         if settings_apply {
             let stored = eo_ui::settings::default_path().map(|p| eo_ui::settings::Settings::load(&p)).unwrap_or_default();
             crate::ui::apply_play_settings(&stored, &raw, &mut args);
@@ -589,6 +590,7 @@ fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
             crate::display::apply_settings(&mut args, &raw, &Default::default());
         }
         args.lighting_launch.refresh(&raw, &mut args.look);
+        crate::switch_census::activation::record(&args, raw, before_settings);
         args.lighting_launch.lumen.apply();
         // Play intercepts before the capture parser. Resolve the same survey
         // choices here, after the quality tier and stored settings have applied.

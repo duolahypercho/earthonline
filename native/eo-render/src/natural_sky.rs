@@ -164,8 +164,15 @@ pub const TWILIGHT_AEROSOL: f64 = 0.43;
 /// See `TWILIGHT`.
 pub const LENS_SPILL: [&str; 2] = ["--lamp-lens-spill", "--no-lamp-lens-spill"];
 
+const PAIRS: &[[&str; 2]] = &[TWILIGHT, BILLOWS, FOG_SEA, DUSK_CLOUDS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SUN_EXPOSURE, TRUE_SUNSET, NIGHT_EXPOSURE, crate::far_sun_shade::SWITCHES, ROOM_EXPOSURE, ROOM_LOCAL_EXPOSURE];
+
 pub fn accepts(arg: &str) -> bool {
-    [TWILIGHT, BILLOWS, FOG_SEA, DUSK_CLOUDS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SUN_EXPOSURE, TRUE_SUNSET, NIGHT_EXPOSURE, crate::far_sun_shade::SWITCHES, ROOM_EXPOSURE, ROOM_LOCAL_EXPOSURE].iter().any(|p| p.contains(&arg))
+    PAIRS.iter().any(|p| p.contains(&arg))
+}
+
+/// Values selected by the launch arguments, before live edits.
+pub fn launch_options(args: &[String]) -> impl Iterator<Item = (&'static str, bool)> + '_ {
+    PAIRS.iter().map(|&pair| (&pair[0][2..], requested(args.iter(), pair)))
 }
 
 /// Whether the last form of `pair` in `args` is its on form.

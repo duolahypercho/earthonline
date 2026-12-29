@@ -974,6 +974,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requires":["--planet"], "resident_objects":renderer.planet_scene().map_or(0,|s|s.objects.len()),
         "package_count":args.iter().filter(|a| a.as_str()=="--planet-package").count()
     });
+    if let Some(entry) = status["launch_switches"].get_mut("mirrored-windows") {
+        entry["configured"] = json!(eo_render::mirrored_windows::on());
+        entry["compiled"] = json!(eo_render::mirrored_windows::applies(&compiled));
+    }
     status["shader_features"] = json!(shaders);
     if let Some(agents) = renderer.agents.get() {
         let ray_models: serde_json::Map<String, Value> = catalog.iter()
