@@ -54,6 +54,7 @@ struct Outgoing {
     id: u16,
     data: Vec<u8>,
     last_sent: Option<Instant>,
+    repeat_once: bool,
 }
 
 /// Connection counters for the HUD and the reports.
@@ -124,17 +125,27 @@ impl Connection {
 
     /// Queue a reliable message.
     pub fn send_reliable(&mut self, data: Vec<u8>) {
+        self.enqueue(data, false);
+    }
+
+    /// A time-sensitive message can share the next two packets with the
+    /// same id. Loss of the first copy need not cost a full round trip.
+    pub fn send_reliable_twice(&mut self, data: Vec<u8>) {
+        self.enqueue(data, true);
+    }
+
+    fn enqueue(&mut self, data: Vec<u8>, repeat_once: bool) {
         let id = self.next_msg_id;
         self.next_msg_id = self.next_msg_id.wrapping_add(1);
-        self.out.push_back(Outgoing { id, data, last_sent: None });
+        self.out.push_back(Outgoing { id, data, last_sent: None, repeat_once });
     }
 
     pub fn reliable_pending(&self) -> usize {
         self.out.len()
     }
 
-    /// Start a packet: header and the reliable messages due (unacked and not
-    /// sent within a resend interval). The caller appends its payload.
+    /// Start a packet with its header, new messages, requested second
+    /// copies and any retries due. The caller appends its payload.
     pub fn begin_packet(&mut self, out: &mut Vec<u8>) -> u16 {
         let seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
@@ -149,10 +160,11 @@ impl Connection {
             if ids.len() >= usize::from(ACK_PRESENT - 1) || bytes + m.data.len() > RELIABLE_BUDGET {
                 break;
             }
-            if m.last_sent.is_some_and(|t| now - t < resend) {
+            if !m.repeat_once && m.last_sent.is_some_and(|t| now - t < resend) {
                 continue;
             }
             if m.last_sent.is_some() {
+                m.repeat_once = false;
                 self.stats.reliable_resends += 1;
             }
             m.last_sent = Some(now);
@@ -273,6 +285,25 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_sensitive_reply_survives_a_lost_packet_and_delivers_once() {
+        let mut server = Connection::new();
+        let mut client = Connection::new();
+        server.send_reliable_twice(b"trip".to_vec());
+        let mut first = vec![];
+        let mut second = vec![];
+        server.begin_packet(&mut first);
+        server.begin_packet(&mut second);
+        let (_, delivered) = client.receive(&mut ByteReader::new(&second)).unwrap().unwrap();
+        assert_eq!(delivered, [b"trip".to_vec()]);
+        let mut ack = vec![];
+        client.begin_packet(&mut ack);
+        server.receive(&mut ByteReader::new(&ack)).unwrap();
+        assert_eq!(server.reliable_pending(), 0);
+        let (_, delayed) = client.receive(&mut ByteReader::new(&first)).unwrap().unwrap();
+        assert!(delayed.is_empty());
+    }
 
     #[test]
     fn a_peer_with_no_received_packets_cannot_ack_the_first_roster_message() {
