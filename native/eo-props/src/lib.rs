@@ -308,6 +308,9 @@ pub struct ParkedCar {
 
 #[derive(Clone, Debug, Default)]
 pub struct TilePlacement {
+    /// Feet of trees seated using the extra measured footway. Match against
+    /// the final instances so a culled or replaced prop is never counted.
+    pub walk_room_feet: Vec<[f64; 2]>,
     pub props: Vec<Prop>,
     pub parked: Vec<ParkedCar>,
     /// The district street lights' luminaires (one per lamp prop, owned by its foot). // props2
@@ -480,6 +483,7 @@ pub struct PropsWorld {
 /// What one ribbon places (cached: a ribbon crosses several tiles).
 #[derive(Default)]
 pub struct EntryProps {
+    walk_room_feet: Vec<[f64; 2]>,
     pub props: Vec<Prop>,
     pub parked: Vec<ParkedCar>,
     pub lights: Vec<furniture::LampLight>,
@@ -701,6 +705,7 @@ impl PropsWorld {
         let mut fates: HashMap<u32, Option<[f64; 2]>> = HashMap::new();
         for ei in entries {
             let ep = self.entry_props(ei);
+            out.walk_room_feet.extend(ep.walk_room_feet.iter().copied().filter(|p| inside(p[0], p[1])));
             out.props.extend(ep.props.iter().filter(|p| inside(p.pos[0], p.pos[2])).copied());
             out.parked.extend(ep.parked.iter().filter(|c| inside(c.pos[0], c.pos[2])).cloned());
             out.lights.extend(ep.lights.iter().filter(|l| inside(l.base[0], l.base[2])).copied());
@@ -1581,6 +1586,7 @@ impl PropsWorld {
         ep.props.extend(fe.props.iter().copied());
         ep.held.extend(fe.held.iter().copied());
         ep.trees = fe.tree_fates.iter().map(|t| (t.id, (t.why == "placed").then_some(t.at))).collect();
+        ep.walk_room_feet.extend(fe.items.iter().filter(|it| it.used_walk_room).map(|it| [it.x, it.z]));
         // (`--tree-basins` or `--streetscape`) a basin (plus flush cast-iron grate on commercial
         // corridors under `--streetscape`) under each street tree and palm on this ribbon's footways.
         if self.tree_basins || self.street.o.streetscape {

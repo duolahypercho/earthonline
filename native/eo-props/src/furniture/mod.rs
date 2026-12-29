@@ -73,6 +73,8 @@ pub struct Item {
     pub height_scale: f64,
     pub variant: u32,
     pub surveyed: bool,
+    /// A listed tree accepted only after checking the pavement beyond the band.
+    pub used_walk_room: bool,
     pub forced: bool,
     pub entry: u32,
     pub side: i8,
@@ -2651,6 +2653,7 @@ impl<'a> Walk<'a> {
         let wall_reach = f.js.options.wall_reach;
         let reach_kind = KindSpec { reach: Some(wall_reach), ..kind.clone() };
         let (lateral, mut limit) = self.lateral_for(&reach_kind, &band);
+        let mut used_walk_room = false;
         if lateral - kind.depth < band.inner - 0.05 {
             return Err("inside-curb");
         }
@@ -2673,6 +2676,7 @@ impl<'a> Walk<'a> {
                     return Err("blocks-through-route");
                 }
                 limit += room;
+                used_walk_room = true;
             }
         }
         let st = station_at(e, station, false);
@@ -2849,6 +2853,7 @@ impl<'a> Walk<'a> {
                 height_scale,
                 variant: variant as u32,
                 surveyed: false,
+                used_walk_room,
                 forced: spec.forced,
                 entry: sc.ei as u32,
                 side: side as i8,
