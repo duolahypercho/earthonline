@@ -3897,7 +3897,17 @@ mod tests {
         let car = lib.model("patrolSedan").expect("the new patrol sedan is in the library") as usize;
         let tris: Vec<u32> = lib.models[car].meshes.iter().map(|&slot| lib.triangles(slot)).collect();
         assert!(tris[0] > 100_000 && tris[1] < tris[0] / 5 && tris[2] < tris[1] / 2 && tris[2] > 1_000, "{tris:?}");
-        assert!(lib.meta.vehicle_masks.contains_key("patrolSedan"));
+        let masks = crate::automotive::masks::root(&root);
+        let finest = &lib.meta.vehicle_lods["patrolSedan"][0];
+        assert!(finest.url.starts_with("/assets/vehicles/patrol-sedan/"));
+        if masks.as_ref().is_some_and(|dir| dir.exists()) {
+            // An installed pack must include both verified files for this car.
+            assert!(lib.meta.vehicle_masks.contains_key("patrolSedan"));
+        } else {
+            assert!(!lib.meta.vehicle_masks.contains_key("patrolSedan"));
+            let note = crate::automotive::masks::not_fetched_note(&finest.url, masks.as_deref());
+            assert!(lib.meta.vehicle_notes.contains(&note), "{note}");
+        }
     }
 
     #[test]
