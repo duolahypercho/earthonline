@@ -52,6 +52,38 @@ def mode(args):
     return modes.pop()
 
 
+def check_player_routes(args, report):
+    """An empty or incomplete route list cannot verify a player build."""
+    result = release.load_json(report / "play.json", None)
+    rows = result.get("segments") if isinstance(result, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"Missing player route results in {report}")
+    seen = set()
+    for row in rows:
+        name = row.get("name") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not name.strip() or name in seen:
+            raise ValueError(f"Missing or duplicate player route name in {report}")
+        seen.add(name)
+        below = row.get("frames_feet_under_ground")
+        if type(below) is not int or below != 0:
+            raise ValueError(f"Unverified floor contact on player route {name}")
+        if name == "jump_taps":
+            # This route records input rates in place of rendered frames.
+            rates = row.get("rates")
+            if not isinstance(rates, list) or not rates or not all(
+                    isinstance(r, dict) and r.get("verdict") == "PASS" for r in rates):
+                raise ValueError("Missing or failed tap checks on player route jump_taps")
+        elif type(row.get("frames")) is not int or row["frames"] <= 0:
+            raise ValueError(f"No frames on player route {name}")
+    if "--segments" in args:
+        index = args.index("--segments") + 1
+        if args.count("--segments") != 1 or index >= len(args):
+            raise ValueError("Expected one player route selection")
+        selected = [name.strip() for name in args[index].split(",")]
+        if len(selected) != len(seen) or set(selected) != seen:
+            raise ValueError(f"Expected player routes {selected}, received {sorted(seen)}")
+
+
 def capture_plan(task, args, root, report):
     """Run from the recorded camera plan even if its author edits it during the build."""
     index = args.index(task) + 1
@@ -256,6 +288,8 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
                 else:
                     rc = subprocess.call(cmd, env=env, cwd=root / "native", stdout=out, stderr=subprocess.STDOUT)
             verify()
+            if task == PLAYER_BENCH and not rc:
+                check_player_routes(args, report)
             if task == "--play" and not rc and "Earth live READY" not in log.read_text(errors="replace"):
                 raise ValueError(f"No playable frame recorded in {log}")
             print(f"Release proof exited {rc}, see {log}")

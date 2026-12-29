@@ -214,6 +214,46 @@ class Release(unittest.TestCase):
                 proof.execute(self.home, wrapper, self.repo, self.root / "unused", args, **kw)
         self.assertFalse((self.root / "unused").exists())
 
+    def test_player_routes_must_cover_exactly_the_recorded_selection(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        args = ["--play", "--bench", "--segments", "car_access, boat_board"]
+        car = {"name": "car_access", "frames": 40, "frames_feet_under_ground": 0}
+        boat = dict(car, name="boat_board")
+        for num, rows in enumerate([None, [], [car], [boat, boat], [boat, car, dict(car, name="swim_cove")],
+                                    [boat, dict(car, frames=0)], [boat, dict(car, frames=True)],
+                                    [boat, dict(car, frames_feet_under_ground=1)], [boat, car]]):
+            folder = self.root / str(num)
+
+            def run(*_args, **_kwargs):
+                if rows is not None:
+                    (folder / "play.json").write_text(json.dumps({"segments": rows}))
+                return 0
+
+            with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                    patch.object(subprocess, "call", side_effect=run):
+                if rows == [boat, car]:
+                    self.assertEqual(proof.execute(self.home, wrapper, self.repo, folder, args), 0)
+                else:
+                    with self.assertRaisesRegex(ValueError, "player route"):
+                        proof.execute(self.home, wrapper, self.repo, folder, args)
+
+    def test_tap_route_proves_input_rates_in_place_of_frames(self):
+        args = ["--play", "--bench", "--segments", "jump_taps"]
+        row = {"name": "jump_taps", "frames_feet_under_ground": 0}
+        for verdicts in [[], ["PASS", "FAIL"], ["PASS", "PASS"]]:
+            row["rates"] = [{"verdict": v} for v in verdicts]
+            (self.root / "play.json").write_text(json.dumps({"segments": [row]}))
+            if verdicts == ["PASS", "PASS"]:
+                proof.check_player_routes(args, self.root)
+                with self.assertRaisesRegex(ValueError, "player route"):
+                    proof.check_player_routes(args + ["--segments", "jump_taps"], self.root)
+            else:
+                with self.assertRaisesRegex(ValueError, "player route"):
+                    proof.check_player_routes(args, self.root)
+
     def test_scene_cards_use_the_built_in_route_and_one_output_directory(self):
         self.make_repo()
         self.git("restore", "native/input")

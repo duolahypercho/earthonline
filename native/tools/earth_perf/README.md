@@ -1175,7 +1175,9 @@ before the separator to test a copy of a saved profile.
 Use `--play --bench` to follow a player route to completion under the
 same lock. The game reads switches directly during a route. The worker
 rejects saved profiles, `--switch-report` and paired comparisons for
-that mode. Keep the report's exit code and check the selected segments.
+that mode. It preserves a failing exit code. On success it verifies
+that `play.json` covers the selection exactly, with frames or tap results
+for each route and no feet below the floor.
 
 Add `--switch-report` to observe sixteen seconds of play. On engines advertising
 `earth_features.paired_renderer_status`, the private worker sets
