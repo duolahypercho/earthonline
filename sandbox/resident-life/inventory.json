@@ -771,7 +771,7 @@
     {
       "path": "native/eo-app/src/agents/tests/site_walk/rest.rs",
       "before": null,
-      "sha256": "0b6541734c98a179c8128fc6633ab5f0a295faff060f5efc5d03f875ee1d0662"
+      "sha256": "e4df62f5e08c95ff526ff679c64550803df08880b9bf7b47d116e9cf8e37d34e"
     },
     {
       "path": "native/eo-app/src/agents/tests/site_walk/rich.rs",
@@ -2051,7 +2051,7 @@
     {
       "path": "native/eo-sim/src/spatial/cook.rs",
       "before": null,
-      "sha256": "10e18abcfe2ba56ead9dd8cee238fd64f11700b607b13e1270ff6e23fbeed044"
+      "sha256": "a6350c9f57f28c4d86bfeb87468f831ffd7f387678ccb49f3ea006f32b4c2a71"
     },
     {
       "path": "native/eo-sim/src/spatial/cook/connector.rs",

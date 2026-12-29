@@ -429,12 +429,22 @@ fn walk(
                     && v.revision == map.survey.revision
                     && v.cancelled.is_none()
                     && !matches!(v.phase, Phase::Denied | Phase::Unreachable)
-                    && v.pose.pos == pos
-                    && v.door_radians.is_some_and(|a| (a - radians).abs() <= 1e-6)
-                    && support.is_some_and(|s| (s.y - pos[1]).abs() <= 0.02)
-                    && map.survey.solids.clear(previous, pos, p.radius, p.standing),
-                "visit stopped, lost floor or changed identity at tick {tick}: {}",
+                    && v.pose.pos == pos,
+                "visit stopped or changed identity at tick {tick}: {}",
                 trace.phase
+            );
+            ensure!(
+                v.door_radians.is_some_and(|a| (a - radians).abs() <= 1e-6),
+                "stale door at tick {tick}: {:?} vs {radians}",
+                v.door_radians
+            );
+            ensure!(
+                support.is_some_and(|s| (s.y - pos[1]).abs() <= 0.02),
+                "unsupported position at tick {tick}: {pos:?} on {support:?}"
+            );
+            ensure!(
+                map.survey.solids.clear(previous, pos, p.radius, p.standing),
+                "blocked approach at tick {tick} from {previous:?} to {pos:?}"
             );
         }
         if let CitizenLeg::InVenue {

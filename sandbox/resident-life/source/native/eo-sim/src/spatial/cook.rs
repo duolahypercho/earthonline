@@ -100,6 +100,12 @@ struct Graph<'a> {
     affected: Vec<(u32, u32, u64)>,
     cache: HashMap<(i64, i64), Option<Support>>,
 }
+fn near_opening(a: Point, b: Point, center: Point) -> bool {
+    [a, b]
+        .iter()
+        .any(|p| (p[0] - center[0]).hypot(p[2] - center[2]) <= 2.0)
+}
+
 impl Graph<'_> {
     fn sample(&mut self, x: f64, z: f64) -> Option<Support> {
         let Self {
@@ -169,9 +175,15 @@ impl Graph<'_> {
                 return;
             }
         }
-        // Sample the entire walking disc every 8 cm or less. The independent
-        // playback check uses the original unsampled street representation.
-        let samples = (d / 0.08).ceil() as usize;
+        // The narrow seam between a sloped sidewalk and a level sill can
+        // disappear between two ordinary street samples. Check the last
+        // approach to the handle at sub-step spacing in either direction.
+        let spacing = if near_opening(a, b, self.door.centre) {
+            0.008
+        } else {
+            0.08
+        };
+        let samples = (d / spacing).ceil() as usize;
         let mut zone = az;
         for k in 1..samples {
             let t = k as f64 / samples as f64;
