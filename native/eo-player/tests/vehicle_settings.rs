@@ -349,6 +349,21 @@ fn bare_ground_holds_a_car_less_than_the_street() {
     assert!((soft / ground - 2.0).abs() < 0.3, "half the grip, twice as far: {soft} m, {ground} m");
 }
 
+#[test]
+fn lateral_slide_telemetry_tracks_the_road_even_when_the_wheels_roll() {
+    let _lock = settings_lock();
+    let (mut world, mut car) = on_ground(Arc::new(Paved), &[("tyre_slip", 1.0)], 15.0);
+    for across in [0.0f32, 10.0, -10.0, 0.0] {
+        world.physics.bodies[car.body].set_linvel([across, 0.0, 15.0].into(), true);
+        car.pre_step(&mut world, 0.0, 0.0, 0.0, false, true);
+        let t = car.telemetry(&world);
+        assert!(t.wheels.iter().all(|w| w.on_ground && w.slip_mps == 0.0));
+        for w in t.wheels {
+            assert!((w.lateral_slide_mps.abs() - f64::from(across.abs())).abs() < 0.1, "{across}: {w:?}");
+        }
+    }
+}
+
 /// Antilock brakes hold the tyres at their peak, so the sliding tyre changes little with them.
 /// Without them the wheels lock, the car goes further, and it does not steer.
 #[test]
