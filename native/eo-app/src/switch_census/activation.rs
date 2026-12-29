@@ -323,7 +323,8 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("ride-bicycle", args.bicycle),
         ("ssaa", sky.render_scale > 1.0), ("taau", sky.render_scale < 1.0),
         ("dynamic-res", sky.drs_target_fps > 0.0),
-        ("ground-transport", lighting.ground_bounce && lighting.ambient_volume != 0),
+        ("ground-transport", last_switch_in(raw, "ground-transport") == Some(true)
+            && lighting.ground_bounce_on() && args.light.effective().has(eo_ui::light_switches::SKY_TRANSPORT)),
         ("realtime-pt", lighting.path_trace && lighting.pt_restir_di && lighting.sharc
             && lighting.restir_gi && lighting.pt_specular),
         ("gutter-pan", last_switch_in(raw, "gutter-pan") == Some(true)),
@@ -581,7 +582,7 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("rt-interior-emitters", &["rt-local-lights"]);
     needs.insert("occluder-light", &["ambient-volume"]);
     needs.insert("ground-bounce", &["ambient-volume"]);
-    needs.insert("ground-transport", &["ambient-volume"]);
+    needs.insert("ground-transport", &["ambient-volume", "ground-bounce", "sky-transport"]);
     needs.insert("house-cycles-pbr", &["enterable-houses", "house-interior-detail", "streets"]);
     needs.insert("pbr-compression", &["pbr-maps"]);
     for (name, _) in crate::models::STREET_DETAILS {
@@ -651,6 +652,34 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ground_transport_request_is_distinct_from_an_independent_volume() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::the_ground_transport_request_is_distinct_from_an_independent_volume", || {
+            for mode in ["--play", "--play-look"] {
+                let read = |flags: &[&str]| {
+                    let mut args = vec![mode.to_owned(), "--ambient-volume".into()];
+                    args.extend(flags.iter().map(|s| s.to_string()));
+                    profile(&args).unwrap()["resolved"].take()
+                };
+                let volume = read(&[]);
+                assert_eq!(volume["ground-bounce"], true);
+                assert_eq!(volume["ground-transport"], false);
+                let active = read(&["--ground-transport"]);
+                assert_eq!(active["ground-transport"], true);
+                assert_eq!(active["sky-transport"], true);
+                let cancelled = read(&["--ground-transport", "--no-ground-transport"]);
+                assert_eq!(cancelled, volume);
+                for disabled in ["--no-sky-transport", "--no-ground-bounce", "--no-ambient-volume"] {
+                    assert_eq!(read(&["--ground-transport", disabled])["ground-transport"], false, "{mode} {disabled}");
+                }
+                let parts = read(&["--sky-transport", "--ground-bounce", "--no-ground-transport"]);
+                assert_eq!(parts["sky-transport"], true);
+                assert_eq!(parts["ground-bounce"], true);
+                assert_eq!(parts["ground-transport"], false);
+            }
+        });
+    }
 
     #[test]
     fn the_street_pack_never_replaces_species_forms_in_either_cook() {
