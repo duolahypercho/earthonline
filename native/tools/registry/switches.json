@@ -311,6 +311,7 @@
      "edge-bevel": false,
      "edge-history": false,
      "edge-round": false,
+     "enterable-houses": false,
      "ev100": true,
      "even-slats": false,
      "evening-shops": false,
@@ -2166,7 +2167,7 @@
      "hlod-trees": true,
      "home-evenings": false,
      "house-blender-bedroom": false,
-     "house-cycles-pbr": false,
+     "house-cycles-pbr": true,
      "house-dining-light": false,
      "house-dining-meter": false,
      "house-downstairs-light": false,
@@ -3428,6 +3429,7 @@
      "edge-bevel": false,
      "edge-history": false,
      "edge-round": false,
+     "enterable-houses": false,
      "ev100": true,
      "even-slats": false,
      "evening-shops": false,
@@ -5300,7 +5302,7 @@
      "hlod-trees": true,
      "home-evenings": false,
      "house-blender-bedroom": false,
-     "house-cycles-pbr": false,
+     "house-cycles-pbr": true,
      "house-dining-light": false,
      "house-dining-meter": false,
      "house-downstairs-light": false,
@@ -7043,7 +7045,7 @@
      "hlod-trees": true,
      "home-evenings": false,
      "house-blender-bedroom": false,
-     "house-cycles-pbr": false,
+     "house-cycles-pbr": true,
      "house-dining-light": false,
      "house-dining-meter": false,
      "house-downstairs-light": false,
@@ -8624,7 +8626,7 @@
      "hlod-trees": true,
      "home-evenings": false,
      "house-blender-bedroom": false,
-     "house-cycles-pbr": false,
+     "house-cycles-pbr": true,
      "house-dining-light": false,
      "house-dining-meter": false,
      "house-downstairs-light": false,
@@ -10205,7 +10207,7 @@
      "hlod-trees": true,
      "home-evenings": false,
      "house-blender-bedroom": false,
-     "house-cycles-pbr": false,
+     "house-cycles-pbr": true,
      "house-dining-light": false,
      "house-dining-meter": false,
      "house-downstairs-light": false,
@@ -11946,7 +11948,7 @@
      "hlod-trees": true,
      "home-evenings": false,
      "house-blender-bedroom": false,
-     "house-cycles-pbr": false,
+     "house-cycles-pbr": true,
      "house-dining-light": false,
      "house-dining-meter": false,
      "house-downstairs-light": false,
@@ -13692,7 +13694,7 @@
      "hlod-trees": true,
      "home-evenings": false,
      "house-blender-bedroom": false,
-     "house-cycles-pbr": false,
+     "house-cycles-pbr": true,
      "house-dining-light": false,
      "house-dining-meter": false,
      "house-downstairs-light": false,
@@ -14986,6 +14988,7 @@
      "edge-bevel": false,
      "edge-history": false,
      "edge-round": false,
+     "enterable-houses": false,
      "ev100": true,
      "even-slats": false,
      "evening-shops": false,
@@ -17079,7 +17082,7 @@
      "hlod-trees": true,
      "home-evenings": true,
      "house-blender-bedroom": false,
-     "house-cycles-pbr": false,
+     "house-cycles-pbr": true,
      "house-dining-light": false,
      "house-dining-meter": false,
      "house-downstairs-light": false,
@@ -17814,7 +17817,7 @@
      "street-relief": false,
      "street-survey": true,
      "street-tapers": true,
-     "street-tree-pack": true,
+     "street-tree-pack": false,
      "street-trees": true,
      "street-v2": true,
      "street-wear": true,
@@ -18095,11 +18098,17 @@
     "props",
     "floating-docks"
    ],
+   "botanical-box": [
+    "leaf-geometry"
+   ],
    "boulder-surf": [
     "flora2"
    ],
    "bounce-by-ray": [
     "lumen"
+   ],
+   "box-growth": [
+    "botanical-box"
    ],
    "bridge-wire-sky": [
     "bridge-wires"
@@ -18207,6 +18216,10 @@
    "garage-lights": [
     "garage-structures"
    ],
+   "geometry-impostors": [
+    "photoreal-impostors",
+    "leaf-geometry"
+   ],
    "gg-concrete-age": [
     "bridge-finish",
     "concrete2"
@@ -18273,6 +18286,9 @@
    "ground-level": [
     "front-yards"
    ],
+   "ground-transport": [
+    "ambient-volume"
+   ],
    "hair-break": [
     "people-variety"
    ],
@@ -18290,6 +18306,11 @@
    ],
    "home-evenings": [
     "window-rule"
+   ],
+   "house-cycles-pbr": [
+    "enterable-houses",
+    "house-interior-detail",
+    "streets"
    ],
    "indoor-finish": [
     "interior-volumes",
@@ -18344,8 +18365,21 @@
    "lawn-blades": [
     "turf"
    ],
+   "leaf-geometry": [
+    "photoreal-trees",
+    "natural-leaves"
+   ],
    "leaf-glint": [
     "leaf-light"
+   ],
+   "leaf-light": [
+    "props2"
+   ],
+   "leaf-relief": [
+    "leaf-shapes"
+   ],
+   "leaf-shapes": [
+    "leaf-geometry"
    ],
    "leg-cells": [
     "bridge-finish"
@@ -18470,6 +18504,9 @@
    "nanite-pages": [
     "shared-geometry"
    ],
+   "natural-leaves": [
+    "props"
+   ],
    "night-occupancy": [
     "window-rule"
    ],
@@ -18522,6 +18559,13 @@
    "pane-weather": [
     "real-windows"
    ],
+   "park-tree-pictures": [
+    "props2",
+    "tree-impostors"
+   ],
+   "pbr-compression": [
+    "pbr-maps"
+   ],
    "pcg-opening-trim": [
     "pcg-city-infill"
    ],
@@ -18545,8 +18589,18 @@
    "people-wardrobe": [
     "people-live-pose"
    ],
+   "photoreal-impostors": [
+    "props2",
+    "tree-impostors"
+   ],
+   "photoreal-trees": [
+    "props2"
+   ],
    "plan-yard-ground": [
     "yard-detail"
+   ],
+   "plane-crowns": [
+    "photoreal-impostors"
    ],
    "planet": [
     "fly-mode"
@@ -18601,6 +18655,10 @@
     "planet-cover",
     "planet-footways",
     "planet-surface-detail"
+   ],
+   "plant-pictures": [
+    "props",
+    "tree-impostors"
    ],
    "plaza-setts": [
     "street-pbr"
@@ -18833,6 +18891,10 @@
    "street-glare": [
     "street-pbr"
    ],
+   "street-tree-pack": [
+    "photoreal-trees",
+    "natural-leaves"
+   ],
    "street-wear": [
     "street-pbr"
    ],
@@ -18872,6 +18934,9 @@
    "trains-cache": [
     "trains"
    ],
+   "tree-forms": [
+    "natural-leaves"
+   ],
    "walk-relief": [
     "street-pbr"
    ],
@@ -18908,6 +18973,49 @@
    ],
    "yard-wood": [
     "yard-plants"
+   ]
+  },
+  "requires_any": {
+   "tree-forms": [
+    "photoreal-trees",
+    "photoreal-impostors"
+   ],
+   "pbr-maps": [
+    "pbr-specular",
+    "pbr-anisotropy",
+    "pbr-coat",
+    "pbr-sheen",
+    "pbr-transmission",
+    "pbr-dispersion",
+    "pbr-iridescence",
+    "pbr-diffuse-transmission",
+    "pbr-subsurface"
+   ],
+   "transport-fast": [
+    "conserve-energy",
+    "integrated-skylight",
+    "directional-visibility",
+    "calibrate-reflectance",
+    "exposure-rolloff",
+    "gi-leak-guard",
+    "contact-hardening",
+    "gi-color-bleed",
+    "marine-scattering",
+    "reflection-response",
+    "gi-stability",
+    "night-irradiance"
+   ],
+   "house-cycles-pbr": [
+    "models",
+    "kit",
+    "beaver-house",
+    "supermarket",
+    "gas-station"
+   ]
+  },
+  "excluded_by": {
+   "street-tree-pack": [
+    "tree-forms"
    ]
   },
   "inactive": {
@@ -21093,7 +21201,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-landmarks/src/bay_bridge/lower_lights.rs"
+    "native/eo-landmarks/src/bay_bridge.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -21131,7 +21239,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-landmarks/src/bay_bridge/lower_lights.rs"
+    "native/eo-landmarks/src/bay_bridge.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -31596,6 +31704,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
+    "native/eo-landmarks/src/golden_gate.rs",
     "native/eo-landmarks/src/suspension.rs"
    ],
    "read": true,
@@ -31634,7 +31743,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-structures/src/sweep.rs"
+    "native/eo-structures/src/lib.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -33114,7 +33223,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-structures/src/skyway_lights.rs"
+    "native/eo-structures/src/lib.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -33152,7 +33261,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-structures/src/skyway_lights.rs"
+    "native/eo-structures/src/lib.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -33228,7 +33337,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-structures/src/east_span.rs"
+    "native/eo-structures/src/lib.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -39065,7 +39174,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-landmarks/src/golden_gate/lamps.rs"
+    "native/eo-landmarks/src/golden_gate.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -39219,7 +39328,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-landmarks/src/golden_gate/lamps.rs"
+    "native/eo-landmarks/src/golden_gate.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -39257,7 +39366,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-landmarks/src/golden_gate/lamps.rs"
+    "native/eo-landmarks/src/golden_gate.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -39295,7 +39404,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-landmarks/src/golden_gate/lamps.rs"
+    "native/eo-landmarks/src/golden_gate.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -39333,7 +39442,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-landmarks/src/golden_gate/lamps.rs"
+    "native/eo-landmarks/src/golden_gate.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -39636,7 +39745,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-landmarks/src/golden_gate/roadside_rail.rs"
+    "native/eo-landmarks/src/golden_gate.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -39670,13 +39779,11 @@
    "stream_by": "crate",
    "crates": [
     "eo-app",
-    "eo-data",
-    "eo-landmarks"
+    "eo-data"
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-data/src/bridge_survey.rs",
-    "native/eo-landmarks/src/golden_gate/marin.rs"
+    "native/eo-data/src/bridge_survey.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -39715,6 +39822,7 @@
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/switches.rs",
+    "native/eo-data/src/bridge_survey.rs",
     "native/eo-data/src/toll_plaza.rs"
    ],
    "read": true,
@@ -39753,7 +39861,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-data/src/toll_plaza.rs"
+    "native/eo-data/src/bridge_survey.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -44595,7 +44703,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-structures/src/deck_seams.rs"
+    "native/eo-structures/src/lib.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -71277,7 +71385,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-structures/src/shared_ramp_joints.rs"
+    "native/eo-structures/src/lib.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -73774,7 +73882,7 @@
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/switches.rs",
-    "native/eo-structures/src/island_section.rs"
+    "native/eo-structures/src/lib.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -75985,7 +76093,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-structures/src/section.rs"
+    "native/eo-structures/src/lib.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -86676,7 +86784,8 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-structures/src/island_section.rs"
+    "native/eo-structures/src/island_section.rs",
+    "native/eo-structures/src/lib.rs"
    ],
    "read": true,
    "read_by": "direct",

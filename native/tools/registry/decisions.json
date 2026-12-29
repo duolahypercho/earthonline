@@ -27,6 +27,16 @@
   },
   {
     "features": [
+      "advanced-pbr"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "This preset combines individually selectable shading channels. Keep the combined preset an explicit choice.",
+    "test": "native/eo-app/src/quality.rs#advanced_pbr_is_opt_in_and_reversible"
+  },
+  {
+    "features": [
       "aerial-ocean"
     ],
     "owner": "eo-render",
@@ -166,8 +176,7 @@
   },
   {
     "features": [
-      "ambient-volume",
-      "ground-transport"
+      "ambient-volume"
     ],
     "owner": "eo-render",
     "decision": "experimental",
@@ -341,6 +350,16 @@
     "condition": "Check fern shadows against ground slope and the canopy in two parks.",
     "reason": "Bank vegetation can change both shadow coverage and caster count.",
     "test": "native/eo-render/src/props_lib2/vegetation_models.rs#bank_casters_switch_the_fern_cast"
+  },
+  {
+    "features": [
+      "bare-ground"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires an open ground polygon marked for soil.",
+    "reason": "The ground cover planner distinguishes exposed soil from grass.",
+    "test": "native/eo-landmarks/src/vegetation.rs#grass3_rolls_up_and_reads_each_switch"
   },
   {
     "features": [
@@ -643,6 +662,16 @@
   },
   {
     "features": [
+      "botanical-box"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires leaf geometry.",
+    "reason": "Surveyed trees use the branching model in the geometry cook.",
+    "test": "native/eo-app/src/switch_census/activation.rs#launch_foliage_matches_the_installed_survey_and_impostor_settings"
+  },
+  {
+    "features": [
       "boulder-surf"
     ],
     "owner": "eo-landmarks",
@@ -671,6 +700,16 @@
     "condition": "Measure neutral and coloured casters under the same illumination.",
     "reason": "Bounce colour affects nearby receivers.",
     "test": "native/eo-render/src/far_shadow.rs#the_bounce_colour_casters_and_gather_validate_and_off_is_the_old_code"
+  },
+  {
+    "features": [
+      "box-growth"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires the botanical box.",
+    "reason": "Tree growth follows the botanical branching model.",
+    "test": "native/eo-app/src/switch_census/activation.rs#launch_foliage_matches_the_installed_survey_and_impostor_settings"
   },
   {
     "features": [
@@ -862,6 +901,16 @@
     "condition": "Compare each lighting path under the full play renderer and review the matching light and material references before promotion.",
     "reason": "The light transport group accepts twelve individual settings in command order. All stay outside the standard tiers.",
     "test": "native/eo-render/src/transport.rs#independent_transport_switches_restore_the_previous_look"
+  },
+  {
+    "features": [
+      "caliper-pbr"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "Requires vehicle materials and a caliper assigned by the vehicle importer.",
+    "reason": "Brake calipers take the registered car material finish.",
+    "test": "native/eo-app/src/play.rs#automotive_custom_finishes_keep_other_parts_on_a_sedan"
   },
   {
     "features": [
@@ -1338,6 +1387,16 @@
   },
   {
     "features": [
+      "caused-weeds"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires a scored surface and a matching planting candidate.",
+    "reason": "Weeds follow joints in drawn pavement.",
+    "test": "native/eo-props/src/ground_plants/placement.rs#caused_weeds_snap_to_the_drawn_scoring_grid"
+  },
+  {
+    "features": [
       "cc0-4k"
     ],
     "owner": "eo-assets",
@@ -1489,6 +1548,16 @@
   },
   {
     "features": [
+      "cliff-rock-cover"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires cliff geometry and a valid placement surface.",
+    "reason": "Cliff cover follows the terrain placement switches.",
+    "test": "native/eo-landmarks/src/vegetation.rs#round_three_switches_follow_the_command_line"
+  },
+  {
+    "features": [
       "cloud-depth-haze",
       "cumulus"
     ],
@@ -1510,6 +1579,16 @@
   },
   {
     "features": [
+      "cloud-fringe"
+    ],
+    "owner": "eo-sky",
+    "decision": "conditional",
+    "condition": "Requires a cloud layer and light reaching its boundary.",
+    "reason": "Cloud edge lighting follows the play lighting profile.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#play_look_draws_the_sky_tracks_features"
+  },
+  {
+    "features": [
       "cloud-lab"
     ],
     "owner": "eo-render",
@@ -1517,6 +1596,16 @@
     "condition": "Select a compatible volumetric cloud profile and request the laboratory view.",
     "reason": "The experimental cloud authoring view is an explicit comparison mode.",
     "test": "native/eo-app/src/play.rs#cloud_lab_is_opt_in_and_the_last_switch_wins"
+  },
+  {
+    "features": [
+      "cloud-sculpt"
+    ],
+    "owner": "eo-sky",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Cloud shape follows the same standard setting across modes and tiers.",
+    "test": "native/eo-app/src/play.rs#cloud_sculpt_is_on_by_default_across_modes_and_tiers_with_kill_switch"
   },
   {
     "features": [
@@ -1653,6 +1742,16 @@
   },
   {
     "features": [
+      "continuous-weather"
+    ],
+    "owner": "eo-sky",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The weather schedule interpolates across whole seconds on the shared clock.",
+    "test": "native/eo-sky/src/weather.rs#the_continuous_schedule_has_no_step_at_a_whole_second"
+  },
+  {
+    "features": [
       "corridor-grass"
     ],
     "owner": "eo-landmarks",
@@ -1670,6 +1769,16 @@
     "condition": "",
     "reason": "Choose a walking gait and pace suited to the slope.",
     "test": "native/eo-agents/src/feed.rs#feeder_corridor_life_adapts_slope_gait_and_pace_on_steep_sf_hill"
+  },
+  {
+    "features": [
+      "corridor-plaza-arch"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires a surveyed plaza with the matching structure record.",
+    "reason": "The plaza structure follows its measured slab and corridor footprint.",
+    "test": "native/eo-landmarks/src/plaza.rs#harry_bridges_plaza_shares_granite_slab_survey_under_corridor_plaza_arch"
   },
   {
     "features": [
@@ -1715,6 +1824,16 @@
   },
   {
     "features": [
+      "cove-daylight"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a water surface over a mapped shallow bed.",
+    "reason": "Daylight reaching the shallow bed depends on water depth.",
+    "test": "native/eo-render/tests/water.rs#cove_bed_daylight_keeps_the_measured_vertical_loss_across_the_waterline"
+  },
+  {
+    "features": [
       "covering-relief",
       "even-slats",
       "room-pixels",
@@ -1725,6 +1844,16 @@
     "condition": "",
     "reason": "Normal play enables the room pixel and covering options. Relief requires the window habits control.",
     "test": "native/eo-app/src/switch_census/activation.rs#surface_reports_follow_shader_inputs_and_explicit_kills"
+  },
+  {
+    "features": [
+      "crack-weeds"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires eligible cracks and a populated prop tile.",
+    "reason": "The ground planting pass selects growth in pavement cracks.",
+    "test": "native/eo-props/src/ground_plants/mod.rs#each_switch_and_the_all_switch_read_in_order"
   },
   {
     "features": [
@@ -2182,6 +2311,16 @@
   },
   {
     "features": [
+      "enterable-houses"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires an eligible building and a play mode with house entry enabled.",
+    "reason": "Local play and play captures include houses that open and close.",
+    "test": "native/eo-app/src/house_light.rs#an_open_door_opens_its_side_and_a_far_house_takes_one_volume"
+  },
+  {
+    "features": [
       "evening-shops",
       "shop-signs-lit"
     ],
@@ -2215,6 +2354,16 @@
     "condition": "Requires eligible glass or a room in the active view.",
     "reason": "Glazing and room reflections follow the building material and available light.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "fair-cumulus"
+    ],
+    "owner": "eo-sky",
+    "decision": "conditional",
+    "condition": "Requires weather that permits cumulus clouds.",
+    "reason": "Fair weather uses the clear sky cloud layer.",
+    "test": "native/eo-sky/src/clouds.rs#fair_cumulus_takes_the_clear_decks_slab_alone"
   },
   {
     "features": [
@@ -2262,6 +2411,16 @@
     "condition": "Requires a visible façade in the far layer with glass enabled.",
     "reason": "Distant windows and tower panels use the far layer's glass material.",
     "test": "native/eo-app/src/switch_census/activation.rs#scenery_controls_disable_each_tree_source_and_follow_the_far_layer"
+  },
+  {
+    "features": [
+      "far-haze"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires visible scenery within the atmospheric distance range.",
+    "reason": "The play look applies haze to distant scenery.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#the_far_haze_and_filter_are_play_look_defaults_with_kill_switches"
   },
   {
     "features": [
@@ -2467,6 +2626,16 @@
     "condition": "Check a breaking wave and still water with the same camera height.",
     "reason": "Breaking water must keep its foam scale at close and long range.",
     "test": "native/eo-render/src/water.rs#foam_lace_shaders_and_atlas_validate_on_and_off"
+  },
+  {
+    "features": [
+      "fog"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a view through air with nonzero fog density.",
+    "reason": "Weather and distance determine how much fog a view contains.",
+    "test": "native/eo-render/tests/lit_fog.rs#a_lamp_in_fog_lights_the_rays_through_its_light_and_not_the_rays_that_miss_it"
   },
   {
     "features": [
@@ -2723,6 +2892,16 @@
   },
   {
     "features": [
+      "geometry-impostors"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires photoreal impostors and leaf geometry.",
+    "reason": "The crown bake samples the individual leaves of a tree.",
+    "test": "native/eo-app/src/switch_census/activation.rs#launch_foliage_matches_the_installed_survey_and_impostor_settings"
+  },
+  {
+    "features": [
       "gg-aging",
       "gg-concrete-age",
       "gg-fade",
@@ -2822,9 +3001,7 @@
   },
   {
     "features": [
-      "gltf-materials",
-      "pbr-compression",
-      "pbr-maps"
+      "gltf-materials"
     ],
     "owner": "eo-render",
     "decision": "experimental",
@@ -2879,6 +3056,16 @@
     "condition": "Review against the same graded output on each camera path.",
     "reason": "A second grade could mask exposure differences.",
     "test": "native/eo-app/src/play/play_look_tests.rs#the_grade_retune_is_opt_in_everywhere"
+  },
+  {
+    "features": [
+      "grime"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires an eligible surface and a quality profile or explicit selection enabling the effect.",
+    "reason": "Medium and higher quality profiles request surface grime.",
+    "test": "native/eo-app/src/quality.rs#grime_comes_with_medium_high_and_hyper_and_its_switch_wins"
   },
   {
     "features": [
@@ -2947,6 +3134,16 @@
   },
   {
     "features": [
+      "ground-transport"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Compare with the ambient volume enabled and disabled on both lighting paths.",
+    "reason": "The light field can replace the ambient volume and disable its ground bounce.",
+    "test": "native/eo-app/src/switch_census/activation.rs#material_and_light_requests_explain_all_alternative_sources"
+  },
+  {
+    "features": [
       "grove-trees"
     ],
     "owner": "eo-app",
@@ -2958,7 +3155,6 @@
   {
     "features": [
       "grown-trees",
-      "street-tree-pack",
       "tree-stature",
       "tree-tone"
     ],
@@ -2988,6 +3184,26 @@
     "condition": "Inspect several fitted heads with variety enabled and check contact with shoulders and seats.",
     "reason": "Hair variation must follow the same resident on each load.",
     "test": "native/eo-agents/src/people_variety.rs#people_variety_heights_spread_as_adults_do"
+  },
+  {
+    "features": [
+      "hand-over-hand"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "Requires a seated driver, a supported skeleton and a registered steering wheel.",
+    "reason": "The local driver animation follows the steering wheel through a full turn.",
+    "test": "native/eo-agents/tests/wheel_grip.rs#both_hands_hold_every_wheel_over_the_whole_steering_range"
+  },
+  {
+    "features": [
+      "haze-medium"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a view where distance and weather produce a measurable haze contribution.",
+    "reason": "The play look selects the shared atmospheric medium.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#play_look_draws_the_sky_tracks_features"
   },
   {
     "features": [
@@ -3111,6 +3327,16 @@
   },
   {
     "features": [
+      "history-uncover"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a temporal resolve with history. A compact preview has no history.",
+    "reason": "The temporal resolve handles newly exposed pixels in the driving profile.",
+    "test": "native/eo-render/src/sky.rs#history_uncover_is_compiled_into_the_tsr_resolve_and_off_until_asked"
+  },
+  {
+    "features": [
       "hit-cache-regions"
     ],
     "owner": "eo-render",
@@ -3154,6 +3380,16 @@
     "condition": "Check the approach, doorway and collision from player height and with the room missing.",
     "reason": "Bedroom geometry requires the authored room and its materials.",
     "test": "native/eo-app/src/play.rs#blender_bedroom_reads_its_cut_pattern_and_directional_light"
+  },
+  {
+    "features": [
+      "house-cycles-pbr"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires enterable houses, interior detail, streets and at least one source of buildings.",
+    "reason": "The house material set applies to furnished homes along streets.",
+    "test": "native/eo-app/src/switch_census/activation.rs#material_and_light_requests_explain_all_alternative_sources"
   },
   {
     "features": [
@@ -3425,6 +3661,16 @@
     "condition": "Requires a device with residency set support.",
     "reason": "The renderer retains the resources used by the active scene.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "kerb-plantings"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires a planting site and sufficient clearance along the kerb.",
+    "reason": "Play enables planting along eligible kerbs.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#the_play_look_plants_the_ground_and_keeps_each_kill_switch"
   },
   {
     "features": [
@@ -3896,6 +4142,16 @@
   },
   {
     "features": [
+      "lit-fog"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a light intersecting visible fog and the full rendering path.",
+    "reason": "Local light in fog has a dedicated pass that stays empty when disabled.",
+    "test": "native/eo-render/tests/lit_fog.rs#the_lit_fog_slot_is_timed_and_empty_when_off"
+  },
+  {
+    "features": [
       "lit-rain"
     ],
     "owner": "eo-render",
@@ -4086,6 +4342,16 @@
   },
   {
     "features": [
+      "marine-fog"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a marine fog weather state and coastal data.",
+    "reason": "Coastal weather controls where the marine layer is visible.",
+    "test": "native/eo-render/tests/lit_fog.rs#marine_fog_switch_and_marine_preset_concentrate_fog_at_golden_gate"
+  },
+  {
+    "features": [
       "market-brick"
     ],
     "owner": "eo-street",
@@ -4093,6 +4359,16 @@
     "condition": "The paving survey identifies brick.",
     "reason": "Keep brick on the mapped corridor.",
     "test": "native/eo-app/src/play.rs#market_brick_is_a_play_default_with_its_kill_switch"
+  },
+  {
+    "features": [
+      "material-parallax"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a height source and the corresponding material shader.",
+    "reason": "The play look requests parallax in the shared material paths.",
+    "test": "native/eo-render/src/pbr_pipeline.rs#material_parallax_draw_paths_validate_in_naga_and_msl"
   },
   {
     "features": [
@@ -4526,6 +4802,16 @@
   },
   {
     "features": [
+      "one-ground"
+    ],
+    "owner": "eo-app",
+    "decision": "experimental",
+    "condition": "Keep this option explicit until the street, kerb and collision checks pass together in the regular play profile.",
+    "reason": "The shared ground datum changes street and terrain placement together.",
+    "test": "native/eo-app/src/play.rs#one_ground_and_street_relief_are_opt_in"
+  },
+  {
+    "features": [
       "one-lawn"
     ],
     "owner": "eo-render",
@@ -4727,6 +5013,17 @@
   },
   {
     "features": [
+      "park-aerial-ground",
+      "park-materials"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a mapped park and a material source for that layer.",
+    "reason": "Park ground uses the registered material and overhead ground bindings.",
+    "test": "native/eo-render/src/lighting.rs#park_ground_observation_bindings_follow_the_switch"
+  },
+  {
+    "features": [
       "park-birds"
     ],
     "owner": "eo-app",
@@ -4851,6 +5148,16 @@
   },
   {
     "features": [
+      "pbr-compression"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Compare compressed and plain maps on each supported device.",
+    "reason": "The compressed map path depends on mapped materials.",
+    "test": "native/eo-app/src/switch_census/activation.rs#material_and_light_requests_explain_all_alternative_sources"
+  },
+  {
+    "features": [
       "pbr-diffuse-transmission",
       "pbr-subsurface",
       "rough-diffuse"
@@ -4871,6 +5178,16 @@
     "condition": "Compare small highlights on paint, glass and water in motion.",
     "reason": "Lighting limits and individual overrides must survive the bundle.",
     "test": "native/eo-app/src/quality.rs#pbr_lighting_preserves_explicit_limits"
+  },
+  {
+    "features": [
+      "pbr-maps"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Compare each channel on the equipped model and its fallback.",
+    "reason": "Material maps apply only when the model requests at least one advanced material channel.",
+    "test": "native/eo-app/src/switch_census/activation.rs#material_and_light_requests_explain_all_alternative_sources"
   },
   {
     "features": [
@@ -5096,6 +5413,16 @@
   },
   {
     "features": [
+      "periodic-road-detail"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the detail layer and a road surface.",
+    "reason": "The road material repeats its fine surface layer in the play look.",
+    "test": "native/eo-render/src/pbr_pipeline.rs#periodic_road_detail_is_opt_in_and_requires_detail"
+  },
+  {
+    "features": [
       "photoreal"
     ],
     "owner": "eo-app",
@@ -5106,6 +5433,16 @@
   },
   {
     "features": [
+      "photoreal-impostors"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the second prop set and tree impostors.",
+    "reason": "The distant crown image uses the surveyed tree bake.",
+    "test": "native/eo-app/src/switch_census/activation.rs#launch_foliage_matches_the_installed_survey_and_impostor_settings"
+  },
+  {
+    "features": [
       "photoreal-trees-cache"
     ],
     "owner": "eo-render",
@@ -5113,6 +5450,27 @@
     "condition": "Requires cacheable survey geometry.",
     "reason": "Distant plant views can reuse the entry for the same model and material.",
     "test": "native/eo-render/src/tree_impostors/plant_pictures_tests.rs#the_picture_is_the_meshs_colour_and_shape_and_the_cache_follows_it"
+  },
+  {
+    "features": [
+      "phys-sky",
+      "spectral-sky"
+    ],
+    "owner": "eo-sky",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The standard sky profile selects physical sky lighting and spectral colours with independent overrides.",
+    "test": "native/eo-app/src/play.rs#spectral_sky_is_on_by_default_across_modes_and_tiers_with_kill_switch"
+  },
+  {
+    "features": [
+      "physical-materials"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The physical material defaults apply to play, connected play and captures. Explicit material choices still take precedence.",
+    "test": "native/eo-app/src/main.rs#physical_materials_defaults_and_overrides_reach_every_viewer"
   },
   {
     "features": [
@@ -6065,6 +6423,16 @@
   },
   {
     "features": [
+      "rotor-pbr"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "Requires vehicle materials and registered rotor geometry.",
+    "reason": "Brake rotors keep their own finish when wheel finishes change.",
+    "test": "native/eo-app/src/play.rs#automotive_wheels_follow_local_finishes_and_respect_explicit_choices"
+  },
+  {
+    "features": [
       "rt-canopy",
       "rt-emissive-bounce",
       "rt-underground"
@@ -6322,6 +6690,26 @@
   },
   {
     "features": [
+      "sky-ground-light"
+    ],
+    "owner": "eo-sky",
+    "decision": "conditional",
+    "condition": "Requires an outdoor view and light reaching the ground.",
+    "reason": "The sky profile includes light returned by the ground.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#play_look_draws_the_sky_tracks_features"
+  },
+  {
+    "features": [
+      "sky-transport"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The alternate sky transport path remains selectable alongside the standard lighting profile.",
+    "test": "native/eo-render/src/sky_transport_test.rs#sky_transport_assembles_and_preserves_legacy_paths"
+  },
+  {
+    "features": [
       "slab-pours"
     ],
     "owner": "eo-render",
@@ -6548,6 +6936,16 @@
   },
   {
     "features": [
+      "street-props-4k"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the street prop texture set and a matching material slot.",
+    "reason": "Street props use the ten registered high resolution surface slots.",
+    "test": "native/eo-render/src/props_lib.rs#street_props_4k_cook_ten_4k_hero_slots_only_when_enabled"
+  },
+  {
+    "features": [
       "street-relief"
     ],
     "owner": "eo-street",
@@ -6575,6 +6973,16 @@
     "condition": "",
     "reason": "Taper the kerb at a plain joint without a step.",
     "test": "native/eo-street/tests/street_tapers.rs#plain_joints_taper_with_no_lip"
+  },
+  {
+    "features": [
+      "street-tree-pack"
+    ],
+    "owner": "eo-props",
+    "decision": "experimental",
+    "condition": "Disable tree forms, enable surveyed trees and natural leaves, then compare the verified pack and the missing pack.",
+    "reason": "The species shapes take precedence over the two trees from the local pack.",
+    "test": "native/eo-app/src/switch_census/activation.rs#the_street_pack_never_replaces_species_forms_in_either_cook"
   },
   {
     "features": [
@@ -7317,6 +7725,26 @@
   },
   {
     "features": [
+      "urban-curb-edges"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a street with kerb geometry and an enabled quality profile.",
+    "reason": "The play look and higher tiers request kerb edge detail.",
+    "test": "native/eo-app/src/quality.rs#urban_curb_edges_comes_with_high_and_hyper_and_its_switch_wins"
+  },
+  {
+    "features": [
+      "urban-sky"
+    ],
+    "owner": "eo-sky",
+    "decision": "conditional",
+    "condition": "Requires a light inventory and a time of day with detectable artificial sky glow.",
+    "reason": "Mapped lighting contributes to the urban sky glow.",
+    "test": "native/eo-sky/src/night_sky.rs#the_inventorys_glow_is_in_the_atlas_band"
+  },
+  {
+    "features": [
       "veg-baseline"
     ],
     "owner": "eo-app",
@@ -7436,6 +7864,26 @@
     "condition": "",
     "reason": "Row houses already install porch posts from the stoop to the hood. The launch override restores the earlier placement for inspection.",
     "test": "native/eo-kit/tests/victorian_post_fix.rs#victorian_porch_posts_move_with_the_ground"
+  },
+  {
+    "features": [
+      "vlog-street-assets"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the registered texture inputs and props that use those slots.",
+    "reason": "The street asset cook supplies six additional high resolution slots.",
+    "test": "native/eo-render/src/props_lib.rs#vlog_street_assets_cook_six_4k_hero_slots_only_when_enabled"
+  },
+  {
+    "features": [
+      "volumetric-clouds"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a cloud layer and a rendering tier that draws volumes.",
+    "reason": "Cloud volume rendering follows the play profile and tier selection.",
+    "test": "native/eo-app/src/play.rs#play_kill_switches_and_quality_override_defaults"
   },
   {
     "features": [
@@ -7653,6 +8101,16 @@
   },
   {
     "features": [
+      "weather-fx"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires weather that produces a visible effect.",
+    "reason": "Weather effects follow the play and quality selections.",
+    "test": "native/eo-app/src/play.rs#play_kill_switches_and_quality_override_defaults"
+  },
+  {
+    "features": [
       "well-daylight"
     ],
     "owner": "eo-render",
@@ -7660,6 +8118,36 @@
     "condition": "The underground network includes an open well.",
     "reason": "Admit daylight down an underground station entrance.",
     "test": "native/eo-app/src/switch_census/activation.rs#rail_and_map_reports_follow_the_mode_and_available_service"
+  },
+  {
+    "features": [
+      "wet"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires wetness from the weather model or a wetness override.",
+    "reason": "Surface wetness and puddles can follow weather independently of active rain.",
+    "test": "native/eo-render/src/sky.rs#wet_override_controls_wetness_and_puddles_without_forcing_rain"
+  },
+  {
+    "features": [
+      "wet-relief"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires wet materials with surface detail.",
+    "reason": "Relief changes how the surface breaks up wet reflections.",
+    "test": "native/eo-app/src/quality.rs#pillar_4b_cli_switches_and_high_hyper_night_wet_alignment"
+  },
+  {
+    "features": [
+      "wet-surfaces"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a surface that receives rain or retains water.",
+    "reason": "The interactive profile enables the wet surface response.",
+    "test": "native/eo-app/src/play.rs#interactive_play_enables_full_metal_safe_aaa_stack"
   },
   {
     "features": [
