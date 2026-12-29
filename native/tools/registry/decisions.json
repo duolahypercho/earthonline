@@ -345,6 +345,18 @@
   },
   {
     "features": [
+      "camera-style",
+      "haze-visibility",
+      "sky-calibration"
+    ],
+    "owner": "eo-look",
+    "decision": "retired",
+    "condition": "Use the named camera, atmospheric and exposure settings appropriate to the effect.",
+    "reason": "These names appeared in a parser list without any matching colour setting or saved value. All launchers reject them.",
+    "test": "native/eo-app/src/switch_census.rs#retired_unwired_controls_are_rejected_in_every_launch_mode"
+  },
+  {
+    "features": [
       "canopy-light",
       "canopy-shade",
       "crown-shade"
@@ -2737,6 +2749,17 @@
   },
   {
     "features": [
+      "swash-line",
+      "terminator-bias"
+    ],
+    "owner": "eo-app",
+    "decision": "retired",
+    "condition": "Use the water and daylight controls that have native readers.",
+    "reason": "The parser consumed these names without changing either water or daylight. No active launcher or saved preference uses them.",
+    "test": "native/eo-app/src/switch_census.rs#retired_unwired_controls_are_rejected_in_every_launch_mode"
+  },
+  {
+    "features": [
       "swim-current",
       "swim-entry",
       "swim-rocks",
@@ -2943,6 +2966,16 @@
     "condition": "Request the comparison baseline explicitly.",
     "reason": "The benchmark baseline suppresses vegetation and must stay out of normal play.",
     "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
+  },
+  {
+    "features": [
+      "veg-scans"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "retired",
+    "condition": "Select an installed foliage asset through its registered control.",
+    "reason": "This reserved spelling never controlled a vegetation scan. No data or launcher needs migration.",
+    "test": "native/eo-app/src/switch_census.rs#retired_unwired_controls_are_rejected_in_every_launch_mode"
   },
   {
     "features": [
