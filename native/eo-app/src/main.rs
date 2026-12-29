@@ -2853,6 +2853,8 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--cable-fittings" | "--no-cable-fittings" => eo_landmarks::golden_gate::set_cable_fittings(flag == "--cable-fittings"),
         "--tower-variety" | "--no-tower-variety" => eo_kit::archetypes::downtown_tower::set_variety(flag == "--tower-variety"),
         "--victorian-fronts" | "--no-victorian-fronts" => eo_kit::archetypes::victorian_row::set_fronts(flag == "--victorian-fronts"),
+        "--victorian-post-fix" | "--no-victorian-post-fix" => eo_kit::archetypes::victorian_row::set_post_fix(flag == "--victorian-post-fix"),
+        "--victorian-clad-basement" | "--no-victorian-clad-basement" => eo_kit::archetypes::victorian_row::set_clad_basement(flag == "--victorian-clad-basement"),
         "--shop-signs-lit" | "--no-shop-signs-lit" => {
             eo_sky::shops::set_signs_lit(flag == "--shop-signs-lit");
             eo_kit::clutter::set_signs_lit(flag == "--shop-signs-lit");

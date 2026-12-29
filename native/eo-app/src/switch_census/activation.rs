@@ -15,6 +15,8 @@ fn process_options() -> Vec<(&'static str, bool)> {
     let mut values = vec![
         ("victorian-detail", eo_kit::archetypes::victorian_ornament::enabled()),
         ("victorian-fronts", eo_kit::archetypes::victorian_row::fronts()),
+        ("victorian-post-fix", eo_kit::archetypes::victorian_row::post_fix()),
+        ("victorian-clad-basement", eo_kit::archetypes::victorian_row::clad_basement()),
         ("facade-orders", eo_kit::facade_orders::enabled()),
         ("tower-records", eo_kit::typology::records()),
         ("tower-variety", eo_kit::archetypes::downtown_tower::variety()),
@@ -371,6 +373,40 @@ mod tests {
                     for (other, _) in STREET_DETAILS {
                         assert_eq!(parent["resolved"][other], false, "{mode} {other}");
                     }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn row_house_controls_change_only_their_own_kit_rules() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::row_house_controls_change_only_their_own_kit_rules", || {
+            use eo_kit::archetypes::victorian_row as row;
+            for mode in [&[][..], &["--play"], &["--ui"], &["--play-look"], &["--connect", "local"]] {
+                let mut raw: Vec<_> = mode.iter().map(|s| s.to_string()).collect();
+                let plain = profile(&raw).unwrap();
+                let names = ["victorian-post-fix", "victorian-clad-basement"];
+                let baseline = eo_kit::rules_cache_tag();
+                let initial = [row::post_fix(), row::clad_basement()];
+                for (i, name) in names.iter().enumerate() {
+                    assert_eq!(plain["resolved"][name], initial[i], "{mode:?} {name}");
+                    let mut tags = Vec::new();
+                    for enabled in [false, true, false] {
+                        raw.push(if enabled { format!("--{name}") } else { format!("--no-{name}") });
+                        let result = profile(&raw).unwrap();
+                        let mut wanted = initial;
+                        wanted[i] = enabled;
+                        assert_eq!([row::post_fix(), row::clad_basement()], wanted, "{mode:?} {raw:?}");
+                        for (field, value) in names.iter().zip(wanted) {
+                            assert_eq!(result["resolved"][field], value, "{mode:?} {raw:?}");
+                        }
+                        tags.push(eo_kit::rules_cache_tag());
+                    }
+                    assert_ne!(tags[0], tags[1]);
+                    assert_eq!(tags[0], tags[2]);
+                    raw.truncate(mode.len());
+                    profile(&raw).unwrap();
+                    assert_eq!(eo_kit::rules_cache_tag(), baseline);
                 }
             }
         });
