@@ -1237,6 +1237,16 @@ def decisions(groups):
     return rows
 
 
+def active_tests(source: Path) -> set[str]:
+    """Skip examples, comments and ignored functions on either side of #[test]."""
+    code = rust_structure(source.read_text())
+    names = set()
+    for attributes, name in re.findall(r"((?:#\[[^]]+\]\s*)+)fn\s+(\w+)\s*\(", code):
+        if "#[test]" in attributes and not re.search(r"#\[ignore\b", attributes):
+            names.add(name)
+    return names
+
+
 def review_errors(base, current, old_groups, groups, root=ROOT):
     if not base:
         return []
@@ -1244,6 +1254,7 @@ def review_errors(base, current, old_groups, groups, root=ROOT):
     errors = []
     rows = {r["feature"]: r for r in current["switches"]}
     changes = launch_changes(base, current)
+    tests = {}
     # Recheck standing decisions too. A later patch can remove a behavior
     # test without changing a single switch or touching this registry.
     for name in sorted(changes.keys() | new.keys()):
@@ -1273,10 +1284,10 @@ def review_errors(base, current, old_groups, groups, root=ROOT):
             errors.append(f"{name} needs a reason for the change")
         path, _, test = decision.get("test", "").partition("#")
         source = (root / path).resolve()
-        if not (source.is_relative_to(root / "native") and source.suffix == ".rs" and source.is_file()
-                and re.fullmatch(r"\w+", test) and re.search(
-                    rf"#\[test\]\s*(?:#\[[^]]+\]\s*)*fn\s+{re.escape(test)}\s*\(",
-                    source.read_text())):
+        if source not in tests:
+            valid = source.is_relative_to(root / "native") and source.suffix == ".rs" and source.is_file()
+            tests[source] = active_tests(source) if valid else set()
+        if test not in tests[source]:
             errors.append(f"{name} needs a Rust behavior test at native/...rs#function")
     for name in old.keys() - new.keys():
         errors.append(f"{name} lost its shipping decision")

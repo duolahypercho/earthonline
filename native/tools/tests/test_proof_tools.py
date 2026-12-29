@@ -71,6 +71,38 @@ class TestReports(unittest.TestCase):
 
 
 class SwitchRegistry(unittest.TestCase):
+    def test_a_decision_alone_exercises_the_census_owner_and_linked_crate(self):
+        select = load("test_changed", ROOT / "scripts/test-changed.py")
+        control = "native/tools/registry/switches.json"
+        self.assertEqual(select.control_targets({control}, "HEAD"), {"eo-app"})
+        self.assertEqual(select.control_targets({"README.md"}, "HEAD"), set())
+        previous = dict(features=["light"], owner="eo-look",
+                        test="native/eo-render/src/camera.rs#meters", decision="optional")
+        untouched = dict(features=["ride"], owner="eo-sim",
+                         test="native/eo-player/src/car.rs#ride", decision="normal")
+        before = [previous, untouched]
+        self.assertEqual(select.review_crates(before, list(reversed(before))), {"eo-app"})
+        accepted = dict(previous, decision="normal")
+        self.assertEqual(select.review_crates(before, [untouched, accepted]),
+                         {"eo-look", "eo-render", "eo-app"})
+        self.assertEqual(select.review_crates([], [untouched]), {"eo-sim", "eo-player", "eo-app"})
+        with self.assertRaises(ValueError):
+            select.review_crates([], [dict(previous, test="elsewhere.rs#meters")])
+
+    def test_commented_quoted_and_ignored_checks_cannot_justify_a_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "checks.rs"
+            source.write_text('''
+                /* #[test] fn old() {} */
+                // #[test] fn commented() {}
+                const EXAMPLE: &str = r#"#[test] fn example() {}"#;
+                #[ignore] #[test] fn missing() {}
+                #[test] #[ignore = "not running"] fn skipped() {}
+                #[test] #[should_panic] fn rejects() {}
+                #[test] fn active() {}
+            ''')
+            self.assertEqual(registry.active_tests(source), {"rejects", "active"})
+
     def test_shader_fragments_inside_tests_cannot_hide_real_launch_controls(self):
         rust = r'''#[cfg(test)]
 mod tests {
