@@ -32,7 +32,7 @@
     },
     {
       "file": "edits/eo-sim.patch",
-      "sha256": "592e4752bedf4bde9c89f3c22024ebdf7ce265cef5c0b63e9f25b1b672c96182"
+      "sha256": "2fb82ce2e661a03e1a706c52ba0d90afd5d97053a415308b599c052248f9747e"
     },
     {
       "file": "edits/eo-street.patch",
@@ -1106,7 +1106,7 @@
     {
       "path": "native/eo-sim/src/cafe/decision.rs",
       "before": "3250a1ff34a9319bd453adda5866b20f7c013d6e0daf080996e50c537c5364cd",
-      "sha256": "7ad0a29fd49b23a3a696ff296fa033ab531a6f50b0a0ec5e39b5f5a73577cae4"
+      "sha256": "c0ac79c5f7d65763baa9877637cd8410776c05a8c4842813a51d104a1205ef92"
     },
     {
       "path": "native/eo-sim/src/cafe/decision/receipt.rs",
@@ -1891,7 +1891,7 @@
     {
       "path": "native/eo-sim/src/life/spatial_visit/rest.rs",
       "before": null,
-      "sha256": "eb705f4e78ee8c89ac2635da371403f6172e300aa7f482fbf07f1689c3d77ce4"
+      "sha256": "ca23703f3f70ca9f60d210b2caeb64c6fd307b8bd1aa9b532c75eec5af2b1a1d"
     },
     {
       "path": "native/eo-sim/src/life/spatial_visit/table.rs",
@@ -1931,7 +1931,7 @@
     {
       "path": "native/eo-sim/src/life/table_orders/tests/spatial.rs",
       "before": null,
-      "sha256": "675de6de6f7eb43d0bccc86de2b66b3a641e9455ac62939771fc9bfa1980ae43"
+      "sha256": "d439da2d8e0b4d388f247a45980571f4c4febc8dc4e63507e45fa2ce16bead75"
     },
     {
       "path": "native/eo-sim/src/life/travel_choice.rs",

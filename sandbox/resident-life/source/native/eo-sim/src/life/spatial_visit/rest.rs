@@ -1,4 +1,4 @@
-//! A deliberate, time-limited rest has no order, account, barista or cup.
+//! A deliberate, time-limited rest has no order, charge, barista or cup.
 //! It uses the same measured seat and the same sit/rise motion as service.
 use super::{Arc, CitizenLeg, Destination, LifeSim, Survey, Visit, WalkPurpose, current_goal};
 use crate::{
@@ -275,6 +275,7 @@ impl LifeSim {
         let index = rest.index;
         if v.outside() {
             self.interactions.release_table_door(v.venue, id);
+            self.defer_cafe_after_rest(index);
             self.install_walk_leg(index, back.2, WalkPurpose::ToPlace(back.0), None);
             self.citizens[index].y = p[1];
             return true;
@@ -311,24 +312,39 @@ impl LifeSim {
         }
         let mut rests = std::mem::take(&mut self.spatial_visits.rests);
         rests.retain(|&id, rest| {
-            if !rest.in_room{
-                return self.spatial_visits.active.get(&id).is_some_and(|v|
-                    v.controls && v.walker==rest.walker && v.chair==Some(rest.chair))
+            if !rest.in_room {
+                return self.spatial_visits.active.get(&id).is_some_and(|v| {
+                    v.controls && v.walker == rest.walker && v.chair == Some(rest.chair)
+                });
             }
-            if rest.owns(self,id) && matches!(self.citizens[rest.index].leg,
-                CitizenLeg::InVenue{venue_id,place_id,..} if venue_id==rest.chair.venue && place_id==rest.place)
-            {return true;}
-            // Only undo reservations that this exact visit established.
-            if self.after_exit.get(&id)==rest.queued.as_ref(){self.after_exit.remove(&id);}
-            let (venue,slot)=(rest.chair.venue,rest.chair.slot);
-            if let Some(room)=self.venues.get_mut(venue)
-                && room.measured_pan(slot).is_some_and(|(key,_)|key==rest.chair)
-                && room.slots.get(slot as usize).is_some_and(|s|s.occupant==id)
+            if rest.owns(self, id)
+                && matches!(
+                    self.citizens[rest.index].leg,
+                    CitizenLeg::InVenue { venue_id, place_id, .. }
+                        if venue_id == rest.chair.venue && place_id == rest.place
+                )
             {
-                room.release_slot(slot,id);
-                self.interactions.release(id,crate::interaction::fixture(venue,slot));
+                return true;
             }
-            self.interactions.release_table_door(venue,id);
+            // Only undo reservations that this exact visit established.
+            if self.after_exit.get(&id) == rest.queued.as_ref() {
+                self.after_exit.remove(&id);
+            }
+            let (venue, slot) = (rest.chair.venue, rest.chair.slot);
+            if let Some(room) = self.venues.get_mut(venue)
+                && room
+                    .measured_pan(slot)
+                    .is_some_and(|(key, _)| key == rest.chair)
+                && room
+                    .slots
+                    .get(slot as usize)
+                    .is_some_and(|s| s.occupant == id)
+            {
+                room.release_slot(slot, id);
+                self.interactions
+                    .release(id, crate::interaction::fixture(venue, slot));
+            }
+            self.interactions.release_table_door(venue, id);
             false
         });
         self.spatial_visits.rests = rests;
@@ -342,6 +358,7 @@ impl LifeSim {
             if rest.owns(self, id)
                 && let Some(trip) = rest.next_trip(self)
             {
+                self.defer_cafe_after_rest(rest.index);
                 self.after_exit.insert(id, trip);
             }
         }

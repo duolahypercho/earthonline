@@ -155,7 +155,11 @@ fn rest_trip(end: RestEnd) {
         assert_eq!((c.id, c.walker_id), (id, walker));
         assert_eq!(c.held_prop, HeldPropKind::None);
         assert_eq!(life.resident_balance_cents(id), Some(900));
-        assert!(!life.cafe_active(id) && !life.food_guest(id));
+        assert!(
+            !life.cafe_active(id) && !life.food_guest(id),
+            "{end:?} at tick {tick} started a service visit (food={}, rest={}): {:?}, {:?}",
+            life.food_guest(id), life.spatial_resting(id), life.cafe_decision(id), c.leg
+        );
         assert!(!life.table_orders.purchased.contains_key(&id));
         assert!(life.table_meal(id).is_none());
         let distance = (c.pos[0] - previous[0]).hypot(c.pos[1] - previous[1]);

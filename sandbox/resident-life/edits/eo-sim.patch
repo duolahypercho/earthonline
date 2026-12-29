@@ -773,7 +773,7 @@ index b53c79890b9049928e6fc0c33bd3edd8506780f1..e513e9d920ff2b067437f1eb05596860
 -                if counter.step(dt) {
 +                if counter.step_at(dt, self.cafe_decisions.time) {
 diff --git native/eo-sim/src/cafe/decision.rs native/eo-sim/src/cafe/decision.rs
-index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e487451bdd9a9 100644
+index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..2f3d36d7f7eaa4bc9f5b78f465227b33dede4f69 100644
 --- native/eo-sim/src/cafe/decision.rs
 +++ native/eo-sim/src/cafe/decision.rs
 @@ -12 +12 @@ use crate::geom::P2;
@@ -785,22 +785,25 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 @@ -23 +23 @@ use serde::Serialize;
 -use std::collections::BTreeMap;
 +use std::collections::{BTreeMap, BTreeSet};
-@@ -25 +25,6 @@ use std::collections::BTreeMap;
+@@ -25 +25,9 @@ use std::collections::BTreeMap;
 -#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 +pub(crate) mod restart;
 +mod receipt;
 +pub use receipt::CafeReceipt;
 +mod scheduled;
 +
++// Unpaid departures and closed doors both defer discretionary return visits.
++const UNPAID_RETURN_S: f64 = 360.0;
++
 +#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, serde::Deserialize)]
-@@ -144,0 +150 @@ pub struct CafeDiagnostics {
+@@ -144,0 +153 @@ pub struct CafeDiagnostics {
 +    /// Opportunities opened at a table. A pause or a sip can cancel them.
-@@ -145,0 +152,2 @@ pub struct CafeDiagnostics {
+@@ -145,0 +155,2 @@ pub struct CafeDiagnostics {
 +    /// Spoken social turns committed by the director, excluding previews.
 +    pub social_lines: u64,
-@@ -153,0 +162 @@ struct Quote {
+@@ -153,0 +165 @@ struct Quote {
 +    attended: bool,
-@@ -231,0 +241,20 @@ impl super::Counter {
+@@ -231,0 +244,20 @@ impl super::Counter {
 +/// Distinguish a small avoidance oscillation from actual progress
 +/// toward a reserved work surface. Time only active walking samples.
 +#[derive(Default)]
@@ -821,15 +824,15 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +    }
 +}
 +
-@@ -232,0 +262 @@ struct Account {
+@@ -232,0 +265 @@ struct Account {
 +    approach: Approach,
-@@ -243,0 +274,3 @@ struct Account {
+@@ -243,0 +277,3 @@ struct Account {
 +    ordered_s: Option<f64>,
 +    receipts: Vec<CafeReceipt>,
 +    current_receipt: bool,
-@@ -250,0 +284 @@ struct Account {
+@@ -250,0 +287 @@ struct Account {
 +    pickup_reach_s: f64,
-@@ -264,0 +299,8 @@ impl Account {
+@@ -264,0 +302,8 @@ impl Account {
 +        Self::from_profile(c.id, c.profile, c.pos, c.personality.patience, idx, seed, time)
 +    }
 +
@@ -838,43 +841,43 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +    fn from_profile(
 +        id: u32, profile: CitizenProfile, pos: P2, patience: f32, idx: usize, seed: u32, time: f64,
 +    ) -> Self {
-@@ -269 +311 @@ impl Account {
+@@ -269 +314 @@ impl Account {
 -                .int(c.id as u64)
 +                .int(id as u64)
-@@ -274 +316 @@ impl Account {
+@@ -274 +319 @@ impl Account {
 -        let budget = match c.profile.wealth {
 +        let budget = match profile.wealth {
-@@ -280 +322 @@ impl Account {
+@@ -280 +325 @@ impl Account {
 -        let age_years = match (c.profile.age_group, c.profile.occupation) {
 +        let age_years = match (profile.age_group, profile.occupation) {
-@@ -286 +328 @@ impl Account {
+@@ -286 +331 @@ impl Account {
 -        let balance = if c.profile.is_unhoused { 200 } else { budget };
 +        let balance = if profile.is_unhoused { 200 } else { budget };
-@@ -288 +330 @@ impl Account {
+@@ -288 +333 @@ impl Account {
 -            cid: c.id,
 +            cid: id,
-@@ -295 +337 @@ impl Account {
+@@ -295 +340 @@ impl Account {
 -            target: [c.pos[0], 0.0, c.pos[1]],
 +            target: [pos[0], 0.0, pos[1]],
-@@ -302 +344 @@ impl Account {
+@@ -302 +347 @@ impl Account {
 -            patience_s: 35.0 + 125.0 * f64::from(c.personality.patience),
 +            patience_s: 35.0 + 125.0 * f64::from(patience),
-@@ -309,0 +352 @@ impl Account {
+@@ -309,0 +355 @@ impl Account {
 +            approach: Approach::default(),
-@@ -318,0 +362,3 @@ impl Account {
+@@ -318,0 +365,3 @@ impl Account {
 +            ordered_s: None,
 +            receipts: Vec::new(),
 +            current_receipt: false,
-@@ -323,0 +370 @@ impl Account {
+@@ -323,0 +373 @@ impl Account {
 +            pickup_reach_s: 0.,
-@@ -333 +380 @@ impl Account {
+@@ -333 +383 @@ impl Account {
 -            phone_until: time,
 +            phone_until: f64::NEG_INFINITY,
-@@ -336,0 +384,3 @@ impl Account {
+@@ -336,0 +387,3 @@ impl Account {
 +    /// A recent check satisfies the urge to look for a while. A sociable
 +    /// guest pays more attention to the room. Reserve time to put the
 +    /// phone away before the hand needs to pick up the drink.
-@@ -341 +391,9 @@ impl Account {
+@@ -341 +394,9 @@ impl Account {
 -        if !eligible {
 +        let attention = 24. + 48. * f64::from(self.decision.social_need);
 +        if !eligible || now < self.phone_until + attention {
@@ -885,10 +888,10 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +            end = end.min(self.next_sip - 1.5);
 +        }
 +        if end - now < 5. {
-@@ -344 +402 @@ impl Account {
+@@ -344 +405 @@ impl Account {
 -        self.phone_until = now + 10.0 + 16.0 * f64::from(patience);
 +        self.phone_until = end;
-@@ -347,0 +406,35 @@ impl Account {
+@@ -347,0 +409,35 @@ impl Account {
 +    /// Reconsider after each completed sip. Fatigue and hunger have
 +    /// just changed. The resident can linger with a friend, or notice
 +    /// how little time remains to finish before the next trip.
@@ -924,10 +927,10 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +        ready
 +    }
 +
-@@ -350,0 +444,2 @@ impl Account {
+@@ -350,0 +447,2 @@ impl Account {
 +            self.approach = Approach::default();
 +            self.pickup_reach_s = 0.;
-@@ -357,0 +453,16 @@ impl Account {
+@@ -357,0 +456,16 @@ impl Account {
 +    fn refresh_needs(&mut self, c: &Citizen, behavior: &crate::behavior::BehaviorEngine, hour: f64, time: f64) {
 +        let drives = behavior.drives_of(c.id);
 +        if behavior.follows_daily_needs(c) && let Some(current) = drives {
@@ -944,64 +947,79 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +        }
 +    }
 +
-@@ -378,2 +489,4 @@ impl Account {
+@@ -378,2 +492,4 @@ impl Account {
 -            d.fatigue = (d.fatigue + prior.energy - current.energy).clamp(0.0, 1.0);
 -            d.hunger = (d.hunger + current.hunger - prior.hunger).clamp(0.0, 1.0);
 +            // Subtract first so unchanged drives contribute exactly zero,
 +            // including the first sample after a durable restore.
 +            d.fatigue = (d.fatigue + (prior.energy - current.energy)).clamp(0.0, 1.0);
 +            d.hunger = (d.hunger + (current.hunger - prior.hunger)).clamp(0.0, 1.0);
-@@ -395,0 +509,2 @@ impl Account {
+@@ -395,0 +512,2 @@ impl Account {
 +        self.ordered_s = None;
 +        self.current_receipt = false;
-@@ -400,0 +516 @@ impl Account {
+@@ -400,0 +519 @@ impl Account {
 +        self.pickup_reach_s = 0.;
-@@ -409 +525 @@ impl Account {
+@@ -409 +528 @@ impl Account {
 -        self.phone_until = time;
 +        self.phone_until = f64::NEG_INFINITY;
-@@ -438,0 +555 @@ impl Account {
+@@ -438,0 +558 @@ impl Account {
 +        self.current_receipt = false;
-@@ -471,0 +589 @@ pub(crate) struct Decisions {
+@@ -443 +563 @@ impl Account {
+-        self.available_at = time + if self.paid { 1_500.0 } else { 360.0 };
++        self.available_at = time + if self.paid { 1_500.0 } else { UNPAID_RETURN_S };
+@@ -471,0 +592 @@ pub(crate) struct Decisions {
 +    last_tick: Option<f64>,
-@@ -477,0 +596 @@ pub(crate) struct Decisions {
+@@ -477,0 +599 @@ pub(crate) struct Decisions {
 +    scheduled_staff: BTreeSet<VenueId>,
-@@ -480 +599 @@ pub(crate) struct Decisions {
+@@ -480 +602 @@ pub(crate) struct Decisions {
 -    time: f64,
 +    pub(super) time: f64,
-@@ -486,0 +606,6 @@ impl Decisions {
+@@ -486,0 +609,6 @@ impl Decisions {
 +    pub(crate) fn approach_delay(&mut self, guest: u32, distance: f64, dt: f64) -> f64 {
 +        self.accounts.get_mut(&guest)
 +            .filter(|a| a.active && a.decision.intent == CafeIntent::Collect && a.pause.is_none())
 +            .map_or(0., |a| f64::from(a.approach.observe(distance as f32, dt as f32)))
 +    }
 +
-@@ -517,0 +643,4 @@ impl Decisions {
+@@ -517,0 +646,4 @@ impl Decisions {
 +    pub(crate) fn has_paid_visit(&self, id: u32) -> bool {
 +        self.accounts.get(&id).is_some_and(|a| a.active && a.paid)
 +    }
 +
-@@ -570,0 +700 @@ impl LifeSim {
+@@ -570,0 +703 @@ impl LifeSim {
 +        self.cafe_decisions.last_tick = Some(time);
-@@ -628 +758,2 @@ impl LifeSim {
+@@ -628 +761,2 @@ impl LifeSim {
 -        for (idx, c) in self.citizens.iter_mut().enumerate() {
 +        for idx in 0..self.citizens.len() {
 +            let c = &self.citizens[idx];
-@@ -644,0 +776,5 @@ impl LifeSim {
+@@ -644,0 +779,5 @@ impl LifeSim {
 +            if self.spatial_resting(c.id) || !staff && self.table_customer(c.id, venue_id) {
 +                continue;
 +            }
 +            let c = &mut self.citizens[idx];
 +            let book = &mut self.cafe_decisions;
-@@ -647,0 +784 @@ impl LifeSim {
+@@ -647,0 +787 @@ impl LifeSim {
 +            let scheduled = book.scheduled_staff.contains(&venue_id);
-@@ -652,0 +790,6 @@ impl LifeSim {
+@@ -652,0 +793,6 @@ impl LifeSim {
 +            if scheduled && stage == VenueStage::CafeEnter && !staff {
 +                // A loading room may already contain the incoming worker.
 +                // The next staffing scan has the current hour and is still
 +                // responsible for checking the shift and physical arrival.
 +                a.change(CafeIntent::Enter, CafeOutcome::Pending);
 +            }
-@@ -738,0 +882,31 @@ impl LifeSim {
+@@ -703,0 +850,11 @@ impl LifeSim {
++    /// Leaving a chair is a departure even when there was no counter order.
++    /// Only defer optional offers. Scheduled trips still bypass available_at.
++    pub(crate) fn defer_cafe_after_rest(&mut self, index: usize) {
++        let c = &self.citizens[index];
++        let until = self.cafe_decisions.time + UNPAID_RETURN_S;
++        let a = self.cafe_decisions.account(c, index, self.seed);
++        if !a.active {
++            a.available_at = a.available_at.max(until);
++        }
++    }
++
+@@ -738,0 +896,31 @@ impl LifeSim {
 +    /// Inspect the same wallet used by the counter without creating a visit.
 +    pub fn resident_balance_cents(&self, cid: u32) -> Option<u32> {
 +        if let Some(d) = self.cafe_decision(cid) {
@@ -1033,42 +1051,42 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +        true
 +    }
 +
-@@ -748 +922,3 @@ impl LifeSim {
+@@ -748 +936,3 @@ impl LifeSim {
 -            let mut account = Account::new(c, usize::MAX, self.seed, self.cafe_decisions.time);
 +            let mut account = Account::from_profile(
 +                cid, c.profile, c.pos, c.personality.patience, usize::MAX, self.seed, self.cafe_decisions.time,
 +            );
-@@ -768,0 +945,3 @@ impl LifeSim {
+@@ -768,0 +959,3 @@ impl LifeSim {
 +        if self.spatial_resting(c.id) {
 +            return false;
 +        }
-@@ -777,0 +957,3 @@ impl LifeSim {
+@@ -777,0 +971,3 @@ impl LifeSim {
 +        if self.food_guest(c.id) {
 +            return false;
 +        }
-@@ -785 +967,2 @@ impl LifeSim {
+@@ -785 +981,2 @@ impl LifeSim {
 -        if !day.open_at(hour)
 +        if self.table_ordered(c.id, v.id)
 +            || !day.open_at(hour)
-@@ -787,0 +971 @@ impl LifeSim {
+@@ -787,0 +985 @@ impl LifeSim {
 +            || self.cafe_decisions.scheduled_staff.contains(&v.id) && !self.scheduled_service(v, hour)
-@@ -820 +1004 @@ impl LifeSim {
+@@ -820 +1018 @@ impl LifeSim {
 -        if self.cafe_active(c.id)
 +        if self.spatial_resting(c.id) || self.cafe_active(c.id)
-@@ -830,0 +1015,3 @@ impl LifeSim {
+@@ -830,0 +1029,3 @@ impl LifeSim {
 +        if self.table_customer(c.id, vid) {
 +            return;
 +        }
-@@ -847,0 +1035,4 @@ impl LifeSim {
+@@ -847,0 +1049,4 @@ impl LifeSim {
 +        let scheduled = self.cafe_decisions.scheduled_staff.contains(&venue);
 +        if self.spatial_resting(c.id) || c.id != counter.barista && self.table_customer(c.id, venue) {
 +            return;
 +        }
-@@ -849 +1040,2 @@ impl LifeSim {
+@@ -849 +1054,2 @@ impl LifeSim {
 -        if !a.active {
 +        let starting = !a.active;
 +        if starting {
-@@ -851 +1043,11 @@ impl LifeSim {
+@@ -851 +1057,11 @@ impl LifeSim {
 -            a.duty |= cafe_place(&self.places, v).is_some_and(|place| on_shift(c, place, hour));
 +        }
 +        // An active guest dispatched outside a scheduled shop retains the
@@ -1081,20 +1099,20 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +                    on_shift(c, place, hour)
 +                }
 +            });
-@@ -882 +1084 @@ impl LifeSim {
+@@ -882 +1098 @@ impl LifeSim {
 -        a.update_needs(c, self.behavior.drives_of(c.id), hour, time);
 +        a.refresh_needs(c, &self.behavior, hour, time);
-@@ -903 +1105 @@ impl LifeSim {
+@@ -903 +1119 @@ impl LifeSim {
 -            || self.is_boarding(cid)
 +            || self.is_boarding(cid) || self.cycle_busy(cid)
-@@ -913,0 +1116 @@ impl LifeSim {
+@@ -913,0 +1130 @@ impl LifeSim {
 +        self.interrupt_spatial_rest(cid);
-@@ -939,0 +1143,4 @@ impl LifeSim {
+@@ -939,0 +1157,4 @@ impl LifeSim {
 +    pub(crate) fn pickup_reach_age(&self, cid: u32) -> f64 {
 +        self.cafe_decisions.accounts.get(&cid).map_or(0., |a| a.pickup_reach_s)
 +    }
 +
-@@ -986,3 +1193,4 @@ impl LifeSim {
+@@ -986,3 +1207,4 @@ impl LifeSim {
 -        let gaze = self
 -            .observer_gaze(self.citizens[idx].id)
 -            .or(self.player_pos);
@@ -1102,27 +1120,27 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +        // is at ground level, as in the social greeting directive.
 +        let gaze = self.observer_gaze(self.citizens[idx].id)
 +            .or_else(|| self.player_pos.map(|[x, y, z]| [x, y + 1.55, z]));
-@@ -1044,0 +1253,6 @@ pub(crate) fn cafe_place(places: &PlaceIndex, v: &Venue) -> Option<u32> {
+@@ -1044,0 +1267,6 @@ pub(crate) fn cafe_place(places: &PlaceIndex, v: &Venue) -> Option<u32> {
 +    // A commissioned menu has a unique tenant, even with differently
 +    // qualified map and kit IDs. Legacy counters may still use proximity
 +    // to distinguish two uncommissioned shops in the same parcel.
 +    if let Some(id) = crate::property::cafe_tenant(places, &v.building_id) {
 +        return Some(id);
 +    }
-@@ -1049 +1263 @@ pub(crate) fn cafe_place(places: &PlaceIndex, v: &Venue) -> Option<u32> {
+@@ -1049 +1277 @@ pub(crate) fn cafe_place(places: &PlaceIndex, v: &Venue) -> Option<u32> {
 -        .filter(|p| p.kind == PlaceKind::Cafe)
 +        .filter(|p| p.kind == PlaceKind::Cafe && crate::property::same_building(&p.building_id, &v.building_id))
-@@ -1058,0 +1273,6 @@ impl LifeSim {
+@@ -1058,0 +1287,6 @@ impl LifeSim {
 +    /// A resident with a separate meal owns the whole approach and exit,
 +    /// including the interval before the order is placed.
 +    pub(crate) fn table_customer(&self, id: u32, venue: VenueId) -> bool {
 +        self.food_guest(id) || self.table_ordered(id, venue)
 +    }
 +
-@@ -1089 +1309 @@ fn friend(graph: &RelationshipGraph, a: u32, b: u32) -> bool {
+@@ -1089 +1323 @@ fn friend(graph: &RelationshipGraph, a: u32, b: u32) -> bool {
 -pub(super) fn reserve_waiting_spot(v: &mut Venue, id: u32, overflow: bool) -> Option<SlotId> {
 +pub(crate) fn reserve_waiting_spot(v: &mut Venue, id: u32, overflow: bool) -> Option<SlotId> {
-@@ -1204 +1424,6 @@ impl LifeSim {
+@@ -1204 +1438,6 @@ impl LifeSim {
 -            if !a.active || !a.duty || d.staff || d.interrupted || d.venue != vid || d.intent != CafeIntent::Enter {
 +            // A strict tenant can recover its employee on room activation,
 +            // before an explicit arrival has classified the account.
@@ -1130,7 +1148,7 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +            if self.spatial_resting(d.cid) || !a.active || (!a.duty && !scheduled) || d.staff || d.interrupted
 +                || d.venue != vid || d.intent != CafeIntent::Enter || a.paid
 +            {
-@@ -1207,0 +1433,10 @@ impl LifeSim {
+@@ -1207,0 +1447,10 @@ impl LifeSim {
 +            if self.cafe_decisions.scheduled_staff.contains(&vid) {
 +                let v = self.venues.get(vid)?;
 +                if !scheduled::employee(c, place, hour)
@@ -1141,23 +1159,23 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +                    return None;
 +                }
 +            }
-@@ -1254,0 +1490,3 @@ impl LifeSim {
+@@ -1254,0 +1504,3 @@ impl LifeSim {
 +        } else if self.cafe_decisions.scheduled_staff.contains(&vid) {
 +            // Keep the shop dark until a scheduled employee walks in.
 +            return;
-@@ -1258 +1496 @@ impl LifeSim {
+@@ -1258 +1510 @@ impl LifeSim {
 -            if self.cafe_active(id) || self.resident_interrupted(id) {
 +            if self.spatial_resting(id) || self.cafe_active(id) || self.resident_interrupted(id) {
-@@ -1292,0 +1531,3 @@ impl LifeSim {
+@@ -1292,0 +1545,3 @@ impl LifeSim {
 +        // Consume an accepted plan only at the real shift release, while the
 +        // actor still has its station and can prove who worked the shift.
 +        let chosen = self.after_cafe_shift_target(net, idx, vid, hour, self.cafe_decisions.time);
-@@ -1301 +1542 @@ impl LifeSim {
+@@ -1301 +1556 @@ impl LifeSim {
 -            .get(block.place_id)
 +            .get(chosen.unwrap_or(block.place_id))
-@@ -1356,0 +1598 @@ impl LifeSim {
+@@ -1356,0 +1612 @@ impl LifeSim {
 +            self.cafe_decisions.observe_handovers(v, &self.interactions);
-@@ -1365,2 +1607,5 @@ impl LifeSim {
+@@ -1365,2 +1621,5 @@ impl LifeSim {
 -            let open = day.open_at(hour);
 -            if !open && !day.open_at(hour + SET_UP_H) {
 +            let scheduled = self.cafe_decisions.scheduled_staff.contains(&vid);
@@ -1165,25 +1183,28 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +                && (!scheduled || self.places.get(place).is_some_and(|p| p.is_open(at)));
 +            let open = during_hours(hour);
 +            if !open && !during_hours(hour + SET_UP_H) {
-@@ -1453 +1698 @@ impl LifeSim {
+@@ -1453 +1712 @@ impl LifeSim {
 -                if working && now != Day::Open {
 +                if working && now != Day::Open && !scheduled {
-@@ -1481 +1726,3 @@ impl LifeSim {
+@@ -1481 +1740,3 @@ impl LifeSim {
 -            if c.id == barista || !bound_for(c, place) || distance(c.pos, at) > READS_SIGN_M {
 +            if c.id == barista || self.spatial_resting(c.id) || !bound_for(c, place) || distance(c.pos, at) > READS_SIGN_M
 +                || self.table_customer(c.id, vid)
 +            {
-@@ -1511,0 +1759 @@ impl LifeSim {
+@@ -1491 +1752 @@ impl LifeSim {
+-            a.available_at = time + 360.0;
++            a.available_at = time + UNPAID_RETURN_S;
+@@ -1511,0 +1773 @@ impl LifeSim {
 +            let scheduled_staff = self.cafe_decisions.scheduled_staff.contains(&vid);
-@@ -1514 +1762,2 @@ impl LifeSim {
+@@ -1514 +1776,2 @@ impl LifeSim {
 -                && v.checkout_lanes.iter().any(|lane| lane.cashier_id == staff);
 +                && v.checkout_lanes.iter().any(|lane| lane.cashier_id == staff)
 +                && (!scheduled_staff || self.scheduled_service(v, hour));
-@@ -1549 +1798,2 @@ impl LifeSim {
+@@ -1549 +1812,2 @@ impl LifeSim {
 -                if c.id == staff || c.profile.age_group != AgeGroup::Adult || c.profile.is_unhoused
 +                if c.id == staff || self.spatial_resting(c.id)
 +                    || c.profile.age_group != AgeGroup::Adult || c.profile.is_unhoused
-@@ -1555,0 +1806,7 @@ impl LifeSim {
+@@ -1555,0 +1820,7 @@ impl LifeSim {
 +                // A departure still comparing routes is inside its origin
 +                // portal, but has already committed to the current block.
 +                // Replacing it here would lose the actual return destination.
@@ -1191,43 +1212,43 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +                    dest != place && c.schedule.get(c.active_block).is_some_and(|b| b.place_id == dest)
 +                });
 +                let food = self.table_customer(c.id, vid);
-@@ -1570 +1827 @@ impl LifeSim {
+@@ -1570 +1841 @@ impl LifeSim {
 -                    let at_work = cover
 +                    let at_work = (cover || scheduled_staff && counter.day == Day::Shut)
-@@ -1591 +1848 @@ impl LifeSim {
+@@ -1591 +1862 @@ impl LifeSim {
 -                if !serving {
 +                if !serving || food {
-@@ -1630,0 +1888 @@ impl LifeSim {
+@@ -1630,0 +1902 @@ impl LifeSim {
 +                    || departing && !scheduled
-@@ -1646 +1904 @@ impl LifeSim {
+@@ -1646 +1918 @@ impl LifeSim {
 -                a.update_needs(c, self.behavior.drives_of(c.id), hour, time);
 +                a.refresh_needs(c, &self.behavior, hour, time);
-@@ -1840 +2098 @@ impl LifeSim {
+@@ -1840 +2112 @@ impl LifeSim {
 -                a.update_needs(c, self.behavior.drives_of(id), hour, now);
 +                a.refresh_needs(c, &self.behavior, hour, now);
-@@ -1942,0 +2201,6 @@ impl LifeSim {
+@@ -1942,0 +2215,6 @@ impl LifeSim {
 +                    // A new trip has already replaced this approach. There
 +                    // can be no café exit to consume its old return plan.
 +                    // Other venues may own their own pending exit.
 +                    if !matches!(c.leg, CitizenLeg::InVenue { .. }) {
 +                        self.after_exit.remove(&id);
 +                    }
-@@ -2072,0 +2337,5 @@ impl LifeSim {
+@@ -2072,0 +2351,5 @@ impl LifeSim {
 +            if self.interactions.table_clearing_enabled()
 +                && let Some(receipt) = a.receipt()
 +            {
 +                self.interactions.leave_table_cup(v, receipt);
 +            }
-@@ -2156,0 +2426,3 @@ impl LifeSim {
+@@ -2156,0 +2440,3 @@ impl LifeSim {
 +        if self.spatial_resting(cid) || self.table_customer(cid, a.decision.venue) {
 +            return None;
 +        }
-@@ -2183 +2455 @@ impl LifeSim {
+@@ -2183 +2469 @@ impl LifeSim {
 -                if a.choice_attempted || d.commitment_s < 50.0 {
 +                if d.commitment_s < 50.0 || a.choice_attempted && a.menu_choice.is_none() {
-@@ -2186 +2457,0 @@ impl LifeSim {
+@@ -2186 +2471,0 @@ impl LifeSim {
 -                let offer = self.current_menu(d.cid)?;
-@@ -2189 +2460,22 @@ impl LifeSim {
+@@ -2189 +2474,22 @@ impl LifeSim {
 -                let (_, slot, at_register) = v.checkout_slot_for(d.cid)?;
 +                let (lane, slot, at_register) = v.checkout_slot_for(d.cid)?;
 +                // One sale changes the stock snapshot for everyone behind
@@ -1251,7 +1272,7 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +                        return None;
 +                    }
 +                }
-@@ -2195,0 +2488,9 @@ impl LifeSim {
+@@ -2195,0 +2502,9 @@ impl LifeSim {
 +                // Explain the sensory difference without recommending an
 +                // item. Both prices and both options come from this offer.
 +                let taste = if a.preference > 0.55 {
@@ -1261,7 +1282,7 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +                } else {
 +                    "You like both."
 +                };
-@@ -2197,3 +2498,8 @@ impl LifeSim {
+@@ -2197,3 +2512,8 @@ impl LifeSim {
 -                    "{:02}h. Wallet {} cents. Espresso {}, cappuccino {} cents. Fatigue {} hunger {} milk preference {}/10. Choose or abstain.",
 -                    hour.floor() as u32, offer.balance, offer.prices[0], offer.prices[1],
 -                    (10.0 * d.fatigue).round(), (10.0 * d.hunger).round(), (10.0 * a.preference).round(),
@@ -1273,28 +1294,28 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +                    hour.floor() as u32, offer.balance, (10.0 * d.fatigue).round(),
 +                    (10.0 * d.hunger).round(), (10.0 * a.preference).round(),
 +                    offer.prices[0], offer.prices[1], taste,
-@@ -2207,0 +2514 @@ impl LifeSim {
+@@ -2207,0 +2528 @@ impl LifeSim {
 +            a.menu_choice = None;
-@@ -2270 +2577 @@ impl Account {
+@@ -2270 +2591 @@ impl Account {
 -                preferred = Some(Quote { item, cents });
 +                preferred = Some(Quote { item, cents, attended: false });
-@@ -2285,0 +2593 @@ impl Decisions {
+@@ -2285,0 +2607 @@ impl Decisions {
 +        a.ordered_s = None;
-@@ -2314,0 +2623 @@ impl Decisions {
+@@ -2314,0 +2637 @@ impl Decisions {
 +                attended: false,
-@@ -2328 +2636,0 @@ impl Decisions {
+@@ -2328 +2650,0 @@ impl Decisions {
 -        self.exchange(id, staff, ExchangeTopic::Order);
-@@ -2332,0 +2641 @@ impl Decisions {
+@@ -2332,0 +2655 @@ impl Decisions {
 +                a.ordered_s = Some(self.time);
-@@ -2337,0 +2647 @@ impl Decisions {
+@@ -2337,0 +2661 @@ impl Decisions {
 +                self.exchange(id, staff, ExchangeTopic::Order);
-@@ -2361,0 +2672 @@ impl Decisions {
+@@ -2361,0 +2686 @@ impl Decisions {
 +        let before = a.decision.balance_cents;
-@@ -2378,0 +2690 @@ impl Decisions {
+@@ -2378,0 +2704 @@ impl Decisions {
 +        a.record_sale(staff, quote, before, self.time, &v.building_id);
-@@ -2389 +2700,0 @@ impl Decisions {
+@@ -2389 +2714,0 @@ impl Decisions {
 -        self.exchange(staff, id, ExchangeTopic::Confirm);
-@@ -2392,0 +2704,49 @@ impl Decisions {
+@@ -2392,0 +2718,49 @@ impl Decisions {
 +    /// Use unattended extraction time to ring up a waiting guest.
 +    fn visit_till_during_extraction(
 +        &mut self, v: &mut Venue, worker: &Citizen, station: SlotId, objects: &mut Interactions,
@@ -1344,11 +1365,11 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +        Some(slot.id)
 +    }
 +
-@@ -2398,0 +2759,3 @@ impl Decisions {
+@@ -2398,0 +2773,3 @@ impl Decisions {
 +        if prior == Work::Order && counter.extracting_until.is_some() && counter.at_till.is_none() {
 +            counter.left = 0.;
 +        }
-@@ -2407,0 +2771,18 @@ impl Decisions {
+@@ -2407,0 +2785,18 @@ impl Decisions {
 +            // Only a worker physically at the register hears the order.
 +            // A read-back confirms the choice. It neither reserves stock
 +            // nor takes a payment, both of which still require contact.
@@ -1367,27 +1388,27 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +                self.exchange(guest, worker, ExchangeTopic::Order);
 +                self.exchange(worker, guest, ExchangeTopic::Confirm);
 +            }
-@@ -2409 +2790 @@ impl Decisions {
+@@ -2409 +2804 @@ impl Decisions {
 -                if waiting.is_some_and(|a| a.quote.is_some() && a.terminal_s < TERMINAL_CONTACT_S) {
 +                if pending_contact {
-@@ -2419 +2800 @@ impl Decisions {
+@@ -2419 +2814 @@ impl Decisions {
 -        let serving = counter.making;
 +        let serving = [counter.making, counter.paired_cup()];
-@@ -2423 +2804 @@ impl Decisions {
+@@ -2423 +2818 @@ impl Decisions {
 -            let changed = counter.step(dt);
 +            let changed = counter.step_at(dt, self.time);
-@@ -2438,3 +2819 @@ impl Decisions {
+@@ -2438,3 +2833 @@ impl Decisions {
 -        if prior == Work::Serve
 -            && let Some(cup) = serving.filter(|cup| cup.guest != ID_NONE)
 -        {
 +        for cup in serving.into_iter().flatten().filter(|c| prior == Work::Serve && c.guest != ID_NONE) {
-@@ -2441,0 +2821,5 @@ impl Decisions {
+@@ -2441,0 +2835,5 @@ impl Decisions {
 +            if counter.is_ready(cup.guest)
 +                && let Some(receipt) = self.accounts.get_mut(&cup.guest).and_then(Account::receipt)
 +            {
 +                receipt.ready_s.get_or_insert(self.time);
 +            }
-@@ -2468,11 +2852 @@ impl Decisions {
+@@ -2468,11 +2866 @@ impl Decisions {
 -        let slot = v
 -            .slots
 -            .iter()
@@ -1400,12 +1421,12 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 -        a.decision.revision += 1;
 -        (kind != prior).then_some(slot.id)
 +        self.aim_for_work(v).filter(|_| kind != prior)
-@@ -2481,0 +2856,4 @@ impl Decisions {
+@@ -2481,0 +2870,4 @@ impl Decisions {
 +fn work_slot(v: &Venue, work: Work) -> Option<&crate::venues::SmartObjectSlot> {
 +    v.slots.iter().find(|s| s.kind == SmartSlotKind::CafeCounter && s.group == work as u16)
 +}
 +
-@@ -2482,0 +2861,42 @@ impl LifeSim {
+@@ -2482,0 +2875,42 @@ impl LifeSim {
 +    /// Both walk-in and clearing-enabled customers use the same grant check.
 +    /// Take the snapshot before mutably borrowing the room for allocation.
 +    pub(crate) fn drink_seats(&self, c: &Citizen, room: &Venue) -> Option<Vec<SlotId>> {
@@ -1448,13 +1469,13 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +        }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, id)| id)
 +    }
 +
-@@ -2495,0 +2916,5 @@ impl LifeSim {
+@@ -2495,0 +2930,5 @@ impl LifeSim {
 +        let actor = self.citizens[idx].id;
 +        if self.spatial_resting(actor) || *stage != VenueStage::CafeWork && self.table_customer(actor, vid) {
 +            return;
 +        }
 +        let nearest = if *stage == VenueStage::CafeWait { self.nearest_ready_customer(vid, idx) } else { None };
-@@ -2496,0 +2922,23 @@ impl LifeSim {
+@@ -2496,0 +2936,23 @@ impl LifeSim {
 +        let strict = self.cafe_decisions.scheduled_staff.contains(&vid);
 +        let service = strict && self.venues.get(vid)
 +            .is_some_and(|v| self.scheduled_service(v, self.cafe_decisions.hour));
@@ -1478,17 +1499,17 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +        } else {
 +            None
 +        };
-@@ -2505 +2953 @@ impl LifeSim {
+@@ -2505 +2967 @@ impl LifeSim {
 -        let open = v.counter.as_ref().unwrap().day == Day::Open;
 +        let open = if strict { service } else { v.counter.as_ref().unwrap().day == Day::Open };
-@@ -2525,5 +2973 @@ impl LifeSim {
+@@ -2525,5 +2987 @@ impl LifeSim {
 -            let shoulder = [
 -                c.pos[0] - 0.18 * c.yaw.cos(),
 -                v.floor_y + 1.37,
 -                c.pos[1] + 0.18 * c.yaw.sin(),
 -            ];
 +            let shoulder = standing_right_shoulder(c.pos, c.yaw, v.floor_y);
-@@ -2536 +2980,7 @@ impl LifeSim {
+@@ -2536 +2994,7 @@ impl LifeSim {
 -                *nav_path = vec![v.slots[slot as usize].pos];
 +                if action == Use::Collect && let Some(a) = book.accounts.get_mut(&id) {
 +                    a.pickup_reach_s = 0.;
@@ -1497,44 +1518,44 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +                *nav_path = if v.has_service_floor() && matches!(action, Use::Collect | Use::Pay) {
 +                    v.find_path(from,goal)
 +                } else { vec![goal] };
-@@ -2578 +3028 @@ impl LifeSim {
+@@ -2578 +3042 @@ impl LifeSim {
 -        let mut seat_path = None;
 +        let mut prepared_path = None;
-@@ -2582,0 +3033,5 @@ impl LifeSim {
+@@ -2582,0 +3047,5 @@ impl LifeSim {
 +                    && (!strict || cafe_place(&self.places, v).is_some_and(|place| {
 +                        scheduled::employee(c, place, hour) && self.places.get(place).is_some_and(|p| {
 +                            p.is_open(hour) || p.is_open(hour + SET_UP_H)
 +                        })
 +                    }))
-@@ -2588 +3043 @@ impl LifeSim {
+@@ -2588 +3057 @@ impl LifeSim {
 -                counter.day = Day::Open;
 +                counter.day = if strict { Day::Shut } else { Day::Open };
-@@ -2596,2 +3051,4 @@ impl LifeSim {
+@@ -2596,2 +3065,4 @@ impl LifeSim {
 -                for lane in 0..v.checkout_lanes.len() {
 -                    v.assign_cashier(lane, id);
 +                if !strict {
 +                    for lane in 0..v.checkout_lanes.len() {
 +                        v.assign_cashier(lane, id);
 +                    }
-@@ -2609,0 +3067,6 @@ impl LifeSim {
+@@ -2609,0 +3081,6 @@ impl LifeSim {
 +                if strict && pending && (staff == ID_NONE || v.counter.as_ref().unwrap().day == Day::Shut)
 +                    && cafe_place(&self.places, v).is_some_and(|place| scheduled::employee(c, place, hour))
 +                {
 +                    // The next staffing scan can see the completed entrance.
 +                    return;
 +                }
-@@ -2618,0 +3082,5 @@ impl LifeSim {
+@@ -2618,0 +3096,5 @@ impl LifeSim {
 +                if pending && a.decision.age_s < a.decision.patience_s {
 +                    // An employee is still approaching the counter. Do not
 +                    // reserve a lane or invent a sale while the till is dark.
 +                    return;
 +                }
-@@ -2724,0 +3193,4 @@ impl LifeSim {
+@@ -2724,0 +3207,4 @@ impl LifeSim {
 +                    if nearest.is_some_and(|owner| owner != id) {
 +                        a.change(CafeIntent::Wait, CafeOutcome::Served);
 +                        return;
 +                    }
-@@ -2745 +3217,7 @@ impl LifeSim {
+@@ -2745 +3231,7 @@ impl LifeSim {
 -                if *dwell_s > 0.0 {
 +                let ready = c.held_prop == HeldPropKind::CoffeeCup || !v.has_service_floor()
 +                    || a.pickup_ready(
@@ -1543,21 +1564,21 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +                        dt,
 +                    );
 +                if *dwell_s > 0.0 || !ready {
-@@ -2750,5 +3228 @@ impl LifeSim {
+@@ -2750,5 +3242 @@ impl LifeSim {
 -                    let shoulder = [
 -                        c.pos[0] - 0.18 * c.yaw.cos(),
 -                        v.floor_y + 1.37,
 -                        c.pos[1] + 0.18 * c.yaw.sin(),
 -                    ];
 +                    let shoulder = standing_right_shoulder(c.pos, c.yaw, v.floor_y);
-@@ -2762 +3236 @@ impl LifeSim {
+@@ -2762 +3250 @@ impl LifeSim {
 -                if !self.interactions.pickup_complete(c, v.floor_y) {
 +                if !self.interactions.pickup_complete(c, v) {
-@@ -2764,0 +3239,3 @@ impl LifeSim {
+@@ -2764,0 +3253,3 @@ impl LifeSim {
 +                if let Some(receipt) = a.receipt() {
 +                    receipt.pickup_s.get_or_insert(time);
 +                }
-@@ -2777 +3254,6 @@ impl LifeSim {
+@@ -2777 +3268,6 @@ impl LifeSim {
 -                    cafe_life::walk_to_seat(v, from, id, (id as usize).wrapping_mul(7))
 +                    let preferred = (id as usize).wrapping_mul(7);
 +                    if let Some(available) = &seats {
@@ -1565,10 +1586,10 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +                    } else {
 +                        cafe_life::walk_to_seat(v, from, id, preferred)
 +                    }
-@@ -2782 +3264 @@ impl LifeSim {
+@@ -2782 +3278 @@ impl LifeSim {
 -                    seat_path = Some(route);
 +                    prepared_path = Some(route);
-@@ -2804,0 +3287,17 @@ impl LifeSim {
+@@ -2804,0 +3301,17 @@ impl LifeSim {
 +                if strict && (staff != id || !a.decision.staff || !a.duty || !c.materialized) {
 +                    return;
 +                }
@@ -1586,7 +1607,7 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +                        v.assign_cashier(lane, id);
 +                    }
 +                }
-@@ -2806 +3305,33 @@ impl LifeSim {
+@@ -2806 +3319,33 @@ impl LifeSim {
 -                go = book.work(v, dt);
 +                let counter = v.counter.as_ref().unwrap();
 +                let handing_over = counter.work == Work::Serve && counter.left <= dt
@@ -1621,38 +1642,38 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +                        v.counter.as_mut().unwrap().paired_guest = Some(next.guest);
 +                    }
 +                }
-@@ -2851 +3382 @@ impl LifeSim {
+@@ -2851 +3396 @@ impl LifeSim {
 -            *nav_path = seat_path.unwrap_or_else(|| v.find_path(from, a.decision.target));
 +            *nav_path = prepared_path.unwrap_or_else(|| v.find_path(from, a.decision.target));
-@@ -2902 +3433 @@ impl Decisions {
+@@ -2902 +3447 @@ impl Decisions {
 -    ) {
 +    ) -> bool {
-@@ -2906 +3437 @@ impl Decisions {
+@@ -2906 +3451 @@ impl Decisions {
 -            return;
 +            return false;
-@@ -2908 +3439,5 @@ impl Decisions {
+@@ -2908 +3453,5 @@ impl Decisions {
 -        if a.sip_started.is_some_and(|s| now - s >= super::SIP_S) {
 +        let drank = a.sip_started.is_some_and(|s| now - s >= super::SIP_S);
 +        if drank {
 +            if let Some(receipt) = a.receipt() {
 +                receipt.sips_s.push(now);
 +            }
-@@ -2913 +3448 @@ impl Decisions {
+@@ -2913 +3462 @@ impl Decisions {
 -            a.next_sip = now + 18.0 + 30.0 * f64::from(c.personality.patience);
 +            a.next_sip = now + a.sip_interval(c, friend.is_some());
-@@ -2931,2 +3466,2 @@ impl Decisions {
+@@ -2931,2 +3480,2 @@ impl Decisions {
 -                a.talk_at = now + 16.0 + 55.0 * f64::from(1.0 - c.personality.sociability);
 -                a.decision.social_need = (a.decision.social_need - 0.09).max(0.0);
 +                let interest = c.personality.sociability * (0.5 + 0.5 * a.decision.social_need);
 +                a.talk_at = now + 16.0 + 55.0 * f64::from(1.0 - interest);
-@@ -2941 +3475,0 @@ impl Decisions {
+@@ -2941 +3489,0 @@ impl Decisions {
 -                    other.decision.social_need = (other.decision.social_need - 0.09).max(0.0);
-@@ -2948,0 +3483,2 @@ impl Decisions {
+@@ -2948,0 +3497,2 @@ impl Decisions {
 +                && !conversing
 +                && a.sips_left > 0
-@@ -2971,0 +3508 @@ impl Decisions {
+@@ -2971,0 +3522 @@ impl Decisions {
 +        drank
-@@ -3016,6 +3553,3 @@ impl LifeSim {
+@@ -3016,6 +3567,3 @@ impl LifeSim {
 -        let Some(a) = self.cafe_decisions.accounts.get(&id) else {
 -            return;
 -        };
@@ -1662,7 +1683,7 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +        let Some(a) = self.cafe_decisions.accounts.get(&id).filter(|a| a.active) else { return };
 +        let venue = a.decision.venue;
 +        let Some(v) = self.venues.get(venue) else { return };
-@@ -3023,13 +3557,39 @@ impl LifeSim {
+@@ -3023,13 +3571,39 @@ impl LifeSim {
 -        self.behavior.record_memory(
 -            id,
 -            MemoryEntry {
@@ -1715,7 +1736,7 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +                &mut self.social.graph,
 +            );
 +        }
-@@ -3090,0 +3651,20 @@ mod tests {
+@@ -3090,0 +3665,20 @@ mod tests {
 +    fn pickup_requires_a_continuous_supported_reach_before_handoff() {
 +        let (_, life, _) = town(5);
 +        let mut a = Account::new(&life.citizens[0], 0, 5, 0.);
@@ -1736,7 +1757,7 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +    }
 +
 +    #[test]
-@@ -3225,0 +3806,93 @@ mod tests {
+@@ -3225,0 +3820,93 @@ mod tests {
 +    fn a_split_shot_needs_two_paid_tickets_two_hands_and_two_clear_pickup_pads() {
 +        use crate::interaction::belonging;
 +        let (net, mut life, vid) = town(5);
@@ -1830,7 +1851,7 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +    }
 +
 +    #[test]
-@@ -3348,0 +4022,8 @@ mod tests {
+@@ -3348,0 +4036,8 @@ mod tests {
 +        // A cup can leave the counter just before the cutoff, with the
 +        // hand still closing. Count that sale once, on completed pickup.
 +        let settled = before.collected + count;
@@ -1839,12 +1860,12 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +            "sales hz={hz} seed={seed} payments={} completed_at_cutoff={} finished_later={count} settled={settled}",
 +            before.payments, before.collected,
 +        );
-@@ -3395,0 +4077,4 @@ mod tests {
+@@ -3395,0 +4091,4 @@ mod tests {
 +            let receipts = life.citizens.iter().flat_map(|c| life.cafe_receipts(c.id));
 +            assert_eq!(receipts.clone().count() as u64, d.payments);
 +            assert_eq!(receipts.clone().filter(|r| r.ready_s.is_some()).count() as u64, d.served);
 +            assert_eq!(receipts.filter(|r| r.pickup_s.is_some()).count() as u64, d.collected);
-@@ -3424,0 +4110,16 @@ mod tests {
+@@ -3424,0 +4124,16 @@ mod tests {
 +    fn tiny_reversals_do_not_look_like_progress_at_the_counter() {
 +        for hz in [10, 30, 60, 120] {
 +            let mut blocked = Approach::default();
@@ -1861,7 +1882,7 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +    }
 +
 +    #[test]
-@@ -3475,0 +4177,113 @@ mod tests {
+@@ -3475,0 +4191,113 @@ mod tests {
 +    fn drink_pacing_responds_to_need_company_and_the_next_trip() {
 +        // Compare one resident in the same seat and with the same order.
 +        let (_, mut life, _) = town(5);
@@ -1975,7 +1996,7 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +    }
 +
 +    #[test]
-@@ -3556,0 +4371,9 @@ mod tests {
+@@ -3556,0 +4385,9 @@ mod tests {
 +        life.mark_menu_attempt(first);
 +        assert!(life.next_menu_offer(9.).is_none(), "stock is about to change");
 +        life.cafe_decisions.accounts.get_mut(&first.cid).unwrap().paid = true;
@@ -1985,7 +2006,7 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +        let front = life.cafe_decisions.accounts.get_mut(&first.cid).unwrap();
 +        front.paid = false;
 +        front.choice_attempted = false;
-@@ -3564,0 +4388,15 @@ mod tests {
+@@ -3564,0 +4402,15 @@ mod tests {
 +
 +        assert!(life.accept_menu_choice(watched, 1));
 +        life.mark_menu_attempt(first);
@@ -2001,7 +2022,7 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +        assert!(life.accept_menu_choice(fresh, 1));
 +        assert!(life.next_menu_offer(9.).is_none());
 +        assert_eq!(places(&life), line);
-@@ -3588,0 +4427,45 @@ mod tests {
+@@ -3588,0 +4441,45 @@ mod tests {
 +    fn read_back_at_the_register_replies_once_and_cannot_charge_the_guest() {
 +        let (mut life, offer) = queued_guest();
 +        let id = offer.cid;
@@ -2047,7 +2068,7 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +    }
 +
 +    #[test]
-@@ -3741,0 +4625,76 @@ mod tests {
+@@ -3741,0 +4639,76 @@ mod tests {
 +    fn a_waiting_guest_can_pay_while_a_supported_drink_is_extracting() {
 +        use crate::interaction::{CounterGeometry, belonging};
 +
@@ -2124,9 +2145,9 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +    }
 +
 +    #[test]
-@@ -4014,0 +4974 @@ mod tests {
+@@ -4014,0 +4988 @@ mod tests {
 +                    assert!(life.cafe_receipts(id).is_empty());
-@@ -4067,0 +5028,37 @@ mod tests {
+@@ -4067,0 +5042,37 @@ mod tests {
 +    fn an_interrupted_customer_finishes_the_visit_and_resumes_the_trip_off_camera() {
 +        let (net, mut life, _) = town(5);
 +        let mut returning = None;
@@ -2164,11 +2185,11 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +    }
 +
 +    #[test]
-@@ -4455,2 +5452 @@ mod tests {
+@@ -4455,2 +5466 @@ mod tests {
 -    #[test]
 -    fn leaving_on_the_approach_consumes_the_old_return_trip() {
 +    fn approaching_before_shift() -> (Network, LifeSim, usize) {
-@@ -4485,0 +5482,7 @@ mod tests {
+@@ -4485,0 +5496,7 @@ mod tests {
 +        (net, life, idx)
 +    }
 +
@@ -2176,7 +2197,7 @@ index 4cf0b2ee684ea87a7e815c2baecf226c1b592335..e0e2652673bf8ec9965fb4a32b1e4874
 +    fn leaving_on_the_approach_consumes_the_old_return_trip() {
 +        let (net, mut life, idx) = approaching_before_shift();
 +        let id = life.citizens[idx].id;
-@@ -4497,0 +5501,14 @@ mod tests {
+@@ -4497,0 +5515,14 @@ mod tests {
 +    fn a_schedule_change_on_the_approach_discards_the_obsolete_return_trip() {
 +        let (net, mut life, idx) = approaching_before_shift();
 +        let id = life.citizens[idx].id;
