@@ -1,2 +1,4 @@
 vehicle-walk.json: boxes, door pivots and posts measured on this project's own vehicle models.
-Same licence as the repository.
+Licence: Apache-2.0. Measurements by Earth Online contributors.
+
+Output sha256: 567af4c77b33999b4b02c2d027e06e002db94d0eb5e4a1bbde4be905345464c2 (vehicle-walk.json)

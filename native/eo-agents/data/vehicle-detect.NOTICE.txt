@@ -1,0 +1,4 @@
+Earth Online contributors wrote the material name rules for imported vehicles in eo-agents/src/automotive/detect.rs.
+Licence: Apache-2.0.
+
+Output sha256: c1b917c3a4255150327cbbaf2b69f7de962694dcb434b422485319f4606f8cc4 (vehicle-detect.json)

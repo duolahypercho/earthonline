@@ -2,4 +2,4 @@ Car cabin trim (eo-agents automotive/cabin_parts.rs). Original work of Earth Onl
 
 Licence: Apache-2.0.
 
-Output sha256: 80dc0d722e6ad6dac8c9d1405b438e5176d5185f08da79a3469d63c2a7c0b5ed (car-trim.json)
+Output sha256: 16f6439dd4521d618c9cc3886452da3df36c222e23b698618c64062f47ff2cb9 (car-trim.json)
