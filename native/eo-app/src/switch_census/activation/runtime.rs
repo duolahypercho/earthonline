@@ -59,6 +59,7 @@ static START: OnceLock<Launch> = OnceLock::new();
 pub(crate) fn record(args: &Args, raw: &[String], before: Values, play: super::Choices) {
     let mut resolved = values(args, raw);
     resolved.extend(play.switches);
+    resolved.insert("context-hud".into(), crate::game_lane::hud_setting("ui/hud.context", args.game.context_hud));
     let mut launch = Launch::new(raw, args.quality.name(), before, resolved);
     launch.parameters = play.parameters;
     if raw.iter().any(|s| s == "--switch-report") {
@@ -228,6 +229,10 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
     let vehicle = crate::car_full::live_settings();
     let vehicle_setting = |name: &str| vehicle.iter().find(|r| r.0 == name);
     let state = |name: &str| {
+        if name == "context-hud" {
+            return (rendering["context_hud"]["configured"].as_bool()
+                .or_else(|| start.resolved.get(name).copied()), true);
+        }
         if let Some(&(_, _, on)) = vehicle_setting(name) {
             return (Some(on), true);
         }
@@ -317,6 +322,10 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
         if let Some(&(_, key, _)) = vehicle_setting(name) {
             row["field"] = json!("vehicle.all");
             row["parameter"] = json!(key);
+        }
+        if name == "context-hud" {
+            row["field"] = json!("ui/hud");
+            row["parameter"] = json!("context");
         }
         if spec["argument"].is_object() {
             row["argument"] = spec["argument"].clone();
@@ -738,6 +747,33 @@ mod tests {
         assert_eq!(fallback["agent_pipeline"], "compact");
         assert_eq!(fallback["pipeline_fallback"], "no bindings");
         assert!(fallback["registered_models"].is_null() && fallback["uploaded_models"].is_null());
+    }
+
+    #[test]
+    fn district_hud_reports_the_presented_override_and_keeps_the_launch_choice() {
+        let scene = Props { models: &Default::default(), on: false, loaded: false, regional: false,
+            counts: HashMap::new(), revision: "district-4" };
+        let reg = json!({"switches":[{"feature":"context-hud","on":"--context-hud"}]});
+        let launched = Values::from([("context-hud".into(), true)]);
+        let raw = ["--play".into(), "--context-hud".into()];
+        let report = |start: &Launch, active: bool| {
+            let frame = json!({"context_hud": {"configured":active}});
+            explain(start, &reg, &Value::Null, &frame, &scene)["features"]["context-hud"].clone()
+        };
+        let start = Launch::new(&raw, "high", launched.clone(), launched.clone());
+        let first = report(&start, true);
+        assert_eq!(first["field"], "ui/hud");
+        assert_eq!(first["parameter"], "context");
+        assert_eq!(first["requires_restart"], false);
+        assert_eq!(first["requested_by"], "explicit");
+        let hidden = report(&start, false);
+        assert_eq!(hidden["requested_by"], "live override");
+        assert_eq!(hidden["resolved"], false);
+        assert_eq!(hidden["launch_request"], true);
+        assert!(hidden["last_effect"].is_null());
+        assert_eq!(report(&start, true), first);
+        let saved = Launch::new(&raw, "high", launched, Values::from([("context-hud".into(), false)]));
+        assert_eq!(report(&saved, false)["requested_by"], "saved settings");
     }
 
     #[test]

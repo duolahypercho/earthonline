@@ -7711,6 +7711,7 @@ mod window {
                 region_readback,
                 (&g.models, &g.props),
                 &g.agents,
+                self.context_hud,
                 || {
                     let viewport = [g.config.width, g.config.height];
                     let mut ground = g.agents.vehicle_ground_evidence(

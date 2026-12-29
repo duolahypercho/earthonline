@@ -1122,6 +1122,7 @@ impl Session {
         region_readback: Option<Result<region_clusters::Readback>>,
         city_sources: (&crate::models::ModelRuntime, &crate::props::PropsRuntime),
         agents: &crate::agents::AgentRuntime,
+        context_hud: bool,
         vehicle_ground: impl FnOnce() -> Option<Value>,
     ) -> bool {
         self.frame = frame;
@@ -1241,6 +1242,9 @@ impl Session {
             };
             if let Some(key) = survey {
                 p.data[key] = crate::flags::rendering(renderer, &self.scene.catalog.models);
+                // Use the setting the UI consumed on this submission. A later
+                // read from the editor may already describe the next frame.
+                p.data[key]["context_hud"] = json!({"configured": context_hud});
                 crate::switch_census::activation::attach(
                     &mut p.data[key], city_sources.1, &self.scene.revision(),
                     renderer.planet_scene().is_some(),
