@@ -71,6 +71,7 @@ pub(super) fn cold_options() -> &'static [(&'static str, bool)] {
 pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     let mut result = flags::launch_options(&args.look);
     result.extend(crate::site_options::values().map(|(name, on)| (name.to_owned(), on)));
+    result.extend(crate::site_options::street::values().map(|(name, on)| (name.to_owned(), on)));
     // These builders read the process arguments once. Query them directly
     // so an unmet prerequisite can never look like an active inspection.
     result.extend(eo_structures::road_options().into_iter()
@@ -352,6 +353,18 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
             || crate::streetscape_look_auto_in(raw) || last_switch_in(raw, "pavement-distress").unwrap_or(false)
     });
     result.insert("street-pbr".into(), street_pbr);
+    let survey = ["street-tapers", "bikeways", "survey-parking", "midblock-crossings"]
+        .into_iter().all(|key| result.get(key) == Some(&true));
+    result.insert("street-survey".into(), survey);
+    for key in ["road-wear", "pavement-age"] {
+        let default = street_pbr || result.get(key) == Some(&true);
+        result.insert(key.into(), last_switch_in(raw, key).unwrap_or(default));
+    }
+    result.insert("pavement-repairs".into(), !raw.iter().any(|s| s == "--no-pavement-repairs"));
+    result.insert("pavement-distress".into(), street_pbr && last_switch_in(raw, "pavement-distress") == Some(true));
+    for key in ["sf-street-profiles", "slab-pours", "lane-wear", "walk-chroma", "brick-tone"] {
+        result.insert(key.into(), last_switch_in(raw, key) == Some(true));
+    }
     let bits = crate::models::street_detail_bits(raw, street_pbr);
     for (name, mask) in crate::models::STREET_DETAILS {
         result.insert(name.into(), bits & mask != 0);
@@ -385,6 +398,9 @@ pub(super) fn profile(start: &[String]) -> Result<Value> {
     // The real binary applies these before running the selected mode.
     // Each census profile must start with its own settings as well.
     crate::site_options::apply(&raw);
+    crate::site_options::street::apply(&raw);
+    // Wall bases follow the kit detail level selected when the world loads.
+    eo_kit::typology::set_detail(args.kit_detail);
     let landmark_garage = eo_landmarks::stockton_tunnel_detail::enabled_in_args(raw.iter());
     crate::site_options::parking::apply(&raw, landmark_garage);
     if let Some(options) = &args.play_globals {
@@ -507,6 +523,7 @@ pub(super) fn profiles() -> Result<Value> {
         needs.insert(name, &["street-pbr"]);
     }
     needs.insert("aged-aggregate", &["street-pbr", "street-aggregate"]);
+    needs.insert("kit-wall-feet", &["kit-detail"]);
     for name in ["yard-objects", "yard-stairs", "yard-wood"] {
         needs.insert(name, &["yard-plants"]);
     }
@@ -542,6 +559,53 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn street_profiles_follow_the_builders_and_reset_each_inherited_choice() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::street_profiles_follow_the_builders_and_reset_each_inherited_choice", || {
+            use eo_street::options as street;
+            let read = |mode: &str, flags: &str| {
+                let line: Vec<_> = mode.split_whitespace().chain(flags.split_whitespace()).map(String::from).collect();
+                profile(&line).unwrap()["resolved"].take()
+            };
+            for mode in ["--play", "--play-look"] {
+                let fresh = read(mode, "");
+                let layout = read(mode, "--streetscape --street-survey --no-bikeways --street-pbr --no-road-wear --no-pavement-age --pavement-distress");
+                assert!(street::streetscape());
+                assert!(eo_kit::typology::wall_feet());
+                assert!(eo_props::signal_poles::fit_name_blades());
+                let plain = read(mode, "--streetscape --kit-wall-feet --no-kit-detail");
+                assert_eq!(plain["kit-wall-feet"], false);
+                assert!(!eo_kit::typology::wall_feet());
+                for key in ["streetscape", "streetscape-look", "kit-wall-feet", "fit-name-blades", "sign-art-fallback",
+                    "signal-corridor-finishes", "street-tapers", "survey-parking", "midblock-crossings", "pavement-distress"] {
+                    assert_eq!(layout[key], true, "{mode} {key}");
+                }
+                for key in ["street-survey", "bikeways", "road-wear", "pavement-age"] {
+                    assert_eq!(layout[key], false, "{mode} {key}");
+                }
+                let off = read(mode, "--streetscape --no-streetscape-look --no-kit-wall-feet --no-fit-name-blades --no-sign-art-fallback --no-signal-corridor-finishes --no-street-pbr --pavement-distress --no-pavement-repairs");
+                assert!(street::streetscape());
+                assert!(!eo_kit::typology::wall_feet());
+                assert!(!eo_props::signal_poles::fit_name_blades());
+                for key in ["streetscape-look", "kit-wall-feet", "fit-name-blades", "sign-art-fallback",
+                    "signal-corridor-finishes", "pavement-distress", "street-pbr", "pavement-repairs"] {
+                    assert_eq!(off[key], false, "{mode} {key}");
+                }
+                let on = read(mode, "--no-street-survey --street-survey --driveway-cuts --sidewalk-blend --no-auto-merge --no-streetscape-paint-over --no-far-walk-yield --sf-street-profiles --brick-tone --lane-wear --walk-chroma --slab-pours");
+                assert!(street::driveway_cuts() && street::sidewalk_blend());
+                assert!(!street::auto_merge_gaps() && !street::streetscape_paint_over() && !street::far_walk_yield());
+                for key in ["street-survey", "driveway-cuts", "sidewalk-blend", "sf-street-profiles", "brick-tone",
+                    "lane-wear", "walk-chroma", "slab-pours"] {
+                    assert_eq!(on[key], true, "{mode} {key}");
+                }
+                let again = read(mode, "");
+                for (key, _) in crate::site_options::street::values() {
+                    assert_eq!(fresh[key], again[key], "{mode} {key}");
+                }
+            }
+        });
+    }
 
     #[test]
     fn bus_options_select_a_route_and_reset_when_the_next_world_has_none() {

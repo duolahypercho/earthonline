@@ -3078,127 +3078,6 @@ pub fn world_decals_enabled() -> bool {
     world_decals_enabled_in(&args)
 }
 
-/// The last of `--<sub_name>`/`--no-<sub_name>` or `--<group>`/`--no-<group>` on the command line.
-fn group_switch(sub: &str, group: &str) -> Option<bool> {
-    let (s_on, s_off) = (format!("--{sub}"), format!("--no-{sub}"));
-    let (g_on, g_off) = (format!("--{group}"), format!("--no-{group}"));
-    std::env::args()
-        .rev()
-        .find(|a| *a == s_on || *a == s_off || *a == g_on || *a == g_off)
-        .map(|a| a == s_on || a == g_on)
-}
-
-pub fn road_wear() -> bool {
-    group_switch("road-wear", "street-pbr").unwrap_or(false)
-}
-
-pub fn pavement_age() -> bool {
-    group_switch("pavement-age", "street-pbr").unwrap_or(false)
-}
-
-/// `--streetscape`: opt-in worldwide `eo-streetscape` layout & semantic tile
-/// pass (propagated to `StreetOptions::streetscape` and `TileMesh::semantics`).
-/// Off by default; the last of it and `--no-streetscape` wins.
-pub fn streetscape() -> bool {
-    last_switch("streetscape").unwrap_or(false)
-}
-
-/// `--pad-cap-hull` / `--no-pad-cap-hull`: a junction holds the ground carpet down under its
-/// pad only (eo-street `options::pad_cap_hull`); off by default (S16), the last switch wins.
-pub fn pad_cap_hull() -> bool {
-    last_switch("pad-cap-hull").unwrap_or(false)
-}
-
-/// `--far-walk-yield` / `--no-far-walk-yield`: the far and coarse street levels yield and
-/// narrow walks as the near level does (eo-street `options::far_walk_yield`); on by
-/// default, the last switch wins.
-pub fn far_walk_yield() -> bool {
-    last_switch("far-walk-yield").unwrap_or(true)
-}
-
-/// `--streetscape-level-sections` / `--no-streetscape-level-sections`: (`--streetscape`) ground
-/// streets laid level across from their centreline ground (eo-street
-/// `options::streetscape_level_sections`); on by default, the last switch wins.
-pub fn streetscape_level_sections() -> bool {
-    last_switch("streetscape-level-sections").unwrap_or(true)
-}
-
-/// `--streetscape-close-kerbs` / `--no-streetscape-close-kerbs`: (`--streetscape`) open kerb
-/// edges over the carriageway get their kerb face (eo-street `options::streetscape_close_kerbs`);
-/// on by default, the last switch wins.
-pub fn streetscape_close_kerbs() -> bool {
-    last_switch("streetscape-close-kerbs").unwrap_or(true)
-}
-
-/// `--streetscape-apron-ownership` / `--no-streetscape-apron-ownership`: (`--streetscape`) a
-/// frontage apron or bank covers only the ground nearer its own walk edge than a facing one
-/// (eo-street `options::streetscape_apron_ownership`); on by default, the last switch wins.
-pub fn streetscape_apron_ownership() -> bool {
-    last_switch("streetscape-apron-ownership").unwrap_or(true)
-}
-
-/// `--streetscape-verge-banks` / `--no-streetscape-verge-banks`: (`--streetscape`) ground
-/// falling away behind a walk gets an earth bank where it fits (eo-street
-/// `options::streetscape_verge_banks`); off by default (S16), the last switch wins.
-pub fn streetscape_verge_banks() -> bool {
-    last_switch("streetscape-verge-banks").unwrap_or(false)
-}
-
-/// `--streetscape-paint-over` / `--no-streetscape-paint-over`: (`--streetscape`) green bike
-/// crossings are paint on the junction asphalt and every ground marking clears the asphalt
-/// across its whole face (eo-street `options::streetscape_paint_over`); on by default, the last
-/// switch wins.
-pub fn streetscape_paint_over() -> bool {
-    last_switch("streetscape-paint-over").unwrap_or(true)
-}
-
-/// `--kit-wall-feet` / `--no-kit-wall-feet`: the fronts' base courses carried below the floor
-/// (eo-kit `typology::wall_feet`, `WALL_FOOT_BELOW_FLOOR_M`). On with `--streetscape`, off
-/// without it (the kit as before the global street creator's merge); the last switch wins.
-pub fn kit_wall_feet() -> bool {
-    last_switch("kit-wall-feet").unwrap_or_else(streetscape)
-}
-
-/// `--signal-corridor-finishes` / `--no-signal-corridor-finishes`: the signal poles' corridor
-/// finishes (eo-props `signal_poles::corridor_finishes`). On with `--streetscape`, off without
-/// it; the last switch wins.
-pub fn signal_corridor_finishes() -> bool {
-    last_switch("signal-corridor-finishes").unwrap_or_else(streetscape)
-}
-
-/// `--fit-name-blades` / `--no-fit-name-blades`: mast arm name signs scaled to fit their gap
-/// (eo-props `signal_poles::fit_name_blades`). On with `--streetscape`, off without it; the
-/// last switch wins.
-pub fn fit_name_blades() -> bool {
-    last_switch("fit-name-blades").unwrap_or_else(streetscape)
-}
-
-/// `--sign-art-fallback` / `--no-sign-art-fallback`: the procedural sign art when the official
-/// art is missing (eo-props `sign_atlas::art::set_fallback`). On with `--streetscape`, off
-/// without it; the last switch wins.
-pub fn sign_art_fallback() -> bool {
-    last_switch("sign-art-fallback").unwrap_or_else(streetscape)
-}
-
-/// `--auto-merge` / `--no-auto-merge` (under `--streetscape`): Phase I safe near-miss
-/// endpoint snapping & auto-merge (`eo_street::options::auto_merge_gaps`). Default true.
-pub fn auto_merge_gaps() -> bool {
-    last_switch("auto-merge").unwrap_or(true)
-}
-
-/// `--procedural-signs` / `--no-procedural-signs` (under `--streetscape`): S7 + `eo-props`
-/// procedural sign fill behind SF's surveyed inventory (`eo_street::options::procedural_signs`).
-/// Default true.
-pub fn procedural_signs() -> bool {
-    last_switch("procedural-signs").unwrap_or(true)
-}
-
-/// `--streetscape-traffic-laws` / `--no-streetscape-traffic-laws` (under `--streetscape`):
-/// stream lossless merged `StreetContract` traffic laws into `eo-sim`. Default true.
-pub fn streetscape_traffic_laws() -> bool {
-    last_switch("streetscape-traffic-laws").unwrap_or(true)
-}
-
 /// Pure resolver for `--streetscape-look` / `--no-streetscape-look`:
 /// auto-enabled whenever `--streetscape` is ON unless `--no-streetscape-look` is explicitly
 /// passed; off by default when `--streetscape` is OFF (unless `--streetscape-look` is given).
@@ -3240,32 +3119,10 @@ pub fn aged_signs() -> bool {
     aged_signs_in(&args)
 }
 
-/// `--streetscape-far-lod` (under `--streetscape`): cook the static far and coarse street
-/// levels of every tile from a full `eo-streetscape` solve at startup, as before
-/// (`eo_street::options::streetscape_far_lod`). Off by default: those levels are the default
-/// builder's and only the near level streamed round the camera is the `eo-streetscape`
-/// layout. The last of it and `--no-streetscape-far-lod` wins.
-pub fn streetscape_far_lod() -> bool {
-    last_switch("streetscape-far-lod").unwrap_or(false)
-}
-
 /// `--smooth-curb-step`: smooth angled pedestrian curb traversal without jumping
 /// (`eo_player::Character::smooth_curb_step`). Off by default; last switch wins.
 pub fn smooth_curb_step() -> bool {
     last_switch("smooth-curb-step").unwrap_or(false)
-}
-
-/// `--sidewalk-blend`: automatic walkable sidewalk-to-ground blending and flush
-/// urban plaza stitching (`eo_street::options::sidewalk_blend`). Off by default.
-pub fn sidewalk_blend() -> bool {
-    last_switch("sidewalk-blend").unwrap_or(false)
-}
-
-/// `--driveway-cuts`: real 3D depressed driveway, drive-through, and parking-lot
-/// curb cuts with flared wings in `--streetscape` (`eo_street::options::driveway_cuts`).
-/// Off by default.
-pub fn driveway_cuts() -> bool {
-    last_switch("driveway-cuts").unwrap_or(false)
 }
 
 /// Pure resolver for `--real-paving` / `--no-real-paving`.
@@ -3281,13 +3138,6 @@ pub fn real_paving() -> bool {
     real_paving_in(&args)
 }
 
-/// `--switchback-streets`: universal Z-style serpentine switchback roadways, concentric
-/// rounded curb rims, curved retaining walls & watertight teardrop planter terraces in
-/// `--streetscape` (`eo_street::options::switchback_streets`). Off by default.
-pub fn switchback_streets() -> bool {
-    last_switch("switchback-streets").unwrap_or(false)
-}
-
 /// `--real-switchbacks`: localized 1:1 curve-aligned 4K brick switchbacks, light-grey curved
 /// retaining walls, flanking brick stairs, and terraced gardens activated strictly on switchback
 /// tiles without enabling full citywide `--streetscape`. Off by default; on in `--play-look`.
@@ -3295,53 +3145,14 @@ pub fn real_switchbacks() -> bool {
     last_switch("real-switchbacks").unwrap_or(false)
 }
 
-pub fn street_tapers() -> bool {
-    group_switch("street-tapers", "street-survey").unwrap_or(false)
-}
-
-pub fn bikeways() -> bool {
-    group_switch("bikeways", "street-survey").unwrap_or(false)
-}
-
-/// `--bike-lane-green` (with `--bikeways`; on in `--play` and `--play-look`,
-/// play.rs): the bike lane's green drawn at the standards' colour (eo-street
-/// `bikeway::srgb_bytes`); `--no-bike-lane-green` draws it as before.
-pub fn bike_lane_green() -> bool {
-    last_switch("bike-lane-green").unwrap_or(false)
-}
-
-/// `--white-posts` (opt-in in every mode, not in the play look): a bike lane's
-/// tubular markers keep their white paint, none of the road paint's wear
-/// (eo-render `weathering::white_posts`); `--no-white-posts` as before.
-pub fn white_posts() -> bool {
-    last_switch("white-posts").unwrap_or(false)
-}
-
 /// Pure resolver for `--matte-lane-paint` / `--no-matte-lane-paint`.
 pub fn matte_lane_paint_in(args: &[String]) -> bool {
     last_switch_in(args, "matte-lane-paint").unwrap_or_else(|| streetscape_look_auto_in(args))
 }
 
-/// `--matte-lane-paint`: a wide coloured surfacing (a green bike lane) as rough as the
-/// road (eo-render `weathering::matte_lane_paint`); auto-enabled under `--streetscape`
-/// unless `--no-streetscape-look` or `--no-matte-lane-paint` is given.
-pub fn matte_lane_paint() -> bool {
-    let args: Vec<String> = std::env::args().collect();
-    matte_lane_paint_in(&args)
-}
-
 /// Pure resolver for `--market-brick` / `--no-market-brick`.
 pub fn market_brick_in(args: &[String]) -> bool {
     last_switch_in(args, "market-brick").unwrap_or_else(|| streetscape_look_auto_in(args))
-}
-
-/// `--market-brick`: Market Street's footways between The Embarcadero and Octavia
-/// Boulevard in the surveyed red brick herringbone (eo-street `special_paving`).
-/// Off by default, on in the play look and under `--streetscape` (unless
-/// `--no-streetscape-look` or `--no-market-brick`); the last switch wins.
-pub fn market_brick() -> bool {
-    let args: Vec<String> = std::env::args().collect();
-    market_brick_in(&args)
 }
 
 pub fn quay_fill() -> bool {
@@ -5855,14 +5666,7 @@ fn main() -> Result<()> {
     if std::env::args_os().any(|a| a == "--no-traffic-lane-openings") {
         eo_sim::native::set_lane_openings(false);
     }
-    // `--street-survey` expands to the 4 surveyed street switches (individual switches override).
-    eo_street::options::set_tapers(street_tapers());
-    eo_street::options::set_bikeways(bikeways());
-    eo_street::options::set_bike_lane_green(bike_lane_green());
-    eo_render::weathering::set_white_posts(white_posts());
-    eo_render::weathering::set_matte_lane_paint(matte_lane_paint());
-    eo_street::options::set_survey_parking(group_switch("survey-parking", "street-survey").unwrap_or(false));
-    eo_street::options::set_midblock(group_switch("midblock-crossings", "street-survey").unwrap_or(false));
+    site_options::street::apply(&std::env::args().collect::<Vec<_>>());
     site_options::parking::apply(&std::env::args().collect::<Vec<_>>(), eo_landmarks::stockton_tunnel_detail::enabled());
     // `--subway` / `--no-subway`: the underground stations, a world switch (eo-landmarks `features::subway`,
     // which the station's decks, the map's marks and the bench read). Read here, before any mode builds a
@@ -5870,36 +5674,6 @@ fn main() -> Result<()> {
     if let Some(on) = last_switch("subway") {
         eo_landmarks::features::set_subway(on);
     }
-    eo_street::options::set_streetscape(streetscape());
-    eo_street::options::set_pad_cap_hull(pad_cap_hull());
-    eo_street::options::set_far_walk_yield(far_walk_yield());
-    eo_street::options::set_streetscape_level_sections(streetscape_level_sections());
-    eo_street::options::set_streetscape_close_kerbs(streetscape_close_kerbs());
-    eo_street::options::set_streetscape_apron_ownership(streetscape_apron_ownership());
-    eo_street::options::set_streetscape_verge_banks(streetscape_verge_banks());
-    eo_street::options::set_streetscape_paint_over(streetscape_paint_over());
-    eo_render::street::set_streetscape_look(streetscape_look());
-    // the global creator's kit and props defaults (on with `--streetscape`; off: as before its merge)
-    eo_kit::typology::set_wall_feet(kit_wall_feet());
-    eo_props::signal_poles::set_corridor_finishes(signal_corridor_finishes());
-    eo_props::signal_poles::set_fit_name_blades(fit_name_blades());
-    eo_props::sign_atlas::art::set_fallback(sign_art_fallback());
-    let aged_on = aged_signs();
-    eo_render::props::set_aged_signs(aged_on);
-    eo_props::signs::set_aged_signs(aged_on);
-    eo_street::options::set_streetscape_far_lod(streetscape_far_lod());
-    eo_street::options::set_auto_merge_gaps(auto_merge_gaps());
-    eo_street::options::set_procedural_signs(procedural_signs());
-    eo_street::options::set_streetscape_traffic_laws(streetscape_traffic_laws());
-    eo_street::options::set_sidewalk_blend(sidewalk_blend());
-    eo_street::options::set_surveyed_frontages(last_switch("surveyed-frontages").unwrap_or(false));
-    eo_street::options::set_bike_separators(last_switch("bike-separators").unwrap_or(false));
-    eo_street::options::set_driveway_cuts(driveway_cuts());
-    eo_street::options::set_real_paving(real_paving());
-    eo_render::street_pbr::set_real_paving(real_paving());
-    eo_street::options::set_switchback_streets(switchback_streets());
-    eo_street::options::set_real_switchbacks(real_switchbacks());
-    eo_street::options::set_market_brick(market_brick());
     // `--subway` / `--subway-art` (off unless named, except in the play look) and companion switches:
     // initialized before `net::intercept`, `play::intercept`, `ui::run`, and `parse_args()` so every mode
     // opens the street stairwells, builds the station deck/lifts/conveyors, and loads the baked art.
