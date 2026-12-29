@@ -310,7 +310,8 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("overhead", args.props2.overhead), ("wires", args.props2.wires),
         ("props2", args.props && !raw.iter().any(|s| s == "--no-props2")),
         ("signals", args.props && args.props2.signal_models && args.props2.signal_poles),
-        ("boats", args.props && args.props2.boats),
+        ("floating-docks", args.docks_enabled()),
+        ("boats", args.boats_enabled()),
         ("boat-motion", args.moving_boats()),
         ("boat-interiors", args.boat_interiors && args.moving_boats()),
         ("wire-gauge", args.props2.wires && eo_props::overhead::wire_gauge()),
@@ -409,10 +410,11 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("wire-junctions", &["wires"]);
     needs.insert("props2", &["props"]);
     needs.insert("signals", &["props"]);
-    needs.insert("boats", &["props"]);
-    needs.insert("boat-motion", &["boats", "water", "props"]);
-    needs.insert("boat-interiors", &["boat-motion", "boats", "water", "props"]);
-    needs.insert("drive-boat", &["boat-motion", "boats", "water", "props"]);
+    needs.insert("floating-docks", &["landmarks", "landmarks2"]);
+    needs.insert("boats", &["props", "floating-docks"]);
+    needs.insert("boat-motion", &["boats", "water"]);
+    needs.insert("boat-interiors", &["boat-motion"]);
+    needs.insert("drive-boat", &["boat-motion"]);
     needs.insert("trains", &["subway"]);
     needs.insert("garage-lights", &["garage-structures"]);
     needs.insert("garage-excavation", &["garage-structures"]);
@@ -959,6 +961,30 @@ mod tests {
                 assert_eq!(off["resolved"][name], false, "{name}");
             }
             assert_eq!(off["resolved"]["room-pixels"], true);
+        });
+    }
+
+    #[test]
+    fn moored_boats_follow_docks_water_and_the_landmark_set() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::moored_boats_follow_docks_water_and_the_landmark_set", || {
+            for (off, docks, fleet) in [("--no-landmarks", false, false), ("--no-landmarks2", false, false),
+                ("--no-floating-docks", false, false), ("--no-boats", true, false),
+                ("--no-boat-motion", true, true), ("--no-water", true, true)] {
+                let sample = profile(&["--play-look", "--boat-interiors", off].map(String::from)).unwrap();
+                let values = &sample["resolved"];
+                assert_eq!(values["floating-docks"], docks, "{off}");
+                assert_eq!(values["boats"], fleet, "{off}");
+                assert_eq!(values["boat-motion"], false, "{off}");
+                assert_eq!(values["boat-interiors"], false, "{off}");
+            }
+            for start in [&["--play"][..], &["--ui"], &["--connect", "local"]] {
+                let mut args: Vec<_> = start.iter().map(|s| s.to_string()).collect();
+                args.push("--no-floating-docks".into());
+                let sample = profile(&args).unwrap();
+                for name in ["floating-docks", "boats", "boat-motion", "boat-interiors"] {
+                    assert_eq!(sample["resolved"][name], false, "{start:?} {name}");
+                }
+            }
         });
     }
 

@@ -426,8 +426,16 @@ impl Args {
         eo_render::props::set_signal_light(self.props2.signal_light);
     }
 
+    fn docks_enabled(&self) -> bool {
+        self.landmarks && self.landmarks2 && self.floating_docks
+    }
+
+    fn boats_enabled(&self) -> bool {
+        self.docks_enabled() && self.props && self.props2.boats
+    }
+
     fn moving_boats(&self) -> bool {
-        self.props && self.look.water && self.props2.boat_motion()
+        self.boats_enabled() && self.look.water && self.props2.boat_motion()
     }
 
     /// Enable or disable Golden Gate Park and all 26 companion `--park-*` layers
@@ -3765,7 +3773,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         let opts = eo_landmarks::set::Options { bridge_detail: bridge_detail(), ..opts };
         let opts = eo_landmarks::set::Options { cove_detail: args.cove_detail, ..opts };
         let opts = eo_landmarks::set::Options {
-            floating_docks: opts.floating_docks && args.floating_docks,
+            floating_docks: opts.floating_docks && args.docks_enabled(),
             citywide_lakes: opts.citywide_lakes && args.citywide_lakes && args.look.water,
             citywide_lakes_exclude_ggp: args.golden_gate_park,
             ..opts
@@ -5493,7 +5501,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         );
     }
     // the moored boats: which lies in each berth (eo-props `boats`), as the physics floats them (eo-player `harbour`).
-    let boats_enabled = args.props && args.props2.boats && !berths.is_empty();
+    let boats_enabled = args.boats_enabled() && !berths.is_empty();
     let boat_interiors = Arc::new(if boats_enabled && args.boat_interiors && args.moving_boats() {
         match boat_interiors::read(&paths.repo_root) {
             Ok(assets) => assets,

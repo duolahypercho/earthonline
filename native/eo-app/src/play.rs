@@ -2200,7 +2200,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         anyhow::ensure!(!o.bench && o.dive.is_none() && o.physics_location.is_none() && !o.gate_drive && !o.beaver_spawn && !o.subway_spawn && o.spawn.is_none(),
             "--drive-boat selects the interactive starting location");
         anyhow::ensure!(a.moving_boats(),
-            "--drive-boat requires water, boats and boat motion");
+            "--drive-boat requires water, boats and boat motion at floating docks with props enabled");
     }
     if a.bicycle {
         anyhow::ensure!(o.bench || a.agents && o.render, "--ride-bicycle needs the agent renderer in interactive play");
@@ -5123,7 +5123,7 @@ mod window {
         if world.park.is_some() { (feet, yaw) = crate::park::lakeshore(&world); }
         let start_boat = if opts.boat_drive {
             anyhow::ensure!(args.moving_boats(),
-                "--drive-boat requires water, boats and boat motion");
+                "--drive-boat requires water, boats and boat motion at floating docks with props enabled");
             let index = starting_boat(&world).context("no motor yacht is available at the marina")?;
             let fleet = world.fleet.as_ref().unwrap();
             let boat = &fleet.boats[index];
@@ -10157,10 +10157,12 @@ mod play_defaults_tests {
             assert_eq!(inspect("--boat-motion"), (true, features));
             assert_eq!(inspect("--no-boats"), (false, features));
         }
-        for off in ["--no-boats", "--no-boat-motion"] {
+        for off in ["--no-boats", "--no-boat-motion", "--no-floating-docks", "--no-props"] {
             let err = parse_full(&raw(&["--play", "--drive-boat", off])).err().unwrap();
             assert!(err.to_string().contains("requires water, boats and boat motion"), "{off} {err}");
         }
+        let (_, opts, _) = parse_full(&raw(&["--play", "--no-floating-docks", "--floating-docks", "--drive-boat"])).unwrap();
+        assert!(opts.boat_drive);
     }
 
     #[test]

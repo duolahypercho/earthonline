@@ -637,6 +637,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-kit" => a.kit = false,
             "--no-models" => a.models = false,
             "--no-props" => a.props = false,
+            "--floating-docks" | "--no-floating-docks" => a.floating_docks = s == "--floating-docks",
             "--signals" | "--no-signals" => a.set_signals(s == "--signals"),
             "--street-trees" | "--no-street-trees"
             | "--boats" | "--no-boats" | "--boat-motion" | "--no-boat-motion" => {
