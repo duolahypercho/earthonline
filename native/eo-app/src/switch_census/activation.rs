@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+mod frame;
 mod renderer;
 mod runtime;
 mod scenery;
@@ -27,6 +28,7 @@ fn inactive_controls() -> &'static BTreeMap<&'static str, &'static str> {
 fn process_options() -> Vec<(&'static str, bool)> {
     let (sheds, roofs) = eo_kit::sheds_roofs::enabled();
     let mut values = vec![
+        ("pipeline-threads", eo_render::pipeline_threads::pipeline_threads()),
         ("victorian-detail", eo_kit::archetypes::victorian_ornament::enabled()),
         ("victorian-fronts", eo_kit::archetypes::victorian_row::fronts()),
         ("victorian-post-fix", eo_kit::archetypes::victorian_row::post_fix()),
@@ -400,6 +402,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     }
     crate::agents::launch::traffic(args, raw, &mut result);
     scenery::apply(args, raw, &mut result);
+    frame::apply(args, raw, &mut result);
     for &name in inactive_controls().keys() {
         result.insert(name.to_owned(), false);
     }
@@ -417,6 +420,7 @@ pub(super) fn profile(start: &[String]) -> Result<Value> {
         let flag = if on { format!("--{name}") } else { format!("--no-{name}") };
         match name {
             "wire-gauge" => eo_props::overhead::set_wire_gauge(on),
+            "pipeline-threads" => eo_render::pipeline_threads::set_pipeline_threads(on),
             "wire-junctions" => eo_props::overhead::set_wire_junctions(on),
             _ => anyhow::ensure!(crate::street_geometry_switch(&flag) || crate::kit_look_switch(&flag) || crate::agents::life_switch(&flag)
                 || eo_player::train_cab::accepts(&flag), "no reset for {name}"),
@@ -496,6 +500,12 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("geometry-impostors", &["photoreal-impostors", "leaf-geometry"]);
     needs.insert("plane-crowns", &["photoreal-impostors"]);
     needs.insert("signals", &["props"]);
+    for name in ["pbr-maps-cache", "street-world-cache", "lawn-blades-cache", "structures-cache", "cluster-cache"] {
+        needs.insert(name, &["cache"]);
+    }
+    for name in ["check-max", "check-budget", "occlusion-check", "settle-pace"] {
+        needs.insert(name, &["bench"]);
+    }
     needs.insert("floating-docks", &["landmarks", "landmarks2"]);
     needs.insert("site-driveways", &["gas-station"]);
     for name in ["golden-gate-park", "park-conservatory"] {
@@ -666,10 +676,14 @@ pub(super) fn profiles() -> Result<Value> {
             "park-lake-optics": ["park-materials", "water-profiles", "water-waves"],
             "park-turf-fibres": ["park-cycle-verge", "park-upper-wear"],
             "park-widths": ["streets", "park-trails"],
+            "cluster-cache": ["cluster-geometry", "virtual-geometry", "cluster-hzb"],
             "pbr-maps": map_channels,
             "transport-fast": eo_render::transport::TRANSPORT_SWITCHES,
             "house-cycles-pbr": ["models", "kit", "beaver-house", "supermarket", "gas-station"]
-        }, "excluded_by": {"start-underwater": ["dive-site", "bench"]},
+        }, "excluded_by": {
+            "start-underwater": ["dive-site", "bench"],
+            "check-max": ["occlusion-check"], "check-budget": ["occlusion-check"]
+        },
         "inactive": inactive_controls(),
         "aliases": {"car-door-animation": "vehicle-entry", "embarcadero": "spawn-subway"}}))
 }
@@ -686,6 +700,50 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_and_cache_choices_follow_the_window_builders_and_bench_mode() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::frame_and_cache_choices_follow_the_window_builders_and_bench_mode", || {
+            let read = |line: &str| {
+                let raw: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+                profile(&raw).unwrap()["resolved"].take()
+            };
+            for mode in ["--play", "--play-look"] {
+                let start = read(mode);
+                for key in ["cache", "occlusion", "submit-pacing", "thread-priority", "vsync",
+                    "pbr-maps-cache", "street-world-cache", "structures-cache", "lawn-blades-cache",
+                    "temporal-lod-fade", "scrub-bloom"] {
+                    assert_eq!(start[key], true, "{mode} {key}");
+                    assert_eq!(read(&format!("{mode} --no-{key}"))[key], false, "{mode} {key}");
+                }
+                let off = read(&format!("{mode} --no-cache --pbr-maps-cache --cluster-geometry --cluster-cache"));
+                for key in ["pbr-maps-cache", "street-world-cache", "structures-cache", "lawn-blades-cache", "cluster-cache"] {
+                    assert_eq!(off[key], false, "{mode} {key}");
+                }
+                let clustered = read(&format!("{mode} --cluster-geometry --cluster-cache"));
+                assert_eq!(clustered["cluster-cache"], true);
+                assert_eq!(read(&format!("{mode} --cluster-geometry --no-cluster-cache"))["cluster-cache"], false);
+                assert_eq!(read(&format!("{mode} --check-max"))["check-max"], false);
+                let run = read(&format!("{mode} --bench --check-max"));
+                assert_eq!(run["check-max"], true);
+                assert_eq!(run["settle-pace"], mode == "--play-look");
+                assert_eq!(read(mode), start);
+            }
+            let normal = read("--play-look --bench --check-budget --check-max");
+            assert_eq!(normal["check-budget"], true);
+            let verify = read("--play-look --bench --check-budget --check-max --occlusion-check");
+            assert_eq!(verify["occlusion-check"], true);
+            assert_eq!(verify["check-budget"], false);
+            assert_eq!(verify["check-max"], false);
+            assert_eq!(read("--play-look --occlusion-check")["occlusion-check"], false);
+            assert_eq!(read("--play-look --check-budget")["check-budget"], false);
+            for key in ["indirect-count", "count-emulation", "upload-ring", "settle-pace", "pipeline-threads"] {
+                assert_eq!(normal[key], true, "{key}");
+                assert_eq!(read(&format!("--play-look --bench --no-{key}"))[key], false, "{key}");
+                assert_eq!(read("--play-look --bench")[key], true, "{key} reset");
+            }
+        });
+    }
 
     #[test]
     fn park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures() {
@@ -732,6 +790,9 @@ mod tests {
                     assert_eq!(garden[k], false, "{mode} {k}");
                 }
                 let bare = read(&["--no-landmarks"]);
+                let first_layer = read(&["--no-landmarks2"]);
+                assert_eq!(first_layer["park-trees"], false);
+                assert_eq!(first_layer["golden-gate-park"], true);
                 for k in ["golden-gate-park", "park-conservatory", "park-aaa-assets", "park-flower-detail"] {
                     assert_eq!(bare[k], false, "{mode} {k}");
                 }
