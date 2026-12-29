@@ -417,6 +417,7 @@ pub(crate) struct HudMemory {
     pub street: String,
     pub street_at: [f32; 2],
     pub readout: HudReadout,
+    pub district: screens::DistrictNotice,
     pub car: CarHudMemory,
 }
 
@@ -525,6 +526,7 @@ pub struct Ui {
     /// (eo-app `--play-hud`; off: as before) The clock and the street line get a feathered dark
     /// halo that keeps 4.5:1 text contrast (WCAG 2.2 SC 1.4.3) over the palest play-look sky.
     pub text_halo: bool,
+    context_hud: bool,
     pub(crate) hud_mem: HudMemory,
     car: Option<car_nav::CarNav>,
     /// The player chose a HUD of their own (a saved setting, or the menu's row): the car's HUD
@@ -657,6 +659,7 @@ impl Ui {
             last_avoid: vec![],
             hud_chrome: true,
             text_halo: false,
+            context_hud: false,
             hud_mem: HudMemory::default(),
             car,
             hud_picked,
@@ -841,6 +844,14 @@ impl Ui {
     /// The place marked to drive to, and the way there.
     pub fn car_destination(&self) -> Option<[f32; 2]> {
         self.car.as_ref().and_then(|c| c.dest)
+    }
+
+    pub fn set_context_hud(&mut self, enabled: bool) {
+        if self.context_hud != enabled {
+            self.context_hud = enabled;
+            self.hud_mem.district = Default::default();
+            self.dirty = true;
+        }
     }
 
     pub fn hud_readout(&self) -> &HudReadout {
@@ -1364,6 +1375,7 @@ impl Ui {
             play_defaults: self.play_defaults,
             // Linear highlights behind labels can exceed the color of the glyphs.
             text_halo: self.text_halo || self.hdr.is_some(),
+            context_hud: self.context_hud,
             hdr: self.hdr,
             startup: self.startup.as_ref(),
             settings: &self.settings,
