@@ -1299,6 +1299,7 @@ enum Slot {
 
 #[derive(Clone, Debug, Default)]
 pub struct PropsStats {
+    pub(crate) plant_models: vegetation::observed::Models,
     pub tiles_planned: usize,
     pub plan_ms_total: f64,
     pub plan_ms_max: f64,
@@ -1397,7 +1398,7 @@ pub struct PropsRuntime {
     planet_plants: Option<OnDemand<eo_render::planet::PlantLibrary>>,
     rx: Option<Receiver<Result<Loaded, String>>>,
     #[allow(clippy::type_complexity)]
-    gpu_rx: Option<Receiver<Result<(eo_render::props::PropsGpu, Arc<PropsWorld>, Arc<eo_sim::native::NativeSource>, LibFacts), String>>>,
+    gpu_rx: Option<Receiver<Result<(eo_render::props::PropsGpu, Arc<PropsWorld>, Arc<eo_sim::native::NativeSource>, LibFacts, vegetation::observed::Models), String>>>,
     p2: Props2Args,
     fig_bricks: bool,
     wire_alloc: eo_render::kit::RangeAlloc,
@@ -2542,7 +2543,7 @@ impl PropsRuntime {
                                     g.set_wire_look(wire_look);
                                     g.set_features(features);
                                     g.set_grade_model(grade);
-                                    (g, world, source, facts)
+                                    (g, world, source, facts, vegetation::observed::models(&lib))
                                 }));
                                 if let Some((send, layout)) = picture_bake {
                                     use eo_render::tree_impostors::plant_pictures as pp;
@@ -2579,8 +2580,9 @@ impl PropsRuntime {
             if let Some(r) = Self::load_result(rx, "eo-props-gpu") {
                 self.gpu_rx = None;
                 match r {
-                    Ok((g, world, source, facts)) => {
+                    Ok((g, world, source, facts, plant_models)) => {
                         renderer.attach_props_gpu(g);
+                        self.stats.plant_models = plant_models;
                         if let Some(s) = world.clear_structures() {
                             // A tunnel can be visible down the bore beneath the terrain.
                             for lamp in s.all_tunnel_lights() {
@@ -4721,6 +4723,7 @@ impl PropsRuntime {
             "plan_ms_max": s.plan_ms_max,
             "resident_tiles": self.slots.values().filter(|x| matches!(x, Slot::Resident { .. })).count(),
             "resident_by_model": self.resident_counts(),
+            "plant_models": s.plant_models,
             "instance_slots_peak": s.peak_slots,
             "lamp_channels": s.lamp_channels,
             "parked_cars_submitted": s.parked_submitted,

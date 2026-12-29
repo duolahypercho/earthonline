@@ -1080,29 +1080,35 @@ pub fn pack_grad(g: [f32; 2]) -> u32 {
     q(g[0]) | (q(g[1]) << 16)
 }
 
+pub(crate) mod observed;
+
+fn plant_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Tree(_) => "coastal tree",
+        Kind::Shrub(_) => "coastal shrub",
+        Kind::Grass => "grass bunch",
+        Kind::Tuft => "grass tuft",
+        Kind::CutTurf => "clipped park turf",
+        Kind::Verge(form) => form.name(),
+        Kind::WornTurf(_) => "worn trackside turf",
+        Kind::TeaTree(_) => "Polo Fields hedge",
+        Kind::SeepMonkeyflower(_) => "seep monkeyflower",
+        Kind::Bedding(_) => "Conservatory bedding",
+        Kind::Mallard(_) => "mallard",
+        Kind::Hummingbird => "Anna's hummingbird",
+        Kind::Flower(_) => "wildflowers",
+        Kind::Rock(_) => "hill rock",
+        Kind::ForkedTree(_) => "forked park tree",
+        Kind::Bank(form) => ["park cattail", "bank willow", "woodland fern", "lake rush"][form as usize],
+        Kind::Meadow(i) => ["meadow sward", "meadow wild oats", "meadow fescue", "meadow clover and forbs", "meadow ice plant", "meadow thatch", "scrub coyote brush", "scrub sagebrush", "scrub bush lupine", "bare soil", "scrub poison oak", "scrub monkeyflower", "scrub coffeeberry", "scrub toyon", "seed stalks", "bluff buckwheat", "bluff herbs", "mustard", "bloom", "annual grassland"][(i as usize).min(19)],
+        Kind::ParkSpecimen(i) => ["park fan palm", "park tall fan palm", "park date palm", "park blossom tree", "park hedge shrub", "park flax agave", "park fan palm b", "park medium fan palm", "park weeping eucalyptus", "park fan palm c"][(i as usize).min(9)],
+    }
+}
+
 /// The plants as props instances (`slope` carries the rank, `lamp` the tint).
 pub fn instances(plants: &[Plant], out: &mut Vec<GpuPropInstance>, counts: &mut std::collections::HashMap<&'static str, usize>) {
     for p in plants {
-        let name = match p.kind {
-            Kind::Tree(_) => "coastal tree",
-            Kind::Shrub(_) => "coastal shrub",
-            Kind::Grass => "grass bunch",
-            Kind::Tuft => "grass tuft",
-            Kind::CutTurf => "clipped park turf",
-            Kind::Verge(form) => form.name(),
-            Kind::WornTurf(_) => "worn trackside turf",
-            Kind::TeaTree(_) => "Polo Fields hedge",
-            Kind::SeepMonkeyflower(_) => "seep monkeyflower",
-            Kind::Bedding(_) => "Conservatory bedding",
-            Kind::Mallard(_) => "mallard",
-            Kind::Hummingbird => "Anna's hummingbird",
-            Kind::Flower(_) => "wildflowers",
-            Kind::Rock(_) => "hill rock",
-            Kind::ForkedTree(_) => "forked park tree",
-            Kind::Bank(form) => ["park cattail", "bank willow", "woodland fern", "lake rush"][form as usize],
-            Kind::Meadow(i) => ["meadow sward", "meadow wild oats", "meadow fescue", "meadow clover and forbs", "meadow ice plant", "meadow thatch", "scrub coyote brush", "scrub sagebrush", "scrub bush lupine", "bare soil", "scrub poison oak", "scrub monkeyflower", "scrub coffeeberry", "scrub toyon", "seed stalks", "bluff buckwheat", "bluff herbs", "mustard", "bloom", "annual grassland"][(i as usize).min(19)],
-            Kind::ParkSpecimen(i) => ["park fan palm", "park tall fan palm", "park date palm", "park blossom tree", "park hedge shrub", "park flax agave", "park fan palm b", "park medium fan palm", "park weeping eucalyptus", "park fan palm c"][(i as usize).min(9)],
-        };
+        let name = plant_name(p.kind);
         *counts.entry(name).or_insert(0) += 1;
         let crown=match p.kind {
             Kind::Tree(sp) | Kind::ForkedTree(sp) if p.grad[0]!=0.0 => {

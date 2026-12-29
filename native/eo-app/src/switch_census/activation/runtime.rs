@@ -3,6 +3,7 @@
 //! evidence that the tile produced it, not that a particular pixel saw it.
 use super::{Values, measured, values};
 use crate::{Args, props::PropsRuntime, switch_census::REGISTRY_JSON};
+use crate::props::vegetation::observed;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
@@ -48,6 +49,7 @@ pub(crate) fn record(args: &Args, raw: &[String], before: Values, play: Values) 
 }
 
 struct Props<'a> {
+    models: &'a observed::Models,
     on: bool,
     loaded: bool,
     regional: bool,
@@ -57,15 +59,13 @@ struct Props<'a> {
 
 impl Props<'_> {
     fn observe(&self, name: &str, row: &mut Value) {
+        let plants = observed::labels(name);
         let markers: &[&str] = match name {
             "wire-gauge" => &["gauge contact wires"],
             "wire-junctions" => &["junction contacts"],
             "tree-walk-room" => &["walk room trees"],
             "arbor-fit" => &["fitted arbor trees"],
-            "fern-pinnae" => &["woodland fern"],
-            "ivy-albedo" => &["woodland ivy groundcover patches"],
-            "verge-bark" => &["mossy fallen woodland logs", "mossy woodland root flares"],
-            _ => return,
+            _ => match &plants { Some(keys) => keys, None => return },
         };
         if self.regional && row["inactive_reason"].is_null() {
             row["inactive_reason"] = json!("regional view has no city tile observations");
@@ -83,10 +83,32 @@ impl Props<'_> {
         row["scene_eligible"] = json!(count > 0);
         if count == 0 {
             row["inactive_reason"] = json!("no matching instances in resident tiles");
-        } else if matches!(name, "fern-pinnae" | "ivy-albedo" | "verge-bark") {
-            // The plant count alone cannot establish which material, LOD
-            // or fallback the renderer used.
+        } else if plants.is_some() {
             row["eligible_instances"] = json!(count);
+            let mut models = BTreeMap::new();
+            let mut atlas = 0;
+            for &label in markers {
+                let n = self.counts.get(label).copied().unwrap_or_default();
+                if n == 0 { continue; }
+                let Some(levels) = self.models.get(label) else {
+                    row["inactive_reason"] = json!(format!("no uploaded mesh recorded for {label}"));
+                    return;
+                };
+                if levels.iter().any(|level| level.atlas_corners > 0) { atlas += n; }
+                models.insert(label, json!({"instances": n, "levels": levels}));
+            }
+            // Each level belongs to the attached library. The GPU chooses
+            // the level per instance later, after culling.
+            row["resident_models"] = json!(models);
+            if name == "verge-bark" && atlas < count {
+                row["fallback"] = json!({"material": "flat bark", "instances": count - atlas});
+                if atlas == 0 {
+                    row["inactive_reason"] = json!("resident wood has no bark atlas binding");
+                    return;
+                }
+            }
+            row["last_effect"] = json!({"resident_count": if name == "verge-bark" { atlas } else { count },
+                "measure": "instances with uploaded plant meshes", "revision": self.revision});
         } else {
             row["last_effect"] = json!({"resident_count": count, "measure": markers[0], "revision": self.revision});
         }
@@ -248,7 +270,7 @@ pub(crate) fn attach(rendering: &mut Value, props: &PropsRuntime, revision: &str
         serde_json::from_str(include_str!("../../../../tools/registry/decisions.json")).expect("validated decisions"),
     ));
     let props = Props { on: props.on, loaded: props.props_world().is_some(), regional,
-        counts: props.resident_counts(), revision };
+        counts: props.resident_counts(), models: &props.stats.plant_models, revision };
     rendering["activation"] = explain(start, registry, decisions, rendering, &props);
 }
 
@@ -257,8 +279,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plant_reports_distinguish_resident_geometry_from_missing_atlas_bindings() {
+        let mut loaded = observed::Models::new();
+        let wood = observed::labels("verge-bark").unwrap();
+        let ivy = observed::labels("ivy-albedo").unwrap()[0];
+        let fern = observed::labels("fern-pinnae").unwrap()[0];
+        let counts = HashMap::from([(wood[0].into(), 2), (wood[1].into(), 1),
+            (ivy.into(), 7), (fern.into(), 4)]);
+        let report = |models: &observed::Models, name: &str, enabled: bool| {
+            let scene = Props { on: true, loaded: true, regional: false, models,
+                counts: counts.clone(), revision: "park-6" };
+            let mut row = json!({"resolved":enabled});
+            scene.observe(name, &mut row);
+            row
+        };
+        assert!(report(&loaded, "ivy-albedo", true)["last_effect"].is_null());
+        for k in [ivy, fern, wood[0], wood[1]] {
+            loaded.insert(k, observed::test_mesh(false));
+        }
+        for (feature, number) in [("ivy-albedo", 7), ("fern-pinnae", 4)] {
+            let sample = report(&loaded, feature, true);
+            assert_eq!(sample["last_effect"]["resident_count"], number);
+            assert_eq!(sample["last_effect"]["revision"], "park-6");
+            assert!(report(&loaded, feature, false)["last_effect"].is_null());
+        }
+        let flat = report(&loaded, "verge-bark", true);
+        assert_eq!(flat["scene_eligible"], true);
+        assert_eq!(flat["fallback"]["instances"], 3);
+        assert!(flat["last_effect"].is_null());
+        loaded.insert(wood[0], observed::test_mesh(true));
+        let mixed = report(&loaded, "verge-bark", true);
+        assert_eq!(mixed["last_effect"]["resident_count"], 2);
+        assert_eq!(mixed["fallback"]["instances"], 1);
+        loaded.insert(wood[1], observed::test_mesh(true));
+        let bound = report(&loaded, "verge-bark", true);
+        assert_eq!(bound["last_effect"]["resident_count"], 3);
+        assert!(bound["fallback"].is_null());
+    }
+
+    #[test]
     fn observations_require_a_loaded_world_an_enabled_feature_and_a_matching_scene() {
-        let mut scene = Props { on: true, loaded: false, regional: false, counts: HashMap::new(), revision: "scene-4" };
+        let mut scene = Props { models: &Default::default(), on: true, loaded: false, regional: false, counts: HashMap::new(), revision: "scene-4" };
         let registry = json!({
             "launch":{"prerequisites":{"wire-junctions":["wires"]}},
             "switches":[{"feature":"wire-junctions","on":"--wire-junctions","crates":["eo-props"]}]
@@ -292,7 +353,7 @@ mod tests {
 
     #[test]
     fn child_requirements_follow_the_current_live_parent_and_preserve_the_launch_request() {
-        let props = Props { on: true, loaded: true, regional: false, counts: HashMap::new(), revision: "r1" };
+        let props = Props { models: &Default::default(), on: true, loaded: true, regional: false, counts: HashMap::new(), revision: "r1" };
         let reg = json!({
             "launch":{"prerequisites":{"covering-relief":["window-habits"]}},
             "switches":[{"feature":"covering-relief"},{"feature":"window-habits"}]
@@ -315,7 +376,7 @@ mod tests {
 
     #[test]
     fn pipeline_reports_preserve_support_failures_and_bound_lifetime_counts() {
-        let mut scene = Props { on: true, loaded: true, regional: false, counts: HashMap::new(), revision: "outside" };
+        let mut scene = Props { models: &Default::default(), on: true, loaded: true, regional: false, counts: HashMap::new(), revision: "outside" };
         let names = ["lumen-screen-probes", "lumen-reflections", "virtual-texturing", "plant-pictures"];
         let switches: Vec<_> = names.iter().map(|n| json!({"feature":n,"on":format!("--{n}"),"parser":{(format!("--{n}")):{"play":"accepted"}}})).collect();
         let reg = json!({"switches":switches});
@@ -360,7 +421,7 @@ mod tests {
 
     #[test]
     fn a_saved_or_live_choice_overrides_the_launch_value_in_the_report() {
-        let props = Props { on:false, loaded:false, regional:false, counts:HashMap::new(), revision:"scene-2" };
+        let props = Props { models: &Default::default(), on:false, loaded:false, regional:false, counts:HashMap::new(), revision:"scene-2" };
         let reg = json!({"switches":[{"feature":"fog","on":"--fog"}]});
         let start = Launch::new(&["--play".to_string()], "medium",
             Values::from([("fog".into(), true)]), Values::from([("fog".into(), false)]));
