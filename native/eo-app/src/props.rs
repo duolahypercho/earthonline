@@ -570,6 +570,10 @@ impl Props2Args {
         self.eztree && self.photoreal_trees && self.natural_leaves && self.leaf_geometry
     }
 
+    pub fn boat_motion(&self) -> bool {
+        self.boats && self.features & eo_render::props::F_AFLOAT != 0
+    }
+
     /// One command-line flag; false when it is not a props2 flag.
     pub fn parse_flag(&mut self, s: &str) -> bool {
         match s {
@@ -578,6 +582,10 @@ impl Props2Args {
             }
             "--signals" => self.set_signals(true),
             "--no-signals" => self.set_signals(false),
+            "--boats" => self.boats = true,
+            "--no-boats" => self.boats = false,
+            "--boat-motion" => self.features |= eo_render::props::F_AFLOAT,
+            "--no-boat-motion" => self.features &= !eo_render::props::F_AFLOAT,
             "--signal-light" => self.signal_light = true,
             "--no-signal-light" => self.signal_light = false,
             "--pole-lamps" => self.pole_lamps = true,
@@ -1720,7 +1728,7 @@ impl PropsRuntime {
             eprintln!("fig assembly skipped, requires street props (check --no-props and --no-streets)");
         }
         if let (Some(f), Some(w)) = (&world.fleet, &world.water) {
-            if args.props2.boats && args.props2.features & eo_render::props::F_AFLOAT != 0 {
+            if args.props2.boat_motion() {
                 let models = world.fleet_bodies.iter().map(|&b| lib2::BOAT_BASE + b as u32).collect();
                 let dry_hulls = args.look.water_features & eo_render::water::FEAT_HULLS != 0;
                 rt.boat_motion = Some(crate::boats::BoatMotion::new(f.clone(), models, w.clone(), world.paths.repo_root.clone(), dry_hulls));

@@ -642,7 +642,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
                 a.props2.set_signals(on);
                 a.look.sky.signal_spill = on;
             }
-            "--street-trees" | "--no-street-trees" => {
+            "--street-trees" | "--no-street-trees"
+            | "--boats" | "--no-boats" | "--boat-motion" | "--no-boat-motion" => {
                 a.props2.parse_flag(s);
             }
             // the furniture walk's poster hoardings (eo-props `furniture::set_poster_hoardings`).

@@ -180,7 +180,9 @@ In local play, use **F** to board a powered boat from the dock or water. At
 the helm, **W/S** apply forward or reverse thrust and **A/D** steer. Release
 the controls to coast, and press **F** at low speed to disembark. Launch with
 `./target/release/eo-app --play --drive-boat` to start at a motor yacht's helm.
-This start uses the existing water, boats, and boat motion features.
+The helm needs water, props and a moving fleet. `--no-boat-motion` keeps
+the moored boats at rest and disables boarding. `--no-boats` removes
+the fleet. Both boats and motion are on by default.
 
 Local play loads the eight close-view Blender hulls and their
 matched collision. **F** boards from a deck access point or takes the helm

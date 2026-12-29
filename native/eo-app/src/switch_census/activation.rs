@@ -308,6 +308,9 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("agents", args.agents), ("structures", args.structures.is_some()),
         ("arbor", args.props2.arbor), ("arbor2", args.props2.arbor2),
         ("overhead", args.props2.overhead), ("wires", args.props2.wires),
+        ("boats", args.props && args.props2.boats),
+        ("boat-motion", args.moving_boats()),
+        ("boat-interiors", args.boat_interiors && args.moving_boats()),
         ("wire-gauge", args.props2.wires && eo_props::overhead::wire_gauge()),
         ("wire-junctions", args.props2.wires && eo_props::overhead::wire_junctions()),
         ("arbor-fit", args.props2.arbor && args.props2.arbor2 && args.props2.arbor_fit),
@@ -402,6 +405,10 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("arbor-fit", &["arbor", "arbor2"]);
     needs.insert("wire-gauge", &["wires"]);
     needs.insert("wire-junctions", &["wires"]);
+    needs.insert("boats", &["props"]);
+    needs.insert("boat-motion", &["boats", "water", "props"]);
+    needs.insert("boat-interiors", &["boat-motion", "boats", "water", "props"]);
+    needs.insert("drive-boat", &["boat-motion", "boats", "water", "props"]);
     needs.insert("trains", &["subway"]);
     needs.insert("garage-lights", &["garage-structures"]);
     needs.insert("garage-excavation", &["garage-structures"]);
@@ -958,6 +965,13 @@ mod tests {
 
     fn verify_profiles() {
         let _lock = crate::house_furnishings::house_plan_guard();
+        for (off, fleet) in [("--no-boats", false), ("--no-props", false), ("--no-boat-motion", true)] {
+            let line = ["--play", "--boat-interiors", off].map(String::from);
+            let parsed = profile(&line).unwrap();
+            assert_eq!(parsed["resolved"]["boats"], fleet, "{off}");
+            assert_eq!(parsed["resolved"]["boat-motion"], false, "{off}");
+            assert_eq!(parsed["resolved"]["boat-interiors"], false, "{off}");
+        }
         let launch = profiles().unwrap();
         let p = &launch["profiles"];
         for &(name, _) in measured::rows().filter(|(name, _)| measured::trial(name)) {

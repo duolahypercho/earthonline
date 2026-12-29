@@ -2205,7 +2205,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     if o.boat_drive {
         anyhow::ensure!(!o.bench && o.dive.is_none() && o.physics_location.is_none() && !o.gate_drive && !o.beaver_spawn && !o.subway_spawn && o.spawn.is_none(),
             "--drive-boat selects the interactive starting location");
-        anyhow::ensure!(a.look.water && a.props && a.props2.boats && a.props2.features & eo_render::props::F_AFLOAT != 0,
+        anyhow::ensure!(a.moving_boats(),
             "--drive-boat requires water, boats and boat motion");
     }
     if a.bicycle {
@@ -5128,7 +5128,7 @@ mod window {
         let mut yaw = 0.0;
         if world.park.is_some() { (feet, yaw) = crate::park::lakeshore(&world); }
         let start_boat = if opts.boat_drive {
-            anyhow::ensure!(args.props && args.props2.boats && args.look.water && args.props2.features & eo_render::props::F_AFLOAT != 0,
+            anyhow::ensure!(args.moving_boats(),
                 "--drive-boat requires water, boats and boat motion");
             let index = starting_boat(&world).context("no motor yacht is available at the marina")?;
             let fleet = world.fleet.as_ref().unwrap();
@@ -10141,6 +10141,32 @@ mod play_defaults_tests {
         assert!(!off.real_tide);
         let (_, mixed) = parse(&raw(&["--play", "--no-swim-waves", "--no-real-tide", "--no-water-forces", "--swim-waves"])).unwrap();
         assert!(mixed.swim.waves && mixed.swim.surge && !mixed.swim.rigid_bodies && !mixed.real_tide);
+    }
+
+    #[test]
+    fn boat_switches_select_the_fleet_and_movement_before_checking_the_helm() {
+        for mode in ["--play", "--play-look", "--ui", "--connect"] {
+            let inspect = |extra: &str| {
+                let line = raw(&[mode, extra]);
+                let a = match mode {
+                    "--play" => parse_full(&line).unwrap().0,
+                    "--ui" => crate::ui::parse_args(&line).unwrap(),
+                    "--connect" => crate::net::parse_args_for_test(&raw(&[mode, "local", extra])).unwrap(),
+                    _ => crate::parse_args_from(&line).unwrap(),
+                };
+                (a.props2.boats, a.props2.features)
+            };
+            let (boats, features) = inspect("--boats");
+            let motion = eo_render::props::F_AFLOAT;
+            assert!(boats && features & motion != 0);
+            assert_eq!(inspect("--no-boat-motion"), (true, features & !motion));
+            assert_eq!(inspect("--boat-motion"), (true, features));
+            assert_eq!(inspect("--no-boats"), (false, features));
+        }
+        for off in ["--no-boats", "--no-boat-motion"] {
+            let err = parse_full(&raw(&["--play", "--drive-boat", off])).err().unwrap();
+            assert!(err.to_string().contains("requires water, boats and boat motion"), "{off} {err}");
+        }
     }
 
     #[test]
