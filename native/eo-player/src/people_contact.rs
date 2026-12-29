@@ -471,7 +471,12 @@ impl WalkingBody {
         }
         let radius = capsule::RADIUS_M as f32 * self.target.scale;
         let foreseen = if self.off_feet > 0 && struck_people() {
-            let falls = -body.linvel().y * crate::tuning::FIXED_STEP_S as f32;
+            // A tumbling capsule can have a nearly stationary centre while
+            // the head or feet strike the ground at speed.
+            let axis = *body.rotation() * Vector::Y;
+            let end = axis * (capsule::HALF_HEIGHT_M as f32 * self.target.scale);
+            let descent = -body.linvel().y + body.angvel().cross(end).y.abs();
+            let falls = descent * crate::tuning::FIXED_STEP_S as f32;
             if falls > LEAST_FALL_M { falls.min(radius) } else { 0.0 }
         } else {
             radius

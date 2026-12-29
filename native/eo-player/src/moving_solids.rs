@@ -279,7 +279,7 @@ impl Cyclist {
         // The rider's upper body, as on the player's bicycle.
         let rider = ColliderBuilder::capsule_y(0.26, 0.20).translation(Vector::new(0.0, 1.37, -0.15)).mass(riders.rider_kg);
         for part in [frame, rider] {
-            physics.insert_collider(part.friction(riders.fall_friction).collision_groups(groups).user_data(CYCLIST_USER_DATA), Some(body));
+            physics.insert_collider(part.collision_groups(groups).user_data(CYCLIST_USER_DATA), Some(body));
         }
         Self { body, target, riders, seen, was: velocity, down_s: 0.0, off_route: false }
     }
@@ -289,7 +289,9 @@ impl Cyclist {
         self.riders = now;
         for (&part, kg) in physics.bodies[self.body].colliders().iter().zip([now.bicycle_kg, now.rider_kg]) {
             physics.colliders[part].set_mass(kg);
-            physics.colliders[part].set_friction(now.fall_friction);
+            if self.down_s > 0.0 {
+                physics.colliders[part].set_friction(now.fall_friction);
+            }
         }
     }
 
@@ -298,10 +300,37 @@ impl Cyclist {
         let body = &world.physics.bodies[self.body];
         let (at, turned, velocity) = (body.translation(), *body.rotation(), body.linvel());
         if (velocity - self.was).length() > self.riders.knock_mps && self.down_s <= 0.0 {
-            self.down_s = self.riders.down_s;
-            self.off_route = true;
+            // The route constrained the rider upright during the impact.
+            // Carry the off-centre part of the impulse into the first free
+            // step, accounting for rotation in the mass at the contact.
             let body = &mut world.physics.bodies[self.body];
             body.lock_rotations(false, true);
+            let com = body.center_of_mass();
+            let mut torque = Vector::ZERO;
+            for &part in body.colliders() {
+                for pair in world.physics.narrow_phase.contact_pairs_with(part) {
+                    let first = pair.collider1 == part;
+                    for manifold in pair.solver_manifolds() {
+                        let normal = if first { -manifold.data.normal } else { manifold.data.normal };
+                        for p in &manifold.points {
+                            let local = if first { p.local_p1 } else { p.local_p2 };
+                            let arm = (world.physics.colliders[part].position() * local - com).cross(normal);
+                            let spin = body.mass_properties().effective_world_inv_inertia * arm;
+                            torque += arm * (p.data.impulse / (1.0 + body.mass() * arm.dot(spin)));
+                        }
+                    }
+                }
+            }
+            body.apply_torque_impulse(torque, true);
+            self.down_s = self.riders.down_s;
+            self.off_route = true;
+            // The sliding coefficient belongs to the fallen rider. Applying
+            // it upright changes the collision that starts the fall.
+            for &part in body.colliders() {
+                let surface = &mut world.physics.colliders[part];
+                surface.set_friction(self.riders.fall_friction);
+                surface.set_friction_combine_rule(CoefficientCombineRule::Min);
+            }
             body.set_gravity_scale(1.0, true);
             body.reset_forces(true);
         }
@@ -314,6 +343,11 @@ impl Cyclist {
                 return;
             }
             let body = &mut world.physics.bodies[self.body];
+            for &part in body.colliders() {
+                let surface = &mut world.physics.colliders[part];
+                surface.set_friction(ColliderBuilder::default_friction());
+                surface.set_friction_combine_rule(CoefficientCombineRule::Average);
+            }
             body.lock_rotations(true, true);
             body.set_gravity_scale(0.0, true);
         }
