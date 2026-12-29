@@ -71,6 +71,24 @@ class TestReports(unittest.TestCase):
 
 
 class SwitchRegistry(unittest.TestCase):
+    def test_inspect_keeps_order_and_arguments_on_the_offline_census_path(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        launch = ["--play", "--no-boats", "--boats", "--settings-layer", "file with spaces.json"]
+        probe = ["inspect", "--eo-app", sys.executable, "--", *launch]
+        report = {"resolved": {"boats": True}, "controls": {"boats": {"on": "--boats"}}}
+        output = io.StringIO()
+        with mock.patch.object(registry, "census_request", return_value=report) as request:
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(registry.main(probe), 0)
+            self.assertEqual(json.loads(request.call_args.args[1]), {"launch": launch})
+            self.assertEqual(json.loads(output.getvalue()), report)
+            request.return_value = {"names": [], "launch": {}}
+            with self.assertRaisesRegex(SystemExit, "rebuild"):
+                registry.main(probe)
+
     def test_a_decision_alone_exercises_the_census_owner_and_linked_crate(self):
         select = load("test_changed", ROOT / "scripts/test-changed.py")
         control = "native/tools/registry/switches.json"

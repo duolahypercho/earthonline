@@ -908,10 +908,14 @@ def blame_dates(sites: dict[str, list[dict]]) -> dict[tuple[str, int], tuple[str
 
 
 def run_census(eo_app: Path, names: list[str]) -> dict:
+    return census_request(eo_app, "\n".join(names) + "\n")
+
+
+def census_request(eo_app: Path, request: str) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         inp = Path(tmp) / "names.txt"
         out = Path(tmp) / "census.json"
-        inp.write_text("\n".join(names) + "\n")
+        inp.write_text(request)
         cmd = [str(eo_app), "--switch-census", str(inp), str(out)]
         if RUN_EO.exists():
             cmd = [str(RUN_EO), *cmd]
@@ -1318,12 +1322,26 @@ def check(out_dir: Path, eo_app: Path | None) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["scan", "build", "check"])
+    ap.add_argument("cmd", choices=["scan", "build", "check", "inspect"])
     ap.add_argument("--eo-app", type=Path, default=default_eo_app())
     ap.add_argument("--census", action="store_true", help="check: also ask a built eo-app about every name")
     ap.add_argument("--out", type=Path, default=OUT_DIR)
     ap.add_argument("--base", help="check: fail when a name joined a census list since this commit")
-    a = ap.parse_args(argv)
+    words = sys.argv[1:] if argv is None else argv
+    split = words.index("--") if "--" in words else len(words)
+    a = ap.parse_args(words[:split])
+    if a.cmd == "inspect":
+        if split == len(words):
+            ap.error("put the launch arguments after -- (example: inspect -- --play)")
+        if not a.eo_app.exists():
+            sys.exit(f"no eo-app at {a.eo_app}: build it first (cargo build --release)")
+        data = census_request(a.eo_app, json.dumps({"launch": words[split + 1:]}))
+        if "resolved" not in data or "controls" not in data:
+            sys.exit("this eo-app does not support a launch query, rebuild it first")
+        print(json.dumps(data, indent=2))
+        return 0
+    if split < len(words):
+        ap.error("only inspect accepts launch arguments")
     if a.cmd == "scan":
         sites = scan()
         print(json.dumps({"names": len(sites), "features": len({feature_of(n) for n in sites})}, indent=1))

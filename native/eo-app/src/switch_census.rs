@@ -100,17 +100,35 @@ pub(super) fn isolated_test(name: &str, check: impl FnOnce()) {
             "{name}: {stdout}\n{}", String::from_utf8_lossy(&result.stderr));
 }
 
+/// The shared engine admits a two-file census as an offline tool. Accept a
+/// single launch query here too, so this check never needs a game slot.
+fn census_request(text: &str) -> Result<Value> {
+    if text.trim_start().starts_with('{') {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Query { launch: Vec<String> }
+        let query: Query = serde_json::from_str(text).context("read switch launch request")?;
+        return launch_help(&query.launch);
+    }
+    let names: Vec<String> = text.lines().map(str::trim).filter(|l| l.starts_with('-')).map(String::from).collect();
+    let mut result = census(&names);
+    result["launch"] = activation::profiles()?;
+    Ok(result)
+}
+
 /// `--switch-census IN OUT`: the census of the names in IN, written to OUT.
 pub fn run(args: &[String]) -> Result<()> {
     let i = args.iter().position(|a| a == "--switch-census").context("--switch-census IN OUT")?;
     let input = args.get(i + 1).context("--switch-census IN OUT: no IN")?;
     let output = args.get(i + 2).context("--switch-census IN OUT: no OUT")?;
     let text = std::fs::read_to_string(input).with_context(|| format!("read {input}"))?;
-    let names: Vec<String> = text.lines().map(str::trim).filter(|l| l.starts_with('-')).map(String::from).collect();
-    let mut out = census(&names);
-    out["launch"] = activation::profiles()?;
+    let out = census_request(&text)?;
     std::fs::write(output, serde_json::to_string_pretty(&out)?).with_context(|| format!("write {output}"))?;
-    eprintln!("switch census: {} names asked; written to {output}", names.len());
+    if let Some(rows) = out["names"].as_array() {
+        eprintln!("switch census: {} names asked; written to {output}", rows.len());
+    } else {
+        eprintln!("switch launch report written to {output}");
+    }
     Ok(())
 }
 
@@ -240,6 +258,9 @@ mod tests {
             assert_eq!(base["prerequisites"]["boat-motion"], json!(["boats", "water"]));
             assert_eq!(base["aliases"]["car-door-animation"], "vehicle-entry");
             assert!(base["resolved"].get("car-door-animation").is_none());
+            assert_eq!(census_request(r#"{"launch":["--play"]}"#).unwrap(), base);
+            assert!(census_request(r#"{"launch":[],"unexpected":true}"#).is_err());
+            assert!(census_request(r#"{"launch":true}"#).is_err());
             let off = launch_help(&args("--play --no-npc-interact --no-boats --no-car-door-animation --switch-report -h")).unwrap();
             for flag in ["npc-interact", "boats", "boat-motion", "vehicle-entry"] {
                 assert_eq!(off["resolved"][flag], false, "{flag}");
