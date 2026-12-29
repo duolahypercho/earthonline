@@ -10,6 +10,9 @@ pub(super) struct MetricAssembly {
     anchor: Point,
     pub(super) components: Vec<String>,
     pub(super) boxes: Vec<usize>,
+    /// Fitted exports already contain the source lot's inverse scale and skew.
+    /// Each column spans one physical metre in that assembly's parcel frame.
+    parcel_axes: Option<[Point; 3]>,
 }
 
 pub(super) struct Layout {
@@ -39,7 +42,21 @@ impl Layout {
         let correction = DMat4::from_mat3(site.inverse() * metres);
         for group in groups {
             let a = DVec3::from(group.anchor);
-            let matrix = DMat4::from_translation(a) * correction * DMat4::from_translation(-a);
+            let placement = if let Some(columns) = group.parcel_axes {
+                let axes = DMat3::from_cols_array_2d(&columns);
+                ensure!(axes.determinant().abs() > 1e-6 && axes.is_finite(),
+                        "degenerate fitted furniture frame");
+                // Keep the long axis on its installed bearing. Remove the lot's
+                // scale and shear from both the assembly and its collision.
+                let x = (site * axes.x_axis).with_y(0.).try_normalize()
+                    .ok_or_else(|| anyhow::anyhow!("vertical fitted furniture axis"))?;
+                let z = x.cross(DVec3::Y) * (site.determinant() * axes.determinant()).signum();
+                let aligned = DMat3::from_cols(x, DVec3::Y, z);
+                DMat4::from_mat3(site.inverse() * aligned * axes.inverse())
+            } else {
+                correction
+            };
+            let matrix = DMat4::from_translation(a) * placement * DMat4::from_translation(-a);
             for name in &group.components {
                 ensure!(
                     nodes.insert(name.clone(), matrix.as_mat4()).is_none(),
@@ -77,6 +94,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fitted_mesh_and_contact_share_one_metre_frame_on_a_new_lot() {
+        let axes = DMat3::from_cols(
+            DVec3::new(0.16, 0., -0.78), DVec3::Y, DVec3::new(0.72, 0., 0.11),
+        );
+        let pivot = DVec3::new(2.1, 0., 6.7);
+        let group = MetricAssembly {
+            anchor: pivot.to_array(),
+            components: vec!["seat".into()],
+            boxes: vec![0],
+            parcel_axes: Some(axes.to_cols_array_2d()),
+        };
+        let across = DVec2::new(-0.4, 0.93);
+        let back = DVec2::new(1.14, 0.34);
+        let layout = Layout::new(&[group], 1, across, back, 1.2).unwrap();
+        let site = DMat3::from_cols(
+            DVec3::new(across.x, 0., across.y), DVec3::Y * 1.2, DVec3::new(back.x, 0., back.y),
+        );
+        let mesh = layout.nodes["seat"].as_dmat4();
+        let contact = layout.boxes[0].unwrap();
+        let at = |v| site * (contact.transform_point3(pivot + axes * v) - pivot);
+        assert!(at(DVec3::ZERO).length() < 1e-10);
+        assert!(at(DVec3::Y * 0.45).distance(DVec3::Y * 0.45) < 1e-10);
+        let (x, z) = (at(DVec3::X), at(DVec3::Z));
+        assert!((x.length() - 1.).abs() < 1e-10 && (z.length() - 1.).abs() < 1e-10);
+        assert!(x.dot(z).abs() < 1e-10 && x.dot(site * axes.x_axis) > 0. && z.dot(site * axes.z_axis) > 0.);
+        let vertex = pivot + axes * DVec3::new(1.12, 0.45, 0.23);
+        assert!(mesh.transform_point3(vertex).distance(contact.transform_point3(vertex)) < 1e-6);
+    }
+
+    #[test]
     fn furniture_and_collision_keep_their_metres_on_rotated_skewed_and_scaled_lots() {
         let a = [1.3, 10. / 3., 7.2];
         for (across, back, h) in [
@@ -87,6 +134,7 @@ mod tests {
                 anchor: a,
                 components: vec!["chair".into()],
                 boxes: vec![1],
+                parcel_axes: None,
             };
             let layout = Layout::new(&[group], 2, across, back, h).unwrap();
             let world = |p: DVec3| {

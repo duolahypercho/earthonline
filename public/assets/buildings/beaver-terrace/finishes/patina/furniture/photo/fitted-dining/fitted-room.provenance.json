@@ -2643,5 +2643,103 @@
       ],
       "intensity": 114.13796225499809
     }
+  ],
+  "metric_assemblies": [
+    {
+      "anchor": [
+        3.1374293356023695,
+        0,
+        6.537474201010063
+      ],
+      "components": [
+        "Folded striped kitchen linen",
+        "Hand-thrown mixing bowl",
+        "dining-chair - furniture-oak@8c6a4c",
+        "dining-chair - furniture-oak@a18061",
+        "dining-chair - hand-wrapped rush",
+        "dining-chair-east-front - furniture-oak@8c6a4c",
+        "dining-chair-east-front - furniture-oak@a18061",
+        "dining-chair-east-front - hand-wrapped rush",
+        "dining-chair-east-rear - furniture-oak@8c6a4c",
+        "dining-chair-east-rear - furniture-oak@a18061",
+        "dining-chair-east-rear - hand-wrapped rush",
+        "dining-chair-rear - furniture-oak@8c6a4c",
+        "dining-chair-rear - furniture-oak@a18061",
+        "dining-chair-rear - hand-wrapped rush",
+        "dining-chair-west-front - furniture-oak@8c6a4c",
+        "dining-chair-west-front - furniture-oak@a18061",
+        "dining-chair-west-front - hand-wrapped rush",
+        "dining-chair-west-rear - furniture-oak@8c6a4c",
+        "dining-chair-west-rear - furniture-oak@a18061",
+        "dining-chair-west-rear - hand-wrapped rush",
+        "oak-dining-table - dining-board-0@997a5b",
+        "oak-dining-table - dining-board-1@927151",
+        "oak-dining-table - dining-board-2@957356",
+        "oak-dining-table - dining-board-3@9b7959",
+        "oak-dining-table - furniture-oak@927151",
+        "oak-dining-table - furniture-oak@957356",
+        "oak-dining-table - furniture-oak@9b7959"
+      ],
+      "boxes": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "parcel_axes": [
+        [
+          -0.10871728891384191,
+          0.0,
+          -0.7616505826982425
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.7569596888481306,
+          0.0,
+          -0.12662663112699674
+        ]
+      ]
+    },
+    {
+      "anchor": [
+        0.33942105434089886,
+        0,
+        7.009819242954253
+      ],
+      "components": [
+        "oak-sideboard - furniture-oak@745b45",
+        "oak-sideboard - furniture-oak@785e46",
+        "oak-sideboard - furniture-oak@896c50",
+        "oak-sideboard - satin-nickel@a79169",
+        "oak-sideboard - stoneware-glaze@9b9985"
+      ],
+      "boxes": [
+        13
+      ],
+      "parcel_axes": [
+        [
+          0.7645403146743777,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          -0.016897534951567646,
+          0.0,
+          0.7721048593521121
+        ]
+      ]
+    }
   ]
 }

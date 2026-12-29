@@ -764,7 +764,11 @@ impl House {
         let first_fitted = first_stoop + finishes.map_or(0, |f| f.stoop_maps.len());
         let mut treads = stair_treads(&raw, &layout.nodes,
             |name| name == UPPER_TREADS || (fitted_recipe.is_none() && name == LOWER_TREADS))?;
-        let fitted = fitted_recipe.map(|r| r.load(root,materials,first_fitted, &mut treads)).transpose()?;
+        let fitted_layout = fitted_recipe.map(|r| dimensions::Layout::new(
+            &r.metric_assemblies, r.boxes.len(), across, back, height_scale,
+        )).transpose()?;
+        let fitted = fitted_recipe.zip(fitted_layout.as_ref())
+            .map(|(r, layout)| r.load(root, materials, first_fitted, &mut treads, layout)).transpose()?;
         let mut h = Self {
             window_optics: finishes.and_then(|f| f.window_optics.clone()),
             site_camera_exposure: finishes.and_then(|f| f.site_camera_exposure),
@@ -819,9 +823,10 @@ impl House {
             measure_boxes: vec![],
             measure_assemblies,
         };
-        if let Some(fit) = fitted_recipe {
-            for pts in &fit.boxes {
-                h.solid_box_corners(pts);
+        if let Some((fit, installed)) = fitted_recipe.zip(fitted_layout) {
+            for (pts, matrix) in fit.boxes.iter().zip(installed.boxes) {
+                let corners = matrix.map_or(*pts, |m| pts.map(|p| m.transform_point3(DVec3::from(p)).to_array()));
+                h.solid_box_corners(&corners);
             }
         }
         for (index, ([a, b], matrix)) in manifest.boxes.into_iter().zip(layout.boxes).enumerate() {
