@@ -32,7 +32,7 @@
     },
     {
       "file": "edits/eo-sim.patch",
-      "sha256": "26a4e8963b2269a418021cdc0bddaf46abc262b1dadaa530ef35421c386e1779"
+      "sha256": "1b905980637c78079238ee641202ff9b8296b345e11283e4c737d706148df7be"
     },
     {
       "file": "edits/eo-street.patch",
@@ -1201,7 +1201,7 @@
     {
       "path": "native/eo-sim/src/interaction/door.rs",
       "before": "7e8dba81f9e124d507c04d845051c8088c52049d07f0c86efdbd37798866d1a9",
-      "sha256": "eb34d62be658195196ca888882fc97d00ef3423394e1caabce40abd565d2d578"
+      "sha256": "3501f69318d28831930a907bf04d4fd254ea21064b48ecbb87f7be736a93f085"
     },
     {
       "path": "native/eo-sim/src/interaction/handset.rs",

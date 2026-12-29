@@ -8469,7 +8469,7 @@ index dfbd52014d026429965fe96a0404a404612a7550..bb3f8e18e9eb816bb0515914aea304d0
 +
 +    #[test]
 diff --git native/eo-sim/src/interaction/door.rs native/eo-sim/src/interaction/door.rs
-index a6f30a476585bc68640474ba1d45f8f50105e7cf..f5af7b4d617f9ba767f03048aac6d7bdb1719d13 100644
+index a6f30a476585bc68640474ba1d45f8f50105e7cf..e2c53649d04f31dfb1c75bce8615332639ff54f9 100644
 --- native/eo-sim/src/interaction/door.rs
 +++ native/eo-sim/src/interaction/door.rs
 @@ -4 +4,4 @@
@@ -8672,7 +8672,15 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..f5af7b4d617f9ba767f03048aac6d7bd
 +                if let Some(h) = self.objects.get_mut(&fixture(venue, DOOR)) { h.release(cid); }
 +                state.revoke();
 +            }
-@@ -190,4 +354,7 @@ impl Interactions {
+@@ -186,0 +351,7 @@ impl Interactions {
++        // A jammed, still-closed door offers no handle transfer. Keep
++        // the approach on its measured line so an occupant at the latch
++        // cannot pull a waiting walker sideways into the jamb. A moving
++        // leaf still needs the normal step back to clear its sweep.
++        if leaf.blocked && leaf.latch == leaf.closed_latch && leaf.clearance == 0. {
++            return Some((c.pos, (-side * nx).atan2(-side * nz)));
++        }
+@@ -190,4 +361,7 @@ impl Interactions {
 -        // The leading shoulder is slightly closer to the latch than the
 -        // trunk. On the pull side leave a body radius beside the arc.
 -        let lateral = edge.signum() * if pulls { 0.38 } else { -0.15 };
@@ -8684,7 +8692,7 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..f5af7b4d617f9ba767f03048aac6d7bd
 +        let inset = edge.abs() * (0.15 / 0.85);
 +        let lateral = edge.signum() * if pulls { 0.40 + inset } else { -0.15 };
 +        let stand = 0.47;
-@@ -197,0 +365,15 @@ impl Interactions {
+@@ -197,0 +372,15 @@ impl Interactions {
 +        if pulls && venue.has_service_floor() {
 +            // A projected fixture beside the jamb can occupy the usual
 +            // stance. Check the whole pull and return to the measured path
@@ -8700,7 +8708,7 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..f5af7b4d617f9ba767f03048aac6d7bd
 +                |from, to| venue.service_clear(from, to),
 +            );
 +        }
-@@ -208,0 +391,20 @@ impl Interactions {
+@@ -208,0 +398,20 @@ impl Interactions {
 +/// Prefer the stationary pull if it leaves a clear route. Otherwise
 +/// leave space for a short backward step with the hand near the jamb.
 +/// If neither fits, the normal measured movement guard stops the walker.
@@ -8721,7 +8729,7 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..f5af7b4d617f9ba767f03048aac6d7bd
 +    }
 +}
 +
-@@ -239,0 +442,162 @@ pub(super) fn approach_grip(c: &Citizen, floor: f64, latch: &Contact, entering:
+@@ -239,0 +449,162 @@ pub(super) fn approach_grip(c: &Citizen, floor: f64, latch: &Contact, entering:
 +impl LifeSim {
 +    /// The live interaction book is temporarily outside LifeSim during
 +    /// sync. Use the same owner and physical checks for claims and output.
@@ -8884,7 +8892,7 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..f5af7b4d617f9ba767f03048aac6d7bd
 +    }
 +}
 +
-@@ -242,0 +607,238 @@ mod tests {
+@@ -242,0 +614,238 @@ mod tests {
 +    use crate::life::{AgeGroup, residence::LoadedResidence};
 +    use crate::property::{Access, Action, Address, Document, Node, Principal, Registry, SCHEMA, Scope, Tag};
 +    use crate::venues::{InteriorNavNode, VenueKind, VenueLayout};
@@ -9123,7 +9131,7 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..f5af7b4d617f9ba767f03048aac6d7bd
 +        assert_eq!(life.interactions.door_request(venue).unwrap(), DoorRequest::default());
 +        assert!(life.interaction_pose(&life.citizens[1], [0.; 2]).and_then(|p| p.hand).is_none());
 +    }
-@@ -285,0 +888,179 @@ mod tests {
+@@ -285,0 +895,196 @@ mod tests {
 +    // Direct contact tests isolate the physical hand and the ownership
 +    // clock. The spatial visitor supplies the ticket before this step.
 +    fn table_approach() -> (LifeSim, Citizen, u32, DoorLeaf) {
@@ -9226,6 +9234,23 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..f5af7b4d617f9ba767f03048aac6d7bd
 +        assert_eq!(book.door_request(vid).unwrap(), DoorRequest::default());
 +        book.present_door(vid, None);
 +        assert!(book.get(id).is_none());
++    }
++
++    #[test]
++    fn blocked_closed_leaf_keeps_the_approach_line_until_released() {
++        let (mut life, mut c, vid, mut leaf) = table_approach();
++        let v = life.venues.get(vid).unwrap();
++        let book = &mut life.interactions;
++        c.pos = [v.door_center[0] - 0.6 * v.door_normal[0], v.door_center[2] - 0.6 * v.door_normal[1]];
++        leaf.blocked = true;
++        book.present_door(vid, Some(leaf));
++        assert_eq!(book.waiting_mark(v, &c, v.door_center, false, false).unwrap().0, c.pos);
++        leaf.blocked = false;
++        book.present_door(vid, Some(leaf));
++        assert_ne!(book.waiting_mark(v, &c, v.door_center, false, false).unwrap().0, c.pos);
++        leaf.clearance = 0.9;
++        book.present_door(vid, Some(leaf));
++        assert!(book.waiting_mark(v, &c, v.door_center, false, false).is_none());
 +    }
 +
 +    #[test]
