@@ -67,6 +67,16 @@
   },
   {
     "features": [
+      "aerial-ground"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a surveyed ground map.",
+    "reason": "Survey colour can vary open ground across the loaded region.",
+    "test": "native/eo-app/src/switch_census/activation.rs#sky_scans_and_terrain_stay_disabled_after_presets_and_saved_settings"
+  },
+  {
+    "features": [
       "aerial-ocean"
     ],
     "owner": "eo-render",
@@ -1663,6 +1673,16 @@
   },
   {
     "features": [
+      "cc0"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires matching map files. A missing set leaves the material's base surface.",
+    "reason": "The renderer enables scanned surfaces when their texture set is ready.",
+    "test": "native/eo-app/src/switch_census/activation.rs#sky_scans_and_terrain_stay_disabled_after_presets_and_saved_settings"
+  },
+  {
+    "features": [
       "cc0-4k"
     ],
     "owner": "eo-assets",
@@ -1680,6 +1700,17 @@
     "condition": "Train service includes this route.",
     "reason": "Keep the island clear beside the running tracks.",
     "test": "native/eo-agents/src/rail_geometry/central.rs#rail_central_subway_keeps_the_island_open_and_the_wire_clear"
+  },
+  {
+    "features": [
+      "chert-ground",
+      "serpentinite"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires regional rock data and an active flora pass.",
+    "reason": "Soil and boulder placement use the material assigned to the habitat.",
+    "test": "native/eo-app/src/switch_census/activation.rs#sky_scans_and_terrain_stay_disabled_after_presets_and_saved_settings"
   },
   {
     "features": [
@@ -1809,6 +1840,16 @@
     "condition": "Compare noon, dusk and late night, including the transition to the near building.",
     "reason": "Each distant light needs a plausible source and an occupied room.",
     "test": "native/eo-render/src/far_wear.rs#every_lit_crown_names_its_source_and_the_far_rows_are_placed"
+  },
+  {
+    "features": [
+      "city-relief"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a matching regional height cook.",
+    "reason": "Cooked terrain adds fine relief over the base heights.",
+    "test": "native/eo-app/src/switch_census/activation.rs#sky_scans_and_terrain_stay_disabled_after_presets_and_saved_settings"
   },
   {
     "features": [
@@ -2869,9 +2910,9 @@
     ],
     "owner": "eo-render",
     "decision": "conditional",
-    "condition": "Requires distant land and canopy data.",
-    "reason": "Distant vegetation follows the far-shore view.",
-    "test": "native/eo-app/src/switch_census/activation.rs#launch_reports_follow_geometry_room_and_light_dependencies"
+    "condition": "Requires distant land with hill cover and canopy data.",
+    "reason": "The far tree layer follows the distant terrain and vegetation controls.",
+    "test": "native/eo-app/src/switch_census/activation.rs#sky_scans_and_terrain_stay_disabled_after_presets_and_saved_settings"
   },
   {
     "features": [
@@ -3006,6 +3047,16 @@
     "condition": "A coarse and a detailed street tile meet.",
     "reason": "Keep coarse paving clear of the near footway.",
     "test": "native/eo-app/src/switch_census/activation.rs#street_profiles_follow_the_builders_and_reset_each_inherited_choice"
+  },
+  {
+    "features": [
+      "farshore"
+    ],
+    "owner": "eo-farshore",
+    "decision": "conditional",
+    "condition": "Requires compatible terrain data for the region.",
+    "reason": "Distant terrain loads alongside the local world.",
+    "test": "native/eo-app/src/switch_census/activation.rs#sky_scans_and_terrain_stay_disabled_after_presets_and_saved_settings"
   },
   {
     "features": [
@@ -3884,9 +3935,9 @@
     ],
     "owner": "eo-render",
     "decision": "conditional",
-    "condition": "Requires a loaded relief cell. Flat and indoor areas have no eligible terrain relief.",
-    "reason": "The terrain layer follows the active nature selection.",
-    "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
+    "condition": "Requires a loaded far terrain cell.",
+    "reason": "The terrain shader adds vegetation and smaller relief features on distant slopes.",
+    "test": "native/eo-app/src/switch_census/activation.rs#sky_scans_and_terrain_stay_disabled_after_presets_and_saved_settings"
   },
   {
     "features": [
@@ -7869,6 +7920,16 @@
   },
   {
     "features": [
+      "sky"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The sky and weather render in normal play. Disabling the sky preserves the weather inputs used for driving.",
+    "test": "native/eo-app/src/switch_census/activation.rs#sky_scans_and_terrain_stay_disabled_after_presets_and_saved_settings"
+  },
+  {
+    "features": [
       "sky-fit"
     ],
     "owner": "eo-look",
@@ -9323,9 +9384,9 @@
     ],
     "owner": "eo-street",
     "decision": "experimental",
-    "condition": "Check joints at sloped crossings, driveways and narrow footways.",
-    "reason": "Scoring needs the surveyed paving and a compatible material.",
-    "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
+    "condition": "Check joints on sloped crossings and narrow footways with the surface layer available.",
+    "reason": "Scored concrete needs the street scan layer.",
+    "test": "native/eo-app/src/switch_census/activation.rs#sky_scans_and_terrain_stay_disabled_after_presets_and_saved_settings"
   },
   {
     "features": [

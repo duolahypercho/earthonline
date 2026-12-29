@@ -16,6 +16,7 @@
      "adaptation": true,
      "adaptive-glass": false,
      "advanced-pbr": false,
+     "aerial-ground": true,
      "aerial-ocean": true,
      "age-model": false,
      "aged-aggregate": false,
@@ -211,10 +212,12 @@
      "cascade-blend": false,
      "caused-weeds": false,
      "caustic-detile": true,
+     "cc0": true,
      "cc0-4k": true,
      "central-subway": false,
      "check-budget": false,
      "check-max": false,
+     "chert-ground": true,
      "cine-camera": false,
      "cinematic": false,
      "cinematic-reflections": false,
@@ -230,6 +233,7 @@
      "city-glass": false,
      "city-grass": true,
      "city-lights": false,
+     "city-relief": true,
      "city-surface-shaders": false,
      "citywide-lakes": true,
      "clean-puddles": false,
@@ -386,6 +390,7 @@
      "far-walk-yield": true,
      "far-walls": false,
      "far-windows": true,
+     "farshore": true,
      "fern-pinnae": false,
      "ferry-dark-doors": false,
      "ferry-photo-frontage": true,
@@ -1185,6 +1190,7 @@
      "season-seam": true,
      "seated-light": false,
      "sediment": true,
+     "serpentinite": true,
      "settle-pace": false,
      "sf-city-bus": false,
      "sf-patrol-sedan": false,
@@ -1231,6 +1237,7 @@
      "skin-real": false,
      "skirt-normals": false,
      "skirt-panels": false,
+     "sky": true,
      "sky-day-fade": true,
      "sky-fit": false,
      "sky-ground-light": false,
@@ -1801,6 +1808,7 @@
      "adaptation": true,
      "adaptive-glass": false,
      "advanced-pbr": false,
+     "aerial-ground": true,
      "aerial-ocean": true,
      "age-model": true,
      "aged-aggregate": true,
@@ -1999,10 +2007,12 @@
      "cascade-blend": true,
      "caused-weeds": true,
      "caustic-detile": true,
+     "cc0": true,
      "cc0-4k": true,
      "central-subway": true,
      "check-budget": false,
      "check-max": false,
+     "chert-ground": true,
      "cine-camera": true,
      "cinematic": true,
      "cinematic-reflections": false,
@@ -2018,6 +2028,7 @@
      "city-glass": true,
      "city-grass": true,
      "city-lights": false,
+     "city-relief": true,
      "city-surface-shaders": true,
      "citywide-lakes": true,
      "clean-puddles": false,
@@ -2176,6 +2187,7 @@
      "far-walk-yield": true,
      "far-walls": false,
      "far-windows": true,
+     "farshore": true,
      "fern-pinnae": false,
      "ferry-architecture": true,
      "ferry-dark-doors": false,
@@ -2998,6 +3010,7 @@
      "season-seam": true,
      "seated-light": true,
      "sediment": true,
+     "serpentinite": true,
      "settle-pace": false,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
@@ -3045,6 +3058,7 @@
      "skin-real": true,
      "skirt-normals": false,
      "skirt-panels": false,
+     "sky": true,
      "sky-day-fade": true,
      "sky-fit": false,
      "sky-ground-light": true,
@@ -3388,6 +3402,7 @@
      "adaptation": true,
      "adaptive-glass": false,
      "advanced-pbr": false,
+     "aerial-ground": true,
      "aerial-ocean": true,
      "age-model": false,
      "aged-aggregate": false,
@@ -3583,10 +3598,12 @@
      "cascade-blend": false,
      "caused-weeds": false,
      "caustic-detile": true,
+     "cc0": true,
      "cc0-4k": true,
      "central-subway": false,
      "check-budget": false,
      "check-max": false,
+     "chert-ground": true,
      "cine-camera": false,
      "cinematic": false,
      "cinematic-reflections": false,
@@ -3602,6 +3619,7 @@
      "city-glass": false,
      "city-grass": true,
      "city-lights": false,
+     "city-relief": true,
      "city-surface-shaders": false,
      "citywide-lakes": true,
      "clean-puddles": false,
@@ -3758,6 +3776,7 @@
      "far-walk-yield": true,
      "far-walls": false,
      "far-windows": true,
+     "farshore": true,
      "fern-pinnae": false,
      "ferry-dark-doors": false,
      "ferry-photo-frontage": true,
@@ -4561,6 +4580,7 @@
      "season-seam": true,
      "seated-light": true,
      "sediment": true,
+     "serpentinite": true,
      "settle-pace": false,
      "sf-city-bus": false,
      "sf-patrol-sedan": false,
@@ -4608,6 +4628,7 @@
      "skin-real": true,
      "skirt-normals": false,
      "skirt-panels": false,
+     "sky": true,
      "sky-day-fade": true,
      "sky-fit": false,
      "sky-ground-light": false,
@@ -5186,6 +5207,7 @@
      "adaptation": true,
      "adaptive-glass": false,
      "advanced-pbr": false,
+     "aerial-ground": true,
      "aerial-ocean": true,
      "age-model": true,
      "aged-aggregate": true,
@@ -5387,10 +5409,12 @@
      "cascade-blend": true,
      "caused-weeds": true,
      "caustic-detile": true,
+     "cc0": true,
      "cc0-4k": true,
      "central-subway": true,
      "check-budget": false,
      "check-max": false,
+     "chert-ground": true,
      "cine-camera": true,
      "cinematic": true,
      "cinematic-reflections": false,
@@ -5406,6 +5430,7 @@
      "city-glass": true,
      "city-grass": true,
      "city-lights": false,
+     "city-relief": true,
      "city-surface-shaders": true,
      "citywide-lakes": true,
      "claimed-prism-swap": true,
@@ -5574,6 +5599,7 @@
      "far-walk-yield": true,
      "far-walls": false,
      "far-windows": true,
+     "farshore": true,
      "fern-pinnae": false,
      "ferry-architecture": true,
      "ferry-dark-doors": false,
@@ -6428,6 +6454,7 @@
      "season-seam": true,
      "seated-light": true,
      "sediment": true,
+     "serpentinite": true,
      "settle-pace": false,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
@@ -6475,6 +6502,7 @@
      "skin-real": true,
      "skirt-normals": false,
      "skirt-panels": false,
+     "sky": true,
      "sky-day-fade": true,
      "sky-fit": false,
      "sky-ground-light": true,
@@ -7072,6 +7100,7 @@
      "adaptation": true,
      "adaptive-glass": false,
      "advanced-pbr": false,
+     "aerial-ground": true,
      "aerial-ocean": true,
      "age-model": true,
      "aged-aggregate": true,
@@ -7273,10 +7302,12 @@
      "cascade-blend": true,
      "caused-weeds": true,
      "caustic-detile": true,
+     "cc0": true,
      "cc0-4k": true,
      "central-subway": true,
      "check-budget": false,
      "check-max": false,
+     "chert-ground": true,
      "cine-camera": true,
      "cinematic": true,
      "cinematic-reflections": false,
@@ -7292,6 +7323,7 @@
      "city-glass": true,
      "city-grass": true,
      "city-lights": false,
+     "city-relief": true,
      "city-surface-shaders": true,
      "citywide-lakes": true,
      "claimed-prism-swap": true,
@@ -7460,6 +7492,7 @@
      "far-walk-yield": true,
      "far-walls": false,
      "far-windows": true,
+     "farshore": true,
      "fern-pinnae": false,
      "ferry-architecture": true,
      "ferry-dark-doors": false,
@@ -8314,6 +8347,7 @@
      "season-seam": true,
      "seated-light": true,
      "sediment": true,
+     "serpentinite": true,
      "settle-pace": false,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
@@ -8361,6 +8395,7 @@
      "skin-real": true,
      "skirt-normals": false,
      "skirt-panels": false,
+     "sky": true,
      "sky-day-fade": true,
      "sky-fit": false,
      "sky-ground-light": true,
@@ -8796,6 +8831,7 @@
      "adaptation": true,
      "adaptive-glass": false,
      "advanced-pbr": false,
+     "aerial-ground": true,
      "aerial-ocean": true,
      "age-model": true,
      "aged-aggregate": true,
@@ -8997,10 +9033,12 @@
      "cascade-blend": false,
      "caused-weeds": true,
      "caustic-detile": true,
+     "cc0": true,
      "cc0-4k": true,
      "central-subway": true,
      "check-budget": false,
      "check-max": false,
+     "chert-ground": true,
      "cine-camera": false,
      "cinematic": false,
      "cinematic-reflections": false,
@@ -9016,6 +9054,7 @@
      "city-glass": true,
      "city-grass": true,
      "city-lights": false,
+     "city-relief": true,
      "city-surface-shaders": false,
      "citywide-lakes": true,
      "claimed-prism-swap": true,
@@ -9184,6 +9223,7 @@
      "far-walk-yield": true,
      "far-walls": false,
      "far-windows": true,
+     "farshore": true,
      "fern-pinnae": false,
      "ferry-architecture": true,
      "ferry-dark-doors": false,
@@ -10038,6 +10078,7 @@
      "season-seam": true,
      "seated-light": true,
      "sediment": true,
+     "serpentinite": true,
      "settle-pace": false,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
@@ -10085,6 +10126,7 @@
      "skin-real": true,
      "skirt-normals": false,
      "skirt-panels": false,
+     "sky": true,
      "sky-day-fade": true,
      "sky-fit": false,
      "sky-ground-light": true,
@@ -10520,6 +10562,7 @@
      "adaptation": true,
      "adaptive-glass": false,
      "advanced-pbr": false,
+     "aerial-ground": true,
      "aerial-ocean": true,
      "age-model": true,
      "aged-aggregate": true,
@@ -10721,10 +10764,12 @@
      "cascade-blend": false,
      "caused-weeds": true,
      "caustic-detile": true,
+     "cc0": true,
      "cc0-4k": true,
      "central-subway": true,
      "check-budget": false,
      "check-max": false,
+     "chert-ground": true,
      "cine-camera": false,
      "cinematic": false,
      "cinematic-reflections": false,
@@ -10740,6 +10785,7 @@
      "city-glass": true,
      "city-grass": true,
      "city-lights": false,
+     "city-relief": true,
      "city-surface-shaders": false,
      "citywide-lakes": true,
      "claimed-prism-swap": true,
@@ -10908,6 +10954,7 @@
      "far-walk-yield": true,
      "far-walls": false,
      "far-windows": true,
+     "farshore": true,
      "fern-pinnae": false,
      "ferry-architecture": true,
      "ferry-dark-doors": false,
@@ -11762,6 +11809,7 @@
      "season-seam": true,
      "seated-light": true,
      "sediment": true,
+     "serpentinite": true,
      "settle-pace": false,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
@@ -11809,6 +11857,7 @@
      "skin-real": true,
      "skirt-normals": false,
      "skirt-panels": false,
+     "sky": true,
      "sky-day-fade": true,
      "sky-fit": false,
      "sky-ground-light": true,
@@ -12404,6 +12453,7 @@
      "adaptation": true,
      "adaptive-glass": false,
      "advanced-pbr": false,
+     "aerial-ground": true,
      "aerial-ocean": true,
      "age-model": true,
      "aged-aggregate": true,
@@ -12605,10 +12655,12 @@
      "cascade-blend": true,
      "caused-weeds": true,
      "caustic-detile": true,
+     "cc0": true,
      "cc0-4k": true,
      "central-subway": true,
      "check-budget": false,
      "check-max": false,
+     "chert-ground": true,
      "cine-camera": true,
      "cinematic": true,
      "cinematic-reflections": false,
@@ -12624,6 +12676,7 @@
      "city-glass": true,
      "city-grass": true,
      "city-lights": false,
+     "city-relief": true,
      "city-surface-shaders": true,
      "citywide-lakes": true,
      "claimed-prism-swap": true,
@@ -12792,6 +12845,7 @@
      "far-walk-yield": true,
      "far-walls": false,
      "far-windows": true,
+     "farshore": true,
      "fern-pinnae": false,
      "ferry-architecture": true,
      "ferry-dark-doors": false,
@@ -13646,6 +13700,7 @@
      "season-seam": true,
      "seated-light": true,
      "sediment": true,
+     "serpentinite": true,
      "settle-pace": false,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
@@ -13693,6 +13748,7 @@
      "skin-real": true,
      "skirt-normals": false,
      "skirt-panels": false,
+     "sky": true,
      "sky-day-fade": true,
      "sky-fit": false,
      "sky-ground-light": true,
@@ -14293,6 +14349,7 @@
      "adaptation": true,
      "adaptive-glass": false,
      "advanced-pbr": false,
+     "aerial-ground": true,
      "aerial-ocean": true,
      "age-model": true,
      "aged-aggregate": true,
@@ -14494,10 +14551,12 @@
      "cascade-blend": true,
      "caused-weeds": true,
      "caustic-detile": true,
+     "cc0": true,
      "cc0-4k": true,
      "central-subway": true,
      "check-budget": false,
      "check-max": false,
+     "chert-ground": true,
      "cine-camera": true,
      "cinematic": true,
      "cinematic-reflections": false,
@@ -14513,6 +14572,7 @@
      "city-glass": true,
      "city-grass": true,
      "city-lights": false,
+     "city-relief": true,
      "city-surface-shaders": true,
      "citywide-lakes": true,
      "claimed-prism-swap": true,
@@ -14681,6 +14741,7 @@
      "far-walk-yield": true,
      "far-walls": false,
      "far-windows": true,
+     "farshore": true,
      "fern-pinnae": false,
      "ferry-architecture": true,
      "ferry-dark-doors": false,
@@ -15535,6 +15596,7 @@
      "season-seam": true,
      "seated-light": true,
      "sediment": true,
+     "serpentinite": true,
      "settle-pace": false,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
@@ -15582,6 +15644,7 @@
      "skin-real": true,
      "skirt-normals": false,
      "skirt-panels": false,
+     "sky": true,
      "sky-day-fade": true,
      "sky-fit": false,
      "sky-ground-light": true,
@@ -15937,6 +16000,7 @@
      "adaptation": true,
      "adaptive-glass": false,
      "advanced-pbr": false,
+     "aerial-ground": true,
      "aerial-ocean": true,
      "age-model": false,
      "aged-aggregate": false,
@@ -16132,10 +16196,12 @@
      "cascade-blend": false,
      "caused-weeds": false,
      "caustic-detile": true,
+     "cc0": true,
      "cc0-4k": true,
      "central-subway": false,
      "check-budget": false,
      "check-max": false,
+     "chert-ground": true,
      "cine-camera": false,
      "cinematic": false,
      "cinematic-reflections": false,
@@ -16151,6 +16217,7 @@
      "city-glass": false,
      "city-grass": true,
      "city-lights": false,
+     "city-relief": true,
      "city-surface-shaders": false,
      "citywide-lakes": true,
      "clean-puddles": false,
@@ -16307,6 +16374,7 @@
      "far-walk-yield": true,
      "far-walls": false,
      "far-windows": true,
+     "farshore": true,
      "fern-pinnae": false,
      "ferry-dark-doors": false,
      "ferry-photo-frontage": true,
@@ -17106,6 +17174,7 @@
      "season-seam": true,
      "seated-light": false,
      "sediment": true,
+     "serpentinite": true,
      "settle-pace": false,
      "sf-city-bus": false,
      "sf-patrol-sedan": false,
@@ -17152,6 +17221,7 @@
      "skin-real": false,
      "skirt-normals": false,
      "skirt-panels": false,
+     "sky": true,
      "sky-day-fade": true,
      "sky-fit": false,
      "sky-ground-light": false,
@@ -17952,6 +18022,7 @@
      "adaptation": true,
      "adaptive-glass": false,
      "advanced-pbr": false,
+     "aerial-ground": true,
      "aerial-ocean": true,
      "age-model": true,
      "aged-aggregate": true,
@@ -18153,10 +18224,12 @@
      "cascade-blend": true,
      "caused-weeds": true,
      "caustic-detile": true,
+     "cc0": true,
      "cc0-4k": true,
      "central-subway": true,
      "check-budget": false,
      "check-max": false,
+     "chert-ground": true,
      "cine-camera": true,
      "cinematic": true,
      "cinematic-reflections": true,
@@ -18172,6 +18245,7 @@
      "city-glass": true,
      "city-grass": true,
      "city-lights": true,
+     "city-relief": true,
      "city-surface-shaders": true,
      "citywide-lakes": true,
      "claimed-prism-swap": true,
@@ -18340,6 +18414,7 @@
      "far-walk-yield": true,
      "far-walls": true,
      "far-windows": true,
+     "farshore": true,
      "fern-pinnae": false,
      "ferry-architecture": true,
      "ferry-dark-doors": true,
@@ -19194,6 +19269,7 @@
      "season-seam": true,
      "seated-light": true,
      "sediment": true,
+     "serpentinite": true,
      "settle-pace": false,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
@@ -19241,6 +19317,7 @@
      "skin-real": true,
      "skirt-normals": false,
      "skirt-panels": false,
+     "sky": true,
      "sky-day-fade": true,
      "sky-fit": false,
      "sky-ground-light": true,
@@ -19689,6 +19766,9 @@
    "check-max": [
     "bench"
    ],
+   "chert-ground": [
+    "flora"
+   ],
    "cirrus2": [
     "gg3-sky"
    ],
@@ -19764,6 +19844,9 @@
    ],
    "facet-normal-fix": [
     "gg3-ground"
+   ],
+   "far-canopy": [
+    "hill-cover"
    ],
    "far-fallback": [
     "gg2-far"
@@ -19916,10 +19999,16 @@
    "hair-break": [
     "people-variety"
    ],
+   "hill-cover": [
+    "farshore"
+   ],
    "hill-outcrops": [
     "landmarks",
     "landmarks2",
     "scan-rocks"
+   ],
+   "hill-relief": [
+    "farshore"
    ],
    "hill-rock": [
     "gg2-vegetation"
@@ -20687,6 +20776,9 @@
    "season-seam": [
     "gg2-ground"
    ],
+   "serpentinite": [
+    "flora"
+   ],
    "settle-pace": [
     "bench"
    ],
@@ -20829,6 +20921,9 @@
    ],
    "walk-relief": [
     "street-pbr"
+   ],
+   "walk-scoring": [
+    "cc0"
    ],
    "wall-variance": [
     "wall-palette-v2"
@@ -26984,6 +27079,7 @@
     "eo-data"
    ],
    "files": [
+    "native/eo-app/src/flags.rs",
     "native/eo-app/src/ui.rs",
     "native/eo-data/src/drive_next.rs"
    ],
@@ -29078,7 +29174,11 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/main.rs"
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -29089,9 +29189,9 @@
     "--no-cc0": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -31375,6 +31475,7 @@
    ],
    "files": [
     "native/eo-app/src/agents/launch.rs",
+    "native/eo-app/src/flags.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/measured.rs",
     "native/eo-app/src/net.rs",
@@ -37207,6 +37308,9 @@
    "files": [
     "native/eo-app/src/farshore.rs",
     "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs",
     "native/eo-net/src/game.rs"
    ],
    "read": true,
@@ -37218,9 +37322,9 @@
     "--no-farshore": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -64419,6 +64523,7 @@
     "eo-render"
    ],
    "files": [
+    "native/eo-app/src/flags.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/measured.rs",
     "native/eo-app/src/play.rs",
@@ -74404,7 +74509,10 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/flags.rs",
     "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
     "native/eo-app/src/ui.rs"
    ],
@@ -74417,9 +74525,9 @@
     "--no-sky": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -83451,6 +83559,7 @@
    ],
    "files": [
     "native/eo-app/src/agents/launch.rs",
+    "native/eo-app/src/flags.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/switch_census.rs",
     "native/eo-app/src/ui.rs"
@@ -83483,6 +83592,7 @@
     "eo-data"
    ],
    "files": [
+    "native/eo-app/src/flags.rs",
     "native/eo-app/src/switch_census.rs",
     "native/eo-app/src/ui.rs",
     "native/eo-data/src/drive_next.rs"
