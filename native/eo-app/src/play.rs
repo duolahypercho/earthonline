@@ -2226,7 +2226,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     // The play look drives with the weighted camera (the boom trails, the lens rides its
     // spring, the aim leads), unshaken; any of the feel's own switches decides instead.
     let asked = |s: &String| matches!(s.as_str(), "--camera-feel" | "--no-camera-feel" | "--camera-shake" | "--no-camera-shake");
-    if look_defaults && !raw.iter().any(asked) {
+    if look_defaults && !raw.iter().any(|s| asked(s) || s == "--no-measured-defaults") {
         o.camera_feel = eo_player::camera::feel::FeelSwitches { on: true, no_shake: true };
     }
     o.head_bob = o.head_bob.or(Some(look_defaults));
