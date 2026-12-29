@@ -1,0 +1,31 @@
+Resident life source inventory
+
+The source revision used for reconstruction is Earth Online commit
+83a244a607320fe98812d20a65ec43d4b9434c4a, published in draft pull request
+187 at https://github.com/duolahypercho/earthonline/pull/187. The transfer
+revision remains separate from the game's active main branch.
+
+The manifest records first-party NPC sandbox source changes to that base.
+For new files the source is the exact UTF-8 content under source/. For edits
+the input is the Git blob at the named path in the pinned revision and the
+transformation is the matching file section under edits/. The hashes are
+SHA-256 over the input and output bytes. Entries with no prior file have
+a null before field. The patches use zero lines of context. No simulator,
+map, resident, item, image, recording or license data were generated to
+make the index. Reproduce and verify the content with prepare.py.
+
+The repository LICENSE and NOTICE cover original Earth Online code.
+See THIRD_PARTY_NOTICES.md for the individual exceptions. In particular,
+the changes to native/eo-agents/src/library/metahuman/collection.rs in
+edits/eo-agents.patch are Modified Code. Copyright Epic Games, Inc.
+All rights reserved. The conditions and the agreement are included at
+native/eo-agents/LICENSE.md and native/eo-agents/LICENSES/UnrealEngine-5.9.txt
+in this repository. Keep that file's copyright and modification headers.
+
+Earth Online's Portrait work supplied the native portrait_hair modules
+and expression preparation used for the fitted cast. See the public
+Portrait revision 2f09b41514013a9f7fc56b48f2b196e6d589825e, in particular
+native/eo-agents/src/portrait_hair.rs and the action code under
+native/eo-agents/src/library/metahuman/. The resident port adapts those
+readers and cuts for verified per-person inputs. Existing notices apply.
+No external actor, fixture or voice pack is part of this directory.

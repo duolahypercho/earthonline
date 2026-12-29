@@ -49,7 +49,7 @@ use eo_agents::remote::{RemoteBody, RemoteInput, emote_family};
 use eo_net::client::{ClientConfig, Event, NetClient, Phase};
 use eo_net::game::{GameWorld, rebuild_player};
 use eo_net::presence::{Emote, SkyClock, SkySmoother, Viewpoint, flag, unpack_anim};
-use eo_net::proto::{TravelReply, TravelResult, msg, read_roster};
+use eo_net::proto::{TravelReply, TravelResult, TravelTarget, msg, read_roster};
 use eo_net::link::Conditions;
 use eo_net::predict::Predictor;
 use eo_net::proto::SpawnHint;
@@ -1180,6 +1180,19 @@ fn remote_vehicle_model(flags: u16) -> eo_player::vehicle::VehicleModel {
     eo_player::vehicle::VehicleModel::from_code(((flags >> 2) & 7) as u8).unwrap_or_default()
 }
 
+struct TravelLoad {
+    target: TravelTarget,
+    accepted: bool,
+    ground: Receiver<CollisionWorld>,
+}
+
+impl TravelLoad {
+    fn matches_arrival(&self, position: [f64; 3]) -> bool {
+        let at = self.target.arrival;
+        self.accepted && (position[0] - at[0] as f64).hypot(position[2] - at[1] as f64) < 3.0
+    }
+}
+
 /// The online client's per-frame work on the render thread.
 pub struct NetSession {
     pub client: NetClient,
@@ -1227,9 +1240,7 @@ pub struct NetSession {
     sky_applied: Option<SkyClock>,
     /// Where this player's cars were spawned (a world rebuilt for an arrival spawns them there first).
     cars: Vec<[f32; 3]>,
-    /// A fast trip under way: the server's reply, and the world being loaded round the arrival.
-    travel: Option<(TravelReply, Option<Receiver<CollisionWorld>>)>,
-    prepared: Option<CollisionWorld>,
+    travel: Option<TravelLoad>,
     pub travel_note: Option<(String, Instant)>,
     pub viewpoints: Vec<Viewpoint>,
     next_viewpoint: usize,
@@ -1334,7 +1345,6 @@ impl NetSession {
             sky_applied: None,
             cars: vec![],
             travel: None,
-            prepared: None,
             travel_note: None,
             viewpoints: eo_net::presence::viewpoints().unwrap_or_default(),
             next_viewpoint: 0,
@@ -1398,43 +1408,53 @@ impl NetSession {
             }
             return;
         }
+        if let Some(target) = TravelTarget::read(m) {
+            self.load_destination(target, false);
+            return;
+        }
         if let Some(r) = TravelReply::read(m) {
             let name = self.viewpoints.get(r.viewpoint as usize).map(|v| v.name.clone()).unwrap_or_else(|| format!("viewpoint {}", r.viewpoint));
             if r.result != TravelResult::Accepted {
+                if self.travel.as_ref().is_some_and(|t| !t.accepted && t.target.viewpoint == r.viewpoint) {
+                    self.travel = None;
+                }
                 self.travel_note = Some((format!("{name}: refused ({:?})", r.result), Instant::now()));
                 return;
             }
             self.travel_note = Some((format!("Travelling to {name}"), Instant::now()));
-            // The ground there is loaded off the render thread; the arrival swaps it in.
-            let game = self.game.clone();
-            let (tx, rx) = std::sync::mpsc::channel();
-            let at = r.arrival;
-            std::thread::Builder::new()
-                .name("eo-net-travel".into())
-                .spawn(move || {
-                    let (x, z) = (at[0] as f64, at[1] as f64);
-                    let mut cw = game.collision_world(2);
-                    cw.load_blocking(DVec3::new(x, game.ground.ground_y(x, z), z), eo_player::world::LOAD_RADIUS_M);
-                    let _ = tx.send(cw);
-                })
-                .expect("spawn travel thread");
-            self.travel = Some((r, Some(rx)));
-            self.prepared = None;
+            self.load_destination(TravelTarget { viewpoint: r.viewpoint, arrival: r.arrival }, true);
         }
+    }
+
+    fn load_destination(&mut self, target: TravelTarget, accepted: bool) {
+        if let Some(load) = self.travel.as_mut().filter(|load| load.target == target) {
+            load.accepted |= accepted;
+            return;
+        }
+        let game = self.game.clone();
+        let (tx, ground) = std::sync::mpsc::channel();
+        let [x, z, _] = target.arrival.map(f64::from);
+        std::thread::Builder::new()
+            .name("eo-net-travel".into())
+            .spawn(move || {
+                let mut cw = game.collision_world(2);
+                cw.load_blocking(DVec3::new(x, game.ground.ground_y(x, z), z), eo_player::world::LOAD_RADIUS_M);
+                let _ = tx.send(cw);
+            })
+            .expect("spawn travel thread");
+        self.travel = Some(TravelLoad { target, accepted, ground });
     }
 
     /// A correction: an arrival by fast travel is adopted in the world loaded
     /// round it (when it is ready), anything else corrected in place.
     fn on_correction(&mut self, c: &eo_net::snapshot::Correction) -> Option<f64> {
         let p = self.pred.as_mut()?;
-        let arrival = self.travel.as_ref().map(|t| t.0.arrival);
-        let state = read_player_state(&c.state).ok();
-        if let (Some(at), Some(st)) = (arrival, state.as_ref()) {
-            let near = (st.character.position[0] - at[0] as f64).hypot(st.character.position[2] - at[1] as f64) < 3.0;
-            if near {
+        if let (Some(load), Ok(st)) = (&self.travel, read_player_state(&c.state)) {
+            if load.matches_arrival(st.character.position) {
+                let ground = load.ground.try_recv();
                 self.travel = None;
-                if let Some(mut cw) = self.prepared.take() {
-                    let pl = rebuild_player(&mut cw, st, &self.cars);
+                if let Ok(mut cw) = ground {
+                    let pl = rebuild_player(&mut cw, &st, &self.cars);
                     return p.adopt(pl, cw, c);
                 }
             }
@@ -1452,6 +1472,7 @@ impl NetSession {
         for ev in self.client.take_events() {
             match ev {
                 Event::Accepted(a) => {
+                    self.travel = None;
                     self.region_visit = None;
                     self.cars = a.car_spawns.clone();
                     self.own_dents.clear();
@@ -1481,12 +1502,6 @@ impl NetSession {
                     }
                 }
                 Event::Reliable(m) => self.on_reliable(&m),
-            }
-        }
-        if let Some((_, rx)) = self.travel.as_mut() {
-            if let Some(cw) = rx.as_ref().and_then(|r| r.try_recv().ok()) {
-                self.prepared = Some(cw);
-                *rx = None;
             }
         }
         if let Some(rx) = &self.joining {
@@ -3818,6 +3833,17 @@ mod tests {
         assert_eq!(args.metahuman_crowd, Some(crate::quality::ActorSource::Directory("local".into())));
         assert_eq!(args.npc.resident_seed, 17);
         assert!(args.metahuman_actor.is_none() && args.metahuman_fit.is_none());
+    }
+
+    #[test]
+    fn a_destination_hint_can_never_move_the_client() {
+        let (_, ground) = std::sync::mpsc::channel();
+        let target = super::TravelTarget { viewpoint: 6, arrival: [40., -20., 0.] };
+        let mut load = super::TravelLoad { target, ground, accepted: false };
+        assert!(!load.matches_arrival([40., 10., -20.]));
+        load.accepted = true;
+        assert!(!load.matches_arrival([40., 10., -23.]));
+        assert!(load.matches_arrival([40., 10., -20.]));
     }
 
     #[test]

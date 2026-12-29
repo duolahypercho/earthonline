@@ -127,6 +127,7 @@ struct Inner {
     own: Option<Own>,
     events: VecDeque<Event>,
     dirty: bool,
+    travel_requested: bool,
     last_send: Instant,
     offset: Option<f64>,
     jitter_ticks: f64,
@@ -184,6 +185,7 @@ impl NetClient {
             own: None,
             events: VecDeque::new(),
             dirty: false,
+            travel_requested: false,
             last_send: now,
             offset: None,
             jitter_ticks: 1.0,
@@ -252,7 +254,12 @@ impl NetClient {
     pub fn command(&self, m: Vec<u8>) {
         let mut g = self.inner.lock().unwrap();
         if g.phase == Phase::Connected {
-            g.conn.send_reliable(m);
+            if m.first() == Some(&proto::msg::TRAVEL) {
+                g.conn.send_reliable_twice(m);
+                g.travel_requested = true;
+            } else {
+                g.conn.send_reliable(m);
+            }
             g.dirty = true;
         }
     }
@@ -390,6 +397,7 @@ fn run(inner: Arc<Mutex<Inner>>, link: Arc<Link>, stop: Arc<AtomicBool>, cfg: Cl
                         g.challenge = None;
                         g.last_hello = None;
                         g.conn = Connection::new();
+                        g.travel_requested = false;
                         g.frags.clear();
                         g.store = Store::default();
                         g.frames.clear();
@@ -399,7 +407,8 @@ fn run(inner: Arc<Mutex<Inner>>, link: Arc<Link>, stop: Arc<AtomicBool>, cfg: Cl
                     }
                     continue;
                 }
-                let due = (g.dirty && now - g.last_send >= send_interval) || now - g.last_send >= Duration::from_millis(50);
+                let due = g.travel_requested || (g.dirty && now - g.last_send >= send_interval)
+                    || now - g.last_send >= Duration::from_millis(50);
                 if due {
                     let first = g.outbox.front().map(|e| e.0).unwrap_or(g.ack_input + 1);
                     let inputs: Vec<NetInput> = g.outbox.iter().take(MAX_INPUTS).map(|e| e.1).collect();
@@ -409,6 +418,7 @@ fn run(inner: Arc<Mutex<Inner>>, link: Arc<Link>, stop: Arc<AtomicBool>, cfg: Cl
                     g.conn.begin_packet(&mut out);
                     p.write(&mut out);
                     g.dirty = false;
+                    g.travel_requested = false;
                     g.last_send = now;
                     drop(g);
                     link.send(&out, cfg.server);

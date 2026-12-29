@@ -1,0 +1,3137 @@
+diff --git native/eo-app/src/agents.rs native/eo-app/src/agents.rs
+index 9c99d0b1fc28dcf9dd1a07356e1ce9823053bd85..82875326e4fba39e44133baef11e9db5ac92649f 100644
+--- native/eo-app/src/agents.rs
++++ native/eo-app/src/agents.rs
+@@ -60 +60 @@ use crate::{Args, World};
+-use anyhow::Result;
++use anyhow::{Context, Result};
+@@ -156 +156 @@ pub fn walk_paths(paths: &eo_data::DataPaths, city: &eo_data::City) -> Vec<eo_si
+-fn pedestrian_paths(
++pub(crate) fn pedestrian_paths(
+@@ -922 +922 @@ impl SubwayOpeningZone {
+-/// (beacon plinths, bollards, guide rails, pylons, benches, arcade piers, café patios).
++/// (beacon plinths, bollards, guide rails, pylons, benches, arcade piers, cafÃ© patios).
+@@ -1192 +1192 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
+-    //     `±1.10 u`, `v = pd .. pd + 1.02 m`) so ZERO pedestrians ever clip any pedestal or bronze plaque.
++    //     `Â±1.10 u`, `v = pd .. pd + 1.02 m`) so ZERO pedestrians ever clip any pedestal or bronze plaque.
+@@ -1205 +1205 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
+-    //    padded `±1.35 m` along length and `±0.80 m` in depth so pedestrians never clip seated slats.
++    //    padded `Â±1.35 m` along length and `Â±0.80 m` in depth so pedestrians never clip seated slats.
+@@ -1225 +1225 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
+-        // Flanking Beaux-Arts granite gatehouse piers (`u = gu ± 2.45`, padded `±0.95 u, ±1.20 v`).
++        // Flanking Beaux-Arts granite gatehouse piers (`u = gu Â± 2.45`, padded `Â±0.95 u, Â±1.20 v`).
+@@ -1229 +1229 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
+-            // Bayward curved canopy side steel columns (`u = gu ± 2.35`, `db = 0.85 .. 0.85 + canopy_len`).
++            // Bayward curved canopy side steel columns (`u = gu Â± 2.35`, `db = 0.85 .. 0.85 + canopy_len`).
+@@ -1243 +1243 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
+-    // 5b. Bay-side overhang outdoor café clusters (`v = -49.15 m`, `plaza_architecture.rs`),
++    // 5b. Bay-side overhang outdoor cafÃ© clusters (`v = -49.15 m`, `plaza_architecture.rs`),
+@@ -1309 +1309 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
+-        // counter fronts at `-16.45 ± 0.72 m`) + Grand Stone Staircase flanks.
++        // counter fronts at `-16.45 Â± 0.72 m`) + Grand Stone Staircase flanks.
+@@ -1313 +1313 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
+-        // counter fronts at `-26.55 ± 0.72 m`) flanking the East Cross-Hall.
++        // counter fronts at `-26.55 Â± 0.72 m`) flanking the East Cross-Hall.
+@@ -1322 +1322 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
+-            // `6.60 m` wide openings (`±3.30 m`). Left (`90.39`) & Center (`99.62`, `MARKETPLACE AND
++            // `6.60 m` wide openings (`Â±3.30 m`). Left (`90.39`) & Center (`99.62`, `MARKETPLACE AND
+@@ -1443 +1443 @@ fn ferry_mezzanine_obstacle_zones() -> &'static [SubwayOpeningZone] {
+-/// South-wing outdoor café patio exclusion box (`u = 149.3..191.3, v = 1.25..3.78 m`),
++/// South-wing outdoor cafÃ© patio exclusion box (`u = 149.3..191.3, v = 1.25..3.78 m`),
+@@ -1600 +1600 @@ pub fn transit_platform_walk_paths(
+-/// western promenade, open north & south sandstone arcade galleries, south-wing café frontage,
++/// western promenade, open north & south sandstone arcade galleries, south-wing cafÃ© frontage,
+@@ -1605 +1605 @@ pub fn transit_platform_walk_paths(
+-/// through an open 5.60 m sandstone arch clear of benches and south-wing café patios.
++/// through an open 5.60 m sandstone arch clear of benches and south-wing cafÃ© patios.
+@@ -1666 +1666 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
+-    // south-wing outdoor café patios (`149.3..191.3`): N1, N3, N6, N8 and S1, S2, S8.
++    // south-wing outdoor cafÃ© patios (`149.3..191.3`): N1, N3, N6, N8 and S1, S2, S8.
+@@ -1721 +1721 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
+-    // 2. Inner forecourt & south-wing café frontage promenade (`v = 6.2`, 2.42 m west of café railings).
++    // 2. Inner forecourt & south-wing cafÃ© frontage promenade (`v = 6.2`, 2.42 m west of cafÃ© railings).
+@@ -1737 +1737 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
+-        1, // faces east toward the south-wing outdoor café bays & sandstone arcade
++        1, // faces east toward the south-wing outdoor cafÃ© bays & sandstone arcade
+@@ -1787 +1787 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
+-    //      oyster-bar patio pergolas at `u = 42, 62, 128, 148, 168, v = -48.2` — 1.60 m clear of
++    //      oyster-bar patio pergolas at `u = 42, 62, 128, 148, 168, v = -48.2` â€” 1.60 m clear of
+@@ -1806 +1806 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
+-        -1, // -normal faces west into the oyster-bar patio pergolas & bayfront cafés
++        -1, // -normal faces west into the oyster-bar patio pergolas & bayfront cafÃ©s
+@@ -1948,3 +1948,3 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
+-    //     - West & east 4K artisan stall counter browsing/queue lanes (`v = -17.90`, `±0.26 m` ->
+-    //       `-18.11..-17.69` facing west stalls `-16.45 ± 0.72`; `v = -25.10`, `±0.26 m` ->
+-    //       `-25.31..-24.89` facing east stalls `-26.55 ± 0.72`; `MarketCounter`, zero counter clipping).
++    //     - West & east 4K artisan stall counter browsing/queue lanes (`v = -17.90`, `Â±0.26 m` ->
++    //       `-18.11..-17.69` facing west stalls `-16.45 Â± 0.72`; `v = -25.10`, `Â±0.26 m` ->
++    //       `-25.31..-24.89` facing east stalls `-26.55 Â± 0.72`; `MarketCounter`, zero counter clipping).
+@@ -2091 +2091 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
+-        // East bayfront cross-passages through the 2 café-clear central bay portals (`95.91, 104.84`).
++        // East bayfront cross-passages through the 2 cafÃ©-clear central bay portals (`95.91, 104.84`).
+@@ -2302 +2302 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
+-fn daily_walk_map(ground: &Ground, places: Option<Arc<eo_data::places::PlaceIndex>>) -> eo_sim::navigation::WalkMap {
++pub(crate) fn daily_walk_map(ground: &Ground, places: Option<Arc<eo_data::places::PlaceIndex>>) -> eo_sim::navigation::WalkMap {
+@@ -2305,0 +2306,2 @@ fn daily_walk_map(ground: &Ground, places: Option<Arc<eo_data::places::PlaceInde
++    let surface = ground.clone();
++    map.elevation = Some(Arc::new(move |p| surface.walker_ground_y(p[0], p[1])));
+@@ -2993,0 +2996 @@ struct LifeShared {
++    local_play: bool,
+@@ -3003,0 +3007,5 @@ struct LifeShared {
++    home_entries: home_stream::Feed,
++    home_leaves: home_leaf::Feed,
++    measured_chairs: meal_service::Chairs,
++    property_chairs: property_chairs::Snapshot,
++    meal_surveys: std::sync::Mutex<std::collections::BTreeMap<String, meal_service::Survey>>,
+@@ -3010,0 +3019 @@ impl Default for LifeShared {
++            local_play: false,
+@@ -3016,0 +3026,5 @@ impl Default for LifeShared {
++            home_entries: Default::default(),
++            home_leaves: Default::default(),
++            measured_chairs: Default::default(),
++            property_chairs: Default::default(),
++            meal_surveys: Default::default(),
+@@ -3202,0 +3217,2 @@ struct LifeContext {
++    resident_frame: Option<eo_data::Frame>,
++    resident_map: Option<String>,
+@@ -3203,0 +3220,3 @@ struct LifeContext {
++    local_play: bool,
++    /// The near street used by the simulation's traffic plan, never its far proxy.
++    drive_street: Option<Arc<eo_street::StreetWorld>>,
+@@ -3212,0 +3232 @@ struct LifeContext {
++    verified_market: Option<Arc<(eo_sim::venues::VenueLayout, Arc<eo_sim::venues::market::MarketFloor>)>>,
+@@ -3283,0 +3304 @@ pub struct AgentRuntime {
++    home_surveyor: Option<home_stream::Surveyor>,
+@@ -3302 +3323 @@ pub struct AgentRuntime {
+-    sim_rx: Option<Receiver<Result<(SimWorld, Arc<eo_sim::native::NativeSource>), String>>>,
++    sim_rx: Option<Receiver<SimulationBuild>>,
+@@ -3444,0 +3466 @@ pub struct AgentRuntime {
++    verified_market: Option<Arc<(eo_sim::venues::VenueLayout, Arc<eo_sim::venues::market::MarketFloor>)>>,
+@@ -3622 +3644 @@ fn portrait_hand_rows(
+-        || inst.rig_info[1] as usize != eo_agents::pose_pool::LIVE_POSE_JOINTS
++        || !eo_agents::valid_live_palette_count(inst.rig_info[1])
+@@ -3664 +3686 @@ fn portrait_uploaded_wrist(
+-    if hero.rig_info[1] as usize != LIVE_POSE_JOINTS || bind.len() != LIVE_POSE_JOINTS {
++    if !eo_agents::valid_live_palette_count(hero.rig_info[1]) || bind.len() != LIVE_POSE_JOINTS {
+@@ -4029,0 +4052,2 @@ pub(crate) struct LibraryRecipe {
++    resident_cast: std::result::Result<Option<resident_cast::Selection>, String>,
++    metahuman_crowd: Option<crate::quality::ActorSource>,
+@@ -4046,0 +4071,2 @@ impl LibraryRecipe {
++        let selection = self.resident_cast.as_ref().map_err(|e| anyhow::anyhow!("resident cast: {e}"))?;
++        let crowd = self.metahuman_crowd.as_ref().map(|source| source.checked_crowd_root(&self.repo)).transpose()?;
+@@ -4063 +4089 @@ impl LibraryRecipe {
+-                    lib.with_metahuman_fit(&root, &dir)
++                    resident_cast::install(lib, &root, &dir, &self.opts.npc, selection.as_ref())
+@@ -4068,0 +4095,11 @@ impl LibraryRecipe {
++            if let Some(root) = crowd {
++                lib = lib.with_metahuman_crowd(&root)
++                    .map_err(|err| anyhow::anyhow!("--metahuman-crowd {}: {err:#}", root.display()))?;
++                let cast = lib.meta.metahuman_actor.as_ref().context("missing installed crowd")?;
++                eprintln!("startup: MetaHuman crowd {} targets, {} looks, manifest {}",
++                    cast.target_count(), cast.models.len(), cast.manifest_sha256);
++            }
++            if meal_service::price().is_some() {
++                eo_agents::props::meal::install(&mut lib)
++                    .context("insufficient mesh capacity for resident table service")?;
++            }
+@@ -4180 +4217 @@ impl AgentRuntime {
+-        Self::start_mode(world, args, focus, false, workshop, None)
++        Self::start_mode(world, args, focus, false, false, workshop, None)
+@@ -4184 +4221,3 @@ impl AgentRuntime {
+-        Self::start_play_with_parking(world, args, focus, model, coupe_textures, coupe_optics, None, None)
++        // Offscreen play and physics replay share the renderer entry point.
++        // Neither can acquire a local player's resident file.
++        Self::start_play_mode(world, args, focus, model, coupe_textures, coupe_optics, None, None, false)
+@@ -4192,0 +4232,10 @@ impl AgentRuntime {
++        Self::start_play_mode(world,args,focus,model,coupe_textures,coupe_optics,parked_start,original_starter,!args.bench)
++    }
++
++    fn start_play_mode(
++        world: &World, args: &Args, focus: [f64; 3], model: eo_player::vehicle::VehicleModel,
++        coupe_textures: bool, coupe_optics: bool,
++        parked_start: Option<(std::sync::Weak<eo_sim::stalls::ParkedStart>, usize, (u32, u32))>,
++        original_starter: Option<(usize, (u32, u32))>,
++        local_play: bool,
++    ) -> Result<Self> {
+@@ -4199 +4248 @@ impl AgentRuntime {
+-        let mut runtime = Self::start_mode(world, args, focus, false, coupe, lease.clone());
++        let mut runtime = Self::start_mode(world, args, focus, false, local_play, coupe, lease.clone());
+@@ -4215 +4264 @@ impl AgentRuntime {
+-        Self::start_mode(world, args, [0.0; 3], true, None, None)
++        Self::start_mode(world, args, [0.0; 3], true, false, None, None)
+@@ -4244 +4292,0 @@ impl AgentRuntime {
+-                let surface = ground.clone();
+@@ -4247 +4294,0 @@ impl AgentRuntime {
+-                map.elevation = Some(Arc::new(move |p| surface.walker_ground_y(p[0], p[1])));
+@@ -4364,0 +4412 @@ impl AgentRuntime {
++            verified_market: None,
+@@ -4365,0 +4414 @@ impl AgentRuntime {
++            home_surveyor: None,
+@@ -4399 +4448 @@ impl AgentRuntime {
+-    fn start_mode(world: &World, args: &Args, focus: [f64; 3], remote_mode: bool, coupe: Option<eo_agents::library::local_coupe::LocalCoupe>, parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>) -> Self {
++    fn start_mode(world: &World, args: &Args, focus: [f64; 3], remote_mode: bool, local_play: bool, coupe: Option<eo_agents::library::local_coupe::LocalCoupe>, parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>) -> Self {
+@@ -4403,0 +4453,40 @@ impl AgentRuntime {
++        if local_play && !remote_mode && !opts.crowd {
++            if let Some(shared) = Arc::get_mut(&mut rt.life_shared) {
++                shared.local_play = true;
++            }
++            if opts.on && opts.npc.daily && opts.npc.llm_mind {
++                let (surfaces, market) = planning::local_sites();
++                if surfaces && let Some(map) = rt.walk_map.as_mut().and_then(Arc::get_mut) {
++                    daily_support::attach(&rt.ground, map);
++                }
++                if market && let Some(shop) = world.supermarket.as_ref() {
++                    let binding = shop.verified_venue().and_then(|v| {
++                        let catalog = rt.places.as_deref().ok_or_else(|| anyhow::anyhow!("no resident catalog"))?;
++                        Ok((daily_support::market_address(catalog, &v)?, (v, shop.verified_floor()?)))
++                    });
++                    match binding {
++                        Ok((catalog, layout)) => {
++                            if let Some(map) = rt.walk_map.as_mut().and_then(Arc::get_mut) {
++                                let places = Arc::new(catalog);
++                                map.places = Some(places.clone());
++                                rt.places = Some(places);
++                                rt.verified_market = Some(Arc::new(layout));
++                            } else {
++                                eprintln!("Bay Market requires a private resident walk map");
++                                rt.supermarket_floor = None;
++                            }
++                        }
++                        Err(error) => {
++                            eprintln!("Bay Market is unavailable to the local resident simulation: {error:#}");
++                            rt.supermarket_floor = None;
++                        }
++                    }
++                }
++                // Preserve other verified venue changes on every residential restart.
++                if opts.npc.routines && opts.npc.behavior && planning::observe_homes()
++                    && let Some(catalog) = rt.places.clone()
++                {
++                    rt.home_surveyor = Some(home_stream::Surveyor::start(world, catalog));
++                }
++            }
++        }
+@@ -4465 +4554,12 @@ impl AgentRuntime {
+-        let recipe = LibraryRecipe { repo, cache, people, cook, opts, player_spec, metahuman_actor: args.metahuman_actor.clone(), metahuman_fit: args.metahuman_fit.clone(), test_character, coupe, rail_ground: rt.ground.clone() };
++        let recipe = LibraryRecipe {
++            repo, cache, people, cook, opts, player_spec,
++            metahuman_actor: args.metahuman_actor.clone(),
++            metahuman_fit: args.metahuman_fit.clone(),
++            resident_cast: if local_play && !remote_mode && !opts.crowd {
++                resident_cast::selection(&opts.npc, args.metahuman_actor.is_some(),
++                    args.metahuman_fit.is_some(), args.metahuman_crowd.is_some())
++                    .map_err(|e| format!("{e:#}"))
++            } else { Ok(None) },
++            metahuman_crowd: args.metahuman_crowd.clone(),
++            test_character, coupe, rail_ground: rt.ground.clone(),
++        };
+@@ -4575 +4675,6 @@ impl AgentRuntime {
+-        LifeContext { lab_replay: self.life_shared.lab_replay, parked_start: self.life_shared.parked_start.clone(), walk_map: self.walk_map.clone(), npc: self.opts.npc, places: self.places.clone(), paths: self.paths.clone(), beaver_door: self.beaver_door, supermarket_floor: self.supermarket_floor, hour: self.life_hour, rain_intensity, dog_spots: self.dog_spots.clone(), dog_ground: self.dog_ground.clone() }
++        let drive_street = match &self.ground {
++            Ground::Street(sw) if self.life_shared.local_play && self.opts.npc.vehicles
++                && (traffic_street_plan_on() || sw.o.streetscape) => Some(Arc::clone(sw)),
++            _ => None,
++        };
++        LifeContext { resident_frame: None, resident_map: None, lab_replay: self.life_shared.lab_replay, local_play:self.life_shared.local_play, drive_street, parked_start: self.life_shared.parked_start.clone(), walk_map: self.walk_map.clone(), npc: self.opts.npc, places: self.places.clone(), paths: self.paths.clone(), beaver_door: self.beaver_door, supermarket_floor: self.supermarket_floor, verified_market: self.verified_market.clone(), hour: self.life_hour, rain_intensity, dog_spots: self.dog_spots.clone(), dog_ground: self.dog_ground.clone() }
+@@ -4846,2 +4951,2 @@ impl AgentRuntime {
+-    pub fn open_shop(&self, e: &eo_render::enterable::KitEntry, items: Option<&crate::house_items::HouseItems>) {
+-        if let (Some(mut v), Ok(mut shops)) = (crate::shops::venue(e), self.life_shared.shops.lock())
++    pub fn open_shop(&self, e: &Arc<eo_render::enterable::KitEntry>, items: Option<&crate::house_items::HouseItems>) {
++        if let (Some(mut v), Ok(mut shops)) = (crate::shops::fitted_venue(e, items), self.life_shared.shops.lock())
+@@ -4852,0 +4958,23 @@ impl AgentRuntime {
++                if v.cafe.is_some() && meal_service::price().is_some()
++                    && let Ok(mut surveys) = self.life_shared.meal_surveys.lock()
++                {
++                    let staffed = v.slots.iter().any(|s| s.kind == eo_sim::venues::SmartSlotKind::CafeCounter);
++                    let fitted = if staffed {
++                        meal_service::floor::fit(e, items, &mut v)
++                    } else {
++                        Ok(())
++                    };
++                    match fitted {
++                        Ok(()) => {
++                            if self.life_shared.local_play && !self.life_shared.lab_replay && planning::chair_aisles() {
++                                self.life_shared.measured_chairs.scan(e, items, &v);
++                                if property_package::requested() { self.life_shared.property_chairs.prepare(e); }
++                            }
++                            surveys.insert(v.building_id.clone(), meal_service::survey(e, items, &v));
++                        }
++                        Err(reason) => {
++                            surveys.remove(&v.building_id);
++                            eprintln!("NPC table service unavailable in {}: {reason}", v.building_id);
++                        }
++                    }
++                }
+@@ -4857,0 +4986,18 @@ impl AgentRuntime {
++    pub(crate) fn observes_private_homes(&self) -> bool {
++        self.home_surveyor.is_some()
++    }
++
++    pub(crate) fn withdraw_private_doors(&self) {
++        self.life_shared.home_leaves.withdraw();
++        self.life_shared.property_chairs.withdraw();
++    }
++
++    pub(crate) fn observe_private_doors(&mut self, doors: &mut crate::kit_doors::KitDoors) {
++        self.life_shared.measured_chairs.observe(doors);
++        if property_package::requested() { self.life_shared.property_chairs.observe(doors); }
++        if let (Some(survey), Some(places)) = (&mut self.home_surveyor, self.places.as_deref()) {
++            survey.update(doors, places, &self.life_shared.home_entries);
++            self.life_shared.home_leaves.observe(doors);
++        }
++    }
++
+@@ -4960 +5106,9 @@ impl AgentRuntime {
+-        retire_sim(self.sim.take());
++        // Only interactive planner builds can own a resident archive. Give
++        // their replacement builder the old owner, including an unfinished
++        // build, so that a rapid restart cannot race its own file lock.
++        let previous = if self.life_shared.local_play && self.opts.npc.llm_mind {
++            Some((self.sim.take(), self.sim_rx.take()))
++        } else {
++            retire_sim(self.sim.take());
++            None
++        };
+@@ -4973 +5127,8 @@ impl AgentRuntime {
+-        let life_ctx = self.life_context();
++        let mut life_ctx = self.life_context();
++        life_ctx.resident_frame = Some(eo_data::Frame::from_meta(&world.city.meta));
++        life_ctx.resident_map = world.city.meta.resident_map_id.clone();
++        let cast = self.recipe.as_ref().and_then(|r| r.resident_cast.as_ref().ok()).cloned().flatten();
++        let addresses = self.home_surveyor.as_mut().map(|survey| {
++            survey.suspend();
++            survey.prepare.clone()
++        });
+@@ -5003 +5164,2 @@ impl AgentRuntime {
+-                let r = (|| -> Result<(SimWorld, Arc<eo_sim::native::NativeSource>)> {
++                let retirement_error = previous.and_then(|(active, loading)| retire_before_reopen(active, loading));
++                let r = (|| -> Result<_> {
+@@ -5126 +5288,36 @@ impl AgentRuntime {
+-                    let mut w = build_sim(&source, focus, density, crowd, traffic_density, corridors, WARMUP_STEPS, &life_ctx);
++                    let cfg = region_config(density, crowd, traffic_density, life_ctx.npc);
++                    let mut addresses = addresses;
++                    let original = addresses.as_ref().map(|p| p.original.clone()).or_else(||life_ctx.places.clone());
++                    let start = match original {
++                        Some(baseline) => live_map::prepare(&mut life_ctx, &baseline, cfg.seed_int, crowd)?,
++                        None => None,
++                    };
++                    if let Some(init) = &start {
++                        if let Some(p) = addresses.as_mut() { p.original = init.catalog.clone(); }
++                        life_ctx.places = Some(init.catalog.clone());
++                        if let Some(map) = &mut life_ctx.walk_map {
++                            Arc::make_mut(map).places = Some(init.catalog.clone());
++                        }
++                    }
++                    if let Some(addresses) = addresses {
++                        addresses.before_population(&mut life_ctx, focus);
++                    }
++                    let (mut w, archive_error) = build_with_map(&source, focus, density, crowd, cfg, corridors, WARMUP_STEPS, &life_ctx, start);
++                    if let Some(ref message) = archive_error
++                        && (property_package::requested() || life_ctx.resident_map.is_some())
++                    {
++                        anyhow::bail!("declined controlled resident startup: {message}");
++                    }
++                    if let Some(selection) = cast {
++                        let result = w.regions.first().and_then(|r| r.life.as_ref())
++                            .context("resident cast requires active daily life")
++                            .and_then(|life| resident_cast::validate_actors(life, &selection));
++                        if let Err(error) = result {
++                            for region in &mut w.regions {
++                                if let Some(life) = &mut region.life {
++                                    life.discard_resident_archive();
++                                }
++                            }
++                            return Err(error);
++                        }
++                    }
+@@ -5156 +5353 @@ impl AgentRuntime {
+-                    Ok((w, source))
++                    Ok((w, source, residents::ArchiveStartup { archive_error, retirement_error }))
+@@ -5269,0 +5467,2 @@ impl AgentRuntime {
++        let cycle = self.life_shared.local_play && lib.meta.bicycle.is_some()
++            && self.opts.npc.llm_mind && planning::cycle_presentation();
+@@ -5302,0 +5502,4 @@ impl AgentRuntime {
++        if feeder.hero.live_pose && self.life_shared.local_play && !self.life_shared.lab_replay && planning::chair_aisles() {
++            feeder.set_resident_chairs(self.life_shared.measured_chairs.feed.clone());
++        }
++        feeder.set_cycle_presentation(cycle && feeder.hero.live_pose);
+@@ -5776 +5979,11 @@ impl AgentRuntime {
+-                        Ok((w, src)) => {
++                        Ok((w, src, archive)) => {
++                            if let Some(map) = &w.net.walk_map
++                                && (self.home_surveyor.is_some() || w.regions.iter().any(|r|
++                                    r.life.as_ref().is_some_and(|life| life.has_initial_assignments())))
++                            {
++                                self.places = map.places.clone();
++                                self.walk_map = Some(map.clone());
++                                if let Some(survey) = &mut self.home_surveyor {
++                                    survey.installed(&self.life_shared.home_entries);
++                                }
++                            }
+@@ -5791 +6004 @@ impl AgentRuntime {
+-                            self.sim = Some(start_async(w, src, self.life_shared.clone(), self.opts.npc.vehicles));
++                            self.sim = Some(start_async(w, src, self.life_shared.clone(), self.opts.npc.vehicles, archive));
+@@ -6467 +6680 @@ impl AgentRuntime {
+-                            retire_sim(self.sim.replace(start_async(w, src, self.life_shared.clone(), self.opts.npc.vehicles)));
++                            retire_sim(self.sim.replace(start_async(w, src, self.life_shared.clone(), self.opts.npc.vehicles, Default::default())));
+@@ -6505 +6718 @@ impl AgentRuntime {
+-                let mut w = build_sim(&src, focus, density, Some(hour), car_density_on().then_some(hour), None, CUT_WARMUP_STEPS, &life_ctx);
++                let (mut w, _) = build_sim(&src, focus, density, Some(hour), car_density_on().then_some(hour), None, CUT_WARMUP_STEPS, &life_ctx);
+@@ -6635 +6848 @@ impl AgentRuntime {
+-    #[cfg(unix)]
++    #[cfg(any(unix, windows))]
+@@ -7365 +7578,7 @@ fn life_venues(ctx: &LifeContext) -> eo_sim::venues::VenueRegistry {
+-    if let Some(floor_y) = ctx.supermarket_floor {
++    if let Some(layout) = ctx.verified_market.as_ref().filter(|_| ctx.local_play && !ctx.lab_replay) {
++        let registered = venues.register_surveyed_market(layout.0.clone(), layout.1.clone());
++        if !registered.is_some_and(|id| venues.require_market_staff(id)) {
++            eprintln!("No clear, staffed layout in the verified market");
++            venues = eo_sim::venues::VenueRegistry::new();
++        }
++    } else if let Some(floor_y) = ctx.supermarket_floor {
+@@ -7378 +7597 @@ fn life_venues(ctx: &LifeContext) -> eo_sim::venues::VenueRegistry {
+-fn build_sim(source: &eo_sim::native::NativeSource, focus: [f64; 3], density: u32, crowd: Option<f64>, traffic: Option<f64>, corridors: Option<eo_sim::corridor::Corridors>, steps: usize, life: &LifeContext) -> SimWorld {
++fn build_sim(source: &eo_sim::native::NativeSource, focus: [f64; 3], density: u32, crowd: Option<f64>, traffic: Option<f64>, corridors: Option<eo_sim::corridor::Corridors>, steps: usize, life: &LifeContext) -> (SimWorld, Option<String>) {
+@@ -7385 +7604,7 @@ fn build_sim(source: &eo_sim::native::NativeSource, focus: [f64; 3], density: u3
+-fn build_sim_with(source: &eo_sim::native::NativeSource, focus: [f64; 3], density: u32, crowd: Option<f64>, mut cfg: RegionConfig, corridors: Option<eo_sim::corridor::Corridors>, steps: usize, life: &LifeContext) -> SimWorld {
++fn build_sim_with(source: &eo_sim::native::NativeSource, focus: [f64; 3], density: u32, crowd: Option<f64>, cfg: RegionConfig, corridors: Option<eo_sim::corridor::Corridors>, steps: usize, life: &LifeContext) -> (SimWorld, Option<String>) {
++    build_with_map(source, focus, density, crowd, cfg, corridors, steps, life, None)
++}
++
++#[allow(clippy::too_many_arguments)]
++fn build_with_map(source: &eo_sim::native::NativeSource, focus: [f64; 3], density: u32, crowd: Option<f64>, mut cfg: RegionConfig, corridors: Option<eo_sim::corridor::Corridors>, steps: usize, life: &LifeContext, mut start:Option<live_map::Start>) -> (SimWorld, Option<String>) {
++    let mut archive_error = None;
+@@ -7413,9 +7638,13 @@ fn build_sim_with(source: &eo_sim::native::NativeSource, focus: [f64; 3], densit
+-        let mut stalls = eo_sim::stalls::StallRegistry::new(dims)
+-            .with_parked_start(life.parked_start.clone());
+-        if life.npc.vehicles {
+-            if let Some(pw) = crate::props::global_props_world() {
+-                let inputs = props_stall_inputs(&pw, [focus[0], focus[1]], PROPS_STALL_RADIUS_M, dims.curb_width_m);
+-                stalls.ingest_stalls(&w.net, &inputs);
+-            }
+-            if stalls.is_empty() {
+-                stalls.synthesize_from_network(&w.net, &[]);
++        let cohort = (life.local_play && !life.lab_replay && crowd.is_none())
++            .then(|| planning::driving_cohort(life.npc)).flatten();
++        let initial_stalls = |vehicles: bool| {
++            let mut stalls = eo_sim::stalls::StallRegistry::new(dims)
++                .with_parked_start(life.parked_start.clone());
++            if vehicles {
++                if let Some(pw) = crate::props::global_props_world() {
++                    let inputs = props_stall_inputs(&pw, [focus[0], focus[1]], PROPS_STALL_RADIUS_M, dims.curb_width_m);
++                    stalls.ingest_stalls(&w.net, &inputs);
++                }
++                if stalls.is_empty() && cohort.is_none() {
++                    stalls.synthesize_from_network(&w.net, &[]);
++                }
+@@ -7423 +7652,3 @@ fn build_sim_with(source: &eo_sim::native::NativeSource, focus: [f64; 3], densit
+-        }
++            stalls
++        };
++        let stalls = initial_stalls(life.npc.vehicles);
+@@ -7425,2 +7656,40 @@ fn build_sim_with(source: &eo_sim::native::NativeSource, focus: [f64; 3], densit
+-        r.enable_life(&w.net, places, stalls, life_venues(life), resident_count);
+-        if life.npc.llm_mind && let Some(sim) = r.life.as_mut() {
++        let street = life.drive_street.as_ref().filter(|_| {
++            cohort.as_ref().is_some_and(|ids| !ids.is_empty())
++                && stalls.has_ingested_stalls() && r.cfg.vehicle_pool != 0
++                && w.net.walk_map.as_ref().is_some_and(|m| m.sidewalk.is_some())
++                && stalls.all().iter().any(|s| w.net.lanes.get(s.lane as usize)
++                    .is_some_and(|l| l.alive && l.level == 0 && l.surface_at(s.lane_arc).is_some_and(f64::is_finite)))
++        });
++        if cohort.is_some() {
++            r.cfg.npc_vehicles = street.is_some();
++        }
++        // Region normally populates immediately. For surveyed driving, install
++        // the native probes before the first resident can leave a doorway.
++        let tags = property_package::requested() && life.local_play && !life.lab_replay && crowd.is_none();
++        let initial_count = if street.is_some() || start.is_some() || tags { 0 } else { resident_count };
++        r.enable_life(&w.net, places, stalls, life_venues(life), initial_count);
++        if let Some(street) = street && let Some(sim) = r.life.as_mut() {
++            if let Err(error) = planning::install_driving(sim, street) {
++                eprintln!("NPC surveyed parking unavailable: {error:#}");
++                sim.enable_vehicles = false;
++                r.cfg.npc_vehicles = false;
++            }
++        }
++        if initial_count == 0 && let Some(sim) = r.life.as_mut() {
++            let result = (|| -> anyhow::Result<()> {
++                if let Some(start) = &mut start { start.arm(sim)?; }
++                sim.populate_near(&w.net, [focus[0], focus[1]], 400., resident_count, r.cfg.hour);
++                if tags {
++                    let (_, _, world) = planning::day_profile()?;
++                    let scope = eo_sim::property::Scope {
++                        map: life.resident_map.as_deref().unwrap_or("sf").to_owned(),
++                        world, seed: sim.seed,
++                    };
++                    let repo = &life.paths.as_ref().context("missing property repository")?.repo_root;
++                    property_package::install(sim, repo, &scope)?;
++                }
++                Ok(())
++            })();
++            if let Err(error) = result { archive_error = Some(format!("{error:#}")); }
++        }
++        if archive_error.is_none() && life.npc.llm_mind && let Some(sim) = r.life.as_mut() {
+@@ -7430,0 +7700,20 @@ fn build_sim_with(source: &eo_sim::native::NativeSource, focus: [f64; 3], densit
++                if life.local_play && crowd.is_none() && sim.enable_routines && sim.enable_behavior {
++                    let hero = life.npc.any_hero();
++                    let prop_root = life.paths.as_ref().filter(|_| hero && life.npc.props)
++                        .map(|p| p.repo_root.as_path());
++                    if let Err(e) = planning::open_day(sim, &w.net, w.time, hero, prop_root, life.resident_frame, life.resident_map.as_deref()) {
++                        eprintln!("NPC memory unavailable for this cohort, preserving existing save: {e:#}");
++                        archive_error = Some(format!("{e:#}"));
++                    } else if let (Some(street), Some(ids)) = (street, cohort.as_deref()) {
++                        daily_support::warm_parking(street, sim, ids);
++                    }
++                }
++            }
++        }
++        if archive_error.is_none() && let Some(start) = start.take()
++            && let Some(sim) = &mut r.life
++        {
++            let mut start = start;
++            if let Err(e) = start.publish(sim) {
++                sim.discard_resident_archive();
++                archive_error = Some(format!("{e:#}"));
+@@ -7432,0 +7722,17 @@ fn build_sim_with(source: &eo_sim::native::NativeSource, focus: [f64; 3], densit
++        if archive_error.is_none() && life.local_play && crowd.is_none() && !life.lab_replay
++            && let Some(sim) = &r.life
++            && let Err(e) = property_roster::export(sim, life.resident_map.as_deref(),
++                life.paths.as_ref().map(|p| p.repo_root.as_path()))
++        {
++            eprintln!("NPC roster export failed, no existing file was replaced: {e:#}");
++        }
++        // A save can pass validation before a feature fails. Retiring only
++        // the writer would leave unsaved balances or half-enabled choices
++        // active. Rebuild from the original inputs before any warmup step.
++        if archive_error.is_some() {
++            if cohort.is_some() { r.cfg.npc_vehicles = false; }
++            let places = life.places.clone().unwrap_or_default();
++            let stalls = initial_stalls(r.cfg.npc_vehicles);
++            r.enable_life(&w.net, places, stalls, life_venues(life), resident_count);
++            if let Some(sim) = &mut r.life { planning::start(sim); }
++        }
+@@ -7457 +7763,29 @@ fn build_sim_with(source: &eo_sim::native::NativeSource, focus: [f64; 3], densit
+-    w
++    (w, archive_error)
++}
++
++type SimulationBuild = Result<(SimWorld, Arc<eo_sim::native::NativeSource>, residents::ArchiveStartup), String>;
++
++/// Only the background builder calls this. A running simulation publishes
++/// its last settled state on retirement. An uninstalled build must release
++/// its writer without replacing that state with a warmup-only snapshot.
++fn retire_before_reopen(active: Option<AsyncSim>, loading: Option<Receiver<SimulationBuild>>) -> Option<String> {
++    let mut failure = None;
++    if let Some(active) = active {
++        let mut world = active.stop();
++        for region in &mut world.regions {
++            if let Some(life) = &mut region.life && let Err(e) = life.finish_resident_archive() {
++                eprintln!("NPC retirement kept the previous resident save: {e:#}");
++                failure = Some(format!("{e:#}"));
++            }
++        }
++    }
++    if let Some(rx) = loading && let Ok(Ok((mut world, _, startup))) = rx.recv() {
++        // A second restart can supersede the first before any diagnostic frame.
++        failure = failure.or(startup.retirement_error);
++        for region in &mut world.regions {
++            if let Some(life) = &mut region.life {
++                life.discard_resident_archive();
++            }
++        }
++    }
++    failure
+@@ -7474 +7808 @@ fn retire_sim(old: Option<AsyncSim>) {
+-fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared: Arc<LifeShared>, ingest_props_stalls: bool) -> AsyncSim {
++fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared: Arc<LifeShared>, ingest_props_stalls: bool, archive: residents::ArchiveStartup) -> AsyncSim {
+@@ -7484 +7818 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
+-    let mut monitor = residents::Monitor::default();
++    let mut monitor = residents::Monitor::with_archive(archive);
+@@ -7485,0 +7820,3 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
++    let mut observed_homes = home_stream::Bound::default();
++    let mut private_leaves = home_leaf::Bound::default();
++    let mut property_survey = property_survey::Worker::default();
+@@ -7498,0 +7836,5 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
++            if !replay && life_shared.local_play && tiles != (0, 0)
++                && let Some(life) = w.regions.first_mut().and_then(|region|region.life.as_mut())
++            {
++                life.refresh_resident_lounges();
++            }
+@@ -7525,0 +7868,4 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
++                if !replay && life_shared.local_play {
++                    observed_homes.sync(life, &life_shared.home_entries);
++                    private_leaves.sync(life, &life_shared.home_leaves, observed_homes.active(), w.time);
++                }
+@@ -7533,2 +7879,22 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
+-                for s in shops.iter().filter(|s| !life.venues.all().iter().any(|v| v.building_id == s.building_id)).cloned().collect::<Vec<_>>() {
+-                    life.venues.register(s);
++                let had_service = life.enable_cafe_life;
++                let prior_rooms = life.venues.len();
++                for shop in shops.iter() {
++                    // Respect the registry's map key aliases. Replacing a live
++                    // room would discard occupied seats and worker claims.
++                    if life.venues.by_building(&shop.building_id).is_some() {
++                        continue;
++                    }
++                    let s = shop.clone();
++                    let dining = meal_service::price().and_then(|price| {
++                        let survey = life_shared.meal_surveys.lock().ok()?.get(&s.building_id)?.clone();
++                        Some((price, survey))
++                    });
++                    let venue = life.venues.register(s);
++                    if let Some((price, survey)) = dining {
++                        let mut audit = meal_service::register(life, venue, survey, price);
++                        if audit.chair_aisles_registered > 0 && let Some(room) = life.venues.get_mut(venue) {
++                            audit.measured_surfaces = life_shared.measured_chairs.install(room);
++                        }
++                        eprintln!("resident table service at venue {venue} {audit:?}");
++                    }
++                    life.refresh_resident_meal_venue(venue);
+@@ -7537,0 +7904,12 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
++                if life.property_registry().is_some() && let Err(error) = life_shared.property_chairs.update(life) {
++                    eprintln!("resident property contacts unavailable: {error:#}");
++                }
++                // Reading and cooking a map happen off the simulation thread.
++                // A survey cannot inject a walking purpose or a restaurant order.
++                if !replay && life_shared.local_play && life.property_registry().is_some()
++                    && let Some(packet) = property_survey.update(life, &life_shared.property_chairs)
++                {
++                    life.present_spatial_tables(packet.map.clone(), packet.venue, packet.destinations.clone());
++                } else {
++                    life.withdraw_spatial_tables();
++                }
+@@ -7557,0 +7936,8 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
++                // The monitor applies the initial café control here. A room
++                // arriving before it must still receive its first eligibility
++                // check, including when the control is reenabled mid-day.
++                for slot in residents::lounge_notifications(
++                    had_service, life.enable_cafe_life, prior_rooms, life.venues.len(),
++                ) {
++                    life.refresh_resident_lounge(slot as eo_sim::venues::VenueId);
++                }
+@@ -7559 +7945 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
+-                    for v in life.venues.all().iter().filter(|v| v.cafe.is_some()) {
++                    for v in life.venues.all().iter().filter(|v| v.kind == eo_sim::venues::VenueKind::Cafe) {
+@@ -8428,0 +8815,8 @@ mod tests {
++    mod site_mesh;
++    mod site_binding;
++    mod site_resident;
++    mod site_props;
++    mod site_probe;
++    mod site_scan;
++    mod site_walk;
++
+@@ -8506,0 +8901,19 @@ mod tests {
++            // Sample the actual ground up to the door. Include the change
++            // onto the threshold, not the ground buried below the room.
++            let elevation = walk_map.elevation.as_ref().unwrap();
++            let levels: [f64; 24] = std::array::from_fn(|i| {
++                let t = i as f64 / 24.;
++                elevation(std::array::from_fn(|j| outside[j] + (door[j] - outside[j]) * t))
++            });
++            let step = levels.windows(2).map(|pair| (pair[0] - pair[1]).abs())
++                .chain([(levels[23] - entry.sill).abs()]).fold(0.0, f64::max);
++            eprintln!(
++                "{id} threshold {door:?}, approach {:.5}, last paving {:.5}, sill {:.5}, floor {:.5}, peak rise {step:.5} m",
++                levels[0], levels[23], entry.sill, v.floor_y
++            );
++            if !levels.iter().all(|y| y.is_finite()) || (v.floor_y - entry.sill).abs() >= 0.01
++                || step > eo_player::tuning::capsule::MAX_STEP_HEIGHT_M
++            {
++                failures.push(format!("{id}: invalid grade or unwalkable step {step:.5} m at the entrance"));
++            }
++            check_shop_approach(&entry, &street, outside, door, &mut failures);
+@@ -8536,0 +8950,57 @@ mod tests {
++    /// Refuse a gap along the far side of a leaf even if the centreline
++    /// happens to land on a paving triangle. A raised support over open
++    /// terrain must be the same surface a player's capsule can stand on.
++    fn check_shop_approach(
++        entry: &eo_render::enterable::KitEntry,
++        street: &eo_street::StreetWorld,
++        outside: [f64; 2],
++        door: [f64; 2],
++        failures: &mut Vec<String>,
++    ) {
++        use eo_player::tuning::capsule::{MAX_STEP_HEIGHT_M, RADIUS_M};
++        let u = entry.door.basis.u;
++        let half = (entry.leaf_half[0] - RADIUS_M).max(0.);
++        let above_floor = |x: f64, z: f64, y: f64| {
++            entry.walk.iter().any(|t| {
++                if !t.iter().all(|v| (v[1] - y).abs() < 1e-6) {
++                    return false;
++                }
++                let side = |a: [f64; 3], b: [f64; 3]| (b[0] - a[0]) * (z - a[2]) - (b[2] - a[2]) * (x - a[0]);
++                let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
++                s.iter().sum::<f64>().abs() > 1e-9
++                    && (s.iter().all(|&v| v >= -1e-8) || s.iter().all(|&v| v <= 1e-8))
++            })
++        };
++        let mut peak = 0.0_f64;
++        let mut bridged = 0;
++        for lateral in [-half, -half * 0.5, 0., half * 0.5, half] {
++            let mut previous = entry.sill;
++            for i in 0..=240 {
++                let f = i as f64 / 240.;
++                let [x, z]: [f64; 2] =
++                    std::array::from_fn(|k| door[k] + (outside[k] - door[k]) * f + u[k] * lateral);
++                let y = street.walker_surface_at(x, z);
++                peak = peak.max((y - previous).abs());
++                if !y.is_finite() || peak > MAX_STEP_HEIGHT_M {
++                    failures.push(format!("{}: step {peak:.4} near ({x:.4}, {z:.4})", entry.id));
++                    return;
++                }
++                if y > street.surface_at(x, z, None) + 1e-6 && (y - entry.sill).abs() < 1e-6 {
++                    if !above_floor(x, z, y) {
++                        failures.push(format!(
++                            "{}: no matching player floor at ({x:.4}, {y:.4}, {z:.4})",
++                            entry.id
++                        ));
++                        return;
++                    }
++                    bridged += 1;
++                }
++                previous = y;
++            }
++        }
++        eprintln!(
++            "{} across the opening: peak {peak:.5} m, {bridged} landing samples",
++            entry.id
++        );
++    }
++
+@@ -8554,0 +9025,7 @@ mod tests {
++        let centre = venues.get(vid).unwrap().door_center;
++        let outward = [focus[0] - centre[0], focus[1] - centre[2]];
++        let elevation = net.walk_map.as_ref().unwrap().elevation.as_ref().unwrap();
++        let mut previous = std::collections::BTreeMap::<u32, (usize, f64, f64, bool)>::new();
++        let mut crossings = std::collections::BTreeMap::<u32, [u32; 2]>::new();
++        let mut peak_step = 0.0_f64;
++        let mut peak_height_switch = 0.0_f64;
+@@ -8604,0 +9082,23 @@ mod tests {
++            // Follow the same identity across the transition, even after
++            // the customer has ceased to be an active shop visitor.
++            for c in life.citizens.iter().filter(|c| c.materialized) {
++                let dx = c.pos[0] - centre[0];
++                let dz = c.pos[1] - centre[2];
++                if dx * dx + dz * dz > 2.0 * 2.0 { continue; }
++                let depth = dx * outward[0] + dz * outward[1];
++                let supported = c.y.is_finite();
++                let y = if supported { c.y } else { elevation(c.pos) };
++                assert!(y.is_finite(), "no ground under resident {}", c.id);
++                if let Some((prior, d, last, was_supported)) = previous.insert(c.id, (frame, depth, y, supported))
++                    && prior + 1 == frame
++                {
++                    let delta = (last - y).abs();
++                    if (depth >= 0.) != (d >= 0.) {
++                        crossings.entry(c.id).or_default()[usize::from(depth >= 0.)] += 1;
++                    }
++                    if supported != was_supported {
++                        peak_height_switch = peak_height_switch.max(delta);
++                    }
++                    peak_step = peak_step.max(delta);
++                }
++            }
+@@ -8653,0 +9154,9 @@ mod tests {
++        eprintln!("{} crossings in/out {crossings:?}, max adjacent height change {peak_step:.6} m, source switch {peak_height_switch:.6} m", entry.id);
++        if peak_step > eo_player::tuning::capsule::MAX_STEP_HEIGHT_M {
++            failures.push(format!("{}: unwalkable resident height change {peak_step:.5} m", entry.id));
++        }
++        if let Some((guest, _)) = exited
++            && !crossings.get(&guest).is_some_and(|ways| ways.iter().all(|&n| n > 0))
++        {
++            failures.push(format!("{}: guest {guest} did not cross the real threshold in both directions", entry.id));
++        }
+@@ -8766,8 +9275,2 @@ mod tests {
+-    #[test]
+-    fn metahuman_actor_play_preserves_the_cast_and_binds_one_walker() {
+-        let set = eo_data::external::METAHUMAN_ACTOR;
+-        let Some(dir) = set.root().filter(|p| set.from_env() || p.exists()) else {
+-            eprintln!("skipping the optional single-actor pack");
+-            return;
+-        };
+-        let mut raw = ["--play", "--human-generator", "--human-body", "--metahuman-actor",
++    fn metahuman_test_recipe(set: eo_data::external::Set, flag: &str) -> LibraryRecipe {
++        let mut raw = ["--play", "--human-generator", "--human-body", flag,
+@@ -8784 +9287 @@ mod tests {
+-        let recipe = LibraryRecipe {
++        LibraryRecipe {
+@@ -8802,0 +9306,2 @@ mod tests {
++            resident_cast: Ok(None),
++            metahuman_crowd: args.metahuman_crowd,
+@@ -8805,0 +9311,59 @@ mod tests {
++        }
++    }
++
++    #[test]
++    fn metahuman_crowd_recipe_reports_the_verified_cast_and_all_lods() {
++        let set = eo_agents::library::METAHUMAN_CROWD;
++        let Some(dir) = set.root().filter(|p| set.from_env() || p.exists()) else {
++            eprintln!("skipping the optional crowd pack");
++            return;
++        };
++        let recipe = metahuman_test_recipe(set, "--metahuman-crowd");
++        assert_eq!(recipe.metahuman_crowd.as_ref().unwrap().checked_crowd_root(&recipe.repo).unwrap(), dir);
++        assert!(recipe.metahuman_actor.is_none() && recipe.metahuman_fit.is_none());
++        let mut ordinary = recipe.clone();
++        ordinary.metahuman_crowd = None;
++        let base = ordinary.library(&Default::default()).unwrap();
++        assert!(crate::flags::crowd_registration(&base).is_none());
++        let library = recipe.library(&Default::default()).unwrap();
++        let cast = library.meta.metahuman_actor.as_ref().expect("requested crowd missing");
++        assert!(cast.portrait_model().is_none());
++        assert_eq!(library.meta.player_model, base.meta.player_model);
++        assert_eq!(cast.first_pool, base.meta.people_models.len());
++        assert_eq!(&library.meta.people_models[..cast.first_pool], base.meta.people_models.as_slice());
++        assert_eq!(&library.meta.people_models[cast.first_pool..], cast.models.as_slice());
++        let registration = crate::flags::crowd_registration(&library).unwrap();
++        let manifest = std::fs::read(dir.join("cast.json")).unwrap();
++        assert_eq!(registration["manifest_sha256"], eo_assets::glb::sha256_hex(&manifest));
++        assert_eq!(registration["target_count"], cast.target_count());
++        assert_eq!(registration["expression_source_sha256"].as_str(), cast.expression_source_sha256.as_deref());
++        let families = registration["identity_groups"].as_u64().unwrap();
++        assert!((1..=cast.target_count() as u64).contains(&families));
++        let rows = registration["looks"].as_array().unwrap();
++        assert_eq!(rows.len(), cast.models.len());
++        for (slot, row) in rows.iter().enumerate() {
++            assert_eq!(row["model"], cast.models[slot]);
++            assert_eq!(row["target_index"], cast.target_index(slot).unwrap());
++            assert_eq!(row["identity_group"], cast.identity_group(slot).unwrap());
++            let measured = cast.actor_bind(cast.models[slot]).is_some();
++            assert_eq!(row["measured_bind"], measured);
++            if measured {
++                assert_eq!(row["head_map_px"], 4096);
++                assert_eq!(row["body_map_px"], 2048);
++                assert_eq!(row["has_morphs"], true);
++                assert!(row["scalp_strands"].as_u64().is_some_and(|n| n > 0));
++                assert!(row["eye_overlay_triangles"].as_u64().is_some_and(|n| n > 0));
++            }
++            let lods = row["lod_triangles"].as_array().unwrap();
++            assert_eq!(lods.len(), 4);
++            assert!(lods.iter().all(|n| n.as_u64().is_some_and(|x| x > 0)));
++        }
++        eprintln!("native crowd registration {registration}");
++    }
++
++    #[test]
++    fn metahuman_actor_play_preserves_the_cast_and_binds_one_walker() {
++        let set = eo_data::external::METAHUMAN_ACTOR;
++        let Some(dir) = set.root().filter(|p| set.from_env() || p.exists()) else {
++            eprintln!("skipping the optional single-actor pack");
++            return;
+@@ -8806,0 +9371,2 @@ mod tests {
++        let recipe = metahuman_test_recipe(set, "--metahuman-actor");
++        let npc = recipe.opts.npc;
+@@ -9693,0 +10260 @@ mod tests {
++            home_surveyor: None,
+@@ -9797,0 +10365 @@ mod tests {
++            verified_market: None,
+@@ -9924,0 +10493,60 @@ mod tests {
++    fn resident_archive_reopens_after_retirement_without_committing_an_unseen_build() {
++        use eo_data::places::{DoorAnchor, Place, PlaceIndex, PlaceKind};
++        use eo_sim::standards::{SignalTiming, Standards, StreetDims};
++        let paths = eo_data::DataPaths::discover().unwrap();
++        let standards = Standards::load(&paths).unwrap();
++        let source = Arc::new(eo_sim::native::NativeSource::new(
++            eo_data::sim_source::SimSource { roads: vec![], signals: vec![] },
++            StreetDims::from_standards(&standards).unwrap(),
++            SignalTiming::from_standards(&standards).unwrap(),
++        ));
++        let place = |id, kind, pos| Place {
++            id, building_id: format!("archive-{id}"), name: String::new(), kind,
++            door: DoorAnchor { pos, normal: [0., 1.] }, centroid: pos,
++            residential_units: 1, storeys: 1, open_hours: [0., 24.],
++        };
++        let places = Arc::new(PlaceIndex::from_places(vec![
++            place(0, PlaceKind::Home, [0., 0.]),
++            place(1, PlaceKind::Workplace, [20., 0.]),
++        ]));
++        let path = std::env::temp_dir().join(format!(
++            "eo-resident-reopen-{}-{:?}.json", std::process::id(), std::thread::current().id()
++        ));
++        let open = || {
++            let mut world = SimWorld::new(source.new_network());
++            let mut cfg = RegionConfig::game_default(SEED_INT);
++            cfg.npc_routines = true;
++            cfg.npc_behavior = true;
++            cfg.npc_vehicles = false;
++            cfg.hour = 0.;
++            let mut region = Region::new(&world.net, 0, cfg, Focus { x: 0., z: 0., yaw: 0. });
++            region.enable_life(&world.net, places.clone(),
++                eo_sim::stalls::StallRegistry::new(eo_sim::stalls::ParkingDims::bundled().unwrap()),
++                eo_sim::venues::VenueRegistry::new(), 1);
++            let life = region.life.as_mut().unwrap();
++            life.enable_planner(eo_sim::world_mind::WorldMindConfig::with_endpoint(
++                "http://127.0.0.1:17838/v1/chat/completions",
++            )).unwrap();
++            life.open_resident_archive(&path, &[0], 0., 300.).unwrap();
++            world.regions.push(region);
++            world
++        };
++        let mut live = open();
++        assert!(live.regions[0].life.as_mut().unwrap().set_cafe_balance(0, 231));
++        assert!(retire_before_reopen(Some(AsyncSim::start(live)), None).is_none());
++        let mut unseen = open();
++        let life = unseen.regions[0].life.as_mut().unwrap();
++        assert_eq!(life.resident_balance_cents(0), Some(231));
++        assert!(life.set_cafe_balance(0, 905));
++        let (tx, rx) = std::sync::mpsc::channel();
++        assert!(tx.send(Ok((unseen, source.clone(), Default::default()))).is_ok());
++        assert!(retire_before_reopen(None, Some(rx)).is_none());
++        let mut reopened = open();
++        let life = reopened.regions[0].life.as_mut().unwrap();
++        assert_eq!(life.resident_balance_cents(0), Some(231));
++        life.discard_resident_archive();
++        std::fs::remove_file(&path).unwrap();
++        std::fs::remove_file(path.with_extension("json.lock")).unwrap();
++    }
++
++    #[test]
+@@ -10473 +11101 @@ mod tests {
+-        let w = build_sim(&src, focus, 1, Some(16.25), Some(16.25), None, WARMUP_STEPS, &LifeContext::default());
++        let (w, _) = build_sim(&src, focus, 1, Some(16.25), Some(16.25), None, WARMUP_STEPS, &LifeContext::default());
+@@ -10576 +11204 @@ mod tests {
+-        let life = LifeContext { lab_replay: false, parked_start: None, walk_map: None, npc, places: Some(places), paths: Some(paths.clone()), beaver_door: None, supermarket_floor: None, hour: 12.0, rain_intensity: 0.0, dog_spots: None, dog_ground: None };
++        let life = LifeContext { resident_frame: None, resident_map: None, lab_replay: false, local_play:false, drive_street: None, parked_start: None, walk_map: None, npc, places: Some(places), paths: Some(paths.clone()), beaver_door: None, supermarket_floor: None, verified_market: None, hour: 12.0, rain_intensity: 0.0, dog_spots: None, dog_ground: None };
+@@ -10585 +11213 @@ mod tests {
+-        let mut w = build_sim_with(&src, [fx, fz, 0.0], 1, Some(12.0), cfg, None, WARMUP_STEPS, &life);
++        let (mut w, _) = build_sim_with(&src, [fx, fz, 0.0], 1, Some(12.0), cfg, None, WARMUP_STEPS, &life);
+@@ -11040 +11668 @@ mod tests {
+-                // Unified player avatar descending the stairs (AGENT_PLAYER) — MUST NOT be deflected!
++                // Unified player avatar descending the stairs (AGENT_PLAYER) â€” MUST NOT be deflected!
+@@ -11236 +11864 @@ mod tests {
+-    ///   arcade galleries, south-wing café frontage, bayfront Ferry Plaza pier & apron, and
++    ///   arcade galleries, south-wing cafÃ© frontage, bayfront Ferry Plaza pier & apron, and
+@@ -11241 +11869 @@ mod tests {
+-    ///   crosswalk guide rails, wayfinding pylons, benches, bay/south café patios, or promenade props.
++    ///   crosswalk guide rails, wayfinding pylons, benches, bay/south cafÃ© patios, or promenade props.
+@@ -11367 +11995 @@ mod tests {
+-            let w = build_sim_with(&src, [focus_xy[0], focus_xy[1], 0.0], 1, Some(hour), cfg, None, WARMUP_STEPS, &LifeContext::default());
++            let (w, _) = build_sim_with(&src, [focus_xy[0], focus_xy[1], 0.0], 1, Some(hour), cfg, None, WARMUP_STEPS, &LifeContext::default());
+@@ -11503 +12131 @@ mod tests {
+-                assert!(z5_cafes >= 3, "{label}: south-wing café frontage needs passersby, got {z5_cafes}");
++                assert!(z5_cafes >= 3, "{label}: south-wing cafÃ© frontage needs passersby, got {z5_cafes}");
+@@ -11656,2 +12284,2 @@ mod tests {
+-        //     (GATE B, GATE G) are all covered by `build_corridor_arch_obstacle_zones` (`±1.35 u, ±0.80 v`
+-        //     for benches, `±0.95 u, ±1.20 v` for piers).
++        //     (GATE B, GATE G) are all covered by `build_corridor_arch_obstacle_zones` (`Â±1.35 u, Â±0.80 v`
++        //     for benches, `Â±0.95 u, Â±1.20 v` for piers).
+@@ -11879 +12507 @@ mod tests {
+-        let w = build_sim_with(&src, [focus[0], focus[1], 0.0], 1, Some(14.0), cfg, None, WARMUP_STEPS, &LifeContext::default());
++        let (w, _) = build_sim_with(&src, [focus[0], focus[1], 0.0], 1, Some(14.0), cfg, None, WARMUP_STEPS, &LifeContext::default());
+@@ -12190,0 +12819,20 @@ pub(crate) mod planning;
++pub(crate) mod daily_support;
++mod meal_service;
++mod loaded_homes;
++mod home_stream;
++mod home_leaf;
++mod home_passage;
++mod map_catalog;
++mod live_map;
++mod property_inventory;
++pub(crate) mod property_sites;
++mod property_market;
++mod property_package;
++mod property_roster;
++mod property_chairs;
++mod property_survey;
++mod resident_cast;
++
++pub(crate) fn planned_addresses() -> bool {
++    planning::observe_homes()
++}
+diff --git native/eo-app/src/agents/planning.rs native/eo-app/src/agents/planning.rs
+index a126c9487ce0504a3478da72736ea336ed4c4d43..a743b5770b1399ced252196ac6b2c31a90e49750 100644
+--- native/eo-app/src/agents/planning.rs
++++ native/eo-app/src/agents/planning.rs
+@@ -2,0 +3 @@ use crate::house_settings;
++use anyhow::{Context, Result, ensure};
+@@ -3,0 +5 @@ use eo_assets::material_record::Value;
++use eo_sim::behavior::PLAYER_ACTOR_ID;
+@@ -22,0 +25,313 @@ fn limits() -> Option<(usize, f64)> {
++fn explicit_ids(values: &[f64]) -> Result<Vec<u32>> {
++    ensure!((1..=16).contains(&values.len()), "choose 1 to 16 resident IDs");
++    let mut ids = Vec::with_capacity(values.len());
++    for &id in values {
++        ensure!(
++            (0. ..f64::from(PLAYER_ACTOR_ID)).contains(&id) && id.fract() == 0.,
++            "invalid resident ID {id}"
++        );
++        ids.push(id as u32);
++    }
++    ids.sort_unstable();
++    ensure!(ids.windows(2).all(|pair| pair[0] != pair[1]), "duplicate resident ID");
++    Ok(ids)
++}
++
++fn day_settings() -> Result<(Vec<u32>, f64)> {
++    day_profile().map(|(ids, checkpoint, _)| (ids, checkpoint))
++}
++
++pub(super) fn day_profile() -> Result<(Vec<u32>, f64, u32)> {
++    house_settings::read(|s| {
++        let here = crate::scoped_settings::in_city(s);
++        let field = |param| {
++            s.resolve(&format!("{RECORD}.{param}"), &here, &Value::Own).map(|v| v.value)
++        };
++        let number = |param| house_settings::number(Some(field(param)?))
++            .with_context(|| format!("invalid {RECORD}.{param}"));
++        let ids = match field("resident_ids")? {
++            Value::Vector(values) => explicit_ids(&values)?,
++            Value::Own => {
++                let count = number("daily_residents")?;
++                let first = number("first_resident")?;
++                ensure!(
++                    (0. ..=16.).contains(&count) && count.fract() == 0.
++                        && (0. ..f64::from(PLAYER_ACTOR_ID)).contains(&first) && first.fract() == 0.,
++                    "invalid daily resident range"
++                );
++                let first = first as u32;
++                let end = first.checked_add(count as u32).context("invalid daily roster")?;
++                ensure!(end <= PLAYER_ACTOR_ID, "invalid daily roster");
++                (first..end).collect()
++            }
++            _ => anyhow::bail!("invalid {RECORD}.resident_ids"),
++        };
++        let world = number("save_world")?;
++        ensure!((0. ..=999_999.).contains(&world) && world.fract() == 0., "invalid resident save world");
++        Ok((ids, number("checkpoint_s")?, world as u32))
++    }).context("resident archive settings unavailable")?
++}
++
++/// Consecutive IDs share their original range save, even when the user
++/// spells them out. Sparse cohorts have a separate, versioned namespace.
++pub(super) fn archive_name(city: &str, seed: u32, ids: &[u32]) -> String {
++    if ids.windows(2).all(|pair| pair[1] == pair[0] + 1) {
++        format!("{city}-{seed:08x}-{}-{}.json", ids[0], ids.len())
++    } else {
++        let key = ids.iter().map(u32::to_string).collect::<Vec<_>>().join("-");
++        format!("{city}-{seed:08x}-ids-v1-{key}.json")
++    }
++}
++
++/// Stable identity from city metadata, independent of the active tiles, kit
++/// generation, or save slot. A display label is never used as a file name.
++pub(super) fn map_root(root: &std::path::Path, id: Option<&str>) -> Result<std::path::PathBuf> {
++    let Some(id) = id else { return Ok(root.to_owned()); };
++    ensure!((1..=64).contains(&id.len())
++        && !id.starts_with('-') && !id.ends_with('-') && !id.contains("--")
++        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
++        "residentMapId must be a lowercase ASCII map identifier with single hyphens");
++    Ok(root.join(format!("map-v1-{id}")))
++}
++
++#[test]
++fn resident_map_id_separates_equal_coordinates_and_rejects_aliases() {
++    let parent = std::path::Path::new("profiles");
++    let save = |id| map_archive(&map_root(parent, id)?, eo_data::Frame::sf(), 0, 27, &[8, 547]);
++    let a = save(Some("harbor-east")).unwrap();
++    let b = save(Some("harbor-west")).unwrap();
++    assert_ne!(a, b);
++    assert_eq!(a, save(Some("harbor-east")).unwrap());
++    let legacy = save(None).unwrap();
++    assert_ne!(legacy, a);
++    assert_eq!(legacy, parent.join(archive_name("sf", 27, &[8, 547])));
++    for id in ["", "../sf", "sf.", "SF", "sf ", "one/two", "unrelated:city",
++        "-prefix", "suffix-", "a--b", "a\\b", &"a".repeat(65)]
++    {
++        assert!(save(Some(id)).is_err(), "{id:?}");
++    }
++}
++
++/// Map coordinates, never the player's current block, identify the save.
++/// Independent edits using the same geographic frame have a separate
++/// world number. Population and address checks still run on every restore.
++pub(super) fn map_archive(
++    root:&std::path::Path, frame:eo_data::Frame, world:u32, seed:u32, ids:&[u32],
++) -> Result<std::path::PathBuf> {
++    ensure!(!ids.is_empty() && ids.len()<=16 && world<=999_999, "invalid world or empty roster");
++    let stamp = |f:eo_data::Frame| -> Result<[i64;4]> {
++        ensure!((-90. ..=90.).contains(&f.center_lat)
++            && (-180. ..=180.).contains(&f.center_lon)
++            && [f.m_per_deg_lat,f.m_per_deg_lon].iter().all(|v|*v>0. && *v<=200_000.),
++            "invalid survey frame for resident memory");
++        // Do not split saves over one ULP of projection math.
++        Ok([(f.center_lat*1e7).round() as i64,(f.center_lon*1e7).round() as i64,
++            (f.m_per_deg_lat*1e3).round() as i64,(f.m_per_deg_lon*1e3).round() as i64])
++    };
++    let frame=stamp(frame)?;
++    if world==0 && frame==stamp(eo_data::Frame::sf())? {
++        return Ok(root.join(archive_name("sf",seed,ids)));
++    }
++    let [lat,lon,north,east]=frame;
++    Ok(root.join(format!("world-v1-{world}-{lat}-{lon}-{north}-{east}"))
++        .join(archive_name("residents",seed,ids)))
++}
++
++#[test]
++fn npc_planner_archive_uses_world_and_survey_frame_without_changing_sf() {
++    let root=std::path::Path::new("local");
++    let mut frame=eo_data::Frame::sf();
++    let name=|f,w|map_archive(root,f,w,0xaa,&[8,547]);
++    let old=name(frame,0).unwrap();
++    assert_eq!(old,root.join(archive_name("sf",0xaa,&[8,547])));
++    assert_ne!(name(frame,1).unwrap(),old);
++    frame.m_per_deg_lon=frame.m_per_deg_lon.next_up();
++    assert_eq!(name(frame,0).unwrap(),old);
++    frame.center_lat+=0.001;
++    let other=name(frame,0).unwrap();
++    assert_ne!(other,old);
++    assert_ne!(name(frame,1).unwrap(),other);
++    assert_eq!(name(frame,0).unwrap(),other);
++    frame.center_lon=f64::NAN;
++    assert!(name(frame,0).is_err());
++}
++
++/// Startup only. The sole caller is the local interactive simulation builder.
++/// Never infer a replacement ID when a different district is loaded.
++fn day_opt_in(field:&str)->bool {
++    house_settings::read(|s| {
++        let here=crate::scoped_settings::in_city(s);
++        let v=s.resolve(&format!("{RECORD}.{field}"),&here,&Value::Own).ok()?;
++        house_settings::on(Some(v.value))
++    }).flatten().unwrap_or(false)
++}
++
++/// Read only at startup. A price cannot add a table, a route, or a worker.
++pub(super) fn table_meal_cents() -> Option<u32> {
++    if !day_opt_in("neighborhood_life") || day_settings().ok()?.0.is_empty() {
++        return None;
++    }
++    house_settings::read(|s| {
++        let here = crate::scoped_settings::in_city(s);
++        let price = s.resolve("npc/planning.table_meal_cents", &here, &Value::Own).ok()?;
++        let cents = house_settings::number(Some(price.value))?;
++        ((1. ..=1_000_000.).contains(&cents) && cents.fract() == 0.).then_some(cents as u32)
++    })?
++}
++
++pub(super) fn observe_homes() -> bool {
++    day_opt_in("neighborhood_life")
++        && day_settings().is_ok_and(|(ids, _)| !ids.is_empty())
++}
++
++pub(super) fn chair_aisles() -> bool {
++    day_opt_in("neighborhood_life") && day_opt_in("chair_aisles")
++        && day_settings().is_ok_and(|(ids, _)| !ids.is_empty())
++}
++
++fn meet_neighbors() -> bool {
++    day_opt_in("neighborhood_life") && day_opt_in("meet_neighbors")
++        && day_settings().is_ok_and(|(ids, _)| ids.len() >= 2)
++}
++
++fn lunch_options() -> (bool, bool) {
++    (day_opt_in("lunch_interest"), day_opt_in("lunch_ballot"))
++}
++
++/// Extra local geometry checks run after the world and the resident roster
++/// settings are available, before handing any route map to the sim worker.
++pub(super) fn local_sites() -> (bool, bool) {
++    if !day_opt_in("neighborhood_life")
++        || !day_settings().is_ok_and(|(ids, _)| !ids.is_empty())
++    {
++        return (false, false);
++    }
++    let market = day_opt_in("verified_market");
++    // Each opt-in that needs a supported walk uses the same loaded probe.
++    let (interest, ballot) = lunch_options();
++    let sidewalks = market || day_opt_in("spontaneous_errands") || day_opt_in("resident_surfaces")
++        || day_opt_in("travel_choices") || interest || ballot || meet_neighbors() || chair_aisles() || table_meal_cents().is_some();
++    (sidewalks, market)
++}
++
++/// A requested drive must use the same explicitly enrolled residents and
++/// street plan as the local day. Invalid enrolment must not fall through to
++/// the legacy synthetic parking path.
++pub(super) fn driving_cohort(npc: crate::quality::NpcLifeOptions) -> Option<Vec<u32>> {
++    if !npc.vehicles || !day_opt_in("neighborhood_life") || !day_opt_in("travel_choices") {
++        return None;
++    }
++    if !npc.daily || !npc.llm_mind || !npc.routines || !npc.behavior || !crate::shops::life() {
++        return Some(Vec::new());
++    }
++    Some(day_settings().map_or_else(|_| Vec::new(), |(ids, _)| ids))
++}
++
++/// Install the two probes before population can initiate a commute. The
++/// normal day setup still owns the archive and the registered cohort.
++pub(super) fn install_driving(
++    life: &mut LifeSim,
++    street: &std::sync::Arc<eo_street::StreetWorld>,
++) -> Result<()> {
++    ensure!(life.enable_routines && life.enable_behavior && life.enable_vehicles
++        && life.stalls.has_ingested_stalls(), "resident driving needs legal parking and daily routines");
++    let (foot, road) = super::daily_support::parking_surfaces(street);
++    life.enable_surveyed_driving(foot, road).map_err(anyhow::Error::msg)?;
++    life.enable_cafe_life = true;
++    life.enable_travel_choices();
++    Ok(())
++}
++
++pub(super) fn cycle_presentation()->bool {
++    day_opt_in("neighborhood_life") && day_opt_in("resident_bicycle")
++        && !eo_player::moving_solids::solid_traffic()
++}
++
++pub(super) fn profile_root(map_id:Option<&str>) -> Result<std::path::PathBuf> {
++    let path = eo_ui::settings::default_path().context("no application settings directory")?;
++    let parent = path.parent().filter(|p| !p.as_os_str().is_empty())
++        .context("no local profile directory")?.join("residents");
++    map_root(&parent, map_id)
++}
++
++pub(super) fn open_day(
++    life: &mut LifeSim,
++    net: &eo_sim::Network,
++    now: f64,
++    hero: bool,
++    prop_root: Option<&std::path::Path>,
++    frame: Option<eo_data::Frame>,
++    map_id: Option<&str>,
++) -> anyhow::Result<()> {
++    let (ids, seconds, world) = day_profile()?;
++    if ids.is_empty() {
++        return Ok(());
++    }
++    ensure!(life.planner_stats().is_some(), "daily roster unavailable");
++    for &id in &ids {
++        ensure!(life.citizens.iter().any(|c| c.id == id), "resident {id} is absent at startup");
++    }
++    life.check_daily_roster(&ids)?;
++    let parent = profile_root(map_id)?;
++    let file = map_archive(&parent,frame.context("missing loaded resident survey frame")?,world,life.seed,&ids)?;
++    std::fs::create_dir_all(file.parent().context("missing local save directory")?)?;
++    life.open_resident_archive(&file, &ids, now, seconds)?;
++    // Existing world venues retain their own registration and prices. Do
++    // not construct a dining table, home kitchen or store from a facade.
++    let features=(||->Result<()>{
++        life.record_resident_map(map_id, world)?;
++        life.set_recess(true)?;
++        if day_opt_in("neighborhood_life"){
++            life.connect_resident_neighborhood(net, hero && cycle_presentation())?;
++            if meet_neighbors() { life.enable_public_exchange_invitations(true)?; }
++            // Connecting the neighborhood installs grounded independent
++            // ratings. Neither extra option requires the other.
++            let (interest, ballot) = lunch_options();
++            if interest {
++                life.set_lunch_interest(true)?;
++            }
++            if ballot {
++                life.set_lunch_ballot(true)?;
++            }
++            if day_opt_in("spontaneous_errands") {
++                life.enable_spontaneous_errands()?;
++            }
++            if day_opt_in("travel_choices") {
++                life.enable_travel_choices();
++            }
++            // This path needs both the native pose pool and the verified
++            // handset. Missing optional art leaves existing routines intact.
++            if let Some(root) = prop_root.filter(|_| hero) {
++                match check_handset(root) {
++                    Ok(()) => {
++                        for &id in &ids {
++                            if life.household(id).is_some() {
++                                life.register_personal_phone(id)?;
++                            }
++                        }
++                        life.enable_home_leisure()?;
++                    }
++                    Err(e) => eprintln!("NPC home handset unavailable: {e:#}"),
++                }
++            }
++        }
++        Ok(())
++    })();
++    if features.is_err() {life.discard_resident_archive();}
++    features
++}
++
++fn check_handset(repo: &std::path::Path) -> Result<()> {
++    let glb = eo_agents::props::prop_glb_name(eo_sim::output::HeldPropKind::Phone)
++        .context("no phone model in the handheld catalogue")?;
++    eo_agents::props::load_prop_glb(&repo.join("public/assets/props/handheld").join(glb))?;
++    Ok(())
++}
++
++#[test]
++fn npc_planner_handset_checks_the_original_file_and_rejects_missing_art() {
++    let root = eo_data::DataPaths::discover().expect("sandbox assets").repo_root;
++    check_handset(&root).expect("verified original phone geometry");
++    assert!(check_handset(&root.join("public/assets/props/handheld")).is_err());
++}
++
+@@ -86,0 +402,143 @@ pub(crate) fn status() -> Option<serde_json::Value> {
++fn npc_planner_chair_aisles_need_an_opted_in_neighborhood_and_day() {
++    house_settings::test_edit(r#"{"world":{"npc/planning.chair_aisles":true}}"#);
++    assert!(!chair_aisles());
++    house_settings::test_edit(r#"{"world":{"npc/planning.neighborhood_life":true,
++        "npc/planning.chair_aisles":true,"npc/planning.daily_residents":2}}"#);
++    assert!(chair_aisles());
++    assert_eq!(local_sites(), (true, false));
++    house_settings::test_edit("{}");
++    assert!(!chair_aisles());
++}
++
++#[test]
++fn npc_planner_neighbor_exchange_requires_a_neighborhood_and_two_people() {
++    for (active, count, expected) in [(false, 3, false), (true, 1, false), (true, 2, true)] {
++        house_settings::test_edit(&format!(
++            r#"{{"world":{{"npc/planning.daily_residents":{count},
++            "npc/planning.neighborhood_life":{active},"npc/planning.meet_neighbors":true}}}}"#
++        ));
++        assert_eq!(meet_neighbors(), expected);
++        if expected { assert_eq!(local_sites(),(true,false)); }
++    }
++    house_settings::test_edit("{}");
++    assert!(!meet_neighbors());
++}
++
++#[test]
++fn npc_planner_prices_follow_a_city_and_require_enrolled_residents() {
++    house_settings::test_edit("{}");
++    assert_eq!(table_meal_cents(), None);
++    house_settings::test_edit(r#"{"world":{"npc/planning.neighborhood_life":true,
++        "npc/planning.table_meal_cents":275}}"#);
++    assert_eq!(table_meal_cents(), None);
++    for (price, expected) in [(0., None), (315.5, None), (375., Some(375))] {
++        house_settings::test_edit(&format!(
++            r#"{{"world":{{"npc/planning.daily_residents":2,"npc/planning.neighborhood_life":true,
++                "npc/planning.table_meal_cents":525}},
++                "city/{}":{{"npc/planning.table_meal_cents":{price}}}}}"#,
++            crate::scoped_settings::CITY
++        ));
++        assert_eq!(table_meal_cents(), expected);
++        assert_eq!(local_sites(), (expected.is_some(), false));
++    }
++    house_settings::test_edit("{}");
++}
++
++#[test]
++fn npc_planner_lunch_options_are_independent_scoped_startup_flags() {
++    house_settings::test_edit("{}");
++    assert_eq!(lunch_options(), (false, false));
++    house_settings::test_edit(r#"{"world":{"npc/planning.lunch_ballot":true}}"#);
++    assert_eq!(local_sites(), (false, false));
++    house_settings::test_edit(r#"{"world":{"npc/planning.neighborhood_life":true,
++        "npc/planning.lunch_interest":true}}"#);
++    assert_eq!(local_sites(), (false, false));
++    house_settings::test_edit(r#"{"world":{"npc/planning.neighborhood_life":true,
++        "npc/planning.daily_residents":1}}"#);
++    assert_eq!(local_sites(), (false, false));
++    for (interest, ballot) in [(false, false), (true, false), (false, true), (true, true)] {
++        house_settings::test_edit(&format!(
++            r#"{{"world":{{"npc/planning.neighborhood_life":true,"npc/planning.daily_residents":1,
++                "npc/planning.lunch_interest":true,"npc/planning.lunch_ballot":true}},
++                "city/{}":{{"npc/planning.lunch_interest":{interest},"npc/planning.lunch_ballot":{ballot}}}}}"#,
++            crate::scoped_settings::CITY
++        ));
++        assert_eq!(lunch_options(), (interest, ballot));
++        assert_eq!(local_sites(), (interest || ballot, false));
++    }
++    house_settings::test_edit("{}");
++}
++
++#[cfg(test)]
++#[test]
++fn travel_choices_require_a_real_cohort_and_all_vehicle_prerequisites() {
++    let mut npc = crate::quality::NpcLifeOptions::life(true);
++    npc.daily = true;
++    npc.llm_mind = true;
++    npc.routines = true;
++    npc.behavior = true;
++    npc.vehicles = true;
++    house_settings::test_edit(r#"{"world":{"npc/planning.neighborhood_life":true,
++        "npc/planning.resident_ids":[8,547]}}"#);
++    assert!(driving_cohort(npc).is_none());
++    house_settings::test_edit(r#"{"world":{"npc/planning.neighborhood_life":true,
++        "npc/planning.travel_choices":true,"npc/planning.resident_ids":[8,547]}}"#);
++    assert_eq!(local_sites(), (true, false));
++    assert_eq!(driving_cohort(npc), Some(if crate::shops::life() { vec![8, 547] } else { vec![] }));
++    npc.behavior = false;
++    assert_eq!(driving_cohort(npc), Some(vec![]));
++    npc.vehicles = false;
++    assert!(driving_cohort(npc).is_none());
++    house_settings::test_edit("{}");
++}
++
++#[cfg(test)]
++#[test]
++fn npc_planner_explicit_cohorts_are_scoped_and_use_stable_archive_names() {
++    house_settings::test_edit(
++        r#"{"world":{"npc/planning.daily_residents":3,"npc/planning.first_resident":2,"npc/planning.resident_ids":[4,3]},"city/sf":{"npc/planning.resident_ids":[547,8],"npc/planning.checkpoint_s":120}}"#,
++    );
++    let (ids, seconds) = day_settings().unwrap();
++    assert_eq!(ids, [8, 547]);
++    assert_eq!(seconds, 120.);
++    let key = archive_name("sf", 0x1234, &ids);
++    assert_eq!(key, "sf-00001234-ids-v1-8-547.json");
++    assert_eq!(key, archive_name("sf", 0x1234, &explicit_ids(&[8., 547.]).unwrap()));
++    assert_ne!(key, archive_name("sf", 0x1234, &[8, 547, 548]));
++    assert_ne!(key, archive_name("sf", 0x1234, &[8, 9]));
++    assert_eq!(archive_name("sf", 0x1234, &explicit_ids(&[10., 8., 9.]).unwrap()),
++        "sf-00001234-8-3.json");
++    assert_eq!(archive_name("sf", 0x1234, &[0]), "sf-00001234-0-1.json");
++    house_settings::test_edit(
++        r#"{"world":{"npc/planning.daily_residents":2,"npc/planning.first_resident":8}}"#,
++    );
++    assert_eq!(day_settings().unwrap(), (vec![8, 9], 300.));
++    house_settings::test_edit("{}");
++    assert_eq!(day_settings().unwrap(), (vec![], 300.));
++}
++
++#[cfg(test)]
++#[test]
++fn npc_planner_rejects_malformed_explicit_ids_without_using_the_range() {
++    for invalid in [
++        vec![], vec![0.; 17], vec![-1.], vec![1.25], vec![8., 547., 8.],
++        vec![f64::from(PLAYER_ACTOR_ID)], vec![f64::from(u32::MAX)],
++        vec![f64::NAN], vec![f64::INFINITY],
++    ] {
++        assert!(explicit_ids(&invalid).is_err());
++    }
++    assert_eq!(explicit_ids(&[0., f64::from(PLAYER_ACTOR_ID - 1)]).unwrap(),
++        [0, PLAYER_ACTOR_ID - 1]);
++    house_settings::test_edit(
++        r#"{"world":{"npc/planning.daily_residents":2,"npc/planning.first_resident":8,"npc/planning.resident_ids":[8,8]}}"#,
++    );
++    assert!(day_settings().is_err());
++    house_settings::test_edit(
++        r#"{"world":{"npc/planning.daily_residents":2,"npc/planning.first_resident":8,"npc/planning.resident_ids":[8,547.5]}}"#,
++    );
++    assert!(day_settings().is_err());
++    house_settings::test_edit("{}");
++}
++
++#[cfg(test)]
++#[test]
+@@ -89,0 +548,5 @@ fn npc_planner_controls_use_city_then_world_then_defaults() {
++    assert_eq!(day_settings().unwrap(), (vec![], 300.));
++    house_settings::test_edit(
++        r#"{"world":{"npc/planning.daily_residents":3,"npc/planning.first_resident":8},"city/sf":{"npc/planning.checkpoint_s":90}}"#,
++    );
++    assert_eq!(day_settings().unwrap(), (vec![8, 9, 10], 90.));
+diff --git native/eo-app/src/agents/residents.rs native/eo-app/src/agents/residents.rs
+index c13bfd8e3bc2912b440553ba6771281d5c38286f..c3c059e05e8933a3f3c961c6ecef3ee19db030c1 100644
+--- native/eo-app/src/agents/residents.rs
++++ native/eo-app/src/agents/residents.rs
+@@ -285,0 +286,27 @@ impl StreamDiagnostics {
++pub(super) struct ArchiveStartup {
++    pub(super) archive_error: Option<String>,
++    pub(super) retirement_error: Option<String>,
++}
++
++/// An enable transition revisits previously loaded rooms. Normal frames
++/// only visit newly appended venues. The live walk check stays in LifeSim.
++pub(super) fn lounge_notifications(
++    was_enabled: bool,
++    enabled: bool,
++    before: usize,
++    after: usize,
++) -> std::ops::Range<usize> {
++    if !enabled { 0..0 } else if was_enabled { before..after } else { 0..after }
++}
++
++#[test]
++fn lounge_loaded_before_first_control_gets_a_notification() {
++    assert_eq!(lounge_notifications(false, true, 2, 3), 0..3);
++    assert_eq!(lounge_notifications(true, true, 3, 5), 3..5);
++    assert!(lounge_notifications(true, true, 5, 5).is_empty());
++    assert!(lounge_notifications(true, false, 5, 6).is_empty());
++    assert!(lounge_notifications(false, false, 6, 7).is_empty());
++    assert_eq!(lounge_notifications(false, true, 7, 7), 0..7);
++}
++
++#[derive(Default)]
+@@ -289,0 +317 @@ pub(super) struct Monitor {
++    archive: ArchiveStartup,
+@@ -291,0 +320,19 @@ impl Monitor {
++    pub(super) fn with_archive(archive: ArchiveStartup) -> Self {
++        Self { archive, ..Self::default() }
++    }
++
++    fn memory_status(&self, status: Option<Value>) -> Value {
++        let mut memory = match (status, self.archive.archive_error.as_deref()) {
++            (Some(active), _) => active,
++            (None, Some(error)) => json!({"observing":false,"open_failed":true,"error":error}),
++            (None, None) => Value::Null,
++        };
++        if let Some(error) = &self.archive.retirement_error {
++            if memory.is_null() {
++                memory = json!({"observing":false});
++            }
++            memory["previous_retirement_error"] = json!(error);
++        }
++        memory
++    }
++
+@@ -335 +382,4 @@ impl Monitor {
+-            if requested && life.planner_stats().is_none() {
++            if life.set_archive_inference(requested) {
++                // Persist the same cohort through a mute, including a change
++                // to the scoped request budget while the worker is silent.
++            } else if requested && life.planner_stats().is_none() {
+@@ -451 +501 @@ impl Monitor {
+- "people":people,"following":life.followed_activity(),"interrupted":life.followed_citizen().is_some_and(|id|life.resident_interrupted(id)),"planner":life.planner_stats().is_some(),"planner_stats":life.planner_stats(),"followed":life.followed_citizen().and_then(|cid|life.cafe_decision(cid)),
++ "people":people,"following":life.followed_activity(),"interrupted":life.followed_citizen().is_some_and(|id|life.resident_interrupted(id)),"planner":life.planner_inference_enabled(),"planner_stats":life.planner_stats(),"memory":self.memory_status(life.resident_archive_status()),"followed":life.followed_citizen().and_then(|cid|life.cafe_decision(cid)),
+@@ -495,0 +546,21 @@ pub(super) fn poses(
++fn archive_open_failure_is_distinct_from_disabled_and_live_writer_status() {
++    let failed = Monitor::with_archive(ArchiveStartup {
++        archive_error: Some("different outing cohort".into()), retirement_error: None,
++    });
++    let report = failed.memory_status(None);
++    assert_eq!(report["open_failed"], true);
++    assert_eq!(report["observing"], false);
++    assert_eq!(report["error"], "different outing cohort");
++    let fresh = Monitor::default();
++    assert!(fresh.memory_status(None).is_null());
++    let active = json!({"observing":true,"written":3,"write_failed":true});
++    assert_eq!(fresh.memory_status(Some(active.clone())), active);
++    let reopened = Monitor::with_archive(ArchiveStartup {
++        archive_error: None, retirement_error: Some("unfinished checkout".into()),
++    });
++    let status = reopened.memory_status(Some(active));
++    assert_eq!(status["written"], 3);
++    assert_eq!(status["previous_retirement_error"], "unfinished checkout");
++}
++
++#[test]
+diff --git native/eo-app/src/agents/struck.rs native/eo-app/src/agents/struck.rs
+index dc2745990e8724833de0428604aa4d05cfb3be05..a01868d2f02dafd9a5b3e5ae07276d66d5964e36 100644
+--- native/eo-app/src/agents/struck.rs
++++ native/eo-app/src/agents/struck.rs
+@@ -57 +57,4 @@ impl StruckPeople {
+-        self.pose_with(hero, agents, fed, slots, |slot, model| bodies.get(&slot.id).filter(|p| super::on_its_body(slot, model, p)).and_then(|_| live_bind(lib, model)))
++        self.pose_with(hero, agents, fed, slots, |slot, model| {
++            bodies.get(&slot.id).filter(|p| super::on_its_body(slot, model, p))?;
++            Some((live_bind(lib, model)?, lib.meta.metahuman_actor.as_ref().and_then(|c| c.knee_rig(model))))
++        })
+@@ -60 +63 @@ impl StruckPeople {
+-    fn pose_with<'a>(&mut self, hero: &HeroFrameOutput, agents: &mut [GpuAgent], fed: &[GpuAgent], slots: &[WalkerSlot], bind: impl Fn(&WalkerSlot, u32) -> Option<&'a [[f32; 3]]>) -> HeroFrameOutput {
++    fn pose_with<'a>(&mut self, hero: &HeroFrameOutput, agents: &mut [GpuAgent], fed: &[GpuAgent], slots: &[WalkerSlot], bind: impl Fn(&WalkerSlot, u32) -> Option<(&'a [[f32; 3]], Option<&'a eo_agents::dna::knee::Knees>)>) -> HeroFrameOutput {
+@@ -73 +76 @@ impl StruckPeople {
+-            let (Some(i), Some(bind)) = (hero_of(hero, slot.index), bind(slot, body.model)) else { continue };
++            let (Some(i), Some((bind, knees))) = (hero_of(hero, slot.index), bind(slot, body.model)) else { continue };
+@@ -83,0 +87,11 @@ impl StruckPeople {
++            // Jointed impacts replace the leg rotations. Never reuse helpers
++            // from the walking pose on the newly rotated shins.
++            let mut joints = LIVE_POSE_JOINTS;
++            if let Some(extra) = knees.and_then(|rig| rig.evaluate(&bones).ok()) {
++                let first = rows(&inst).end;
++                if let Some(dest) = out.live_bones.get_mut(first..first + extra.len()) {
++                    dest.copy_from_slice(&extra);
++                    joints = eo_agents::HERO_FITTED_JOINTS;
++                }
++            }
++            out.instances[i].rig_info[1] = joints as u32;
+@@ -150 +164,2 @@ mod tests {
+-        let (bind, hero, fed, slot) = scene(HeldPropKind::CoffeeCup);
++        let (bind, mut hero, fed, slot) = scene(HeldPropKind::CoffeeCup);
++        hero.instances[0].rig_info[1] = eo_agents::HERO_FITTED_JOINTS as u32;
+@@ -163 +178 @@ mod tests {
+-        let drawn = people.pose_with(&hero, &mut now, &fed, &[slot], |_, _| Some(&bind));
++        let drawn = people.pose_with(&hero, &mut now, &fed, &[slot], |_, _| Some((&bind, None)));
+@@ -169,0 +185 @@ mod tests {
++        assert_eq!(drawn.instances[0].rig_info[1], LIVE_POSE_JOINTS as u32);
+@@ -172 +188 @@ mod tests {
+-        let same = people.pose_with(&hero, &mut now, &fed, &[slot], |_, _| Some(&bind));
++        let same = people.pose_with(&hero, &mut now, &fed, &[slot], |_, _| Some((&bind, None)));
+@@ -185 +201 @@ mod tests {
+-        people.pose_with(&none, &mut now, &fed, &[slot], |_, _| Some(&bind));
++        people.pose_with(&none, &mut now, &fed, &[slot], |_, _| Some((&bind, None)));
+@@ -188 +204 @@ mod tests {
+-        let drawn = people.pose_with(&none, &mut now, &fed, &[slot], |_, _| Some(&bind));
++        let drawn = people.pose_with(&none, &mut now, &fed, &[slot], |_, _| Some((&bind, None)));
+diff --git native/eo-app/src/audio.rs native/eo-app/src/audio.rs
+index 26d2344a533126028bfa12d674cdf1ca2cd269d1..0d07465db9f40d19057f03be35588b0ed2ff43c8 100644
+--- native/eo-app/src/audio.rs
++++ native/eo-app/src/audio.rs
+@@ -842 +842 @@ fn launch_voice_config(
+-    #[cfg(unix)]
++    #[cfg(any(unix, windows))]
+@@ -846 +846 @@ fn launch_voice_config(
+-    #[cfg(not(unix))]
++    #[cfg(not(any(unix, windows)))]
+@@ -860 +860 @@ fn launch_voice_config(
+-#[cfg(unix)]
++#[cfg(any(unix, windows))]
+@@ -1023 +1023 @@ impl AudioRuntime {
+-    #[cfg(unix)]
++    #[cfg(any(unix, windows))]
+@@ -1053 +1053 @@ impl AudioRuntime {
+-    #[cfg(unix)]
++    #[cfg(any(unix, windows))]
+@@ -1093 +1093 @@ impl AudioRuntime {
+-    #[cfg(unix)]
++    #[cfg(any(unix, windows))]
+@@ -1103 +1103 @@ impl AudioRuntime {
+-    #[cfg(unix)]
++    #[cfg(any(unix, windows))]
+@@ -1499 +1499 @@ mod timing_tests {
+-    #[cfg(unix)]
++    #[cfg(any(unix, windows))]
+@@ -1539 +1539 @@ mod timing_tests {
+-    #[cfg(unix)]
++    #[cfg(any(unix, windows))]
+@@ -1555 +1555 @@ mod timing_tests {
+-    #[cfg(unix)]
++    #[cfg(any(unix, windows))]
+diff --git native/eo-app/src/bench.rs native/eo-app/src/bench.rs
+index f0d4a40f534a55c84c2d416e31715e250d15ad17..f20b9a4905b0ddd6fccbecbe998cb9de3dafc602 100644
+--- native/eo-app/src/bench.rs
++++ native/eo-app/src/bench.rs
+@@ -2300 +2300 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
+-            report["rendering_at_path_end"] = crate::flags::rendering_status(&renderer);
++            report["rendering_at_path_end"] = crate::flags::rendering_status_with_agents(&renderer, &agents);
+@@ -2398,0 +2399,3 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
++        if let Some(crowd) = agents.lib.as_deref().and_then(crate::flags::crowd_registration) {
++            report["metahuman_crowd"] = crowd;
++        }
+diff --git native/eo-app/src/bench/lab.rs native/eo-app/src/bench/lab.rs
+index 99379a13d50fe1e3b4ce12b34d5f4d0d2c492b35..7d3cc22772e3560d86caa5ae9b016afec23fe3eb 100644
+--- native/eo-app/src/bench/lab.rs
++++ native/eo-app/src/bench/lab.rs
+@@ -2062 +2062 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
+-                drawn_by[si][usize::from(new_side)] = crate::flags::rendering_status(io.renderer);
++                drawn_by[si][usize::from(new_side)] = crate::flags::rendering_status_with_agents(io.renderer, io.agents);
+diff --git native/eo-app/src/bench/lab/library.rs native/eo-app/src/bench/lab/library.rs
+index c8439ee9b560ca5d6c5d148ad68bee625eb6b44a..9c5b2ef6fe7b372e66691a9e37125b4645ff5f6b 100644
+--- native/eo-app/src/bench/lab/library.rs
++++ native/eo-app/src/bench/lab/library.rs
+@@ -72,0 +73,7 @@ pub fn mismatch(own: &Library, side: &Library) -> Option<String> {
++    // The feed keeps its original identities and pose slots across swaps.
++    // Equal model names alone do not prove that the fitted components match.
++    let cast = |lib: &Library| lib.meta.metahuman_actor.as_ref()
++        .map(|c| (c.manifest_sha256.clone(), c.fit_sha256.clone(), c.portrait_model()));
++    if cast(own) != cast(side) {
++        return Some("its MetaHuman cast or rest profile differs from the engine's".into());
++    }
+diff --git native/eo-app/src/bench/shots.rs native/eo-app/src/bench/shots.rs
+index e9c4962b8b1b0e7a8f234b6442b82c2ccbebda2d..929d32d945de8048997101cbe183eeadddc246d8 100644
+--- native/eo-app/src/bench/shots.rs
++++ native/eo-app/src/bench/shots.rs
+@@ -1869,0 +1870 @@ pub fn switches_json(args: &Args) -> Value {
++        "metahuman_crowd_requested": args.metahuman_crowd.is_some(),
+@@ -1955,0 +1957,3 @@ fn capture_stats(io: &Io, m: &mut Map<String, Value>) {
++    if let Some(crowd) = io.agents.lib.as_deref().and_then(crate::flags::crowd_registration) {
++        m.insert("metahuman_crowd".into(), crowd);
++    }
+@@ -2814 +2818 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
+-        .then(|| crate::flags::rendering_status(io.renderer));
++        .then(|| crate::flags::rendering_status_with_agents(io.renderer, io.agents));
+diff --git native/eo-app/src/flags.rs native/eo-app/src/flags.rs
+index b6faed8356e62b2832350dc82bb5ada89cc49027..f26a55089f806f6788f6e6114b9f8af76b4dd204 100644
+--- native/eo-app/src/flags.rs
++++ native/eo-app/src/flags.rs
+@@ -114,0 +115,63 @@ fn settled_rows(rows: Option<Vec<eo_render::settled_uniforms::Bin>>) -> Option<V
++/// Report the assembled native library's identity even without a live pose.
++/// Model numbers are local to this library. The digest identifies the cast.
++pub(crate) fn crowd_registration(lib: &eo_agents::library::Library) -> Option<Value> {
++    use serde_json::json;
++    let cast = lib.meta.metahuman_actor.as_ref()?;
++    if cast.portrait_model().is_some() {
++        return None;
++    }
++    let looks: Vec<_> = cast.models.iter().enumerate().map(|(slot, &model)| {
++        let m = &lib.models[model as usize];
++        let hero = lib.meta.hero_models.iter().find(|h| h.model == model);
++        let hd = hero.and_then(|h| lib.hd_heads.get(h.hd_head_layer as usize));
++        let scalp = hero.and_then(|h| lib.strand_grooms.get(h.default_grooms[0] as usize));
++        json!({
++            "model": model, "name": cast.names[slot], "target_index": cast.target_index(slot),
++            "identity_group": cast.identity_group(slot),
++            "measured_bind": cast.actor_bind(model).is_some(),
++            "has_morphs": hero.is_some_and(|h| h.has_morphs),
++            "scalp_strands": scalp.map(|g| g.strand_count),
++            "eye_overlay_triangles": cast.eye_overlay(m.meshes[0]).len() / 3,
++            "lod_triangles": m.meshes.map(|i| lib.meshes[i as usize].index_count / 3),
++            "head_map_px": hd.map(|h| h.res),
++            "body_map_px": hd.filter(|h| !h.body_albedo_bc3.is_empty()).map(|h| h.body_res),
++        })
++    }).collect();
++    Some(json!({
++        "manifest_sha256": cast.manifest_sha256, "target_count": cast.target_count(),
++        "look_count": cast.models.len(), "first_pool": cast.first_pool,
++        "expression_source_sha256": cast.expression_source_sha256,
++        "identity_groups": (0..cast.models.len()).filter_map(|slot| cast.identity_group(slot))
++            .collect::<std::collections::BTreeSet<_>>().len(),
++        "uses_collection": cast.uses_collection(), "looks": looks
++    }))
++}
++
++/// Use the active runtime's library, including a live A/B replacement.
++/// A parked city or disabled renderer has no current hero uploads.
++pub(crate) fn rendering_status_with_agents(renderer: &eo_render::Renderer, runtime: &crate::agents::AgentRuntime) -> Value {
++    let mut status = rendering_status(renderer);
++    let Some(gpu) = renderer.agents.get() else { return status };
++    let Some(lib) = runtime.lib.as_deref() else { return status };
++    let Some(mut crowd) = crowd_registration(lib) else { return status };
++    let city = renderer.planet_scene().is_none();
++    crowd["agents_enabled"] = serde_json::json!(gpu.enabled());
++    crowd["in_city_view"] = serde_json::json!(city);
++    if city && gpu.enabled() && let Some(hero) = gpu.hero() {
++        let mut rows = hero.portrait_draws();
++        if let Some(draws) = rows.as_array_mut() {
++            for row in draws {
++                let owner = row["model"].as_u64().zip(row["agent_index"].as_u64())
++                    .and_then(|(model, index)| {
++                        let placement = serde_json::from_value(row["position_scale"].clone()).ok()?;
++                        runtime.capture_walker_id(model as u32, index as usize, placement)
++                    });
++                row["walker_id"] = serde_json::json!(owner);
++            }
++        }
++        crowd["hero_uploads"] = rows;
++    }
++    status["agents"]["metahuman_crowd"] = crowd;
++    status
++}
++
+@@ -137 +200,2 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
+-        "metahuman_actor": portrait_status(renderer, agents)
++        "metahuman_actor": portrait_status(renderer, agents),
++        "metahuman_crowd": null
+@@ -293 +357 @@ fn water_foam_lace(features: u32, water_on: bool) -> Value {
+-pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTreeMap<String, u32>) -> Value {
++pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTreeMap<String, u32>, runtime: &crate::agents::AgentRuntime) -> Value {
+@@ -306,0 +371 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
++    registered.insert(("--metahuman-crowd".into(), "--no-metahuman-crowd".into()));
+@@ -478 +543 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
+-    let mut status = rendering_status(renderer);
++    let mut status = rendering_status_with_agents(renderer, runtime);
+@@ -480,0 +546,4 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
++    status["launch_switches"]["metahuman-crowd"]["requires"] =
++        json!(["--human-generator", "--human-body", "local cast.json", "agents"]);
++    status["launch_switches"]["metahuman-crowd"]["loaded"] =
++        json!(status["agents"]["metahuman_crowd"].is_object());
+diff --git native/eo-app/src/house.rs native/eo-app/src/house.rs
+index c8d874dbf49f1c5c1bbe66aa5c9f125a7858658b..1df42021eea1ea0b7c737df777c4f16af05c45b2 100644
+--- native/eo-app/src/house.rs
++++ native/eo-app/src/house.rs
+@@ -36 +36 @@ const FLOOR_MATERIALS: [&str; 4] = [
+-pub const ID: &str = "266146886";
++pub const ID: &str = crate::agents::property_sites::BUILDING;
+diff --git native/eo-app/src/house_items.rs native/eo-app/src/house_items.rs
+index 4307f426116d142c9bc383c14e203b3c5156501a..18bd13d74624a9b7844236cb149054f60111d113 100644
+--- native/eo-app/src/house_items.rs
++++ native/eo-app/src/house_items.rs
+@@ -17 +17 @@ use eo_player::solids::SolidBox;
+-use eo_sim::interaction::{CounterGeometry, SeatSupport};
++use eo_sim::interaction::{CounterGeometry, SeatSupport, ring_support};
+@@ -593,23 +592,0 @@ pub fn load_fittings(repo_root: &Path, materials: &mut MaterialTable) -> Option<
+-/// Find a horizontal ring in the lower part of an upright seat. A pair
+-/// of legs or the seat's bounding box is not evidence of a foot support.
+-/// Look for a top edge spanning all around the centre in 5 mm bands.
+-fn ring_support(vertices: &[[f32;3]], height: f32) -> Option<(f32,f32)> {
+-    let mut bands=BTreeMap::<(i32,i32),(u32,f32,f32,u32)>::new();
+-    for &[x,y,z] in vertices {
+-        if !(0.10*height..0.60*height).contains(&y) { continue; }
+-        let r=x.hypot(z);
+-        if !r.is_finite() || r <= 0.10*height { continue; }
+-        let sector=(x.atan2(z).rem_euclid(std::f32::consts::TAU)
+-            * (24. / std::f32::consts::TAU)) as u32 % 24;
+-        let key=((y*200.).round() as i32,(r*200.).round() as i32);
+-        let b=bands.entry(key).or_default();
+-        b.0 |= 1 << sector;
+-        b.1 += y;
+-        b.2 += r;
+-        b.3 += 1;
+-    }
+-    bands.into_iter().rev().find_map(|(_, (sectors, y, r, n))| {
+-        (sectors.count_ones()>=21).then(|| (y/n as f32, r/n as f32))
+-    })
+-}
+-
+@@ -795 +772,2 @@ impl HouseItems {
+-        // records. The simulation reads both arrays by the retained slot order.
++        // records. The simulation reads supports and cup landings in
++        // the same order as the retained slots.
+@@ -800,0 +779,4 @@ impl HouseItems {
++        if let Some(counter) = record.counter_geometry.as_mut() {
++            let mut keep = available.iter().copied();
++            counter.seat_landings.retain(|_| keep.next().unwrap_or(false));
++        }
+@@ -1691,0 +1674,317 @@ mod tests {
++    fn absent_shop_pack_supplies_no_phantom_seats_lamps_or_solids() {
++        let plan = eo_kit::house_plans::all().iter().find(|p| p.id == "cafe-01").unwrap();
++        let mut materials = MaterialTable::new();
++        let missing = items(&mut materials);
++        let frame = PlanPose { width: plan.front_width_m, ..pose(false) };
++        let room = missing.build(plan, "unfurnished", &frame, &materials);
++        assert!(room.objects.is_empty() && room.indices.is_empty());
++        assert!(missing.colliders(plan, "unfurnished", &frame).is_empty());
++        assert!(missing.lamp_lights(plan, "unfurnished", &frame, |_| Some(true)).is_empty());
++        let record = eo_sim::cafe::CafeRecord::parse(include_str!("../../../public/data/interiors/cafe-01.json")).unwrap();
++        let mut layout = record.layout("unfurnished", &plan.id, &crate::shops::placing(plan, &frame));
++        missing.fit_seats(plan, "unfurnished", &frame, &mut layout);
++        let fitted = layout.cafe.as_ref().unwrap();
++        assert!(fitted.seats.is_empty() && fitted.seat_support.is_empty());
++        assert!(!layout.slots.iter().any(|s| s.kind == SmartSlotKind::CafeSeat));
++        assert!(fitted.counter_geometry.is_none());
++    }
++
++    /// The shipping home inventory can predate the independent café packs.
++    /// Exercise the two unplaced items too, one mesh at a time. Do not select a
++    /// file by alphabetical order in a directory containing old editions.
++    #[test]
++    #[ignore = "requires all original café files in the configured household item root"]
++    fn installed_cafe_inventory_matches_every_provenance_record() {
++        use eo_assets::park_models::load_glb_verified;
++        use std::fs;
++
++        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
++        let mut checked = BTreeSet::new();
++        let mut totals = (0_u64, 0_usize, 0_usize);
++        for entry in fs::read_dir(root.join(ITEMS_DIR)).unwrap() {
++            let dir = entry.unwrap().path();
++            let Some(key) = dir.file_name().and_then(|name| name.to_str()) else {
++                continue;
++            };
++            if !dir.is_dir() || !key.starts_with("cafe_") {
++                continue;
++            }
++            let path = dir.join(format!("{key}.provenance.json"));
++            let record: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
++            assert_eq!(record["assets"].as_object().unwrap().len(), 1);
++            assert!(checked.insert(key.to_owned()));
++            assert!(record["author"].as_str().is_some_and(|s| !s.is_empty()));
++            assert!(record["licence"].as_str().is_some_and(|s| !s.is_empty()));
++            let asset = &record["assets"][key];
++            let bytes = asset["bytes"].as_u64().unwrap();
++            let sha = asset["sha256"].as_str().unwrap();
++            let path = HOUSEHOLD_ITEMS
++                .file(&root, asset["path"].as_str().unwrap())
++                .unwrap();
++            let name = format!("{key}.glb");
++            let edition = format!("{key}-{}.glb", &sha[..8]);
++            let leaf = path.file_name().unwrap().to_str().unwrap();
++            assert!(leaf == name || leaf == edition, "unexpected asset name {leaf}");
++            assert_eq!(asset["path"], format!("external/household-items/{key}/{leaf}"));
++            let mesh = load_glb_verified(&path, bytes, sha)
++                .unwrap_or_else(|e| panic!("{} failed to load: {e:#}", path.display()));
++            assert!(
++                !mesh.parts.is_empty() && !mesh.materials.is_empty() && mesh.has_valid_uvs(),
++                "{key}"
++            );
++            assert_eq!(
++                mesh.indices.len() as u64,
++                3 * asset["triangles"].as_u64().unwrap(),
++                "{key}"
++            );
++            let collision: serde_json::Value =
++                serde_json::from_slice(&fs::read(dir.join("collision.json")).unwrap()).unwrap();
++            assert_eq!(collision["item"], key);
++            assert_eq!(collision["front"], record["front"]);
++            totals.0 += bytes;
++            totals.1 += mesh.indices.len() / 3;
++            totals.2 += collision["boxes"].as_array().unwrap().len();
++        }
++        assert_eq!(checked.len(), 25);
++        assert_eq!(totals.0, 159_900_012);
++        let placed: BTreeSet<_> = eo_kit::house_plans::all()
++            .iter()
++            .flat_map(|p| p.placements.iter())
++            .filter_map(|p| asset_id(&p.asset))
++            .filter(|k| k.starts_with("cafe_"))
++            .map(str::to_owned)
++            .collect();
++        assert_eq!(placed.len(), 23);
++        assert_eq!(
++            checked
++                .difference(&placed)
++                .map(String::as_str)
++                .collect::<Vec<_>>(),
++            ["cafe_menu", "cafe_table_60"]
++        );
++        eprintln!(
++            "{} verified originals, {} bytes, {} triangles, {} boxes",
++            checked.len(),
++            totals.0,
++            totals.1,
++            totals.2
++        );
++    }
++
++    /// The home inventory predates the shop pack. Verify each placed model
++    /// through the same loader, texture registration, transforms and collision
++    /// that a streamed room uses. The opt-in check must fail on a partial pack.
++    #[test]
++    #[ignore = "requires the original cafe fixture pack in the household item root"]
++    fn installed_cafe_plan_resolves_every_mesh_light_and_support() {
++        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
++        let plans = eo_kit::house_plans::all();
++        let plan = plans.iter().find(|p| p.id == "cafe-01").unwrap();
++        let mut materials = MaterialTable::new();
++        let mut items = HouseItems::load(&root, std::slice::from_ref(plan), Some(&plan.id), &mut materials)
++            .expect("opted-in shop plan");
++        let keys: BTreeSet<_> = plan.placements.iter().map(|p| asset_id(&p.asset).unwrap()).collect();
++        assert_eq!(items.lib.len(), keys.len());
++        assert_eq!(keys.len(), 23, "expected the complete authored shop");
++        let mut placed_indices = 0;
++        let mut placed_boxes = 0;
++        let mut first_vertex = 0u32;
++        let mut back_indices = 0;
++        let mut expected = Vec::new();
++        for placement in &plan.placements {
++            let key = asset_id(&placement.asset).unwrap();
++            assert!(items.present(placement), "missing {}", placement.asset);
++            let asset = items.lib.get(key).unwrap();
++            let mesh = &asset.mesh;
++            assert!(!mesh.positions.is_empty() && !mesh.parts.is_empty() && mesh.has_valid_uvs(), "{key}");
++            assert_eq!(mesh.normals.len(), mesh.positions.len(), "{key}");
++            assert!(mesh.positions.iter().chain(&mesh.normals).flatten().all(|v| v.is_finite()), "{key}");
++            assert!(asset.materials.iter().all(|&m| (m as usize) < materials.gpu.len()), "{key}");
++            assert!(mesh.parts.iter().all(|p| p.index_count > 0 && (p.material as usize) < asset.materials.len()), "{key}");
++            placed_indices += mesh.indices.len();
++            // Masked leaves receive their own back vertices and reversed
++            // winding. Reconstruct the expected triangles from the source
++            // material, independently of the renderer's sidedness flags.
++            let n = mesh.positions.len() as u32;
++            let mut masked = false;
++            for part in &mesh.parts {
++                let start = part.first_index as usize;
++                let source = &mesh.indices[start..start + part.index_count as usize];
++                let material = asset.materials[part.material as usize];
++                let mask = mesh.materials[part.material as usize].alpha_mode == AlphaMode::Mask;
++                masked |= mask;
++                for tri in source.chunks_exact(3) {
++                    let [a, b, c] = [tri[0], tri[1], tri[2]].map(|v| first_vertex + v);
++                    expected.push((material, [a, b, c]));
++                    if mask {
++                        expected.push((material, [a + n, c + n, b + n]));
++                        back_indices += 3;
++                    }
++                }
++            }
++            first_vertex += if masked { 2 * n } else { n };
++            let raw = std::fs::read(root.join(ITEMS_DIR).join(key).join("collision.json")).unwrap();
++            let collision: serde_json::Value = serde_json::from_slice(&raw).unwrap();
++            let authored = collision["boxes"].as_array().unwrap().len();
++            assert_eq!(items.boxes[key].len(), authored, "{key}");
++            placed_boxes += authored;
++        }
++        let frame = PlanPose { width: plan.front_width_m, ..pose(false) };
++        let building = "installed-shop";
++        let room = items.build(plan, building, &frame, &materials);
++        let drawn: usize = room.objects.iter().map(|o| o.index_count as usize).sum();
++        assert_eq!(placed_indices, 787_110, "original front geometry");
++        assert_eq!(back_indices, 113_064, "masked reverse geometry");
++        assert_eq!(drawn, placed_indices + back_indices, "dropped or duplicated placement geometry");
++        assert_eq!(room.vertices.len(), first_vertex as usize);
++        assert!(drawn > 0 && room.indices.iter().all(|&i| (i as usize) < room.vertices.len()));
++        let mut actual = Vec::with_capacity(drawn / 3);
++        for object in &room.objects {
++            let start = object.first_index as usize;
++            assert_eq!(object.index_count % 3, 0);
++            for tri in room.indices[start..start + object.index_count as usize].chunks_exact(3) {
++                let indices = [tri[0], tri[1], tri[2]].map(|v| v + object.base_vertex as u32);
++                actual.push((object.material, indices));
++            }
++        }
++        // Batching can reorder triangles, but cannot change multiplicity,
++        // material, vertex identity or winding.
++        expected.sort_unstable();
++        actual.sort_unstable();
++        assert_eq!(actual.len(), expected.len());
++        for (i, (got, wanted)) in actual.iter().zip(&expected).enumerate() {
++            assert_eq!(got, wanted, "material or vertex mismatch at sorted triangle {i}");
++        }
++        let boxes = items.colliders(plan, building, &frame);
++        assert_eq!(boxes.len(), placed_boxes);
++        assert!(boxes.iter().all(|b| b.half.iter().all(|&h| h.is_finite() && h > 0.0)));
++        let lamps = items.lamp_lights(plan, building, &frame, |_| Some(true));
++        assert_eq!(lamps.len(), plan.lamps.len());
++        assert!(lamps.iter().all(|(host, _)| room.face_of.iter().any(|f| f.as_deref() == Some(host))));
++        // The library can store identical images from different GLBs
++        // just once. Match the material that is actually drawn to the
++        // corresponding full-size source or quarter. A path alone cannot
++        // detect swapped maps, stale aliases or a wrong quarter.
++        use eo_render::authored::{F_UV0_MAPS, quarter_uv};
++        use eo_assets::park_models::{DecodedImage, ParkAssetMaterial, load_glb_verified};
++        let pixels = |mat: &ParkAssetMaterial| {
++            [&mat.albedo, &mat.normal, &mat.orm].map(|image: &Option<DecodedImage>| {
++                image.as_ref().map(|img| {
++                    assert!(img.width > 0 && img.height > 0);
++                    assert_eq!(img.rgba.len(), img.width as usize * img.height as usize * 4);
++                    (img.width, img.height, eo_assets::glb::sha256_hex(&img.rgba))
++                })
++            })
++        };
++        let mut registered = BTreeMap::new();
++        for spec in &items.uv4k_specs {
++            let mut check_texture = |name: &str, q: Option<usize>, s: &GlbUv4kSpec| {
++                let (side, color, normal, orm) = crate::cc0_runtime::decode_glb_uv4k_rgba(s).unwrap();
++                assert!(side > 0 && [&color, &normal, &orm].iter().all(|v| v.len() == side * side * 4));
++                let mesh = load_glb_verified(&s.glb_path, s.glb_bytes, &s.glb_sha256).unwrap();
++                let slot = &mesh.materials[s.material_index];
++                assert_eq!(s.has_alpha, slot.alpha_mode != AlphaMode::Opaque, "{name}");
++                let signature = (pixels(slot), s.has_alpha, s.glb_path.clone());
++                assert!(registered.insert((name.to_owned(), q), signature).is_none());
++            };
++            match spec {
++                Uv4kSpec::Glb(s) => check_texture(&s.material_key, None, s),
++                Uv4kSpec::Pack(p) => {
++                    for (q, slot) in p.quarters.iter().enumerate() {
++                        if let Some(s) = slot {
++                            check_texture(&p.material_key, Some(q), s);
++                        }
++                    }
++                }
++                _ => panic!("expected embedded fixture textures"),
++            }
++        }
++        let mut sources = BTreeSet::new();
++        let mut used = BTreeSet::new();
++        let mut shared = 0;
++        let mut plain = 0;
++        for &key in &keys {
++            let source = item_files(&root, key, &[plan]).unwrap();
++            let file = source.files.iter().find(|f| f.key == key).unwrap();
++            let path = &file.path;
++            let mesh = load_glb_verified(path, file.bytes, &file.sha256).unwrap();
++            let asset = items.lib.get(key).unwrap();
++            assert_eq!(mesh.materials.len(), asset.materials.len(), "{key}");
++            assert_eq!(mesh.indices, asset.mesh.indices, "{key}");
++            assert_eq!(mesh.uvs.len(), asset.mesh.uvs.len(), "{key}");
++            for (idx, mat) in mesh.materials.iter().enumerate() {
++                let id = asset.materials[idx] as usize;
++                let gpu = &materials.gpu[id];
++                let maps = pixels(mat);
++                let textured = maps.iter().any(Option::is_some);
++                assert_eq!(gpu.flags & F_UV0_MAPS != 0, textured, "{key} slot {idx}");
++                assert_eq!(gpu.base[..3], mat.base_color[..3], "{key} slot {idx}");
++                if !textured {
++                    assert_eq!(gpu.layer, -1, "{key} slot {idx}");
++                    plain += 1;
++                    continue;
++                }
++                assert!(gpu.layer >= 0, "{key} slot {idx}");
++                let name = materials.names[id].split("|pack|").next().unwrap();
++                let mut seen = false;
++                for part in mesh.parts.iter().filter(|p| p.material as usize == idx) {
++                    let range = &mesh.indices[part.first_index as usize..][..part.index_count as usize];
++                    let first = asset.mesh.uvs[range[0] as usize];
++                    let q = (!registered.contains_key(&(name.to_owned(), None))).then(|| {
++                        usize::from(first[0] >= 0.5) + 2 * usize::from(first[1] >= 0.5)
++                    });
++                    let address = (name.to_owned(), q);
++                    let (actual, alpha, canonical) = registered.get(&address)
++                        .unwrap_or_else(|| panic!("{key} missing material {address:?}"));
++                    assert_eq!(actual, &maps, "{key} slot {idx} PBR maps on {address:?}");
++                    assert_eq!(*alpha, mat.alpha_mode != AlphaMode::Opaque, "{key} alpha on {address:?}");
++                    for &vertex in range {
++                        let uv = mesh.uvs[vertex as usize];
++                        let expected = q.map_or(uv, |q| quarter_uv(q, uv));
++                        assert_eq!(asset.mesh.uvs[vertex as usize], expected, "{key} UV {vertex}");
++                    }
++                    if canonical != path && !seen {
++                        eprintln!("{key} slot {idx} shares verified PBR maps with {canonical:?}");
++                        shared += 1;
++                    }
++                    used.insert(address);
++                    seen = true;
++                }
++                assert!(seen, "{key} missing textured geometry at slot {idx}");
++                sources.insert(path.clone());
++            }
++            assert!(sources.contains(path), "{key} missing its PBR source");
++        }
++        assert_eq!(used.len(), registered.len(), "unreferenced texture slots");
++        eprintln!("{} PBR slots, {shared} shared sources, {plain} solid material slots", used.len());
++        let record = eo_sim::cafe::CafeRecord::parse(include_str!("../../../public/data/interiors/cafe-01.json")).unwrap();
++        let mut layout = record.layout(building, &plan.id, &crate::shops::placing(plan, &frame));
++        items.fit_seats(plan, building, &frame, &mut layout);
++        let fitted = layout.cafe.as_ref().unwrap();
++        assert_eq!(fitted.seats.len(), record.seats.len());
++        assert_eq!(fitted.seat_support.len(), record.seats.len());
++        let counter = fitted.counter_geometry.as_ref().expect("installed counter");
++        assert!(counter.preparation.is_some() && counter.terminal.is_some() && counter.pickup_offsets.len() >= 2);
++        let rests = fitted.seat_support.iter().filter(|s| matches!(s, SeatSupport::Footrest { .. })).count();
++        assert_eq!(rests, plan.placements.iter().filter(|p| p.asset == "items/cafe_stool").count());
++        assert_eq!(counter.seat_landings.len(), fitted.seats.len());
++        assert_eq!(counter.seat_landings.iter().flatten().count(), rests);
++        // Losing a chair from the front of the list must leave the same
++        // supported places beside the stools at the end of it.
++        let original: Vec<_> = counter.seat_landings.iter().copied().flatten().collect();
++        items.boxes.remove("cafe_chair");
++        let mut fewer = record.layout(building, &plan.id, &crate::shops::placing(plan, &frame));
++        items.fit_seats(plan, building, &frame, &mut fewer);
++        let remaining = fewer.cafe.as_ref().unwrap();
++        assert!(remaining.seats.len() < fitted.seats.len());
++        let places = &remaining.counter_geometry.as_ref().unwrap().seat_landings;
++        assert_eq!(places.len(), remaining.seats.len());
++        assert_eq!(places.iter().copied().flatten().collect::<Vec<_>>(), original);
++        for (seat, place) in remaining.seat_support.iter().zip(places) {
++            assert_eq!(matches!(seat, SeatSupport::Footrest { .. }), place.is_some());
++        }
++        println!("{} placed types, {} placements, {} triangles, {} PBR sources, {} colliders, {} lights, {} seats, {} footrests, {} pickup lanes",
++            keys.len(), plan.placements.len(), drawn / 3, sources.len(), boxes.len(), lamps.len(), fitted.seats.len(), rests, counter.pickup_offsets.len());
++    }
++
++    #[test]
+diff --git native/eo-app/src/kit_doors.rs native/eo-app/src/kit_doors.rs
+index 2c564eb9118fc2826fb97bff027d92812b154dfb..18cb24c85453f84145409eedd946fe1195f44369 100644
+--- native/eo-app/src/kit_doors.rs
++++ native/eo-app/src/kit_doors.rs
+@@ -44,0 +45,5 @@ struct OpenHouse {
++    // The same cached entry can be closed and re-opened. Its physical leaf
++    // has a fresh identity on each insertion, independent of the mesh cache.
++    shell: u64,
++    private_request: bool,
++    private_open: bool,
+@@ -64,0 +70,11 @@ struct OpenHouse {
++#[derive(Clone, Debug)]
++pub(crate) struct PrivateLeaf {
++    pub shell: u64,
++    pub building: u32,
++    pub id: String,
++    pub mouth: [f64; 2],
++    pub normal: [f64; 2],
++    pub floor: f64,
++    pub leaf: eo_sim::interaction::DoorLeaf,
++}
++
+@@ -68,0 +85 @@ pub struct KitDoors {
++    shell_epoch: u64,
+@@ -91,0 +109,73 @@ pub struct KitDoors {
++#[cfg(test)]
++pub(crate) mod spatial_replay;
++
++/// The trigger at the latch can be shorter than the leaf. Keep a moving
++/// leaf open across its padded quarter turn, including the far corner.
++/// A person behind the open panel or on a different floor is clear.
++fn in_shop_sweep(hinge: [f64; 3], centre: [f64; 3], half: [f64; 3], swing: f64, sill: f64, feet: DVec3) -> bool {
++    if (feet.y - sill).abs() >= TOUCH_RISE_M {
++        return false;
++    }
++    let (x, z) = (feet.x - hinge[0], feet.z - hinge[2]);
++    let (u, v) = (centre[0] - hinge[0], centre[2] - hinge[2]);
++    let arm = u.hypot(v);
++    let pad = eo_player::tuning::capsule::RADIUS_M + 0.04;
++    let side = -(pad + half[2]) * arm;
++    arm > 0.0 && x * u + z * v >= side && (x * v - z * u) * swing >= side
++        && x.hypot(z) <= arm + half[0].hypot(half[2]) + pad
++}
++
++/// A person pulling from beside the free corner releases the moving
++/// handle before the opening clears their shoulders. Sustain that swing
++/// only while they are still at the handle on its pull side.
++fn at_pull_stance(hinge: [f64; 3], centre: [f64; 3], swing: f64, sill: f64, feet: DVec3) -> bool {
++    let (x, z) = (feet.x - hinge[0], feet.z - hinge[2]);
++    let (u, v) = (centre[0] - hinge[0], centre[2] - hinge[2]);
++    // Closed handle from leaf_pose and the handle contact reach.
++    (feet.y - sill).abs() < TOUCH_RISE_M && (x * v - z * u) * swing > 0.0
++        && (x - 1.85 * u).hypot(z - 1.85 * v) <= 0.83
++}
++
++/// A shop's closer is driven by an actual player or resident request.
++/// Nearby residents keep a moving door open until everyone is clear.
++fn shop_open(h: &OpenHouse, player: Option<DVec3>, walkers: &[DVec3]) -> bool {
++    let e = &h.entry;
++    let at = |p: &DVec3| (e.leaf_mid[0] - p.x).hypot(e.leaf_mid[1] - p.z) < TOUCH_M && (p.y - e.sill).abs() < TOUCH_RISE_M;
++    let crossing = h.fraction > 0.0 && walkers.iter().chain(player.iter()).any(|&p| {
++        in_shop_sweep(e.hinge, e.leaf_centre, e.leaf_half, e.swing, e.sill, p)
++            || (h.opening && at_pull_stance(e.hinge, e.leaf_centre, e.swing, e.sill, p))
++    });
++    let near = crossing || walkers.iter().any(|p| at(p) && (!h.shop_shut || depth_inside(e, *p) > 0.0));
++    let manual = if h.held_shut { Some(false) } else { h.held_open.then_some(true) };
++    shop_target(manual, h.shop_shut, !h.locked && player.as_ref().is_some_and(at), h.resident, near, h.fraction > 0.0)
++}
++
++/// The headless acceptance test and the interactive world advance the same
++/// physical box. A blocked sweep leaves its actual fraction unchanged.
++fn leaf_step(e: &KitEntry, fraction: f64, opening: bool, dt: f64, player: Option<DVec3>, walkers: &[DVec3]) -> (f64, bool) {
++    // A resident pulling a wide leaf has to step back as it travels.
++    // Pace the outer corner at walking speed on that side. Retain the
++    // physical obstruction check even for a stalled or interrupted pull.
++    let pull = opening && fraction < 1.0 && crate::shops::is_shop(e) && walkers.iter().any(|&p| {
++        let (x, z) = (p.x - e.hinge[0], p.z - e.hinge[2]);
++        let (u, v) = (e.leaf_centre[0] - e.hinge[0], e.leaf_centre[2] - e.hinge[2]);
++        (x * v - z * u) * e.swing > 0.0
++            && in_shop_sweep(e.hinge, e.leaf_centre, e.leaf_half, e.swing, e.sill, p)
++    });
++    let duration = if pull {
++        let arm = (e.leaf_centre[0] - e.hinge[0]).hypot(e.leaf_centre[2] - e.hinge[2]);
++        let reach = arm + e.leaf_half[0].hypot(e.leaf_half[2]);
++        SWING_S.max(reach * std::f64::consts::FRAC_PI_2 / 1.2)
++    } else {
++        SWING_S
++    };
++    let by = if opening { dt } else { -dt } / duration;
++    let next = (fraction + by).clamp(0.0, 1.0);
++    if next == fraction { return (fraction, false); }
++    let before = KitDoors::leaf_pose(e, fraction).0;
++    let after = KitDoors::leaf_pose(e, next).0;
++    let blocked = player.is_some_and(|p| after.enters(&before, p))
++        || walkers.iter().any(|&p| after.enters(&before, p));
++    (if blocked { fraction } else { next }, blocked)
++}
++
+@@ -263,0 +354,37 @@ impl KitDoors {
++    /// Changes on shell insertion/removal, never on a leaf animation.
++    pub(crate) fn shell_epoch(&self) -> u64 { self.shell_epoch }
++
++    /// The current physical shell, not the cached entry or a frame serial.
++    /// Reject double prefixes and ambiguous bare/qualified aliases.
++    pub(crate) fn home_shell(&self, id: &str) -> Option<u64> {
++        fn key(id: &str) -> Option<&str> {
++            let bare = id.strip_prefix("sf-building-").unwrap_or(id);
++            (!bare.is_empty() && bare.trim() == bare && !bare.starts_with("sf-building-"))
++                .then_some(bare)
++        }
++        let bare = key(id)?;
++        let mut matches = self.open.values().filter(|h| key(&h.entry.id) == Some(bare));
++        let h = matches.next()?;
++        (matches.next().is_none() && h.shell != 0 && h.leaf.is_some()
++            && !crate::shops::is_shop(&h.entry)).then_some(h.shell)
++    }
++
++    /// Measurements belong to one open shop shell, even when a subsequent
++    /// tile recycles the building ID and placement names.
++    pub(crate) fn shop_shell(&self, entry: &Arc<KitEntry>) -> Option<u64> {
++        fn key(raw:&str) -> Option<&str> {
++            let bare = raw.strip_prefix("sf-building-").unwrap_or(raw);
++            (!bare.is_empty() && bare.trim() == bare && !bare.starts_with("sf-building-")).then_some(bare)
++        }
++        let bare = key(&entry.id)?;
++        let mut matches = self.open.values().filter(|h| key(&h.entry.id) == Some(bare));
++        let h = matches.next()?;
++        (matches.next().is_none() && Arc::ptr_eq(entry, &h.entry)
++            && h.shell != 0 && h.leaf.is_some() && crate::shops::is_shop(&h.entry)).then_some(h.shell)
++    }
++
++    fn next_shell_epoch() -> u64 {
++        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
++        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
++    }
++
+@@ -350 +477,6 @@ impl KitDoors {
+-                self.open.insert(e.building, OpenHouse { entry: e, leaf: Some(leaf), fraction: 0.0, opening: false, blocked: false, held_shut: false, held_open: false, locked: false, shop_shut: false, resident: None, written: None, dirty: false });
++                self.shell_epoch = Self::next_shell_epoch();
++                self.open.insert(e.building, OpenHouse {
++                    entry: e, shell: self.shell_epoch, private_request: false, private_open: false,
++                    leaf: Some(leaf), fraction: 0.0, opening: false, blocked: false, held_shut: false,
++                    held_open: false, locked: false, shop_shut: false, resident: None, written: None, dirty: false,
++                });
+@@ -362,0 +495 @@ impl KitDoors {
++                self.shell_epoch = Self::next_shell_epoch();
+@@ -381,0 +515,6 @@ impl KitDoors {
++            // A household request authorizes one physics step. Losing the
++            // feed cannot keep a resident-operated leaf open indefinitely.
++            let requested = std::mem::take(&mut h.private_request);
++            if std::mem::take(&mut h.private_open) && !h.held_open {
++                h.opening = false;
++            }
+@@ -393,0 +533,6 @@ impl KitDoors {
++            if !shop && requested && !h.opening && !h.held_shut && !h.locked
++                && !self.only_by_name && !self.manual_only.contains(&e.building)
++            {
++                h.opening = true;
++                h.private_open = true;
++            }
+@@ -395,11 +540 @@ impl KitDoors {
+-                // a shop's door has a closer: open while somebody is at it, then shut
+-                let at = |p: &DVec3| (e.leaf_mid[0] - p.x).hypot(e.leaf_mid[1] - p.z) < TOUCH_M && (p.y - e.sill).abs() < TOUCH_RISE_M;
+-                // A resident must take the latch before a stationary door can
+-                // move. Once started, keep the leaf clear of the entire group.
+-                let near = self.walkers.iter().any(|p| {
+-                    at(p) && (!h.shop_shut || depth_inside(e, *p) > 0.0)
+-                });
+-                let manual = if h.held_shut { Some(false) } else { h.held_open.then_some(true) };
+-                h.opening = shop_target(
+-                    manual, h.shop_shut, !h.locked && at(&feet), h.resident, near, h.fraction > 0.0,
+-                );
++                h.opening = shop_open(h, Some(feet), &self.walkers);
+@@ -407,10 +542,3 @@ impl KitDoors {
+-            let by = if h.opening { dt } else { -dt } / SWING_S;
+-            let next = (h.fraction + by).clamp(0.0, 1.0);
+-            let pose = |f: f64| {
+-                let a = angle(f) * e.swing;
+-                let hinge = DVec3::from_array(e.hinge);
+-                let centre = hinge + DQuat::from_rotation_y(a) * (DVec3::from_array(e.leaf_centre) - hinge);
+-                BoxPose { centre, half: DVec3::from_array(e.leaf_half), yaw: e.leaf_yaw + a }
+-            };
+-            h.blocked = next != h.fraction && (pose(next).enters(&pose(h.fraction), feet)
+-                || h.resident.is_some() && self.walkers.iter().any(|&p| pose(next).enters(&pose(h.fraction), p)));
++            let (next, blocked) = leaf_step(e, h.fraction, h.opening, dt, Some(feet),
++                if h.resident.is_some() || h.private_open { &self.walkers } else { &[] });
++            h.blocked = blocked;
+@@ -418 +546 @@ impl KitDoors {
+-                self.give_way = Some(pose(h.fraction).away(feet));
++                self.give_way = Some(Self::leaf_pose(e, h.fraction).0.away(feet));
+@@ -423 +551 @@ impl KitDoors {
+-                    let p = pose(next);
++                    let p = Self::leaf_pose(e, next).0;
+@@ -431,0 +560,34 @@ impl KitDoors {
++    /// Exchange only live residential leaves. Manual controls and the shop
++    /// closer remain separate. The callback may return a single-use grant
++    /// for this exact shell, never a blanket approval for its building.
++    pub(crate) fn exchange_private_doors(&mut self, mut update: impl FnMut(PrivateLeaf) -> Option<u64>) {
++        for h in self.open.values_mut() {
++            h.private_request = false;
++            let e = &h.entry;
++            if h.leaf.is_none() || crate::shops::is_shop(e) || h.shell == 0 { continue; }
++            let locked = self.only_by_name || self.manual_only.contains(&e.building)
++                || h.locked || h.held_shut || h.shop_shut;
++            let leaf = Self::door_sample(h, locked);
++            let grant = update(PrivateLeaf {
++                shell: h.shell, building: e.building, id: e.id.clone(),
++                mouth: e.mouth, normal: e.normal, floor: e.floor, leaf,
++            });
++            h.private_request = !locked && grant == Some(h.shell);
++        }
++    }
++
++    fn door_sample(h: &OpenHouse, locked: bool) -> eo_sim::interaction::DoorLeaf {
++        let e = &h.entry;
++        let (leaf, point) = Self::leaf_pose(e, h.fraction);
++        let (_, rest) = Self::leaf_pose(e, 0.);
++        let normal = DQuat::from_rotation_y(leaf.yaw) * DVec3::Z;
++        let (_, swung) = Self::leaf_pose(e, 1.);
++        let out = e.door.basis.n;
++        let pulls_out = (swung.x-rest.x)*out[0] + (swung.z-rest.z)*out[1] > 0.;
++        let clearance = 2. * leaf.half.x * (1. - angle(h.fraction).cos()) - leaf.half.z;
++        eo_sim::interaction::DoorLeaf {
++            latch: point.to_array(), closed_latch: rest.to_array(), normal: normal.to_array(),
++            pulls_out, clearance: clearance.max(0.), locked, blocked: h.blocked,
++        }
++    }
++
+@@ -438,11 +600 @@ impl KitDoors {
+-            let (leaf, point) = Self::leaf_pose(e, h.fraction);
+-            let (_, rest) = Self::leaf_pose(e, 0.);
+-            let normal = DQuat::from_rotation_y(leaf.yaw) * DVec3::Z;
+-            let (_, swung) = Self::leaf_pose(e, 1.);
+-            let out=e.door.basis.n;
+-            let pulls_out=(swung.x-rest.x)*out[0]+(swung.z-rest.z)*out[1]>0.;
+-            let clearance = 2. * leaf.half.x * (1. - angle(h.fraction).cos()) - leaf.half.z;
+-            h.resident = update(&e.id, eo_sim::interaction::DoorLeaf {
+-                latch:point.to_array(), closed_latch:rest.to_array(), normal:normal.to_array(),
+-                pulls_out, clearance:clearance.max(0.), locked:h.shop_shut || h.held_shut, blocked:h.blocked,
+-            });
++            h.resident = update(&e.id, Self::door_sample(h, h.shop_shut || h.held_shut));
+@@ -1355,0 +1508,25 @@ mod tests {
++    fn shop_closer_waits_for_the_wide_leaf_sweep_only() {
++        let hinge = [482.928909, 62.628358, -1295.055178];
++        let centre = [482.793523, 63.983358, -1295.914580];
++        let in_sweep = |p, swing| super::in_shop_sweep(hinge, centre, [0.86, 1.335, 0.03], swing, hinge[1], p);
++        let crossing = DVec3::new(481.615642, hinge[1], -1295.898028);
++        let chair = DVec3::new(481.576897, hinge[1], -1294.396764);
++        assert!((centre[0] - crossing.x).hypot(centre[2] - crossing.z) > super::TOUCH_M);
++        assert!(in_sweep(crossing, 1.0));
++        assert!(!in_sweep(crossing, -1.0));
++        assert!(!in_sweep(crossing + DVec3::Y * 3.0, 1.0));
++        assert!(!in_sweep(crossing - DVec3::X, 1.0));
++        assert!(!in_sweep(chair, 1.0));
++        let pulling = DVec3::new(482.132991, hinge[1], -1297.087253);
++        let at_handle = |p, swing| super::at_pull_stance(hinge, centre, swing, hinge[1], p);
++        assert!(!in_sweep(pulling, 1.0));
++        assert!(at_handle(pulling, 1.0));
++        assert!(!at_handle(pulling, -1.0));
++        assert!(!at_handle(chair, 1.0));
++        assert!(!at_handle(pulling + DVec3::Y * 3.0, 1.0));
++        let released = Some(eo_sim::interaction::DoorRequest::default());
++        assert!(!super::shop_target(None, false, false, released, true, false));
++        assert!(super::shop_target(None, false, false, released, true, true));
++    }
++
++    #[test]
+diff --git native/eo-app/src/main.rs native/eo-app/src/main.rs
+index ccdd6d94c7f7a7a792ff8a37fb2f711e0c9bd709..a5cbbb3e40cfbaaac48f7704094439c73c8fa33e 100644
+--- native/eo-app/src/main.rs
++++ native/eo-app/src/main.rs
+@@ -373,0 +374 @@ pub struct Args {
++    pub metahuman_crowd: Option<quality::ActorSource>,
+@@ -827,0 +829 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
++        metahuman_crowd: None,
+@@ -2289,0 +2292,3 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
++    --metahuman-crowd [DIR]   Add a local crowd to --human-generator --human-body. DIR overrides EO_METAHUMAN_CROWD and external/metahuman-crowd.\n\
++                              With --no-external, supply DIR or EO_METAHUMAN_CROWD.\n\
++    --no-metahuman-crowd      Restore the original cast. Crowd and --metahuman-actor / --metahuman-fit are separate modes.\n\
+@@ -2508,0 +2514 @@ Display, world, capture, streaming & hardware:\n\
++    a.validate_metahuman_crowd()?;
+@@ -3337,0 +3344,3 @@ pub struct World {
++    /// The background resident builder needs a terminal result even if the
++    /// kit planner fails. Collision solids only consume successful plans.
++    pub resident_kit: Option<solids::ResidentKit>,
+@@ -5355,0 +5365,3 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
++    let resident_kit = (kit_city_rx.is_some() && args.agents && args.npc.daily && args.npc.llm_mind
++        && args.npc.routines && args.npc.behavior && agents::planned_addresses())
++        .then(|| Arc::new(std::sync::OnceLock::new()));
+@@ -5357 +5369,2 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
+-        Some(rx) if play_solids && (eo_player::solids::kit_prisms() || eo_player::solids::kit_part_colliders()) => Some(solids::tee_kit_city(rx, kit_city_shared.clone())),
++        Some(rx) if resident_kit.is_some() || (play_solids && (eo_player::solids::kit_prisms() || eo_player::solids::kit_part_colliders())) =>
++            Some(solids::tee_kit_city(rx, kit_city_shared.clone(), resident_kit.clone())),
+@@ -5365 +5378 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
+-    let mut world = World { fittings_uv4k, house_items, landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, stucco_house_dynamic, stucco_house, stucco_house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), corridor_palms: Arc::new(corridor_palms), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
++    let mut world = World { fittings_uv4k, house_items, landmark_solids, landmark_claims, kit_city_shared, resident_kit, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, stucco_house_dynamic, stucco_house, stucco_house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), corridor_palms: Arc::new(corridor_palms), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
+diff --git native/eo-app/src/net.rs native/eo-app/src/net.rs
+index d3e1192dac65c481d8882df05cbdc30c610e3699..de39e07ce103e3ecc3af8428711616f02166c3c6 100644
+--- native/eo-app/src/net.rs
++++ native/eo-app/src/net.rs
+@@ -340,0 +341 @@ fn base_args() -> Args {
++        metahuman_crowd: None,
+@@ -881,0 +883 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
++    a.validate_metahuman_crowd()?;
+diff --git native/eo-app/src/perf_log.rs native/eo-app/src/perf_log.rs
+index 452933d1f1ed7dbf9ca5ff6323d147a7ac07eb44..4dea943f7d7a1e69865259a735db52673dcee3eb 100644
+--- native/eo-app/src/perf_log.rs
++++ native/eo-app/src/perf_log.rs
+@@ -305 +305 @@ impl LivePerfTracker {
+-    #[cfg(unix)]
++    #[cfg(any(unix, windows))]
+diff --git native/eo-app/src/planet.rs native/eo-app/src/planet.rs
+index 27d68f7b41298eb5e4aac8fa7e0cbfe8b6fd3df6..0354a4ef3620759b29ba31dac69c99c4040fa5bb 100644
+--- native/eo-app/src/planet.rs
++++ native/eo-app/src/planet.rs
+@@ -9 +9 @@ mod foundation_tests;
+-#[cfg(any(unix, test))]
++#[cfg(any(unix, windows, test))]
+@@ -12 +12 @@ mod kit;
+-#[cfg(unix)]
++#[cfg(any(unix, windows))]
+diff --git native/eo-app/src/planet/bench_tests.rs native/eo-app/src/planet/bench_tests.rs
+index d20ea5c22324f3011e715139b39f4ae9202e2adf..5f40cada3b9f43309a5c070c5b87a6af1fae75a9 100644
+--- native/eo-app/src/planet/bench_tests.rs
++++ native/eo-app/src/planet/bench_tests.rs
+@@ -45 +45 @@ fn planet_furniture_berlin_collision_and_retirement() -> Result<()> {
+-    #[cfg(unix)]
++    #[cfg(any(unix, windows))]
+@@ -237 +237 @@ fn planet_furniture_walk_defers_occupied_replacement_and_cancels_return() -> Res
+-        #[cfg(unix)]
++        #[cfg(any(unix, windows))]
+@@ -252 +252 @@ fn planet_furniture_walk_defers_occupied_replacement_and_cancels_return() -> Res
+-        #[cfg(unix)]
++        #[cfg(any(unix, windows))]
+diff --git native/eo-app/src/planet/residency.rs native/eo-app/src/planet/residency.rs
+index 3a8ef200e029068b76d074734c9d14c743a774ca..0c64ceba0761f4261b8bd7f36e15381bc82d6185 100644
+--- native/eo-app/src/planet/residency.rs
++++ native/eo-app/src/planet/residency.rs
+@@ -177 +177 @@ fn planet_residency_prioritizes_sf_over_cancelled_work() -> Result<()> {
+-    #[cfg(unix)]
++    #[cfg(any(unix, windows))]
+@@ -652 +652 @@ fn planet_residency_pending_land_cancels_on_takeoff_and_sf_return() -> Result<()
+-                #[cfg(unix)]
++                #[cfg(any(unix, windows))]
+@@ -664 +664 @@ fn planet_residency_pending_land_cancels_on_takeoff_and_sf_return() -> Result<()
+-                #[cfg(unix)]
++                #[cfg(any(unix, windows))]
+@@ -713 +713 @@ fn planet_residency_pending_land_cancels_on_takeoff_and_sf_return() -> Result<()
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -728 +728 @@ fn planet_residency_pending_land_cancels_on_takeoff_and_sf_return() -> Result<()
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -828 +828 @@ fn planet_residency_rechecks_cancelled_destination_after_same_cell_return() -> R
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -856 +856 @@ fn planet_residency_rechecks_cancelled_destination_after_same_cell_return() -> R
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+diff --git native/eo-app/src/play.rs native/eo-app/src/play.rs
+index f950ac4a456e3a448836cd7c83ab7f7ef6221d0b..85680d0569ddfa092abf91b2aab749be923a8f97 100644
+--- native/eo-app/src/play.rs
++++ native/eo-app/src/play.rs
+@@ -59 +59 @@ mod walk_lens;
+-#[cfg(unix)]
++#[cfg(any(unix, windows))]
+@@ -67 +67 @@ mod forward_feed;
+-#[cfg(unix)]
++#[cfg(any(unix, windows))]
+@@ -762,0 +763 @@ fn base_args() -> Args {
++        metahuman_crowd: None,
+@@ -1955,0 +1957 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
++    a.validate_metahuman_crowd()?;
+@@ -4708 +4710 @@ fn park_flight(fly: &mut crate::fly::FlyMode, planet: Option<&mut crate::planet:
+-#[cfg(unix)]
++#[cfg(any(unix, windows))]
+@@ -4784 +4786 @@ mod window {
+-        #[cfg(unix)]
++        #[cfg(any(unix, windows))]
+@@ -4860 +4862 @@ mod window {
+-        #[cfg(unix)]
++        #[cfg(any(unix, windows))]
+@@ -4887 +4889 @@ mod window {
+-        #[cfg(unix)]
++        #[cfg(any(unix, windows))]
+@@ -4895 +4897 @@ mod window {
+-        #[cfg(unix)]
++        #[cfg(any(unix, windows))]
+@@ -4904 +4906 @@ mod window {
+-        #[cfg(unix)]
++        #[cfg(any(unix, windows))]
+@@ -5037 +5039 @@ mod window {
+-        #[cfg(unix)]
++        #[cfg(any(unix, windows))]
+@@ -5039 +5041 @@ mod window {
+-        #[cfg(unix)]
++        #[cfg(any(unix, windows))]
+@@ -5046 +5048 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -5107 +5109 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -5142 +5144 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -5149 +5151 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -5151 +5153 @@ mod window {
+-            #[cfg(not(unix))]
++            #[cfg(not(any(unix, windows)))]
+@@ -5159 +5161 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -5313 +5315 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -5388 +5390 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -5851 +5853 @@ mod window {
+-        #[cfg(unix)]
++        #[cfg(any(unix, windows))]
+@@ -5864 +5866 @@ mod window {
+-        #[cfg(not(unix))]
++        #[cfg(not(any(unix, windows)))]
+@@ -5869 +5871 @@ mod window {
+-        #[cfg(unix)]
++        #[cfg(any(unix, windows))]
+@@ -5883 +5885 @@ mod window {
+-        #[cfg(not(unix))]
++        #[cfg(not(any(unix, windows)))]
+@@ -5948 +5950 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -5988 +5990 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -5995 +5997 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6018 +6020 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6021 +6023 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6026 +6028 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6028 +6030 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6035 +6037 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6058 +6060 @@ mod window {
+-                #[cfg(unix)]
++                #[cfg(any(unix, windows))]
+@@ -6102,0 +6105 @@ mod window {
++                let mut observed_private = false;
+@@ -6109 +6112 @@ mod window {
+-                        #[cfg(unix)]
++                        #[cfg(any(unix, windows))]
+@@ -6111,3 +6114,3 @@ mod window {
+-                        #[cfg(not(unix))]
+-                        let observer = None;
+-                        if crate::shops::on() {
++                        #[cfg(not(any(unix, windows)))]
++                        let observer: Option<DVec3> = None;
++                        if crate::shops::on() || g.agents.observes_private_homes() {
+@@ -6123,0 +6127,2 @@ mod window {
++                        g.agents.observe_private_doors(doors);
++                        observed_private = g.agents.observes_private_homes();
+@@ -6135,0 +6141,8 @@ mod window {
++                if !observed_private && let Some(g) = &self.gfx
++                    && g.agents.observes_private_homes()
++                {
++                    g.agents.withdraw_private_doors();
++                    if let Some(doors) = &mut self.kit_doors {
++                        doors.exchange_private_doors(|_| None);
++                    }
++                }
+@@ -6387 +6400 @@ mod window {
+-                    #[cfg(unix)]
++                    #[cfg(any(unix, windows))]
+@@ -6406 +6419 @@ mod window {
+-                    #[cfg(unix)]
++                    #[cfg(any(unix, windows))]
+@@ -6540 +6553 @@ mod window {
+-                    #[cfg(unix)]
++                    #[cfg(any(unix, windows))]
+@@ -6542 +6555 @@ mod window {
+-                    #[cfg(unix)]
++                    #[cfg(any(unix, windows))]
+@@ -6544 +6557 @@ mod window {
+-                    #[cfg(unix)]
++                    #[cfg(any(unix, windows))]
+@@ -6546 +6559 @@ mod window {
+-                    #[cfg(not(unix))]
++                    #[cfg(not(any(unix, windows)))]
+@@ -6614 +6627 @@ mod window {
+-                    #[cfg(unix)]
++                    #[cfg(any(unix, windows))]
+@@ -6623 +6636 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6645 +6658 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6647 +6660 @@ mod window {
+-            #[cfg(not(unix))]
++            #[cfg(not(any(unix, windows)))]
+@@ -6675 +6688 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6677 +6690 @@ mod window {
+-            #[cfg(not(unix))]
++            #[cfg(not(any(unix, windows)))]
+@@ -6712 +6725 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6716 +6729 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6718 +6731 @@ mod window {
+-            #[cfg(not(unix))]
++            #[cfg(not(any(unix, windows)))]
+@@ -6765 +6778 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6767 +6780 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6779 +6792 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6792 +6805 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6884 +6897 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6886 +6899 @@ mod window {
+-            #[cfg(not(unix))]
++            #[cfg(not(any(unix, windows)))]
+@@ -6888 +6901 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6891 +6904 @@ mod window {
+-            #[cfg(not(unix))]
++            #[cfg(not(any(unix, windows)))]
+@@ -6894 +6907 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6896 +6909 @@ mod window {
+-            #[cfg(not(unix))]
++            #[cfg(not(any(unix, windows)))]
+@@ -6902 +6915 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6905 +6918 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -6937 +6950 @@ mod window {
+-                    #[cfg(unix)]
++                    #[cfg(any(unix, windows))]
+@@ -6939 +6952 @@ mod window {
+-                    #[cfg(not(unix))]
++                    #[cfg(not(any(unix, windows)))]
+@@ -7165 +7178 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -7167 +7180 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -7233 +7246 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -7243 +7256 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -7251 +7264 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -7256,0 +7270 @@ mod window {
++                &g.agents,
+@@ -7288 +7302 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -7290 +7304 @@ mod window {
+-            #[cfg(not(unix))]
++            #[cfg(not(any(unix, windows)))]
+@@ -7292 +7306 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -7326 +7340 @@ mod window {
+-                #[cfg(unix)]
++                #[cfg(any(unix, windows))]
+@@ -7329 +7343 @@ mod window {
+-                #[cfg(not(unix))]
++                #[cfg(not(any(unix, windows)))]
+@@ -7679 +7693 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -7756 +7770 @@ mod window {
+-                        #[cfg(unix)]
++                        #[cfg(any(unix, windows))]
+@@ -7798 +7812 @@ mod window {
+-                    #[cfg(unix)]
++                    #[cfg(any(unix, windows))]
+@@ -7809 +7823 @@ mod window {
+-            #[cfg(unix)]
++            #[cfg(any(unix, windows))]
+@@ -7847,0 +7862,2 @@ mod house_tests {
++    mod beaver_probe;
++    mod stucco_probe;
+diff --git native/eo-app/src/play/live.rs native/eo-app/src/play/live.rs
+index 0433d495766a42ee531bbaba72305d7ec41c44d8..dfb70aae45914345f0eda4868fea5b2e80e29f6b 100644
+--- native/eo-app/src/play/live.rs
++++ native/eo-app/src/play/live.rs
+@@ -36,0 +37,13 @@ use std::time::{Instant, SystemTime};
++/// Files below this directory inherit the live host's protected ACL on Windows.
++fn private_dir() -> std::fs::DirBuilder {
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::DirBuilderExt;
++        let mut builder = std::fs::DirBuilder::new();
++        builder.mode(0o700);
++        builder
++    }
++    #[cfg(windows)]
++    std::fs::DirBuilder::new()
++}
++
+@@ -1106,0 +1120 @@ impl Session {
++        agents: &crate::agents::AgentRuntime,
+@@ -1131 +1145 @@ impl Session {
+-            let mut status = crate::flags::rendering_status(renderer);
++            let mut status = crate::flags::rendering_status_with_agents(renderer, agents);
+@@ -1210 +1224 @@ impl Session {
+-                        crate::flags::rendering(renderer, &self.scene.catalog.models);
++                        crate::flags::rendering(renderer, &self.scene.catalog.models, agents);
+diff --git native/eo-app/src/play/live/bridge.rs native/eo-app/src/play/live/bridge.rs
+index 17b9000d09e2c677ba858b04118f8dd839ef4242..fcf6d4b829e98947db2d6206a495a138173d3a40 100644
+--- native/eo-app/src/play/live/bridge.rs
++++ native/eo-app/src/play/live/bridge.rs
+@@ -8,0 +9 @@ use std::io::{BufRead, BufReader, Read, Write};
++#[cfg(unix)]
+@@ -10 +11,13 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
+-use std::os::unix::net::{UnixListener, UnixStream};
++#[cfg(unix)]
++use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
++#[cfg(windows)]
++mod windows;
++#[cfg(windows)]
++use windows::{Listener, Stream};
++#[cfg(windows)]
++pub(super) use windows::connect;
++
++#[cfg(unix)]
++pub(super) fn connect(path: &std::path::Path) -> std::io::Result<Stream> {
++    Stream::connect(path)
++}
+@@ -32,0 +46,3 @@ impl Server {
++        #[cfg(windows)]
++        windows::private_directory(dir)?;
++        #[cfg(unix)]
+@@ -36,0 +53 @@ impl Server {
++        #[cfg(unix)]
+@@ -37,0 +55 @@ impl Server {
++        #[cfg(unix)]
+@@ -52,0 +71,6 @@ impl Server {
++            #[cfg(windows)]
++            ensure!(
++                !existing.is_dir() && windows::is_socket(&path)?,
++                "game.sock is not a stale game socket"
++            );
++            #[cfg(unix)]
+@@ -59 +83 @@ impl Server {
+-        let listener = UnixListener::bind(&path).with_context(|| {
++        let listener = Listener::bind(&path).with_context(|| {
+@@ -70,0 +95 @@ impl Server {
++        #[cfg(unix)]
+@@ -108 +133 @@ impl Drop for Server {
+-        let _ = UnixStream::connect(&self.path); // wake accept
++        let _ = connect(&self.path); // wake accept
+@@ -148 +173 @@ fn shared_frame_cache_separates_native_and_ordinary_requests() {
+-fn serve(mut stream: UnixStream, tx: &mpsc::SyncSender<Request>, preview: &Preview) -> Result<()> {
++fn serve(mut stream: Stream, tx: &mpsc::SyncSender<Request>, preview: &Preview) -> Result<()> {
+@@ -161 +186 @@ fn execute(
+-    stream: &UnixStream,
++    stream: &Stream,
+diff --git native/eo-app/src/play/live/hot.rs native/eo-app/src/play/live/hot.rs
+index c3fec6064faeac6e3ef353bd8618758c60f95cc3..e987cf35f477914dc850f35ef74b9dac3ffaa455 100644
+--- native/eo-app/src/play/live/hot.rs
++++ native/eo-app/src/play/live/hot.rs
+@@ -5,0 +6 @@ use std::fs;
++#[cfg(unix)]
+@@ -6,0 +8,2 @@ use std::os::unix::fs::MetadataExt;
++#[cfg(windows)]
++use std::os::windows::fs::MetadataExt;
+@@ -102 +105 @@ pub(super) fn trusted_root(host: &Path, requested: &Path) -> Result<PathBuf> {
+-                    .is_some_and(|s| Path::new(s.trim()) == root.join(".git"))
++                    .is_some_and(|s| Path::new(s.trim()).canonicalize().is_ok_and(|p| p == root.join(".git")))
+@@ -129,0 +133,10 @@ struct Stamp(u64, u64, i64, i64);
++
++impl Stamp {
++    fn of(meta: &fs::Metadata) -> Self {
++        #[cfg(unix)]
++        return Self(meta.ino(), meta.len(), meta.ctime(), meta.ctime_nsec());
++        #[cfg(windows)]
++        return Self(meta.creation_time(), meta.len(), meta.last_write_time() as i64, 0);
++    }
++}
++
+@@ -231,6 +244 @@ impl Build {
+-            stamps.push(Stamp(
+-                meta.ino(),
+-                meta.len(),
+-                meta.ctime(),
+-                meta.ctime_nsec(),
+-            ));
++            stamps.push(Stamp::of(&meta));
+@@ -251 +259 @@ impl Build {
+-            let stamp = Stamp(meta.ino(), meta.len(), meta.ctime(), meta.ctime_nsec());
++            let stamp = Stamp::of(&meta);
+@@ -778 +786 @@ mod tests {
+-            "earth-tree-test-{}-{:?}",
++            "earth-tree-test-{}-{}",
+@@ -780 +788 @@ mod tests {
+-            Instant::now()
++            SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_nanos()
+@@ -804,0 +813 @@ mod tests {
++        #[cfg(unix)]
+@@ -805,0 +815,9 @@ mod tests {
++        #[cfg(windows)]
++        {
++            // A junction exercises reparse-point containment without developer mode.
++            use std::os::windows::process::CommandExt;
++            let status = std::process::Command::new("cmd.exe")
++                .args(["/d", "/c", "mklink", "/J", "other\\tmp\\outside", "host\\.git"])
++                .current_dir(&dir).creation_flags(0x08000000).status()?;
++            ensure!(status.success(), "could not create test junction");
++        }
+diff --git native/eo-app/src/play/live/record/encode.rs native/eo-app/src/play/live/record/encode.rs
+index 9f92a17049452ace0486046223a32c0b39d1b7e1..487e3aa4dee1efe9c4a10be75643cbbf6fc78619 100644
+--- native/eo-app/src/play/live/record/encode.rs
++++ native/eo-app/src/play/live/record/encode.rs
+@@ -5 +4,0 @@ use std::fs;
+-use std::os::unix::fs::DirBuilderExt;
+@@ -64,4 +63 @@ fn encode(
+-    fs::DirBuilder::new()
+-        .recursive(true)
+-        .mode(0o700)
+-        .create(dir)?;
++    super::super::private_dir().recursive(true).create(dir)?;
+@@ -110,0 +107,2 @@ fn write(
++    #[cfg(windows)]
++    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+diff --git native/eo-app/src/play/live/record/speech.rs native/eo-app/src/play/live/record/speech.rs
+index 7a207c6fdae698f441932850a626e95c27ede3c0..bce6e15782e1c853e57b91f0ee528d3c3a4ccb78 100644
+--- native/eo-app/src/play/live/record/speech.rs
++++ native/eo-app/src/play/live/record/speech.rs
+@@ -7 +7 @@ use std::io::Write;
+-use std::os::unix::fs::DirBuilderExt;
++
+@@ -116 +116 @@ impl Track {
+-        fs::DirBuilder::new().mode(0o700).create(&dir)?;
++        super::super::private_dir().create(&dir)?;
+@@ -175,0 +176,2 @@ impl Track {
++        #[cfg(windows)]
++        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+diff --git native/eo-app/src/play/live/tests.rs native/eo-app/src/play/live/tests.rs
+index 3f43dcc337502192ca5d7492ece9516e8d0924b4..3b3cc4d9221bc9b52fa83c1e11285b162b4fa6b2 100644
+--- native/eo-app/src/play/live/tests.rs
++++ native/eo-app/src/play/live/tests.rs
+@@ -326,0 +327,16 @@ fn prefetch_resume_uses_exact_unclamped_pitch_for_startup_guard() {
++fn refuses_an_ordinary_file_at_the_socket_address() {
++    let dir = std::env::temp_dir().join(format!(
++        "eo-ipc-guard-{}-{}", std::process::id(),
++        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()
++    ));
++    let (server, _inbox) = bridge::Server::bind(&dir).unwrap();
++    drop(server);
++    let path = dir.join("game.sock");
++    std::fs::write(&path, b"untouched").unwrap();
++    let error = bridge::Server::bind(&dir).err().expect("invalid endpoint");
++    assert!(error.to_string().contains("not a stale game socket"), "{error}");
++    assert_eq!(std::fs::read(path).unwrap(), b"untouched");
++    std::fs::remove_dir_all(&dir).unwrap();
++}
++
++#[test]
+@@ -329 +344,0 @@ fn thirty_connections_share_one_socket_and_receive_their_own_reply() {
+-    use std::os::unix::net::UnixStream;
+@@ -331 +346 @@ fn thirty_connections_share_one_socket_and_receive_their_own_reply() {
+-    let dir = std::path::Path::new("/tmp").join(format!(
++    let dir = std::env::temp_dir().join(format!(
+@@ -347 +362 @@ fn thirty_connections_share_one_socket_and_receive_their_own_reply() {
+-                let mut stream = UnixStream::connect(path).unwrap();
++                let mut stream = bridge::connect(path).unwrap();
+diff --git native/eo-app/src/play/live/walk.rs native/eo-app/src/play/live/walk.rs
+index d277b30b989935c11acc638132fc8b7a365a3f64..37f9d6e5daeebe6fc765abc06133ec625aeda83a 100644
+--- native/eo-app/src/play/live/walk.rs
++++ native/eo-app/src/play/live/walk.rs
+@@ -13 +12,0 @@ use std::{
+-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+@@ -167 +166 @@ impl Session {
+-        fs::DirBuilder::new().mode(0o700).create(&directory)?;
++        super::private_dir().create(&directory)?;
+@@ -487,5 +486,4 @@ impl Trial {
+-            let mut dst = fs::OpenOptions::new()
+-                .write(true)
+-                .create_new(true)
+-                .mode(0o600)
+-                .open(path)?;
++            let mut options = fs::OpenOptions::new();
++            #[cfg(unix)]
++            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
++            let mut dst = options.write(true).create_new(true).open(path)?;
+diff --git native/eo-app/src/quality.rs native/eo-app/src/quality.rs
+index c5dbdb648738d3372a53931382a3a1816bf59bbe..a0693dbe0b79f2f6e1ee32a6cb4a5b49cd3c9711 100644
+--- native/eo-app/src/quality.rs
++++ native/eo-app/src/quality.rs
+@@ -114,0 +115,16 @@ pub enum ActorSource {
++impl Args {
++    /// Validate after all overrides, before starting the library worker.
++    pub(crate) fn validate_metahuman_crowd(&self) -> Result<()> {
++        if self.metahuman_crowd.is_none() {
++            return Ok(());
++        }
++        if self.metahuman_actor.is_some() || self.metahuman_fit.is_some() {
++            bail!("--metahuman-crowd cannot be combined with --metahuman-actor or --metahuman-fit. Choose one cast.");
++        }
++        if self.npc.human_generator.is_none() || self.npc.human_body == eo_agents::humans::BodyStyle::Original {
++            bail!("--metahuman-crowd requires --human-generator --human-body");
++        }
++        Ok(())
++    }
++}
++
+@@ -115,0 +132,17 @@ impl ActorSource {
++    fn crowd_path(&self, var: Option<std::ffi::OsString>, repo: Option<&std::path::Path>) -> Result<std::path::PathBuf> {
++        match self {
++            Self::Directory(path) => Ok(path.clone()),
++            Self::External => eo_agents::library::METAHUMAN_CROWD.resolve(var, repo)
++                .ok_or_else(|| anyhow!("--metahuman-crowd requires DIR or EO_METAHUMAN_CROWD with --no-external")),
++        }
++    }
++
++    pub(crate) fn checked_crowd_root(&self, repo: &std::path::Path) -> Result<std::path::PathBuf> {
++        let set = eo_agents::library::METAHUMAN_CROWD;
++        let root = self.crowd_path(std::env::var_os(set.env), eo_data::external::default_enabled().then_some(repo))?;
++        if !root.join("cast.json").is_file() {
++            bail!("--metahuman-crowd: missing cast.json in {}. Supply DIR or set EO_METAHUMAN_CROWD to a cooked collection.", root.display());
++        }
++        Ok(root)
++    }
++
+@@ -829,0 +863 @@ pub struct Switches {
++    metahuman_crowd: Option<ActorSource>,
+@@ -1675,2 +1709,6 @@ impl Switches {
+-            "--metahuman-actor" | "--metahuman-fit" => {
+-                let target = if flag == "--metahuman-fit" { &mut self.metahuman_fit } else { &mut self.metahuman_actor };
++            "--metahuman-actor" | "--metahuman-fit" | "--metahuman-crowd" => {
++                let target = match flag {
++                    "--metahuman-fit" => &mut self.metahuman_fit,
++                    "--metahuman-crowd" => &mut self.metahuman_crowd,
++                    _ => &mut self.metahuman_actor,
++                };
+@@ -1687,0 +1726,4 @@ impl Switches {
++            "--no-metahuman-crowd" => {
++                self.metahuman_crowd = None;
++                0
++            }
+@@ -2266,0 +2309 @@ impl Switches {
++        a.metahuman_crowd = self.metahuman_crowd.clone();
+@@ -3368,0 +3412,50 @@ mod tests {
++    fn metahuman_crowd_is_opt_in_and_last_override_wins() {
++        let base = ["--human-generator", "17", "--human-body"];
++        let args = |flags: &[&str]| parse(&[base.as_slice(), flags].concat());
++        let local = Some(ActorSource::Directory("crowd".into()));
++        assert_eq!(args(&[]).metahuman_crowd, None);
++        assert_eq!(args(&["--metahuman-crowd", "crowd", "--no-external"]).metahuman_crowd, local);
++        assert_eq!(args(&["--metahuman-crowd", "crowd", "--metahuman-crowd"]).metahuman_crowd, Some(ActorSource::External));
++        assert_eq!(args(&["--no-metahuman-crowd", "--metahuman-crowd", "crowd"]).metahuman_crowd, local);
++        let off = args(&["--metahuman-crowd", "crowd", "--no-metahuman-crowd"]);
++        assert!(off.metahuman_crowd.is_none());
++        assert_eq!(off.npc, args(&[]).npc);
++        let portrait = args(&["--metahuman-crowd", "--metahuman-actor", "--metahuman-fit", "--no-metahuman-crowd"]);
++        assert!(portrait.metahuman_actor.is_some() && portrait.metahuman_fit.is_some());
++        let crowd = args(&["--metahuman-actor", "--metahuman-fit", "--metahuman-crowd", "--no-metahuman-actor"]);
++        assert!(crowd.metahuman_crowd.is_some() && crowd.metahuman_fit.is_none());
++        let flags = ["--human-generator", "--human-body", "--metahuman-crowd", "crowd"];
++        let launch = |mode: &[&str]| mode.iter().chain(&flags).map(|s| s.to_string()).collect::<Vec<_>>();
++        let play = crate::play::parse_play_for_test(&launch(&["--play"])).unwrap();
++        let ui = crate::ui::parse_args(&launch(&["--ui"])).unwrap();
++        let net = crate::net::parse_args_for_test(&launch(&["--connect", "local"])).unwrap();
++        for a in [play, ui, net] {
++            assert_eq!(a.metahuman_crowd, local);
++            assert_eq!(a.npc.human_generator, Some(42));
++            assert_eq!(a.npc.human_body, eo_agents::humans::BodyStyle::Fitted);
++        }
++    }
++
++    #[test]
++    fn metahuman_crowd_requires_compatible_generator_and_its_own_cast() {
++        for tail in [
++            &["--no-human-generator"][..], &["--no-human-body"], &["--metahuman-actor"],
++            &["--metahuman-fit"], &["--metahuman-crowd", " "],
++        ] {
++            let flags = ["--human-generator", "--human-body", "--metahuman-crowd"];
++            let raw: Vec<_> = flags.iter().chain(tail).map(|s| s.to_string()).collect();
++            assert!(crate::parse_args_from(&raw).unwrap_err().to_string().contains("--metahuman-crowd"));
++        }
++        let repo = std::path::Path::new("game");
++        let external = ActorSource::External;
++        assert_eq!(external.crowd_path(None, Some(repo)).unwrap(), repo.join("external/metahuman-crowd"));
++        assert_eq!(external.crowd_path(Some("private".into()), None).unwrap(), std::path::Path::new("private"));
++        assert!(external.crowd_path(Some("".into()), None).unwrap_err().to_string().contains("--no-external"));
++        let directory = ActorSource::Directory("override".into());
++        assert_eq!(directory.crowd_path(Some("private".into()), None).unwrap(), std::path::Path::new("override"));
++        assert!(!eo_data::external::ALL.contains(&eo_agents::library::METAHUMAN_CROWD));
++        let missing = ActorSource::Directory(std::env::current_exe().unwrap());
++        assert!(missing.checked_crowd_root(repo).unwrap_err().to_string().contains("missing cast.json"));
++    }
++
++    #[test]
+diff --git native/eo-app/src/shops.rs native/eo-app/src/shops.rs
+index 4e22994d51246cd9c44657b74c911ea570652c99..670962d1ed561bcaa8d46bba8e082bd1f8febabd 100644
+--- native/eo-app/src/shops.rs
++++ native/eo-app/src/shops.rs
+@@ -16,0 +17,2 @@ use std::sync::atomic::{AtomicBool, Ordering};
++mod lounge;
++
+@@ -55 +57,2 @@ pub fn ask() {
+-    let shops: Vec<&str> = records().iter().map(|r| r.0).collect();
++    let shops: Vec<&str> = records().iter().map(|r| r.0)
++        .chain(lounge::records().iter().map(|r| r.plan.as_str())).collect();
+@@ -77 +80,9 @@ fn records() -> &'static [(&'static str, CafeRecord)] {
+-                    Ok(r) => Some((p.id.as_str(), r)),
++                    Ok(mut r) => {
++                        if let Some(entry) = p.levels.first()
++                            .and_then(|level| level.doors.iter().find(|d| d.from == "outside" && d.kind == "entry"))
++                            && let Err(error) = r.fit_entry(entry.width_m, p.exterior_wall_m)
++                        {
++                            eprintln!("walk-in shops: {}: {error}", path.display());
++                        }
++                        Some((p.id.as_str(), r))
++                    }
+@@ -90 +101,9 @@ pub fn is_shop(e: &KitEntry) -> bool {
+-    on() && e.interior.template.is_some_and(|id| records().iter().any(|r| r.0 == id))
++    on() && e.interior.template.is_some_and(|id| {
++        records().iter().any(|r| r.0 == id) || lounge::find(id, &e.id).is_some()
++    })
++}
++
++/// At the live kit boundary a social room also needs its loaded furnishings.
++/// The café path retains the original staff, prices and subsequent seat fitting.
++pub(crate) fn fitted_venue(e: &KitEntry, items: Option<&crate::house_items::HouseItems>) -> Option<VenueLayout> {
++    venue(e).or_else(|| lounge::fitted(e, items?))
+diff --git native/eo-app/src/solids.rs native/eo-app/src/solids.rs
+index d7c934fdc2dbda2a45fb4c82fce0bd9bf14389bb..2cf9ee050c3c83f79c48bf5491a34497768d03d4 100644
+--- native/eo-app/src/solids.rs
++++ native/eo-app/src/solids.rs
+@@ -48,0 +49,2 @@ pub fn prop_slot() -> &'static LateSolids {
++pub type ResidentKit = Arc<OnceLock<Option<Arc<eo_kit::city::KitCity>>>>;
++
+@@ -51,0 +54 @@ pub fn tee_kit_city(
++    resident_kit: Option<ResidentKit>,
+@@ -60,0 +64,3 @@ pub fn tee_kit_city(
++                if let Some(slot) = &resident_kit {
++                    let _ = slot.set(r.as_ref().ok().map(|(city, _)| Arc::clone(city)));
++                }
+@@ -64,0 +71,4 @@ pub fn tee_kit_city(
++            // An input disconnect must release any waiting resident builder.
++            if let Some(slot) = resident_kit {
++                let _ = slot.set(None);
++            }
+@@ -570,0 +581,20 @@ mod tests {
++    #[test]
++    fn resident_kit_finishes_on_error_or_disconnect_without_publishing_solids() {
++        for send_error in [false, true] {
++            let solid = Arc::new(OnceLock::new());
++            let slot = Arc::new(OnceLock::new());
++            let (tx, rx) = std::sync::mpsc::channel();
++            let road = tee_kit_city(rx, solid.clone(), Some(slot.clone()));
++            if send_error {
++                tx.send(Err("no kit".into())).unwrap();
++            }
++            drop(tx);
++            if send_error {
++                assert!(matches!(road.recv(), Ok(Err(reason)) if reason == "no kit"));
++            }
++            assert!(road.recv().is_err());
++            assert!(matches!(slot.get(), Some(None)));
++            assert!(solid.get().is_none());
++        }
++    }
++
+diff --git native/eo-app/src/supermarket.rs native/eo-app/src/supermarket.rs
+index 5142bfd1474f9b1dfc963aab62c1605e9d0797b0..f4f586377a85498eb27c58a70126ce581250fe02 100644
+--- native/eo-app/src/supermarket.rs
++++ native/eo-app/src/supermarket.rs
+@@ -10,0 +11,4 @@
++mod verified_venue;
++mod contact;
++mod stock;
++
+diff --git native/eo-app/src/switch_census.rs native/eo-app/src/switch_census.rs
+index 884a0377b7c63ff3603770b2dd5a9fa21283de86..3d2b57158679b7f3b9c69776085c141700a424da 100644
+--- native/eo-app/src/switch_census.rs
++++ native/eo-app/src/switch_census.rs
+@@ -164,0 +165,19 @@ mod tests {
++    /// Ask the exact parsers used by the CLI in a sandbox that runs
++    /// tests but never starts an application or a graphics device.
++    #[test]
++    #[ignore = "supply EO_SWITCH_CENSUS_DIR containing names.txt"]
++    fn switch_census_snapshot_without_a_game() {
++        let dir = std::path::PathBuf::from(
++            std::env::var_os("EO_SWITCH_CENSUS_DIR").expect("supply EO_SWITCH_CENSUS_DIR"),
++        );
++        let input = dir.join("names.txt");
++        let output = dir.join("census.json");
++        run(&[
++            "--switch-census".to_owned(),
++            input.to_str().unwrap().to_owned(),
++            output.to_str().unwrap().to_owned(),
++        ]).unwrap();
++        let snapshot: Value = serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
++        assert!(!snapshot["names"].as_array().unwrap().is_empty());
++    }
++
+diff --git native/eo-app/src/ui.rs native/eo-app/src/ui.rs
+index 04cf7f656d4c1c50148407fefd54874061da9d8e..60c4783e92f00ff098eb99759701e7e27f7637a2 100644
+--- native/eo-app/src/ui.rs
++++ native/eo-app/src/ui.rs
+@@ -634 +634,2 @@ fn apply_play_tier(sw: &crate::quality::Switches, a: &mut Args) {
+-    let crowd = a.metahuman_actor.take();
++    let actor = a.metahuman_actor.take();
++    let crowd = a.metahuman_crowd.take();
+@@ -640 +641,2 @@ fn apply_play_tier(sw: &crate::quality::Switches, a: &mut Args) {
+-    a.metahuman_actor = crowd;
++    a.metahuman_actor = actor;
++    a.metahuman_crowd = crowd;
+@@ -1222,0 +1225 @@ impl Flags {
++        args.validate_metahuman_crowd()?;
+@@ -1508,0 +1512 @@ fn default_args() -> Args {
++        metahuman_crowd: None,
+@@ -3227,0 +3232,13 @@ mod tests {
++    fn metahuman_crowd_survives_saved_play_settings() {
++        let mut saved = Settings::default();
++        saved.apply_feature_preset("maxCinematic");
++        let raw = line(&["--play", "--human-generator", "9", "--human-body", "--metahuman-crowd", "local"]);
++        let mut play = crate::play::parse_play_for_test(&raw).unwrap();
++        let initial = play.npc;
++        apply_play_settings(&saved, &raw, &mut play);
++        assert_eq!(play.npc, initial);
++        assert_eq!(play.metahuman_crowd, Some(crate::quality::ActorSource::Directory("local".into())));
++        assert!(play.metahuman_actor.is_none() && play.metahuman_fit.is_none());
++    }
++
++    #[test]

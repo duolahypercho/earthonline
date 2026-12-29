@@ -415,6 +415,53 @@ pub mod msg {
     /// Server to client (`--car-damage`): one car's crash record (`car_damage`).
     pub const CAR_DAMAGE: u8 = 7;
     pub const PLANET_VISIT: u8 = 8;
+    /// Optional server hint to start loading collision while the server does.
+    /// Carries no landing tick and never authorises a move.
+    pub const TRAVEL_PREPARE: u8 = 9;
+}
+
+/// A client may ignore this message. A trip still requires an accepted
+/// reply and the server's authoritative state correction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TravelTarget {
+    pub viewpoint: u16,
+    pub arrival: [f32; 3],
+}
+
+impl TravelTarget {
+    pub fn write(self) -> Vec<u8> {
+        let mut message = vec![msg::TRAVEL_PREPARE];
+        message.put_u16(self.viewpoint);
+        for v in self.arrival {
+            message.put_f32(v);
+        }
+        message
+    }
+
+    pub fn read(message: &[u8]) -> Option<Self> {
+        let (&msg::TRAVEL_PREPARE, rest) = message.split_first()? else { return None };
+        let mut r = ByteReader::new(rest);
+        let viewpoint = r.u16().ok()?;
+        let arrival = [r.f32().ok()?, r.f32().ok()?, r.f32().ok()?];
+        (r.remaining() == 0 && arrival.into_iter().all(f32::is_finite)).then_some(Self { viewpoint, arrival })
+    }
+}
+
+#[test]
+fn loading_a_travel_target_is_not_an_accepted_trip() {
+    let target = TravelTarget { viewpoint: 19, arrival: [-641.25, 2048., 0.25] };
+    let mut bytes = target.write();
+    assert_eq!(TravelTarget::read(&bytes), Some(target));
+    assert!(TravelReply::read(&bytes).is_none());
+    for n in 0..bytes.len() {
+        assert!(TravelTarget::read(&bytes[..n]).is_none());
+    }
+    bytes.push(0);
+    assert!(TravelTarget::read(&bytes).is_none());
+    assert!(TravelTarget::read(&TravelTarget { arrival: [f32::NAN; 3], ..target }.write()).is_none());
+    let reply = TravelReply { viewpoint: target.viewpoint, arrival: target.arrival, result: TravelResult::Accepted, tick: 17 };
+    assert!(TravelTarget::read(&reply.write()).is_none());
+    assert_eq!(TravelReply::read(&reply.write()), Some(reply));
 }
 
 /// The server's answer to a fast-travel request.

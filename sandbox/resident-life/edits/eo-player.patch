@@ -1,0 +1,6 @@
+diff --git native/eo-player/tests/freeway_grades.rs native/eo-player/tests/freeway_grades.rs
+index 53efdff034a1b9b6d7d4b5bfcefc4f2a91ab5e70..088b7261a3e9ebf9ed73c8d3196d993ce0fddb22 100644
+--- native/eo-player/tests/freeway_grades.rs
++++ native/eo-player/tests/freeway_grades.rs
+@@ -154,0 +155 @@ fn synth_ground(
++            resident_map_id: None,
