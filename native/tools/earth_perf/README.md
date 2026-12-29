@@ -1171,6 +1171,17 @@ report needs a new directory. It records the input commits and arguments in
 its failing exit code. A play check waits for a ready frame in a private
 offscreen session and exits after eight seconds of play. Use `--settings FILE`
 before the separator to test a copy of a saved profile.
+
+Add `--switch-report` to observe sixteen seconds of play. On engines advertising
+`earth_features.paired_renderer_status`, the private worker sets
+`EO_LIVE_WAIT_FOR_AGENTS=1` so the interval starts after the first agent feed
+when agents are enabled. It requests `earth_status` with `include_features`
+and saves the renderer survey and status from that single presented frame.
+An enabled agent renderer must use its full pipeline. If props are still loading,
+the first pair goes under `startup/` and the worker takes another sample.
+Older builds use two requests and must agree on the presented revision.
+The report omits the camera and private editor data.
+
 For `--shots` or `--clip`, the worker copies the camera file into the
 report before building. It records the copy's SHA-256 in `inputs.json`,
 runs from that copy and checks it again after the capture.
@@ -1180,6 +1191,7 @@ Review each card's manifest for unmet requirements before blind review.
 
 ```sh
 tools/one_engine.sh bench proof --report target/proof/bare -- --play --no-external
+tools/one_engine.sh bench proof --report target/proof/observed -- --play --switch-report
 tools/one_engine.sh bench proof --report target/proof/cards \
   -- --scene-cards --play-look --width 2560 --height 1440
 tools/one_engine.sh bench proof --report target/proof/rail \

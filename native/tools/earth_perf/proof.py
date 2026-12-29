@@ -62,12 +62,62 @@ def capture_plan(task, args, root, report):
     return run, target, hashlib.sha256(data).hexdigest()
 
 
-def renderer_sample(live, actor):
+def revision_failure(live, actor, message, revisions):
+    # The editor writes the simulation hour to its change history, too.
+    # Keep the failure, and distinguish a ticking clock from a changed setting
+    # without recording anyone's operation, camera, filenames or edit values.
+    evidence = sorted(str(r) for r in revisions)
+    try:
+        log = game.request(live, actor, "earth_events", {"after": 0}, timeout=2)
+        clock = [e.get("id") for e in log["events"] if e.get("actor") == "game"
+                 and e.get("kind") == "external" and e.get("fields") == ["hour"]]
+        evidence += [f"automatic hour updates {clock}", f"other events {len(log['events']) - len(clock)}",
+                     f"gap {log.get('gap')}"]
+    except (ValueError, OSError, TypeError, KeyError, StopIteration):
+        evidence.append("history unavailable")
+    return ValueError(f"{message} ({', '.join(evidence)})")
+
+
+def paired_sample(live, actor):
+    """Read the survey and status from one submission, separate from the probe."""
+    reply = game.request(live, actor, "earth_status", {"include_features": True})
+    revision = reply.get("revision")
+    frame = reply.get("presented_frame")
+    if (not isinstance(revision, str) or not revision or revision != reply.get("presented_revision")
+            or type(frame) is not int or frame <= 0):
+        raise ValueError("Status needs a frame matching the presented revision")
+    status = reply.get("rendering")
+    features = reply.get("feature_rendering")
+    if not isinstance(status, dict) or not status or not isinstance(features, dict):
+        raise ValueError("Paired status did not report a renderer")
+    activation = features.get("activation")
+    if not isinstance(activation, dict) or activation.get("revision") != revision:
+        raise ValueError("Feature survey does not match the presented revision")
+    if activation.get("features", {}).get("agents", {}).get("resolved") is True:
+        for renderer in [status, features]:
+            agents = renderer.get("agents")
+            if not isinstance(agents, dict) or agents.get("pipeline") != "full":
+                raise ValueError("The requested full agent renderer is absent or compact")
+    if "city_stream" in status:
+        city = status["city_stream"]
+        if (not isinstance(city, dict) or type(city.get("presented_frame")) is not int
+                or city["presented_frame"] != frame):
+            raise ValueError("City survey does not match the presented frame")
+    return {name: dict(revision=revision, presented_revision=revision, presented_frame=frame,
+                       same_frame=True, rendering=data)
+            for name, data in [("earth_status", status), ("earth_features", features)]}
+
+
+def renderer_sample(live, actor, paired=False):
     """Keep only observations from the same presented scene."""
+    if paired:
+        return paired_sample(live, actor)
     sample = {}
     revisions = set()
     for name in ("earth_features", "earth_status"):
         reply = game.request(live, actor, name, {})
+        if name == "earth_features" and reply.get("paired_renderer_status") is True:
+            return paired_sample(live, actor)
         if not isinstance(reply.get("rendering"), dict) or not reply["rendering"]:
             raise ValueError(f"{name} did not report a renderer")
         keys = ("revision", "presented_revision", "presented_frame", "frame", "rendering")
@@ -76,7 +126,7 @@ def renderer_sample(live, actor):
         if "presented_revision" in reply:
             revisions.add(reply["presented_revision"])
     if len(revisions) != 1 or None in revisions:
-        raise ValueError("Live renderer reports disagree on the presented revision")
+        raise revision_failure(live, actor, "Live renderer reports disagree on the presented revision", revisions)
     return sample
 
 
@@ -96,9 +146,10 @@ def inspect_play(live, report, stopped, duration):
         # last quarter for both frame-boundary replies and normal shutdown.
         if stopped.wait(max(0, start + duration * 0.75 - time.monotonic())):
             raise ValueError("Play ended before the second renderer observation")
-        later = renderer_sample(live, actor)
+        later = renderer_sample(live, actor, sample["earth_status"].get("same_frame", False))
         if sample["earth_status"]["revision"] != later["earth_status"]["revision"]:
-            raise ValueError("Play changed scene revision while props were loading")
+            raise revision_failure(live, actor, "Play changed scene revision while props were loading",
+                                   [sample["earth_status"]["revision"], later["earth_status"]["revision"]])
         sample = later
     for name, row in sample.items():
         release.save_json(report / f"{name}.json", row)
@@ -112,9 +163,12 @@ def play_report(cmd, cwd, env, out, report):
     ) as process:
         receipt = None
         stopped = threading.Event()
+        failed = False
         try:
             for line in process.stdout:
                 out.write(line)
+                if line.startswith(("agents: renderer failed:", "props: renderer failed:", "Earth live proof failed:")):
+                    failed = True
                 if receipt is None and line.strip() == "Earth live READY":
                     receipt = reader.submit(inspect_play, Path(env["EO_LIVE_DIR"]), report,
                                             stopped, int(env.get("EO_LIVE_TEST_SECONDS", 0)))
@@ -122,6 +176,8 @@ def play_report(cmd, cwd, env, out, report):
         finally:
             stopped.set()
         if not rc:
+            if failed:
+                raise ValueError("Play renderer startup failed. See result.log")
             if receipt is None:
                 raise ValueError("No playable frame for the renderer report")
             receipt.result()
@@ -180,6 +236,8 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
                 if task == "--play":
                     env.update(EO_LIVE="read", EO_LIVE_DIR=live, EO_LIVE_OFFSCREEN="1",
                                EO_LIVE_TEST_SECONDS="16" if "--switch-report" in args else "8")
+                    if "--switch-report" in args:
+                        env["EO_LIVE_WAIT_FOR_AGENTS"] = "1"
                 else:
                     cmd.extend(["--out", report])
             log = report / "result.log"

@@ -251,6 +251,10 @@ class Release(unittest.TestCase):
             ask.return_value = {"rendering": {}}
             with self.assertRaisesRegex(ValueError, "did not report a renderer"):
                 run("Earth live READY")
+            for failed in ("agents: renderer failed:", "props: renderer failed:", "Earth live proof failed:"):
+                ask.return_value = {"revision": "test", "rendering": renderer}
+                with self.assertRaisesRegex(ValueError, "renderer startup failed"):
+                    run(f"Earth live READY\n{failed} Validation Error")
 
     def test_play_keeps_streaming_and_resident_readings_separate(self):
         def reply(frame, props):
@@ -275,6 +279,57 @@ class Release(unittest.TestCase):
             proof.inspect_play(self.root / "private", self.root, stopped, 16)
             self.assertEqual(ask.call_count, 2)
             stopped.wait.assert_called_once()
+
+    def test_play_pairs_survey_and_status_on_one_presented_frame(self):
+        hello = {"paired_renderer_status": True, "revision": "previous", "rendering": {"unrelated": True}}
+        def reply(frame, settled):
+            return dict(revision="a-3", presented_revision="a-3", presented_frame=frame,
+                        rendering={"city_stream": dict(presented_frame=frame, props=dict(enabled=True, settled=settled))},
+                        feature_rendering={"activation": {"revision": "a-3"}}, camera="private")
+        stopped = Mock()
+        stopped.wait.return_value = False
+        with patch.object(proof.game, "request", side_effect=[hello, reply(8, False), reply(222, True)]) as ask:
+            proof.inspect_play(self.root / "private", self.root, stopped, 16)
+            self.assertEqual([c.args[2:] for c in ask.call_args_list], [
+                ("earth_features", {}), ("earth_status", {"include_features": True}),
+                ("earth_status", {"include_features": True})])
+        for path, frame in [(self.root / "startup", 8), (self.root, 222)]:
+            for name, key in [("earth_features", "feature_rendering"), ("earth_status", "rendering")]:
+                row = json.loads((path / f"{name}.json").read_text())
+                self.assertEqual(row["presented_frame"], frame)
+                self.assertEqual(row["presented_revision"], "a-3")
+                self.assertEqual(row["rendering"], reply(frame, frame == 222)[key])
+                self.assertNotIn("camera", row)
+
+    def test_paired_sample_checks_the_requested_agent_pipeline(self):
+        activation = dict(revision="a-3", features={"agents": {"resolved": True}})
+        reply = dict(revision="a-3", presented_revision="a-3", presented_frame=4,
+                     rendering={"agents": {"pipeline": "full"}},
+                     feature_rendering={"agents": {"pipeline": "full"}, "activation": activation})
+        with patch.object(proof.game, "request", return_value=reply):
+            self.assertEqual(proof.paired_sample(self.root, "test")["earth_status"]["presented_frame"], 4)
+            for view in ("rendering", "feature_rendering"):
+                for bad in (None, {"pipeline": "compact"}):
+                    reply[view]["agents"] = bad
+                    with self.assertRaisesRegex(ValueError, "full agent renderer"):
+                        proof.paired_sample(self.root, "test")
+                reply[view]["agents"] = {"pipeline": "full"}
+            activation["features"]["agents"]["resolved"] = False
+            reply["rendering"]["agents"] = reply["feature_rendering"]["agents"] = None
+            self.assertIsNone(proof.paired_sample(self.root, "test")["earth_status"]["rendering"]["agents"])
+
+    def test_paired_sample_never_falls_back_on_missing_or_stale_data(self):
+        hello = {"paired_renderer_status": True, "rendering": {"gpu": True}, "revision": "a-1"}
+        good = dict(revision="a-1", presented_revision="a-1", presented_frame=2,
+                    rendering={"city_stream": {"presented_frame": 2}},
+                    feature_rendering={"activation": {"revision": "a-1"}})
+        for change in [dict(presented_revision="a-2"), dict(presented_frame=True), dict(presented_frame=0),
+                       dict(rendering={"city_stream": {"presented_frame": 1}}), dict(feature_rendering=None),
+                       dict(feature_rendering={"activation": {"revision": "a-2"}}), dict(rendering={})]:
+            with patch.object(proof.game, "request", side_effect=[hello, dict(good, **change)]):
+                with self.assertRaises(ValueError):
+                    proof.inspect_play(self.root, self.root, Mock(), 16)
+                self.assertFalse((self.root / "earth_status.json").exists())
 
     def test_play_rejects_a_stale_frame_or_two_different_revisions(self):
         a = {"revision": "a", "presented_revision": "a", "rendering": {"gpu": True}}
