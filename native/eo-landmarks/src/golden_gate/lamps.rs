@@ -97,7 +97,7 @@ pub fn zonal_lens() -> bool {
         && !std::env::args().any(|a| a == "--no-golden-gate-lens-angles"))
 }
 
-fn measured_housings() -> bool {
+pub(super) fn measured_housings() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
         std::env::args().any(|a| a == "--golden-gate-lamp-housings")
@@ -115,7 +115,7 @@ pub fn emitting_lenses() -> bool {
     })
 }
 
-fn formed_arms() -> bool {
+pub(super) fn formed_arms() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         std::env::args().any(|a| a == "--golden-gate-lamp-arms")

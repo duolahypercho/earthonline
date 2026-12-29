@@ -15,22 +15,22 @@ use std::sync::OnceLock;
 /// Candidate detail is opt-in until the visual review. Gameplay and captures
 /// read the same choice, and an explicit kill switch takes precedence.
 pub fn approach_finish() -> bool {
-    finish_switches().0
+    finish_switches().finish
 }
 
 /// Draw the camera-independent wet deck and the registered ground imagery.
 pub fn surveyed_surfaces() -> bool {
-    finish_switches().1
+    finish_switches().surfaces
 }
 
 /// Scanned aggregate for the epoxy-asphalt course and wear at the two Marin joints.
 pub fn deck_pavement() -> bool {
-    finish_switches().2
+    finish_switches().pavement
 }
 
 /// Lane-aligned aggregate polish on the wearing course.
 pub fn wheel_wear() -> bool {
-    finish_switches().3
+    finish_switches().wheels
 }
 
 /// The District locates the viaduct expansion joints at Pylon N2 and the north abutment.
@@ -41,8 +41,25 @@ pub fn expansion_joints(g: &GoldenGate, site: &Site) -> [f64; 2] {
     [n2, site.chainage(x, z)]
 }
 
-fn finish_switches() -> (bool, bool, bool, bool) {
-    static ON: OnceLock<(bool, bool, bool, bool)> = OnceLock::new();
+#[derive(Clone, Copy)]
+struct Finish {
+    finish: bool,
+    surfaces: bool,
+    pavement: bool,
+    wheels: bool,
+    aggregate: bool,
+    seals: bool,
+}
+
+/// These two requests select the pavement treatment. Neither has a
+/// separate draw pass. Report which requests survived the explicit kills.
+pub(super) fn pavement_requests() -> (bool, bool) {
+    let f = finish_switches();
+    (f.aggregate, f.seals)
+}
+
+fn finish_switches() -> Finish {
+    static ON: OnceLock<Finish> = OnceLock::new();
     *ON.get_or_init(|| {
         let mut finish = false;
         let mut surfaces = std::env::var("EO_GOLDEN_GATE_SURFACES").is_ok_and(|v| v == "on");
@@ -70,8 +87,11 @@ fn finish_switches() -> (bool, bool, bool, bool) {
         }
         let surfaces = surfaces && !disable_surfaces && !disable_finish;
         let wheels = wheels && !disable_wheels && !disable_pavement && !disable_finish;
-        let pavement = (pavement || wheels || (seals && !disable_seals) || (aggregate && !disable_aggregate)) && !disable_pavement && !disable_finish;
-        ((finish || surfaces || pavement) && !disable_finish, surfaces, pavement, wheels)
+        let aggregate = aggregate && !disable_aggregate && !disable_pavement && !disable_finish;
+        let seals = seals && !disable_seals && !disable_pavement && !disable_finish;
+        let pavement = (pavement || wheels || seals || aggregate) && !disable_pavement && !disable_finish;
+        let finish = (finish || surfaces || pavement) && !disable_finish;
+        Finish { finish, surfaces, pavement, wheels, aggregate, seals }
     })
 }
 

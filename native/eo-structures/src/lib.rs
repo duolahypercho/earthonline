@@ -559,6 +559,21 @@ pub fn highway_rock_clearance() -> bool {
     })
 }
 
+/// The same resolved values used by the structure builders at launch.
+pub fn road_options() -> [(&'static str, bool); 9] {
+    [
+        ("distant-road-surfaces", sweep::distant_road_surfaces()),
+        ("east-span-lighting", skyway_lights::enabled()),
+        ("east-span-optics", skyway_lights::optic_distribution()),
+        ("east-span-shoulders", east_span_shoulders()),
+        ("highway-rock-clearance", highway_rock_clearance()),
+        ("joined-road-decks", joined_road_decks()),
+        ("shared-ramp-joints", shared_ramp_joints::enabled()),
+        ("stacked-portal-cover", stacked_portal_cover()),
+        ("structure-edge-lines", section::travel_edge_colors()),
+    ]
+}
+
 /// What a chain is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChainKind {

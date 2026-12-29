@@ -16,6 +16,16 @@ use crate::suspension::{self, CableSpec, DeckColours, DeckSpec, DeckStandards, F
 use crate::{Built, Collider};
 use serde_json::json;
 
+/// Resolved at launch by the same readers that place the deck and lamps.
+pub fn road_options() -> [(&'static str, bool); 4] {
+    [
+        ("bay-center-anchorage-opening", center_anchorage_opening()),
+        ("bay-linear-lenses", lower_lights::linear_lenses()),
+        ("bay-lower-lighting", lower_lights::enabled()),
+        ("bay-upper-lamp-alignment", align_upper_lights()),
+    ]
+}
+
 const NEAR_FLOOR_ABOVE_SEA_M: f64 = 1.0;
 /// INFERRED leg tiers: [fraction of the height from pier top, across, along].
 const TIERS: [[f64; 3]; 3] = [[0.40, 6.0, 8.0], [0.75, 5.0, 6.5], [1.00, 4.0, 5.0]];

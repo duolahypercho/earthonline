@@ -32,6 +32,31 @@ mod pylon_survey;
 mod pylons;
 pub use legs::{CELL_FT, cell_m, cell_outline, face_runs};
 
+/// Bridge and roadway choices after resolving shared options and their
+/// prerequisites. Object visibility still depends on the loaded scene.
+pub fn road_options() -> [(&'static str, bool); 17] {
+    let (aggregate, seals) = marin::pavement_requests();
+    [
+        ("distant-bridge-decks", suspension::distant_bridge_decks()),
+        ("golden-gate-finish", approach_finish()),
+        ("golden-gate-surfaces", surveyed_surfaces()),
+        ("golden-gate-pavement", deck_pavement()),
+        ("golden-gate-wheel-wear", wheel_wear()),
+        ("golden-gate-deck-seals", seals),
+        ("golden-gate-exposed-aggregate", aggregate),
+        ("golden-gate-distant-lamps", lamps::distant_standards_enabled()),
+        ("golden-gate-lamp-arms", lamps::formed_arms()),
+        ("golden-gate-lamp-housings", lamps::measured_housings()),
+        ("golden-gate-lens-angles", zonal_lens()),
+        ("golden-gate-lens-light", emitting_lenses()),
+        ("golden-gate-road-landings", eo_data::bridge_survey::gate_south_landing_enabled()),
+        ("golden-gate-safety-railing", roadside_rail::enabled()),
+        ("golden-gate-toll-canopy", eo_data::toll_plaza::enabled()),
+        ("golden-gate-toll-cushions", eo_data::toll_plaza::cushions_enabled()),
+        ("golden-gate-toll-lanes", eo_data::bridge_survey::toll_lanes_enabled()),
+    ]
+}
+
 /// The legs' cell rule's INFERRED proportions (golden_gate/legs.rs), for the renderer's mirror of it.
 pub fn legs_recess_cells() -> f64 {
     legs::RECESS_CELLS

@@ -44,6 +44,12 @@ pub(super) fn cold_options() -> &'static [(&'static str, bool)] {
 
 pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     let mut result = flags::launch_options(&args.look);
+    // These builders read the process arguments once. Query them directly
+    // so an unmet prerequisite can never look like an active inspection.
+    result.extend(eo_structures::road_options().into_iter()
+        .chain(eo_landmarks::bay_bridge::road_options())
+        .chain(eo_landmarks::golden_gate::road_options())
+        .map(|(name, enabled)| (name.to_owned(), enabled)));
     let rooms = eo_render::rooms::RoomFixes::at_launch(raw);
     result.extend([
         ("room-frames", rooms.frames), ("room-dim", rooms.dim),
@@ -280,6 +286,18 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("rail-riders", &["trains"]);
     needs.insert("muni-lrv4", &["trains"]);
     needs.insert("sward-light", &["turf-sward"]);
+    needs.insert("bay-linear-lenses", &["bay-lower-lighting"]);
+    needs.insert("bay-upper-lamp-alignment", &["bridge-members"]);
+    needs.insert("east-span-optics", &["east-span-lighting"]);
+    needs.insert("golden-gate-lens-angles", &["golden-gate-lens-light"]);
+    needs.insert("golden-gate-lens-light", &["golden-gate-surfaces", "golden-gate-lamp-housings"]);
+    needs.insert("golden-gate-distant-lamps", &["distant-bridge-decks", "golden-gate-surfaces"]);
+    needs.insert("golden-gate-road-landings", &["golden-gate-surfaces"]);
+    needs.insert("golden-gate-toll-canopy", &["golden-gate-toll-lanes"]);
+    needs.insert("golden-gate-toll-cushions", &["golden-gate-toll-canopy"]);
+    needs.insert("golden-gate-deck-seals", &["golden-gate-pavement"]);
+    needs.insert("golden-gate-exposed-aggregate", &["golden-gate-pavement"]);
+    needs.insert("covering-relief", &["window-habits"]);
     needs.insert("mirrored-windows", &["real-windows", "window-joinery", "window-habits", "source-lighting", "hybrid-rooms", "window-glass"]);
     needs.insert("cloud-lab", &["clouds", "volumetric-clouds", "cloud-sculpt"]);
     for &(_, name, parts) in eo_render::room_base::MEMBERS {
@@ -302,6 +320,56 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn road_reports_follow_the_builders_and_explicit_kills() {
+        // Each process owns one immutable set of survey, road and lamp options.
+        const TEST: &str = "switch_census::activation::tests::road_reports_follow_the_builders_and_explicit_kills";
+        const KEY: &str = "EO_TEST_ROAD_CASE";
+        let options: Vec<_> = eo_structures::road_options().into_iter()
+            .chain(eo_landmarks::bay_bridge::road_options())
+            .chain(eo_landmarks::golden_gate::road_options())
+            .map(|(name, _)| name).collect();
+        if let Ok(case) = std::env::var(KEY) {
+            let raw: Vec<_> = std::env::args().skip_while(|s| s != "--").skip(1).collect();
+            let args = crate::parse_args_from(&raw).unwrap();
+            let report = values(&args, &raw);
+            if case == "parents" {
+                for name in ["bay-linear-lenses", "bay-upper-lamp-alignment", "east-span-optics",
+                             "golden-gate-lens-angles", "golden-gate-lens-light", "golden-gate-distant-lamps",
+                             "golden-gate-road-landings", "golden-gate-toll-canopy", "golden-gate-toll-cushions",
+                             "golden-gate-deck-seals", "golden-gate-exposed-aggregate"] {
+                    assert!(!report[name], "{name} survived its prerequisite");
+                }
+                assert!(report["structure-edge-lines"]);
+            } else {
+                for name in options {
+                    assert_eq!(report[name], case == "on", "{case} {name}");
+                }
+            }
+            return;
+        }
+        assert_eq!(options.len(), 30);
+        for case in ["bare", "on", "off", "parents"] {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.env(KEY, case).env_remove("EO_GOLDEN_GATE_SURFACES")
+                .args(["--exact", TEST, "--test-threads=1", "--"]);
+            if case == "off" {
+                cmd.args(options.iter().map(|name| format!("--no-{name}")));
+            }
+            if case != "bare" {
+                cmd.args(options.iter().map(|name| format!("--{name}")));
+            }
+            if case == "parents" {
+                cmd.args(["--no-bay-lower-lighting", "--no-bridge-members", "--no-east-span-lighting",
+                          "--no-golden-gate-surfaces", "--no-golden-gate-toll-lanes", "--no-golden-gate-pavement"]);
+            }
+            let out = cmd.output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && text.contains("1 passed; 0 failed"),
+                    "{case}: {text}\n{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
 
     #[test]
     fn surface_reports_follow_shader_inputs_and_explicit_kills() {
