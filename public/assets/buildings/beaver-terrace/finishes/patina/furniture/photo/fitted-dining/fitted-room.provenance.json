@@ -2741,5 +2741,69 @@
         ]
       ]
     }
-  ]
+  ],
+  "clearance": {
+    "across_range": [
+      1.0464,
+      1.308
+    ],
+    "placements": [
+      {
+        "components": [
+          "dining-chair-west-front - furniture-oak@8c6a4c",
+          "dining-chair-west-front - furniture-oak@a18061",
+          "dining-chair-west-front - hand-wrapped rush"
+        ],
+        "boxes": [
+          3
+        ],
+        "offset_m": [
+          0.13,
+          0
+        ]
+      },
+      {
+        "components": [
+          "dining-chair-west-rear - furniture-oak@8c6a4c",
+          "dining-chair-west-rear - furniture-oak@a18061",
+          "dining-chair-west-rear - hand-wrapped rush"
+        ],
+        "boxes": [
+          4
+        ],
+        "offset_m": [
+          0.13,
+          0
+        ]
+      },
+      {
+        "components": [
+          "dining-chair-east-front - furniture-oak@8c6a4c",
+          "dining-chair-east-front - furniture-oak@a18061",
+          "dining-chair-east-front - hand-wrapped rush"
+        ],
+        "boxes": [
+          5
+        ],
+        "offset_m": [
+          -0.23,
+          0
+        ]
+      },
+      {
+        "components": [
+          "dining-chair-east-rear - furniture-oak@8c6a4c",
+          "dining-chair-east-rear - furniture-oak@a18061",
+          "dining-chair-east-rear - hand-wrapped rush"
+        ],
+        "boxes": [
+          6
+        ],
+        "offset_m": [
+          -0.23,
+          0
+        ]
+      }
+    ]
+  }
 }

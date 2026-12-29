@@ -4070,5 +4070,62 @@
   "landing_edge": -0.33,
   "recess": 0.34,
   "reveal": 0.15
+ },
+ "clearance": {
+  "across_range": [
+   1.0464,
+   1.308
+  ],
+  "placements": [
+   {
+    "components": [
+     "dining-chair-rear"
+    ],
+    "boxes": [
+     149
+    ],
+    "offset_m": [
+     0,
+     -0.13
+    ]
+   },
+   {
+    "components": [
+     "base-cabinets",
+     "oven-range",
+     "sink-basin",
+     "brass-faucet",
+     "stacked-plates",
+     "mixing-bowl",
+     "range-hood",
+     "enamel-stockpot",
+     "chopping-board",
+     "pantry-canister-1",
+     "pantry-canister-2",
+     "pantry-canister-3",
+     "kitchen-shelves",
+     "kitchen-plant",
+     "kitchen-tiles",
+     "enamel-refrigerator"
+    ],
+    "boxes": [
+     155,
+     156,
+     157,
+     158,
+     159,
+     160,
+     161,
+     162,
+     185,
+     186,
+     187
+    ],
+    "offset_m": [
+     0,
+     0.11
+    ]
+   }
+  ]
  }
 }

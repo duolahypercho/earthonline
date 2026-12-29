@@ -86,6 +86,7 @@ pub(super) struct Recipe {
     pub replaced_boxes: Vec<usize>,
     pub boxes: Vec<[Point; 8]>,
     pub metric_assemblies: Vec<super::dimensions::MetricAssembly>,
+    pub clearance: super::dimensions::Clearance,
     pub replaced_ramps: Vec<usize>,
     pub ramps: Vec<[Point; 4]>,
 }

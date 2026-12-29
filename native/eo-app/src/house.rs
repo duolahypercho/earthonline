@@ -78,6 +78,7 @@ struct Manifest {
     #[serde(default)]
     metric_assemblies: Vec<dimensions::MetricAssembly>,
     metric_portal: Option<portal::Portal>,
+    clearance: Option<dimensions::Clearance>,
     #[serde(default)]
     ground_components: Vec<GroundComponent>,
     #[serde(default)]
@@ -657,6 +658,9 @@ impl House {
             }
         }
         let fitted_recipe = finishes.and_then(|f| f.fitted.as_ref());
+        if fitted_recipe.is_none() && let Some(plan) = &manifest.clearance {
+            layout.arrange(plan, across, back)?;
+        }
         let furnished = finishes.is_some_and(|f| f.furniture);
         let room_meter = finishes.and_then(|f| f.room_light.as_ref())
             .map(|light| [light.mean_sky_return, light.exposure_range_ev, light.exterior_exposed_beam]);
@@ -772,9 +776,13 @@ impl House {
         let first_fitted = first_stoop + finishes.map_or(0, |f| f.stoop_maps.len());
         let mut treads = stair_treads(&raw, &layout.nodes,
             |name| name == UPPER_TREADS || (fitted_recipe.is_none() && name == LOWER_TREADS))?;
-        let fitted_layout = fitted_recipe.map(|r| dimensions::Layout::new(
-            &r.metric_assemblies, r.boxes.len(), across, back, height_scale,
-        )).transpose()?;
+        let fitted_layout = fitted_recipe.map(|r| -> Result<_> {
+            let mut layout = dimensions::Layout::new(
+                &r.metric_assemblies, r.boxes.len(), across, back, height_scale,
+            )?;
+            layout.arrange(&r.clearance, across, back)?;
+            Ok(layout)
+        }).transpose()?;
         let fitted = fitted_recipe.zip(fitted_layout.as_ref())
             .map(|(r, layout)| r.load(root, materials, first_fitted, &mut treads, layout)).transpose()?;
         let mut h = Self {

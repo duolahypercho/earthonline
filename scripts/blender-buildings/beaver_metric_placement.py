@@ -29,6 +29,57 @@ def entrance(door):
     )
 
 
+def clearance(data, photo, fitted=False):
+    """Tuck loose seats and recess wall furniture on the narrower survey plan."""
+    moves = []
+
+    def move(group, dx=0, dz=0, seat=None):
+        components = group["components"]
+        boxes = group["boxes"]
+        if seat is not None:
+            components = [c for c in components if c.partition(" - ")[0] == seat]
+            # Every export has six seat boxes directly after the tabletop.
+            names = ["dining-chair", "dining-chair-rear", "dining-chair-west-front",
+                     "dining-chair-west-rear", "dining-chair-east-front", "dining-chair-east-rear"]
+            boxes = [boxes[-6 + names.index(seat)]]
+        if not components or not boxes:
+            raise ValueError("Unpaired rendered and solid furniture")
+        moves.append(dict(components=components, boxes=boxes, offset_m=[dx, dz]))
+
+    for group in data["metric_assemblies"]:
+        names = {n.partition(" - ")[0] for n in group["components"]}
+        if "oak-dining-table" in names:
+            if fitted:
+                for side, dx in (("west", 0.13), ("east", -0.23)):
+                    for end in ("front", "rear"):
+                        move(group, dx, seat=f"dining-chair-{side}-{end}")
+            elif photo:
+                move(group, -0.11, seat="dining-chair")
+                move(group, 0.19, seat="dining-chair-rear")
+            else:
+                move(group, dz=-0.13, seat="dining-chair-rear")
+        elif "oak-sideboard" in names and photo and not fitted:
+            move(group, -0.08)
+        elif "base-cabinets" in names:
+            if photo:
+                # Recess the run 9.5 cm into its 14 cm backing. The shelves,
+                # tile and refrigerator remain in front of the wall.
+                built_in = {"base-cabinets", "oven-range", "range-hood", "enamel-stockpot",
+                            "sink-basin", "brass-faucet"}
+                moves.append(dict(
+                    components=sorted(names & built_in),
+                    boxes=group["boxes"][:-3],
+                    offset_m=[-0.095, 0],
+                    align_to_back_at=group["anchor"],
+                ))
+            else:
+                # The shorter cabinet run can slide back to the return.
+                move(group, dz=0.11)
+    # The fitted export used the former 1.25 plan multiplier. Both endpoints
+    # are metres across per parcel unit. Wider rooms retain the original pose.
+    return dict(across_range=[ACROSS_M / 1.25, ACROSS_M], placements=moves)
+
+
 def fitted_assemblies(shell, fitted, nodes):
     """Recover the metre axes that the fitted export mapped into its source parcel."""
     if shell["sha256"] != fitted["house_sha256"]:
@@ -85,6 +136,7 @@ def refresh(check):
         shell = json.loads(path.read_bytes())
         verified_model(folder / "terrace.glb", shell)
         shell["metric_portal"] = entrance(shell["door"])
+        shell["clearance"] = clearance(shell, folder == photo)
         update(path, shell, 1, check)
     directory = photo / "fitted-dining"
     path = directory / "fitted-room.provenance.json"
@@ -95,6 +147,7 @@ def refresh(check):
         raise ValueError("Missing fitted geometry table")
     nodes = json.loads(data[20:20 + size])["nodes"]
     fitted["metric_assemblies"] = fitted_assemblies(shell, fitted, nodes)
+    fitted["clearance"] = clearance(fitted, True, fitted=True)
     update(path, fitted, 2, check)
 
 
