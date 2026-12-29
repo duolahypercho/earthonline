@@ -1239,6 +1239,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
             "--cloud-sculpt" => a.look.sky.cloud_sculpt = true,
             "--no-cloud-sculpt" => a.look.sky.cloud_sculpt = false,
+            "--cloud-lab" => a.look.sky.cloud_lab = true,
+            "--no-cloud-lab" => a.look.sky.cloud_lab = false,
             "--spectral-sky" => a.look.sky.spectral_sky = true,
             "--no-spectral-sky" => a.look.sky.spectral_sky = false,
             "--photo-tonemap" => a.look.photo_tonemap = true,

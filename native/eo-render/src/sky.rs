@@ -739,6 +739,8 @@ pub struct SkyOptions {
     /// stepping, and 3D clear-air crepuscular cloud-shadow shafts. On by default across all modes
     /// when `volumetric_clouds` and `clouds` are active (`--no-cloud-sculpt` / `--no-sky` disables).
     pub cloud_sculpt: bool,
+    /// Opt in to the Cloud Lab shape for the sculpted fair-weather cumulus.
+    pub cloud_lab: bool,
     /// (`--spectral-sky` / `--no-spectral-sky`) 12-band broadband spectral physical sky atmosphere
     /// (380..710 nm -> CIE 1931 XYZ -> linear sRGB), continuous civil/nautical twilight Earth
     /// shadow and Belt of Venus with refracted solar-limb visibility, and Hillaire section 5.3
@@ -841,6 +843,7 @@ impl Default for SkyOptions {
             ground_light: false,
             cloud_fringe: false,
             cloud_sculpt: true,
+            cloud_lab: false,
             spectral_sky: true,
             tsr: false,
             drs_target_fps: 0.0,
@@ -852,6 +855,20 @@ impl Default for SkyOptions {
 }
 
 impl SkyOptions {
+    /// Resolve the current A/B side without overwriting the player's sky.
+    pub fn with_lab_overrides(mut self) -> Self {
+        self.cloud_lab = crate::lab::toggle_bool("cloud_lab", self.cloud_lab);
+        self
+    }
+
+    fn cloud_lab_weight(&self, weather: &eo_sky::WeatherState) -> f32 {
+        if self.cloud_lab && self.clouds && self.volumetric_clouds && self.cloud_sculpt && weather.kind == eo_sky::Kind::Clear {
+            eo_sky::clouds::clear_weight(weather.profile.overcast) as f32
+        } else {
+            0.0
+        }
+    }
+
     /// Every stage off (the renderer before this slice, but the weather's
     /// look terms still apply when a weather is asked for).
     pub fn off() -> Self {
@@ -2417,6 +2434,7 @@ impl SkyGpu {
                 // (`--volumetric-clouds`) high-definition detail 3D noise and meteorological weather map
                 entry(23, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }),
                 entry(24, cs, t2(true)),
+                entry(30, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }),
                 // (`--cloud-sculpt`) world-snapped 96x40x96 4-mip 3D cloud radiance & multi-bounce cache
                 entry(28, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }),
                 // (`--cloud-form`) the lamps' upward light on its grid; read by the patched shader alone
@@ -3194,6 +3212,9 @@ impl SkyGpu {
             s.weather_cache = None;
             s.weather_now = None;
         }
+        if s.opts.cloud_lab != o.cloud_lab {
+            s.recut = 2;
+        }
         if s.opts.weather != o.weather {
             s.rain_start_s = s.world_s;
         }
@@ -3942,7 +3963,7 @@ impl SkyGpu {
         let mut s = self.state.lock().unwrap();
         // Lamp tables and the vehicle gather belong to the parked city.
         // Preserve authored options so returning restores the next frame.
-        let mut o = s.opts;
+        let mut o = if self.lab.is_some() { s.opts.with_lab_overrides() } else { s.opts };
         // (`lights_out`, true_sources.rs) no lamp of any list, near or far, and no cached lamp light
         if crate::true_sources::lights_out() {
             o.lights = false;
@@ -4187,6 +4208,10 @@ impl SkyGpu {
         };
         let w = &w_now;
         crate::lumen_haze::weather(w, o.seed);
+        let lab_weight = o.cloud_lab_weight(w);
+        if lab_weight > 0.0 {
+            self.clouds.upload_lab_once(queue);
+        }
         let vol_decks;
         let decks = if o.volumetric_clouds {
             vol_decks = eo_sky::clouds::volumetric_decks_with(w, o.fair_cumulus);
@@ -4731,7 +4756,9 @@ impl SkyGpu {
                     (false, true) => -1.0,
                     (true, true) => 2.0,
                 };
-                [c.alt_m as f32, c.opacity as f32, z_flag, w_flag]
+                // The fractional part stays below all half-integer switch thresholds.
+                // cs_macro_sdf recovers the weight as the clear sky fades into weather.
+                [c.alt_m as f32, c.opacity as f32, z_flag + 0.25 * lab_weight, w_flag]
             },
             // (`--far-street-light`) the far streets' lamp light: rgb the lamps' colour (unit
             // luminance; SF's LED under the lighting's `led`) x units per lux x lamps on, w on.
@@ -5631,6 +5658,7 @@ impl SkyGpu {
                         wgpu::BindGroupEntry { binding: 22, resource: wgpu::BindingResource::TextureView(far_view) }, // (stage L4)
                         wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(&self.clouds.vol_detail_view) },
                         wgpu::BindGroupEntry { binding: 24, resource: wgpu::BindingResource::TextureView(&self.clouds.vol_weather_view) },
+                        wgpu::BindGroupEntry { binding: 30, resource: wgpu::BindingResource::TextureView(&self.clouds.lab_view) },
                         wgpu::BindGroupEntry { binding: 28, resource: wgpu::BindingResource::TextureView(&self.clouds.rad_view) },
                         wgpu::BindGroupEntry { binding: 29, resource: self.cloud_lamps.as_entire_binding() },
                     ],
@@ -6500,6 +6528,26 @@ mod tests {
     }
 
     #[test]
+    fn cloud_lab_follows_the_clear_weather_weight_and_parent_switches() {
+        let mut clear = eo_sky::weather::preset(eo_sky::Kind::Clear);
+        let on = SkyOptions { cloud_lab: true, ..SkyOptions::default() };
+        assert_eq!(on.cloud_lab_weight(&clear), 1.0);
+        for off in [
+            SkyOptions::default(),
+            SkyOptions { clouds: false, ..on },
+            SkyOptions { volumetric_clouds: false, ..on },
+            SkyOptions { cloud_sculpt: false, ..on },
+        ] {
+            assert_eq!(off.cloud_lab_weight(&clear), 0.0);
+        }
+        for kind in [eo_sky::Kind::Marine, eo_sky::Kind::Overcast, eo_sky::Kind::Fog, eo_sky::Kind::Storm] {
+            assert_eq!(on.cloud_lab_weight(&eo_sky::weather::preset(kind)), 0.0);
+        }
+        clear.profile.overcast = 0.2;
+        assert!((on.cloud_lab_weight(&clear) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
     fn god_rays_and_marine_fog_default_off_for_medium_identity() {
         let def = SkyOptions::default();
         assert!(!def.god_rays, "god_rays must default false so medium is bit-identical");
@@ -6579,13 +6627,16 @@ mod tests {
                     assert!(vm.entry_points.iter().any(|e| e.name == ep), "missing entry point {ep}");
                 }
                 // Verify compute entry points only touch bindings present in their BGLs.
-                let allowed_shadow: &[u32] = &[0, 1, 3, 5, 12, 14, 15, 17, 21, 23, 24];
-                let allowed_refl: &[u32] = &[0, 1, 5, 12, 13, 14, 15, 17, 18, 23, 24, 25, 28];
-                let allowed_rad: &[u32] = &[0, 1, 5, 15, 17, 23, 24, 29];
+                let allowed_shadow: &[u32] = &[0, 1, 3, 5, 12, 14, 15, 17, 21, 23, 24, 30];
+                let allowed_ground: &[u32] = &[0, 1, 3, 5, 15, 17, 23, 24, 27, 30];
+                let allowed_refl: &[u32] = &[0, 1, 5, 12, 13, 14, 15, 17, 18, 23, 24, 25, 28, 30];
+                let allowed_rad: &[u32] = &[0, 1, 5, 15, 17, 23, 24, 29, 30];
                 let allowed_rad_down: &[u32] = &[1, 28, 29];
                 for (ep_name, allowed) in [
                     ("cl_shadow_main", allowed_shadow),
                     ("cl_shadow_full_main", allowed_shadow),
+                    ("cl_ground_light_main", allowed_ground),
+                    ("cl_ground_light_full_main", allowed_ground),
                     ("cl_refl_main", allowed_refl),
                     ("cl_refl_full_main", allowed_refl),
                     ("cl_light3d_main", allowed_rad),

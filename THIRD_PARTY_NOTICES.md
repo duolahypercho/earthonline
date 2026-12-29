@@ -335,6 +335,14 @@ Its adjacent provenance file lists the licence, sources and SHA-256.
 MIT License, Copyright (c) 2024 Daniel Greenheck. Full text:
 [native/eo-props/src/eztree/LICENSE](native/eo-props/src/eztree/LICENSE).
 
+### Cloud Lab (port)
+
+[native/eo-render/cloud_lab.rs](native/eo-render/cloud_lab.rs) ports the
+[cumulus recipe and distance field](https://github.com/lovisdotio/cloud-lab/blob/ca81df11147cdfc32b9a65cac83fc8c7dc6e5ba3/engine/forms.mjs)
+by Lovis Odin. The renderer uses its own noise, weather and light.
+MIT License, Copyright (c) 2026 Lovis Odin.
+[Full licence](native/eo-render/LICENSE-cloud-lab).
+
 ### tidewater (port)
 
 Parts of the water model in `native/eo-water/` are ported from tidewater.

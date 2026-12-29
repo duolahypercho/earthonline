@@ -1260,6 +1260,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
             "--cloud-sculpt" => a.look.sky.cloud_sculpt = true,
             "--no-cloud-sculpt" => a.look.sky.cloud_sculpt = false,
+            "--cloud-lab" => a.look.sky.cloud_lab = true,
+            "--no-cloud-lab" => a.look.sky.cloud_lab = false,
             "--spectral-sky" => a.look.sky.spectral_sky = true,
             "--no-spectral-sky" => a.look.sky.spectral_sky = false,
             "--photo-tonemap" => a.look.photo_tonemap = true,
@@ -10256,6 +10258,26 @@ mod play_defaults_tests {
         assert!(!play_look_switches().iter().any(|s| s.contains("audio-cues")), "--audio-cues is not part of the play look");
         assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--audio-cues"])).is_ok(), "--connect accepts it");
         assert!(crate::parse_args_from(&raw(&["--audio-cues"])).is_ok_and(|a| a.audio_cues));
+    }
+
+    #[test]
+    fn cloud_lab_is_opt_in_and_the_last_switch_wins() {
+        for mode in ["--play", "--play-look"] {
+            let enabled = |flags: &[&str]| {
+                let mut line = vec![mode];
+                line.extend_from_slice(flags);
+                let args = raw(&line);
+                if mode == "--play" {
+                    parse_full(&args).unwrap().0.look.sky.cloud_lab
+                } else {
+                    crate::parse_args_from(&args).unwrap().look.sky.cloud_lab
+                }
+            };
+            assert!(!enabled(&[]));
+            assert!(enabled(&["--cloud-lab"]));
+            assert!(!enabled(&["--cloud-lab", "--no-cloud-lab"]));
+            assert!(enabled(&["--no-cloud-lab", "--cloud-lab"]));
+        }
     }
 
     #[test]
