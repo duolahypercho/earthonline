@@ -41,18 +41,26 @@ pub const NONE: u32 = u32::MAX;
 
 pub const IN_VIEW_SWITCHES: [&str; 2] = ["--car-rt-maps-in-view", "--no-car-rt-maps-in-view"];
 
+pub fn in_view_in(args: &[String]) -> Option<bool> {
+    crate::facade::given_switch(args, IN_VIEW_SWITCHES[0], IN_VIEW_SWITCHES[1])
+}
+
 fn in_view_only() -> bool {
     static LAUNCHED: std::sync::LazyLock<Option<bool>> = std::sync::LazyLock::new(|| {
-        crate::facade::given_switch(crate::rt_gi::process_args(), "--car-rt-maps-in-view", "--no-car-rt-maps-in-view")
+        in_view_in(crate::rt_gi::process_args())
     });
     crate::lab::toggle_bool("car_rt_maps_in_view", LAUNCHED.unwrap_or_else(crate::rt_reflect::mirror::active))
 }
 
 pub const SEALED_SWITCHES: [&str; 2] = ["--car-rt-maps-sealed", "--no-car-rt-maps-sealed"];
 
+pub fn sealed_in(args: &[String]) -> bool {
+    crate::facade::given_switch(args, SEALED_SWITCHES[0], SEALED_SWITCHES[1]).unwrap_or(false)
+}
+
 fn sealed_only() -> bool {
     static LAUNCHED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        crate::facade::given_switch(crate::rt_gi::process_args(), "--car-rt-maps-sealed", "--no-car-rt-maps-sealed").unwrap_or(false)
+        sealed_in(crate::rt_gi::process_args())
     });
     crate::lab::toggle_bool("car_rt_maps_sealed", *LAUNCHED)
 }

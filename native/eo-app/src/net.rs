@@ -161,11 +161,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_street::options::set_real_switchbacks_from_args(&raw);
         args.lighting_launch.apply_auxiliary(&raw, &args.look);
         eo_render::rt_match::set_from_args(&raw); // (`--rt-scene-match`) before the traced scene or the agents
-        if o.mode == Mode2::Window {
-            let [car_damage, folds] = cars_fold(&raw);
-            eo_player::damage::set_car_damage(car_damage);
-            eo_player::vehicle::settings::set_crash_crumple(folds);
-        }
+        apply_window_damage(&raw, o.mode);
         Ok((args, o))
     }).and_then(|(mut args, o)| match o.mode {
         Mode2::Window => {
@@ -366,7 +362,17 @@ pub(crate) fn census_parse(name: &str) -> Result<()> {
 }
 
 pub(crate) fn census_start(raw: &[String]) -> Result<Args> {
-    parse(raw).map(|(args, _)| args)
+    let (args, opts) = parse(raw)?;
+    apply_window_damage(raw, opts.mode);
+    Ok(args)
+}
+
+fn apply_window_damage(raw: &[String], mode: Mode2) {
+    if mode == Mode2::Window {
+        let [car_damage, folds] = cars_fold(raw);
+        eo_player::damage::set_car_damage(car_damage);
+        eo_player::vehicle::settings::set_crash_crumple(folds);
+    }
 }
 
 fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {

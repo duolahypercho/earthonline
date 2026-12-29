@@ -519,6 +519,7 @@ pub fn car_rt_maps() -> bool {
 mod car_rt_maps;
 pub use car_rt_maps::IN_VIEW_SWITCHES as CAR_MAPS_IN_VIEW_SWITCHES;
 pub use car_rt_maps::SEALED_SWITCHES as CAR_MAPS_SEALED_SWITCHES;
+pub use car_rt_maps::{in_view_in as car_maps_in_view_in, sealed_in as car_maps_sealed_in};
 
 /// (`--car-split`) the cars' pipelines compiled for the materials each one draws.
 #[path = "agents_car_split.rs"]

@@ -33,6 +33,7 @@ fn process_options() -> Vec<(&'static str, bool)> {
         ("wire-junctions", eo_props::overhead::wire_junctions()),
     ];
     values.extend(crate::agents::street_options());
+    values.extend(crate::car_full::switches().map(|(name, _, read)| (name, read())));
     values.extend(crate::STREET_GEOMETRY_SWITCHES.iter().map(|&(name, _, get)| (name, get())));
     values
 }
@@ -106,7 +107,11 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     // These command-line readers use the last explicit form. Their shared
     // pairs also supply the names used to build the shader or asset variant.
     use eo_render::{restir_di::penumbra, sun_rule};
-    result.extend(process_options().into_iter().map(|(name, value)| (name.to_owned(), value)));
+    for (name, value) in process_options() {
+        // Some owners apply the final play choices after parsing the command
+        // line. The process state supplies only choices not already resolved.
+        result.entry(name.to_owned()).or_insert(value);
+    }
     for [on, off] in [
         ["--far-city", "--no-far-city"], ["--city-clusters", "--no-city-clusters"],
         ["--cluster-models", "--no-cluster-models"],
@@ -126,6 +131,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         eo_agents::alive::SWITCHES, eo_agents::people_variety::SWITCHES,
         eo_agents::unique::SWITCHES, eo_agents::props::UMBRELLA_HOLD_SWITCHES,
         eo_render::lawn_blades::depth_first::SWITCHES,
+        eo_render::agents_dents_rays::SWITCHES,
     ].into_iter().chain(eo_render::long_reflections::SWITCHES.as_chunks::<2>().0.iter().copied())
         .chain(eo_render::ray_guards::SWITCHES.as_chunks::<2>().0.iter().copied())
         .chain(eo_render::far_cars::SWITCHES.as_chunks::<2>().0.iter().copied())
@@ -163,11 +169,19 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     let lighting = &args.look.lighting;
     let lean = args.look.water_parts_off & eo_water::switches::LEAN == 0;
     let facade = args.play_globals.as_ref().is_some_and(|g| g.facade_defaults());
+    let mirrors = eo_render::rt_reflect::mirror::launched_in(raw);
     let (layers, turf) = eo_render::landmarks::lawn_options(raw);
     let trains = result.get("subway").copied().unwrap_or(false) && last_switch_in(raw, "trains") != Some(false);
     let material_res = crate::cc0_resolution(raw).ok().flatten().unwrap_or(eo_assets::cc0::MATERIAL_RES);
     for (name, on) in [
         ("trains", trains),
+        ("measured-defaults", last_switch_in(raw, "measured-defaults") == Some(true)),
+        ("car-full", last_switch_in(raw, "car-full") == Some(true)),
+        ("car-sharp-reflections", mirrors),
+        ("car-rt-maps-in-view", eo_render::agents::car_maps_in_view_in(raw).unwrap_or(mirrors)),
+        ("car-rt-maps-sealed", eo_render::agents::car_maps_sealed_in(raw)),
+        ("wheel-blur", eo_render::wheel_blur::launched_in(raw, facade)),
+        ("wheel-disc", eo_render::wheel_blur::disc_in(raw)),
         ("muni-lrv4", trains && last_switch_in(raw, "muni-lrv4") == Some(true)),
         ("rail-riders", trains && last_switch_in(raw, "rail-riders") != Some(false)),
         ("window-depth", last_switch_in(raw, "window-depth").unwrap_or(facade)),
@@ -247,6 +261,12 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
 
 fn profile(start: &[String]) -> Result<Value> {
     for &(name, on) in cold_options() {
+        if let Some((_, set, read)) = crate::car_full::switches().find(|s| s.0 == name) {
+            if read() != on {
+                set(on);
+            }
+            continue;
+        }
         let flag = if on { format!("--{name}") } else { format!("--no-{name}") };
         match name {
             "wire-gauge" => eo_props::overhead::set_wire_gauge(on),
@@ -349,6 +369,52 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn driving_profiles_match_the_controller_and_keep_explicit_overrides() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::driving_profiles_match_the_controller_and_keep_explicit_overrides", || {
+            use eo_player::vehicle::settings::{self, Car};
+            let keys = ["car-own-drive", "car-body-shape", "car-tyre-slip", "car-full", "car-lamp-master",
+                "car-wheel-master", "car-wear", "car-glass-master", "car-paint-master", "car-fleet-finish",
+                "car-live-look", "crash-drive", "crash-sound", "breakaway-props", "solid-traffic",
+                "wheel-blur", "dented-car-rays", "car-sharp-reflections", "measured-defaults"];
+            let read = |line: &str| {
+                let words: Vec<_> = line.split_whitespace().map(String::from).collect();
+                profile(&words).unwrap()["resolved"].clone()
+            };
+            for mode in ["--play", "--play-look", "--play --quality low", "--play --quality medium",
+                         "--play --quality high", "--play --quality hyper"] {
+                let row = read(mode);
+                for k in keys { assert_eq!(row[k], true, "{mode} {k}"); }
+                assert!(settings::of(Car::Van).own_drive && settings::of(Car::Van).tyre_slip);
+                assert!(settings::of(Car::Sedan).crash_drive);
+                assert!(eo_player::vehicle::body_shapes() && eo_player::moving_solids::solid_traffic());
+                assert!(eo_player::breakaway::breakaway_props() && eo_player::impacts::crash_sound());
+                assert!(eo_render::agents::car_glass_master() && eo_render::car_wear::car_wear());
+                let off = read(&format!("{mode} --no-car-own-drive --no-car-tyre-slip --no-crash-drive --no-solid-traffic --no-breakaway-props --no-car-lamp-master --no-wheel-blur"));
+                for k in ["car-own-drive", "car-tyre-slip", "crash-drive", "solid-traffic", "breakaway-props",
+                          "car-lamp-master", "wheel-blur"] { assert_eq!(off[k], false, "{mode} {k}"); }
+                assert_eq!(off["car-full"], true);
+                assert!(!settings::of(Car::Van).own_drive && !settings::of(Car::Van).tyre_slip);
+                assert!(!eo_player::breakaway::breakaway_props() && !eo_render::car_lamp_master::car_lamp_master());
+            }
+            let mixed = read("--play --car-wheel-master --no-car-full --car-glass-master");
+            for k in ["car-wheel-master", "car-glass-master", "car-own-drive"] { assert_eq!(mixed[k], true, "{k}"); }
+            for k in ["car-full", "car-wear", "car-live-look", "car-damage", "car-sharp-reflections"] {
+                assert_eq!(mixed[k], false, "{k}");
+            }
+            let connected = read("--connect local");
+            assert_eq!(connected["car-damage"], true);
+            assert_eq!(connected["crash-crumple"], true);
+            for k in ["car-own-drive", "car-full", "car-wear", "solid-traffic", "measured-defaults"] {
+                assert_eq!(connected[k], false, "{k} leaked from play");
+            }
+            let bare = read("");
+            for k in keys { assert_eq!(bare[k], false, "bare {k} leaked from play"); }
+            assert_eq!(read("--play --no-measured-defaults")["car-own-drive"], false);
+            assert_eq!(read("--play")["car-own-drive"], true);
+        });
+    }
 
     #[test]
     fn material_profiles_match_the_applied_pipeline_in_play_and_capture() {
