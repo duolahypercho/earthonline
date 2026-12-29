@@ -27278,6 +27278,7 @@
     "native/eo-app/src/measured.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
+    "native/eo-app/src/switch_census.rs",
     "native/eo-data/src/drive_next.rs",
     "native/eo-render/src/room_base.rs",
     "native/eo-server/src/main.rs"
@@ -60103,6 +60104,7 @@
     "native/eo-app/src/play.rs",
     "native/eo-app/src/props/fig_views.rs",
     "native/eo-app/src/props/inventory.rs",
+    "native/eo-app/src/switch_census.rs",
     "native/eo-data/src/drive_next.rs",
     "native/eo-landmarks/src/palace.rs",
     "native/eo-render/src/cc0.rs",
@@ -79095,6 +79097,7 @@
    ],
    "files": [
     "native/eo-app/src/play.rs",
+    "native/eo-app/src/switch_census.rs",
     "native/eo-app/src/ui.rs"
    ],
    "read": true,
