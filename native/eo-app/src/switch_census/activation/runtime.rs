@@ -357,6 +357,29 @@ mod tests {
     }
 
     #[test]
+    fn reported_modes_include_value_controls_without_a_bare_switch() {
+        crate::switch_census::isolated_test("switch_census::activation::runtime::tests::reported_modes_include_value_controls_without_a_bare_switch", || {
+            let props = Props { on: false, loaded: false, regional: false, models: &Default::default(),
+                counts: HashMap::new(), revision: "scene-9" };
+            let mut line: Vec<String> = "--play --bus-sign-route 14 --physics-location start.json"
+                .split_whitespace().map(String::from).collect();
+            let (args, _) = crate::play::census_start(&mut line).unwrap();
+            let current = values(&args, &line);
+            let launch = Launch::new(&line, "high", current.clone(), current);
+            let registry: Value = serde_json::from_str(REGISTRY_JSON).unwrap();
+            let report = explain(&launch, &registry, &Value::Null, &Value::Null, &props);
+            for (name, sample) in [("bus-sign-route", "14"), ("physics-location", "start.json")] {
+                let row = &report["features"][name];
+                let modes = row["modes"].as_array().unwrap();
+                assert!(modes.contains(&json!("play")));
+                assert_eq!(modes.contains(&json!("net")), name == "bus-sign-route");
+                assert_eq!(row["argument"]["example"], json!([format!("--{name}"), sample]));
+                assert_eq!(row["requested_by"], "explicit");
+            }
+        });
+    }
+
+    #[test]
     fn resident_groups_report_the_last_request_without_enabling_inference() {
         crate::switch_census::isolated_test("switch_census::activation::runtime::tests::resident_groups_report_the_last_request_without_enabling_inference", || {
             let props = Props { on: false, loaded: false, regional: false, models: &Default::default(),

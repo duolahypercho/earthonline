@@ -52,7 +52,7 @@ fn argument_example(flag: &str) -> Option<Value> {
         "bus-sign-route" => ("route", "14"),
         "spawn" => ("x,z", "10,20"),
         "dive-site" => ("site", "kelp"),
-        "physics-location" => ("location", "garage"),
+        "physics-location" => ("saved location file", "start.json"),
         "planet-at" => ("latitude,longitude,height", "0,179.99,100"),
         "planet-package" => ("file", "survey.region"),
         _ => return None,
