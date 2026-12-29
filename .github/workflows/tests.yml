@@ -104,6 +104,7 @@ jobs:
           python3 scripts/world-data/layer_manifest.py check "${base[@]}"
           python3 -I -m unittest discover -s native/tools/tests -p 'test_proof_tools.py'
           python3 -I -m unittest discover -s native/tools/tests -p 'test_earth*.py'
+          python3 -I scripts/ci/test_runner.py
           python3 -I -m unittest discover -s native/tools/critic/tests -p 'test_capture_check.py'
 
       - name: What to test
