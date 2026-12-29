@@ -650,7 +650,7 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
     let bar_h = (s * 0.030).round().max(5.0);
     let bar_y = y + s - bar_h - (s * 0.022).round().max(3.0);
     let has_bars = hs.health < 0.999 || hs.armour > 0.0;
-    let ty = if walking && !has_bars { strip.y + strip.h * 0.5 } else { (strip.y + bar_y) * 0.5 + 0.5 };
+    let ty = if c.context_hud && !has_bars { strip.y + strip.h * 0.5 } else { (strip.y + bar_y) * 0.5 + 0.5 };
     let t = (s * 0.064).max(12.0);
     let ts = st(Stack::HudSans, 600, t);
     // the next turn, right
@@ -667,7 +667,18 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
         right -= t * 1.0;
     }
     // the street's name, left: a little smaller where it is long, then cut
-    if !place.is_empty() {
+    if c.context_hud && let Some(to) = c.destination {
+        let distance = c.route.map_or_else(
+            || (to[0] - hs.player[0]).hypot(to[1] - hs.player[1]),
+            |route| route.left_m(hs.player),
+        );
+        let (value, unit) = say(distance, mph);
+        let text = format!("{value} {unit} left");
+        if p.text_width(&text, ts) <= right - x - pad {
+            let b = p.text.baseline(ts, ty - t * 0.55, 1.1);
+            p.text_shadowed(x + pad, b, &text, ts, IVORY, 0.5);
+        }
+    } else if !place.is_empty() {
         let room = right - (x + pad);
         let mut name = crate::nav::short(place);
         let mut fit = ts;

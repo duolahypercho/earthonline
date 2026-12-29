@@ -417,7 +417,6 @@ pub(crate) struct HudMemory {
     pub street: String,
     pub street_at: [f32; 2],
     pub readout: HudReadout,
-    pub district: screens::DistrictNotice,
     pub car: CarHudMemory,
 }
 
@@ -849,7 +848,6 @@ impl Ui {
     pub fn set_context_hud(&mut self, enabled: bool) {
         if self.context_hud != enabled {
             self.context_hud = enabled;
-            self.hud_mem.district = Default::default();
             self.dirty = true;
         }
     }
@@ -992,9 +990,9 @@ impl Ui {
             self.hud.heading = d.heading;
         }
         if let Some(car) = self.car.as_mut().filter(|_| self.screen == Screen::Hud) {
-            let had = car.route.is_some();
+            let previous = (car.dest, car.route.is_some());
             car.tick(self.hud.player, self.hud.heading, self.now);
-            self.dirty |= had != car.route.is_some();
+            self.dirty |= previous != (car.dest, car.route.is_some());
         }
         if self.screen == Screen::Hud && (self.last_hud.as_ref() != Some(&self.hud) || self.tags != self.last_tags || self.tag_avoid != self.last_avoid) {
             self.dirty = true;
@@ -1158,7 +1156,16 @@ impl Ui {
         self.gpu.write_globals(queue);
     }
 
+    // A pin can be valid even if the road graph cannot find a path to it.
+    // Keep the pause map independent of this gameplay-only visibility rule.
+    fn minimap_enabled(&self) -> bool {
+        self.settings.player.show_minimap && (!self.context_hud || self.car_destination().is_some())
+    }
+
     fn update_maps(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder) {
+        if self.screen == Screen::Hud && self.context_hud && !self.minimap_enabled() {
+            return;
+        }
         let layers = self.map_layers;
         let Some(m) = self.map.as_mut() else { return };
         let mut rendered = 0;
@@ -1358,6 +1365,7 @@ impl Ui {
     }
 
     fn build(&mut self) {
+        let minimap = self.minimap_enabled();
         self.list.clear();
         self.hits.clear();
         let mut p = Painter::new(&mut self.list, &mut self.text, &mut self.scratch);
@@ -1376,6 +1384,7 @@ impl Ui {
             // Linear highlights behind labels can exceed the color of the glyphs.
             text_halo: self.text_halo || self.hdr.is_some(),
             context_hud: self.context_hud,
+            minimap,
             hdr: self.hdr,
             startup: self.startup.as_ref(),
             settings: &self.settings,
@@ -2197,6 +2206,71 @@ mod tests {
         ui.set_time(30.0);
         prep(&mut ui, &Input::default());
         assert_eq!(ui.map_pin_layout.iter().map(|p| p.count).collect::<Vec<_>>(), vec![1, 1], "zoomed in, they part");
+    }
+
+    #[test]
+    fn context_minimap_follows_the_destination_across_travel_and_pause() {
+        let Some((device, queue)) = test_device() else { return };
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let city = eo_data::City::load(&paths).unwrap();
+        let mut ui = Ui::new(&device, &queue, None, None, Some(MapInputs {
+            city: &city, land: None, tunnels: false, pois: None, backdrop_centre: [0.0, 0.0],
+        }));
+        ui.car_nav_load(&city);
+        ui.set_context_hud(true);
+        ui.set_screen(Screen::Hud);
+        let frame = |ui: &mut Ui, input: Input| {
+            let mut enc = device.create_command_encoder(&Default::default());
+            ui.prepare(&device, &queue, &mut enc, 1280, 720, &input);
+            queue.submit([enc.finish()]);
+        };
+        let pause = |ui: &mut Ui, mark: bool| {
+            ui.set_screen(Screen::Pause);
+            ui.set_pause_tab(PauseTab::Map);
+            ui.set_pause_map_view(Some((0.0, 0.0, 1.0)));
+            // First lay out the map pane, then render the target at its measured size.
+            frame(ui, Input::default());
+            frame(ui, Input::default());
+            assert!(ui.map.as_ref().unwrap().pause.is_some());
+            if mark {
+                let mouse = Some([840.0, 360.0]);
+                frame(ui, Input { mouse, click: true, held: true, ..Default::default() });
+                frame(ui, Input { mouse, release: true, ..Default::default() });
+            }
+            ui.set_screen(Screen::Hud);
+            ui.release_pause_map();
+            frame(ui, Input::default());
+        };
+        ui.hud.player = [0.0, 0.0];
+        frame(&mut ui, Input::default());
+        assert_eq!(ui.stats.map_renders, 0);
+        assert_eq!(ui.stats.vertices, 0);
+        pause(&mut ui, false);
+        assert_eq!(ui.hud_readout().frames_with_radar, 0);
+        pause(&mut ui, true);
+        assert_eq!(ui.hud_readout().frames_with_radar, 1);
+        assert!(ui.hud_readout().street_district.is_empty());
+        ui.set_time(30.0);
+        ui.hud.mode = HudMode::Drive { speed_kph: 0.0 };
+        ui.hud.drive = Some(DriveHud::default());
+        frame(&mut ui, Input::default());
+        assert_eq!(ui.hud_readout().frames_with_radar, 2);
+        pause(&mut ui, true);
+        assert!(ui.car_destination().is_none());
+        assert_eq!(ui.hud_readout().frames_with_radar, 2);
+        ui.hud.mode = HudMode::OnFoot;
+        ui.hud.drive = None;
+        ui.set_time(60.0);
+        pause(&mut ui, true);
+        ui.hud.player = ui.car_destination().unwrap();
+        frame(&mut ui, Input::default());
+        assert!(ui.car_destination().is_none());
+        assert_eq!(ui.stats.vertices, 0);
+        assert_eq!(ui.hud_readout().frames_with_radar, 3);
+        ui.hud.prompt = Some(("F".into(), "Enter car".into()));
+        frame(&mut ui, Input::default());
+        assert!(ui.stats.vertices > 0);
+        assert_eq!(ui.hud_readout().frames_with_radar, 3);
     }
 
     #[test]
