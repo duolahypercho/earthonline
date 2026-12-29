@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Earth Online · Gait review</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0d1215;color:#eef3f6;font:15px/1.45 system-ui,sans-serif}
+main{width:min(1120px,96vw);margin:22px auto}
+header,.row,nav{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:16px}
+small,dt,p{color:#acc1cd}
+small{text-transform:uppercase;letter-spacing:1.6px;font:12px monospace}
+h1{font-size:26px;font-weight:600;margin:3px 0 0}
+button,select{font:inherit;border:1px solid #384952;border-radius:6px;color:inherit;padding:7px 12px;background:#1d292f;cursor:pointer}
+button:hover,select:hover{background:#33434b}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #70d9fa}
+button.selected,#play{color:#081a22;background:#8adfff}
+#play{min-width:80px}
+.layout{display:grid;grid-template-columns:1fr 340px;gap:24px}
+#plot{display:block;background:#151e24;width:100%;max-height:68vh;border:1px solid #26343c;border-radius:9px}
+.row{margin:11px 0}
+#seek{width:100%;margin:8px 0}
+input{accent-color:#89e3ff;vertical-align:middle}
+#angle{width:115px}
+nav{gap:5px;margin:12px 0}
+nav button{font-size:13px;padding:5px 9px}
+output,table,#step{font-variant-numeric:tabular-nums}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:8px 0;border-bottom:1px solid #293840;text-align:right}
+th:first-child,td:first-child{text-align:left;color:#abc1ce}
+th{font-weight:500}
+.now{color:#86e5ff}.before{color:#ffb478}.fault{color:#ff938a}
+#step{margin-left:auto}#bands{display:grid;grid-template-columns:repeat(541,1fr);gap:0;margin:8px 0}
+#bands i{height:7px;background:#26343d;margin:1px 0}
+#bands .now{background:#78cce6}#bands .before{background:#e8a065}
+#bands .fault{background:#ff655c}#bands .tick{background:white}
+#alert{margin-top:8px}#alert button{font-size:13px;margin:4px 4px 0 0}
+p{font-size:14px}
+@media(max-width:820px){.layout{grid-template-columns:1fr;gap:8px}main{width:94vw}#plot{max-height:60vh}}
+</style>
+<main>
+<header>
+<div><small>Earth Online · Motion Studio</small><h1>Gait and foot contact</h1></div>
+<div class="row"><label><span id="selector">Actor</span> <select id="actor"></select></label><span id="duration">60 Hz · 9 seconds</span></div>
+</header>
+<div class="layout">
+<section>
+<svg id="plot" viewBox="0 0 670 580" role="img" aria-label="Native world joint positions in an orthographic plot"></svg>
+<input id="seek" type="range" min="0" max="540" step="1" value="0" aria-label="Tick">
+<div class="row">
+<button id="prev" aria-label="Previous tick">◀</button><button id="play">Play</button><button id="next" aria-label="Next tick">▶</button>
+<select id="rate" aria-label="Playback speed"><option value=".125">⅛×</option><option value=".25">¼×</option><option value=".5">½×</option><option selected value="1">1×</option></select>
+<label><input type="checkbox" id="loop" checked> Loop</label>
+<output id="step"></output>
+</div>
+<nav id="segments" aria-label="Jump to segment"></nav>
+</section>
+<aside>
+<small>View</small>
+<div class="row">
+<label><input id="before" type="checkbox" checked> <span class="before">Before</span></label>
+<label><input id="now" type="checkbox" checked> <span class="now">Now</span></label>
+<label><input id="tails" type="checkbox" checked> Traces</label>
+</div>
+<div class="row">
+<label>Angle <input type="range" id="angle" min="-180" max="180" value="65"></label>
+<output id="degrees"></output>
+<label><input type="checkbox" id="follow" checked> Follow turn</label>
+</div>
+<div class="row"><label>Focus <select id="focus">
+<option value="body">Full body</option><option value="feet">Feet</option>
+<option value="left">Left arm</option><option value="right">Right arm</option>
+</select></label><button id="reset">Reset view</button></div>
+<small id="segment"></small>
+<table><thead><tr><th>Sample</th><th class="before">Before</th><th class="now">Now</th></tr></thead>
+<tbody id="metrics"></tbody></table>
+<p id="flight" hidden>Step is 3D ankle travel since the last tick. Air sums that travel from lift through landing. Peak uses parent-relative rotations from the final palette. Tick zero has no previous pose.</p>
+<p><span id="lod">LOD1</span> sole contact, left above right for each take. Red marks a sample with neither shoe down.</p>
+<div id="bands"></div>
+<small>Faults across the take</small><div id="alert"></div>
+<p>Dots show the 55 native joint centres. Traces cover the previous quarter second in world space. Ground ticks are 10 cm apart.</p>
+<p>Space plays or pauses. Arrow keys step. Values show joint motion and tread height. Shoe pressure is unknown.</p>
+</aside>
+</div>
+</main>
+<script>
+const record=__RECORDING__;
+const by=id=>document.getElementById(id), {names,parents,actors}=record;
+let frames=[], t=record.initialTick??0, timer=null;
+const tracks=['before','now'], svg=by('plot'), hand=[12,31], toes=[50,54];
+const titles={start:'Start',walk:'Walk',decelerate:'Brake',stop:'Stop',standing_turn:'Pivot',settle:'Settle',restart:'Restart',resumed_walk:'Walk out',curve:'Curve',exit:'Exit'};
+function project(frame){
+ const [x,y,z]=frame.origin, focus=by('focus').value;
+ const yaw=(+by('angle').value+(by('follow').checked?frame.yaw:0))*Math.PI/180;
+ const c=Math.cos(yaw),s=Math.sin(yaw);
+ let scale=.262, center=[x,935,z];
+ if(focus==='feet'){scale=.52;center=[x,430,z]}
+ if(['left','right'].includes(focus)){
+   const j=hand[+(focus==='right')];
+   center=frame.now.xyz[j].map((v,k)=>(v+frame.before.xyz[j][k])/2);
+   scale=.78;
+ }
+ return p=>[335+scale*((p[0]-center[0])*c-(p[2]-center[2])*s),290-scale*(p[1]-center[1])];
+}
+function draw(){
+ const f=frames[t], xy=project(f);
+ const line=(p,q,color,w=1)=>'<line x1="'+p[0]+'" y1="'+p[1]+'" x2="'+q[0]+'" y2="'+q[1]+'" stroke="'+color+'" stroke-width="'+w+'"/>';
+ const base=xy([f.origin[0],0,f.origin[2]]);
+ let art=line([0,base[1]],[670,base[1]],'#81959d');
+ const stride=by('focus').value==='feet'?52:26.2;
+ for(let i=-15;i<=15;i++){
+   let x=base[0]+i*stride;
+   art+=line([x,base[1]],[x,base[1]+(i%5?5:12)],'#81959d')
+ }
+ for(const key of tracks){
+   if(!by(key).checked)continue;
+   const tone=key==='before'?'#ffaf72':'#88e8ff';
+   const points=f[key].xyz.map(xy);
+   if(by('tails').checked)for(const j of [0,...hand,...toes,...(record.goal?[49,53]:[])]){
+     const trail=frames.slice(Math.max(0,t-15),t+1).map(a=>xy(a[key].xyz[j]).join(',')).join(' ');
+     art+='<polyline points="'+trail+'" fill="none" stroke="'+tone+'" stroke-opacity=".5" stroke-width="2" stroke-dasharray="3 2"/>';
+   }
+   for(const [j,p] of points.entries()){
+     const finger=j>=13&&j<=27||j>=32&&j<=46;
+     if(parents[j]!==null)art+=line(points[parents[j]],p,tone,finger?1.1:2.6);
+     art+='<circle cx="'+p[0]+'" cy="'+p[1]+'" r="'+(finger?1.9:4.4)+'" stroke="#11212b" fill="'+tone+'"><title>'+names[j]+'</title></circle>';
+   }
+ }
+ svg.innerHTML=art;
+ by('degrees').textContent=by('angle').value+'°';
+ by('step').textContent='Tick '+t+' / '+(frames.length-1);
+ by('segment').textContent=(titles[f.segment]??f.segment)+' · '+f.speed.toFixed(2)+' m/s · '+f.yaw.toFixed(1)+'°';
+ by('seek').value=t;
+ const rows=[['Peak °/s',a=>a.peak?.toFixed(1)??'—'],['Joint',a=>names[a.joint]??'—'],['Drift mm',a=>a.drift.toFixed(4)],['Left mm',a=>a.lows[0].toFixed(2)],['Right mm',a=>a.lows[1].toFixed(2)]];
+ if(record.goal)for(const [i,side] of ['Left','Right'].entries()){
+   rows.push([side+' step mm',a=>a.ankle[i]?.toFixed(1)??'—'],[side+' air mm',a=>a.air[i].toFixed(1)]);
+ }
+ by('metrics').innerHTML=rows.map(([name,get])=>'<tr><td>'+name+'</td>'+tracks.map(k=>'<td>'+get(f[k])+'</td>').join('')+'</tr>').join('');
+ for(const b of by('segments').children)b.classList.toggle('selected',t>=+b.dataset.start&&t<+b.dataset.end);
+ for(const i of by('bands').querySelectorAll('.tick'))i.classList.remove('tick');
+ for(let i=0;i<4;i++)by('bands').children[frames.length*i+t].classList.add('tick');
+}
+function pause(){clearInterval(timer);timer=null;by('play').textContent='Play'}
+function jump(n){pause();t=Math.max(0,Math.min(frames.length-1,n));draw()}
+function play(){
+ if(timer!==null){pause();return}
+ if(t===frames.length-1)t=0;
+ by('play').textContent='Pause';
+ const origin=performance.now(), start=t;
+ timer=setInterval(()=>{
+   let next=start+Math.floor((performance.now()-origin)*.06*Number(by('rate').value));
+   if(next>=frames.length&&!by('loop').checked){jump(frames.length-1);return}
+   if(next%frames.length!==t){t=next%frames.length;draw()}
+ },1000/60)
+}
+function loadActor(){
+ frames=actors[Number(by('actor').value)].frames;
+ by('seek').max=frames.length-1;
+ by('duration').textContent='60 Hz · '+Number(((frames.length-1)/60).toFixed(2))+' seconds';
+ by('bands').style.gridTemplateColumns='repeat('+frames.length+',1fr)';
+ const nav=by('segments');nav.replaceChildren();
+ for(const [i,f] of frames.entries()){
+   if(i&&frames[i-1].segment===f.segment)continue;
+   if(nav.lastChild)nav.lastChild.dataset.end=i;
+   const button=document.createElement('button');
+   button.textContent=titles[f.segment]??f.segment;
+   button.dataset.start=i;button.dataset.end=frames.length;
+   button.onclick=()=>jump(i);nav.append(button);
+ }
+ by('bands').innerHTML=tracks.map(key=>[0,1].map(side=>frames.map(f=>'<i class="'+(f[key].contact[side]?key:f[key].contact.some(Boolean)?'':'fault')+'"></i>').join('')).join('')).join('');
+ const panel=by('alert');panel.replaceChildren();
+ for(const key of tracks){
+   const peak=frames.reduce((a,b)=>a[key].peak>b[key].peak?a:b);
+   const faults=frames.filter(f=>f[key].peak>900||f[key].drift>1||!f[key].contact.some(Boolean)||Math.abs(Math.min(...f[key].lows))>=.1);
+   const button=document.createElement('button');
+   button.textContent=(key==='before'?'Before':'Now')+' · '+faults.length+' flagged · '+peak[key].peak.toFixed(0)+'°/s peak';
+   button.className=faults.length?'fault':key;
+   button.onclick=()=>jump((faults.find(f=>f.tick>t)||faults[0]||peak).tick);
+   panel.append(button);
+ }
+ jump(t);
+}
+for(const [i,a] of actors.entries())by('actor').add(new Option(a.name,i));
+if(record.goal){
+ document.title='Earth Online · Goal comparison';
+ document.querySelector('h1').textContent='Goal trials · Flat CPU replay';
+ by('selector').textContent='Trial';by('lod').textContent='LOD0';
+ by('flight').hidden=false;by('actor').value=record.initialActor;
+ by('focus').value='feet';by('rate').value='.25';
+}
+by('actor').onchange=loadActor;
+by('play').onclick=play;by('prev').onclick=()=>jump(t-1);by('next').onclick=()=>jump(t+1);
+by('seek').oninput=e=>jump(+e.target.value);
+by('rate').onchange=()=>{if(timer!==null){pause();play()}};
+for(const key of [...tracks,'angle','tails','follow','focus'])by(key).oninput=draw;
+by('reset').onclick=()=>{by('follow').checked=true;by('angle').value=65;by('focus').value='body';draw()};
+document.onkeydown=e=>{
+ if(['SELECT','INPUT'].includes(e.target.tagName)||e.target.tagName==='BUTTON'&&e.code==='Space')return;
+ if(e.code==='Space')play();else if(e.key==='ArrowLeft')jump(t-1);else if(e.key==='ArrowRight')jump(t+1);else return;
+ e.preventDefault();
+};
+loadActor();
+</script>
+</html>

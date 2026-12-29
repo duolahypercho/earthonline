@@ -1,0 +1,85 @@
+{
+  "changes": {
+    "native/eo-agents/src/hero_locomotion.rs": {
+      "base": "0a736d93e49f96511f580f984cb72dc3df3b9fcc",
+      "patch": "integration/fitted.patch",
+      "result": "66fa3ee5fcc730a03613c9d2e94f5f5ec077b118"
+    },
+    "native/eo-agents/src/library.rs": {
+      "base": "a908c44f73ae6c0e35662626a750f0436608ae5f",
+      "patch": "integration/fitted.patch",
+      "result": "0af11e9f67381904896136025006cd7e8aac5db3"
+    },
+    "native/eo-agents/src/locomotion.rs": {
+      "base": "f59a931a1da32c4faa4f5cc0476e118f9f4b093d",
+      "patch": "integration/fitted.patch",
+      "result": "462fa2fa8ceaaeed2c91336a179c7013cf4b210a"
+    },
+    "native/eo-agents/src/npc_live_motion.rs": {
+      "base": "99edea39a2b23f132f28223dfed754820d0ddb12",
+      "patch": "integration/fitted.patch",
+      "result": "281543637f4eb5b0f4db9c20b040b0e7d6421df2"
+    },
+    "native/eo-agents/src/pose_pool.rs": {
+      "base": "2de66ce64546207b02f28fabef16b4be47b612c6",
+      "patch": "integration/fitted.patch",
+      "result": "95a683219db2b7b426f757f786c1ce8dc5016978"
+    },
+    "native/eo-agents/src/pose_pool/actor_retarget.rs": {
+      "base": "f53c157add96c1ca054347b0fa0eb07a89f91100",
+      "patch": "integration/fitted.patch",
+      "result": "16b5751bc62506ee5b0c95297e32c272d359fc6c"
+    },
+    "native/eo-agents/src/pose_pool/actor_retarget/contact.rs": {
+      "base": "968bb967b67e454b624eff7186d88e2bde2d15b1",
+      "patch": "integration/fitted.patch",
+      "result": "67d29d727d73a95c5f3f4d7c0d1a07b8ca4688fd"
+    },
+    "native/eo-agents/src/pose_pool/actor_retarget/contact/flight.rs": {
+      "result": "bff70cf282a8034e83dcd5853c999db657fb3194",
+      "source": "integration/pose_pool/actor_retarget/contact/flight.rs"
+    },
+    "native/eo-agents/src/pose_pool/actor_retarget/hands.rs": {
+      "base": "d7b7ebe481fe5c42364128d073250d07501b3c67",
+      "patch": "integration/fitted.patch",
+      "result": "ad9e73cbd88bf0efa3639d0268ca59e5f2e8019d"
+    },
+    "native/eo-agents/src/pose_pool/actor_retarget/lounge.rs": {
+      "base": "f567aa5dd3f825b6001749b0ac1ca80d36eeb405",
+      "patch": "integration/fitted.patch",
+      "result": "9316ae11aef3f682e8d0a001b9a5c547b487bf6b"
+    },
+    "native/eo-agents/src/pose_pool/biomechanics.rs": {
+      "result": "943c434a871040054a0e689c74b383ff9f19e36e",
+      "source": "integration/pose_pool/biomechanics.rs"
+    },
+    "native/eo-agents/src/pose_pool/coordination.rs": {
+      "result": "a32e83aafceea85f7b7896a2b1f3d1504117a7f8",
+      "source": "integration/pose_pool/coordination.rs"
+    },
+    "native/eo-agents/src/pose_pool/posture.rs": {
+      "base": "245607e778244d1eecd32baf05d2dbb7108f181b",
+      "patch": "integration/fitted.patch",
+      "result": "8941369332d4e3bf91c88ed976729967a8d866d9"
+    },
+    "native/eo-agents/src/pose_pool/stance.rs": {
+      "result": "5c173ba5389da39aaf5ebb234df8d0487cc68553",
+      "source": "integration/pose_pool/stance.rs"
+    },
+    "native/eo-agents/src/pose_pool/upper.rs": {
+      "result": "29dc2b156583368be5b406cfd3df94c917c4e138",
+      "source": "integration/pose_pool/upper.rs"
+    },
+    "sandbox/characters/portrait.rs": {
+      "base": "8d5272a657966a2e0840779b6a2da49f3c4701b3",
+      "patch": "integration/portrait.patch",
+      "result": "737d84b85d3a17d9b5d3dbc67f77068ceaf9a9a3"
+    },
+    "sandbox/characters/stage.rs": {
+      "base": "5d29a7b1bce842b5d84b7f8e33dace9b767c9f66",
+      "patch": "integration/portrait.patch",
+      "result": "351573513a3e28e8f4047d93ac02116ca5fab1c3"
+    }
+  },
+  "host": "3f365bd9a824209e4d96f626c8865579f1070050"
+}

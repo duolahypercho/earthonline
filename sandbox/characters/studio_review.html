@@ -1,0 +1,143 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Earth Online · Level walk</title>
+<style>
+*{box-sizing:border-box}body{background:#101416;color:#e6f1ef;font:15px system-ui;margin:0}
+main{max-width:960px;margin:auto;padding:3vh 22px}header,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:18px}h1{font-size:24px;margin:4px 0}
+small,dt{color:#a2b7bb}small{font:12px monospace;letter-spacing:1.3px}
+section{display:grid;grid-template-columns:minmax(300px,512px) minmax(235px,1fr);gap:24px}
+#stage{width:100%;aspect-ratio:1;position:relative;background:#1c2426}
+img,svg{width:100%;position:absolute;inset:0}
+#contact{margin:9px 0 4px;display:grid;grid-template-columns:repeat(61,1fr);gap:1px;position:relative}
+#contact i{background:#293537;height:10px}#contact .on{background:#65c8d4}
+#contact .both{background:#ffbc70}#contact .now{outline:1px solid white;z-index:1}
+#defect{color:#ffc3ac}
+aside{padding:0 6px}label{display:block;margin:15px 0}
+input{accent-color:#64d7ff}#seek{width:100%;margin:18px 0}button,select{font:inherit;color:inherit;background:#222d30;padding:8px 13px;border:1px solid #415055;border-radius:6px;cursor:pointer}
+button:hover{background:#344245}#play{background:#a4e7fd;color:#0c181c;font-weight:600;min-width:80px}
+dl{display:grid;grid-template-columns:auto auto;line-height:2;font-variant-numeric:tabular-nums}
+dd{text-align:right;margin:0}p{color:#b2c2c6;line-height:1.5}a{color:#a4e7fd}
+#warning{color:#ffb697;border-color:#815645;text-align:left;margin:14px 0}
+hr{border:0;border-top:1px solid #324043;margin:18px 0}
+@media(max-width:690px){section{grid-template-columns:1fr}}
+</style>
+<main>
+<header><div><small>EARTH ONLINE &nbsp; / &nbsp; MOTION STUDIO</small><h1>Level walk</h1></div>
+<div>1.30 m/s &nbsp; · &nbsp; 60 Hz pose &nbsp; · &nbsp; 20 fps review</div></header>
+<section><div>
+<div id="stage"><img id="shot" alt="Fitted walk on green"><svg id="rig" viewBox="0 0 512 512"></svg></div>
+<input id="seek" type="range" min="0" max="20" step="1" value="0" aria-label="Review frame">
+<div class="row">
+<button id="prev" aria-label="Previous frame">◀</button><button id="play">Play</button><button id="next" aria-label="Next frame">▶</button>
+<select id="rate" aria-label="Speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option selected value="1">1×</option></select>
+<label><input id="loop" type="checkbox"> Repeat</label>
+</div></div>
+<aside>
+<small>FITTED ACTOR &nbsp; / &nbsp; NEUTRAL FW</small>
+<dl><dt>Tick</dt><dd id="tick"></dd><dt>Tread support</dt><dd id="support"></dd><dt>Pelvis X</dt><dd id="pelvis"></dd><dt>Peak joint speed</dt><dd id="velocity"></dd></dl>
+<button id="warning"></button>
+<div id="transfer"></div>
+<div id="contact" role="img" aria-label="Contact at 60 Hz. Left shoe above right, orange for both."></div>
+<small id="legend"></small><div id="defect"></div>
+<p id="floor-note" hidden>Dashed line at the actor’s centre depth. Dots mark actual tread contact at each shoe’s depth. Cyan is left and pink is right.</p>
+<div id="comparison" hidden>
+<label><input type="checkbox" id="compare"> <span id="other"></span> at same tick</label>
+<a href="comparison.mp4">Watch both walks</a> · Reference on left
+</div>
+<hr>
+<label><input type="checkbox" id="markers" checked> Project 55 joints</label>
+<label><input type="checkbox" id="trails" checked> Trace hands, feet and hips</label>
+<div class="row"><button id="pin">Pin pose</button><button id="clear">Clear</button><span id="pinned"></span></div>
+<p>White marks the current pose. Blue marks the pinned pose. Lines show the previous quarter second in camera space.</p>
+<p>Space plays or pauses. Arrow keys step. Repeat jumps to the first frame.</p>
+<div class="row"><a id="png" download>Native PNG</a> · <a href="walk.mp4">Review MP4</a></div>
+</aside></section></main>
+<script>
+const frames=__FRAMES__;
+const details=/*__DETAILS__*/null;
+const el=id=>document.getElementById(id);
+const urls=frames.map(f=>{const img=new Image();img.src=f.src;return img});
+let index=0,pin=null,timer=null;
+const xy=j=>j.uv.map(v=>v*512).join(',');
+function pose(f,color){
+ let lines='',points='';
+ for(const [i,j] of f.joints.entries()){
+   const [x,y]=j.uv.map(v=>512*v);
+   if(j.parent!==null)lines+='<polyline points="'+xy(f.joints[j.parent])+' '+xy(j)+'" />';
+   points+='<circle cx="'+x+'" cy="'+y+'" r="'+((i>=13&&i<=27||i>=32&&i<=46)?1.2:3)+'" />';
+ }
+ return '<g stroke="'+color+'" stroke-width="1.5" fill="none">'+lines+'</g><g stroke="#172536" fill="'+color+'">'+points+'</g>';
+}
+function show(n){
+ index=Math.max(0,Math.min(frames.length-1,n));const f=frames[index];
+ el('seek').value=index;el('shot').src=urls[index].src;el('png').href=f.src;
+ el('tick').textContent=f.tick+' / 60';el('support').textContent=f.contact;
+ el('pelvis').textContent=(1000*f.joints[0].xyz[0]).toFixed(1)+' mm';
+ el('velocity').textContent=f.speed.toFixed(1)+'°/s';
+ el('pinned').textContent=pin===null?'':'Tick '+frames[pin].tick;
+ if(details?.contact){
+   el('contact').innerHTML=[0,1].map(side=>details.contact.map((feet,k)=>{
+     const on=feet[side]?(feet[1-side]?'both':'on'):'';
+     return '<i class="'+on+(k===f.tick?' now':'')+'" title="Tick '+k+'"></i>';
+   }).join('')).join('');
+ }
+ let svg=pin===null?'':pose(frames[pin],'#349dff');
+ if(details?.other && el('compare').checked)svg+=pose(details.other[index],'#fa7446');
+ if(el('trails').checked)for(const k of [0,12,31,49,53]){
+   const points=frames.slice(Math.max(0,index-5),index+1).map(fr=>xy(fr.joints[k])).join(' ');
+   svg+='<polyline points="'+points+'" stroke="#6435ad" stroke-width="2" fill="none"/>';
+ }
+ if(el('markers').checked)svg+=pose(f,'white');
+ if(f.floor){
+   el('floor-note').hidden=false;
+   svg+='<path stroke="#192a39" stroke-width="1.5" stroke-dasharray="6 4" d="M0 '+f.floor.y+' h512"/>';
+   f.floor.markers.forEach((points,i)=>{
+     for(const [u,v] of points)svg+='<circle cx="'+(512*u)+'" cy="'+(512*v)+'" r="3" stroke="#152739" fill="'+(i?'#ff80bc':'#56dfff')+'"/>';
+   });
+ }
+ el('rig').innerHTML=svg;
+}
+function pause(){clearInterval(timer);timer=null;el('play').textContent='Play'}
+function jump(n){pause();show(n)}
+function play(){
+ if(timer){pause();return}
+ if(index===frames.length-1)show(0);
+ el('play').textContent='Pause';
+ timer=setInterval(()=>{
+  if(index===frames.length-1&&!el('loop').checked){pause();return}
+  show((index+1)%frames.length)
+ },50/Number(el('rate').value))
+}
+el('play').onclick=play;el('prev').onclick=()=>jump(index-1);el('next').onclick=()=>jump(index+1);
+el('seek').oninput=e=>jump(+e.target.value);el('rate').onchange=()=>{if(timer){pause();play()}};
+for(const key of ['markers','trails'])el(key).onchange=()=>show(index);
+el('pin').onclick=()=>{pin=index;show(index)};el('clear').onclick=()=>{pin=null;show(index)};
+if(details){
+ el('transfer').textContent='Both soles touching · '+details.both+' of 61 ticks at 60 Hz';
+ if(details.contact){
+   el('legend').textContent=details.lod+' · LEFT ABOVE RIGHT · ORANGE FOR BOTH';
+   const faults=details.stretch_mm.flatMap((v,k)=>v>1?[k]:[]);
+   const gaps=details.contact.flatMap((v,k)=>v.some(Boolean)?[]:[k]);
+   el('defect').textContent=[faults.length?'Bone drift over 1 mm at '+faults.join(', '):'',
+                             gaps.length?'No tread contact at '+gaps.join(', '):''].filter(Boolean).join(' · ');
+ }
+ if(details.other){
+   document.querySelector('h1').textContent=(frames[0].floor?'Side view':'Level walk')+' · '+details.track;
+   el('comparison').hidden=false;
+   el('other').textContent=(details.track==='Reference'?'Current':'Reference')+' in orange';
+   el('compare').onchange=()=>show(index);
+ }
+}
+const peak=details?.peak??frames.reduce((a,b)=>a.speed>b.speed?a:b);
+el('warning').textContent='Tick '+peak.tick+' · '+peak.speed.toFixed(1)+'°/s'+(peak.speed>900?' exceeds 900°/s':' peak')+(peak.tick%3?' · nearest image '+Math.round(peak.tick/3)*3:'');
+el('warning').onclick=()=>jump(Math.round(peak.tick/3));
+document.onkeydown=e=>{
+ if(e.target.tagName==='SELECT'||(e.code==='Space'&&e.target.tagName==='BUTTON'))return;
+ if(e.code==='Space')play();else if(e.key==='ArrowRight')jump(index+1);else if(e.key==='ArrowLeft')jump(index-1);else return;
+ e.preventDefault()
+};
+show(0);
+</script>
