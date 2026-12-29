@@ -71,6 +71,22 @@ class TestReports(unittest.TestCase):
 
 
 class SwitchRegistry(unittest.TestCase):
+    def test_value_examples_do_not_turn_malformed_flags_into_bare_switches(self):
+        raw = {"feature": "stop", "parser": {"--stop": {"play": "error"}},
+               "on": "--stop", "off": None, "read": True, "play_look_default": None}
+        example = {"label": "route", "example": ["--stop", "14"], "modes": ["play"]}
+        complete = dict(raw, argument=example)
+        self.assertFalse(registry.player_feature(raw))
+        self.assertFalse(registry.player_feature(dict(raw, argument=dict(example, modes=[]))))
+        self.assertTrue(registry.player_feature(complete))
+        old = {"switches": [complete]}
+        record, = registry.recorded_census(old)["names"]
+        self.assertEqual(record["play"]["verdict"], "error")
+        self.assertEqual(record["argument"], example)
+        self.assertEqual(registry.launch_changes(old, {"switches": [raw]})["stop"], {"retired"})
+        edited = dict(complete, argument=dict(example, modes=["play", "net"]))
+        self.assertEqual(registry.launch_changes(old, {"switches": [edited]})["stop"], {"argument"})
+
     def test_inspect_keeps_order_and_arguments_on_the_offline_census_path(self):
         import contextlib
         import io

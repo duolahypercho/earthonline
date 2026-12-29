@@ -241,10 +241,12 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
     for spec in registry["switches"].as_array().into_iter().flatten() {
         let Some(name) = spec["feature"].as_str() else { continue };
         if launch["aliases"][name].is_string() { continue; }
-        let on = spec["on"].as_str().or_else(|| spec["off"].as_str()).unwrap_or("");
-        let modes: Vec<_> = spec["parser"][on].as_object().into_iter().flatten()
-            .filter(|(_, v)| **v == "accepted").map(|(k, _)| k).collect();
-        if !modes.iter().any(|m| m.as_str() == "play") && !start.resolved.contains_key(name) {
+        let modes: std::collections::BTreeSet<_> = spec["parser"].as_object().into_iter()
+            .flat_map(|p| p.values()).flat_map(|form| form.as_object().into_iter().flatten())
+            .filter(|(_, v)| **v == "accepted").map(|(k, _)| k.as_str())
+            .chain(spec["argument"]["modes"].as_array().into_iter().flatten().filter_map(Value::as_str))
+            .collect();
+        if !modes.contains("play") && !start.resolved.contains_key(name) {
             continue;
         }
         let aliases: Vec<_> = launch["aliases"].as_object().into_iter().flatten()
@@ -296,6 +298,9 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
         if let Some(&(_, key, _)) = vehicle_setting(name) {
             row["field"] = json!("vehicle.all");
             row["parameter"] = json!(key);
+        }
+        if spec["argument"].is_object() {
+            row["argument"] = spec["argument"].clone();
         }
         observe_renderer(name, item, rendering, props.revision, &mut row);
         props.observe(name, &mut row);

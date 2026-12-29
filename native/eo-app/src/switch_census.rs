@@ -33,6 +33,40 @@ pub(crate) mod activation;
 /// The registry file the build carries, as `switch_registry.py` wrote it.
 const REGISTRY_JSON: &str = include_str!("../../tools/registry/switches.json");
 
+/// Keep a missing argument distinguishable from a valid invocation.
+/// Probe the actual parsers without opening a world or reading a user file.
+fn argument_example(flag: &str) -> Option<Value> {
+    let (label, sample) = match flag.strip_prefix("--")? {
+        "quality" => ("tier", "high"),
+        "weather" => ("preset", "marine"),
+        "time" | "time-of-day" => ("hour", "16.5"),
+        "weather-seed" | "resident-seed" => ("seed", "17"),
+        "agent-density" => ("density", "1"),
+        "vehicle" => ("model", "sedan"),
+        "vehicle-paint" => ("finish", "metallic-cobalt"),
+        "vehicle-instance" => ("part=finish", "VehicleSeatInsert=seat-sand"),
+        "cargo-kg" | "occupants-kg" => ("kilograms", "80"),
+        "bicycle-color" => ("color", "red"),
+        "ride-train" => ("line", "BART"),
+        "bus-livery" => ("scheme", "mixed"),
+        "bus-sign-route" => ("route", "14"),
+        "spawn" => ("x,z", "10,20"),
+        "dive-site" => ("site", "kelp"),
+        "physics-location" => ("location", "garage"),
+        "planet-at" => ("latitude,longitude,height", "0,179.99,100"),
+        "planet-package" => ("file", "survey.region"),
+        _ => return None,
+    };
+    let modes: Vec<_> = [
+        ("main", ""), ("main_play_look", "--play-look"), ("play", "--play"),
+        ("net", "--connect local"), ("ui", "--ui"),
+    ].into_iter().filter_map(|(mode, prefix)| {
+        let line: Vec<_> = prefix.split_whitespace().chain([flag, sample]).map(String::from).collect();
+        activation::profile(&line).ok().map(|_| mode)
+    }).collect();
+    Some(json!({"label":label, "example":[flag, sample], "modes":modes}))
+}
+
 /// A parser's answer about one name.
 pub fn verdict(r: Result<()>) -> Value {
     match r {
@@ -71,7 +105,11 @@ pub fn census(names: &[String]) -> Value {
         let play = verdict(crate::play::census_parse(name));
         let net = verdict(crate::net::census_parse(name));
         let ui = verdict(crate::ui::census_parse(name));
-        rows.push(json!({"name": name, "main": main, "main_play_look": main_pl, "play": play, "net": net, "ui": ui}));
+        let mut row = json!({"name": name, "main": main, "main_play_look": main_pl, "play": play, "net": net, "ui": ui});
+        if let Some(argument) = argument_example(name) {
+            row["argument"] = argument;
+        }
+        rows.push(row);
     }
     let play_look: Vec<Value> = crate::play::play_look_default_table()
         .into_iter()
@@ -155,8 +193,14 @@ pub fn launch_help(raw: &[String]) -> Result<Value> {
         let feature = row["feature"].as_str().context("unnamed switch")?;
         let form = |key: &str| row[key].as_str().filter(|flag| row["parser"][*flag][parser] == "accepted");
         let (on, off) = (form("on"), form("off"));
-        if on.is_some() || off.is_some() {
-            controls.insert(feature, json!({"on": on, "off": off}));
+        let argument = &row["argument"];
+        let takes_value = argument["modes"].as_array().is_some_and(|modes| modes.iter().any(|m| m == parser));
+        if on.is_some() || off.is_some() || takes_value {
+            let mut entry = json!({"on": on, "off": off});
+            if takes_value {
+                entry["argument"] = argument.clone();
+            }
+            controls.insert(feature, entry);
         }
     }
     Ok(json!({
@@ -238,6 +282,31 @@ pub fn report_line(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn value_controls_publish_only_examples_the_selected_mode_accepts() {
+        isolated_test("switch_census::tests::value_controls_publish_only_examples_the_selected_mode_accepts", || {
+            let start = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+            let help = launch_help(&start("--play --switch-report --help")).unwrap();
+            for flag in ["quality", "ride-train", "bus-sign-route", "bus-livery", "planet-at", "planet-package"] {
+                let item = &help["controls"][flag];
+                assert!(item["on"].is_null(), "{flag} requires a value");
+                let sample = item["argument"]["example"].as_array().unwrap();
+                assert_eq!(sample[0], format!("--{flag}"));
+                let mut raw = start("--play");
+                raw.push(sample[0].as_str().unwrap().into());
+                assert!(activation::profile(&raw).is_err());
+                raw.push(sample[1].as_str().unwrap().into());
+                activation::profile(&raw).unwrap();
+            }
+            assert_eq!(help["controls"]["ride-train"]["off"], "--no-ride-train");
+            let net = launch_help(&start("--connect local --switch-report --help")).unwrap();
+            assert!(net["controls"].get("ride-train").is_none());
+            assert_eq!(net["controls"]["bus-sign-route"]["argument"]["example"], json!(["--bus-sign-route", "14"]));
+            assert!(activation::profile(&start("--play --planet-at 91,0,0")).is_err());
+            assert!(activation::profile(&start("--play --ride-train unknown")).is_err());
+        });
+    }
 
     #[test]
     fn launch_help_uses_the_selected_parser_and_leaves_unknown_values_unset() {
@@ -339,6 +408,15 @@ mod tests {
         let names: Vec<String> = want.iter().map(|(n, _)| n.clone()).collect();
         let got = census(&names);
         let mut wrong = Vec::new();
+        let by_name: std::collections::BTreeMap<_, _> = got["names"].as_array().unwrap().iter()
+            .filter_map(|r| Some((r["name"].as_str()?, &r["argument"]))).collect();
+        for row in reg["switches"].as_array().unwrap() {
+            let Some(on) = row["on"].as_str() else { continue };
+            let example = by_name.get(on).copied().unwrap_or(&Value::Null);
+            if *example != row["argument"] || example["modes"].as_array().is_some_and(Vec::is_empty) {
+                wrong.push(format!("{on} argument differs from the parser probe or has no accepted example"));
+            }
+        }
         let _guard = crate::house_furnishings::house_plan_guard();
         let launch = activation::profiles().unwrap();
         for (key, value) in launch.as_object().unwrap() {

@@ -959,6 +959,8 @@ def recorded_census(reg: dict) -> dict:
             if v is None:
                 continue
             names.append({"name": n, "skipped": "ends the process"} if v == {} else {"name": n, **{k: {"verdict": x} for k, x in v.items()}})
+            if n == r.get("on") and "argument" in r:
+                names[-1]["argument"] = r["argument"]
         if r.get("play_look_default") is not None:
             play_look.append({"on": r["on"] or r["off"], "off": r["off"] or r["on"], "on_in_play_look": r["play_look_default"] == "on"})
     for d in reg.get("documented", []):
@@ -1038,6 +1040,8 @@ def build(eo_app: Path | None, files: list[Path] | None = None, census: dict | N
             "added_commit": added_commit,
             "parser": {n: (None if not verdicts.get(n) else {k: verdicts[n][k]["verdict"] for k in PARSERS if k in verdicts[n]}) for n in forms},
         }
+        if argument := verdicts.get(row["on"], {}).get("argument"):
+            entry["argument"] = argument
         status = []
         if census:
             if all(v is False for v in acc.values()):
@@ -1165,6 +1169,8 @@ def compare(old: dict, reg: dict, old_md: str | None = None, md: str | None = No
     for f in sorted(set(a) - set(b)):
         errs.append(f"{f}: in the registry and named by no code")
     for f in sorted(set(a) & set(b)):
+        if "argument" in a[f] and "argument" not in b[f]:
+            errs.append(f"{f}: missing argument example")
         for k in b[f]:
             if a[f].get(k) != b[f][k]:
                 errs.append(f"{f}: {k} recorded {a[f].get(k)!r}, now {b[f][k]!r}")
@@ -1191,10 +1197,13 @@ def ratchet(old: dict, base: dict | None) -> tuple[list[str], str | None]:
 
 
 def player_feature(row):
-    """A public mode accepts a control with no additional argument."""
-    return any(verdict.get(mode) == "accepted"
+    """A public mode accepts the switch or a verified example with its value."""
+    modes = ("play", "main_play_look", "net", "ui")
+    argument = row.get("argument", {})
+    return any(mode in argument.get("modes", ()) for mode in modes) or any(
+               verdict.get(mode) == "accepted"
                for verdict in row["parser"].values() if verdict
-               for mode in ("play", "main_play_look", "net", "ui"))
+               for mode in modes)
 
 
 def launch_changes(base, current):
@@ -1205,6 +1214,8 @@ def launch_changes(base, current):
     for name in before.keys() ^ after.keys():
         changed[name].add("introduced" if name in after else "retired")
     for name in before.keys() & after.keys():
+        if before[name].get("argument") != after[name].get("argument"):
+            changed[name].add("argument")
         for key in ("play_look_default", "off", "on", "read"):
             if before[name][key] != after[name][key]:
                 changed[name].add(key)
