@@ -29,6 +29,28 @@ fn process_options() -> Vec<(&'static str, bool)> {
         ("house-paints", eo_kit::wall_paint::house_paints()),
         ("wall-palette-v2", eo_kit::wall_paint::palette_v2()),
         ("stucco-front-profile", eo_kit::front_profile::enabled()),
+        ("stucco-variety", eo_kit::archetypes::stucco_row::variety()),
+        ("stucco-storey-heights", eo_kit::archetypes::stucco_row::storey_heights()),
+        ("full-bay-openings", eo_kit::archetypes::stucco_row::full_bay_openings()),
+        ("bevel-free-edges", eo_kit::free_edges::enabled()),
+        ("real-doors", eo_kit::elevation::real_doors()),
+        ("smooth-doors", eo_kit::elevation::smooth_doors()),
+        ("front-walk-floor", eo_street::grounding::front_walk_floor()),
+        ("row-front-floor", eo_kit::pipeline::row_front_floor()),
+        ("front-yards", eo_street::grounding::front_yards()),
+        ("ground-level", eo_render::ground_level::on()),
+        ("plan-yard-ground", eo_props::yards::plan_ground()),
+        ("low-frontage-floor", eo_render::low_frontage::on()),
+        ("pcg-city-infill", eo_kit::pcg::city_infill_enabled()),
+        ("pcg-opening-trim", eo_kit::pcg::pcg_opening_trim_enabled()),
+        ("street-dress", eo_street::street_dress::street_dress()),
+        ("walk-in-shops", crate::shops::on()),
+        ("front-fittings", eo_kit::fittings::enabled()),
+        ("house-plans", eo_render::enterable::house_plans()),
+        ("house-interior-detail", eo_render::enterable::house_interior_detail()),
+        ("doelger-blueprint", eo_kit::house_plans::doelger_blueprint()),
+        ("skirt-normals", eo_render::scene::skirt_normals()),
+        ("skirt-panels", eo_render::cc0::skirt_panels()),
         ("train-boarding", eo_player::train_cab::on()),
         ("wire-gauge", eo_props::overhead::wire_gauge()),
         ("wire-junctions", eo_props::overhead::wire_junctions()),
@@ -113,6 +135,12 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         // line. The process state supplies only choices not already resolved.
         result.entry(name.to_owned()).or_insert(value);
     }
+    let aprons = last_switch_in(raw, "garage-aprons") == Some(true);
+    result.insert("garage-aprons".to_owned(), aprons);
+    if aprons {
+        result.insert("street-dress".to_owned(), true);
+    }
+    result.insert("cafe-life".to_owned(), crate::shops::life_in(raw));
     for [on, off] in [
         ["--far-city", "--no-far-city"], ["--city-clusters", "--no-city-clusters"],
         ["--cluster-models", "--no-cluster-models"],
@@ -357,6 +385,11 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("golden-gate-exposed-aggregate", &["golden-gate-pavement"]);
     needs.insert("covering-relief", &["window-habits"]);
     needs.insert("yard-plants", &["yard-detail"]);
+    needs.insert("plan-yard-ground", &["yard-detail"]);
+    needs.insert("front-yards", &["front-walk-floor"]);
+    needs.insert("ground-level", &["front-yards"]);
+    needs.insert("pcg-opening-trim", &["pcg-city-infill"]);
+    needs.insert("cafe-life", &["walk-in-shops"]);
     for (name, _) in crate::models::STREET_DETAILS {
         needs.insert(name, &["street-pbr"]);
     }
@@ -395,6 +428,42 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn building_reports_follow_the_planners_without_carrying_state_between_profiles() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::building_reports_follow_the_planners_without_carrying_state_between_profiles", || {
+            let keys = ["stucco-variety", "stucco-storey-heights", "full-bay-openings", "bevel-free-edges",
+                "real-doors", "smooth-doors", "front-walk-floor", "row-front-floor", "front-yards",
+                "ground-level", "plan-yard-ground", "low-frontage-floor", "pcg-city-infill",
+                "pcg-opening-trim", "street-dress", "walk-in-shops", "cafe-life", "front-fittings",
+                "house-plans", "house-interior-detail", "doelger-blueprint", "skirt-normals", "skirt-panels",
+                "yard-detail", "garage-aprons"];
+            let baseline = profile(&["--play".into()]).unwrap();
+            for mode in ["--play", "--play-look"] {
+                for on in [true, false] {
+                    let mut start = vec![String::from(mode)];
+                    start.extend(keys.map(|name| format!("--{}{name}", if on { "" } else { "no-" })));
+                    let p = profile(&start).unwrap();
+                    for name in keys {
+                        assert_eq!(p["resolved"][name], on, "{mode} {name}");
+                    }
+                    if on {
+                        start.extend(["--no-yard-detail", "--no-pcg-city-infill", "--no-front-walk-floor",
+                            "--no-street-dress"].map(String::from));
+                        let p = profile(&start).unwrap();
+                        for name in ["plan-yard-ground", "pcg-opening-trim", "front-yards", "ground-level"] {
+                            assert_eq!(p["resolved"][name], false, "{mode} {name}");
+                        }
+                        assert_eq!(p["resolved"]["street-dress"], true, "aprons still need the cut");
+                    }
+                }
+                let fresh = profile(&["--play".into()]).unwrap();
+                for name in keys {
+                    assert_eq!(fresh["resolved"][name], baseline["resolved"][name], "{mode} leaked {name}");
+                }
+            }
+        });
+    }
 
     #[test]
     fn resident_reports_follow_actor_inputs_and_camera_overrides() {
