@@ -388,16 +388,17 @@ pub(crate) fn apply_feature_overrides_with(
     }
     if let Some(v) = f.aaa_buildings {
         if !cli_has_any(raw, &["--aaa-buildings", "--no-aaa-buildings", "--kit-detail", "--no-kit-detail", "--facade-clutter", "--no-facade-clutter"]) {
+            let mut launch = crate::quality::Switches::default();
+            launch.overlay_launch(raw);
+            let layers = launch.building_layers(if v { eo_render::look::AAA_ALL } else { 0 });
+            args.look.aaa_buildings = layers;
+            args.look.sky.aaa_aerial = layers & eo_render::look::AAA_AERIAL != 0;
             if v {
-                args.look.aaa_buildings = eo_render::look::AAA_ALL;
-                args.look.sky.aaa_aerial = true;
                 args.kit_detail = true;
                 if args.facade_clutter == 0 {
                     args.facade_clutter = 1;
                 }
             } else {
-                args.look.aaa_buildings = 0;
-                args.look.sky.aaa_aerial = false;
                 args.kit_detail = false;
                 args.facade_clutter = 0;
             }
@@ -704,6 +705,7 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
                 args.look.unified_reflect,
                 args.look.window_sunlight,
             );
+            sw.overlay_launch(raw);
             apply_play_tier(&sw, args);
             args.structures = saved_structures;
             args.look.sky.cam_bits = saved_cam_bits;
@@ -760,6 +762,7 @@ pub(crate) fn apply_live_settings(
                     a.look.unified_reflect,
                     a.look.window_sunlight,
                 );
+                sw.overlay_launch(raw);
                 apply_play_tier(&sw, &mut a);
                 a.structures = saved_structures;
                 // Keep live-runtime sky weather and play-mode extras intact when stepping tier.
@@ -3832,6 +3835,43 @@ mod tests {
         let before = format!("{play_args:?}");
         apply_play_settings(&Settings::default(), &line(&["--play"]), &mut play_args);
         assert_eq!(format!("{play_args:?}"), before);
+    }
+
+    #[test]
+    fn saved_graphics_keep_explicit_building_layers_and_quality_choices() {
+        use eo_render::look::*;
+        crate::switch_census::isolated_test("ui::tests::saved_graphics_keep_explicit_building_layers_and_quality_choices", || {
+            let mut saved = Settings::default();
+            saved.apply_feature_preset("maxCinematic");
+            let play = |settings: &Settings, flags: &[&str]| {
+                let mut raw = line(&["--play"]);
+                raw.extend(line(flags));
+                let mut a = crate::play::parse_play_for_test(&raw).unwrap();
+                apply_play_settings(settings, &raw, &mut a);
+                a
+            };
+            let plain = play(&saved, &["--no-aaa-buildings", "--no-kit-detail", "--no-facade-clutter", "--no-rt-gi"]);
+            assert_eq!(plain.quality, Quality::Hyper);
+            assert_eq!(plain.look.aaa_buildings, 0);
+            assert!(!plain.kit_detail && plain.facade_clutter == 0 && !plain.look.lighting.rt_gi);
+            saved.features.aaa_buildings = Some(true);
+            for (off, bit) in [
+                ("--no-skyline-aerial", AAA_AERIAL), ("--no-skyline-bounce", AAA_BOUNCE),
+                ("--no-skyline-brdf", AAA_BRDF), ("--no-skyline-detail", AAA_DETAIL),
+                ("--no-skyline-field", AAA_SKYLINE_FIELD), ("--no-building-clouds", AAA_CLOUD_REFL),
+                ("--no-night-indigo", AAA_NIGHT_INDIGO), ("--no-leaf-tint", AAA_LEAF_TINT),
+                ("--no-leaf-sky-wrap", AAA_LEAF_SKY_WRAP),
+            ] {
+                for a in [play(&saved, &[off]), args(&["--ui", off], Some(&saved))] {
+                    assert_eq!(a.look.aaa_buildings, AAA_ALL & !bit, "{off}");
+                    assert_eq!(a.look.sky.aaa_aerial, bit != AAA_AERIAL, "{off}");
+                }
+            }
+            saved.features.aaa_buildings = Some(false);
+            let a = play(&saved, &["--skyline-brdf", "--no-shade-fill", "--leaf-palette"]);
+            assert_eq!(a.look.aaa_buildings, AAA_BRDF | AAA_NIGHT_INDIGO | AAA_LEAF_PALETTE);
+            assert!(!a.look.sky.aaa_aerial && !a.kit_detail && a.facade_clutter == 0);
+        });
     }
 
     #[test]

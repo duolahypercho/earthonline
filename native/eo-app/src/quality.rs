@@ -981,6 +981,21 @@ pub(crate) const PBR_SWITCHES: &[(&str, u16)] = &[
 ];
 
 impl Switches {
+    /// A saved play tier is a starting point. Replay the already validated
+    /// quality arguments in the same order as the title and play parsers.
+    pub(crate) fn overlay_launch(&mut self, raw: &[String]) {
+        let mut args = raw.iter();
+        while let Some(flag) = args.next() {
+            if let Ok(Some(count)) = self.take(flag, args.as_slice().first().map(String::as_str)) {
+                args.by_ref().take(count).for_each(drop);
+            }
+        }
+    }
+
+    pub(crate) fn building_layers(&self, fallback: u32) -> u32 {
+        (self.aaa_buildings.unwrap_or(fallback) | self.aaa_set) & !self.aaa_clr
+    }
+
     /// Takes `flag` if it is `--quality`, a lighting switch or a world switch
     /// (`--structures`, `--tunnels` and their `--no-` forms); `next` is the
     /// argument after it, not yet consumed. Returns None when the flag is not
@@ -2010,7 +2025,7 @@ impl Switches {
             a.look.water_features &= !eo_render::water::FEAT_WIND;
         }
         a.look.water_parts_off = if self.water_lean.or(t.water_lean).unwrap_or(false) { 0 } else { eo_water::switches::LEAN };
-        let aaa = (self.aaa_buildings.or(t.aaa_buildings).unwrap_or(0) | self.aaa_set) & !self.aaa_clr;
+        let aaa = self.building_layers(t.aaa_buildings.unwrap_or(0));
         a.look.aaa_buildings = aaa;
         a.look.sky.aaa_aerial = (aaa & eo_render::look::AAA_AERIAL) != 0;
         let mut l = t.lighting;
