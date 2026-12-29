@@ -50,6 +50,22 @@ pub(crate) fn switches() -> impl Iterator<Item = Switch> {
     GROUP.into_iter().chain(SEPARATE.iter().copied())
 }
 
+pub(crate) fn grouped(name: &str) -> bool {
+    name == "car-sharp-reflections" || GROUP.iter().any(|s| s.0 == name)
+}
+
+/// The live editor uses the shared vehicle record. Model-specific edits stay
+/// on their own records, including a tyre override on just one body.
+pub(crate) fn live_settings() -> [(&'static str, &'static str, bool); 4] {
+    let shared = settings::of(Car::Sedan);
+    [
+        ("car-own-drive", "own_drive", shared.own_drive),
+        ("car-tyre-slip", "tyre_slip", settings::tyre_slip()),
+        ("crash-drive", "crash_drive", shared.crash_drive),
+        ("crash-crumple", "crash_crumple", shared.crash_crumple),
+    ]
+}
+
 /// The group's switches the line `raw` leaves to it (none has its own switch there).
 fn left_to_group(raw: &[String]) -> impl Iterator<Item = &'static Switch> + '_ {
     GROUP.iter().filter(|(name, ..)| crate::last_switch_in(raw, name).is_none())

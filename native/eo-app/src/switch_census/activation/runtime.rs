@@ -195,7 +195,12 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
     }
     let launch = &registry["launch"];
     let mut report = serde_json::Map::new();
+    let vehicle = crate::car_full::live_settings();
+    let vehicle_setting = |name: &str| vehicle.iter().find(|r| r.0 == name);
     let state = |name: &str| {
+        if let Some(&(_, _, on)) = vehicle_setting(name) {
+            return (Some(on), true);
+        }
         let option = controls.get(name).map_or(&Value::Null, |(_, v)| *v);
         let drive = eo_data::drive_next::SWITCHES.iter().any(|s| s.name == name && s.live);
         let current = if drive {
@@ -223,15 +228,19 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
         let initial = start.resolved.get(name).copied();
         let (current, live) = state(name);
         let inserted = start.inserted.get(name).copied();
+        let group = if crate::car_full::grouped(name) {
+            start.explicit.get("car-full").map(|x| x.1).or_else(|| start.inserted.get("car-full").copied())
+        } else { None };
         let source = if live && initial.is_some() && current != initial { "live override" }
             else if initial.is_some() && start.before.get(name).is_some_and(|&v| Some(v) != initial) { "saved settings" }
             else if explicit.is_some() { "explicit" }
             else if inserted.is_some() && measured::trial(name) { "world trial" }
             else if inserted.is_some() { "play profile" }
+            else if group.is_some() { "car-full" }
             else if initial.is_some() && launch["profiles"]["low"]["resolved"][name] != launch["profiles"]["hyper"]["resolved"][name] { "quality tier" }
             else if initial.is_some() { "play default" }
             else { "unknown" };
-        let launch_request = explicit.or(inserted);
+        let launch_request = explicit.or(inserted).or(group);
         let requested = match source {
             "live override" | "saved settings" => current,
             _ => launch_request,
@@ -255,6 +264,10 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
             "resolved":current, "initialized":item["initialized"], "scene_eligible":null,
             "last_effect":null, "fallback":item["fallback"], "inactive_reason":reason
         });
+        if let Some(&(_, key, _)) = vehicle_setting(name) {
+            row["field"] = json!("vehicle.all");
+            row["parameter"] = json!(key);
+        }
         observe_renderer(name, item, rendering, props.revision, &mut row);
         props.observe(name, &mut row);
         report.insert(name.to_owned(), row);
@@ -277,6 +290,40 @@ pub(crate) fn attach(rendering: &mut Value, props: &PropsRuntime, revision: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_vehicle_readout_follows_fleet_edits_and_group_overrides() {
+        crate::switch_census::isolated_test("switch_census::activation::runtime::tests::live_vehicle_readout_follows_fleet_edits_and_group_overrides", || {
+            use eo_data::material_live::Fields;
+            use eo_player::vehicle::settings;
+            let props = Props { on: false, loaded: false, regional: false, models: &Default::default(),
+                counts: HashMap::new(), revision: "scene-7" };
+            let mut line = ["--car-full", "--car-own-drive", "--measured-defaults", "--play",
+                "--no-car-decals"].map(String::from).to_vec();
+            let (args, _) = crate::play::census_start(&mut line).unwrap();
+            let values = super::values(&args, &line);
+            let start = Launch::new(&line, "high", values.clone(), values);
+            let registry = json!({"switches":[{"feature":"car-wear"}, {"feature":"car-decals"},
+                {"feature":"car-own-drive"}, {"feature":"car-tyre-slip"}]});
+            let report = || explain(&start, &registry, &Value::Null, &Value::Null, &props)["features"].take();
+            let initial = report();
+            assert_eq!(initial["car-wear"]["requested_by"], "car-full");
+            assert_eq!(initial["car-wear"]["resolved"], true);
+            assert_eq!(initial["car-decals"]["requested_by"], "explicit");
+            assert_eq!(initial["car-decals"]["resolved"], false);
+            assert_eq!(initial["car-own-drive"]["field"], "vehicle.all");
+            assert_eq!(initial["car-own-drive"]["parameter"], "own_drive");
+            assert_eq!(initial["car-own-drive"]["requires_restart"], false);
+            let off = Fields::from([("own_drive".into(), eo_data::material_record::Value::Number(0.0))]);
+            settings::replace(settings::ALL, &off).unwrap();
+            let changed = report();
+            assert_eq!(changed["car-own-drive"]["resolved"], false);
+            assert_eq!(changed["car-own-drive"]["requested_by"], "live override");
+            assert_eq!(changed["car-own-drive"]["launch_request"], true);
+            settings::undo().unwrap();
+            assert_eq!(report()["car-own-drive"], initial["car-own-drive"]);
+        });
+    }
 
     #[test]
     fn plant_reports_distinguish_resident_geometry_from_missing_atlas_bindings() {
