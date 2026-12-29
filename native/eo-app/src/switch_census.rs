@@ -210,6 +210,7 @@ pub fn launch_help(raw: &[String]) -> Result<Value> {
         "parser": parser, "quality": profile["quality"], "resolved": profile["resolved"],
         "controls": controls, "aliases": registry["launch"]["aliases"],
         "prerequisites": registry["launch"]["prerequisites"],
+        "requires_any": registry["launch"]["requires_any"],
     }))
 }
 

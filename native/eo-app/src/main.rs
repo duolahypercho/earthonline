@@ -3400,6 +3400,14 @@ pub fn lawn_cache_use(args: &Args) -> eo_render::lawn_blades::cache::CacheUse {
     eo_render::lawn_blades::cache::CacheUse { dir: cache_dir(args), read: !args.no_lawn_blades_cache }
 }
 
+fn uses_kit_library(args: &Args) -> bool {
+    args.models || args.kit || args.beaver_house || args.supermarket || args.gas_station
+}
+
+fn detailed_houses(enterable: bool) -> bool {
+    enterable && eo_render::enterable::house_interior_detail()
+}
+
 pub fn load_world(args: &Args) -> Result<World> {
     load_world_with_footways(args, agents::crowd_on(), false)
 }
@@ -3516,7 +3524,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let city = Arc::new(City::load(&paths)?);
     let city_ms = t.elapsed().as_secs_f64() * 1e3;
     // (the walk-in house) the planner's city, once: built beside the load, and handed to the kit's thread.
-    let mut kit_city_job = (eo_render::kit::enterable_houses() && eo_render::enterable::house_interior_detail())
+    let mut kit_city_job = detailed_houses(eo_render::kit::enterable_houses())
         .then(|| planner_city_job(city.clone(), paths.repo_root.clone()));
     if use_site_driveways {
         let find = |id: &str| city.buildings.iter().find(|b| b.id.trim_start_matches("sf-building-") == id);
@@ -3579,7 +3587,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     eo_render::lawn_blades::cache::set_cache(lawn_cache_use(args));
     let standards = CaStandards::load(&paths)?;
     let mut kit_rx = None;
-    let mut kit_lib = if args.models || args.kit || args.beaver_house || args.supermarket || args.gas_station { Some(KitLibrary::load()?) } else { None };
+    let mut kit_lib = if uses_kit_library(args) { Some(KitLibrary::load()?) } else { None };
     if args.gas_station {
         // (`--gas-station`) the station's photovoltaic finish, added in memory before any material resolves
         gas_station::extend_kit(kit_lib.as_mut().expect("the kit library is loaded with the station"))?;
@@ -3883,8 +3891,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     laps.lap("load: Beaver Street house");
     let mut kit_city_made = None;
     let mut walk_in_record: Option<String> = None;
-    let (stucco_house, mut stucco_house_hero_lib) = if eo_render::kit::enterable_houses()
-        && eo_render::enterable::house_interior_detail()
+    let (stucco_house, mut stucco_house_hero_lib) = if detailed_houses(eo_render::kit::enterable_houses())
         && let (Some(sw), Some(kl)) = (street_world.as_deref(), kit_lib.as_ref())
     {
         let job = kit_city_job.take().ok_or_else(|| anyhow::anyhow!("the planner's city was not asked for"))?;

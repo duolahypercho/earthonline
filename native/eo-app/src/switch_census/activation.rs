@@ -61,6 +61,8 @@ fn process_options() -> Vec<(&'static str, bool)> {
         ("front-fittings", eo_kit::fittings::enabled()),
         ("house-plans", eo_render::enterable::house_plans()),
         ("house-interior-detail", eo_render::enterable::house_interior_detail()),
+        ("house-cycles-pbr", eo_render::enterable::house_cycles_pbr()),
+        ("enterable-houses", eo_render::kit::enterable_houses()),
         ("doelger-blueprint", eo_kit::house_plans::doelger_blueprint()),
         ("skirt-normals", eo_render::scene::skirt_normals()),
         ("skirt-panels", eo_render::cc0::skirt_panels()),
@@ -151,6 +153,11 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         // line. The process state supplies only choices not already resolved.
         result.entry(name.to_owned()).or_insert(value);
     }
+    // The renderer fills its material bit only after it has found a house.
+    // A launch query can establish eligibility before the scene is loaded.
+    let enterable = result["enterable-houses"];
+    let house = args.streets && crate::uses_kit_library(args) && crate::detailed_houses(enterable);
+    result.insert("house-cycles-pbr".into(), house && eo_render::enterable::house_cycles_pbr());
     let aprons = last_switch_in(raw, "garage-aprons") == Some(true);
     result.insert("garage-aprons".to_owned(), aprons);
     if aprons {
@@ -558,6 +565,9 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("rt-interior-emitters", &["rt-local-lights"]);
     needs.insert("occluder-light", &["ambient-volume"]);
     needs.insert("ground-bounce", &["ambient-volume"]);
+    needs.insert("ground-transport", &["ambient-volume"]);
+    needs.insert("house-cycles-pbr", &["enterable-houses", "house-interior-detail", "streets"]);
+    needs.insert("pbr-compression", &["pbr-maps"]);
     for (name, _) in crate::models::STREET_DETAILS {
         needs.insert(name, &["street-pbr"]);
     }
@@ -599,7 +609,15 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("planet-turf", &["planet-cover", "planet-footways", "planet-surface-detail"]);
     needs.insert("planet-ground-albedo", &["planet-surface-detail"]);
     needs.insert("planet-trace-finishes", &["planet-surface-detail", "planet-lumen"]);
-    Ok(json!({"profiles": profiles, "prerequisites": needs, "inactive": inactive_controls(),
+    let map_channels: Vec<_> = crate::quality::PBR_SWITCHES.iter()
+        .filter(|(_, mask)| mask.is_power_of_two() && mask & eo_render::brdf::PbrFeatures::GLTF != 0)
+        .map(|(name, _)| name).collect();
+    Ok(json!({"profiles": profiles, "prerequisites": needs,
+        "requires_any": {
+            "pbr-maps": map_channels,
+            "transport-fast": eo_render::transport::TRANSPORT_SWITCHES,
+            "house-cycles-pbr": ["models", "kit", "beaver-house", "supermarket", "gas-station"]
+        }, "inactive": inactive_controls(),
         "aliases": {"car-door-animation": "vehicle-entry", "embarcadero": "spawn-subway"}}))
 }
 
@@ -615,6 +633,38 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_and_light_requests_explain_all_alternative_sources() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::material_and_light_requests_explain_all_alternative_sources", || {
+            let line = |args: &[&str]| profile(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).unwrap()["resolved"].clone();
+            for mode in [vec!["--play"], vec![]] {
+                let mut setup = mode.clone();
+                setup.extend(["--enterable-houses", "--house-interior-detail", "--house-cycles-pbr"]);
+                assert_eq!(line(&setup)["house-cycles-pbr"], true, "{mode:?}");
+                for off in ["--no-enterable-houses", "--no-house-interior-detail", "--no-house-cycles-pbr", "--no-streets"] {
+                    let mut stopped = setup.clone();
+                    stopped.push(off);
+                    assert_eq!(line(&stopped)["house-cycles-pbr"], false, "{mode:?} {off}");
+                }
+                assert_eq!(line(&setup)["house-cycles-pbr"], true, "previous modes must not carry over");
+            }
+            let preset = profiles().unwrap();
+            for name in ["pbr-maps", "transport-fast"] {
+                let channels = preset["requires_any"][name].as_array().unwrap();
+                assert!(channels.len() > 1);
+                let feature = format!("--{name}");
+                assert_eq!(line(&[&feature])[name], false);
+                for channel in channels {
+                    let channel = format!("--{}", channel.as_str().unwrap());
+                    assert_eq!(line(&[&feature, &channel])[name], true, "{name} {channel}");
+                }
+            }
+            assert_eq!(line(&["--pbr-sheen", "--no-pbr-maps", "--pbr-compression"])["pbr-compression"], false);
+            assert_eq!(line(&["--pbr-coat", "--no-pbr-compression"])["pbr-maps"], true);
+            assert_eq!(line(&["--light-transport", "--no-transport-fast"])["transport-fast"], false);
+        });
+    }
 
     #[test]
     fn individual_window_controls_override_glass_and_room_defaults() {

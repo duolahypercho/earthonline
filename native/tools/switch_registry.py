@@ -1223,9 +1223,10 @@ def launch_changes(base, current):
     if old:
         if not new or old["profiles"].keys() - new["profiles"].keys():
             raise ValueError("A recorded launch profile disappeared")
-        for key in ("prerequisites", "aliases"):
-            for name in old[key].keys() | new[key].keys():
-                if old[key].get(name) != new[key].get(name):
+        for key in ("prerequisites", "requires_any", "aliases"):
+            prior, latest = old.get(key, {}), new.get(key, {})
+            for name in prior.keys() | latest.keys():
+                if prior.get(name) != latest.get(name):
                     changed[name].add(key)
         # Older registries predate the distinction between storing a request
         # and having an active renderer or simulation consumer.
