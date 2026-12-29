@@ -3009,6 +3009,16 @@
   },
   {
     "features": [
+      "victorian-clad-basement"
+    ],
+    "owner": "eo-kit",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The raised basement already shares the wall finish. The launch override restores the cast-stone base without moving the wall.",
+    "test": "native/eo-kit/tests/victorian_basement.rs#victorian_clad_basement_is_on_keyed_and_off_restores_the_plans"
+  },
+  {
+    "features": [
       "victorian-detail",
       "victorian-fronts"
     ],
@@ -3017,6 +3027,16 @@
     "condition": "Inspect a row and a detached house at sidewalk height.",
     "reason": "Decorative trim must match the building type and clear openings.",
     "test": "native/eo-kit/tests/victorian_ornament.rs#victorian_ornament_is_off_until_asked_and_dresses_every_row"
+  },
+  {
+    "features": [
+      "victorian-post-fix"
+    ],
+    "owner": "eo-kit",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Row houses already install porch posts from the stoop to the hood. The launch override restores the earlier placement for inspection.",
+    "test": "native/eo-kit/tests/victorian_post_fix.rs#victorian_porch_posts_move_with_the_ground"
   },
   {
     "features": [

@@ -888,8 +888,10 @@
      "vehicle-signal-lights": false,
      "vehicle-workshop": false,
      "verge-bark": false,
+     "victorian-clad-basement": true,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "victorian-post-fix": true,
      "virtual-geometry": false,
      "virtual-shadow-maps": false,
      "virtual-texturing": false,
@@ -2138,8 +2140,10 @@
      "vehicle-signal-lights": true,
      "vehicle-workshop": false,
      "verge-bark": false,
+     "victorian-clad-basement": true,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "victorian-post-fix": true,
      "virtual-geometry": true,
      "virtual-shadow-maps": true,
      "virtual-texturing": true,
@@ -3097,8 +3101,10 @@
      "vehicle-signal-lights": false,
      "vehicle-workshop": false,
      "verge-bark": false,
+     "victorian-clad-basement": true,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "victorian-post-fix": true,
      "virtual-geometry": true,
      "virtual-shadow-maps": false,
      "virtual-texturing": false,
@@ -4375,8 +4381,10 @@
      "vehicle-signal-lights": true,
      "vehicle-workshop": false,
      "verge-bark": false,
+     "victorian-clad-basement": true,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "victorian-post-fix": true,
      "virtual-geometry": true,
      "virtual-shadow-maps": true,
      "virtual-texturing": true,
@@ -5657,8 +5665,10 @@
      "vehicle-signal-lights": true,
      "vehicle-workshop": false,
      "verge-bark": false,
+     "victorian-clad-basement": true,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "victorian-post-fix": true,
      "virtual-geometry": true,
      "virtual-shadow-maps": true,
      "virtual-texturing": true,
@@ -6777,8 +6787,10 @@
      "vehicle-signal-lights": true,
      "vehicle-workshop": false,
      "verge-bark": false,
+     "victorian-clad-basement": true,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "victorian-post-fix": true,
      "virtual-geometry": true,
      "virtual-shadow-maps": false,
      "virtual-texturing": false,
@@ -7897,8 +7909,10 @@
      "vehicle-signal-lights": true,
      "vehicle-workshop": false,
      "verge-bark": false,
+     "victorian-clad-basement": true,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "victorian-post-fix": true,
      "virtual-geometry": true,
      "virtual-shadow-maps": false,
      "virtual-texturing": false,
@@ -9177,8 +9191,10 @@
      "vehicle-signal-lights": true,
      "vehicle-workshop": false,
      "verge-bark": false,
+     "victorian-clad-basement": true,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "victorian-post-fix": true,
      "virtual-geometry": true,
      "virtual-shadow-maps": true,
      "virtual-texturing": true,
@@ -10462,8 +10478,10 @@
      "vehicle-signal-lights": true,
      "vehicle-workshop": false,
      "verge-bark": false,
+     "victorian-clad-basement": true,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "victorian-post-fix": true,
      "virtual-geometry": true,
      "virtual-shadow-maps": true,
      "virtual-texturing": true,
@@ -11422,8 +11440,10 @@
      "vehicle-signal-lights": false,
      "vehicle-workshop": false,
      "verge-bark": false,
+     "victorian-clad-basement": true,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "victorian-post-fix": true,
      "virtual-geometry": false,
      "virtual-shadow-maps": false,
      "virtual-texturing": false,
@@ -12922,8 +12942,10 @@
      "vehicle-signal-lights": true,
      "vehicle-workshop": false,
      "verge-bark": true,
+     "victorian-clad-basement": true,
      "victorian-detail": true,
      "victorian-fronts": true,
+     "victorian-post-fix": true,
      "virtual-geometry": true,
      "virtual-shadow-maps": true,
      "virtual-texturing": true,
@@ -13470,26 +13492,26 @@
   }
  },
  "counts": {
-  "features": 1864,
-  "names": 3261,
+  "features": 1866,
+  "names": 3265,
   "kill_only": 306,
   "opt_in_only": 161,
-  "both_forms": 1397,
+  "both_forms": 1399,
   "play_look_on": 284,
   "refused": 0,
   "other_program": 25,
   "accepted_unread": 0,
   "read_by_index": 0,
-  "documented_refused": 23
+  "documented_refused": 12
  },
  "by_stream": {
   "AU": 9,
   "BU": 216,
-  "CA": 81,
+  "CA": 82,
   "CH": 74,
   "DA": 4,
   "EN": 6,
-  "GA": 510,
+  "GA": 511,
   "LF": 20,
   "LI": 282,
   "ON": 9,
@@ -13511,20 +13533,9 @@
   "documented_refused": [
    "--brake",
    "--check",
-   "--frontage",
    "--glb",
    "--install",
-   "--lawn-blades",
-   "--measured-aerosol",
-   "--no-frontage-datum",
-   "--no-frontage-drives",
-   "--no-frontage-planting",
-   "--no-frontage-plinth",
-   "--no-frontage-stoops",
-   "--no-frontage-walls",
    "--no-overlap",
-   "--no-victorian-clad-basement",
-   "--no-victorian-post-fix",
    "--offline",
    "--rear",
    "--record",
@@ -76043,6 +76054,42 @@
    "status": []
   },
   {
+   "feature": "victorian-clad-basement",
+   "on": "--victorian-clad-basement",
+   "off": "--no-victorian-clad-basement",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "458db45b",
+   "parser": {
+    "--victorian-clad-basement": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-victorian-clad-basement": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "victorian-detail",
    "on": "--victorian-detail",
    "off": "--no-victorian-detail",
@@ -76107,6 +76154,42 @@
      "ui": "accepted"
     },
     "--no-victorian-fronts": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "victorian-post-fix",
+   "on": "--victorian-post-fix",
+   "off": "--no-victorian-post-fix",
+   "form": "both",
+   "stream": "CA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "458db45b",
+   "parser": {
+    "--victorian-post-fix": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-victorian-post-fix": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -80619,19 +80702,6 @@
    }
   },
   {
-   "name": "--frontage",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
    "name": "--gi-color-bleed",
    "docs": [
     "native/README.md"
@@ -80710,19 +80780,6 @@
    }
   },
   {
-   "name": "--lawn-blades",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
    "name": "--marine-scattering",
    "docs": [
     "native/README.md"
@@ -80732,19 +80789,6 @@
     "main_play_look": "accepted",
     "play": "accepted",
     "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--measured-aerosol",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
     "ui": "unknown"
    }
   },
@@ -80823,84 +80867,6 @@
     "main_play_look": "accepted",
     "play": "accepted",
     "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-frontage-datum",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-frontage-drives",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-frontage-planting",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-frontage-plinth",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-frontage-stoops",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-frontage-walls",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
     "ui": "unknown"
    }
   },
@@ -81018,32 +80984,6 @@
     "main_play_look": "accepted",
     "play": "accepted",
     "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-victorian-clad-basement",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-victorian-post-fix",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
     "ui": "unknown"
    }
   },
