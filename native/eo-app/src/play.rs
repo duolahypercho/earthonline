@@ -1265,6 +1265,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--water-waves" | "--no-water-waves" => a.look.water_waves = s == "--water-waves",
             "--wave-optics" | "--no-wave-optics" => a.look.wave_optics = s == "--wave-optics",
             "--liquid-micro" | "--no-liquid-micro" => a.look.liquid_micro = s == "--liquid-micro",
+            s if crate::environment_options::water_surface(s, &mut a.look.water_features, false) => {}
             "--water-gi" => a.look.water_features |= eo_render::water::FEAT_WATER_GI,
             "--no-water-gi" => a.look.water_features &= !eo_render::water::FEAT_WATER_GI,
             "--water-bubbles" => a.look.water_features |= eo_render::water::FEAT_BUBBLES,
@@ -1668,7 +1669,6 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::pipeline_threads::command_buffer_switch(s) => {}
             s if eo_render::icb_draws::SWITCHES.contains(&s) || eo_render::icb_draws::RAY_SWITCHES.contains(&s) || eo_render::icb_draws::COLOUR_SWITCHES.contains(&s) => {} // read by eo-render (icb_draws.rs)
             "--no-city-planting" => {} // read by props/vegetation.rs
-            "--no-ground-cover" => {} // read by eo-landmarks/src/vegetation.rs
             s if s == crate::props::vegetation::CITY_LITHOLOGY_SWITCH => {} // read by props/vegetation.rs (the city's bedrock map)
             s if s == eo_landmarks::vegetation::CITY_GRASS_SWITCH => {} // read by its crate (the city's annual grassland)
             "--no-external" => {} // main's `external_flag`
@@ -2037,8 +2037,6 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--map-pois" | "--no-map-pois" | "--map-places" | "--no-map-places" | "--map-rail-lines" | "--no-map-rail-lines" | "--map-station-icons" | "--no-map-station-icons" | "--map-layers" | "--no-map-layers" | "--map-hide-lines" | "--no-map-hide-lines" | "--map-declutter" | "--no-map-declutter" | "--map-walk-time" | "--no-map-walk-time" | "--map-palette" | "--no-map-palette" | "--map-palette-harbor" | "--map-palette-signal" | "--map-palette-glass" => {}
             // the CC0 set A uses: opt-in, not in the play look (models.rs, eo-landmarks rocks::scan read them)
             s if eo_render::cc0::SET_A_FLAGS.contains(&s) => {}
-            // eo-render water.rs reads `--no-sea-ease` from the command line itself
-            s if s == eo_render::water::SEA_EASE_SWITCH => {}
             // the camera track's opt-in switches; eo-render reads each from the command line itself
             // (scene_light, one_camera, indoor_meter, sensor_noise, camera_colour, camera_curve)
             s if eo_render::indoor_meter::SWITCHES.contains(&s) => {}

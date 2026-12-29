@@ -571,6 +571,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--liquid-micro" | "--no-liquid-micro" => a.look.liquid_micro = s == "--liquid-micro",
             "--citywide-lakes" => a.citywide_lakes = true,
             "--no-citywide-lakes" => a.citywide_lakes = false,
+            s if crate::environment_options::water_surface(s, &mut a.look.water_features, true) => {}
             "--water-ppr" => a.look.water_features |= eo_render::water::FEAT_PPR,
             "--no-water-ppr" => a.look.water_features &= !eo_render::water::FEAT_PPR,
             "--aerial-ocean" => a.look.water_features |= eo_render::water::FEAT_AERIAL_OCEAN,

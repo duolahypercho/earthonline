@@ -155,6 +155,8 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         eo_render::true_sources::SWITCHES, eo_render::true_streaks::SWITCHES,
         eo_render::water_line::SWITCHES, penumbra::TOP_SWITCHES,
         eo_render::landmarks::FLOOD_SWITCHES,
+        eo_render::rt_gi::ADAPTIVE_PROBES_SWITCHES, eo_render::rt_gi::HIT_REGIONS_SWITCHES,
+        eo_render::rt_reflect::WAVES_SWITCHES, eo_render::rt_reflect::HIT_CACHE_SWITCHES,
         ["--hair-break", "--no-hair-break"], ["--people-city-light", "--no-people-city-light"],
         ["--tower-heights", "--no-tower-heights"], ["--platform-riders", "--no-platform-riders"],
         sun_rule::FOOTPRINT_SWITCHES, sun_rule::ONE_ANSWER_SWITCHES, sun_rule::CLIPMAP_SWITCHES,
@@ -255,6 +257,12 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("water-gi", args.look.water_features & water::FEAT_WATER_GI != 0),
         ("water-ppr", args.look.water_features & water::FEAT_PPR != 0),
         ("water-bubbles", args.look.water_features & water::FEAT_BUBBLES != 0),
+        ("water-glint", args.look.water_features & water::FEAT_GLINT != 0),
+        ("basin-chop", args.look.water_features & water::FEAT_BASIN != 0),
+        ("dry-hulls", args.look.water_features & water::FEAT_HULLS != 0),
+        ("water-foam-lit", args.look.water_features & water::FEAT_FOAM_LIT != 0),
+        ("water-foam-lace", args.look.water_features & water::FEAT_FOAM_LACE != 0),
+        ("rocky-reef", args.look.reef_kelp || args.look.reef_materials || args.look.reef_canopy_light || args.look.reef_rocks),
         ("water-reprojection", water::water_reprojection_in(raw)),
         ("one-lawn", eo_render::one_lawn::asked(raw)),
         ("far-canopy", eo_render::farshore::far_canopy::from_args(raw)),
@@ -412,6 +420,17 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("signals", &["props"]);
     needs.insert("floating-docks", &["landmarks", "landmarks2"]);
     needs.insert("boats", &["props", "floating-docks"]);
+    for name in ["knoll-ground", "knoll-relief", "bluff-rock", "boulder-surf"] {
+        needs.insert(name, &["flora2"]);
+    }
+    for name in ["coastal-trees", "ground-cover", "hill-rock"] {
+        needs.insert(name, &["gg2-vegetation"]);
+    }
+    needs.insert("gg3-rock", &["gg3"]);
+    needs.insert("scan-rocks", &["gg3-rock"]);
+    for name in ["cliff-dressing", "surf-rocks", "scan-riprap", "rock-geology", "rock-variety"] {
+        needs.insert(name, &["scan-rocks"]);
+    }
     needs.insert("boat-motion", &["boats", "water"]);
     needs.insert("boat-interiors", &["boat-motion"]);
     needs.insert("drive-boat", &["boat-motion"]);
@@ -497,6 +516,50 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coastal_controls_follow_local_terrain_and_the_shared_water_mask() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::coastal_controls_follow_local_terrain_and_the_shared_water_mask", || {
+            let read = |mode: &str, extra: &str| {
+                let line: Vec<_> = mode.split_whitespace().chain(extra.split_whitespace()).map(String::from).collect();
+                profile(&line).map(|mut p| p["resolved"].take())
+            };
+            for mode in ["--play", "--play-look", "--ui", "--connect local"] {
+                let p = read(mode, "--no-water-glint --no-dry-hulls --no-water-foam-lace --water-foam-lit --no-water-foam-lit").unwrap();
+                for k in ["water-glint", "dry-hulls", "water-foam-lace", "water-foam-lit"] {
+                    assert_eq!(p[k], false, "{mode} {k}");
+                }
+                let p = read(mode, "--no-water-foam-lit --water-foam-lit --reflect-waves --no-reflect-waves --reflect-hit-cache").unwrap();
+                assert_eq!(p["water-foam-lit"], true);
+                assert_eq!(p["reflect-waves"], false);
+                assert_eq!(p["reflect-hit-cache"], true);
+                if mode == "--connect local" {
+                    for flag in ["--no-basin-chop", "--no-sea-exact-height"] {
+                        assert!(read(mode, flag).is_err(), "{mode} {flag}");
+                    }
+                    continue;
+                }
+                let p = read(mode, "--no-gg3-rock --no-flora2 --no-gg2-vegetation --no-sea-ease --no-sea-exact-height --no-basin-chop").unwrap();
+                for k in ["scan-rocks", "rock-geology", "cliff-dressing", "surf-rocks", "scan-riprap",
+                    "knoll-ground", "knoll-relief", "bluff-rock", "boulder-surf", "coastal-trees", "hill-rock",
+                    "sea-ease", "sea-exact-height", "basin-chop"] {
+                    assert_eq!(p[k], false, "{mode} {k}");
+                }
+                let p = read(mode, "--no-surf-rocks --no-boulder-surf --no-hill-rock").unwrap();
+                for k in ["bluff-rock", "scan-rocks", "coastal-trees", "sea-ease", "sea-exact-height"] {
+                    assert_eq!(p[k], true, "{mode} {k}");
+                }
+                for k in ["surf-rocks", "boulder-surf", "hill-rock"] {
+                    assert_eq!(p[k], false, "{mode} {k}");
+                }
+            }
+            let p = read("--play", "--no-rocky-reef").unwrap();
+            assert_eq!(p["coastal-habitat"], true);
+            for k in ["rocky-reef", "reef-kelp", "reef-rocks", "reef-materials", "reef-canopy-light"] {
+                assert_eq!(p[k], false, "{k}");
+            }
+        });
+    }
 
     #[test]
     fn garage_reports_follow_deck_geometry_and_local_exceptions() {

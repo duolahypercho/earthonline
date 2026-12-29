@@ -1641,15 +1641,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-underwater-habitats" => a.underwater_habitats = false,
             s if eo_render::ocean_life::is_env_switch(s) => {} // read by apply_cove_look
             "--no-water" => a.look.water = false, // the flat sea quad, as before
-            "--no-water-glint" => a.look.water_features &= !eo_render::water::FEAT_GLINT, // quality::tests
-            // the short chop runs up to walls (eo-render FEAT_BASIN; eo-water `sea` reads it for the physics too)
-            "--no-basin-chop" => a.look.water_features &= !eo_render::water::FEAT_BASIN,
-            // the sea drawn inside the floating hulls, as before (eo-render FEAT_HULLS)
-            "--no-dry-hulls" => a.look.water_features &= !eo_render::water::FEAT_HULLS,
-            "--water-foam-lit" => a.look.water_features |= eo_render::water::FEAT_FOAM_LIT,
-            "--no-water-foam-lit" => a.look.water_features &= !eo_render::water::FEAT_FOAM_LIT,
-            // previous procedural foam & surf lace (eo-render FEAT_FOAM_LACE)
-            "--no-water-foam-lace" => a.look.water_features &= !eo_render::water::FEAT_FOAM_LACE,
+            s if environment_options::water_surface(s, &mut a.look.water_features, false) => {}
             // aerial & multi-weather ocean cinematography (eo-render FEAT_AERIAL_OCEAN)
             "--water-gi" => a.look.water_features |= eo_render::water::FEAT_WATER_GI,
             "--no-water-gi" => a.look.water_features &= !eo_render::water::FEAT_WATER_GI,
