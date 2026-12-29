@@ -308,6 +308,8 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("agents", args.agents), ("structures", args.structures.is_some()),
         ("arbor", args.props2.arbor), ("arbor2", args.props2.arbor2),
         ("overhead", args.props2.overhead), ("wires", args.props2.wires),
+        ("props2", args.props && !raw.iter().any(|s| s == "--no-props2")),
+        ("signals", args.props && args.props2.signal_models && args.props2.signal_poles),
         ("boats", args.props && args.props2.boats),
         ("boat-motion", args.moving_boats()),
         ("boat-interiors", args.boat_interiors && args.moving_boats()),
@@ -405,6 +407,8 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("arbor-fit", &["arbor", "arbor2"]);
     needs.insert("wire-gauge", &["wires"]);
     needs.insert("wire-junctions", &["wires"]);
+    needs.insert("props2", &["props"]);
+    needs.insert("signals", &["props"]);
     needs.insert("boats", &["props"]);
     needs.insert("boat-motion", &["boats", "water", "props"]);
     needs.insert("boat-interiors", &["boat-motion", "boats", "water", "props"]);
@@ -959,12 +963,46 @@ mod tests {
     }
 
     #[test]
+    fn launch_names_follow_the_command_line_and_transport_bits() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::launch_names_follow_the_command_line_and_transport_bits", || {
+            let park = profile(&["--capture-golden-gate-park".into()]).unwrap();
+            assert_eq!(park["resolved"]["capture-golden-gate-park"], true);
+            assert!(park["resolved"].get("capture-park").is_none());
+            for mode in ["--play", "--play-look", "--ui"] {
+                let bare = profile(&[mode.into()]).unwrap();
+                assert_eq!(bare["resolved"]["lounge"], true);
+                assert_eq!(bare["resolved"]["capture-golden-gate-park"], false);
+                assert!(bare["resolved"].get("lounge-motions").is_none());
+                for name in eo_render::transport::TRANSPORT_SWITCHES {
+                    assert_eq!(bare["resolved"][name], false, "{mode} {name}");
+                    let state = profile(&[mode.into(), "--no-lounge".into(), "--light-transport".into(),
+                        format!("--no-{name}")]).unwrap();
+                    assert_eq!(state["resolved"]["lounge"], false);
+                    assert_eq!(state["resolved"]["light-transport"], false);
+                    for member in eo_render::transport::TRANSPORT_SWITCHES {
+                        assert_eq!(state["resolved"][member], member != name, "{mode} {member}");
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
     fn fresh_profiles_separate_mode_requests_from_resolved_controls() {
         crate::switch_census::isolated_test("switch_census::activation::tests::fresh_profiles_separate_mode_requests_from_resolved_controls", verify_profiles);
     }
 
     fn verify_profiles() {
         let _lock = crate::house_furnishings::house_plan_guard();
+        for mode in ["--play", "--play-look", "--ui"] {
+            for (off, props, signals) in [("--no-props2", false, false), ("--no-props", false, false),
+                ("--no-signals", true, false), ("--no-signal-light", true, true)] {
+                let parsed = profile(&[mode, off].map(String::from)).unwrap();
+                assert_eq!(parsed["resolved"]["props2"], props, "{mode} {off}");
+                assert_eq!(parsed["resolved"]["signals"], signals, "{mode} {off}");
+                assert_eq!(parsed["resolved"]["signal-models"], off == "--no-props" || signals, "{mode} {off}");
+            }
+        }
         for (off, fleet) in [("--no-boats", false), ("--no-props", false), ("--no-boat-motion", true)] {
             let line = ["--play", "--boat-interiors", off].map(String::from);
             let parsed = profile(&line).unwrap();

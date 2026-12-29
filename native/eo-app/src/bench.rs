@@ -1093,7 +1093,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         let mut io = lab::Io { ctx: &ctx, renderer: &mut renderer, world: &world, models: &mut models, props: &mut props, agents: &mut agents, args, color: &color, attach, resolve, targets: &targets, segs: &segs, here: None, world_s: args.look.sky.world_time_s };
         return lab::run(&mut io, &dir);
     }
-    // matched captures (`EO_CAPTURE_POSES=<file>` renders a pose file; `--capture-park` renders the park cameras): each pose settled, then captured.
+    // Settle each camera before rendering a pose file or `--capture-golden-gate-park`.
     let poses_env = std::env::var("EO_CAPTURE_POSES").ok();
     if poses_env.is_some() || args.capture_park {
         let dir = args.out_dir.clone().unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench-out"));

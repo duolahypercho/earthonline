@@ -128,7 +128,11 @@ fn sky_flags(dir: &std::path::Path) {
     ] {
         for field in option_fields(dir, file, name, "bool") {
             if field == "capture" || field.starts_with("no_") { continue; }
-            let cli = field.replace('_', "-");
+            let cli = match field.as_str() {
+                "lounge_motions" => "lounge".to_owned(),
+                "capture_park" => "capture-golden-gate-park".to_owned(),
+                _ => field.replace('_', "-"),
+            };
             out.push_str(&format!("    ({cli:?}, |s| s.{prefix}{field}),\n"));
         }
     }
