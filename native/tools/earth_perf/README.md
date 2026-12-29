@@ -1179,6 +1179,11 @@ that mode. It preserves a failing exit code. On success it verifies
 that `play.json` covers the selection exactly, with frames or tap results
 for each route and no feet below the floor.
 
+Use `--connect local --net-bench` to walk and drive on a local server.
+The worker checks that the client received snapshots and recorded both legs
+of the route. It reads both budgets in `net-client-bench.json`. Either
+failed verdict fails the proof even if the client exits successfully.
+
 Add `--switch-report` to observe sixteen seconds of play. On engines advertising
 `earth_features.paired_renderer_status`, the private worker sets
 `EO_LIVE_WAIT_FOR_AGENTS=1` so the interval starts after the first agent feed
@@ -1186,6 +1191,10 @@ when agents are enabled. It requests `earth_status` with `include_features`
 and saves the renderer survey and status from that single presented frame.
 An enabled agent renderer must use its full pipeline. If props are still loading,
 the first pair goes under `startup/` and the worker takes another sample.
+Both pairs must belong to the same launch. If the revision advances between
+them, the worker checks the complete event history for automatic hour updates
+and records the interval in `clock.json`. A gap or any other event fails the
+check. Repeat with `--no-smooth-time` to require the exact same revision.
 Older builds use two requests and must agree on the presented revision.
 The report omits the camera and private editor data.
 
@@ -1199,6 +1208,8 @@ Review each card's manifest for unmet requirements before blind review.
 ```sh
 tools/one_engine.sh bench proof --report target/proof/bare -- --play --no-external
 tools/one_engine.sh bench proof --report target/proof/observed -- --play --switch-report
+tools/one_engine.sh bench proof --report target/proof/fixed -- --play --switch-report --no-smooth-time
+tools/one_engine.sh bench proof --report target/proof/online -- --connect local --net-bench
 tools/one_engine.sh bench proof --report target/proof/boarding \
   -- --play --bench --vehicle-entry --boat-interiors --segments car_access,boat_board --capture
 tools/one_engine.sh bench proof --report target/proof/cards \

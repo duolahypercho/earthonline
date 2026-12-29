@@ -7,6 +7,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
+import math
 import os
 from pathlib import Path
 import re
@@ -39,6 +40,7 @@ def build(root):
 
 
 PLAYER_BENCH = "--play --bench"
+NET_BENCH = "--connect local --net-bench"
 
 
 def mode(args):
@@ -48,9 +50,42 @@ def mode(args):
     # completion and exits without opening the interactive live endpoint.
     if sorted(modes) == ["--bench", "--play"] and "--switch-report" not in args:
         modes = [PLAYER_BENCH]
+    network = [arg.split("=", 1)[0] for arg in args if arg.split("=", 1)[0] in
+               ("--connect", "--net-bench", "--net-shots", "--net-capture", "--pair-before")]
+    if network:
+        if (modes or args[:3] != ["--connect", "local", "--net-bench"]
+                or network != ["--connect", "--net-bench"] or "--switch-report" in args):
+            raise ValueError("Network proof requires a single local client benchmark")
+        modes = [NET_BENCH]
     if len(modes) != 1 or any(x.split("=", 1)[0] in ("--out", "--live-restart", "--resident") for x in args):
         raise ValueError("Choose a single release check and let the worker set its output directory")
     return modes.pop()
+
+
+def check_network(report):
+    """The client reports its frame and network budgets even when it exits normally."""
+    result = release.load_json(report / "net-client-bench.json", None)
+    counts = ("frames", "frames_walking", "frames_driving", "snapshots")
+    if not isinstance(result, dict) or any(type(result.get(k)) is not int or result[k] <= 0 for k in counts):
+        raise ValueError("Network proof requires walking, driving and received snapshots")
+    if result["frames_walking"] + result["frames_driving"] != result["frames"]:
+        raise ValueError("Network route does not account for all frames")
+    failed = []
+    samples = None
+    for field, verdict in (("net_main_thread_ms", "net_verdict"), ("frame_total_ms", "frame_verdict")):
+        row = result.get(field)
+        if (not isinstance(row, dict) or type(row.get("n")) is not int or not 0 < row["n"] <= result["frames"]
+                or (samples is not None and samples != row["n"])):
+            raise ValueError(f"Missing or inconsistent {field} samples")
+        samples = row["n"]
+        times = [row.get(k) for k in ("median", "p95", "max")]
+        if (not all(type(t) in (int, float) and math.isfinite(t) and t >= 0 for t in times)
+                or times != sorted(times) or result.get(verdict) not in ("PASS", "FAIL")):
+            raise ValueError(f"Invalid network report for {field}")
+        if result[verdict] == "FAIL":
+            failed.append(field)
+    if failed:
+        raise ValueError(f"Budget exceeded for {', '.join(failed)} in {report}")
 
 
 def check_player_routes(args, report):
@@ -268,8 +303,8 @@ def play_report(cmd, cwd, env, out, report):
 def execute(home, wrapper, root, report, args, settings=None, against=None, base=None):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     task = mode(args)
-    if task == PLAYER_BENCH and settings is not None:
-        raise ValueError("The player benchmark ignores saved settings. Pass explicit switches instead.")
+    if task in (PLAYER_BENCH, NET_BENCH) and settings is not None:
+        raise ValueError("This benchmark ignores saved settings. Pass explicit switches instead.")
     if not wrapper.is_file():
         raise ValueError(f"Missing release queue at {wrapper}")
     if against is not None and (task != "--bench" or mode(against) != "--bench"):
@@ -332,6 +367,8 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
             verify()
             if task == PLAYER_BENCH and not rc:
                 check_player_routes(args, report)
+            if task == NET_BENCH and not rc:
+                check_network(report)
             if task == "--play" and not rc and "Earth live READY" not in log.read_text(errors="replace"):
                 raise ValueError(f"No playable frame recorded in {log}")
             print(f"Release proof exited {rc}, see {log}")

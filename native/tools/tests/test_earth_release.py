@@ -214,6 +214,50 @@ class Release(unittest.TestCase):
                 proof.execute(self.home, wrapper, self.repo, self.root / "unused", args, **kw)
         self.assertFalse((self.root / "unused").exists())
 
+    def test_network_run_uses_only_the_local_offscreen_mode(self):
+        args = ["--connect", "local", "--net-bench", "--bots", "4"]
+        self.assertEqual(proof.mode(args), proof.NET_BENCH)
+        for extra in (["--play"], ["--bench"], ["--net-capture"], ["--net-shots", "a"],
+                      ["--out", "elsewhere"], ["--switch-report"], ["--connect", "elsewhere"],
+                      ["--connect=elsewhere"], ["--net-bench"], ["--pair-before", "elsewhere"]):
+            with self.assertRaises(ValueError):
+                proof.mode(args + extra)
+        for other in (["--connect", "elsewhere", "--net-bench"], ["--net-bench"], ["--connect", "local"]):
+            with self.assertRaises(ValueError):
+                proof.mode(other)
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                patch.object(subprocess, "call", side_effect=[7, 0]) as launch:
+            report = self.root / "client"
+            self.assertEqual(proof.execute(self.home, wrapper, self.repo, report, args), 7)
+            self.assertEqual(launch.call_args.args[0][2:], [*args, "--out", report])
+            self.assertNotIn("EO_LIVE", launch.call_args.kwargs["env"])
+            with self.assertRaisesRegex(ValueError, "snapshots"):
+                proof.execute(self.home, wrapper, self.repo, self.root / "empty", args)
+
+    def test_network_proof_checks_both_legs_and_both_engine_verdicts(self):
+        row = dict(median=0.2, p95=0.3, max=0.5, n=76)
+        result = dict(frames=100, frames_walking=33, frames_driving=67, snapshots=83,
+                      net_main_thread_ms=row, frame_total_ms=row, net_verdict="PASS", frame_verdict="PASS")
+        def check(**changes):
+            release.save_json(self.root / "net-client-bench.json", dict(result, **changes))
+            proof.check_network(self.root)
+        check()
+        for missing in result:
+            with self.assertRaises(ValueError):
+                check(**{missing: None})
+        for bad in [dict(frames=120), dict(snapshots=False), dict(frames_driving=0), dict(frames_walking=0),
+                    dict(frame_total_ms=dict(row, n=50)), dict(net_main_thread_ms=dict(row, n=0)),
+                    dict(net_main_thread_ms=dict(row, p95=-1)), dict(frame_total_ms=dict(row, max=0.1))]:
+            with self.assertRaises(ValueError):
+                check(**bad)
+        for key in ("net_verdict", "frame_verdict"):
+            with self.assertRaisesRegex(ValueError, "Budget exceeded"):
+                check(**{key: "FAIL"})
+
     def test_player_routes_must_cover_exactly_the_recorded_selection(self):
         self.make_repo()
         self.git("restore", "native/input")
