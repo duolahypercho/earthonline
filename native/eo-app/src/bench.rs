@@ -3406,6 +3406,10 @@ mod budget_tests {
 
     #[test]
     fn play_budget_rejects_non_finite_and_non_positive_overrides() {
+        crate::switch_census::isolated_test("bench::budget_tests::play_budget_rejects_non_finite_and_non_positive_overrides", check_play_budget);
+    }
+
+    fn check_play_budget() {
         let parse = |ms: &str| crate::parse_args_from(&["--bench".into(), "--play-look".into(), "--budget-ms".into(), ms.into()]);
         for invalid in ["NaN", "inf", "-1", "0"] {
             assert!(parse(invalid).is_err(), "accepted {invalid}");

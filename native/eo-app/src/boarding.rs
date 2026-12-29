@@ -1229,16 +1229,22 @@ mod tests {
         assert!((walk_s(0.6) - 0.6 / WALK_MPS).abs() < 1e-9 && walk_s(4.0) < 1.6);
     }
 
-    /// The openings' switch is the process's: the tests that walk up to a car take turns.
-    static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // A play-look parse in another test enables the passenger door for the whole
+    // process. Run each transfer from its own launch state, as in the game.
+    fn boarding_test(name: &str, check: impl FnOnce()) {
+        crate::switch_census::isolated_test(&format!("boarding::tests::{name}"), check);
+    }
 
     /// (`--car-openings`) A sedan and a van: in from the passenger's side across the seats, and out
     /// across them again when something stands against the driver's door. The hand takes the
     /// handle within 3 cm on both sides.
     #[test]
     fn either_side_in_and_out_with_the_hand_on_the_handle() {
+        boarding_test("either_side_in_and_out_with_the_hand_on_the_handle", check_either_side);
+    }
+
+    fn check_either_side() {
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
         openings::set_on(true);
         assert_new(&lib, "sedan", "fleet-v5/");
@@ -1304,8 +1310,11 @@ mod tests {
     /// drawn skeleton (printed; board/REFERENCES.md holds the numbers).
     #[test]
     fn contacts_and_timing_measured() {
+        boarding_test("contacts_and_timing_measured", check_contacts_and_timing);
+    }
+
+    fn check_contacts_and_timing() {
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
         openings::set_on(true);
         assert_new(&lib, "sedan", "fleet-v5/");
@@ -1504,7 +1513,11 @@ mod tests {
     /// A second F (or a move key) before the first foot is in runs the get-in back to the mark.
     #[test]
     fn a_get_in_is_given_up_until_the_first_foot_is_in() {
-        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        boarding_test("a_get_in_is_given_up_until_the_first_foot_is_in", check_cancel);
+    }
+
+    fn check_cancel() {
+        assert!(!openings::on());
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
         for (after, gives_up) in [(0.3, true), (0.7, false)] {
@@ -1530,7 +1543,11 @@ mod tests {
 
     #[test]
     fn entry_from_the_passenger_side_walks_around_each_playable_car() {
-        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        boarding_test("entry_from_the_passenger_side_walks_around_each_playable_car", check_walk_around);
+    }
+
+    fn check_walk_around() {
+        assert!(!openings::on());
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
         assert_new(&lib, "sedan", "fleet-v5/");
