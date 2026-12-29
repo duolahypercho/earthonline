@@ -477,7 +477,7 @@ pub struct NpcRichState {
     pub walker_id: u32,
     /// Persistent citywide citizen ID (stable across walk/drive/venue transitions).
     pub citizen_id: u32,
-    /// Optional avatar/hero-cast override index (`AVATAR_DEFAULT` = hash from `citizen_id`).
+    /// Optional resident appearance index (`AVATAR_DEFAULT` = hash from `citizen_id`).
     pub avatar_override: u16,
     /// True when eligible for a near-field hero close-up (read by the hero renderer; ignored by `--npc-life` alone).
     pub hero_candidate: bool,

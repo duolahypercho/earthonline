@@ -46,9 +46,9 @@ fn lining(cut: &mut Cut, key: u32, grid: [usize; 2]) {
             // A broad chord across the forehead cuts through the skin.
             // Start with narrow roots here, then fan out above the temples.
             let fringe = ease((1.24 - a.abs()) / 0.25);
-            let width = 3.18 + 0.10 * a.cos().max(0.)
+            let width = 3.18 + 0.10 * a.cos().max(0.) - 0.82 * fringe
                 - 0.94 * near_ear * (1. - ease(t * 2.))
-                - 1.95 * fringe * (1. - ease(t * 2.5));
+                - 1.15 * fringe * (1. - ease(t * 2.5));
             let angle = a + (0.5 - u) * pitch * width;
             let front = angle.cos().max(0.);
             let y = border(angle)
@@ -63,9 +63,9 @@ fn lining(cut: &mut Cut, key: u32, grid: [usize; 2]) {
             let sweep = angle + (0.082 * angle.cos() - 0.031 * angle.sin()) * arc;
             let phi = start.x.hypot(start.z).atan2(y) * (1. - t) + 0.61 * t;
             let dir = radial(sweep) * phi.sin() + Vec3::Y * phi.cos();
-            let lift = 0.16 + 0.018 * angle.sin() + 0.012 * angle.cos();
+            let lift = 0.099 + 0.014 * angle.sin() + 0.008 * angle.cos();
             let ridge = 0.013 * (1. - (u * 2. - 1.).powi(2)) + 0.012 * (s - 0.5);
-            let depth = start.length() * (1. - t) + 1.216 * t + (lift + ridge) * arc;
+            let depth = start.length() * (1. - t) + 1.130 * t + (lift + ridge) * arc;
             // Clear the forehead between the fitted root and the first turn.
             let pad = 0.036 * ease(t * 8.) * (1. - ease(t * 2.)) * front;
             dir * (depth + pad)
@@ -80,10 +80,10 @@ fn crown(cut: &mut Cut, key: u32, grid: [usize; 2]) {
         let s = noise(key + i);
         cut.sheet(grid, (255. * s) as u8, 0.06, false, |u, t| {
             let x = 1.92 * t - 0.96;
-            let z = (i as f32 - 3.5) * 0.21 + (0.5 - u) * 0.56;
+            let z = (i as f32 - 3.5) * 0.21 + (0.5 - u) * 0.32;
             let lift = 0.04 * (s - 0.5) + 0.014 * (1. - (2. * u - 1.).powi(2));
             let p = vec3(x, 1., z + 0.042 * (PI * t).sin());
-            p.normalize() * (1.219 + lift + 0.026 * x)
+            p.normalize() * (1.131 + lift + 0.019 * x)
         });
     }
 }
@@ -110,9 +110,9 @@ impl Curl {
             root,
             along: across.cross(root),
             across,
-            length: length * (0.83 + 0.32 * noise(key)),
+            length: length * (0.77 + 0.24 * noise(key)),
             radius: radius * (0.8 + 0.42 * noise(key + 1)),
-            turn: TAU * (0.56 + 0.24 * noise(key + 2)),
+            turn: TAU * (0.45 + 0.21 * noise(key + 2)),
             drift: 0.12 * (noise(key + 3) - 0.5),
             width: (0.048 + 0.38 * radius) * (0.90 + 0.21 * noise(key + 4)),
         }
@@ -126,8 +126,14 @@ impl Curl {
         let distance = self.length * (t + 0.48 * sin / self.turn);
         let dir = self.root * distance.cos() + self.along * distance.sin();
         let surface = (dir + self.across * (self.drift * t + 0.027 * bend)).normalize();
-        let lift = 1.105 + 0.093 * bend + self.radius * (1. - cos);
-        let width = self.width * (0.68 + 0.44 * bend);
+        // Preserve a short cushion over the forehead, where a spherical
+        // guide sits below the fitted face. Keep the deeper curls closer
+        // to the lining and round the crown independently of the curl tips.
+        let front = ease((self.root.z - 0.10) / 0.56);
+        let pad = 0.062 * front * (1. - ease((self.root.y - 0.67) / 0.27));
+        let crown = 0.062 * ease((surface.y - 0.76) / 0.22);
+        let lift = 1.074 + pad + crown + 0.048 * bend + 0.38 * self.radius * (1. - cos);
+        let width = self.width * (0.82 + 0.29 * bend);
         (surface * lift, self.across * width)
     }
 }
@@ -141,10 +147,10 @@ fn section(cut: &mut Cut, curl: Curl, key: u32, grid: [usize; 2], dense: bool) {
             let s = u * 2. - 1.;
             // Taper each lane in its own time. Evaluating the taper at the
             // staggered end of the guide leaves the shorter lanes blunt.
-            let taper = 1. - 0.92 * ease((t - 0.52) / 0.48);
+            let taper = 1. - 0.72 * ease((t - 0.48) / 0.52);
             let x = center + s * 1.37 * taper / lanes as f32 + 0.15 * (seed - 0.5) * t * t;
             let (p, side) = curl.frame(t * (0.88 + 0.12 * seed));
-            let ridge = 0.21 * (1. - x * x) + 0.12 * taper * (1. - s * s);
+            let ridge = 0.10 * (1. - x * x) + 0.07 * taper * (1. - s * s);
             p + side * x + p.normalize() * (ridge * side.length())
         });
     }
@@ -153,7 +159,7 @@ fn section(cut: &mut Cut, curl: Curl, key: u32, grid: [usize; 2], dense: bool) {
             let k = key + 9 + i * 4;
             let phase = noise(k) * TAU;
             let offset = 2. * noise(k + 1) - 1.;
-            let lift = 0.02 + 0.064 * noise(k + 2);
+            let lift = 0.010 + 0.029 * noise(k + 2);
             let end = 0.75 + 0.25 * noise(k + 3);
             cut.sheet([1, 18], (noise(k) * 255.) as u8, 0.25, true, |u, t| {
                 let (p, side) = curl.frame(end * t);
@@ -186,7 +192,7 @@ fn curls(cut: &mut Cut, key: u32, grid: [usize; 2], dense: bool) {
             let u = (i as f32 + 0.5) / n as f32;
             let x = -0.69 + 0.94 * u;
             let p = vec3(x, y, z + 0.06 * (5. * u + z).sin());
-            let aim = vec3(1., -0.21 - 0.23 * u, 0.32 + 0.16 * z);
+            let aim = vec3(1., -0.14 - 0.15 * u, 0.21 + 0.12 * z);
             add(p, aim, length * (1.05 - 0.15 * u), radius);
         }
     }
@@ -195,8 +201,8 @@ fn curls(cut: &mut Cut, key: u32, grid: [usize; 2], dense: bool) {
     for i in 0..3 {
         let u = i as f32;
         let p = vec3(-0.32 + 0.15 * u, 0.69, 0.78);
-        let aim = vec3(0.86, -0.42, 0.31);
-        add(p, aim, 0.79 - 0.11 * u, 0.136);
+        let aim = vec3(0.86, -0.28, 0.19);
+        add(p, aim, 0.71 - 0.09 * u, 0.091);
     }
     // A few shorter sections above the ears comb back. At the nape the
     // turn opens out and the locks lie closer to the skin.

@@ -1,5 +1,5 @@
 //! Moving things on screen, without the GPU: the JS game's traffic bodies and
-//! the Rocketbox people cooked into one mesh library, the people's motion
+//! verified MetaHuman meshes in one library, the shared character motion
 //! baked into joint matrices, and the per-frame instance records the renderer
 //! (`eo-render/src/agents.rs`) culls, LOD-selects and draws on the GPU.
 //!
@@ -22,6 +22,7 @@ pub mod catalog;
 pub mod cmu_retarget; // (`--hero-locomotion`) curated 60 fps continuous athletic mocap retargeter & motion-matching database
 pub mod corridor_life; // (`--no-corridor-life`) realistic SF street-life calibration, slope/stair gaits, and curated avatar pools
 pub mod creatures; // (`--npc-life` dogs, `--pigeons`) animals skinned from clip sets of their own (`CLASS_CREATURE`)
+pub mod dna; // Indexed MetaHuman controls and native joint behavior
 pub mod feed;
 pub mod gait;
 pub mod hero_locomotion; // (`--hero-locomotion`) 6-layer motion matching, inertialization, stride/orientation warping, world foot-lock & spine inertia
@@ -93,7 +94,7 @@ pub const PART_DRIVER_DOOR: u32 = 9;
 pub const PART_PASSENGER_DOOR: u32 = 10;
 
 /// Explicit character material role packed in `AgentVertex::tag` bits 24..27
-/// and `AgentMaterial::flags` bits 27..30 (0 = unspecified/legacy roughness-band).
+/// and `AgentMaterial::flags` bits 27..30. Zero carries no person role.
 pub const VERTEX_ROLE_SHIFT: u32 = 24;
 pub const VERTEX_ROLE_MASK: u32 = 0xf << VERTEX_ROLE_SHIFT;
 pub const M_ROLE_NONE: u32 = 0;
@@ -159,9 +160,6 @@ pub const LODS: usize = 4;
 pub struct GpuModel {
     pub meshes: [u32; LODS],
     /// Vehicles: wheel pivots FL, FR, RL, RR in the body frame (xyz).
-    /// Generated people (`--shared-skeleton`): `wheel[0].xyz` is the head's
-    /// move from the generated rest frame onto the crowd skeleton (zero
-    /// otherwise), which the generated shader takes off its rest positions.
     pub wheel: [[f32; 4]; 4],
     /// Bounding sphere in the body frame.
     pub center: [f32; 3],
@@ -207,7 +205,7 @@ pub struct GpuAgent {
     pub model: u32,
     /// Orientation quaternion (x, y, z, w).
     pub rot: [f32; 4],
-    /// Paint on vehicles. Generated people carry the inverted outfit code in the
+    /// Paint on vehicles. Fitted characters carry the inverted outfit code in the
     /// low 24 bits. The high byte remains available for the pedestrian fade.
     pub color: u32,
     /// `eo_sim::output::FLAG_*` in the low 16 bits; `AGENT_*` above.
@@ -377,33 +375,29 @@ pub const HERO_ATTR_HAS_HD_UV: u8 = 0x10;
 pub const HERO_ATTR_IS_CORNEA: u8 = 0x20;
 /// Set on `Class::Body` vertices whose `hd_uv` samples native 1K/2K `body_albedo`/`body_normal`.
 pub const HERO_ATTR_IS_HD_BODY: u8 = 0x40;
-/// Set on synthesized 3D micro-groom hair/brow/lash strands (ribbon UV in `hd_uv`, subtype in `attrs[0]`).
+/// Set on scalp, brow and lash strands with ribbon UV in `hd_uv` and subtype in `attrs[0]`.
 pub const HERO_ATTR_MICRO_GROOM: u8 = 0x80;
 
-/// Synthesized 3D micro-groom strand subtype packed into `HeroVertexExtra::attrs[0]`
+/// Source fibre subtype packed into `HeroVertexExtra::attrs[0]`
 /// whenever `HERO_ATTR_MICRO_GROOM` is set.
 pub const HERO_GROOM_NONE: u8 = 0;
 pub const HERO_GROOM_FLYAWAY: u8 = 1;
 pub const HERO_GROOM_EYEBROW: u8 = 2;
 pub const HERO_GROOM_EYELASH: u8 = 3;
-/// Individual slanted 3D male facial stubble whisker blades (`M_ROLE_BROW_LASH`, `attrs[2]` = salt-and-pepper seed).
-pub const HERO_GROOM_STUBBLE: u8 = 4;
-/// Layered curved 3D cranial hair strand cards (`M_ROLE_HAIR`, `hd_uv` sampling 8-column 2K `hair-strands-atlas.png`).
-pub const HERO_GROOM_SCALP_CARD: u8 = 5;
-/// Wet lower-eyelid tear meniscus & inner lacrimal caruncle ribbon (`M_ROLE_CORNEA_IRIS | HERO_ATTR_IS_CORNEA`).
-pub const HERO_GROOM_TEAR_MENISCUS: u8 = 6;
 /// A scalp-bound lock covering the same hair volume through all detail levels.
 pub const HERO_GROOM_LOCK: u8 = 8;
 
 /// `HeroInstanceData::rig_info[3]` bit flags.
 pub const HERO_FLAG_MORPHS: u32 = 1 << 0;
 pub const HERO_FLAG_HD_HEAD: u32 = 1 << 1;
+/// Slots 55 through 62 contain evaluated source helpers for this pose.
+pub const HERO_FLAG_KNEES: u32 = 1 << 2;
 pub const HERO_FLAG_SEATED: u32 = 1 << 3;
 pub const HERO_EYE_COLOR_SHIFT: u32 = 4;
-/// Eight iris tiles, identical to the three-bit lookup in the eye shader.
+/// Three bits reserved for the source eye key from the verified cast.
 pub const HERO_EYE_COLOR_MASK: u32 = 0x7 << HERO_EYE_COLOR_SHIFT;
 pub const HERO_FLAG_IN_BORE: u32 = 1 << 8;
-/// Male avatar flag for subtle lower-jaw/upper-lip cool chromophore & stubble micro-relief.
+/// Male presentation recorded by the actor manifest.
 pub const HERO_FLAG_IS_MALE: u32 = 1 << 9;
 /// Dominant upper-body cloth fabric weave hint (`0=cotton, 1=knit, 2=denim, 3=wool`).
 pub const HERO_CLOTH_KIND_SHIFT: u32 = 10;
@@ -417,10 +411,6 @@ pub const HERO_FLAG_HAS_HD_BODY: u32 = 1 << 12;
 /// Age / wrinkle maturity tier in bits `13..14` (`0=young, 1=adult, 2=mature, 3=elder`).
 pub const HERO_AGE_SHIFT: u32 = 13;
 pub const HERO_AGE_MASK: u32 = 0x3 << HERO_AGE_SHIFT;
-/// Enables 3D volumetric jaw/chin/upper-lip facial stubble shells on male heroes.
-pub const HERO_FLAG_STUBBLE: u32 = 1 << 15;
-/// Enables subtle organic nose-bridge & upper-cheek sun-freckles in `people_hero_skin.wgsl`.
-pub const HERO_FLAG_FRECKLES: u32 = 1 << 16;
 /// (`--struck-joints`) Drawn before anyone nearer, as far as `pose_pool::STRUCK_RADIUS_M`: a person
 /// whom a car knocked down, whose fall the crowd's baked poses cannot show.
 pub const HERO_FLAG_STRUCK: u32 = 1 << 7;
@@ -575,7 +565,7 @@ pub struct HeroFrameOutput {
     pub morph_weights: Vec<f32>,
     /// Indices into `FeedOutput::agents` that are rendered by `people_hero` this frame.
     pub crowd_dedup_indices: Vec<u32>,
-    /// Active GPU 3D strand hair/brow/lash/beard instances for Unified DNA heroes (empty on Rocketbox/`medium`).
+    /// Active GPU 3D strand hair/brow/lash/beard instances for actors with a verified groom.
     pub strand_instances: Vec<HeroStrandInstance>,
 }
 

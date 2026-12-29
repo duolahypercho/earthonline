@@ -15,16 +15,15 @@
 //! 6. Marschner / Chiang hair BSDF finiteness, non-negativity, backlit TT halo, and dual-scattering.
 
 use eo_agents::library::Library;
-use eo_agents::people::Atlas;
-use eo_agents::{AgentMaterial, AgentVertex, CLASS_PERSON, CLASS_VEHICLE, GpuAgent, GpuMesh, GpuModel, M_ATLAS, NO_MESH};
+use eo_agents::GpuAgent;
 use eo_render::agents;
 use eo_render::camera::Camera;
 use eo_render::look::{self, LookOptions, ShaderFeatures};
 use eo_render::people_hero::{
-    self, HERO_AGE_SHIFT, HERO_CLOTH_KIND_SHIFT, HERO_IFLAG_FRECKLES, HERO_IFLAG_HAS_HD_BODY, HERO_IFLAG_IS_MALE, HERO_IFLAG_MELANIN_SHIFT, HERO_IFLAG_MORPHS,
-    HERO_IFLAG_STUBBLE, HERO_MAX_JOINTS, HERO_MORPH_WEIGHTS, HERO_NO_INDEX, HERO_ROLE_BROW_LASH, HERO_ROLE_CLOTH, HERO_ROLE_CORNEA_IRIS, HERO_ROLE_FACE_SKIN, HERO_ROLE_HAIR, HERO_ROLE_LIPS,
-    HERO_ROLE_SCLERA, HERO_ROLE_SHIFT, HERO_VFLAG_CORNEA_SHELL, HERO_VFLAG_HD_BODY, HERO_VFLAG_MICRO_GROOM, HeroFrameUpload, HeroInstanceData, HeroMorphDelta, HeroMorphHeader, HeroPeopleFeatures,
-    HeroSkinnedVertex, HeroStaticData, HeroVertexExtra, SSSS_OFFSETS, SSSS_WEIGHTS,
+    self, HERO_IFLAG_HAS_HD_BODY, HERO_IFLAG_IS_MALE, HERO_IFLAG_MELANIN_SHIFT, HERO_IFLAG_MORPHS,
+    HERO_MAX_JOINTS, HERO_MORPH_WEIGHTS, HERO_NO_INDEX, HeroFrameUpload, HeroInstanceData,
+    HeroMorphHeader, HeroPeopleFeatures, HeroSkinnedVertex, HeroStaticData, HeroVertexExtra,
+    SSSS_OFFSETS, SSSS_WEIGHTS,
 };
 use eo_render::scene::{GpuObject, ObjectKind, Vertex};
 use eo_render::{GpuContext, GpuOptions, Renderer, Targets, read_mapped, wgpu};
@@ -52,189 +51,101 @@ fn quad_slab(verts: &mut Vec<Vertex>, idx: &mut Vec<u32>, objects: &mut Vec<GpuO
     objects.push(GpuObject::new(ObjectKind::Terrain, min.to_array(), max.to_array(), first, 36, base));
 }
 
-/// Build a self-contained synthetic `Library` with 1 vehicle + 1 hero character
-/// (containing face skin, lips, opaque sclera/iris, separate cornea shell, and hair cards)
-/// so Metal pipeline + compute + SSSS tests run fast and offline without requiring external downloads.
-fn synthetic_hero_library() -> (Library, Vec<HeroVertexExtra>, Vec<HeroMorphHeader>, Vec<HeroMorphDelta>) {
-    let mut lib = Library::default();
-
-    // 1x1x3 dummy RGBA atlas (4x4 for mip chain safety)
-    let mut atlas = Atlas { res: 4, ..Default::default() };
-    for k in 0..3 {
-        let px = match k {
-            0 => [205u8, 152, 126, 255],
-            1 => [128u8, 128, 255, 255],
-            _ => [255u8, 128, 0, 255],
-        };
-        atlas.maps[k] = px.repeat(16);
+// Load the same verified actor as the game. A missing optional default
+// pack leaves the shader and numerical tests active. Explicit overrides,
+// partial installations and broken manifests must fail through the loader.
+fn installed_actor(vehicles: bool, detail: bool) -> Option<Library> {
+    let root = eo_data::external::METAHUMAN_ACTOR.root()?;
+    if std::env::var_os("EO_METAHUMAN_ACTOR").is_none_or(|v| v.is_empty())
+        && matches!(root.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        eprintln!("No installed MetaHuman actor. Running the source-independent contracts.");
+        return None;
     }
-    lib.atlases.push(atlas);
-    lib.meta.atlas_res = 4;
-    lib.meta.clip_frames = [1, 1, 1, 1];
-    lib.meta.clip_base = [0, 1, 2, 3];
-
-    // Materials: 0 = car paint, 1 = hero atlas skin/eye/hair
-    lib.materials.push(AgentMaterial {
-        base: [0.2, 0.3, 0.7, 1.0],
-        params: [0.25, 0.4, 1.0, 0.0],
-        flags: eo_agents::M_PAINT,
-        ..Default::default()
-    });
-    lib.materials.push(AgentMaterial {
-        base: [0.78, 0.56, 0.46, 1.0],
-        params: [0.45, 0.0, 1.0, 0.0],
-        layer: 0,
-        flags: M_ATLAS,
-        ..Default::default()
-    });
-
-    // Identity baked bone table (4 clips x 2 joints x 3 rows)
-    for _ in 0..8 {
-        lib.bones.push([1.0, 0.0, 0.0, 0.0]);
-        lib.bones.push([0.0, 1.0, 0.0, 0.0]);
-        lib.bones.push([0.0, 0.0, 1.0, 0.0]);
-    }
-
-    // Mesh 0: tiny vehicle quad (ensures person_mesh_split works when car_finish = true)
-    let car_base = lib.vertices.len() as i32;
-    let car_first = lib.indices.len() as u32;
-    for p in [[-0.5, 0.5, 0.0], [0.5, 0.5, 0.0], [0.5, 1.0, 0.0], [-0.5, 1.0, 0.0]] {
-        lib.vertices.push(AgentVertex {
-            pos: p,
-            normal: [0, 0, 127, 0],
-            uv: [0, 0],
-            joints: [0; 4],
-            weights: [0; 4],
-            tag: 0,
-        });
-    }
-    lib.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-    lib.meshes.push(GpuMesh {
-        first_index: car_first,
-        index_count: 6,
-        glass_first: lib.indices.len() as u32,
-        glass_count: 0,
-        base_vertex: car_base,
-        pad: [0, 0, 0],
-    });
-    lib.models.push(GpuModel {
-        meshes: [0, 0, 0, 0],
-        center: [0.0, 0.75, 0.0],
-        radius: 1.5,
-        class: CLASS_VEHICLE,
-        ..Default::default()
-    });
-
-    // Mesh 1: Hero character quads covering ALL sub-passes (face skin, lips, eye opaque, eye cornea, hair)
-    let hero_base = lib.vertices.len() as i32;
-    let hero_first = lib.indices.len() as u32;
-    let mut extras: Vec<HeroVertexExtra> = vec![HeroVertexExtra::default(); lib.vertices.len()];
-    let mut morph_headers: Vec<HeroMorphHeader> = Vec::new();
-    let mut morph_deltas: Vec<HeroMorphDelta> = Vec::new();
-
-    let add_quad = |verts: &mut Vec<AgentVertex>,
-                        indices: &mut Vec<u32>,
-                        extras: &mut Vec<HeroVertexExtra>,
-                        mh: &mut Vec<HeroMorphHeader>,
-                        md: &mut Vec<HeroMorphDelta>,
-                        center: [f32; 3],
-                        half: [f32; 2],
-                        role: u32,
-                        thickness: u8,
-                        root_tip: u8,
-                        extra_vflags: u8,
-                        with_morph: bool| {
-        let local_base = (verts.len() as i32 - hero_base) as u32;
-        let corners = [
-            ([center[0] - half[0], center[1] - half[1], center[2]], [0u16, 65535u16]),
-            ([center[0] + half[0], center[1] - half[1], center[2]], [65535u16, 65535u16]),
-            ([center[0] + half[0], center[1] + half[1], center[2]], [65535u16, 0u16]),
-            ([center[0] - half[0], center[1] + half[1], center[2]], [0u16, 0u16]),
-        ];
-        for (p, uv) in corners {
-            let mv = if with_morph {
-                let id = mh.len() as u32;
-                let off = md.len() as u32;
-                // Shape 5 (e.g. jaw/smile) shifts +0.05 in Y and tilts normal slightly in X
-                md.push(people_hero::make_morph_delta(5, [0.0, 0.05, 0.0], [0.1, 0.0, 0.0]));
-                mh.push(HeroMorphHeader { delta_offset: off, delta_count: 1 });
-                id
-            } else {
-                HERO_NO_INDEX
-            };
-            verts.push(AgentVertex {
-                pos: p,
-                normal: [0, 0, 127, 0],
-                uv,
-                joints: [0, 1, 0, 0],
-                weights: [255, 0, 0, 0],
-                tag: 1 | (role << HERO_ROLE_SHIFT),
-            });
-            extras.push(HeroVertexExtra {
-                tangent: [127, 0, 0, 127],
-                attrs: [thickness, root_tip, 180, (role as u8 & 15) | extra_vflags],
-                hd_uv: uv,
-                morph_vertex: mv,
-            });
-        }
-        indices.extend_from_slice(&[local_base, local_base + 1, local_base + 2, local_base, local_base + 2, local_base + 3]);
+    let fit = std::env::var_os("EO_METAHUMAN_FIT").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    let base = if vehicles {
+        let paths = eo_data::DataPaths::discover().expect("repository data");
+        Library::load_opts(
+            &paths.repo_root,
+            Some(&eo_assets::default_cache_dir()),
+            &eo_agents::library::PeopleSource::Off,
+            eo_agents::library::CookOptions::default(),
+        ).expect("game vehicle library")
+    } else {
+        Library::default()
     };
+    let lib = base.with_portrait_build(&root, fit.as_deref(), detail, eo_agents::PortraitHair::Source.into(), None)
+        .expect("installed actor and optional fit must pass verification");
+    Some(lib)
+}
 
-    // Face skin quad (front-facing portrait at y = 1.6 m, morphed)
-    add_quad(&mut lib.vertices, &mut lib.indices, &mut extras, &mut morph_headers, &mut morph_deltas, [0.0, 1.60, 0.0], [0.22, 0.25], HERO_ROLE_FACE_SKIN, 110, 128, 0, true);
-    // Moist lips quad
-    add_quad(&mut lib.vertices, &mut lib.indices, &mut extras, &mut morph_headers, &mut morph_deltas, [0.0, 1.50, 0.02], [0.07, 0.025], HERO_ROLE_LIPS, 55, 128, 0, true);
-    // Opaque iris/sclera eyeball
-    add_quad(&mut lib.vertices, &mut lib.indices, &mut extras, &mut morph_headers, &mut morph_deltas, [-0.07, 1.66, 0.03], [0.04, 0.04], HERO_ROLE_CORNEA_IRIS, 255, 0, 0, false);
-    add_quad(&mut lib.vertices, &mut lib.indices, &mut extras, &mut morph_headers, &mut morph_deltas, [0.07, 1.66, 0.03], [0.04, 0.04], HERO_ROLE_SCLERA, 255, 0, 0, false);
-    // Separate glossy cornea shell in front of left eye
-    add_quad(&mut lib.vertices, &mut lib.indices, &mut extras, &mut morph_headers, &mut morph_deltas, [-0.07, 1.66, 0.04], [0.04, 0.04], HERO_ROLE_CORNEA_IRIS, 255, 0, HERO_VFLAG_CORNEA_SHELL, false);
-    // Hair card above face
-    add_quad(&mut lib.vertices, &mut lib.indices, &mut extras, &mut morph_headers, &mut morph_deltas, [0.0, 1.88, 0.01], [0.24, 0.14], HERO_ROLE_HAIR, 255, 220, 0, false);
-    // Cloth torso quad below neck (exercises 4-fabric cloth weave + collar AO + 6-shell wool/knit fur + SSSS cloth rejection)
-    add_quad(&mut lib.vertices, &mut lib.indices, &mut extras, &mut morph_headers, &mut morph_deltas, [0.0, 1.15, 0.0], [0.26, 0.22], HERO_ROLE_CLOTH, 255, 128, HERO_VFLAG_HD_BODY, false);
-    // Procedural 3D micro-groom strands covering ALL v4 groom kinds (`1..6`):
-    // kind=3 eyelash (v28..31), kind=1 flyaway (v32..35), kind=4 3D slanted stubble (v36..39),
-    // kind=5 3D layered scalp card (v40..43), kind=6 3D tear meniscus & pink caruncle (v44..47).
-    add_quad(&mut lib.vertices, &mut lib.indices, &mut extras, &mut morph_headers, &mut morph_deltas, [-0.07, 1.68, 0.05], [0.02, 0.01], HERO_ROLE_BROW_LASH, 3, 200, HERO_VFLAG_MICRO_GROOM, false);
-    add_quad(&mut lib.vertices, &mut lib.indices, &mut extras, &mut morph_headers, &mut morph_deltas, [0.0, 1.92, 0.02], [0.08, 0.04], HERO_ROLE_HAIR, 1, 210, HERO_VFLAG_MICRO_GROOM, false);
-    add_quad(&mut lib.vertices, &mut lib.indices, &mut extras, &mut morph_headers, &mut morph_deltas, [0.0, 1.44, 0.04], [0.04, 0.015], HERO_ROLE_BROW_LASH, 4, 190, HERO_VFLAG_MICRO_GROOM, false);
-    add_quad(&mut lib.vertices, &mut lib.indices, &mut extras, &mut morph_headers, &mut morph_deltas, [0.0, 1.86, 0.02], [0.16, 0.08], HERO_ROLE_HAIR, 5, 180, HERO_VFLAG_MICRO_GROOM, false);
-    add_quad(
-        &mut lib.vertices,
-        &mut lib.indices,
-        &mut extras,
-        &mut morph_headers,
-        &mut morph_deltas,
-        [-0.07, 1.64, 0.045],
-        [0.025, 0.005],
-        HERO_ROLE_CORNEA_IRIS,
-        6,
-        128,
-        HERO_VFLAG_CORNEA_SHELL | HERO_VFLAG_MICRO_GROOM,
-        false,
-    );
+fn source(lib: &Library) -> &eo_agents::people::HeroModelMeta {
+    let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+    let meta = lib.meta.hero_models.iter().find(|h| h.model == cast.models[0]).unwrap();
+    assert_eq!(lib.models[meta.model as usize].class, eo_agents::CLASS_PERSON);
+    assert_eq!(lib.meshes[meta.lod0_mesh as usize].base_vertex as u32, meta.base_vertex);
+    assert!(meta.has_morphs && meta.vertex_count > 48 && meta.face_tri_count > 0);
+    assert!(!cast.eye_overlay(meta.lod0_mesh).is_empty());
+    meta
+}
 
-    let hero_count = lib.indices.len() as u32 - hero_first;
-    lib.meshes.push(GpuMesh {
-        first_index: hero_first,
-        index_count: hero_count,
-        glass_first: lib.indices.len() as u32,
-        glass_count: 0,
-        base_vertex: hero_base,
-        pad: [0, 2, 0],
-    });
-    lib.models.push(GpuModel {
-        meshes: [1, 1, 1, NO_MESH],
-        center: [0.0, 1.6, 0.0],
-        radius: 0.9,
-        class: CLASS_PERSON,
-        skeleton: 0,
-        joints: 2,
+fn pose(meta: &eo_agents::people::HeroModelMeta, slot: u32, pos: [f32; 3]) -> HeroInstanceData {
+    let [x, y, z] = pos;
+    let flags = HERO_IFLAG_MORPHS | HERO_IFLAG_HAS_HD_BODY | people_hero::HERO_IFLAG_HD_HEAD
+        | (u32::from(meta.is_male) * HERO_IFLAG_IS_MALE)
+        | (u32::from(meta.skin_melanin) << HERO_IFLAG_MELANIN_SHIFT);
+    HeroInstanceData {
+        pos_scale: [x, y, z, 1.0],
+        rot: Quat::IDENTITY.to_array(),
+        mesh_slice: [meta.base_vertex, meta.vertex_count, 0, HERO_NO_INDEX],
+        rig_info: [slot, eo_agents::pose_pool::LIVE_POSE_JOINTS as u32, meta.hd_head_layer, flags],
+        eye_target: [0.0, meta.eye_left[1], 0.0, 0.0],
+        hair_tint: [meta.hair_rgb[0], meta.hair_rgb[1], meta.hair_rgb[2], 1.0],
         ..Default::default()
+    }
+}
+
+fn live_palette(slots: usize) -> Vec<[f32; 4]> {
+    let rows = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    rows.repeat(slots * HERO_MAX_JOINTS)
+}
+
+fn attach_cooked(ag: &agents::AgentsGpu, ctx: &GpuContext, lib: &Library) {
+    ag.attach_hero_static(&ctx.queue, lib, HeroStaticData {
+        hero_extra: &lib.hero_extra,
+        morph_headers: &lib.morph_headers,
+        morph_deltas: &lib.morph_deltas,
+        // The registered compressed maps belong to the original library.
+        hd_layers: &[],
     });
-    lib.meta.people_models = vec![1];
-    (lib, extras, morph_headers, morph_deltas)
+}
+
+fn read_skin(ctx: &GpuContext, out: &wgpu::Buffer, count: usize) -> Vec<HeroSkinnedVertex> {
+    let size = (count * std::mem::size_of::<HeroSkinnedVertex>()) as u64;
+    let staging = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("hero-morph-readback"),
+        size,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut enc = ctx.device.create_command_encoder(&Default::default());
+    enc.copy_buffer_to_buffer(out, 0, &staging, 0, size);
+    ctx.queue.submit([enc.finish()]);
+    let verts: Vec<HeroSkinnedVertex> = bytemuck::pod_collect_to_vec(&read_mapped(ctx, &staging).unwrap());
+    assert_eq!(verts.len(), count);
+    verts
+}
+
+fn assert_basis(verts: &[HeroSkinnedVertex]) {
+    for (idx, sv) in verts.iter().enumerate() {
+        let n = Vec3::from_slice(&sv.normal_root);
+        let t = Vec3::from_slice(&sv.tangent_sign);
+        assert!((n.length() - 1.0).abs() < 1e-3, "v{idx}: normal not unit ({n:?})");
+        assert!((t.length() - 1.0).abs() < 1e-3, "v{idx}: tangent not unit ({t:?})");
+        assert!(n.dot(t).abs() < 1e-3, "v{idx}: tangent not orthogonal to normal (dot={})", n.dot(t));
+        assert!(sv.head_local_ao.iter().all(|v| v.is_finite()));
+        assert!(sv.world_thick.iter().all(|v| v.is_finite()));
+    }
 }
 
 fn read_hdr_rgb(ctx: &GpuContext, r: &Renderer) -> Vec<[f32; 3]> {
@@ -287,6 +198,7 @@ fn all_hero_shaders_validate_with_naga_in_all_feature_modes() {
             for (name, src) in [
                 ("people_skin_morph", &srcs.morph),
                 ("people_hero_ground_bounce", &srcs.ground_bounce),
+                ("people_hero_velocity", &srcs.velocity),
                 ("people_hero_skin", &srcs.skin),
                 ("people_hero_eye", &srcs.eye),
                 ("people_hero_hair", &srcs.hair),
@@ -311,6 +223,10 @@ fn all_hero_shaders_validate_with_naga_in_all_feature_modes() {
 /// in both single-sample TAA mode and 4x MSAA Alpha-to-Coverage mode!
 #[test]
 fn metal_compiles_people_hero_alongside_heavy_agents_draw_without_abort() {
+    let Some(lib) = installed_actor(true, true) else { return };
+    let meta = source(&lib);
+    let sedan = lib.model("sedan").expect("installed vehicle");
+    assert_eq!(lib.models[sedan as usize].class, eo_agents::CLASS_VEHICLE);
     let ctx = ctx();
     let heavy_look = ShaderFeatures {
         car_materials: true,
@@ -348,16 +264,11 @@ fn metal_compiles_people_hero_alongside_heavy_agents_draw_without_abort() {
             r.look.set_options(&ctx.device, opts);
             r.look.set_time_of_day(15.0);
 
-            let (lib, extras, mh, md) = synthetic_hero_library();
             r.attach_agents(&ctx, &lib).unwrap();
             let ag = r.agents.get().unwrap();
             ag.enable_bores();
             assert!(ag.hero().is_some(), "Hero renderer must initialize when HeroPeopleFeatures::ALL");
-            ag.attach_hero_static(
-                &ctx.queue,
-                &lib,
-                HeroStaticData { hero_extra: &extras, morph_headers: &mh, morph_deltas: &md, hd_layers: &[] },
-            );
+            attach_cooked(ag, &ctx, &lib);
 
             // Also compile a 4x MSAA AgentsGpu + PeopleHeroGpu (Alpha-to-Coverage hair fringe + MSAA SSSS mask)
             // directly against the same heavy LookGpu to prove zero Metal aborts in MSAA mode too!
@@ -365,45 +276,20 @@ fn metal_compiles_people_hero_alongside_heavy_agents_draw_without_abort() {
             assert!(ag_msaa.hero().is_some(), "4x MSAA Hero renderer must initialize");
             ag_msaa.enable_bores();
 
-            // Upload 1 crowd car + 1 hero character claimed in camera view
             let crowd_agents = [
-                GpuAgent { pos: [3.0, 0.0, -5.0], model: 0, rot: Quat::IDENTITY.to_array(), color: 0xff2244aa, scale: 1.0, ..Default::default() },
-                GpuAgent { pos: [0.0, 0.0, -1.8], model: 1, rot: Quat::IDENTITY.to_array(), color: 0xffffffff, scale: 1.0, ..Default::default() },
+                GpuAgent { pos: [3.0, 0.0, -5.0], model: sedan, rot: Quat::IDENTITY.to_array(), color: 0xff2244aa, scale: 1.0, ..Default::default() },
+                GpuAgent { pos: [0.0, 0.0, -1.8], model: meta.model, rot: Quat::IDENTITY.to_array(), color: 0xffffffff, scale: 1.0, ..Default::default() },
             ];
-            let hero_base = lib.meshes[1].base_vertex as u32;
-            let hero_inst = HeroInstanceData {
-                pos_scale: [0.0, 0.0, -1.8, 1.0],
-                rot: Quat::IDENTITY.to_array(),
-                mesh_slice: [hero_base, 48, 0, 1],
-                rig_info: [
-                    0,
-                    2,
-                    HERO_NO_INDEX,
-                    HERO_IFLAG_MORPHS
-                        | HERO_IFLAG_IS_MALE
-                        | HERO_IFLAG_HAS_HD_BODY
-                        | HERO_IFLAG_STUBBLE
-                        | HERO_IFLAG_FRECKLES
-                        | (2 << 4)
-                        | (3 << HERO_CLOTH_KIND_SHIFT)
-                        | (2 << HERO_AGE_SHIFT)
-                        | (160 << HERO_IFLAG_MELANIN_SHIFT),
-                ],
-                physiology: [0.65, 0.45, 0.5, 0.3],
-                eye_target: [0.0, 1.65, 0.0, 0.0],
-                hair_dynamics: [0.1, 0.0, 0.0, 0.15],
-                hair_tint: [0.35, 0.22, 0.12, 0.0],
-            };
+            let mut hero_inst = pose(meta, 0, crowd_agents[1].pos);
+            hero_inst.mesh_slice[3] = 1;
+            hero_inst.physiology = [0.65, 0.45, 0.5, 0.3];
+            hero_inst.hair_dynamics = [0.1, 0.0, 0.0, 0.15];
             let mut weights = vec![0.0f32; HERO_MORPH_WEIGHTS];
-            weights[5] = 0.8;
-            let mut live_bones = vec![[0.0f32; 4]; HERO_MAX_JOINTS * 3];
-            for j in 0..HERO_MAX_JOINTS {
-                live_bones[j * 3] = [1.0, 0.0, 0.0, 0.0];
-                live_bones[j * 3 + 1] = [0.0, 1.0, 0.0, 0.0];
-                live_bones[j * 3 + 2] = [0.0, 0.0, 1.0, 0.0];
-            }
+            weights[23] = 0.8;
+            let live_bones = live_palette(1);
             let (nc, nh) = ag.upload_with_heroes(&ctx.queue, &crowd_agents, HeroFrameUpload { instances: &[hero_inst], morph_weights: &weights, live_bones: &live_bones, strand_instances: &[] });
             assert_eq!((nc, nh), (2, 1));
+            assert_eq!(ag.hero().unwrap().claimed_agent_indices(), [1]);
 
             let out = ctx.device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -450,95 +336,288 @@ fn zero_cost_bypass_when_hero_features_off() {
             let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
             quad_slab(&mut v, &mut i, &mut o);
             let r = Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
-            let (lib, _, _, _) = synthetic_hero_library();
+            let lib = Library::default();
+            assert!(lib.meta.hero_models.is_empty() && lib.meta.people_models.is_empty());
             r.attach_agents(&ctx, &lib).unwrap();
             let ag = r.agents.get().unwrap();
             assert!(ag.hero().is_none(), "Hero renderer must be completely absent on medium/NONE");
             assert!(r.hero_probe().is_none(), "Hero 64x64 street probe must be absent on medium/NONE");
             let n = ag.upload_heroes(&ctx.queue, HeroFrameUpload::default());
             assert_eq!(n, 0);
+            assert_eq!(ag.upload_with_heroes(&ctx.queue, &[], HeroFrameUpload::default()), (0, 0));
+
+            if let Some(lib) = installed_actor(false, false) {
+                let meta = source(&lib);
+                let off = r.agents_set(&ctx, &lib, 0).unwrap();
+                assert!(off.hero().is_none());
+                let inst = pose(meta, 0, [0.0, 0.0, -1.8]);
+                assert_eq!(off.upload_heroes(&ctx.queue, HeroFrameUpload {
+                    instances: &[inst], ..Default::default()
+                }), 0);
+            }
+        });
+        // Missing people bypass the hero mesh allocator even when the
+        // renderer-level probe has been requested.
+        people_hero::with_hero_features(HeroPeopleFeatures::ALL, || {
+            let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
+            quad_slab(&mut v, &mut i, &mut o);
+            let r = Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+            r.attach_agents(&ctx, &Library::default()).unwrap();
+            let ag = r.agents.get().unwrap();
+            assert!(ag.hero().is_none());
+            assert_eq!(ag.upload_heroes(&ctx.queue, HeroFrameUpload::default()), 0);
         });
     });
 }
 
-/// 4. GPU compute morph + live 4-bone skinning readback: verifies exact fp16 morph
-/// displacement, rigid world transform, unit normal, orthonormal tangent (`dot(N, T) ~ 0`),
-/// and preserved local thickness.
+// Exercise the unchanged production compute entry point without a model,
+// atlas, index buffer, camera or render pass. These scalar input records test
+// the wire format, not character geometry. The four-joint record and
+// the live override deliberately have different translations.
+#[test]
+fn hero_skinning_numeric_contract_without_packs() {
+    use wgpu::util::DeviceExt;
+    let ctx = ctx();
+    let d = &ctx.device;
+    let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("packed hero compute contract"),
+        source: wgpu::ShaderSource::Wgsl(people_hero::hero_shader_sources(HeroPeopleFeatures::ALL, false).morph.into()),
+    });
+    let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("hero compute contract"),
+        layout: None,
+        module: &module,
+        entry_point: Some("hero_skin_morph"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    const SLOTS: usize = 16;
+    const COUNT: usize = 48;
+    const TOTAL: usize = SLOTS * COUNT;
+    assert_eq!(HERO_MORPH_WEIGHTS, 68);
+    assert_eq!(HERO_MAX_JOINTS, 128);
+    assert_eq!(std::mem::size_of::<HeroVertexExtra>(), 16);
+    assert_eq!(std::mem::size_of::<HeroMorphHeader>(), 8);
+    assert_eq!(std::mem::size_of::<HeroInstanceData>(), 128);
+    assert_eq!(std::mem::size_of::<HeroSkinnedVertex>(), 80);
+    let dispatch = [16u32, TOTAL as u32, 3, 0, 26, 12, 0, 9, 0, 0, 0, 0];
+    let mut raw = [[0u32; 8]; COUNT];
+    let mut extra = [HeroVertexExtra {
+        tangent: [127, 0, 0, 127], attrs: [110, 123, 180, 0x11],
+        hd_uv: [32768, 16384], morph_vertex: HERO_NO_INDEX,
+    }; COUNT];
+    for record in &mut raw {
+        *record = [
+            0.125f32.to_bits(), 1.5f32.to_bits(), 0.25f32.to_bits(), 0x007f_0000,
+            0x1000_2000, 0x0302_0100, 255, 1 << 24,
+        ];
+    }
+    let mut jobs = Vec::new();
+    let mut instances = Vec::new();
+    let mut weights = vec![0.0f32; SLOTS * HERO_MORPH_WEIGHTS];
+    let mut bones = live_palette(SLOTS);
+    let rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    for slot in 0..SLOTS {
+        let i = slot as u32;
+        let start = i * COUNT as u32;
+        jobs.push([i, 0, start, COUNT as u32, 0, 0, 0, 0, 0, 0, 0, 0]);
+        instances.push(HeroInstanceData {
+            pos_scale: [2.0, 1.0, -3.0, 1.0],
+            rot: rotation.to_array(),
+            mesh_slice: [0, COUNT as u32, start, HERO_NO_INDEX],
+            rig_info: [
+                i, 55, people_hero::pack_hd_layer(i % 12, Some((i + 10) % 26)),
+                HERO_IFLAG_MORPHS | HERO_IFLAG_HAS_HD_BODY | eo_agents::HERO_FLAG_KNEES,
+            ],
+            ..Default::default()
+        });
+        let offset = slot * HERO_MORPH_WEIGHTS;
+        weights[offset + 5] = 1.0;
+        weights[offset + 66] = 0.5;
+        weights[offset + 67] = 1.0; // Reserved padding must never be sampled.
+        for (j, x) in [0.2, 0.1, -0.1, -0.2].into_iter().enumerate() {
+            bones[(slot * HERO_MAX_JOINTS + j) * 3][3] = x + slot as f32 * 0.01;
+        }
+    }
+    let delta = |k| people_hero::make_morph_delta(k, [0.0, 0.05, 0.0], [0.1, 0.0, 0.0]);
+    let deltas = [delta(5), delta(66), delta(67), delta(0x8000 | (5 << 8) | 66), delta(0x8000 | (66 << 8) | 66)];
+    let headers = [
+        HeroMorphHeader { delta_offset: 0, delta_count: 1 },
+        HeroMorphHeader { delta_offset: 1, delta_count: 2 },
+        HeroMorphHeader { delta_offset: 3, delta_count: 2 },
+        // A high-bit override is outside the sparse expression row count.
+        HeroMorphHeader { delta_offset: 0x0302_0100, delta_count: 0x3f40_4040 },
+    ];
+    for (i, row) in [0, 1, 2, 0x8000_0003].into_iter().enumerate() {
+        extra[i].morph_vertex = row;
+    }
+    raw[4][6] = 0x3f40_4040;
+    extra[24].attrs = [150, 0, 180, 0x59];
+    for (i, kind) in [(28, 3), (32, 1), (36, 2), (40, 66), (44, 67), (45, 8)] {
+        extra[i].attrs = [kind, 128, 180, if matches!(kind, 1 | 8) { 0x86 } else { 0x87 }];
+    }
+    extra[46].attrs = [155, 0, 180, 0x75];
+    extra[47].attrs = [153, 0, 180, 0x75];
+
+    let data: [&[u8]; 10] = [
+        bytemuck::cast_slice(&dispatch), bytemuck::cast_slice(&raw), bytemuck::cast_slice(&extra),
+        bytemuck::cast_slice(&headers), bytemuck::cast_slice(&deltas), bytemuck::cast_slice(&instances),
+        bytemuck::cast_slice(&weights), bytemuck::cast_slice(&bones),
+        bytemuck::cast_slice(&[[0.0f32; 4]; 3]), bytemuck::cast_slice(&jobs),
+    ];
+    let mut buffers: Vec<_> = data.iter().enumerate().map(|(i, bytes)| {
+        let usage = if i == 0 { wgpu::BufferUsages::UNIFORM } else { wgpu::BufferUsages::STORAGE };
+        d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytes, usage })
+    }).collect();
+    buffers.push(d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("numeric skin output"),
+        size: (TOTAL * std::mem::size_of::<HeroSkinnedVertex>()) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    }));
+    let entries: Vec<_> = buffers.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry {
+        binding: i as u32, resource: b.as_entire_binding(),
+    }).collect();
+    let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None, layout: &pipe.get_bind_group_layout(0), entries: &entries,
+    });
+    let mut enc = d.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipe);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups((TOTAL as u32).div_ceil(64), 1, 1);
+    }
+    ctx.queue.submit([enc.finish()]);
+    let verts = read_skin(&ctx, &buffers[10], TOTAL);
+    assert_eq!(verts.len(), 16 * 48);
+    assert_basis(&verts);
+    for (slot, row) in verts.chunks_exact(COUNT).enumerate() {
+        let skin = slot as u32 % 12;
+        let body = (slot as u32 + 10) % 26;
+        assert_eq!(row[0].hero_aux & 0xffff, slot as u32);
+        assert_eq!((row[0].packed_tag >> 20) & 7, 1);
+        assert_eq!((row[24].packed_tag >> 20) & 7, 5);
+        assert_eq!(row[0].hero_aux >> 16, skin);
+        assert_eq!(row[24].hero_aux >> 16, body);
+        for (i, sv) in row.iter().enumerate() {
+            let shift = if matches!(i, 3 | 4) { 0.2 / 255.0 } else { 0.2 };
+            let weight = match i { 0 => 1.0, 1 => 0.5, 2 => 1.5, _ => 0.0 };
+            let expected = Vec3::new(2.0, 1.0, -3.0)
+                + rotation * Vec3::new(0.125 + shift + slot as f32 * 0.01, 1.5 + weight * 0.05, 0.25);
+            let got = Vec3::from_slice(&sv.world_thick);
+            assert!((got - expected).length() < 2e-3, "slot {slot}, record {i}, expected {expected:?}, got {got:?}");
+            let normal = rotation * Vec3::new(weight * 0.1, 0.0, 1.0).normalize();
+            assert!((Vec3::from_slice(&sv.normal_root) - normal).length() < 1e-3);
+            assert_eq!(sv.hero_aux & 0xffff, slot as u32);
+            assert_eq!(sv.hero_aux >> 16, if matches!(i, 24 | 46 | 47) { body } else { skin });
+            assert_eq!((sv.packed_tag >> 16) & 15, u32::from(extra[i].attrs[3] & 15));
+            assert_eq!(sv.packed_tag >> 24, 180);
+            let expected_uv = [32768.0 / 65535.0, 16384.0 / 65535.0];
+            assert!(sv.uv.into_iter().zip(expected_uv).all(|(v, e)| (v - e).abs() < 1e-6));
+        }
+        assert!((row[0].world_thick[3] - 110.0 / 255.0).abs() < 1e-3);
+        assert!((row[0].head_local_ao[3] - 180.0 / 255.0).abs() < 1e-3);
+        for (i, expected) in [(28, 5.0), (32, 3.0), (36, 4.0), (40, 68.0), (44, 69.0), (45, 10.0)] {
+            assert!((row[i].world_thick[3] - expected).abs() < 1e-3, "groom {i}");
+        }
+        for (i, marker) in [(46, 155.0), (47, 153.0)] {
+            assert!((row[i].world_thick[3] - marker / 255.0).abs() < 1e-3);
+            assert_eq!((row[i].packed_tag >> 20) & 7, 7);
+        }
+    }
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        panic!("numeric hero compute validation error: {e}");
+    }
+}
+
+/// Compare the installed facial control against decoded sparse deltas,
+/// then verify the tangent frame and source tags for every skinned vertex.
 #[test]
 fn gpu_morph_and_live_skinning_outputs_morphed_positions_and_orthonormal_tangents() {
+    let Some(lib) = installed_actor(false, false) else { return };
+    let meta = source(&lib);
     let ctx = ctx();
     look::with_shader_features(ShaderFeatures::NONE, || {
-        people_hero::with_hero_features(HeroPeopleFeatures { morphs: true, live_pose: true, ..HeroPeopleFeatures::NONE }, || {
+        // An imported hero can only be claimed with its hair pass present.
+        let features = HeroPeopleFeatures { morphs: true, live_pose: true, hair_hq: true, ..HeroPeopleFeatures::NONE };
+        people_hero::with_hero_features(features, || {
             let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
             quad_slab(&mut v, &mut i, &mut o);
             let r = Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
-            let (lib, extras, mh, md) = synthetic_hero_library();
             r.attach_agents(&ctx, &lib).unwrap();
             let ag = r.agents.get().unwrap();
-            ag.attach_hero_static(&ctx.queue, &lib, HeroStaticData { hero_extra: &extras, morph_headers: &mh, morph_deltas: &md, hd_layers: &[] });
+            attach_cooked(ag, &ctx, &lib);
 
-            // Rotate hero 90 deg about Y and translate to (2, 1, -3), with morph shape 5 weight = 1.0 (+0.05 in Y)
+            let mut inst = pose(meta, 0, [2.0, 1.0, -3.0]);
             let rot = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
-            let hero_base = lib.meshes[1].base_vertex as u32;
-            let inst = HeroInstanceData {
-                pos_scale: [2.0, 1.0, -3.0, 1.0],
-                rot: rot.to_array(),
-                mesh_slice: [hero_base, 48, 0, HERO_NO_INDEX],
-                rig_info: [0, 2, HERO_NO_INDEX, HERO_IFLAG_MORPHS],
-                ..Default::default()
-            };
-            let mut weights = vec![0.0f32; HERO_MORPH_WEIGHTS];
-            weights[5] = 1.0; // delta_pos = (0, +0.05, 0), delta_nrm = (+0.1, 0, 0)
-            // Joint 0 shifts +0.2 in X in bind space
-            let mut live_bones = vec![[0.0f32; 4]; HERO_MAX_JOINTS * 3];
-            for j in 0..HERO_MAX_JOINTS {
-                live_bones[j * 3] = [1.0, 0.0, 0.0, if j == 0 { 0.2 } else { 0.0 }];
-                live_bones[j * 3 + 1] = [0.0, 1.0, 0.0, 0.0];
-                live_bones[j * 3 + 2] = [0.0, 0.0, 1.0, 0.0];
+            inst.rot = rot.to_array();
+            let base = meta.base_vertex as usize;
+            let extras = &lib.hero_extra[base..base + meta.vertex_count as usize];
+            // Select an actual sparse facial control from this export. The
+            // numeric test separately fixes the old shape-5 fp16 sample.
+            let (index, shape, delta) = extras.iter().enumerate().filter_map(|(i, ex)| {
+                if ex.attrs[3] != 0x11 || ex.morph_vertex == HERO_NO_INDEX { return None; }
+                let h = lib.morph_headers[ex.morph_vertex as usize];
+                let start = h.delta_offset as usize;
+                let row = &lib.morph_deltas[start..start + h.delta_count as usize];
+                row.iter().find_map(|&d| {
+                    let (shape, dp, _) = eo_agents::morphs::unpack_morph_delta(d);
+                    (usize::from(shape) < eo_agents::HERO_MORPH_COUNT && dp.length() > 0.003)
+                        .then_some((i, usize::from(shape), dp))
+                })
+            }).next().expect("measured facial displacement");
+            let mut weights = vec![0.0; HERO_MORPH_WEIGHTS];
+            weights[shape] = 1.0;
+            let mut live_bones = live_palette(1);
+            for (j, rows) in live_bones.chunks_exact_mut(3).enumerate() {
+                rows[0][3] = if j == 0 { 0.2 } else { j as f32 * 0.001 };
             }
-            assert_eq!(ag.upload_heroes(&ctx.queue, HeroFrameUpload { instances: &[inst], morph_weights: &weights, live_bones: &live_bones, strand_instances: &[] }), 1);
-
+            assert_eq!(ag.upload_heroes(&ctx.queue, HeroFrameUpload {
+                instances: &[inst], morph_weights: &weights, live_bones: &live_bones, strand_instances: &[],
+            }), 1);
+            let gpu = ag.hero().unwrap();
+            let (_, uploaded) = gpu.uploaded_mesh(meta.base_vertex).unwrap();
             let mut enc = ctx.device.create_command_encoder(&Default::default());
-            ag.hero().unwrap().encode_morph(&mut enc);
-            let read_bytes = (48 * std::mem::size_of::<HeroSkinnedVertex>()) as u64;
-            let staging = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("hero-morph-readback"),
-                size: read_bytes,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            enc.copy_buffer_to_buffer(ag.hero().unwrap().skinned_vertex_buffer(), 0, &staging, 0, read_bytes);
+            gpu.encode_morph(&mut enc);
             ctx.queue.submit([enc.finish()]);
+            let verts = read_skin(&ctx, gpu.skinned_vertex_buffer(), uploaded.mesh_slice[1] as usize);
+            assert!(verts.len() > 48 && index < verts.len());
+            assert_basis(&verts);
 
-            let verts: Vec<HeroSkinnedVertex> = bytemuck::pod_collect_to_vec(&read_mapped(&ctx, &staging).unwrap());
-            assert_eq!(verts.len(), 48);
+            let vertex = lib.vertices[base + index];
+            let shift: f32 = vertex.joints.iter().zip(vertex.weights)
+                .map(|(&j, w)| live_bones[j as usize * 3][3] * f32::from(w) / 255.0).sum();
+            let expected = Vec3::new(2.0, 1.0, -3.0) + rot * (Vec3::from(vertex.pos) + delta + Vec3::X * shift);
+            let got = Vec3::from_slice(&verts[index].world_thick);
+            assert!((got - expected).length() < 2e-3, "expected {expected:?}, got {got:?}");
 
-            // Verify vertex 0 (morphed face skin vertex)
-            let base_p = Vec3::from(lib.vertices[hero_base as usize].pos);
-            let morphed_skinned = base_p + Vec3::new(0.2, 0.05, 0.0);
-            let expected_world = Vec3::new(2.0, 1.0, -3.0) + rot * morphed_skinned;
-            let got_world = Vec3::new(verts[0].world_thick[0], verts[0].world_thick[1], verts[0].world_thick[2]);
-            assert!((got_world - expected_world).length() < 2e-3, "expected {expected_world:?}, got {got_world:?}");
-
-            // Thickness (110 / 255) & baked 3D cavity AO (180 / 255) + finite 3D head-local coords passed through accurately
-            assert!((verts[0].world_thick[3] - 110.0 / 255.0).abs() < 1e-3);
-            assert!((verts[0].head_local_ao[3] - 180.0 / 255.0).abs() < 1e-3);
-            assert!(verts[0].head_local_ao.iter().all(|v| v.is_finite()));
-            // Micro-groom kinds pack `2.0 + kind` in world_thick.w (3=eyelash->5, 1=flyaway->3, 4=stubble->6, 5=scalp->7, 6=tear->8)
-            assert!((verts[28].world_thick[3] - 5.0).abs() < 1e-3, "expected eyelash groom tag 5.0, got {}", verts[28].world_thick[3]);
-            assert!((verts[32].world_thick[3] - 3.0).abs() < 1e-3, "expected flyaway groom tag 3.0, got {}", verts[32].world_thick[3]);
-            assert!((verts[36].world_thick[3] - 6.0).abs() < 1e-3, "expected stubble groom tag 6.0, got {}", verts[36].world_thick[3]);
-            assert!((verts[40].world_thick[3] - 7.0).abs() < 1e-3, "expected scalp-card groom tag 7.0, got {}", verts[40].world_thick[3]);
-            assert!((verts[44].world_thick[3] - 8.0).abs() < 1e-3, "expected tear-meniscus groom tag 8.0, got {}", verts[44].world_thick[3]);
-
-            // Every vertex must have finite unit normal and strictly orthonormal unit tangent
-            for (idx, sv) in verts.iter().enumerate() {
-                let n = Vec3::new(sv.normal_root[0], sv.normal_root[1], sv.normal_root[2]);
-                let t = Vec3::new(sv.tangent_sign[0], sv.tangent_sign[1], sv.tangent_sign[2]);
-                assert!((n.length() - 1.0).abs() < 1e-3, "v{idx}: normal not unit ({n:?})");
-                assert!((t.length() - 1.0).abs() < 1e-3, "v{idx}: tangent not unit ({t:?})");
-                assert!(n.dot(t).abs() < 1e-3, "v{idx}: tangent not orthogonal to normal (dot={})", n.dot(t));
+            let mut kinds = std::collections::BTreeSet::new();
+            let mut shells = std::collections::BTreeSet::new();
+            for (i, (sv, ex)) in verts.iter().zip(extras).enumerate() {
+                let [marker, _, ao, role] = ex.attrs;
+                let thickness = if role & people_hero::HERO_VFLAG_MICRO_GROOM != 0 {
+                    kinds.insert(marker);
+                    2.0 + f32::from(marker)
+                } else {
+                    f32::from(marker) / 255.0
+                };
+                assert!((sv.world_thick[3] - thickness).abs() < 1e-3, "vertex {i}: thickness");
+                if role == 0x11 && matches!(marker, 154 | 157 | 158) {
+                    assert!((sv.head_local_ao[3] - f32::from(ao) / 255.0).abs() < 1e-3);
+                }
+                if role == 0x75 {
+                    shells.insert(marker);
+                    assert_eq!((sv.packed_tag >> 20) & 7, 2);
+                }
+                if matches!(role, 0x54 | 0x55) && marker == 156 {
+                    assert_eq!(sv.head_local_ao[3], 1.0);
+                    assert_eq!((sv.packed_tag >> 20) & 7, 0);
+                }
             }
+            assert_eq!(shells, [153, 155].into_iter().collect());
+            assert!(kinds.contains(&1) && kinds.contains(&66) && kinds.contains(&67), "source brow/lash tags: {kinds:?}");
         });
     });
 }
@@ -747,7 +826,14 @@ fn eohair_parser_roundtrip_and_distance_lod_thinning() {
 /// and `--portrait-dof` focus lock simultaneously with ZERO validation errors and finite HDR output!
 #[test]
 fn phase1_gpu_strands_probe_and_portrait_dof_run_cleanly_on_metal() {
-    use eo_render::people_strands::{EoHairStrand, HeroStrandInstance, STRAND_KIND_SCALP, StrandGroomInput};
+    use eo_render::people_strands::{HeroStrandInstance, STRAND_KIND_SCALP};
+    let Some(lib) = installed_actor(false, true) else { return };
+    let meta = source(&lib);
+    let groom = &lib.strand_grooms[meta.default_grooms[0] as usize];
+    assert_eq!(groom.kind, STRAND_KIND_SCALP);
+    assert_ne!(groom.flags & 2, 0);
+    assert!(groom.strands.len() >= 4);
+    assert_eq!(groom.verts_per_strand, 16);
 
     let ctx = ctx();
     let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -767,71 +853,23 @@ fn phase1_gpu_strands_probe_and_portrait_dof_run_cleanly_on_metal() {
             let r = Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
             assert!(r.hero_probe().is_some(), "HeroProbeGpu must be constructed when hero_probe=true");
 
-            let (lib, extras, mh, md) = synthetic_hero_library();
             r.attach_agents(&ctx, &lib).unwrap();
             let ag = r.agents.get().unwrap();
-            ag.attach_hero_static(&ctx.queue, &lib, HeroStaticData { hero_extra: &extras, morph_headers: &mh, morph_deltas: &md, hd_layers: &[] });
-
-            // Upload a synthetic 4-strand scalp groom anchored on triangle 0 of the hero mesh (`prim 0`)
-            let groom = StrandGroomInput {
-                kind: STRAND_KIND_SCALP,
-                flags: 1,
-                verts_per_strand: 4,
-                default_color_lin: [0.16, 0.10, 0.06],
-                strands: (0..4)
-                    .map(|k| EoHairStrand {
-                        tri_idx: 0,
-                        bary_u: 0.2 + 0.15 * k as f32,
-                        bary_v: 0.2,
-                        root_radius: 0.00022,
-                        tip_radius: 0.00006,
-                        stiffness: 0.45,
-                        clump_seed_mel: 0x80_00_0000 | ((k as u32 * 37) << 16) | (k as u32),
-                        lod_priority: k as f32 / 4.0,
-                    })
-                    .collect(),
-                control_verts: (0..16)
-                    .map(|idx| {
-                        let t = (idx % 4) as f32 / 3.0;
-                        [0.0, -0.05 * t, 0.02 * t, t]
-                    })
-                    .collect(),
-            };
-            ag.upload_strand_grooms(&[groom]);
+            attach_cooked(ag, &ctx, &lib);
+            ag.upload_hero_strand_grooms(&lib.strand_grooms);
             assert_eq!(ag.hero().unwrap().strands().unwrap().groom_count(), 1);
-
-            let hero_mesh = lib.meshes[1];
-            let hero_base = hero_mesh.base_vertex as u32;
-            let hero_inst = HeroInstanceData {
-                pos_scale: [0.0, 0.0, -1.6, 1.0],
-                rot: [0.0, 0.0, 0.0, 1.0],
-                mesh_slice: [hero_base, 48, 0, HERO_NO_INDEX],
-                rig_info: [
-                    0,
-                    2,
-                    HERO_NO_INDEX,
-                    HERO_IFLAG_MORPHS | (140 << HERO_IFLAG_MELANIN_SHIFT),
-                ],
-                physiology: [0.15, 0.40, 0.35, 0.25],
-                eye_target: [0.0, 1.62, 0.0, 0.0],
-                hair_dynamics: [0.05, 0.0, 0.0, 0.1],
-                hair_tint: [0.18, 0.11, 0.07, 1.0],
-            };
+            let mut hero_inst = pose(meta, 0, [0.0, 0.0, -1.6]);
+            hero_inst.hair_dynamics = [0.05, 0.0, 0.0, 0.1];
             let strand_inst = HeroStrandInstance {
                 hero_slot: 0,
-                groom_id: 0,
-                face_first_index: hero_mesh.first_index,
+                groom_id: meta.default_grooms[0],
+                face_first_index: meta.face_first_index,
                 flags: STRAND_KIND_SCALP,
-                color_tint: [0.18, 0.11, 0.07, 1.0],
+                color_tint: hero_inst.hair_tint,
             };
             let mut weights = vec![0.0f32; HERO_MORPH_WEIGHTS];
-            weights[67] = 0.6; // contralateral SCM neck tension
-            let mut live_bones = vec![[0.0f32; 4]; HERO_MAX_JOINTS * 3];
-            for j in 0..HERO_MAX_JOINTS {
-                live_bones[j * 3] = [1.0, 0.0, 0.0, 0.0];
-                live_bones[j * 3 + 1] = [0.0, 1.0, 0.0, 0.0];
-                live_bones[j * 3 + 2] = [0.0, 0.0, 1.0, 0.0];
-            }
+            weights[67] = 0.6; // Reserved padding, deliberately nonzero.
+            let live_bones = live_palette(1);
             assert_eq!(
                 ag.upload_heroes(
                     &ctx.queue,
@@ -860,6 +898,8 @@ fn phase1_gpu_strands_probe_and_portrait_dof_run_cleanly_on_metal() {
             let targets = Targets::new(&ctx.device, W, H, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
             let cam = Camera::new(Vec3::new(0.0, 1.62, 0.0), 0.0, 0.0, W as f32 / H as f32);
 
+            let mut cam = cam;
+            cam.fov_y_deg = 24.0; // Keep the full registered attachment mesh during walking.
             // Frames 1-5: the hero probe's cold-start capture, one face a frame (people_hero_probe.rs).
             for _ in 0..5 {
                 r.update(&ctx.queue, &cam);
@@ -872,8 +912,12 @@ fn phase1_gpu_strands_probe_and_portrait_dof_run_cleanly_on_metal() {
             r.update(&ctx.queue, &cam);
             let mut enc = ctx.device.create_command_encoder(&Default::default());
             r.encode(&mut enc, &ov, None, &targets.depth, None);
-            // Read back simulated 16 strand vertices (4 strands x 4 verts x 32 B) AND probe SH9 (10 x 16 B)
-            let strand_bytes = (16 * 32) as u64;
+            // Four measured strands, each with its complete 16-knot profile.
+            let active = ag.hero().unwrap().strands().unwrap().active_job_strands();
+            assert_eq!(active.len(), 1);
+            assert!(active[0].1 >= 4);
+            let knots = groom.verts_per_strand as usize;
+            let strand_bytes = (4 * knots * 32) as u64;
             let strand_st = ctx.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("strand-readback"),
                 size: strand_bytes,
@@ -897,8 +941,8 @@ fn phase1_gpu_strands_probe_and_portrait_dof_run_cleanly_on_metal() {
             assert!(sh_words.iter().all(|v| v.iter().all(|x| x.is_finite())), "SH9 bands must be finite: {sh_words:?}");
 
             let lv: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&read_mapped(&ctx, &strand_st).unwrap());
-            assert_eq!(lv.len(), 32); // 16 verts x 2 vec4s (pos_r, tan_t)
-            for k in 0..16 {
+            assert_eq!(lv.len(), 4 * knots * 2);
+            for k in 0..4 * knots {
                 let pos_r = lv[k * 2];
                 let tan_t = lv[k * 2 + 1];
                 assert!(pos_r.iter().all(|x| x.is_finite()) && pos_r[3] > 0.0, "strand v{k} invalid pos_r={pos_r:?}");
@@ -907,11 +951,23 @@ fn phase1_gpu_strands_probe_and_portrait_dof_run_cleanly_on_metal() {
                 assert!((tlen - 1.0).abs() < 1e-2, "strand v{k} non-unit tangent len={tlen}");
             }
 
+            for (k, strand) in groom.strands.iter().take(4).enumerate() {
+                let first = (meta.face_first_index + 3 * strand.tri_idx) as usize;
+                let p = [0, 1, 2].map(|i| {
+                    let vi = meta.base_vertex as usize + lib.indices[first + i] as usize;
+                    Vec3::from(lib.vertices[vi].pos)
+                });
+                let expected = p[0] * strand.bary_u + p[1] * strand.bary_v
+                    + p[2] * (1.0 - strand.bary_u - strand.bary_v) + Vec3::from_slice(&hero_inst.pos_scale);
+                let got = Vec3::from_slice(&lv[2 * k * knots]);
+                assert!((got - expected).length() < 1e-3, "scalp root {k}: {got:?} vs {expected:?}");
+            }
+
             // Walking locomotion regression check (1.2 m/s, 6 steps x 0.04 m = +0.24 m, well below
             // the 0.35 m teleport snap guard): strand roots must track skull with 0.0 mm lag and
             // tips must stay within <= 20 mm of rigid rest (prevents world-space floating hair lag!).
             let root_t0 = Vec3::new(lv[0][0], lv[0][1], lv[0][2]);
-            let tip_t0 = Vec3::new(lv[6][0], lv[6][1], lv[6][2]);
+            let tip_t0 = Vec3::from_slice(&lv[2 * (knots - 1)]);
             let mut walk_inst = hero_inst;
             for step in 1..=6 {
                 walk_inst.pos_scale[0] = 0.04 * step as f32;
@@ -935,7 +991,7 @@ fn phase1_gpu_strands_probe_and_portrait_dof_run_cleanly_on_metal() {
             }
             let lv_walk: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&read_mapped(&ctx, &strand_st).unwrap());
             let root_t6 = Vec3::new(lv_walk[0][0], lv_walk[0][1], lv_walk[0][2]);
-            let tip_t6 = Vec3::new(lv_walk[6][0], lv_walk[6][1], lv_walk[6][2]);
+            let tip_t6 = Vec3::from_slice(&lv_walk[2 * (knots - 1)]);
             let walk_disp = Vec3::new(0.24, 0.0, 0.0);
             let root_err = (root_t6 - (root_t0 + walk_disp)).length();
             let tip_err = (tip_t6 - (tip_t0 + walk_disp)).length();
@@ -960,6 +1016,23 @@ fn phase2_hd_layer_packing_bc_res_inference_and_fair_strand_budget() {
         STRAND_KIND_BEARD, STRAND_KIND_EYEBROW, STRAND_KIND_EYELASH, STRAND_KIND_SCALP, STRAND_SIM_VERT_CAP,
         allocate_fair_strand_budgets,
     };
+
+    let (catalog, slots) = strand_schedule();
+    assert_eq!(catalog.len(), 38);
+    assert_eq!(slots.len(), 64);
+    let demands: Vec<_> = slots.iter().map(|&(slot, id)| {
+        let (kind, n, knots) = catalog[id as usize];
+        let x = -5.625 + 0.75 * slot as f32;
+        let dist = Vec3::new(x, 1.58, -4.5).distance(Vec3::new(0.0, 1.62, 0.5));
+        let keep = eo_render::people_strands::strand_keep_ratio(dist, kind);
+        (kind, (n as f32 * keep).ceil() as u32, knots)
+    }).collect();
+    let allocated = allocate_fair_strand_budgets(&demands, STRAND_SIM_VERT_CAP);
+    assert_eq!(allocated.len(), 64);
+    for (i, &(_, n, _)) in demands.iter().enumerate() {
+        assert!(n > 0);
+        assert_eq!(allocated[i], n);
+    }
 
     // Decoupled (skin_layer, body_layer) encoding matches `#264`:
     assert_eq!(people_hero::pack_hd_layer(5, None), 5);
@@ -1014,20 +1087,34 @@ fn phase2_hd_layer_packing_bc_res_inference_and_fair_strand_budget() {
     }
 }
 
-/// 12. Phase 2 City-Wide Variety Scale-Out Apple Metal GPU test:
-/// verifies 12 skins + 26 decoupled wardrobe body layers (with 1K-proportional hair layers),
-/// 38 uploaded `.eohair` grooms (`f16x4` GPU packed), and 16 simultaneous distinct subjects
-/// (64 active strand jobs across a 12 m wide showcase) with GPU compute readback confirming
-/// exact per-vertex `(skin_layer, body_layer)` decoding, zero bald heroes, zero Metal errors,
-/// and finite non-negative HDR output!
+// Verify the 38-entry / 64-job scale contract even when no pack is installed.
+// This is a scheduler input table. There are no vertex or texture payloads.
+fn strand_schedule() -> (Vec<(u32, usize, u32)>, Vec<(u32, u32)>) {
+    use eo_render::people_strands::{STRAND_KIND_SCALP, STRAND_KIND_EYEBROW, STRAND_KIND_EYELASH, STRAND_KIND_BEARD};
+    let catalog = (0..38).map(|id| match id {
+        0..=25 => (STRAND_KIND_SCALP, 12, 8),
+        26..=29 => (STRAND_KIND_EYEBROW, 6, 4),
+        30..=31 => (STRAND_KIND_EYELASH, 4, 4),
+        _ => (STRAND_KIND_BEARD, 8, 5),
+    }).collect();
+    let jobs = (0..16u32).flat_map(|slot| {
+        [slot % 26, 26 + slot % 4, 30 + slot % 2, 32 + slot % 6].map(|id| (slot, id))
+    }).collect();
+    (catalog, jobs)
+}
+
+/// Stress the old catalog limits with verified source mip chains and
+/// scheduler records. No render command is submitted for the stress catalog.
+/// The visible test below draws only the complete, registered source.
 #[test]
 fn phase2_16_heroes_decoupled_hd_layers_and_38_grooms_on_metal() {
     use eo_agents::people::HdHeadLayer;
     use eo_render::people_strands::{
-        EoHairStrand, HeroStrandInstance, STRAND_KIND_BEARD, STRAND_KIND_EYEBROW, STRAND_KIND_EYELASH, STRAND_KIND_SCALP,
-        StrandGroomInput,
+        HeroStrandInstance, STRAND_KIND_BEARD, STRAND_KIND_EYEBROW,
+        STRAND_KIND_EYELASH, STRAND_KIND_SCALP, StrandGroomInput, strand_keep_ratio,
     };
 
+    let Some(mut lib) = installed_actor(false, true) else { return };
     let ctx = ctx();
     let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
     look::with_shader_features(ShaderFeatures::NONE, || {
@@ -1035,150 +1122,100 @@ fn phase2_16_heroes_decoupled_hd_layers_and_38_grooms_on_metal() {
             let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
             quad_slab(&mut v, &mut i, &mut o);
             let r = Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
-
-            let (mut lib, mut extras, mh, md) = synthetic_hero_library();
-            // Mark face/body vertices with HD_UV so compute shader verifies decoupled skin/body layer routing.
-            let hero_base = lib.meshes[1].base_vertex as usize;
-            for vi in hero_base..hero_base + 4 {
-                extras[vi].attrs[3] |= 1 << 4; // HERO_VFLAG_HD_UV on face quad
+            let meta = source(&lib).clone();
+            let layers = std::mem::take(&mut lib.hd_heads);
+            let head = &layers[meta.hd_head_layer as usize];
+            let mip = |bytes: &[u8]| bytes[bytes.len() - (16 * 16 + 8 * 8 + 4 * 4)..].to_vec();
+            let low = HdHeadLayer {
+                res: 16, body_res: 16, bc_levels: 3,
+                head_albedo_bc3: mip(&head.head_albedo_bc3),
+                head_normal_bc5: mip(&head.head_normal_bc5),
+                skin_aux_bc3: mip(&head.skin_aux_bc3),
+                body_albedo_bc3: mip(&head.body_albedo_bc3),
+                body_normal_bc5: mip(&head.body_normal_bc5),
+                ..Default::default()
+            };
+            lib.hd_heads = vec![low.clone(); 12];
+            lib.hd_heads.resize(26, HdHeadLayer {
+                body_res: 16,
+                body_albedo_bc3: low.body_albedo_bc3,
+                body_normal_bc5: low.body_normal_bc5,
+                ..Default::default()
+            });
+            // Use a separate upload-only renderer for the capacity check.
+            // The visible renderer receives the original registered pages.
+            let capacity = r.agents_set(&ctx, &lib, 0).unwrap();
+            let upload = capacity.hero().unwrap();
+            assert_eq!(upload.hd_layer_counts(), (12, 26));
+            lib.hd_heads = layers;
+            let mut instances = Vec::with_capacity(16);
+            let (schedule, slots) = strand_schedule();
+            let weights = vec![0.0f32; 16 * HERO_MORPH_WEIGHTS];
+            let bones = live_palette(16);
+            let mut cam = Camera::new(Vec3::new(0.0, 1.62, 0.5), 0.0, 0.0, W as f32 / H as f32);
+            cam.fov_y_deg = 100.0;
+            let catalog: Vec<_> = schedule.into_iter().map(|(kind, count, knots)| {
+                // Only the job sizes enter the scheduler. Use genuine
+                // source records for the upload and never dispatch the
+                // scheduling labels as hair on a visible subject.
+                let scalp = &lib.strand_grooms[meta.default_grooms[0] as usize];
+                let controls = scalp.control_verts.chunks_exact(scalp.verts_per_strand as usize)
+                    .take(count).flat_map(|row| row[..knots as usize].iter().copied()).collect();
+                StrandGroomInput {
+                    kind, verts_per_strand: knots,
+                    strands: scalp.strands[..count].to_vec(),
+                    control_verts: controls,
+                    ..Default::default()
+                }
+            }).collect();
+            capacity.upload_strand_grooms(&catalog);
+            let strands = upload.strands().unwrap();
+            assert_eq!(strands.groom_count(), 38);
+            for slot in 0..16u32 {
+                let x = -5.625 + 0.75 * slot as f32;
+                instances.push(pose(&meta, slot, [x, 0.0, -4.5]));
             }
-            for vi in hero_base + 24..hero_base + 28 {
-                extras[vi].attrs[3] |= (1 << 4) | HERO_VFLAG_HD_BODY; // HD_UV + HD_BODY on cloth quad
-            }
-            lib.hero_extra = extras.clone();
-            lib.morph_headers = mh.clone();
-            lib.morph_deltas = md.clone();
-
-            // Populate 26 Phase 2 `HdHeadLayer` slots matching `#264`:
-            // 0..12 carry 16px head/skin/wrinkle + 8px hair BC chains; 0..26 carry 16px body BC chains!
-            let bc16 = vec![0x55u8; 16 * 16 + 8 * 8 + 4 * 4]; // 3-mip 16x16 BC3/BC5 chain
-            let bc8 = vec![0x33u8; 8 * 8 + 4 * 4]; // 2-mip 8x8 BC3 hair card chain
-            for li in 0..26usize {
-                let has_skin = li < 12;
-                lib.hd_heads.push(HdHeadLayer {
-                    res: if has_skin { 16 } else { 0 },
-                    bc_levels: if has_skin { 3 } else { 0 },
-                    head_albedo_bc3: if has_skin { bc16.clone() } else { Vec::new() },
-                    head_normal_bc5: if has_skin { bc16.clone() } else { Vec::new() },
-                    hair_albedo_bc3: if has_skin { bc8.clone() } else { Vec::new() },
-                    hair_aux_bc3: if has_skin { bc8.clone() } else { Vec::new() },
-                    body_albedo_bc3: bc16.clone(),
-                    body_normal_bc5: bc16.clone(),
-                    skin_aux_bc3: if has_skin { bc16.clone() } else { Vec::new() },
-                    wrinkle_normal_bc5: if has_skin { bc16.clone() } else { Vec::new() },
-                    body_res: 16,
-                });
+            let jobs: Vec<_> = slots.into_iter().map(|(slot, id)| HeroStrandInstance {
+                hero_slot: slot, groom_id: id, face_first_index: meta.face_first_index,
+                flags: catalog[id as usize].kind, color_tint: [0.0; 4],
+            }).collect();
+            strands.prepare_frame(
+                &ctx.queue, &cam, Vec3::Y, [0.0; 3], 0.0, 1.0 / 60.0, H, [0.0; 2],
+                &instances, &[0; 16], &jobs, &[None; 16],
+            );
+            let active_jobs = strands.active_job_strands();
+            assert_eq!(active_jobs.len(), 64, "all 16 slots x 4 groom jobs must be scheduled");
+            for slot in 0..16u32 {
+                let x = -5.625 + 0.75 * slot as f32;
+                let dist = Vec3::new(x, 1.58, -4.5).distance(cam.eye);
+                let expected = [(12.0, STRAND_KIND_SCALP), (6.0, STRAND_KIND_EYEBROW),
+                    (4.0, STRAND_KIND_EYELASH), (8.0, STRAND_KIND_BEARD)]
+                    .map(|(n, k)| (n * strand_keep_ratio(dist, k)).ceil() as u32);
+                let actual: Vec<_> = active_jobs.iter().filter(|&&(s, _)| s == slot).map(|&(_, n)| n).collect();
+                assert_eq!(actual, expected, "slot {slot} @ {dist:.2} m");
             }
 
+            // Only the original installed library is ever drawn.
+            drop(capacity);
             r.attach_agents(&ctx, &lib).unwrap();
             let ag = r.agents.get().unwrap();
             let hero_gpu = ag.hero().expect("Hero renderer must initialize");
-            assert_eq!(hero_gpu.hd_layer_counts(), (12, 26), "HD texture arrays must independently size (12 skins, 26 bodies)");
-
-            // Upload 38 `.eohair` grooms (26 scalp + 4 brow + 2 lash + 6 beard) via `f16x4` GPU packing.
-            let mut grooms = Vec::with_capacity(38);
-            for gi in 0..38u32 {
-                let (kind, sc, vps) = if gi < 26 {
-                    (STRAND_KIND_SCALP, 12u32, 8u32)
-                } else if gi < 30 {
-                    (STRAND_KIND_EYEBROW, 6, 4)
-                } else if gi < 32 {
-                    (STRAND_KIND_EYELASH, 4, 4)
-                } else {
-                    (STRAND_KIND_BEARD, 8, 5)
-                };
-                let strands = (0..sc)
-                    .map(|k| EoHairStrand {
-                        tri_idx: 0,
-                        bary_u: 0.15 + 0.05 * (k % 8) as f32,
-                        bary_v: 0.15 + 0.04 * (k / 8) as f32,
-                        root_radius: 0.00020,
-                        tip_radius: 0.00005,
-                        stiffness: 0.4,
-                        clump_seed_mel: 0x80_00_0000 | ((k * 19) << 16) | k,
-                        lod_priority: k as f32 / sc as f32,
-                    })
-                    .collect();
-                let mut control_verts = Vec::with_capacity((sc * vps) as usize);
-                for _ in 0..sc {
-                    for vi in 0..vps {
-                        let t = vi as f32 / (vps - 1) as f32;
-                        control_verts.push([0.002 * t, -0.08 * t, 0.02 * t, t]);
-                    }
-                }
-                grooms.push(StrandGroomInput {
-                    kind,
-                    flags: 1,
-                    verts_per_strand: vps,
-                    default_color_lin: [0.06 + 0.01 * (gi % 6) as f32, 0.04, 0.025],
-                    strands,
-                    control_verts,
-                });
-            }
-            ag.upload_strand_grooms(&grooms);
-            assert_eq!(hero_gpu.strands().unwrap().groom_count(), 38);
-
-            // Stage 16 distinct subjects across a 12 m showcase with 64 strand attachments!
-            let hero_mesh = lib.meshes[1];
-            let hero_base_u32 = hero_mesh.base_vertex as u32;
-            let mut instances = Vec::with_capacity(16);
-            let mut strand_instances = Vec::with_capacity(64);
-            let weights = vec![0.0f32; 16 * HERO_MORPH_WEIGHTS];
-            let mut live_bones = vec![[0.0f32; 4]; 16 * HERO_MAX_JOINTS * 3];
-            for slot in 0..16u32 {
-                for j in 0..HERO_MAX_JOINTS {
-                    let at = (slot as usize * HERO_MAX_JOINTS + j) * 3;
-                    live_bones[at] = [1.0, 0.0, 0.0, 0.0];
-                    live_bones[at + 1] = [0.0, 1.0, 0.0, 0.0];
-                    live_bones[at + 2] = [0.0, 0.0, 1.0, 0.0];
-                }
-                let x = -5.625 + 0.75 * slot as f32;
-                let skin_l = slot % 12;
-                let body_l = (slot + 10) % 26;
-                instances.push(HeroInstanceData {
-                    pos_scale: [x, 0.0, -4.5, 1.0],
-                    rot: [0.0, 0.0, 0.0, 1.0],
-                    mesh_slice: [hero_base_u32, 48, 0, HERO_NO_INDEX],
-                    rig_info: [
-                        slot,
-                        2,
-                        people_hero::pack_hd_layer(skin_l, Some(body_l)),
-                        HERO_IFLAG_MORPHS | HERO_IFLAG_HAS_HD_BODY | (110 << HERO_IFLAG_MELANIN_SHIFT),
-                    ],
-                    physiology: [0.1, 0.4, 0.2, 0.2],
-                    eye_target: [x, 1.62, 0.0, 0.0],
-                    hair_dynamics: [0.0; 4],
-                    hair_tint: [0.14, 0.09, 0.06, 1.0],
-                });
-                // 4 grooms per hero (unique scalp + brow + lash + beard) = 64 active jobs
-                for (gid, kind) in [
-                    (slot % 26, STRAND_KIND_SCALP),
-                    (26 + (slot % 4), STRAND_KIND_EYEBROW),
-                    (30 + (slot % 2), STRAND_KIND_EYELASH),
-                    (32 + (slot % 6), STRAND_KIND_BEARD),
-                ] {
-                    strand_instances.push(HeroStrandInstance {
-                        hero_slot: slot,
-                        groom_id: gid,
-                        face_first_index: hero_mesh.first_index,
-                        flags: kind,
-                        color_tint: [0.14, 0.09, 0.06, 1.0],
-                    });
-                }
-            }
-
-            assert_eq!(
-                ag.upload_heroes(
-                    &ctx.queue,
-                    HeroFrameUpload {
-                        instances: &instances,
-                        morph_weights: &weights,
-                        live_bones: &live_bones,
-                        strand_instances: &strand_instances,
-                    },
-                ),
-                16
-            );
+            assert_eq!(hero_gpu.hd_layer_counts(), (1, 1));
+            let strands = hero_gpu.strands().unwrap();
+            assert_eq!(strands.groom_count(), lib.strand_grooms.len());
+            r.update(&ctx.queue, &cam);
+            let source_grooms: Vec<_> = (0..16u32).map(|slot| HeroStrandInstance {
+                hero_slot: slot, groom_id: meta.default_grooms[0], face_first_index: meta.face_first_index,
+                flags: STRAND_KIND_SCALP, color_tint: instances[slot as usize].hair_tint,
+            }).collect();
+            assert_eq!(ag.upload_heroes(&ctx.queue, HeroFrameUpload {
+                instances: &instances, morph_weights: &weights, live_bones: &bones,
+                strand_instances: &source_grooms,
+            }), 16);
+            r.update(&ctx.queue, &cam);
+            // The measured scalp is reserved for a head within 4 m.
+            // All sixteen distant subjects retain their authored proxy.
+            assert!(strands.active_job_strands().is_empty());
 
             let out = ctx.device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -1192,49 +1229,26 @@ fn phase2_16_heroes_decoupled_hd_layers_and_38_grooms_on_metal() {
             });
             let ov = out.create_view(&Default::default());
             let targets = Targets::new(&ctx.device, W, H, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
-            let cam = Camera::new(Vec3::new(0.0, 1.62, 0.5), 0.0, 0.0, W as f32 / H as f32);
-
-            r.update(&ctx.queue, &cam);
-            let active_jobs = hero_gpu.strands().unwrap().active_job_strands();
-            assert_eq!(active_jobs.len(), 64, "all 16 heroes x 4 grooms must schedule active strand jobs");
-            for slot in 0..16u32 {
-                let slot_strands: u32 = active_jobs.iter().filter(|&&(s, _)| s == slot).map(|&(_, n)| n).sum();
-                let x = -5.625 + 0.75 * slot as f32;
-                let dist_m = Vec3::new(x, 1.58, -4.5).distance(cam.eye);
-                let exp_scalp = (12.0 * eo_render::people_strands::strand_keep_ratio(dist_m, STRAND_KIND_SCALP)).ceil() as u32;
-                let exp_brow = (6.0 * eo_render::people_strands::strand_keep_ratio(dist_m, STRAND_KIND_EYEBROW)).ceil() as u32;
-                let exp_lash = (4.0 * eo_render::people_strands::strand_keep_ratio(dist_m, STRAND_KIND_EYELASH)).ceil() as u32;
-                let exp_beard = (8.0 * eo_render::people_strands::strand_keep_ratio(dist_m, STRAND_KIND_BEARD)).ceil() as u32;
-                let expected = exp_scalp + exp_brow + exp_lash + exp_beard;
-                assert_eq!(slot_strands, expected, "hero slot {slot} @ {dist_m:.2} m strand count mismatch");
-            }
-
             let mut enc = ctx.device.create_command_encoder(&Default::default());
             r.encode(&mut enc, &ov, None, &targets.depth, None);
-
-            // Read back all 16 heroes x 48 skinned vertices and verify decoupled (skin_layer, body_layer) GPU decode!
-            let vb_bytes = (16 * 48 * std::mem::size_of::<HeroSkinnedVertex>()) as u64;
-            let vb_st = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("p2-vb-readback"),
-                size: vb_bytes,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            enc.copy_buffer_to_buffer(hero_gpu.skinned_vertex_buffer(), 0, &vb_st, 0, vb_bytes);
             ctx.queue.submit([enc.finish()]);
 
-            let verts: Vec<HeroSkinnedVertex> = bytemuck::pod_collect_to_vec(&read_mapped(&ctx, &vb_st).unwrap());
-            assert_eq!(verts.len(), 16 * 48);
-            for slot in 0..16usize {
-                let want_skin = (slot % 12) as u32;
-                let want_body = ((slot + 10) % 26) as u32;
-                let face_v = verts[slot * 48]; // face skin quad (HERO_VFLAG_HD_UV)
-                let cloth_v = verts[slot * 48 + 24]; // cloth quad (HERO_VFLAG_HD_BODY)
-                assert_eq!(face_v.hero_aux & 0xffff, slot as u32);
-                assert_eq!(face_v.hero_aux >> 16, want_skin, "slot {slot} face must decode skin_layer={want_skin}");
-                assert_eq!(cloth_v.hero_aux >> 16, want_body, "slot {slot} cloth must decode body_layer={want_body}");
+            let (_, uploaded) = hero_gpu.uploaded_portrait(meta.model, meta.base_vertex).unwrap();
+            assert_ne!(uploaded.mesh_slice[0], meta.base_vertex, "use the registered reduced live mesh");
+            let count = uploaded.mesh_slice[1] as usize;
+            let verts = read_skin(&ctx, hero_gpu.skinned_vertex_buffer(), 16 * count);
+            let base = uploaded.mesh_slice[0] as usize;
+            let extra = &lib.hero_extra[base..][..count];
+            let skin = extra.iter().position(|e| e.attrs[3] == 0x11).unwrap();
+            let cloth = extra.iter().position(|e| e.attrs[3] == 0x59).unwrap();
+            let (skin_layer, body_layer) = eo_agents::people::unpack_hd_layer(meta.hd_head_layer);
+            for (slot, row) in verts.chunks_exact(count).enumerate() {
+                assert_eq!(row[skin].hero_aux & 0xffff, slot as u32);
+                assert_eq!(row[skin].hero_aux >> 16, skin_layer);
+                assert_eq!(row[cloth].hero_aux >> 16, body_layer);
+                assert!((row[skin].world_thick[0] - lib.vertices[base + skin].pos[0]
+                    - instances[slot].pos_scale[0]).abs() < 2e-3);
             }
-
             let pixels = read_hdr_rgb(&ctx, &r);
             assert!(pixels.iter().all(|c| c.iter().all(|v| v.is_finite() && *v >= 0.0)), "Phase 2 HDR pixels must be finite & non-negative");
         });

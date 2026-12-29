@@ -35,10 +35,10 @@ Paths are under `native/` unless they start with `Docs/`.
 | Step-up / step offset | HAVE | autostep 0.3 m tuning.rs:20-44; character.rs:691-707 | Check camera pivot on SF stairs |
 | Slope handling | HAVE | tuning.rs:22-24; character.rs:637-643 | Grade-scaled walk speed on hills |
 | Animation cancelling | PARTIAL | emotes cancel (play.rs:2769-2779); car entry has no input cancel (`CarAccess::cancel` unused, car_access.rs:66) | Movement cancels the car-door approach |
-| Animation principles | PARTIAL | land-hard, crouch transitions test_characters.rs:183-205 | Anticipation and settle on car entry, bike mount, landing |
+| Animation principles | PARTIAL | Native character pose transitions and locomotion blending | Anticipation and settle on car entry, bike mount, landing |
 | Squash and stretch | N/A | realistic style | Skip |
 | Easing curves | HAVE | player.rs:566; occupants.rs:53; camera damps | Ease fly start/stop and teleports |
-| Root motion | PARTIAL | rate-scaled clips test_characters.rs:211-215 | Run-clip tier to stop foot sliding at clamps |
+| Root motion | PARTIAL | `eo-agents/src/motion.rs` derives in-place cycles from source travel and measures stride | Run-clip tier to stop foot sliding at clamps |
 | Motion matching | MISSING | none | Long-term: starts, stops, turns |
 | IK / foot planting | PARTIAL | Live poses and foot locking use the shared pose pool in `eo-agents/src/pose_pool.rs` | Verify foot lock on slopes and stairs |
 | Procedural animation | PARTIAL | bike lean bicycle.rs:270; head look-at pose_pool.rs:1160 | Player head look-at toward POIs, lean into turns |

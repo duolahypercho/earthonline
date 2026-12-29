@@ -15,7 +15,6 @@ from the layout; looks that are judgements say INFERRED and why. No agency
 logos or trademarks: signs and posters are generic.
 """
 import argparse
-import random
 import json
 import math
 import sys
@@ -39,7 +38,6 @@ ap.add_argument("--samples", type=int, default=256)
 ap.add_argument("--res", default="1920x1080")
 ap.add_argument("--only", default="")
 ap.add_argument("--save", default="")
-ap.add_argument("--people", default="", help="posed people GLB (pose_people.py): placed in each shot's view")
 ap.add_argument("--export", default="", help="write the station as a GLB with Cycles-baked vertex light (and a sidecar) instead of rendering")
 ap.add_argument("--vertex-grid", type=float, default=0.5, help="--export: the longest edge left before the bake, m")
 ap.add_argument("--bake-samples", type=int, default=128, help="--export: Cycles samples per baked vertex")
@@ -4410,7 +4408,6 @@ for fl_line in CONCOURSE_INFRA.get("fare_lines", []):
         add_contact(tc[0], tc[1], y_conc, tw * 0.5 + 0.35, td * 0.5 + 0.35, tight=True)
 
 # --------------------------------------------------------------- platform furniture
-BENCHES = []  # (centre, u, v, floor y): for the seated people
 
 
 def build_platform_bench(c, u_, v_, y, seat_y=None, len_u=2.46, len_v=1.12, label="bench", lv_id=None):
@@ -4423,7 +4420,6 @@ def build_platform_bench(c, u_, v_, y, seat_y=None, len_u=2.46, len_v=1.12, labe
     dy_s = seat_top_off - 0.455  # exact millimeter alignment to layout seat_y!
     bench_obb = OBB(label, c[0], c[1], u_, v_, hu + 0.02, hv + 0.02, y, y + 0.92 + dy_s, level=lv_id)
     CLEARANCE.furniture.append(bench_obb)
-    BENCHES.append((c, u_, v_, y))
     add_contact(c[0], c[1], y, hu + 0.42, hv + 0.48, tight=True)
     # Heavy 4-bolt brushed-stainless anchor plates, tapered gunmetal leg columns & under-seat cross-beams at ends & quarter-spans
     leg_us = (-hu + 0.09, -hu * 0.36, hu * 0.36, hu - 0.09)
@@ -4987,86 +4983,6 @@ for i, (text, centre, face, size, mat) in enumerate(texts):
     to.matrix_world = Matrix.Translation(centre) @ Matrix((xx, yx, zx)).transposed().to_4x4()
     to.data.materials.append(mat)
     bpy.context.scene.collection.objects.link(to)
-
-# --------------------------------------------------------------- people
-# The game's own people (pose_people.py), standing where each shot looks: on the level its look-at point is
-# nearest, on that level's floor, off the warning strips and the lift core, a metre apart.
-PER_SHOT = {"embarcadero_bart_platform": (10, 4.0, 40.0), "embarcadero_muni_balcony": (9, 12.0, 42.0), "embarcadero_concourse_gates": (7, 4.0, 26.0)}  # (count, near, far) m
-if args.people:
-    before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=args.people)
-    every = sorted([o for o in bpy.data.objects if o not in before and o.type == "MESH"], key=lambda o: o.name)
-    cast = [o for o in every if "sit-chair" not in o.name]
-    sitters = [o for o in every if "sit-chair" in o.name]
-    for o in [o for o in bpy.data.objects if o not in before]:
-        for coll in list(o.users_collection):
-            coll.objects.unlink(o)
-    prng = random.Random(11)
-    taken, used = [], 0
-    for si, shot in enumerate(json.load(open(args.shots))):
-        used = sum(v[0] for k_, v in PER_SHOT.items() if list(PER_SHOT).index(k_) < list(PER_SHOT).index(shot["name"])) if shot["name"] in PER_SHOT else used  # each view its own people (round 11: the same figures recurred)
-        want, near, far = PER_SHOT.get(shot["name"], (0, 0.0, 0.0))
-        if not want or "eye" not in shot:
-            continue
-        eye, at = shot["eye"], shot["look_at"]
-        lv = min(L["levels"], key=lambda l: abs(l["y"] - at[1]))
-        fl, to = rects(lv["floor"], lv["frame"]), uv_of(lv["frame"])
-        d = Vector((at[0] - eye[0], at[2] - eye[2])).normalized()
-        side = Vector((-d.y, d.x))
-        placed = tries = 0
-        group = None
-        while placed < want and tries < 600:
-            tries += 1
-            # people come in ones, twos and threes (round 9: "evenly spaced mannequins")
-            if group is None or group[2] <= 0 or group[3] > 12:  # a group that keeps missing the floor starts afresh
-                dist, lat = prng.uniform(near, far), prng.uniform(-6.0, 6.0)
-                group = [dist, lat, prng.choice((1, 1, 2, 2, 3)), 0]
-            group[3] += 1
-            dist, lat = group[0] + prng.uniform(-0.9, 0.9), group[1] + prng.uniform(-0.9, 0.9)
-            x, z = eye[0] + d.x * dist + side.x * lat, eye[2] + d.y * dist + side.y * lat
-            q = to((x, z))
-            if not all(covered(fl, q[0] + du, q[1] + dv) for du in (-0.45, 0.45) for dv in (-0.45, 0.45)):
-                continue
-            if lv["trackbed_y"] is not None and not all(covered(fl, q[0], q[1] + dv) for dv in (-1.4, 1.4)):
-                continue
-            if any(inside((x, z), core["ring"]) for core in L.get("lift_cores", [])) or any(inside((x, z), sh["ring"]) for sh in L.get("street_lifts", [])) or any(math.hypot(x - px, z - pz) < 0.6 for px, pz in taken):
-                continue
-            o = cast[used % len(cast)].copy()
-            used += 1
-            bpy.context.scene.collection.objects.link(o)
-            o.location = G(x, lv["y"], z)
-            o.rotation_euler = (0.0, 0.0, prng.uniform(0.0, 2.0 * math.pi))
-            taken.append((x, z))
-            placed += 1
-            group[2] -= 1
-        print(f"people: {placed} in {shot['name']}", flush=True)
-    # seated people on the benches near the shots: each template's facing from its knees ahead of its torso
-    def seat_frame(o):
-        vs = [v.co for v in o.data.vertices]
-        torso = [v for v in vs if 0.75 < v.z < 1.15]
-        knees = [v for v in vs if 0.35 < v.z < 0.6]
-        tx, ty = sum(v.x for v in torso) / len(torso), sum(v.y for v in torso) / len(torso)
-        kx, ky = sum(v.x for v in knees) / len(knees), sum(v.y for v in knees) / len(knees)
-        return (tx, ty), math.atan2(ky - ty, kx - tx)
-    eyes = [s_["eye"] for s_ in json.load(open(args.shots)) if s_["name"] in PER_SHOT]
-    sat = 0
-    sitters = sitters[::-1]
-    for bi, (c, u_, v_, y) in enumerate(BENCHES):
-        if not sitters or min(math.hypot(c[0] - e[0], c[1] - e[2]) for e in eyes) > 45.0:
-            continue
-        for e in ((-0.45, 0.45) if bi % 2 == 0 else (0.0,)):
-            o = sitters[sat % len(sitters)].copy()
-            sat += 1
-            bpy.context.scene.collection.objects.link(o)
-            (tx, ty), facing = seat_frame(o)
-            side = 1.0 if (bi + sat) % 2 else -1.0
-            want = Vector((v_[0] * side, -v_[1] * side))  # Blender plan
-            yaw = math.atan2(want.y, want.x) - facing
-            seat = G(c[0] + u_[0] * e, y, c[1] + u_[1] * e)
-            rx, ry = tx * math.cos(yaw) - ty * math.sin(yaw), tx * math.sin(yaw) + ty * math.cos(yaw)
-            o.location = (seat.x - rx, seat.y - ry, seat.z)
-            o.rotation_euler = (0.0, 0.0, yaw)
-    print(f"people: {sat} seated", flush=True)
 
 # --------------------------------------------------------------- lights
 # Focused 78-deg downward ceiling fluorescent troughs on Muni/BART platforms; warm-neutral 3600K broad backlit

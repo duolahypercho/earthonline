@@ -16,12 +16,12 @@
     {
       "id": "npc/portrait",
       "master": "setting",
-      "source": "derived: eo-agents portrait hair and the generated cast",
-      "note": "Live poses follow the camera. Hair is read when --human-generator builds the cast. Save the layer and restart after a cut. --no-portrait-hair restores source hair.",
+      "source": "derived: eo-agents portrait hair and verified MetaHuman collections",
+      "note": "Live poses follow the camera. Hair is fitted while the installed cast loads. Save the layer and restart after a cut. --no-portrait-hair restores source hair.",
       "params": {
-        "live_poses": {"value": 2, "bounds": [1, 64], "unit": "people", "scopes": ["city", "world"], "note": "Maximum live poses with --people-portrait and --human-generator. Rounded down and capped by the active quality tier. Other walkers keep baked animation."},
+        "live_poses": {"value": 2, "bounds": [1, 64], "unit": "people", "scopes": ["city", "world"], "note": "Maximum live poses for fitted characters with --people-portrait. Rounded down and capped by the active quality tier. Other walkers keep baked animation."},
         "hair": {"value": "source", "kind": "name", "choices": ["source", "bun", "side-part", "crop", "ponytail", "waves", "lob", "varied", "all"], "unit": "style", "scopes": ["city", "world"], "apply": "restart", "note": "Source keeps each original style. --portrait-hair preserves the original mix. --portrait-hair-all includes waves and long bobs. Scoped styles take precedence."},
-        "actor_lip_tint": {"value": 1.0, "bounds": [0.0, 1.0], "unit": "share", "scopes": ["city", "world"], "note": "Lip stain strength on measured --portrait-tint actors. Zero restores the untreated material. No effect on resident or generated heads."},
+        "actor_lip_tint": {"value": 1.0, "bounds": [0.0, 1.0], "unit": "share", "scopes": ["city", "world"], "note": "Lip stain strength on measured --portrait-tint actors. Zero restores the untreated material. No effect on resident heads."},
         "actor_height_m": {"value": 1.64, "bounds": [1.48, 2.05], "unit": "m", "scopes": ["city", "world"], "apply": "restart", "note": "Sole to crown height in metres on the fitted --human-proportions actor."},
         "actor_frame": {"value": 0.83, "bounds": [-1.00, 1.00], "unit": "ratio", "scopes": ["city", "world"], "apply": "restart", "note": "Frame blend from masculine (-1) to feminine (+1) on the fitted --human-proportions actor."},
         "actor_chest": {"value": 0.00, "bounds": [-1.00, 1.00], "unit": "ratio", "scopes": ["city", "world"], "apply": "restart", "note": "Chest volume independent of frame on the fitted --human-proportions actor."},

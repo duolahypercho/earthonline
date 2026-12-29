@@ -2,12 +2,9 @@
 //! their sex in shoes, so a person beside a 1:1 building (a 2.03 m door, a
 //! 2.67 m storey) is as tall against it as a person in the street is.
 //!
-//! The authored Rocketbox avatars are taller than that (the women 1.72 to
-//! 1.77 m, the men 1.80 to 1.87 m, shoes and hair included); each adult is
-//! drawn `adult_factor` times its authored size, so its drawn height (shoes
-//! and hair included) is the mean stature of its sex plus its shoes
-//! (`drawn_height_m`: 1.64 m and 1.78 m). The crowd's own height spread
-//! (`NPC_HEIGHT_SHAPE_RANGE`, +-4 %) still applies on top.
+//! Scale authored rest measurements by the chosen adult profile. In the
+//! absence of an individual target, the nominal height includes footwear
+//! (1.64 m and 1.78 m). Keep the same scale for body and attachments.
 //!
 //! **Source.** CDC / NCHS, *Anthropometric Reference Data for Children and
 //! Adults: United States, August 2021 - August 2023* (Vital and Health

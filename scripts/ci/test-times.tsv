@@ -18,9 +18,6 @@ eo-agents	lib	feed::lamp_flag_tests::person_held_phone_instance_attaches_to_phon
 eo-agents	lib	feed::lamp_flag_tests::smooth_locomotion_slews_heading_banks_into_turns_and_eases_stops	0.00
 eo-agents	lib	feed::lamp_flag_tests::vehicle_slots_track_regional_and_corridor_ids_through_feed_thread	0.00
 eo-agents	lib	gait::tests::stride_at_walking_pace	0.00
-eo-agents	lib	human_dna::tests::citizen_dna_deterministic_resolution_and_player_npc_parity	0.00
-eo-agents	lib	human_dna::tests::eohair_binary_roundtrip_sorts_lod_priority_and_validates	0.00
-eo-agents	lib	human_dna::tests::phase2_city_wide_variety_sex_matching_and_decoupled_hd_layers	0.00
 eo-agents	lib	interp::tests::a_held_frame_draws_the_newest_build_exactly_and_a_reordered_build_still_pairs	0.00
 eo-agents	lib	interp::tests::a_walk_loop_runs_forward_and_its_wrap_is_held_not_run_backwards	0.00
 eo-agents	lib	interp::tests::the_player_and_a_body_that_jumped_are_drawn_as_built	0.00
@@ -44,7 +41,6 @@ eo-agents	lib	motion::tests::styles_fit_the_pace	0.00
 eo-agents	lib	motion::tests::transit_roles_and_clamped_transition_phases_stay_in_bounds	0.00
 eo-agents	lib	people::tests::contact_and_capsule_anchors_attach_to_all_person_models_and_stay_idempotent	0.00
 eo-agents	lib	pose_edit::tests::transit_poses_preserve_bone_lengths_soles_and_monotonic_transitions_synthetic	0.03
-eo-agents	lib	pose_edit::tests::transit_poses_rocketbox_female_and_male_baked_verification	0.00
 eo-agents	lib	pose_pool::tests::car_transfer_ducks_mid_entry_and_reaches_seat	0.00
 eo-agents	lib	pose_pool::tests::fk_and_foot_ik_keep_bone_lengths_on_steep_sf_slope	0.00
 eo-agents	lib	pose_pool::tests::seated_driver_hands_reach_steering_wheel_and_turn_with_steer	0.00
@@ -55,14 +51,6 @@ eo-agents	lib	remote::tests::a_stop_settles_on_a_planted_foot_and_eases	0.00
 eo-agents	lib	rig::tests::contact_view_factors_meet_their_limits	0.00
 eo-agents	lib	rig::tests::rows_blend_as_the_shader	0.00
 eo-agents	lib	rig::tests::the_phone_is_a_handset	0.00
-eo-agents	lib	rocketbox::tests::joint_table_is_a_tree	0.00
-eo-agents	lib	rocketbox::tests::manifest_pool_is_adult_civilians	0.00
-eo-agents	lib	rocketbox::tests::one_avatar_cooks_and_stands	0.00
-eo-agents	lib	rocketbox::tests::people_folder_defaults_to_external	0.00
-eo-agents	lib	test_characters::bicycle::tests::limb_blends_from_the_authored_side_before_reaching_the_control	0.00
-eo-agents	lib	test_characters::bicycle::tests::selected_riders_reach_the_rotating_treads_and_steered_grips	0.00
-eo-agents	lib	test_characters::tests::demo_glbs_cook_and_every_clip_poses_its_skin	0.00
-eo-agents	lib	test_characters::tests::pinned_demo_roster_contains_every_current_clip	0.00
 eo-agents	test:integration	bores::a_car_in_a_bore_is_marked_with_its_depth_and_nothing_else_is	268.55
 eo-agents	test:integration	bores::the_bore_flags_round_trip_and_saturate	0.00
 eo-agents	test:integration	car_materials::rear_lamps_sit_at_the_tail	1.06
@@ -99,10 +87,7 @@ eo-agents	test:integration	hero_rig::feeder_live_pose_pool_facial_props_doors_an
 eo-agents	test:integration	hero_rig::fleet_vehicles_expose_doors_and_cabin_seats	0.12
 eo-agents	test:integration	hero_rig::hand_grip_orientation_and_finger_curl_kinematics	0.00
 eo-agents	test:integration	hero_rig::handheld_props_load_verified_glbs_and_fallbacks	0.00
-eo-agents	test:integration	hero_rig::hero_cast_heads_load_and_fuse_onto_rocketbox_bodies	0.00
-eo-agents	test:integration	hero_rig::human_dna_live_manifest_and_bip01_compat_when_present	0.00
 eo-agents	test:integration	hero_rig::rich_motions_all_verified_and_bake_cleanly	0.00
-eo-agents	test:integration	hero_rig::rocketbox_hd_head_morphs_tangents_thickness_roles	0.00
 eo-agents	test:integration	hero_rig::unified_dna_player_npc_parity_and_hum1_cache_roundtrip	0.00
 eo-agents	test:integration	people_motion::clips_and_walks_on_every_group	0.00
 eo-agents	test:integration	people_motion::lounge_poses_anatomy_grounding_and_loops	0.00
@@ -1590,7 +1575,7 @@ eo-render	lib	agents::tests::the_car_rt_module_splices_in_and_validates	2.70
 eo-render	lib	agents::tests::the_contact_joints_are_the_libraries	0.00
 eo-render	lib	agents::tests::the_cull_and_shadow_shaders_validate_with_three_classes	0.02
 eo-render	lib	agents::tests::the_npc_fade_compiles_in_and_out	0.79
-eo-render	lib	agents::tests::the_people_classes_read_back_from_the_cooks_roughness	0.00
+eo-render	lib	agents::tests::the_people_classes_follow_explicit_roles_across_all_roughness_codes	0.00
 eo-render	lib	agents::tests::the_people_shading_compiles_in_and_out	15.22
 eo-render	lib	agents::tests::the_rear_lamps_compile_in_and_out_of_the_gather	0.09
 eo-render	lib	agents::tests::the_shaders_bore_flags_are_the_feeds	0.00

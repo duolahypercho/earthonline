@@ -30,6 +30,29 @@ mod stacks;
 pub use stacks::{EARLY_SWITCHES as RECORD_EARLY_SWITCHES, SPREAD_SWITCHES, SWITCHES as STACKS_SWITCHES};
 
 pub const STRAND_MAX_JOBS: usize = 256;
+
+/// Retain the exact job IDs issued by the main opaque strand pass. A
+/// scheduled groom can be omitted because its core cannot cover a sample.
+#[derive(Clone, Copy, Default)]
+pub struct StrandCameraDraws {
+    pub core: u32,
+    pub fringe: u32,
+    pub resolved: u32,
+    pub stacks: bool,
+    jobs: [u64; STRAND_MAX_JOBS.div_ceil(64)],
+}
+
+impl StrandCameraDraws {
+    fn core_job(&mut self, job: u32) {
+        self.core += 1;
+        self.jobs[job as usize / 64] |= 1 << (job % 64);
+    }
+
+    fn issued(&self, job: u32) -> bool {
+        self.jobs[job as usize / 64] & (1 << (job % 64)) != 0
+    }
+}
+
 pub const STRAND_SIM_VERT_CAP: u32 = 1_835_008; // ~183k live strands @ 10 verts (84 MiB live+prev only when ON; +0 B on medium)
 pub const STRAND_DOM_SIZE: u32 = 384;
 pub const EOHAIR_MAGIC: [u8; 4] = *b"EOHR";
@@ -1384,8 +1407,37 @@ impl PeopleStrandsGpu {
             }
             if d.vert_count > 0 {
                 pass.draw(0..d.vert_count, d.job_idx..d.job_idx + 1);
+                crate::people_hero::record_strands(|s| s.core_job(d.job_idx));
             }
         }
+    }
+
+    /// Use exactly the jobs present at the measured draw site. A job's
+    /// first instance indexes the live vertices of a single compacted slot.
+    pub(super) fn replay_cores(
+        &self, pass: &mut wgpu::RenderPass<'_>, hero_bg: &wgpu::BindGroup, look: &LookGpu,
+        calls: StrandCameraDraws, keys: &[Option<u64>], queried: &mut Vec<(u64, bool)>,
+    ) -> Result<()> {
+        if calls.core == 0 {
+            return Ok(());
+        }
+        let draws = self.state.lock().unwrap().active_draws.clone();
+        let cat = self.catalog.lock().unwrap();
+        pass.set_pipeline(&self.core_pipe);
+        pass.set_bind_group(0, hero_bg, &[]);
+        look.bind_main_resolved(pass);
+        pass.set_bind_group(2, &cat.draw_bg, &[]);
+        let mut issued = 0;
+        for d in draws.iter().filter(|d| calls.issued(d.job_idx)) {
+            issued += 1;
+            let Some(&Some(key)) = keys.get(d.hero_slot as usize) else { continue };
+            pass.begin_occlusion_query(queried.len() as u32);
+            pass.draw(0..d.vert_count, d.job_idx..d.job_idx + 1);
+            pass.end_occlusion_query();
+            queried.push((key, true));
+        }
+        anyhow::ensure!(issued == calls.core, "strand jobs changed before the depth receipt");
+        Ok(())
     }
 
     pub(super) fn measured_slot(&self) -> Option<u32> {
@@ -1410,6 +1462,7 @@ impl PeopleStrandsGpu {
         look.bind_main_resolved(pass);
         pass.set_bind_group(2, &cat.draw_bg, &[]);
         for d in draws.iter().filter(|d| d.measured) {
+            crate::people_hero::record_strands(|s| s.resolved += 1);
             if d.ordered && let Some((order, pipe)) = &self.ordered {
                 let flags = receipt.as_ref().map_or(0, |r| eligible(r.request, d.hero_slot, live_dom));
                 let trial = self.scalp_study.as_ref().filter(|_| flags != 0);
@@ -1512,6 +1565,7 @@ impl PeopleStrandsGpu {
         for d in draws.iter().filter(|d| !d.measured) {
             if d.vert_count > 0 {
                 pass.draw(0..d.vert_count, d.job_idx..d.job_idx + 1);
+                crate::people_hero::record_strands(|s| s.fringe += 1);
             }
         }
     }
@@ -1519,6 +1573,25 @@ impl PeopleStrandsGpu {
     pub fn live_verts_buf(&self) -> &wgpu::Buffer {
         &self.live_verts_buf
     }
+}
+
+#[test]
+fn strand_draw_capture_scopes_core_jobs_to_the_issuing_frame() {
+    use crate::people_hero::{capture_hero_camera_draws, record_strands};
+    record_strands(|s| s.core_job(10));
+    let calls = capture_hero_camera_draws(|| {
+        record_strands(|s| s.core_job(0));
+        record_strands(|s| s.core_job(64));
+        record_strands(|s| s.core_job(STRAND_MAX_JOBS as u32 - 1));
+        record_strands(|s| s.fringe += 1);
+        let nested = capture_hero_camera_draws(|| record_strands(|s| s.resolved += 1));
+        assert_eq!(nested.strands.core, 0);
+        assert_eq!(nested.strands.resolved, 1);
+    });
+    let s = calls.strands;
+    assert_eq!((s.core, s.fringe, s.resolved), (3, 1, 0));
+    assert!(s.issued(0) && s.issued(64) && s.issued(STRAND_MAX_JOBS as u32 - 1));
+    assert!(!s.issued(10) && !s.issued(63) && !s.issued(65));
 }
 
 #[cfg(test)]

@@ -67,7 +67,7 @@ fn model_measurements(
 
 fn scale_report(lib: &Library) -> Result<()> {
     let avatar = player_body(lib, [0.0; 3], 0.0, 0.0, 0.0, 0.0)
-        .context("scale report requires external/metahuman-actor or external/metahuman-crowd")?;
+        .context("scale report requires an installed MetaHuman actor or resident collection")?;
     let (min, max) = mesh_bounds(lib, avatar.model, 0, avatar.scale)
         .context("playable avatar has no indexed near mesh")?;
     let height = max.y - min.y;

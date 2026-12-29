@@ -102,6 +102,7 @@ impl Scalp {
         };
         let end = cut.vertices.len();
         let tied = cut.tied;
+        let crown_fit = cut.crown_fit;
         let fit_edge_rows = tied || cut.fit_edge_rows;
         let mut pin = |start: usize, across: usize, along: usize, fringe: bool| {
             let width = across + 1;
@@ -122,14 +123,25 @@ impl Scalp {
             } else {
                 for i in 0..width {
                     let p = rows[i].p;
-                    if p.z < 0.28 || !(-0.35..0.69).contains(&p.y) {
+                    let crown = crown_fit && !fringe && p.y >= 0.69 && p.z > 0.19;
+                    if !crown && (p.z < 0.28 || !(-0.35..0.69).contains(&p.y)) {
                         continue;
                     }
                     let shift = offset(p, if tied { 1.32 } else { 1.13 });
                     moved |= shift != Vec3::ZERO;
                     for j in 0..=along {
                         let row = &mut rows[j * width + i];
-                        let weight = if fringe { 1. } else { (1. - 5. * row.root_to_tip).max(0.) };
+                        let weight = if crown {
+                            // Continue the fitted leading line over the crown.
+                            // Fade out before the comb turns towards the ears.
+                            let h = (1. - 3.2 * row.root_to_tip).max(0.);
+                            let front = ((p.z - 0.19) / 0.12).clamp(0., 1.);
+                            h * h * (3. - 2. * h) * front
+                        } else if fringe {
+                            1.
+                        } else {
+                            (1. - 5. * row.root_to_tip).max(0.)
+                        };
                         row.p += shift * weight;
                     }
                 }
@@ -137,7 +149,13 @@ impl Scalp {
             if !moved {
                 return;
             }
-            let last = if fringe { along } else { (along / 5 + 1).min(along) };
+            let last = if fringe {
+                along
+            } else if crown_fit {
+                (along / 3 + 1).min(along)
+            } else {
+                (along / 5 + 1).min(along)
+            };
             for j in 0..=last {
                 for i in 0..width {
                     let k = j * width + i;
@@ -198,7 +216,10 @@ impl Scalp {
 // Keep the measured scalp's root triangles and radii. Reuse the face-triangle frames
 // consumed by the GPU skin pass and by the density bake. The long section
 // beyond each root is supplied by the combed sheets at every distance.
-fn comb(mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, style: PortraitHair) {
+fn comb(
+    mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, style: PortraitHair,
+) -> Vec<crate::portrait_hair::Lead> {
+    let mut leads = Vec::new();
     let knots = groom.verts_per_strand as usize;
     let mut lo = Vec3::splat(f32::MAX);
     let mut hi = -lo;
@@ -216,6 +237,19 @@ fn comb(mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, style: PortraitH
         let n = x.cross(c - a).normalize_or(Vec3::Y);
         let y = n.cross(x);
         let local = (root - scalp.center) / scalp.radii;
+        // Sample the source chord and bend before the long guide replaces
+        // control positions. Root triangles, radii and order are untouched.
+        if index < 4608 && knots == 16 && matches!(style, PortraitHair::Lob | PortraitHair::Ponytail)
+            && local.y >= 0.20 && local.z >= 0.15
+        {
+            let sample = |j: usize| {
+                let p = Vec3::from_slice(&control[j]);
+                (x * p.x + y * p.y + n * p.z) / scalp.radii
+            };
+            let departure = sample(8);
+            let bend = departure - sample(15) * 0.53;
+            leads.push(crate::portrait_hair::Lead { root: local, departure, bend });
+        }
         // The file is sorted by draw priority. Mix the strand id so the
         // first few thousand fibres also span the full range of departures.
         let bits = strand.clump_seed_mel.wrapping_mul(0x7feb_352d);
@@ -227,7 +261,8 @@ fn comb(mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, style: PortraitH
             && local.y > 0.40 && local.z > 0.03 && local.x.abs() < 0.65
             && phase > 0.28
         {
-            for (j, knot) in control.iter_mut().enumerate().skip(2) {
+            let first = if style == PortraitHair::Lob { 1 } else { 2 };
+            for (j, knot) in control.iter_mut().enumerate().skip(first) {
                 let t = j as f32 / (knots - 1) as f32;
                 let p = crate::portrait_hair::strand_guide(local, style == PortraitHair::Lob, phase, turn, t);
                 let offset = (p - local) * scalp.radii;
@@ -238,8 +273,10 @@ fn comb(mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, style: PortraitH
             }
             // Interpolate the first departure to avoid a kink where the
             // measured root and the analytic comb meet.
-            for axis in 0..3 {
-                control[1][axis] = 0.5 * control[2][axis];
+            if first == 2 {
+                for axis in 0..3 {
+                    control[1][axis] = 0.5 * control[2][axis];
+                }
             }
             continue;
         }
@@ -298,6 +335,143 @@ fn comb(mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, style: PortraitH
     }
     groom.aabb_min = lo.to_array();
     groom.aabb_max = hi.to_array();
+    leads
+}
+
+// The same fitted upper sheets serve as the guide bank. Only the visible
+// source prefix is transported. Unassigned hairs keep the original comb.
+fn primary(mesh: &Mesh, groom: &mut HeroStrandGroom, scalp: Scalp, cut: &crate::portrait_hair::Cut) {
+    if groom.verts_per_strand != 16 {
+        return;
+    }
+    let routes = crate::portrait_hair::Routes::new(cut);
+    let mut lo = Vec3::from(groom.aabb_min);
+    let mut hi = Vec3::from(groom.aabb_max);
+    for (strand, controls) in groom.strands.iter().zip(groom.control_verts.chunks_exact_mut(16)).take(4608) {
+        let base = strand.tri_idx as usize * 3;
+        let [a, b, c] = [0, 1, 2].map(|i| {
+            Vec3::from(mesh.tier.vertices[mesh.tier.indices[base + i] as usize].pos)
+        });
+        let root = a * strand.bary_u + b * strand.bary_v + c * (1. - strand.bary_u - strand.bary_v);
+        let local = (root - scalp.center) / scalp.radii;
+        let bits = strand.clump_seed_mel.wrapping_mul(0x7feb_352d);
+        let turn = (bits >> 16) as f32 / 65536. - 0.5;
+        let seed = (bits & 65535) as f32 / 65536.;
+        let Some(points) = routes.trace(local, seed, turn, scalp.radii) else { continue };
+        let x = (b - a).normalize_or(Vec3::X);
+        let n = x.cross(c - a).normalize_or(Vec3::Y);
+        let y = n.cross(x);
+        for (knot, p) in controls.iter_mut().zip(points).skip(1) {
+            let offset = (p - local) * scalp.radii;
+            *knot = [x.dot(offset), y.dot(offset), n.dot(offset), knot[3]];
+            lo = lo.min(root + offset);
+            hi = hi.max(root + offset);
+        }
+    }
+    groom.aabb_min = lo.to_array();
+    groom.aabb_max = hi.to_array();
+}
+
+// Project the fitted underlay onto the actual face and cut along the
+// original chart rays. Bin by X/Y, which is monotone along every upper
+// hemisphere edge. The chart is already baked when this is called.
+fn seat_shell(mesh: &mut Mesh, cut: &crate::portrait_hair::Cut, center: Vec3, radii: Vec3) {
+    const COLUMNS: usize = 32;
+    let column = |p: Vec3| (((p.x / p.y + 2.) * 8.) as usize).min(COLUMNS - 1);
+    let mut skin: [Vec<_>; COLUMNS] = std::array::from_fn(|_| Vec::new());
+    let mut locks: [Vec<_>; COLUMNS] = std::array::from_fn(|_| Vec::new());
+    let add = |surface: &mut [Vec<([Vec3; 3], f32)>; COLUMNS], [a, b, c]: [Vec3; 3]| {
+        if a.y.min(b.y).min(c.y) <= 0.1 || a.z.max(b.z).max(c.z) <= 0. {
+            return;
+        }
+        let [i, j, k] = [a, b, c].map(column);
+        let sides = [a.cross(b), b.cross(c), c.cross(a)];
+        let volume = a.dot(sides[1]);
+        for bin in &mut surface[i.min(j).min(k)..=i.max(j).max(k)] {
+            bin.push((sides, volume));
+        }
+    };
+    let local = |v: &AgentVertex| (Vec3::from(v.pos) - center) / radii;
+    for tri in mesh.tier.indices.chunks_exact(3) {
+        let vertices = [0, 1, 2].map(|i| &mesh.tier.vertices[tri[i] as usize]);
+        if vertices.iter().all(|v| crate::vertex_role(v.tag) == crate::M_ROLE_FACE_SKIN) {
+            add(&mut skin, vertices.map(local));
+        }
+    }
+    for tri in &cut.triangles {
+        let vertices = tri.map(|i| &cut.vertices[i as usize]);
+        if !vertices[0].wisp {
+            add(&mut locks, vertices.map(|v| v.p));
+        }
+    }
+    let hit = |surface: &[Vec<([Vec3; 3], f32)>; COLUMNS], p: Vec3| {
+        let mut depth = 0_f32;
+        for &(sides, volume) in &surface[column(p)] {
+            let [a, b, c] = sides.map(|plane| plane.dot(p));
+            let sum = a + b + c;
+            if a * b >= 0. && a * c >= 0. && b * c >= 0. && sum != 0. {
+                depth = depth.max(volume / sum);
+            }
+        }
+        depth
+    };
+    let mut skin_gap = vec![0.; mesh.extra.len()];
+    let mut travel = vec![0.; mesh.extra.len()];
+    for (i, e) in mesh.extra.iter().enumerate() {
+        if !matches!(e.attrs, [0xfd, _, _, 0x16]) {
+            continue;
+        }
+        let p = local(&mesh.tier.vertices[i]);
+        if p.y <= 0.35 || p.z <= 0. {
+            continue;
+        }
+        let face = hit(&skin, p);
+        if face == 0. {
+            continue;
+        }
+        let length = (p * radii).length();
+        skin_gap[i] = (1. - face) * length;
+        // Keep the original chart extrema and the exposed hairline.
+        if p.y <= 0.48 || p.z <= 0.01 || p.abs().max_element() >= 0.9999 {
+            continue;
+        }
+        let cover = hit(&locks, p);
+        if cover != 0. {
+            let inset = (1. - cover) * length + 0.0012;
+            travel[i] = inset.min(skin_gap[i] - 0.00085).clamp(0., 0.007);
+        }
+    }
+    // Keep the full one-ring still where a neighbouring corner is already
+    // close to the face. A vertex-only clamp could bury the middle of a face.
+    for tri in mesh.tier.indices.chunks_exact(3) {
+        let ids = [0, 1, 2].map(|i| tri[i] as usize);
+        if ids.iter().any(|&i| skin_gap[i] <= 0.00065) {
+            for i in ids {
+                travel[i] = 0.;
+            }
+        }
+    }
+    // Reject a folded shell before committing any positions. Preserve
+    // the original winding and area on every touching triangle.
+    let seated = |p: Vec3, d: f32| p - (p - center).normalize_or_zero() * d;
+    for tri in mesh.tier.indices.chunks_exact(3) {
+        let ids = [0, 1, 2].map(|i| tri[i] as usize);
+        if ids.iter().all(|&i| travel[i] == 0.) {
+            continue;
+        }
+        let [a, b, c] = ids.map(|i| Vec3::from(mesh.tier.vertices[i].pos));
+        let [x, y, z] = ids.map(|i| seated(Vec3::from(mesh.tier.vertices[i].pos), travel[i]));
+        let before = (b - a).cross(c - a);
+        let after = (y - x).cross(z - x);
+        if before.dot(after) <= 0.5 * before.length_squared() {
+            return;
+        }
+    }
+    for (v, d) in mesh.tier.vertices.iter_mut().zip(travel) {
+        if d > 0. {
+            v.pos = seated(Vec3::from(v.pos), d).to_array();
+        }
+    }
 }
 
 pub(super) struct Bound {
@@ -308,6 +482,12 @@ pub(super) struct Bound {
 }
 
 impl Bound {
+    pub(super) fn seat_lob_shell(&self, mesh: &mut Mesh) {
+        if let Some(scalp) = Scalp::bind(&mesh.tier.vertices, &mesh.extra) {
+            seat_shell(mesh, &self.cut, scalp.center, scalp.radii);
+        }
+    }
+
     pub(super) fn index_count(&self) -> usize {
         self.cut.triangles.len() * 3
     }
@@ -317,7 +497,7 @@ impl Bound {
         [across.min(width), along.min(length)]
     }
 
-    // At the last tier a 1×2 strip costs four triangles. Keep the
+    // At the last tier a 1?2 strip costs four triangles. Keep the
     // overlapping guides evenly spaced across each cut and leave at
     // least half the 900 triangles for the head and body.
     fn sheets(&self, level: usize) -> impl Iterator<Item = (u32, [usize; 2])> + '_ {
@@ -405,9 +585,10 @@ pub(super) fn bind(
     );
     // Remove the prior silhouette before any new fibre or shadow is baked.
     groom_map::strip_flyaways(mesh, groom.attach_tri_count)?;
-    comb(mesh, groom, scalp, style);
-    let cut = crate::portrait_hair::build(style, index, 0, true);
-    Ok(attach(mesh, scalp, cut))
+    let leads = comb(mesh, groom, scalp, style);
+    let mut cut = crate::portrait_hair::build(style, index, 0, true);
+    crate::portrait_hair::follow_roots(&mut cut, &leads);
+    Ok(attach(mesh, scalp, cut, matches!(style, PortraitHair::Lob | PortraitHair::Crop | PortraitHair::Waves).then_some(groom)))
 }
 
 /// Crowd heads have a skin dome and a rigid head joint but no measured
@@ -482,11 +663,17 @@ pub(super) fn bind_crowd(mesh: &mut Mesh, hero: &Hero, style: PortraitHair, inde
         root,
     };
     let cut = crate::portrait_hair::build_resident(style, index);
-    Ok(attach(mesh, scalp, cut))
+    Ok(attach(mesh, scalp, cut, None))
 }
 
-fn attach(mesh: &mut Mesh, scalp: Scalp, mut cut: crate::portrait_hair::Cut) -> Bound {
+fn attach(
+    mesh: &mut Mesh, scalp: Scalp, mut cut: crate::portrait_hair::Cut,
+    groom: Option<&mut HeroStrandGroom>,
+) -> Bound {
     scalp.fit_edge(mesh, &mut cut);
+    if let Some(groom) = groom {
+        primary(mesh, groom, scalp, &cut);
+    }
     let base = mesh.tier.vertices.len() as u32;
     let mut low = Vec3::from(mesh.tier.min);
     let mut high = Vec3::from(mesh.tier.max);

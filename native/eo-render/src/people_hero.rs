@@ -15,18 +15,17 @@
 //!    are created, and zero passes execute.
 //! 3. **Shared crowd and portrait drawing:** Splits every person mesh into
 //!    `(skin, eye_opaque, eye_cornea, hair)` index sub-ranges once at attach
-//!    time using explicit `HERO_ROLE_*` tags (falling back gracefully to
-//!    atlas ORM roughness bands when legacy libraries have role 0).
+//!    time using the authored vertex and material roles.
 
 use crate::camera::Camera;
 use crate::look::{HDR_FORMAT, LookGpu};
 use crate::{DEPTH_FORMAT, GpuContext, IDS_FORMAT};
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use eo_agents::library::Library;
 use glam::Vec3;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use wgpu::util::DeviceExt;
@@ -38,6 +37,10 @@ mod wardrobe;
 mod lock_clearance;
 mod skin_sample;
 mod field_receivers;
+#[cfg(test)]
+mod groom_lighting_tests;
+#[cfg(test)]
+mod optical_receivers_tests;
 pub use skin_sample::PortraitSkinSample;
 pub use field_receivers::SWITCHES as HERO_LIGHT_FIELD_RECEIVER_SWITCHES;
 
@@ -58,9 +61,9 @@ pub const HERO_SSS_FAR_M: f32 = 8.0;
 const HERO_SSS_REACH_M: f32 = HERO_SSS_FAR_M + 1.5;
 /// CPU distance gate for separate wet cornea / tear-meniscus sub-pass (`eye_opaque` stays full-range).
 const HERO_EYE_CORNEA_MAX_DIST_M: f32 = 8.0;
-/// CPU distance gate for alpha-blended hair card fringe & layered scalp cards (`hair_core` stays full-range).
+/// CPU distance gate for alpha-blended hair card fringe (`hair_core` stays full-range).
 const HERO_HAIR_FRINGE_MAX_DIST_M: f32 = 12.0;
-/// CPU distance gate for 3D micro-groom strands (flyaways/brows/lashes/stubble all fade to 0 by 7.0 m).
+/// CPU distance gate for 3D micro-groom strands (flyaways/brows/lashes all fade to 0 by 7.0 m).
 const HERO_HAIR_MICRO_MAX_DIST_M: f32 = 7.2;
 /// Max distance from camera to nearest hero eye for updating the local street eye reflection probe.
 const HERO_PROBE_MAX_DIST_M: f32 = 8.0;
@@ -70,7 +73,7 @@ pub const HERO_MORPH_WEIGHTS: usize = 68;
 /// Maximum joints per live palette slot (covers 55-joint and extended rigs).
 pub const HERO_MAX_JOINTS: usize = 128;
 /// Dynamic morphed+skinned vertex pool capacity (80 B/vert -> ~120 MiB only when enabled;
-/// fits all 64 Loop-subdivided + v4 3D stubble/scalp-card/micro-groom hero slots at <= 24,576 verts each!).
+/// includes the fixed micro-groom vertices for each close slot).
 pub const HERO_VERTEX_POOL_CAP: u32 = 1_572_864;
 /// Sentinel for "no live palette / no HD layer / no morphs / standalone agent".
 pub const HERO_NO_INDEX: u32 = u32::MAX;
@@ -108,8 +111,6 @@ pub const HERO_IFLAG_IS_MALE: u32 = 1 << 9;
 pub const HERO_CLOTH_KIND_SHIFT: u32 = 10;
 pub const HERO_IFLAG_HAS_HD_BODY: u32 = 1 << 12;
 pub const HERO_AGE_SHIFT: u32 = 13;
-pub const HERO_IFLAG_STUBBLE: u32 = 1 << 15;
-pub const HERO_IFLAG_FRECKLES: u32 = 1 << 16;
 /// (`--npc-realism`) 4-bit quantized exertion sweat `[0..15]` -> `[0..1]` in `rig_info[3]` bits 18..21.
 pub const HERO_IFLAG_SWEAT_SHIFT: u32 = 18;
 pub const HERO_IFLAG_SWEAT_MASK: u32 = 0xf << HERO_IFLAG_SWEAT_SHIFT;
@@ -885,10 +886,7 @@ struct MeshSplit {
     /// Opaque/feathery regular hair cards (including distant hair-card LOD).
     hair_card_first: u32,
     hair_card_count: u32,
-    /// Layered 3D cranial scalp strand cards (`kind == 5`, alpha <= 0.68 -> fringe only).
-    hair_scalp_first: u32,
-    hair_scalp_count: u32,
-    /// Close-up 3D micro-groom strands (`kind 1..=4`: flyaways, brows, lashes, stubble -> fringe <= 7.2 m).
+    /// Close flyaway, brow and eyelash strands draw in the fringe pass.
     hair_micro_first: u32,
     hair_micro_count: u32,
 }
@@ -977,7 +975,7 @@ pub(crate) struct HeroPipes {
     /// Post-SSSS alpha-blended hair fringe pipeline (`sample_count == 1 && features.sss`)
     /// so translucent hair wisps/temple tufts blend cleanly OVER finished SSSS+spec skin!
     hair_fringe_post_pipe: Option<wgpu::RenderPipeline>,
-    /// Dedicated 6-shell volumetric fur/peach-fuzz/stubble/wool pipelines (`--people-fur`).
+    /// Dedicated 6-shell volumetric fur/peach-fuzz/wool pipelines (`--people-fur`).
     fur_pipe: Option<wgpu::RenderPipeline>,
     fur_post_pipe: Option<wgpu::RenderPipeline>,
     /// 2-pass Jimenez Separable SSS compute + render pipelines.
@@ -1031,7 +1029,7 @@ pub struct PeopleHeroGpu {
     /// (`--hero-bounce-light`) the near people's irradiance from the radiance cache.
     bounce: Option<bounce_light::BounceLight>,
     /// Detail pack & HD head/body skin-aux/wrinkle textures (swappable if HD layers attach later).
-    detail_views: [wgpu::TextureView; 7], // pore, face_zones, iris_atlas, hair_strands, hair_flow, cloth_weave, fur_shells
+    detail_views: [wgpu::TextureView; 2], // weave, fibres
     hd_views: Mutex<[wgpu::TextureView; 8]>, // hd_albedo, hd_normal, hd_hair_albedo, hd_hair_aux, hd_body_albedo, hd_body_normal, skin_aux, wrinkle_normal
     /// Active local 64x64 SF street reflection cubemap + SH9 buffer (`--hero-probe`, 1x1 stand-in when off).
     probe_binding: Mutex<(wgpu::TextureView, wgpu::Buffer)>,
@@ -1181,6 +1179,7 @@ fn preprocess_ifdef(src: &str, active_tag: &str) -> String {
 
 pub mod station_lamps;
 pub mod bounce_light;
+mod leg_influences;
 
 /// Group 0 of the hero skin, eye, hair, fur and strand draws.
 pub(crate) fn draw_layout_entries(inset: bool, bounce: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
@@ -1202,11 +1201,6 @@ pub(crate) fn draw_layout_entries(inset: bool, bounce: bool) -> Vec<wgpu::BindGr
         tex_arr(7),
         tex_arr(8),
         tex_arr(9),
-        tex_2d(10),
-        tex_2d(11),
-        tex_2d(12),
-        tex_2d(13),
-        tex_2d(14),
         entry(15, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
         entry(16, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
         tex_arr(17),
@@ -1324,358 +1318,42 @@ pub struct HeroShaderSources {
     pub velocity: String,
 }
 
-// ---- Hero Detail Pack Loading & Procedural Fallbacks ----
+// Shared textile and fibre data only. The verified cast owns face and eye maps.
+const DETAIL_MAPS: [(&str, &str, bool); 2] = [
+    ("cloth-weave-detail", "hero-cloth-weave", false),
+    ("fur-fiber-shells", "hero-fur-shells", false),
+];
 
-/// The bytes of a shipped detail map, refused (None: the procedural stand-in) unless
-/// its `<name>.provenance.json` beside it exists and its `bytes` and `sha256` match.
-fn read_verified_png(path: &Path) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(path).ok()?;
-    let prov: serde_json::Value = serde_json::from_slice(&std::fs::read(path.with_extension("provenance.json")).ok()?).ok()?;
-    let ok = prov.get("bytes").and_then(|v| v.as_u64()) == Some(bytes.len() as u64)
-        && prov.get("sha256").and_then(|v| v.as_str()) == Some(eo_assets::glb::sha256_hex(&bytes).as_str());
-    if !ok {
-        eprintln!("people_hero: {} does not match its provenance; the procedural stand-in instead", path.display());
-    }
-    ok.then_some(bytes)
+fn verified_detail(bytes: &[u8], record: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
+    let prov: serde_json::Value = serde_json::from_slice(record)?;
+    ensure!(
+        prov["bytes"].as_u64() == Some(bytes.len() as u64)
+            && prov["sha256"].as_str() == Some(eo_assets::glb::sha256_hex(bytes).as_str()),
+        "detail texture does not match its provenance"
+    );
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info()?;
+    let (w, h) = reader.info().size();
+    ensure!(
+        w == 1024 && h == 1024 && prov["width"] == w && prov["height"] == h,
+        "invalid detail texture dimensions"
+    );
+    ensure!(
+        reader.info().color_type == png::ColorType::Rgba
+            && reader.info().bit_depth == png::BitDepth::Eight && prov["format"] == "RGBA8",
+        "expected an RGBA8 detail texture"
+    );
+    let mut rgba = vec![0; (w * h * 4) as usize];
+    let frame = reader.next_frame(&mut rgba)?;
+    ensure!(frame.buffer_size() == rgba.len(), "incomplete detail texture");
+    Ok((w, h, rgba))
 }
 
-fn decode_png_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
-    let bytes = read_verified_png(path)?;
-    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
-    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = dec.read_info().ok()?;
-    let mut buf = vec![0u8; reader.output_buffer_size()?];
-    let info = reader.next_frame(&mut buf).ok()?;
-    buf.truncate(info.buffer_size());
-    let rgba = match info.color_type {
-        png::ColorType::Rgba => buf,
-        png::ColorType::Rgb => buf.chunks_exact(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
-        png::ColorType::GrayscaleAlpha => buf.chunks_exact(2).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
-        png::ColorType::Grayscale => buf.into_iter().flat_map(|g| [g, g, g, 255]).collect(),
-        _ => return None,
-    };
-    Some((info.width, info.height, rgba))
-}
-
-fn hero_assets_dir() -> Option<PathBuf> {
-    let paths = eo_data::DataPaths::discover().ok()?;
-    let dir = paths.repo_root.join("public/assets/characters/hero");
-    dir.is_dir().then_some(dir)
-}
-
-fn hash2(x: i32, y: i32, seed: u32) -> f32 {
-    let mut h = (x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263)) as u32 ^ seed.wrapping_mul(1_274_126_177);
-    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
-    ((h ^ (h >> 16)) >> 8) as f32 / 16_777_216.0
-}
-
-/// Synthesize a tileable procedural skin pore micro-normal + cavity + oiliness texture (256x256).
-fn synth_pore_detail(res: u32) -> Vec<u8> {
-    let mut height = vec![0.0f32; (res * res) as usize];
-    let cells = 32i32;
-    for y in 0..res {
-        for x in 0..res {
-            let u = x as f32 / res as f32 * cells as f32;
-            let v = y as f32 / res as f32 * cells as f32;
-            let ix = u.floor() as i32;
-            let iy = v.floor() as i32;
-            let mut d1 = 10.0f32;
-            for oy in -1..=1 {
-                for ox in -1..=1 {
-                    let cx = (ix + ox).rem_euclid(cells);
-                    let cy = (iy + oy).rem_euclid(cells);
-                    let px = (ix + ox) as f32 + 0.15 + 0.70 * hash2(cx, cy, 11);
-                    let py = (iy + oy) as f32 + 0.15 + 0.70 * hash2(cx, cy, 29);
-                    let d = ((u - px).powi(2) + (v - py).powi(2)).sqrt();
-                    d1 = d1.min(d);
-                }
-            }
-            // Concave pore dimple + fine dermal grain
-            let pore = (d1 / 0.42).clamp(0.0, 1.0);
-            let dimple = pore * pore * (3.0 - 2.0 * pore);
-            let grain = 0.08 * ((u * 2.3).sin() * (v * 2.1).cos() + 0.5 * ((u + v) * 3.7).sin());
-            height[(y * res + x) as usize] = (dimple * 0.85 + 0.15 + grain).clamp(0.0, 1.0);
-        }
-    }
-    let mut out = vec![0u8; (res * res * 4) as usize];
-    for y in 0..res {
-        let ym = (y + res - 1) % res;
-        let yp = (y + 1) % res;
-        for x in 0..res {
-            let xm = (x + res - 1) % res;
-            let xp = (x + 1) % res;
-            let hx = height[(y * res + xp) as usize] - height[(y * res + xm) as usize];
-            let hy = height[(yp * res + x) as usize] - height[(ym * res + x) as usize];
-            let n = Vec3::new(-hx * 2.2, -hy * 2.2, 1.0).normalize();
-            let h = height[(y * res + x) as usize];
-            let oil = (0.48 + 0.18 * (x as f32 * 0.12).sin() * (y as f32 * 0.14).cos()).clamp(0.0, 1.0);
-            let o = ((y * res + x) * 4) as usize;
-            out[o] = ((n.x * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 1] = ((n.y * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 2] = (h.clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 3] = (oil * 255.0) as u8;
-        }
-    }
-    out
-}
-
-/// Synthesize anatomical facial roughness/thickness/wrinkle zone map (256x256).
-fn synth_face_zones(res: u32) -> Vec<u8> {
-    let mut out = vec![0u8; (res * res * 4) as usize];
-    for y in 0..res {
-        let v = y as f32 / res as f32;
-        for x in 0..res {
-            let u = x as f32 / res as f32;
-            let dx = (u - 0.5).abs();
-            // T-zone oilier (lower R -> rough ~0.32), cheeks/jaw matter (higher R -> rough ~0.52)
-            let nose = (-((dx / 0.10).powi(2) + ((v - 0.48) / 0.22).powi(2))).exp();
-            let forehead = (-((dx / 0.28).powi(2) + ((v - 0.24) / 0.12).powi(2))).exp();
-            let chin = (-((dx / 0.12).powi(2) + ((v - 0.78) / 0.10).powi(2))).exp();
-            let t_zone = (nose + forehead * 0.8 + chin * 0.7).clamp(0.0, 1.0);
-            let zone_r = (0.88 - 0.72 * t_zone).clamp(0.0, 1.0);
-            // Thin features: ears at u edges, nostrils, lips
-            let ear = ((dx - 0.36) / 0.12).clamp(0.0, 1.0);
-            let lip = (-((dx / 0.14).powi(2) + ((v - 0.67) / 0.05).powi(2))).exp();
-            let thick = (0.85 - 0.65 * ear - 0.45 * lip - 0.25 * nose).clamp(0.10, 1.0);
-            // Frown wrinkle mask: forehead + glabella
-            let frown = (forehead + (-((dx / 0.08).powi(2) + ((v - 0.34) / 0.07).powi(2))).exp()).clamp(0.0, 1.0);
-            // Smile wrinkle mask: outer eye crow's-feet + nasolabial
-            let crow = (-(((dx - 0.23) / 0.08).powi(2) + ((v - 0.42) / 0.07).powi(2))).exp();
-            let naso = (-(((dx - 0.14) / 0.06).powi(2) + ((v - 0.60) / 0.11).powi(2))).exp();
-            let smile = (crow + naso).clamp(0.0, 1.0);
-            let o = ((y * res + x) * 4) as usize;
-            out[o] = (zone_r * 255.0) as u8;
-            out[o + 1] = (thick * 255.0) as u8;
-            out[o + 2] = (frown * 255.0) as u8;
-            out[o + 3] = (smile * 255.0) as u8;
-        }
-    }
-    out
-}
-
-/// Synthesize canonical 512x256 4x2 iris atlas (8 realistic eye colors).
-fn synth_iris_atlas_4x2(cell: u32) -> (u32, u32, Vec<u8>) {
-    let w = cell * 4;
-    let h = cell * 2;
-    let palettes: [([f32; 3], [f32; 3]); 8] = [
-        ([0.32, 0.17, 0.07], [0.52, 0.30, 0.12]), // 0 brown
-        ([0.24, 0.26, 0.12], [0.54, 0.40, 0.14]), // 1 hazel
-        ([0.14, 0.30, 0.48], [0.34, 0.56, 0.72]), // 2 blue
-        ([0.15, 0.33, 0.20], [0.40, 0.52, 0.24]), // 3 green
-        ([0.12, 0.06, 0.03], [0.24, 0.12, 0.06]), // 4 dark brown
-        ([0.46, 0.28, 0.07], [0.72, 0.48, 0.14]), // 5 amber
-        ([0.22, 0.32, 0.42], [0.45, 0.55, 0.64]), // 6 steel blue
-        ([0.36, 0.15, 0.06], [0.56, 0.26, 0.11]), // 7 warm chestnut
-    ];
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    for idx in 0..8u32 {
-        let cx0 = (idx % 4) * cell;
-        let cy0 = (idx / 4) * cell;
-        let (outer, inner) = palettes[idx as usize];
-        for ly in 0..cell {
-            let py = (ly as f32 + 0.5) / cell as f32 - 0.5;
-            for lx in 0..cell {
-                let px = (lx as f32 + 0.5) / cell as f32 - 0.5;
-                let r = (px * px + py * py).sqrt() / 0.46;
-                let ang = py.atan2(px);
-                let fib = 0.5 + 0.28 * (ang * 54.0 + r * 6.0).sin() + 0.22 * (ang * 92.0 - r * 11.0).cos();
-                let col_t = (1.0 - r).clamp(0.0, 1.0);
-                let limbus = ((r - 0.80) / 0.20).clamp(0.0, 1.0);
-                let mut rgb = [0.0f32; 3];
-                for c in 0..3 {
-                    let base = outer[c] * (1.0 - col_t * 0.55) + inner[c] * (col_t * 0.55);
-                    let f = base * (0.72 + 0.52 * fib) * (1.0 - 0.78 * limbus);
-                    // sRGB encode for Rgba8UnormSrgb upload
-                    rgb[c] = if f <= 0.003_130_8 { f * 12.92 } else { 1.055 * f.clamp(0.0, 1.0).powf(1.0 / 2.4) - 0.055 };
-                }
-                let o = (((cy0 + ly) * w + (cx0 + lx)) * 4) as usize;
-                out[o] = (rgb[0].clamp(0.0, 1.0) * 255.0) as u8;
-                out[o + 1] = (rgb[1].clamp(0.0, 1.0) * 255.0) as u8;
-                out[o + 2] = (rgb[2].clamp(0.0, 1.0) * 255.0) as u8;
-                out[o + 3] = 255;
-            }
-        }
-    }
-    (w, h, out)
-}
-
-/// Synthesize canonical hair strand alpha/flow_x/root_to_tip/strand_id atlas + flow map (256x256).
-fn synth_hair_strands(res: u32) -> (Vec<u8>, Vec<u8>) {
-    let mut strands = vec![0u8; (res * res * 4) as usize];
-    let mut flow = vec![0u8; (res * res * 4) as usize];
-    let cols = 8.0f32;
-    for y in 0..res {
-        let v = y as f32 / res as f32; // 0 root -> 1 tip
-        for x in 0..res {
-            let u = x as f32 / res as f32;
-            let col_f = u * cols;
-            let col_id = col_f.floor() as i32;
-            let lu = col_f.fract();
-            // Taper clump width smoothly toward tips
-            let half_w = 0.46 * (1.0 - 0.65 * v * v);
-            let center = 0.5 + 0.07 * (v * 5.0 + col_id as f32 * 1.7).sin();
-            let dist = (lu - center).abs();
-            // Fine individual hair strands inside each clump
-            let strand_idx = ((lu * 24.0).floor() as i32) + col_id * 31;
-            let sid = hash2(strand_idx, 7, 131);
-            let tip_len = 0.72 + 0.28 * hash2(strand_idx, 19, 97);
-            let in_len = ((tip_len - v) / 0.14).clamp(0.0, 1.0);
-            let strand_wave = 0.5 + 0.5 * ((lu * 24.0 * std::f32::consts::TAU).sin());
-            let clump_env = ((half_w - dist) / 0.10).clamp(0.0, 1.0);
-            let alpha = (clump_env * in_len * (0.45 + 0.55 * strand_wave)).clamp(0.0, 1.0);
-            let fx = (0.5 + 0.25 * (v * 5.0 + col_id as f32 * 1.7).cos()).clamp(0.0, 1.0);
-            let depth_ao = (0.35 + 0.65 * clump_env * (0.4 + 0.6 * v)).clamp(0.0, 1.0);
-            let o = ((y * res + x) * 4) as usize;
-            // Canonical #19: R=alpha, G=flow_x, B=root_to_tip, A=strand_id
-            strands[o] = (alpha * 255.0) as u8;
-            strands[o + 1] = (fx * 255.0) as u8;
-            strands[o + 2] = (v * 255.0) as u8;
-            strands[o + 3] = (sid * 255.0) as u8;
-            // Flow map: RG=tangentXY, B=curv, A=depthAO
-            flow[o] = (fx * 255.0) as u8;
-            flow[o + 1] = 242;
-            flow[o + 2] = 128;
-            flow[o + 3] = (depth_ao * 255.0) as u8;
-        }
-    }
-    (strands, flow)
-}
-
-/// Synthesize a tileable procedural 2/2 cotton twill weave micro-normal (RG) +
-/// inter-thread cavity AO (B) + raised microfiber fuzz height (A) fallback.
-fn synth_cloth_weave(res: u32) -> Vec<u8> {
-    let mut height = vec![0.0f32; (res * res) as usize];
-    let mut fuzz = vec![0.0f32; (res * res) as usize];
-    let threads = 32.0f32;
-    for y in 0..res {
-        let v = y as f32 / res as f32 * threads;
-        let iy = v.floor() as i32;
-        let fy = v.fract();
-        for x in 0..res {
-            let u = x as f32 / res as f32 * threads;
-            let ix = u.floor() as i32;
-            let fx = u.fract();
-            // 2/2 diagonal twill: warp sits on top when (ix + iy) mod 4 < 2
-            let warp_top = ((ix + iy).rem_euclid(4)) < 2;
-            let wx = (fx * std::f32::consts::PI).sin().max(0.0);
-            let wy = (fy * std::f32::consts::PI).sin().max(0.0);
-            let h = if warp_top { 0.40 + 0.58 * wx * (0.65 + 0.35 * wy) } else { 0.40 + 0.58 * wy * (0.65 + 0.35 * wx) };
-            let jitter = (hash2(ix, iy, 71) - 0.5) * 0.08;
-            let idx = (y * res + x) as usize;
-            height[idx] = (h + jitter).clamp(0.0, 1.0);
-            fuzz[idx] = (0.35 + 0.55 * h + 0.15 * hash2(x as i32, y as i32, 193)).clamp(0.0, 1.0);
-        }
-    }
-    let mut out = vec![0u8; (res * res * 4) as usize];
-    for y in 0..res {
-        let ym = (y + res - 1) % res;
-        let yp = (y + 1) % res;
-        for x in 0..res {
-            let xm = (x + res - 1) % res;
-            let xp = (x + 1) % res;
-            let hx = height[(y * res + xp) as usize] - height[(y * res + xm) as usize];
-            let hy = height[(yp * res + x) as usize] - height[(ym * res + x) as usize];
-            let n = Vec3::new(-hx * 2.6, -hy * 2.6, 1.0).normalize();
-            let idx = (y * res + x) as usize;
-            let o = idx * 4;
-            out[o] = ((n.x * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 1] = ((n.y * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 2] = (height[idx] * 255.0) as u8;
-            out[o + 3] = (fuzz[idx] * 255.0) as u8;
-        }
-    }
-    out
-}
-
-/// Synthesize a tileable procedural 6-shell volumetric fur / stubble / peach-fuzz atlas fallback:
-/// R = tapered strand height, G = periodic clump/curl phase, B = per-fiber AO/shade, A = fine micro-fuzz.
-fn synth_fur_shells(res: u32) -> Vec<u8> {
-    let mut out = vec![0u8; (res * res * 4) as usize];
-    let cells_main = 48i32;
-    let cells_fine = 72i32;
-    let tau = std::f32::consts::TAU;
-    for y in 0..res {
-        let vf = y as f32 / res as f32;
-        for x in 0..res {
-            let uf = x as f32 / res as f32;
-            let sample_layer = |cells: i32, seed: u32| -> (f32, f32) {
-                let u = uf * cells as f32;
-                let v = vf * cells as f32;
-                let ix = u.floor() as i32;
-                let iy = v.floor() as i32;
-                let mut best_h = 0.0f32;
-                let mut best_s = 0.5f32;
-                for oy in -1..=1 {
-                    for ox in -1..=1 {
-                        let cx = (ix + ox).rem_euclid(cells);
-                        let cy = (iy + oy).rem_euclid(cells);
-                        let px = (ix + ox) as f32 + 0.12 + 0.76 * hash2(cx, cy, seed);
-                        let py = (iy + oy) as f32 + 0.12 + 0.76 * hash2(cx, cy, seed + 17);
-                        let d = ((u - px).powi(2) + (v - py).powi(2)).sqrt();
-                        let rad = 0.28 + 0.24 * hash2(cx, cy, seed + 41);
-                        if d < rad {
-                            let max_h = 0.28 + 0.72 * hash2(cx, cy, seed + 73).powf(1.4);
-                            let h = max_h * (1.0 - d / rad).powf(0.85);
-                            if h > best_h {
-                                best_h = h;
-                                best_s = 0.35 + 0.65 * hash2(cx, cy, seed + 97);
-                            }
-                        }
-                    }
-                }
-                (best_h, best_s)
-            };
-            let (h_main, s_main) = sample_layer(cells_main, 211);
-            let (h_fine, _) = sample_layer(cells_fine, 353);
-            let clump = 0.5 + 0.28 * (uf * tau * 4.0 + (vf * tau * 3.0).sin()).sin() + 0.22 * (vf * tau * 6.0 - (uf * tau * 5.0).cos()).cos();
-            let o = ((y * res + x) * 4) as usize;
-            out[o] = (h_main.clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 1] = (clump.clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 2] = (s_main.clamp(0.0, 1.0) * 255.0) as u8;
-            out[o + 3] = (h_fine.clamp(0.0, 1.0) * 255.0) as u8;
-        }
-    }
-    out
-}
-
-/// Repack a 2x2 square iris atlas (+ optional dark-brown iris) into canonical 4x2 layout.
-fn repack_iris_2x2_to_4x2(w: u32, h: u32, rgba: &[u8], dark_brown: Option<(u32, u32, Vec<u8>)>) -> (u32, u32, Vec<u8>) {
-    let cell = (w / 2).min(h / 2).max(1);
-    let out_w = cell * 4;
-    let out_h = cell * 2;
-    let mut out = vec![0u8; (out_w * out_h * 4) as usize];
-    let copy_cell = |dst: &mut [u8], dst_idx: u32, src: &[u8], sw: u32, sh: u32, sx0: u32, sy0: u32, scell: u32, mul: [f32; 3]| {
-        let dx0 = (dst_idx % 4) * cell;
-        let dy0 = (dst_idx / 4) * cell;
-        for ly in 0..cell {
-            let sy = (sy0 + (ly * scell / cell)).min(sh - 1);
-            for lx in 0..cell {
-                let sx = (sx0 + (lx * scell / cell)).min(sw - 1);
-                let si = ((sy * sw + sx) * 4) as usize;
-                let di = (((dy0 + ly) * out_w + (dx0 + lx)) * 4) as usize;
-                for c in 0..3 {
-                    dst[di + c] = ((src[si + c] as f32) * mul[c]).clamp(0.0, 255.0) as u8;
-                }
-                dst[di + 3] = 255;
-            }
-        }
-    };
-    // Cells 0..3 straight from 2x2 (brown, hazel, blue, green)
-    copy_cell(&mut out, 0, rgba, w, h, 0, 0, cell, [1.0, 1.0, 1.0]);
-    copy_cell(&mut out, 1, rgba, w, h, cell, 0, cell, [1.0, 1.0, 1.0]);
-    copy_cell(&mut out, 2, rgba, w, h, 0, cell, cell, [1.0, 1.0, 1.0]);
-    copy_cell(&mut out, 3, rgba, w, h, cell, cell, cell, [1.0, 1.0, 1.0]);
-    // Cell 4: dark brown (dedicated file if present, else darkened brown)
-    if let Some((dw, dh, db)) = dark_brown {
-        copy_cell(&mut out, 4, &db, dw, dh, 0, 0, dw.min(dh), [1.0, 1.0, 1.0]);
-    } else {
-        copy_cell(&mut out, 4, rgba, w, h, 0, 0, cell, [0.55, 0.48, 0.44]);
-    }
-    // Cells 5..7: amber, steel-blue, warm chestnut variations
-    copy_cell(&mut out, 5, rgba, w, h, cell, 0, cell, [1.20, 0.96, 0.62]);
-    copy_cell(&mut out, 6, rgba, w, h, 0, cell, cell, [0.82, 0.88, 0.96]);
-    copy_cell(&mut out, 7, rgba, w, h, 0, 0, cell, [1.14, 0.88, 0.76]);
-    (out_w, out_h, out)
+fn load_detail(dir: &Path, name: &str) -> Result<(u32, u32, Vec<u8>)> {
+    let path = dir.join(format!("{name}.png"));
+    let record = path.with_extension("provenance.json");
+    let bytes = std::fs::read(&path).with_context(|| path.display().to_string())?;
+    let record = std::fs::read(&record).with_context(|| record.display().to_string())?;
+    verified_detail(&bytes, &record).with_context(|| path.display().to_string())
 }
 
 fn upload_rgba_2d(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, w: u32, h: u32, rgba: &[u8], srgb: bool) -> (wgpu::Texture, wgpu::TextureView, u64) {
@@ -1706,7 +1384,7 @@ fn upload_rgba_2d(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, w: u3
             bytes += level.len() as u64;
         }
     } else if pot_mips {
-        // Rectangular power-of-two mip chain (e.g. `2048x1024` 4x2 `iris-atlas.png`)
+        // Keep at least one texel on each axis at the smallest level.
         let to_lin = |c: u8| -> f32 {
             let x = c as f32 / 255.0;
             if srgb { if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) } } else { x }
@@ -2276,8 +1954,8 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
             let mut max_local = 0u32;
             let mut measured_head = false;
             let mut resident_wardrobe = false;
-            let (mut skin, mut eye_op, mut eye_co, mut hair_card, mut hair_scalp, mut hair_micro) =
-                (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let (mut skin, mut eye_op, mut eye_co, mut hair_card, mut hair_micro) =
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
 
             for tri in lib.indices[first..end].chunks_exact(3) {
                 max_local = max_local.max(tri[0]).max(tri[1]).max(tri[2]);
@@ -2289,9 +1967,11 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
                 let mut groom_kind = 0u8;
                 if let Some(ex) = extra.get(v0_idx) {
                     measured_head |= ex.attrs[3] == 0x11 && matches!(ex.attrs[0], 154 | 157 | 158);
-                    // With optical shading disabled, render the same globe
-                    // with the ordinary atlas UV chosen by the morph pass.
-                    if !hd_eyes && collection.is_some() && matches!(ex.attrs, [152 | 156, _, _, 0x54 | 0x55]) {
+                    // The standalone resident only has its own ordinary atlas.
+                    // A mapped globe uses that same pass when optics are off.
+                    let ordinary = matches!(ex.attrs, [150, _, _, 4 | 5]);
+                    let optical = matches!(ex.attrs, [152 | 156, _, _, 0x54 | 0x55]);
+                    if collection.is_some() && (ordinary || (optical && !hd_eyes)) {
                         skin.extend_from_slice(tri);
                         continue;
                     }
@@ -2323,8 +2003,6 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
                             });
                         if scalp_ribbon {
                             hair_card.extend_from_slice(tri);
-                        } else if is_micro && groom_kind == 5 {
-                            hair_scalp.extend_from_slice(tri);
                         } else if is_micro && groom_kind != eo_agents::HERO_GROOM_LOCK {
                             hair_micro.extend_from_slice(tri);
                         } else {
@@ -2351,9 +2029,7 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
                 if is_cornea || role == HERO_ROLE_CORNEA_IRIS {
                     eye_co.extend_from_slice(tri);
                 } else if role == HERO_ROLE_HAIR || role == HERO_ROLE_BROW_LASH {
-                    if is_micro && groom_kind == 5 {
-                        hair_scalp.extend_from_slice(tri);
-                    } else if is_micro && groom_kind != eo_agents::HERO_GROOM_LOCK {
+                    if is_micro && groom_kind != eo_agents::HERO_GROOM_LOCK {
                         hair_micro.extend_from_slice(tri);
                     } else {
                         hair_card.extend_from_slice(tri);
@@ -2382,7 +2058,7 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
             out_idx.extend_from_slice(&skin);
             let sss_spans = if features.sss && features.people_portrait
                 && (lod == 0 || near == Some(mesh_id))
-                && collection.is_some_and(|cast| cast.models.len() == 1 && cast.fit_sha256.is_some())
+                && collection.is_some_and(|cast| cast.fit_sha256.is_some() && cast.actor_bind(model_idx as u32).is_some())
             {
                 portrait_sss_spans(lib, extra, base, skin_first, &skin)
             } else {
@@ -2394,8 +2070,6 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
             out_idx.extend_from_slice(&eye_co);
             let hair_card_first = out_idx.len() as u32;
             out_idx.extend_from_slice(&hair_card);
-            let hair_scalp_first = out_idx.len() as u32;
-            out_idx.extend_from_slice(&hair_scalp);
             let hair_micro_first = out_idx.len() as u32;
             out_idx.extend_from_slice(&hair_micro);
 
@@ -2431,8 +2105,6 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
                     eye_cornea_count: eye_co.len() as u32,
                     hair_card_first,
                     hair_card_count: hair_card.len() as u32,
-                    hair_scalp_first,
-                    hair_scalp_count: hair_scalp.len() as u32,
                     hair_micro_first,
                     hair_micro_count: hair_micro.len() as u32,
                 },
@@ -2502,8 +2174,10 @@ impl PeopleHeroGpu {
 
         // Static hero buffers (automatically populated from `Library` when cooked; also upgradable via `attach_static_data`).
         let (extra_first, attributes) = person_attributes(&lib.hero_extra, &splits_map, features.people_portrait);
-        let extra_buf = init("hero-extra", bytemuck::cast_slice(attributes), U::STORAGE);
-        let morph_headers_buf = init("hero-morph-headers", bytemuck::cast_slice(&lib.morph_headers), U::STORAGE);
+        let upload = leg_influences::Upload::prepare(lib, extra_first, attributes, &lib.morph_headers);
+        let extra_buf = init("hero-extra", bytemuck::cast_slice(&upload.attributes), U::STORAGE);
+        let morph_headers_buf = init("hero-morph-headers", bytemuck::cast_slice(&upload.rows), U::STORAGE);
+        drop(upload);
         let morph_deltas_buf = init("hero-morph-deltas", bytemuck::cast_slice(&lib.morph_deltas), U::STORAGE);
         let initial_mh_len = lib.morph_headers.len() as u32;
 
@@ -2520,54 +2194,16 @@ impl PeopleHeroGpu {
         let ssss_params_buf = empty("hero-ssss-params", std::mem::size_of::<SsssParams>() as u64, U::UNIFORM | U::COPY_DST);
         let ground_bounce_buf = empty("hero-ground-bounce", (HERO_MAX_INSTANCES * 16) as u64, U::STORAGE | U::COPY_DST);
 
-        // Load Hero Detail Pack PNGs from `public/assets/characters/hero/` (with clean procedural fallbacks).
-        let dir = hero_assets_dir();
+        let dir = eo_data::DataPaths::discover()?.repo_root.join("public/assets/characters/hero");
         let mut tex_bytes = 0u64;
-        let (_t_pore, v_pore, b0) = match dir.as_ref().and_then(|p| decode_png_rgba(&p.join("skin-pore-detail.png"))) {
-            Some((w, h, data)) => upload_rgba_2d(d, q, "hero-pore-detail", w, h, &data, false),
-            None => upload_rgba_2d(d, q, "hero-pore-detail-proc", 256, 256, &synth_pore_detail(256), false),
+        let mut detail = |(name, label, srgb): (&str, &str, bool)| -> Result<wgpu::TextureView> {
+            let (w, h, rgba) = load_detail(&dir, name)?;
+            let (_, view, bytes) = upload_rgba_2d(d, q, label, w, h, &rgba, srgb);
+            tex_bytes += bytes;
+            Ok(view)
         };
-        tex_bytes += b0;
-        let (_t_zones, v_zones, b1) = match dir.as_ref().and_then(|p| decode_png_rgba(&p.join("face-zones.png"))) {
-            Some((w, h, data)) => upload_rgba_2d(d, q, "hero-face-zones", w, h, &data, false),
-            None => upload_rgba_2d(d, q, "hero-face-zones-proc", 256, 256, &synth_face_zones(256), false),
-        };
-        tex_bytes += b1;
-        let (_t_iris, v_iris, b2) = match dir.as_ref().and_then(|p| decode_png_rgba(&p.join("iris-atlas.png"))) {
-            Some((w, h, data)) if w == h => {
-                let db = dir.as_ref().and_then(|p| decode_png_rgba(&p.join("iris-dark-brown.png")));
-                let (rw, rh, repacked) = repack_iris_2x2_to_4x2(w, h, &data, db);
-                upload_rgba_2d(d, q, "hero-iris-atlas-repacked", rw, rh, &repacked, true)
-            }
-            Some((w, h, data)) => upload_rgba_2d(d, q, "hero-iris-atlas", w, h, &data, true),
-            None => {
-                let (iw, ih, data) = synth_iris_atlas_4x2(128);
-                upload_rgba_2d(d, q, "hero-iris-atlas-proc", iw, ih, &data, true)
-            }
-        };
-        tex_bytes += b2;
-        let (proc_strands, proc_flow) = synth_hair_strands(256);
-        let (_t_strands, v_strands, b3) = match dir.as_ref().and_then(|p| decode_png_rgba(&p.join("hair-strands-atlas.png"))) {
-            Some((w, h, data)) => upload_rgba_2d(d, q, "hero-hair-strands", w, h, &data, false),
-            None => upload_rgba_2d(d, q, "hero-hair-strands-proc", 256, 256, &proc_strands, false),
-        };
-        tex_bytes += b3;
-        let (_t_flow, v_flow, b4) = match dir.as_ref().and_then(|p| decode_png_rgba(&p.join("hair-strands-flow.png"))) {
-            Some((w, h, data)) => upload_rgba_2d(d, q, "hero-hair-flow", w, h, &data, false),
-            None => upload_rgba_2d(d, q, "hero-hair-flow-proc", 256, 256, &proc_flow, false),
-        };
-        tex_bytes += b4;
-        let (_t_cloth, v_cloth, b5) = match dir.as_ref().and_then(|p| decode_png_rgba(&p.join("cloth-weave-detail.png"))) {
-            Some((w, h, data)) => upload_rgba_2d(d, q, "hero-cloth-weave", w, h, &data, false),
-            None => upload_rgba_2d(d, q, "hero-cloth-weave-proc", 256, 256, &synth_cloth_weave(256), false),
-        };
-        tex_bytes += b5;
-        let (_t_fur, v_fur, b6) = match dir.as_ref().and_then(|p| decode_png_rgba(&p.join("fur-fiber-shells.png"))) {
-            Some((w, h, data)) => upload_rgba_2d(d, q, "hero-fur-shells", w, h, &data, false),
-            None => upload_rgba_2d(d, q, "hero-fur-shells-proc", 256, 256, &synth_fur_shells(256), false),
-        };
-        tex_bytes += b6;
-        let detail_views = [v_pore, v_zones, v_iris, v_strands, v_flow, v_cloth, v_fur];
+        let [cloth, fur] = DETAIL_MAPS;
+        let detail_views = [detail(cloth)?, detail(fur)?];
         let has_any_hd = lib.hd_heads.iter().any(|l| l.res > 0 || !l.head_albedo_bc3.is_empty() || !l.body_albedo_bc3.is_empty());
         let (hd_views, hd_bytes, initial_hd_layers, initial_hd_body_layers) = if features.hd_head && has_any_hd {
             let (views, bytes, head_layers, body_layers) = build_hd_arrays_from_bc(d, q, &lib.hd_heads);
@@ -2625,8 +2261,6 @@ impl PeopleHeroGpu {
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
         let sbuf = |read_only| wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None };
-        let tex_arr = |b| entry(b, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false });
-        let tex_2d = |b| entry(b, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false });
 
         // 1. Compute Morph + Skinning Pipeline (`people_skin_morph.wgsl`)
         let cs = wgpu::ShaderStages::COMPUTE;
@@ -3101,7 +2735,7 @@ impl PeopleHeroGpu {
                 (None, None, None)
             };
 
-            // 5b. Dedicated Standalone 6-Shell Volumetric Fur / Peach-Fuzz / Stubble / Fuzzy Wool Pipelines
+            // 5b. Dedicated Standalone 6-Shell Volumetric Fur / Peach-Fuzz / Fuzzy Wool Pipelines
             // (`people_hero_fur.wgsl`, only compiled when `--people-fur` is ON; composited post-SSSS on 1x TAA!)
             let (fur_pipe, fur_post_pipe) = if features.fur {
                 let fur_mod = crate::pipeline_threads::module(d, Some("people_hero_fur.wgsl"), &sources.fur);
@@ -3441,7 +3075,7 @@ impl PeopleHeroGpu {
         materials_buf: &wgpu::Buffer,
         atlas_views: &[wgpu::TextureView; 3],
         hd_views: &[wgpu::TextureView; 8],
-        detail_views: &[wgpu::TextureView; 7],
+        detail_views: &[wgpu::TextureView; 2],
         samp_clamp: &wgpu::Sampler,
         samp_repeat: &wgpu::Sampler,
         morph_weights_buf: &wgpu::Buffer,
@@ -3466,17 +3100,12 @@ impl PeopleHeroGpu {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&hd_views[1]) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&hd_views[2]) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&hd_views[3]) },
-                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&detail_views[0]) },
-                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&detail_views[1]) },
-                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&detail_views[2]) },
-                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&detail_views[3]) },
-                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&detail_views[4]) },
                 wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::Sampler(samp_clamp) },
                 wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::Sampler(samp_repeat) },
                 wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&hd_views[4]) },
                 wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&hd_views[5]) },
-                wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::TextureView(&detail_views[5]) },
-                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(&detail_views[6]) },
+                wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::TextureView(&detail_views[0]) },
+                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(&detail_views[1]) },
                 wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(&hd_views[6]) },
                 wgpu::BindGroupEntry { binding: 22, resource: wgpu::BindingResource::TextureView(&hd_views[7]) },
                 wgpu::BindGroupEntry { binding: 23, resource: morph_weights_buf.as_entire_binding() },
@@ -3597,8 +3226,10 @@ impl PeopleHeroGpu {
 
         let (split_indices, splits_map) = build_mesh_splits(lib, data.hero_extra, self.features);
         let (first, attributes) = person_attributes(data.hero_extra, &splits_map, self.features.people_portrait);
-        let extra_b = init("hero-extra", bytemuck::cast_slice(attributes));
-        let mh_b = init("hero-morph-headers", bytemuck::cast_slice(data.morph_headers));
+        let upload = leg_influences::Upload::prepare(lib, first, attributes, data.morph_headers);
+        let extra_b = init("hero-extra", bytemuck::cast_slice(&upload.attributes));
+        let mh_b = init("hero-morph-headers", bytemuck::cast_slice(&upload.rows));
+        drop(upload);
         let md_b = init("hero-morph-deltas", bytemuck::cast_slice(data.morph_deltas));
         self.extra_first.store(first, Ordering::Relaxed);
         self.morph_headers_len.store(data.morph_headers.len() as u32, Ordering::Relaxed);
@@ -3693,6 +3324,21 @@ impl PeopleHeroGpu {
         (d.split.model == model && d.split.portrait && d.split.base_vertex == inst.mesh_slice[0]
             && d.split.vert_count == inst.mesh_slice[1] && d.dst_base as u32 == inst.mesh_slice[2]
             && (d.split.lod == 0 || d.split.reduced)).then_some((slot, inst))
+    }
+
+    /// Resolve a capture target from a complete live pose. A different
+    /// walker can use the same model after a feed update, so require both.
+    pub fn uploaded_face_frame(
+        &self, model: u32, base: u32, agent: usize, bind: &[[f32; 3]],
+    ) -> Option<(Vec3, Vec3)> {
+        let (slot, inst) = self.uploaded_portrait(model, base)?;
+        if inst.mesh_slice[3] as usize != agent { return None; }
+        // The upload mirror reserves multiple slots. A short submission
+        // must not expose an older pose through the unused end of the buffer.
+        if !self.active_draws.lock().unwrap().get(slot as usize)?.complete_pose { return None; }
+        let state = self.velocity.as_ref()?.state.lock().unwrap();
+        if state.cur_instances.get(slot as usize)? != &inst { return None; }
+        eo_agents::rig::live_face_frame(bind, &inst, &state.cur_live_bones)
     }
 
     /// Only vertices actually written by this frame's skin dispatch. An
@@ -3802,6 +3448,66 @@ impl PeopleHeroGpu {
     /// Indices in `ag_agents` currently claimed by `PeopleHeroGpu` this frame.
     pub fn claimed_agent_indices(&self) -> Vec<u32> {
         self.claimed_agents.lock().unwrap().clone()
+    }
+
+    /// Resolve only slots that issued indexed camera colour work in this encode.
+    /// Standalone heroes have no agent record. A pose upload alone is insufficient.
+    pub fn color_agent_indices(&self, calls: HeroCameraDrawCalls) -> Vec<usize> {
+        self.last_instances.lock().unwrap().iter().enumerate()
+            .filter(|(slot, inst)| calls.color_slots & (1 << slot) != 0 && inst.mesh_slice[3] != HERO_NO_INDEX)
+            .map(|(_, inst)| inst.mesh_slice[3] as usize)
+            .collect()
+    }
+
+    /// Replay skin, cloth, eyes and opaque hair in the original order.
+    /// The caller owns the scratch attachments and the occlusion queries.
+    pub(crate) fn replay_opaque_people(
+        &self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, calls: HeroCameraDrawCalls,
+        walkers: &std::collections::BTreeMap<usize, u64>, queried: &mut Vec<(u64, bool)>,
+    ) -> Result<()> {
+        let draws = self.active_draws.lock().unwrap();
+        let instances = self.last_instances.lock().unwrap();
+        ensure!(draws.len() == instances.len() && draws.len() == self.active_count() as usize,
+            "hero pose slots changed during the camera receipt");
+        if draws.is_empty() { return Ok(()); }
+        let required = Self::PREPARED | Self::MORPH | Self::OPAQUE;
+        ensure!(self.portrait_passes.load(Ordering::Relaxed) & required == required,
+            "hero opaque camera pass was not completed");
+        let draw_bg = self.draw_bg.lock().unwrap();
+        let ibuf = self.hero_ibuf.lock().unwrap();
+        pass.set_bind_group(0, &*draw_bg, &[]);
+        look.bind_main_resolved(pass);
+        pass.set_vertex_buffer(0, self.skinned_vb.slice(..));
+        pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+        type Range = fn(&MeshSplit) -> (u32, u32);
+        let ranges: [(_, Range); 3] = [
+            (Some(&self.pipes.skin_pipe), |s| (s.skin_first, s.skin_count)),
+            (self.pipes.eye_opaque_pipe.as_ref(), |s| (s.eye_opaque_first, s.eye_opaque_count)),
+            (self.pipes.hair_core_pipe.as_ref(), |s| (s.hair_card_first, s.hair_card_count)),
+        ];
+        for (pipe, range) in ranges {
+            let Some(pipe) = pipe else { continue };
+            pass.set_pipeline(pipe);
+            for (slot, (draw, instance)) in draws.iter().zip(instances.iter()).enumerate() {
+                if calls.color_slots & (1 << slot) == 0 { continue; }
+                let Some(&key) = walkers.get(&(instance.mesh_slice[3] as usize)) else { continue };
+                let (first, count) = range(&draw.split);
+                if count == 0 { continue; }
+                ensure!(draw.dst_base >= 0 && draw.dst_base as u32 == instance.mesh_slice[2],
+                    "hero geometry changed during the camera receipt");
+                pass.begin_occlusion_query(queried.len() as u32);
+                pass.draw_indexed(first..first + count, draw.dst_base, 0..1);
+                pass.end_occlusion_query();
+                queried.push((key, true));
+            }
+        }
+        if let Some(strands) = &self.strands {
+            let keys = instances.iter()
+                .map(|inst| walkers.get(&(inst.mesh_slice[3] as usize)).copied())
+                .collect::<Vec<_>>();
+            strands.replay_cores(pass, &draw_bg, look, calls.strands, &keys, queried)?;
+        }
+        Ok(())
     }
 
     // Keep target allocation, scissor and mask in agreement. A far
@@ -4402,6 +4108,18 @@ impl PeopleHeroGpu {
     /// Stage 2 (inside `city_pass`, right after crowd `draw_opaque`): draws LOD0 Hero
     /// Skin/Body, Opaque Eyes, Separate Cornea Shells, and 2-Pass Marschner Hair (Core + Fringe).
     pub fn draw_opaque(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        let mut draws = HeroCameraDrawCalls::default();
+        if camera_draw_capture_active() {
+            self.draw_opaque_inner::<true>(pass, look, &mut draws);
+            record_camera_draws(draws);
+        } else {
+            self.draw_opaque_inner::<false>(pass, look, &mut draws);
+        }
+    }
+
+    fn draw_opaque_inner<const RECORD: bool>(
+        &self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, receipt: &mut HeroCameraDrawCalls,
+    ) {
         let draws = self.active_draws.lock().unwrap();
         if draws.is_empty() {
             return;
@@ -4421,22 +4139,24 @@ impl PeopleHeroGpu {
 
         // 1. Hero Skin / Face / Lips / Teeth / Cloth
         pass.set_pipeline(&self.pipes.skin_pipe);
-        for d in draws.iter() {
+        for (slot, d) in draws.iter().enumerate() {
             if d.split.skin_count > 0 {
                 pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..1);
+                if RECORD { receipt.forward(slot); }
             }
         }
 
         // 2. Photoreal Anatomical Eyes (Opaque Iris/Sclera -> Alpha-Blended Wet Cornea Shell <= 8 m)
         if let Some(eye_op) = &self.pipes.eye_opaque_pipe {
             let mut bound = false;
-            for d in draws.iter() {
+            for (slot, d) in draws.iter().enumerate() {
                 if d.split.eye_opaque_count > 0 {
                     if !bound {
                         pass.set_pipeline(eye_op);
                         bound = true;
                     }
                     pass.draw_indexed(d.split.eye_opaque_first..d.split.eye_opaque_first + d.split.eye_opaque_count, d.dst_base, 0..1);
+                    if RECORD { receipt.forward(slot); }
                 }
             }
         }
@@ -4444,28 +4164,30 @@ impl PeopleHeroGpu {
             && let Some(eye_co) = &self.pipes.eye_cornea_pipe
         {
             let mut bound = false;
-            for d in draws.iter() {
+            for (slot, d) in draws.iter().enumerate() {
                 if d.split.eye_cornea_count > 0 && d.world_pos.distance_squared(cam_eye) <= cornea_max_sq {
                     if !bound {
                         pass.set_pipeline(eye_co);
                         bound = true;
                     }
                     pass.draw_indexed(d.split.eye_cornea_first..d.split.eye_cornea_first + d.split.eye_cornea_count, d.dst_base, 0..1);
+                    if RECORD { receipt.forward(slot); }
                 }
             }
         }
 
         // 3. Physically-Based Marschner Hair: Pass 1 Opaque Core draws `hair_card` ONLY
-        //    (scalp cards & micro-groom whiskers/brows/lashes/flyaways live in fringe only!).
+            //    The detail strands use the fringe pass.
         if let Some(hair_core) = &self.pipes.hair_core_pipe {
             let mut bound = false;
-            for d in draws.iter() {
+            for (slot, d) in draws.iter().enumerate() {
                 if d.split.hair_card_count > 0 {
                     if !bound {
                         pass.set_pipeline(hair_core);
                         bound = true;
                     }
                     pass.draw_indexed(d.split.hair_card_first..d.split.hair_card_first + d.split.hair_card_count, d.dst_base, 0..1);
+                    if RECORD { receipt.forward(slot); }
                 }
             }
         }
@@ -4481,7 +4203,7 @@ impl PeopleHeroGpu {
             && let Some(fur_pipe) = &self.pipes.fur_pipe
         {
             let mut bound = false;
-            for d in draws.iter() {
+            for (slot, d) in draws.iter().enumerate() {
                 let shells = Self::fur_shells_for(d, d.world_pos.distance_squared(cam_eye));
                 if d.split.skin_count > 0 && shells > 0 {
                     if !bound {
@@ -4489,6 +4211,7 @@ impl PeopleHeroGpu {
                         bound = true;
                     }
                     pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..shells);
+                    if RECORD { receipt.forward(slot); }
                 }
             }
         }
@@ -4496,24 +4219,22 @@ impl PeopleHeroGpu {
             && let Some(hair_fringe) = &self.pipes.hair_fringe_pipe
         {
             let mut bound = false;
-            for d in draws.iter() {
+            for (slot, d) in draws.iter().enumerate() {
                 let d2 = d.world_pos.distance_squared(cam_eye);
                 let draw_card = d.split.hair_card_count > 0 && (d2 <= fringe_max_sq || self.features.strand_hair);
-                let draw_scalp = d.split.hair_scalp_count > 0 && d2 <= fringe_max_sq;
                 let draw_micro = d.split.hair_micro_count > 0 && d2 <= micro_max_sq;
-                if draw_card || draw_scalp || draw_micro {
+                if draw_card || draw_micro {
                     if !bound {
                         pass.set_pipeline(hair_fringe);
                         bound = true;
                     }
                     if draw_card {
                         pass.draw_indexed(d.split.hair_card_first..d.split.hair_card_first + d.split.hair_card_count, d.dst_base, 0..1);
-                    }
-                    if draw_scalp {
-                        pass.draw_indexed(d.split.hair_scalp_first..d.split.hair_scalp_first + d.split.hair_scalp_count, d.dst_base, 0..1);
+                        if RECORD { receipt.forward(slot); }
                     }
                     if draw_micro {
                         pass.draw_indexed(d.split.hair_micro_first..d.split.hair_micro_first + d.split.hair_micro_count, d.dst_base, 0..1);
+                        if RECORD { receipt.forward(slot); }
                     }
                 }
             }
@@ -4554,6 +4275,7 @@ impl PeopleHeroGpu {
         if receipt.is_none()
             && strands.draw_stacks(enc, &self.draw_bg.lock().unwrap(), &self.frame_buf, look, color, depth, timestamp_writes.clone())
         {
+            record_strands(|s| s.stacks = true);
             self.portrait_passes.fetch_or(Self::SCALP, Ordering::Relaxed);
             return;
         }
@@ -4583,6 +4305,18 @@ impl PeopleHeroGpu {
     /// (`skin`, `eye_opaque`, and solid `hair_card`; skips alpha-blended fringe/cornea/micro-groom
     /// and hair cards replaced by measured strands).
     pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        let mut draws = HeroCameraDrawCalls::default();
+        if camera_draw_capture_active() {
+            self.draw_velocity_inner::<true>(pass, look, &mut draws);
+            record_camera_draws(draws);
+        } else {
+            self.draw_velocity_inner::<false>(pass, look, &mut draws);
+        }
+    }
+
+    fn draw_velocity_inner<const RECORD: bool>(
+        &self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, receipt: &mut HeroCameraDrawCalls,
+    ) {
         let Some(vel) = &self.velocity else { return };
         let draws = self.active_draws.lock().unwrap();
         if draws.is_empty() {
@@ -4600,15 +4334,18 @@ impl PeopleHeroGpu {
         for (slot, d) in draws.iter().enumerate() {
             if d.split.skin_count > 0 {
                 pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..1);
+                if RECORD { receipt.velocity_indexed += 1; }
             }
             if self.pipes.eye_opaque_pipe.is_some() && d.split.eye_opaque_count > 0 {
                 pass.draw_indexed(d.split.eye_opaque_first..d.split.eye_opaque_first + d.split.eye_opaque_count, d.dst_base, 0..1);
+                if RECORD { receipt.velocity_indexed += 1; }
             }
             if self.pipes.hair_core_pipe.is_some()
                 && d.split.hair_card_count > 0
                 && (self.features.people_portrait || measured != Some(slot as u32))
             {
                 pass.draw_indexed(d.split.hair_card_first..d.split.hair_card_first + d.split.hair_card_count, d.dst_base, 0..1);
+                if RECORD { receipt.velocity_indexed += 1; }
             }
         }
     }
@@ -4681,6 +4418,19 @@ impl PeopleHeroGpu {
     /// reallocation) while restricting viewport, scissor, `SsssParams.screen`, and compute dispatch
     /// to `(0..active_size.0, 0..active_size.1)`.
     pub fn encode_ssss_active(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, active_size: (u32, u32)) {
+        let mut draws = HeroCameraDrawCalls::default();
+        if camera_draw_capture_active() {
+            self.encode_ssss_inner::<true>(enc, look, hdr, depth, active_size, &mut draws);
+            record_camera_draws(draws);
+        } else {
+            self.encode_ssss_inner::<false>(enc, look, hdr, depth, active_size, &mut draws);
+        }
+    }
+
+    fn encode_ssss_inner<const RECORD: bool>(
+        &self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, hdr: &wgpu::TextureView,
+        depth: &wgpu::TextureView, active_size: (u32, u32), receipt: &mut HeroCameraDrawCalls,
+    ) {
         if !self.features.sss || crate::lab::leaves_out(crate::lab::part::HERO_SSS) {
             return;
         }
@@ -4812,6 +4562,7 @@ impl PeopleHeroGpu {
                         for [start, end] in d.split.sss_spans {
                             if start < end {
                                 pass.draw_indexed(start..end, d.dst_base, 0..1);
+                                if RECORD { receipt.subsurface_mask_indexed += 1; }
                             }
                         }
                         if measured { pass.end_occlusion_query(); }
@@ -4854,6 +4605,7 @@ impl PeopleHeroGpu {
                 pass.set_pipeline(v_pipe);
                 pass.set_bind_group(0, &targets.v_bg, &[]);
                 pass.draw(0..6, 0..1);
+                if RECORD { receipt.subsurface_resolve += 1; }
             }
         }
 
@@ -4872,7 +4624,6 @@ impl PeopleHeroGpu {
             && draws.iter().any(|d| {
                 let d2 = d.world_pos.distance_squared(cam_eye);
                 (d.split.hair_card_count > 0 && (d2 <= fringe_max_sq || self.features.strand_hair))
-                    || (d.split.hair_scalp_count > 0 && d2 <= fringe_max_sq)
                     || (d.split.hair_micro_count > 0 && d2 <= micro_max_sq)
             });
         let draw_strands = self.strands.as_ref().is_some_and(|s| s.has_active_strands());
@@ -4906,33 +4657,34 @@ impl PeopleHeroGpu {
             pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
             if draw_fur && let Some(fur_post) = &self.pipes.fur_post_pipe {
                 pass.set_pipeline(fur_post);
-                for d in draws.iter() {
+                for (slot, d) in draws.iter().enumerate() {
                     let shells = Self::fur_shells_for(d, d.world_pos.distance_squared(cam_eye));
                     if d.split.skin_count > 0 && shells > 0 {
                         pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..shells);
+                        if RECORD { receipt.post(slot); }
                     }
                 }
             }
             if draw_cornea && let Some(cornea_post) = &self.pipes.eye_cornea_post_pipe {
                 pass.set_pipeline(cornea_post);
-                for d in draws.iter() {
+                for (slot, d) in draws.iter().enumerate() {
                     if d.split.eye_cornea_count > 0 && d.world_pos.distance_squared(cam_eye) <= cornea_max_sq {
                         pass.draw_indexed(d.split.eye_cornea_first..d.split.eye_cornea_first + d.split.eye_cornea_count, d.dst_base, 0..1);
+                        if RECORD { receipt.post(slot); }
                     }
                 }
             }
             if draw_fringe && let Some(fringe_post) = &self.pipes.hair_fringe_post_pipe {
                 pass.set_pipeline(fringe_post);
-                for d in draws.iter() {
+                for (slot, d) in draws.iter().enumerate() {
                     let d2 = d.world_pos.distance_squared(cam_eye);
                     if d.split.hair_card_count > 0 && (d2 <= fringe_max_sq || self.features.strand_hair) {
                         pass.draw_indexed(d.split.hair_card_first..d.split.hair_card_first + d.split.hair_card_count, d.dst_base, 0..1);
-                    }
-                    if d.split.hair_scalp_count > 0 && d2 <= fringe_max_sq {
-                        pass.draw_indexed(d.split.hair_scalp_first..d.split.hair_scalp_first + d.split.hair_scalp_count, d.dst_base, 0..1);
+                        if RECORD { receipt.post(slot); }
                     }
                     if d.split.hair_micro_count > 0 && d2 <= micro_max_sq {
                         pass.draw_indexed(d.split.hair_micro_first..d.split.hair_micro_first + d.split.hair_micro_count, d.dst_base, 0..1);
+                        if RECORD { receipt.post(slot); }
                     }
                 }
             }
@@ -4943,9 +4695,139 @@ impl PeopleHeroGpu {
     }
 }
 
+/// Direct calls from the hero camera passes, counted where they are encoded.
+/// The dedicated strand counts are separate from camera indexed draws.
+#[derive(Clone, Copy, Default)]
+pub struct HeroCameraDrawCalls {
+    pub forward_indexed: u32,
+    pub post_indexed: u32,
+    pub subsurface_mask_indexed: u32,
+    pub subsurface_resolve: u32,
+    pub velocity_indexed: u32,
+    pub strands: crate::people_strands::StrandCameraDraws,
+    /// Compact hero slots, once each, across all indexed camera colour passes.
+    color_slots: u64,
+}
+
+impl HeroCameraDrawCalls {
+    fn forward(&mut self, slot: usize) {
+        self.forward_indexed += 1;
+        self.color_slots |= 1 << slot;
+    }
+
+    fn post(&mut self, slot: usize) {
+        self.post_indexed += 1;
+        self.color_slots |= 1 << slot;
+    }
+}
+
+const _: () = assert!(HERO_MAX_INSTANCES <= u64::BITS as usize);
+
+thread_local! {
+    static CAMERA_DRAWS: std::cell::Cell<Option<HeroCameraDrawCalls>> = const { std::cell::Cell::new(None) };
+}
+
+/// Sample one camera encode on its encoder thread.
+pub fn capture_hero_camera_draws(draw: impl FnOnce()) -> HeroCameraDrawCalls {
+    struct Restore(Option<HeroCameraDrawCalls>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CAMERA_DRAWS.set(self.0);
+        }
+    }
+    let _restore = Restore(CAMERA_DRAWS.replace(Some(HeroCameraDrawCalls::default())));
+    draw();
+    CAMERA_DRAWS.take().unwrap_or_default()
+}
+
+fn camera_draw_capture_active() -> bool {
+    CAMERA_DRAWS.get().is_some()
+}
+
+pub(super) fn record_strands(record: impl FnOnce(&mut crate::people_strands::StrandCameraDraws)) {
+    CAMERA_DRAWS.with(|cell| {
+        if let Some(mut current) = cell.get() {
+            record(&mut current.strands);
+            cell.set(Some(current));
+        }
+    });
+}
+
+fn record_camera_draws(draws: HeroCameraDrawCalls) {
+    if let Some(mut current) = CAMERA_DRAWS.get() {
+        current.forward_indexed += draws.forward_indexed;
+        current.post_indexed += draws.post_indexed;
+        current.color_slots |= draws.color_slots;
+        current.subsurface_mask_indexed += draws.subsurface_mask_indexed;
+        current.subsurface_resolve += draws.subsurface_resolve;
+        current.velocity_indexed += draws.velocity_indexed;
+        CAMERA_DRAWS.set(Some(current));
+    }
+}
+
 #[cfg(test)]
 mod portrait_tests {
     use super::*;
+
+    #[test]
+    fn hero_camera_draw_receipt_unions_color_slots_across_passes() {
+        let receipt = capture_hero_camera_draws(|| {
+            let mut forward = HeroCameraDrawCalls::default();
+            forward.forward(7);
+            forward.forward(7);
+            record_camera_draws(forward);
+            let mut post = HeroCameraDrawCalls::default();
+            post.post(7);
+            post.post(63);
+            record_camera_draws(post);
+        });
+        assert_eq!(receipt.color_slots, (1 << 7) | (1 << 63));
+        assert_eq!(receipt.forward_indexed, 2);
+        assert_eq!(receipt.post_indexed, 2);
+    }
+
+    #[test]
+    fn hero_camera_draw_receipt_scopes_counts_to_one_encode() {
+        record_camera_draws(HeroCameraDrawCalls { forward_indexed: 12, ..Default::default() });
+        let receipt = capture_hero_camera_draws(|| {
+            record_camera_draws(HeroCameraDrawCalls { forward_indexed: 2, ..Default::default() });
+            let nested = capture_hero_camera_draws(|| {
+                record_camera_draws(HeroCameraDrawCalls { post_indexed: 6, ..Default::default() });
+            });
+            assert_eq!(nested.post_indexed, 6);
+            record_camera_draws(HeroCameraDrawCalls { forward_indexed: 3, velocity_indexed: 2, ..Default::default() });
+        });
+        assert_eq!(receipt.forward_indexed, 5);
+        assert_eq!(receipt.post_indexed, 0);
+        assert_eq!(receipt.velocity_indexed, 2);
+        assert!(!camera_draw_capture_active());
+    }
+
+    #[test]
+    fn detail_maps_require_their_own_provenance_and_layout() {
+        let dir = eo_data::DataPaths::discover().unwrap().repo_root.join("public/assets/characters/hero");
+        for (name, _, _) in DETAIL_MAPS {
+            let (w, h, data) = load_detail(&dir, name).unwrap();
+            assert_eq!(data.len(), (w * h * 4) as usize);
+        }
+        let mut bytes = std::fs::read(dir.join("cloth-weave-detail.png")).unwrap();
+        let proof = std::fs::read(dir.join("cloth-weave-detail.provenance.json")).unwrap();
+        for dim in ["width", "height"] {
+            let mut wrong_layout: serde_json::Value = serde_json::from_slice(&proof).unwrap();
+            wrong_layout[dim] = serde_json::json!(512);
+            assert!(verified_detail(&bytes, &serde_json::to_vec(&wrong_layout).unwrap()).is_err());
+        }
+        let layout = draw_layout_entries(true, true);
+        for slot in [10, 11, 12, 13, 14] {
+            assert!(!layout.iter().any(|entry| entry.binding == slot));
+        }
+        for slot in [19, 20] {
+            assert!(layout.iter().any(|entry| entry.binding == slot));
+        }
+        bytes[120] ^= 1;
+        assert!(verified_detail(&bytes, &proof).is_err());
+        assert!(load_detail(&dir, "absent-map").is_err());
+    }
 
     #[test]
     fn portrait_evidence_follows_the_uploaded_bones_and_compacted_weights() {
@@ -5214,7 +5096,8 @@ mod portrait_tests {
             | HERO_IFLAG_IS_MALE
             | (3u32 << HERO_CLOTH_KIND_SHIFT)
             | (2u32 << HERO_AGE_SHIFT)
-            | HERO_IFLAG_FRECKLES
+            | eo_agents::HERO_FLAG_KNEES
+            | (1u32 << 16)
             | (0xa5u32 << HERO_IFLAG_MELANIN_SHIFT);
         inst.rig_info[3] = base_flags;
         inst.hair_dynamics = [0.1, -0.05, 0.02, 0.4];
@@ -5538,7 +5421,7 @@ mod velocity_tests {
                     ..HeroPeopleFeatures::NONE
                 },
                 || {
-                    // Build minimal terrain slab + synthetic hero library (1 vehicle + 1 hero with morphed face quad).
+                    // A terrain slab and two calibration quads isolate subpixel motion and queue offsets.
                     let mut verts = Vec::new();
                     let mut idx = Vec::new();
                     let mut objs = Vec::new();
@@ -5565,7 +5448,7 @@ mod velocity_tests {
                     lib.meta.clip_frames = [1, 1, 1, 1];
                     lib.meta.clip_base = [0, 1, 2, 3];
                     lib.materials.push(AgentMaterial { base: [0.3, 0.4, 0.7, 1.0], flags: eo_agents::M_PAINT, ..Default::default() });
-                    lib.materials.push(AgentMaterial { base: [0.78, 0.56, 0.46, 1.0], layer: 0, flags: M_ATLAS, ..Default::default() });
+                    lib.materials.push(AgentMaterial { base: [0.78, 0.56, 0.46, 1.0], layer: 0, flags: M_ATLAS | (HERO_ROLE_FACE_SKIN << HERO_M_ROLE_SHIFT), ..Default::default() });
                     for _ in 0..8 {
                         lib.bones.push([1.0, 0.0, 0.0, 0.0]);
                         lib.bones.push([0.0, 1.0, 0.0, 0.0]);
@@ -5579,7 +5462,7 @@ mod velocity_tests {
                     lib.meshes.push(GpuMesh { first_index: 0, index_count: 6, glass_first: 6, glass_count: 0, base_vertex: 0, pad: [0; 3] });
                     lib.models.push(GpuModel { meshes: [0; 4], radius: 1.5, class: CLASS_VEHICLE, ..Default::default() });
 
-                    // Mesh 1: Hero face skin quad (4 verts, skinned to joint 0, morph shape 5 = +0.10 y)
+                    // The second quad uses the skin pass. Shape 5 translates all four corners by 10 cm.
                     let hero_base = lib.vertices.len() as u32;
                     let hero_first = lib.indices.len() as u32;
                     let mut extras = vec![HeroVertexExtra::default(); lib.vertices.len()];

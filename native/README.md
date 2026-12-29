@@ -3604,6 +3604,13 @@ actor fitting settings include `actor_height_m` (1.48–2.05 m),
 restart to recook. Match the packs, settings and resident seed across
 network clients.
 
+Regenerate the shared shader detail maps from the repository root with
+Python and Pillow. The command writes each PNG with its provenance.
+
+```sh
+python3 scripts/assets/build-people-material-detail.py
+```
+
 ### CPU motion and behavior audit
 
 From `native/`, run the scripted street-life scenarios and write paired

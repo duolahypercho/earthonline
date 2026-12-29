@@ -119,6 +119,61 @@ fn metahuman_lead_keeps_its_slot_when_residents_attach() {
     assert!(lib.meta.motion.person_group.iter().all(|&group| group == 0));
 }
 
+/// Exercise real actor and resident bindings across the player visibility
+/// boundary. A vehicle supplies its driver separately from the live feed.
+#[test]
+fn fitted_player_and_ambient_resident_never_exchange_appearances() {
+    let Some(root) = actor_pack() else { return };
+    let Some(crowd) = std::env::var_os("EO_METAHUMAN_CROWD") else { return };
+    let lib = attach_actor(Library::motion_only(42), &root)
+        .with_resident_profiles(std::path::Path::new(&crowd), eo_agents::PortraitHair::Source, 42)
+        .unwrap();
+    let lead = lib.meta.player_model;
+    let named = lib.meta.metahuman_actor.as_ref().unwrap().models.clone();
+    assert_eq!(named[0], lead);
+    let residents = lib.meta.metahuman_crowd.as_ref().unwrap().models.clone();
+    assert!(!residents.is_empty() && residents.iter().all(|id| !named.contains(id)));
+
+    let mut feed = Feeder::new(Arc::new(lib), Ground::Flat, None, 42).unwrap();
+    feed.hero.live_pose = true;
+    feed.hero.live_radius_m = 16.;
+    feed.hero.max_live_slots = 12;
+    feed.context.live_pose_limit = Some(2);
+    feed.context.cam_pos = [0., 1.6, 0.];
+    feed.context.cam_planes = Some([glam::Vec4::new(0., 0., -1., 0.); 6]);
+    let mut frame = Frame {
+        regions: vec![AgentBuffer {
+            walkers: vec![AgentInstance {
+                id: 7, kind: KIND_WALKER_BASE, pos: [0., 0., -2.], ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut appearance = None;
+    for state in [Some(true), Some(false), Some(false), Some(true), None] {
+        frame.time += 1. / 15.;
+        feed.context.player = state.map(|visible| eo_agents::feed::PlayerHeroInput {
+            visible, feet: [1., 0., -1.], time: frame.time, ..Default::default()
+        });
+        let mut out = Vec::new();
+        feed.build(&frame, &mut out);
+        let mut players = out.iter().filter(|a| a.flags & eo_agents::AGENT_PLAYER != 0);
+        assert_eq!(players.next().map(|a| a.model), (state == Some(true)).then_some(lead));
+        assert!(players.next().is_none());
+        let mut ambient = out.iter().filter(|a| a.flags & eo_agents::AGENT_PLAYER == 0);
+        let person = ambient.next().expect("missing adult");
+        assert!(ambient.next().is_none());
+        if state.is_some() {
+            assert!(residents.contains(&person.model));
+            let identity = (person.model, person.scale, person.color);
+            assert_eq!(*appearance.get_or_insert(identity), identity);
+        } else {
+            assert_eq!(person.model, lead, "the spectator can cast a named adult");
+        }
+    }
+}
+
 #[test]
 fn absent_pack_leaves_the_rig_without_a_person_mesh() {
     let lib = Library::default();
@@ -236,7 +291,7 @@ fn feeder_live_pose_pool_facial_props_doors_and_seated_drivers() {
     let js = AgentsJs::load().unwrap();
     let lamps = LampColours::from_js(&js);
 
-    // Build a minimal self-contained Library with one real sedan, one synthetic 55-joint person, and 7 handheld props.
+    // Exercise the real sedan and props with one indexed triangle on the shared rig.
     let mut lib = Library::default();
     let sedan_entry = &js.vehicles["sedan"];
     let sedan_bytes = read_verified(&repo, &sedan_entry.lods[0].asset()).unwrap();
@@ -266,7 +321,7 @@ fn feeder_live_pose_pool_facial_props_doors_and_seated_drivers() {
     lib.meta.vehicle_models.insert("sedan".into(), 0);
     lib.meta.vehicle_cabins.insert("sedan".into(), cabin);
 
-    // Add one 55-joint person model with identity baked frames & realistic bind positions.
+    // Two identity frames for each of the four clip slots.
     let jn = JOINTS.len();
     lib.meta.clip_frames = [2, 2, 2, 2];
     lib.meta.clip_base = [0, 2, 4, 6];
@@ -291,24 +346,7 @@ fn feeder_live_pose_pool_facial_props_doors_and_seated_drivers() {
     lib.meta.people_models.push(person_model);
     lib.meta.family_heights.push(1.7);
     lib.meta.motion.person_group.push(0);
-    let mut bind = vec![[0.0f32, 1.0, 0.0]; jn];
-    bind[0] = [0.0, 0.95, 0.0];
-    bind[5] = [0.0, 1.56, 0.0];
-    bind[7] = [0.032, 1.63, 0.085];
-    bind[8] = [-0.032, 1.63, 0.085];
-    bind[10] = [0.18, 1.42, 0.0];
-    bind[11] = [0.22, 1.14, 0.0];
-    bind[12] = [0.24, 0.88, 0.02];
-    bind[29] = [-0.18, 1.42, 0.0];
-    bind[30] = [-0.22, 1.14, 0.0];
-    bind[31] = [-0.24, 0.88, 0.02];
-    bind[47] = [0.095, 0.92, 0.0];
-    bind[48] = [0.095, 0.50, 0.0];
-    bind[49] = [0.095, 0.08, 0.0];
-    bind[51] = [-0.095, 0.92, 0.0];
-    bind[52] = [-0.095, 0.50, 0.0];
-    bind[53] = [-0.095, 0.08, 0.0];
-    lib.meta.motion.group_bind.push(bind);
+    lib.meta.motion.group_bind.push(eo_agents::npc_live_motion::canonical_bip_bind().to_vec());
     lib.install_handheld_props(&repo);
     assert_eq!(lib.meta.handheld_prop_models.len(), ALL_PROPS.len());
 

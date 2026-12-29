@@ -1729,7 +1729,7 @@ impl Io<'_> {
             // Read only after the saved image drained the queue, under
             // the same GPU lease and before any other camera can cull.
             if crowd {
-                let mut commands = crowd_commands(self)?;
+                let mut commands = crowd_commands(self, None, None)?;
                 commands["timing"] = match samples.take() {
                     Some(samples) => samples.read(self.ctx)?,
                     None => json!({"unavailable":"device has no timestamps"}),
@@ -2422,6 +2422,29 @@ fn street_walker_index(slots: &[eo_agents::feed::WalkerSlot], key: u64) -> Resul
     Ok(index)
 }
 
+fn follows_portrait_eyes(spec: &Value) -> Result<bool> {
+    let Some(v) = spec.get("follow_eyes") else { return Ok(false) };
+    let follow = v.as_bool().context("follow_eyes must be a boolean")?;
+    anyhow::ensure!(!follow || (spec["npc"] == "portrait" && spec.get("aim_height_m").is_none()),
+        "follow_eyes requires a portrait without an explicit aim_height_m");
+    Ok(follow)
+}
+
+/// The initial shot promotes the framed person to a nearby live slot.
+/// Use the uploaded skin transforms after that change. Keep the camera
+/// at the unobstructed position selected in the world.
+fn framed_eyes(io: &Io, framed: &Value) -> Result<(Vec3, Vec3)> {
+    let key = framed["walker_id"].as_u64().context("missing portrait subject")?;
+    let model = u32::try_from(framed["model"].as_u64().context("missing fitted model")?)?;
+    let index = street_walker_index(io.agents.capture_walker_slots(), key)?;
+    let lib = io.agents.lib.as_deref().context("missing agent library")?;
+    let base = lib.meta.hero_models.iter().find(|h| h.model == model).context("missing live model")?.base_vertex;
+    let bind = lib.meta.metahuman_actor.as_ref().and_then(|c| c.actor_bind(model)).context("missing actor bind")?;
+    io.renderer.agents.get().and_then(|people| people.hero())
+        .and_then(|hero| hero.uploaded_face_frame(model, base, index, bind))
+        .with_context(|| format!("missing live face for walker {key}, model {model}"))
+}
+
 fn portrait_aim_height(spec: &Value, default: f32, crown_m: f32) -> Result<f32> {
     let Some(aim) = spec.get("aim_height_m") else { return Ok(default) };
     let metres = aim.as_f64().filter(|m| m.is_finite()).context("portrait aim_height_m must be finite")?;
@@ -2492,14 +2515,24 @@ fn face_path_clear(
     true
 }
 
+fn portrait_slot(spec: &Value, mode: &str) -> Result<Option<usize>> {
+    let Some(value) = spec.get("portrait_slot") else { return Ok(None) };
+    anyhow::ensure!(mode == "portrait", "portrait_slot requires npc portrait");
+    let n = value.as_u64().and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n < eo_agents::library::metahuman::MAX_NAMED_ACTORS)
+        .context("portrait_slot must be a zero-based named cast index")?;
+    Ok(Some(n))
+}
+
 /// Frame a simulated pedestrian or pair after placement. A portrait follows
-/// the installed actor. A face can name the walker ID from a crowd capture.
+/// a registered named role, defaulting to the first. A face can name the walker ID from a crowd capture.
 /// Both accept an aim height independent of the camera's own height.
 fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
     use eo_sim::output::SocialState;
     let mode = spec.get("npc").and_then(Value::as_str).unwrap_or("face");
     let requested = spec.get("walker_id").map(|v| v.as_u64().context("walker_id must be unsigned")).transpose()?;
     anyhow::ensure!(requested.is_none() || mode == "face", "walker_id requires npc face");
+    let selected = portrait_slot(spec, mode)?;
     let Some(lib) = io.agents.lib.clone() else {
         anyhow::ensure!(mode != "portrait" && requested.is_none(), "portrait framing requires an agent library");
         return Ok(json!({ "found": false, "why": "no agent library" }));
@@ -2540,7 +2573,8 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
         .collect();
 
     let portrait_id = if mode == "portrait" {
-        let model = lib.meta.metahuman_actor.as_ref().and_then(|cast| cast.models.first().copied());
+        let model = lib.meta.metahuman_actor.as_ref()
+            .and_then(|cast| cast.models.get(selected.unwrap_or(0)).copied());
         Some(portrait_walker(model, &mut people, &slots, within)?)
     } else if let Some(key) = requested {
         let index = street_walker_index(&slots, key)?;
@@ -2641,6 +2675,13 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
         .collect();
     ranked.sort_by(|u, v| u.0.cmp(&v.0).then(u.1.total_cmp(&v.1)));
 
+    // Mesh IDs include vehicles and props. Height tables use person pool indices.
+    let stature = |a: &GpuAgent| lib.meta.people_models.iter().position(|&model| model == a.model)
+        .and_then(|i| lib.meta.family_heights.get(i)).map_or(1.75, |h| *h * a.scale);
+    let head_height = |a: &GpuAgent| {
+        let centre = eo_agents::rig::head(&lib, a).map(|h| h.centre.y - a.pos[1]);
+        centre.filter(|h| h.is_finite() && *h > 0.).unwrap_or_else(|| stature(a) * 0.90)
+    };
     let mut chassis = std::collections::HashMap::new();
     let mut pick = None;
     let mut tried = 0;
@@ -2648,7 +2689,7 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
         let feet = Vec3::from(a.pos);
         let nose = glam::Quat::from_array(a.rot) * Vec3::Z;
         let nose = Vec3::new(nose.x, 0.0, nose.z).normalize_or(Vec3::Z);
-        let head_h = (lib.meta.drawn_height(a.model as usize) as f32 * 0.90).clamp(1.38, 1.72);
+        let head_h = head_height(a);
         for &k in &[1.0f32, 1.35] {
             for &t in &turns {
                 tried += 1;
@@ -2657,7 +2698,7 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
                 if crate::bench::eye_inside_building(eye).is_some() || !crate::bench::ground_line_clear(eye, feet + Vec3::Y * 0.5) {
                     continue;
                 }
-                if requested.is_some() {
+                if portrait_id.is_some() {
                     if inside_building(io.world, eye).is_some() {
                         continue;
                     }
@@ -2682,7 +2723,7 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
         let feet = Vec3::from(a.pos);
         let nose = glam::Quat::from_array(a.rot) * Vec3::Z;
         let nose = Vec3::new(nose.x, 0.0, nose.z).normalize_or(Vec3::Z);
-        let head_h = (lib.meta.drawn_height(a.model as usize) as f32 * 0.90).clamp(1.38, 1.72);
+        let head_h = head_height(a);
         let eye = feet + glam::Quat::from_rotation_y(side) * nose * dist + Vec3::Y * height.min(head_h + 0.08);
         (0, tier, feet, head_h, eye, side, dist, a.model)
     });
@@ -2690,14 +2731,14 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
     if portrait_id.is_some() {
         let a = people[0].1;
         let head = eo_agents::rig::head(&lib, a);
-        if requested.is_some() && let Some(h) = &head {
+        if let Some(h) = &head {
             aim_height = h.centre.y - feet.y;
         }
         let crown = head
             .map(|head| head.crown.y - feet.y)
             .filter(|height| height.is_finite() && *height > 0.0)
             .or_else(|| lib.meta.metahuman_actor.as_ref()?.stature_for(a.model).map(|h| h * a.scale))
-            .unwrap_or_else(|| lib.meta.drawn_height(model as usize) as f32);
+            .unwrap_or_else(|| stature(a));
         aim_height = portrait_aim_height(spec, aim_height, crown)?;
     }
     let aim = feet + Vec3::Y * aim_height;
@@ -2711,6 +2752,9 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
         "side_deg": sd.to_degrees(), "clear_view": clear, "tried": tried, "nearest_rank": rank,
         "candidates": ranked.len()
     });
+    if let Some(slot) = selected {
+        framed["portrait_slot"] = json!(slot);
+    }
     if let Some(id) = portrait_id {
         framed["walker_id"] = json!(id);
         framed["aim_height_m"] = json!(aim_height);
@@ -2966,16 +3010,77 @@ impl CrowdSamples {
             "mode":"fixed camera and held simulation during temporal convergence",
             "warmup":TAA_MIN_FRAMES-CROWD_SAMPLES, "samples":gpu.len(),
             "cpu_update_to_submit_ms":cpu, "gpu_ms":gpu,
+            "cpu_update_to_submit_summary_ms":super::summary(cpu),
+            "gpu_summary_ms":super::summary(&gpu),
             "pass_names":super::SERIAL.map(|(name,_)| name), "gpu_serial_ms":shares,
         }))
     }
 }
 
-pub(super) fn crowd_commands(io: &Io) -> Result<Value> {
+/// Join the two nonempty camera command lists and the indexed hero colour
+/// draws to this feed's walker keys. The scatter contains stale entries
+/// outside those ranges. A car occupant or player is not a walker, and a
+/// submitted walker can still lose every pixel to depth or clipping.
+fn camera_walker_submissions(
+    walkers: impl Iterator<Item = (u64, usize)>,
+    agents: &[GpuAgent],
+    models: &[eo_agents::GpuModel],
+    opaque: &[[u32; 5]],
+    transparent: &[[u32; 5]],
+    scatter: &[u32],
+    hero_indices: &[usize],
+) -> Result<Value> {
+    use std::collections::{BTreeSet, HashMap};
+    // Parked vehicles, trains and other ambient actors can be appended after
+    // the feed. Only the feed's walker slots carry a simulation identity.
+    let mut by_index = HashMap::new();
+    for (id, index) in walkers {
+        anyhow::ensure!(by_index.insert(index, id).is_none(), "multiple walkers share an agent slot");
+    }
+    let mut crowd_keys = BTreeSet::new();
+    for commands in [opaque, transparent] {
+        for (mesh, cmd) in commands.iter().enumerate() {
+            if cmd[0] == 0 || cmd[1] == 0 { continue; }
+            let end = cmd[4].checked_add(cmd[1]).context("camera command range overflow")?;
+            let entries = scatter.get(cmd[4] as usize..end as usize).context("camera command outside scatter")?;
+            for &entry in entries {
+                // agents_cull.wgsl scatter writes agent | lod << 28.
+                let index = (entry & 0x0fff_ffff) as usize;
+                let Some(&id) = by_index.get(&index) else { continue };
+                let agent = agents.get(index).context("walker outside uploaded feed")?;
+                let model = models.get(agent.model as usize).context("camera scatter model missing")?;
+                anyhow::ensure!(model.meshes.get((entry >> 28) as usize) == Some(&(mesh as u32)),
+                    "camera scatter mesh does not match upload");
+                if model.class == eo_agents::CLASS_PERSON {
+                    crowd_keys.insert(id);
+                }
+            }
+        }
+    }
+    let hero_keys: BTreeSet<_> = hero_indices.iter().filter_map(|i| by_index.get(i).copied()).collect();
+    let keys: Vec<_> = crowd_keys.union(&hero_keys).copied().collect();
+    Ok(json!({
+        "indirect_walker_keys":crowd_keys,
+        "hero_walker_keys":hero_keys,
+        "walker_keys":keys,
+        "unique_walkers":keys.len(),
+        "pixel_visible_walkers":Value::Null,
+    }))
+}
+
+pub(super) fn crowd_commands(
+    io: &Io, hero_draw_calls: Option<eo_render::people_hero::HeroCameraDrawCalls>,
+    measured_camera: Option<&Camera>,
+) -> Result<Value> {
     let gpu = io.renderer.agents.get().context("missing agent renderer")?;
     let lib = io.agents.lib.as_ref().context("missing agent library")?;
     let stats = gpu.stats_readback(io.ctx)?;
     let commands = gpu.commands_readback(io.ctx)?;
+    let mesh_count = gpu.mesh_count as usize;
+    let (opaque, transparent) = (
+        commands.get(..mesh_count).context("missing opaque camera commands")?,
+        commands.get(mesh_count..mesh_count * 2).context("missing transparent camera commands")?,
+    );
     let mut tiers = vec![0u8; gpu.mesh_count as usize];
     for model in lib
         .models
@@ -2990,17 +3095,76 @@ pub(super) fn crowd_commands(io: &Io) -> Result<Value> {
     }
     let mut people = [0u32; eo_agents::LODS];
     let mut shared = 0;
-    for (mask, command) in tiers.into_iter().zip(&commands) {
+    let mut people_draws = [0; 2];
+    let mut camera_people = 0;
+    for ((mask, opq), blend) in tiers.into_iter().zip(opaque).zip(transparent) {
+        if mask == 0 {
+            continue;
+        }
+        // Both lists refer to the same camera-cull instance range for a mesh.
+        let opaque_instances = if opq[0] > 0 { opq[1] } else { 0 };
+        let transparent_instances = if blend[0] > 0 { blend[1] } else { 0 };
+        let visible = opaque_instances.max(transparent_instances);
+        camera_people += visible;
         if mask.is_power_of_two() {
-            people[mask.trailing_zeros() as usize] += command[1];
-        } else if mask != 0 {
-            shared += command[1];
+            people[mask.trailing_zeros() as usize] += opq[1];
+        } else {
+            shared += opq[1];
+        }
+        people_draws[0] += (opaque_instances > 0) as usize;
+        people_draws[1] += (transparent_instances > 0) as usize;
+    }
+    let nonempty_draws = |list: &[[u32; 5]]| list.iter().filter(|c| c[0] > 0 && c[1] > 0).count();
+    let hero_count = gpu.hero().map_or(0, |h|h.active_count());
+    let color_geometry_draws = hero_draw_calls.map(|calls| {
+        people_draws.iter().sum::<usize>() + (calls.forward_indexed + calls.post_indexed) as usize
+    });
+    let mut submissions = Value::Null;
+    if let Some(calls) = hero_draw_calls
+        && let Some(scatter) = gpu.camera_scatter_readback(io.ctx)?
+    {
+        let snap = io.agents.snapshot();
+        let uploaded = &snap[..snap.len().min(gpu.count() as usize)];
+        let walkers = io.agents.capture_walker_slots().iter().filter_map(|slot| {
+            let agent = uploaded.get(slot.index)?;
+            (agent.scale > 0.0 && lib.models.get(agent.model as usize)?.class == eo_agents::CLASS_PERSON)
+                .then_some((slot.id, slot.index))
+        });
+        let walkers = walkers.collect::<Vec<_>>();
+        let hero = gpu.hero().map_or_else(Vec::new, |h| h.color_agent_indices(calls));
+        submissions = camera_walker_submissions(walkers.iter().copied(), uploaded, &lib.models, opaque, transparent, &scatter, &hero)?;
+        if let Some(camera) = measured_camera {
+            let evidence = io.renderer.opaque_walker_coverage(
+                io.ctx, camera, &io.targets.depth, &walkers, opaque, &scatter, calls,
+            )?;
+            if let Some(tested) = evidence["tested_walker_keys"].as_array() {
+                let submitted = submissions["walker_keys"].as_array().context("missing camera walker keys")?;
+                anyhow::ensure!(tested.iter().all(|key| submitted.contains(key)), "opaque coverage outside camera submissions");
+            }
+            submissions["opaque_depth_visibility"] = evidence;
         }
     }
     Ok(json!({
         "camera_instances_all_classes":stats.first(), "camera_triangles_all_classes":stats.get(1),
         "opaque_person_mesh_instances_by_tier":people, "shared_tier_instances":shared,
-        "hero_instances":gpu.hero().map_or(0, |h|h.active_count())
+        "hero_instances":hero_count,
+        "camera_cull_people_instances":camera_people,
+        "camera_cull_people_plus_hero_uploads":camera_people + hero_count,
+        "camera_walker_submissions":submissions,
+        "camera_nonempty_agent_indirect_draws": {
+            "opaque":nonempty_draws(opaque), "transparent":nonempty_draws(transparent),
+            "people_opaque":people_draws[0], "people_transparent":people_draws[1],
+        },
+        "hero_camera_direct_draw_calls":hero_draw_calls.map(|calls| json!({
+            "forward_indexed":calls.forward_indexed, "post_indexed":calls.post_indexed,
+            "subsurface_mask_indexed":calls.subsurface_mask_indexed,
+            "subsurface_resolve":calls.subsurface_resolve, "velocity_indexed":calls.velocity_indexed,
+        })),
+        "people_camera_color_geometry_draws_excluding_strands":color_geometry_draws,
+        "strand_color_draw_calls":hero_draw_calls.map(|calls| json!({
+            "core":calls.strands.core, "fringe":calls.strands.fringe,
+            "resolved":calls.strands.resolved, "stacks":calls.strands.stacks,
+        })),
     }))
 }
 
@@ -3020,6 +3184,11 @@ pub(super) fn crowd_receipt(io: &Io, cam: &Camera, cap: usize, available: usize)
     let uploaded = gpu.count() as usize;
     let mut active = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let mut source_heads = std::collections::HashSet::new();
+    let mut fitted_heads = std::collections::HashSet::new();
+    let mut appearance_variants = std::collections::HashSet::new();
+    let mut without_source = 0;
+    let casts = [lib.meta.metahuman_actor.as_ref(), lib.meta.metahuman_crowd.as_ref()];
     for slot in slots {
         anyhow::ensure!(seen.insert(slot.id), "duplicate walker ID in the held feed");
         let a = snap
@@ -3032,6 +3201,17 @@ pub(super) fn crowd_receipt(io: &Io, cam: &Camera, cap: usize, available: usize)
                 .get(a.model as usize)
                 .is_some_and(|m| m.class == eo_agents::CLASS_PERSON)
         {
+            appearance_variants.insert((a.model, a.color & 0x00ff_ffff));
+            let source = casts.into_iter().flatten().find_map(|cast| {
+                let slot = cast.models.iter().position(|&model| model == a.model)?;
+                Some((cast.source_head(slot), cast.fitted_head(slot)))
+            });
+            if let Some((Some(head), fitted)) = source {
+                source_heads.insert(head);
+                fitted_heads.extend(fitted);
+            } else {
+                without_source += 1;
+            }
             active.push(json!({
                 "id":slot.id, "model":a.model, "distance_m":cam.eye.distance(Vec3::from(a.pos)),
                 "position_m":a.pos, "scale":a.scale, "color":a.color, "clip":a.clip, "phase":a.anim,
@@ -3043,6 +3223,13 @@ pub(super) fn crowd_receipt(io: &Io, cam: &Camera, cap: usize, available: usize)
         "requested":cap, "available":available, "selected":available.min(cap),
         "truncated":available.saturating_sub(cap), "walker_slots":slots.len(),
         "active":active.len(), "shortfall":cap.saturating_sub(active.len()), "exact":active.len()==cap,
+        "identity_counts": {
+            "uploaded_walker_keys":active.len(),
+            "verified_source_heads":source_heads.len(),
+            "fitted_heads":fitted_heads.len(),
+            "model_and_palette_variants":appearance_variants.len(),
+            "walkers_without_source_receipt":without_source,
+        },
         "walkers":active, "feed_instances":snap.len(), "uploaded_instances":uploaded,
         "pedestrian_radii_m":tiers.ped_radius, "pedestrian_caps":tiers.ped_cap,
         "pose_digest":digest(bytemuck::cast_slice::<GpuAgent,u8>(&snap))
@@ -3107,15 +3294,24 @@ fn shot_rendering_receipt(
     actor_requested: bool,
     diagnostics: bool,
     status: impl FnOnce() -> Value,
-    walker_id: impl FnOnce(u32, usize, [f32; 4]) -> Option<u64>,
+    mut walker_id: impl FnMut(u32, usize, [f32; 4]) -> Option<u64>,
 ) -> Option<Value> {
     let mut status = (actor_requested || diagnostics).then(status)?;
-    if let Some(actor) = status.pointer_mut("/agents/metahuman_actor")
-        && let Some(model) = actor["model"].as_u64().and_then(|x| u32::try_from(x).ok())
-        && let Some(index) = actor["uploaded"]["agent_index"].as_u64().and_then(|x| usize::try_from(x).ok())
-        && let Ok(placement) = serde_json::from_value(actor["uploaded"]["position_scale"].clone())
-    {
-        actor["uploaded"]["walker_id"] = json!(walker_id(model, index, placement));
+    let mut bind = |actor: &mut Value| {
+        if let Some(model) = actor["model"].as_u64().and_then(|x| u32::try_from(x).ok())
+            && let Some(index) = actor["uploaded"]["agent_index"].as_u64().and_then(|x| usize::try_from(x).ok())
+            && let Ok(placement) = serde_json::from_value(actor["uploaded"]["position_scale"].clone())
+        {
+            actor["uploaded"]["walker_id"] = json!(walker_id(model, index, placement));
+        }
+    };
+    if let Some(actor) = status.pointer_mut("/agents/metahuman_actor") {
+        bind(actor);
+        if let Some(members) = actor.get_mut("members").and_then(Value::as_array_mut) {
+            for member in members {
+                bind(member);
+            }
+        }
     }
     Some(status)
 }
@@ -3123,7 +3319,11 @@ fn shot_rendering_receipt(
 /// Framing selects a simulated walker. Only the final hero upload can
 /// confirm that the renderer accepted that walker for this still.
 fn check_portrait_upload(framed: &Value, rendering: Option<&Value>) -> Result<()> {
-    let actor = rendering.and_then(|s| s.pointer("/agents/metahuman_actor"));
+    let cast = rendering.and_then(|s| s.pointer("/agents/metahuman_actor"));
+    let actor = match portrait_slot(framed, "portrait")? {
+        Some(slot) => cast.and_then(|a| a["members"].get(slot)),
+        None => cast,
+    };
     let walker = framed["walker_id"].as_u64().context("missing framed portrait walker")?;
     let model = framed["model"].as_u64().context("missing framed portrait model")?;
     anyhow::ensure!(actor.is_some_and(|a| {
@@ -3200,6 +3400,7 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         io.agents.driver_eye = Some(cam.eye);
     }
     let frame = shot.info.get("input").and_then(|i| i.get("frame"));
+    let follow_eyes = frame.map(follows_portrait_eyes).transpose()?.unwrap_or(false);
     let portrait = frame.is_some_and(|spec| spec["npc"] == "portrait" ||
         (spec["npc"] == "face" && spec.get("walker_id").is_some()));
     let pool = shot.info.get("input").and_then(|i| i["walker_pool"].as_u64()).map(|n| n as usize);
@@ -3261,6 +3462,23 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         if framed.as_ref().is_some_and(|f| f.get("npc").is_some()) {
             // Re-evaluate hero selection around the newly framed camera so the portrait/pair gets full HD hero slots.
             io.agents.repost_feed_for_camera(io.ctx, io.renderer, new_focus, &cam, |_| {});
+            if follow_eyes {
+                let f = framed.as_mut().context("lost portrait subject")?;
+                let (eyes, _) = framed_eyes(io, f)?;
+                let aim = eyes - Vec3::Y * 0.021;
+                let d = (aim - cam.eye).try_normalize().context("camera at eye target")?;
+                cam.yaw = d.x.atan2(-d.z);
+                cam.pitch = d.y.clamp(-1., 1.).asin();
+                f["target"] = json!(aim.to_array());
+                f["follow_eyes"] = json!(true);
+                f["framing_eye_midpoint_m"] = json!(eyes.to_array());
+                f["aim_height_m"] = json!(f64::from(aim.y) - (f64::from(cam.eye.y)
+                    - f["height_m"].as_f64().context("missing frame height")?));
+                // Refresh visibility, gaze and the camera used by portrait shading.
+                let new_focus = crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward());
+                io.agents.keep_focus(new_focus, io.renderer.look.time_of_day());
+                io.agents.repost_feed_for_camera(io.ctx, io.renderer, new_focus, &cam, |_| {});
+            }
         }
     }
     let settle = io.settle_until(&cam, timeout_s, deadline)?;
@@ -3407,6 +3625,16 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     }
     if let Some(subject) = framed.as_ref().filter(|f| f["npc"] == "portrait") {
         check_portrait_upload(subject, rendering.as_ref()).with_context(|| format!("shot \"{}\"", shot.name))?;
+    }
+    if follow_eyes {
+        let f = framed.as_mut().context("missing final framed subject")?;
+        let (eyes, front) = framed_eyes(io, f)?;
+        let aim = eyes - Vec3::Y * 0.021;
+        let offset = aim - cam.eye;
+        anyhow::ensure!(offset.dot(cam.forward()) > 0., "portrait behind the camera");
+        f["eye_midpoint_m"] = json!(eyes.to_array());
+        f["head_forward"] = json!(front.to_array());
+        f["aim_error_mm"] = json!(offset.cross(cam.forward()).length() * 1000.);
     }
     if taa["converged"] != json!(true) {
         notes.push(format!("the temporal resolve did not converge in {} frames (RMS {})", taa["frames"], taa["rms_8bit"]));
@@ -3858,6 +4086,19 @@ mod tests {
     }
 
     #[test]
+    fn shot_portrait_eye_camera_requires_a_single_target() {
+        assert!(!follows_portrait_eyes(&json!({"npc":"portrait"})).unwrap());
+        assert!(follows_portrait_eyes(&json!({"npc":"portrait","follow_eyes":true})).unwrap());
+        for bad in [
+            json!({"npc":"portrait","follow_eyes":1}),
+            json!({"npc":"pair","follow_eyes":true}),
+            json!({"npc":"portrait","follow_eyes":true,"aim_height_m":1.56}),
+        ] {
+            assert!(follows_portrait_eyes(&bad).is_err());
+        }
+    }
+
+    #[test]
     fn shot_portrait_aim_defaults_to_the_face_and_clamps_to_the_crown() {
         let aim = |spec| portrait_aim_height(&spec, 1.52, 1.83);
         assert_eq!(aim(json!({})).unwrap(), 1.52);
@@ -3878,6 +4119,31 @@ mod tests {
         assert!(check_portrait_upload(&framed, Some(&receipt(42, json!({"walker_id":null})))).is_err());
         assert!(check_portrait_upload(&framed, Some(&receipt(42, json!({"walker_id":98})))).is_err());
         assert!(check_portrait_upload(&framed, Some(&receipt(43, matching))).is_err());
+    }
+
+    #[test]
+    fn shot_portrait_slot_requires_the_selected_cast_member_and_its_walker() {
+        let spec = json!({"npc":"portrait", "portrait_slot":1, "model":43, "walker_id":99});
+        assert_eq!(portrait_slot(&spec, "portrait").unwrap(), Some(1));
+        assert!(portrait_slot(&spec, "face").is_err());
+        for value in [json!(-1), json!(0.5), json!(8), json!("0"), Value::Null] {
+            assert!(portrait_slot(&json!({"portrait_slot":value}), "portrait").is_err());
+        }
+        let status = || json!({"agents":{"metahuman_actor":{"model":42,"members":[
+            {"model":42,"uploaded":{"agent_index":2,"position_scale":[1.,2.,3.,1.]}},
+            {"model":43,"uploaded":{"agent_index":4,"position_scale":[5.,6.,7.,1.]}}
+        ]}}});
+        let actual = shot_rendering_receipt(true, false, status, |m, i, p| {
+            (m == 43 && i == 4 && p == [5.,6.,7.,1.]).then_some(99)
+        });
+        check_portrait_upload(&spec, actual.as_ref()).unwrap();
+        let mut wrong = spec.clone();
+        for slot in [0, 2] {
+            wrong["portrait_slot"] = json!(slot);
+            assert!(check_portrait_upload(&wrong, actual.as_ref()).is_err());
+        }
+        let missing = shot_rendering_receipt(true, false, status, |_,_,_| None);
+        assert!(check_portrait_upload(&spec, missing.as_ref()).is_err());
     }
 
     #[test]
@@ -4321,6 +4587,30 @@ mod tests {
             {"name":"again","eye":[0,3,0],"yaw":0,"pitch":0}
         ])).unwrap();
         assert_eq!(shots.iter().map(|s| s.agent_steps).collect::<Vec<_>>(), [Some(1), None, Some(600), None]);
+    }
+
+    #[test]
+    fn camera_walker_submissions_join_only_live_camera_ranges_and_deduplicate() {
+        let person = eo_agents::GpuModel {
+            class: eo_agents::CLASS_PERSON, meshes: [0, 1, 2, 3], ..Default::default()
+        };
+        let feed = [GpuAgent { scale: 1., ..Default::default() }; 5];
+        let walkers = [(101, 0), (202, 1), (303, 2), (404, 3), (505, 4)];
+        let opaque = [[3, 2, 0, 0, 0], [0, 1, 0, 0, 2]];
+        let transparent = [[3, 2, 0, 0, 0], [3, 1, 0, 0, 2]];
+        // Index 5 is an appended occupant. The last entry is stale.
+        let scatter = [0, 5, 1 << 28 | 1, 4];
+        let read = |scatter: &[u32]| camera_walker_submissions(
+            walkers.into_iter(), &feed, &[person], &opaque, &transparent, scatter, &[1, 2, 2, 5],
+        );
+        let receipt = read(&scatter).unwrap();
+        assert_eq!(receipt["indirect_walker_keys"], json!([101, 202]));
+        assert_eq!(receipt["hero_walker_keys"], json!([202, 303]));
+        assert_eq!(receipt["walker_keys"], json!([101, 202, 303]));
+        assert_eq!(receipt["unique_walkers"], 3);
+        assert!(receipt["pixel_visible_walkers"].is_null());
+        assert!(read(&scatter[..2]).is_err());
+        assert!(read(&[0, 5, 1, 4]).is_err());
     }
 
     #[test]

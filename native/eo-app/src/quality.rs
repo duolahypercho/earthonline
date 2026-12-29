@@ -133,14 +133,7 @@ impl CastChoice {
     }
 
     fn automatic(set: Set, var: Option<std::ffi::OsString>, repo: Option<&std::path::Path>) -> Option<ActorSource> {
-        let explicit = var.as_ref().is_some_and(|v| !v.is_empty());
-        let root = set.resolve(var, repo)?;
-        // A configured override or incomplete installation must surface its
-        // own error. Only a genuinely absent optional directory is skipped.
-        if !explicit && matches!(root.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-            return None;
-        }
-        Some(ActorSource::Directory(root))
+        set.installed(var, repo).map(ActorSource::Directory)
     }
 }
 

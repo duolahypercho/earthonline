@@ -4443,6 +4443,32 @@ fn kept_imports(repo: &std::path::Path) -> Vec<String> {
     eo_agents::library::imports::kept(&repo.join(eo_agents::library::imports::ROOT))
 }
 
+#[cfg(test)]
+pub(crate) fn load_network_test_people(args: &Args) -> Result<Library> {
+    let (hair, actor_style, actor_build) = crate::scoped_settings::store()
+        .and_then(|mut s| portrait_options(&mut s, args.npc, args.metahuman_actor.is_some()))?;
+    let recipe = LibraryRecipe {
+        repo: eo_data::DataPaths::discover()?.repo_root,
+        cache: Some(eo_assets::default_cache_dir()),
+        people: eo_agents::library::PeopleSource::MetaHuman,
+        cook: eo_agents::library::CookOptions {
+            profile_arms: args.npc.human_proportions || args.npc.resident_variants,
+            ..Default::default()
+        },
+        opts: AgentOpts { npc: args.npc, ..Default::default() },
+        portrait_hair: hair,
+        metahuman_actor: args.metahuman_actor.clone(),
+        metahuman_fit: args.metahuman_fit.clone(),
+        metahuman_crowd: args.metahuman_crowd.clone(),
+        actor_style,
+        actor_build,
+        coupe: None,
+        rail_ground: Ground::Flat,
+        imports: Default::default(),
+    };
+    recipe.library(&Default::default())
+}
+
 /// The shader features a library's pipelines are made with. Workshop maps are embedded in the
 /// agent atlas: specialize only this library, leaving the city's quality preset alone.
 pub(crate) fn library_features(lib: &Library) -> eo_render::look::ShaderFeatures {
@@ -4932,6 +4958,17 @@ impl AgentRuntime {
     /// (`--shots`) Latest walker slots mapping walker keys to drawn `GpuAgent` indices.
     pub(crate) fn capture_walker_slots(&self) -> &[eo_agents::feed::WalkerSlot] {
         &self.walker_slots
+    }
+
+    pub(crate) fn measure_capture_live_pose(&self, enabled: bool) {
+        if let Some(feed) = &self.feed {
+            feed.measure_live_pose(enabled);
+        }
+    }
+
+    /// Only attribute timing to the feed publication the renderer accepted.
+    pub(crate) fn capture_feed_timing(&self) -> Option<(u64, f64, f64)> {
+        self.feed.as_ref()?.measured_feed_timing().filter(|&(seq, _, _)| seq == self.feed_taken)
     }
 
     /// (`--shots`) Force a single fresh feed evaluation at `cam` (after `frame_npc` moves the eye)
@@ -7098,7 +7135,10 @@ impl AgentRuntime {
         self.opening_rows.clear();
         self.hero_rows.clear();
         self.workshop_pose = None;
-        self.player_hero_input = None;
+        // A call to set_player_entry means play owns the lead. In first
+        // person the body is hidden, and while boarding or driving it comes
+        // from the vehicle extras. Neither case frees it for ambient casting.
+        self.player_hero_input = Some(eo_agents::feed::PlayerHeroInput::default());
         self.player_at_wheel = matches!(player.mode, eo_player::Mode::Driving(_));
         if let Some(lib) = &self.lib {
             let helm = (self.opts.occupants && body_visible).then(|| crate::boarding::pilot(player, cw)).flatten();
@@ -8878,11 +8918,20 @@ mod tests {
         let bind = lib.meta.metahuman_actor.as_ref().unwrap().actor_bind(model).unwrap();
         let mut pool = LivePosePool::new(1);
         let mut samples = Vec::new();
+        let motion = &lib.meta.motion;
+        let style = if motion.styled() { motion.style_index("Neutral").unwrap() } else { 0 };
+        let seconds = if motion.styled() {
+            f64::from(motion.walk_of(0, style)[0]) / 1.28
+        } else {
+            f64::from(lib.meta.clip_seconds[eo_agents::CLIP_WALK as usize])
+        };
         for frame in 0..150 {
             let t = frame as f64 / 60.;
-            let phase = (t / f64::from(lib.meta.clip_seconds[eo_agents::CLIP_WALK as usize])).fract();
+            // The full walk slot spans multiple independent captures.
+            // Drive one measured stride, just as the feeder does.
+            let anim = motion.walk_anim(style, t / seconds);
             let actor = eo_agents::GpuAgent {
-                model, speed: 1.28, clip: eo_agents::CLIP_WALK, anim: phase as f32,
+                model, speed: 1.28, clip: eo_agents::CLIP_WALK, anim,
                 pos: [0., 0., 1.28 * t as f32], rot: glam::Quat::IDENTITY.to_array(), scale: 1.,
                 color: u32::MAX, ..Default::default()
             };
@@ -9144,7 +9193,20 @@ mod tests {
         assert_eq!(library.hd_heads.len(), 1);
         let actor = library.meta.hero_models.iter().find(|h| h.model == model).unwrap();
         let base_vertex = actor.base_vertex;
-        assert_eq!(actor.vertex_count, 188786);
+        // The source has 188786 vertices. A close portrait with a
+        // groom map compacts precisely the odd flyaway ribbons.
+        if portrait {
+            let path = dir.join("1/hair.eom");
+            let hair = std::fs::read(path).unwrap();
+            let n = u32::from_le_bytes(hair[4..8].try_into().unwrap()) as usize;
+            let removed = hair[16..].chunks_exact(52).take(n).filter(|v|
+                v[48] == eo_agents::HERO_GROOM_FLYAWAY && v[50] % 2 != 0 && v[51] == 0x86
+            ).count();
+            assert_eq!(removed, 52632);
+            assert_eq!(actor.vertex_count + removed as u32, 188786);
+        } else {
+            assert_eq!(actor.vertex_count, 188786);
+        }
         assert!(actor.has_morphs);
         let make = |lib| {
             let mut f = Feeder::new(Arc::new(lib), Ground::Flat, None, SEED_INT).unwrap();
@@ -9172,7 +9234,10 @@ mod tests {
         let mut control = library.clone();
         control.meta.metahuman_actor = None;
         let mut off = make(control);
-        let fitted_scale = library.meta.metahuman_actor.as_ref().unwrap().scale_for(model);
+        let installed = library.meta.metahuman_actor.as_ref().unwrap();
+        let fitted_scale = installed.build_for(model).filter(|_| eo_data::stature::real())
+            .map(|build| build.height_m * eo_data::groundscale::people() as f32
+                / installed.stature_for(model).expect("fitted portrait height"));
         let mut on = make(library);
         use eo_sim::output::{AgentBuffer, AgentInstance, KIND_WALKER_BASE, NpcBodyKind, NpcRichState};
         let walkers = [2., -2.5, -3., -4., -6.].into_iter().enumerate().map(|(i, z)| AgentInstance {

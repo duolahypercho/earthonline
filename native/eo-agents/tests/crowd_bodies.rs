@@ -37,7 +37,7 @@ fn bodies_are_kept_apart_and_out_of_vehicles() {
     assert!((q[0][1] - (10.0 + 6.0 + BODY_RADIUS_M)).abs() < 1e-9, "{:?}", q[0]);
 }
 
-/// With a copy at EO_PEOPLE_ROOT: every person model gets its anchors, in
+/// With a copy at EO_METAHUMAN_CROWD: every person model gets its anchors, in
 /// the bind pose's places (heels and toes at the ground, the pelvis at hip
 /// height, the left limbs on the left), each a body part's size.
 #[test]
@@ -145,7 +145,7 @@ fn capsules_fit_a_limbs_surface() {
     assert_eq!(fit_capsule(&[]).2, 0.0, "nothing carried hides nothing");
 }
 
-/// With a copy at EO_PEOPLE_ROOT: every person model gets thirteen capsules
+/// With a copy at EO_METAHUMAN_CROWD: every person model gets thirteen capsules
 /// in the bind pose's places (the shoes at the ground, the shins under the
 /// thighs under the hips, the chest over them and the head on top, the arms
 /// either side), each its part's size, appended after the matrices.
