@@ -2445,7 +2445,11 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                     ui.hud.health = 0.82;
                     ui.hud.armour = 0.65;
                     ui.hud.wanted = 2;
-                    ui.hud.prompt = Some(("E".into(), "Enter vehicle".into()));
+                    ui.hud.prompt = Some(if args.game.context_hud {
+                        ("F".into(), "Enter car".into())
+                    } else {
+                        ("E".into(), "Enter vehicle".into())
+                    });
                     cam_kind = Some("street");
                 } else if name == "hud-clipper" {
                     ui.hud.mode = HudMode::OnFoot;
@@ -2474,10 +2478,6 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 ui.hud = HudState { player: ui.hud.player, heading: ui.hud.heading, hour: cam_hour as f32, ..HudState::default() };
                 ui.settings.player = Default::default();
                 crate::game_lane::apply_play_hud(&mut ui, args.game.play_hud);
-                // (`--hud-route LAT,LON`, with `--car-hud`) a marked place, so the way is drawn
-                if let Some((lat, lon)) = std::env::args().skip_while(|a| a != "--hud-route").nth(1).and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))) {
-                    eo_ui::car_mark_request(Some(gf.plan_xz(lat, lon).map(|v| v as f32)));
-                }
                 if let Some(b) = &backdrop {
                     // the frame's own eye and hour; no 3D drawn here (the frame is the 3D)
                     ui.hud.player = gf.plan_xz(b.lat, b.lon).map(|v| v as f32);
@@ -2532,6 +2532,13 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
             ui_frames(&ctx, &mut ui, t0 - 1.5, 1, cw, ch);
             ui.hud.player = at;
             ui_frames(&ctx, &mut ui, t0 - 0.5, 1, cw, ch);
+        }
+        // Plan from the actual capture position, after sampling the previous district.
+        if matches!(name.as_str(), "hud-play" | "hud-district") {
+            // (`--hud-route LAT,LON`, with `--car-hud`) a marked place, so the way is drawn
+            if let Some((lat, lon)) = std::env::args().skip_while(|a| a != "--hud-route").nth(1).and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))) {
+                eo_ui::car_mark_request(Some(gf.plan_xz(lat, lon).map(|v| v as f32)));
+            }
         }
         if ui.screen == Screen::Pause {
             ui.hud.hour = cam_hour as f32;

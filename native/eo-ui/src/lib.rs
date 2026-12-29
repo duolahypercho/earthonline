@@ -2200,6 +2200,32 @@ mod tests {
     }
 
     #[test]
+    fn context_hud_keeps_time_and_compass_off_walk_and_drive_frames() {
+        let Some((device, queue)) = test_device() else { return };
+        let mut ui = Ui::new(&device, &queue, None, None, None);
+        ui.set_screen(Screen::Hud);
+        ui.settings.player.show_compass = true;
+        let frame = |ui: &mut Ui| {
+            let mut enc = device.create_command_encoder(&Default::default());
+            ui.prepare(&device, &queue, &mut enc, 1280, 720, &Input::default());
+        };
+        frame(&mut ui);
+        assert!(ui.hud_readout().compass && !ui.hud_readout().clock.is_empty());
+        ui.set_context_hud(true);
+        frame(&mut ui);
+        assert!(!ui.hud_readout().compass && ui.hud_readout().clock.is_empty());
+        ui.hud.mode = HudMode::Drive { speed_kph: 40.0 };
+        ui.hud.drive = Some(DriveHud::default());
+        frame(&mut ui);
+        assert!(!ui.hud_readout().compass && ui.hud_readout().clock.is_empty());
+        ui.set_context_hud(false);
+        ui.hud.mode = HudMode::OnFoot;
+        ui.hud.drive = None;
+        frame(&mut ui);
+        assert!(ui.hud_readout().compass && !ui.hud_readout().clock.is_empty());
+    }
+
+    #[test]
     fn hud_state_default_has_no_clipper_badge() {
         let hud = HudState::default();
         assert_eq!(hud.clipper_badge, None, "exterior SF HUD must be unchanged by default");
