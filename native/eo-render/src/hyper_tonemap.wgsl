@@ -502,7 +502,22 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     x = cam_hyper_sensor_noise(x, pos, seed, e_exp);
 
     // Apply AgX to the whole exposed frame, including sky and glass.
-    if (AGX_ACTIVE) { return finish_agx(x, pos); }
+    // Hyper's daylight sensor was calibrated for stronger colour separation.
+    // Fit in scene-linear light to the existing sun, shade and sky responses.
+    // The rows sum to one. Neutrals only get the 0.22 EV offset measured
+    // in the daylight comparison. Both corrections fade at doors and dusk.
+    if (AGX_ACTIVE) {
+        let light = cam_daylight(look.sun.y) * (1.0 - room_w);
+        let daylight_ccm = mat3x3f(vec3f(1.51, -.08, -.08),
+                                   vec3f(-.22, 1.13, -.30),
+                                   vec3f(-.29, -.05, 1.38));
+        // The previous daylight camera separated blues more strongly.
+        // A symmetric gain clips the blue channel in warm sunlit colours.
+        let blue = max(0., x.b - max(x.g, x.r));
+        let calibrated = daylight_ccm * x + vec3f(0., 0., 1.16 * blue);
+        let sensor = mix(x, calibrated, light) * exp2(.22 * light);
+        return finish_agx(max(sensor, vec3f(0.)), pos);
+    }
 
     // 8. One display transform for the resolved HDR scene and optical effects.
     let day = cam_daylight(look.sun.y);
