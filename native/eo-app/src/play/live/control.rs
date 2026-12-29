@@ -486,7 +486,7 @@ impl Session {
             let revision = self.scene.revision();
             let mut actors = Vec::new();
             for p in &mut self.pending {
-                if let Command::Status { actor } = &p.request.command
+                if let Command::Status { actor, .. } = &p.request.command
                     && p.data["editable"] == true
                     && p.data["revision"].as_str() == Some(revision.as_str())
                 {

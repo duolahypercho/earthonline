@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn status_feature_survey_is_opt_in() {
+    let mut request = json!({"op":"status","actor":"observe"});
+    let decode = |input| serde_json::from_value::<Command>(input);
+    assert!(matches!(decode(request.clone()), Ok(Command::Status { include_features: false, .. })));
+    request["include_features"] = json!(true);
+    assert!(matches!(decode(request.clone()), Ok(Command::Status { include_features: true, .. })));
+    request["include_features"] = json!("yes");
+    assert!(decode(request).is_err());
+}
+
+#[test]
 fn grove_frames_reject_stale_presentations_and_retire_gaps_and_cut_epochs() {
     let mut frames = GroveFrames::default();
     let sample = |frame: u64, epoch: u64| Some(json!({"frame":frame,"epoch":epoch}));
@@ -378,7 +389,7 @@ fn thirty_connections_share_one_socket_and_receive_their_own_reply() {
             .map(|_| inbox.recv_timeout(Duration::from_secs(3)).unwrap())
             .collect::<Vec<_>>();
         for req in requests.drain(..).rev() {
-            let Command::Status { actor } = req.command else {
+            let Command::Status { actor, .. } = req.command else {
                 panic!("unexpected command")
             };
             assert!(
