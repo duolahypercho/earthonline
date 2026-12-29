@@ -631,11 +631,21 @@ pub(crate) fn trace_scene(args: &Args, raw: &[String]) -> TraceScene {
     }
 }
 
+fn apply_saved_settings(opts: &PlayOpts, raw: &[String]) -> bool {
+    !opts.bench && !raw.iter().any(|a| a == "--no-settings-apply")
+}
+
+// An allowed editor still needs a socket in the environment to connect.
+fn editor_options(opts: &PlayOpts, raw: &[String]) -> Option<bool> {
+    (cfg!(unix) && !opts.bench && !raw.iter().any(|a| a == "--no-live-editor"))
+        .then(|| !raw.iter().any(|a| a == "--no-hot-reload"))
+}
+
 // Offscreen pipeline checks need the same switch resolution as play before
 // constructing the World and its renderer. They stop short of the window.
 fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
     parse_full(raw).and_then(|(mut args, opts, globals)| {
-        let settings_apply = !opts.bench && !raw.iter().any(|a| a == "--no-settings-apply");
+        let settings_apply = apply_saved_settings(&opts, raw);
         crate::startup::apply_street_setup(raw);
         eo_render::lawn_blades::set_lawn_mask_threads(crate::last_switch_in(raw, "lawn-mask-threads").unwrap_or(true));
         eo_render::lawn_blades::sward::set_lawn_mix_from_args(&raw);
@@ -988,7 +998,12 @@ fn play_options(args: &Args, opts: &PlayOpts, raw: &[String]) -> crate::switch_c
     let solids = eo_player::solids::SolidOptions::from_args(raw);
     let kit = args.streets && args.kit;
     let coupe = opts.vehicle.model == VehicleModel::LocalCoupe;
+    let editor = editor_options(opts, raw);
     [
+        ("play", true),
+        ("settings-apply", apply_saved_settings(opts, raw)),
+        ("live-editor", editor.is_some()),
+        ("hot-reload", editor == Some(true)),
         ("street-near-ring", args.streets && crate::solids::street_near_ring_in(raw)),
         ("kit-prisms", kit && solids.prisms),
         ("kit-part-colliders", kit && solids.parts),
@@ -5183,10 +5198,9 @@ mod window {
 
     pub fn run(args: &Args, opts: &PlayOpts, cli_raw: &[String], settings_apply: bool, process_start: Instant) -> Result<()> {
         #[cfg(unix)]
-        let live = if cli_raw.iter().any(|arg| arg == "--no-live-editor") {
-            None
-        } else {
-            live::Session::from_env(!cli_raw.iter().any(|arg| arg == "--no-hot-reload"))?
+        let live = match super::editor_options(opts, cli_raw) {
+            Some(hot_reload) => live::Session::from_env(hot_reload)?,
+            None => None,
         };
         // A fresh on-foot resume must never inherit a saved physics timeline.
         // Check resolved starts (including presets) before opening a location or loading the world.

@@ -551,6 +551,9 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("coupe-textures", &["local-coupe"]);
     needs.insert("render", &["bench"]);
     needs.insert("wire-junctions", &["wires"]);
+    needs.insert("hot-reload", &["live-editor"]);
+    needs.insert("play-round3", &["play-look"]);
+    needs.insert("city-planting", &["naip-planting"]);
     needs.insert("props2", &["props"]);
     needs.insert("plant-pictures", &["props", "tree-impostors"]);
     needs.insert("park-tree-pictures", &["props2", "tree-impostors"]);
@@ -827,7 +830,7 @@ pub(super) fn profiles() -> Result<Value> {
         },
         "inactive": inactive_controls(),
         "aliases": {"car-door-animation": "vehicle-entry", "embarcadero": "spawn-subway",
-            "train-platform-light": "rail-lighting"}}))
+            "train-platform-light": "rail-lighting", "megalights": "restir-di"}}))
 }
 
 pub(super) fn summary(raw: &[String]) -> String {
@@ -842,6 +845,105 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_and_ground_requests_follow_native_readers_and_their_parent_controls() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::capture_and_ground_requests_follow_native_readers_and_their_parent_controls", || {
+            let read = |words: &str| {
+                let line = words.split_whitespace().map(String::from).collect::<Vec<_>>();
+                profile(&line).unwrap()["resolved"].take()
+            };
+            for mode in ["--play", "--play-look"] {
+                let defaults = read(mode);
+                for key in ["photo-mode", "hillside-grounding", "osm-way-tags", "city-planting", "city-lithology",
+                    "dolores-palm-records", "mountain-collision", "chinatown", "real-stature", "steer-slew",
+                    "uv0-maps", "cladding-flood", "view-detail"] {
+                    assert_eq!(defaults[key], true, "{mode} {key}");
+                    assert_eq!(read(&format!("{mode} --no-{key}"))[key], false, "{mode} {key}");
+                }
+                for key in ["capture", "player-stance", "parked-occupants", "open-scrub", "switch-report"] {
+                    assert_eq!(read(&format!("{mode} --{key}"))[key], true, "{mode} {key}");
+                }
+                assert_eq!(read(&format!("{mode} --no-naip-planting"))["city-planting"], false);
+            }
+            for key in ["scene-cards", "scale-card", "capture-lock", "sync-capture", "underpass-dressing"] {
+                assert_eq!(read(&format!("--{key}"))[key], true, "{key}");
+            }
+            assert_eq!(read("--no-night-lift")["night-lift"], false);
+            assert_eq!(read("--sensor-noise")["sensor-noise"], true);
+            assert_eq!(read("--sensor-noise --no-sensor-noise")["sensor-noise"], false);
+            assert!(profile(&["--connect", "local", "--no-osm-way-tags"].map(String::from)).is_err());
+        });
+    }
+
+    #[test]
+    fn group_actions_and_look_arguments_keep_order_and_effects() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::group_actions_and_look_arguments_keep_order_and_effects", || {
+            let read = |words: &str| {
+                let line = words.split_whitespace().map(String::from).collect::<Vec<_>>();
+                profile(&line).unwrap()["resolved"].take()
+            };
+            for mode in ["--play", "--ui", "--connect local", "--play-look", ""] {
+                let active = read(&format!("{mode} --flags-off --flags-prefix cloud --flags on --look cinematic"));
+                assert_eq!(active["flags-off"], true);
+                assert_eq!(active["flags-on"], true);
+                assert_eq!(active["flags-toggle"], false);
+                assert_eq!(active["clouds"], true);
+                assert_eq!(active["look"], true);
+                let reduced = read(&format!("{mode} --flags=on --flags-prefix cloud --flags-toggle --look cinematic --no-look"));
+                assert_eq!(reduced["clouds"], false);
+                assert_eq!(reduced["flags-toggle"], true);
+                assert_eq!(reduced["look"], false);
+                assert_eq!(read(&format!("{mode} --no-flags"))["flags-off"], true);
+                for (line, enabled) in [("--megalights --no-restir-di", false), ("--no-megalights --restir-di", true)] {
+                    assert_eq!(read(&format!("{mode} {line}"))["restir-di"], enabled);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn app_entry_points_report_the_selected_window_settings_and_editor_permissions() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::app_entry_points_report_the_selected_window_settings_and_editor_permissions", || {
+            let read = |words: &str| {
+                let line = words.split_whitespace().map(String::from).collect::<Vec<_>>();
+                profile(&line).unwrap()["resolved"].take()
+            };
+            let play = read("--play");
+            assert_eq!(play["play"], true);
+            assert_eq!(play["play-look"], true);
+            assert_eq!(play["play-round3"], false);
+            assert_eq!(play["live-editor"], cfg!(unix));
+            assert_eq!(play["hot-reload"], cfg!(unix));
+            assert_eq!(play["settings-apply"], true);
+            let locked = read("--play --no-settings-apply --no-hot-reload");
+            assert_eq!(locked["settings-apply"], false);
+            assert_eq!(locked["hot-reload"], false);
+            assert_eq!(locked["live-editor"], cfg!(unix));
+            for mode in ["--play --bench", "--play --no-live-editor"] {
+                let row = read(mode);
+                assert_eq!(row["hot-reload"], false);
+                assert_eq!(row["live-editor"], false);
+            }
+            assert_eq!(read("--play --bench")["settings-apply"], false);
+            assert_eq!(read("--ui")["settings-apply"], true);
+            assert_eq!(read("--ui --no-settings-apply")["settings-apply"], false);
+            assert_eq!(read("--ui")["ui"], true);
+            assert_eq!(read("--ui-bench")["ui"], false);
+            assert_eq!(read("--connect local")["hud"], true);
+            assert_eq!(read("--connect local --no-hud")["hud"], false);
+            assert_eq!(read("--play --no-play-look --play-round3")["play-round3"], false);
+            for mode in ["--play", "--play-look"] {
+                let active = read(&format!("{mode} --play-round3"));
+                assert_eq!(active["play-look"], true);
+                assert_eq!(active["play-round3"], true);
+                assert_eq!(active["pier-piles"], true);
+                let killed = read(&format!("{mode} --play-round3 --no-play-round3"));
+                assert_eq!(killed["play-round3"], false);
+                assert_eq!(killed["pier-piles"], false);
+            }
+        });
+    }
 
     #[test]
     fn sign_bus_and_atlas_choices_reach_the_art_builders_in_every_launch_mode() {

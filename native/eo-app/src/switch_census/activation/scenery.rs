@@ -140,6 +140,17 @@ pub(super) fn ground(args: &Args, raw: &[String], values: &mut Values) {
     let cache = crate::cache_dir(args).is_some();
     let furniture = args.props && args.props2.furniture;
     let data = [
+        ("city-planting", eo_landmarks::vegetation::Gg3::from_args(raw).naip_planting && allows("--no-city-planting")),
+        ("dolores-palm-records", allows(eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH)),
+        ("city-lithology", allows(crate::props::vegetation::CITY_LITHOLOGY_SWITCH)),
+        ("chinatown", allows("--no-chinatown")),
+        ("open-scrub", raw.iter().any(|s| s == "--open-scrub")),
+        ("hillside-grounding", allows("--no-hillside-grounding")),
+        ("osm-way-tags", allows("--no-osm-way-tags")),
+        ("real-stature", allows("--no-real-stature")),
+        ("mountain-collision", allows("--no-mountain-collision")),
+        ("night-lift", allows("--no-night-lift")),
+        ("underpass-dressing", last_switch_in(raw, "underpass-dressing") == Some(true)),
         ("filbert-steps", steps),
         ("filbert-steps-cache", steps && cache && allows(filbert_steps::CACHE_SWITCH)),
         ("russian-hill-detail", hill),

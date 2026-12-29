@@ -11,6 +11,22 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
     let lighting = &args.look.lighting;
     let asked = |name: &str| last_switch_in(raw, name) == Some(true);
     let allows = |flag: &str| !raw.iter().any(|s| s == flag);
+    let play_look = crate::play::look_by_default(raw, asked("play") && allows("--bench"));
+    let mut on = false;
+    let mut off = false;
+    let mut toggle = false;
+    for (i, word) in raw.iter().enumerate() {
+        use crate::flags::{Action, ControlKind};
+        if let Ok(Some((ControlKind::Action(action), _))) =
+            crate::flags::parse_control(word, raw.get(i + 1).map(String::as_str))
+        {
+            match action {
+                Action::On => on = true,
+                Action::Off => off = true,
+                Action::Toggle => toggle = true,
+            }
+        }
+    }
     let (precise, visibility) = crate::models::cache_options(
         args.look.radiance_cache, lighting.rt_gi, lighting.path_trace,
         lighting.pt_restir_di && args.look.rt_local_lights, |name| last_switch_in(raw, name),
@@ -27,6 +43,26 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
     let scene_lights = args.look.radiance_cache || args.look.restir_di || lighting.pt_restir_di
         || lighting.sharc || lighting.path_trace;
     let options = [
+        ("flags-on", on),
+        ("flags-off", off),
+        ("flags-toggle", toggle),
+        ("look", args.look.look.is_cinematic()),
+        ("play-look", play_look),
+        ("play-round3", play_look && asked("play-round3")),
+        ("capture", args.capture),
+        ("view-detail", perf.view_detail.enabled),
+        ("photo-mode", allows("--no-photo-mode")),
+        ("capture-lock", asked("capture-lock")),
+        ("sync-capture", asked("sync-capture")),
+        ("scene-cards", asked("scene-cards")),
+        ("scale-card", asked("scale-card")),
+        ("switch-report", asked("switch-report")),
+        ("player-stance", crate::player_stance_from_args(raw)),
+        ("parked-occupants", asked("parked-occupants")),
+        ("steer-slew", last_switch_in(raw, "steer-slew") != Some(false)),
+        ("cladding-flood", last_switch_in(raw, "cladding-flood") != Some(false)),
+        ("sensor-noise", eo_render::sensor_noise::in_args(raw)),
+        ("uv0-maps", crate::uv0_maps_enabled_in(raw)),
         ("atlas2", args.look.facade & eo_render::facade::RUN_ATLAS2 != 0),
         ("rt-dynamic-lights", eo_render::rt_dynamic_lights::resolve_rt_dynamic_lights(
             raw, scene_lights, args.look.rt_local_lights,

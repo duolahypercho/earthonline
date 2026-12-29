@@ -40,6 +40,8 @@ const REGISTRY_JSON: &str = include_str!("../../tools/registry/switches.json");
 fn argument_example(flag: &str) -> Option<Value> {
     let (label, sample) = match flag.strip_prefix("--")? {
         "quality" => ("tier", "high"),
+        "flags" => ("action", "toggle"),
+        "look" => ("profile", "cinematic"),
         "weather" => ("preset", "marine"),
         "time" | "time-of-day" => ("hour", "16.5"),
         "weather-seed" | "resident-seed" => ("seed", "17"),

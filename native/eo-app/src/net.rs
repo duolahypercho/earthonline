@@ -369,6 +369,7 @@ pub(crate) fn census_start(raw: &[String]) -> Result<(Args, crate::switch_census
     apply_window_damage(raw, opts.mode);
     let at_station = opts.spawn.is_none() && opts.subway_spawn;
     let launch = [
+        ("hud", opts.hud),
         ("spawn-subway", at_station),
         ("net-bench", opts.mode == Mode2::Bench),
         ("net-capture", opts.mode == Mode2::Capture),
