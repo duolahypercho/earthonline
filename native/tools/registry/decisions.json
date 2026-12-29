@@ -99,6 +99,16 @@
   },
   {
     "features": [
+      "area-paint"
+    ],
+    "owner": "eo-render",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The standard surface path varies the weathering of painted areas and accepts an explicit disable.",
+    "test": "native/eo-app/src/switch_census/activation.rs#surface_reports_follow_shader_inputs_and_explicit_kills"
+  },
+  {
+    "features": [
       "audio-cues"
     ],
     "owner": "eo-app",
@@ -132,6 +142,16 @@
   },
   {
     "features": [
+      "bay-center-anchorage-opening"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "experimental",
+    "condition": "Check scale, approach clearance and light leaks from both directions.",
+    "reason": "The opening changes the enclosure around the deck.",
+    "test": "native/eo-app/src/switch_census/activation.rs#road_reports_follow_the_builders_and_explicit_kills"
+  },
+  {
+    "features": [
       "bay-colour",
       "break-peel",
       "sea-patches",
@@ -142,6 +162,18 @@
     "condition": "Check the shore, open ocean and a sheltered lake in calm and windy conditions.",
     "reason": "Coast colour and wave reflections should respond to the water body and sea state.",
     "test": "native/eo-render/src/bay_water.rs#the_bay_switches_are_off_unless_asked_and_apart"
+  },
+  {
+    "features": [
+      "bay-linear-lenses",
+      "bay-lower-lighting",
+      "bay-upper-lamp-alignment"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "experimental",
+    "condition": "Check lamp placement, beam direction and lighting from each deck at night.",
+    "reason": "The light group depends on its bridge members and the lower deck supply.",
+    "test": "native/eo-app/src/switch_census/activation.rs#road_reports_follow_the_builders_and_explicit_kills"
   },
   {
     "features": [
@@ -536,6 +568,16 @@
   },
   {
     "features": [
+      "coated-aluminium"
+    ],
+    "owner": "eo-render",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The standard material profile selects the coating response for the matching metal finish.",
+    "test": "native/eo-app/src/switch_census/activation.rs#surface_reports_follow_shader_inputs_and_explicit_kills"
+  },
+  {
+    "features": [
       "contact-shadows"
     ],
     "owner": "eo-render",
@@ -564,6 +606,19 @@
     "condition": "Inspect its paint and reflections under sun and street lighting with the body installed.",
     "reason": "These are independent material choices for an optional body.",
     "test": "native/eo-app/src/play.rs#local_coupe_metallic_is_independent_of_reflection_filtering"
+  },
+  {
+    "features": [
+      "covering-relief",
+      "even-slats",
+      "room-pixels",
+      "window-habits"
+    ],
+    "owner": "eo-render",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Normal play enables the room pixel and covering options. Relief requires the window habits control.",
+    "test": "native/eo-app/src/switch_census/activation.rs#surface_reports_follow_shader_inputs_and_explicit_kills"
   },
   {
     "features": [
@@ -645,6 +700,33 @@
   },
   {
     "features": [
+      "distant-bridge-decks",
+      "golden-gate-distant-lamps",
+      "golden-gate-lamp-arms",
+      "golden-gate-lamp-housings",
+      "golden-gate-lens-angles",
+      "golden-gate-lens-light"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "experimental",
+    "condition": "Compare luminaires and their pools through both distance transitions at dusk.",
+    "reason": "A usable luminaire needs its support, lens, source and visible deck at the current distance.",
+    "test": "native/eo-app/src/switch_census/activation.rs#road_reports_follow_the_builders_and_explicit_kills"
+  },
+  {
+    "features": [
+      "distant-road-surfaces",
+      "east-span-shoulders",
+      "structure-edge-lines"
+    ],
+    "owner": "eo-structures",
+    "decision": "experimental",
+    "condition": "Review both directions at close range and through a distance transition.",
+    "reason": "These road surface details must respect the existing survey and lane markings.",
+    "test": "native/eo-app/src/switch_census/activation.rs#road_reports_follow_the_builders_and_explicit_kills"
+  },
+  {
+    "features": [
       "dive-meter",
       "dive-motes",
       "dive-radiance",
@@ -711,6 +793,17 @@
     "condition": "",
     "reason": "Resolution scaling trades detail against presentation rate. Leave the player's scale policy intact.",
     "test": "native/eo-render/src/look.rs#tsr_and_drs_features_and_medium_parity"
+  },
+  {
+    "features": [
+      "east-span-lighting",
+      "east-span-optics"
+    ],
+    "owner": "eo-structures",
+    "decision": "experimental",
+    "condition": "Inspect the throw and glare at dusk with each lamp group enabled and disabled.",
+    "reason": "The lens pattern requires the matching span lights.",
+    "test": "native/eo-app/src/switch_census/activation.rs#road_reports_follow_the_builders_and_explicit_kills"
   },
   {
     "features": [
@@ -905,6 +998,44 @@
   },
   {
     "features": [
+      "golden-gate-deck-seals",
+      "golden-gate-exposed-aggregate",
+      "golden-gate-pavement",
+      "golden-gate-wheel-wear"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "experimental",
+    "condition": "Inspect the finish across a joint in dry and wet light and confirm that disabling pavement wins.",
+    "reason": "Surveyed pavement includes a shared treatment for aggregate and deck seal requests.",
+    "test": "native/eo-app/src/switch_census/activation.rs#road_reports_follow_the_builders_and_explicit_kills"
+  },
+  {
+    "features": [
+      "golden-gate-finish",
+      "golden-gate-surfaces"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "experimental",
+    "condition": "Check the seams and support alignment on both approaches and verify that disabling the finish wins.",
+    "reason": "These controls select the approach finish and surveyed deck.",
+    "test": "native/eo-app/src/switch_census/activation.rs#road_reports_follow_the_builders_and_explicit_kills"
+  },
+  {
+    "features": [
+      "golden-gate-road-landings",
+      "golden-gate-safety-railing",
+      "golden-gate-toll-canopy",
+      "golden-gate-toll-cushions",
+      "golden-gate-toll-lanes"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "experimental",
+    "condition": "Drive all approach lanes, compare markings with the survey and check collision clearance.",
+    "reason": "The approach geometry depends on surveyed surfaces and lane positions.",
+    "test": "native/eo-app/src/switch_census/activation.rs#road_reports_follow_the_builders_and_explicit_kills"
+  },
+  {
+    "features": [
       "grade-retune"
     ],
     "owner": "eo-app",
@@ -986,6 +1117,19 @@
     "condition": "Interactive play with a walking camera. Bench and ride cameras use their own movement.",
     "reason": "The walking camera follows the player’s stride and accepts an explicit disable.",
     "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
+  },
+  {
+    "features": [
+      "highway-rock-clearance",
+      "joined-road-decks",
+      "shared-ramp-joints",
+      "stacked-portal-cover"
+    ],
+    "owner": "eo-structures",
+    "decision": "experimental",
+    "condition": "Walk and drive both sides of the join and compare collision surfaces, gaps and overhead clearance.",
+    "reason": "These controls alter the join between a deck, a ramp, a portal and the surrounding terrain.",
+    "test": "native/eo-app/src/switch_census/activation.rs#road_reports_follow_the_builders_and_explicit_kills"
   },
   {
     "features": [
@@ -1688,6 +1832,34 @@
     "condition": "Active for pane leaves with the compatible tracing path or an explicit request. The last explicit disable takes precedence.",
     "reason": "The selected pane path can use depth to place reflected foliage.",
     "test": "native/eo-render/src/mirrored_windows_tests.rs#a_mirrored_window_is_the_one_in_the_street"
+  },
+  {
+    "features": [
+      "pane-reflectance",
+      "real-windows",
+      "room-atlas",
+      "steady-rooms",
+      "window-daylight"
+    ],
+    "owner": "eo-render",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Normal play selects the existing room atlas, stable interiors and daylight behind reflective panes.",
+    "test": "native/eo-app/src/switch_census/activation.rs#surface_reports_follow_shader_inputs_and_explicit_kills"
+  },
+  {
+    "features": [
+      "pane-transmittance",
+      "room-blind-runs",
+      "room-dim",
+      "room-frames",
+      "room-lit-runs"
+    ],
+    "owner": "eo-render",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The standard window path reads these options when it builds the glazing and room shader inputs.",
+    "test": "native/eo-app/src/switch_census/activation.rs#surface_reports_follow_shader_inputs_and_explicit_kills"
   },
   {
     "features": [

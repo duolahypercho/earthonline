@@ -31,6 +31,7 @@
      "arbor": false,
      "arbor-fit": false,
      "arbor2": false,
+     "area-paint": true,
      "arm-diameter": true,
      "arm-far": true,
      "arm-lower": true,
@@ -46,7 +47,11 @@
      "basin-contact": false,
      "basin-plants": false,
      "bay-bed-life": false,
+     "bay-center-anchorage-opening": false,
      "bay-colour": false,
+     "bay-linear-lenses": false,
+     "bay-lower-lighting": false,
+     "bay-upper-lamp-alignment": false,
      "beach-life": false,
      "beach-marks": false,
      "beaver-house": false,
@@ -141,6 +146,7 @@
      "coastal-habitat": false,
      "coastal-trees": true,
      "coat-ledger": false,
+     "coated-aluminium": false,
      "conserve-energy": false,
      "contact-hardening": false,
      "contact-shadows": true,
@@ -156,6 +162,7 @@
      "cove-detail": false,
      "cove-pile-contact": false,
      "cove-sediment": false,
+     "covering-relief": false,
      "crack-weeds": false,
      "crowd-walls": false,
      "crown-bake": false,
@@ -174,6 +181,8 @@
      "deep-fins": false,
      "detail-layer": false,
      "directional-visibility": false,
+     "distant-bridge-decks": false,
+     "distant-road-surfaces": false,
      "dive-cloud-shadow": true,
      "dive-daylight": false,
      "dive-detail": false,
@@ -191,11 +200,15 @@
      "dusk-contrast": false,
      "dynamic-lighting": false,
      "dynamic-res": false,
+     "east-span-lighting": false,
+     "east-span-optics": false,
+     "east-span-shoulders": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
      "edge-round": false,
      "ev100": true,
+     "even-slats": false,
      "evening-shops": false,
      "exposure-rolloff": false,
      "eztree": true,
@@ -257,7 +270,23 @@
      "global-patina": false,
      "gltf-materials": false,
      "god-rays": false,
+     "golden-gate-deck-seals": false,
+     "golden-gate-distant-lamps": false,
+     "golden-gate-exposed-aggregate": false,
+     "golden-gate-finish": false,
+     "golden-gate-lamp-arms": false,
+     "golden-gate-lamp-housings": false,
+     "golden-gate-lens-angles": false,
+     "golden-gate-lens-light": false,
      "golden-gate-park": false,
+     "golden-gate-pavement": false,
+     "golden-gate-road-landings": false,
+     "golden-gate-safety-railing": false,
+     "golden-gate-surfaces": false,
+     "golden-gate-toll-canopy": false,
+     "golden-gate-toll-cushions": false,
+     "golden-gate-toll-lanes": false,
+     "golden-gate-wheel-wear": false,
      "grade-retune": false,
      "grass-color-variety": true,
      "grass-ramp": true,
@@ -285,6 +314,7 @@
      "headland-scrub": false,
      "headlight-shadows": false,
      "hex-tiling": false,
+     "highway-rock-clearance": false,
      "hill-cover": false,
      "hill-relief": false,
      "history-sharp": false,
@@ -339,6 +369,7 @@
      "inventory-trees": false,
      "iron-covers": false,
      "ivy-albedo": false,
+     "joined-road-decks": false,
      "joint-dedupe": true,
      "jump-assist": false,
      "junction-ground": true,
@@ -511,6 +542,8 @@
      "pane-grid": false,
      "pane-leaf-depth": false,
      "pane-leaves": false,
+     "pane-reflectance": true,
+     "pane-transmittance": true,
      "park-aaa-assets": false,
      "park-aerial-ground": false,
      "park-bank-flowers": false,
@@ -620,6 +653,7 @@
      "real-crowns": false,
      "real-low-beam": false,
      "real-switchbacks": false,
+     "real-windows": false,
      "realtime-pt": false,
      "rear-lamps": false,
      "reef-canopy-light": false,
@@ -638,17 +672,23 @@
      "road-seams": true,
      "roof-bitumen": false,
      "room-air": false,
+     "room-atlas": true,
+     "room-blind-runs": true,
      "room-bounce-mean": false,
      "room-cell-blend": false,
      "room-cell-memory": false,
      "room-contact-shade": false,
      "room-depth": false,
+     "room-dim": true,
      "room-edge-light": false,
      "room-exposure": false,
+     "room-frames": true,
      "room-lamp-body": false,
      "room-lamp-limit": false,
      "room-light-frames": false,
+     "room-lit-runs": true,
      "room-local-exposure": false,
+     "room-pixels": false,
      "room-shared-weights": false,
      "room-smooth": false,
      "room-sun-patch": false,
@@ -688,6 +728,7 @@
      "shafts": true,
      "sharc": false,
      "shared-poles": true,
+     "shared-ramp-joints": false,
      "shed-walls": false,
      "shop-interiors": false,
      "shop-light": false,
@@ -727,6 +768,7 @@
      "stable-car-shadows": true,
      "stable-light-list": true,
      "stable-reflections": true,
+     "stacked-portal-cover": false,
      "stand-ins": true,
      "standing-water": false,
      "start-underwater": false,
@@ -735,6 +777,7 @@
      "station-rider-light": false,
      "station-wear": false,
      "steady-far-trees": false,
+     "steady-rooms": false,
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
@@ -748,6 +791,7 @@
      "street-trees": false,
      "street-v2": true,
      "streets": true,
+     "structure-edge-lines": false,
      "structure-weather": false,
      "structures": false,
      "stucco-age": false,
@@ -879,7 +923,9 @@
      "wheel-travel": false,
      "wild-slopes": false,
      "wind-slopes": false,
+     "window-daylight": false,
      "window-depth": false,
+     "window-habits": false,
      "window-rule": false,
      "window-sunlight": false,
      "wire-gauge": false,
@@ -1158,6 +1204,7 @@
      "arbor": true,
      "arbor-fit": false,
      "arbor2": true,
+     "area-paint": true,
      "arm-diameter": true,
      "arm-far": true,
      "arm-lower": true,
@@ -1173,7 +1220,11 @@
      "basin-contact": true,
      "basin-plants": true,
      "bay-bed-life": false,
+     "bay-center-anchorage-opening": false,
      "bay-colour": false,
+     "bay-linear-lenses": false,
+     "bay-lower-lighting": false,
+     "bay-upper-lamp-alignment": false,
      "beach-life": false,
      "beach-marks": false,
      "beaver-house": true,
@@ -1279,6 +1330,7 @@
      "coastal-habitat": true,
      "coastal-trees": true,
      "coat-ledger": false,
+     "coated-aluminium": true,
      "conserve-energy": false,
      "contact-hardening": false,
      "contact-shadows": true,
@@ -1295,6 +1347,7 @@
      "cove-detail": true,
      "cove-pile-contact": true,
      "cove-sediment": true,
+     "covering-relief": true,
      "crack-weeds": true,
      "crash-crumple": true,
      "crowd": true,
@@ -1315,6 +1368,8 @@
      "deep-fins": false,
      "detail-layer": true,
      "directional-visibility": false,
+     "distant-bridge-decks": false,
+     "distant-road-surfaces": false,
      "dive-cloud-shadow": true,
      "dive-daylight": true,
      "dive-detail": true,
@@ -1332,12 +1387,16 @@
      "dusk-contrast": false,
      "dynamic-lighting": true,
      "dynamic-res": false,
+     "east-span-lighting": false,
+     "east-span-optics": false,
+     "east-span-shoulders": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
      "edge-round": false,
      "enterable-houses": true,
      "ev100": true,
+     "even-slats": true,
      "evening-shops": false,
      "exposure-rolloff": false,
      "eztree": true,
@@ -1403,7 +1462,23 @@
      "global-patina": false,
      "gltf-materials": false,
      "god-rays": true,
+     "golden-gate-deck-seals": false,
+     "golden-gate-distant-lamps": false,
+     "golden-gate-exposed-aggregate": false,
+     "golden-gate-finish": false,
+     "golden-gate-lamp-arms": false,
+     "golden-gate-lamp-housings": false,
+     "golden-gate-lens-angles": false,
+     "golden-gate-lens-light": false,
      "golden-gate-park": true,
+     "golden-gate-pavement": false,
+     "golden-gate-road-landings": false,
+     "golden-gate-safety-railing": false,
+     "golden-gate-surfaces": false,
+     "golden-gate-toll-canopy": false,
+     "golden-gate-toll-cushions": false,
+     "golden-gate-toll-lanes": false,
+     "golden-gate-wheel-wear": false,
      "grade-retune": false,
      "grass-color-variety": true,
      "grass-ramp": true,
@@ -1433,6 +1508,7 @@
      "headlight-shadows": true,
      "hero-locomotion": true,
      "hex-tiling": false,
+     "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
      "history-sharp": false,
@@ -1487,6 +1563,7 @@
      "inventory-trees": true,
      "iron-covers": false,
      "ivy-albedo": false,
+     "joined-road-decks": false,
      "joint-dedupe": true,
      "jump-assist": false,
      "junction-ground": true,
@@ -1668,6 +1745,8 @@
      "pane-grid": false,
      "pane-leaf-depth": true,
      "pane-leaves": true,
+     "pane-reflectance": true,
+     "pane-transmittance": true,
      "park-aaa-assets": true,
      "park-aerial-ground": true,
      "park-bank-flowers": true,
@@ -1792,6 +1871,7 @@
      "real-crowns": false,
      "real-low-beam": false,
      "real-switchbacks": true,
+     "real-windows": true,
      "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
@@ -1811,17 +1891,23 @@
      "road-wear": true,
      "roof-bitumen": false,
      "room-air": false,
+     "room-atlas": true,
+     "room-blind-runs": true,
      "room-bounce-mean": false,
      "room-cell-blend": false,
      "room-cell-memory": false,
      "room-contact-shade": false,
      "room-depth": true,
+     "room-dim": true,
      "room-edge-light": false,
      "room-exposure": false,
+     "room-frames": true,
      "room-lamp-body": false,
      "room-lamp-limit": false,
      "room-light-frames": false,
+     "room-lit-runs": true,
      "room-local-exposure": false,
+     "room-pixels": true,
      "room-shared-weights": false,
      "room-smooth": false,
      "room-sun-patch": false,
@@ -1862,6 +1948,7 @@
      "shafts": true,
      "sharc": false,
      "shared-poles": true,
+     "shared-ramp-joints": false,
      "shed-walls": false,
      "shop-depth": true,
      "shop-interiors": false,
@@ -1903,6 +1990,7 @@
      "stable-car-shadows": true,
      "stable-light-list": true,
      "stable-reflections": true,
+     "stacked-portal-cover": false,
      "stand-ins": true,
      "standing-water": false,
      "start-underwater": false,
@@ -1911,6 +1999,7 @@
      "station-rider-light": false,
      "station-wear": false,
      "steady-far-trees": true,
+     "steady-rooms": true,
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
@@ -1926,6 +2015,7 @@
      "street-v2": true,
      "streets": true,
      "struck-joints": true,
+     "structure-edge-lines": false,
      "structure-weather": false,
      "structures": true,
      "stucco-age": false,
@@ -2064,8 +2154,10 @@
      "wheel-travel": false,
      "wild-slopes": false,
      "wind-slopes": false,
+     "window-daylight": true,
      "window-depth": true,
      "window-glass": true,
+     "window-habits": true,
      "window-rule": false,
      "window-sunlight": true,
      "wire-gauge": false,
@@ -2110,6 +2202,7 @@
      "arbor": false,
      "arbor-fit": false,
      "arbor2": false,
+     "area-paint": true,
      "arm-diameter": true,
      "arm-far": true,
      "arm-lower": true,
@@ -2125,7 +2218,11 @@
      "basin-contact": false,
      "basin-plants": false,
      "bay-bed-life": false,
+     "bay-center-anchorage-opening": false,
      "bay-colour": false,
+     "bay-linear-lenses": false,
+     "bay-lower-lighting": false,
+     "bay-upper-lamp-alignment": false,
      "beach-life": false,
      "beach-marks": false,
      "beaver-house": false,
@@ -2220,6 +2317,7 @@
      "coastal-habitat": false,
      "coastal-trees": true,
      "coat-ledger": false,
+     "coated-aluminium": false,
      "conserve-energy": false,
      "contact-hardening": false,
      "contact-shadows": true,
@@ -2235,6 +2333,7 @@
      "cove-detail": false,
      "cove-pile-contact": false,
      "cove-sediment": false,
+     "covering-relief": false,
      "crack-weeds": false,
      "crowd-walls": false,
      "crown-bake": false,
@@ -2253,6 +2352,8 @@
      "deep-fins": false,
      "detail-layer": false,
      "directional-visibility": false,
+     "distant-bridge-decks": false,
+     "distant-road-surfaces": false,
      "dive-cloud-shadow": true,
      "dive-daylight": false,
      "dive-detail": false,
@@ -2270,11 +2371,15 @@
      "dusk-contrast": false,
      "dynamic-lighting": false,
      "dynamic-res": false,
+     "east-span-lighting": false,
+     "east-span-optics": false,
+     "east-span-shoulders": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
      "edge-round": false,
      "ev100": true,
+     "even-slats": false,
      "evening-shops": false,
      "exposure-rolloff": false,
      "eztree": true,
@@ -2336,7 +2441,23 @@
      "global-patina": false,
      "gltf-materials": false,
      "god-rays": false,
+     "golden-gate-deck-seals": false,
+     "golden-gate-distant-lamps": false,
+     "golden-gate-exposed-aggregate": false,
+     "golden-gate-finish": false,
+     "golden-gate-lamp-arms": false,
+     "golden-gate-lamp-housings": false,
+     "golden-gate-lens-angles": false,
+     "golden-gate-lens-light": false,
      "golden-gate-park": false,
+     "golden-gate-pavement": false,
+     "golden-gate-road-landings": false,
+     "golden-gate-safety-railing": false,
+     "golden-gate-surfaces": false,
+     "golden-gate-toll-canopy": false,
+     "golden-gate-toll-cushions": false,
+     "golden-gate-toll-lanes": false,
+     "golden-gate-wheel-wear": false,
      "grade-retune": false,
      "grass-color-variety": true,
      "grass-ramp": true,
@@ -2364,6 +2485,7 @@
      "headland-scrub": false,
      "headlight-shadows": false,
      "hex-tiling": false,
+     "highway-rock-clearance": false,
      "hill-cover": false,
      "hill-relief": false,
      "history-sharp": false,
@@ -2418,6 +2540,7 @@
      "inventory-trees": false,
      "iron-covers": false,
      "ivy-albedo": false,
+     "joined-road-decks": false,
      "joint-dedupe": true,
      "jump-assist": false,
      "junction-ground": true,
@@ -2590,6 +2713,8 @@
      "pane-grid": false,
      "pane-leaf-depth": false,
      "pane-leaves": false,
+     "pane-reflectance": true,
+     "pane-transmittance": true,
      "park-aaa-assets": false,
      "park-aerial-ground": false,
      "park-bank-flowers": false,
@@ -2699,6 +2824,7 @@
      "real-crowns": false,
      "real-low-beam": false,
      "real-switchbacks": false,
+     "real-windows": false,
      "realtime-pt": false,
      "rear-lamps": false,
      "reef-canopy-light": false,
@@ -2717,17 +2843,23 @@
      "road-seams": true,
      "roof-bitumen": false,
      "room-air": false,
+     "room-atlas": true,
+     "room-blind-runs": true,
      "room-bounce-mean": false,
      "room-cell-blend": false,
      "room-cell-memory": false,
      "room-contact-shade": false,
      "room-depth": false,
+     "room-dim": true,
      "room-edge-light": false,
      "room-exposure": false,
+     "room-frames": true,
      "room-lamp-body": false,
      "room-lamp-limit": false,
      "room-light-frames": false,
+     "room-lit-runs": true,
      "room-local-exposure": false,
+     "room-pixels": false,
      "room-shared-weights": false,
      "room-smooth": false,
      "room-sun-patch": false,
@@ -2767,6 +2899,7 @@
      "shafts": true,
      "sharc": false,
      "shared-poles": true,
+     "shared-ramp-joints": false,
      "shed-walls": false,
      "shop-interiors": false,
      "shop-light": false,
@@ -2806,6 +2939,7 @@
      "stable-car-shadows": true,
      "stable-light-list": true,
      "stable-reflections": true,
+     "stacked-portal-cover": false,
      "stand-ins": true,
      "standing-water": false,
      "start-underwater": false,
@@ -2814,6 +2948,7 @@
      "station-rider-light": false,
      "station-wear": false,
      "steady-far-trees": false,
+     "steady-rooms": false,
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
@@ -2827,6 +2962,7 @@
      "street-trees": false,
      "street-v2": true,
      "streets": true,
+     "structure-edge-lines": false,
      "structure-weather": false,
      "structures": false,
      "stucco-age": false,
@@ -2958,7 +3094,9 @@
      "wheel-travel": false,
      "wild-slopes": false,
      "wind-slopes": false,
+     "window-daylight": false,
      "window-depth": false,
+     "window-habits": false,
      "window-rule": false,
      "window-sunlight": false,
      "wire-gauge": false,
@@ -3244,6 +3382,7 @@
      "arbor": true,
      "arbor-fit": false,
      "arbor2": true,
+     "area-paint": true,
      "arm-diameter": true,
      "arm-far": true,
      "arm-lower": true,
@@ -3259,7 +3398,11 @@
      "basin-contact": true,
      "basin-plants": true,
      "bay-bed-life": false,
+     "bay-center-anchorage-opening": false,
      "bay-colour": false,
+     "bay-linear-lenses": false,
+     "bay-lower-lighting": false,
+     "bay-upper-lamp-alignment": false,
      "beach-life": false,
      "beach-marks": false,
      "beaver-house": true,
@@ -3368,6 +3511,7 @@
      "coastal-habitat": true,
      "coastal-trees": true,
      "coat-ledger": false,
+     "coated-aluminium": true,
      "conserve-energy": false,
      "contact-hardening": false,
      "contact-physics": true,
@@ -3385,6 +3529,7 @@
      "cove-detail": true,
      "cove-pile-contact": true,
      "cove-sediment": true,
+     "covering-relief": true,
      "crack-weeds": true,
      "crash-crumple": true,
      "crowd": true,
@@ -3405,6 +3550,8 @@
      "deep-fins": false,
      "detail-layer": true,
      "directional-visibility": false,
+     "distant-bridge-decks": false,
+     "distant-road-surfaces": false,
      "dive-cloud-shadow": true,
      "dive-daylight": true,
      "dive-detail": true,
@@ -3425,12 +3572,16 @@
      "dusk-contrast": false,
      "dynamic-lighting": true,
      "dynamic-res": false,
+     "east-span-lighting": false,
+     "east-span-optics": false,
+     "east-span-shoulders": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
      "edge-round": false,
      "enterable-houses": true,
      "ev100": true,
+     "even-slats": true,
      "evening-shops": false,
      "exposure-rolloff": false,
      "eztree": true,
@@ -3496,7 +3647,23 @@
      "global-patina": false,
      "gltf-materials": false,
      "god-rays": true,
+     "golden-gate-deck-seals": false,
+     "golden-gate-distant-lamps": false,
+     "golden-gate-exposed-aggregate": false,
+     "golden-gate-finish": false,
+     "golden-gate-lamp-arms": false,
+     "golden-gate-lamp-housings": false,
+     "golden-gate-lens-angles": false,
+     "golden-gate-lens-light": false,
      "golden-gate-park": true,
+     "golden-gate-pavement": false,
+     "golden-gate-road-landings": false,
+     "golden-gate-safety-railing": false,
+     "golden-gate-surfaces": false,
+     "golden-gate-toll-canopy": false,
+     "golden-gate-toll-cushions": false,
+     "golden-gate-toll-lanes": false,
+     "golden-gate-wheel-wear": false,
      "grade-retune": false,
      "grass-color-variety": true,
      "grass-ramp": true,
@@ -3527,6 +3694,7 @@
      "headlight-shadows": true,
      "hero-locomotion": true,
      "hex-tiling": false,
+     "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
      "history-sharp": false,
@@ -3581,6 +3749,7 @@
      "inventory-trees": true,
      "iron-covers": false,
      "ivy-albedo": false,
+     "joined-road-decks": false,
      "joint-dedupe": true,
      "jump-assist": false,
      "junction-ground": true,
@@ -3763,6 +3932,8 @@
      "pane-grid": false,
      "pane-leaf-depth": true,
      "pane-leaves": true,
+     "pane-reflectance": true,
+     "pane-transmittance": true,
      "park-aaa-assets": true,
      "park-aerial-ground": true,
      "park-bank-flowers": true,
@@ -3892,6 +4063,7 @@
      "real-low-beam": false,
      "real-switchbacks": true,
      "real-tide": true,
+     "real-windows": true,
      "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
@@ -3911,17 +4083,23 @@
      "road-wear": true,
      "roof-bitumen": false,
      "room-air": false,
+     "room-atlas": true,
+     "room-blind-runs": true,
      "room-bounce-mean": false,
      "room-cell-blend": false,
      "room-cell-memory": false,
      "room-contact-shade": false,
      "room-depth": true,
+     "room-dim": true,
      "room-edge-light": false,
      "room-exposure": false,
+     "room-frames": true,
      "room-lamp-body": false,
      "room-lamp-limit": false,
      "room-light-frames": false,
+     "room-lit-runs": true,
      "room-local-exposure": false,
+     "room-pixels": true,
      "room-shared-weights": false,
      "room-smooth": false,
      "room-sun-patch": false,
@@ -3962,6 +4140,7 @@
      "shafts": true,
      "sharc": false,
      "shared-poles": true,
+     "shared-ramp-joints": false,
      "shed-walls": false,
      "shop-depth": true,
      "shop-interiors": false,
@@ -4004,6 +4183,7 @@
      "stable-car-shadows": true,
      "stable-light-list": true,
      "stable-reflections": true,
+     "stacked-portal-cover": false,
      "stand-ins": true,
      "standing-water": false,
      "start-underwater": false,
@@ -4012,6 +4192,7 @@
      "station-rider-light": false,
      "station-wear": false,
      "steady-far-trees": true,
+     "steady-rooms": true,
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
@@ -4027,6 +4208,7 @@
      "street-v2": true,
      "streets": true,
      "struck-joints": true,
+     "structure-edge-lines": false,
      "structure-weather": false,
      "structures": true,
      "stucco-age": false,
@@ -4173,8 +4355,10 @@
      "wheel-travel": false,
      "wild-slopes": false,
      "wind-slopes": false,
+     "window-daylight": true,
      "window-depth": true,
      "window-glass": true,
+     "window-habits": true,
      "window-rule": false,
      "window-sunlight": true,
      "wire-gauge": false,
@@ -4461,6 +4645,7 @@
      "arbor": true,
      "arbor-fit": false,
      "arbor2": true,
+     "area-paint": true,
      "arm-diameter": true,
      "arm-far": true,
      "arm-lower": true,
@@ -4476,7 +4661,11 @@
      "basin-contact": true,
      "basin-plants": true,
      "bay-bed-life": false,
+     "bay-center-anchorage-opening": false,
      "bay-colour": false,
+     "bay-linear-lenses": false,
+     "bay-lower-lighting": false,
+     "bay-upper-lamp-alignment": false,
      "beach-life": false,
      "beach-marks": false,
      "beaver-house": true,
@@ -4585,6 +4774,7 @@
      "coastal-habitat": true,
      "coastal-trees": true,
      "coat-ledger": false,
+     "coated-aluminium": true,
      "conserve-energy": false,
      "contact-hardening": false,
      "contact-physics": true,
@@ -4602,6 +4792,7 @@
      "cove-detail": true,
      "cove-pile-contact": true,
      "cove-sediment": true,
+     "covering-relief": true,
      "crack-weeds": true,
      "crash-crumple": true,
      "crowd": true,
@@ -4622,6 +4813,8 @@
      "deep-fins": false,
      "detail-layer": true,
      "directional-visibility": false,
+     "distant-bridge-decks": false,
+     "distant-road-surfaces": false,
      "dive-cloud-shadow": true,
      "dive-daylight": true,
      "dive-detail": true,
@@ -4642,12 +4835,16 @@
      "dusk-contrast": false,
      "dynamic-lighting": true,
      "dynamic-res": false,
+     "east-span-lighting": false,
+     "east-span-optics": false,
+     "east-span-shoulders": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
      "edge-round": false,
      "enterable-houses": true,
      "ev100": true,
+     "even-slats": true,
      "evening-shops": false,
      "exposure-rolloff": false,
      "eztree": true,
@@ -4713,7 +4910,23 @@
      "global-patina": false,
      "gltf-materials": false,
      "god-rays": true,
+     "golden-gate-deck-seals": false,
+     "golden-gate-distant-lamps": false,
+     "golden-gate-exposed-aggregate": false,
+     "golden-gate-finish": false,
+     "golden-gate-lamp-arms": false,
+     "golden-gate-lamp-housings": false,
+     "golden-gate-lens-angles": false,
+     "golden-gate-lens-light": false,
      "golden-gate-park": true,
+     "golden-gate-pavement": false,
+     "golden-gate-road-landings": false,
+     "golden-gate-safety-railing": false,
+     "golden-gate-surfaces": false,
+     "golden-gate-toll-canopy": false,
+     "golden-gate-toll-cushions": false,
+     "golden-gate-toll-lanes": false,
+     "golden-gate-wheel-wear": false,
      "grade-retune": false,
      "grass-color-variety": true,
      "grass-ramp": true,
@@ -4744,6 +4957,7 @@
      "headlight-shadows": true,
      "hero-locomotion": true,
      "hex-tiling": false,
+     "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
      "history-sharp": false,
@@ -4798,6 +5012,7 @@
      "inventory-trees": true,
      "iron-covers": false,
      "ivy-albedo": false,
+     "joined-road-decks": false,
      "joint-dedupe": true,
      "jump-assist": false,
      "junction-ground": true,
@@ -4980,6 +5195,8 @@
      "pane-grid": false,
      "pane-leaf-depth": true,
      "pane-leaves": true,
+     "pane-reflectance": true,
+     "pane-transmittance": true,
      "park-aaa-assets": true,
      "park-aerial-ground": true,
      "park-bank-flowers": true,
@@ -5109,6 +5326,7 @@
      "real-low-beam": false,
      "real-switchbacks": true,
      "real-tide": true,
+     "real-windows": true,
      "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
@@ -5128,17 +5346,23 @@
      "road-wear": true,
      "roof-bitumen": false,
      "room-air": false,
+     "room-atlas": true,
+     "room-blind-runs": true,
      "room-bounce-mean": false,
      "room-cell-blend": false,
      "room-cell-memory": false,
      "room-contact-shade": false,
      "room-depth": true,
+     "room-dim": true,
      "room-edge-light": false,
      "room-exposure": false,
+     "room-frames": true,
      "room-lamp-body": false,
      "room-lamp-limit": false,
      "room-light-frames": false,
+     "room-lit-runs": true,
      "room-local-exposure": false,
+     "room-pixels": true,
      "room-shared-weights": false,
      "room-smooth": false,
      "room-sun-patch": false,
@@ -5179,6 +5403,7 @@
      "shafts": true,
      "sharc": false,
      "shared-poles": true,
+     "shared-ramp-joints": false,
      "shed-walls": false,
      "shop-depth": true,
      "shop-interiors": false,
@@ -5221,6 +5446,7 @@
      "stable-car-shadows": true,
      "stable-light-list": true,
      "stable-reflections": true,
+     "stacked-portal-cover": false,
      "stand-ins": true,
      "standing-water": false,
      "start-underwater": false,
@@ -5229,6 +5455,7 @@
      "station-rider-light": false,
      "station-wear": false,
      "steady-far-trees": true,
+     "steady-rooms": true,
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
@@ -5244,6 +5471,7 @@
      "street-v2": true,
      "streets": true,
      "struck-joints": true,
+     "structure-edge-lines": false,
      "structure-weather": false,
      "structures": true,
      "stucco-age": false,
@@ -5390,8 +5618,10 @@
      "wheel-travel": false,
      "wild-slopes": false,
      "wind-slopes": false,
+     "window-daylight": true,
      "window-depth": true,
      "window-glass": true,
+     "window-habits": true,
      "window-rule": false,
      "window-sunlight": true,
      "wire-gauge": false,
@@ -5516,6 +5746,7 @@
      "arbor": true,
      "arbor-fit": false,
      "arbor2": true,
+     "area-paint": true,
      "arm-diameter": true,
      "arm-far": true,
      "arm-lower": true,
@@ -5531,7 +5762,11 @@
      "basin-contact": true,
      "basin-plants": true,
      "bay-bed-life": false,
+     "bay-center-anchorage-opening": false,
      "bay-colour": false,
+     "bay-linear-lenses": false,
+     "bay-lower-lighting": false,
+     "bay-upper-lamp-alignment": false,
      "beach-life": false,
      "beach-marks": false,
      "beaver-house": true,
@@ -5640,6 +5875,7 @@
      "coastal-habitat": true,
      "coastal-trees": true,
      "coat-ledger": false,
+     "coated-aluminium": true,
      "conserve-energy": false,
      "contact-hardening": false,
      "contact-physics": true,
@@ -5657,6 +5893,7 @@
      "cove-detail": true,
      "cove-pile-contact": true,
      "cove-sediment": true,
+     "covering-relief": true,
      "crack-weeds": true,
      "crash-crumple": true,
      "crowd": true,
@@ -5677,6 +5914,8 @@
      "deep-fins": false,
      "detail-layer": false,
      "directional-visibility": false,
+     "distant-bridge-decks": false,
+     "distant-road-surfaces": false,
      "dive-cloud-shadow": true,
      "dive-daylight": true,
      "dive-detail": true,
@@ -5697,12 +5936,16 @@
      "dusk-contrast": false,
      "dynamic-lighting": false,
      "dynamic-res": false,
+     "east-span-lighting": false,
+     "east-span-optics": false,
+     "east-span-shoulders": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
      "edge-round": false,
      "enterable-houses": true,
      "ev100": true,
+     "even-slats": true,
      "evening-shops": false,
      "exposure-rolloff": false,
      "eztree": true,
@@ -5768,7 +6011,23 @@
      "global-patina": false,
      "gltf-materials": false,
      "god-rays": true,
+     "golden-gate-deck-seals": false,
+     "golden-gate-distant-lamps": false,
+     "golden-gate-exposed-aggregate": false,
+     "golden-gate-finish": false,
+     "golden-gate-lamp-arms": false,
+     "golden-gate-lamp-housings": false,
+     "golden-gate-lens-angles": false,
+     "golden-gate-lens-light": false,
      "golden-gate-park": true,
+     "golden-gate-pavement": false,
+     "golden-gate-road-landings": false,
+     "golden-gate-safety-railing": false,
+     "golden-gate-surfaces": false,
+     "golden-gate-toll-canopy": false,
+     "golden-gate-toll-cushions": false,
+     "golden-gate-toll-lanes": false,
+     "golden-gate-wheel-wear": false,
      "grade-retune": false,
      "grass-color-variety": true,
      "grass-ramp": true,
@@ -5799,6 +6058,7 @@
      "headlight-shadows": false,
      "hero-locomotion": true,
      "hex-tiling": false,
+     "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
      "history-sharp": false,
@@ -5853,6 +6113,7 @@
      "inventory-trees": true,
      "iron-covers": false,
      "ivy-albedo": false,
+     "joined-road-decks": false,
      "joint-dedupe": true,
      "jump-assist": false,
      "junction-ground": true,
@@ -6035,6 +6296,8 @@
      "pane-grid": false,
      "pane-leaf-depth": false,
      "pane-leaves": false,
+     "pane-reflectance": true,
+     "pane-transmittance": true,
      "park-aaa-assets": true,
      "park-aerial-ground": true,
      "park-bank-flowers": true,
@@ -6164,6 +6427,7 @@
      "real-low-beam": false,
      "real-switchbacks": true,
      "real-tide": true,
+     "real-windows": true,
      "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
@@ -6183,17 +6447,23 @@
      "road-wear": true,
      "roof-bitumen": false,
      "room-air": false,
+     "room-atlas": true,
+     "room-blind-runs": true,
      "room-bounce-mean": false,
      "room-cell-blend": false,
      "room-cell-memory": false,
      "room-contact-shade": false,
      "room-depth": true,
+     "room-dim": true,
      "room-edge-light": false,
      "room-exposure": false,
+     "room-frames": true,
      "room-lamp-body": false,
      "room-lamp-limit": false,
      "room-light-frames": false,
+     "room-lit-runs": true,
      "room-local-exposure": false,
+     "room-pixels": true,
      "room-shared-weights": false,
      "room-smooth": false,
      "room-sun-patch": false,
@@ -6234,6 +6504,7 @@
      "shafts": false,
      "sharc": false,
      "shared-poles": true,
+     "shared-ramp-joints": false,
      "shed-walls": false,
      "shop-depth": true,
      "shop-interiors": false,
@@ -6276,6 +6547,7 @@
      "stable-car-shadows": true,
      "stable-light-list": true,
      "stable-reflections": true,
+     "stacked-portal-cover": false,
      "stand-ins": false,
      "standing-water": false,
      "start-underwater": false,
@@ -6284,6 +6556,7 @@
      "station-rider-light": false,
      "station-wear": false,
      "steady-far-trees": true,
+     "steady-rooms": false,
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
@@ -6299,6 +6572,7 @@
      "street-v2": true,
      "streets": true,
      "struck-joints": true,
+     "structure-edge-lines": false,
      "structure-weather": false,
      "structures": true,
      "stucco-age": false,
@@ -6445,8 +6719,10 @@
      "wheel-travel": false,
      "wild-slopes": false,
      "wind-slopes": false,
+     "window-daylight": true,
      "window-depth": false,
      "window-glass": true,
+     "window-habits": true,
      "window-rule": false,
      "window-sunlight": true,
      "wire-gauge": false,
@@ -6571,6 +6847,7 @@
      "arbor": true,
      "arbor-fit": false,
      "arbor2": true,
+     "area-paint": true,
      "arm-diameter": true,
      "arm-far": true,
      "arm-lower": true,
@@ -6586,7 +6863,11 @@
      "basin-contact": true,
      "basin-plants": true,
      "bay-bed-life": false,
+     "bay-center-anchorage-opening": false,
      "bay-colour": false,
+     "bay-linear-lenses": false,
+     "bay-lower-lighting": false,
+     "bay-upper-lamp-alignment": false,
      "beach-life": false,
      "beach-marks": false,
      "beaver-house": true,
@@ -6695,6 +6976,7 @@
      "coastal-habitat": true,
      "coastal-trees": true,
      "coat-ledger": false,
+     "coated-aluminium": true,
      "conserve-energy": false,
      "contact-hardening": false,
      "contact-physics": true,
@@ -6712,6 +6994,7 @@
      "cove-detail": true,
      "cove-pile-contact": true,
      "cove-sediment": true,
+     "covering-relief": true,
      "crack-weeds": true,
      "crash-crumple": true,
      "crowd": true,
@@ -6732,6 +7015,8 @@
      "deep-fins": false,
      "detail-layer": false,
      "directional-visibility": false,
+     "distant-bridge-decks": false,
+     "distant-road-surfaces": false,
      "dive-cloud-shadow": true,
      "dive-daylight": true,
      "dive-detail": true,
@@ -6752,12 +7037,16 @@
      "dusk-contrast": false,
      "dynamic-lighting": false,
      "dynamic-res": false,
+     "east-span-lighting": false,
+     "east-span-optics": false,
+     "east-span-shoulders": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
      "edge-round": false,
      "enterable-houses": true,
      "ev100": true,
+     "even-slats": true,
      "evening-shops": false,
      "exposure-rolloff": false,
      "eztree": true,
@@ -6823,7 +7112,23 @@
      "global-patina": false,
      "gltf-materials": false,
      "god-rays": true,
+     "golden-gate-deck-seals": false,
+     "golden-gate-distant-lamps": false,
+     "golden-gate-exposed-aggregate": false,
+     "golden-gate-finish": false,
+     "golden-gate-lamp-arms": false,
+     "golden-gate-lamp-housings": false,
+     "golden-gate-lens-angles": false,
+     "golden-gate-lens-light": false,
      "golden-gate-park": true,
+     "golden-gate-pavement": false,
+     "golden-gate-road-landings": false,
+     "golden-gate-safety-railing": false,
+     "golden-gate-surfaces": false,
+     "golden-gate-toll-canopy": false,
+     "golden-gate-toll-cushions": false,
+     "golden-gate-toll-lanes": false,
+     "golden-gate-wheel-wear": false,
      "grade-retune": false,
      "grass-color-variety": true,
      "grass-ramp": true,
@@ -6854,6 +7159,7 @@
      "headlight-shadows": false,
      "hero-locomotion": true,
      "hex-tiling": false,
+     "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
      "history-sharp": false,
@@ -6908,6 +7214,7 @@
      "inventory-trees": true,
      "iron-covers": false,
      "ivy-albedo": false,
+     "joined-road-decks": false,
      "joint-dedupe": true,
      "jump-assist": false,
      "junction-ground": true,
@@ -7090,6 +7397,8 @@
      "pane-grid": false,
      "pane-leaf-depth": false,
      "pane-leaves": false,
+     "pane-reflectance": true,
+     "pane-transmittance": true,
      "park-aaa-assets": true,
      "park-aerial-ground": true,
      "park-bank-flowers": true,
@@ -7219,6 +7528,7 @@
      "real-low-beam": false,
      "real-switchbacks": true,
      "real-tide": true,
+     "real-windows": true,
      "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
@@ -7238,17 +7548,23 @@
      "road-wear": true,
      "roof-bitumen": false,
      "room-air": false,
+     "room-atlas": true,
+     "room-blind-runs": true,
      "room-bounce-mean": false,
      "room-cell-blend": false,
      "room-cell-memory": false,
      "room-contact-shade": false,
      "room-depth": true,
+     "room-dim": true,
      "room-edge-light": false,
      "room-exposure": false,
+     "room-frames": true,
      "room-lamp-body": false,
      "room-lamp-limit": false,
      "room-light-frames": false,
+     "room-lit-runs": true,
      "room-local-exposure": false,
+     "room-pixels": true,
      "room-shared-weights": false,
      "room-smooth": false,
      "room-sun-patch": false,
@@ -7289,6 +7605,7 @@
      "shafts": true,
      "sharc": false,
      "shared-poles": true,
+     "shared-ramp-joints": false,
      "shed-walls": false,
      "shop-depth": true,
      "shop-interiors": false,
@@ -7331,6 +7648,7 @@
      "stable-car-shadows": true,
      "stable-light-list": true,
      "stable-reflections": true,
+     "stacked-portal-cover": false,
      "stand-ins": true,
      "standing-water": false,
      "start-underwater": false,
@@ -7339,6 +7657,7 @@
      "station-rider-light": false,
      "station-wear": false,
      "steady-far-trees": true,
+     "steady-rooms": false,
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
@@ -7354,6 +7673,7 @@
      "street-v2": true,
      "streets": true,
      "struck-joints": true,
+     "structure-edge-lines": false,
      "structure-weather": false,
      "structures": true,
      "stucco-age": false,
@@ -7500,8 +7820,10 @@
      "wheel-travel": false,
      "wild-slopes": false,
      "wind-slopes": false,
+     "window-daylight": true,
      "window-depth": false,
      "window-glass": true,
+     "window-habits": true,
      "window-rule": false,
      "window-sunlight": true,
      "wire-gauge": false,
@@ -7786,6 +8108,7 @@
      "arbor": true,
      "arbor-fit": false,
      "arbor2": true,
+     "area-paint": true,
      "arm-diameter": true,
      "arm-far": true,
      "arm-lower": true,
@@ -7801,7 +8124,11 @@
      "basin-contact": true,
      "basin-plants": true,
      "bay-bed-life": false,
+     "bay-center-anchorage-opening": false,
      "bay-colour": false,
+     "bay-linear-lenses": false,
+     "bay-lower-lighting": false,
+     "bay-upper-lamp-alignment": false,
      "beach-life": false,
      "beach-marks": false,
      "beaver-house": true,
@@ -7910,6 +8237,7 @@
      "coastal-habitat": true,
      "coastal-trees": true,
      "coat-ledger": false,
+     "coated-aluminium": true,
      "conserve-energy": false,
      "contact-hardening": false,
      "contact-physics": true,
@@ -7927,6 +8255,7 @@
      "cove-detail": true,
      "cove-pile-contact": true,
      "cove-sediment": true,
+     "covering-relief": true,
      "crack-weeds": true,
      "crash-crumple": true,
      "crowd": true,
@@ -7947,6 +8276,8 @@
      "deep-fins": false,
      "detail-layer": true,
      "directional-visibility": false,
+     "distant-bridge-decks": false,
+     "distant-road-surfaces": false,
      "dive-cloud-shadow": true,
      "dive-daylight": true,
      "dive-detail": true,
@@ -7967,12 +8298,16 @@
      "dusk-contrast": false,
      "dynamic-lighting": true,
      "dynamic-res": false,
+     "east-span-lighting": false,
+     "east-span-optics": false,
+     "east-span-shoulders": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
      "edge-round": false,
      "enterable-houses": true,
      "ev100": true,
+     "even-slats": true,
      "evening-shops": false,
      "exposure-rolloff": false,
      "eztree": true,
@@ -8038,7 +8373,23 @@
      "global-patina": false,
      "gltf-materials": false,
      "god-rays": true,
+     "golden-gate-deck-seals": false,
+     "golden-gate-distant-lamps": false,
+     "golden-gate-exposed-aggregate": false,
+     "golden-gate-finish": false,
+     "golden-gate-lamp-arms": false,
+     "golden-gate-lamp-housings": false,
+     "golden-gate-lens-angles": false,
+     "golden-gate-lens-light": false,
      "golden-gate-park": true,
+     "golden-gate-pavement": false,
+     "golden-gate-road-landings": false,
+     "golden-gate-safety-railing": false,
+     "golden-gate-surfaces": false,
+     "golden-gate-toll-canopy": false,
+     "golden-gate-toll-cushions": false,
+     "golden-gate-toll-lanes": false,
+     "golden-gate-wheel-wear": false,
      "grade-retune": false,
      "grass-color-variety": true,
      "grass-ramp": true,
@@ -8069,6 +8420,7 @@
      "headlight-shadows": true,
      "hero-locomotion": true,
      "hex-tiling": false,
+     "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
      "history-sharp": false,
@@ -8123,6 +8475,7 @@
      "inventory-trees": true,
      "iron-covers": false,
      "ivy-albedo": false,
+     "joined-road-decks": false,
      "joint-dedupe": true,
      "jump-assist": false,
      "junction-ground": true,
@@ -8305,6 +8658,8 @@
      "pane-grid": false,
      "pane-leaf-depth": true,
      "pane-leaves": true,
+     "pane-reflectance": true,
+     "pane-transmittance": true,
      "park-aaa-assets": true,
      "park-aerial-ground": true,
      "park-bank-flowers": true,
@@ -8434,6 +8789,7 @@
      "real-low-beam": false,
      "real-switchbacks": true,
      "real-tide": true,
+     "real-windows": true,
      "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
@@ -8453,17 +8809,23 @@
      "road-wear": true,
      "roof-bitumen": false,
      "room-air": false,
+     "room-atlas": true,
+     "room-blind-runs": true,
      "room-bounce-mean": false,
      "room-cell-blend": false,
      "room-cell-memory": false,
      "room-contact-shade": false,
      "room-depth": true,
+     "room-dim": true,
      "room-edge-light": false,
      "room-exposure": false,
+     "room-frames": true,
      "room-lamp-body": false,
      "room-lamp-limit": false,
      "room-light-frames": false,
+     "room-lit-runs": true,
      "room-local-exposure": false,
+     "room-pixels": true,
      "room-shared-weights": false,
      "room-smooth": false,
      "room-sun-patch": false,
@@ -8504,6 +8866,7 @@
      "shafts": true,
      "sharc": false,
      "shared-poles": true,
+     "shared-ramp-joints": false,
      "shed-walls": false,
      "shop-depth": true,
      "shop-interiors": false,
@@ -8546,6 +8909,7 @@
      "stable-car-shadows": true,
      "stable-light-list": true,
      "stable-reflections": true,
+     "stacked-portal-cover": false,
      "stand-ins": true,
      "standing-water": false,
      "start-underwater": false,
@@ -8554,6 +8918,7 @@
      "station-rider-light": false,
      "station-wear": false,
      "steady-far-trees": true,
+     "steady-rooms": true,
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
@@ -8569,6 +8934,7 @@
      "street-v2": true,
      "streets": true,
      "struck-joints": true,
+     "structure-edge-lines": false,
      "structure-weather": false,
      "structures": true,
      "stucco-age": false,
@@ -8715,8 +9081,10 @@
      "wheel-travel": false,
      "wild-slopes": false,
      "wind-slopes": false,
+     "window-daylight": true,
      "window-depth": true,
      "window-glass": true,
+     "window-habits": true,
      "window-rule": false,
      "window-sunlight": true,
      "wire-gauge": false,
@@ -9006,6 +9374,7 @@
      "arbor": true,
      "arbor-fit": false,
      "arbor2": true,
+     "area-paint": true,
      "arm-diameter": true,
      "arm-far": true,
      "arm-lower": true,
@@ -9021,7 +9390,11 @@
      "basin-contact": true,
      "basin-plants": true,
      "bay-bed-life": false,
+     "bay-center-anchorage-opening": false,
      "bay-colour": false,
+     "bay-linear-lenses": false,
+     "bay-lower-lighting": false,
+     "bay-upper-lamp-alignment": false,
      "beach-life": false,
      "beach-marks": false,
      "beaver-house": true,
@@ -9130,6 +9503,7 @@
      "coastal-habitat": true,
      "coastal-trees": true,
      "coat-ledger": false,
+     "coated-aluminium": true,
      "conserve-energy": false,
      "contact-hardening": false,
      "contact-physics": true,
@@ -9147,6 +9521,7 @@
      "cove-detail": true,
      "cove-pile-contact": true,
      "cove-sediment": true,
+     "covering-relief": true,
      "crack-weeds": true,
      "crash-crumple": true,
      "crowd": true,
@@ -9167,6 +9542,8 @@
      "deep-fins": false,
      "detail-layer": true,
      "directional-visibility": false,
+     "distant-bridge-decks": false,
+     "distant-road-surfaces": false,
      "dive-cloud-shadow": true,
      "dive-daylight": true,
      "dive-detail": true,
@@ -9187,12 +9564,16 @@
      "dusk-contrast": false,
      "dynamic-lighting": true,
      "dynamic-res": false,
+     "east-span-lighting": false,
+     "east-span-optics": false,
+     "east-span-shoulders": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
      "edge-round": false,
      "enterable-houses": true,
      "ev100": true,
+     "even-slats": true,
      "evening-shops": false,
      "exposure-rolloff": false,
      "eztree": true,
@@ -9258,7 +9639,23 @@
      "global-patina": false,
      "gltf-materials": false,
      "god-rays": true,
+     "golden-gate-deck-seals": false,
+     "golden-gate-distant-lamps": false,
+     "golden-gate-exposed-aggregate": false,
+     "golden-gate-finish": false,
+     "golden-gate-lamp-arms": false,
+     "golden-gate-lamp-housings": false,
+     "golden-gate-lens-angles": false,
+     "golden-gate-lens-light": false,
      "golden-gate-park": true,
+     "golden-gate-pavement": false,
+     "golden-gate-road-landings": false,
+     "golden-gate-safety-railing": false,
+     "golden-gate-surfaces": false,
+     "golden-gate-toll-canopy": false,
+     "golden-gate-toll-cushions": false,
+     "golden-gate-toll-lanes": false,
+     "golden-gate-wheel-wear": false,
      "grade-retune": false,
      "grass-color-variety": true,
      "grass-ramp": true,
@@ -9289,6 +9686,7 @@
      "headlight-shadows": true,
      "hero-locomotion": true,
      "hex-tiling": false,
+     "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
      "history-sharp": false,
@@ -9343,6 +9741,7 @@
      "inventory-trees": true,
      "iron-covers": false,
      "ivy-albedo": false,
+     "joined-road-decks": false,
      "joint-dedupe": true,
      "jump-assist": false,
      "junction-ground": true,
@@ -9525,6 +9924,8 @@
      "pane-grid": false,
      "pane-leaf-depth": true,
      "pane-leaves": true,
+     "pane-reflectance": true,
+     "pane-transmittance": true,
      "park-aaa-assets": true,
      "park-aerial-ground": true,
      "park-bank-flowers": true,
@@ -9654,6 +10055,7 @@
      "real-low-beam": false,
      "real-switchbacks": true,
      "real-tide": true,
+     "real-windows": true,
      "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
@@ -9673,17 +10075,23 @@
      "road-wear": true,
      "roof-bitumen": false,
      "room-air": false,
+     "room-atlas": true,
+     "room-blind-runs": true,
      "room-bounce-mean": false,
      "room-cell-blend": false,
      "room-cell-memory": false,
      "room-contact-shade": false,
      "room-depth": true,
+     "room-dim": true,
      "room-edge-light": false,
      "room-exposure": false,
+     "room-frames": true,
      "room-lamp-body": false,
      "room-lamp-limit": false,
      "room-light-frames": false,
+     "room-lit-runs": true,
      "room-local-exposure": false,
+     "room-pixels": true,
      "room-shared-weights": false,
      "room-smooth": false,
      "room-sun-patch": false,
@@ -9724,6 +10132,7 @@
      "shafts": true,
      "sharc": false,
      "shared-poles": true,
+     "shared-ramp-joints": false,
      "shed-walls": false,
      "shop-depth": true,
      "shop-interiors": false,
@@ -9766,6 +10175,7 @@
      "stable-car-shadows": true,
      "stable-light-list": true,
      "stable-reflections": true,
+     "stacked-portal-cover": false,
      "stand-ins": true,
      "standing-water": false,
      "start-underwater": false,
@@ -9774,6 +10184,7 @@
      "station-rider-light": false,
      "station-wear": false,
      "steady-far-trees": true,
+     "steady-rooms": true,
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
@@ -9789,6 +10200,7 @@
      "street-v2": true,
      "streets": true,
      "struck-joints": true,
+     "structure-edge-lines": false,
      "structure-weather": false,
      "structures": true,
      "stucco-age": false,
@@ -9935,8 +10347,10 @@
      "wheel-travel": false,
      "wild-slopes": false,
      "wind-slopes": false,
+     "window-daylight": true,
      "window-depth": true,
      "window-glass": true,
+     "window-habits": true,
      "window-rule": false,
      "window-sunlight": true,
      "wire-gauge": false,
@@ -9980,6 +10394,7 @@
      "arbor": false,
      "arbor-fit": false,
      "arbor2": false,
+     "area-paint": true,
      "arm-diameter": true,
      "arm-far": true,
      "arm-lower": true,
@@ -9995,7 +10410,11 @@
      "basin-contact": false,
      "basin-plants": false,
      "bay-bed-life": false,
+     "bay-center-anchorage-opening": false,
      "bay-colour": false,
+     "bay-linear-lenses": false,
+     "bay-lower-lighting": false,
+     "bay-upper-lamp-alignment": false,
      "beach-life": false,
      "beach-marks": false,
      "beaver-house": false,
@@ -10090,6 +10509,7 @@
      "coastal-habitat": false,
      "coastal-trees": true,
      "coat-ledger": false,
+     "coated-aluminium": false,
      "conserve-energy": false,
      "contact-hardening": false,
      "contact-shadows": true,
@@ -10105,6 +10525,7 @@
      "cove-detail": false,
      "cove-pile-contact": false,
      "cove-sediment": false,
+     "covering-relief": false,
      "crack-weeds": false,
      "crowd-walls": false,
      "crown-bake": false,
@@ -10123,6 +10544,8 @@
      "deep-fins": false,
      "detail-layer": false,
      "directional-visibility": false,
+     "distant-bridge-decks": false,
+     "distant-road-surfaces": false,
      "dive-cloud-shadow": true,
      "dive-daylight": false,
      "dive-detail": false,
@@ -10140,11 +10563,15 @@
      "dusk-contrast": false,
      "dynamic-lighting": false,
      "dynamic-res": false,
+     "east-span-lighting": false,
+     "east-span-optics": false,
+     "east-span-shoulders": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
      "edge-round": false,
      "ev100": true,
+     "even-slats": false,
      "evening-shops": false,
      "exposure-rolloff": false,
      "eztree": true,
@@ -10206,7 +10633,23 @@
      "global-patina": false,
      "gltf-materials": false,
      "god-rays": false,
+     "golden-gate-deck-seals": false,
+     "golden-gate-distant-lamps": false,
+     "golden-gate-exposed-aggregate": false,
+     "golden-gate-finish": false,
+     "golden-gate-lamp-arms": false,
+     "golden-gate-lamp-housings": false,
+     "golden-gate-lens-angles": false,
+     "golden-gate-lens-light": false,
      "golden-gate-park": false,
+     "golden-gate-pavement": false,
+     "golden-gate-road-landings": false,
+     "golden-gate-safety-railing": false,
+     "golden-gate-surfaces": false,
+     "golden-gate-toll-canopy": false,
+     "golden-gate-toll-cushions": false,
+     "golden-gate-toll-lanes": false,
+     "golden-gate-wheel-wear": false,
      "grade-retune": false,
      "grass-color-variety": true,
      "grass-ramp": true,
@@ -10234,6 +10677,7 @@
      "headland-scrub": false,
      "headlight-shadows": false,
      "hex-tiling": false,
+     "highway-rock-clearance": false,
      "hill-cover": false,
      "hill-relief": false,
      "history-sharp": false,
@@ -10288,6 +10732,7 @@
      "inventory-trees": false,
      "iron-covers": false,
      "ivy-albedo": false,
+     "joined-road-decks": false,
      "joint-dedupe": true,
      "jump-assist": false,
      "junction-ground": true,
@@ -10460,6 +10905,8 @@
      "pane-grid": false,
      "pane-leaf-depth": false,
      "pane-leaves": false,
+     "pane-reflectance": true,
+     "pane-transmittance": true,
      "park-aaa-assets": false,
      "park-aerial-ground": false,
      "park-bank-flowers": false,
@@ -10569,6 +11016,7 @@
      "real-crowns": false,
      "real-low-beam": false,
      "real-switchbacks": false,
+     "real-windows": false,
      "realtime-pt": false,
      "rear-lamps": false,
      "reef-canopy-light": false,
@@ -10587,17 +11035,23 @@
      "road-seams": true,
      "roof-bitumen": false,
      "room-air": false,
+     "room-atlas": true,
+     "room-blind-runs": true,
      "room-bounce-mean": false,
      "room-cell-blend": false,
      "room-cell-memory": false,
      "room-contact-shade": false,
      "room-depth": false,
+     "room-dim": true,
      "room-edge-light": false,
      "room-exposure": false,
+     "room-frames": true,
      "room-lamp-body": false,
      "room-lamp-limit": false,
      "room-light-frames": false,
+     "room-lit-runs": true,
      "room-local-exposure": false,
+     "room-pixels": false,
      "room-shared-weights": false,
      "room-smooth": false,
      "room-sun-patch": false,
@@ -10637,6 +11091,7 @@
      "shafts": true,
      "sharc": false,
      "shared-poles": true,
+     "shared-ramp-joints": false,
      "shed-walls": false,
      "shop-interiors": false,
      "shop-light": false,
@@ -10676,6 +11131,7 @@
      "stable-car-shadows": true,
      "stable-light-list": true,
      "stable-reflections": true,
+     "stacked-portal-cover": false,
      "stand-ins": true,
      "standing-water": false,
      "start-underwater": false,
@@ -10684,6 +11140,7 @@
      "station-rider-light": false,
      "station-wear": false,
      "steady-far-trees": false,
+     "steady-rooms": false,
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
@@ -10697,6 +11154,7 @@
      "street-trees": false,
      "street-v2": true,
      "streets": true,
+     "structure-edge-lines": false,
      "structure-weather": false,
      "structures": false,
      "stucco-age": false,
@@ -10828,7 +11286,9 @@
      "wheel-travel": false,
      "wild-slopes": false,
      "wind-slopes": false,
+     "window-daylight": false,
      "window-depth": false,
+     "window-habits": false,
      "window-rule": false,
      "window-sunlight": false,
      "wire-gauge": false,
@@ -11336,6 +11796,7 @@
      "arbor": true,
      "arbor-fit": true,
      "arbor2": true,
+     "area-paint": true,
      "arm-diameter": true,
      "arm-far": true,
      "arm-lower": true,
@@ -11351,7 +11812,11 @@
      "basin-contact": true,
      "basin-plants": true,
      "bay-bed-life": false,
+     "bay-center-anchorage-opening": false,
      "bay-colour": true,
+     "bay-linear-lenses": false,
+     "bay-lower-lighting": false,
+     "bay-upper-lamp-alignment": false,
      "beach-life": true,
      "beach-marks": true,
      "beaver-house": true,
@@ -11460,6 +11925,7 @@
      "coastal-habitat": true,
      "coastal-trees": true,
      "coat-ledger": true,
+     "coated-aluminium": true,
      "conserve-energy": false,
      "contact-hardening": false,
      "contact-physics": true,
@@ -11477,6 +11943,7 @@
      "cove-detail": true,
      "cove-pile-contact": true,
      "cove-sediment": true,
+     "covering-relief": true,
      "crack-weeds": true,
      "crash-crumple": true,
      "crowd": true,
@@ -11497,6 +11964,8 @@
      "deep-fins": true,
      "detail-layer": true,
      "directional-visibility": false,
+     "distant-bridge-decks": false,
+     "distant-road-surfaces": false,
      "dive-cloud-shadow": true,
      "dive-daylight": true,
      "dive-detail": true,
@@ -11517,12 +11986,16 @@
      "dusk-contrast": true,
      "dynamic-lighting": true,
      "dynamic-res": false,
+     "east-span-lighting": false,
+     "east-span-optics": false,
+     "east-span-shoulders": false,
      "eave-lamps": true,
      "edge-bevel": false,
      "edge-history": true,
      "edge-round": false,
      "enterable-houses": true,
      "ev100": true,
+     "even-slats": true,
      "evening-shops": true,
      "exposure-rolloff": false,
      "eztree": true,
@@ -11588,7 +12061,23 @@
      "global-patina": false,
      "gltf-materials": false,
      "god-rays": true,
+     "golden-gate-deck-seals": false,
+     "golden-gate-distant-lamps": false,
+     "golden-gate-exposed-aggregate": false,
+     "golden-gate-finish": false,
+     "golden-gate-lamp-arms": false,
+     "golden-gate-lamp-housings": false,
+     "golden-gate-lens-angles": false,
+     "golden-gate-lens-light": false,
      "golden-gate-park": true,
+     "golden-gate-pavement": false,
+     "golden-gate-road-landings": false,
+     "golden-gate-safety-railing": false,
+     "golden-gate-surfaces": false,
+     "golden-gate-toll-canopy": false,
+     "golden-gate-toll-cushions": false,
+     "golden-gate-toll-lanes": false,
+     "golden-gate-wheel-wear": false,
      "grade-retune": false,
      "grass-color-variety": true,
      "grass-ramp": true,
@@ -11619,6 +12108,7 @@
      "headlight-shadows": true,
      "hero-locomotion": true,
      "hex-tiling": false,
+     "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
      "history-sharp": false,
@@ -11673,6 +12163,7 @@
      "inventory-trees": true,
      "iron-covers": true,
      "ivy-albedo": false,
+     "joined-road-decks": false,
      "joint-dedupe": true,
      "jump-assist": false,
      "junction-ground": true,
@@ -11855,6 +12346,8 @@
      "pane-grid": false,
      "pane-leaf-depth": true,
      "pane-leaves": true,
+     "pane-reflectance": true,
+     "pane-transmittance": true,
      "park-aaa-assets": true,
      "park-aerial-ground": true,
      "park-bank-flowers": true,
@@ -11984,6 +12477,7 @@
      "real-low-beam": true,
      "real-switchbacks": true,
      "real-tide": true,
+     "real-windows": true,
      "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
@@ -12003,17 +12497,23 @@
      "road-wear": true,
      "roof-bitumen": true,
      "room-air": true,
+     "room-atlas": true,
+     "room-blind-runs": true,
      "room-bounce-mean": true,
      "room-cell-blend": true,
      "room-cell-memory": true,
      "room-contact-shade": true,
      "room-depth": true,
+     "room-dim": true,
      "room-edge-light": true,
      "room-exposure": true,
+     "room-frames": true,
      "room-lamp-body": true,
      "room-lamp-limit": true,
      "room-light-frames": true,
+     "room-lit-runs": true,
      "room-local-exposure": true,
+     "room-pixels": true,
      "room-shared-weights": true,
      "room-smooth": true,
      "room-sun-patch": true,
@@ -12054,6 +12554,7 @@
      "shafts": true,
      "sharc": false,
      "shared-poles": true,
+     "shared-ramp-joints": false,
      "shed-walls": true,
      "shop-depth": true,
      "shop-interiors": true,
@@ -12096,6 +12597,7 @@
      "stable-car-shadows": true,
      "stable-light-list": true,
      "stable-reflections": true,
+     "stacked-portal-cover": false,
      "stand-ins": true,
      "standing-water": true,
      "start-underwater": false,
@@ -12104,6 +12606,7 @@
      "station-rider-light": true,
      "station-wear": true,
      "steady-far-trees": true,
+     "steady-rooms": true,
      "steel-plates": true,
      "still-settle": true,
      "still-water": true,
@@ -12119,6 +12622,7 @@
      "street-v2": true,
      "streets": true,
      "struck-joints": true,
+     "structure-edge-lines": false,
      "structure-weather": false,
      "structures": true,
      "stucco-age": true,
@@ -12265,8 +12769,10 @@
      "wheel-travel": true,
      "wild-slopes": true,
      "wind-slopes": false,
+     "window-daylight": true,
      "window-depth": true,
      "window-glass": true,
+     "window-habits": true,
      "window-rule": true,
      "window-sunlight": true,
      "wire-gauge": false,
@@ -12287,6 +12793,12 @@
    "arbor-fit": [
     "arbor",
     "arbor2"
+   ],
+   "bay-linear-lenses": [
+    "bay-lower-lighting"
+   ],
+   "bay-upper-lamp-alignment": [
+    "bridge-members"
    ],
    "bounce-by-ray": [
     "lumen"
@@ -12319,6 +12831,9 @@
    "covering-relief": [
     "window-habits"
    ],
+   "east-span-optics": [
+    "east-span-lighting"
+   ],
    "facade-sun": [
     "tower-glass"
    ],
@@ -12336,6 +12851,32 @@
    ],
    "glass-pieces": [
     "car-damage"
+   ],
+   "golden-gate-deck-seals": [
+    "golden-gate-pavement"
+   ],
+   "golden-gate-distant-lamps": [
+    "distant-bridge-decks",
+    "golden-gate-surfaces"
+   ],
+   "golden-gate-exposed-aggregate": [
+    "golden-gate-pavement"
+   ],
+   "golden-gate-lens-angles": [
+    "golden-gate-lens-light"
+   ],
+   "golden-gate-lens-light": [
+    "golden-gate-surfaces",
+    "golden-gate-lamp-housings"
+   ],
+   "golden-gate-road-landings": [
+    "golden-gate-surfaces"
+   ],
+   "golden-gate-toll-canopy": [
+    "golden-gate-toll-lanes"
+   ],
+   "golden-gate-toll-cushions": [
+    "golden-gate-toll-canopy"
    ],
    "ground-floors": [
     "shop-depth"
@@ -12692,28 +13233,28 @@
   }
  },
  "counts": {
-  "features": 1871,
+  "features": 1870,
   "names": 3267,
-  "kill_only": 314,
+  "kill_only": 312,
   "opt_in_only": 161,
-  "both_forms": 1396,
+  "both_forms": 1397,
   "play_look_on": 284,
-  "refused": 31,
+  "refused": 0,
   "other_program": 25,
-  "accepted_unread": 28,
+  "accepted_unread": 25,
   "read_by_index": 0,
-  "documented_refused": 24
+  "documented_refused": 23
  },
  "by_stream": {
   "AU": 9,
-  "BU": 224,
+  "BU": 216,
   "CA": 82,
   "CH": 74,
-  "DA": 5,
+  "DA": 4,
   "EN": 6,
-  "GA": 503,
+  "GA": 512,
   "LF": 20,
-  "LI": 283,
+  "LI": 282,
   "ON": 9,
   "PF": 65,
   "PH": 5,
@@ -12727,45 +13268,10 @@
   "WA": 89
  },
  "census": {
-  "refused": [
-   "area-paint",
-   "bay-center-anchorage-opening",
-   "bay-linear-lenses",
-   "bay-lower-lighting",
-   "bay-upper-lamp-alignment",
-   "distant-road-surfaces",
-   "east-span-optics",
-   "east-span-shoulders",
-   "furniture",
-   "golden-gate-deck-seals",
-   "golden-gate-distant-lamps",
-   "golden-gate-exposed-aggregate",
-   "golden-gate-lamp-arms",
-   "golden-gate-lamp-housings",
-   "golden-gate-lens-angles",
-   "golden-gate-lens-light",
-   "golden-gate-road-landings",
-   "golden-gate-safety-railing",
-   "golden-gate-toll-canopy",
-   "golden-gate-toll-cushions",
-   "golden-gate-toll-lanes",
-   "highway-rock-clearance",
-   "joined-road-decks",
-   "pane-transmittance",
-   "room-blind-runs",
-   "room-dim",
-   "room-frames",
-   "room-lit-runs",
-   "shared-ramp-joints",
-   "stacked-portal-cover",
-   "structure-edge-lines"
-  ],
+  "refused": [],
   "accepted_unread": [
    "aged-aggregate",
    "camera-style",
-   "coated-aluminium",
-   "covering-relief",
-   "even-slats",
    "ground-contact",
    "ground-green",
    "ground-hills",
@@ -12792,7 +13298,6 @@
   ],
   "read_by_index": [],
   "documented_refused": [
-   "--area-paint",
    "--brake",
    "--check",
    "--frontage",
@@ -14064,15 +14569,17 @@
   },
   {
    "feature": "area-paint",
-   "on": null,
+   "on": "--area-paint",
    "off": "--no-area-paint",
-   "form": "kill",
-   "stream": "LI",
+   "form": "both",
+   "stream": "GA",
    "stream_by": "crate",
    "crates": [
+    "eo-app",
     "eo-render"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-render/src/weathering.rs"
    ],
    "read": true,
@@ -14081,17 +14588,22 @@
    "added": "2026-11-22",
    "added_commit": "40cbf4e4",
    "parser": {
+    "--area-paint": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
     "--no-area-paint": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "around",
@@ -14825,12 +15337,14 @@
    "on": "--bay-center-anchorage-opening",
    "off": "--no-bay-center-anchorage-opening",
    "form": "both",
-   "stream": "BU",
+   "stream": "GA",
    "stream_by": "crate",
    "crates": [
+    "eo-app",
     "eo-landmarks"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-landmarks/src/bay_bridge.rs"
    ],
    "read": true,
@@ -14840,23 +15354,21 @@
    "added_commit": "305e294b",
    "parser": {
     "--bay-center-anchorage-opening": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-bay-center-anchorage-opening": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "bay-colour",
@@ -14901,12 +15413,14 @@
    "on": "--bay-linear-lenses",
    "off": "--no-bay-linear-lenses",
    "form": "both",
-   "stream": "BU",
+   "stream": "GA",
    "stream_by": "crate",
    "crates": [
+    "eo-app",
     "eo-landmarks"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-landmarks/src/bay_bridge/lower_lights.rs"
    ],
    "read": true,
@@ -14916,35 +15430,35 @@
    "added_commit": "305e294b",
    "parser": {
     "--bay-linear-lenses": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-bay-linear-lenses": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "bay-lower-lighting",
    "on": "--bay-lower-lighting",
    "off": "--no-bay-lower-lighting",
    "form": "both",
-   "stream": "BU",
+   "stream": "GA",
    "stream_by": "crate",
    "crates": [
+    "eo-app",
     "eo-landmarks"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-landmarks/src/bay_bridge/lower_lights.rs"
    ],
    "read": true,
@@ -14954,23 +15468,21 @@
    "added_commit": "305e294b",
    "parser": {
     "--bay-lower-lighting": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-bay-lower-lighting": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "bay-upper-lamp-alignment",
@@ -14980,9 +15492,11 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-landmarks"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-landmarks/src/bay_bridge.rs"
    ],
    "read": true,
@@ -14992,23 +15506,21 @@
    "added_commit": "305e294b",
    "parser": {
     "--bay-upper-lamp-alignment": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-bay-upper-lamp-alignment": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "beach-life",
@@ -22888,8 +23400,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-render/src/finish.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-25",
    "added_commit": "df945d20",
@@ -22909,9 +23421,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "coit-openings",
@@ -23894,8 +24404,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-render/src/window_habits.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-25",
    "added_commit": "70dc9e19",
@@ -23915,9 +24425,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "crack-weeds",
@@ -25239,9 +25747,11 @@
    "stream": "ST",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-structures"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-structures/src/sweep.rs"
    ],
    "read": true,
@@ -25251,23 +25761,21 @@
    "added_commit": "10ff82b4",
    "parser": {
     "--distant-road-surfaces": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-distant-road-surfaces": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "dive-cloud-shadow",
@@ -26746,9 +27254,11 @@
    "stream": "CA",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-structures"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-structures/src/skyway_lights.rs"
    ],
    "read": true,
@@ -26758,23 +27268,21 @@
    "added_commit": "10ff82b4",
    "parser": {
     "--east-span-optics": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-east-span-optics": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "east-span-pavement",
@@ -26819,12 +27327,14 @@
    "on": "--east-span-shoulders",
    "off": "--no-east-span-shoulders",
    "form": "both",
-   "stream": "BU",
+   "stream": "GA",
    "stream_by": "crate",
    "crates": [
+    "eo-app",
     "eo-structures"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-structures/src/east_span.rs"
    ],
    "read": true,
@@ -26834,23 +27344,21 @@
    "added_commit": "10ff82b4",
    "parser": {
     "--east-span-shoulders": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-east-span-shoulders": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "eave-lamps",
@@ -27241,8 +27749,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-render/src/room_pixels.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-25",
    "added_commit": "767afd0f",
@@ -27262,9 +27770,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "evening-shops",
@@ -30588,37 +31094,6 @@
    "status": []
   },
   {
-   "feature": "furniture",
-   "on": null,
-   "off": "--no-furniture",
-   "form": "kill",
-   "stream": "GA",
-   "stream_by": "crate",
-   "crates": [
-    "eo-app"
-   ],
-   "files": [
-    "native/eo-app/src/ui.rs"
-   ],
-   "read": true,
-   "read_by": "direct",
-   "play_look_default": null,
-   "added": "2026-11-28",
-   "added_commit": "60b68bb3",
-   "parser": {
-    "--no-furniture": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
-    }
-   },
-   "status": [
-    "refused"
-   ]
-  },
-  {
    "feature": "game-cinematic",
    "on": "--game-cinematic",
    "off": "--no-game-cinematic",
@@ -32481,9 +32956,11 @@
    "stream": "ST",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-landmarks"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-landmarks/src/golden_gate/marin.rs"
    ],
    "read": true,
@@ -32493,23 +32970,21 @@
    "added_commit": "305e294b",
    "parser": {
     "--golden-gate-deck-seals": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-golden-gate-deck-seals": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "golden-gate-distant-lamps",
@@ -32519,9 +32994,11 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-landmarks"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-landmarks/src/golden_gate/lamps.rs"
    ],
    "read": true,
@@ -32531,23 +33008,21 @@
    "added_commit": "305e294b",
    "parser": {
     "--golden-gate-distant-lamps": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-golden-gate-distant-lamps": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "golden-gate-exposed-aggregate",
@@ -32557,9 +33032,11 @@
    "stream": "ST",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-landmarks"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-landmarks/src/golden_gate/marin.rs"
    ],
    "read": true,
@@ -32569,23 +33046,21 @@
    "added_commit": "305e294b",
    "parser": {
     "--golden-gate-exposed-aggregate": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-golden-gate-exposed-aggregate": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "golden-gate-finish",
@@ -32673,9 +33148,11 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-landmarks"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-landmarks/src/golden_gate/lamps.rs"
    ],
    "read": true,
@@ -32685,23 +33162,21 @@
    "added_commit": "305e294b",
    "parser": {
     "--golden-gate-lamp-arms": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-golden-gate-lamp-arms": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "golden-gate-lamp-housings",
@@ -32711,9 +33186,11 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-landmarks"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-landmarks/src/golden_gate/lamps.rs"
    ],
    "read": true,
@@ -32723,23 +33200,21 @@
    "added_commit": "305e294b",
    "parser": {
     "--golden-gate-lamp-housings": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-golden-gate-lamp-housings": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "golden-gate-lens-angles",
@@ -32749,9 +33224,11 @@
    "stream": "CA",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-landmarks"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-landmarks/src/golden_gate/lamps.rs"
    ],
    "read": true,
@@ -32761,23 +33238,21 @@
    "added_commit": "305e294b",
    "parser": {
     "--golden-gate-lens-angles": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-golden-gate-lens-angles": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "golden-gate-lens-light",
@@ -32787,9 +33262,11 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-landmarks"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-landmarks/src/golden_gate/lamps.rs"
    ],
    "read": true,
@@ -32799,23 +33276,21 @@
    "added_commit": "305e294b",
    "parser": {
     "--golden-gate-lens-light": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-golden-gate-lens-light": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "golden-gate-net",
@@ -33052,12 +33527,12 @@
    "stream": "ST",
    "stream_by": "name",
    "crates": [
-    "eo-data",
-    "eo-landmarks"
+    "eo-app",
+    "eo-data"
    ],
    "files": [
-    "native/eo-data/src/bridge_survey.rs",
-    "native/eo-landmarks/src/access.rs"
+    "native/eo-app/src/main.rs",
+    "native/eo-data/src/bridge_survey.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -33066,35 +33541,35 @@
    "added_commit": "305e294b",
    "parser": {
     "--golden-gate-road-landings": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-golden-gate-road-landings": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "golden-gate-safety-railing",
    "on": "--golden-gate-safety-railing",
    "off": "--no-golden-gate-safety-railing",
    "form": "both",
-   "stream": "BU",
+   "stream": "GA",
    "stream_by": "crate",
    "crates": [
+    "eo-app",
     "eo-landmarks"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-landmarks/src/golden_gate/roadside_rail.rs"
    ],
    "read": true,
@@ -33104,23 +33579,21 @@
    "added_commit": "305e294b",
    "parser": {
     "--golden-gate-safety-railing": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-golden-gate-safety-railing": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "golden-gate-surfaces",
@@ -33170,9 +33643,11 @@
    "stream": "VG",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-data"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-data/src/toll_plaza.rs"
    ],
    "read": true,
@@ -33182,35 +33657,35 @@
    "added_commit": "305e294b",
    "parser": {
     "--golden-gate-toll-canopy": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-golden-gate-toll-canopy": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "golden-gate-toll-cushions",
    "on": "--golden-gate-toll-cushions",
    "off": "--no-golden-gate-toll-cushions",
    "form": "both",
-   "stream": "DA",
+   "stream": "GA",
    "stream_by": "crate",
    "crates": [
+    "eo-app",
     "eo-data"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-data/src/toll_plaza.rs"
    ],
    "read": true,
@@ -33220,23 +33695,21 @@
    "added_commit": "305e294b",
    "parser": {
     "--golden-gate-toll-cushions": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-golden-gate-toll-cushions": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "golden-gate-toll-lanes",
@@ -33246,9 +33719,11 @@
    "stream": "ST",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-data"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-data/src/bridge_survey.rs"
    ],
    "read": true,
@@ -33258,23 +33733,21 @@
    "added_commit": "305e294b",
    "parser": {
     "--golden-gate-toll-lanes": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-golden-gate-toll-lanes": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "golden-gate-wheel-wear",
@@ -35058,9 +35531,11 @@
    "stream": "TE",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-structures"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-structures/src/lib.rs"
    ],
    "read": true,
@@ -35070,23 +35545,21 @@
    "added_commit": "10ff82b4",
    "parser": {
     "--highway-rock-clearance": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-highway-rock-clearance": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "hill-cover",
@@ -38052,9 +38525,11 @@
    "stream": "ST",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-structures"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-structures/src/deck_seams.rs"
    ],
    "read": true,
@@ -38064,23 +38539,21 @@
    "added_commit": "10ff82b4",
    "parser": {
     "--joined-road-decks": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-joined-road-decks": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "jump-assist",
@@ -50250,9 +50723,11 @@
    "stream": "BU",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-render"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-render/src/rooms.rs"
    ],
    "read": true,
@@ -50262,16 +50737,14 @@
    "added_commit": "0156429f",
    "parser": {
     "--no-pane-transmittance": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "pane-weather",
@@ -60523,7 +60996,7 @@
     "eo-render"
    ],
    "files": [
-    "native/eo-app/src/play.rs",
+    "native/eo-app/src/main.rs",
     "native/eo-render/src/rooms.rs"
    ],
    "read": true,
@@ -60533,18 +61006,18 @@
    "added_commit": "9e1422a8",
    "parser": {
     "--room-atlas": {
-     "main": "unknown",
-     "main_play_look": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-room-atlas": {
-     "main": "unknown",
-     "main_play_look": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -60557,9 +61030,11 @@
    "stream": "BU",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-render"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-render/src/rooms.rs"
    ],
    "read": true,
@@ -60569,16 +61044,14 @@
    "added_commit": "62764c76",
    "parser": {
     "--no-room-blind-runs": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "room-bounce-mean",
@@ -60772,9 +61245,11 @@
    "stream": "BU",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-render"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-render/src/rooms.rs"
    ],
    "read": true,
@@ -60784,16 +61259,14 @@
    "added_commit": "62764c76",
    "parser": {
     "--no-room-dim": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "room-edge-light",
@@ -60877,9 +61350,11 @@
    "stream": "BU",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-render"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-render/src/rooms.rs"
    ],
    "read": true,
@@ -60889,16 +61364,14 @@
    "added_commit": "62764c76",
    "parser": {
     "--no-room-frames": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "room-glass",
@@ -61054,9 +61527,11 @@
    "stream": "BU",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-render"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-render/src/rooms.rs"
    ],
    "read": true,
@@ -61066,16 +61541,14 @@
    "added_commit": "ea2035e3",
    "parser": {
     "--no-room-lit-runs": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "room-local-exposure",
@@ -64532,12 +65005,14 @@
    "on": "--shared-ramp-joints",
    "off": "--no-shared-ramp-joints",
    "form": "both",
-   "stream": "BU",
+   "stream": "GA",
    "stream_by": "crate",
    "crates": [
+    "eo-app",
     "eo-structures"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-structures/src/shared_ramp_joints.rs"
    ],
    "read": true,
@@ -64547,23 +65022,21 @@
    "added_commit": "10ff82b4",
    "parser": {
     "--shared-ramp-joints": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-shared-ramp-joints": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "shared-sky",
@@ -67044,12 +67517,14 @@
    "on": "--stacked-portal-cover",
    "off": "--no-stacked-portal-cover",
    "form": "both",
-   "stream": "BU",
+   "stream": "GA",
    "stream_by": "crate",
    "crates": [
+    "eo-app",
     "eo-structures"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-structures/src/island_section.rs"
    ],
    "read": true,
@@ -67059,23 +67534,21 @@
    "added_commit": "10ff82b4",
    "parser": {
     "--stacked-portal-cover": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-stacked-portal-cover": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "stand-ins",
@@ -69244,12 +69717,14 @@
    "on": "--structure-edge-lines",
    "off": "--no-structure-edge-lines",
    "form": "both",
-   "stream": "BU",
+   "stream": "GA",
    "stream_by": "crate",
    "crates": [
+    "eo-app",
     "eo-structures"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-structures/src/section.rs"
    ],
    "read": true,
@@ -69259,23 +69734,21 @@
    "added_commit": "10ff82b4",
    "parser": {
     "--structure-edge-lines": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-structure-edge-lines": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "structure-weather",
@@ -80065,19 +80538,6 @@
   }
  ],
  "documented": [
-  {
-   "name": "--area-paint",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
-    "ui": "unknown"
-   }
-  },
   {
    "name": "--brake",
    "docs": [
