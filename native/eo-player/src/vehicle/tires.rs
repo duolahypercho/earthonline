@@ -120,7 +120,7 @@ impl Vehicle {
     ) {
         let dt = tuning::FIXED_STEP_S as f32;
         let s = &self.spec;
-        let drive = s.settings.as_ref().expect("road vehicle has settings");
+        let drive = &s.settings;
         let chassis = &mut world.physics.bodies[self.body];
         // The solver must integrate every commanded impulse, including a held
         // service brake. Letting the chassis go to sleep between those impulses
@@ -145,9 +145,9 @@ impl Vehicle {
         }
 
         // A crash bends the front end (wreck.rs); the lock still limits the wheels.
-        // (`drive_feel`) a crash's stop under the mass centre tips the nose down; a real car's
+        // A crash's stop under the mass centre tips the nose down; a real car's
         // suspension and crush take most of that, which this body has not got.
-        if drive.drive_feel {
+        {
             let right = *chassis.rotation() * Vector::X;
             let spin = chassis.angvel();
             let pitch = spin.dot(right);
@@ -206,10 +206,10 @@ impl Vehicle {
             wheel_force = wheel_force.min(s.mass_kg * (drive.reverse_accel_mps2 + uphill)) * taper;
         }
         let mut force = throttle * wheel_force * power;
-        // (`drive_feel`) held at full throttle against something for half a second, the car gives
+        // Held at full forward throttle against something for half a second, the car gives
         // what a stalled torque converter does and lets the driven wheels spin: it shoves or
         // smokes, it never just sits. A launch is past this speed long before.
-        let held = drive.drive_feel && throttle.abs() > 0.9 && speed.abs() < 0.5;
+        let held = throttle > 0.9 && speed.abs() < 0.5;
         self.stalled = if held { self.stalled.saturating_add(1) } else { 0 };
         let mut tyres = *drive;
         if self.stalled > 30 {
@@ -221,8 +221,8 @@ impl Vehicle {
             let way = *p.bodies[self.body].rotation() * Vector::Z * throttle.signum() as f32;
             world.breakaway.shove(self.body, way, force.abs().min(0.6 * s.mass_kg * tuning::GRAVITY_MPS2));
         }
-        // (`drive_feel`) an automatic in gear with both pedals up creeps, and holds on a gentle slope.
-        if drive.drive_feel && drive.automatic && c.throttle == 0.0 && c.brake == 0.0 && !c.handbrake && power > 0.0 {
+        // An automatic in gear with both pedals up creeps, and holds on a gentle slope.
+        if drive.automatic && !self.is_flooded() && c.throttle == 0.0 && c.brake == 0.0 && !c.handbrake && power > 0.0 {
             let [creep_mps, creep_mps2] = drive.creep;
             let direction = if self.transmission.reverse_selected { -1.0 } else { 1.0 };
             let short = (1.0 - direction * speed / creep_mps.max(0.1)).clamp(0.0, 1.0);
@@ -248,8 +248,8 @@ impl Vehicle {
             let other = p.colliders[collider].parent();
             others[i] = other;
             if other.is_none() && !p.colliders[collider].collision_groups().memberships.contains(layer::STREET) {
-                // (`drive_feel` with the sliding tyre) grass and loose ground feel different.
-                footing[i] = if drive.drive_feel && drive.tyre_slip { drive.loose_ground } else { drive.bare_ground };
+                // With the sliding tyre, grass and loose ground feel different.
+                footing[i] = if drive.tyre_slip { drive.loose_ground } else { drive.bare_ground };
             }
             let at = hit.contact_point_ws;
             let n = hit.contact_normal_ws;
@@ -445,8 +445,8 @@ impl Vehicle {
             // Smooth engine-braking ramp near zero throttle (avoids step jerk at lift-off).
             let coast = (1.0 - c.throttle.abs() / 0.08).clamp(0.0, 1.0);
             if coast > 0.0 {
-                // (`drive_feel`) below its creeping speed an automatic's converter pushes, not brakes.
-                let held = if drive.drive_feel && drive.automatic { drive.creep[0] } else { 0.5 };
+                // Below its creeping speed an automatic's converter pushes, not brakes.
+                let held = if drive.automatic { drive.creep[0] } else { 0.5 };
                 let speed_ramp = ((speed.abs() - held) / 3.0).clamp(0.0, 1.0);
                 retarding +=
                     (s.engine_brake_force_n * wheel_share * coast * speed_ramp) as f32;
@@ -535,72 +535,6 @@ impl Vehicle {
                     if let Some(patch) = patch {
                         patch.solve(wheel, &mut p.bodies, self.body, gravity_step);
                     }
-                }
-            }
-        }
-    }
-
-    pub(super) fn hold_brakes(
-        &mut self,
-        world: &mut CollisionWorld,
-        c: Controls,
-        weather: &WeatherPhysics,
-    ) {
-        if c.brake == 0.0 && !c.handbrake {
-            return;
-        }
-        let p = &mut world.physics;
-        let chassis = &p.bodies[self.body];
-        let gravity_step = mean_gravity_velocity(p);
-        let mut patches = [None; 4];
-        for (patch, wheel) in patches.iter_mut().zip(self.controller.wheels()) {
-            let hit = wheel.raycast_info();
-            let Some(collider) = hit.ground_object else {
-                continue;
-            };
-            let ground = p.colliders[collider].parent();
-            let body = ground.map(|h| &p.bodies[h]);
-            let at = hit.contact_point_ws;
-            let relative = chassis.velocity_at_point(at)
-                - body.map_or(Vector::ZERO, |b| b.velocity_at_point(at));
-            if relative.length_squared() >= 1.0 {
-                continue;
-            }
-            let load = wheel.wheel_suspension_force.min(wheel.max_suspension_force);
-            if load <= 0.0 {
-                continue;
-            }
-            let n = hit.contact_normal_ws;
-            let side = (wheel.axle() - n * wheel.axle().dot(n)).normalize_or_zero();
-            let forward = n.cross(side).normalize_or_zero();
-            let (mu_x, mu_y) =
-                weather.tyre_grip_scale(at.x.into(), at.z.into(), relative.length().into());
-            let grip = self.spec.tyre_friction as f32 * load * p.integration_parameters.dt;
-            *patch = Some(BrakePatch {
-                point: at,
-                ground,
-                forward,
-                side,
-                grip: [
-                    (grip * mu_x as f32).max(1e-7),
-                    (grip * mu_y as f32).max(1e-7),
-                ],
-                drive_impulse: 0.0,
-                brake_limit: wheel.brake,
-                side_limit: f32::INFINITY,
-                effective_mass: [forward, side]
-                    .map(|dir| BrakePatch::effective_mass(chassis, body, at, dir)),
-            });
-        }
-        if patches.iter().all(Option::is_none) {
-            return;
-        }
-        // A locked wheel resists motion at its contact point. An impulse under
-        // one axle also pitches the other, so solve the four patches together.
-        for _ in 0..p.integration_parameters.num_solver_iterations {
-            for (wheel, patch) in self.controller.wheels_mut().iter_mut().zip(&patches) {
-                if let Some(patch) = patch {
-                    patch.solve(wheel, &mut p.bodies, self.body, gravity_step);
                 }
             }
         }

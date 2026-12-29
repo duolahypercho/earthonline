@@ -201,15 +201,12 @@ pub struct Settings {
     pub crash_bounce: Curve,
     /// `vehicle/all`: how unevenly fronts fold (crash_marks.rs `Uneven`).
     pub crash_uneven: [f64; 3],
-    /// `vehicle/all`: whether each car's `own_<name>` values are used, a stick is speed-sensitive,
-    /// an automatic creeps and grass grips less.
-    pub drive_feel: bool,
-    /// `vehicle/all`, with `drive_feel`: the speed (m/s) and the pull (m/s^2) of an automatic
+    /// `vehicle/all`: the speed (m/s) and the pull (m/s^2) of an automatic
     /// creeping with both pedals up.
     pub creep: [f64; 2],
-    /// `vehicle/all`, with `drive_feel` and `tyre_slip`: `bare_ground` for grass and loose ground.
+    /// `vehicle/all`, with `tyre_slip`: `bare_ground` for grass and loose ground.
     pub loose_ground: [f64; 2],
-    /// `vehicle/all`, with `drive_feel`: the fastest a car pitches, rad/s.
+    /// `vehicle/all`: the fastest a car pitches, rad/s.
     pub pitch_rate_max: f64,
 }
 
@@ -218,26 +215,36 @@ struct Reader<'a> {
     record: &'a Record,
     /// The record its [`ENGINE`] is read from.
     engine: &'a Record,
+    engine_edits: Fields,
     edits: Fields,
     read: BTreeSet<&'static str>,
-    /// `drive_feel`: a value the record declares as `own_<name>` stands in for `<name>`.
-    own: bool,
 }
 
 impl<'a> Reader<'a> {
     fn new(record: &'a Record) -> Self {
-        Self { record, engine: record, edits: Fields::new(), read: BTreeSet::new(), own: false }
+        Self { record, engine: record, engine_edits: Fields::new(), edits: Fields::new(), read: BTreeSet::new() }
     }
 
     fn param(&mut self, name: &'static str) -> Result<&'a Param> {
         self.read.insert(name);
-        // Declared by this record itself: one car's character is not handed to the cars that use it.
-        let own = format!("own_{name}");
-        if self.own && !self.edits.contains_key(name) && self.record.params.contains_key(&own) && !self.record.taken.contains(&own) {
-            return self.record.param(&own);
+        if self.edits.contains_key(name) {
+            return self.record.param(name);
         }
-        let lent = ENGINE.contains(&name) && !self.edits.contains_key(name);
-        if lent { self.engine } else { self.record }.param(name)
+        // Borrow the tuned engine as a unit. Suspension, steering and brakes
+        // always come from the car itself.
+        let source = if ENGINE.contains(&name) {
+            if self.engine_edits.contains_key(name) {
+                return self.engine.param(name);
+            }
+            self.engine
+        } else {
+            self.record
+        };
+        let own = format!("own_{name}");
+        if source.params.contains_key(&own) && !source.taken.contains(&own) {
+            return source.param(&own);
+        }
+        source.param(name)
     }
 
     fn number(&mut self, name: &'static str) -> Result<f64> {
@@ -290,7 +297,6 @@ struct Shared {
     crash_crumple: bool,
     crash_bounce: Curve,
     crash_uneven: [f64; 3],
-    drive_feel: bool,
     creep: [f64; 2],
     loose_ground: [f64; 2],
     pitch_rate_max: f64,
@@ -301,7 +307,6 @@ impl Shared {
         let mut r = Reader::new(record);
         let s = Self {
             own_drive: r.switch("own_drive")?,
-            drive_feel: r.switch("drive_feel")?,
             tyre_slip: r.switch("tyre_slip")?,
             air_density: r.number("air_density")?,
             bare_ground: r.some("bare_ground")?,
@@ -396,7 +401,6 @@ impl Settings {
             crash_crumple: shared.crash_crumple,
             crash_bounce: shared.crash_bounce,
             crash_uneven: shared.crash_uneven,
-            drive_feel: shared.drive_feel,
             creep: shared.creep,
             loose_ground: shared.loose_ground,
             pitch_rate_max: shared.pitch_rate_max,
@@ -425,15 +429,15 @@ impl Table {
 
     /// Whether the cars can be read with their own engines and with those of the cars they use.
     fn check(set: &RecordSet) -> Result<()> {
-        [(false, false), (false, true), (true, false), (true, true)].into_iter().try_for_each(|on| Self::build(set, Some(on), |_| Fields::new()).map(|_| ()))
+        [false, true].into_iter().try_for_each(|on| Self::build(set, Some(on), |_| Fields::new()).map(|_| ()))
     }
 
     /// `own` in place of the switch `own_drive`; `edits` are a record's live ones.
-    fn build(set: &RecordSet, force: Option<(bool, bool)>, edits: impl Fn(&str) -> Fields) -> Result<Self> {
+    fn build(set: &RecordSet, force: Option<bool>, edits: impl Fn(&str) -> Fields) -> Result<Self> {
         let get = |id: &str| set.get(id).with_context(|| format!("no record {id}"));
         let mut shared = Shared::read(get(ALL)?)?;
-        if let Some((own_drive, drive_feel)) = force {
-            (shared.own_drive, shared.drive_feel) = (own_drive, drive_feel);
+        if let Some(own_drive) = force {
+            shared.own_drive = own_drive;
         }
         let read = |&(car, id): &(Car, &str)| {
             let record = get(id)?;
@@ -441,7 +445,8 @@ impl Table {
                 Some(used) if !shared.own_drive => get(used)?,
                 _ => record,
             };
-            Settings::read(car, Reader { engine, edits: edits(id), own: shared.drive_feel, ..Reader::new(record) }, shared)
+            let engine_edits = if engine.id == id { Fields::new() } else { edits(&engine.id) };
+            Settings::read(car, Reader { engine, engine_edits, edits: edits(id), ..Reader::new(record) }, shared)
         };
         let all = CARS.iter().map(read).collect::<Result<Vec<_>>>()?;
         let extra: Vec<_> = set.records.iter().map(|r| r.id.as_str()).filter(|id| *id != ALL && !CARS.iter().any(|(_, c)| c == id)).collect();
@@ -577,11 +582,6 @@ pub fn set_tyre_slip(on: bool) {
 /// (`--car-own-drive`) Whether every car has its own engine, gears, drag, speed limiter and wheels.
 pub fn set_own_drive(on: bool) {
     set_shared("own_drive", on);
-}
-
-/// (`--car-drive-feel`) Whether each car steers, brakes and leans as itself.
-pub fn set_drive_feel(on: bool) {
-    set_shared("drive_feel", on);
 }
 
 pub fn own_drive() -> bool {

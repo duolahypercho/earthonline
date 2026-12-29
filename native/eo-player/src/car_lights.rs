@@ -8,27 +8,8 @@
 
 use std::sync::{Mutex, OnceLock};
 
-pub const SWITCHES: [&str; 2] = ["--car-lights", "--no-car-lights"];
-
-pub fn accepts(arg: &str) -> bool {
-    SWITCHES.contains(&arg)
-}
-
 pub fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| asked(std::env::args()))
-}
-
-/// The last of the two flags, else whether the DRIVE umbrella is on the line.
-fn asked(args: impl Iterator<Item = String>) -> bool {
-    let (mut own, mut umbrella) = (None, false);
-    for a in args {
-        umbrella |= a == "--drive-next";
-        if accepts(&a) {
-            own = Some(a == SWITCHES[0]);
-        }
-    }
-    own.unwrap_or(umbrella)
+    eo_data::drive_next::on("car-lights")
 }
 
 /// The `GpuAgent::flags` bits (eo-render `lamp_beams`, agents_car_lights.wgsl read the same).

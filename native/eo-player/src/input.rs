@@ -226,6 +226,7 @@ pub struct InputFrame {
     pub brake: f64,
     pub steer: f64,
     pub analog_steer: bool,
+    pub gamepad: bool,
 }
 
 impl InputFrame {
@@ -297,6 +298,7 @@ impl ActionMap {
         f.brake = if f.pressed.contains(&Action::Brake) { value[&Action::Brake] } else { 0.0 };
         if let Some(pad) = &pad {
             let (lx, ly, lm) = apply_stick_curve(pad.axes[0], pad.axes[1]);
+            f.gamepad = true;
             f.analog_steer = lm > 0.0 || f.steer == 0.0;
             if lm > 0.0 {
                 f.move_x = lx;

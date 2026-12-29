@@ -10,7 +10,7 @@ use eo_player::vehicle::{VehicleConfig, VehicleModel, VehicleSpec};
 fn profile_sizes_wheels_and_payload_are_the_cars_own() {
     for (body, model) in [("sedan", VehicleModel::Sedan), ("sedanLuxe", VehicleModel::EmeraldLuxe), ("deliveryVan", VehicleModel::DeliveryVan)] {
         let p = vehicle_profile::get(body).unwrap();
-        let car = model.car().unwrap();
+        let car = model.car();
         assert_eq!(p.driving.record, car.record(), "{body}");
         let spec = VehicleSpec::of(car, VehicleConfig { model, ..Default::default() });
         assert_eq!(p.driving.size_m.unwrap(), [spec.length, spec.width, spec.height], "{body}");

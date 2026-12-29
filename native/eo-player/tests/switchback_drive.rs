@@ -1,6 +1,6 @@
 //! Full 4-wheel Rapier rigid-body driving verification through real San Francisco
 //! switchback streets (`--streetscape --switchback-streets`):
-//! drives `CatalogueSedan` (strictest steering lock), `Sedan`, and `DeliveryVan`
+//! drives `CatalogueSedan` (old save code for the sedan), `Sedan`, and `DeliveryVan`
 //! through every hairpin on Lombard St (downhill) and Vermont St (downhill & uphill)
 //! in a single continuous forward pass with zero reversals, zero wall wedges,
 //! zero flips, and all wheels grounded on the carriageway.

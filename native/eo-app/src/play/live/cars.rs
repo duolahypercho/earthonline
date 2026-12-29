@@ -47,7 +47,7 @@ fn describe(player: &eo_player::Player, cw: &CollisionWorld, key: u64, id: Strin
         })
     });
     json!({
-        "car": id, "is": car.spec.car().map(|c| c.record().replacen('/', ".", 1)), "parked": parked,
+        "car": id, "is": car.spec.car().record().replacen('/', ".", 1), "parked": parked,
         "distance_m": (car.datum(cw).distance(player.position(cw)) * 10.0).round() / 10.0, "damage": damage,
         "at": car.datum(cw).to_array().map(|v| (v * 10.0).round() / 10.0),
     })

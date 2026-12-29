@@ -13,7 +13,6 @@ impl Play {
         settings::set_crash_drive(true);
         settings::set_own_drive(true);
         settings::set_tyre_slip(true);
-        settings::set_drive_feel(true);
         Self
     }
 }

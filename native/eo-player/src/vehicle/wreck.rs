@@ -42,7 +42,7 @@ pub fn wreck_crush_m(model: TrafficModel) -> f64 {
 impl Crash {
     /// None: the dents leave the driving alone.
     pub fn of(dents: &[Dent], model: TrafficModel, spec: &VehicleSpec) -> Option<Self> {
-        let set = spec.settings.as_ref()?;
+        let set = &spec.settings;
         let behind = matches!(set.car, Car::MidEngineCoupe | Car::CityBus);
         let into_engine = |d: &&Dent| d.energy_j > 0.0 && d.inward.z.abs() > d.inward.x.abs() && (d.inward.z > 0.0) == behind;
         let crush = dents.iter().filter(into_engine).map(|d| d.depth_m).fold(0.0, f64::max);
@@ -62,7 +62,7 @@ impl Crash {
 impl Vehicle {
     /// Drive by what the car's crash record says, if it or the settings changed.
     pub(crate) fn follow_crash(&mut self, record: Option<&DamageRecord>, model: TrafficModel) {
-        let on = self.spec.settings.is_some_and(|s| s.crash_drive);
+        let on = self.spec.settings.crash_drive;
         let at = record.filter(|_| on).map(|r| (r.rev, settings::revision()));
         if at != self.crash.at {
             // (a skin of the moment, which has no energy, is no damage)

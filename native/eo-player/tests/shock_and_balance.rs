@@ -4,7 +4,7 @@
 //! steering authority.
 
 use eo_player::tuning::{FIXED_STEP_S, GRAVITY_MPS2};
-use eo_player::vehicle::{DriveShaper, VehicleConfig, VehicleModel, VehicleSpec};
+use eo_player::vehicle::{VehicleConfig, VehicleModel};
 use eo_player::world::{SurfaceMesh, TILE_SIZE_M, TileKey};
 use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Player, StepInput};
 use glam::DVec3;
@@ -383,34 +383,27 @@ fn no_30hz_lateral_or_roll_chatter_after_asymmetric_bump_and_landing() {
 
 #[test]
 fn high_speed_keyboard_steering_is_calm_and_preserves_analog_range() {
-    let spec = VehicleSpec::sedan();
-    let mut shaper = DriveShaper::new(spec.wheelbase);
-    assert_eq!(shaper.authority_at(0.0), 1.0);
-    assert!(
-        shaper.authority_at(20.0) < shaper.authority_at(12.0)
-            && shaper.authority_at(30.0) < shaper.authority_at(20.0),
-        "authority must continue decaying cleanly through highway speed"
-    );
-    assert!(
-        shaper.authority_at(30.0) <= 0.08,
-        "30 m/s authority {:.4} is too sensitive",
-        shaper.authority_at(30.0)
-    );
-
-    // A quick 0.10 s keyboard tap at 30 m/s produces a gentle lane nudge, not a swerve.
-    let mut tap_steer = 0.0;
-    for _ in 0..6 {
-        tap_steer = shaper.update(1.0, 0.0, 0.0, false, false, 30.0, FIXED_STEP_S).steer;
-    }
-    eprintln!(
-        "30 m/s keyboard: authority={:.4}, 100ms tap steer={tap_steer:.4} ({:.2} deg wheel)",
-        shaper.authority_at(30.0),
-        (tap_steer * spec.max_steer_rad).to_degrees()
-    );
-    assert!(
-        tap_steer > 0.002 && tap_steer < 0.015,
-        "100ms tap at 30 m/s gave steer={tap_steer:.4}"
-    );
+    // Exercise the production steering rack for a 100 ms key press, at the
+    // same speed throughout. Also check that a half stick gives half the turn.
+    let steer = |speed: f32, input: f64, analog: bool| {
+        let (mut p, mut w) = settled_car(Arc::new(FlatRoad), VehicleModel::Sedan, 0, DVec3::new(8.0, 0.0, 120.0));
+        let body = p.vehicles[0].body;
+        for _ in 0..6 {
+            w.physics.bodies[body].set_linvel([0.0, 0.0, speed].into(), true);
+            p.fixed_step(&mut w, &StepInput { steer: input, gamepad: analog, analog_steer: analog, ..Default::default() });
+        }
+        p.vehicles[0].controls.steer
+    };
+    let [park, slow, city, tap] = [0.0, 12.0, 20.0, 30.0].map(|speed| steer(speed, 1.0, false));
+    assert!((park - 1.0).abs() < 1e-6);
+    assert!(tap < city && city < slow && slow < park);
+    // At 30 m/s the sedan's 8 m/s² steering limit applies by the sixth tick.
+    let spec = VehicleConfig::default().spec();
+    let expected = (8.0 * spec.wheelbase).atan2(30.0_f64.powi(2)) / spec.max_steer_rad;
+    assert!((tap - expected).abs() < 1e-6 && tap <= 0.08);
+    let stick = steer(30.0, 1.0, true);
+    assert!(stick > tap && stick < 0.08);
+    assert!((steer(30.0, 0.5, true) - stick * 0.5).abs() < 1e-6);
 
     // Full physics test at 30 m/s: sustained keyboard steer stays composed and bounded.
     let (mut p, mut w) = settled_car(
@@ -456,7 +449,7 @@ fn high_speed_keyboard_steering_is_calm_and_preserves_analog_range() {
     assert!(peak_roll_deg < 3.8, "peak roll {peak_roll_deg:.2} deg");
     assert!(peak_slip_deg < 15.0, "chassis spun out: slip {peak_slip_deg:.2} deg");
 
-    // Analog steering still delivers full rack angle on fleet vehicles at 30 m/s.
+    // The full stick reaches the speed-limited rack immediately.
     let (mut p_an, mut w_an) = settled_car(
         Arc::new(FlatRoad),
         VehicleModel::Sedan,
@@ -469,10 +462,15 @@ fn high_speed_keyboard_steering_is_calm_and_preserves_analog_range() {
         &mut w_an,
         &StepInput {
             steer: 1.0,
+            gamepad: true,
             analog_steer: true,
             ..Default::default()
         },
     );
+    assert!((p_an.vehicles[0].controls.steer - stick).abs() < 1e-6);
+    // A route follower already requests an exact rack angle.
+    w_an.physics.bodies[h_an].set_linvel([0.0, 0.0, 30.0].into(), true);
+    p_an.fixed_step(&mut w_an, &StepInput { steer: 1.0, analog_steer: true, ..Default::default() });
     assert_eq!(p_an.vehicles[0].controls.steer, 1.0);
 }
 

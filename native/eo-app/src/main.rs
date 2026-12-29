@@ -1610,7 +1610,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--streetscape-verge-banks" | "--no-streetscape-verge-banks"
             | "--streetscape-paint-over" | "--no-streetscape-paint-over"
             | "--smooth-curb-step" | "--no-smooth-curb-step"
-            // (`--camera-feel`, `--no-camera-shake`; opt-in) play.rs reads them into eo-player `Player::camera_feel`
+            // (`--camera-feel`, `--no-camera-shake`; on in play) play.rs reads them into eo-player `Player::camera_feel`
             | "--camera-feel" | "--no-camera-feel" | "--camera-shake" | "--no-camera-shake"
             | "--real-time-clock" | "--no-real-time-clock"
             | "--no-live-editor"
@@ -2137,7 +2137,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --street-relief      With --one-ground: the measured ground behind a walk cut into a hill (the survey and the cooked 2 m relief of the 1 m DEM), not the inferred 1V:1.5H cut slope (opt-in; --no-street-relief: as before)\n\
     --smooth-curb-step   Smooth angled pedestrian curb traversal without jumping (opt-in; --no-smooth-curb-step)\n\
     --jump-assist        In --play: coyote time and a jump buffer on foot, a Jump still starting just after walking off a kerb or ledge and a Jump pressed just before landing starting on landing (opt-in; --no-jump-assist: as before; no effect with --connect)\n\
-    --camera-feel        In --play: the car, bicycle and boat camera trails turns, rides a spring over bumps and stops, and aims ahead by speed and steering; trauma screen shake from hard landings and vehicle impacts (opt-in; --no-camera-feel: the camera as before)\n\
+    --camera-feel        In --play: the car, bicycle and boat camera trails turns, rides a spring over bumps and stops, and aims ahead by speed and steering; trauma screen shake from hard landings and vehicle impacts (on in play; --no-camera-feel: the camera as before)\n\
     --no-camera-shake    With --camera-feel: no screen shake (a comfort choice); the lag and look-ahead stay (--camera-shake restores)\n\
     --no-real-time-clock In --play: the world clock (water, clouds, escalator steps) advances 1/60 s a frame as before, not by the real frame time\n\
     --sidewalk-blend     Automatic walkable sidewalk-to-ground blending & urban plaza stitching (opt-in; --no-sidewalk-blend)\n\
@@ -2425,18 +2425,17 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --solid-traffic      Trains, cyclists and yard fences a car can hit (opt-in, local play; --no-solid-traffic: cars pass through them, as before)\n\
     --car-tyre-slip      Tyres past their grip: less for a loaded or sliding tyre, brakes that can lock a wheel and power that can spin one where the car has no ABS or traction control (opt-in; --no-car-tyre-slip: every wheel stays at its peak, as before)\n\
     --car-own-drive     Each car's own published power, torque, gears, drag and top speed limiter (opt-in; --no-car-own-drive: a car that uses another's record has that one's, and no limiter, as before)\n\
-    --car-drive-feel    Each car's own brakes, springs, steering rack, creep and speed-sensitive stick (opt-in; --no-car-drive-feel)\n\
-    --drive-next        Every DRIVE switch on; --no-<name> turns one off again\n\
-    --car-openings      Doors, trunk and bonnet as things that open (opt-in)\n\
-    --car-pull-out      The scripted pull-out of a driver (opt-in)\n\
-    --newest-cars       Only cars whose profile gives them a street share drive and park (opt-in)\n\
-    --car-head-motion   The driver's head moves with the car (opt-in)\n\
-    --car-eye-flow      First person goes through the door into the seat (opt-in)\n\
-    --car-hud           The HUD while driving (with --play-hud; opt-in)\n\
-    --car-lights        The driver's lamp switch and indicators (opt-in)\n\
-    --car-sound         The player's car synthesised; N sounds the horn (opt-in)\n\
-    --seated-light      The windows' light on people in cars (opt-in)\n\
-    --vehicle-check     A car that fails its profile check is not entered (opt-in)\n\
+    --drive-next        Enable the play driving features in other modes. --no-<name> disables one.\n\
+    --car-openings      Doors, trunk and bonnet as things that open (on in play)\n\
+    --car-pull-out      The scripted pull-out of a driver (on in play)\n\
+    --newest-cars       Only cars whose profile gives them a street share drive and park (on in play)\n\
+    --car-head-motion   The driver's head moves with the car (on in play)\n\
+    --car-eye-flow      First person goes through the door into the seat (on in play)\n\
+    --car-hud           The HUD while driving (on in play)\n\
+    --car-lights        The driver's lamp switch and indicators (on in play)\n\
+    --car-sound         The player's car synthesised; N sounds the horn (on in play)\n\
+    --seated-light      The windows' light on people in cars (on in play)\n\
+    --vehicle-check     A car that fails its profile check is not entered (on in play)\n\
     --car-wear           The fleet bodies' baked masks in the car shader: their occlusion on the near cars, faded out over the finest level's range (opt-in; needs the masks fetched; --no-car-wear: as before)\n\
     --car-decals         The cars' stickers in the car shader: plate registration stickers, old SF permits, toll tags, clean-air decals, bumper stickers, taxi and van liveries (on in --play/--play-look, opt-in elsewhere; needs the sticker atlas fetched; --no-car-decals: as before)\n\
     --car-surfaces       Leather, cloth, plastic, rubber, carbon, wood and brushed metal inside and on the trim take their grain from external/vehicle-surfaces, true to size, within a few metres (on in --play/--play-look, opt-in elsewhere; with --car-materials; --no-car-surfaces: as before)\n\

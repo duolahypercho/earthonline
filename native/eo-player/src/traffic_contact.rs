@@ -75,7 +75,7 @@ impl TrafficModel {
     /// The settings it drives by.
     pub fn car(self) -> Car {
         match self {
-            Self::Road(model) => model.car().unwrap_or(Car::Sedan),
+            Self::Road(model) => model.car(),
             Self::Wagon => Car::Wagon,
             Self::Coupe => Car::Coupe,
             Self::MidEngineCoupe => Car::MidEngineCoupe,
@@ -482,7 +482,7 @@ impl ContactTraffic {
     #[cfg(test)]
     pub(crate) fn set_crash_drive(&mut self, on: bool) {
         for d in self.drivers.values_mut() {
-            d.car.spec.settings.as_mut().expect("traffic has settings").crash_drive = on;
+            d.car.spec.settings.crash_drive = on;
         }
     }
 

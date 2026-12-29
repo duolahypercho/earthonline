@@ -29,6 +29,7 @@ pub mod button {
     /// Two-bit interactive elevator floor tap (`0` = none, `1..=3` = floor 1..3).
     pub const LIFT_FLOOR_LO: u16 = 4096;
     pub const LIFT_FLOOR_HI: u16 = 8192;
+    pub const GAMEPAD: u16 = 16384;
     pub const LIFT_FLOOR_MASK: u16 = LIFT_FLOOR_LO | LIFT_FLOOR_HI;
     /// The taps (act on one step; a stood-in input drops them).
     pub const TAPS: u16 = JUMP | VEHICLE_TOGGLE | INTERACT | SHIFT_DIRECTION | LIFT_FLOOR_MASK;
@@ -75,6 +76,7 @@ impl NetInput {
             (s.shift_direction, button::SHIFT_DIRECTION),
             (s.vehicle_toggle, button::VEHICLE_TOGGLE),
             (s.analog_steer, button::ANALOG_STEER),
+            (s.gamepad, button::GAMEPAD),
             (s.handbrake, button::HANDBRAKE),
             (s.look_behind, button::LOOK_BEHIND),
             (s.interact, button::INTERACT),
@@ -104,6 +106,7 @@ impl NetInput {
             brake: self.brake as f64 / 255.0,
             steer: self.steer as f64 / 127.0,
             analog_steer: b(button::ANALOG_STEER),
+            gamepad: b(button::GAMEPAD),
             handbrake: b(button::HANDBRAKE),
             look_behind: b(button::LOOK_BEHIND),
             interact: b(button::INTERACT),
@@ -450,12 +453,12 @@ mod tests {
 
     #[test]
     fn inputs_round_trip_and_quantise_exactly() {
-        let s = StepInput { move_x: -1.0, move_y: 1.0, sprint: true, shift_direction: true, throttle: 0.5, steer: 0.3, ..Default::default() };
+        let s = StepInput { move_x: -1.0, move_y: 1.0, sprint: true, shift_direction: true, gamepad: true, throttle: 0.5, steer: 0.3, ..Default::default() };
         let q = NetInput::quantize(&s, -2.5);
         let back = q.step_input();
         assert_eq!(back.move_x, -1.0);
         assert_eq!(back.move_y, 1.0);
-        assert!(back.sprint && back.shift_direction);
+        assert!(back.sprint && back.shift_direction && back.gamepad);
         assert!(!NetInput { buttons: q.buttons & !button::TAPS, ..q }.step_input().shift_direction);
         assert_eq!(NetInput::quantize(&back, q.yaw()), q, "quantising a dequantised input is the identity");
         let mut p = InputPacket { ack_snapshot: 9, correction_applied: 2, check: Some(Check { seq: 41, pos_mm: [-1, 2, 3_000_000], driving: true }), first_seq: 40, inputs: vec![], ping_ms: 65530 };

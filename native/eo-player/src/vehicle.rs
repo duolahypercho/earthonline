@@ -1,7 +1,6 @@
 //! Four-wheel rigid-body vehicles on the fixed simulation clock.
 //! Fleet vehicles use axle-specific suspension, Ackermann steering, geared
-//! engine torque and load-limited tire impulses. The catalogue sedan retains
-//! its original drive envelope, rack steering and Rapier side friction.
+//! engine torque and load-limited tire impulses.
 
 mod body;
 mod fleet;
@@ -32,8 +31,7 @@ use crate::world::{CollisionWorld, layer};
 #[derive(Clone, Copy, Debug)]
 pub struct VehicleSpec {
     pub config: VehicleConfig,
-    /// What it drives by. The catalogue sedan has none.
-    pub(crate) settings: Option<settings::Settings>,
+    pub(crate) settings: settings::Settings,
     /// The mass centre and inertia are the drawn body's (traffic), not the reference body's.
     pub(crate) mass_follows_body: bool,
     pub com_offset_z: f64,
@@ -58,22 +56,12 @@ pub struct VehicleSpec {
     pub rolling_resistance_n: f64,
     pub aero_factor: f64,
     pub engine_brake_force_n: f64,
-    pub top_speed_mps: f64,
-    pub reverse_top_speed_mps: f64,
-    /// After the arcade scale and the 8 m/s^2 traction ceiling.
-    pub peak_tractive_force_n: f64,
     pub engine_power_w: f64,
-    pub corner_speed_mps: f64,
-    pub reverse_tractive_force_n: f64,
     pub service_brake_decel_mps2: f64,
-    pub tractive_scale: f64,
-    pub braking_scale: f64,
-    pub fade_exponent: f64,
     pub tyre_friction: f64,
     pub suspension_stiffness: f64,
     pub suspension_compression: f64,
     pub suspension_relaxation: f64,
-    pub handbrake_decel_mps2: f64,
     pub max_suspension_force: f64,
     pub max_suspension_travel: f64,
     pub max_steer_rad: f64,
@@ -81,58 +69,7 @@ pub struct VehicleSpec {
 
 impl VehicleSpec {
     pub fn sedan() -> Self {
-        // vehicle-catalogue.js `sedan`, class `car` dynamics; arcade-handling.js.
-        let mass: f64 = 1600.0;
-        // CLASS_DRIVING_DYNAMICS.car: peakTractiveAccelMps2 5.6, reverseAccelFraction 0.45;
-        // the power is solved from the 60 m/s top speed (`vehicleDrivingDynamics`).
-        let base_peak = mass * 5.6;
-        let base_power = 99247.38180000002;
-        let tractive_scale = 2.0;
-        let accel_ceiling = 8.0; // traffic-vehicle-physics.js maximumAccelerationMps2 for a car
-        let peak = (base_peak * tractive_scale).min(mass * accel_ceiling * tractive_scale);
-        let power = base_power * tractive_scale;
-        Self {
-            config: VehicleConfig::default(), settings: None, mass_follows_body: false, com_offset_z: 0.0,
-            length: 4.85,
-            width: 1.84,
-            height: 1.45,
-            wheelbase: 2.82,
-            track_front: 1.58,
-            track_rear: 1.57,
-            wheel_radius: 0.34,
-            front_axle_z: 1.465,
-            rear_axle_z: -1.355,
-            sill_y: 0.205,
-            mass_kg: mass,
-            curb_mass_kg: mass,
-            curb_front_share: 0.5,
-            front_torque_share: 0.0,
-            com_offset_y: -0.1885,
-            yaw_inertia: 2798.4424,
-            pitch_inertia: 2733.333333333333,
-            roll_inertia: 585.3973333333334,
-            rolling_resistance_n: 203.97832,
-            aero_factor: 0.402817975,
-            engine_brake_force_n: 1840.0,
-            top_speed_mps: 60.0,
-            reverse_top_speed_mps: 11.0,
-            peak_tractive_force_n: peak,
-            engine_power_w: power,
-            corner_speed_mps: power / peak,
-            reverse_tractive_force_n: (base_peak * 0.45 * tractive_scale).min(mass * accel_ceiling * tractive_scale),
-            service_brake_decel_mps2: 9.5,
-            tractive_scale,
-            braking_scale: 1.6,
-            fade_exponent: 4.0,
-            tyre_friction: 1.3,
-            suspension_stiffness: 21.0,
-            suspension_compression: 2.55,
-            suspension_relaxation: 4.0,
-            handbrake_decel_mps2: 4.2,
-            max_suspension_force: 120000.0,
-            max_suspension_travel: 0.3,
-            max_steer_rad: 0.5,
-        }
+        VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }.spec()
     }
 
     /// Design gap `max(0.24, min(0.46, r * 0.94))`.
@@ -155,14 +92,13 @@ impl VehicleSpec {
         )
     }
 
-    /// What the car drives by, for a live edit of it. The catalogue sedan has none.
-    pub fn car(&self) -> Option<settings::Car> {
-        self.settings.as_ref().map(|s| s.car)
+    /// The record used for live mechanical adjustments.
+    pub fn car(&self) -> settings::Car {
+        self.settings.car
     }
 
-    /// The engine's rated speed by what it drives by, rpm: where the dials' red starts.
-    pub fn rated_rpm(&self) -> Option<f64> {
-        self.settings.as_ref().map(|s| s.rated_rpm)
+    pub fn rated_rpm(&self) -> f64 {
+        self.settings.rated_rpm
     }
 
     /// One front or rear wheel's load at rest on level ground, N.
@@ -183,9 +119,6 @@ impl VehicleSpec {
             friction_slip: self.tyre_friction as f32,
             max_suspension_force: self.max_suspension_force as f32,
         };
-        if self.settings.is_none() {
-            return (wheel, self.suspension_free_length());
-        }
         // Rapier expresses stiffness relative to chassis mass. A payload
         // must compress the same spring, not make it stiffer.
         let curb_fraction = self.curb_mass_kg / self.mass_kg;
@@ -236,22 +169,12 @@ impl VehicleSpec {
         (datum + rot * (DVec3::Y * (self.height / 2.0)), rot)
     }
 
-    /// `vehicleTractiveForceN` x the arcade power fade.
+    /// The engine's available force at the tread.
     pub fn tractive_force(&self, speed: f64, reverse: bool) -> f64 {
-        if let Some(engine) = &self.settings {
-            return engine.wheel_force(speed, self.wheel_radius, reverse);
-        }
-        let s = speed.abs();
-        if reverse {
-            return if s >= self.reverse_top_speed_mps { 0.0 } else { self.reverse_tractive_force_n };
-        }
-        let f = if s <= self.corner_speed_mps { self.peak_tractive_force_n } else { self.engine_power_w / s };
-        let share = (s / self.top_speed_mps).min(1.0);
-        let fade = if self.tractive_scale > 1.0 { 1.0 - (1.0 - 1.0 / self.tractive_scale) * share.powf(self.fade_exponent) } else { 1.0 };
-        f * fade
+        self.settings.wheel_force(speed, self.wheel_radius, reverse)
     }
 
-    /// `vehicleResistanceForceN`.
+    /// Resistance at the wheels, in newtons.
     pub fn resistance_force(&self, speed: f64, throttle: f64) -> f64 {
         let s = speed.abs();
         let creep = 0.5;
@@ -259,31 +182,11 @@ impl VehicleSpec {
         let engine_brake = if throttle.abs() > 0.02 { 0.0 } else { ((s - creep) / 3.0).clamp(0.0, 1.0) };
         self.rolling_resistance_n * ramp + self.aero_factor * s * s + self.engine_brake_force_n * engine_brake
     }
-
-    pub fn max_brake_impulse_per_wheel(&self) -> f64 {
-        self.mass_kg * self.service_brake_decel_mps2 * self.braking_scale * tuning::FIXED_STEP_S / 4.0
-    }
-    pub fn handbrake_impulse_per_rear_wheel(&self) -> f64 {
-        self.mass_kg * self.handbrake_decel_mps2 * tuning::FIXED_STEP_S / 2.0
-    }
 }
 
-/// `DRIVE_FEEL` steering authority and keyboard shaping parameters.
+/// Steering authority and keyboard shaping parameters.
 pub mod feel {
     pub const LATERAL_ACCEL_TARGET_MPS2: f64 = 7.5;
-    pub const MAX_STEER_ANGLE_RAD: f64 = 0.5;
-    pub const AUTHORITY_HOLD_SPEED_MPS: f64 = 34.0;
-    pub const MIN_STEER_AUTHORITY: f64 = 0.06;
-    pub const STEER_RISE_SECONDS: f64 = 0.28;
-    pub const STEER_RELEASE_SECONDS: f64 = 0.17;
-    /// Extra rise-time factor applied smoothly up to `STEER_SPEED_RAMP_REF_MPS`
-    /// so highway keyboard inputs steer calmly while parking stays responsive.
-    pub const STEER_SPEED_RAMP_GAIN: f64 = 0.65;
-    pub const STEER_SPEED_RAMP_REF_MPS: f64 = 25.0;
-    /// Subtle progressive curve on keyboard normalized steering so brief taps
-    /// produce gentle lane adjustments rather than abrupt swerves.
-    pub const STEER_KEYBOARD_EXPONENT: f64 = 1.35;
-    /// Speeds of the two side accelerations a car's settings limit keyboard steering to.
     /// A stick's full deflection over what a held key asks for, in side acceleration.
     pub const ANALOG_LATERAL_SHARE: f64 = 1.2;
     pub const KEYBOARD_CITY_SPEED_MPS: f64 = 50.0 / 3.6;
@@ -314,66 +217,7 @@ impl DriveShaper {
         Self { wheelbase, steer_normalized: 0.0 }
     }
 
-    pub fn authority_floor(&self) -> f64 {
-        use feel::*;
-        let held = (LATERAL_ACCEL_TARGET_MPS2 * self.wheelbase) / (AUTHORITY_HOLD_SPEED_MPS * AUTHORITY_HOLD_SPEED_MPS * MAX_STEER_ANGLE_RAD);
-        MIN_STEER_AUTHORITY.clamp(0.0, 1.0).max(held).clamp(0.0, 1.0)
-    }
-
-    /// `steerAuthorityAtSpeed`.
-    pub fn authority_at(&self, speed: f64) -> f64 {
-        use feel::*;
-        let s = speed.abs();
-        if !(s > 1e-3) {
-            return 1.0;
-        }
-        ((LATERAL_ACCEL_TARGET_MPS2 * self.wheelbase) / (s * s * MAX_STEER_ANGLE_RAD)).clamp(self.authority_floor(), 1.0)
-    }
-
-    /// `steerRampSeconds`: (rise, release) at rest.
-    pub fn ramp_seconds(&self) -> (f64, f64) {
-        use feel::*;
-        let scale = (self.wheelbase / STEER_RACK_REFERENCE_WHEELBASE_M).powf(STEER_RACK_WHEELBASE_EXPONENT);
-        (STEER_RISE_SECONDS * scale, STEER_RELEASE_SECONDS * scale)
-    }
-
-    /// Speed-scaled `(rise, release)` seconds for keyboard steering.
-    pub fn ramp_seconds_at(&self, speed: f64) -> (f64, f64) {
-        use feel::*;
-        let (base_rise, release) = self.ramp_seconds();
-        let speed_factor = (speed.abs() / STEER_SPEED_RAMP_REF_MPS).clamp(0.0, 1.0);
-        (base_rise * (1.0 + STEER_SPEED_RAMP_GAIN * speed_factor), release)
-    }
-
-    pub fn update(&mut self, steer_in: f64, throttle_in: f64, brake_in: f64, handbrake: bool, analog: bool, speed: f64, delta: f64) -> Controls {
-        let dt = delta.clamp(0.0, feel::MAX_DELTA_SECONDS);
-        let steer_input = steer_in.clamp(-1.0, 1.0);
-        let (rise, release) = self.ramp_seconds_at(speed);
-        let analog = analog || (steer_input != 0.0 && steer_input.abs() < 0.999);
-        if analog {
-            self.steer_normalized = steer_input;
-        } else if steer_input != 0.0 {
-            let crossing = self.steer_normalized != 0.0 && steer_input.signum() != self.steer_normalized.signum();
-            let rate = if crossing { 1.0 / release } else { 1.0 / rise };
-            let step = rate * dt;
-            self.steer_normalized = if self.steer_normalized < steer_input { steer_input.min(self.steer_normalized + step) } else { steer_input.max(self.steer_normalized - step) };
-        } else {
-            let step = dt / release;
-            self.steer_normalized = if self.steer_normalized > 0.0 { (self.steer_normalized - step).max(0.0) } else { (self.steer_normalized + step).min(0.0) };
-        }
-        self.steer_normalized = self.steer_normalized.clamp(-1.0, 1.0);
-        let shaped = if analog {
-            self.steer_normalized
-        } else {
-            self.steer_normalized.signum() * self.steer_normalized.abs().powf(feel::STEER_KEYBOARD_EXPONENT)
-        };
-        let steer = (shaped * self.authority_at(speed)).clamp(-1.0, 1.0);
-        let brake = brake_in.clamp(0.0, 1.0);
-        let throttle = if brake > 0.0 { 0.0 } else { throttle_in.clamp(0.0, 1.0) };
-        Controls { throttle, brake, steer, handbrake }
-    }
-
-    /// Linear keyboard ramp for cars with settings: crisp parking taps, paired with the
+    /// Linear keyboard ramp for crisp parking taps, paired with the
     /// horizontal-speed curvature limit in [`Vehicle::pre_step_with_weather`]
     /// (`a = v² tan(rack) / L`), so they are quick at low speed and planted at speed.
     /// `seconds`: centre to full, full to centre, and, on an opposite keypress, across the
@@ -420,14 +264,14 @@ pub struct Vehicle {
     pub controller: DynamicRayCastVehicleController,
     pub shaper: DriveShaper,
     pub controls: Controls,
-    /// The last step's wheels, in [`DRIVEN`]'s order. Their slip carries into the next.
+    /// The last step's wheels, in front-left, front-right, rear-left, rear-right order. Their slip carries into the next.
     wheels: [WheelTelemetry; 4],
     crash: wreck::Read,
-    /// Steps at full throttle without getting anywhere (tires.rs, `drive_feel`).
+    /// Steps at full throttle without getting anywhere (tires.rs).
     stalled: u16,
-    /// (`drive_feel`) The engine speed a driver hears and reads, following [`Self::engine_rpm`].
+    /// The engine speed a driver hears and reads, following [`Self::engine_rpm`].
     revs: f64,
-    /// (`drive_feel`) A pad's brake trigger, held at rest, has chosen reverse: the triggers have
+    /// A pad's brake trigger, held at rest, has chosen reverse: the triggers have
     /// changed places; and how long the one that now brakes has been held there, s.
     pad_reverse: bool,
     pad_hold: f64,
@@ -470,8 +314,6 @@ const REVS_PER_S: f64 = 9000.0;
 /// A converter's stall speed above idle, over the car's `idle_rpm` lift.
 const CONVERTER_STALL: f64 = 1.4;
 
-/// Wheel roles in catalogue order: front-left, front-right, rear-left, rear-right.
-pub const DRIVEN: [bool; 4] = [false, false, true, true];
 
 /// Corner rounding radius (metres) for vehicle chassis colliders so tapered
 /// bumper corners do not catch on empty square brick corners.
@@ -589,7 +431,7 @@ impl Vehicle {
             // `set_state` cannot restore on rebuilt network clients; with well-damped
             // shocks a settled fleet chassis falls below the sleep drift threshold,
             // causing `time_since_can_sleep` to diverge between server and client.
-            .can_sleep(spec.settings.is_none())
+            .can_sleep(false)
             .additional_mass_properties(spec.mass_properties())
             .build();
         let body = world.physics.insert_body(body);
@@ -683,26 +525,28 @@ impl Vehicle {
 
     /// Its front tyre's section width, m.
     pub fn car_width_tyre_m(&self) -> f64 {
-        self.spec.settings.as_ref().map_or(0.215, |s| s.front_tyre_width_m)
+        self.spec.settings.front_tyre_width_m
     }
 
     /// What the car is doing after its last step.
     pub fn telemetry(&self, world: &CollisionWorld) -> Telemetry {
         let speed_mps = self.forward_speed(world);
         let t = self.transmission;
-        let feel = self.spec.settings.as_ref().is_some_and(|s| s.drive_feel);
-        Telemetry { speed_mps, engine_rpm: if feel && self.revs > 0.0 && !self.is_flooded() { self.revs } else { self.engine_rpm(speed_mps) }, reverse: t.reverse_selected, gear: t.gear, shifting: t.shift_left > 0, wheels: self.wheels }
+        Telemetry { speed_mps, engine_rpm: if self.revs > 0.0 && !self.is_flooded() { self.revs } else { self.engine_rpm(speed_mps) }, reverse: t.reverse_selected, gear: t.gear, shifting: t.shift_left > 0, wheels: self.wheels }
     }
 
     /// The engine's speed at this road speed, idling where the gear would turn it slower.
     fn engine_rpm(&self, speed: f64) -> f64 {
-        let Some(engine) = self.spec.settings.as_ref().filter(|_| !self.is_flooded()) else { return 0.0 };
+        if self.is_flooded() {
+            return 0.0;
+        }
+        let engine = &self.spec.settings;
         let demand = if self.controls.handbrake { 0.0 } else { self.controls.throttle.abs() };
         let turbine = engine.engaged_rpm(speed + self.driven_slip(), self.spec.wheel_radius, self.transmission);
         let [idle, lift] = engine.idle_rpm;
-        // (`drive_feel`) pulling away, an automatic's converter slips: the engine runs toward its
+        // Pulling away, an automatic's converter slips: the engine runs toward its
         // stall speed and the gearbox side catches it up. Above first gear it is locked.
-        if engine.drive_feel && engine.automatic && (self.transmission.gear == 0 || self.transmission.reverse_selected) {
+        if engine.automatic && (self.transmission.gear == 0 || self.transmission.reverse_selected) {
             let stall = idle + CONVERTER_STALL * lift * demand;
             return (turbine.powi(3) + stall.powi(3)).cbrt();
         }
@@ -722,9 +566,7 @@ impl Vehicle {
         if velocity.length() <= feel::MAX_RANGE_SHIFT_SPEED_MPS as f32 {
             self.transmission.reverse_selected = !self.transmission.reverse_selected;
             self.transmission.gear = 0;
-            if let Some(drive) = &self.spec.settings {
-                self.transmission.shift_left = drive.shift_ticks;
-            }
+            self.transmission.shift_left = self.spec.settings.shift_ticks;
         }
     }
 
@@ -749,13 +591,9 @@ impl Vehicle {
         }
     }
 
-    /// (`drive_feel`) A pad's two triggers as (throttle, brake): the brake held at rest selects
+    /// A pad's two triggers as (throttle, brake): the brake held at rest selects
     /// reverse and is then the throttle backwards, the other one the brake; and back the same way.
-    /// Without the switch, as they are.
     pub(crate) fn pad_pedals(&mut self, world: &CollisionWorld, throttle: f64, brake: f64) -> (f64, f64) {
-        if !self.spec.settings.as_ref().is_some_and(|s| s.drive_feel) {
-            return (throttle, brake);
-        }
         self.pad_reverse &= self.reverse_selected();
         if self.pad_reverse && self.forward_speed(world) > PAD_PACE_MPS {
             // rolling forward (shoved, or down a hill) with reverse still chosen: the brake is a
@@ -807,6 +645,22 @@ impl Vehicle {
         world.physics.detect_collisions(&(), &());
     }
 
+    /// Map full keyboard or stick deflection to the usable fraction of the rack.
+    /// Horizontal speed keeps a slide from restoring full lock.
+    pub(crate) fn steering_limit(&self, world: &CollisionWorld, stick: bool) -> f64 {
+        use feel::*;
+        const CITY_SPEED_SQ: f64 = KEYBOARD_CITY_SPEED_MPS * KEYBOARD_CITY_SPEED_MPS;
+        const HIGHWAY_SPEED_SQ: f64 = KEYBOARD_HIGHWAY_SPEED_MPS * KEYBOARD_HIGHWAY_SPEED_MPS;
+        let v = world.physics.bodies[self.body].linvel();
+        let speed_sq = f64::from(v.x).powi(2) + f64::from(v.z).powi(2);
+        let blend = ((speed_sq - CITY_SPEED_SQ) / (HIGHWAY_SPEED_SQ - CITY_SPEED_SQ)).clamp(0.0, 1.0);
+        let [city, highway] = self.spec.settings.steer_accel_mps2;
+        let lateral = city + (highway - city) * blend;
+        let lateral = if stick { lateral * ANALOG_LATERAL_SHARE } else { lateral };
+        let rack_limit = (lateral * self.spec.wheelbase).atan2(speed_sq);
+        (rack_limit / self.spec.max_steer_rad).min(1.0)
+    }
+
     /// Submit this step's controls and run the wheel solve (before the world step),
     /// using dry calm road conditions.
     pub fn pre_step(&mut self, world: &mut CollisionWorld, steer_in: f64, throttle_in: f64, brake_in: f64, handbrake: bool, analog: bool) {
@@ -831,120 +685,28 @@ impl Vehicle {
         self.follow_settings(world);
         let speed = self.forward_speed(world);
         let dt = tuning::FIXED_STEP_S;
-        let mut c = if let Some(set) = &self.spec.settings {
-            self.shaper.update_road_rack(set.steer_s, steer_in, throttle_in, brake_in, handbrake, analog, dt)
-        } else {
-            self.shaper.update(steer_in, throttle_in, brake_in, handbrake, analog, speed, dt)
-        };
+        let set = &self.spec.settings;
+        let mut c = self.shaper.update_road_rack(set.steer_s, steer_in, throttle_in, brake_in, handbrake, analog, dt);
         if self.transmission.reverse_selected {
             c.throttle = -c.throttle;
         }
-        if let Some(set) = self.spec.settings.as_ref().filter(|_| c.steer != 0.0) {
-            // Limit the rack angle using a = v² tan(angle) / wheelbase.
-            // Use horizontal speed so a slide cannot restore full lock.
-            use feel::*;
-            const CITY_SPEED_SQ: f64 = KEYBOARD_CITY_SPEED_MPS * KEYBOARD_CITY_SPEED_MPS;
-            const HIGHWAY_SPEED_SQ: f64 = KEYBOARD_HIGHWAY_SPEED_MPS * KEYBOARD_HIGHWAY_SPEED_MPS;
+        if c.steer != 0.0 {
+            if !analog {
+                c.steer *= self.steering_limit(world, false);
+            }
             let v = world.physics.bodies[self.body].linvel();
             let speed_sq = f64::from(v.x).powi(2) + f64::from(v.z).powi(2);
-            // (`drive_feel`) a stick is speed-sensitive too: its whole travel maps onto what the
-            // tyres can use at this speed, so it stays proportional.
-            if !analog || set.drive_feel {
-                let blend = ((speed_sq - CITY_SPEED_SQ) / (HIGHWAY_SPEED_SQ - CITY_SPEED_SQ)).clamp(0.0, 1.0);
-                let [city, highway] = set.steer_accel_mps2;
-                let lateral = city + (highway - city) * blend;
-                let lateral = if analog { lateral * ANALOG_LATERAL_SHARE } else { lateral };
-                let rack_limit = (lateral * self.spec.wheelbase).atan2(speed_sq);
-                c.steer *= (rack_limit / self.spec.max_steer_rad).min(1.0);
-            }
             c.steer *= set.steering_curve.at(speed_sq.sqrt());
         }
         self.controls = c;
-        if (self.spec.settings.is_some() || world.water_motion.is_some()) && self.displace_water(world) {
+        if self.displace_water(world) {
             c.throttle = 0.0;
         }
-        if self.spec.settings.is_some() {
-            self.traction_w = 0.;
-            self.road_step(world, c, weather, speed);
-            let target = self.engine_rpm(speed);
-            let most = REVS_PER_S * dt;
-            self.revs = if self.revs > 0.0 { self.revs + ((target - self.revs) * (dt / REVS_S).min(1.0)).clamp(-most, most) } else { target };
-            return;
-        }
-        let s = &self.spec;
-        let demand = if c.handbrake { 0.0 } else { c.throttle };
-        let reverse = demand < 0.0;
-        let tractive = if demand.abs() < 1e-6 { 0.0 } else { s.tractive_force(speed, reverse) * demand.abs() };
-        let resistance = s.resistance_force(speed, demand);
-        let resistance_per_wheel = resistance * dt / 4.0;
-        let service = c.brake * s.max_brake_impulse_per_wheel();
-        let front = resistance_per_wheel + service;
-        let rear = if c.handbrake { resistance_per_wheel + service.max(s.handbrake_impulse_per_rear_wheel()) } else { front };
-        // Per driven wheel: half the tractive force, netted against that wheel's brake.
-        let engine_per_wheel = (if reverse { -tractive } else { tractive }) / 2.0;
-        let drive_impulse = engine_per_wheel * dt;
-        let steer = (c.steer * s.max_steer_rad) as f32;
-        // A SLEEPING CHASSIS MUST NOT BE DRIVEN (catalogue-vehicle-controller.js
-        // `preStep`): the wheel solve would bank velocity on a body the solver
-        // no longer integrates. An undemanded sleeping car is left alone; the
-        // first frame of demand wakes it.
-        let demanded = c.throttle.abs() > 0.0 || c.brake > 0.0 || steer != 0.0;
-        if demanded {
-            world.physics.bodies[self.body].wake_up(true);
-        } else if world.physics.bodies[self.body].is_sleeping() {
-            return;
-        }
-        let dry_calm = weather.is_dry_calm();
-        let (pos, rot) = self.pose(world);
-        let vel = {
-            let v = world.physics.bodies[self.body].linvel();
-            DVec3::new(v.x as f64, v.y as f64, v.z as f64)
-        };
-        let speed_mag = vel.x.hypot(vel.z);
-        for (i, w) in self.controller.wheels_mut().iter_mut().enumerate() {
-            w.steering = if i < 2 { steer } else { 0.0 };
-            let mut extra_drag_imp = 0.0;
-            if dry_calm {
-                w.friction_slip = s.tyre_friction as f32;
-                w.side_friction_stiffness = 1.0;
-            } else {
-                let cp = w.chassis_connection_point_cs;
-                let wp = pos + rot * DVec3::new(cp.x as f64, cp.y as f64, cp.z as f64);
-                let pud = weather.puddle_depth_at(wp.x, wp.z);
-                let (grip_s, lat_s) = weather.tyre_grip_at_depth(speed_mag, pud);
-                w.friction_slip = (s.tyre_friction * grip_s) as f32;
-                w.side_friction_stiffness = lat_s as f32;
-                if w.raycast_info().is_in_contact {
-                    extra_drag_imp = weather.wheel_puddle_drag_n(speed_mag, pud) * dt;
-                }
-            }
-            if DRIVEN[i] {
-                let brake = if i < 2 { front } else { rear };
-                let driven_engine = drive_impulse.signum() * (drive_impulse.abs() - brake).max(0.0) / dt;
-                let driven_brake = (brake - drive_impulse.abs()).max(0.0);
-                w.engine_force = driven_engine as f32;
-                w.brake = (driven_brake + extra_drag_imp) as f32;
-            } else {
-                w.engine_force = 0.0;
-                w.brake = (if i < 2 { front } else { rear } + extra_drag_imp) as f32;
-            }
-        }
-        if !dry_calm {
-            let fwd = rot * DVec3::Z;
-            let f_wind = weather.vehicle_wind_force_n(vel, fwd, s.width, s.height, s.length);
-            if f_wind.length_squared() > 1e-6 {
-                let imp = f_wind * dt;
-                world.physics.bodies[self.body].apply_impulse(Vector::new(imp.x as f32, 0.0, imp.z as f32), false);
-            }
-        }
-        let filter = QueryFilter::default()
-            .groups(InteractionGroups::new(layer::VEHICLE, layer::WORLD | layer::STREET, InteractionTestMode::And))
-            .predicate(&crate::world::wheel_supports_contact)
-            .exclude_rigid_body(self.body);
-        let p = &mut world.physics;
-        let queries = p.broad_phase.as_query_pipeline_mut(p.narrow_phase.query_dispatcher(), &mut p.bodies, &mut p.colliders, filter);
-        self.controller.update_vehicle(dt as f32, queries);
-        self.hold_brakes(world, c, weather);
+        self.traction_w = 0.;
+        self.road_step(world, c, weather, speed);
+        let target = self.engine_rpm(speed);
+        let most = REVS_PER_S * dt;
+        self.revs = if self.revs > 0.0 { self.revs + ((target - self.revs) * (dt / REVS_S).min(1.0)).clamp(-most, most) } else { target };
     }
 
     /// No driver: brakes on, no drive (a parked car).

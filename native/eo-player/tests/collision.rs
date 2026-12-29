@@ -10,6 +10,7 @@
 //!   wheels; entering and leaving the car.
 
 use eo_player::routes::{self, DrivePilot, WalkPilot};
+use eo_player::vehicle::VehicleModel;
 use eo_player::world::{self, BuildingSet, CollisionWorld, ElevationGround, Footprint, GroundProvider, SurfaceMesh, TileKey};
 use eo_player::{Mode, Player, StepInput};
 use glam::DVec3;
@@ -86,9 +87,23 @@ fn climbs_a_kerb_and_is_stopped_by_a_wall() {
 
 #[test]
 fn a_car_settles_at_its_datum_accelerates_and_brakes_on_the_flat() {
+    // Keep the two-second sprint and the high-speed brake check on a car
+    // with enough power to make that sprint through the geared driveline.
+    flat_road_stop(VehicleModel::LocalCoupe, 120);
+}
+
+#[test]
+fn the_default_sedan_settles_accelerates_and_brakes_on_the_flat() {
+    let model = VehicleModel::default();
+    assert_eq!(model, VehicleModel::Sedan);
+    flat_road_stop(model, 180);
+}
+
+fn flat_road_stop(model: VehicleModel, throttle_steps: usize) {
     let mut world = CollisionWorld::new(Arc::new(KerbStreet { curb_m: 0.15 }), Arc::new(BuildingSet::empty()), 1);
     world.load_blocking(DVec3::new(-60.0, 0.0, 0.0), 150.0);
     let mut player = Player::new(DVec3::new(-60.0, 0.0, 3.0), 0.0);
+    player.spawn_config.model = model;
     player.spawn_vehicle(&mut world, -60.0, 0.0, 0.0);
     for _ in 0..120 {
         player.fixed_step(&mut world, &StepInput::default());
@@ -100,11 +115,12 @@ fn a_car_settles_at_its_datum_accelerates_and_brakes_on_the_flat() {
     assert!(world.physics.quarantine().bodies().is_empty());
     player.fixed_step(&mut world, &StepInput { vehicle_toggle: true, ..Default::default() });
     assert_eq!(player.mode, Mode::Driving(0));
-    for _ in 0..120 {
+    for _ in 0..throttle_steps {
         player.fixed_step(&mut world, &StepInput { throttle: 1.0, ..Default::default() });
     }
     let speed = player.vehicles[0].forward_speed(&world);
-    assert!(speed > 10.0, "2 s of full throttle reached only {speed:.2} m/s");
+    let seconds = throttle_steps / 60;
+    assert!(speed > 10.0, "{seconds} s of full throttle reached only {speed:.2} m/s");
     let z0 = player.vehicles[0].datum(&world).z;
     let mut steps = 0;
     while player.vehicles[0].forward_speed(&world) > 0.3 && steps < 600 {
@@ -112,7 +128,7 @@ fn a_car_settles_at_its_datum_accelerates_and_brakes_on_the_flat() {
         steps += 1;
     }
     let stop = player.vehicles[0].datum(&world).z - z0;
-    println!("0 -> {speed:.2} m/s in 2 s; stopped in {stop:.1} m ({steps} steps)");
+    println!("0 -> {speed:.2} m/s in {seconds} s; stopped in {stop:.1} m ({steps} steps)");
     assert!(steps < 600 && stop < speed * speed / (2.0 * 6.0), "braking from {speed:.2} m/s took {stop:.1} m");
 }
 

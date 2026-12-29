@@ -111,20 +111,14 @@ fn turning_of(spec: VehicleSpec, fps: f64) -> f64 {
         }
     }
     let across = 0.5 * ((hi.x - lo.x) + (hi.z - lo.z));
-    (across + p.vehicles[0].spec.car().map_or(0.2, |c| settings::of(c).front_tyre_width_m)) / 0.3048
+    (across + p.vehicles[0].car_width_tyre_m()) / 0.3048
 }
 
-/// The launch line without the switches, the play look as the team runs it, and with `drive_feel`.
-const SETUPS: [(bool, bool); 3] = [(false, false), (true, false), (true, true)];
+/// Exercise the same handling with shared or individual engines.
+const SETUPS: [bool; 2] = [false, true];
 
-fn set_up((own_drive, drive_feel): (bool, bool)) {
+fn table(own_drive: bool) {
     settings::set_own_drive(own_drive);
-    settings::set_drive_feel(drive_feel);
-    println!("own_drive {} drive_feel {}", u8::from(own_drive), u8::from(drive_feel));
-}
-
-fn table(on: (bool, bool)) {
-    set_up(on);
     let jobs: Vec<_> = std::thread::scope(|s| {
         let jobs: Vec<_> = NEW_CARS
             .iter()
@@ -134,7 +128,7 @@ fn table(on: (bool, bool)) {
                         let (sixty, top) = sprint(model, fps);
                         [sixty, top, braking_ft(model, fps), turning_ft(model, fps)]
                     });
-                    let car = model.reference().car().unwrap_or(settings::Car::Sedan);
+                    let car = model.reference().car();
                     let s = settings::of(car);
                     (name, s.power_hp, model.reference().mass_kg, rows)
                 })
@@ -199,7 +193,7 @@ fn character(model: TrafficModel) -> [f64; 6] {
     let creep = speed(&w, &p) * 3.6;
     let (mut w, mut p) = at_speed(27.8);
     for _ in 0..60 {
-        p.fixed_step(&mut w, &StepInput { steer: 0.999, analog_steer: true, ..Default::default() });
+        p.fixed_step(&mut w, &StepInput { steer: 0.999, gamepad: true, analog_steer: true, ..Default::default() });
     }
     let stick = f64::from(w.physics.bodies[p.vehicles[0].body].angvel().y).to_degrees();
     [dive, lean, side, rise, creep, stick]
@@ -209,7 +203,7 @@ fn character(model: TrafficModel) -> [f64; 6] {
 fn performance_cars_answer_differently() {
     let _lock = settings_lock();
     for on in SETUPS {
-        set_up(on);
+        settings::set_own_drive(on);
         println!("{:<12} {:>7} {:>7} {:>7} {:>7} {:>9} {:>9}", "car", "dive", "roll", "side g", "rise s", "creep", "stick100");
         for (name, model) in NEW_CARS {
             let [dive, lean, side, rise, creep, stick] = character(model);
@@ -220,21 +214,20 @@ fn performance_cars_answer_differently() {
 }
 
 /// A 40 ft bus on its drawn wheels (7.2 m between the axles, 2.2 m track) turns the published
-/// circle with `drive_feel`; on the van's rack, without it, it turns a far wider one.
+/// circle. The reference van geometry would make the turn too wide.
 #[test]
 fn performance_a_long_bus_turns_its_published_circle() {
     use eo_player::traffic::TrafficChassis;
     let _lock = settings_lock();
     let wheels = [[1.1, 4.0], [-1.1, 4.0], [1.0, -3.2], [-1.0, -3.2]];
     let mesh = TrafficChassis::Mesh { min: glam::Vec3::new(-1.3, 0.3, -6.1), max: glam::Vec3::new(1.3, 3.2, 6.1), wheels, wheel_radius: 0.48, cabin: None };
-    let circle = |feel: bool| {
-        settings::set_own_drive(true);
-        settings::set_drive_feel(feel);
-        let spec = TrafficModel::CityBus.on_body(TrafficModel::CityBus.reference(), mesh);
-        turning_of(spec, 30.0)
-    };
-    let (kept, own) = (circle(false), circle(true));
-    println!("city bus circle: {kept:.1} ft on the van's rack, {own:.1} ft with drive_feel (published 78)");
+    settings::set_own_drive(true);
+    let reference = TrafficModel::CityBus.reference();
+    let spec = TrafficModel::CityBus.on_body(reference, mesh);
+    let own = turning_of(spec, 30.0);
+    let mut van_rack = spec;
+    van_rack.max_steer_rad = reference.max_steer_rad;
+    let kept = turning_of(van_rack, 30.0);
     assert!((own / 78.0 - 1.0).abs() < 0.06 && kept > own + 5.0, "{kept:.1} {own:.1}");
 }
 
@@ -317,7 +310,7 @@ fn performance_drawn_car_moves_evenly_and_answers_at_once() {
 #[test]
 fn performance_engine_speed_climbs_changes_softly_and_keeps_under_the_red_line() {
     let _lock = settings_lock();
-    set_up((true, true));
+    settings::set_own_drive(true);
     for (name, model, red) in [("sedan", TrafficModel::Road(VehicleModel::Sedan), 6400.0), ("deliveryVan", TrafficModel::Road(VehicleModel::DeliveryVan), 4200.0), ("cityBus", TrafficModel::CityBus, 2350.0)] {
         let (mut world, mut p) = settled(model);
         let idle = p.vehicles[0].telemetry(&world).engine_rpm;
@@ -349,7 +342,7 @@ fn performance_engine_speed_climbs_changes_softly_and_keeps_under_the_red_line()
 #[test]
 fn performance_sedan_at_the_track() {
     let _lock = settings_lock();
-    set_up((true, true));
+    settings::set_own_drive(true);
     let model = TrafficModel::Road(VehicleModel::Sedan);
     let moving = |v: f32| {
         let (mut w, mut p) = settled(model);
@@ -365,7 +358,7 @@ fn performance_sedan_at_the_track() {
         let mut yaws = Vec::new();
         for _ in 0..180 {
             let throttle = if speed(&w, &p) < 13.9 { 0.4 } else { 0.0 };
-            p.fixed_step(&mut w, &StepInput { steer: stick, analog_steer: true, throttle, ..Default::default() });
+            p.fixed_step(&mut w, &StepInput { steer: stick, gamepad: true, analog_steer: true, throttle, ..Default::default() });
             yaws.push(f64::from(w.physics.bodies[p.vehicles[0].body].angvel().y));
         }
         let steady = yaws[150..].iter().sum::<f64>() / 30.0;
@@ -436,7 +429,7 @@ fn performance_a_pad_brake_held_at_rest_reverses_and_back() {
         p.enter_vehicle(0);
         let mut run = |p: &mut Player, throttle: f64, brake: f64, seconds: f64| {
             for _ in 0..(seconds * 60.0) as usize {
-                p.fixed_step(&mut world, &StepInput { throttle, brake, ..Default::default() });
+                p.fixed_step(&mut world, &StepInput { gamepad: true, throttle, brake, ..Default::default() });
             }
             (p.vehicles[0].forward_speed(&world), p.vehicles[0].reverse_selected())
         };
@@ -461,9 +454,16 @@ fn performance_a_pad_brake_still_brakes_a_car_rolling_forward_in_reverse() {
     let _play = crate::boxed::Play::on();
     let mut stops = Vec::new();
     for held in [0.4, 1.0] {
+        use eo_player::input::{ActionMap, GamepadState, RawInput, gamepad};
         let (mut w, mut p) = settled(TrafficModel::Road(VehicleModel::Sedan));
+        let mut pad = GamepadState::default();
+        pad.buttons.resize(gamepad::LT as usize + 1, 0.0);
+        pad.buttons[gamepad::LT as usize] = held;
+        let mut raw = RawInput { gamepad: Some(pad), ..Default::default() };
+        let mut map = ActionMap::default();
         for _ in 0..30 {
-            p.fixed_step(&mut w, &StepInput { brake: held, ..Default::default() });
+            let input = StepInput::from_frame(&map.resolve(&mut raw, FIXED_STEP_S, false));
+            p.fixed_step(&mut w, &input);
         }
         assert_eq!(p.vehicles[0].reverse_selected(), held > 0.5);
         let car = p.vehicles[0].body;
@@ -471,7 +471,7 @@ fn performance_a_pad_brake_still_brakes_a_car_rolling_forward_in_reverse() {
         let from = p.vehicles[0].datum(&w).z;
         let mut steps = 0;
         while p.vehicles[0].forward_speed(&w) > 0.1 && steps < 1200 {
-            p.fixed_step(&mut w, &StepInput { brake: 1.0, ..Default::default() });
+            p.fixed_step(&mut w, &StepInput { gamepad: true, brake: 1.0, ..Default::default() });
             steps += 1;
         }
         stops.push(p.vehicles[0].datum(&w).z - from);

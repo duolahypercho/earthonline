@@ -1,6 +1,5 @@
-//! The DRIVE team's switches (board/SWITCHES.md), all off by default. `--drive-next` turns every
-//! one on; `--<name>` turns one on; `--no-<name>` turns one off, over the umbrella too. Of
-//! `--<name>` and `--no-<name>` the last wins.
+//! Driving features for play, network clients and play-look captures. Explicit
+//! feature flags take precedence over defaults and the capture preset.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,8 +21,7 @@ const fn at_launch(name: &'static str) -> Switch {
     Switch { name, live: false }
 }
 
-pub const SWITCHES: [Switch; 21] = [
-    live("car-drive-feel"),
+pub const SWITCHES: [Switch; 20] = [
     live("car-wreck-cleanup"), // a wreck out of sight and far off goes
     live("vehicle-check"),
     live("car-hud"),
@@ -53,19 +51,31 @@ pub fn is_flag(arg: &str) -> bool {
 
 /// What the line `args` asks of the switch `name`.
 pub fn from_args<'a>(args: impl IntoIterator<Item = &'a str>, name: &str) -> bool {
-    let (mut own, mut umbrella) = (None, false);
-    for a in args {
-        if a == UMBRELLA {
-            umbrella = true;
-        } else if let Some(a) = a.strip_prefix("--") {
-            match a.strip_prefix("no-") {
-                Some(n) if n == name => own = Some(false),
-                None if a == name => own = Some(true),
-                _ => {}
+    if !SWITCHES.iter().any(|s| s.name == name) {
+        return false;
+    }
+    let mut own = None;
+    let (mut play, mut bench, mut look, mut preset, mut disabled) = (false, false, false, false, false);
+    for arg in args {
+        match arg {
+            UMBRELLA => preset = true,
+            "--play" | "--connect" => play = true,
+            "--capture-ui" | "--ui-bench" if name == "car-hud" => look = true,
+            "--bench" => bench = true,
+            "--play-look" => look = true,
+            "--no-play-look" | "--no-measured-defaults" => disabled = true,
+            _ => {
+                if let Some(flag) = arg.strip_prefix("--") {
+                    if flag == name {
+                        own = Some(true);
+                    } else if flag.strip_prefix("no-") == Some(name) {
+                        own = Some(false);
+                    }
+                }
             }
         }
     }
-    own.unwrap_or(umbrella)
+    own.unwrap_or(preset || (!disabled && (look || (play && !bench))))
 }
 
 fn states() -> &'static [AtomicBool; SWITCHES.len()] {
@@ -100,7 +110,18 @@ mod tests {
         let line = ["eo-app", "--no-car-hud", "--drive-next", "--no-car-sound"];
         for s in &SWITCHES {
             assert_eq!(from_args(line, s.name), !matches!(s.name, "car-hud" | "car-sound"), "{}", s.name);
-            assert!(!from_args(["--play"], s.name), "off by default: {}", s.name);
+            for args in [&["--play"][..], &["--connect", "local"], &["--shots", "--play-look"], &["--play", "--bench", "--play-look"]] {
+                assert!(from_args(args.iter().copied(), s.name), "{args:?} {}", s.name);
+            }
+            let off = format!("--no-{}", s.name);
+            let on = format!("--{}", s.name);
+            assert!(!from_args(["--play", &off], s.name));
+            assert!(!from_args(["--play", &on, &off], s.name));
+            assert!(from_args(["--play", &off, &on], s.name));
+            assert!(!from_args(["--play", "--no-play-look"], s.name));
+            assert!(!from_args(["--play", "--no-measured-defaults"], s.name));
+            assert!(!from_args(["--play", "--bench"], s.name));
+            assert!(!from_args(["--bench"], s.name));
         }
         assert!(from_args(["--no-car-hud", "--car-hud"], "car-hud"), "of the two the last wins");
         assert!(is_flag("--drive-next") && is_flag("--no-seated-light") && !is_flag("--car-damage"));

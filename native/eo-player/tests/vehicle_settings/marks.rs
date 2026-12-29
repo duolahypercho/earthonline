@@ -24,7 +24,6 @@ fn run(ground: Arc<dyn GroundProvider>, seconds: f64, speed: f32, input: StepInp
 fn marks_come_from_sliding_tyres_by_surface() {
     let _lock = settings_lock();
     settings::set_tyre_slip(true);
-    settings::set_drive_feel(true);
     let road = || Arc::new(Paved) as Arc<dyn GroundProvider>;
     let rolling = run(road(), 3.0, 20.0, StepInput { throttle: 0.2, ..Default::default() }, 0.0);
     let turn = StepInput { handbrake: true, steer: 1.0, ..Default::default() };

@@ -2432,6 +2432,10 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 if name == "hud-drive" {
                     // 42 MPH (~67.6 km/h) driving west down Bush Street / Financial District at 4:35 PM!
                     ui.hud.mode = HudMode::Drive { speed_kph: 67.6 };
+                    ui.hud.drive = eo_data::drive_next::on("car-hud").then(|| eo_ui::DriveHud {
+                        dials: true, gear: 3, rpm: 2400.0, redline_rpm: eo_agents::cockpit::redline_rpm("sedan"),
+                        dial_full_rpm: eo_agents::cockpit::RPM_FULL, heading: ui.hud.heading, ..Default::default()
+                    });
                     ui.hud.hour = 16.58;
                     cam_kind = Some("drive");
                     cam_hour = 16.58;

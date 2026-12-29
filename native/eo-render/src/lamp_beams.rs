@@ -11,8 +11,6 @@
 
 use std::sync::OnceLock;
 
-pub const SWITCHES: [&str; 2] = ["--car-lights", "--no-car-lights"];
-
 /// eo-player `car_lights`' bits (GpuAgent flags 20 to 23).
 pub const DRIVEN: u32 = 1 << 20;
 pub const LOW: u32 = 1 << 21;
@@ -53,28 +51,14 @@ pub fn road_cos(nl: f32, cos_vl: f32) -> f32 {
     nl + (back - nl).max(0.0) * t * t * (3.0 - 2.0 * t)
 }
 
-pub fn accepts(arg: &str) -> bool {
-    SWITCHES.contains(&arg)
-}
-
-/// Whether the command line asks for it (off).
+/// Read the same lamp switch as the driver's controls.
 pub fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
     // (tests) `EO_CAR_LIGHTS=1` runs any shader test of the crate with the sections in
     #[cfg(test)]
     if std::env::var_os("EO_CAR_LIGHTS").is_some() {
         return true;
     }
-    *ON.get_or_init(|| {
-        let (mut own, mut umbrella) = (None, false);
-        for a in std::env::args() {
-            umbrella |= a == "--drive-next";
-            if accepts(&a) {
-                own = Some(a == SWITCHES[0]);
-            }
-        }
-        own.unwrap_or(umbrella)
-    })
+    eo_data::drive_next::on("car-lights")
 }
 
 /// The two beams' numbers, as the records give them.

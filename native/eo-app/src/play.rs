@@ -893,6 +893,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     if look_defaults {
         play_tier(&mut tier)?;
+        if !raw.iter().any(|s| s == "--no-measured-defaults") {
+            o.camera_feel.on = true;
+        }
     }
     let (mut screen_gi, mut wet_surfaces, mut signals) = (None::<bool>, None::<bool>, None::<bool>);
     let mut it = raw.iter();
@@ -6041,10 +6044,12 @@ mod window {
             // Both detached cameras leave physics at the player, move the streamed
             // scene, simulation focus and sound to the camera, and hide play prompts.
             let fly_on = self.ride.active || self.fly.as_ref().is_some_and(|f| f.on);
+            // Keep the instruments visible between prompts without changing the HUD on foot.
+            let drive_hud = matches!(self.player.mode, Mode::Driving(_)) && eo_data::drive_next::on("car-hud");
             let want_hud = !self.paused
                 && !photo_on
                 && !fly_on
-                && (self.play_hud
+                && (self.play_hud || drive_hud
                     || self.subway_life.is_some()
                     || self.player.lift_hud(&self.cw).is_some()
                     || self.player.lift_prompt(&self.cw).is_some()
@@ -7178,7 +7183,7 @@ mod window {
                 let _ = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &eo_ui::Input::default());
                 ui.update_backdrop_from_texture(&g.ctx.device, &g.ctx.queue, &mut enc, frame_texture, None);
                 ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
-            } else if !fly_on && (self.play_hud || hud_prompt.is_some() || self.subway_life.is_some()) {
+            } else if !fly_on && (self.play_hud || drive_hud || hud_prompt.is_some() || self.subway_life.is_some()) {
                 // (`--play-hud`) on every frame of play, not only with a prompt
                 // Live gameplay HUD with unmistakable on-screen contextual prompts (elevator, faregates, TVMs, agent booths, benches)
                 // and underground Clipper balance pill.
@@ -9401,21 +9406,28 @@ mod play_defaults_tests {
         assert!(parse_full(&raw(&["--play", "--bench", "--play-prefetch-materials"])).is_err());
     }
 
-    /// `--camera-feel` (off unless given) and `--no-camera-shake` reach the player's options, the
-    /// last of each pair winning; the play look leaves them off.
+    /// Play and the play-look bench include the chase camera. Only the car needs its instruments.
     #[test]
     fn camera_feel_switches_reach_the_player_options() {
         use eo_player::camera::feel::FeelSwitches;
         let o = |v: &[&str]| parse_full(&raw(v)).unwrap().1.camera_feel;
-        assert_eq!(o(&["--play"]), FeelSwitches::default(), "off unless given");
-        assert_eq!(o(&["--play", "--play-look"]), FeelSwitches::default(), "not part of the play look");
+        for line in [&["--play"][..], &["--play", "--play-look"], &["--play", "--bench", "--play-look"]] {
+            let (args, opts, _) = parse_full(&raw(line)).unwrap();
+            assert!(!args.game.play_hud && opts.camera_feel.on, "{line:?}");
+        }
+        for line in [&["--play", "--bench"][..], &["--play", "--no-play-look"], &["--play", "--no-measured-defaults"], &["--play", "--no-play-hud", "--no-camera-feel"]] {
+            let (args, opts, _) = parse_full(&raw(line)).unwrap();
+            assert!(!args.game.play_hud, "{line:?}");
+            assert_eq!(opts.camera_feel, FeelSwitches::default(), "{line:?}");
+        }
+        assert!(!o(&["--play", "--no-camera-shake"]).shaking());
         assert_eq!(o(&["--play", "--camera-feel"]), FeelSwitches { on: true, no_shake: false });
         assert!(o(&["--play", "--camera-feel"]).shaking());
         assert_eq!(o(&["--play", "--camera-feel", "--no-camera-shake"]), FeelSwitches { on: true, no_shake: true });
         assert!(!o(&["--play", "--no-camera-shake", "--camera-feel"]).shaking(), "the comfort switch holds in either order");
         assert!(o(&["--play", "--camera-feel", "--no-camera-shake", "--camera-shake"]).shaking());
         assert!(!o(&["--play", "--camera-feel", "--no-camera-feel"]).on);
-        assert!(!o(&["--play", "--camera-shake"]).shaking(), "the shake comes only with --camera-feel");
+        assert!(!o(&["--play", "--no-camera-feel", "--camera-shake"]).shaking(), "the shake comes only with --camera-feel");
     }
 
     /// `--one-cascade` (the free camera's bench only, main.rs) is refused in play, its bench included.

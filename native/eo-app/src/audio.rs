@@ -363,7 +363,7 @@ fn sound_set_of(noted: Option<&str>, model: &str, record: &str) -> Option<String
 pub fn car_state(p: &eo_player::Player, cw: &eo_player::world::CollisionWorld, noted: Option<&str>, eye: [f32; 3], surface: Surface, weather: &Weather) -> Option<(CarInput<'static>, Option<String>)> {
     let eo_player::Mode::Driving(i) = p.mode else { return None };
     let v = p.vehicles.get(i)?;
-    let kind = v.spec.car()?;
+    let kind = v.spec.car();
     let engine = eo_player::vehicle::settings::of(kind);
     let t = v.telemetry(cw);
     let (pos, rot) = v.pose(cw);

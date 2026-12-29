@@ -12,7 +12,6 @@ const RECORD: &str = "car/drive";
 fn push(name: &str, on: bool) {
     drive_next::set(name, on);
     match name {
-        "car-drive-feel" => eo_player::vehicle::settings::set_drive_feel(on),
         "vehicle-check" => eo_agents::vehicle_rig::set_check(on),
         "seated-light" => eo_render::agents::set_seated_light(on),
         "car-openings" => eo_agents::occupants::openings::set_on(on),
@@ -33,14 +32,25 @@ fn push(name: &str, on: bool) {
 /// What each switch was launched as, by the last line parsed.
 static LAUNCHED: Mutex<[bool; SWITCHES.len()]> = Mutex::new([false; SWITCHES.len()]);
 
-/// Turn on what the launch line `raw` asks for. Nothing is touched for a switch it leaves off.
+/// Flake paint shares the layered paint pipeline. Respect an explicit master
+/// switch, including when normal play supplies the driving defaults.
+fn resolve(raw: &[String], name: &str) -> bool {
+    if name == "car-flake-paint" {
+        if let Some(on) = crate::last_switch_in(raw, "car-paint-master") {
+            return on;
+        }
+        if let Some(on) = crate::last_switch_in(raw, "car-full") && crate::last_switch_in(raw, name).is_none() {
+            return on;
+        }
+    }
+    drive_next::from_args(raw.iter().map(String::as_str), name)
+}
+
 pub(crate) fn launch(raw: &[String]) {
     let mut launched = LAUNCHED.lock().unwrap_or_else(|e| e.into_inner());
     for (i, s) in SWITCHES.iter().enumerate() {
-        launched[i] = drive_next::from_args(raw.iter().map(String::as_str), s.name);
-        if launched[i] {
-            push(s.name, true);
-        }
+        launched[i] = resolve(raw, s.name);
+        push(s.name, launched[i]);
     }
 }
 
@@ -100,6 +110,16 @@ const CARS_SET: usize = 64;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paint_master_and_its_group_keep_their_kill_switches() {
+        let paint = |args: &[&str]| resolve(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "car-flake-paint");
+        assert!(paint(&["--play"]));
+        assert!(!paint(&["--play", "--no-car-paint-master"]));
+        assert!(!paint(&["--play", "--no-car-full"]));
+        assert!(!paint(&["--play", "--car-full", "--no-car-flake-paint"]));
+        assert!(paint(&["--play", "--no-car-full", "--car-paint-master"]));
+    }
 
     #[test]
     fn every_live_switch_has_its_setting_and_it_follows_the_launch_line() {

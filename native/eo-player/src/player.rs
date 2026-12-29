@@ -4,8 +4,8 @@
 //! On foot this is the per-step body of main.js's walk update: the stick
 //! through the camera yaw (nine-way), the walk / run / sprint tiers and the
 //! sprint build (`PLAYER_SPRINT_*`), crouch/aim speed, momentum, the swept
-//! capsule, momentum settle, facing. Driving is the catalogue car with the
-//! drive-feel shaper. Enter/exit uses the vehicle interaction range and the
+//! capsule, momentum settle, facing. Driving uses each car's steering,
+//! transmission and suspension. Enter/exit uses the vehicle interaction range and the
 //! door station of the entry layout.
 //!
 //! Everything here is deterministic for a given input sequence: fixed step,
@@ -49,6 +49,10 @@ pub struct StepInput {
     /// Positive left.
     pub steer: f64,
     pub analog_steer: bool,
+    /// Gamepad sticks and triggers need driver assists. Route followers send
+    /// steering rack and service brake commands directly.
+    #[serde(default)]
+    pub gamepad: bool,
     pub handbrake: bool,
     pub look_behind: bool,
     /// A tap of the interact action: ride a landmark lift from its stop (lift.rs).
@@ -74,6 +78,7 @@ impl StepInput {
             throttle: f.throttle,
             brake: f.brake,
             steer: f.steer,
+            gamepad: f.gamepad,
             analog_steer: f.analog_steer || (f.steer.abs() > 0.0 && f.steer.abs() < 0.999),
             handbrake: f.held(Action::Handbrake),
             look_behind: f.held(Action::LookBehind),
@@ -1055,12 +1060,21 @@ impl Player {
                                 if input.shift_direction && !input.vehicle_toggle {
                                     v.toggle_drive_direction(world);
                                 }
-                                v.pad_pedals(world, input.throttle, input.brake)
+                                if input.gamepad {
+                                    v.pad_pedals(world, input.throttle, input.brake)
+                                } else {
+                                    (input.throttle, input.brake)
+                                }
                             }
                             _ if input.brake > 0.0 => (0.0, input.brake),
                             _ => v.keyboard_pedals(world, input.keyboard_reverse),
                         };
-                        v.pre_step_with_weather(world, input.steer, throttle, brake, input.handbrake, input.analog_steer, &wx);
+                        let steer = if input.gamepad && input.analog_steer {
+                            input.steer * v.steering_limit(world, true)
+                        } else {
+                            input.steer
+                        };
+                        v.pre_step_with_weather(world, steer, throttle, brake, input.handbrake, input.analog_steer, &wx);
                         v.drive_instruments(world);
                     } else {
                         v.park_with_weather(world, &wx);

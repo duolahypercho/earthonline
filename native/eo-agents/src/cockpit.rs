@@ -442,12 +442,8 @@ fn param_of(table: &serde_json::Value, id: &str, name: &str) -> Option<f64> {
     None
 }
 
-/// The engine speed a body's red band starts at, kept until the driving table or a profile
-/// changes (the HUD asks every frame). With the switches `own_drive` and `drive_feel` off it
-/// is the `rated_rpm` of the driving record the body's profile names (`driving.record`,
-/// eo-player data/vehicles.json; a body with no profile keeps the record of its own name, with
-/// none the sedan's). With either on it is the engine of the car the player drives as that
-/// body (eo-player `profiled::player_spec`), so the dial and the HUD go red where it ends.
+/// The dial and HUD use the engine the player drives. Cache the result until
+/// the driving table or the profile changes.
 pub fn redline_rpm(body: &str) -> f32 {
     type Kept = ((u64, u64), std::collections::BTreeMap<String, f32>);
     static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(((0, 0), std::collections::BTreeMap::new()));
@@ -466,14 +462,11 @@ pub fn redline_rpm(body: &str) -> f32 {
 }
 
 fn driven_redline(body: &str) -> f32 {
-    use eo_player::vehicle::settings::{self, Car};
-    let switches = settings::of(Car::Sedan);
-    if switches.own_drive || switches.drive_feel {
-        // a body nobody can drive has only its record
-        if let Some(rpm) = eo_player::vehicle::profiled::player_spec(body).ok().and_then(|s| s.rated_rpm()) {
-            return rpm as f32;
-        }
+    use eo_player::vehicle::settings;
+    if let Ok(spec) = eo_player::vehicle::profiled::player_spec(body) {
+        return spec.rated_rpm() as f32;
     }
+    // A body nobody can drive has only its record.
     let record = eo_data::vehicle_profile::get(body).map(|p| p.driving.record.clone()).filter(|r| !r.is_empty()).unwrap_or_else(|| {
         let mut record = String::from("vehicle/");
         for c in body.chars() {
@@ -663,38 +656,34 @@ mod tests {
     fn each_body_has_its_records_red_line() {
         // the profile's record, not the body's name: the van drives on `vehicle/van`
         let table: serde_json::Value = serde_json::from_str(include_str!("../../eo-player/data/vehicles.json")).unwrap();
-        for body in ["sedan", "sedanLuxe", "wagon", "deliveryVan", "sedanSport", "patrolSedan"] {
-            let record = eo_data::vehicle_profile::get(body).unwrap().driving.record.clone();
-            assert_eq!(redline_rpm(body), rated_of(&table, &record).unwrap() as f32, "{body} by {record}");
-        }
-        // (the sport sedan has no record of its own yet: its profile drives it on the luxury sedan's)
-        assert_eq!([redline_rpm("sedan"), redline_rpm("patrolSedan"), redline_rpm("sedanSport")], [6000.0, 5500.0, 5550.0]);
-        // every profiled body, the switches off and on: off each is its record's, on each is
-        // the engine the player drives, and only an engine with numbers of its own moves
         use eo_player::vehicle::{profiled::player_spec, settings};
-        let all = eo_data::vehicle_profile::all();
-        let off: Vec<(&String, f32)> = all.keys().map(|b| (b, redline_rpm(b))).collect();
-        for &(body, red) in &off {
-            let record = &all[body].driving.record;
-            if let Some(rated) = rated_of(&table, record) {
-                assert_eq!(red, rated as f32, "{body} by {record}");
+        let original = settings::own_drive();
+        for own in [false, true] {
+            settings::set_own_drive(own);
+            let mut moved = vec![];
+            for (body, profile) in eo_data::vehicle_profile::all().iter() {
+                let red = redline_rpm(body);
+                let record = &profile.driving.record;
+                let base = rated_of(&table, record);
+                if let Ok(spec) = player_spec(body) {
+                    assert_eq!(red, spec.rated_rpm() as f32, "{body}");
+                } else if let Some(rated) = base {
+                    assert_eq!(red, rated as f32, "{body} by {record}");
+                }
+                if base.is_some_and(|rpm| red != rpm as f32) {
+                    moved.push((body.clone(), red));
+                }
             }
-        }
-        settings::set_own_drive(true);
-        settings::set_drive_feel(true);
-        let on: Vec<f32> = off.iter().map(|(b, _)| redline_rpm(b)).collect();
-        let driven: Vec<Option<f64>> = off.iter().map(|(b, _)| player_spec(b).ok().and_then(|s| s.rated_rpm())).collect();
-        settings::set_own_drive(false);
-        settings::set_drive_feel(false);
-        let mut moved = vec![];
-        for (((body, was), now), driven) in off.iter().zip(&on).zip(driven) {
-            assert_eq!(*now, driven.map_or(*was, |r| r as f32), "{body}");
-            if now != was {
-                moved.push((body.as_str(), *now));
+            assert_eq!([redline_rpm("sedan"), redline_rpm("patrolSedan"), redline_rpm("sedanSport")], [6000.0, 5500.0, 5550.0]);
+            // With shared engines the luxury sedan uses the standard sedan's
+            // engine. Normal play gives each its own engine.
+            let mut expected = vec![("deliveryVan".to_owned(), 3800.0)];
+            if !own {
+                expected.push(("sedanLuxe".to_owned(), 6000.0));
             }
+            assert_eq!(moved, expected);
         }
-        assert_eq!(moved, [("deliveryVan", 3800.0)]);
-        assert_eq!(redline_rpm("deliveryVan"), 6500.0, "and back with the switches");
+        settings::set_own_drive(original);
     }
 
     #[test]
