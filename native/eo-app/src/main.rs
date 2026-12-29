@@ -6470,8 +6470,9 @@ mod tests {
 
     #[test]
     fn light_transport_switches_parse_in_each_viewer() {
-        for name in eo_render::transport::FEATURES.into_iter().chain(["light-transport", "transport-fast"]) {
+        for name in eo_render::transport::TRANSPORT_SWITCHES.into_iter().chain(["light-transport", "transport-fast"]) {
             for flag in [format!("--{name}"), format!("--no-{name}")] {
+                crate::ui::census_parse(&flag).unwrap();
                 super::parse_args_from(&["--play-look".into(), flag.clone()]).unwrap();
                 crate::play::parse_full_for_test(&["--play".into(), flag.clone()]).unwrap();
                 crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), flag]).unwrap();

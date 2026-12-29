@@ -1112,6 +1112,7 @@ impl Flags {
                 | "--grove-ovate" | "--no-grove-ovate"
                 | "--nanite-city" | "--no-nanite-city" => {}
                 s if args.props2.parse_flag(s) => {}
+                s if eo_render::transport::is_switch(s) => {}
                 // read by main's `groundscale_flags`.
                 "--ground-scale" | "--height-scale" | "--people-scale" | "--vehicle-scale" => {
                     val()?;
