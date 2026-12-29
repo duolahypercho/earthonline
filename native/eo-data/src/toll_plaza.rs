@@ -7,10 +7,7 @@ pub use crate::toll_readings::*;
 
 pub fn requested() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::args().any(|a| a == "--golden-gate-toll-canopy")
-            && !std::env::args().any(|a| a == "--no-golden-gate-toll-canopy")
-    })
+    *ON.get_or_init(|| crate::bridge_survey::RoadRequests(&std::env::args().collect::<Vec<_>>()).selected("--golden-gate-toll-canopy", "--no-golden-gate-toll-canopy"))
 }
 
 pub fn enabled() -> bool {
@@ -19,9 +16,7 @@ pub fn enabled() -> bool {
 
 pub fn cushions_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| enabled()
-        && std::env::args().any(|a| a == "--golden-gate-toll-cushions")
-        && !std::env::args().any(|a| a == "--no-golden-gate-toll-cushions"))
+    *ON.get_or_init(|| crate::bridge_survey::RoadRequests(&std::env::args().collect::<Vec<_>>()).toll_cushions())
 }
 
 pub fn source_point(s: f64, u: f64) -> [f64; 2] {
