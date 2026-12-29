@@ -2020,13 +2020,13 @@
   {
    "layer": "native/eo-agents/data/car-decal-frames.json",
    "files": 1,
-   "bytes": 98999,
-   "sha256": "880a97c99942da7a53581e6fa3befc3835fb6cc97180ccc0c7b946cc21b4002c",
+   "bytes": 104984,
+   "sha256": "cf41d12bf28e5b59bff81fcadb8e778b988f4f3298ddc4199e3411edfa0a0848",
    "notice": "native/eo-agents/data/car-decal-frames.NOTICE.txt",
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "880a97c99942da7a53581e6fa3befc3835fb6cc97180ccc0c7b946cc21b4002c",
+   "recorded_output_sha256": "cf41d12bf28e5b59bff81fcadb8e778b988f4f3298ddc4199e3411edfa0a0848",
    "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,

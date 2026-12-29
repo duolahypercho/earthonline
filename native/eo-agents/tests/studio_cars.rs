@@ -13,6 +13,44 @@ const CABIN: [&str; 8] = [
 const IDS: [&str; 6] = ["boxTruck", "compactHatch", "compactHatchSport", "coupe", "deliveryVan", "sedanLuxe"];
 
 #[test]
+fn studio_cars_keep_the_rear_registration_plate_at_every_level() {
+    use eo_agents::automotive::decals;
+    use glam::Vec3;
+    let root = eo_data::DataPaths::discover().unwrap().repo_root;
+    let mut fleet = AgentsJs::load_fleet(true).unwrap();
+    fleet.apply_studio_cars().unwrap();
+    let lamps = LampColours::from_js(&fleet);
+    let frames = decals::frames().unwrap();
+    for id in IDS {
+        let lods = &fleet.vehicles[id].lods;
+        let frame = &frames.bodies[&lods[0].url].frames["rear_plate"];
+        for lod in lods {
+            let bytes = read_verified(&root, &lod.asset()).unwrap();
+            for materials in [false, true] {
+                let body = cook_body_opts(&bytes, &lamps, materials, materials).unwrap();
+                let mut lo = Vec3::splat(f32::INFINITY);
+                let mut hi = Vec3::splat(f32::NEG_INFINITY);
+                for v in &body.vertices {
+                    if v.pos[2] >= 0. || body.material_names[(v.tag & 65535) as usize].split('@').next() != Some("VehiclePlate") {
+                        continue;
+                    }
+                    let d = Vec3::from(v.pos) - Vec3::from(frame.origin);
+                    let p = Vec3::from([frame.across, frame.up, frame.normal].map(|axis| d.dot(Vec3::from(axis))));
+                    assert!(p.is_finite());
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+                let size = hi - lo;
+                assert!((size.x - 0.3048).abs() < 0.005 && (size.y - 0.1524).abs() < 0.005,
+                    "{} with materials {materials}, rear plate {size:?}", lod.url);
+                assert!((lo + hi).truncate().length() < 0.01 && hi.z.abs() < 0.005,
+                    "{} registration frame misses plate {lo:?} to {hi:?}", lod.url);
+            }
+        }
+    }
+}
+
+#[test]
 fn studio_cars_cook_with_their_rigs_and_light_channels() {
     let root = eo_data::DataPaths::discover().unwrap().repo_root;
     let manifest = root.join("public/assets/vehicles/studio-cars/studio-cars.provenance.json");

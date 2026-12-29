@@ -1,5 +1,5 @@
-Per-body sticker and plate frames measured from the shipped fleet GLBs (eo-agents automotive/decals.rs). Original work of Earth Online contributors.
+Per-body sticker frames and plate mounting transforms generated from the shipped fleet GLBs by scripts/assets/car-decals/frames.py. The native vehicle cook fits the same 12 by 6 inch plate at every detail level. Original work of Earth Online contributors.
 
 Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
 
-Output sha256: 880a97c99942da7a53581e6fa3befc3835fb6cc97180ccc0c7b946cc21b4002c (car-decal-frames.json)
+Output sha256: cf41d12bf28e5b59bff81fcadb8e778b988f4f3298ddc4199e3411edfa0a0848 (car-decal-frames.json)

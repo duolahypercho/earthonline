@@ -671,6 +671,7 @@ fn cook_model(
     let blob = gltf.blob.as_deref();
     let doc = &gltf.document;
     let mut out = CookedBody::default();
+    let mut plate_fits = None;
     let reader = || eo_assets::material_extensions::MapReader::new(doc, blob.unwrap_or_default());
     let private_atlas = !parts.is_empty() && matches!(maps, VehicleMaps::Embedded);
     use crate::automotive::registration::Source;
@@ -874,6 +875,25 @@ fn cook_model(
                 // "Role@finish" is its role with the finishes off too: only the finish is left out
                 else if recognized || (named && source.contains('@')) { semantic } else { crate::automotive::without_words(source) };
             let badge = panels && slot == "VehicleChrome" && badge_disc(name, plo, phi);
+            // The plate and its registration stickers share a fitted mounting plane.
+            // Leave the source UVs and all non-plate primitives in their original space.
+            let mut world = world;
+            let mut normal_m = normal_m;
+            if slot == "VehiclePlate" {
+                let fits = match plate_fits {
+                    Some(fits) => fits,
+                    None => *plate_fits.insert(crate::automotive::decals::plate_fits(bytes)?),
+                };
+                if let Some(fit) = fits.iter().find(|f| f.node == node.index() && f.primitive == p.index()) {
+                    let [x, y, z, t] = fit.transform.map(Vec3::from);
+                    let m = Mat3::from_cols(x, y, z);
+                    if !m.is_finite() || !t.is_finite() || m.determinant() <= 0. {
+                        bail!("invalid plate fit on {name}");
+                    }
+                    world = Mat4::from_cols(x.extend(0.), y.extend(0.), z.extend(0.), t.extend(1.)) * world;
+                    normal_m = m.inverse().transpose() * normal_m;
+                }
+            }
             let local = match p.material().index() {
                 Some(i) if badge => *mat_index.entry(usize::MAX - 1 - i).or_insert_with(|| {
                     let mut m = material_of(&p.material(), lamps);

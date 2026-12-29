@@ -323,6 +323,24 @@ pub struct Frames {
     pub about: String,
     /// By the finest GLB's URL.
     pub bodies: BTreeMap<String, BodyFrames>,
+    /// Body-space corrections by the digest of each source GLB, including coarse levels.
+    plate_fits: BTreeMap<String, Vec<PlateFit>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlateFit {
+    pub node: usize,
+    pub primitive: usize,
+    pub transform: [[f32; 3]; 4],
+}
+
+pub(crate) fn plate_fits(bytes: &[u8]) -> Result<&'static [PlateFit]> {
+    use std::sync::LazyLock;
+    static FITS: LazyLock<Result<BTreeMap<String, Vec<PlateFit>>>> =
+        LazyLock::new(|| frames().map(|f| f.plate_fits));
+    let fits = FITS.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    Ok(fits.get(&eo_assets::glb::sha256_hex(bytes)).map_or(&[], Vec::as_slice))
 }
 
 #[derive(Clone, Debug, Deserialize)]

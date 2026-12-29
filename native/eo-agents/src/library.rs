@@ -983,6 +983,7 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     }
     if opts.studio_cars {
         h.update(crate::catalog::STUDIO_CARS.as_bytes());
+        h.update(crate::automotive::decals::CAR_DECAL_FRAMES.as_bytes());
         h.update(b"metro-vertices-v1");
     }
     if opts.fleet_v5 {
