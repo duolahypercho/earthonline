@@ -126,6 +126,8 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("covering-relief", eo_render::window_habits::relief_in(raw)),
         ("coated-aluminium", eo_render::finish::coated_in(raw.iter().cloned())),
         ("area-paint", eo_render::weathering::area_paint_in(raw)),
+        ("yard-detail", eo_props::yards::enabled()),
+        ("grove-trees", crate::grove_trees_requested(args, raw)),
     ].map(|(name, on)| (name.to_owned(), on)));
     if let Some(globals) = &args.play_globals {
         globals.launch_options(&mut result);
@@ -502,6 +504,43 @@ pub(super) fn profile(start: &[String]) -> Result<Value> {
     Ok(result)
 }
 
+/// Parser acceptance includes compatibility switches. Keep the connected
+/// client's authority and the optional portrait renderer visible to callers.
+fn mode_requirements() -> Value {
+    let mut rows = json!({});
+    for (names, reason) in [
+        (&["jump-assist"][..], "The server steps every jump without local assistance."),
+        (&["npc-interact"][..], "The server retains control of traffic and walkers."),
+        (&["dog-physics"][..], "Contacts with dogs use local play physics only."),
+        (&["pigeons", "crows"][..], "The server does not simulate flocks."),
+        (&["audio-cues", "animal-sounds"][..], "Connected play opens only the car radio."),
+        (&["supermarket", "gas-station", "site-driveways"][..], "These venues and their entrances run in the local world only."),
+        (&["npc-behavior", "npc-stories", "npc-raw-dialogue", "npc-voice", "npc-llm-mind"][..],
+            "The client uses server snapshots without local decisions, dialogue or voice."),
+        (&["npc-living"][..], "Only the motion and realism layers can run with connected portrait rendering."),
+    ] {
+        for name in names {
+            rows[*name]["net"] = json!({"inactive_reason": reason});
+        }
+    }
+    for name in ["npc-life", "vehicle-occupants"] {
+        rows[name]["net"] = json!({"requires": ["npc-daily"]});
+    }
+    let portrait = ["people-live-pose", "people-hd-head", "people-hair-hq", "people-portrait"];
+    for name in portrait.into_iter().chain([
+        "npc-hero", "people-morphs", "people-sss", "people-eyes", "people-wrinkles", "people-fur",
+        "hero-probe", "people-inset-shadows", "people-wardrobe", "people-eye-chart", "strand-hair",
+        "strand-depth-order", "portrait-dof", "npc-carry-grip", "npc-live-motion", "npc-realism",
+    ]) {
+        rows[name]["net"] = json!({
+            "requires": portrait.into_iter().filter(|&n| n != name).collect::<Vec<_>>(),
+            "requires_any": ["metahuman-actor", "metahuman-crowd"],
+        });
+    }
+    rows["far-canopy"]["main"] = json!({"requires": ["foliage-light"]});
+    rows
+}
+
 pub(super) fn profiles() -> Result<Value> {
     // The tracked profiles model a new installation. An installed actor
     // pack belongs to the running game's report, never to the committed one.
@@ -577,6 +616,10 @@ pub(super) fn profiles() -> Result<Value> {
         needs.insert(name, &["photoreal-trees", "natural-leaves"]);
     }
     needs.insert("tree-forms", &["natural-leaves"]);
+    needs.insert("full-crowns", &["tree-forms", "measured-leaves"]);
+    needs.insert("nanite-groves", &["nanite-foliage", "grove-trees"]);
+    needs.insert("grove-ovate", &["nanite-groves"]);
+    needs.insert("grove-transmission", &["nanite-groves", "foliage-light"]);
     needs.insert("botanical-box", &["leaf-geometry"]);
     needs.insert("box-growth", &["botanical-box"]);
     needs.insert("leaf-shapes", &["leaf-geometry"]);
@@ -615,12 +658,15 @@ pub(super) fn profiles() -> Result<Value> {
     }
     needs.insert("camera-shake", &["camera-feel"]);
     for (on, _, _) in crate::play::CAMERA_LAYERS {
-        needs.insert(&on[2..], &["cine-camera"]);
+        needs.insert(&on[2..], &["look", "cine-camera"]);
     }
     for name in ["camera-chroma", "daylight-shoulder", "shade-exposure", "anamorphic-lens"] {
-        needs.insert(name, &["cine-camera"]);
+        needs.insert(name, &["look", "cine-camera"]);
     }
     needs.insert("lens-streaks", &["anamorphic", "lens-flare"]);
+    needs.insert("sun-bounce", &["far-shadows"]);
+    needs.insert("audio-null", &["audio"]);
+    needs.insert("npc-dogs", &["npc-life"]);
     for name in ["camera-look", "scene-meter", "lamp-photocell"] {
         needs.insert(name, &["gg2-camera"]);
     }
@@ -659,6 +705,7 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("park-cycle-alignment", &["park-polo-track", "streets"]);
     needs.insert("park-cycle-grade", &["park-polo-track", "park-cycle-verge", "streets"]);
     needs.insert("park-cycle-verge", &["park-margins"]);
+    needs.insert("park-widths", &["golden-gate-park"]);
     needs.insert("park-upper-track", &["park-margins"]);
     needs.insert("park-upper-wear", &["park-upper-track"]);
     needs.insert("park-bank-relief", &["park-margins", "water"]);
@@ -666,6 +713,14 @@ pub(super) fn profiles() -> Result<Value> {
         needs.insert(name, &["golden-gate-park", "water"]);
     }
     needs.insert("dive-site", &["water"]);
+    needs.insert("ocean-reef", &["ocean-life"]);
+    needs.insert("coastal-habitat", &["ocean-reef"]);
+    needs.insert("rocky-reef", &["coastal-habitat"]);
+    needs.insert("dive-daylight", &["coastal-habitat", "water-optics"]);
+    needs.insert("reef-canopy-light", &["rocky-reef", "water-optics"]);
+    for name in ["reef-materials", "reef-kelp", "reef-rocks"] {
+        needs.insert(name, &["rocky-reef"]);
+    }
     needs.insert("start-underwater", &["water"]);
     needs.insert("boats", &["props", "floating-docks"]);
     for name in ["knoll-ground", "knoll-relief", "bluff-rock", "boulder-surf"] {
@@ -825,8 +880,10 @@ pub(super) fn profiles() -> Result<Value> {
             "park-aaa-assets": ["golden-gate-park", "park-conservatory"],
             "park-birds": ["water", "park-conservatory"],
             "park-lake-optics": ["park-materials", "water-profiles", "water-waves"],
-            "park-turf-fibres": ["park-cycle-verge", "park-upper-wear"],
+            "park-turf-fibres": ["park-upper-wear", "park-cycle-verge"],
             "park-widths": ["streets", "park-trails"],
+            "portrait-dof": ["people-live-pose", "people-hd-head", "people-morphs", "people-sss",
+                "people-eyes", "people-hair-hq", "people-wrinkles", "people-fur", "hero-probe"],
             "cluster-cache": ["cluster-geometry", "virtual-geometry", "cluster-hzb"],
             "pbr-maps": map_channels,
             "transport-fast": eo_render::transport::TRANSPORT_SWITCHES,
@@ -841,6 +898,8 @@ pub(super) fn profiles() -> Result<Value> {
             "check-max": ["occlusion-check"], "check-budget": ["occlusion-check"]
         },
         "inactive": inactive_controls(),
+        "mode_requirements": mode_requirements(),
+        "implied_by": {"street-dress": ["garage-aprons"]},
         "aliases": {"car-door-animation": "vehicle-entry", "embarcadero": "spawn-subway",
             "train-platform-light": "rail-lighting", "megalights": "restir-di"}}))
 }
@@ -1014,6 +1073,29 @@ mod tests {
             assert_eq!(gated["npc-dogs"], false);
             assert_eq!(gated["npc-life"], true);
             assert_eq!(gated["vehicle-entry"], false);
+        });
+    }
+
+    #[test]
+    fn the_report_distinguishes_connected_authority_from_selectable_render_layers() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::the_report_distinguishes_connected_authority_from_selectable_render_layers", || {
+            let read = |line: &str| {
+                let raw = line.split_whitespace().map(String::from).collect::<Vec<_>>();
+                crate::switch_census::launch_help(&raw).unwrap()
+            };
+            let client = read("--connect local --jump-assist --npc-voice --animal-sounds --gas-station --no-external");
+            for name in ["jump-assist", "npc-voice", "animal-sounds", "gas-station"] {
+                assert_eq!(client["resolved"][name], false, "{name}");
+                assert!(client["controls"][name]["inactive_reason"].as_str().is_some_and(|reason| !reason.is_empty()));
+            }
+            assert_eq!(client["controls"]["vehicle-occupants"]["requires"], json!(["npc-daily"]));
+            assert_eq!(client["controls"]["people-portrait"]["requires_any"], json!(["metahuman-actor", "metahuman-crowd"]));
+            let play = read("--play --world-defaults --no-street-dress");
+            assert!(play["controls"]["jump-assist"].get("inactive_reason").is_none());
+            assert_eq!(play["implied_by"]["street-dress"], json!(["garage-aprons"]));
+            assert_eq!(play["resolved"]["street-dress"], true);
+            let off = read("--play --world-defaults --no-garage-aprons --no-street-dress");
+            assert_eq!(off["resolved"]["street-dress"], false);
         });
     }
 

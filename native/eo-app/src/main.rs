@@ -3454,8 +3454,12 @@ static WORLD_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn groves_requested(args: &Args, raw: &[String]) -> bool {
     cluster_scene::foliage_requested(args, raw)
         && last_switch_in(raw, "nanite-groves") == Some(true)
-        && args.play_globals.as_ref().and_then(|g| g.grove_trees)
-            .unwrap_or_else(|| props::grove_trees::from_args(raw))
+        && grove_trees_requested(args, raw)
+}
+
+fn grove_trees_requested(args: &Args, raw: &[String]) -> bool {
+    args.play_globals.as_ref().and_then(|g| g.grove_trees)
+        .unwrap_or_else(|| props::grove_trees::from_args(raw))
 }
 
 fn grove_ovate_requested(args: &Args, raw: &[String]) -> bool {

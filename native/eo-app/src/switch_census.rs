@@ -173,6 +173,9 @@ pub fn launch_help(raw: &[String]) -> Result<Value> {
             if let Some(reason) = registry["launch"]["inactive"][feature].as_str() {
                 entry["inactive_reason"] = json!(reason);
             }
+            if let Some(extra) = registry["launch"]["mode_requirements"][feature][parser].as_object() {
+                entry.as_object_mut().unwrap().extend(extra.clone());
+            }
             if takes_value {
                 entry["argument"] = argument.clone();
             }
@@ -186,6 +189,7 @@ pub fn launch_help(raw: &[String]) -> Result<Value> {
         "prerequisites": registry["launch"]["prerequisites"],
         "requires_any": registry["launch"]["requires_any"],
         "excluded_by": registry["launch"]["excluded_by"],
+        "implied_by": registry["launch"]["implied_by"],
     }))
 }
 

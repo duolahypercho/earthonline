@@ -309,6 +309,11 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
             "resolved":current, "initialized":item["initialized"], "scene_eligible":null,
             "last_effect":null, "fallback":item["fallback"], "inactive_reason":reason
         });
+        if let Some(parents) = launch["implied_by"][name].as_array() {
+            row["implied_by"] = json!(parents);
+            row["required_by"] = json!(parents.iter().filter_map(Value::as_str)
+                .filter(|n| state(n).0 == Some(true)).collect::<Vec<_>>());
+        }
         if let Some(&(_, key, _)) = vehicle_setting(name) {
             row["field"] = json!("vehicle.all");
             row["parameter"] = json!(key);

@@ -1236,7 +1236,7 @@ def launch_changes(base, current):
     if old:
         if not new or old["profiles"].keys() - new["profiles"].keys():
             raise ValueError("A recorded launch profile disappeared")
-        for key in ("prerequisites", "requires_any", "excluded_by", "aliases"):
+        for key in ("prerequisites", "requires_any", "excluded_by", "implied_by", "mode_requirements", "aliases"):
             prior, latest = old.get(key, {}), new.get(key, {})
             for name in prior.keys() | latest.keys():
                 if prior.get(name) != latest.get(name):
