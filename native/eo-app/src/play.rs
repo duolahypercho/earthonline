@@ -289,6 +289,10 @@ impl PlayGlobals {
     pub(crate) fn yard_detail(&self) -> Option<bool> {
         self.yard_detail
     }
+
+    pub(crate) fn street_defaults(&self) -> bool {
+        self.play_street_defaults
+    }
     pub(crate) fn species_lod(&self) -> Option<bool> {
         self.species_lod
     }
@@ -1448,6 +1452,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
             s if crate::SURFACE_OVERRIDES.contains(&s) => {}
             s if crate::site_options::SWITCHES.contains(&s) => {}
+            s if crate::models::street_detail_switch(s) => {}
             // canonical groups 18 & 26: rear yards and distant tree crowns (applied in `roofs_flags` / `PlayGlobals`),
             // plus `--species-lod` (applied in `roofs_flags`).
             "--yard-detail" | "--no-yard-detail" => g.yard_detail = Some(s == "--yard-detail"),
@@ -2016,7 +2021,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             | "--window-depth" | "--no-window-depth"
             | "--street-wear" | "--no-street-wear" | "--street-glare" | "--no-street-glare"
             | "--lot-surface" | "--no-lot-surface" | "--lot-oil" | "--no-lot-oil" | "--lot-cars" | "--no-lot-cars" | "--garage-structures" | "--no-garage-structures" | "--garage-excavation" | "--no-garage-excavation" | "--garage-lights" | "--no-garage-lights" | "--garage-deck-fill" | "--no-garage-deck-fill" | "--garage-enclosure" | "--no-garage-enclosure" | "--garage-cinematic" | "--no-garage-cinematic" | "--garage-grime" | "--no-garage-grime" | "--ref-lookdev" | "--no-ref-lookdev" | "--garage-deck-finish" | "--no-garage-deck-finish" | "--garage-floor" | "--no-garage-floor" | "--garage-floor-decals" | "--no-garage-floor-decals" | "--garage-patina" | "--no-garage-patina" | "--garage-arrows" | "--no-garage-arrows" | "--garage-pillars" | "--no-garage-pillars" | "--garage-bays" | "--no-garage-bays" | "--garage-recorded-levels" | "--no-garage-recorded-levels" | "--garage-cores" | "--no-garage-cores" | "--garage-ceiling" | "--no-garage-ceiling" | "--kerb-stalls" | "--no-kerb-stalls"
-            | "--street-aggregate" | "--no-street-aggregate" | "--plaza-setts" | "--no-plaza-setts" | "--walk-relief" | "--no-walk-relief" | "--matte-wheel-paths" | "--no-matte-wheel-paths" | "--aged-aggregate" | "--no-aged-aggregate" | "--slab-pours" | "--no-slab-pours" | "--lane-wear" | "--no-lane-wear" | "--walk-chroma" | "--no-walk-chroma" | "--brick-tone" | "--no-brick-tone" => {}
+            | "--slab-pours" | "--no-slab-pours" | "--lane-wear" | "--no-lane-wear" | "--walk-chroma" | "--no-walk-chroma" | "--brick-tone" | "--no-brick-tone" => {}
             "--market-corridor-look" | "--no-market-corridor-look" => {
                 let on = s == "--market-corridor-look";
                 eo_landmarks::features::set_market_corridor_look(on);

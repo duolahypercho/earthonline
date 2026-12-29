@@ -2096,6 +2096,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
             s if crate::SURFACE_OVERRIDES.contains(&s) => {}
             s if site_options::SWITCHES.contains(&s) => {}
+            s if models::street_detail_switch(s) => {}
             s if eo_landmarks::suspension::AGING_SWITCHES.contains(&s) => {} // read by its crate (the Golden Gate's aging)
             // (`--rt-contact`; off by default, in no tier nor the play look) traced contact grounding.
             "--rt-contact" | "--no-rt-contact" => a.look.rt_contact = s == "--rt-contact",
@@ -3334,18 +3335,6 @@ pub fn market_brick() -> bool {
 }
 
 pub fn street_glare() -> bool {
-    street_pbr()
-}
-
-pub fn street_aggregate() -> bool {
-    street_pbr()
-}
-
-pub fn plaza_setts() -> bool {
-    street_pbr()
-}
-
-pub fn walk_relief() -> bool {
     street_pbr()
 }
 

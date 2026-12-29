@@ -228,6 +228,15 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     ] {
         result.insert(name.to_owned(), on);
     }
+    let street_pbr = last_switch_in(raw, "street-pbr").unwrap_or_else(|| {
+        args.look.street_pbr || args.play_globals.as_ref().is_some_and(|g| g.street_defaults())
+            || crate::streetscape_look_auto_in(raw) || last_switch_in(raw, "pavement-distress").unwrap_or(false)
+    });
+    result.insert("street-pbr".into(), street_pbr);
+    let bits = crate::models::street_detail_bits(raw, street_pbr);
+    for (name, mask) in crate::models::STREET_DETAILS {
+        result.insert(name.into(), bits & mask != 0);
+    }
     result
 }
 
@@ -306,6 +315,10 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("golden-gate-exposed-aggregate", &["golden-gate-pavement"]);
     needs.insert("covering-relief", &["window-habits"]);
     needs.insert("yard-plants", &["yard-detail"]);
+    for (name, _) in crate::models::STREET_DETAILS {
+        needs.insert(name, &["street-pbr"]);
+    }
+    needs.insert("aged-aggregate", &["street-pbr", "street-aggregate"]);
     for name in ["yard-objects", "yard-stairs", "yard-wood"] {
         needs.insert(name, &["yard-plants"]);
     }
@@ -331,6 +344,37 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn street_controls_select_the_same_shader_bits_in_play_and_capture() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::street_controls_select_the_same_shader_bits_in_play_and_capture", || {
+            use crate::models::{STREET_DETAILS, street_detail_bits};
+            use eo_render::look::{AGED_AGGREGATE, MATTE_WHEEL_PATHS, PLAZA_SETTS, STREET_AGGREGATE, WALK_RELIEF};
+            let all = AGED_AGGREGATE | MATTE_WHEEL_PATHS | PLAZA_SETTS | STREET_AGGREGATE | WALK_RELIEF;
+            assert_eq!(street_detail_bits(&[], true), all);
+            assert_eq!(street_detail_bits(&[], false), 0);
+            for mode in ["--play", "--play-look"] {
+                for (name, mask) in STREET_DETAILS {
+                    let mut raw = vec![mode.to_owned(), "--street-pbr".into(), format!("--no-{name}")];
+                    let off = profile(&raw).unwrap();
+                    let lost = if mask == STREET_AGGREGATE { mask | AGED_AGGREGATE } else { mask };
+                    assert_eq!(street_detail_bits(&raw, true), all & !lost, "{mode} {name}");
+                    for (other, bit) in STREET_DETAILS {
+                        assert_eq!(off["resolved"][other], bit & lost == 0, "{mode} {name} vs {other}");
+                    }
+                    raw.push(format!("--{name}"));
+                    let enabled = profile(&raw).unwrap();
+                    assert_eq!(street_detail_bits(&raw, true), all);
+                    assert_eq!(enabled["resolved"][name], true);
+                    raw.push("--no-street-pbr".into());
+                    let parent = profile(&raw).unwrap();
+                    for (other, _) in STREET_DETAILS {
+                        assert_eq!(parent["resolved"][other], false, "{mode} {other}");
+                    }
+                }
+            }
+        });
+    }
 
     #[test]
     fn site_switches_reach_the_native_builders_before_they_load_content() {

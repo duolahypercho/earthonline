@@ -95,6 +95,48 @@ pub(crate) fn opt_street_switch(name: &str, default: bool) -> bool {
     }
 }
 
+/// Individual inspection switches affect only their own surface detail.
+/// The parent pass still controls whether the shared street material runs.
+pub(crate) const STREET_DETAILS: [(&str, u32); 5] = [
+    ("street-aggregate", eo_render::look::STREET_AGGREGATE),
+    ("plaza-setts", eo_render::look::PLAZA_SETTS),
+    ("walk-relief", eo_render::look::WALK_RELIEF),
+    ("matte-wheel-paths", eo_render::look::MATTE_WHEEL_PATHS),
+    ("aged-aggregate", eo_render::look::AGED_AGGREGATE),
+];
+
+pub(crate) fn street_detail_switch(flag: &str) -> bool {
+    matches!(flag, "--street-aggregate" | "--no-street-aggregate" | "--plaza-setts" | "--no-plaza-setts"
+        | "--walk-relief" | "--no-walk-relief" | "--matte-wheel-paths" | "--no-matte-wheel-paths"
+        | "--aged-aggregate" | "--no-aged-aggregate")
+}
+
+pub(crate) fn street_detail_bits(raw: &[String], street_pbr: bool) -> u32 {
+    if !street_pbr {
+        return 0;
+    }
+    let mut bits = 0;
+    for (name, mask) in STREET_DETAILS {
+        if crate::last_switch_in(raw, name).unwrap_or(true) {
+            bits |= mask;
+        }
+    }
+    // Stone ageing runs inside the aggregate shader.
+    if bits & eo_render::look::STREET_AGGREGATE == 0 {
+        bits &= !eo_render::look::AGED_AGGREGATE;
+    }
+    bits
+}
+
+/// Used by both the compiled pipeline and the benchmark record.
+pub(crate) fn street_material_enabled(args: &Args) -> bool {
+    let layout = eo_street::options::streetscape()
+        && opt_street_switch("streetscape-look", true);
+    opt_street_switch("street-pbr", args.look.street_pbr
+        || PLAY_STREET_DEFAULTS.load(Ordering::Relaxed)
+        || layout || eo_street::options::pavement_distress())
+}
+
 pub struct Bases {
     pub models: ArenaBase,
     pub kit: KitArena,
@@ -1193,20 +1235,12 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     let streetscape_auto = streetscape_on && streetscape_look;
     // `--street-pbr` canonical group: enables the street PBR pass and all round-2 street surface features together.
     // Also auto-enabled under `--streetscape` (unless `--no-streetscape-look` or `--no-street-pbr` is passed).
-    let street_pbr_on = opt_street_switch(
-        "street-pbr",
-        args.look.street_pbr || PLAY_STREET_DEFAULTS.load(Ordering::Relaxed) || streetscape_auto
-            || eo_street::options::pavement_distress(),
-    );
+    let street_pbr_on = street_material_enabled(args);
     features.street_pbr = street_pbr_on;
     if street_pbr_on {
-        features.street |= eo_render::look::STREET_WEAR
-            | eo_render::look::STREET_GLARE
-            | eo_render::look::STREET_AGGREGATE
-            | eo_render::look::PLAZA_SETTS
-            | eo_render::look::WALK_RELIEF
-            | eo_render::look::MATTE_WHEEL_PATHS
-            | eo_render::look::AGED_AGGREGATE;
+        let raw = std::env::args().skip(1).collect::<Vec<_>>();
+        features.street |= eo_render::look::STREET_WEAR | eo_render::look::STREET_GLARE
+            | street_detail_bits(&raw, street_pbr_on);
     }
     // (`--road-wear`, `--pavement-age`) opt-in in bench/fly-through/online, on by default in interactive `--play`, high/hyper, `--street-pbr`, or `--streetscape` (`--no-*` overrides)
     let road_wear = opt_street_switch("road-wear", PLAY_ROAD_WEAR.load(Ordering::Relaxed) || street_pbr_on || crate::street_pbr());
