@@ -49,6 +49,10 @@ struct FtOut {
     @location(8) @interpolate(flat) axes: vec4<f32>,
     // High elevation ring layer offset, interpolation and linear tint.
     @location(9) @interpolate(flat) ring: vec3<f32>,
+// volume:on+
+    // Stem and horizontal radius for object-space intersections.
+    @location(11) stem: vec4<f32>,
+// volume:end
 // sf:CROWN|FAR_PALMS+
     // (`--crown-light`, `--far-palms`) the crown's half width and the tree's height (m), its species.
     @location(10) @interpolate(flat) size: vec3<f32>,
@@ -63,6 +67,9 @@ fn far_tree_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
         return out;
     }
     let t = ft_trees[ft_index(ii)];
+// volume:on+
+    out.stem = vec4<f32>(t.pos, max(t.crown, 0.3));
+// volume:end
 // ti:on+
     if ((t.species & FT_IMPOSTOR) != 0u && ft_ti.x > 0.5) {
         return out; // (`--tree-impostors`) drawn as its impostor (tree_impostors.wgsl)
@@ -176,6 +183,9 @@ fn far_tree_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
         sway = vec3<f32>(d_xz.x, -dot(d_xz, d_xz) / max(2.0 * tree_h, 2.0), d_xz.y);
     }
     var p = t.pos + right * (c.x * crown_w) + vec3<f32>(0.0, c.y * tree_h, 0.0) + sway;
+// volume:on+
+    out.stem = vec4f(t.pos + sway, out.stem.w);
+// volume:end
 // sf:end
 // sf:WEATHER_FX-
     var p = t.pos + right * (c.x * crown_w) + vec3<f32>(0.0, c.y * tree_h, 0.0);
@@ -188,6 +198,10 @@ fn far_tree_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
         let k = ft_crown_card(t, c);
         p = k.p + (p - (t.pos + right * (c.x * crown_w) + vec3<f32>(0.0, c.y * tree_h, 0.0))); // (the sway kept)
         card_uv = k.uv;
+// volume:on+
+        tree_h = t.height;
+        crown_w = t.crown;
+// volume:end
         card_right = k.right;
         card_rise = k.rise;
     }
@@ -664,6 +678,13 @@ fn ft_shade(in: FtOut) -> vec4<f32> {
     let survey = in.axes.z > 0.0;
     let aaa_palm = ft_is_aaa_palm(in.tint, sp, baked) || (!survey && !baked && sp == FT_PARK_PALM);
     var aaa_ph: FtAaaPalm;
+// volume:on+
+    if (in.view.x == -3.0) {
+        crown = in.view.y > 0.0;
+        trunk = in.view.y < 0.0;
+        aaa_open = in.view.z;
+    } else
+// volume:end
     if (survey) {
         crown = true; // Coverage and normal come from the mesh projection below.
     } else if (aaa_palm) {
@@ -799,6 +820,9 @@ fn ft_shade(in: FtOut) -> vec4<f32> {
         // bark: the park trees' dark brown; the blue gum's smooth pale trunk (Cal-IPC: peels to a pale trunk; INFERRED albedo)
         albedo = select(vec3<f32>(0.09, 0.07, 0.05), vec3<f32>(0.22, 0.20, 0.16), sp == 3u);
     }
+// volume:on+
+    if (in.view.x == -3.0) { n = in.ring; }
+// volume:end
     var s: Surface;
     s.albedo = albedo;
     s.rough = 0.92;
@@ -1165,6 +1189,13 @@ fn ft_shade2(in: FtOut) -> vec4<f32> {
     let toward = normalize(vec3<f32>(v.x, 0.0, v.z) + vec3<f32>(1e-5, 0.0, 0.0));
     let aaa_palm2 = ft_is_aaa_palm(in.tint, sp2, baked) || (!survey && !baked && sp2 == FT_PARK_PALM);
     var aaa_ph2: FtAaaPalm;
+// volume:on+
+    if (in.view.x == -3.0) {
+        crown = in.view.y > 0.0;
+        trunk = in.view.y < 0.0;
+        aaa_c = vec4<f32>(in.ring, in.view.z);
+    } else
+// volume:end
     if (survey) {
         crown = true;
         trunk = false;
@@ -1256,6 +1287,9 @@ fn ft_shade2(in: FtOut) -> vec4<f32> {
         n = toward;
         albedo = vec3<f32>(0.09, 0.07, 0.05);
     }
+// volume:on+
+    if (in.view.x == -3.0) { n = in.ring; }
+// volume:end
     var vol = false;
     var sun = vec3<f32>(0.0);
 // sf:end
@@ -1353,6 +1387,7 @@ fn ft_shade2(in: FtOut) -> vec4<f32> {
     return lit;
 }
 // sf:end
+// volume:off+
 @fragment
 fn far_tree_fs(in: FtOut) -> @location(0) vec4<f32> {
 // sf:CROWN|FAR_PALMS-
@@ -1375,6 +1410,95 @@ fn far_tree_fs_ids(in: FtOut) -> IdsOut {
     out.ids = vec2<u32>(0xfffffffeu, 0u);
     return out;
 }
+// volume:end
+// volume:on+
+// The two triangles bound the rays only. Intersect a stem and a cluster
+// of lobes fixed in the tree's frame, writing their actual surface depth.
+// Trees with octahedral depth use their own reconstruction in tree_impostors.
+fn ft_lobe(o: vec3f, d: vec3f, centre: vec3f, radii: vec3f) -> vec4f {
+    let q = (o - centre) / radii;
+    let u = d / radii;
+    let a = dot(u, u);
+    let b = dot(q, u);
+    let h = b*b - a*(dot(q, q) - 1.0);
+    let t = (-b - sqrt(max(0.0, h))) / a;
+    return vec4f((q + u*t) / radii, select(1e8, t, h >= 0.0));
+}
+
+fn ft_surface(input: FtOut) -> FtOut {
+    var out = input;
+    let h = max(input.dims.y, 0.3);
+    let r = input.stem.w;
+    let origin = input.stem.xyz + vec3f(0.0, 0.62*h, 0.0);
+    let ray = normalize(input.world - frame.cam_pos.xyz);
+    let axes = vec3f(r, max(0.38*h, 0.3), r);
+    let o = (input.world-origin) / axes;
+    let d = ray / axes;
+    let sp = u32(input.dims.z + 0.5);
+    let baked = input.view.x >= 0.0;
+    if (baked || sp != 0u || ft_is_aaa_palm(input.tint, sp, baked)) {
+        // Retain the photographed shape, azimuth blend, measured aspect and
+        // species-specific fronds. Give that silhouette the near surface of
+        // its ellipsoid, tapering to the stem below the crown.
+        var p = o;
+        var v = d;
+        if (input.axes.z > 0.0) {
+            let x = input.axes.xy;
+            let z = vec2f(-x.y, x.x);
+            p = vec3f(dot(o.xz,x),o.y,dot(o.xz,z)/input.axes.z);
+            v = vec3f(dot(d.xz,x),d.y,dot(d.xz,z)/input.axes.z);
+        }
+        let hit = ft_lobe(p, v, vec3f(0.0), vec3f(1.0));
+        if (hit.w < 1e8) { out.world += ray*hit.w; }
+        return out;
+    }
+    let phase = input.seed * 2.39996323;
+    let u = vec2f(cos(phase), sin(phase));
+    let a = vec3f(u.x,0.0,u.y);
+    let b = vec3f(-u.y,0.0,u.x);
+    var hit = ft_lobe(o,d,vec3f(0.0,0.14,0.0),vec3f(0.73,0.86,0.73));
+    let arms = array<vec3f,4>(a,b,-a,-b);
+    for (var j=0u; j<4u; j++) {
+        let centre = arms[j]*0.46 + vec3f(0.0,0.19*arms[j].x-0.12,0.0);
+        let side = ft_lobe(o,d,centre,vec3f(0.54,0.64,0.54));
+        if (side.w < hit.w) { hit = side; }
+    }
+    let trunk = ft_lobe(o,d,vec3f(0.0,-0.31/0.38,0.0),vec3f(0.056,0.31/0.38,0.056));
+    let bark = trunk.w < hit.w;
+    if (bark) { hit = trunk; }
+    let found = hit.w < 1e8;
+    let s = select(0.0, hit.w, found);
+    out.world += ray*s;
+    let local = o + d*s;
+    // Generic forms have no atlas. Supply the surface to both lighting
+    // profiles using the otherwise unused view and normal channels.
+    out.ring = normalize(select(vec3f(0.0,1.0,0.0),hit.xyz/axes,found));
+    out.view = vec3f(-3.0,select(0.0,select(1.0,-1.0,bark),found),clamp(0.5+0.5*out.ring.y,0.0,1.0));
+    out.uv = vec2f(dot(local,input.right),local.y*0.38+0.62);
+    return out;
+}
+
+struct FtHit { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 };
+struct FtHitIds { @location(0) color: vec4f, @location(1) ids: vec2u, @builtin(frag_depth) depth: f32 };
+fn ft_lit_surface(input: FtOut) -> FtHit {
+    let surface = ft_surface(input);
+    let clip = zstab_project(surface.world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 7u, 0u);
+// sf:CROWN|FAR_PALMS-
+    let color = ft_shade(surface);
+// sf:end
+// sf:CROWN|FAR_PALMS+
+    let color = ft_shade2(surface);
+// sf:end
+    return FtHit(color, clamp(clip.z / clip.w, 0.0, 1.0));
+}
+@fragment
+fn far_tree_fs(input: FtOut) -> FtHit { return ft_lit_surface(input); }
+@fragment
+fn far_tree_fs_ids(input: FtOut) -> FtHitIds {
+    let hit = ft_lit_surface(input);
+    return FtHitIds(hit.color, vec2u(0xfffffffeu,0u), hit.depth);
+}
+// volume:end
 
 // ---- `--tree-crowns` (hlod_trees.rs: `CROWN_NEAR_M`, `CROWN_FAR_M`) ----
 

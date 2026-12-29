@@ -49,6 +49,7 @@ pub mod arbor_models;
 /// (`--grown-trees`) the pollarded planes' hero level: each one's close mesh (`meshes[3]`, to 20 m).
 pub mod arbor_hero;
 pub(crate) mod survey_models;
+pub mod tree_volume;
 pub(crate) mod leaf_light; // (`--leaf-light`)
 pub(crate) mod woodland_light;
 /// First dense survey-tree model. Reserve the Arbor range even when Arbor is off.

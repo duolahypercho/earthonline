@@ -1462,6 +1462,10 @@ impl PropLibrary {
         if x.species_lod {
             h.update(b"species-lod");
         }
+        if crate::props_lib2::tree_volume::enabled() {
+            h.update(b"tree-volume");
+            h.update(include_bytes!("props_lib2/tree_volume.rs"));
+        }
         if eo_props::survey_models::natural_leaves() {
             h.update(b"natural-leaves-v1");
             h.update(include_bytes!("../../eo-props/src/eztree/sprigs.rs"));
