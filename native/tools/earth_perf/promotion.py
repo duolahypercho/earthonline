@@ -1,4 +1,5 @@
 """Advance the shared host at a resumable frame, retaining the previous checkout."""
+import hashlib
 import json
 import os
 import re
@@ -36,6 +37,36 @@ def folder(state, token):
     return path
 
 
+def binary_digest(tree):
+    path = tree / "native/target/release/eo-app"
+    if (not path.is_file() or not os.access(path, os.X_OK) or path.resolve() != path):
+        raise ValueError("The staged build is missing, redirected or not executable")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def verify_build(repo, tree, plan):
+    checkout.verify_checkout(repo, tree, plan["candidate"])
+    if checkout.git(tree, "status", "--porcelain") or binary_digest(tree) != plan["sha256"]:
+        raise ValueError("The staged build has changed")
+
+
+def discard_unclaimed(repo, new, candidate):
+    """Only remove a clean checkout that never entered a swap."""
+    if (new.parent / "before.json").exists() or not new.exists():
+        return
+    try:
+        checkout.verify_checkout(repo, new, candidate)
+        checkout.git(repo, "worktree", "remove", str(new))
+        new.parent.rmdir()
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        # Preserve any edits or unexpected files. Keep the original build error.
+        return
+
+
 def prepare(home, repo, candidate, expected):
     """Build apart from the live game. The watcher may accept saves during this build."""
     state = home / "sync"
@@ -45,8 +76,19 @@ def prepare(home, repo, candidate, expected):
     backup.mkdir(mode=0o700)
     new = backup / "candidate"
     checkout.git(repo, "worktree", "add", "--detach", "--quiet", str(new), candidate)
+    try:
+        build(home, repo, new, candidate)
+        return dict(token=token, previous=previous, candidate=candidate, expected=expected,
+                    sha256=binary_digest(new))
+    except BaseException:
+        discard_unclaimed(repo, new, candidate)
+        raise
+
+
+def build(home, repo, new, candidate):
     checkout.verify_checkout(repo, new, candidate)
-    checkout.seed_build_cache(state / "engine", new)
+    checkout.seed_build_cache(home / "sync/engine", new)
+    (new / "native/target/release/eo-app").unlink(missing_ok=True)
     if (repo / "external").is_dir():
         checkout.git(new, "check-ignore", "--quiet", "external")
         (new / "external").symlink_to(repo / "external", target_is_directory=True)
@@ -54,7 +96,6 @@ def prepare(home, repo, candidate, expected):
            and k not in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR")}
     subprocess.run([new / "native/tools/engine_build.sh", "--locked"], cwd=new / "native",
                    env=dict(env, EO_RESIDENT_HOST="1"), check=True)
-    return dict(token=token, previous=previous, candidate=candidate, expected=expected)
 
 
 def request(home, repo, candidate, expected):
@@ -63,15 +104,20 @@ def request(home, repo, candidate, expected):
     if source.resolve() != home / "sync/engine/native":
         raise ValueError("A promotion needs the managed game")
     plan = prepare(home, repo, candidate, expected)
-    with ab.Lock(home):
-        hold = home / "ab/hold"
-        hold.touch(exist_ok=False)
-        try:
-            ab.idle(home)
-            guard(home, repo, candidate, expected)
-            return restart.request(home, status["pid"], "Verified main " + candidate, promotion=plan)
-        finally:
-            hold.unlink(missing_ok=True)
+    state = home / "sync"
+    try:
+        with ab.Lock(home):
+            hold = home / "ab/hold"
+            hold.touch(exist_ok=False)
+            try:
+                ab.idle(home)
+                guard(home, repo, candidate, expected)
+                return restart.request(home, status["pid"], "Verified main " + candidate, promotion=plan)
+            finally:
+                hold.unlink(missing_ok=True)
+    finally:
+        if not any((state / name).exists() for name in ("restart.request", "restart.active", "promotion.json")):
+            discard_unclaimed(repo, folder(state, plan["token"]) / "candidate", candidate)
 
 
 def activate(home, repo, plan):
@@ -83,9 +129,7 @@ def activate(home, repo, plan):
     previous = guard(home, repo, plan["candidate"], plan["expected"])
     if previous != plan["previous"]:
         raise ValueError("Stale promotion plan")
-    checkout.verify_checkout(repo, new, plan["candidate"])
-    if checkout.git(new, "status", "--porcelain") or not (new / "native/target/release/eo-app").is_file():
-        raise ValueError("The staged build is missing or has changed")
+    verify_build(repo, new, plan)
     hot = home / "hot"
     if hot.is_symlink() or (hot.exists() and not hot.is_dir()):
         raise ValueError("Unexpected live patch directory")
@@ -148,13 +192,13 @@ def confirm(home, repo, plan, frame):
     if json.loads(journal.read_text())["token"] != plan["token"] or not frame.get("launch"):
         raise ValueError("Wrong promotion receipt")
     candidate = plan["candidate"]
-    checkout.verify_checkout(repo, state / "engine", candidate)
+    verify_build(repo, state / "engine", plan)
     if checkout.git(repo, "rev-parse", "refs/remotes/origin/main") != candidate:
         raise ValueError("The target moved while restoring the scene")
     ab.stale(home, set(), code=True, generation=True)
     (state / "accepted.json").unlink(missing_ok=True)
     sync.save(state / "verified.json", dict(commit=candidate, previous=plan["previous"],
-              restored=frame, time=time.time(), backup=str(folder(state, plan["token"]))))
+              sha256=plan["sha256"], restored=frame, time=time.time(), backup=str(folder(state, plan["token"]))))
     checkout.atomic_write(state / "baseline", (candidate + "\n").encode())
     journal.unlink()
     return dict(frame, commit=candidate, previous=plan["previous"])

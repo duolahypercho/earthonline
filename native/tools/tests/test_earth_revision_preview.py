@@ -91,7 +91,7 @@ class RevisionPreviewTest(unittest.TestCase):
         script = self.repo / "native/tools/engine_build.sh"
         script.parent.mkdir()
         script.write_text("#!/bin/sh\n" + ("exit 1\n" if fail else
-                          "mkdir -p target/release && echo staged > target/release/eo-app\n"))
+                          "mkdir -p target/release && echo staged > target/release/eo-app && chmod +x target/release/eo-app\n"))
         script.chmod(0o755)
         self.git("add", ".")
         self.git("commit", "-qm", "candidate builder")
@@ -103,6 +103,15 @@ class RevisionPreviewTest(unittest.TestCase):
     def test_promotion_build_failure_leaves_live_checkout_intact(self):
         with self.assertRaises(subprocess.CalledProcessError):
             self.stage(fail=True)
+        self.assert_restored()
+        self.assertFalse(list((self.home / "sync").glob("promotion-*/candidate")))
+
+    def test_changed_executable_cannot_become_the_new_pin(self):
+        plan = self.stage()
+        new = promotion.folder(self.home / "sync", plan["token"]) / "candidate"
+        (new / "native/target/release/eo-app").write_text("another build")
+        with self.assertRaisesRegex(ValueError, "staged build"):
+            promotion.activate(self.home, self.repo, plan)
         self.assert_restored()
 
     def test_promotion_stops_if_a_save_arrived_during_build(self):
@@ -124,7 +133,7 @@ class RevisionPreviewTest(unittest.TestCase):
         self.assertFalse(promotion.recover(self.home, self.repo))
         self.assert_restored()
 
-    def run_promotion(self, fail=False, moved=False):
+    def run_promotion(self, fail=False, moved=False, changed=False):
         plan = self.stage()
         (self.home / "ab/queue").mkdir(parents=True)
         (self.home / "ab/hold").touch()
@@ -141,6 +150,8 @@ class RevisionPreviewTest(unittest.TestCase):
             self.assertEqual((self.tree / "source.rs").read_text(), "new commit")
             if moved:
                 self.git("update-ref", "refs/remotes/origin/main", self.old)
+            if changed:
+                host.binary.write_text("a different binary")
             if fail:
                 raise ValueError("bad first frame")
             return dict(launch="after", feet_error_m=0)
@@ -149,7 +160,7 @@ class RevisionPreviewTest(unittest.TestCase):
         result = json.loads((state / "restart.result").read_text())
         self.assertEqual(result["token"], "test")
         self.assertFalse((state / "promotion.json").exists())
-        if fail or moved:
+        if fail or moved or changed:
             self.assertEqual(result["state"], "recovered", result)
             host.start.assert_called_once_with(resume=True)
             host.restore.assert_called_once_with(host.save.return_value)
@@ -172,6 +183,9 @@ class RevisionPreviewTest(unittest.TestCase):
 
     def test_promotion_cannot_land_on_a_moving_target(self):
         self.run_promotion(moved=True)
+
+    def test_restore_rechecks_the_binary_before_writing_the_pin(self):
+        self.run_promotion(changed=True)
 
     def test_requires_full_sha_and_explicit_pause(self):
         with self.assertRaises(ValueError):
