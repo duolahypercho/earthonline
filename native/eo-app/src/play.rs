@@ -1319,6 +1319,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
                 o.segments = Some(val()?.split(',').map(|s| s.trim().to_string()).collect());
             }
             "--no-render" => o.render = false,
+            "--no-sky" | "--no-cc0" | "--no-farshore" => {} // shared look and terrain readers
             "--no-ssr" => a.look.sky.ssr = false,
             "--no-contact-shadows" => a.look.sky.contact = false,
             "--collision-threads" => o.collision_threads = val()?.parse::<usize>()?.max(1),

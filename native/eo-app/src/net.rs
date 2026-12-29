@@ -725,6 +725,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if crate::agents::launch::VISUAL.contains(&s) => {}
             "--people-capsules" | "--no-people-capsules" => {}
             s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // the Dolores palm rows as their records give them
+            "--no-sky" | "--no-cc0" | "--no-farshore" => {} // shared look and terrain readers
             "--cc0-4k" | "--no-cc0-4k" | "--rough-mips" | "--no-rough-mips" => {} // main's `cc0_res_flags`
             s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8)
             s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }

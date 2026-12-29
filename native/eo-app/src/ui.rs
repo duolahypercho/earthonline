@@ -647,6 +647,7 @@ pub(crate) fn apply_feature_overrides_with(
             }
         }
     }
+    crate::flags::apply_layer_limits(raw, &mut args.look);
 }
 
 fn apply_play_tier(sw: &crate::quality::Switches, a: &mut Args) {
@@ -973,6 +974,7 @@ impl Flags {
                 "--no-aerial-ocean" => args.look.water_features &= !eo_render::water::FEAT_AERIAL_OCEAN,
                 "--no-settings-apply" => {} // read by `settings_apply`
                 "--time-of-day" | "--time" => args.time_of_day = val()?.parse()?,
+                "--no-sky" | "--no-cc0" | "--no-farshore" => {} // shared look and terrain readers
                 "--weather" => args.look.sky.weather = parse_weather_mode(&val()?)?,
                 "--sky-quality" => {
                     args.look.sky.quality = match val()?.as_str() {

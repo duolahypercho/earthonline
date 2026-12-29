@@ -1379,6 +1379,30 @@ pub fn resolve_cli(raw: &[String], sky: &mut LookOptions) {
         }
         (spec.set)(sky, v);
     }
+    apply_layer_limits(raw, sky);
+}
+
+/// A preset or a detail bit cannot re-enable an explicitly disabled layer.
+pub(crate) fn apply_layer_limits(raw: &[String], look: &mut LookOptions) {
+    if raw.iter().any(|arg| arg == "--no-cc0") {
+        look.cc0 = 0;
+    }
+    if raw.iter().any(|arg| arg == "--no-sky")
+        && raw.iter().any(|s| matches!(s.as_str(), "--play" | "--play-look" | "--connect" | "--ui" | "--capture-ui" | "--ui-bench"))
+    {
+        // The simulation reads the same weather state for tyre grip, even in
+        // a headless route or a capture without the sky passes.
+        let s = look.sky;
+        look.sky = eo_render::sky::SkyOptions {
+            weather: s.weather,
+            weather_fx: s.weather_fx,
+            continuous_weather: s.continuous_weather,
+            seed: s.seed,
+            world_time_s: s.world_time_s,
+            moon_day: s.moon_day,
+            ..eo_render::sky::SkyOptions::off()
+        };
+    }
 }
 
 #[cfg(test)]

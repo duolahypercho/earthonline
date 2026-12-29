@@ -240,6 +240,9 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     use eo_render::water;
     let wind = args.look.water_features & water::FEAT_WIND != 0;
     let sky = &args.look.sky;
+    let farshore = !raw.iter().any(|s| s == "--no-farshore");
+    let cover = farshore && args.look.nature & eo_render::look::NATURE_HILLS != 0;
+    let flora = eo_landmarks::flora::Flora::from_args(raw);
     let lighting = &args.look.lighting;
     let parts = crate::environment_options::water_parts(raw, args.look.water_parts_off);
     result.extend(crate::environment_options::options(raw, parts).map(|(k, v)| (k.to_owned(), v)));
@@ -325,12 +328,20 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("rocky-reef", args.look.reef_kelp || args.look.reef_materials || args.look.reef_canopy_light || args.look.reef_rocks),
         ("water-reprojection", water::water_reprojection_in(raw)),
         ("one-lawn", eo_render::one_lawn::asked(raw)),
-        ("far-canopy", eo_render::farshore::far_canopy::from_args(raw)),
+        ("sky", !raw.iter().any(|s| s == "--no-sky")),
+        ("cc0", args.look.cc0 != 0),
+        ("farshore", farshore),
+        ("aerial-ground", !raw.iter().any(|s| s == "--no-aerial-ground")),
+        ("city-relief", !raw.iter().any(|s| s == "--no-city-relief")),
+        ("chert-ground", flora.chert),
+        ("serpentinite", flora.serpentinite),
+        ("hill-cover", cover),
+        ("far-canopy", cover && eo_render::farshore::far_canopy::from_args(raw)),
         ("measured-canopy", crate::props::lidar_trees::canopy_asked(raw)),
         ("water-wind-texture", wind), ("water-detail", wind && lean),
         ("underwater-habitats", args.underwater_habitats),
         ("canopy-shade", args.look.canopy_light),
-        ("hill-relief", args.look.nature & eo_render::look::NATURE_HILL_RELIEF != 0),
+        ("hill-relief", farshore && args.look.nature & eo_render::look::NATURE_HILL_RELIEF != 0),
         ("shade-fill", args.look.aaa_buildings & eo_render::look::AAA_SHADE_FILL != 0),
         ("walk-scoring", args.look.cc0 & eo_render::cc0::RUN_WALK_SCORING != 0),
         ("cluster-geometry", args.geometry == crate::cluster_scene::Geometry::Clustered),
@@ -710,6 +721,12 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("ground-transport", &["ambient-volume", "ground-bounce", "sky-transport"]);
     needs.insert("house-cycles-pbr", &["enterable-houses", "house-interior-detail", "streets"]);
     needs.insert("pbr-compression", &["pbr-maps"]);
+    needs.insert("walk-scoring", &["cc0"]);
+    needs.insert("hill-cover", &["farshore"]);
+    needs.insert("hill-relief", &["farshore"]);
+    needs.insert("far-canopy", &["hill-cover"]);
+    needs.insert("chert-ground", &["flora"]);
+    needs.insert("serpentinite", &["flora"]);
     for (name, _) in crate::models::STREET_DETAILS {
         needs.insert(name, &["street-pbr"]);
     }
@@ -792,6 +809,63 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sky_scans_and_terrain_stay_disabled_after_presets_and_saved_settings() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::sky_scans_and_terrain_stay_disabled_after_presets_and_saved_settings", || {
+            let read = |words: &str| {
+                let raw = words.split_whitespace().map(String::from).collect::<Vec<_>>();
+                profile(&raw).unwrap()["resolved"].take()
+            };
+            for mode in ["--play", "--play-look"] {
+                let normal = read(mode);
+                let names = ["sky", "clouds", "fog", "phys-sky", "cc0", "farshore", "aerial-ground",
+                    "city-relief", "chert-ground", "serpentinite", "far-canopy"];
+                for name in names {
+                    assert_eq!(normal[name], true, "{mode} {name}");
+                }
+                let off = read(&format!("{mode} --quality hyper --no-cc0 --walk-scoring --no-sky --no-farshore --far-canopy --no-aerial-ground --no-city-relief --no-flora"));
+                for name in names.into_iter().chain(["walk-scoring", "moon-stars", "cloud-sculpt", "spectral-sky"]) {
+                    assert_eq!(off[name], false, "{mode} {name}");
+                }
+                let ground = read(&format!("{mode} --no-chert-ground"));
+                assert_eq!(ground["chert-ground"], false);
+                assert_eq!(ground["serpentinite"], true);
+                let sky = read(&format!("{mode} --no-sky"));
+                assert_eq!(sky["cc0"], true);
+                assert_eq!(sky["farshore"], true);
+                assert_eq!(sky["weather-fx"], normal["weather-fx"]);
+                let hills = read(&format!("{mode} --no-hill-cover --far-canopy"));
+                assert_eq!(hills["far-canopy"], false);
+                assert_eq!(hills["farshore"], true);
+                let land = read(&format!("{mode} --no-cc0 --no-serpentinite"));
+                assert_eq!(land["sky"], true);
+                assert_eq!(land["cc0"], false);
+                assert_eq!(land["chert-ground"], true);
+                assert_eq!(land["serpentinite"], false);
+            }
+            for mode in ["--ui", "--connect local"] {
+                let normal = read(mode);
+                let off = read(&format!("{mode} --no-cc0 --no-sky --no-farshore"));
+                for name in ["sky", "cc0", "farshore", "clouds", "fog", "spectral-sky"] {
+                    assert_eq!(off[name], false, "{mode} {name}");
+                }
+                assert_eq!(off["weather-fx"], normal["weather-fx"]);
+            }
+            let raw = "--play --no-sky --no-cc0 --weather marine".split_whitespace().map(String::from).collect::<Vec<_>>();
+            let mut a = crate::play::parse_play_for_test(&raw).unwrap();
+            let mut stored = eo_ui::settings::Settings::default();
+            stored.apply_feature_preset("maxCinematic");
+            let weather = a.look.sky.weather;
+            assert!(a.look.sky.weather_fx);
+            crate::ui::apply_play_settings(&stored, &raw, &mut a);
+            assert_eq!(a.look.cc0, 0);
+            assert!(a.look.sky.weather_fx);
+            assert_eq!(a.look.sky.weather, weather);
+            assert!(!a.look.sky.needs_volume() && !a.look.sky.phys_sky && !a.look.sky.taa);
+            assert!(!a.look.sky.spectral_sky && !a.look.sky.cloud_sculpt);
+        });
+    }
 
     #[test]
     fn building_layers_use_the_same_masks_and_prerequisites_as_the_renderer() {

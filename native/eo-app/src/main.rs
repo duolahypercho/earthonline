@@ -1314,6 +1314,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
                     _ => 1,
                 }
             }
+            "--no-sky" if play_look => {} // applied after the play preset by resolve_cli
             "--no-sky" => a.look.sky = eo_render::sky::SkyOptions { weather: a.look.sky.weather, ..eo_render::sky::SkyOptions::off() },
             "--fair-cumulus" => a.look.sky.fair_cumulus = true,
             "--no-fair-cumulus" => a.look.sky.fair_cumulus = false,
