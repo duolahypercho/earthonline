@@ -1,0 +1,178 @@
+diff --git native/tools/README_NPC_VOICE.md native/tools/README_NPC_VOICE.md
+index fa042de5ff8961c8a5e3bb3ba38613446d8247a9..3e5570c3abf41cbe3b03793c49fb835d9db0df27 100644
+--- native/tools/README_NPC_VOICE.md
++++ native/tools/README_NPC_VOICE.md
+@@ -14 +14 @@ It is **OFF by default** (`NpcVoiceConfig::default().enabled == false`). When di
+-   - **Tier A — Local Neural VoiceDesign TTS (`native/tools/npc_voice_worker.py`):** Persistent JSON-lines Python daemon keeping `mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-4bit` (or any configured `mlx-audio` TTS model) warm in unified memory, generating unique expressive voices directly from text persona descriptions (`VoiceSpec::persona_desc`) and emotion tags. Optionally rewrites lines via any local OpenAI-compatible SLM endpoint (`EO_NPC_LLM_URL`, e.g. CPU-only `llama-server -ngl 0`) with instant fallback to the built-in line on timeout or offline mode.
++   - **Tier A — Local neural TTS (`native/tools/npc_voice_worker.py`):** A persistent JSON-lines Python daemon keeps a configured model warm. MLX VoiceDesign generates voices from text persona descriptions and emotion tags. The optional CPU Piper model uses a consistent speaker for a resident and varies speaking rate with emotion. The worker can rewrite ordinary lines through a local OpenAI-compatible endpoint when configured. The sim supplies final wording for resident mode.
+@@ -53,0 +54,24 @@ bandwidth and neural speech synthesis can still affect frame times.
++### Windows setup
++
++Keep the Python environment, model files and `llama-server.exe` together outside the repository. Use the Windows CPU build of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) and an Apache-2.0 publisher GGUF from [Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B-GGUF) or [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF). The PowerShell launcher expects a local GGUF and binds the server to loopback. Verify model and runtime downloads against the publisher's SHA-256 values.
++
++```powershell
++& .\native\tools\run_npc_llm.ps1 -Server '<path>\llama-server.exe' -Model '<path>\Qwen3-0.6B-Q8_0.gguf'
++```
++
++For voice, extract [Sherpa-ONNX's Piper LibriTTS-R Medium INT8 bundle](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-libritts_r-medium-int8.tar.bz2). Its SHA-256 is `7e4552e239988f4896872822b56e99e0e9e00958164e3f6bdf5ee14391fbe829`. The [Piper model card](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/libritts_r/medium/MODEL_CARD) credits the [CC BY 4.0 LibriTTS-R corpus](https://www.openslr.org/141/). Copy `LibriSpeech/SPEAKERS.TXT` from the [original LibriSpeech dev-clean archive](https://www.openslr.org/resources/12/dev-clean.tar.gz) alongside the model's ONNX file. Its SHA-256 is `3350f093382f8baa1d589c9f5a5cee8ec3705e656f521d6eafbaa31a5fcd8f76`. The source file contains speaker labels from Vassil Panayotov's LibriSpeech ASR corpus (CC BY 4.0), which the worker matches to the bundle's speaker IDs.
++
++Use Python 3.12 and install `sherpa-onnx==1.12.33` in a local virtual environment. Set these variables in the environment that launches the shared game.
++
++```powershell
++$env:EO_NPC_LLM_URL = 'http://127.0.0.1:8088/v1/chat/completions'
++$env:EO_NPC_LLM_COMPACT = '1'
++$env:EO_NPC_TTS_PYTHON = '<path>\.venv\Scripts\python.exe'
++$env:EO_NPC_TTS_PIPER_DIR = '<path>\vits-piper-en_US-libritts_r-medium-int8'
++& $env:EO_NPC_TTS_PYTHON .\native\tools\npc_voice_worker.py --self-test
++```
++
++Activate the existing NPC voice and NPC LLM features on that host. Resident playback, the mixer and the face animator use the existing engine path. Piper selects a stable voice for each resident from 904 US English speakers. The worker uses two CPU threads by default, and the engine reports Piper audio as neural when the identities of the backend, resident and utterance match. Dialogue lookahead gives the worker time to prepare lines that take longer than the live start window.
++
++### macOS setup
++
+@@ -89 +113 @@ All tool discovery is via `PATH` or environment variables (never hardcoded paths
+-| `EO_NPC_TTS_PYTHON` | Python binary with `mlx_audio` installed | `python3` on `PATH` (if `mlx_audio` importable) |
++| `EO_NPC_TTS_PYTHON` | Python binary with the selected speech runtime installed | `python3` on `PATH` (if `mlx_audio` importable) |
+@@ -91,0 +116,2 @@ All tool discovery is via `PATH` or environment variables (never hardcoded paths
++| `EO_NPC_TTS_PIPER_DIR` | Installed Piper LibriTTS-R model and metadata directory. Selects CPU Sherpa-ONNX synthesis | unset |
++| `EO_NPC_TTS_PIPER_THREADS` | Piper CPU inference threads, from 1 to 4 | `2` |
+@@ -94,0 +121 @@ All tool discovery is via `PATH` or environment variables (never hardcoded paths
++| `EO_NPC_LLM_COMPACT` | Set to `1` for a verified llama.cpp server to use constrained JSON strings on the first resident request | unset (start with JSON objects and detect the server from its response) |
+diff --git native/tools/npc_voice_worker.py native/tools/npc_voice_worker.py
+index c4abdb05931b53a0be8bdb6ee7ecfe4ff552ecc2..8399c827bd2a4a78a28e7262bdfdc84e17c6631a
+--- native/tools/npc_voice_worker.py
++++ native/tools/npc_voice_worker.py
+@@ -15,0 +16,2 @@ Environment variables (zero hardcoded paths):
++  EO_NPC_TTS_PIPER_DIR      Installed Sherpa-ONNX Piper LibriTTS-R directory for CPU speech
++  EO_NPC_TTS_PIPER_THREADS  CPU inference threads for Piper (default: 2)
+@@ -1017,0 +1020,82 @@ class MlxNeuralSynthesizer:
++class PiperNeuralSynthesizer:
++    """CPU synthesis with the LibriTTS-R US English speaker catalogue."""
++
++    backend_name = "piper_onnx_tts"
++    EMOTION_SPEED = {
++        "amused": 1.03,
++        "annoyed": 1.06,
++        "startled": 1.10,
++        "panicked": 1.12,
++        "rushed": 1.12,
++        "wet_miserable": 0.93,
++        "shove_furious": 1.06,
++        "brawl_aggressive": 1.08,
++        "terrified_robbery": 0.95,
++        "carjack_panic": 1.12,
++        "whispered_911": 0.93,
++        "relaxed_corner_laugh": 0.96,
++    }
++
++    def __init__(self, model_dir: Path, num_threads: int) -> None:
++        import sherpa_onnx
++
++        model = model_dir / "en_US-libritts_r-medium.onnx"
++        tokens = model_dir / "tokens.txt"
++        data_dir = model_dir / "espeak-ng-data"
++        if not model.is_file() or not tokens.is_file() or not data_dir.is_dir():
++            raise ValueError(f"incomplete Piper LibriTTS-R directory: {model_dir}")
++        profile = json.loads(model.with_suffix(".onnx.json").read_text(encoding="utf-8"))
++        self.voices = self.speaker_groups(profile["speaker_id_map"], model_dir / "SPEAKERS.TXT")
++        piper = sherpa_onnx.OfflineTtsVitsModelConfig(
++            model=str(model), tokens=str(tokens), data_dir=str(data_dir),
++        )
++        config = sherpa_onnx.OfflineTtsConfig(model=sherpa_onnx.OfflineTtsModelConfig(
++            vits=piper, num_threads=num_threads, provider="cpu",
++        ))
++        if not config.validate():
++            raise ValueError("invalid Piper configuration")
++        self.model = sherpa_onnx.OfflineTts(config)
++        self.output_rate = self.model.sample_rate
++        if sorted(self.voices["female"] + self.voices["male"]) != list(range(self.model.num_speakers)):
++            raise ValueError("LibriSpeech speaker metadata does not match the Piper model")
++        if not self.model.generate("Hello.", sid=self.voices["female"][0]).samples:
++            raise ValueError("Piper could not synthesize audio during warmup")
++
++    @staticmethod
++    def speaker_groups(ids: dict[str, int], metadata: Path) -> dict[str, list[int]]:
++        labels = {"F": "female", "M": "male"}
++        people = {}
++        for line in metadata.read_text(encoding="utf-8").splitlines():
++            if line.strip() and not line.lstrip().startswith(";"):
++                source_id, gender, *_ = (part.strip() for part in line.split("|"))
++                people[source_id] = labels[gender]
++        groups: dict[str, list[int]] = {"female": [], "male": []}
++        for source_id in sorted(ids, key=int):
++            groups[people[source_id]].append(ids[source_id])
++        if not all(groups.values()):
++            raise ValueError("LibriSpeech speaker metadata needs both voice groups")
++        return groups
++
++    def speaker_id(self, req: dict[str, Any]) -> int:
++        cid = int(req.get("citizen_id") or 0)
++        gender = str(req.get("gender") or "").strip().lower()
++        if gender not in {"female", "male"}:
++            persona = str(req.get("persona") or "").lower()
++            match = re.search(r"\b(woman|female|girl|mezzo|soprano|man|male|baritone|tenor)\b", persona)
++            if match:
++                gender = "female" if match[1] in {"woman", "female", "girl", "mezzo", "soprano"} else "male"
++        # Stable across sessions and across different lines and emotions.
++        stable = ((cid ^ (cid >> 16)) * 0x9E3779B1 & 0xFFFFFFFF) >> 16
++        if gender not in self.voices:
++            gender = "female" if stable % 2 == 0 else "male"
++        pool = self.voices[gender]
++        return pool[stable % len(pool)]
++
++    def synthesize(self, text: str, req: dict[str, Any]) -> tuple[list[float], int]:
++        speed = float(req.get("speaking_rate") or 1.0)
++        emotion = str(req.get("emotion") or "calm").strip().lower()
++        speed *= self.EMOTION_SPEED.get(emotion, 1.0)
++        audio = self.model.generate(text, sid=self.speaker_id(req), speed=max(0.82, min(1.28, speed)))
++        return audio.samples, audio.sample_rate
++
++
+@@ -1065 +1149 @@ def run_stdio_loop(
+-            "sample_rate": TARGET_RATE,
++            "sample_rate": getattr(synth, "output_rate", TARGET_RATE),
+@@ -1216,0 +1301,8 @@ def main() -> int:
++        "--piper-dir", type=Path, default=os.environ.get("EO_NPC_TTS_PIPER_DIR") or None,
++        help="Use an installed Piper LibriTTS-R model with Sherpa-ONNX on the CPU",
++    )
++    parser.add_argument(
++        "--piper-threads", type=int, choices=range(1, 5),
++        default=os.environ.get("EO_NPC_TTS_PIPER_THREADS", "2"),
++    )
++    parser.add_argument(
+@@ -1244,0 +1337 @@ def main() -> int:
++    model_id = args.model
+@@ -1247,0 +1341,3 @@ def main() -> int:
++        elif args.piper_dir is not None:
++            synth = PiperNeuralSynthesizer(args.piper_dir, args.piper_threads)
++            model_id = "Piper-LibriTTS-R-Medium"
+@@ -1259 +1355 @@ def main() -> int:
+-    return run_stdio_loop(synth, args.model, llm_url, args.llm_model, args.llm_timeout, args.telemetry_log)
++    return run_stdio_loop(synth, model_id, llm_url, args.llm_model, args.llm_timeout, args.telemetry_log)
+diff --git native/tools/tests/test_npc_voice_context.py native/tools/tests/test_npc_voice_context.py
+index 74f33c12a54e269f516217b02180e2815f872043..a33557376fbeb145c1dc4848f8355b3821a90109 100644
+--- native/tools/tests/test_npc_voice_context.py
++++ native/tools/tests/test_npc_voice_context.py
+@@ -5,0 +6 @@ import sys
++import tempfile
+@@ -67,0 +69,20 @@ class DialogueContext(unittest.TestCase):
++
++    def test_piper_keeps_one_resident_voice_across_different_lines_and_emotions(self):
++        synth = voice.PiperNeuralSynthesizer.__new__(voice.PiperNeuralSynthesizer)
++        with tempfile.TemporaryDirectory() as tmp:
++            metadata = Path(tmp) / "SPEAKERS.TXT"
++            metadata.write_text("; Dataset labels\n64 | F | train-clean-360\n311 | M | train-clean-360\n")
++            synth.voices = synth.speaker_groups({"311": 0, "64": 1}, metadata)
++        resident = dict(citizen_id=0, gender="female", speaking_rate=1.05)
++        other = dict(citizen_id=7, gender="male", speaking_rate=1.05)
++        with patch.object(synth, "model", create=True) as model:
++            synth.synthesize("Good morning.", dict(resident, emotion="calm"))
++            synth.synthesize("I need to go.", dict(resident, emotion="rushed"))
++            synth.synthesize("Good morning.", other)
++
++        calm, rushed, neighbor = (call.kwargs for call in model.generate.call_args_list)
++        self.assertEqual(calm["sid"], rushed["sid"])
++        self.assertEqual(calm["sid"], 1)
++        self.assertEqual(neighbor["sid"], 0)
++        self.assertGreater(rushed["speed"], calm["speed"])
++        self.assertEqual(synth.speaker_id(dict(citizen_id=0, persona="an older woman")), calm["sid"])

@@ -1,0 +1,62 @@
+diff --git native/README.md native/README.md
+index 5b935a6e6eb99e4dfb20558a86a26a1752daa00f..41d44dffb7a7724062c44f28aaf01f4153702ce9 100644
+--- native/README.md
++++ native/README.md
+@@ -4042 +4042 @@ A plan's items are read from `external/household-items/` (or
+-`EO_HOUSEHOLD_ITEMS_ROOT`), pinned by `native/assets/household-items.json`;
++`EO_HOUSEHOLD_ITEMS_ROOT`). For the items in `native/assets/household-items.json`,
+@@ -4044 +4044,4 @@ A plan's items are read from `external/household-items/` (or
+-fills the folder. Without it the house stands empty and the log says so once.
++fills the folder. The café fixtures have separate pins in
++`public/assets/items/cafe_*/*.provenance.json`. Install those GLBs under the
++same root, preserving the item directories, versioned names and licences.
++Without the furniture the house stands empty and the log says so once.
+@@ -4567,0 +4571,48 @@ order).
++### Observing one café visit on the CPU
++
++The [resident collection guide](tools/README_NPC_RESIDENTS.md) describes
++the optional fitted cast, how to check all original assets and how to
++distinguish a generated stand-in from a registered resident.
++
++From `native/`, with the original household fixtures, people, styles, people
++motions and hero motions installed, build the two examples together.
++
++```sh
++cargo build --release --locked -p eo-agents --example npc_sandbox
++cargo build --release --locked -p eo-audio --example npc_voice_demo
++target/release/examples/npc_sandbox --cafe --out target/visit --seed 5 --follow 12 --pan --planner --record --neural
++```
++
++Use a fresh output directory for each visit. The sandbox loads a furnished
++room from the plan and verified GLBs. It runs LifeSim, the agent feed and
++live poses without a game process, window or GPU. `--follow` picks an
++observer's subject when that resident actually visits. Without it the
++observer follows a nearby guest. A wave after entry is the external input.
++The guest can ignore it. The simulation ends shortly after departure or at
++`--seconds` (default 360, range 1 to 1800). The recorded pose input has a
++512 MiB limit. For a longer simulation without poses use `--survey` alone
++with `--cafe`, a seed and optional planner and follow arguments.
++
++- `--planner` needs a running loopback model at `EO_NPC_LLM_URL`. It paces
++  the observation in real time. Omit it to use local world rules alone.
++- `--neural` needs the adjacent voice example, `EO_NPC_TTS_PYTHON` and
++  `EO_NPC_TTS_PIPER_DIR`. It mixes the committed words after observation
++  and feeds the measured voice cues to the poses. For a deterministic
++  repeat without the planner or mixer, `--speech path/to/speech.json`
++  rejects mismatched events. The latter mode supplies pose timing only.
++- `--record` sends consecutive frames to a software FFmpeg with libx264
++  (`EO_FFMPEG` or `ffmpeg` on PATH). Expect `visit.mp4` with neural sound
++  or `visit-silent.mp4` otherwise. The default is a fixed shot. `--track`
++  follows the resident within the original image. `--pan` turns the
++  camera and stereo listener together from the same fixed position.
++  Replay a voice track using the same camera option. The sandbox checks
++  every camera direction before applying the recorded timing.
++- `visit.json` holds decisions, speech, service, timings and motion peaks.
++  `contacts.jsonl` samples poses at 5 Hz and around changes. For every
++  presentation frame with contacts use `--contact-detail`. This adds
++  `posture.jsonl` for the final body, shoes and wrists and `sips.jsonl`
++  for the distance between the lid and the posed face. Peak measures
++  always use the full pose rate. Inspect the output with the footage.
++  The software view cannot verify game shading, live audio latency,
++  street access or the frame budget.
++
