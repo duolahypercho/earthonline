@@ -813,7 +813,9 @@ to cycle between the car, the outside and the nearest platform, R to change
 direction and left or right to switch lines. T switches between the ride
 camera and the player on foot. Esc leaves the ride. The player stays at the
 starting location. To visit the walkable Embarcadero entrance instead, use
-`--play --embarcadero`.
+`--play --embarcadero`. Append `--no-ride-train` to cancel a ride camera
+selected by a preset. The trains keep running and you start in the usual
+place. A later `--ride-train N` selects that line again.
 
 The [rail extract](eo-landmarks/data/sf-trains.NOTICE.txt) covers both
 directions of the San Francisco BART trunk, the six Muni Metro lines and

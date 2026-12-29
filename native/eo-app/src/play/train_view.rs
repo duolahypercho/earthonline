@@ -191,6 +191,22 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_a_train_start_restores_the_normal_spawn_without_removing_service() {
+        let raw = |args: &[&str]| args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut cancelled = raw(&["--play", "--ride-train", "BART", "--no-ride-train"]);
+        let (app, opts) = super::super::parse(&cancelled).unwrap();
+        assert!(opts.ride_train.is_none());
+        assert!(app.agents);
+        let values = crate::switch_census::activation::values(&app, &cancelled);
+        assert!(values["trains"] && values["subway"]);
+        let preset = super::super::startup_args(cancelled.clone(), || true);
+        assert!(preset.windows(2).any(|p| p == ["--vehicle", "local-coupe"]));
+        cancelled.extend(raw(&["--ride-train", "N"]));
+        assert_eq!(super::super::parse(&cancelled).unwrap().1.ride_train, Some(line("N").unwrap()));
+        assert_eq!(super::super::startup_args(cancelled.clone(), || true), cancelled);
+    }
+
+    #[test]
     fn ride_train_toggle_is_free_on_foot_and_both_directions_are_scheduled() {
         let key_name = format!("{TOGGLE:?}");
         for action in eo_player::input::ALL_ACTIONS {

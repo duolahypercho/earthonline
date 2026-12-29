@@ -478,7 +478,8 @@ fn startup_args(mut raw: Vec<String>, installed: impl FnOnce() -> bool) -> Vec<S
         || raw.iter().any(|s| matches!(s.as_str(),
             "--bench" | "--connect" | "--tap-script" | "--no-render" | "--no-agents"
             | "--no-external" | "--no-local-coupe" | "--vehicle" | "--physics-location"
-            | "--ride-bicycle" | "--drive-boat" | "--ride-train" | "--dive-site"))
+            | "--ride-bicycle" | "--drive-boat" | "--dive-site"))
+        || crate::last_switch_in(&raw, "ride-train") == Some(true)
         || !installed()
     {
         return raw;
@@ -1039,6 +1040,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--drive-boat" => o.boat_drive = true,
             "--embarcadero" | "--spawn-subway" => o.subway_spawn = true,
             "--ride-train" => o.ride_train = Some(train_view::line(&val()?)?),
+            "--no-ride-train" => o.ride_train = None,
             "--no-embarcadero" | "--no-spawn-subway" => o.subway_spawn = false,
             "--spawn" => {
                 let v: Vec<f64> = val()?.split(',').map(|x| x.trim().parse()).collect::<Result<_, _>>()?;
