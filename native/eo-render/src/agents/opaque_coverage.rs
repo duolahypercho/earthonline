@@ -28,6 +28,7 @@ fn copy_depth(
     enc: &mut wgpu::CommandEncoder,
     source: &wgpu::TextureView,
     scratch: &wgpu::TextureView,
+    timer: crate::lighting::Ts<'_>,
 ) {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("walker-depth-copy"),
@@ -79,7 +80,7 @@ fn copy_depth(
                 store: wgpu::StoreOp::Store,
             }),
         }),
-        timestamp_writes: None,
+        timestamp_writes: crate::lighting::render_writes(timer, 0),
         occlusion_query_set: None,
         multiview_mask: None,
     });
@@ -192,6 +193,13 @@ fn summarize(queried: &[(u64, bool)], bytes: &[u8], size: (u32, u32)) -> Result<
     }))
 }
 
+fn gpu_times(bytes: &[u8], period_ns: f32) -> Result<serde_json::Value> {
+    ensure!(bytes.len() == 32, "incomplete walker GPU timestamps");
+    let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(bytes);
+    let ms = |i: usize| ticks[i + 1].checked_sub(ticks[i]).map(|dt| dt as f64 * f64::from(period_ns) / 1e6);
+    Ok(serde_json::json!({"copy_depth": ms(0), "replay": ms(2)}))
+}
+
 impl Renderer {
     /// Called once after the final measured submit, before the next camera
     /// update. Unsupported attachment layouts have no visibility receipt.
@@ -274,7 +282,13 @@ impl Renderer {
         let scratch = target(crate::DEPTH_FORMAT);
         let hdr = target(crate::look::HDR_FORMAT);
         let mut enc = device.create_command_encoder(&Default::default());
-        copy_depth(device, &mut enc, depth, &scratch);
+        // Coverage runs after the camera frame. Give it a separate interval
+        // so its two passes never affect the reported gameplay frame time.
+        let clock = ctx.timestamps.then(|| device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("walker-coverage-times"), ty: wgpu::QueryType::Timestamp, count: 4,
+        }));
+        let timer = clock.as_ref().map(|q| (q, 0));
+        copy_depth(device, &mut enc, depth, &scratch, timer);
         let mut queried = Vec::with_capacity(capacity as usize);
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -296,7 +310,7 @@ impl Renderer {
                         store: wgpu::StoreOp::Discard,
                     }),
                 }),
-                timestamp_writes: None,
+                timestamp_writes: crate::lighting::render_writes(timer, 2),
                 occlusion_query_set: Some(&query),
                 multiview_mask: None,
             });
@@ -309,20 +323,33 @@ impl Renderer {
             return summarize(&[], &[], size);
         }
         let bytes = queried.len() as u64 * 8;
+        let stamp_offset = bytes.next_multiple_of(wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT);
+        let total = if clock.is_some() { stamp_offset + 32 } else { bytes };
         let buffer = |usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("walker-opaque-queries"),
-                size: bytes,
+                size: total,
                 usage,
                 mapped_at_creation: false,
             })
         };
         let resolved = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
         let staging = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
-        enc.resolve_query_set(&query, 0..queried.len() as u32, &resolved, 0);
-        enc.copy_buffer_to_buffer(&resolved, 0, &staging, 0, bytes);
         ctx.queue.submit([enc.finish()]);
-        summarize(&queried, &crate::read_mapped(ctx, &staging)?, size)
+        // On Metal the counter samples become available in the next submit.
+        let mut enc = device.create_command_encoder(&Default::default());
+        enc.resolve_query_set(&query, 0..queried.len() as u32, &resolved, 0);
+        if let Some(clock) = &clock {
+            enc.resolve_query_set(clock, 0..4, &resolved, stamp_offset);
+        }
+        enc.copy_buffer_to_buffer(&resolved, 0, &staging, 0, total);
+        ctx.queue.submit([enc.finish()]);
+        let data = crate::read_mapped(ctx, &staging)?;
+        let mut report = summarize(&queried, &data[..bytes as usize], size)?;
+        if clock.is_some() {
+            report["coverage_gpu_ms"] = gpu_times(&data[stamp_offset as usize..], ctx.queue.get_timestamp_period())?;
+        }
+        Ok(report)
     }
 }
 
@@ -362,6 +389,14 @@ mod tests {
         assert!(ordinary_draws(&keys, &opaque, &[0; 4]).is_err());
         assert!(ordinary_draws(&keys, &[[1, 2, 4, 0, u32::MAX]], &[]).is_err());
         assert!(ordinary_draws(&keys, &[[2, 1, u32::MAX, 0, 0]], &[0]).is_err());
+    }
+
+    #[test]
+    fn coverage_timing_keeps_both_intervals_separate_and_refuses_incomplete_data() {
+        let ticks = [100_u64, 500_100, 800_000, 925_000].map(u64::to_ne_bytes).concat();
+        let times = gpu_times(&ticks, 2.0).unwrap();
+        assert_eq!(times, json!({"copy_depth": 1.0, "replay": 0.25}));
+        assert!(gpu_times(&ticks[..24], 2.0).is_err());
     }
 
     #[test]
