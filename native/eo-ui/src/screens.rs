@@ -31,6 +31,7 @@ pub(crate) struct Ctx<'a> {
     /// (`Ui::text_halo`) the clock's and street line's 4.5:1 halos
     pub text_halo: bool,
     pub context_hud: bool,
+    pub minimap: bool,
     pub hdr: Option<crate::HdrOutput>,
     pub vp: Viewport,
     pub t: f32,
@@ -1250,27 +1251,27 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 action: Action::PlayerCycle("hudVisibility", 0),
                 frac: None,
                 toggle_on: false,
-                desc: "Switches between full navigation HUD, minimal street whisper, or completely hidden HUD.",
+                desc: "Choose the full interface, minimal prompts and instruments, or a hidden HUD.",
                 live: true,
             },
             SettingRow {
-                label: "Minimap",
+                label: if c.context_hud { "Route minimap" } else { "Minimap" },
                 value: if pl.show_minimap { "ON".into() } else { "OFF".into() },
                 kind: RowKind::Toggle,
                 action: Action::PlayerToggle("showMinimap"),
                 frac: None,
                 toggle_on: pl.show_minimap,
-                desc: "Shows the bottom-left tilted coastal radar minimap while exploring San Francisco.",
+                desc: if c.context_hud { "Show the minimap while navigating to a marked destination." } else { "Show the minimap while exploring." },
                 live: true,
             },
             SettingRow {
-                label: if c.context_hud { "District names" } else { "Compass Ribbon" },
+                label: "Compass Ribbon",
                 value: if pl.show_compass { "ON".into() } else { "OFF".into() },
                 kind: RowKind::Toggle,
                 action: Action::PlayerToggle("showCompass"),
                 frac: None,
                 toggle_on: pl.show_compass,
-                desc: if c.context_hud { "Briefly show the neighborhood name when you enter a new district." } else { "Displays the top-center translucent compass ribbon and current street name." },
+                desc: "Displays the top-center translucent compass ribbon and current street name.",
                 live: true,
             },
             SettingRow {
@@ -1394,7 +1395,10 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
     let right_x = mx + left_w + col_gap;
     let right_w = (content_w - left_w - col_gap).max(260.0);
 
-    let rows = player_settings_rows(c);
+    let mut rows = player_settings_rows(c);
+    if c.context_hud {
+        rows.retain(|row| row.action != Action::PlayerToggle("showCompass"));
+    }
     let row_count = rows.len().max(1);
     let visible_slots = (row_count as f32).clamp(10.0, 11.0);
     let row_h = ((avail_h / visible_slots).clamp(44.0, 76.0)).floor();
@@ -1690,8 +1694,8 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
             iy += 20.0;
             let pl = &c.settings.player;
             let modules: [(&str, &str, bool); 6] = [
-                ("Minimap", if pl.show_minimap { "Visible" } else { "Hidden" }, pl.show_minimap),
-                (if c.context_hud { "District names" } else { "Compass" }, if pl.show_compass { "Visible" } else { "Hidden" }, pl.show_compass),
+                ("Minimap", if !pl.show_minimap { "Hidden" } else if c.context_hud { "On route" } else { "Visible" }, pl.show_minimap),
+                if c.context_hud { ("Clock", "Pause", true) } else { ("Compass", if pl.show_compass { "Visible" } else { "Hidden" }, pl.show_compass) },
                 ("Speedometer", if pl.speed_mph { "MPH" } else { "KM/H" }, true),
                 ("Key Prompts", if pl.show_prompts { "Enabled" } else { "Hidden" }, pl.show_prompts),
                 ("Perf Readout", pl.perf_readout_label(), pl.perf_readout != "off"),
@@ -3031,69 +3035,9 @@ fn hud_driving_speedometer(p: &mut Painter, c: &mut Ctx, speed_kph: f32, ex: f32
     p.text(gp.x + (gw - gtw) * 0.5, gb, gear, gs, theme::hex(0xf6f4ef));
 }
 
-/// Remember the first sample silently. A brief visit across an approximate
-/// boundary must not keep restarting the label while the player walks along it.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct DistrictNotice {
-    current: Option<&'static str>,
-    candidate: Option<(&'static str, f64)>,
-    entered: Option<f64>,
-}
-
-impl DistrictNotice {
-    fn sample(&mut self, name: &'static str, now: f64, reduced: bool) -> f32 {
-        if *self.current.get_or_insert(name) == name {
-            self.candidate = None;
-        } else if let Some((next, since)) = self.candidate && next == name {
-            if now - since >= 0.4 {
-                self.current = Some(name);
-                self.candidate = None;
-                self.entered = Some(now);
-            }
-        } else {
-            self.candidate = Some((name, now));
-        }
-        let Some(start) = self.entered else { return 0.0 };
-        let age = now - start;
-        if !(0.0..3.5).contains(&age) {
-            self.entered = None;
-            return 0.0;
-        }
-        if reduced {
-            return 1.0;
-        }
-        let t = (age / 0.35).min((3.5 - age) / 0.75).min(1.0) as f32;
-        t * t * (3.0 - 2.0 * t)
-    }
-}
-
-fn district_notice(p: &mut Painter, c: &mut Ctx, name: &'static str, radar: bool, ex: f32, ey: f32) {
-    let state = &mut c.mem.district;
-    let opacity = state.sample(name, c.now, c.reduced_motion);
-    c.animating |= state.candidate.is_some() || state.entered.is_some();
-    let Some(label) = state.current.filter(|_| opacity > 0.0) else { return };
-    let map_height = if !radar {
-        0.0
-    } else if eo_data::drive_next::on("car-hud") {
-        car_gauge::size(c.vp)
-    } else {
-        hud_map_size(c.vp).1 + 15.5
-    };
-    let size = (c.vp.h * 0.022).clamp(15.0, 27.0);
-    let style = st(Stack::HudDisplay, 600, size).tracking(0.09);
-    let y = c.vp.h - ey - map_height - size * if radar { 1.85 } else { 3.5 };
-    let baseline = p.text.baseline(style, y, 1.15);
-    let old = p.opacity;
-    p.opacity *= opacity;
-    p.text_shadowed(ex, baseline, label, style, CLOCK_INK, 0.98);
-    p.opacity = old;
-    c.mem.readout.frames_with_street_line += 1;
-}
-
 fn hud_screen(p: &mut Painter, c: &mut Ctx) {
     let pl = &c.settings.player;
     if pl.hud_visibility == "off" {
-        c.mem.district = Default::default();
         return;
     }
     let minimal = pl.hud_visibility == "minimal";
@@ -3122,29 +3066,33 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
         c.mem.weapon = wkind;
         c.mem.weapon_at = now;
     }
-    let moved = (hs.player[0] - c.mem.street_at[0]).abs() + (hs.player[1] - c.mem.street_at[1]).abs();
-    if moved > 4.0 || c.mem.street.is_empty() {
-        c.mem.street_at = hs.player;
-        let name = c.map.as_ref().and_then(|m| m.streets.nearest(hs.player[0], hs.player[1], 45.0)).map(|(n, _)| n).unwrap_or("");
-        if c.mem.street != name {
-            c.mem.street.clear();
-            c.mem.street.push_str(name);
-        }
-    }
-
-    // Build `STREET · DISTRICT` string for top-center whisper (e.g. `FOLSOM ST · SOMA`).
-    let district = c
-        .map
-        .as_ref()
-        .map(|m| {
-            let (lat, lon) = m.geo.lat_lon(hs.player[0] as f64, hs.player[1] as f64);
-            sf_district_at(lat, lon)
-        })
-        .unwrap_or("SAN FRANCISCO");
-    let street_district = if c.mem.street.is_empty() {
-        district.to_string()
+    // Place names belong to the full map in the contextual HUD.
+    let street_district = if c.context_hud {
+        String::new()
     } else {
-        format!("{} \u{b7} {}", c.mem.street, district)
+        let moved = (hs.player[0] - c.mem.street_at[0]).abs() + (hs.player[1] - c.mem.street_at[1]).abs();
+        if moved > 4.0 || c.mem.street.is_empty() {
+            c.mem.street_at = hs.player;
+            let name = c.map.as_ref().and_then(|m| m.streets.nearest(hs.player[0], hs.player[1], 45.0)).map(|(n, _)| n).unwrap_or("");
+            if c.mem.street != name {
+                c.mem.street.clear();
+                c.mem.street.push_str(name);
+            }
+        }
+
+        let district = c
+            .map
+            .as_ref()
+            .map(|m| {
+                let (lat, lon) = m.geo.lat_lon(hs.player[0] as f64, hs.player[1] as f64);
+                sf_district_at(lat, lon)
+            })
+            .unwrap_or("SAN FRANCISCO");
+        if c.mem.street.is_empty() {
+            district.to_string()
+        } else {
+            format!("{} \u{b7} {}", c.mem.street, district)
+        }
     };
 
     // What this frame draws, for eo-app's play counters (`Ui::hud_readout`).
@@ -3152,7 +3100,6 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
     r.frames += 1;
     let compass = !c.context_hud && pl.show_compass;
     r.frames_with_street_line += u64::from(compass && !street_district.is_empty());
-    r.frames_with_radar += u64::from(pl.show_minimap && !minimal);
     r.compass = compass;
     if c.context_hud {
         r.clock.clear();
@@ -3160,16 +3107,6 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
     }
     if r.street_district != street_district {
         r.street_district.clone_from(&street_district);
-    }
-
-    if c.context_hud && pl.show_compass && c.map.is_some() {
-        let radar = pl.show_minimap && match hs.drive {
-            Some(d) => car_hud::parts(!minimal || !c.hud_picked, d.first_person, d.dials).map,
-            None => !minimal,
-        };
-        district_notice(p, c, district, radar, ex, ey);
-    } else {
-        c.mem.district = Default::default();
     }
 
     // (`--car-hud`) driving: the car's own set, different behind the wheel and from outside.
@@ -3227,7 +3164,8 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
     }
 
     // 3. Bottom-Left: the minimap and the health bar.
-    if pl.show_minimap && !minimal {
+    if c.minimap && !minimal {
+        c.mem.readout.frames_with_radar += 1;
         if eo_data::drive_next::on("car-hud") {
             let place = std::mem::take(&mut c.mem.street);
             car_gauge::map(p, c, 0.0, &place, pl.speed_mph, 1.0, ex, ey);
@@ -3235,6 +3173,8 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
         } else {
             hud_minimap(p, c, ex, ey);
         }
+    } else if c.context_hud && !minimal && (hs.health < 0.999 || hs.armour > 0.0) {
+        hud_bars(p, hs, ex, vp.h - ey - 6.5, hud_map_size(vp).0, 6.5);
     }
 
     // 4. Bottom-Right: Circular Speedometer (Driving) or Minimal Shadowed Weapon Whisper (On-Foot).
@@ -3359,6 +3299,10 @@ fn hud_minimap(p: &mut Painter, c: &mut Ctx, ex: f32, ey: f32) {
     p.radial(mx, marker_y, 20.0, 20.0, &[(0.0, ds::ACCENT.alpha(0.32)), (1.0, ds::ACCENT.with_a(0.0))]);
     arrow(p, mx, marker_y, 0.0, 9.5, theme::hex(0xfffdf8), rgba(6, 10, 16, 0.86));
 
+    hud_bars(p, hs, x0, bar_y, mw, bar_h);
+}
+
+fn hud_bars(p: &mut Painter, hs: &HudState, x0: f32, bar_y: f32, mw: f32, bar_h: f32) {
     // Razor-thin segmented seafoam-green health bar (+ blue armor split if armour > 0) flush underneath.
     let has_armour = hs.armour > 0.0;
     let bw = if has_armour { (mw - 6.0) * 0.5 } else { mw };
@@ -3469,7 +3413,7 @@ pub(crate) fn devlogs_overlay(p: &mut Painter, c: &mut Ctx) {
 
     // Leave room at the bottom for the minimap when in HUD mode.
     let map_h = if eo_data::drive_next::on("car-hud") { car_gauge::size(vp) } else { hud_map_size(vp).1 };
-    let bottom_guard = if c.screen == Screen::Hud && c.chrome && c.settings.player.show_minimap {
+    let bottom_guard = if c.screen == Screen::Hud && c.chrome && c.minimap {
         map_h + ey + 34.0
     } else {
         ey + 18.0
@@ -3570,26 +3514,6 @@ pub(crate) fn devlogs_overlay(p: &mut Painter, c: &mut Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn district_entry_fades_once_per_stable_crossing() {
-        let mut d = DistrictNotice::default();
-        assert_eq!(d.sample("A", 0.0, false), 0.0);
-        assert_eq!(d.sample("B", 0.1, false), 0.0);
-        assert_eq!(d.sample("A", 0.2, false), 0.0);
-        assert_eq!(d.sample("A", 2.0, false), 0.0);
-        assert_eq!(d.sample("B", 3.0, false), 0.0);
-        assert_eq!(d.sample("B", 3.5, false), 0.0);
-        assert!((0.0..1.0).contains(&d.sample("B", 3.7, false)));
-        assert_eq!(d.sample("B", 4.0, false), 1.0);
-        let fading = d.sample("B", 6.7, false);
-        assert!(fading > 0.0 && fading < 1.0);
-        assert_eq!(d.sample("B", 7.1, false), 0.0);
-        assert_eq!(d.sample("B", 9.0, false), 0.0);
-        d.sample("A", 10.0, true);
-        assert_eq!(d.sample("A", 10.5, true), 1.0);
-        assert_eq!(d.sample("A", 14.0, true), 0.0);
-    }
 
     #[test]
     fn pause_time_uses_game_minutes_and_wraps_at_midnight() {
