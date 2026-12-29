@@ -841,7 +841,11 @@ fn car_damage_elastic_overlap_follows_the_drawn_car_and_leaves_no_crush() {
     let shown = book.get(PARKED).unwrap().rev;
     assert_eq!(book.settled(PARKED), &[permanent]);
     assert_eq!(book.elastic_skin(PARKED), &[skin]);
+    assert_eq!(book.draw_record(PARKED).unwrap().dents, [permanent, skin]);
+    assert_eq!(book.get(PARKED).unwrap().dents, [permanent]);
     book.rekey(PARKED, PLAYER_KEY);
+    assert!(book.draw_record(PARKED).is_none());
+    assert_eq!(book.draw_record(PLAYER_KEY).unwrap().dents, [permanent, skin]);
     assert!(book.elastic_skin(PARKED).is_empty());
     assert_eq!(book.elastic_skin(PLAYER_KEY), &[skin]);
     book.skin(BTreeMap::from([(PLAYER_KEY, vec![Dent { depth_m: 0.12, ..skin }])]), 2);
@@ -851,6 +855,7 @@ fn car_damage_elastic_overlap_follows_the_drawn_car_and_leaves_no_crush() {
     book.skin(BTreeMap::new(), 3);
     assert_ne!(book.get(PLAYER_KEY).unwrap().rev, releasing);
     assert!(book.elastic_skin(PLAYER_KEY).is_empty());
+    assert_eq!(book.draw_record(PLAYER_KEY).unwrap().dents, [permanent]);
     assert_eq!(book.get(PLAYER_KEY).unwrap().dents, [permanent]);
     book.skin(BTreeMap::from([(PLAYER_KEY, vec![skin])]), 4);
     assert_eq!(book.repair(PLAYER_KEY).unwrap().dents, [permanent]);

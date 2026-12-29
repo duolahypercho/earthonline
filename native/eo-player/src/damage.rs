@@ -598,6 +598,14 @@ impl DamageBook {
         self.skinned.get(&key).map(Vec::as_slice).unwrap_or_default()
     }
 
+    /// The draw copy includes elastic contact for this step. Repairs, saves
+    /// and network snapshots keep the original crash record.
+    pub fn draw_record(&self, key: u64) -> Option<DamageRecord> {
+        let mut drawn = self.get(key)?.clone();
+        drawn.dents.extend_from_slice(self.elastic_skin(key));
+        Some(drawn)
+    }
+
     /// Lay this step's skins on, each springing back no faster than `SKIN_BACK_M` a step.
     fn skin(&mut self, skins: BTreeMap<u64, Vec<Dent>>, tick: u32) {
         let mut was = std::mem::take(&mut self.skinned);
