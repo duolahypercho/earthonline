@@ -29,6 +29,8 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
 pub(crate) mod activation;
+#[cfg(test)]
+mod overrides;
 
 /// The registry file the build carries, as `switch_registry.py` wrote it.
 const REGISTRY_JSON: &str = include_str!("../../tools/registry/switches.json");
