@@ -447,6 +447,21 @@ impl Args {
         }
     }
 
+    pub(crate) fn use_site_driveways(&self) -> bool {
+        self.gas_station && self.site_driveways
+    }
+
+    /// Water profiles and waves also use the lake mesh. A specific opt-out
+    /// still applies when another water option requests that same mesh.
+    fn apply_lake_defaults(&mut self, raw: &[String]) {
+        if self.golden_gate_park && (self.look.water_profiles || self.look.water_waves)
+            && last_switch_in(raw, "park-lake-optics").is_none()
+            && last_switch_in(raw, "golden-gate-park-all") != Some(false)
+        {
+            self.park_lake_optics = true;
+        }
+    }
+
     /// Golden Gate Park and its 27 layers, each by its `--no-` switch: the one
     /// list `--golden-gate-park-all` and the play look's defaults both set.
     pub fn park_layers_mut(&mut self) -> [(&'static str, &mut bool); 28] {
@@ -2772,6 +2787,7 @@ Display, world, capture, streaming & hardware:\n\
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any || a.look.trace_authored));
     crate::drive_switches::launch(raw);
+    a.apply_lake_defaults(raw);
     Ok(a)
 }
 
@@ -3527,7 +3543,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     set_tree_list_switches(args);
     // (`--leaf-fall`) before the props modules are built
     eo_render::props::set_leaf_fall(args.props2.leaf_fall);
-    let use_site_driveways = args.gas_station && args.site_driveways;
+    let use_site_driveways = args.use_site_driveways();
     if !use_site_driveways {
         eo_street::set_site_driveways(vec![]);
     }
@@ -4373,31 +4389,9 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     // (`--turf-sward` or `--clump-sward`, unless `--no-sward-park-map`) the park's open lawn feeds the sward's lawn map
     eo_landmarks::park_verge_life::set_turf_sward(args.look.turf_sward || args.look.clump_sward);
     let (park, park_structures) = if args.golden_gate_park && landmark_set.is_some() {
-        let (site, structures) = park::Preview::build(&paths.repo_root, &city, &elevation, land.as_deref(), street_world.as_deref(), park::SiteOptions {
-            water: args.look.water,
-            ground_cover: args.park_ground_cover && args.park_materials,
-            habitat: args.park_habitat,
-            margins: args.park_margins && args.park_materials,
-            polo_track: args.park_polo_track && args.park_materials,
-            cycle_alignment: args.park_cycle_alignment,
-            cycle_grade: args.park_cycle_grade,
-            cycle_verge: args.park_cycle_verge,
-            upper_track: args.park_upper_track,
-            upper_wear: args.park_upper_wear,
-            verge_life: args.park_verge_life,
-            turf_fibres: args.park_turf_fibres,
-            polo_hedge: args.park_polo_hedge,
-            canopy: args.park_canopy && eo_landmarks::vegetation::switches().coastal_trees,
-            conservatory: args.park_conservatory,
-            flower_detail: args.park_flower_detail,
-            bed_edges: args.park_bed_edges && args.park_materials,
-            bank_relief: args.park_bank_relief,
-            bank_flowers: args.park_bank_flowers,
-            birds: args.park_birds,
-            trails: args.park_trails,
-            widths: args.park_widths,
-            lake_optics: (args.park_lake_optics && args.park_materials) || args.look.water_profiles || args.look.water_waves,
-        })?;
+        let (site, structures) = park::Preview::build(&paths.repo_root, &city, &elevation, land.as_deref(), street_world.as_deref(), park::SiteOptions::from_args(
+            args, eo_landmarks::vegetation::switches().coastal_trees,
+        ))?;
         (Some(Arc::new(site)), structures)
     } else if args.park_conservatory && landmark_set.is_some() {
         // Standalone `--park-conservatory` without `--golden-gate-park`: build the Conservatory of Flowers

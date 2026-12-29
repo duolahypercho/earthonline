@@ -1421,6 +1421,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-kit" => a.kit = false,
             "--no-models" => a.models = false,
             "--no-streets" => a.streets = false,
+            "--no-landmarks" => a.landmarks = false,
+            "--no-landmarks2" => a.landmarks2 = false,
+            "--no-water" => a.look.water = false,
             "--no-pavement-repairs" => {} // main selects the geometry before loading the world
             "--gutter-pan" | "--no-gutter-pan" => {} // main selects the gutter geometry before loading the world
             "--no-osm-way-tags" => {} // main turns the OSM road table off before loading the world
@@ -2286,6 +2289,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         o.camera_feel = eo_player::camera::feel::FeelSwitches { on: true, no_shake: true };
     }
     o.head_bob = o.head_bob.or(Some(look_defaults));
+    a.apply_lake_defaults(raw);
     Ok((a, o, g))
 }
 

@@ -14,6 +14,11 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
     use crate::window::{OpeningView, opening_view};
     let camera = opening_view(args, args.golden_gate_park && args.landmarks);
     let water_start = !args.bench && args.look.water;
+    let coastal = eo_landmarks::vegetation::Switches::from_args(raw).coastal_trees;
+    let site = args.golden_gate_park && args.landmarks;
+    let park = crate::park::SiteOptions::from_args(args, coastal);
+    let conservatory = args.landmarks && park.conservatory;
+    let cycle_edge = park.cycle_verge && park.polo_track && park.margins;
     let shapes = p.leaf_shapes && p.leaf_geometry;
     let measured = p.measured_leaves && p.natural_leaves;
     let (canopy, underground, emissive) = if raw.iter().any(|s| s == "--play") {
@@ -29,6 +34,37 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
     };
     values.extend([
         ("tree-impostors", p.tree_impostors),
+        ("site-driveways", args.use_site_driveways()),
+        ("golden-gate-park", site),
+        ("park-materials", site && args.park_materials),
+        ("park-trees", site && args.landmarks2 && args.park_trees && coastal),
+        ("park-canopy", site && park.canopy),
+        ("park-far-dedupe", site && park.canopy && enabled(crate::props::lidar_trees::SWITCH)
+            && enabled(crate::props::lidar_trees::PARK_FAR_DEDUPE_SWITCH)),
+        ("park-crown-views", site && park.canopy && args.park_crown_views),
+        ("park-ground-cover", site && park.ground_cover),
+        ("park-habitat", site && park.habitat),
+        ("park-margins", site && park.margins),
+        ("park-aerial-ground", site && args.park_aerial_ground && args.park_materials),
+        ("park-polo-track", site && park.polo_track),
+        ("park-cycle-alignment", site && args.streets && park.polo_track && park.cycle_alignment),
+        ("park-cycle-grade", site && args.streets && park.graded_cycle_track()),
+        ("park-cycle-verge", site && park.margins && park.cycle_verge),
+        ("park-upper-track", site && park.margins && park.upper_track),
+        ("park-upper-wear", site && park.worn_track()),
+        ("park-verge-life", site && park.verge_life),
+        ("park-turf-fibres", site && (cycle_edge || park.worn_track()) && park.turf_fibres),
+        ("park-polo-hedge", site && park.polo_hedge),
+        ("park-conservatory", conservatory),
+        ("park-flower-detail", conservatory && park.flower_detail),
+        ("park-bed-edges", site && conservatory && park.bed_edges),
+        ("park-bank-relief", site && park.sculpted_banks()),
+        ("park-bank-flowers", site && park.water && park.bank_flowers),
+        ("park-birds", site && (park.water || conservatory) && park.birds),
+        ("park-trails", site && park.trails),
+        ("park-lake-optics", site && park.lake_shores()),
+        ("park-widths", args.golden_gate_park && park.widths && (args.streets || site && park.trails)),
+        ("park-aaa-assets", (site || conservatory && crate::uses_kit_library(args)) && args.park_aaa_assets),
         ("start-underwater", water_start && camera == OpeningView::Underwater),
         ("dive-site", water_start && matches!(camera, OpeningView::Site(_))),
         ("tree-impostor-shadow", p.tree_impostor_shadow),
@@ -85,4 +121,7 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
         ("lawn-blades", eo_render::lawn_blades::enabled_in(raw.iter(), turf)),
         ("lawn-mask-threads", last_switch_in(raw, "lawn-mask-threads").unwrap_or(true)),
     ].map(|(name, on)| (name.to_owned(), on)));
+    let all = args.clone().park_layers_mut().iter().all(|(off, _)|
+        off.strip_prefix("--no-").is_some_and(|k| values.get(k) == Some(&true)));
+    values.insert("golden-gate-park-all".into(), all);
 }

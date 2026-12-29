@@ -497,6 +497,32 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("plane-crowns", &["photoreal-impostors"]);
     needs.insert("signals", &["props"]);
     needs.insert("floating-docks", &["landmarks", "landmarks2"]);
+    needs.insert("site-driveways", &["gas-station"]);
+    for name in ["golden-gate-park", "park-conservatory"] {
+        needs.insert(name, &["landmarks"]);
+    }
+    for name in ["park-materials", "park-habitat", "park-verge-life", "park-polo-hedge",
+        "park-trails", "park-birds"] {
+        needs.insert(name, &["golden-gate-park"]);
+    }
+    for name in ["park-ground-cover", "park-margins", "park-aerial-ground", "park-polo-track"] {
+        needs.insert(name, &["park-materials"]);
+    }
+    needs.insert("park-bed-edges", &["park-materials", "park-conservatory"]);
+    needs.insert("park-flower-detail", &["park-conservatory"]);
+    needs.insert("park-canopy", &["golden-gate-park", "coastal-trees"]);
+    needs.insert("park-far-dedupe", &["park-canopy", "lidar-trees"]);
+    needs.insert("park-crown-views", &["park-canopy"]);
+    needs.insert("park-trees", &["golden-gate-park", "landmarks2", "coastal-trees"]);
+    needs.insert("park-cycle-alignment", &["park-polo-track", "streets"]);
+    needs.insert("park-cycle-grade", &["park-polo-track", "park-cycle-verge", "streets"]);
+    needs.insert("park-cycle-verge", &["park-margins"]);
+    needs.insert("park-upper-track", &["park-margins"]);
+    needs.insert("park-upper-wear", &["park-upper-track"]);
+    needs.insert("park-bank-relief", &["park-margins", "water"]);
+    for name in ["park-bank-flowers", "park-lake-optics"] {
+        needs.insert(name, &["golden-gate-park", "water"]);
+    }
     needs.insert("dive-site", &["water"]);
     needs.insert("start-underwater", &["water"]);
     needs.insert("boats", &["props", "floating-docks"]);
@@ -635,6 +661,11 @@ pub(super) fn profiles() -> Result<Value> {
         "requires_any": {
             "metahumans": ["metahuman-actor", "metahuman-crowd"],
             "tree-forms": ["photoreal-trees", "photoreal-impostors"],
+            "park-aaa-assets": ["golden-gate-park", "park-conservatory"],
+            "park-birds": ["water", "park-conservatory"],
+            "park-lake-optics": ["park-materials", "water-profiles", "water-waves"],
+            "park-turf-fibres": ["park-cycle-verge", "park-upper-wear"],
+            "park-widths": ["streets", "park-trails"],
             "pbr-maps": map_channels,
             "transport-fast": eo_render::transport::TRANSPORT_SWITCHES,
             "house-cycles-pbr": ["models", "kit", "beaver-house", "supermarket", "gas-station"]
@@ -655,6 +686,74 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures", || {
+            for mode in ["--play", "--play-look"] {
+                let read = |flags: &[&str]| {
+                    let mut args = vec![mode.to_owned()];
+                    args.extend(flags.iter().map(|s| s.to_string()));
+                    profile(&args).unwrap()["resolved"].take()
+                };
+                let start = read(&[]);
+                assert_eq!(start["golden-gate-park-all"], true);
+                assert_eq!(read(&["--no-park-lake-optics"])["golden-gate-park-all"], false);
+                for name in ["park-cycle-grade", "park-cycle-alignment", "park-upper-wear", "park-lake-optics",
+                    "park-turf-fibres", "park-flower-detail", "park-canopy", "park-far-dedupe", "park-widths", "park-trees",
+                    "park-ground-cover", "park-habitat", "park-bank-flowers", "park-aaa-assets", "site-driveways"] {
+                    assert_eq!(start[name], true, "{mode} {name}");
+                    assert_eq!(read(&[&format!("--no-{name}")])[name], false, "{mode} {name}");
+                }
+                let plain = read(&["--no-park-materials"]);
+                for name in ["park-ground-cover", "park-polo-track", "park-cycle-grade", "park-cycle-alignment",
+                    "park-margins", "park-bank-relief", "park-bed-edges", "park-lake-optics",
+                    "park-aerial-ground", "park-upper-wear", "park-turf-fibres"] {
+                    assert_eq!(plain[name], false, "{mode} {name}");
+                }
+                assert_eq!(plain["park-habitat"], true);
+                for source in ["--water-profiles", "--water-waves"] {
+                    assert_eq!(read(&[source, "--no-park-materials"])["park-lake-optics"], true);
+                    let disabled = read(&[source, "--no-park-lake-optics"]);
+                    assert_eq!(disabled["park-lake-optics"], false);
+                    assert_eq!(disabled[&source[2..]], true);
+                }
+                let dry = read(&["--no-water"]);
+                for k in ["park-lake-optics", "park-bank-relief", "park-bank-flowers"] {
+                    assert_eq!(dry[k], false, "{mode} {k}");
+                }
+                assert_eq!(dry["park-birds"], true, "conservatory garden");
+                assert_eq!(read(&["--no-water","--no-park-conservatory"])["park-birds"], false);
+                let garden = read(&["--no-golden-gate-park", "--park-conservatory"]);
+                assert_eq!(garden["park-conservatory"], true);
+                assert_eq!(garden["park-flower-detail"], true);
+                for k in ["park-bed-edges", "park-margins", "park-lake-optics", "park-canopy",
+                    "park-trails", "park-polo-hedge", "park-verge-life", "park-materials"] {
+                    assert_eq!(garden[k], false, "{mode} {k}");
+                }
+                let bare = read(&["--no-landmarks"]);
+                for k in ["golden-gate-park", "park-conservatory", "park-aaa-assets", "park-flower-detail"] {
+                    assert_eq!(bare[k], false, "{mode} {k}");
+                }
+                let coast = read(&["--no-coastal-trees"]);
+                for k in ["park-trees", "park-canopy", "park-crown-views", "park-far-dedupe"] {
+                    assert_eq!(coast[k], false, "{mode} {k}");
+                }
+                let paths = read(&["--no-streets"]);
+                assert_eq!(paths["park-cycle-alignment"], false);
+                assert_eq!(paths["park-cycle-grade"], false);
+                assert_eq!(paths["park-upper-track"], true);
+                let lawn = read(&["--no-park-margins"]);
+                assert_eq!(lawn["park-verge-life"], true);
+                assert_eq!(lawn["park-cycle-grade"], false);
+                assert_eq!(lawn["park-upper-wear"], false);
+                assert_eq!(lawn["park-turf-fibres"], false);
+                assert_eq!(read(&["--no-park-upper-wear"])["park-turf-fibres"], true);
+                assert_eq!(read(&["--no-gas-station"])["site-driveways"], false);
+                assert_eq!(read(&[]), start);
+            }
+        });
+    }
 
     #[test]
     fn cast_discovery_requires_a_body_or_a_crowd_and_respects_the_off_switch() {

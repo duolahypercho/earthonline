@@ -44,6 +44,52 @@ pub struct SiteOptions {
     pub lake_optics: bool,
 }
 
+impl SiteOptions {
+    pub(crate) fn from_args(args: &crate::Args, coastal_trees: bool) -> Self {
+        Self {
+            water: args.look.water,
+            ground_cover: args.park_ground_cover && args.park_materials,
+            habitat: args.park_habitat,
+            margins: args.park_margins && args.park_materials,
+            polo_track: args.park_polo_track && args.park_materials,
+            cycle_alignment: args.park_cycle_alignment,
+            cycle_grade: args.park_cycle_grade,
+            cycle_verge: args.park_cycle_verge,
+            upper_track: args.park_upper_track,
+            upper_wear: args.park_upper_wear,
+            verge_life: args.park_verge_life,
+            turf_fibres: args.park_turf_fibres,
+            polo_hedge: args.park_polo_hedge,
+            canopy: args.park_canopy && coastal_trees,
+            conservatory: args.park_conservatory,
+            flower_detail: args.park_flower_detail,
+            bed_edges: args.park_bed_edges && args.park_materials,
+            bank_relief: args.park_bank_relief,
+            bank_flowers: args.park_bank_flowers,
+            birds: args.park_birds,
+            trails: args.park_trails,
+            widths: args.park_widths,
+            lake_optics: args.park_lake_optics && (args.park_materials || args.look.water_profiles || args.look.water_waves),
+        }
+    }
+
+    pub(crate) fn graded_cycle_track(&self) -> bool {
+        self.cycle_grade && self.cycle_verge && self.polo_track && self.margins
+    }
+
+    pub(crate) fn lake_shores(&self) -> bool {
+        self.water && self.lake_optics
+    }
+
+    pub(crate) fn sculpted_banks(&self) -> bool {
+        self.bank_relief && self.margins && self.water
+    }
+
+    pub(crate) fn worn_track(&self) -> bool {
+        self.upper_track && self.margins && self.upper_wear
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct OutdoorAaaAnchors {
     pub boulders: Vec<eo_landmarks::park_aaa::PlacementAnchor>,
@@ -191,12 +237,11 @@ impl Preview {
             PathSite::restore_cycle_oval(root, &mut paths)?;
         }
         let mut site = Park::load(root, elevation, bridges, paths)?;
-        if options.cycle_grade && options.cycle_verge && options.polo_track && options.margins
-            && let Some(w) = streets
+        if options.graded_cycle_track() && let Some(w) = streets
         {
             site.cycle_grade = Some(eo_landmarks::park_relief::ParkRelief::load_cycle_grade(root, w.o.open_ground_lift)?);
         }
-        if options.water && options.lake_optics {
+        if options.lake_shores() {
             site.load_littoral(root)?;
         }
         let ground = |x, z| {
@@ -236,7 +281,7 @@ impl Preview {
             })
         };
         let bounds = site.relief.bounds();
-        let refine_banks = options.bank_relief && options.margins && options.water;
+        let refine_banks = options.sculpted_banks();
         let terrain_patches = eo_render::scene::terrain_detail::ParkPatches::new(
             grid, bounds, site.bank_bounds().filter(|_| refine_banks)
                 .chain(site.cycle_grade.iter().map(|grade| grade.bounds())),
@@ -277,7 +322,7 @@ impl Preview {
         let upper_track = (options.upper_track && options.margins)
             .then(|| eo_landmarks::park_upper_track::UpperTrack::load(root))
             .transpose()?;
-        let upper_wear = (upper_track.is_some() && options.upper_wear)
+        let upper_wear = options.worn_track()
             .then(|| eo_landmarks::park_upper_track::UpperTrack::load_worn_surface(root))
             .transpose()?;
         if let (Some(surface), Some(map)) = (upper_wear.as_ref().or(upper_track.as_ref()), &mut margins) {
