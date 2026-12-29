@@ -95,7 +95,6 @@ fails      eo-player      test:integration  structures::with_structures_two_worl
 fails      eo-player      test:integration  tunnels::stacked_and_forked_highway_tunnels_have_room_for_a_vehicle  # solid ground through OSM way 167952621 at station 77.0
 fails      eo-props       lib               streetscape_hook_tests::streetscape_zone_hook_stays_inert_when_off_and_supplies_bands_when_on  # --streetscape places 216 Hero Corridor trees against 212 off, and 275 meters against 285
 fails      eo-props       test:integration  off_fingerprint::the_tile_plans_round_the_cards_match_main  # with --npc-life off the tile plans differ from main's
-fails      eo-props       test:integration  shared_poles::lamps_share_trolley_poles_and_joints_stand_one_station  # a lamp light has no post at its base
 fails      eo-props       test:integration  signal_poles_round4::round4_lowered_level_arms_and_ramp_junctions  # panics on a missing value (Option::unwrap on None)
 fails      eo-props       test:integration  signal_poles_round5::round5_corner_hardware  # panics on a missing value (Option::unwrap on None)
 fails      eo-props       test:integration  street_trees::street_tree_switches  # list tree 14958 is placed in the 5th Street kerb ramp
