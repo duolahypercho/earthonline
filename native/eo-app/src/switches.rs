@@ -838,18 +838,14 @@ pub const SWITCHES: &[Switch] = &[
         .calls(&["palace_lawn_layers("]),
     row("--palace-turf-cover", "--no-palace-turf-cover", C::CommandLine, L::Leaves, false, false, "eo-render landmarks::palace_turf_cover (palace_turf.wgsl, lawn_blades_draw.wgsl)", "living-leaf turf cover on the Palace of Fine Arts lawns and east verge (opt-in, with --palace-lawn-layers)")
         .calls(&["palace_turf_cover("]),
-    // ---- taken by the `--ui` window's parser only (ui.rs:880, "main's roofs_flags"), read by nothing since e79a3fb02 ----
-    row("--yard-lidar-trees", "--no-yard-lidar-trees", C::CommandLine, L::Leaves, false, false, "none since e79a3fb02 (ui.rs:880 takes it for main.rs roofs_flags, which no longer reads it: main.rs:3634-3645)", "INERT: eo-props lidar_trees::set_enabled (lidar_trees.rs:40) has no caller since e79a3fb02, so ENABLED stays false (lidar_trees.rs:38) and the residential lidar trees (eo-app props.rs:2690) are never drawn. main.rs and play.rs refuse it")
-        .inert()
+    // Launch switches shared by the title, play and capture paths.
+    row("--yard-lidar-trees", "--no-yard-lidar-trees", C::CommandLine, L::Leaves, false, false, "eo-props lidar_trees::enabled", "Residential trees measured by the installed lidar pack")
         .calls(&["lidar_trees::set_enabled(", "lidar_trees::enabled("]),
-    row("", "--no-yard-plants", C::CommandLine, L::Leaves, true, true, "none since e79a3fb02 (ui.rs:880 takes it for main.rs roofs_flags, which no longer reads it)", "INERT: eo-props yards::set_plants_enabled (yards.rs:42) has no caller since e79a3fb02, so the yards' plants stay on with --yard-detail (yards.rs:28, 48-50). main.rs and play.rs refuse it")
-        .inert()
+    row("", "--no-yard-plants", C::CommandLine, L::Leaves, true, true, "eo-props yards::plants_enabled", "Plants and dependent props in measured yards with --yard-detail")
         .calls(&["set_plants_enabled(", "plants_enabled("]),
-    row("", "--no-ground-green", C::CommandLine, L::Leaves, true, true, "none since e79a3fb02 (ui.rs:880 takes it for main.rs roofs_flags, which no longer reads it)", "INERT: eo-render ground2::set_on (ground2.rs:177) has no caller since e79a3fb02, so the built city's yard-vegetation green (ground2.rs:12-18, 347) stays on. main.rs and play.rs refuse it")
-        .inert()
+    row("", "--no-ground-green", C::CommandLine, L::Leaves, true, true, "eo-render ground2::on", "Measured vegetation colour on built ground")
         .calls(&["ground2::set_on(", "on(\"green\")"]),
-    row("", "--no-ground-hills", C::CommandLine, L::Leaves, true, true, "none since e79a3fb02 (ui.rs:880 takes it for main.rs roofs_flags, which no longer reads it)", "INERT: eo-render ground2::set_on (ground2.rs:177) has no caller since e79a3fb02, so the unbuilt ground's and parks' summer-grass, scrub and grove tones (ground2.rs:19-23, 347) stay on. main.rs and play.rs refuse it")
-        .inert()
+    row("", "--no-ground-hills", C::CommandLine, L::Leaves, true, true, "eo-render ground2::on", "Grass, scrub and grove tones on unbuilt ground")
         .calls(&["ground2::set_on(", "on(\"hills\")"]),
 ];
 
@@ -863,6 +859,10 @@ pub const SHARED: &[(&str, &str)] = &[
 
 /// The vegetation-like names the parsers accept that are not vegetation, each with why.
 pub const NOT_VEGETATION: &[(&str, &str)] = &[
+    ("--golden-gate-toll-canopy", "the toll plaza roof over the lanes (eo-data toll_plaza)"),
+    ("--no-golden-gate-toll-canopy", "as --golden-gate-toll-canopy"),
+    ("--stacked-portal-cover", "the road deck above a portal (eo-structures)"),
+    ("--no-stacked-portal-cover", "as --stacked-portal-cover"),
     ("--planet-turf", "the regional view's surveyed grass: a planet option only play.rs parses (flags.rs `planet` lists it)"),
     ("--no-planet-turf", "as --planet-turf"),
     ("--planet-trees", "the regional view's trees from the city's own library: a planet option only play.rs parses, as --planet-turf"),
@@ -969,11 +969,11 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-black-point-rockweed", "as --black-point-rockweed"),
     ("--bike-lane-green", "the bike lanes' green paint (eo-street options bike_lane_green): street markings"),
     ("--no-bike-lane-green", "as --bike-lane-green"),
-    // (the `--ui` window's names for main.rs roofs_flags, ui.rs:879-880)
-    ("--no-roof-plant", "the roofs' mechanical plant (rooftop units; eo-kit roof_plant_allowance): buildings; ui.rs takes it, nothing reads it since e79a3fb02"),
-    ("--no-yard-objects", "the rear yards' objects (eo-props yards items, props_lib2 yard_items): props; ui.rs takes it, nothing reads it since e79a3fb02"),
-    ("--no-yard-stairs", "the yards' houses' back stairs, doors and downspouts (props_lib2 yard_backs): buildings; ui.rs takes it, nothing reads it since e79a3fb02"),
-    ("--no-yard-wood", "the yards' timber framing and fences (eo-props yards wood_enabled): props; ui.rs takes it, nothing reads it since e79a3fb02"),
+    // Site controls whose subjects are structures or props.
+    ("--no-roof-plant", "the roofs' mechanical plant (rooftop units; eo-kit roof_plant_allowance): buildings"),
+    ("--no-yard-objects", "the rear yards' objects (eo-props yards items, props_lib2 yard_items): props"),
+    ("--no-yard-stairs", "the yards' houses' back stairs, doors and downspouts (props_lib2 yard_backs): buildings"),
+    ("--no-yard-wood", "the yards' timber framing and fences (eo-props yards wood_enabled): props"),
     // Golden Gate Park's layers that are not vegetation (`Args::park_layers_mut`; the play look's step 13)
     ("--no-golden-gate-park", "the park as a place (lakes, paths, buildings); its vegetation is in its --park-* rows"),
     ("--no-park-polo-track", "the Polo Fields cycling track's measured asphalt finish: paving"),
@@ -997,9 +997,8 @@ pub const CROSS_FAMILY_GROUPS: &[(&str, &str)] = &[
     ("--no-aaa-buildings", "the tier's AAA building and skyline bits, the street trees' leaf tint and sky wrap among them (quality.rs:1171)"),
 ];
 
-/// Registered names only the `--ui` window's parser takes (ui.rs:880): main.rs and play.rs
-/// refuse them, and nothing reads them (their rows are inert).
-pub const UI_ONLY: &[&str] = &["--yard-lidar-trees", "--no-yard-lidar-trees", "--no-yard-plants", "--no-ground-green", "--no-ground-hills"];
+/// The census checks this exception list against all three parsers.
+pub const UI_ONLY: &[&str] = &[];
 
 /// Registered names (and rows' groups) the `--ui` window's parser (ui.rs `Flags::parse_with`)
 /// refuses today (`unknown argument ... with --ui`): most of the nature bits, the GG2, GG3,

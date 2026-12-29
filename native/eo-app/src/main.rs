@@ -61,6 +61,7 @@ mod garage_cars; // (`--garage-structures` with `--lot-cars`) the cars on the ga
 mod measured; // what normal play turns on because it was seen and timed (`--no-measured-defaults`)
 mod map_pois; // the map's marks: the garages (`--garage-structures`) and the underground railway (`--subway`)
 mod yards; // the measured rear-yard fences' block of the props arena (`--yard-detail`)
+mod site_options;
 mod underpass; // the 7th & Harrison underpass's fences, in the same block (`--underpass-dressing`)
 mod dive_sites;
 mod environment;
@@ -2094,6 +2095,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
             s if crate::SURFACE_OVERRIDES.contains(&s) => {}
+            s if site_options::SWITCHES.contains(&s) => {}
             s if eo_landmarks::suspension::AGING_SWITCHES.contains(&s) => {} // read by its crate (the Golden Gate's aging)
             // (`--rt-contact`; off by default, in no tier nor the play look) traced contact grounding.
             "--rt-contact" | "--no-rt-contact" => a.look.rt_contact = s == "--rt-contact",
@@ -5649,6 +5651,7 @@ fn groundscale_flags() -> Result<()> {
 /// before any worker thread starts.
 fn roofs_flags() {
     let a: Vec<String> = std::env::args().collect();
+    site_options::apply(&a);
     let has = |flag: &str| a.iter().any(|x| x == flag);
     // `--yard-detail` (off by default); `--no-yard-detail` wins.
     eo_props::yards::set_enabled(has("--yard-detail") && !has("--no-yard-detail"));

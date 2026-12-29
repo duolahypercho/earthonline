@@ -44,6 +44,7 @@ pub(super) fn cold_options() -> &'static [(&'static str, bool)] {
 
 pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     let mut result = flags::launch_options(&args.look);
+    result.extend(crate::site_options::values().map(|(name, on)| (name.to_owned(), on)));
     // These builders read the process arguments once. Query them directly
     // so an unmet prerequisite can never look like an active inspection.
     result.extend(eo_structures::road_options().into_iter()
@@ -247,6 +248,12 @@ fn profile(start: &[String]) -> Result<Value> {
         Some("--connect") => crate::net::census_start(&raw).map(|a| (a, Values::new())),
         _ => crate::parse_args_from(&raw).map(|a| (a, Values::new())),
     }.with_context(|| format!("resolve fresh profile {start:?}"))?;
+    // The real binary applies these before running the selected mode.
+    // Each census profile must start with its own settings as well.
+    crate::site_options::apply(&raw);
+    let yards = args.play_globals.as_ref().and_then(|g| g.yard_detail()).unwrap_or_else(||
+        raw.iter().any(|s| s == "--yard-detail") && !raw.iter().any(|s| s == "--no-yard-detail"));
+    eo_props::yards::set_enabled(yards);
     let mut resolved = values(&args, &raw);
     resolved.extend(play);
     let added = &raw[..raw.len() - start.len()];
@@ -298,6 +305,10 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("golden-gate-deck-seals", &["golden-gate-pavement"]);
     needs.insert("golden-gate-exposed-aggregate", &["golden-gate-pavement"]);
     needs.insert("covering-relief", &["window-habits"]);
+    needs.insert("yard-plants", &["yard-detail"]);
+    for name in ["yard-objects", "yard-stairs", "yard-wood"] {
+        needs.insert(name, &["yard-plants"]);
+    }
     needs.insert("mirrored-windows", &["real-windows", "window-joinery", "window-habits", "source-lighting", "hybrid-rooms", "window-glass"]);
     needs.insert("cloud-lab", &["clouds", "volumetric-clouds", "cloud-sculpt"]);
     for &(_, name, parts) in eo_render::room_base::MEMBERS {
@@ -320,6 +331,37 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_switches_reach_the_native_builders_before_they_load_content() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::site_switches_reach_the_native_builders_before_they_load_content", || {
+            for mode in ["--play", "--ui", "--play-look"] {
+                let args = [mode, "--yard-detail", "--yard-lidar-trees"].map(String::from);
+                let full = profile(&args).unwrap();
+                for (name, enabled) in crate::site_options::values() {
+                    assert!(enabled, "{mode} {name}");
+                    assert_eq!(full["resolved"][name], true);
+                }
+                for &kill in crate::site_options::SWITCHES {
+                    let Some(disabled) = kill.strip_prefix("--no-") else { continue };
+                    let mut raw = args.to_vec();
+                    raw.push(kill.to_owned());
+                    let off = profile(&raw).unwrap();
+                    for (name, value) in crate::site_options::values() {
+                        let child = disabled == "yard-plants" && matches!(name, "yard-objects" | "yard-stairs" | "yard-wood");
+                        assert_eq!(value, name != disabled && !child, "{mode} {kill} {name}");
+                        assert_eq!(off["resolved"][name], value);
+                    }
+                }
+                let plain = profile(&[mode.into(), "--no-yard-detail".into()]).unwrap();
+                for name in ["yard-lidar-trees", "yard-plants", "yard-objects", "yard-stairs", "yard-wood"] {
+                    assert_eq!(plain["resolved"][name], false, "{mode} {name}");
+                }
+                assert!(eo_render::ground2::on("green") && eo_render::ground2::on("hills"));
+                assert!(eo_data::roof_colours::enabled());
+            }
+        });
+    }
 
     #[test]
     fn road_reports_follow_the_builders_and_explicit_kills() {
