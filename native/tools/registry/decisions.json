@@ -1000,6 +1000,16 @@
   },
   {
     "features": [
+      "continuous-surfaces"
+    ],
+    "owner": "eo-kit",
+    "decision": "experimental",
+    "condition": "Review the hard caps, creases and silhouettes in matched play captures before promotion.",
+    "reason": "The continuous surface option affects both the kit and landmark mesh builders.",
+    "test": "native/eo-kit/src/clutter.rs#continuous_surfaces_round_pipes_match_rungs_and_keep_hard_caps"
+  },
+  {
+    "features": [
       "coupe-lens-glass"
     ],
     "owner": "eo-agents",
@@ -1557,6 +1567,122 @@
     "condition": "Review moving daylight and wet night footage with the current grade.",
     "reason": "This is a separate post-processing treatment.",
     "test": "native/eo-render/tests/game_cinematic_shaders.rs#game_cinematic_all_shaders_validate_with_naga"
+  },
+  {
+    "features": [
+      "garage-arrows",
+      "garage-bays",
+      "garage-ceiling",
+      "garage-excavation",
+      "garage-pillars"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a garage. Terrain cuts also require the full garage set.",
+    "reason": "The builder resolves terrain cuts and deck details after applying the parking profile. Bay markings require both pillars and a finished deck.",
+    "test": "native/eo-app/src/switch_census/activation.rs#garage_reports_follow_deck_geometry_and_local_exceptions"
+  },
+  {
+    "features": [
+      "garage-cinematic",
+      "garage-grime"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires garage surfaces or light sources in view.",
+    "reason": "The lighting passes use the garage material and lighting choices.",
+    "test": "native/eo-render/src/garage_lights.rs#the_light_passes_take_the_luminaires"
+  },
+  {
+    "features": [
+      "garage-cores"
+    ],
+    "owner": "eo-kit",
+    "decision": "conditional",
+    "condition": "Requires space in the garage plan.",
+    "reason": "The planner reserves stairs and lifts.",
+    "test": "native/eo-kit/tests/garages.rs#the_garage_gets_its_stair_and_lift_cores"
+  },
+  {
+    "features": [
+      "garage-deck-fill"
+    ],
+    "owner": "eo-kit",
+    "decision": "conditional",
+    "condition": "Requires a lit garage deck.",
+    "reason": "Deck lighting follows the garage footprint and the measured lamp positions.",
+    "test": "native/eo-kit/tests/garages.rs#the_deck_fills_hold_their_luminaires_inside_the_footprint_at_their_mean_light"
+  },
+  {
+    "features": [
+      "garage-deck-finish",
+      "garage-patina"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a registered deck.",
+    "reason": "The garage floor and finish have independent controls.",
+    "test": "native/eo-app/src/switch_census/activation.rs#garage_reports_follow_deck_geometry_and_local_exceptions"
+  },
+  {
+    "features": [
+      "garage-enclosure"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires deck lighting and its fill volumes.",
+    "reason": "Deck volumes put the garage light inside its enclosure.",
+    "test": "native/eo-render/src/garage_lights.rs#garage_decks_are_rooms"
+  },
+  {
+    "features": [
+      "garage-floor"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires an eligible deck and the material set.",
+    "reason": "The deck receives its own concrete material.",
+    "test": "native/eo-render/src/cc0.rs#garage_floor_switch_restores_old_deck_concrete"
+  },
+  {
+    "features": [
+      "garage-floor-decals"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the corresponding garage floor material and markings.",
+    "reason": "Floor markings follow the deck level.",
+    "test": "native/eo-render/src/cc0_decals.rs#garage_floor_decals_pack_roundtrip_and_respect_kill_switch"
+  },
+  {
+    "features": [
+      "garage-lights"
+    ],
+    "owner": "eo-kit",
+    "decision": "conditional",
+    "condition": "Requires garage structures.",
+    "reason": "The garage planner places deck luminaires.",
+    "test": "native/eo-kit/tests/garages.rs#the_luminaires_light_every_deck_to_the_egress_minimum"
+  },
+  {
+    "features": [
+      "garage-recorded-levels"
+    ],
+    "owner": "eo-kit",
+    "decision": "conditional",
+    "condition": "Applies where the garage record gives a storey count.",
+    "reason": "A recorded number of storeys replaces the estimate.",
+    "test": "native/eo-kit/tests/garages.rs#a_guessed_garage_takes_its_recorded_storeys"
+  },
+  {
+    "features": [
+      "garage-structures"
+    ],
+    "owner": "eo-kit",
+    "decision": "conditional",
+    "condition": "Requires a matching record. A local garage can still use its own site setting.",
+    "reason": "The building planner supplies open parking decks for registered garages.",
+    "test": "native/eo-kit/tests/garages.rs#the_registry_garages_plan_as_open_deck_structures"
   },
   {
     "features": [
@@ -2182,6 +2308,16 @@
   },
   {
     "features": [
+      "kerb-stalls"
+    ],
+    "owner": "eo-street",
+    "decision": "experimental",
+    "condition": "Check the marked stalls against the parking survey, clearance and applicable street rules before review.",
+    "reason": "Explicit kerb stalls are available for a street placement trial.",
+    "test": "native/eo-app/src/switch_census/activation.rs#garage_reports_follow_deck_geometry_and_local_exceptions"
+  },
+  {
+    "features": [
       "kit-scan-gaps"
     ],
     "owner": "eo-render",
@@ -2437,6 +2573,18 @@
     "condition": "Requires ray support and a structure eligible for the selected update.",
     "reason": "Acceleration structures follow moved geometry and the current scene.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "lot-cars",
+      "lot-oil",
+      "lot-surface"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Applies to parking lots with mapped stalls and space for a car.",
+    "reason": "The parking surface, stains and parked cars keep their own selections.",
+    "test": "native/eo-app/src/switch_census/activation.rs#garage_reports_follow_deck_geometry_and_local_exceptions"
   },
   {
     "features": [
@@ -3431,6 +3579,16 @@
   },
   {
     "features": [
+      "ref-lookdev"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The reference lighting treatment is a deliberate comparison mode.",
+    "test": "native/eo-render/src/garage_lights.rs#the_light_passes_take_the_luminaires"
+  },
+  {
+    "features": [
       "resident-variants"
     ],
     "owner": "eo-app",
@@ -3899,6 +4057,16 @@
     "condition": "Compare an enclosed pond with exposed coast in the same wind.",
     "reason": "A sheltered surface should not inherit ocean waves.",
     "test": "native/eo-render/src/still_water.rs#still_water_is_off_unless_asked_and_the_last_word_wins"
+  },
+  {
+    "features": [
+      "stockton-tunnel"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires the corresponding map content.",
+    "reason": "The mapped corridor supplies its portal and site geometry.",
+    "test": "native/eo-landmarks/src/stockton_tunnel_detail.rs#stockton_detail_switch_and_geometry_sanity"
   },
   {
     "features": [
@@ -4541,6 +4709,16 @@
     "condition": "",
     "reason": "Workshop instruments and driver controls belong to the selected workshop car.",
     "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
+  },
+  {
+    "features": [
+      "world-decals"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires decal records and their target geometry.",
+    "reason": "Registered decals receive the matching world surfaces.",
+    "test": "native/eo-app/src/streets.rs#register_world_decals_respects_kill_switch"
   },
   {
     "features": [
