@@ -961,8 +961,7 @@ pub(crate) fn parse_args(raw: &[String]) -> Result<Args> {
 
 /// Fresh installation, without a private workshop or a saved profile.
 pub(crate) fn look_by_default(raw: &[String], interactive_play: bool) -> bool {
-    (interactive_play && !raw.iter().any(|s| s == "--no-play-look"))
-        || raw.iter().any(|s| s == "--play-look")
+    flag_default(raw, "--play-look", "--no-play-look", interactive_play)
 }
 
 /// Camera layers selected by the play look. Keep the bit and both parser

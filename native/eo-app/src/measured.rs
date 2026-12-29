@@ -534,8 +534,8 @@ fn small(raw: &[String]) -> bool {
 /// (`--play`, or `--play-look` for its captures and benchmarks), turned off, or completed.
 pub(crate) fn completed(raw: &[String]) -> Option<Vec<String>> {
     let has = |s: &str| raw.iter().any(|a| a == s);
-    let play = has("--play-look") || (has("--play") && !has("--bench"));
-    if !play || has("--no-play-look") || has("--connect") || has(DONE) || has(OFF) {
+    let play = crate::play::look_by_default(raw, has("--play") && !has("--bench"));
+    if !play || has("--connect") || has(DONE) || has(OFF) {
         return None;
     }
     let mut on: Vec<&str> = Vec::new();

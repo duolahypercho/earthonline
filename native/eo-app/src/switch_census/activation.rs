@@ -348,7 +348,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("measured-canopy", crate::props::lidar_trees::canopy_asked(raw)),
         ("water-wind-texture", wind), ("water-detail", wind && lean),
         ("underwater-habitats", args.underwater_habitats),
-        ("canopy-shade", args.look.canopy_light),
+        ("canopy-shade", args.look.canopy_light && eo_look::light_truth::LightTruth::from_args(raw).canopy_shade),
         ("hill-relief", farshore && args.look.nature & eo_render::look::NATURE_HILL_RELIEF != 0),
         ("shade-fill", args.look.aaa_buildings & eo_render::look::AAA_SHADE_FILL != 0),
         ("walk-scoring", args.look.cc0 & eo_render::cc0::RUN_WALK_SCORING != 0),
@@ -940,6 +940,41 @@ mod tests {
                 assert_eq!(shade["dive-daylight"], false);
                 assert_eq!(shade["reef-canopy-light"], false);
                 assert_eq!(shade["reef-kelp"], false);
+            }
+        });
+    }
+
+    #[test]
+    fn launch_overrides_separate_the_shared_look_and_tree_occlusion_layers() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::launch_overrides_separate_the_shared_look_and_tree_occlusion_layers", || {
+            let resolve = |line: &str| {
+                let raw = line.split_whitespace().map(String::from).collect::<Vec<_>>();
+                profile(&raw).unwrap()
+            };
+            let line = "--play --play-look --quality high --no-play-look";
+            let raw = line.split_whitespace().map(String::from).collect::<Vec<_>>();
+            assert_eq!(measured::launch_line(&raw, || false), None);
+            let plain = resolve(line);
+            assert_eq!(plain["resolved"]["play-look"], false);
+            // Vehicle and daily routine choices are independent of the renderer preset.
+            let explicit = resolve("--play --quality high --no-play-look");
+            assert_eq!(plain["inserted"], explicit["inserted"]);
+            assert_eq!(plain["resolved"], explicit["resolved"]);
+            assert_eq!(plain["resolved"]["measured-defaults"], false);
+            let restored = resolve("--play --no-play-look --play-look");
+            assert_eq!(restored["resolved"]["play-look"], true);
+            assert_eq!(restored["resolved"]["measured-defaults"], true);
+            assert_eq!(restored["inserted"], resolve("--play --play-look")["inserted"]);
+            for start in ["--play --world-defaults", "--play-look --world-defaults"] {
+                let disabled = resolve(&format!("{start} --no-canopy-shade"));
+                assert_eq!(disabled["resolved"]["canopy-shade"], false);
+                assert_eq!(disabled["resolved"]["canopy-light"], true);
+                let shade = resolve(&format!("{start} --canopy-shade"));
+                assert_eq!(shade["resolved"]["canopy-shade"], true);
+                assert_eq!(shade["resolved"]["canopy-light"], true);
+                let off = resolve(&format!("{start} --no-canopy-light --no-canopy-shade"));
+                assert_eq!(off["resolved"]["canopy-light"], false);
+                assert_eq!(off["resolved"]["canopy-shade"], false);
             }
         });
     }
