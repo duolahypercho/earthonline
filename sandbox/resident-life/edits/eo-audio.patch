@@ -1,0 +1,407 @@
+diff --git native/eo-audio/examples/npc_voice_demo.rs native/eo-audio/examples/npc_voice_demo.rs
+index 5c11f96a49d94baa8acbeebb58b31e759ee9bb0c..4fb7b98802d1536b3fdc1bff16a59e93bbea1ec5 100644
+--- native/eo-audio/examples/npc_voice_demo.rs
++++ native/eo-audio/examples/npc_voice_demo.rs
+@@ -33,0 +34,3 @@
++#[path = "npc_voice_demo/visit.rs"]
++mod visit;
++
+@@ -1927,0 +1931 @@ fn main() -> Result<()> {
++    let mut visit_path = None;
+@@ -1952,0 +1957,3 @@ fn main() -> Result<()> {
++            "--visit" => {
++                visit_path = Some(PathBuf::from(args.next().context("missing --visit <visit.json>")?));
++            }
+@@ -1970,0 +1978,7 @@ fn main() -> Result<()> {
++    if let Some(path) = visit_path {
++        if live_llm_showcase || blind_pack || filter != "all" {
++            bail!("a recorded visit must be mixed separately");
++        }
++        return visit::mix(&path, &out_dir, backend);
++    }
++
+diff --git native/eo-audio/src/npc_voice.rs native/eo-audio/src/npc_voice.rs
+index ec3b5ad8667dc4cbb16370980dd3c39b727175e5..1f8c76c1985455d194d6036e5614d057d1468d30 100644
+--- native/eo-audio/src/npc_voice.rs
++++ native/eo-audio/src/npc_voice.rs
+@@ -12 +12 @@
+-//!     worker (`native/tools/npc_voice_worker.py`) keeping a local VoiceDesign neural
++//!     worker (`native/tools/npc_voice_worker.py`) keeping a local neural
+@@ -102 +102 @@ pub enum VoiceBackendKind {
+-    /// Tier A: persistent Python JSON-lines neural VoiceDesign TTS worker.
++    /// Tier A: persistent Python JSON-lines neural TTS worker.
+@@ -380,0 +381 @@ pub enum VoiceWorkerBackend {
++    PiperOnnxTts,
+@@ -388,0 +390 @@ impl VoiceWorkerBackend {
++            "piper_onnx_tts" => Self::PiperOnnxTts,
+@@ -392,0 +395,4 @@ impl VoiceWorkerBackend {
++
++    fn is_neural(self) -> bool {
++        matches!(self, Self::MlxQwen3Tts | Self::PiperOnnxTts)
++    }
+@@ -782,0 +789 @@ struct ActivePlayback {
++    uses_simulation_clock: bool,
+@@ -791,5 +798,5 @@ impl ActivePlayback {
+-    /// The actual device cursor when the mixer has acknowledged the voice,
+-    /// otherwise the same simulation-time offset used by the silent host.
+-    fn offset_s(&self, now: f64) -> f32 {
+-        if self.mixer_seen_active && self.last_cursor_samples > 0 {
+-            self.last_cursor_samples as f32 / self.utt.sample_rate.max(1) as f32
++    /// Device-backed playback stays at sample zero until its first callback.
++    /// Only a muted host advances speech from the simulation clock.
++    fn playback_time(&self, now: f64) -> f64 {
++        if self.uses_simulation_clock {
++            now
+@@ -797 +804 @@ impl ActivePlayback {
+-            (now - self.started_sim_s).max(0.0) as f32
++            self.started_sim_s + f64::from(self.last_cursor_samples) / f64::from(self.utt.sample_rate.max(1))
+@@ -799,0 +807,4 @@ impl ActivePlayback {
++
++    fn offset_s(&self, now: f64) -> f32 {
++        (self.playback_time(now) - self.started_sim_s).max(0.0) as f32
++    }
+@@ -1244,0 +1256,13 @@ impl NpcVoiceRuntime {
++    /// Preload an offline sample for the time-bounded dialogue APIs.
++    /// These use resident-specific keys even for common phrases.
++    pub fn preload_dialogue(&mut self, req: &VoiceRequest, clip: SynthesizedUtterance) -> bool {
++        if clip.citizen_id != req.citizen_id || clip.utterance_id != req.utterance_id
++            || !same_spoken_line(&req.text, &clip.spoken_text) || clip.pcm.is_empty()
++        {
++            return false;
++        }
++        self.cache.insert(cache_key(req), clip, true);
++        self.stats.cached_clips = self.cache.len();
++        true
++    }
++
+@@ -1255,2 +1279,2 @@ impl NpcVoiceRuntime {
+-    /// Ordinary dialogue retains the existing shared bark cache. A delayed
+-    /// clip cannot start after the corresponding simulated line has ended.
++    /// Timed dialogue uses the resident's own voice even for familiar barks.
++    /// A late clip cannot start after its simulated line has ended.
+@@ -1420,0 +1445,7 @@ impl NpcVoiceRuntime {
++                // An explicit cut can arrive before frame() has sampled the
++                // latest callback. Anchor the fade to the cursor at the cut.
++                let (id, cursor, active) = engine.voice_cursor(a.slot);
++                if id == a.utterance_id && active {
++                    a.last_cursor_samples = cursor;
++                    a.mixer_seen_active = true;
++                }
+@@ -1426,7 +1457,2 @@ impl NpcVoiceRuntime {
+-                // A muted host has no mixer cursor. Its visemes and captured
+-                // PCM use the most recent simulation tick instead.
+-                a.fading_out_since = Some(if a.mixer_seen_active {
+-                    a.started_sim_s + a.last_cursor_samples as f64 / a.utt.sample_rate.max(1) as f64
+-                } else {
+-                    f64::from_bits(self.sim_clock.load(Ordering::Relaxed))
+-                });
++                let now = f64::from_bits(self.sim_clock.load(Ordering::Relaxed));
++                a.fading_out_since = Some(a.playback_time(now));
+@@ -1615 +1641 @@ impl NpcVoiceRuntime {
+-                Some(VoiceWorkerBackend::MlxQwen3Tts) => self.stats.tier_a_count += 1,
++                Some(backend) if backend.is_neural() => self.stats.tier_a_count += 1,
+@@ -1638 +1664,5 @@ impl NpcVoiceRuntime {
+-                    return false;
++                    // The mixer marks a stopping voice inactive while it
++                    // still advances the same source through the fade.
++                    if a.fading_out_since.is_none() || cursor as usize >= a.utt.pcm.len() {
++                        return false;
++                    }
+@@ -1639,0 +1670,2 @@ impl NpcVoiceRuntime {
++            } else if a.mixer_seen_active {
++                return false;
+@@ -1642 +1674 @@ impl NpcVoiceRuntime {
+-                if sim_time_s - t0 >= a.fade_out_dur as f64 + 0.02 {
++                if a.playback_time(sim_time_s) - t0 >= a.fade_out_dur as f64 + 0.02 {
+@@ -1686 +1718 @@ impl NpcVoiceRuntime {
+-                    a.fading_out_since = Some(sim_time_s);
++                    a.fading_out_since = Some(a.playback_time(sim_time_s));
+@@ -1717 +1749 @@ impl NpcVoiceRuntime {
+-                    a.fading_out_since = Some(sim_time_s);
++                    a.fading_out_since = Some(a.playback_time(sim_time_s));
+@@ -1754 +1786 @@ impl NpcVoiceRuntime {
+-                if utt.worker_backend == Some(VoiceWorkerBackend::MlxQwen3Tts)
++                if utt.worker_backend.is_some_and(VoiceWorkerBackend::is_neural)
+@@ -1775,0 +1808 @@ impl NpcVoiceRuntime {
++                uses_simulation_clock: visemes_only,
+@@ -1825 +1858,4 @@ impl NpcVoiceRuntime {
+-            Some(t0) => (1.0 - ((sim_time_s - t0) as f32 / playback.fade_out_dur.max(0.005))).clamp(0.0, 1.0),
++            Some(t0) => {
++                let elapsed = (playback.playback_time(sim_time_s) - t0) as f32;
++                (1.0 - elapsed / playback.fade_out_dur.max(0.005)).clamp(0.0, 1.0)
++            }
+@@ -1892 +1928 @@ impl NpcVoiceRuntime {
+-            if a.fading_out_since.is_some() {
++            if a.fading_out_since.is_some() || (!a.uses_simulation_clock && !a.mixer_seen_active) {
+@@ -1913 +1949 @@ impl NpcVoiceRuntime {
+-                    (VoiceBackendKind::NeuralWorker, Some(VoiceWorkerBackend::MlxQwen3Tts)) => NEURAL,
++                    (VoiceBackendKind::NeuralWorker, Some(backend)) if backend.is_neural() => NEURAL,
+@@ -1978 +2014,9 @@ fn fit_neural_exchange(job: &WorkerJob, clip: &mut SynthesizedUtterance, now: f6
+-    if clip.worker_backend != Some(VoiceWorkerBackend::MlxQwen3Tts)
++    let start = if job.req.lookahead_prebuffer { job.req.sim_time_s } else { now.max(job.req.sim_time_s) };
++    fit_neural_window(&job.req, clip, window.until - start);
++}
++
++/// Fit a completed neural exchange to its remaining delivery window before
++/// caching it. Preserve the original PCM and timing for clips that already
++/// fit or would need excessive compression. A cut is not a delivery window.
++pub fn fit_neural_window(req: &VoiceRequest, clip: &mut SynthesizedUtterance, available_s: f64) {
++    if !clip.worker_backend.is_some_and(VoiceWorkerBackend::is_neural)
+@@ -1983,3 +2027 @@ fn fit_neural_exchange(job: &WorkerJob, clip: &mut SynthesizedUtterance, now: f6
+-    let start = if job.req.lookahead_prebuffer { job.req.sim_time_s } else { now.max(job.req.sim_time_s) };
+-    let available = (window.until - start).max(0.0);
+-    let target = (available * f64::from(VOICE_SAMPLE_RATE)).floor() as usize;
++    let target = (available_s.max(0.0) * f64::from(VOICE_SAMPLE_RATE)).floor() as usize;
+@@ -1990 +2032 @@ fn fit_neural_exchange(job: &WorkerJob, clip: &mut SynthesizedUtterance, now: f6
+-        job.req.arousal, job.req.anger,
++        req.arousal, req.anger,
+@@ -2221 +2263 @@ impl WorkerReadyMsg {
+-            && (!local_only || VoiceWorkerBackend::reported(&self.backend) == VoiceWorkerBackend::MlxQwen3Tts)
++            && (!local_only || VoiceWorkerBackend::reported(&self.backend).is_neural())
+@@ -2252 +2294,5 @@ impl WorkerSynthResp {
+-        self.ok && self.id == req.utterance_id && self.citizen_id.is_none_or(|cid| cid == req.citizen_id)
++        let resident_matches = match self.citizen_id {
++            Some(cid) => cid == req.citizen_id,
++            None => VoiceWorkerBackend::reported(&self.backend) != VoiceWorkerBackend::PiperOnnxTts,
++        };
++        self.ok && self.id == req.utterance_id && resident_matches
+@@ -2264 +2310 @@ impl WorkerSynthResp {
+-        (!local_only || identity == VoiceWorkerBackend::MlxQwen3Tts).then_some(identity)
++        (!local_only || identity.is_neural()).then_some(identity)
+@@ -2343 +2389,7 @@ impl NeuralWorkerClient {
+-        cmd.arg(&script).arg("--stdio");
++        cmd.arg(&script).arg("--stdio").env("PYTHONIOENCODING", "utf-8");
++        #[cfg(windows)]
++        {
++            use std::os::windows::process::CommandExt;
++            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
++            cmd.creation_flags(CREATE_NO_WINDOW);
++        }
+@@ -2424 +2476,3 @@ impl NeuralWorkerClient {
+-        let mut pcm = trim_silence(&resampled, VOICE_SAMPLE_RATE);
++        let speech = speech_range(&resampled, VOICE_SAMPLE_RATE);
++        let removed_lead_s = speech.start as f32 / VOICE_SAMPLE_RATE as f32;
++        let mut pcm = resampled[speech].to_vec();
+@@ -2435,0 +2490,5 @@ impl NeuralWorkerClient {
++        let mut word_spans = resp.word_spans;
++        for word in &mut word_spans {
++            word.start_s = (word.start_s - removed_lead_s).clamp(0.0, duration_s);
++            word.end_s = (word.end_s - removed_lead_s).clamp(word.start_s, duration_s);
++        }
+@@ -2441 +2500 @@ impl NeuralWorkerClient {
+-            &resp.word_spans,
++            &word_spans,
+@@ -2461 +2520 @@ impl NeuralWorkerClient {
+-            word_spans: resp.word_spans,
++            word_spans,
+@@ -2620 +2679 @@ fn synthesize_tier_b_macos(req: &VoiceRequest, roster: &MacOsVoiceRoster) -> Opt
+-    let mut pcm = trim_silence(&resampled, VOICE_SAMPLE_RATE);
++    let mut pcm = resampled[speech_range(&resampled, VOICE_SAMPLE_RATE)].to_vec();
+@@ -2721,0 +2781,28 @@ impl BiquadState {
++/// The local voice worker spells out emergency numbers and reads a
++/// clause break as a comma or sentence stop. Validate those precise
++/// changes without discarding punctuation or changing the cache key.
++fn same_spoken_line(requested: &str, spoken: &str) -> bool {
++    if requested == spoken { return true; }
++    let mut pauses = String::with_capacity(requested.len());
++    let mut tail = requested;
++    while let Some((at, mark)) = tail.char_indices().find(|&(i, c)| {
++        matches!(c, '—' | '–') || c == '-' &&
++            (tail[i..].starts_with("--") || tail[..i].ends_with(' ') && tail[i..].starts_with("- "))
++    }) {
++        pauses.push_str(tail[..at].trim_end());
++        let spaced = mark == '-' && !tail[at..].starts_with("--");
++        tail = tail[at + mark.len_utf8()..].trim_start_matches('-').trim_start();
++        let sentence = !spaced && tail.starts_with(char::is_uppercase)
++            && !tail.starts_with("I ") && !tail.starts_with("I'");
++        if !tail.starts_with(['!', '?', '.']) {
++            pauses.push_str(if sentence { ". " } else { ", " });
++        }
++    }
++    pauses.push_str(tail);
++    let normalized = normalize_tts_speech_text(&pauses);
++    normalized == spoken || normalized.strip_prefix("Nine-one-one ").is_some_and(|rest| {
++        rest.starts_with(|c: char| c.is_ascii_alphabetic())
++            && spoken.strip_prefix("Nine-one-one, ") == Some(rest)
++    })
++}
++
+@@ -3019,4 +3106 @@ fn resample_linear(input: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
+-fn trim_silence(input: &[f32], rate: u32) -> Vec<f32> {
+-    if input.is_empty() {
+-        return Vec::new();
+-    }
++fn speech_range(input: &[f32], rate: u32) -> std::ops::Range<usize> {
+@@ -3025 +3109 @@ fn trim_silence(input: &[f32], rate: u32) -> Vec<f32> {
+-        return input.to_vec();
++        return 0..input.len();
+@@ -3032 +3116 @@ fn trim_silence(input: &[f32], rate: u32) -> Vec<f32> {
+-        input.to_vec()
++        0..input.len()
+@@ -3034 +3118 @@ fn trim_silence(input: &[f32], rate: u32) -> Vec<f32> {
+-        input[first..last].to_vec()
++        first..last
+@@ -3684,0 +3769,26 @@ mod tests {
++    #[test]
++    fn offline_dialogue_accepts_the_workers_pauses_but_not_a_rewrite() {
++        assert!(same_spoken_line("One—two.", "One, two."));
++        assert!(same_spoken_line("Oh – Hello!", "Oh. Hello!"));
++        assert!(same_spoken_line("Hang on -- I'm here.", "Hang on, I'm here."));
++        assert!(same_spoken_line("911 please.", "Nine-one-one, please."));
++        assert!(!same_spoken_line("One—two.", "One, three."));
++        assert!(!same_spoken_line("One—two.", "One, two?"));
++        assert!(!same_spoken_line("One-two.", "One, two."));
++        assert!(!same_spoken_line("One. Two.", "One, two."));
++    }
++
++    #[test]
++    fn offline_dialogue_uses_the_residents_voice_even_for_a_frequent_bark() {
++        let (mut rt, _jobs) = held_queue();
++        let mut line = req(21, 7, "Hey!", [0., 1.5, -1.], 0.);
++        let clip = synthesize_tier_c(&line);
++        let mut other = line.clone();
++        other.citizen_id = 53;
++        assert!(!rt.preload_dialogue(&other, clip.clone()));
++        assert!(rt.preload_dialogue(&line, clip.clone()));
++        assert_eq!(rt.submit_dialogue(line.clone(), [0.;3], 1.5), SubmitOutcome::PlayedFromCache);
++        line.text.push_str(" There!");
++        assert!(!rt.preload_dialogue(&line, clip));
++    }
++
+@@ -3724,0 +3835,72 @@ mod tests {
++    fn delayed_device_cursor_keeps_off_camera_voice_and_visemes_in_sync() {
++        let (mut rt, _) = held_queue();
++        let (mut engine, mut offline) = Engine::offline(Arc::new(Bank::empty()), VOICE_SAMPLE_RATE);
++        let listener = Listener {
++            pos: [0., 1.6, 0.],
++            forward: [0., 0., 1.],
++            ..Default::default()
++        };
++        engine.send(crate::Cmd::Listener(listener));
++        let line = req(27, 7, "Hello, good to see you!", [0., 1.6, -2.], 0.);
++        rt.cache.insert(cache_key(&line), synthesize_tier_c(&line), true);
++        assert_eq!(
++            rt.submit_exchange(line, listener.pos, 2.0),
++            SubmitOutcome::PlayedFromCache
++        );
++        rt.frame(&mut engine, &listener, &[], 0.0);
++        rt.frame(&mut engine, &listener, &[], 0.20);
++
++        // The speaker is behind the camera, and no mixer callback has run.
++        // Advancing the simulation must neither mouth nor capture the line.
++        let silent = rt.active_viseme_frame(7, 0.20).unwrap();
++        assert_eq!(silent.vocal_energy, 0.0);
++        assert_eq!(silent.jaw_open, 0.0);
++        assert_eq!(rt.speech_frame().active_voices(), 0);
++
++        let pcm = render_frames(&mut offline, 0.15);
++        assert!(pcm.iter().any(|sample| sample.abs() > 0.001));
++        rt.frame(&mut engine, &listener, &[], 0.35);
++        let frame = rt.speech_frame();
++        let source = frame.sources.iter().flatten().next().unwrap();
++        assert_eq!((source.citizen_id, source.utterance_id), (7, 27));
++        assert!((source.cursor - 7200.).abs() < 2.0, "cursor={}", source.cursor);
++        let viseme = rt.active_viseme_frame(7, 0.35).unwrap();
++        let expected = rt.active[0].utt.sample_viseme((source.cursor / 48000.) as f32).unwrap();
++        assert!((viseme.jaw_open - expected.jaw_open).abs() < 1e-6);
++    }
++
++    #[test]
++    fn explicit_cut_uses_the_latest_mixer_cursor_through_the_fade() {
++        let (mut rt, _) = held_queue();
++        let (mut engine, mut offline) = Engine::offline(Arc::new(Bank::empty()), VOICE_SAMPLE_RATE);
++        let listener = Listener::default();
++        let line = req(28, 7, "Hello, good to see you!", [0., 1.6, -2.], 0.);
++        let mut clip = synthesize_tier_c(&line);
++        // Hold the jaw target constant to isolate the fade from phoneme changes.
++        let vowel = SpeechVisemeFrame { jaw_open: 0.8, is_speaking: true, ..Default::default() };
++        clip.visemes = Arc::from(vec![vowel; clip.visemes.len()]);
++        assert!(rt.preload_dialogue(&line, clip));
++        assert_eq!(rt.submit_exchange(line, listener.pos, 2.), SubmitOutcome::PlayedFromCache);
++        rt.frame(&mut engine, &listener, &[], 0.);
++        let mut pcm = Vec::new();
++        let tick = VOICE_SAMPLE_RATE as usize / 60;
++        offline.render(&mut pcm, tick * 6);
++        rt.frame(&mut engine, &listener, &[], 0.1);
++        // As in the sandbox, the cut precedes the next frame() call.
++        offline.render(&mut pcm, tick);
++        rt.interrupt_citizen(&mut engine, 7, VOICE_FADE_S);
++        assert_eq!(rt.active_speaker_count(), 0);
++        for step in 0..3 {
++            let now = f64::from(7 + step) / 60.;
++            rt.frame(&mut engine, &listener, &[], now);
++            let frame = rt.active_viseme_frame(7, now).unwrap();
++            let expected = 0.8 * (1. - step as f32 / (60. * VOICE_FADE_S));
++            assert_eq!(frame.utterance_id, 28);
++            assert!((frame.jaw_open - expected).abs() < 1e-5);
++            offline.render(&mut pcm, tick);
++        }
++        rt.frame(&mut engine, &listener, &[], 10. / 60.);
++        assert!(rt.active_viseme_frame(7, 10. / 60.).is_none());
++    }
++
++    #[test]
+@@ -3779,0 +3962 @@ mod tests {
++            VoiceWorkerBackend::PiperOnnxTts,
+@@ -3787 +3970,2 @@ mod tests {
+-            assert_eq!(counts.neural, counts.active * u32::from(identity == VoiceWorkerBackend::MlxQwen3Tts));
++            let neural = matches!(identity, VoiceWorkerBackend::MlxQwen3Tts | VoiceWorkerBackend::PiperOnnxTts);
++            assert_eq!(counts.neural, counts.active * u32::from(neural));
+@@ -3792 +3976 @@ mod tests {
+-        assert_eq!(rt.stats.tier_a_count, 1);
++        assert_eq!(rt.stats.tier_a_count, 2);
+@@ -4212,0 +4397,13 @@ mod tests {
++        let piper: WorkerReadyMsg = serde_json::from_str(
++            r#"{"type":"ready","ok":true,"backend":"piper_onnx_tts"}"#,
++        ).unwrap();
++        let piper_line: WorkerSynthResp = serde_json::from_str(
++            r#"{"id":19,"citizen_id":7,"ok":true,"backend":"piper_onnx_tts"}"#,
++        ).unwrap();
++        assert!(piper.accepts(true) && piper_line.matches(&line));
++        assert_eq!(piper_line.identity(&piper.backend, true), Some(VoiceWorkerBackend::PiperOnnxTts));
++        assert_eq!(piper_line.identity(&ready.backend, true), None);
++        let no_resident: WorkerSynthResp = serde_json::from_str(
++            r#"{"id":19,"ok":true,"backend":"piper_onnx_tts"}"#,
++        ).unwrap();
++        assert!(!no_resident.matches(&line));
+@@ -4654,0 +4852,12 @@ mod tests {
++        verify_resident_neural_speech(VoiceWorkerBackend::MlxQwen3Tts);
++    }
++
++    #[cfg(windows)]
++    #[test]
++    #[ignore = "requires the installed, offline Sherpa-ONNX Piper LibriTTS-R model"]
++    fn windows_neural_speech_drives_visemes_from_the_returned_audio() {
++        verify_resident_neural_speech(VoiceWorkerBackend::PiperOnnxTts);
++    }
++
++    #[cfg(any(target_os = "macos", windows))]
++    fn verify_resident_neural_speech(expected_backend: VoiceWorkerBackend) {
+@@ -4664,0 +4874 @@ mod tests {
++        let listener = Listener { pos: [0., 1.6, 0.], ..Default::default() };
+@@ -4675 +4885 @@ mod tests {
+-            assert_eq!(u.worker_backend, Some(VoiceWorkerBackend::MlxQwen3Tts));
++            assert_eq!(u.worker_backend, Some(expected_backend));
+@@ -4681,0 +4892,2 @@ mod tests {
++            assert!(!u.word_spans.is_empty());
++            assert!(u.word_spans.iter().all(|w| 0.0 <= w.start_s && w.start_s <= w.end_s && w.end_s <= u.duration_s));
+@@ -4689,0 +4902,19 @@ mod tests {
++            let (mut rt, _) = held_queue();
++            let (mut engine, mut mixer) = Engine::offline(Arc::new(Bank::empty()), VOICE_SAMPLE_RATE);
++            engine.send(crate::Cmd::Listener(listener));
++            rt.cache.insert(cache_key(&r), u.clone(), true);
++            assert_eq!(rt.submit_exchange(r, listener.pos, f64::from(u.duration_s)), SubmitOutcome::PlayedFromCache);
++            rt.frame(&mut engine, &listener, &[], 0.);
++            assert_eq!(rt.stats().last_start_delay_ms, 0.);
++            let mixed = render_frames(&mut mixer, 0.2);
++            assert!(mixed.iter().any(|sample| sample.abs() > 0.001));
++            rt.frame(&mut engine, &listener, &[], 0.2);
++            let frame = rt.speech_frame();
++            let source = frame.sources.iter().flatten().next().expect("neural playback");
++            assert_eq!(source.backend, NEURAL);
++            assert_eq!((source.citizen_id, source.utterance_id), (actor, line));
++            assert!(Arc::ptr_eq(&source.pcm, &u.pcm));
++            let actual = rt.active_viseme_frame(actor, 0.2).expect("mixer cursor viseme");
++            let expected = u.sample_viseme((source.cursor / f64::from(u.sample_rate)) as f32).unwrap();
++            assert_eq!(actual.utterance_id, line);
++            assert!((actual.jaw_open - expected.jaw_open).abs() < 1e-5);
