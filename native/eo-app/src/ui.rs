@@ -1119,7 +1119,6 @@ impl Flags {
                 | "--sidewalk-blend" | "--no-sidewalk-blend"
                 | "--driveway-cuts" | "--no-driveway-cuts"
                 | "--real-paving" | "--no-real-paving"
-                | "--street-trees" | "--no-street-trees"
                 | "--crowd" | "--no-crowd"
                 | "--people-gait" | "--no-people-gait"
                 | "--hero-locomotion" | "--no-hero-locomotion"
@@ -1323,6 +1322,9 @@ impl Flags {
                 s if eo_render::ray_guards::accepts(s) => {} // read by eo-render (ray_guards.rs)
                 s if eo_render::water::near_fine::accepts(s) => {} // read by eo-render (water/near_fine.rs)
                 s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
+                "--one-lawn" | "--no-one-lawn" | "--light-field" | "--no-light-field"
+                | "--dynamic-lighting" | "--no-dynamic-lighting" => {}
+                "--rt-contact" | "--no-rt-contact" => args.look.rt_contact = s == "--rt-contact",
                 s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
                 s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
                 s if eo_render::rt_scene::moved::accepts(s) => {} // read by eo-render (rt_scene/moved.rs)
@@ -1369,6 +1371,8 @@ impl Flags {
                 None => crate::display::apply_settings(&mut args, raw, &Default::default()),
             }
         }
+        crate::quality::apply_dynamic_lighting(raw, &mut args);
+        crate::quality::apply_light_field(raw, &mut args);
         crate::flags::resolve_cli(raw, &mut args.look);
         crate::agents::launch::apply(&mut args, raw, false, crate::last_switch_in(raw, "people-capsules").unwrap_or(false));
         crate::bus_livery_needs(&mut args);

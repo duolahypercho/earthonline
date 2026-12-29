@@ -665,6 +665,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--floating-docks" | "--no-floating-docks" => a.floating_docks = s == "--floating-docks",
             "--signals" | "--no-signals" => a.set_signals(s == "--signals"),
             "--street-trees" | "--no-street-trees"
+            | "--prop-room-light" | "--no-prop-room-light"
+            | "--tree-shadow-detail" | "--no-tree-shadow-detail"
             | "--boats" | "--no-boats" | "--boat-motion" | "--no-boat-motion" => {
                 a.props2.parse_flag(s);
             }
@@ -947,6 +949,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             | "--grove-ovate" | "--no-grove-ovate"
             | "--nanite-city" | "--no-nanite-city" => {}
             "--light-field" | "--no-light-field" => {} // render-only (quality.rs `apply_light_field`)
+            "--one-lawn" | "--no-one-lawn" => {}
+            "--rt-contact" | "--no-rt-contact" => a.look.rt_contact = s == "--rt-contact",
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
             "--civic-entrance" | "--no-civic-entrance"
             | "--coit-openings" | "--no-coit-openings"
@@ -1037,6 +1041,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
         a.studio_cars = true;
     }
     crate::bus_livery_needs(&mut a);
+    crate::quality::apply_dynamic_lighting(raw, &mut a);
+    crate::quality::apply_light_field(raw, &mut a);
     crate::flags::resolve_cli(raw, &mut a.look);
     crate::agents::launch::apply(&mut a, raw, false, crate::last_switch_in(raw, "people-capsules").unwrap_or(false));
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);

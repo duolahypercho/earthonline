@@ -888,6 +888,37 @@ mod tests {
     }
 
     #[test]
+    fn room_and_tree_choices_reach_the_title_and_connected_renderers() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::room_and_tree_choices_reach_the_title_and_connected_renderers", || {
+            for mode in ["--ui", "--connect local"] {
+                let resolve = |options: &str| {
+                    let raw = format!("{mode} {options}").split_whitespace().map(String::from).collect::<Vec<_>>();
+                    profile(&raw).unwrap()["resolved"].clone()
+                };
+                let trees = resolve("--street-trees");
+                assert_eq!(trees["street-trees"], true, "{mode}");
+                assert_eq!(resolve("--street-trees --no-street-trees")["street-trees"], false);
+                if mode == "--connect local" {
+                    assert_eq!(resolve("--tree-shadow-detail")["tree-shadow-detail"], true);
+                    assert_eq!(resolve("--tree-shadow-detail --no-tree-shadow-detail")["tree-shadow-detail"], false);
+                }
+                let selected = resolve("--interior-light");
+                let excluded = resolve("--interior-light --no-light-field --no-rt-contact --no-prop-room-light --no-one-lawn");
+                assert_eq!(selected["interior-light"], true, "{mode}");
+                for name in ["light-field", "rt-contact", "prop-room-light", "one-lawn"] {
+                    assert_eq!(selected[name], true, "{mode} {name}");
+                    assert_eq!(excluded[name], false, "{mode} {name}");
+                }
+                assert_eq!(resolve("--no-interior-light")["interior-light"], false);
+                let direct = resolve("--light-field --no-rt-gi --no-dynamic-lighting");
+                assert_eq!(direct["light-field"], true);
+                assert_eq!(direct["rt-gi"], false);
+                assert_eq!(direct["dynamic-lighting"], false);
+            }
+        });
+    }
+
+    #[test]
     fn numeric_launch_readings_keep_native_limits_modes_and_user_data_separate() {
         crate::switch_census::isolated_test("switch_census::activation::tests::numeric_launch_readings_keep_native_limits_modes_and_user_data_separate", || {
             let inspect = |words: &str| {
