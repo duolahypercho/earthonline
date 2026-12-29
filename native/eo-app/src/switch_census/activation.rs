@@ -175,6 +175,9 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     let (layers, turf) = eo_render::landmarks::lawn_options(raw);
     let trains = result.get("subway").copied().unwrap_or(false) && last_switch_in(raw, "trains") != Some(false);
     let material_res = crate::cc0_resolution(raw).ok().flatten().unwrap_or(eo_assets::cc0::MATERIAL_RES);
+    use crate::quality::{NPC_HERO_MASK, NPC_LIFE_SIM_MASK};
+    let hero = args.npc.hero_features();
+    let npc_mask = args.npc.mask();
     for (name, on) in [
         ("trains", trains),
         ("measured-defaults", last_switch_in(raw, "measured-defaults") == Some(true)),
@@ -204,6 +207,8 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("canopy-shade", args.look.canopy_light),
         ("hill-relief", args.look.nature & eo_render::look::NATURE_HILL_RELIEF != 0),
         ("camera-chroma", sky.cam_bits & eo_render::cine_post::CAM_BIT_CHROMA != 0),
+        ("daylight-shoulder", sky.cam_bits & eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER != 0),
+        ("shade-exposure", sky.cam_bits & eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE != 0),
         ("anamorphic-lens", sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC != 0),
         ("shade-fill", args.look.aaa_buildings & eo_render::look::AAA_SHADE_FILL != 0),
         ("walk-scoring", args.look.cc0 & eo_render::cc0::RUN_WALK_SCORING != 0),
@@ -218,14 +223,24 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("gutter-pan", last_switch_in(raw, "gutter-pan") == Some(true)),
         ("vehicle-entry", args.vehicle_entry), ("vehicle-occupants", args.vehicle_occupants),
         ("people-motions", args.people_motions), ("water-life", args.water_life),
+        ("npc-life", npc_mask & NPC_LIFE_SIM_MASK == NPC_LIFE_SIM_MASK),
+        ("npc-hero", npc_mask & NPC_HERO_MASK == NPC_HERO_MASK),
+        ("npc-dogs", args.npc.dogs()), ("npc-carry-grip", args.npc.carry_grip),
+        ("people-live-pose", hero.live_pose), ("people-hd-head", hero.hd_head),
+        ("people-morphs", hero.morphs), ("people-sss", hero.sss),
+        ("people-eyes", hero.eyes), ("people-hair-hq", hero.hair_hq),
+        ("people-wrinkles", hero.wrinkles), ("people-fur", hero.fur),
+        ("people-inset-shadows", hero.inset_shadows), ("people-eye-chart", hero.eye_chart),
+        ("people-wardrobe", hero.people_wardrobe), ("hero-probe", hero.hero_probe),
+        ("strand-hair", hero.strand_hair), ("strand-depth-order", hero.strand_depth_order),
         ("npc-daily", args.npc.daily), ("npc-behavior", args.npc.behavior),
         ("npc-live-motion", args.npc.live_motion), ("npc-llm-mind", args.npc.llm_mind),
         ("npc-voice", args.npc.voice), ("npc-realism", args.npc.realism),
         ("npc-stories", args.npc.stories), ("npc-raw-dialogue", args.npc.raw_dialogue),
         ("npc-living", args.npc.behavior && args.npc.live_motion && args.npc.voice
             && args.npc.realism && args.npc.stories),
-        ("portrait-dof", args.npc.portrait_dof),
-        ("people-portrait", args.npc.people_portrait), ("resident-variants", args.npc.resident_variants),
+        ("portrait-dof", hero.portrait_dof),
+        ("people-portrait", hero.people_portrait), ("resident-variants", args.npc.resident_variants),
         ("human-proportions", args.npc.human_proportions), ("portrait-sculpt", args.npc.portrait_sculpt),
         ("portrait-tint", args.npc.portrait_tint),
         ("portrait-hair", args.npc.portrait_hair.unwrap_or(args.npc.portrait_hair_all == Some(true))),
@@ -355,6 +370,15 @@ pub(super) fn profiles() -> Result<Value> {
         needs.insert(name, parts);
     }
     needs.insert("resident-variants", &["human-proportions", "people-portrait", "metahuman-crowd"]);
+    for name in ["npc-carry-grip", "people-wardrobe"] {
+        needs.insert(name, &["people-live-pose"]);
+    }
+    needs.insert("people-inset-shadows", &["people-hd-head", "people-live-pose"]);
+    needs.insert("people-eye-chart", &["people-hd-head", "people-live-pose", "people-eyes"]);
+    for name in ["people-portrait", "strand-hair"] {
+        needs.insert(name, &["people-hd-head", "people-live-pose", "people-hair-hq"]);
+    }
+    needs.insert("strand-depth-order", &["strand-hair"]);
     needs.insert("hair-break", &["people-variety"]);
     Ok(json!({"profiles": profiles, "prerequisites": needs, "aliases": {"car-door-animation": "vehicle-entry"}}))
 }
@@ -371,6 +395,35 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resident_reports_follow_actor_inputs_and_camera_overrides() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::resident_reports_follow_actor_inputs_and_camera_overrides", || {
+            let dependents = ["npc-carry-grip", "people-inset-shadows", "people-eye-chart", "people-wardrobe",
+                "people-portrait", "strand-hair", "strand-depth-order"];
+            for mode in ["--play", "--play-look"] {
+                let mut start = [mode, "--npc-hero", "--npc-life", "--npc-living", "--no-npc-voice",
+                    "--no-npc-llm-mind", "--shade-exposure", "--daylight-shoulder"].map(String::from).to_vec();
+                start.extend(dependents.map(|name| format!("--{name}")));
+                let on = profile(&start).unwrap();
+                for name in dependents.into_iter().chain(["npc-life", "npc-hero", "npc-dogs", "people-live-pose",
+                    "people-hd-head", "people-morphs", "people-sss", "people-eyes", "people-hair-hq",
+                    "people-wrinkles", "people-fur", "hero-probe", "daylight-shoulder", "shade-exposure"]) {
+                    assert_eq!(on["resolved"][name], true, "{mode} {name}");
+                }
+                start.extend(["--no-people-live-pose", "--no-npc-dogs", "--no-shade-exposure",
+                    "--no-daylight-shoulder"].map(String::from));
+                let off = profile(&start).unwrap();
+                for name in dependents.into_iter().chain(["npc-hero", "people-live-pose", "npc-dogs",
+                    "npc-voice", "npc-llm-mind", "shade-exposure", "daylight-shoulder"]) {
+                    assert_eq!(off["resolved"][name], false, "{mode} {name}");
+                }
+                for name in ["npc-life", "people-sss", "people-eyes", "npc-stories"] {
+                    assert_eq!(off["resolved"][name], true, "{mode} {name}");
+                }
+            }
+        });
+    }
 
     #[test]
     fn driving_profiles_match_the_controller_and_keep_explicit_overrides() {
