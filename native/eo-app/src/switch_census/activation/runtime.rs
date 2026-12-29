@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
+mod observations;
+
 #[derive(Default)]
 struct Launch {
     quality: String,
@@ -31,6 +33,23 @@ impl Launch {
             }
         }
         launch
+    }
+
+    /// The resident parser applies groups in argument order. A later hero
+    /// preset also clears earlier opt-ins outside its nine default parts.
+    fn resident_request(&self, name: &str) -> Option<(usize, &'static str, bool)> {
+        let (group, included) = match name {
+            "npc-behavior" | "npc-live-motion" | "npc-voice" | "npc-realism" | "npc-stories" =>
+                ("npc-living", true),
+            "people-live-pose" | "people-hd-head" | "people-morphs" | "people-sss"
+            | "people-eyes" | "people-hair-hq" | "people-wrinkles" | "people-fur" | "hero-probe" =>
+                ("npc-hero", true),
+            "people-inset-shadows" | "people-eye-chart" | "people-wardrobe" | "people-portrait"
+            | "strand-hair" | "strand-depth-order" => ("npc-hero", false),
+            _ => return None,
+        };
+        let &(pos, enabled) = self.explicit.get(group)?;
+        Some((pos, group, included && enabled))
     }
 }
 
@@ -118,19 +137,27 @@ impl Props<'_> {
 /// Keep pipeline configuration, resource availability and work submitted
 /// to the GPU separate. None of these prove that a pixel saw the result.
 fn observe_renderer(name: &str, item: &Value, rendering: &Value, revision: &str, row: &mut Value) {
-    let report = if name == "virtual-texturing" {
-        &rendering["virtual_texturing"]
-    } else if let Some(member) = name.strip_prefix("lumen-") {
-        let stage = &rendering["lumen"][member.replace('-', "_")];
-        if stage["supported"].is_boolean() { stage } else { item }
-    } else {
-        item
+    observations::record(name, item, rendering, revision, row);
+    let report = match name {
+        "virtual-texturing" => &rendering["virtual_texturing"],
+        "vt-visible-feedback" => &rendering["vt_visible_feedback"],
+        "posed-page-cull" => &rendering["posed_page_cull"],
+        "virtual-shadow-maps" => &rendering["virtual_shadow_maps"],
+        "nanite-pages" => &rendering["nanite_pages"],
+        _ => match name.strip_prefix("lumen-") {
+            Some(member) => {
+                let stage = &rendering["lumen"][member.replace('-', "_")];
+                if stage["supported"].is_boolean() { stage } else { item }
+            }
+            None => item,
+        }
     };
+    let report = if report.is_object() { report } else { item };
     let active = report["active"].as_bool();
     let specialized = report["specialized"].as_bool();
     let compiled = report["compiled"].as_bool();
     let supported = report["supported"].as_bool();
-    if let Some(ready) = report["initialized"].as_bool().or(compiled)
+    if let Some(ready) = report["initialized"].as_bool().or_else(|| report["allocated"].as_bool()).or(compiled)
         .or(specialized).or(active.filter(|&on| on)) {
         row["initialized"] = json!(ready);
     }
@@ -151,7 +178,8 @@ fn observe_renderer(name: &str, item: &Value, rendering: &Value, revision: &str,
         row["runtime_requirements"] = json!(req);
     }
     if row["requested"].is_null() {
-        if let Some(request) = report["requested"].as_bool().or_else(|| item["requested"].as_bool()) {
+        if let Some(request) = report["requested"].as_bool().or_else(|| report["asked"].as_bool())
+            .or_else(|| item["requested"].as_bool()) {
             row["requested"] = json!(request);
             if row["requested_by"] == "unknown" {
                 row["requested_by"] = json!("subsystem");
@@ -222,8 +250,9 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
         let aliases: Vec<_> = launch["aliases"].as_object().into_iter().flatten()
             .filter(|(_, v)| **v == name).map(|(k, _)| k.as_str()).collect();
         let needs = launch["prerequisites"][name].as_array().cloned().unwrap_or_default();
-        let explicit = std::iter::once(name).chain(aliases.iter().copied())
-            .filter_map(|n| start.explicit.get(n)).max().map(|p| p.1);
+        let direct = std::iter::once(name).chain(aliases.iter().copied())
+            .filter_map(|n| start.explicit.get(n)).max().map(|&(i, on)| (i, "explicit", on));
+        let explicit = direct.max(start.resident_request(name));
         let (field, item) = controls.get(name).map_or((None, &Value::Null), |(k, v)| (Some(k.as_str()), *v));
         let initial = start.resolved.get(name).copied();
         let (current, live) = state(name);
@@ -233,21 +262,21 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
         } else { None };
         let source = if live && initial.is_some() && current != initial { "live override" }
             else if initial.is_some() && start.before.get(name).is_some_and(|&v| Some(v) != initial) { "saved settings" }
-            else if explicit.is_some() { "explicit" }
+            else if let Some((_, group, _)) = explicit { group }
             else if inserted.is_some() && measured::trial(name) { "world trial" }
             else if inserted.is_some() { "play profile" }
             else if group.is_some() { "car-full" }
             else if initial.is_some() && launch["profiles"]["low"]["resolved"][name] != launch["profiles"]["hyper"]["resolved"][name] { "quality tier" }
             else if initial.is_some() { "play default" }
             else { "unknown" };
-        let launch_request = explicit.or(inserted).or(group);
+        let launch_request = explicit.map(|(_, _, on)| on).or(inserted).or(group);
         let requested = match source {
             "live override" | "saved settings" => current,
             _ => launch_request,
         };
         let blocked: Vec<_> = needs.iter().filter_map(Value::as_str)
             .filter(|&n| state(n).0 == Some(false)).collect();
-        let reason = if source == "explicit" && explicit == Some(false) && current != Some(true) {
+        let reason = if source == "explicit" && launch_request == Some(false) && current != Some(true) {
             json!("explicitly disabled")
         } else if !blocked.is_empty() {
             json!(format!("requires {}", blocked.join(", ")))
@@ -290,6 +319,51 @@ pub(crate) fn attach(rendering: &mut Value, props: &PropsRuntime, revision: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resident_groups_report_the_last_request_without_enabling_inference() {
+        crate::switch_census::isolated_test("switch_census::activation::runtime::tests::resident_groups_report_the_last_request_without_enabling_inference", || {
+            let props = Props { on: false, loaded: false, regional: false, models: &Default::default(),
+                counts: HashMap::new(), revision: "scene-8" };
+            let switches = ["npc-behavior", "npc-live-motion", "npc-voice", "npc-realism",
+                "npc-stories", "npc-llm-mind", "people-eyes", "people-hair-hq", "people-portrait"]
+                .map(|feature| json!({"feature":feature}));
+            let registry = json!({"switches":switches});
+            let observe = |args: &[&str]| {
+                let mut line = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+                let (args, _) = crate::play::census_start(&mut line).unwrap();
+                let current = values(&args, &line);
+                let launch = Launch::new(&line, "high", current.clone(), current);
+                explain(&launch, &registry, &Value::Null, &Value::Null, &props)["features"].take()
+            };
+            let f = observe(&["--play", "--no-npc-stories", "--npc-living", "--no-npc-voice",
+                "--people-portrait", "--no-people-eyes", "--npc-hero", "--no-people-hair-hq"]);
+            for name in ["npc-behavior", "npc-live-motion", "npc-realism", "npc-stories"] {
+                assert_eq!(f[name]["requested_by"], "npc-living", "{name}");
+                assert_eq!(f[name]["launch_request"], true, "{name}");
+                assert_eq!(f[name]["resolved"], true, "{name}");
+            }
+            for name in ["npc-voice", "people-hair-hq"] {
+                assert_eq!(f[name]["requested_by"], "explicit");
+                assert_eq!(f[name]["resolved"], false);
+            }
+            assert_ne!(f["npc-llm-mind"]["requested_by"], "npc-living");
+            assert_eq!(f["npc-llm-mind"]["resolved"], false);
+            for (name, on) in [("people-eyes", true), ("people-portrait", false)] {
+                assert_eq!(f[name]["requested_by"], "npc-hero");
+                assert_eq!(f[name]["launch_request"], on);
+                assert_eq!(f[name]["resolved"], on);
+            }
+            let f = observe(&["--play", "--npc-voice", "--no-npc-living", "--npc-stories",
+                "--no-npc-hero", "--people-eyes"]);
+            assert_eq!(f["npc-voice"]["requested_by"], "npc-living");
+            assert_eq!(f["npc-voice"]["resolved"], false);
+            for name in ["npc-stories", "people-eyes"] {
+                assert_eq!(f[name]["requested_by"], "explicit");
+                assert_eq!(f[name]["resolved"], true);
+            }
+        });
+    }
 
     #[test]
     fn live_vehicle_readout_follows_fleet_edits_and_group_overrides() {
@@ -464,6 +538,79 @@ mod tests {
         assert_eq!(next["lumen-screen-probes"]["active"], false);
         assert_eq!(next["lumen-screen-probes"]["observed_revision"], "inside");
         assert!(next["lumen-screen-probes"]["last_effect"].is_null());
+    }
+
+    #[test]
+    fn live_evidence_distinguishes_compilation_attachment_and_scene_feedback() {
+        let mut rendering = json!({
+            "shader_features":{"rt_gi":true,"bloom_karis":false},
+            "gpu_passes":{"rt_gi":false, "rt_shadow":true},
+            "nanite_pages":{"applied":true,"effective_pages":60,"nanite_lod":false,
+                "runtime":{"feedback":{"state":"measured","source_frame":22,"source_revision":"city-2",
+                    "source_shading_active":true}}},
+            "posed_page_cull":{"active":true,"asked":true},
+            "vt_visible_feedback":{"active":false,"requested":true},
+            "virtual_shadow_maps":{"active":false,"allocated":true}
+        });
+        let read = |name: &str, field: &str, scene: &Value, rev: &str| {
+            let mut row = json!({"field":field,"resolved":true,"last_effect":null});
+            observe_renderer(name, &json!({"configured":true}), scene, rev, &mut row);
+            assert!(row["last_effect"].is_null());
+            row
+        };
+        let gi = read("rt-gi", "lighting.rt_gi", &rendering, "city-2");
+        assert_eq!(gi["shader_compiled"], true);
+        assert_eq!(gi["pass_attached"], false);
+        assert!(gi["active"].is_null());
+        assert_eq!(read("rt-shadows", "rt_shadows", &rendering, "city-2")["pass_attached"], true);
+        assert_eq!(read("bloom-karis", "bloom_karis", &rendering, "city-2")["shader_compiled"], false);
+        assert_eq!(read("posed-page-cull", "", &rendering, "city-2")["active"], true);
+        assert_eq!(read("vt-visible-feedback", "", &rendering, "city-2")["active"], false);
+        let shadows = read("virtual-shadow-maps", "", &rendering, "city-2");
+        assert_eq!(shadows["initialized"], true);
+        assert_eq!(shadows["active"], false);
+        let page = read("nanite-pages", "", &rendering, "city-2");
+        assert_eq!(page["effective_pages"], 60);
+        assert_eq!(page["feedback"]["frame"], 22);
+        assert!(read("nanite-lod", "", &rendering, "city-2")["feedback"].is_null());
+        assert!(read("nanite-pages", "", &rendering, "city-3")["feedback"].is_null());
+        rendering["nanite_pages"]["applied"] = json!(false);
+        rendering["nanite_pages"]["fallback"] = json!("page pool unavailable");
+        let dropped = read("nanite-pages", "", &rendering, "city-2");
+        assert_eq!(dropped["fallback"], "page pool unavailable");
+        assert_eq!(dropped["initialized"], false);
+        assert!(dropped["feedback"].is_null() && dropped["effective_pages"].is_null());
+        let missing = read("rt-gi", "lighting.rt_gi", &Value::Null, "away");
+        assert!(missing["shader_compiled"].is_null() && missing["pass_attached"].is_null());
+    }
+
+    #[test]
+    fn resident_registration_is_distinct_from_upload_and_pixel_visibility() {
+        let mut rendering = json!({"agents":{
+            "pipeline":"full", "npc_live_motion":true, "npc_realism":false,
+            "metahuman_actor":{"members":[{"model":0,"uploaded":null},{"model":9,"uploaded":{"slot":0}}]},
+            "metahuman_crowd":{"members":[{"model":8,"live_slot":0},{"model":11,"live_slot":null}]}
+        }});
+        let check = |name: &str, scene: &Value| {
+            let mut row = json!({"resolved":true});
+            observe_renderer(name, &Value::Null, scene, "street-3", &mut row);
+            assert!(row["last_effect"].is_null() && row["active"].is_null());
+            row
+        };
+        for name in ["metahuman-actor","metahuman-crowd"] {
+            let actor = check(name, &rendering);
+            assert_eq!(actor["agent_pipeline"], "full");
+            assert_eq!(actor["registered_models"], 2);
+            assert_eq!(actor["uploaded_models"], 1);
+            assert_eq!(actor["observed_revision"], "street-3");
+        }
+        assert_eq!(check("npc-live-motion", &rendering)["runtime_enabled"], true);
+        assert_eq!(check("npc-realism", &rendering)["runtime_enabled"], false);
+        rendering["agents"] = json!({"pipeline":"compact","fallback_reason":"no bindings"});
+        let fallback = check("metahuman-actor", &rendering);
+        assert_eq!(fallback["agent_pipeline"], "compact");
+        assert_eq!(fallback["pipeline_fallback"], "no bindings");
+        assert!(fallback["registered_models"].is_null() && fallback["uploaded_models"].is_null());
     }
 
     #[test]
