@@ -7,6 +7,27 @@ use eo_props::{Model, PropsWorld};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+// The city-scale runner gives this test a process of its own. Evaluate independent
+// placements on its four cores, then check the original sample in street order.
+fn placements<T: Sync, R: Send>(sample: &[T], plan: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let chunk = sample.len().div_ceil(workers).max(1);
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = sample.chunks(chunk)
+            .map(|part| scope.spawn(|| part.iter().map(&plan).collect::<Vec<_>>()))
+            .collect();
+        jobs.into_iter().flat_map(|job| job.join().unwrap()).collect()
+    })
+}
+
+#[test]
+fn placement_batches_preserve_all_samples_in_order() {
+    for n in [0, 1, 3, 5, 98, 10_003] {
+        let sample: Vec<_> = (0..n).step_by(7).collect();
+        assert_eq!(placements(&sample, |&index| index), sample);
+    }
+}
+
 fn make_world(
     street: Arc<eo_street::StreetWorld>,
     js: Arc<eo_props::JsProps>,
@@ -59,11 +80,17 @@ fn wall_meter_assets_match_provenance_and_place_in_realistic_sf_positions() {
     let mut side_samples: Vec<String> = vec![];
     let mut recessed_samples: Vec<String> = vec![];
 
-    for (ei, e) in med.street.plan.entries.iter().enumerate().step_by(7) {
-        let fe_med = med.furniture().entry(&med, ei);
-        let fe_high = high.furniture().entry(&high, ei);
-        let m_med: Vec<_> = fe_med.props.iter().filter(|p| p.model == Model::WallMeter).collect();
-        let m_high: Vec<_> = fe_high.props.iter().filter(|p| p.model == Model::WallMeter).collect();
+    let entries: Vec<_> = (0..med.street.plan.entries.len()).step_by(7).collect();
+    let meters = placements(&entries, |&ei| {
+        let at = |world: &PropsWorld| {
+            world.furniture().entry(world, ei).props.iter()
+                .filter(|p| p.model == Model::WallMeter).copied().collect::<Vec<_>>()
+        };
+        (at(&med), at(&high))
+    });
+    assert_eq!(meters.len(), entries.len());
+    for (ei, (m_med, m_high)) in entries.into_iter().zip(meters) {
+        let e = &med.street.plan.entries[ei];
 
         if e.class_rank >= 4 {
             arterial_checked += 1;
@@ -146,12 +173,23 @@ fn wall_meter_assets_match_provenance_and_place_in_realistic_sf_positions() {
     let mut off_counts: BTreeMap<Model, usize> = BTreeMap::new();
     let mut on_counts: BTreeMap<Model, usize> = BTreeMap::new();
     let on_no_sf = make_world(street, js, std, &city.buildings, true, false, false);
-    for &k in &sample {
-        for p in off.plan_tile(k).props {
-            *off_counts.entry(p.model).or_default() += 1;
+    let counts = placements(&sample, |&k| {
+        let tally = |world: &PropsWorld| {
+            let mut counts = BTreeMap::<Model, usize>::new();
+            for p in world.plan_tile(k).props {
+                *counts.entry(p.model).or_default() += 1;
+            }
+            counts
+        };
+        (tally(&off), tally(&on_no_sf))
+    });
+    assert_eq!(counts.len(), sample.len());
+    for (without, with) in counts {
+        for (model, n) in without {
+            *off_counts.entry(model).or_default() += n;
         }
-        for p in on_no_sf.plan_tile(k).props {
-            *on_counts.entry(p.model).or_default() += 1;
+        for (model, n) in with {
+            *on_counts.entry(model).or_default() += n;
         }
     }
     for (&m, &c_off) in &off_counts {
