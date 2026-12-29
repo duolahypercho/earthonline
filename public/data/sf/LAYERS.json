@@ -1214,8 +1214,8 @@
   {
    "layer": "native/assets/100style-manifest.json",
    "files": 1,
-   "bytes": 19268,
-   "sha256": "9113f1e1969503b0dce81d24396f2379e8a712f83ff8ae8689719f860f4e9548",
+   "bytes": 19132,
+   "sha256": "415b38cbdd7e8c9d3b93a8a2e481e13343a13d9a10ee5c5225747510ac8f1ec6",
    "notice": "self",
    "licences": null,
    "recorded_output_sha256": null,
@@ -2711,8 +2711,8 @@
   {
    "layer": "native/eo-assets/data/settings.json",
    "files": 1,
-   "bytes": 38939,
-   "sha256": "e4baf2b56fe48cf33460404ec5881664f7e11790dc963c8392ae823c5dc96dee",
+   "bytes": 38932,
+   "sha256": "a113a5c056bfc0db962d5b006e093a38dfad83e6d00c5b233cabd181e2d87d15",
    "notice": "native/eo-assets/data/settings.NOTICE.txt",
    "licences": [
     "Apache-2.0"
