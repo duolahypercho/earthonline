@@ -49,7 +49,7 @@ pub(crate) const ROOM_LAYER_M: f32 = 0.015;
 const OUTDOOR_LAYER_M: f32 = 0.2;
 
 pub fn accepts(arg: &str) -> bool {
-    SWITCHES.contains(&arg)
+    SWITCHES.contains(&arg) || crate::gi_contact::SWITCHES.contains(&arg)
 }
 
 #[cfg(test)]
@@ -83,7 +83,9 @@ pub(crate) fn built() -> bool {
     #[cfg(not(test))]
     let lab = crate::lab::enabled();
     let f = crate::look::shader_features();
-    (asked() || lab) && f.interior_volumes_active() && f.light_field && f.rt_gi && f.rt_contact
+    // Adaptive GI has already integrated the near field. Do not allocate
+    // the old spread or multiply the composite by last frame's estimate.
+    !crate::gi_contact::active() && (asked() || lab) && f.interior_volumes_active() && f.light_field && f.rt_gi && f.rt_contact
 }
 
 /// How much of it is taken, per cent; 0: as without the switch.

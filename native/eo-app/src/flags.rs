@@ -298,7 +298,9 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["room_cell_memory"] = json!(eo_render::room_cell_memory::on());
     status["room_sun_patch"] = json!(eo_render::room_sun_patch::on());
     status["bulb_light"] = json!(eo_render::bulb_light::on());
-    status["room_contact_shade"] = json!(eo_render::room_contact_shade::percent());
+    let integrated = view_trace && renderer.gi_contact_active();
+    status["gi_contact"] = json!(integrated);
+    status["room_contact_shade"] = json!(if integrated { 0 } else { eo_render::room_contact_shade::percent() });
     status["thin_cloth_light"] = json!(eo_render::thin_cloth::percent());
     status["room_shared_weights"] = json!(eo_render::room_shared_weights::on());
     status["room_window_rays"] = json!(eo_render::room_window_rays::on());
@@ -546,6 +548,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--room-diffuse".into(), "--no-room-diffuse".into()));
     registered.insert(("--agx".into(), "--no-agx".into()));
     registered.insert(("--calibrated-night".into(), "--no-calibrated-night".into()));
+    registered.insert(("--gi-contact".into(), "--no-gi-contact".into()));
     registered.insert(("--neutral-agx".into(), "--no-neutral-agx".into()));
     registered.insert(("--canopy-bounce".into(), "--no-canopy-bounce".into()));
     registered.insert(("--night-adaptation".into(), "--no-night-adaptation".into()));
@@ -699,6 +702,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         ("night-adaptation", "calibrated night with night photometry and automatic metering"),
         ("shade-transport", "bulb lighting with fabric shades on physical lamps"),
         ("motion-coverage", "native TSR with stable edges and edge coverage"),
+        ("gi-contact", "RT GI with light field, Lumen screen probes and probe spatial filtering"),
         ("edge-coverage", "native TSR with stable edges"),
         ("stable-edges", "native TSR for coverage, RCAS or cinematic camera for sharpening"),
         ("stable-indirect", "traced diffuse lighting and interior volumes"),
@@ -1469,6 +1473,7 @@ mod tests {
         assert!(pairs.contains(&("--rt-gi".into(), "--no-rt-gi".into())));
         assert!(pairs.contains(&("--interior-volumes".into(), "--no-interior-volumes".into())));
         for [on, off] in [
+            eo_render::gi_contact::SWITCHES,
             eo_render::natural_sky::NEUTRAL_AGX,
             eo_render::natural_sky::CANOPY_BOUNCE,
             eo_render::natural_sky::NIGHT_ADAPTATION,

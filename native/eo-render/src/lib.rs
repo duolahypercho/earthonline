@@ -262,6 +262,7 @@ pub mod ray_guards; // (`--mirror-shell-late`, `--leaf-query-cards-only`) rays n
 pub mod drawn_ground; // (`--drawn-ground-plane`) the ground here from the drawn street
 pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the composite never reads
 pub mod room_bounce_mean; // (`--room-bounce-mean`) a room's hit cells average more bounce rays
+pub mod gi_contact;
 pub mod room_contact_shade; // (`--room-contact-shade`) small things in rooms shade the floor they stand on
 pub mod coat_ledger; // (`--coat-ledger`) the glaze and sheen of things in rooms keep the traced light
 pub mod ray_turf; // (`--ray-turf-tone`) the rays see a lawn in the colour it is drawn
