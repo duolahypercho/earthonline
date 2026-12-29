@@ -18995,6 +18995,10 @@
    ]
   },
   "requires_any": {
+   "metahumans": [
+    "metahuman-actor",
+    "metahuman-crowd"
+   ],
    "tree-forms": [
     "photoreal-trees",
     "photoreal-impostors"

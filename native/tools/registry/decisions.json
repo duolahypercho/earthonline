@@ -4446,8 +4446,7 @@
   },
   {
     "features": [
-      "metahuman-crowd",
-      "metahumans"
+      "metahuman-crowd"
     ],
     "owner": "eo-app",
     "decision": "optional",
@@ -4464,6 +4463,16 @@
     "condition": "",
     "reason": "This selects a fitted actor for inspection. The installed pack supplies its pose.",
     "test": "native/eo-agents/src/pose_pool/actor_retarget/contact.rs#metahuman_fit_keeps_both_soles_on_a_bank_without_moving_the_swing_foot_sideways"
+  },
+  {
+    "features": [
+      "metahumans"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a registered actor or crowd source. Explicit disable blocks both sources and the associated fit.",
+    "reason": "The engine discovers the optional local cast or runs with the built-in people.",
+    "test": "native/eo-app/src/switch_census/activation.rs#cast_discovery_requires_a_body_or_a_crowd_and_respects_the_off_switch"
   },
   {
     "features": [
