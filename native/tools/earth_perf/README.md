@@ -1171,12 +1171,17 @@ report needs a new directory. It records the input commits and arguments in
 its failing exit code. A play check waits for a ready frame in a private
 offscreen session and exits after eight seconds of play. Use `--settings FILE`
 before the separator to test a copy of a saved profile.
-For a still or moving capture, the worker copies the camera file into the
+For `--shots` or `--clip`, the worker copies the camera file into the
 report before building. It records the copy's SHA-256 in `inputs.json`,
 runs from that copy and checks it again after the capture.
+The visual gate's `--scene-cards` and the scale check's `--scale-card`
+use cameras built into the recorded commit. Run one mode per report.
+Review each card's manifest for unmet requirements before blind review.
 
 ```sh
 tools/one_engine.sh bench proof --report target/proof/bare -- --play --no-external
+tools/one_engine.sh bench proof --report target/proof/cards \
+  -- --scene-cards --play-look --width 2560 --height 1440
 tools/one_engine.sh bench proof --report target/proof/rail \
   -- --clip tools/critic/cards/sf-rail.clips.json --play-look
 tools/one_engine.sh bench proof --report target/proof/max -- --bench --check-max

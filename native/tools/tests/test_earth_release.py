@@ -190,6 +190,26 @@ class Release(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "single release check"):
                 proof.mode(invalid)
 
+    def test_scene_cards_use_the_built_in_route_and_one_output_directory(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        report = self.root / "cards"
+        args = ["--scene-cards", "--play-look", "--width", "2560", "--height", "1440"]
+        with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                patch.object(subprocess, "call", return_value=0) as launch:
+            self.assertEqual(proof.execute(self.home, wrapper, self.repo, report, args), 0)
+        self.assertEqual(launch.call_args.args[0][2:], [*args, "--out", report])
+        inputs = json.loads((report / "inputs.json").read_text())
+        self.assertEqual(inputs["args"], args)
+        self.assertNotIn("camera", inputs)
+        self.assertEqual(proof.mode(["--scale-card", "--play-look"]), "--scale-card")
+        for extra in (["--shots", "route.json"], ["--clip", "route.json"], ["--scale-card"],
+                      ["--scene-cards"], ["--bench"], ["--out", "elsewhere"]):
+            with self.assertRaisesRegex(ValueError, "single release check"):
+                proof.mode(args + extra)
+
     def test_capture_detects_edits_to_its_recorded_copy_before_launch(self):
         self.make_repo()
         self.git("restore", "native/input")

@@ -38,7 +38,8 @@ def build(root):
 
 
 def mode(args):
-    modes = [arg for arg in args if arg in ("--bench", "--play", "--shots", "--clip", "--capture-ui", "--ui-bench")]
+    modes = [arg for arg in args if arg in ("--bench", "--play", "--shots", "--clip", "--scene-cards",
+                                           "--scale-card", "--capture-ui", "--ui-bench")]
     if len(modes) != 1 or any(x in args for x in ("--out", "--live-restart", "--resident")):
         raise ValueError("Choose a single release check and let the worker set its output directory")
     return modes.pop()
