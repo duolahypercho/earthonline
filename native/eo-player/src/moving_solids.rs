@@ -269,6 +269,9 @@ impl Cyclist {
                 .linvel(velocity)
                 .gravity_scale(0.0)
                 .lock_rotations()
+                // Predict contact across the narrow half-width of the
+                // frame before a fast bumper crosses the rider.
+                .soft_ccd_prediction(0.10)
                 .ccd_enabled(true),
         );
         let groups = InteractionGroups::new(layer::BOAT_HULL, layer::WORLD | layer::STREET | layer::VEHICLE, InteractionTestMode::And);
