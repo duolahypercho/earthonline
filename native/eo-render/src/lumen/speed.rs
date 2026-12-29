@@ -28,6 +28,12 @@ fn brought_by_rooms(rooms: bool, args: &[String]) -> bool {
     rooms && !args.iter().any(|a| a == HIT_CACHE_SWITCHES[1])
 }
 
+/// The same launch choice as the real pipeline, before any live overrides.
+pub fn hit_cache_in(args: &[String]) -> bool {
+    let [on, off] = crate::rooms_traced_light::SWITCHES;
+    selected(HIT_CACHE_SWITCHES, args) || brought_by_rooms(crate::room_base::part(args, on, off), args)
+}
+
 #[cfg(test)]
 thread_local! {
     static SCOPED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };

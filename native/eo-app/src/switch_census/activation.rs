@@ -168,6 +168,10 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         result.insert(on[2..].to_owned(), eo_render::facade::last_switch(raw, on, off));
     }
     result.extend(renderer::options(raw));
+    let set_a = eo_render::cc0::set_a_from_args(raw);
+    for (name, bit) in eo_render::cc0::SET_A_SWITCHES {
+        result.insert(name.to_owned(), set_a & bit != 0);
+    }
     // This must follow the component switches. The interior bundle supplies
     // defaults for its members, and each explicit opt-out takes precedence.
     for &(_, name, _) in eo_render::room_base::MEMBERS {
@@ -206,6 +210,12 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     use crate::quality::{NPC_HERO_MASK, NPC_LIFE_SIM_MASK};
     let hero = args.npc.hero_features();
     let npc_mask = args.npc.mask();
+    // These describe what startup selects before the device limits and
+    // scene size are known. The runtime separately reports pages in use.
+    let shared = args.multiply == 1 && args.geometry == crate::cluster_scene::Geometry::Virtual
+        && last_switch_in(raw, "shared-geometry") != Some(false);
+    let pages = shared && last_switch_in(raw, "nanite-pages") == Some(true);
+    let lod = pages && last_switch_in(raw, "nanite-lod") == Some(true);
     for (name, on) in [
         ("trains", trains),
         ("measured-defaults", last_switch_in(raw, "measured-defaults") == Some(true)),
@@ -219,8 +229,20 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("rail-riders", trains && last_switch_in(raw, "rail-riders") != Some(false)),
         ("window-depth", last_switch_in(raw, "window-depth").unwrap_or(facade)),
         ("pane-leaf-depth", eo_render::pane_mirror::depth_asked(raw)),
+        ("pane-past-stand-ins", last_switch_in(raw, "pane-past-stand-ins") != Some(false)),
+        ("glass-detail", eo_render::rt_reflect::glass_detail_in(raw)),
+        ("glass-reproject", eo_render::rt_reflect::glass_reproject_in(raw)),
+        ("scene-light-capture", eo_render::scene_light::in_args(raw)),
+        ("lumen-hit-cache", eo_render::rt_gi::hit_cache_in(raw)),
+        ("order-ray-structures", last_switch_in(raw, "order-ray-structures") != Some(false)),
+        ("rt-map-hold", args.look.rt_shadows && last_switch_in(raw, "rt-map-hold") == Some(true)),
+        ("rt-interior-emitters", args.look.rt_local_lights && last_switch_in(raw, "rt-interior-emitters") == Some(true)),
+        ("shared-geometry", shared),
+        ("nanite-pages", pages),
+        ("nanite-lod", lod),
+        ("nanite-city", lod && last_switch_in(raw, "nanite-city") == Some(true)),
+        ("nanite-foliage", crate::cluster_scene::foliage_requested(args, raw)),
         ("cc0-4k", material_res == eo_assets::cc0::MATERIAL_RES_4K),
-        ("roof-bitumen", eo_render::cc0::set_a_from_args(raw) & eo_render::cc0::SET_A_ROOF_BITUMEN != 0),
         ("palm-leaf-light", eo_look::light_truth::LightTruth::from_args(raw).palm_leaf_light),
         ("sward-light", eo_render::lawn_blades::sward::light::asked(raw)),
         ("palace-cinematic", eo_landmarks::palace::cinematic_args(raw.iter().cloned())),
@@ -230,6 +252,10 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("water-gi", args.look.water_features & water::FEAT_WATER_GI != 0),
         ("water-ppr", args.look.water_features & water::FEAT_PPR != 0),
         ("water-bubbles", args.look.water_features & water::FEAT_BUBBLES != 0),
+        ("water-reprojection", water::water_reprojection_in(raw)),
+        ("one-lawn", eo_render::one_lawn::asked(raw)),
+        ("far-canopy", eo_render::farshore::far_canopy::from_args(raw)),
+        ("measured-canopy", crate::props::lidar_trees::canopy_asked(raw)),
         ("water-wind-texture", wind), ("water-lean", lean), ("water-detail", wind && lean),
         ("underwater-habitats", args.underwater_habitats),
         ("canopy-shade", args.look.canopy_light),
@@ -390,6 +416,15 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("ground-level", &["front-yards"]);
     needs.insert("pcg-opening-trim", &["pcg-city-infill"]);
     needs.insert("cafe-life", &["walk-in-shops"]);
+    needs.insert("shared-geometry", &["virtual-geometry"]);
+    needs.insert("nanite-pages", &["shared-geometry"]);
+    needs.insert("nanite-lod", &["nanite-pages"]);
+    needs.insert("nanite-city", &["nanite-lod"]);
+    needs.insert("nanite-foliage", &["nanite-lod"]);
+    needs.insert("rt-map-hold", &["rt-shadows"]);
+    needs.insert("rt-interior-emitters", &["rt-local-lights"]);
+    needs.insert("occluder-light", &["ambient-volume"]);
+    needs.insert("ground-bounce", &["ambient-volume"]);
     for (name, _) in crate::models::STREET_DETAILS {
         needs.insert(name, &["street-pbr"]);
     }
@@ -428,6 +463,54 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_reports_follow_geometry_room_and_light_dependencies() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::launch_reports_follow_geometry_room_and_light_dependencies", || {
+            for mode in ["--play", "--play-look"] {
+                let flags = ["virtual-geometry", "shared-geometry", "nanite-pages", "nanite-lod",
+                    "nanite-city", "nanite-foliage", "rt-shadows", "rt-local-lights", "rt-map-hold",
+                    "rt-interior-emitters", "far-canopy", "measured-canopy", "one-lawn",
+                    "glass-detail", "glass-reproject", "scene-light-capture", "water-reprojection",
+                    "order-ray-structures", "pane-past-stand-ins"];
+                for on in [true, false] {
+                    let mut start = vec![String::from(mode)];
+                    let keys = flags.into_iter().chain(eo_render::cc0::SET_A_SWITCHES.map(|(name, _)| name));
+                    start.extend(keys.clone().map(|name| format!("--{}{name}", if on { "" } else { "no-" })));
+                    let p = profile(&start).unwrap();
+                    for key in keys {
+                        assert_eq!(p["resolved"][key], on, "{mode} {key}");
+                    }
+                    if on {
+                        start.extend(["--no-shared-geometry", "--no-rt-shadows", "--no-rt-local-lights"].map(String::from));
+                        let p = profile(&start).unwrap();
+                        for key in ["nanite-pages", "nanite-lod", "nanite-city", "nanite-foliage",
+                            "rt-map-hold", "rt-interior-emitters"] {
+                            assert_eq!(p["resolved"][key], false, "{mode} {key}");
+                        }
+                    }
+                }
+                let mut start = [mode, "--no-measured-defaults", "--interior-light"].map(String::from).to_vec();
+                // Four other room effects use the same cells. Removing just
+                // one consumer leaves the cache available to the others.
+                let mut shared = start.clone();
+                shared.push("--no-rooms-by-traced-light".into());
+                let p = profile(&shared).unwrap();
+                assert_eq!(p["resolved"]["rooms-by-traced-light"], false);
+                assert_eq!(p["resolved"]["lumen-hit-cache"], true);
+                start.extend(["--no-room-bounce-mean", "--no-room-cell-memory", "--no-room-sun-patch",
+                    "--no-room-cell-blend"].map(String::from));
+                for (extra, on) in [("", true), ("--no-rooms-by-traced-light", false),
+                    ("--rooms-by-traced-light", true), ("--no-lumen-hit-cache", false),
+                    ("--lumen-hit-cache", true)] {
+                    if !extra.is_empty() {
+                        start.push(extra.into());
+                    }
+                    assert_eq!(profile(&start).unwrap()["resolved"]["lumen-hit-cache"], on, "{mode} {extra}");
+                }
+            }
+        });
+    }
 
     #[test]
     fn building_reports_follow_the_planners_without_carrying_state_between_profiles() {

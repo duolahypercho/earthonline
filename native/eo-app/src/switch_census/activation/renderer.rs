@@ -84,6 +84,7 @@ const PAIRS: &[[&str; 2]] = &[
     eo_render::small_tiles::SWITCHES,
     eo_render::storey_lamps::SWITCHES,
     eo_render::thin_edges::SWITCHES,
+    eo_render::tower_glass::SWITCHES,
     eo_render::trim_on_masonry::SWITCHES,
     eo_render::virtual_texture::resolved::SWITCHES,
     eo_render::virtual_texture::visible::SWITCHES,
@@ -92,10 +93,26 @@ const PAIRS: &[[&str; 2]] = &[
     eo_render::window_openings::OPEN_SWITCHES,
     eo_render::window_openings::SCREEN_SWITCHES,
     eo_render::window_view::SWITCHES,
+    crate::startup::TILE_RELEASE_SWITCHES,
+    ["--wall-condition", "--no-wall-condition"],
+    ["--posed-page-cull", "--no-posed-page-cull"],
+    ["--local-shadow-updates", "--no-local-shadow-updates"],
+    ["--reflect-read-only", "--no-reflect-read-only"],
+    ["--gi-visibility", "--no-gi-visibility"],
 ];
 
+fn pairs() -> impl Iterator<Item = &'static [&'static str; 2]> {
+    PAIRS.iter()
+        .chain(eo_render::early_tests::SWITCHES.as_chunks::<2>().0)
+        .chain(eo_render::pipeline_threads::COMMAND_BUFFER_SWITCHES.as_chunks::<2>().0)
+        .chain(eo_render::rt_match::SWITCHES.as_chunks::<2>().0)
+        // The last two pane controls and ray structure ordering have their own defaults.
+        .chain(eo_render::pane_mirror::SWITCHES.as_chunks::<2>().0.iter().take(4))
+        .chain(eo_render::rt_scene::refit::SWITCHES.as_chunks::<2>().0.iter().filter(|p| p[0] != "--order-ray-structures"))
+}
+
 pub(super) fn options(raw: &[String]) -> impl Iterator<Item = (String, bool)> + '_ {
-    PAIRS.iter().map(|&[on, off]| (on[2..].to_owned(), eo_render::facade::last_switch(raw, on, off)))
+    pairs().map(|&[on, off]| (on[2..].to_owned(), eo_render::facade::last_switch(raw, on, off)))
 }
 
 #[cfg(test)]
@@ -113,7 +130,7 @@ mod tests {
                 let name = name.split_once("::").unwrap().1;
                 let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
                 cmd.env(ENV, order).args(["--exact", name, "--test-threads=1", "--", "--play", "--no-measured-defaults"]);
-                for &[on, off] in PAIRS {
+                for &[on, off] in pairs() {
                     cmd.args(if order == "on" { [off, on] } else { [on, off] });
                 }
                 let output = cmd.output().unwrap();
@@ -126,10 +143,17 @@ mod tests {
         let line: Vec<_> = std::env::args().skip_while(|a| a != "--play").collect();
         let launch = super::super::profile(&line).unwrap();
         let row = &launch["resolved"];
-        for &[on, _] in PAIRS {
+        for &[on, _] in pairs() {
             assert_eq!(row[&on[2..]], order == "on", "{on} {order}");
         }
         for (key, actual) in [
+            ("tower-glass", eo_render::tower_glass::at_start()),
+            ("wall-condition", eo_kit::condition::enabled()),
+            ("posed-page-cull", eo_render::props_page_cull::asked()),
+            ("local-shadow-updates", eo_render::shadow_local::asked()),
+            ("reflect-read-only", eo_render::reflect_read_only::asked()),
+            ("rt-scene-match", eo_render::rt_match::last_given(&line).unwrap_or(false)),
+            ("pane-leaves", eo_render::pane_mirror::leaves_requested(&line)),
             ("city-bins", eo_render::city_bins::on()),
             ("city-counts", eo_render::city_counts::on()),
             ("city-depth-first", eo_render::city_solid::on()),
