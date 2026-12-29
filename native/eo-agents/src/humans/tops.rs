@@ -906,6 +906,16 @@ fn sweep(m: &mut Mesh, s: &Shape, i: usize, rows: &[[f32; 2]], paint: Paint, ope
     }
 }
 
+// The wrist cuff's rings: place along the forearm, half depth, half width (m).
+const SNUG_CUFF: [[f32; 3]; 6] = [
+    [0.82, 0.035, 0.036],
+    [0.859, 0.0362, 0.0372],
+    [0.873, 0.0352, 0.0364],
+    [0.975, 0.0275, 0.0328],
+    [1.010, 0.0260, 0.0322],
+    [0.985, 0.0225, 0.0290],
+];
+
 // Four samples per raised knit rib, tapering into the folded edges.
 fn ribbing(m: &mut Mesh, start: usize, n: usize, origin: Vec3, axis: Vec3) {
     let rings = (m.points.len() - start) / n;
@@ -1063,8 +1073,14 @@ fn arms(m: &mut Mesh, s: &Shape, cut: Cut, openings: [Vec<u32>; 2]) {
             if s.detail == 0 {
                 let start = m.points.len();
                 let axis = (c - b).normalize();
-                let rows = cuff.map(|[t, r]| [0., t * c.distance(b), 0., r, r]);
-                let weights = cuff.map(|[t, _]| (elbow, wrist, (t - 0.75) * 2.));
+                let mut rows = cuff.map(|[t, r]| [0., t * c.distance(b), 0., r, r]);
+                // (`--skin-real`) a snug cuff, flat as the wrist is (30 mm by 21 mm,
+                // hands.rs), its hem turned in: the round one stood off it as a lump.
+                let rings = if eo_data::drive_next::on("skin-real") { SNUG_CUFF } else { cuff.map(|[t, r]| [t, r, r]) };
+                for (row, [t, depth, width]) in rows.iter_mut().zip(rings) {
+                    *row = [0., t * c.distance(b), 0., depth, width];
+                }
+                let weights = rings.map(|[t, ..]| (elbow, wrist, (t - 0.75) * 2.));
                 m.rings(
                     b,
                     glam::Quat::from_rotation_arc(Vec3::Y, axis),

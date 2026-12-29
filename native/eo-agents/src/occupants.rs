@@ -2,6 +2,9 @@
 //! skeleton. Its first frame is relative to the feet, its seated end to the cushion.
 mod car_entry;
 pub mod climb;
+pub mod door_clear;
+pub mod openings;
+pub mod transfer_pose;
 pub use car_entry::sill_offset;
 use crate::library::Library;
 use crate::pose_edit::{self, Side};
@@ -61,13 +64,43 @@ pub fn bicycle_mount_shift(t: f32) -> f32 { smooth(0.085, 0.91, t) }
 /// Fraction of the way from the sill to the cushion, also used to lower the pelvis.
 pub fn settling(t: f32) -> f32 { smooth(0.32, 0.74, t) }
 
+/// The one way in through a front door (run backwards, the way out), for the clip, the player, the
+/// street's drivers and a pull-out: from the mark outside to the middle of the doorway, ahead of
+/// the B-pillar and beside the front half of the seat, turning the back to the seat; then the hips
+/// in and back; the legs last (car_entry.rs). `station`, `seat`: the car's frame, +x its left,
+/// +z its nose; `side`: +1 the left door; `unit`: their length of a metre. The body's root there,
+/// and its turn about up (0 faces the nose).
+pub fn entry_path(station: Vec3, seat: Vec3, side: f32, unit: f32, t: f32) -> (Vec3, f32) {
+    // in the V between the body and the open door: forward along it, then in (+z is the nose)
+    let doorway = Vec3::new(seat.x + side * 0.55 * unit, station.y, seat.z + 0.34 * unit);
+    let ahead = Vec3::new(station.x, station.y, doorway.z);
+    let way = station.lerp(ahead, smooth(0.21, 0.43, t)).lerp(doorway, smooth(0.29, 0.42, t)).lerp(seat, smooth(0.40, 0.74, t));
+    let sit = settling(t);
+    let at = Vec3::new(way.x, station.y + (seat.y - station.y) * sit, way.z) + sill_offset(sit) * unit;
+    let quarter = side * std::f32::consts::FRAC_PI_2;
+    // facing the door, round past the nose to the back to the seat, then to the wheel
+    let yaw = -quarter + 2.0 * quarter * smooth(0.18, 0.40, t) - quarter * smooth(0.55, 0.82, t)
+        // one shoulder first past the door, as people turn sideways in a narrow gap
+        + side * 0.96 * smooth(0.12, 0.22, t) * (1.0 - smooth(0.38, 0.52, t));
+    (at, yaw)
+}
+
 pub fn door_fraction(t: f32) -> f32 {
-    smooth(0.075, 0.32, t) * (1.0 - smooth(0.79, 0.975, t))
+    smooth(0.12, 0.37, t) * (1.0 - smooth(0.79, 0.975, t))
 }
 
 impl Posture {
     pub fn car_entry(t: f32, seat_height: f32) -> Self {
         if seat_height > 0.76 { Self::HighEntry(t) } else { Self::Entry(t) }
+    }
+
+    /// How far inside a car someone getting in or out is, for the cabin's light on them (eo-render
+    /// agents_draw.wgsl `ag_within`). Under 1: from 1 up `steer` is a walk's blend.
+    pub fn within(self) -> f32 {
+        match self {
+            Self::Entry(t) | Self::HighEntry(t) => 0.999 * settling(t),
+            _ => 0.0,
+        }
     }
 
     pub fn apply(self, lib: &Library, person: &mut GpuAgent) -> bool {
@@ -89,7 +122,7 @@ impl Posture {
                 + progress.clamp(0.0, 1.0) * crate::bicycle_pedaling::MOUNT_STEPS as f32,
         };
         person.speed = 0.0;
-        person.steer = 0.0;
+        person.steer = self.within();
         person.clip = 3;
         person.clip_phase = ((count - FRAMES) as f32 + frame) / count as f32;
         true
@@ -98,7 +131,8 @@ impl Posture {
 
 /// A frozen seated instance uses the driver's usual mesh, atlas and baked joint palette.
 pub fn seated(lib: &Library, car: &GpuAgent, model: u32, scale: f32) -> Option<GpuAgent> {
-    let seat = Vec3::from_array(lib.meta.driver_cabins.get(&car.model)?.seat);
+    // where the seat is drawn: its anchor and the slide to the wheel
+    let seat = Vec3::from_array(lib.meta.driver_cabins.get(&car.model)?.seat) + Vec3::from(lib.meta.seat_slides.get(&car.model).copied().unwrap_or_default());
     let at = Vec3::from_array(car.pos) + Quat::from_array(car.rot) * (seat * car.scale);
     let mut person = GpuAgent { pos: at.to_array(), model, rot: car.rot, scale, color: u32::MAX, ..Default::default() };
     let phase = 1.0 - 0.22 * car.clip_phase.clamp(0.0, 1.0);
@@ -145,6 +179,9 @@ fn helm(sk: &BipSkeleton, standing: &Pose, centre: Vec3, grip: Vec3) -> Pose {
     pose
 }
 
+/// A seated car driver's pelvis joint over the seat anchor, m.
+pub const CAR_HIP_M: f32 = 0.025;
+
 pub(crate) fn bake(sk: &BipSkeleton, mut standing: Pose, mut seated: Pose) -> Vec<Pose> {
     let feet_center = standing.0[0] * Vec3::new(1.0, 0.0, 1.0);
     for p in &mut standing.0 { *p -= feet_center; }
@@ -160,6 +197,10 @@ pub(crate) fn bake(sk: &BipSkeleton, mut standing: Pose, mut seated: Pose) -> Ve
         let hip = saddle.0[i];
         pose_edit::rotate(sk, &mut saddle.0, &mut saddle.1, i, hip, Quat::from_rotation_y(sign * 0.28));
     }
+    // A car's seat anchor lies some 6 cm over the pressed cushion (measured on the sedan's and the
+    // van's seat meshes), so the pelvis joint sits at the anchor, not 11 cm over it: the driver's
+    // eyes then come to the cockpit's eye. Cycles and boats keep the pose taken above.
+    for p in &mut seated.0 { p.y -= 0.11 - CAR_HIP_M; }
     // Recline against the seat back and plant each shoe in the front footwell.
     // The chair source has its ankles straight below the knees.
     let spine = pose_edit::joint("Bip01 Spine");
@@ -167,12 +208,12 @@ pub(crate) fn bake(sk: &BipSkeleton, mut standing: Pose, mut seated: Pose) -> Ve
     let head = pose_edit::joint("Bip01 Head");
     let crown = seated.0[head] + seated.1[head] * sk.rot[head].inverse() * (Vec3::Y * 0.245);
     let recline = (0..=22).map(|n| 0.22 + n as f32 * 0.025).find(|&a| {
-        (hip + Quat::from_rotation_x(-a) * (crown - hip)).y <= 0.875
+        (hip + Quat::from_rotation_x(-a) * (crown - hip)).y <= 0.875 - (0.11 - CAR_HIP_M)
     }).unwrap_or(0.77);
     pose_edit::rotate(sk, &mut seated.0, &mut seated.1, spine, hip, Quat::from_rotation_x(-recline));
     let neck = pose_edit::joint("Bip01 Neck");
     let at = seated.0[neck];
-    pose_edit::rotate(sk, &mut seated.0, &mut seated.1, neck, at, Quat::from_rotation_x(0.4 * recline));
+    pose_edit::rotate(sk, &mut seated.0, &mut seated.1, neck, at, Quat::from_rotation_x(0.85 * recline)); // the head upright, off the restraint behind it
     // Reaching the wheel also rolls the shoulders forwards from the backrest.
     for (side, sign) in [(Side::Left, 1.0), (Side::Right, -1.0)] {
         let shoulder = side.j("Clavicle");
@@ -180,8 +221,8 @@ pub(crate) fn bake(sk: &BipSkeleton, mut standing: Pose, mut seated: Pose) -> Ve
         pose_edit::rotate(sk, &mut seated.0, &mut seated.1, shoulder, at, Quat::from_rotation_y(-sign * 0.86));
     }
     hands(sk, &mut seated, 0.15, 0.37, 0.34);
-    for (side, sign, z) in [(Side::Left, 1.0, 0.65), (Side::Right, -1.0, 0.78)] {
-        pose_edit::plant_shoe(sk, &mut seated, side, Vec3::new(sign * 0.12, -0.16, z), sign);
+    for (side, sign, [aside, ahead]) in [(Side::Left, 1.0, crate::seat_slide::SHOES_M[0]), (Side::Right, -1.0, crate::seat_slide::SHOES_M[1])] {
+        pose_edit::plant_shoe(sk, &mut seated, side, Vec3::new(aside, -crate::seat_slide::SOLE_M, ahead), sign);
         pose_edit::plant_shoe(sk, &mut saddle, side, Vec3::new(sign * 0.265, -0.32, 0.24), sign);
     }
     let mut frames = Vec::with_capacity(FRAMES as usize);

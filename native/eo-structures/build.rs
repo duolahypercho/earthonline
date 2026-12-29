@@ -111,6 +111,11 @@ fn main() {
     let (mut args, mut env) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
     // (cache.rs names switches only to leave them out of the key and in its tests)
     for f in scanned.iter().filter(|f| f.extension().is_some_and(|x| x == "rs") && !f.ends_with("src/cache.rs")) {
+        // The driving presets mention play and bench modes only to select
+        // cars, lights and controls. None of these inputs builds a deck.
+        if f.ends_with("eo-data/src/drive_next.rs") {
+            continue;
+        }
         let text = strip_tests(&std::fs::read_to_string(f).unwrap_or_default());
         literals(&text, "--", &mut args);
         literals(&text, "EO_", &mut env);

@@ -77,6 +77,11 @@ const CAM_SHADE_SLOT: u32 = CAM_SUNLIT_SLOT + 3u;
 var<workgroup> wg_star: atomic<u32>;
 var<workgroup> wg_star_li: atomic<u32>;
 
+// How near the eye a surface is the car's own cabin (metres), and the share of its weight in the
+// meter from the seat: a little is kept, so a garage with nothing beyond the glass still meters.
+const CAM_SEAT_NEAR_M: f32 = 1.8;
+const CAM_SEAT_WEIGHT: f32 = 0.08;
+
 /// The meter's weight at `uv`: the lower two thirds and the centre count most
 /// (a street, not the sky over it; a subject, not the frame's edge).
 fn cam_meter_weight(uv: vec2<f32>) -> f32 {
@@ -175,7 +180,11 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
             // (2 + metres, the sky 65504: a quarter of it is past 16000 m).
             let am = 0.25 * (t0.a + t1.a + t2.a + t3.a);
             let sky = am > 16000.0;
-            var mw = cam_meter_weight(uv);
+            // (from a car's seat, `cine.cam9.y` 2: eo-look `shadow::set_seat_meter`) the eye
+            // exposes for what is seen through the glass: what stands within CAM_SEAT_NEAR_M of
+            // it, the cabin, hardly counts (the frame's alpha is 2 + metres)
+            let cabin = select(1.0, CAM_SEAT_WEIGHT, cine.cam9.y > 1.5 && am < 2.0 + CAM_SEAT_NEAR_M);
+            var mw = cam_meter_weight(uv) * cabin;
             if (SF_PHOTO_TONEMAP) {
                 // Ground-aware center-lower metering by day (`cine.grade.w` == 0 at night and blue hour):
                 // suppress bright sky (especially overcast) so ground and foliage expose naturally
@@ -231,7 +240,7 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
             if (SF_CAM_SUNLIT && !sky && am >= 2.0) {
                 // (`--sunlit-meter`) a surface, and whether it is sunlit at the hour's exposure
                 // (in a bore, undo the CPU lift here only, leaving the histogram and grid alone).
-                let mw = u32(cam_meter_weight(uv) * CAM_SUNLIT_W + 0.5);
+                let mw = u32(cam_meter_weight(uv) * cabin * CAM_SUNLIT_W + 0.5);
                 atomicAdd(&wg_sunlit[0], mw);
                 let r = l - log2(0.18) + outdoor_ev;
                 if (r >= CAM_SUNLIT_EV.x && r <= CAM_SUNLIT_EV.y) {

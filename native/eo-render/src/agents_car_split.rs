@@ -45,7 +45,7 @@ pub fn car_split() -> bool {
 }
 
 /// The lamp flags (agents_draw.wgsl `lamp`).
-pub const LAMP_FLAGS: u32 = M_TAIL | M_BRAKE | M_INDICATOR | M_HEAD | M_DRL | M_REVERSE;
+pub const LAMP_FLAGS: u32 = eo_agents::automotive::M_MARKER | M_TAIL | M_BRAKE | M_INDICATOR | M_HEAD | M_DRL | M_REVERSE;
 /// eo-agents vehicles.rs `M_ROLE_SHIFT` (agents_draw.wgsl `AG_ROLE_SHIFT`).
 const ROLE_SHIFT: u32 = 20;
 const ROLE_GLASS: u32 = 1;
@@ -359,6 +359,9 @@ mod tests {
 #[cfg(test)]
 #[path = "agents_car_look_tests.rs"]
 mod look_tests;
+#[cfg(test)]
+#[path = "agents_bus_livery_tests.rs"]
+mod bus_livery_tests;
 
 /// The seven car switches together (paint, glass, lamps, wheels, wear, damage, stickers):
 /// the cars' module as agents.rs composes it with none, each, every pair and all of them.
@@ -462,10 +465,12 @@ mod together {
         m
     }
 
-    /// `f` over `jobs` on a few threads (the switches and features are each thread's own).
+    /// `f` over `jobs` on a few threads (the switches and features are each thread's own, but for
+    /// the people's realism, the process's: a test beside these turns it on and off, and two texts
+    /// made one after the other would differ by it without the lock).
     pub(super) fn spread<J: Sync>(jobs: &[J], f: impl Fn(&J) + Sync) {
         let next = std::sync::atomic::AtomicUsize::new(0);
-        std::thread::scope(|s| {
+        crate::agents::with_npc_realism_test_lock(|| std::thread::scope(|s| {
             for _ in 0..4 {
                 s.spawn(|| {
                     while let Some(j) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
@@ -473,7 +478,7 @@ mod together {
                     }
                 });
             }
-        });
+        }));
     }
 
     /// None, each switch, every pair and all seven validate in the cars' module, and with
@@ -556,11 +561,14 @@ mod together {
             (lib, t.elapsed().as_secs_f64() * 1e3)
         };
         let ((plain, plain_ms), (lib, _), (_, warm_ms)) = (install(false), install(true), install(true));
-        // off: the car as it was, but for the rows that name its kit
-        assert!(plain.dents.is_none());
-        assert_eq!(bytemuck::cast_slice::<_, u8>(&plain.vertices), bytemuck::cast_slice::<_, u8>(&lib.vertices));
-        assert_eq!(plain.indices, lib.indices);
+        // off: the car as it was, but for the rows that name its kit; on, its own vertices first,
+        // then its long triangles' cuts (`dent_stream::split_long`)
+        assert!(plain.dents.is_none() && plain.indices.len() < lib.indices.len());
         let model = lib.meta.vehicle_models["localCoupe"] as usize;
+        let own = |l: &Library| l.meshes[l.models[model].meshes[0] as usize].base_vertex as usize;
+        let count = plain.meshes.iter().map(|m| m.base_vertex as usize).filter(|b| *b > own(&plain)).min().unwrap_or(plain.vertices.len()) - own(&plain);
+        let run = |l: &Library| bytemuck::cast_slice::<_, u8>(&l.vertices[own(l)..own(l) + count]).to_vec();
+        assert!(run(&plain) == run(&lib), "the finest level's own vertices");
         assert_eq!(lib.meta.vehicle_lods["localCoupe"][0].url, kit.lods()[0].url);
         let masks = &lib.meta.vehicle_masks["localCoupe"];
         assert_eq!((masks.model as usize, masks.lod0_url.as_str()), (model, kit.lods()[0].url.as_str()));

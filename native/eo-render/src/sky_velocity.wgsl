@@ -45,7 +45,8 @@ fn ag_prev_world(
     let m = ag_models[a.model];
     if (m.skeleton == AG_RAIL) {
         if ((a.clip & 255u) != 1u) { return cur_world; }
-        return pa.pos + ag_rotate(pa.rot, ag_rail_door(pos, tag, pa.clip_phase));
+        var n: vec3f;
+        return pa.pos + ag_rotate(pa.rot, ag_rail_axle(ag_rail_door(pos, tag, pa.clip_phase), &n, tag, pa.steer));
     }
     var p = pos;
     if (m.model_class == AG_PERSON) {
@@ -106,7 +107,11 @@ fn ag_prev_world(
         return pa.pos + ag_rotate(pa.rot, sp * pa.scale);
     }
     let part = (tag >> 16u) & 255u;
-    if (part == 9u && pa.clip_phase > 0.0) {
+    let leaf = ag_opening_row(part, pa.clip);
+    if (leaf != 0u) {
+        p = vec4f(p, 1.) * mat3x4f(ag_bones[leaf], ag_bones[leaf + 1u], ag_bones[leaf + 2u]);
+    } else if (part >= 200u) {
+    } else if (part == 9u && pa.clip_phase > 0.0) {
         let mesh = ag_meshes[m.meshes[lod]];
         let axis = bitcast<vec3<f32>>(vec3<u32>(mesh.skeleton, mesh.joints, mesh.live_palette));
         let angle = pa.clip_phase * m.driver_door.w;
@@ -133,7 +138,7 @@ fn ag_prev_world(
 // sf:end
 
 struct AgVelOut {
-    @builtin(position) clip: vec4<f32>,
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) cur: vec4<f32>,
     @location(1) prev: vec4<f32>,
 // sf:TAA_POLISH|MOTION_BLUR|METALFX+
@@ -161,7 +166,15 @@ fn agent_vel_vs(
     prev_world = ag_prev_world(entry, pos, joints, weights, tag, pose.world, prev_world);
 // sf:end
     var out: AgVelOut;
-    out.clip = frame.view_proj * vec4<f32>(pose.world, 1.0);
+    // The very position the picture drew (agent_vs): this pass is depth-tested against it. Projected
+    // from world coordinates a car kilometres from the origin stood a millimetre or so off, which at
+    // arm's length fails the test: that pixel kept no velocity, was taken for still ground passing
+    // the camera, and the cabin and its mirrors smeared at speed.
+    var drawn = pose.world;
+    if (ag_own_head(pose.world, pose.agent, joints, weights)) {
+        drawn = frame.cam_pos.xyz - vec3f(0., 0.32, 0.);
+    }
+    out.clip = zstab_project(drawn, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);
     out.cur = skyu.vp * vec4<f32>(pose.world, 1.0);
     out.prev = skyu.prev_vp * vec4<f32>(prev_world, 1.0);
 // sf:TAA_POLISH|MOTION_BLUR|METALFX+

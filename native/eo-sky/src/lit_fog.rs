@@ -191,13 +191,19 @@ pub const MIST_RANGE_KM: f64 = 4.0 * 1.609_344;
 /// The street's haze (1/km) in mist: what that range leaves over the clear air.
 pub const MIST_EXT_PER_KM: f64 = KOSCHMIEDER / MIST_RANGE_KM - crate::photo::SF_AEROSOL_EXT_PER_KM - crate::photo::IMPROVE_RAYLEIGH_PER_KM;
 
-/// The visual range (km) of the thickest tenth of those hours, 1.5 statute miles: a street in the
-/// marine layer (the owner's pick of 2026-12-24 over the median) and in fog weather, under the bank
-/// (`weather::MARINE_FOG_SIGMA`, 900 m) those have of their own.
+/// The visual range (km) of the thickest tenth of those hours, 1.5 statute miles: the street in fog
+/// weather, under the bank (`weather::MARINE_FOG_SIGMA`, 900 m) it has of its own. The marine
+/// layer's mist takes each spell's range from the records instead (`weather::mist_spell_range_km`,
+/// the owner's word of 2026-12-25).
 pub const THICK_MIST_RANGE_KM: f64 = 1.5 * 1.609_344;
 
 /// The street's haze (1/km) in those two.
 pub const THICK_MIST_EXT_PER_KM: f64 = KOSCHMIEDER / THICK_MIST_RANGE_KM - crate::photo::SF_AEROSOL_EXT_PER_KM - crate::photo::IMPROVE_RAYLEIGH_PER_KM;
+
+/// The street's haze (1/km) in a mist one sees `range_km` through.
+pub fn mist_ext_per_km(range_km: f64) -> f64 {
+    KOSCHMIEDER / range_km - crate::photo::SF_AEROSOL_EXT_PER_KM - crate::photo::IMPROVE_RAYLEIGH_PER_KM
+}
 
 /// The lamp haze (`weather::Profile::lamp_haze`) from which a weather's street air is mist, the thick
 /// one where no rain falls: the marine layer's. Clear air has 1.
@@ -440,6 +446,10 @@ mod tests {
         assert!(sigma_for_visibility(range_km * 1e3) * 25.0 < 0.005);
         // the marine layer's street and the fog's stand in KSFO's thickest mist, a drizzle's in the median
         assert!((range(&crate::weather::MARINE) - 2.41).abs() < 0.01 && (range(&crate::weather::FOG) - 2.41).abs() < 0.01);
+        for km in [MIST_RANGE_KM, THICK_MIST_RANGE_KM, 16.09] {
+            assert!((KOSCHMIEDER / (mist_ext_per_km(km) + crate::photo::SF_AEROSOL_EXT_PER_KM + crate::photo::IMPROVE_RAYLEIGH_PER_KM) - km).abs() < 1e-9);
+        }
+        assert!((mist_ext_per_km(MIST_RANGE_KM) - MIST_EXT_PER_KM).abs() < 1e-12 && (mist_ext_per_km(THICK_MIST_RANGE_KM) - THICK_MIST_EXT_PER_KM).abs() < 1e-12);
         assert!((range(&crate::weather::DRIZZLE) - 6.44).abs() < 0.01);
         // damp air stays as thin as it was
         assert!(range(&crate::weather::DAMP) > 9.0);

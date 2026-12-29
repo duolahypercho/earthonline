@@ -62,6 +62,17 @@ impl Harness {
     }
 }
 
+// A failing assertion must not leave a live city simulation competing
+// with the next test in this process.
+impl Drop for Harness {
+    fn drop(&mut self) {
+        if let Some(th) = self.th.take() {
+            self.ctl.lock().unwrap_or_else(|e| e.into_inner()).stop = true;
+            let _ = th.join();
+        }
+    }
+}
+
 /// A predicting client, driven frame by frame.
 struct Player {
     net: NetClient,
@@ -420,7 +431,9 @@ fn friends_share_names_emotes_the_sky_and_a_fast_trip() {
     let ok = replies.iter().find(|r| r.result == TravelResult::Accepted).expect("the trip to Coit Tower is accepted");
     let feet = b.pred.as_ref().unwrap().player.character.feet();
     let d = (feet.x - ok.arrival[0] as f64).hypot(feet.z - ok.arrival[1] as f64);
-    assert!(d < 0.5, "bo stands {d:.2} m from the arrival point");
+    assert!(d < 0.5, "bo stands {d:.2} m from the arrival point, due {}, received {:?}, own {:?}, applied {}, link {:?}",
+        ok.tick, b.net.view(Instant::now()).map(|v| v.b.header.tick), b.net.own(),
+        b.pred.as_ref().unwrap().applied, b.net.status());
     // Ada follows; there she sees bo where he stands, beside her on the ring, not in her.
     a.net.command(vec![msg::TRAVEL, coit as u8, (coit >> 8) as u8]);
     run_frames(&mut [&mut a, &mut b], 3.0, |_, _| (StepInput::default(), 0.0));

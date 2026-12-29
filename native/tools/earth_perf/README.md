@@ -59,6 +59,44 @@ No model in the library is a house plant: all were built as outdoor plants.
 The card tree of `--no-eztree` and the bare trunk that stands in for a missing
 palm GLB are not listed, as neither has a size of its own.
 
+### A car file in the game, and its materials
+
+`earth_vehicle_import` brings a `.glb` into the running game as `vehicle/<name>`, with no
+build or restart. The file has +Y up and the nose along +Z; 64 MiB at most, one file or
+up to three levels of detail (finest first), a car 2.5 to 20 m long. Centimetres,
+millimetres or inches are converted; otherwise give `length_m`. It joins at the end of the
+model library, so placed objects and traffic are not touched, and is kept in
+`external/vehicle-import/<name>` (never committed) for the next start. `EO_NO_VEHICLE_IMPORT=1`
+starts without them. No traffic drives it, it is not drivable, its wheels turn only with
+`Wheel_XX` / `Wheel_XX_Spin` nodes, and it is not in the ray-traced scene until a restart.
+
+A worked example:
+
+```json
+earth_vehicle_import {"name": "roadster", "files": ["/Users/me/roadster.glb"], "length_m": 4.2}
+```
+
+The answer has `report.parts` (each material of the file: the role and finish detected, a
+confidence and why) and `roles` (what can be chosen now). A part with no role keeps the
+file's material; import again with `"parts": {"Seat.001": "VehicleLeather"}` to name it.
+Place it and choose finishes:
+
+```json
+earth_apply {"object.r1": {"asset": "vehicle/roadster", "position": [10, 2, -4], "color": "8b1a1a"}}
+earth_apply {"object.r1.parts.VehicleLeather": "tan-leather", "vehicle.roadster.parts.VehicleInterior": "walnut"}
+```
+
+A choice is a finish name, a colour (`"#802020"`), both (`"leather #802020"`), or `null`
+for the detected one. `object.<id>.parts.<part or role>` is one placed car and wins over
+`vehicle.<name>.parts.<part or role>`, every car of that body (any body, not only an
+imported one). A choice holds for a role: parts that share a role change together.
+`earth_assets` with prefix `vehicle/roadster/parts` lists a body's roles and with
+`material/car/` (or `material/car/leather`) the finishes by group. A role takes finishes
+drawn the same way it is: glass, lamps and paint are not put on solid parts. Choices are
+saved by `earth_save` and survive a restart of the shared game; a car the player tuned in
+the garage keeps its own. In the game, F2 lists the same parts on the Objects page, and
+"Import car" on the Create page takes a file from `external/vehicle-import/inbox`.
+
 ### Automatic worktree sync
 
 From `native/` on the shared Mac, start the engine once. Subsequent
@@ -201,6 +239,33 @@ reapply their watch lists on their next game request. Check for
 `watch_restore_error` and read the new preview generation before capturing.
 To recover the last saved scene after a stopped launch, use
 `tools/one_engine.sh --resume`.
+
+**Find a slowdown.** From `native/`, run `tools/one_engine.sh health` or call
+`earth_health` for the same findings as JSON. Neither starts a game or a
+benchmark. The watcher writes `health` into each status and completed
+revision report. An updated adapter can also read older watcher reports.
+
+- `earth_status.health` highlights renderer fallbacks, omitted ray models,
+  the largest group of issues and up to three measured regressions. An
+  expensive last GPU frame is a single observation and may be old.
+- `performance_live.health` separates wall time, CPU work and GPU time.
+  It counts consecutive intervals above the 10 ms reference for 1080p
+  within the five seconds of fresh data. Lighting times can overlap other
+  passes. Never add them together. A slow interval alone cannot identify a
+  worktree.
+- `earth_sync_status.health` groups rejected saves and failed comparisons
+  by file. A retained layer means an earlier save still runs. A live editor
+  has changes to that file, which may be unrelated to the conflict.
+  Each regression cites the job, path and repeat noise. An isolated result
+  compares one worktree to the pin. A result with other sessions compares
+  the live combination with and without that worktree and can include
+  interactions. A combined result describes the entire set. Shared GPU
+  warnings, partial jobs and absolute timings leave attribution open.
+- Only the combined health command samples process CPU. It groups recognized
+  builds, test binaries, Blender and game processes by the closest known
+  checkout working directory. The shared game is separate. 100% represents
+  one core. A partial snapshot can miss processes that exited or denied
+  access. CPU usage alone cannot establish the cause of GPU lag.
 
 **Read the cost.** Use `earth_sync_status` or `tools/one_engine.sh status`.
 After five quiet seconds, the watcher runs the combined result and each
@@ -423,6 +488,12 @@ that body, driven, parked or in traffic; `at.world` every car that is not in a l
 (buses, taxis, police). One placed car takes `finish` beside `color` in its `object.<id>`.
 The edit is on the drawn car, so its reflections follow and nothing is compiled.
 
+The new city bus's paint schemes (`--sf-city-bus` with `--bus-livery`) are the setting `car/bus`,
+at `asset/vehicle/cityBus`, `city/sf` or `world`: `car/bus.livery` a scheme's name or `mixed`,
+`car/bus.base` the body's colour, `car/bus.a` to `car/bus.d` the schemes' other colours, for
+example `at.asset/vehicle/cityBus` `{"car/bus.livery": "wings", "car/bus.a": "#205087"}`.
+`car/body.color` at that asset paints the whole bus in one colour, with no scheme.
+
 A material of the world can take its look from the shared table the cars use:
 `at.material/<name>` with `surface/shared.record` (`"metal/steel"`) draws every use of that
 material in the record's colour, roughness and metalness, and `material.metal/steel` then
@@ -511,7 +582,8 @@ position and simulation history.
 Use `earth_activate` for the same vehicle transfer. `earth_play` accepts
 an `input` object with `duration_ms` up to 1000, optional `forward` and
 `right` axes from -1 to 1, and `turn` in degrees per second. `vehicle` true presses the
-key that enters or leaves the nearest car once, and `handbrake` true holds the handbrake.
+key that enters or leaves the nearest car once, `handbrake` true holds the handbrake,
+and `first_person` true or false sets the camera that F5 toggles.
 A car is driven by one pulse after another: `{"forward":1,"duration_ms":1000}`. One session
 controls the player at a time. Local input takes priority.
 
@@ -993,3 +1065,25 @@ from `native/` after the release build. It opens a temporary game and
 30 stdio clients, checks edits, play and timing data, and writes previews
 under `bench-out/earth-live-check/`. The low-tier test exercises the
 connection. Budget evidence requires the standard matched runs.
+
+## Manual release checks
+
+For a manual check while the scheduled queue is paused, start from a clean
+commit with the shared game offline. The worker builds that checkout, takes
+the same release and game locks and runs through the launch queue. Each
+report needs a new directory. It records the input commits and arguments in
+`inputs.json` and the exit output in `result.log`. A failed budget check keeps
+its failing exit code. A play check waits for a ready frame in a private
+offscreen session and exits after eight seconds of play. Use `--settings FILE`
+before the separator to test a copy of a saved profile.
+
+```sh
+tools/one_engine.sh bench proof --report target/proof/bare -- --play --no-external
+tools/one_engine.sh bench proof --report target/proof/max -- --bench --check-max
+tools/one_engine.sh bench proof --report target/proof/paired \
+  --against '--bench --play-look --no-lift-interior' -- --bench --play-look --lift-interior
+```
+
+The paired run uses two rounds in A B B A order. To compare commits, add
+`--base-root PATH` pointing to a second clean worktree before the separator.
+The command leaves the scheduler and the shared game's settings alone.

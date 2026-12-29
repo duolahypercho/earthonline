@@ -102,56 +102,6 @@
       },
       "status": "candidate; interaction and blind visual review required"
     },
-    "sedanSport": {
-      "vehicleId": "sedanSport",
-      "body": "sedanSport",
-      "label": "Mid-size saloon, sport trim (trim of the sedan skill build)",
-      "lengthM": 4.85,
-      "wheelRadiusM": 0.34,
-      "typeIds": [
-        "sedanSport"
-      ],
-      "lods": [
-        {
-          "file": "sedanSport-lod0.glb",
-          "sha256": "d9ee48b6a5913f28e58c6e46c83cc67780bcb86d60a64dcdafe82936390db763",
-          "bytes": 4012232,
-          "triangles": 146115
-        },
-        {
-          "file": "sedanSport-lod1.glb",
-          "sha256": "51b9573747f24aeea84fdb65706709de6f4f87e824262df9a0776ffbf8adc4aa",
-          "bytes": 652876,
-          "triangles": 21178
-        },
-        {
-          "file": "sedanSport-lod2.glb",
-          "sha256": "3e4b7c3e7fab0499fd982d227081b49a7322ce3eb3ea960434d2fbe76c80fb9c",
-          "bytes": 169196,
-          "triangles": 5884
-        }
-      ],
-      "source": "scripts/assets/export-skill-vehicle-lods.py",
-      "sourceModel": {
-        "method": "zstack /vehicle skill: hand-shaped mirrored subdivision cage in headless Blender, panel cuts, rig and door-swing proof in the skill; no AI 3D generator; reference images were look-only and are not part of the asset",
-        "file": "sedanSport.blend",
-        "sha256": "2fa62234357246185ebe3060f461552652c2cc071dd05ac72912208053fd19f7",
-        "bytes": 5201467,
-        "cage": {
-          "file": "cage.json",
-          "sha256": "09267c90756c9bf6166d8dcba790a0390522079862cd4763bf63ad4575dc41fd"
-        },
-        "parts": {
-          "file": "parts.json",
-          "sha256": "7a458823e34e415e679f355ace679fee92be2c35c94754f855148736310b409b"
-        }
-      },
-      "recipeSha256": {
-        "export-skill-vehicle-lods.py": "ee03eb8001341618ca993781ffb035ce106f69b8bf9f21a255cbc88dc4ae8ed2",
-        "vehicle_mid_lod.py": "581538fc038e6235e51f8b6d5cca7525df53a97cca8ab5ec40913c747188a2b4"
-      },
-      "status": "candidate; interaction and blind visual review required"
-    },
     "sedanLuxe": {
       "vehicleId": "sedanLuxe",
       "body": "sedanLuxe",

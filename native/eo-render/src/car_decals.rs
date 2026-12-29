@@ -72,7 +72,7 @@ pub fn set_show_all(on: bool) {
 /// The table's width in texels (car_decals.wgsl `ag_decal_table`).
 const TABLE_WIDTH: u32 = 160;
 /// The slots a body can carry stickers in (car_decals.wgsl `AG_DECAL_*` slots).
-const SLOTS: usize = 20;
+const SLOTS: usize = 23;
 /// The atlas level put on the GPU: 2048 (one step down its 4096 PNGs).
 const TOP: usize = 2048;
 /// The smallest mip kept: one BC7 block.
@@ -215,6 +215,9 @@ struct SlotDef {
     offset: fn(&Sizes, [f32; 2]) -> [f32; 2],
     /// Kept inside the body's length (a livery wider than the panel's room).
     clamp: bool,
+    /// Made smaller where the frame's panel is smaller than its art (`Frame::size`), the art's
+    /// blank border, m, apart: parcel_brands.py's `MARGIN`.
+    fit: Option<f32>,
 }
 
 /// The records' numbers the slots' places use.
@@ -230,7 +233,7 @@ const NONE: fn(&Sizes, [f32; 2]) -> [f32; 2] = |_, _| [0.0, 0.0];
 
 /// The slots, in car_decals.wgsl's order (`AG_DECAL_*`).
 fn slot_defs() -> [SlotDef; SLOTS] {
-    let s = |frames, surfaces, cell, variants| SlotDef { frames, surfaces, cell, variants, scale: 1.0, digits: 0, offset: NONE, clamp: false };
+    let s = |frames, surfaces, cell, variants| SlotDef { frames, surfaces, cell, variants, scale: 1.0, digits: 0, offset: NONE, clamp: false, fit: None };
     [
         // an SF permit: the rear window's lower left (frames.py steps in from the corner)
         s(&["rear_window_left"], "glass", "permit-a-2019", 4),
@@ -259,6 +262,13 @@ fn slot_defs() -> [SlotDef; SLOTS] {
         SlotDef { clamp: true, ..s(&["side_right"], "paint", "trade-plumbing", 2) },
         SlotDef { clamp: true, ..s(&["side_left"], "paint", "delivery-word", 1) },
         SlotDef { clamp: true, ..s(&["side_right"], "paint", "delivery-word", 1) },
+        // a parcel brand's (car/livery/parcel-brands): the load space's sides, and the rear door on
+        // the car's left; the van's paint picks the variant. A side's lettering is about two fifths
+        // of the van's length (36-49 % on real parcel vans in street photos), the rear one about
+        // four fifths of its door (72 % there), inside the door's pressed panel
+        SlotDef { clamp: true, fit: Some(0.045), ..s(&["cargo_left", "side_left"], "paint", "parcel-sloth-side", 3) },
+        SlotDef { clamp: true, fit: Some(0.045), ..s(&["cargo_right", "side_right"], "paint", "parcel-sloth-side", 3) },
+        SlotDef { scale: 1.12, fit: Some(0.028), ..s(&["rear_door_left"], "paint", "parcel-sloth-rear", 3) },
     ]
 }
 
@@ -354,6 +364,10 @@ pub fn table(lib: &eo_agents::library::Library) -> Result<(Vec<[u32; 4]>, u32, V
                 sizes.trunk_number_scale
             } else {
                 def.scale
+            };
+            let scale = match (fr.size, def.fit) {
+                (Some([w, h]), Some(border)) => scale.min(w / (c.size_mm[0] as f32 / 1000.0 - 2.0 * border)).min(h / (c.size_mm[1] as f32 / 1000.0 - 2.0 * border)),
+                _ => scale,
             };
             let w = if def.digits != 0 { def.digits as f32 * pitch as f32 / 1000.0 } else { c.size_mm[0] as f32 / 1000.0 } * scale;
             let h = c.size_mm[1] as f32 / 1000.0 * scale;

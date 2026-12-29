@@ -107,7 +107,7 @@ impl WeatherPhysics {
             return (1.0, 1.0);
         }
         // Wet asphalt film lowers rubber friction ~22% and cornering stiffness ~16%.
-        let rain_film = smoothstep(1.0, 22.0, self.rain_mm_h) * 0.06;
+        let rain_film = self.rain_film() * 0.06;
         let mut slip = 1.0 - (0.20 * w + rain_film);
         let mut lat = 1.0 - (0.14 * w + rain_film * 0.8);
         // Standing water hydroplaning at higher road speeds.
@@ -117,6 +117,10 @@ impl WeatherPhysics {
             lat -= 0.40 * hydro;
         }
         (slip.clamp(0.40, 1.0), lat.clamp(0.42, 1.0))
+    }
+
+    pub(crate) fn rain_film(&self) -> f64 {
+        smoothstep(1.0, 22.0, self.rain_mm_h)
     }
 
     /// Standing-water splash resistance force (N) on one wheel moving at `speed_mps`

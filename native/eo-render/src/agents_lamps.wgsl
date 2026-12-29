@@ -7,7 +7,7 @@
 // before) whose lamps are on (the vehicle lamps' state, `lt.scale.y` > 0:
 // dusk, night, rain, fog) adds its two rear lamps beside its two low beams:
 // at the body's own tail lamps (eo-agents `vehicles::rear_lamp`, in the
-// model's spare words `wheel[2].w`, `wheel[3].w`), aimed back along the body,
+// model's spare word `wheel[2].w`), aimed back along the body,
 // each a red LED lamp of the regulations' intensity (the tail lamp's, or the
 // stop lamp's while the car brakes) shaped as their photometric field (a lobe
 // wider across than up and down over the lens's diffuse floor: agents.rs
@@ -17,21 +17,48 @@
 // as every other light does (the clusters), and the wet street mirrors them
 // in its streaks where they are among the frame's brightest toward the eye.
 
+/// A lamp's place in one of a model's spare words (eo-agents `vehicles::lamp_word`):
+/// x, y, z in metres, w 1 where the word holds a lamp.
+fn lt_lamp_word(word: f32) -> vec4<f32> {
+    let u = bitcast<u32>(word);
+    return vec4<f32>(f32(u & 255u) / 100.0, f32((u >> 8u) & 511u) / 100.0, f32((u >> 17u) & 2047u) / 100.0 - 10.24, f32((u >> 28u) == 1u));
+}
+
+/// A body's left headlamp, where its low beam leaves (x from the centre line, y
+/// up, z along: the right one mirrors it): the centre of its own lit lens, held no
+/// deeper than 0.2 m behind the body's nose (light_shadow.wgsl `ls_headlamps`
+/// keeps the same: the body's own parts inside that are not the beam's casters).
+/// A body without headlamps: by its front wheels, as before.
+fn lt_head_lamp_at(m: LtModel) -> vec3<f32> {
+    let w = lt_lamp_word(m.wheel[3].w);
+    if (w.w > 0.5) {
+        var z = w.z;
+        if (m.pad.y != 0u) {
+            z = max(z, unpack2x16snorm(m.pad.y).y * 32.767 - 0.2);
+        }
+        return vec3<f32>(w.x, w.y, z);
+    }
+    let fl = m.wheel[0].xyz;
+    if (abs(fl.x) * 0.78 < 0.2) {
+        return vec3<f32>(0.62, 0.7, m.center.z + m.radius * 0.85);
+    }
+    return vec3<f32>(abs(fl.x) * 0.78, fl.y + 0.28, fl.z + 0.8);
+}
+
 /// A body's left rear lamp (x from the centre line, y up, z along: the right
 /// one mirrors it), or a stand-in at the body's tail for a body without one.
 /// The light leaves from just behind the body's tail (its occluder box's end,
 /// eo-agents `vehicles::contact_words`, where the library carries it): the
-/// mean of a lamp's lens lies inside the body where the lens wraps round the
+/// centre of a lamp's lens lies inside the body where the lens wraps round the
 /// corner, and a source there lit its own tailgate red from a few centimetres.
 fn lt_rear_lamp_at(m: LtModel) -> vec3<f32> {
     var p = vec3<f32>(abs(m.wheel[2].x) * 0.85, m.wheel[2].y + LT_REAR_STAND_IN.y, m.wheel[2].z - LT_REAR_STAND_IN.z);
     if (abs(m.wheel[2].x) < 0.2) {
         p = vec3<f32>(0.62, 0.78, m.center.z - m.radius * 0.85);
     }
-    let w = m.wheel[3].w;
-    if (w > 0.0) {
-        let xi = floor(w / LT_REAR_PACK);
-        p = vec3<f32>(xi / 100.0, (w - xi * LT_REAR_PACK) / 100.0, m.wheel[2].w);
+    let w = lt_lamp_word(m.wheel[2].w);
+    if (w.w > 0.5) {
+        p = w.xyz;
     }
     if (m.pad.y != 0u) {
         p.z = min(p.z, unpack2x16snorm(m.pad.y).x * 32.767);
@@ -141,8 +168,8 @@ fn lt_signal_lights(a: LtAgent, m: LtModel, parked: bool) {
             l.color = col;
             l.range = 15.0;
             l.dir = vec3<f32>(0.0, -1.0, 0.0);
-            l.cos_outer = -1.0;
-            l.cos_inner = 1.0;
+            l.cos_outer = -2.0; // all round
+            l.cos_inner = -1.5;
             l.kind = 2u;
             l.size = 0.04;
             l.pad = 0.0;
@@ -166,20 +193,26 @@ fn lt_signal_lights(a: LtAgent, m: LtModel, parked: bool) {
         }
         if (blink > 0.1) {
             let rp = lt_rear_lamp_at(m);
-            let side = select(select(-rp.x, rp.x, turn_l), 0.0, hazards);
+            // at the lamp itself: one side's, or for the hazards both, each with half
+            let n = select(1, 2, hazards);
             var l: SkyLight;
-            l.pos = a.pos + lt_rotate(a.rot, vec3<f32>(side, rp.y, rp.z - 0.06) * a.scale);
             l.intensity = scale_cd * select(160.0, 240.0, hazards) * blink;
             l.color = LT_STROBE_AMBER;
             l.range = select(5.2, 6.5, hazards);
-            l.dir = vec3<f32>(0.0, -1.0, 0.0);
-            l.cos_outer = -1.0;
-            l.cos_inner = 1.0;
+            // away from the car, tipped to the road: none of it falls back on its own body
+            l.dir = normalize(lt_rotate(a.rot, vec3<f32>(0.0, -0.18, -1.0)));
+            l.cos_outer = 0.0;
+            l.cos_inner = 0.6;
             l.kind = 2u;
             l.size = 0.015;
             l.pad = 0.0;
-            if (lt_visible(l.pos, l.range)) {
-                lt_push(l);
+            l.intensity = l.intensity / f32(n);
+            for (var s = 0; s < n; s = s + 1) {
+                let left = select(turn_l, s == 0, hazards);
+                l.pos = a.pos + lt_rotate(a.rot, vec3<f32>(select(-rp.x, rp.x, left), rp.y, rp.z) * a.scale);
+                if (lt_visible(l.pos, l.range)) {
+                    lt_push(l);
+                }
             }
         }
     }
@@ -188,18 +221,21 @@ fn lt_signal_lights(a: LtAgent, m: LtModel, parked: bool) {
     if (!parked && (a.flags & LT_FLAG_REVERSE) != 0u) {
         let rp = lt_rear_lamp_at(m);
         var l: SkyLight;
-        l.pos = a.pos + lt_rotate(a.rot, vec3<f32>(0.0, rp.y, rp.z - 0.12) * a.scale);
         l.intensity = scale_cd * 340.0;
         l.color = LT_STROBE_WHITE;
         l.range = 7.0;
         l.dir = normalize(lt_rotate(a.rot, vec3<f32>(0.0, -0.18, -1.0)));
-        l.cos_outer = -1.0;
-        l.cos_inner = 1.0;
+        l.cos_outer = 0.0;
+        l.cos_inner = 0.6;
         l.kind = 2u;
         l.size = 0.015;
         l.pad = 0.0;
-        if (lt_visible(l.pos, l.range)) {
-            lt_push(l);
+        l.intensity = l.intensity * 0.5;
+        for (var s = 0; s < 2; s = s + 1) {
+            l.pos = a.pos + lt_rotate(a.rot, vec3<f32>(select(-rp.x, rp.x, s == 0), rp.y, rp.z) * a.scale);
+            if (lt_visible(l.pos, l.range)) {
+                lt_push(l);
+            }
         }
     }
 }

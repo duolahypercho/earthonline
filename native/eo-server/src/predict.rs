@@ -36,7 +36,6 @@ pub fn spawn_server(cfg: ServerConfig, game: Arc<GameWorld>, source: Arc<eo_sim:
         .spawn(move || {
             let mut server = Server::start(cfg, game, source).expect("server start");
             ctl.lock().unwrap().addr = Some(server.addr());
-            let dt = Duration::from_secs_f64(1.0 / 60.0);
             let mut next = Instant::now();
             loop {
                 {
@@ -60,13 +59,7 @@ pub fn spawn_server(cfg: ServerConfig, game: Arc<GameWorld>, source: Arc<eo_sim:
                     }
                 }
                 server.tick();
-                next += dt;
-                let now = Instant::now();
-                if next > now {
-                    std::thread::sleep(next - now);
-                } else {
-                    next = now;
-                }
+                next = crate::wait_for_tick(next);
             }
         })
         .expect("spawn server thread")
@@ -201,6 +194,9 @@ pub fn run_with_config(game: &Arc<GameWorld>, source: &Arc<eo_sim::native::Nativ
                     // Joining: build the local physics world (a loading step, not a frame).
                     let state = read_player_state(&a.state)?;
                     let mut cw = game.collision_world(2);
+                    if a.folds {
+                        eo_net::game::fold_cars(&mut cw);
+                    }
                     let player = rebuild_player(&mut cw, &state, &a.car_spawns);
                     script = Some(Script::new(route.clone(), [a.car_spawns[0][0] as f64, a.car_spawns[0][1] as f64]));
                     pred = Some(Predictor::with_weather(player, cw, a.input_seq, a.weather));

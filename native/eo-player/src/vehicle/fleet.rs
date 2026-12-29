@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum VehicleModel {
-    #[default]
+    /// Wire code 0 in older saves. Uses the same settings as the sedan.
     CatalogueSedan,
+    #[default]
     Sedan,
     Hatchback,
     DeliveryVan,
@@ -51,10 +52,9 @@ impl VehicleModel {
             "sedan" => Ok(Self::Sedan),
             "hatchback" => Ok(Self::Hatchback),
             "van" => Ok(Self::DeliveryVan),
-            "catalogue-sedan" => Ok(Self::CatalogueSedan),
             "emerald-luxe" | "sedanLuxe" => Ok(Self::EmeraldLuxe),
             "metro-sport" | "compactHatchSport" => Ok(Self::MetroSport),
-            _ => anyhow::bail!("vehicle must be sedan, emerald-luxe, hatchback, metro-sport, van, or catalogue-sedan"),
+            _ => anyhow::bail!("vehicle must be sedan, emerald-luxe, hatchback, metro-sport, or van"),
         }
     }
 }
@@ -69,9 +69,8 @@ pub struct VehicleConfig {
 impl VehicleConfig {
     pub fn validated(self) -> Result<Self> {
         let limit = match self.model {
-            VehicleModel::CatalogueSedan => 0,
             VehicleModel::Hatchback | VehicleModel::MetroSport => 400,
-            VehicleModel::Sedan | VehicleModel::EmeraldLuxe => 450,
+            VehicleModel::CatalogueSedan | VehicleModel::Sedan | VehicleModel::EmeraldLuxe => 450,
             VehicleModel::LocalCoupe => 400,
             VehicleModel::DeliveryVan => 1500,
         };
@@ -83,32 +82,30 @@ impl VehicleConfig {
     }
 
     pub fn spec(self) -> VehicleSpec {
-        self.model.car().map_or_else(VehicleSpec::sedan, |car| VehicleSpec::of(car, self))
+        VehicleSpec::of(self.model.car(), self)
     }
 }
 
 impl VehicleModel {
-    /// The settings it drives by. The catalogue sedan has a drive model of its own.
-    pub fn car(self) -> Option<Car> {
-        Some(match self {
-            Self::CatalogueSedan => return None,
-            Self::Sedan => Car::Sedan,
+    pub fn car(self) -> Car {
+        match self {
+            Self::CatalogueSedan | Self::Sedan => Car::Sedan,
             Self::EmeraldLuxe => Car::SedanLuxe,
             Self::Hatchback => Car::Hatchback,
             Self::MetroSport => Car::HatchbackSport,
             Self::DeliveryVan => Car::Van,
             Self::LocalCoupe => Car::WorkshopCoupe,
-        })
+        }
     }
 }
 
 /// Reference dimensions, for a car whose drawn body has not been measured.
-struct Body {
+pub(super) struct Body {
     /// Length, width, height.
-    size_m: [f64; 3],
+    pub(super) size_m: [f64; 3],
     /// Tyre radius, front and rear axle z, front and rear track.
-    wheels_m: [f64; 5],
-    clearance_m: f64,
+    pub(super) wheels_m: [f64; 5],
+    pub(super) clearance_m: f64,
 }
 
 /// The Luxe rig shares the sedan's axle centres, tracks and tyre radius.
@@ -119,7 +116,7 @@ const VAN: Body = Body { size_m: [5.53, 2.06, 2.55], wheels_m: [0.375, 1.765, -1
 const WORKSHOP_COUPE: Body = Body { size_m: [4.5, 1.86, 1.435], wheels_m: [0.3650, 1.2573, -1.30005, 1.593, 1.6155], clearance_m: 0.17 };
 
 impl Car {
-    fn body(self) -> &'static Body {
+    pub(super) fn body(self) -> &'static Body {
         match self {
             Self::Hatchback | Self::HatchbackSport => &HATCH,
             Self::Van | Self::Pickup | Self::FullSizeSuv | Self::BoxTruck | Self::CityBus => &VAN,
@@ -132,50 +129,33 @@ impl Car {
 impl VehicleSpec {
     /// `car` as its settings are now, carrying `config`'s load, on its reference body.
     pub fn of(car: Car, config: VehicleConfig) -> Self {
-        let set = super::settings::of(car);
+        Self::from_settings(super::settings::of(car), car.body(), config)
+    }
+
+    /// A car of the settings `set` on `body`: an old fleet car's, or a profile's (profiled.rs).
+    pub(super) fn from_settings(set: Settings, body: &Body, config: VehicleConfig) -> Self {
         let r = &set;
-        let body = car.body();
-        let mut s = VehicleSpec::sedan();
-        s.config = config;
-        [s.length, s.width, s.height] = body.size_m;
-        [
-            s.wheel_radius,
-            s.front_axle_z,
-            s.rear_axle_z,
-            s.track_front,
-            s.track_rear,
-        ] = body.wheels_m;
-        s.wheelbase = s.front_axle_z - s.rear_axle_z;
-        // Curb-to-curb diameter follows the outer front tire. Remove its
-        // section width and use the Ackermann radius at the rear axle centre.
-        let outer_radius = (r.turning_circle_ft * 0.3048 - r.front_tyre_width_m) / 2.0;
-        // An edit may ask for a circle the wheelbase cannot turn in: 60 degrees is the most.
-        let rear_radius = (outer_radius.powi(2) - s.wheelbase.powi(2)).max(0.0).sqrt() - s.track_front / 2.0;
-        s.max_steer_rad = s.wheelbase.atan2(rear_radius).min(60_f64.to_radians());
-        s.sill_y = body.clearance_m;
+        let [length, width, height] = body.size_m;
+        let [wheel_radius, front_axle_z, rear_axle_z, track_front, track_rear] = body.wheels_m;
+        let wheelbase = front_axle_z - rear_axle_z;
         let curb_mass = r.curb_lb * 0.453_592_37;
         let cargo_mass = f64::from(config.cargo_kg);
         let occupants = f64::from(config.occupants_kg);
-        s.curb_mass_kg = curb_mass;
-        s.curb_front_share = r.front_share;
-        s.front_torque_share = r.front_torque_share;
-        s.mass_kg = curb_mass + cargo_mass + occupants;
-        let curb_z = s.rear_axle_z + r.front_share * s.wheelbase;
+        let mass_kg = curb_mass + cargo_mass + occupants;
+        let curb_z = rear_axle_z + r.front_share * wheelbase;
         // Occupants sit in the cabin. Cargo is centred inside the rear axle.
-        let seat_z = 0.20 * s.wheelbase;
-        let cargo_z = 0.85 * s.rear_axle_z;
+        let seat_z = 0.20 * wheelbase;
+        let cargo_z = 0.85 * rear_axle_z;
         let cargo_y = r.cargo_height_m;
         let seat_y = 0.85;
         let com_y =
-            (curb_mass * r.cg_height_m + cargo_mass * cargo_y + occupants * seat_y) / s.mass_kg;
-        s.com_offset_y = com_y - s.height / 2.0;
-        s.com_offset_z =
-            (curb_mass * curb_z + cargo_mass * cargo_z + occupants * seat_z) / s.mass_kg;
+            (curb_mass * r.cg_height_m + cargo_mass * cargo_y + occupants * seat_y) / mass_kg;
+        let com_offset_z = (curb_mass * curb_z + cargo_mass * cargo_z + occupants * seat_z) / mass_kg;
         // Principal inertias of a uniform sprung envelope, translated to the
         // loaded centre with the parallel-axis theorem (loads on the centreline).
-        let pitch0 = curb_mass * (s.length.powi(2) + s.height.powi(2)) / 12.0;
-        let yaw0 = curb_mass * (s.length.powi(2) + s.width.powi(2)) / 12.0;
-        let roll0 = curb_mass * (s.width.powi(2) + s.height.powi(2)) / 12.0;
+        let pitch0 = curb_mass * (length.powi(2) + height.powi(2)) / 12.0;
+        let yaw0 = curb_mass * (length.powi(2) + width.powi(2)) / 12.0;
+        let roll0 = curb_mass * (width.powi(2) + height.powi(2)) / 12.0;
         let mut dy2 = 0.0;
         let mut dz2 = 0.0;
         for (m, y, z) in [
@@ -184,31 +164,42 @@ impl VehicleSpec {
             (cargo_mass, cargo_y, cargo_z),
         ] {
             dy2 += m * (y - com_y).powi(2);
-            dz2 += m * (z - s.com_offset_z).powi(2);
+            dz2 += m * (z - com_offset_z).powi(2);
         }
         let [pitch, yaw, roll] = r.inertia_scale;
-        s.pitch_inertia = pitch0 * pitch + dy2 + dz2;
-        s.yaw_inertia = yaw0 * yaw + dz2;
-        s.roll_inertia = roll0 * roll + dy2;
-        s.rolling_resistance_n = r.rolling_resistance * s.mass_kg * crate::tuning::GRAVITY_MPS2;
-        s.aero_factor = 0.5 * r.air_density * r.drag_area_m2;
-        s.engine_brake_force_n = r.engine_brake_mps2 * curb_mass;
-        s.braking_scale = 1.0;
-        s.tyre_friction = r.tyre_grip;
-        s.engine_power_w = r.power_hp * 745.699872;
-        s.suspension_stiffness = r.spring;
-        [s.suspension_compression, s.suspension_relaxation] = r.damping;
-        s.max_suspension_travel = r.travel_m;
-        s.service_brake_decel_mps2 = r.brake_mps2;
-        s.max_suspension_force = 4.5 * curb_mass * crate::tuning::GRAVITY_MPS2 / 4.0;
-        s.settings = Some(set);
-        s
+        Self {
+            config, settings: set, mass_follows_body: false,
+            length, width, height, wheelbase, wheel_radius, front_axle_z, rear_axle_z, track_front, track_rear,
+            sill_y: body.clearance_m,
+            mass_kg, curb_mass_kg: curb_mass, curb_front_share: r.front_share, front_torque_share: r.front_torque_share,
+            com_offset_y: com_y - height / 2.0, com_offset_z,
+            pitch_inertia: pitch0 * pitch + dy2 + dz2,
+            yaw_inertia: yaw0 * yaw + dz2,
+            roll_inertia: roll0 * roll + dy2,
+            rolling_resistance_n: r.rolling_resistance * mass_kg * crate::tuning::GRAVITY_MPS2,
+            aero_factor: 0.5 * r.air_density * r.drag_area_m2,
+            engine_brake_force_n: r.engine_brake_mps2 * curb_mass,
+            engine_power_w: r.power_hp * 745.699872,
+            tyre_friction: r.tyre_grip,
+            suspension_stiffness: r.spring,
+            suspension_compression: r.damping[0],
+            suspension_relaxation: r.damping[1],
+            max_suspension_travel: r.travel_m,
+            max_suspension_force: 4.5 * curb_mass * crate::tuning::GRAVITY_MPS2 / 4.0,
+            service_brake_decel_mps2: r.brake_mps2,
+            max_steer_rad: full_lock(r, wheelbase, track_front),
+        }
     }
 
     /// The same car on the same drawn body, by its settings as they are now.
     pub(super) fn retuned(&self) -> Self {
-        let Some(set) = &self.settings else { return *self };
-        let mut s = Self::of(set.car, self.config);
+        let set = &self.settings;
+        let mut s = match set.profile.map(|name| super::profiled::spec(name, self.config)) {
+            // a profile that has gone or no longer reads: the car stays as it is
+            Some(Err(_)) => return *self,
+            Some(Ok(s)) => s,
+            None => Self::of(set.car, self.config),
+        };
         s.take_body(self);
         s
     }
@@ -227,16 +218,52 @@ impl VehicleSpec {
         self.front_axle_z = fitted.front_axle_z;
         self.rear_axle_z = fitted.rear_axle_z;
         self.mass_follows_body = fitted.mass_follows_body;
+        // Keep the published turning circle when the drawn axles differ from the reference.
+        self.max_steer_rad = full_lock(&self.settings, self.wheelbase, self.track_front);
         if self.mass_follows_body {
             // The longitudinal centre belongs between the drawn axles, even when
             // their midpoint differs from the drivetrain reference's midpoint.
             self.com_offset_z = self.rear_axle_z + self.wheelbase * self.curb_front_share;
             let (mass, length, width, height) = (self.mass_kg, self.length, self.width, self.height);
-            let [pitch, yaw, roll] = self.settings.map_or([1.0; 3], |s| s.inertia_scale);
+            let [pitch, yaw, roll] = self.settings.inertia_scale;
             self.pitch_inertia = mass * (length * length + height * height) / 12.0 * pitch;
             self.yaw_inertia = mass * (length * length + width * width) / 12.0 * yaw;
             self.roll_inertia = mass * (width * width + height * height) / 12.0 * roll;
         }
+    }
+}
+
+/// The road wheels' angle that turns the car's curb-to-curb circle. The circle follows the outer
+/// front tyre: remove its section width and use the Ackermann radius at the rear axle centre.
+/// An edit may ask for a circle the wheelbase cannot turn in: 60 degrees is the most.
+fn full_lock(set: &Settings, wheelbase: f64, track_front: f64) -> f64 {
+    let outer_radius = (set.turning_circle_ft * 0.3048 - set.front_tyre_width_m) / 2.0;
+    let rear_radius = (outer_radius.powi(2) - wheelbase.powi(2)).max(0.0).sqrt() - track_front / 2.0;
+    if rear_radius <= 0.0 { return 60_f64.to_radians(); }
+    // System atan2 differs by a bit between ARM and x86. The rack angle
+    // is part of the deterministic driving preset. Euler's arctangent
+    // series, on the smaller ratio, has successive factors below 1/2.
+    // After 60 terms the remainder is below 2^-59 of the leading term.
+    let t = wheelbase.min(rear_radius) / wheelbase.max(rear_radius);
+    let k = t * t / (1.0 + t * t);
+    let series = (1..60).rev().fold(1.0, |sum, i| {
+        1.0 + (f64::from(2 * i) / f64::from(2 * i + 1)) * k * sum
+    });
+    let angle = (t / (1.0 + t * t)) * series;
+    let lock = if wheelbase > rear_radius { std::f64::consts::FRAC_PI_2 - angle } else { angle };
+    lock.min(60_f64.to_radians())
+}
+
+#[cfg(test)]
+#[test]
+fn full_lock_matches_the_turning_circle_through_the_rack_range() {
+    let mut set = super::settings::of(Car::Sedan);
+    for i in 100..=1200 {
+        set.turning_circle_ft = f64::from(i) / 10.0;
+        let radius = (set.turning_circle_ft * 0.3048 - set.front_tyre_width_m) * 0.5;
+        let rear = (radius * radius - 2.82_f64.powi(2)).max(0.0).sqrt() - 0.79;
+        let reference = 2.82_f64.atan2(rear).min(60_f64.to_radians());
+        assert!((full_lock(&set, 2.82, 1.58) - reference).abs() <= 4.0 * f64::EPSILON);
     }
 }
 
@@ -362,6 +389,8 @@ impl Settings {
 /// Selected range, zero-based forward gear and remaining shift time at 60 Hz.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Transmission {
+    /// An automatic stays out of gear on entry until the driver touches a pedal or selects a range.
+    pub engaged: bool,
     pub reverse_selected: bool,
     pub gear: u8,
     pub shift_left: u8,

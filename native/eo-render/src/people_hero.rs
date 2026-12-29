@@ -109,12 +109,75 @@ pub const HERO_AGE_SHIFT: u32 = 13;
 pub const HERO_IFLAG_STUBBLE: u32 = 1 << 15;
 pub const HERO_IFLAG_FRECKLES: u32 = 1 << 16;
 pub const HERO_IFLAG_HUMAN_DNA: u32 = 1 << 17;
+/// (`--npc-realism`) 4-bit quantized exertion sweat `[0..15]` -> `[0..1]` in `rig_info[3]` bits 18..21.
+pub const HERO_IFLAG_SWEAT_SHIFT: u32 = 18;
+pub const HERO_IFLAG_SWEAT_MASK: u32 = 0xf << HERO_IFLAG_SWEAT_SHIFT;
+/// (`--npc-realism`) Citizen is sheltered under an umbrella or awning (preserves dry appearance in rain).
+pub const HERO_IFLAG_SHELTERED: u32 = 1 << 22;
+/// (`--npc-realism`) `hair_dynamics[3]` carries authoritative per-person rain wetness `[0..1]`.
+pub const HERO_IFLAG_EXPLICIT_WETNESS: u32 = 1 << 23;
 pub const HERO_IFLAG_MELANIN_SHIFT: u32 = 24;
 
 const _: () = assert!(HERO_VFLAG_HD_BODY == eo_agents::HERO_ATTR_IS_HD_BODY);
 const _: () = assert!(HERO_IFLAG_IS_MALE == eo_agents::HERO_FLAG_IS_MALE);
 const _: () = assert!(HERO_CLOTH_KIND_SHIFT == eo_agents::HERO_CLOTH_KIND_SHIFT);
 const _: () = assert!(HERO_IFLAG_HAS_HD_BODY == eo_agents::HERO_FLAG_HAS_HD_BODY);
+const _: () = assert!(
+    (HERO_IFLAG_SWEAT_MASK | HERO_IFLAG_SHELTERED | HERO_IFLAG_EXPLICIT_WETNESS)
+        & (HERO_IFLAG_HUMAN_DNA | (0xff << HERO_IFLAG_MELANIN_SHIFT) | 0x3_ffff)
+        == 0
+);
+
+/// Pack per-person physiological exertion sweat `[0..1]`, umbrella/awning shelter state, and
+/// optional authoritative per-person rain wetness `[0..1]` into `HeroInstanceData` without
+/// changing its 128-byte GPU layout (`rig_info[3]` bits 18..23 and `hair_dynamics[3]`).
+/// Shaders only read these channels when `npc_realism()` is enabled.
+#[inline]
+pub fn pack_hero_realism(
+    inst: &mut HeroInstanceData,
+    sweat_exertion: f32,
+    sheltered: bool,
+    rain_wetness: Option<f32>,
+) {
+    let q_sweat = (sweat_exertion.clamp(0.0, 1.0) * 15.0).round() as u32;
+    let mut flags = inst.rig_info[3]
+        & !(HERO_IFLAG_SWEAT_MASK | HERO_IFLAG_SHELTERED | HERO_IFLAG_EXPLICIT_WETNESS);
+    flags |= (q_sweat & 0xf) << HERO_IFLAG_SWEAT_SHIFT;
+    if sheltered {
+        flags |= HERO_IFLAG_SHELTERED;
+    }
+    if let Some(wet) = rain_wetness {
+        flags |= HERO_IFLAG_EXPLICIT_WETNESS;
+        inst.hair_dynamics[3] = wet.clamp(0.0, 1.0);
+    }
+    inst.rig_info[3] = flags;
+}
+
+/// Extended hero realism packer adding signed bi-directional vascular response
+/// (`vascular` in `-1.0..=1.0`: `< 0` adrenaline fear pallor, `> 0` anger/brawl/exertion flush)
+/// into `HeroInstanceData::physiology[0]` alongside exertion sweat, umbrella/awning shelter,
+/// and optional authoritative rain wetness. Preserves `HeroInstanceData`'s 128-byte GPU layout.
+#[inline]
+pub fn pack_hero_realism_ext(
+    inst: &mut HeroInstanceData,
+    vascular: f32,
+    sweat_exertion: f32,
+    sheltered: bool,
+    rain_wetness: Option<f32>,
+) {
+    pack_hero_realism(inst, sweat_exertion, sheltered, rain_wetness);
+    inst.physiology[0] = vascular.clamp(-1.0, 1.0);
+}
+
+/// Optional helper to drive or boost a hero slot's live mouth-opening (`AK_JAW_OPEN`, shape 39)
+/// directly in `HeroFrameOutput::morph_weights` for dynamic oral-cavity AO & wet enamel catchlights.
+#[inline]
+pub fn pack_hero_mouth_open(morph_weights: &mut [f32], hero_slot: usize, mouth_open_ao: f32) {
+    let idx = hero_slot.saturating_mul(HERO_MORPH_WEIGHTS).saturating_add(eo_agents::morphs::AK_JAW_OPEN);
+    if let Some(w) = morph_weights.get_mut(idx) {
+        *w = (*w).max(mouth_open_ao.clamp(0.0, 1.0));
+    }
+}
 
 /// Jimenez 2015 / Jensen skin1 calibrated 11-tap separable SSSS offsets
 /// (normalized scatter-radius units, mirrored identically in `people_hero_ssss.wgsl`).
@@ -286,8 +349,9 @@ impl HeroPeopleFeatures {
 
     /// Compile-time WGSL feature constants injected into hero modules.
     pub fn wgsl_consts(self) -> String {
+        let npc_real = crate::agents::npc_realism();
         format!(
-            "const HF_HD_HEAD: bool = {};\nconst HF_MORPHS: bool = {};\nconst HF_SSS: bool = {};\nconst HF_EYES: bool = {};\nconst HF_HAIR_HQ: bool = {};\nconst HF_LIVE_POSE: bool = {};\nconst HF_HERO_CAST: bool = {};\nconst HF_WRINKLES: bool = {};\nconst HF_FUR: bool = {};\nconst HF_HUMAN_DNA: bool = {};\nconst HF_STRAND_HAIR: bool = {};\nconst HF_HERO_PROBE: bool = {};\n",
+            "const HF_HD_HEAD: bool = {};\nconst HF_MORPHS: bool = {};\nconst HF_SSS: bool = {};\nconst HF_EYES: bool = {};\nconst HF_HAIR_HQ: bool = {};\nconst HF_LIVE_POSE: bool = {};\nconst HF_HERO_CAST: bool = {};\nconst HF_WRINKLES: bool = {};\nconst HF_FUR: bool = {};\nconst HF_HUMAN_DNA: bool = {};\nconst HF_STRAND_HAIR: bool = {};\nconst HF_HERO_PROBE: bool = {};\nconst HF_NPC_REALISM: bool = {};\n",
             self.hd_head,
             self.morphs,
             self.sss,
@@ -299,7 +363,8 @@ impl HeroPeopleFeatures {
             self.fur,
             self.human_dna,
             self.strand_hair,
-            self.hero_probe
+            self.hero_probe,
+            npc_real,
         ) + &format!("const HERO_SSS_FAR_M: f32 = {HERO_SSS_FAR_M:?};\n")
             + &format!("const HF_CROWD_LAMPS: bool = {};\n", station_lamps::on())
     }
@@ -381,6 +446,11 @@ pub fn set_people_portrait_dof(on: bool) {
     f.portrait_dof = on;
     set_hero_features(f);
 }
+
+/// Unified opt-in character realism switch (`--npc-realism` / live lab toggle `npc_realism`,
+/// default `false`). Re-exported from `eo_render::agents` so one switch governs both crowd
+/// and hero shaders identically.
+pub use crate::agents::{npc_realism, set_npc_realism, with_npc_realism};
 
 /// Compute tasteful portrait bokeh `(focus_m, f_number)` for a subject's eyes at `eye_dist_m`.
 /// Keeps the entire face & hair razor-sharp (`f/5.4` at 0.68 m macro -> `f/2.8` at 3 m lineup)
@@ -1163,7 +1233,7 @@ pub fn hero_shader_sources(features: HeroPeopleFeatures, debug_ids: bool) -> Her
         "{}\n{}\n{}\n{}\n{}\n",
         crate::look::look_common_source(),
         features.wgsl_consts(),
-        crate::wgsl!("people_hero_common.wgsl"),
+        crate::lamp_beams::splice(crate::wgsl!("people_hero_common.wgsl").to_string()),
         crate::wgsl!("people_hero_collection.wgsl"),
         hero_ambient_source(),
     );
@@ -3585,11 +3655,18 @@ impl PeopleHeroGpu {
         let planes = *self.cam_planes.lock().unwrap();
         let radius = *self.draw_radius_m.lock().unwrap();
         let max_slots = (self.max_draw_slots.load(Ordering::Relaxed) as usize).clamp(1, HERO_MAX_INSTANCES.min(64));
+        Self::select(instances, eye, planes.as_ref(), radius, max_slots)
+    }
+
+    fn select(instances: &[HeroInstanceData], eye: Vec3, planes: Option<&[glam::Vec4; 6]>, radius: f32, max_slots: usize) -> u64 {
         let mut cands: Vec<(f32, usize)> = Vec::new();
         for (i, inst) in instances.iter().take(HERO_MAX_INSTANCES.min(64)).enumerate() {
             let feet = Vec3::from_slice(&inst.pos_scale);
-            if let Some(d) = eo_agents::pose_pool::hero_view_distance(eye, planes.as_ref(), feet, inst.pos_scale[3], radius) {
-                cands.push((d, i));
+            // (`--struck-joints`) someone struck comes first, and from farther.
+            let struck = inst.rig_info[3] & eo_agents::HERO_FLAG_STRUCK != 0;
+            let radius = if struck { radius.max(eo_agents::pose_pool::STRUCK_RADIUS_M) } else { radius };
+            if let Some(d) = eo_agents::pose_pool::hero_view_distance(eye, planes, feet, inst.pos_scale[3], radius) {
+                cands.push((if struck { d - radius } else { d }, i));
             }
         }
         if cands.len() > max_slots {
@@ -4696,6 +4773,23 @@ mod portrait_tests {
         assert!(state.portrait_pose(1, &inst).is_none());
     }
 
+    /// (`--struck-joints`) Someone whom a car knocked down is drawn from their live pose before
+    /// anyone nearer; with nobody struck the nearest few are, as before.
+    #[test]
+    fn a_struck_person_is_drawn_live_before_anyone_nearer() {
+        let at = |z: f32, struck: bool| HeroInstanceData {
+            pos_scale: [0.0, 0.0, z, 1.0],
+            rig_info: [0, 0, 0, if struck { eo_agents::HERO_FLAG_STRUCK } else { 0 }],
+            ..Default::default()
+        };
+        let eye = Vec3::new(0.0, 1.6, 0.0);
+        let pick = |people: &[HeroInstanceData]| PeopleHeroGpu::select(people, eye, None, 16.0, 2);
+        assert_eq!(pick(&[at(9.0, false), at(3.0, false), at(5.0, false), at(20.0, false)]), 0b0110);
+        assert_eq!(pick(&[at(9.0, true), at(3.0, false), at(5.0, false), at(20.0, false)]), 0b0011);
+        assert_eq!(pick(&[at(9.0, true), at(3.0, false), at(5.0, false), at(30.0, true)]), 0b1001);
+        assert_eq!(pick(&[at(9.0, false), at(60.0, true)]), 0b01, "not from any distance");
+    }
+
     #[test]
     fn portrait_never_claims_a_partial_head_in_live_pose_only_mode() {
         let pose = HeroPeopleFeatures { live_pose: true, ..HeroPeopleFeatures::NONE };
@@ -4736,6 +4830,149 @@ mod portrait_tests {
         assert_eq!(matched(None), 0);
         assert_eq!(matched(Some(227)), 1);
         assert_eq!(matched(Some(999)), 0);
+    }
+
+    #[test]
+    fn pack_hero_realism_preserves_existing_flags_and_roundtrips_channels() {
+        let mut inst = HeroInstanceData::default();
+        let base_flags = HERO_IFLAG_MORPHS
+            | HERO_IFLAG_HD_HEAD
+            | HERO_IFLAG_IS_MALE
+            | (3u32 << HERO_CLOTH_KIND_SHIFT)
+            | (2u32 << HERO_AGE_SHIFT)
+            | HERO_IFLAG_HUMAN_DNA
+            | (0xa5u32 << HERO_IFLAG_MELANIN_SHIFT);
+        inst.rig_info[3] = base_flags;
+        inst.hair_dynamics = [0.1, -0.05, 0.02, 0.4];
+
+        pack_hero_realism(&mut inst, 0.8, true, Some(0.15));
+        assert_eq!(
+            inst.rig_info[3] & !(HERO_IFLAG_SWEAT_MASK | HERO_IFLAG_SHELTERED | HERO_IFLAG_EXPLICIT_WETNESS),
+            base_flags,
+            "existing HeroInstanceData flag bits and melanin must remain untouched"
+        );
+        let q_sweat = (inst.rig_info[3] >> HERO_IFLAG_SWEAT_SHIFT) & 0xf;
+        assert_eq!(q_sweat, 12);
+        assert_ne!(inst.rig_info[3] & HERO_IFLAG_SHELTERED, 0);
+        assert_ne!(inst.rig_info[3] & HERO_IFLAG_EXPLICIT_WETNESS, 0);
+        assert!((inst.hair_dynamics[3] - 0.15).abs() < 1e-6);
+        assert_eq!(&inst.hair_dynamics[..3], &[0.1, -0.05, 0.02]);
+
+        // Clearing shelter & explicit wetness keeps hair_dynamics[3] untouched when rain_wetness is None.
+        pack_hero_realism(&mut inst, 0.0, false, None);
+        assert_eq!((inst.rig_info[3] >> HERO_IFLAG_SWEAT_SHIFT) & 0xf, 0);
+        assert_eq!(inst.rig_info[3] & (HERO_IFLAG_SHELTERED | HERO_IFLAG_EXPLICIT_WETNESS), 0);
+        assert_eq!(inst.rig_info[3], base_flags);
+    }
+
+    #[test]
+    fn pack_hero_realism_ext_and_mouth_open_roundtrip_and_preserve_layout() {
+        assert_eq!(std::mem::size_of::<HeroInstanceData>(), 128);
+        let mut inst = HeroInstanceData::default();
+        let base_flags = HERO_IFLAG_MORPHS | HERO_IFLAG_HUMAN_DNA | (0x90u32 << HERO_IFLAG_MELANIN_SHIFT);
+        inst.rig_info[3] = base_flags;
+
+        // Adrenaline fear pallor (< 0) packs cleanly into physiology[0] without touching flags/melanin.
+        pack_hero_realism_ext(&mut inst, -0.85, 0.4, false, Some(0.65));
+        assert!((inst.physiology[0] - (-0.85)).abs() < 1e-6);
+        assert_eq!(
+            inst.rig_info[3] & !(HERO_IFLAG_SWEAT_MASK | HERO_IFLAG_SHELTERED | HERO_IFLAG_EXPLICIT_WETNESS),
+            base_flags
+        );
+        assert!((inst.hair_dynamics[3] - 0.65).abs() < 1e-6);
+
+        // Anger/brawl flush (> 0) clamps safely to [-1.0, 1.0].
+        pack_hero_realism_ext(&mut inst, 1.5, 1.0, true, None);
+        assert!((inst.physiology[0] - 1.0).abs() < 1e-6);
+        pack_hero_realism_ext(&mut inst, -1.8, 0.0, false, None);
+        assert!((inst.physiology[0] - (-1.0)).abs() < 1e-6);
+
+        // Dynamic mouth-open helper updates AK_JAW_OPEN (index 39) without touching neighbors or OOB panicking.
+        let mut weights = vec![0.0f32; 2 * HERO_MORPH_WEIGHTS];
+        weights[HERO_MORPH_WEIGHTS + eo_agents::morphs::AK_JAW_OPEN] = 0.25;
+        pack_hero_mouth_open(&mut weights, 1, 0.78);
+        assert!((weights[HERO_MORPH_WEIGHTS + eo_agents::morphs::AK_JAW_OPEN] - 0.78).abs() < 1e-6);
+        assert_eq!(weights[eo_agents::morphs::AK_JAW_OPEN], 0.0);
+        // Does not lower an already-wider jaw opening from live lip-sync.
+        pack_hero_mouth_open(&mut weights, 1, 0.30);
+        assert!((weights[HERO_MORPH_WEIGHTS + eo_agents::morphs::AK_JAW_OPEN] - 0.78).abs() < 1e-6);
+        // Out-of-bounds slot is a safe no-op.
+        pack_hero_mouth_open(&mut weights, 99, 0.9);
+    }
+
+    #[test]
+    fn hero_shaders_validate_and_translate_with_npc_realism_off_and_on() {
+        use std::collections::HashMap;
+        use wgpu::naga;
+        crate::agents::with_npc_realism_test_lock(|| {
+            assert!(!npc_realism(), "npc_realism must default to false for exact off-parity");
+            let off_consts = HeroPeopleFeatures::ALL.wgsl_consts();
+            assert!(off_consts.contains("const HF_NPC_REALISM: bool = false;"));
+            let on_consts = with_npc_realism(true, || HeroPeopleFeatures::ALL.wgsl_consts());
+            assert!(on_consts.contains("const HF_NPC_REALISM: bool = true;"));
+
+            // Live lab toggle (`--toggle npc_realism=true` / `false`) drives hero WGSL identically.
+            {
+                struct ClearLab;
+                impl Drop for ClearLab {
+                    fn drop(&mut self) {
+                        crate::lab::set_toggles(None);
+                    }
+                }
+                let _clear = ClearLab;
+                crate::lab::set_toggles(Some(HashMap::from([("npc_realism".to_string(), "true".to_string())])));
+                let lab_on = hero_shader_sources(HeroPeopleFeatures::ALL, false);
+                assert!(lab_on.skin.contains("const HF_NPC_REALISM: bool = true;"));
+                assert!(lab_on.eye.contains("const HF_NPC_REALISM: bool = true;"));
+                assert!(lab_on.hair.contains("const HF_NPC_REALISM: bool = true;"));
+                with_npc_realism(true, || {
+                    crate::lab::set_toggles(Some(HashMap::from([("npc_realism".to_string(), "false".to_string())])));
+                    let lab_off = hero_shader_sources(HeroPeopleFeatures::ALL, false);
+                    assert!(lab_off.skin.contains("const HF_NPC_REALISM: bool = false;"));
+                    assert!(lab_off.eye.contains("const HF_NPC_REALISM: bool = false;"));
+                    assert!(lab_off.hair.contains("const HF_NPC_REALISM: bool = false;"));
+                });
+            }
+
+            for on in [false, true] {
+                with_npc_realism(on, || {
+                    for &features in &[HeroPeopleFeatures::NONE, HeroPeopleFeatures::ALL] {
+                        for &debug_ids in &[false, true] {
+                            let srcs = hero_shader_sources(features, debug_ids);
+                            assert!(srcs.skin.contains(&format!("const HF_NPC_REALISM: bool = {on};")));
+                            assert!(srcs.eye.contains(&format!("const HF_NPC_REALISM: bool = {on};")));
+                            assert!(srcs.hair.contains(&format!("const HF_NPC_REALISM: bool = {on};")));
+                            for (label, src) in [
+                                ("skin", &srcs.skin),
+                                ("eye", &srcs.eye),
+                                ("hair", &srcs.hair),
+                                ("ssss_h", &srcs.ssss_h),
+                                ("ssss_v", &srcs.ssss_v),
+                            ] {
+                                let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| {
+                                    panic!("hero {label} npc_realism={on} debug={debug_ids}: {}", e.emit_to_string(src))
+                                });
+                                let info = naga::valid::Validator::new(
+                                    naga::valid::ValidationFlags::all(),
+                                    naga::valid::Capabilities::all(),
+                                )
+                                .validate(&module)
+                                .unwrap_or_else(|e| panic!("hero {label} npc_realism={on} debug={debug_ids}: {e:?}"));
+                                #[cfg(target_os = "macos")]
+                                {
+                                    let msl_opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                                    let pipe_opts = naga::back::msl::PipelineOptions::default();
+                                    naga::back::msl::write_string(&module, &info, &msl_opts, &pipe_opts)
+                                        .unwrap_or_else(|e| panic!("MSL {label} npc_realism={on}: {e:?}"));
+                                }
+                                let _ = info;
+                            }
+                        }
+                    }
+                });
+            }
+            assert!(!npc_realism(), "with_npc_realism must restore default false");
+        });
     }
 
     #[test]

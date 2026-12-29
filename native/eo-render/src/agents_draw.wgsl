@@ -6,6 +6,9 @@
 // city's own `look_light`.
 
 const AG_M_PAINT: u32 = 256u;
+// eo-agents automotive.rs: a working vehicle's paint, and one in its file's own colour
+const AG_M_COMMERCIAL: u32 = 262144u;
+const AG_M_OWN_PAINT: u32 = 524288u;
 const AG_M_TAIL: u32 = 512u;
 const AG_M_BRAKE: u32 = 1024u;
 const AG_M_INDICATOR: u32 = 2048u;
@@ -13,6 +16,8 @@ const AG_M_HEAD: u32 = 4096u;
 const AG_M_DRL: u32 = 8192u;
 const AG_M_REVERSE: u32 = 16384u;
 const AG_M_ATLAS: u32 = 32768u;
+// eo-agents automotive.rs `M_MARKER`: a truck's steady amber front marker.
+const AG_M_MARKER: u32 = 262144u;
 // eo_agents AGENT_IN_BORE, BORE_DEPTH_SHIFT, BORE_DEPTH_QUANT (agents.rs tests them):
 // a car in a tunnel's bore and how far in from its portal.
 const AG_IN_BORE: u32 = 262144u;
@@ -28,6 +33,9 @@ const AG_PIPE: u32 = 0u;
 const AG_SOLID: bool = false;
 // (`--npc-fade`; specialized by agents.rs when enabled) Screen-space IGN dither fade.
 const SF_NPC_FADE: bool = false;
+// (`--npc-realism`; specialized by agents.rs when enabled) Living character skin, eye,
+// rain-wetness, cloth micro-weave, and shoe-to-pavement grounding (off restores exact prior output).
+const SF_NPC_REALISM: bool = false;
 
 // (`--car-split`, agents_car_split.rs `Kinds`) What the materials a car pipeline
 // draws can be, from its draws' own materials: a `false` only where no material
@@ -67,8 +75,11 @@ fn ag_pipe_people() -> bool {
     return AG_PIPE != 1u;
 }
 
+// `@invariant`, here and in the velocity pass (sky_velocity.wgsl): that pass is depth-tested against
+// this position from a shader compiled apart. Under fast math the two may round a vertex differently,
+// by up to the world's own step at city distance, and single triangles then fail the test.
 struct AgOut {
-    @builtin(position) clip: vec4<f32>,
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
@@ -89,7 +100,14 @@ struct AgOut {
     // 4 rear window.
     @location(8) @interpolate(flat) glass_pane: u32,
 // sf:end
+    // NPC_REALISM_OUT
+// sf:CAR_SURFACES+
+    // (`--car-surfaces`) the point on the part as built, so a door's or a seat's grain stays on it
+    @location(11) sf_rest: vec3f,
+// sf:end
 };
+
+fn ag_person_vrole(in: AgOut) -> u32 { return 0u; }
 
 // Whether a fragment of material `mi` on this agent can be discarded (`ag_surface`,
 // `ag_car_finish`, gltf_maps.wgsl `pbr_core`): the same answer at the three corners of a
@@ -110,7 +128,7 @@ fn ag_holes(mi: u32, a: AgAgent) -> bool {
             return true;
         }
         let code = a.clip >> 24u;
-        let slot = u32(abs(m.rough_flatten)) >> 11u;
+        let slot = (u32(abs(m.rough_flatten)) >> 11u) & 63u;
         if (m.params.w < 0. && code >= 8u && slot > 0u && slot < 64u
             && ag_models[a.model].model_class == AG_VEHICLE) {
             let start = arrayLength(&materials) - (code - 7u) * 64u;
@@ -135,6 +153,211 @@ fn ag_holes(mi: u32, a: AgAgent) -> bool {
     return false;
 }
 
+// (`--muni-lrv4`) The textured rail car's normal: the 8-bit one and the two
+// bytes that hold what its two smaller components lost, the largest from unit
+// length (eo_agents::rail::lrv4 `unpack_rail_normal`).
+fn ag_rail_normal(p: vec3f, rest: vec2u) -> vec3f {
+    let q = round(p * 127.0);
+    let a = abs(q);
+    let e = (vec2f(rest) - 127.0) / 254.0;
+    if (a.x >= a.y && a.x >= a.z) {
+        let v = (q.yz + e) / 127.0;
+        return vec3f(sign(q.x) * sqrt(max(1.0 - dot(v, v), 0.0)), v);
+    }
+    if (a.y >= a.z) {
+        let v = (q.xz + e) / 127.0;
+        return vec3f(v.x, sign(q.y) * sqrt(max(1.0 - dot(v, v), 0.0)), v.y);
+    }
+    let v = (q.xy + e) / 127.0;
+    return vec3f(v, sign(q.z) * sqrt(max(1.0 - dot(v, v), 0.0)));
+}
+
+// A car's screen (finish kind 12, VehicleScreen): the corner's place on its glass, -1..1
+// across as the driver reads it and up, from the body's screen row (eo-agents cockpit.rs); the
+// cluster's carries +4 across. Every other corner keeps `uv`.
+fn ag_screen_uv(uv: vec2f, pos: vec3f, mi: u32, agent: u32) -> vec2f {
+    let m = materials[mi];
+    let model = ag_agents[agent].model;
+    if (m.params.w >= 0. || ((u32(abs(m.rough_flatten)) >> 7u) & 15u) != 12u || ag_models[model].model_class != AG_VEHICLE) {
+        return uv;
+    }
+    let head = ag_bones[arrayLength(&ag_bones) - 1u];
+    if (head.z != 27041.0 || f32(model) >= head.y) {
+        return uv;
+    }
+    // (CLUSTER_X_M, cockpit.rs)
+    let cluster = pos.x > 0.22;
+    let r = ag_bones[u32(head.x) + model * 8u + select(7u, 6u, cluster)];
+    if (r.z <= 0.) {
+        return uv;
+    }
+    return vec2f((r.x - pos.x) / r.z, (pos.y - r.y) / r.w) + vec2f(select(0., 4., cluster), 0.);
+}
+
+// A screen's white by day, as a share of a white face under the sky, the ambient and a quarter
+// of the sun: real car screens turn themselves up to about 500 to 800 cd/m2 (estimate).
+const AG_SCREEN_DAY: f32 = 0.2;
+
+// One lit character of the plates' font in the box of half size `h` round `c`.
+fn ag_screen_char(p: vec2f, c: vec2f, h: vec2f, k: u32, f: f32) -> f32 {
+    let q = (p - c) / (2. * h) + 0.5;
+    if (any(q < vec2f(0.)) || any(q > vec2f(1.))) {
+        return 0.;
+    }
+    return ag_car_font_ink(ag_car_font(k), q, vec2f(f) / (2. * h));
+}
+
+// The needles' sweep from zero to full (agents_common.wgsl turns them by the same), and the
+// full scales: 120 mph and 8000 rpm (cockpit.rs).
+const AG_DIAL_SWEEP: f32 = 4.60767;
+
+// A line `half` wide, `off` from the pixel's middle, the pixel `f` across: its share of the
+// pixel, so a mark thinner than a pixel fades instead of crawling.
+fn ag_dial_line(off: f32, half: f32, f: f32) -> f32 {
+    return clamp((half + 0.5 * f - off) / f, 0., 1.) * min(2. * half / f, 1.);
+}
+
+fn ag_dial_at(angle: f32, r: f32) -> vec2f {
+    return vec2f(cos(angle), sin(angle)) * r;
+}
+
+// The printed face of a drawn dial (eo-agents cockpit.rs `add_dial_faces`) at `p`, -1..1 across
+// and up the disc as the driver reads it: x the white ink, y the red. `par` is the material's
+// `base` (kind / 4, the needle's zero in turns, the red line's share), `f` a pixel in radii.
+// Marks as production clusters print them: on a 45 mm radius, numerals 5.6 mm and major ticks 6.
+fn ag_dial_face(p: vec2f, par: vec4f, f: f32) -> vec2f {
+    let kind = u32(par.x * 4. + 0.5);
+    let r = length(p);
+    var ink = 0.;
+    var red = 0.;
+    if (kind >= 2u) {
+        // fuel and temperature: from lower left, 270 degrees clockwise to lower right
+        let zero = -2.35619;
+        let sweep = 4.71239;
+        let t = ((zero - atan2(p.y, p.x)) / 6.283185 + 1.) % 1. * 6.283185 / sweep;
+        let k = round(t * 4.);
+        if (k >= 0. && k <= 4.) {
+            let major = (u32(k) % 2u) == 0u;
+            ink = ag_dial_line(abs(t * 4. - k) * sweep / 4. * r, 0.02, f)
+                * ag_dial_line(abs(r - select(0.76, 0.72, major)), select(0.06, 0.1, major), f);
+        }
+        // E and F, or C and H, inside the ends
+        let h = vec2f(0.09, 0.13);
+        ink += ag_screen_char(p, ag_dial_at(zero, 0.42), h, select(14u, 12u, kind == 3u), f)
+            + ag_screen_char(p, ag_dial_at(zero - sweep, 0.42), h, select(15u, 17u, kind == 3u), f);
+        return vec2f(min(ink, 1.), 0.);
+    }
+    let zero = par.y * 6.283185;
+    // how far round from zero, the needle's way (clockwise); the gap below counts from -gap/2
+    let gap = 6.283185 - AG_DIAL_SWEEP;
+    let turn = ((zero - atan2(p.y, p.x) + 0.5 * gap) / 6.283185 + 2.) % 1. * 6.283185 - 0.5 * gap;
+    let t = turn / AG_DIAL_SWEEP;
+    let majors = select(8., 6., kind == 0u);
+    let minors = select(16., 24., kind == 0u);
+    let each = u32(minors / majors);
+    let k = clamp(round(t * minors), 0., minors);
+    let major = (u32(k) % each) == 0u;
+    let tick = ag_dial_line(abs(t * minors - k) * AG_DIAL_SWEEP / minors * r, select(0.008, 0.014, major), f)
+        * ag_dial_line(abs(r - select(0.9, 0.865, major)), select(0.035, 0.067, major), f);
+    if (kind == 1u && t >= par.z && t <= 1. + 0.01) {
+        red = max(ag_dial_line(abs(r - 0.955), 0.022, f), tick);
+    } else {
+        ink = tick;
+    }
+    // the numeral of the nearest major tick: 0 to 120 by 20, or 0 to 8 (times 1000)
+    let m = clamp(round(t * majors), 0., majors);
+    let c = ag_dial_at(zero - m / majors * AG_DIAL_SWEEP, 0.64);
+    let h = vec2f(0.052, 0.08);
+    if (kind == 0u) {
+        let v = u32(m) * 20u;
+        if (v >= 100u) {
+            ink += ag_screen_char(p, c - vec2f(0.123, 0.), h, 1u, f) + ag_screen_char(p, c, h, (v / 10u) % 10u, f)
+                + ag_screen_char(p, c + vec2f(0.123, 0.), h, 0u, f);
+        } else if (v > 0u) {
+            ink += ag_screen_char(p, c - vec2f(0.062, 0.), h, v / 10u, f) + ag_screen_char(p, c + vec2f(0.062, 0.), h, 0u, f);
+        } else {
+            ink += ag_screen_char(p, c, h, 0u, f);
+        }
+        // MPH
+        let s = vec2f(0.035, 0.052);
+        ink += ag_screen_char(p, vec2f(-0.085, -0.42), s, 21u, f) + ag_screen_char(p, vec2f(0., -0.42), s, 23u, f)
+            + ag_screen_char(p, vec2f(0.085, -0.42), s, 17u, f);
+    } else {
+        ink += ag_screen_char(p, c, h, u32(m), f);
+        // X1000
+        let s = vec2f(0.028, 0.042);
+        ink += ag_screen_char(p, vec2f(-0.14, -0.42), s, 30u, f) + ag_screen_char(p, vec2f(-0.07, -0.42), s, 1u, f)
+            + ag_screen_char(p, vec2f(0., -0.42), s, 0u, f) + ag_screen_char(p, vec2f(0.07, -0.42), s, 0u, f)
+            + ag_screen_char(p, vec2f(0.14, -0.42), s, 0u, f);
+    }
+    return vec2f(min(ink, 1.), red);
+}
+
+// Our own pictures for a car's screens, at `uv` (`ag_screen_uv`), `f` a pixel's footprint in
+// those units: the cluster's speed in miles an hour and its gear (P, D, R), the centre's map,
+// north up, that moves with the car. Shares of the screen's own glow.
+// `light` 0: the night's dark theme, 1: the day's light one, as car screens change by themselves.
+fn ag_cockpit_screen(uv: vec2f, a: AgAgent, f: f32, light: f32) -> vec3f {
+    if (uv.x > 2.) {
+        let p = uv - vec2f(4., 0.);
+        let mph = u32(min(round(abs(a.speed) * 2.23694), 199.));
+        var ink = ag_screen_char(p, vec2f(0., 0.12), vec2f(0.17, 0.62), mph % 10u, f);
+        if (mph >= 10u) {
+            ink += ag_screen_char(p, vec2f(-0.4, 0.12), vec2f(0.17, 0.62), (mph / 10u) % 10u, f);
+        }
+        if (mph >= 100u) {
+            ink += ag_screen_char(p, vec2f(-0.8, 0.12), vec2f(0.17, 0.62), 1u, f);
+        }
+        // "MPH" under the speed (M 21, P 23, H 17 in the font)
+        ink += 0.6 * (ag_screen_char(p, vec2f(-0.16, -0.75), vec2f(0.06, 0.18), 21u, f)
+            + ag_screen_char(p, vec2f(0., -0.75), vec2f(0.06, 0.18), 23u, f)
+            + ag_screen_char(p, vec2f(0.16, -0.75), vec2f(0.06, 0.18), 17u, f));
+        let gear = select(select(13u, 23u, abs(a.speed) < 0.3), 24u, (a.flags & AG_FLAG_REVERSE) != 0u);
+        let g = ag_screen_char(p, vec2f(0.66, 0.05), vec2f(0.11, 0.42), gear, f);
+        return vec3f(0.012, 0.016, 0.024) + vec3f(0.95) * ink + vec3f(0.25, 0.85, 0.55) * g;
+    }
+    // the map: 2.5 screens' half width is 150 m of ground; streets every 90 m and 180 m
+    let at = a.pos.xz + vec2f(uv.x, -uv.y * 0.4) * 150.;
+    let px = max(f * 150., 1.);
+    let street = abs(fract(at / vec2f(90., 180.)) - 0.5) * vec2f(90., 180.);
+    let road = 1. - smoothstep(4., 4. + px, min(street.x, street.y));
+    // some blocks are parks
+    let green = st_hash(floor(at / vec2f(90., 180.) + 0.5)) > 0.82;
+    let block = mix(select(vec3f(0.035, 0.055, 0.085), vec3f(0.03, 0.075, 0.05), green), select(vec3f(0.74, 0.75, 0.73), vec3f(0.55, 0.74, 0.5), green), light);
+    var col = mix(block, mix(vec3f(0.22, 0.26, 0.32), vec3f(1.), light), road);
+    // the car, an arrow along its heading
+    let fwd = ag_rotate(a.rot, vec3f(0., 0., 1.));
+    let h = normalize(vec2f(fwd.x, -fwd.z) + vec2f(1e-5, 0.));
+    let q = vec2f(uv.x, uv.y * 0.4);
+    let along = dot(q, h);
+    let side = abs(q.x * h.y - q.y * h.x);
+    col = mix(col, mix(vec3f(0.3, 0.75, 1.), vec3f(0.03, 0.2, 0.85), light), step(-0.07, along) * step(along, 0.1) * step(side, (0.1 - along) * 0.45));
+    // a bar along the foot: the audio's track and how far into it
+    if (uv.y < -0.68) {
+        let done = fract(abs(a.pos.x + a.pos.z) / 900.);
+        col = mix(vec3f(0.02, 0.026, 0.04), vec3f(0.62, 0.63, 0.64), light);
+        if (abs(uv.y + 0.84) < 0.035 && abs(uv.x) < 0.85) {
+            col = select(mix(vec3f(0.14), vec3f(0.4), light), mix(vec3f(0.95, 0.6, 0.25), vec3f(0.85, 0.3, 0.05), light), uv.x < done * 1.7 - 0.85);
+        }
+    }
+    return col;
+}
+
+// A vertex of the seated player's own head or neck round the lens (the driver's view): those of
+// neck, head and face (joints 4 to 8) gather below the eye. By the bone, not by the place alone, so
+// shoulders, arms and sleeves stay whole. The shadow and the other people are as before.
+fn ag_own_head(world: vec3<f32>, agent: u32, joints: vec4<u32>, weights: vec4<f32>) -> bool {
+    let own = ag_agents[agent];
+    if ((own.flags & AG_PLAYER) == 0u || ag_models[own.model].model_class != AG_PERSON) {
+        return false;
+    }
+    let off = world - frame.cam_pos.xyz;
+    let of_head = dot(weights, vec4<f32>((joints >= vec4<u32>(4u)) & (joints <= vec4<u32>(8u))));
+    // (getting in and out, a little wider: the eye trails the head as it ducks)
+    let moving = (own.flags & AG_CABIN_WIDE) == 0u;
+    return dot(off.xz, off.xz) < select(0.09, 0.18, moving) && off.y > select(-0.17, -0.30, moving) && of_head > 0.35;
+}
+
 @vertex
 fn agent_vs(
     @location(0) pos: vec3<f32>,
@@ -156,7 +379,19 @@ fn agent_vs(
     }
     // (`--car-materials`) a car's normal with its refinement (`ag_car_normal`; a person's spare byte is 0).
     var nrm = normal.xyz;
-    if (SF_CAR_MATERIALS && normal.w != 0.0 && ag.misc.y != 0u) {
+    var tex = uv;
+    var lanes = joints;
+    // 127 and 126 in the spare byte, beyond every code of a road car, are the
+    // textured rail car's (lrv4 `NORMAL_IN_JOINTS`, `NORMAL_IN_UV`).
+    if (normal.w > 0.9) {
+        if (normal.w > 0.996) {
+            nrm = ag_rail_normal(normal.xyz, joints.xy);
+            lanes = vec4u(0u);
+        } else {
+            nrm = ag_rail_normal(normal.xyz, vec2u(round(uv * 65535.0)));
+            tex = vec2f(0.);
+        }
+    } else if (SF_CAR_MATERIALS && normal.w != 0.0 && ag.misc.y != 0u) {
         nrm = ag_car_normal(normal);
     }
     var bind_pos = pos;
@@ -166,10 +401,10 @@ fn agent_vs(
     out.clip = zstab_project(pose.world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);
     out.world = pose.world;
     out.normal = pose.normal;
-    out.uv = uv;
+    out.uv = tex;
 // sf:PBR_MAPS+
     // Rigid meshes carry a full float pair or two half pairs in the skinning lanes.
-    let u = joints.x | (joints.y << 8u) | (joints.z << 16u) | (joints.w << 24u);
+    let u = lanes.x | (lanes.y << 8u) | (lanes.z << 16u) | (lanes.w << 24u);
     let w = pack4x8unorm(weights);
     out.material_uv = vec4f(bitcast<vec2f>(vec2u(u,w)), 0., 0.);
     if ((tag & 0x80000000u) != 0u) {
@@ -177,16 +412,26 @@ fn agent_vs(
     }
 // sf:end
     out.local = pose.local;
+// sf:CAR_SURFACES+
+    out.sf_rest = pos;
+// sf:end
 // sf:CAR_WHEEL_MASTER+
     out.wheel_lod = ag_visible[inst] >> 28u;
 // sf:end
     // WARDROBE_VERTEX
     out.material = tag & 0xffffu;
+    out.uv = ag_screen_uv(out.uv, pos, tag & 0xffffu, pose.agent);
     out.agent = pose.agent;
 // sf:CAR_GLASS+
     out.glass_pane = (tag >> 24u) & 15u;
 // sf:end
+    // NPC_REALISM_VERTEX
     // CAR_WEAR_VERTEX
+    // (the driver's view) the seated player's own head round the lens is not drawn
+    if (ag_own_head(pose.world, pose.agent, joints, weights)) {
+        out.world = frame.cam_pos.xyz - vec3f(0., 0.32, 0.);
+        out.clip = zstab_project(out.world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);
+    }
     return out;
 }
 
@@ -456,10 +701,17 @@ fn ag_lamp_night() -> f32 {
     return ag.lamp_misc.x;
 }
 
+// Nobody sits in the car (eo_agents::CAR_EMPTY).
+fn ag_car_empty(flags: u32) -> bool {
+    return (flags & AG_CAR_EMPTY) == AG_CAR_EMPTY;
+}
+
 // The lamp channels (`heroLampState` with `HERO_LAMP`): intensity for the
 // agent's state between the day and night values (`--car-lamps`: none on a
 // parked car).
-fn ag_lamp(flags: u32, mflags: u32, local_x: f32) -> f32 {
+fn ag_lamp(flags: u32, lamps: u32, local_x: f32) -> f32 {
+    // (with nobody in it the hazards alone)
+    let mflags = select(lamps, lamps & AG_M_INDICATOR, ag_car_empty(flags));
     if (SF_CAR_LAMPS && ag_lamps_off) {
         return 0.0;
     }
@@ -476,6 +728,9 @@ fn ag_lamp(flags: u32, mflags: u32, local_x: f32) -> f32 {
     }
     if ((mflags & AG_M_BRAKE) != 0u && braking) {
         i = max(i, brake);
+    }
+    if ((mflags & AG_M_MARKER) != 0u) {
+        i = max(i, tail);
     }
     if ((mflags & AG_M_HEAD) != 0u) {
         i = max(i, head);
@@ -499,6 +754,28 @@ fn ag_lamp(flags: u32, mflags: u32, local_x: f32) -> f32 {
     if ((mflags & AG_M_REVERSE) != 0u) {
         i = max(i, ag.lamp_misc.w);
     }
+// sf:CAR_BEAMS+
+    // (`--car-lights`, eo-player car_lights) flags 20 driven, 21 low, 22 high, 23 side: the driver says what is lit
+    if ((flags & 0x100000u) != 0u) {
+        let auto_on = (flags & 0x10000000u) != 0u && night > 0.5; // bit 28: the switch at automatic
+        let head_on = (flags & 0x600000u) != 0u || auto_on;
+        let side_on = (flags & 0x800000u) != 0u || auto_on;
+        var d = 0.0;
+        if ((mflags & AG_M_HEAD) != 0u && head_on) { d = ag.lamp_head.y; }
+        if ((mflags & AG_M_DRL) != 0u && side_on) { d = max(d, ag.lamp_misc.y); }
+        if ((mflags & (AG_M_TAIL | AG_M_MARKER)) != 0u && side_on) { d = max(d, mix(ag.lamp_tail.x, ag.lamp_tail.y, night)); }
+        if (braking && (mflags & (AG_M_TAIL | AG_M_BRAKE)) != 0u) { d = max(d, brake); }
+        if ((mflags & AG_M_INDICATOR) != 0u && (flags & AG_BLINK_ON) != 0u) {
+            if ((local_x > 0.0 && (flags & AG_FLAG_TURN_LEFT) != 0u) || (local_x <= 0.0 && (flags & AG_FLAG_TURN_RIGHT) != 0u)) { d = max(d, ind); }
+        }
+        if ((mflags & AG_M_REVERSE) != 0u && (flags & AG_FLAG_REVERSE) != 0u) { d = max(d, mix(ag.lamp_tail.z, ag.lamp_tail.w, night)); }
+        // bits 24 to 27: a broken lamp is dark (front left, front right, rear left, rear right)
+        let side_bit = select(1u, 0u, local_x > 0.0);
+        if ((mflags & (AG_M_HEAD | AG_M_DRL)) != 0u && (flags & (1u << (24u + side_bit))) != 0u) { d = 0.0; }
+        if ((mflags & (AG_M_TAIL | AG_M_BRAKE | AG_M_REVERSE)) != 0u && (flags & (1u << (26u + side_bit))) != 0u) { d = 0.0; }
+        return d;
+    }
+// sf:end
     return i;
 }
 // sf:CAR_SIGNALS+
@@ -587,6 +864,8 @@ fn ag_sig_lamp_eval(agent_idx: u32, mflags: u32, local_x: f32, base_em: vec3<f32
         select(0.0, brake_i * 1.15, (mflags & AG_M_BRAKE) != 0u && braking),
     );
     out = max(out, AG_CAR_LED_RED * red_i);
+    // (a marker is lit with the headlamps or tail lamps, in its own amber)
+    out = max(out, base_em * select(0.0, tail_i, (mflags & AG_M_MARKER) != 0u && auto_head));
     let white_i = max(
         select(0.0, head_i, (mflags & AG_M_HEAD) != 0u && auto_head),
         max(
@@ -598,7 +877,7 @@ fn ag_sig_lamp_eval(agent_idx: u32, mflags: u32, local_x: f32, base_em: vec3<f32
     if ((mflags & AG_M_INDICATOR) != 0u && ind_on) {
         out = max(out, AG_CAR_LED_AMBER * (ind_i * 1.25 * ag_sig_blink(flags, ag_agents[agent_idx].color, ag_agents[agent_idx].model)));
     }
-    let typed = (mflags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
+    let typed = (mflags & (AG_M_MARKER | AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
     return select(select(vec3<f32>(0.0), base_em, !parked), out, typed);
 }
 
@@ -647,6 +926,7 @@ fn ag_sig_emissive(world_n: vec3<f32>, local: vec3<f32>, agent_idx: u32) -> vec3
     let rad = max(ag_models[mid].radius, 1.2);
     var add = vec3<f32>(0.0);
 
+// sf:CAR_SIGNALS&!CAR_LAMP_MASTER+
     // 1. CHMSL (Center High-Mounted Stop Lamp): horizontal LED crimson bar on upper rear center.
     if (!parked && (flags & AG_FLAG_BRAKING) != 0u && local.z < center.z - rad * 0.28 && nb.z < -0.18) {
         let strip = (1.0 - smoothstep(0.11, 0.15, abs(local.x)))
@@ -658,6 +938,11 @@ fn ag_sig_emissive(world_n: vec3<f32>, local: vec3<f32>, agent_idx: u32) -> vec3
 
     // 2. Emergency roof lightbar strobes + colored upper-body spill wash (active even when parked).
     if ((flags & AG_FLAG_EMERGENCY_STROBE) != 0u) {
+// sf:CAR_SIGNALS&CAR_LAMP_MASTER+
+    // (`--car-lamp-master`: the high-mounted stop lamp is a lens of the body's, `ag_lm_emit`, and
+    // so are the warning lamps, `ag_lm_warn`; a body with no such lens keeps the painted bar)
+    if ((flags & AG_FLAG_EMERGENCY_STROBE) != 0u && all(ag_lm_area(mid, 2u) <= vec4<f32>(0.0))) {
+// sf:CAR_SIGNALS+
         let pulse = ag_sig_strobe(flags, ag_agents[agent_idx].color, mid);
         let skind = (flags >> AG_FLAG_STROBE_KIND_SHIFT) & 3u;
         let col_l = ag_sig_strobe_color(skind, true);
@@ -677,6 +962,29 @@ fn ag_sig_emissive(world_n: vec3<f32>, local: vec3<f32>, agent_idx: u32) -> vec3
     }
     return add;
 }
+
+// sf:CAR_SIGNALS&CAR_LAMP_MASTER+
+// (`--car-lamp-master`) A warning lamp's lens (`mflags`' role) toward the eye `v` (world): the lit
+// side's Class C intensity there (car/lamp/warning) over the side's lenses seen from there.
+fn ag_lm_warn(agent_idx: u32, mflags: u32, local: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let a = ag_agents[agent_idx];
+    if ((a.flags & AG_FLAG_EMERGENCY_STROBE) == 0u || ((mflags >> AG_ROLE_SHIFT) & 15u) != AG_ROLE_EMERGENCY) {
+        return vec3<f32>(0.0);
+    }
+    let right = local.x <= 0.0;
+    if (right != ag_lm_warning_right(ag.lamp_misc.z, ag_sig_stagger(a.color, a.model), (a.flags & AG_FLAG_STROBE_PHASE) != 0u)) {
+        return vec3<f32>(0.0);
+    }
+    let e = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), v);
+    let areas = ag_lm_area(a.model, 2u) * (a.scale * a.scale);
+    let side = select(areas.xz, areas.yw, right);
+    let area = max(select(side.y, side.x, e.z >= 0.0), 1e-3);
+    let along = abs(e.z);
+    let lamp = ag_lm_warning((a.flags >> AG_FLAG_STROBE_KIND_SHIFT) & 3u, right);
+    let cd = lamp.w * ag_lm_cd(6u, degrees(atan2(e.x, max(along, 1e-4))), degrees(asin(clamp(e.y, -1.0, 1.0))));
+    return lamp.rgb * (cd * ag_lm_units() / (max(along, 0.2) * area));
+}
+// sf:CAR_SIGNALS+
 
 // Optional incident smoke/steam & debris decals (strictly gated by `--no-injury-fx`).
 fn ag_sig_incident(albedo: vec3<f32>, rough: f32, world_n: vec3<f32>, local: vec3<f32>, agent_idx: u32, is_window: bool) -> vec4<f32> {
@@ -948,7 +1256,7 @@ fn ag_vehicle_instance(src: Material, a: AgAgent) -> Material {
     ag_controls.params = vec4f(1.,1.,0.65,0.12);
     ag_controls.thin_absorption = 0.38;
     ag_controls.rough_flatten = 1.;
-    let slot = u32(abs(m.rough_flatten)) >> 11u;
+    let slot = (u32(abs(m.rough_flatten)) >> 11u) & 63u;
     if (code >= 8u && slot > 0u && slot < 64u) {
         let start = arrayLength(&materials) - (code-7u)*64u;
         let controls = materials[start];
@@ -977,8 +1285,19 @@ fn ag_vehicle_instance(src: Material, a: AgAgent) -> Material {
     }
     let packed_finish = u32(abs(m.rough_flatten));
     ag_treatment = (packed_finish >> 7u) & 15u;
+// sf:CAR_SURFACES+
+    ag_sf_layer = packed_finish >> 17u;
+// sf:end
     m.rough_flatten = sign(m.rough_flatten) * f32(packed_finish & 127u) * 0.01;
     return m;
+}
+
+// The world's change along `d`, a change of `in.local` across the pixel: the vertex's own turn
+// (agents_common.wgsl `ag_pose`). Not from `in.world`: it holds half a millimetre 6 km from the
+// map's origin, a pixel's width from the driver's seat, so each pixel's face normal came out at
+// random and its sun shadow with it (black specks on sunlit trim and on panels seen close).
+fn ag_step(d: vec3f, a: AgAgent) -> vec3f {
+    return ag_rotate(a.rot, d * select(1., a.scale, ag_models[a.model].model_class == AG_VEHICLE));
 }
 
 fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
@@ -995,8 +1314,10 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         m.emissive.w = 0.;
     }
 // sf:end
-    let dpx = dpdx(in.world);
-    let dpy = dpdy(in.world);
+    let rail_dx = dpdx(in.local);
+    let rail_dy = dpdy(in.local);
+    let dpx = ag_step(rail_dx, a);
+    let dpy = ag_step(rail_dy, a);
     // Derivatives first, in uniform control flow.
     let duvx = dpdx(in.uv);
     let duvy = dpdy(in.uv);
@@ -1012,10 +1333,15 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
 // sf:PBR_SPECULAR_AA+
     pbr_normal_variance = pbr_variance(dpdx(in.normal), dpdy(in.normal));
 // sf:end
-    let rail_dx = dpdx(in.local);
-    let rail_dy = dpdy(in.local);
     ag_body_dx = rail_dx;
     ag_body_dy = rail_dy;
+// sf:CAR_SURFACES+
+    // (`--car-surfaces`) the change across the pixel on the part as built, and in the world
+    ag_rest_dx = dpdx(in.sf_rest);
+    ag_rest_dy = dpdy(in.sf_rest);
+    ag_world_dx = dpx;
+    ag_world_dy = dpy;
+// sf:end
     // (SF_TUNNELS false: no bore, no agent in one, and the test compiled out; look.rs `ShaderFeatures`)
     if (SF_TUNNELS && ((a.flags & AG_IN_BORE) != 0u) != bore) {
         ag_hole = true;
@@ -1140,16 +1466,32 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     }
     if (AG_HAS_RAIL && ag_models[a.model].skeleton == AG_RAIL) {
         let moving = (a.clip & 255u) == 1u;
+// sf:PBR_MAPS+
+        if (pbr_record != 0u && !pbr_core(pbr_record, &s, &m)) { ag_hole = true; }
+// sf:end
         let local_n = ag_rotate(vec4f(-a.rot.xyz,a.rot.w),n);
+// sf:CAR_SURFACES+
+        // the textured car's own row, read before the finish replaces it; a turning wheel takes none
+        let sf_row = u32(max(m.params.w - 100., 0.));
+        let sf_named = moving && m.params.w >= 100. && m.params.z != 7.;
+// sf:end
         ag_rail_finish(&s,&m,a,select(in.world,in.local,moving),in.uv,
                        select(dpx,rail_dx,moving),select(dpy,rail_dy,moving),select(n,local_n,moving));
+// sf:CAR_SURFACES+
+        if (sf_named) {
+            ag_sf_layer = ag_sf_rail(sf_row);
+            var grain = AgSurf(s,m,v,s.n,ng);
+            ag_car_surface(&grain, in.sf_rest, max(length(dpx),length(dpy)));
+            s = grain.s;
+        }
+// sf:end
         s.rough = clamp(s.rough,0.035,1.0);
         return AgSurf(s,m,v,s.n,ng);
     }
 // sf:PBR_MAPS+
     if (pbr_record != 0u && !pbr_core(pbr_record, &s, &m)) { ag_hole = true; }
 // sf:end
-    let lamp = m.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE);
+    let lamp = m.flags & (AG_M_MARKER | AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE);
     if (SF_CAR_LAMPS) {
         ag_lamps_off = ag_car_lamps_on() && ag_car_parked(a); // (`--car-lamps`) a parked car's lamps are dark
     }
@@ -1317,6 +1659,329 @@ const PP_HAIR_SHIFT: vec2<f32> = vec2<f32>(0.08, -0.08);
 const PP_HAIR_EXP: vec2<f32> = vec2<f32>(80.0, 20.0);
 const PP_HAIR_SPEC: vec2<f32> = vec2<f32>(0.032, 0.09);
 
+// (`--npc-realism`) Crowd person flag bits packed into `AgAgent::flags` bits 8..14
+// (zeroed by Feeder on walkers; strictly disjoint from vehicles & AGENT_HERO_CLAIMED)
+// and extended non-bore channels in bits 20..23 (read only when `AG_IN_BORE == 0u`).
+const AG_PERSON_SHELTERED: u32 = 256u;
+const AG_PERSON_FLUSH_SHIFT: u32 = 9u;
+const AG_PERSON_SWEAT_SHIFT: u32 = 11u;
+const AG_PERSON_WET_SHIFT: u32 = 13u;
+const AG_PERSON_PALLOR_SHIFT: u32 = 20u;
+const AG_PERSON_MOUTH_AO_SHIFT: u32 = 22u;
+
+// Per-fragment crowd realism state (only read/written when `SF_NPC_REALISM` is true).
+var<private> pp_real_sweat: f32 = 0.0;
+var<private> pp_real_wet: f32 = 0.0;
+var<private> pp_real_flush: f32 = 0.0;
+var<private> pp_real_sheen_var: f32 = 1.0;
+
+// (`--npc-realism`) Physically top-down graded rain soak factor [0..1] mirroring `hero_rain_height_grade`:
+// crown/collar/shoulders soak fastest while lower trousers and under-arm creases stay visibly drier.
+fn pp_real_rain_height_grade(wet: f32, h_foot: f32, scale: f32, n_y: f32, ao: f32) -> f32 {
+    let h_norm = clamp(max(h_foot, 0.0) / max(scale * 1.72, 0.5), 0.0, 1.0);
+    let up_expo = smoothstep(-0.18, 0.58, n_y);
+    let top_grade = mix(0.30, 1.0, smoothstep(0.18, 0.82, h_norm));
+    let shoulder_cap = smoothstep(0.66, 0.86, h_norm) * up_expo;
+    let hem_wick = (1.0 - smoothstep(0.05, 0.16, h_norm)) * smoothstep(0.35, 0.85, wet) * 0.22;
+    let crease_shield = mix(0.56, 1.0, smoothstep(0.45, 0.88, ao));
+    let soak_profile = clamp(top_grade * mix(0.24, 1.0, up_expo) * crease_shield + shoulder_cap * 0.28 + hem_wick, 0.08, 1.0);
+    return clamp(wet * pow(soak_profile, mix(1.45, 0.78, wet)), 0.0, 1.0);
+}
+
+// Fast bind-space pseudo-noise in [0, 1] for close-range skin pores & fabric weave (zero texture taps).
+fn pp_real_hash(p: vec3<f32>) -> f32 {
+    let q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
+    let r = q + dot(q, q.yxz + 33.33);
+    return fract((r.x + r.y) * r.z);
+}
+
+fn pp_real_vnoise(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mix(pp_real_hash(i), pp_real_hash(i + vec3<f32>(1.0, 0.0, 0.0)), u.x);
+    let b = mix(pp_real_hash(i + vec3<f32>(0.0, 1.0, 0.0)), pp_real_hash(i + vec3<f32>(1.0, 1.0, 0.0)), u.x);
+    let c = mix(pp_real_hash(i + vec3<f32>(0.0, 0.0, 1.0)), pp_real_hash(i + vec3<f32>(1.0, 0.0, 1.0)), u.x);
+    let d = mix(pp_real_hash(i + vec3<f32>(0.0, 1.0, 1.0)), pp_real_hash(i + vec3<f32>(1.0, 1.0, 1.0)), u.x);
+    return mix(mix(a, b, u.y), mix(c, d, u.y), u.z);
+}
+
+// (`--npc-realism`) Resolve effective per-person crowd rain wetness, physiological flush/sweat,
+// close-range pore/weave breakup, crowd eyeball prep, and foot-to-pavement sole contact AO.
+fn pp_npc_realism_prepare(
+    g: ptr<function, AgSurf>,
+    in: AgOut,
+    a: AgAgent,
+    cls: u32,
+    vrole: u32,
+    px_fw: f32,
+) {
+    let dist = length(frame.cam_pos.xyz - in.world);
+    let h_foot = max(in.world.y - a.pos.y, 0.0);
+    let is_eye = vrole == 4u || vrole == 5u;
+    let is_face = vrole == 1u || vrole == 3u || (vrole == 0u && in.local.y > 1.46);
+    let seated = a.clip == AG_CABIN_CLIP || a.clip == AG_RIDING_CLIP;
+
+    // 1. Per-person rain wetness respecting umbrella/awning shelter, tunnel bores, and indoor sky sealing.
+    let sheltered = (a.flags & AG_PERSON_SHELTERED) != 0u;
+    let wet_q = (a.flags >> AG_PERSON_WET_SHIFT) & 3u;
+    var outdoor_w = select(1.0, 0.0, (a.flags & AG_IN_BORE) != 0u);
+// sf:INTERIOR_VOLUMES_AGENTS+
+    if (iv_enabled()) {
+        outdoor_w = outdoor_w * (1.0 - iv_eval(in.world).seal_sky);
+    }
+// sf:end
+    var wet = 0.0;
+    if (wet_q > 0u) {
+        wet = f32(wet_q) / 3.0;
+    } else {
+        let sky_wet = clamp(select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET)) * outdoor_w, 0.0, 1.0);
+        wet = select(sky_wet, sky_wet * 0.10, sheltered);
+    }
+    let up_expo = smoothstep(-0.22, 0.62, (*g).s.n.y);
+
+    // 2. Bi-directional physiological vascular response (adrenaline fear pallor vs anger/brawl flush),
+    // exertion sweat, and dynamic mouth-open AO (extended bits 20..23 read only outside tunnel bores).
+    let not_bore = (a.flags & AG_IN_BORE) == 0u;
+    let flush_q = f32((a.flags >> AG_PERSON_FLUSH_SHIFT) & 3u) / 3.0;
+    let sweat_q = f32((a.flags >> AG_PERSON_SWEAT_SHIFT) & 3u) / 3.0;
+    let pallor_q = select(0.0, f32((a.flags >> AG_PERSON_PALLOR_SHIFT) & 3u) / 3.0, not_bore);
+    let mouth_ao_q = select(0.0, f32((a.flags >> AG_PERSON_MOUTH_AO_SHIFT) & 3u) / 3.0, not_bore);
+    let run_exert = smoothstep(1.55, 3.50, a.speed);
+    let exert = clamp(max(sweat_q, run_exert), 0.0, 1.0);
+    let fog_cold = clamp(skyu.cloud4.z * 115.0, 0.0, 0.28);
+    let flush_raw = max(flush_q, run_exert * 0.55);
+    var flush = clamp(flush_raw - select(0.0, fog_cold * 0.45, flush_raw <= 0.05), -0.35, 1.0);
+    if (pallor_q > 0.01 && flush_q <= 0.01) {
+        flush = -clamp(max(pallor_q, fog_cold * 0.45), 0.0, 1.0);
+    }
+    let talk_phase = fract(a.clip_phase + f32(a.color & 127u) / 128.0);
+    let talk_open = select(0.0, 0.30 + 0.55 * (0.5 + 0.5 * sin(talk_phase * 56.549)), a.clip == 2u);
+    let mouth_open = clamp(max(mouth_ao_q, talk_open), 0.0, 1.0);
+
+    pp_real_wet = wet;
+    pp_real_sweat = 0.0;
+    pp_real_flush = 0.0;
+    pp_real_sheen_var = 1.0;
+
+    let aa_detail = 1.0 - smoothstep(0.0014, 0.0048, px_fw);
+
+    if (is_eye && dist < 8.5) {
+        // Living close-up crowd eyeballs: glossy cornea roughness, soft upper-lid shadow & corner warmth.
+        let ey_up = clamp((*g).s.n.y, -1.0, 1.0);
+        let upper_lid = smoothstep(0.06, 0.38, ey_up);
+        let limbal_edge = smoothstep(0.60, 0.92, 1.0 - max(dot((*g).s.n, (*g).v), 0.0));
+        (*g).s.ao = (*g).s.ao * mix(1.0, 0.36, upper_lid);
+        (*g).s.albedo = (*g).s.albedo * mix(1.0, 0.72, limbal_edge * 0.45);
+        if (vrole == 4u && flush > 0.35) {
+            (*g).s.albedo = mix((*g).s.albedo, (*g).s.albedo * vec3<f32>(1.05, 0.90, 0.88), (flush - 0.35) * 0.40);
+        }
+        (*g).s.rough = clamp(sqrt(0.022 * 0.022 + min(0.08 * px_fw, 0.02)), 0.022, 0.16);
+    } else if (vrole == 8u && dist < 9.5) {
+        // Close-up crowd oral cavity & teeth: deep cavity AO at rear/corners + wet anterior enamel catchlight.
+        let oral_d = smoothstep(0.105, 0.065, in.local.z);
+        let corner_d = smoothstep(0.016, 0.032, abs(in.local.x));
+        let cav_d = clamp(oral_d * 0.65 + corner_d * 0.68, 0.0, 1.0);
+        (*g).s.ao = clamp((*g).s.ao * mix(mix(0.44, 0.68, mouth_open), 0.14, cav_d), 0.10, 0.72);
+        let front_tooth = (1.0 - oral_d) * (1.0 - corner_d) * smoothstep(0.15, 0.60, mouth_open);
+        (*g).s.rough = mix(0.28, 0.12, front_tooth);
+    } else if (cls == PP_SKIN) {
+        let mel = clamp(1.0 - smoothstep(0.035, 0.46, lk_luma((*g).s.albedo)), 0.0, 1.0);
+        let chrom_s = mix(1.0, 0.45, mel);
+        let head_zone = select(0.38, smoothstep(1.44, 1.54, in.local.y), is_face);
+        // Stronger capillary density across cheeks, nose, ears, and upper anterior neck.
+        let cheek_band = smoothstep(1.50, 1.60, in.local.y) * smoothstep(1.74, 1.64, in.local.y);
+        let neck_band = smoothstep(1.38, 1.48, in.local.y) * smoothstep(1.57, 1.48, in.local.y);
+        let lip_band = select(
+            smoothstep(1.560, 1.582, in.local.y) * smoothstep(1.608, 1.588, in.local.y)
+                * (1.0 - smoothstep(0.020, 0.036, abs(in.local.x))) * smoothstep(0.055, 0.095, in.local.z),
+            1.0,
+            vrole == 3u,
+        );
+        let vasc = clamp(mix(0.42, 1.0, max(head_zone * mix(0.65, 1.0, cheek_band), neck_band * 0.72)), 0.35, 1.0);
+        if (flush > 0.0) {
+            (*g).s.albedo = mix((*g).s.albedo, (*g).s.albedo * vec3<f32>(1.09, 0.84, 0.79), flush * vasc * 0.42 * chrom_s);
+            (*g).s.rough = max((*g).s.rough - flush * vasc * 0.045, 0.22);
+            pp_real_flush = flush * vasc * mix(1.0, 0.58, mel);
+        } else if (flush < 0.0) {
+            let pallor = clamp(-flush, 0.0, 1.0);
+            let lum_p = lk_luma((*g).s.albedo);
+            let pale_t = clamp(mix((*g).s.albedo, vec3<f32>(lum_p), 0.34) * vec3<f32>(0.92, 0.99, 1.06), min((*g).s.albedo, vec3<f32>(0.025)), max((*g).s.albedo, vec3<f32>(0.85)));
+            let drain_w = clamp(pallor * (vasc * 0.46 + lip_band * 0.34) * mix(1.0, 0.54, mel), 0.0, 0.60);
+            (*g).s.albedo = mix((*g).s.albedo, pale_t, drain_w);
+            (*g).s.rough = min((*g).s.rough + pallor * vasc * 0.030, 0.86);
+            pp_real_flush = -pallor * vasc * mix(1.0, 0.58, mel);
+        }
+        // Forehead, temple & cheekbone exertion sweat sheen.
+        let forehead_band = smoothstep(1.58, 1.69, in.local.y);
+        let sweat_zone = select(0.35, clamp(forehead_band * 0.95 + cheek_band * 0.55, 0.25, 1.0) * (1.0 - lip_band * 0.75), is_face);
+        let sweat_eff = exert * sweat_zone;
+        pp_real_sweat = sweat_eff;
+        if (sweat_eff > 0.01) {
+            (*g).s.rough = mix((*g).s.rough, max((*g).s.rough * 0.64, 0.24), sweat_eff * 0.52);
+        }
+        // Dynamic mouth-cavity occlusion & wet vermilion lip specular when speaking, shouting, or gasping.
+        if (is_face && dist < 9.5 && (lip_band > 0.02 || mouth_open > 0.04)) {
+            let dy_m = abs(in.local.y - (1.584 - 0.004 * mouth_open)) / mix(0.0045, 0.013, mouth_open);
+            let dx_m = abs(in.local.x) / mix(0.024, 0.032, mouth_open);
+            let cav_m = exp(-(dx_m * dx_m + dy_m * dy_m)) * smoothstep(0.118, 0.072, in.local.z) * mouth_open;
+            if (cav_m > 0.01) {
+                (*g).s.ao = clamp((*g).s.ao * (1.0 - 0.72 * cav_m), 0.08, 1.0);
+                (*g).s.albedo = (*g).s.albedo * (1.0 - 0.52 * cav_m);
+                pp_real_sweat = pp_real_sweat * (1.0 - cav_m);
+            }
+            let outer_lip = lip_band * (1.0 - cav_m);
+            if (outer_lip > 0.02) {
+                let lip_wet = clamp(0.28 + 0.48 * mouth_open + 0.22 * wet, 0.0, 1.0) * outer_lip;
+                (*g).s.rough = mix((*g).s.rough, 0.22, lip_wet * 0.55);
+                pp_real_sweat = max(pp_real_sweat, lip_wet * 0.45);
+            }
+        }
+        // Top-down graded rain moisture on exposed skin.
+        if (wet > 0.02) {
+            let skin_wet = pp_real_rain_height_grade(wet, h_foot, a.scale, (*g).s.n.y, (*g).s.ao);
+            (*g).s.rough = mix((*g).s.rough, 0.24, skin_wet * 0.52);
+            pp_real_sweat = max(pp_real_sweat, skin_wet * 0.85);
+        }
+        // Close-range distance- & footprint-attenuated skin micro-pore roughness/cavity breakup.
+        let pore_fade = (1.0 - smoothstep(1.6, 5.5, dist)) * aa_detail;
+        if (pore_fade > 0.01) {
+            let p1 = pp_real_vnoise(in.local * 145.0);
+            let p2 = pp_real_vnoise(in.local * 295.0 + vec3<f32>(11.3, 5.7, 2.1));
+            let pore = p1 * 0.62 + p2 * 0.38;
+            (*g).s.rough = clamp((*g).s.rough + (pore - 0.5) * 0.12 * pore_fade, 0.18, 0.86);
+            (*g).s.ao = (*g).s.ao * mix(1.0, 0.91 + 0.10 * pore, pore_fade);
+        }
+    } else if (cls == PP_CLOTH) {
+        let is_shoe = h_foot < 0.14;
+        if (!is_shoe) {
+            // Deterministic per-citizen street-worn garment wear & crease micro-variation
+            // (subtle worn knees, shoulder seams, cuffs & fabric fuzz sheen breakup within [0.03..0.85]).
+            let c_seed = pp_real_hash(vec3<f32>(
+                f32(a.model) * 1.37 + 0.5,
+                f32(a.color & 4095u) * 0.073 + 1.1,
+                f32((a.color >> 12u) & 4095u) * 0.113 + 2.3,
+            ));
+            let wear_amt = mix(0.20, 0.85, c_seed);
+            let h_norm = clamp(h_foot / max(a.scale * 1.72, 0.5), 0.0, 1.0);
+            let dk = (h_norm - 0.30) / 0.068;
+            let ds = (h_norm - 0.79) / 0.055;
+            let dc = (h_norm - 0.13) / 0.042;
+            let knee_w = exp(-(dk * dk)) * smoothstep(0.55, 0.90, (*g).s.ao);
+            let shoulder_w = exp(-(ds * ds)) * smoothstep(0.15, 0.72, up_expo);
+            let cuff_w = exp(-(dc * dc));
+            let wear_zone = clamp(knee_w * 0.85 + shoulder_w * 0.72 + cuff_w * 0.58, 0.0, 1.0) * wear_amt;
+            let base_alb = (*g).s.albedo;
+            let lum_c = lk_luma(base_alb);
+            let wash_mul = mix(0.965, 1.035, fract(c_seed * 7.31));
+            let fade_target = mix(base_alb, vec3<f32>(lum_c), 0.22) * 1.065;
+            let worn_alb = mix(base_alb * wash_mul, fade_target, wear_zone * 0.42);
+            (*g).s.albedo = clamp(worn_alb, min(base_alb, vec3<f32>(0.03)), max(base_alb, vec3<f32>(0.85)));
+            (*g).s.rough = clamp((*g).s.rough - 0.025 * wear_zone + (c_seed - 0.5) * 0.05, 0.58, 0.96);
+
+            // Distance- & footprint-attenuated fabric micro-weave + natural movement crease breakup.
+            let weave_fade = (1.0 - smoothstep(1.8, 6.5, dist)) * aa_detail;
+            var crease_n = 0.5;
+            if (weave_fade > 0.01) {
+                let warp = sin(in.local.x * 260.0 + in.local.z * 190.0);
+                let weft = sin(in.local.y * 260.0 - in.local.z * 160.0);
+                crease_n = pp_real_vnoise(in.local * 26.0 + vec3<f32>(c_seed * 13.0, 0.0, c_seed * 7.0));
+                let weave = 0.5 + 0.25 * (warp * weft) + 0.25 * (pp_real_vnoise(in.local * 110.0) - 0.5);
+                (*g).s.rough = clamp((*g).s.rough + (weave - 0.5) * 0.11 * weave_fade, 0.58, 0.96);
+                let dw = (h_norm - 0.54) / 0.085;
+                let joint_band = clamp(knee_w + exp(-(dw * dw)) * 0.65, 0.0, 1.0);
+                let crease_ao = mix(1.0, mix(0.93, 1.02, crease_n), joint_band * weave_fade * wear_amt * 0.75);
+                (*g).s.ao = (*g).s.ao * mix(1.0, 0.92 + 0.10 * weave, weave_fade) * crease_ao;
+            }
+            pp_real_sheen_var = mix(0.84, 1.18, fract(c_seed * 13.7 + crease_n * 0.35));
+            // Physically top-down graded porous cloth rain darkening (`porosity * height_grade`) + water film.
+            if (wet > 0.02) {
+                let porosity = clamp(((*g).s.rough - 0.62) * 2.5, 0.40, 1.0);
+                let cloth_wet = pp_real_rain_height_grade(wet, h_foot, a.scale, (*g).s.n.y, (*g).s.ao);
+                (*g).s.albedo = (*g).s.albedo * mix(1.0, 1.0 - 0.44 * porosity, cloth_wet);
+                (*g).s.rough = mix((*g).s.rough, mix(0.46, 0.28, up_expo), cloth_wet * 0.72);
+                pp_real_wet = cloth_wet;
+            }
+        } else if (wet > 0.02) {
+            (*g).s.albedo = (*g).s.albedo * mix(1.0, 0.74, wet);
+            (*g).s.rough = mix((*g).s.rough, 0.16, wet * 0.68);
+        }
+    } else if (cls == PP_HAIR) {
+        if (wet > 0.02) {
+            let hair_wet = wet * mix(0.45, 1.0, up_expo) * mix(0.68, 1.0, (*g).s.ao);
+            (*g).s.albedo = (*g).s.albedo * mix(1.0, 0.62, hair_wet);
+            (*g).s.rough = mix((*g).s.rough, 0.18, hair_wet * 0.75);
+            pp_real_wet = hair_wet;
+        }
+    } else if (wet > 0.02) {
+        // Gear / shoes / accessories in rain: darker, slicker water film.
+        (*g).s.albedo = (*g).s.albedo * mix(1.0, 0.76, wet);
+        (*g).s.rough = mix((*g).s.rough, 0.18, wet * 0.62);
+    }
+
+    // 3. Physically grounded foot-to-pavement sole contact AO (outdoor sidewalks & plazas;
+    // skips seated drivers/riders and avoids double-darkening when `ag_iv_active()` already ran).
+    if (!seated && !ag_iv_active() && h_foot < 0.24) {
+        let h_t = smoothstep(0.0, 0.22, h_foot);
+        let down_w = mix(1.0, 0.58, clamp((*g).s.n.y, 0.0, 1.0));
+        let foot_ao = mix(1.0 - 0.50 * down_w, 1.0, h_t);
+        (*g).s.ao = (*g).s.ao * foot_ao;
+    }
+}
+
+// (`--npc-realism`) Post-lighting indirect cloth velvet/fuzz grazing rim + close-up crowd eye
+// corneal catchlights & lower-lid wet tear-line meniscus highlight.
+fn pp_npc_realism_post(g: AgSurf, in: AgOut, cls: u32, vrole: u32) -> vec3<f32> {
+    let fog_keep = 1.0 - lk_fog_out;
+    if (fog_keep <= 0.005) {
+        return vec3<f32>(0.0);
+    }
+    let n = g.s.n;
+    let v = g.v;
+    let nv = max(dot(n, v), 1e-4);
+    let dist = length(frame.cam_pos.xyz - in.world);
+    var add = vec3<f32>(0.0);
+
+    // 1. Living close-up crowd eyes: crisp sun/sky corneal catchlights + wet lower-lid tear meniscus.
+    if ((vrole == 4u || vrole == 5u) && dist < 8.5) {
+        let eye_fade = 1.0 - smoothstep(5.0, 8.5, dist);
+        let ey_up = clamp(n.y, -1.0, 1.0);
+        let lid_vis = 1.0 - smoothstep(0.14, 0.36, ey_up);
+        let fres = 0.026 + 0.974 * pow(1.0 - nv, 5.0);
+        let l_key = look.key_dir.xyz;
+        let nl_k = max(dot(n, l_key), 0.0);
+        var spec = vec3<f32>(0.0);
+        if (nl_k > 0.0 && lk_key_vis > 0.01) {
+            let g_pin = lk_ggx(n, v, l_key, vec3<f32>(0.042), 0.018);
+            spec = spec + min(look.key.xyz * lk_key_vis * nl_k * g_pin, vec3<f32>(3.6)) * mix(0.15, 1.0, lid_vis);
+        }
+        let refl = reflect(-v, n);
+        let env_sky = ag_aaa_glass_env(refl, 0.03) * mix(0.55, 1.15, smoothstep(-0.08, 0.25, refl.y));
+        spec = spec + min(env_sky * (fres * 0.65), vec3<f32>(1.8)) * mix(0.18, 1.0, lid_vis);
+        // Wet lower-eyelid tear-line meniscus highlight ribbon.
+        let tear_band = smoothstep(-0.16, -0.36, ey_up) * (1.0 - smoothstep(-0.46, -0.72, ey_up));
+        if (tear_band > 0.01 && dist < 5.0) {
+            let n_men = normalize(n + vec3<f32>(0.0, 0.44, 0.0));
+            let nl_m = max(dot(n_men, l_key), 0.0);
+            let m_sun = select(vec3<f32>(0.0), min(look.key.xyz * lk_key_vis * nl_m * lk_ggx(n_men, v, l_key, vec3<f32>(0.042), 0.015), vec3<f32>(2.4)), nl_m > 0.0 && lk_key_vis > 0.01);
+            let m_env = min(ag_aaa_glass_env(reflect(-v, n_men), 0.025) * 0.22, vec3<f32>(0.8));
+            spec = spec + (m_sun + m_env) * (tear_band * 0.72);
+        }
+        add = add + spec * eye_fade;
+    }
+
+    // 2. Indirect grazing velvet/cotton cloth fuzz rim (exposure-safe, damped by rain wetness;
+    // gives shaded jackets & knitwear natural tactile fabric grazing instead of flat plastic).
+    if (cls == PP_CLOTH && (in.world.y - ag_agents[in.agent].pos.y) >= 0.14) {
+        let ind_irr = max(look.hemi_sky.xyz * (0.45 + 0.55 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0)) + look.ambient.xyz, vec3<f32>(0.0));
+        let fuzz_graz = pow(1.0 - nv, 3.2) * (1.0 - 0.55 * pp_real_wet) * pp_real_sheen_var * g.s.ao;
+        let sheen_col = sqrt(max(g.s.albedo, vec3<f32>(0.008)));
+        add = add + ind_irr * (fuzz_graz * 0.11) * sheen_col;
+    }
+
+    return add * fog_keep;
+}
+
 // The Gaussian-blurred terminator's addition to the key's Lambert term, per
 // channel (sigma in radians): d Phi(d / sigma) + sigma phi(d / sigma) - max(d, 0),
 // Phi by its tanh form (within 1e-3).
@@ -1376,10 +2041,31 @@ fn pp_lobes(g: AgSurf, cls: u32, l: vec3<f32>, nl: f32, key: vec3<f32>) -> vec3<
     let v = g.v;
     var out = vec3<f32>(0.0);
     if (cls == PP_SKIN) {
-        out = key * pp_terminator(nl, PP_SKIN_MFP_MM / PP_SKIN_FEATURE_MM) * g.s.albedo / LK_PI;
-        out = out + key * max(nl, 0.0) * lk_ggx(n, v, l, vec3<f32>(PP_SKIN_F0), PP_SKIN_SHARP_ROUGH) * PP_SKIN_SHARP_WEIGHT;
+        var term = pp_terminator(nl, PP_SKIN_MFP_MM / PP_SKIN_FEATURE_MM);
+        var s_rough = PP_SKIN_SHARP_ROUGH;
+        var s_weight = PP_SKIN_SHARP_WEIGHT;
+        var s_f0 = PP_SKIN_F0;
+        if (SF_NPC_REALISM) {
+            if (pp_real_flush > 0.005) {
+                term = term * vec3<f32>(1.0 + 0.28 * pp_real_flush, 1.0 - 0.14 * pp_real_flush, 1.0 - 0.22 * pp_real_flush);
+            } else if (pp_real_flush < -0.005) {
+                let p_f = -pp_real_flush;
+                term = term * vec3<f32>(1.0 - 0.22 * p_f, 1.0 - 0.03 * p_f, 1.0 + 0.08 * p_f);
+            }
+            if (pp_real_sweat > 0.01) {
+                s_rough = mix(PP_SKIN_SHARP_ROUGH, 0.14, pp_real_sweat * 0.72);
+                s_weight = PP_SKIN_SHARP_WEIGHT + pp_real_sweat * 0.22;
+                s_f0 = mix(PP_SKIN_F0, 0.036, pp_real_sweat * 0.50);
+            }
+        }
+        out = key * term * g.s.albedo / LK_PI;
+        out = out + key * max(nl, 0.0) * lk_ggx(n, v, l, vec3<f32>(s_f0), s_rough) * s_weight;
     } else if (cls == PP_CLOTH) {
-        out = key * nl * pp_charlie(n, v, l, PP_CLOTH_SHEEN_ROUGH) * PP_CLOTH_SHEEN * sqrt(max(g.s.albedo, vec3<f32>(0.0)));
+        let wet_damp = select(1.0, (1.0 - 0.55 * pp_real_wet) * pp_real_sheen_var, SF_NPC_REALISM);
+        out = key * nl * pp_charlie(n, v, l, PP_CLOTH_SHEEN_ROUGH) * (PP_CLOTH_SHEEN * wet_damp) * sqrt(max(g.s.albedo, vec3<f32>(0.0)));
+        if (SF_NPC_REALISM && pp_real_wet > 0.04) {
+            out = out + key * nl * lk_ggx(n, v, l, vec3<f32>(0.022), 0.22) * (pp_real_wet * 0.28);
+        }
     } else {
         let down = vec3<f32>(0.0, -1.0, 0.0);
         let t0 = down - n * dot(n, down);
@@ -1389,8 +2075,11 @@ fn pp_lobes(g: AgSurf, cls: u32, l: vec3<f32>, nl: f32, key: vec3<f32>) -> vec3<
             let h = normalize(l + v);
             // Fade the vertical-strand highlight smoothly near the crown pole (where gravity tangent degenerates).
             let pole_fade = smoothstep(0.08, 0.42, t_len);
-            let s1 = pp_strand(t, n, h, PP_HAIR_SHIFT.x, PP_HAIR_EXP.x) * PP_HAIR_SPEC.x;
-            let s2 = pp_strand(t, n, h, PP_HAIR_SHIFT.y, PP_HAIR_EXP.y) * PP_HAIR_SPEC.y;
+            let exp1 = select(PP_HAIR_EXP.x, mix(PP_HAIR_EXP.x, 145.0, pp_real_wet), SF_NPC_REALISM);
+            let exp2 = select(PP_HAIR_EXP.y, mix(PP_HAIR_EXP.y, 42.0, pp_real_wet), SF_NPC_REALISM);
+            let spec1 = select(PP_HAIR_SPEC.x, PP_HAIR_SPEC.x * mix(1.0, 1.65, pp_real_wet), SF_NPC_REALISM);
+            let s1 = pp_strand(t, n, h, PP_HAIR_SHIFT.x, exp1) * spec1;
+            let s2 = pp_strand(t, n, h, PP_HAIR_SHIFT.y, exp2) * PP_HAIR_SPEC.y;
             out = key * smoothstep(0.0, 0.25, nl) * pole_fade * (vec3<f32>(s1) + s2 * g.s.albedo);
         }
     }
@@ -1444,7 +2133,8 @@ fn pl_shape(li: SkyLight, l: vec3<f32>, dist: f32, cine: bool) -> f32 {
             vert = sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
         }
         shape = vert * side * near * near;
-    } else if (li.kind >= 3u) {
+        // car-beam-site: shape = car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, dist);
+    } else if (li.kind >= 2u) {
         shape = smoothstep(li.cos_outer, li.cos_inner, ca);
     }
     return li.intensity * shape * w * w / d2;
@@ -1685,7 +2375,8 @@ fn pb_person(g: AgSurf, world: vec3<f32>, foot: vec3<f32>) -> vec3<f32> {
 // (`--soft-shadows`, look_light.wgsl `lk_sun_pre`) the sun's visibility at the
 // fragment's geometric normal (as ag_surface takes it), looked up before the shading.
 fn ag_sun_pre(in: AgOut) {
-    let dn = cross(dpdx(in.world), dpdy(in.world));
+    let a = ag_agents[in.agent];
+    let dn = cross(ag_step(dpdx(in.local), a), ag_step(dpdy(in.local), a));
     var n = in.normal;
     if ((ag.misc.z & 32u) != 0u) {
         if (dot(dn, dn) > 1e-12) {
@@ -1727,7 +2418,8 @@ fn ag_aaa_night_refl(r: vec3<f32>, world: vec3<f32>, night_w: f32) -> vec3<f32> 
 // (avoids re-inlining full Preetham sky / SH9 / ambient-volume inside `agent-opaque`).
 fn ag_aaa_glass_env(r: vec3<f32>, rough: f32) -> vec3<f32> {
     let up = normalize(vec3<f32>(r.x, max(r.y, 0.008), r.z) + vec3<f32>(1e-5, 0.0, 0.0));
-    var sky = lk_js_dome(up);
+    // (the sky as it is drawn, by day: the dome's two colours put a deep blue in every raked pane)
+    var sky = lk_sky_spec(up, lk_js_dome(up));
     if (SF_AAA_CLOUD_REFL && sky_vol_clouds_on(skyu.cirrus) && sky_on(skyu.flags.x, SKY_CLOUDS) && skyu.cloud0.z > 0.0) {
         let mip = clamp((rough - 0.03) * 6.0, 0.0, 3.0);
         let cr = textureSampleLevel(lk_cloud_refl, lk_ao_samp, ag_aaa_hemi_oct(up), mip);
@@ -1757,6 +2449,10 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
 }
 
 fn ag_shade_all(in: AgOut) -> vec4<f32> {
+    // (`ao_fetch`) read last frame's occlusion where this car was then, its travel as the velocity pass's.
+    let ta = ag_agents[in.agent];
+    let still = ag_models[ta.model].skeleton == AG_RAIL && (ta.clip & 255u) != 1u;
+    ao_travel = ag_rotate(ta.rot, vec3<f32>(0.0, 0.0, 1.0)) * select(ta.speed, 0.0, still) * skyu.taa.w;
     if (LK_SUN_PRE) {
         ag_sun_pre(in); // (`--soft-shadows`) the penumbra first, where little else is live (look_light.wgsl `lk_sun_pre`)
     }
@@ -1769,8 +2465,12 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let aaa_dn_x = dpdx(g.n);
     let aaa_dn_y = dpdy(g.n);
     let aaa_dn = dot(aaa_dn_x, aaa_dn_x) + dot(aaa_dn_y, aaa_dn_y);
+    var ag_npc_fw = 0.0;
+    if (SF_NPC_REALISM) {
+        ag_npc_fw = max(length(dpdx(in.local)), length(dpdy(in.local)));
+    }
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
-    let gp_ag_fw = max(length(dpdx(in.world)), length(dpdy(in.world)));
+    let gp_ag_fw = max(length(dpdx(in.local)), length(dpdy(in.local)));
 // sf:end
     let rail_agent = ag_agents[in.agent];
     let rail = AG_HAS_RAIL && ag_models[rail_agent.model].skeleton == AG_RAIL;
@@ -1831,7 +2531,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     lk_coupe_lacquer = ag_is_car && g.m.layer == -2 && (g.m.flags & AG_M_PAINT) != 0u && (ag.misc.z & 1024u) != 0u;
     let coupe_cover = ag_is_car && g.m.layer == -5 && (ag.misc.z & 2048u) != 0u;
     let ag_is_window = ag_is_car && !coupe_cover && ag_fam_glass(g.m.flags) && (ag_role == 0u || ag_role == AG_ROLE_GLASS || ag_role == AG_ROLE_GLASS_TINT);
-    let ag_is_lamp = AG_FAM_LAMP && (g.m.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
+    let ag_is_lamp = AG_FAM_LAMP && (g.m.flags & (AG_M_MARKER | AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
     if (SF_CINEMATIC && AG_FAM_PAINT && ag_pipe_cars() && (g.m.flags & AG_M_PAINT) != 0u && sky_on(skyu.flags.x, SKY_CINEMATIC)) {
         let grime = clamp((g.s.rough - materials[in.material].params.x) / 0.4, 0.0, 1.0);
         sky_coat = 1.0;
@@ -1909,8 +2609,21 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let is_person = is_person_model && (g.m.flags & AG_M_ATLAS) != 0u; // (`AG_PIPE`)
     // Use the same material class for key visibility, the key and local lamps.
     var person_class = PP_NONE;
-    if (is_person && (SF_PEOPLE_SHADING || SF_PEOPLE_LAMPS)) {
+    var person_vrole = 0u;
+    if (is_person && (SF_PEOPLE_SHADING || SF_PEOPLE_LAMPS || SF_NPC_REALISM)) {
         person_class = pp_class(g.s.rough, in.uv, in.local.y, g.m.flags);
+    }
+    if (SF_NPC_REALISM && is_person_model) {
+        person_vrole = ag_person_vrole(in);
+        if (person_vrole != 0u && person_class == PP_NONE) {
+            if (person_vrole <= 3u) {
+                person_class = PP_SKIN;
+            } else if (person_vrole == 6u || person_vrole == 7u) {
+                person_class = PP_HAIR;
+            } else if (person_vrole == 9u) {
+                person_class = PP_CLOTH;
+            }
+        }
     }
     // Subway riders outside Embarcadero's light volume, or in a moving
     // carriage, travel under the fittings of their own bay.
@@ -1922,17 +2635,25 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         let h_foot = max(in.world.y - ag_agents[in.agent].pos.y, 0.0);
         g.s.ao = g.s.ao * mix(0.58, 1.0, smoothstep(0.0, 0.22, h_foot));
     }
-// sf:CAR_DAY_GLASS+
-    let in_cabin = is_person_model && rail_agent.clip == AG_CABIN_CLIP; // (`--car-day-glass`) lit at the end
+// sf:CAR_DAY_GLASS|SEATED_LIGHT+
+    // (`--car-day-glass`, `--seated-light`) lit at the end, by how far inside a car they are
+    let reaching = ag_reaching(rail_agent, in.local);
+    let in_cabin = select(0.0, max(ag_within(rail_agent), reaching), is_person_model);
 // sf:end
-    let person = SF_PEOPLE_SHADING && is_person;
+    if (SF_NPC_REALISM && is_person_model) {
+        pp_npc_realism_prepare(&g, in, ag_agents[in.agent], person_class, person_vrole, ag_npc_fw);
+    }
+    let person = (SF_PEOPLE_SHADING || SF_NPC_REALISM) && is_person;
     // GENERATED_SKIN_VISIBILITY
-    if (person && person_class == PP_SKIN) {
+    if (person && person_class == PP_SKIN && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         lk_vis_wrap = PP_SKIN_WRAP_REACH; // the key's visibility past the terminator, for the band's tail
     }
 // sf:CAR_SIGNALS+
     if (SF_CAR_SIGNALS && ag_car_signals_on() && ag_is_car) {
         g.m.emissive = vec4<f32>(g.m.emissive.rgb + ag_sig_emissive(g.n, in.local, in.agent), 0.0);
+// sf:CAR_SIGNALS&CAR_LAMP_MASTER+
+        g.m.emissive = vec4<f32>(g.m.emissive.rgb + ag_lm_warn(in.agent, materials[in.material].flags, in.local, g.v), 0.0);
+// sf:CAR_SIGNALS+
         let inc = ag_sig_incident(g.s.albedo, g.s.rough, g.n, in.local, in.agent, ag_is_window);
         g.s.albedo = inc.rgb;
         g.s.rough = inc.a;
@@ -1966,15 +2687,24 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         g.s.ao = gp_er.ao;
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
 // sf:ORGANIC_WARP_ALL+
-        let gp_ow = geom_organic_warp(
-            g.s.n, g.s.albedo, g.s.rough, g.s.ao, sh_ng, in.world,
-            gp_ag_fw, gp_dist, gp_glass, false, false, gp_seed,
-        );
-        g.s.n = gp_ow.n;
-        g.s.albedo = gp_ow.albedo;
-        g.s.rough = gp_ow.rough;
-        g.s.ao = gp_ow.ao;
+        // Trowel and stud bow of walls, not pressed car panels: on a 12 m side it bent
+        // the reflected facades into S waves.
+        if (!ag_is_car) {
+            let gp_ow = geom_organic_warp(
+                g.s.n, g.s.albedo, g.s.rough, g.s.ao, sh_ng, in.world,
+                gp_ag_fw, gp_dist, gp_glass, false, false, gp_seed,
+            );
+            g.s.n = gp_ow.n;
+            g.s.albedo = gp_ow.albedo;
+            g.s.rough = gp_ow.rough;
+            g.s.ao = gp_ow.ao;
+        }
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
+    }
+// sf:end
+// sf:!CAR_SIGNALS|!CAR_LAMP_MASTER+
+    if (ag_is_car) {
+        g.m.emissive = vec4<f32>(g.m.emissive.rgb + ag_warn_emit(in.agent, materials[in.material].flags, in.local.x), g.m.emissive.w);
     }
 // sf:end
     // An additive guide contributes radiance on top of its housing, without
@@ -1985,6 +2715,9 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         g.m.emissive = vec4f(0.);
     }
     lk_no_contact_shadow = ag_is_car && stable_sh;
+// sf:CAR_DAY_GLASS+
+    sky_silvered = ag_silver.x > 0.0;
+// sf:end
     var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);
     // Reflected alloy is lit by the current sky and key through the
     // wheel opening. Preserve darkness in covered spaces and at night.
@@ -2149,20 +2882,45 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     // (a select, no branch: `ag_cp_settle`)
     let cg_fog = look.fog_color.xyz * ag_car_fog(in.world, g.m);
 // sf:CAR_DAY_GLASS+
-    let cg_direct = ag_dg_direct(g, c.rgb - cg_fog, (1.0 - ag_car_fog(in.world, g.m)) * select(vec3<f32>(1.0), AG_CF_CABIN, car.fx.y > 0.0));
+    // each cabin part's own view of the windows (a mirror keeps the street it shows)
+    if (car_on && ag_dg_in > 0.0 && car.cg >= 0.0 && car.role != AG_ROLE_CHROME && car.role != AG_ROLE_REFLECTOR) {
+        let a = ag_agents[in.agent];
+        ag_dg_vis = ag_dg_windows(in.local, normalize(ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), g.s.n)), a.model);
+        if (ag_leaf_open(a)) {
+            ag_dg_vis = min(ag_dg_vis + ag_dg_doorway(in.local, a.model), 0.55);
+        }
+        let at = ag_dg_at(vec2<f32>(car.cg, ag_dg_sun), ag_dg_in, ag_dg_vis);
+        car.cg = at.x;
+        ag_dg_sun = at.y;
+    }
+    let cg_direct = ag_dg_direct(g, c.rgb - cg_fog, (1.0 - ag_car_fog(in.world, g.m)) * select(vec3<f32>(1.0), ag_cf_cabin, car.fx.y > 0.0));
+    let cg_sun = ag_dg_sun;
 // sf:end
 // sf:CAR_GLASS+
     c = select(c, select(vec4<f32>(cg_fog + (c.rgb - cg_fog) * car.cg, c.a), vec4<f32>(0.0), car.cg < 0.0), car_on & (car.cg != 1.0));
+// sf:CAR_DAY_GLASS+
+    let cg_in = select(0.0, car.cg - (1.0 - ag_dg_in), ag_dg_in > 0.0); // (the cabin's share times its glass, for the bounce below)
+    car.cg = ag_dg_traced(car.cg);
+    // (`--car-openings`) with a leaf open, what lies behind it takes no ray-traced shade: the
+    // rays' car is shut, so an engine bay or a boot met a lid that is not there and went black
+    if (car_on && car.role != AG_ROLE_TYRE && ag_leaf_open(ag_agents[in.agent]) && ag_under_lid(in.local, ag_agents[in.agent].model)) {
+        car.cg = 0.0;
+    }
+// sf:end
+// sf:CAR_GLASS+
     // CAR_RECEIVER_KEEP
 // sf:CAR_DAY_GLASS+
-    c = vec4<f32>(c.rgb + cg_direct * ag_dg_sun, c.a); // (`--car-day-glass`) the sun where it reaches into the cabin
+    c = vec4<f32>(c.rgb + cg_direct * cg_sun, c.a); // (`--car-day-glass`) the sun where it reaches into the cabin
 // sf:end
-    if (person) {
+    if (person && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         c = vec4<f32>(c.rgb + pp_person(g, person_class), c.a);
     }
     // (`--people-lamps`) the lamps' skin, cloth and hair terms; compiled out without it.
-    if (SF_PEOPLE_LAMPS && is_person) {
+    if (SF_PEOPLE_LAMPS && is_person && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         c = vec4<f32>(c.rgb + pl_person(g, in.world, person_class), c.a);
+    }
+    if (SF_NPC_REALISM && is_person_model) {
+        c = vec4<f32>(c.rgb + pp_npc_realism_post(g, in, person_class, person_vrole), c.a);
     }
     // (`--people-bounce`) the ground round the feet in place of the rig's ground lobe; compiled out without it.
     if (SF_PEOPLE_BOUNCE && is_person) {
@@ -2195,11 +2953,78 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         }
     }
 // sf:CAR_DAY_GLASS+
-    // (`--car-day-glass`) a driver or passenger sits in the cabin's light, come in by the front glass
-    let cabin_fog = look.fog_color.xyz * lk_fog_out;
-    let seat = ag_dg_cabin(true, 0.0, false, AG_CG_T_FRONT);
-    let seat_lit = c.rgb - cabin_fog;
-    c = select(c, vec4<f32>(cabin_fog + seat_lit * seat.x + ag_dg_direct(g, seat_lit, vec3<f32>(1.0 - lk_fog_out)) * seat.y, c.a), in_cabin);
+    // the light that bounces about inside (`ag_dg_bounce`), once, for the car's parts
+    let bounce_in = cg_in * select(1.0, AG_CG_OPEN_SHARE / max(ag_dg_vis, 1e-3), ag_dg_vis > 0.0);
+    let bounce_kept = (1.0 - ag_car_fog(in.world, g.m)) * select(vec3<f32>(1.0), ag_cf_cabin, car.fx.y > 0.0);
+    if (bounce_in > 0.0) {
+        // (car-glass/cabin/light seat_fill) seen from a seat in it, as an eye used to the cabin sees it
+        var fill = 1.0;
+        // (and from beside its open door, so nothing goes black as one gets in or out)
+        var from_seat = 0.0;
+        if (ag_dg_in > 0.0 && car_on) {
+            from_seat = ag_cg_eye_near(ag_agents[in.agent]);
+        }
+        // (seat_lift) and by day all its other light but the sun's own and a screen's
+        let own = cg_fog + cg_direct * cg_sun;
+        let lift = (AG_CG_SEAT_LIFT - 1.0) * smoothstep(-0.05, 0.12, look.sun.y) * from_seat;
+        c = vec4<f32>(c.rgb + max(c.rgb - own, vec3<f32>(0.0)) * lift, c.a);
+        if (from_seat > 0.0) {
+            fill = mix(1.0, ag_dg_seat_fill(g, select(0.8 * AG_CG_SEAT_OPEN, ag_dg_vis, ag_dg_vis > 0.0)), from_seat);
+        }
+// sf:CAR_DAY_GLASS&SEATED_LIGHT+
+        // (seat_sky) by day no less than what the windows give it, matte and sheen
+        if (from_seat > 0.0 && ag_dg_vis > 0.0) {
+            let through = ag_dg_through(g, in.local, ag_dg_vis, ag_agents[in.agent]) * bounce_kept * AG_CG_SEAT_LIFT;
+            let day = AG_CG_SEAT_SKY * smoothstep(-0.05, 0.12, look.sun.y) * from_seat;
+            c = vec4<f32>(c.rgb + max(through * day - max(c.rgb - own, vec3<f32>(0.0)), vec3<f32>(0.0)), c.a);
+        }
+// sf:CAR_DAY_GLASS+
+        let a = ag_agents[in.agent];
+        // (over the roof: the glass's top)
+        let roof = a.pos + vec3<f32>(0.0, (max(ag_cg_frame(a.model).y, 1.5) + 0.3) * a.scale, 0.0);
+        c = vec4<f32>(c.rgb + ag_dg_bounce(g, roof, bounce_in) * bounce_kept * fill, c.a);
+    }
+    // the dials' glow, for one seated in the car looking (no cost from the street, none by day)
+    if (skyu.spare.r > 0.0 && ag_dg_in > 0.0 && car_on) {
+        let a = ag_agents[in.agent];
+        if (ag_cg_eye_inside(a) && !ag_car_parked(a)) {
+            c = vec4<f32>(c.rgb + g.s.albedo * (1.0 - g.s.metal) / LK_PI * ag_dg_dials(in.local, a.model) * g.s.ao, c.a);
+        }
+    }
+// sf:CAR_DAY_GLASS|SEATED_LIGHT+
+    // (`--car-day-glass`, `--seated-light`) a driver or passenger sits in the cabin's light
+    var seat = vec3<f32>(0.0);
+    if (in_cabin > 0.0) {
+        let share = ag_dg_seat();
+        // (the roof over one seated: 1.8 m above the car's ground)
+        let roof = rail_agent.pos + vec3<f32>(0.0, AG_DG_SEAT_ROOF * rail_agent.scale, 0.0);
+        var lit_g = g;
+        let away = distance(look.cam_pos.xyz, in.world);
+        // (the generated body's skin swatches, humans.rs: rougher than pp_class's skin band and
+        // with no role in the material, so they would pass for cloth and be given its weave)
+        let swatch = person_class == PP_NONE && (g.m.flags >> 27u & 15u) == 0u && in.uv.x < 0.25 && ((in.uv.y > 0.25 && in.uv.y < 0.5) || in.uv.y > 0.75);
+        // (the player's own hands: humans/hand_marks.rs, their row of swatches)
+        let hand = person_class == PP_NONE && (g.m.flags >> 27u & 15u) == 0u && in.uv.x < 0.25 && in.uv.y > 0.5 && in.uv.y < 0.75;
+        if ((person_class == PP_SKIN || swatch) && away < 2.5) {
+            lit_g = ag_dg_skin(g, in.local, away * 0.0008);
+        } else if (hand && away < 2.5) {
+            lit_g = ag_dg_hand(g, ag_dg_skin(g, in.local, away * 0.0008), in.uv);
+        } else if (person_class != PP_HAIR && away < 2.5) {
+            lit_g = ag_dg_cloth(g, in.local, away * 0.0008);
+        }
+        // (one reaching in has the open doorway, the widest of the openings, behind them)
+        let q = rail_agent.rot;
+        let turn = select(q, vec4<f32>(-q.z, q.w, q.x, -q.y), reaching > 0.0);
+        c = vec4<f32>(mix(c.rgb, ag_dg_person(lit_g, c.rgb, roof, share, turn), in_cabin), c.a);
+        if (skyu.spare.r > 0.0 && distance(look.cam_pos.xyz, in.world) < 2.0) {
+            // (the cluster's and screen's light at arm's length: 2 lux on what faces them, ahead of one seated and a
+            // little below. The backs of the hands on the wheel look at the driver, away from it, and take the 6 %
+            // the cabin throws back: lit from every side they glowed in a black car.)
+            let from_dash = 0.06 + 0.94 * max(dot(ag_rotate(vec4<f32>(-q.xyz, q.w), g.s.n), vec3<f32>(0.0, -0.2, 0.98)), 0.0);
+            c = vec4<f32>(c.rgb + g.s.albedo * (1.0 - g.s.metal) / LK_PI * (2.0 * in_cabin * from_dash * dot(skyu.spare.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))) * g.s.ao, c.a);
+        }
+        seat = vec3<f32>(1.0 - in_cabin, in_cabin * (share.x + share.y), 1.0); // (the traced passes keep out)
+    }
     // SEAT_RECEIVER_KEEP
 // sf:end
     return c;
@@ -2469,6 +3294,11 @@ const AG_CAR_LENS_FILL: f32 = 0.02;
 const AG_CAR_LAMP_LOWEST: f32 = 0.9;
 const AG_CAR_REFLECTOR_BACK: f32 = 0.35;
 const AG_CAR_LENS_FILL_CLEAR: f32 = 0.05;
+// (the clear cover's glow round its headlamp) half-width of the bright patch, a
+// projector's own face (the sedan's projector discs are 6 cm across), and the
+// share left far from it: estimates, judged in the hour 21 pictures
+const AG_CAR_LENS_SPOT_M: f32 = 0.08;
+const AG_CAR_LENS_SPOT_FLOOR: f32 = 0.15;
 const AG_CAR_LENS_RED_BACK: vec3<f32> = vec3<f32>(0.36, 0.006, 0.004);
 const AG_CAR_LENS_AMBER_BACK: vec3<f32> = vec3<f32>(0.42, 0.12, 0.004);
 // The cabin's share of the sky and the ambient light (roof, pillars, the
@@ -2543,9 +3373,9 @@ const AG_LM_SIGNAL: u32 = AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_REVERSE
 // sf:CAR_LAMP_AREAS+
 @group(2) @binding(17) var ag_lm_areas: texture_2d<f32>;
 // The model's lit lens per lamp (m^2, 0 where its mesh has none): texel 0 tail, stop, rear
-// turn, reverse; texel 1 front turn.
+// turn, reverse; texel 1 front turn and the high-mounted stop's; texel 2 the warning lamps'.
 fn ag_lm_area(model: u32, k: u32) -> vec4<f32> {
-    let t = model * 2u + k;
+    let t = model * AG_LM_AREAS_TEXELS + k;
     return textureLoad(ag_lm_areas, vec2<i32>(i32(t % AG_LM_AREAS_WIDE), i32(t / AG_LM_AREAS_WIDE)), 0);
 }
 // sf:CAR_LAMP_MASTER&!CAR_LAMP_AREAS+
@@ -2569,17 +3399,19 @@ fn ag_lm_led(p: vec2<f32>, px: f32) -> f32 {
 // How far each signal is lit (0 to 1) as `ag_lamp` works them: x the tail lamps (with the
 // night), y the stop, z this side's indicator, w the reversing lamps; none on a parked car.
 fn ag_lm_state(a: AgAgent, local_x: f32) -> vec4<f32> {
-    if (SF_CAR_LAMPS && ag_lamps_off) {
+    if ((SF_CAR_LAMPS && ag_lamps_off) || ag_car_empty(a.flags)) {
         return vec4<f32>(0.0);
     }
     let left = local_x > 0.0; // +x is the body's left flank
     let side = (left && (a.flags & AG_FLAG_TURN_LEFT) != 0u) || (!left && (a.flags & AG_FLAG_TURN_RIGHT) != 0u);
-    return vec4<f32>(
+    var st = vec4<f32>(
         ag_lamp_night(),
         select(0.0, 1.0, (a.flags & AG_FLAG_BRAKING) != 0u),
         select(0.0, 1.0, (a.flags & AG_BLINK_ON) != 0u && side),
         select(0.0, 1.0, (a.flags & AG_FLAG_REVERSE) != 0u),
     );
+    // car-beam-site: st.x = ag_car_side_on(a.flags, st.x);
+    return st;
 }
 
 // (item 10) A headlamp cover's light through, against a new cover's, by its build year's
@@ -2626,16 +3458,18 @@ fn ag_lm_emit(a: AgAgent, mflags: u32, local: vec3<f32>, v: vec3<f32>, st: vec4<
     // cd to radiance over 1 m^2 of lens seen from the eye (the lens never thinner than at 78 deg)
     let k = ag_lm_units() / max(along, 0.2);
     var out = vec3<f32>(0.0);
-    // (item 7) the high-mounted stop lamp: a tail lens on the centre line above the others
+    // (item 7) the high-mounted stop lamp: a tail or stop lens on the centre line above the others
     // (car_lamp_master.rs `lamp_areas`), lit with the stop only
     let c = ag_lm_area(a.model, 1u);
-    if (!front && (mflags & AG_M_TAIL) != 0u && c.y > 0.0 && abs(local.x) <= c.w + 0.01 && local.y >= c.z - 0.01) {
+    if (!front && (mflags & (AG_M_TAIL | AG_M_BRAKE)) != 0u && c.y > 0.0 && abs(local.x) <= c.w + 0.01 && local.y >= c.z - 0.01) {
         return AG_LM_RED * (st.y * ag_lm_cd(5u, h, vd) * k / max(c.y * s2, AG_CAR_HIGH_STOP_LENS_MIN_M2));
     }
     if (!front && (mflags & AG_M_TAIL) != 0u) {
         // the tail lens lights for the stop where the body has no stop lens of its own
         let stop = select(0.0, st.y * ag_lm_cd(1u, h, vd), r.y <= 0.0);
         out = max(out, AG_LM_RED * (max(st.x * ag_lm_cd(0u, h, vd), stop) * k / tail_a));
+        // a stop lamp shares the tail lamp's light guide: the whole lamp comes up on braking
+        // car-beam-site: out = max(out, AG_LM_RED * ((st.x * ag_lm_cd(0u, h, vd) + select(0.0, 0.3 * st.y * ag_lm_cd(1u, h, vd), r.y > 0.0)) * k / tail_a));
     }
     if (!front && (mflags & AG_M_BRAKE) != 0u) {
         out = max(out, AG_LM_RED * (st.y * ag_lm_cd(1u, h, vd) * k / max(select(tail_a, r.y, r.y > 0.0), AG_CAR_STOP_LENS_MIN_M2)));
@@ -2648,6 +3482,7 @@ fn ag_lm_emit(a: AgAgent, mflags: u32, local: vec3<f32>, v: vec3<f32>, st: vec4<
     if (!front && (mflags & AG_M_REVERSE) != 0u) {
         out = max(out, AG_LM_WHITE * (st.w * ag_lm_cd(4u, h, vd) * k / select(tail_a, r.w, r.w > 0.0)));
     }
+    // car-beam-site: out = out * ag_car_lamp_whole(a.flags, front, local.x);
     return out;
 }
 // sf:CAR_SIGNALS&CAR_LAMP_MASTER+
@@ -2670,6 +3505,36 @@ fn ag_lm_state_signals(agent_idx: u32, local_x: f32) -> vec4<f32> {
     );
 }
 // sf:end
+
+// A light bar module's flash (car/lamp/warning): 13 CCR 813(a) 120 flashes a minute, each side lit
+// half the time; 818: a police bar red on the left and blue on the right. Red is the record's
+// chromaticity_xy_rec709, blue its chromaticity_xy_blue with the least white that brings it into
+// Rec. 709, amber the turn lamps'. The white modules stay unlit: 818 names no white warning lamp.
+// Held at a lamp lens's white (`AG_CAR_LAMP_WHITE`) so it keeps its hue, by day and night.
+const AG_CAR_WARN_HZ: f32 = 2.0;
+fn ag_warn_emit(agent_idx: u32, mflags: u32, local_x: f32) -> vec3<f32> {
+    let a = ag_agents[agent_idx];
+    if ((a.flags & AG_FLAG_EMERGENCY_STROBE) == 0u || ((mflags >> AG_ROLE_SHIFT) & 15u) != AG_ROLE_EMERGENCY) {
+        return vec3<f32>(0.0);
+    }
+    let stagger = fract(f32(a.color & 0xffffu) * 0.000173 + f32(a.model) * 0.137 + f32((a.color >> 16u) & 255u) * 0.00391);
+    var right_on = (a.flags & AG_FLAG_STROBE_PHASE) != 0u;
+    if (ag.lamp_misc.z > 0.01) {
+        right_on = fract(ag.lamp_misc.z * AG_CAR_WARN_HZ + stagger) >= 0.5;
+    }
+    let right = local_x <= 0.0; // +x is the body's left flank
+    if (right != right_on) {
+        return vec3<f32>(0.0);
+    }
+    let kind = (a.flags >> AG_FLAG_STROBE_KIND_SHIFT) & 3u; // 0 police, 1 ambulance, 2 tow, 3 fire
+    var col = vec3<f32>(1.0, 0.0, 0.0015);
+    if (kind == 2u || (kind == 3u && right)) {
+        col = vec3<f32>(1.0, 0.27, 0.0);
+    } else if (kind == 0u && right) {
+        col = vec3<f32>(0.0, 0.122, 1.0);
+    }
+    return col * (AG_CAR_LAMP_WHITE / max(look.key.w, 1e-4));
+}
 
 struct AgCarD {
     // the normal's squared change across the pixel (specular anti-aliasing)
@@ -2717,8 +3582,8 @@ fn ag_car_derivs(in: AgOut) -> AgCarD {
     }
     let nx = dpdx(in.normal);
     let ny = dpdy(in.normal);
-    let wx = dpdx(in.world);
-    let wy = dpdy(in.world);
+    let wx = dpdx(in.local); // (exact, as `ag_step`)
+    let wy = dpdy(in.local);
     d.dn = dot(nx, nx) + dot(ny, ny);
     d.px = sqrt(max(dot(wx, wx), dot(wy, wy)));
     d.duv = abs(dpdx(in.uv)) + abs(dpdy(in.uv));
@@ -2732,8 +3597,30 @@ fn ag_car_aa(rough: f32, dn: f32) -> f32 {
 }
 
 // A parked car (eo-app props: stopped, speed 0, wheels never turned; as sky_lights.wgsl `lights_agents`).
+// Whether a person sits in a car: an occupant, or the player's own driver (clip 3, the seated
+// poses, which boats and saddles share; eo-app marks the one in a car).
+fn ag_in_car(a: AgAgent) -> bool {
+    return (a.clip == AG_CABIN_CLIP) | ((a.clip == 3u) & ((a.flags & AG_CABIN_WIDE) != 0u));
+}
+
+// How far inside a car a person is, 0 to 1: one seated is; one getting in or out carries the
+// share in `steer` (eo-agents occupants.rs `Posture::within`), which nobody else on those poses uses.
+fn ag_within(a: AgAgent) -> f32 {
+    return select(select(0.0, clamp(a.steer, 0.0, 1.0), a.clip == 3u), 1.0, ag_in_car(a));
+}
+
+// How far inside a car the arm at `local` (the bind pose's metres) of someone standing outside is:
+// theirs who take a driver out (eo-agents pull_out.rs `reaching_in`), carried below 0 in `steer`. The
+// traced light finds a sealed box in there, which left a sleeve beside a lit driver black.
+fn ag_reaching(a: AgAgent, local: vec3<f32>) -> f32 {
+    if (a.clip != 3u || a.steer >= 0.0 || a.steer <= -1.0) {
+        return 0.0;
+    }
+    return -a.steer * smoothstep(0.16, 0.34, abs(local.x));
+}
+
 fn ag_car_parked(a: AgAgent) -> bool {
-    return a.flags == 2u && a.speed == 0.0 && a.anim == 0.0;
+    return ag_car_empty(a.flags) || (a.flags == 2u && a.speed == 0.0 && a.anim == 0.0);
 }
 
 // LEDs (or a reflector's facets) on a pitch, their mean where the pixel is wider.
@@ -2974,6 +3861,73 @@ fn ag_vehicle_scan(s: ptr<function, Surface>, a: AgAgent, p: vec3f, n: vec3f, la
     (*s).n = normalize((*s).n + ag_rotate(a.rot,relief-n*dot(n,relief))*strength);
 }
 
+// sf:CAR_SURFACES+
+// (`--car-surfaces`) The surface library (eo-agents automotive/surfaces.rs): one
+// layer a surface, RG the tangent normal (y up), B the height, A the roughness
+// factor minus 0.5. `ag_sf_per_m` (tiles a metre, by layer) is generated.
+@group(2) @binding(27) var ag_sf_tiles: texture_2d_array<f32>;
+@group(2) @binding(28) var ag_sf_sampler: sampler;
+var<private> ag_sf_layer: u32; // this fragment's material's, from 1; 0 none
+var<private> ag_rest_dx: vec3f;
+var<private> ag_rest_dy: vec3f;
+var<private> ag_world_dx: vec3f;
+var<private> ag_world_dy: vec3f;
+// One sample on the plane of the part's own axis the face lies most in, true to
+// scale; the slope bends the normal by the surface gradient (Mikkelsen 2010), so
+// no tangents are needed and a moved part needs no rotation. Gone where a pixel
+// covers 6 mm.
+fn ag_car_surface(g: ptr<function,AgSurf>, p: vec3f, px: f32) {
+    // (x how much the scan's slopes are raised, y its creases, z the least the material
+    // reflects, w the roughness its dark stock is held under: black hide has a sheen)
+    let lift = ag_sf_relief(ag_sf_layer);
+    if (ag_sf_layer != 0u) {
+        (*g).s.albedo = max((*g).s.albedo, vec3f(lift.z));
+        if (lift.w > 0. && dot((*g).s.albedo, vec3f(0.2126, 0.7152, 0.0722)) < 0.06) {
+            (*g).s.rough = min((*g).s.rough, lift.w);
+        }
+    }
+    let fade = 1. - smoothstep(0.002, 0.006, px);
+    if (ag_sf_layer == 0u || fade <= 0.) { return; }
+    let dx = ag_rest_dx;
+    let dy = ag_rest_dy;
+    let face = abs(cross(dx, dy));
+    let along_x = face.x > face.y && face.x > face.z;
+    let flat_y = !along_x && face.y > face.z;
+    let tu = select(vec3f(1., 0., 0.), vec3f(0., 0., 1.), along_x);
+    let tv = select(vec3f(0., 1., 0.), vec3f(0., 0., 1.), flat_y);
+    let s = ag_sf_per_m(ag_sf_layer);
+    let at = vec2f(dot(p, tu), -dot(p, tv));
+    let ax = vec2f(dot(dx, tu), -dot(dx, tv));
+    let ay = vec2f(dot(dy, tu), -dot(dy, tv));
+    let t = textureSampleGrad(ag_sf_tiles, ag_sf_sampler, at * s, i32(ag_sf_layer) - 1, ax * s, ay * s);
+    // (hide folds in wrinkles some six grains wide, which still read at a seat's distance
+    // where the grain is a pixel)
+    var xy = (t.xy * 2. - 1.) * lift.x;
+    var fold = 1.;
+    if (lift.y > 0.) {
+        let q = s * 0.17;
+        let c = textureSampleGrad(ag_sf_tiles, ag_sf_sampler, at.yx * q + 0.37, i32(ag_sf_layer) - 1, ax.yx * q, ay.yx * q);
+        xy += (c.yx * 2. - 1.) * lift.y;
+        fold = 1. - 0.16 * lift.y * (1. - c.b);
+    }
+    xy = clamp(xy, vec2f(-0.7), vec2f(0.7));
+    let n = (*g).s.n;
+    let grad = (xy.x * tu + xy.y * tv) * (-fade / sqrt(max(1. - dot(xy, xy), 0.1)));
+    let r1 = cross(ag_world_dy, n);
+    let r2 = cross(n, ag_world_dx);
+    let det = dot(ag_world_dx, r1);
+    let bent = abs(det) * n - sign(det) * (dot(grad, dx) * r1 + dot(grad, dy) * r2);
+    // (the light's normal only: the shadow lookup keeps the smooth one, or each grain moves it
+    // in and out of the car's own shadow where the sun rakes the trim)
+    if (dot(bent, bent) > 0.) {
+        (*g).s.n = normalize(bent);
+    }
+    (*g).s.rough = clamp((*g).s.rough * (1. + (t.a - 0.5) * fade), 0.04, 1.);
+    let tone = ag_sf_tone(ag_sf_layer);
+    (*g).s.albedo *= mix(1., (1. - tone.x * (1. - t.b)) * tone.y * fold, fade);
+}
+// sf:end
+
 // Highlights on leather, pile, carbon and tool marks stay attached to the
 // piece. Fade detail into its mean before repeated features become subpixel.
 fn ag_trim_surface(g: ptr<function,AgSurf>, a: AgAgent, p: vec3f, n: vec3f, q: vec2f, uv: vec2f, px: f32, family: f32) {
@@ -2981,16 +3935,29 @@ fn ag_trim_surface(g: ptr<function,AgSurf>, a: AgAgent, p: vec3f, n: vec3f, q: v
     let grazing = 1.-saturate(dot((*g).s.n,(*g).v));
     let close = 1.-smoothstep(0.001,0.008,px);
     let fabric = family == 6.;
+// sf:CAR_SURFACES+
+    if (fabric) {
+        // (`--car-surfaces`) cloth's sheen at grazing angles: the Charlie sheen (Estevez and Kulla 2017,
+        // `pp_charlie`) lit from the eye's side, the fabric's own colour as the people's cloth has it
+        (*g).s.albedo += sqrt(max((*g).s.albedo, vec3f(0.))) * (LK_PI * PP_CLOTH_SHEEN * pp_charlie((*g).s.n, (*g).v, (*g).v, PP_CLOTH_SHEEN_ROUGH));
+    }
+// sf:CAR_SURFACES-
     if (fabric) {
         let pile = select(0.14,0.42,kind==4u);
         (*g).s.albedo *= 1.-0.22*pile + pile*grazing*grazing;
     }
+// sf:end
     if (close <= 0.) { return; }
+// sf:CAR_SURFACES-
     if (fabric || kind == 7u || kind == 6u) {
+// sf:CAR_SURFACES+
+    if (ag_sf_layer == 0u && (fabric || kind == 7u || kind == 6u)) {
+// sf:end
         let layer = select(select(VEHICLE_BRUSHED,RAIL_RUBBER004,kind==7u),CC0_L_FABRIC030,fabric);
         ag_vehicle_scan(&(*g).s,a,p,n,layer,close*select(0.34,0.55,fabric));
     }
     if (kind >= 1u && kind <= 3u) {
+// sf:CAR_SURFACES-
         let cell = q/0.0035;
         let creases = abs(st_noise(cell)*2.-1.);
         let wrinkle = smoothstep(0.03,0.19,creases);
@@ -3002,6 +3969,7 @@ fn ag_trim_surface(g: ptr<function,AgSurf>, a: AgAgent, p: vec3f, n: vec3f, q: v
             (*g).s.ao *= 1.-0.8*cut*close;
             (*g).s.albedo *= 1.-0.66*cut*close;
         }
+// sf:end
         if (kind == 2u && any(uv > vec2f(0.))) {
             let edge = min(uv.x,1.-uv.x);
             let line = 1.-smoothstep(0.001,0.004+px,abs(edge-0.036));
@@ -3374,6 +4342,56 @@ fn ag_fleet_choice(g: ptr<function, AgSurf>, a: AgAgent) {
     ag_controls.rough_flatten = select(ag_controls.rough_flatten, 1.0, chosen);
 }
 
+// sf:BUS_LIVERY+
+// (`--bus-livery`) The city bus's paint scheme at a point of its body (eo-agents bus_livery.rs):
+// whether it has one, the paint there and the share of it with flake, and the window frames'
+// paint (a 0: bare metal). Without a scheme, the instance's own colour, flake and all.
+struct AgLivery {
+    on: bool,
+    coat: vec4<f32>,
+    frame: vec4<f32>,
+};
+
+// The share of a pixel `w` wide at `x` that lies between `lo` and `hi`.
+fn ag_livery_span(x: f32, lo: f32, hi: f32, w: f32) -> f32 {
+    // Measured from x, so that it is exactly 1 inside, however narrow the pixel is.
+    return saturate((min(hi - x, 0.5 * w) + min(x - lo, 0.5 * w)) / w);
+}
+
+// The share of a pixel `px` wide (m) at `p` that the zone's row covers: its limits along the body
+// lean with the height, its height limits with the length and the bow across it.
+fn ag_livery_zone(z: Material, p: vec3<f32>, px: f32) -> f32 {
+    let along = p.z - z.params.y * (p.y - z.base.z);
+    let up = p.y - z.params.x * p.z - z.params.z * p.x * p.x;
+    let w = max(px, 1e-4);
+    return ag_livery_span(along, z.base.x, z.base.y, w * length(vec2<f32>(1.0, z.params.y)))
+        * ag_livery_span(up, z.base.z, z.base.w, w * length(vec3<f32>(1.0, z.params.x, 2.0 * z.params.z * p.x)));
+}
+
+// The scheme's number is in the lowest bits of the instance's colour (0: none), the schemes' rows
+// in `materials` from the model's `joints` - 1 (0: none), nine to a scheme.
+fn ag_livery(color: u32, table: u32, p: vec3<f32>, px: f32) -> AgLivery {
+    let own = ag_unpack_srgb(color);
+    let id = (color & 1u) | ((color >> 7u) & 2u) | ((color >> 14u) & 12u);
+    let on = (table != 0u) & (id != 0u);
+    let head = select(0u, table + id * 9u - 10u, on);
+    // From the last zone, which wins, back to the first: each takes what is left of the pixel, so
+    // two zones that meet show none of the base between them.
+    var left = 1.0;
+    var coat = vec4<f32>(0.0);
+    // Without a scheme the loop has no turns: a car of another model runs none of it.
+    for (var i = select(0u, 8u, on); i > 0u; i = i - 1u) {
+        let z = materials[head + i];
+        let share = min(ag_livery_zone(z, p, px), left);
+        coat += share * vec4<f32>(select(z.emissive.rgb, own, z.params.w > 0.5), z.emissive.a);
+        left -= share;
+    }
+    let h = materials[head];
+    coat += left * vec4<f32>(own, h.params.x);
+    let frame = vec4<f32>(select(h.base.rgb, own, h.base.a > 1.5), min(h.base.a, 1.0));
+    return AgLivery(on, select(vec4<f32>(own, 1.0), coat, on), select(vec4<f32>(0.0), frame, on));
+}
+
 // sf:end
 // The surface and material of a car's fragment by its role, and the lacquer
 // (sky_coat) for look_light; what `ag_car_finish` needs after it.
@@ -3406,12 +4424,26 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     // byte belongs to player finishes. Traffic retains its own paint color.
     let family = -base.params.w;
     let body_vinyl = family == 8. && base.rough_flatten < 0. && (a.clip >> 24u) != 0u;
-    let custom_paint = (family == 1. && (base.flags & AG_M_PAINT) != 0u) || body_vinyl;
+    // (car-paint.json car/paint/commercial) a working vehicle's single-stage enamel: its colour
+    // itself under an older, peeled gloss, no flakes, and no finish of its own
+    let works = (base.flags & AG_M_COMMERCIAL) != 0u;
+    let custom_paint = !works && ((family == 1. && (base.flags & AG_M_PAINT) != 0u) || body_vinyl);
 // sf:CAR_FLEET_FINISH+
     // (`--car-fleet-finish`) traffic whose paint is bound to the master's records
     // (`--vehicle-materials`): the records' share of it keeps the flakes, the rest is a solid gloss
     ag_paint_finish = select(ag_paint_finish, 2u, (base.params.w == -1.0) & ((base.flags & AG_M_PAINT) != 0u)
         & ((a.clip >> 24u) == 0u) & (base.layer != -2) & (base.layer != -6) & !(h < AG_CAR_FLAKE_BOUND));
+// sf:end
+// sf:BUS_LIVERY+
+    // (`--bus-livery`) the scheme's paint here, on the window frames (eo-agents `M_WINDOW_FRAME`)
+    // a satin one over their bare metal; the scheme says where there is flake, not the fleet's share
+    let lv = ag_livery(a.color, md.joints, local, d.px);
+    let lv_frame = lv.frame.a * f32((base.flags >> 17u) & 1u);
+    (*g).s.albedo = mix((*g).s.albedo, lv.frame.rgb * AG_CAR_BASE_COAT, lv_frame);
+    (*g).s.metal *= 1.0 - lv_frame;
+    (*g).s.rough = mix((*g).s.rough, 0.42, lv_frame);
+    ag_treatment = select(ag_treatment, 0u, lv_frame > 0.0);
+    ag_paint_finish = select(ag_paint_finish, 1u, lv.on & ((a.clip >> 24u) == 0u));
 // sf:end
     let finish = max(1u, ag_paint_finish);
     let age = select(smoothstep(0.25, 1.0, st_hash(hs + vec2<f32>(7.7, 2.1))), 0., coupe_paint);
@@ -3419,7 +4451,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     let dirt = select(0.2, select(select(WX_CAR_SOME, WX_CAR_FILTHY, hd > 1.0 - WX_CAR_FILTHY_SHARE), WX_CAR_CLEAN, hd < WX_CAR_CLEAN_SHARE), wx_level() != 0u);
     // the normal in the body's frame.
     let nb = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), (*g).n);
-    let lamp = base.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE);
+    let lamp = base.flags & (AG_M_MARKER | AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE);
     let wet = select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET));
     // The body's own shade: the wheel arches (inside the arch round each
     // wheel, inboard of the tyre's face) and the underside (facing down, over
@@ -3448,6 +4480,11 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         let ground_h = local.y - (piv.y - r);
         occ = occ * mix(0.42, 1.0, smoothstep(0.08, 0.52, ground_h));
     }
+// sf:CAR_DAY_GLASS+
+    // (`--car-day-glass`) the arches' and the underside's shade is the street side's: a cabin's
+    // surfaces are lit by its windows' share alone (`ag_dg_cabin`), not shaded a second time
+    occ = select(occ, 1.0, (role == AG_ROLE_INTERIOR) | (in.glass_pane == 8u));
+// sf:end
     (*g).s.ao = (*g).s.ao * clamp(occ, 0.0, 1.0);
     if (AG_FAM_LAMP && lamp != 0u) {
         if (base.layer == -3 || base.layer == -4) {
@@ -3470,7 +4507,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         }
 // sf:end
         var hold = 1.0;
-        if ((base.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR)) != 0u) {
+        if ((base.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_MARKER)) != 0u) {
             // (`--car-lamps`: the emitter itself, a light guide or an LED row, at
             // its core's hold; the cover round it keeps the lamp's)
             let white = select(AG_CAR_LAMP_WHITE, AG_CAR_LAMP_CORE_WHITE, ag_car_lamps_on());
@@ -3509,11 +4546,19 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     if (muni) {
         (*g).s.albedo = ag_muni_albedo(muni_red); // (`--muni-livery`) the livery in place of the instance's paint
     }
+// sf:BUS_LIVERY+
+    (*g).s.albedo = select((*g).s.albedo, lv.coat.rgb, lv.on & ((base.flags & AG_M_PAINT) != 0u));
+// sf:end
+    (*g).s.albedo = select((*g).s.albedo, base.base.rgb, (base.flags & AG_M_OWN_PAINT) != 0u); // the cargo box's white
     // Use only scalar variation from an authored atlas. Its original
     // pigment must not tint the instance, even at grazing angles.
     var painted_fraction = 1.;
     if (custom_paint && !muni) {
+// sf:BUS_LIVERY-
         let rgb = ag_unpack_srgb(a.color);
+// sf:BUS_LIVERY+
+        let rgb = lv.coat.rgb;
+// sf:end
         let pigment = min(rgb * (0.85 / max(0.85, max(rgb.r, max(rgb.g, rgb.b)))) + 0.003, vec3f(0.86));
         let face = saturate(dot((*g).s.n, (*g).v));
         let coverage = select(0., clamp((*g).s.metal - 0.46, -0.20, 0.20), base.layer == -2);
@@ -3536,6 +4581,10 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         } else if (finish == 4u) {
             metal = 0.12; rough = 0.51;
         }
+// sf:BUS_LIVERY+
+        metal *= lv.coat.a; // a colour without flake is the plain gloss
+        rough = select(rough, mix(0.38, rough, lv.coat.a), finish == 1u);
+// sf:end
         // Panel joints and recessed handles share the coupe's atlas.
         // Its bare channels peak at 46/255 and its two pigment plates
         // start near 158/255. Keep the neutral recesses and mip transitions.
@@ -3559,7 +4608,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         }
         let flake = saturate(metal * ag_controls.params.y * (1. + coverage));
         let base_reflectance = flake * (2. - flake);
-        let coat_tint = tint * mix(1. - metal, 1., face * face);
+        // the flake's darkening off-axis, about n.v 0.7 (car-paint.json's typical view, where a
+        // paint returns its own colour): from face-on it drew silver 1.4x under its colour
+        let coat_tint = min(tint * mix(1. - metal, 1., face * face) / mix(1. - metal, 1., 0.49), vec3f(0.86));
         (*g).s.albedo = mix(vec3f(0.023), coat_tint, painted_fraction);
         (*g).s.metal = painted_fraction * base_reflectance;
         (*g).s.rough = mix(0.56, rough * (1. - 0.36 * flake), painted_fraction);
@@ -3573,7 +4624,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         (*g).s.albedo *= mix(vec3f(0.40, 0.28, 0.30), vec3f(1.), face);
     } else if (!custom_paint && (base.flags & AG_M_PAINT) != 0u) {
         // (`--car-wear`: CM3's layer chalks failed clear coat instead, car_age.wgsl)
-        (*g).s.albedo = (*g).s.albedo * AG_CAR_BASE_COAT * mix(vec3<f32>(1.0), AG_CAR_CHALK, age /* CAR_WEAR_AGE */);
+        (*g).s.albedo = (*g).s.albedo * select(AG_CAR_BASE_COAT, 1.0, works) * mix(vec3<f32>(1.0), AG_CAR_CHALK, age /* CAR_WEAR_AGE */);
     }
     // Road grime (`--grime`) on the body, its trim and liveries (`--car-wear`: CM3's layer instead).
     let paint = (AG_FAM_PAINT && (base.flags & AG_M_PAINT) != 0u) || (ag_fam_role(AG_ROLE_LIVERY) && role == AG_ROLE_LIVERY);
@@ -3593,7 +4644,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         drop = ag_cf_drop(local, nb, d.px, select(AG_CF_BEAD_M, AG_CF_DROP_M, glassy), select(AG_CF_BEAD_COVER, AG_CF_DROP_COVER, glassy) * rain);
         drop = ag_rotate(a.rot, drop);
     }
-// sf:CAR_GLASS+
+// sf:CAR_GLASS&!CAR_DAY_GLASS+
     // (`--car-glass-master`) the inside of the body's shell (its faces turned from the eye, seen
     // only through an opening, the windows; not round the wheel arches) sees the cabin, not the
     // sky: its light is scaled to the cabin's sky share through the cabin's glass (`ag_shade_all`)
@@ -3609,7 +4660,10 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         let lit = ag_dg_cabin(in.glass_pane == 8u, turned, paint, ag_cg_cabin(ag_cg_frame(a.model), hs, local.z));
         k.cg = lit.x;
         ag_dg_sun = lit.y;
+        ag_dg_in = lit.z;
     }
+    // A mirror in there keeps the street it shows: the traced passes would put the sealed box's dark in it.
+    ag_dg_in = select(ag_dg_in, 1.0, in.glass_pane == 8u);
 // sf:end
     if (paint) {
         // The base coat (flake in a binder) under the lacquer, at the environment's physical strength.
@@ -3634,6 +4688,10 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         if (muni) {
             flake = select(1.0, 0.0, muni_red); // (`--muni-livery`) a metallic silver, a solid red
         }
+        flake = select(flake, 0.0, works);
+// sf:BUS_LIVERY+
+        flake = select(flake, lv.coat.a, lv.on);
+// sf:end
         if (custom_paint && !muni) {
             flake = (*g).s.metal;
         } else if (coupe_paint) {
@@ -3695,20 +4753,35 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             (*g).s.albedo = (*g).s.albedo * mix(1.0, 0.78, wet_car);
         }
 // sf:end
+        if (works) {
+            // an old lacquer's roughness (car-finishes.json coat_rough_old) and its orange peel;
+            // wet, the water's own gloss as above
+            sky_coat_rough = mix(ag_car_aa(AG_CAR_COAT_OLD + AG_CF_PEEL_ROUGH, d.dn), sky_coat_rough, smoothstep(0.08, 0.45, wet));
+            k.far_rough = ag_car_aa(sky_coat_rough, AG_CAR_FAR_AA * d.dn);
+        }
         if (custom_paint && !muni) {
             let satin = finish == 4u;
             let gloss = select(0.085, 0.055, base.layer == -6 && (ag.misc.z & 1024u) != 0u);
-            let lacquer = select(select(gloss, 0.065, finish == 2u), 0.34, satin);
-            sky_coat = mix(select(1., 0.66, satin), 1., wet) * (1. - 0.42 * grime) * painted_fraction;
+            // (satin still mirrors: shapes show in it, soft-edged)
+            let lacquer = select(select(gloss, 0.065, finish == 2u), 0.21, satin);
+            sky_coat = mix(select(1., 0.88, satin), 1., wet) * (1. - 0.42 * grime) * painted_fraction;
             sky_coat_rough = ag_car_aa(mix(lacquer + 0.07 * grime, 0.04, wet), d.dn / 12.);
             ag_topcoat(g,a,local,nb,d,flake);
             k.far_rough = ag_car_aa(sky_coat_rough, AG_CAR_FAR_AA * d.dn);
         }
+// sf:CAR_PAINT_DRAW-
+        // black paint under lacquer: the binder reflects nothing of its own (the indices match,
+        // car-paint.json car/paint/flake-layer), so its 4 % lobe goes and the pigment's colour
+        // is all the base returns; the lacquer keeps the sky's reflection. In full at the fleet's
+        // black (linear luminance 0.013), gone by 0.05, so no edge shows round a graphite body
+        let dark = 1.0 - smoothstep(0.015, 0.05, dot((*g).s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)));
+        (*g).s.metal = mix((*g).s.metal, 1.0, dark);
+// sf:end
 // sf:CAR_PAINT_DRAW+
         // (`--car-paint-master`) the base coat as pigment and flakes, under the layers to come
         // (`ag_cp_settle` ends it after them; the fleet's metallic
         // share is AG_CAR_FLAKE_METAL x its flakes; a custom, coupe or livery finish's is its coverage)
-        ag_cp_paint(g, &k, a, local, nb, d, select((*g).s.metal / AG_CAR_FLAKE_METAL, (*g).s.metal, (custom_paint && !muni) || coupe_paint || role == AG_ROLE_LIVERY));
+        ag_cp_paint(g, &k, a, local, nb, d, select((*g).s.metal / AG_CAR_FLAKE_METAL, (*g).s.metal, (custom_paint && !muni) || coupe_paint || role == AG_ROLE_LIVERY), grime, !works && !custom_paint && !coupe_paint && (base.flags & AG_M_PAINT) != 0u);
 // sf:end
         return k;
     }
@@ -3732,6 +4805,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         && dot(local-piv,local-piv) < 1.21*r*r) {
         return ag_wheel_finish(g,a,local,piv,r,wi < 2u,role,d);
     }
+// sf:CAR_SURFACES+
+    ag_car_surface(g, in.sf_rest, d.px);
+// sf:end
     if (family == 4.) {
         let radius = length(local.yz - piv.yz);
         let visible = 1. - smoothstep(0.0006, 0.0024, d.px);
@@ -3757,6 +4833,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             let cell = fract(surface_uv / 0.014) - 0.5;
             if (dot(cell, cell) < amount * 0.31831 && d.px < 0.007) { ag_hole = true; }
             (*g).s.albedo *= mix(1., 1. - amount, smoothstep(0.005, 0.009, d.px));
+// sf:CAR_SURFACES-
         } else if (family != 9. && visible > 0.) {
             if (family == 6.) {
                 let weave = cos(surface_uv * 3141.593);
@@ -3767,6 +4844,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             grain *= visible * amount;
             (*g).s.albedo *= 1. + 0.13 * grain;
             (*g).s.rough = clamp((*g).s.rough + 0.055 * grain, 0.04, 1.);
+// sf:end
         }
     }
     switch role {
@@ -3965,6 +5043,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
                 // record's design, `AG_CAR_PLATE_LX`: twice FMVSS 108 S7.7.13.2's 8 lx), a diffuse
                 // face's luminance E rho / pi, lit with the tail lamps
                 (*g).m.emissive = vec4<f32>(p.rgb * (ag_lamp_night() * AG_CAR_PLATE_LX / 3.14159265 * ag_lm_units()), 0.0);
+                // car-beam-site: (*g).m.emissive = vec4<f32>(p.rgb * (ag_car_side_on(a.flags, ag_lamp_night()) * AG_CAR_PLATE_LX / 3.14159265 * ag_lm_units()), 0.0);
 // sf:end
             }
         }
@@ -3977,6 +5056,28 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             (*g).s.env = ENV_PAINTED_METAL;
             (*g).s.rough = ag_car_aa((*g).s.rough, d.dn);
             k.far = 2u;
+// sf:CAR_DAY_GLASS+
+            // A mirror shows the street dimly, never white: in the cabin through the rear window too.
+            // (beside the cabin: chrome that faces back, ahead of the B-pillar, at window height)
+            let mirror_fr = ag_cg_frame(a.model);
+            let wing = (role == AG_ROLE_CHROME) & (nb.z < -0.8) & (local.z > mirror_fr.x) & (local.y > 0.55 * mirror_fr.y);
+            if ((in.glass_pane == 8u) | wing) {
+                k.cg = AG_CG_MIRROR_R * select(1.0, AG_CG_T_REAR, in.glass_pane == 8u);
+            }
+            // a mirror's glass: silvered, so the traced passes get its whole reflection to put
+            // the street in (a sharp one for the exact rays, rt_mirror.rs ROUGH), in a cabin too
+            let coded = materials[in.material];
+            if (coded.params.w < 0. && ((u32(abs(coded.rough_flatten)) >> 11u) & 63u) == AG_SLOT_MIRROR) {
+                (*g).s.rough = AG_MIRROR_ROUGH;
+                k.cg = AG_MIRROR_R;
+                ag_silver = (*g).s.albedo * AG_MIRROR_R;
+                ag_dg_in = 0.0;
+                ag_dg_sun = 0.0;
+                // nor the far lamps' glints: on glass this smooth their widened lobe drew soft
+                // white discs over the picture
+                k.far = 0u;
+            }
+// sf:end
             if (role == AG_ROLE_REFLECTOR && !parked) {
                 let front = local.z > md.center.z;
                 // (`--car-lamps`: a front bowl glows with the headlamps alone, not the running lamps' strip)
@@ -3995,17 +5096,39 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             (*g).s.ao = (*g).s.ao * AG_CAR_CABIN_AO;
 // sf:end
             (*g).m.emissive = (*g).m.emissive * select(0.35, 0.0, parked);
-            if (ag_car_finish_on()) {
-                // (`--car-finish`) matte dark plastics and cloth (no sun-lit
-                // sheen of a metallic trim), seen through the glass (`ag_car_finish`)
-                let upholstered = family == 5. || family == 6.;
-                let screen = base.params.x < 0.1 || upholstered;
-                if (!upholstered) {
-                    (*g).s.albedo = min((*g).s.albedo, vec3<f32>(AG_CF_CABIN_ALBEDO_MAX));
+            // a drawn dial's face: dark, white marks lit as the dash is, softly lit from
+            // behind by night; past 4 mm a pixel (a few metres off) only the dark face
+            if (ag_treatment == 13u) {
+                let par = materials[in.material].base;
+                var marks = vec2f(0.);
+                if (d.px < 0.004) {
+                    marks = ag_dial_face(in.uv * 2. - 1., par, d.px / select(0.045, 0.025, par.x > 0.4));
                 }
+                let red = vec3f(0.45, 0.012, 0.008);
+                (*g).s.albedo = mix(mix(vec3f(0.006), vec3f(0.72), marks.x), red, marks.y);
+                (*g).s.metal = 0.;
+                (*g).s.rough = 0.6;
+                let lit = select(0.03, 0., parked);
+                (*g).m.emissive = vec4f((vec3f(marks.x) + red * 2. * marks.y) * lit, 0.);
+            }
+            // a screen's picture in the glow its finish would have had
+            if (ag_treatment == 12u && !parked) {
+                let y = vec3f(0.2126, 0.7152, 0.0722);
+                let day = dot(look.hemi_sky.xyz + look.ambient.xyz + 0.25 * look.key.xyz, y) / LK_PI;
+                // (the picture's white is 0.95 x 2.5 of `glow`; by night the finish's own level)
+                let glow = max(dot((*g).m.emissive.rgb, y), AG_SCREEN_DAY * day / 2.4);
+                let f = d.px / 0.1;
+                (*g).s.albedo = vec3f(0.01);
+                (*g).m.emissive = vec4f(ag_cockpit_screen(in.uv, a, f, smoothstep(-0.05, 0.12, look.sun.y)) * glow * 2.5, 0.);
+            }
+            if (ag_car_finish_on()) {
+                // (`--car-finish`) matte plastics and cloth in the model's own colours (no
+                // sun-lit sheen of a metallic trim), seen through the glass (`ag_car_finish`)
+                let screen = base.params.x < 0.1 || family == 5. || family == 6.;
                 (*g).s.metal = 0.0;
                 (*g).s.rough = select(max((*g).s.rough, AG_CF_CABIN_ROUGH), (*g).s.rough, screen);
                 k.fx.y = 1.0;
+                ag_cf_cabin = AG_CF_CABIN;
             }
 // sf:CAR_GLASS+
             // (`--car-glass-master`) the cabin's light comes in through the glass: the
@@ -4013,11 +5136,14 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             // clear) behind it (`ag_shade` scales the lit colour); with `--car-finish` the
             // cabin's colour (`AG_CF_CABIN`) already holds float glass's light-through once
             k.cg = ag_cg_cabin(ag_cg_frame(a.model), hs, local.z) / select(1.0, dot(AG_CF_GLASS_T, vec3<f32>(0.2126, 0.7152, 0.0722)), k.fx.y > 0.0);
+            // (from a seat the street has no pane's colour on it either: the glass's dimming alone)
+            ag_cf_cabin = select(AG_CF_CABIN, vec3<f32>(dot(AG_CF_GLASS_T, vec3<f32>(0.2126, 0.7152, 0.0722))), ag_cg_eye_inside(a));
 // sf:CAR_DAY_GLASS+
             // (`--car-day-glass`) and of all of it but the sun's, only what the windows leave open
             let inside = ag_dg_cabin(true, 0.0, false, k.cg);
             k.cg = inside.x;
             ag_dg_sun = inside.y;
+            ag_dg_in = inside.z;
 // sf:end
         }
         case 8u: {
@@ -4173,6 +5299,19 @@ fn ag_car_badge(g: ptr<function, AgSurf>, uv: vec2<f32>, d: AgCarD, nb: vec3<f32
 // indicator lamp's, a clear one the headlamp's in front, the reversing
 // lamp's behind.
 fn ag_car_lens(tinted: bool, red: bool, local: vec3<f32>, md: AgModel, a: AgAgent, agent_idx: u32) -> vec3<f32> {
+    // a clear front cover glows round its own lamp and is nearly dark a few cm away
+    // (the light guide note at AG_CAR_LENS_FILL), not one flat patch
+    var spot = 1.0;
+    let w = bitcast<u32>(md.wheel[3].w);
+    if (!tinted && local.z > md.center.z && (w >> 28u) == 1u) {
+        let lamp = vec2<f32>(f32(w & 255u), f32((w >> 8u) & 511u)) / 100.0;
+        let d = (vec2<f32>(abs(local.x), local.y) - lamp) / AG_CAR_LENS_SPOT_M;
+        spot = mix(AG_CAR_LENS_SPOT_FLOOR, 1.0, exp(-dot(d, d)));
+    }
+    return spot * ag_car_lens_flat(tinted, red, local, md, a, agent_idx);
+}
+
+fn ag_car_lens_flat(tinted: bool, red: bool, local: vec3<f32>, md: AgModel, a: AgAgent, agent_idx: u32) -> vec3<f32> {
     // (`--garage-enclosure`) Parked vehicles inside covered parking garages keep taillight covers dark at night.
     if (look.lx[17].w > 0.0 && ((a.flags & AG_FLAG_PARKED) != 0u || ag_car_parked(a))) {
         return vec3<f32>(0.0);
@@ -4199,6 +5338,8 @@ fn ag_car_lens(tinted: bool, red: bool, local: vec3<f32>, md: AgModel, a: AgAgen
         // (`--car-lamps`: a clear cover is filled by its headlamps, not the running lamps' strip under it)
         lf = select(AG_M_HEAD | AG_M_DRL, AG_M_HEAD, ag_car_lamps_on());
     }
+    // (`--car-lights`) a clear front cover is glass, not a lit panel: its own optics and LEDs show the lamp
+    // car-beam-site: if (!tinted && local.z > md.center.z) { return col * ag_lamp(a.flags, lf, local.x) * hold * car_cover_fill(); }
     return col * ag_lamp(a.flags, lf, local.x) * hold * select(AG_CAR_LENS_FILL_CLEAR, AG_CAR_LENS_FILL, tinted);
 }
 
@@ -4351,6 +5492,7 @@ fn ag_car_far_lights(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, f0: vec3<f32>
             let hr = vec2<f32>(-ha.y, ha.x);
             let side = smoothstep(li.cos_outer, li.cos_inner, dot(hl, ha));
             shape = max(sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578) * side, SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha)));
+            // car-beam-site: shape = max(car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, 100.0), SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha)));
         } else if (li.kind >= 4u) {
             shape = smoothstep(li.cos_outer, li.cos_inner, ca);
             if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {
@@ -4448,8 +5590,10 @@ fn ag_car_finish_on() -> bool {
 // over its luminance: the blend takes the scalar transmittance).
 const AG_CF_GLASS_T: vec3<f32> = vec3<f32>(0.70, 0.80, 0.74);
 const AG_CF_CABIN: vec3<f32> = vec3<f32>(0.633, 0.827, 0.707);
-// Cabin plastics and cloth: dark and matte (the screen keeps its gloss).
-const AG_CF_CABIN_ALBEDO_MAX: f32 = 0.12;
+// The cabin's colour for this eye (set with `AgCar::fx` y): from a seat no pane is between, so the
+// glass's colour once.
+var<private> ag_cf_cabin: vec3<f32>;
+// Cabin plastics and cloth: matte (the screen keeps its gloss).
 const AG_CF_CABIN_ROUGH: f32 = 0.6;
 // The road film: dried asphalt fines, tyre and brake dust (a grey-brown
 // lighter than the wet film), its cover at full dirt (densest in each
@@ -4694,10 +5838,11 @@ fn ag_cf_glass(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, local: vec3<f3
 // AG_CP_GLINT_PX. The lacquer's
 // orange peel (AG_CP_PEEL_M across, AG_CP_PEEL_SLOPE its rms tilt) is drawn where a
 // pixel resolves it; further out the lacquer's wider lobe (`ag_cf_paint`) is its mean.
-const AG_CP_FLAKE_SHARE: f32 = 0.7;
-const AG_CP_FLAKE_ALBEDO: f32 = 0.76;
-const AG_CP_FLAKE_ROUGH: f32 = 0.42;
-const AG_CP_FLAKE_SLOPE: f32 = 0.18;
+const AG_CP_FLAKE_SHARE: f32 = 0.9;
+const AG_CP_FLAKE_ALBEDO: f32 = 0.85;
+const AG_CP_FLAKE_ROUGH: f32 = 0.25;
+const AG_CP_FLAKE_PALE: f32 = 0.06;
+const AG_CP_FLAKE_SLOPE: f32 = 0.0625;
 const AG_CP_FLAKE_DENSITY: f32 = 2.2e9;
 const AG_CP_FLAKE_CONE: f32 = 0.1;
 const AG_CP_FLAKE_MIRROR: f32 = 0.0033;
@@ -4714,13 +5859,19 @@ const AG_CP_BARE_F0: f32 = 0.04;
 // `s.metal` holds the paint's share of the surface from here (1: all paint) until
 // `ag_cp_settle`: each layer over the paint (CM3's dirt and wear, CM9's stickers, CM11's
 // marks) already takes its own cover out of it.
-fn ag_cp_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, a: AgAgent, local: vec3<f32>, nb: vec3<f32>, d: AgCarD, cov: f32) {
+fn ag_cp_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, a: AgAgent, local: vec3<f32>, nb: vec3<f32>, d: AgCarD, cov: f32, film: f32, coated: bool) {
     let c = saturate(cov);
     let share = c * AG_CP_FLAKE_SHARE;
     lk_cp_on = true;
-    lk_cp_flake = vec2<f32>(share / AG_CP_FLAKE_ALBEDO, 1.0 - share);
+    // car-paint.json: the flakes return the paint's colour, and the lacquer takes its own
+    // share (agents_car_paint.rs COAT). AG_CAR_BASE_COAT (car-finishes.json) also stands for
+    // that lacquer, so give it back on flake paint that had it (`coated`).
+    let back = select(1.0, 1.0 / mix(1.0, AG_CAR_BASE_COAT, c), coated);
+    lk_cp_flake = vec2<f32>(share / AG_CP_FLAKE_ALBEDO, 1.0 - share) * back;
     (*g).s.metal = 1.0;
-    (*g).s.rough = max((*g).s.rough, ag_car_aa(AG_CP_FLAKE_ROUGH, d.dn));
+    // the flakes' own lobe: only the film of grime over them (`film`) and a solid colour keep the finish's roughness
+    let flaked = ag_car_aa(AG_CP_FLAKE_ROUGH, d.dn);
+    (*g).s.rough = mix(flaked, max((*g).s.rough, flaked), max(film, 1.0 - c));
     lk_cp_spark = vec4<f32>(d.px, AG_CP_FLAKE_DENSITY * c, AG_CP_FLAKE_SLOPE, AG_CP_GLINT_PX);
     lk_cp_pos = local;
     lk_cp_gain = AG_CP_GLINT_GAIN;
@@ -4756,9 +5907,215 @@ fn ag_cp_settle(g: ptr<function, AgSurf>) {
     lk_cp_flake = select(lk_cp_flake, vec2<f32>(lk_cp_flake.x * left, 1.0 - (1.0 - lk_cp_flake.y) * left), part);
     lk_cp_spark.y = lk_cp_spark.y * left;
     lk_cp_bare = AG_CP_BARE_F0 * (1.0 - left);
+    // the flakes nearest the lacquer show their metal's own grey (AG_CP_FLAKE_PALE of the lobe), the rest the paint's colour
+    let pale = AG_CP_FLAKE_PALE * max((*g).s.albedo.x, max((*g).s.albedo.y, (*g).s.albedo.z)) * lk_cp_flake.x;
+    lk_cp_flake.x = lk_cp_flake.x * (1.0 - AG_CP_FLAKE_PALE);
     // the flakes' part of the base's F0: what the glints scale
-    let y = dot((*g).s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)) * lk_cp_flake.x;
+    let y = dot((*g).s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)) * lk_cp_flake.x + pale;
     lk_cp_part = y / max(y + lk_cp_bare, 1e-6);
+    lk_cp_bare = lk_cp_bare + pale;
+}
+// sf:end
+
+// sf:CAR_DAY_GLASS|SEATED_LIGHT+
+// ---- (`--car-day-glass`, `--seated-light`) The light in a cabin, one source for its parts and for
+// those seated in it. Nothing here reads the cars' own data: the people's module keeps it.
+// A cabin's surfaces see this share of the street and sky (car-glass.json car-glass/cabin/light),
+// each part of it through a pane, and look the same at every level of detail.
+const AG_CG_OPEN_SHARE: f32 = 0.23;
+// The mean reflectance of a cabin's surfaces (car-glass.json car-glass/cabin/bounce), and of the
+// glass seen from inside: its two faces' 0.04 each with what bounces between, 2 x 0.04 / 1.04.
+const AG_CG_CABIN_RHO: f32 = 0.14;
+const AG_CG_GLASS_INNER: f32 = 0.077;
+// A driver's hands' and chest's own open share, under the windscreen (a sedan's wheel).
+const AG_CG_SEAT_OPEN: f32 = 0.3;
+// How many times its bounced light a cabin shows to one seated in it (car-glass/cabin/light seat_fill).
+const AG_CG_SEAT_FILL: f32 = 16.0;
+// How much of what the windows give a cabin's surfaces it shows at least (car-glass/cabin/light seat_sky).
+const AG_CG_SEAT_SKY: f32 = 1.0;
+// How many times its other light, the sun's own aside, by day (car-glass/cabin/light seat_lift).
+const AG_CG_SEAT_LIFT: f32 = 2.2;
+// The isotropic share of the cabin's bounce on one seated, in bounced lights (`ag_dg_bounce`): the
+// light that has a direction is `ag_dg_openings`'.
+const AG_DG_PERSON_FILL: f32 = 3.0;
+// How many times the sky's and street's light on one seated by day, as `AG_CG_SEAT_LIFT` for the
+// cabin round them: hands about 100 of 255 beside a sunlit road on the same press picture.
+const AG_DG_PERSON_LIFT: f32 = 1.7;
+// The sun's roof over one seated, above the car's ground, m.
+const AG_DG_SEAT_ROOF: f32 = 1.8;
+// The light-through of the glass the seated one's light comes in by: the front's (`AG_CG_T_FRONT`,
+// the cars' own, which the people's module does not have).
+const AG_DG_SEAT_T: f32 = 0.75;
+
+// The light on a part of a car by a window, for `t` the light-through of the glass there: x what
+// all of its light is scaled by, y the share `ag_dg_direct` adds back, z how much of it is in the
+// cabin. Sky, street and lamps alike
+// reach a cabin only through the share of its view the windows leave open (the lamps' light has no
+// roof in its way otherwise), so nothing here knows whether it is day, night or a garage.
+// `marked`: inside the cabin. The back of an outer panel (`turned`) is lit by its street side's
+// normal, and lacquer (`lacquered`) mirrors a sky no shadow holds back: neither gets the sun back.
+fn ag_dg_cabin(marked: bool, turned: f32, lacquered: bool, t: f32) -> vec3<f32> {
+    let part = select(0.0, 1.0, marked);
+    let shell = max(turned, select(0.0, part, lacquered));
+    let within = max(part, shell);
+    return vec3<f32>(mix(1.0, AG_CG_OPEN_SHARE * t, within), (1.0 - AG_CG_OPEN_SHARE) * t * part * (1.0 - shell), within);
+}
+
+// `ag_dg_cabin`'s scale and sun share (`lit` x, y) for a part whose own open share is `open`:
+// the sun still comes back whole where its shadow lets it in.
+fn ag_dg_at(lit: vec2<f32>, within: f32, open: f32) -> vec2<f32> {
+    return vec2<f32>(lit.x * mix(1.0, open / AG_CG_OPEN_SHARE, within), lit.y * (1.0 - open) / (1.0 - AG_CG_OPEN_SHARE));
+}
+
+// One seated: x of all the light, y of the sun's own that is added back.
+fn ag_dg_seat() -> vec2<f32> {
+    let cabin = ag_dg_cabin(true, 0.0, false, AG_DG_SEAT_T);
+    return ag_dg_at(cabin.xy, cabin.z, AG_CG_SEAT_OPEN);
+}
+
+// The sun's own light on a surface after `look_light` (its shadow as found there), and the
+// surface's own glow, of `lit`, all of its light; `kept` what is left of both on the way out.
+fn ag_dg_direct(g: AgSurf, lit: vec3<f32>, kept: vec3<f32>) -> vec3<f32> {
+    // (the surface itself turned to the sun: grain on one that is not, or that it only grazes, took
+    // stray texels of the shadow as white specks)
+    let faces = smoothstep(0.02, 0.28, dot(g.ng, look.key_dir.xyz));
+    let sun = g.s.albedo * (1.0 - g.s.metal) / LK_PI * look.key.xyz * (lk_key_vis * faces * max(dot(g.s.n, look.key_dir.xyz), 0.0));
+    return min((sun + g.m.emissive.rgb) * kept, max(lit, vec3<f32>(0.0)));
+}
+
+// The light that bounced at least once inside the cabin, spread over all of it as an average: the
+// split flux method for daylight in rooms (Hopkinson, Petherbridge and Longmore, Daylighting, 1966),
+// E = flux let in x rho / (surface area x (1 - mean reflectance)). The windows are the share
+// AG_CG_OPEN_SHARE of the surface, so the flux over the area is `mine` (that share times the glass)
+// times the light on the windows: the sky and street on a standing pane, and a quarter of the sun
+// (a convex body shows any direction a quarter of its surface on average, Cauchy), where the sun
+// reaches the point `roof` over the car. One shadow read, no ray. Night keeps only the night's own
+// sky and moon.
+fn ag_dg_bounce(g: AgSurf, roof: vec3<f32>, mine: f32) -> vec3<f32> {
+    var sky = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, 0.5) + look.ambient.xyz + lk_sh(vec3<f32>(1.0, 0.0, 0.0)) * mix(look.ambient.w, 1.0, lk_phys());
+// sf:CAR_DAY_GLASS&ENCLOSED_LIGHT|SEATED_LIGHT&ENCLOSED_LIGHT+
+    sky = sky * lk_outdoor_visibility;
+// sf:CAR_DAY_GLASS|SEATED_LIGHT+
+    let sun = look.key.xyz * (0.25 * lk_shadow_tent(roof, vec3<f32>(0.0, 1.0, 0.0)));
+    let mean = (1.0 - AG_CG_OPEN_SHARE) * AG_CG_CABIN_RHO + AG_CG_OPEN_SHARE * AG_CG_GLASS_INNER;
+    let e = (max(sky, vec3<f32>(0.0)) + sun) * (mine * AG_CG_CABIN_RHO / (1.0 - mean));
+    return g.s.albedo * (1.0 - g.s.metal) / LK_PI * e * g.s.ao;
+}
+
+// How many times its bounced light a surface of open share `open` shows from the seat: more on what
+// faces up and lies under the windows, less in the footwells and on the lining.
+fn ag_dg_seat_fill(g: AgSurf, open: f32) -> f32 {
+    return 1.0 + AG_CG_SEAT_FILL * (0.75 + 0.25 * g.n.y) * clamp(open / 0.16, 0.35, 1.4);
+}
+
+// What one opening of the cabin gives a surface facing `n` (car space): the sky and street seen
+// through it, toward `d` (car space, unit), taking `share` of the view from the driver's place.
+fn ag_dg_opening(rot: vec4<f32>, n: vec3<f32>, d: vec3<f32>, share: f32) -> vec3<f32> {
+    let w = ag_rotate(rot, d);
+    let seen = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, smoothstep(-0.25, 0.35, w.y)) + look.ambient.xyz + lk_sh(w) * mix(look.ambient.w, 1.0, lk_phys());
+    return max(seen, vec3<f32>(0.0)) * (share * clamp((dot(n, d) + 0.15) / 1.15, 0.0, 1.0));
+}
+
+// The sky and street on someone seated, by where they come from (car space: +x the driver's
+// window, +z the windscreen): windscreen, the side window at hand, the far one, the rear, and
+// what bounces up off lap, seat and dash, warm and dim. The roof and the doors under the glass
+// give nothing, so a hand has a lit side and a shaded one.
+fn ag_dg_openings(g: AgSurf, rot: vec4<f32>) -> vec3<f32> {
+    let n = ag_rotate(vec4<f32>(-rot.xyz, rot.w), g.s.n);
+    var e = ag_dg_opening(rot, n, vec3<f32>(0.0, 0.447, 0.894), 0.30);
+    e += ag_dg_opening(rot, n, vec3<f32>(0.958, 0.287, 0.0), 0.16);
+    e += ag_dg_opening(rot, n, vec3<f32>(-0.920, 0.380, 0.092), 0.05);
+    e += ag_dg_opening(rot, n, vec3<f32>(0.0, 0.341, -0.940), 0.03);
+    e += max(look.hemi_ground.xyz + look.ambient.xyz, vec3<f32>(0.0)) * vec3<f32>(1.15, 1.0, 0.85) * (0.04 * (0.5 - 0.5 * n.y));
+// sf:CAR_DAY_GLASS&ENCLOSED_LIGHT|SEATED_LIGHT&ENCLOSED_LIGHT+
+    e = e * lk_outdoor_visibility;
+// sf:CAR_DAY_GLASS|SEATED_LIGHT+
+    return g.s.albedo * (1.0 - g.s.metal) / LK_PI * e * g.s.ao;
+}
+
+// Cloth and skin on someone seated, seen near: the outfit's own colour and normal map stay. Cloth
+// gets a weave (3 mm), creases (4 cm) with their shade and a little dye unevenness; skin gets
+// pores (2 mm), the blotches of blood under it (2 cm) and a broken shine. All from the bind
+// pose's place (metres), so it rides the body and never swims. `px` the pixel's size on it (m):
+// the fine part fades out before it would shimmer.
+fn ag_dg_noise(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let k = vec3<f32>(127.1, 311.7, 74.7);
+    let at = dot(i, k);
+    let a = fract(sin(vec4<f32>(at, at + k.x, at + k.y, at + k.x + k.y)) * 43758.547);
+    let b = fract(sin(vec4<f32>(at, at + k.x, at + k.y, at + k.x + k.y) + vec4<f32>(k.z)) * 43758.547);
+    let c = mix(a, b, u.z);
+    return mix(mix(c.x, c.y, u.x), mix(c.z, c.w, u.x), u.y);
+}
+
+// `n` tilted by the slope of the noise at `q`, `height` strong.
+fn ag_dg_bumped(n: vec3<f32>, q: vec3<f32>, height: f32) -> vec3<f32> {
+    let h = ag_dg_noise(q);
+    let slope = vec2<f32>(ag_dg_noise(q + vec3<f32>(0.25, 0.0, 0.25)) - h, ag_dg_noise(q + vec3<f32>(0.0, 0.25, 0.0)) - h);
+    let t = normalize(cross(n, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1e-4, 0.0, 0.0));
+    return normalize(n - (t * slope.x + cross(n, t) * slope.y) * height);
+}
+
+fn ag_dg_cloth(g: AgSurf, local: vec3<f32>, px: f32) -> AgSurf {
+    var out = g;
+    let fine = 1.0 - smoothstep(0.0006, 0.0015, px);
+    let m = vec2<f32>(local.x + 0.7 * local.z, local.y) * (6.2831853 / 0.003);
+    let w = sin(m);
+    let weave = cos(m) * (0.18 * fine);
+    // creases lie across the sleeve more than along it
+    let q = local * vec3<f32>(24.0, 36.0, 24.0);
+    let n = ag_dg_bumped(g.s.n, q, 1.4);
+    let t = normalize(cross(n, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1e-4, 0.0, 0.0));
+    out.s.n = normalize(n - t * weave.x - cross(n, t) * weave.y);
+    out.s.albedo = g.s.albedo * (1.0 + 0.09 * w.x * w.y * fine + 0.14 * (ag_dg_noise(local * 210.0) - 0.5) * fine);
+    out.s.ao = g.s.ao * mix(0.72, 1.0, smoothstep(0.15, 0.65, ag_dg_noise(q)));
+    return out;
+}
+
+fn ag_dg_skin(g: AgSurf, local: vec3<f32>, px: f32) -> AgSurf {
+    var out = g;
+    let fine = 1.0 - smoothstep(0.0008, 0.002, px);
+    let pore = ag_dg_noise(local * 520.0) - 0.5;
+    let blotch = ag_dg_noise(local * 55.0) - 0.5;
+    let mottle = ag_dg_noise(local * 160.0) - 0.5;
+    // the same every way: a stretched noise here reads as knitting
+    out.s.n = ag_dg_bumped(ag_dg_bumped(g.s.n, local * 520.0, 0.35 * fine), local * 230.0, 0.12 * fine);
+    out.s.albedo = g.s.albedo * (vec3<f32>(1.0) + blotch * vec3<f32>(0.16, -0.06, -0.08) + mottle * vec3<f32>(0.05, -0.04, -0.03) + vec3<f32>(0.08 * pore * fine));
+    out.s.rough = clamp(g.s.rough - 0.1 + pore * 0.18 * fine + blotch * 0.08, 0.3, 0.9);
+    out.s.ao = g.s.ao * (1.0 + 0.16 * min(pore, 0.0) * fine);
+    return out;
+}
+
+// The hand's own marks, carried as a vertex's place in its swatch (hand_marks.rs): a nail with
+// its darker edge, else the redder skin in the folds and the paler, drier skin on the knuckles.
+fn ag_dg_hand(g: AgSurf, skin: AgSurf, uv: vec2<f32>) -> AgSurf {
+    let at = clamp((fract(uv * 64.0) * 4.0 - vec2<f32>(1.0)) * 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+    // (the plate is smoother than any skin: no pores on it)
+    if (g.s.rough < 0.45) {
+        var nail = g;
+        nail.s.albedo = g.s.albedo * mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.47, 0.45), smoothstep(0.4, 1.0, at.y));
+        return nail;
+    }
+    var out = skin;
+    out.s.albedo = skin.s.albedo * mix(vec3<f32>(1.0), vec3<f32>(0.85, 0.68, 0.66), at.x) * mix(vec3<f32>(1.0), vec3<f32>(1.1, 1.05, 1.02), at.y);
+    out.s.rough = clamp(skin.s.rough + 0.14 * at.y, 0.3, 0.9);
+    out.s.ao = skin.s.ao * (1.0 - 0.18 * at.x);
+    return out;
+}
+
+// What someone seated gives back, `c` their light as `look_light` left it, `share` (`ag_dg_seat`)
+// the windows' and `rot` the car's. By day their light from the sky and street comes through the
+// openings by direction (`ag_dg_openings`), by night it is what the city's lamps gave through the
+// windows; then the sun where its shadow lets it in and a little of the bounce inside.
+fn ag_dg_person(g: AgSurf, c: vec3<f32>, roof: vec3<f32>, share: vec2<f32>, rot: vec4<f32>) -> vec3<f32> {
+    let fog = look.fog_color.xyz * lk_fog_out;
+    let kept = vec3<f32>(1.0 - lk_fog_out);
+    let lit = c - fog;
+    let windows = mix(lit * share.x, ag_dg_openings(g, rot) * kept * AG_DG_PERSON_LIFT, smoothstep(-0.05, 0.12, look.sun.y));
+    let bounce = ag_dg_bounce(g, roof, share.x * AG_CG_OPEN_SHARE / AG_CG_SEAT_OPEN) * kept * AG_DG_PERSON_FILL;
+    return fog + ag_dg_direct(g, lit, vec3<f32>(1.0 - lk_fog_out)) * share.y + windows + bounce;
 }
 // sf:end
 
@@ -4782,6 +6139,7 @@ const AG_CG_PRIVACY_SHARE: f32 = 0.65;
 const AG_CG_T_PRIVACY: vec2<f32> = vec2<f32>(0.16, 0.29);
 const AG_CG_FILM_SHARE: f32 = 0.12;
 const AG_CG_T_FILM: f32 = 0.32;
+const AG_CG_T_BUS: f32 = 0.55;
 const AG_CG_MPV_TOP: f32 = 1.5;
 const AG_CG_BUS_TOP: f32 = 2.5;
 const AG_CG_SIDE_NX: f32 = 0.6;
@@ -4795,15 +6153,35 @@ fn ag_cg_frame(model: u32) -> vec4<f32> {
     return textureLoad(ag_cg_frames, vec2<u32>(model % 256u, model / 256u), 0);
 }
 
+// Whether the camera is in this car: between its wheels, under the top of its glass, behind the
+// windscreen's foot and ahead of the rear axle (a bus's rear seats: as far back as its front).
+fn ag_cg_eye_inside(a: AgAgent) -> bool {
+    let md = ag_models[a.model];
+    let fr = ag_cg_frame(a.model);
+    let e = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), look.cam_pos.xyz - a.pos) / a.scale;
+    return (abs(e.x) < 0.5 * abs(md.wheel[0].x - md.wheel[1].x)) & (e.y > 0.0) & (e.y < fr.y)
+        & (e.z < fr.w) & (e.z > min(2.0 * md.center.z - fr.w, md.wheel[2].z));
+}
+
+// How near the camera is to this car's cabin: 1 in it and within 0.7 m of it, 0 from 1.5 m.
+fn ag_cg_eye_near(a: AgAgent) -> f32 {
+    let md = ag_models[a.model];
+    let fr = ag_cg_frame(a.model);
+    let e = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), look.cam_pos.xyz - a.pos) / a.scale;
+    let lo = vec3<f32>(-0.5 * abs(md.wheel[0].x - md.wheel[1].x), 0.0, min(2.0 * md.center.z - fr.w, md.wheel[2].z));
+    let hi = vec3<f32>(-lo.x, fr.y, fr.w);
+    return 1.0 - smoothstep(0.7, 1.5, length(max(max(lo - e, e - hi), vec3<f32>(0.0))));
+}
+
 // The car's glass behind its front doors, head-on: privacy glass on a multipurpose vehicle
-// by the records' share (each such car its own value between the meters' two), else film
-// by its share (not on a bus), else clear. `hs`: the car's own numbers (`ag_car_prepare`).
+// by the records' share (each such car its own value between the meters' two), a bus's own
+// tint, else film by its share, else clear. `hs`: the car's own numbers (`ag_car_prepare`).
 fn ag_cg_behind(fr: vec4<f32>, hs: vec2<f32>) -> f32 {
     let mpv = fr.y > AG_CG_MPV_TOP && fr.y <= AG_CG_BUS_TOP;
     // (selects, no branch: `ag_cp_settle`)
     let private_glass = mpv & (st_hash(hs + vec2<f32>(23.1, 7.9)) < AG_CG_PRIVACY_SHARE);
     let filmed = (fr.y <= AG_CG_BUS_TOP) & (st_hash(hs + vec2<f32>(5.7, 31.3)) < AG_CG_FILM_SHARE);
-    let film = select(AG_CG_T_REAR, AG_CG_T_FILM, filmed);
+    let film = select(select(AG_CG_T_REAR, AG_CG_T_FILM, filmed), AG_CG_T_BUS, fr.y > AG_CG_BUS_TOP);
     return select(film, mix(AG_CG_T_PRIVACY.x, AG_CG_T_PRIVACY.y, st_hash(hs + vec2<f32>(17.3, 2.9))), private_glass);
 }
 
@@ -4897,36 +6275,168 @@ fn ag_cg_pane(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, a: A
 // sf:CAR_DAY_GLASS+
 // ---- (`--car-day-glass`) The windows by day. A cabin is lit only by what comes in through its
 // glass, and is seen through the glass again: that is why a car's windows look dark, not black
-// glass. Its surfaces see this share of the street and sky (car-glass.json car-glass/cabin/light),
-// each part of it through a pane, and look the same at every level of detail.
-const AG_CG_OPEN_SHARE: f32 = 0.23;
+// glass (its share of the street and sky: `AG_CG_OPEN_SHARE`, above).
 
 // How much of a window's daylight open-sky mix (`ag_shade_all`) is left: 1 where no ray was
 // traced for this pixel or it met nothing, 0 where its colour is what the ray saw
 // (agents_rt_glass.wgsl `ag_rt_pane`).
 var<private> ag_dg_open: f32 = 1.0;
 
+// A mirror's glass (`VehicleMirror`): its place in automotive.rs `SLOTS`, plus one as
+// `surface_code` packs it; car mirrors give back some 80 % (silvered, estimate; US FMVSS 111
+// asks 35 % at least).
+const AG_SLOT_MIRROR: u32 = 20u;
+const AG_MIRROR_R: f32 = 0.8;
+const AG_MIRROR_ROUGH: f32 = 0.02;
+// A cabin mirror: the least a car's mirror may reflect (car-glass/cabin/mirror).
+const AG_CG_MIRROR_R: f32 = 0.35;
+
 // The share of the sun's own light, and of a part's own glow, that a surface in a cabin gets back
 // after its light was scaled (`ag_dg_cabin` y): the sun's shadow already says where it reaches in.
 var<private> ag_dg_sun: f32 = 0.0;
+// This cabin surface's own open share (`ag_dg_windows`), and a driver's hands' and chest's, under
+// the windscreen (the same windows at a sedan's wheel).
+// (0: none was measured for this pixel, the record's share holds; a live record cannot start a variable)
+var<private> ag_dg_vis: f32 = 0.0;
+// How much of this surface is in a cabin (`ag_dg_cabin` z): there the traced passes change nothing.
+var<private> ag_dg_in: f32 = 0.0;
+// What a mirror's silvered glass gives back (0: not one). The traced passes get all of it: the
+// raster's guess at what stands in the way took three quarters, and the ray itself finds that.
+var<private> ag_silver: vec3<f32> = vec3<f32>(0.0);
 
-// The light on a part of a car by a window, for `t` the light-through of the glass there: x what
-// all of its light is scaled by, y the share `ag_dg_direct` adds back. Sky, street and lamps alike
-// reach a cabin only through the share of its view the windows leave open (the lamps' light has no
-// roof in its way otherwise), so nothing here knows whether it is day, night or a garage.
-// `marked`: inside the cabin. The back of an outer panel (`turned`) is lit by its street side's
-// normal, and lacquer (`lacquered`) mirrors a sky no shadow holds back: neither gets the sun back.
-fn ag_dg_cabin(marked: bool, turned: f32, lacquered: bool, t: f32) -> vec2<f32> {
-    let part = select(0.0, 1.0, marked);
-    let shell = max(turned, select(0.0, part, lacquered));
-    return vec2<f32>(mix(1.0, AG_CG_OPEN_SHARE * t, max(part, shell)), (1.0 - AG_CG_OPEN_SHARE) * t * part * (1.0 - shell));
+// (`--car-day-glass`) What one window gives a cabin point: a patch of area `area` at `c`, facing
+// `w` out of the car, as a disk's form factor (cos at both ends over pi d^2 + area: 1 up against
+// it), times the light seen through it, the sky above the eye line and the street below.
+fn ag_dg_pane_light(p: vec3<f32>, n: vec3<f32>, c: vec3<f32>, w: vec3<f32>, area: f32, sky: f32, ground: f32) -> f32 {
+    let d = c - p;
+    let l = d * inverseSqrt(max(dot(d, d), 1e-6));
+    return area * max(dot(n, l), 0.0) * max(dot(w, l), 0.0) / (3.14159 * dot(d, d) + area) * mix(ground, sky, smoothstep(-0.2, 0.3, l.y));
 }
 
-// The sun's own light on a surface after `look_light` (its shadow as found there), and the
-// surface's own glow, of `lit`, all of its light; `kept` what is left of both on the way out.
-fn ag_dg_direct(g: AgSurf, lit: vec3<f32>, kept: vec3<f32>) -> vec3<f32> {
-    let sun = g.s.albedo * (1.0 - g.s.metal) / LK_PI * look.key.xyz * (lk_key_vis * max(dot(g.s.n, look.key_dir.xyz), 0.0));
-    return min((sun + g.m.emissive.rgb) * kept, max(lit, vec3<f32>(0.0)));
+// The light a part of a cabin takes through the windows from where it is and the way it faces, as
+// a share of what it would take outdoors (in place of the one AG_CG_OPEN_SHARE for all of the
+// cabin: the dash top under the windscreen sees about twice it, a footwell a tenth). The body's
+// windows from its glass's frame (`fr` y top, w windscreen foot), its track and its middle: the
+// windscreen raked 60 degrees, the side and rear windows upright, from a belt line at half the
+// glass's top and 0.26 m (cars 0.95 m); under the belt the dash and the doors hide most of them.
+fn ag_dg_windows(p: vec3<f32>, n: vec3<f32>, model: u32) -> f32 {
+    let md = ag_models[model];
+    let fr = ag_cg_frame(model);
+    let hw = 0.5 * abs(md.wheel[0].x - md.wheel[1].x);
+    // (a bus: its frame's top is its signs' glass; the passengers' windows run from 0.48 to 0.8 of it,
+    // one long row, over an open floor)
+    let bus = fr.y > AG_CG_BUS_TOP;
+    let belt = select(0.5 * fr.y + 0.26, 0.48 * fr.y, bus);
+    let h = max(select(fr.y, 0.8 * fr.y, bus) - belt, 0.2);
+    let row = select(1.2, 3.0, bus);
+    let rear = min(2.0 * md.center.z - fr.w, md.wheel[2].z);
+    let sky_c = look.hemi_sky.xyz + look.ambient.xyz;
+    let ground_c = look.hemi_ground.xyz + look.ambient.xyz;
+    let sky = max(dot(sky_c, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5);
+    let ground = max(dot(ground_c, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0);
+    let cx = clamp(p.x, -0.5 * hw, 0.5 * hw);
+    var e = ag_dg_pane_light(p, n, vec3<f32>(cx, belt + 0.5 * h, fr.w - 0.87 * h), vec3<f32>(0.0, 0.866, 0.5), 3.4 * hw * h, sky, ground);
+    let z = clamp(p.z, rear + 0.3, max(fr.w - 1.5 * h, rear + 0.3));
+    let y = belt + 0.45 * h;
+    e += ag_dg_pane_light(p, n, vec3<f32>(0.93 * hw, y, z), vec3<f32>(0.95, 0.31, 0.0), row * h, sky, ground);
+    e += ag_dg_pane_light(p, n, vec3<f32>(-0.93 * hw, y, z), vec3<f32>(-0.95, 0.31, 0.0), row * h, sky, ground);
+    e += ag_dg_pane_light(p, n, vec3<f32>(cx, belt + 0.6 * h, rear + 0.3), vec3<f32>(0.0, 0.6, -0.8), 1.8 * hw * h, sky, ground);
+    let low = mix(select(0.15, 0.55, bus), 1.0, smoothstep(belt - 0.6, belt - 0.05, p.y));
+    // (0.8: the patches' overlap and the seats and pillars left out; with it the mean over the dash,
+    // wheel, door, seat, headliner and footwell is the 0.23 the rays measured over the fleet)
+    return clamp(0.8 * e * low / max(mix(ground, sky, 0.5 * n.y + 0.5), 1e-5), 0.02, 0.55);
+}
+
+// sf:CAR_DAY_GLASS&SEATED_LIGHT+
+// How much of what a point of the cabin mirrors toward `r` (car space, unit) leaves by the
+// windscreen or a side window, over the width of its roughness's lobe: the windows of
+// `ag_dg_windows`, as planes.
+fn ag_dg_leaves(p: vec3<f32>, r: vec3<f32>, rough: f32, model: u32) -> f32 {
+    let md = ag_models[model];
+    let fr = ag_cg_frame(model);
+    let hw = 0.5 * abs(md.wheel[0].x - md.wheel[1].x);
+    let belt = select(0.5 * fr.y + 0.26, 0.48 * fr.y, fr.y > AG_CG_BUS_TOP);
+    let h = max(select(fr.y, 0.8 * fr.y, fr.y > AG_CG_BUS_TOP) - belt, 0.2);
+    let rear = min(2.0 * md.center.z - fr.w, md.wheel[2].z);
+    // the windscreen, raked 60 degrees from its foot
+    let w = vec3<f32>(0.0, 0.866, 0.5);
+    let t = max(dot(vec3<f32>(0.0, belt, fr.w) - p, w), 0.0) / max(dot(r, w), 0.02);
+    let q = p + r * t;
+    let s = 0.04 + 0.5 * rough * t;
+    let front = smoothstep(-s, s, 0.9 * hw - abs(q.x)) * smoothstep(-s, s, q.y - belt + 0.04) * smoothstep(-s, s, belt + h - q.y) * step(0.02, dot(r, w));
+    // the window on the side it goes to
+    let ts = max(0.93 * hw - p.x * sign(r.x), 0.0) / max(abs(r.x), 0.02);
+    let qs = p + r * ts;
+    let ss = 0.04 + 0.5 * rough * ts;
+    let side = smoothstep(-ss, ss, qs.y - belt) * smoothstep(-ss, ss, belt + 0.9 * h - qs.y) * smoothstep(-ss, ss, qs.z - rear) * smoothstep(-ss, ss, fr.w - 0.5 * h - qs.z) * step(0.02, abs(r.x));
+    // (under the belt the dash and the doors stand in the way, as in `ag_dg_windows`)
+    return min(front + side, 1.0) * mix(0.15, 1.0, smoothstep(belt - 0.6, belt - 0.05, p.y));
+}
+
+// (car-glass/cabin/light seat_sky) What the windows give a surface of the cabin at `p` (car space),
+// from the windows themselves. `look_light` holds the car's roof against it as occlusion and
+// `ag_dg_cabin` once more, which left a dash in a tree's shade a tenth of any photographed. Matte:
+// the light outdoors on a face turned so, over its share `vis` (`ag_dg_windows`). Sheen: what it
+// mirrors where that leaves through glass, most of what a black dash shows at a driver's low angle.
+fn ag_dg_through(g: AgSurf, p: vec3<f32>, vis: f32, a: AgAgent) -> vec3<f32> {
+    let sh = mix(look.ambient.w, 1.0, lk_phys());
+    let on = max(mix(look.hemi_ground.xyz, look.hemi_sky.xyz, 0.5 * g.s.n.y + 0.5) + look.ambient.xyz + lk_sh(g.s.n) * sh, vec3<f32>(0.0));
+    let r = reflect(-g.v, g.s.n);
+    let seen = max(mix(look.hemi_ground.xyz, look.hemi_sky.xyz, smoothstep(-0.25, 0.35, r.y)) + look.ambient.xyz + lk_sh(r) * sh, vec3<f32>(0.0));
+    let out = ag_dg_leaves(p, ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), r), g.s.rough, a.model);
+    let f = lk_dfg(max(dot(g.s.n, g.v), 0.05), g.s.rough);
+    let sheen = (mix(vec3<f32>(0.04), g.s.albedo, g.s.metal) * f.x + f.y) * out;
+    var e = (g.s.albedo * (1.0 - g.s.metal) * on * vis + sheen * seen) * (AG_DG_SEAT_T * g.s.ao / LK_PI);
+// sf:CAR_DAY_GLASS&SEATED_LIGHT&ENCLOSED_LIGHT+
+    e = e * lk_outdoor_visibility;
+// sf:CAR_DAY_GLASS&SEATED_LIGHT+
+    return e;
+}
+
+// sf:CAR_DAY_GLASS+
+// The dials' and screens' own light at night on what is round them, frame units: a cluster
+// behind the wheel and a centre screen (their levels below), over the square of the way (`skyu.spare`: units per lux, lamps lit).
+// Something of this car stands open (eo-agents occupants/openings.rs: the clip's top bits).
+fn ag_leaf_open(a: AgAgent) -> bool {
+    return (a.clip >> 28u) != 0u;
+}
+
+// In the engine bay ahead of the windscreen's foot or in the boot behind the rear one, between
+// the floor pan and the lids.
+fn ag_under_lid(p: vec3<f32>, model: u32) -> bool {
+    let md = ag_models[model];
+    let fr = ag_cg_frame(model);
+    let hw = 0.5 * abs(md.wheel[0].x - md.wheel[1].x);
+    let rear = min(2.0 * md.center.z - fr.w, md.wheel[2].z);
+    return (abs(p.x) < hw) & (p.y > 0.3) & (p.y < 0.5 * fr.y + 0.3) & ((p.z > fr.w - 0.15) | (p.z < rear));
+}
+
+// What an open door adds to the share of the sky and street a part near the body's side takes:
+// a doorway is about as wide again as the window over it, seen from the sill and the seats.
+fn ag_dg_doorway(p: vec3<f32>, model: u32) -> f32 {
+    let md = ag_models[model];
+    let hw = 0.5 * abs(md.wheel[0].x - md.wheel[1].x);
+    return 0.2 * smoothstep(0.35, 0.95, abs(p.x) / max(hw, 0.1));
+}
+
+fn ag_dg_dials(p: vec3<f32>, model: u32) -> vec3<f32> {
+    let fr = ag_cg_frame(model);
+    let belt = 0.5 * fr.y + 0.26;
+    let a = p - vec3<f32>(0.37, belt - 0.08, fr.w - 0.45);
+    let b = p - vec3<f32>(0.0, belt - 0.12, fr.w - 0.5);
+    // (the displays' own night levels, car_screen.wgsl: numerals 30 cd/m2 over 0.003 m2 of
+    // ink, about 0.075 cd; the screen 20 cd/m2 over 0.03 m2, 0.6 cd)
+    let lux = 0.075 / (dot(a, a) + 0.03) + 0.6 / (dot(b, b) + 0.06);
+    return vec3<f32>(0.85, 0.97, 1.15) * (lux * dot(skyu.spare.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)));
+}
+
+// What the traced passes may take out of a surface scaled by `cg`, and put theirs in for: nothing
+// of what is in a cabin. The windows are solid to their rays, which find a sealed box in there and
+// would put its dark in place of what the windows let in. The sun's own share stays whole.
+fn ag_dg_traced(cg: f32) -> f32 {
+    let mine = select(0.0, cg - (1.0 - ag_dg_in), ag_dg_in > 0.0);
+    ag_dg_sun = ag_dg_sun + mine;
+    return cg - mine;
 }
 
 // How much of the open sky the daylight glass still mixes in, for `day` the day's share.
@@ -4977,7 +6487,7 @@ fn ag_dg_bore(g: ptr<function, AgSurf>, in: AgOut) -> f32 {
     let interior = role == AG_ROLE_INTERIOR;
     let shell = paint | (role == AG_ROLE_LIVERY) | (role == 0u) | (role == AG_ROLE_TRIM);
     let inside = ag_dg_cabin(interior | (shell & (in.glass_pane == 8u)), 0.0, false, ag_cg_cabin(fr, hs, in.local.z)).x;
-    let seated = (kind == AG_PERSON) & (a.clip == AG_CABIN_CLIP);
+    let seated = (kind == AG_PERSON) & ag_in_car(a);
     return select(select(select(1.0, inside, car), AG_CG_OPEN_SHARE * AG_CG_T_FRONT, seated), mirrored, window);
 }
 
@@ -5009,7 +6519,7 @@ fn ag_cf_light(c: vec4<f32>, k: AgCar, world: vec3<f32>, local: vec3<f32>, g: Ag
     var o = c;
     if (k.fx.y > 0.0) {
         let ff = look.fog_color.xyz * ag_car_fog(world, g.m);
-        o = vec4<f32>((o.rgb - ff) * AG_CF_CABIN + ff, o.a);
+        o = vec4<f32>((o.rgb - ff) * ag_cf_cabin + ff, o.a);
     }
     let l = look.key_dir.xyz;
     if (k.fx.z > 0.0) {
@@ -5091,10 +6601,18 @@ fn ag_shade_bore_all(in: AgOut) -> vec4<f32> {
         let m_sig = ag_models[ag_agents[in.agent].model];
         if (m_sig.model_class == AG_VEHICLE) {
             g.m.emissive = vec4<f32>(g.m.emissive.rgb + ag_sig_emissive(g.n, in.local, in.agent), 0.0);
+// sf:CAR_SIGNALS&CAR_LAMP_MASTER+
+            g.m.emissive = vec4<f32>(g.m.emissive.rgb + ag_lm_warn(in.agent, materials[in.material].flags, in.local, g.v), 0.0);
+// sf:CAR_SIGNALS+
             let inc = ag_sig_incident(g.s.albedo, g.s.rough, g.n, in.local, in.agent, ag_fam_glass(g.m.flags));
             g.s.albedo = inc.rgb;
             g.s.rough = inc.a;
         }
+    }
+// sf:end
+// sf:!CAR_SIGNALS|!CAR_LAMP_MASTER+
+    if (ag_pipe_cars()) {
+        g.m.emissive = vec4<f32>(g.m.emissive.rgb + ag_warn_emit(in.agent, materials[in.material].flags, in.local.x), g.m.emissive.w);
     }
 // sf:end
     let d = f32(ag_agents[in.agent].flags >> AG_BORE_DEPTH_SHIFT) / AG_BORE_DEPTH_QUANT;
@@ -5347,12 +6865,69 @@ fn ag_door_notice(uv: vec2f, labels: vec4f) -> vec3f {
     return mix(paper,ink,ag_rail_words((uv-vec2f(.287,.526))/vec2f(.669,.298),labels.y));
 }
 
+/// (`--muni-lrv4`) What the textured car's named materials are made of: one row
+/// for each name of eo_agents::rail::lrv4 `LOOKS`, in its order. The model's
+/// file supplies no look. A part with a map (the sign sheet) takes its colour
+/// from the map, and no scan. Edit a row and reload this file to tune it in the
+/// running game. A row ends with its colour: the three numbers are sRGB 0 to
+/// 255, turned linear when the shader is built (exact from 11 up). The traced
+/// copy of the car reads lrv4 `PAINT`, which must say the same.
+struct AgRailLook {
+    family: f32, // the branch below: 3 metal (tool marks from metal 0.3 up), 7 paint under lacquer, 10 floor, 11 seat, 12 cabin panel, 0 plain
+    rough: f32,
+    metal: f32,
+    scan: i32,   // the engine's scanned surface laid over it, -1 for none
+    amount: f32, // how much of the scan shows
+    flecks: f32, // contrast of the floor's chips
+    colour: vec3f, // linear
+}
+const AG_RAIL_LOOKS: array<AgRailLook, 38> = array<AgRailLook, 38>(
+    AgRailLook(7., 0.34, 0., CC0_L_BLUE_METAL_PLATE, 0.105, 0., pow((vec3f(198., 201., 204.)+14.025)/269.025, vec3f(2.4))), // shell: body paint under lacquer
+    AgRailLook(7., 0.3, 0., CC0_L_BLUE_METAL_PLATE, 0.105, 0., pow((vec3f(196., 24., 34.)+14.025)/269.025, vec3f(2.4))), // red
+    AgRailLook(7., 0.4, 0., CC0_L_BLUE_METAL_PLATE, 0.105, 0., pow((vec3f(124., 130., 136.)+14.025)/269.025, vec3f(2.4))), // skirt
+    AgRailLook(7., 0.22, 0., CC0_L_BLUE_METAL_PLATE, 0.055, 0., pow((vec3f(18., 18., 20.)+14.025)/269.025, vec3f(2.4))), // mask: black gloss
+    AgRailLook(7., 0.35, 0., -1, 0., 0., pow((vec3f(132., 60., 38.)+14.025)/269.025, vec3f(2.4))), // insulator: glazed ceramic
+    AgRailLook(7., 0.3, 0., -1, 0., 0., pow((vec3f(232., 140., 24.)+14.025)/269.025, vec3f(2.4))), // amber: clear reflector plastic
+    AgRailLook(3., 0.38, 1., RAIL_METAL009, 0.21, 0., pow((vec3f(150., 148., 144.)+14.025)/269.025, vec3f(2.4))), // steel: bare metal with tool marks
+    AgRailLook(3., 0.22, 1., RAIL_METAL009, 0.1, 0., pow((vec3f(178., 176., 172.)+14.025)/269.025, vec3f(2.4))), // tread: polished by the rail
+    AgRailLook(3., 0.4, 1., RAIL_METAL009, 0.21, 0., pow((vec3f(170., 104., 66.)+14.025)/269.025, vec3f(2.4))), // copper
+    AgRailLook(3., 0.56, 0.5, RAIL_METAL009, 0.21, 0., pow((vec3f(148., 126., 88.)+14.025)/269.025, vec3f(2.4))), // brass
+    AgRailLook(3., 0.3, 1., RAIL_METAL009, 0.21, 0., pow((vec3f(188., 188., 186.)+14.025)/269.025, vec3f(2.4))), // stainless
+    AgRailLook(3., 0.32, 1., RAIL_METAL009, 0.15, 0., pow((vec3f(172., 173., 172.)+14.025)/269.025, vec3f(2.4))), // seatframe
+    AgRailLook(3., 0.6, 0.35, RAIL_METAL009, 0.21, 0., pow((vec3f(52., 54., 57.)+14.025)/269.025, vec3f(2.4))), // gear: anodised roof boxes
+    AgRailLook(3., 0.55, 0.45, RAIL_METAL009, 0.21, 0., pow((vec3f(150., 154., 158.)+14.025)/269.025, vec3f(2.4))), // gearlight: anodised covers and grilles
+    AgRailLook(3., 0.65, 0.35, RAIL_CONCRETE042A, 0.3, 0., pow((vec3f(128., 123., 116.)+14.025)/269.025, vec3f(2.4))), // resistor: heat-stained cage
+    AgRailLook(3., 0.62, 0., RAIL_CONCRETE042A, 0.3, 0., pow((vec3f(66., 66., 66.)+14.025)/269.025, vec3f(2.4))), // truck: painted cast steel
+    AgRailLook(3., 0.75, 0., RAIL_CONCRETE042A, 0.3, 0., pow((vec3f(48., 46., 44.)+14.025)/269.025, vec3f(2.4))), // underframe
+    AgRailLook(3., 0.5, 0., CC0_L_BLUE_METAL_PLATE, 0.21, 0., pow((vec3f(34., 34., 36.)+14.025)/269.025, vec3f(2.4))), // spring: enamelled bar
+    AgRailLook(0., 0.85, 0.2, RAIL_CONCRETE042A, 0.55, 0., pow((vec3f(98., 68., 48.)+14.025)/269.025, vec3f(2.4))), // rust
+    AgRailLook(0., 0.9, 0., RAIL_CONCRETE042A, 0.4, 0., pow((vec3f(104., 98., 88.)+14.025)/269.025, vec3f(2.4))), // dust
+    AgRailLook(0., 0.8, 0., RAIL_CONCRETE042A, 0.45, 0., pow((vec3f(66., 68., 70.)+14.025)/269.025, vec3f(2.4))), // roof: non-slip coating
+    AgRailLook(0., 0.8, 0., RAIL_RUBBER004, 0.32, 0., pow((vec3f(20., 20., 21.)+14.025)/269.025, vec3f(2.4))), // rubber
+    AgRailLook(0., 0.55, 0., RAIL_RUBBER004, 0.12, 0., pow((vec3f(24., 24., 26.)+14.025)/269.025, vec3f(2.4))), // blacktrim: moulded plastic
+    AgRailLook(0., 0.75, 0., CC0_L_FABRIC030, 0.58, 0., pow((vec3f(26., 26., 28.)+14.025)/269.025, vec3f(2.4))), // bellows: coated fabric
+    AgRailLook(10., 0.7, 0., RAIL_RUBBER004, 0.21, 0.45, pow((vec3f(58., 62., 68.)+14.025)/269.025, vec3f(2.4))), // floor: speckled sheet
+    AgRailLook(11., 0.42, 0., -1, 0., 0., pow((vec3f(28., 72., 132.)+14.025)/269.025, vec3f(2.4))), // seat: moulded plastic
+    AgRailLook(11., 0.42, 0., -1, 0., 0., pow((vec3f(176., 30., 38.)+14.025)/269.025, vec3f(2.4))), // priority
+    AgRailLook(12., 0.45, 0., -1, 0., 0., pow((vec3f(206., 207., 204.)+14.025)/269.025, vec3f(2.4))), // lining: wall panels
+    AgRailLook(12., 0.55, 0., -1, 0., 0., pow((vec3f(222., 223., 220.)+14.025)/269.025, vec3f(2.4))), // ceiling
+    AgRailLook(12., 0.38, 0., -1, 0., 0., pow((vec3f(232., 178., 24.)+14.025)/269.025, vec3f(2.4))), // grip: powder-coated poles
+    AgRailLook(0., 0.75, 0., CC0_L_FABRIC030, 0.58, 0., pow((vec3f(38., 40., 44.)+14.025)/269.025, vec3f(2.4))), // driverseat: cloth
+    AgRailLook(0., 0.6, 0., RAIL_RUBBER004, 0.12, 0., pow((vec3f(52., 55., 60.)+14.025)/269.025, vec3f(2.4))), // desk: grained plastic
+    AgRailLook(0., 0.82, 0., RAIL_RUBBER004, 0.12, 0., pow((vec3f(103., 106., 108.)+14.025)/269.025, vec3f(2.4))), // dash
+    AgRailLook(0., 0.45, 0., -1, 0., 0., pow((vec3f(40., 42., 44.)+14.025)/269.025, vec3f(2.4))), // button
+    AgRailLook(0., 0.5, 0., -1, 0., 0., pow((vec3f(236., 196., 30.)+14.025)/269.025, vec3f(2.4))), // hazard
+    AgRailLook(0., 0.5, 0., -1, 0., 0., pow((vec3f(228., 228., 226.)+14.025)/269.025, vec3f(2.4))), // white
+    AgRailLook(0., 0.42, 0., -1, 0., 0., pow((vec3f(255., 255., 255.)+14.025)/269.025, vec3f(2.4))), // decal: printed film, its colour from the sheet
+    AgRailLook(0., 0.12, 1., -1, 0., 0., pow((vec3f(214., 214., 214.)+14.025)/269.025, vec3f(2.4))), // reflector: mirror of a lamp
+);
+
 // The moving shell takes its texture coordinates from body space so the
 // brushed metal stays on the train. On fixed modules the scan is continuous
 // across bay boundaries. Gradients supplied by ag_surface before divergence.
 fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAgent,
                   point: vec3f, uv: vec2f, dx: vec3f, dy: vec3f, normal: vec3f) {
-    let family = (*m).params.w;
+    var family = (*m).params.w;
     let moving = (a.clip & 255u) == 1u;
     let wear = (a.clip & 256u) != 0u;
     let lit = ag_rail_lit();
@@ -5360,6 +6935,29 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
     let layered = moving && ag_rail_layered();
     let cabin_finish = layered && (a.clip & 512u) != 0u;
     let glazing = layered && (a.clip & 1048576u) != 0u;
+    // Where a part of the textured car has maps, its grime and wear are in them.
+    // Add no pattern. Cabin visibility, lamps, signs and glass still apply.
+// sf:PBR_MAPS+
+    let mapped = pbr_record != 0u;
+// sf:PBR_MAPS-
+    let mapped = false;
+// sf:end
+    // Materials of the textured car name their row from 100 up.
+    let named = family >= 100.;
+    var own_look = AgRailLook(0., 0., 0., -1, 0., 0., vec3f(0.));
+    if (named) {
+        own_look = AG_RAIL_LOOKS[min(u32(family) - 100u, 37u)];
+        // The scans and tool marks lie in the car's axes. Keep them off a
+        // turning wheel (`TURNING`).
+        if ((*m).params.z == 7.) { own_look.family = 0.; own_look.amount = 0.; }
+        family = own_look.family;
+        (*m).params.w = family;
+        if (!mapped) {
+            (*g).albedo = own_look.colour;
+            (*g).rough = own_look.rough;
+            (*g).metal = own_look.metal;
+        }
+    }
     if (!moving && (family == 17. || family == 18.)) {
         let title = a.color & 0x00ffffffu;
         let address = u32(materials[title].params.w);
@@ -5415,7 +7013,16 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         return;
     }
     if (moving && family == 13.) {
-        let mask = ag_rail_matrix(uv, a.color & 0x00ffffffu, 54., true);
+        let row = a.color & 0x00ffffffu;
+        var board = uv;
+        if ((*m).params.z == 6.) {
+            // The box beside the front headsign: its first letter, the route,
+            // on eleven lamps (eo_agents::rail::lrv4 `ROUTE`).
+            let cols = materials[row].emissive.w * 6. - 1.;
+            let x = clamp((uv.x-0.5)*11. + 2.5, -1., 5.5);
+            board.x = 0.5 + (x-0.5*cols)/max(54.,cols+4.);
+        }
+        let mask = ag_rail_matrix(board, row, 54., true);
         (*m).emissive = vec4f(vec3f(3.9,1.53,0.185)*mask,0.);
         (*g).rough = 0.25;
         return;
@@ -5423,7 +7030,7 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
     var pos = point;
     let leaf = (*m).params.z;
     if (layered && leaf != 0. && point.x*a.clip_phase > 0.) {
-        let tag = select(16u,15u,leaf>0.) << 16u;
+        let tag = (u32(13. + 2.*abs(leaf)) + u32(leaf < 0.)) << 16u;
         pos -= ag_rail_door(point,tag,a.clip_phase)-point;
     }
     if (family == 6.0) {
@@ -5437,10 +7044,17 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         let lens = smoothstep(0.025,0.15,abs(dot(normal,vec3f(0.,0.,1.))));
         let led = 3.0 + 34.*core + 274.*core*core*lens;
         let emitter = vec3f(0.90,0.96,1.0) * select(7.5 + 165.0*core,led,lit);
-        (*m).emissive = vec4f(select(vec3f(4.2,0.035,0.012),emitter,lead),0.0);
+        var front = emitter;
+        var rear = vec3f(4.2,0.035,0.012);
+        // The textured car has its white and red lamps apart, and marker
+        // lamps with their own amber (eo_agents::rail::lrv4 `LEADING` ...).
+        if (leaf == 4.) { rear = vec3f(0.); }
+        if (leaf == -4.) { front = vec3f(0.); }
+        if (leaf == 5.) { front = (*m).emissive.rgb; }
+        (*m).emissive = vec4f(select(rear,front,lead),0.0);
     }
-    let paint = family == 7.0;
-    let plated = family == 3.0 || paint || family == 5.0 || family == 14.0;
+    let paint = family == 7.0 && !mapped;
+    let plated = !mapped && (family == 3.0 || paint || family == 5.0 || family == 14.0);
     let n = abs(normal);
     let top = n.y > max(n.x, n.z);
     let tx = select(vec3f(1,0,0),vec3f(0,0,1),n.x>n.z && !top);
@@ -5452,7 +7066,9 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
     let tread = family == 10. && (!cabin_finish || normal.y > 0.9);
     let floor_mat = lit && tread && RAIL_RUBBER004 >= 0;
     let cushion = lit && family == 11. && CC0_L_FABRIC030 >= 0;
-    if (cc0_on(CC0_RUN_ON) && (plated || fired || floor_mat || cushion || family == 8.0 || (family > 0.0 && family < 5.0))) {
+    let scanned = select(plated || fired || floor_mat || cushion || family == 8.0 || (family > 0.0 && family < 5.0),
+                         own_look.amount > 0. && own_look.scan >= 0, named);
+    if (cc0_on(CC0_RUN_ON) && !mapped && scanned) {
         var layer = select(CC0_L_CONCRETE_WALL_008, RAIL_CONCRETE042A, RAIL_CONCRETE042A >= 0);
         if (family == 2.0) {
             layer = select(CC0_L_GRANITE_WALL, RAIL_MARBLE012, RAIL_MARBLE012 >= 0);
@@ -5469,6 +7085,7 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         } else if (family == 4.0 && RAIL_TACTILEPAVING003 >= 0) {
             layer = RAIL_TACTILEPAVING003;
         }
+        if (named) { layer = own_look.scan; }
         let scale = cc0_linv(layer);
         let tap = cc0_tap(p*scale,vec2f(dot(dx,tx),dot(dx,ty))*scale,vec2f(dot(dy,tx),dot(dy,ty))*scale,layer);
         var strength = select(select(0.72,0.36,family==2.0),select(0.21,0.055,paint),plated);
@@ -5480,6 +7097,7 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
             if (paint) { strength = 0.105; }
             if (family == 8.) { strength = 1.12; }
         }
+        if (named) { strength = own_look.amount; }
         let lum = dot(tap.alb.rgb,CC0_LUMA) / max(cc0_lmean(layer).w,0.025);
         (*g).albedo *= 1.0 + (clamp(lum,0.24,2.2)-1.0)*strength;
         (*g).rough += (tap.rough-cc0_lmisc(layer).x)*min(0.85,strength*1.8);
@@ -5494,6 +7112,11 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         }
     }
     let footprint = max(length(dx),length(dy));
+    if (own_look.flecks > 0. && tread && !mapped) {
+        // Light and dark chips a few millimetres wide, gone before they alias.
+        let chips = smoothstep(0.66,0.78,st_noise(p*290.))-smoothstep(0.66,0.78,st_noise(p*230.+37.));
+        (*g).albedo *= 1.+own_look.flecks*chips*(1.-smoothstep(0.0012,0.0045,footprint));
+    }
     if (!moving && family == 2. && (*m).params.z <= -2.) {
         // The recessed Mission wall bays have their own fluorescent strips.
         // Light falls away before reaching the sill. Grout cuts across both
@@ -5517,7 +7140,7 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         let ambient = saturate(uv.x);
         let baked = (0.28+0.72*ambient*ambient)*(0.62+0.38*uv.y);
         let soffit = normal.y < -0.9 && family != 11. && pos.y > 2.45;
-        if (soffit && family == 10.) {
+        if (soffit && family == 10. && !mapped) {
             (*g).albedo = vec3f(0.65,0.64,0.61);
             (*g).rough = 0.43;
         }
@@ -5526,7 +7149,7 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         let margin = smoothstep(0.22,1.28,abs(pos.x));
         let edge_weight = select(1.,0.16+0.84*margin,soffit || tread);
         (*g).ao *= mix(1.,baked,edge_weight);
-        if (wear && tread) {
+        if (wear && tread && !mapped) {
             // Scuff the rubber in the walking lane, keeping the recessed
             // margins under the benches duller than the foot-polished aisle.
             let walk = 1.-smoothstep(0.26,0.79,abs(pos.x));
@@ -5599,6 +7222,11 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         let border = min(uv,1.-uv);
         let edge = min(border.x,border.y);
         let cab = (*g).alpha > 0.45;
+        // A windscreen, a lamp cover or a saloon screen (under a quarter)
+        // stays as clear as it was made. The last two have no printed edge.
+        let clear = (*g).alpha < 0.25;
+        let through = select(select(0.49,0.39,cab),(*g).alpha,clear);
+        let bare = (*g).alpha < 0.2;
         let aa = clamp(footprint,0.001,0.017);
         var frit = 1.-smoothstep(0.009-aa,0.014+aa,edge);
         if (glazing) {
@@ -5611,12 +7239,13 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
             let area = mix(dotMask,3.14159*radius*radius,smoothstep(.0012,.004,footprint));
             frit = max(frit,area*band);
         }
+        if (bare) { frit = 0.; }
         let bow = (uv-0.5)*vec2f(0.011,0.005);
         (*g).n = normalize((*g).n+ag_rotate(a.rot,tx*bow.x+ty*bow.y));
         (*g).metal = 0.;
         (*g).rough = mix(select(0.065,0.048,cab),0.23,frit);
         (*g).albedo *= mix(0.53,0.10,frit);
-        (*g).alpha = mix(select(0.49,0.39,cab),0.985,frit);
+        (*g).alpha = mix(through,0.985,frit);
         if (wear) {
             let rim = 1.-smoothstep(0.008,0.081,edge);
             let scale_fade = 1.-smoothstep(0.008,0.035,footprint);

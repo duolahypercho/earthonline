@@ -755,22 +755,36 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     lt_signal_lights(a, m, false);
-    // The headlamps: above the front wheels' pivots, at the nose; aimed 14 m
-    // ahead and 1.15 m down (vehicle-presentation.js VEHICLE_LIGHTS), cone
-    // 0.42 rad, penumbra 0.55.
-    let fl = m.wheel[0].xyz;
-    var lat = abs(fl.x) * 0.78;
-    var up = fl.y + 0.28;
-    var fwd = fl.z + 0.8;
-    if (lat < 0.2) {
-        lat = 0.62;
-        up = 0.7;
-        fwd = m.center.z + m.radius * 0.85;
-    }
+    // The headlamps: at the body's own lenses (agents_lamps.wgsl `lt_head_lamp_at`);
+    // aimed 14 m ahead and 1.15 m down (vehicle-presentation.js VEHICLE_LIGHTS),
+    // cone 0.42 rad, penumbra 0.55.
+    let head = lt_head_lamp_at(m);
+    let lat = head.x;
+    let up = head.y;
+    let fwd = head.z;
     let axis = normalize(lt_rotate(a.rot, vec3<f32>(0.0, -0.0819, 1.0)));
-    let outer = 0.42;
-    for (var s = 0; s < 2; s = s + 1) {
+    var outer = 0.42;
+    var inner = 0.42 * 0.45;
+    var high = 0.0;
+    var beams = 2;
+// sf:CAR_BEAMS+
+    // (`--car-lights`) the beam's shape holds its own sides: a wide cone only ends it; a
+    // driver's car whose switch is off or on the side lamps throws no beam
+    outer = 0.7;
+    inner = 0.5;
+    high = select(0.0, 1.0, (a.flags & LT_CAR_HIGH) != 0u);
+    if ((a.flags & (LT_CAR_DRIVEN | LT_CAR_LOW | LT_CAR_HIGH | LT_CAR_AUTO)) == LT_CAR_DRIVEN) {
+        beams = 0;
+    }
+// sf:end
+    for (var s = 0; s < beams; s = s + 1) {
         let side = select(-1.0, 1.0, s == 0);
+// sf:CAR_BEAMS+
+        // a broken headlamp throws nothing (bit 24 left, 25 right)
+        if ((a.flags & (1u << (LT_CAR_BROKEN_SHIFT + u32(s)))) != 0u) {
+            continue;
+        }
+// sf:end
         var l: SkyLight;
         l.pos = a.pos + lt_rotate(a.rot, vec3<f32>(side * lat, up, fwd) * a.scale);
         l.intensity = lt.scale.y;
@@ -778,9 +792,13 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         l.range = lt.scale.w;
         l.dir = axis;
         l.cos_outer = cos(outer);
-        l.cos_inner = cos(outer * 0.45);
+        l.cos_inner = cos(inner);
         l.kind = 1u;
-        l.size = 0.0;
+        l.size = high;
+// sf:CAR_BEAMS+
+        // (lamp_beams.rs `LOW_REACH_M`, `HIGH_REACH_M`)
+        l.range = select(70.0, 130.0, high > 0.5);
+// sf:end
         l.pad = 0.0;
         if (lt_visible(l.pos + axis * l.range * 0.5, l.range * 0.6)) {
             lt_push(l);
@@ -798,6 +816,12 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         let cd = select(RL_TAIL_CD, RL_STOP_CD, (a.flags & 1u) != 0u);
         for (var s = 0; s < 2; s = s + 1) {
             let side = select(-1.0, 1.0, s == 0);
+// sf:CAR_BEAMS+
+            let dark = (a.flags & (LT_CAR_DRIVEN | LT_CAR_SIDE | LT_CAR_AUTO)) == LT_CAR_DRIVEN && (a.flags & 1u) == 0u;
+            if (dark || (a.flags & (1u << (LT_CAR_BROKEN_SHIFT + 2u + u32(s)))) != 0u) {
+                continue;
+            }
+// sf:end
             var r: SkyLight;
             r.pos = a.pos + lt_rotate(a.rot, vec3<f32>(side * rp.x, rp.y, rp.z) * a.scale);
             r.intensity = cd * lt.scale.y / RL_LOW_BEAM_PEAK_CD;
@@ -814,7 +838,56 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
+// sf:CAR_BEAMS+
+    // (`--car-lights`) a driver's reversing and indicator lamps on the road and the car behind
+    if ((a.flags & LT_CAR_DRIVEN) != 0u) {
+        lt_car_signal_spill(a, m, head);
+    }
+// sf:end
 }
+
+// sf:CAR_BEAMS+
+// (`--car-lights`) White pools behind a reversing car and amber ones beside a blinking
+// indicator, at the lamp records' design candela spread as a point's.
+fn lt_car_signal_spill(a: LtAgent, m: LtModel, head: vec3<f32>) {
+    let rear = lt_rear_lamp_at(m);
+    let blink = (a.flags & 131072u) != 0u;
+    let reverse = (a.flags & 16u) != 0u;
+    for (var k = 0u; k < 6u; k = k + 1u) {
+        // 0, 1: rear indicators; 2, 3: front indicators; 4, 5: reversing lamps (left, right)
+        let side = k & 1u;
+        let front = k == 2u || k == 3u;
+        let turning = blink && (a.flags & (4u << side)) != 0u;
+        let lit = select(turning, reverse, k >= 4u);
+        let broken = (a.flags & (1u << (LT_CAR_BROKEN_SHIFT + select(2u, 0u, front) + side))) != 0u;
+        if (!lit || broken) {
+            continue;
+        }
+        let x = select(-1.0, 1.0, side == 0u);
+        var p = vec3<f32>(x * rear.x, rear.y, rear.z);
+        if (front) {
+            p = vec3<f32>(x * head.x, head.y, head.z);
+        }
+        let cd = select(select(CAR_TURN_REAR_CD_R, CAR_TURN_FRONT_CD_R, front), CAR_REVERSE_CD_R, k >= 4u);
+        var l: SkyLight;
+        l.pos = a.pos + lt_rotate(a.rot, (p + vec3<f32>(0.0, 0.0, select(-0.08, 0.08, front))) * a.scale);
+        // half: a lamp throws into the half space before its lens
+        l.intensity = 0.5 * cd * lt.scale.y / RL_LOW_BEAM_PEAK_CD;
+        l.color = select(vec3<f32>(2.1, 0.77, 0.0), vec3<f32>(0.98, 1.0, 1.02), k >= 4u);
+        l.range = 9.0;
+        // that half space, tipped to the road: none of it falls back on the car's own body
+        l.dir = normalize(lt_rotate(a.rot, vec3<f32>(0.0, -0.18, select(-1.0, 1.0, front))));
+        l.cos_outer = 0.0;
+        l.cos_inner = 0.6;
+        l.kind = 2u;
+        l.size = 0.01;
+        l.pad = 0.0;
+        if (lt_visible(l.pos, l.range)) {
+            lt_push(l);
+        }
+    }
+}
+// sf:end
 
 /// (`--shop-light`, stage N1) The shop windows' lights near the eye: lit
 /// by their hours at the drawn hour (`Hours::level_at`), appended after every
@@ -1112,6 +1185,16 @@ fn lt_rank_less(a: vec4<u32>, am: vec2<u32>, ai: u32, b: vec4<u32>, bm: vec2<u32
     return ai < bi;
 }
 
+// sf:CAR_BEAMS+
+// eo-player car_lights' flag bits
+const LT_CAR_DRIVEN: u32 = 1048576u;
+const LT_CAR_LOW: u32 = 2097152u;
+const LT_CAR_HIGH: u32 = 4194304u;
+const LT_CAR_SIDE: u32 = 8388608u;
+const LT_CAR_AUTO: u32 = 268435456u;
+const LT_CAR_BROKEN_SHIFT: u32 = 24u;
+// car-lamp-cd
+// sf:end
 // sf:CLUSTER_FIT+
 // (`--cluster-fit`, with `--source-lighting`) A light enters a cell only where
 // its field can reach it. Three tests, each exact about where a light is zero
@@ -1214,6 +1297,11 @@ fn lt_fit_share(l: SkyLight, d2: f32, lo: vec3<f32>, hi: vec3<f32>) -> f32 {
         vert = mix(LT_FIT_HEAD_STRAY.w, 1.0, (dep.y - 0.6) / 0.7);
     } else if (dep.x > 2.5) {
         vert = (2.5 / dep.x) * (2.5 / dep.x);
+    }
+    // (`--car-lights`) a high beam (size 1; 0 without the switch) has no cut-off: over the
+    // lamp it keeps its peak. No section marker here: they do not nest.
+    if (l.size > 0.5) {
+        vert = 1.0;
     }
     return vert * near;
 }

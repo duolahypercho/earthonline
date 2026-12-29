@@ -1,0 +1,26 @@
+{
+  "licence": "Original work of Earth Online contributors; the body's shape comes from an image-to-3D model.",
+  "copyrightOwner": "Earth Online contributors",
+  "sourcePixels": "none",
+  "aiGenerated": true,
+  "aiTraining": "not permitted",
+  "status": "provisional: not approved by the owner; drawn only under --sf-patrol-sedan",
+  "note": "Body shape from an image-to-3D model (Tripo H3.5, paid plan), rebuilt as separate parts by script; cabin, wheels, engine bay, trunk, underside, lamps and equipment modelled by script. No picture is used.",
+  "outputs": {
+    "/assets/vehicles/patrol-sedan/patrolSedan-lod0.glb": {
+      "triangles": 372371,
+      "sha256": "ed13cd0c33593f69028dabe733426dedca576094df51f0cb66edde7fae7f4bc9",
+      "bytes": 12719772
+    },
+    "/assets/vehicles/patrol-sedan/patrolSedan-lod1.glb": {
+      "triangles": 21908,
+      "sha256": "0ae73ba544711b9e848c4cabcd85cc42f80abfc8c0cd8b6606bbc7d03f3ea9c4",
+      "bytes": 1707084
+    },
+    "/assets/vehicles/patrol-sedan/patrolSedan-lod2.glb": {
+      "triangles": 5922,
+      "sha256": "4269d1e0432a520607cd3020d4d7e9b17a4ade649a487b4d648e5ecdc49df3b5",
+      "bytes": 607708
+    }
+  }
+}

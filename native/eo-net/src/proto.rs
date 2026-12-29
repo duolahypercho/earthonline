@@ -3,9 +3,9 @@
 //! Every datagram starts `MAGIC` (u32, protocol id and version) and a kind
 //! byte. Handshake (client C, server S):
 //!
-//!   C -> S  Request    { client salt, protocol version, ground plan, session token, spawn hint, resume, structures } padded to 1000 bytes
+//!   C -> S  Request    { client salt, protocol version, ground plan, session token, spawn hint, resume, structures, optional vehicle } padded to 1000 bytes
 //!   S -> C  Challenge  { client salt, server salt, cookie }           (no state kept on S)
-//!   C -> S  Response   { client salt, ground plan, server salt, cookie, token, spawn hint, resume, structures } padded
+//!   C -> S  Response   { client salt, protocol version, ground plan, server salt, cookie, token, spawn hint, resume, structures, optional vehicle } padded
 //!   S -> C  Accept     { connection id, player id, resume key, rates, server tick, the player's state }
 //!        or Deny       { client salt, reason }
 //!
@@ -19,7 +19,7 @@
 //! ground plan: a server whose world has other ones refuses the client
 //! (`DenyReason::Structures`, with the server's own code after the reason),
 //! since decks, ramps and tunnels change the collision world and the
-//! traffic. The byte is the last field before the padding, so a hello
+//! traffic. The byte sits where the original padding began, so a hello
 //! written without it reads as 0, "none" (the setting every world had before).
 //! Its `STREET_TAPERS` bit carries `--street-tapers` the same way: the street's
 //! tapered kerbs are part of the collision world; `STREET_BIKEWAYS`
@@ -59,7 +59,9 @@ pub const MAGIC: u32 = 0x454F_4E01;
 /// 12: held keyboard direction inputs share the brake and range-selection logic.
 /// 13: keyboard steering uses a quicker ramp and a revised speed-dependent limit.
 /// 14: road-vehicle keyboard steering gives more authority at highway speeds.
-pub const PROTOCOL_VERSION: u16 = 14;
+/// 15: all players use per-car physics. A zero in the hello's vehicle slot
+/// selects the stock sedan. An explicit car retains its checkpoint code.
+pub const PROTOCOL_VERSION: u16 = 15;
 
 /// this process's ground-plan scale in parts per million (the
 /// handshake's ground plan; 1,250,000 by default). hills: when the ground
@@ -240,7 +242,12 @@ impl Hello {
             None => out.put_u8(0),
         }
         out.put_u8(self.structures);
-        crate::wire::put_vehicle_config(out, self.vehicle);
+        if self.version < 15 {
+            crate::wire::put_vehicle_config(out, self.vehicle);
+        } else if self.vehicle != Default::default() {
+            out.put_u8(1);
+            crate::wire::put_vehicle_config(out, self.vehicle);
+        }
         if out.len() < REQUEST_PAD {
             out.resize(REQUEST_PAD, 0);
         }
@@ -257,7 +264,17 @@ impl Hello {
         let spawn = if f & 1 != 0 { Some(SpawnHint { x: r.f32()?, z: r.f32()?, yaw: r.f32()?, driving: f & 2 != 0 }) } else { None };
         let resume = if r.u8()? != 0 { Some(Resume { player_id: r.u32()?, key: r.u64()? }) } else { None };
         let structures = r.u8()?;
-        let vehicle = if r.remaining() == 0 { Default::default() } else { crate::wire::get_vehicle_config(r)? };
+        let vehicle = if r.remaining() == 0 {
+            Default::default()
+        } else if version < 15 {
+            crate::wire::get_vehicle_config(r)?
+        } else {
+            match r.u8()? {
+                0 => Default::default(),
+                1 => crate::wire::get_vehicle_config(r)?,
+                _ => return Err(Truncated),
+            }
+        };
         Ok(Hello { vehicle, client_salt, version, ground, structures, token, spawn, resume, server_salt, cookie })
     }
 }
@@ -296,6 +313,9 @@ pub struct Accept {
     pub state: Vec<u8>,
     pub car_spawns: Vec<[f32; 3]>,
     pub resumed: bool,
+    /// (`--crash-crumple`) The server's cars fold up in a crash, so the client's own does while
+    /// it predicts. One last byte, only there when they do.
+    pub folds: bool,
 }
 
 impl Accept {
@@ -318,6 +338,9 @@ impl Accept {
         }
         out.put_u16(self.state.len() as u16);
         out.extend_from_slice(&self.state);
+        if self.folds {
+            out.put_u8(1);
+        }
     }
     pub fn read(r: &mut ByteReader) -> Result<Self, Truncated> {
         let connection = r.u64()?;
@@ -336,7 +359,8 @@ impl Accept {
         }
         let len = r.u16()? as usize;
         let state = r.take(len)?.to_vec();
-        Ok(Accept { connection, player_id, resume_key, tick_hz, snapshot_hz, server_tick, input_seq, weather, state, car_spawns, resumed })
+        let folds = r.remaining() > 0 && r.u8()? & 1 != 0;
+        Ok(Accept { connection, player_id, resume_key, tick_hz, snapshot_hz, server_tick, input_seq, weather, state, car_spawns, resumed, folds })
     }
 }
 
@@ -511,6 +535,29 @@ mod tests {
     }
 
     #[test]
+    fn hello_keeps_the_vehicle_and_payload_separate_from_structure_flags() {
+        use eo_player::vehicle::{VehicleConfig, VehicleModel};
+        for kind in [Kind::Request, Kind::Response] {
+            for version in [14, PROTOCOL_VERSION] {
+                for vehicle in [
+                    VehicleConfig::default(),
+                    VehicleConfig { model: VehicleModel::CatalogueSedan, ..Default::default() },
+                    VehicleConfig { model: VehicleModel::Sedan, occupants_kg: 84, cargo_kg: 10 },
+                    VehicleConfig { model: VehicleModel::DeliveryVan, occupants_kg: 140, cargo_kg: 800 },
+                ] {
+                    let h = Hello { version, vehicle, ..hello(3) };
+                    let mut out = Vec::new();
+                    h.write(kind, &mut out);
+                    assert_eq!(out.len(), REQUEST_PAD);
+                    let (_, mut r) = peek(&out).unwrap();
+                    let decoded = Hello::read(kind, &mut r).unwrap();
+                    assert_eq!((decoded.version, decoded.structures, decoded.vehicle), (version, 3, vehicle));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hello_carries_structures_in_what_was_padding() {
         for kind in [Kind::Request, Kind::Response] {
             for code in [0, STRUCTURES_ON, STRUCTURES_ON | STRUCTURES_TUNNELS] {
@@ -538,6 +585,24 @@ mod tests {
             assert_eq!(on, off);
             let (_, mut r) = peek(&off).unwrap();
             assert_eq!(Hello::read(kind, &mut r).unwrap().structures, 0);
+        }
+    }
+
+    #[test]
+    fn only_a_server_whose_cars_fold_says_so_and_in_one_last_byte() {
+        let write = |folds: bool| {
+            let mut out = vec![];
+            let weather = Default::default();
+            Accept { connection: 1, player_id: 2, resume_key: 3, tick_hz: 60, snapshot_hz: 20, server_tick: 4, input_seq: 5, weather, state: vec![7; 5], car_spawns: vec![[1.0, 2.0, 3.0]], resumed: false, folds }.write(&mut out);
+            out
+        };
+        let (off, on) = (write(false), write(true));
+        assert_eq!(on, [&off[..], &[1]].concat(), "off, the message is the one before the field");
+        for (bytes, folds) in [(off, false), (on, true)] {
+            let (kind, mut r) = peek(&bytes).unwrap();
+            assert_eq!(kind, Kind::Accept);
+            let got = Accept::read(&mut r).unwrap();
+            assert_eq!((got.folds, got.state), (folds, vec![7; 5]));
         }
     }
 

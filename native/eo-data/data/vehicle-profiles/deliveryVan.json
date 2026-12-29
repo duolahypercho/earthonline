@@ -1,0 +1,49 @@
+{
+  "schema": "eo-vehicle-profile/1",
+  "body": "deliveryVan",
+  "type": "van",
+  "note": "studio-cars parcel van",
+  "abilities": {
+    "interior": true,
+    "enter": true,
+    "carjack": true,
+    "seats": 2
+  },
+  "driving": {
+    "record": "vehicle/van",
+    "sound_set": "diesel-v6",
+    "crash_class": "van",
+    "payload_kg": 1500,
+    "size_m": [
+      5.53,
+      2.06,
+      2.55
+    ],
+    "wheels_m": [
+      0.375,
+      1.765,
+      -1.535,
+      1.74,
+      1.72
+    ],
+    "clearance_m": 0.24
+  },
+  "openings": {
+    "FR": { "handle": [-0.959, 1.217, 0.646] },
+    "Slide": { "handle": [-0.945, 1.205, 0.360] },
+    "RearL": { "handle": [0.040, 1.202, -2.660] },
+    "RearR": { "handle": [-0.119, 1.202, -2.662] }
+  },
+  "points": {
+    "eye": [0.42, 1.615, 0.52],
+    "screen": { "center": [-0.0315, 1.331, 1.297], "half": [0.0895, 0.044] }
+  },
+  "looks": {
+    "wear": "fleet",
+    "livery": "parcel"
+  },
+  "street": {
+    "traffic": {"truck": 1},
+    "kerb": [0, 2, 3, 2]
+  }
+}

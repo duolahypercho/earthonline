@@ -201,8 +201,13 @@ impl DogBody {
             // the next one: skip it, as traffic_contact does.
             let Some(other) = physics.colliders.get(other) else { continue };
             let groups = other.collision_groups().memberships;
-            if groups.contains(layer::VEHICLE) && pair.total_impulse_magnitude() > mass * 1.1 {
-                // A vehicle contact changing speed by over 1.1 m/s knocks the dog off balance.
+            // A dog returning to its owner can push against a stopped car.
+            // A fresh knockdown needs a moving vehicle as well as an impulse.
+            if groups.contains(layer::VEHICLE) && pair.total_impulse_magnitude() > mass * 1.1
+                && other.parent().is_some_and(|h| {
+                    physics.bodies[h].velocity_at_point(physics.bodies[self.handle].translation()).length() > 1.1
+                })
+            {
                 self.struck |= self.unbalanced == 0;
                 self.unbalanced = 90;
             }

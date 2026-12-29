@@ -3,6 +3,7 @@
 mod animate;
 pub(crate) mod atlas;
 mod body;
+mod hand_marks;
 mod hands;
 mod head;
 mod lower;
@@ -1052,6 +1053,7 @@ fn tier(s: &Shape, atlas: &mut Atlas, palette: &mut Swatches) -> CookedTier {
     let mut min = Vec3::splat(f32::MAX);
     let mut max = Vec3::splat(f32::MIN);
 
+    let marks = hand_marks::of(&m, &normals, s, &groups);
     let mut vertices: Vec<AgentVertex> = m
         .points
         .iter()
@@ -1063,6 +1065,7 @@ fn tier(s: &Shape, atlas: &mut Atlas, palette: &mut Swatches) -> CookedTier {
             let (j0, j1, t) = v.w;
             let w = (t * 255.).round() as u8;
             let (x, y, role, rough) = match v.paint {
+                _ if marks.contains_key(&i) => (0, hand_marks::ROW as usize, crate::M_ROLE_FACE_SKIN, if marks[&i].nail { hand_marks::NAIL_ROUGH } else { 163 }),
                 Paint::Top(_) => (128, 0, crate::M_ROLE_CLOTH, 196),
                 Paint::Bottom(_) => (192, 0, crate::M_ROLE_CLOTH, 196),
                 Paint::Shoes(_) => (128, 64, crate::M_ROLE_CLOTH, 161),
@@ -1158,6 +1161,10 @@ fn tier(s: &Shape, atlas: &mut Atlas, palette: &mut Swatches) -> CookedTier {
                     if s.closeup { 0.24 } else { 0.19 },
                 );
             }
+            if marks.get(&i).is_some_and(|k| k.nail) {
+                // a nail is paler and pinker than the skin round it
+                color = (color * Vec3::new(1.04, 0.95, 0.98) + Vec3::new(0.028, 0.016, 0.02)).min(Vec3::ONE);
+            }
             let rgb = color.to_array().map(|x| (x * 255.).round() as u8);
             let slot = palette.len();
             let uv = if let Some(&uv) = iris_samples.get(&groups[i]) {
@@ -1207,6 +1214,10 @@ fn tier(s: &Shape, atlas: &mut Atlas, palette: &mut Swatches) -> CookedTier {
                 }
             } else {
                 part
+            };
+            let uv = match marks.get(&i) {
+                Some(k) => [0, 1].map(|c| uv[c] - 256 + (k.at[c] * 512.0) as u16),
+                None => uv,
             };
             AgentVertex {
                 pos: v.p.to_array(),
@@ -1290,7 +1301,11 @@ mod tests {
                         assert_eq!(atlas.maps[0][(v * 256 + u) * 4 + 3], 255);
                     }
                     for tri in mesh.indices.chunks_exact(3) {
-                        let uv = |j: usize| mesh.vertices[tri[j] as usize].uv;
+                        // (one swatch; the player's hands move inside theirs, hand_marks.rs)
+                        let uv = |j: usize| {
+                            let uv = mesh.vertices[tri[j] as usize].uv;
+                            if u32::from(uv[1] >> 8) / 64 == hand_marks::ROW / 64 && uv[0] >> 8 < 64 { uv.map(|c| c >> 10) } else { uv }
+                        };
                         assert_eq!(uv(0), uv(1));
                         assert_eq!(uv(0), uv(2));
                     }

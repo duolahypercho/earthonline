@@ -365,6 +365,8 @@ pub fn wgsl_constants() -> String {
     s.push_str(&crate::shop_lights::rooms_wgsl());
     // (`--window-joinery`) the frame round a pane (window_joinery.wgsl).
     s.push_str(&crate::window_joinery::wgsl());
+    // (`--whole-panes`) a window's glass as one sheet (nothing without it)
+    s.push_str(&crate::whole_panes::wgsl());
     // (`--office-floors`, `--room-depth`) their sky flags.
     s.push_str(&crate::sky::interiors_wgsl());
     // the switches of the room fixes (see `RoomFixes`).

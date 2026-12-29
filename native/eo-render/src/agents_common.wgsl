@@ -49,12 +49,47 @@ fn ag_joint_rows(base: u32, joints: u32, j: u32, wf0: u32, wf1: u32, wt: f32, cf
 
 // Sliding leaves use the same pose in the colour, shadow and velocity
 // passes. A stopped train must have zero residual motion in a held frame.
+// Parts 15 and 16 are the plain cars' leaves, 17 to 20 the textured car's
+// double and single doors. Odd ones slide to +Z, all as far as `SLIDES` in
+// eo_agents::rail::lrv4 (rail_lrv4_tests.rs compares the two).
+const AG_RAIL_SLIDES: vec3f = vec3f(0.68, 0.60, 0.88);
 fn ag_rail_door(pos: vec3f, tag: u32, phase: f32) -> vec3f {
     let part = (tag >> 16u) & 255u;
-    if (pos.x * phase <= 0.0 || (part != 15u && part != 16u)) { return pos; }
+    if (pos.x * phase <= 0.0 || part < 15u || part > 20u) { return pos; }
     let plug = sign(pos.x) * 0.064 * smoothstep(0.0, 0.18, abs(phase));
-    let slide = select(-0.68, 0.68, part == 15u) * smoothstep(0.12, 1.0, abs(phase));
+    let reach = AG_RAIL_SLIDES[(part - 15u) / 2u];
+    let slide = select(-reach, reach, (part & 1u) == 1u) * smoothstep(0.12, 1.0, abs(phase));
     return pos + vec3f(plug, 0., slide);
+}
+
+// The textured car's wheelsets are parts 21 to 26 from the B end (rail::lrv4
+// `TRUCK`, `AXLE`, `WHEEL_RADIUS`). Its `steer` carries the travel direction
+// in the sign and one plus the wheel's turn in the magnitude.
+fn ag_rail_axle(pos: vec3f, normal: ptr<function, vec3f>, tag: u32, steer: f32) -> vec3f {
+    let axle = ((tag >> 16u) & 255u) - 21u;
+    if (axle > 5u) { return pos; }
+    let hub = vec3f(0., 0.33, (f32(axle / 2u) - 1.) * 7.25 + select(-0.95, 0.95, (axle & 1u) == 1u));
+    let angle = (abs(steer) - 1.) * 6.283185307;
+    let c = cos(angle);
+    let s = sin(angle);
+    let d = pos - hub;
+    let n = *normal;
+    *normal = vec3f(n.x, n.y * c - n.z * s, n.y * s + n.z * c);
+    return hub + vec3f(d.x, d.y * c - d.z * s, d.y * s + d.z * c);
+}
+
+// Set by a shadow caster's vertex stage: the wheels cast as closed discs.
+var<private> ag_disc_wheels: bool = false;
+
+// (`--car-openings`, eo-agents occupants/openings.rs) The first of the three palette rows that move
+// an opening's leaf on this instance, or 0: nothing open on this car, or any other part.
+fn ag_opening_row(part: u32, clip: u32) -> u32 {
+    let place = clip >> 28u;
+    if (place == 0u || !(part == 9u || (part >= 200u && part < 208u))) { return 0u; }
+    let closing = ag_bones[arrayLength(&ag_bones) - 1u];
+    if (closing.z != 27041.0 || closing.w <= 0.0) { return 0u; }
+    let slot = select(part - 199u, 0u, part == 9u);
+    return u32(closing.w) + ((place - 1u) * 9u + slot) * 3u;
 }
 
 fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, weights: vec4<f32>, tag: u32) -> AgPose {
@@ -103,7 +138,7 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
             p.x *= a.steer;
             n = normalize(vec3f(n.x/max(0.01,a.steer),n.yz));
         } else if (kind == 1u) {
-            p = ag_rail_door(pos, tag, a.clip_phase);
+            p = ag_rail_axle(ag_rail_door(pos, tag, a.clip_phase), &n, tag, a.steer);
         }
     } else if (creature && (m.pad.w & AG_CREATURE_STRETCH) != 0u) {
         // a leash's segment: the unit-long part stretched to its span (steer), its
@@ -189,7 +224,14 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
         n = sn;
     } else {
         let part = (tag >> 16u) & 255u;
-        if (part == 9u && a.clip_phase > 0.0) {
+        let leaf = ag_opening_row(part, a.clip);
+        if (leaf != 0u) {
+            let pose = mat3x4f(ag_bones[leaf], ag_bones[leaf + 1u], ag_bones[leaf + 2u]);
+            p = vec4f(p, 1.) * pose;
+            n = vec4f(n, 0.) * pose;
+        } else if (part >= 200u) {
+            // a shut leaf of an opening stands as built
+        } else if (part == 9u && a.clip_phase > 0.0) {
             let mesh = ag_meshes[m.meshes[lod]];
             let axis = bitcast<vec3<f32>>(vec3<u32>(mesh.skeleton, mesh.joints, mesh.live_palette));
             let angle = a.clip_phase * m.driver_door.w;
@@ -203,6 +245,27 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
             let pose = mat3x4f(ag_bones[at], ag_bones[at + 1u], ag_bones[at + 2u]);
             p = vec4f(p, 1.) * pose;
             n = vec4f(n, 0.) * pose;
+        } else if (part >= 27u && part <= 29u) {
+            // The driver's wheel and needles (eo-agents cockpit.rs): eight rows a model in a
+            // table after the joint rows, its first row and count in the very last one.
+            let head = ag_bones[arrayLength(&ag_bones) - 1u];
+            if (head.z == 27041.0 && f32(a.model) < head.y) {
+                let row = u32(head.x) + a.model * 8u + (part - 27u) * 2u;
+                let pivot = ag_bones[row].xyz;
+                let axis = ag_bones[row + 1u].xyz;
+                // the wheel by the seated hands' own turn (eo-agents occupants.rs STEERING);
+                // needles from empty over 264 degrees (local coupe's SWEEP) to 120 mph, 8000 rpm
+                // (`--hand-over-hand`) a longer lock rides in the axis row (wheel_grip.rs `with_lock`)
+                var angle = -clamp(a.steer / 0.34, -1.0, 1.0) * select(1.16, ag_bones[row + 1u].w, ag_bones[row + 1u].w > 0.0);
+                if (part == 28u) { angle = clamp(abs(a.speed) / 53.6448, 0.0, 1.0) * 4.60767; }
+                if (part == 29u) { angle = f32(a.clip & 0xfffu) / 4095.0 * 4.60767; }
+                if (dot(axis, axis) > 0.5) {
+                    let cs = cos(angle);
+                    let sn = sin(angle);
+                    p = pivot + ag_rotate_axis(p - pivot, axis, cs, sn);
+                    n = ag_rotate_axis(n, axis, cs, sn);
+                }
+            }
         } else if (part >= 32u) {
             // Local car, rigid Blender clips in the joint palette. The three
             // clip bytes can move independently while the driver gets in.
@@ -253,6 +316,11 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
             let piv = m.wheel[wi].xyz;
             var q = p - piv;
             var qn = n;
+            // Rim and spokes go to the axle, so the tyre's sidewall closes the disc. A rim's flange is at most 0.77
+            // of the tyre's radius on 205/55 R16, 225/45 R18 and 275/70 R22.5 size codes, so 0.8 takes all of it.
+            if (ag_disc_wheels && length(q.yz) < 0.8 * m.wheel_radius) {
+                q = vec3<f32>(q.x, 0.0, 0.0);
+            }
             if (wheel <= 4u) {
                 // Spin about the pivot's x axis (rotation.x = spin, three's convention).
                 let cs = cos(a.anim);

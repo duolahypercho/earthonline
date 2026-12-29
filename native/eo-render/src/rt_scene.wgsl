@@ -2158,7 +2158,11 @@ fn rt_headlight_shape(l: vec3<f32>, dir: vec3<f32>, cos_outer: f32, cos_inner: f
     let ha = normalize(vec2<f32>(dir.x, dir.z) + vec2<f32>(1e-6, 0.0));
     let side = smoothstep(cos_outer, cos_inner, dot(hl, ha));
     let near = clamp(max(dist, 0.4) / 6.5, 0.0, 1.0);
-    return vert * side * near * near;
+    var shape = vert * side * near * near;
+    // (`--car-lights`) a ray that lands within 1.6 m of a lens has met the lamp's own car: no
+    // light there, or the mirrors glow orange with a car lit by its own headlamp
+    // car-beam-site: shape = shape * smoothstep(0.8, 1.6, dist);
+    return shape;
 }
 
 // sf:DYNAMIC_LIGHTING|SOURCE_LIGHTING+
@@ -2421,7 +2425,7 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
             shape = (1.0 + 1.5 * max(1.0 - ca * ca, 0.0)) * shape;
         } else if (li.kind == 1u) {
             shape = rt_headlight_shape(l, li.dir, li.cos_outer, li.cos_inner, dist);
-        } else if (li.kind == 2u) {
+        } else if (li.kind == 2u && li.cos_outer < 0.0) {
             // Vehicle roof strobes, turn blinkers & reverse lamps: gentle downward street/curb spill.
             shape = smoothstep(-0.35, 0.65, ca);
         } else if (is_shop) {

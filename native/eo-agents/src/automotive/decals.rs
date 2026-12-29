@@ -1,5 +1,5 @@
 //! The stickers and marks an SF car carries (Docs/CAR-MATERIALS-PLAN.md, step CM9; decision
-//! 5: drawn, generic, no real numbers, behind `--car-decals`, off until the owner keeps them).
+//! 5: drawn, generic, no real numbers, behind `--car-decals`, on in the play look since 2026-12-25).
 //!
 //! Three tracked files, read here:
 //! - `data/car-decals.json`: the records (`eo_assets::material_record`, CM2's shape): each
@@ -323,6 +323,24 @@ pub struct Frames {
     pub about: String,
     /// By the finest GLB's URL.
     pub bodies: BTreeMap<String, BodyFrames>,
+    /// Body-space corrections by the digest of each source GLB, including coarse levels.
+    plate_fits: BTreeMap<String, Vec<PlateFit>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlateFit {
+    pub node: usize,
+    pub primitive: usize,
+    pub transform: [[f32; 3]; 4],
+}
+
+pub(crate) fn plate_fits(bytes: &[u8]) -> Result<&'static [PlateFit]> {
+    use std::sync::LazyLock;
+    static FITS: LazyLock<Result<BTreeMap<String, Vec<PlateFit>>>> =
+        LazyLock::new(|| frames().map(|f| f.plate_fits));
+    let fits = FITS.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    Ok(fits.get(&eo_assets::glb::sha256_hex(bytes)).map_or(&[], Vec::as_slice))
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -349,7 +367,7 @@ pub struct Frame {
     /// Art read from the cabin (mirrored seen from outside).
     #[serde(default)]
     pub inside: bool,
-    /// (rear_plate) the plate face's width and height.
+    /// (rear_plate) the plate face's width and height; (a van's load space) its clear panel's.
     #[serde(default)]
     pub size: Option<[f32; 2]>,
 }
@@ -361,7 +379,7 @@ pub fn frames() -> Result<Frames> {
 
 /// The frames each sticker may use, with the surface it needs (a frame on anything else is
 /// skipped for that sticker).
-pub const PLACES: [(&str, &[&str], &str); 10] = [
+pub const PLACES: [(&str, &[&str], &str); 11] = [
     ("car/decal/registration-year", &["rear_plate"], "plate"),
     ("car/decal/registration-month", &["rear_plate"], "plate"),
     ("car/decal/parking-permit", &["rear_window_left", "rear_bumper_left"], "glass|paint|trim|other:VehicleMetalDark"),
@@ -371,6 +389,7 @@ pub const PLACES: [(&str, &[&str], &str); 10] = [
     ("car/livery/taxi-marks", &["door_left", "door_right", "rear_quarter_left", "rear_quarter_right", "trunk"], "paint"),
     ("car/livery/trade-van", &["side_left", "side_right"], "paint"),
     ("car/livery/delivery-van", &["side_left", "side_right"], "paint"),
+    ("car/livery/parcel-brands", &["cargo_left", "cargo_right", "side_left", "side_right", "rear_door_left"], "paint"),
     ("car/livery/carrier-marks", &["door_left", "door_right", "side_left", "side_right"], "paint|other:VehicleBoxPanel"),
 ];
 

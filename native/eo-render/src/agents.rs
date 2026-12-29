@@ -26,6 +26,7 @@ use crate::{DEPTH_FORMAT, DRAW_ARGS_BYTES, GpuContext, IDS_FORMAT};
 use anyhow::{Result, anyhow};
 use bytemuck::{Pod, Zeroable};
 use eo_agents::library::Library;
+use eo_agents::rail::lrv4 as rail_lrv4;
 use eo_agents::{AgentVertex, GpuAgent, LODS};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -231,6 +232,156 @@ pub fn set_npc_fade(on: bool) {
 
 pub fn npc_fade() -> bool {
     NPC_FADE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--npc-realism` (opt-in, default `false`, exact off-parity): living character
+/// skin physiology (capillary hemoglobin flush + exertion sweat), physical rain
+/// wetness & porous cloth darkening (umbrella/awning dry-preserving), crisp corneal
+/// catchlights & tear-line meniscus, close-range skin/cloth micro-breakup, and
+/// foot-to-pavement sole contact occlusion across both crowd (`agents_draw.wgsl`)
+/// and hero (`people_hero_*.wgsl`) pipelines.
+static NPC_REALISM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static NPC_REALISM_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn set_npc_realism(on: bool) {
+    NPC_REALISM.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The switch: the resident lab's toggle `npc_realism` for the side being drawn
+/// (`earth_ab --toggle npc_realism=true` / `EO_LAB_NPC_REALISM`), else the process's
+/// (`--npc-realism`, default `false`).
+pub fn npc_realism() -> bool {
+    crate::lab::toggle_bool("npc_realism", NPC_REALISM.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Run `body` with `npc_realism` temporarily set (serialized for deterministic tests).
+pub fn with_npc_realism<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let _guard = NPC_REALISM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev = NPC_REALISM.load(std::sync::atomic::Ordering::Relaxed);
+    set_npc_realism(on);
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+    set_npc_realism(prev);
+    match out {
+        Ok(v) => v,
+        Err(e) => std::panic::resume_unwind(e),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn with_npc_realism_test_lock<R>(body: impl FnOnce() -> R) -> R {
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    body()
+}
+
+/// Crowd person realism flag bits packed into `GpuAgent::flags` bits 8..=14
+/// (`Feeder` zeroes `FLAG_LEVEL_MASK | FLAG_PARTY_SLOT_MASK | FLAG_PARTY` on walkers;
+/// strictly disjoint from walker state bits 0..7 and `AGENT_HERO_CLAIMED` bit 15+).
+pub const AGENT_PERSON_SHELTERED: u32 = 1 << 8;
+pub const AGENT_PERSON_FLUSH_SHIFT: u32 = 9;
+pub const AGENT_PERSON_SWEAT_SHIFT: u32 = 11;
+pub const AGENT_PERSON_WET_SHIFT: u32 = 13;
+pub const AGENT_PERSON_REALISM_MASK: u32 = 0x7f00;
+
+/// Extended non-bore crowd realism channels packed into `GpuAgent::flags` bits 20..=23
+/// ONLY when `AGENT_IN_BORE` is clear (zero collision with tunnel `BORE_DEPTH`).
+pub const AGENT_PERSON_PALLOR_SHIFT: u32 = 20;
+pub const AGENT_PERSON_MOUTH_AO_SHIFT: u32 = 22;
+pub const AGENT_PERSON_EXT_MASK: u32 = 0xf << AGENT_PERSON_PALLOR_SHIFT;
+
+const _: () = assert!(
+    AGENT_PERSON_REALISM_MASK
+        & (0x00ff
+            | eo_agents::AGENT_HERO_CLAIMED
+            | eo_agents::AGENT_PLAYER
+            | eo_agents::AGENT_BLINK_ON
+            | eo_agents::AGENT_IN_BORE
+            | eo_agents::AGENT_CORRIDOR
+            | (eo_agents::BORE_DEPTH_MAX_Q << eo_agents::BORE_DEPTH_SHIFT))
+        == 0
+);
+const _: () = assert!(
+    AGENT_PERSON_EXT_MASK
+        & (0x00ff
+            | AGENT_PERSON_REALISM_MASK
+            | eo_agents::AGENT_HERO_CLAIMED
+            | eo_agents::AGENT_PLAYER
+            | eo_agents::AGENT_BLINK_ON
+            | eo_agents::AGENT_IN_BORE
+            | eo_agents::AGENT_CORRIDOR)
+        == 0
+);
+
+/// Pack per-person crowd physiological & rain-wetness state into `GpuAgent::flags`
+/// bits 8..=14 without inflating `GpuAgent`'s 64-byte layout.
+/// Negative `flush` (`-1.0..0.0`) encodes adrenaline fear pallor in bits 20..=21 when
+/// `AGENT_IN_BORE` is clear (preserving tunnel bore depth whenever `AGENT_IN_BORE` is set).
+/// Ignored by shaders unless `npc_realism()` is enabled.
+#[inline]
+pub fn pack_crowd_person_realism(
+    agent: &mut eo_agents::GpuAgent,
+    flush: f32,
+    sweat_exertion: f32,
+    sheltered: bool,
+    wetness_override: Option<f32>,
+) {
+    let q_flush = (flush.clamp(0.0, 1.0) * 3.0).round() as u32;
+    let q_pallor = ((-flush).clamp(0.0, 1.0) * 3.0).round() as u32;
+    let q_sweat = (sweat_exertion.clamp(0.0, 1.0) * 3.0).round() as u32;
+    let q_wet = wetness_override.map_or(0u32, |w| {
+        let clamped = w.clamp(0.0, 1.0);
+        if clamped <= 0.01 { 0 } else { ((clamped * 3.0).round() as u32).clamp(1, 3) }
+    });
+    let mut flags = agent.flags & !AGENT_PERSON_REALISM_MASK;
+    if sheltered {
+        flags |= AGENT_PERSON_SHELTERED;
+    }
+    flags |= (q_flush & 3) << AGENT_PERSON_FLUSH_SHIFT;
+    flags |= (q_sweat & 3) << AGENT_PERSON_SWEAT_SHIFT;
+    flags |= (q_wet & 3) << AGENT_PERSON_WET_SHIFT;
+    if (flags & eo_agents::AGENT_IN_BORE) == 0 {
+        flags = (flags & !(3u32 << AGENT_PERSON_PALLOR_SHIFT)) | ((q_pallor & 3) << AGENT_PERSON_PALLOR_SHIFT);
+    }
+    agent.flags = flags;
+}
+
+/// Extended crowd person realism packer supporting bi-directional vascular response
+/// (`vascular` in `-1.0..=1.0`: `< 0` adrenaline fear pallor, `> 0` anger/brawl/exertion flush)
+/// and dynamic mouth-open cavity AO (`mouth_open_ao` in `0.0..=1.0`), alongside exertion sweat,
+/// umbrella/awning shelter, and optional rain wetness override.
+/// Preserves `GpuAgent`'s 64-byte layout; extended bits 20..=23 are written only when `AGENT_IN_BORE` is clear.
+#[inline]
+pub fn pack_crowd_person_realism_ext(
+    agent: &mut eo_agents::GpuAgent,
+    vascular: f32,
+    sweat_exertion: f32,
+    sheltered: bool,
+    wetness_override: Option<f32>,
+    mouth_open_ao: f32,
+) {
+    pack_crowd_person_realism(agent, vascular, sweat_exertion, sheltered, wetness_override);
+    if (agent.flags & eo_agents::AGENT_IN_BORE) == 0 {
+        let q_mouth = (mouth_open_ao.clamp(0.0, 1.0) * 3.0).round() as u32;
+        agent.flags = (agent.flags & !(3u32 << AGENT_PERSON_MOUTH_AO_SHIFT))
+            | ((q_mouth & 3) << AGENT_PERSON_MOUTH_AO_SHIFT);
+    }
+}
+
+/// Specialize `agents_draw.wgsl` with `SF_NPC_REALISM = true` and the flat per-vertex anatomical
+/// role varying when enabled. Location 10 carries rest positions for car damage
+/// or sample roles for the people receiver. Both can run with NPC shading.
+pub(crate) fn specialize_npc_realism(src: String) -> String {
+    if !npc_realism() {
+        return src;
+    }
+    src.replacen("const SF_NPC_REALISM: bool = false;", "const SF_NPC_REALISM: bool = true;", 1)
+        .replacen("// NPC_REALISM_OUT", "@location(11) @interpolate(flat) person_role: u32,", 1)
+        .replacen(
+            "fn ag_person_vrole(in: AgOut) -> u32 { return 0u; }",
+            "fn ag_person_vrole(in: AgOut) -> u32 { return in.person_role; }",
+            1,
+        )
+        .replacen("// NPC_REALISM_VERTEX", "out.person_role = (tag >> 24u) & 15u;", 1)
 }
 
 /// `--car-rt`: traced reflections on the near cars' lacquer, glass and bare
@@ -465,10 +616,15 @@ fn dress_receiver(mut src: String) -> String {
 /// sky left a cabin with less than no blue, or no red. Unchanged without the switches' lines.
 fn receiver_keeps_the_scale(mut src: String) -> String {
     let sun = if src.contains("var<private> ag_dg_sun: f32") { "ag_dg_sun" } else { "0.0" };
-    let cabin = "select(vec3<f32>(1.0), AG_CF_CABIN, car.fx.y > 0.0)";
+    let cabin = "select(vec3<f32>(1.0), ag_cf_cabin, car.fx.y > 0.0)";
+    let silver = if src.contains("var<private> ag_silver: vec3<f32>") {
+        "        if (ag_silver.x > 0.0) { rtg_d = vec4<f32>(ag_silver * (1.0 - lk_fog_out), rtg_d.a); }\n"
+    } else {
+        ""
+    };
     let calls = [
-        (CAR_RECEIVER_KEEP_AT, format!("    if (car_on) {{\n        ag_receiver_scale(max(car.cg, 0.0) * {cabin}, (max(car.cg, 0.0) + {sun}) * {cabin});\n    }}\n")),
-        (SEAT_RECEIVER_KEEP_AT, "    if (in_cabin) {\n        ag_receiver_scale(vec3<f32>(seat.x), vec3<f32>(seat.x + seat.y));\n    }\n".to_owned()),
+        (CAR_RECEIVER_KEEP_AT, format!("    if (car_on) {{\n        ag_receiver_scale(max(car.cg, 0.0) * {cabin}, (max(car.cg, 0.0) + {sun}) * {cabin});\n{silver}    }}\n")),
+        (SEAT_RECEIVER_KEEP_AT, "    if (in_cabin > 0.0) {\n        ag_receiver_scale(vec3<f32>(seat.x), vec3<f32>(seat.x + seat.y));\n    }\n".to_owned()),
     ];
     let mut scaled = false;
     for (at, call) in calls {
@@ -512,7 +668,8 @@ const CAR_RT_SSR_IV_AT: &str = "    if (!lk_satin_wheel && !iv_thin_glass_ssr &&
 /// (`--car-rt`) The cars' colour module `cars` (the agents' module, `AG_PIPE` 1)
 /// with the traced reflections in: the ray-query extension, the three calls
 /// spliced in (`CAR_RT_*_AT`), the traced scene at group 3 (rt_scene.rs
-/// `blend_trace_wgsl`) and agents_rt.wgsl. None when a splice point is not
+/// `blend_trace_wgsl`) with what the cars are compiled without
+/// (`common_left_out`), and agents_rt.wgsl. None when a splice point is not
 /// found (a shader changed under it): the cars then keep their pipelines.
 pub fn car_rt_source(cars: &str) -> Option<String> {
     let ssr_at = if cars.matches(CAR_RT_SSR_AT).count() == 1 {
@@ -535,9 +692,10 @@ pub fn car_rt_source(cars: &str) -> Option<String> {
         .replacen(CAR_RT_BASE_AT, &format!("{CAR_RT_BASE_AT}    indirect_s = ag_rt_base(indirect_s, rad * env_s, rad_e, fss, spec_occ); // (`--car-rt`)\n"), 1)
         .replacen(CAR_RT_COAT_AT, "        rad_c = ag_rt_coat(mix(rad_ce, ssr.rgb, ssr.a), rad_c * env_s); // (`--car-rt`) the street it stands on as the trace finds it\n", 1)
         .replacen(CAR_RT_COAT_OCC_AT, "        let coat_occ = ag_rt_coat_occ(select(ao, mix(mix(0.32, 1.0, spec_occ), 1.0, ssr.a), SF_REF_LOOKDEV), spec_occ);\n        let f0_c = ag_rt_coat_f0();\n        let fcc_rt = f0_c + (1.0 - f0_c) * pow(1.0 - nvc, 5.0);\n        lit = lit * (1.0 - sky_coat * fcc_rt) + sky_coat * (rad_c * (f0_c * dfg_c.x + dfg_c.y) * coat_occ + cc_dir * (f0_c / 0.04) + coat_l);\n", 1);
+    let traced = crate::rt_scene::blend_trace_wgsl(3);
     Some(format!(
-        "enable wgpu_ray_query;\n{s}\nconst RT_PASS_GI: bool = false;\n{}\n{}",
-        crate::rt_scene::blend_trace_wgsl(3),
+        "enable wgpu_ray_query;\n{s}\n{}const RT_PASS_GI: bool = false;\n{traced}\n{}",
+        common_left_out(&traced, &s),
         crate::look::sf_select(crate::wgsl!("agents_rt.wgsl"))
     ))
 }
@@ -575,8 +733,8 @@ fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
 }
 
 /// The functions of look_common.wgsl that the traced scene calls and the cars' module `cars` is
-/// compiled without: a car has no shop's lamps of its own (`agents_city_source_for`), what a
-/// window mirrors has.
+/// compiled without: a car has no shop's lamps of its own (`agents_city_source_for`), what it
+/// mirrors has.
 fn common_left_out(traced: &str, cars: &str) -> String {
     let common = crate::look::sf_select(crate::wgsl!("look_common.wgsl"));
     let mut out = String::new();
@@ -658,6 +816,7 @@ fn people_source(f: crate::look::ShaderFeatures, shading: impl std::fmt::Display
     if npc_fade() {
         src = src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
     }
+    let src = specialize_npc_realism(src);
     src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1)
 }
 
@@ -678,6 +837,59 @@ fn draw_source(generated: bool) -> String {
     draw_source_of(generated, true)
 }
 
+/// (`--car-hud`) The lines of agents_draw.wgsl the displays replace, and with what
+/// (car_screen.wgsl).
+fn car_screen_calls() -> [(&'static str, &'static str); 4] {
+    [
+        ("marks = ag_dial_face(in.uv * 2. - 1., par,", "marks = ag_dial_marks(in.uv * 2. - 1., par,"),
+        (
+            "(*g).m.emissive = vec4f((vec3f(marks.x) + red * 2. * marks.y) * lit, 0.);",
+            "(*g).m.emissive = vec4f(ag_dial_light(in.uv * 2. - 1., par, marks, a, parked, d.px / 0.045), 0.);",
+        ),
+        (
+            "(*g).m.emissive = vec4f(ag_cockpit_screen(in.uv, a, f, smoothstep(-0.05, 0.12, look.sun.y)) * glow * 2.5, 0.);",
+            "(*g).m.emissive = vec4f(ag_screen_light(ag_cockpit_screen(in.uv, a, f, smoothstep(-0.05, 0.12, look.sun.y))), 0.);",
+        ),
+        (
+            "var bind_pos = pos;",
+            "var bind_pos = pos;\n    if (((tag >> 16u) & 254u) == 30u) { bind_pos = ag_nav_turn(pos, (tag >> 16u) & 255u, ag_visible[inst] & 0x0fffffffu); }",
+        ),
+    ]
+}
+
+/// (`--car-hud`) The car's centre screen shows the streets round it (car_screen.wgsl): the call is
+/// put into the screen's picture and the code after the cars' draw source. Off, the text is as before.
+fn with_car_screen(on: bool, source: String) -> String {
+    const AT: &str = "    // the map:";
+    if !on {
+        return source;
+    }
+    if source.matches(AT).count() != 1 {
+        eprintln!("car-hud: the cars' module has no place for the centre screen; drawn without");
+        return source;
+    }
+    let mut out = source.replacen(AT, &format!("    if (ag_nav_ready(a.pos.xz)) {{ return ag_nav_screen(uv, f, light); }}\n{AT}"), 1);
+    // (HUD) the displays' light in cd/m2 (on the lamps' units per cd/m2, `--car-lamp-master`), the
+    // dials' tell-tales and the fuel and temperature needles
+    let lit = out.contains("fn ag_lm_units(");
+    if lit {
+        for (from, to) in car_screen_calls() {
+            if out.matches(from).count() == 1 {
+                out = out.replacen(from, to, 1);
+            } else {
+                eprintln!("car-hud: the cars' module lacks {from:?}; drawn without");
+            }
+        }
+    }
+    out.push_str(crate::wgsl!("car_screen.wgsl"));
+    // (without the lamps' units nothing calls the displays' light; the file still has to read)
+    out.push_str(if lit { "\nfn ag_screen_unit() -> f32 { return ag_lm_units(); }\n" } else { "\nfn ag_screen_unit() -> f32 { return 1.0; }\n" });
+    out
+}
+
+/// Slots past the agents' own for the centre screen's rows (car_screen.wgsl `ag_nav_row`).
+const CAR_SCREEN_SLOTS: u64 = 56;
+
 /// `vehicles` false: the people's own module. No vehicle is drawn with it (`AG_PIPE` 2), so the
 /// cars' switches leave its text alone. Apple's compiler refuses some texts of the people's
 /// receiver, and how people look must not hang on how cars do.
@@ -685,7 +897,7 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
     let raw = || crate::look::sf_select(crate::shader_src::live_wgsl!("agents_draw.wgsl"));
     let mut src = depth_first::position(if vehicles {
         // (`--car-wear`) the masks' code with the switch alone (car_wear.rs)
-        crate::car_wear::source(crate::car_records::apply(raw()))
+        with_car_screen(eo_data::drive_next::on("car-hud"), crate::car_windscreen::splice(crate::car_wear::source(crate::car_records::apply(raw()))))
     } else {
         crate::car_lamp_master::with_car_lamp_master(false, || crate::car_records::apply_records(raw()))
     });
@@ -926,7 +1138,8 @@ fn generated_face(uv: vec2f) -> bool {
                                    dpx, dpy, rail_dx, rail_dy);
             s.n = skin.xyz;
             s.rough += skin.w;
-        }"#);
+        }
+        // SKIN_REAL_FRAGMENT"#);
         src = src.replace("// GENERATED_SKIN_VISIBILITY", r#"
     let person_role = person_material_role(g.m.flags);
     let soft_skin = is_person && select((generated_atlas(in.uv) || (in.local.y > 1.42 &&
@@ -951,8 +1164,41 @@ fn generated_face(uv: vec2f) -> bool {
         c = vec4(mix(c.rgb, film, 0.30 * exposed * fresnel), c.a);
     }"#);
         src.push_str(crate::wgsl!("wardrobe.wgsl"));
+        if eo_data::drive_next::on("skin-real") {
+            src = specialize_skin_real(src);
+        }
     }
     src
+}
+
+/// (`--skin-real`, at launch) every generated person's skin as skin (wardrobe.wgsl `skin_real`):
+/// a measured colour, its shine and relief broken up, arms and hands lit as the face is, and
+/// hair in locks and strands (`skin_real_hair`). Off,
+/// the text is as before. The cabin's lines are there only with `--seated-light`.
+fn specialize_skin_real(mut src: String) -> String {
+    src = src.replacen(
+        "if ((generated_face(uv) && bind_y > 1.53)",
+        "if (skin_real_swatch(uv)) { return PP_SKIN; }\n             if ((generated_face(uv) && bind_y > 1.53)",
+        1,
+    );
+    src = src.replacen("// SKIN_REAL_FRAGMENT", r#"
+        if (!coupe && ag_pipe_people() && role == 0u && ag_models[a.model].model_class == AG_PERSON) {
+            if (skin_real_swatch(in.uv)) {
+                s.albedo = skin_real_tone(s.albedo);
+                s = skin_real(s, in.local, footprint, orm.g);
+            } else if (in.uv.x > 0.25 && in.uv.x < 0.5 && in.uv.y > 0.5 && in.uv.y < 0.75 && orm.g < 0.6 && in.local.y > 1.55 && in.local.y < 1.62) {
+                s.albedo = skin_real_lips(s.albedo);
+            }
+        }"#, 1);
+    src = src.replacen("let fibres = hair_fibres(in.local, footprint);
+            s.albedo *= fibres;
+            s.rough = clamp(0.76 - 0.115 * fibres, 0.61, 0.74);", "s = skin_real_hair(s, in.local, footprint);", 1);
+    // the light that spreads under the skin past where a lamp reaches: on a neck, an arm and the back of
+    // a hand (35 mm round), not a nose (15), whose band ran deep red over half a neck in a headlight
+    src = src.replacen("PP_SKIN_MFP_MM / PP_SKIN_FEATURE_MM", "PP_SKIN_MFP_MM / 35.0", 1);
+    // the player's hands keep their nails and knuckles (`ag_dg_hand`), now that they are skin
+    src = src.replacen("let hand = person_class == PP_NONE &&", "let hand = (person_class == PP_NONE || person_class == PP_SKIN) &&", 1);
+    src.replacen("if ((person_class == PP_SKIN || swatch) && away < 2.5)", "if ((person_class == PP_SKIN || swatch) && !hand && away < 2.5)", 1)
 }
 
 /// The generated constants agents_draw.wgsl reads (`SF_PEOPLE_SHADING`,
@@ -1025,6 +1271,41 @@ pub fn car_day_glass() -> bool {
     crate::lab::toggle_bool("car_day_glass", CAR_DAY_GLASS.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+/// (`--seated-light`) The windows' light on a person seated in a car (agents_draw.wgsl
+/// `// sf:SEATED_LIGHT`), by day and night, in the people's own module and the mixed one. It is
+/// not a car switch: how people look does not hang on how cars do. Off, the shader is as before.
+static SEATED_LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_seated_light(on: bool) {
+    SEATED_LIGHT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn seated_light() -> bool {
+    #[cfg(test)]
+    if let Some(on) = SEATED_LIGHT_SCOPED.get() {
+        return on;
+    }
+    SEATED_LIGHT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
+    static SEATED_LIGHT_SCOPED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// (tests) `body` with `--seated-light` as given, on this thread alone.
+#[cfg(test)]
+pub(crate) fn with_seated_light<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SEATED_LIGHT_SCOPED.set(self.0);
+        }
+    }
+    let _restore = Restore(SEATED_LIGHT_SCOPED.replace(Some(on)));
+    body()
+}
+
 /// Whether the windows' panes are drawn by position: either switch's.
 pub(crate) fn car_glass_panes() -> bool {
     car_glass_master() || car_day_glass()
@@ -1048,6 +1329,24 @@ pub fn car_fleet_finish() -> bool {
         return on;
     }
     crate::lab::toggle_bool("car_fleet_finish", CAR_FLEET_FINISH.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// (`--bus-livery`) Whether the city bus's paint schemes (eo-agents `bus_livery`) are compiled
+/// in (agents_draw.wgsl `// sf:BUS_LIVERY+`, with `--car-materials`): the launch's choice, or the
+/// lab's toggle `bus_livery` for the side being drawn. The toggle takes the code out and in; a
+/// run launched without the switch has no schemes in its library, so there it changes no pixel.
+pub fn bus_livery() -> bool {
+    #[cfg(test)]
+    if let Some(on) = BUS_LIVERY_SCOPED.get() {
+        return on;
+    }
+    crate::lab::toggle_bool("bus_livery", eo_agents::bus_livery::chosen().is_some())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// (tests) `--bus-livery` on this thread alone.
+    pub(crate) static BUS_LIVERY_SCOPED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -1117,7 +1416,7 @@ fn car_glass_frames(d: &wgpu::Device, q: &wgpu::Queue, lib: &eo_agents::library:
 pub fn car_wgsl() -> String {
     let drl = crate::car_records::drl_cd_m2() / eo_sky::photometry::lux_per_unit();
     // (`--car-lamp-master`) the lamps' generated part, item 6 (nothing without the switch)
-    format!("const SF_CAR_PANELS: bool = {};\nconst AG_CAR_DRL_DAY: f32 = {:.6};\n", car_panels() && crate::look::shader_features().car_materials, drl) + &crate::car_lamp_master::wgsl()
+    format!("const SF_CAR_PANELS: bool = {};\nconst AG_CAR_DRL_DAY: f32 = {:.6};\n", car_panels() && crate::look::shader_features().car_materials, drl) + &crate::car_lamp_master::wgsl() + &crate::car_surfaces::wgsl()
 }
 
 /// The people's ground occlusion's shader, appended to the agents' colour
@@ -1289,7 +1588,6 @@ const LT_REAR_COS_OUTER: f32 = {:.6};\n\
 const LT_REAR_COS_INNER: f32 = {:.6};\n\
 const LT_REAR_KIND: u32 = {REAR_LAMP_KIND}u;\n\
 const LT_REAR_LENS_M2: f32 = {:?};\n\
-const LT_REAR_PACK: f32 = {:?};\n\
 // a body without its own lamps: above the rear axle by this, behind it by this (m)\n\
 const LT_REAR_STAND_IN: vec3<f32> = vec3<f32>(0.0, 0.55, 0.95);\n\
 // the light leaves this far behind the body's tail (m)\n\
@@ -1309,7 +1607,6 @@ const LT_HEAD_LENS_SHARE: f32 = 0.06;\n{}{}",
         REAR_LAMP_EDGE_DEG.to_radians().cos(),
         REAR_LAMP_FULL_DEG.to_radians().cos(),
         rear.lens_m2,
-        eo_agents::vehicles::REAR_LAMP_PACK,
         rear_lamp_shape_fn("lt"),
         // (`--car-lamp-master`, item 9) the turn, hazard and reversing lights from the records
         crate::car_lamp_master::signal_lights_wgsl(crate::wgsl!("agents_lamps.wgsl"))
@@ -2280,27 +2577,56 @@ fn pack_snorm8x4(n: glam::Vec3) -> u32 {
 /// Build a compact dynamic RT model library for every vehicle body (LOD1 preferred, fallback LOD2/LOD0)
 /// plus a fast `model_id -> is_vehicle` mask for `AgentsGpu::upload`.
 /// Excludes non-vehicle helper models (selfie phone, ground contact patch, `--npc-life` handheld props & companion dog).
-/// Partition the four groups of sliding leaves. The same part codes and side
-/// test drive ag_rail_door in agents_common.wgsl.
+/// Partition the sliding leaves: four groups (side, then direction) for each
+/// kind of door in `lrv4::SLIDES`. The same part codes and side test drive
+/// ag_rail_door in agents_common.wgsl.
 fn rail_door_group(vertex: &eo_agents::AgentVertex) -> Option<usize> {
-    let part = (vertex.tag >> 16) & 255;
-    match part {
-        15 | 16 => Some(2 * usize::from(vertex.pos[0] > 0.) + (part - 15) as usize),
-        _ => None,
-    }
+    let part = ((vertex.tag >> 16) & 255).wrapping_sub(rail_lrv4::DOOR_PART) as usize;
+    (part < 2 * RAIL_DOOR_KINDS).then(|| 4 * (part / 2) + 2 * usize::from(vertex.pos[0] > 0.) + part % 2)
 }
 
 fn rail_door_offset(group: usize, phase: f32) -> glam::Vec3 {
-    let side = if group >= 2 { 1. } else { -1. };
+    let side = if group % 4 >= 2 { 1. } else { -1. };
     if side * phase <= 0. { return glam::Vec3::ZERO; }
     let smooth = |lo: f32, hi: f32| {
         let x = ((phase.abs() - lo) / (hi - lo)).clamp(0., 1.);
         x * x * (3. - 2. * x)
     };
-    let slide = if group % 2 == 0 { 0.68 } else { -0.68 };
+    let reach = rail_lrv4::SLIDES[group / 4];
+    let slide = if group % 2 == 0 { reach } else { -reach };
     glam::Vec3::new(side * 0.064 * smooth(0., 0.18), 0., slide * smooth(0.12, 1.))
 }
 
+const RAIL_DOOR_KINDS: usize = rail_lrv4::SLIDES.len();
+
+/// The descriptor of one map of a rail material (gltf_maps.wgsl `pbr_core`).
+fn rail_map(lib: &Library, material: usize, kind: eo_assets::material_extensions::MapKind) -> Option<&eo_agents::AgentMaterial> {
+    let second = Some(-lib.materials.get(material)?.emissive[3]).filter(|link| *link >= 1.)? as usize;
+    let count = (-1 - lib.materials.get(second)?.layer).max(0) as usize;
+    lib.materials.get(second + 1..=second + count)?.iter().find(|m| m.emissive[3] == kind as u32 as f32)
+}
+
+/// The texel under a vertex of a mapped rail material (linear base colour, or
+/// occlusion, roughness and metal). None without that map.
+fn rail_texel(lib: &Library, v: &eo_agents::AgentVertex, kind: eo_assets::material_extensions::MapKind) -> Option<[f32; 3]> {
+    let map = rail_map(lib, (v.tag & 0xffff) as usize, kind)?;
+    let image = lib.gltf_maps.images.get(map.params[0] as usize)?;
+    let [u, w] = [v.joints, v.weights].map(f32::from_le_bytes);
+    let at = |row: [f32; 2], offset: f32, size: u32| {
+        let t = row[0] * u + row[1] * w + offset;
+        ((t - t.floor()) * size as f32).min(size as f32 - 1.) as usize
+    };
+    let x = at([map.base[0], map.base[1]], map.emissive[0], image.width);
+    let y = at([map.base[2], map.base[3]], map.emissive[1], image.height);
+    let texel = image.rgba.get(4 * (y * image.width as usize + x)..)?;
+    Some(std::array::from_fn(|k| {
+        let c = f32::from(texel[k]) / 255.;
+        if image.srgb { eo_agents::srgb_to_linear(c) } else { c }
+    }))
+}
+
+/// Returns the bodies, which models are drawn, and the leaf bodies of the rail
+/// cars: a block of one row a model for each kind of door.
 fn build_vehicle_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibrary>, Vec<bool>, Vec<Option<[Option<u32>; 4]>>) {
     build_vehicle_rt_library_from(lib, None)
 }
@@ -2315,12 +2641,14 @@ fn build_vehicle_rt_library_from(lib: &Library, mut sources: Option<&mut Vec<cra
 
     let surface_lighting = crate::look::shader_features().surface_lighting;
     let mut is_vehicle = vec![false; lib.models.len()];
-    let mut doors = vec![None; lib.models.len()];
+    let mut doors = vec![None; RAIL_DOOR_KINDS * lib.models.len()];
     let mut models = Vec::new();
     for (model_id, m) in lib.models.iter().enumerate() {
         let mid = model_id as u32;
         let rail_car = eo_agents::rail::is_rolling_stock(m);
-        if rail_car { doors[model_id] = Some([None; 4]); }
+        if rail_car {
+            for kind in 0..RAIL_DOOR_KINDS { doors[kind * lib.models.len() + model_id] = Some([None; 4]); }
+        }
         if m.class != eo_agents::CLASS_VEHICLE
             || (m.skeleton == eo_agents::rail::RAIL && !rail_car)
             || Some(mid) == lib.meta.phone_model
@@ -2345,7 +2673,7 @@ fn build_vehicle_rt_library_from(lib: &Library, mut sources: Option<&mut Vec<cra
             }
         }
         let Some((mesh, gm)) = chosen else { continue };
-        for component in 0usize..if rail_car { 5 } else { 1 } {
+        for component in 0usize..if rail_car { 1 + 4 * RAIL_DOOR_KINDS } else { 1 } {
             let group = component.checked_sub(1usize);
             let mut remap: HashMap<u32, u32> = HashMap::new();
             let mut verts: Vec<Vertex> = Vec::new();
@@ -2358,6 +2686,9 @@ fn build_vehicle_rt_library_from(lib: &Library, mut sources: Option<&mut Vec<cra
                     if rail_car {
                         let Some(v) = lib.vertices.get((gm.base_vertex + tri[0] as i32) as usize) else { return Vec::new() };
                         if rail_door_group(v) != group { continue; }
+                        // Traced triangles have no cut-outs: leave the lettering to its panel.
+                        let base = rail_map(lib, (v.tag & 0xffff) as usize, eo_assets::material_extensions::MapKind::BaseColor);
+                        if base.is_some_and(|map| map.rough_flatten >= 0.) { continue; }
                     }
                     for &raw in tri {
                         let abs_v = gm.base_vertex + raw as i32;
@@ -2385,16 +2716,21 @@ fn build_vehicle_rt_library_from(lib: &Library, mut sources: Option<&mut Vec<cra
                                     rgb = [255, 255, 255];
                                     vtag = RT_DYN_VTAG_VEHICLE_PAINT;
                                 } else {
-                                    rgb = [lin_to_srgb_u8(mat.base[0]), lin_to_srgb_u8(mat.base[1]), lin_to_srgb_u8(mat.base[2])];
+                                    use eo_assets::material_extensions::MapKind;
+                                    let texel = |kind| if rail_car { rail_texel(lib, &av, kind) } else { None }.unwrap_or([1.; 3]);
+                                    let base = texel(MapKind::BaseColor);
+                                    rgb = std::array::from_fn(|k| lin_to_srgb_u8(mat.base[k] * base[k]));
                                     if surface_lighting {
-                                        vtag = crate::rt_scene::opaque_material_tag(mat.params[0], mat.params[1]);
+                                        let [_, rough, metal] = texel(MapKind::MetallicRoughness);
+                                        vtag = crate::rt_scene::opaque_material_tag(mat.params[0] * rough, mat.params[1] * metal);
                                     }
                                 }
                             }
                             let idx = verts.len() as u32;
                             verts.push(Vertex {
                                 pos: av.pos,
-                                normal: u32::from_le_bytes(av.normal.map(|b| b as u8)),
+                                // (`--muni-lrv4`) the spare byte is the raster's alone.
+                                normal: u32::from_le_bytes(std::array::from_fn(|k| if rail_car && k == 3 { 0 } else { av.normal[k] as u8 })),
                                 color: u32::from_le_bytes([rgb[0], rgb[1], rgb[2], vtag]),
                             });
                             idx
@@ -2415,8 +2751,9 @@ fn build_vehicle_rt_library_from(lib: &Library, mut sources: Option<&mut Vec<cra
             }
             if !parts.is_empty() && !verts.is_empty() {
                 let id = if let Some(group) = group {
-                    let id = (lib.models.len() + 4 * model_id + group) as u32;
-                    doors[model_id].as_mut().unwrap()[group] = Some(id);
+                    let row = group / 4 * lib.models.len() + model_id;
+                    let id = (lib.models.len() + 4 * row + group % 4) as u32;
+                    doors[row].as_mut().unwrap()[group % 4] = Some(id);
                     id
                 } else {
                     is_vehicle[model_id] = true;
@@ -2973,7 +3310,8 @@ impl AgentsGpu {
             }
             init("agent-models", bytemuck::cast_slice(data.as_ref()), U::STORAGE)
         };
-        let bones = init("agent-bones", bytemuck::cast_slice(&lib.bones), U::STORAGE | U::COPY_DST);
+        let palette = eo_agents::occupants::openings::reserve(eo_agents::wheel_grip::with_lock(eo_agents::cockpit::bones_with_table(lib)));
+        let bones = init("agent-bones", bytemuck::cast_slice(&palette), U::STORAGE | U::COPY_DST);
         let (live_materials, material_bytes, writable) = crate::materials_live::LiveMaterials::new(lib);
         let materials = init("agent-materials", &material_bytes, if writable { U::STORAGE | U::COPY_DST } else { U::STORAGE });
         drop(material_bytes);
@@ -2981,7 +3319,7 @@ impl AgentsGpu {
         let objects = init("agent-object", &[0u8; 64], U::STORAGE);
         let n = AGENT_CAPACITY as u64;
         let m = mesh_count as u64;
-        let agents = empty("agents", n * 64, U::STORAGE | U::COPY_DST);
+        let agents = empty("agents", (n + CAR_SCREEN_SLOTS) * 64, U::STORAGE | U::COPY_DST);
         let params = empty("agent-params", std::mem::size_of::<AgParams>() as u64, U::UNIFORM | U::COPY_DST);
         let params_c = empty("agent-params-camera", std::mem::size_of::<AgParams>() as u64, U::UNIFORM | U::COPY_DST);
         let frame = empty("agent-frame", std::mem::size_of::<AgFrame>() as u64, U::UNIFORM | U::COPY_DST);
@@ -3214,6 +3552,11 @@ impl AgentsGpu {
         let lamp_areas = crate::car_lamp_master::area_view(d, q, lib, look.options.car_materials > 0);
         let lamp_slot: Vec<_> = lamp_areas.iter().map(|_| crate::car_lamp_master::area_layout_entry()).collect();
         let lamp_binding: Vec<_> = lamp_areas.iter().map(|v| wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(v) }).collect();
+        // (`--car-surfaces`, car_surfaces.rs) slots 27 and 28 with `--car-materials` (a flat texel without it)
+        let surfaces = (look.options.car_materials > 0).then(|| crate::car_surfaces::SurfaceGpu::new(d, q));
+        tex_bytes += surfaces.as_ref().map_or(0, |s| s.bytes);
+        let surface_slots: Vec<_> = surfaces.iter().flat_map(|_| crate::car_surfaces::SurfaceGpu::layout_entries()).collect();
+        let surface_binds: Vec<_> = surfaces.iter().flat_map(|s| s.entries()).collect();
         // (`--car-wear`, CM3, car_age.rs) slots 25 and 26: the cars' state table and the imperfection textures (stand-ins without it)
         let age = crate::car_age::AgeGpu::new(d, lib);
         let age_slots = crate::car_age::layout_entries();
@@ -3228,12 +3571,12 @@ impl AgentsGpu {
             label: Some("agent-data-bgl"),
             // Bindings 3..=5 (`ag_meshes`, `ag_bones`, `ag_visible`) are vertex-only; keeping them
             // out of FRAGMENT preserves headroom for `agent-car-rt-layout` under Metal's 29-buffer cap.
-            entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), coupe_slot, wear_slots[0], wear_slots[1], decal_slots[0], decal_slots[1], decal_slots[2], age_slots[0], age_slots[1]][..], glass_frames.as_ref().map(|_| glass_slot).as_slice(), &wheel_slots[..], &lamp_slot[..]].concat().into_iter().chain(dent_layout.iter().flatten().cloned()).collect::<Vec<_>>(),
+            entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), coupe_slot, wear_slots[0], wear_slots[1], decal_slots[0], decal_slots[1], decal_slots[2], age_slots[0], age_slots[1]][..], glass_frames.as_ref().map(|_| glass_slot).as_slice(), &wheel_slots[..], &lamp_slot[..], &surface_slots[..]].concat().into_iter().chain(dent_layout.iter().flatten().cloned()).collect::<Vec<_>>(),
         });
         let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("agent-data-bg"),
             layout: &data_bgl,
-            entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), coupe_binding.clone(), wear_bindings[0].clone(), wear_bindings[1].clone(), decal_bindings[0].clone(), decal_bindings[1].clone(), decal_bindings[2].clone(), age_bindings[0].clone(), age_bindings[1].clone()][..], glass_binding.clone().as_slice(), &wheel_binds[..], &lamp_binding[..]].concat().into_iter().chain(dent_binds.iter().flatten().cloned()).collect::<Vec<_>>(),
+            entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), coupe_binding.clone(), wear_bindings[0].clone(), wear_bindings[1].clone(), decal_bindings[0].clone(), decal_bindings[1].clone(), decal_bindings[2].clone(), age_bindings[0].clone(), age_bindings[1].clone()][..], glass_binding.clone().as_slice(), &wheel_binds[..], &lamp_binding[..], &surface_binds[..]].concat().into_iter().chain(dent_binds.iter().flatten().cloned()).collect::<Vec<_>>(),
         });
         // Group 0 in draw.wgsl's layout, with the agents' own resources.
         let tex = |binding| {
@@ -3326,7 +3669,12 @@ impl AgentsGpu {
         // what the builder reads of the library: the people's features from their first mesh
         // (AG_HAS_RAIL also controls subway rider lighting, even if the train meshes themselves
         // are all in the vehicle range), the cars' rail
-        let people_features = |k: u32| (k, agent_material_features(lib, k..mesh_count, sf).0);
+        let people_features = |k: u32| {
+            let mut f = agent_material_features(lib, k..mesh_count, sf).0;
+            // (`--muni-lrv4`) the one mapped body drawn in the people's range
+            if rail_lrv4::id(lib).is_some() { f.pbr = draw_features.pbr; }
+            (k, f)
+        };
         let people_split = split.map(people_features);
         // An eligible library is immutable over a shader rebuild. Check its
         // mesh and material ownership here, outside the per-frame draw.
@@ -3394,6 +3742,7 @@ impl AgentsGpu {
                     if npc_fade() {
                         draw_src = draw_src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
                     }
+                    draw_src = specialize_npc_realism(draw_src);
                     let draw_src = crate::car_wear::module(crate::agents_dents::splice_if(draw_src, dents_on)); // (`--car-damage`) the dents, then (`--car-wear`) its `enable` first
                     let draw_module = crate::pipeline_threads::module(&d, Some(draw_module_label()), &draw_src);
                     let pipes = AgentPipes { device: d.clone(), module: draw_module.clone(), layout: draw_layout.clone(), sample_count, debug_ids, glass_pairs: glass_pairs.clone() };
@@ -3417,7 +3766,7 @@ impl AgentsGpu {
                             car_wgsl(),
                             crate::wgsl!("agents_types.wgsl"),
                             crate::wgsl!("agents_common.wgsl"),
-                            crate::look::with_shader_features(car_sf, || rail_variant(depth_first::position(crate::car_wear::source(crate::car_records::apply(crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"))))), has_rail)),
+                            crate::look::with_shader_features(car_sf, || rail_variant(depth_first::position(with_car_screen(eo_data::drive_next::on("car-hud"), crate::car_wear::source(crate::car_records::apply(crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")))))), has_rail)),
                             crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
                         );
                         if npc_fade() {
@@ -3784,13 +4133,13 @@ impl AgentsGpu {
                 // 3..=5 vertex-only as in `agent-data-bgl` (Metal's 29-buffer fragment cap)
                 // (`--car-glass-master`) and 21, the glass frames, as in `agent-data-bgl`
                 // (`--car-lamp-master`) and 17, the lit lens areas, as in `agent-data-bgl`
-                entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered), coupe_slot, wear_slots[0], wear_slots[1], decal_slots[0], decal_slots[1], decal_slots[2], age_slots[0], age_slots[1]][..], glass_frames.as_ref().map(|_| glass_slot).as_slice(), &wheel_slots[..], &lamp_slot[..]].concat().into_iter().chain(dent_layout.iter().flatten().cloned()).collect::<Vec<_>>(),
+                entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered), coupe_slot, wear_slots[0], wear_slots[1], decal_slots[0], decal_slots[1], decal_slots[2], age_slots[0], age_slots[1]][..], glass_frames.as_ref().map(|_| glass_slot).as_slice(), &wheel_slots[..], &lamp_slot[..], &surface_slots[..]].concat().into_iter().chain(dent_layout.iter().flatten().cloned()).collect::<Vec<_>>(),
             });
             let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
             let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("agent-data-car-rt-maps-bg"),
                 layout: &maps_bgl,
-                entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view), coupe_binding, wear_bindings[0].clone(), wear_bindings[1].clone(), decal_bindings[0].clone(), decal_bindings[1].clone(), decal_bindings[2].clone(), age_bindings[0].clone(), age_bindings[1].clone()][..], glass_binding.as_slice(), &wheel_binds[..], &lamp_binding[..]].concat().into_iter().chain(dent_binds.iter().flatten().cloned()).collect::<Vec<_>>(),
+                entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view), coupe_binding, wear_bindings[0].clone(), wear_bindings[1].clone(), decal_bindings[0].clone(), decal_bindings[1].clone(), decal_bindings[2].clone(), age_bindings[0].clone(), age_bindings[1].clone()][..], glass_binding.as_slice(), &wheel_binds[..], &lamp_binding[..], &surface_binds[..]].concat().into_iter().chain(dent_binds.iter().flatten().cloned()).collect::<Vec<_>>(),
             });
             CarRtInit { cars: cars_src, glass, layouts: [draw_bgl.clone(), look.main_bind_group_layout().clone(), maps_bgl], maps: Some(CarRtMaps { data_bg, probes }) }
         });
@@ -3806,6 +4155,7 @@ impl AgentsGpu {
             base.extend(decals.views().iter().zip(12..).map(|(v, b)| (b, Res::View(v.clone())))); // (`--car-decals`)
             base.extend(lamp_areas.iter().map(|v| (17, Res::View(v.clone())))); // (`--car-lamp-master`) with `--car-materials`
             base.extend(age.views().iter().zip(25..).map(|(v, b)| (b, Res::View(v.clone())))); // (`--car-wear`, CM3)
+            base.extend(surfaces.iter().flat_map(|s| s.wear_base())); // (`--car-surfaces`) with `--car-materials`
             let mut targets = vec![Target { layout: data_bgl.clone(), base: base.clone(), label: "agent-data-bg-wear" }];
             if let Some((layout, m)) = car_rt_init.as_ref().and_then(|i| Some((i.layouts[2].clone(), i.maps.as_ref()?))) {
                 base.extend([(6, &m.probes.slots_view), (7, &m.probes.hi_view), (8, &m.probes.lo_view)].map(|(b, v)| (b, Res::View(v.clone()))));
@@ -3899,7 +4249,8 @@ impl AgentsGpu {
             mesh_count,
             glass_end: glass_draw_end(&lib.meshes),
             model_count: lib.models.len() as u32,
-            muni_model: if muni_livery() { lib.model(MUNI_LIVERY_BODY).map_or(0, |m| m + 1) } else { 0 },
+            // (a bus with `--bus-livery`'s schemes wears those)
+            muni_model: if muni_livery() { lib.model(MUNI_LIVERY_BODY).filter(|&m| eo_agents::bus_livery::first_row(&lib.models[m as usize]).is_none()).map_or(0, |m| m + 1) } else { 0 },
             bus_sign: match (bus_sign(), lib.model(BUS_SIGN_BODY)) {
                 (Some(mut w), Some(m)) => {
                     w[19] = m + 1;
@@ -4080,6 +4431,15 @@ impl AgentsGpu {
         }
     }
 
+    /// (`--bus-livery`) A model's schemes with edited colours (eo-agents `bus_livery::table`), from
+    /// its first row on.
+    pub fn bus_livery_table(&self, queue: &wgpu::Queue, first: u32, rows: &[eo_agents::AgentMaterial]) {
+        let buffer = &self.draw_parts.materials;
+        if buffer.usage().contains(wgpu::BufferUsages::COPY_DST) {
+            queue.write_buffer(buffer, u64::from(first) * std::mem::size_of::<eo_agents::AgentMaterial>() as u64, bytemuck::cast_slice(rows));
+        }
+    }
+
     pub(super) fn set_cc0_run(&self, bits: u32) {
         self.cc0_run.store(if self.draw_bg_cc0.get().is_some() { bits } else { 0 }, Ordering::Relaxed);
     }
@@ -4164,12 +4524,20 @@ impl AgentsGpu {
     pub fn model_ray_tracing(&self, scene: &crate::rt_scene::RtScene, model: u32) -> bool {
         use crate::rt_scene::{RT_DYN_KIND_PERSON, RT_DYN_KIND_VEHICLE, RT_PERSON_POSE_IDLE, person_rt_model_id};
         if self.rt_vehicle_models.get(model as usize).copied().unwrap_or(false) {
-            let leaves = self.rt_rail_doors.get(model as usize).copied().flatten().unwrap_or([None; 4]);
-            return std::iter::once(model).chain(leaves.into_iter().flatten())
+            return std::iter::once(model).chain(self.rail_leaves(model).map(|(_, id)| id))
                 .all(|id| scene.dynamic_model_registered(RT_DYN_KIND_VEHICLE, id));
         }
         self.rt_person_models.get(model as usize).copied().unwrap_or(false)
             && scene.dynamic_model_registered(RT_DYN_KIND_PERSON, person_rt_model_id(model, RT_PERSON_POSE_IDLE))
+    }
+
+    /// The traced leaves of a rail car with their groups (`rail_door_group`).
+    fn rail_leaves(&self, model: u32) -> impl Iterator<Item = (usize, u32)> + '_ {
+        let rows = self.rt_vehicle_models.len();
+        (0..RAIL_DOOR_KINDS).flat_map(move |kind| {
+            let row = self.rt_rail_doors.get(kind * rows + model as usize).copied().flatten().unwrap_or([None; 4]);
+            row.into_iter().enumerate().filter_map(move |(k, id)| Some((4 * kind + k, id?)))
+        })
     }
 
     /// Cooked dynamic RT vehicle models for `RtScene::set_agent_library` (`None` when RT is off).
@@ -4283,6 +4651,21 @@ impl AgentsGpu {
         bytes.len()
     }
 
+    /// (`--car-hud`) The centre screen's rows, past the last agent.
+    pub fn upload_car_screen(&self, queue: &wgpu::Queue, rows: &[[f32; 4]]) {
+        let rows = &rows[..rows.len().min((CAR_SCREEN_SLOTS * 4) as usize)];
+        if !rows.is_empty() {
+            queue.write_buffer(&self.agents, AGENT_CAPACITY as u64 * 64, bytemuck::cast_slice(rows));
+        }
+    }
+
+    /// (`--car-openings`) This frame's open doors and lids (eo-agents occupants/openings.rs).
+    pub fn upload_openings(&self, queue: &wgpu::Queue, rows: &[[f32; 4]]) -> usize {
+        let Some(first) = eo_agents::occupants::openings::first_row().filter(|_| !rows.is_empty()) else { return 0 };
+        queue.write_buffer(&self.bones, first as u64 * 16, bytemuck::cast_slice(rows));
+        std::mem::size_of_val(rows)
+    }
+
     /// (`--hero-locomotion`) Upload this frame's 55-joint live player skinning rows (2.6 KB).
     pub fn upload_hero_player(&self, queue: &wgpu::Queue, rows: &[[f32; 4]]) -> usize {
         let Some(offset) = self.hero_palette_offset else { return 0 };
@@ -4369,7 +4752,14 @@ impl AgentsGpu {
         let bored = agents[..n].iter().any(|a| a.flags & eo_agents::AGENT_IN_BORE != 0);
         if n > 0 {
             if bored && self.bore.get().is_none() {
-                let plain: Vec<GpuAgent> = agents[..n].iter().map(|a| GpuAgent { flags: a.flags & !(eo_agents::AGENT_IN_BORE | (eo_agents::BORE_DEPTH_MAX_Q << eo_agents::BORE_DEPTH_SHIFT)), ..*a }).collect();
+                let plain: Vec<GpuAgent> = agents[..n].iter().map(|a| {
+                    let flags = if a.flags & eo_agents::AGENT_IN_BORE != 0 {
+                        a.flags & !(eo_agents::AGENT_IN_BORE | (eo_agents::BORE_DEPTH_MAX_Q << eo_agents::BORE_DEPTH_SHIFT))
+                    } else {
+                        a.flags
+                    };
+                    GpuAgent { flags, ..*a }
+                }).collect();
                 queue.write_buffer(&self.agents, 0, bytemuck::cast_slice(&plain));
             } else {
                 queue.write_buffer(&self.agents, 0, bytemuck::cast_slice(&agents[..n]));
@@ -4420,8 +4810,7 @@ impl AgentsGpu {
                     continue;
                 }
                 if has_v && self.rt_vehicle_models.get(a.model as usize).copied().unwrap_or(false) {
-                    let rail_doors = self.rt_rail_doors.get(a.model as usize).and_then(Option::as_ref);
-                    let rail = rail_doors.is_some();
+                    let rail = self.rt_rail_doors.get(a.model as usize).is_some_and(Option::is_some);
                     let mut rt_flags = a.flags;
                     if rail && a.anim > 0. {
                         rt_flags |= eo_agents::AGENT_IN_BORE;
@@ -4440,10 +4829,9 @@ impl AgentsGpu {
                         flags: rt_flags,
                     };
                     rt_v.push(instance);
-                    if let Some(doors) = rail_doors {
+                    if rail {
                         let rotation = glam::Quat::from_array(a.rot);
-                        for (group, model) in doors.iter().copied().enumerate() {
-                            let Some(model) = model else { continue };
+                        for (group, model) in self.rail_leaves(a.model) {
                             let offset = rotation * rail_door_offset(group, a.clip_phase) * a.scale;
                             rt_v.push(crate::rt_scene::RtAgentInstance {
                                 model,
@@ -4885,6 +5273,7 @@ impl AgentsGpu {
             // y: (`--car-materials`) the cars' materials' level (agents_draw.wgsl `ag_car_on`; 0 as before).
             // z: bit 0 `--car-lamps`, bit 1 `--car-wet`, bit 2 `--car-finish`, bit 3 `--car-signals`, bit 4 `injury_fx` (`!no_injury_fx`), bit 5 `--stable-car-shadows`.
             // z continued: bit 6 hero, bits 7/8 rail lighting/finish, bit 9 coupe reflections, bit 10 coupe metallic paint, bit 11 lamp covers, bit 12 world shadows, bit 13 wheel finish.
+            // bit 16 the first cascade's casters at the camera's own level (`--near-shadows`, `--car-cabin-shadows`).
             // w: bit 0 corridor boxes, bits 1..15 player row, bits 16..31 player model + 1 (zero disables).
             misc: [
                 ((look.encoded_shadow_mask() & 0b111) << 1) | if self.camera_late.load(Ordering::Relaxed) { 0 } else { 1 },
@@ -4904,6 +5293,7 @@ impl AgentsGpu {
                     | (look.options.wheel_finish as u32) << 13
                     | (look.options.rotor_pbr as u32) << 14
                     | (look.options.caliper_pbr as u32) << 15
+                    | (eo_look::shadow::near_casters() as u32) << 16
                     | self.dents.as_ref().map_or(0, |g| crate::agents_dents::MISC_DENTS_LIVE * g.live() as u32), // bit 24 (`--car-damage`): a drawn car is dented
                 1 | self.player_caster(),
             ],
@@ -5536,6 +5926,28 @@ mod tests {
         assert!(src.contains(&format!("g >= {n}u")), "the glyph bound is the table's");
     }
 
+    /// A body casts from a coarser level than it is drawn at, but round the player in the fine first
+    /// cascade, where the coarse one's flat faces shaded a sleeve and hands in blocks.
+    #[test]
+    fn near_the_player_a_body_casts_from_the_level_it_is_drawn_at() {
+        use crate::wgsl_cpu::{Shader, V};
+        let cull = crate::look::sf_select(crate::wgsl!("agents_cull.wgsl"));
+        let src = format!("{}\n{cull}\nfn ag_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", crate::wgsl!("agents_types.wgsl"));
+        let floors = |z: u32| {
+            let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src))));
+            let V::L(mut ag) = s.zeros("AgParams") else { unreachable!() };
+            ag[s.member("AgParams", "misc")] = V::L([0, 0, z, 1].map(V::U).to_vec());
+            s.store(&s.global("ag"), V::L(ag));
+            let of = |class: u32, c: u32, mine: bool| s.call("ag_caster_floor", vec![V::U(class), V::U(c), V::B(mine), V::B(false)]).unwrap().u();
+            let (person, car) = (eo_agents::CLASS_PERSON, eo_agents::CLASS_VEHICLE);
+            [person, car].map(|class| [false, true].map(|mine| [0, 1, 2].map(|c| of(class, c, mine))))
+        };
+        assert_eq!(floors(0), [[[2, 3, 3], [2, 3, 3]], [[1, 2, 3], [1, 2, 3]]], "as before");
+        assert_eq!(floors(1 << 16), [[[0, 3, 3], [0, 3, 3]], [[1, 2, 3], [0, 2, 3]]], "people near, and one's own car");
+        assert_eq!(floors(1 << 6), [[[2, 3, 3], [2, 3, 3]], [[1, 2, 3], [0, 2, 3]]], "a hero in the picture");
+        assert!(src.contains(&format!("const AG_NEAR_CASTERS: u32 = {}u;", 1 << 16)));
+    }
+
     /// agents_draw.wgsl's bore constants are eo-agents' (`AGENT_IN_BORE`, the depth's shift and steps).
     #[test]
     fn the_shaders_bore_flags_are_the_feeds() {
@@ -5717,6 +6129,29 @@ mod tests {
         }
     }
 
+    /// (`--car-hud`) The centre screen's code goes into the cars' draw source and validates.
+    #[test]
+    fn the_cars_source_validates_with_the_centre_screen() {
+        // with the lamp master (the play look's cars) the displays' light goes in too
+        for lamps in [false, true] {
+            crate::car_lamp_master::with_car_lamp_master(lamps, || {
+                let drawn = super::with_car_screen(true, super::draw_source(false));
+                assert!(drawn.contains("return ag_nav_screen(uv, f, light);"));
+                assert_eq!(drawn.contains("fn ag_lm_units("), lamps, "the lamps' units with the lamp master alone");
+                for (from, to) in super::car_screen_calls() {
+                    assert_eq!(drawn.contains(to), lamps, "{from}");
+                }
+                let src = [
+                    super::agents_city_source(), super::people_shading_wgsl(), super::car_wgsl(),
+                    crate::wgsl!("agents_types.wgsl").into(), crate::wgsl!("agents_common.wgsl").into(),
+                    drawn, crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), super::people_contact_wgsl(),
+                ].join("\n");
+                let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            });
+        }
+    }
+
     #[test]
     fn generated_clothes_compile_on_the_crowd_path() {
         let generated = super::draw_source(true);
@@ -5729,6 +6164,33 @@ mod tests {
         ].join("\n");
         let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap();
+    }
+
+    /// (`--skin-real`) every one of its places is found, and the module validates with it.
+    #[test]
+    fn the_real_skin_compiles_in() {
+        for seated in [false, true] {
+            super::with_seated_light(seated, || {
+                let off = super::draw_source(true);
+                assert!(!off.contains("s = skin_real("));
+                let on = super::specialize_skin_real(off.clone());
+                for call in ["return PP_SKIN; }\n             if ((generated_face", "s = skin_real(s, in.local", "s = skin_real_hair(s, in.local", "PP_SKIN_MFP_MM / 35.0"] {
+                    assert!(on.contains(call), "{call}");
+                }
+                for call in ["&& !hand && away < 2.5", "(person_class == PP_NONE || person_class == PP_SKIN) &&"] {
+                    assert_eq!(on.contains(call), seated, "{call}");
+                }
+                let src = [
+                    super::agents_city_source(), super::people_shading_wgsl(), super::car_wgsl(),
+                    crate::wgsl!("agents_types.wgsl").into(), crate::wgsl!("agents_common.wgsl").into(),
+                    on, crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), super::people_contact_wgsl(),
+                ].join("\n");
+                let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{e:?}"));
+            });
+        }
     }
 
     #[test]
@@ -5761,6 +6223,191 @@ mod tests {
                     .unwrap_or_else(|e| panic!("npc_fade={on} {label}: {e:?}"));
             }
         }
+    }
+
+    #[test]
+    fn pack_crowd_person_realism_is_disjoint_and_roundtrips() {
+        let mut a = eo_agents::GpuAgent {
+            flags: 0x30u32 // walker low state bits (FLAG_CROSSING | FLAG_KERB_WAIT)
+                | eo_agents::AGENT_HERO_CLAIMED
+                | eo_agents::AGENT_PLAYER
+                | eo_agents::bore_flags(24.0),
+            ..Default::default()
+        };
+        let preserved = a.flags & !super::AGENT_PERSON_REALISM_MASK;
+        super::pack_crowd_person_realism(&mut a, 0.7, 1.0, true, Some(0.67));
+        assert_eq!(a.flags & !super::AGENT_PERSON_REALISM_MASK, preserved);
+        assert_ne!(a.flags & super::AGENT_PERSON_SHELTERED, 0);
+        assert_eq!((a.flags >> super::AGENT_PERSON_FLUSH_SHIFT) & 3, 2);
+        assert_eq!((a.flags >> super::AGENT_PERSON_SWEAT_SHIFT) & 3, 3);
+        assert_eq!((a.flags >> super::AGENT_PERSON_WET_SHIFT) & 3, 2);
+
+        super::pack_crowd_person_realism(&mut a, 0.0, 0.0, false, None);
+        assert_eq!(a.flags & super::AGENT_PERSON_REALISM_MASK, 0);
+        assert_eq!(a.flags, preserved);
+    }
+
+    #[test]
+    fn pack_crowd_person_realism_ext_roundtrips_pallor_mouth_ao_and_protects_bore_depth() {
+        assert_eq!(std::mem::size_of::<eo_agents::GpuAgent>(), 64);
+
+        // Outdoor pedestrian (AGENT_IN_BORE clear): fear pallor (<0) and mouth_open_ao pack cleanly in bits 20..=23.
+        let base_outdoor = 0x30u32 | eo_agents::AGENT_PLAYER;
+        let mut outdoor = eo_agents::GpuAgent { flags: base_outdoor, ..Default::default() };
+        super::pack_crowd_person_realism_ext(&mut outdoor, -0.85, 0.34, false, Some(0.95), 0.70);
+        assert_eq!(outdoor.flags & !(super::AGENT_PERSON_REALISM_MASK | super::AGENT_PERSON_EXT_MASK), base_outdoor);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_FLUSH_SHIFT) & 3, 0);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_PALLOR_SHIFT) & 3, 3);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_MOUTH_AO_SHIFT) & 3, 2);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_SWEAT_SHIFT) & 3, 1);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_WET_SHIFT) & 3, 3);
+
+        // Switching to anger flush (+1.0) clears pallor bits cleanly while keeping mouth_open_ao updated.
+        super::pack_crowd_person_realism_ext(&mut outdoor, 1.0, 0.67, true, None, 1.0);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_FLUSH_SHIFT) & 3, 3);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_PALLOR_SHIFT) & 3, 0);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_MOUTH_AO_SHIFT) & 3, 3);
+        assert_ne!(outdoor.flags & super::AGENT_PERSON_SHELTERED, 0);
+
+        // Clearing back to neutral restores exact base flags.
+        super::pack_crowd_person_realism_ext(&mut outdoor, 0.0, 0.0, false, None, 0.0);
+        assert_eq!(outdoor.flags, base_outdoor);
+
+        // In-bore pedestrian: bore depth bits 20..=31 MUST remain untouched even when pallor/mouth_ao are non-zero.
+        let bore = eo_agents::bore_flags(48.0);
+        let mut in_bore = eo_agents::GpuAgent { flags: 0x10u32 | bore, ..Default::default() };
+        super::pack_crowd_person_realism_ext(&mut in_bore, -1.0, 0.5, false, None, 1.0);
+        assert_eq!(eo_agents::bore_depth_of_flags(in_bore.flags), Some(48.0));
+        assert_eq!((in_bore.flags >> super::AGENT_PERSON_FLUSH_SHIFT) & 3, 0);
+    }
+
+    #[test]
+    fn npc_realism_defaults_false_and_respects_setter_and_lab_toggle() {
+        use std::collections::HashMap;
+        super::with_npc_realism_test_lock(|| {
+            struct Restore(bool);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    crate::lab::set_toggles(None);
+                    super::set_npc_realism(self.0);
+                }
+            }
+            let prev = super::NPC_REALISM.load(std::sync::atomic::Ordering::Relaxed);
+            let _restore = Restore(prev);
+
+            // Default is false (exact off-parity) across both crowd and hero switches.
+            assert!(!prev, "NPC_REALISM static must default to false");
+            assert!(!super::npc_realism(), "npc_realism() must default to false");
+            assert!(!crate::people_hero::npc_realism(), "people_hero::npc_realism() must default to false");
+
+            // Process setter round-trips cleanly when lab toggles are inactive.
+            super::set_npc_realism(true);
+            assert!(super::npc_realism());
+            assert!(crate::people_hero::npc_realism());
+            super::set_npc_realism(false);
+            assert!(!super::npc_realism());
+            assert!(!crate::people_hero::npc_realism());
+
+            // Lab toggle `npc_realism=true` (and truthy aliases) overrides process `false`
+            // for both crowd shader specialization and hero WGSL constants.
+            let raw = crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"));
+            assert_eq!(super::specialize_npc_realism(raw.clone()), raw);
+            for truthy in ["true", "1", "on", "yes"] {
+                crate::lab::set_toggles(Some(HashMap::from([("npc_realism".to_string(), truthy.to_string())])));
+                let _ = crate::lab::take_asked();
+                assert!(super::npc_realism(), "lab toggle npc_realism={truthy} must enable npc_realism()");
+                assert!(crate::people_hero::npc_realism(), "people_hero must mirror lab toggle npc_realism={truthy}");
+                assert!(crate::lab::take_asked().contains("npc_realism"), "lab must record npc_realism as asked");
+                let spec = super::specialize_npc_realism(raw.clone());
+                assert!(spec.contains("const SF_NPC_REALISM: bool = true;"));
+                assert!(crate::people_hero::HeroPeopleFeatures::ALL.wgsl_consts().contains("const HF_NPC_REALISM: bool = true;"));
+            }
+
+            // Lab toggle `npc_realism=false` / `0` overrides process `true` back to off-parity.
+            super::set_npc_realism(true);
+            for falsy in ["false", "0"] {
+                crate::lab::set_toggles(Some(HashMap::from([("npc_realism".to_string(), falsy.to_string())])));
+                assert!(!super::npc_realism(), "lab toggle npc_realism={falsy} must override process true");
+                assert!(!crate::people_hero::npc_realism());
+                assert_eq!(super::specialize_npc_realism(raw.clone()), raw);
+                assert!(crate::people_hero::HeroPeopleFeatures::ALL.wgsl_consts().contains("const HF_NPC_REALISM: bool = false;"));
+            }
+
+            // When lab is active without an `npc_realism` entry, falls back to process setting.
+            crate::lab::set_toggles(Some(HashMap::new()));
+            assert!(super::npc_realism(), "unset lab key must fall back to process true");
+            super::set_npc_realism(false);
+            assert!(!super::npc_realism(), "unset lab key must fall back to process false");
+
+            // Clean restoration leaves lab inactive and switch back at default false.
+            crate::lab::set_toggles(None);
+            let _ = crate::lab::take_asked();
+            assert!(!super::npc_realism(), "restored npc_realism() must be false");
+            assert!(!crate::people_hero::npc_realism());
+        });
+    }
+
+    #[test]
+    fn the_npc_realism_compiles_in_and_out_with_exact_off_parity() {
+        let _switches = PEOPLE_SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        super::with_npc_realism_test_lock(|| {
+            assert!(!super::npc_realism(), "npc_realism must default to false");
+
+            let base_raw = crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"));
+            // Exact off-parity: when npc_realism is false, specialize_npc_realism is a strict identity
+            // and leaves SF_NPC_REALISM = false with zero extra varyings.
+            assert_eq!(super::specialize_npc_realism(base_raw.clone()), base_raw);
+            assert!(base_raw.contains("const SF_NPC_REALISM: bool = false;"));
+            assert!(!base_raw.contains("@location(10)"));
+            assert!(!base_raw.contains("@location(11)"));
+
+            for on in [false, true] {
+                super::with_npc_realism(on, || {
+                    for features in [crate::look::ShaderFeatures::NONE, crate::look::ShaderFeatures::ALL] {
+                        crate::look::with_shader_features(features, || {
+                            for generated in [false, true] {
+                                let draw_base = format!(
+                                    "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                                    super::agents_city_source(),
+                                    super::people_shading_wgsl(),
+                                    super::car_wgsl(),
+                                    crate::wgsl!("agents_types.wgsl"),
+                                    crate::wgsl!("agents_common.wgsl"),
+                                    super::draw_source(generated),
+                                    crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+                                );
+                                let draw_src = super::specialize_npc_realism(draw_base);
+                                assert_eq!(draw_src.contains("const SF_NPC_REALISM: bool = true;"), on);
+                                assert_eq!(draw_src.contains("@location(11) @interpolate(flat) person_role: u32,"), on);
+
+                                let people_src = draw_src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1);
+                                let damaged = crate::agents_dents::splice(&draw_src).expect("mixed agent shader supports car damage");
+                                for (label, src) in [("mixed", &draw_src), ("people", &people_src), ("mixed with damage", &damaged)] {
+                                    let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| {
+                                        panic!("npc_realism={on} gen={generated} {label}: {}", e.emit_to_string(src))
+                                    });
+                                    let info = wgpu::naga::valid::Validator::new(
+                                        wgpu::naga::valid::ValidationFlags::all(),
+                                        wgpu::naga::valid::Capabilities::all(),
+                                    )
+                                    .validate(&module)
+                                    .unwrap_or_else(|e| panic!("npc_realism={on} gen={generated} {label}: {e:?}"));
+                                    #[cfg(target_os = "macos")]
+                                    {
+                                        let msl_opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                                        let pipe_opts = wgpu::naga::back::msl::PipelineOptions::default();
+                                        wgpu::naga::back::msl::write_string(&module, &info, &msl_opts, &pipe_opts)
+                                            .unwrap_or_else(|e| panic!("MSL npc_realism={on} gen={generated} {label}: {e:?}"));
+                                    }
+                                    let _ = info;
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+            assert!(!super::npc_realism(), "with_npc_realism must restore false");
+        });
     }
 
     /// (`--car-panels`, `--car-lamps`) the agents' colour shader validates with the panels compiled in
@@ -6954,6 +7601,38 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         });
     }
 
+    /// The velocity pass is depth-tested against the picture's own depth, so it has to project as
+    /// the picture does. From world coordinates a cabin kilometres from the origin lands far
+    /// further off than the pass's bias allows, lost its velocity and smeared at speed.
+    #[test]
+    fn the_velocity_stage_draws_where_the_picture_drew() {
+        const AS_DRAWN: &str = "frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);";
+        assert!(crate::wgsl!("agents_draw.wgsl").contains(&format!("out.clip = zstab_project(pose.world, {AS_DRAWN}")));
+        assert!(crate::wgsl!("sky_velocity.wgsl").contains(&format!("out.clip = zstab_project(drawn, {AS_DRAWN}")));
+        assert!(!crate::wgsl!("sky_velocity.wgsl").contains("out.clip = frame.view_proj *"));
+        for (source, out) in [(crate::wgsl!("agents_draw.wgsl"), "AgOut"), (crate::wgsl!("sky_velocity.wgsl"), "AgVelOut")] {
+            assert!(source.contains(&format!("struct {out} {{\n    @builtin(position) @invariant clip")), "{out}");
+        }
+        // a mirror's silvered glass takes no lamp of its own (`sky_silvered`, set before its light)
+        let draw = crate::wgsl!("agents_draw.wgsl");
+        assert!(draw.find("sky_silvered = ag_silver.x > 0.0;").expect("set") < draw.find("var c = look_light(g.s").expect("lit"));
+        // the two projections at a driver's eye on a San Francisco street
+        let mut camera = crate::camera::Camera::new(glam::Vec3::new(-6532.13, 60.02, 2663.61), -0.07, -0.04, 16.0 / 9.0);
+        camera.near = 0.035;
+        let (absolute, relative) = (camera.view_proj(), camera.view_proj_rel());
+        let mut worst = 0.0f32;
+        for i in 0..200 {
+            let along = 0.45 + i as f32 * 0.003;
+            let p = camera.eye + camera.forward() * along + glam::Vec3::new(0.13, -0.21, 0.0) * (i % 7) as f32 / 7.0;
+            let a = absolute * p.extend(1.0);
+            let r = relative * (p - camera.eye).extend(1.0);
+            worst = worst.max(((a.z / a.w) / (r.z / r.w) - 1.0).abs());
+        }
+        // the opaque velocity pipeline's constant bias: 4 steps of a 32-bit float depth
+        let bias = 4.0 * f32::EPSILON;
+        assert!(worst > 20.0 * bias, "the two projections now agree ({worst:e}): the stages may share either");
+    }
+
     #[test]
     fn live_palette_history_tracks_prev_frame_and_zeros_held_frames() {
         let pose = |tx: f32| [[1.0, 0.0, 0.0, tx], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
@@ -7382,3 +8061,6 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
 #[cfg(test)]
 #[path = "advanced_pbr_tests.rs"]
 mod advanced_pbr_tests;
+
+#[cfg(test)]
+mod rail_lrv4_tests;

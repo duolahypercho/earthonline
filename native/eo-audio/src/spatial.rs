@@ -135,6 +135,93 @@ pub fn one_pole_coeff(cutoff_hz: f32, rate: f32) -> f32 {
     1.0 - (-2.0 * std::f32::consts::PI * c / rate).exp()
 }
 
+/// Convert an Earth Online world heading yaw (radians, `atan2(dx, dz)`) to a
+/// horizontal unit forward vector (`x` east, `y` up, `z` south).
+#[inline]
+pub fn speaker_forward_from_yaw(yaw: f32) -> [f32; 3] {
+    [yaw.sin(), 0.0, yaw.cos()]
+}
+
+/// Street-scale inverse-distance falloff for spatialized NPC speech:
+/// full clarity inside 1.5 m, -6 dB per doubling out to 20.8 m, smooth fade to silence at 26 m.
+pub const fn voice_falloff() -> Falloff {
+    Falloff::new(1.5, 26.0, 1.0)
+}
+
+/// Human voice head-orientation directional cone response: returns `(gain_scale, lowpass_hz)`.
+///
+/// Talking directly toward the listener keeps full level (`1.0`) and crisp consonant clarity
+/// (`16 kHz`); turning 90 degrees off-axis gently warms highs (`~5.4 kHz`, `-2.4 dB`);
+/// facing directly away from the listener muffles highs (`~1.75 kHz`, `-7.5 dB`) like real
+/// body-shadowed speech on a sidewalk.
+pub fn head_cone_response(speaker_pos: [f32; 3], speaker_forward: [f32; 3], listener_pos: [f32; 3]) -> (f32, f32) {
+    let to_listener = sub(listener_pos, speaker_pos);
+    let d = len(to_listener);
+    if d < 1e-4 {
+        return (1.0, 16_000.0);
+    }
+    let dir = [to_listener[0] / d, to_listener[1] / d, to_listener[2] / d];
+    let fwd = normalize(speaker_forward);
+    if dot(fwd, fwd) < 1e-6 {
+        return (1.0, 16_000.0);
+    }
+    let cos_theta = dot(fwd, dir).clamp(-1.0, 1.0);
+    // Map cos_theta in [-1.0, 0.70] -> u in [0.0, 1.0] (front ~90° vocal mouth cone is fully open;
+    // 90° side off-axis drops ~2.6 dB and rolls highs to ~5.8 kHz; 180° rear drops ~7.5 dB / 1.75 kHz).
+    let raw = ((cos_theta + 1.0) / 1.70).clamp(0.0, 1.0);
+    let smooth = raw * raw * (3.0 - 2.0 * raw);
+    let u = smooth.powf(1.25);
+    let gain = 0.42 + 0.58 * u;
+    // Exponential perceptual frequency sweep from 1.75 kHz (rear) to 16.0 kHz (front).
+    let lp_hz = 1_750.0 * (16_000.0f32 / 1_750.0).powf(u);
+    (gain, lp_hz)
+}
+
+/// Outdoor street-scale voice distance attenuation and air/boundary HF absorption:
+/// returns `(distance_gain, air_lowpass_hz)`.
+///
+/// Follows inverse-distance (`1.5 m .. 9 m`), then steepens gently beyond `9 m` to model
+/// urban ground/clutter excess attenuation and stronger HF air rolloff (`~5.6 kHz` at 16 m,
+/// `~2.4 kHz` near 24 m) so approaching and receding sidewalk speech clearly emerges from
+/// down the block before blooming at 2 m.
+pub fn voice_distance_response(distance_m: f32, frontal: f32) -> (f32, f32) {
+    let f = voice_falloff();
+    let base = attenuation(distance_m, &f);
+    let far_excess = if distance_m > 9.0 {
+        (9.0 / distance_m).powf(0.55)
+    } else {
+        1.0
+    };
+    let gain = base * far_excess;
+    let d = distance_m.max(0.0);
+    // Voice-band outdoor air & ground absorption: 18 kHz up close, ~5.6 kHz at 16 m, ~2.4 kHz at 24 m.
+    let air = (18_000.0 / (1.0 + (d / 11.0).powf(1.85))).clamp(1_600.0, 18_000.0);
+    let rear = if frontal < 0.0 { 1.0 - 0.48 * (-frontal) } else { 1.0 };
+    (gain, (air * rear).clamp(1_100.0, 18_000.0))
+}
+
+/// Outdoor street-canyon early-reflection parameters for human voices:
+/// returns `(delay_left_s, delay_right_s, tap_gain, tap_lowpass_hz)`.
+///
+/// Models a subtle stereo outdoor pavement/near-facade reflection pair:
+/// - Left-biased pavement / near-storefront bounce around `14 ms` (`13.0–17.5 ms`)
+/// - Right-biased opposite-facade bounce around `27 ms` (`24.5–33.5 ms`)
+/// Both are gently low-passed near `3.5 kHz` (warm air/brick damping) at `-19 to -16 dB`
+/// scaled by `street_density` (`0.0` open park .. `1.0` dense downtown facades) and distance
+/// so close-range `2 m` voices sit naturally outdoors instead of sounding studio-dry.
+pub fn street_canyon_reflection(distance_m: f32, street_density: f32) -> (f32, f32, f32, f32) {
+    let density = street_density.clamp(0.0, 1.0);
+    let dist_t = (distance_m / 26.0).clamp(0.0, 1.0);
+    // ~14 ms left-biased pavement/near-building bounce & ~27 ms right-biased opposite facade.
+    let delay_l_s = (15.4 - 2.1 * density + 1.6 * dist_t).clamp(13.0, 17.5) * 1e-3;
+    let delay_r_s = (29.8 - 4.2 * density + 2.8 * dist_t).clamp(24.5, 33.5) * 1e-3;
+    // Calibrated so urban sidewalks (density 0.55..1.0) land in -19 to -16 dB up close
+    // and gently raise wet/dry ratio as the speaker moves down the block.
+    let tap_gain = (0.068 + 0.088 * density) * (0.94 + 0.36 * dist_t);
+    let tap_lp_hz = (3_580.0 - 900.0 * dist_t).clamp(2_500.0, 3_600.0);
+    (delay_l_s, delay_r_s, tap_gain, tap_lp_hz)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +322,57 @@ mod tests {
         assert!(air_cutoff_hz(5000.0, 1.0) >= 1_500.0 * 0.55 - 1e-3);
         let a = one_pole_coeff(1000.0, 48_000.0);
         assert!(a > 0.0 && a < 1.0);
+    }
+
+    #[test]
+    fn head_cone_muffles_speaker_facing_away() {
+        let speaker = [0.0, 1.6, 0.0];
+        let listener = [0.0, 1.6, 4.0]; // listener is due south (+z) of speaker
+        let (g_front, lp_front) = head_cone_response(speaker, speaker_forward_from_yaw(0.0), listener);
+        let (g_side, lp_side) = head_cone_response(speaker, speaker_forward_from_yaw(std::f32::consts::FRAC_PI_2), listener);
+        let (g_back, lp_back) = head_cone_response(speaker, speaker_forward_from_yaw(std::f32::consts::PI), listener);
+        assert!(near(g_front, 1.0, 1e-5) && near(lp_front, 16_000.0, 1.0));
+        assert!(g_side < g_front && g_back < g_side, "gains {g_front} > {g_side} > {g_back}");
+        assert!(lp_side < lp_front && lp_back < lp_side, "cutoffs {lp_front} > {lp_side} > {lp_back}");
+        assert!(lp_back <= 1_900.0 && g_back >= 0.35 && g_back <= 0.48);
+        assert!(lp_side < 6_500.0 && g_side < 0.82, "clear side off-axis contrast: {g_side}, {lp_side}");
+    }
+
+    #[test]
+    fn voice_distance_response_steepens_and_absorbs_highs_beyond_10m() {
+        let (g2, lp2) = voice_distance_response(2.0, 1.0);
+        let (g16, lp16) = voice_distance_response(16.0, 1.0);
+        let (g26, _) = voice_distance_response(26.0, 1.0);
+        let drop_db = 20.0 * (g16 / g2).log10();
+        assert!(drop_db < -20.5, "16 m should sit noticeably deeper than pure 1/d: {drop_db:.1} dB");
+        assert!(lp2 > 14_000.0 && lp16 < 7_000.0, "HF air absorption at 16 m: {lp2:.0} -> {lp16:.0} Hz");
+        assert_eq!(g26, 0.0, "silent at 26 m cutoff");
+    }
+
+    #[test]
+    fn street_canyon_reflection_stays_in_realistic_tap_window() {
+        for density in [0.0f32, 0.5, 0.72, 1.0] {
+            for dist in [1.5f32, 2.0, 6.0, 20.0] {
+                let (dl, dr, g, lp) = street_canyon_reflection(dist, density);
+                assert!((0.013..=0.018).contains(&dl), "left pavement delay {dl}");
+                assert!((0.0245..=0.034).contains(&dr), "right facade delay {dr}");
+                assert!(dr - dl >= 0.010, "well-separated L/R early taps: {dl} vs {dr}");
+                assert!(g > 0.05 && g < 0.25, "subtle outdoor tap gain {g}");
+                assert!((2_500.0..=3_650.0).contains(&lp), "warm damped reflection {lp}");
+            }
+        }
+        // Close-range 2 m SF sidewalk calibration: ~14 ms L, ~27 ms R, ~3.5 kHz LP, -19..-16 dB.
+        let (dl2, dr2, g2, lp2) = street_canyon_reflection(2.0, 0.72);
+        assert!((dl2 - 0.014).abs() < 0.001, "expected ~14 ms L tap at 2 m: {dl2}");
+        assert!((dr2 - 0.027).abs() < 0.001, "expected ~27 ms R tap at 2 m: {dr2}");
+        assert!((lp2 - 3_500.0).abs() < 120.0, "expected ~3.5 kHz LP at 2 m: {lp2}");
+        let db2 = 20.0 * g2.log10();
+        assert!((-19.2..=-16.0).contains(&db2), "expected -19..-16 dB sidewalk tap: {db2:.2} dB");
+
+        let (_, _, g_park, _) = street_canyon_reflection(5.0, 0.0);
+        let (_, _, g_canyon, _) = street_canyon_reflection(5.0, 1.0);
+        assert!(g_canyon > g_park * 2.0, "dense downtown street canyon reflects more than open park");
+        let (_, _, g_far, _) = street_canyon_reflection(18.0, 0.72);
+        assert!(g_far > g2, "wet/dry reflection proportion increases gently with distance");
     }
 }

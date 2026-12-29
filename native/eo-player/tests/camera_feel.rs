@@ -41,7 +41,7 @@ fn legacy_drive_view(player: &Player, world: &CollisionWorld, i: usize) -> Camer
     let cv = DriveCameraVehicle { length_m: v.spec.length, width_m: v.spec.width, height_m: v.spec.height, datum, rotation: rot };
     let dir = rot * DVec3::Z;
     let pose = player.drive_cam.clone().pose(datum, dir.x.atan2(dir.z), v.forward_speed(world), Some(&cv), ASPECT);
-    let mut probe = WorldProbe { world, exclude: Some(v.body), filter: layer::WORLD | layer::STREET | layer::BOAT };
+    let mut probe = WorldProbe { world, exclude: Some(v.body), filter: layer::WORLD | layer::STREET | layer::BOAT | layer::VEHICLE };
     let lens = camera::resolve_camera_collision(&mut probe, pose.pivot, pose.position, camera::drive::MIN_STANDOFF, true);
     CameraView { eye: lens.position, forward: pose.look_dir, fov_deg: pose.fov_deg, body_visible: true, roll: 0.0 }
 }
@@ -174,7 +174,9 @@ fn camera_feel_vehicle_impact_adds_trauma_that_decays_to_zero() {
     let run = |feel: FeelSwitches| {
         let (mut player, mut world) = car_player(feel, Some(32.0));
         let (mut views, mut trauma, mut speed) = (vec![], vec![], vec![]);
-        for f in 0..240 {
+        // The geared sedan reaches the parked car around frame 232. Record
+        // at least another second to check decay and the subsequent calm view.
+        for f in 0..330 {
             let dt = 1.0 / 60.0;
             player.advance(&mut world, &StepInput { throttle: if f < 150 { 1.0 } else { 0.0 }, ..Default::default() }, dt);
             views.push(player.camera(&world, dt, ASPECT));
@@ -212,13 +214,14 @@ fn camera_feel_launch_braking_and_handbrake_add_no_trauma() {
     let (mut most_dv, mut top, mut most_strike) = (0.0f64, 0.0f64, 0.0f64);
     let mut last = vel(&world);
     let mut last_wheels = wheel_lengths(&player);
-    for step in 0..900 {
+    // Give the geared sedan six seconds to build speed before the brake test.
+    for step in 0..1020 {
         let input = match step {
-            s if s < 240 => StepInput { throttle: 1.0, ..Default::default() },
-            s if s < 400 => StepInput { brake: 1.0, ..Default::default() },
-            s if s < 460 => StepInput { throttle: 1.0, ..Default::default() },
-            s if s < 640 => StepInput { handbrake: true, steer: 1.0, throttle: 0.4, ..Default::default() },
-            s if s < 760 => StepInput { throttle: 1.0, steer: -1.0, ..Default::default() },
+            s if s < 360 => StepInput { throttle: 1.0, ..Default::default() },
+            s if s < 520 => StepInput { brake: 1.0, ..Default::default() },
+            s if s < 580 => StepInput { throttle: 1.0, ..Default::default() },
+            s if s < 760 => StepInput { handbrake: true, steer: 1.0, throttle: 0.4, ..Default::default() },
+            s if s < 880 => StepInput { throttle: 1.0, steer: -1.0, ..Default::default() },
             _ => StepInput { brake: 1.0, steer: 1.0, ..Default::default() },
         };
         player.fixed_step(&mut world, &input);
@@ -336,6 +339,9 @@ fn camera_feel_play_camera_is_frame_rate_independent() {
         let mut out = vec![];
         let frames = (6.0 * fps).round() as usize;
         let per_sample = (fps / 6.0).round() as usize;
+        // the camera stands behind the car before it moves off (a first frame later would begin
+        // from a speed already gained, more of it at 30 fps)
+        player.camera(&world, 1.0 / fps, ASPECT);
         let mut most_trauma = 0.0f64;
         for f in 1..=frames {
             let t = f as f64 / fps;

@@ -36,6 +36,8 @@ const FASTER: &[Row] = &[
     ("receivers-first", &[]),
     ("indoor-lamp-table", &[]),
     ("frame-order", &[]),
+    // 27 Dec 2026, the 2026 cars on 35th Avenue: 3.6 ms of 35 on foot, 4.2 of 37.5 at the wheel
+    ("agents-depth-first", &[]),
 ];
 
 /// The windows (their session's hand-over).
@@ -302,7 +304,7 @@ fn small(raw: &[String]) -> bool {
 
 /// The line with the missing words in front, or None where it stays as it is: not normal play
 /// (`--play`, or `--play-look` for its captures and benchmarks), turned off, or completed.
-fn completed(raw: &[String]) -> Option<Vec<String>> {
+pub(crate) fn completed(raw: &[String]) -> Option<Vec<String>> {
     let has = |s: &str| raw.iter().any(|a| a == s);
     let play = has("--play-look") || (has("--play") && !has("--bench"));
     if !play || has("--no-play-look") || has("--connect") || has(DONE) || has(OFF) {
@@ -358,6 +360,11 @@ mod tests {
 
     #[test]
     fn measured_defaults_are_words_play_accepts_in_both_forms() {
+        // Parsing a completed launch mutates process settings such as the live paint switch.
+        crate::switch_census::isolated_test("measured::tests::measured_defaults_are_words_play_accepts_in_both_forms", check_play_parser);
+    }
+
+    fn check_play_parser() {
         for (name, needs) in rows() {
             for word in [format!("--{name}"), format!("--no-{name}")] {
                 crate::play::parse_full_for_test(&[line("--play"), vec![word.clone()]].concat()).unwrap_or_else(|e| panic!("{word}: {e:#}"));
@@ -373,6 +380,10 @@ mod tests {
     /// parser, and none of them may choose where the player starts.
     #[test]
     fn measured_defaults_start_captures_and_leave_the_start_place_alone() {
+        crate::switch_census::isolated_test("measured::tests::measured_defaults_start_captures_and_leave_the_start_place_alone", check_capture_parser);
+    }
+
+    fn check_capture_parser() {
         for (name, _) in rows() {
             for word in [format!("--{name}"), format!("--no-{name}")] {
                 crate::parse_args_from(&[line("--play-look"), vec![word.clone()]].concat()).unwrap_or_else(|e| panic!("{word} with --play-look: {e:#}"));

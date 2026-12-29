@@ -475,11 +475,15 @@ pub struct Director {
     pub stats: DirectorStats,
     /// (`--audio-cues`) the world's cues (cues.rs); None without it.
     pub cues: Option<Box<crate::cues::WorldCues>>,
+    /// (`--npc-voice`) real-time spatialized neural NPC voice & viseme runtime; None without it.
+    pub npc_voice: Option<Box<crate::npc_voice::NpcVoiceRuntime>>,
     /// How often the unseen pigeons call, of the usual (1). `--pigeons` lowers it:
     /// the flocks on the ground coo where they are (animals.rs).
     pub pigeon_calls: f32,
     /// (house.rs) The street heard from inside or behind a house; the default changes nothing.
     pub street: crate::house::Street,
+    /// (`--car-sound`) The city heard from the player's cabin (car.rs); the default changes nothing.
+    pub cabin: crate::house::Street,
     /// (house.rs) The listener is indoors: no wet steps there.
     pub indoors: bool,
     cut_sent: f32,
@@ -519,8 +523,10 @@ impl Director {
             master_sent: -1.0,
             stats: DirectorStats::default(),
             cues: None,
+            npc_voice: None,
             pigeon_calls: 1.0,
             street: Default::default(),
+            cabin: Default::default(),
             indoors: false,
             cut_sent: f32::INFINITY,
         };
@@ -535,6 +541,13 @@ impl Director {
     /// (`--audio-cues`) Play the world's cues (cues.rs) from now on.
     pub fn enable_cues(&mut self) {
         self.cues.get_or_insert_with(Default::default);
+    }
+
+    /// (`--npc-voice`) Enable the real-time spatialized NPC voice & viseme runtime.
+    /// Off by default; when enabled it runs synthesis strictly off the audio/render thread.
+    pub fn enable_npc_voice(&mut self, mut config: crate::npc_voice::NpcVoiceConfig) {
+        config.enabled = true;
+        self.npc_voice = Some(Box::new(crate::npc_voice::NpcVoiceRuntime::new(config)));
     }
 
     /// Set the city and interface sound-effects gain, independent of the radio.
@@ -597,7 +610,7 @@ impl Director {
         for bus in CITY_BUSES {
             let gain = match bus {
                 Bus::Ui => self.sfx_gain,
-                Bus::Ambience | Bus::Traffic => world * self.street.gain,
+                Bus::Ambience | Bus::Traffic => world * self.street.gain * self.cabin.gain,
                 _ => world,
             };
             let sent = &mut self.bus_sent[bus as usize];
@@ -605,7 +618,7 @@ impl Director {
                 *sent = gain;
             }
         }
-        let cut = self.street.cut_hz;
+        let cut = self.street.cut_hz.min(self.cabin.cut_hz);
         if self.cut_sent != cut && [Bus::Ambience, Bus::Traffic].iter().all(|&bus| e.send(crate::Cmd::BusCut { bus, hz: cut })) {
             self.cut_sent = cut;
         }
@@ -1202,6 +1215,9 @@ impl Director {
         self.siren = None;
         if let Some(c) = &mut self.cues {
             c.stopped();
+        }
+        if let Some(v) = &mut self.npc_voice {
+            v.stop_all(e, crate::npc_voice::VOICE_FADE_S);
         }
     }
 }

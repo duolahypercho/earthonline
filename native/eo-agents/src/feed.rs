@@ -15,6 +15,7 @@
 use crate::catalog::AgentsJs;
 use crate::human_dna::CitizenDna;
 use crate::library::Library;
+pub use crate::pose_pool::LiveCitizenSpeechCue;
 use crate::pose_pool::{EvaluatedHero, LIVE_POSE_RADIUS_M, LiveHeroRequest, LivePosePool};
 use crate::{AGENT_BLINK_ON, AGENT_STROBE_KIND_SHIFT, AGENT_STROBE_PHASE, CLIP_IDLE, CLIP_PHONE, CLIP_TALK, GpuAgent, HERO_MAX_SLOTS, HeroFrameOutput, hex_packed};
 use eo_sim::output::{FLAG_CROSSING, FLAG_EMERGENCY_STROBE, FLAG_LEVEL_MASK, FLAG_PARTY, FLAG_PARTY_SLOT_MASK, FLAG_PARTY_SLOT_SHIFT, FLAG_SURFACE_Y, FLAG_TURN_LEFT, FLAG_TURN_RIGHT, KIND_AMBULANCE, KIND_POLICE, KIND_TOW_TRUCK, KIND_WALKER_BASE, level_of_flags};
@@ -115,6 +116,9 @@ pub struct FeedContext {
     /// `GROUND_EYE_M`, found by the feed's thread (the street surface's lookup can take tens of
     /// milliseconds, too long for the render thread).
     pub cam_on_ground: bool,
+    /// (`--struck-joints`) The walkers (`WalkerSlot::id`) whom a car knocked down: posed live
+    /// before anyone nearer.
+    pub struck: Vec<u64>,
 }
 
 /// (`FeedContext::cam_on_ground`) The eye's height over the ground.
@@ -122,7 +126,7 @@ pub const GROUND_EYE_M: f64 = 1.65;
 
 impl Default for FeedContext {
     fn default() -> Self {
-        Self { cam_pos: [0.0; 3], cam_planes: None, ev100: 13.0, cold_fog: 0.0, rain_wetness: 0.0, wind_world: [0.0; 3], player: None, cam_on_ground: false }
+        Self { cam_pos: [0.0; 3], cam_planes: None, ev100: 13.0, cold_fog: 0.0, rain_wetness: 0.0, wind_world: [0.0; 3], player: None, cam_on_ground: false, struck: Vec::new() }
     }
 }
 
@@ -1438,6 +1442,11 @@ pub struct Feeder {
     pub drivers: HashMap<u64, usize>,
     /// Close driver candidates are selected on the feed worker at simulation publication rate.
     pub driver_eye: Option<glam::Vec3>,
+    /// (`--all-drivers`) Every driven car within this (m) of `driver_eye` has its driver. None:
+    /// the nearest `MAX_NPC_DRIVERS` within `DRIVER_RADIUS_M`.
+    pub driver_far: Option<f32>,
+    /// (`--parked-occupants`) Parked traffic has someone at the wheel too.
+    pub parked_occupants: bool,
     pub walker_slots: Vec<WalkerSlot>,
     pub vehicle_slots: Vec<VehicleSlot>,
     pub dog_slots: Vec<DogSlot>,
@@ -1498,6 +1507,9 @@ pub struct Feeder {
     /// (`--npc-hero`) This frame's near-field hero output (empty without it).
     pub hero_output: HeroFrameOutput,
     pose_pool: LivePosePool,
+    /// (`--npc-live-motion` / `--npc-voice`) Per-citizen live audio viseme, conversational,
+    /// and physiological cues keyed by `citizen_id`. Ignored when `npc_live_motion::enabled()` is false.
+    pub live_speech: HashMap<u64, LiveCitizenSpeechCue>,
     /// (`--npc-hero`) Each car model's roof height over its driver's seat (the seated drivers).
     cabin_roof_cache: HashMap<u32, f32>,
 }
@@ -1745,14 +1757,41 @@ struct DriverCandidate {
     hero: bool,
 }
 
-/// Keep at most the nearest eight, before avatar lookup or skinning.
-fn consider_driver(nearest: &mut Vec<DriverCandidate>, id: u64, eye: glam::Vec3, car: GpuAgent, person: Person, hero: bool) {
+/// (`--parked-occupants`) Someone at the wheel of a parked car the feed does not hold (the
+/// street's own, eo-app): the same person for the same `id`, among the everyday outfits.
+pub fn parked_occupant(lib: &Library, car: &GpuAgent, id: u32) -> Option<GpuAgent> {
+    let families = lib.meta.people_models.len();
+    if families == 0 {
+        return None;
+    }
+    let person = Person::traffic(lib, 0, id);
+    let pool = match lib.generator {
+        Some(g) => g.model(person.outfit, families),
+        None => {
+            let draw = eo_sim::rng::keyed_random(&format!("citizen-{id}"), "civilian-family");
+            let first = ((draw * families as f64) as usize).min(families - 1);
+            let everyday = |i: &usize| {
+                lib.meta.model_names.get(lib.meta.people_models[*i] as usize).is_none_or(|n| crate::corridor_life::is_everyday_sf_avatar(n))
+            };
+            (0..families).map(|k| (first + k) % families).find(everyday).unwrap_or(first)
+        }
+    };
+    let mut body = crate::occupants::seated(lib, car, lib.meta.people_models[pool], person.driver_scale(lib, pool))?;
+    body.color = person.outfit;
+    body.clip = crate::occupants::CABIN_CLIP;
+    Some(body)
+}
+
+/// Keep at most the nearest eight (`far`: all within it), before avatar lookup or skinning.
+#[allow(clippy::too_many_arguments)]
+fn consider_driver(nearest: &mut Vec<DriverCandidate>, id: u64, eye: glam::Vec3, car: GpuAgent, person: Person, hero: bool, far: Option<f32>) {
     use crate::occupants::{DRIVER_RADIUS_M, MAX_NPC_DRIVERS};
+    let (radius, most) = far.map_or((DRIVER_RADIUS_M, MAX_NPC_DRIVERS), |far| (far.max(DRIVER_RADIUS_M), usize::MAX));
     let distance = eye.distance_squared(car.pos.into());
-    if !(distance <= DRIVER_RADIUS_M * DRIVER_RADIUS_M) { return; }
+    if !(distance <= radius * radius) { return; }
     let at = nearest.partition_point(|item| (item.distance, item.person.id) <= (distance, person.id));
-    if at == MAX_NPC_DRIVERS { return; }
-    if nearest.len() == MAX_NPC_DRIVERS { nearest.pop(); }
+    if at == most { return; }
+    if nearest.len() == most { nearest.pop(); }
     nearest.insert(at, DriverCandidate { id, distance, car, person, hero });
 }
 
@@ -1941,6 +1980,11 @@ impl Feeder {
         let wind = Vec3::from(self.context.wind_world);
         let emit_strands = self.hero.strand_hair && !lib.strand_grooms.is_empty();
         let portrait = lib.meta.metahuman_actor.as_ref().and_then(|c| c.models.first().copied());
+        self.pose_pool.first.clear();
+        if !self.context.struck.is_empty() {
+            self.pose_pool.first.extend(self.walker_slots.iter().filter(|s| self.context.struck.contains(&s.id)).map(|s| s.index as u32));
+        }
+        let first = |p: &PendingPerson, d: f32| d <= crate::pose_pool::STRUCK_RADIUS_M && self.pose_pool.first.contains(&(p.agent_index as u32));
         let reqs: Vec<LiveHeroRequest<'_>> = pending
             .iter()
             .filter_map(|p| {
@@ -1955,7 +1999,7 @@ impl Feeder {
                 } else {
                     (Vec3::from(a.pos) - cam).length()
                 };
-                (d <= radius || p.seated_wheel_local.is_some() && d <= radius * 1.4).then_some(LiveHeroRequest {
+                (d <= radius || p.seated_wheel_local.is_some() && d <= radius * 1.4 || first(p, d)).then_some(LiveHeroRequest {
                     citizen_key: p.citizen_key,
                     agent_index: p.agent_index as u32,
                     agent: a,
@@ -1975,8 +2019,39 @@ impl Feeder {
             })
             .collect();
         self.pose_pool.max_slots = self.hero.max_live_slots.clamp(1, HERO_MAX_SLOTS);
+        if crate::npc_live_motion::enabled() && !self.live_speech.is_empty() {
+            self.pose_pool.set_live_cues(self.live_speech.clone());
+        } else {
+            self.pose_pool.clear_live_cues();
+        }
         let (ground, plazas, decks, bridge_walk) = (&self.ground, self.plazas.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref());
-        let (hero_out, evaluated) = self.pose_pool.evaluate_with_attachment(lib, &reqs, frame.time, attached, radius, |wx, wz| walker_y_parts(ground, plazas, decks, bridge_walk, wx, wz, None));
+        let (mut hero_out, mut evaluated) = self.pose_pool.evaluate_with_attachment(lib, &reqs, frame.time, attached, radius, |wx, wz| walker_y_parts(ground, plazas, decks, bridge_walk, wx, wz, None));
+        if crate::npc_live_motion::enabled() {
+            for (slot, ev) in evaluated.iter_mut().enumerate() {
+                let flush = if ev.facial.flush.is_finite() {
+                    ev.facial.flush.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                if let Some(inst) = hero_out.instances.get_mut(slot) {
+                    inst.physiology[0] = flush;
+                    ev.instance.physiology[0] = flush;
+                }
+                let mouth_ao = if ev.facial.mouth_open_ao.is_finite() {
+                    ev.facial.mouth_open_ao.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if mouth_ao > 0.0 {
+                    let jaw_idx = slot
+                        .saturating_mul(crate::HERO_MORPH_WEIGHTS)
+                        .saturating_add(crate::morphs::AK_JAW_OPEN);
+                    if let Some(w) = hero_out.morph_weights.get_mut(jaw_idx) {
+                        *w = (*w).max(mouth_ao);
+                    }
+                }
+            }
+        }
         self.hero_output = hero_out;
         self.pose_pool.prune(frame.time);
         evaluated.into_iter().map(|ev| (ev.instance.mesh_slice[3] as usize, ev)).collect()
@@ -1991,6 +2066,8 @@ impl Feeder {
             last_feet: HashMap::new(),
             drivers: HashMap::new(),
             driver_eye: None,
+            driver_far: None,
+            parked_occupants: false,
             portrait: None,
             portrait_slots: vec![],
             walker_slots: vec![],
@@ -2028,8 +2105,30 @@ impl Feeder {
             context: FeedContext::default(),
             hero_output: HeroFrameOutput::default(),
             pose_pool: LivePosePool::new(HERO_MAX_SLOTS),
+            live_speech: HashMap::new(),
             cabin_roof_cache: HashMap::new(),
         })
+    }
+
+    /// (`--npc-live-motion` / `--npc-voice`) Replace per-citizen live audio viseme & physiological
+    /// cues for the next build. Strictly a no-op on output when `npc_live_motion::enabled()` is false.
+    pub fn set_live_speech(&mut self, cues: HashMap<u64, LiveCitizenSpeechCue>) {
+        self.live_speech = cues;
+    }
+
+    /// (`--npc-live-motion` / `--npc-voice`) Set one citizen's audio-synchronized viseme frame.
+    pub fn set_citizen_viseme(&mut self, citizen_id: u64, viseme: crate::morphs::SpeechVisemeInput) {
+        self.live_speech.entry(citizen_id).or_default().speech_viseme = Some(viseme);
+    }
+
+    /// Clear all per-citizen live speech & physiological cues.
+    pub fn clear_live_speech(&mut self) {
+        self.live_speech.clear();
+    }
+
+    /// (`--npc-live-motion`) Return the last biomechanical pose telemetry recorded for `citizen_key`.
+    pub fn last_live_motion_telemetry(&self, citizen_key: u64) -> Option<crate::npc_live_motion::NpcPoseTelemetry> {
+        self.pose_pool.last_live_motion_telemetry(citizen_key)
     }
 
     /// (`--npc-hero`) The roof height over `seat_local` in a car model's LOD 0
@@ -2330,12 +2429,14 @@ impl Feeder {
             let rig = &bike.anchors;
             (bike.index, hex_packed(&paint.hex), f64::from(bike.wheel_radius), f64::from(rig.front_axle[2] - rig.rear_axle[2]) * 0.5)
         } else {
-            let (body, model) = body_hint.body_name()
+            let (body, model) = AgentsJs::hinted(body_hint.body_name())
                 .and_then(|name| lib.model(name).map(|m| (name, m)))
                 .or_else(|| lib.traffic_model(&self.js, self.seed_int, id, kind))?;
             let paint = self.js.pick_paint(self.seed_int, id, body);
             let m = &lib.models[model as usize];
-            (model, hex_packed(&paint.hex), f64::from(m.wheel_radius).max(0.2), car_half_base(m))
+            // (`--bus-livery`) a bus that carries the paint schemes has one of its own
+            let color = if crate::bus_livery::first_row(m).is_some() { crate::bus_livery::drawn_color(self.seed_int, id) } else { hex_packed(&paint.hex) };
+            (model, color, f64::from(m.wheel_radius).max(0.2), car_half_base(m))
         };
         let c = Car {
             kind,
@@ -2445,7 +2546,7 @@ impl Feeder {
                     cs.time = frame.time;
                 }
                 let rot = Quat::from_rotation_y(a.heading) * Quat::from_rotation_x(-a.pitch);
-                let spin = (a.anim as f64 / car.wheel_radius).rem_euclid(std::f64::consts::TAU) as f32;
+                let spin = wheel_angle(a.anim as f64, car.wheel_radius).rem_euclid(std::f64::consts::TAU) as f32;
                 let strobe = fract(frame.time * STROBE_HZ) < 0.5;
                 let flags = pack_vehicle_gpu_flags(a.flags, a.kind, blink, strobe, None, true, 0);
                 let id = (1u64 << 63) | u64::from(a.id);
@@ -2470,8 +2571,8 @@ impl Feeder {
                 };
                 if a.kind == eo_sim::output::KIND_BICYCLE && self.emit_cyclist(lib, &car, body, a.anim, (a.flags & eo_sim::output::FLAG_PARKED == 0).then(|| Person::corridor(lib, a.id)), out) { continue; }
                 out.push(body);
-                if let Some(eye) = self.driver_eye && a.flags & eo_sim::output::FLAG_PARKED == 0 {
-                    consider_driver(drivers, id, eye, *out.last().unwrap(), Person::corridor(lib, a.id), false);
+                if let Some(eye) = self.driver_eye && (self.parked_occupants || a.flags & eo_sim::output::FLAG_PARKED == 0) {
+                    consider_driver(drivers, id, eye, *out.last().unwrap(), Person::corridor(lib, a.id), false, self.driver_far);
                 }
             } else if !lib.meta.people_models.is_empty() {
                 let route_y = f64::from(y);
@@ -2564,6 +2665,7 @@ impl Feeder {
     fn reset_world(&mut self) {
         self.portrait = None;
         self.pose_pool = LivePosePool::new(HERO_MAX_SLOTS);
+        self.live_speech.clear();
         self.walkers.clear();
         self.cars.clear();
         self.dogs.clear();
@@ -2682,7 +2784,7 @@ impl Feeder {
                 if self.separate {
                     crowd.vehicles.push(self.vehicle_footprint(&lib, car, pos, rotation, [s, c]));
                 }
-                let spin = (a.anim as f64 / car.wheel_radius).rem_euclid(std::f64::consts::TAU) as f32;
+                let spin = wheel_angle(a.anim as f64, car.wheel_radius).rem_euclid(std::f64::consts::TAU) as f32;
                 // (`--npc-life`) a resident's car: its keyfob flash on the hazards, its driver's door open.
                 let (sim_flags, door_open) = match vrich {
                     Some(vr) => (if vr.lock_flash { a.flags | FLAG_HAZARDS } else { a.flags }, vr.driver_door_open.clamp(0.0, 1.0)),
@@ -2726,12 +2828,16 @@ impl Feeder {
                     if let Some(v) = vrich {
                         if v.seated_driver_citizen_id != ID_NONE {
                             let hero = self.walk_map.is_some() && seated_rich.get(&v.seated_driver_citizen_id).is_some_and(|nr| nr.hero_candidate);
-                            consider_driver(&mut drivers, id, eye, drawn, Person::resident(&lib, ri, v.seated_driver_citizen_id, v.driver_avatar_override), hero);
+                            consider_driver(&mut drivers, id, eye, drawn, Person::resident(&lib, ri, v.seated_driver_citizen_id, v.driver_avatar_override), hero, self.driver_far);
+                        } else if self.parked_occupants && a.flags & eo_sim::output::FLAG_PARKED != 0
+                            && !r.npc_rich.iter().any(|n| n.vehicle_id == a.id && n.car_access != CarAccessPhase::None) {
+                            // (nobody is getting in or out of it)
+                            consider_driver(&mut drivers, id, eye, drawn, Person::traffic(&lib, ri, a.id), false, self.driver_far);
                         } else if eye.distance_squared(drawn.pos.into()) <= crate::occupants::DRIVER_RADIUS_M.powi(2) {
                             transferring_cars.insert(a.id, drawn);
                         }
-                    } else if a.flags & eo_sim::output::FLAG_PARKED == 0 && !matches!(a.kind, eo_sim::output::KIND_BICYCLE | eo_sim::output::KIND_MOTORCYCLE) {
-                        consider_driver(&mut drivers, id, eye, drawn, Person::traffic(&lib, ri, a.id), false);
+                    } else if (self.parked_occupants || a.flags & eo_sim::output::FLAG_PARKED == 0) && !matches!(a.kind, eo_sim::output::KIND_BICYCLE | eo_sim::output::KIND_MOTORCYCLE) {
+                        consider_driver(&mut drivers, id, eye, drawn, Person::traffic(&lib, ri, a.id), false, self.driver_far);
                     }
                 }
             }
@@ -2974,10 +3080,23 @@ impl Feeder {
                     crowd.add_walker(&lib, w, y as f32, party, interior_y.is_some() || deck_offset.is_some());
                 }
                 let activity = a.kind.saturating_sub(KIND_WALKER_BASE);
-                let clip = match activity {
-                    2 => CLIP_TALK,
-                    3 => CLIP_PHONE,
-                    _ => CLIP_IDLE,
+                let live_phone_cue = crate::npc_live_motion::enabled()
+                    .then(|| rich.map(|nr| nr.behavior.action_cue))
+                    .flatten()
+                    .filter(|cue| {
+                        matches!(
+                            cue,
+                            eo_sim::output::NpcActionCue::Dial911 | eo_sim::output::NpcActionCue::FilmPhone
+                        )
+                    });
+                let clip = if live_phone_cue.is_some() {
+                    CLIP_PHONE
+                } else {
+                    match activity {
+                        2 => CLIP_TALK,
+                        3 => CLIP_PHONE,
+                        _ => CLIP_IDLE,
+                    }
                 };
                 let secs = lib.meta.clip_seconds[clip as usize].max(0.1) as f64;
                 let mut anim = fract(a.anim as f64 / std::f64::consts::TAU) as f32;
@@ -3012,7 +3131,7 @@ impl Feeder {
                     .map(|nr| nr.held_prop)
                     .filter(|&p| p != HeldPropKind::None)
                     .or(city_prop);
-                let on_phone = activity == 3 || effective_prop == Some(HeldPropKind::Phone);
+                let on_phone = activity == 3 || effective_prop == Some(HeldPropKind::Phone) || live_phone_cue.is_some();
                 let has_handheld_pool = self.life.handheld_props || (citywide_play && !lib.meta.handheld_prop_models.is_empty());
                 let carrying_non_phone_prop = has_handheld_pool
                     && (effective_prop.is_some_and(|p| !matches!(p, HeldPropKind::None | HeldPropKind::Phone))
@@ -3047,18 +3166,36 @@ impl Feeder {
                         None
                     };
                     if let Some(ws) = self.walkers.get_mut(&key) {
+                        // (`--npc-live-motion`) Dial911/FilmPhone action cues map crowd walkers onto phone loops.
+                        let phone_action_loop = live_phone_cue.and_then(|cue| {
+                            let fam = match cue {
+                                eo_sim::output::NpcActionCue::FilmPhone => crate::motion::Family::Photo,
+                                _ => crate::motion::Family::Call,
+                            };
+                            crate::motion::standing_for_family(mo, &mut ws.motion, fam, a.id)
+                                .or_else(|| crate::motion::standing_for_family(mo, &mut ws.motion, crate::motion::Family::Call, a.id))
+                        });
                         // (`--npc-life`) a resident's standing loop from its social state and errand;
                         // (`--no-corridor-life`) citywide sidewalk waiters, phone browsers & view admirers.
-                        let rich_loop = rich
-                            .and_then(crate::motion::MotionMeta::rich_standing_family)
-                            .and_then(|fam| crate::motion::standing_for_family(mo, &mut ws.motion, fam, a.id));
-                        let city_stand = if rich_loop.is_none() && citywide_play && a.speed <= 0.10 {
+                        let rich_loop = if phone_action_loop.is_some() {
+                            None
+                        } else {
+                            rich
+                                .and_then(crate::motion::MotionMeta::rich_standing_family)
+                                .and_then(|fam| crate::motion::standing_for_family(mo, &mut ws.motion, fam, a.id))
+                        };
+                        let city_stand = if phone_action_loop.is_none() && rich_loop.is_none() && citywide_play && a.speed <= 0.10 {
                             let fam = crate::corridor_life::everyday_standing_family(a.id, activity, a.flags as u32, on_phone);
                             crate::motion::standing_for_family(mo, &mut ws.motion, fam, a.id)
                         } else {
                             None
                         };
-                        if let Some((slot, l)) = rich_loop.or(city_stand).or_else(|| crate::motion::standing_with_props(mo, &mut ws.motion, activity, a.flags as u32, a.id, has_handheld_pool)) {
+                        let eff_activity = if live_phone_cue.is_some() { 3 } else { activity };
+                        if let Some((slot, l)) = phone_action_loop
+                            .or(rich_loop)
+                            .or(city_stand)
+                            .or_else(|| crate::motion::standing_with_props(mo, &mut ws.motion, eff_activity, a.flags as u32, a.id, has_handheld_pool))
+                        {
                             clip = slot as u32;
                             clip_phase = mo.clip_phase(slot, l, frame.time / mo.loop_seconds(slot, l).max(0.1) + w.offset as f64);
                         }
@@ -3462,6 +3599,7 @@ impl Feeder {
                     body.color = driver.person.outfit;
                     body.clip = crate::occupants::CABIN_CLIP;
                     body.flags = driver.car.flags & (crate::AGENT_IN_BORE | (crate::BORE_DEPTH_MAX_Q << crate::BORE_DEPTH_SHIFT));
+                    if self.driver_far.is_some() { body.flags |= crate::AGENT_CABIN_WIDE; }
                     self.drivers.insert(driver.id, out.len());
                     out.push(body);
                 }
@@ -3701,6 +3839,7 @@ pub struct FeedOutput {
 #[derive(Default)]
 struct FeedMail {
     input: Option<(Frame, TrafficPoses, Option<glam::Vec3>, Option<FeedContext>)>,
+    live_speech: Option<HashMap<u64, LiveCitizenSpeechCue>>,
     output: Option<FeedOutput>,
     // Only the single worker consumes this flag, when taking the next
     // input. Coalescing posts cannot lose the world boundary.
@@ -3726,7 +3865,7 @@ impl FeedThread {
             .spawn(move || {
                 let mut buf: Vec<GpuAgent> = vec![];
                 loop {
-                    let ((frame, physical, eye, context), seq, reset) = {
+                    let ((frame, physical, eye, context), live_speech, seq, reset) = {
                         let mut m = s.0.lock().unwrap();
                         while m.input.is_none() && !m.shutdown {
                             m = s.1.wait(m).unwrap();
@@ -3734,7 +3873,7 @@ impl FeedThread {
                         if m.shutdown {
                             return;
                         }
-                        (m.input.take().unwrap(), m.posted, std::mem::take(&mut m.reset_pending))
+                        (m.input.take().unwrap(), m.live_speech.take(), m.posted, std::mem::take(&mut m.reset_pending))
                     };
                     on_take(seq);
                     if reset {
@@ -3745,6 +3884,9 @@ impl FeedThread {
                     feeder.driver_eye = eye;
                     if let Some(c) = context {
                         feeder.context = c.grounded(&feeder.ground); // (`--npc-hero`) the camera and the air
+                    }
+                    if let Some(ls) = live_speech {
+                        feeder.live_speech = ls;
                     }
                     feeder.build(&frame, &mut buf);
                     let hero = (feeder.hero.live_pose && !feeder.hero_output.instances.is_empty()).then(|| Arc::new(std::mem::take(&mut feeder.hero_output)));
@@ -3778,8 +3920,33 @@ impl FeedThread {
     pub fn replace_world(&self) {
         let mut m = self.shared.0.lock().unwrap();
         m.input = None;
+        m.live_speech = None;
         m.output = None;
         m.reset_pending = true;
+    }
+
+    /// (`--npc-live-motion` / `--npc-voice`) Update per-citizen audio viseme & conversational cues
+    /// for upcoming builds on the feed thread without blocking.
+    pub fn set_live_speech(&self, cues: HashMap<u64, LiveCitizenSpeechCue>) {
+        let mut m = self.shared.0.lock().unwrap();
+        m.live_speech = Some(cues);
+    }
+
+    /// `post_visible_with_context` paired atomically with per-citizen live audio viseme & physiological cues.
+    pub fn post_visible_with_live_speech(
+        &self,
+        frame: Frame,
+        physical: TrafficPoses,
+        eye: Option<glam::Vec3>,
+        context: Option<FeedContext>,
+        live_speech: HashMap<u64, LiveCitizenSpeechCue>,
+    ) -> u64 {
+        let mut m = self.shared.0.lock().unwrap();
+        m.input = Some((frame, physical, eye, context));
+        m.live_speech = Some(live_speech);
+        m.posted += 1;
+        self.shared.1.notify_one();
+        m.posted
     }
 
     /// Hand over a frame; returns its post number (`take_seq`).
@@ -3993,6 +4160,18 @@ pub fn player_body_loco(
         clip_phase: out.clip_phase,
         clip: out.clip,
     })
+}
+
+/// The angle (rad) a wheel of radius `radius_m` has turned after rolling `travel_m`: one turn
+/// for each 2 pi r of road, backwards in reverse.
+pub fn wheel_angle(travel_m: f64, radius_m: f64) -> f64 {
+    travel_m / radius_m.max(0.2)
+}
+
+/// The radius (m) the wheels of the body `body` are drawn with.
+pub fn drawn_wheel_radius(lib: &Library, body: &str) -> Option<f64> {
+    let r = f64::from(lib.models.get(lib.model(body)? as usize)?.wheel_radius);
+    (r > 0.0).then_some(r)
 }
 
 /// The player's car: its road datum (bottom of the wheels) and orientation.
@@ -4268,6 +4447,33 @@ mod generated_people_tests {
             lib.meta.family_heights.push(1.87);
         }
         lib
+    }
+
+    /// (`--struck-joints`) With one live slot the nearest walker has it, until a car knocks the
+    /// other one down; from beyond `STRUCK_RADIUS_M` nobody takes it.
+    #[test]
+    fn a_struck_walker_is_posed_live_before_anyone_nearer() {
+        let mut lib = library();
+        lib.meta.motion.group_bind.push(vec![[0.0, 1.0, 0.0]; crate::pose_pool::LIVE_POSE_JOINTS]);
+        let mut feed = Feeder::new(Arc::new(lib), Ground::Flat, None, 42).unwrap();
+        feed.hero.live_pose = true;
+        feed.hero.max_live_slots = 1;
+        feed.hero.live_radius_m = 16.;
+        feed.corridor_life = false;
+        let walker = |id, z| AgentInstance { id, kind: KIND_WALKER_BASE, pos: [0., 0., z], ..Default::default() };
+        let mut region = AgentBuffer::default();
+        region.walkers = vec![walker(7, -2.), walker(8, -30.), walker(9, -50.)];
+        let mut frame = Frame { regions: vec![region], ..Default::default() };
+        let mut posed = |struck: &[u64]| {
+            feed.context.struck = struck.to_vec();
+            frame.time += 1. / 60.;
+            let mut out = Vec::new();
+            feed.build(&frame, &mut out);
+            assert_eq!(feed.hero_output.instances.len(), 1);
+            let agent = feed.hero_output.instances[0].mesh_slice[3] as usize;
+            feed.walker_slots.iter().find(|s| s.index == agent).unwrap().id
+        };
+        assert_eq!([posed(&[]), posed(&[8]), posed(&[9]), posed(&[])], [7, 8, 7, 7]);
     }
 
     #[test]
@@ -5500,5 +5706,45 @@ mod lamp_flag_tests {
         let mut out_off = vec![];
         feeder_off.build(&frame, &mut out_off);
         assert_eq!(out_off.len(), 80, "corridor_life OFF emits no extra props or dogs");
+    }
+}
+
+#[cfg(test)]
+mod wheel_turn_tests {
+    use super::*;
+
+    /// Every drawn wheel turns once per 2 pi r of road, r being the tyre measured on its mesh.
+    #[test]
+    fn a_wheel_turns_once_per_circumference_of_the_tyre_drawn() {
+        let paths = eo_data::DataPaths::discover().expect("repo data");
+        let cook = crate::library::CookOptions { fleet_v4: true, studio_cars: true, fleet_v5: true, ..Default::default() };
+        let lib = Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &crate::library::PeopleSource::Off, cook).expect("agent library");
+        let (mut bodies, mut wrong) = (0, vec![]);
+        for (id, &n) in &lib.meta.vehicle_models {
+            let m = &lib.models[n as usize];
+            let Some(&mesh) = m.meshes.iter().find(|&&i| i != crate::NO_MESH) else { continue };
+            let mesh = &lib.meshes[mesh as usize];
+            let mut tyre = [0.0f32; 4];
+            for &i in &lib.indices[mesh.first_index as usize..(mesh.first_index + mesh.index_count) as usize] {
+                let v = &lib.vertices[(i as i64 + i64::from(mesh.base_vertex)) as usize];
+                let part = ((v.tag >> 16) & 255) as usize;
+                if (1..=4).contains(&part) {
+                    let hub = m.wheel[part - 1];
+                    tyre[part - 1] = tyre[part - 1].max((v.pos[1] - hub[1]).hypot(v.pos[2] - hub[2]));
+                }
+            }
+            if tyre.iter().all(|r| *r < 0.1) { continue; }
+            bodies += 1;
+            let used = drawn_wheel_radius(&lib, id).unwrap();
+            let turns_per_m = wheel_angle(1.0, used) / std::f64::consts::TAU;
+            let off = tyre.map(|r| turns_per_m * std::f64::consts::TAU * f64::from(r) - 1.0);
+            eprintln!("{id}: used {used:.3} m, tyres {tyre:.3?}, turns/m {turns_per_m:.3}");
+            // one angle a car: the exotic coupe's larger rear tyres (0.346 m, fronts 0.328) turn
+            // 6 percent fast, and no other tyre more than 1 percent off
+            if off.iter().enumerate().any(|(i, o)| o.abs() > if *id == "exoticCoupe" && i >= 2 { 0.06 } else { 0.01 }) { wrong.push(format!("{id}: {off:.3?}")); }
+        }
+        assert!(bodies >= 8, "{bodies} bodies with wheels");
+        assert!((wheel_angle(-3.0, 0.3) + 10.0).abs() < 1e-12, "backwards in reverse");
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

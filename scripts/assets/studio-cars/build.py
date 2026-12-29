@@ -21,7 +21,6 @@ ROOT = HERE.parents[2]
 DEST = ROOT / "public/assets/vehicles/studio-cars"
 CATALOG = ROOT / "native/eo-agents/data/studio-cars.json"
 SOURCES = {
-    "sedanSport": "Garnet Sport - Studio 02/Garnet Sport",
     "coupe": "Blue Coupe - Studio 07/Blue Coupe",
     "compactHatchSport": "Metro Sport - Studio 02/Metro Sport",
     "sedanLuxe": "Emerald Luxe - Studio 09/Emerald Luxe",
@@ -295,6 +294,16 @@ def main():
                 levels.append(dict(url=url, **info))
                 print(key, k, written, info, flush=True)
             overlay["vehicles"][key] = {"lods": levels}
+        # Bodies add_body.py put in the set are built elsewhere: keep them as they are.
+        kept = json.loads((DEST / "studio-cars.provenance.json").read_text())
+        pinned = json.loads(CATALOG.read_text())["vehicles"]
+        for key, body in kept["bodies"].items():
+            if body.get("imported"):
+                provenance["bodies"][key] = body
+                overlay["vehicles"][key] = pinned[key]
+                for level in pinned[key]["lods"]:
+                    provenance["outputs"][level["url"]] = kept["outputs"][level["url"]]
+                recipe[str((HERE / "add_body.py").relative_to(ROOT))] = digest(HERE / "add_body.py")
         paths = {DEST / name.name: name for name in stage.glob("*.glb")}
         for dest, data in [
             (DEST / "studio-cars.provenance.json", provenance),

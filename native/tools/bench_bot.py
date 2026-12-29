@@ -10,4 +10,7 @@ from earth_perf.release import *  # noqa: E402,F403 - existing scripts import th
 
 if __name__ == "__main__":
     os.umask(0o077)
+    if sys.argv[1:2] == ["proof"]:
+        from earth_perf.proof import run
+        sys.exit(run(sys.argv[2:]))
     sys.exit(main())

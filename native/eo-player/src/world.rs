@@ -43,7 +43,7 @@
 //! gains a region and each region its own origin (not needed for one city:
 //! SF spans 20 km, which f32 holds to about a millimetre).
 
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::parry::utils::Array2;
 use rapier3d::prelude::*;
@@ -100,6 +100,13 @@ pub mod layer {
     pub const VERTICAL_FACE: Group = Group::GROUP_7;
     /// Hulls with a separate walking mesh. Their exterior box blocks vehicles and shore.
     pub const BOAT_HULL: Group = Group::GROUP_8;
+    /// (`--struck-joints`) A walker's capsule, and the parts of a person on joints, which are
+    /// PEDESTRIAN too: these keep a body's own parts apart from each other and from walkers.
+    pub const WALKER: Group = Group::GROUP_9;
+    pub const BODY_CORE: Group = Group::GROUP_10;
+    pub const BODY_ARM: Group = Group::GROUP_11;
+    pub const BODY_LEFT_LEG: Group = Group::GROUP_12;
+    pub const BODY_RIGHT_LEG: Group = Group::GROUP_13;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -2312,6 +2319,23 @@ impl CollisionWorld {
                 b.intersects(&bounds).then(|| (h, self.collider_kind(h), self.solid_source_name(h), [b.mins.x, b.mins.y, b.mins.z].map(f64::from), [b.maxs.x, b.maxs.y, b.maxs.z].map(f64::from)))
             })
             .collect()
+    }
+
+    /// Whether a car of `spec` set down at `datum` (its place on the ground) facing `yaw` would
+    /// stand clear of every car there is, the route's own boxes among them, and of every wall.
+    pub fn car_fits(&self, spec: &crate::vehicle::VehicleSpec, datum: DVec3, yaw: f64) -> bool {
+        let rot = DQuat::from_rotation_y(yaw);
+        // its box over the sills, a hand's breadth smaller all round: a car parked close is fine
+        let half = DVec3::new(spec.width / 2.0 - 0.05, spec.height / 2.0 - 0.2, spec.length / 2.0 - 0.05);
+        let centre = datum + DVec3::Y * (spec.height / 2.0 + 0.15);
+        let pose = rapier3d::prelude::Pose::from_parts(
+            Vector::from_array(centre.as_vec3().to_array()),
+            rapier3d::prelude::Rotation::from_array(rot.as_quat().to_array()),
+        );
+        let shape = rapier3d::prelude::Cuboid::new(Vector::new(half.x as f32, half.y as f32, half.z as f32));
+        let filter = rapier3d::prelude::QueryFilter::default().groups(InteractionGroups::new(Group::ALL, layer::VEHICLE | layer::WORLD, InteractionTestMode::And));
+        let fits = self.physics.intersect_shape(pose, &shape, filter).next().is_none();
+        fits
     }
 
     /// A ray against the given layers. `exclude` skips a body (the driven car).

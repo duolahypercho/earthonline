@@ -682,8 +682,12 @@ fn vehicle_transfer_removes_visual_and_cannot_be_duplicated_by_undo() {
     s.transfer("a", &set(key, Value::Null));
     assert!(s.objects.is_empty());
     assert!(s.revert("a", &s.revision(), false, None).is_err());
-    assert!(control::driveable("sedan").is_some());
-    assert!(control::driveable("test").is_none());
+    assert!(eo_player::vehicle::profiled::player_spec("sedan").is_ok());
+    assert!(eo_player::vehicle::profiled::player_spec("test").is_err());
+    // the live editor takes any body whose profile says it can be entered
+    for body in ["wagon", "sedanSport", "patrolSedan", "cityBus"] {
+        assert!(eo_player::vehicle::profiled::player_spec(body).is_ok(), "{body}");
+    }
 }
 
 fn scene() -> Scene {
@@ -784,6 +788,57 @@ fn keyboard_editor_leaves_play_and_photo_controls_available() {
     }
     assert!(d.key(true, Escape, false));
     assert_eq!(d.keys, [F2, ArrowLeft, Escape]);
+}
+
+#[test]
+fn npc_realism_live_flag_toggles_and_reverts_cleanly_for_f2_panel_and_apply() {
+    eo_render::agents::with_npc_realism(false, || {
+        assert!(!eo_render::agents::npc_realism());
+        assert!(crate::flags::is_live("npc_realism"));
+        assert!(crate::flags::prefixes().contains(&"npc"));
+        let npc_matches = crate::flags::matching("npc");
+        assert_eq!(npc_matches.len(), 1);
+        assert_eq!(crate::flags::live_name(npc_matches[0]), Some("npc_realism"));
+
+        let mut s = Scene::new("live-npc".into());
+        for name in crate::flags::names() {
+            s.values.insert(name.into(), json!(false));
+        }
+
+        // Toggle via direct field name (as F2 Flags panel row does).
+        let applied = s.apply("player", &s.revision(), &set("npc_realism", json!(true))).unwrap();
+        assert_eq!(applied.get("npc_realism"), Some(&json!(true)));
+        assert!(editor::apply_runtime_flags(&applied));
+        assert!(eo_render::agents::npc_realism());
+
+        // Toggle off via CLI parameter form (as earth_apply `--no-npc-realism` does).
+        let applied_off = s
+            .apply("player", &s.revision(), &set("--no-npc-realism", json!(true)))
+            .unwrap();
+        assert_eq!(applied_off.get("npc_realism"), Some(&json!(false)));
+        assert!(editor::apply_runtime_flags(&applied_off));
+        assert!(!eo_render::agents::npc_realism());
+
+        // Toggle back on via prefix controller (`flags: {action: "toggle", prefix: "npc"}`).
+        let toggled = s
+            .apply(
+                "player",
+                &s.revision(),
+                &set("flags", json!({"action": "toggle", "prefix": "npc"})),
+            )
+            .unwrap();
+        assert_eq!(toggled.len(), 1);
+        assert_eq!(toggled.get("npc_realism"), Some(&json!(true)));
+        assert!(editor::apply_runtime_flags(&toggled));
+        assert!(eo_render::agents::npc_realism());
+
+        // Undo reverts `npc_realism` cleanly back to false.
+        let reverted = s.revert("player", &s.revision(), false, None).unwrap();
+        assert_eq!(reverted.get("npc_realism"), Some(&json!(false)));
+        assert!(editor::apply_runtime_flags(&reverted));
+        assert!(!eo_render::agents::npc_realism());
+    });
+    assert!(!eo_render::agents::npc_realism());
 }
 
 /// A material edit is a scene edit like the others: merged by field, undone to the state
@@ -947,6 +1002,26 @@ fn a_placed_car_takes_a_finish_and_its_undo() {
     s.catalog.models.insert("prop/test".into(), 3);
     let prop = json!({"asset":"prop/test","position":[0,0,1],"finish":"satin"});
     assert!(s.apply("a", &s.revision(), &set("object.prop", prop)).is_err());
+}
+
+/// A placed car stands with its lamps off, or those it is given lit as the traffic's are.
+#[test]
+fn a_placed_car_takes_lamps() {
+    use eo_sim::output::{FLAG_BRAKING, FLAG_EMERGENCY_STROBE, FLAG_HEADLAMPS, FLAG_STOPPED};
+    let mut s = scene();
+    let key = "object.car";
+    let car = |lamps: Value| json!({"asset":"vehicle/test","position":[0,0,1],"lamps":lamps});
+    s.apply("a", &s.revision(), &set(key, car(json!([])))).unwrap();
+    assert_eq!(s.objects[key].instance(&s.catalog, 0.).flags, u32::from(FLAG_STOPPED), "as before with none");
+    assert!(!serde_json::to_string(&s.objects[key]).unwrap().contains("lamps"));
+    s.apply("a", &s.revision(), &set(key, car(json!(["brake", "headlamps", "warning"])))).unwrap();
+    let lit = u32::from(FLAG_STOPPED | FLAG_BRAKING | FLAG_HEADLAMPS | FLAG_EMERGENCY_STROBE);
+    let at = |t: f64| s.objects[key].instance(&s.catalog, t).flags;
+    assert_eq!(at(0.) & 0xffff & !eo_agents::AGENT_STROBE_PHASE & !eo_agents::AGENT_STROBE_KIND_MASK, lit);
+    assert_ne!(at(0.) & eo_agents::AGENT_STROBE_PHASE, at(0.3) & eo_agents::AGENT_STROBE_PHASE, "the sides take turns");
+    assert!(s.apply("a", &s.revision(), &set(key, car(json!(["neon"])))).is_err());
+    s.catalog.models.insert("person/test".into(), 4);
+    assert!(s.apply("a", &s.revision(), &set("object.who", json!({"asset":"person/test","position":[0,0,1],"lamps":["brake"]}))).is_err());
 }
 
 /// A body's paint is a setting with scope, set by the body's asset or for the world.
@@ -1320,4 +1395,67 @@ fn a_planted_area_is_added_changed_and_removed_with_undo() {
     // (by its number: else the redo takes the oldest change undone, the thicker cover)
     s.revert("a", &s.revision(), true, Some(removed)).unwrap();
     assert!(s.plantings().is_empty());
+}
+
+/// A car's parts, by role or by name, on one placed car and on every car of its body: the key
+/// keeps the role's own name, undo takes it back, and what the body cannot take is refused.
+#[test]
+fn a_cars_parts_take_finishes_and_colours_and_undo() {
+    use eo_agents::automotive::choose::{PAINT, role};
+    let mut s = scene();
+    let (seat, dash) = (role("VehicleLeather").unwrap(), role("VehicleInterior").unwrap());
+    s.catalog.parts.insert("vehicle/test".into(), [(PAINT, "metallic-ruby"), (seat, "leather"), (dash, "dash")].into());
+    s.apply("a", &s.revision(), &set("object.car", json!({"asset":"vehicle/test","position":[0,0,1]}))).unwrap();
+    let plain = s.objects["object.car"].instance(&s.catalog, 0.);
+    s.apply("a", &s.revision(), &set("object.car.parts.leather", json!("tan-leather #802010"))).unwrap();
+    s.apply("a", &s.revision(), &set("object.car.parts.Dashboard", json!("walnut"))).unwrap();
+    assert_eq!(s.objects["object.car"].parts, [("VehicleInterior".into(), "walnut".into()), ("VehicleLeather".into(), "tan-leather #802010".into())].into());
+    let chosen = s.objects["object.car"].instance(&s.catalog, 0.);
+    assert!(chosen.clip >> 24 >= 128 && chosen.color == plain.color, "a profile of its own, the same paint");
+    s.apply("a", &s.revision(), &set("object.car.parts.paint", json!("#205087"))).unwrap();
+    assert_eq!(s.objects["object.car"].instance(&s.catalog, 0.).color, 0xff87_5020);
+    for key in ["object.car.parts.paint", "object.car.parts.Dashboard", "object.car.parts.VehicleLeather"] {
+        s.apply("a", &s.revision(), &set(key, Value::Null)).unwrap();
+    }
+    assert!(!serde_json::to_string(&s.values["object.car"]).unwrap().contains("parts"), "as it was placed");
+
+    let all = s.apply("a", &s.revision(), &set("vehicle.test.parts.leather", json!("ivory-leather"))).unwrap();
+    assert_eq!(all.keys().collect::<Vec<_>>(), ["vehicle.test.parts.VehicleLeather"]);
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert!(!s.values.keys().any(|k| k.starts_with("vehicle.test")));
+    for (key, value, says) in [
+        ("vehicle.test.parts.leather", json!("windscreen"), "another draw pass"),
+        ("vehicle.test.parts.leather", json!("unobtainium"), "unknown finish"),
+        ("vehicle.test.parts.leather", json!(3), "a finish name"),
+        ("vehicle.test.parts.wood", json!("walnut"), "has no VehicleWood"),
+        ("vehicle.test.parts.bumper", json!("walnut"), "no role or part"),
+        ("vehicle.tractor.parts.leather", json!("leather"), "no vehicle"),
+        ("object.gone.parts.leather", json!("leather"), "there is no"),
+        ("object.car.parts.paint", json!("leather"), "takes a paint"),
+    ] {
+        let e = format!("{:#}", s.apply("a", &s.revision(), &set(key, value)).unwrap_err());
+        assert!(e.contains(says), "{key}: {e}");
+    }
+    let list = s.catalog.part_list("vehicle/test").unwrap();
+    assert_eq!(list["parts"].as_array().unwrap().len(), 3);
+}
+
+/// The side panel's part rows: what a part is now with its mark, and the finishes a step either
+/// way goes through, ending where it began.
+#[test]
+fn the_panel_lists_a_cars_parts_and_steps_through_its_finishes() {
+    use eo_agents::automotive::choose::{self, role};
+    let mut s = scene();
+    let seat = role("VehicleLeather").unwrap();
+    s.catalog.parts.insert("vehicle/test".into(), [(seat, "leather")].into());
+    s.apply("a", &s.revision(), &set("object.car", json!({"asset":"vehicle/test","position":[0,0,1]}))).unwrap();
+    let car = |s: &Scene| s.objects["object.car"].clone();
+    assert_eq!(panel::part_row(&s.catalog, &car(&s), seat), ("Leather".into(), "leather (detected)".into()));
+    let first = panel::next_finish(&car(&s), seat, 1);
+    s.apply("player", &s.revision(), &set("object.car.parts.VehicleLeather", first.clone())).unwrap();
+    let name = first.as_str().unwrap();
+    assert_eq!(panel::part_row(&s.catalog, &car(&s), seat).1, format!("{}: {name}", choose::group(eo_agents::automotive::find(name).unwrap())));
+    assert_eq!(panel::next_finish(&car(&s), seat, -1), Value::Null, "back to the detected one");
+    let all = choose::finishes(seat);
+    assert_eq!(panel::next_finish(&{ let mut c = car(&s); c.parts.clear(); c }, seat, -1), json!(all.last().unwrap().name));
 }

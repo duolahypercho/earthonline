@@ -11,6 +11,9 @@
 //! f32 depth (m), f32 radius (m), u16 crush zone (mm). Every client decodes the same bytes to
 //! the same record. Not sent: whom a hit was with (`DamageHit::other`, a world's own key; a
 //! client draws an online car's scuffs without the other car's paint).
+//!
+//! (`--crash-crumple`) The upper half of the dents' count says how many of them, the last ones,
+//! still fold: a client that predicts its own car leaves those to the crash it has under way.
 
 use crate::bits::{ByteReader, PutLe};
 use crate::proto::msg;
@@ -70,6 +73,11 @@ fn slide(r: &mut ByteReader) -> Option<[f32; 3]> {
 /// The message for car `id`'s record (its first `MAX_HITS_PER_CAR` hits and
 /// `MAX_DENTS_PER_CAR` dents, all a record holds).
 pub fn write(id: u32, r: &DamageRecord) -> Vec<u8> {
+    write_folding(id, r, 0)
+}
+
+/// The same with the last `folding` of its dents still folding (`DamageBook::settled`).
+pub fn write_folding(id: u32, r: &DamageRecord, folding: usize) -> Vec<u8> {
     let (hits, dents) = (&r.hits[..r.hits.len().min(MAX_HITS_PER_CAR)], &r.dents[..r.dents.len().min(MAX_DENTS_PER_CAR)]);
     let mut m = Vec::with_capacity(MAX_BYTES);
     m.put_u8(msg::CAR_DAMAGE);
@@ -78,7 +86,7 @@ pub fn write(id: u32, r: &DamageRecord) -> Vec<u8> {
     m.put_u32(r.touched);
     m.put_f32(r.mass_kg);
     m.put_u8(hits.len() as u8);
-    m.put_u8(dents.len() as u8);
+    m.put_u8((dents.len() | folding.min(dents.len()) << 4) as u8);
     for h in hits {
         put_mm(&mut m, h.point.map(f64::from));
         put_dir(&mut m, h.dir.map(f64::from));
@@ -106,6 +114,11 @@ pub fn write(id: u32, r: &DamageRecord) -> Vec<u8> {
 
 /// A record message (its first byte `msg::CAR_DAMAGE`): the car's network id and record.
 pub fn read(m: &[u8]) -> Option<(u32, DamageRecord)> {
+    read_folding(m).map(|(id, r, _)| (id, r))
+}
+
+/// The same, and how many of its dents, the last ones, still fold.
+pub fn read_folding(m: &[u8]) -> Option<(u32, DamageRecord, usize)> {
     if m.first() != Some(&msg::CAR_DAMAGE) {
         return None;
     }
@@ -113,7 +126,8 @@ pub fn read(m: &[u8]) -> Option<(u32, DamageRecord)> {
     let id = r.u32().ok()?;
     let mut rec = DamageRecord { rev: r.u16().ok()?, touched: r.u32().ok()?, mass_kg: r.f32().ok()?, ..Default::default() };
     let (nh, nd) = (usize::from(r.u8().ok()?), usize::from(r.u8().ok()?));
-    if nh > MAX_HITS_PER_CAR || nd > MAX_DENTS_PER_CAR {
+    let (nd, folding) = (nd & 15, nd >> 4);
+    if nh > MAX_HITS_PER_CAR || nd > MAX_DENTS_PER_CAR || folding > nd {
         return None;
     }
     for _ in 0..nh {
@@ -146,7 +160,7 @@ pub fn read(m: &[u8]) -> Option<(u32, DamageRecord)> {
             zone_m: f64::from(r.u16().ok()?) / 1000.0,
         });
     }
-    (r.remaining() == 0).then_some((id, rec))
+    (r.remaining() == 0).then_some((id, rec, folding))
 }
 
 #[cfg(test)]
@@ -219,6 +233,12 @@ mod tests {
             assert!((a.energy_j - b.energy_j).abs() <= 1e-3 * a.energy_j && (a.width_m - b.width_m).abs() <= 0.0005);
             assert!((a.depth_m - b.depth_m).abs() <= 1e-6 && (a.radius_m - b.radius_m).abs() <= 1e-6);
             assert!((a.zone_m - b.zone_m).abs() <= 0.0005);
+        }
+        // Dents that still fold are said so in the count's free half, and change nothing else.
+        for folding in [0, 1, MAX_DENTS_PER_CAR] {
+            let bytes = write_folding(net_id(), &sent, folding);
+            assert_eq!(bytes.len(), MAX_BYTES);
+            assert_eq!(read_folding(&bytes), Some((id, got.clone(), folding)));
         }
         // Decoding is a function of the bytes: a second decode (another client) is identical,
         // and re-encoding what was decoded gives the same bytes.

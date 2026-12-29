@@ -97,7 +97,7 @@ pub(super) fn driving(player: &eo_player::Player, cw: &eo_player::world::Collisi
     let Some(car) = player.vehicles.get(i) else { return Value::Null };
     let t = car.telemetry(cw);
     json!({
-        "car": car.spec.car().map(|c| key(c.record())), "speed_kmh": round(t.speed_mps * 3.6, 10.0), "engine_rpm": t.engine_rpm.round(),
+        "car": key(car.spec.car().record()), "speed_kmh": round(t.speed_mps * 3.6, 10.0), "engine_rpm": t.engine_rpm.round(),
         "gear": if t.reverse { "R".to_owned() } else { (t.gear + 1).to_string() }, "shifting": t.shifting,
         "mass_kg": car.spec.mass_kg.round(), "throttle": round(car.controls.throttle, 100.0), "brake": round(car.controls.brake, 100.0),
         "crash": car.crash().map(|c| json!({"power_left": round(c.power, 100.0), "pulls_left_deg": round(c.pull_rad.to_degrees(), 10.0)})),

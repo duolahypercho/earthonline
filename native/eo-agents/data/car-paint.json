@@ -9,10 +9,10 @@
       "note": "A metallic base coat as pigment (Lambert) and flakes (a GGX lobe of their own, F0 the paint's colour x share / albedo) under the lacquer; a solid colour is all pigment. The binder under the lacquer reflects nothing (their indices match).",
       "params": {
         "flake_share": {
-          "value": 0.7,
+          "value": 0.9,
           "bounds": [0.0, 1.0],
           "wgsl": "AG_CP_FLAKE_SHARE",
-          "source": "derived: fit to the EPFL RGL BRDF database (CC0), entry id 37 (a metallic paint swatch): flakes F0 0.35 at roughness 0.17 and a broad lobe F0 0.17 at 0.56 over a pigment albedo of 0.18; the flakes' share of the reflectance at n.v 0.7 (0.52 x 0.76 / (0.52 x 0.76 + 0.18)). MERL metallic paints fit 0.53 to 1.0 (offline target only)",
+          "source": "estimate: set by eye and measure to two photographs of metallic reds by day (cm4-sparkle SOURCES.md s01, CC BY-SA 4.0, and s08, CC0; measured, never shipped): the lit part of a panel is 2.9 and 4.7 times its middle (90th over 50th percentile of linear red) and the unlit part nearly black; at the 0.70 the EPFL RGL fit of one swatch (CC0, entry id 37) gives, 0.3 of the colour stays as pigment and the panel reads as plastic. Within MERL's metallic paints, 0.53 to 1.0 (offline target only)",
           "note": "the share of a metallic colour's reflectance its flakes carry"
         },
         "bare_f0": {
@@ -23,23 +23,30 @@
           "note": "the F0 of what covers or replaces part of the paint: dust, road film, vinyl, primer, plastic, another car's paint. Lacquer over whole paint keeps none under it"
         },
         "flake_albedo": {
-          "value": 0.76,
+          "value": 0.85,
           "bounds": [0.0, 1.0],
           "wgsl": "AG_CP_FLAKE_ALBEDO",
-          "source": "derived: look_light.wgsl lk_dfg's directional albedo per unit F0 (its x term) at the flakes' roughness 0.42 and n.v 0.7: 0.761",
+          "source": "derived: look_light.wgsl lk_dfg's directional albedo per unit F0 (its x term) at the flakes' roughness 0.25 and n.v 0.7: 0.851",
           "note": "so the flakes' F0 returns their share of the colour at a typical view"
         },
         "flake_rough": {
-          "value": 0.42,
+          "value": 0.25,
           "bounds": [0.05, 1.0],
           "wgsl": "AG_CP_FLAKE_ROUGH",
-          "source": "derived: fit to EPFL RGL entry id 37 (CC0), its two flake lobes (roughness 0.17 at F0 0.35, 0.56 at 0.17) as one lobe of the same second moment (GGX alpha squared weighted by F0: alpha 0.179). MERL metallic paints fit 0.13 to 0.57, median 0.44 (offline target only)"
+          "source": "estimate: between the two flake lobes of EPFL RGL entry id 37 (CC0; 0.17 at F0 0.35 and 0.56 at 0.17), near the first, which carries two thirds of the reflectance; one lobe of the same second moment (0.42) loses the bright core that two photographs of metallic reds by day (cm4-sparkle SOURCES.md s01, CC BY-SA 4.0, and s08, CC0; measured, never shipped): the lit part of a panel is 2.9 and 4.7 times its middle (90th over 50th percentile of linear red) and the unlit part nearly black. MERL metallic paints fit 0.13 to 0.57 (offline target only)"
+        },
+        "flake_pale": {
+          "value": 0.06,
+          "bounds": [0.0, 1.0],
+          "wgsl": "AG_CP_FLAKE_PALE",
+          "source": "estimate: set to the photographs s01 and s08 (cm4-sparkle SOURCES.md): the lit part of a metallic red is paler than its body (green over red 0.05 to 0.14 and blue over red 0.19 to 0.24, against 0.06 and 0.10 in the body of s01): flakes near the lacquer reflect through little pigment. The share of the flakes' reflectance that is the metal's own grey; 0.12 and 0.15 drew the shaded side pink",
+          "note": "a grey paint is unchanged by it"
         },
         "flake_slope": {
-          "value": 0.18,
+          "value": 0.0625,
           "bounds": [0.01, 1.0],
           "wgsl": "AG_CP_FLAKE_SLOPE",
-          "source": "derived: AG_CP_FLAKE_ROUGH squared (the lobe's alpha, 0.176), the GGX alpha of the glints' flakes' normals: the lobe the glints share out (lk_ggx at the flakes' roughness), so the count follows its tails (a Beckmann count, 30x thinner than the lobe 25 degrees off its peak, drew the lobe's tails as a coarse grain the photographs do not show, CM4)"
+          "source": "derived: AG_CP_FLAKE_ROUGH squared (the lobe's alpha), the GGX alpha of the glints' flakes' normals: the lobe the glints share out (lk_ggx at the flakes' roughness), so the count follows its tails (a Beckmann count, thinner than the lobe off its peak, drew the lobe's tails as a coarse grain the photographs do not show, CM4)"
         },
         "flake_density": {
           "value": 2200000000.0,
@@ -142,6 +149,17 @@
           "source": "derived: the roughness and metalness of car/finish/metallic-ruby, the paint --vehicle-materials binds to every body",
           "note": "roughness and metalness of a car given the metallic finish; the other three finishes have their own"
         }
+      }
+    },
+    {
+      "id": "car/paint/commercial",
+      "master": "paint",
+      "note": "Working vehicles' paint: a single-stage solid enamel, no flakes, its colour itself, the lacquer's lobe at car/master/paint coat_rough_old plus peel_rough (agents_draw.wgsl `works`). By body: 0 the ordinary paint, 1 this paint, 2 this paint with the cab (VehiclePaint) in the white of the body's own VehicleLiveryBodyWhite.",
+      "source": "estimate: the owner's word of 2026-12-25 (a used work truck); the gloss is the car records' old lacquer",
+      "params": {
+        "boxTruck": { "value": 2, "bounds": [0, 2] },
+        "deliveryVan": { "value": 1, "bounds": [0, 2] },
+        "cityBus": { "value": 1, "bounds": [0, 2] }
       }
     },
     {

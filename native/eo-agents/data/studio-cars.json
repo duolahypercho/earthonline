@@ -1,24 +1,5 @@
 {
   "vehicles": {
-    "sedanSport": {
-      "lods": [
-        {
-          "url": "/assets/vehicles/studio-cars/sedanSport-lod0.glb",
-          "sha256": "baaf83347929f88fecd560a8e44ccd5d2a555052465bb68b451c1f2a862c3e11",
-          "bytes": 3193608
-        },
-        {
-          "url": "/assets/vehicles/studio-cars/sedanSport-lod1.glb",
-          "sha256": "21837d86553467951008905e363bd8a0841f23c5985526a89aea7de573f15f37",
-          "bytes": 574916
-        },
-        {
-          "url": "/assets/vehicles/studio-cars/sedanSport-lod2.glb",
-          "sha256": "e0e0af87dd234a9eb872662acc0e0a1863b8532f6bc1edff927c242f6a55fdb8",
-          "bytes": 198572
-        }
-      ]
-    },
     "coupe": {
       "lods": [
         {
@@ -61,8 +42,8 @@
       "lods": [
         {
           "url": "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb",
-          "sha256": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
-          "bytes": 3428204
+          "sha256": "8bbc3a1426de2fad606935c21aec53cea093182341eb078d512f1c64e372c00f",
+          "bytes": 3434356
         },
         {
           "url": "/assets/vehicles/studio-cars/sedanLuxe-lod1.glb",
@@ -92,6 +73,44 @@
           "url": "/assets/vehicles/studio-cars/compactHatch-lod2.glb",
           "sha256": "690fa046be13cd96ea35f842a3823edadc457ca3495584e061a574266b2310ac",
           "bytes": 330392
+        }
+      ]
+    },
+    "boxTruck": {
+      "lods": [
+        {
+          "url": "/assets/vehicles/studio-cars/boxTruck-lod0.glb",
+          "sha256": "5cc3d360dca71acbc5448f6442bb97e856d7f2d70fff76ae750050a187e1409c",
+          "bytes": 7188072
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/boxTruck-lod1.glb",
+          "sha256": "5b0d13c3f3ba1a6ec639278f55c6880faebf273961b2b86c4fa0ccba2725b36e",
+          "bytes": 1590768
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/boxTruck-lod2.glb",
+          "sha256": "254e633a2a61587593599c77c021c6ce93600b8aa69aa8c5fd389d3dadfee20a",
+          "bytes": 493360
+        }
+      ]
+    },
+    "deliveryVan": {
+      "lods": [
+        {
+          "url": "/assets/vehicles/studio-cars/deliveryVan-lod0.glb",
+          "sha256": "29cfe1d03c71817c6e0c96128bfc962a2cc3a9ff05242066ec47b897a5534c6e",
+          "bytes": 6260216
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/deliveryVan-lod1.glb",
+          "sha256": "a233bf66ef345b8e06a7890c228c70df727237400f253061375912414191988a",
+          "bytes": 1151336
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/deliveryVan-lod2.glb",
+          "sha256": "a56b920c5ed9c17621af98510a53268b14060b5fd24163cdb416edeac6942dbf",
+          "bytes": 403068
         }
       ]
     }

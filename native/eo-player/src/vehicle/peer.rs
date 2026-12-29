@@ -28,6 +28,27 @@ fn contact(
     pairs.filter_map(|(a, b)| part_contact(&at(pa, a.0), a.1, &at(pb, b.0), b.1, reach)).min_by(|x, y| x.2.total_cmp(&y.2))
 }
 
+/// The points where two chassis are nearer each other than `reach`, on each of them, with their
+/// gaps, and the normal from `a` to `b`. Of bodies with a cabin, the two parts nearest each other.
+#[allow(clippy::type_complexity)]
+pub(crate) fn touches(pa: &Pose, sa: &dyn Shape, pb: &Pose, sb: &dyn Shape, reach: f32) -> Option<(Vector, Vec<(Vector, Vector, f32)>)> {
+    let (a, b) = (parts(sa), parts(sb));
+    let at = |car: &Pose, part: Option<Pose>| part.map_or(*car, |p| *car * p);
+    let pairs = a.iter().flat_map(|a| b.iter().map(move |b| (a, b)));
+    let gap = |t: &(Vector, Vec<(Vector, Vector, f32)>)| t.1.iter().map(|p| p.2).fold(f32::INFINITY, f32::min);
+    pairs.filter_map(|(a, b)| part_touches(&at(pa, a.0), a.1, &at(pb, b.0), b.1, reach)).min_by(|x, y| gap(x).total_cmp(&gap(y)))
+}
+
+#[allow(clippy::type_complexity)]
+fn part_touches(pa: &Pose, sa: &dyn Shape, pb: &Pose, sb: &dyn Shape, reach: f32) -> Option<(Vector, Vec<(Vector, Vector, f32)>)> {
+    let mut contacts = ContactManifold::<(), ()>::new();
+    DefaultQueryDispatcher
+        .contact_manifold_convex_convex(&pa.inv_mul(pb), sa, sb, None, None, reach, &mut contacts)
+        .ok()?;
+    let near: Vec<_> = contacts.points.iter().filter(|c| c.dist <= reach).map(|c| (*pa * c.local_p1, *pb * c.local_p2, c.dist)).collect();
+    (!near.is_empty()).then(|| (pa.rotation * contacts.local_n1, near))
+}
+
 fn part_contact(
     pa: &Pose,
     sa: &dyn Shape,
@@ -35,27 +56,17 @@ fn part_contact(
     sb: &dyn Shape,
     reach: f32,
 ) -> Option<(Vector, Vector, f32, f32)> {
-    let mut contacts = ContactManifold::<(), ()>::new();
-    DefaultQueryDispatcher
-        .contact_manifold_convex_convex(&pa.inv_mul(pb), sa, sb, None, None, reach, &mut contacts)
-        .ok()?;
-    let mut pts = Vec::with_capacity(contacts.points.len());
+    let (normal, near) = part_touches(pa, sa, pb, sb, reach)?;
+    let mut pts = Vec::with_capacity(near.len());
     let mut gap = f32::INFINITY;
-    for c in &contacts.points {
-        if c.dist > reach {
-            continue;
-        }
-        let pt = (*pa * c.local_p1 + *pb * c.local_p2) * 0.5;
-        gap = gap.min(c.dist);
+    for (p1, p2, dist) in near {
+        let pt = (p1 + p2) * 0.5;
+        gap = gap.min(dist);
         if pts.iter().all(|q: &Vector| (*q - pt).length_squared() > 1e-6) {
             pts.push(pt);
         }
     }
-    if pts.is_empty() {
-        return None;
-    }
     let at = pts.iter().copied().fold(Vector::ZERO, |a, b| a + b) / pts.len() as f32;
-    let normal = pa.rotation * contacts.local_n1;
     // The points' spread along the level line across the normal (the engaged width).
     let across = normal.cross(Vector::Y).try_normalize().unwrap_or(Vector::X);
     let (lo, hi) = pts.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p.dot(across)), hi.max(p.dot(across))));
@@ -125,6 +136,22 @@ impl PeerHit {
     }
 }
 
+/// The faces' friction with `magnitude` N s along `normal` at `at`: the impulse on `a`, its
+/// opposite on `b`.
+pub(crate) fn rub([ca, cb]: [&Collider; 2], [ba, bb]: [&RigidBody; 2], at: Vector, normal: Vector, magnitude: f32) -> Vector {
+    let relative = bb.velocity_at_point(at) - ba.velocity_at_point(at);
+    let closing = -relative.dot(normal);
+    let tangent = (relative + normal * closing).normalize_or_zero();
+    let tangent_mass = inverse_mass_at(ba, at, tangent) + inverse_mass_at(bb, at, tangent);
+    let friction = if tangent_mass > 0.0 {
+        (relative.dot(tangent) / tangent_mass)
+            .min(magnitude * (ca.friction() * cb.friction()).sqrt())
+    } else {
+        0.0
+    };
+    tangent * friction
+}
+
 /// `resolve_peer_contact`, returning the impulse it applied.
 pub fn resolve_peer_contact_hit(
     a: &Vehicle,
@@ -157,15 +184,7 @@ pub fn resolve_peer_contact_hit(
         return None;
     }
     let magnitude = (1.0 + ca.restitution().min(cb.restitution())) * closing / normal_mass;
-    let tangent = (relative + normal * closing).normalize_or_zero();
-    let tangent_mass = inverse_mass_at(ba, at, tangent) + inverse_mass_at(bb, at, tangent);
-    let friction = if tangent_mass > 0.0 {
-        (relative.dot(tangent) / tangent_mass)
-            .min(magnitude * (ca.friction() * cb.friction()).sqrt())
-    } else {
-        0.0
-    };
-    let impulse = normal * magnitude - tangent * friction;
+    let impulse = normal * magnitude - rub([ca, cb], [&*ba, &*bb], at, normal, magnitude);
     ba.apply_impulse_at_point(-impulse, at, true);
     bb.apply_impulse_at_point(impulse, at, true);
     Some(PeerHit { at, normal, magnitude, closing, normal_mass, width_m })

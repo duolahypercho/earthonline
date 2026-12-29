@@ -539,6 +539,25 @@ fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// (`--car-hud`) The car's solid map: a neutral dark ground, buildings a step apart, roads
+/// clearly lighter with the main ones widest and brightest over a darker casing, parks a muted
+/// green, water a muted blue.
+fn car_palette(main: &mut PaletteU, under: &mut PaletteU) {
+    let c = |hex: u32| c4(theme::hex(hex));
+    main.land = [c(0x252930), c(0x223f5e), c(0x2d4a39), c(0x2d4a39), c(0x252930), c(0x1d3652)];
+    under.land = main.land;
+    main.colors[0] = c(0x383e48);
+    // the palette's road classes 1 to 6: path, side street, street, arterial, freeway
+    let roads = [0x4b515c, 0x7d8591, 0x8a929e, 0xaeb5c0, 0xd6dbe3, 0xe3c381];
+    let wide = [0.7, 0.62, 0.72, 0.92, 1.12, 1.18];
+    for cls in 0..6 {
+        main.colors[1 + cls] = c(roads[cls]);
+        main.widths[1 + cls][0] *= wide[cls];
+        under.colors[1 + cls] = c(0x16191f);
+        under.widths[1 + cls][0] = main.widths[1 + cls][0] + 1.8;
+    }
+}
+
 /// Which cartography style a map target draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Style {
@@ -783,6 +802,8 @@ pub struct MapGpu {
     /// The pause map draws its stations as badges over the map, not as dots in
     /// its image (`MapPois::station_icons`; the host sets it with the marks).
     pub station_icons: bool,
+    /// (`--car-hud`) The HUD's map is drawn for the car HUD (`car_palette`).
+    pub car: bool,
     /// The marks' palette (`MapPois::palette`).
     pub palette: crate::map_palette::MapPalette,
 }
@@ -901,6 +922,7 @@ impl MapGpu {
             bounds: mesh.bounds,
             triangles: mesh.idx.len() as u64 / 3,
             station_icons: false,
+            car: false,
             palette: Default::default(),
         }
     }
@@ -955,19 +977,24 @@ impl MapGpu {
         }
         t.current = Some(view);
         t.renders += 1;
+        // (`--car-hud`) the car's map: its own colours and smooth land edges
+        let car = self.car && t.style == Style::Hud;
         let (grid_str, shore_str) = match t.style {
             Style::Pause => (1.0, 1.0),
             Style::Title => (0.65, 0.85),
             Style::Hud => (0.0, 0.55),
         };
         let u = ViewU {
-            view: [view.cx, view.cz, view.s, 0.0],
+            view: [view.cx, view.cz, view.s, f32::from(car)],
             size: [view.w as f32, view.h as f32, grid_str, shore_str],
             lc: self.lc,
             lcs: self.lcs,
         };
         queue.write_buffer(&t.vbuf, 0, bytemuck::bytes_of(&u));
-        let (main, under) = palettes(t.style, view.s, view.layers, self.station_icons, self.palette);
+        let (mut main, mut under) = palettes(t.style, view.s, view.layers, self.station_icons, self.palette);
+        if car {
+            car_palette(&mut main, &mut under);
+        }
         queue.write_buffer(&t.pbuf[0], 0, bytemuck::bytes_of(&main));
         queue.write_buffer(&t.pbuf[1], 0, bytemuck::bytes_of(&under));
         let ms = t.msaa.is_some() as usize;

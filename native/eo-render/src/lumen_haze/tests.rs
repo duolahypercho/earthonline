@@ -41,7 +41,7 @@ fn every_form_validates() {
         for f in [ShaderFeatures::NONE, ShaderFeatures::ALL, play(), ShaderFeatures { glass_reproject: true, tsr: true, ..play() }] {
             with_shader_features(f, || {
                 let m = validate("lit fog", &crate::lit_fog::shader_source());
-                assert_eq!(m.entry_points.len(), 2);
+                assert_eq!(m.entry_points.len(), 5);
                 validate("resolve", &crate::sky::resolve_source(&crate::look::look_common_source()));
             });
         }
@@ -135,7 +135,7 @@ fn a_volume_of_ones_reads_as_no_haze() {
 fn the_volume_is_small() {
     assert_eq!(dims([160, 90, 64]), [80, 45, 32]);
     assert_eq!(dims([240, 135, 96]), [120, 68, 48]);
-    assert_eq!(bytes([160, 90, 64]), 80 * 45 * 32 * 8 + 16); // 0.9 MB
+    assert_eq!(bytes([160, 90, 64]), 80 * 45 * 32 * 8 + 32); // 0.9 MB
 }
 
 /// The shader's haze in a weather is eo-sky's: the same two ends, the same way between them.

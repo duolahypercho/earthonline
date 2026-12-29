@@ -54,7 +54,7 @@
     "colour": {"value": [0.2855, 0.238, 0.188], "unit": "linear reflectance", "bounds": [0, 1], "wgsl": "AG_WEAR_DUST_COLOUR", "source": "derived: USGS data release doi:10.5066/P9LSN4W3 (Katoski, Gellis, Cashman 2021), street dust sieved below 63 um, mean reflectance 18.2, 19.4, 22.2, 25.4, 27.6, 29.5 % in 50 nm bands from 400 to 700 nm; blue 400-500, green 500-600, red 600-700 band means"},
     "tile_m": {"value": 1.0, "unit": "m", "wgsl": "AG_WEAR_DUST_TILE_M", "source": "estimate, measured in CM3: the scan's grain (patches of 1-3 cm) against close photographs of dusty paint"},
     "soft": {"value": 0.15, "bounds": [0.01, 0.5], "wgsl": "AG_WEAR_DUST_SOFT", "source": "estimate, measured in CM3: the width of a threshold's edge on the rank-equalised masks (spots, prints)"},
-    "grain": {"value": 0.8, "bounds": [0, 2], "wgsl": "AG_WEAR_DUST_GRAIN", "source": "estimate, measured in CM3: opacity = level x (1 - grain / 2 + grain x mask), so the mean is the level; the first preview's saturate(2 x level x mask) drew 5-10 cm blotches where photographs show a fine, even haze"}
+    "grain": {"value": 0.3, "bounds": [0, 2], "wgsl": "AG_WEAR_DUST_GRAIN", "source": "estimate, measured in CM3: opacity = level x (1 - grain / 2 + grain x mask), so the mean is the level; the first preview's saturate(2 x level x mask) drew 5-10 cm blotches where photographs show a fine, even haze; 2026-12-25 estimate: lowered from 0.8 for a thin even film without patches"}
    },
    "wet": {
     "darken": {"value": 0.55, "bounds": [0, 1], "wgsl": "AG_WEAR_DUST_WET", "source": "estimate, measured in CM3: wet dust's reflectance over dry (water fills the pores)"}
@@ -79,7 +79,7 @@
     "streaks_tile_m": {"value": 1.0, "unit": "m", "wgsl": "AG_WEAR_STREAKS_TILE_M", "source": "estimate, measured in CM3: run-off streaks a panel tall"},
     "falloff_power": {"value": 2, "bounds": [1, 4], "wgsl": "AG_WEAR_FILM_FALLOFF", "source": "estimate, measured in CM3: the film's thinning between full_below_m and none_above_m, as a power of the smooth ramp (heavier low)"},
     "max_cover": {"value": 0.6, "bounds": [0, 1], "source": "estimate, measured in CM3: the most the film hides of the paint below full_below_m (the first preview, at 1, read grey to the door handles where photographs keep the paint's colour)"},
-    "grain": {"value": 0.8, "bounds": [0, 2], "wgsl": "AG_WEAR_FILM_GRAIN", "source": "estimate, measured in CM3: opacity = level x (1 - grain / 2 + grain x mask), so the mean is the level"}
+    "grain": {"value": 0.4, "bounds": [0, 2], "wgsl": "AG_WEAR_FILM_GRAIN", "source": "estimate, measured in CM3: opacity = level x (1 - grain / 2 + grain x mask), so the mean is the level; 2026-12-25 estimate: lowered from 0.8 for soft road film without patches"}
    },
    "wet": {
     "darken": {"value": 0.6, "bounds": [0, 1], "wgsl": "AG_WEAR_FILM_WET", "source": "estimate, measured in CM3: wet road film's reflectance over dry"}
@@ -98,7 +98,7 @@
     "tile_m": {"value": 0.25, "unit": "m", "wgsl": "AG_WEAR_SPOTS_TILE_M", "source": "derived: make_wear_textures.py draws the spots in a 0.25 m tile"},
     "tap_over_rain": {"value": 27, "source": "derived: SFPUC 2025 water quality report: San Francisco tap water 95 mg/L dissolved solids; Bay Area rain about 3.5 mg/L (5 uS/cm); 95 / 3.5"},
     "tap_level": {"value": 0.3, "bounds": [0, 1], "source": "estimate, measured in CM3: the spot level a home wash left to dry leaves"},
-    "max_cover": {"value": 0.25, "bounds": [0, 1], "source": "estimate, measured in CM3: the share of a panel dried spots cover at most; make_wear_textures.py draws that many spots"}
+    "max_cover": {"value": 0.25, "bounds": [0, 1], "wgsl": "AG_WEAR_SPOT_COVER", "source": "estimate, measured in CM3: the share of a panel dried spots cover at most; make_wear_textures.py draws that many spots"}
    },
    "age": {
     "events_to_cover": {"value": 3, "unit": "wet days", "source": "estimate, measured in CM3"}
@@ -210,8 +210,8 @@
    "note": "How much of each tell each role takes (16 slots: 0 painted body, 1 glass, 2 tint, 3 tyre, 4 plate, 5 chrome and mirrors, 6 lens, 7 interior, 8 wheel, 9 trim, 10 reflector, 11 emergency, 12 brake, 13 livery, 14 badge, 15 unpainted body). Interior takes nothing: no weather reaches it. Glass and lenses have no clear coat to fail and are too hard for wash swirls. mask_trust says how far the body's baked masks (CM8) steer a role: recessed glass, mirrors, lenses and camera pods bake dark occlusion and heavy dirt that real ones do not show, so they take the projection only.",
    "source": "estimate, measured in CM3: per role against approved photographs of older cars",
    "params": {
-    "dust": {"value": [1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_DUST"},
-    "film": {"value": [1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0.5, 1, 1, 1, 1], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_FILM"},
+    "dust": {"value": [1, 1, 1, 1, 1, 1, 1, 0, 1, 0.15, 1, 1, 1, 1, 1, 1], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_DUST", "source": "2026-12-25 estimate: black trim (slot 9) holds 0.15, so it stays dark and neutral as in a street photograph of a bus (trim 0.18 of the road beside it, red over blue 1.00)"},
+    "film": {"value": [1, 1, 1, 1, 1, 1, 1, 0, 1, 0.15, 1, 0.5, 1, 1, 1, 1], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_FILM", "source": "2026-12-25 estimate: black trim (slot 9) holds 0.15, as for dust"},
     "spots": {"value": [1, 1, 1, 0, 0.5, 1, 1, 0, 0.5, 0.5, 0.5, 1, 0, 1, 1, 0.5], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_SPOTS"},
     "prints": {"value": [1, 1, 1, 0, 0, 1, 0.5, 0, 0, 0.5, 0, 0, 0, 1, 0.5, 0.5], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_PRINTS"},
     "swirls": {"value": [1, 0, 0, 0, 0, 0.5, 0, 0, 0.5, 0, 0, 0, 0, 1, 0.5, 0], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_SWIRLS"},
@@ -229,12 +229,12 @@
    "params": {
     "top_ramp": {"value": [0.35, 0.8], "wgsl": "AG_WEAR_TOP_RAMP", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: a face counts as a top as the up component of its normal rises between these"},
     "dirt_mask": {"value": [0.6, 0.8], "wgsl": "AG_WEAR_DIRT_MASK", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: where CM8's bake is trusted, dust and film scale by first + second x its dirt mask (1 at the mask's mean 0.5)"},
-    "dust_opacity": {"value": 0.51, "wgsl": "AG_WEAR_DUST_OPACITY", "source": "derived: Smestad et al. 2020, Scientific Reports 10:58 (the dust record's rate source): 0.06 of the glass covered for a 0.018 transmission loss, 0.3 loss a unit of coverage; light to the paint and back crosses the layer twice: 1 - (1 - 0.3)^2 = 0.51. Placement target: cm3-dust/d02.jpg (a black SUV parked in a city street: fine dust on the bonnet, road film on the lower bumper, upright panels dark). The finger strokes of cm3-dust/d03.jpg gave no value: stroke against beside-stroke ratios of 3.6 to 27.6 on panels in the same light (a phone JPEG's tone curve): no one opacity fits"},
-    "film_opacity": {"value": 0.9, "wgsl": "AG_WEAR_FILM_OPACITY", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: dried road film hides this share at full cover"},
+    "dust_opacity": {"value": 0.12, "wgsl": "AG_WEAR_DUST_OPACITY", "source": "derived: Smestad et al. 2020, Scientific Reports 10:58 (the dust record's rate source): 0.06 of the glass covered for a 0.018 transmission loss, 0.3 loss a unit of coverage; light to the paint and back crosses the layer twice: 1 - (1 - 0.3)^2 = 0.51. Placement target: cm3-dust/d02.jpg (a black SUV parked in a city street: fine dust on the bonnet, road film on the lower bumper, upright panels dark). The finger strokes of cm3-dust/d03.jpg gave no value: stroke against beside-stroke ratios of 3.6 to 27.6 on panels in the same light (a phone JPEG's tone curve): no one opacity fits; 2026-12-25 estimate: a light haze for a lightly driven city car: at 0.51 and at 0.25 the black test wagon read brown all over in the game (much of that was the dried spots, drawn too wide when minified)"},
+    "film_opacity": {"value": 0.5, "wgsl": "AG_WEAR_FILM_OPACITY", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: dried road film hides this share at full cover; 2026-12-25 estimate: 0.5 for a lightly driven city car, so black paint keeps its mirror"},
     "dirt_rough": {"value": 0.9, "wgsl": "AG_WEAR_DIRT_ROUGH", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: dust and road film are matte"},
     "dirt_coat": {"value": 0.9, "wgsl": "AG_WEAR_DIRT_COAT", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the clear coat's reflection lost under full dust or film"},
     "streaks": {"value": 0.9, "wgsl": "AG_WEAR_STREAKS", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the run-off streaks' weight beside the specks in the film's grain"},
-    "coat_tops": {"value": [0.0, 1.0], "wgsl": "AG_WEAR_COAT_TOPS", "source": "measured in the CM3 shader stage: failed clear coat by sun dose, the level x (first + second x top). The 1990 Corolla wagon photograph (cm3-photos 22): the bonnet failed, sRGB 209, 157, 147 (linear 1 : 0.52 : 0.46), the front wing's side not, 55, 34, 43 (1 : 0.36 : 0.52); the sides below the shoulder keep their gloss"},
+    "coat_tops": {"value": [0.0, 0.0], "wgsl": "AG_WEAR_COAT_TOPS", "source": "measured in the CM3 shader stage: failed clear coat by sun dose, the level x (first + second x top). The 1990 Corolla wagon photograph (cm3-photos 22): the bonnet failed, sRGB 209, 157, 147 (linear 1 : 0.52 : 0.46), the front wing's side not, 55, 34, 43 (1 : 0.36 : 0.52); the sides below the shoulder keep their gloss; drawn off 2026-12-25: the failed regions read as hard-edged blotches on a lightly driven city car (owner's fault report, r49 blotch.jpg)"},
     "chalk_soft": {"value": 0.15, "wgsl": "AG_WEAR_CHALK_SOFT", "source": "estimate, measured in CM3: the failed region's soft edge, in its stretched channel (the photographs' regions fade over 5 to 15 cm)"},
     "chalk_mip": {"value": 6, "unit": "mip", "wgsl": "AG_WEAR_CHALK_MIP", "source": "estimate, measured in CM3: the failed region reads the dust channel at this mip of the 4096 scan (6 cm texels at peel_tile_m), one broad region per panel as on the Corolla's bonnet; the peeled band keeps peel_mip"},
     "chalk_contrast": {"value": 2.214, "wgsl": "AG_WEAR_CHALK_CONTRAST", "source": "measured: wear-scan.png R box-filtered to mip 6 has standard deviation 0.1304 against 0.2887 for rank-uniform values (cm3/tools/mip_scan.py; car-materials-evidence/cm3-shader/scan/scan-r-mip6.json). Measure again whenever wear-scan.png changes"},
@@ -253,8 +253,8 @@
     "spot_opacity": {"value": 0.45, "wgsl": "AG_WEAR_SPOT_OPACITY", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: its share over the surface"},
     "spot_tops": {"value": [0.5, 0.5], "wgsl": "AG_WEAR_SPOT_TOPS", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: spots by face: the level x (first + second x top)"},
     "print_colour": {"value": [0.3, 0.3, 0.3], "unit": "linear reflectance", "wgsl": "AG_WEAR_PRINT_COLOUR", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: a fingerprint's oil and grime"},
-    "print_opacity": {"value": 0.12, "wgsl": "AG_WEAR_PRINT_OPACITY", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: its share over the surface"},
-    "print_rough": {"value": [0.5, 0.5], "wgsl": "AG_WEAR_PRINT_ROUGH", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the surface's roughness goes toward the first by the second's share under a print"},
+    "print_opacity": {"value": 0.03, "wgsl": "AG_WEAR_PRINT_OPACITY", "source": "estimate: 26 Dec, sedan at 1 m in the game, at 0.12 a handle showed pale grey blotches; a print is seen by its sheen, hardly by colour. Before: CM3, preview_wear.py's look, set beside the CM3 photographs: its share over the surface"},
+    "print_rough": {"value": [0.35, 0.2], "wgsl": "AG_WEAR_PRINT_ROUGH", "source": "estimate: 26 Dec, sedan at 1 m in the game, at [0.5, 0.5] the prints drew matte patches. Before: CM3, preview_wear.py's look, set beside the CM3 photographs: the surface's roughness goes toward the first by the second's share under a print"},
     "swirl_reach": {"value": 0.9, "wgsl": "AG_WEAR_SWIRL_REACH", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the swirl marks shown: those whose rank is over 1 - reach x the level"},
     "swirl_coat_rough": {"value": [0.3, 0.7], "wgsl": "AG_WEAR_SWIRL_COAT_ROUGH", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the clear coat's roughness goes toward the first by the second's share on a swirl mark"},
     "fade_share": {"value": 0.85, "wgsl": "AG_WEAR_FADE_SHARE", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: sun-faded trim, lenses and tyres go toward their faded colour by this share of the level"},
@@ -263,6 +263,7 @@
     "tyre_bloom": {"value": [0.06, 0.045, 0.03], "unit": "linear reflectance", "wgsl": "AG_WEAR_TYRE_BLOOM", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: a sidewall's brown bloom"},
     "tiers_m": {"value": [22.0, 60.0], "unit": "m", "wgsl": "AG_WEAR_TIERS_M", "source": "estimate, measured in CM3: section 6.5's distance proposal (every tell within 22 m; marks under a pixel past it; no texture past 60 m)"},
     "swirl_glint": {"value": 0.05, "bounds": [0, 0.2], "wgsl": "AG_WEAR_SWIRL_GLINT", "source": "estimate, measured in CM3: the coat's normal tilt in radians across a swirl scratch (the marks' B and A channels carry its direction), so the sun's highlight glints across the scratch"},
+    "ding_slope": {"value": 0.04, "unit": "rise per run", "bounds": [0, 0.15], "wgsl": "AG_WEAR_DING_SLOPE", "source": "estimate: a parking ding some 0.3 mm deep across its radius, seen in what the paint mirrors; its chip, on 4 in 10, a tenth of the radius"},
     "ding_radius_m": {"value": 0.018, "unit": "m", "bounds": [0.004, 0.06], "wgsl": "AG_WEAR_DING_RADIUS_M", "source": "estimate, measured in CM3: a parking door ding's mark radius in the door band, set beside the CM3 photographs"},
     "scuff_half_m": {"value": [0.09, 0.018], "unit": "m", "bounds": [0.005, 0.3], "wgsl": "AG_WEAR_SCUFF_HALF_M", "source": "estimate, measured in CM3: half the length along the bumper and half the height of a parallel-parking scuff in the bumper band, set beside the CM3 photographs"},
     "scuff_colour": {"value": [0.34, 0.33, 0.31], "unit": "linear reflectance", "bounds": [0, 1], "wgsl": "AG_WEAR_SCUFF_COLOUR", "source": "estimate, measured in CM3: pale scuffed primer and paint transfer on a bumper, set beside the CM3 photographs"},
@@ -281,7 +282,7 @@
     "compactHatchSport": {"value": [0.896, 0.811, -0.133, -0.896, 0.811, -0.133, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "unit": "m"},
     "compactSuv": {"value": [0.914, 1.019, -0.004, -0.914, 1.019, -0.004, 0.91, 1.054, -1.014, -0.91, 1.054, -1.014], "unit": "m"},
     "coupe": {"value": [0.904, 0.768, -0.577, -0.904, 0.768, -0.577, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "unit": "m"},
-    "deliveryVan": {"value": [1.01, 1.215, 0.785, -1.01, 1.215, 0.785, -1.014, 1.215, 0.465, -0.175, 1.15, -2.706], "unit": "m"},
+    "deliveryVan": {"value": [0.946, 1.209, 0.646, -0.946, 1.209, 0.646, -0.945, 1.205, 0.36, -0.119, 1.202, -2.662], "unit": "m"},
     "fullSizeSuv": {"value": [0.996, 1.172, 0.51, -0.996, 1.172, 0.51, 0.996, 1.177, -0.51, -0.996, 1.177, -0.51], "unit": "m"},
     "minivan": {"value": [0.904, 0.958, 0.08, -0.904, 0.958, 0.08, 0.905, 1.01, -0.94, -0.905, 1.01, -0.94], "unit": "m"},
     "patrolSedan": {"value": [0.927, 0.9, -0.07, -0.927, 0.9, -0.07, 0.936, 0.92, -1.07, -0.936, 0.92, -1.07], "unit": "m"},

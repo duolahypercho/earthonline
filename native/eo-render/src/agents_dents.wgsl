@@ -70,6 +70,36 @@ fn ag_dent_tyres(block: u32, p: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
     return o;
 }
 
+// A front wheel a hard hit reached (`wi` 0 or 1, its pivot `piv`; the header's last word holds
+// each one's bend): leant in at the top, toed out and set back, after its spin and steer.
+fn ag_dent_wheel(entry: u32, wi: u32, piv: vec3<f32>, q: ptr<function, vec3<f32>>, n: ptr<function, vec3<f32>>) {
+    if ((ag.misc.z & AG_DENTS_LIVE) == 0u || wi > 1u) {
+        return;
+    }
+    let agent = entry & 0x0fffffffu;
+    let block = ag_dent_cars[agent >> 2u][agent & 3u];
+    if (block == 0u) {
+        return;
+    }
+    let bent = f32((ag_dent_cars[block].w >> (16u * wi)) & 0xffffu) * (1.0 / 65535.0);
+    if (bent <= 0.0) {
+        return;
+    }
+    let side = sign(piv.x);
+    let lean = side * 0.19 * bent;
+    let toe = side * 0.16 * bent;
+    for (var k = 0u; k < 2u; k = k + 1u) {
+        var v = select(*q, *n, k == 1u);
+        v = vec3<f32>(v.x * cos(lean) - v.y * sin(lean), v.x * sin(lean) + v.y * cos(lean), v.z);
+        v = vec3<f32>(v.x * cos(toe) + v.z * sin(toe), v.y, -v.x * sin(toe) + v.z * cos(toe));
+        if (k == 0u) {
+            *q = v + vec3<f32>(0.0, 0.0, -0.07 * bent);
+        } else {
+            *n = v;
+        }
+    }
+}
+
 fn ag_dent(entry: u32, vid: u32, p: ptr<function, vec3<f32>>, n: ptr<function, vec3<f32>>) {
     if ((ag.misc.z & AG_DENTS_LIVE) == 0u) {
         return;

@@ -116,6 +116,16 @@ pub struct RegionConfig {
     /// leashed dogs act (`LifeSim::enable_dogs`): pee, poop, bark, crouch, flip, slide, and their
     /// owners wait for them. Off, the dogs only heel as before.
     pub npc_dogs: bool,
+    /// (`--npc-behavior`; false by default) Opt-in predictive NPC memory, kinematic intent,
+    /// Boltzmann tactical reactions, and dynamic need-driven routine replanning.
+    pub npc_behavior: bool,
+    /// (`--npc-stories`; false by default) Opt-in autonomous street stories, corner hangouts,
+    /// humane unhoused routines, escalating shove-to-brawl, occupied carjacking, store robbery,
+    /// and witness 911 police dispatch.
+    pub npc_stories: bool,
+    /// (`--npc-raw-dialogue`; false by default) Opt-in gritty street dialogue register
+    /// (`DialogueRegister::RawStreet`) for heated confrontations.
+    pub npc_raw_dialogue: bool,
     /// (eo-app `--no-traffic-recycle-spread` turns it off; on in
     /// `game_default`) The car recycler puts each car down on the next lane
     /// round the focus in turn, alternating lanes heading toward and away
@@ -130,7 +140,12 @@ impl RegionConfig {
     /// Whether any rich NPC life/vehicle/social/supermarket subsystem is active.
     #[inline]
     pub const fn rich_life_enabled(&self) -> bool {
-        self.npc_routines || self.npc_vehicles || self.npc_social || self.supermarket
+        self.npc_routines
+            || self.npc_vehicles
+            || self.npc_social
+            || self.supermarket
+            || self.npc_behavior
+            || self.npc_stories
     }
 }
 
@@ -206,6 +221,9 @@ impl RegionConfig {
             supermarket: false,
             rain_intensity: 0.0,
             npc_dogs: false,
+            npc_behavior: false,
+            npc_stories: false,
+            npc_raw_dialogue: false,
             recycle_spread: true,
         }
     }
@@ -236,6 +254,9 @@ impl RegionConfig {
             supermarket: false,
             rain_intensity: 0.0,
             npc_dogs: false,
+            npc_behavior: false,
+            npc_stories: false,
+            npc_raw_dialogue: false,
             recycle_spread: false,
         }
     }
@@ -550,6 +571,9 @@ impl Region {
         life.enable_supermarket = self.cfg.supermarket;
         life.enable_district_streaming = self.cfg.npc_routines;
         life.enable_dogs = self.cfg.npc_dogs;
+        life.enable_behavior = self.cfg.npc_behavior;
+        life.enable_stories = self.cfg.npc_stories;
+        life.set_raw_dialogue(self.cfg.npc_raw_dialogue);
         life.rain_intensity = self.cfg.rain_intensity;
         if resident_count > 0 {
             life.populate_near(net, [self.focus.x, self.focus.z], 400.0, resident_count, self.cfg.hour);
@@ -577,6 +601,22 @@ impl Region {
         }
     }
 
+    /// (`--npc-behavior`) Provide explicit player position, velocity (m/s), and look yaw (radians)
+    /// to the 1.5 s kinematic intent predictor.
+    pub fn set_player_kinematics(&mut self, pos: [f64; 3], vel: [f64; 3], look_yaw: f64) {
+        if let Some(life) = &mut self.life {
+            life.set_player_kinematics(pos, vel, look_yaw);
+        }
+    }
+
+    /// (`--npc-raw-dialogue`) Toggle the spoken street dialogue register (`Everyday` vs `RawStreet`).
+    pub fn set_npc_raw_dialogue(&mut self, on: bool) {
+        self.cfg.npc_raw_dialogue = on;
+        if let Some(life) = &mut self.life {
+            life.set_raw_dialogue(on);
+        }
+    }
+
     /// Currently claimed (reserved/occupied) parking stall IDs so static `eo-props` parked cars skip them.
     pub fn claimed_parking_stalls(&self) -> Option<&HashSet<StallId>> {
         self.life.as_ref().map(|l| l.stalls.claimed_stall_ids())
@@ -594,8 +634,12 @@ impl Region {
         match cmd {
             SimCommand::Greet { walker_id, player_pos } => {
                 if let Some(life) = &mut self.life {
-                    let id = life.citizens.iter().find(|c| c.walker_id == walker_id).map_or(walker_id, |c| c.id);
-                    life.social.greet(id, player_pos, time);
+                    if life.enable_behavior {
+                        life.player_wave_at(walker_id, player_pos, time);
+                    } else {
+                        let id = life.citizens.iter().find(|c| c.walker_id == walker_id).map_or(walker_id, |c| c.id);
+                        life.social.greet(id, player_pos, time);
+                    }
                 }
             }
             SimCommand::TakeOccupied {key, player_pos, player_yaw} => {
@@ -643,6 +687,12 @@ impl Region {
                     }
                 }
             }
+            SimCommand::RemoveVehicle { vehicle_id } => {
+                let owned = self.life.as_ref().is_some_and(|life| life.citizens.iter().any(|c| c.owned_car.as_ref().is_some_and(|car| car.vehicle_id == vehicle_id)));
+                if !owned && vehicle_id != ID_NONE {
+                    let _ = self.fleet.remove_by_id(vehicle_id);
+                }
+            }
             SimCommand::BumpNpc { walker_id, player_pos, impulse_speed } => {
                 if let Some(life) = &mut self.life {
                     life.bump_walker(walker_id, player_pos, impulse_speed, time);
@@ -651,6 +701,39 @@ impl Region {
             SimCommand::PlayerHonk { pos } => {
                 if let Some(life) = &mut self.life {
                     life.player_honk(pos, time);
+                }
+            }
+            SimCommand::ShoveNpc { walker_id, player_pos, player_yaw } => {
+                if let Some(life) = &mut self.life {
+                    let _ = life.player_shove(walker_id, player_pos, player_yaw, time);
+                }
+            }
+            SimCommand::StrikeNpc { walker_id, player_pos, player_yaw } => {
+                if let Some(life) = &mut self.life {
+                    let _ = life.player_strike(walker_id, player_pos, player_yaw, time);
+                }
+            }
+            SimCommand::AttemptCarjack { vehicle_id, player_pos, player_yaw, player_armed } => {
+                if let Some(life) = &mut self.life {
+                    if life.enable_stories {
+                        let _ = life.player_attempt_carjack(
+                            vehicle_id,
+                            player_pos,
+                            player_yaw,
+                            player_armed,
+                            time,
+                        );
+                    }
+                }
+            }
+            SimCommand::RobStore { venue_id, player_pos, player_armed } => {
+                if let Some(life) = &mut self.life {
+                    let _ = life.player_rob_store(venue_id, player_pos, player_armed, time);
+                }
+            }
+            SimCommand::BrandishWeapon { player_pos, player_yaw } => {
+                if let Some(life) = &mut self.life {
+                    let _ = life.player_brandish_weapon(player_pos, player_yaw, time);
                 }
             }
         }
@@ -1837,7 +1920,20 @@ impl Region {
         self.fleet.settle_claims(net);
         if self.incident_director.cfg.incidents || self.emergency_director.enabled {
             self.incident_director.step(net, &mut self.fleet, time, dt);
-            self.emergency_director.step(net, &mut self.fleet, &mut self.incident_director, dt, self.cfg.seed_int);
+            if self.emergency_director.enabled {
+                self.emergency_director.step(net, &mut self.fleet, &mut self.incident_director, dt, self.cfg.seed_int);
+            }
+        }
+        // (`--npc-stories`) Advance crime-dispatched police/EMS responders even when
+        // `--traffic-emergencies` is OFF, with zero cost and zero ambient crashes when no 911 has fired.
+        if !self.emergency_director.enabled
+            && (self.emergency_director.units.iter().any(|u| u.phase != crate::emergency::ResponderPhase::Completed)
+                || self.fleet.cars.iter().any(|c| c.yielding_to_siren))
+        {
+            let mut dummy_incidents = crate::incidents::IncidentDirector::default();
+            self.emergency_director.enabled = true;
+            self.emergency_director.step(net, &mut self.fleet, &mut dummy_incidents, dt, self.cfg.seed_int);
+            self.emergency_director.enabled = false;
         }
         // (`--npc-life`) resident life, parking, venues & social perception; skipped while off.
         if !self.ambient_social.is_empty() {
@@ -1853,6 +1949,9 @@ impl Region {
                 self.cfg.supermarket,
             );
             life.enable_dogs = self.cfg.npc_dogs;
+            life.enable_behavior = self.cfg.npc_behavior;
+            life.enable_stories = self.cfg.npc_stories;
+            life.set_raw_dialogue(self.cfg.npc_raw_dialogue);
             life.rain_intensity = self.cfg.rain_intensity;
             self.life = Some(life);
         }
@@ -1861,6 +1960,11 @@ impl Region {
             life.enable_vehicles = self.cfg.npc_vehicles || life.enable_vehicles;
             life.enable_social = self.cfg.npc_social || life.enable_social;
             life.enable_supermarket = self.cfg.supermarket || !life.venues.is_empty();
+            life.enable_behavior = self.cfg.npc_behavior || life.enable_behavior;
+            life.enable_stories = self.cfg.npc_stories || life.enable_stories;
+            if self.cfg.npc_raw_dialogue && !life.raw_dialogue {
+                life.set_raw_dialogue(true);
+            }
             life.rain_intensity = self.cfg.rain_intensity;
 
             let mut ambient_inputs = Vec::new();
@@ -1929,6 +2033,42 @@ impl Region {
                     if let Some(&d) = directives.get(&w.key) {
                         self.ambient_social.insert(w.key, d);
                     }
+                }
+            }
+            // (`--npc-stories`) Forward 911 calls & silent alarms into `EmergencyDirector`.
+            if life.enable_stories {
+                let dispatches = life.drain_crime_dispatches();
+                if !dispatches.is_empty() {
+                    let prev_emg = self.emergency_director.enabled;
+                    self.emergency_director.enabled = true;
+                    for mut order in dispatches {
+                        // Disjoint high-bit ID space so crime dispatches never collide with
+                        // `IncidentDirector`'s traffic-incident IDs (`1, 2, ...`).
+                        order.incident_id |= 0x8000_0000;
+                        let already_dispatched = self.emergency_director.units.iter().any(|u| {
+                            u.incident_id == order.incident_id
+                                && u.phase != crate::emergency::ResponderPhase::Completed
+                        });
+                        if !already_dispatched {
+                            let spawned = order.dispatch_into(
+                                &mut self.emergency_director,
+                                net,
+                                &mut self.fleet,
+                                160.0,
+                                self.cfg.seed_int.wrapping_add(order.incident_id),
+                            );
+                            if spawned.is_empty() {
+                                let _ = order.dispatch_into(
+                                    &mut self.emergency_director,
+                                    net,
+                                    &mut self.fleet,
+                                    320.0,
+                                    self.cfg.seed_int.wrapping_add(order.incident_id),
+                                );
+                            }
+                        }
+                    }
+                    self.emergency_director.enabled = prev_emg;
                 }
             }
         }
@@ -2127,6 +2267,7 @@ impl Region {
                     interior_y: f32::NAN,
                     dog: None,
                     visibility: 1.0,
+                    behavior: NpcBehaviorCue::default(),
                 });
             }
         }

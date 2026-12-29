@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
-from earth_perf import release, worker  # noqa: E402
+from earth_perf import proof, release, worker  # noqa: E402
 
 
 class Release(unittest.TestCase):
@@ -120,6 +120,61 @@ class Release(unittest.TestCase):
         (ext / "asset").write_text("asset")
         self.cfg.update(external=str(ext), run_eo=sys.executable)
         return release.Bot(self.cfg), base
+
+    def test_manual_proof_holds_both_leases_and_keeps_the_scheduled_queue_paused(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        marker = self.home / "PAUSE"
+        marker.write_text("paused")
+        profile = self.root / "settings.json"
+        profile.write_text("{}")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        report = self.root / "proof"
+        lease = self.root / ".cache/earth-online/performance/release-window.lock"
+
+        def game(cmd, env, cwd, stdout, stderr):
+            self.assertEqual(cmd[0], wrapper)
+            self.assertEqual(cwd, self.repo / "native")
+            self.assertTrue(release.active_tick(self.home))
+            self.assertEqual(lease.read_text(), str(os.getpid()))
+            self.assertEqual(env["EO_CENTRAL_RELEASE"], str(os.getpid()))
+            self.assertEqual(env["EO_RELEASE_BOT_HOME"], str(self.home))
+            self.assertEqual(env["EO_LIVE_OFFSCREEN"], "1")
+            saved = Path(env["EO_UI_SETTINGS"])
+            self.assertEqual(saved.read_text(), "{}")
+            saved.write_text('{"changed":1}')
+            stdout.write("Earth live READY")
+            return 0
+
+        with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                patch.object(subprocess, "call", side_effect=game):
+            self.assertEqual(proof.execute(self.home, wrapper, self.repo, report, ["--play"], profile), 0)
+        self.assertFalse(release.active_tick(self.home))
+        self.assertEqual(lease.read_text(), "")
+        self.assertEqual(profile.read_text(), "{}")
+        self.assertEqual(marker.read_text(), "paused")
+        self.assertEqual(json.loads((report / "inputs.json").read_text())["commits"][str(self.repo)],
+                         self.git("rev-parse", "HEAD"))
+
+    def test_manual_proof_rejects_local_edits_drift_and_missing_frames(self):
+        self.make_repo()
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build") as build, \
+                patch.object(subprocess, "call", return_value=0) as game:
+            with self.assertRaisesRegex(ValueError, "clean worktree"):
+                proof.execute(self.home, wrapper, self.repo, self.root / "dirty", ["--bench"])
+            self.git("restore", "native/input")
+            build.side_effect = lambda r: (r / "native/input").write_text("changed during build")
+            with self.assertRaisesRegex(ValueError, "clean worktree"):
+                proof.execute(self.home, wrapper, self.repo, self.root / "changed", ["--bench"])
+            game.assert_not_called()
+            self.git("restore", "native/input")
+            build.side_effect = None
+            with self.assertRaisesRegex(ValueError, "No playable frame"):
+                proof.execute(self.home, wrapper, self.repo, self.root / "failed", ["--play"])
+            self.assertFalse(release.active_tick(self.home))
 
     def test_one_checkout_for_both_sides_then_none_and_cache_survives(self):
         bot, base = self.make_repo()

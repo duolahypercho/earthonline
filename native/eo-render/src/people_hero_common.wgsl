@@ -40,6 +40,11 @@ const HERO_AGE_SHIFT: u32 = 13u;
 const HERO_IFLAG_STUBBLE: u32 = 32768u;
 const HERO_IFLAG_FRECKLES: u32 = 65536u;
 const HERO_IFLAG_HUMAN_DNA: u32 = 131072u;
+// (`--npc-realism`; packed in unused bits 18..23 of HeroInstance::rig_info.w, zero extra bytes)
+const HERO_IFLAG_SWEAT_SHIFT: u32 = 18u;
+const HERO_IFLAG_SWEAT_MASK: u32 = 0x3c0000u;
+const HERO_IFLAG_SHELTERED: u32 = 4194304u;
+const HERO_IFLAG_EXPLICIT_WETNESS: u32 = 8388608u;
 const HERO_MELANIN_SHIFT: u32 = 24u;
 
 // Procedural 3D Micro-Groom kinds encoded as `world_thick.w = 2.0 + kind` (locked #117, #155, #209).
@@ -209,6 +214,43 @@ fn hero_skin_melanin(iflags: u32, albedo: vec3<f32>) -> f32 {
     return clamp(1.0 - smoothstep(0.035, 0.46, lum), 0.0, 1.0);
 }
 
+// (`--npc-realism`) Effective per-person rain wetness [0..1] respecting umbrella/awning shelter,
+// interior sky sealing, tunnel bores, and authoritative `hair_dynamics.w` wetness.
+// When `HF_NPC_REALISM == false`, returns exact prior global `skyu.wet.x`.
+fn hero_effective_wetness(inst: HeroInstance, sky_seal: f32) -> f32 {
+    let sky_raw = clamp(select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET)), 0.0, 1.0);
+    if (!HF_NPC_REALISM) {
+        return sky_raw;
+    }
+    let iflags = inst.rig_info.w;
+    let sheltered = (iflags & HERO_IFLAG_SHELTERED) != 0u;
+    if ((iflags & HERO_IFLAG_EXPLICIT_WETNESS) != 0u) {
+        return clamp(inst.hair_dynamics.w * select(1.0, 0.15, sheltered), 0.0, 1.0);
+    }
+    let in_bore = (iflags & HERO_IFLAG_IN_BORE) != 0u;
+    let outdoor = 1.0 - max(clamp(sky_seal, 0.0, 1.0), select(0.0, 1.0, in_bore));
+    let inst_wet = clamp(inst.hair_dynamics.w, 0.0, 1.0);
+    // `pose_pool.rs` scales `hair_dynamics.w` to `0.25 * rain` under umbrellas; respect it directly
+    // instead of clobbering it with `max(sky_raw, inst_wet)`.
+    let base_wet = select(sky_raw, inst_wet, inst_wet > 0.001);
+    return clamp(base_wet * outdoor * select(1.0, 0.12, sheltered), 0.0, 1.0);
+}
+
+// (`--npc-realism`) Per-person physiological exertion sweat [0..1]: prefers 4-bit packed
+// `rig_info.w` bits 18..21 (`pack_hero_realism`), falling back smoothly to strong flush + motion inertia.
+fn hero_sweat_exertion(inst: HeroInstance) -> f32 {
+    if (!HF_NPC_REALISM) {
+        return 0.0;
+    }
+    let packed = f32((inst.rig_info.w >> HERO_IFLAG_SWEAT_SHIFT) & 15u) / 15.0;
+    if (packed > 0.001) {
+        return packed;
+    }
+    let flush_heat = smoothstep(0.32, 0.95, inst.physiology.x) * 0.55;
+    let motion_heat = smoothstep(0.06, 0.16, length(inst.hair_dynamics.xyz)) * 0.35;
+    return clamp(flush_heat + motion_heat, 0.0, 0.85);
+}
+
 // Octahedral unit-vector encoding/decoding for compact normal storage in SSSS mask.
 fn hero_oct_encode(n: vec3<f32>) -> vec2<f32> {
     let p = n.xy / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-6);
@@ -229,6 +271,56 @@ fn hero_morph_w(slot: u32, shape: u32) -> f32 {
         return 0.0;
     }
     return h_morph_weights[idx][shape & 3u];
+}
+
+// (`--npc-realism`) Physically top-down graded rain soak factor [0..1] from crown/shoulders down to
+// hem: shoulders, collar, and crown soak and darken fastest while lower legs and under-arm creases
+// remain noticeably drier in early/moderate rain, with subtle wet-pavement hem wicking near ankles.
+fn hero_rain_height_grade(rain_wet: f32, h_local: f32, scale: f32, n_y: f32, ao: f32) -> f32 {
+    let up_expo = smoothstep(-0.18, 0.58, n_y);
+    if (!HF_NPC_REALISM) {
+        return rain_wet * mix(0.30, 1.0, up_expo);
+    }
+    let h_norm = clamp(max(h_local, 0.0) / max(scale * 1.72, 0.5), 0.0, 1.0);
+    let top_grade = mix(0.30, 1.0, smoothstep(0.18, 0.82, h_norm));
+    let shoulder_cap = smoothstep(0.66, 0.86, h_norm) * up_expo;
+    let hem_wick = (1.0 - smoothstep(0.05, 0.16, h_norm)) * smoothstep(0.35, 0.85, rain_wet) * 0.22;
+    let crease_shield = mix(0.56, 1.0, smoothstep(0.45, 0.88, ao));
+    let soak_profile = clamp(top_grade * mix(0.24, 1.0, up_expo) * crease_shield + shoulder_cap * 0.28 + hem_wick, 0.08, 1.0);
+    return clamp(rain_wet * pow(soak_profile, mix(1.45, 0.78, rain_wet)), 0.0, 1.0);
+}
+
+// (`--npc-realism`) Live mouth-opening weight [0..1] derived from ARKit jaw/lip + speech viseme morphs.
+fn hero_mouth_open_weight(slot: u32, iflags: u32) -> f32 {
+    if (!HF_NPC_REALISM || (iflags & HERO_IFLAG_MORPHS) == 0u) {
+        return 0.0;
+    }
+    let w_jaw = clamp(hero_morph_w(slot, 39u), 0.0, 1.0);
+    let w_close = clamp(hero_morph_w(slot, 41u), 0.0, 1.0);
+    let w_lower = clamp(max(hero_morph_w(slot, 48u), hero_morph_w(slot, 49u)), 0.0, 1.0);
+    let w_upper = clamp(max(hero_morph_w(slot, 62u), hero_morph_w(slot, 63u)), 0.0, 1.0);
+    let w_vowel = clamp(max(hero_morph_w(slot, 10u), max(hero_morph_w(slot, 11u), hero_morph_w(slot, 13u))), 0.0, 1.0);
+    return clamp(max(w_jaw * (1.0 - 0.72 * w_close), max(w_vowel * 0.78, (w_lower + w_upper) * 0.48)), 0.0, 1.0);
+}
+
+// (`--npc-realism`) Signed bi-directional vascular response in [-1..+1]:
+//   > 0: anger / brawl / exertion hemoglobin flush (vasodilation across cheeks, ears, neck)
+//   < 0: adrenaline fear pallor / shock / cold SF fog vasoconstriction (drains warm cheek/lip blood)
+fn hero_vascular_tone(slot: u32, inst: HeroInstance) -> f32 {
+    let fog_cold = clamp(skyu.cloud4.z * 140.0, 0.0, 0.35);
+    if (!HF_NPC_REALISM) {
+        return clamp(inst.physiology.x - select(0.0, fog_cold * 0.42, inst.physiology.x <= 0.05), -0.5, 1.0);
+    }
+    var raw = clamp(inst.physiology.x, -1.0, 1.0);
+    if (raw <= 0.05 && (inst.rig_info.w & HERO_IFLAG_MORPHS) != 0u) {
+        // Infer sympathetic adrenaline pallor from live wide-eyed terror / grimace morph triad.
+        let eye_wide = clamp(max(hero_morph_w(slot, 35u), hero_morph_w(slot, 36u)), 0.0, 1.0);
+        let brow_in = clamp(hero_morph_w(slot, 17u), 0.0, 1.0);
+        let m_stretch = clamp(max(hero_morph_w(slot, 60u), hero_morph_w(slot, 61u)), 0.0, 1.0);
+        let morph_fear = clamp(eye_wide * 0.55 + brow_in * 0.30 + m_stretch * 0.35 - 0.25, 0.0, 0.75);
+        raw = min(raw, -morph_fear);
+    }
+    return clamp(raw - select(0.0, fog_cold * 0.42, raw <= 0.05), -1.0, 1.0);
 }
 
 // Sample the local 64x64 SF street/interior reflection probe cubemap (`h_probe_cube`) along `dir`
@@ -894,6 +986,8 @@ fn hero_light_cluster(world: vec3<f32>) -> vec2<u32> {
     return vec2<u32>(gr.x * gr.y * gr.z + c * HERO_CLUSTER_CAP, min(sky_clusters[c], HERO_CLUSTER_CAP));
 }
 
+// car-beam-fns
+
 // A frame light's luminaire shape toward a hero, as the city shapes it for every other surface
 // (sky_light.wgsl `sky_local_lights_ao`, the copies below kept to its constants): a street
 // lamp's batwing (the cinematic look's cobra head), a headlamp's low beam with its cut-off and
@@ -987,7 +1081,8 @@ fn hero_local_light_e(li: HeroSkyLight, l: vec3<f32>, dist: f32) -> f32 {
             vert = hero_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
         }
         shape = vert * side * near * near;
-    } else if (li.kind >= 3u) {
+        // car-beam-site: shape = car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, dist);
+    } else if (li.kind >= 2u) {
         shape = smoothstep(li.cos_outer, li.cos_inner, ca);
         if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {
             shape = sf_rear_lamp_shape(-l, li.dir);

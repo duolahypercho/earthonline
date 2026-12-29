@@ -38,6 +38,7 @@ pub mod morphs; // (`--npc-hero`) the 67 facial blendshapes (ARKit + visemes) an
 pub mod locomotion;
 pub mod motion;
 pub mod npc_gait; // (`--npc-hero-gait`) 4 distinct Vicon NPC walk types + 4 distinct Vicon NPC run types baked into slot 0
+pub mod npc_live_motion; // (`--npc-live-motion`) opt-in near-field NPC inertialization, anticipation, respiration, posture layers & foot-lock IK
 pub mod occupants;
 pub mod packed_glb; // people
 pub mod people;
@@ -53,8 +54,15 @@ pub mod rig; // where a drawn body's head and hands are (name tags, the selfie's
 pub mod rocketbox; // people
 pub mod test_characters;
 pub mod automotive;
+pub mod bus_livery; // (`--bus-livery`) the city bus's paint schemes and how a bus carries one
+pub mod cockpit; // the steering wheel and needles that move before the driver
+pub mod wheel_grip; // the seated player's hands on that wheel, posed live
 pub mod car_paint; // (CM4, `--car-paint-master`) the layered paint's records and the fleet's colour shares
 pub mod car_lamps; // (CM6) the lamps' FMVSS 108 photometry, J578 colours and cover ageing, as records
+pub mod walk_doors; // the door leaves of vehicles a person walks into (`--walk-in-vehicles`)
+pub mod game_people; // the people the game draws, for tests that pose them
+pub mod seat_slide; // the driver's seat drawn up to the wheel, per car
+pub mod vehicle_rig; // a car's profile over its model's nodes: points, openings, lamps, the check
 pub mod vehicles;
 
 use bytemuck::{Pod, Zeroable};
@@ -223,6 +231,14 @@ const _: () = assert!(AGENT_HERO_CLAIMED & (eo_sim::output::FLAG_PARTY | eo_sim:
 
 /// The player (or the player's car): drawn whatever its distance (no cap demotion).
 pub const AGENT_PLAYER: u32 = 1 << 16;
+/// (`--all-drivers`) On a person in a car (`occupants::CABIN_CLIP`) only: drawn as far as cars keep
+/// their near bodies, not just 32 m. On the player's own driver (clip 3) it says that they sit in a
+/// car, for the cabin's light. (On a vehicle this bit is its cornering lamp.)
+pub const AGENT_CABIN_WIDE: u32 = 1 << 7;
+/// A car nobody sits in (`eo_sim::output` `FLAG_PARKED` with `FLAG_STOPPED`): all its lamps, dials
+/// and screens are dark, however near it is and whatever its body does (a parked car near the
+/// player is a physical one, whose speed is never quite 0).
+pub const CAR_EMPTY: u32 = (eo_sim::output::FLAG_PARKED | eo_sim::output::FLAG_STOPPED) as u32;
 /// Turn signal lamps lit this frame (the blink is decided on the CPU clock).
 pub const AGENT_BLINK_ON: u32 = 1 << 17;
 /// In a tunnel's bore (`--structures --tunnels`; the feed's `bore_at` for a
@@ -305,6 +321,9 @@ pub const M_ATLAS: u32 = 1 << 15;
 pub const M_HEIGHT: u32 = 1 << 31;
 /// The rim finish multiplies this material (VehicleAlloy).
 pub const M_RIM: u32 = 1 << 16;
+/// A bus's window frame (`VehicleBrushed | window frame`): some of its paint schemes
+/// (`bus_livery`) paint it. Nothing else reads the bit.
+pub const M_WINDOW_FRAME: u32 = 1 << 17;
 /// A ground-contact patch (`rig::contact_body`): the glass pass darkens the
 /// ground under it by the share of its light one box of a body takes away
 /// (eo-render `agents_draw.wgsl` `ag_contact`). Above `vehicles::M_ROLE_MASK` (bits 20..23).
@@ -379,6 +398,9 @@ pub const HERO_FLAG_STUBBLE: u32 = 1 << 15;
 pub const HERO_FLAG_FRECKLES: u32 = 1 << 16;
 /// Set on Unified Digital-Human DNA citizens (Player == every NPC; 4K skin/wrinkle maps, cloth sway, GPU 3D strands).
 pub const HERO_FLAG_HUMAN_DNA: u32 = 1 << 17;
+/// (`--struck-joints`) Drawn before anyone nearer, as far as `pose_pool::STRUCK_RADIUS_M`: a person
+/// whom a car knocked down, whose fall the crowd's baked poses cannot show.
+pub const HERO_FLAG_STRUCK: u32 = 1 << 18;
 /// Sampled cheek skin melanin index in bits `24..31` (`0` = fairest pale .. `255` = deepest melanin).
 pub const HERO_MELANIN_SHIFT: u32 = 24;
 pub const HERO_MELANIN_MASK: u32 = 0xff << HERO_MELANIN_SHIFT;

@@ -3517,8 +3517,17 @@ fn rm_authored_pane_slope(world: vec3<f32>, tf: vec3<f32>, group: u32, fp: f32) 
     let s = min(gp.size.x, gp.size.y);
     let keep = 1.0 - rm_ss(0.25 * s, 0.9 * s, fp);
     let wave_keep = 1.0 - rm_ss(0.25 * GLASS_WAVE_M, 0.8 * GLASS_WAVE_M, fp);
+// sf:end
+// sf:PANE_GRID&!WHOLE_PANES+
     let h = glass_pane_hash(vec3<f32>(gp.cell, f32(group % 4093u) * 0.37 + 1.3));
     return glass_pane_slope(h, gp.q, gp.ly, keep, wave_keep);
+}
+// sf:end
+// sf:WHOLE_PANES+
+    // (`--whole-panes`) these lites follow the building's own bays, so their joints stay. The draw is one
+    // of whole numbers: the sine's turns over with the compiler's last bit.
+    let own = wp_draws(vec3<f32>(gp.cell, f32(group)));
+    return glass_pane_slope(own.a, gp.q, gp.ly, keep, wave_keep * wp_wave(length(world - frame.cam_pos.xyz), true));
 }
 // sf:end
 
@@ -4009,8 +4018,26 @@ fn rm_pane_normal(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>) -> vec3<f32> {
     // `glass_pane_slope`: tilt, pillow, roller wave), the wave fading as it shrinks under a pixel.
     let ly = local.y - ci.y * cs.y;
     let wave_keep = 1.0 - rm_ss(0.25 * GLASS_WAVE_M, 0.8 * GLASS_WAVE_M, fp);
+// sf:end
+// sf:WINDOW_GLASS&!WHOLE_PANES|PANE_GRID&!WHOLE_PANES+
     let d = glass_pane_slope(vec4<f32>(h1, h2, h3, h4), q, ly, keep, wave_keep);
     fg_pane_var = vec2<f32>(mix(FG_ROUGH, mix(0.024, 0.058, h4 * h4), keep), (h5 * 2.0 - 1.0) * keep);
+// sf:end
+// sf:WHOLE_PANES+
+    // (`--whole-panes`, whole_panes.wgsl) Only a tower's measured grid says where its joints are: every
+    // other window is one smooth sheet, as the cells above break most of them where no bar stands.
+    let dist = length(pos - frame.cam_pos.xyz);
+    var whole: WpPane;
+    if (tw.found) {
+        whole.slope = glass_pane_slope(vec4<f32>(h1, h2, h3, h4), q, ly, keep, wave_keep * wp_wave(dist, true));
+        whole.tint = h5;
+        whole.haze = h4;
+        whole.keep = keep;
+    } else {
+        whole = wp_pane(pane, pos, tangent, fp, dist);
+    }
+    let d = whole.slope;
+    fg_pane_var = vec2<f32>(mix(FG_ROUGH, mix(0.024, 0.058, whole.haze * whole.haze), whole.keep), (whole.tint * 2.0 - 1.0) * whole.keep);
 // sf:end
 // sf:WINDOW_GLASS+
     // the film: the building's wear from the nearest kit wear we hold (none here: the pane's own roll

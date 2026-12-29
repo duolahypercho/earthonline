@@ -8,6 +8,7 @@
 //   6u MODE_GLASS        - frosted glass panel sampling @group(1) blurred backdrop + top specular + rim
 //   7u MODE_RRECT_STROKE - analytic AA SDF rounded-rect outline (4 verts)
 //   8u MODE_ARC          - analytic AA SDF circular arc with optional round caps (4 verts)
+//   9u MODE_PANE         - the driving instruments' glass (car_gauge.rs)
 //
 // Colours arrive premultiplied in sRGB space.
 
@@ -105,6 +106,19 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, c <= vec3<f32>(0.04045));
 }
 
+// The map image's point under a plate pixel `local` from the map's middle: the pixel thrown
+// back onto the ground under the map camera.
+fn ground_uv(local: vec2<f32>) -> vec2<f32> {
+    let a = local.x / g.radar1.x;
+    let b = local.y / g.radar1.x;
+    let sp = g.radar2.x;
+    let cp = g.radar2.y;
+    let t = g.radar1.y / max(sp + b * cp, 1e-3);
+    let fwd = g.radar0.zw;
+    let w = g.radar0.xy + vec2<f32>(-fwd.y, fwd.x) * (t * a) + fwd * (-g.radar1.z + t * (cp - b * sp));
+    return (w - g.radar2.zw) * g.radar3.xy;
+}
+
 fn ui_color(i: VOut) -> vec4<f32> {
     var c = vec4<f32>(0.0);
     switch i.mode {
@@ -121,23 +135,27 @@ fn ui_color(i: VOut) -> vec4<f32> {
         case 3u: {
             // radar: plate pixel back-projected onto the ground under the map camera,
             // with optional subtle inner edge vignette (uv.x > 0.5).
-            let a = i.local.x / g.radar1.x;
-            let b = i.local.y / g.radar1.x;
-            let sp = g.radar2.x;
-            let cp = g.radar2.y;
-            let denom = max(sp + b * cp, 1e-3);
-            let t = g.radar1.y / denom;
-            let u = t * a;
-            let d = -g.radar1.z + t * (cp - b * sp);
-            let fwd = g.radar0.zw;
-            let right = vec2<f32>(-fwd.y, fwd.x);
-            let w = g.radar0.xy + right * u + fwd * d;
-            let uv = (w - g.radar2.zw) * g.radar3.xy;
-            let tex = textureSampleLevel(image, samp, uv, 0.0);
-            let d_rad = rrect(i.local, i.half_size, i.radius);
+            // (the car's solid map, uv.x 2: only its upper corners are round, and its camera's
+            // middle stands uv.y px below the plate's)
+            let panel = i.uv.x > 1.5;
+            let at = i.local - vec2<f32>(0.0, select(0.0, i.uv.y, panel));
+            let tex = textureSampleLevel(image, samp, ground_uv(at), 0.0);
+            let d_rad = rrect(i.local, i.half_size, select(i.radius, 0.0, panel && i.local.y > 0.0));
             let cov = clamp(0.5 - d_rad, 0.0, 1.0);
             var col = tex * g.radar1.w * i.color.a;
-            if (i.uv.x > 0.5) {
+            col = vec4<f32>(min(col.rgb * i.q, vec3<f32>(col.a)), col.a);
+            if (panel) {
+                // four taps a pixel: the far, shrunken blocks and roads stay clean
+                var sum = vec3<f32>(0.0);
+                for (var k = 0; k < 4; k++) {
+                    let off = vec2<f32>(select(-0.55, 0.55, k == 1 || k == 3), select(-0.55, 0.55, k >= 2));
+                    sum += textureSampleLevel(image, samp, ground_uv(at + off), 0.0).rgb;
+                }
+                // the far edge falls a little into the ground's dark; q is the hour's light
+                let far = mix(0.45, 1.0, smoothstep(-1.0, -0.45, i.local.y / i.half_size.y));
+                let rgb = mix(vec3<f32>(0.145, 0.161, 0.188), sum * 0.25, far) * i.q;
+                col = vec4<f32>(rgb, 1.0) * (0.94 * i.color.a);
+            } else if (i.uv.x > 0.5) {
                 let edge = smoothstep(0.0, 16.0, -d_rad);
                 col = vec4<f32>(col.rgb * mix(0.76, 1.0, edge), col.a);
             }
@@ -198,6 +216,62 @@ fn ui_color(i: VOut) -> vec4<f32> {
             let out_a = base_a * cov * panel_alpha;
             let out_rgb = lit_rgb * cov * panel_alpha;
             c = vec4<f32>(dither_rgb(out_rgb, out_a, i.clip.xy), out_a);
+        }
+        case 9u: {
+            // the instruments' glass. uv = [opacity, bend px], color = tint over a pale
+            // picture (premultiplied), q = how much of it lies over a dark one
+            let d = rrect(i.local, i.half_size, i.radius);
+            let cov = clamp(0.5 - d, 0.0, 1.0);
+            // the outward normal of the rounded square
+            let e = abs(i.local) - i.half_size + vec2<f32>(i.radius);
+            var n = max(e, vec2<f32>(0.0));
+            if (n.x + n.y <= 0.0) {
+                n = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), e.x > e.y);
+            }
+            n = normalize(n) * sign(i.local + vec2<f32>(1e-4));
+            let inside = max(-d, 0.0);
+            // (i.half_size.y is the pane's own measure: its edge is the same on both)
+            let unit = i.half_size.y;
+            let tint = i.color.rgb / max(i.color.a, 1e-4);
+            var rgb: vec3<f32>;
+            var a: f32;
+            if (g.screen.w > 0.5) {
+                // the rim bends the picture: it is read from further in
+                let k = 1.0 - clamp(inside / (i.uv.y * 2.0), 0.0, 1.0);
+                let at = (i.clip.xy - n * (k * k * i.uv.y)) / g.screen.xy;
+                var bg = textureSampleLevel(backdrop, samp, at, 0.0).rgb;
+                let grey = dot(bg, vec3<f32>(0.2126, 0.7152, 0.0722));
+                bg = clamp(mix(vec3<f32>(grey), bg, 1.75) * 1.22 + vec3<f32>(0.050), vec3<f32>(0.0), vec3<f32>(1.0));
+                let over = mix(i.q, i.color.a, smoothstep(0.22, 0.72, grey));
+                // the bent rim gathers light
+                rgb = mix(bg, tint, over) + vec3<f32>(0.075) * (k * k);
+                a = 1.0;
+            } else {
+                rgb = tint;
+                a = 0.90;
+            }
+            // light from the top left across the face with a hint of sky in it, a warm breath
+            // at the far corner, a soft diagonal sheen, and a soft shade along the foot
+            let p01 = i.local / i.half_size;
+            let lit = clamp(-(p01.x + p01.y) * 0.5, 0.0, 1.0);
+            let far = clamp((p01.x + p01.y) * 0.5, 0.0, 1.0);
+            rgb += vec3<f32>(0.040, 0.075, 0.130) * (lit * lit);
+            rgb += vec3<f32>(0.050, 0.022, 0.040) * (far * far);
+            let band = (p01.x + p01.y * 1.6 + 0.85) * 2.6;
+            rgb += vec3<f32>(0.030, 0.036, 0.046) * exp(-band * band);
+            let foot = (1.0 - smoothstep(0.0, unit * 0.16, inside)) * clamp(n.y * 0.8 + n.x * 0.5, 0.0, 1.0);
+            rgb *= 1.0 - 0.42 * foot;
+            // the bright edge: strongest at the top left, fading round, caught again at the
+            // bottom right, a faint reflection just within it
+            let to_light = dot(n, vec2<f32>(-0.7071, -0.7071));
+            let catch_light = 0.18 + 0.72 * pow(max(to_light, 0.0), 1.5) + 0.40 * pow(max(-to_light, 0.0), 2.0);
+            let line = 1.0 - smoothstep(0.9, 2.2, inside);
+            let halo = (1.0 - smoothstep(0.0, unit * 0.09, inside)) * max(to_light, 0.0);
+            rgb = mix(rgb, vec3<f32>(0.90, 0.95, 1.0), clamp(catch_light * line + 0.14 * halo, 0.0, 1.0));
+            // grain: no banding in the blur
+            rgb += vec3<f32>((ign(i.clip.xy) - 0.5) * (3.0 / 255.0));
+            let out_a = a * cov * i.uv.x;
+            c = vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * out_a, out_a);
         }
         case 7u: {
             // analytic AA SDF rounded-rect stroke (q = stroke width px)

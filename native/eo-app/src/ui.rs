@@ -643,7 +643,31 @@ fn apply_play_tier(sw: &crate::quality::Switches, a: &mut Args) {
 }
 
 /// Apply saved graphics options without replacing the map selected at startup.
+/// The menu's "Head Motion" and "Seat Field of View" in the live rows `car/cockpit.*` the
+/// driver's view reads. Untouched sliders write nothing, so the file's values stand.
+fn sync_comfort(s: &eo_ui::settings::Settings) {
+    static LAST: std::sync::Mutex<(f64, f64)> = std::sync::Mutex::new((100.0, 55.0));
+    let now = (s.player.head_motion_pct, s.player.seat_fov_deg);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last == now {
+        return;
+    }
+    *last = now;
+    let set = || -> anyhow::Result<bool> {
+        let mut store = crate::scoped_settings::store()?;
+        let mut next = store.layer().clone();
+        let world = next.at.entry("world".into()).or_default();
+        world.values.insert("car/cockpit.head_strength".into(), serde_json::from_value(serde_json::json!(now.0 / 100.0))?);
+        world.values.insert("car/cockpit.fov_deg".into(), serde_json::from_value(serde_json::json!(now.1))?);
+        store.set_layer(next)
+    };
+    if let Err(e) = set() {
+        eprintln!("comfort settings: {e:#}");
+    }
+}
+
 pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String], args: &mut Args) {
+    sync_comfort(s);
     crate::display::apply_settings(args, raw, &s.player);
     let has_saved_preset = s.features.preset.is_some();
     if (has_saved_preset || s.performance.lighting != eo_ui::settings::DEFAULT_LIGHTING_LEVEL)
@@ -696,6 +720,7 @@ pub(crate) fn apply_live_settings(
     last_time_pref: &mut (Option<f64>, Option<bool>),
     last_weather_pref: &mut Option<String>,
 ) {
+    sync_comfort(s);
     let mut wanted = if play_defaults {
         let mut a = start.clone();
         let has_saved_preset = s.features.preset.is_some();
@@ -876,7 +901,7 @@ impl Flags {
             match s.as_str() {
                 "--ui" => {}
                 // (`--capture-ui hud-play`) read from the raw line by `HudBackdrop::from_env`
-                "--hud-backdrop" | "--hud-geo" => drop(val()?),
+                "--hud-backdrop" | "--hud-geo" | "--hud-drive" | "--hud-route" => drop(val()?),
                 "--switch-report" => {} // main.rs prints the `switch report:` line (switch_census.rs)
                 "--ui-bench" => mode = Mode::Bench,
                 "--capture-ui" => {
@@ -1216,6 +1241,7 @@ impl Flags {
                 }
                 s if crate::flags::lumen::recognizes(s) => {}
                 s if crate::flags::parse_switch(s).is_some() => {}
+                s if eo_data::drive_next::is_flag(s) => {} // the DRIVE switches, read where used
                 other => anyhow::bail!("unknown argument {other} with --ui (see native/eo-app/src/ui.rs)"),
             }
         }
@@ -1476,8 +1502,13 @@ fn default_args() -> Args {
         bicycle: false,
         vehicle_entry: false,
         rocketbox: true, // people
+        rocketbox_motions: true,
+        sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
+        fleet_v5: false,
+        sf_city_bus: false,
+        walk_in_vehicles: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
         props: true, // props
@@ -1560,6 +1591,300 @@ fn yaw_of(dir: Vec3) -> f32 {
     dir.x.atan2(-dir.z)
 }
 
+/// How fast a tread has to slide over the road, m/s, before the dial says so.
+const SLIP_MPS: f64 = 1.5;
+
+/// A pedal for the dial, 0 to 1 (reverse's throttle counts too), in steps of less than a pixel
+/// of its arc.
+fn pedal(v: f64) -> f32 {
+    (v.abs().min(1.0) * 40.0).round() as f32 / 40.0
+}
+
+/// (`--car-hud`) The driven car for its own HUD set (`HudState::drive`); `None` off the switch
+/// or on foot, and then the HUD is as before. `drawn` is the body the car is drawn as when that
+/// is not its own (`Visual::override_body`); `dusk`: the light or the weather has the cars'
+/// automatic head lamps on; `away`: the driver is getting in or out.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn drive_hud(
+    on: bool,
+    player: &eo_player::Player,
+    cw: &eo_player::world::CollisionWorld,
+    lib: Option<&eo_agents::library::Library>,
+    drawn: Option<&str>,
+    first_person: bool,
+    dusk: bool,
+    away: bool,
+) -> Option<eo_ui::DriveHud> {
+    let eo_player::Mode::Driving(i) = player.mode else { return None };
+    let v = player.vehicles.get(i).filter(|_| on)?;
+    let body = drawn.unwrap_or(v.spec.config.model.body());
+    let t = v.telemetry(cw);
+    let rig = lib.and_then(|lib| eo_agents::vehicle_rig::of(lib, body));
+    let dial = |name: &str| rig.as_ref().is_some_and(|rig| rig.points.dials.contains_key(name));
+    let (dials, rev_dial) = (dial("speed"), dial("rpm"));
+    mark_from_settings();
+    // the gauges run on while the car is driven
+    fluids(i, body, v.forward_speed(cw) as f32, t.engine_rpm as f32);
+    let lamps = eo_player::car_lights::on().then(|| {
+        use eo_player::car_lights::{Head, Turn, lit, of};
+        use eo_ui::lamp;
+        let l = of(i);
+        let turn = match l.turn {
+            _ if l.hazards => lamp::LEFT | lamp::RIGHT,
+            Turn::Left => lamp::LEFT,
+            Turn::Right => lamp::RIGHT,
+            Turn::None => 0,
+        };
+        // the head lamps as the switch, or in "auto" the dusk, has them
+        let head = match l.head {
+            Head::High => lamp::HIGH,
+            Head::Low => lamp::LOW,
+            Head::Side => lamp::SIDE,
+            Head::Auto if dusk => lamp::LOW,
+            _ => 0,
+        };
+        let flash = if l.flashing() && lit(i) { lamp::FLASH } else { 0 };
+        turn | head | flash
+    });
+    Some(eo_ui::DriveHud {
+        // bit 32: the engine lamp (`--crash-drive`, car_hud.rs)
+        lamps: lamps.unwrap_or(0) | if engine_fault(v) { 32 } else { 0 },
+        // (the walker's yaw stays as it was at the door: the car's own nose)
+        heading: (std::f64::consts::PI - v.yaw(cw)) as f32,
+        first_person,
+        away,
+        dials,
+        gear: t.gear,
+        reverse: t.reverse,
+        // in steps of less than a pixel of the ring, so a steady engine redraws nothing
+        rpm: ((t.engine_rpm / 10.0).round() * 10.0) as f32,
+        throttle: pedal(v.controls.throttle),
+        brake: pedal(v.controls.brake),
+        handbrake: v.controls.handbrake,
+        slip: t.wheels.iter().any(|w| w.on_ground && w.slip_mps.abs() > SLIP_MPS),
+        redline_rpm: eo_agents::cockpit::redline_rpm(body),
+        dial_full_rpm: if rev_dial { eo_agents::cockpit::RPM_FULL } else { 0.0 },
+    })
+}
+
+/// The rows `car/screen.open` and `.seconds`, read when the settings changed since `seen`.
+fn screen_row(seen: &mut u64) -> Option<(f64, f64)> {
+    let revision = eo_assets::material_live::scoped_revision();
+    if std::mem::replace(seen, revision) == revision {
+        return None;
+    }
+    let mut store = crate::scoped_settings::store().ok()?;
+    store.set_drawn("car/screen");
+    let here = eo_data::scoped::Here { ..crate::scoped_settings::in_city(&store) };
+    let read = |name: &str, own: f64| store.resolve_number(&format!("car/screen.{name}"), &here, own).ok();
+    Some((read("open", -1.0)?.round(), read("seconds", TOOL_SCREEN_S)?))
+}
+
+fn screen_of(n: f64) -> Option<Option<eo_ui::PauseTab>> {
+    match n as i64 {
+        0 => Some(None),
+        1 => Some(Some(eo_ui::PauseTab::Map)),
+        2 => Some(Some(eo_ui::PauseTab::Settings)),
+        _ => None,
+    }
+}
+
+/// How long a screen a tool opened stays when the request gives no time of its own.
+const TOOL_SCREEN_S: f64 = 60.0;
+
+/// What the play window is showing, by the name `earth_status` reports.
+pub(crate) fn shown_screen(paused: bool, photo: bool, kiosk: bool, tab: Option<eo_ui::PauseTab>) -> &'static str {
+    match (kiosk, photo, paused, tab) {
+        (true, ..) => "kiosk",
+        (_, true, ..) => "photo",
+        (_, _, false, _) => "play",
+        (.., Some(eo_ui::PauseTab::Map)) => "map",
+        (.., Some(eo_ui::PauseTab::Settings)) => "settings",
+        _ => "pause",
+    }
+}
+
+/// What the play window does about its screen this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScreenDo {
+    Open(eo_ui::PauseTab),
+    /// Close whatever is shown (menu, photo mode, kiosk) and play on.
+    Close,
+}
+
+/// Who opened the screen now shown, and when a tool's closes by itself.
+struct Menus {
+    value: f64,
+    /// When the tool's screen closes; `None`: nothing open that a tool opened.
+    until: Option<f64>,
+}
+
+impl Menus {
+    /// `shown` as the frame starts ([`shown_screen`]), `row` when the settings changed,
+    /// `close` when a tool asked for play again. A screen the player opened is never closed
+    /// but on request.
+    fn step(&mut self, now: f64, shown: &str, row: Option<(f64, f64)>, close: bool) -> Option<ScreenDo> {
+        if shown == "play" {
+            self.until = None;
+        }
+        let mut close = close;
+        if let Some((value, seconds)) = row
+            && std::mem::replace(&mut self.value, value) != value
+        {
+            match screen_of(value) {
+                Some(None) => close = true,
+                Some(Some(tab)) if shown == "play" => {
+                    self.until = Some(now + seconds.clamp(1.0, 3600.0));
+                    return Some(ScreenDo::Open(tab));
+                }
+                _ => {}
+            }
+        }
+        if close || self.until.is_some_and(|at| now >= at) {
+            self.until = None;
+            return (shown != "play").then_some(ScreenDo::Close);
+        }
+        None
+    }
+
+    fn opened_by(&self, shown: &str) -> Option<&'static str> {
+        (shown != "play").then_some(if self.until.is_some() { "tool" } else { "player" })
+    }
+}
+
+/// A close asked for by a tool ([`ask_close`]), and the screen as last seen.
+static CLOSE_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SCREEN_NOW: std::sync::Mutex<(&str, Option<&str>)> = std::sync::Mutex::new(("play", None));
+
+/// A tool's request to close whatever screen is open, taken on the next frame even when the row
+/// already read 0 (the live tool calls it when it accepts [`closes_a_screen`]).
+pub(crate) fn ask_close() {
+    CLOSE_ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The screen shown and who opened it ("tool", "player", none in play), for `earth_status`.
+pub(crate) fn screen_report() -> (&'static str, Option<&'static str>) {
+    *SCREEN_NOW.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Once a frame from the play window, paused or not: `shown` is [`shown_screen`].
+pub(crate) fn screen_step(shown: &'static str) -> Option<ScreenDo> {
+    static MENUS: std::sync::Mutex<(u64, Menus)> = std::sync::Mutex::new((u64::MAX, Menus { value: -1.0, until: None }));
+    static FROM: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let now = FROM.get_or_init(Instant::now).elapsed().as_secs_f64();
+    let mut m = MENUS.lock().unwrap_or_else(|e| e.into_inner());
+    let row = screen_row(&mut m.0);
+    let close = CLOSE_ASKED.swap(false, std::sync::atomic::Ordering::Relaxed);
+    let act = m.1.step(now, shown, row, close);
+    let next = match act {
+        Some(ScreenDo::Open(eo_ui::PauseTab::Map)) => "map",
+        Some(ScreenDo::Open(_)) => "settings",
+        Some(ScreenDo::Close) => "play",
+        None => shown,
+    };
+    *SCREEN_NOW.lock().unwrap_or_else(|e| e.into_inner()) = (next, m.1.opened_by(next));
+    act
+}
+
+/// Whether an edit only asks to close the screen (`car/screen.open` 0 at one scope): the one
+/// edit a paused or frozen game must still take.
+pub(crate) fn closes_a_screen(changes: &std::collections::BTreeMap<String, serde_json::Value>) -> bool {
+    let mut edits = changes.iter();
+    let (Some((scope, values)), None) = (edits.next(), edits.next()) else { return false };
+    scope.starts_with("at.")
+        && values.as_object().is_some_and(|o| o.len() == 1 && o.get("car/screen.open").and_then(serde_json::Value::as_f64) == Some(0.0))
+}
+
+/// The live rows `car/nav` (city metres): a place to drive to, for tools that cannot click the
+/// map. Unset rows do nothing; a changed pair marks it.
+fn mark_from_settings() {
+    static LAST: std::sync::Mutex<(u64, Option<[f32; 2]>)> = std::sync::Mutex::new((u64::MAX, None));
+    let revision = eo_assets::material_live::scoped_revision();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.0 == revision {
+        return;
+    }
+    last.0 = revision;
+    let Ok(mut store) = crate::scoped_settings::store() else { return };
+    store.set_drawn("car/nav");
+    let here = eo_data::scoped::Here { ..crate::scoped_settings::in_city(&store) };
+    let read = |name: &str| store.resolve_number(&format!("car/nav.{name}"), &here, 1e9).ok().filter(|v| v.abs() < 1e8);
+    let now = read("dest_x").zip(read("dest_z")).map(|(x, z)| [x as f32, z as f32]);
+    if now != last.1 {
+        last.1 = now;
+        eo_ui::car_mark_request(now);
+    }
+}
+
+/// What stands open on the car `i` (`--car-openings`), one bit each: FL, FR, RL, RR, the boot,
+/// the bonnet; a van's sliding and rear doors count as its right rear and boot.
+fn open_bits(i: usize) -> u8 {
+    let store = eo_agents::occupants::openings::live();
+    let Some(car) = store.cars.get(&i) else { return 0 };
+    car.parts.iter().filter(|(_, s)| s.t > 0.02 || s.lying.is_some()).fold(0, |bits, (p, _)| bits | open_bit(&p.opening.id))
+}
+
+fn open_bit(id: &str) -> u8 {
+    match id {
+        "FL" | "F1" => 1,
+        "FR" | "F2" => 2,
+        "RL" | "R1" => 4,
+        "RR" | "R2" | "Slide" => 8,
+        "Trunk" | "RearL" | "RearR" => 16,
+        "Bonnet" => 32,
+        _ => 0,
+    }
+}
+
+/// Whether the car's engine lamp is on: a crash has taken enough of its power.
+fn engine_fault(v: &eo_player::vehicle::Vehicle) -> bool {
+    v.crash().is_some_and(|c| eo_player::steam::engine_fault(c.power))
+}
+
+/// The fuel and temperature gauges of the car `i`, moved on to now.
+fn fluids(i: usize, body: &str, speed: f32, rpm: f32) -> [f32; 2] {
+    static FROM: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    eo_agents::cockpit::fluids_of(i, body, speed, rpm, FROM.get_or_init(Instant::now).elapsed().as_secs_f64())
+}
+
+/// (`--car-hud`) The driven car's centre screen for this frame (`eo_ui::nav`), for the
+/// renderer's spare agent slots; blank rows (the screen as before) off the switch, on foot or
+/// without a map. `hour` is the city's clock.
+pub(crate) fn car_screen_rows(
+    on: bool,
+    ui: Option<&eo_ui::Ui>,
+    player: &eo_player::Player,
+    cw: &eo_player::world::CollisionWorld,
+    lib: Option<&eo_agents::library::Library>,
+    drawn: Option<&str>,
+    hour: f32,
+) -> Vec<[f32; 4]> {
+    let rows = || {
+        let eo_player::Mode::Driving(i) = player.mode else { return None };
+        let v = player.vehicles.get(i).filter(|_| on)?;
+        let body = drawn.unwrap_or(v.spec.config.model.body());
+        let (at, _) = v.pose(cw);
+        let rig = lib.and_then(|lib| eo_agents::vehicle_rig::of(lib, body));
+        let half = rig.as_ref().and_then(|rig| rig.points.screen).map_or([1.0, 0.46], |s| s.1);
+        let heading = (std::f64::consts::PI - v.yaw(cw)) as f32;
+        let mut rows = ui?.car_screen_rows([at.x as f32, at.z as f32], heading, hour, half[1] / half[0].max(1e-3));
+        if rows.is_empty() {
+            return None;
+        }
+        // the needles' readings and pivots (nav.rs rows 9 to 11)
+        let shares = fluids(i, body, v.forward_speed(cw) as f32, v.telemetry(cw).engine_rpm as f32);
+        let hand = if v.controls.handbrake { 1.0 } else { 0.0 };
+        rows[9] = [shares[0], shares[1], hand, f32::from(open_bits(i)) + if engine_fault(v) { 64.0 } else { 0.0 }];
+        for (row, dial) in [(10, "fuel"), (11, "temp")] {
+            if let Some(p) = rig.as_ref().and_then(|rig| rig.points.dials.get(dial)) {
+                rows[row] = [p.x, p.y, p.z, 1.0];
+            }
+        }
+        Some(rows)
+    };
+    rows().filter(|r| !r.is_empty()).unwrap_or_else(|| vec![[0.0; 4]; eo_ui::nav::ROWS])
+}
+
 /// The HUD the captures and the bench show: on foot at the spawn, pistol
 /// drawn, a cash change and the objective on screen (both are transient in
 /// the JS: shown when they change).
@@ -1578,6 +1903,7 @@ fn demo_hud(player: [f32; 2], heading: f32) -> HudState {
         prompt: None,
         clipper_badge: None,
         sky: eo_ui::theme::hud::SKY,
+        drive: None,
     }
 }
 
@@ -1616,7 +1942,10 @@ pub(crate) fn parse_game(raw: &[String]) -> Result<crate::game_lane::GameSwitche
 /// (`--capture-ui hud-play --hud-backdrop FRAME.png --hud-geo LAT,LON,HEADING_DEG,HOUR`) The HUD
 /// over a frame already captured in the play look (a `--shots` or `--scene-cards` PNG of the
 /// same size), at that frame's eye: the frame's pixels are kept wherever the HUD draws nothing.
+/// `--hud-drive KPH,RPM,GEAR,FIRST_PERSON,LAMPS,HEALTH,ARMOUR[,REDLINE]`: driving, in a car
+/// with an engine dial and a red line of REDLINE rpm (6000), instead of on foot.
 struct HudBackdrop {
+    drive: Option<[f32; 8]>,
     rgba: Vec<u8>,
     w: u32,
     h: u32,
@@ -1658,8 +1987,17 @@ impl HudBackdrop {
         let geo = after("--hud-geo").ok_or_else(|| anyhow!("--hud-backdrop needs --hud-geo LAT,LON,HEADING_DEG,HOUR"))?;
         let v: Vec<f64> = geo.split(',').map(|x| x.trim().parse()).collect::<Result<_, _>>()?;
         anyhow::ensure!(v.len() == 4, "--hud-geo LAT,LON,HEADING_DEG,HOUR");
+        let drive = after("--hud-drive")
+            .map(|v| -> Result<[f32; 8]> {
+                let mut v: Vec<f32> = v.split(',').map(|x| x.trim().parse()).collect::<Result<_, _>>()?;
+                if v.len() == 7 {
+                    v.push(6000.0);
+                }
+                <[f32; 8]>::try_from(v).map_err(|_| anyhow!("--hud-drive KPH,RPM,GEAR,FIRST_PERSON,LAMPS,HEALTH,ARMOUR[,REDLINE]"))
+            })
+            .transpose()?;
         let (rgba, w, h) = read_png_rgba(std::path::Path::new(&path))?;
-        Ok(Some(Self { rgba, w, h, lat: v[0], lon: v[1], heading_deg: v[2], hour: v[3] }))
+        Ok(Some(Self { drive, rgba, w, h, lat: v[0], lon: v[1], heading_deg: v[2], hour: v[3] }))
     }
 }
 
@@ -2094,6 +2432,10 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 if name == "hud-drive" {
                     // 42 MPH (~67.6 km/h) driving west down Bush Street / Financial District at 4:35 PM!
                     ui.hud.mode = HudMode::Drive { speed_kph: 67.6 };
+                    ui.hud.drive = eo_data::drive_next::on("car-hud").then(|| eo_ui::DriveHud {
+                        dials: true, gear: 3, rpm: 2400.0, redline_rpm: eo_agents::cockpit::redline_rpm("sedan"),
+                        dial_full_rpm: eo_agents::cockpit::RPM_FULL, heading: ui.hud.heading, ..Default::default()
+                    });
                     ui.hud.hour = 16.58;
                     cam_kind = Some("drive");
                     cam_hour = 16.58;
@@ -2131,11 +2473,21 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 ui.hud = HudState { player: ui.hud.player, heading: ui.hud.heading, hour: cam_hour as f32, ..HudState::default() };
                 ui.settings.player = Default::default();
                 crate::game_lane::apply_play_hud(&mut ui, args.game.play_hud);
+                // (`--hud-route LAT,LON`, with `--car-hud`) a marked place, so the way is drawn
+                if let Some((lat, lon)) = std::env::args().skip_while(|a| a != "--hud-route").nth(1).and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))) {
+                    eo_ui::car_mark_request(Some(gf.plan_xz(lat, lon).map(|v| v as f32)));
+                }
                 if let Some(b) = &backdrop {
                     // the frame's own eye and hour; no 3D drawn here (the frame is the 3D)
                     ui.hud.player = gf.plan_xz(b.lat, b.lon).map(|v| v as f32);
                     ui.hud.heading = b.heading_deg.to_radians() as f32;
                     ui.hud.hour = b.hour as f32;
+                    if let Some([speed_kph, rpm, gear, first, lamps, health, armour, redline_rpm]) = b.drive {
+                        ui.hud.mode = HudMode::Drive { speed_kph };
+                        (ui.hud.health, ui.hud.armour) = (health, armour);
+                        let heading = ui.hud.heading;
+                        ui.hud.drive = Some(eo_ui::DriveHud { away: false, first_person: first > 0.5, dials: true, gear: gear.max(0.0) as u8, reverse: gear < 0.0, rpm, throttle: 0.0, brake: 0.0, handbrake: false, slip: false, redline_rpm, dial_full_rpm: eo_agents::cockpit::RPM_FULL, lamps: lamps as u8, heading });
+                    }
                 } else {
                     cam_kind = Some("street");
                 }
@@ -2226,7 +2578,10 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 ctx.queue.submit([e.finish()]);
             }
             s.renderer.photo_mode.set(None);
-            ui_frames(&ctx, &mut ui, age_t0, 3, cw, ch);
+            // As in hud-play, let the driver's instruments finish coming in. One jump
+            // in time cannot do that because the HUD limits the fade per frame.
+            let driving = name == "hud-drive" && ui.hud.drive.is_some();
+            ui_frames(&ctx, &mut ui, age_t0, if driving { 30 } else { 3 }, cw, ch);
             if name == "clipper-tap" {
                 ui.clipper_kiosk_mut().set_preview_state(0.62, false);
             } else if name == "clipper-ready" {
@@ -2245,9 +2600,14 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
             }
         } else if let (Some(b), true) = (&backdrop, name == "hud-play") {
             b.upload(&ctx.queue, &off.color);
-            ui_frames(&ctx, &mut ui, age_t0, 3, cw, ch);
+            // (half a second: a driven car's instruments come in)
+            ui_frames(&ctx, &mut ui, age_t0, if b.drive.is_some() { 30 } else { 3 }, cw, ch);
             ui.set_time(age_t0 + 0.6);
             ui.prepare(&ctx.device, &ctx.queue, &mut enc, cw, ch, &Input::default());
+            // (`--car-hud`) the frame under the instruments' glass, read as the window reads it
+            if ui.needs_backdrop_blur() {
+                ui.update_backdrop_from_texture(&ctx.device, &ctx.queue, &mut enc, &off.color, None);
+            }
         } else {
             ui_frames(&ctx, &mut ui, age_t0, 3, cw, ch);
             clear(&mut enc, &off.ui);
@@ -2286,8 +2646,13 @@ struct Sample {
     prepare_ms: Vec<f64>,
     encode_ms: Vec<f64>,
     gpu_ui_ms: Vec<f64>,
+    gpu_panes_ms: Vec<f64>,
     frame_ms: Vec<f64>,
 }
+
+/// (`--ui-bench`) Measure the HUD's glass without its blur, to tell the two costs apart: a
+/// pass's begin stamp is no use for that where the GPU runs passes side by side (Apple's).
+static SKIP_BLUR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn verdict(v: f64, budget: f64) -> &'static str {
     if v <= budget { "PASS" } else { "FAIL" }
@@ -2305,12 +2670,14 @@ fn measure(
     far: f32,
     step: &mut dyn FnMut(&mut Ui, usize, &mut Input),
 ) -> Result<(Sample, eo_ui::UiStats, eo_ui::UiStats)> {
-    let per = QUERIES_PER_FRAME + 2;
+    let per = QUERIES_PER_FRAME + 4;
     // One query set holds at most 4096 queries.
     let frames = frames.min(4096 / per as usize - warmup);
     let total = frames + warmup;
     let qs = ctx.timestamps.then(|| ctx.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("ui ts"), ty: wgpu::QueryType::Timestamp, count: per * total as u32 }));
-    let mut s = Sample { prepare_ms: vec![], encode_ms: vec![], gpu_ui_ms: vec![], frame_ms: vec![] };
+    let mut s = Sample { prepare_ms: vec![], encode_ms: vec![], gpu_ui_ms: vec![], gpu_panes_ms: vec![], frame_ms: vec![] };
+    let mut panes_timed = Vec::with_capacity(total);
+    let (width, height) = (off.color.width(), off.color.height());
     let mut cpu3d = vec![];
     let mut subs: Vec<wgpu::SubmissionIndex> = vec![];
     let mut stats_after_warmup = ui.stats;
@@ -2337,7 +2704,11 @@ fn measure(
             clear_ts(&mut enc, &off.ui, qs.as_ref().map(|q| (q, per * i as u32)));
         }
         let t1 = Instant::now();
-        ui.prepare(&ctx.device, &ctx.queue, &mut enc, W, H, &input);
+        ui.prepare(&ctx.device, &ctx.queue, &mut enc, width, height, &input);
+        // the frame under the HUD's glass, read as the window reads it
+        panes_timed.push(ui.screen == Screen::Hud && !SKIP_BLUR.load(std::sync::atomic::Ordering::Relaxed)
+            && ui.update_backdrop_timed(&ctx.device, &ctx.queue, &mut enc, &off.color, None,
+                qs.as_ref().map(|q| (q, per * i as u32 + QUERIES_PER_FRAME + 2))));
         let t2 = Instant::now();
         ui.draw(&ctx.device, &mut enc, &off.ui, off.ui_format, qs.as_ref().map(|q| (q, per * i as u32 + QUERIES_PER_FRAME)));
         let t3 = Instant::now();
@@ -2371,6 +2742,11 @@ fn measure(
             let end3d = b + eo_render::look::Q_POST as usize + 1; // post is the last pass executed, not the last slot
             let ui_gpu = if street.is_some() { ms(ts[end3d], ui_end) } else { ms(ts[b], ui_end) };
             s.gpu_ui_ms.push(ui_gpu);
+            if panes_timed[i] {
+                // This interval is already part of ui_gpu above.
+                let p = b + QUERIES_PER_FRAME as usize + 2;
+                s.gpu_panes_ms.push(ms(ts[p], ts[p + 1]));
+            }
             let gpu3d = if street.is_some() { ms(ts[b], ts[end3d]) } else { 0.0 };
             s.frame_ms.push(cpu3d[k] + s.prepare_ms[k] + s.encode_ms[k] + gpu3d + ui_gpu);
         }
@@ -2404,6 +2780,7 @@ fn report(name: &str, s: &Sample, a: eo_ui::UiStats, b: eo_ui::UiStats, budget: 
         "name": name, "budget_ms": budget, "verdict": verdict(med, budget),
         "ui_total_ms": { "median": med, "p95": p95, "max": pct(&ui_total, 100.0) },
         "cpu_prepare_ms_median": pct(&s.prepare_ms, 50.0), "cpu_encode_ms_median": pct(&s.encode_ms, 50.0), "gpu_ui_pass_ms_median": pct(&s.gpu_ui_ms, 50.0),
+        "gpu_panes_ms_median": (!s.gpu_panes_ms.is_empty()).then(|| pct(&s.gpu_panes_ms, 50.0)),
         "rebuilds": b.rebuilds - a.rebuilds, "frames": frames, "shaped_runs": b.shaped_runs - a.shaped_runs, "map_renders": b.map_renders - a.map_renders,
         "vertices": b.vertices, "draw_calls": b.draw_calls,
         "frame_with_hud_ms": if frame { serde_json::json!({ "median": pct(&s.frame_ms, 50.0), "p95": pct(&s.frame_ms, 95.0) }) } else { serde_json::Value::Null },
@@ -2457,6 +2834,45 @@ fn bench(args: &Args, process_start: Instant) -> Result<()> {
     lines.push(l);
     all_pass &= p;
     results.push(j);
+
+    // 1b. (`--car-hud`) The driving HUD over the same walk at a car's pace: the map turning and
+    //     the speed and revs changing every frame.
+    let on_foot = ui.hud.clone();
+    let mut step = |ui: &mut Ui, i: usize, _in: &mut Input| {
+        let along = 12.0 / 60.0 * i as f32;
+        ui.hud.player = [start_xz[0] + dir.x * along, start_xz[1] + dir.z * along];
+        ui.hud.heading = heading + std::f32::consts::TAU * i as f32 / total;
+        ui.hud.mode = HudMode::Drive { speed_kph: 30.0 + (i % 60) as f32 };
+        let rpm = 900.0 + (i % 90) as f32 * 60.0;
+        ui.hud.drive = Some(eo_ui::DriveHud { dials: true, gear: 2, rpm, redline_rpm: 6000.0, dial_full_rpm: eo_agents::cockpit::RPM_FULL, lamps: eo_ui::lamp::LOW | eo_ui::lamp::LEFT, heading: ui.hud.heading, ..Default::default() });
+        ui.set_time(clock.elapsed().as_secs_f64());
+    };
+    let (s, a, b) = measure(&ctx, &mut ui, &off, Some(&mut street), frames, warmup, args.far, &mut step)?;
+    let (l, p, j) = report("hud_driving", &s, a, b, HUD_BUDGET_MS, true);
+    lines.push(l);
+    all_pass &= p;
+    results.push(j);
+    // the same drive without the glass's blur, then at 1440p without the street behind it:
+    // with no HUD (the frame's own clear), without the blur and whole (reported, not gated)
+    let big = offscreen(&ctx, 2560, 1440, args.hdr);
+    for (name, over_street, blur, shown) in [("hud_driving_no_blur", true, false, true), ("hud_off_1440p", false, false, false), ("hud_driving_no_blur_1440p", false, false, true), ("hud_driving_1440p", false, true, true)] {
+        SKIP_BLUR.store(!blur, std::sync::atomic::Ordering::Relaxed);
+        let before = ui.settings.player.hud_visibility.clone();
+        if !shown {
+            ui.settings.player.hud_visibility = "off".into();
+        }
+        let (s, a, b) = if over_street {
+            measure(&ctx, &mut ui, &off, Some(&mut street), frames, warmup, args.far, &mut step)?
+        } else {
+            measure(&ctx, &mut ui, &big, None, frames, warmup, args.far, &mut step)?
+        };
+        ui.settings.player.hud_visibility = before;
+        let (l, _, j) = report(name, &s, a, b, HUD_BUDGET_MS, over_street);
+        lines.push(l);
+        results.push(j);
+    }
+    SKIP_BLUR.store(false, std::sync::atomic::Ordering::Relaxed);
+    ui.hud = on_foot;
 
     // 2. HUD with nothing changing (player standing, no chips moving).
     let still_t = clock.elapsed().as_secs_f64() + 30.0;
@@ -3001,6 +3417,55 @@ mod tests {
     }
 
     /// `--no-live-data` (eo-data `tables`, read by that crate) parses with `--ui`.
+    #[test]
+    fn only_closing_a_screen_is_taken_while_paused() {
+        let patch = |v: serde_json::Value| serde_json::from_value::<std::collections::BTreeMap<String, serde_json::Value>>(v).unwrap();
+        assert!(closes_a_screen(&patch(serde_json::json!({"at.world": {"car/screen.open": 0}}))));
+        assert!(!closes_a_screen(&patch(serde_json::json!({"at.world": {"car/screen.open": 1}}))));
+        assert!(!closes_a_screen(&patch(serde_json::json!({"at.world": {"car/screen.open": 0, "car/lamps.head": 3}}))));
+        assert!(!closes_a_screen(&patch(serde_json::json!({"hour": 3.0}))));
+        assert!(!closes_a_screen(&patch(serde_json::json!({"at.world": {"car/screen.open": 0}, "hour": 3.0}))));
+    }
+
+    #[test]
+    fn a_tools_screen_closes_itself_and_a_players_never() {
+        let mut m = Menus { value: -1.0, until: None };
+        // the tool opens the map for the default time
+        assert_eq!(m.step(0.0, "play", Some((1.0, TOOL_SCREEN_S)), false), Some(ScreenDo::Open(eo_ui::PauseTab::Map)));
+        assert_eq!(m.opened_by("map"), Some("tool"));
+        assert_eq!(m.step(TOOL_SCREEN_S - 0.1, "map", None, false), None);
+        assert_eq!(m.step(TOOL_SCREEN_S, "map", None, false), Some(ScreenDo::Close));
+        // the player opens one: hours pass and it stays
+        assert_eq!(m.step(100.0, "play", None, false), None);
+        assert_eq!(m.step(101.0, "map", None, false), None);
+        assert_eq!(m.opened_by("map"), Some("player"));
+        assert_eq!(m.step(100_000.0, "map", None, false), None);
+        assert_eq!(m.step(100_001.0, "photo", None, false), None);
+        // a tool's own time, and the player closing early frees the next one
+        assert_eq!(m.step(200.0, "play", Some((0.0, 60.0)), false), None);
+        assert_eq!(m.step(201.0, "play", Some((2.0, 5.0)), false), Some(ScreenDo::Open(eo_ui::PauseTab::Settings)));
+        assert_eq!(m.step(202.0, "play", None, false), None);
+        assert_eq!(m.step(300.0, "settings", None, false), None, "the player's, not the tool's");
+    }
+
+    #[test]
+    fn every_screen_closes_on_request_while_frozen() {
+        for shown in ["map", "settings", "pause", "photo", "kiosk"] {
+            let mut m = Menus { value: 0.0, until: None };
+            // the request works though the row already reads 0 (the player opened the screen)
+            assert_eq!(m.step(1.0, shown, None, true), Some(ScreenDo::Close), "{shown}");
+            assert_eq!(m.step(2.0, "play", None, false), None);
+        }
+        for (value, tab) in [(1.0, eo_ui::PauseTab::Map), (2.0, eo_ui::PauseTab::Settings)] {
+            let mut m = Menus { value: 0.0, until: None };
+            assert_eq!(m.step(0.0, "play", Some((value, 60.0)), false), Some(ScreenDo::Open(tab)));
+            let shown = shown_screen(true, false, false, Some(tab));
+            assert_eq!(m.step(1.0, shown, Some((0.0, 60.0)), false), Some(ScreenDo::Close));
+        }
+        assert_eq!(shown_screen(true, true, false, None), "photo");
+        assert_eq!(shown_screen(false, false, false, None), "play");
+    }
+
     #[test]
     fn the_live_data_kill_switch_parses() {
         assert!(Flags::parse_with(&line(&[eo_data::tables::NO_LIVE_DATA_SWITCH]), None).is_ok());

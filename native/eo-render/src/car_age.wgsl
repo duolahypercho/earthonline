@@ -25,7 +25,7 @@ const AG_AGE_TOP: u32 = 1u;
 const AG_WEAR_DUST_COLOUR: vec3<f32> = vec3<f32>(0.2855, 0.238, 0.188);
 const AG_WEAR_DUST_TILE_M: f32 = 1.0;
 const AG_WEAR_DUST_SOFT: f32 = 0.15;
-const AG_WEAR_DUST_GRAIN: f32 = 0.8;
+const AG_WEAR_DUST_GRAIN: f32 = 0.3;
 const AG_WEAR_DUST_WET: f32 = 0.55;
 const AG_WEAR_FILM_COLOUR: vec3<f32> = vec3<f32>(0.217, 0.1865, 0.1585);
 const AG_WEAR_FILM_LOW_M: f32 = 0.4;
@@ -36,7 +36,7 @@ const AG_WEAR_FILM_BACK_RAMP: vec2<f32> = vec2<f32>(0.4, 0.7);
 const AG_WEAR_SPECKS_TILE_M: f32 = 0.5;
 const AG_WEAR_STREAKS_TILE_M: f32 = 1.0;
 const AG_WEAR_FILM_FALLOFF: f32 = 2.0;
-const AG_WEAR_FILM_GRAIN: f32 = 0.8;
+const AG_WEAR_FILM_GRAIN: f32 = 0.4;
 const AG_WEAR_FILM_WET: f32 = 0.6;
 const AG_WEAR_SPOTS_TILE_M: f32 = 0.25;
 const AG_WEAR_PRINTS_TILE_M: f32 = 0.244;
@@ -54,8 +54,8 @@ const AG_WEAR_PEEL_TILE_M: f32 = 4.0;
 const AG_WEAR_PEEL_MIP: f32 = 4.0;
 const AG_WEAR_PEEL_CONTRAST: f32 = 1.765;
 const AG_WEAR_TRIM_FADED: vec3<f32> = vec3<f32>(0.153, 0.153, 0.153);
-const AG_WEAR_ROLE_DUST: array<f32, 16> = array<f32, 16>(1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0);
-const AG_WEAR_ROLE_FILM: array<f32, 16> = array<f32, 16>(1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0);
+const AG_WEAR_ROLE_DUST: array<f32, 16> = array<f32, 16>(1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.15, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0);
+const AG_WEAR_ROLE_FILM: array<f32, 16> = array<f32, 16>(1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.15, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0);
 const AG_WEAR_ROLE_SPOTS: array<f32, 16> = array<f32, 16>(1.0, 1.0, 1.0, 0.0, 0.5, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 1.0, 0.0, 1.0, 1.0, 0.5);
 const AG_WEAR_ROLE_PRINTS: array<f32, 16> = array<f32, 16>(1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.5, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5);
 const AG_WEAR_ROLE_SWIRLS: array<f32, 16> = array<f32, 16>(1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.0);
@@ -66,12 +66,12 @@ const AG_WEAR_ROLE_SUN_FADE: array<f32, 16> = array<f32, 16>(0.0, 0.0, 0.0, 1.0,
 const AG_WEAR_ROLE_MASK_TRUST: array<f32, 16> = array<f32, 16>(1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0);
 const AG_WEAR_TOP_RAMP: vec2<f32> = vec2<f32>(0.35, 0.8);
 const AG_WEAR_DIRT_MASK: vec2<f32> = vec2<f32>(0.6, 0.8);
-const AG_WEAR_DUST_OPACITY: f32 = 0.51;
-const AG_WEAR_FILM_OPACITY: f32 = 0.9;
+const AG_WEAR_DUST_OPACITY: f32 = 0.12;
+const AG_WEAR_FILM_OPACITY: f32 = 0.5;
 const AG_WEAR_DIRT_ROUGH: f32 = 0.9;
 const AG_WEAR_DIRT_COAT: f32 = 0.9;
 const AG_WEAR_STREAKS: f32 = 0.9;
-const AG_WEAR_COAT_TOPS: vec2<f32> = vec2<f32>(0.0, 1.0);
+const AG_WEAR_COAT_TOPS: vec2<f32> = vec2<f32>(0.0, 0.0);
 const AG_WEAR_CHALK_SOFT: f32 = 0.15;
 const AG_WEAR_CHALK_MIP: f32 = 6.0;
 const AG_WEAR_CHALK_CONTRAST: f32 = 2.214;
@@ -89,13 +89,15 @@ const AG_WEAR_PEEL_ROUGH: f32 = 0.75;
 const AG_WEAR_CHIP_COLOUR: vec3<f32> = vec3<f32>(0.22, 0.22, 0.21);
 const AG_WEAR_SPOT_COLOUR: vec3<f32> = vec3<f32>(0.35, 0.33, 0.3);
 const AG_WEAR_SPOT_OPACITY: f32 = 0.45;
+const AG_WEAR_SPOT_COVER: f32 = 0.25;
 const AG_WEAR_SPOT_TOPS: vec2<f32> = vec2<f32>(0.5, 0.5);
 const AG_WEAR_PRINT_COLOUR: vec3<f32> = vec3<f32>(0.3, 0.3, 0.3);
-const AG_WEAR_PRINT_OPACITY: f32 = 0.12;
-const AG_WEAR_PRINT_ROUGH: vec2<f32> = vec2<f32>(0.5, 0.5);
+const AG_WEAR_PRINT_OPACITY: f32 = 0.03;
+const AG_WEAR_PRINT_ROUGH: vec2<f32> = vec2<f32>(0.35, 0.2);
 const AG_WEAR_SWIRL_REACH: f32 = 0.9;
 const AG_WEAR_SWIRL_COAT_ROUGH: vec2<f32> = vec2<f32>(0.3, 0.7);
 const AG_WEAR_SWIRL_GLINT: f32 = 0.05;
+const AG_WEAR_DING_SLOPE: f32 = 0.04;
 const AG_WEAR_DING_RADIUS_M: f32 = 0.018;
 const AG_WEAR_SCUFF_HALF_M: vec2<f32> = vec2<f32>(0.09, 0.018);
 const AG_WEAR_SCUFF_COLOUR: vec3<f32> = vec3<f32>(0.34, 0.33, 0.31);
@@ -315,7 +317,8 @@ fn ag_age_screen(c: vec3<f32>, tint: vec3<f32>, f: f32) -> vec3<f32> {
 fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) {
     let flags = (*g).m.flags;
     let role = (flags >> AG_ROLE_SHIFT) & 15u;
-    if (role == AG_ROLE_GLASS || role == AG_ROLE_GLASS_TINT || role == AG_ROLE_INTERIOR) {
+    // (and a mirror's silvered glass, agents_draw.wgsl AG_MIRROR_ROUGH: wiped, as the panes are)
+    if (role == AG_ROLE_GLASS || role == AG_ROLE_GLASS_TINT || role == AG_ROLE_INTERIOR || (*g).s.rough <= 0.02) {
         return;
     }
     let paint = (flags & AG_M_PAINT) != 0u;
@@ -415,8 +418,15 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
             let side = select(-1.0, 1.0, ag_age_unit(st.seed, k * 4u + 3u) >= 0.5);
             if (sx == side) {
                 let d = length(vec2<f32>(p.z - z0, p.y - y0)) / AG_WEAR_DING_RADIUS_M;
-                let e = saturate(1.0 - d);
-                ding_m = max(ding_m, e * (2.0 - e) * mark_role);
+                // a door ding is a shallow dimple, seen in what the paint mirrors; only some broke
+                // the paint, in a chip a few millimetres across at the bottom
+                let chip_core = 1.0 - smoothstep(0.1, 0.18, d);
+                ding_m = max(ding_m, chip_core * mark_role * step(0.6, ag_age_unit(st.seed, k * 4u + 4u)));
+                if (d < 1.0 && d > 1e-4) {
+                    let slope = AG_WEAR_DING_SLOPE * 2.6 * d * (1.0 - d * d) * mark_role;
+                    let out = (ag_rotate(a.rot, vec3<f32>(0.0, 0.0, 1.0)) * (p.z - z0) + ag_rotate(a.rot, vec3<f32>(0.0, 1.0, 0.0)) * (p.y - y0)) / (d * AG_WEAR_DING_RADIUS_M);
+                    s.n = normalize(s.n - out * slope);
+                }
             }
         }
     }
@@ -471,7 +481,11 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     s.albedo = mix(s.albedo, AG_WEAR_DUST_COLOUR * mix(1.0, AG_WEAR_DUST_WET, wet), dust * AG_WEAR_DUST_OPACITY);
 
     // dried spots (gone while wet) and prints at the measured handles on steep faces
-    let spot = ag_age_mark(spots_v, st.lv0.w * (AG_WEAR_SPOT_TOPS.x + AG_WEAR_SPOT_TOPS.y * top) * (1.0 - wet) * ag_wear_role(AG_WEAR_ROLE_SPOTS_V, slot), 0.02) * fine;
+    let spot_c = st.lv0.w * (AG_WEAR_SPOT_TOPS.x + AG_WEAR_SPOT_TOPS.y * top) * (1.0 - wet) * ag_wear_role(AG_WEAR_ROLE_SPOTS_V, slot);
+    // a mipped mark map holds a mean, not ranks: thresholded, the spots covered 80 % of a
+    // panel at 5 m (their 25 % of it up close), so past their size they show their mean cover
+    let spot_px = max(length(ag_age_dx), length(ag_age_dy));
+    let spot = mix(ag_age_mark(spots_v, spot_c, 0.02), AG_WEAR_SPOT_COVER * spot_c, smoothstep(0.00025, 0.001, spot_px)) * fine;
     s.albedo = mix(s.albedo, AG_WEAR_SPOT_COLOUR, spot * AG_WEAR_SPOT_OPACITY);
     let hb = AG_WEAR_PRINTS_BAND_M;
     var print = 0.0;
@@ -481,7 +495,8 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     }
     s.albedo = mix(s.albedo, AG_WEAR_PRINT_COLOUR, print * AG_WEAR_PRINT_OPACITY);
 
-    let dirty = max(dust, film);
+    // only the covered share hides the paint and its clear coat
+    let dirty = max(dust * AG_WEAR_DUST_OPACITY, film * AG_WEAR_FILM_OPACITY);
     let damage = max(max(peel, chip), max(ding_m, scuff_m));
     s.rough = mix(s.rough, AG_WEAR_DIRT_ROUGH, dirty);
     s.rough = mix(s.rough, AG_WEAR_PEEL_ROUGH, max(peel, chip));

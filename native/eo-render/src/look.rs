@@ -1531,8 +1531,8 @@ struct AoGiTarget {
     cur: usize,
     /// The filter's group for each `cur`.
     filter_bind: [wgpu::BindGroup; 2],
-    /// The gather's group for each `cur`, over one (depth texture, HDR texture) pair.
-    bind: [Option<(wgpu::Texture, wgpu::Texture, wgpu::BindGroup)>; 2],
+    /// The gather's group for each `cur`, over one (depth texture, HDR texture, velocity view).
+    bind: [Option<(wgpu::Texture, wgpu::Texture, Option<wgpu::TextureView>, wgpu::BindGroup)>; 2],
     /// (`--ao-chain`) made on the first frame that uses it.
     chain: Option<AoChainTarget>,
 }
@@ -1548,6 +1548,8 @@ struct AoChainTarget {
 struct AoGiPipelines {
     gather: wgpu::ComputePipeline,
     gather_bgl: wgpu::BindGroupLayout,
+    /// Binding 13 before any velocity target exists: one zero texel, read as standing still.
+    vel_none: wgpu::TextureView,
     filter: wgpu::ComputePipeline,
     filter_bgl: wgpu::BindGroupLayout,
     /// (`--ao-chain`) the filter that also writes the history's depth, built on first use.
@@ -1617,6 +1619,13 @@ pub const P5_BIT_TSR: u32 = 1 << 9;
 pub const P5_BIT_DRS: u32 = 1 << 10;
 pub const P5_BIT_CMAA2: u32 = 1 << 11;
 pub const P5_BIT_METALFX: u32 = 1 << 12;
+/// (`--history-uncover`, TSR) sky_resolve.wgsl drops the history a mover left on a still surface.
+pub const P5_BIT_HISTORY_UNCOVER: u32 = 1 << 13;
+
+/// Off by default, one of the DRIVE switches. A lab side turns it on or off live (`history_uncover`).
+fn history_uncover() -> bool {
+    crate::lab::toggle_bool("history_uncover", eo_data::drive_next::on("history-uncover"))
+}
 
 /// Whether `EO_VEL_DEBUG` is enabled (cached once per process; non-empty and not `"0"`).
 pub(crate) fn vel_debug_enabled() -> bool {
@@ -4223,8 +4232,16 @@ fn sf_select_receiver(
         "CAR_GLASS" => f.car_materials && crate::agents::car_glass_panes(),
         // (`--car-day-glass`) the cabins' light through the glass, and a traced window's own mirror
         "CAR_DAY_GLASS" => f.car_materials && crate::agents::car_day_glass(),
+        // (`--seated-light`) a seated person's light through the windows, in every module
+        "SEATED_LIGHT" => crate::agents::seated_light(),
+        // (`--car-lights`) the headlamps' beams from their records and the driver's switch (lamp_beams.rs)
+        "CAR_BEAMS" => crate::lamp_beams::on(),
+        // (`--car-surfaces`) the interior's and trim's grain from the surface library
+        "CAR_SURFACES" => f.car_materials && crate::car_surfaces::car_surfaces(),
         // (`--car-fleet-finish`) which ordinary cars are metallic, by record and by car
         "CAR_FLEET_FINISH" => f.car_materials && crate::agents::car_fleet_finish(),
+        // (`--bus-livery`) the city bus's paint schemes
+        "BUS_LIVERY" => f.car_materials && crate::agents::bus_livery(),
         // (`--car-lamp-master`, CM6) the cars' lamps from their records: the shader as before without it
         "CAR_LAMP_MASTER" => crate::car_lamp_master::car_lamp_master(),
         // (`--car-wheel-master`, CM7) the wheels from their records and the tyres' maps, in the
@@ -4287,6 +4304,8 @@ fn sf_select_receiver(
         "COVERING_RELIEF" => crate::window_habits::relief_on(),
         "COATED_ALUMINIUM" => crate::finish::coated_on(),
         "EVEN_SLATS" => crate::room_pixels::even_slats(),
+        // (`--whole-panes`) the shared pane model without the joints it guesses
+        "WHOLE_PANES" => f.pane_grid && crate::whole_panes::on(),
         // (`--rt-shadows`) Primary hardware RT sun shadows (GSlot::K export in city near pipelines; full pass in rt_shadow/rt_composite)
         "RT_SHADOWS" => f.rt_shadows && (weather_fx_floor || regional_lawn),
         "RT_SHADOWS_ALL" => f.rt_shadows,
@@ -4597,6 +4616,8 @@ fn sf_select_receiver(
     if in_iv_drop {
         out.push_str("// iv:end\n");
     }
+    // (`--car-lights`) the one beam and its numbers where the shader asks for them
+    let out = crate::lamp_beams::splice(out);
     // (`--drawn-ground-plane`) the text as it was without it
     crate::drawn_ground::readers(out.into()).into_owned()
 }
@@ -7177,6 +7198,11 @@ impl LookGpu {
             entries.push(entry(6, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }));
             entries.push(entry(7, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }));
             entries.push(entry(8, cs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)));
+            entries.push(entry(13, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }));
+            let vel_none = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ao-gi-vel-none"), size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
+                dimension: wgpu::TextureDimension::D2, format: crate::sky::vel_format(), usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
+            }).create_view(&Default::default());
             let gather_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("ao-gi-bgl"), entries: &entries });
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ao-gi-layout"), bind_group_layouts: &[Some(&gather_bgl)], immediate_size: 0 });
             let gather = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -7209,7 +7235,7 @@ impl LookGpu {
                 compilation_options: Default::default(),
                 cache: None,
             });
-            AoGiPipelines { gather, gather_bgl, filter, filter_bgl, filter_chain: Default::default() }
+            AoGiPipelines { gather, gather_bgl, vel_none, filter, filter_bgl, filter_chain: Default::default() }
         });
 
         // Shadow cull.
@@ -7846,7 +7872,9 @@ impl LookGpu {
             // (`--ao-chain`) only over the whole target: a copy takes the frame's own extent
             let chained = !sampled && !self.compiled.drs && dispatch_size == alloc_size && crate::ao_chain::wanted();
             let cur = g.cur;
-            if g.bind[cur].as_ref().is_none_or(|(d, h, _)| d != dt || h != ht) {
+            // Last frame's agent velocity (this frame's is drawn after this pass).
+            let vel = self.sky.velocity_view();
+            if g.bind[cur].as_ref().is_none_or(|(d, h, v, _)| d != dt || h != ht || *v != vel) {
                 crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 1);
                 let far = self.ao_sun.then(|| self.lighting_bound.lock().unwrap().far_shadow_map.clone());
                 let mut entries = vec![
@@ -7869,11 +7897,12 @@ impl LookGpu {
                 entries.push(wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&g.scratch[1 - cur]) });
                 entries.push(wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&g.hist_z) });
                 entries.push(wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&self.ao_sampler) });
+                entries.push(wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(vel.as_ref().unwrap_or(&p.vel_none)) });
                 if self.ao_iv {
                     entries.push(wgpu::BindGroupEntry { binding: 9, resource: self.interior_volumes_buf.as_entire_binding() });
                 }
                 let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("ao-gi-bg"), layout: &p.gather_bgl, entries: &entries });
-                g.bind[cur] = Some((dt.clone(), ht.clone(), bg));
+                g.bind[cur] = Some((dt.clone(), ht.clone(), vel.clone(), bg));
             }
             let tw0 = ts.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b + Q_AO), end_of_pass_write_index: None });
             let tw1 = ts.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: None, end_of_pass_write_index: Some(b + Q_AO + 1) });
@@ -7888,7 +7917,7 @@ impl LookGpu {
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ao gi"), timestamp_writes: tw0 });
                 pass.set_pipeline(&p.gather);
-                pass.set_bind_group(0, &g.bind[cur].as_ref().unwrap().2, &[]);
+                pass.set_bind_group(0, &g.bind[cur].as_ref().unwrap().3, &[]);
                 pass.dispatch_workgroups(dispatch_size.0.div_ceil(8), dispatch_size.1.div_ceil(8), 1);
             }
             {
@@ -8303,6 +8332,9 @@ impl LookGpu {
         }
         if self.compiled.tsr && o.tsr && o.taa {
             m |= P5_BIT_TSR;
+            if history_uncover() {
+                m |= P5_BIT_HISTORY_UNCOVER;
+            }
         }
         if self.compiled.drs && o.drs_target_fps > 0.0 && (o.taa || o.metalfx) {
             m |= P5_BIT_DRS;

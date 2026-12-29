@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 
-from . import ab, discovery, game, restart
+from . import ab, discovery, game, health, restart
 from .sync import Integration, digest, read_file, save, vehicle_files
 
 ERRORS = (ValueError, OSError, subprocess.SubprocessError)
@@ -59,6 +59,7 @@ class Monitor:
             revision=current.revision, sessions=items, notes=self.notes, benchmarks=self.results,
             last_restart=current.last_restart, restart_reason=current.restart_reason,
             segments=self.segments, rounds=self.rounds, harness_sha256=self.harness, **more)
+        report["health"] = health.worktrees(report)
         if self.results and not self.archived and not self.pending and self.active is None and state == "watching":
             history = current.state / "reports"
             history.mkdir(exist_ok=True)

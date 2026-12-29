@@ -11,6 +11,7 @@ anyhow = "1.0.104"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 eo-assets = { path = "../eo-assets" }
 eo-data = { path = "../eo-data" }
+eo-player = { path = "../eo-player" } # cockpit: the dials' red line is where the driven engine ends
 eo-sim = { path = "../eo-sim" }
 eo-street = { path = "../eo-street" }
 eo-structures = { path = "../eo-structures" } # structures: decks and tunnels the lanes run on (`--structures`)

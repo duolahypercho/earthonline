@@ -37,7 +37,12 @@ fn lf_phase_uv(uv: vec2f, full_size: vec2f, half_size: vec2f) -> vec2f {
 
 /// rgb: the bounce (cosine-weighted fraction x radiance of what hides it),
 /// a: sky visibility. (0, 0, 0, 1) where nothing usable was recorded.
-fn ao_fetch(world: vec3<f32>) -> vec4<f32> {
+// How far the surface being shaded has travelled since last frame (a car's own way; agents_draw sets
+// it). Last frame's occlusion is read where the surface was, not where this point of the world was.
+var<private> ao_travel: vec3<f32>;
+
+fn ao_fetch(at: vec3<f32>) -> vec4<f32> {
+    let world = at - ao_travel;
     let none = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     if (look.ao_params.x < 0.5) {
         return none;

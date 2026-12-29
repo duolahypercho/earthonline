@@ -500,6 +500,10 @@ source, licence and SHA-256; the program refuses a file that does not match.
 - **ambientCG**: CC0 1.0. The bark texture of the vegetation atlas
   (Bark001). The CC0 legal text is in
   `public/assets/world-assets-cc0-v1.LICENSE.txt`.
+- **Vehicle surface `vinyl-floor-speckle`** (`external/vehicle-surfaces/`, the bus and light
+  rail floor): AI generated. The source picture was made with the codex CLI (codex-cli 0.172.0,
+  its image generation tool) from a description of the material alone; the height, normal and
+  roughness maps are computed from it by `native/tools/vehicle_surfaces.py`.
 - **Vegetation atlas** (`public/assets/vegetation/`): leaf, grass and flower
   textures and meshes from ez-tree by Daniel Greenheck (MIT), and the
   ambientCG bark (CC0). Terms:
@@ -514,6 +518,19 @@ source, licence and SHA-256; the program refuses a file that does not match.
   bodies detailed in Blender by `scripts/assets/enhance-vehicles/`; no
   third-party geometry or pixels. Per-body provenance:
   `public/assets/vehicles/fleet-v4/fleet-v4.provenance.json`.
+- **Vehicles, fleet-v5** (`public/assets/vehicles/fleet-v5/`, drawn only with
+  `--fleet-v5`): `sedan`, an invented mid-size saloon, and `sedanSport`, an
+  invented sport sedan, both with no real maker, model or badge. For each,
+  the design pictures came from image generators and one body was generated
+  from them with Tripo Studio on 2026-12-25. The outer shape was measured
+  from that body; the car itself is built part by part with this project's
+  own Blender scripts, and no generated mesh or texture is in the files.
+  Tripo's terms are applied to them as to the animals below:
+  each file keeps its AI-generated label (`asset.extras.aiGenerated`), and it
+  may not be used to develop, train or improve AI or machine-learning models
+  that compete with Tripo (Holymolly). Provenance:
+  `public/assets/vehicles/fleet-v5/sedan.provenance.json` and
+  `public/assets/vehicles/fleet-v5/sedanSport.provenance.json`.
 - **Animals** (`public/assets/animals/`): a French bulldog, a rock pigeon,
   and an American crow (*Corvus brachyrhynchos*). Each began as a scan
   generated with Tripo on the owner's paid plan (rights held by the owner;

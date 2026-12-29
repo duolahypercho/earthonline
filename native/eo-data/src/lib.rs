@@ -19,6 +19,7 @@ pub mod parking_junctions;
 pub mod movable_spans;
 pub mod shelf;
 pub mod decks; // roof decks the bare-earth survey keeps as ground, brought down to the streets' grade (--no-deck-ground)
+pub mod drive_next; // (`--drive-next`) the DRIVE team's switches
 pub mod detail_ground; // a finer drawn ground than the 8 m grid, when a provider is set (none yet)
 pub mod one_ground; // (`--one-ground`) one ground height for the streets, the terrain, the seats and collision (TE1)
 pub mod external; // where the optional open assets are read from (<repo>/external/<set>, or the set's variable)
@@ -45,6 +46,7 @@ pub mod scoped; // a setting's value for one thing, one asset or material, one p
 pub mod tables; // the crates' data/ tables read at run time, the binaries' built-in copies as fallback (--no-live-data)
 pub mod street_contract; // single-owner shared wire contract types (signs, signals, controls, multimodal)
 pub mod tree_sizes; // the street trees' trunk sizes (DataSF) and the Urban Tree Database allometry
+pub mod vehicle_profile; // one file a car (data/vehicle-profiles/): what its model cannot say
 pub mod veg_cells; // (V0) vegetation per 100 m cell from the data on disk: cover, heights, stems (structural tools)
 pub mod way_traffic; // each drivable way's direction and lanes per direction from a pinned OSM snapshot (--no-osm-way-tags)
 pub use standards::{CaStandards, Rulebook};

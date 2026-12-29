@@ -1,0 +1,21 @@
+{
+ "licence": "Apache-2.0",
+ "copyrightOwner": "Earth Online contributors",
+ "source": "Built by our own Blender scripts from the maker's public drawing and from photos. No pixels of any photo are in the file.",
+ "aiAssistance": "The shape of the driver's cab was guided by a model generated with Tripo (H3.5, 2026-12-25). Its mesh and textures are not in the file.",
+ "livery": "No names or logos of the operator or the maker. The car number 2250 and the printed notices are made up.",
+ "references": "Credits and licences of the photos: tmp/metro-train/refs/real/sources.csv, full-res/sources.csv and thumbs/sources.csv (local, not shipped).",
+ "coordinates": "Metres, y up, +Z towards the A cab, railhead at y = 0, origin at the centre of the car.",
+ "models": {
+  "muni_lrv4": {
+   "url": "/assets/trains/muni_lrv4.glb",
+   "sha256": "2a1496157b90ec27c90f61508709239ae19d174c28026c47ada2568084e5768e",
+   "bytes": 16963148
+  },
+  "muni_lrv4_signs": {
+   "url": "/assets/trains/muni_lrv4_signs.png",
+   "sha256": "5b0e17b73aba01cb66d39e21cbf678826f73248b93bbeb13a59beacafec690f2",
+   "bytes": 1788694
+  }
+ }
+}

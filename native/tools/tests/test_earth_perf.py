@@ -137,6 +137,28 @@ class Performance(unittest.TestCase):
         self.assertEqual(result["samples"][0]["frame"], 35)
         self.assertEqual(self.db.execute("SELECT count(*) FROM samples").fetchone()[0], telemetry.HISTORY)
 
+    def test_vehicle_import_starts_and_waits_until_it_is_cooked(self):
+        seen = []
+        replies = iter([dict(state="cooking"), ValueError("no presented frame"), dict(state="ready", roles=[])])
+
+        def request(home, actor, name, args):
+            seen.append((name, args))
+            reply = next(replies)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        with patch.object(mcp.game, "request", request), patch.object(mcp.time, "sleep", lambda _: None):
+            done = mcp.vehicle_import("home", "a", dict(name="car", files=["/x.glb"], length_m=4.5))
+            self.assertEqual(done["state"], "ready")
+            self.assertEqual(seen[0], ("earth_vehicle_import", dict(action="start", name="car", files=["/x.glb"], parts={}, length_m=4.5)))
+            self.assertEqual(seen[2][1], dict(action="status", name="car"))
+            replies = iter([dict(state="ready")])
+            mcp.vehicle_import("home", "a", dict(name="car"))
+            self.assertEqual(seen[-1][1]["action"], "status")
+        with self.assertRaises(ValueError):
+            mcp.vehicle_import("home", "a", {})
+
     def test_checkpoint_across_launches_uses_one_validated_patch(self):
         initial = {"hour": 12, "panel": "Lighting", "object.one": {"asset": "vehicle/sedan", "position": [0, 1, 2]}}
         with patch.object(mcp.game, "request", return_value={"revision": "a-1", "values": initial}):
@@ -254,6 +276,7 @@ class Performance(unittest.TestCase):
                     {"planet": "look", "turn": -60, "pitch": 30, "duration_ms": 800},
                     {"look_frame": 42, "turn": 60, "duration_ms": 500},
                     {"vehicle": True, "handbrake": True, "duration_ms": 100},
+                    {"first_person": True, "duration_ms": 100},
                 ]):
                     work = pool.submit(receive)
                     request = f"step-{index}"

@@ -68,9 +68,16 @@ pub fn of(glb_sha256: &str) -> Result<Option<Kit>> {
     root().map_or(Ok(None), |r| at(&r, glb_sha256))
 }
 
-/// The kit a library list's `url` names (`of`; None for a fleet body's URL).
+/// The kit a library list's `url` names (`of`). A `--fleet-v5` body's is found by its file's
+/// pinned digest; None for any other fleet body's URL.
 pub fn of_url(url: &str) -> Result<Option<Kit>> {
-    url.strip_prefix(SCHEME).map_or(Ok(None), of)
+    if let Some(sha) = url.strip_prefix(SCHEME) {
+        return of(sha);
+    }
+    match url.contains("/fleet-v5/").then(|| crate::catalog::fleet_v5_sha256(url)).flatten() {
+        Some(sha) => of(&sha),
+        None => Ok(None),
+    }
 }
 
 /// `of` under the kits' folder `root`.
@@ -221,7 +228,7 @@ mod tests {
             let cache = scratch(&sha[..8]);
             if let Some(cage) = &cage {
                 let t = std::time::Instant::now();
-                let words = body_words(cage, &body.prims, body.vertices.len()).unwrap();
+                let words = body_words(cage, &body.prims).unwrap();
                 finest_ms = t.elapsed().as_secs_f64() * 1e3;
                 for (triangles, error) in [(22_000, 0.035), (6_000, 0.08)] {
                     let level = far_body(&body, triangles, error);

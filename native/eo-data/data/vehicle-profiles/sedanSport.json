@@ -1,0 +1,24 @@
+{
+  "schema": "eo-vehicle-profile/1",
+  "body": "sedanSport",
+  "type": "sedan",
+  "note": "fleet-v5 sport sedan; has no record of its own yet (FEEL)",
+  "abilities": {
+    "interior": true,
+    "enter": true,
+    "carjack": true,
+    "seats": 5
+  },
+  "driving": {
+    "record": "vehicle/sedan_luxe",
+    "sound_set": "v6-sport",
+    "crash_class": "sedan"
+  },
+  "looks": {
+    "wear": "private"
+  },
+  "street": {
+    "traffic": {"sedan": 3},
+    "kerb": [2, 5, 5, 5]
+  }
+}

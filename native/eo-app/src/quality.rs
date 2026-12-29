@@ -208,6 +208,24 @@ pub struct NpcLifeOptions {
     /// leash) instead of the skinned bulldog on its leash. Kept whatever the
     /// order of `--npc-life` and `--no-npc-dogs` on the line; not a part bit.
     pub no_dogs: bool,
+    /// (`--npc-behavior`) Opt-in predictive NPC memory, kinematic intent,
+    /// Boltzmann tactical reactions, spoken dialogue director & micro-behavior cues (off by default).
+    pub behavior: bool,
+    /// Local planning is explicitly enabled, even with the living bundle.
+    pub llm_mind: bool,
+    /// (`--npc-live-motion`) Opt-in near-field live NPC animation, inertialization,
+    /// eyes->head->shoulders anticipation, co-articulated lip-sync & conversational gestures (off by default).
+    pub live_motion: bool,
+    /// (`--npc-voice`) Opt-in real-time spatialized neural NPC voice engine & 60 Hz viseme pipeline (off by default).
+    pub voice: bool,
+    /// (`--npc-realism`) Opt-in photorealistic character skin/flush/sweat/eye/wetness/cloth/grounding shaders (off by default).
+    pub realism: bool,
+    /// (`--npc-stories`) Opt-in autonomous street stories, corner hangouts, humane unhoused routines,
+    /// escalating shove-to-brawl, occupied carjacking, store robbery & witness 911 police dispatch (off by default).
+    pub stories: bool,
+    /// (`--npc-raw-dialogue`) Opt-in gritty street dialogue register (`DialogueRegister::RawStreet`)
+    /// for heated confrontations (explicit opt-in only; off by default even under `--npc-living`).
+    pub raw_dialogue: bool,
     /// (`--npc-hero`) the near-field live poses (eo-agents `pose_pool`).
     pub live_pose: bool,
     /// (`--npc-hero`) the HD head, hair and body maps, tangents, thickness and roles.
@@ -265,6 +283,13 @@ impl NpcLifeOptions {
             props: mask & NPC_PROPS != 0,
             carry_grip: false,
             no_dogs: false,
+            behavior: false,
+            llm_mind: false,
+            live_motion: false,
+            voice: false,
+            realism: false,
+            stories: false,
+            raw_dialogue: false,
             live_pose: mask & NPC_LIVE_POSE != 0,
             hd_head: mask & NPC_HD_HEAD != 0,
             morphs: mask & NPC_MORPHS != 0,
@@ -348,18 +373,25 @@ impl NpcLifeOptions {
 
     /// Whether an eo-sim life subsystem runs (a `LifeSim` is attached to the region).
     pub const fn any_sim(self) -> bool {
-        self.routines || self.vehicles || self.social
+        self.routines || self.vehicles || self.social || self.behavior || self.stories
     }
 
     /// Whether any part is on.
     pub const fn any(self) -> bool {
-        self.mask() != 0
+        self.mask() != 0 || self.behavior || self.live_motion || self.voice || self.realism || self.stories || self.raw_dialogue
     }
 
-    /// `--npc-life` / `--no-npc-life` over `self`, keeping a `--no-npc-dogs` given before it.
+    /// `--npc-life` / `--no-npc-life` over `self`, keeping `--no-npc-dogs` and opt-in living-NPC flags.
     pub const fn relife(self, on: bool) -> Self {
         let mut o = Self::life(on);
         o.no_dogs = self.no_dogs;
+        o.behavior = self.behavior;
+        o.llm_mind = self.llm_mind;
+        o.live_motion = self.live_motion;
+        o.voice = self.voice;
+        o.realism = self.realism;
+        o.stories = self.stories;
+        o.raw_dialogue = self.raw_dialogue;
         o
     }
 
@@ -781,6 +813,13 @@ pub struct Switches {
     // (`--npc-hero`, `--player-dna [preset|seed]`, `--portrait-dof`, granular `--people-*` / `--hero-probe`;
     // no quality tier sets them; `--play` / `--play-look` enables `--npc-hero` via `play::play_tier`).
     npc_hero: Option<bool>,
+    npc_behavior: Option<bool>,
+    npc_llm_mind: bool,
+    npc_live_motion: Option<bool>,
+    npc_voice: Option<bool>,
+    npc_realism: Option<bool>,
+    npc_stories: Option<bool>,
+    npc_raw_dialogue: Option<bool>,
     carry_grip: bool,
     hero_set: u32,
     hero_clr: u32,
@@ -1698,6 +1737,43 @@ impl Switches {
                 self.carry_grip = flag == "--npc-carry-grip";
                 0
             }
+            "--npc-living" | "--no-npc-living" => {
+                let on = flag == "--npc-living";
+                self.npc_behavior = Some(on);
+                self.npc_live_motion = Some(on);
+                self.npc_voice = Some(on);
+                self.npc_realism = Some(on);
+                self.npc_stories = Some(on);
+                0
+            }
+            "--npc-llm-mind" | "--no-npc-llm-mind" => {
+                self.npc_llm_mind = flag == "--npc-llm-mind";
+                0
+            }
+            "--npc-behavior" | "--no-npc-behavior" => {
+                self.npc_behavior = Some(flag == "--npc-behavior");
+                0
+            }
+            "--npc-live-motion" | "--no-npc-live-motion" => {
+                self.npc_live_motion = Some(flag == "--npc-live-motion");
+                0
+            }
+            "--npc-voice" | "--no-npc-voice" => {
+                self.npc_voice = Some(flag == "--npc-voice");
+                0
+            }
+            "--npc-realism" | "--no-npc-realism" => {
+                self.npc_realism = Some(flag == "--npc-realism");
+                0
+            }
+            "--npc-stories" | "--no-npc-stories" => {
+                self.npc_stories = Some(flag == "--npc-stories");
+                0
+            }
+            "--npc-raw-dialogue" | "--no-npc-raw-dialogue" => {
+                self.npc_raw_dialogue = Some(flag == "--npc-raw-dialogue");
+                0
+            }
             "--npc-hero" | "--no-npc-hero" => {
                 self.npc_hero = Some(flag == "--npc-hero");
                 self.hero_set = 0;
@@ -2172,12 +2248,19 @@ impl Switches {
         let ordered = NPC_STRAND_HAIR | NPC_HAIR_HQ | NPC_LIVE_POSE | NPC_HD_HEAD;
         let hero = if hero & ordered == ordered { hero } else { hero & !NPC_STRAND_DEPTH_ORDER };
         let hero = hero | if hero != 0 && self.portrait_dof.unwrap_or(false) { NPC_PORTRAIT_DOF } else { 0 };
-        // (`--no-npc-dogs` is no bit of the mask: kept as it was given, or the residents' dogs come back)
+        // (`--no-npc-dogs` and opt-in living-NPC switches are outside the mask: preserve cleanly)
         let no_dogs = a.npc.no_dogs;
         let daily = a.npc.daily;
         a.npc = NpcLifeOptions::from_mask((a.npc.mask() & !NPC_HERO_ALL) | hero);
         a.npc.daily = daily;
         a.npc.no_dogs = no_dogs;
+        a.npc.behavior = self.npc_behavior.unwrap_or(self.npc_llm_mind);
+        a.npc.llm_mind = self.npc_llm_mind && a.npc.behavior;
+        a.npc.live_motion = self.npc_live_motion.unwrap_or(false);
+        a.npc.voice = self.npc_voice.unwrap_or(false);
+        a.npc.realism = self.npc_realism.unwrap_or(false);
+        a.npc.stories = self.npc_stories.unwrap_or(false);
+        a.npc.raw_dialogue = self.npc_raw_dialogue.unwrap_or(false);
         a.npc.carry_grip = self.carry_grip && a.npc.live_pose;
         a.metahuman_actor = self.metahuman_actor.clone();
         a.metahuman_fit = self.metahuman_fit.clone();
@@ -2299,6 +2382,13 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
         m.insert("bloom_karis".into(), args.look.sky.bloom_karis.into());
         m.insert("motion_vectors".into(), args.look.sky.motion_vectors.into());
         m.insert("photoreal".into(), args.look.photoreal.into());
+        m.insert("npc_behavior".into(), args.npc.behavior.into());
+        m.insert("npc_llm_mind".into(), args.npc.llm_mind.into());
+        m.insert("npc_live_motion".into(), args.npc.live_motion.into());
+        m.insert("npc_voice".into(), args.npc.voice.into());
+        m.insert("npc_realism".into(), args.npc.realism.into());
+        m.insert("npc_stories".into(), args.npc.stories.into());
+        m.insert("npc_raw_dialogue".into(), args.npc.raw_dialogue.into());
     }
     v
 }

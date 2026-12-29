@@ -28,6 +28,8 @@
 //! client does not have).
 
 pub mod bots;
+#[cfg(test)]
+mod crash_tests;
 mod damage;
 mod npc_contact;
 pub mod predict;
@@ -74,6 +76,9 @@ pub struct ServerConfig {
     pub traffic_contact: bool,
     /// (`--car-damage`) keep each car's crash record and send it to the clients (damage.rs).
     pub car_damage: bool,
+    /// (`--crash-crumple`; with `car_damage`) cars fold up against what they hit, and a client
+    /// predicts its own car so (eo-player crumple.rs).
+    pub crash_crumple: bool,
     pub max_players: usize,
     pub seed: u32,
     /// A dropped player keeps its body this long for a reconnect.
@@ -101,6 +106,11 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
+    /// Whether cars fold: they do by the record they leave.
+    pub fn folds(&self) -> bool {
+        self.car_damage && self.crash_crumple
+    }
+
     fn weather_epoch(&self, sky: SkyClock, tick: u32, seq: u32) -> eo_net::weather::WeatherEpoch {
         let mode = if self.weather_physics { sky.weather } else { 0 };
         eo_net::weather::WeatherEpoch::new(mode, sky.seed, self.weather_start_tick.wrapping_add(tick), seq)
@@ -120,6 +130,7 @@ impl Default for ServerConfig {
             structures: None,
             traffic_contact: false,
             car_damage: false,
+            crash_crumple: false,
             max_players: 512,
             seed: 1,
             resume_grace_s: 30.0,
@@ -211,6 +222,10 @@ pub struct Session {
     arrived_until: u32,
     /// (`--car-damage`) each car's record revision this client was sent (damage.rs).
     damage_sent: HashMap<u32, u16>,
+    /// (`--crash-crumple`) the record revision its world knows each of its cars' dents by.
+    dents_told: Vec<Option<u16>>,
+    /// Steps run in this tick.
+    ran: u32,
 }
 
 const PLAYER_BLOCK_CARS: u32 = 16;
@@ -282,6 +297,7 @@ impl Session {
                 break;
             }
         }
+        self.ran = ran;
         if ran > 0 {
             self.pos = self.player.position(&self.cw);
             self.cw.pump(self.pos);
@@ -416,6 +432,8 @@ pub struct Server {
     npc_contacts: Option<npc_contact::NpcContacts>,
     /// (`--car-damage`) every car's crash record, by network id (damage.rs).
     pub damage: eo_player::damage::DamageBook,
+    /// (`--crash-crumple`) the crashes between two players' cars.
+    crashes: eo_player::crumple::Between,
     traffic_weather: eo_net::weather::RoadWeather,
     pool: Pool,
     pub tick: u32,
@@ -457,6 +475,43 @@ fn random_secret() -> [u64; 2] {
     [a.finish(), b.finish()]
 }
 
+/// The live server and predicting clients' test host advance the same clock.
+/// A late step retains its deadline. A long interruption resets the clock
+/// rather than simulating an unbounded backlog on the next frame.
+fn next_tick(previous: Instant, now: Instant) -> Instant {
+    let due = previous + Duration::from_secs_f64(1.0 / proto::TICK_HZ as f64);
+    if now.saturating_duration_since(due) > Duration::from_millis(250) { now } else { due }
+}
+
+fn wait_for_tick(previous: Instant) -> Instant {
+    let now = Instant::now();
+    let next = next_tick(previous, now);
+    if next > now {
+        let wait = next - now;
+        if wait > Duration::from_micros(1500) {
+            std::thread::sleep(wait - Duration::from_micros(1000));
+        }
+        while Instant::now() < next {
+            std::hint::spin_loop();
+        }
+    }
+    next
+}
+
+#[test]
+fn travel_deadline_survives_a_short_stall_without_skipping_a_step() {
+    let start = Instant::now();
+    let interval = Duration::from_secs_f64(1. / proto::TICK_HZ as f64);
+    let mut clock = start;
+    for step in 1..=proto::TICK_HZ / 2 {
+        let on_time = start + interval * step;
+        clock = next_tick(clock, on_time.max(start + Duration::from_millis(115)));
+        assert_eq!(clock, on_time);
+    }
+    let resume = start + Duration::from_secs(2);
+    assert_eq!(next_tick(clock, resume), resume);
+}
+
 impl Server {
     pub fn start(cfg: ServerConfig, game: Arc<GameWorld>, source: Arc<eo_sim::native::NativeSource>) -> anyhow::Result<Self> {
         let link = Arc::new(Link::bind(&cfg.bind, cfg.conditions, cfg.seed as u64 ^ 0x5EED)?);
@@ -479,7 +534,9 @@ impl Server {
         };
         let tiles = tiles::SharedTiles::start(game.ground.clone(), game.buildings.clone(), cfg.tile_threads);
         let regions = Regions::new(source, cfg.seed, cfg.sim_threads.saturating_sub(1));
-        let npc_contacts = cfg.traffic_contact.then(|| npc_contact::NpcContacts::new(&game, tiles.clone(), cfg.car_damage));
+        let npc_contacts = cfg.traffic_contact.then(|| npc_contact::NpcContacts::new(&game, tiles.clone(), &cfg));
+        let mut damage = eo_player::damage::DamageBook::default();
+        damage.show_as_it_folds(cfg.folds());
         let pool = Pool::new(cfg.player_threads.saturating_sub(1), "eo-server-work");
         let viewpoints = eo_net::presence::viewpoints()?;
         let gf = eo_data::geo::GeoFrame::of_city(&game.city.meta);
@@ -507,7 +564,8 @@ impl Server {
             joining: vec![],
             regions,
             npc_contacts,
-            damage: Default::default(),
+            damage,
+            crashes: Default::default(),
             traffic_weather: Default::default(),
             pool,
             tick: 0,
@@ -625,6 +683,10 @@ impl Server {
     /// Broad phase on the server tick, after every session has consumed its inputs.
     /// Clients receive the resulting velocities through the existing correction channel.
     fn vehicle_contacts(&mut self) {
+        let folds = self.cfg.folds();
+        if folds {
+            self.crashes.begin();
+        }
         if self.sessions.len() < 2 {
             return;
         }
@@ -663,10 +725,15 @@ impl Server {
                 let (a, b) = if car.session < other.session { (car, other) } else { (other, car) };
                 let (first, second) = self.sessions.split_at_mut(b.session);
                 let (sa, sb) = (&mut first[a.session], &mut second[0]);
-                if let Some(hit) = eo_player::vehicle::resolve_peer_contact_hit(
-                    &sa.player.vehicles[a.index], &mut sa.cw,
-                    &sb.player.vehicles[b.index], &mut sb.cw,
-                ) {
+                let hit = if folds {
+                    damage::side(sa, a.index).zip(damage::side(sb, b.index)).and_then(|(a, b)| self.crashes.meet(a, b))
+                } else {
+                    eo_player::vehicle::resolve_peer_contact_hit(
+                        &sa.player.vehicles[a.index], &mut sa.cw,
+                        &sb.player.vehicles[b.index], &mut sb.cw,
+                    )
+                };
+                if let Some(hit) = hit {
                     changed.extend([a.session, b.session]);
                     if self.cfg.car_damage {
                         damage::feed_players(&mut self.damage, self.tick, (sa, a.index), (sb, b.index), &hit);
@@ -685,23 +752,10 @@ impl Server {
 
     /// Run ticks at 60 Hz until `stop` (sleeping between them).
     pub fn run(&mut self, stop: &AtomicBool) {
-        let dt = Duration::from_secs_f64(1.0 / proto::TICK_HZ as f64);
         let mut next = Instant::now();
         while !stop.load(Ordering::Relaxed) {
             self.tick();
-            next += dt;
-            let now = Instant::now();
-            if next > now {
-                let wait = next - now;
-                if wait > Duration::from_micros(1500) {
-                    std::thread::sleep(wait - Duration::from_micros(1000));
-                }
-                while Instant::now() < next {
-                    std::hint::spin_loop();
-                }
-            } else if now - next > Duration::from_millis(250) {
-                next = now; // fell far behind: do not try to catch up
-            }
+            next = wait_for_tick(next);
         }
     }
 
@@ -713,6 +767,9 @@ impl Server {
         }
         self.pump_joining();
         self.commands();
+        if self.cfg.folds() {
+            damage::tell(&self.damage, &mut self.sessions);
+        }
         let t1 = Instant::now();
         let gap = self.cfg.input_gap_s;
         let weather_tick = self.cfg.weather_start_tick.wrapping_add(self.tick);
@@ -857,7 +914,7 @@ impl Server {
                     return;
                 }
                 let Ok(h) = Hello::read(Kind::Response, &mut r) else { return };
-                if h.ground != proto::ground_scale_ppm() || h.structures != proto::structures_code(self.game.structures) {
+                if h.version != proto::PROTOCOL_VERSION || h.ground != proto::ground_scale_ppm() || h.structures != proto::structures_code(self.game.structures) {
                     return; // refused at its request
                 }
                 if h.cookie != keyed(self.secret, &[addr_bits(&addr), h.client_salt, h.server_salt, 2]) || h.server_salt != keyed(self.secret, &[addr_bits(&addr), h.client_salt, 1]) | 1 {
@@ -975,6 +1032,8 @@ impl Server {
         for k in ready.into_iter().rev() {
             let mut j = self.joining.swap_remove(k);
             j.cw.damage.set_mode(damage::mode(self.cfg.car_damage));
+            j.cw.damage.crumple.force = Some(self.cfg.folds());
+            j.cw.damage.crumple.late = if self.cfg.folds() { eo_net::game::DENTS_LATE_STEPS } else { 0 };
             let (player, cars) = spawn_configured_player(&mut j.cw, j.spawn[0], j.spawn[1], j.spawn[2], j.driving, j.vehicle);
             let player_id = self.next_player;
             self.next_player += 1;
@@ -982,7 +1041,7 @@ impl Server {
             let mut state = Vec::with_capacity(512);
             write_player_state(&player.state(&j.cw), &mut state);
             let weather = self.cfg.weather_epoch(self.sky0, self.tick, 0);
-            let accept = Accept { weather, connection: j.connection, player_id, resume_key, tick_hz: proto::TICK_HZ as u8, snapshot_hz: self.cfg.snapshot_hz as u8, server_tick: self.tick, input_seq: 0, state, car_spawns: cars, resumed: false };
+            let accept = Accept { weather, connection: j.connection, player_id, resume_key, tick_hz: proto::TICK_HZ as u8, snapshot_hz: self.cfg.snapshot_hz as u8, server_tick: self.tick, input_seq: 0, state, car_spawns: cars, resumed: false, folds: self.cfg.folds() };
             let mut out = vec![];
             accept.write(&mut out);
             self.link.send(&out, j.addr);
@@ -1030,6 +1089,8 @@ impl Server {
                 last_travel: None,
                 arrived_until: 0,
                 damage_sent: HashMap::new(),
+                dents_told: vec![],
+                ran: 0,
             });
             self.stats.joined += 1;
             self.reindex();

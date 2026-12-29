@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build fleet-v4: ten fleet-v3 car bodies with photoreal detail, beside fleet-v3.
+"""Build fleet-v4: nine fleet-v3 car bodies with photoreal detail, beside fleet-v3.
 
 fleet-v4 replaces a fleet-v3 body key by key, and only under eo-app's
 `--fleet-v4` switch (off by default): the catalogue overlay this script writes,
@@ -70,7 +70,6 @@ BODIES = {
     "patrolSuv": ["enhance_patrol_suv.py", "enhance_compact_suv.py"],
     "deliveryVan": ["enhance_delivery_van.py"],
     "sedan": ["enhance_sedan.py"],
-    "sedanSport": ["enhance_sedan_sport.py"],
     "sedanLuxe": ["enhance_sedan_luxe.py"],
     "compactHatch": ["enhance_compact_hatch.py"],
     "compactHatchCross": ["enhance_compact_hatch_cross.py"],
@@ -92,7 +91,6 @@ NOTES = {
     "patrolSuv": "both bumper wraps run flush into the wheel arches (the shared SUV platform)",
     "deliveryVan": "",
     "sedan": "door handles and mirrors as the committed common_parts.py builds them (the authoring run's handles had chrome inlays)",
-    "sedanSport": "door handles and mirrors as the committed common_parts.py builds them",
     "sedanLuxe": "door handles and mirrors as the committed common_parts.py builds them",
     "compactHatch": "mirrors and arch liners as the committed common_parts.py builds them",
     "compactHatchCross": "mirrors and arch liners as the committed common_parts.py builds them",
@@ -266,7 +264,7 @@ def manifests(blender: str | None, authoring: dict, previous: dict | None) -> tu
     provenance = dict(
         schemaVersion=1,
         asset="fleet-v4",
-        name="Fleet v4: ten fleet-v3 car bodies with photoreal detail",
+        name="Fleet v4: nine fleet-v3 car bodies with photoreal detail",
         replaces="public/assets/vehicles/fleet-v3, body by body, only under eo-app --fleet-v4 (off by default)",
         licence=LICENCE,
         thirdPartyContent=False,

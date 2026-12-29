@@ -602,6 +602,7 @@ dependencies = [
  "eo-assets",
  "eo-data",
  "eo-landmarks",
+ "eo-player",
  "eo-sim",
  "eo-street",
  "eo-structures",

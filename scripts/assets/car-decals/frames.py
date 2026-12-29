@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Find where each fleet body carries its stickers (Docs/CAR-MATERIALS-PLAN.md, step CM9).
 
-For every finest GLB of fleet-v4 and fleet-v3 this reads the meshes (the default
+For each studio car, fit the fleet's 12 by 6 inch plates before measuring their
+frames. Save each fit against the source digest for the native cook at every LOD.
+For every finest GLB this reads the meshes (the default
 scene's nodes, their transforms, each primitive's material) and writes a frame per
 place a sticker or mark goes: an origin on the surface, `across` (up x normal: the
 right hand of someone outside looking at it), `up` (+y laid on the surface) and the
@@ -26,7 +28,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 OUT = REPO / "native/eo-agents/data/car-decal-frames.json"
-SETS = ["public/assets/vehicles/fleet-v4", "public/assets/vehicles/fleet-v3"]
+SETS = ["public/assets/vehicles/fleet-v4", "public/assets/vehicles/fleet-v3", "public/assets/vehicles/studio-cars", "public/assets/vehicles/patrol-sedan"]
 GLASS = {"VehicleGlass", "VehicleGlassTint", "VehicleWindshield"}
 COMP = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
@@ -47,7 +49,31 @@ def kind(material: str) -> str:
     return "other:" + m
 
 
-def read_glb(path: Path):
+def fit_plate(triangles):
+    """Fit the fleet's 12 x 6 inch face in its mounting plane. Keep its depth and centre."""
+    points = triangles.reshape(-1, 3)
+    target = np.array([12, 6]) * 0.0254
+    # The widest triangle on the face gives the mounting angle even on a bevelled plate.
+    a, b, c = triangles.transpose(1, 0, 2)
+    normals = np.cross(b - a, c - a)
+    n = normals[np.argmax(abs(normals[:, 2]))]
+    n = n / np.linalg.norm(n)
+    across = np.cross([0., 1., 0.], n)
+    across /= np.linalg.norm(across)
+    basis = np.stack([across, np.cross(n, across)])
+    xy = points @ basis.T
+    span = np.ptp(xy, axis=0)
+    if np.allclose(span, target, atol=0.001):
+        return None
+    if not np.isfinite(span).all() or np.any(span < 0.05):
+        raise ValueError(f"Invalid plate face {span}")
+    center = (xy.min(0) + xy.max(0)) / 2
+    delta = basis.T * (target / span - 1)
+    # Store the affine map in body coordinates, column-major for glam.
+    return np.vstack([np.eye(3) + delta @ basis, -delta @ center]).round(9)
+
+
+def read_glb(path: Path, plate_fits=None):
     data = path.read_bytes()
     n = struct.unpack("<I", data[12:16])[0]
     js = json.loads(data[20:20 + n])
@@ -86,7 +112,7 @@ def read_glb(path: Path):
         m = parent @ local(node)
         nodes_at[node.get("name", str(i))] = m[:3, 3]
         if "mesh" in node:
-            for p in js["meshes"][node["mesh"]]["primitives"]:
+            for primitive, p in enumerate(js["meshes"][node["mesh"]]["primitives"]):
                 if p.get("mode", 4) != 4:
                     continue
                 pos = acc(p["attributes"]["POSITION"]).astype(np.float64)
@@ -96,6 +122,11 @@ def read_glb(path: Path):
                 if np.linalg.det(m[:3, :3]) < 0:
                     t = t[:, [0, 2, 1]]
                 name = js["materials"][p["material"]].get("name", "") if "material" in p else ""
+                if plate_fits is not None and kind(name) == "plate":
+                    fit = fit_plate(t)
+                    if fit is not None:
+                        plate_fits.append(dict(node=i, primitive=primitive, transform=fit.tolist()))
+                        t = t @ fit[:3] + fit[3]
                 tris.append(t)
                 mats.extend([kind(name)] * len(t))
         for c in node.get("children", []):
@@ -150,8 +181,54 @@ def make(at, n, on):
     return {"origin": r(at), "across": r(across), "up": r(up), "normal": r(n), "on": on}
 
 
-def body_frames(path: Path) -> dict:
-    tris, mats, nodes = read_glb(path)
+def run(tris, mats, origin, direction, step, jump, gap):
+    """How far the paint a ray meets goes on along `step`, over changes in its depth up to `jump`
+    a step and gaps up to `gap` steps."""
+    got = cast(tris, origin, direction)
+    at, last, bad = 0, got[0], 0
+    for k in range(1, 800):
+        got = cast(tris, origin + step * k, direction)
+        if got and mats[got[1]] == "paint" and abs(got[0] - last) <= jump * (bad + 1):
+            at, last, bad = k, got[0], 0
+        elif (bad := bad + 1) > gap:
+            break
+    return at * float(np.linalg.norm(step))
+
+
+def clear_band(tris, mats, origin, direction, step, jump, reach=()):
+    """The lowest and highest height of the clear paint round a ray, sampled every `step` over
+    changes in its depth up to `jump`; with `reach`, clear at those distances along the body too."""
+    first = cast(tris, origin, direction)
+    if first is None or mats[first[1]] != "paint":
+        return None
+    side = np.cross(np.array([0.0, 1.0, 0.0]), direction)
+    low, high = -np.inf, np.inf
+    for d in (0.0, *reach):
+        o = origin + side * d
+        along = tris @ side
+        cut = (along.min(1) <= o @ side + 1e-6) & (along.max(1) >= o @ side - 1e-6)
+        got = cast(tris[cut], o, direction)
+        if got is None or mats[cut][got[1]] != "paint" or abs(got[0] - first[0]) > 0.03:
+            continue  # (a door gap, or past the body's end)
+        up, down = (run(tris[cut], mats[cut], o, direction, np.array([0.0, s, 0.0]), jump, 0) for s in (step, -step))
+        low, high = max(low, o[1] - down), min(high, o[1] + up)
+    return low, high
+
+
+def clear_panel(tris, mats, origin, direction, band):
+    """The frame at the middle of a clear band of paint, with its size: the band's height, and along
+    the body to its end or to other material, across door gaps and pillars up to 6 cm (lettering is
+    laid over those)."""
+    side = np.cross(np.array([0.0, 1.0, 0.0]), direction)
+    origin = np.array([origin[0], (band[0] + band[1]) / 2, origin[2]])
+    fore, aft = (run(tris, mats, origin, direction, side * d, 0.01, 6) for d in (0.01, -0.01))
+    f = frame(tris, mats, origin, direction)
+    f["size"] = [round(2 * min(fore, aft), 4), round(band[1] - band[0], 4)]
+    return f
+
+
+def body_frames(path: Path, plate_fits=None) -> dict:
+    tris, mats, nodes = read_glb(path, plate_fits)
     lo, hi = tris.reshape(-1, 3).min(0), tris.reshape(-1, 3).max(0)
     mid = (lo + hi) / 2
     far = 10.0
@@ -270,6 +347,29 @@ def body_frames(path: Path) -> dict:
         f = frame(tris, mats, np.array(o, dtype=np.float64), np.array(d, dtype=np.float64))
         if f:
             out[name] = f
+    # a plate on the rear door instead of the bumper (the studio van): the permit goes on the bumper's face
+    if out.get("rear_bumper_left", {}).get("on") == "plate":
+        f = frame(tris, mats, np.array([lo[0] + 0.68 * W, lo[1] + 0.18 * H, lo[2] - far]), np.array([0.0, 0.0, 1.0]))
+        if f:
+            out["rear_bumper_left"] = f
+    # a van's load space: its sides behind the doors, from the door rail to the roof seam (lettering
+    # crosses the pressed panel's edges, as on real parcel vans, but no sharper step) and the same
+    # height on both sides; and its left rear door's smooth panel, inside the pressed edges
+    if path.name.startswith("deliveryVan"):
+        rays = {
+            "cargo_left": ([hi[0] + far, lo[1] + 0.63 * H, lo[2] + 0.32 * L], [-1, 0, 0]),
+            "cargo_right": ([lo[0] - far, lo[1] + 0.63 * H, lo[2] + 0.32 * L], [1, 0, 0]),
+            "rear_door_left": ([mid[0] + 0.17 * W, lo[1] + 0.66 * H, lo[2] - far], [0, 0, 1]),
+        }
+        rays = {k: (np.array(o, dtype=np.float64), np.array(d, dtype=np.float64)) for k, (o, d) in rays.items()}
+        sides = ("cargo_left", "cargo_right")
+        bands = {k: clear_band(tris, mats, *rays[k], 0.0025, 0.0035, (-0.9, -0.45, 0.45, 0.9)) for k in sides}
+        if all(bands.values()):
+            bands = dict.fromkeys(sides, (max(b[0] for b in bands.values()), min(b[1] for b in bands.values())))
+        bands["rear_door_left"] = clear_band(tris, mats, *rays["rear_door_left"], 0.01, 0.0025)
+        for name, band in bands.items():
+            if band:
+                out[name] = clear_panel(tris, mats, *rays[name], band)
     seat = nodes.get("Seat_FL")
     return {"frames": out, "bounds": [[round(float(v), 4) for v in lo], [round(float(v), 4) for v in hi]],
             "driver_seat_x": None if seat is None else round(float(seat[0]), 4)}
@@ -277,9 +377,20 @@ def body_frames(path: Path) -> dict:
 
 def main() -> int:
     bodies = {}
+    plate_fits = {}
     for s in SETS:
         for p in sorted((REPO / s).glob("*-lod0.glb")):
-            b = body_frames(p)
+            fits = [] if p.parent.name == "studio-cars" else None
+            b = body_frames(p, fits)
+            if fits:
+                plate_fits[hashlib.sha256(p.read_bytes()).hexdigest()] = fits
+            if fits is not None:
+                for lod in (1, 2):
+                    other = p.with_name(p.name.replace("-lod0.", f"-lod{lod}."))
+                    fits = []
+                    read_glb(other, fits)
+                    if fits:
+                        plate_fits[hashlib.sha256(other.read_bytes()).hexdigest()] = fits
             b = {"glb_sha256": hashlib.sha256(p.read_bytes()).hexdigest(), **b}
             bodies["/" + str(p.relative_to(REPO / "public"))] = b
             found = ", ".join(f"{k}({v['on']})" for k, v in b["frames"].items())
@@ -297,6 +408,9 @@ def main() -> int:
         for j, (k, v) in enumerate(fr):
             lines.append(f'   {json.dumps(k)}: {json.dumps(v)}' + ("," if j + 1 < len(fr) else ""))
         lines.append("  }}" + ("," if i + 1 < len(bodies) else ""))
+    lines += [" },", ' "plate_fits": {']
+    for i, (digest, fits) in enumerate(plate_fits.items()):
+        lines.append(f'  "{digest}": {json.dumps(fits)}' + ("," if i + 1 < len(plate_fits) else ""))
     lines += [" }", "}"]
     OUT.write_text("\n".join(lines) + "\n")
     json.loads(OUT.read_text())

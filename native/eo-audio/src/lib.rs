@@ -24,15 +24,18 @@
 
 pub mod animals; // (`--npc-life` dogs, `--pigeons`) the animals' sounds
 pub mod bank;
+pub mod car; // (`--car-sound`) the player's own car, synthesised
 pub mod city;
 pub mod crash; // (`--crash-sound`) a car's crash and scrape, synthesised
 pub mod cues; // (`--audio-cues`) the world's cues
 pub mod house; // (`--house-plans`) a walk-in house: muffled street, moving parts, items' sounds
 pub mod mixer;
+pub mod npc_voice; // (`--npc-voice`) real-time spatialized neural NPC voice & viseme engine
 pub mod radio;
 pub mod spatial;
 pub mod stream;
 pub mod synth; // (`--audio-cues`) the procedural cues
+pub mod tap; // (`EO_AUDIO_TAP`) the game's own mix, written to files
 
 pub use bank::{Bank, ClipId};
 pub use mixer::{Bus, Cmd, Mixer, Play, Source, Spatial, Stats};
@@ -70,6 +73,10 @@ impl Output {
     /// Benches pass `Null` as the default and are never given the device.
     pub fn from_args(default: Output) -> Output {
         let has = |f: &str| std::env::args().any(|a| a == f);
+        // a recording of the game's mix: it runs to the null output, never to a speaker
+        if tap::folder().is_some() {
+            return Output::Null;
+        }
         if has("--no-audio") {
             Output::Off
         } else if has("--audio-null") || default == Output::Null {
@@ -100,6 +107,7 @@ impl Handle {
 /// The render thread's side.
 pub struct Engine {
     tx: Option<rtrb::Producer<Cmd>>,
+    voice_io: Option<stream::VoiceEngineEnds>,
     next: u32,
     pub stats: Arc<Stats>,
     bank: Arc<OnceLock<Arc<Bank>>>,
@@ -149,6 +157,7 @@ impl Engine {
         let stop = Arc::new(AtomicBool::new(false));
         let mut e = Engine {
             tx: None,
+            voice_io: None,
             next: 1,
             stats: stats.clone(),
             bank: bank.clone(),
@@ -163,7 +172,9 @@ impl Engine {
             return e;
         }
         let (tx, rx) = rtrb::RingBuffer::new(CMD_RING);
+        let (voice_engine, voice_mixer) = stream::voice_channels();
         e.tx = Some(tx);
+        e.voice_io = Some(voice_engine);
         // Bank: verify and decode off the render thread.
         {
             let bank = bank.clone();
@@ -205,7 +216,7 @@ impl Engine {
                     std::thread::Builder::new()
                         .name("eo-audio-host".into())
                         .spawn(move || {
-                            if let Err(x) = device_thread(rx, bank, ends, st.clone(), rate.clone(), name, stop2.clone()) {
+                            if let Err(x) = device_thread(rx, bank, ends, voice_mixer, st.clone(), rate.clone(), name, stop2.clone()) {
                                 let _ = err.set(format!("{x:#}"));
                                 eprintln!("audio: no output device ({x:#}); not playing");
                             }
@@ -214,7 +225,8 @@ impl Engine {
                 );
             }
             Output::Null => {
-                let mixer = Mixer::new(NULL_RATE, rx, bank, ends, stats.clone());
+                let mut mixer = Mixer::new(NULL_RATE, rx, bank, ends, stats.clone());
+                mixer.attach_voice_slots(voice_mixer);
                 e.rate.store(NULL_RATE, Ordering::Relaxed);
                 e.threads.push(null_thread(mixer, stop.clone()));
             }
@@ -230,9 +242,12 @@ impl Engine {
         let stats = Arc::new(Stats::default());
         let (tx, rx) = rtrb::RingBuffer::new(CMD_RING);
         let (ends, worker) = stream::slots(cell.clone());
-        let mixer = Mixer::new(rate, rx, cell.clone(), ends, stats.clone());
+        let (voice_engine, voice_mixer) = stream::voice_channels();
+        let mut mixer = Mixer::new(rate, rx, cell.clone(), ends, stats.clone());
+        mixer.attach_voice_slots(voice_mixer);
         let e = Engine {
             tx: Some(tx),
+            voice_io: Some(voice_engine),
             next: 1,
             stats,
             bank: cell,
@@ -296,6 +311,40 @@ impl Engine {
         }
     }
 
+    /// Push a lock-free dynamic NPC voice message to the mixer (zero blocking).
+    pub fn send_voice(&mut self, msg: stream::VoiceSlotMsg) -> bool {
+        match &mut self.voice_io {
+            Some(io) => {
+                if io.tx.push(msg).is_err() {
+                    self.stats.dropped_cmds.fetch_add(1, Ordering::Relaxed);
+                    false
+                } else {
+                    true
+                }
+            }
+            None => false,
+        }
+    }
+
+    /// Reclaim finished NPC voice PCM buffers off the audio callback thread so
+    /// the audio thread never deallocates heap memory.
+    pub fn drain_retired_voices(&mut self) -> usize {
+        let Some(io) = &mut self.voice_io else { return 0 };
+        let mut drained = 0;
+        while io.retire_rx.pop().is_ok() {
+            drained += 1;
+        }
+        drained
+    }
+
+    /// Read the lock-free playback cursor `(utterance_id, sample_cursor, active)` of an NPC voice slot.
+    pub fn voice_cursor(&self, slot: usize) -> (u64, u32, bool) {
+        match &self.voice_io {
+            Some(io) if slot < stream::NPC_VOICE_SLOTS => io.cursors[slot].load(),
+            _ => (0, 0, false),
+        }
+    }
+
     /// Commands the mixer has not taken yet.
     pub fn pending(&self) -> usize {
         self.tx.as_ref().map(|t| CMD_RING - t.slots()).unwrap_or(0)
@@ -350,8 +399,12 @@ fn null_thread(mut mixer: Mixer, stop: Arc<AtomicBool>) -> std::thread::JoinHand
             let mut buf = vec![0f32; block * 2];
             let period = std::time::Duration::from_secs_f64(block as f64 / NULL_RATE as f64);
             let mut next = std::time::Instant::now();
+            let mut tap = tap::folder().map(tap::Tap::new);
             while !stop.load(Ordering::Relaxed) {
                 mixer.render(&mut buf, 2);
+                if let Some(t) = &mut tap {
+                    t.block(&buf);
+                }
                 next += period;
                 let now = std::time::Instant::now();
                 if next > now {
@@ -368,6 +421,7 @@ fn device_thread(
     rx: rtrb::Consumer<Cmd>,
     bank: Arc<OnceLock<Arc<Bank>>>,
     ends: Vec<stream::SlotEnds>,
+    voice_mixer: stream::VoiceMixerEnds,
     stats: Arc<Stats>,
     rate_out: Arc<std::sync::atomic::AtomicU32>,
     name_out: Arc<OnceLock<String>>,
@@ -383,6 +437,7 @@ fn device_thread(
     let rate = config.sample_rate;
     rate_out.store(rate, Ordering::Relaxed);
     let mut mixer = Mixer::new(rate, rx, bank, ends, stats);
+    mixer.attach_voice_slots(voice_mixer);
     let err_fn = |e: cpal::Error| eprintln!("audio: stream error: {e}");
     let stream = match sup.sample_format() {
         cpal::SampleFormat::F32 => device

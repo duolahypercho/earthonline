@@ -80,7 +80,23 @@ fn lamps_share_trolley_poles_and_joints_stand_one_station() {
         v
     };
     // Off (the library default): as before.
-    let off = census(&world(), &keys);
+    // The current street survey has a cobra and two supports at this
+    // joint in the first neighborhood. Identify the surviving support by
+    // its street and station so an unrelated lamp cannot pass the test.
+    const SUPPORT: &str = "overhead-pole:sf-street-27029204:0:support:0:1";
+    let k = eo_street::tile_key(630.727, 839.977);
+    assert!(keys.contains(&k));
+    let before = world();
+    let off = census(&before, &keys);
+    let poles = overhead::plan_tile(&before, k);
+    let foot = poles.poles.iter().find(|p| p.id == SUPPORT && p.kind == PoleKind::Support).unwrap().pos;
+    let gap = |at: [f64; 3]| (foot[0] - at[0]).hypot(foot[2] - at[2]);
+    assert_eq!(poles.poles.iter().filter(|p| p.kind == PoleKind::Support && gap(p.pos) < 1.0).count(), 2);
+    let tile = before.plan_tile(k);
+    let lamps: Vec<_> = tile.props.iter().filter(|p| p.model == Model::LampCobra && gap(p.pos) < 3.0).collect();
+    assert_eq!(lamps.len(), 1);
+    assert!((gap(lamps[0].pos) - 1.2).abs() < 0.01);
+    drop(before);
     println!("switches off: {off:?}");
     assert_eq!(off.lamp_standards, 0);
     assert!(off.lamp_beside_pole > 0 && off.stacked_supports > 0, "the sample no longer shows the problem: {off:?}");
@@ -96,9 +112,12 @@ fn lamps_share_trolley_poles_and_joints_stand_one_station() {
     assert!(on.lamp_standards > 0);
     assert!(on.lamp_beside_pole * 4 <= off.lamp_beside_pole, "street lights still beside trolley poles: {} of {}", on.lamp_beside_pole, off.lamp_beside_pole);
     assert_eq!(on.stacked_supports, 0, "two support poles on one spot");
-    // At 509.5, 780: a cobra light stood 1.9 m from a support pole; it now stands on the pole's spot.
-    let k = eo_street::tile_key(SITES[0][0], SITES[0][1]);
     let o = overhead::plan_tile(&w, k);
-    let std = o.poles.iter().find(|p| p.lamp_standard && (p.pos[0] - SITES[0][0]).hypot(p.pos[2] - SITES[0][1]) < 3.0).expect("a lamp standard at the first site");
-    assert!(w.plan_tile(k).props.iter().any(|p| p.model == Model::LampCobra && p.pos == std.pos));
+    let std = o.poles.iter().find(|p| p.id == SUPPORT && p.lamp_standard).expect("a lamp standard at the joint");
+    assert_eq!(std.pos, foot);
+    assert_eq!(o.poles.iter().filter(|p| p.kind == PoleKind::Support && gap(p.pos) < 1.0).count(), 1);
+    let tile = w.plan_tile(k);
+    assert_eq!(tile.props.iter().filter(|p| is_lamp(p.model) && gap(p.pos) < 3.0).count(), 1);
+    assert!(tile.props.iter().any(|p| p.model == Model::LampCobra && p.pos == std.pos));
+    assert_eq!(tile.lights.iter().filter(|light| light.base == std.pos).count(), 1);
 }

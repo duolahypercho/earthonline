@@ -15,6 +15,9 @@
 //! 3. The traced light fills it: a coarse volume (lumen_haze.wgsl `lhz_light`) reads the two grids
 //!    round the eye that hold the light of the gather's hit cells and the sky (sky_visibility.rs).
 //!    A tunnel's haze is as dark as the tunnel, a red wall's is red. No ray is cast for it.
+//!    A cell speaks for a point only if it sees it (sky_visibility/walls.wgsl: a plane a direction,
+//!    kept from the fill's own rays; lab toggle `lumen_haze_walls`), so a street's light does not
+//!    stand in a closed room.
 //! 4. Lamps, signals and headlights light it as they light the fog, in the wider lobe of haze.
 //!
 //! The grids need `--one-light-cache` with `--bounce-by-ray` and `--light-field`; without them, and in
@@ -26,7 +29,9 @@
 //! frame's numbers are the same as without.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+
+pub(crate) mod beams; // the sun's beams in the near air
 
 pub const SWITCHES: [&str; 2] = ["--lumen-haze", "--no-lumen-haze"];
 
@@ -66,10 +71,31 @@ pub(crate) fn wanted() -> bool {
     launched() && crate::lab::toggle_bool("lumen_haze", true)
 }
 
+/// The visual range (km, the bits) of this spell's mist, 0 when the weather is not the marine
+/// layer's: `weather`, each frame.
+static MIST_KM: AtomicU32 = AtomicU32::new(0);
+
+/// The weather the frame is drawn in (sky.rs): in the marine layer the mist takes this spell's range.
+pub(crate) fn weather(w: &eo_sky::WeatherState, seed: u32) {
+    let km = if w.kind == eo_sky::Kind::Marine { eo_sky::weather::mist_spell_range_km(seed, w.clock_s) } else { 0.0 };
+    MIST_KM.store((km as f32).to_bits(), Ordering::Relaxed);
+}
+
+/// The mist's visual range in force (km): lab toggle `lumen_haze_range` (in 100 m) pins it for
+/// pictures; 0 when neither it nor the weather says.
+fn mist_km() -> f32 {
+    match crate::lab::toggle_u32("lumen_haze_range", 0) {
+        0 => f32::from_bits(MIST_KM.load(Ordering::Relaxed)),
+        pinned => pinned.min(1000) as f32 / 10.0,
+    }
+}
+
 /// The street haze's extinction (1/m) on a clear day, in mist and in thick mist; the toggle is in per cent.
 fn extinction() -> [f32; 3] {
     let k = crate::lab::toggle_u32("lumen_haze_density", 100).min(2000) as f32 / 100.0;
-    [eo_sky::lit_fog::STREET_HAZE_EXT_PER_KM, eo_sky::lit_fog::MIST_EXT_PER_KM, eo_sky::lit_fog::THICK_MIST_EXT_PER_KM].map(|e| e as f32 * 1e-3 * k)
+    let km = mist_km();
+    let thick = if km > 0.0 { eo_sky::lit_fog::mist_ext_per_km(f64::from(km)) } else { eo_sky::lit_fog::THICK_MIST_EXT_PER_KM };
+    [eo_sky::lit_fog::STREET_HAZE_EXT_PER_KM, eo_sky::lit_fog::MIST_EXT_PER_KM, thick].map(|e| e as f32 * 1e-3 * k)
 }
 
 /// The grids were filled in the frame being recorded.
@@ -89,6 +115,7 @@ pub fn status() -> serde_json::Value {
     serde_json::json!({
         "on": wanted(),
         "street_haze_per_km": extinction().map(|e| e * 1e3), // a clear day's, mist's, thick mist's
+        "mist_range_km": mist_km(), // this spell's in the marine layer (0: not mist weather)
         "frames": FRAMES.load(Ordering::Relaxed),
         "frames_without_grids": WITHOUT.load(Ordering::Relaxed),
         "needs": "--one-light-cache with --bounce-by-ray and --light-field",
@@ -111,7 +138,7 @@ fn params() -> &'static str {
 pub(crate) fn light_source() -> String {
     crate::rt_scene::module_source(&format!(
         "{}\nconst LHZ_FACES_OVER_SPHERE: f32 = {:?};\n{}{}",
-        crate::sky_visibility::read_source(),
+        format!("{}{}", crate::sky_visibility::read_source(), crate::sky_visibility::walls_source()),
         eo_sky::lit_fog::FACES_OVER_SPHERE as f32,
         params(),
         part("// lhz:light\n", Some("// lhz:sky\n")),
@@ -134,7 +161,7 @@ pub(crate) fn fog(mut text: String) -> String {
         "    var in_scat = sun_rgb * (sigma * near_clean);\n",
         "    var in_scat = sun_rgb * (sigma * near_clean);
     if (lhz_on()) {
-        return in_scat + skyu.sun_rad.xyz * (vis_sun * cloud_t * sun_atten * day_sun * ph_sun * LF_ALBEDO * lhz_haze(p));
+        return (in_scat + skyu.sun_rad.xyz * (vis_sun * cloud_t * sun_atten * day_sun * ph_sun * LF_ALBEDO * lhz_haze(p))) * lhz_bm_froxel(vd);
     }
 ",
     );
@@ -155,6 +182,8 @@ pub(crate) fn fog(mut text: String) -> String {
     text.push_str(&format!("\nconst LHZ_G: f32 = {:?};\nconst LHZ_MIST_LAMP_HAZE: f32 = {:?};\nconst LHZ_THIN_LAMP_HAZE: f32 = {:?};\nconst LHZ_NO_THICK_RAIN: f32 = {:?};\n", eo_sky::lit_fog::HAZE_G as f32, eo_sky::lit_fog::MIST_LAMP_HAZE as f32, eo_sky::lit_fog::THIN_MIST_LAMP_HAZE as f32, eo_sky::lit_fog::NO_THICK_MIST_RAIN_MM_H as f32));
     text.push_str(params());
     text.push_str(part("// lhz:fog\n", None));
+    text.push_str(&beams::fog_part());
+    far::fog(&mut text);
     text
 }
 
@@ -183,7 +212,7 @@ pub(crate) fn resolve(text: String) -> String {
         "    let lit = rs_lit_fog(uv, dist, ray) * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0);\n    c = c + lit;\n",
         "    let lhz_air = rs_lit_fog(uv, dist, ray);
     // (the spline's weights add up to 1 but for rounding; the volume's first step under 1 is 0.9995)
-    let lhz_keep = select(lhz_air.a, 1.0, lhz_air.a > 0.9998);
+    var lhz_keep = select(lhz_air.a, 1.0, lhz_air.a > 0.9998);
     var lit = lhz_air.rgb * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0 && lhz_keep >= 1.0);
     if (d <= 0.0 && lhz_keep < 1.0) { lit = rs_lhz_sky(c, lit, lhz_keep); }
     let lhz_bare = c;
@@ -197,10 +226,12 @@ pub(crate) fn resolve(text: String) -> String {
         "let fullres_add = select(c - c_before_fullres, lit, ",
         "let fullres_add = select(lhz_bare * lhz_keep + lit - c_before_fullres * lhz_keep, lit, ",
     );
-    text.replace(
+    let mut text = text.replace(
         "c_cur = max(u_acc / u_w, vec3<f32>(0.0)) + chroma_delta + fullres_add;",
         "c_cur = max(u_acc / u_w, vec3<f32>(0.0)) * lhz_keep + chroma_delta + fullres_add;",
-    )
+    );
+    far::resolve(&mut text);
+    text
 }
 
 // ---- the coarse volume ----
@@ -230,19 +261,22 @@ pub(crate) struct Haze {
     pass: Option<Pass>,
 }
 
+/// `LhzParams`.
+const PARAMS_BYTES: u64 = 32;
+
 /// Half the lit fog's froxels each way.
 pub(crate) fn dims(fog: [u32; 3]) -> [u32; 3] {
     fog.map(|n| n.div_ceil(2))
 }
 
 pub(crate) fn bytes(fog: [u32; 3]) -> u64 {
-    dims(fog).iter().map(|&n| u64::from(n)).product::<u64>() * 8 + 16
+    dims(fog).iter().map(|&n| u64::from(n)).product::<u64>() * 8 + PARAMS_BYTES
 }
 
 impl Haze {
     pub fn new(d: &wgpu::Device, sky: &wgpu::Buffer, fog: [u32; 3]) -> Self {
         let dims = dims(fog);
-        let params = d.create_buffer(&wgpu::BufferDescriptor { label: Some("lumen-haze"), size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let params = d.create_buffer(&wgpu::BufferDescriptor { label: Some("lumen-haze"), size: PARAMS_BYTES, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let view = d
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("lumen-haze-light"),
@@ -277,10 +311,11 @@ impl Haze {
         Self { dims, params, view, layout, bind, pass: None }
     }
 
-    /// Writes whether the haze is drawn this frame, and makes its pipeline when it first is.
-    pub fn prepare(&mut self, d: &wgpu::Device, queue: &wgpu::Queue, source: Option<Source<'_>>) {
+    /// Writes whether the haze is drawn this frame, and with which parts (`beams`: its near sun
+    /// light by beams.rs), and makes its pipeline when it first is.
+    pub fn prepare(&mut self, d: &wgpu::Device, queue: &wgpu::Queue, source: Option<Source<'_>>, beams: bool) {
         if let Some(s) = source {
-            let layouts = (s.scene.bind_group_layout().clone(), s.grids.read_layout.clone());
+            let layouts = (s.scene.bind_group_layout().clone(), s.grids.walls.as_ref().expect("made with the switch").layout.clone());
             if self.pass.as_ref().is_none_or(|p| p.made_for != layouts) {
                 let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("lumen_haze.wgsl"), source: wgpu::ShaderSource::Wgsl(light_source().into()) });
                 let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -293,7 +328,11 @@ impl Haze {
             }
         }
         let [clear, mist, thick] = extinction();
-        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[f32::from(u8::from(source.is_some())), clear, mist, thick]));
+        let on = |b: bool| if b && source.is_some() { 1.0 } else { 0.0 };
+        let part = |toggle| on(crate::lab::toggle_bool(toggle, true));
+        // LhzParams: whether it is drawn and its extinctions, then its parts
+        let parts = [on(beams), part("lumen_haze_far"), part("lumen_haze_walls"), 0.0];
+        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[[on(true), clear, mist, thick], parts]));
     }
 
     /// Fills the volume; the caller's pass then draws the fog that reads it.
@@ -302,7 +341,7 @@ impl Haze {
         pass.set_pipeline(&p.pipe);
         pass.set_bind_group(0, s.scene.bind_group(), &[]);
         pass.set_bind_group(1, &self.bind, &[]);
-        pass.set_bind_group(2, &s.grids.read_bind, &[]);
+        pass.set_bind_group(2, &s.grids.walls.as_ref().expect("made with the switch").bind, &[]);
         let [x, y, z] = self.dims.map(|n| n.div_ceil(4));
         pass.dispatch_workgroups(x, y, z);
     }
@@ -319,5 +358,12 @@ pub(crate) fn source<'a>(scene: Option<&'a crate::rt_scene::RtScene>, grids: Opt
     source
 }
 
+mod far;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_beams;
+#[cfg(test)]
+mod tests_far;
+#[cfg(test)]
+mod tests_rooms;

@@ -947,7 +947,9 @@ impl RtReflect {
                     pass.set_bind_group(1, &st.frame_bgs[frame_bg_idx].1, &[]);
                 }
                 let span = if self.adaptive_glass { 16 } else { 8 };
-                let full_groups = (size_full.0.div_ceil(span), size_full.1.div_ceil(span));
+                // (`--whole-panes`) the shared blocks move up to a pixel back over the picture's edge
+                let over = u32::from(crate::whole_panes::on());
+                let full_groups = ((size_full.0 + over).div_ceil(span), (size_full.1 + over).div_ceil(span));
                 pass.set_pipeline(any_hit.map_or(&self.trace_glass, |a| &a[1]));
                 pass.set_bind_group(2, gbg, &[]);
                 if let Some(cache) = &self.bounce_cache { pass.set_bind_group(3, cache, &[]); }
@@ -1184,7 +1186,9 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
         let shader = crate::look::with_shader_features(f, || crate::look::sf_select(crate::wgsl!("rt_reflect.wgsl")));
         let start = shader.find("fn rr_share_glass(").unwrap();
         let end = shader.find("fn rr_glass_mirror(").unwrap();
+        let base = shader.find("// The lower corner of a 2 x 2 block").unwrap()..shader.find("@compute @workgroup_size(8, 8)\nfn rr_trace_glass(").unwrap();
         let body = shader[start..end]
+            .replace(&shader[base], "")
             .replace("@compute @workgroup_size(8, 8)", "")
             .replace("@builtin(global_invocation_id) ", "")
             .replace("textureLoad(rr_gb_n, ", "normal(")
@@ -1214,6 +1218,7 @@ fn normal(p: vec2i, mip: i32) -> vec4f {
 fn response(p: vec2i, mip: i32) -> vec4f {
     return vec4f(select(1., 0., which == 6u && all(p == vec2i(1))));
 }
+fn rr_share_base(g: vec2u) -> vec2i { return vec2i(g * 2u); }
 fn rr_glass_mirror(n: vec4f, c: vec4f, g: vec4f, d: vec4f, z: f32) -> vec4f {
     rays += 1.;
     return vec4f(c.xyz, 10.);

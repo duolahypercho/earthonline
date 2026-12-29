@@ -3,7 +3,7 @@
 //! (eo-assets `material_record`, contract 6).
 //!
 //! - `car/finish/<name>`, the reference library's 164 instances, and
-//!   `car/finish-extra/<name>`, five more: what the roles bind (`SLOTS` maps each
+//!   `car/finish-extra/<name>`, seven more: what the roles bind (`SLOTS` maps each
 //!   role to its default one). Colour (sRGB), roughness and metalness, and the detail
 //!   by master: a paint's `finish` (1 metallic, 2 gloss, 3 pearl, 4 satin), glass and
 //!   tint `absorption`, a rotor's `rings`, opaque `grain`, textile `weave`, emissive and
@@ -220,8 +220,16 @@ fn instance(r: &Record) -> Result<Instance> {
     let name = r.id.rsplit('/').next().filter(|n| !n.is_empty()).ok_or_else(|| anyhow!("no name"))?;
     let detail = detail_name(m);
     for key in r.params.keys() {
-        ensure!(["color", "roughness", "metalness", detail].contains(&key.as_str()), "a {} finish has color, roughness, metalness and {detail}, not {key}", r.master);
+        let surface = key == "surface" && m != Master::Paint;
+        ensure!(surface || ["color", "roughness", "metalness", detail].contains(&key.as_str()), "a {} finish has color, roughness, metalness and {detail}, not {key}", r.master);
     }
+    let surface = match r.params.get("surface") {
+        None => "",
+        Some(p) => match &p.value {
+            eo_assets::material_record::Value::Text(t) if super::surfaces::NAMES.contains(&t.as_str()) => leak(t),
+            v => bail!("surface {v:?}: one of {}", super::surfaces::NAMES.join(", ")),
+        },
+    };
     ensure!(r.wet.is_empty() && r.age.is_empty(), "a finish's wet and age are its master's (car/master/{})", r.master);
     let detail = if m == Master::Paint {
         let f = r.param("finish")?.number()?;
@@ -237,6 +245,7 @@ fn instance(r: &Record) -> Result<Instance> {
         roughness: percent(r, "roughness", 100.0)?,
         metalness: percent(r, "metalness", 100.0)?,
         detail,
+        surface,
     })
 }
 
