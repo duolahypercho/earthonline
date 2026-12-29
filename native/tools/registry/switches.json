@@ -48,6 +48,7 @@
      "baker-surf": true,
      "bank-casters": false,
      "bare-ground": true,
+     "basin-chop": true,
      "basin-contact": false,
      "basin-plants": false,
      "bathymetry": true,
@@ -75,12 +76,14 @@
      "bloom-karis": false,
      "bluff-plants": false,
      "bluff-relief": false,
+     "bluff-rock": true,
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": false,
      "boat-motion": true,
      "boats": true,
      "botanical-box": false,
+     "boulder-surf": true,
      "bounce-by-ray": false,
      "bounce-color": false,
      "bounded-draws": false,
@@ -192,6 +195,7 @@
      "clean-puddles": false,
      "clear-sky-state": true,
      "clear-water": false,
+     "cliff-dressing": true,
      "cliff-rock-cover": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
@@ -272,6 +276,7 @@
      "dome-yield": true,
      "drawn-ground-plane": false,
      "dry-ground": false,
+     "dry-hulls": true,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": false,
@@ -324,6 +329,7 @@
      "floating-docks": true,
      "flora": true,
      "flora-flowers": true,
+     "flora2": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -375,6 +381,7 @@
      "gg3": true,
      "gg3-bridge": true,
      "gg3-colour": true,
+     "gg3-rock": true,
      "gg3-vegetation": true,
      "gg3-water": true,
      "gi-color-bleed": false,
@@ -449,8 +456,10 @@
      "highway-rock-clearance": false,
      "hill-cover": false,
      "hill-relief": false,
+     "hill-rock": true,
      "history-sharp": false,
      "history-uncover": false,
+     "hit-cache-regions": false,
      "home-evenings": false,
      "house-blender-bedroom": false,
      "house-cycles-pbr": false,
@@ -521,6 +530,8 @@
      "kit-scan-gaps": false,
      "kit-split-materials": false,
      "kit-wall-datum": false,
+     "knoll-ground": true,
+     "knoll-relief": true,
      "lab-smoke": false,
      "lake-gusts": true,
      "lamp-bounce": false,
@@ -610,6 +621,7 @@
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": false,
+     "lumen-adaptive-probes": false,
      "lumen-fallback-list": false,
      "lumen-haze": false,
      "lumen-hit-cache": false,
@@ -900,7 +912,9 @@
      "refit-moved-ray-vertices": false,
      "refit-ray-bodies": false,
      "refit-ray-scene": false,
+     "reflect-hit-cache": false,
      "reflect-read-only": false,
+     "reflect-waves": false,
      "reflected-city": false,
      "reflection-response": false,
      "resident-variants": false,
@@ -914,6 +928,9 @@
      "road-age": false,
      "road-dust": false,
      "road-seams": true,
+     "rock-geology": true,
+     "rock-variety": false,
+     "rocky-reef": false,
      "roof-bitumen": false,
      "roof-colours": true,
      "roof-contrast": true,
@@ -965,6 +982,8 @@
      "rt-wind-leaf-shadows": false,
      "runs-from-sills": false,
      "scan-colour": false,
+     "scan-riprap": true,
+     "scan-rocks": true,
      "scattered-undersides": false,
      "scene-light-capture": false,
      "scene-tonemap": false,
@@ -975,6 +994,8 @@
      "scrub-mounds": true,
      "scrub-species": true,
      "sea-clarity": false,
+     "sea-ease": true,
+     "sea-exact-height": true,
      "sea-near-fine": false,
      "sea-patches": false,
      "sealed-rooms": false,
@@ -1094,6 +1115,7 @@
      "sun-spectrum2": true,
      "supermarket": false,
      "surf-break": true,
+     "surf-rocks": true,
      "surf-strip": false,
      "surface-relief": false,
      "surface-start": false,
@@ -1210,7 +1232,10 @@
      "water-detail": false,
      "water-exposure": true,
      "water-far-calm": true,
+     "water-foam-lace": true,
+     "water-foam-lit": true,
      "water-gi": false,
+     "water-glint": true,
      "water-lean": false,
      "water-life": false,
      "water-line": false,
@@ -1551,6 +1576,7 @@
      "baker-surf": true,
      "bank-casters": false,
      "bare-ground": true,
+     "basin-chop": true,
      "basin-contact": true,
      "basin-plants": true,
      "bathymetry": true,
@@ -1580,12 +1606,14 @@
      "bloom-karis": true,
      "bluff-plants": false,
      "bluff-relief": false,
+     "bluff-rock": true,
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
      "boat-motion": true,
      "boats": true,
      "botanical-box": true,
+     "boulder-surf": true,
      "bounce-by-ray": true,
      "bounce-color": false,
      "bounded-draws": false,
@@ -1699,6 +1727,7 @@
      "clean-puddles": false,
      "clear-sky-state": true,
      "clear-water": false,
+     "cliff-dressing": true,
      "cliff-rock-cover": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
@@ -1781,6 +1810,7 @@
      "dome-yield": true,
      "drawn-ground-plane": true,
      "dry-ground": false,
+     "dry-hulls": true,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": true,
@@ -1836,6 +1866,7 @@
      "floating-docks": true,
      "flora": true,
      "flora-flowers": true,
+     "flora2": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -1887,6 +1918,7 @@
      "gg3": true,
      "gg3-bridge": true,
      "gg3-colour": true,
+     "gg3-rock": true,
      "gg3-vegetation": true,
      "gg3-water": true,
      "gi-color-bleed": false,
@@ -1963,8 +1995,10 @@
      "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
+     "hill-rock": true,
      "history-sharp": false,
      "history-uncover": true,
+     "hit-cache-regions": false,
      "home-evenings": false,
      "house-blender-bedroom": false,
      "house-cycles-pbr": false,
@@ -2036,6 +2070,8 @@
      "kit-scan-gaps": false,
      "kit-split-materials": false,
      "kit-wall-datum": true,
+     "knoll-ground": true,
+     "knoll-relief": true,
      "lab-smoke": false,
      "lake-gusts": true,
      "lamp-bounce": true,
@@ -2126,6 +2162,7 @@
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": true,
+     "lumen-adaptive-probes": false,
      "lumen-fallback-list": true,
      "lumen-haze": true,
      "lumen-hit-cache": false,
@@ -2436,7 +2473,9 @@
      "refit-moved-ray-vertices": true,
      "refit-ray-bodies": true,
      "refit-ray-scene": true,
+     "reflect-hit-cache": false,
      "reflect-read-only": true,
+     "reflect-waves": false,
      "reflected-city": true,
      "reflection-response": false,
      "resident-variants": false,
@@ -2451,6 +2490,9 @@
      "road-dust": false,
      "road-seams": true,
      "road-wear": true,
+     "rock-geology": true,
+     "rock-variety": false,
+     "rocky-reef": true,
      "roof-bitumen": false,
      "roof-colours": true,
      "roof-contrast": true,
@@ -2503,6 +2545,8 @@
      "rt-wind-leaf-shadows": true,
      "runs-from-sills": true,
      "scan-colour": false,
+     "scan-riprap": true,
+     "scan-rocks": true,
      "scattered-undersides": false,
      "scene-light-capture": true,
      "scene-tonemap": false,
@@ -2513,6 +2557,8 @@
      "scrub-mounds": true,
      "scrub-species": true,
      "sea-clarity": false,
+     "sea-ease": true,
+     "sea-exact-height": true,
      "sea-near-fine": true,
      "sea-patches": false,
      "sealed-rooms": true,
@@ -2638,6 +2684,7 @@
      "sun-spectrum2": true,
      "supermarket": true,
      "surf-break": true,
+     "surf-rocks": true,
      "surf-strip": false,
      "surface-relief": true,
      "surface-start": false,
@@ -2759,7 +2806,10 @@
      "water-detail": true,
      "water-exposure": true,
      "water-far-calm": true,
+     "water-foam-lace": true,
+     "water-foam-lit": true,
      "water-gi": true,
+     "water-glint": true,
      "water-lean": true,
      "water-life": false,
      "water-line": false,
@@ -2867,6 +2917,7 @@
      "baker-surf": true,
      "bank-casters": false,
      "bare-ground": true,
+     "basin-chop": true,
      "basin-contact": false,
      "basin-plants": false,
      "bathymetry": true,
@@ -2894,12 +2945,14 @@
      "bloom-karis": false,
      "bluff-plants": false,
      "bluff-relief": false,
+     "bluff-rock": true,
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": false,
      "boat-motion": true,
      "boats": true,
      "botanical-box": false,
+     "boulder-surf": true,
      "bounce-by-ray": false,
      "bounce-color": false,
      "bounded-draws": false,
@@ -3011,6 +3064,7 @@
      "clean-puddles": false,
      "clear-sky-state": true,
      "clear-water": false,
+     "cliff-dressing": true,
      "cliff-rock-cover": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
@@ -3091,6 +3145,7 @@
      "dome-yield": true,
      "drawn-ground-plane": false,
      "dry-ground": false,
+     "dry-hulls": true,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": false,
@@ -3143,6 +3198,7 @@
      "floating-docks": true,
      "flora": true,
      "flora-flowers": true,
+     "flora2": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -3194,6 +3250,7 @@
      "gg3": true,
      "gg3-bridge": true,
      "gg3-colour": true,
+     "gg3-rock": true,
      "gg3-vegetation": true,
      "gg3-water": true,
      "gi-color-bleed": false,
@@ -3268,8 +3325,10 @@
      "highway-rock-clearance": false,
      "hill-cover": false,
      "hill-relief": false,
+     "hill-rock": true,
      "history-sharp": false,
      "history-uncover": true,
+     "hit-cache-regions": false,
      "home-evenings": false,
      "house-blender-bedroom": false,
      "house-cycles-pbr": false,
@@ -3340,6 +3399,8 @@
      "kit-scan-gaps": false,
      "kit-split-materials": false,
      "kit-wall-datum": false,
+     "knoll-ground": true,
+     "knoll-relief": true,
      "lab-smoke": false,
      "lake-gusts": true,
      "lamp-bounce": false,
@@ -3429,6 +3490,7 @@
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": false,
+     "lumen-adaptive-probes": false,
      "lumen-fallback-list": false,
      "lumen-haze": false,
      "lumen-hit-cache": false,
@@ -3719,7 +3781,9 @@
      "refit-moved-ray-vertices": false,
      "refit-ray-bodies": false,
      "refit-ray-scene": false,
+     "reflect-hit-cache": false,
      "reflect-read-only": false,
+     "reflect-waves": false,
      "reflected-city": false,
      "reflection-response": false,
      "resident-variants": false,
@@ -3733,6 +3797,9 @@
      "road-age": false,
      "road-dust": false,
      "road-seams": true,
+     "rock-geology": true,
+     "rock-variety": false,
+     "rocky-reef": false,
      "roof-bitumen": false,
      "roof-colours": true,
      "roof-contrast": true,
@@ -3784,6 +3851,8 @@
      "rt-wind-leaf-shadows": false,
      "runs-from-sills": false,
      "scan-colour": false,
+     "scan-riprap": true,
+     "scan-rocks": true,
      "scattered-undersides": false,
      "scene-light-capture": false,
      "scene-tonemap": false,
@@ -3794,6 +3863,8 @@
      "scrub-mounds": true,
      "scrub-species": true,
      "sea-clarity": false,
+     "sea-ease": true,
+     "sea-exact-height": true,
      "sea-near-fine": false,
      "sea-patches": false,
      "sealed-rooms": false,
@@ -3913,6 +3984,7 @@
      "sun-spectrum2": true,
      "supermarket": false,
      "surf-break": true,
+     "surf-rocks": true,
      "surf-strip": false,
      "surface-relief": false,
      "surface-start": false,
@@ -4029,7 +4101,10 @@
      "water-detail": false,
      "water-exposure": true,
      "water-far-calm": true,
+     "water-foam-lace": true,
+     "water-foam-lit": true,
      "water-gi": false,
+     "water-glint": true,
      "water-lean": false,
      "water-life": false,
      "water-line": false,
@@ -4377,6 +4452,7 @@
      "baker-surf": true,
      "bank-casters": false,
      "bare-ground": true,
+     "basin-chop": true,
      "basin-contact": true,
      "basin-plants": true,
      "bathymetry": true,
@@ -4406,12 +4482,14 @@
      "bloom-karis": true,
      "bluff-plants": false,
      "bluff-relief": false,
+     "bluff-rock": true,
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
      "boat-motion": true,
      "boats": true,
      "botanical-box": true,
+     "boulder-surf": true,
      "bounce-by-ray": true,
      "bounce-color": false,
      "bounded-draws": false,
@@ -4527,6 +4605,7 @@
      "clear-sky-state": true,
      "clear-starter-parking": false,
      "clear-water": false,
+     "cliff-dressing": true,
      "cliff-rock-cover": true,
      "close-camera": true,
      "cloud-depth-haze": false,
@@ -4614,6 +4693,7 @@
      "drive-boat": false,
      "drive-golden-gate": false,
      "dry-ground": false,
+     "dry-hulls": true,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": true,
@@ -4669,6 +4749,7 @@
      "floating-docks": true,
      "flora": true,
      "flora-flowers": true,
+     "flora2": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -4720,6 +4801,7 @@
      "gg3": true,
      "gg3-bridge": true,
      "gg3-colour": true,
+     "gg3-rock": true,
      "gg3-vegetation": true,
      "gg3-water": true,
      "gi-color-bleed": false,
@@ -4797,8 +4879,10 @@
      "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
+     "hill-rock": true,
      "history-sharp": false,
      "history-uncover": true,
+     "hit-cache-regions": false,
      "home-evenings": false,
      "house-blender-bedroom": false,
      "house-cycles-pbr": false,
@@ -4870,6 +4954,8 @@
      "kit-scan-gaps": false,
      "kit-split-materials": false,
      "kit-wall-datum": true,
+     "knoll-ground": true,
+     "knoll-relief": true,
      "lab-smoke": false,
      "lake-gusts": true,
      "lamp-bounce": true,
@@ -4960,6 +5046,7 @@
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": true,
+     "lumen-adaptive-probes": false,
      "lumen-fallback-list": true,
      "lumen-haze": true,
      "lumen-hit-cache": false,
@@ -5276,7 +5363,9 @@
      "refit-moved-ray-vertices": true,
      "refit-ray-bodies": true,
      "refit-ray-scene": true,
+     "reflect-hit-cache": false,
      "reflect-read-only": true,
+     "reflect-waves": false,
      "reflected-city": true,
      "reflection-response": false,
      "resident-variants": false,
@@ -5291,6 +5380,9 @@
      "road-dust": false,
      "road-seams": true,
      "road-wear": true,
+     "rock-geology": true,
+     "rock-variety": false,
+     "rocky-reef": true,
      "roof-bitumen": false,
      "roof-colours": true,
      "roof-contrast": true,
@@ -5343,6 +5435,8 @@
      "rt-wind-leaf-shadows": true,
      "runs-from-sills": true,
      "scan-colour": false,
+     "scan-riprap": true,
+     "scan-rocks": true,
      "scattered-undersides": false,
      "scene-light-capture": true,
      "scene-tonemap": false,
@@ -5353,6 +5447,8 @@
      "scrub-mounds": true,
      "scrub-species": true,
      "sea-clarity": false,
+     "sea-ease": true,
+     "sea-exact-height": true,
      "sea-near-fine": true,
      "sea-patches": false,
      "sealed-rooms": true,
@@ -5479,6 +5575,7 @@
      "sun-spectrum2": true,
      "supermarket": true,
      "surf-break": true,
+     "surf-rocks": true,
      "surf-strip": false,
      "surface-relief": true,
      "surface-start": false,
@@ -5606,8 +5703,11 @@
      "water-detail": true,
      "water-exposure": true,
      "water-far-calm": true,
+     "water-foam-lace": true,
+     "water-foam-lit": true,
      "water-forces": true,
      "water-gi": true,
+     "water-glint": true,
      "water-lean": true,
      "water-life": true,
      "water-line": false,
@@ -5958,6 +6058,7 @@
      "baker-surf": true,
      "bank-casters": false,
      "bare-ground": true,
+     "basin-chop": true,
      "basin-contact": true,
      "basin-plants": true,
      "bathymetry": true,
@@ -5987,12 +6088,14 @@
      "bloom-karis": true,
      "bluff-plants": false,
      "bluff-relief": false,
+     "bluff-rock": true,
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
      "boat-motion": true,
      "boats": true,
      "botanical-box": true,
+     "boulder-surf": true,
      "bounce-by-ray": true,
      "bounce-color": false,
      "bounded-draws": false,
@@ -6108,6 +6211,7 @@
      "clear-sky-state": true,
      "clear-starter-parking": false,
      "clear-water": false,
+     "cliff-dressing": true,
      "cliff-rock-cover": true,
      "close-camera": true,
      "cloud-depth-haze": false,
@@ -6195,6 +6299,7 @@
      "drive-boat": false,
      "drive-golden-gate": false,
      "dry-ground": false,
+     "dry-hulls": true,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": true,
@@ -6250,6 +6355,7 @@
      "floating-docks": true,
      "flora": true,
      "flora-flowers": true,
+     "flora2": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -6301,6 +6407,7 @@
      "gg3": true,
      "gg3-bridge": true,
      "gg3-colour": true,
+     "gg3-rock": true,
      "gg3-vegetation": true,
      "gg3-water": true,
      "gi-color-bleed": false,
@@ -6378,8 +6485,10 @@
      "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
+     "hill-rock": true,
      "history-sharp": false,
      "history-uncover": true,
+     "hit-cache-regions": false,
      "home-evenings": false,
      "house-blender-bedroom": false,
      "house-cycles-pbr": false,
@@ -6451,6 +6560,8 @@
      "kit-scan-gaps": false,
      "kit-split-materials": false,
      "kit-wall-datum": true,
+     "knoll-ground": true,
+     "knoll-relief": true,
      "lab-smoke": false,
      "lake-gusts": true,
      "lamp-bounce": true,
@@ -6541,6 +6652,7 @@
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": true,
+     "lumen-adaptive-probes": false,
      "lumen-fallback-list": true,
      "lumen-haze": true,
      "lumen-hit-cache": false,
@@ -6857,7 +6969,9 @@
      "refit-moved-ray-vertices": true,
      "refit-ray-bodies": true,
      "refit-ray-scene": true,
+     "reflect-hit-cache": false,
      "reflect-read-only": true,
+     "reflect-waves": false,
      "reflected-city": true,
      "reflection-response": false,
      "resident-variants": false,
@@ -6872,6 +6986,9 @@
      "road-dust": false,
      "road-seams": true,
      "road-wear": true,
+     "rock-geology": true,
+     "rock-variety": false,
+     "rocky-reef": true,
      "roof-bitumen": false,
      "roof-colours": true,
      "roof-contrast": true,
@@ -6924,6 +7041,8 @@
      "rt-wind-leaf-shadows": true,
      "runs-from-sills": true,
      "scan-colour": false,
+     "scan-riprap": true,
+     "scan-rocks": true,
      "scattered-undersides": false,
      "scene-light-capture": true,
      "scene-tonemap": false,
@@ -6934,6 +7053,8 @@
      "scrub-mounds": true,
      "scrub-species": true,
      "sea-clarity": false,
+     "sea-ease": true,
+     "sea-exact-height": true,
      "sea-near-fine": true,
      "sea-patches": false,
      "sealed-rooms": true,
@@ -7060,6 +7181,7 @@
      "sun-spectrum2": true,
      "supermarket": true,
      "surf-break": true,
+     "surf-rocks": true,
      "surf-strip": false,
      "surface-relief": true,
      "surface-start": false,
@@ -7187,8 +7309,11 @@
      "water-detail": true,
      "water-exposure": true,
      "water-far-calm": true,
+     "water-foam-lace": true,
+     "water-foam-lit": true,
      "water-forces": true,
      "water-gi": true,
+     "water-glint": true,
      "water-lean": true,
      "water-life": true,
      "water-line": false,
@@ -7377,6 +7502,7 @@
      "baker-surf": true,
      "bank-casters": false,
      "bare-ground": true,
+     "basin-chop": true,
      "basin-contact": true,
      "basin-plants": true,
      "bathymetry": true,
@@ -7406,12 +7532,14 @@
      "bloom-karis": true,
      "bluff-plants": false,
      "bluff-relief": false,
+     "bluff-rock": true,
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
      "boat-motion": true,
      "boats": true,
      "botanical-box": true,
+     "boulder-surf": true,
      "bounce-by-ray": false,
      "bounce-color": false,
      "bounded-draws": false,
@@ -7527,6 +7655,7 @@
      "clear-sky-state": true,
      "clear-starter-parking": false,
      "clear-water": false,
+     "cliff-dressing": true,
      "cliff-rock-cover": true,
      "close-camera": true,
      "cloud-depth-haze": false,
@@ -7614,6 +7743,7 @@
      "drive-boat": false,
      "drive-golden-gate": false,
      "dry-ground": false,
+     "dry-hulls": true,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": false,
@@ -7669,6 +7799,7 @@
      "floating-docks": true,
      "flora": true,
      "flora-flowers": true,
+     "flora2": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -7720,6 +7851,7 @@
      "gg3": true,
      "gg3-bridge": true,
      "gg3-colour": true,
+     "gg3-rock": true,
      "gg3-vegetation": true,
      "gg3-water": true,
      "gi-color-bleed": false,
@@ -7797,8 +7929,10 @@
      "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
+     "hill-rock": true,
      "history-sharp": false,
      "history-uncover": true,
+     "hit-cache-regions": false,
      "home-evenings": false,
      "house-blender-bedroom": false,
      "house-cycles-pbr": false,
@@ -7870,6 +8004,8 @@
      "kit-scan-gaps": false,
      "kit-split-materials": false,
      "kit-wall-datum": false,
+     "knoll-ground": true,
+     "knoll-relief": true,
      "lab-smoke": false,
      "lake-gusts": true,
      "lamp-bounce": true,
@@ -7960,6 +8096,7 @@
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": false,
+     "lumen-adaptive-probes": false,
      "lumen-fallback-list": false,
      "lumen-haze": false,
      "lumen-hit-cache": false,
@@ -8276,7 +8413,9 @@
      "refit-moved-ray-vertices": false,
      "refit-ray-bodies": false,
      "refit-ray-scene": false,
+     "reflect-hit-cache": false,
      "reflect-read-only": false,
+     "reflect-waves": false,
      "reflected-city": true,
      "reflection-response": false,
      "resident-variants": false,
@@ -8291,6 +8430,9 @@
      "road-dust": false,
      "road-seams": true,
      "road-wear": true,
+     "rock-geology": true,
+     "rock-variety": false,
+     "rocky-reef": true,
      "roof-bitumen": false,
      "roof-colours": true,
      "roof-contrast": true,
@@ -8343,6 +8485,8 @@
      "rt-wind-leaf-shadows": false,
      "runs-from-sills": false,
      "scan-colour": false,
+     "scan-riprap": true,
+     "scan-rocks": true,
      "scattered-undersides": false,
      "scene-light-capture": false,
      "scene-tonemap": false,
@@ -8353,6 +8497,8 @@
      "scrub-mounds": true,
      "scrub-species": true,
      "sea-clarity": false,
+     "sea-ease": true,
+     "sea-exact-height": true,
      "sea-near-fine": false,
      "sea-patches": false,
      "sealed-rooms": true,
@@ -8479,6 +8625,7 @@
      "sun-spectrum2": true,
      "supermarket": true,
      "surf-break": true,
+     "surf-rocks": true,
      "surf-strip": false,
      "surface-relief": true,
      "surface-start": false,
@@ -8606,8 +8753,11 @@
      "water-detail": false,
      "water-exposure": true,
      "water-far-calm": true,
+     "water-foam-lace": true,
+     "water-foam-lit": true,
      "water-forces": true,
      "water-gi": false,
+     "water-glint": true,
      "water-lean": false,
      "water-life": true,
      "water-line": false,
@@ -8796,6 +8946,7 @@
      "baker-surf": true,
      "bank-casters": false,
      "bare-ground": true,
+     "basin-chop": true,
      "basin-contact": true,
      "basin-plants": true,
      "bathymetry": true,
@@ -8825,12 +8976,14 @@
      "bloom-karis": true,
      "bluff-plants": false,
      "bluff-relief": false,
+     "bluff-rock": true,
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
      "boat-motion": true,
      "boats": true,
      "botanical-box": true,
+     "boulder-surf": true,
      "bounce-by-ray": false,
      "bounce-color": false,
      "bounded-draws": false,
@@ -8946,6 +9099,7 @@
      "clear-sky-state": true,
      "clear-starter-parking": false,
      "clear-water": false,
+     "cliff-dressing": true,
      "cliff-rock-cover": true,
      "close-camera": true,
      "cloud-depth-haze": false,
@@ -9033,6 +9187,7 @@
      "drive-boat": false,
      "drive-golden-gate": false,
      "dry-ground": false,
+     "dry-hulls": true,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": false,
@@ -9088,6 +9243,7 @@
      "floating-docks": true,
      "flora": true,
      "flora-flowers": true,
+     "flora2": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -9139,6 +9295,7 @@
      "gg3": true,
      "gg3-bridge": true,
      "gg3-colour": true,
+     "gg3-rock": true,
      "gg3-vegetation": true,
      "gg3-water": true,
      "gi-color-bleed": false,
@@ -9216,8 +9373,10 @@
      "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
+     "hill-rock": true,
      "history-sharp": false,
      "history-uncover": true,
+     "hit-cache-regions": false,
      "home-evenings": false,
      "house-blender-bedroom": false,
      "house-cycles-pbr": false,
@@ -9289,6 +9448,8 @@
      "kit-scan-gaps": false,
      "kit-split-materials": false,
      "kit-wall-datum": false,
+     "knoll-ground": true,
+     "knoll-relief": true,
      "lab-smoke": false,
      "lake-gusts": true,
      "lamp-bounce": true,
@@ -9379,6 +9540,7 @@
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": false,
+     "lumen-adaptive-probes": false,
      "lumen-fallback-list": false,
      "lumen-haze": false,
      "lumen-hit-cache": false,
@@ -9695,7 +9857,9 @@
      "refit-moved-ray-vertices": false,
      "refit-ray-bodies": false,
      "refit-ray-scene": false,
+     "reflect-hit-cache": false,
      "reflect-read-only": false,
+     "reflect-waves": false,
      "reflected-city": true,
      "reflection-response": false,
      "resident-variants": false,
@@ -9710,6 +9874,9 @@
      "road-dust": false,
      "road-seams": true,
      "road-wear": true,
+     "rock-geology": true,
+     "rock-variety": false,
+     "rocky-reef": true,
      "roof-bitumen": false,
      "roof-colours": true,
      "roof-contrast": true,
@@ -9762,6 +9929,8 @@
      "rt-wind-leaf-shadows": false,
      "runs-from-sills": false,
      "scan-colour": false,
+     "scan-riprap": true,
+     "scan-rocks": true,
      "scattered-undersides": false,
      "scene-light-capture": false,
      "scene-tonemap": false,
@@ -9772,6 +9941,8 @@
      "scrub-mounds": true,
      "scrub-species": true,
      "sea-clarity": false,
+     "sea-ease": true,
+     "sea-exact-height": true,
      "sea-near-fine": false,
      "sea-patches": false,
      "sealed-rooms": true,
@@ -9898,6 +10069,7 @@
      "sun-spectrum2": true,
      "supermarket": true,
      "surf-break": true,
+     "surf-rocks": true,
      "surf-strip": false,
      "surface-relief": true,
      "surface-start": false,
@@ -10025,8 +10197,11 @@
      "water-detail": false,
      "water-exposure": true,
      "water-far-calm": true,
+     "water-foam-lace": true,
+     "water-foam-lit": true,
      "water-forces": true,
      "water-gi": false,
+     "water-glint": true,
      "water-lean": false,
      "water-life": true,
      "water-line": false,
@@ -10375,6 +10550,7 @@
      "baker-surf": true,
      "bank-casters": false,
      "bare-ground": true,
+     "basin-chop": true,
      "basin-contact": true,
      "basin-plants": true,
      "bathymetry": true,
@@ -10404,12 +10580,14 @@
      "bloom-karis": true,
      "bluff-plants": false,
      "bluff-relief": false,
+     "bluff-rock": true,
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
      "boat-motion": true,
      "boats": true,
      "botanical-box": true,
+     "boulder-surf": true,
      "bounce-by-ray": true,
      "bounce-color": false,
      "bounded-draws": false,
@@ -10525,6 +10703,7 @@
      "clear-sky-state": true,
      "clear-starter-parking": false,
      "clear-water": false,
+     "cliff-dressing": true,
      "cliff-rock-cover": true,
      "close-camera": true,
      "cloud-depth-haze": false,
@@ -10612,6 +10791,7 @@
      "drive-boat": false,
      "drive-golden-gate": false,
      "dry-ground": false,
+     "dry-hulls": true,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": true,
@@ -10667,6 +10847,7 @@
      "floating-docks": true,
      "flora": true,
      "flora-flowers": true,
+     "flora2": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -10718,6 +10899,7 @@
      "gg3": true,
      "gg3-bridge": true,
      "gg3-colour": true,
+     "gg3-rock": true,
      "gg3-vegetation": true,
      "gg3-water": true,
      "gi-color-bleed": false,
@@ -10795,8 +10977,10 @@
      "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
+     "hill-rock": true,
      "history-sharp": false,
      "history-uncover": true,
+     "hit-cache-regions": false,
      "home-evenings": false,
      "house-blender-bedroom": false,
      "house-cycles-pbr": false,
@@ -10868,6 +11052,8 @@
      "kit-scan-gaps": false,
      "kit-split-materials": false,
      "kit-wall-datum": true,
+     "knoll-ground": true,
+     "knoll-relief": true,
      "lab-smoke": false,
      "lake-gusts": true,
      "lamp-bounce": true,
@@ -10958,6 +11144,7 @@
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": true,
+     "lumen-adaptive-probes": false,
      "lumen-fallback-list": true,
      "lumen-haze": true,
      "lumen-hit-cache": false,
@@ -11274,7 +11461,9 @@
      "refit-moved-ray-vertices": true,
      "refit-ray-bodies": true,
      "refit-ray-scene": true,
+     "reflect-hit-cache": false,
      "reflect-read-only": true,
+     "reflect-waves": false,
      "reflected-city": true,
      "reflection-response": false,
      "resident-variants": false,
@@ -11289,6 +11478,9 @@
      "road-dust": false,
      "road-seams": true,
      "road-wear": true,
+     "rock-geology": true,
+     "rock-variety": false,
+     "rocky-reef": true,
      "roof-bitumen": false,
      "roof-colours": true,
      "roof-contrast": true,
@@ -11341,6 +11533,8 @@
      "rt-wind-leaf-shadows": true,
      "runs-from-sills": true,
      "scan-colour": false,
+     "scan-riprap": true,
+     "scan-rocks": true,
      "scattered-undersides": false,
      "scene-light-capture": true,
      "scene-tonemap": false,
@@ -11351,6 +11545,8 @@
      "scrub-mounds": true,
      "scrub-species": true,
      "sea-clarity": false,
+     "sea-ease": true,
+     "sea-exact-height": true,
      "sea-near-fine": true,
      "sea-patches": false,
      "sealed-rooms": true,
@@ -11477,6 +11673,7 @@
      "sun-spectrum2": true,
      "supermarket": true,
      "surf-break": true,
+     "surf-rocks": true,
      "surf-strip": false,
      "surface-relief": true,
      "surface-start": false,
@@ -11604,8 +11801,11 @@
      "water-detail": true,
      "water-exposure": true,
      "water-far-calm": true,
+     "water-foam-lace": true,
+     "water-foam-lit": true,
      "water-forces": true,
      "water-gi": true,
+     "water-glint": true,
      "water-lean": true,
      "water-life": true,
      "water-line": false,
@@ -11959,6 +12159,7 @@
      "baker-surf": true,
      "bank-casters": false,
      "bare-ground": true,
+     "basin-chop": true,
      "basin-contact": true,
      "basin-plants": true,
      "bathymetry": true,
@@ -11988,12 +12189,14 @@
      "bloom-karis": true,
      "bluff-plants": false,
      "bluff-relief": false,
+     "bluff-rock": true,
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
      "boat-motion": true,
      "boats": true,
      "botanical-box": true,
+     "boulder-surf": true,
      "bounce-by-ray": true,
      "bounce-color": false,
      "bounded-draws": false,
@@ -12109,6 +12312,7 @@
      "clear-sky-state": true,
      "clear-starter-parking": false,
      "clear-water": false,
+     "cliff-dressing": true,
      "cliff-rock-cover": true,
      "close-camera": true,
      "cloud-depth-haze": false,
@@ -12196,6 +12400,7 @@
      "drive-boat": false,
      "drive-golden-gate": false,
      "dry-ground": false,
+     "dry-hulls": true,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": true,
@@ -12251,6 +12456,7 @@
      "floating-docks": true,
      "flora": true,
      "flora-flowers": true,
+     "flora2": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -12302,6 +12508,7 @@
      "gg3": true,
      "gg3-bridge": true,
      "gg3-colour": true,
+     "gg3-rock": true,
      "gg3-vegetation": true,
      "gg3-water": true,
      "gi-color-bleed": false,
@@ -12379,8 +12586,10 @@
      "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
+     "hill-rock": true,
      "history-sharp": false,
      "history-uncover": true,
+     "hit-cache-regions": false,
      "home-evenings": false,
      "house-blender-bedroom": false,
      "house-cycles-pbr": false,
@@ -12452,6 +12661,8 @@
      "kit-scan-gaps": false,
      "kit-split-materials": false,
      "kit-wall-datum": true,
+     "knoll-ground": true,
+     "knoll-relief": true,
      "lab-smoke": false,
      "lake-gusts": true,
      "lamp-bounce": true,
@@ -12542,6 +12753,7 @@
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": true,
+     "lumen-adaptive-probes": false,
      "lumen-fallback-list": true,
      "lumen-haze": true,
      "lumen-hit-cache": false,
@@ -12858,7 +13070,9 @@
      "refit-moved-ray-vertices": true,
      "refit-ray-bodies": true,
      "refit-ray-scene": true,
+     "reflect-hit-cache": false,
      "reflect-read-only": true,
+     "reflect-waves": false,
      "reflected-city": true,
      "reflection-response": false,
      "resident-variants": false,
@@ -12873,6 +13087,9 @@
      "road-dust": false,
      "road-seams": true,
      "road-wear": true,
+     "rock-geology": true,
+     "rock-variety": false,
+     "rocky-reef": true,
      "roof-bitumen": false,
      "roof-colours": true,
      "roof-contrast": true,
@@ -12925,6 +13142,8 @@
      "rt-wind-leaf-shadows": true,
      "runs-from-sills": true,
      "scan-colour": false,
+     "scan-riprap": true,
+     "scan-rocks": true,
      "scattered-undersides": false,
      "scene-light-capture": true,
      "scene-tonemap": false,
@@ -12935,6 +13154,8 @@
      "scrub-mounds": true,
      "scrub-species": true,
      "sea-clarity": false,
+     "sea-ease": true,
+     "sea-exact-height": true,
      "sea-near-fine": true,
      "sea-patches": false,
      "sealed-rooms": true,
@@ -13061,6 +13282,7 @@
      "sun-spectrum2": true,
      "supermarket": true,
      "surf-break": true,
+     "surf-rocks": true,
      "surf-strip": false,
      "surface-relief": true,
      "surface-start": false,
@@ -13188,8 +13410,11 @@
      "water-detail": true,
      "water-exposure": true,
      "water-far-calm": true,
+     "water-foam-lace": true,
+     "water-foam-lit": true,
      "water-forces": true,
      "water-gi": true,
+     "water-glint": true,
      "water-lean": true,
      "water-life": true,
      "water-line": false,
@@ -13297,6 +13522,7 @@
      "baker-surf": true,
      "bank-casters": false,
      "bare-ground": true,
+     "basin-chop": true,
      "basin-contact": false,
      "basin-plants": false,
      "bathymetry": true,
@@ -13324,12 +13550,14 @@
      "bloom-karis": false,
      "bluff-plants": false,
      "bluff-relief": false,
+     "bluff-rock": true,
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": false,
      "boat-motion": true,
      "boats": true,
      "botanical-box": false,
+     "boulder-surf": true,
      "bounce-by-ray": false,
      "bounce-color": false,
      "bounded-draws": false,
@@ -13441,6 +13669,7 @@
      "clean-puddles": false,
      "clear-sky-state": true,
      "clear-water": false,
+     "cliff-dressing": true,
      "cliff-rock-cover": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
@@ -13521,6 +13750,7 @@
      "dome-yield": true,
      "drawn-ground-plane": false,
      "dry-ground": false,
+     "dry-hulls": true,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": false,
@@ -13573,6 +13803,7 @@
      "floating-docks": true,
      "flora": true,
      "flora-flowers": true,
+     "flora2": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -13624,6 +13855,7 @@
      "gg3": true,
      "gg3-bridge": true,
      "gg3-colour": true,
+     "gg3-rock": true,
      "gg3-vegetation": true,
      "gg3-water": true,
      "gi-color-bleed": false,
@@ -13698,8 +13930,10 @@
      "highway-rock-clearance": false,
      "hill-cover": false,
      "hill-relief": false,
+     "hill-rock": true,
      "history-sharp": false,
      "history-uncover": false,
+     "hit-cache-regions": false,
      "home-evenings": false,
      "house-blender-bedroom": false,
      "house-cycles-pbr": false,
@@ -13770,6 +14004,8 @@
      "kit-scan-gaps": false,
      "kit-split-materials": false,
      "kit-wall-datum": false,
+     "knoll-ground": true,
+     "knoll-relief": true,
      "lab-smoke": false,
      "lake-gusts": true,
      "lamp-bounce": false,
@@ -13859,6 +14095,7 @@
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": false,
+     "lumen-adaptive-probes": false,
      "lumen-fallback-list": false,
      "lumen-haze": false,
      "lumen-hit-cache": false,
@@ -14149,7 +14386,9 @@
      "refit-moved-ray-vertices": false,
      "refit-ray-bodies": false,
      "refit-ray-scene": false,
+     "reflect-hit-cache": false,
      "reflect-read-only": false,
+     "reflect-waves": false,
      "reflected-city": false,
      "reflection-response": false,
      "resident-variants": false,
@@ -14163,6 +14402,9 @@
      "road-age": false,
      "road-dust": false,
      "road-seams": true,
+     "rock-geology": true,
+     "rock-variety": false,
+     "rocky-reef": false,
      "roof-bitumen": false,
      "roof-colours": true,
      "roof-contrast": true,
@@ -14214,6 +14456,8 @@
      "rt-wind-leaf-shadows": false,
      "runs-from-sills": false,
      "scan-colour": false,
+     "scan-riprap": true,
+     "scan-rocks": true,
      "scattered-undersides": false,
      "scene-light-capture": false,
      "scene-tonemap": false,
@@ -14224,6 +14468,8 @@
      "scrub-mounds": true,
      "scrub-species": true,
      "sea-clarity": false,
+     "sea-ease": true,
+     "sea-exact-height": true,
      "sea-near-fine": false,
      "sea-patches": false,
      "sealed-rooms": false,
@@ -14343,6 +14589,7 @@
      "sun-spectrum2": true,
      "supermarket": false,
      "surf-break": true,
+     "surf-rocks": true,
      "surf-strip": false,
      "surface-relief": false,
      "surface-start": false,
@@ -14459,7 +14706,10 @@
      "water-detail": false,
      "water-exposure": true,
      "water-far-calm": true,
+     "water-foam-lace": true,
+     "water-foam-lit": true,
      "water-gi": false,
+     "water-glint": true,
      "water-lean": false,
      "water-life": false,
      "water-line": false,
@@ -15029,6 +15279,7 @@
      "baker-surf": true,
      "bank-casters": false,
      "bare-ground": true,
+     "basin-chop": true,
      "basin-contact": true,
      "basin-plants": true,
      "bathymetry": true,
@@ -15058,12 +15309,14 @@
      "bloom-karis": true,
      "bluff-plants": true,
      "bluff-relief": true,
+     "bluff-rock": true,
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
      "boat-motion": true,
      "boats": true,
      "botanical-box": true,
+     "boulder-surf": true,
      "bounce-by-ray": true,
      "bounce-color": false,
      "bounded-draws": false,
@@ -15179,6 +15432,7 @@
      "clear-sky-state": true,
      "clear-starter-parking": false,
      "clear-water": true,
+     "cliff-dressing": true,
      "cliff-rock-cover": true,
      "close-camera": true,
      "cloud-depth-haze": false,
@@ -15266,6 +15520,7 @@
      "drive-boat": false,
      "drive-golden-gate": false,
      "dry-ground": true,
+     "dry-hulls": true,
      "dusk-clouds": true,
      "dusk-contrast": true,
      "dynamic-lighting": true,
@@ -15321,6 +15576,7 @@
      "floating-docks": true,
      "flora": true,
      "flora-flowers": true,
+     "flora2": true,
      "foam-lace": true,
      "fog": true,
      "fog-billows": true,
@@ -15372,6 +15628,7 @@
      "gg3": true,
      "gg3-bridge": true,
      "gg3-colour": true,
+     "gg3-rock": true,
      "gg3-vegetation": true,
      "gg3-water": true,
      "gi-color-bleed": false,
@@ -15449,8 +15706,10 @@
      "highway-rock-clearance": false,
      "hill-cover": true,
      "hill-relief": true,
+     "hill-rock": true,
      "history-sharp": false,
      "history-uncover": true,
+     "hit-cache-regions": false,
      "home-evenings": true,
      "house-blender-bedroom": false,
      "house-cycles-pbr": false,
@@ -15522,6 +15781,8 @@
      "kit-scan-gaps": false,
      "kit-split-materials": false,
      "kit-wall-datum": true,
+     "knoll-ground": true,
+     "knoll-relief": true,
      "lab-smoke": false,
      "lake-gusts": true,
      "lamp-bounce": true,
@@ -15612,6 +15873,7 @@
      "low-frontage-floor": false,
      "low-sun-balance": true,
      "lumen": true,
+     "lumen-adaptive-probes": false,
      "lumen-fallback-list": true,
      "lumen-haze": true,
      "lumen-hit-cache": true,
@@ -15928,7 +16190,9 @@
      "refit-moved-ray-vertices": true,
      "refit-ray-bodies": true,
      "refit-ray-scene": true,
+     "reflect-hit-cache": false,
      "reflect-read-only": true,
+     "reflect-waves": false,
      "reflected-city": true,
      "reflection-response": false,
      "resident-variants": false,
@@ -15943,6 +16207,9 @@
      "road-dust": true,
      "road-seams": true,
      "road-wear": true,
+     "rock-geology": true,
+     "rock-variety": false,
+     "rocky-reef": true,
      "roof-bitumen": true,
      "roof-colours": true,
      "roof-contrast": true,
@@ -15995,6 +16262,8 @@
      "rt-wind-leaf-shadows": true,
      "runs-from-sills": true,
      "scan-colour": false,
+     "scan-riprap": true,
+     "scan-rocks": true,
      "scattered-undersides": true,
      "scene-light-capture": true,
      "scene-tonemap": false,
@@ -16005,6 +16274,8 @@
      "scrub-mounds": true,
      "scrub-species": true,
      "sea-clarity": true,
+     "sea-ease": true,
+     "sea-exact-height": true,
      "sea-near-fine": true,
      "sea-patches": true,
      "sealed-rooms": true,
@@ -16131,6 +16402,7 @@
      "sun-spectrum2": true,
      "supermarket": true,
      "surf-break": true,
+     "surf-rocks": true,
      "surf-strip": true,
      "surface-relief": true,
      "surface-start": false,
@@ -16258,8 +16530,11 @@
      "water-detail": true,
      "water-exposure": true,
      "water-far-calm": true,
+     "water-foam-lace": true,
+     "water-foam-lit": true,
      "water-forces": true,
      "water-gi": true,
+     "water-glint": true,
      "water-lean": true,
      "water-life": true,
      "water-line": true,
@@ -16338,6 +16613,9 @@
    "bay-upper-lamp-alignment": [
     "bridge-members"
    ],
+   "bluff-rock": [
+    "flora2"
+   ],
    "boat-interiors": [
     "boat-motion"
    ],
@@ -16348,6 +16626,9 @@
    "boats": [
     "props",
     "floating-docks"
+   ],
+   "boulder-surf": [
+    "flora2"
    ],
    "bounce-by-ray": [
     "lumen"
@@ -16371,10 +16652,16 @@
    "city-lights": [
     "night-colors"
    ],
+   "cliff-dressing": [
+    "scan-rocks"
+   ],
    "cloud-lab": [
     "clouds",
     "volumetric-clouds",
     "cloud-sculpt"
+   ],
+   "coastal-trees": [
+    "gg2-vegetation"
    ],
    "coat-ledger": [
     "interior-volumes",
@@ -16446,6 +16733,9 @@
     "bridge-finish",
     "paint-weathering"
    ],
+   "gg3-rock": [
+    "gg3"
+   ],
    "glass-detail": [
     "real-windows"
    ],
@@ -16481,6 +16771,9 @@
    "ground-bounce": [
     "ambient-volume"
    ],
+   "ground-cover": [
+    "gg2-vegetation"
+   ],
    "ground-floors": [
     "shop-depth"
    ],
@@ -16489,6 +16782,9 @@
    ],
    "hair-break": [
     "people-variety"
+   ],
+   "hill-rock": [
+    "gg2-vegetation"
    ],
    "home-evenings": [
     "window-rule"
@@ -16514,6 +16810,12 @@
    ],
    "insect-screens": [
     "open-windows"
+   ],
+   "knoll-ground": [
+    "flora2"
+   ],
+   "knoll-relief": [
+    "flora2"
    ],
    "lamp-kinds": [
     "glass-by-material"
@@ -16745,6 +17047,12 @@
     "people-portrait",
     "metahuman-crowd"
    ],
+   "rock-geology": [
+    "scan-rocks"
+   ],
+   "rock-variety": [
+    "scan-rocks"
+   ],
    "room-air": [
     "interior-volumes"
    ],
@@ -16852,6 +17160,12 @@
    "rt-map-hold": [
     "rt-shadows"
    ],
+   "scan-riprap": [
+    "scan-rocks"
+   ],
+   "scan-rocks": [
+    "gg3-rock"
+   ],
    "shared-geometry": [
     "virtual-geometry"
    ],
@@ -16877,6 +17191,9 @@
    ],
    "street-aggregate": [
     "street-pbr"
+   ],
+   "surf-rocks": [
+    "scan-rocks"
    ],
    "sward-light": [
     "turf-sward"
@@ -16947,12 +17264,12 @@
  },
  "by_stream": {
   "AU": 9,
-  "BU": 216,
+  "BU": 215,
   "CA": 83,
   "CH": 74,
   "DA": 4,
   "EN": 6,
-  "GA": 511,
+  "GA": 512,
   "LF": 20,
   "LI": 293,
   "ON": 9,
@@ -18799,7 +19116,7 @@
     "eo-water"
    ],
    "files": [
-    "native/eo-app/src/main.rs",
+    "native/eo-app/src/environment_options.rs",
     "native/eo-water/src/sea.rs"
    ],
    "read": true,
@@ -18811,9 +19128,9 @@
     "--no-basin-chop": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -20080,9 +20397,9 @@
     "--no-bluff-rock": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -20386,9 +20703,9 @@
     "--no-boulder-surf": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -26276,9 +26593,9 @@
     "--no-cliff-dressing": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -27053,9 +27370,9 @@
     "--no-coastal-trees": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -30888,7 +31205,7 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/main.rs"
+    "native/eo-app/src/environment_options.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -30899,9 +31216,9 @@
     "--no-dry-hulls": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -34249,12 +34566,14 @@
    "on": null,
    "off": "--no-flora2",
    "form": "kill",
-   "stream": "BU",
+   "stream": "GA",
    "stream_by": "crate",
    "crates": [
+    "eo-app",
     "eo-landmarks"
    ],
    "files": [
+    "native/eo-app/src/environment_options.rs",
     "native/eo-landmarks/src/flora2.rs"
    ],
    "read": true,
@@ -34266,9 +34585,9 @@
     "--no-flora2": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -36110,6 +36429,7 @@
     "eo-landmarks"
    ],
    "files": [
+    "native/eo-app/src/environment_options.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/switches.rs",
     "native/eo-landmarks/src/vegetation.rs"
@@ -36123,9 +36443,9 @@
     "--no-gg2-vegetation": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -36329,9 +36649,11 @@
    "stream": "TE",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-landmarks"
    ],
    "files": [
+    "native/eo-app/src/environment_options.rs",
     "native/eo-landmarks/src/hill_rock.rs",
     "native/eo-landmarks/src/rocks/scan.rs"
    ],
@@ -36344,9 +36666,9 @@
     "--no-gg3-rock": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -38211,7 +38533,7 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -39670,9 +39992,9 @@
     "--no-hill-rock": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -43407,9 +43729,9 @@
     "--no-knoll-ground": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -43436,9 +43758,9 @@
     "--no-knoll-relief": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -64763,9 +65085,9 @@
     "--no-rock-geology": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -67320,9 +67642,9 @@
     "--no-scan-riprap": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -67350,9 +67672,9 @@
     "--no-scan-rocks": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -67806,7 +68128,7 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -67833,9 +68155,9 @@
     "--no-sea-exact-height": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -74697,9 +75019,9 @@
     "--no-surf-rocks": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -81784,7 +82106,7 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/main.rs"
+    "native/eo-app/src/environment_options.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -81795,9 +82117,9 @@
     "--no-water-foam-lace": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -81813,7 +82135,7 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/main.rs"
+    "native/eo-app/src/environment_options.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -81824,16 +82146,16 @@
     "--water-foam-lit": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-water-foam-lit": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -81926,7 +82248,7 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/main.rs"
+    "native/eo-app/src/environment_options.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -81937,9 +82259,9 @@
     "--no-water-glint": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
