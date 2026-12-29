@@ -1,5 +1,6 @@
 //! Compare the normal vehicle model against the per-car handling recorded at
-//! 5eab7b9b8 with the driving preset on. Wire model 0 uses the sedan's reference.
+//! 5eab7b9b8 with the driving preset on and the same tire rounding on every
+//! platform. Wire model 0 uses the sedan's reference.
 use eo_data::material_live::Fields;
 use eo_data::material_record::Value;
 use eo_player::traffic_contact::TrafficModel;
@@ -573,8 +574,8 @@ const SPECS: [u64; 21] = [
     0xd3ff527f9f53c9eb,
 ];
 const DRIVES: [u64; 7] = [
-    0xe61bd1b4b544c245, 0xe61bd1b4b544c245, 0x41119fe12c378e32, 0xfcbdf0eb27d03943,
-    0xdf774b15f9979afd, 0x41119fe12c378e32, 0x3f9528b7ae3993ad,
+    0x1348fed4da68fb88, 0x1348fed4da68fb88, 0x62f2b49350180543, 0xf7eed1405475e670,
+    0xf74f180c72a9b7cc, 0x62f2b49350180543, 0x1928be5ab02307b3,
 ];
 // Traffic uses its own engines in play. Recorded at 5eab7b9b8 with the play switches.
 const TRAFFIC: [u64; 12] = [

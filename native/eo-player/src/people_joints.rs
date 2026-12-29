@@ -264,8 +264,10 @@ fn is_arm(part: usize) -> bool {
 
 /// `q`'s turn about its own x, y and z axis, rad.
 fn about(q: Rotation) -> [f32; 3] {
+    // Use the same precision as the tire replay. Rounding an angle differently at a
+    // stop can change which motor brakes the limb on the next step.
     let s = if q.w < 0.0 { -1.0 } else { 1.0 };
-    [q.x, q.y, q.z].map(|v| 2.0 * (s * v).atan2(s * q.w))
+    [q.x, q.y, q.z].map(|v| 2.0 * f64::from(s * v).atan2(f64::from(s * q.w)) as f32)
 }
 
 /// One joint as it was made: its frames on both parts and its range about each axis, rad.
@@ -302,7 +304,7 @@ impl Held {
                 if shown.length() > 0.26 && lower.y < 0.97 && shown.normalize().dot(axis) > 0.3 {
                     axis = shown.normalize();
                 }
-                angle = axis.dot(shown).atan2(-lower.y);
+                angle = f64::from(axis.dot(shown)).atan2(f64::from(-lower.y)) as f32;
             }
             let frame = Rotation::from_rotation_arc(Vector::X, axis);
             let of = down * bent.inverse() * frame * Rotation::from_rotation_x(angle);
@@ -329,7 +331,7 @@ impl Held {
 
     fn angles(&self, on: Rotation, of: Rotation) -> [f32; 3] {
         let turn = (on * self.on).inverse() * of * self.of;
-        if self.shoulder { [about(turn)[0], (turn * Vector::X).x.clamp(-1.0, 1.0).acos(), 0.0] } else { about(turn) }
+        if self.shoulder { [about(turn)[0], f64::from((turn * Vector::X).x.clamp(-1.0, 1.0)).acos() as f32, 0.0] } else { about(turn) }
     }
 
     /// The range that this joint leaves first when its outer part turns by `spin` (rad/s, against
@@ -547,27 +549,36 @@ impl Limp {
                 self.give_way(physics, car, dt);
             }
         }
-        if self.fast != (self.steps <= STRIKE_STEPS || goes.length() > FAST) {
-            self.fast = !self.fast;
-            let rounds = if self.fast { FAST_ROUNDS } else { MORE_ROUNDS };
-            self.parts.iter().for_each(|part| physics.bodies[*part].set_additional_solver_iterations(rounds));
-        }
+        let mut fast = self.steps <= STRIKE_STEPS || goes.length() > FAST;
         for (part, handle) in self.parts.into_iter().enumerate() {
             let body = &physics.bodies[handle];
             let comes = cars.iter().map(|car| (physics.bodies[*car].velocity_at_point(body.center_of_mass()) - body.linvel()).length() * dt).fold(0.0f32, f32::max);
             let body = &mut physics.bodies[handle];
-            let falls = -body.linvel().y * dt;
-            let radius = RADIUS[part] * self.figure.height();
+            // A swinging hand can hit the ground while the centre of the forearm
+            // is still rising. Half the velocity difference is the rotational part
+            // of either tip's motion about the centre of the capsule.
+            let (a, b, radius) = self.figure.capsule(part);
+            let velocity = |p| body.velocity_at_point(body.position() * p);
+            let (va, vb) = (velocity(a), velocity(b));
+            fast |= va.length_squared().max(vb.length_squared()) > FAST * FAST;
+            let falls = -va.y.min(vb.y) * dt;
+            let sweep = 0.5 * (va - vb).length() * dt;
+            let travel = falls.max(sweep);
             let ahead = if comes > radius {
                 comes.min(0.5)
-            } else if falls > 0.5 * radius {
-                falls.min(3.0 * radius)
+            } else if travel > 0.5 * radius {
+                travel.min(3.0 * radius)
             } else {
                 0.0
             };
             if body.soft_ccd_prediction() != ahead {
                 body.set_soft_ccd_prediction(ahead);
             }
+        }
+        if self.fast != fast {
+            self.fast = fast;
+            let rounds = if self.fast { FAST_ROUNDS } else { MORE_ROUNDS };
+            self.parts.iter().for_each(|part| physics.bodies[*part].set_additional_solver_iterations(rounds));
         }
         self.stop_at_the_ranges(physics, dt);
         for (limb, inside) in LIMBS.into_iter().zip(&mut self.inside) {
@@ -667,6 +678,19 @@ impl Limp {
             let (own, on) = (&physics.bodies[self.parts[part]], &physics.bodies[self.parts[PARENT[part]]]);
             let leaves = self.joints[part].leaves(if hinged(part) { 1 } else { 3 }, *on.rotation(), *own.rotation(), own.angvel() - on.angvel(), dt);
             let tone = &mut self.tones[part];
+            let leaves = leaves.or_else(|| {
+                // Beyond a right angle the limb has folded back on itself. If it
+                // reverses against the stop, keep its return speed through contact
+                // until it actually clears the stop. Releasing on prediction alone
+                // lets a landing pull the two hinge axes apart.
+                if !tone.stops || !hinged(part) { return None; }
+                let held = &self.joints[part];
+                let angle = held.angles(*on.rotation(), *own.rotation())[0];
+                let [low, high] = held.range[0];
+                if angle.abs() <= std::f32::consts::FRAC_PI_2 || (low..=high).contains(&angle) { return None; }
+                let axis = (*own.rotation() * held.of) * Vector::X;
+                Some((axis, axis.dot(own.angvel() - on.angvel())))
+            });
             if leaves.is_none() && !tone.stops {
                 continue;
             }
@@ -682,6 +706,9 @@ impl Limp {
                 joint.data.local_frame1.rotation = Rotation::from_rotation_arc(Vector::X, (turn.inverse() * way).normalize());
             }
             // (The motor turns the inner part against the outer one.)
+            // After the strike, the ground can reverse a limb within a step.
+            // Do not let the motor drive it back at its impact speed.
+            let rate = if self.steps > STRIKE_STEPS { rate.clamp(-COMES_BACK, COMES_BACK) } else { rate };
             joint.data.set_motor_velocity(axis, -rate, 1e6).set_motor_max_force(axis, 1e6);
         }
     }

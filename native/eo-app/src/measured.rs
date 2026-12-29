@@ -644,6 +644,11 @@ mod tests {
 
     #[test]
     fn measured_defaults_are_words_play_accepts_in_both_forms() {
+        // Parsing a completed launch mutates process settings such as the live paint switch.
+        crate::switch_census::isolated_test("measured::tests::measured_defaults_are_words_play_accepts_in_both_forms", check_play_parser);
+    }
+
+    fn check_play_parser() {
         let mut unknown = Vec::new();
         for (name, needs) in rows() {
             for word in [format!("--{name}"), format!("--no-{name}")] {
@@ -663,6 +668,10 @@ mod tests {
     /// parser, and none of them may choose where the player starts.
     #[test]
     fn measured_defaults_start_captures_and_leave_the_start_place_alone() {
+        crate::switch_census::isolated_test("measured::tests::measured_defaults_start_captures_and_leave_the_start_place_alone", check_capture_parser);
+    }
+
+    fn check_capture_parser() {
         let mut unknown = Vec::new();
         for (name, _) in rows() {
             for word in [format!("--{name}"), format!("--no-{name}")] {

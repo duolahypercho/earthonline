@@ -498,7 +498,10 @@ impl Vehicle {
                 }
             }
             let drive_j = force as f32 * dt * wheel_share as f32;
-            let slip_angle = lateral.atan2(longitudinal.abs().max(0.1));
+            // Evaluate both nonlinear responses in double precision before rounding to
+            // the solver's f32. Platform atan2f and tanhf can differ by one bit, which
+            // feeds back through the next wheel impulse and changes a replay.
+            let slip_angle = f64::from(lateral).atan2(f64::from(longitudinal.abs().max(0.1))) as f32;
             now.slip_angle_rad = slip_angle.into();
             let mut side_cap = if (c.brake > 0.0 || c.handbrake) && patch_vel.length_squared() < 1.0 {
                 grip_y
@@ -506,7 +509,7 @@ impl Vehicle {
                 // The rear's is the higher: calm in a straight line and at speed.
                 let cornering_stiffness = drive.cornering_stiffness[i / 2] as f32;
                 let mu_eff_y = (friction * mu_y).max(1e-4) as f32;
-                grip_y * (cornering_stiffness * slip_angle.abs() / mu_eff_y).tanh()
+                grip_y * f64::from(cornering_stiffness * slip_angle.abs() / mu_eff_y).tanh() as f32
             };
             let (mut drive_j, mut grip) = (drive_j, [grip_x, grip_y]);
             if drive.tyre_slip {
