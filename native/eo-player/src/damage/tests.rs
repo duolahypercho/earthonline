@@ -12,6 +12,25 @@ use std::sync::Arc;
 
 struct LevelRoad;
 
+#[test]
+fn car_damage_counts_partial_compression_but_ignores_excess_solver_rebound() {
+    let surface = |e| ColliderBuilder::ball(1.0).restitution(e).build();
+    let bumper = surface(0.0);
+    let sprung = surface(1.0);
+    // At 4 m/s with 2 kg effective mass, 16 J is available. A partial
+    // impulse of 4 N s leaves the pair closing at 2 m/s, so 4 J remains.
+    let lost = |p, a, b| lost_energy(p, 4.0, 0.5, a, b);
+    assert_eq!(lost(4.0, &bumper, &bumper), 12.0);
+    assert_eq!(lost(8.0, &bumper, &bumper), 16.0);
+    assert_eq!(lost(10.0, &bumper, &bumper), 16.0);
+    // The two surfaces average to half restitution. The 2 m/s rebound
+    // returns 4 J even if a later positional correction pushes harder.
+    assert_eq!(lost(12.0, &bumper, &sprung), 12.0);
+    assert_eq!(lost(14.0, &bumper, &sprung), 12.0);
+    assert_eq!(lost(16.0, &sprung, &sprung), 0.0);
+    assert_eq!(lost_energy(10.0, PRESS_SPEED_MPS, 0.5, &bumper, &bumper), 0.0);
+}
+
 impl GroundProvider for LevelRoad {
     fn ground_y(&self, _: f64, _: f64) -> f64 {
         0.0

@@ -330,7 +330,7 @@ impl Impacts {
                     if fixed && f64::from(on_body.y.abs()) > CARRY_COS {
                         continue;
                     }
-                    for p in &manifold.points {
+                    for p in crate::damage::solved_points(manifold) {
                         let j = p.data.impulse;
                         if j > 0.0 {
                             at += (*c1.position() * manifold.subshape_pos1().map_or(p.local_p1, |part| *part * p.local_p1)) * j;

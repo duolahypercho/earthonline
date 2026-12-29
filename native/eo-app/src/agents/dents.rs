@@ -667,10 +667,30 @@ mod tests {
         use eo_agents::catalog::AgentsJs;
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let cages = Cages::compiled().unwrap();
-        let Some(r) = root(&repo) else {
-            eprintln!("vehicle cages are not fetched; skipped");
+        let newest = ["sedan", "sedanSport", "wagon", "deliveryVan", "sedanLuxe", "patrolSedan", "cityBus"];
+        let folder = root(&repo);
+        if !folder.as_ref().is_some_and(|p| p.exists()) && !kit::root().is_some_and(|p| p.exists()) {
+            // The clean install must load each real body without publishing
+            // dent weights for a cage it does not have.
+            use eo_agents::library::{CookOptions, Library, PeopleSource};
+            let opts = CookOptions {
+                fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true,
+                sf_city_bus: true, car_damage: true, far_body: true, ..Default::default()
+            };
+            let lib = Library::load_opts(&repo, None, &PeopleSource::Off, opts).unwrap();
+            for id in newest {
+                let model = lib.model(id).unwrap_or_else(|| panic!("{id} missing from the fleet"));
+                let lod = &lib.meta.vehicle_lods[id][0];
+                assert!(lib.triangles(lib.models[model as usize].meshes[0]) > 0, "{id}");
+                assert!(lib.dents.as_ref().and_then(|d| d.model(model)).is_none(), "{id}");
+                if Cages::required(&lod.url) {
+                    let note = eo_agents::automotive::cages::not_fetched_note(&lod.url, folder.as_deref());
+                    assert!(lib.meta.vehicle_notes.contains(&note), "{note}");
+                }
+            }
             return;
-        };
+        }
+        let r = folder.expect("the installed fleet needs the shared crash cages");
         let mut js = AgentsJs::load_fleet(true).unwrap();
         js.apply_studio_cars().unwrap();
         js.apply_sf_patrol_sedan().unwrap();
@@ -679,7 +699,7 @@ mod tests {
         let lamps = eo_agents::vehicles::LampColours::from_js(&js);
         let mut missing = vec![];
         println!("{:<12} {:<6} {:>4} {:>8} {:>8} {:>8} {:>6}", "car", "hit", "mph", "record m", "drawn m", "from m", "inside");
-        for id in ["sedan", "sedanSport", "wagon", "deliveryVan", "sedanLuxe", "patrolSedan", "cityBus"] {
+        for id in newest {
             let l = &js.vehicles[id].lods[0];
             let cage = match cages.bodies.get(&l.url) {
                 Some(c) => Some(Cage::parse(&c.lods[0].read(&r).unwrap()).unwrap()),
@@ -766,7 +786,7 @@ mod tests {
         use eo_agents::catalog::AgentsJs;
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let cages = Cages::compiled().unwrap();
-        let Some(r) = root(&repo) else {
+        let Some(r) = root(&repo).filter(|r| r.exists() || kit::root().is_some_and(|p| p.exists())) else {
             eprintln!("vehicle cages are not fetched; skipped");
             return;
         };

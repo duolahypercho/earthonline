@@ -79,6 +79,26 @@ pub fn census(names: &[String]) -> Value {
     json!({"names": rows, "play_look_defaults": play_look})
 }
 
+/// A complete parser sweep sets process-wide switches (including live car
+/// materials) in both directions. Give the sweep its own process just as
+/// the release tool does. A mutex here would still race unrelated readers.
+#[cfg(test)]
+pub(super) fn isolated_test(name: &str, check: impl FnOnce()) {
+    const KEY: &str = "EO_CENSUS_TEST";
+    if std::env::var(KEY).as_deref() == Ok(name) {
+        check();
+        return;
+    }
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(KEY, name)
+        .args(["--exact", name, "--test-threads=1"])
+        .output()
+        .expect("start the parser test in a fresh process");
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success() && stdout.contains("1 passed; 0 failed"),
+            "{name}: {stdout}\n{}", String::from_utf8_lossy(&result.stderr));
+}
+
 /// `--switch-census IN OUT`: the census of the names in IN, written to OUT.
 pub fn run(args: &[String]) -> Result<()> {
     let i = args.iter().position(|a| a == "--switch-census").context("--switch-census IN OUT")?;
@@ -191,6 +211,10 @@ mod tests {
     /// followed by `switch_registry.py build` fails here (and in CI).
     #[test]
     fn switch_census_registry_matches_the_parsers() {
+        isolated_test("switch_census::tests::switch_census_registry_matches_the_parsers", check_registry);
+    }
+
+    fn check_registry() {
         let reg: Value = serde_json::from_str(REGISTRY_JSON).expect("the registry parses");
         let mut want: Vec<(String, Value)> = Vec::new();
         let mut play_look: std::collections::BTreeMap<String, String> = Default::default();

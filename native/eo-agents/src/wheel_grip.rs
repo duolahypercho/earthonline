@@ -30,6 +30,7 @@ const FOLLOWS_RADIUS_M: f32 = 0.19;
 const SEAT_BACK_RAD: f32 = 23.5 * std::f32::consts::PI / 180.0;
 const ARM_EASE: f32 = 0.86;
 const SEAT_TRAVEL_M: f32 = 0.24;
+const HIP_TRAVEL_M: f32 = 0.14;
 /// How far the thighs are turned in (rad): the one next to the car's middle clear of the console,
 /// the one by the door clear of its card.
 const KNEE_CLEAR_RAD: [f32; 2] = [0.11, 0.06];
@@ -411,6 +412,10 @@ pub fn grip(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, skin: &HandSki
 
 /// [`grip`] with the driver's own motion; `shifter` is the selector's knob in the pose's space.
 pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, skin: &HandSkin, turn: f32, motion: &Motion, shifter: Option<Vec3>) -> [Hand; 2] {
+    grip_with_room(pose, bind, wheel, skin, turn, motion, shifter, false)
+}
+
+fn grip_with_room(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, skin: &HandSkin, turn: f32, motion: &Motion, shifter: Option<Vec3>, upright: bool) -> [Hand; 2] {
     let arms = [
         (pp::J_L_UARM, pp::J_L_FARM, pp::J_L_HAND, pp::J_L_FINGER2, pp::J_L_FINGER0, 1.0_f32),
         (pp::J_R_UARM, pp::J_R_FARM, pp::J_R_HAND, pp::J_R_FINGER2, pp::J_R_FINGER0, -1.0),
@@ -468,13 +473,26 @@ pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, skin: &
     pose.rotate_subtree(pp::J_HEAD, Quat::from_rotation_x(CHIN_BACK_RAD));
     pose.rotate_subtree(pp::J_L_CLAV, Quat::from_rotation_z(-SHOULDER_DROP_RAD));
     pose.rotate_subtree(pp::J_R_CLAV, Quat::from_rotation_z(SHOULDER_DROP_RAD));
-    let slide = arms.iter().zip(&frames).map(|(arm, f)| {
+    let need = |pose: &BipPose| arms.iter().zip(&frames).map(|(arm, f)| {
         let shoulder = pose.pos[arm.0];
         let reach = (pose.pos[arm.0].distance(pose.pos[arm.1]) + pose.pos[arm.1].distance(pose.pos[arm.2])) * ARM_EASE;
         let off = f.2 - shoulder;
         // how far the shoulder must come forward for the wrist to be in that reach
         off.z - (reach * reach - off.x * off.x - off.y * off.y).max(0.0).sqrt()
     }).fold(0.0_f32, f32::max);
+    let mut slide = need(pose);
+    // Keep the pelvis on the cushion. Beyond 14 cm of forward travel the
+    // knees can run into the centre console. Sit more upright first, by at
+    // most 12 degrees, keeping the head level and the same reach to the rim.
+    for _ in 0..12 {
+        if !upright || slide + TORSO_KEEP_M <= HIP_TRAVEL_M {
+            break;
+        }
+        let lean = 1.0_f32.to_radians();
+        pose.rotate_subtree(pp::J_SPINE, Quat::from_rotation_x(lean));
+        pose.rotate_subtree(pp::J_NECK, Quat::from_rotation_x(-lean));
+        slide = need(pose);
+    }
     let slide = (slide + TORSO_KEEP_M).min(SEAT_TRAVEL_M);
     for p in &mut pose.pos {
         p.z += slide;
@@ -737,15 +755,7 @@ fn gather<I: Sync, T: Send>(items: &[I], threads: usize, pick: impl Fn(&I) -> Op
 /// what this car has ahead of it, the foot left on its pedal: the least turn either way that
 /// gives the air, else with the thigh swung aside too, else the one that gives the most. Found once for a car and body from their
 /// drawn meshes, so a new car needs nothing of its own.
-fn knee_turns(lib: &Library, car: u32, model: u32, pose: &BipPose, bind: &[[f32; 3]], joints: usize, seat: Vec3, anchor: Vec3, scale: f32, wheel: &Wheel) -> [KneeTurn; 2] {
-    type Kept = ((usize, usize, u32, u32, u32), [KneeTurn; 2]);
-    static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
-    let key = (std::ptr::from_ref(lib) as usize, lib.vertices.len(), car, model, scale.to_bits());
-    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((k, turns)) = *kept && k == key {
-        return turns;
-    }
-    let started = std::time::Instant::now();
+fn knee_turns(lib: &Library, car: u32, model: u32, pose: &BipPose, bind: &[[f32; 3]], joints: usize, seat: Vec3, anchor: Vec3, scale: f32, wheel: &Wheel) -> ([KneeTurn; 2], f32) {
     // the finest mesh's vertices: they lie together from its base to the next mesh's, far
     // fewer than its indices
     let finest = |m: u32| -> &[crate::AgentVertex] {
@@ -871,7 +881,7 @@ fn knee_turns(lib: &Library, car: u32, model: u32, pose: &BipPose, bind: &[[f32;
                 let Some(&k) = leg[side].get(i) else { continue };
                 let at = hips[side] + q * (k - hips[side]);
                 let mut air = (wheel.from_rim(0, (at - seat) * scale) - wheel.grips[0].tube) / scale - RIM_MORE_M;
-                if k.z - seat.z > 0.3 && k.y > seat.y {
+                if at.z - seat.z > AHEAD_OF_SEAT_M && at.y > seat.y {
                     air = air.min(air_at(at));
                 }
                 if air < least {
@@ -893,7 +903,7 @@ fn knee_turns(lib: &Library, car: u32, model: u32, pose: &BipPose, bind: &[[f32;
                     (best, most) = (KneeTurn { about, aside }, least);
                 }
                 if most >= KNEE_AIR_M {
-                    return best;
+                    return (best, most);
                 }
             }
         }
@@ -908,15 +918,14 @@ fn knee_turns(lib: &Library, car: u32, model: u32, pose: &BipPose, bind: &[[f32;
                 }
             }
         }
-        best
+        (best, most)
     };
-    let turns = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         let other = scope.spawn(|| search(1));
-        [search(0), other.join().unwrap_or_default()]
-    });
-    KNEE_SEARCH_US.store(started.elapsed().as_micros() as u32, std::sync::atomic::Ordering::Relaxed);
-    *kept = Some((key, turns));
-    turns
+        let (left, a) = search(0);
+        let (right, b) = other.join().unwrap_or_default();
+        ([left, right], a.min(b))
+    })
 }
 
 /// The foot of the leg `[thigh, calf, foot]` let down (or up) by `drop`, level as it was, the knee bent the
@@ -981,19 +990,49 @@ pub fn hold_moving(lib: &Library, car: &GpuAgent, person: &mut GpuAgent, rows: &
     }
     let wheel = wheel.in_space(seat, scale);
     let shifter = shifter.map(|p| (p - seat) * scale);
-    grip_moving(&mut pose, bind, &wheel, &HandSkin::of(lib, model, bind), wheel_turn(car.steer), motion, shifter);
-    // the knee on the car's middle clear of the console (the seat is on the driver's side of it)
-    let (middle, door) = if seat.x > 0.0 { (pp::J_R_THIGH, pp::J_L_THIGH) } else { (pp::J_L_THIGH, pp::J_R_THIGH) };
-    pose.rotate_subtree(middle, Quat::from_rotation_y(KNEE_CLEAR_RAD[0] * seat.x.signum()));
-    pose.rotate_subtree(door, Quat::from_rotation_y(-KNEE_CLEAR_RAD[1] * seat.x.signum()));
-    // the shoes on this car's own floor: the seated pose has them where a saloon car's is
-    let drop = lib.meta.floor_drops.get(&car.model).copied().unwrap_or(0.0) * scale;
-    if drop != 0.0 {
-        lower_foot(&mut pose, [pp::J_L_THIGH, pp::J_L_CALF, pp::J_L_FOOT], drop);
-        lower_foot(&mut pose, [pp::J_R_THIGH, pp::J_R_CALF, pp::J_R_FOOT], drop);
-    }
-    // and each knee out of what is still ahead of it, by its own car's shape
-    let turns = knee_turns(lib, car.model, model, &pose, bind, joints, seat, Vec3::from(cabin.seat), scale, &wheel);
+    let skin = HandSkin::of(lib, model, bind);
+    let sit = |pose: &mut BipPose, upright| {
+        grip_with_room(pose, bind, &wheel, &skin, wheel_turn(car.steer), motion, shifter, upright);
+        // the knee on the car's middle clear of the console (the seat is on the driver's side of it)
+        let (middle, door) = if seat.x > 0.0 { (pp::J_R_THIGH, pp::J_L_THIGH) } else { (pp::J_L_THIGH, pp::J_R_THIGH) };
+        pose.rotate_subtree(middle, Quat::from_rotation_y(KNEE_CLEAR_RAD[0] * seat.x.signum()));
+        pose.rotate_subtree(door, Quat::from_rotation_y(-KNEE_CLEAR_RAD[1] * seat.x.signum()));
+        // the shoes on this car's own floor: the seated pose has them where a saloon car's is
+        let drop = lib.meta.floor_drops.get(&car.model).copied().unwrap_or(0.0) * scale;
+        if drop != 0.0 {
+            lower_foot(pose, [pp::J_L_THIGH, pp::J_L_CALF, pp::J_L_FOOT], drop);
+            lower_foot(pose, [pp::J_R_THIGH, pp::J_R_CALF, pp::J_R_FOOT], drop);
+        }
+    };
+    // First try the usual posture. Only when the legs cannot turn far
+    // enough, try a more upright back and keep it if the knees gain space.
+    // Cache the posture with the turns so it stays steady while steering.
+    type Kept = ((usize, usize, u32, u32, u32), bool, [KneeTurn; 2]);
+    static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+    let key = (std::ptr::from_ref(lib) as usize, lib.vertices.len(), car.model, model, scale.to_bits());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let turns = if let Some((k, upright, turns)) = *kept && k == key {
+        drop(kept);
+        sit(&mut pose, upright);
+        turns
+    } else {
+        let started = std::time::Instant::now();
+        let fit = |pose: &BipPose| knee_turns(lib, car.model, model, pose, bind, joints, seat, Vec3::from(cabin.seat), scale, &wheel);
+        let mut spare = pose.clone();
+        sit(&mut pose, false);
+        let (mut turns, air) = fit(&pose);
+        let mut upright = false;
+        if air < KNEE_AIR_M {
+            sit(&mut spare, true);
+            let (alternative, room) = fit(&spare);
+            if room > air {
+                (pose, turns, upright) = (spare, alternative, true);
+            }
+        }
+        *kept = Some((key, upright, turns));
+        KNEE_SEARCH_US.store(started.elapsed().as_micros() as u32, std::sync::atomic::Ordering::Relaxed);
+        turns
+    };
     for (turn, (thigh, foot)) in turns.into_iter().zip([(pp::J_L_THIGH, pp::J_L_FOOT), (pp::J_R_THIGH, pp::J_R_FOOT)]) {
         let line = (pose.pos[foot] - pose.pos[thigh]).normalize_or(Vec3::Z);
         pose.rotate_subtree(thigh, turn.rotation(line));

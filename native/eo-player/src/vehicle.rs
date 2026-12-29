@@ -572,6 +572,7 @@ impl Vehicle {
     pub fn toggle_drive_direction(&mut self, world: &CollisionWorld) {
         let velocity = world.physics.bodies[self.body].linvel();
         if velocity.length() <= feel::MAX_RANGE_SHIFT_SPEED_MPS as f32 {
+            self.transmission.engaged = true;
             self.transmission.reverse_selected = !self.transmission.reverse_selected;
             self.transmission.gear = 0;
             self.transmission.shift_left = self.spec.settings.shift_ticks;
@@ -695,6 +696,7 @@ impl Vehicle {
         let dt = tuning::FIXED_STEP_S;
         let set = &self.spec.settings;
         let mut c = self.shaper.update_road_rack(set.steer_s, steer_in, throttle_in, brake_in, handbrake, analog, dt);
+        self.transmission.engaged |= c.throttle != 0.0 || c.brake > 0.0;
         if self.transmission.reverse_selected {
             c.throttle = -c.throttle;
         }
@@ -724,6 +726,7 @@ impl Vehicle {
 
     /// An unoccupied car receives the road grip and wind of its current world.
     pub fn park_with_weather(&mut self, world: &mut CollisionWorld, weather: &crate::weather::WeatherPhysics) {
+        self.transmission.engaged = false;
         if self.spec.config.model == VehicleModel::LocalCoupe {
             self.instruments.step(0., 0., 0.);
         }

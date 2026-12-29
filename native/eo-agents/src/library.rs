@@ -3174,6 +3174,17 @@ mod tests {
         let masks = eo_data::external::VEHICLE_MASKS;
         let installed = masks.installed(std::env::var_os(masks.env), Some(&root)).is_some();
         assert_eq!(lib.meta.vehicle_masks.contains_key("patrolSedan"), installed);
+        let masks = crate::automotive::masks::root(&root);
+        let finest = &lib.meta.vehicle_lods["patrolSedan"][0];
+        assert!(finest.url.starts_with("/assets/vehicles/patrol-sedan/"));
+        if masks.as_ref().is_some_and(|dir| dir.exists()) {
+            // An installed pack must include both verified files for this car.
+            assert!(lib.meta.vehicle_masks.contains_key("patrolSedan"));
+        } else {
+            assert!(!lib.meta.vehicle_masks.contains_key("patrolSedan"));
+            let note = crate::automotive::masks::not_fetched_note(&finest.url, masks.as_deref());
+            assert!(lib.meta.vehicle_notes.contains(&note), "{note}");
+        }
     }
 
     #[test]
