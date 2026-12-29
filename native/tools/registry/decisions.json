@@ -218,6 +218,17 @@
   },
   {
     "features": [
+      "arbor",
+      "arbor2"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires an assigned species and the corresponding model.",
+    "reason": "Tagged street trees take the species model at the recorded size.",
+    "test": "native/eo-app/src/props.rs#a_tagged_tree_takes_its_arbor_model_at_its_street_size"
+  },
+  {
+    "features": [
       "arbor-fit"
     ],
     "owner": "eo-props",
@@ -340,6 +351,30 @@
     "condition": "The boat is in a sheltered basin with a wave field.",
     "reason": "The same short waves reach boat physics and rendering near a wall.",
     "test": "native/eo-player/tests/harbour.rs#off_a_wall_a_boat_rides_the_basins_chop"
+  },
+  {
+    "features": [
+      "basin-contact",
+      "leaf-crown-terms",
+      "leaf-decorrelate",
+      "leaf-near-casters",
+      "leaf-shadow-hash"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Check for a change in tree shading and contact in matched views before enabling the shader readers.",
+    "reason": "The renderer stores these bits without applying them to the scene.",
+    "test": "native/eo-app/src/switch_census/activation.rs#a_stored_tree_choice_requires_a_reader_to_count_as_active"
+  },
+  {
+    "features": [
+      "basin-plants"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a street tree with a suitable basin.",
+    "reason": "The near ground pass can plant a tree basin.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#the_play_look_plants_the_ground_and_keeps_each_kill_switch"
   },
   {
     "features": [
@@ -1365,6 +1400,16 @@
   },
   {
     "features": [
+      "city-canopy-trees"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a canopy survey covering the candidate.",
+    "reason": "Canopy coverage determines where park trees may grow.",
+    "test": "native/eo-app/src/switch_census/activation.rs#scenery_controls_disable_each_tree_source_and_follow_the_far_layer"
+  },
+  {
+    "features": [
       "city-clusters"
     ],
     "owner": "eo-render",
@@ -1372,6 +1417,16 @@
     "condition": "Verify depth coverage and a continuous drive across several cells before changing policy.",
     "reason": "The cluster path changes visibility at cell boundaries.",
     "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
+  },
+  {
+    "features": [
+      "city-grass"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires a grassland polygon in the active region.",
+    "reason": "The ground survey selects annual grassland where the site permits it.",
+    "test": "native/eo-landmarks/src/vegetation.rs#the_city_grassland_stands_as_the_annual_canopy_only_where_gated"
   },
   {
     "features": [
@@ -1474,6 +1529,16 @@
     "condition": "",
     "reason": "Day sky and shadow coverage use the resolved weather. A clear sky may have no visible cloud.",
     "test": "native/eo-sky/src/clouds.rs#the_day_sky_state_takes_the_volumetric_cumulus"
+  },
+  {
+    "features": [
+      "clump-sward"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires turf and foliage light on an eligible patch.",
+    "reason": "Grass clumps use the local turf material and foliage shading.",
+    "test": "native/eo-app/src/play.rs#clump_sward_is_default_in_play_and_opt_in_in_plain_captures"
   },
   {
     "features": [
@@ -1588,6 +1653,16 @@
   },
   {
     "features": [
+      "corridor-grass"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires an eligible planted corridor.",
+    "reason": "The terrain planner leaves benches and paths clear of grass.",
+    "test": "native/eo-landmarks/src/ground_cover.rs#corridor_grass_switch_and_zones_respect_kill_switch_and_bench_clearance"
+  },
+  {
+    "features": [
       "corridor-life"
     ],
     "owner": "eo-agents",
@@ -1626,6 +1701,17 @@
     "condition": "Inspect its paint and reflections under sun and street lighting with the body installed.",
     "reason": "These are independent material choices for an optional body.",
     "test": "native/eo-app/src/play.rs#local_coupe_metallic_is_independent_of_reflection_filtering"
+  },
+  {
+    "features": [
+      "cove-canopy",
+      "reef-canopy-light"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires an underwater view with mapped vegetation.",
+    "reason": "The underwater renderer applies canopy cover and transmitted light to submerged habitats.",
+    "test": "native/eo-render/src/water.rs#the_submerged_shader_validates_with_each_underwater_switch"
   },
   {
     "features": [
@@ -1692,6 +1778,19 @@
   },
   {
     "features": [
+      "crown-bake",
+      "crown-v2",
+      "leaf-cards2",
+      "trunk-base"
+    ],
+    "owner": "eo-props",
+    "decision": "experimental",
+    "condition": "Keep them inactive until a model comparison verifies changed crowns, leaf cards or trunk geometry and a working off path.",
+    "reason": "The tree cook masks these requests before building the model.",
+    "test": "native/eo-app/src/switch_census/activation.rs#a_stored_tree_choice_requires_a_reader_to_count_as_active"
+  },
+  {
+    "features": [
       "crown-form",
       "open-crown",
       "real-crowns"
@@ -1711,6 +1810,19 @@
     "condition": "Compare against the same crown at all detail levels.",
     "reason": "Canopy gaps should reveal the sky without exposing detached branches.",
     "test": "native/eo-render/src/crown_gaps.rs#crown_gaps_opens_the_crown_in_one_line_of_the_shared_leaf_light"
+  },
+  {
+    "features": [
+      "crown-light",
+      "foliage-light",
+      "leaf-shade",
+      "wet-foliage"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a lit plant surface. Rain supplies the wet response.",
+    "reason": "Light transmission and surface wetness follow the foliage material and weather.",
+    "test": "native/eo-render/src/lighting.rs#every_feature_set_composes_valid_lit_shaders"
   },
   {
     "features": [
@@ -1910,6 +2022,16 @@
     "condition": "A resident is walking a dog.",
     "reason": "Dogs use contact and lead tension during play.",
     "test": "native/eo-app/src/play.rs#dog_physics_is_on_by_default_in_play_with_kill_switch"
+  },
+  {
+    "features": [
+      "dolores-foliage"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires the associated park records.",
+    "reason": "The park foliage layer follows its own switch.",
+    "test": "native/eo-app/src/switch_census/activation.rs#scenery_controls_disable_each_tree_source_and_follow_the_far_layer"
   },
   {
     "features": [
@@ -2116,6 +2238,33 @@
   },
   {
     "features": [
+      "far-fallback",
+      "far-paint",
+      "far-tree-density",
+      "gg2-far",
+      "landmark-far-models",
+      "presidio-rule"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires matching far scene data and a visible tile.",
+    "reason": "The far scene selects its stand-ins, landmarks, paint and tree coverage while building distant tiles.",
+    "test": "native/eo-app/src/switch_census/activation.rs#scenery_controls_disable_each_tree_source_and_follow_the_far_layer"
+  },
+  {
+    "features": [
+      "far-glass",
+      "far-windows",
+      "tower-panels"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a visible façade in the far layer with glass enabled.",
+    "reason": "Distant windows and tower panels use the far layer's glass material.",
+    "test": "native/eo-app/src/switch_census/activation.rs#scenery_controls_disable_each_tree_source_and_follow_the_far_layer"
+  },
+  {
+    "features": [
       "far-lamp-light",
       "far-roofs",
       "far-walls",
@@ -2126,6 +2275,18 @@
     "condition": "Check a moving approach from the shore at noon and night with each distance layer isolated.",
     "reason": "Near and far geometry must preserve the same surface and light identity.",
     "test": "native/eo-render/src/far_wear.rs#the_far_shader_validates_with_the_switches_off_and_on"
+  },
+  {
+    "features": [
+      "far-night",
+      "tower-crowns",
+      "tower-night"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires far buildings and a night view.",
+    "reason": "The distant layer lights tower floors and crowns at night.",
+    "test": "native/eo-app/src/switch_census/activation.rs#scenery_controls_disable_each_tree_source_and_follow_the_far_layer"
   },
   {
     "features": [
@@ -2146,6 +2307,18 @@
     "condition": "Compare the same shadow across the near and far water passes.",
     "reason": "Distant water should keep the light direction seen at the shore.",
     "test": "native/eo-render/src/water.rs#water_draw_shader_validates_with_and_without_aaa_buildings"
+  },
+  {
+    "features": [
+      "far-tree-light",
+      "gg3-vegetation",
+      "grass-color-variety"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires coastal vegetation data and the parent terrain layer.",
+    "reason": "The vegetation group applies its species, light and colour choices during the ground and tree build.",
+    "test": "native/eo-landmarks/src/vegetation.rs#round_three_switches_follow_the_command_line"
   },
   {
     "features": [
@@ -2255,6 +2428,18 @@
   },
   {
     "features": [
+      "flora",
+      "flora-flowers",
+      "grass-ramp"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires a mapped planting area.",
+    "reason": "Species and seasonal colour follow the site's flora rules.",
+    "test": "native/eo-landmarks/src/flora.rs#flora_rolls_up_and_reads_each_switch"
+  },
+  {
+    "features": [
       "flora2"
     ],
     "owner": "eo-landmarks",
@@ -2293,6 +2478,26 @@
     "condition": "Inspect the shore from water level and from above the fog in matching weather.",
     "reason": "Fog depth must agree over coast and land.",
     "test": "native/eo-render/src/fog_sea.rs#fog_sea_off_leaves_the_text_as_it_was"
+  },
+  {
+    "features": [
+      "foliage-photoreal"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a compatible plant model.",
+    "reason": "The prop library uses its detailed foliage material.",
+    "test": "native/eo-render/src/props_lib2.rs#foliage_photoreal_switch_defaults_and_overrides"
+  },
+  {
+    "features": [
+      "foliage-velocity"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires wind and a frame history.",
+    "reason": "Moving plants supply their own screen motion.",
+    "test": "native/eo-render/src/props.rs#foliage_velocity_swaying_vertex_moves_by_its_projected_displacement"
   },
   {
     "features": [
@@ -2347,6 +2552,26 @@
     "condition": "",
     "reason": "Full wall cutouts for bay windows remain an explicit geometry choice.",
     "test": "native/eo-kit/src/archetypes/stucco_row.rs#full_bay_openings_leave_no_wall_behind_the_bays_glass"
+  },
+  {
+    "features": [
+      "full-crowns"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires measured tree forms and room to grow.",
+    "reason": "Surveyed trees keep their crown extents up to nearby walls.",
+    "test": "native/eo-app/src/props/surveyed.rs#survey_models_full_crowns_go_up_to_their_own_wall"
+  },
+  {
+    "features": [
+      "full-far-crowns"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires an active tree impostor.",
+    "reason": "The far outline and shadow retain coverage where tree views overlap.",
+    "test": "native/eo-render/src/tree_impostors.rs#full_far_changes_the_camera_and_shadow_sources_only_when_on"
   },
   {
     "features": [
@@ -2712,6 +2937,26 @@
   },
   {
     "features": [
+      "ground-plants"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires available planting ground.",
+    "reason": "The planting pass excludes subway entrances and their edges.",
+    "test": "native/eo-props/src/ground_plants/placement.rs#subway_ground_plants_clear_real_wells_and_their_lips_only_when_open"
+  },
+  {
+    "features": [
+      "grove-trees"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a surveyed grove.",
+    "reason": "Mapped groves select their own species at both distances.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#play_map_survives_saved_tiers_and_explicit_overrides"
+  },
+  {
+    "features": [
       "grown-trees",
       "street-tree-pack",
       "tree-stature",
@@ -2873,6 +3118,19 @@
     "condition": "Check moving light and occluder invalidation and cost before promotion.",
     "reason": "Region-based cache refresh remains experimental.",
     "test": "native/eo-render/src/lumen/hit_regions_tests.rs#lumen_hit_regions_are_judged_once_a_frame"
+  },
+  {
+    "features": [
+      "hlod",
+      "hlod-districts",
+      "hlod-lamps",
+      "hlod-trees"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the far renderer and a visible far tile.",
+    "reason": "The distant layer supplies districts, lights and trees outside the near scene.",
+    "test": "native/eo-app/src/switch_census/activation.rs#scenery_controls_disable_each_tree_source_and_follow_the_far_layer"
   },
   {
     "features": [
@@ -3130,6 +3388,16 @@
   },
   {
     "features": [
+      "inventory-trees"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires an eligible tree record absent from the placed list.",
+    "reason": "The tree inventory fills gaps left by the placement pass.",
+    "test": "native/eo-props/tests/inventory_trees.rs#inventory_trees_append_what_the_list_lacks"
+  },
+  {
+    "features": [
       "ivy-albedo"
     ],
     "owner": "eo-render",
@@ -3313,6 +3581,37 @@
   },
   {
     "features": [
+      "lawn-albedo"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a surface tagged as turf.",
+    "reason": "The lighting pass keeps cut grass within the measured brightness range.",
+    "test": "native/eo-render/src/lighting.rs#every_feature_set_composes_valid_lit_shaders"
+  },
+  {
+    "features": [
+      "lawn-blades",
+      "turf"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a visible patch of eligible turf.",
+    "reason": "The near grass pass draws blades on turf and respects both off switches.",
+    "test": "native/eo-app/src/switch_census/activation.rs#scenery_controls_disable_each_tree_source_and_follow_the_far_layer"
+  },
+  {
+    "features": [
+      "lawn-blades-cache"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires enabled lawn blades and a matching cache entry.",
+    "reason": "The lawn builder reuses matching chunks and can rebuild a missing chunk.",
+    "test": "native/eo-app/src/main.rs#the_lawn_blades_cache_switch_parses"
+  },
+  {
+    "features": [
       "lawn-depth-first"
     ],
     "owner": "eo-render",
@@ -3320,6 +3619,38 @@
     "condition": "Revisit in the optimization phase with equal-coverage captures and a measured comparison.",
     "reason": "This is a draw order experiment with a separate performance objective.",
     "test": "native/eo-render/src/lawn_blades/depth_first.rs#lawn_depth_first_follows_the_last_switch"
+  },
+  {
+    "features": [
+      "lawn-keep",
+      "lawn-tone"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a visible lawn.",
+    "reason": "Turf colour and maintenance follow the selected lawn treatment.",
+    "test": "native/eo-app/src/play.rs#lawn_tone_and_keep_are_play_defaults_with_their_kill_switches"
+  },
+  {
+    "features": [
+      "lawn-kinds",
+      "lawn-mix"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires an eligible grass surface.",
+    "reason": "Lawn varieties and their mixtures use the same surface classifications.",
+    "test": "native/eo-render/src/lawn_blades_sward.rs#lawn_mix_and_kinds_flags_default_off_and_validate_both_states"
+  },
+  {
+    "features": [
+      "lawn-mask-threads"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a lawn mask to build and more than one available core.",
+    "reason": "Grass placement can distribute work across available cores.",
+    "test": "native/eo-app/src/play.rs#play_installs_the_reported_lawn_and_traced_scenery_switches"
   },
   {
     "features": [
@@ -3333,6 +3664,57 @@
   },
   {
     "features": [
+      "lawn-pattern"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires visible cut grass.",
+    "reason": "Mowing patterns run along eligible lawn patches.",
+    "test": "native/eo-app/src/play.rs#lawn_pattern_is_a_play_default_with_its_kill_switch"
+  },
+  {
+    "features": [
+      "lawn-photoreal"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires lawn geometry.",
+    "reason": "The grass shader uses the surveyed lawn material where present.",
+    "test": "native/eo-render/src/lawn_blades_sward.rs#lawn_photoreal_flag_defaults_off_and_validates_both_states"
+  },
+  {
+    "features": [
+      "leaf-fall"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a deciduous tree in the relevant season.",
+    "reason": "Seasonal foliage can shed leaves.",
+    "test": "native/eo-render/src/props.rs#leaf_fall_shaders_validate"
+  },
+  {
+    "features": [
+      "leaf-geometry",
+      "photoreal-trees"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires available species geometry and the natural leaf treatment.",
+    "reason": "The survey model loader cooks near trees with individual leaves.",
+    "test": "native/eo-app/src/play.rs#survey_models_leaf_geometry_survives_play_defaults"
+  },
+  {
+    "features": [
+      "leaf-glint"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires sunlit foliage.",
+    "reason": "Leaf highlights respond to the view and light angle.",
+    "test": "native/eo-render/src/props_leaf_glint.rs#leaf_glint_distribution_is_whole_and_stays_below_the_old_lobe"
+  },
+  {
+    "features": [
       "leaf-glow"
     ],
     "owner": "eo-render",
@@ -3340,6 +3722,16 @@
     "condition": "Inspect an isolated frond against daylight and in a dark park.",
     "reason": "Transmitted leaf light must stay distinct from emission.",
     "test": "native/eo-render/src/leaf_glow.rs#leaf_glow_changes_the_shared_leaf_light_and_it_still_parses"
+  },
+  {
+    "features": [
+      "leaf-light"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a surveyed tree.",
+    "reason": "The plant shaders use the light at each tree crown.",
+    "test": "native/eo-render/src/props.rs#leaf_light_shader_validates_and_strips_out"
   },
   {
     "features": [
@@ -3366,6 +3758,16 @@
   },
   {
     "features": [
+      "leaf-pbr"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires an eligible leaf material.",
+    "reason": "The leaf shader reads the model's surface properties.",
+    "test": "native/eo-render/src/props.rs#leaf_pbr_shaders_validate"
+  },
+  {
+    "features": [
       "leaf-query-cards-only"
     ],
     "owner": "eo-render",
@@ -3373,6 +3775,26 @@
     "condition": "Revisit after integration with a matched visibility comparison in dense and sparse foliage.",
     "reason": "The candidate changes which leaves enter a visibility query.",
     "test": "native/eo-render/src/ray_guards_tests.rs#leaf_query_cards_only_takes_the_cards_bit_from_solids_alone"
+  },
+  {
+    "features": [
+      "leaf-relief"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires measured leaf surfaces.",
+    "reason": "Leaf veins and gloss follow the measured species range.",
+    "test": "native/eo-props/src/survey_models/leaf_relief.rs#leaf_relief_rows_stay_in_the_measured_range"
+  },
+  {
+    "features": [
+      "leaf-shapes"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires individual leaf geometry.",
+    "reason": "Near leaf polygons follow the recorded shape for the species.",
+    "test": "native/eo-app/src/props/surveyed.rs#survey_models_leaf_shapes_is_off_by_default_and_reversible"
   },
   {
     "features": [
@@ -3396,6 +3818,26 @@
   },
   {
     "features": [
+      "leaves-for-every-tree"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a ray tracing adapter and leaf instances.",
+    "reason": "The ray scene can represent leaves on each included tree.",
+    "test": "native/eo-render/src/rt_leaf/every_tree/tests.rs#it_is_off_until_named_and_the_last_switch_wins"
+  },
+  {
+    "features": [
+      "legacy-leaf-hue"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Check distinct measured pigments and the original fallback in matched daylight.",
+    "reason": "Both shader variants currently select the same leaf colour.",
+    "test": "native/eo-app/src/switch_census/activation.rs#a_stored_tree_choice_requires_a_reader_to_count_as_active"
+  },
+  {
+    "features": [
       "lens-detail"
     ],
     "owner": "eo-render",
@@ -3416,6 +3858,16 @@
     "condition": "Requires a lighting field and geometry registered as a receiver.",
     "reason": "The lighting field follows receiver placement and pose.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "lidar-trees"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a local laser survey.",
+    "reason": "Laser measurements take precedence over a height map for the same trees.",
+    "test": "native/eo-app/src/props/lidar_trees.rs#the_laser_trees_win_over_the_height_maps"
   },
   {
     "features": [
@@ -3687,6 +4139,16 @@
   },
   {
     "features": [
+      "measured-leaves"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires a species with leaf measurements.",
+    "reason": "The tree cook preserves measured blade sizes and leaf area across levels.",
+    "test": "native/eo-props/src/survey_models/foliage/canopy/measured_tests.rs#measured_leaves_keep_the_species_area_and_blade_at_every_level"
+  },
+  {
+    "features": [
       "merge-command-buffers",
       "parallel-ray-builds"
     ],
@@ -3780,6 +4242,16 @@
   },
   {
     "features": [
+      "mown-grass"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires mapped maintained grass.",
+    "reason": "The ground pass gives tended areas a cut lawn surface.",
+    "test": "native/eo-app/src/play.rs#mown_grass_is_a_play_default_with_its_kill_switch"
+  },
+  {
+    "features": [
       "ms-ggx"
     ],
     "owner": "eo-render",
@@ -3823,6 +4295,16 @@
   },
   {
     "features": [
+      "native-street-grass"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires mapped roadside soil.",
+    "reason": "Street grass grows only on exposed soil.",
+    "test": "native/eo-props/tests/native_street_grass.rs#native_street_grass_stays_on_soil_and_agrees_across_cells"
+  },
+  {
+    "features": [
       "natural-grade"
     ],
     "owner": "eo-app",
@@ -3851,6 +4333,16 @@
     "condition": "Compare open grass, slopes and footway edges in two parks.",
     "reason": "The ground treatment depends on the vegetation and surface mix.",
     "test": "native/eo-render/src/look.rs#natural_grass_ground_is_opt_in_and_valid_across_blade_distance"
+  },
+  {
+    "features": [
+      "natural-leaves"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires the corresponding species model.",
+    "reason": "Natural leaf geometry has its own cooked model cache.",
+    "test": "native/eo-props/src/eztree/cook.rs#natural_leaves_cook_uses_a_distinct_cache"
   },
   {
     "features": [
@@ -4188,6 +4680,16 @@
   },
   {
     "features": [
+      "pane-leaves"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires eligible glazing.",
+    "reason": "The window material accounts for vegetation at the pane.",
+    "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
       "pane-past-stand-ins"
     ],
     "owner": "eo-render",
@@ -4236,6 +4738,28 @@
   },
   {
     "features": [
+      "park-canopy",
+      "park-crown-views"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a mapped woodland with measured canopy heights.",
+    "reason": "The park survey sets crown sizes and alignments for nearby trees and far views.",
+    "test": "native/eo-app/src/props/canopy_feed.rs#the_park_survey_crowns_keep_their_measured_size"
+  },
+  {
+    "features": [
+      "park-polo-hedge",
+      "park-turf-fibres"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires matching surveyed paths or hedges.",
+    "reason": "The park model cache keeps hedge and worn turf geometry independent.",
+    "test": "native/eo-render/tests/props.rs#park_hedge_and_turf_have_independent_model_cache_keys"
+  },
+  {
+    "features": [
       "park-soil-tone"
     ],
     "owner": "eo-render",
@@ -4243,6 +4767,26 @@
     "condition": "Inspect a shaded soil patch beside a paved path in two parks.",
     "reason": "Soil tone must remain on the park surface.",
     "test": "native/eo-render/src/park_soil_tone.rs#park_soil_tone_hooks_the_ground_once_and_builds"
+  },
+  {
+    "features": [
+      "park-tree-pictures"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires tree impostors and measured park trees.",
+    "reason": "Large park trees use a distant view of their near model.",
+    "test": "native/eo-render/src/tree_impostors.rs#the_park_picture_blocks_validate_and_are_absent_without_the_switch"
+  },
+  {
+    "features": [
+      "park-trees"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a mapped tree record.",
+    "reason": "Park trees use measured locations clear of paths.",
+    "test": "native/eo-app/src/props/lidar_trees.rs#the_panhandle_gets_its_measured_trees_and_no_trunk_is_in_the_way"
   },
   {
     "features": [
@@ -4563,6 +5107,16 @@
   },
   {
     "features": [
+      "photoreal-trees-cache"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires cacheable survey geometry.",
+    "reason": "Distant plant views can reuse the entry for the same model and material.",
+    "test": "native/eo-render/src/tree_impostors/plant_pictures_tests.rs#the_picture_is_the_meshs_colour_and_shape_and_the_cache_follows_it"
+  },
+  {
+    "features": [
       "physics-location"
     ],
     "owner": "eo-app",
@@ -4610,6 +5164,16 @@
     "condition": "Requires a yard with placed details.",
     "reason": "Yard props use the ground chosen by the yard plan.",
     "test": "native/eo-app/src/switch_census/activation.rs#building_reports_follow_the_planners_without_carrying_state_between_profiles"
+  },
+  {
+    "features": [
+      "plane-crowns"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a plane tree and the photoreal impostor pass.",
+    "reason": "A plane tree keeps its own crown when the distant form is built.",
+    "test": "native/eo-app/src/props/surveyed.rs#survey_models_plane_crowns_do_not_select_another_tree"
   },
   {
     "features": [
@@ -4782,6 +5346,26 @@
     "condition": "Check an open bed and an adjacent wall and path for misplaced plants.",
     "reason": "Plant placement must follow species and local ground data.",
     "test": "native/eo-app/src/props/vegetation/palace.rs#trees_and_beds_stay_on_dry_ground_in_the_palace_park"
+  },
+  {
+    "features": [
+      "plant-detail"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Request the additional close plant treatment explicitly.",
+    "test": "native/eo-landmarks/src/vegetation.rs#plant_detail_switches_parse_as_documented"
+  },
+  {
+    "features": [
+      "plant-pictures"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires tree impostors and a matching plant.",
+    "reason": "Distant plants use the plant library's baked pictures.",
+    "test": "native/eo-render/src/tree_impostors.rs#the_plant_picture_blocks_validate_and_are_absent_without_the_switch"
   },
   {
     "features": [
@@ -5482,6 +6066,18 @@
   },
   {
     "features": [
+      "rt-canopy",
+      "rt-emissive-bounce",
+      "rt-underground"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the relevant lighting pass and a ray tracing device.",
+    "reason": "The launcher derives traced scenery from the requested lighting passes and honours individual overrides.",
+    "test": "native/eo-app/src/play.rs#play_installs_the_reported_lawn_and_traced_scenery_switches"
+  },
+  {
+    "features": [
       "rt-interior-emitters",
       "rt-map-hold"
     ],
@@ -5490,6 +6086,17 @@
     "condition": "Each requires its parent lighting pass and a supported tracing device.",
     "reason": "Interior emitters follow traced local lights. Shadow map retention follows ray shadows.",
     "test": "native/eo-app/src/switch_census/activation.rs#launch_reports_follow_geometry_room_and_light_dependencies"
+  },
+  {
+    "features": [
+      "rt-leaf-shadows",
+      "rt-wind-leaf-shadows"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a supported ray tracing adapter, leaf geometry and traced shadows.",
+    "reason": "The traced shadow pass follows moving leaves where both passes are available.",
+    "test": "native/eo-app/src/main.rs#rt_wind_leaf_shadows_require_both_traced_passes"
   },
   {
     "features": [
@@ -5758,6 +6365,16 @@
   },
   {
     "features": [
+      "species-bark"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires a surveyed stem and its material.",
+    "reason": "The stem uses the bark material assigned to its species.",
+    "test": "native/eo-props/src/survey_models/stem.rs#species_bark_table_names_every_survey_tree_and_its_files"
+  },
+  {
+    "features": [
       "spectral-air"
     ],
     "owner": "eo-look",
@@ -5815,6 +6432,16 @@
     "condition": "Station art and the underground network are both active.",
     "reason": "Use station textures with the matching art. Untextured stations keep their layout.",
     "test": "native/eo-app/src/switch_census/activation.rs#rail_and_map_reports_follow_the_mode_and_available_service"
+  },
+  {
+    "features": [
+      "steady-far-trees"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires mapped trees in the far view.",
+    "reason": "Distant versions estimate the original tree's shape and light.",
+    "test": "native/eo-props/tests/tree_impostor_fates.rs#steady_far_trees_estimate_the_planned_look"
   },
   {
     "features": [
@@ -6188,6 +6815,16 @@
   },
   {
     "features": [
+      "sward-park-map"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires a sward treatment and a mapped area.",
+    "reason": "The ground planner reads the park map for either sward treatment.",
+    "test": "native/eo-landmarks/src/park_verge_life.rs#the_sward_park_map_waits_for_the_sward"
+  },
+  {
+    "features": [
       "swash-line",
       "terminator-bias"
     ],
@@ -6437,6 +7074,108 @@
   },
   {
     "features": [
+      "tree-crowns"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a visible tree model.",
+    "reason": "Modelled tree crowns use the shared prop renderer.",
+    "test": "native/eo-render/tests/props.rs#props2_tree_crowns_only_with_their_switch"
+  },
+  {
+    "features": [
+      "tree-forms"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires a survey model with species data.",
+    "reason": "Species determine branch form, blade size and leaf area.",
+    "test": "native/eo-props/src/survey_models/forms.rs#tree_forms_keep_the_measured_blade_and_area"
+  },
+  {
+    "features": [
+      "tree-impostor-shadow"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a shadow map and an eligible tree picture.",
+    "reason": "Far tree pictures can cast into the far sun map.",
+    "test": "native/eo-render/src/tree_impostors/park_pictures_tests.rs#a_park_tree_casts_into_the_far_sun_map"
+  },
+  {
+    "features": [
+      "tree-impostors"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the supported tree imaging path and matching views.",
+    "reason": "Distant trees can switch from geometry to cached views.",
+    "test": "native/eo-render/tests/props.rs#props2_tree_impostors_only_with_their_switch"
+  },
+  {
+    "features": [
+      "tree-keep"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a tree in the street inventory.",
+    "reason": "The placement pass keeps eligible inventory trees.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#play_look_vegetation_kill_switches_clear_only_their_own"
+  },
+  {
+    "features": [
+      "tree-screen-size"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires tree impostors.",
+    "reason": "The transition between geometry and pictures follows apparent size.",
+    "test": "native/eo-render/src/tree_impostors.rs#a_tree_and_its_picture_hand_over_by_the_same_size_rule"
+  },
+  {
+    "features": [
+      "tree-shadow-detail"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires tree shadows and an eligible view.",
+    "reason": "Near shadow cascades can use a middle level of tree detail.",
+    "test": "native/eo-app/src/flags.rs#rendering_inventory_includes_live_rail_and_launch_indirect_lighting"
+  },
+  {
+    "features": [
+      "tree-sizes",
+      "tree-species",
+      "young-trees"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a street tree record with species or size data.",
+    "reason": "Species, trunk size and planting age guide model selection and scale.",
+    "test": "native/eo-app/src/props.rs#the_species_table_and_size_corrections_are_off_by_default_and_parse"
+  },
+  {
+    "features": [
+      "tree-taxa"
+    ],
+    "owner": "eo-props",
+    "decision": "experimental",
+    "condition": "Verify a changed species assignment on the same tree survey.",
+    "reason": "The species preference has no reader in the active tree cook.",
+    "test": "native/eo-app/src/switch_census/activation.rs#a_stored_tree_choice_requires_a_reader_to_count_as_active"
+  },
+  {
+    "features": [
+      "tree-variety"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires measured trees and a local species mix.",
+    "reason": "The LiDAR tree placement pass uses the park species mix independently of the experimental tree cook.",
+    "test": "native/eo-app/src/props/lidar_trees.rs#the_switch_reaches_the_lattice_and_the_placed_trees"
+  },
+  {
+    "features": [
       "tree-walk-room"
     ],
     "owner": "eo-props",
@@ -6518,6 +7257,16 @@
   },
   {
     "features": [
+      "tunnel-plant-clearance"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a structure with a tunnel entrance.",
+    "reason": "The planter checks ground clearance at portals.",
+    "test": "native/eo-app/src/switch_census/activation.rs#scenery_controls_disable_each_tree_source_and_follow_the_far_layer"
+  },
+  {
+    "features": [
       "twig-groups"
     ],
     "owner": "eo-render",
@@ -6560,11 +7309,11 @@
     "features": [
       "veg-baseline"
     ],
-    "owner": "eo-props",
-    "decision": "optional",
-    "condition": "Request the comparison baseline explicitly.",
-    "reason": "The benchmark baseline suppresses vegetation and must stay out of normal play.",
-    "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
+    "owner": "eo-app",
+    "decision": "experimental",
+    "condition": "Recheck the comparison when one of those experiments reaches the renderer.",
+    "reason": "The comparison mode currently controls only inactive tree experiments.",
+    "test": "native/eo-app/src/switch_census/activation.rs#a_stored_tree_choice_requires_a_reader_to_count_as_active"
   },
   {
     "features": [
