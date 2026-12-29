@@ -98,18 +98,47 @@ mod tests {
         use super::super::{HeroPeopleFeatures, hero_shader_sources};
         use wgpu::naga;
         let common = include_str!("../people_hero_common.wgsl");
-        for gated in ["select(night_glow, vec3<f32>(0.0), TRUE_SOURCES)", "select(0.34, 0.0, TRUE_SOURCES)"] {
-            assert!(common.contains(gated), "{gated}");
+        for gate in ["select(night_glow, vec3<f32>(0.0), TRUE_SOURCES)", "select(0.34, 0.0, TRUE_SOURCES)"] {
+            assert!(common.contains(gate), "{gate}");
         }
-        assert_eq!(common.matches("select(1.0, 0.0, TRUE_SOURCES)").count(), 4);
-        assert!(include_str!("../people_hero_hair.wgsl").contains("TRUE_SOURCES || hero_is_portrait"));
-        assert!(include_str!("../people_hero_strands.wgsl").contains("vec3<f32>(0.0), TRUE_SOURCES)"));
-        let src = hero_shader_sources(HeroPeopleFeatures::ALL, false);
-        assert!(src.skin.contains("const TRUE_SOURCES: bool ="));
-        for code in [src.skin, src.fur, src.morph] {
-            let code = code.replace("const TRUE_SOURCES: bool = false;", "const TRUE_SOURCES: bool = true;");
-            let m = naga::front::wgsl::parse_str(&code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
-            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&m).unwrap();
+        // Both reflection and diffuse lighting have a probe fallback
+        // and a sky minimum. Enclosed rooms also suppress the latter.
+        for (function, floor, sky) in [
+            ("hero_surface_env_iv", "iv_fb", "sky_ref"),
+            ("hero_indirect_irradiance_iv", "iv_floor_col", "irr_raw"),
+        ] {
+            let body = common.split_once(&format!("fn {function}(")).unwrap().1
+                .split("\nfn ").next().unwrap();
+            let code: String = body.lines().map(|line| line.split("//").next().unwrap())
+                .flat_map(str::split_whitespace).collect();
+            let entry = |var: &str| code.split_once(&format!("let{var}=")).unwrap().1
+                .split_once(';').unwrap().0;
+            let fallback = entry(floor);
+            assert!(fallback.ends_with("*select(1.0,0.0,TRUE_SOURCES)"), "{function}: {fallback}");
+            let base = entry("sm_base");
+            assert!(base.starts_with(&format!("select(max(lk_luma({sky})"))
+                && base.ends_with(",0.0,SF_ENCLOSED_LIGHT||TRUE_SOURCES)"), "{function}: {base}");
+        }
+        // Both grooms now use the same indirect lighting as the body.
+        for source in [include_str!("../people_hero_hair.wgsl"), include_str!("../people_hero_strands.wgsl")] {
+            assert_eq!(source.matches("hero_indirect_irradiance_iv(world,").count(), 2);
+            assert!(!source.contains("look.hemi_sky") && !source.contains("look.ambient.xyz"));
+        }
+        let validate = |code: &str| {
+            let module = naga::front::wgsl::parse_str(code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(code)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module).unwrap();
+        };
+        let features = HeroPeopleFeatures::ALL;
+        let src = hero_shader_sources(features, false);
+        validate(&src.morph);
+        let strands = crate::people_strands::draw_shader_source(features, false);
+        for code in [src.skin, src.eye, src.hair, src.fur, strands] {
+            for on in [false, true] {
+                let shader = crate::true_sources::enforced(code.clone(), on);
+                assert!(shader.contains(&format!("const TRUE_SOURCES: bool = {on};")));
+                validate(&shader);
+            }
         }
     }
 
