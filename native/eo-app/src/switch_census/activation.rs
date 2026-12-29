@@ -86,11 +86,9 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     result.extend(crate::agents::launch::values(args, raw).map(|(name, on)| (name.to_owned(), on)));
     result.extend(crate::site_options::values().map(|(name, on)| (name.to_owned(), on)));
     result.extend(crate::site_options::street::values().map(|(name, on)| (name.to_owned(), on)));
-    // These builders read the process arguments once. Query them directly
-    // so an unmet prerequisite can never look like an active inspection.
-    result.extend(eo_structures::road_options().into_iter()
-        .chain(eo_landmarks::bay_bridge::road_options())
-        .chain(eo_landmarks::golden_gate::road_options())
+    result.extend(eo_structures::road_options_in(raw).into_iter()
+        .chain(eo_landmarks::bay_bridge::road_options_in(raw))
+        .chain(eo_landmarks::golden_gate::road_options_in(raw))
         .map(|(name, enabled)| (name.to_owned(), enabled)));
     let rooms = eo_render::rooms::RoomFixes::at_launch(raw);
     result.extend([
@@ -1497,6 +1495,11 @@ mod tests {
             let raw: Vec<_> = std::env::args().skip_while(|s| s != "--").skip(1).collect();
             let args = crate::parse_args_from(&raw).unwrap();
             let report = values(&args, &raw);
+            for (name, built) in eo_structures::road_options().into_iter()
+                .chain(eo_landmarks::bay_bridge::road_options())
+                .chain(eo_landmarks::golden_gate::road_options()) {
+                assert_eq!(report[name], built, "{case} {name} differs from the builder");
+            }
             if case == "parents" {
                 for name in ["bay-linear-lenses", "bay-upper-lamp-alignment", "east-span-optics",
                              "golden-gate-lens-angles", "golden-gate-lens-light", "golden-gate-distant-lamps",
@@ -1506,8 +1509,22 @@ mod tests {
                 }
                 assert!(report["structure-edge-lines"]);
             } else {
-                for name in options {
+                for &name in &options {
                     assert_eq!(report[name], case == "on", "{case} {name}");
+                }
+            }
+            if case == "bare" {
+                let choices: Vec<_> = options.iter().map(|name| format!("--{name}")).collect();
+                let report = profile(&choices).unwrap();
+                let reset = profile(&[]).unwrap();
+                for name in &options {
+                    assert_eq!(report["resolved"][*name], true, "offline query missed {name}");
+                    if *name != "golden-gate-surfaces" && *name != "golden-gate-finish" {
+                        assert_eq!(reset["resolved"][*name], false, "offline query retained {name}");
+                    }
+                    for flag in [format!("--{name}"), format!("--no-{name}")] {
+                        assert!(eo_structures::cache::NAMED_ARGS.contains(&flag.as_str()), "missing from the road cache key {flag}");
+                    }
                 }
             }
             return;
