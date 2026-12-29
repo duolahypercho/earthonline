@@ -72,6 +72,45 @@ class SharedEngine(unittest.TestCase):
         folder = job[key]["dir"]
         return (Path(folder) / "sky.wgsl" if folder else self.tree / SHADER).read_bytes()
 
+    def test_targeted_profile_is_shared_and_expires_after_the_next_save(self):
+        (self.a / SHADER).write_bytes(A)
+        self.settle()
+        request = dict(branch=str(self.a))
+        job = mcp.call(None, self.home, "actor", "earth_profile", request)
+        again = mcp.call(None, self.home, "another", "earth_profile", request)
+        self.assertEqual(again["job"], job["job"])
+        queued, = (self.home / "ab/queue").glob("*.json")
+        self.assertEqual(self.side(json.loads(queued.read_text()), "base"), BASE)
+        queued.unlink()
+        folder = self.home / "ab/out" / job["job"]
+        folder.mkdir()
+        frame = dict(base=3, new=6, delta=3, proves_ms=1, clear=True)
+        segment = dict(gpu_frame_ms=frame, gpu_serial_ms={}, late_to_water_serial_ms={},
+                       canary_sky_bloom_plus_ao_ms={})
+        sync.save(folder / "result.json", dict(name=job["job"], status="ok", segments={"walk": segment}))
+        report = sync_client.status(self.home)
+        regression, = report["health"]["regressions"]
+        self.assertEqual(regression["inputs"], [SHADER])
+        self.assertEqual(regression["delta_ms"], 3)
+        self.assertEqual(regression["scope"], "live shader subset")
+        (self.a / SHADER).write_bytes(B)
+        changed = self.settle()
+        self.assertNotIn("profiles", changed)
+        self.assertFalse(changed["health"]["regressions"])
+
+    def test_profile_refuses_shared_inputs_and_reports_checkout_overlap(self):
+        from earth_perf import health
+        (self.a / SHADER).write_bytes(A)
+        (self.b / SHADER).write_bytes(B)
+        report = self.settle()
+        with patch.object(mcp.game, "worktree", return_value=str(self.a)):
+            info = health.checkout(report)
+        self.assertEqual(info["shared_files"], 1)
+        self.assertIn(str(self.b), info["shared_examples"][SHADER][0])
+        with self.assertRaisesRegex(ValueError, "No exclusive"):
+            mcp.call(None, self.home, "actor", "earth_profile", dict(branch=str(self.a)))
+        self.assertFalse(list((self.home / "ab/queue").glob("*.json")))
+
     def test_two_sessions_share_one_swap_and_three_frozen_comparisons(self):
         (self.a / SHADER).write_bytes(A)
         (self.b / SHADER).write_bytes(B)

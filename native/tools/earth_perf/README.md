@@ -267,6 +267,31 @@ revision report. An updated adapter can also read older watcher reports.
   one core. A partial snapshot can miss processes that exited or denied
   access. CPU usage alone cannot establish the cause of GPU lag.
 
+When an agent submits an `earth_ab` job, `earth_health.requester` identifies
+the caller during the job. Its short client ID matches `earth_status.health.client`.
+The caller can be testing someone else's changes. `active_comparison` names
+the layer being compared by the watcher.
+
+The `checkout` field uses the adapter's working directory. Check its root
+when several clients share a checkout. Shared files can include identical
+changes inherited from main. The watcher still merges compatible edits.
+
+**Measure a subset.** When added shaders prevent restoring the pin, the
+watcher holds the other worktrees fixed and tries removing just the selected
+layer. If a new shader or a layout change prevents that too, it can replace
+the branch's exclusive, pre-existing shaders with their pinned versions, or
+disable a unique lab boolean introduced in the branch. The report names
+the exact inputs. A toggle compares off against live, so an already disabled
+feature can have no effect. A subset cannot establish the cost of the
+whole session. The existing repeat noise and coverage checks still apply.
+
+For an older watcher, call `earth_profile` with `branch` or run
+`tools/one_engine.sh profile BRANCH` from the updated checkout. This queues
+a GPU job, without pictures or a Rust build. Use `earth_ab_status` for its
+job ID and `earth_health` for findings. Requests for the same live branch
+reuse a job while the accepted revision, game and watcher match. Old
+results disappear after a new composition, restart or rejected save.
+
 **Read the cost.** Use `earth_sync_status` or `tools/one_engine.sh status`.
 After five quiet seconds, the watcher runs the combined result and each
 worktree alone against the same pinned sources, using the live engine's

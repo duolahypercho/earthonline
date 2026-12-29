@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 import re
 
+from . import profile
+
 # Whole-frame reference at 1080p (AGENTS.md), independent of the A/B noise test.
 FRAME_MS = 10.0
 
@@ -44,9 +46,9 @@ def worktrees(report):
             issues[(item["state"], *problem(item.get("error")))].append(names[root])
 
     retained = [names[r] for r in live if sessions[r]["state"] != "live"]
-    slower, pending, compared = [], [], []
+    slower, pending, compared, probes = [], [], [], []
     jobs = report.get("benchmarks", {})
-    for root, job in jobs.items():
+    for root, job in [*jobs.items(), *report.get("profiles", {}).items()]:
         if root not in names:
             continue
         label = names[root]
@@ -63,7 +65,11 @@ def worktrees(report):
             # The last accepted layer may still be drawing after a rejected save.
             continue
         mode = job.get("comparison", "")
-        if mode == "pinned vs session" or (mode == "pinned vs combined" and len(live) == 1 and root in live):
+        if mode in (profile.SHADERS, profile.TOGGLE):
+            scope = mode
+            probes.append(dict(session=label, scope=mode, inputs=job["inputs"], job=job.get("job"),
+                               gpu=job.get("gpu", {}), warnings=job.get("warnings", [])))
+        elif mode == "pinned vs session" or (mode == "pinned vs combined" and len(live) == 1 and root in live):
             scope = "isolated"
         elif mode == "combined without session vs combined":
             scope = "with other sessions"
@@ -94,7 +100,8 @@ def worktrees(report):
                 if row.get("verdict") != "slower" or row["delta_ms"] <= 0:
                     continue
                 parts = [p for p in row.get("parts", []) if p["delta_ms"] > 0]
-                slower.append(dict(session=label, scope=scope, job=job.get("job"), path=path, metric=metric,
+                slower.append(dict(session=label, scope=scope, job=job.get("job"), inputs=job.get("inputs", []),
+                                   path=path, metric=metric,
                                    base_ms=row["base_ms"], new_ms=row["new_ms"], delta_ms=row["delta_ms"],
                                    noise_ms=row["smallest_provable_ms"], parts=parts))
         if measured:
@@ -112,7 +119,7 @@ def worktrees(report):
                 blocked=sum(s["state"] == "blocked" for s in sessions.values()),
                 regressions=sorted(slower, key=lambda row: -row["delta_ms"]),
                 issues=sorted(grouped, key=lambda g: (-len(g["sessions"]), g["kind"], g["reason"])),
-                compared=compared, pending=pending, retained=retained)
+                compared=compared, pending=pending, retained=retained, probes=probes)
 
 
 def ranked(values):
@@ -195,6 +202,33 @@ def renderer(rendering):
     return flags
 
 
+def checkout(report):
+    """Report the adapter's own checkout separately from the shared game's owners."""
+    from . import game
+
+    try:
+        root = game.worktree()
+    except ValueError:
+        return None
+    item = report.get("sessions", {}).get(root)
+    if not item:
+        return dict(root=root, state="not tracked")
+    observed = set(item.get("observed_files", []))
+    names = session_names(report)
+    others = defaultdict(list)
+    for other, accepted in report["sessions"].items():
+        if other != root:
+            for path in observed.intersection(accepted.get("live_files", [])):
+                others[path].append(names[other])
+    info = dict(root=root, session=names[root], state=item["state"], live_files=len(item.get("live_files", [])),
+                skipped=len(item.get("skipped", [])), shared_files=len(others),
+                shared_examples={path: sorted(others[path]) for path in sorted(others)[:5]})
+    if item.get("error"):
+        info["reason"], info["file"] = problem(item["error"])
+        info["editing_same_file"] = sorted(others.get(info["file"], []))
+    return info
+
+
 def status_alerts(home, status):
     """Keep the ordinary status call small. It never samples processes or requests a frame."""
     from . import sync_client
@@ -209,7 +243,7 @@ def status_alerts(home, status):
         alerts["watcher"] = report["state"]
         summary = report.get("health")
         if summary:
-            alerts.update(blocked=summary["blocked"], regressions=summary["regressions"][:3],
+            alerts.update(checkout=checkout(report), blocked=summary["blocked"], regressions=summary["regressions"][:3],
                           compared=len(summary["compared"]), pending=len(summary["pending"]))
             if summary["issues"]:
                 alerts["largest_group"] = summary["issues"][0]
@@ -219,7 +253,7 @@ def status_alerts(home, status):
 
 
 def diagnose(db, home, actor):
-    from . import compute, game, sync_client
+    from . import ab, compute, game, sync_client
 
     try:
         report = sync_client.status(home)
@@ -227,6 +261,7 @@ def diagnose(db, home, actor):
         report = dict(state="unavailable")
     live = live_timings(db, home)
     result = dict(watcher=report["state"], worktrees=report.get("health"), timing=live["health"],
+                  checkout=checkout(report) if report.get("health") else None,
                   compute=compute.snapshot(report if report["state"] != "offline" else {}),
                   renderer="unavailable", features=[])
     if report.get("error") and report["state"] != "offline":
@@ -235,10 +270,14 @@ def diagnose(db, home, actor):
         result["renderer"] = "restarting"
     elif job := game.busy(home):
         result.update(renderer="busy", active_job=job)
+        owner = ab.requester(home, job)
+        if owner:
+            owner["branch"] = session_names(report).get(owner.get("checkout"))
+            result["requester"] = owner
         if report.get("health"):
             names = session_names(report)
-            for root, entry in report["benchmarks"].items():
-                if entry.get("job") == job:
+            for root, entry in [*report["benchmarks"].items(), *report.get("profiles", {}).items()]:
+                if entry.get("job") == job.partition(" ")[0]:
                     result["active_comparison"] = names.get(root, "Combined")
                     break
     elif live["state"] == "live":
@@ -256,10 +295,18 @@ def lines(result):
     """Short operator view of the same data returned to agents."""
     timing = result["timing"]
     yield f"Engine {result['watcher']} | intervals {timing['state']} | renderer {result['renderer']}"
+    local = result.get("checkout")
+    if local and local.get("session"):
+        yield f"Checkout {local['session']}   {local['state']}   {local['shared_files']} files also edited in other live layers"
+        if local.get("reason"):
+            yield f"  {local['reason']}   {local['file']}   " + ", ".join(local["editing_same_file"])
     if result.get("watcher_error"):
         yield result["watcher_error"]
     if result.get("active_job"):
         yield f"Running A/B job {result['active_job']}   {result.get('active_comparison', '')}".rstrip()
+    if owner := result.get("requester"):
+        label = owner.get("branch") or owner.get("checkout") or "unknown checkout"
+        yield f"  Requested by {label}   client {owner['client']}"
     above = timing["above_reference"]
     metrics = (("wall_ms", "wall"), ("cpu_work_ms", "CPU work"), ("present_wait_ms", "present wait"),
                ("gpu_serial_ms", "GPU serial"), ("gpu_total_ms", "GPU total"))
@@ -299,6 +346,11 @@ def lines(result):
                f"   {row['base_ms']:g} to {row['new_ms']:g} ms   noise {row['noise_ms']:g} ms")
         for part in row["parts"][:3]:
             yield f"  {part['part']} +{part['delta_ms']:g} ms"
+    for probe in data.get("probes", []):
+        yield f"{probe['session']}   {probe['scope']}   " + ", ".join(probe["inputs"])
+        for path, row in probe["gpu"].items():
+            result = "inconclusive" if probe["warnings"] else row["verdict"]
+            yield f"  {path} GPU   {row['base_ms']:g} to {row['new_ms']:g} ms   {result}"
     if data["retained"]:
         yield "Older layer still live   " + ", ".join(data["retained"])
     for group in data["issues"]:

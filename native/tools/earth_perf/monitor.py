@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 
-from . import ab, discovery, game, health, restart
+from . import ab, discovery, game, health, profile, restart
 from .sync import Integration, digest, read_file, save, vehicle_files
 
 ERRORS = (ValueError, OSError, subprocess.SubprocessError)
@@ -80,7 +80,9 @@ class Monitor:
             return
         root = self.pending.pop(0)
         key = root or "combined"
-        if root and len(self.engine.layers) == 1 and "job" in self.results["combined"]:
+        if (root and len(self.engine.layers) == 1 and "job" in self.results["combined"]
+                and not (self.results["combined"]["comparison"].startswith("combined timing only")
+                         and any(profile.inputs(self.engine, root)))):
             # Identical inputs, including the assigned worktree. Reuse the measured run.
             session = dict(self.results["combined"])
             if session["comparison"].startswith("combined timing only"):
@@ -96,6 +98,8 @@ class Monitor:
         try:
             job, comparison = self.engine.submit(root, self.segments, self.rounds)
             self.results[key] = dict(state="queued", job=job["job"], comparison=comparison)
+            if job.get("inputs"):
+                self.results[key]["inputs"] = job["inputs"]
             if job.get("coverage_warning"):
                 self.results[key]["warnings"] = [job["coverage_warning"]]
             self.active = key

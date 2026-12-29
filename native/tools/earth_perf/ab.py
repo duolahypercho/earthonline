@@ -507,6 +507,21 @@ def submit_snapshot(home, name, base, new, segments, rounds=2, keep_new=False, t
     return enqueue(home, status, source, name, args, before, after)
 
 
+def client_id(actor):
+    """A short public label for a connection, separate from its private ownership token."""
+    return hashlib.sha256(actor.encode()).hexdigest()[:12] if actor else None
+
+
+def requester(home, job):
+    key = job.partition(" ")[0]
+    if NAME.fullmatch(key):
+        try:
+            return json.loads((home / "ab/notes" / f"{key}.json").read_text()).get("requester")
+        except (OSError, ValueError):
+            pass
+    return None
+
+
 def enqueue(home, status, source, name, args, before, after):
     base, base_notes, base_files = before
     new, new_notes, new_files = after
@@ -546,7 +561,15 @@ def enqueue(home, status, source, name, args, before, after):
             notes.append("the engine's own shaders changed on disk after it started (" + ", ".join(stale[:5]) + "): both sides use the new text")
     (Path(home) / "ab" / "out").mkdir(exist_ok=True)
     (Path(home) / "ab" / "notes").mkdir(exist_ok=True)
-    (Path(home) / "ab" / "notes" / f"{unique}.json").write_text(json.dumps(dict(notes=notes, new_files=new_files, base_files=base_files)))
+    metadata = dict(notes=notes, new_files=new_files, base_files=base_files)
+    if args.get("_client"):
+        owner = dict(client=args["_client"])
+        try:
+            owner["checkout"] = game.worktree()
+        except ValueError:
+            pass
+        metadata["requester"] = owner
+    (Path(home) / "ab" / "notes" / f"{unique}.json").write_text(json.dumps(metadata))
     os.replace(tmp, queue / f"{time.time():.3f}-{unique}.json")
     return dict(job=unique, state="queued", ahead=max(0, len(list(queue.glob("*.json"))) - 1), new_files=new_files, base_files=base_files, notes=notes)
 

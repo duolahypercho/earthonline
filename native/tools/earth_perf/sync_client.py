@@ -2,7 +2,7 @@
 import json
 import os
 
-from . import health, worker
+from . import health, profile, worker
 
 
 def status(home):
@@ -15,7 +15,12 @@ def live_status(home):
         report.pop("health", None)
     elif "sessions" in report:
         # Readers can upgrade independently of the long-running watcher.
-        summary = report.pop("health", None) or health.worktrees(report)
+        summary = report.pop("health", None)
+        extra = profile.current(home, report)
+        if extra:
+            report["profiles"] = extra
+        if extra or not summary:
+            summary = health.worktrees(report)
         return dict(health=summary, **report)
     return report
 
