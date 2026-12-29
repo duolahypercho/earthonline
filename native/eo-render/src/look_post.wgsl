@@ -75,7 +75,8 @@ fn post_rcas(p: vec2<i32>, c: vec3<f32>, e: f32) -> vec3<f32> {
         * edge_sharpen_weight(gradient, mx - mn);
     let lobe = max(-0.1875, min(max(-hit_min, hit_max), 0.0)) * sharp_gain * nz * gate;
     let ls = clamp((lobe * sum + ec) / (4.0 * lobe + 1.0), 0.0, 0.999);
-    let ratio = (ls / (1.0 - ls)) / max(lc0, 1e-9);
+    let resolved = edge_luma(hdr, p, dims, e, gradient, mn, mx, ec, ls);
+    let ratio = (resolved / (1.0 - resolved)) / max(lc0, 1e-9);
     return c * select(1.0, clamp(ratio, 0.5, 2.0), lc0 > 1e-9);
 }
 

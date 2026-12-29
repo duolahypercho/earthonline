@@ -226,7 +226,9 @@ impl SceneLight {
         // inverted, no compensation): mid grey (cd/m2) = 0.6 x 0.18 x k / exposure, EV100 = log2(L S / K).
         let ev100_of = |e: f64| if e > 0.0 { Some(((0.6 * 0.18 * k / e) * 100.0 / eo_look::phys::METER_K).log2()) } else { None };
         let gain = self.cam_state.map(|s| s[1] as f64).filter(|g| g.is_finite() && *g > 0.0);
-        let lamp = Self::lamp_unit_over_day(self.sun_alt_deg);
+        // PFM values are in physical daylight units. The lamp ratio above
+        // is relative to the 90 klx rig, so convert that reference as well.
+        let lamp = Self::lamp_unit_over_day(self.sun_alt_deg) * k / eo_sky::photometry::lux_per_unit();
         serde_json::json!({
             "switch": SWITCH,
             "file": "the .scene.pfm beside this record: linear RGB in cd/m2 (renderer radiance x cd_per_unit), rows bottom to top (PFM)",
@@ -280,6 +282,23 @@ mod tests {
         // by day the daylight's own unit; at night three orders over it
         assert!((SceneLight::lamp_unit_over_day(60.0) - 1.0).abs() < 1e-9);
         assert!((1000.0..2500.0).contains(&SceneLight::lamp_unit_over_day(-17.0)));
+    }
+
+    #[test]
+    fn scene_light_lamp_meter_round_trips_the_pfm_scale() {
+        for alt in [20., -5., -25.] {
+            let k = eo_sky::night_photometry::emitter_units_per_lux(
+                eo_sky::night_photometry::lamp_units_per_lux(alt),
+                eo_sky::night::lamps_on(alt),
+            );
+            let scene = SceneLight {
+                width: 1, height: 1, rgb: vec![[k as f32; 3]],
+                exposure: 1., sun_alt_deg: alt, cam_state: None,
+                frames_noted: 1, source_label: String::new(),
+            };
+            let cd = scene.record()["luminance_cd_m2_by_lamps"]["p50"].as_f64().unwrap();
+            assert!((cd - 1.).abs() < 1e-5, "{alt}: {cd}");
+        }
     }
 
     #[test]

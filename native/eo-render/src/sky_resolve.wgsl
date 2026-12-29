@@ -1482,10 +1482,15 @@ fn rs_coverage_weight(ij: vec2f, phase: vec2f) -> f32 {
     return w.x * w.y;
 }
 
-fn rs_edge_support(direction: vec2f, low: f32, high: f32, reject: f32) -> f32 {
+fn rs_edge_support(direction: vec2f, low: f32, high: f32, reject: f32, subtle: bool) -> f32 {
     let span = high - low;
     let coherence = length(direction) / max(3. * span, 1e-8);
     let contrast = span / max(high, 1e-6);
+    // Soft shadow boundaries have a small but directional luminance
+    // change. Keep the motion and disocclusion veto at either contrast.
+    if (subtle) {
+        return smoothstep(.20, .65, coherence) * smoothstep(.015, .08, contrast) * (1. - reject);
+    }
     return smoothstep(.30, .80, coherence) * smoothstep(.04, .20, contrast) * (1. - reject);
 }
 // sf:end
@@ -2280,7 +2285,12 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         if (native_aa) {
             // A moving subpixel edge can take any coverage between the two
             // visible surfaces. Preserve that range for validated history.
-            let support = rs_edge_support(edge_direction, c_min.x, c_max.x, max(max(reactive, moving), geom_disocc));
+// sf:TSR&STABLE_EDGES&EDGE_COVERAGE+
+            let subtle = true;
+// sf:TSR&STABLE_EDGES&!EDGE_COVERAGE+
+            let subtle = false;
+// sf:TSR&STABLE_EDGES+
+            let support = rs_edge_support(edge_direction, c_min.x, c_max.x, max(max(reactive, moving), geom_disocc), subtle);
             edge_support = support * smoothstep(.30, .75, prev_conf) * (1. - color_disocc);
             lo = mix(lo, min(lo, c_min), support);
             hi = mix(hi, max(hi, c_max), support);

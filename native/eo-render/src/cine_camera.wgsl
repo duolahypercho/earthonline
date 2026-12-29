@@ -644,6 +644,14 @@ var<workgroup> wa_af: array<vec2<f32>, 64>;
 // of the whole frame), its brightest sources (`CAM_TOP_SHARE`), and its 99.98% peak (`GLARE_PEAK_SHARE`).
 var<workgroup> wa_range: array<f32, 4>;
 
+// Match eo_sky::night::exposure_nightness. The hour already exposes
+// a lit grey card. Allow the meter to stop down for brighter subjects.
+fn cam_calibrated_correction(ev: f32, sun_y: f32, manual: bool) -> f32 {
+    if (manual || ev <= 0.) { return ev; }
+    let altitude = degrees(asin(clamp(sun_y, -1., 1.)));
+    return ev * smoothstep(-9., -3., altitude);
+}
+
 // The night rule's share: 0 with the sun less than 2 deg under the horizon, 1 from 6 deg.
 fn cam_night_share() -> f32 {
     return smoothstep(2.0, 6.0, -degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0))));
@@ -1084,6 +1092,10 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
             let open_ev = min(clamp(whole - middle, 0.0, cine.cam11.x), max(CAM_DOOR_CEIL - lit - corr, 0.0)) * door_w;
             corr = corr + open_ev;
             lift_limit = lift_limit + open_ev;
+        }
+        if (CAM_CALIBRATED_NIGHT && SF_NIGHT_PHOTOMETRY && look.fog.z > 0.) {
+            // Apply once, after both the room and the entrance have metered.
+            corr = cam_calibrated_correction(corr, skyu.atmo.y, room_w > 0. && cine.cam10.y > 0.);
         }
         let target_ev = ev_hour + corr;
         // a cut (no history), the first frame, or a far jump snaps; else converge.

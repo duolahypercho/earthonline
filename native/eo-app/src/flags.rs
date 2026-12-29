@@ -270,6 +270,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["agx"] = json!({"requested": eo_render::agx::requested(), "active": eo_render::agx::enabled(),
         "view": "AgX", "display": "sRGB", "look": "None", "grid": 57, "interpolation": "tetrahedral"});
     status["interior_daylight"] = json!(eo_render::sun_rule::interior_daylight());
+    status["calibrated_night"] = json!(eo_render::natural_sky::calibrated_night());
+    status["edge_coverage"] = json!(eo_render::temporal_stability::coverage());
     status["stable_edges"] = json!(eo_render::temporal_stability::edges());
     status["stable_indirect"] = json!(eo_render::temporal_stability::indirect());
     status["sun_footprint"] = json!(eo_render::sun_rule::footprint_on());
@@ -538,6 +540,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--far-sun-shade".into(), "--no-far-sun-shade".into()));
     registered.insert(("--room-diffuse".into(), "--no-room-diffuse".into()));
     registered.insert(("--agx".into(), "--no-agx".into()));
+    registered.insert(("--calibrated-night".into(), "--no-calibrated-night".into()));
+    registered.insert(("--edge-coverage".into(), "--no-edge-coverage".into()));
     registered.insert(("--stable-edges".into(), "--no-stable-edges".into()));
     registered.insert(("--stable-indirect".into(), "--no-stable-indirect".into()));
     registered.insert(("--interior-daylight".into(), "--no-interior-daylight".into()));
@@ -679,6 +683,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     status["launch_switches"]["agx"]["restart_required"] = json!(true);
     status["launch_switches"]["agx"]["default"] = json!(false);
     for (key, requirements) in [
+        ("calibrated-night", "night photometry, automatic camera for gain control"),
+        ("edge-coverage", "native TSR with stable edges"),
         ("stable-edges", "native TSR for coverage, RCAS or cinematic camera for sharpening"),
         ("stable-indirect", "traced diffuse lighting and interior volumes"),
     ] {

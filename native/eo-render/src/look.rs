@@ -4445,6 +4445,7 @@ fn sf_select_receiver(
         "ROOM_DIFFUSE" => f.interior_volumes_active() && crate::bounce_by_ray::room_diffuse(),
         "AGX" => crate::agx::enabled(),
         "STABLE_EDGES" => crate::temporal_stability::edges(),
+        "EDGE_COVERAGE" => crate::temporal_stability::coverage(),
         "STABLE_INDIRECT" => f.interior_volumes_active() && crate::temporal_stability::indirect(),
         "ROOM_AGX" => crate::cine_post::room_agx(f),
         "INTERIOR_DAYLIGHT" => f.interior_volumes_active() && crate::sun_rule::interior_daylight(),
@@ -8983,7 +8984,12 @@ impl LookGpu {
             return;
         }
         let Some(t) = terms else { return };
-        eo_sky::night_photometry::apply(f, t, self.options.look.is_cinematic());
+        let cinematic = self.options.look.is_cinematic();
+        if crate::natural_sky::calibrated_night() {
+            eo_sky::night_photometry::apply_calibrated(f, t, cinematic, crate::agx::enabled());
+        } else {
+            eo_sky::night_photometry::apply(f, t, cinematic);
+        }
     }
 
     /// the weather and night terms of the frame in force (None with every sky stage off).

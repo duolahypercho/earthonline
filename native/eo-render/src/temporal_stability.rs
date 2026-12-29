@@ -2,10 +2,11 @@
 use std::sync::OnceLock;
 
 pub const EDGES: [&str; 2] = ["--stable-edges", "--no-stable-edges"];
+pub const COVERAGE: [&str; 2] = ["--edge-coverage", "--no-edge-coverage"];
 pub const INDIRECT: [&str; 2] = ["--stable-indirect", "--no-stable-indirect"];
 
 pub fn accepts(arg: &str) -> bool {
-    EDGES.contains(&arg) || INDIRECT.contains(&arg)
+    EDGES.contains(&arg) || COVERAGE.contains(&arg) || INDIRECT.contains(&arg)
 }
 
 fn requested(pair: [&str; 2], args: impl DoubleEndedIterator<Item = String>) -> bool {
@@ -24,6 +25,15 @@ pub fn edges() -> bool {
     *ON.get_or_init(|| requested(EDGES, std::env::args()))
 }
 
+pub fn coverage() -> bool {
+    #[cfg(test)]
+    if FORCE.get() {
+        return true;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    edges() && *ON.get_or_init(|| requested(COVERAGE, std::env::args()))
+}
+
 pub fn indirect() -> bool {
     #[cfg(test)]
     if FORCE.get() {
@@ -33,12 +43,18 @@ pub fn indirect() -> bool {
     *ON.get_or_init(|| requested(INDIRECT, std::env::args()))
 }
 
-pub(crate) fn sharpen_shader() -> &'static str {
-    if edges() {
+pub(crate) fn sharpen_shader() -> String {
+    let weight = if edges() {
         crate::wgsl!("edge_sharpen.wgsl")
     } else {
         "fn edge_sharpen_weight(gradient: vec2f, span: f32) -> f32 { return 1.; }"
-    }
+    };
+    let luma = if coverage() {
+        crate::wgsl!("edge_coverage.wgsl")
+    } else {
+        "fn edge_luma(src: texture_2d<f32>, p: vec2i, dims: vec2i, e: f32, gradient: vec2f, mn: f32, mx: f32, ec: f32, ls: f32) -> f32 { return ls; }"
+    };
+    format!("{weight}\n{luma}")
 }
 
 #[cfg(test)]
@@ -50,7 +66,8 @@ mod tests {
 
     #[test]
     fn independent_launch_switches_use_last_request() {
-        for pair in [EDGES, INDIRECT] {
+        for pair in [EDGES, COVERAGE, INDIRECT] {
+            assert!(pair.iter().all(|s| accepts(s)));
             assert!(!requested(pair, std::iter::empty()));
             assert!(requested(
                 pair,
@@ -126,9 +143,9 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
         totals += vec3f(1., ij - phase) * rs_coverage_weight(ij, phase);
     }
     let index = 2u * (id.y * 9u + id.x);
-    results[index] = vec4f(totals, rs_edge_support(vec2f(0., 3.), 0., 1., 0.));
-    results[index+1u] = vec4f(rs_edge_support(vec2f(0., 3.), 0., 1., 1.),
-                              rs_edge_support(vec2f(0.), 0., 1., 0.),
+    results[index] = vec4f(totals, rs_edge_support(vec2f(0., 3.), 0., 1., 0., false));
+    results[index+1u] = vec4f(rs_edge_support(vec2f(0., 3.), 0., 1., 1., true),
+                              rs_edge_support(vec2f(0.), 0., 1., 0., true),
                               edge_sharpen_weight(vec2f(0.), 1.),
                               edge_sharpen_weight(vec2f(1., 0.), 1.));
 }
@@ -143,6 +160,31 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
                 assert!((got - expected).abs() < 1e-5, "{row:?}");
             }
         }
+    }
+
+    #[test]
+    fn edge_coverage_recovers_faint_shadows_and_rejects_unstable_history() {
+        let sky = crate::wgsl!("sky_resolve.wgsl");
+        let start = sky.find("fn rs_edge_support(").unwrap();
+        let end = start + sky[start..].find("// sf:end").unwrap();
+        let src = sky[start..end].to_owned() + r#"
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace() {
+    let g = vec2f(0., .24);
+    results[0] = vec4f(rs_edge_support(g, .92, 1., 0., true),
+                       rs_edge_support(g, .92, 1., 1., true),
+                       rs_edge_support(vec2f(0.), .92, 1., 0., true),
+                       rs_edge_support(g, .92, 1., 0., false));
+    results[1] = vec4f(0.);
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 1, 1) else {
+            eprintln!("No GPU adapter for edge coverage");
+            return;
+        };
+        let [edge, rejected, flat, previous, ..] = rows[0];
+        assert!(edge > 0.99 && previous < edge && rejected == 0. && flat == 0.);
     }
 
     #[test]

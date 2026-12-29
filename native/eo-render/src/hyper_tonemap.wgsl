@@ -213,7 +213,8 @@ fn cam_hyper_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<
         let amt = cine.cam5.y * nz * gate * sil;
         ls = clamp(ls + amt * (ec - blur), max(mn9, 0.0), min(mx9, 0.999));
     }
-    let ratio = (ls / (1.0 - ls)) / max(lc0, 1e-9);
+    let resolved = edge_luma(hdr, p, dims, e, gradient, mn, mx, ec, ls);
+    let ratio = (resolved / (1.0 - resolved)) / max(lc0, 1e-9);
     return c * select(1.0, clamp(ratio, 0.5, 2.0), lc0 > 1e-9);
 }
 
