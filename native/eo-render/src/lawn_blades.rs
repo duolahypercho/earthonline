@@ -165,10 +165,11 @@ struct LbFrame {
 
 /// Whether the 3D manicured lawn blades pass is enabled for this run.
 pub fn enabled() -> bool {
-    if std::env::args().any(|a| a == "--no-lawn-blades" || a == "--no-turf") {
-        return false;
-    }
-    (crate::look::shader_features().nature & crate::look::NATURE_TURF) != 0
+    enabled_in(std::env::args(), crate::look::shader_features().nature & crate::look::NATURE_TURF != 0)
+}
+
+pub fn enabled_in<S: AsRef<str>>(args: impl IntoIterator<Item = S>, turf: bool) -> bool {
+    turf && !args.into_iter().any(|a| matches!(a.as_ref(), "--no-lawn-blades" | "--no-turf"))
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
