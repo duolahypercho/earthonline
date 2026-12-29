@@ -94,6 +94,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     if let Some(globals) = &args.play_globals {
         globals.launch_options(&mut result);
     }
+    result.extend(crate::site_options::parking::values(raw).map(|(k, v)| (k.to_owned(), v)));
     for (i, switch) in eo_ui::light_switches::LIGHT_SWITCHES.iter().enumerate() {
         result.insert(switch.flag.to_owned(), args.light.effective().has(i));
     }
@@ -358,6 +359,11 @@ fn profile(start: &[String]) -> Result<Value> {
     // The real binary applies these before running the selected mode.
     // Each census profile must start with its own settings as well.
     crate::site_options::apply(&raw);
+    let landmark_garage = eo_landmarks::stockton_tunnel_detail::enabled_in_args(raw.iter());
+    crate::site_options::parking::apply(&raw, landmark_garage);
+    if let Some(options) = &args.play_globals {
+        options.apply_parking();
+    }
     let yards = args.play_globals.as_ref().and_then(|g| g.yard_detail()).unwrap_or_else(||
         raw.iter().any(|s| s == "--yard-detail") && !raw.iter().any(|s| s == "--no-yard-detail"));
     eo_props::yards::set_enabled(yards);
@@ -397,6 +403,11 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("wire-gauge", &["wires"]);
     needs.insert("wire-junctions", &["wires"]);
     needs.insert("trains", &["subway"]);
+    needs.insert("garage-lights", &["garage-structures"]);
+    needs.insert("garage-excavation", &["garage-structures"]);
+    needs.insert("garage-arrows", &["garage-deck-finish"]);
+    needs.insert("garage-bays", &["garage-deck-finish", "garage-pillars"]);
+    needs.insert("garage-enclosure", &["garage-deck-fill"]);
     needs.insert("rail-riders", &["trains"]);
     needs.insert("muni-lrv4", &["trains"]);
     needs.insert("sward-light", &["turf-sward"]);
@@ -473,6 +484,45 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn garage_reports_follow_deck_geometry_and_local_exceptions() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::garage_reports_follow_deck_geometry_and_local_exceptions", || {
+            let read = |mode: &str, extra: &str| {
+                let line: Vec<_> = mode.split_whitespace().chain(extra.split_whitespace()).map(String::from).collect();
+                profile(&line).unwrap()["resolved"].take()
+            };
+            for mode in ["--play", "--play-look"] {
+                let base = read(mode, "");
+                for k in ["lot-surface", "lot-cars", "lot-oil", "garage-structures", "garage-lights",
+                          "garage-excavation", "garage-cores", "garage-ceiling", "garage-recorded-levels",
+                          "garage-bays", "garage-arrows", "garage-grime", "garage-deck-finish"] {
+                    assert_eq!(base[k], true, "{mode} {k}");
+                }
+                let p = read(mode, "--no-garage-pillars --garage-bays --no-garage-floor --no-garage-patina --no-garage-floor-decals");
+                for k in ["garage-pillars", "garage-bays", "garage-floor", "garage-floor-decals", "garage-patina"] {
+                    assert_eq!(p[k], false, "{mode} {k}");
+                }
+                assert!(eo_kit::garages::deck_finish() && !eo_kit::garages::bays());
+                assert!(!eo_render::cc0::garage_floor() && !eo_render::cc0_decals::garage_floor_decals());
+                let p = read(mode, "--no-garage-deck-finish --garage-arrows --no-garage-deck-fill --no-garage-enclosure --no-garage-cinematic");
+                for k in ["garage-arrows", "garage-bays", "garage-deck-fill", "garage-enclosure", "garage-cinematic"] {
+                    assert_eq!(p[k], false, "{mode} {k}");
+                }
+                assert!(eo_kit::garages::pillars() && !eo_kit::garages::aisle_arrows());
+                let p = read(mode, "--no-garage-structures --garage-lights --no-stockton-tunnel --no-lot-oil --kerb-stalls --continuous-surfaces");
+                for k in ["garage-structures", "garage-lights", "garage-excavation", "garage-ceiling", "lot-oil"] {
+                    assert_eq!(p[k], false, "{mode} {k}");
+                }
+                assert!(eo_street::options::kerb_stalls() && eo_kit::clutter::continuous_surfaces());
+                let p = read(mode, "--no-garage-structures --stockton-tunnel");
+                assert_eq!(p["garage-structures"], false);
+                assert_eq!(p["garage-ceiling"], true);
+                assert_eq!(p["garage-lights"], false);
+                assert_eq!(read(mode, ""), base);
+            }
+        });
+    }
 
     #[test]
     fn environment_controls_follow_the_native_passes_and_water_mask() {

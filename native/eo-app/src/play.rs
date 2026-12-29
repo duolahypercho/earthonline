@@ -336,15 +336,19 @@ impl PlayGlobals {
 }
 
 impl PlayGlobals {
+    pub(crate) fn apply_parking(&self) {
+        if let Some(v) = self.garage_structures { eo_kit::garages::set_enabled(v); }
+        if let Some(v) = self.garage_lights { eo_kit::garages::set_lights(v); }
+        if let Some(v) = self.lot_surface { eo_street::options::set_lot_surface(v); }
+        if let Some(v) = self.lot_cars { eo_props::lots::set_lot_cars(v); }
+    }
+
     pub fn apply(&self) {
         use std::sync::atomic::Ordering::Relaxed;
         if let Some(v) = self.landmark_trim { eo_render::look::set_landmark_trim(v); }
         if let Some(v) = self.bridge_detail { crate::set_bridge_detail(v); }
-        if let Some(v) = self.garage_structures { eo_kit::garages::set_enabled(v); }
-        if let Some(v) = self.garage_lights { eo_kit::garages::set_lights(v); }
+        self.apply_parking();
         if let Some(v) = self.enterable_houses { eo_render::kit::set_enterable_houses(v); }
-        if let Some(v) = self.lot_surface { eo_street::options::set_lot_surface(v); }
-        if let Some(v) = self.lot_cars { eo_props::lots::set_lot_cars(v); }
         if self.play_street_defaults {
             crate::models::set_play_street_defaults(true);
         }

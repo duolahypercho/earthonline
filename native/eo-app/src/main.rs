@@ -5809,34 +5809,7 @@ fn main() -> Result<()> {
     eo_render::weathering::set_matte_lane_paint(matte_lane_paint());
     eo_street::options::set_survey_parking(group_switch("survey-parking", "street-survey").unwrap_or(false));
     eo_street::options::set_midblock(group_switch("midblock-crossings", "street-survey").unwrap_or(false));
-    eo_street::options::set_lot_surface(last_switch("lot-surface").unwrap_or(false));
-    eo_street::options::set_lot_oil(last_switch("lot-oil").unwrap_or(true));
-    eo_props::lots::set_lot_cars(last_switch("lot-cars").unwrap_or(false));
-    // Mesh producers can start before the kit, including in modes without buildings.
-    let continuous = last_switch("continuous-surfaces").unwrap_or(false);
-    eo_kit::clutter::set_continuous_surfaces(continuous);
-    eo_landmarks::geometry::set_continuous_surfaces(continuous);
-    eo_kit::garages::set_enabled(last_switch("garage-structures").unwrap_or(false));
-    eo_kit::garages::set_stockton_garage(eo_landmarks::stockton_tunnel_detail::enabled());
-    eo_render::kit::set_garage_excavation(last_switch("garage-excavation").unwrap_or(true));
-    eo_kit::garages::set_lights(last_switch("garage-lights").unwrap_or(false));
-    eo_render::garage_lights::set_deck_fill(last_switch("garage-deck-fill").unwrap_or(true));
-    eo_render::garage_lights::set_enclosure(last_switch("garage-enclosure").unwrap_or(true));
-    eo_render::garage_lights::set_cinematic(last_switch("garage-cinematic").unwrap_or(true));
-    eo_render::garage_lights::set_ref_lookdev(last_switch("ref-lookdev").unwrap_or(false));
-    eo_kit::garages::set_grime(last_switch("garage-grime").unwrap_or(true));
-    eo_kit::garages::set_deck_finish(last_switch("garage-deck-finish").unwrap_or(true));
-    eo_render::cc0::set_garage_floor(last_switch("garage-floor").unwrap_or(true));
-    eo_render::cc0_decals::set_garage_floor_decals(last_switch("garage-floor-decals").unwrap_or(true));
-    eo_render::cc0_decals::set_world_decals_enabled(world_decals_enabled());
-    eo_render::cc0::set_garage_patina(last_switch("garage-patina").unwrap_or(true));
-    eo_kit::garages::set_aisle_arrows(last_switch("garage-arrows").unwrap_or(true));
-    eo_kit::garages::set_pillars(last_switch("garage-pillars").unwrap_or(true));
-    eo_kit::garages::set_bays(last_switch("garage-bays").unwrap_or(true));
-    eo_kit::garages::set_recorded_levels(last_switch("garage-recorded-levels").unwrap_or(true));
-    eo_kit::garages::set_cores(last_switch("garage-cores").unwrap_or(true));
-    eo_kit::garages::set_ceiling(last_switch("garage-ceiling").unwrap_or(true));
-    eo_street::options::set_kerb_stalls(last_switch("kerb-stalls").unwrap_or(false));
+    site_options::parking::apply(&std::env::args().collect::<Vec<_>>(), eo_landmarks::stockton_tunnel_detail::enabled());
     // `--subway` / `--no-subway`: the underground stations, a world switch (eo-landmarks `features::subway`,
     // which the station's decks, the map's marks and the bench read). Read here, before any mode builds a
     // world, as the garage switches are; `parse_args` reads it again for the modes that run it.
