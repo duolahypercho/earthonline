@@ -60,6 +60,39 @@ For property authoring, build the [headless verifier](source/native/eo-app/examp
 
 The optional [installed map check](source/native/eo-app/src/agents/tests/site_scan.rs) needs the original street, kit and furnishing inputs. It uses a fresh absolute `EO_SPATIAL_SCAN` directory. The [walk check](source/native/eo-app/src/agents/tests/site_walk.rs) accepts an explicit local pilot through `EO_SPATIAL_WALK`; its [rest check](source/native/eo-app/src/agents/tests/site_walk/rest.rs) additionally uses `EO_SPATIAL_REST`. These are headless test inputs. A trial starting on measured public pavement cannot establish a completed commute from home or work.
 
+### Optional installed San Francisco check
+
+Run in the exported `native` directory with the matching local data. Point `EO_REPO_ROOT` at the data root and `EO_HOUSEHOLD_ITEMS_ROOT` at its original household meshes. Use a new absolute `EO_SPATIAL_SCAN` output directory each time. Set `EO_SPATIAL_STREET_PROPS=1` to include installed street objects and `EO_VERIFY_PROPERTY_WORKER=1` to exercise survey publication, withdrawal and stale inputs.
+
+```sh
+cargo test --release --locked -j 1 -p eo-app --bin eo-app -- installed_spatial_sources --ignored --nocapture --test-threads=1
+```
+
+The default scan records the property, roster, geometry and eligible chairs. Check `binding.json` and `streaming.json`. An observed chair may still be unreachable. A ready survey does not mean every seat is usable.
+
+For a controlled walk, save this pilot as local JSON and set `EO_SPATIAL_WALK` to its absolute path. The pilot describes a starting condition and destination on the seed 4524 survey. The walker must find the entrance and route. A changed map, roster, floor or station can invalidate the trial.
+
+```json
+{
+  "id": 8, "place": 10772, "building": "sf-building-259939099", "action": "Sit",
+  "station": {"building":"sf-building-259939099","level":0,"room":"shop","object":"seat-1"},
+  "start": [457.6934800171505,62.244526685355325,-1279.8124737924272],
+  "yaw": -0.029496974271943532,
+  "landing": [481.5768972877792,62.62835817918929,-1294.3967640897654],
+  "face": [482.09643530394385,63.08835817918929,-1294.6203356661335],
+  "radius": 0.34, "standing": 1.84, "step": 0.3, "extent": [-29,-31,29,14],
+  "hold_open": false, "auto_close": true, "limit": 4800, "budget": 1024
+}
+```
+
+With the pilot alone, compare the closed control and initially open approach in `live-walk.json`. To test a closed door and an unpaid rest instead, keep the pilot and point `EO_SPATIAL_REST` at a second local JSON file. For example, use the following fixed test input.
+
+```json
+{"resident":8,"place":10772,"seconds":180,"onward":14460,"source":"Explicit regression input, no model call"}
+```
+
+Inspect `rest-walk.json` for the door request, chair claim, seated timer, release and exit. The test supplies open business hours, a permitted chair and a sidewalk start. A success ends when the next walking goal is dispatched. It cannot establish a meal purchase, a complete trip to work, animated finger contact or a live model decision.
+
 ## Integration boundary
 
 Keep experimental changes separate from the active simulation until a game integration owner has checked the current APIs and data. Start with one verified property and a reversible opt-in. Revalidate changed schedules, blocked exits, identity replacement, permissions, stale decisions and save restoration on the target map. Compare the complete walk, speech, full-body contact and interruption recovery in the native game. Run the repository's performance matrix and visual review before making quality claims. The existing [visual gate](../../Docs/VISUAL_QUALITY_GATE.md) remains **REJECT** for an AAA claim.
