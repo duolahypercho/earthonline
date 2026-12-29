@@ -1796,29 +1796,29 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // the near cars' paint from each car's own traced environment map (eo-render
             // agents_car_rt.rs, agents_rt_maps.wgsl) instead of `--car-rt`'s mirror ray per pixel
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),
-            // (`--car-split`; off by default, in every tier and the play look) each car pipeline
+            // (`--car-split`) each car pipeline
             // compiled for the materials its list draws (eo-render agents_car_split.rs; with the
             // cars' own pipelines, `--car-finish`; the same pixels, `--no-car-split`: one module)
             "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
-            // (`--car-glass-master`; off by default, in every tier and the play look; CM5) the
+            // (`--car-glass-master`; CM5) the
             // windows' light-through by position and body type (eo-render agents_draw.wgsl
             // `// sf:CAR_GLASS+`, with `--car-materials`); off, compiled out, the frame as before
             "--car-glass-master" | "--no-car-glass-master" => eo_render::agents::set_car_glass_master(s == "--car-glass-master"),
-            // (`--car-day-glass`; off by default, in every tier and the play look) a cabin lit only
+            // (`--car-day-glass`) a cabin lit only
             // through its windows, and windows that show what their ray met (eo-render
             // agents_draw.wgsl `// sf:CAR_DAY_GLASS+`)
             "--car-day-glass" | "--no-car-day-glass" => eo_render::agents::set_car_day_glass(s == "--car-day-glass"),
-            // (`--car-fleet-finish`; off by default, in every tier and the play look) the fleet's
+            // (`--car-fleet-finish`) the fleet's
             // metallic paint by record, and a finish on any car (car-paint.json `fleet-flakes`)
             "--car-fleet-finish" | "--no-car-fleet-finish" => eo_render::agents::set_car_fleet_finish(s == "--car-fleet-finish"),
-            // (`--car-lamp-master`; off by default, in every tier and the play look; CM6) the cars'
+            // (`--car-lamp-master`; CM6) the cars'
             // lamps from their records (eo-render car_lamp_master.rs; `--no-car-lamp-master`: as before)
             "--car-lamp-master" | "--no-car-lamp-master" => eo_render::car_lamp_master::set_car_lamp_master(s == "--car-lamp-master"),
-            // (`--car-wheel-master`; off by default, in every tier and the play look; CM7) the
+            // (`--car-wheel-master`; CM7) the
             // wheels from their records and the tyres' maps (eo-render car_wheel_master.rs;
             // `--no-car-wheel-master`: as before)
             "--car-wheel-master" | "--no-car-wheel-master" => eo_render::car_wheel_master::set_car_wheel_master(s == "--car-wheel-master"),
-            // (`--car-paint-master`; off by default, in every tier and the play look; CM4) the
+            // (`--car-paint-master`; CM4) the
             // cars' paint as layers: the lacquer conserving, pigment and flakes, orange peel
             // near the camera, the flakes' glints from every light, the fleet's colours by
             // their sourced shares (eo-render agents_car_paint.rs, eo-agents car_paint.rs)
@@ -1833,17 +1833,17 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // record the authoritative contact step writes (eo-player damage.rs; online, the
             // server's, eo-server damage.rs); `--no-car-damage`: nothing measured, kept or sent
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
-            // (`--car-body-shape`; off by default, in every tier and the play look) cars collide
+            // (`--car-body-shape`) cars collide
             // as their lower body and cabin, measured on the drawn body (eo-player vehicle/body.rs)
             "--car-body-shape" | "--no-car-body-shape" => eo_player::vehicle::set_body_shapes(s == "--car-body-shape"),
-            // (`--car-tyre-slip`; off by default, in every tier and the play look) tyres past their
+            // (`--car-tyre-slip`) tyres past their
             // grip: wheels that lock and spin (eo-player vehicle/slip.rs)
             "--car-tyre-slip" | "--no-car-tyre-slip" => eo_player::vehicle::settings::set_tyre_slip(s == "--car-tyre-slip"),
-            // (`--car-own-drive`; off by default, in every tier and the play look) each car's own
+            // (`--car-own-drive`) each car's own
             // power, gears, drag and top speed (eo-player vehicle/settings.rs)
             "--car-own-drive" | "--no-car-own-drive" => eo_player::vehicle::settings::set_own_drive(s == "--car-own-drive"),
             s if eo_data::drive_next::is_flag(s) => {} // the DRIVE switches, after the loop (drive_switches.rs)
-            // (`--crash-drive`; off by default, in every tier and the play look; needs
+            // (`--crash-drive`; needs
             // `--car-damage`) a hard crash takes power and bends the front end, and a wrecked
             // traffic car stays in the road with its hazards on (eo-player vehicle/wreck.rs).
             "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
@@ -1861,19 +1861,19 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // (`--crash-crumple`; on in the play look, off in every tier; needs
             // `--car-damage`) a car folds up against what it hits (eo-player crumple.rs).
             "--crash-crumple" | "--no-crash-crumple" => eo_player::vehicle::settings::set_crash_crumple(s == "--crash-crumple"),
-            // (`--crash-sound`; off by default, in every tier and the play look) what the cars
+            // (`--crash-sound`) what the cars
             // strike and scrape is heard (eo-player impacts.rs, eo-audio crash.rs)
             "--crash-sound" | "--no-crash-sound" => eo_player::impacts::set_crash_sound(s == "--crash-sound"),
-            // (`--breakaway-props`; off by default, in every tier and the play look) a sign post, a
+            // (`--breakaway-props`) a sign post, a
             // bin or a hydrant gives way to a car that hits it hard enough (eo-player breakaway.rs)
             "--breakaway-props" | "--no-breakaway-props" => props::set_breakaway(s == "--breakaway-props"),
-            // (`--solid-traffic`; off by default, in every tier and the play look) trains,
+            // (`--solid-traffic`) trains,
             // cyclists and yard fences a car can hit (eo-player moving_solids.rs)
             "--solid-traffic" | "--no-solid-traffic" => eo_player::moving_solids::set_solid_traffic(s == "--solid-traffic"),
-            // (`--car-wear`; off by default, in every tier and the play look) the fleet bodies'
+            // (`--car-wear`) the fleet bodies'
             // baked masks in the car shader, their occlusion on the near cars (eo-render car_wear.rs)
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
-            // (`--car-live-look`; off by default, in every tier and the play look) the car shader reads
+            // (`--car-live-look`) the car shader reads
             // its look constants from the material buffer, so the live editor can change them with no
             // compile (eo-render car_records.rs)
             "--car-live-look" | "--no-car-live-look" => eo_render::car_records::set_live_look(s == "--car-live-look"),
@@ -1883,7 +1883,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // (`--settings-layer <file>`; none by default) settings for one thing, material, place or the
             // world, as the live editor saves them (scoped_settings.rs)
             "--settings-layer" => scoped_settings::load(&val()?)?,
-            // (`--car-full`; off by default, in every tier and the play look) the car look
+            // (`--car-full`) the car look
             // switches above together, each one's own switch winning (car_full.rs)
             "--car-full" | "--no-car-full" => car_full::set(raw, s == "--car-full"),
             // (`--supermarket`; off by default) the walkable Bay Market (supermarket.rs).
@@ -2505,27 +2505,27 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --sf-city-bus        The city bus as the new 40 ft body built from photographs, in its true size (opt-in; refuses until its files are pinned; --no-sf-city-bus: the fleet's bus, as before)\n\
     --bus-livery NAME    The new city bus in one of its paint schemes, or 'mixed': each bus its own, by how many wear each (eo-agents/data/bus-liveries.json; opt-in; with --sf-city-bus; turns --car-materials on; the live settings car/bus change it as the game runs; --no-bus-livery: as before)\n\
     --car-rt-maps        With --car-rt: near cars' paint, glass & bare metal sample each car's traced octahedral map with zero fragment rays (on in --play/--play-look; --no-car-rt-maps: per-pixel --car-rt)\n\
-    --car-split          Each car pipeline (opaque list, glass list) compiled for the materials it draws, the same pixels (opt-in; with --car-finish; --no-car-split: one module, as before)\n\
-    --car-glass-master   The cars' windows pass light by position and body type (privacy glass on SUVs, vans and pickups, film), at the angle seen, with the film and water spots of days since a wash (opt-in; with --car-materials; --no-car-glass-master: as before)\n\
-    --car-day-glass      A car's cabin is lit only by what comes in through its windows, so they look dark by day, and a window shows the people and cars its ray met with no sky over them (opt-in; with --car-materials; --no-car-day-glass: as before)\n\
-    --car-fleet-finish   How many cars are metallic and how much flake each colour has, from a record, and a finish set on any car (opt-in; with --car-materials; --no-car-fleet-finish: as before)\n\
-    --car-live-look      The cars' look constants (coat, flakes, glass transmission) read from the material buffer, for the live editor to change with no compile (opt-in; --no-car-live-look: compiled in, as before)\n\
-    --car-lamp-master    The cars' lamps from their FMVSS 108 records: one set of rear-lamp numbers, J578 lamp colours (opt-in; --no-car-lamp-master: as before)\n\
-    --car-wheel-master   The wheels from their records: tyre tread and sidewall maps, new rubber and its bloom, the rotor's swept track and rust, floating calipers (opt-in; --no-car-wheel-master: as before)\n\
+    --car-split          Compile a separate shader for each car material list with --car-finish. Normal play does this unless Low or Medium is selected explicitly. Use --no-car-split for one module.\n\
+    --car-glass-master   Normal play uses the window position, body type and viewing angle to transmit light through tinted and weathered glass. Requires --car-materials. Disable with --no-car-glass-master.\n\
+    --car-day-glass      Daylight enters through the car windows in the play look. Requires --car-materials. Disable with --no-car-day-glass.\n\
+    --car-fleet-finish   Normal play uses the recorded metallic paint shares and flake sizes. Requires --car-materials. Disable with --no-car-fleet-finish.\n\
+    --car-live-look      Normal play reads paint, clear coat and glass settings from the material buffer for live edits. Use --no-car-live-look to compile the constants into the shader.\n\
+    --car-lamp-master    Normal play uses the recorded FMVSS 108 intensities and J578 colours. Disable with --no-car-lamp-master.\n\
+    --car-wheel-master   Normal play uses wheel records for tyre maps, rubber, brake discs and calipers. Disable with --no-car-wheel-master.\n\
     --car-damage         Each car's crash record: hits over the 49 CFR 581 bumper speeds and their dents, kept by the authoritative side and sent to every player, and drawn (on in --play/--play-look and in a --connect window; opt-in elsewhere; --no-car-damage: nothing measured)\n\
-    --car-body-shape     Cars collide as their lower body and cabin, measured on the drawn body: nothing solid over a bonnet or a pickup's bed (opt-in, local play; with --car-materials; --no-car-body-shape: a box to the roof, as before)\n\
-    --crash-drive        A hard crash takes engine power and bends the front end, and a wrecked traffic car stays in the road with its hazards on (opt-in, local play; with --car-damage; --no-crash-drive: a crash changes nothing in the driving, as before)\n\
+    --car-body-shape     Normal local play fits separate collision shapes to the lower body and cabin. Use --no-car-body-shape for one box up to the roof.\n\
+    --crash-drive        With --car-damage, a severe crash can cut engine power or affect steering in normal local play. Use --no-crash-drive to keep handling unchanged after a crash.\n\
     --no-struck-people   A person whom a car hits can catch on the ground's inner edges and fly metres up, as before 2026-12-24 (default on: they slide, and are thrown as far as measured)\n\
     --all-drivers        Every driven car within the reach of the cars' near bodies has its driver, not only the nearest eight within 32 m (on in --play/--play-look; --no-all-drivers)\n\
     --parked-knock       A parked car is hit by a struck car as by yours, and a resident's parked car stays where it was pushed (on in --play/--play-look; --no-parked-knock)\n\
     --parked-occupants   Parked cars have someone at the wheel too (off everywhere; --no-parked-occupants)\n\
     --struck-joints      A person whom a car knocks down falls and lies as a body with joints, at most six at once, and gets up through a crouch; without a live pose near the camera they stay in one piece (on in --play/--play-look, local play only; --no-struck-joints: one stiff shape, as before)\n\
     --crash-crumple      A car folds up against what it hits, as deep as its dent, and springs back by the speed it hit with; the dent shows as it folds (on in --play/--play-look and in a --connect window; with --car-damage; --no-crash-crumple: it stops in one step, as a box, as before)\n\
-    --crash-sound        The cars' crashes and scrapes, made from the blow itself, and tyres that squeal by their own slip (opt-in, local play; --no-crash-sound: a crash is silent, as before)\n\
-    --breakaway-props    Sign posts, bins, hydrants and other street furniture give way to a car that hits them hard enough, by a table of published strengths (opt-in, local play; --no-breakaway-props: every one stops a car dead, as before)\n\
-    --solid-traffic      Trains, cyclists and yard fences a car can hit (opt-in, local play; --no-solid-traffic: cars pass through them, as before)\n\
-    --car-tyre-slip      Tyres past their grip: less for a loaded or sliding tyre, brakes that can lock a wheel and power that can spin one where the car has no ABS or traction control (opt-in; --no-car-tyre-slip: every wheel stays at its peak, as before)\n\
-    --car-own-drive     Each car's own published power, torque, gears, drag and top speed limiter (opt-in; --no-car-own-drive: a car that uses another's record has that one's, and no limiter, as before)\n\
+    --crash-sound        Normal local play uses impacts, scrapes and tyre slip to generate sound. Disable with --no-crash-sound.\n\
+    --breakaway-props    In normal local play a hard hit can knock loose signs, bins and hydrants according to their recorded strengths. Use --no-breakaway-props to keep them fixed.\n\
+    --solid-traffic      Cars can hit trains, cyclists and yard fences in normal local play. Disable with --no-solid-traffic.\n\
+    --car-tyre-slip      In normal play, sliding reduces grip. Wheels can lock or spin without ABS or traction control. Use --no-car-tyre-slip to disable the shared setting.\n\
+    --car-own-drive      Each car uses its own engine, gearing, drag and speed limiter in normal play. --no-car-own-drive shares engine records where the fleet specifies one. Both use the same driving model.\n\
     --drive-next        Enable the play driving features in other modes. --no-<name> disables one.\n\
     --car-openings      Doors, trunk and bonnet as things that open (on in play)\n\
     --car-pull-out      The scripted pull-out of a driver (on in play)\n\
@@ -2537,10 +2537,10 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-sound         The player's car synthesised; N sounds the horn (on in play)\n\
     --seated-light      The windows' light on people in cars (on in play)\n\
     --vehicle-check     A car that fails its profile check is not entered (on in play)\n\
-    --car-wear           The fleet bodies' baked masks in the car shader: their occlusion on the near cars, faded out over the finest level's range (opt-in; needs the masks fetched; --no-car-wear: as before)\n\
+    --car-wear           Normal play uses the optional fleet masks for wear on nearby cars when available. Disable with --no-car-wear.\n\
     --car-decals         The cars' stickers in the car shader: plate registration stickers, old SF permits, toll tags, clean-air decals, bumper stickers, taxi and van liveries (on in --play/--play-look, opt-in elsewhere; needs the sticker atlas fetched; --no-car-decals: as before)\n\
     --car-surfaces       Leather, cloth, plastic, rubber, carbon, wood and brushed metal inside and on the trim take their grain from external/vehicle-surfaces, true to size, within a few metres (on in --play/--play-look, opt-in elsewhere; with --car-materials; --no-car-surfaces: as before)\n\
-    --car-full           --car-paint-master, --car-glass-master, --car-lamp-master, --car-wheel-master, --car-wear, --car-damage, --car-decals, --car-day-glass and --car-fleet-finish together; a switch of its own wins, wherever it stands (opt-in; with --car-materials)\n\
+    --car-full           Normal play enables --car-paint-master, --car-glass-master, --car-lamp-master, --car-wheel-master, --car-wear, --car-damage, --car-decals, --car-day-glass, --car-fleet-finish and --car-sharp-reflections. Individual choices win in either order.\n\
     --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (on in --play/--play-look; opt-in in quality tiers; --no-rt-contact: off)\n\
     --rt-scene-match     With a traced scene: trace the kit rung the raster draws and the nearest people/animals at their drawn pose (EO_RT_MATCH_PARTS 1 kit, 2 people; off in all presets)\n\
     --photoreal          Unified photorealism lookdev pass (opt-in; bundles --light-balance, --air-lens, --camera-chroma, --cinematic-shaders, --grade-retune, --shade-fix; --no-photoreal restores baseline)\n\

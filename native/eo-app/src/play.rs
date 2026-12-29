@@ -1957,32 +1957,32 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-rt" | "--no-car-rt" => eo_render::agents::set_car_rt(s == "--car-rt"),
             // (`--car-rt-maps`; on with `--car-rt` in the play look, below) the near cars' traced maps (main.rs)
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),
-            // (`--car-split`; off in the play look too) the cars' pipelines per list (main.rs)
+            // (`--car-split`) the cars' pipelines per list (main.rs)
             "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
-            // (`--car-glass-master`; off in the play look too) the windows by position and body type (main.rs)
+            // (`--car-glass-master`) the windows by position and body type (main.rs)
             "--car-glass-master" | "--no-car-glass-master" => eo_render::agents::set_car_glass_master(s == "--car-glass-master"),
             // (`--car-day-glass`; on in the play look) dark cabins and windows that show what their ray met (main.rs)
             "--car-day-glass" | "--no-car-day-glass" => eo_render::agents::set_car_day_glass(s == "--car-day-glass"),
-            // (`--car-fleet-finish`; off in the play look too) the fleet's metallic paint by record (main.rs)
+            // (`--car-fleet-finish`) the fleet's metallic paint by record (main.rs)
             "--car-fleet-finish" | "--no-car-fleet-finish" => eo_render::agents::set_car_fleet_finish(s == "--car-fleet-finish"),
-            // (`--car-lamp-master`; off in the play look too) the cars' lamps from their records (main.rs)
+            // (`--car-lamp-master`) the cars' lamps from their records (main.rs)
             "--car-lamp-master" | "--no-car-lamp-master" => eo_render::car_lamp_master::set_car_lamp_master(s == "--car-lamp-master"),
-            // (`--car-wheel-master`; off in the play look too) the wheels from their records (main.rs)
+            // (`--car-wheel-master`) the wheels from their records (main.rs)
             "--car-wheel-master" | "--no-car-wheel-master" => eo_render::car_wheel_master::set_car_wheel_master(s == "--car-wheel-master"),
-            // (`--car-paint-master`; off in the play look too) the cars' layered paint (main.rs)
+            // (`--car-paint-master`) the cars' layered paint (main.rs)
             "--car-paint-master" | "--no-car-paint-master" => {
                 eo_render::agents::set_car_paint_master(s == "--car-paint-master");
                 eo_agents::car_paint::set_colour_shares(s == "--car-paint-master");
             }
             // (`--car-damage`; on in the play look) the per-car crash record (main.rs)
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
-            // (`--car-body-shape`; off in the play look too) cars collide as their lower body and cabin (main.rs)
+            // (`--car-body-shape`) cars collide as their lower body and cabin (main.rs)
             "--car-body-shape" | "--no-car-body-shape" => eo_player::vehicle::set_body_shapes(s == "--car-body-shape"),
-            // (`--car-tyre-slip`; off in the play look too) wheels that lock and spin (main.rs)
+            // (`--car-tyre-slip`) wheels that lock and spin (main.rs)
             "--car-tyre-slip" | "--no-car-tyre-slip" => eo_player::vehicle::settings::set_tyre_slip(s == "--car-tyre-slip"),
-            // (`--car-own-drive`; off in the play look too) each car's own power and top speed (main.rs)
+            // (`--car-own-drive`) each car's own power and top speed (main.rs)
             "--car-own-drive" | "--no-car-own-drive" => eo_player::vehicle::settings::set_own_drive(s == "--car-own-drive"),
-            // (`--crash-drive`; off in the play look too) a crash changes how the car drives (main.rs)
+            // (`--crash-drive`) a crash changes how the car drives (main.rs)
             "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
             // (`--struck-people`; on) a person whom a car hits is thrown as far as measured (main.rs)
             "--struck-people" | "--no-struck-people" => eo_player::people_contact::set_struck_people(s == "--struck-people"),
@@ -1993,15 +1993,15 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--parked-occupants" | "--no-parked-occupants" => crate::agents::parked::set_parked_occupants(s == "--parked-occupants"),
             // (`--crash-crumple`; on in the play look) a car folds up against what it hits (main.rs)
             "--crash-crumple" | "--no-crash-crumple" => eo_player::vehicle::settings::set_crash_crumple(s == "--crash-crumple"),
-            // (`--crash-sound`; off in the play look too) what the cars strike and scrape is heard (main.rs)
+            // (`--crash-sound`) what the cars strike and scrape is heard (main.rs)
             "--crash-sound" | "--no-crash-sound" => eo_player::impacts::set_crash_sound(s == "--crash-sound"),
-            // (`--breakaway-props`; off in the play look too) street furniture that gives way to a car (main.rs)
+            // (`--breakaway-props`) street furniture that gives way to a car (main.rs)
             "--breakaway-props" | "--no-breakaway-props" => crate::props::set_breakaway(s == "--breakaway-props"),
-            // (`--solid-traffic`; off in the play look too) trains, cyclists and yard fences a car can hit (main.rs)
+            // (`--solid-traffic`) trains, cyclists and yard fences a car can hit (main.rs)
             "--solid-traffic" | "--no-solid-traffic" => eo_player::moving_solids::set_solid_traffic(s == "--solid-traffic"),
-            // (`--car-wear`; off in the play look too) the fleet bodies' baked masks (main.rs)
+            // (`--car-wear`) the fleet bodies' baked masks (main.rs)
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
-            // (`--car-live-look`; off in the play look too) the cars' look constants editable live (main.rs)
+            // (`--car-live-look`) the cars' look constants editable live (main.rs)
             "--car-live-look" | "--no-car-live-look" => eo_render::car_records::set_live_look(s == "--car-live-look"),
             // (`--car-decals`; on in the play look) the cars' stickers (main.rs)
             "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
@@ -2009,7 +2009,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-surfaces" | "--no-car-surfaces" => eo_render::car_surfaces::set_car_surfaces(s == "--car-surfaces"),
             // (`--settings-layer <file>`) scoped settings to start with (scoped_settings.rs)
             "--settings-layer" => crate::scoped_settings::load(&val()?)?,
-            // (`--car-full`; off in the play look too) the seven car switches together (car_full.rs)
+            // (`--car-full`) the seven car switches together (car_full.rs)
             "--car-full" | "--no-car-full" => crate::car_full::set(raw, s == "--car-full"),
             "--people-idles" => g.people_idles = Some(true),
             "--no-people-idles" => g.people_idles = Some(false),
