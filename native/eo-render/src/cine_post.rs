@@ -2918,6 +2918,9 @@ pub fn shader_source() -> String {
                 camera.push_str(&crate::look::sf_select(crate::wgsl!("look_cine_camera.wgsl")));
                 if features.hyper_tonemap {
                     camera.push_str("\n");
+                    if room_agx(features) {
+                        camera.push_str(&crate::room_air::reach_source());
+                    }
                     camera.push_str(crate::wgsl!("scene_response.wgsl"));
                     let mut hyper = crate::look::sf_select(crate::wgsl!("hyper_tonemap.wgsl"));
                     crate::indoor_meter::reach_display(&mut hyper);
@@ -3030,6 +3033,11 @@ impl Cut {
     }
 }
 
+pub(crate) fn room_agx(f: crate::look::ShaderFeatures) -> bool {
+    f.camera && f.hyper_tonemap && f.interior_volumes_active()
+        && crate::sun_rule::interior_daylight() && crate::room_air::built()
+}
+
 /// The pipeline, its layout, its uniforms and the grade's table.
 pub struct CineGpu {
     pub(crate) pipeline: wgpu::RenderPipeline,
@@ -3039,6 +3047,7 @@ pub struct CineGpu {
     uniform_upstream: wgpu::Buffer,
     /// the photo finish's uniform for this pass (zeros with the photo finish off: no lens).
     photo: wgpu::Buffer,
+    rooms: Option<wgpu::Buffer>,
     lut: wgpu::Texture,
     lut_view: wgpu::TextureView,
     sampler: wgpu::Sampler,
@@ -3282,7 +3291,7 @@ impl CameraGpu {
 }
 
 impl CineGpu {
-    pub fn new(device: &wgpu::Device, output_format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, output_format: wgpu::TextureFormat, room_air: Option<&wgpu::Buffer>) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("look_cine.wgsl"), source: wgpu::ShaderSource::Wgsl(shader_source().into()) });
         let fs = wgpu::ShaderStages::FRAGMENT;
         let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
@@ -3291,6 +3300,7 @@ impl CineGpu {
         let e = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: fs, ty, count: None };
         let d2 = wgpu::TextureViewDimension::D2;
         let camera_in = crate::look::shader_features().camera;
+        let rooms = room_agx(crate::look::shader_features()).then(|| room_air.expect("room air buffer for indoor AgX").clone());
         let mut entries = vec![e(0, ubuf), e(1, tex(d2)), e(2, ubuf), e(3, tex(d2)), e(4, samp), e(5, ubuf), e(6, tex(wgpu::TextureViewDimension::D3)), e(7, samp), e(8, ubuf)];
         if camera_in {
             // (`--cine-camera`) the meter's state and the local exposure's grid.
@@ -3300,6 +3310,9 @@ impl CineGpu {
                 // (`--lens-flare` / `--anamorphic-lens` / `--adapt-glare`) the meter's point sources.
                 entries.push(e(11, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }));
             }
+        }
+        if rooms.is_some() {
+            entries.push(e(crate::room_air::BINDING, ubuf));
         }
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cine-bgl"),
@@ -3378,7 +3391,7 @@ impl CineGpu {
                 .collect()
         };
         let camera = camera_in.then(|| CameraGpu::new(device));
-        Self { pipeline, bgl, uniform, uniform_upstream, photo, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None), doorway: Mutex::new(0.0), jumped: Cut::default(), lamp_white: Mutex::new([0.0; 2]), clip_lens: Mutex::new(None) }
+        Self { pipeline, bgl, uniform, uniform_upstream, photo, rooms, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None), doorway: Mutex::new(0.0), jumped: Cut::default(), lamp_white: Mutex::new([0.0; 2]), clip_lens: Mutex::new(None) }
     }
 
     /// One bind group per post source (the HDR scene, the resolved history 0, 1).
@@ -3424,6 +3437,9 @@ impl CineGpu {
             wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             wgpu::BindGroupEntry { binding: 8, resource: if upstream { &self.uniform_upstream } else { &self.uniform }.as_entire_binding() },
         ];
+        if let Some(rooms) = &self.rooms {
+            entries.push(wgpu::BindGroupEntry { binding: crate::room_air::BINDING, resource: rooms.as_entire_binding() });
+        }
         if let (Some(c), Some(grid)) = (&self.camera, grid) {
             entries.push(wgpu::BindGroupEntry { binding: 9, resource: c.state.as_entire_binding() });
             entries.push(wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(grid) });
@@ -3824,6 +3840,39 @@ mod tests {
             let u = CineUniform::with_camera_bits(65.0, CAM_BIT_WB);
             assert!((u.cam6[0] as f64 - CAM_WB_HIGH_SUN_DEGREE).abs() < 1e-3, "{:?}", u.cam6);
         }
+    }
+
+    /// Blender 5.3 OCIO Linear Rec.709 -> sRGB, AgX, Look None. Neutral
+    /// steps must stay ordered and warm and cool samples must keep their hue.
+    #[test]
+    fn interior_daylight_gpu_room_agx() {
+        let shader = crate::wgsl!("hyper_tonemap.wgsl");
+        let body = &shader[shader.find("fn cam_room_agx(").unwrap()..];
+        let mut src = body[..body.find("\n}").unwrap() + 2].to_owned();
+        src += r#"
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let swatch = array(vec3f(.18), vec3f(.65,.29,.12), vec3f(.1,.17,.32),
+                       vec3f(.8,.85,1.), vec3f(2.1,1.9,.83), vec3f(4.), vec3f(.01));
+    let ramp = .18 * exp2(-11. + 19. * f32(id.x) / 511.);
+    results[2u * id.x] = vec4f(cam_room_agx(swatch[id.x % 7u]), 1.);
+    results[2u * id.x + 1u] = vec4f(cam_room_agx(vec3f(ramp)), 1.);
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 512, 1) else { return };
+        let samples = [
+            [0.46132; 3], [0.72770, 0.55249, 0.41405], [0.35020, 0.46261, 0.58904],
+            [0.73963, 0.75017, 0.77116], [0.85986, 0.84014, 0.76278], [0.91367; 3], [0.07250; 3],
+        ];
+        for (row, expected) in rows.iter().zip(samples) {
+            for (&linear, s) in row.iter().zip(expected) {
+                let display = if linear <= 0.0031308 { 12.92 * linear } else { 1.055 * linear.powf(1. / 2.4) - 0.055 };
+                assert!((display - s).abs() < 3. / 255., "{display} vs {s}");
+            }
+        }
+        assert!(rows.windows(2).all(|p| p[0][4] <= p[1][4] + 1e-6));
+        assert!(rows[0][4] < 1e-5 && rows.last().unwrap()[4] > 0.999);
     }
 
     #[test]

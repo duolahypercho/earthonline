@@ -327,6 +327,32 @@ fn rc_upsample_pt(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32
 }
 // sf:end
 
+// sf:INTERIOR_DAYLIGHT+
+// Only the full-size sun result has in-scattering in B. Earlier half-size
+// passes use B for variance. Never pull light across a foreground silhouette.
+fn rc_room_shaft(p: vec2i, vd: f32, ray: vec3f) -> vec3f {
+    let hi = vec2i(textureDimensions(rc_shadow)) - 1;
+    var sum = 0.;
+    var weight = 0.;
+    for (var j = -1; j <= 2; j++) {
+        for (var i = -1; i <= 2; i++) {
+            let q = clamp(p + vec2i(i, j), vec2i(0), hi);
+            let depth = textureLoad(rc_shadow_z, q, 0).x;
+            let w = 1. - smoothstep(.01, .04, abs(depth - vd) / max(.1, vd));
+            sum += w * textureLoad(rc_shadow, q, 0).z;
+            weight += w;
+        }
+    }
+    let tau = .001 * sum / max(weight, 1.);
+    // Single scattering from the finite path, with the sky's aerosol phase.
+    let g = clamp(look.beta_m.w, 0., .95);
+    let mu = clamp(dot(ray, look.key_dir.xyz), -1., 1.);
+    let q = max(1. + g * g - 2. * g * mu, .0001);
+    let phase = (1. - g * g) / (4. * LK_PI * q * sqrt(q));
+    return look.key.rgb * (look.key_dir.w * phase * (1. - exp(-tau)));
+}
+// sf:end
+
 // Joint-bilateral depth + normal upsample for half-resolution RT sun shadows:
 // always normal-aware (even without `--rt-refine`) so crisp contact shadows under
 // wheels, feet, hydrants, poles, and kerbs never bleed across perpendicular surfaces.
@@ -909,6 +935,12 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     }
     if (rc_view.shadow.x > 0.5) {
         let fade = rc_receiver_fade(rc_view.shadow.zw, vd, radius) * rc_view.shadow.y;
+// sf:INTERIOR_DAYLIGHT+
+        if (in_box > .5 && fade > 0. && !debug_view && look.sun.y > 0. &&
+            textureDimensions(rc_shadow).x == textureDimensions(rc_gb_n).x) {
+            add += fade * rc_room_shaft(p, vd, normalize(rel));
+        }
+// sf:end
         let gk = textureLoad(rc_gb_k, p, 0);
         var s = rc_value(vec4f(0.), 0.);
         if (fade > 0.0 && (debug_view || any(gk.rgb > vec3f(0.)))) {

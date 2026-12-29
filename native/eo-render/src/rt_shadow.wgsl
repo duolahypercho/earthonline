@@ -41,7 +41,7 @@ struct RtShad {
     limits: vec4<f32>,
     // xy half-resolution size, zw full-resolution size
     size: vec4<u32>,
-    // (`--sun-footprint`, sun_rule.rs) x on, y the sharp penumbra's width (pixels)
+    // (`--sun-footprint`, sun_rule.rs) x on, y sharp width (pixels), z clear-air extinction (/m)
     rule: vec4<f32>,
 };
 
@@ -700,6 +700,32 @@ fn rs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 const RS_EDGE_RAYS: u32 = 4u;
 
+// sf:INTERIOR_DAYLIGHT+
+// A 4 x 4 neighbourhood samples 32 strata of the eye-to-surface segment.
+// In air a sun ray starts at the sample itself, with no surface-normal bias.
+// Use the surface pass's casters, including the folds of backlit cloth.
+fn rs_air(c: vec3f, n: vec3f, pixel: vec2u, sun: vec3f) -> f32 {
+    if (rs.rule.z <= 0. || look.sun.y <= 0.) { return 0.; }
+    let eye = rs.cam.xyz;
+    if (rt_iv_eval(eye).seal_sky <= .5 || rt_iv_eval(eye + c + .01 * n).seal_sky <= .5) { return 0.; }
+    let lane = (pixel.x * 5u + pixel.y * 4u) & 15u;
+    let offset = (f32(lane) + .5) / 32.;
+    var light = 0.;
+    for (var i = 0; i < 2; i++) {
+        let t = offset + .5 * f32(i);
+        let p = eye + t * c;
+        let room = rt_iv_eval(p);
+        if (room.seal_sky > .5 && room.seal_sun < 1.) {
+            let v = rt_sun_visibility_primary(p, sun, .001, rs.fwd.w);
+            light += clamp(v.x, 0., 1.) * (1. - room.seal_sun);
+        }
+    }
+    // Store the illuminated optical depth in thousandths, well within
+    // half precision even for a one metre path through clear air.
+    return 500. * length(c) * rs.rule.z * light * rt_solar_transmission();
+}
+// sf:end
+
 // The penumbra's width in pixels (sun_rule.rs `penumbra_px`).
 fn rs_penumbra_px(blocker_m: f32, vd: f32) -> f32 {
     return blocker_m * rs.params.z * 2.0 / max(vd * look.ao_params.y, 1e-6);
@@ -768,6 +794,7 @@ fn rs_edge(@builtin(global_invocation_id) gid: vec3<u32>) {
     // axis grows as 1 / cos(incidence) and foreshortens in the eye. Resolve
     // that footprint by sampling the actual disc, including on shallow walls
     // where the perpendicular estimate above would choose just four samples.
+    let air = rs_air(c.xyz, n, gid.xy, l_sun);
     let incidence = max(dot(n, l_sun), 0.0);
     let view_cos = abs(dot(n, normalize(c.xyz)));
     let width = rs_penumbra_px(bd, vd) * max(1., view_cos / max(incidence, rs.params.z));
@@ -777,12 +804,22 @@ fn rs_edge(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:INTERIOR_DAYLIGHT-
     if (wsum > 0.0 && !edge) {
 // sf:end
+// sf:INTERIOR_DAYLIGHT+
+        var resolved = sum / wsum;
+        resolved.z = air;
+        textureStore(rs_out_a, p, resolved);
+// sf:INTERIOR_DAYLIGHT-
         textureStore(rs_out_a, p, sum / wsum);
+// sf:end
         return;
     }
     let nl = dot(n, l_sun);
     if (nl <= select(0.0, -0.03, gn.a >= 0.85)) {
+// sf:INTERIOR_DAYLIGHT+
+        textureStore(rs_out_a, p, vec4f(0., 0., air, 0.));
+// sf:INTERIOR_DAYLIGHT-
         textureStore(rs_out_a, p, vec4<f32>(0.0));
+// sf:end
         return;
     }
     let graz = 1.0 - smoothstep(0.05, 0.45, max(nl, 0.0));
@@ -799,6 +836,7 @@ fn rs_edge(@builtin(global_invocation_id) gid: vec3<u32>) {
     let count = select(RS_EDGE_RAYS, 32u, refine);
 // sf:INTERIOR_DAYLIGHT-
     let count = RS_EDGE_RAYS;
+    let air = 0.;
 // sf:end
     for (var k = 0u; k < count; k++) {
 // sf:INTERIOR_DAYLIGHT+
@@ -821,5 +859,5 @@ fn rs_edge(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         fol = max(fol, clamp(res.z, 0.0, 1.0));
     }
-    textureStore(rs_out_a, p, vec4<f32>(vis / f32(count), hit, 0.0, fol));
+    textureStore(rs_out_a, p, vec4<f32>(vis / f32(count), hit, air, fol));
 }

@@ -66,12 +66,13 @@ pub fn on() -> bool {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct RoomAir {
-    /// x their number.
+    /// x their number, y the full-size sun pass supplied the indoor beam.
     count: [f32; 4],
     /// Each: its corner and size (x, z; w, d), its axes, and its floor and top.
     rooms: [[[f32; 4]; 3]; MOST],
 }
 
+pub(crate) const TRACED_OFFSET: u64 = std::mem::size_of::<f32>() as u64;
 pub(crate) const BYTES: u64 = std::mem::size_of::<RoomAir>() as u64;
 
 fn keeps_the_sky_out(v: &InteriorVolume) -> bool {
@@ -127,7 +128,31 @@ pub(crate) fn resolve(mut s: String) -> String {
         there
     });
     assert!(found.count() > 0, "--room-air: the resolve has no air");
-    s.push_str(&format!("
+    if crate::sun_rule::interior_daylight() && crate::lumen_haze::launched() {
+        // The near march comes from the primary ray's casters indoors. Keep
+        // the sky, the view beyond a window, the fog's lamps and indirect light.
+        let beam = "lhz_air += vec4f(rs_lhz_beams(uv, dist, ray), 0.);";
+        assert_eq!(s.matches(beam).count(), 1);
+        s = s.replace(beam, &format!("if (ra.count.y < .5 || d <= 0. || dist > ra_reach(ray)) {{ {beam} }}"));
+    }
+    s.push_str(&reach_source());
+    s.push_str("
+    // Apply outdoor extinction only to the part of the path beyond the room.
+fn ra_air(vol: vec4f, dist: f32, ray: vec3f, d: f32) -> vec4f {
+    if (ra.count.x < .5 || d <= 0. || dist <= 0.) { return vol; }
+    let out = clamp(1. - ra_reach(ray) / dist, 0., 1.);
+    if (out >= 1.) { return vol; }
+    let through = pow(max(vol.a, 1e-6), out);
+    let whole = 1. - vol.a;
+    return vec4f(vol.rgb * select((1. - through) / max(whole, 1e-4), out, whole < 1e-3), through);
+}
+");
+    s
+}
+
+/// Both passes use the same doorway, wall and window boundaries.
+pub(crate) fn reach_source() -> String {
+    format!("
 // (`--room-air`; room_air.rs)
 struct RoomAir {{ count: vec4f, rooms: array<array<vec4f, 3>, {MOST}> }}
 @group(0) @binding({BINDING}) var<uniform> ra: RoomAir;
@@ -162,18 +187,7 @@ fn ra_reach(ray: vec3f) -> f32 {{
     return reach;
 }}
 
-// The air `vol` (its own light, and what it lets through) of a way `dist` long, over the part of it
-// that lies outdoors.
-fn ra_air(vol: vec4f, dist: f32, ray: vec3f, d: f32) -> vec4f {{
-    if (ra.count.x < .5 || d <= 0. || dist <= 0.) {{ return vol; }}
-    let out = clamp(1. - ra_reach(ray) / dist, 0., 1.);
-    if (out >= 1.) {{ return vol; }}
-    let through = pow(max(vol.a, 1e-6), out);
-    let whole = 1. - vol.a;
-    return vec4f(vol.rgb * select((1. - through) / max(whole, 1e-4), out, whole < 1e-3), through);
-}}
-"));
-    s
+")
 }
 
 #[cfg(test)]

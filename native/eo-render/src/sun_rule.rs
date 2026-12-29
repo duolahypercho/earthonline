@@ -147,6 +147,7 @@ mod tests {
                 let shadow = rt_shadow::shader_source();
                 assert!(shadow.contains("let stratum = select("));
                 valid(&shadow);
+                valid(&crate::rt_composite::shader_source());
                 let gi = rt_gi::shader_source();
                 assert_eq!(gi.contains("fn rt_cloth_daylight("), light_field);
                 assert!(gi.contains("let room_history"));
@@ -157,6 +158,27 @@ mod tests {
                 });
             });
         }
+        let f = ShaderFeatures {
+            interior_volumes: true, aaa_buildings: crate::look::AAA_ALL, lx_bits: u32::MAX,
+            camera: true, cinematic: true, hyper_tonemap: true, ..ShaderFeatures::NONE
+        };
+        with_shader_features(f, || {
+            use crate::pbr_pipeline::{BIT_HEX_TILING, BIT_SCAN_COLOUR, with_mask};
+            with_mask(BIT_HEX_TILING | BIT_SCAN_COLOUR, || {
+                valid(&crate::look::city_shader_source());
+                valid(&crate::look::city_shader_source_far());
+            });
+            crate::lumen_haze::with_launched(true, || {
+                for rooms in [false, true] {
+                    crate::room_air::with(rooms, || {
+                        let post = crate::cine_post::shader_source();
+                        assert_eq!(post.contains("fn cam_room_agx"), rooms);
+                        valid(&post);
+                        valid(&crate::sky::resolve_source(&crate::look::look_common_source()));
+                    });
+                }
+            });
+        });
         DAYLIGHT_TEST.set(false);
     }
 

@@ -91,7 +91,7 @@ fn mist_km() -> f32 {
 }
 
 /// The street haze's extinction (1/m) on a clear day, in mist and in thick mist; the toggle is in per cent.
-fn extinction() -> [f32; 3] {
+pub(crate) fn extinction() -> [f32; 3] {
     let k = crate::lab::toggle_u32("lumen_haze_density", 100).min(2000) as f32 / 100.0;
     let km = mist_km();
     let thick = if km > 0.0 { eo_sky::lit_fog::mist_ext_per_km(f64::from(km)) } else { eo_sky::lit_fog::THICK_MIST_EXT_PER_KM };

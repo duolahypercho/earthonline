@@ -666,6 +666,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     status["launch_switches"]["interior-daylight"]["requires"] = json!([
         "interior volumes", "--rt-shadows and --sun-footprint for shadow edges",
         "--rt-gi for indirect light", "--light-field and --thin-cloth-light for fabric",
+        "--room-air, --sun-footprint and god rays for indoor shafts",
+        "--room-air, --room-exposure and --hyper-tonemap for indoor AgX",
     ]);
     status["launch_switches"]["interior-daylight"]["restart_required"] = json!(true);
     status["launch_switches"]["interior-daylight"]["default"] = json!(false);

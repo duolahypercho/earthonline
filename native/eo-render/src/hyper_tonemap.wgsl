@@ -283,6 +283,39 @@ fn cam_night_toe(x: vec3<f32>, toe: f32) -> vec3<f32> {
 /// restrained coated-prime cos^4 vignette -> single global physical exposure ->
 /// restrained flare + full `--anamorphic-lens` HDR streaks -> ISO sensor noise ->
 /// unified C1 sensitometric AgX + neutral-safe Oklab color -> sRGB -> dither.
+// sf:ROOM_AGX+
+// Scene-linear Rec.709 to display-linear sRGB. Analytic fit to Blender 5.3's
+// AgX Base sRGB (Look None). Inset before the log shaper, fit the neutral
+// response over -10..+6.5 EV about 18% grey, undo the 2.4 display encoding,
+// then restore chroma. No creative look or second highlight shoulder.
+fn cam_room_agx(rgb: vec3f) -> vec3f {
+    let inset = mat3x3f(
+        vec3f(.557302, .118294, .094532),
+        vec3f(.344853, .756902, .187597),
+        vec3f(.097845, .124804, .717871));
+    let outset = mat3x3f(
+        vec3f(1.889731, -.228642, -.197845),
+        vec3f(-.739178, 1.286297, -.253891),
+        vec3f(-.150553, -.057655, 1.451736));
+    let ev = log2(max(inset * rgb, vec3f(1e-8)) / .18);
+    let t = clamp((ev + 1.75) / 8.25, vec3f(-1.), vec3f(1.));
+    let u = t * t;
+    let even = ((((1.504877 * u - 4.536430) * u + 5.332276) * u - 3.176278) * u + 1.100676) * u + .276704;
+    let odd = ((((1.774948 * u - 5.153290) * u + 5.458359) * u - 2.341468) * u - .036502) * u + .799621;
+    return saturate(outset * pow(saturate(even + t * odd), vec3f(2.4)));
+}
+
+// Resolve stores radial distance + 2 in A. Use the air pass's room union,
+// including open interior doors. Leave the view through the glass alone.
+fn cam_room_surface(pos: vec2f, dims: vec2f, depth: f32) -> bool {
+    if (ra.count.x < .5 || depth < 2. || depth >= 65000.) { return false; }
+    let ndc = (pos / dims * 2. - 1.) * vec2f(1., -1.);
+    let w = look.inv_view_proj * vec4f(ndc, 1., 1.);
+    let reach = ra_reach(normalize(w.xyz / w.w));
+    return depth - 2. <= reach + .05;
+}
+// sf:end
+
 fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     let centre = textureLoad(hdr, vec2<i32>(pos), 0);
     var c = cam_lens(pos, dims, centre.rgb);
@@ -489,6 +522,18 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         if (cine.cam12.x > 0.0) {
             xr = xr * exp2(cine.cam12.x * cam_room_local(pos, c * e0, clamp(cam_state.gain, 0.015625, 16384.0)));
         }
+// sf:ROOM_AGX+
+        if (cam_room_surface(pos, dims, centre.a)) {
+            // The meter targets a display median of .1005 at night and .151
+            // by day. Re-key the input to AgX at those same points without
+            // moving exposure for any pixel beyond the window. EV100 held
+            // manually is already in scene-linear units.
+            let daylight = smoothstep(-6., 0., degrees(asin(clamp(skyu.atmo.y, -1., 1.))));
+            let patch_share = clamp(1. - cam_state.k_shadow, 0., 1.);
+            let key = mix(mix(.443, .453, patch_share), mix(.475, .484, patch_share), daylight);
+            d = mix(d, to_srgb(cam_room_agx(xr * select(key, 1., cine.cam10.y > 0.))), room_w);
+        } else {
+// sf:end
         // over 1 (about three stops over the walls) the shoulder takes the light at 0.7 of its
         // stops: a sunlit rug keeps its pattern, and only the glass goes near white
         // the view out of a window (well over the walls, past the sun patches) is held down by
@@ -503,6 +548,9 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         let py = dot(printed, vec3<f32>(0.2126, 0.7152, 0.0722));
         printed = mix(printed, vec3<f32>(py), 0.4 * smoothstep(0.6, 0.95, py));
         d = mix(d, to_srgb(printed), room_w);
+// sf:ROOM_AGX+
+        }
+// sf:end
     }
 
     // 9. Triangular display dither (+-1 step of 8-bit) to prevent dark-toe and sky banding.

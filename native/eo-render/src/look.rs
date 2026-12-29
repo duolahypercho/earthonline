@@ -4441,6 +4441,7 @@ fn sf_select_receiver(
         "INTERIOR_VOLUMES" => f.interior_volumes_active() && iv_on,
         "INTERIOR_VOLUMES_AGENTS" => f.interior_volumes,
         "INTERIOR_VOLUMES_ALL" => f.interior_volumes_active(),
+        "ROOM_AGX" => crate::cine_post::room_agx(f),
         "INTERIOR_DAYLIGHT" => f.interior_volumes_active() && crate::sun_rule::interior_daylight(),
         // (`--path-trace`, `--realtime-pt`) real-time path tracing passes
         "PATH_TRACE" => f.path_trace,
@@ -8219,7 +8220,7 @@ impl LookGpu {
         self.sky.set_photo_finish(options.photo_finish);
         // `--look cinematic`: the cinematic post pass, made the first time the look is on.
         if options.look.is_cinematic() && self.cine.is_none() {
-            self.cine = Some(crate::cine_post::CineGpu::new(device, self.output_format));
+            self.cine = Some(crate::cine_post::CineGpu::new(device, self.output_format, self.sky.room_air_buffer()));
         }
         if options.look != self.options.look {
             self.state.lock().unwrap().frame = None; // the look's night exposure and fill (`cinematic_night`)
