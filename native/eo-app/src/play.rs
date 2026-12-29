@@ -805,7 +805,15 @@ pub(crate) fn daily_life_options(raw: &[String], a: &mut Args) {
     (a.npc.routines, a.npc.vehicles, a.npc.social, a.npc.props) = (enabled, enabled, enabled, enabled);
     a.water_life = flag_default(raw, "--water-life", "--no-water-life", enabled);
     a.vehicle_occupants = flag_default(raw, "--vehicle-occupants", "--no-vehicle-occupants", true);
-    a.vehicle_entry = flag_default(raw, "--vehicle-entry", "--no-vehicle-entry", true);
+    a.vehicle_entry = raw.iter().rev().find_map(|s| entry_switch(s)).unwrap_or(true);
+}
+
+fn entry_switch(word: &str) -> Option<bool> {
+    match word {
+        "--vehicle-entry" | "--car-door-animation" => Some(true),
+        "--no-vehicle-entry" | "--no-car-door-animation" => Some(false),
+        _ => None,
+    }
 }
 
 pub(crate) fn flag_default(raw: &[String], on: &str, off: &str, default: bool) -> bool {
@@ -917,6 +925,10 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             it.by_ref().take(n).for_each(drop); // (game_lane.rs) the game lane's switches
             continue;
         }
+        if let Some(entry) = entry_switch(s) {
+            a.vehicle_entry = entry;
+            continue;
+        }
         let mut val = || it.next().cloned().ok_or_else(|| anyhow!("{s} needs a value"));
         match s.as_str() {
             "--play" | "--play-look" | "--no-play-look" | "--ui" | "--no-settings-apply" => {}
@@ -978,9 +990,6 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--record-physics" => o.record_physics = true,
             "--replay-physics" => o.replay_physics = Some(val()?.into()),
             "--vehicle-occupants" | "--no-vehicle-occupants" => a.vehicle_occupants = s == "--vehicle-occupants",
-            "--vehicle-entry" | "--no-vehicle-entry" | "--car-door-animation" | "--no-car-door-animation" => {
-                a.vehicle_entry = matches!(s.as_str(), "--vehicle-entry" | "--car-door-animation");
-            }
             "--house-eye-camera" => o.interior_eye = true,
             "--no-house-eye-camera" => o.interior_eye = false,
             "--golden-gate-park-all" => a.set_golden_gate_park_all(true),

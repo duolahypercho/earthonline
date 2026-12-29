@@ -3,9 +3,9 @@
 //! On 2026-12-24 the owner had the finished windows, plants, cars, Lumen, haze and light shafts
 //! turned on together.
 //!
-//! Many crates read the process's own command line, so the list goes there: `main` starts the same
-//! program again in place (same process id) with the words that are missing. Every reader then
-//! sees what a launch with the whole line sees, and that is what the measurements ran with.
+//! Many crates read the process command line directly. Apply the same completed
+//! arguments to all of them before starting the engine. Unix replaces this
+//! process. On Windows the launcher waits and returns the game’s exit code.
 //! A word of its own wins: `--no-<name>` leaves that one out, and those that need it.
 //! `--no-measured-defaults` leaves out all of them.
 
@@ -534,7 +534,7 @@ fn completed(raw: &[String]) -> Option<Vec<String>> {
         return None;
     }
     let mut on: Vec<&str> = Vec::new();
-    let mut words = vec![DONE.to_string()];
+    let mut words = Vec::new();
     let small = small(raw);
     let world = crate::last_switch_in(raw, "world-defaults") == Some(true);
     for (name, needs) in rows() {
@@ -554,11 +554,12 @@ fn completed(raw: &[String]) -> Option<Vec<String>> {
             words.push(format!("--{name}"));
         }
     }
+    // The marker separates the inserted launch defaults from user choices.
+    words.push(DONE.to_string());
     words.extend_from_slice(raw);
     Some(words)
 }
 
-/// First in `main`: does not return where the line is completed.
 /// `line` (or `raw` where nothing was completed) with `--interior-light` where play and bench
 /// have it by default (room_base.rs `by_default`) and what it stands on (`completion`); `None`
 /// where the line is already whole.
@@ -578,23 +579,25 @@ fn with_needs(raw: &[String], mut line: Option<Vec<String>>) -> Option<Vec<Strin
     Some(line)
 }
 
-#[cfg(unix)]
-pub fn start_completed() {
-    use std::os::unix::process::CommandExt;
-    let mut raw: Vec<String> = std::env::args().skip(1).collect();
-    if raw.is_empty() && crate::play::local_drive_enabled() {
-        raw.push("--play".into()); // (play.rs `startup_args`: a start without words is this play)
-    }
-    let Some(line) = with_needs(&raw, completed(&raw)) else { return };
-    let e = match std::env::current_exe() {
-        Ok(exe) => std::process::Command::new(exe).args(line).exec(),
-        Err(e) => e,
-    };
-    eprintln!("the measured defaults are off: {e}"); // (the game runs as it was asked)
+pub(crate) fn launch_line(raw: &[String], local_drive: impl FnOnce() -> bool) -> Option<Vec<String>> {
+    let play = [String::from("--play")];
+    let raw = if raw.is_empty() && local_drive() { &play[..] } else { raw };
+    with_needs(raw, completed(raw))
 }
 
-#[cfg(not(unix))]
-pub fn start_completed() {}
+pub fn start_completed() -> std::io::Result<()> {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let Some(line) = launch_line(&raw, crate::play::local_drive_enabled) else { return Ok(()) };
+    let mut game = std::process::Command::new(std::env::current_exe()?);
+    game.args(line);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(game.exec())
+    }
+    #[cfg(not(unix))]
+    std::process::exit(game.status()?.code().unwrap_or(1))
+}
 
 #[cfg(test)]
 mod tests {
@@ -602,6 +605,36 @@ mod tests {
 
     fn line(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn daily_residents_preserve_explicit_vehicle_entry_and_its_alias() {
+        for (tail, expected) in [
+            ("--no-car-door-animation", false),
+            ("--vehicle-entry --no-car-door-animation", false),
+            ("--no-car-door-animation --vehicle-entry", true),
+            ("--car-door-animation --no-vehicle-entry", false),
+        ] {
+            let mut raw = launch_line(&line(&format!("--play {tail}")), || false).unwrap();
+            crate::play::apply_population_default(&mut raw);
+            assert_eq!(crate::play::parse_args(&raw).unwrap().vehicle_entry, expected, "{tail}");
+        }
+    }
+
+    #[test]
+    fn launch_expands_once_for_installed_cars_and_room_prerequisites() {
+        assert!(launch_line(&[], || false).is_none());
+        assert_eq!(launch_line(&[], || true), launch_line(&line("--play"), || false));
+        for start in ["--play", "--play --world-defaults", "--play-look --world-defaults",
+                      "--bench --world-defaults", "--play --interior-light", "--play --world-defaults --no-interior-light"] {
+            let raw = line(start);
+            let expanded = launch_line(&raw, || unreachable!()).unwrap();
+            assert!(expanded.ends_with(&raw), "{start}");
+            assert!(launch_line(&expanded, || unreachable!()).is_none(), "{start} would restart twice");
+            if raw.iter().any(|x| x == "--no-interior-light") {
+                assert!(!expanded.iter().any(|x| x == "--interior-light"));
+            }
+        }
     }
 
     #[test]

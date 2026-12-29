@@ -5677,8 +5677,10 @@ fn palace_walk_width(sw: &eo_street::StreetWorld) -> Option<f64> {
 }
 
 fn main() -> Result<()> {
+    // SAFETY: saved launch preferences must precede all startup reads and workers.
+    unsafe { environment::load()? };
     // normal play's proven features, before anything reads the command line (`--no-measured-defaults`)
-    measured::start_completed();
+    measured::start_completed()?;
     eo_landmarks::features::set_true_sources(eo_render::true_sources::on());
     eo_kit::archetypes::parking_structure::set_design_lux(eo_render::true_sources::on());
     // the place for code that is swapped in later: first, while the memory near the program is free
@@ -5688,8 +5690,6 @@ fn main() -> Result<()> {
     play::resident::start()?;
     // the data tables' built-in copies, before anything reads a table (eo_data::tables; `--no-live-data`)
     eo_builtin::install();
-    // SAFETY: the environment file is applied before startup reads settings or starts workers.
-    unsafe { environment::load()? };
     perf_log::init_from_cli_and_env();
     devlog::init_from_cli_and_env();
     // `--switch-census IN OUT`: ask the parsers about each name and exit (switch_census.rs).
