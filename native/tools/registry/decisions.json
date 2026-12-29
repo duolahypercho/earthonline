@@ -1742,6 +1742,16 @@
   },
   {
     "features": [
+      "claimed-prism-swap"
+    ],
+    "owner": "eo-player",
+    "decision": "conditional",
+    "condition": "Requires the landmark collision source.",
+    "reason": "Collision replaces a claimed building prism only where the landmark mesh covers the footprint.",
+    "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
+  },
+  {
+    "features": [
       "clean-puddles",
       "puddle-shore",
       "standing-water",
@@ -2092,6 +2102,17 @@
     "condition": "Requires a compatible coupe and its vehicle profile.",
     "reason": "The coupe preview can select its own aligned optical surfaces.",
     "test": "native/eo-agents/src/library/local_coupe.rs#local_coupe_optics_align_when_closed_and_split_at_the_trunk"
+  },
+  {
+    "features": [
+      "coupe-panels",
+      "coupe-textures"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Applies to the selected local coupe.",
+    "reason": "The private vehicle keeps its independent surface and panel controls.",
+    "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
   },
   {
     "features": [
@@ -2672,6 +2693,16 @@
     "condition": "Compare a lit shop, a closed shop and their reflections at dusk and late night.",
     "reason": "Shop lighting should follow opening hours and the building occupancy model.",
     "test": "native/eo-sky/src/shops.rs#evening_shops_are_mostly_lit_at_twenty_and_off_keeps_the_hours"
+  },
+  {
+    "features": [
+      "external"
+    ],
+    "owner": "eo-data",
+    "decision": "conditional",
+    "condition": "Requires installed files. An explicit pack location still wins.",
+    "reason": "Lookup checks the local optional pack directory when no folder was specified.",
+    "test": "native/eo-data/src/external.rs#unset_or_empty_means_the_external_folder"
   },
   {
     "features": [
@@ -4157,6 +4188,26 @@
   },
   {
     "features": [
+      "kit-part-colliders"
+    ],
+    "owner": "eo-player",
+    "decision": "conditional",
+    "condition": "Requires streets and generated buildings.",
+    "reason": "Parts outside the building prism provide individual contacts.",
+    "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
+  },
+  {
+    "features": [
+      "kit-prisms"
+    ],
+    "owner": "eo-player",
+    "decision": "conditional",
+    "condition": "Requires a street tile with a generated building.",
+    "reason": "A generated building's solid extends from its floor to its drawn roof.",
+    "test": "native/eo-player/src/solids.rs#a_kit_prism_holds_the_parts_inside_its_ring_and_under_its_top"
+  },
+  {
+    "features": [
       "kit-scan-gaps"
     ],
     "owner": "eo-render",
@@ -4277,6 +4328,16 @@
     "condition": "Inspect a mirror and a rough floor under a single lamp.",
     "reason": "A reflected source should contribute once.",
     "test": "native/eo-render/src/lamps_once.rs#lamps_once_mirrors_leave_a_rough_floor_no_spots"
+  },
+  {
+    "features": [
+      "landmark-colliders"
+    ],
+    "owner": "eo-player",
+    "decision": "conditional",
+    "condition": "Requires the landmark layer in the play world.",
+    "reason": "Collision uses the same landmark geometry the game draws.",
+    "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
   },
   {
     "features": [
@@ -4653,6 +4714,26 @@
     "condition": "Check a wet night under lamps and the sheltered side of a doorway.",
     "reason": "Rain streaks need visible light and depth.",
     "test": "native/eo-render/src/lit_rain.rs#lit_rain_is_off_unless_asked_and_the_last_word_wins"
+  },
+  {
+    "features": [
+      "live-data"
+    ],
+    "owner": "eo-data",
+    "decision": "conditional",
+    "condition": "Requires a matching checkout with lookup enabled. Packaged builds use the built-in copy.",
+    "reason": "Local builds can read tracked data tables from the checkout and fall back to built-in copies.",
+    "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
+  },
+  {
+    "features": [
+      "local-coupe"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The private vehicle stays an explicit local choice. A missing installation keeps normal startup.",
+    "test": "native/eo-app/src/play.rs#local_coupe_auto_start_respects_location_and_material_overrides"
   },
   {
     "features": [
@@ -5091,6 +5172,18 @@
   },
   {
     "features": [
+      "name-tags",
+      "remote-bodies",
+      "shared-sky"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a connection and the corresponding remote state.",
+    "reason": "Connected clients can display other players, their labels and the server's sky independently.",
+    "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
+  },
+  {
+    "features": [
       "nanite-city",
       "nanite-foliage"
     ],
@@ -5174,6 +5267,16 @@
     "condition": "",
     "reason": "Network, interface and photo timing runs are explicit diagnostic launch modes.",
     "test": "native/eo-app/src/switch_census/activation.rs#diagnostic_reports_use_the_selected_mode_and_require_real_values"
+  },
+  {
+    "features": [
+      "net-capture"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Two clients capture each other's view only in the requested network run.",
+    "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
   },
   {
     "features": [
@@ -6599,6 +6702,16 @@
   },
   {
     "features": [
+      "player-contact"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires other players drawn in connected play.",
+    "reason": "The contact pass follows the remote body selection.",
+    "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
+  },
+  {
+    "features": [
       "player-focus"
     ],
     "owner": "eo-app",
@@ -6737,6 +6850,16 @@
     "condition": "A layout has no surveyed sign at the required position.",
     "reason": "Fill gaps in sign coverage with the rulebook signs.",
     "test": "native/eo-props/src/lib.rs#streetscape_procedural_signs_fill_gaps_and_respect_kill_switch"
+  },
+  {
+    "features": [
+      "prop-colliders"
+    ],
+    "owner": "eo-player",
+    "decision": "conditional",
+    "condition": "Requires the prop library and placed items.",
+    "reason": "Players can collide with street furniture and parked cars in loaded tiles.",
+    "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
   },
   {
     "features": [
@@ -6936,6 +7059,16 @@
   },
   {
     "features": [
+      "real-time-clock"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The interactive world clock follows elapsed time so escalator steps move with the rider.",
+    "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
+  },
+  {
+    "features": [
       "receivers-first",
       "rt-people-receivers",
       "rt-scene-match",
@@ -7006,6 +7139,16 @@
     "condition": "Verify matching reflections and measure its cost before enabling it.",
     "reason": "The alternate traced reflection path is an experiment.",
     "test": "native/eo-render/src/lumen/speed.rs#lumen_experiment_switches_are_off_until_named"
+  },
+  {
+    "features": [
+      "render"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Applies to the player benchmark.",
+    "reason": "Player route checks draw the world unless explicitly requested to run the simulation alone.",
+    "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
   },
   {
     "features": [
@@ -7868,6 +8011,16 @@
     "condition": "",
     "reason": "Place street details according to the land use and local seed.",
     "test": "native/eo-render/tests/street_life.rs#street_life_decals_are_deterministic_seamless_and_by_land_use"
+  },
+  {
+    "features": [
+      "street-near-ring"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a street world.",
+    "reason": "Play keeps street detail within the player's collision radius even when the street is behind the camera.",
+    "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
   },
   {
     "features": [
