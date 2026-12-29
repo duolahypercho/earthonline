@@ -94,6 +94,7 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     let full = pl.hud_visibility != "minimal" || !c.hud_picked;
     let (compass, minimap, mph) = (!c.context_hud && pl.show_compass, c.minimap, pl.speed_mph);
     let mut show = parts(full, d.first_person, d.dials);
+    show.map |= c.context_hud;
     show.clock &= !c.context_hud;
     let (ex, ey) = edges(c.vp);
     let now = c.now;

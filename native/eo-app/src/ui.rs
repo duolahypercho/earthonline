@@ -1665,6 +1665,10 @@ fn yaw_of(dir: Vec3) -> f32 {
 /// How fast a tread has to slide over the road, m/s, before the dial says so.
 const SLIP_MPS: f64 = 1.5;
 
+fn slip_warning(w: &eo_player::vehicle::WheelTelemetry, context_hud: bool) -> bool {
+    w.on_ground && (w.slip_mps.abs() > SLIP_MPS || (context_hud && w.lateral_slide_mps.abs() > SLIP_MPS))
+}
+
 /// A pedal for the dial, 0 to 1 (reverse's throttle counts too), in steps of less than a pixel
 /// of its arc.
 fn pedal(v: f64) -> f32 {
@@ -1678,6 +1682,7 @@ fn pedal(v: f64) -> f32 {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn drive_hud(
     on: bool,
+    context_hud: bool,
     player: &eo_player::Player,
     cw: &eo_player::world::CollisionWorld,
     lib: Option<&eo_agents::library::Library>,
@@ -1732,7 +1737,7 @@ pub(crate) fn drive_hud(
         throttle: pedal(v.controls.throttle),
         brake: pedal(v.controls.brake),
         handbrake: v.controls.handbrake,
-        slip: t.wheels.iter().any(|w| w.on_ground && w.slip_mps.abs() > SLIP_MPS),
+        slip: t.wheels.iter().any(|w| slip_warning(w, context_hud)),
         redline_rpm: eo_agents::cockpit::redline_rpm(body),
         dial_full_rpm: if rev_dial { eo_agents::cockpit::RPM_FULL } else { 0.0 },
     })
@@ -3508,6 +3513,21 @@ mod tests {
 
     fn line(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn slip_warning_follows_grounded_tyres_in_both_directions() {
+        for sign in [-1.0, 1.0] {
+            let mut wheel = eo_player::vehicle::WheelTelemetry { on_ground: true, ..Default::default() };
+            assert!(!slip_warning(&wheel, true));
+            wheel.lateral_slide_mps = 3.0 * sign;
+            assert!(slip_warning(&wheel, true));
+            assert!(!slip_warning(&wheel, false));
+            wheel.slip_mps = 3.0 * sign;
+            assert!(slip_warning(&wheel, false));
+            wheel.on_ground = false;
+            assert!(!slip_warning(&wheel, true));
+        }
     }
 
     fn args(v: &[&str], stored: Option<&Settings>) -> Args {

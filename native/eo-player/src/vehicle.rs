@@ -288,6 +288,9 @@ pub struct WheelTelemetry {
     /// How much faster than the road the tread moves: 0 rolling, above it spinning, below it
     /// braking toward a lock. Always 0 without the tyre slip model.
     pub slip_mps: f64,
+    /// Signed sideways tread speed beyond this tyre's peak slip angle, m/s.
+    /// Zero while cornering within grip or when the wheel has no load.
+    pub lateral_slide_mps: f64,
     /// How far the spring is pressed.
     pub spring_m: f64,
 }
