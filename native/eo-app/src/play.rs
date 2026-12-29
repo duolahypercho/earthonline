@@ -10135,6 +10135,35 @@ mod play_defaults_tests {
     }
 
     #[test]
+    fn launch_payload_selects_the_chassis_and_rejects_an_overloaded_car() {
+        let (_, loaded) = parse(&raw(&["--play", "--vehicle", "sedan", "--occupants-kg", "80",
+            "--cargo-kg", "50", "--physics-location", "start.json"])).unwrap();
+        assert_eq!(loaded.vehicle.model, VehicleModel::Sedan);
+        let spec = loaded.vehicle.spec();
+        assert!((spec.mass_kg - spec.curb_mass_kg - 130.0).abs() < 1e-6);
+        assert_eq!(loaded.physics_location.as_deref(), Some(std::path::Path::new("start.json")));
+        assert!(parse(&raw(&["--play", "--vehicle", "sedan", "--occupants-kg", "80", "--cargo-kg", "371"])).is_err());
+        let (_, van) = parse(&raw(&["--play", "--vehicle", "van", "--occupants-kg", "80", "--cargo-kg", "371"])).unwrap();
+        assert_eq!(van.vehicle.model, VehicleModel::DeliveryVan);
+        assert!(van.vehicle.spec().mass_kg > spec.mass_kg);
+    }
+
+    #[test]
+    fn explicit_clock_weather_and_population_survive_a_quality_choice() {
+        for hour in ["--time", "--time-of-day"] {
+            let (args, _) = parse(&raw(&["--play", hour, "16.5", "--weather", "marine",
+                "--weather-seed", "17", "--resident-seed", "4", "--agent-density", "3",
+                "--quality", "high"])).unwrap();
+            assert_eq!(args.quality, crate::quality::Quality::High);
+            assert_eq!(args.time_of_day, 16.5);
+            assert_eq!(args.look.sky.weather, eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Marine));
+            assert_eq!(args.look.sky.seed, 17);
+            assert_eq!(args.npc.resident_seed, 4);
+            assert_eq!(args.agent_density, 3);
+        }
+    }
+
+    #[test]
     fn ride_bicycle_is_opt_in_and_uses_the_selected_frame_paint() {
         let (args, _) = parse(&raw(&["--play"])).unwrap();
         assert!(!args.bicycle);
