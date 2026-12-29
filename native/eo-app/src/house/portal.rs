@@ -23,6 +23,7 @@ pub(super) struct Placement<'a> {
     centre: f64,
     scale: DVec2,
     recess: f64,
+    leaf_front: f64,
 }
 
 impl Portal {
@@ -55,6 +56,7 @@ impl Portal {
             centre,
             scale,
             recess,
+            leaf_front: door.bounds[0][2],
         })
     }
 }
@@ -82,6 +84,13 @@ impl Placement<'_> {
         if z < self.plan.reveal {
             let slope = at(self.plan.reveal) / self.plan.reveal;
             (z * slope, slope)
+        } else if z >= self.leaf_front {
+            // The reveal between the outside plaster and the door belongs to
+            // the wall. The leaf starts there and keeps its own thickness.
+            let front = self.recess + self.leaf_front - self.plan.recess;
+            (front + (z - self.leaf_front) * self.scale.y, self.scale.y)
+        } else if z > self.plan.recess {
+            (self.recess + z - self.plan.recess, 1.)
         } else {
             (at(z), self.scale.y)
         }
