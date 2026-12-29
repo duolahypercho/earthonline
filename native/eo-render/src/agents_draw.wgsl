@@ -104,7 +104,8 @@ struct AgOut {
     // NPC_REALISM_OUT
 // sf:CAR_SURFACES+
     // (`--car-surfaces`) the point on the part as built, so a door's or a seat's grain stays on it
-    @location(11) sf_rest: vec3f,
+    // Wear, dents and resident roles can occupy 9, 10 and 11 together.
+    @location(12) sf_rest: vec3f,
 // sf:end
 };
 
