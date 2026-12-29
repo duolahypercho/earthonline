@@ -1001,6 +1001,8 @@ fn play_options(args: &Args, opts: &PlayOpts, raw: &[String]) -> crate::switch_c
     let editor = editor_options(opts, raw);
     [
         ("play", true),
+        ("record-physics", opts.record_physics),
+        ("replay-physics", opts.replay_physics.is_some()),
         ("settings-apply", apply_saved_settings(opts, raw)),
         ("live-editor", editor.is_some()),
         ("hot-reload", editor == Some(true)),

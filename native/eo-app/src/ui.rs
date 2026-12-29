@@ -861,6 +861,7 @@ pub(crate) fn census_start(raw: &[String]) -> Result<(Args, crate::switch_census
     let flags = Flags::parse_with(raw, Some(&Default::default()))?;
     let views = [
         ("ui-bench".into(), matches!(flags.mode, Mode::Bench)),
+        ("capture-ui".into(), matches!(flags.mode, Mode::Capture(_))),
         ("ui".into(), matches!(flags.mode, Mode::Window)),
         ("settings-apply".into(), flags.apply),
     ];

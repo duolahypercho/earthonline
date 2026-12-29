@@ -552,6 +552,9 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("render", &["bench"]);
     needs.insert("wire-junctions", &["wires"]);
     needs.insert("hot-reload", &["live-editor"]);
+    for key in ["record-physics", "replay-physics", "one-cascade"] {
+        needs.insert(key, &["bench"]);
+    }
     needs.insert("play-round3", &["play-look"]);
     needs.insert("city-planting", &["naip-planting"]);
     needs.insert("props2", &["props"]);
@@ -845,6 +848,98 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_and_profile_arguments_reach_the_native_builders() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::streaming_and_profile_arguments_reach_the_native_builders", || {
+            let raw = "--stream-threads 3 --stream-radius 1300 --kit-threads 2 --upload-budget-mb 4 --kit-arena-vertices 123456 --kit-arena-indices 234567 --kit-arena-objects 45678 --kit-near-load 260 --kit-mid-load 880 --texture-pool-mb 768 --far 8000 --shadow-map 2048 --width 1440 --height 900 --msaa 4 --sky-quality high --world-time 640 --moon-day 11 --sun-year 2028 --render-scale 0.75 --drs-min 0.5"
+                .split_whitespace().map(String::from).collect::<Vec<_>>();
+            let args = crate::parse_args_from(&raw).unwrap();
+            assert_eq!((args.stream_threads, args.kit_threads, args.upload_budget), (3, 2, 4 * 1024 * 1024));
+            assert_eq!(args.stream_radius, 1300.0);
+            assert_eq!((args.kit_vertices, args.kit_indices, args.kit_objects), (123456, 234567, 45678));
+            assert_eq!((args.kit_radii.near_load, args.kit_radii.mid_load, args.kit_radii.mid_drop), (260.0, 880.0, 960.0));
+            assert_eq!((args.width, args.height, args.msaa, args.look.shadow_map), (1440, 900, 4, 2048));
+            assert_eq!(args.far, 8000.0);
+            assert_eq!(args.look.sky.quality, 2);
+            assert_eq!(args.look.sky.world_time_s, 640.0);
+            assert_eq!(args.look.sky.moon_day, 11.0);
+            assert_eq!(args.look.sky.render_scale, 0.75);
+            assert_eq!(args.look.sky.drs_min_scale, 0.5);
+            assert_eq!(eo_look::light_truth::LightTruth::from_args(&raw).sun_year, 2028);
+            assert_eq!(eo_render::pbr_pipeline::pool_mb_from_args(&raw), 768);
+        });
+    }
+
+    #[test]
+    fn benchmark_arguments_set_the_matching_path_limits_and_capture_selection() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::benchmark_arguments_set_the_matching_path_limits_and_capture_selection", || {
+            let parse = |line: &str| crate::parse_args_from(&line.split_whitespace().map(String::from).collect::<Vec<_>>());
+            let args = parse("--bench --warmup 22 --frames 85 --drive-frames 128 --segments drive,sidewalk_walk --one-cascade 1 --view-predict-s 0.25 --view-hold-s 1.5 --view-margin-deg 7 --worst-frames 4 --multiply 2 --budget-ms 10").unwrap();
+            assert_eq!((args.warmup, args.frames, args.drive_frames, args.multiply), (22, 85, 128, 2));
+            assert_eq!(args.segments.unwrap(), ["drive", "sidewalk_walk"]);
+            assert_eq!(args.perf.one_cascade, Some(1));
+            assert_eq!(args.perf.worst_frames, 4);
+            assert_eq!(args.budget_ms, Some(10.0));
+            let detail = args.perf.view_detail;
+            assert_eq!((detail.predict_s, detail.hold_s, detail.margin_deg), (0.25, 1.5, 7.0));
+            assert!(parse("--bench --check-max --one-cascade 1").is_err());
+            assert!(parse("--bench --one-cascade 4").is_err());
+            assert!(parse("--bench --budget-ms 0").is_err());
+            assert!(parse("--bench --frames 900 --warmup 200").is_err());
+            for flag in ["--shots", "--clip", "--scene-cards", "--scale-card"] {
+                let example = crate::switch_census::argument_example(flag);
+                let words = example.map_or_else(|| vec![flag.to_string()], |v| v["example"].as_array().unwrap()
+                    .iter().map(|s| s.as_str().unwrap().to_owned()).collect());
+                let scene = crate::parse_args_from(&words).unwrap();
+                assert!(scene.bench);
+                assert_eq!(profile(&words).unwrap()["resolved"][&flag[2..]], true);
+            }
+        });
+    }
+
+    #[test]
+    fn value_examples_use_complete_launches_and_keep_private_operands_out_of_help() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::value_examples_use_complete_launches_and_keep_private_operands_out_of_help", || {
+            use crate::switch_census::argument_example;
+            let check = |flag: &str, supported: &[&str]| {
+                let example = argument_example(flag).expect(flag);
+                assert_eq!(example["modes"], json!(supported), "{flag}");
+                example["example"].as_array().unwrap().iter()
+                    .map(|word| word.as_str().unwrap().to_owned()).collect::<Vec<_>>()
+            };
+            let modes = &["main", "main_play_look", "play", "net", "ui"];
+            let connect = check("--connect", &["net"]);
+            assert_eq!(connect, ["--connect", "local"]);
+            assert_eq!(profile(&connect).unwrap()["resolved"]["connect"], true);
+            for key in ["record-physics", "replay-physics"] {
+                let flag = format!("--{key}");
+                let mut line = vec!["--play".to_string()];
+                line.extend(check(&flag, &["play"]));
+                let result = profile(&line).unwrap();
+                assert_eq!(result["resolved"][key], true);
+                line.retain(|word| word != "--bench");
+                assert!(profile(&line).is_err());
+            }
+            let light = check("--one-cascade", &["main", "main_play_look"]);
+            assert_eq!(profile(&light).unwrap()["resolved"]["one-cascade"], true);
+            let mut screen = vec!["--ui".to_owned()];
+            screen.extend(check("--capture-ui", &["ui"]));
+            let ui = profile(&screen).unwrap();
+            assert_eq!(ui["resolved"]["capture-ui"], true);
+            assert_eq!(ui["resolved"]["settings-apply"], false);
+            check("--cache", modes);
+            check("--texture-pool-mb", modes);
+            let settings = check("--settings-layer", &["main", "main_play_look", "play", "net"]);
+            let sample = eo_data::native_dir().join(&settings[1]);
+            let contents = std::fs::read_to_string(sample).unwrap();
+            assert_eq!(contents, eo_data::scoped::Layer::default().text().unwrap());
+            let help = crate::switch_census::launch_help(&["--connect", "local", "--name", "private-test-name"].map(String::from)).unwrap();
+            assert!(!help.to_string().contains("private-test-name"));
+            assert!(help["controls"]["connect"]["on"].is_null());
+            assert_eq!(help["controls"]["connect"]["argument"]["example"], json!(connect));
+        });
+    }
 
     #[test]
     fn capture_and_ground_requests_follow_native_readers_and_their_parent_controls() {
