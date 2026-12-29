@@ -60,8 +60,16 @@ impl Swing {
             .get(venue)
             .context("missing room while advancing leaf")?;
         ensure!(
-            room.building_id == h.entry.id && crate::shops::is_shop(&h.entry),
-            "changed shop at leaf"
+            room.building_id == h.entry.id,
+            "changed shop at leaf: expected {}, got {}",
+            h.entry.id,
+            room.building_id
+        );
+        ensure!(
+            crate::shops::is_shop(&h.entry),
+            "unrecognized shop at leaf: walk-in shops enabled={}, plan={:?}",
+            crate::shops::on(),
+            h.entry.interior.template
         );
         h.shop_shut = room
             .counter

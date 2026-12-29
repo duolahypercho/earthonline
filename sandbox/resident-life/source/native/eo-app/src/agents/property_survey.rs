@@ -336,17 +336,28 @@ impl Source {
                     .all(|(a, b)| a.iter().zip(b).all(|(&p, &q)| near(p, q))),
             "changed floor geometry"
         );
-        // Queue fitting can move the service line during registration. A
-        // chair pin must still match its authored position and bearing.
+        // The source and the independently registered venue must agree
+        // on every seat, including the leg clearance of a swivel stool.
         ensure!(
-            s.slots.len() == room.slots.len()
-                && s.slots.iter().zip(&room.slots).all(|(a, b)| a.index == b.id
-                    && a.kind == format!("{:?}", b.kind)
-                    && a.group == b.group
-                    && (b.kind != SmartSlotKind::CafeSeat
-                        || (near(a.at, b.pos) && (a.heading - b.heading).abs() <= EPS))),
-            "changed station inventory"
+            s.slots.len() == room.slots.len(),
+            "changed station count: {} vs {}",
+            s.slots.len(),
+            room.slots.len()
         );
+        for (a, b) in s.slots.iter().zip(&room.slots) {
+            ensure!(
+                a.index == b.id && a.kind == format!("{:?}", b.kind) && a.group == b.group,
+                "changed station identity at slot {}",
+                b.id
+            );
+            if b.kind == SmartSlotKind::CafeSeat {
+                ensure!(
+                    near(a.at, b.pos) && (a.heading - b.heading).abs() <= EPS,
+                    "changed seat pose at slot {}",
+                    b.id
+                );
+            }
+        }
         let plan = eo_kit::house_plans::all()
             .iter()
             .find(|p| p.id == s.template)
@@ -916,6 +927,23 @@ pub(in crate::agents) fn verify_local(
         "stale result was published"
     );
 
+    // A stale direction can leave the same chair and support point in
+    // place. The copied record must fail without moving the installed seat.
+    let mut rotated = Source::read(dir.to_path_buf())?;
+    rotated.verify(entry, room, registry)?;
+    let slot = loaded.slots.first().context("no seat to verify")?.slot;
+    let seat = rotated
+        .site
+        .slots
+        .iter_mut()
+        .find(|s| s.index == slot)
+        .context("missing seat to verify")?;
+    seat.heading += 0.1;
+    ensure!(
+        rotated.verify(entry, room, registry).is_err(),
+        "changed seat heading was accepted"
+    );
+
     // A bad shell with otherwise identical authority must fail before a
     // second cook starts. Only this detached test copy has a shifted hinge.
     let mut altered = (**entry).clone();
@@ -943,7 +971,7 @@ pub(in crate::agents) fn verify_local(
             "half":packet.map.door.half,"yaw":packet.map.door.yaw,"swing":packet.map.door.swing},
         "destinations":identities,"unsupported_slots":unsupported,
         "same_packet_on_repeat":true,"withdrawn":true,"stale_revision_rejected":true,
-        "changed_hinge_rejected":true,"registry_unchanged":true,
+        "changed_hinge_rejected":true,"changed_seat_rejected":true,"registry_unchanged":true,
         "proof":"Live registered property, asynchronous worker, test shell lookup and stale completion injection"
     }))
 }

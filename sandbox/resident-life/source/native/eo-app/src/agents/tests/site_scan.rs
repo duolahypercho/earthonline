@@ -139,13 +139,16 @@ fn record(
         .map(|(i, f)| json!({"id":i,"pts":f.pts,"cum":f.cum,"weight":f.weight}))
         .collect::<Vec<_>>();
     let nodes = layout.nav_nodes.iter().map(|n| n.pos).collect::<Vec<_>>();
-    let stations = layout
+    // Registration fits the service queue and can swivel a backless stool
+    // away from an obstacle. Record that fitted station, not the direction
+    // of the furniture mesh. The live venue is registered independently.
+    let fitted = eo_sim::venues::Venue::from_layout(0, layout.clone());
+    let stations = fitted
         .slots
         .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            json!({"index":i,
-        "kind":format!("{:?}",s.kind),"at":s.pos,"heading":s.heading,"group":s.group})
+        .map(|s| {
+            json!({"index":s.id,"kind":format!("{:?}",s.kind),
+                "at":s.pos,"heading":s.heading,"group":s.group})
         })
         .collect::<Vec<_>>();
     save(
@@ -181,13 +184,24 @@ fn installed_spatial_sources() -> Result<()> {
     eo_data::groundscale::pin(1.);
     let _world = crate::play::world_lock();
     let _flags = crate::house_furnishings::house_plan_guard();
-    struct AskedPlan(Option<String>);
-    impl Drop for AskedPlan {
+    struct ScanSettings {
+        plan: Option<String>,
+        shops: bool,
+    }
+    impl Drop for ScanSettings {
         fn drop(&mut self) {
-            eo_kit::house_plans::set_asked_plan(self.0.as_deref());
+            // Setting walk-in shops also edits the list of requested plans.
+            crate::shops::set(self.shops);
+            eo_kit::house_plans::set_asked_plan(self.plan.as_deref());
         }
     }
-    let _asked = AskedPlan(eo_kit::house_plans::asked_plan());
+    let _settings = ScanSettings {
+        plan: eo_kit::house_plans::asked_plan(),
+        shops: crate::shops::on(),
+    };
+    // Loading a template alone does not activate its physical shop door.
+    // Use the same opt-in as play, scoped to this locked test process.
+    crate::shops::set(true);
     eo_kit::house_plans::set_asked_plan(Some("cafe-01"));
     eo_render::kit::set_enterable_houses(true);
     eo_render::enterable::set_house_interior_detail(true);
@@ -326,6 +340,8 @@ fn installed_spatial_sources() -> Result<()> {
     )
     .context("missing installed assets")?;
     items.seat_supports(&entry, &mut room);
+    super::super::meal_service::floor::fit(&entry, &items, &mut room)
+        .map_err(anyhow::Error::msg)?;
     let rings: Vec<_> = city
         .buildings
         .iter()

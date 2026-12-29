@@ -706,7 +706,7 @@
     {
       "path": "native/eo-app/src/agents/property_survey.rs",
       "before": null,
-      "sha256": "c923fe55a68ecf61c73cf07eae21ff0967e7892d8ac6381a1719497566af5e42"
+      "sha256": "cfe1f5639f68005cc7f8146a59d67738daad734c05f268eb9d6e7e7831f79eda"
     },
     {
       "path": "native/eo-app/src/agents/resident_cast.rs",
@@ -761,7 +761,7 @@
     {
       "path": "native/eo-app/src/agents/tests/site_scan.rs",
       "before": null,
-      "sha256": "12f95f7286e325f33297c6db71aa673f5032ba084b49f4cdf5ce910a153778f1"
+      "sha256": "1a54d8b953190d67864c74c4aa0632d1e7a0321a351dd73739c536b0c56892c1"
     },
     {
       "path": "native/eo-app/src/agents/tests/site_walk.rs",
@@ -826,7 +826,7 @@
     {
       "path": "native/eo-app/src/kit_doors/spatial_replay.rs",
       "before": null,
-      "sha256": "eafc9e72392fdce8218cd4759f37165f7eb4a84f493614174cfcff6f731dc7fd"
+      "sha256": "101f9deba70a19a421a6786eba5f04a8c9a360c7cd352c2aa799270f0ce739b3"
     },
     {
       "path": "native/eo-app/src/main.rs",
