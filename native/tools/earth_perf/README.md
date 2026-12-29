@@ -1065,3 +1065,25 @@ from `native/` after the release build. It opens a temporary game and
 30 stdio clients, checks edits, play and timing data, and writes previews
 under `bench-out/earth-live-check/`. The low-tier test exercises the
 connection. Budget evidence requires the standard matched runs.
+
+## Manual release checks
+
+For a manual check while the scheduled queue is paused, start from a clean
+commit with the shared game offline. The worker builds that checkout, takes
+the same release and game locks and runs through the launch queue. Each
+report needs a new directory. It records the input commits and arguments in
+`inputs.json` and the exit output in `result.log`. A failed budget check keeps
+its failing exit code. A play check waits for a ready frame in a private
+offscreen session and exits after eight seconds of play. Use `--settings FILE`
+before the separator to test a copy of a saved profile.
+
+```sh
+tools/one_engine.sh bench proof --report target/proof/bare -- --play --no-external
+tools/one_engine.sh bench proof --report target/proof/max -- --bench --check-max
+tools/one_engine.sh bench proof --report target/proof/paired \
+  --against '--bench --play-look --no-lift-interior' -- --bench --play-look --lift-interior
+```
+
+The paired run uses two rounds in A B B A order. To compare commits, add
+`--base-root PATH` pointing to a second clean worktree before the separator.
+The command leaves the scheduler and the shared game's settings alone.

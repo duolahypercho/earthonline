@@ -4849,25 +4849,9 @@ tools/one_engine.sh bench update      # replace the installed worker for the nex
 tools/one_engine.sh bench uninstall   # unload the agent and keep its files
 ```
 
-For a manual check while the scheduled queue is paused, start from a clean
-commit with the shared game offline. The worker builds that checkout, takes
-the same release and game locks and runs through the launch queue. Each
-report needs a new directory. It records the input commits and arguments in
-`inputs.json` and the exit output in `result.log`. A failed budget check keeps
-its failing exit code. A play check waits for a ready frame in a private
-offscreen session and exits after eight seconds of play. Use `--settings FILE`
-before the separator to test a copy of a saved profile.
-
-```sh
-tools/one_engine.sh bench proof --report target/proof/bare -- --play --no-external
-tools/one_engine.sh bench proof --report target/proof/max -- --bench --check-max
-tools/one_engine.sh bench proof --report target/proof/paired \
-  --against '--bench --play-look --no-lift-interior' -- --bench --play-look --lift-interior
-```
-
-The paired run uses two rounds in A B B A order. To compare commits, add
-`--base-root PATH` pointing to a second clean worktree before the separator.
-The command leaves the scheduler and the shared game's settings alone.
+A [manual release check](tools/earth_perf/README.md#manual-release-checks)
+can exercise a clean commit while scheduled reviews are paused. It uses
+the same single game slot as the worker.
 
 The worker keeps `config.json`, `state.json`, `bot.log`, `PAUSE`, the shared
 `target/` folder and `results/` under `~/Code/earth/bench-bot`. Set
