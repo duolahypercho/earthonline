@@ -157,6 +157,30 @@ class Release(unittest.TestCase):
         self.assertEqual(json.loads((report / "inputs.json").read_text())["commits"][str(self.repo)],
                          self.git("rev-parse", "HEAD"))
 
+    def test_play_report_reads_only_the_private_renderer_and_requires_a_frame(self):
+        live = self.root / "private"
+        env = dict(os.environ, EO_LIVE_DIR=str(live))
+        renderer = {"activation": {"tested": {"resolved": True}}}
+        def run(text):
+            cmd = [sys.executable, "-I", "-c", f"print({text!r})"]
+            with (self.root / "result.log").open("w") as out:
+                return proof.play_report(cmd, self.root, env, out, self.root)
+
+        with patch.object(proof.game, "request", return_value={
+                "revision": "test", "rendering": renderer, "unrelated": "private"}) as ask:
+            with self.assertRaisesRegex(ValueError, "No playable frame"):
+                run("waiting for Earth live READY")
+            ask.assert_not_called()
+            self.assertEqual(run("Earth live READY\nEarth live READY"), 0)
+            self.assertEqual(ask.call_count, 2)
+            for call, name in zip(ask.call_args_list, ("earth_features", "earth_status")):
+                self.assertEqual(call.args, (live, "release-proof", name, {}))
+                self.assertEqual(json.loads((self.root / f"{name}.json").read_text()),
+                                 {"revision": "test", "rendering": renderer})
+            ask.return_value = {"rendering": {}}
+            with self.assertRaisesRegex(ValueError, "did not report a renderer"):
+                run("Earth live READY")
+
     def test_manual_proof_rejects_local_edits_drift_and_missing_frames(self):
         self.make_repo()
         wrapper = self.root / "run-eo.sh"

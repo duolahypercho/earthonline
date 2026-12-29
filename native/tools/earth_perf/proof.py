@@ -4,6 +4,7 @@ The scheduled PR queue may remain paused. This command never publishes a
 result, changes the worker configuration or stops an active game.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import release
+from . import game, release
 
 
 def revision(root):
@@ -37,6 +38,35 @@ def mode(args):
     if len(modes) != 1 or any(x in args for x in ("--out", "--live-restart", "--resident")):
         raise ValueError("Choose a single release check and let the worker set its output directory")
     return modes.pop()
+
+
+def inspect_play(live, report):
+    """Record the renderer that presented the private proof's playable frame."""
+    for name in ("earth_features", "earth_status"):
+        reply = game.request(live, "release-proof", name, {})
+        if not isinstance(reply.get("rendering"), dict) or not reply["rendering"]:
+            raise ValueError(f"{name} did not report a renderer")
+        keys = ("revision", "presented_revision", "frame", "rendering")
+        release.save_json(report / f"{name}.json", {k: reply[k] for k in keys if k in reply})
+
+
+def play_report(cmd, cwd, env, out, report):
+    # Keep draining the log while the game replies at frame boundaries.
+    with ThreadPoolExecutor(max_workers=1) as reader, subprocess.Popen(
+        cmd, env=env, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace",
+    ) as process:
+        receipt = None
+        for line in process.stdout:
+            out.write(line)
+            if receipt is None and line.strip() == "Earth live READY":
+                receipt = reader.submit(inspect_play, Path(env["EO_LIVE_DIR"]), report)
+        rc = process.wait()
+        if not rc:
+            if receipt is None:
+                raise ValueError("No playable frame for the renderer report")
+            receipt.result()
+        return rc
 
 
 def execute(home, wrapper, root, report, args, settings=None, against=None, base=None):
@@ -89,7 +119,10 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
                     cmd.extend(["--out", report])
             log = report / "result.log"
             with log.open("w") as out:
-                rc = subprocess.call(cmd, env=env, cwd=root / "native", stdout=out, stderr=subprocess.STDOUT)
+                if task == "--play" and "--switch-report" in args:
+                    rc = play_report(cmd, root / "native", env, out, report)
+                else:
+                    rc = subprocess.call(cmd, env=env, cwd=root / "native", stdout=out, stderr=subprocess.STDOUT)
             verify()
             if task == "--play" and not rc and "Earth live READY" not in log.read_text(errors="replace"):
                 raise ValueError(f"No playable frame recorded in {log}")
