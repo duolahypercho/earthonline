@@ -68,6 +68,16 @@
   },
   {
     "features": [
+      "agents"
+    ],
+    "owner": "eo-agents",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The public simulation feed keeps character identities stable when regions change order.",
+    "test": "native/eo-agents/tests/crowd_bodies.rs#a_reordered_crowd_keeps_the_body_ids_of_its_regions_and_corridor"
+  },
+  {
+    "features": [
       "agents-depth-first",
       "cutout-early-tests",
       "glass-early-tests"
@@ -119,6 +129,16 @@
     "condition": "Check an outdoor animal in sun and shade under the normal play camera.",
     "reason": "Animal fur requires a valid coat material on the skinned mesh.",
     "test": "native/eo-render/src/animal_coats.rs#animal_coats_turns_one_constant_of_the_agents_draw_text"
+  },
+  {
+    "features": [
+      "animal-sounds"
+    ],
+    "owner": "eo-audio",
+    "decision": "conditional",
+    "condition": "The sound bank and a nearby animal are available and audio is enabled.",
+    "reason": "The mixer follows animal motion and avoids duplicate takeoff sounds.",
+    "test": "native/eo-audio/src/animals.rs#a_flock_going_up_claps_once_and_whirrs_while_it_flies"
   },
   {
     "features": [
@@ -217,6 +237,16 @@
   },
   {
     "features": [
+      "basin-chop"
+    ],
+    "owner": "eo-player",
+    "decision": "conditional",
+    "condition": "The boat is in a sheltered basin with a wave field.",
+    "reason": "The same short waves reach boat physics and rendering near a wall.",
+    "test": "native/eo-player/tests/harbour.rs#off_a_wall_a_boat_rides_the_basins_chop"
+  },
+  {
+    "features": [
       "bay-bed-life",
       "fish-flight",
       "harbor-seals",
@@ -294,6 +324,16 @@
   },
   {
     "features": [
+      "beaver-house"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The current region includes the reference house.",
+    "reason": "The reference house loads as part of the map. Its explicit switch also chooses the starting place.",
+    "test": "native/eo-app/src/play.rs#interactive_play_enables_full_metal_safe_aaa_stack"
+  },
+  {
+    "features": [
       "bed-ripples",
       "fish-life",
       "kelp-forest",
@@ -329,6 +369,26 @@
   },
   {
     "features": [
+      "bicycle"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The bicycle start is a local choice. Its short disable form also cancels a requested start.",
+    "test": "native/eo-app/src/play.rs#ride_bicycle_is_opt_in_and_uses_the_selected_frame_paint"
+  },
+  {
+    "features": [
+      "black-point-intertidal"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Mapped intertidal habitat and cove detail are available.",
+    "reason": "The intertidal habitat shares the waterline and contact surface used for the camera.",
+    "test": "native/eo-render/src/seabed/intertidal.rs#black_point_camera_and_contact_match_when_the_habitat_is_hidden"
+  },
+  {
+    "features": [
       "blender-camera"
     ],
     "owner": "eo-app",
@@ -357,6 +417,16 @@
     "condition": "Compare shore and bluff views from above and below.",
     "reason": "Rock relief must not leave silhouette seams at grazing angles.",
     "test": "native/eo-render/src/bluff_relief.rs#bluff_relief_type_checks_in_the_city_shader_with_and_without_wild_slopes"
+  },
+  {
+    "features": [
+      "bluff-rock"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "The second flora pass finds a suitable coastal bluff.",
+    "reason": "Exposed rock near the waterline takes on the wet surface colour.",
+    "test": "native/eo-landmarks/src/flora2.rs#the_bluff_rock_is_dark_and_wet_at_the_waterline"
   },
   {
     "features": [
@@ -399,6 +469,16 @@
     "condition": "The place supplies docks with room for verified hulls and enables props.",
     "reason": "The native fleet chooses hulls by berth width and length.",
     "test": "native/eo-props/tests/boats.rs#the_berths_take_boats_that_fit"
+  },
+  {
+    "features": [
+      "boulder-surf"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "The second flora pass finds a suitable beach.",
+    "reason": "Beach boulders follow the mapped surf zone.",
+    "test": "native/eo-landmarks/src/flora2.rs#the_boulders_cluster_toward_the_surf"
   },
   {
     "features": [
@@ -532,6 +612,26 @@
   },
   {
     "features": [
+      "bus-livery"
+    ],
+    "owner": "eo-agents",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Choose the paint on a supported bus. The renderer keeps the other vehicles unchanged.",
+    "test": "native/eo-app/src/agents/bus_livery.rs#bus_livery_dresses_the_list_and_leaves_the_rest"
+  },
+  {
+    "features": [
+      "bus-sign"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Use a route from the installed timetable. Without a match the model keeps its own lettering.",
+    "test": "native/eo-app/src/switch_census/activation.rs#bus_options_select_a_route_and_reset_when_the_next_world_has_none"
+  },
+  {
+    "features": [
       "busy-streets"
     ],
     "owner": "eo-app",
@@ -629,6 +729,16 @@
   },
   {
     "features": [
+      "car-contact"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The camera can see a car above a road surface.",
+    "reason": "The renderer shades the contact patch under each vehicle.",
+    "test": "native/eo-render/tests/agents.rs#car_contact_darkens_the_street_at_the_car_alone"
+  },
+  {
+    "features": [
       "car-damage"
     ],
     "owner": "eo-player",
@@ -664,6 +774,56 @@
   },
   {
     "features": [
+      "car-density"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Normal play shares its traffic population settings across simulation and rendering.",
+    "test": "native/eo-app/src/agents.rs#the_play_looks_population_runs_and_draws_as_on_main_with_the_switches_off"
+  },
+  {
+    "features": [
+      "car-detail"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The active vehicle quality level has a detail budget.",
+    "reason": "Keep a visible far body beyond the range of the fully drawn car.",
+    "test": "native/eo-render/tests/agents.rs#car_detail_draws_a_far_body_and_keeps_more_near_cars_whole"
+  },
+  {
+    "features": [
+      "car-eye-flow"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The player boards a car with a registered door and driver seat.",
+    "reason": "The eye follows the character through the door into the seat.",
+    "test": "native/eo-app/src/play/drive_eye.rs#the_eye_goes_through_the_door_without_a_cut"
+  },
+  {
+    "features": [
+      "car-finish"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "A visible vehicle supplies the appropriate material roles.",
+    "reason": "Body finish changes only the matching surfaces of a car.",
+    "test": "native/eo-render/tests/agents.rs#car_finish_changes_the_car_alone_and_nothing_while_off"
+  },
+  {
+    "features": [
+      "car-flake-paint"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The surface carries the automotive paint role.",
+    "reason": "The paint response keeps the base lobe under distant glints.",
+    "test": "native/eo-render/src/car_material_tests.rs#car_flake_glints_average_to_the_plain_lobe"
+  },
+  {
+    "features": [
       "car-full"
     ],
     "owner": "eo-app",
@@ -671,6 +831,26 @@
     "condition": "",
     "reason": "Local play selects the fleet finishes together. Each explicit material choice takes precedence.",
     "test": "native/eo-app/src/car_full.rs#car_full_leaves_the_switches_given_on_their_own"
+  },
+  {
+    "features": [
+      "car-head-motion"
+    ],
+    "owner": "eo-player",
+    "decision": "conditional",
+    "condition": "The player uses the seat view in a moving car.",
+    "reason": "The seated camera follows the driver under braking and cornering.",
+    "test": "native/eo-player/src/camera.rs#braking_carries_the_head_forward_and_down_and_a_bend_leans_and_looks_into_it"
+  },
+  {
+    "features": [
+      "car-hud"
+    ],
+    "owner": "eo-ui",
+    "decision": "conditional",
+    "condition": "The player drives with the HUD enabled.",
+    "reason": "The instrument display follows the active driver and HUD settings.",
+    "test": "native/eo-ui/src/screens/car_hud.rs#the_full_hud_has_both_instruments_in_every_view_and_the_minimal_one_trusts_the_dials"
   },
   {
     "features": [
@@ -705,6 +885,36 @@
   },
   {
     "features": [
+      "car-materials"
+    ],
+    "owner": "eo-agents",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The material catalogue assigns shared finishes by vehicle part.",
+    "test": "native/eo-agents/src/automotive/surfaces.rs#car_materials_census"
+  },
+  {
+    "features": [
+      "car-mirror-cabin"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The car has working mirror geometry and a cabin.",
+    "reason": "The cabin appears behind the mirror surface using the vehicle view.",
+    "test": "native/eo-render/src/car_windscreen.rs#the_mirrors_cabin_goes_in_after_the_silvering"
+  },
+  {
+    "features": [
+      "car-openings"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "The car has a supported access rig.",
+    "reason": "Doors wait for hand contact before turning around their registered pivots.",
+    "test": "native/eo-agents/src/occupants/openings_tests.rs#nothing_moves_before_the_hand_has_the_handle"
+  },
+  {
+    "features": [
       "car-own-drive"
     ],
     "owner": "eo-player",
@@ -722,6 +932,16 @@
     "condition": "Requires a fitted vehicle body and the panel shader.",
     "reason": "Separate body panels retain the vehicle material role.",
     "test": "native/eo-render/src/agents.rs#the_car_panels_compile_in_and_out"
+  },
+  {
+    "features": [
+      "car-pull-out"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "An occupied vehicle can be entered and the interaction begins.",
+    "reason": "Hands stay on the occupant while the player pulls them from the seat.",
+    "test": "native/eo-agents/src/npc_live_motion/pull_out_tests.rs#pull_out_hands_stay_on_what_they_hold_and_within_an_arm"
   },
   {
     "features": [
@@ -775,6 +995,16 @@
   },
   {
     "features": [
+      "car-sound"
+    ],
+    "owner": "eo-audio",
+    "decision": "conditional",
+    "condition": "A car and the native audio output are active.",
+    "reason": "Vehicle impacts mix with the engine according to the force of the contact.",
+    "test": "native/eo-audio/tests/crash_over_engine.rs#a_hard_blow_stands_clear_of_the_engine_and_a_tap_leaves_it"
+  },
+  {
+    "features": [
       "car-split"
     ],
     "owner": "eo-render",
@@ -802,6 +1032,26 @@
     "condition": "Requires a registered vehicle surface.",
     "reason": "Vehicle materials use the shared surface response across drawing paths.",
     "test": "native/eo-render/src/agents_car_look_tests.rs#car_surfaces_compile_in_every_module"
+  },
+  {
+    "features": [
+      "car-theft"
+    ],
+    "owner": "eo-sim",
+    "decision": "conditional",
+    "condition": "An occupied car and its residents are present.",
+    "reason": "A displaced driver and witnesses respond when the player takes a car.",
+    "test": "native/eo-sim/tests/npc_life.rs#car_theft_and_carjacking_ejects_driver_alerts_witnesses_and_walks_home"
+  },
+  {
+    "features": [
+      "car-tyre-fx"
+    ],
+    "owner": "eo-player",
+    "decision": "conditional",
+    "condition": "The tyre slips on a suitable road surface.",
+    "reason": "The tyre contact decides whether to emit a mark or smoke.",
+    "test": "native/eo-player/src/car_fx.rs#a_gripping_tyre_leaves_nothing_and_a_sliding_one_marks_then_smokes"
   },
   {
     "features": [
@@ -835,6 +1085,26 @@
   },
   {
     "features": [
+      "car-windscreen"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The model supplies windscreen glazing.",
+    "reason": "Cabin glass uses the vehicle finish and responds to its own override.",
+    "test": "native/eo-render/src/car_windscreen.rs#the_windscreen_goes_in_after_the_cars_finish_and_only_with_its_switch"
+  },
+  {
+    "features": [
+      "car-wreck-cleanup"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "An abandoned wreck has left the player view and passed the distance check.",
+    "reason": "Cleanup preserves nearby wrecks and the ones still visible to the player.",
+    "test": "native/eo-app/src/agents.rs#a_wreck_goes_only_when_far_and_out_of_sight"
+  },
+  {
+    "features": [
       "carried-history"
     ],
     "owner": "eo-render",
@@ -852,6 +1122,16 @@
     "condition": "Requires the optional material pack. Respect an explicit 2048 resolution and use fallback materials on a clean install.",
     "reason": "Use registered full-resolution material sets where installed.",
     "test": "native/eo-assets/src/cc0.rs#material_res_defaults_to_4k_and_switches_cleanly"
+  },
+  {
+    "features": [
+      "central-subway"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "Train service includes this route.",
+    "reason": "Keep the island clear beside the running tracks.",
+    "test": "native/eo-agents/src/rail_geometry/central.rs#rail_central_subway_keeps_the_island_open_and_the_wire_clear"
   },
   {
     "features": [
@@ -952,6 +1232,20 @@
   },
   {
     "features": [
+      "cliff-dressing",
+      "gg3-rock",
+      "rock-geology",
+      "scan-riprap",
+      "scan-rocks"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "The rock library is available and the terrain supports the selected feature.",
+    "reason": "The scanned stone group selects cliff faces, riprap and exposed geological material.",
+    "test": "native/eo-landmarks/src/rocks/scan.rs#switches_roll_up"
+  },
+  {
+    "features": [
       "cloud-depth-haze",
       "cumulus"
     ],
@@ -1040,6 +1334,29 @@
     "condition": "Applies when native water physics runs. Disabling transport leaves the surface mask intact.",
     "reason": "The water simulation reads the transport mask in argument order.",
     "test": "native/eo-water/src/transport.rs#all_seven_on_and_individually_reversible"
+  },
+  {
+    "features": [
+      "coastal-habitat"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Ocean life and the coastal reef are enabled.",
+    "reason": "The reef places plants according to exposure and depth.",
+    "test": "native/eo-render/src/ocean_life/kelp_forest.rs#plants_keep_to_rocky_exposed_coast_and_their_depths"
+  },
+  {
+    "features": [
+      "coastal-trees",
+      "gg2-vegetation",
+      "ground-cover",
+      "hill-rock"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "A terrain tile supplies the corresponding planting sites.",
+    "reason": "The terrain controls coordinate coastal trees, ground plants and hillside rock.",
+    "test": "native/eo-app/src/switch_census/activation.rs#coastal_controls_follow_local_terrain_and_the_shared_water_mask"
   },
   {
     "features": [
@@ -1144,6 +1461,16 @@
     "condition": "Requires a collision and an available audio output.",
     "reason": "The impact event reaches the vehicle audio path in local play.",
     "test": "native/eo-app/src/switch_census/activation.rs#driving_profiles_match_the_controller_and_keep_explicit_overrides"
+  },
+  {
+    "features": [
+      "crowd"
+    ],
+    "owner": "eo-sim",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The population follows the local place and time.",
+    "test": "native/eo-sim/tests/crowd.rs#density_follows_the_place_and_the_hour"
   },
   {
     "features": [
@@ -1282,6 +1609,38 @@
   },
   {
     "features": [
+      "dive-cloud-shadow",
+      "dive-shade"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The active camera is under the surface with the corresponding lighting.",
+    "reason": "Underwater shading uses the selected shadow and shade paths.",
+    "test": "native/eo-render/src/water.rs#the_submerged_shader_validates_with_each_underwater_switch"
+  },
+  {
+    "features": [
+      "dive-daylight"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Coastal habitat and water optics are active.",
+    "reason": "Daylight reaches submerged surfaces through the optical water pass.",
+    "test": "native/eo-render/src/water.rs#the_submerged_shader_validates_with_each_underwater_switch"
+  },
+  {
+    "features": [
+      "dive-detail",
+      "dive-exposure"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The camera moves underwater.",
+    "reason": "The dive pass selects the submerged surface detail and camera exposure paths.",
+    "test": "native/eo-render/src/water.rs#the_submerged_shader_validates_with_each_underwater_switch"
+  },
+  {
+    "features": [
       "dive-meter",
       "dive-motes",
       "dive-radiance",
@@ -1316,6 +1675,16 @@
   },
   {
     "features": [
+      "dog-physics"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "A resident is walking a dog.",
+    "reason": "Dogs use contact and lead tension during play.",
+    "test": "native/eo-app/src/play.rs#dog_physics_is_on_by_default_in_play_with_kill_switch"
+  },
+  {
+    "features": [
       "drawn-ground-plane"
     ],
     "owner": "eo-render",
@@ -1346,6 +1715,16 @@
   },
   {
     "features": [
+      "drive-next"
+    ],
+    "owner": "eo-data",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The driving group reports all its controls together. Disabling an aid leaves the per-car controller in place.",
+    "test": "native/eo-data/src/drive_next.rs#the_umbrella_turns_all_on_and_a_no_flag_wins"
+  },
+  {
+    "features": [
       "dry-ground"
     ],
     "owner": "eo-landmarks",
@@ -1353,6 +1732,16 @@
     "condition": "Inspect the edge of a pond and a sloping bank after terrain loads.",
     "reason": "Ground-cover placement must respect the shoreline.",
     "test": "native/eo-app/src/props/vegetation/palace.rs#trees_and_beds_stay_on_dry_ground_in_the_palace_park"
+  },
+  {
+    "features": [
+      "dry-hulls"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "A visible hull provides its water exclusion volume.",
+    "reason": "The water renderer masks surfaces within floating hulls.",
+    "test": "native/eo-app/src/switch_census/activation.rs#coastal_controls_follow_local_terrain_and_the_shared_water_mask"
   },
   {
     "features": [
@@ -1419,6 +1808,17 @@
     "condition": "Check motion across a fence and foliage against sky.",
     "reason": "Thin silhouettes should not leave trails against distant surfaces.",
     "test": "native/eo-render/src/edge_history.rs#edge_history_off_is_as_it_was_and_on_validates"
+  },
+  {
+    "features": [
+      "embarcadero",
+      "spawn-subway"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "These two names select a station start. Enabling the underground network leaves the starting point alone.",
+    "test": "native/eo-app/src/play.rs#embarcadero_spawn_flag_is_opt_in_and_keeps_default_downtown_spawn"
   },
   {
     "features": [
@@ -1521,6 +1921,16 @@
   },
   {
     "features": [
+      "ferry-architecture"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Its regional landmark package supplies the building.",
+    "reason": "The authored building loads its upper floor, sign and tracery with its architecture.",
+    "test": "native/eo-landmarks/src/ferry_building.rs#ferry_architecture_v2_adds_tracery_sign_mezzanine_and_kills_cleanly"
+  },
+  {
+    "features": [
       "ferry-dark-doors"
     ],
     "owner": "eo-render",
@@ -1528,6 +1938,26 @@
     "condition": "Compare the same entrance at noon and at night with interior lights disabled.",
     "reason": "Closed doorways should not emit unaccounted light.",
     "test": "native/eo-render/src/room_base.rs#the_ferry_halls_baked_glow_goes_out_with_the_base"
+  },
+  {
+    "features": [
+      "ferry-interior"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "The hall is present and its interior enabled.",
+    "reason": "The landmark supplies the lights, clearances and collision inside its hall.",
+    "test": "native/eo-landmarks/src/ferry_interior.rs#ferry_interior_on_meets_triangle_bucket_light_and_clearance_budgets"
+  },
+  {
+    "features": [
+      "ferry-photo-frontage"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "The building and its surrounding pavement are present.",
+    "reason": "Join the forecourt to the pavement and retain the surveyed frontage colours.",
+    "test": "native/eo-landmarks/src/ferry_building.rs#forecourt_clips_against_sidewalk_and_welds_boundary_elevation"
   },
   {
     "features": [
@@ -1562,6 +1992,16 @@
     "condition": "The active landmark set includes its waterfront and the map supplies open-water pier lines.",
     "reason": "Floating docks use the waterfront planner and supply the fleet with its berths.",
     "test": "native/eo-app/src/switch_census/activation.rs#moored_boats_follow_docks_water_and_the_landmark_set"
+  },
+  {
+    "features": [
+      "flora2"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "A suitable terrain tile is loaded.",
+    "reason": "Terrain and shore detail can be disabled as one set.",
+    "test": "native/eo-landmarks/src/flora2.rs#the_switches_roll_up"
   },
   {
     "features": [
@@ -1775,6 +2215,16 @@
     "condition": "Requires a matching record. A local garage can still use its own site setting.",
     "reason": "The building planner supplies open parking decks for registered garages.",
     "test": "native/eo-kit/tests/garages.rs#the_registry_garages_plan_as_open_deck_structures"
+  },
+  {
+    "features": [
+      "gas-station"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The map supplies a station site.",
+    "reason": "The native fuel station has a site plan with collision inside its lot.",
+    "test": "native/eo-app/src/gas_station.rs#the_collision_boxes_stand_inside_the_lot"
   },
   {
     "features": [
@@ -2059,6 +2509,16 @@
   },
   {
     "features": [
+      "hero-locomotion"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The player uses the registered movement system in interactive play.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#hero_locomotion_and_npc_hero_gait_wire_into_play_and_kill_switches"
+  },
+  {
+    "features": [
       "hero-probe",
       "npc-hero",
       "people-eyes",
@@ -2123,6 +2583,16 @@
     "condition": "Compare panning detail with a stationary sign and an occlusion.",
     "reason": "Sharper history changes the treatment of moving pixels.",
     "test": "native/eo-render/src/history_sharp.rs#history_sharp_keeps_a_moving_pixels_samples"
+  },
+  {
+    "features": [
+      "hit-cache-regions"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Check moving light and occluder invalidation and cost before promotion.",
+    "reason": "Region-based cache refresh remains experimental.",
+    "test": "native/eo-render/src/lumen/hit_regions_tests.rs#lumen_hit_regions_are_judged_once_a_frame"
   },
   {
     "features": [
@@ -2345,6 +2815,16 @@
   },
   {
     "features": [
+      "inland-dive"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The camera dives into inland water.",
+    "reason": "The renderer models the light that enters an inland water column.",
+    "test": "native/eo-render/src/water.rs#inland_dive_radiance_conserves_downwelling_irradiance"
+  },
+  {
+    "features": [
       "insect-screens",
       "open-windows",
       "pane-weather",
@@ -2417,6 +2897,26 @@
     "condition": "Inspect near and far facades with and without the optional set.",
     "reason": "Missing scans can change the building material fallback.",
     "test": "native/eo-render/src/cc0.rs#kit_scan_gaps_is_opt_in"
+  },
+  {
+    "features": [
+      "knoll-ground"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "The second flora pass identifies exposed knolls.",
+    "reason": "The terrain builder selects convex, sparsely vegetated knolls.",
+    "test": "native/eo-landmarks/src/flora2.rs#the_knoll_is_convex_and_not_green"
+  },
+  {
+    "features": [
+      "knoll-relief"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "The second flora pass finds suitable relief.",
+    "reason": "Gullies cut into the exposed face of a knoll.",
+    "test": "native/eo-landmarks/src/flora2.rs#the_gullies_cut_down_only_on_the_face"
   },
   {
     "features": [
@@ -2619,6 +3119,17 @@
   },
   {
     "features": [
+      "lift-interior",
+      "running-escalators"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The underground station has the corresponding equipment.",
+    "reason": "An operating station lets a player change floors using its escalators or lift.",
+    "test": "native/eo-app/src/play.rs#embarcadero_subway_play_collision_escalators_and_elevator_work"
+  },
+  {
+    "features": [
       "lights",
       "moon-stars",
       "night-shaping",
@@ -2701,6 +3212,16 @@
   },
   {
     "features": [
+      "lumen-adaptive-probes"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Verify motion stability and the cost of the alternate probe layout before promotion.",
+    "reason": "Adaptive probe placement remains an experiment.",
+    "test": "native/eo-render/src/lumen/adaptive.rs#lumen_adaptive_probes_elect_one_receiver_a_tile_in_any_order"
+  },
+  {
+    "features": [
       "lumen-fallback-list",
       "lumen-isolated-gather",
       "lumen-list-once",
@@ -2734,6 +3255,72 @@
     "condition": "",
     "reason": "The world trial can reuse ray hits. Normal play keeps the current lookup path.",
     "test": "native/eo-render/src/lumen/hit_regions_tests.rs#lumen_hit_cache_a_ray_that_teaches_does_not_ask_the_world_probes_tap"
+  },
+  {
+    "features": [
+      "map-declutter",
+      "map-hide-lines",
+      "map-layers",
+      "map-walk-time"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The map has points of interest.",
+    "reason": "Organize markers into layers and show the walking estimate without overlapping labels.",
+    "test": "native/eo-app/src/map_pois.rs#the_transit_and_layer_switches_are_on_by_default_and_the_last_word_wins"
+  },
+  {
+    "features": [
+      "map-palette",
+      "map-palette-harbor"
+    ],
+    "owner": "eo-ui",
+    "decision": "conditional",
+    "condition": "The map has points of interest.",
+    "reason": "The map opens in the harbor palette and honors a later selection.",
+    "test": "native/eo-app/src/map_pois.rs#the_palette_is_harbor_unless_asked_and_the_last_word_wins"
+  },
+  {
+    "features": [
+      "map-palette-glass",
+      "map-palette-signal"
+    ],
+    "owner": "eo-ui",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Let the player choose a different map palette.",
+    "test": "native/eo-app/src/map_pois.rs#the_palette_is_harbor_unless_asked_and_the_last_word_wins"
+  },
+  {
+    "features": [
+      "map-places"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The player is using the map with points of interest.",
+    "reason": "Include named destinations in the place layer.",
+    "test": "native/eo-app/src/map_pois.rs#the_places_switch_is_on_by_default_and_the_last_word_wins"
+  },
+  {
+    "features": [
+      "map-pois"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The map marks destinations with the entrances and services of the loaded station plan.",
+    "test": "native/eo-app/src/map_pois.rs#the_station_marks_are_the_plan_s_stations_with_their_entrances"
+  },
+  {
+    "features": [
+      "map-rail-lines",
+      "map-station-icons"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The map has points of interest and transit data.",
+    "reason": "Show rail routes and mark stops separately.",
+    "test": "native/eo-app/src/map_pois.rs#the_transit_and_layer_switches_are_on_by_default_and_the_last_word_wins"
   },
   {
     "features": [
@@ -2841,6 +3428,16 @@
   },
   {
     "features": [
+      "mission-stations"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "Train service includes stations of this type.",
+    "reason": "Keep the train clear of the paired platforms and halls.",
+    "test": "native/eo-agents/src/rail_geometry/mission.rs#rail_mission_halls_clear_the_train_and_the_paired_platform"
+  },
+  {
+    "features": [
       "ms-ggx"
     ],
     "owner": "eo-render",
@@ -2915,6 +3512,16 @@
   },
   {
     "features": [
+      "newest-cars"
+    ],
+    "owner": "eo-data",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The current vehicle profile fills the supported traffic classes.",
+    "test": "native/eo-data/src/vehicle_profile.rs#newest_cars_fill_every_kind_and_leave_the_rest_off_the_streets"
+  },
+  {
+    "features": [
       "night-colors",
       "night-exposure",
       "night-sky",
@@ -2951,6 +3558,16 @@
   },
   {
     "features": [
+      "npc-daily"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Residents follow their daily routines on the map. Timing runs keep their declared reference population.",
+    "test": "native/eo-app/src/play.rs#daily_walk_launch_defaults_and_overrides"
+  },
+  {
+    "features": [
       "npc-dogs",
       "npc-life"
     ],
@@ -2959,6 +3576,26 @@
     "condition": "",
     "reason": "The resident simulation and dog population follow the normal play profile. Actor counts depend on the scene.",
     "test": "native/eo-app/src/switch_census/activation.rs#resident_reports_follow_actor_inputs_and_camera_overrides"
+  },
+  {
+    "features": [
+      "npc-hero-gait"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The actor has a compatible rig and recorded motion.",
+    "reason": "Characters select a captured walking style when the motion is available.",
+    "test": "native/eo-app/src/corridor_life.rs#style_prefer_vicon_uses_hold_archetypes_when_npc_hero_gait_is_on_and_falls_back_when_off"
+  },
+  {
+    "features": [
+      "npc-interact"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Daily life enables interactions with pedestrians in local play. The explicit disable wins.",
+    "test": "native/eo-app/src/play.rs#daily_walk_enables_interactions_without_changing_other_presets"
   },
   {
     "features": [
@@ -3001,6 +3638,26 @@
     "condition": "Available with the ambient volume when the light field is disabled.",
     "reason": "The selected light field displaces the ambient volume in normal play.",
     "test": "native/eo-app/src/main.rs#light_field_brings_its_parts_and_drops_the_volume"
+  },
+  {
+    "features": [
+      "ocean-life"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The current region contains suitable marine habitat.",
+    "reason": "Fish schools avoid obstacles and keep separation.",
+    "test": "native/eo-render/src/ocean_life/fish.rs#schools_clear_the_rock_and_keep_a_length_apart"
+  },
+  {
+    "features": [
+      "ocean-reef"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Ocean life is active over a reef.",
+    "reason": "Reef populations depend on the local depth and exposure.",
+    "test": "native/eo-render/src/ocean_life/reef_life.rs#the_reef_grows_its_species_by_facing_and_depth"
   },
   {
     "features": [
@@ -3207,6 +3864,16 @@
   },
   {
     "features": [
+      "park-birds"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The park and suitable water or habitat are present.",
+    "reason": "Mapped park wildlife follows its parent habitat group.",
+    "test": "native/eo-app/src/play.rs#golden_gate_park_is_part_of_the_play_map_with_its_kill_switches"
+  },
+  {
+    "features": [
       "park-soil-tone"
     ],
     "owner": "eo-render",
@@ -3290,6 +3957,16 @@
   },
   {
     "features": [
+      "people-capsules"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "A nearby character has a body pose for the renderer.",
+    "reason": "Body capsules track the pose used for contact shading.",
+    "test": "native/eo-agents/tests/crowd_bodies.rs#body_capsules_stand_where_the_body_is"
+  },
+  {
+    "features": [
       "people-city-light",
       "people-surface"
     ],
@@ -3298,6 +3975,26 @@
     "condition": "Check the skinned body and face in daylight, an interior and a seated night view.",
     "reason": "A moving character needs the same incident lighting as its surroundings.",
     "test": "native/eo-render/src/people_surface.rs#people_surface_turns_its_constants"
+  },
+  {
+    "features": [
+      "people-crosswalks"
+    ],
+    "owner": "eo-sim",
+    "decision": "conditional",
+    "condition": "The street has a mapped crossing.",
+    "reason": "Walkers use the crossings drawn at the junction.",
+    "test": "native/eo-sim/tests/crowd.rs#walkers_cross_on_the_drawn_zebras"
+  },
+  {
+    "features": [
+      "people-evening"
+    ],
+    "owner": "eo-sim",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Time of day affects the walking population.",
+    "test": "native/eo-sim/tests/crowd.rs#a_shopping_street_keeps_its_evening"
   },
   {
     "features": [
@@ -3312,6 +4009,36 @@
   },
   {
     "features": [
+      "people-gait"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "A pedestrian is moving and has a compatible motion.",
+    "reason": "Walking pace controls the gait used to animate steps.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#people_gait_switch_toggles_cleanly"
+  },
+  {
+    "features": [
+      "people-groups"
+    ],
+    "owner": "eo-sim",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Social groups stay together during a walk.",
+    "test": "native/eo-sim/tests/crowd.rs#social_groups_keep_together"
+  },
+  {
+    "features": [
+      "people-idles"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "The library contains additional standing cycles.",
+    "reason": "The motion library supplies varied standing poses.",
+    "test": "native/eo-agents/src/motion.rs#player_stances_draw_the_standing_repertoire"
+  },
+  {
+    "features": [
       "people-loose"
     ],
     "owner": "eo-player",
@@ -3319,6 +4046,16 @@
     "condition": "Verify a fall, ground contact and a return to locomotion.",
     "reason": "A physical pose has to interpolate without a position jump.",
     "test": "native/eo-player/tests/breakaway.rs#a_loose_pose_is_drawn_between_two_steps"
+  },
+  {
+    "features": [
+      "people-motion"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "A registered motion library supplies matching clips.",
+    "reason": "The motion library maps walks and clips to each supported body group.",
+    "test": "native/eo-agents/tests/people_motion.rs#clips_and_walks_on_every_group"
   },
   {
     "features": [
@@ -3342,6 +4079,36 @@
   },
   {
     "features": [
+      "people-shading"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "At least one person is visible.",
+    "reason": "Character materials use the shared character pass.",
+    "test": "native/eo-render/src/agents.rs#the_people_shading_compiles_in_and_out"
+  },
+  {
+    "features": [
+      "people-space"
+    ],
+    "owner": "eo-agents",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The feed separates walkers while keeping them on their walking surface.",
+    "test": "native/eo-agents/tests/crowd_floors.rs#crowd_separation_respects_the_floor_and_the_walkway_edge"
+  },
+  {
+    "features": [
+      "people-stagger"
+    ],
+    "owner": "eo-sim",
+    "decision": "conditional",
+    "condition": "Two members of a group walk side by side.",
+    "reason": "People walking together can lead or lag one another.",
+    "test": "native/eo-sim/tests/crowd.rs#walking_pairs_walk_a_shoulder_apart"
+  },
+  {
+    "features": [
       "people-unique"
     ],
     "owner": "eo-agents",
@@ -3359,6 +4126,16 @@
     "condition": "Requires a compatible outfit and live pose.",
     "reason": "Fitted clothing follows live joints.",
     "test": "native/eo-app/src/quality.rs#people_wardrobe_requires_live_pose_and_keeps_normal_hero_masks"
+  },
+  {
+    "features": [
+      "people-windows"
+    ],
+    "owner": "eo-sim",
+    "decision": "conditional",
+    "condition": "The active street has a suitable storefront.",
+    "reason": "Shoppers stop at the windows identified by the frontage planner.",
+    "test": "native/eo-sim/tests/crowd.rs#window_shoppers_stand_at_shop_windows"
   },
   {
     "features": [
@@ -3624,6 +4401,36 @@
   },
   {
     "features": [
+      "rail-cabin"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "The train supplies a cabin.",
+    "reason": "Retain the interior view from the passenger seat.",
+    "test": "native/eo-agents/src/rail.rs#rail_cabin_visibility_survives_the_cook_and_headsigns_read_from_outside"
+  },
+  {
+    "features": [
+      "rail-destinations"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The active route has a destination.",
+    "reason": "The destination changes with the route direction.",
+    "test": "native/eo-app/src/trains/signs.rs#train_destination_follows_the_direction_of_each_extracted_route"
+  },
+  {
+    "features": [
+      "rail-entrances"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "The route includes an entrance from the street.",
+    "reason": "Keep the well and the gate open under the entrance roof.",
+    "test": "native/eo-agents/src/rail_geometry/entrance.rs#rail_entrance_canopy_preserves_the_open_well_and_gate_headroom"
+  },
+  {
+    "features": [
       "rail-finish",
       "rail-lighting"
     ],
@@ -3635,6 +4442,36 @@
   },
   {
     "features": [
+      "rail-gestures"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "Riders are present on a moving train.",
+    "reason": "Riders balance along the direction of travel.",
+    "test": "native/eo-app/src/trains/riders.rs#train_gestures_balance_in_the_direction_of_travel_on_each_trip"
+  },
+  {
+    "features": [
+      "rail-glazing"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "The loaded train has glazed panels.",
+    "reason": "Separate the glass from the moving door assemblies.",
+    "test": "native/eo-agents/src/rail.rs#rail_models_verify_and_rebase_with_sliding_doors_and_glass"
+  },
+  {
+    "features": [
+      "rail-information"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "The station serves an active line.",
+    "reason": "Present legible platform information from either approach.",
+    "test": "native/eo-agents/src/rail_geometry.rs#rail_geometry_hanging_signs_face_both_platform_approaches"
+  },
+  {
+    "features": [
       "rail-riders"
     ],
     "owner": "eo-agents",
@@ -3642,6 +4479,26 @@
     "condition": "Requires trains and the subway. Empty scenes have no riders.",
     "reason": "A populated car must carry its passengers when moving.",
     "test": "native/eo-app/src/trains/riders.rs#train_gestures_balance_in_the_direction_of_travel_on_each_trip"
+  },
+  {
+    "features": [
+      "rail-terminal"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "A train route ends here.",
+    "reason": "Place the final buffers beyond the working platform.",
+    "test": "native/eo-app/src/trains/terminal.rs#train_terminal_reaches_every_buffer_and_keeps_the_service_pair_free"
+  },
+  {
+    "features": [
+      "rail-tunnel-filter"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "A rail corridor contains tunnel and surface segments.",
+    "reason": "Omit underground track from the surface pass.",
+    "test": "native/eo-landmarks/tests/rail_tunnels.rs#the_corridor_rails_leave_out_only_the_tunnels"
   },
   {
     "features": [
@@ -3689,6 +4546,16 @@
   },
   {
     "features": [
+      "real-tide"
+    ],
+    "owner": "eo-player",
+    "decision": "conditional",
+    "condition": "The water body has tidal forcing.",
+    "reason": "Tidal flow carries a swimmer through moving water.",
+    "test": "native/eo-player/tests/swim_physics.rs#the_tide_carries_a_swimmer_in_the_gate_and_one_can_swim_against_a_weak_one"
+  },
+  {
+    "features": [
       "receivers-first",
       "rt-people-receivers",
       "rt-scene-match",
@@ -3702,6 +4569,36 @@
   },
   {
     "features": [
+      "reef-kelp"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The rocky reef is active and supports kelp.",
+    "reason": "Kelp anchors to rock within its habitat.",
+    "test": "native/eo-render/src/ocean_life/kelp_forest.rs#holdfasts_on_reef_life_rocks_never_sit_on_bare_sand"
+  },
+  {
+    "features": [
+      "reef-materials"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The renderer draws the rocky reef.",
+    "reason": "The surface material follows the rocky reef group and can be removed separately.",
+    "test": "native/eo-app/src/switch_census/activation.rs#coastal_controls_follow_local_terrain_and_the_shared_water_mask"
+  },
+  {
+    "features": [
+      "reef-rocks"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Reef geometry is enabled in a coastal habitat.",
+    "reason": "Drawn outcrops support contact only while present.",
+    "test": "native/eo-render/src/ocean_life.rs#the_reef_lifes_outcrops_are_solid_only_with_its_switch"
+  },
+  {
+    "features": [
       "ref-lookdev"
     ],
     "owner": "eo-render",
@@ -3709,6 +4606,26 @@
     "condition": "",
     "reason": "The reference lighting treatment is a deliberate comparison mode.",
     "test": "native/eo-render/src/garage_lights.rs#the_light_passes_take_the_luminaires"
+  },
+  {
+    "features": [
+      "reflect-hit-cache"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Compare reflections with and without reuse in moving scenes before promotion.",
+    "reason": "Reusing cached lighting for reflections remains experimental.",
+    "test": "native/eo-render/src/rt_reflect.rs#one_light_cache_reflections_read_the_cells"
+  },
+  {
+    "features": [
+      "reflect-waves"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Verify matching reflections and measure its cost before enabling it.",
+    "reason": "The alternate traced reflection path is an experiment.",
+    "test": "native/eo-render/src/lumen/speed.rs#lumen_experiment_switches_are_off_until_named"
   },
   {
     "features": [
@@ -3742,6 +4659,16 @@
   },
   {
     "features": [
+      "ride-train"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Start the camera on a chosen line. Cancelling the ride restores the normal start and keeps the train service.",
+    "test": "native/eo-app/src/play/train_view.rs#cancelling_a_train_start_restores_the_normal_spawn_without_removing_service"
+  },
+  {
+    "features": [
       "road-dust",
       "skid-marks",
       "tyre-smoke"
@@ -3751,6 +4678,26 @@
     "condition": "Compare a launch and a skid on dry, wet and unpaved ground.",
     "reason": "Tyre effects depend on slip and the surface under each wheel.",
     "test": "native/eo-player/src/car_fx.rs#a_gripping_tyre_leaves_nothing_and_a_sliding_one_marks_then_smokes"
+  },
+  {
+    "features": [
+      "rock-variety"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The alternate scanned stone selection remains an explicit look choice.",
+    "test": "native/eo-landmarks/src/rocks/scan.rs#switches_roll_up"
+  },
+  {
+    "features": [
+      "rocky-reef"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Ocean life, reef and coastal habitat are active.",
+    "reason": "The rocky reef group controls its rocks, kelp, materials and canopy lighting together.",
+    "test": "native/eo-app/src/switch_census/activation.rs#coastal_controls_follow_local_terrain_and_the_shared_water_mask"
   },
   {
     "features": [
@@ -4000,6 +4947,26 @@
   },
   {
     "features": [
+      "sea-ease"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "A moving view crosses into a different sea plan.",
+    "reason": "The sea blends changes in the incoming wave plan.",
+    "test": "native/eo-render/src/water.rs#a_new_plans_numbers_ease_in"
+  },
+  {
+    "features": [
+      "sea-exact-height"
+    ],
+    "owner": "eo-water",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The water sampler recovers the displaced surface used for drawing.",
+    "test": "native/eo-water/tests/sea.rs#the_exact_height_is_the_drawn_surface"
+  },
+  {
+    "features": [
       "sea-near-fine"
     ],
     "owner": "eo-render",
@@ -4007,6 +4974,16 @@
     "condition": "Requires open water in the near field.",
     "reason": "The water surface can draw finer displacement near the camera.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "sf-city-bus"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "A bus route selects the supplied city body.",
+    "reason": "The regional bus uses registered door pivots for boarding.",
+    "test": "native/eo-agents/src/walk_doors.rs#city_bus_leaves_turn_shut_to_open_about_their_pivots"
   },
   {
     "features": [
@@ -4113,6 +5090,16 @@
   },
   {
     "features": [
+      "skin-real"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The visible mesh carries a skin material.",
+    "reason": "Skin receives its own material response in the shared shader.",
+    "test": "native/eo-render/src/agents.rs#the_real_skin_compiles_in"
+  },
+  {
+    "features": [
       "sky-fit"
     ],
     "owner": "eo-look",
@@ -4182,6 +5169,26 @@
     "condition": "The asset is missing and the selected tier or explicit switch supplies a substitute.",
     "reason": "The renderer can substitute native geometry for a missing street asset.",
     "test": "native/eo-app/src/quality.rs#stand_ins_come_with_medium_high_and_hyper_and_their_switch_wins"
+  },
+  {
+    "features": [
+      "station-patina"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The underground station scene loads with its surface treatment.",
+    "reason": "Station surfaces use the interior lighting profile and can return to clean surfaces.",
+    "test": "native/eo-app/src/quality.rs#interior_volumes_auto_enables_for_interiors_and_keeps_outdoor_medium_clean"
+  },
+  {
+    "features": [
+      "station-textures"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Station art and the underground network are both active.",
+    "reason": "Use station textures with the matching art. Untextured stations keep their layout.",
+    "test": "native/eo-app/src/switch_census/activation.rs#rail_and_map_reports_follow_the_mode_and_available_service"
   },
   {
     "features": [
@@ -4330,6 +5337,36 @@
   },
   {
     "features": [
+      "studio-cars"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "The selected vehicle catalogue includes the corresponding bodies.",
+    "reason": "Studio vehicles use the registered rig and lamp channels.",
+    "test": "native/eo-agents/tests/studio_cars.rs#studio_cars_cook_with_their_rigs_and_light_channels"
+  },
+  {
+    "features": [
+      "subway"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The regional transport package contains underground stations.",
+    "reason": "Stations and transit share passenger poses and timing.",
+    "test": "native/eo-app/src/subway_life.rs#subway_poses_and_timings_match_eo_agents_transit_families"
+  },
+  {
+    "features": [
+      "subway-art"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "An enabled station has an authored art installation.",
+    "reason": "Station artwork leaves the deck and street access clear.",
+    "test": "native/eo-landmarks/tests/subway_art.rs#the_art_leaves_the_deck_its_entrances_and_its_collision"
+  },
+  {
+    "features": [
       "sun-clipmap"
     ],
     "owner": "eo-render",
@@ -4348,6 +5385,16 @@
     "condition": "Check a moving shadow edge indoors and outdoors under a fixed sky.",
     "reason": "A receiver should sample one consistent sun visibility value.",
     "test": "native/eo-render/src/sun_rule.rs#validate_one_darkening_only"
+  },
+  {
+    "features": [
+      "surf-rocks"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "The shoreline has scanned rock coverage and the group is enabled.",
+    "reason": "The scanned intertidal field follows the rock and terrain controls.",
+    "test": "native/eo-landmarks/src/rocks/scan.rs#switches_roll_up"
   },
   {
     "features": [
@@ -4404,6 +5451,16 @@
     "condition": "A swimmer and compatible water body are required. Connected sessions keep authoritative physics.",
     "reason": "Local swimming reads currents, shoreline collision, surf and wave motion from the active water simulation.",
     "test": "native/eo-app/src/play.rs#local_water_defaults_and_overrides"
+  },
+  {
+    "features": [
+      "swim-motion"
+    ],
+    "owner": "eo-player",
+    "decision": "conditional",
+    "condition": "The player is in deep enough water to swim.",
+    "reason": "A swimmer can drift or glide between strokes.",
+    "test": "native/eo-player/tests/swim_physics.rs#drift_does_not_start_a_stroke_and_a_swimmer_glides_after_a_pull"
   },
   {
     "features": [
@@ -4466,6 +5523,36 @@
     "condition": "Ride through a station stop and exit through the correct door.",
     "reason": "Walking into a train must put the player on the moving vehicle they see.",
     "test": "native/eo-agents/tests/train_cab.rs#a_player_boards_rides_to_the_next_station_and_gets_out"
+  },
+  {
+    "features": [
+      "train-patina"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "A train is visible.",
+    "reason": "Apply the train finish independently of the station.",
+    "test": "native/eo-app/src/play/train_view.rs#train_finish_can_be_isolated_without_changing_the_station_lights"
+  },
+  {
+    "features": [
+      "trains"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The underground network supplies a compatible route and station.",
+    "reason": "Track approaches follow the platform and connect to the first switch.",
+    "test": "native/eo-app/src/trains/approaches.rs#train_approaches_meet_the_platforms_and_first_switches"
+  },
+  {
+    "features": [
+      "trains-cache"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The train service is active and caching is allowed.",
+    "reason": "Retain cooked train assets between visits to the route.",
+    "test": "native/eo-app/src/switch_census/activation.rs#rail_and_map_reports_follow_the_mode_and_available_service"
   },
   {
     "features": [
@@ -4631,6 +5718,36 @@
   },
   {
     "features": [
+      "vehicle-check"
+    ],
+    "owner": "eo-agents",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Every vehicle entering the library passes through the rig checks.",
+    "test": "native/eo-agents/src/vehicle_rig.rs#a_hole_in_the_model_is_said_in_words_and_keeps_the_car_out"
+  },
+  {
+    "features": [
+      "vehicle-entry"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Normal play offers door entry and preserves the player's choice under resident settings.",
+    "test": "native/eo-app/src/measured.rs#daily_residents_preserve_explicit_vehicle_entry_and_its_alias"
+  },
+  {
+    "features": [
+      "vehicle-materials"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The vehicle loader selects the shared paint and part assignments in play.",
+    "test": "native/eo-app/src/agents/paint.rs#automotive_switch_disables_paint_and_assignments"
+  },
+  {
+    "features": [
       "vehicle-occupants"
     ],
     "owner": "eo-agents",
@@ -4703,6 +5820,16 @@
   },
   {
     "features": [
+      "walk-in-vehicles"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The vehicle has a verified interior.",
+    "reason": "Walkable vehicles use the close cabin and the player collision world.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#walk_in_vehicles_is_on_in_the_play_look_and_off_in_plain_runs"
+  },
+  {
+    "features": [
       "walk-scoring"
     ],
     "owner": "eo-street",
@@ -4733,6 +5860,16 @@
   },
   {
     "features": [
+      "water"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The visible region contains a mapped water body.",
+    "reason": "The shared water surface follows the local shore and tide.",
+    "test": "native/eo-render/src/rt_scene.rs#analytic_water_follows_live_tide_and_only_cuts_on_large_wet_steps"
+  },
+  {
+    "features": [
       "water-bubbles"
     ],
     "owner": "eo-render",
@@ -4755,6 +5892,47 @@
   },
   {
     "features": [
+      "water-foam-lace",
+      "water-glint"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The water pass runs with the selected quality settings.",
+    "reason": "The surface mask selects foam detail and glint independently.",
+    "test": "native/eo-app/src/switch_census/activation.rs#coastal_controls_follow_local_terrain_and_the_shared_water_mask"
+  },
+  {
+    "features": [
+      "water-foam-lit"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Water and foam are visible.",
+    "reason": "The crest lighting switch changes only the whitecap shading bit.",
+    "test": "native/eo-app/src/main.rs#wave_optics_whitecap_switch_only_affects_crest_shading"
+  },
+  {
+    "features": [
+      "water-forces"
+    ],
+    "owner": "eo-player",
+    "decision": "conditional",
+    "condition": "A physical body contacts water in local play.",
+    "reason": "Buoyancy supports objects subject to gravity.",
+    "test": "native/eo-player/tests/harbour.rs#still_water_buoyancy_balances_the_worlds_gravity"
+  },
+  {
+    "features": [
+      "water-gi"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "A visible water surface receives indirect lighting.",
+    "reason": "Scene lighting reaches the water receiver through the shared pass.",
+    "test": "native/eo-render/src/water/irradiance.rs#water_gi_validates_with_current_scene_and_both_surface_draws"
+  },
+  {
+    "features": [
       "water-life"
     ],
     "owner": "eo-agents",
@@ -4772,6 +5950,26 @@
     "condition": "Check the horizon, a shallow bank and a continuous dive.",
     "reason": "The surface boundary crosses the camera on entry and exit.",
     "test": "native/eo-render/src/water_line.rs#water_line_is_off_unless_asked_and_the_last_word_wins"
+  },
+  {
+    "features": [
+      "water-optics"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The camera sees water and the selected profile enables optics.",
+    "reason": "The water pass selects optical shading and keeps its plain path available.",
+    "test": "native/eo-render/src/water.rs#baseline_underwater_shader_validates_without_water_optics"
+  },
+  {
+    "features": [
+      "water-ppr"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The selected look supports water reflections.",
+    "reason": "The renderer projects water reflections independently of other surface features.",
+    "test": "native/eo-app/src/main.rs#water_ppr_toggles_only_projected_reflections_in_each_launcher"
   },
   {
     "features": [
@@ -4815,6 +6013,16 @@
   },
   {
     "features": [
+      "well-daylight"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The underground network includes an open well.",
+    "reason": "Admit daylight down an underground station entrance.",
+    "test": "native/eo-app/src/switch_census/activation.rs#rail_and_map_reports_follow_the_mode_and_available_service"
+  },
+  {
+    "features": [
       "wheel-blur",
       "wheel-disc"
     ],
@@ -4823,6 +6031,16 @@
     "condition": "Requires moving wheels and the matching wheel geometry.",
     "reason": "The wheel shader uses the rolling speed of the registered wheels.",
     "test": "native/eo-render/src/wheel_blur_tests.rs#wheel_blur_is_on_in_play_and_off_it_leaves_the_text"
+  },
+  {
+    "features": [
+      "wheel-finish"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The visible wheels carry their own material role.",
+    "reason": "The material changes both axles and leaves the surrounding bodywork alone.",
+    "test": "native/eo-render/tests/agents.rs#wheel_finish_changes_both_axles_and_only_the_wheel_areas"
   },
   {
     "features": [
