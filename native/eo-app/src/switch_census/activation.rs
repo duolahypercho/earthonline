@@ -521,6 +521,12 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("prop-colliders", &["props"]);
     needs.insert("player-contact", &["remote-bodies"]);
     needs.insert("facade-clutter", &["kit"]);
+    needs.insert("house-finishes", &["beaver-house"]);
+    for name in ["house-patina", "house-furniture", "house-glazing"] {
+        needs.insert(name, &["house-finishes"]);
+    }
+    needs.insert("house-photo", &["house-furniture"]);
+    needs.insert("house-photo-lod", &["house-photo"]);
     needs.insert("adaptive-glass", &["glass-rt"]);
     needs.insert("whole-panes", &["pane-grid"]);
     needs.insert("city-glass", &["city-classes"]);
@@ -824,6 +830,45 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_finishes_require_a_loaded_model_and_keep_independent_glazing() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::home_finishes_require_a_loaded_model_and_keep_independent_glazing", || {
+            let read = |words: &str| {
+                let raw = words.split_whitespace().map(String::from).collect::<Vec<_>>();
+                profile(&raw).unwrap()["resolved"].take()
+            };
+            let fitted = ["house-finishes", "house-furniture", "house-patina", "house-photo", "house-photo-lod", "house-glazing"];
+            for mode in ["--play", "--play-look"] {
+                let normal = read(mode);
+                let empty = read(&format!("{mode} --no-beaver-house --house-photo-lod"));
+                let unlit = read(&format!("{mode} --no-interior-lighting --no-house-glazing"));
+                for k in fitted {
+                    assert_eq!(normal[k], true, "{mode} {k}");
+                    assert_eq!(empty[k], false, "{mode} {k}");
+                    assert_eq!(unlit[k], k != "house-glazing", "{mode} {k}");
+                }
+                assert_eq!(unlit["interior-lighting"], false);
+                let bare = read(&format!("{mode} --no-house-finishes"));
+                for k in fitted {
+                    assert_eq!(bare[k], false, "{mode} {k}");
+                }
+                let plain = read(&format!("{mode} --no-house-photo --house-photo-lod"));
+                assert_eq!(plain["house-furniture"], true);
+                assert_eq!(plain["house-glazing"], true);
+                assert_eq!(plain["house-photo-lod"], false);
+                assert_eq!(normal["interior-pbr"], true);
+                assert_eq!(normal["kit-split-materials"], false);
+                for name in ["interior-pbr", "kit", "streets", "kit-wall-datum", "house-photo-lod", "house-furniture", "window-glass"] {
+                    assert_eq!(normal[name], true, "{mode} {name}");
+                    assert_eq!(read(&format!("{mode} --no-{name}"))[name], false, "{mode} {name}");
+                }
+            }
+            assert_eq!(read("--kit-split-materials")["kit-split-materials"], true);
+            assert_eq!(read("--house-finishes")["house-finishes"], false);
+            assert_eq!(read("--beaver-house --house-finishes")["house-finishes"], true);
+        });
+    }
 
     #[test]
     fn street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders() {

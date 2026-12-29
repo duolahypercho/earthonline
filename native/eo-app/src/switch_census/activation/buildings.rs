@@ -5,6 +5,11 @@ use super::{Args, Values, last_switch_in};
 pub(super) fn apply(args: &Args, raw: &[String], defaults: bool, values: &mut Values) {
     use eo_render::{CityClasses, CityGlass, VolumeClasses, look, rt_reflect};
     let layers = args.look.aaa_buildings;
+    // The model loader opens a finish set only for a loaded house. The
+    // distance variants are installed with the furnished reflection set.
+    let finished = args.beaver_house && args.house_finishes;
+    let furnished = finished && args.house_furniture;
+    let photo = furnished && args.house_photo;
     let has = |bit| layers & bit != 0;
     let switch = |name: &str| last_switch_in(raw, name);
     let given = |flag: &str| raw.iter().any(|s| s == flag);
@@ -32,6 +37,12 @@ pub(super) fn apply(args: &Args, raw: &[String], defaults: bool, values: &mut Va
         given("--play") || given("--play-look") || values.get("optics-pbr") == Some(&true)
     });
     let choices = [
+        ("house-finishes", finished),
+        ("house-patina", finished && args.house_patina),
+        ("house-furniture", furnished),
+        ("house-photo", photo),
+        ("house-photo-lod", photo && args.house_photo_lod),
+        ("house-glazing", finished && args.house_glazing),
         ("aaa-buildings", layers & look::AAA_ALL == look::AAA_ALL),
         ("building-clouds", has(look::AAA_CLOUD_REFL)),
         ("skyline-brdf", has(look::AAA_BRDF)),
