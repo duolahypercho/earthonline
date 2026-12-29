@@ -283,6 +283,7 @@
      "contact-hardening": false,
      "contact-shadows": true,
      "contact-visibility": false,
+     "context-hud": false,
      "continuous-surfaces": false,
      "continuous-weather": true,
      "corridor-grass": false,
@@ -2210,6 +2211,7 @@
      "contact-hardening": false,
      "contact-shadows": true,
      "contact-visibility": false,
+     "context-hud": false,
      "continuous-surfaces": false,
      "continuous-weather": true,
      "corridor-grass": true,
@@ -3932,6 +3934,7 @@
      "contact-hardening": false,
      "contact-shadows": true,
      "contact-visibility": false,
+     "context-hud": false,
      "continuous-surfaces": false,
      "continuous-weather": true,
      "corridor-grass": false,
@@ -5880,6 +5883,7 @@
      "contact-physics": true,
      "contact-shadows": true,
      "contact-visibility": false,
+     "context-hud": false,
      "continuous-surfaces": false,
      "continuous-weather": true,
      "corridor-grass": true,
@@ -7909,6 +7913,7 @@
      "contact-physics": true,
      "contact-shadows": true,
      "contact-visibility": false,
+     "context-hud": false,
      "continuous-surfaces": false,
      "continuous-weather": true,
      "corridor-grass": true,
@@ -9776,6 +9781,7 @@
      "contact-physics": true,
      "contact-shadows": false,
      "contact-visibility": false,
+     "context-hud": false,
      "continuous-surfaces": false,
      "continuous-weather": true,
      "corridor-grass": true,
@@ -11643,6 +11649,7 @@
      "contact-physics": true,
      "contact-shadows": true,
      "contact-visibility": false,
+     "context-hud": false,
      "continuous-surfaces": false,
      "continuous-weather": true,
      "corridor-grass": true,
@@ -13670,6 +13677,7 @@
      "contact-physics": true,
      "contact-shadows": true,
      "contact-visibility": false,
+     "context-hud": false,
      "continuous-surfaces": false,
      "continuous-weather": true,
      "corridor-grass": true,
@@ -15702,6 +15710,7 @@
      "contact-physics": true,
      "contact-shadows": true,
      "contact-visibility": false,
+     "context-hud": false,
      "continuous-surfaces": false,
      "continuous-weather": true,
      "corridor-grass": true,
@@ -17480,6 +17489,7 @@
      "contact-hardening": false,
      "contact-shadows": true,
      "contact-visibility": false,
+     "context-hud": false,
      "continuous-surfaces": false,
      "continuous-weather": true,
      "corridor-grass": false,
@@ -19646,6 +19656,7 @@
      "contact-physics": true,
      "contact-shadows": true,
      "contact-visibility": false,
+     "context-hud": false,
      "continuous-surfaces": false,
      "continuous-weather": true,
      "corridor-grass": true,
@@ -21163,6 +21174,9 @@
    "arbor-fit": [
     "arbor",
     "arbor2"
+   ],
+   "arbor2": [
+    "arbor"
    ],
    "audio-null": [
     "audio"
@@ -23151,11 +23165,11 @@
   }
  },
  "counts": {
-  "features": 1879,
-  "names": 3292,
+  "features": 1880,
+  "names": 3296,
   "kill_only": 306,
-  "opt_in_only": 160,
-  "both_forms": 1413,
+  "opt_in_only": 158,
+  "both_forms": 1416,
   "play_look_on": 284,
   "refused": 0,
   "other_program": 25,
@@ -23165,12 +23179,12 @@
  },
  "by_stream": {
   "AU": 9,
-  "BU": 215,
+  "BU": 218,
   "CA": 83,
   "CH": 74,
   "DA": 4,
   "EN": 6,
-  "GA": 512,
+  "GA": 510,
   "LF": 19,
   "LI": 293,
   "ON": 9,
@@ -24360,6 +24374,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/props.rs"
    ],
@@ -24373,14 +24388,14 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     },
     "--no-arbor": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
@@ -24397,6 +24412,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/net.rs",
     "native/eo-app/src/props.rs"
    ],
    "read": true,
@@ -24409,14 +24425,14 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     },
     "--no-arbor-fit": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
@@ -24433,6 +24449,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/props.rs"
    ],
@@ -24446,14 +24463,14 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     },
     "--no-arbor2": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
@@ -24918,14 +24935,12 @@
    "on": "--bank-casters",
    "off": "--no-bank-casters",
    "form": "both",
-   "stream": "GA",
+   "stream": "BU",
    "stream_by": "crate",
    "crates": [
-    "eo-app",
     "eo-landmarks"
    ],
    "files": [
-    "native/eo-app/src/switches.rs",
     "native/eo-landmarks/src/vegetation.rs"
    ],
    "read": true,
@@ -24938,15 +24953,15 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-bank-casters": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -33884,6 +33899,42 @@
    "status": []
   },
   {
+   "feature": "context-hud",
+   "on": "--context-hud",
+   "off": "--no-context-hud",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/game_lane.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "c621eb07",
+   "parser": {
+    "--context-hud": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-context-hud": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "continuous-surfaces",
    "on": "--continuous-surfaces",
    "off": "--no-continuous-surfaces",
@@ -39650,14 +39701,12 @@
    "on": "--fern-pinnae",
    "off": "--no-fern-pinnae",
    "form": "both",
-   "stream": "GA",
+   "stream": "BU",
    "stream_by": "crate",
    "crates": [
-    "eo-app",
     "eo-landmarks"
    ],
    "files": [
-    "native/eo-app/src/switches.rs",
     "native/eo-landmarks/src/vegetation.rs"
    ],
    "read": true,
@@ -39670,15 +39719,15 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-fern-pinnae": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -49152,14 +49201,12 @@
    "on": "--ivy-albedo",
    "off": "--no-ivy-albedo",
    "form": "both",
-   "stream": "GA",
+   "stream": "BU",
    "stream_by": "crate",
    "crates": [
-    "eo-app",
     "eo-landmarks"
    ],
    "files": [
-    "native/eo-app/src/switches.rs",
     "native/eo-landmarks/src/vegetation.rs"
    ],
    "read": true,
@@ -49172,15 +49219,15 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-ivy-albedo": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -60040,7 +60087,6 @@
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/switches.rs",
     "native/eo-app/src/ui.rs",
     "native/eo-render/src/one_lawn.rs"
    ],
@@ -66860,16 +66906,14 @@
   {
    "feature": "plant-bark",
    "on": "--plant-bark",
-   "off": null,
-   "form": "opt-in",
+   "off": "--no-plant-bark",
+   "form": "both",
    "stream": "VG",
    "stream_by": "name",
    "crates": [
-    "eo-app",
     "eo-landmarks"
    ],
    "files": [
-    "native/eo-app/src/switches.rs",
     "native/eo-landmarks/src/vegetation.rs"
    ],
    "read": true,
@@ -66882,8 +66926,15 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-plant-bark": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -66896,12 +66947,10 @@
    "stream": "VG",
    "stream_by": "name",
    "crates": [
-    "eo-app",
     "eo-landmarks",
     "eo-render"
    ],
    "files": [
-    "native/eo-app/src/switches.rs",
     "native/eo-landmarks/src/vegetation.rs",
     "native/eo-render/src/rigid_vegetation/caster.rs"
    ],
@@ -66915,15 +66964,15 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-plant-cast-rule": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -66955,8 +67004,8 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -76763,16 +76812,14 @@
   {
    "feature": "shrub-leaves",
    "on": "--shrub-leaves",
-   "off": null,
-   "form": "opt-in",
+   "off": "--no-shrub-leaves",
+   "form": "both",
    "stream": "VG",
    "stream_by": "name",
    "crates": [
-    "eo-app",
     "eo-landmarks"
    ],
    "files": [
-    "native/eo-app/src/switches.rs",
     "native/eo-landmarks/src/vegetation.rs"
    ],
    "read": true,
@@ -76785,8 +76832,15 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-shrub-leaves": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -87465,11 +87519,9 @@
    "stream": "VG",
    "stream_by": "name",
    "crates": [
-    "eo-app",
     "eo-landmarks"
    ],
    "files": [
-    "native/eo-app/src/switches.rs",
     "native/eo-landmarks/src/vegetation.rs"
    ],
    "read": true,
@@ -87482,15 +87534,15 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-verge-bark": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
