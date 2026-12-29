@@ -304,7 +304,7 @@ fn small(raw: &[String]) -> bool {
 
 /// The line with the missing words in front, or None where it stays as it is: not normal play
 /// (`--play`, or `--play-look` for its captures and benchmarks), turned off, or completed.
-fn completed(raw: &[String]) -> Option<Vec<String>> {
+pub(crate) fn completed(raw: &[String]) -> Option<Vec<String>> {
     let has = |s: &str| raw.iter().any(|a| a == s);
     let play = has("--play-look") || (has("--play") && !has("--bench"));
     if !play || has("--no-play-look") || has("--connect") || has(DONE) || has(OFF) {
