@@ -46,6 +46,29 @@ pub(super) fn side_share(s: &Settings, slip_angle: f64) -> f64 {
     1.0 - (1.0 - s.slide_grip_share) * t * t * (3.0 - 2.0 * t)
 }
 
+/// The road impulse that slows a spinning wheel is only the longitudinal
+/// component of sliding friction. Solve for the tread speed at the end of
+/// the step so that the wheel and the chassis exchange the same impulse.
+fn sliding_speed(free: f32, across: f32, loss: f32) -> f32 {
+    let speed = free.abs();
+    if across == 0.0 || speed == 0.0 {
+        return (speed - loss).max(0.0).copysign(free);
+    }
+    // x + loss * x / hypot(x, across) increases strictly. The root is
+    // between losing the full impulse and losing none. Only sliding wheels
+    // need this solve. Sixteen halvings bound error to 1/65536 of that span.
+    let (mut lo, mut hi) = ((speed - loss).max(0.0), speed);
+    for _ in 0..16 {
+        let x = (lo + hi) * 0.5;
+        if (speed - x) * (x * x + across * across).sqrt() > loss * x {
+            lo = x;
+        } else {
+            hi = x;
+        }
+    }
+    ((lo + hi) * 0.5).copysign(free)
+}
+
 /// Turn the wheel for a step and say what it can do for the car.
 pub(super) fn step(slip: &mut f32, d: &Demand, s: &Settings) -> Answer {
     let peak = d.grip[0];
@@ -66,16 +89,16 @@ pub(super) fn step(slip: &mut f32, d: &Demand, s: &Settings) -> Answer {
         return rolls;
     }
     let slide = s.slide_grip_share as f32;
-    let toward = if *slip == 0.0 { push.signum() } else { slip.signum() };
-    // The road turns a sliding wheel back toward rolling.
-    let mut next = *slip + (push - toward * slide * peak) / d.turning_kg;
-    if next * toward <= 0.0 {
-        if holds {
-            *slip = 0.0;
-            return rolls;
-        }
-        next = 0.0;
+    let free = *slip + push / d.turning_kg;
+    let loss = slide * peak / d.turning_kg;
+    // Once the requested forces fit again, capture rolling without
+    // overshooting through zero on release of a brake or throttle.
+    if holds && free * slip.signum() <= loss {
+        *slip = 0.0;
+        return rolls;
     }
+    let across = d.speed[1].abs();
+    let next = sliding_speed(free, across, loss);
     let grip = d.grip.map(|g| g * slide);
     // A brake stops a wheel. It does not turn it backwards.
     if brake >= drive.abs() && (along + next) * turning <= 0.0 {
@@ -84,7 +107,6 @@ pub(super) fn step(slip: &mut f32, d: &Demand, s: &Settings) -> Answer {
     }
     *slip = next;
     // The tread slides over the road this way, and the friction is against it.
-    let across = d.speed[1].abs();
     let sliding = next.hypot(across).max(1e-3);
     Answer { drive: grip[0] * next / sliding, brake: 0.0, side: grip[1] * across / sliding, grip }
 }
@@ -146,6 +168,28 @@ mod tests {
         assert!(a.drive < 0.8 * 0.75 * GRIP && a.side > 0.6 * 0.75 * GRIP, "it shares its grip with the slide: {a:?}");
         let a = step(&mut 0.0, &wheel(120.0, 0.0, 2.0), &car(true, true));
         assert_eq!((a.drive, a.grip), (GRIP, [GRIP; 2]));
+    }
+
+    #[test]
+    fn a_slide_shares_the_road_impulse_between_cornering_and_wheel_spin() {
+        let s = car(false, false);
+        // The engine alone could not spin this wheel on a straight. In
+        // a hard corner even this much torque breaks it loose.
+        for dir in [-1.0, 1.0] {
+            let mut d = wheel(dir * 36.0, 0.0, dir * 12.0);
+            d.side = 0.95 * GRIP;
+            d.speed[1] = 5.0;
+            let mut slip = 0.0;
+            let a = step(&mut slip, &d, &s);
+            assert!(dir * slip > 0.0 && dir * a.drive > 0.0 && a.side > 0.0);
+            assert!((a.drive + slip * d.turning_kg - d.drive).abs() < 0.002);
+            assert!((a.drive.hypot(a.side) - GRIP * 0.75).abs() < 0.002);
+            d.drive = 0.0;
+            d.side = 0.0;
+            d.speed[1] = 0.0;
+            step(&mut slip, &d, &s);
+            assert_eq!(slip, 0.0);
+        }
     }
 
     #[test]

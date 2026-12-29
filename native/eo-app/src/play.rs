@@ -7552,7 +7552,7 @@ mod window {
                         },
                         _ => eo_ui::HudMode::OnFoot,
                     };
-                    ui.hud.drive = crate::ui::drive_hud(eo_data::drive_next::on("car-hud"), &self.player, &self.cw, g.agents.lib.as_deref(),
+                    ui.hud.drive = crate::ui::drive_hud(eo_data::drive_next::on("car-hud"), self.context_hud, &self.player, &self.cw, g.agents.lib.as_deref(),
                         match self.player.mode { Mode::Driving(i) => g.visual.override_body(i), _ => None }, self.first_person,
                         g.renderer.look.sky_terms().is_some_and(|t| t.vehicle_lamps > 0.0), boarding.is_some());
                     // (`--car-hud`) the streets on the car's centre screen (the map is read once)

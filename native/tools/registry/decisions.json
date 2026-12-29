@@ -2592,7 +2592,7 @@
     "owner": "eo-ui",
     "decision": "optional",
     "condition": "Use --context-hud or the world setting ui/hud.context in local play. Clearing the live setting restores the launch choice.",
-    "reason": "The contextual HUD hides the minimap until the player marks a destination. It keeps vehicle prompts nearby and shows the clock in pause.",
+    "reason": "The contextual HUD shows instruments and the minimap while driving. On foot, the minimap appears for a marked destination. The clock appears in pause.",
     "test": "native/eo-ui/src/lib.rs#context_hud_keeps_time_and_compass_off_walk_and_drive_frames"
   },
   {
