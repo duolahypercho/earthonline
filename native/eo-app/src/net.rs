@@ -311,6 +311,7 @@ fn base_args() -> Args {
         fleet_v5: false,
         sf_city_bus: false,
         walk_in_vehicles: false,
+        transit: Default::default(),
         lounge_motions: true, // `--no-lounge` turns off
         props: true,
         props2: Default::default(),
@@ -679,8 +680,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
             "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (off by default)
             "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = crate::sf_city_bus(s)?, // the new city bus (off by default)
-            "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)), // its paint schemes (main.rs)
-            "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
+            s if a.transit.parse(s, &mut val)? => {}
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge", // ground-lounging loops & controls (on by default)
             "--no-thread-priority" => a.perf.thread_priority = false,
             "--no-submit-pacing" => a.perf.submit_pacing = false,
@@ -1007,7 +1007,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     {
         a.studio_cars = true;
     }
-    crate::bus_livery_needs(raw, &mut a);
+    crate::bus_livery_needs(&mut a);
     crate::flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     o.weather_physics = a.look.sky.weather_fx;

@@ -232,10 +232,11 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("running-escalators", subway && station.running_escalators),
         ("lift-interior", subway && station.lift_interior),
         ("well-daylight", subway && station.well_daylight),
-        ("rail-tunnel-filter", !raw.iter().any(|s| s == "--no-rail-tunnel-filter")),
-        ("ferry-photo-frontage", !raw.iter().any(|s| s == eo_landmarks::features::FERRY_PHOTO_FRONTAGE_SWITCH)),
+        ("rail-tunnel-filter", !args.transit.show_tunnel_rails),
+        ("ferry-photo-frontage", !args.transit.prior_frontage),
         ("car-detail", args.car_detail > 0),
-        ("bus-livery", last_switch_in(raw, "bus-livery") == Some(true)),
+        ("bus-livery", args.transit.livery.is_some()),
+        ("bus-sign", args.transit.route.is_some()),
         ("measured-defaults", last_switch_in(raw, "measured-defaults") == Some(true)),
         ("car-full", last_switch_in(raw, "car-full") == Some(true)),
         ("car-sharp-reflections", mirrors),
@@ -541,6 +542,40 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bus_options_select_a_route_and_reset_when_the_next_world_has_none() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::bus_options_select_a_route_and_reset_when_the_next_world_has_none", || {
+            let args = |line: &str| line.split_whitespace().map(String::from).collect::<Vec<_>>();
+            for mode in ["--play", "--play-look", "--ui", "--connect local"] {
+                let read = |extra: &str| profile(&args(&format!("{mode} {extra}"))).map(|mut p| p["resolved"].take());
+                let on = read("--bus-sign-route 14 --bus-livery mixed --no-ferry-photo-frontage --no-rail-tunnel-filter").unwrap();
+                for k in ["bus-sign", "bus-livery", "car-materials"] {
+                    assert_eq!(on[k], true, "{mode} {k}");
+                }
+                assert_eq!(on["ferry-photo-frontage"], false);
+                assert_eq!(on["rail-tunnel-filter"], false);
+                for extra in ["--bus-sign --no-bus-sign --bus-livery mixed --no-bus-livery", ""] {
+                    let off = read(extra).unwrap();
+                    assert_eq!(off["rail-tunnel-filter"], true);
+                    assert_eq!(off["ferry-photo-frontage"], true);
+                    assert_eq!(off["bus-sign"], false);
+                    assert_eq!(off["bus-livery"], false);
+                }
+                assert!(read("--bus-sign-route --no-bus-sign").is_err());
+                assert!(read("--bus-livery missing-paint-scheme").is_err());
+            }
+            let options = crate::play::parse_args(&args("--play --bus-sign --bus-sign-route 14")).unwrap();
+            assert_eq!(options.transit.route.as_deref(), Some("14"));
+            for route in [None, Some("missing-route-for-test")] {
+                eo_render::agents::set_bus_sign(Some([1; 20]));
+                crate::TransitOptions { route: route.map(String::from), ..Default::default() }.install(&std::env::temp_dir());
+                assert!(eo_landmarks::features::rail_tunnel_filter());
+                assert!(eo_landmarks::features::ferry_photo_frontage());
+                assert_eq!(eo_render::agents::bus_sign(), None);
+            }
+        });
+    }
 
     #[test]
     fn rail_and_map_reports_follow_the_mode_and_available_service() {

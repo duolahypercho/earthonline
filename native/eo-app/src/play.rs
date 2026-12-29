@@ -800,6 +800,7 @@ fn base_args() -> Args {
         fleet_v5: false,
         walk_in_vehicles: false,
         sf_city_bus: false,
+        transit: Default::default(),
         lounge_motions: true, // `--no-lounge` turns off
         props: true, // props
         props2: Default::default(),
@@ -1426,8 +1427,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (on in the play look)
             "--walk-in-vehicles" | "--no-walk-in-vehicles" => a.walk_in_vehicles = s == "--walk-in-vehicles", // walk into the city bus (on in the play look)
             "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = crate::sf_city_bus(s)?, // the new city bus (on in the play look)
-            "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)), // its paint schemes (main.rs)
-            "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
+            s if a.transit.parse(s, &mut val)? => {}
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge", // ground-lounging loops & controls (on by default)
             "--no-props" => a.props = false, // props
             // canonical group 21: walkable landmark decks (`--landmark-access` / `--no-landmark-access`)
@@ -2244,7 +2244,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         }
     }
     if a.game.vehicle_materials { a.look.car_materials = 1; }
-    crate::bus_livery_needs(raw, &mut a);
+    crate::bus_livery_needs(&mut a);
     o.vehicle.validated()?;
     crate::flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);

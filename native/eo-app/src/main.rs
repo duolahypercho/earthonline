@@ -303,6 +303,7 @@ pub struct Args {
     /// (`--lounge` / `--no-lounge`; on by default) baked ground-lounging loops (`eo-agents`
     /// `CookOptions::lounge_motions`) and player lounging controls (`L`, `5..8`); `--no-lounge`
     /// restores the pre-lounge cook/cache key and upright visitor fallback.
+    transit: TransitOptions,
     pub lounge_motions: bool,
     /// street props, trees and parked cars (`--no-props` turns them off).
     pub props: bool,
@@ -863,6 +864,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         fleet_v5: false,
         walk_in_vehicles: false,
         sf_city_bus: false,
+        transit: Default::default(),
         lounge_motions: true, // `--no-lounge` turns off
         props: true, // props
         palm_leaflets: false,
@@ -1676,17 +1678,12 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
                 eo_assets::cc0::set_material_res(res)?;
             }
             "--no-landmarks2" => a.landmarks2 = false,
-            "--no-rail-tunnel-filter" => eo_landmarks::features::set_rail_tunnel_filter(false), // underground rail ways drawn in the street, as before
             "--transit-stops" | "--no-transit-stops" => if !play_look { eo_landmarks::features::set_transit_stops(s == "--transit-stops"); }, // the street rail stops' boarding islands
             "--transit-stop-furniture" | "--no-transit-stop-furniture" => if !play_look { eo_landmarks::features::set_transit_stop_furniture(s == "--transit-stop-furniture"); }, // citywide platform tactile strips, curved glass shelters, benches, guardrails & stop pylons
             "--ferry-architecture" | "--no-ferry-architecture" => if !play_look { eo_landmarks::features::set_ferry_architecture(s == "--ferry-architecture"); }, // authentic Ferry Building Beaux-Arts pavilion, diamond tracery, rooftop sign & bay mezzanine
             "--ferry-interior" | "--no-ferry-interior" => if !play_look { eo_landmarks::features::set_ferry_interior(s == "--ferry-interior"); }, // walkable 200 m Ferry Building Great Nave interior, vaulted skylight trusses, 2F 1898 marble mosaic & artisan stalls
             "--corridor-plaza-arch" | "--no-corridor-plaza-arch" => if !play_look { eo_landmarks::features::set_corridor_plaza_arch(s == "--corridor-plaza-arch"); }, // Harry Bridges Plaza beacon towers, granite slabs, spherical bollards, guide rails, pylons, benches & hatches
-            "--bus-sign" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(BUS_SIGN_DEFAULT_ROUTE.to_string()), // the bus's destination sign as an LED matrix with a feed route (opt-in; off: the model's lettering, as before)
-            "--bus-sign-route" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(val()?), // (`--bus-sign` with this route_short_name)
-            "--no-bus-sign" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = None,
             "--muni-livery" | "--no-muni-livery" => eo_render::agents::set_muni_livery(s == "--muni-livery"), // the city bus in the measured Muni livery (opt-in; off: its paint, as before)
-            s if s == eo_landmarks::features::FERRY_PHOTO_FRONTAGE_SWITCH => eo_landmarks::features::set_ferry_photo_frontage(false), // the Ferry Building's slate-blue tints and 10 mm forecourt weld, as before
             s if s == eo_landmarks::features::PLAZA_SURVEYS_SWITCH => eo_landmarks::features::set_plaza_surveys(false), // surveyed plazas paved by tag or hash, as before
             // Underground stations (on in the play look, else opt-in; initialized once at startup by `subway_flags()` and read by
             // `station::textures_on()` for `--no-station-textures`).
@@ -1782,8 +1779,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = sf_city_bus(s)?,
             // (`--bus-livery`; off by default, in every tier and the play look) the new city bus's
             // paint schemes (eo-agents bus_livery.rs, eo-render agents_draw.wgsl `// sf:BUS_LIVERY+`)
-            "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)),
-            "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
+            s if a.transit.parse(s, &mut val)? => {}
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge",
             // Interactive play handles `--npc-interact` in play.rs.
             "--npc-interact" | "--no-npc-interact" | "--npc-daily" | "--no-npc-daily" => {}
@@ -2755,7 +2751,7 @@ Display, world, capture, streaming & hardware:\n\
     eo_render::agents::set_people_depth_contact(people_depth_contact_from_args(raw));
     eo_agents::motion::set_player_stance(player_stance_from_args(raw));
     if a.game.vehicle_materials { a.look.car_materials = 1; }
-    bus_livery_needs(raw, &mut a);
+    bus_livery_needs(&mut a);
     flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any || a.look.trace_authored));
@@ -3045,8 +3041,8 @@ pub(crate) fn sf_city_bus(switch: &str) -> Result<bool> {
 
 /// (`--bus-livery`) Its zones are compiled into the cars' materials (look.rs `BUS_LIVERY`), so
 /// it turns `--car-materials` on, as `--car-lamps` does.
-pub(crate) fn bus_livery_needs(raw: &[String], a: &mut Args) {
-    if raw.iter().rev().find(|s| *s == "--bus-livery" || *s == "--no-bus-livery").is_some_and(|s| s == "--bus-livery") {
+pub(crate) fn bus_livery_needs(a: &mut Args) {
+    if a.transit.livery.is_some() {
         a.look.car_materials = 1;
     }
 }
@@ -3717,7 +3713,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let mut street_plan = (args.streets && !use_site_driveways)
         .then(|| streets::spawn_plan(args.golden_gate_park && args.park_widths));
     let paths = DataPaths::discover()?;
-    load_bus_sign(&paths.repo_root);
+    args.transit.install(&paths.repo_root);
     let street_maps_job = args.streets.then(|| spawn_street_maps(paths.repo_root.clone(), cache_dir(args)));
     // the detail sheet, decoded (or read from the cache) beside the load.
     let facade_job = {
@@ -5710,16 +5706,58 @@ fn cc0_resolution(args: &[String]) -> Result<Option<u32>> {
 /// route 49, the route of the Muni bus the sign was measured on
 /// (engine-loop refs/vehicles/muni-sign.json); `--bus-sign-route` another.
 const BUS_SIGN_DEFAULT_ROUTE: &str = "49";
-static BUS_SIGN_ROUTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[derive(Clone, Debug, Default)]
+struct TransitOptions {
+    show_tunnel_rails: bool,
+    prior_frontage: bool,
+    route: Option<String>,
+    livery: Option<eo_agents::bus_livery::Choice>,
+}
+
+impl TransitOptions {
+    fn install(&self, repo: &std::path::Path) {
+        eo_landmarks::features::set_rail_tunnel_filter(!self.show_tunnel_rails);
+        eo_landmarks::features::set_ferry_photo_frontage(!self.prior_frontage);
+        eo_agents::bus_livery::set_chosen(self.livery);
+        load_bus_sign(repo, self.route.as_deref());
+    }
+
+    fn parse(&mut self, flag: &str, val: &mut impl FnMut() -> Result<String>) -> Result<bool> {
+        match flag {
+            "--no-rail-tunnel-filter" => {
+                self.show_tunnel_rails = true;
+                eo_landmarks::features::set_rail_tunnel_filter(false);
+            }
+            eo_landmarks::features::FERRY_PHOTO_FRONTAGE_SWITCH => {
+                self.prior_frontage = true;
+                eo_landmarks::features::set_ferry_photo_frontage(false);
+            }
+            "--bus-sign" => self.route = Some(BUS_SIGN_DEFAULT_ROUTE.into()),
+            "--bus-sign-route" => {
+                let route = val()?;
+                anyhow::ensure!(!route.trim().is_empty() && !route.starts_with("--"), "--bus-sign-route needs a route name");
+                self.route = Some(route);
+            }
+            "--no-bus-sign" => self.route = None,
+            "--bus-livery" => self.livery = Some(eo_agents::bus_livery::Choice::named(&val()?)?),
+            "--no-bus-livery" => self.livery = None,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
 
 /// (`--bus-sign`) Read the sign's route from the Muni feed (at run time; the
 /// feed is never copied) and hand its text to the renderer. No feed or no
 /// such route: a warning, and the model's lettering as without the switch.
-fn load_bus_sign(repo_root: &std::path::Path) {
-    let Some(route) = BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+fn load_bus_sign(repo_root: &std::path::Path, route: Option<&str>) {
+    // A missing feed or an unset route must also clear the previous world.
+    eo_render::agents::set_bus_sign(None);
+    let Some(route) = route else { return };
     use eo_landmarks::{transit_schedule as sch, transit_stops as ts};
     let zip = ts::feed_zips(&ts::feeds_root(repo_root)).into_iter().find(|z| z.to_string_lossy().contains("muni"));
-    match zip.map(|z| sch::route_sign(&z, &route)) {
+    match zip.map(|z| sch::route_sign(&z, route)) {
         Some(Ok(r)) => {
             eprintln!("bus sign: route {} \"{}\" headsigns \"{}\" / \"{}\" (16 x 160 LED matrix on the city bus)", r.short, r.long, r.headsigns[0], r.headsigns[1]);
             eo_render::agents::set_bus_sign(Some(eo_render::agents::pack_bus_sign(&r.short, &r.long, [&r.headsigns[0], &r.headsigns[1]])));

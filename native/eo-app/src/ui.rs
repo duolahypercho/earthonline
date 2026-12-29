@@ -1166,6 +1166,7 @@ impl Flags {
                 "--no-filbert-steps" | "--no-filbert-steps-cache" => {} // Filbert Street Steps 1:1
                 "--corridor-life" | "--no-corridor-life" => {} // 4-corridor SF street life
                 s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // the Dolores palm rows as their records give them
+                s if args.transit.parse(s, &mut val)? => {}
                 "--lounge" | "--no-lounge" => args.lounge_motions = s == "--lounge",
                 "--no-chinatown" => {} // eo-kit and the props setup read this once at startup
                 "--rt-interior-emitters" | "--no-rt-interior-emitters" => {}
@@ -1349,6 +1350,7 @@ impl Flags {
             }
         }
         crate::flags::resolve_cli(raw, &mut args.look);
+        crate::bus_livery_needs(&mut args);
         args.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut args.look);
         Ok(Flags { mode, args, raw: raw.to_vec(), apply })
     }
@@ -1599,6 +1601,7 @@ fn default_args() -> Args {
         fleet_v5: false,
         sf_city_bus: false,
         walk_in_vehicles: false,
+        transit: Default::default(),
         lounge_motions: true, // `--no-lounge` turns off
         props: true, // props
         props2: Default::default(),
