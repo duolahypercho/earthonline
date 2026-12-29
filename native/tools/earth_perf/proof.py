@@ -6,6 +6,7 @@ result, changes the worker configuration or stops an active game.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import shlex
@@ -35,10 +36,27 @@ def build(root):
 
 
 def mode(args):
-    modes = set(args) & {"--bench", "--play", "--shots", "--capture-ui", "--ui-bench"}
+    modes = [arg for arg in args if arg in ("--bench", "--play", "--shots", "--clip", "--capture-ui", "--ui-bench")]
     if len(modes) != 1 or any(x in args for x in ("--out", "--live-restart", "--resident")):
         raise ValueError("Choose a single release check and let the worker set its output directory")
     return modes.pop()
+
+
+def capture_plan(task, args, root, report):
+    """Run from the recorded camera plan even if its author edits it during the build."""
+    index = args.index(task) + 1
+    if index >= len(args) or args[index].startswith("--"):
+        raise ValueError(f"{task} needs a camera file")
+    source = root / "native" / args[index]
+    if not source.is_file():
+        raise ValueError(f"Missing camera file at {source}")
+    target = report / "capture" / f"{task[2:]}.json"
+    target.parent.mkdir()
+    data = source.read_bytes()
+    target.write_bytes(data)
+    run = list(args)
+    run[index] = str(target.resolve())
+    return run, target, hashlib.sha256(data).hexdigest()
 
 
 def inspect_play(live, report):
@@ -84,7 +102,11 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
     roots = list(dict.fromkeys([root, base]))
     commits = {str(r): revision(r) for r in roots}
     report.mkdir(parents=True)
-    release.save_json(report / "inputs.json", dict(commits=commits, args=args, against=against))
+    inputs = dict(commits=commits, args=args, against=against)
+    if task in ("--shots", "--clip"):
+        args, camera, digest = capture_plan(task, args, root, report)
+        inputs["camera"] = dict(path=str(camera.relative_to(report)), sha256=digest)
+    release.save_json(report / "inputs.json", inputs)
     if settings:
         shutil.copyfile(settings, report / "settings.json")
     binaries = {r: build(r) for r in roots}
@@ -92,6 +114,8 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
     def verify():
         if any(revision(r) != commits[str(r)] for r in roots):
             raise ValueError("Release inputs changed during proof")
+        if "camera" in inputs and hashlib.sha256(camera.read_bytes()).hexdigest() != digest:
+            raise ValueError("Recorded camera plan changed during proof")
 
     verify()
     worker, owner = release.take_lock(home)

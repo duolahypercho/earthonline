@@ -1,5 +1,6 @@
 """Exercise the engine's release workflow with local Git and a stand-in GPU."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -156,6 +157,51 @@ class Release(unittest.TestCase):
         self.assertEqual(marker.read_text(), "paused")
         self.assertEqual(json.loads((report / "inputs.json").read_text())["commits"][str(self.repo)],
                          self.git("rev-parse", "HEAD"))
+
+    def test_captures_use_the_recorded_plan_even_when_the_original_changes(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        original = self.root / "camera route.json"
+        for task in ("--shots", "--clip"):
+            old = b'[{"name":"door"}]'
+            original.write_bytes(old)
+            report = self.root / task[2:]
+            args = [task, str(original), "--play-look"]
+
+            def game(cmd, **kwargs):
+                original.write_bytes(b'[]')
+                self.assertEqual(cmd[-2:], ["--out", report])
+                plan = Path(cmd[cmd.index(task) + 1])
+                self.assertEqual(plan.read_bytes(), old)
+                inputs = json.loads((report / "inputs.json").read_text())
+                self.assertEqual(inputs["args"], args)
+                self.assertEqual(inputs["camera"]["sha256"], hashlib.sha256(old).hexdigest())
+                self.assertEqual(report / inputs["camera"]["path"], plan)
+                return 0
+
+            with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                    patch.object(subprocess, "call", side_effect=game):
+                self.assertEqual(proof.execute(self.home, wrapper, self.repo, report, args), 0)
+                self.assertEqual(args[1], str(original))
+        for invalid in (["--clip", "a", "--bench"], ["--shots", "a", "--clip", "b"],
+                        ["--clip", "a", "--clip", "b"]):
+            with self.assertRaisesRegex(ValueError, "single release check"):
+                proof.mode(invalid)
+
+    def test_capture_detects_edits_to_its_recorded_copy_before_launch(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        report = self.root / "proof"
+        def edit(root):
+            (report / "capture/clip.json").write_text("other")
+        with patch.object(proof, "build", side_effect=edit), patch.object(subprocess, "call") as game:
+            with self.assertRaisesRegex(ValueError, "camera plan changed"):
+                proof.execute(self.home, wrapper, self.repo, report, ["--clip", "input"])
+            game.assert_not_called()
 
     def test_play_report_reads_only_the_private_renderer_and_requires_a_frame(self):
         live = self.root / "private"
