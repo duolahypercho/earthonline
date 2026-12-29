@@ -255,6 +255,7 @@
      "clear-water": false,
      "cliff-dressing": true,
      "cliff-rock-cover": true,
+     "clip": false,
      "cloud-depth-haze": false,
      "cloud-form": false,
      "cloud-fringe": false,
@@ -915,6 +916,7 @@
      "one-brdf": false,
      "one-cabinet": true,
      "one-camera": false,
+     "one-cascade": false,
      "one-exposure-meter": false,
      "one-foot-dirt": false,
      "one-ground": false,
@@ -1310,6 +1312,7 @@
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
+     "shots": false,
      "shrub-leaves": false,
      "side-walls": false,
      "sidewalk-blend": false,
@@ -2177,6 +2180,7 @@
      "clear-water": false,
      "cliff-dressing": true,
      "cliff-rock-cover": true,
+     "clip": false,
      "cloud-depth-haze": false,
      "cloud-form": false,
      "cloud-fringe": true,
@@ -2848,6 +2852,7 @@
      "one-brdf": true,
      "one-cabinet": true,
      "one-camera": false,
+     "one-cascade": false,
      "one-exposure-meter": true,
      "one-foot-dirt": true,
      "one-ground": false,
@@ -3258,6 +3263,7 @@
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
+     "shots": false,
      "shrub-leaves": false,
      "side-walls": false,
      "sidewalk-blend": false,
@@ -3895,6 +3901,7 @@
      "clear-water": false,
      "cliff-dressing": true,
      "cliff-rock-cover": true,
+     "clip": false,
      "cloud-depth-haze": false,
      "cloud-form": false,
      "cloud-fringe": false,
@@ -3918,6 +3925,7 @@
      "coated-aluminium": false,
      "coit-openings": false,
      "concrete2": true,
+     "connect": true,
      "conserve-energy": false,
      "contact-hardening": false,
      "contact-shadows": true,
@@ -4559,6 +4567,7 @@
      "one-brdf": false,
      "one-cabinet": true,
      "one-camera": false,
+     "one-cascade": false,
      "one-exposure-meter": false,
      "one-foot-dirt": false,
      "one-ground": false,
@@ -4956,6 +4965,7 @@
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
+     "shots": false,
      "shrub-leaves": false,
      "side-walls": false,
      "sidewalk-blend": false,
@@ -5836,6 +5846,7 @@
      "clear-water": false,
      "cliff-dressing": true,
      "cliff-rock-cover": true,
+     "clip": false,
      "close-camera": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
@@ -6526,6 +6537,7 @@
      "one-brdf": true,
      "one-cabinet": true,
      "one-camera": false,
+     "one-cascade": false,
      "one-exposure-meter": true,
      "one-foot-dirt": true,
      "one-ground": false,
@@ -6809,6 +6821,7 @@
      "rear-lamps": true,
      "receivers-first": true,
      "record-heights": false,
+     "record-physics": false,
      "recovery-cascades": true,
      "reef-canopy-light": true,
      "reef-kelp": true,
@@ -6824,6 +6837,7 @@
      "reflect-waves": false,
      "reflected-city": true,
      "reflection-response": false,
+     "replay-physics": false,
      "resident-variants": false,
      "rest-far-last": false,
      "restir-di": true,
@@ -6961,6 +6975,7 @@
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
+     "shots": false,
      "shrub-leaves": false,
      "side-walls": false,
      "sidewalk-blend": false,
@@ -7860,6 +7875,7 @@
      "clear-water": false,
      "cliff-dressing": true,
      "cliff-rock-cover": true,
+     "clip": false,
      "close-camera": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
@@ -8550,6 +8566,7 @@
      "one-brdf": true,
      "one-cabinet": true,
      "one-camera": false,
+     "one-cascade": false,
      "one-exposure-meter": true,
      "one-foot-dirt": true,
      "one-ground": false,
@@ -8833,6 +8850,7 @@
      "rear-lamps": true,
      "receivers-first": true,
      "record-heights": false,
+     "record-physics": false,
      "recovery-cascades": true,
      "reef-canopy-light": true,
      "reef-kelp": true,
@@ -8848,6 +8866,7 @@
      "reflect-waves": false,
      "reflected-city": true,
      "reflection-response": false,
+     "replay-physics": false,
      "resident-variants": false,
      "rest-far-last": false,
      "restir-di": true,
@@ -8985,6 +9004,7 @@
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
+     "shots": false,
      "shrub-leaves": false,
      "side-walls": false,
      "sidewalk-blend": false,
@@ -9722,6 +9742,7 @@
      "clear-water": false,
      "cliff-dressing": true,
      "cliff-rock-cover": true,
+     "clip": false,
      "close-camera": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
@@ -10412,6 +10433,7 @@
      "one-brdf": true,
      "one-cabinet": true,
      "one-camera": false,
+     "one-cascade": false,
      "one-exposure-meter": true,
      "one-foot-dirt": false,
      "one-ground": false,
@@ -10695,6 +10717,7 @@
      "rear-lamps": true,
      "receivers-first": true,
      "record-heights": false,
+     "record-physics": false,
      "recovery-cascades": true,
      "reef-canopy-light": true,
      "reef-kelp": true,
@@ -10710,6 +10733,7 @@
      "reflect-waves": false,
      "reflected-city": true,
      "reflection-response": false,
+     "replay-physics": false,
      "resident-variants": false,
      "rest-far-last": false,
      "restir-di": true,
@@ -10847,6 +10871,7 @@
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
+     "shots": false,
      "shrub-leaves": false,
      "side-walls": false,
      "sidewalk-blend": false,
@@ -11584,6 +11609,7 @@
      "clear-water": false,
      "cliff-dressing": true,
      "cliff-rock-cover": true,
+     "clip": false,
      "close-camera": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
@@ -12274,6 +12300,7 @@
      "one-brdf": true,
      "one-cabinet": true,
      "one-camera": false,
+     "one-cascade": false,
      "one-exposure-meter": true,
      "one-foot-dirt": false,
      "one-ground": false,
@@ -12557,6 +12584,7 @@
      "rear-lamps": true,
      "receivers-first": true,
      "record-heights": false,
+     "record-physics": false,
      "recovery-cascades": true,
      "reef-canopy-light": true,
      "reef-kelp": true,
@@ -12572,6 +12600,7 @@
      "reflect-waves": false,
      "reflected-city": true,
      "reflection-response": false,
+     "replay-physics": false,
      "resident-variants": false,
      "rest-far-last": false,
      "restir-di": true,
@@ -12709,6 +12738,7 @@
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
+     "shots": false,
      "shrub-leaves": false,
      "side-walls": false,
      "sidewalk-blend": false,
@@ -13606,6 +13636,7 @@
      "clear-water": false,
      "cliff-dressing": true,
      "cliff-rock-cover": true,
+     "clip": false,
      "close-camera": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
@@ -14296,6 +14327,7 @@
      "one-brdf": true,
      "one-cabinet": true,
      "one-camera": false,
+     "one-cascade": false,
      "one-exposure-meter": true,
      "one-foot-dirt": true,
      "one-ground": false,
@@ -14579,6 +14611,7 @@
      "rear-lamps": true,
      "receivers-first": true,
      "record-heights": false,
+     "record-physics": false,
      "recovery-cascades": true,
      "reef-canopy-light": true,
      "reef-kelp": true,
@@ -14594,6 +14627,7 @@
      "reflect-waves": false,
      "reflected-city": true,
      "reflection-response": false,
+     "replay-physics": false,
      "resident-variants": false,
      "rest-far-last": false,
      "restir-di": true,
@@ -14731,6 +14765,7 @@
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
+     "shots": false,
      "shrub-leaves": false,
      "side-walls": false,
      "sidewalk-blend": false,
@@ -15633,6 +15668,7 @@
      "clear-water": false,
      "cliff-dressing": true,
      "cliff-rock-cover": true,
+     "clip": false,
      "close-camera": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
@@ -16323,6 +16359,7 @@
      "one-brdf": true,
      "one-cabinet": true,
      "one-camera": false,
+     "one-cascade": false,
      "one-exposure-meter": true,
      "one-foot-dirt": true,
      "one-ground": false,
@@ -16606,6 +16643,7 @@
      "rear-lamps": true,
      "receivers-first": true,
      "record-heights": false,
+     "record-physics": false,
      "recovery-cascades": true,
      "reef-canopy-light": true,
      "reef-kelp": true,
@@ -16621,6 +16659,7 @@
      "reflect-waves": false,
      "reflected-city": true,
      "reflection-response": false,
+     "replay-physics": false,
      "resident-variants": false,
      "rest-far-last": false,
      "restir-di": true,
@@ -16758,6 +16797,7 @@
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
+     "shots": false,
      "shrub-leaves": false,
      "side-walls": false,
      "sidewalk-blend": false,
@@ -17322,6 +17362,7 @@
      "capture": false,
      "capture-golden-gate-park": false,
      "capture-lock": false,
+     "capture-ui": false,
      "car-body-shape": false,
      "car-cabin-shadows": false,
      "car-contact": false,
@@ -17407,6 +17448,7 @@
      "clear-water": false,
      "cliff-dressing": true,
      "cliff-rock-cover": true,
+     "clip": false,
      "cloud-depth-haze": false,
      "cloud-form": false,
      "cloud-fringe": false,
@@ -18067,6 +18109,7 @@
      "one-brdf": false,
      "one-cabinet": true,
      "one-camera": false,
+     "one-cascade": false,
      "one-exposure-meter": false,
      "one-foot-dirt": false,
      "one-ground": false,
@@ -18463,6 +18506,7 @@
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
+     "shots": false,
      "shrub-leaves": false,
      "side-walls": false,
      "sidewalk-blend": false,
@@ -19566,6 +19610,7 @@
      "clear-water": true,
      "cliff-dressing": true,
      "cliff-rock-cover": true,
+     "clip": false,
      "close-camera": true,
      "cloud-depth-haze": false,
      "cloud-form": true,
@@ -20256,6 +20301,7 @@
      "one-brdf": true,
      "one-cabinet": true,
      "one-camera": false,
+     "one-cascade": false,
      "one-exposure-meter": true,
      "one-foot-dirt": true,
      "one-ground": false,
@@ -20539,6 +20585,7 @@
      "rear-lamps": true,
      "receivers-first": true,
      "record-heights": false,
+     "record-physics": false,
      "recovery-cascades": true,
      "reef-canopy-light": true,
      "reef-kelp": true,
@@ -20554,6 +20601,7 @@
      "reflect-waves": false,
      "reflected-city": true,
      "reflection-response": false,
+     "replay-physics": false,
      "resident-variants": false,
      "rest-far-last": false,
      "restir-di": true,
@@ -20691,6 +20739,7 @@
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": true,
+     "shots": false,
      "shrub-leaves": false,
      "side-walls": true,
      "sidewalk-blend": false,
@@ -21734,6 +21783,9 @@
    "office-panes": [
     "window-rule"
    ],
+   "one-cascade": [
+    "bench"
+   ],
    "one-light-cache": [
     "lumen"
    ],
@@ -22083,10 +22135,16 @@
     "rt-gi",
     "one-lawn"
    ],
+   "record-physics": [
+    "bench"
+   ],
    "reflected-city": [
     "tower-glass"
    ],
    "render": [
+    "bench"
+   ],
+   "replay-physics": [
     "bench"
    ],
    "resident-variants": [
@@ -26083,6 +26141,16 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "count",
+    "example": [
+     "--bots",
+     "4"
+    ],
+    "modes": [
+     "net"
+    ]
+   },
    "status": []
   },
   {
@@ -27335,6 +27403,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "milliseconds",
+    "example": [
+     "--budget-ms",
+     "10"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -27685,6 +27764,20 @@
      "net": "accepted",
      "ui": "accepted"
     }
+   },
+   "argument": {
+    "label": "directory",
+    "example": [
+     "--cache",
+     "cache"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
    },
    "status": []
   },
@@ -28526,6 +28619,18 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "frames",
+    "example": [
+     "--capture-every",
+     "3",
+     "--bench",
+     "--capture"
+    ],
+    "modes": [
+     "play"
+    ]
+   },
    "status": []
   },
   {
@@ -28625,6 +28730,16 @@
      "net": "unknown",
      "ui": "error"
     }
+   },
+   "argument": {
+    "label": "screen",
+    "example": [
+     "--capture-ui",
+     "pause"
+    ],
+    "modes": [
+     "ui"
+    ]
    },
    "status": []
   },
@@ -30449,6 +30564,18 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "frames per second",
+    "example": [
+     "--card8-fps",
+     "30",
+     "--scene-cards"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -30479,6 +30606,18 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "seconds",
+    "example": [
+     "--card8-seconds",
+     "4",
+     "--scene-cards"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -30508,6 +30647,18 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "meters per second",
+    "example": [
+     "--card8-speed",
+     "5",
+     "--scene-cards"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },
@@ -30795,6 +30946,20 @@
      "net": "error",
      "ui": "error"
     }
+   },
+   "argument": {
+    "label": "pixels",
+    "example": [
+     "--cc0-res",
+     "4096"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
    },
    "status": []
   },
@@ -32074,6 +32239,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "clip file",
+    "example": [
+     "--clip",
+     "tools/critic/cards/sf-rail.clips.json"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -32958,6 +33134,16 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "threads",
+    "example": [
+     "--collision-threads",
+     "2"
+    ],
+    "modes": [
+     "play"
+    ]
+   },
    "status": []
   },
   {
@@ -33027,6 +33213,16 @@
      "net": "error",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "host",
+    "example": [
+     "--connect",
+     "local"
+    ],
+    "modes": [
+     "net"
+    ]
    },
    "status": []
   },
@@ -34667,6 +34863,16 @@
      "net": "error",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "rate",
+    "example": [
+     "--day-rate",
+     "1"
+    ],
+    "modes": [
+     "net"
+    ]
    },
    "status": []
   },
@@ -36366,6 +36572,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "frames",
+    "example": [
+     "--drive-frames",
+     "240"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -36602,6 +36819,20 @@
      "net": "error",
      "ui": "error"
     }
+   },
+   "argument": {
+    "label": "scale",
+    "example": [
+     "--drs-min",
+     "0.75"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
    },
    "status": []
   },
@@ -37853,6 +38084,17 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "meters",
+    "example": [
+     "--far",
+     "8000"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },
@@ -39822,6 +40064,20 @@
      "ui": "error"
     }
    },
+   "argument": {
+    "label": "prefix",
+    "example": [
+     "--flags-prefix",
+     "cloud"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
+   },
    "status": []
   },
   {
@@ -40432,6 +40688,20 @@
      "net": "error",
      "ui": "error"
     }
+   },
+   "argument": {
+    "label": "frames",
+    "example": [
+     "--frames",
+     "240"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
    },
    "status": []
   },
@@ -44261,6 +44531,20 @@
      "ui": "error"
     }
    },
+   "argument": {
+    "label": "factor",
+    "example": [
+     "--ground-scale",
+     "1"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
+   },
    "status": []
   },
   {
@@ -44903,6 +45187,20 @@
      "ui": "error"
     }
    },
+   "argument": {
+    "label": "pixels",
+    "example": [
+     "--height",
+     "1080"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
+   },
    "status": []
   },
   {
@@ -44938,6 +45236,20 @@
      "net": "error",
      "ui": "error"
     }
+   },
+   "argument": {
+    "label": "factor",
+    "example": [
+     "--height-scale",
+     "1"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
    },
    "status": []
   },
@@ -45725,6 +46037,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "pages",
+    "example": [
+     "--hlod-max-pages",
+     "256"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -45753,6 +46076,17 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "pages",
+    "example": [
+     "--hlod-pages",
+     "512"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },
@@ -45783,6 +46117,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "meters",
+    "example": [
+     "--hlod-radius",
+     "3000"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -45812,6 +46157,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "meters",
+    "example": [
+     "--hlod-texel",
+     "0.5"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -45840,6 +46196,17 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "threads",
+    "example": [
+     "--hlod-threads",
+     "2"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },
@@ -45900,6 +46267,17 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "MiB",
+    "example": [
+     "--hlod-upload-mb",
+     "4"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },
@@ -47212,6 +47590,20 @@
      "ui": "error"
     }
    },
+   "argument": {
+    "label": "image",
+    "example": [
+     "--hud-backdrop",
+     "frame.png",
+     "--capture-ui",
+     "hud",
+     "--hud-geo",
+     "37.77,-122.42,90,15"
+    ],
+    "modes": [
+     "ui"
+    ]
+   },
    "status": []
   },
   {
@@ -47240,6 +47632,18 @@
      "net": "unknown",
      "ui": "error"
     }
+   },
+   "argument": {
+    "label": "kph,rpm,gear,first person,lamps,health,armour",
+    "example": [
+     "--hud-drive",
+     "50,2200,3,0,1,100,100",
+     "--capture-ui",
+     "hud"
+    ],
+    "modes": [
+     "ui"
+    ]
    },
    "status": []
   },
@@ -47270,6 +47674,18 @@
      "ui": "error"
     }
    },
+   "argument": {
+    "label": "latitude,longitude,heading,hour",
+    "example": [
+     "--hud-geo",
+     "37.77,-122.42,90,15",
+     "--capture-ui",
+     "hud"
+    ],
+    "modes": [
+     "ui"
+    ]
+   },
    "status": []
   },
   {
@@ -47298,6 +47714,18 @@
      "net": "unknown",
      "ui": "error"
     }
+   },
+   "argument": {
+    "label": "latitude,longitude",
+    "example": [
+     "--hud-route",
+     "37.77,-122.42",
+     "--capture-ui",
+     "hud"
+    ],
+    "modes": [
+     "ui"
+    ]
    },
    "status": []
   },
@@ -48756,6 +49184,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "indices",
+    "example": [
+     "--kit-arena-indices",
+     "26000000"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -48785,6 +49224,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "objects",
+    "example": [
+     "--kit-arena-objects",
+     "32768"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -48813,6 +49263,17 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "vertices",
+    "example": [
+     "--kit-arena-vertices",
+     "16000000"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },
@@ -48882,6 +49343,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "meters",
+    "example": [
+     "--kit-mid-load",
+     "800"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -48910,6 +49382,17 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "meters",
+    "example": [
+     "--kit-near-load",
+     "250"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },
@@ -49099,6 +49582,17 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "threads",
+    "example": [
+     "--kit-threads",
+     "2"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },
@@ -49298,6 +49792,17 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "name",
+    "example": [
+     "--label",
+     "trial"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },
@@ -51000,6 +51505,18 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "mode",
+    "example": [
+     "--leaf-diag",
+     "1"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play"
+    ]
+   },
    "status": []
   },
   {
@@ -52126,6 +52643,19 @@
      "net": "error",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "mode",
+    "example": [
+     "--light-calendar",
+     "auto"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net"
+    ]
    },
    "status": []
   },
@@ -55995,6 +56525,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "lunar day",
+    "example": [
+     "--moon-day",
+     "12"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -56318,6 +56859,18 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "samples",
+    "example": [
+     "--msaa",
+     "4"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play"
+    ]
+   },
    "status": []
   },
   {
@@ -56346,6 +56899,17 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "factor",
+    "example": [
+     "--multiply",
+     "1"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },
@@ -56479,6 +57043,16 @@
      "net": "error",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "player name",
+    "example": [
+     "--name",
+     "Driver"
+    ],
+    "modes": [
+     "net"
+    ]
    },
    "status": []
   },
@@ -57139,6 +57713,16 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "shot file",
+    "example": [
+     "--net-shots",
+     "network.shots.json"
+    ],
+    "modes": [
+     "net"
+    ]
+   },
    "status": []
   },
   {
@@ -57169,6 +57753,16 @@
      "net": "error",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "RTT ms,jitter ms,loss percent",
+    "example": [
+     "--net-sim",
+     "50,5,0"
+    ],
+    "modes": [
+     "net"
+    ]
    },
    "status": []
   },
@@ -58794,6 +59388,18 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "cascade",
+    "example": [
+     "--one-cascade",
+     "1",
+     "--bench"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -59394,6 +60000,20 @@
      "ui": "error"
     }
    },
+   "argument": {
+    "label": "directory",
+    "example": [
+     "--out",
+     "bench-out/trial"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
+   },
    "status": []
   },
   {
@@ -59638,6 +60258,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "mode",
+    "example": [
+     "--pace",
+     "realtime"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -59800,6 +60431,16 @@
      "net": "error",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "directory",
+    "example": [
+     "--pair-before",
+     "bench-out/before"
+    ],
+    "modes": [
+     "net"
+    ]
    },
    "status": []
   },
@@ -63684,6 +64325,20 @@
      "net": "error",
      "ui": "error"
     }
+   },
+   "argument": {
+    "label": "factor",
+    "example": [
+     "--people-scale",
+     "1"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
    },
    "status": []
   },
@@ -69378,6 +70033,18 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "route recording",
+    "example": [
+     "--record-physics",
+     "--bench",
+     "--segments",
+     "walk_player"
+    ],
+    "modes": [
+     "play"
+    ]
+   },
    "status": []
   },
   {
@@ -70048,6 +70715,20 @@
      "ui": "error"
     }
    },
+   "argument": {
+    "label": "scale",
+    "example": [
+     "--render-scale",
+     "1"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
+   },
    "status": []
   },
   {
@@ -70076,6 +70757,17 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "trace file",
+    "example": [
+     "--replay-physics",
+     "physics.json",
+     "--bench"
+    ],
+    "modes": [
+     "play"
+    ]
    },
    "status": []
   },
@@ -73123,6 +73815,18 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "latitude,longitude",
+    "example": [
+     "--scale-card-at",
+     "37.77,-122.42",
+     "--scale-card"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -73152,6 +73856,18 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "card file",
+    "example": [
+     "--scale-card-match",
+     "scale-card.json",
+     "--scale-card"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },
@@ -73183,6 +73899,18 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "building records",
+    "example": [
+     "--scale-card-pin",
+     "a=1,b=2,c=3",
+     "--scale-card"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -73212,6 +73940,18 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "fraction",
+    "example": [
+     "--scale-card-tolerance",
+     "0.05",
+     "--scale-card"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },
@@ -74052,6 +74792,16 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "seconds",
+    "example": [
+     "--seconds",
+     "40"
+    ],
+    "modes": [
+     "net"
+    ]
+   },
    "status": []
   },
   {
@@ -74142,6 +74892,18 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "names",
+    "example": [
+     "--segments",
+     "drive"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play"
+    ]
    },
    "status": []
   },
@@ -74303,6 +75065,19 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "settings file",
+    "example": [
+     "--settings-layer",
+     "tools/registry/empty.settings.json"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net"
+    ]
+   },
    "status": []
   },
   {
@@ -74362,6 +75137,18 @@
      "net": "error",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "seconds",
+    "example": [
+     "--settle-timeout",
+     "60"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "net"
+    ]
    },
    "status": []
   },
@@ -74848,6 +75635,17 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "pixels",
+    "example": [
+     "--shadow-map",
+     "2048"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },
@@ -75432,6 +76230,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "shot file",
+    "example": [
+     "--shots",
+     "tools/critic/cards/veg-cards.shots.json"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -75462,6 +76271,18 @@
      "net": "error",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "name filter",
+    "example": [
+     "--shots-only",
+     "park"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "net"
+    ]
    },
    "status": []
   },
@@ -76232,6 +77053,19 @@
      "net": "unknown",
      "ui": "error"
     }
+   },
+   "argument": {
+    "label": "quality",
+    "example": [
+     "--sky-quality",
+     "high"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "ui"
+    ]
    },
    "status": []
   },
@@ -78531,6 +79365,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "meters",
+    "example": [
+     "--stream-radius",
+     "1200"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -78559,6 +79404,17 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "threads",
+    "example": [
+     "--stream-threads",
+     "2"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },
@@ -80565,6 +81421,18 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "year",
+    "example": [
+     "--sun-year",
+     "2026"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play"
+    ]
+   },
    "status": []
   },
   {
@@ -81613,6 +82481,19 @@
      "ui": "error"
     }
    },
+   "argument": {
+    "label": "taps",
+    "example": [
+     "--tap-script",
+     "1"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "ui"
+    ]
+   },
    "status": []
   },
   {
@@ -81770,6 +82651,20 @@
      "net": "error",
      "ui": "error"
     }
+   },
+   "argument": {
+    "label": "MiB",
+    "example": [
+     "--texture-pool-mb",
+     "512"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
    },
    "status": []
   },
@@ -85499,6 +86394,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "MiB",
+    "example": [
+     "--upload-budget-mb",
+     "16"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -85984,6 +86890,20 @@
      "ui": "error"
     }
    },
+   "argument": {
+    "label": "factor",
+    "example": [
+     "--vehicle-scale",
+     "1"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
+   },
    "status": []
   },
   {
@@ -86303,6 +87223,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "seconds",
+    "example": [
+     "--view-hold-s",
+     "1"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -86332,6 +87263,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "degrees",
+    "example": [
+     "--view-margin-deg",
+     "5"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
+   },
    "status": []
   },
   {
@@ -86360,6 +87302,17 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "seconds",
+    "example": [
+     "--view-predict-s",
+     "0.25"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },
@@ -87606,6 +88559,19 @@
      "net": "unknown",
      "ui": "error"
     }
+   },
+   "argument": {
+    "label": "frames",
+    "example": [
+     "--warmup",
+     "60"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "ui"
+    ]
    },
    "status": []
   },
@@ -89490,6 +90456,20 @@
      "ui": "error"
     }
    },
+   "argument": {
+    "label": "pixels",
+    "example": [
+     "--width",
+     "1920"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
+   },
    "status": []
   },
   {
@@ -90230,6 +91210,19 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "seconds",
+    "example": [
+     "--world-time",
+     "3600"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net"
+    ]
+   },
    "status": []
   },
   {
@@ -90258,6 +91251,17 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "count",
+    "example": [
+     "--worst-frames",
+     "10"
+    ],
+    "modes": [
+     "main",
+     "main_play_look"
+    ]
    },
    "status": []
   },

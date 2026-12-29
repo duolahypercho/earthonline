@@ -916,6 +916,18 @@
   },
   {
     "features": [
+      "bots",
+      "day-rate",
+      "net-sim"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The connected client can request a simulated link and configure the locally hosted session.",
+    "test": "native/eo-app/src/net.rs#connected_capture_options_keep_the_session_and_selected_shots"
+  },
+  {
+    "features": [
       "boulder-surf"
     ],
     "owner": "eo-landmarks",
@@ -1096,6 +1108,23 @@
   },
   {
     "features": [
+      "budget-ms",
+      "drive-frames",
+      "frames",
+      "multiply",
+      "one-cascade",
+      "segments",
+      "warmup",
+      "worst-frames"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The benchmark accepts explicit sampling and budget arguments. A single cascade is restricted to the free camera benchmark.",
+    "test": "native/eo-app/src/switch_census/activation.rs#benchmark_arguments_set_the_matching_path_limits_and_capture_selection"
+  },
+  {
+    "features": [
       "building-clouds",
       "night-indigo",
       "skyline-aerial",
@@ -1167,7 +1196,7 @@
     "owner": "eo-app",
     "decision": "normal",
     "condition": "",
-    "reason": "The player can rebuild through the normal cache directory or turn off disk caching for a session.",
+    "reason": "The engine uses a cache directory by default. A launch can select another directory or turn off disk caching.",
     "test": "native/eo-app/src/switch_census/activation.rs#frame_and_cache_choices_follow_the_window_builders_and_bench_mode"
   },
   {
@@ -1382,6 +1411,16 @@
   },
   {
     "features": [
+      "capture-every"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "A recorded run may keep every nth frame using the selected interval.",
+    "test": "native/eo-app/src/switch_census/activation.rs#numeric_launch_readings_keep_native_limits_modes_and_user_data_separate"
+  },
+  {
+    "features": [
       "capture-golden-gate-park"
     ],
     "owner": "eo-app",
@@ -1410,6 +1449,16 @@
     "condition": "Use capture-golden-gate-park and lounge to query these options.",
     "reason": "The launch report previously printed private field names.",
     "test": "native/eo-app/src/switch_census/activation.rs#launch_names_follow_the_command_line_and_transport_bits"
+  },
+  {
+    "features": [
+      "capture-ui"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "A requested menu or HUD can be captured without playing a route.",
+    "test": "native/eo-app/src/switch_census/activation.rs#value_examples_use_complete_launches_and_keep_private_operands_out_of_help"
   },
   {
     "features": [
@@ -1485,6 +1534,16 @@
     "condition": "The active vehicle quality level has a detail budget.",
     "reason": "Keep a visible far body beyond the range of the fully drawn car.",
     "test": "native/eo-render/tests/agents.rs#car_detail_draws_a_far_body_and_keeps_more_near_cars_whole"
+  },
+  {
+    "features": [
+      "car-door-animation"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires an accessible vehicle.",
+    "reason": "This is an alias for vehicle-entry. Both names preserve explicit choices under resident settings.",
+    "test": "native/eo-app/src/measured.rs#daily_residents_preserve_explicit_vehicle_entry_and_its_alias"
   },
   {
     "features": [
@@ -1839,6 +1898,18 @@
   },
   {
     "features": [
+      "card8-fps",
+      "card8-seconds",
+      "card8-speed"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The scene card sequence accepts its own duration, sampling rate and player speed.",
+    "test": "native/eo-app/src/switch_census/activation.rs#published_examples_parse_in_each_advertised_mode_without_the_users_files"
+  },
+  {
+    "features": [
       "cargo-kg",
       "occupants-kg",
       "vehicle"
@@ -1898,6 +1969,16 @@
     "condition": "Requires the optional material pack. Respect an explicit 2048 resolution and use fallback materials on a clean install.",
     "reason": "Use registered full-resolution material sets where installed.",
     "test": "native/eo-assets/src/cc0.rs#material_res_defaults_to_4k_and_switches_cleanly"
+  },
+  {
+    "features": [
+      "cc0-res"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The scanned material resolution can be changed explicitly for comparison.",
+    "test": "native/eo-app/src/main.rs#cc0_resolution_switches_parse_and_restore_2k"
   },
   {
     "features": [
@@ -2221,6 +2302,17 @@
   },
   {
     "features": [
+      "clip",
+      "shots"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Still and moving captures start only when requested.",
+    "test": "native/eo-app/src/switch_census/activation.rs#benchmark_arguments_set_the_matching_path_limits_and_capture_selection"
+  },
+  {
+    "features": [
       "close-camera"
     ],
     "owner": "eo-player",
@@ -2433,6 +2525,27 @@
     "condition": "",
     "reason": "The standard material profile selects the coating response for the matching metal finish.",
     "test": "native/eo-app/src/switch_census/activation.rs#surface_reports_follow_shader_inputs_and_explicit_kills"
+  },
+  {
+    "features": [
+      "collision-threads"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The local player can select a worker count for collision. At least one worker is required.",
+    "test": "native/eo-app/src/switch_census/activation.rs#numeric_launch_readings_keep_native_limits_modes_and_user_data_separate"
+  },
+  {
+    "features": [
+      "connect",
+      "name"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "A local server or a remote host and player name are explicit connection choices.",
+    "test": "native/eo-app/src/net.rs#connected_capture_options_keep_the_session_and_selected_shots"
   },
   {
     "features": [
@@ -3170,6 +3283,20 @@
   },
   {
     "features": [
+      "drs-min",
+      "height",
+      "msaa",
+      "render-scale",
+      "width"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Players can select image dimensions, sampling and scale. The renderer still checks platform support.",
+    "test": "native/eo-app/src/switch_census/activation.rs#streaming_and_profile_arguments_reach_the_native_builders"
+  },
+  {
+    "features": [
       "dry-ground"
     ],
     "owner": "eo-landmarks",
@@ -3394,6 +3521,18 @@
     "condition": "Requires weather that permits cumulus clouds.",
     "reason": "Fair weather uses the clear sky cloud layer.",
     "test": "native/eo-sky/src/clouds.rs#fair_cumulus_takes_the_clear_decks_slab_alone"
+  },
+  {
+    "features": [
+      "far",
+      "shadow-map",
+      "sky-quality"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The selected view and quality controls accept explicit draw distance, shadow resolution and sky detail.",
+    "test": "native/eo-app/src/switch_census/activation.rs#streaming_and_profile_arguments_reach_the_native_builders"
   },
   {
     "features": [
@@ -3797,6 +3936,16 @@
     "condition": "",
     "reason": "The command applies the selected action to the matching group in argument order.",
     "test": "native/eo-app/src/switch_census/activation.rs#group_actions_and_look_arguments_keep_order_and_effects"
+  },
+  {
+    "features": [
+      "flags-prefix"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "An operator can limit subsequent actions to matching feature names.",
+    "test": "native/eo-app/src/flags.rs#cli_controller_uses_last_switch_order_and_prefix"
   },
   {
     "features": [
@@ -4467,6 +4616,19 @@
   },
   {
     "features": [
+      "ground-scale",
+      "height-scale",
+      "people-scale",
+      "vehicle-scale"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Scale controls remain explicit reference checks. Normal size and contact rules stay shared.",
+    "test": "native/eo-app/src/switch_census/activation.rs#published_examples_parse_in_each_advertised_mode_without_the_users_files"
+  },
+  {
+    "features": [
       "ground-transport"
     ],
     "owner": "eo-render",
@@ -4744,6 +4906,21 @@
   },
   {
     "features": [
+      "hlod-max-pages",
+      "hlod-pages",
+      "hlod-radius",
+      "hlod-texel",
+      "hlod-threads",
+      "hlod-upload-mb"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Distant geometry accepts explicit page, distance, texture, worker and transfer limits.",
+    "test": "native/eo-app/src/switch_census/activation.rs#numeric_launch_readings_keep_native_limits_modes_and_user_data_separate"
+  },
+  {
+    "features": [
       "home-evenings",
       "office-panes",
       "one-window-rule",
@@ -4973,6 +5150,19 @@
     "condition": "Requires a connected play window.",
     "reason": "Connected play draws the HUD unless the player hides it.",
     "test": "native/eo-app/src/switch_census/activation.rs#app_entry_points_report_the_selected_window_settings_and_editor_permissions"
+  },
+  {
+    "features": [
+      "hud-backdrop",
+      "hud-drive",
+      "hud-geo",
+      "hud-route"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "HUD capture accepts a backdrop, instruments, position and route as explicit inputs.",
+    "test": "native/eo-app/src/switch_census/activation.rs#published_examples_parse_in_each_advertised_mode_without_the_users_files"
   },
   {
     "features": [
@@ -5276,6 +5466,21 @@
   },
   {
     "features": [
+      "kit-arena-indices",
+      "kit-arena-objects",
+      "kit-arena-vertices",
+      "kit-mid-load",
+      "kit-near-load",
+      "kit-threads"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The building loader accepts explicit capacity, distance and worker settings.",
+    "test": "native/eo-app/src/switch_census/activation.rs#streaming_and_profile_arguments_reach_the_native_builders"
+  },
+  {
+    "features": [
       "kit-detail"
     ],
     "owner": "eo-kit",
@@ -5384,6 +5589,19 @@
     "condition": "",
     "reason": "Shader diagnostics run only on explicit request.",
     "test": "native/eo-app/src/shader_lab.rs#shader_lab_switches_are_opt_in"
+  },
+  {
+    "features": [
+      "label",
+      "out",
+      "pace",
+      "settle-timeout"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "A measurement can select an output directory, a name, a frame pace and a wait limit.",
+    "test": "native/eo-app/src/switch_census/activation.rs#published_examples_parse_in_each_advertised_mode_without_the_users_files"
   },
   {
     "features": [
@@ -5688,6 +5906,16 @@
   },
   {
     "features": [
+      "leaf-diag"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Leaf inspection is a diagnostic view.",
+    "test": "native/eo-app/src/switch_census/activation.rs#published_examples_parse_in_each_advertised_mode_without_the_users_files"
+  },
+  {
+    "features": [
       "leaf-fall"
     ],
     "owner": "eo-render",
@@ -5904,6 +6132,16 @@
     "condition": "Review both the photoreal profile and explicit individual overrides.",
     "reason": "The photoreal profile can request surface light and canopy corrections independently.",
     "test": "native/eo-app/src/switch_census/activation.rs#lighting_groups_preserve_overrides_and_expose_the_actual_trace_requests"
+  },
+  {
+    "features": [
+      "light-calendar"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "An optional calendar mode controls date-based light selection.",
+    "test": "native/eo-render/src/far_wear.rs#the_light_calendar_follows_the_date_unless_told"
   },
   {
     "features": [
@@ -6620,6 +6858,18 @@
   },
   {
     "features": [
+      "moon-day",
+      "sun-year",
+      "world-time"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The launch can set a clock time and the solar and lunar inputs.",
+    "test": "native/eo-app/src/switch_census/activation.rs#streaming_and_profile_arguments_reach_the_native_builders"
+  },
+  {
+    "features": [
       "motion-blur"
     ],
     "owner": "eo-render",
@@ -6805,6 +7055,18 @@
     "condition": "",
     "reason": "Two clients capture each other's view only in the requested network run.",
     "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
+  },
+  {
+    "features": [
+      "net-shots",
+      "pair-before",
+      "shots-only"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The connected capture mode can select shots and pair them with a previous capture.",
+    "test": "native/eo-app/src/net.rs#connected_capture_options_keep_the_session_and_selected_shots"
   },
   {
     "features": [
@@ -8998,6 +9260,17 @@
   },
   {
     "features": [
+      "record-physics",
+      "replay-physics"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The play benchmark can record or check a supported physics route.",
+    "test": "native/eo-app/src/play/trace.rs#replay_checks_the_recorded_pavement_geometry"
+  },
+  {
+    "features": [
       "recovery-cascades"
     ],
     "owner": "eo-render",
@@ -9541,6 +9814,19 @@
   },
   {
     "features": [
+      "scale-card-at",
+      "scale-card-match",
+      "scale-card-pin",
+      "scale-card-tolerance"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The reference card can target a position or building, match a prior frame and check the scale tolerance.",
+    "test": "native/eo-app/src/switch_census/activation.rs#published_examples_parse_in_each_advertised_mode_without_the_users_files"
+  },
+  {
+    "features": [
       "scan-colour"
     ],
     "owner": "eo-render",
@@ -9651,6 +9937,16 @@
   },
   {
     "features": [
+      "seconds"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The client benchmark accepts an explicit duration.",
+    "test": "native/eo-app/src/switch_census/activation.rs#numeric_launch_readings_keep_native_limits_modes_and_user_data_separate"
+  },
+  {
+    "features": [
       "sensor-noise"
     ],
     "owner": "eo-render",
@@ -9668,6 +9964,16 @@
     "condition": "",
     "reason": "Normal play and the title window apply the saved settings when present.",
     "test": "native/eo-app/src/switch_census/activation.rs#app_entry_points_report_the_selected_window_settings_and_editor_permissions"
+  },
+  {
+    "features": [
+      "settings-layer"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "An explicit settings file supplies scoped edits at launch. A fresh install needs no edits.",
+    "test": "native/eo-app/src/switch_census/activation.rs#value_examples_use_complete_launches_and_keep_private_operands_out_of_help"
   },
   {
     "features": [
@@ -10300,6 +10606,19 @@
   },
   {
     "features": [
+      "stream-radius",
+      "stream-threads",
+      "texture-pool-mb",
+      "upload-budget-mb"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The loader accepts explicit streaming, memory and upload limits.",
+    "test": "native/eo-app/src/switch_census/activation.rs#streaming_and_profile_arguments_reach_the_native_builders"
+  },
+  {
+    "features": [
       "street-asphalt-4k",
       "street-bank-pbr",
       "street-near-zone"
@@ -10854,6 +11173,16 @@
     "condition": "Requires the temporal rendering path and usable frame history.",
     "reason": "Temporal antialiasing combines samples across frames.",
     "test": "native/eo-render/tests/cmaa2_ssaa.rs#gpu_ssaa_renders_1_5x_and_2_0x_across_tsr_taa_and_off_cleanly"
+  },
+  {
+    "features": [
+      "tap-script"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The scripted input check remains a dedicated benchmark.",
+    "test": "native/eo-app/src/play/tap_script.rs#the_tap_script_aims_at_stepless_frames_then_flies_and_ends"
   },
   {
     "features": [
@@ -11664,6 +11993,18 @@
     "condition": "Requires streamed content and a valid camera.",
     "reason": "The renderer can select nearby detail from the current view.",
     "test": "native/eo-render/tests/kit.rs#view_detail_loads_near_packs_only_in_view_and_the_mid_rung_stands_in_while_turning"
+  },
+  {
+    "features": [
+      "view-hold-s",
+      "view-margin-deg",
+      "view-predict-s"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The camera detail policy accepts an explicit retention interval, view margin and prediction time.",
+    "test": "native/eo-app/src/switch_census/activation.rs#benchmark_arguments_set_the_matching_path_limits_and_capture_selection"
   },
   {
     "features": [
