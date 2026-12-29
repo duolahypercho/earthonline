@@ -948,6 +948,32 @@ pub(crate) fn look_by_default(raw: &[String], interactive_play: bool) -> bool {
         || raw.iter().any(|s| s == "--play-look")
 }
 
+/// Camera layers selected by the play look. Keep the bit and both parser
+/// forms together so a launch report names the layer the shader receives.
+pub(crate) const CAMERA_LAYERS: &[(&str, &str, u32)] = &[
+    ("--camera-tone", "--no-camera-tone", eo_render::cine_post::CAM_BIT_TONE),
+    ("--white-balance", "--no-white-balance", eo_render::cine_post::CAM_BIT_WB),
+    ("--lens-halation", "--no-lens-halation", eo_render::cine_post::CAM_BIT_HALATION),
+    ("--camera-sharpen", "--no-camera-sharpen", eo_render::cine_post::CAM_BIT_SHARPEN),
+    ("--lens-flare", "--no-lens-flare", eo_render::cine_post::CAM_BIT_FLARE),
+    ("--camera-resolve", "--no-camera-resolve", eo_render::cine_post::CAM_BIT_RESOLVE),
+    ("--camera-print", "--no-camera-print", eo_render::cine_post::CAM_BIT_PRINT),
+    // (the photo-library round, 2026-11-29: the owner's measured look by default) the
+    // hue-preserving curve and the stills camera's day key
+    ("--camera-hue", "--no-camera-hue", eo_render::cine_post::CAM_BIT_HUE),
+    ("--photo-meter", "--no-photo-meter", eo_render::cine_post::CAM_BIT_METER),
+    // (2026-12-01, matched against SF photographs) the balance set by the sunlit
+    // surfaces' light, so one street's asphalt keeps one colour from frame to frame
+    ("--wb-luma-weight", "--no-wb-luma-weight", eo_render::cine_post::CAM_BIT_WB_LUMA),
+    // (2026-12-01, matched against SF photographs) a half-shaded street keeps its
+    // sunlit asphalt where a sunlit street's is; the local exposure lifts the shade
+    ("--sunlit-meter", "--no-sunlit-meter", eo_render::cine_post::CAM_BIT_SUNLIT),
+    // (2026-12-01, matched against SF photographs) the shade's sky-blue cast half taken off
+    ("--shade-balance", "--no-shade-balance", eo_render::cine_post::CAM_BIT_SHADE_BAL),
+    // transient dark-to-light eye-adaptation glare (dazzling burst + decaying streak; auto-ON in play)
+    ("--adapt-glare", "--no-adapt-glare", eo_render::cine_post::CAM_BIT_ADAPT_GLARE),
+];
+
 fn play_options(opts: &PlayOpts, raw: &[String]) -> crate::switch_census::activation::Values {
     let swim = opts.swim;
     let fly = !opts.bench && crate::fly::enabled_in(raw);
@@ -966,6 +992,8 @@ fn play_options(opts: &PlayOpts, raw: &[String]) -> crate::switch_census::activa
         ("swim-current", swim.current), ("swim-surge", swim.surge),
         ("swim-entry", swim.entry), ("swim-rocks", swim.rocks),
         ("head-bob", opts.head_bob.unwrap_or_default()),
+        ("camera-feel", opts.camera_feel.on), ("camera-shake", opts.camera_feel.shaking()),
+        ("house-eye-camera", opts.interior_eye), ("coupe-optics", opts.coupe_optics),
         ("contact-physics", opts.contact_physics), ("pedestrian-physics", opts.pedestrian_physics),
         ("dog-physics", opts.dog_physics), ("car-theft", opts.car_theft),
         ("npc-interact", opts.npc_interact),
@@ -1424,6 +1452,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-landmarks" => a.landmarks = false,
             "--no-landmarks2" => a.landmarks2 = false,
             "--no-water" => a.look.water = false,
+            "--no-gg2-camera" | "--no-camera-look" | "--no-scene-meter" | "--no-lamp-photocell" => {}
+            s if eo_look::season::SWITCHES.contains(&s) => {}
             "--no-pavement-repairs" => {} // main selects the geometry before loading the world
             "--gutter-pan" | "--no-gutter-pan" => {} // main selects the gutter geometry before loading the world
             "--no-osm-way-tags" => {} // main turns the OSM road table off before loading the world
@@ -2724,29 +2754,7 @@ fn play_look_defaults_with(
     a.look.sky.cine_camera = a.look.look.is_cinematic() && query("--cine-camera", "--no-cine-camera", None);
     if a.look.sky.cine_camera {
         let mut cb = 0u32;
-        for (on, off, bit) in [
-            ("--camera-tone", "--no-camera-tone", eo_render::cine_post::CAM_BIT_TONE),
-            ("--white-balance", "--no-white-balance", eo_render::cine_post::CAM_BIT_WB),
-            ("--lens-halation", "--no-lens-halation", eo_render::cine_post::CAM_BIT_HALATION),
-            ("--camera-sharpen", "--no-camera-sharpen", eo_render::cine_post::CAM_BIT_SHARPEN),
-            ("--lens-flare", "--no-lens-flare", eo_render::cine_post::CAM_BIT_FLARE),
-            ("--camera-resolve", "--no-camera-resolve", eo_render::cine_post::CAM_BIT_RESOLVE),
-            ("--camera-print", "--no-camera-print", eo_render::cine_post::CAM_BIT_PRINT),
-            // (the photo-library round, 2026-11-29: the owner's measured look by default) the
-            // hue-preserving curve and the stills camera's day key
-            ("--camera-hue", "--no-camera-hue", eo_render::cine_post::CAM_BIT_HUE),
-            ("--photo-meter", "--no-photo-meter", eo_render::cine_post::CAM_BIT_METER),
-            // (2026-12-01, matched against SF photographs) the balance set by the sunlit
-            // surfaces' light, so one street's asphalt keeps one colour from frame to frame
-            ("--wb-luma-weight", "--no-wb-luma-weight", eo_render::cine_post::CAM_BIT_WB_LUMA),
-            // (2026-12-01, matched against SF photographs) a half-shaded street keeps its
-            // sunlit asphalt where a sunlit street's is; the local exposure lifts the shade
-            ("--sunlit-meter", "--no-sunlit-meter", eo_render::cine_post::CAM_BIT_SUNLIT),
-            // (2026-12-01, matched against SF photographs) the shade's sky-blue cast half taken off
-            ("--shade-balance", "--no-shade-balance", eo_render::cine_post::CAM_BIT_SHADE_BAL),
-            // transient dark-to-light eye-adaptation glare (dazzling burst + decaying streak; auto-ON in play)
-            ("--adapt-glare", "--no-adapt-glare", eo_render::cine_post::CAM_BIT_ADAPT_GLARE),
-        ] {
+        for &(on, off, bit) in CAMERA_LAYERS {
             if query(on, off, None) {
                 cb |= bit;
             }

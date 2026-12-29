@@ -5409,6 +5409,14 @@ fn golden_gate_park_scale_default(args: &[String]) -> bool {
         .is_some_and(|v| matches!(v.as_str(), "--golden-gate-park" | "--golden-gate-park-all"))
 }
 
+fn low_camera_choice(args: &[String]) -> Option<bool> {
+    if args.iter().any(|x| x == "--default-camera") {
+        Some(false)
+    } else {
+        args.iter().any(|x| x == "--low-camera").then_some(true)
+    }
+}
+
 fn groundscale_flags() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
     let site = golden_gate_park_scale_default(&a);
@@ -5442,10 +5450,8 @@ fn groundscale_flags() -> Result<()> {
     } else if site {
         eo_data::groundscale::set_vehicle_scale(1.0);
     }
-    if a.iter().any(|x| x == "--default-camera") {
-        eo_data::groundscale::set_low_camera(false);
-    } else if a.iter().any(|x| x == "--low-camera") {
-        eo_data::groundscale::set_low_camera(true);
+    if let Some(low) = low_camera_choice(&a) {
+        eo_data::groundscale::set_low_camera(low);
     }
     let s = eo_data::groundscale::resolve()?;
     let h = eo_data::groundscale::resolve_height()?; // hills

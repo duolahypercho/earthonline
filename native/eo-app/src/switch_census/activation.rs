@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+mod camera;
 mod frame;
 mod renderer;
 mod runtime;
@@ -314,10 +315,6 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("underwater-habitats", args.underwater_habitats),
         ("canopy-shade", args.look.canopy_light),
         ("hill-relief", args.look.nature & eo_render::look::NATURE_HILL_RELIEF != 0),
-        ("camera-chroma", sky.cam_bits & eo_render::cine_post::CAM_BIT_CHROMA != 0),
-        ("daylight-shoulder", sky.cam_bits & eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER != 0),
-        ("shade-exposure", sky.cam_bits & eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE != 0),
-        ("anamorphic-lens", sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC != 0),
         ("shade-fill", args.look.aaa_buildings & eo_render::look::AAA_SHADE_FILL != 0),
         ("walk-scoring", args.look.cc0 & eo_render::cc0::RUN_WALK_SCORING != 0),
         ("cluster-geometry", args.geometry == crate::cluster_scene::Geometry::Clustered),
@@ -403,6 +400,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     crate::agents::launch::traffic(args, raw, &mut result);
     scenery::apply(args, raw, &mut result);
     frame::apply(args, raw, &mut result);
+    camera::apply(args, raw, &mut result);
     for &name in inactive_controls().keys() {
         result.insert(name.to_owned(), false);
     }
@@ -500,6 +498,20 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("geometry-impostors", &["photoreal-impostors", "leaf-geometry"]);
     needs.insert("plane-crowns", &["photoreal-impostors"]);
     needs.insert("signals", &["props"]);
+    needs.insert("camera-shake", &["camera-feel"]);
+    for (on, _, _) in crate::play::CAMERA_LAYERS {
+        needs.insert(&on[2..], &["cine-camera"]);
+    }
+    for name in ["camera-chroma", "daylight-shoulder", "shade-exposure", "anamorphic-lens"] {
+        needs.insert(name, &["cine-camera"]);
+    }
+    needs.insert("lens-streaks", &["anamorphic", "lens-flare"]);
+    for name in ["camera-look", "scene-meter", "lamp-photocell"] {
+        needs.insert(name, &["gg2-camera"]);
+    }
+    for name in ["cirrus2", "sky-day-fade", "photo-season", "live-calendar"] {
+        needs.insert(name, &["gg3-sky"]);
+    }
     for name in ["pbr-maps-cache", "street-world-cache", "lawn-blades-cache", "structures-cache", "cluster-cache"] {
         needs.insert(name, &["cache"]);
     }
@@ -682,6 +694,7 @@ pub(super) fn profiles() -> Result<Value> {
             "house-cycles-pbr": ["models", "kit", "beaver-house", "supermarket", "gas-station"]
         }, "excluded_by": {
             "start-underwater": ["dive-site", "bench"],
+            "close-camera": ["default-camera"], "low-camera": ["default-camera"],
             "check-max": ["occlusion-check"], "check-budget": ["occlusion-check"]
         },
         "inactive": inactive_controls(),
@@ -700,6 +713,63 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_choices_follow_the_shader_mask_calendar_and_player_view() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::camera_choices_follow_the_shader_mask_calendar_and_player_view", || {
+            let read = |line: &str| {
+                let raw: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+                profile(&raw).unwrap()["resolved"].take()
+            };
+            for mode in ["--play", "--play-look"] {
+                let start = read(mode);
+                let off = read(&format!("{mode} --no-cine-camera --lens-streaks"));
+                assert_eq!(off["lens-streaks"], false);
+                for key in ["camera-tone", "white-balance", "lens-halation", "camera-sharpen", "lens-flare",
+                    "camera-resolve", "camera-print", "camera-hue", "photo-meter", "wb-luma-weight",
+                    "sunlit-meter", "shade-balance", "adapt-glare"] {
+                    assert_eq!(start[key], true, "{mode} {key}");
+                    assert_eq!(off[key], false, "{mode} {key}");
+                    let suppressed = read(&format!("{mode} --no-{key}"));
+                    assert_eq!(suppressed[key], false, "{mode} {key}");
+                    assert_eq!(suppressed["cine-camera"], true);
+                }
+                let lenses = read(&format!("{mode} --anamorphic --lens-flare --lens-streaks"));
+                assert_eq!(lenses["lens-streaks"], true);
+                for key in ["lens-flare", "anamorphic"] {
+                    let disabled = read(&format!("{mode} --lens-streaks --no-{key}"));
+                    assert_eq!(disabled["lens-streaks"], false, "{mode} {key}");
+                }
+                let plain = read(&format!("{mode} --no-gg2-camera --no-gg3-sky"));
+                for key in ["camera-look", "scene-meter", "lamp-photocell", "live-calendar", "sky-day-fade", "cirrus2", "photo-season"] {
+                    assert_eq!(start[key], true, "{mode} {key}");
+                    assert_eq!(plain[key], false, "{mode} {key}");
+                    assert_eq!(read(&format!("{mode} --no-{key}"))[key], false, "{mode} {key}");
+                }
+                for key in ["one-camera", "camera-colour", "camera-curve", "post-mrt", "optics-pbr", "dolores-optics"] {
+                    assert_eq!(read(&format!("{mode} --no-{key} --{key}"))[key], true, "{mode} {key}");
+                    assert_eq!(read(&format!("{mode} --{key} --no-{key}"))[key], false, "{mode} {key}");
+                }
+                assert_eq!(read(&format!("{mode} --tunnel-portal-exposure"))["tunnel-portal-exposure"], true);
+                let portals = read(&format!("{mode} --no-tunnel-portal-exposure --tunnel-portal-exposure"));
+                assert_eq!(portals["tunnel-portal-exposure"], false);
+                let high = read(&format!("{mode} --default-camera --low-camera"));
+                assert_eq!(high["low-camera"], false);
+                assert_eq!(high["default-camera"], true);
+                assert_eq!(read(mode), start);
+            }
+            let drive = read("--play");
+            assert_eq!(drive["camera-feel"], true);
+            assert_eq!(drive["camera-shake"], false);
+            assert_eq!(read("--play --camera-shake")["camera-shake"], true);
+            assert_eq!(read("--play --no-camera-feel --camera-shake")["camera-shake"], false);
+            assert_eq!(read("--play --default-camera --close-camera")["close-camera"], false);
+            assert_eq!(read("--play --no-house-eye-camera")["house-eye-camera"], false);
+            assert_eq!(read("--play --coupe-optics")["coupe-optics"], true);
+            assert_eq!(read("--play --no-coupe-optics")["coupe-optics"], false);
+            assert_eq!(drive, read("--play"));
+        });
+    }
 
     #[test]
     fn frame_and_cache_choices_follow_the_window_builders_and_bench_mode() {
